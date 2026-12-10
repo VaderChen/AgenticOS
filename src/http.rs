@@ -19,30 +19,47 @@ use tokio::runtime::{Builder, Runtime};
 pub struct Http {
     pub(crate) deadline: Option<Instant>,
     pub(crate) operation_stop: Option<Arc<AtomicBool>>,
+    transport: Option<Transport>,
+    stop: Arc<AtomicBool>,
+}
+#[derive(Clone)]
+struct Transport {
     client: Client,
     runtime: Arc<Runtime>,
-    stop: Arc<AtomicBool>,
 }
 impl Http {
     pub(crate) fn new(stop: Arc<AtomicBool>) -> Result<Self> {
-        Ok(Self {
-            deadline: None,
-            operation_stop: None,
+        let transport = Transport {
             client: Client::builder()
                 .timeout(Duration::from_secs(120))
                 .redirect(Policy::none())
                 .build()?,
             runtime: Arc::new(Builder::new_current_thread().enable_all().build()?),
+        };
+        Ok(Self {
+            deadline: None,
+            operation_stop: None,
+            transport: Some(transport),
             stop,
         })
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn local_only(stop: Arc<AtomicBool>) -> Self {
+        Self { deadline: None, operation_stop: None, transport: None, stop }
+    }
+    fn transport(&self) -> io::Result<&Transport> {
+        self.transport.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "無法使用 HTTP 服務"))
+    }
     pub(crate) fn loopback(&self) -> Result<Self> {
         let mut local = self.clone();
-        local.client = Client::builder()
-            .timeout(Duration::from_secs(120))
-            .no_proxy()
-            .redirect(Policy::none())
-            .build()?;
+        local.transport = Some(Transport {
+            client: Client::builder()
+                .timeout(Duration::from_secs(120))
+                .no_proxy()
+                .redirect(Policy::none())
+                .build()?,
+            runtime: self.transport()?.runtime.clone(),
+        });
         Ok(local)
     }
     fn operation_stopped(&self) -> bool {
@@ -52,7 +69,9 @@ impl Http {
     }
     fn flush_cancellation(&self) {
         // current-thread runtime 要再推進一次，才會處理取消後排入的連線收尾。
-        self.runtime.block_on(tokio::task::yield_now());
+        if let Some(transport) = &self.transport {
+            transport.runtime.block_on(tokio::task::yield_now());
+        }
     }
     fn check_active(&self) -> io::Result<()> {
         if self.deadline.is_some_and(|t| Instant::now() >= t) {
@@ -78,7 +97,7 @@ impl Http {
         if self.deadline.is_some_and(|deadline| retry_at >= deadline) {
             return Ok(false);
         }
-        self.runtime.block_on(async {
+        self.transport()?.runtime.block_on(async {
             loop {
                 self.check_active()?;
                 let remaining = retry_at.saturating_duration_since(Instant::now());
@@ -91,7 +110,7 @@ impl Http {
     }
     // 每次等待回應標頭或內文時都可取消，丟棄 future 與回應即會中止該要求。
     fn wait<T>(&self, operation: impl Future<Output = reqwest::Result<T>>) -> io::Result<T> {
-        self.runtime.block_on(async {
+        self.transport()?.runtime.block_on(async {
             let mut pending = pin!(operation);
             loop {
                 self.check_active()?;
@@ -104,7 +123,8 @@ impl Http {
         })
     }
     pub(crate) fn send(&self, request: impl FnOnce(&Client) -> RequestBuilder) -> Result<Response> {
-        let result = self.wait(async { request(&self.client).send().await });
+        let client = &self.transport()?.client;
+        let result = self.wait(async { request(client).send().await });
         if result.is_err() && self.operation_stopped() {
             self.flush_cancellation();
         }

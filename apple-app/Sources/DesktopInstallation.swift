@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 import Darwin
 
-struct DesktopInstallation {
-    struct Manifest: Decodable {
+struct DesktopInstallation: Sendable {
+    struct Manifest: Codable, Sendable {
         let format: Int
         let systemID: String
         let systemName: String
@@ -54,7 +54,7 @@ struct DesktopInstallation {
 
     func installed() throws -> Manifest? {
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
-        let manifest = try readManifest(storedManifest)
+        let manifest = try Self.readManifest(storedManifest)
         let storage = manifest.supportsLinuxDesktop ? linuxVolume : volume
         guard try storage.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw InstallationError.invalidVolume
@@ -69,7 +69,7 @@ struct DesktopInstallation {
         let source = resources?.appending(path: "linux-release.json")
             ?? bundle.url(forResource: "userland-manifest", withExtension: "json")
         guard let manifestURL = source else { throw InstallationError.missingPackage }
-        let manifest = try readManifest(manifestURL)
+        let manifest = try Self.readManifest(manifestURL)
         let manager = FileManager.default
         let parent = directory.deletingLastPathComponent()
         try manager.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -98,7 +98,7 @@ struct DesktopInstallation {
         return manifest
     }
 
-    private func readManifest(_ url: URL) throws -> Manifest {
+    private static func readManifest(_ url: URL) throws -> Manifest {
         let metadata = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
         guard metadata.format == 1, !metadata.systemID.isEmpty, !metadata.systemName.isEmpty, !metadata.version.isEmpty else {
             throw InstallationError.invalidPackage
@@ -108,20 +108,30 @@ struct DesktopInstallation {
 
     private func verify(_ manifest: Manifest) throws {
         if manifest.supportsLinuxDesktop {
-            try verifyFile(guestRoot.appending(path: "opt/agenticos/agenticos-desktop"), hash: manifest.desktopSHA256)
-            try verifyFile(guestRoot.appending(path: "opt/agenticos/agenticos"), hash: manifest.serviceSHA256)
+            try Self.verifyFile(guestRoot.appending(path: "opt/agenticos/agenticos-desktop"), hash: manifest.desktopSHA256)
+            try Self.verifyFile(guestRoot.appending(path: "opt/agenticos/agenticos"), hash: manifest.serviceSHA256)
         } else {
-            try verifyFile(linuxTool, hash: manifest.linuxToolSHA256)
+            try Self.verifyFile(linuxTool, hash: manifest.linuxToolSHA256)
         }
     }
 
-    private func verifyFile(_ file: URL, hash: String?) throws {
+    static func verifyFile(_ file: URL, hash: String?) throws {
         guard let hash, try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw InstallationError.missingPackage
         }
         let actual = SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe))
             .map { String(format: "%02x", $0) }.joined()
         guard actual == hash else { throw InstallationError.invalidPackage }
+    }
+
+    private static func digest(_ file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var digest = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            digest.update(data: chunk)
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     func removeFromWorkspace() throws {
@@ -182,7 +192,7 @@ struct DesktopInstallation {
         try run(command, keys + ["extract", "--no-chown", "--destination", guestRoot.path] + paths)
         #elseif !targetEnvironment(simulator)
         let archive = resources.appending(path: "rootfs.tar.gz")
-        try verifyFile(archive, hash: manifest.rootfsSHA256)
+        try Self.verifyFile(archive, hash: manifest.rootfsSHA256)
         let embedded = EmbeddedLinuxResources(resources)
         let status = aos_ipad_unpack(embedded.home.path, embedded.modules.path, embedded.engine.path,
                                      archive.path, guestRoot.path)
@@ -194,6 +204,107 @@ struct DesktopInstallation {
             try manager.createDirectory(at: guestRoot.appending(path: path), withIntermediateDirectories: true)
         }
     }
+
+    #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+    // 同一發行版內的相容層修正，沿用 App 隨附的已驗章桌面套件。
+    func refreshBundledDesktop(_ previous: Manifest, resources: URL) throws -> Manifest {
+        let bundled = try Self.readManifest(resources.appending(path: "linux-release.json"))
+        func revision(_ manifest: Manifest) -> Int? {
+            let name = "agenticos-desktop-" + manifest.version.replacingOccurrences(of: " build ", with: ".") + "-r"
+            guard let package = manifest.packages?.first(where: { $0.hasPrefix(name) && $0.hasSuffix(".apk") }) else { return nil }
+            return Int(package.dropFirst(name.count).dropLast(4))
+        }
+        guard previous.supportsLinuxDesktop, bundled.supportsLinuxDesktop, previous.systemID == bundled.systemID,
+              previous.version == bundled.version, let old = revision(previous), let new = revision(bundled),
+              old < new else { return previous }
+        return try replaceGuestDesktop(expected: previous) { payload in
+            try payload.unpack(bundled, from: resources)
+            try payload.verify(bundled)
+            return bundled
+        }
+    }
+
+    func applyDesktopUpdate(_ release: DesktopOTA.Release, archive: URL, resources: URL) throws -> Manifest {
+        guard let asset = release.apple_userland, let previous = try installed(), previous.supportsLinuxDesktop,
+              let sequence = DesktopOTA.sequence(previous.version), sequence < release.sequence else {
+            throw InstallationError.invalidPackage
+        }
+        try Self.verifyFile(archive, hash: asset.sha256)
+        return try replaceGuestDesktop(expected: previous) { payload in
+            let root = payload.guestRoot
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            #if os(macOS)
+            try payload.run(URL(filePath: "/usr/bin/bsdtar"), ["--no-same-owner", "-xzf", archive.path, "-C", root.path])
+            #else
+            let embedded = EmbeddedLinuxResources(resources)
+            guard aos_ipad_unpack(embedded.home.path, embedded.modules.path, embedded.engine.path,
+                                  archive.path, root.path) == 0 else { throw InstallationError.invalidPackage }
+            #endif
+            let desktop = root.appending(path: "opt/agenticos/agenticos-desktop")
+            let service = root.appending(path: "opt/agenticos/agenticos")
+            return try Manifest(format: previous.format, systemID: previous.systemID, systemName: previous.systemName,
+                                architecture: previous.architecture, launcher: previous.launcher,
+                                version: release.version, linuxToolSHA256: nil,
+                                desktopSHA256: Self.digest(desktop), serviceSHA256: Self.digest(service),
+                                rootfsSHA256: asset.sha256, packages: nil)
+        }
+    }
+
+    private func replaceGuestDesktop(expected: Manifest, prepare: (DesktopInstallation) throws -> Manifest) throws -> Manifest {
+        let manager = FileManager.default
+        let parent = directory.deletingLastPathComponent()
+        let staged = DesktopInstallation(directory: parent.appending(path: ".desktop-update-" + UUID().uuidString), bundle: bundle)
+        let payload = DesktopInstallation(directory: parent.appending(path: ".desktop-payload-" + UUID().uuidString), bundle: bundle)
+        defer {
+            try? manager.removeItem(at: staged.directory)
+            try? manager.removeItem(at: payload.directory)
+        }
+        let manifest = try prepare(payload)
+        guard let lock = try lockForRemoval(directory.appending(path: "desktop.lock"), flags: O_RDWR | O_CREAT)
+        else { throw InstallationError.invalidDirectory }
+        defer { close(lock) }
+        let current = try Self.readManifest(storedManifest)
+        guard current.version == expected.version, current.desktopSHA256 == expected.desktopSHA256 else {
+            throw InstallationError.invalidPackage
+        }
+        try manager.copyItem(at: directory, to: staged.directory)
+        try Self.mergeDesktopFiles(from: payload.guestRoot, into: staged.guestRoot)
+        try JSONEncoder().encode(manifest).write(to: staged.storedManifest, options: .atomic)
+        guard try staged.installed()?.desktopSHA256 == manifest.desktopSHA256,
+              try Self.digest(staged.linuxVolume) == Self.digest(linuxVolume),
+              let stagedLock = try staged.lockForRemoval(staged.directory.appending(path: "desktop.lock"), flags: O_RDWR)
+        else { throw InstallationError.invalidPackage }
+        defer { close(stagedLock) }
+        guard renameatx_np(AT_FDCWD, directory.path, AT_FDCWD, staged.directory.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        return manifest
+    }
+
+    private static func mergeDesktopFiles(from source: URL, into destination: URL) throws {
+        let manager = FileManager.default
+        for entry in try manager.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
+            let target = destination.appending(path: entry.lastPathComponent)
+            let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            var info = stat()
+            let exists = lstat(target.path, &info) == 0
+            if values.isDirectory == true && values.isSymbolicLink != true {
+                if exists {
+                    guard info.st_mode & S_IFMT == S_IFDIR else { throw InstallationError.invalidDirectory }
+                } else {
+                    try manager.createDirectory(at: target, withIntermediateDirectories: false)
+                }
+                try mergeDesktopFiles(from: entry, into: target)
+            } else {
+                if exists {
+                    guard info.st_mode & S_IFMT != S_IFDIR else { throw InstallationError.invalidDirectory }
+                    try manager.removeItem(at: target)
+                }
+                try manager.copyItem(at: entry, to: target)
+            }
+        }
+    }
+    #endif
 
     #if os(macOS)
     private func run(_ executable: URL, _ arguments: [String]) throws {

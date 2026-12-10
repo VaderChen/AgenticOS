@@ -8,6 +8,7 @@ import select
 import stat
 import struct
 import time
+from weakref import WeakSet
 
 from unicorn import UC_PROT_READ, UC_PROT_WRITE
 
@@ -41,10 +42,10 @@ def char_info(inode, minor):
                           {"st_rdev": (116 << 8) | minor})
 
 
-def pcm_info(capture):
+def pcm_info(capture, label):
     data = bytearray(288)
     stream = b"Capture" if capture else b"Playback"
-    name = b"Apple PCM Input" if capture else b"Apple PCM Output"
+    name = label.encode()[:79].decode(errors="ignore").encode()
     struct.pack_into("<i", data, 8, int(capture))
     struct.pack_into("<64s80s32siiII", data, 16, b"AgenticOS", name, stream, 0, 0, 1, 1)
     return data
@@ -52,6 +53,43 @@ def pcm_info(capture):
 
 class SoundControl:
     info = char_info(0xa000, 0)
+    elements = ((1, b"Master Playback Volume", 2, 100), (2, b"Master Playback Switch", 1, 1))
+
+    def __init__(self, card):
+        self.card = card
+
+    @staticmethod
+    def element_id(number, name):
+        return struct.pack("<IIII44sI", number, 2, 0, 0, name, 0)
+
+    def mixer(self, guest, request, pointer):
+        if request == ioctl(3, "U", 0x10, 80):
+            offset, capacity, _, _, destination = guest.get(pointer, "<IIIIQ")
+            listed = self.elements[offset:offset+capacity]
+            guest.put(pointer + 8, "<II", len(listed), len(self.elements))
+            if listed:
+                guest.uc.mem_write(destination, b"".join(self.element_id(number, name) for number, name, _, _ in listed))
+            return 0
+        number, interface, _, _, name, index = guest.get(pointer, "<IIII44sI")
+        element = next((entry for entry in self.elements if
+                        (entry[0] == number if number else interface == 2 and not index and
+                         entry[1] == name.split(b"\0", 1)[0])), None)
+        require(element is not None, errno.ENOENT)
+        number, name, kind, maximum = element
+        identifier = self.element_id(number, name)
+        if request == ioctl(3, "U", 0x11, 272):
+            limits = struct.pack("<qqq", 0, maximum, 1)
+            guest.uc.mem_write(pointer, identifier + struct.pack("<IIIi", kind, 3, 1, 0) + limits.ljust(192, b"\0"))
+            return 0
+        value = self.card.volume if number == 1 else self.card.enabled
+        if request == ioctl(3, "U", 0x13, 1224):
+            previous = value
+            value, = guest.get(pointer + 72, "<q")
+            require(0 <= value <= maximum)
+            self.card.set_mixer(number, value)
+        guest.uc.mem_write(pointer, identifier)
+        guest.put(pointer + 72, "<q", value)
+        return int(value != previous) if request & 255 == 0x13 else 0
 
     def ioctl(self, guest, _fd, _file, request, pointer):
         if request == ioctl(2, "U", 0, 4):
@@ -66,10 +104,15 @@ class SoundControl:
         elif request == ioctl(3, "U", 0x31, 288):
             device, subdevice, stream = guest.get(pointer, "<IIi")
             require(device == subdevice == 0 and stream in (0, 1), errno.ENOENT)
-            guest.uc.mem_write(pointer, bytes(pcm_info(stream == 1)))
+            label = self.card.capture if stream else self.card.output
+            require(label, errno.ENOENT)
+            guest.uc.mem_write(pointer, bytes(pcm_info(stream == 1, label)))
         elif request == ioctl(1, "U", 0x32, 4):
             index, = guest.get(pointer, "<i")
             require(index in (-1, 0))
+        elif self.card.output and request in (ioctl(3, "U", 0x10, 80), ioctl(3, "U", 0x11, 272),
+                                             ioctl(3, "U", 0x12, 1224), ioctl(3, "U", 0x13, 1224)):
+            return self.mixer(guest, request, pointer)
         else:
             raise OSError(errno.ENOTTY, "ALSA control ioctl")
         return 0
@@ -80,44 +123,112 @@ class SoundCard:
         self.driver = None
         app = next((parent for parent in modules.parents if parent.suffix == ".app"), None)
         contents = app / "Contents" if app and (app / "Contents").is_dir() else app
-        self.library = contents / "Frameworks/GuestAudio.framework/GuestAudio" if contents else None
+        library = contents / "Frameworks/GuestAudio.framework/GuestAudio" if contents else None
+        self.library = library if library and library.is_file() else None
         self.nodes = {}
-        if self.library and self.library.is_file():
-            self.nodes = {
-                "/dev/snd": (("controlC0", stat.S_IFCHR, 0xa000), ("pcmC0D0p", stat.S_IFCHR, 0xa010),
-                             ("pcmC0D0c", stat.S_IFCHR, 0xa018)),
-                CONTROL: SoundControl(),
-                "/proc/asound": (("cards", stat.S_IFREG, 0xa020), ("pcm", stat.S_IFREG, 0xa021)),
-                "/proc/asound/cards": b" 0 [AgenticOS      ]: AppleAudio - Apple Audio\n                      AgenticOS Apple Audio\n",
-                "/proc/asound/pcm": b"00-00: AgenticOS : Apple PCM : playback 1 : capture 1\n",
-            }
+        self.output = self.capture = ""
+        self.volume = 100
+        self.enabled = 1
+        self.streams = WeakSet()
+        self.route_expires = 0
+
+    def connect(self):
+        if self.driver is not None:
+            return
+        driver = c.CDLL(str(self.library))
+        ptr, uint = c.c_void_p, c.c_uint
+        for method, result, arguments in (
+            ("input_authorized", c.c_int, ()),
+            ("request_input", None, ()),
+            ("device_name", c.c_bool, (c.c_bool, ptr, uint)),
+            ("set_volume", c.c_int, (ptr, uint)),
+            ("open", ptr, (uint, uint, uint, uint, c.c_int, c.c_bool, ptr)),
+            ("start", c.c_int, (ptr,)),
+            ("write", uint, (ptr, ptr, uint)),
+            ("read", uint, (ptr, ptr, uint)),
+            ("commit", c.c_int, (ptr, uint)),
+            ("status", c.c_int, (ptr, c.POINTER(c.c_uint64))),
+            ("drain", None, (ptr,)),
+            ("close", None, (ptr,)),
+        ):
+            function = getattr(driver, "aos_audio_" + method)
+            function.restype, function.argtypes = result, arguments
+        self.driver = driver
+
+    def refresh(self):
+        now = time.monotonic()
+        if not self.library or now < self.route_expires:
+            return
+        self.route_expires = now + 1
+        self.connect()
+
+        def name(capture):
+            buffer = c.create_string_buffer(256)
+            if not self.driver.aos_audio_device_name(capture, buffer, len(buffer)):
+                return ""
+            return " ".join(buffer.value.decode(errors="replace").replace(":", " ").split())
+
+        self.output, self.capture = name(False), name(True)
+        self.nodes = {}
+        if not (self.output or self.capture):
+            return
+        ident = b"AgenticOS\n"
+        pcm_name = "Apple Audio" if self.output and self.capture else self.output or self.capture
+        directions = (" : playback 1" if self.output else "") + (" : capture 1" if self.capture else "")
+        endpoints = [("controlC0", stat.S_IFCHR, 0xa000)]
+        classes = [("card0", stat.S_IFDIR, 0xa020)]
+        for label, suffix, inode in ((self.output, "p", 0xa010), (self.capture, "c", 0xa018)):
+            if label:
+                pcm = "pcmC0D0" + suffix
+                endpoints.append((pcm, stat.S_IFCHR, inode))
+                classes.append((pcm, stat.S_IFDIR, inode))
+                self.nodes["/sys/class/sound/" + pcm] = ()
+        self.nodes.update({
+            "/dev/snd": tuple(endpoints),
+            CONTROL: SoundControl(self),
+            "/proc/asound": (("cards", stat.S_IFREG, 0xa021), ("pcm", stat.S_IFREG, 0xa022),
+                             ("card0", stat.S_IFDIR, 0xa023), ("AgenticOS", stat.S_IFLNK, 0xa024)),
+            "/proc/asound/cards": b" 0 [AgenticOS      ]: AppleAudio - Apple Audio\n",
+            "/proc/asound/pcm": f"00-00: {pcm_name}{directions}\n".encode(),
+            "/proc/asound/card0": (("id", stat.S_IFREG, 0xa025),),
+            "/proc/asound/card0/id": ident,
+            "/sys/class/sound": tuple(classes),
+            "/sys/class/sound/card0": (("id", stat.S_IFREG, 0xa025),),
+            "/sys/class/sound/card0/id": ident,
+        })
+
+    def node(self, path):
+        if path.startswith(("/dev/snd", "/proc/asound", "/sys/class/sound")):
+            self.refresh()
+            return self.nodes.get(path)
 
     def stat(self, path):
-        if self.nodes and path in (PLAYBACK, CAPTURE):
-            return char_info(0xa018, 24) if path == CAPTURE else char_info(0xa010, 16)
+        if path in (PLAYBACK, CAPTURE):
+            self.refresh()
+            if path == CAPTURE:
+                return char_info(0xa018, 24) if self.capture else None
+            return char_info(0xa010, 16) if self.output else None
+
+    def set_mixer(self, number, value):
+        if number == 1:
+            self.volume = value
+        else:
+            self.enabled = value
+        for stream in self.streams:
+            self.apply_volume(stream)
+
+    def apply_volume(self, stream):
+        if stream.native and not stream.capture:
+            self.driver.aos_audio_set_volume(stream.native, self.volume if self.enabled else 0)
 
     def open(self, path, flags):
-        if self.driver is None:
-            driver = c.CDLL(str(self.library))
-            ptr, uint = c.c_void_p, c.c_uint
-            for method, result, arguments in (
-                ("input_authorized", c.c_int, ()),
-                ("open", ptr, (uint, uint, uint, uint, c.c_int, c.c_bool, ptr)),
-                ("start", c.c_int, (ptr,)),
-                ("write", uint, (ptr, ptr, uint)),
-                ("read", uint, (ptr, ptr, uint)),
-                ("commit", c.c_int, (ptr, uint)),
-                ("status", c.c_int, (ptr, c.POINTER(c.c_uint64))),
-                ("drain", None, (ptr,)),
-                ("close", None, (ptr,)),
-            ):
-                function = getattr(driver, "aos_audio_" + method)
-                function.restype, function.argtypes = result, arguments
-            self.driver = driver
         capture = path == CAPTURE
-        if capture:
-            require(self.driver.aos_audio_input_authorized(), errno.EACCES)
-        return PcmStream(self.driver, flags, capture, self.stat(path))
+        if capture and not self.driver.aos_audio_input_authorized():
+            self.driver.aos_audio_request_input()
+            raise PermissionError(errno.EACCES, "Apple microphone")
+        stream = PcmStream(self, flags, capture, self.stat(path))
+        self.streams.add(stream)
+        return stream
 
 
 def refine(guest, pointer, configure):
@@ -171,8 +282,9 @@ def refine(guest, pointer, configure):
 
 
 class PcmStream:
-    def __init__(self, driver, flags, capture, info):
-        self.driver = driver
+    def __init__(self, card, flags, capture, info):
+        self.card = card
+        self.driver = card.driver
         self.flags = flags & (3 | 0x800)
         self.capture = capture
         self.info = info
@@ -336,7 +448,7 @@ class PcmStream:
         if request == ioctl(2, "A", 0, 4):
             guest.put(pointer, "<I", PCM_VERSION)
         elif request == ioctl(2, "A", 1, 288):
-            guest.uc.mem_write(pointer, bytes(pcm_info(self.capture)))
+            guest.uc.mem_write(pointer, bytes(pcm_info(self.capture, self.card.capture if self.capture else self.card.output)))
         elif request in (ioctl(1, "A", 2, 4), ioctl(1, "A", 3, 4), ioctl(1, "A", 4, 4)):
             guest.get(pointer, "<I")
         elif request in (ioctl(3, "A", 0x10, 608), ioctl(3, "A", 0x11, 608)):
@@ -381,6 +493,7 @@ class PcmStream:
             self.native = self.driver.aos_audio_open(self.rate, self.channels, PERIOD, CAPACITY, self.writer,
                                                       self.capture, address)
             require(self.native, errno.EIO)
+            self.card.apply_volume(self)
             self.state = PREPARED
         elif request == ioctl(0, "A", 0x42):
             self.start()

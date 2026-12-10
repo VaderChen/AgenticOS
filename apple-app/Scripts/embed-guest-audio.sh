@@ -20,6 +20,7 @@ fi
 mkdir -p "$binary_dir"
 set --
 for architecture in $ARCHS; do set -- "$@" -arch "$architecture"; done
+if [ "$PLATFORM_NAME" = macosx ]; then set -- "$@" -framework CoreAudio; fi
 xcrun --sdk "$PLATFORM_NAME" clang "$@" "$minimum" -O2 -fobjc-arc -dynamiclib \
     -install_name '@rpath/GuestAudio.framework/GuestAudio' \
     -framework AudioToolbox -framework AVFoundation \

@@ -92,7 +92,7 @@ final class LinuxDesktopProcess {
         task.executableURL = URL(filePath: "/usr/bin/python3")
         task.arguments = ["-B", resources.appending(path: "linuxarm64.py").path,
                           "--root", installation.guestRoot.path, "--profile", installation.directory.path,
-                          "--width", String(displayMode.width), "--height", String(displayMode.height),
+                          "--apple-host", "--width", String(displayMode.width), "--height", String(displayMode.height),
                           "/opt/agenticos/agenticos-desktop", "/var/lib/agenticos/system-volume.img"]
         task.standardInput = control
         task.standardOutput = output

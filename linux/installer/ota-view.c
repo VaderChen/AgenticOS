@@ -2,6 +2,8 @@
 #include "ota-view.h"
 #include "view.h"
 #include "../collection.h"
+#include "../host-display.h"
+#include "../../kernel/kernel.h"
 #include "../controls.h"
 #include "../monitor-view.h"
 #include "../power.h"
@@ -185,18 +187,27 @@ bool ota_view_from_media(void) {
 }
 static bool phase(const char *s) { return !strcmp(update.phase,s); }
 static bool busy(void) { return worker>0 || phase("downloading") || phase("installing") || phase("checking"); }
-static bool restart_ready(void) { return phase("done") && update.percent == 100 && !busy(); }
+static bool restart_ready(void) { return (phase("done") || phase("staged")) && update.percent == 100 && !busy(); }
 static bool line(FILE *f, char *s, size_t cap) {
     if (!fgets(s,(int)cap,f)) return false;
     size_t n=strcspn(s,"\r\n"); if (!s[n] && !feof(f)) {int c;while((c=fgetc(f))!=EOF && c!='\n') {}}
     s[n]=0; return true;
 }
 static void start(bool apply) {
+    if (apply && (!phase("available") || strlen(update.token)!=64)) return;
+    if (linux_host_fullscreen_supported()) {
+        if (apply) {
+            char command[72];
+            snprintf(command,sizeof command,"apply\t%s",update.token);
+            send_frame((char)HOST_OTA_FRAME,command);
+        } else send_frame((char)HOST_OTA_FRAME,"check");
+        next_read=0;
+        return;
+    }
     bool media = ota_view_from_media();
     const char *key = media ? "/run/agenticos-enroll/ota-public.der" : "/etc/agenticos/ota-public.der";
     const char *client = media ? "/run/agenticos-enroll/agenticos" : "/opt/agenticos/agenticos";
     if (worker>0 || access(key,R_OK)) return;
-    if (apply && (!phase("available") || strlen(update.token)!=64)) return;
     pid_t pid=fork();
     if (pid==0) {
         if(apply) execl(client,"agenticos","--ota","apply",update.token,(char*)NULL);
@@ -205,10 +216,14 @@ static void start(bool apply) {
     }
     if (pid>0) {worker=pid;next_read=0;desktop_invalidate();}
 }
+static void restart_update(void) {
+    if (linux_host_fullscreen_supported()) send_frame((char)HOST_OTA_FRAME,"restart");
+    else power_restart();
+}
 void ota_view_open(void) {
     restart_focused=false;
     if (ota_view_from_media()) media_window_opened=true;
-    if (!busy() && !phase("available") && !phase("done")) start(false);
+    if (!busy() && !phase("available") && !restart_ready()) start(false);
 }
 void ota_view_poll(uint64_t now) {
     if (!initialized) { initialized=true; next_check=now+(ota_view_from_media()?86400000:20000); }
@@ -228,7 +243,7 @@ void ota_view_poll(uint64_t now) {
     next_read=now+(visible || worker>0 ? 200 : 3000);
     if (now>=next_check) {
         next_check=now+24ULL*60*60*1000;
-        if (!install_view_active() && !busy() && !phase("done")) start(false);
+        if (!install_view_active() && !busy() && !restart_ready()) start(false);
     }
     const char *path="/run/agenticos-ota/status";
     struct stat st;
@@ -424,9 +439,10 @@ static void history_key(unsigned key,int w,int h) {
 void ota_view_draw(int w,int h) {
     if (history.open) { history_draw(w,h); return; }
     bool show_history = !ota_view_from_media();
-    bool transfer=phase("downloading")||phase("installing")||phase("done");
+    bool staged=phase("staged");
+    bool transfer=phase("downloading")||phase("installing")||phase("done")||staged;
     unsigned title=phase("available")?T_ota_available:phase("current")?T_ota_current:phase("error")?T_ota_error:
-        phase("done")?T_ota_done:phase("installing")?T_ota_install:phase("downloading")?T_ota_download:T_ota_check;
+        phase("done")?T_ota_done:staged?T_ota_staged:phase("installing")?T_ota_install:phase("downloading")?T_ota_download:T_ota_check;
     int footer=h-48;
     control_card(8,8,w-16,footer-16);
     label(24,22,tr(title),INK,1,w-(show_history ? 64 : 24));
@@ -438,8 +454,8 @@ void ota_view_draw(int w,int h) {
     if(phase("available"))wrap(24,87,w-24,update.items,82,footer-15,INK);
     if(transfer) {
         bar(w,86,T_ota_download,phase("downloading")?update.percent:100);
-        bar(w,142,T_ota_install,phase("downloading")?0:phase("done")?100:update.percent);
-        if(phase("done"))wrap(24,200,w-24,tr(T_ota_restart_note),193,footer-10,DIM);
+        if(!staged)bar(w,142,T_ota_install,phase("downloading")?0:phase("done")?100:update.percent);
+        if(phase("done") || staged)wrap(24,staged?144:200,w-24,tr(staged?T_ota_staged_note:T_ota_restart_note),staged?137:193,footer-10,DIM);
     }
     if(phase("error"))wrap(24,63,w-24,update.error,55,footer-10,DIM);
     if(!*update.phase||phase("checking"))linux_activity(w-(show_history ? 94 : 53),20,ACCENT);
@@ -466,7 +482,7 @@ void ota_view_tap(int x,int y,int w,int h) {
     if(phase("available")) {
         if(control_contains(update_choice(w,h,true),x,y))start(true);
         else if(control_contains(update_choice(w,h,false),x,y))window_close(WIN_OTA);
-    } else if(restart_ready() && control_contains(restart_box(h),x,y))power_restart();
+    } else if(restart_ready() && control_contains(restart_box(h),x,y))restart_update();
     else if(control_contains(retry_box(w,h),x,y))start(false);
 }
 bool ota_view_key(unsigned key,bool down,int w,int h) {
@@ -481,7 +497,7 @@ bool ota_view_key(unsigned key,bool down,int w,int h) {
         if(key==KEY_TAB) {restart_focused=!restart_focused;desktop_invalidate();}
         else if(restart_focused&&(key==KEY_ENTER||key==KEY_KP_ENTER||key==KEY_SPACE)) {
             restart_focused=false;
-            power_restart();
+            restart_update();
         }
     }
     return true;

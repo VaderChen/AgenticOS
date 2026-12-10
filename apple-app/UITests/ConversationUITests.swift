@@ -119,7 +119,7 @@ final class iPadDesktopUITests: XCTestCase {
         let coords = GuestCoordinates(desktop)
         coords.networkClose.tap()
         coords.point(24, 13).tap()
-        coords.point(105, 360).tap()
+        coords.point(105, 398).tap()
         let title = coords.point(coords.logical.width / 2 - 62, coords.logical.height / 2 - 109)
         let newTitle = coords.point(coords.logical.width / 2 + 138, coords.logical.height / 2 + 31)
         let repetitions = ProcessInfo.processInfo.environment["AGENTICOS_DRAG_REPETITIONS"].flatMap(Int.init) ?? 1
@@ -163,7 +163,7 @@ final class iPadDesktopUITests: XCTestCase {
         evidence.lifetime = .keepAlways
         add(evidence)
         coords.point(24, 13).tap()
-        coords.point(105, 360).tap()
+        coords.point(105, 398).tap()
         coords.powerOff.tap()
         XCTAssertTrue(launcher.waitForExistence(timeout: 15), app.debugDescription)
     }
@@ -205,7 +205,7 @@ final class iPadDesktopUITests: XCTestCase {
         }
 
         func run(_ command: String, expecting output: String, tapExecute: Bool) {
-            let coords = GuestCoordinates(desktop)
+            let coords = GuestCoordinates(desktop, fillsScreen: false)
             coords.networkClose.tap()
             app.buttons["desktop-console"].tap()
             app.buttons["desktop-keyboard"].tap()

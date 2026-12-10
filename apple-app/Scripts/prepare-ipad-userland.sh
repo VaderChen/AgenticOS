@@ -100,6 +100,7 @@ for package in "$mac"/*.apk; do
     "$mac/extractor/apk" --keys-dir "$mac/keys" extract --no-chown --destination "$temp/root" "$package"
 done
 COPYFILE_DISABLE=1 bsdtar --format ustar -czf "$temp/guest/rootfs.tar.gz" -C "$temp/root" .
+openssl rsa -pubin -in "$mac/keys/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$temp/guest/ota-public.der"
 cp "$app/Userland/"*.py "$temp/runtime/"
 rsync -a --exclude lib --exclude include --exclude __pycache__ "$mac/unicorn/" "$temp/runtime/unicorn/"
 cp "$build/unicorn-ios/libunicorn.2.dylib" "$temp/Unicorn.framework/Unicorn"

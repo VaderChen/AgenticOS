@@ -67,6 +67,19 @@ impl Drop for NotifyOnExit {
 fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--apple-app-library") => {
+            use std::os::{fd::FromRawFd, unix::net::UnixStream};
+            use std::path::Path;
+
+            let root = Path::new("/opt/agenticos");
+            let mut store = Store::open(Path::new("/var/lib/agenticos/apple-app-library"))?;
+            store.seed(root)?;
+            let api = Api::local_only();
+            let mic = Voice::new(root, api.stop.clone());
+            let socket = unsafe { UnixStream::from_raw_fd(0) };
+            Session::new(store, api, Wire::new(socket)?, Box::new(mic)).serve_apple_app_library()?;
+            return Ok(());
+        }
         Some("--files") => return files::run(env::args_os().skip(2).collect()),
         Some("--print") => {
             let args = env::args_os().skip(2).collect::<Vec<_>>();

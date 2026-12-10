@@ -2472,6 +2472,30 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn serve_apple_app_library(mut self) -> Result<()> {
+        self.native_provider = true;
+        loop {
+            let frame = match self.wire.next_frame(None) {
+                Ok(frame) => frame,
+                Err(error) if matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if frame.0 == b'G' {
+                if crate::valid_language(&frame.1) && self.store.desktop.language != frame.1 {
+                    self.store.set_desktop_field(|desktop| &mut desktop.language, frame.1)?;
+                }
+                continue;
+            }
+            if matches!(frame.0, b'F' | b'I' | b'Z' | b'L' | b'W' | APP_DOCK | APP_IMPORT
+                | crate::wire::APP_DOCUMENT | crate::wire::APP_GAME)
+            {
+                let result = self.handle(&frame);
+                self.report_operation(&result, false, "ready")?;
+            }
+        }
+    }
+
     pub fn serve(self) -> Result<()> {
         match self.serve_loop() {
             Err(e)

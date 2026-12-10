@@ -16,6 +16,20 @@ async function digest(file) {
     for await (const part of createReadStream(file)) h.update(part);
     return h.digest('hex');
 }
+function packageAppleDesktop(repository, packages, stage) {
+    const names=['agenticos-desktop','agenticos-fonts'].map(name=>{
+        const asset=packages.find(pkg=>pkg.name===name);
+        if(!asset) throw Error('缺少 Apple 桌面更新套件 '+name);
+        return path.basename(asset.path);
+    });
+    execFileSync('docker',['run','--rm','--network','none','--platform','linux/arm64',
+        '-v',repository+':/repo:ro','-v',stage+':/out',
+        '-v',path.resolve('build/host/installer/trust/package.rsa.pub')+':/etc/apk/keys/package.rsa.pub:ro',
+        'alpine:3.24.4','sh','-ec',
+        'set -o pipefail; cd /repo; mkdir /tmp/root; apk verify "$@"; apk extract --no-chown --destination /tmp/root "$@"; '+
+        'cd /tmp/root; tar -cf - etc/agenticos/version opt/agenticos usr/share | gzip -n >/out/agenticos-arm64.tar.gz',
+        'apple-desktop',...names],{stdio:'inherit'});
+}
 async function run() {
     if (!target || process.argv.length > 6)
         throw Error('用法：node scripts/package-ota-release.cjs 核心目錄 板級套件目錄 輸出目錄 [前一版 versions.json]');
@@ -158,6 +172,12 @@ async function run() {
                 '-v',path.join(work,dir)+':/repo','-v',keys+':/sign:ro','-v',path.resolve('build/host/installer/trust/package.rsa.pub')+':/etc/apk/keys/package.rsa.pub:ro',
                 'alpine:3.24.4','sh','-ec','cd /repo; apk verify *.apk >/dev/null; apk mkndx --sign-key /sign/package.rsa -o Packages.adb *.apk; apk verify Packages.adb'],{stdio:'inherit'});
             release.repositories[arch]=await add(path.join(work,dir,'Packages.adb'),dir);
+            if(arch==='aarch64'){
+                const stage=path.join(work,'apple');
+                await fs.mkdir(stage);
+                packageAppleDesktop(path.join(work,dir),pkgs,stage);
+                release.apple_userland=await add(path.join(stage,'agenticos-arm64.tar.gz'),'apple');
+            }
             const iso='AgenticOS-'+flavor+'-standard.iso';
             const artifact=await add(path.join('dist',iso),'installer/'+flavor+'/standard');
             // 套件更新可以沿用已驗章的開機媒體。以內容而非檔名判斷，連續沿用時保留原始建置版號。

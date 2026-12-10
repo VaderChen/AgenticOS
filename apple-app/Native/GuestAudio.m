@@ -1,6 +1,9 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <TargetConditionals.h>
 #import <AVFoundation/AVFoundation.h>
+#if TARGET_OS_OSX
+#import <CoreAudio/CoreAudio.h>
+#endif
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -118,6 +121,48 @@ void aos_audio_close(GuestAudio *audio) {
 
 int aos_audio_input_authorized(void) {
     return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusAuthorized;
+}
+
+void aos_audio_request_input(void) {
+    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusNotDetermined)
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed) {
+            (void)allowed;
+        }];
+}
+
+bool aos_audio_device_name(bool capture, char *name, unsigned size) {
+    if (!size) return false;
+    @autoreleasepool {
+        #if TARGET_OS_OSX
+        AudioObjectPropertyAddress address = {
+            capture ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+        };
+        AudioDeviceID device = kAudioObjectUnknown;
+        UInt32 length = sizeof device;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &length, &device) ||
+            device == kAudioObjectUnknown) return false;
+        address.mSelector = kAudioObjectPropertyName;
+        CFStringRef label = NULL;
+        length = sizeof label;
+        if (AudioObjectGetPropertyData(device, &address, 0, NULL, &length, &label) || !label) return false;
+        const bool valid = CFStringGetCString(label, name, size, kCFStringEncodingUTF8);
+        CFRelease(label);
+        return valid;
+        #else
+        AVAudioSessionRouteDescription *route = AVAudioSession.sharedInstance.currentRoute;
+        AVAudioSessionPortDescription *port = (capture ? route.inputs : route.outputs).firstObject;
+        const char *label = port.portName.UTF8String;
+        if (!label) label = capture ? "Apple PCM Input" : "Apple PCM Output";
+        strlcpy(name, label, size);
+        return true;
+        #endif
+    }
+}
+
+int aos_audio_set_volume(GuestAudio *audio, unsigned percent) {
+    if (audio->capture || percent > 100) return -1;
+    return AudioQueueSetParameter(audio->queue, kAudioQueueParam_Volume, (Float32)percent / 100);
 }
 
 GuestAudio *aos_audio_open(unsigned rate, unsigned channels, unsigned period, unsigned capacity,

@@ -42,7 +42,8 @@ function applicationAssets(applications) {
 
 function releaseAssets(release) {
     return [...release.installers,...Object.values(release.packages).flat(),
-        ...Object.values(release.repositories),...(release.repository_assets??[]),...applicationAssets(release.applications)];
+        ...Object.values(release.repositories),...(release.repository_assets??[]),
+        ...(release.apple_userland ? [release.apple_userland] : []),...applicationAssets(release.applications)];
 }
 
 async function packageAppDownloads(stage,version,id,add) {

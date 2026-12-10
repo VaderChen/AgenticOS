@@ -4,6 +4,7 @@
 #include "font.h"
 #include "display-size.h"
 #include "display-info.h"
+#include "host-display.h"
 #include "display-timing.h"
 #include "display-color.h"
 #include "display-motion.h"
@@ -98,6 +99,9 @@ static size_t magnifier_capacity;
 
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
+static bool host_fullscreen;
+#define FBIO_AGENTICOS_HOST_FULLSCREEN _IO('F', 0xe4)
+bool linux_host_fullscreen_supported(void) { return host_fullscreen; }
 enum InputKeyState {
   INPUT_KEY_UP, INPUT_KEY_FORWARDED, INPUT_KEY_MOUSE, INPUT_KEY_WAITING, INPUT_KEY_REJECTED,
   INPUT_KEY_MODIFIER, INPUT_KEY_CHORD
@@ -2173,6 +2177,8 @@ int main(int argc, char **argv) {
   map_y = calloc(var.yres, sizeof *map_y);
   if (!map_x || !map_y)
     die("calloc");
+  host_fullscreen = !strncmp(fix.id,"AgenticOS fbdev",sizeof fix.id)
+    && ioctl(fb, FBIO_AGENTICOS_HOST_FULLSCREEN, 0) == 0;
   for (unsigned x = 0; x < var.xres; x++)
     map_x[x] = (uint64_t)(angle == 90 || angle == 180 ? var.xres - 1 - x : x) *
                (angle % 180 ? screen.height : screen.width) / var.xres;

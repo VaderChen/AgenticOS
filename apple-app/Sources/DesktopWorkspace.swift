@@ -5,6 +5,7 @@ import AppKit
 import Observation
 import SwiftUI
 import NaturalLanguage
+import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class DesktopWorkspaceState {
@@ -27,6 +28,10 @@ final class DesktopWorkspaceState {
     private(set) var environments = [Environment]()
     private(set) var current: Environment?
     private(set) var conversation: Conversation?
+    @ObservationIgnored private var otaTask: Task<Void, Never>?
+    @ObservationIgnored private var otaOffer: DesktopOTA.Release?
+    @ObservationIgnored private var otaArchive: URL?
+    @ObservationIgnored private var otaRestart = false
     private(set) var ready = false
     private(set) var linuxDesktop: LinuxDesktopProcess?
     private(set) var installing = false
@@ -86,14 +91,16 @@ final class DesktopWorkspaceState {
     }
 
     func start(_ environment: Environment, displayMode: DesktopDisplayMode = .fallback) {
-        guard !started, environment.canStart else { return }
+        guard !started, !installing, environment.canStart else { return }
         do {
-            guard let manifest = try environment.installation.installed() else { return }
+            guard var manifest = try environment.installation.installed() else { return }
             if manifest.supportsLinuxDesktop {
                 guard let resources = DesktopInstallation.linuxResources() else {
                     notice = "目前 App 缺少 ARM64 Linux 執行層。"
                     return
                 }
+                manifest = try environment.installation.refreshBundledDesktop(manifest, resources: resources)
+                try? DesktopOTA(installation: environment.installation, resources: resources).status("idle")
                 let desktop = try LinuxDesktopProcess(installation: environment.installation, resources: resources,
                                                       displayMode: displayMode)
                 desktop.onExit = { [weak self, weak desktop] status in
@@ -108,7 +115,7 @@ final class DesktopWorkspaceState {
                 guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(result)) }
             }
             conversation = Conversation(directory: environment.installation.directory)
-            current = environment
+            current = Environment(id: environment.id, installation: environment.installation, manifest: manifest, issue: nil)
             notice = nil
         } catch {
             notice = error.localizedDescription
@@ -116,7 +123,7 @@ final class DesktopWorkspaceState {
     }
 
     func remove(_ id: UUID) {
-        guard !started, let environment = environments.first(where: { $0.id == id }) else { return }
+        guard !started, !installing, let environment = environments.first(where: { $0.id == id }) else { return }
         do {
             try environment.installation.removeFromWorkspace()
             notice = nil
@@ -158,6 +165,15 @@ final class DesktopWorkspaceState {
     }
 
     private func desktopExited(_ status: Int32) {
+        let resume = otaRestart && status == 0 ? current : nil
+        let mode = linuxDesktop?.displayMode ?? .fallback
+        let offer = otaOffer
+        let archive = otaArchive
+        otaRestart = false
+        otaTask?.cancel()
+        otaTask = nil
+        otaOffer = nil
+        otaArchive = nil
         linuxDesktop = nil
         current = nil
         ready = false
@@ -165,7 +181,82 @@ final class DesktopWorkspaceState {
         consoleOutput = nil
         conversation = nil
         notice = status == 0 ? nil : "ARM64 Linux 桌面程序已結束（\(status)）。啟動紀錄存於這套安裝的 desktop.log。"
-        reloadEnvironments()
+        if let resume, let offer, let archive, let resources = DesktopInstallation.linuxResources() {
+            installing = true
+            Task {
+                defer { try? FileManager.default.removeItem(at: archive) }
+                do {
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try resume.installation.applyDesktopUpdate(offer, archive: archive, resources: resources)
+                    }.value
+                    installing = false
+                    start(resume, displayMode: mode)
+                } catch {
+                    installing = false
+                    reloadEnvironments()
+                    notice = error.localizedDescription
+                }
+            }
+        } else {
+            if let archive { try? FileManager.default.removeItem(at: archive) }
+            reloadEnvironments()
+        }
+    }
+
+    func handleOTA(_ command: String) {
+        guard let desktop = linuxDesktop, let environment = current, let version = version,
+              let resources = DesktopInstallation.linuxResources(), otaTask == nil, !returningToSelection else { return }
+        let updater = DesktopOTA(installation: environment.installation, resources: resources)
+        if command == "restart", otaOffer != nil, otaArchive != nil {
+            otaRestart = true
+            returnToSelection()
+            return
+        }
+        if otaArchive != nil { return }
+        if command == "check" {
+            otaOffer = nil
+            otaTask = Task { [weak self, weak desktop] in
+                guard let self, let desktop else { return }
+                defer { if self.linuxDesktop === desktop { self.otaTask = nil } }
+                do {
+                    try updater.status("checking")
+                    let offered = try await updater.latest(after: version)
+                    guard self.linuxDesktop === desktop, !Task.isCancelled else { return }
+                    if let offered, let asset = offered.apple_userland {
+                        try updater.status("available", version: offered.version, token: asset.sha256, bytes: asset.size,
+                                           items: "AgenticOS ARM64")
+                        self.otaOffer = offered
+                    } else {
+                        try updater.status("current", version: version)
+                    }
+                } catch {
+                    if self.linuxDesktop === desktop && !Task.isCancelled {
+                        try? updater.status("error", error: error.localizedDescription)
+                    }
+                }
+            }
+        } else if let offer = otaOffer, let asset = offer.apple_userland, command == "apply\t" + asset.sha256 {
+            otaTask = Task { [weak self, weak desktop] in
+                guard let self, let desktop else { return }
+                defer { if self.linuxDesktop === desktop { self.otaTask = nil } }
+                do {
+                    try updater.status("downloading", version: offer.version, bytes: asset.size)
+                    let archive = try await updater.download(offer)
+                    guard self.linuxDesktop === desktop, !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: archive)
+                        return
+                    }
+                    self.otaArchive = archive
+                    try updater.status("staged", percent: 100, version: offer.version, bytes: asset.size)
+                } catch {
+                    if self.linuxDesktop === desktop && !Task.isCancelled {
+                        if let archive = self.otaArchive { try? FileManager.default.removeItem(at: archive) }
+                        self.otaArchive = nil
+                        try? updater.status("error", error: error.localizedDescription)
+                    }
+                }
+            }
+        }
     }
 
     func post(_ type: UInt8, _ text: String = "") {
@@ -239,11 +330,14 @@ struct DesktopWorkspace: View {
     @State private var pendingVoicePrompt: (text: String, onHome: Bool)?
     @State private var speaking = false
     @State private var pendingDeletion: DesktopWorkspaceState.Environment?
+    @State private var importingApp = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
     @State private var displayPoints = CGSize.zero
     #if os(macOS)
     @State private var toolbarHeight: CGFloat = 0
+    @State private var desktopWindowNumber: Int?
+    @State private var desktopFullscreen = false
     #endif
     #if os(iOS)
     @State private var nativePixelScale: CGFloat?
@@ -269,7 +363,7 @@ struct DesktopWorkspace: View {
         return DesktopDisplayMode(points: displayPoints, scale: nativePixelScale ?? displayScale)
         #else
         var area = displayPoints
-        area.height -= toolbarHeight
+        if !desktopFullscreen { area.height -= toolbarHeight }
         return DesktopDisplayMode(points: area, scale: displayScale)
         #endif
     }
@@ -278,7 +372,7 @@ struct DesktopWorkspace: View {
         VStack(spacing: 0) {
             if state.started {
                 #if os(macOS)
-                desktopToolbar
+                if !desktopFullscreen { desktopToolbar }
                 DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, onTick: update, onAttach: attached)
                     .overlay { if !state.ready { BootSplashView() } }
                     .overlay(alignment: .top) { voiceBanner }
@@ -346,6 +440,27 @@ struct DesktopWorkspace: View {
                     .padding(10)
             }
         }
+        .fileImporter(isPresented: $importingApp, allowedContentTypes: [UTType(filenameExtension: "aosapp") ?? .data]) { result in
+            switch result {
+            case .success(let url):
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let file = try FileHandle(forReadingFrom: url)
+                    defer { try? file.close() }
+                    guard let bytes = try file.read(upToCount: 32769), bytes.count <= 32768,
+                          let manifest = String(data: bytes, encoding: .utf8) else {
+                        state.post(UInt8(ascii: "S"), "app_error")
+                        return
+                    }
+                    postAppLibrary(0x0f, manifest)
+                } catch {
+                    state.post(UInt8(ascii: "S"), "app_error")
+                }
+            case .failure:
+                state.post(UInt8(ascii: "S"), "app_error")
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             #if os(iOS)
@@ -365,6 +480,16 @@ struct DesktopWorkspace: View {
             #endif
         }
         #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { notification in
+            if let number = desktopWindowNumber, (notification.object as? NSWindow)?.windowNumber == number {
+                desktopFullscreen = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { notification in
+            if let number = desktopWindowNumber, (notification.object as? NSWindow)?.windowNumber == number {
+                desktopFullscreen = false
+            }
+        }
         .background(alignment: .top) {
             desktopToolbar.hidden()
                 .background {
@@ -543,16 +668,29 @@ struct DesktopWorkspace: View {
                 .accessibilityIdentifier("desktop-model-settings")
             Button("啟動選單", systemImage: "square.grid.2x2") { state.returnToSelection() }
                 .disabled(state.returningToSelection || state.conversation?.sending == true)
-            #if os(iOS)
-            Button("全螢幕", systemImage: "arrow.up.left.and.arrow.down.right") { showDesktopControls = false }
+            Button("全螢幕", systemImage: "arrow.up.left.and.arrow.down.right") { setDesktopFullscreen(true) }
                 .accessibilityIdentifier("hide-desktop-controls")
-            #endif
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
+    private func setDesktopFullscreen(_ fullscreen: Bool) {
+        #if os(macOS)
+        guard let number = desktopWindowNumber, let window = NSApp.window(withWindowNumber: number),
+              window.styleMask.contains(.fullScreen) != fullscreen else { return }
+        window.toggleFullScreen(nil)
+        #else
+        showDesktopControls = !fullscreen
+        #endif
+    }
+
     #if os(macOS)
     private func attached(_ canvas: DesktopCanvas) {
+        Task { @MainActor [weak canvas] in
+            guard let window = canvas?.window else { return }
+            desktopWindowNumber = window.windowNumber
+            desktopFullscreen = window.styleMask.contains(.fullScreen)
+        }
         #if DEBUG
         smoke?.run(canvas: canvas, state: state)
         #endif
@@ -607,12 +745,26 @@ struct DesktopWorkspace: View {
                 toggleVoice(language: text, send: type == 63, onHome: type == 63)
             case 7: // HOME_PLAYBACK
                 playReply(stop: text == "stop")
+            case UInt8(HOST_FULLSCREEN_FRAME) where state.linuxDesktop != nil && text == "exit":
+                setDesktopFullscreen(false)
+            case UInt8(HOST_OTA_FRAME):
+                state.handleOTA(text)
+            case 70, 73, 76, 87, 90, 0x0f, 0x11, 0x18, 121:
+                if state.linuxDesktop != nil { postAppLibrary(type, text) }
+            case 89 where state.linuxDesktop != nil && text.isEmpty:
+                importingApp = true
             case 65, 88:
                 state.post(80, "0") // P
                 state.notice = "這項功能尚未接上 Apple 使用者空間。"
             default:
                 break
             }
+        }
+    }
+
+    private func postAppLibrary(_ type: UInt8, _ text: String) {
+        if state.linuxDesktop?.send(["app-library", Int(type), text, voiceLanguage]) != true {
+            state.post(UInt8(ascii: "S"), "app_error")
         }
     }
 

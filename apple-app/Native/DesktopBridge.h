@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include "../../kernel/boot-splash.h"
 #include "../../linux/display-size.h"
+#include "../../linux/host-display.h"
 
 enum { AOS_DESKTOP_WIDTH = 1024, AOS_DESKTOP_HEIGHT = 768, AOS_FRAME_LIMIT = 16384 };
 enum { AOS_PANEL_MAX_EDGE = 4096, AOS_PANEL_MAX_PIXELS = 4096 * 2160 };

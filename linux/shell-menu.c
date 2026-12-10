@@ -19,6 +19,7 @@
 #include "graphics/client.h"
 #include "graphics/damage.h"
 #include "icons.h"
+#include "host-display.h"
 #include "input-text.h"
 #include "keyboard.h"
 #include "network-status.h"
@@ -55,7 +56,7 @@ enum { MENU_ABOUT, MENU_SETTINGS, MENU_CONVERSATION, MENU_DESKTOP, MENU_SWITCHER
        MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
-       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER };
+       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
@@ -77,7 +78,7 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_POWER_ACTIONS, IC_POWER},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
-enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_POWER+1 };
+enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_EXIT_FULLSCREEN+1 };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_CONVERSATION,MENU_DESKTOP,MENU_QUICK_LAUNCH,
   MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_APPLICATIONS,MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
 static const int menu_workspace[] = {MENU_BACK,MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
@@ -199,8 +200,18 @@ struct MenuLayout {
   struct ScrollBar bar;
 };
 
+static int menu_count(void) {
+  return menu_pages[menu.page].count + (menu.page == MENU_ROOT && linux_host_fullscreen_supported());
+}
+
+static int menu_item(int row) {
+  if (menu.page == MENU_ROOT && linux_host_fullscreen_supported() && row >= LENGTH(menu_root)-1)
+    return row == LENGTH(menu_root)-1 ? MENU_EXIT_FULLSCREEN : MENU_POWER;
+  return menu_pages[menu.page].items[row];
+}
+
 static struct MenuLayout menu_layout(int height) {
-  const int count = menu_pages[menu.page].count;
+  const int count = menu_count();
   int available = height-MENU_Y-2*MENU_PAD-4;
   int row = available/count;
   if (row < MENU_MIN_ROW) row = MENU_MIN_ROW;
@@ -427,7 +438,7 @@ void shell_draw_menu(int height) {
   rounded(box.x,box.y,box.w,box.h,11,0xf7f8fb);
   for (int offset = 0; offset < layout.list.rows; ++offset) {
     int index = (int)menu.first+offset;
-    int i = menu_pages[menu.page].items[index];
+    int i = menu_item(index);
     struct ControlRect row = list_view_row(layout.list,offset);
     bool selected = index == menu.selection;
     bool enabled = menu_item_enabled(i);
@@ -454,6 +465,7 @@ void shell_draw_menu(int height) {
     else if (i == MENU_SHOW_DESKTOP) title = tr(restoring ? T_windows_restore : T_show_desktop);
     else if (i == MENU_SHORTCUTS) title = tr(T_shortcuts_title);
     else if (i == MENU_RECENT_FILES) title = tr(T_files_recent);
+    else if (i == MENU_EXIT_FULLSCREEN) title = tr(T_exit_fullscreen);
     else title = window_title(system_items[i].id);
     row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
     if (i == MENU_BACK || i == MENU_SETTINGS || i == MENU_DESKTOP || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
@@ -471,9 +483,9 @@ static void change_menu_page(enum MenuPage page,int selection) {
   desktop_invalidate();
 }
 static void select_menu(int index) {
-  if (index < 0 || index >= menu_pages[menu.page].count) { shell_menu_close(); return; }
+  if (index < 0 || index >= menu_count()) { shell_menu_close(); return; }
   int row = index;
-  index = menu_pages[menu.page].items[index];
+  index = menu_item(index);
   if (index == MENU_BACK) { change_menu_page(MENU_ROOT,menu.parent_selection); return; }
   if (index >= MENU_GROUP_BASE) {
     menu.parent_selection = row;
@@ -488,6 +500,7 @@ static void select_menu(int index) {
     else if (index == MENU_SHOW_DESKTOP) windows_desktop_toggle();
     else if (index == MENU_SHORTCUTS) linux_open_shortcuts();
     else if (index == MENU_RECENT_FILES) linux_open_recent_files();
+    else if (index == MENU_EXIT_FULLSCREEN) send_frame((char)HOST_FULLSCREEN_FRAME,"exit");
     else linux_open_panel(system_items[index].id);
   }
 }
@@ -603,7 +616,7 @@ bool shell_menu_key(unsigned key, bool down) {
   }
   if (key == KEY_RIGHT) {
     if (!menu.press.active && !menu.scroll.dragging && menu.selection >= 0 &&
-        menu_pages[menu.page].items[menu.selection] >= MENU_GROUP_BASE) select_menu(menu.selection);
+        menu_item(menu.selection) >= MENU_GROUP_BASE) select_menu(menu.selection);
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -613,7 +626,7 @@ bool shell_menu_key(unsigned key, bool down) {
   }
   if (!layout.list.rows || menu.press.active || menu.scroll.dragging) return true;
   int selected = menu.selection;
-  const int count = menu_pages[menu.page].count;
+  const int count = menu_count();
   switch (key) {
   case KEY_HOME: selected = 0; break;
   case KEY_END: selected = count-1; break;

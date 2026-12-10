@@ -11,6 +11,7 @@ import mmap as host_mmap
 import os
 import posixpath
 import select
+import socket
 import stat
 import struct
 import sys
@@ -32,7 +33,7 @@ from native_memory import (DIRECT_IO_MIN, HOST_PAGE_SIZE, NativeMemory, Register
                            borrow_guest_buffers, enable_linux_clocks, linux_clock_calls, ram_view,
                            snapshot_private_pages)
 from network import InterfaceSocket, LinuxNetwork, RouteSocket, SocketState, SocketWait, linux_errno, poll_host
-from sound import PcmStream, SoundCard, SoundControl
+from sound import CONTROL, PcmStream, SoundCard, SoundControl
 from signals import SIGILL, SignalState
 from terminal import PTS, PtyEnd, TerminalContext, TerminalTable
 from guest_shell import install_shell
@@ -156,6 +157,11 @@ class LinuxProcess:
         self.wire = wire
         self.diagnostics = diagnostics if diagnostics is not None else sys.stderr
         self.cwd = "/opt/agenticos"
+        self.executable_path = parent.executable_path if parent else ""
+        self.app_library = None
+        self.app_library_input = bytearray()
+        self.app_library_output = bytearray()
+        self.app_library_language = None
         self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.uc.hook_add(UC_HOOK_INTR, self.interrupt)
         if enable_linux_clocks is not None and not trace and os.getenv("AGENTICOS_PYTHON_CLOCK") != "1":
@@ -207,7 +213,7 @@ class LinuxProcess:
                       49: self.chdir, 50: self.fchdir, 55: self.fchown, 56: self.openat, 57: self.close, 59: self.pipe2,
                       61: self.getdents,
                       62: self.seek, 63: self.read, 64: self.write, 65: self.readv, 66: self.writev,
-                      67: self.pread, 68: self.pwrite, 73: self.ppoll, 79: self.statat,
+                      67: self.pread, 68: self.pwrite, 73: self.ppoll, 78: self.readlinkat, 79: self.statat,
                       80: self.fstat, 82: self.sync, 83: self.sync, 93: self.exit, 94: self.exit_group,
                       96: self.set_tid_address, 98: self.futex, 99: self.set_robust_list,
                       101: self.nanosleep, 113: self.clock_gettime, 114: self.clock_getres, 115: self.clock_nanosleep,
@@ -231,6 +237,12 @@ class LinuxProcess:
             self.processes[pid] = self
 
     def load(self, binary, arguments, environment=None, executable=None):
+        if executable is None:
+            try:
+                executable = "/" + binary.relative_to(self.root).as_posix()
+            except ValueError:
+                executable = arguments[0]
+        self.executable_path = executable
         if binary.stat().st_size > 128 * 1024 * 1024:
             raise ValueError("ELF 主程式超出大小限制")
         data = binary.read_bytes()
@@ -460,7 +472,7 @@ class LinuxProcess:
             return 0
         if self.graphics and path in GRAPHICS_WORKERS:
             return 0
-        if path in self.audio.nodes or self.audio.stat(path):
+        if self.audio.node(path) is not None or self.audio.stat(path):
             return -30 if mode & 2 and path.startswith("/proc/") else 0
         if path == PTS[:-1] or self.terminals.info(path, self):
             return 0
@@ -493,7 +505,7 @@ class LinuxProcess:
                 device.close()
                 os.close(device.reader)
                 raise
-        node = self.audio.nodes.get(path)
+        node = self.audio.node(path)
         if isinstance(node, SoundControl) and flags & 0x10000:
             return -errno.ENOTDIR
         if isinstance(node, SoundControl):
@@ -911,7 +923,7 @@ class LinuxProcess:
             return terminal
         if path == PTS[:-1]:
             return self.file_stat(File(path, -1, entries=self.terminals.entries()))
-        node = self.audio.nodes.get(path)
+        node = self.audio.node(path)
         sound_info = self.audio.stat(path)
         if sound_info is not None:
             return sound_info
@@ -952,6 +964,22 @@ class LinuxProcess:
 
     def statat(self, fd, name, destination, flags, *_):
         return self.stat_result(self.path_stat(fd, name, flags), destination)
+
+    def readlinkat(self, fd, name, destination, count, *_):
+        if count == 0:
+            return -errno.EINVAL
+        path = self.path(fd, name)
+        if path in ("/proc/self/exe", f"/proc/{self.pid}/exe") and self.executable_path:
+            target = os.fsencode(self.executable_path)
+        elif path == "/proc/asound/AgenticOS" and self.audio.node(CONTROL) is not None:
+            target = b"card0"
+        else:
+            parent, leaf = posixpath.split(path)
+            target = os.fsencode(os.readlink(self.host_path(parent) / leaf))
+        target = target[:count]
+        if target:
+            self.uc.mem_write(destination, target)
+        return len(target)
 
     def fstat(self, fd, destination, *_):
         return self.stat_result(self.file_stat(self.descriptor(fd)), destination)
@@ -1157,13 +1185,28 @@ class LinuxProcess:
         return 0
 
     def socketpair(self, family, kind, protocol, output, *_):
+        socket_type = kind & ~(O_CLOEXEC | O_NONBLOCK)
+        cloexec = bool(kind & O_CLOEXEC)
+        nonblocking = bool(kind & O_NONBLOCK)
+        if (family, socket_type, protocol) == (1, 1, 0):
+            first, second = socket.socketpair()
+            opened = []
+            with first, second:
+                try:
+                    for endpoint in (first, second):
+                        opened.append(self.network.register(endpoint, SocketState(family, 1, 0, nonblocking), cloexec))
+                    self.put(output, "<ii", *opened)
+                except BaseException:
+                    for descriptor in opened:
+                        self.close(descriptor)
+                    raise
+            return 0
         transfer = self.graphics_transfer
-        if not transfer or not transfer.address or (family, kind & ~0x80000, protocol) != (1, 5, 0):
+        if not transfer or not transfer.address or (family, socket_type, protocol) != (1, 5, 0):
             return -97
         if len(self.files) > 1022:
             return -24
         connection = GraphicsSocket(transfer, self.graphics)
-        cloexec = bool(kind & O_CLOEXEC)
         client = self.new_fd(File("graphics-client", -1, device=connection, cloexec=cloexec))
         worker = self.new_fd(File("graphics-worker", -1, device=connection, cloexec=cloexec))
         try:
@@ -1803,13 +1846,91 @@ class LinuxProcess:
             self.uc.emu_stop()
         return ready
 
+    def display_message(self, kind, text):
+        payload = text.encode()
+        os.write(self.wire, struct.pack("<2sBH", b"\xa5\x5a", kind, len(payload)) + payload)
+
+    def start_app_library(self):
+        if len(self.processes) >= 32:
+            raise OSError("Linux process limit reached")
+        entry = "/opt/agenticos/agenticos"
+        pid = next(self.identifiers)
+        worker = self.new_process(pid, 1)
+        host, endpoint = socket.socketpair()
+        try:
+            with endpoint:
+                fd = worker.network.register(endpoint, SocketState(1, 1, 0, False), False)
+            worker.descriptors[0] = worker.descriptors.pop(fd)
+            worker.load(worker.host_path(entry), [entry, "--apple-app-library"])
+            host.setblocking(False)
+        except (OSError, UcError, ValueError):
+            host.close()
+            worker.close_process()
+            raise
+        self.processes[pid] = worker
+        self.app_library = host
+        self.app_library_language = None
+
+    def post_app_library(self, kind, text, language):
+        payload = text.encode()
+        if len(payload) > (32768 if kind == 15 else 16384):
+            return
+        try:
+            if self.app_library is None:
+                self.start_app_library()
+            if len(self.app_library_input) + len(payload) > 131072:
+                raise OSError("application library queue full")
+            if self.app_library_language != language:
+                encoded = language.encode()
+                self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", ord("G"), len(encoded)) + encoded)
+                self.app_library_language = language
+            self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", kind, len(payload)) + payload)
+        except (OSError, UcError, ValueError) as error:
+            print(f"app library: {error}", file=self.diagnostics, flush=True)
+            self.display_message(ord("S"), "app_error")
+
+    def poll_app_library(self, wait_host):
+        if self.app_library is None:
+            return
+        try:
+            if self.app_library_input:
+                try:
+                    written = self.app_library.send(self.app_library_input)
+                    del self.app_library_input[:written]
+                except BlockingIOError:
+                    pass
+            try:
+                reply = self.app_library.recv(65536)
+            except BlockingIOError:
+                reply = None
+            if reply:
+                self.app_library_output.extend(reply)
+                while len(self.app_library_output) >= 5:
+                    magic, _, length = struct.unpack_from("<2sBH", self.app_library_output)
+                    if magic != b"\xa5\x5a" or length > 16384:
+                        raise OSError("invalid application library frame")
+                    end = 5 + length
+                    if len(self.app_library_output) < end:
+                        break
+                    self.message_input.extend(self.app_library_output[:end])
+                    del self.app_library_output[:end]
+                    self.poll_generation += 1
+            if reply == b"":
+                raise EOFError
+            wait_host[self.app_library.fileno()] = select.POLLIN | (select.POLLOUT if self.app_library_input else 0)
+        except (OSError, EOFError):
+            self.app_library.close()
+            self.app_library = None
+            self.app_library_input.clear()
+            self.app_library_output.clear()
+
     def read_control(self):
         try:
             data = os.read(self.control, 32768)
         except BlockingIOError:
             return
         if not data:
-            self.status = 0
+            self.poweroff()
             return
         self.control_input.extend(data)
         if b"\n" not in data:
@@ -1838,7 +1959,9 @@ class LinuxProcess:
                             # 先讓桌面讀完字元，再由 evdev 送出 Enter。
                             self.enter_after.append(self.serial_consumed + len(self.message_input))
             elif kind == "exit":
-                self.status = 0
+                self.poweroff()
+            elif kind == "app-library":
+                self.post_app_library(*values)
             elif kind == "diagnostic":
                 print(str(values[0])[:512], file=self.diagnostics, flush=True)
             elif kind == "display-refresh":
@@ -1963,6 +2086,7 @@ class LinuxProcess:
             ran = False
             wait_host = {}
             wake_at = self.mesa.service_fences(wait_host)
+            leader.poll_app_library(wait_host)
             for process in tuple(self.processes.values()):
                 # 快照未完成時，只讓已核對翻頁協定的桌面執行緒繼續執行。
                 if process is not leader and leader.frame_snapshot_pending:
@@ -2043,6 +2167,8 @@ class LinuxProcess:
             self.pending_exec = None
 
     def shutdown(self):
+        if self.app_library is not None:
+            self.app_library.close()
         for process in tuple(self.processes.values()):
             process.close_process()
         self.processes.clear()
@@ -2119,6 +2245,7 @@ def main():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--height", type=int, default=768)
+    parser.add_argument("--apple-host", action="store_true")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
@@ -2126,6 +2253,7 @@ def main():
         parser.error("framebuffer 解析度超出支援範圍")
     print(f"display_framebuffer width={args.width} height={args.height}", file=sys.stderr)
     process = LinuxProcess(args.root, args.profile, args.trace, width=args.width, height=args.height)
+    process.framebuffer.apple_host = args.apple_host
     source = process.host_path(args.arguments[0])
     try:
         if args.arguments[0] == "/opt/agenticos/agenticos-desktop":

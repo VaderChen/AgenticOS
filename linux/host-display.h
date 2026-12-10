@@ -1,0 +1,5 @@
+#pragma once
+#include <stdbool.h>
+
+enum { HOST_FULLSCREEN_FRAME = 0x82, HOST_OTA_FRAME = 0x83 };
+bool linux_host_fullscreen_supported(void);

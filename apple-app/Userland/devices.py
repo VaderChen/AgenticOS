@@ -32,6 +32,7 @@ class Framebuffer:
                     self.memory = mmap.mmap(output.fileno(), self.mapping_size)
             self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.memory))
         self.present = present
+        self.apple_host = present is not None
         self.refresh = 0
 
     def flip(self, overlap):
@@ -67,6 +68,8 @@ class Framebuffer:
             struct.pack_into("<I", info, 36, 2)  # FB_VISUAL_TRUECOLOR
             struct.pack_into("<I", info, 48, self.stride)
             return info
+        if request == 0x46e4 and self.apple_host:
+            return b""
         if request == 0x4611:  # FBIOBLANK
             return b""
         raise OSError(errno.ENOTTY, "fbdev ioctl")

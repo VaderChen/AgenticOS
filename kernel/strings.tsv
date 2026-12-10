@@ -2609,3 +2609,6 @@ memory_backup_saved	Backup saved in Documents/AgenticOS Reports	備份已存入 
 memory_backup_locate_failed	Could not show the backup in Files.	無法在檔案管理員中顯示備份。	ファイルでバックアップを表示できませんでした。	파일에서 백업을 표시하지 못했습니다.
 files_view_icons	Show as icons	切換為圖示檢視	アイコン表示に切り替える	아이콘 보기로 전환
 files_view_list	Show as list	切換為詳細清單	リスト表示に切り替える	목록 보기로 전환
+exit_fullscreen	Exit full screen	離開全螢幕	フルスクリーンを終了	전체 화면 종료
+ota_staged	Update downloaded	更新已下載	更新をダウンロードしました	업데이트를 다운로드했습니다
+ota_staged_note	Restart to install the downloaded update.	重新開機即可安裝已下載的更新。	ダウンロードした更新をインストールするには再起動してください。	다운로드한 업데이트를 설치하려면 다시 시작하세요.

@@ -124,6 +124,12 @@ impl Api {
             stop,
         })
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn local_only() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        Self { issuer: String::new(), resource: String::new(), client: Http::local_only(stop.clone()), stop }
+    }
     fn tokens(&self, form: &[(&str, &str)]) -> Result<Tokens> {
         let r = self.client.send(|c| {
             c.post(format!("{}/api/accounts/oauth/token", self.issuer))
