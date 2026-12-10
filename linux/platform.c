@@ -1611,8 +1611,13 @@ static void apply_pending_panel(uint64_t current) {
         ioctl(inputs[i].fd, EVIOCGABS(ABS_Y), &inputs[i].ay);
         inputs[i].valid_x = inputs[i].valid_y = false;
       }
+      if (graphics_start(screen.width,screen.height,var.xres,var.yres,current)) {
+        /* 快速後端可能已送出就緒訊息。先取用已到達的回覆，讓新尺寸的首幀也能走硬體合成。 */
+        struct pollfd startup = {graphics_event_fd(), POLLIN, 0};
+        if (poll(&startup, 1, 0) > 0)
+          graphics_event_poll(now(), startup.revents, true);
+      }
       linux_desktop_relayout();
-      graphics_start(screen.width,screen.height,var.xres,var.yres,current);
       fprintf(stderr,"display_mode_changed width=%u height=%u\n",var.xres,var.yres);
       return;
     }

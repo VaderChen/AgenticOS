@@ -201,8 +201,9 @@ final class LocalModels {
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 let total = Progress(totalUnitCount: model.downloadBytes)
                 progress = total
+                var verifiedFiles = [String: VerifiedWeight]()
                 if model.usesNeuralEngine {
-                    try await downloadNeuralFiles(model, to: temporary, progress: total)
+                    verifiedFiles = try await downloadNeuralFiles(model, to: temporary, progress: total)
                 } else {
                     try await downloadFile(URLRequest(url: model.source(for: model.weight)), weight: model.weight,
                                            to: temporary, progress: total)
@@ -216,7 +217,7 @@ final class LocalModels {
                 installed.insert(model.id)
                 if model.usesNeuralEngine {
                     preparing = true
-                    try await LocalInference.shared.prepareNeuralModel(model, directory: target)
+                    try await LocalInference.shared.prepareNeuralModel(model, directory: target, verifiedFiles: verifiedFiles)
                 }
                 completion()
             } catch {
@@ -225,7 +226,7 @@ final class LocalModels {
         }
     }
 
-    private func downloadNeuralFiles(_ model: LocalModel, to directory: URL, progress: Progress) async throws {
+    private func downloadNeuralFiles(_ model: LocalModel, to directory: URL, progress: Progress) async throws -> [String: VerifiedWeight] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let prefix = LocalModel.vocabularyPrefix
         let vocabulary = directory.appending(path: LocalModel.neuralVocabulary.path)
@@ -239,16 +240,20 @@ final class LocalModels {
         tokens.replaceSubrange(8..<16, with: repeatElement(UInt8(0), count: 8))
         tokens.append(Data(count: Int(LocalModel.neuralVocabulary.bytes) - tokens.count))
         try tokens.write(to: vocabulary, options: .atomic)
-        try await Self.verify(vocabulary, LocalModel.neuralVocabulary)
+        let verifiedVocabulary = try await Self.verify(vocabulary, LocalModel.neuralVocabulary).receipt
+        var receipts = [LocalModel.neuralVocabulary.path: verifiedVocabulary]
         for weight in model.files {
             let file = directory.appending(path: weight.path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try await downloadFile(URLRequest(url: model.source(for: weight)), weight: weight, to: file, progress: progress)
+            receipts[weight.path] = try await downloadFile(URLRequest(url: model.source(for: weight)),
+                                                         weight: weight, to: file, progress: progress)
         }
+        return receipts
     }
 
+    @discardableResult
     private func downloadFile(_ request: URLRequest, weight: LocalModel.Weight, to file: URL,
-                              progress: Progress) async throws {
+                              progress: Progress) async throws -> VerifiedWeight {
         checking = false
         let transfer = ModelTransfer(destination: file, bytes: weight.bytes, range: request.value(forHTTPHeaderField: "Range"))
         progress.addChild(transfer.progress, withPendingUnitCount: weight.bytes)
@@ -256,7 +261,7 @@ final class LocalModels {
         transfer.progress.completedUnitCount = weight.bytes
         try Task.checkCancellation()
         checking = true
-        try await Self.verify(file, weight)
+        return try await Self.verify(file, weight).receipt
     }
 
     func cancelDownload() { if !preparing { transfer?.cancel() } }

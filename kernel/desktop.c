@@ -351,6 +351,7 @@ static uint64_t orb_at, orb_sample, temp_until;
 #ifdef AGENTICOS_LINUX
 static uint64_t desktop_frame_at, orb_level_at;
 static unsigned desktop_refresh;
+static bool host_display_visible = true, desktop_observed = true;
 static bool quick_ask_pending;
 #endif
 static uint32_t orb_seed;
@@ -2051,6 +2052,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = character_view_wait(now, idle_ms);
     idle_ms = calculator_wait(idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
+    if (!desktop_observed) return idle_ms;
     unsigned paint_ms = activity_wait(now, idle_ms);
     paint_ms = input_caret_wait(now, paint_ms);
     if (dirty || moved || status_dirty || layer_refresh_pending || retained_damage.count || windows_locker_animating() ||
@@ -5011,6 +5013,13 @@ edit_draft:
 }
 void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
+    if (type == (char)HOST_DISPLAY_VISIBILITY_FRAME) {
+        if (linux_host_fullscreen_supported()) {
+            if (same(text,"hidden")) host_display_visible = false;
+            else if (same(text,"visible")) host_display_visible = true;
+        }
+        return;
+    }
     // 背景計畫清單只在活動標記改變時通知 Widget 與狀態列。
     if (type == '[' || type == ']') {
         plan_view_frame(type,text);
@@ -5443,6 +5452,21 @@ static void present_screen(void) {
     }
     deliver_desktop_messages();
     if (screen_guard_active()) color_meter_cancel(false);
+    // 即使宿主視窗不可見，錄影和遠端桌面仍需要完整畫面。
+    // 宿主收到桌面就緒訊息後才會掛上畫布。首幀也要走完整繪圖流程。
+    bool observed = !announced || host_display_visible || vnc_share_capturing() ||
+                    yourdesk_host_capturing() || screenshot_pending() || screenshot_saving() || power_waiting();
+    if (observed != desktop_observed) {
+        desktop_observed = observed;
+        if (!observed) wallpaper_set_active(false,width,height);
+        debug(observed ? "display:observed" : "display:hidden");
+        dirty = true;
+        desktop_frame_at = orb_at = 0;
+    }
+    if (!observed) {
+        startup_apps_poll();
+        return;
+    }
     unsigned refresh = linux_ui_refresh_millihertz();
     if (desktop_refresh != refresh) {
         desktop_refresh = refresh;

@@ -1,10 +1,11 @@
 // 以實際 GGUF 比對重用前綴與重新計算的回覆。參數為模型目錄 JSON 與該目錄列出的權重檔。
+// 可另提供已安裝的 Neural Engine 模型目錄，驗證兩個推論後端在同一程序內切換。
 // 在 apple-app 目錄下，將 LLAMA_FRAMEWORK_DIR 指向 llama.xcframework 內的 macOS 目錄。
 // xcrun swiftc -swift-version 5 -F "$LLAMA_FRAMEWORK_DIR" -framework llama \
 //   -Xlinker -rpath -Xlinker "$LLAMA_FRAMEWORK_DIR" \
-//   Sources/{LinuxRuntime,Conversation,ResponsesClient,LocalInference,LocalModels}.swift \
+//   Sources/{LinuxRuntime,Conversation,ResponsesClient,LocalInference,NeuralEngineInference,LocalModels}.swift \
 //   Scripts/inference-prefix-smoke.swift -o .build/inference-prefix-smoke
-// .build/inference-prefix-smoke /path/to/local-models.json /path/to/model.gguf
+// .build/inference-prefix-smoke /path/to/local-models.json /path/to/model.gguf [/path/to/neural-model-directory]
 import Foundation
 
 @main
@@ -24,8 +25,8 @@ struct InferencePrefixSmoke {
 
     private static func verify() async throws {
         let arguments = CommandLine.arguments
-        guard arguments.count == 3 else {
-            throw failure("請提供模型目錄 JSON 和 GGUF 權重檔路徑。")
+        guard (3...4).contains(arguments.count) else {
+            throw failure("請提供模型目錄 JSON、GGUF 權重檔路徑，以及選用的 Neural Engine 模型目錄。")
         }
         let catalog = try Data(contentsOf: URL(fileURLWithPath: arguments[1]))
         let weights = URL(fileURLWithPath: arguments[2])
@@ -33,6 +34,18 @@ struct InferencePrefixSmoke {
         guard let model = models.first(where: { $0.files.count == 1 && $0.weight.path == weights.lastPathComponent }) else {
             throw failure("模型目錄中找不到指定的權重檔。")
         }
+
+        func neuralReply(in directory: URL) async throws -> String {
+            guard let neural = LocalModel.available().first(where: { $0.usesNeuralEngine }) else {
+                throw failure("此裝置無法執行 Neural Engine 測試。")
+            }
+            return try await LocalInference.shared.reply(to: "只回覆「收到」。", history: [], conversation: UUID(),
+                                                         model: neural, file: directory)
+        }
+        let neuralDirectory = arguments.count == 4 ? URL(fileURLWithPath: arguments[3], isDirectory: true) : nil
+        let beforeSwitch: String?
+        if let neuralDirectory { beforeSwitch = try await neuralReply(in: neuralDirectory) }
+        else { beforeSwitch = nil }
 
         let question = "只用兩個字回答，色卡值是什麼？"
         func reply(_ history: [TranscriptEntry], _ session: UUID, prompt: String = question) async throws -> String {
@@ -64,6 +77,12 @@ struct InferencePrefixSmoke {
         guard branched == independent, branched != first else { throw failure("改寫歷史或切換對話後的回覆有誤。") }
         await LocalInference.shared.releaseContext()
         guard try await reply(blue, session) == first else { throw failure("釋放快取後的回覆不一致。") }
+        if let neuralDirectory, let beforeSwitch {
+            guard try await neuralReply(in: neuralDirectory) == beforeSwitch else {
+                throw failure("切回 Neural Engine 後，相同提問的回覆不一致。")
+            }
+            print("通過 Neural Engine、GGUF 及切回 Neural Engine 的推論測試。")
+        }
     }
 
     private static func failure(_ message: String) -> NSError {

@@ -67,6 +67,7 @@ final class LinuxDesktopProcess {
     let tracksWindow: Bool
     private var resizeSupported = false
     private var desktopReady = false
+    private var displayVisible = true
     private var requestedMode: DesktopDisplayMode?
     private var pendingMode: DesktopDisplayMode?
     private var resizeTask: Task<Void, Never>?
@@ -155,6 +156,13 @@ final class LinuxDesktopProcess {
         guard exitStatus == nil, var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
         data.append(10)
         return writeControl(data)
+    }
+
+    func setDisplayVisible(_ visible: Bool) {
+        guard visible != displayVisible else { return }
+        if send(["frame", String(UnicodeScalar(UInt8(HOST_DISPLAY_VISIBILITY_FRAME))), visible ? "visible" : "hidden"]) {
+            displayVisible = visible
+        }
     }
 
     func sendPointer(x: CGFloat, y: CGFloat, down: Bool, secondary: Bool) {

@@ -69,11 +69,9 @@ final class iPadDesktopUITests: XCTestCase {
         let desktop: XCUIElement
         let logical: CGSize
         let output: CGSize
-        let fillsScreen: Bool
 
-        init(_ desktop: XCUIElement, fillsScreen: Bool = true) {
+        init(_ desktop: XCUIElement) {
             self.desktop = desktop
-            self.fillsScreen = fillsScreen
             let dimensions = desktop.label.split { !$0.isNumber }.compactMap { Int($0) }
             XCTAssertEqual(dimensions.count, 4, desktop.label)
             logical = dimensions.count == 4 ? CGSize(width: dimensions[0], height: dimensions[1])
@@ -84,7 +82,8 @@ final class iPadDesktopUITests: XCTestCase {
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             let view = desktop.frame.size
             let horizontal = view.width / output.width, vertical = view.height / output.height
-            let scale = fillsScreen ? max(horizontal, vertical) : min(horizontal, vertical)
+            // 桌面尺寸穩定後，自動模式與畫布相符，固定模式則將完整桌面等比置中。
+            let scale = min(horizontal, vertical)
             let width = output.width * scale, height = output.height * scale
             let dx = ((view.width - width) * 0.5 + x * width / logical.width) / view.width
             let dy = ((view.height - height) * 0.5 + y * height / logical.height) / view.height
@@ -266,7 +265,7 @@ final class iPadDesktopUITests: XCTestCase {
         }
 
         func shutDownFromGuest() {
-            let coords = GuestCoordinates(desktop, fillsScreen: !app.buttons["hide-desktop-controls"].exists)
+            let coords = GuestCoordinates(desktop)
             coords.point(24, 13).tap()
             coords.point(105, 398).tap()
             coords.powerOff.tap()
@@ -276,7 +275,7 @@ final class iPadDesktopUITests: XCTestCase {
         }
 
         func run(_ command: String, expecting output: String, tapExecute: Bool) {
-            let coords = GuestCoordinates(desktop, fillsScreen: false)
+            let coords = GuestCoordinates(desktop)
             coords.networkClose.tap()
             app.buttons["desktop-console"].tap()
             app.buttons["desktop-keyboard"].tap()

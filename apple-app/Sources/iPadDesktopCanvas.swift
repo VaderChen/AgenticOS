@@ -7,12 +7,15 @@ import SwiftUI
 import UIKit
 #endif
 
-// 傳回相對於視窗的畫面寬高。Metal 繪圖和觸控都以視窗中心為基準。
-private func desktopProjection(source: CGSize, target: CGSize, fillsScreen: Bool) -> CGSize {
-    let horizontal = target.width / source.width
-    let vertical = target.height / source.height
+// 輸入座標與 Metal 圖層共用同一個等比例桌面範圍。
+func desktopPanelRect(source: CGSize, in bounds: CGRect, fillsScreen: Bool) -> CGRect {
+    guard source.width > 0, source.height > 0, !bounds.isEmpty else { return .zero }
+    let horizontal = bounds.width / source.width
+    let vertical = bounds.height / source.height
     let scale = fillsScreen ? max(horizontal, vertical) : min(horizontal, vertical)
-    return CGSize(width: scale / horizontal, height: scale / vertical)
+    let size = CGSize(width: source.width * scale, height: source.height * scale)
+    return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                  width: size.width, height: size.height)
 }
 
 final class AppleMetalFrames: @unchecked Sendable {
@@ -176,9 +179,48 @@ final class AppleDesktopPresenter {
     private var retryAfter: UInt64 = 0
     private var retryDelay: Double = 0
     var refreshPeriod = 1.0 / 60
-    var fillsScreen = false {
-        didSet {
-            if oldValue != fillsScreen { invalidate() }
+    private var rasterTarget = CGSize.zero
+    private var rasterResize: Task<Void, Never>?
+
+    func layout(in bounds: CGRect, scale: CGFloat, fillsScreen: Bool) {
+        guard !bounds.isEmpty, scale > 0 else { return }
+        let texture = video.textures[0]
+        let source = CGSize(width: texture.width, height: texture.height)
+        let area = desktopPanelRect(source: source, in: bounds, fillsScreen: fillsScreen)
+        let factor = area.width / source.width
+        let transform = CGAffineTransform(scaleX: factor, y: factor)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let newSource = layer.bounds.size != source
+        if newSource || layer.position != center || layer.affineTransform() != transform {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.bounds = CGRect(origin: .zero, size: source)
+            layer.position = center
+            layer.setAffineTransform(transform)
+            CATransaction.commit()
+        }
+
+        // 拖曳期間只改圖層的位置與比例。逐次更換 drawable 會捨棄已經畫好的影格。
+        let rasterScale = min(1, factor * scale)
+        let size = CGSize(width: max(1, (source.width * rasterScale).rounded()),
+                          height: max(1, (source.height * rasterScale).rounded()))
+        guard newSource || size != rasterTarget else { return }
+        rasterTarget = size
+        rasterResize?.cancel()
+        rasterResize = nil
+        guard layer.drawableSize != size else { return }
+        if newSource {
+            layer.drawableSize = size
+            invalidate()
+        } else {
+            // 停止縮放後才調整取樣解析度，小視窗不必持續繪製整張 4K 貼圖。
+            rasterResize = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let self else { return }
+                layer.drawableSize = size
+                rasterResize = nil
+                invalidate()
+            }
         }
     }
 
@@ -279,9 +321,8 @@ final class AppleDesktopPresenter {
         guard !suspended, canPresent(), let drawable, let pipeline, let command = commands?.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         // 等待 drawable 時，只有即時更新可以換成較新的畫格。
@@ -297,10 +338,7 @@ final class AppleDesktopPresenter {
             }
         }
         let source = video.textures[Int(slot)]
-        let projection = desktopProjection(source: CGSize(width: source.width, height: source.height),
-                                           target: CGSize(width: drawable.texture.width, height: drawable.texture.height),
-                                           fillsScreen: fillsScreen)
-        var extent = SIMD2(Float(projection.width), Float(projection.height))
+        var extent = SIMD2<Float>(repeating: 1)
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&extent, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(source, index: 0)
@@ -390,9 +428,10 @@ final class iPadDesktopCanvas: UIView {
     var onTick: (() -> Void)?
     var onGrab: (() -> Void)?
     var onFirstFrame: (() -> Void)?
-    var fillsScreen: Bool {
-        get { presenter.fillsScreen }
-        set { presenter.fillsScreen = newValue }
+    var fillsScreen = false {
+        didSet {
+            if oldValue != fillsScreen { setNeedsLayout() }
+        }
     }
     private let desktop: LinuxDesktopProcess
     private lazy var presenter = AppleDesktopPresenter(video: desktop.video, layer: metalLayer) { [weak self] in
@@ -425,8 +464,7 @@ final class iPadDesktopCanvas: UIView {
 
     override var canBecomeFirstResponder: Bool { true }
 
-    override class var layerClass: AnyClass { CAMetalLayer.self }
-    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private let metalLayer = CAMetalLayer()
 
     init(desktop: LinuxDesktopProcess) {
         self.desktop = desktop
@@ -435,6 +473,8 @@ final class iPadDesktopCanvas: UIView {
         isOpaque = true
         isMultipleTouchEnabled = true
         backgroundColor = .black
+        clipsToBounds = true
+        layer.addSublayer(metalLayer)
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
@@ -459,6 +499,7 @@ final class iPadDesktopCanvas: UIView {
 
     @objc private func activated(_ notification: Notification) {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+        desktop.setDisplayVisible(true)
         presenter.resume()
         nextRefreshSample = 0
         refresh()
@@ -466,6 +507,7 @@ final class iPadDesktopCanvas: UIView {
 
     @objc private func deactivated(_ notification: Notification) {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+        desktop.setDisplayVisible(false)
         presenter.suspend()
         displayLink?.isPaused = true
         releaseKeys()
@@ -477,7 +519,8 @@ final class iPadDesktopCanvas: UIView {
         displayLink?.invalidate()
         displayLink = nil
         presenter.suspend()
-        guard let screen = window?.windowScene?.screen else {
+        guard let scene = window?.windowScene else {
+            desktop.setDisplayVisible(false)
             releaseKeys()
             finishPointer()
             contacts.removeAll()
@@ -486,6 +529,8 @@ final class iPadDesktopCanvas: UIView {
             desktop.onDisplayModeChanged = nil
             return
         }
+        let screen = scene.screen
+        desktop.setDisplayVisible(scene.activationState == .foregroundActive)
         nextRefreshSample = 0
         samplesRemaining = 3
         keepsHighRefreshRate = screen.maximumFramesPerSecond > 60
@@ -517,6 +562,7 @@ final class iPadDesktopCanvas: UIView {
         updateAccessibilityLabel()
         desktop.video.updates.setEventHandler { [weak self] in self?.refresh() }
         presenter.useVideo(desktop.video)
+        setNeedsLayout()
     }
 
     private func reportRefresh(_ millihertz: Int) {
@@ -544,14 +590,8 @@ final class iPadDesktopCanvas: UIView {
         super.layoutSubviews()
         let scale = desktopPixelScale
         if window != nil { desktop.viewportChanged(points: bounds.size, scale: scale) }
-        if metalLayer.contentsScale != scale { metalLayer.contentsScale = scale }
-        let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
-        if size != metalLayer.drawableSize {
-            metalLayer.drawableSize = size
-            presenter.invalidate()
-        } else {
-            presenter.drawLatest()
-        }
+        presenter.layout(in: bounds, scale: scale, fillsScreen: fillsScreen)
+        presenter.drawLatest()
     }
 
     private func refresh() {
@@ -565,12 +605,16 @@ final class iPadDesktopCanvas: UIView {
         presenter.drawLatest()
     }
 
+    private var panelRect: CGRect {
+        desktopPanelRect(source: desktop.displayMode.size, in: bounds, fillsScreen: fillsScreen)
+    }
+
     private func sendPointer(_ position: CGPoint, down: Bool, secondary: Bool = false) {
-        let target = metalLayer.drawableSize
-        guard !bounds.isEmpty, target.width > 0, target.height > 0 else { return }
-        let projection = desktopProjection(source: desktop.displayMode.size, target: target, fillsScreen: fillsScreen)
-        let x = 0.5 + (position.x - bounds.midX) / (bounds.width * projection.width)
-        let y = 0.5 + (position.y - bounds.midY) / (bounds.height * projection.height)
+        let area = panelRect
+        // 已從桌面開始的拖曳即使越界，也要讓客體收到放開事件。
+        guard !area.isEmpty, pointerTouch != nil || area.contains(position) else { return }
+        let x = (position.x - area.minX) / area.width
+        let y = (position.y - area.minY) / area.height
         desktop.sendPointer(x: x, y: y, down: down, secondary: secondary)
     }
 
@@ -612,8 +656,9 @@ final class iPadDesktopCanvas: UIView {
             updateGrab()
             return
         }
-        pointerTouch = touch
         pointerOrigin = touch.location(in: self)
+        guard panelRect.contains(pointerOrigin) else { return }
+        pointerTouch = touch
         if onGrab != nil && touch.type == .direct {
             // 讓同一批落下的手指先到齊，快速的單指點放與拖曳仍可立即送出。
             pendingPress = Task { [weak self] in
@@ -660,7 +705,12 @@ final class iPadDesktopCanvas: UIView {
 
     @objc private func pointerScrolled(_ recognizer: UIPanGestureRecognizer) {
         if recognizer.state == .began { scrollOffset = 0 }
-        let distance = recognizer.translation(in: self).y - scrollOffset
+        let translation = recognizer.translation(in: self).y
+        guard panelRect.contains(recognizer.location(in: self)) else {
+            scrollOffset = translation
+            return
+        }
+        let distance = translation - scrollOffset
         let lines = Int(distance / 16)
         if lines != 0 {
             scrollOffset += CGFloat(lines) * 16

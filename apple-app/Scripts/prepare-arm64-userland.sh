@@ -83,13 +83,15 @@ for binary in "$temp/extractor/apk" "$temp/extractor/"*.dylib "$temp/unicorn/lib
 done
 "$temp/extractor/apk" --keys-dir "$temp/keys" verify "$desktop" "$fonts"
 
-"$python" - "$temp" "$version" "$(basename "$desktop")" "$(basename "$fonts")" <<'PY'
+"$python" - "$temp" "$version" "$(basename "$desktop")" "$(basename "$fonts")" "$source_root/dist/OTA/releases/$release" <<'PY'
 import hashlib
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
-folder, version, desktop, fonts = sys.argv[1:]
+folder, version, desktop, fonts, published = sys.argv[1:]
 root = Path(folder)
 binary = root / 'unpacked/opt/agenticos/agenticos-desktop'
 service = root / 'unpacked/opt/agenticos/agenticos'
@@ -98,6 +100,22 @@ manifest = dict(format=1, systemID='agenticos', systemName='AgenticOS', architec
                 desktopSHA256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                 serviceSHA256=hashlib.sha256(service.read_bytes()).hexdigest(),
                 packages=[desktop, fonts])
+# 舊 App 的 OTA 安裝只記得壓縮檔雜湊。以已簽章的同版索引辨識能離線更新的舊修訂。
+catalog = Path(published) / 'versions.json'
+signature = catalog.with_suffix('.json.sig')
+if catalog.is_file() and signature.is_file():
+    data = catalog.read_bytes()
+    subprocess.run(['openssl', 'dgst', '-sha256', '-verify', root / 'keys/package.rsa.pub',
+                    '-signature', signature], input=data, check=True)
+    release = next((row for row in json.loads(data)['releases'] if row['version'] == version), {})
+    archive = (release.get('apple_userland') or {}).get('sha256', '')
+    packages = release.get('packages', {}).get('aarch64', [])
+    old = next((p['version'] for p in packages if p['name'] == 'agenticos-desktop'), '')
+    stem = version.replace(' build ', '.')
+    revision = re.fullmatch(re.escape(stem) + r'-r([0-9]+)', old)
+    bundled_revision = int(Path(desktop).stem.rsplit('-r', 1)[1])
+    if re.fullmatch('[0-9a-f]{64}', archive) and revision and int(revision.group(1)) < bundled_revision:
+        manifest['supersededOTAArchiveSHA256'] = archive
 (root / 'linux-release.json').write_text(json.dumps(manifest, sort_keys=True) + '\n', encoding='utf-8')
 PY
 rm -r "$temp/unpacked"

@@ -15,6 +15,7 @@ struct DesktopInstallation: Sendable {
         let serviceSHA256: String?
         let rootfsSHA256: String?
         let packages: [String]?
+        var supersededOTAArchiveSHA256: String?
 
         var supportsAppleDesktop: Bool { launcher == "agenticos-desktop" && architecture == "arm64" }
         var supportsLinuxDesktop: Bool { launcher == "linux-arm64-desktop" && architecture == "arm64" }
@@ -230,8 +231,13 @@ struct DesktopInstallation: Sendable {
             return Int(package.dropFirst(name.count).dropLast(4))
         }
         guard previous.supportsLinuxDesktop, bundled.supportsLinuxDesktop, previous.systemID == bundled.systemID,
-              previous.version == bundled.version, let old = revision(previous), let new = revision(bundled),
-              old < new else { return previous }
+              previous.version == bundled.version, let new = revision(bundled) else { return previous }
+        if let old = revision(previous) {
+            guard old < new else { return previous }
+        } else {
+            guard previous.packages == nil, let archive = previous.rootfsSHA256,
+                  archive == bundled.supersededOTAArchiveSHA256 else { return previous }
+        }
         return try replaceGuestDesktop(expected: previous) { payload in
             try payload.unpack(bundled, from: resources)
             try payload.verify(bundled)
@@ -261,7 +267,7 @@ struct DesktopInstallation: Sendable {
                                 architecture: previous.architecture, launcher: previous.launcher,
                                 version: release.version, linuxToolSHA256: nil,
                                 desktopSHA256: Self.digest(desktop), serviceSHA256: Self.digest(service),
-                                rootfsSHA256: asset.sha256, packages: nil)
+                                rootfsSHA256: asset.sha256, packages: release.applePackageNames)
         }
     }
 

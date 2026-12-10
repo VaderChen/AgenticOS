@@ -1,6 +1,9 @@
 import Darwin
 import Foundation
 import llama
+#if os(iOS)
+import os
+#endif
 
 // 單一推論執行器共用權重，對話上下文由各環境個別傳入。
 actor LocalInference {
@@ -20,6 +23,8 @@ actor LocalInference {
     private var neuralPreparation: NeuralPreparation?
     private var neuralEngine: AnyObject?
     private var neuralPrefillTask: Task<Void, Never>?
+    // 首次準備批次圖時，切換後可暫存已清除對話狀態的逐 token 引擎。系統可隨時回收。
+    private let suspendedNeuralEngine = NSCache<NSURL, AnyObject>()
     #endif
     // 即使釋放權重，也可在同一程序重用原始檔的 SHA-256 驗證結果。
     private var verifiedWeights = [URL: LocalModels.VerifiedWeight]()
@@ -53,11 +58,34 @@ actor LocalInference {
         unloadModel()
     }
 
-    private func unloadModel() {
+    private func switchToGGUF(_ option: LocalModel) {
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        cancelNeuralPreparation()
+        if neuralPrefillTask != nil, let neuralEngine, let loadedFile {
+            #if os(iOS)
+            // 先留足新模型要求的記憶體；收到系統警告時，unload() 也會釋放暫存。
+            let hasHeadroom = UInt64(os_proc_available_memory()) / 1_048_576 >= option.ram_mib
+            #else
+            let hasHeadroom = true
+            #endif
+            if hasHeadroom {
+                suspendedNeuralEngine.setObject(neuralEngine, forKey: loadedFile as NSURL)
+                unloadModel(keepingPrefill: true)
+                return
+            }
+        }
+        #endif
+        unloadModel()
+    }
+
+    private func unloadModel(keepingPrefill: Bool = false) {
         releaseContext()
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
-        neuralPrefillTask?.cancel()
-        neuralPrefillTask = nil
+        if !keepingPrefill {
+            neuralPrefillTask?.cancel()
+            neuralPrefillTask = nil
+            suspendedNeuralEngine.removeAllObjects()
+        }
         neuralEngine = nil
         #endif
         if let model { llama_model_free(model) }
@@ -76,11 +104,7 @@ actor LocalInference {
             try Task.checkCancellation()
             guard verified.receipt.matches(file, weight: option.weight) else { throw LocalModelError.integrity }
             if loadedFile != file || verifiedWeights[file] != verified.receipt {
-                unload()
-                if !backendReady {
-                    llama_backend_init()
-                    backendReady = true
-                }
+                switchToGGUF(option)
                 let loaded = try loadModel(from: verified.file)
                 guard verified.receipt.matches(file, weight: option.weight) else {
                     llama_model_free(loaded)
@@ -127,7 +151,8 @@ actor LocalInference {
         }
     }
 
-    func prepareNeuralModel(_ option: LocalModel, directory: URL) async throws {
+    func prepareNeuralModel(_ option: LocalModel, directory: URL,
+                            verifiedFiles: [String: LocalModels.VerifiedWeight] = [:]) async throws {
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
         if #available(macOS 15, iOS 18, *), option.usesNeuralEngine {
             try Task.checkCancellation()
@@ -150,7 +175,7 @@ actor LocalInference {
                         let id = UUID()
                         let task = Task(priority: .userInitiated) { [weak self] in
                             guard let self else { return }
-                            await self.prepareNeuralEngine(id, directory: directory, assets: assets)
+                            await self.prepareNeuralEngine(id, directory: directory, assets: assets, verifiedFiles: verifiedFiles)
                         }
                         neuralPreparation = NeuralPreparation(id: id, directory: directory, task: task,
                                                               callers: [caller: continuation])
@@ -187,9 +212,10 @@ actor LocalInference {
     }
 
     @available(macOS 15, iOS 18, *)
-    private func prepareNeuralEngine(_ id: UUID, directory: URL, assets: [LocalModel.Weight]) async {
+    private func prepareNeuralEngine(_ id: UUID, directory: URL, assets: [LocalModel.Weight],
+                                     verifiedFiles: [String: LocalModels.VerifiedWeight]) async {
         do {
-            try await loadNeuralModel(directory: directory, assets: assets)
+            try await loadNeuralModel(directory: directory, assets: assets, verifiedFiles: verifiedFiles)
             finishNeuralPreparation(id, with: .success(()))
         } catch {
             finishNeuralPreparation(id, with: .failure(error))
@@ -197,13 +223,16 @@ actor LocalInference {
     }
 
     @available(macOS 15, iOS 18, *)
-    private func loadNeuralModel(directory: URL, assets: [LocalModel.Weight]) async throws {
+    private func loadNeuralModel(directory: URL, assets: [LocalModel.Weight],
+                                 verifiedFiles: [String: LocalModels.VerifiedWeight]) async throws {
         let vocabulary = directory.appending(path: LocalModel.neuralVocabulary.path)
         var verifiedVocabulary: FileHandle?
         var receipts: [URL: LocalModels.VerifiedWeight] = [:]
         for weight in assets {
             let url = directory.appending(path: weight.path)
-            let verified = try await LocalModels.verify(url, weight, reusing: verifiedWeights[url])
+            // 暫存目錄移到安裝位置後，仍須用已開啟的檔案比對身分與狀態時間。
+            let receipt = verifiedFiles[weight.path] ?? verifiedWeights[url]
+            let verified = try await LocalModels.verify(url, weight, reusing: receipt)
             receipts[url] = verified.receipt
             if url == vocabulary { verifiedVocabulary = verified.file }
         }
@@ -212,21 +241,25 @@ actor LocalInference {
         guard let beforeLoad = Self.refreshedNeuralReceipts(assets, at: directory, matching: receipts) else {
             throw LocalModelError.changed
         }
-        unloadModel()
+        // 比對這次驗證與載入時的檔案身分。同路徑重新安裝的模型也必須重新建立引擎。
+        var resumed = suspendedNeuralEngine.object(forKey: directory as NSURL) as? NeuralEngineInference
+        if resumed != nil && !beforeLoad.allSatisfy({ verifiedWeights[$0.key]?.sameData(as: $0.value) == true }) {
+            resumed = nil
+        }
+        let reuse = resumed != nil
+        unloadModel(keepingPrefill: reuse)
         let graphURL = directory.appending(path: LocalModel.neuralDirectory)
         // 兩者都已通過檔案驗證，可在 Core ML 準備推論圖的同時載入詞彙表。
-        async let graph = NeuralEngineInference.loadInference(file: graphURL)
-        if !backendReady {
-            llama_backend_init()
-            backendReady = true
-        }
+        async let graph = reuse ? nil : NeuralEngineInference.loadInference(file: graphURL)
         var tokenizer: OpaquePointer? = try loadModel(from: verifiedVocabulary, vocabularyOnly: true)
         defer { if let tokenizer { llama_model_free(tokenizer) } }
         let engine: NeuralEngineInference
         do {
             let single = try await graph
             try Task.checkCancellation()
-            engine = try NeuralEngineInference(model: single)
+            if let resumed { engine = resumed }
+            else if let single { engine = try NeuralEngineInference(model: single) }
+            else { throw LocalModelError.load }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -240,7 +273,10 @@ actor LocalInference {
         verifiedWeights.merge(afterLoad) { _, current in current }
         neuralEngine = engine
         loadedFile = directory
-        let owner = ObjectIdentifier(engine)
+        if reuse {
+            suspendedNeuralEngine.removeAllObjects()
+            return
+        }
         let pending = engine.pendingPrefill
         neuralPrefillTask = Task.detached(priority: .userInitiated) { [weak self] in
             var refreshed: [URL: LocalModels.VerifiedWeight]?
@@ -250,13 +286,14 @@ actor LocalInference {
                 pending.withLockUnchecked { $0 = model }
                 refreshed = current
             }
-            await self?.finishPrefill(owner: owner, receipts: refreshed)
+            await self?.finishPrefill(receipts: refreshed)
         }
     }
 
-    private func finishPrefill(owner: ObjectIdentifier, receipts: [URL: LocalModels.VerifiedWeight]?) {
-        guard !Task.isCancelled, let engine = neuralEngine, ObjectIdentifier(engine) == owner else { return }
+    private func finishPrefill(receipts: [URL: LocalModels.VerifiedWeight]?) {
+        guard !Task.isCancelled else { return }
         neuralPrefillTask = nil
+        suspendedNeuralEngine.removeAllObjects()
         if let receipts { verifiedWeights.merge(receipts) { _, current in current } }
     }
 
@@ -274,6 +311,13 @@ actor LocalInference {
     }
     #endif
 
+    // llama 的空裝置清單以 NULL 結尾。模型保留載入參數，因此清單需與模型同壽。
+    private static let vocabularyDevices: UnsafeMutablePointer<OpaquePointer?> = {
+        let devices = UnsafeMutablePointer<OpaquePointer?>.allocate(capacity: 1)
+        devices.initialize(to: nil)
+        return devices
+    }()
+
     private func loadModel(from file: FileHandle, vocabularyOnly: Bool = false) throws -> OpaquePointer {
         // 以驗證時開啟的同一檔案載入詞彙表或建立 Metal 權重映射。
         let descriptor = fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 0)
@@ -285,9 +329,18 @@ actor LocalInference {
         defer { fclose(stream) }
         var parameters = llama_model_default_params()
         parameters.vocab_only = vocabularyOnly
-        // 詞彙檔只有 GGUF 中繼資料，沒有需要映射的張量資料區。
-        if vocabularyOnly { parameters.load_mode = LLAMA_LOAD_MODE_NONE }
-        parameters.n_gpu_layers = !vocabularyOnly && llama_supports_gpu_offload() ? -1 : 0
+        if vocabularyOnly {
+            // Core ML 負責推論，llama 只讀 GGUF 詞彙與對話模板。
+            parameters.devices = Self.vocabularyDevices
+            parameters.load_mode = LLAMA_LOAD_MODE_NONE
+            parameters.n_gpu_layers = 0
+        } else {
+            if !backendReady {
+                llama_backend_init()
+                backendReady = true
+            }
+            parameters.n_gpu_layers = llama_supports_gpu_offload() ? -1 : 0
+        }
         guard let loaded = llama_model_load_from_file_ptr(stream, parameters) else { throw LocalModelError.load }
         return loaded
     }

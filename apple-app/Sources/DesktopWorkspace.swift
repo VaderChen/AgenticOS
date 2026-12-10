@@ -608,7 +608,7 @@ struct DesktopWorkspace: View {
                 if let desktop = state.linuxDesktop {
                     if showDesktopControls { desktopToolbar }
                     iPadDesktopCanvasSurface(desktop: desktop, consoleOutput: state.consoleOutput,
-                                             fillsScreen: !showDesktopControls, onTick: update,
+                                             fillsScreen: !showDesktopControls && desktop.tracksWindow, onTick: update,
                                              onGrab: showDesktopControls ? nil : { showDesktopControls = true },
                                              onFirstFrame: {
                                                  if state.linuxDesktop === desktop { guestFrameReady = true }

@@ -11,10 +11,32 @@ struct DesktopOTA {
     }
 
     struct Release: Decodable, Sendable {
+        struct Package: Decodable, Sendable {
+            let name: String
+            let version: String
+        }
+
+        struct Packages: Decodable, Sendable {
+            let aarch64: [Package]?
+        }
+
         let version: String
         let id: String
         let sequence: UInt64
         let apple_userland: Asset?
+        let packages: Packages?
+
+        // Apple 更新包由發行索引中的 ARM64 桌面與字型套件組成。
+        var applePackageNames: [String]? {
+            guard let arm64 = packages?.aarch64 else { return nil }
+            let names = ["agenticos-desktop", "agenticos-fonts"].compactMap { name -> String? in
+                guard let package = arm64.first(where: { $0.name == name }),
+                      package.version.range(of: #"^[0-9A-Za-z][0-9A-Za-z._+-]*$"#, options: .regularExpression) != nil
+                else { return nil }
+                return "\(name)-\(package.version).apk"
+            }
+            return names.count == 2 ? names : nil
+        }
     }
 
     private struct Catalog: Decodable {

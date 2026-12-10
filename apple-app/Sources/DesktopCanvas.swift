@@ -40,16 +40,12 @@ final class DesktopCanvas: NSView {
     private var forwardedModifiers: NSEvent.ModifierFlags = []
 
     override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { linuxDesktop != nil }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     var panelRect: CGRect {
-        let horizontal = bounds.width / panelSize.width
-        let vertical = bounds.height / panelSize.height
-        let scale = linuxDesktop?.tracksWindow == true ? max(horizontal, vertical) : min(horizontal, vertical)
-        let size = CGSize(width: panelSize.width * scale, height: panelSize.height * scale)
-        return CGRect(x: (bounds.width - size.width) * 0.5, y: (bounds.height - size.height) * 0.5,
-                      width: size.width, height: size.height)
+        desktopPanelRect(source: panelSize, in: bounds, fillsScreen: linuxDesktop?.tracksWindow == true)
     }
 
     override func viewDidMoveToWindow() {
@@ -64,7 +60,10 @@ final class DesktopCanvas: NSView {
         linuxDesktop?.onUpdate = nil
         linuxDesktop?.onDisplayModeChanged = nil
         refreshMillihertz = 0
-        guard let window else { return }
+        guard let window else {
+            linuxDesktop?.setDisplayVisible(false)
+            return
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("AgenticOS 原生桌面")
@@ -86,10 +85,13 @@ final class DesktopCanvas: NSView {
     private func attachMetal(_ desktop: LinuxDesktopProcess) {
         desktop.setWebViewContainer(window?.contentView)
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        needsDisplay = true
         let metal = CAMetalLayer()
         metal.device = desktop.video.device
         metal.pixelFormat = .bgra8Unorm
         metal.framebufferOnly = true
+        layer?.masksToBounds = true
         layer?.addSublayer(metal)
         metalLayer = metal
         let renderer = AppleDesktopPresenter(video: desktop.video, layer: metal) { [weak self] in
@@ -100,14 +102,14 @@ final class DesktopCanvas: NSView {
             guard let desktop else { return }
             desktop.send(["diagnostic", "mac_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
         }
-        renderer.fillsScreen = desktop.tracksWindow
         presenter = renderer
         desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
         desktop.onUpdate = { [weak self] in self?.onTick?() }
-        desktop.onDisplayModeChanged = { [weak desktop, weak renderer] in
+        desktop.onDisplayModeChanged = { [weak self, weak desktop, weak renderer] in
             guard let desktop, let renderer else { return }
             desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
             renderer.useVideo(desktop.video)
+            self?.reportViewport()
         }
         reportViewport()
         NotificationCenter.default.addObserver(self, selector: #selector(updateVisibility),
@@ -118,7 +120,9 @@ final class DesktopCanvas: NSView {
 
     @objc private func updateVisibility() {
         // 視窗被完全遮住或縮到 Dock 時暫停取得 drawable。再次可見時直接顯示最新畫格。
-        if window?.occlusionState.contains(.visible) == true {
+        let visible = window?.occlusionState.contains(.visible) == true
+        linuxDesktop?.setDisplayVisible(visible)
+        if visible {
             presenter?.resume()
         } else {
             presenter?.suspend()
@@ -128,7 +132,12 @@ final class DesktopCanvas: NSView {
     override func layout() {
         super.layout()
         reportViewport()
-        needsDisplay = true
+        if linuxDesktop == nil { needsDisplay = true }
+    }
+
+    override func updateLayer() {
+        // Metal 子圖層呈現桌面，未覆蓋的區域沿用底層背景色。
+        layer?.backgroundColor = NSColor.black.cgColor
     }
 
     override func viewDidChangeBackingProperties() {
@@ -137,18 +146,9 @@ final class DesktopCanvas: NSView {
     }
 
     private func reportViewport() {
-        guard let window, let metalLayer, let presenter, let linuxDesktop, !bounds.isEmpty else { return }
+        guard let window, let presenter, let linuxDesktop, !bounds.isEmpty else { return }
         let scale = window.backingScaleFactor
-        let pixels = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
-        if metalLayer.frame != bounds || metalLayer.drawableSize != pixels {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            metalLayer.frame = bounds
-            metalLayer.contentsScale = scale
-            metalLayer.drawableSize = pixels
-            CATransaction.commit()
-            presenter.invalidate()
-        }
+        presenter.layout(in: bounds, scale: scale, fillsScreen: linuxDesktop.tracksWindow)
         let refresh = (window.screen?.maximumFramesPerSecond ?? 60) * 1000
         if refresh > 0, refresh != refreshMillihertz {
             refreshMillihertz = refresh
@@ -192,7 +192,8 @@ final class DesktopCanvas: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let pointerTracking { removeTrackingArea(pointerTracking) }
+        // inVisibleRect 會隨視圖更新範圍，縮窗時可以沿用原追蹤區。
+        guard pointerTracking == nil else { return }
         let tracking = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved],
                                       owner: self, userInfo: nil)
         addTrackingArea(tracking)
