@@ -698,7 +698,7 @@ int main(int argc,char **argv) {
     on_key(KEY_F10,true);
     on_key(KEY_F10,false);
     on_key(KEY_LEFT_ALT,false);
-    assert(mode_menu && mode_choice==2);
+    assert(mode_menu && mode_choice==MODE_COUNT);
     on_key(KEY_DOWN,true);
     on_key(KEY_ENTER,true);
     assert(home_appearance==HOME_LARGE_TEXT && !mode_menu && !home_animating() && home_reading());
@@ -708,10 +708,24 @@ int main(int argc,char **argv) {
     on_mouse(home_button_x(HOME_SETTINGS)+21-mx,home_button_y()+21-my,true);
     assert(mode_menu);
     on_mouse(0,0,false);
-    on_mouse(home_menu_x()+20-mx,home_menu_row(2)+12-my,true);
+    on_mouse(home_menu_x()+20-mx,home_menu_row(MODE_COUNT)+12-my,true);
     assert(home_ribbon() && !mode_menu && home_reading());
     assert(outgoing_kind==HOME_APPEARANCE && !strcmp(outgoing_answer,"light-ribbon"));
     on_mouse(0,0,false);
+    on_mouse(home_button_x(HOME_SETTINGS)+21-mx,home_button_y()+21-my,true);
+    assert(mode_menu);
+    on_mouse(0,0,false);
+    on_mouse(home_menu_x()+20-mx,home_menu_row(HOME_DESKTOP)+12-my,true);
+    assert(outgoing_kind=='@' && !strcmp(outgoing_answer,"desktop"));
+    on_mouse(0,0,false);
+    on_frame('@',"desktop");
+    assert(desktop_mode()==HOME_DESKTOP && !home_visible());
+    on_frame('@',"simple");
+    assert(desktop_simple() && home_reading());
+    if (getenv("AOS_HOME_MODES_SMOKE")) {
+        puts("語音對話的外觀選單與桌面模式切換通過，臨時對話保留。");
+        return 0;
+    }
     on_frame(';',"1800000");
     on_frame('(',"請告訴我，這台平板如何在沒有網路時朗讀繁體中文？");
     on_frame('_',"## 離線語音如何運作\n\n系統使用台灣華語朗讀。你可以在右上角的語音設定中調整語速。\n\n");

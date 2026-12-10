@@ -297,10 +297,37 @@ impl ConversationAppearance {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeMode {
+    Conversation,
+    Agent,
+    Desktop,
+}
+
+impl HomeMode {
+    pub(crate) fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "simple" => Some(Self::Conversation),
+            "advanced" | "agent" => Some(Self::Agent),
+            "desktop" => Some(Self::Desktop),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            Self::Conversation => "simple",
+            Self::Agent => "advanced",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Desktop {
     pub advanced_home: bool,
+    desktop_home: bool,
     pub(crate) conversation_appearance: ConversationAppearance,
     pub language: String,
     pub voice: String,
@@ -325,6 +352,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             advanced_home: false,
+            desktop_home: false,
             conversation_appearance: Default::default(),
             language: "en".into(),
             voice: "system".into(),
@@ -341,6 +369,21 @@ impl Default for Desktop {
     }
 }
 impl Desktop {
+    pub(crate) fn home_mode(&self) -> HomeMode {
+        if self.desktop_home {
+            HomeMode::Desktop
+        } else if self.advanced_home {
+            HomeMode::Agent
+        } else {
+            HomeMode::Conversation
+        }
+    }
+
+    pub(crate) fn set_home_mode(&mut self, mode: HomeMode) {
+        self.advanced_home = mode == HomeMode::Agent;
+        self.desktop_home = mode == HomeMode::Desktop;
+    }
+
     pub fn new_thread(&mut self) {
         // 原生桌面的訊框保留 23 個字元。新 ID 與列表位置無關，刪除後也不會重用。
         let id = Uuid::new_v4().simple().to_string()[..22].to_owned();
@@ -665,6 +708,22 @@ impl Store {
         self.finish_checkpoint(checkpoint)?;
         Ok(value)
     }
+    pub(crate) fn set_home_mode(&mut self, mode: HomeMode) -> Result<()> {
+        if self.desktop.home_mode() == mode {
+            return Ok(());
+        }
+        let previous = (self.desktop.advanced_home, self.desktop.desktop_home);
+        self.desktop.set_home_mode(mode);
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                (self.desktop.advanced_home, self.desktop.desktop_home) = previous;
+                return Err(error);
+            }
+        };
+        self.finish_checkpoint(checkpoint)
+    }
+
     pub(crate) fn set_desktop_field<T: PartialEq>(
         &mut self,
         field: fn(&mut Desktop) -> &mut T,
@@ -1150,6 +1209,8 @@ impl Store {
                         m.id.as_str(),
                         crate::workbench_apps::PAINT
                             | crate::workbench_apps::MAIL
+                            | crate::workbench_apps::CALENDAR
+                            | crate::workbench_apps::WEATHER
                             | crate::apps::YOURDESK_ID
                             | crate::apps::VNC_SHARE_ID
                             | crate::apps::VNC_VIEWER_ID

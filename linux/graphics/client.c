@@ -31,6 +31,8 @@ static bool supports_tiles, supports_batch, supports_edges, supports_batch_edges
 static bool supports_large_batch;
 static bool supports_color_filters, supports_voice_ribbon;
 static bool supports_warmth, supports_exact_source, supports_packed_output;
+static bool supports_theme_effects;
+static bool supports_theme_wallpaper;
 enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const struct { const char *path; unsigned startup_ms; } workers[] = {
@@ -198,6 +200,8 @@ static void close_service(void) {
   supports_large_batch = false;
   supports_layer_range = false;
   supports_voice_ribbon = supports_warmth = supports_exact_source = false;
+  supports_theme_effects = false;
+  supports_theme_wallpaper = false;
   supports_packed_output = false;
   transfer_used = false;
   transfer_deadline = 0;
@@ -266,6 +270,12 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   supports_tiles = reply->abi == GRAPHICS_ABI;
   supports_packed_output = supports_tiles && !reply->device[GFX_PACKED_OUTPUT_BYTE-1] &&
       (unsigned char)reply->device[GFX_PACKED_OUTPUT_BYTE] == GFX_EXTENSION_PACKED_OUTPUT;
+  supports_theme_effects = supports_tiles && !reply->device[GFX_THEME_EFFECTS_BYTE-1] &&
+      (unsigned char)reply->device[GFX_THEME_EFFECTS_BYTE] == GFX_EXTENSION_THEME_EFFECTS;
+  supports_theme_wallpaper = !reply->device[GFX_THEME_ART_BYTE-1] &&
+      (unsigned char)reply->device[GFX_THEME_ART_BYTE] == GFX_EXTENSION_THEME_ART &&
+      !reply->device[GFX_THEME_WALLPAPER_BYTE-1] &&
+      (unsigned char)reply->device[GFX_THEME_WALLPAPER_BYTE] == GFX_EXTENSION_THEME_WALLPAPER;
   supports_exact_source = supports_tiles && !reply->device[GFX_EXACT_SOURCE_BYTE-1] &&
       (unsigned char)reply->device[GFX_EXACT_SOURCE_BYTE] == GFX_EXTENSION_EXACT_SOURCE;
   unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
@@ -931,6 +941,43 @@ const uint32_t *graphics_scale_rgb32(const void *source, size_t stride, unsigned
     .frame={.sw=sw,.sh=sh,.dw=dw,.dh=dh,.format=format,.w=dw,.h=dh}};
   return submit(r, source, row_bytes * sh, (struct SourceRows){stride,bgr},
                 NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
+}
+bool graphics_supports_theme_effects(void) {
+  return connection >= 0 && supports_theme_effects && device_kind != GFX_DEVICE_CPU;
+}
+const uint32_t *graphics_theme_wallpaper(unsigned style,unsigned phase,unsigned ground,
+                                         unsigned horizon,unsigned light) {
+  if (!supports_theme_wallpaper || device_kind == GFX_DEVICE_CPU) return NULL;
+  struct GraphicsRequest request = {.op=GFX_COMPOSE,
+    .frame={.sw=1,.sh=1,.dw=GFX_THEME_WALLPAPER_WIDTH,.dh=GFX_THEME_WALLPAPER_HEIGHT,
+            .w=GFX_THEME_WALLPAPER_WIDTH,.h=GFX_THEME_WALLPAPER_HEIGHT,
+            .format={0x108,0x88,0x08,0x188},.layer_rgba=GFX_THEME_WALLPAPER,
+            .orb={.tick=phase,.level=style,.left=ground,.middle=horizon,.right=light}}};
+  const uint32_t unused = 0;
+  return submit(request,&unused,sizeof unused,(struct SourceRows){0},
+                NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
+}
+const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
+                                        unsigned tint,uint8_t opacity) {
+  if (!graphics_supports_theme_effects() || !samples ||
+      cols < 3 || rows < 3 || !graphics_extent(cols,rows))
+    return NULL;
+  struct GraphicsRequest request = {.op=GFX_COMPOSE,
+    .frame={.sw=cols,.sh=rows,.dw=cols-2,.dh=rows-2,.w=cols-2,.h=rows-2,
+            .format={0x108,0x88,0x08,0x188},.layer_rgba=GFX_THEME_BACKDROP,
+            .orb={.level=opacity,.left=tint}}};
+  return submit(request,samples,(size_t)cols*rows*sizeof *samples,(struct SourceRows){0},
+                NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
+}
+const uint32_t *graphics_theme_shadow(unsigned radius) {
+  if (!graphics_supports_theme_effects() || radius > GFX_THEME_SHADOW_RADIUS) return NULL;
+  unsigned side = radius+GFX_THEME_SHADOW_SPREAD+1;
+  struct GraphicsRequest request = {.op=GFX_COMPOSE,
+    .frame={.sw=1,.sh=1,.dw=side,.dh=side,.w=side,.h=side,
+            .format={0x108,0x88,0x08,0x188},.layer_rgba=GFX_THEME_SHADOW,.orb={.level=radius}}};
+  const uint32_t unused = 0;
+  return submit(request,&unused,sizeof unused,(struct SourceRows){0},
+                NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
 }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
                                unsigned n) {

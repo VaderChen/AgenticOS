@@ -1,0 +1,71 @@
+#!/bin/sh
+# 使用固定雜湊的官方發行檔，從本機 GGUF 準備對應架構的執行環境。
+set -eu
+[ "$(id -u)" = 0 ] && [ "$(uname -m)" = x86_64 ] || exit 1
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 2
+model_id=$1 backend=$2 cache=${3:-}
+base=/opt/agenticos/local-ai
+data=/var/lib/agenticos-local-ai
+scripts=$(cd "$(dirname "$0")" && pwd -P)
+case "$model_id" in
+    inkling-2-mini) model="$data/$model_id/Inkling-2-Mini-IQ4_NL.gguf" ;;
+    qwen4-35b-a3b) model="$data/$model_id/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" ;;
+    *) exit 2 ;;
+esac
+[ -r "$model" ] || { echo '請先安裝所選的本地模型。' >&2; exit 1; }
+case "$model_id:$backend" in
+    inkling-2-mini:cuda) engine=strata-inkling-0.1.73-linux-x86_64-cuda-cuda13; tag=v0.2.25; digest=80ada2c5b61606b2e2d655181b4eabada15b63e38989e840ecd59ba26a1107f4 ;;
+    inkling-2-mini:hip) engine=strata-inkling-0.1.73-linux-x86_64-hip-halo; tag=v0.2.25; digest=cb05d5dcb4dafd8051b1a728e3c6e48f44074afec74a39833575897936eb3af8 ;;
+    qwen4-35b-a3b:cuda) engine=strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda13; tag=v0.2.29; digest=d158125045a892f4e403f633b00c272c32ff5de99dbc5c36f4581b9a098c7c41 ;;
+    qwen4-35b-a3b:hip) engine=strata-q4-lite-0.1.76-linux-x86_64-hip-halo; tag=v0.2.28; digest=15a72613dab8e0f1fc2f5d87419933feb55c82fe94e4f101ad9dd0f98f7d4255 ;;
+    *) exit 2 ;;
+esac
+install -d -m 755 "$base/strata-models" "$base/strata-bundles"
+exec 9>"$base/.strata-install.lock"
+flock -x 9
+previous=$base/strata-models/$model_id
+fingerprint=$({ cat "$scripts/local-ai-strata-run" "$scripts/local-ai-strata-http.py" "$scripts/local-ai-strata-model.py"; printf '%s\n' "$digest"; stat -c '%d:%i:%s:%Y' "$model"; } | sha256sum | cut -d' ' -f1)
+if [ -f "$previous/ready" ] && [ "$(cat "$previous/ready")" = "$fingerprint" ]; then exit 0; fi
+work=$(mktemp -d "$base/.strata.XXXXXXXX")
+bundle=$(mktemp -d "$base/strata-bundles/$model_id-$backend.XXXXXXXX")
+published=no
+cleanup() { rm -rf "$work"; if [ "$published" = no ]; then rm -rf "$bundle"; fi; }
+trap cleanup EXIT
+mkdir -p "$bundle/engine" "$bundle/control"
+archive() {
+    dest=$1 name=$2 release=$3 hash=$4
+    if [ -n "$cache" ]; then cp "$cache/$name" "$work/pkg"; else
+        curl -qfLsS --retry 3 -o "$work/pkg" "https://github.com/Niko1221/Strata/releases/download/$release/$name"
+    fi
+    printf '%s  %s\n' "$hash" "$work/pkg" | sha256sum -c -
+    tar -oxzf "$work/pkg" -C "$dest"
+}
+archive "$bundle/control" strata-control-0.1.78-linux-x86_64.tar.gz v0.2.29 5b240a63b304ef15f5d02eb7997ff4a3a58aaa01675b412de74243d9f169eaa8
+archive "$bundle/engine" "$engine.tar.gz" "$tag" "$digest"
+if [ "$backend" = hip ] || [ ! -f "$base/cuda/lib/libutil.so.1" ]; then
+    layer=245c91b0e5fdf53496508e0512203aedfb2d8e88a84e17c78745832cfec9fa71
+    if [ -n "$cache" ]; then cp "$cache/ubuntu.tgz" "$work/ubuntu"; else
+        token=$(curl -qfsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/ubuntu:pull' | jq -er .token)
+        printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -qfsSL --config - --retry 3 \
+            -o "$work/ubuntu" "https://registry-1.docker.io/v2/library/ubuntu/blobs/sha256:$layer"
+    fi
+    printf '%s  %s\n' "$layer" "$work/ubuntu" | sha256sum -c -
+    tar -oxzf "$work/ubuntu" -C "$work" usr/lib/x86_64-linux-gnu
+    if [ "$backend" = hip ]; then mv "$work/usr/lib/x86_64-linux-gnu" "$bundle/lib"; else
+        install -m 644 "$work/usr/lib/x86_64-linux-gnu/libutil.so.1" "$base/cuda/lib/libutil.so.1"
+    fi
+fi
+printf '%s %s\n' "$model_id" "$backend" > "$bundle/profile"
+install -m 755 "$scripts/local-ai-strata-run" "$bundle/run"
+install -m 644 "$scripts/local-ai-strata-http.py" "$bundle/strata_http.py"
+install -m 644 "$scripts/local-ai-strata-model.py" "$bundle/model.py"
+ln -s run "$bundle/python"
+"$bundle/python" "$bundle/model.py" prepare "$model"
+"$bundle/python" "$bundle/strata_http.py" --help > /dev/null
+printf '%s\n' "$fingerprint" > "$bundle/ready"
+chmod -R go-w "$bundle"
+chmod 755 "$bundle"
+ln -s "$bundle" "$work/new"
+mv -Tf "$work/new" "$previous"
+published=yes
+echo 'Strata 模型環境已就緒。'

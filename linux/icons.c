@@ -13,6 +13,7 @@ struct Mask {
   int size, level;
   unsigned count;
   uint64_t *samples;
+  uint8_t *alpha_rows;
 };
 static struct Mask masks[CACHE_COUNT];
 static uint64_t scratch[MASK_EDGE * MASK_EDGE];
@@ -33,6 +34,12 @@ static void path(Pen p, const signed char *points, int n) {
     const signed char points[] = {__VA_ARGS__};                                \
     path(p, points, sizeof points);                                            \
   } while (0)
+/* 圖示資產維持 24 單位畫布，沿用桌面的反鋸齒與著色快取。 */
+#define LUCIDE_PATH(...) do { \
+  static const unsigned char xy[] = {__VA_ARGS__}; \
+  for (size_t i=2; i<sizeof xy; i+=2) \
+    stroke(p,xy[i-2]*0.25f,xy[i-1]*0.25f,xy[i]*0.25f,xy[i+1]*0.25f,2.f); \
+} while (0)
 static void arc(Pen p,float cx,float cy,float rx,float ry,float start,float end,float width) {
   const float radians=0.01745329252f;
   int steps=(int)ceilf(fabsf(end-start)/9.f);
@@ -71,6 +78,10 @@ static int icon_level(enum Icon id, int value) {
 
 static void raster(Pen p, enum Icon id, int val) {
   switch (id) {
+#include "third_party/lucide-toolbar.h"
+  case IC_SMALL_GRID:
+    for (int y=5;y<=19;y+=7) for (int x=5;x<=19;x+=7) stroke(p,x-1,y,x+1,y,3.f);
+    break;
   case IC_BLUETOOTH:
     PATH(6,6,17,17,11,22,11,2,17,7,6,18);
     if (val < 0) PATH(2,3,22,22);
@@ -102,6 +113,27 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BROWSER: oval(p,12,12,9,9); PATH(16,7,14,14,8,17,10,10,16,7);break;
   case IC_FOLDER: PATH(3,6,10,6,12,8,21,8,21,19,3,19,3,6);break;
   case IC_FILE: PATH(6,3,14,3,19,8,19,21,6,21,6,3); PATH(14,3,14,8,19,8);break;
+  case IC_MAIL:
+    box(p,3,5,18,14); PATH(4,7,12,13,20,7); break;
+  case IC_PAINT:
+    PATH(12,3,18,5,21,9,20,13,15,13,13,15,14,19,11,21,6,18,3,13,3,9,7,4,12,3);
+    oval(p,7.8f,9.4f,0.6f,0.6f); oval(p,12,6.9f,0.6f,0.6f);
+    oval(p,16.6f,8.6f,0.6f,0.6f); break;
+  case IC_CODE:
+    PATH(8,6,3,12,8,18); PATH(16,6,21,12,16,18); PATH(14,4,10,20); break;
+  case IC_BOARD:
+    box(p,3,3,18,18); PATH(6,12,18,12); PATH(12,6,12,18);
+    oval(p,12,12,3.2f,3.2f); break;
+  case IC_GOMOKU:
+    box(p,3,3,18,18); PATH(6,18,18,6);
+    oval(p,8,16,1.8f,1.8f); oval(p,12,12,1.8f,1.8f); oval(p,16,8,1.8f,1.8f); break;
+  case IC_MINE:
+    oval(p,12,12,5.4f,5.4f); PATH(12,3,12,6); PATH(12,18,12,21);
+    PATH(3,12,6,12); PATH(18,12,21,12); PATH(5,5,8,8); PATH(16,16,19,19);
+    PATH(5,19,8,16); PATH(16,8,19,5); oval(p,10,10,0.6f,0.6f); break;
+  case IC_FILM:
+    box(p,3,8,18,12); PATH(3,8,17,3,21,8); PATH(8,6,11,8); PATH(14,4,17,7);
+    PATH(10,11,15,14,10,17,10,11); break;
   case IC_PRINTER: PATH(7,8,7,3,17,3,17,8); PATH(6,17,3,17,3,9,21,9,21,17,18,17);
     PATH(7,14,17,14,17,21,7,21,7,14); PATH(17,12,18,12); break;
   case IC_LINK:
@@ -423,6 +455,32 @@ static void draw_cached(const struct Mask *mask, int x, int y, uint32_t color) {
     linux_coverage(x + offsets[i].x - 2, y + offsets[i].y - 2, color, mask->samples[i]);
 }
 
+/* 每列前兩個位元組保存有效區間，後面是原 64 個取樣的平均覆蓋率。
+   需要四象限的輸出沿用原遮罩；顯示平均色的輸出可直接整列混色。 */
+static bool draw_alpha_rows(struct Mask *mask,int x,int y,uint32_t color) {
+  int pitch = mask->size+4, stride = pitch+2;
+  if (!mask->alpha_rows) {
+    uint8_t *rows = calloc((size_t)pitch,(size_t)stride);
+    if (!rows) return false;
+    const struct Offset *offsets = (const struct Offset *)(mask->samples+mask->count);
+    for (unsigned i=0; i<mask->count; ++i) {
+      uint8_t *row = rows+offsets[i].y*stride;
+      int col = offsets[i].x;
+      if (!row[1]) row[0] = col;
+      row[1] = col+1;
+      row[2+col] = (uint8_t)((__builtin_popcountll(mask->samples[i])*255+32)/64);
+    }
+    mask->alpha_rows = rows;
+  }
+  if (linux_try_blend_bitmap(x-2,y-2,color,mask->alpha_rows+2,pitch,pitch,stride)) return true;
+  for (int j=0; j<pitch; ++j) {
+    const uint8_t *row = mask->alpha_rows+j*stride;
+    int left = row[0], end = row[1];
+    if (end > left) linux_blend_row(x+left-2,y+j-2,color,row+2+left,end-left);
+  }
+  return true;
+}
+
 static void save_mask(enum Icon id, int size, int level, int pitch) {
   unsigned count = 0;
   for (int i = 0; i < pitch * pitch; i++) count += scratch[i] != 0;
@@ -443,7 +501,8 @@ static void save_mask(enum Icon id, int size, int level, int pitch) {
   }
   struct Mask *mask = &masks[replace_mask++ % CACHE_COUNT];
   free(mask->samples);
-  *mask = (struct Mask){id, size, level, count, samples};
+  free(mask->alpha_rows);
+  *mask = (struct Mask){.id=id,.size=size,.level=level,.count=count,.samples=samples};
 }
 
 void linux_icon(enum Icon id, int x, int y, int size, uint32_t color, int value) {
@@ -459,6 +518,8 @@ void linux_icon(enum Icon id, int x, int y, int size, uint32_t color, int value)
   }
   for (unsigned i = 0; i < CACHE_COUNT; i++) {
     if (masks[i].id == id && masks[i].size == size && masks[i].level == level) {
+      if (masks[i].count && linux_coverage_uses_average() &&
+          draw_alpha_rows(&masks[i],x,y,color)) return;
       draw_cached(&masks[i], x, y, color);
       return;
     }

@@ -22,7 +22,7 @@
 #include <unistd.h>
 
 enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN,
-                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP, MAIL };
+                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP, MAIL, CALENDAR, WEATHER };
 static struct {
   char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format;
   char *input, *output;
@@ -112,15 +112,15 @@ static void begin(enum Operation operation) {
     args[3] = length;
     args[4] = NULL;
     break;
-  case MAIL:
-    args[1] = "--mail-ui";
+  case CALENDAR: case WEATHER: case MAIL:
+    args[1] = operation == CALENDAR ? "--calendar-ui" : operation == WEATHER ? "--weather-ui" : "--mail-ui";
     args[2] = NULL;
     break;
   default: return;
   }
   doc.operation = operation;
   doc.eof = false;
-  if (operation == MAIL) doc.deadline = hal.millis()+45000;
+  if (operation == MAIL || operation==WEATHER || operation==CALENDAR) doc.deadline = hal.millis()+45000;
   const char *failure = operation == EXPORT_BITMAP ? "OK" : "E\tio";
   doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&doc.fd,false);
   if (doc.worker <= 0) reply(failure);
@@ -301,6 +301,14 @@ void app_document_image_request(unsigned id,const char *request) {
   }
 }
 
+void app_document_daily_request(unsigned id,const char *request,bool weather) {
+  if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>4096) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  doc.request=id;
+  if (take_input(request)) begin(weather ? WEATHER : CALENDAR);
+}
 void app_document_mail_request(unsigned id,const char *request) {
   if (app_document_busy() || screen_guard_active() || power_waiting()) {
     webview_editor_reply(id,"E\tunavailable");
@@ -343,7 +351,7 @@ static bool valid_version(const char *value) {
 }
 static void result(void) {
   if (doc.operation == READ_IMAGE || doc.operation == SAVE_IMAGE ||
-      doc.operation == IMPORT_BITMAP || doc.operation == MAIL) {
+      doc.operation == IMPORT_BITMAP || doc.operation == MAIL || doc.operation == CALENDAR || doc.operation == WEATHER) {
     if (doc.operation == MAIL && strstr(doc.output,"\"code\":\"locked\""))
       explicit_bzero(mail_phrase,sizeof mail_phrase);
     reply(doc.output);
@@ -438,7 +446,8 @@ void app_document_poll(void) {
     mirror_revision = 0;
   }
   if (doc.worker <= 0) return;
-  if ((doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) ||
+  if (((doc.operation == WEATHER || doc.operation == CALENDAR) && (guarded || hal.millis() >= doc.deadline)) ||
+      (doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) ||
       (guarded && (doc.operation == READ_IMAGE || doc.operation == IMPORT_BITMAP ||
                    doc.operation == EXPORT_BITMAP))) {
     kill(doc.worker,SIGTERM);

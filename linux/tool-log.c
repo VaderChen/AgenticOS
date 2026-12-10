@@ -94,7 +94,7 @@ static const struct {
   char code;
   unsigned caption, color;
 } states[] = {
-  {'r',T_tool_log_returned,INK}, {'f',T_tool_log_failed,0x9b302c},
+  {'r',T_tool_log_returned,INK}, {'f',T_tool_log_failed,DANGER_INK},
   {'n',T_tool_log_skipped,DIM}, {'u',T_tool_log_unknown,0x865b1a},
   {'v',T_tool_log_verified,0x286447},
 };

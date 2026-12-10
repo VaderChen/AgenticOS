@@ -1,9 +1,21 @@
-#if os(iOS) && !targetEnvironment(simulator)
+#if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+import Foundation
+import QuartzCore
+import Metal
+#if os(iOS)
 import SwiftUI
 import UIKit
-import Metal
+#endif
 
-final class iPadMetalFrames: @unchecked Sendable {
+// 傳回相對於視窗的畫面寬高。Metal 繪圖和觸控都以視窗中心為基準。
+private func desktopProjection(source: CGSize, target: CGSize, fillsScreen: Bool) -> CGSize {
+    let horizontal = target.width / source.width
+    let vertical = target.height / source.height
+    let scale = fillsScreen ? max(horizontal, vertical) : min(horizontal, vertical)
+    return CGSize(width: scale / horizontal, height: scale / vertical)
+}
+
+final class AppleMetalFrames: @unchecked Sendable {
     let device: MTLDevice
     let textures: [MTLTexture]
     let queue: OpaquePointer
@@ -27,9 +39,9 @@ final class iPadMetalFrames: @unchecked Sendable {
             buffers.append(buffer)
             views.append(view)
         }
-        guard let queue = aos_ipad_frames_create(buffers[0].contents(), buffers[1].contents(), buffers[2].contents(),
+        guard let queue = aos_metal_frames_create(buffers[0].contents(), buffers[1].contents(), buffers[2].contents(),
                                                   UInt32(mode.width), UInt32(mode.height), stride) else { return nil }
-        aos_ipad_frames_bind_buffers(queue, Unmanaged.passUnretained(buffers[0] as AnyObject).toOpaque(),
+        aos_metal_frames_bind_buffers(queue, Unmanaged.passUnretained(buffers[0] as AnyObject).toOpaque(),
                                      Unmanaged.passUnretained(buffers[1] as AnyObject).toOpaque(),
                                      Unmanaged.passUnretained(buffers[2] as AnyObject).toOpaque())
         self.device = device
@@ -38,9 +50,9 @@ final class iPadMetalFrames: @unchecked Sendable {
         textures = views
         // 只通知主執行緒有新版畫格。來不及處理的通知可合併，呈現器會取得最新畫面。
         updates = DispatchSource.makeUserDataOrSource(queue: .main)
-        aos_ipad_frames_set_update(queue, { context in
+        aos_metal_frames_set_update(queue, { context in
             guard let context else { return }
-            let video = Unmanaged<iPadMetalFrames>.fromOpaque(context).takeUnretainedValue()
+            let video = Unmanaged<AppleMetalFrames>.fromOpaque(context).takeUnretainedValue()
             video.updates.or(data: 1)
         }, Unmanaged.passUnretained(self).toOpaque())
         updates.activate()
@@ -48,10 +60,29 @@ final class iPadMetalFrames: @unchecked Sendable {
 
     deinit {
         updates.cancel()
-        aos_ipad_frames_destroy(queue)
+        aos_metal_frames_destroy(queue)
     }
 }
 
+final class AppleFrameSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var prepared: AppleMetalFrames?
+
+    func prepare(width: Int, height: Int) -> AppleMetalFrames? {
+        let video = AppleMetalFrames(mode: DesktopDisplayMode(width: width, height: height))
+        lock.withLock { prepared = video }
+        return video
+    }
+
+    func takePrepared() -> AppleMetalFrames? {
+        lock.withLock {
+            defer { prepared = nil }
+            return prepared
+        }
+    }
+}
+
+#if os(iOS)
 // 取得這個視窗所在螢幕的實體像素比例。顯示縮放模式下，UIKit 的介面倍率可能不同。
 private extension UIView {
     var desktopPixelScale: CGFloat {
@@ -100,27 +131,34 @@ struct iPadDesktopGeometry: UIViewRepresentable {
 struct iPadDesktopCanvasSurface: UIViewRepresentable {
     let desktop: LinuxDesktopProcess
     let consoleOutput: String?
+    let fillsScreen: Bool
     let onTick: () -> Void
     let onGrab: (() -> Void)?
+    let onFirstFrame: () -> Void
 
     func makeUIView(context: Context) -> iPadDesktopCanvas {
         let canvas = iPadDesktopCanvas(desktop: desktop)
+        canvas.fillsScreen = fillsScreen
         canvas.onTick = onTick
         canvas.onGrab = onGrab
+        canvas.onFirstFrame = onFirstFrame
         return canvas
     }
 
     func updateUIView(_ canvas: iPadDesktopCanvas, context: Context) {
+        canvas.fillsScreen = fillsScreen
         canvas.onTick = onTick
         canvas.onGrab = onGrab
         canvas.accessibilityValue = consoleOutput
     }
 }
 
+#endif
+
 // 同時只處理一張畫格。等待 Core Animation 釋出 drawable 時，觸控和主執行緒仍可運作。
 @MainActor
-final class iPadDesktopPresenter {
-    private let video: iPadMetalFrames
+final class AppleDesktopPresenter {
+    private var video: AppleMetalFrames
     private let layer: CAMetalLayer
     private let commands: MTLCommandQueue?
     private let pipeline: MTLRenderPipelineState?
@@ -130,6 +168,7 @@ final class iPadDesktopPresenter {
     private var submitted: UInt64 = 0
     private var submissionID: UInt64 = 0
     private var drawing = false
+    private var updateWhileDrawing = false
     private var needsRedraw = true
     private var suspended = true
     private var recordedGPU = false
@@ -137,8 +176,13 @@ final class iPadDesktopPresenter {
     private var retryAfter: UInt64 = 0
     private var retryDelay: Double = 0
     var refreshPeriod = 1.0 / 60
+    var fillsScreen = false {
+        didSet {
+            if oldValue != fillsScreen { invalidate() }
+        }
+    }
 
-    init(video: iPadMetalFrames, layer: CAMetalLayer, canPresent: @escaping () -> Bool,
+    init(video: AppleMetalFrames, layer: CAMetalLayer, canPresent: @escaping () -> Bool,
          firstFrame: @escaping (Double) -> Void) {
         self.video = video
         self.layer = layer
@@ -171,17 +215,32 @@ final class iPadDesktopPresenter {
         drawLatest()
     }
 
+    func useVideo(_ replacement: AppleMetalFrames) {
+        video = replacement
+        submitted = 0
+        retry?.cancel()
+        retry = nil
+        retryDelay = 0
+        invalidate()
+    }
+
     func drawLatest() {
-        guard !suspended, !drawing, canPresent(), pipeline != nil, commands != nil else { return }
+        guard !suspended else { return }
+        if drawing {
+            updateWhileDrawing = true
+            return
+        }
+        updateWhileDrawing = false
+        guard canPresent(), pipeline != nil, commands != nil else { return }
         if let retry {
             // 退避只延後同一張畫格的重送。Linux 已發布新畫格時，直接提交新內容。
-            guard aos_ipad_frame_available(video.queue, retryAfter) else { return }
+            guard aos_metal_frame_available(video.queue, retryAfter) else { return }
             retry.cancel()
             self.retry = nil
             retryDelay = 0
         }
         var sequence: UInt64 = 0
-        let slot = aos_ipad_frame_acquire(video.queue, needsRedraw ? 0 : submitted, &sequence)
+        let slot = aos_metal_frame_acquire(video.queue, needsRedraw ? 0 : submitted, &sequence)
         guard slot >= 0 else { return }
         needsRedraw = false
         drawing = true
@@ -192,7 +251,13 @@ final class iPadDesktopPresenter {
             let drawable = autoreleasepool { drawableLayer.nextDrawable() }
             Task { @MainActor in
                 guard let self else {
-                    aos_ipad_frame_release(video.queue, slot)
+                    aos_metal_frame_release(video.queue, slot)
+                    return
+                }
+                guard video === self.video else {
+                    aos_metal_frame_release(video.queue, slot)
+                    self.drawing = false
+                    self.drawLatest()
                     return
                 }
                 self.submit(drawable, slot: slot, sequence: acquired)
@@ -201,12 +266,13 @@ final class iPadDesktopPresenter {
     }
 
     private func submit(_ drawable: CAMetalDrawable?, slot acquiredSlot: Int32, sequence acquired: UInt64) {
+        let video = video
         var slot = acquiredSlot
         var sequence = acquired
         var committed = false
         defer {
             if !committed {
-                aos_ipad_frame_release(video.queue, slot)
+                aos_metal_frame_release(video.queue, slot)
                 recover(after: sequence)
             }
         }
@@ -219,36 +285,36 @@ final class iPadDesktopPresenter {
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         // 等待 drawable 時，只有即時更新可以換成較新的畫格。
-        var fifo = aos_ipad_frame_is_fifo(video.queue, slot, sequence)
+        var fifo = aos_metal_frame_is_fifo(video.queue, slot, sequence)
         if !fifo {
             var newer: UInt64 = 0
-            let latest = aos_ipad_frame_acquire(video.queue, acquired, &newer)
+            let latest = aos_metal_frame_acquire(video.queue, acquired, &newer)
             if latest >= 0 {
-                aos_ipad_frame_release(video.queue, slot)
+                aos_metal_frame_release(video.queue, slot)
                 slot = latest
                 sequence = newer
-                fifo = aos_ipad_frame_is_fifo(video.queue, slot, sequence)
+                fifo = aos_metal_frame_is_fifo(video.queue, slot, sequence)
             }
         }
         let source = video.textures[Int(slot)]
-        let width = Double(drawable.texture.width), height = Double(drawable.texture.height)
-        let scale = min(width / Double(source.width), height / Double(source.height))
-        let w = scale * Double(source.width), h = scale * Double(source.height)
-        encoder.setViewport(MTLViewport(originX: (width - w) / 2, originY: (height - h) / 2,
-                                        width: w, height: h, znear: 0, zfar: 1))
+        let projection = desktopProjection(source: CGSize(width: source.width, height: source.height),
+                                           target: CGSize(width: drawable.texture.width, height: drawable.texture.height),
+                                           fillsScreen: fillsScreen)
+        var extent = SIMD2(Float(projection.width), Float(projection.height))
         encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&extent, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(source, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
         let frame = sequence, rendered = slot
         submissionID &+= 1
         let attempt = submissionID, recovering = retryDelay > 0
         drawable.addPresentedHandler { [weak self, video, fifo] shown in
             let time = shown.presentedTime
-            aos_ipad_frame_presented(video.queue, rendered, frame, attempt, fifo, time)
+            aos_metal_frame_presented(video.queue, rendered, frame, attempt, fifo, time)
             if time == 0 || recovering {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, video === self.video else { return }
                     if time > 0 {
                         self.retryDelay = 0
                     } else if fifo || self.submissionID == attempt {
@@ -258,7 +324,7 @@ final class iPadDesktopPresenter {
             }
         }
         if fifo {
-            aos_ipad_frame_submit_fifo(video.queue, rendered, attempt)
+            aos_metal_frame_submit_fifo(video.queue, rendered, attempt)
             command.present(drawable, afterMinimumDuration: refreshPeriod)
         } else {
             command.present(drawable)
@@ -267,11 +333,16 @@ final class iPadDesktopPresenter {
             let duration = (result.gpuEndTime - result.gpuStartTime) * 1000
             let completed = result.status == .completed
             if fifo && !completed {
-                aos_ipad_frame_presented(video.queue, rendered, frame, attempt, true, 0)
+                aos_metal_frame_presented(video.queue, rendered, frame, attempt, true, 0)
             }
-            aos_ipad_frame_release(video.queue, rendered)
+            aos_metal_frame_release(video.queue, rendered)
             Task { @MainActor in
                 guard let self else { return }
+                guard video === self.video else {
+                    self.drawing = false
+                    self.drawLatest()
+                    return
+                }
                 if completed {
                     self.submitted = max(self.submitted, frame)
                     self.drawing = false
@@ -279,7 +350,10 @@ final class iPadDesktopPresenter {
                         self.recordedGPU = true
                         self.firstFrame(duration)
                     }
-                    self.drawLatest()
+                    // FIFO 可能已累積多張畫格。即時模式只需處理繪製期間收到的更新。
+                    if fifo || self.updateWhileDrawing || self.needsRedraw {
+                        self.drawLatest()
+                    }
                 } else {
                     self.recover(after: frame)
                 }
@@ -310,29 +384,46 @@ final class iPadDesktopPresenter {
     }
 }
 
+#if os(iOS)
 @MainActor
 final class iPadDesktopCanvas: UIView {
     var onTick: (() -> Void)?
     var onGrab: (() -> Void)?
+    var onFirstFrame: (() -> Void)?
+    var fillsScreen: Bool {
+        get { presenter.fillsScreen }
+        set { presenter.fillsScreen = newValue }
+    }
     private let desktop: LinuxDesktopProcess
-    private var screenSize: CGSize { desktop.displayMode.size }
-    private lazy var presenter = iPadDesktopPresenter(video: desktop.video, layer: metalLayer) { [weak self] in
+    private lazy var presenter = AppleDesktopPresenter(video: desktop.video, layer: metalLayer) { [weak self] in
         guard let self else { return false }
         return window?.windowScene?.activationState == .foregroundActive && !bounds.isEmpty &&
             metalLayer.drawableSize.width > 0 && metalLayer.drawableSize.height > 0
-    } firstFrame: { [weak desktop] duration in
+    } firstFrame: { [weak self, weak desktop] duration in
         guard let desktop else { return }
+        // 靜止開機畫面遮住圖層時，Core Animation 可能略過呈現。首張畫格繪製完成即可揭開。
+        let firstFrame = self?.onFirstFrame
+        self?.onFirstFrame = nil
+        firstFrame?()
         desktop.send(["diagnostic", "ipad_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
     }
     private var displayLink: CADisplayLink?
     private var refreshMillihertz = 0
-    private var lastFrameActivity: CFTimeInterval = 0
+    private var ticksWithoutUpdate = 0
+    private var samplesRemaining = 0
+    private var nextRefreshSample: CFTimeInterval = 0
+    private var keepsHighRefreshRate = false
     private var contacts = Set<UITouch>()
     private var grab = FiveFingerGrab()
     private var pointerTouch: UITouch?
     private var pointerOrigin = CGPoint.zero
     private var lastPointer: CGPoint?
     private var pendingPress: Task<Void, Never>?
+    private var pressedKeys = Set<Int>()
+    private var scrollOffset: CGFloat = 0
+    private var secondaryPointer: UITouch?
+
+    override var canBecomeFirstResponder: Bool { true }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
@@ -350,9 +441,14 @@ final class iPadDesktopCanvas: UIView {
         isAccessibilityElement = true
         accessibilityTraits = [.image, .allowsDirectInteraction]
         accessibilityIdentifier = "native-desktop"
-        let mode = desktop.displayMode
-        let logical = mode.logicalSize
-        accessibilityLabel = "AgenticOS Linux 桌面 \(Int(logical.width))×\(Int(logical.height))，輸出 \(mode.width)×\(mode.height)"
+        updateAccessibilityLabel()
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(pointerHovered(_:)))
+        addGestureRecognizer(hover)
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(pointerScrolled(_:)))
+        scroll.allowedScrollTypesMask = .all
+        scroll.allowedTouchTypes = []
+        scroll.cancelsTouchesInView = false
+        addGestureRecognizer(scroll)
         NotificationCenter.default.addObserver(self, selector: #selector(activated(_:)),
                                                name: UIScene.didActivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated(_:)),
@@ -361,16 +457,10 @@ final class iPadDesktopCanvas: UIView {
 
     required init?(coder: NSCoder) { return nil }
 
-    private var screenRect: CGRect {
-        let scale = min(bounds.width / screenSize.width, bounds.height / screenSize.height)
-        let width = screenSize.width * scale
-        let height = screenSize.height * scale
-        return CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2, width: width, height: height)
-    }
-
     @objc private func activated(_ notification: Notification) {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
         presenter.resume()
+        nextRefreshSample = 0
         refresh()
     }
 
@@ -378,6 +468,8 @@ final class iPadDesktopCanvas: UIView {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
         presenter.suspend()
         displayLink?.isPaused = true
+        releaseKeys()
+        finishPointer()
     }
 
     override func didMoveToWindow() {
@@ -386,12 +478,17 @@ final class iPadDesktopCanvas: UIView {
         displayLink = nil
         presenter.suspend()
         guard let screen = window?.windowScene?.screen else {
+            releaseKeys()
             finishPointer()
             contacts.removeAll()
             grab = FiveFingerGrab()
             desktop.onUpdate = nil
+            desktop.onDisplayModeChanged = nil
             return
         }
+        nextRefreshSample = 0
+        samplesRemaining = 3
+        keepsHighRefreshRate = screen.maximumFramesPerSecond > 60
         let rate = Float(screen.maximumFramesPerSecond)
         if rate > 0 {
             reportRefresh(Int(rate) * 1000)
@@ -401,10 +498,25 @@ final class iPadDesktopCanvas: UIView {
             displayLink = link
         }
         desktop.onUpdate = { [weak self] in self?.onTick?() }
+        desktop.setWebViewContainer(window?.rootViewController?.view)
+        desktop.onDisplayModeChanged = { [weak self] in self?.updateDisplayMode() }
         desktop.video.updates.setEventHandler { [weak self] in self?.refresh() }
         if window?.windowScene?.activationState == .foregroundActive { presenter.resume() }
+        becomeFirstResponder()
         onTick?()
         refresh()
+    }
+
+    private func updateAccessibilityLabel() {
+        let mode = desktop.displayMode
+        let logical = mode.logicalSize
+        accessibilityLabel = "AgenticOS Linux 桌面 \(Int(logical.width))×\(Int(logical.height))，輸出 \(mode.width)×\(mode.height)"
+    }
+
+    private func updateDisplayMode() {
+        updateAccessibilityLabel()
+        desktop.video.updates.setEventHandler { [weak self] in self?.refresh() }
+        presenter.useVideo(desktop.video)
     }
 
     private func reportRefresh(_ millihertz: Int) {
@@ -419,12 +531,19 @@ final class iPadDesktopCanvas: UIView {
         if period > 0, period < 1 {
             reportRefresh(Int((1 / period).rounded()) * 1000)
         }
-        link.isPaused = CACurrentMediaTime() - lastFrameActivity > 0.25
+        // 高更新率螢幕在動畫期間持續請求目標頻率。其餘螢幕只需定期量測實際更新率。
+        ticksWithoutUpdate += 1
+        samplesRemaining -= 1
+        if ticksWithoutUpdate >= 3 || (!keepsHighRefreshRate && samplesRemaining <= 0) {
+            link.isPaused = true
+            nextRefreshSample = CACurrentMediaTime() + 0.25
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = desktopPixelScale
+        if window != nil { desktop.viewportChanged(points: bounds.size, scale: scale) }
         if metalLayer.contentsScale != scale { metalLayer.contentsScale = scale }
         let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         if size != metalLayer.drawableSize {
@@ -437,17 +556,22 @@ final class iPadDesktopCanvas: UIView {
 
     private func refresh() {
         guard window?.windowScene?.activationState == .foregroundActive else { return }
-        lastFrameActivity = CACurrentMediaTime()
-        displayLink?.isPaused = false
+        ticksWithoutUpdate = 0
+        if let displayLink, displayLink.isPaused,
+           keepsHighRefreshRate || CACurrentMediaTime() >= nextRefreshSample {
+            samplesRemaining = 3
+            displayLink.isPaused = false
+        }
         presenter.drawLatest()
     }
 
-    private func sendPointer(_ position: CGPoint, down: Bool) {
-        let area = screenRect
-        guard area.width > 0, area.height > 0 else { return }
-        let x = Int((position.x - area.minX) * screenSize.width / area.width)
-        let y = Int((position.y - area.minY) * screenSize.height / area.height)
-        desktop.send(["pointer", x, y, down])
+    private func sendPointer(_ position: CGPoint, down: Bool, secondary: Bool = false) {
+        let target = metalLayer.drawableSize
+        guard !bounds.isEmpty, target.width > 0, target.height > 0 else { return }
+        let projection = desktopProjection(source: desktop.displayMode.size, target: target, fillsScreen: fillsScreen)
+        let x = 0.5 + (position.x - bounds.midX) / (bounds.width * projection.width)
+        let y = 0.5 + (position.y - bounds.midY) / (bounds.height * projection.height)
+        desktop.send(["pointer-unit", x, y, down, secondary])
     }
 
     private func pressPointer() {
@@ -474,6 +598,13 @@ final class iPadDesktopCanvas: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !isFirstResponder { becomeFirstResponder() }
+        if let touch = touches.first, touch.type == .indirectPointer,
+           event?.buttonMask.contains(.secondary) == true {
+            secondaryPointer = touch
+            sendPointer(touch.location(in: self), down: false, secondary: true)
+            return
+        }
         let wasEmpty = contacts.isEmpty
         contacts.formUnion(touches)
         guard wasEmpty, contacts.count == 1, let touch = touches.first else {
@@ -507,6 +638,7 @@ final class iPadDesktopCanvas: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let secondaryPointer, touches.contains(secondaryPointer) { self.secondaryPointer = nil }
         if let touch = pointerTouch, touches.contains(touch) { finishPointer(at: touch.location(in: self)) }
         contacts.subtract(touches)
         if contacts.isEmpty { grab = FiveFingerGrab() }
@@ -514,10 +646,85 @@ final class iPadDesktopCanvas: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let secondaryPointer, touches.contains(secondaryPointer) { self.secondaryPointer = nil }
         if let touch = pointerTouch, touches.contains(touch) { finishPointer() }
         contacts.subtract(touches)
         if contacts.isEmpty { grab = FiveFingerGrab() }
         else { updateGrab() }
     }
+
+    @objc private func pointerHovered(_ recognizer: UIHoverGestureRecognizer) {
+        guard pointerTouch == nil, recognizer.state == .began || recognizer.state == .changed else { return }
+        sendPointer(recognizer.location(in: self), down: false)
+    }
+
+    @objc private func pointerScrolled(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .began { scrollOffset = 0 }
+        let distance = recognizer.translation(in: self).y - scrollOffset
+        let lines = Int(distance / 16)
+        if lines != 0 {
+            scrollOffset += CGFloat(lines) * 16
+            desktop.send(["scroll", min(16, max(-16, lines))])
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = forward(presses, down: true)
+        if !remaining.isEmpty { super.pressesBegan(remaining, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = forward(presses, down: false)
+        if !remaining.isEmpty { super.pressesEnded(remaining, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = forward(presses, down: false)
+        if !remaining.isEmpty { super.pressesCancelled(remaining, with: event) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseKeys()
+        return super.resignFirstResponder()
+    }
+
+    private func releaseKeys() {
+        for key in pressedKeys.sorted() { desktop.send(["key", key, 0]) }
+        pressedKeys.removeAll()
+    }
+
+    private func forward(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
+        var remaining = presses
+        for press in presses.sorted(by: {
+            let left = $0.key?.keyCode.rawValue ?? 0
+            let right = $1.key?.keyCode.rawValue ?? 0
+            return down ? left > right : left < right
+        }) {
+            guard let usage = press.key?.keyCode.rawValue, let key = Self.linuxKey(Int(usage)) else { continue }
+            remaining.remove(press)
+            if down, pressedKeys.insert(key).inserted { desktop.send(["key", key, 1]) }
+            if !down, pressedKeys.remove(key) != nil { desktop.send(["key", key, 0]) }
+        }
+        return remaining
+    }
+
+    private static func linuxKey(_ usage: Int) -> Int? {
+        switch usage {
+        case 4...29: return [30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44][usage - 4]
+        case 30...39: return usage - 28
+        case 58...67: return usage + 1
+        case 224...231: return [29,42,56,125,97,54,100,126][usage - 224]
+        default: return specialKeys[usage]
+        }
+    }
+
+    private static let specialKeys = [
+        40:28, 41:1, 42:14, 43:15, 44:57, 45:12, 46:13, 47:26, 48:27, 49:43, 50:86,
+        51:39, 52:40, 53:41, 54:51, 55:52, 56:53, 57:58, 68:87, 69:88, 73:110, 74:102,
+        75:104, 76:111, 77:107, 78:109, 79:106, 80:105, 81:108, 82:103, 83:69, 84:98,
+        85:55, 86:74, 87:78, 88:96, 89:79, 90:80, 91:81, 92:75, 93:76, 94:77,
+        95:71, 96:72, 97:73, 98:82, 99:83, 101:127,
+    ]
 }
+#endif
 #endif

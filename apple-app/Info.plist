@@ -4,6 +4,11 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>AgenticOS</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>讓 AgenticOS 連線到區域網路內的模型與服務。</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -236,7 +236,7 @@ void power_profile_draw(int w,int h) {
   if (!status.count) label(15,155,tr(T_power_profile_no_common),DIM,1,w-15);
   scroll_bar_draw(track,&scrollbar);
   bool apply = can_apply();
-  if (notice) row_label(15,h-46,apply ? w-145 : w-30,36,tr(notice),0x9e392f,1,false);
+  if (notice) row_label(15,h-46,apply ? w-145 : w-30,36,tr(notice),DANGER_INK,1,false);
   else if (busy && query.applying)
     row_label(15,h-46,w-30,36,tr(T_power_profile_applying),DIM,1,false);
   if (apply) {

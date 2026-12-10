@@ -15,6 +15,9 @@
 #include "notification-view.h"
 #include "bluetooth-view.h"
 #include "bmc-scope.h"
+#include "desktop-folder.h"
+#include "desktop-design.h"
+#include "theme-runtime.h"
 #include "files-view.h"
 #include "graphics/client.h"
 #include "graphics/damage.h"
@@ -52,14 +55,15 @@ static const struct {
     {{WIN_DISPLAY, IC_DISPLAY}, T_display_panel}, {{WIN_POWER, IC_BATTERY}, T_battery},
     {{WIN_NOTIFICATIONS, IC_BELL}, T_notifications}};
 enum { KEYBOARD_INDICATOR = 3 };
-enum { MENU_ABOUT, MENU_SETTINGS, MENU_CONVERSATION, MENU_DESKTOP, MENU_SWITCHER, MENU_SHOW_DESKTOP,
+enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, MENU_SWITCHER, MENU_SHOW_DESKTOP,
        MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
        MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
-                                            [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
+                                            [MENU_CONVERSATION] = {WIN_NONE, IC_VOICE},
+                                            [MENU_AGENT] = {WIN_NONE, IC_CHAT},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
                                             [MENU_SWITCHER] = {WIN_NONE, IC_RESTORE},
                                             [MENU_SHOW_DESKTOP] = {WIN_NONE, IC_VISIBILITY},
@@ -79,7 +83,7 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
 enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_EXIT_FULLSCREEN+1 };
-static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_CONVERSATION,MENU_DESKTOP,MENU_QUICK_LAUNCH,
+static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
   MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_APPLICATIONS,MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
 static const int menu_workspace[] = {MENU_BACK,MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
   MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
@@ -109,25 +113,21 @@ static const struct {
     {{WIN_NONE,IC_MONITOR},T_settings_redfish,"redfish",NULL,"bmc sensor server management 伺服器 遠端管理"}}, 5},
   [SETTINGS_INTERACTION] = {"interaction", T_settings_interaction, {
     SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
-    SETTING(WIN_INPUT,IC_KEYBOARD,"keyboard ime zhuyin 注音 拼音 倉頡 螢幕鍵盤 キーボード 키보드"),
-    SETTING(WIN_KEY_REPEAT,IC_KEYBOARD,"keyboard repeat delay rate key repeat 長按 按鍵重複 重複速率 重複延遲 キーリピート 키 반복"),
-    SETTING(WIN_SLOW_KEYS,IC_KEYBOARD,"slow keys filter keys acceptance delay accessibility 慢速鍵 慢速按鍵 按鍵接受延遲 誤觸 スローキー 느린 키"),
-    SETTING(WIN_BOUNCE_KEYS,IC_KEYBOARD,"bounce keys keyboard debounce accessibility 防連按 按鍵去彈跳 忽略快速重按 バウンスキー 바운스 키"),
-    SETTING(WIN_STICKY_KEYS,IC_KEYBOARD,"sticky keys sequential shortcuts modifier latch 暫留按鍵 逐鍵輸入 組合鍵輔助 固定キー 고정 키"),
+    {{WIN_INPUT,IC_KEYBOARD},0,"keyboard",NULL,"keyboard 鍵盤 キーボード 키보드"},
     SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
     SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
-    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키"),
-    {{WIN_QUICK_LAUNCH,IC_KEYBOARD},T_shortcuts_title,"keyboard-shortcuts",linux_open_shortcuts,
-      "shortcuts hotkeys keybindings quick keys 快捷鍵 快速鍵 ショートカット 단축키"}}, 10},
+    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키")}, 5},
   [SETTINGS_DEVICE] = {"device", T_settings_device, {
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
+    {{WIN_DISPLAY,IC_SETTINGS},T_theme_title,"theme",linux_open_theme,
+      "theme palette appearance assets 主題 配色 素材 外觀 テーマ 色 테마 색상"},
     SETTING(WIN_VOLUME,IC_VOLUME,"volume audio sound mute 靜音 喇叭 音量 ミュート 음소거 스피커"),
     SETTING(WIN_AUDIO_DEVICES,IC_VOICE,"audio devices input output ALSA microphone speaker 聲卡 喇叭 收音裝置 麥克風 オーディオ マイク 오디오 마이크"),
     SETTING(WIN_POWER,IC_BATTERY,"battery charge 電量 充電 バッテリー 충전"),
     SETTING(WIN_POWER_PROFILE,IC_POWER,"power profile energy mode cpu governor 電源模式 省電模式 效能模式 調頻策略 電源モード 전원 모드"),
     SETTING(WIN_POWER_ACTIONS,IC_POWER,"power shutdown restart reboot sleep 關機 重新啟動 シャットダウン 재시작"),
     SETTING(WIN_DOCK,IC_SETTINGS,"dock icon-size position 捷徑 工具列 圖示大小 位置 ドック 도크"),
-    SETTING(WIN_PRINT,IC_PRINTER,"printing printer queue CUPS 裝置 列印 印表機 送印 プリンター 印刷 프린터 인쇄")}, 8},
+    SETTING(WIN_PRINT,IC_PRINTER,"printing printer queue CUPS 裝置 列印 印表機 送印 プリンター 印刷 프린터 인쇄")}, 9},
   [SETTINGS_SYSTEM] = {"system", T_settings_system, {
     SETTING(WIN_ACCOUNT,IC_ACCOUNT,"account user login 帳號 本機登入 アカウント 계정"),
     SETTING(WIN_VAULT,IC_LOCK,"vault credential password ssh 憑證 密碼 金庫 資格情報 자격 증명"),
@@ -155,6 +155,20 @@ static const struct SettingsEntry display_subpages[] = {
     "night light night shift color temperature night light schedule 夜間暖色 排程 色溫 夜覽 ナイトライト スケジュール 色温度 야간 모드 일정 색온도"},
   {{WIN_DISPLAY,IC_IMAGE},T_wallpaper_title,"wallpaper",linux_open_wallpaper,
     "wallpaper desktop background 桌布 桌面背景 壁紙 배경 화면"}
+};
+static const struct SettingsEntry keyboard_subpages[KEYBOARD_PAGE_COUNT] = {
+  [KEYBOARD_INPUT] = {{WIN_INPUT,IC_KEYBOARD},T_input_method,"input",NULL,
+    "ime zhuyin 注音 拼音 倉頡 螢幕鍵盤 入力方式 입력 방식"},
+  [KEYBOARD_REPEAT] = {{WIN_INPUT,IC_KEYBOARD},T_key_repeat_title,"keyboard-repeat",NULL,
+    "keyboard repeat delay rate key repeat 長按 重複速率 重複延遲 キーリピート 키 반복"},
+  [KEYBOARD_SLOW] = {{WIN_INPUT,IC_KEYBOARD},T_slow_keys_title,"slow-keys",NULL,
+    "slow keys filter keys acceptance delay accessibility 慢速按鍵 按鍵接受延遲 誤觸 スローキー 느린 키"},
+  [KEYBOARD_BOUNCE] = {{WIN_INPUT,IC_KEYBOARD},T_bounce_keys_title,"bounce-keys",NULL,
+    "bounce keys keyboard debounce accessibility 按鍵去彈跳 忽略快速重按 バウンスキー 바운스 키"},
+  [KEYBOARD_STICKY] = {{WIN_INPUT,IC_KEYBOARD},T_sticky_keys_title,"sticky-keys",NULL,
+    "sticky keys sequential shortcuts modifier latch 逐鍵輸入 組合鍵輔助 固定キー 고정 키"},
+  [KEYBOARD_SHORTCUTS] = {{WIN_INPUT,IC_KEYBOARD},T_shortcuts_title,"keyboard-shortcuts",NULL,
+    "shortcuts hotkeys keybindings quick keys 快捷鍵 快速鍵 ショートカット 단축키"},
 };
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
 static const struct {
@@ -241,26 +255,44 @@ static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indi
 static unsigned indicator_status_part(enum WinId id) {
   switch (id) {
   case WIN_INPUT: return STATUS_KEYBOARD;
+  case WIN_PLANS: return STATUS_PLAN;
   case WIN_WIFI: return STATUS_NETWORK;
   case WIN_VOLUME: return STATUS_VOLUME;
   case WIN_POWER: return STATUS_BATTERY;
   default: return 0;
   }
 }
-struct DamageRegions shell_bar_regions(int w,unsigned parts) {
+/* 狀態列區段依 x 遞增。只合併相鄰區段，讓輪廓索引與實際重繪範圍一致。 */
+static bool add_bar_span(struct DamageRegions *area,int left,int width) {
+  if (area->count) {
+    struct Region *last = &area->areas[area->count-1];
+    if (last->x+last->w == (unsigned)left) {
+      last->w += width;
+      return true;
+    }
+  }
+  if (area->count == GFX_DAMAGE_MAX_REGIONS) return false;
+  area->areas[area->count++] = (struct Region){left,0,width,LINUX_STATUS_HEIGHT};
+  return true;
+}
+
+struct DamageRegions shell_bar_regions(int w,unsigned *parts) {
   struct DamageRegions area = {0};
-  if (parts & STATUS_ALL) return (struct DamageRegions){1,{{0,0,w,LINUX_STATUS_HEIGHT}}};
+  if (*parts & STATUS_ALL) goto full_bar;
   int pitch = indicator_pitch(w), first = first_indicator(w);
   for (int i=0; i<LENGTH(indicators); ++i) {
     int left = first+i*pitch;
-    if (left >= SYSTEM_BUTTON && (parts & indicator_status_part(indicators[i].panel.id)))
-      area.areas[area.count++] = (struct Region){left,0,pitch,LINUX_STATUS_HEIGHT};
+    if (left >= SYSTEM_BUTTON && (*parts & indicator_status_part(indicators[i].panel.id)) &&
+        !add_bar_span(&area,left,pitch)) goto full_bar;
   }
-  if (parts & STATUS_CLOCK) {
+  if (*parts & STATUS_CLOCK) {
     int left = w > CLOCK_WIDTH ? w-CLOCK_WIDTH : 0;
-    area.areas[area.count++] = (struct Region){left,0,w-left,LINUX_STATUS_HEIGHT};
+    if (!add_bar_span(&area,left,w-left)) goto full_bar;
   }
   return area;
+full_bar:
+  *parts = STATUS_ALL;
+  return (struct DamageRegions){1,{{0,0,w,LINUX_STATUS_HEIGHT}}};
 }
 static bool sharing_indicator(int w,int *left) {
   *left = first_indicator(w)-indicator_pitch(w);
@@ -276,6 +308,14 @@ static int indicator_at(int x,int w) {
   if (x < SYSTEM_BUTTON || x < first || x >= w-CLOCK_WIDTH) return -1;
   int index = (x-first)/pitch;
   return first+index*pitch >= SYSTEM_BUTTON ? index : -1;
+}
+bool shell_bar_restores(enum WinId id,int width) {
+  if (id == WIN_INPUT) return false;
+  int first = first_indicator(width), pitch = indicator_pitch(width);
+  for (size_t i=0; i<sizeof indicators/sizeof indicators[0]; ++i)
+    if (indicators[i].panel.id == id)
+      return indicator_at(first+(int)i*pitch+pitch/2,width) == (int)i;
+  return false;
 }
 unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
   int top = -LINUX_STATUS_HEIGHT;
@@ -314,7 +354,8 @@ bool shell_keyboard_hit(int x, int w) {
 void shell_draw_locked_bar(int w) {
   int left = keyboard_left(w), pitch = indicator_pitch(w);
   linux_status_background(0,w,NAV,255);
-  if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,0x55616c);
+  if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,
+                                 theme_is_dark(theme_drawing()) ? 0x55616c : STATUS_ACTIVE);
   linux_icon(IC_KEYBOARD,left+(pitch-22)/2,3,22,INK,0);
   enum StickyKeysState sticky = linux_sticky_keys_state();
   if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? 0xffcf8a : 0x8bd8ff);
@@ -327,23 +368,62 @@ static void toggle_menu(void) {
   if (menu_layout(windows_height()).bar.last) scroll_bar_show(&menu.scroll,hal.millis());
   desktop_invalidate();
 }
+/* 同一組視窗名稱與範圍供狀態列繪製及點選。 */
+static enum WinId desktop_bar_nav(int w,int hit,bool draw) {
+  static const enum WinId links[][3] = {
+    [THEME_CLASSIC] = {WIN_APPS,WIN_FILES,WIN_QUICK_LAUNCH},
+    [THEME_WORKBENCH] = {WIN_PLANS,WIN_FILES,WIN_MONITOR},
+    [THEME_STUDIO] = {WIN_FILES,WIN_COLOR_METER,WIN_APPS},
+    [THEME_MIDNIGHT] = {WIN_MONITOR,WIN_HARDWARE,WIN_TERMINAL},
+  };
+  enum ThemePreset style = theme_drawing();
+  int limit = first_indicator(w), indicator;
+  if (sharing_indicator(w,&indicator) && indicator < limit) limit = indicator;
+  if (yourdesk_indicator(w,&indicator) && indicator < limit) limit = indicator;
+  int x = SYSTEM_BUTTON+6, pixels = linux_font_pixels(12);
+  for (int i=0; i<3; ++i) {
+    enum WinId id = links[style][i];
+    const char *title = window_title(id);
+    int span = text_width_pixels(title,pixels)+20;
+    if (x+span > limit-4) break;
+    if (!draw && hit >= x && hit < x+span) return id;
+    if (draw) {
+      if (id == window_focus())
+        rounded(x,3,span,LINUX_STATUS_HEIGHT-6,theme_drawing_spec(style).radius,STATUS_ACTIVE);
+      row_label_pixels(x,0,span,LINUX_STATUS_HEIGHT,title,STATUS_TEXT,pixels,true);
+    }
+    x += span+2;
+  }
+  if (draw && style == THEME_MIDNIGHT && limit-x >= 42)
+    ds_hud_slashes(x+5,8,5,11,ACCENT,150);
+  return WIN_NONE;
+}
+
 void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge,int volume,unsigned parts) {
-  const unsigned background = 0x17202b;
-  const uint8_t opacity = 168;
+  const unsigned background = STATUS_SURFACE;
+  const enum ThemePreset style = theme_drawing();
+  const bool night = theme_is_dark(style);
+  const unsigned connected = SUCCESS_INK;
+  const unsigned warning = WARNING_INK;
+  const unsigned info = night ? 0x8bd8ff : 0x204e82;
+  const unsigned muted = 0x435369;
+  const uint8_t opacity = theme_effect(THEME_TRANSLUCENCY) ?
+                          (uint8_t)theme_drawing_spec(style).bar_opacity : 255;
   bool full = parts & STATUS_ALL;
   int pitch = indicator_pitch(w), first = first_indicator(w);
   if (full) {
     linux_status_background(0,w,background,opacity);
-    if (menu.open) rounded(6,2,36,LINUX_STATUS_HEIGHT-4,8,0x586571);
-    linux_icon(IC_MARK,13,2,24,PAPER,0);
+    if (menu.open) rounded(6,2,36,LINUX_STATUS_HEIGHT-4,8,STATUS_ACTIVE);
+    linux_icon(IC_MARK,13,2,24,style == THEME_CLASSIC || style == THEME_WORKBENCH ? ACCENT : STATUS_TEXT,0);
+    if (desktop_mode() == HOME_DESKTOP) desktop_bar_nav(w,0,true);
     int sharing_left;
     if (sharing_indicator(w,&sharing_left)) {
-      linux_icon(IC_MONITOR,sharing_left+(pitch-22)/2,3,22,0xffcf8a,0);
-      rounded(sharing_left+pitch-9,4,6,6,3,0xffcf8a);
+      linux_icon(IC_MONITOR,sharing_left+(pitch-22)/2,3,22,warning,0);
+      rounded(sharing_left+pitch-9,4,6,6,3,warning);
     }
     if (yourdesk_indicator(w,&sharing_left)) {
-      linux_icon(IC_LINK,sharing_left+(pitch-22)/2,3,22,0xffcf8a,0);
-      rounded(sharing_left+pitch-9,4,6,6,3,0xffcf8a);
+      linux_icon(IC_LINK,sharing_left+(pitch-22)/2,3,22,warning,0);
+      rounded(sharing_left+pitch-9,4,6,6,3,warning);
     }
   }
   for (int i = 0; i < LENGTH(indicators); ++i) {
@@ -354,37 +434,37 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
     if (p.id == WIN_INPUT ? keyboard_visible() : window_focus() == p.id)
       rounded(left + 3, 2, pitch - 6, LINUX_STATUS_HEIGHT - 4, 8,
-              0x55616c);
+              STATUS_ACTIVE);
     int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
-    unsigned color = 0xf6f7fa;
+    unsigned color = STATUS_TEXT;
     if (p.id == WIN_BLUETOOTH) {
       enum BluetoothIndicator bt = bluetooth_indicator();
       value = bt == BT_OFF ? -1 : 0;
-      color = bt == BT_CONNECTED ? 0xb5f2cf : bt == BT_SEARCHING ? 0xffda89
-            : bt == BT_OFF || bt == BT_UNKNOWN ? 0xc0c8d0 : color;
+      color = bt == BT_CONNECTED ? connected : bt == BT_SEARCHING ? (night ? 0xffda89 : warning)
+            : bt == BT_OFF || bt == BT_UNKNOWN ? (night ? 0xc0c8d0 : muted) : color;
     }
     if (p.id == WIN_WIFI)
-      color = network >= 0 ? 0xb5f2cf : 0xd9dee4;
-    if (p.id == WIN_VOLUME && volume<=0)color=0xb6bec9;
-    if (p.id == WIN_VOICE && desktop_recording())color=0x74efe1;
+      color = network >= 0 ? connected : (night ? 0xd9dee4 : muted);
+    if (p.id == WIN_VOLUME && volume<=0)color=night ? 0xb6bec9 : muted;
+    if (p.id == WIN_VOICE && desktop_recording())color=night ? 0x74efe1 : 0x125052;
     if (p.id == WIN_POWER && charge >= 0 && charge < 16)
-      color = 0xffc489;
+      color = night ? 0xffc489 : warning;
     if (p.id == WIN_NOTIFICATIONS && notification_quiet()) value = -1;
     linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (pitch - 22) / 2, 3, 22, color, value);
     if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_input_option()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
-      rounded(left+pitch-8,19,4,4,2,0xb5f2cf);
+      rounded(left+pitch-8,19,4,4,2,connected);
     if (p.id == WIN_INPUT) {
       enum StickyKeysState sticky = linux_sticky_keys_state();
-      if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? 0xffcf8a : 0x8bd8ff);
+      if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? warning : info);
     }
     if (p.id == WIN_NOTIFICATIONS && notification_unread())
-      rounded(left+pitch-9,4,6,6,3,0x8bd8ff);
+      rounded(left+pitch-9,4,6,6,3,info);
   }
   if (full || (parts & STATUS_CLOCK)) {
     if (!full) linux_status_background(w-CLOCK_WIDTH,w,background,opacity);
-    row_label(w-CLOCK_WIDTH+4,0,CLOCK_WIDTH-8,LINUX_STATUS_HEIGHT,clock,PAPER,1,true);
-    if (clock_timer_finished()) rounded(w-10,4,6,6,3,0xffd187);
+    row_label(w-CLOCK_WIDTH+4,0,CLOCK_WIDTH-8,LINUX_STATUS_HEIGHT,clock,STATUS_TEXT,1,true);
+    if (clock_timer_finished()) rounded(w-10,4,6,6,3,night ? 0xffd187 : warning);
   }
 }
 void shell_bar_tap(int x, int w) {
@@ -406,7 +486,13 @@ void shell_bar_tap(int x, int w) {
       return;
     }
     int index = indicator_at(x,w);
-    if (index < 0) return;
+    if (index < 0) {
+      if (desktop_mode() == HOME_DESKTOP) {
+        enum WinId id = desktop_bar_nav(w,x,false);
+        if (id != WIN_NONE) linux_open_panel(id);
+      }
+      return;
+    }
     enum WinId id = indicators[index].panel.id;
     if (id == WIN_INPUT)
       keyboard_toggle();
@@ -433,9 +519,8 @@ void shell_draw_menu(int height) {
   if (!layout.list.rows) return;
   linux_protect_retained_regions();
   struct ControlRect box = layout.box;
-  rounded(box.x-1,box.y+3,box.w+2,box.h+1,12,0xb1b8c0);
-  rounded(box.x-1,box.y-1,box.w+2,box.h+2,12,0xbcc1c8);
-  rounded(box.x,box.y,box.w,box.h,11,0xf7f8fb);
+  int radius = (int)theme_drawing_spec(theme_drawing()).radius+4;
+  theme_panel_surface(box.x-1,box.y-1,box.w+2,box.h+2,radius,LINE,MENU_SURFACE);
   for (int offset = 0; offset < layout.list.rows; ++offset) {
     int index = (int)menu.first+offset;
     int i = menu_item(index);
@@ -444,7 +529,7 @@ void shell_draw_menu(int height) {
     bool enabled = menu_item_enabled(i);
     if (selected)
       rounded(row.x,row.y+2,row.w,row.h-4,7,enabled ? ACCENT : TINT);
-    unsigned color = enabled ? (selected ? PAPER : INK) : DIM;
+    unsigned color = enabled ? (selected ? ON_ACCENT : INK) : DIM;
     int icon = 20;
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
     enum Icon glyph = i == MENU_BACK ? IC_BACK : i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
@@ -456,10 +541,11 @@ void shell_draw_menu(int height) {
       title = tr(menu_pages[i-MENU_GROUP_BASE].title);
       label_width -= 24;
       linux_icon(IC_FORWARD,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
-    } else if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
-      title=tr(i==MENU_DESKTOP ? T_home_advanced : T_home_simple);
+    } else if (i >= MENU_DESKTOP && i <= MENU_AGENT) {
+      enum HomeMode mode = desktop_menu_mode(i-MENU_DESKTOP);
+      title = tr(desktop_mode_label(mode));
       label_width -= 24;
-      if ((i==MENU_CONVERSATION) == desktop_simple())
+      if (mode == desktop_mode())
         linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
     } else if (i == MENU_SWITCHER) title = tr(T_window_switcher);
     else if (i == MENU_SHOW_DESKTOP) title = tr(restoring ? T_windows_restore : T_show_desktop);
@@ -468,7 +554,7 @@ void shell_draw_menu(int height) {
     else if (i == MENU_EXIT_FULLSCREEN) title = tr(T_exit_fullscreen);
     else title = window_title(system_items[i].id);
     row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
-    if (i == MENU_BACK || i == MENU_SETTINGS || i == MENU_DESKTOP || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
+    if (i == MENU_BACK || i == MENU_SETTINGS || i == MENU_AGENT || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
       rect(row.x+8,row.y+row.h-1,row.w-16,1,LINE);
   }
   scroll_bar_draw(layout.bar,&menu.scroll);
@@ -495,7 +581,8 @@ static void select_menu(int index) {
   if (!menu_item_enabled(index)) return;
   shell_menu_close();
   if (index >= 0 && index < LENGTH(system_items)) {
-    if (index==MENU_CONVERSATION || index==MENU_DESKTOP) desktop_set_mode(index==MENU_DESKTOP);
+    if (index >= MENU_DESKTOP && index <= MENU_AGENT)
+      desktop_set_mode(desktop_menu_mode(index-MENU_DESKTOP));
     else if (index == MENU_SWITCHER) windows_switcher_open(false,false);
     else if (index == MENU_SHOW_DESKTOP) windows_desktop_toggle();
     else if (index == MENU_SHORTCUTS) linux_open_shortcuts();
@@ -935,6 +1022,7 @@ static const char *setting_key(const struct SettingsEntry *entry) {
 static const struct SettingsEntry *setting_entry(int group,int row) {
   if (row < settings[group].count) return &settings[group].rows[row];
   row -= settings[group].count;
+  if (group == SETTINGS_INTERACTION && row < LENGTH(keyboard_subpages)) return &keyboard_subpages[row];
   return group == SETTINGS_DEVICE && row < LENGTH(display_subpages) ? &display_subpages[row] : NULL;
 }
 static unsigned ascii_fold(unsigned char byte) {
@@ -1115,7 +1203,7 @@ void shell_settings_draw(enum WinId id,int w,int h) {
     if (focused && port_replace) rect(29,95-offset,text_width(port_text)+2,18,TINT);
     input_draw_line(30,96-offset,body_w-27,port_text,NULL,focused);
     unsigned notice = port_error ? port_error : port_saved ? T_settings_listener_saved : T_settings_port_range;
-    label(21,133-offset,tr(notice),port_error ? 0x9e392f : DIM,1,body_w-20);
+    label(21,133-offset,tr(notice),port_error ? DANGER_INK : DIM,1,body_w-20);
     control_action(body_w-140,185-offset,130,IC_CHECK,tr(T_settings_port_save),true);
     control_card(10,231-offset,body_w-20,64);
     bool applying = port_health.label == T_settings_listener_applying;
@@ -1191,7 +1279,7 @@ void shell_settings_draw(enum WinId id,int w,int h) {
         end -= 84;
       }
       label(r.x + 42, baseline, setting_title(entry),
-            settings_switch_error && settings_switch_error == entry->title ? 0x9e392f : INK, 1, end);
+            settings_switch_error && settings_switch_error == entry->title ? DANGER_INK : INK, 1, end);
     }
   }
   if (policy >= 0) close(policy);
@@ -1203,6 +1291,10 @@ static bool open_setting(int group,int row) {
   settings_focus_group = group;
   settings_focus_row = row < settings[group].count ? row : 0;
   const struct SettingsEntry *entry = setting_entry(group,row);
+  if (group == SETTINGS_INTERACTION && entry->panel.id == WIN_INPUT) {
+    int page = row-settings[group].count;
+    return linux_open_keyboard(page < 0 ? KEYBOARD_INPUT : (enum KeyboardPage)page);
+  }
   if (bmc_disabled_flag(entry)) {
     linux_open_panel(WIN_SETTINGS);
     settings_reveal_focus();
@@ -1444,7 +1536,7 @@ size_t shell_settings_request(const char *request,char *reply,size_t capacity) {
 static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
 enum { DOCK_APP_LIMIT = 6, DOCK_DEFAULT_SIZE = 44,
        DOCK_MIN_SIZE = 28, DOCK_MAX_SIZE = 64, DOCK_MIN_PITCH = 34, DOCK_MARGIN = 8, DOCK_PAD = 5 };
-enum DockPosition { DOCK_LEFT, DOCK_TOP, DOCK_RIGHT, DOCK_BOTTOM, DOCK_POSITIONS };
+enum DockPosition { DOCK_LEFT, DOCK_TOP, DOCK_RIGHT, DOCK_BOTTOM, DOCK_THEME, DOCK_POSITIONS };
 enum { DOCK_NO_HIT = -1, DOCK_PREVIOUS = -2, DOCK_NEXT = -3, DOCK_SETTINGS_ITEM = -4 };
 #ifndef DOCK_CONFIG_DIR
 #define DOCK_CONFIG_DIR "/etc/agenticos"
@@ -1453,8 +1545,9 @@ enum { DOCK_NO_HIT = -1, DOCK_PREVIOUS = -2, DOCK_NEXT = -3, DOCK_SETTINGS_ITEM 
 static const struct { const char *name; unsigned caption; enum Icon icon; } dock_sides[] = {
   [DOCK_LEFT] = {"left",T_dock_left,IC_BACK}, [DOCK_TOP] = {"top",T_dock_top,IC_UP},
   [DOCK_RIGHT] = {"right",T_dock_right,IC_FORWARD}, [DOCK_BOTTOM] = {"bottom",T_dock_bottom,IC_DOWN},
+  [DOCK_THEME] = {"theme",T_dock_theme,IC_SETTINGS},
 };
-static enum DockPosition dock_position;
+static enum DockPosition dock_position = DOCK_THEME;
 static int dock_size = DOCK_DEFAULT_SIZE;
 static bool dock_loaded, dock_save_error, dock_resizing;
 static int dock_size_before, dock_input = DOCK_POSITIONS;
@@ -1607,17 +1700,26 @@ void shell_dock_frame(const char *text) {
   dock_hover = -1;
 }
 
+enum { DOCK_QUICK_ASK = -5 };
 struct DockLayout {
-  struct ControlRect box;
-  int pitch, visible;
-  bool vertical, paged;
+  struct ControlRect box, start_box;
+  enum DockPosition position;
+  int pitch, visible, lead;
+  bool vertical, paged, taskbar;
 };
 static struct DockLayout dock_layout(int w,int h) {
   dock_load();
-  struct DockLayout layout = {.vertical=dock_position == DOCK_LEFT || dock_position == DOCK_RIGHT};
+  static const enum DockPosition defaults[] = {
+    [THEME_CLASSIC]=DOCK_BOTTOM, [THEME_WORKBENCH]=DOCK_BOTTOM,
+    [THEME_STUDIO]=DOCK_BOTTOM, [THEME_MIDNIGHT]=DOCK_RIGHT,
+  };
+  enum ThemePreset style = theme_drawing();
+  enum DockPosition side = dock_position == DOCK_THEME ? defaults[style] : dock_position;
+  struct DockLayout layout = {.position=side,.vertical=side == DOCK_LEFT || side == DOCK_RIGHT};
   int along = layout.vertical ? h : w;
   int across = layout.vertical ? w : h;
-  int room = along-2*(DOCK_MARGIN+DOCK_PAD);
+  int extra = (!layout.vertical && style == THEME_CLASSIC && w >= 780) ? 108 : 0;
+  int room = along-2*(DOCK_MARGIN+DOCK_PAD)-extra;
   int count = LENGTH(dock)+dock_count;
   if (room < 4*18 || across < 2*(DOCK_MARGIN+DOCK_PAD)+18) return layout;
   int pitch = dock_size+10;
@@ -1632,14 +1734,20 @@ static struct DockLayout dock_layout(int w,int h) {
   layout.paged = slots < count+1;
   layout.visible = layout.paged ? slots-3 : count;
   layout.pitch = pitch;
-  int length = (layout.visible+(layout.paged ? 3 : 1))*pitch+2*DOCK_PAD;
+  layout.lead = extra;
+  int length = (layout.visible+(layout.paged ? 3 : 1))*pitch+2*DOCK_PAD+extra;
   int depth = pitch+2*DOCK_PAD;
+  layout.taskbar = !layout.vertical && style == THEME_WORKBENCH &&
+                   desktop_mode() == HOME_DESKTOP && w-length >= 2*pitch;
+  if (layout.taskbar) length = w-2*DOCK_MARGIN;
   if (layout.vertical)
-    layout.box = (struct ControlRect){dock_position == DOCK_LEFT ? DOCK_MARGIN : w-depth-DOCK_MARGIN,
+    layout.box = (struct ControlRect){side == DOCK_LEFT ? DOCK_MARGIN : w-depth-DOCK_MARGIN,
                                       (h-length)/2,depth,length};
   else
     layout.box = (struct ControlRect){(w-length)/2,
-                                      dock_position == DOCK_TOP ? DOCK_MARGIN : h-depth-DOCK_MARGIN,length,depth};
+                                      side == DOCK_TOP ? DOCK_MARGIN : h-depth-DOCK_MARGIN,length,depth};
+  if (extra)
+    layout.start_box = (struct ControlRect){layout.box.x+DOCK_PAD+2,layout.box.y+DOCK_PAD+4,96,pitch-8};
   int last = count-layout.visible;
   if (dock_first > last) dock_first = last;
   return layout;
@@ -1652,10 +1760,10 @@ struct DockWorkspace shell_dock_workspace(int w,int h) {
   int reserved = layout.pitch+2*(DOCK_MARGIN+DOCK_PAD);
   if (layout.vertical) {
     area.w -= reserved;
-    if (dock_position == DOCK_LEFT) area.x = reserved;
+    if (layout.position == DOCK_LEFT) area.x = reserved;
   } else {
     area.h -= reserved;
-    if (dock_position == DOCK_TOP) area.y = reserved;
+    if (layout.position == DOCK_TOP) area.y = reserved;
   }
   return area;
 }
@@ -1668,16 +1776,19 @@ static int dock_item(struct DockLayout layout,int slot) {
 }
 static struct ControlRect dock_cell(struct DockLayout layout,int slot) {
   int pitch = layout.pitch;
-  int x = layout.box.x+DOCK_PAD+(layout.vertical ? 0 : slot*pitch);
+  int x = layout.box.x+DOCK_PAD+layout.lead+(layout.vertical ? 0 : slot*pitch);
   int y = layout.box.y+DOCK_PAD+(layout.vertical ? slot*pitch : 0);
+  if (layout.taskbar && dock_item(layout,slot) == DOCK_SETTINGS_ITEM)
+    x = layout.box.x+layout.box.w-DOCK_PAD-pitch;
   return (struct ControlRect){x,y,pitch,pitch};
 }
 static int dock_hit(struct DockLayout layout,int x,int y) {
   if (!layout.pitch || !control_contains(layout.box,x,y)) return DOCK_NO_HIT;
-  int offset = layout.vertical ? y-layout.box.y : x-layout.box.x;
+  if (layout.start_box.w && control_contains(layout.start_box,x,y)) return DOCK_QUICK_ASK;
   int slots = layout.visible+(layout.paged ? 3 : 1);
-  if (offset < DOCK_PAD || offset >= DOCK_PAD+slots*layout.pitch) return DOCK_NO_HIT;
-  return dock_item(layout,(offset-DOCK_PAD)/layout.pitch);
+  for (int slot=0; slot<slots; ++slot)
+    if (control_contains(dock_cell(layout,slot),x,y)) return dock_item(layout,slot);
+  return DOCK_NO_HIT;
 }
 static int dock_drop_target(struct DockLayout layout,int hit) {
   if (hit == DOCK_PREVIOUS) hit = dock_first-1;
@@ -1724,6 +1835,18 @@ static enum WinId dock_window(const char *id) {
       app_opened() && !desktop_waiting("F")) return WIN_APPS;
   return WIN_NONE;
 }
+const char *shell_window_app_id(enum WinId id) {
+  switch (id) {
+  case WIN_VIDEO: return H3_VIDEO_APP_ID;
+  case WIN_MEDIA: return MEDIA_APP_ID;
+  case WIN_VNC_SHARE: return VNC_SHARE_APP_ID;
+  case WIN_YOURDESK: return YOURDESK_APP_ID;
+  case WIN_VNC_VIEWER: return VNC_VIEWER_APP_ID;
+  case WIN_CONTENT: return dock_content;
+  case WIN_APPS: return !dock_library_content && app_opened() ? dock_library : "";
+  default: return "";
+  }
+}
 bool shell_dock_restores(enum WinId id) {
   for (int i = 0; i < LENGTH(dock); ++i)
     if (id != WIN_APPS && id == dock[i].id) return true;
@@ -1743,6 +1866,7 @@ bool shell_dock_contains(int x,int y,int w,int h) {
   return control_contains(dock_layout(w,h).box,x,y);
 }
 static const char *dock_title(int item,struct DockLayout layout) {
+  if (item == DOCK_QUICK_ASK) return tr(T_quick_ask);
   if (item == DOCK_SETTINGS_ITEM) return tr(T_dock_settings);
   if (item == DOCK_PREVIOUS && dock_first > 0)
     return tr(layout.vertical ? T_hint_scroll_up : T_previous);
@@ -1758,8 +1882,8 @@ static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,con
   if (width <= 12) return;
   int x = cell.x+(cell.w-width)/2, y = cell.y+(cell.h-30)/2;
   if (layout.vertical)
-    x = dock_position == DOCK_LEFT ? layout.box.x+layout.box.w+6 : layout.box.x-width-6;
-  else y = dock_position == DOCK_TOP ? layout.box.y+layout.box.h+6 : layout.box.y-36;
+    x = layout.position == DOCK_LEFT ? layout.box.x+layout.box.w+6 : layout.box.x-width-6;
+  else y = layout.position == DOCK_TOP ? layout.box.y+layout.box.h+6 : layout.box.y-36;
   if (x < DOCK_MARGIN) x = DOCK_MARGIN;
   if (x+width > w-DOCK_MARGIN) x = w-width-DOCK_MARGIN;
   if (y < 0) y = 0;
@@ -1768,18 +1892,35 @@ static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,con
   control_hint_label(x,y,width,title);
 }
 void shell_draw_dock(int w,int h,bool show_hint) {
-  const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};
-  const unsigned app_colors[]={0x285e69,0x635285,0x785386,0x4d6689,0x386956,0x854f55};
+  static const unsigned colors[]={0x285e93,0x275768,0x176f79,0x354149,0x695895};
   dock_w = w;
   dock_h = h;
   struct DockLayout layout = dock_layout(w,h);
   if (!layout.pitch) return;
   struct ControlRect box = layout.box, hovered = {0};
   linux_protect_retained_rect(box.x,box.y,box.w,box.h+2);
-  rounded(box.x,box.y+2,box.w,box.h,14,0xbfc9d8);
-  rounded(box.x,box.y,box.w,box.h,14,0xd9e1ec);
-  rounded(box.x+1,box.y+1,box.w-2,box.h-2,13,0xeff3f9);
+  int radius = (int)theme_drawing_spec(theme_drawing()).dock_radius;
+  theme_panel_surface(box.x,box.y,box.w,box.h,radius,DOCK_BORDER,DOCK_SURFACE);
+  if (theme_drawing() == THEME_MIDNIGHT) {
+    ds_hud_corners(box.x,box.y,box.w,box.h,8,ACCENT);
+    if (layout.vertical)
+      rect(layout.position == DOCK_RIGHT ? box.x+1 : box.x+box.w-2,box.y+12,1,box.h-24,ACCENT);
+    else
+      rect(box.x+12,box.y+1,box.w-24,1,ACCENT);
+  }
+  if (layout.start_box.w) {
+    struct ControlRect sb = layout.start_box;
+    rounded(sb.x,sb.y,sb.w,sb.h,sb.h/2,DOCK_BORDER);
+    rounded(sb.x+1,sb.y+1,sb.w-2,sb.h-2,sb.h/2-1,PAPER);
+    linux_icon(IC_CHAT,sb.x+8,sb.y+(sb.h-18)/2,18,ACCENT,0);
+    row_label_pixels(sb.x+31,sb.y,sb.w-35,sb.h,tr(T_quick_ask),INK,linux_font_pixels(12),false);
+    rect(sb.x+sb.w+5,box.y+DOCK_PAD+6,1,layout.pitch-12,LINE);
+  }
   int pitch = layout.pitch, slots = layout.visible+(layout.paged ? 3 : 1);
+  if (layout.taskbar) {
+    int right = box.x+box.w-DOCK_PAD-pitch;
+    rect(right-4,box.y+DOCK_PAD+5,1,pitch-10,LINE);
+  }
   int size = pitch-10, inset = (pitch-size)/2;
   for (int slot = 0; slot < slots; ++slot) {
     int i = dock_item(layout,slot);
@@ -1812,40 +1953,22 @@ void shell_draw_dock(int w,int h,bool show_hint) {
       if (layout.vertical) rect(cell.x+6,cell.y,cell.w-12,1,LINE);
       else rect(cell.x,cell.y+6,1,cell.h-12,LINE);
     }
-    unsigned color;
-    if (builtin) color = colors[i];
-    else {
-      unsigned index = 0;
-      for (const char *id = dock_apps[i-LENGTH(dock)].id; *id; ++id)
-        index = index*31u+(unsigned char)*id;
-      color = app_colors[index%LENGTH(app_colors)];
-    }
-    rounded(x,y,size,size,8,color);
     enum WinId id;
     if (builtin) {
-      int icon = size > 26 ? 25 : size-4;
-      linux_icon(dock[i].icon,x+(size-icon)/2,y+(size-icon)/2,icon,PAPER,0);
+      theme_symbol_icon(x,y,size,dock[i].icon,colors[i]);
       id = dock[i].id;
     } else {
       const struct DockApp *app = &dock_apps[i-LENGTH(dock)];
-      const char *start = app->title;
-      while (*start == ' ') start++;
-      const char *end = start;
-      for (int n = 0; *end && n < (size >= 34 ? 2 : 1); ++n) next_unicode(&end);
-      if (*start) {
-        char mark[9];
-        snprintf(mark,sizeof mark,"%.*s",(int)(end-start),start);
-        row_label(x,y,size,size,mark,PAPER,1,true);
-      } else linux_icon(IC_APPS,x+4,y+4,size-8,PAPER,0);
+      theme_app_icon(x,y,size,app->id,app->title);
       id = dock_window(app->id);
       if (size >= 24 && !strcmp(dock_launch,app->id) && desktop_waiting("L"))
-        linux_activity(x+(size-22)/2,y+(size-22)/2,PAPER);
+        linux_activity(x+(size-22)/2,y+(size-22)/2,ACCENT);
     }
     if (id != WIN_NONE && window_get(id)->open) {
       if (layout.vertical)
-        rounded(cell.x+(dock_position == DOCK_LEFT ? 1 : pitch-4),cell.y+(pitch-7)/2,3,7,1,color);
+        rounded(cell.x+(layout.position == DOCK_LEFT ? 1 : pitch-4),cell.y+(pitch-7)/2,3,7,1,ACCENT);
       else
-        rounded(cell.x+(pitch-7)/2,cell.y+(dock_position == DOCK_TOP ? 1 : pitch-4),7,3,1,color);
+        rounded(cell.x+(pitch-7)/2,cell.y+(layout.position == DOCK_TOP ? 1 : pitch-4),7,3,1,ACCENT);
     }
   }
   const char *title = dock_title(dock_hover,layout);
@@ -1861,12 +1984,33 @@ void shell_launch_app(const char *id) {
     app_open_id(id);
   }
 }
+
+bool shell_workbench_focus_prompt(int x,int y,int width,int height) {
+  return desktop_design_focus_prompt(x,y,width,height);
+}
+bool shell_workbench_editing(void) {
+  return desktop_design_editing();
+}
+void shell_workbench_blur(void) {
+  desktop_design_blur();
+}
+void shell_draw_desktop(int width,int height) {
+  desktop_design_draw(width,height);
+}
+void shell_desktop_tap(int x,int y,int width,int height,bool mouse) {
+  desktop_design_tap(x,y,width,height,mouse);
+}
+bool shell_desktop_key(unsigned key,bool down,bool reverse,int width,int height) {
+  return desktop_design_key(key,down,reverse,width,height);
+}
+
 bool shell_dock_tap(int x,int y,int w,int h) {
   if (desktop_simple() && !windows_desktop_showing()) return false;
   struct DockLayout layout = dock_layout(w,h);
   if (!layout.pitch || !control_contains(layout.box,x,y)) return false;
   int item = dock_hit(layout,x,y);
-  if (item == DOCK_PREVIOUS || item == DOCK_NEXT) {
+  if (item == DOCK_QUICK_ASK) desktop_quick_ask();
+  else if (item == DOCK_PREVIOUS || item == DOCK_NEXT) {
     int last = LENGTH(dock)+dock_count-layout.visible;
     dock_first = (int)scroll_step((size_t)dock_first,(size_t)last,item == DOCK_NEXT ? layout.visible : -layout.visible);
     dock_changed();
@@ -1892,9 +2036,9 @@ bool shell_dock_scroll(int x,int y,int lines,int w,int h) {
 }
 
 static struct ControlRect dock_position_button(int i,int w) {
-  enum { WIDTH = 40, PITCH = 48 };
-  int span = (DOCK_POSITIONS-1)*PITCH+WIDTH;
-  return (struct ControlRect){(w-span)/2+i*PITCH,48,WIDTH,36};
+  int pitch = (w-24)/DOCK_POSITIONS;
+  if (pitch > 48) pitch = 48;
+  return (struct ControlRect){(w-DOCK_POSITIONS*pitch)/2+i*pitch+4,48,pitch-8,36};
 }
 static struct ControlRect dock_slider(int w) {
   return (struct ControlRect){25,168,w-50,36};

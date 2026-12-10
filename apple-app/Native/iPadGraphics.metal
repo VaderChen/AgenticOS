@@ -13,12 +13,18 @@ struct Frame {
 struct GraphicsConstants {
     Frame frame;
     uint4 tile, grid, core;
-    uint inputWords, pass;
+    uint inputWords, pass, outputWord;
 };
 
 static uint3 channels(uint value) {
     return uint3(value >> 16u, value >> 8u, value) & 255u;
 }
+#define uvec3 uint3
+#define vec2 float2
+#include "../../linux/graphics/shaders/theme-effects.glsl"
+#include "../../linux/graphics/shaders/theme-wallpaper.inc"
+#undef vec2
+#undef uvec3
 
 #define vec2 float2
 #define vec3 float3
@@ -78,7 +84,7 @@ static float2 orient(float2 center, constant Frame &f) {
     }
 }
 
-static uint3 animatedColor(float2 logical, float2 footprint, constant Frame &f, bool antialias = false) {
+static uint3 animatedColor(float2 logical, float2 footprint, constant Frame &f) {
     float scale = 240.0f / float(f.orb_span);
     float2 point = (logical - float2(f.orb_cx, f.orb_cy)) * scale;
     float loud = float(f.orb_level & 255u);
@@ -88,13 +94,7 @@ static uint3 animatedColor(float2 logical, float2 footprint, constant Frame &f, 
     if (f.orb_level & 256u) {
         const float2 ribbonScale = float2(1.0f, 92.0f / 64.0f);
         float2 sample = point * ribbonScale;
-        if (antialias) {
-            float2 offset = footprint * scale * ribbonScale * float2(0.125f, 0.25f);
-            color = (voiceRibbon(sample - offset, loud, time, a, b, c) +
-                     voiceRibbon(sample + offset, loud, time, a, b, c)) * 0.5f;
-        } else {
-            color = voiceRibbon(sample, loud, time, a, b, c);
-        }
+        color = voiceRibbon(sample, loud, time, a, b, c);
     } else {
         color = orbSurface(point, footprint * scale, orbMist(point, loud, time, a, b, c), loud, time, a, b, c);
     }
@@ -103,16 +103,66 @@ static uint3 animatedColor(float2 logical, float2 footprint, constant Frame &f, 
 
 kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant GraphicsConstants &args [[buffer(1)]],
                               device uint *fine [[buffer(2)]],
-                              uint2 local [[thread_position_in_grid]]) {
+                              uint2 local [[thread_position_in_grid]],
+                              uint2 lane [[thread_position_in_threadgroup]]) {
     constant Frame &f = args.frame;
-    device uint *out = shared + args.inputWords;
+    device uint *out = args.outputWord ? fine + args.outputWord : shared + args.inputWords;
+    if ((f.layer_rgba & THEME_WALLPAPER_FLAG) != 0u) {
+        if (any(local >= uint2(f.w,f.h))) return;
+        float2 uv = float2(local)/float2(f.w-1u,f.h-1u);
+        float phase = float(f.orb_tick)*(6.28318530718f/float(THEME_WALLPAPER_PERIOD));
+        out[local.y*f.w+local.x] =
+            themeWallpaper(uv.x,uv.y,f.orb_level,sin(phase),sin(phase+1.57079632679f),
+                           f.orb_left,f.orb_middle,f.orb_right);
+        return;
+    }
+    if ((f.layer_rgba & THEME_SHADOW_FLAG) != 0u) {
+        if (any(local >= uint2(f.w,f.h))) return;
+        out[local.y*f.w+local.x]=themeShadowAlpha(float2(local),f.orb_level);
+        return;
+    }
+    if ((f.layer_rgba & THEME_BACKDROP_FLAG) != 0u) {
+        if (any(local >= uint2(f.w,f.h))) return;
+        uint3 sum = uint3(0u);
+        for (uint dy=0u; dy<3u; ++dy)
+            for (uint dx=0u; dx<3u; ++dx)
+                sum += channels(sourceAt(shared,local+uint2(dx,dy),args));
+        uint3 rgb=themeBackdropTint(sum,channels(f.orb_left),f.orb_level);
+        out[local.y*f.w+local.x]=(rgb.r<<16u)|(rgb.g<<8u)|rgb.b;
+        return;
+    }
     bool quarter = f.rotation == 90u || f.rotation == 270u;
     float2 extent = quarter ? float2(f.dh, f.dw) : float2(f.dw, f.dh);
     float2 footprint = float2(f.sw, f.sh) / extent;
-    if (args.pass == 3u) {
-        if (any(local >= uint2(f.w, f.h))) return;
+    // 每組最多八個邏輯欄，同欄各列共用兩個抗鋸齒樣本的相位、色彩與光帶寬度。
+    threadgroup RibbonColumn columns[8][2];
+    if ((args.pass == 3u || args.pass == 0u) && f.orb_span && (f.orb_level & 256u)) {
         float2 logical = orient(float2(local + uint2(f.x, f.y)) + 0.5f, f) * footprint;
-        fine[local.y * f.w + local.x] = panel(animatedColor(logical, footprint, f, true), f);
+        float scale = 240.0f / float(f.orb_span);
+        float2 ribbonScale = float2(1.0f, 92.0f / 64.0f);
+        float2 point = (logical - float2(f.orb_cx, f.orb_cy)) * scale * ribbonScale;
+        float2 offset = footprint * scale * ribbonScale * float2(0.125f, 0.25f);
+        float3 a = orbColor(f.orb_left), c = orbColor(f.orb_right);
+        uint column = quarter ? lane.y : lane.x;
+        if ((quarter ? lane.x : lane.y) == 0u) {
+            float loud = float(f.orb_level & 255u);
+            float time = float(f.orb_tick) * (6.28318530718f / 14080.0f);
+            float3 b = orbColor(f.orb_middle);
+            columns[column][0] = ribbonColumn(point.x - offset.x, loud, time, a, b, c);
+            columns[column][1] = ribbonColumn(point.x + offset.x, loud, time, a, b, c);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (any(local >= uint2(f.w, f.h))) return;
+        uint2 at = min(uint2(logical), uint2(f.sw - 1u, f.sh - 1u));
+        uint3 rgb;
+        if (args.pass == 3u || sourceAt(shared, at, args) == 0xfd070c19u) {
+            float3 color = (ribbonLight(point.y - offset.y, columns[column][0], a, c) +
+                            ribbonLight(point.y + offset.y, columns[column][1], a, c)) * 0.5f;
+            rgb = uint3(clamp(color * 255.0f + 0.5f, 0.0f, 255.0f));
+        } else {
+            rgb = desktop(shared, at, args);
+        }
+        (args.pass == 3u ? fine : out)[local.y * f.w + local.x] = panel(rgb, f);
         return;
     }
     if (args.pass) {
@@ -130,7 +180,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
     uint2 at = min(uint2(logical), limit);
     uint3 rgb;
     if (f.orb_span && sourceAt(shared, at, args) == 0xfd070c19u) {
-        rgb = animatedColor(logical, footprint, f, true);
+        rgb = animatedColor(logical, footprint, f);
     } else if (f.orb_span || all(footprint >= float2(0.999f))) {
         rgb = desktop(shared, at, args);
     } else {

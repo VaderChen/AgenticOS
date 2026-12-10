@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+base=$(cd "$(dirname "$0")" && pwd -P)
+cuda=/opt/agenticos/local-ai/cuda
+driver=/opt/agenticos/local-ai/nvidia/lib
+launcher=/usr/local/libexec/agenticos-local-ai-server
+read -r model_id backend < "$base/profile"
+case "$backend" in
+    cuda) loader=$cuda/loader; libs=$cuda/lib:$driver ;;
+    hip) libs=$base/lib; loader=$libs/ld-linux-x86-64.so.2 ;;
+    *) exit 2 ;;
+esac
+case "$model_id" in
+    inkling-2-mini) engine=$base/engine/strata-inkling ;;
+    qwen4-35b-a3b) engine=$base/engine/strata ;;
+    *) exit 2 ;;
+esac
+engine_lib=$base/engine:$libs
+control=$base/control
+export PYTHONHOME="$control/python" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+python_lib=$PYTHONHOME/lib:$libs
+if [ "${0##*/}" = python ]; then
+    exec "$loader" --library-path "$python_lib" "$PYTHONHOME/bin/python3.12" "$@"
+fi
+
+case "${1:-}" in
+    --python)
+        shift
+        exec "$loader" --library-path "$python_lib" "$PYTHONHOME/bin/python3.12" "$@" ;;
+    --http)
+        [ "$#" = 4 ] || exit 2
+        model=$2 alias=$3
+        export AGENTICOS_STRATA_DEVICE="$4" AGENTICOS_STRATA_FRONT_PID="$$"
+        umask 077
+        export HOME=/run/agenticos-local-ai/strata
+        mkdir -p "$HOME"
+        cd "$HOME"
+        export XDG_CACHE_HOME="$HOME/cache" XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+        export PYTHONUNBUFFERED=1
+        export AGENTICOS_STRATA_MODEL_ID="$model_id" AGENTICOS_STRATA_BACKEND="$backend"
+        "$base/python" "$base/model.py" configure "$model" "$alias" "$AGENTICOS_STRATA_DEVICE"
+        STRATA_API_KEY=$(cat /var/lib/agenticos-local-ai/api-key)
+        [ -n "$STRATA_API_KEY" ] || exit 1
+        export STRATA_API_KEY
+        "$launcher" --register-runtime "$$" "$backend" "$AGENTICOS_STRATA_DEVICE" "$model_id"
+        exec "$base/run" --python "$base/strata_http.py" --engine strata --config "$HOME/server.json" \
+            --offline --host 127.0.0.1 --port 17865 --idle-unload 180 ;;
+    --serve)
+        # 前端以管線傳遞 token。保留子程序的標準輸入，並在閒置卸載後恢復前端 PID。
+        if [ -n "${AGENTICOS_STRATA_FRONT_PID:-}" ]; then
+            exec 3<&0
+            "$loader" --library-path "$engine_lib" "$engine" "$@" <&3 3<&- &
+            child=$!
+            exec 3<&-
+            trap 'kill "$child" 2>/dev/null || :' HUP INT TERM
+            "$launcher" --register-runtime "$child" "$backend" "$AGENTICOS_STRATA_DEVICE" "$model_id"
+            rc=0
+            wait "$child" || rc=$?
+            if kill -0 "$child" 2>/dev/null; then wait "$child" || rc=$?; fi
+            "$launcher" --register-runtime "$AGENTICOS_STRATA_FRONT_PID" "$backend" "$AGENTICOS_STRATA_DEVICE" "$model_id"
+            exit "$rc"
+        fi ;;
+esac
+exec "$loader" --library-path "$engine_lib" "$engine" "$@"

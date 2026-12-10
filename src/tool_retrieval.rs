@@ -182,6 +182,7 @@ fn aliases(name: &str) -> &'static str {
             "檔案雜湊 檔案的雜湊 檔案校驗 檔案校驗碼 檔案摘要 檔案指紋 檔案的sha256 檔案的sha-256 檔案sha256 檔案sha-256 二進位檔案 file binary checksum sha256 sha 256 hash digest"
         }
         "host_verify_sha256_manifest" => "校驗清單 驗證校驗清單 批次校驗 雜湊清單 sha256sums チェックサム一覧 체크섬목록|verify checksum manifest|sha256sum -c|verify sha256sums|check download checksums",
+        "host_generate_sha256_manifest" => "建立校驗清單 產生校驗清單 建立雜湊清單 建立sha256清單 建立sha-256清單 sha-256一覧を作成 sha-256목록생성|create sha256sums|generate checksum manifest|create checksum manifest|generate sha256sums",
         "host_file_xattrs" => "延伸屬性 擴充屬性 擴展屬性 檔案附加屬性 擴充檔案屬性 getfattr listxattr xattr extended attributes file metadata|檢查檔案延伸屬性|顯示檔案延伸屬性|list file extended attributes|拡張属性|확장 속성",
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
@@ -1077,9 +1078,13 @@ mod tests {
             Tool::new("cli", "host_archive_verify", "Verify a local ZIP archive", &["path"]),
             Tool::new("cli", "host_file_sha256", "Return the SHA-256 digest of a file", &["path"]),
             Tool::new("cli", "host_verify_sha256_manifest", "Check files listed in SHA256SUMS", &["path"]),
+            Tool::new("cli", "host_generate_sha256_manifest", "Generate portable SHA-256 manifest text", &["directory", "paths"]),
         ];
         for query in ["校驗清單", "verify SHA256SUMS", "sha256sum -c", "チェックサム一覧", "체크섬 목록"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_verify_sha256_manifest", "{query}");
+        }
+        for query in ["建立 SHA-256 清單", "create SHA256SUMS", "generate checksum manifest", "SHA-256 一覧を作成", "SHA-256 목록 생성"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_generate_sha256_manifest", "{query}");
         }
     }
 

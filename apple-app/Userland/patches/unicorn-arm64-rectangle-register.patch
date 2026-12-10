@@ -1,0 +1,38 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1060,7 +1060,7 @@
+     struct aos_rectangle_fill *fill = opaque;
+     const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
+     uint64_t top = xregs[8], row = xregs[9], bottom = xregs[10], right = xregs[11];
+-    uint64_t stride = xregs[12], width_page = xregs[14], color = xregs[21], unclipped_x = xregs[22];
++    uint64_t stride = xregs[12], width_page = xregs[14], color = xregs[fill->code[41 * 4] & 31], unclipped_x = xregs[22];
+     uint64_t lanes[2];
+     if (uc_reg_read(uc, UC_ARM64_REG_Q0, lanes) != UC_ERR_OK ||
+         top >= bottom || bottom > 4096 || !right || right > 4096 || stride < right * 4 ||
+@@ -1247,6 +1247,26 @@
+         return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_vector_rows_hook, fill, entry, entry);
+     }
+     return UC_ERR_ARG;
++}
++
++/* 此入口也讓舊版執行層略過非固定 W21 的填色區塊。 */
++UNICORN_EXPORT
++uc_err uc_aos_rectangle_register_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
++                                         struct aos_rectangle_fill *fill)
++{
++    if (!fill || !fill->code || fill->length != 52 * 4) {
++        return UC_ERR_ARG;
++    }
++    uint32_t dup, store;
++    memcpy(&dup, fill->code + 2 * 4, sizeof dup);
++    memcpy(&store, fill->code + 41 * 4, sizeof store);
++    unsigned color = store & 31;
++    if ((dup & ~UINT32_C(0x3e0)) != UINT32_C(0x4e040c00) ||
++        (store & ~UINT32_C(31)) != UINT32_C(0xb82f7920) ||
++        color < 19 || color > 28 || ((dup >> 5) & 31) != color) {
++        return UC_ERR_ARG;
++    }
++    return uc_aos_rectangle_install(uc, hook, entry, fill);
+ }
+ 
+ struct aos_coverage_tail;

@@ -33,6 +33,9 @@ mod screen_record;
 #[path = "agenticos/wallpaper.rs"]
 mod wallpaper;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/theme_profile.rs"]
+mod theme_profile;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/video.rs"]
 mod video;
 #[cfg(target_os = "linux")]
@@ -155,6 +158,8 @@ fn launch() -> Result<()> {
             return Ok(());
         }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--calendar-ui") => return agenticos::daily_workspace::run(false),
+        Some("--weather-ui") => return agenticos::daily_workspace::run(true),
         Some("--mail-ui") => return agenticos::vault::mail_ui(),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
         Some("--reveal") => return open::reveal(&env::args_os().skip(2).collect::<Vec<_>>()),
@@ -169,6 +174,7 @@ fn launch() -> Result<()> {
         Some("--screen-record-encode") => return screenshot::encode_recording(env::args_os().skip(2)),
         Some("--wallpaper") => return wallpaper::command(env::args_os().skip(2).collect()),
         Some("--wallpaper-render") => return wallpaper::worker(env::args_os().skip(2).collect()),
+        Some("--theme") => return theme_profile::command(&env::args_os().skip(2).collect::<Vec<_>>()),
         _ => {}
     }
     let mut arch = Arch::native();

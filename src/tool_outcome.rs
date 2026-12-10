@@ -94,27 +94,43 @@ pub(crate) fn interrupted_before_dispatch(record: &Observation) -> bool {
         })
 }
 
-// 前景檔案查詢可重新取得讀值。這份清單只用於回覆中斷後的核對。
-pub(crate) fn local_file_inspection(name: &str) -> bool {
+pub(crate) fn file_metadata_query(name: &str) -> bool {
     matches!(
         name,
         "host_file_stat"
-            | "host_file_sha256"
-            | "host_verify_sha256_manifest"
-            | "host_file_compare"
-            | "host_text_diff"
-            | "host_directory_compare"
+            | "namei"
+            | "getfacl"
+            | "host_file_xattrs"
             | "host_file_selection_info"
-            | "host_archive_list"
-            | "host_archive_verify"
-            | "host_font_info"
-            | "host_image_info"
-            | "host_name_search"
-            | "host_text_search"
-            | "host_pattern_search"
-            | "host_filtered_text_search"
-            | "host_filtered_search"
+            | "readlink"
+            | "realpath"
+            | "mount_for_path"
+            | "mount_policy"
+            | "filesystem_capacity_for_path"
     )
+}
+
+// 前景檔案查詢可重新取得讀值。這份清單用於回覆中斷後的核對。
+pub(crate) fn local_file_inspection(name: &str) -> bool {
+    file_metadata_query(name)
+        || matches!(
+            name,
+            "host_file_sha256"
+                | "host_verify_sha256_manifest"
+                | "host_generate_sha256_manifest"
+                | "host_file_compare"
+                | "host_text_diff"
+                | "host_directory_compare"
+                | "host_archive_list"
+                | "host_archive_verify"
+                | "host_font_info"
+                | "host_image_info"
+                | "host_name_search"
+                | "host_text_search"
+                | "host_pattern_search"
+                | "host_filtered_text_search"
+                | "host_filtered_search"
+        )
 }
 
 fn interrupted_cli_read(record: &Observation) -> bool {

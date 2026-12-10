@@ -1,4 +1,66 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+import Darwin
+
+@MainActor
+enum AgenticOSInstance {
+    // 程序結束時由核心自動釋放。保留鎖檔可讓同時啟動的程序使用同一個 inode。
+    private static var lock: Int32 = -1
+
+    static func claim(in directory: URL) throws -> Bool {
+        if lock >= 0 { return true }
+        let identifier = Bundle.main.bundleIdentifier ?? "dev.agenticos.apple"
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: ".instance-\(identifier).lock")
+        let fd = Darwin.open(file.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { throw error(errno) }
+        defer { if lock != fd { close(fd) } }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw error(errno) }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else { throw error(EINVAL) }
+
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            guard code == EWOULDBLOCK else { throw error(code) }
+            var owner: pid_t = 0
+            let primary = pread(fd, &owner, MemoryLayout<pid_t>.size, 0) == MemoryLayout<pid_t>.size
+                ? NSRunningApplication(processIdentifier: owner) : nil
+            let existing = primary?.bundleIdentifier == identifier && owner != getpid() ? primary
+                : NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                    .first { $0.processIdentifier != getpid() && !$0.isTerminated }
+            _ = existing?.activate(options: .activateAllWindows)
+            return false
+        }
+
+        var pid = getpid()
+        var written: Int
+        repeat { written = pwrite(fd, &pid, MemoryLayout<pid_t>.size, 0) } while written < 0 && errno == EINTR
+        guard written == MemoryLayout<pid_t>.size else {
+            throw error(written < 0 ? errno : EIO)
+        }
+        lock = fd
+        return true
+    }
+
+    static func reopenAfterQuit() throws {
+        // 舊原型的桌面由 C 全域狀態維持。等原程序離開後才交由 Launch Services 開啟選單。
+        let helper = Process()
+        helper.executableURL = URL(filePath: "/bin/sh")
+        helper.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.1; done; exec /usr/bin/open -a \"$2\"",
+                            "agenticos-reopen", String(getpid()), Bundle.main.bundleURL.path]
+        helper.standardInput = FileHandle.nullDevice
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        try helper.run()
+        NSApp.terminate(nil)
+    }
+
+    private static func error(_ code: Int32) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+}
+#endif
 
 @main @MainActor
 struct AgenticOSApp: App {
@@ -15,6 +77,14 @@ struct AgenticOSApp: App {
 
     init() {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
+        #if os(macOS)
+        do {
+            guard try AgenticOSInstance.claim(in: directory) else { exit(EXIT_SUCCESS) }
+        } catch {
+            NSAlert(error: error).runModal()
+            exit(EXIT_FAILURE)
+        }
+        #endif
         var preferences = UserDefaults.standard
         #if DEBUG && os(macOS)
         if let smoke { directory = smoke.directory }
@@ -39,16 +109,24 @@ struct AgenticOSApp: App {
     var body: some Scene {
         #if os(macOS)
         Window("AgenticOS", id: "agenticos-desktop") {
-            #if DEBUG
-            if smoke != nil || ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"] != nil {
-                ConversationView(conversation: conversation).defaultAppStorage(preferences)
-                    .task { await smoke?.run(conversation) }
-            } else {
-                DesktopWorkspace(state: workspace, smoke: nativeSmoke).defaultAppStorage(preferences)
+            Group {
+                #if DEBUG
+                if smoke != nil || ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"] != nil {
+                    ConversationView(conversation: conversation).defaultAppStorage(preferences)
+                        .task { await smoke?.run(conversation) }
+                } else {
+                    DesktopWorkspace(state: workspace, smoke: nativeSmoke).defaultAppStorage(preferences)
+                }
+                #else
+                DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
+                #endif
             }
-            #else
-            DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
-            #endif
+            .onAppear {
+                if let file = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                   let icon = NSImage(contentsOf: file) {
+                    NSApp.applicationIconImage = icon
+                }
+            }
         }
         .defaultSize(width: 1024, height: 805)
         #else
@@ -144,6 +222,9 @@ struct ConversationView: View {
                     ForEach(conversation.entries) { message($0) }
                     if let pending = conversation.pendingPrompt {
                         message(TranscriptEntry(kind: .user, text: pending))
+                        if !conversation.pendingReply.isEmpty {
+                            message(TranscriptEntry(kind: .assistant, text: conversation.pendingReply))
+                        }
                         HStack(spacing: 9) {
                             ProgressView().controlSize(.small)
                             Text("正在取得回覆").font(.subheadline).foregroundStyle(.secondary)
@@ -163,6 +244,9 @@ struct ConversationView: View {
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .onChange(of: conversation.pendingPrompt) { _, _ in
+                proxy.scrollTo("end", anchor: .bottom)
+            }
+            .onChange(of: conversation.pendingReply) { _, _ in
                 proxy.scrollTo("end", anchor: .bottom)
             }
         }
@@ -354,7 +438,7 @@ struct LocalModelSettings: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(model.alias)
-                        Text(ByteCountFormatter.string(fromByteCount: model.weight.bytes, countStyle: .file))
+                        Text(ByteCountFormatter.string(fromByteCount: model.downloadBytes, countStyle: .file))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -379,7 +463,9 @@ struct LocalModelSettings: View {
                 }
                 .buttonStyle(.borderless)
                 if models.downloading == model.id {
-                    if models.checking {
+                    if models.preparing {
+                        ProgressView("正在準備 Neural Engine，首次約需半分鐘")
+                    } else if models.checking {
                         ProgressView("驗證模型")
                     } else if let progress = models.progress {
                         ProgressView(progress).accessibilityLabel("下載本地 AI 模型")

@@ -13,13 +13,15 @@ enum {
     PAPER = 0xffffff,
     LINE = 0xc9d3cb,
     ACCENT = 0x155b48,
-    TINT = 0xd8e9de
+    VOICE_SURFACE = 0x131d2f, VOICE_EDGE = 0x435675, VOICE_TEXT = 0xd2e0f5,
+    ON_DARK_ACCENT = 0x8ecaff, TINT = 0xd8e9de
 };
 #endif
 void rect(int x, int y, int w, int h, uint32_t color);
 void label(int x, int y, const char *s, uint32_t color, int scale, int right);
 #ifdef AGENTICOS_LINUX
 int text_width(const char *s);
+int text_width_pixels(const char *s,int pixels);
 void row_label(int x, int y, int w, int h, const char *s, uint32_t color, int scale, bool centered);
 void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool centered);
 int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t color,
@@ -31,7 +33,15 @@ const char *tr(unsigned id);
 const char *desktop_locale_name(unsigned index);
 void set_status(const char *id);
 bool desktop_simple(void);
-void desktop_set_mode(bool desktop_mode);
+enum HomeMode { HOME_CONVERSATION, HOME_AGENT, HOME_DESKTOP };
+enum HomeMode desktop_mode(void);
+enum HomeMode desktop_menu_mode(unsigned row);
+unsigned desktop_mode_label(enum HomeMode mode);
+bool desktop_agent(void);
+#ifdef AGENTICOS_LINUX
+void desktop_quick_ask(void);
+#endif
+void desktop_set_mode(enum HomeMode mode);
 bool desktop_mode_menu(void);
 void app_draw(int width, int height, const char *status, const char *candidates);
 bool app_click(int x, int y, int width, int height);

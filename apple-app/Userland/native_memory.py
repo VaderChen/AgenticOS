@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
-from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
+from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                 UC_ARM64_REG_X6, UC_ARM64_REG_X28)
 from unicorn.unicorn_py3.unicorn import uclib
@@ -92,6 +92,35 @@ class RegisterBatch:
         if status:
             raise UcError(status)
         return self.values[:]
+
+
+class ImageBuffer(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_void_p), ("height", ctypes.c_ulong),
+                ("width", ctypes.c_ulong), ("rowBytes", ctypes.c_size_t)]
+
+
+def copy_panel_prefix(guest, copy, dest, source, width, height, stride_address):
+    """整批複製前幾列，最後一列交由原始指令設定回傳值、旗標及暫存器。"""
+    if width < 256 or height < 3 or width * height > 128 * 1024 * 1024:
+        return False
+    stride_ptr = ram_view(guest, stride_address, 4, UC_PROT_READ)
+    if not stride_ptr:
+        return False
+    stride = ctypes.c_uint32.from_address(stride_ptr).value
+    extent = (height - 1) * stride + width
+    if stride < width or extent > 128 * 1024 * 1024:
+        return False
+    length = width * height
+    incoming = ram_view(guest, source, length, UC_PROT_READ)
+    outgoing = ram_view(guest, dest, extent, UC_PROT_WRITE)
+    if not incoming or not outgoing:
+        return False
+    if (incoming < outgoing + extent and outgoing < incoming + length or
+            stride_ptr < outgoing + extent and outgoing < stride_ptr + 4):
+        return False
+    src = ImageBuffer(incoming, height - 1, width, width)
+    dst = ImageBuffer(outgoing, height - 1, width, stride)
+    return copy(ctypes.byref(src), ctypes.byref(dst), 1, 0) == 0
 
 
 def apple_acceleration(executable):
@@ -206,6 +235,14 @@ class NativeMemory:
         except (KeyError, StopIteration, ValueError, UcError):
             return None
 
+    def install_resolved_coverage(self, uc, metadata):
+        try:
+            fields = EdgeSlot._fields_ + CoverageTail._fields_
+            args = tuple(metadata["addresses"][name] for name, _ in fields)
+        except KeyError:
+            return
+        return self.install_native_subroutine(uc, metadata, "resolved_coverage", CoverageTail, args)
+
     def install_edge_slot(self, uc, metadata):
         try:
             addresses = tuple(metadata["addresses"][name] for name, _ in EdgeSlot._fields_)
@@ -270,8 +307,117 @@ class NativeMemory:
             except (KeyError, ValueError, UcError):
                 continue
 
+    def install_source_loop(self, uc, loop, memcpy, stage):
+        if ram_view is None or "memcpy" not in self.operations:
+            return
+        code = [(item["entry"], bytes.fromhex(item["code"])) for item in (*loop["code"], memcpy)]
+        if any(not body or uc.mem_read(pc, len(body)) != body for pc, body in code):
+            return
+        entry = loop["entry"]
+        registers = RegisterBatch([UC_ARM64_REG_X0 + i for i in (8, 23, 28, 24, 25)] + [UC_ARM64_REG_FP])
+        totals = {"calls": 0, "ns": 0, "reused": 0, "written": 0}
+
+        def batch(guest, _address, _size, _data):
+            width, layers, known, target, source, fp = registers.read(guest)
+            if (layers & 0xffffffff and not (known & 1)) or not 64 <= width <= 1 << 20:
+                return
+            protected = []
+            for pc, body in code:
+                direct = ram_view(guest._uch, pc, len(body), UC_PROT_EXEC)
+                if not direct or ctypes.string_at(direct, len(body)) != body:
+                    return
+                protected.append((direct, len(body)))
+            # 客體每列重讀 stack、tile 與 frame。所有欄位須可直接讀取且不與輸出重疊。
+            stack = guest.reg_read(UC_ARM64_REG_SP)
+            if fp < 48 or stack > (1 << 64) - 64:
+                return
+            slots = ram_view(guest._uch, stack + 48, 16, UC_PROT_READ)
+            frame_slot = ram_view(guest._uch, fp - 48, 8, UC_PROT_READ)
+            if not slots or not frame_slot:
+                return
+            tile_address = ctypes.c_uint64.from_address(slots).value
+            if tile_address > (1 << 64) - 16:
+                return
+            shape = ram_view(guest._uch, tile_address + 8, 8, UC_PROT_READ)
+            frame_address = ctypes.c_uint64.from_address(frame_slot).value
+            pitch = ram_view(guest._uch, frame_address, 4, UC_PROT_READ)
+            if not shape or not pitch:
+                return
+            current_width, height = (ctypes.c_uint32 * 2).from_address(shape)
+            stride = ctypes.c_uint32.from_address(pitch).value * 4
+            if current_width != width or height < 3 or stride < width * 4:
+                return
+            width *= 4
+            length, extent = height * width, (height - 1) * stride + width
+            if extent > 128 * 1024 * 1024:
+                return
+            src = ram_view(guest._uch, source, extent, UC_PROT_READ)
+            dst = ram_view(guest._uch, target, length, UC_PROT_READ | UC_PROT_WRITE)
+            protected.extend(((src, extent), (slots, 16), (frame_slot, 8), (shape, 8), (pitch, 4)))
+            if not src or not dst or any(p < dst + length and dst < p + n for p, n in protected):
+                return
+            start = time.monotonic_ns()
+            changed = stage((ctypes.c_ubyte * extent).from_address(src),
+                            (ctypes.c_ubyte * length).from_address(dst), width, stride, height - 1)
+            if changed is None:
+                return
+            totals["calls"] += 1
+            totals["ns"] += time.monotonic_ns() - start
+            totals["reused"] += (height - 1 - changed) * width
+            totals["written"] += changed * width
+            # 最後一列照原始指令處理，保留 memcpy 的副作用、條件旗標與返回位址。
+            guest.reg_write_batch(((UC_ARM64_REG_X0 + 21, height - 1), (UC_ARM64_REG_X0 + 24, target + (height - 1) * width),
+                                   (UC_ARM64_REG_X0 + 25, source + (height - 1) * stride)))
+            guest.reg_write(UC_ARM64_REG_PC, entry + 4)
+
+        hook = uc.hook_add(UC_HOOK_CODE, batch, begin=entry, end=entry)
+        self.graphics_hooks[f"source_rows_{entry:x}"] = hook, totals
+
+    def install_panel_rows(self, uc, loops, memcpy):
+        if ram_view is None or "memcpy" not in self.operations:
+            return
+        try:
+            copy = ctypes.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate").vImageCopyBuffer
+            copy.argtypes = [ctypes.POINTER(ImageBuffer), ctypes.POINTER(ImageBuffer), ctypes.c_size_t, ctypes.c_uint32]
+            copy.restype = ctypes.c_long
+        except (OSError, AttributeError):
+            return
+        for loop in loops:
+            self.install_panel_loop(uc, loop, memcpy, copy)
+
+    def install_panel_loop(self, uc, loop, memcpy, copy):
+        entry = loop["entry"]
+        verified = [(item["entry"], bytes.fromhex(item["code"])) for item in (loop, memcpy)]
+        if any(not code or uc.mem_read(pc, len(code)) != code for pc, code in verified):
+            return
+        def register(name):
+            return UC_ARM64_REG_X0 + loop[name]
+        registers = RegisterBatch(register(key) for key in ("dest", "source", "width", "height", "strideBase"))
+        index, source_reg = register("index"), register("source")
+        timing = {"calls": 0, "ns": 0}
+
+        def batch(guest, _address, _size, _data):
+            for pc, code in verified:
+                mapped = ram_view(guest._uch, pc, len(code), UC_PROT_EXEC)
+                if not mapped or ctypes.string_at(mapped, len(code)) != code:
+                    return
+            dest, source, width, height, base = registers.read(guest)
+            stride_address = base + loop["strideOffset"]
+            if stride_address >= 1 << 64:
+                return
+            start = time.monotonic_ns()
+            if copy_panel_prefix(guest._uch, copy, dest, source, width, height, stride_address):
+                timing["calls"] += 1
+                timing["ns"] += time.monotonic_ns() - start
+                guest.reg_write_batch(((index, height - 1), (source_reg, source + width * (height - 1))))
+                guest.reg_write(UC_ARM64_REG_PC, entry + 4)
+
+        hook = uc.hook_add(UC_HOOK_CODE, batch, begin=entry, end=entry)
+        self.graphics_hooks[f"panel_rows_{entry:x}"] = hook, timing
+
     def install_rectangle(self, uc, metadata, name="rectangle_fill"):
-        install = getattr(uclib, "uc_aos_rectangle_install", None)
+        symbol = "uc_aos_rectangle_register_install" if "colorRegister" in metadata else "uc_aos_rectangle_install"
+        install = getattr(uclib, symbol, None)
         if not install or (name == "rectangle_fill" and os.getenv("AGENTICOS_INTERPRETED_RECTANGLE") == "1"):
             return
         install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
@@ -309,7 +455,10 @@ class NativeMemory:
             return
 
     def install_glyph_row(self, uc, metadata, name="glyph_row"):
-        install = getattr(uclib, "uc_aos_glyph_row_install", None)
+        self.install_pixel_row(uc, metadata, name, "uc_aos_glyph_row_install")
+
+    def install_pixel_row(self, uc, metadata, name, symbol):
+        install = getattr(uclib, symbol, None)
         if not install:
             return
         install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
@@ -355,7 +504,7 @@ class NativeMemory:
             except (KeyError, ValueError, UcError):
                 continue
 
-    def install_coverage_entry(self, uc, metadata):
+    def install_coverage_entry(self, uc, metadata, name="coverage_entry"):
         if self.coverage_tail is None:
             return
         try:
@@ -364,7 +513,7 @@ class NativeMemory:
                     ctypes.addressof(self.coverage_tail))
         except (KeyError, TypeError, ValueError):
             return
-        return self.install_native_subroutine(uc, metadata, "coverage_entry", CoverageEntry, args)
+        return self.install_native_subroutine(uc, metadata, name, CoverageEntry, args)
 
     def install_damage(self, uc, metadata, compare):
         inputs = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X4,
@@ -411,6 +560,9 @@ class NativeMemory:
     def close(self, uc, diagnostics):
         for name, (hook, timing) in self.graphics_hooks.items():
             uc.hook_del(hook)
+            if "reused" in timing:
+                print(f"native_source_transfer reused_bytes={timing['reused']} written_bytes={timing['written']}",
+                      file=diagnostics, flush=True)
             print(f"native_{name} calls={timing['calls']} cpu_ms={timing['ns'] / 1_000_000:.3f}",
                   file=diagnostics, flush=True)
         self.graphics_hooks.clear()

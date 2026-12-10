@@ -2304,7 +2304,7 @@ impl<'a> Agent<'a> {
 
     fn can_sample_in_parallel(&mut self, call: &Call) -> bool {
         call.namespace == "cli"
-            && cli::samples_read_only(&call.name)
+            && (cli::samples_read_only(&call.name) || tool_outcome::file_metadata_query(&call.name))
             && self.prior_observation(&call.call_id).is_none()
             && self.tool_available(call)
     }
@@ -3649,7 +3649,7 @@ impl<'a> Agent<'a> {
             let dispatched: Result<()> = (|| {
                 while let [first, remaining @ ..] = pending {
                     check()?;
-                    // 只並行連續的唯讀取樣，保留其他操作的順序。
+                    // 連續的唯讀取樣與檔案屬性查詢可並行，其他操作維持順序。
                     if self.can_sample_in_parallel(first) {
                         let limit = *sample_limit.get_or_insert_with(|| {
                             std::thread::available_parallelism()
@@ -4892,6 +4892,39 @@ mod tests {
             assert_eq!(first[1]["content"], "先在測試主機開發");
             assert_eq!(first[first.len()-2]["content"], messages.last().unwrap().content);
             let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            assert_eq!(preview.recalled_history_messages, 2);
+            assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&first)?.len());
+            assert!(preview.dialogue_bytes <= budget);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn english_question_recovers_earlier_decision_within_both_context_budgets() -> Result<()> {
+        let mut messages = long_chat_with_earlier_decision();
+        messages[2].content = "Record the hardware limits.".into();
+        messages[3].content = "The thermal shutdown threshold is 83 degrees.".into();
+        let question = Message {
+            role: "user".into(),
+            content: "What did we decide about the thermal shutdown threshold?".into(),
+        };
+        let unrelated = Message {
+            role: "user".into(),
+            content: "What should we do about the latest maintenance schedule?".into(),
+        };
+        for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
+            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), budget)?;
+            let (other_selection, other_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), budget)?;
+            let recall = recall.context("應找回省略的英文決策")?;
+            assert_eq!(recall.read_cursors, ["at:3:0", "at:4:0"]);
+            assert!(recall.content.contains(&messages[3].content));
+            assert!(recall.content.ends_with(&question.content));
+            assert!(other_recall.is_none());
+            let mut first = build_dialogue(&messages, &question, None, &selection)?;
+            let second = build_dialogue(&messages, &unrelated, None, &other_selection)?;
+            first.last_mut().unwrap()["content"] = Value::String(recall.content);
+            assert_eq!(&first[..first.len() - 1], &second[..second.len() - 1]);
+            let preview = conversation_context(&messages, &question.content, budget, None)?;
             assert_eq!(preview.recalled_history_messages, 2);
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&first)?.len());
             assert!(preview.dialogue_bytes <= budget);
@@ -8143,6 +8176,84 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ids
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_metadata_batches_share_reads_but_keep_other_operations_in_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("原始檔.txt");
+        let link = dir.path().join("link");
+        let missing = dir.path().join("missing");
+        fs::write(&file, b"example")?;
+        std::os::unix::fs::symlink(file.file_name().unwrap(), &link)?;
+
+        let metadata = if cfg!(target_os = "linux") { "host_file_stat" } else { "realpath" };
+        let read = |id: &str, name: &str, path: &std::path::Path| {
+            json!({"type":"function_call", "namespace":"cli", "call_id":id,
+                "name":name,"arguments":json!({"path":path}).to_string()})
+        };
+        let calls = vec![
+            read("link", "readlink", &link),
+            read("metadata", metadata, &file),
+            read("duplicate", "readlink", &link),
+            language_call("language", r#"{"language":"zh-TW"}"#),
+            read("missing", "realpath", &missing),
+            read("fresh", "readlink", &link),
+        ];
+
+        for temporary in [false, true] {
+            let data = tempfile::tempdir()?;
+            let mut store = Store::open(data.path())?;
+            let (socket, mut peer) = UnixStream::pair()?;
+            peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(15));
+            }
+            let mut turn = 0;
+            let ids = ["link", "metadata", "duplicate", "language", "missing", "fresh"];
+            let mut model = Script(|history: &[Value], _: &[Value], language: &str| {
+                turn += 1;
+                if turn == 1 {
+                    return Round { text: String::new(), items: calls.clone() };
+                }
+                assert_eq!(language, "zh-TW");
+                let results: Vec<_> = history.iter()
+                    .filter(|row| row["type"] == "function_call_output")
+                    .map(|row| (row["call_id"].as_str().unwrap(),
+                               serde_json::from_str::<Value>(row["output"].as_str().unwrap()).unwrap()))
+                    .collect();
+                assert_eq!(results.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+                assert_eq!(results[0].1["stdout"], "原始檔.txt\n");
+                assert_eq!(results[1].1["exit_code"], 0);
+                assert_eq!(results[2].1["stdout"], results[0].1["stdout"]);
+                assert_eq!(results[2].1["sample_from_call_id"], "link");
+                assert_eq!(results[3].1["language"], "zh-TW");
+                assert!(results[4].1["error"].is_string());
+                assert_eq!(results[5].1, results[0].1);
+                Round { text: "檔案資訊已讀取".into(), items: vec![] }
+            });
+            assert!(agent.answer(&mut model, Vec::new())?.starts_with("檔案資訊已讀取"));
+            let mut groups = Vec::new();
+            while groups.last().is_none_or(|last| last != "realpath · readlink") {
+                let crate::wire::Frame(kind, text) = crate::wire::read_frame(&mut peer)?;
+                if kind == TOOL_ACTIVITY_FRAME {
+                    groups.push(text);
+                }
+            }
+            assert_eq!(groups[0], format!("readlink · {metadata}"));
+            assert_eq!(&groups[2..], ["", "set_language", "", "realpath · readlink"]);
+            let entries = if temporary {
+                assert!(agent.store.desktop.observations.is_empty());
+                &agent.private_calls
+            } else {
+                &agent.store.desktop.observations
+            };
+            assert_eq!(entries.iter().map(|entry| entry.call.as_str()).collect::<Vec<_>>(), ids);
+            assert!(entries[0].duration_ms.is_some() && entries[2].duration_ms.is_none());
         }
         Ok(())
     }

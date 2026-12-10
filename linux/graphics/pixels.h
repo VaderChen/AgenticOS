@@ -10,6 +10,13 @@
 #include <tmmintrin.h>
 #endif
 
+static inline uint32_t graphics_blend_channels(uint32_t products) {
+    /* 每個 16 位元色頻分開四捨五入除以 255。最大中間值為 65407。 */
+    const uint32_t mask = 0x00ff00ffu;
+    products += 0x00800080u;
+    return ((products + ((products >> 8) & mask)) >> 8) & mask;
+}
+
 typedef uint8_t GlyphCoverage4 __attribute__((vector_size(4)));
 typedef uint8_t GlyphColor8 __attribute__((vector_size(8)));
 typedef uint16_t GlyphChannel8 __attribute__((vector_size(16)));

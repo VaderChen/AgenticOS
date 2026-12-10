@@ -47,26 +47,57 @@ class SocketState:
     kind: int
     protocol: int
     nonblocking: bool
+    receive_timeout: float = 0
+    send_timeout: float = 0
 
 
 class SocketWait(Exception):
-    def __init__(self, fd, file, events, resume, *, host=None, deadline=float("inf")):
+    def __init__(self, fd, file, events, resume, *, host=None, deadline=float("inf"), condition=None):
         self.fd, self.file, self.events, self.resume = fd, file, events, resume
         self.host = file.host if host is None else host
         self.deadline = deadline
+        self.condition = condition
+        if isinstance(file.device, SocketState) and deadline == float("inf") and condition is None:
+            timeout = file.device.receive_timeout if events & select.POLLIN else file.device.send_timeout
+            if timeout:
+                self.deadline = time.monotonic() + timeout
+                self.resume = self.resume_timed
+                self.retry = resume
 
-    def ready(self, files):
-        return files.get(self.fd) is not self.file or time.monotonic() >= self.deadline or bool(
-            poll_host({self.host: self.events}))
+    def resume_timed(self):
+        if time.monotonic() >= self.deadline and not poll_host({self.host: self.events}):
+            return -11  # EAGAIN：阻塞操作已達 SO_RCVTIMEO / SO_SNDTIMEO。
+        try:
+            return self.retry()
+        except SocketWait as wait:
+            wait.deadline = min(wait.deadline, self.deadline)
+            raise
+
+    def ready(self, files, observed=None):
+        if files.get(self.fd) is not self.file or time.monotonic() >= self.deadline:
+            return True
+        if self.condition is not None:
+            return self.condition()
+        if observed is not None and not observed.get(self.host, 0) & (
+                self.events | select.POLLERR | select.POLLHUP | select.POLLNVAL):
+            return False
+        return bool(poll_host({self.host: self.events}))
+
+    def register(self, descriptors):
+        if self.host >= 0:
+            descriptors[self.host] = descriptors.get(self.host, 0) | self.events
+        return self.deadline
 
 
-def poll_host(descriptors, timeout=0):
-    if not descriptors:
-        return {}
+def host_poller(descriptors):
     poll = select.poll()
     for fd, events in descriptors.items():
         poll.register(fd, events & 7)
-    return dict(poll.poll(timeout))
+    return poll
+
+
+def poll_host(descriptors, timeout=0):
+    return dict(host_poller(descriptors).poll(timeout)) if descriptors else {}
 
 
 @contextmanager
@@ -407,8 +438,9 @@ class LinuxNetwork:
             raise SocketWait(fd, file, select.POLLIN, lambda: self.accept4(fd, pointer, length, flags))
         with client:
             self.write_address(pointer, length, file.device.family, address)
-            return self.register(client, SocketState(file.device.family, file.device.kind, file.device.protocol,
-                                                     bool(flags & NONBLOCK)), bool(flags & 0x80000))
+            accepted = SocketState(file.device.family, file.device.kind, file.device.protocol,
+                                   bool(flags & NONBLOCK), file.device.receive_timeout, file.device.send_timeout)
+            return self.register(client, accepted, bool(flags & 0x80000))
 
     def name(self, fd, pointer, length, peer=False):
         file = self.guest.descriptor(fd)
@@ -421,6 +453,23 @@ class LinuxNetwork:
 
     def options(self, fd, level, option, pointer, size, get):
         file = self.socket_file(fd)
+        # AArch64 Linux 的新舊 timeval 都是兩個 64 位元欄位。
+        if level == 1 and option in (20, 21, 66, 67):
+            key = "receive_timeout" if option in (20, 66) else "send_timeout"
+            if get:
+                length, = self.guest.get(size, "<I")
+                micros = round(getattr(file.device, key) * 1_000_000)
+                packed = struct.pack("<qq", *divmod(micros, 1_000_000))
+                self.guest.uc.mem_write(pointer, packed[:length])
+                self.guest.put(size, "<I", min(length, len(packed)))
+            else:
+                if size < 16:
+                    return -22
+                seconds, micros = self.guest.get(pointer, "<qq")
+                if not 0 <= micros < 1_000_000:
+                    return -33  # EDOM
+                setattr(file.device, key, max(0, seconds + micros / 1_000_000))
+            return 0
         options = {1: {2: "SO_REUSEADDR", 3: "SO_TYPE", 4: "SO_ERROR", 5: "SO_DONTROUTE", 6: "SO_BROADCAST",
                        7: "SO_SNDBUF", 8: "SO_RCVBUF", 9: "SO_KEEPALIVE", 15: "SO_REUSEPORT"},
                    0: {2: "IP_TTL"}, 6: {1: "TCP_NODELAY"}, 41: {26: "IPV6_V6ONLY"}}

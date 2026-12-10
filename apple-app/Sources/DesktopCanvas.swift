@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Metal
 import SwiftUI
 
 struct DesktopCanvasSurface: NSViewRepresentable {
@@ -28,10 +29,13 @@ final class DesktopCanvas: NSView {
     var onTick: (() -> Void)?
     var onAttach: ((DesktopCanvas) -> Void)?
     var panelSize: CGSize { (linuxDesktop?.displayMode ?? .fallback).size }
-    private var pixels = [UInt32](repeating: 0, count: Int(AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT))
+    private lazy var pixels = [UInt32](repeating: 0, count: Int(AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT))
     private var revision: UInt64 = 0
     private var image: NSImage?
     private var timer: Timer?
+    private var presenter: AppleDesktopPresenter?
+    private var metalLayer: CAMetalLayer?
+    private var refreshMillihertz = 0
     private var pointerTracking: NSTrackingArea?
     private var forwardedModifiers: NSEvent.ModifierFlags = []
 
@@ -40,7 +44,9 @@ final class DesktopCanvas: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     var panelRect: CGRect {
-        let scale = min(bounds.width / panelSize.width, bounds.height / panelSize.height)
+        let horizontal = bounds.width / panelSize.width
+        let vertical = bounds.height / panelSize.height
+        let scale = linuxDesktop?.tracksWindow == true ? max(horizontal, vertical) : min(horizontal, vertical)
         let size = CGSize(width: panelSize.width * scale, height: panelSize.height * scale)
         return CGRect(x: (bounds.width - size.width) * 0.5, y: (bounds.height - size.height) * 0.5,
                       width: size.width, height: size.height)
@@ -48,52 +54,135 @@ final class DesktopCanvas: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         timer?.invalidate()
         timer = nil
+        presenter?.suspend()
+        presenter = nil
+        metalLayer?.removeFromSuperlayer()
+        metalLayer = nil
+        linuxDesktop?.onUpdate = nil
+        linuxDesktop?.onDisplayModeChanged = nil
+        refreshMillihertz = 0
         guard let window else { return }
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("AgenticOS 原生桌面")
         setAccessibilityIdentifier("native-desktop")
         window.makeFirstResponder(self)
-        let refresh = window.screen?.maximumFramesPerSecond ?? 60
-        if refresh > 0 { linuxDesktop?.send(["display-refresh", refresh * 1000]) }
-        let tick = Timer(timeInterval: 1.0 / Double(max(refresh, 1)), repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateFrame() }
+        if let linuxDesktop {
+            attachMetal(linuxDesktop)
+        } else {
+            let refresh = window.screen?.maximumFramesPerSecond ?? 60
+            let tick = Timer(timeInterval: 1.0 / Double(max(refresh, 1)), repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePrototypeFrame() }
+            }
+            RunLoop.main.add(tick, forMode: .common)
+            timer = tick
         }
-        RunLoop.main.add(tick, forMode: .common)
-        timer = tick
         onAttach?(self)
     }
 
-    private func updateFrame() {
-        onTick?()
-        let data: Data
-        if let linuxDesktop {
-            guard let frame = linuxDesktop.nextFrame(size: linuxDesktop.displayMode.byteCount) else { return }
-            data = frame
-        } else {
-            let next = aos_desktop_pixels(&pixels, revision)
-            guard next != revision else { return }
-            revision = next
-            data = pixels.withUnsafeBytes { Data($0) }
+    private func attachMetal(_ desktop: LinuxDesktopProcess) {
+        desktop.setWebViewContainer(window?.contentView)
+        wantsLayer = true
+        let metal = CAMetalLayer()
+        metal.device = desktop.video.device
+        metal.pixelFormat = .bgra8Unorm
+        metal.framebufferOnly = true
+        layer?.addSublayer(metal)
+        metalLayer = metal
+        let renderer = AppleDesktopPresenter(video: desktop.video, layer: metal) { [weak self] in
+            guard let self, let metalLayer else { return false }
+            return window?.occlusionState.contains(.visible) == true &&
+                metalLayer.drawableSize.width > 0 && metalLayer.drawableSize.height > 0
+        } firstFrame: { [weak desktop] duration in
+            guard let desktop else { return }
+            desktop.send(["diagnostic", "mac_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
         }
+        renderer.fillsScreen = desktop.tracksWindow
+        presenter = renderer
+        desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
+        desktop.onUpdate = { [weak self] in self?.onTick?() }
+        desktop.onDisplayModeChanged = { [weak desktop, weak renderer] in
+            guard let desktop, let renderer else { return }
+            desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
+            renderer.useVideo(desktop.video)
+        }
+        reportViewport()
+        NotificationCenter.default.addObserver(self, selector: #selector(updateVisibility),
+                                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        updateVisibility()
+        onTick?()
+    }
+
+    @objc private func updateVisibility() {
+        // 視窗被完全遮住或縮到 Dock 時暫停取得 drawable。再次可見時直接顯示最新畫格。
+        if window?.occlusionState.contains(.visible) == true {
+            presenter?.resume()
+        } else {
+            presenter?.suspend()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        reportViewport()
+        needsDisplay = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        reportViewport()
+    }
+
+    private func reportViewport() {
+        guard let window, let metalLayer, let presenter, let linuxDesktop, !bounds.isEmpty else { return }
+        let scale = window.backingScaleFactor
+        let pixels = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        if metalLayer.frame != bounds || metalLayer.drawableSize != pixels {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.frame = bounds
+            metalLayer.contentsScale = scale
+            metalLayer.drawableSize = pixels
+            CATransaction.commit()
+            presenter.invalidate()
+        }
+        let refresh = (window.screen?.maximumFramesPerSecond ?? 60) * 1000
+        if refresh > 0, refresh != refreshMillihertz {
+            refreshMillihertz = refresh
+            presenter.refreshPeriod = 1000 / Double(refresh)
+            linuxDesktop.send(["display-refresh", refresh])
+        }
+        linuxDesktop.viewportChanged(points: bounds.size, scale: scale)
+    }
+
+    private func updatePrototypeFrame() {
+        onTick?()
+        let next = aos_desktop_pixels(&pixels, revision)
+        guard next != revision else { return }
+        revision = next
+        let data = pixels.withUnsafeBytes { Data($0) }
         let bitmap = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
         guard let provider = CGDataProvider(data: data as CFData),
               let frame = CGImage(width: Int(panelSize.width), height: Int(panelSize.height),
                                   bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(panelSize.width) * 4,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmap),
-                                  provider: provider, decode: nil, shouldInterpolate: linuxDesktop != nil, intent: .defaultIntent)
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
         image = NSImage(cgImage: frame, size: panelSize)
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: bounds).addClip()
         NSColor.black.setFill()
         dirtyRect.fill()
         image?.draw(in: panelRect, from: .zero, operation: .copy, fraction: 1, respectFlipped: true,
-                    hints: [.interpolation: linuxDesktop == nil ? NSImageInterpolation.none : .high])
+                    hints: [.interpolation: NSImageInterpolation.none])
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -113,14 +202,21 @@ final class DesktopCanvas: NSView {
     override func mouseMoved(with event: NSEvent) { pointer(event, down: false) }
     override func mouseDragged(with event: NSEvent) { pointer(event, down: true, allowOutside: true) }
     override func mouseUp(with event: NSEvent) { pointer(event, down: false, allowOutside: true) }
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        pointer(event, down: false, secondary: true)
+    }
 
-    private func pointer(_ event: NSEvent, down: Bool, allowOutside: Bool = false) {
+    private func pointer(_ event: NSEvent, down: Bool, allowOutside: Bool = false, secondary: Bool = false) {
         let position = convert(event.locationInWindow, from: nil)
         let area = panelRect
         guard area.width > 0, area.height > 0, allowOutside || area.contains(position) else { return }
         let x = (position.x - area.minX) * panelSize.width / area.width
         let y = (position.y - area.minY) * panelSize.height / area.height
-        if let linuxDesktop { linuxDesktop.send(["pointer", Int(x), Int(y), down]) }
+        if let linuxDesktop {
+            linuxDesktop.send(["pointer-unit", (position.x - area.minX) / area.width,
+                               (position.y - area.minY) / area.height, down, secondary])
+        }
         else { _ = aos_desktop_pointer(Int32(x), Int32(y), down) }
     }
 
@@ -132,6 +228,11 @@ final class DesktopCanvas: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
+            forwardModifiers(event.modifierFlags, to: linuxDesktop)
+            linuxDesktop.send(["key", key, event.isARepeat ? 2 : 1])
+            return
+        }
         if event.modifierFlags.contains(.command) {
             if event.charactersIgnoringModifiers == "v", let text = NSPasteboard.general.string(forType: .string) {
                 insert(text)
@@ -140,10 +241,7 @@ final class DesktopCanvas: NSView {
             }
             return
         }
-        if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
-            forwardModifiers(event.modifierFlags, to: linuxDesktop)
-            linuxDesktop.send(["key", key, event.isARepeat ? 2 : 1])
-        } else if linuxDesktop != nil {
+        if linuxDesktop != nil {
             super.keyDown(with: event)
         } else if let key = Self.specialKeys[event.keyCode] {
             _ = aos_desktop_key(key)
@@ -152,6 +250,16 @@ final class DesktopCanvas: NSView {
         } else {
             super.keyDown(with: event)
         }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard linuxDesktop != nil, window?.firstResponder === self,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+              let key = event.charactersIgnoringModifiers, ["a", "c", "v", "x"].contains(key) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        keyDown(with: event)
+        return true
     }
 
     override func keyUp(with event: NSEvent) {
@@ -169,7 +277,7 @@ final class DesktopCanvas: NSView {
     }
 
     private func forwardModifiers(_ flags: NSEvent.ModifierFlags, to linuxDesktop: LinuxDesktopProcess) {
-        let modifiers: [(NSEvent.ModifierFlags, UInt32)] = [(.shift, 42), (.control, 29), (.option, 56)]
+        let modifiers: [(NSEvent.ModifierFlags, UInt32)] = [(.shift, 42), (.control, 29), (.option, 56), (.command, 125)]
         for (flag, key) in modifiers where flags.contains(flag) != forwardedModifiers.contains(flag) {
             linuxDesktop.send(["key", key, flags.contains(flag) ? 1 : 0])
         }

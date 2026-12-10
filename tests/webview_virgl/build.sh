@@ -37,21 +37,23 @@ for component in drop isolate relay strict; do
     zig cc -target aarch64-linux-musl -std=c11 -static -O2 -s -Wall -Wextra -Werror "$source_file" -o "$target"
 done
 
-cp linux/webview/protocol.h linux/webview/transport.h "$work/engine/"
-sh linux/webview/embed-controls.sh > "$work/engine/style.h"
+mkdir "$work/engine/webview"
+cp linux/theme.h linux/theme.def linux/theme-presets.def linux/theme-widgets.def "$work/engine/"
+cp linux/webview/service.c linux/webview/theme-style.h linux/webview/render-display.h linux/webview/protocol.h linux/webview/transport.h "$work/engine/webview/"
+sh linux/webview/embed-controls.sh > "$work/engine/webview/style.h"
 awk '/context = webkit_web_context_new\(\);/ {
     print
     print "  if (g_strcmp0(g_getenv(\"VTEST_SOCKET_NAME\"), \"/tmp/web/gpu\") == 0)"
     print "    webkit_web_context_add_path_to_sandbox(context, \"/tmp/web/gpu\", TRUE);"
     n++; next
-} {print} END {if(n!=1) exit 1}' linux/webview/service.c > "$work/engine/service.c"
+} {print} END {if(n!=1) exit 1}' linux/webview/service.c > "$work/engine/webview/service.c"
 if [ -z "${WPE_BUILDER_IMAGE:-}" ]; then
     WPE_BUILDER_IMAGE=agenticos-virgl-wpe-builder:arm64
     docker build --platform linux/arm64 --target build -t "$WPE_BUILDER_IMAGE" -f linux/webview/Containerfile "$work/engine"
 fi
-docker run --rm --platform linux/arm64 -v "$work/engine:/src" -w /src "$WPE_BUILDER_IMAGE" sh -ec '
+docker run --rm --platform linux/arm64 -v "$work/engine:/src" -w /src/webview "$WPE_BUILDER_IMAGE" sh -ec '
     cc -std=c11 -O2 -Wall -Wextra -Werror service.c -o webview $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0 epoxy)'
-cp "$work/engine/webview" "$work/early/"
+cp "$work/engine/webview/webview" "$work/early/"
 cp "$src/guest-init" "$work/early/"
 cp "$src/start-qemu" "$work/qemu"
 chmod 755 "$work/qemu" "$work/early/guest-init"

@@ -285,6 +285,52 @@ COVERAGE_ENTRY = tuple(int(word, 16) for word in """
 """.split())
 
 
+def match_resolved_coverage(binary, edge_slot):
+    if not edge_slot:
+        return {}
+    # 從已解析主題色的混色入口，驗證到同一函式的返回指令。只遮去重定位欄位。
+    prefix = struct.pack("<4I", 0x9e670120, 0x12009f9b, 0x53087f8c, 0x53083c1a)
+    masks = dict.fromkeys((43, 60, 61, 75, 76, 96, 128, 130), 0x9f00001f)
+    masks.update(dict.fromkeys((46, 62, 63, 78, 79, 82, 87, 99, 129, 131), 0xffc003ff))
+    masks.update(dict.fromkeys((41, 73), 0xfc000000))
+    digest = "63009d9c05ffa68a83e149faea74d67268eecbd3e5d6b3069f59aeaad2849920"
+    candidates = []
+    literals = ((96, 99, struct.pack("<2q", -32, -36)), (128, 129, struct.pack("<4i", -4, -8, -8, -8)))
+    readonly = tuple(segments(binary, require=4))
+    for base, section in segments(binary):
+        pos = section.find(prefix)
+        while pos >= 0:
+            code = section[pos:pos + 177 * 4]
+            entry = base + pos
+            pos = section.find(prefix, pos + 1)
+            if entry % 4 or len(code) != 177 * 4:
+                continue
+            words = struct.unpack("<177I", code)
+            normalized = struct.pack("<177I", *(word & masks.get(i, 0xffffffff) for i, word in enumerate(words)))
+            if hashlib.sha256(normalized).hexdigest() != digest:
+                continue
+            call = words[41]
+            target = entry + 41 * 4 + ((call & 0x1ffffff) - (call & 0x2000000)) * 4
+            if target != edge_slot["entry"]:
+                continue
+            fields = {"edges": (43, 46, 8), "count": (60, 62, 4), "capacity": (61, 63, 4), "bar": (130, 131, 1)}
+            addresses = {key: referenced_address(entry, words, *field) for key, field in fields.items()}
+            repeats = (("edges", 43, 82, 8), ("count", 75, 78, 4), ("count", 75, 87, 4), ("capacity", 76, 79, 4))
+            if any(referenced_address(entry, words, page, use, size) != addresses[key] for key, page, use, size in repeats):
+                continue
+            blocks = [{"entry": entry, "code": code.hex()}, *edge_slot["code"]]
+            for page, load, literal in literals:
+                address = referenced_address(entry, words, page, load, 16)
+                if not any(b <= address and data[address-b:address-b+16] == literal for b, data in readonly):
+                    break
+                blocks.append({"entry": address, "code": literal.hex()})
+            else:
+                addresses = {**edge_slot["addresses"], **addresses}
+                addresses["resume"] = entry + 169 * 4
+                candidates.append({"entry": entry, "code": blocks, "addresses": addresses})
+    return {"resolvedCoverage": candidates[0]} if len(candidates) == 1 else {}
+
+
 def match_coverage_entry(binary, coverage, tail):
     if not coverage or not tail:
         return {}
@@ -329,6 +375,93 @@ def match_glyph_row(binary):
     if len(bold) == 1:
         result["boldGlyphRow"] = bold[0]
     return result
+
+
+# 核對整個 AArch64 函式。只放寬連結時寫入的位址與呼叫位移。
+BOLD_GLYPH_ENTRY = tuple(int(word, 16) for word in """
+    d102c3ff a9057bfd a9066ffc a90767fa a9085ff8 a90957f6 a90a4ff4 910143fd
+    90000009 9000000a 2a0403e8 b9800129 b940014a aa1f03f6 7100049f f90013e3
+    8b21c129 0b00014f 5400058b 37f80569 9000000a b940014a 6b0a013f 540004ea
+    9000000a b940014a 7100055f 5400014b 9000000b b940016b 6b0b013f 540003cb
+    9000000c b940018c 0b0b018b 6b0b013f 5400032a 9000000b 0b0801ed b940016c
+    110005ae 6b0c01ff 1a8cb1eb 710001ff 1a8bb3eb 6b0c01df 1a8da58c 310005bf
+    1a8cb3ec 7100055f 5400010b 9000000d b94001ad 6b0d017f 0b0a01aa 1a8dc16b
+    6b0a019f 1a8ab18c 2a0b03ea aa0c8156 14000002 aa1f03f6 d360fec6 b9001fef
+    6b1600df 5400276d 9000000a 2a1603fe f940014a 3940514b 7100057f 540000a1
+    12181c4b 2a42416b 33101c4b 2a0b03e2 90000005 9100414a 9000000c 9100018c
+    394000ab 9000000d 9000000e 90000007 f94001ad 7100017f b94001ce b94000ef
+    9a8c114a 52bfe00c b9401ff0 b940014a 1a9f1194 1a8e13ec 710001ff 33005c54
+    2a1f03e4 9b097d4a 0b090189 0b080216 8b0a09ba 1a9f156a 6b1e021f b81e43aa
+    540000aa 2a3003e8 f94013ea 0b0803c8 3868c944 53037d28 f94013ea 6b1600df
+    1a96b0d5 32089ff8 32009ff9 b81f83a8 531d0928 90000009 cb30c157 f9400129
+    320983fb b81dc3a8 2a3003e8 93407edc b9000fe8 53083c48 4f006442 b81e03b5
+    b81f43a8 12009c48 b81fc3a8 90000008 b9400108 f9000bf6 f81e83b7 14000005
+    2a0403f2 6b0603df 2a1203e4 54001e2a 2a1e03f7 2a1503ea 2a0603fe 34000608
+    2a1503ea 2a0603fe b40005a9 9000000a b85f83ab 12000aec b940014a 1b0b7d4b
+    6b1703ea 1200094a 5a8a458a 0b570d6d 4b0a02ea 1100214a 786d592d b400018d
+    9000000e f94001ce 8b0d21cd b85dc3ae f10401ad 2a0e018c 8b2c49b0 54000221
+    6b06015f 540000ab 1400000e aa1f03f0 6b06015f 5400016a 8b2b452b 11001d4c
+    7100015f 1a8ab18c 13037d8c 786cd96c 3500008c 1100214a 6b06015f 54ffff0b
+    6b06015f 1a86b15e 6b1603df 1a96b3ca b4000070 2a1f03f3 14000047 4b17014a
+    7100115f 5400084b 8b37cb40 b85e43ab 370003ab b94000eb 2a1f03ec 121e714d
+    aa0003ee 2a0a03ef 52a04011 4e040d60 3cc105c1 4ea28421 6ea13401 6eb0a821
+    1e260030 370000d0 510011ef 1100118c 71000dff 54fffee8 2a0d03ec 6b0a019f
+    54000622 2a0c03ec b86c780d 0b1101ad 6b0b01bf 54001363 9100058c eb0c015f
+    54ffff41 721e7555 54000540 93407ee8 b9401fe9 f94013f9 2a1503e2 2a1403e3
+    52800025 cb29c108 52800033 aa0603f6 aa0703f8 aa1e03fb 8b080321 94000000
+    b9400fe8 0b1702ae 4f006442 90000009 aa1603e6 f9400bf6 0b0801c8 f9400129
+    aa1b03fe 3868cb24 90000008 aa1803e7 b9400108 32089ff8 320983fb 90000005
+    32009ff9 aa1f03f0 1400000d aa1f03f0 52800033 2a1703ee 6b1e01df 54fff02a
+    1400000a 2a0c03ea 721e7555 54fffb01 aa1f03f0 52800033 2a1703ee b85e03b5
+    6b1e01df 54ffeeea 394000aa 9000000c 9000000d 52a01fef b85f43b2 b94000eb
+    7100015f f940018c b94001ad 1a9f11f1 93407dce 93407fcf cb37ca10 f85e83b7
+    2a120231 14000018 b85fc3a3 52001e41 0a190002 0a402320 7100015f 1b036e43
+    1b010c42 1b126e23 1b010c00 0a422321 0a402323 0b020021 0a412321 0b000060
+    0a180000 2a010000 12005c01 1a811001 b82e7b41 910005ce 2a1203e4 eb0e01ff
+    54ffea20 eb1c01df 540000aa 386e6af2 2a040240 350000a0 17fffff7 2a1f03f2
+    2a040240 34fffe80 37000053 b82e7a1f 7103fc9f 2a1403e1 54fffdc0 7103fe5f
+    54000061 2a1403e1 34fffd44 b86e7b41 2a0103e0 3700022a 53187c20 7103f81f
+    92405c20 540001a1 6b0b001f 54000162 b8607981 90000000 52800022 39000002
+    340000ad 12181c20 33101c20 33105c20 14000002 12005c20 7103fe5f 2a1403e1
+    54fffa80 34000284 b85fc3a3 52801fe1 0a190002 4b040021 0a402320 7100015f
+    1b036c83 1b010c42 1b046e23 1b010c00 0a422321 0a402323 0b020021 0a412321
+    0b000060 0a180000 2a010000 12005c01 1a811000 35fff5b2 2a0003e1 17ffffbd
+    2a0c03ea 721e7555 54ffed21 17ffff91 a94a4ff4 a94957f6 a9485ff8 a94767fa
+    a9466ffc a9457bfd 9102c3ff d65f03c0
+""".split())
+
+
+def match_bold_glyph_entry(binary, coverage, tail, span):
+    if not coverage or not tail or not span:
+        return {}
+    geometry = {"tx": (9, 12, 4), "ty": (8, 11, 4), "width": (37, 39, 4), "height": (20, 21, 4),
+                "cw": (24, 25, 4), "cx": (51, 52, 4), "cy": (28, 29, 4), "ch": (32, 33, 4),
+                "canvas": (81, 84, 8), "display": (66, 68, 8), "layerCount": (83, 87, 4)}
+    live = {"bar": (76, 80, 1), "index": (117, 119, 8), "count": (131, 132, 4),
+            "columns": (147, 150, 4), "tiles": (160, 161, 8)}
+    loads = (11, 12, 21, 25, 29, 33, 39, 52, 68, 79, 80, 84, 86, 87, 119, 132, 150, 161, 197,
+             247, 252, 274, 279, 281, 282, 343)
+    masks = {i: 0x9f00001f for i, word in enumerate(BOLD_GLYPH_ENTRY) if word & 0x9f000000 == 0x90000000}
+    masks.update(dict.fromkeys(loads, 0xffc003ff))
+    masks[239] = 0xfc000000
+    matches = []
+    for entry, words, code in instruction_blocks(binary, BOLD_GLYPH_ENTRY, 0, masks):
+        if any(referenced_address(entry, words, *ref) != coverage["layout"] + coverage["offsets"][name]
+               for name, ref in geometry.items()):
+            continue
+        if any(referenced_address(entry, words, *ref) != tail["addresses"][name]
+               for name, ref in live.items()):
+            continue
+        if (referenced_address(entry, words, 82, 86, 4) != coverage["barHeight"] or
+                referenced_address(entry, words, 78, 79, 1) != coverage["layout"] + coverage["offsets"]["width"] or
+                referenced_address(entry, words, 243, 247, 8) != tail["addresses"]["index"] or
+                referenced_address(entry, words, 250, 252, 4) != tail["addresses"]["count"]):
+            continue
+        call = words[239]
+        target = entry + 239 * 4 + ((call & 0x1ffffff) - (call & 0x2000000)) * 4
+        if target == span["entry"]:
+            matches.append({"entry": entry, "code": [{"entry": entry, "code": code}]})
+    return {"boldGlyphEntry": matches[0]} if len(matches) == 1 else {}
 
 
 def elf_section(binary, name):
@@ -392,6 +525,17 @@ def match_glyph_span(binary, font):
     return {"glyphSpan": matches[0]} if len(matches) == 1 else {}
 
 
+def match_alpha_mask(binary, font):
+    _, body, dump = symbol(font, "linux_blend_bitmap_pixels")
+    # 只接受已通過逐像素驗證的獨立函式，重新編譯後若指令有變就走客體路徑。
+    if "R_AARCH64_" in dump or hashlib.sha256(body).hexdigest() != "71c2128d21d6f4428a01b50ab34350a03d69af551537cf88f6a26042138638d9":
+        return {}
+    words = struct.unpack(f"<{len(body) // 4}I", body)
+    matches = [{"entry": entry, "code": [{"entry": entry, "code": code}]}
+               for entry, _, code in instruction_blocks(binary, words, 0, {})]
+    return {"alphaMask": matches[0]} if len(matches) == 1 else {}
+
+
 def segments(binary, require=1):
     offset, entry_size, count = struct.unpack_from("<Q14xHH", binary, 32)
     for index in range(count):
@@ -433,12 +577,60 @@ def instruction_blocks(binary, pattern, prefix_at, masks):
 
 
 def match_rectangle(binary):
-    # 只允許載入器重定址的立即數不同。
-    masks = {1: 0x9f00001f, 3: 0xffc003ff, 7: 0x9f00001f, 17: 0xffc003ff}
-    candidates = [{"start": start, "entry": start + 11 * 4, "resume": start + 46 * 4,
-                   "widthOffset": (words[17] >> 10 & 4095) * 4, "code": code}
-                  for start, words, code in instruction_blocks(binary, RECTANGLE_FILL, 18, masks)]
+    # 向量填色與末端逐像素寫入必須取自同一個未被迴圈修改的保留暫存器。
+    masks = {1: 0x9f00001f, 2: 0xfffffc1f, 3: 0xffc003ff, 7: 0x9f00001f,
+             17: 0xffc003ff, 41: 0xffffffe0}
+    pattern = tuple(word & masks.get(i, 0xffffffff) for i, word in enumerate(RECTANGLE_FILL))
+    candidates = []
+    for start, words, code in instruction_blocks(binary, pattern, 18, masks):
+        color = words[41] & 31
+        if not 19 <= color <= 28 or (words[2] >> 5 & 31) != color:
+            continue
+        block = {"start": start, "entry": start + 11 * 4, "resume": start + 46 * 4,
+                 "widthOffset": (words[17] >> 10 & 4095) * 4, "code": code}
+        if color != 21:
+            block["colorRegister"] = color
+        candidates.append(block)
     return {"rectangleFill": candidates[0]} if len(candidates) == 1 else {}
+
+
+
+def match_backdrop_samples(binary):
+    # 水平取樣迴圈使用八像素格點，整段分支均為相對位移，沒有外部呼叫或重定位。
+    prefix = struct.pack("<4I", 0x1400002c, 0x0ab07e04, 0x11002c42, 0x92401c42)
+    expected = "caf39f2efee1ec6d6bbb7752b9da199350f833800c3bedb4fac7da3bae45f9b9"
+    candidates = []
+    for base, section in segments(binary):
+        pos = section.find(prefix)
+        while pos >= 0:
+            start = base + pos
+            code = section[pos:pos + 53 * 4]
+            if not start % 4 and hashlib.sha256(code).hexdigest() == expected:
+                candidates.append({"start": start, "entry": start, "resume": start + 44 * 4, "code": code.hex()})
+            pos = section.find(prefix, pos + 1)
+    return {"backdropSamples": candidates[0]} if len(candidates) == 1 else {}
+
+
+def match_backdrop_row(binary):
+    # 從混色的兩筆載入找掃描線。核對邊界、RGBA 內插、雜點與迴圈返回的指令。
+    loads = struct.pack("<2I", 0xb8717886, 0xb87178a7)
+    candidates = []
+    for base, segment in segments(binary):
+        pos = segment.find(loads)
+        while pos >= 0:
+            start = pos - 0x30
+            pos = segment.find(loads, pos + 1)
+            if start < 0 or (base + start) % 4:
+                continue
+            code = segment[start:start + 0x180]
+            if len(code) != 0x180:
+                continue
+            # 列尾分支位移依連結布局變動。非模糊分支由客體執行。
+            verified = code[:16] + bytes([code[16] & 31, 0, 0, code[19]]) + code[20:0xf4] + code[0x14c:]
+            if hashlib.sha256(verified).hexdigest() == "8d4de4ca1ca87eba633d51581275d1d24e53f40135b2f85ccb8954b062bf8bae":
+                candidates.append({"start": base + start, "entry": base + start + 0x30,
+                                   "resume": base + start + 0x34, "code": code.hex()})
+    return {"backdropRow": candidates[0]} if len(candidates) == 1 else {}
 
 
 def match_status_fill(binary):
@@ -564,6 +756,85 @@ def match_bulk(binary, functions):
         if len(candidates) == 1:
             result[name] = {"entry": candidates[0], "code": body.hex()}
     return {"bulkMemory": result} if result else {}
+
+
+def match_source_rows(binary, memcpy):
+    """核對圖形傳輸中不必掃描圖層的逐列分支，以及它使用的 memcpy。"""
+    if not memcpy:
+        return {}
+    # w21 由第零列開始，memcpy(x24, x25, w8 * 4)。
+    head = struct.pack("<5I", 0x2a1f03f5, 0x52a04013, 0xd37e7d02, 0xaa1803e0, 0xaa1903e1)
+    # 從 tile 讀出高度；到達最後一列即退出，否則分別依區塊寬度及 frame 寬度前進。
+    tail = struct.pack("<9I", 0xf9401fe5, 0xb9400d29, 0x110006b5, 0x6b0902bf, 0x540000c2,
+                       0xf85d03a9, 0x8b080b18, 0xb9400129, 0x8b090b39)
+    matches = []
+    for base, section in segments(binary):
+        pos = section.find(head)
+        while pos >= 0:
+            start = pos
+            pos = section.find(head, pos + 1)
+            if (base + start) % 4 or start + 40 > len(section):
+                continue
+            call, tile, width, no_layer, known_layer = struct.unpack_from("<5I", section, start + 20)
+            if (tile, width) != (0xf9401be9, 0xb9400928):
+                continue
+            entry = base + start
+            delta = memcpy["entry"] - (entry + 20)
+            if delta % 4 or not -(1 << 27) <= delta < 1 << 27 or call != (0x94000000 | ((delta // 4) & 0x3ffffff)):
+                continue
+            # cbz w23 / tbnz w28,#0 兩者必須跳過整段圖層搜尋，落在同一個列尾。
+            offset = 32 + ((no_layer >> 5) & 0x7ffff) * 4
+            if not 40 <= offset < 32768 or no_layer & 0xff00001f != 0x34000017:
+                continue
+            if known_layer != 0x3700001c | ((offset - 36) // 4 << 5):
+                continue
+            last = start + offset
+            back = 0x14000000 | (((8 - offset - len(tail)) // 4) & 0x3ffffff)
+            if not section.startswith(tail + struct.pack("<I", back), last):
+                continue
+            matches.append({"entry": entry, "code": [
+                {"entry": entry, "code": section[start:start+40].hex()},
+                {"entry": entry + offset, "code": section[last:last+len(tail)+4].hex()},
+            ]})
+    return {"sourceRows": matches} if matches else {}
+
+
+def match_panel_rows(binary, memcpy):
+    """辨識從連續來源逐列 memcpy 到帶行距表面的迴圈。"""
+    if not memcpy:
+        return {}
+    loops = []
+    back_edge = struct.pack("<I", 0x54ffff01)  # b.ne 回到讀取行距的指令
+    for base, section in segments(binary):
+        end = section.find(back_edge)
+        while end >= 0:
+            start = end - 36
+            end = section.find(back_edge, end + 4)
+            if start < 0 or (base + start) % 4:
+                continue
+            words = struct.unpack_from("<10I", section, start)
+            index = words[0] & 31
+            stride_base = words[1] >> 5 & 31
+            offset = (words[1] >> 10 & 4095) * 4
+            source, width = ((words[i] >> 16) & 31 for i in (2, 3))
+            dest = words[4] >> 10 & 31
+            height = words[8] >> 5 & 31
+            registers = (index, stride_base, source, width, dest, height)
+            if len(set(registers)) != len(registers) or not all(19 <= reg <= 28 for reg in registers):
+                continue
+            entry = base + start
+            delta = memcpy["entry"] - (entry + 20)
+            if delta % 4 or not -(1 << 27) <= delta < 1 << 27:
+                continue
+            expected = (0xaa1f03e0 | index, 0xb9400008 | offset // 4 << 10 | stride_base << 5,
+                        0xaa0003e1 | source << 16, 0xaa0003e2 | width << 16,
+                        0x9b080000 | dest << 10 | index << 5, 0x94000000 | ((delta // 4) & 0x3ffffff),
+                        0x91000400 | index << 5 | index, 0x8b000000 | width << 16 | source << 5 | source,
+                        0xeb00001f | index << 16 | height << 5, 0x54ffff01)
+            if words == expected:
+                loops.append(dict(entry=entry, code=section[start:start+40].hex(), index=index, source=source,
+                                  width=width, dest=dest, height=height, strideBase=stride_base, strideOffset=offset))
+    return {"panelRows": loops} if loops else {}
 
 
 def match_call_tree(binary, entry, objects, memory, external):
@@ -708,23 +979,31 @@ def desktop_profile(program, orb, damage, font, icons, memory, fonts):
     digest = hashlib.sha256(program).hexdigest()
     metadata = match(program, symbol(orb, "graphics_orb_blit"), symbol(orb, "stretch"), memory["memcpy"])
     metadata.update(match_bulk(program, memory))
+    metadata.update(match_panel_rows(program, metadata.get("bulkMemory", {}).get("memcpy")))
+    metadata.update(match_source_rows(program, metadata.get("bulkMemory", {}).get("memcpy")))
     metadata.update(match_damage(program, damage, memory) or verified_damage(program, digest))
     metadata.update(match_orb_mask(program, orb, damage, memory))
     metadata.update(match_legacy_clock(program))
     metadata.update(match_rectangle(program))
+    metadata.update(match_backdrop_row(program))
+    metadata.update(match_backdrop_samples(program))
     metadata.update(match_status_fill(program))
     metadata.update(match_glow_fill(program))
     metadata.update(match_vector_rows(program))
     metadata.update(match_coverage(program))
     metadata.update(match_glyph_row(program))
     metadata.update(match_glyph_span(program, font))
+    metadata.update(match_alpha_mask(program, font))
     metadata.update(match_font_acceleration(program, font, fonts))
     metadata.update(match_icon_stroke(program, icons))
     memset = metadata.get("bulkMemory", {}).get("memset")
     metadata.update(match_edge_clear(program, memset))
     metadata.update(match_edge_slot(program, memset))
+    metadata.update(match_resolved_coverage(program, metadata.get("edgeSlot")))
     metadata.update(match_coverage_tail(program, metadata.get("coverageBlend"), metadata.get("edgeSlot")))
     metadata.update(match_coverage_entry(program, metadata.get("coverageBlend"), metadata.get("coverageTail")))
+    metadata.update(match_bold_glyph_entry(program, metadata.get("coverageEntry"),
+                                           metadata.get("coverageTail"), metadata.get("glyphSpan")))
     if metadata:
         metadata["desktopSHA256"] = digest
     return metadata

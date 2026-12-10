@@ -224,7 +224,16 @@ int aos_audio_start(GuestAudio *audio) {
         if (![session setActive:YES error:NULL]) return -1;
     }
 #endif
-    for (unsigned i = 0; i < 3; i++) {
+    unsigned count = sizeof(audio->buffers) / sizeof(audio->buffers[0]);
+    pthread_mutex_lock(&audio->lock);
+    if (!audio->capture && audio->draining) {
+        // 短音效已收到 drain，只預排有樣本的緩衝區。播放啟動後再由回呼停止佇列。
+        uint64_t remaining = audio->written - audio->queued;
+        unsigned needed = (unsigned)((remaining + audio->quantum - 1) / audio->quantum);
+        if (needed < count) count = needed;
+    }
+    pthread_mutex_unlock(&audio->lock);
+    for (unsigned i = 0; i < count; i++) {
         if (audio->capture) {
             if (AudioQueueEnqueueBuffer(audio->queue, audio->buffers[i], 0, NULL)) return -1;
         } else {

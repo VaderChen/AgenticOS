@@ -183,7 +183,7 @@ static const char *const pressure_chart_keys[] = {"pressure_cpu", "pressure_memo
 static const char *const *resource_chart_keys(void) {
   return page == MEMORY ? memory_chart_keys : page == PRESSURE ? pressure_chart_keys : NULL;
 }
-static const unsigned chart_ink[] = {0x256bb8, 0x386e61, 0x8159a5};
+static const unsigned chart_ink[] = {ACCENT, SUCCESS_INK, CHART_ALT};
 static const unsigned captions[] = {T_monitor_name, T_monitor_endpoint,
                                     T_monitor_user, T_monitor_password,
                                     T_monitor_ca};
@@ -1380,7 +1380,7 @@ static void draw_form(int w) {
   }
   control_action(form_save.x,form_save.y,form_save.w,IC_CHECK,tr(T_monitor_save),true);
   if (*error)
-    wrap(18, 354, w - 15, error, 354, 430, 0xb14a43);
+    wrap(18, 354, w - 15, error, 354, 430, DANGER_INK);
 }
 static struct ControlRect cpu_chart_shortcut(int x,int y,int w) {
   return (struct ControlRect){x+w-39,y+6,32,28};
@@ -1417,7 +1417,7 @@ static void chart(int x, int y, int w, int k, float maximum) {
       label(right-text_width(txt),y+55,txt,DIM,1,right);
     }
   }
-  rect(x + 12, y + 92, cw, 1, 0xc8d0d5);
+  rect(x + 12, y + 92, cw, 1, LINE);
   for (int j = HISTORY - samples; j < HISTORY; j++) {
     float pt = charts[k][j];
     if (pt < 0 || pt > 100)
@@ -1543,7 +1543,7 @@ static void boot_comparison_run(int x,int right,int y,struct BootRun run,uint64_
   int total = (int)((double)boot_run_duration(run)/(double)maximum*width);
   rounded(x,bar_y,width,7,3,LINE);
   if (first > 0) rect(x,bar_y,first,7,ACCENT);
-  if (total > first) rect(x+first,bar_y,total-first,7,0x8261bc);
+  if (total > first) rect(x+first,bar_y,total-first,7,CHART_ALT);
 }
 
 static void draw_boot_comparison(int x,int right) {
@@ -1561,7 +1561,7 @@ static void draw_boot_comparison(int x,int right) {
   label(x+13,82,tr(T_boot_compare_frame),DIM,1,right);
   if (first_total > boot_runs.earliest.first || last_total > boot_runs.latest.first) {
     int legend = x+21+text_width(tr(T_boot_compare_frame));
-    rounded(legend,86,8,8,3,0x8261bc);
+    rounded(legend,86,8,8,3,CHART_ALT);
     label(legend+13,82,tr(T_boot_compare_vulkan),DIM,1,right);
   }
   if (boot_runs.earliest.measured)
@@ -1593,11 +1593,11 @@ static unsigned state_label(const char *state) {
 }
 static unsigned state_color(const char *state) {
   if (!strcmp(state, "ok"))
-    return 0x277154;
+    return SUCCESS_INK;
   if (!strcmp(state, "warning"))
-    return 0x996020;
+    return WARNING_INK;
   if (!strcmp(state, "critical"))
-    return 0xb23f3b;
+    return DANGER_INK;
   return DIM;
 }
 static void updated_at(int x, int y, int right, const char *stamp) {
@@ -3605,7 +3605,7 @@ void monitor_draw(int w, int h) {
     if (saving) linux_activity(w - 42, 15, ACCENT);
     return;
   }
-  rect(0, 0, SIDE_W, h, 0xf0f3f5);
+  rect(0, 0, SIDE_W, h, NAV);
   rect(SIDE_W - 1, 0, 1, h, LINE);
   label(14, 16, tr(T_monitor_sources), DIM, 1, SIDE_W - 8);
   struct ListView sources_list = source_list(h);
@@ -3669,7 +3669,7 @@ void monitor_draw(int w, int h) {
   }
   if (*error) {
     int y = item_y-(view_count() ? 43 : 0);
-    label(x, y, tr(view_count() ? T_monitor_stale : T_monitor_unavailable), 0xb14a43,
+    label(x, y, tr(view_count() ? T_monitor_stale : T_monitor_unavailable), DANGER_INK,
           1, right);
     if (strcmp(error, tr(T_monitor_unavailable)))
       wrap(x, y + 20, right, error, y + 20, view_count() ? item_y - 1 : h - 12, DIM);

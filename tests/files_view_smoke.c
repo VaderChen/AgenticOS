@@ -1271,6 +1271,10 @@ static void focus_file_menu_action(enum FileAction action) {
     menu_key(KEY_DOWN);
     if (action == FILE_SHOW_LINK_TARGET) return;
   }
+  if (files_can_transfer(FILE_CREATE_MANIFEST)) {
+    menu_key(KEY_DOWN);
+    if (action == FILE_CREATE_MANIFEST) return;
+  }
   if (files_can_transfer(FILE_GROUP_SELECTION)) {
     menu_key(KEY_DOWN);
     if (action == FILE_GROUP_SELECTION) return;
@@ -2112,10 +2116,11 @@ static void verify_navigation_shortcuts(const char *home) {
     struct ControlRect new_file = create_entry_button(left,false);
     struct ControlRect new_folder = create_entry_button(left,true);
     assert(new_file.x == left && new_file.x+new_file.w < new_folder.x);
-    assert(new_folder.x+new_folder.w < transfer_button(left,FILE_COPY).x);
-    assert(new_folder.y+new_folder.h+8 <= navigation_button(left,NAV_BACK).y);
-    assert(path_bar(w,left,favorite_current()).field.y == navigation_button(left,NAV_BACK).y);
-    assert(transfer_button(left,FILE_PASTE).x+transfer_button(left,FILE_PASTE).w < recent_navigation(w).x);
+    assert(new_folder.x+new_folder.w < navigation_button(left,NAV_BACK).x);
+    struct ControlRect path = path_bar(w,left,favorite_current()).field;
+    assert(path.y == new_folder.y && path.x > navigation_button(left,NAV_PARENT).x);
+    assert(path.x+path.w < prefix_button(w).x && prefix_button(w).x < selection_mode_button(w).x);
+    assert(view_segment(w,2).x+view_segment(w,2).w == w-12);
     verify_file_hint(T_files_new_file,new_file);
     verify_file_hint(T_files_new,new_folder);
     tap_browser(new_file);
@@ -2516,6 +2521,58 @@ static void verify_file_manifest(const char *home) {
   assert(files_key(KEY_ESCAPE,true) && files->view == BROWSER);
   assert(!unlink(manifest) && !unlink(old) && !unlink(good) && !unlink(bad) && !unlink(link) && !rmdir(dir));
   puts("SHA-256 清單的四語入口、取消、捲動、問題明細及版本檢查通過。");
+}
+
+static void create_manifest_from_menu(void) {
+  const struct Window *win = window_get(WIN_FILES);
+  int w = win->w-4, h = win->h-40-FILES_TAB_STRIP;
+  struct ListView rows = file_rows(w,h);
+  assert(linux_context_menu(win->x+2+rows.area.x+45,
+    win->y+36+FILES_TAB_STRIP+rows.area.y+(files->selection-files->top)*ROW+12,
+    WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  assert(!linux_context_menu_active() && files->request == CREATE_MANIFEST && transfer_active());
+}
+
+static void verify_create_manifest(const char *home) {
+  char dir[PATH_MAX], notes[PATH_MAX], folder[PATH_MAX], nested[PATH_MAX], first[PATH_MAX], output[PATH_MAX];
+  assert(path_in(home,"manifest-create",dir,sizeof dir) && !mkdir(dir,0755));
+  assert(path_in(dir,"筆記.txt",notes,sizeof notes) && path_in(dir,"資料夾",folder,sizeof folder));
+  assert(!mkdir(folder,0755) && path_in(folder,"圖.txt",nested,sizeof nested));
+  assert(path_in(dir,"SHA256SUMS",first,sizeof first) && path_in(dir,"SHA256SUMS 2.sha256",output,sizeof output));
+  write_watch_file(notes,"abc");
+  write_watch_file(nested,"abc");
+  write_watch_file(first,"原有清單");
+  list(dir,0);
+  finish();
+  render(NULL);
+  pick_name("筆記.txt",false);
+  pick_name("資料夾",true);
+  assert(files->picked.count==2 && files_can_transfer(FILE_CREATE_MANIFEST));
+  assert(!truncate(notes,256 * 1024 * 1024));
+  create_manifest_from_menu();
+  assert(files_key(KEY_ESCAPE,true));
+  finish();
+  assert(files->notice==T_files_transfer_cancelled && access(output,F_OK));
+  write_watch_file(notes,"abc");
+  create_manifest_from_menu();
+  finish();
+  bool saved = access(output,R_OK) == 0;
+  if (!saved || files->notice!=T_files_manifest_created)
+    fprintf(stderr,"建立清單結果：%s，檔案%s，請求 %d\n",tr(files->notice),saved ? "已儲存" : "未儲存",files->request);
+  assert(saved && files->notice==T_files_manifest_created);
+  assert(files->selection>=0 && !strcmp(files->entries[files->selection].name,"SHA256SUMS 2.sha256"));
+  FILE *original = fopen(first,"r");
+  char text[32];
+  assert(original && fgets(text,sizeof text,original) && !strcmp(text,"原有清單") && !fclose(original));
+  open_properties(output,"SHA256SUMS 2.sha256",false);
+  finish();
+  verify_manifest();
+  finish();
+  struct FileComparison *result = &files->info->comparison;
+  assert(result->outcome=='f' && result->scanned==2 && !result->tree->count);
+  puts("右鍵建立清單、掃描期間取消、同名保護、輸出定位與驗證通過。");
 }
 
 static void verify_file_shortcuts(void) {
@@ -5757,13 +5814,14 @@ static void verify_file_icon_view(const char *home) {
   list(dir,0);
   finish_directory_update();
   render(NULL);
+  assert(files->icon_view && files_set_icon_view(false));
   unsigned char legacy[FILE_LAYOUT_LIMIT], layout[FILE_LAYOUT_LIMIT];
   size_t legacy_length = files_layout_snapshot(legacy,sizeof legacy);
   assert(legacy_length > 6 && !memcmp(legacy,"AOF1",4));
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
   occlusion_draw_scene();
-  struct ControlRect toggle = occlusion_hint_box(WIN_FILES,T_files_view_icons);
+  struct ControlRect toggle = occlusion_hint_box(WIN_FILES,T_files_view_large);
   assert(toggle.w > 0 && linux_surface_tap(toggle.x+toggle.w/2,toggle.y+toggle.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
   render(getenv("AOS_FILE_ICON_VIEW_FRAME"));
   assert(files->icon_view && file_column_step() > 1 && !adjustable_columns(w));
@@ -5838,20 +5896,22 @@ static void verify_file_icon_view(const char *home) {
   reopen_closed_tab();
   finish();
   assert(files->icon_view && !tabs[0]->icon_view);
+  assert(files_layout_snapshot(layout,sizeof layout)>6 && !memcmp(layout,"AOF2",4));
+  assert(files_set_presentation(FILE_SMALL_ICONS));
   size_t length = files_layout_snapshot(layout,sizeof layout);
-  assert(length > 6 && !memcmp(layout,"AOF2",4));
+  assert(length>6 && !memcmp(layout,"AOF3",4));
   char *save[] = {"agenticos","--file-layout","save",NULL};
   char *show[] = {"agenticos","--file-layout","show","--json",NULL};
   char *open[] = {"agenticos","--file-layout","open",NULL};
   assert(!launch_desktop_command(program,save,true,NULL,0));
   assert(!launch_desktop_command(program,show,true,output,sizeof output));
-  assert(strstr(output,"\"presentation\":\"icons\""));
+  assert(strstr(output,"\"presentation\":\"small-icons\""));
   assert(!files_layout_restore(legacy,legacy_length));
   finish();
   assert(!files->icon_view && tab_count == 1);
   assert(!launch_desktop_command(program,open,true,NULL,0));
   finish_directory_update();
-  assert(tab_count == 2 && files->icon_view && !tabs[0]->icon_view);
+  assert(tab_count == 2 && files->icon_view==FILE_SMALL_ICONS && !tabs[0]->icon_view);
   puts("檔案圖示的窄窗版面、鍵盤跨頁、預覽、多選、拖放、CLI 與分頁配置通過。");
 }
 
@@ -7246,6 +7306,10 @@ int main(int argc, char **argv) {
     verify_window_outline();
     verify_file_manifest(home);
     verify_file_checksum();
+    return 0;
+  }
+  if (getenv("AOS_FILES_MANIFEST_CREATE_SMOKE")) {
+    verify_create_manifest(home);
     return 0;
   }
   if (getenv("AOS_FILES_COLUMNS_SMOKE")) {

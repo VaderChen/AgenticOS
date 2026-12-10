@@ -2823,11 +2823,11 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       label(x, h - 30, range, DIM, 1, x + 165);
     }
     if (filter.exhausted || tree.failed)
-      label(x + 166,h-30,tr(T_out_of_memory),0xb14a43,1,right);
+      label(x + 166,h-30,tr(T_out_of_memory),DANGER_INK,1,right);
   }
   if (*error || incomplete)
     label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30),
-          *error ? error : tr(T_monitor_unavailable), 0xb14a43, 1, right);
+          *error ? error : tr(T_monitor_unavailable), DANGER_INK, 1, right);
   if (waiting) linux_activity(right - 26, 17, ACCENT);
   else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
 }

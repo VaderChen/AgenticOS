@@ -52,6 +52,7 @@ pub(crate) fn backend_identity(model: &str) -> Option<(u32, u64, Backend)> {
         "cpu" => Backend::Cpu,
         "vulkan" => Backend::Vulkan,
         "cuda" => Backend::Cuda,
+        "hip" => Backend::Hip,
         _ => return None,
     };
     Some((runtime.pid, runtime.started, backend))
@@ -74,6 +75,7 @@ impl Runtime {
         let backend = fields.next()?;
         let device = fields.next()?;
         let backend = match backend {
+            "hip" if numbered_device(device, "HIP") => "hip",
             "cuda" if numbered_device(device, "CUDA") => "cuda",
             "vulkan" if numbered_device(device, "Vulkan") => "vulkan",
             "cpu" if device == "none" => "cpu",

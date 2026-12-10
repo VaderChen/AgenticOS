@@ -11,6 +11,7 @@ RUN set -eu; \
     install -m 755 llama-server /out/llama-server; \
     install -m 644 LICENSE /out/LICENSE; \
     install -m 644 /src/cuda/libcudart.so.13 /src/cuda/libcublas.so.13 /src/cuda/libcublasLt.so.13 /out/lib/; \
+    install -m 644 /usr/lib/x86_64-linux-gnu/libutil.so.1 /out/lib/libutil.so.1; \
     install -m 755 /src/local-ai-cuda-run /out/run; \
     install -m 755 /lib64/ld-linux-x86-64.so.2 /out/loader; \
     for pkg in libc6 libgcc-s1 libgomp1 libssl3t64 libstdc++6; do \

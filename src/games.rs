@@ -104,7 +104,7 @@ impl Game {
         view.validate()?;
         Ok(Manifest {
             format: 1,
-            revision: if self == Self::Mines { 3 } else { 2 },
+            revision: if self == Self::Mines { 4 } else { 3 },
             id: id.into(),
             name: crate::LANGUAGES
                 .into_iter()

@@ -442,7 +442,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
         let mut fields: Vec<_> = line.split('\t').collect();
         let presentation = if *version == "v2" {
             let mode = fields.pop().context(FORMAT)?;
-            ensure!(matches!(mode, "list" | "icons"), FORMAT);
+            ensure!(matches!(mode, "list" | "icons" | "small-icons"), FORMAT);
             mode
         } else {
             "list"
@@ -498,7 +498,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
 
 pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
+    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
     let position = |value: &str| -> anyhow::Result<u8> {
         let index = value.parse::<usize>().context("分頁編號必須是整數")?;
         ensure!((1..=FILE_TAB_LIMIT).contains(&index), "分頁編號須介於 1 至 {FILE_TAB_LIMIT}");
@@ -529,6 +529,7 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
             let mode = match mode.as_str() {
                 "list" => b'l',
                 "icons" => b'i',
+                "small-icons" => b's',
                 _ => bail!(USAGE),
             };
             let (status, _) = file_tabs_channel(&[b'v', mode])?;

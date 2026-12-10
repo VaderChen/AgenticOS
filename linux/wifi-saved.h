@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+bool wifi_saved_has(const char *ssid);
 void wifi_saved_open(void);
 void wifi_saved_close(void);
 void wifi_saved_poll(bool visible,uint64_t now);

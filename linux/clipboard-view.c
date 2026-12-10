@@ -248,7 +248,13 @@ bool clipboard_view_motion(int y,bool down,int w,int h) {
 void clipboard_view_hover(int x,int y,int w,int h) {
   if (scroll_bar_hover(scrollbar(w,h),&view.scroll,x,y,hal.millis())) desktop_invalidate();
 }
+void clipboard_view_receive_message(uint32_t topic,uint64_t changed) {
+  (void)topic;
+  (void)changed;
+  if (window_content_visible(WIN_CLIPBOARD_HISTORY)) desktop_invalidate();
+}
+
 void clipboard_view_tick(uint64_t now) {
   if (!window_content_visible(WIN_CLIPBOARD_HISTORY)) return;
-  if (update_results() || scroll_bar_tick(&view.scroll,now)) desktop_invalidate();
+  if (scroll_bar_tick(&view.scroll,now)) desktop_invalidate();
 }

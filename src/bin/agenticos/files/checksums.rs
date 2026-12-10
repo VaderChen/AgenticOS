@@ -1,12 +1,77 @@
-use agenticos::checksum_manifest::{self, Event, Problem, Summary};
+use super::{transfer, transfer_progress::Progress};
+use agenticos::checksum_manifest::{self, CreationEvent, Event, Problem, Summary};
 use serde::Serialize;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::Path,
 };
 
 const DESKTOP_ROWS: usize = 256;
+
+pub(super) fn create_desktop(
+    directory: &Path,
+    names: &[OsString],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let name = {
+        let mut progress = Progress::start(out, true, 0)?;
+        checksum_manifest::create(directory, names, None, |event| {
+            match event {
+                CreationEvent::Prepared { files, bytes } => progress.set_totals(files, bytes)?,
+                CreationEvent::Read(bytes) => {
+                    return progress.observe(transfer::Event::Copied(bytes));
+                }
+                CreationEvent::Completed => progress.completed += 1,
+                CreationEvent::Checkpoint => (),
+            }
+            progress.observe(transfer::Event::Checkpoint)
+        })?
+    };
+    writeln!(out, "D\t{}", super::hex(&name))
+}
+
+pub(super) fn create_cli(
+    destination: &Path,
+    names: &[OsString],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let name = destination.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = destination
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    checksum_manifest::create(parent, names, Some(name), |_| Ok(()))?;
+    writeln!(out, "{}", super::label(destination.as_os_str()))
+}
+
+pub(super) fn generated(
+    directory: &Path,
+    names: &[OsString],
+    json: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let manifest = checksum_manifest::generate(directory, names, |_| Ok(()))?;
+    if !json {
+        return out.write_all(&manifest.content);
+    }
+    if manifest.content.len() > 32 * 1024 {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let text = std::str::from_utf8(&manifest.content).ok();
+    let hex = text
+        .is_none()
+        .then(|| super::hex(OsStr::from_bytes(&manifest.content)));
+    serde_json::to_writer(
+        &mut *out,
+        &serde_json::json!({
+            "entries": manifest.entries, "manifest": text, "manifest_hex": hex,
+        }),
+    )
+    .map_err(io::Error::other)?;
+    writeln!(out)
+}
 
 pub(super) fn desktop(path: &Path, identity: (u64, u64), out: &mut impl Write) -> io::Result<()> {
     let mut rows = 0;

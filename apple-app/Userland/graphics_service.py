@@ -60,10 +60,12 @@ class GraphicsTransfer:
 
 
 class GraphicsSocket:
-    def __init__(self, transfer, render):
+    def __init__(self, transfer, render, nonblocking=False):
         self.transfer = transfer
         self.render = render
+        self.nonblocking = nonblocking
         self.replies = deque()
+        self.pending = None
         self.pid = 0
         self.closed = False
 
@@ -72,6 +74,9 @@ class GraphicsSocket:
         device = bytearray(256)
         name = b"Apple Metal"
         device[:len(name)] = name
+        device[236] = 0xb2  # 四款動態桌布
+        device[238] = 0xd1  # 內建動態桌布
+        device[240] = 0x9d  # 主題磨砂與陰影
         device[254] = 0xac  # 色溫
         device[255] = 2 | (2 << 2) | 64 | 128  # 整合 GPU、色彩濾鏡、光帶
         if self.transfer.allocate is not None and os.getenv("AGENTICOS_METAL_SINGLE_TILE") != "1":
@@ -83,7 +88,7 @@ class GraphicsSocket:
     def send(self, request):
         if self.closed or not self.pid:
             return -32
-        if len(request) != FRAME_REQUEST.size or not self.transfer.address or self.replies:
+        if len(request) != FRAME_REQUEST.size or not self.transfer.address or self.replies or self.pending:
             return -22
         op, = struct.unpack_from("<I", request)
         if op == 3:  # GFX_CLOSE
@@ -92,12 +97,27 @@ class GraphicsSocket:
             transfer = self.transfer
             storage = transfer.address if transfer.buffer is None else transfer.buffer
             status = self.render(request, storage, transfer.size, transfer.capacity)
-            if isinstance(status, bool):
-                status = int(not status)
-            self.replies.append(struct.pack("<I", status))
+            if isinstance(status, tuple):
+                self.pending = status
+            else:
+                if isinstance(status, bool):
+                    status = int(not status)
+                self.replies.append(struct.pack("<I", status))
         return len(request)
 
+    @property
+    def completion_fd(self):
+        return self.pending[0] if self.pending else None
+
+    def collect(self):
+        if self.pending is not None:
+            status = self.pending[1]()
+            if status is not None:
+                self.pending = None
+                self.replies.append(struct.pack("<I", status))
+
     def receive(self, count, flags):
+        self.collect()
         if not self.replies:
             return (0 if self.closed else -11), b""
         packet = self.replies[0] if flags & 2 else self.replies.popleft()

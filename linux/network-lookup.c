@@ -243,6 +243,25 @@ static void switch_mode(enum Mode mode) {
   if (auxiliary_page()) submit();
   input_caret_reset();
 }
+void network_lookup_gateway(const char *gateway) {
+  network_lookup_open();
+  switch_mode(PING_MODE);
+  snprintf(lookup.host,sizeof lookup.host,"%s",gateway);
+  if (*gateway) submit();
+}
+bool network_gateway_result(const char *gateway,char *text,unsigned size) {
+  if (lookup.mode!=PING_MODE || !*gateway || strcmp(lookup.submitted,gateway)) return false;
+  if (lookup.pending) snprintf(text,size,"%s",tr(T_wifi_testing));
+  else if (lookup.error) snprintf(text,size,"%s",tr(lookup.error));
+  else {
+    snprintf(text,size,tr(T_net_ping_received),(unsigned)lookup.replies,(unsigned)lookup.count);
+    for (size_t i=lookup.count;i>0;--i) if (*lookup.rows[i-1]) {
+      size_t n=strlen(text);
+      snprintf(text+n,size-n,"  ·  %s",lookup.rows[i-1]); break;
+    }
+  }
+  return true;
+}
 static void switch_route_family(bool ipv6) {
   if (ipv6 == lookup.routes_ipv6) return;
   finish(0,true);

@@ -632,6 +632,7 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
         }
         Ok(())
     })?;
+    let legacy_pages = store.desktop.apps.len().div_ceil(5);
     let (socket, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(
@@ -669,7 +670,7 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     session.handle(&Frame(b'F', "C\t6\t7\t0\t6\tgAmEs 圍棋".into()))?;
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "C\t6\t7\t0\t0\t0\n");
     session.handle(&Frame(b'F', "0".into()))?;
-    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "1/14");
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, format!("1/{legacy_pages}"));
     Ok(())
 }
 
@@ -1807,6 +1808,46 @@ fn desktop_tool_log_opens_stable_bounded_results() -> Result<()> {
 }
 
 #[test]
+fn three_home_modes_persist_and_legacy_desktop_opens_the_agent() -> Result<()> {
+    let legacy: crate::store::Desktop = serde_json::from_str(r#"{"AdvancedHome":true}"#)?;
+    assert_eq!(legacy.home_mode(), HomeMode::Agent);
+    let legacy: crate::store::Desktop = serde_json::from_str(r#"{"AdvancedHome":false}"#)?;
+    assert_eq!(legacy.home_mode(), HomeMode::Conversation);
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let thread_id = store.desktop.current.clone();
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let speech = SpeechLog::default();
+    let mut session = Session::new(store, Api::new()?, Wire::new(socket)?, Box::new(Speech(speech.clone())));
+    for mode in [HomeMode::Desktop, HomeMode::Agent, HomeMode::Conversation, HomeMode::Desktop] {
+        session.handle(&Frame(b'@', mode.wire().into()))?;
+        assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'@')?.1, mode.wire());
+        assert_eq!(session.store.desktop.home_mode(), mode);
+    }
+    session.voice("en", true)?;
+    session.voice("en", false)?;
+    assert!(speech.lock().unwrap().is_empty() && session.record_until.is_none());
+    let saved = dir.path().join("desktop.json");
+    let backup = dir.path().join("desktop-test.json");
+    fs::rename(&saved, &backup)?;
+    fs::create_dir(&saved)?;
+    assert!(session.store.set_home_mode(HomeMode::Agent).is_err());
+    assert_eq!(session.store.desktop.home_mode(), HomeMode::Desktop);
+    fs::remove_dir(&saved)?;
+    fs::rename(&backup, &saved)?;
+    session.refresh()?;
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'@')?.1, "desktop");
+    drop(session);
+
+    let reopened = Store::open(dir.path())?;
+    assert_eq!(reopened.desktop.home_mode(), HomeMode::Desktop);
+    assert_eq!(reopened.desktop.current, thread_id);
+    Ok(())
+}
+
+#[test]
 fn temporary_voice_isolated_across_mode_switches_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -1839,6 +1880,7 @@ fn temporary_voice_isolated_across_mode_switches_and_expiry() -> Result<()> {
     assert_eq!(original, fs::read(dir.path().join("desktop.json"))?);
     let deadline = session.temporary.as_ref().unwrap().until;
     session.handle(&Frame(b'@', "advanced".into()))?;
+    session.handle(&Frame(b'@', "desktop".into()))?;
     session.handle(&Frame(b'@', "simple".into()))?;
     session.temporary_query("下一句".into())?;
     assert_eq!(deadline, session.temporary.as_ref().unwrap().until);

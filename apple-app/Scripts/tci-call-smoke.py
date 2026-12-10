@@ -2,7 +2,7 @@
 
 import struct
 
-from unicorn import (Uc, UcError, UC_ARCH_ARM64, UC_ERR_READ_UNMAPPED, UC_HOOK_INTR, UC_HOOK_TCG_OPCODE,
+from unicorn import (Uc, UcError, UC_ARCH_ARM64, UC_ERR_READ_UNMAPPED, UC_HOOK_BLOCK, UC_HOOK_INTR, UC_HOOK_TCG_OPCODE,
                      UC_MODE_ARM, UC_TCG_OP_SUB)
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_Q3,
                                  UC_ARM64_REG_SP, UC_ARM64_REG_W0, UC_ARM64_REG_X0,
@@ -109,7 +109,40 @@ def check_register_batch():
     assert cpu.reg_read_batch(registers) == tuple(reference.reg_read(reg) for reg in registers)
 
 
+def check_block_budget(observed):
+    # 跨越 32 位元範圍的 PC，在區塊中途耗盡時間片後繼續執行。
+    start = (1 << 32) + CODE
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    cpu.mem_map(start, 4096)
+    increment = 0x91000400  # add x0, x0, #1
+    cpu.mem_write(start, struct.pack("<8I", *([increment] * 7), 0xd4000001))
+    interrupts = []
+
+    def interrupt(engine, number, _):
+        interrupts.append(number)
+        engine.emu_stop()
+
+    cpu.hook_add(UC_HOOK_INTR, interrupt)
+    blocks = []
+    if observed:
+        cpu.hook_add(UC_HOOK_BLOCK, lambda _cpu, pc, size, _: blocks.append((pc, size)))
+    cpu.reg_write(UC_ARM64_REG_X0, 0)
+    executed = 0
+    for budget in (2, 1, 3, 1, 80000):
+        cpu.emu_start(start + 4 * executed, 0, count=budget)
+        executed += min(budget, 8 - executed)
+        assert cpu.reg_read(UC_ARM64_REG_X0) == min(7, executed)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == start + 4 * executed
+    assert interrupts == [2]
+    if observed:
+        assert blocks and all(start <= pc < start + 32 and
+                              0 < size <= start + 32 - pc and size % 4 == 0
+                              for pc, size in blocks), blocks
+
+
 if __name__ == "__main__":
+    for observed in (False, True):
+        check_block_budget(observed)
     check_fault_resume()
     check_register_batch()
     for budget in (1, 3, 80000):

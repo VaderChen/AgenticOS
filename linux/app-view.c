@@ -10,6 +10,7 @@
 #include "text-editor.h"
 #include "webview/client.h"
 #include "webview/protocol.h"
+#include "host-display.h"
 #include "windows.h"
 #include <limits.h>
 #include <math.h>
@@ -22,7 +23,7 @@ static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
-enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL };
+enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR, APP_EDITOR_WEATHER };
 static enum AppEditor next_editor, active_editor;
 static bool document_closing, mail_settings, next_mail_settings, skip_view;
 static bool editor_drag;
@@ -177,6 +178,8 @@ void app_view_poll(void) {
       } else window_close(WIN_CONTENT);
       document_closing = false;
     } else if (active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_CALENDAR || active_editor == APP_EDITOR_WEATHER)
+      app_document_daily_request(editor_id,request,active_editor == APP_EDITOR_WEATHER);
     else if (active_editor == APP_EDITOR_MAIL) app_document_mail_request(editor_id,request);
     else app_document_request(editor_id,request);
     explicit_bzero(request,strlen(request));
@@ -221,7 +224,7 @@ void app_view_close(void) {
   close_content();
 }
 bool app_view_can_close(void) {
-  if (!active_editor || document_closing || !webview_editor_supported()) return true;
+  if (!active_editor || active_editor == APP_EDITOR_WEATHER || document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h)) return true;
   if (!app_document_busy()) webview_editor_check_close();
@@ -267,7 +270,8 @@ void app_view_message(char kind, const char *text) {
       next_mail_settings = true;
       next_editor = APP_EDITOR_MAIL;
     } else next_editor = !strcmp(text,"+") ? APP_EDITOR_TEXT : !strcmp(text,"paint") ? APP_EDITOR_IMAGE :
-                         !strcmp(text,"mail") ? APP_EDITOR_MAIL : APP_EDITOR_NONE;
+                         !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
+                         !strcmp(text,"weather") ? APP_EDITOR_WEATHER : APP_EDITOR_NONE;
     return;
   }
   if (kind == 'h') {
@@ -283,7 +287,7 @@ void app_view_message(char kind, const char *text) {
     window_open(WIN_CONTENT);
     return;
   }
-  if (active_editor && webview_editor_supported()) {
+  if (active_editor && active_editor != APP_EDITOR_WEATHER && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(pending_view);
@@ -409,7 +413,7 @@ void app_view_tap(int x, int y, int w, int h) {
     /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
     web_extent(w, h, &fw, &fh);
     webview_resize(fw, fh);
-    if (active_editor && webview_editor_supported()) {
+    if ((active_editor || linux_host_fullscreen_supported()) && webview_editor_supported()) {
       editor_drag = true;
       webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,(unsigned)x*fw/w,(unsigned)y*fh/h);
     } else webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
@@ -447,7 +451,8 @@ bool app_view_motion(int x,int y,int w,int h,bool down) {
   return true;
 }
 void app_view_scroll(int x,int y,int w,int h,int lines) {
-  if (!active_editor || x < 0 || y < 0 || x >= w || y >= h) return;
+  if ((!active_editor && !(is_web && linux_host_fullscreen_supported())) ||
+      x < 0 || y < 0 || x >= w || y >= h) return;
   unsigned fw, fh;
   web_extent(w,h,&fw,&fh);
   for (int i = 0, count = lines < 0 ? -lines : lines; i < count && i < 8; ++i)

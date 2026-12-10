@@ -9,6 +9,8 @@ if [ ! -f "$kit/$platform/Frameworks/Venus.framework/Venus" ] || [ ! -f "$kit/me
     echo "請先執行 sh Scripts/prepare-mesa-metal.sh $platform" >&2
     exit 1
 fi
+# 舊安裝也可能已有同名封存檔，先依鎖定版本與修補內容核對快取。
+python3 "$SRCROOT/Dependencies/MesaMetal/guest_runtime.py" "$kit"
 mkdir -p "$modules" "$frameworks"
 cp "$kit/mesa-runtime.tgz" "$kit/mesa-runtime.sha256" "$modules/"
 ditto "$kit/licenses" "$modules/mesa-licenses"

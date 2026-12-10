@@ -15,10 +15,12 @@ final class Conversation {
     private(set) var entries = [TranscriptEntry]()
     private(set) var sending = false
     private(set) var pendingPrompt: String?
+    private(set) var pendingReply = ""
     private(set) var storageAvailable = false
     var error: String?
 
     private let directory: URL
+    private let inferenceID = UUID()
     private let client = ResponsesClient()
 
     init(directory: URL) {
@@ -48,9 +50,23 @@ final class Conversation {
     }
 
     @discardableResult
-    func send(_ draft: String, model: LocalModel, file: URL) async -> Bool {
+    func send(_ draft: String, model: LocalModel, file: URL,
+              onPreview: ((String) -> Void)? = nil) async -> Bool {
         await send(draft) { prompt in
-            let reply = try await LocalInference.shared.reply(to: prompt, history: entries, model: model, file: file)
+            let (previews, producer) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let display = Task { @MainActor in
+                for await preview in previews {
+                    guard !Task.isCancelled else { return }
+                    pendingReply = preview
+                    onPreview?(preview)
+                }
+            }
+            defer {
+                display.cancel()
+                producer.finish()
+            }
+            let reply = try await LocalInference.shared.reply(to: prompt, history: entries, conversation: inferenceID,
+                                                              model: model, file: file) { producer.yield($0) }
             return [TranscriptEntry(kind: .user, text: prompt), TranscriptEntry(kind: .assistant, text: reply)]
         }
     }
@@ -63,6 +79,7 @@ final class Conversation {
         error = nil
         defer {
             pendingPrompt = nil
+            pendingReply = ""
             sending = false
         }
         do {

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "quick-launch.h"
+#include "theme-runtime.h"
 #include "clipboard.h"
 #include "collection.h"
 #include "desktop-open.h"
@@ -120,6 +121,7 @@ static const struct Shortcut {
   {FILE_KEYS,"file-columns-fit",T_shortcuts_file_columns_fit,"Ctrl+Shift+=, Ctrl+Keypad+"},
   {FILE_KEYS,"file-columns-reset",T_shortcuts_file_columns_reset,"Ctrl+0"},
   {FILE_KEYS,"file-icon-view",T_files_view_icons,"Ctrl+1, Super+1"},
+  {FILE_KEYS,"file-small-icons",T_files_view_small,"Ctrl+3, Super+3"},
   {FILE_KEYS,"file-list-view",T_files_view_list,"Ctrl+2, Super+2"},
   {FILE_KEYS,"file-info",T_files_info,"Ctrl+I, Alt+Enter"},
   {FILE_KEYS,"file-acl",T_files_acl_show,"F8"},
@@ -191,20 +193,19 @@ size_t quick_launch_shortcuts_request(const char *request,char *reply,size_t cap
 struct AppHit { char id[49], title[161]; };
 struct FileHit { char *path; char title[769], folder[512]; bool directory; };
 struct ChatHit { char id[24], title[161], snippet[241]; size_t message; };
-enum LaunchScope { LAUNCH_ALL, LAUNCH_CHATS, LAUNCH_SETTINGS, LAUNCH_SHORTCUTS, LAUNCH_RECENTS };
+enum LaunchScope { LAUNCH_ALL, LAUNCH_CHATS, LAUNCH_SETTINGS, LAUNCH_RECENTS };
 static struct {
   char query[DESKTOP_EDIT_BYTES], saved_query[DESKTOP_EDIT_BYTES];
   struct AppHit apps[APP_RESULTS];
   struct FileHit *files;
   struct ChatHit *chats;
   struct SettingsMatch settings[SETTINGS_MATCH_LIMIT];
-  uint8_t shortcuts[SHORTCUT_COUNT];
   struct ScrollBarInput scroll;
   unsigned serial, locale;
   uint64_t due, deadline;
   int systems[TOOL_COUNT], n_systems, n_apps, n_files;
   size_t top, selected;
-  size_t n_chats, next_chat, requested_chat, n_settings, n_shortcuts;
+  size_t n_chats, next_chat, requested_chat, n_settings;
   char quote_target[24];
   unsigned quote_error;
   enum LaunchScope scope;
@@ -284,8 +285,6 @@ static bool update_query(uint64_t now) {
   search.quote_error = 0;
   if (search.scope == LAUNCH_SETTINGS) {
     search.n_settings = shell_settings_find(search.query,search.settings,SETTINGS_MATCH_LIMIT);
-  } else if (search.scope == LAUNCH_SHORTCUTS) {
-    search.n_shortcuts = match_shortcuts(search.query,search.shortcuts);
   } else {
     search.due = now+DELAY_MS;
     if (search.scope == LAUNCH_ALL) match_systems();
@@ -543,14 +542,12 @@ static void open_search(enum LaunchScope scope,bool pending) {
 void quick_launch_open(void) { open_search(LAUNCH_ALL,false); }
 void quick_launch_open_conversations(bool pending) { open_search(LAUNCH_CHATS,pending); }
 void quick_launch_open_settings(void) { open_search(LAUNCH_SETTINGS,false); }
-void quick_launch_open_shortcuts(void) { open_search(LAUNCH_SHORTCUTS,false); }
 void quick_launch_open_recents(void) { open_search(LAUNCH_RECENTS,false); }
 bool quick_launch_conversations(void) { return search.scope == LAUNCH_CHATS; }
-bool quick_launch_shortcuts(void) { return search.scope == LAUNCH_SHORTCUTS; }
 unsigned quick_launch_title(void) {
   if (search.scope == LAUNCH_RECENTS) return T_files_recent;
   if (search.scope == LAUNCH_CHATS) return search.pending_only ? T_chat_pending_title : T_chat_search_title;
-  return search.scope == LAUNCH_SHORTCUTS ? T_shortcuts_title : search.scope == LAUNCH_SETTINGS ? T_settings_search :
+  return search.scope == LAUNCH_SETTINGS ? T_settings_search :
          T_quick_launch_title;
 }
 char *quick_launch_editor(void) { return search.query; }
@@ -576,7 +573,6 @@ static struct ListView results_view(int w,int h) {
 }
 static size_t count_results(void) {
   if (search.scope == LAUNCH_SETTINGS) return search.n_settings;
-  if (search.scope == LAUNCH_SHORTCUTS) return search.n_shortcuts;
   return search.scope == LAUNCH_CHATS ? search.n_chats : (size_t)(search.n_systems+search.n_apps+search.n_files);
 }
 
@@ -610,6 +606,143 @@ static struct ControlRect chat_quote_button(struct ControlRect row) {
 static struct ControlRect shortcut_copy_button(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-36,row.y+4,32,34};
 }
+
+static struct {
+  char query[DESKTOP_EDIT_BYTES], previous[DESKTOP_EDIT_BYTES];
+  uint8_t results[SHORTCUT_COUNT];
+  unsigned locale;
+  size_t count, top, selected;
+  struct ScrollBarInput scroll;
+} shortcut_view;
+
+static void shortcut_settings_update(void) {
+  unsigned locale = desktop_locale();
+  if (shortcut_view.locale == locale && !strcmp(shortcut_view.query,shortcut_view.previous)) return;
+  shortcut_view.locale = locale;
+  memcpy(shortcut_view.previous,shortcut_view.query,sizeof shortcut_view.previous);
+  shortcut_view.count = match_shortcuts(shortcut_view.query,shortcut_view.results);
+  shortcut_view.top = shortcut_view.selected = 0;
+  shortcut_view.scroll = (struct ScrollBarInput){0};
+}
+
+void shortcut_settings_open(void) {
+  memset(&shortcut_view,0,sizeof shortcut_view);
+  shortcut_view.locale = UINT_MAX;
+}
+char *shortcut_settings_editor(void) { return shortcut_view.query; }
+
+static struct ControlRect shortcut_input(int width) {
+  return (struct ControlRect){12,8,width-24,38};
+}
+bool shortcut_settings_input_hit(int x,int y,int width) {
+  return control_contains(shortcut_input(width),x,y);
+}
+
+static struct ScrollBar shortcut_bar(int w,int h) {
+  struct ListView list = results_view(w,h);
+  return scroll_bar((struct ControlRect){w-27,SEARCH_TOP,20,list.area.h},
+                    shortcut_view.count,(size_t)list.rows,shortcut_view.top);
+}
+
+static void select_shortcut(size_t index,int h) {
+  int rows = results_view(0,h).rows;
+  if (index >= shortcut_view.count || !rows) return;
+  shortcut_view.selected = index;
+  if (index < shortcut_view.top) shortcut_view.top = index;
+  if (index-shortcut_view.top >= (size_t)rows) shortcut_view.top = index-(size_t)rows+1;
+  scroll_bar_show(&shortcut_view.scroll,hal.millis());
+  desktop_invalidate();
+}
+
+void shortcut_settings_draw(int w,int h,bool focused) {
+  shortcut_settings_update();
+  struct ControlRect input = shortcut_input(w);
+  control_field(input.x,input.y,input.w,input.h,focused);
+  linux_icon(IC_SEARCH,22,17,20,ACCENT,0);
+  input_draw_line(49,19,input.x+input.w-10,shortcut_view.query,tr(T_shortcuts_search),focused);
+  if (focused) {
+    char composition[160] = "";
+    desktop_input_preview(composition,sizeof composition);
+    label(16,49,composition,ACCENT,1,w-16);
+  }
+  struct ListView list = results_view(w,h);
+  size_t last = scroll_last(shortcut_view.count,(size_t)list.rows);
+  if (shortcut_view.top > last) shortcut_view.top = last;
+  for (int i = 0; i < list.rows && shortcut_view.top+(size_t)i < shortcut_view.count; ++i) {
+    size_t n = shortcut_view.top+(size_t)i;
+    struct ControlRect row = list_view_row(list,i), copy = shortcut_copy_button(row);
+    const struct Shortcut *item = &shortcuts[shortcut_view.results[n]];
+    list_view_row_draw(row,n == shortcut_view.selected,(n&1) != 0);
+    int keys_width = text_width(item->keys)+16;
+    if (keys_width > row.w*3/5) keys_width = row.w*3/5;
+    int keys_x = copy.x-8-keys_width;
+    linux_icon(shortcut_groups[item->group].icon,row.x+8,row.y+10,19,ACCENT,0);
+    row_label(row.x+37,row.y+3,keys_x-row.x-41,18,tr(item->title),INK,1,false);
+    row_label(row.x+37,row.y+21,keys_x-row.x-41,18,tr(shortcut_groups[item->group].title),DIM,1,false);
+    control_row(keys_x,row.y+7,keys_width,28,false);
+    row_label(keys_x+4,row.y+7,keys_width-8,28,item->keys,INK,1,true);
+    control_icon_action(copy,IC_COPY,T_clipboard_copy,false);
+  }
+  scroll_bar_draw(shortcut_bar(w,h),&shortcut_view.scroll);
+  if (h < SEARCH_TOP+FOOT_H) return;
+  if (!shortcut_view.count && list.rows)
+    row_label(18,SEARCH_TOP,w-32,36,tr(T_quick_launch_empty),DIM,1,false);
+  else row_label(18,h-37,w-32,34,tr(T_shortcuts_super),DIM,1,false);
+}
+
+void shortcut_settings_tap(int x,int y,int w,int h) {
+  shortcut_settings_update();
+  if (scroll_bar_press(shortcut_bar(w,h),&shortcut_view.scroll,x,y,hal.millis(),&shortcut_view.top)) {
+    desktop_invalidate();
+    return;
+  }
+  struct ListView list = results_view(w,h);
+  int row = list_view_hit(list,x,y);
+  if (row < 0 || shortcut_view.top+(size_t)row >= shortcut_view.count) return;
+  select_shortcut(shortcut_view.top+(size_t)row,h);
+  if (control_contains(shortcut_copy_button(list_view_row(list,row)),x,y))
+    clipboard_copy(shortcuts[shortcut_view.results[shortcut_view.selected]].keys);
+}
+
+bool shortcut_settings_key(unsigned key,bool reverse,int h) {
+  shortcut_settings_update();
+  size_t last = shortcut_view.count ? shortcut_view.count-1 : 0;
+  switch (key) {
+  case KEY_ENTER: case KEY_KP_ENTER:
+    if (!desktop_commit_input() && shortcut_view.count)
+      clipboard_copy(shortcuts[shortcut_view.results[shortcut_view.selected]].keys);
+    return true;
+  case KEY_UP: case KEY_DOWN: case KEY_TAB:
+    select_shortcut(scroll_step(shortcut_view.selected,last,(key == KEY_UP || (key == KEY_TAB && reverse)) ? -1 : 1),h);
+    return true;
+  case KEY_HOME: case KEY_END:
+    select_shortcut(key == KEY_HOME ? 0 : last,h);
+    return true;
+  case KEY_PAGEUP: case KEY_PAGEDOWN: {
+    int rows = results_view(0,h).rows;
+    select_shortcut(scroll_step(shortcut_view.selected,last,key == KEY_PAGEUP ? -rows : rows),h);
+    return true;
+  }
+  default: return !(key == KEY_BACKSPACE || key == KEY_F2 || key == KEY_CAPSLOCK || text_key(key,reverse) >= 32);
+  }
+}
+void shortcut_settings_scroll(int lines,int h) {
+  shortcut_view.top = scroll_step(shortcut_view.top,scroll_last(shortcut_view.count,(size_t)results_view(0,h).rows),lines);
+  scroll_bar_show(&shortcut_view.scroll,hal.millis());
+  desktop_invalidate();
+}
+bool shortcut_settings_motion(int y,bool down,int w,int h) {
+  if (!shortcut_view.scroll.dragging) return false;
+  if (scroll_bar_motion(shortcut_bar(w,h),&shortcut_view.scroll,y,down,hal.millis(),&shortcut_view.top))
+    desktop_invalidate();
+  return true;
+}
+void shortcut_settings_hover(int x,int y,int w,int h) {
+  if (scroll_bar_hover(shortcut_bar(w,h),&shortcut_view.scroll,x,y,hal.millis())) desktop_invalidate();
+}
+void shortcut_settings_tick(uint64_t now) {
+  if (scroll_bar_tick(&shortcut_view.scroll,now)) desktop_invalidate();
+}
 static void activate(size_t index,bool reveal) {
   if (index >= count_results()) return;
   if (search.scope == LAUNCH_SETTINGS) {
@@ -617,8 +750,6 @@ static void activate(size_t index,bool reveal) {
       if (search.scope == LAUNCH_SETTINGS) window_close(WIN_QUICK_LAUNCH);
     }
     else { search.failed = true; desktop_invalidate(); }
-  } else if (search.scope == LAUNCH_SHORTCUTS) {
-    clipboard_copy(shortcuts[search.shortcuts[index]].keys);
   } else if (search.scope == LAUNCH_CHATS) {
     const struct ChatHit *chat = &search.chats[index];
     if (reveal && *search.quote_target && chat->message && *chat->snippet) {
@@ -656,7 +787,7 @@ static struct ControlRect footer_action_box(int w,int h) {
   return (struct ControlRect){w-54,h-38,40,34};
 }
 static unsigned footer_action_title(int h) {
-  if (search.scope == LAUNCH_SETTINGS || search.scope == LAUNCH_SHORTCUTS ||
+  if (search.scope == LAUNCH_SETTINGS ||
       h < SEARCH_TOP+FOOT_H || search.waiting || search.due ||
       search.file_pending || file_worker.fd >= 0) return 0;
   if (search.failed || search.file_failed) return T_hardware_refresh;
@@ -670,7 +801,6 @@ void quick_launch_draw(int w,int h) {
   control_field(input.x,input.y,input.w,input.h,focused);
   linux_icon(IC_SEARCH,22,17,20,ACCENT,0);
   unsigned placeholder = search.scope == LAUNCH_RECENTS ? T_recent_search :
-                         search.scope == LAUNCH_SHORTCUTS ? T_shortcuts_search :
                          search.scope == LAUNCH_SETTINGS ? T_settings_search :
                          search.pending_only ? T_chat_pending_placeholder :
                          search.scope == LAUNCH_CHATS ? T_chat_search_placeholder : T_quick_launch_placeholder;
@@ -689,20 +819,6 @@ void quick_launch_draw(int w,int h) {
     size_t n = search.top+(size_t)i;
     struct ControlRect row = list_view_row(list,i);
     list_view_row_draw(row,n == search.selected,(n&1) != 0);
-    if (search.scope == LAUNCH_SHORTCUTS) {
-      const struct Shortcut *item = &shortcuts[search.shortcuts[n]];
-      struct ControlRect copy = shortcut_copy_button(row);
-      int keys_width = text_width(item->keys)+16;
-      if (keys_width > row.w*3/5) keys_width = row.w*3/5;
-      int keys_x = copy.x-8-keys_width;
-      linux_icon(shortcut_groups[item->group].icon,row.x+8,row.y+10,19,ACCENT,0);
-      row_label(row.x+37,row.y+3,keys_x-row.x-41,18,tr(item->title),INK,1,false);
-      row_label(row.x+37,row.y+21,keys_x-row.x-41,18,tr(shortcut_groups[item->group].title),DIM,1,false);
-      control_row(keys_x,row.y+7,keys_width,28,false);
-      row_label(keys_x+4,row.y+7,keys_width-8,28,item->keys,INK,1,true);
-      control_icon_action(copy,IC_COPY,T_clipboard_copy,false);
-      continue;
-    }
     if (search.scope == LAUNCH_SETTINGS) {
       const struct SettingsMatch *setting = &search.settings[n];
       linux_icon(setting->icon,row.x+8,row.y+10,19,ACCENT,setting->icon == IC_WIFI ? 3 : 0);
@@ -741,8 +857,10 @@ void quick_launch_draw(int w,int h) {
     bool system = n < (size_t)search.n_systems;
     int index = system ? search.systems[n] : (int)n-search.n_systems;
     const char *title = system ? window_title(tools[index].window) : search.apps[index].title;
-    enum Icon icon = system ? tools[index].icon : IC_APPS;
-    linux_icon(icon,row.x+8,row.y+10,19,ACCENT,icon == IC_WIFI ? 3 : 0);
+    if (system) {
+      enum Icon icon = tools[index].icon;
+      linux_icon(icon,row.x+8,row.y+10,19,ACCENT,icon == IC_WIFI ? 3 : 0);
+    } else theme_app_icon(row.x+6,row.y+7,26,search.apps[index].id,title);
     row_label(row.x+37,row.y,row.w-159,row.h,title,INK,1,false);
     row_label(row.x+row.w-119,row.y,96,row.h,tr(system ? T_quick_launch_system : T_quick_launch_app),DIM,1,true);
     linux_icon(IC_FORWARD,row.x+row.w-19,row.y+11,16,ACCENT,0);
@@ -774,8 +892,6 @@ void quick_launch_draw(int w,int h) {
     row_label(18,y,w-32,34,tr(T_quick_launch_file_hint),DIM,1,false);
   } else if (search.scope == LAUNCH_SETTINGS && search.failed) {
     row_label(18,y,w-32,34,tr(T_settings_open_failed),DIM,1,false);
-  } else if (search.scope == LAUNCH_SHORTCUTS) {
-    row_label(18,y,w-32,34,tr(T_shortcuts_super),DIM,1,false);
   }
 }
 void quick_launch_tap(int x,int y,int w,int h) {
@@ -796,12 +912,6 @@ void quick_launch_tap(int x,int y,int w,int h) {
   int row = list_view_hit(list,x,y);
   if (row >= 0) {
     size_t index = search.top+(size_t)row;
-    if (search.scope == LAUNCH_SHORTCUTS) {
-      if (index >= count_results()) return;
-      select_item(index,h);
-      if (control_contains(shortcut_copy_button(list_view_row(list,row)),x,y)) activate(index,false);
-      return;
-    }
     struct ControlRect reveal = file_reveal_button(list_view_row(list,row));
     if (search.scope == LAUNCH_CHATS && *search.quote_target && index < search.n_chats &&
         search.chats[index].message && *search.chats[index].snippet) {

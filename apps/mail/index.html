@@ -2,32 +2,33 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Mail</title>
 <script src="/app.js" defer fetchpriority="high"></script>
 <style>
-:root{font:14px/1.5 system-ui,sans-serif;color:#202735;background:#f2f4f7;accent-color:#0865c9}
+:root{color-scheme:var(--aos-color-scheme,light);font:14px/1.5 system-ui,sans-serif;color:var(--aos-text,#202735);background:var(--aos-canvas,#f2f4f7);accent-color:var(--aos-accent,#0865c9)}
 *{box-sizing:border-box}
 body{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100vh;margin:0}
-header,footer{padding:8px 12px;background:#fbfcfd;border-block-end:1px solid #ccd3de;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-footer{border-block-start:1px solid #ccd3de;border-block-end:0;min-height:35px}
+header,footer{padding:8px 12px;background:var(--aos-navigation,#fbfcfd);border-block-end:1px solid var(--aos-border,#ccd3de);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+footer{border-block-start:1px solid var(--aos-border,#ccd3de);border-block-end:0;min-height:35px}
 input,select,textarea,button{font:inherit;color:inherit}
-input,select,textarea,button{min-height:34px;border-radius:7px;border:1px solid #8794a6;background:#fff;padding:5px 9px}
+input,select,textarea,button{min-height:34px;border-radius:var(--aos-radius,7px);border:1px solid var(--aos-secondary,#8794a6);background:var(--aos-surface,#fff);padding:5px 9px}
 button:disabled{opacity:.55}
-:focus-visible{outline:2px solid #0865c9;outline-offset:2px}
-.primary{background:#0865c9;border-color:#0865c9;color:#fff}
-.danger{color:#a92824}
+:focus-visible{outline:2px solid var(--aos-accent,#0865c9);outline-offset:2px}
+.primary{background:var(--aos-accent,#0865c9);border-color:var(--aos-accent,#0865c9);color:var(--aos-on-accent,#fff)}
+.danger{color:var(--aos-danger-text,#a92824)}
 main{overflow:auto;padding:10px;min-height:0}
-.card{background:#fff;border:1px solid #ccd3de;border-radius:10px;padding:14px;margin:0 auto 10px;max-width:700px}
+.card{background:var(--aos-surface,#fff);border:1px solid var(--aos-border,#ccd3de);border-radius:var(--aos-radius,10px);padding:14px;margin:0 auto 10px;max-width:700px}
 h2{font-size:1.12rem;margin:0 0 8px}
 p{margin:0 0 8px;overflow-wrap:anywhere}
 #grid{display:grid;grid-template-columns:minmax(160px,35%) 1fr;gap:10px;height:100%}
 #grid .card{margin:0;overflow:auto;width:100%;min-width:0}
 #list{list-style:none;margin:0;padding:0}
 #list button{width:100%;margin:2px 0;text-align:start}
-#list button[aria-current=true]{background:#e1ebf9;border-color:#5a8acc}
+#list button[aria-current=true]{background:var(--aos-selection,#e1ebf9);border-color:var(--aos-accent,#5a8acc)}
 #list .unread{font-weight:650}
 .line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sub{color:#485469;font-size:.9em}
+.sub{color:var(--aos-secondary,#485469);font-size:.9em}
 .actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 form label{display:grid;gap:4px;margin-bottom:10px}
 form input,form select,form textarea{width:100%;min-width:0}
@@ -36,8 +37,8 @@ textarea{min-height:7rem;resize:vertical}
 #accounts-list{display:grid;gap:9px;padding:0;margin:0;list-style:none}
 #accounts-list li{border-block-end:1px solid #d5dbe5;padding-bottom:8px}
 #account-choice{position:relative;max-width:min(48vw,320px)}
-#account-label{border:1px solid #8794a6;border-radius:7px;background:#fff;padding:5px 9px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#account-options{position:absolute;z-index:1;inset-inline-start:0;min-width:12rem;max-width:70vw;max-height:15rem;overflow:auto;background:#fbfcfd;border:1px solid #8794a6;border-radius:8px;padding:5px;box-shadow:0 3px 12px #18253633}
+#account-label{border:1px solid var(--aos-secondary,#8794a6);border-radius:var(--aos-radius,7px);background:var(--aos-surface,#fff);padding:5px 9px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#account-options{position:absolute;z-index:1;inset-inline-start:0;min-width:12rem;max-width:70vw;max-height:15rem;overflow:auto;background:var(--aos-menu-surface,#fbfcfd);border:1px solid var(--aos-border,#8794a6);border-radius:var(--aos-radius,8px);padding:5px;box-shadow:0 3px 12px #18253633}
 #account-options button{display:block;width:100%;text-align:start;margin-block-end:3px}
 fieldset{border:1px solid #a1adbc;border-radius:7px;margin:0 0 10px}
 fieldset label{display:inline-flex;align-items:center;gap:5px;margin:0 8px 0 0}

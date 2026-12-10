@@ -9,6 +9,8 @@ mod text_editor;
 mod archive;
 #[path = "files/checksums.rs"]
 mod checksums;
+#[path = "files/desktop_folder.rs"]
+mod desktop_folder;
 #[path = "files/favorites.rs"]
 mod favorites;
 #[path = "files/image_preview.rs"]
@@ -1691,6 +1693,15 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path, expected] if ui && cmd == "verify-sha256" => {
             checksums::desktop(Path::new(path), file_identity(expected)?, out)
         }
+        [cmd, dir, names @ ..] if ui && cmd == "create-sha256" => {
+            checksums::create_desktop(Path::new(dir), names, out)
+        }
+        [cmd, destination, names @ ..] if !ui && cmd == "create-sha256" => {
+            checksums::create_cli(Path::new(destination), names, out)
+        }
+        [cmd, dir, names @ ..] if !ui && (cmd == "sha256-manifest" || cmd == "sha256-manifest-json") => {
+            checksums::generated(Path::new(dir), names, cmd == "sha256-manifest-json", out)
+        }
         [cmd, path] if !ui && cmd == "verify-sha256" => {
             checksums::report(Path::new(path), 256, false, out)
         }
@@ -1824,6 +1835,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 out,
             )
         }
+        [cmd, flags @ ..] if cmd == "desktop-directory" => desktop_folder::run(flags,out,ui),
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui, view),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui, view),
         [cmd, path] if ui && cmd == "reveal-entry" => reveal_listing(Path::new(path), out, view),
@@ -2215,9 +2227,10 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
-        writeln!(out, "\nAgenticOS SHA-256 校驗清單\n  agenticos --files verify-sha256 SHA256SUMS\n  agenticos --files verify-sha256-json SHA256SUMS [明細筆數]\n  以清單所在目錄為起點，驗證所列的一般檔案。")?;
+        writeln!(out, "\nAgenticOS SHA-256 校驗清單\n  agenticos --files create-sha256 清單 相對路徑…\n  agenticos --files sha256-manifest 目錄 相對路徑…\n  agenticos --files sha256-manifest-json 目錄 相對路徑…\n  agenticos --files verify-sha256 SHA256SUMS\n  agenticos --files verify-sha256-json SHA256SUMS [明細筆數]\n  建立和驗證以清單所在目錄為基準。指定相對資料夾可包含其中的檔案。")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
+        writeln!(out, "\nAgenticOS 桌面資料夾\n  agenticos --files desktop-directory [--create]\n  顯示桌面資料夾的路徑。加入 --create 時才會建立缺少的資料夾。")?;
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。tags-json 和 search-tag-json 輸出 JSON。")?;
@@ -2246,6 +2259,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         matches!(cmd.to_str(), Some("text-diff" | "text-diff-indexed" | "text-diff-summary"))
     });
     let table = commands.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("table-preview" | "table-preview-wire")));
+    let manifest_creation = ui && commands.first().is_some_and(|cmd| cmd == "create-sha256");
     let mut opened = None;
     let result = if archive {
         archive::bound_worker_memory().and_then(|()| execute(commands, &mut out, ui, &mut opened))
@@ -2296,6 +2310,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::InvalidData if archive => "archive_invalid",
                 ErrorKind::Unsupported if password => "archive_password",
                 ErrorKind::Unsupported if archive => "archive_unsupported",
+                ErrorKind::InvalidData if manifest_creation => "manifest_empty",
+                ErrorKind::FileTooLarge if manifest_creation => "manifest_limit",
+                ErrorKind::Unsupported | ErrorKind::CrossesDevices if manifest_creation => "manifest_kind",
                 ErrorKind::FileTooLarge if favorite => "favorites_full",
                 ErrorKind::FileTooLarge if saved_search => "saved_search_full",
                 ErrorKind::FileTooLarge => "preview_limits",

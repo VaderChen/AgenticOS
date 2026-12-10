@@ -1,0 +1,72 @@
+#!/bin/sh
+# 每台站台依目前模型記住使用者的引擎選擇。
+set -eu
+data=/var/lib/agenticos-local-ai
+settings=/etc/agenticos-local-ai/engines
+base=/opt/agenticos/local-ai
+model=$(cat "$data/model-id" 2>/dev/null || :)
+case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) echo '目前模型尚無 Strata 引擎。' >&2; exit 2;; esac
+profile=$base/strata-models/$model
+setting=$settings/$model
+backend() {
+    if [ -c /dev/nvidia-uvm ] && [ -x "$base/cuda/run" ]; then echo cuda; return; fi
+    if [ -c /dev/kfd ] && grep -qs '^gfx_target_version 110501$' /sys/class/kfd/kfd/topology/nodes/*/properties; then echo hip; return; fi
+    return 1
+}
+preference(){ if [ -r "$setting" ] && [ "$(cat "$setting")" = strata ]; then echo on; else echo off; fi; }
+store_preference(){
+    if [ "$1" = off ]; then rm -f "$setting"; else
+        tmp=$(mktemp "$settings/.preference.XXXXXXXX"); printf 'strata\n' > "$tmp"
+        chmod 644 "$tmp" && mv -f "$tmp" "$setting"
+    fi
+}
+running(){ rc-service agenticos-local-ai status >/dev/null 2>&1; }
+action=${1:-status}
+case "$action" in
+    status)
+        active=$(curl -qfsS --max-time 2 http://127.0.0.1:17865/health 2>/dev/null | jq -r 'if .service=="strata" then "Strata" elif .status=="ok" then "llama.cpp" else "載入中" end' || :)
+        printf '模型 %s，Strata %s，執行中引擎 %s\n' "$model" "$(preference)" "${active:-未就緒}"
+        exit 0 ;;
+    device)
+        [ "$(id -u)" = 0 ] || exit 1
+        [ "$(preference)" = on ] && [ -c /dev/kfd ] && [ -r "$profile/profile" ] || exit 0
+        read -r current chip < "$profile/profile"
+        [ "$chip" = hip ] || exit 0
+        group=$(stat -c %G /dev/kfd)
+        if [ "$group" = root ]; then group=llama-server; chgrp "$group" /dev/kfd; fi
+        if ! id -Gn llama-server | tr ' ' '\n' | grep -Fxq "$group"; then addgroup llama-server "$group"; fi
+        exit 0 ;;
+    on|off) ;;
+    *) echo '用法  agenticos-strata status | on | off' >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || { echo '請使用 sudo agenticos-strata on 或 off 切換站台推論服務。' >&2; exit 1; }
+exec 9>"$data/install.lock"
+flock -x 9
+[ "$(cat "$data/model-id")" = "$model" ] || { echo '模型已切換，請重新操作。' >&2; exit 1; }
+old=$(preference)
+install -d -m 755 /etc/agenticos-local-ai "$settings"
+if [ "$action" = on ]; then
+    gpu=$(backend) || { echo '目前的 GPU 尚無已驗證的 Strata 執行環境。' >&2; exit 1; }
+    /usr/local/libexec/local-ai-install-strata "$model" "$gpu"
+fi
+if [ "$action" = "$old" ]; then exit 0; fi
+was_running=no
+if running; then was_running=yes; fi
+rollback(){
+    store_preference "$old"
+    if [ "$was_running" = yes ]; then rc-service agenticos-local-ai restart 9>&- >/dev/null 2>&1 || :; fi
+}
+trap 'rollback; exit 1' HUP INT TERM
+store_preference "$action"
+if [ "$was_running" = yes ]; then
+    if rc-service agenticos-local-ai restart 9>&- >/dev/null; then
+        for i in $(seq 1 180); do
+            if curl -qfsS --max-time 2 http://127.0.0.1:17865/health 2>/dev/null |
+                jq -e --arg action "$action" '.status=="ok" and ((.service=="strata")==($action=="on"))' >/dev/null; then
+                trap - HUP INT TERM; exit 0
+            fi
+            sleep 1
+        done
+    fi
+    rollback; echo '引擎未就緒，已還原先前設定。' >&2; exit 1
+fi

@@ -4,10 +4,12 @@
 
 struct ControlRect;
 struct DamageRegions;
-struct DamageRegions shell_bar_regions(int width,unsigned parts);
+struct DamageRegions shell_bar_regions(int width,unsigned *parts);
 void shell_draw_bar(int width,const char *clock,bool wireless,int network,int charge,int volume,unsigned parts);
 unsigned shell_bar_hint(int x,int width,struct ControlRect *hit);
 void shell_bar_tap(int x, int width);
+bool shell_bar_restores(enum WinId id,int width);
+const char *shell_window_app_id(enum WinId id);
 bool shell_keyboard_hit(int x, int width);
 void shell_draw_locked_bar(int width);
 void shell_draw_menu(int height);
@@ -39,6 +41,12 @@ bool shell_settings_open_page(const char *id);
 int shell_search_rank(const char *query,const char *title,const char *const *aliases,size_t count);
 size_t shell_settings_request(const char *request, char *reply, size_t capacity);
 void linux_open_panel(enum WinId id);
+void shell_draw_desktop(int width,int height);
+void shell_desktop_tap(int x,int y,int width,int height,bool mouse);
+bool shell_desktop_key(unsigned key,bool down,bool reverse,int width,int height);
+bool shell_workbench_editing(void);
+bool shell_workbench_focus_prompt(int x,int y,int width,int height);
+void shell_workbench_blur(void);
 void shell_launch_app(const char *id);
 enum { APP_DOCK_FRAME = 0x18, DOCK_APP_ID = 49,
        DOCK_ORDER_REQUEST = 2*DOCK_APP_ID+1, DOCK_ORDER_REPLY = 1400 };

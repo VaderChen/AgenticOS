@@ -8,6 +8,7 @@ pub(crate) enum Backend {
     Cpu,
     Vulkan,
     Cuda,
+    Hip,
 }
 
 impl Backend {
@@ -16,6 +17,7 @@ impl Backend {
             Self::Cpu => "cpu",
             Self::Vulkan => "vulkan",
             Self::Cuda => "cuda",
+            Self::Hip => "hip",
         }
     }
 }

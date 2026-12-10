@@ -1,0 +1,160 @@
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -5545,6 +5545,8 @@
+          break;
+       case VARYING_SLOT_POS:
+       case VARYING_SLOT_CLIP_VERTEX:
++      /* 舊式紋理座標在跨階段連結時要保留完整 vec4，包括投影座標 q。 */
++      case VARYING_SLOT_TEX0 ... VARYING_SLOT_TEX7:
+       case VARYING_SLOT_PNTC:
+       case VARYING_SLOT_BOUNDING_BOX0:
+       case VARYING_SLOT_BOUNDING_BOX1:
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -2985,7 +2985,8 @@
+    if (p_atomic_dec_zero(&dri2_sync->refcount)) {
+       switch (dri2_sync->base.Type) {
+       case EGL_SYNC_REUSABLE_KHR:
+-         cnd_destroy(&dri2_sync->cond);
++         pthread_cond_destroy(&dri2_sync->cond);
++         pthread_mutex_destroy(&dri2_sync->mutex);
+          break;
+       case EGL_SYNC_NATIVE_FENCE_ANDROID:
+          if (dri2_sync->base.SyncFd != EGL_NO_NATIVE_FENCE_FD_ANDROID)
+@@ -3064,12 +3065,19 @@
+       ret = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+ 
+       if (ret) {
++         pthread_condattr_destroy(&attr);
+          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+          goto fail;
+       }
+ #endif
+ 
+-      ret = pthread_cond_init(&dri2_sync->cond, &attr);
++      ret = pthread_mutex_init(&dri2_sync->mutex, NULL);
++      if (!ret) {
++         ret = pthread_cond_init(&dri2_sync->cond, &attr);
++         if (ret)
++            pthread_mutex_destroy(&dri2_sync->mutex);
++      }
++      pthread_condattr_destroy(&attr);
+ 
+       if (ret) {
+          _eglError(EGL_BAD_ACCESS, "eglCreateSyncKHR");
+@@ -3117,7 +3125,7 @@
+        dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
+       dri2_sync->base.SyncStatus = EGL_SIGNALED_KHR;
+       /* unblock all threads currently blocked by sync */
+-      err = cnd_broadcast(&dri2_sync->cond);
++      err = pthread_cond_broadcast(&dri2_sync->cond);
+ 
+       if (err) {
+          _eglError(EGL_BAD_ACCESS, "eglDestroySyncKHR");
+@@ -3214,9 +3222,9 @@
+ 
+       /* if timeout is EGL_FOREVER_KHR, it should wait without any timeout.*/
+       if (timeout == EGL_FOREVER_KHR) {
+-         mtx_lock(&dri2_sync->mutex);
+-         cnd_wait(&dri2_sync->cond, &dri2_sync->mutex);
+-         mtx_unlock(&dri2_sync->mutex);
++         pthread_mutex_lock(&dri2_sync->mutex);
++         pthread_cond_wait(&dri2_sync->cond, &dri2_sync->mutex);
++         pthread_mutex_unlock(&dri2_sync->mutex);
+       } else {
+          /* if reusable sync has not been yet signaled */
+          if (dri2_sync->base.SyncStatus != EGL_SIGNALED_KHR) {
+@@ -3241,11 +3249,11 @@
+                expire.tv_nsec -= 1000000000L;
+             }
+ 
+-            mtx_lock(&dri2_sync->mutex);
+-            ret = cnd_timedwait(&dri2_sync->cond, &dri2_sync->mutex, &expire);
+-            mtx_unlock(&dri2_sync->mutex);
+-
+-            if (ret == thrd_timedout) {
++            pthread_mutex_lock(&dri2_sync->mutex);
++            ret = pthread_cond_timedwait(&dri2_sync->cond, &dri2_sync->mutex, &expire);
++            pthread_mutex_unlock(&dri2_sync->mutex);
++
++            if (ret == ETIMEDOUT) {
+                if (dri2_sync->base.SyncStatus == EGL_UNSIGNALED_KHR) {
+                   ret = EGL_TIMEOUT_EXPIRED_KHR;
+                } else {
+@@ -3278,7 +3286,7 @@
+    dri2_sync->base.SyncStatus = mode;
+ 
+    if (mode == EGL_SIGNALED_KHR) {
+-      ret = cnd_broadcast(&dri2_sync->cond);
++      ret = pthread_cond_broadcast(&dri2_sync->cond);
+ 
+       /* fail to broadcast */
+       if (ret)
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -419,8 +419,8 @@
+ 
+ struct dri2_egl_sync {
+    _EGLSync base;
+-   mtx_t mutex;
+-   cnd_t cond;
++   pthread_mutex_t mutex;
++   pthread_cond_t cond;
+    int refcount;
+    void *fence;
+ };
+--- a/src/egl/main/egldispatchstubs.c
++++ b/src/egl/main/egldispatchstubs.c
+@@ -48,7 +48,7 @@
+ static int
+ FindProcIndex(const char *name)
+ {
+-   const char **match =
++   const char *const *match =
+       bsearch(name, __EGL_DISPATCH_FUNC_NAMES, __EGL_DISPATCH_COUNT,
+               sizeof(const char *), Compare);
+ 
+--- a/src/mapi/glapi/gen/gl_enums.py
++++ b/src/mapi/glapi/gen/gl_enums.py
+@@ -89,7 +89,7 @@
+ const char *
+ _mesa_enum_to_string(int nr)
+ {
+-   enum_elt *elt;
++   const enum_elt *elt;
+ 
+    elt = bsearch(& nr, enum_string_table_offsets,
+                  ARRAY_SIZE(enum_string_table_offsets),
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -177,12 +177,12 @@
+ if with_ld_version_script
+   if with_glvnd
+     link_args_for_egl += [
+-      '-Wl,--version-script', join_paths(meson.current_source_dir(), 'egl-glvnd.sym')
++      '-Wl,--version-script=' + join_paths(meson.current_source_dir(), 'egl-glvnd.sym')
+     ]
+     link_deps_for_egl += files('egl-glvnd.sym')
+   else
+     link_args_for_egl += [
+-      '-Wl,--version-script', join_paths(meson.current_source_dir(), 'egl.sym')
++      '-Wl,--version-script=' + join_paths(meson.current_source_dir(), 'egl.sym')
+     ]
+     link_deps_for_egl += files('egl.sym')
+   endif
+--- a/src/gallium/targets/dri/meson.build
++++ b/src/gallium/targets/dri/meson.build
+@@ -26,11 +26,11 @@
+ dri_sym = configure_file(input : 'dri.sym.in', output : 'dri.sym', configuration : sym_config)
+ 
+ if with_ld_version_script
+-  gallium_dri_ld_args += ['-Wl,--version-script', join_paths(meson.current_build_dir(), 'dri.sym')]
++  gallium_dri_ld_args += ['-Wl,--version-script=' + join_paths(meson.current_build_dir(), 'dri.sym')]
+   gallium_dri_link_depends += dri_sym
+ endif
+ if with_ld_dynamic_list
+-  gallium_dri_ld_args += ['-Wl,--dynamic-list', join_paths(meson.current_source_dir(), '../dri.dyn')]
++  gallium_dri_ld_args += ['-Wl,--dynamic-list=' + join_paths(meson.current_source_dir(), '../dri.dyn')]
+   gallium_dri_link_depends += files('../dri.dyn')
+ endif
+ 

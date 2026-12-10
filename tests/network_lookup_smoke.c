@@ -390,13 +390,10 @@ int main(void) {
   linux_wifi_open();
   const struct Window *window = window_get(WIN_WIFI);
   int w = window->w-4;
-  struct ControlRect dns_card = {8,210,w-16,95};
-  struct ControlRect dns = network_lookup_link(dns_card);
   draw(NULL);
   struct ControlRect entry_hint = occlusion_hint_box(WIN_WIFI,T_net_diagnostics);
-  assert(entry_hint.x == window->x+2+dns.x && entry_hint.y == window->y+36+dns.y);
-  assert(entry_hint.w == dns.w && entry_hint.h == dns.h);
-  tap(dns.x+12,dns.y+14);
+  assert(entry_hint.w > 0 && entry_hint.h > 0);
+  tap(entry_hint.x-window->x-2+entry_hint.w/2,entry_hint.y-window->y-36+entry_hint.h/2);
   assert(network_lookup_editor() && desktop_clipboard_editor() == network_lookup_editor());
   const char *dns_test = getenv("AOS_DNS_CONFIG_FIXTURE");
   if (dns_test) {

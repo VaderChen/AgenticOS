@@ -6,9 +6,10 @@ struct DesktopVertex {
     float2 uv;
 };
 
-vertex DesktopVertex desktop_vertex(uint id [[vertex_id]]) {
-    const float2 uv = float2(float((id << 1) & 2), float(id & 2));
-    return {float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1), uv};
+vertex DesktopVertex desktop_vertex(uint id [[vertex_id]], constant float2 &extent [[buffer(0)]]) {
+    const float2 uv = float2(float(id & 1), float(id >> 1));
+    const float2 position = float2(uv.x * 2 - 1, 1 - uv.y * 2) * extent;
+    return {float4(position, 0, 1), uv};
 }
 
 fragment half4 desktop_fragment(DesktopVertex in [[stage_in]], texture2d<half> framebuffer [[texture(0)]]) {

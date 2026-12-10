@@ -561,12 +561,12 @@ void bluetooth_draw(int w, int h) {
   if (prompt.kind) {
     draw_prompt(w,actions,focus);
     if (prompt.answered) linux_activity(w - 42, 16, ACCENT);
-    if (error_id) label(16,h-28,tr(error_id),0x9e392f,1,w-16);
+    if (error_id) label(16,h-28,tr(error_id),DANGER_INK,1,w-16);
     return;
   }
   if (error_id || *pending) {
     unsigned text = operation_status();
-    label(16,h-28,tr(text),error_id ? 0x9e392f : DIM,1,w-16);
+    label(16,h-28,tr(text),error_id ? DANGER_INK : DIM,1,w-16);
   }
   if (actions.device) { draw_detail(w,actions,focus); return; }
   struct ListView list = device_list(w,h);

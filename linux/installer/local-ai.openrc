@@ -11,6 +11,11 @@ output_log=/var/log/agenticos-local-ai-server.log
 error_log=/var/log/agenticos-local-ai-server.log
 depend() { need localmount; after modules; }
 start_pre() {
+    if [ -x /usr/local/sbin/agenticos-strata ] && [ -c /dev/kfd ] && [ -d /etc/agenticos-local-ai/engines ]; then
+        case "$(cat /var/lib/agenticos-local-ai/model-id 2>/dev/null)" in
+            inkling-2-mini|qwen4-35b-a3b) /usr/local/sbin/agenticos-strata device || return 1 ;;
+        esac
+    fi
     checkpath --file --mode 0640 --owner llama-server:llama-server "$output_log" &&
         checkpath --directory --mode 0755 --owner llama-server:llama-server /run/agenticos-local-ai
 }

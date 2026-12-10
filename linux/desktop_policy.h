@@ -1,0 +1,24 @@
+#pragma once
+#include "controls.h"
+#include <stdint.h>
+
+struct DesktopWindowGeometry {
+  struct ControlRect frame;
+  int min_w, min_h;
+};
+struct DesktopWidgetGrid {
+  struct ControlRect shortcuts, cards;
+  int columns, pitch;
+  bool list;
+};
+struct DesktopNetworkSchedule {
+  uint64_t links_at, status_at, signal_at;
+  bool details;
+};
+struct DesktopNetworkReads { bool links, status, signal; };
+
+struct DesktopWindowGeometry desktop_window_geometry(const char *key,struct ControlRect area);
+struct DesktopWidgetGrid desktop_widget_grid(unsigned layout,struct ControlRect body,int count,int font);
+struct DesktopNetworkReads desktop_network_reads(struct DesktopNetworkSchedule *state,uint64_t now,
+    bool route,bool status,bool signal,bool watched,bool details,bool joining);
+int desktop_signal_bars(int db);

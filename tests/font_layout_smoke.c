@@ -27,6 +27,13 @@ void linux_blend(int x, int y, unsigned rgb, uint8_t alpha) {
     assert(x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && rgb == 0x182736);
     surface[y][x] = surface[y][x] * 257u + alpha;
 }
+bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  if (!lang) return false;
+  for (int row=0; row<h; ++row)
+    for (int col=0; col<w; ++col)
+      if (alpha[row*pitch+col]) linux_blend(x+col,y+row,rgb,alpha[row*pitch+col]);
+  return true;
+}
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);
 }

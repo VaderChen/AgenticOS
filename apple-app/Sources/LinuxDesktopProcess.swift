@@ -2,7 +2,21 @@
 import Darwin
 import Foundation
 
-struct DesktopDisplayMode {
+enum AppResolution: String, CaseIterable {
+    case automatic, uhd = "2160p", qhd = "1440p", fullHD = "1080p", hd = "720p"
+
+    var fixedMode: DesktopDisplayMode? {
+        switch self {
+        case .automatic: nil
+        case .uhd: DesktopDisplayMode(width: 3840, height: 2160)
+        case .qhd: DesktopDisplayMode(width: 2560, height: 1440)
+        case .fullHD: DesktopDisplayMode(width: 1920, height: 1080)
+        case .hd: DesktopDisplayMode(width: 1280, height: 720)
+        }
+    }
+}
+
+struct DesktopDisplayMode: Equatable {
     let width: Int
     let height: Int
 
@@ -26,55 +40,50 @@ struct DesktopDisplayMode {
             self = Self.fallback
             return
         }
-        let minimum = max(1, 800 / width, 600 / height)
+        let boundedWidth = min(width, height * CGFloat(DESKTOP_MAX_WIDTH) / 600)
+        let boundedHeight = min(height, width * CGFloat(DESKTOP_MAX_HEIGHT) / 800)
+        let minimum = max(1, 800 / boundedWidth, 600 / boundedHeight)
         let maxEdge = CGFloat(AOS_PANEL_MAX_EDGE)
-        let maximum = min(maxEdge / width, maxEdge / height, sqrt(CGFloat(AOS_PANEL_MAX_PIXELS) / width / height))
+        let maximum = min(maxEdge / boundedWidth, maxEdge / boundedHeight,
+                          sqrt(CGFloat(AOS_PANEL_MAX_PIXELS) / boundedWidth / boundedHeight))
         let factor = min(minimum, maximum)
-        let fittedWidth = Int((width * factor).rounded(.down))
-        let fittedHeight = Int((height * factor).rounded(.down))
-        // 同一比例縮放兩軸，保留客體桌面支援的最小有效畫面。
-        self = fittedWidth >= 800 && fittedHeight >= 600
-            ? DesktopDisplayMode(width: fittedWidth, height: fittedHeight) : Self.fallback
+        let fittedWidth = Int((boundedWidth * factor).rounded(.down))
+        let fittedHeight = Int((boundedHeight * factor).rounded(.down))
+        self.init(width: max(fittedWidth, 800), height: max(fittedHeight, 600))
     }
 }
 
 @MainActor
 final class LinuxDesktopProcess {
-    #if os(macOS)
-    private let task = Process()
-    #endif
     private let control = Pipe()
     private let output = Pipe()
-    #if os(macOS)
-    private let frame: URL
-    private var framebuffer: Data?
-    #else
-    let video: iPadMetalFrames
+    private let videoSwitch = AppleFrameSwitch()
+    private let webViewHost = GuestWebViewHost()
+    private(set) var video: AppleMetalFrames
     var onUpdate: (() -> Void)?
-    #endif
     let log: URL
-    let displayMode: DesktopDisplayMode
+    private(set) var displayMode: DesktopDisplayMode
+    var onDisplayModeChanged: (() -> Void)?
+    let tracksWindow: Bool
+    private var resizeSupported = false
+    private var desktopReady = false
+    private var requestedMode: DesktopDisplayMode?
+    private var pendingMode: DesktopDisplayMode?
+    private var resizeTask: Task<Void, Never>?
     private var messages = Data()
     private(set) var exitStatus: Int32?
     var onExit: ((Int32) -> Void)?
 
-    init(installation: DesktopInstallation, resources: URL, displayMode: DesktopDisplayMode) throws {
+    init(installation: DesktopInstallation, resources: URL, displayMode: DesktopDisplayMode, tracksWindow: Bool = false) throws {
         self.displayMode = displayMode
+        self.tracksWindow = tracksWindow
         log = installation.directory.appending(path: "desktop.log")
         FileManager.default.createFile(atPath: log.path, contents: nil)
-        #if os(macOS)
-        frame = installation.directory.appending(path: "framebuffer.bin")
-        if FileManager.default.fileExists(atPath: frame.path) {
-            // 舊畫面依然可讀，但只在收到新程序的 desktop-ready 後才顯示。
-            framebuffer = try? Data(contentsOf: frame)
-        }
-        #else
-        guard let video = iPadMetalFrames(mode: displayMode) else {
+        guard let video = AppleMetalFrames(mode: displayMode) else {
             throw NSError(domain: "AgenticOS.Metal", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "無法建立 Metal 桌面顯示。"])
         }
         self.video = video
-        #endif
         let diagnostics = try FileHandle(forWritingTo: log)
         try diagnostics.truncate(atOffset: 0)
         _ = fcntl(control.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
@@ -83,44 +92,56 @@ final class LinuxDesktopProcess {
             if bytes.isEmpty { handle.readabilityHandler = nil }
             Task { @MainActor in
                 self?.messages.append(bytes)
-                #if os(iOS)
                 self?.onUpdate?()
-                #endif
             }
         }
-        #if os(macOS)
-        task.executableURL = URL(filePath: "/usr/bin/python3")
-        task.arguments = ["-B", resources.appending(path: "linuxarm64.py").path,
-                          "--root", installation.guestRoot.path, "--profile", installation.directory.path,
-                          "--apple-host", "--width", String(displayMode.width), "--height", String(displayMode.height),
-                          "/opt/agenticos/agenticos-desktop", "/var/lib/agenticos/system-volume.img"]
-        task.standardInput = control
-        task.standardOutput = output
-        task.standardError = diagnostics
-        task.terminationHandler = { [weak self] process in
-            let status = process.terminationStatus
-            Task { @MainActor in self?.didExit(status) }
-        }
-        try task.run()
-        #else
         let embedded = EmbeddedLinuxResources(resources)
         let source = control.fileHandleForReading
         let sink = output.fileHandleForWriting
         let root = installation.guestRoot.path
         let profile = installation.directory.path
+        let videoSwitch = videoSwitch
+        let webViewHost = webViewHost
         Task.detached(priority: .userInitiated) { [weak self] in
-            let status = aos_ipad_run(embedded.home.path, embedded.modules.path, embedded.engine.path, root, profile,
-                                      source.fileDescriptor, sink.fileDescriptor, diagnostics.fileDescriptor, video.queue)
+            let context = Unmanaged.passUnretained(videoSwitch).toOpaque()
+            let status = aos_metal_run(embedded.home?.path, embedded.modules.path, embedded.engine.path, root, profile,
+                                      source.fileDescriptor, sink.fileDescriptor, diagnostics.fileDescriptor, video.queue,
+                                      context, { context, width, height, owner in
+                guard let context, let owner else { return nil }
+                let factory = Unmanaged<AppleFrameSwitch>.fromOpaque(context).takeUnretainedValue()
+                guard let frames = factory.prepare(width: Int(width), height: Int(height)) else { return nil }
+                owner.pointee = Unmanaged.passRetained(frames).toOpaque()
+                return frames.queue
+            }, { owner in
+                if let owner { Unmanaged<AppleMetalFrames>.fromOpaque(owner).release() }
+            }, Unmanaged.passUnretained(webViewHost).toOpaque(), { context, fd, video, width, height, fill in
+                if let video {
+                    GuestWallpaper.open(fd, path: FileManager.default.string(withFileSystemRepresentation: video,
+                                                                             length: strlen(video)),
+                                        width: Int(width), height: Int(height), fill: fill)
+                    return
+                }
+                guard let context else { Darwin.close(fd); return }
+                let host = Unmanaged<GuestWebViewHost>.fromOpaque(context).takeUnretainedValue()
+                Task { @MainActor in host.open(fd) }
+            })
+            withExtendedLifetime(videoSwitch) {}
+            withExtendedLifetime(webViewHost) {}
             try? source.close()
             try? sink.close()
             try? diagnostics.close()
             await MainActor.run { [weak self] in self?.didExit(status) }
         }
-        #endif
     }
 
     func close() {
+        resizeTask?.cancel()
+        webViewHost.close()
         try? control.fileHandleForWriting.close()
+    }
+
+    func setWebViewContainer(_ container: GuestWebViewContainer?) {
+        webViewHost.container = container
     }
 
     private func didExit(_ status: Int32) {
@@ -138,6 +159,40 @@ final class LinuxDesktopProcess {
         return true
     }
 
+    func viewportChanged(points: CGSize, scale: CGFloat) {
+        guard tracksWindow, points.width > 0, points.height > 0 else { return }
+        let mode = DesktopDisplayMode(points: points, scale: scale)
+        guard requestedMode != mode else { return }
+        requestedMode = mode
+        scheduleResize()
+    }
+
+    private func scheduleResize() {
+        resizeTask?.cancel()
+        guard desktopReady, resizeSupported, exitStatus == nil, pendingMode == nil,
+              let requestedMode, requestedMode != displayMode else { return }
+        // 視窗大小連續變化時沿用當前畫面，停止拖曳後才交換 framebuffer。
+        resizeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            if send(["display-mode", requestedMode.width, requestedMode.height]) {
+                pendingMode = requestedMode
+            }
+        }
+    }
+
+    private func finishResize(applied: Bool) {
+        guard let pendingMode else { return }
+        self.pendingMode = nil
+        let prepared = videoSwitch.takePrepared()
+        if applied, let prepared {
+            video = prepared
+            displayMode = pendingMode
+            onDisplayModeChanged?()
+        }
+        if requestedMode != pendingMode { scheduleResize() }
+    }
+
     func drainFrames() -> [(UInt8, String)] {
         var frames: [(UInt8, String)] = []
         while messages.count >= 5 {
@@ -150,34 +205,41 @@ final class LinuxDesktopProcess {
             guard messages.count >= 5 + size else { break }
             let text = String(decoding: messages.dropFirst(5).prefix(size), as: UTF8.self)
             messages.removeFirst(5 + size)
-            frames.append((header[2], text))
+            switch header[2] {
+            case 0x80:
+                resizeSupported = true
+                scheduleResize()
+            case 0x81:
+                finishResize(applied: text == "applied")
+            case 94:
+                desktopReady = true
+                scheduleResize()
+                frames.append((header[2], text))
+            default:
+                frames.append((header[2], text))
+            }
         }
         return frames
     }
 
-    #if os(macOS)
-    func nextFrame(size: Int) -> Data? {
-        guard let bytes = try? Data(contentsOf: frame), bytes.count >= size else { return nil }
-        let visible = Data(bytes.prefix(size))
-        guard visible != framebuffer else { return nil }
-        framebuffer = visible
-        return visible
-    }
-    #endif
 }
 
-#if os(iOS)
 struct EmbeddedLinuxResources {
-    let home: URL
+    let home: URL?
     let modules: URL
     let engine: URL
 
     init(_ resources: URL) {
+        #if os(macOS)
+        home = nil
+        modules = resources
+        engine = resources.appending(path: "unicorn/lib/libunicorn.2.dylib")
+        #else
         let app = resources.deletingLastPathComponent()
         home = app.appending(path: "python", directoryHint: .isDirectory)
         modules = app.appending(path: "LinuxUserland", directoryHint: .isDirectory)
         engine = app.appending(path: "Frameworks/Unicorn.framework", directoryHint: .isDirectory)
+        #endif
     }
 }
-#endif
 #endif

@@ -32,10 +32,10 @@ from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer, Or
 from native_memory import (DIRECT_IO_MIN, HOST_PAGE_SIZE, NativeMemory, RegisterBatch, apple_acceleration,
                            borrow_guest_buffers, enable_linux_clocks, linux_clock_calls, ram_view,
                            snapshot_private_pages)
-from network import InterfaceSocket, LinuxNetwork, RouteSocket, SocketState, SocketWait, linux_errno, poll_host
+from network import InterfaceSocket, LinuxNetwork, RouteSocket, SocketState, SocketWait, host_poller, linux_errno, poll_host
 from sound import CONTROL, PcmStream, SoundCard, SoundControl
 from signals import SIGILL, SignalState
-from terminal import PTS, PtyEnd, TerminalContext, TerminalTable
+from terminal import FIONBIO, PTS, PtyEnd, TerminalContext, TerminalTable
 from guest_shell import install_shell
 
 
@@ -75,6 +75,8 @@ class File:
                        cloexec=self.cloexec if cloexec is None else cloexec)
         if isinstance(file.device, PtyEnd):
             file.device.retain()
+        elif isinstance(file.device, PipeEnd):
+            file.device.references[file.device.access] += 1
         return file
 
 
@@ -82,6 +84,68 @@ class File:
 class PipeEnd:
     access: int
     nonblocking: bool
+    references: list[int]
+
+    def poll_after_peer_close(self, host, events, returned):
+        if self.access == os.O_WRONLY:
+            return (returned & ~select.POLLHUP) | select.POLLERR
+        # Darwin 即使讀完緩衝區仍可能回報 POLLIN。未讀資料可從原生管線取得。
+        returned &= select.POLLNVAL
+        if events & select.POLLIN and os.fstat(host).st_size:
+            returned |= select.POLLIN
+        return returned | select.POLLHUP
+
+
+@dataclass
+class EventCounter:
+    value: int
+    semaphore: bool
+    nonblocking: bool
+    maximum = (1 << 64) - 2
+
+    def poll(self):
+        # Linux POLLRDNORM 與 POLLWRNORM 的位元值由客體 ABI 定義。
+        readable = (select.POLLIN | 0x40) if self.value else 0
+        writable = (select.POLLOUT | 0x100) if self.value < self.maximum else 0
+        return readable | writable
+
+    def update(self, guest, value):
+        previous = self.value
+        self.value = value
+        # 客體執行緒共用排程器。可讀或可寫狀態改變時，才重查各程序的 poll。
+        if previous != value and (not previous or not value or previous == self.maximum or value == self.maximum):
+            for process in guest.processes.values():
+                process.poll_generation += 1
+
+    def read(self, guest, fd, file, vectors):
+        if sum(size for _, size in vectors) < 8:
+            return -errno.EINVAL
+        if not self.value:
+            if self.nonblocking:
+                raise BlockingIOError(errno.EAGAIN, "eventfd")
+            raise SocketWait(fd, file, 0, lambda: self.read(guest, fd, file, vectors),
+                             condition=lambda: self.value != 0)
+        amount = 1 if self.semaphore else self.value
+        self.update(guest, self.value - amount)
+        data = amount.to_bytes(8, "little")
+        for pointer, size in vectors:
+            if size:
+                guest.uc.mem_write(pointer, data[:size])
+                data = data[size:]
+            if not data:
+                break
+        return 8
+
+    def write(self, guest, fd, file, amount):
+        if amount > self.maximum:
+            return -errno.EINVAL
+        if self.value > self.maximum - amount:
+            if self.nonblocking:
+                raise BlockingIOError(errno.EAGAIN, "eventfd")
+            raise SocketWait(fd, file, 0, lambda: self.write(guest, fd, file, amount),
+                             condition=lambda: self.value <= self.maximum - amount)
+        self.update(guest, self.value + amount)
+        return 8
 
 
 @dataclass
@@ -94,21 +158,51 @@ class Backing:
     owns_mapping: bool = True
     shared_on_fork: bool = True
     venus_memory: bool = False
+    metal_import: dict | None = None
 
     def release(self):
         self.references -= 1
         if not self.references and self.mapping is not None:
+            if self.metal_import is not None:
+                self.metal_import.clear()
             if self.owns_mapping:
                 self.mapping.close()
             self.mapping = None
 
 
-@dataclass
 class PollWait:
-    array: int
-    count: int
-    generation: int
-    host: dict
+    def __init__(self, array, data, generation):
+        self.array = array
+        self.size = len(data)
+        self.generation = generation
+        self.host = {}
+        self.host_only = False
+        self.slots = {}
+        # Linux 在進入 ppoll 時複製監看清單。相同條件共用查詢，回傳時計入各欄。
+        for slot, (fd, events, _) in enumerate(struct.iter_unpack("<ihh", data)):
+            if fd >= 0:
+                self.slots.setdefault((fd, events), []).append(slot)
+
+    def register(self, descriptors):
+        for fd, events in self.host.items():
+            descriptors[fd] = descriptors.get(fd, 0) | events
+
+    def finish(self, uc, results, data):
+        if not self.size:
+            return
+        if data is None:
+            data = uc.mem_read(self.array, self.size)
+        flags = [0] * (self.size // 8)
+        for slots, returned in results:
+            for slot in slots:
+                flags[slot] = returned
+        changed = False
+        for slot, (_, _, previous) in enumerate(struct.iter_unpack("<ihh", data)):
+            if previous != flags[slot]:
+                struct.pack_into("<h", data, slot * 8 + 6, flags[slot])
+                changed = True
+        if changed:
+            uc.mem_write(self.array, bytes(data))
 
 
 @dataclass
@@ -141,7 +235,7 @@ class Thread:
 
 class LinuxProcess:
     def __init__(self, root, profile, trace=False, width=1024, height=768, *, control=0, wire=1, diagnostics=None,
-                 present=None, graphics=None, surface=0, parent=None, pid=LEADER_PID, ppid=1):
+                 present=None, graphics=None, surface=0, create_surface=None, parent=None, pid=LEADER_PID, ppid=1):
         self.pid, self.ppid = pid, ppid
         self.processes = parent.processes if parent else {}
         self.exited_children = parent.exited_children if parent else {}
@@ -162,12 +256,14 @@ class LinuxProcess:
         self.app_library_input = bytearray()
         self.app_library_output = bytearray()
         self.app_library_language = None
+        self.open_webview = parent.open_webview if parent else None
         self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.uc.hook_add(UC_HOOK_INTR, self.interrupt)
         if enable_linux_clocks is not None and not trace and os.getenv("AGENTICOS_PYTHON_CLOCK") != "1":
             enable_linux_clocks(self.uc._uch)
         self.framebuffer = parent.framebuffer if parent else Framebuffer(
-            self.profile / "framebuffer.bin", width, height, present, surface)
+            self.profile / "framebuffer.bin", width, height, present, surface, create_surface)
+        self.display_resize_supported = False
         self.overlap_frame_snapshot = False
         self.frame_snapshot_pending = False
         self.events = parent.events if parent else InputDevice(width, height)
@@ -179,6 +275,7 @@ class LinuxProcess:
         self.native_damage = graphics[2] if graphics and len(graphics) > 2 else None
         self.native_orb_mask = graphics[3] if graphics and len(graphics) > 3 else None
         self.allocate_graphics = graphics[4] if graphics and len(graphics) > 4 else None
+        self.stage_source = graphics[5] if graphics and len(graphics) > 5 else None
         self.graphics_transfer = None
         self.graphics_children = {}
         self.descriptors = {0: File("/dev/stdin", -1), 1: File("/dev/stdout", -1), 2: File("/dev/stderr", -1)}
@@ -208,8 +305,8 @@ class LinuxProcess:
         self.stopped = None
         self.pending_exec = None
         self.signals = SignalState(self, STACK)
-        self.calls = {17: self.getcwd, 23: self.dup, 24: self.dup3, 25: self.fcntl, 29: self.ioctl, 32: self.flock,
-                      34: self.mkdirat, 35: self.unlinkat, 38: self.renameat, 46: self.ftruncate, 48: self.access,
+        self.calls = {17: self.getcwd, 19: self.eventfd2, 23: self.dup, 24: self.dup3, 25: self.fcntl, 29: self.ioctl, 32: self.flock,
+                      34: self.mkdirat, 35: self.unlinkat, 37: self.linkat, 38: self.renameat, 46: self.ftruncate, 48: self.access,
                       49: self.chdir, 50: self.fchdir, 55: self.fchown, 56: self.openat, 57: self.close, 59: self.pipe2,
                       61: self.getdents,
                       62: self.seek, 63: self.read, 64: self.write, 65: self.readv, 66: self.writev,
@@ -265,11 +362,18 @@ class LinuxProcess:
             self.native_orb.install(acceleration)
         if "bulkMemory" in acceleration:
             self.native_memory.install(self.uc, acceleration["bulkMemory"])
+            if self.stage_source and os.getenv("AGENTICOS_INTERPRETED_SOURCE_ROWS") != "1":
+                for loop in acceleration.get("sourceRows", ()):
+                    self.native_memory.install_source_loop(self.uc, loop, acceleration["bulkMemory"]["memcpy"], self.stage_source)
+            if acceleration.get("panelRows") and os.getenv("AGENTICOS_INTERPRETED_PANEL_ROWS") != "1":
+                self.native_memory.install_panel_rows(self.uc, acceleration["panelRows"], acceleration["bulkMemory"]["memcpy"])
         if "edgeSlot" in acceleration and os.getenv("AGENTICOS_INTERPRETED_EDGE_SLOT") != "1":
             self.native_memory.install_edge_slot(self.uc, acceleration["edgeSlot"])
         if "edgeClear" in acceleration and os.getenv("AGENTICOS_INTERPRETED_EDGE_CLEAR") != "1":
             self.native_memory.install_edge_clear(self.uc, acceleration["edgeClear"])
         if os.getenv("AGENTICOS_INTERPRETED_GLYPH_ROW") != "1":
+            if "alphaMask" in acceleration:
+                self.native_memory.install_native_subroutine(self.uc, acceleration["alphaMask"], "alpha_mask")
             if "glyphSpan" in acceleration:
                 self.native_memory.install_glyph_span(self.uc, acceleration["glyphSpan"])
             if "glyphRow" in acceleration:
@@ -283,6 +387,12 @@ class LinuxProcess:
                 self.native_memory.install_native_subroutine(self.uc, acceleration["fontRaster"], "font_raster")
         if "iconStroke" in acceleration and os.getenv("AGENTICOS_INTERPRETED_ICON_STROKE") != "1":
             self.native_memory.install_native_subroutine(self.uc, acceleration["iconStroke"], "icon_stroke")
+        if "backdropSamples" in acceleration and os.getenv("AGENTICOS_INTERPRETED_BACKDROP_SAMPLES") != "1":
+            self.native_memory.install_pixel_row(self.uc, acceleration["backdropSamples"], "backdrop_samples",
+                                                 "uc_aos_backdrop_samples_install")
+        if "backdropRow" in acceleration and os.getenv("AGENTICOS_INTERPRETED_BACKDROP") != "1":
+            self.native_memory.install_pixel_row(self.uc, acceleration["backdropRow"], "backdrop_row",
+                                                 "uc_aos_backdrop_row_install")
         if "rectangleFill" in acceleration:
             self.native_memory.install_rectangle(self.uc, acceleration["rectangleFill"])
         if "glowFill" in acceleration and os.getenv("AGENTICOS_INTERPRETED_GLOW_FILL") != "1":
@@ -293,11 +403,18 @@ class LinuxProcess:
         if os.getenv("AGENTICOS_INTERPRETED_DESKTOP_BLEND") != "1":
             if "statusFill" in acceleration:
                 self.native_memory.install_rectangle(self.uc, acceleration["statusFill"], "status_fill")
+            if "resolvedCoverage" in acceleration and os.getenv("AGENTICOS_INTERPRETED_RESOLVED_COVERAGE") != "1":
+                self.native_memory.install_resolved_coverage(self.uc, acceleration["resolvedCoverage"])
             if "coverageBlend" in acceleration:
                 tail = acceleration.get("coverageTail") if os.getenv("AGENTICOS_INTERPRETED_COVERAGE_TAIL") != "1" else None
                 self.native_memory.install_coverage(self.uc, acceleration["coverageBlend"], tail=tail)
                 if "coverageEntry" in acceleration and os.getenv("AGENTICOS_INTERPRETED_COVERAGE_ENTRY") != "1":
                     self.native_memory.install_coverage_entry(self.uc, acceleration["coverageEntry"])
+                if ("boldGlyphEntry" in acceleration and "coverageEntry" in acceleration and
+                        os.getenv("AGENTICOS_INTERPRETED_GLYPH_ROW") != "1" and
+                        os.getenv("AGENTICOS_INTERPRETED_BOLD_GLYPH_ENTRY") != "1"):
+                    self.native_memory.install_coverage_entry(
+                        self.uc, {**acceleration["coverageEntry"], **acceleration["boldGlyphEntry"]}, "bold_glyph_entry")
         if ("damage" in acceleration and self.native_damage is not None and
                 os.getenv("AGENTICOS_INTERPRETED_DAMAGE") != "1"):
             self.native_memory.install_damage(self.uc, acceleration["damage"], self.native_damage)
@@ -320,12 +437,16 @@ class LinuxProcess:
         # OpenSSL 使用保守能力遮罩，避免在客體 SIGILL 尚未完整支援時探測選配指令。
         variables = list(environment) if environment is not None else [
             "HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin", "LANG=C.UTF-8", "TERM=linux", "OPENSSL_armcap=0"]
+        if self.open_webview and executable == "/opt/agenticos/agenticos-desktop":
+            variables.append("AGENTICOS_NATIVE_WALLPAPER=1")
         if mesa:
             defaults = {"LD_LIBRARY_PATH": mesa + "/lib", "VK_DRIVER_FILES": mesa + "/virtio_icd.json",
                         "__EGL_VENDOR_LIBRARY_FILENAMES": mesa + "/egl_vendor.json",
                         "LIBGL_DRIVERS_PATH": mesa + "/dri", "MESA_LOADER_DRIVER_OVERRIDE": "zink",
                         "GALLIUM_DRIVER": "zink", "VN_DEBUG": "vtest", "VTEST_SOCKET_NAME": VENUS_SOCKET,
                         "EGL_PLATFORM": "surfaceless"}
+            if self.host_path(mesa + "/egl_apple.json").is_file():
+                defaults["__EGL_VENDOR_LIBRARY_FILENAMES"] = mesa + "/egl_apple.json:" + mesa + "/egl_vendor.json"
             if self.host_path(mesa + "/panel-wsi").is_file():
                 defaults["AGENTICOS_PANEL_WSI"] = "1"
             names = {entry.partition("=")[0] for entry in variables}
@@ -381,6 +502,17 @@ class LinuxProcess:
 
     def get(self, address, fmt):
         return struct.unpack(fmt, self.uc.mem_read(address, struct.calcsize(fmt)))
+
+    def mapped_with_permission(self, address, end, permission):
+        for start, last, permissions in sorted(self.uc.mem_regions()):
+            if last < address:
+                continue
+            if start > address or permissions & permission != permission:
+                return False
+            address = last + 1
+            if address >= end:
+                return True
+        return False
 
     def string(self, address, limit=4096):
         result = bytearray()
@@ -539,8 +671,16 @@ class LinuxProcess:
         return 0
 
     def close_file(self, file):
+        self.poll_generation += 1
         if isinstance(file.device, PtyEnd):
             file.device.release(self)
+        elif isinstance(file.device, PipeEnd):
+            file.device.references[file.device.access] -= 1
+            if not file.device.references[file.device.access]:
+                # 另一程序可能只監看 POLLHUP，Darwin 對空事件遮罩不保證喚醒。
+                for process in self.processes.values():
+                    if process is not self:
+                        process.poll_generation += 1
         if isinstance(file.device, (VenusSocket, PcmStream)) or file.path == "graphics-client":
             if not any(other.device is file.device and other.path == file.path
                        for process in self.processes.values() for table in process.descriptor_tables()
@@ -582,6 +722,12 @@ class LinuxProcess:
             self.close_file(previous)
         return target
 
+    def eventfd2(self, initial, flags, *_):
+        if flags & ~(1 | O_CLOEXEC | O_NONBLOCK):
+            return -errno.EINVAL
+        counter = EventCounter(initial & 0xffffffff, bool(flags & 1), bool(flags & O_NONBLOCK))
+        return self.new_fd(File("anon_inode:[eventfd]", -1, device=counter, cloexec=bool(flags & O_CLOEXEC)))
+
     def pipe2(self, output, flags, *_):
         if flags & ~(O_CLOEXEC | O_NONBLOCK):
             return -22
@@ -598,8 +744,9 @@ class LinuxProcess:
             raise
         cloexec = bool(flags & O_CLOEXEC)
         nonblocking = bool(flags & O_NONBLOCK)
-        reader = self.new_fd(File("pipe", read_end, device=PipeEnd(0, nonblocking), cloexec=cloexec))
-        writer = self.new_fd(File("pipe", write_end, device=PipeEnd(1, nonblocking), cloexec=cloexec))
+        references = [1, 1]  # 讀端與寫端共用，計入 dup 和 fork 持有的描述符。
+        reader = self.new_fd(File("pipe", read_end, device=PipeEnd(os.O_RDONLY, nonblocking, references), cloexec=cloexec))
+        writer = self.new_fd(File("pipe", write_end, device=PipeEnd(os.O_WRONLY, nonblocking, references), cloexec=cloexec))
         try:
             self.put(output, "<ii", reader, writer)
         except (UcError, OSError):
@@ -619,7 +766,7 @@ class LinuxProcess:
         if operation == 2:
             file.cloexec = bool(value & 1)
             return 0
-        if isinstance(file.device, (SocketState, PipeEnd, PtyEnd)):
+        if isinstance(file.device, (GraphicsSocket, SocketState, PipeEnd, PtyEnd, EventCounter)):
             if operation == 3:
                 access = file.device.access if isinstance(file.device, (PipeEnd, PtyEnd)) else 2
                 return access | (O_NONBLOCK if file.device.nonblocking else 0)
@@ -639,8 +786,35 @@ class LinuxProcess:
     def ioctl(self, fd, operation, argument, *_):
         file = self.descriptor(fd)
         operation &= 0xffffffff
+        if file.device is self.framebuffer:
+            if operation == self.framebuffer.pending_info:
+                if self.pid != LEADER_PID:
+                    return -errno.EPERM
+                if not self.display_resize_supported:
+                    self.display_resize_supported = True
+                    self.display_message(0x80, "")
+                pending = self.framebuffer.pending
+                extent = (pending.width, pending.height) if pending else (0, 0)
+                self.put(argument, "<II", *extent)
+                return 0
+            if operation == self.framebuffer.finish_mode:
+                if self.pid != LEADER_PID or self.framebuffer.pending is None:
+                    return -errno.EINVAL
+                apply, = self.get(argument, "<I")
+                try:
+                    self.framebuffer.finish(bool(apply))
+                except OSError:
+                    self.framebuffer.finish(False)
+                    apply = 0
+                if apply:
+                    self.events.width, self.events.height = self.framebuffer.width, self.framebuffer.height
+                    self.events.pointer(*self.pointer_position(), self.events.down)
+                self.display_message(0x81, "applied" if apply else "rejected")
+                return 0 if apply else -errno.EINVAL
         if file.device is self.framebuffer and operation in (self.framebuffer.shared_present, self.framebuffer.fifo_present):
-            return self.present_shared_frame(fd, file, argument, operation == self.framebuffer.fifo_present)
+            # ioctl 進入時複製畫格描述。等待佇列後仍須重新驗證目前的顯示模式及記憶體映射。
+            request = self.get(argument, "<QIIII")
+            return self.present_shared_frame(fd, file, request, operation == self.framebuffer.fifo_present)
         if file.device is self.framebuffer and operation == self.framebuffer.pan_display:
             overlap = (self.overlap_frame_snapshot and not self.frame_snapshot_pending
                        and self.thread.tid != self.pid)
@@ -649,6 +823,10 @@ class LinuxProcess:
                 self.thread.frame_completion = completion
                 self.frame_snapshot_pending = True
                 self.uc.emu_stop()
+            return 0
+        if isinstance(file.device, SocketState) and operation == FIONBIO:
+            value, = self.get(argument, "<i")
+            file.device.nonblocking = bool(value)
             return 0
         if isinstance(file.device, PtyEnd):
             return file.device.ioctl(self, operation, argument)
@@ -664,8 +842,8 @@ class LinuxProcess:
         request = operation & 0xff
         return len(value) if file.device is self.events and (request == 6 or 0x20 <= request < 0x40) else 0
 
-    def present_shared_frame(self, fd, file, argument, fifo, deadline=None):
-        address, width, height, stride, reserved = self.get(argument, "<QIIII")
+    def present_shared_frame(self, fd, file, request, fifo, deadline=None):
+        address, width, height, stride, reserved = request
         if (width, height) != (self.framebuffer.width, self.framebuffer.height) or reserved:
             return -errno.EINVAL
         row_bytes = self.framebuffer.stride
@@ -679,13 +857,17 @@ class LinuxProcess:
             offset = address - backing.base
             if offset + size > len(backing.mapping):
                 return -errno.EFAULT
-            readable = any(start <= address and stop <= last + 1 and protection & UC_PROT_READ
-                           for start, last, protection in self.uc.mem_regions())
-            if not readable:
+            # 直接查核目前映射的範圍及讀取權限，可避免每次翻頁都列舉整個行程。
+            view = ram_view(self.uc._uch, address, size, UC_PROT_READ) if ram_view is not None else None
+            if view:
+                if view != backing.address + offset:
+                    return -errno.EFAULT
+            elif not self.mapped_with_permission(address, stop, UC_PROT_READ):
                 return -errno.EFAULT
             page = offset & -HOST_PAGE_SIZE
             length = (offset - page + size + HOST_PAGE_SIZE - 1) & -HOST_PAGE_SIZE
-            result = self.framebuffer.flip_shared(backing.address + page, length, offset - page, stride, fifo)
+            result = self.framebuffer.flip_shared(backing.address + page, length, offset - page, stride, fifo,
+                                                  backing.metal_import)
             if result < 0:
                 raise OSError(-result, "Venus fbdev")
             if fifo and result > 0:
@@ -695,7 +877,7 @@ class LinuxProcess:
                 if now >= deadline:
                     raise OSError(errno.ETIMEDOUT, "Venus fbdev")
                 raise SocketWait(fd, file, select.POLLIN,
-                                 lambda: self.present_shared_frame(fd, file, argument, fifo, deadline),
+                                 lambda: self.present_shared_frame(fd, file, request, fifo, deadline),
                                  host=result, deadline=deadline)
             return 0
         return -errno.EFAULT
@@ -714,7 +896,8 @@ class LinuxProcess:
         return -errno.EPERM
 
     def seek(self, fd, offset, whence, *_):
-        return os.lseek(self.descriptor(fd).host, signed(offset), whence)
+        file = self.descriptor(fd)
+        return 0 if isinstance(file.device, EventCounter) else os.lseek(file.host, signed(offset), whence)
 
     def read_data(self, file, count):
         if isinstance(file.device, PtyEnd):
@@ -758,6 +941,8 @@ class LinuxProcess:
 
     def read(self, fd, pointer, count, *_):
         file = self.descriptor(fd)
+        if isinstance(file.device, EventCounter):
+            return file.device.read(self, fd, file, [(pointer, count)])
         if isinstance(file.device, (SocketState, RouteSocket)):
             return self.network.receive(fd, pointer, count)
         count = min(count, MAX_FILE_IO)
@@ -777,6 +962,11 @@ class LinuxProcess:
 
     def write(self, fd, pointer, count, *_):
         file = self.descriptor(fd)
+        if isinstance(file.device, EventCounter):
+            if count != 8:
+                return -errno.EINVAL
+            amount, = self.get(pointer, "<Q")
+            return file.device.write(self, fd, file, amount)
         if isinstance(file.device, (SocketState, RouteSocket)):
             return self.network.send(fd, pointer, count)
         count = min(count, MAX_FILE_IO)
@@ -802,6 +992,12 @@ class LinuxProcess:
             raise SocketWait(fd, file, events, lambda: self.write(fd, pointer, count))
 
     def readv(self, fd, vector, count, *_):
+        file = self.descriptor(fd)
+        if isinstance(file.device, EventCounter):
+            if count > 1024:
+                return -errno.EINVAL
+            layout = self.uc.mem_read(vector, count * 16) if count else b""
+            return file.device.read(self, fd, file, list(struct.iter_unpack("<QQ", layout)))
         return self.vector_io(self.read, fd, vector, count)
 
     def writev(self, fd, vector, count, *_):
@@ -826,12 +1022,14 @@ class LinuxProcess:
             except SocketWait as wait:
                 if total:
                     break
-                raise SocketWait(fd, wait.file, wait.events,
-                                 lambda: self.vector_io(fn, fd, vector, count, write=write))
+                wait.resume = lambda: self.vector_io(fn, fd, vector, count, write=write)
+                raise
             except OSError:
                 if total:
                     break
                 raise
+            if actual < 0:
+                return total or actual
             total += actual
             if actual < size:
                 break
@@ -889,6 +1087,19 @@ class LinuxProcess:
         path.rmdir() if flags & 0x200 else path.unlink()
         return 0
 
+    def linkat(self, oldfd, oldname, newfd, newname, flags, *_):
+        if flags & ~0x400:  # AT_SYMLINK_FOLLOW
+            return -errno.EINVAL
+        old = self.path(oldfd, oldname)
+        new = self.path(newfd, newname)
+        if old == "/" or new == "/":
+            return -errno.EPERM
+        # 新名稱若已存在，保留 linkat 的 EEXIST 語意，包括懸空符號連結。
+        source = self.host_path(old) if flags else self.host_path(posixpath.dirname(old)) / posixpath.basename(old)
+        target = self.host_path(posixpath.dirname(new)) / posixpath.basename(new)
+        os.link(source, target, follow_symlinks=False)
+        return 0
+
     def renameat(self, oldfd, oldname, newfd, newname, *_):
         os.replace(self.host_path(self.path(oldfd, oldname)), self.host_path(self.path(newfd, newname)))
         return 0
@@ -940,6 +1151,8 @@ class LinuxProcess:
         return os.stat(self.host_path(path), follow_symlinks=not flags & 0x100)
 
     def file_stat(self, file):
+        if isinstance(file.device, EventCounter):
+            return os.stat_result((0o600, 0x9001, 0, 1, 1000, 1000, 0, 0, 0, 0))
         if isinstance(file.device, (SoundControl, PcmStream, PtyEnd)):
             return file.device.info
         if file.host >= 0:
@@ -953,12 +1166,24 @@ class LinuxProcess:
         inode = list(self.devices).index(file.path) + 0x8000 if file.path in self.devices else 0x8004
         return os.stat_result((stat.S_IFCHR | 0o660, inode, 0, 1, 1000, 1000, 0, 0, 0, 0))
 
+    def stat_owner(self, info):
+        # 客體只使用一個帳號，宿主帳號擁有的檔案必須對應至同一個 Linux 身分。
+        return (self.getuid() if info.st_uid == os.geteuid() else info.st_uid,
+                self.getuid() if info.st_gid == os.getegid() else info.st_gid)
+
+    @staticmethod
+    def stat_time(info, name):
+        nanoseconds = getattr(info, name + "_ns", None)
+        return divmod(nanoseconds, 1_000_000_000) if nanoseconds is not None else (int(getattr(info, name)), 0)
+
     def stat_result(self, info, destination):
         writable = bytearray(128)
+        uid, gid = self.stat_owner(info)
         struct.pack_into("<QQIIIIQQqiIqqQqQqQ", writable, 0, info.st_dev, info.st_ino, info.st_mode,
-                         info.st_nlink, info.st_uid, info.st_gid, getattr(info, "st_rdev", 0) or 0, 0,
+                         info.st_nlink, uid, gid, getattr(info, "st_rdev", 0) or 0, 0,
                          info.st_size, PAGE, 0, getattr(info, "st_blocks", 0) or 0,
-                         int(info.st_atime), 0, int(info.st_mtime), 0, int(info.st_ctime), 0)
+                         *self.stat_time(info, "st_atime"), *self.stat_time(info, "st_mtime"),
+                         *self.stat_time(info, "st_ctime"))
         self.uc.mem_write(destination, bytes(writable))
         return 0
 
@@ -987,10 +1212,11 @@ class LinuxProcess:
     def statx(self, fd, name, flags, mask, output, *_):
         info = self.path_stat(fd, name, flags)
         result = bytearray(256)
-        struct.pack_into("<IIQIIIHHQQQ", result, 0, 0x7ff, PAGE, 0, info.st_nlink, info.st_uid,
-                         info.st_gid, info.st_mode, 0, info.st_ino, info.st_size, getattr(info, "st_blocks", 0) or 0)
-        for position, stamp in ((64, info.st_atime), (96, info.st_ctime), (112, info.st_mtime)):
-            struct.pack_into("<qI", result, position, int(stamp), 0)
+        uid, gid = self.stat_owner(info)
+        struct.pack_into("<IIQIIIHHQQQ", result, 0, 0x7ff, PAGE, 0, info.st_nlink, uid,
+                         gid, info.st_mode, 0, info.st_ino, info.st_size, getattr(info, "st_blocks", 0) or 0)
+        for position, name in ((64, "st_atime"), (96, "st_ctime"), (112, "st_mtime")):
+            struct.pack_into("<qI", result, position, *self.stat_time(info, name))
         self.uc.mem_write(output, bytes(result))
         return 0
 
@@ -1074,11 +1300,14 @@ class LinuxProcess:
         else:
             if pcm is not None:
                 self.map_backing(address, length, protection, pcm, owns_mapping=False)
-            elif file.device is self.framebuffer and offset == 0 and length <= self.framebuffer.mapping_size:
-                self.map_backing(address, length, protection, None, self.framebuffer.address)
+            elif file.device is self.framebuffer and offset in (0, Framebuffer.pending_offset):
+                surface = self.framebuffer.active if offset == 0 else self.framebuffer.pending
+                if surface is None or length > surface.mapping_size or (offset and self.pid != LEADER_PID):
+                    return -errno.EINVAL
+                self.map_backing(address, length, protection, surface, surface.address, owns_mapping=False)
                 if self.native_orb:
-                    self.native_orb.map(address, length, self.framebuffer.address, True)
-                print(f"fbdev mmap {self.framebuffer.width}x{self.framebuffer.height}", file=self.diagnostics, flush=True)
+                    self.native_orb.map(address, length, surface.address, True)
+                print(f"fbdev mmap {surface.width}x{surface.height}", file=self.diagnostics, flush=True)
             elif isinstance(file.device, GraphicsTransfer) and offset == 0 and flags & 1:
                 transfer = file.device
                 location = transfer.map(length)
@@ -1118,7 +1347,8 @@ class LinuxProcess:
                 mapping.close()
             raise
         self.host_mappings.append((Backing(mapping, location, address, owns_mapping=owns_mapping,
-                                          shared_on_fork=shared_on_fork, venus_memory=venus_memory),
+                                          shared_on_fork=shared_on_fork, venus_memory=venus_memory,
+                                          metal_import={} if venus_memory else None),
                                    [(address, address + length)]))
 
     def munmap(self, address, length, *_):
@@ -1206,7 +1436,7 @@ class LinuxProcess:
             return -97
         if len(self.files) > 1022:
             return -24
-        connection = GraphicsSocket(transfer, self.graphics)
+        connection = GraphicsSocket(transfer, self.graphics, nonblocking=nonblocking)
         client = self.new_fd(File("graphics-client", -1, device=connection, cloexec=cloexec))
         worker = self.new_fd(File("graphics-worker", -1, device=connection, cloexec=cloexec))
         try:
@@ -1237,6 +1467,10 @@ class LinuxProcess:
         if file.path != "graphics-client" or address:
             return -88
         result, data = file.device.receive(count, flags)
+        completion = file.device.completion_fd
+        if result == -errno.EAGAIN and completion is not None and not (file.device.nonblocking or flags & 0x40):
+            raise SocketWait(fd, file, select.POLLIN, lambda: self.recvfrom(fd, output, count, flags, address, _length),
+                             host=completion)
         if data:
             self.uc.mem_write(output, data)
         return result
@@ -1333,22 +1567,18 @@ class LinuxProcess:
         if command == 2:  # PR_GET_PDEATHSIG
             self.put(value, "<i", self.terminal_context.parent_signal)
             return 0
+        # 相容層僅以 App 身分執行，execve 不會套用 setuid 或 Linux capabilities。
+        if command == 38 and value == 1:  # PR_SET_NO_NEW_PRIVS
+            return 0
+        if command == 39:  # PR_GET_NO_NEW_PRIVS
+            return 1
         return -errno.EINVAL
 
     def put_clock(self, address, fmt, *values):
         payload = struct.pack(fmt, *values)
         end = address + len(payload)
         if ram_view is None or not ram_view(self.uc._uch, address, len(payload), UC_PROT_WRITE):
-            cursor = address
-            for start, last, permissions in sorted(self.uc.mem_regions()):
-                if last < cursor:
-                    continue
-                if start > cursor or not permissions & UC_PROT_WRITE:
-                    break
-                cursor = last + 1
-                if cursor >= end:
-                    break
-            if cursor < end:
+            if not self.mapped_with_permission(address, end, UC_PROT_WRITE):
                 raise OSError(errno.EFAULT, "Linux clock")
         self.uc.mem_write(address, payload)
 
@@ -1613,6 +1843,31 @@ class LinuxProcess:
 
     def execve(self, address, argv, env, *_):
         path = self.path(-100, address)
+        if (path in ("/usr/local/libexec/agenticos-webview-launch", "/usr/local/libexec/agenticos-wallpaper-native")
+                and self.open_webview
+                and self.ppid == LEADER_PID and self.executable_path == "/opt/agenticos/agenticos-desktop"):
+            endpoint = self.descriptor(0)
+            if not isinstance(endpoint.device, SocketState) or (endpoint.device.family, endpoint.device.kind) != (1, 1):
+                return -errno.ENOTSOCK
+            if path.endswith("-wallpaper-native"):
+                arguments, _ = self.exec_strings(argv, STACK_SIZE - 64 * 1024)
+                if len(arguments) != 6 or arguments[1] != "--wallpaper":
+                    return -errno.EINVAL
+                _, _, source, width, height, layout = arguments
+                if (not source.startswith("/") or not width.isascii() or not height.isascii()
+                        or not width.isdecimal() or not height.isdecimal() or len(width) > 3 or len(height) > 3
+                        or not (1 <= int(width) <= 640 and 1 <= int(height) <= 360)
+                        or layout not in ("fill", "fit")):
+                    return -errno.EINVAL
+                source = self.host_path(source)
+                if not stat.S_ISREG(source.stat().st_mode):
+                    return -errno.EINVAL
+                self.open_webview((endpoint.host, os.fsencode(source), int(width), int(height), layout == "fill"))
+                print("apple_wallpaper_socket_open", file=self.diagnostics, flush=True)
+            else:
+                self.open_webview(endpoint.host)
+                print("apple_webview_socket_open", file=self.diagnostics, flush=True)
+            return self.exit_group(0)
         # 這個環境沒有 Linux init。電源命令只關閉此相容層工作階段。
         if self.thread.vfork_parent and path == "/sbin/poweroff":
             return self.poweroff()
@@ -1780,22 +2035,31 @@ class LinuxProcess:
         self.uc.emu_stop()
         return 0
 
-    def poll_ready(self, array, count):
+    def poll_ready(self, poll, finish_empty, data=None, observed=None):
         ready = 0
-        pollfds = self.uc.mem_read(array, count * 8) if count else bytearray()
-        host_events = poll_host(self.host_poll_fds(pollfds))
-        changed = False
-        for slot, (fd, events, previous) in enumerate(struct.iter_unpack("<ihh", pollfds)):
+        results = []
+        poll.host, poll.host_only = self.host_poll_fds(poll.slots)
+        host_events = {} if observed is not None and poll.host.keys().isdisjoint(observed) else poll_host(poll.host)
+        refresh_host = False
+        for (fd, events), slots in poll.slots.items():
             returned = 0
             file = self.files.get(fd)
-            if fd == 0 and self.message_input:
+            if file and isinstance(file.device, EventCounter):
+                returned = events & file.device.poll()
+            elif fd == 0 and self.message_input:
                 returned = events & 1
             elif file is None:
-                returned = 32 if fd >= 0 else 0
+                returned = select.POLLNVAL
             elif file.device is self.events and self.events.pending:
                 returned = events & 1
+            elif file.device is self.framebuffer and self.framebuffer.pending is not None:
+                returned = events & select.POLLPRI
             elif isinstance(file.device, GraphicsSocket):
                 socket = file.device
+                completion = socket.completion_fd
+                if completion in host_events:
+                    socket.collect()
+                    refresh_host |= socket.completion_fd != completion
                 returned = (events & 1 if socket.replies else 0) | (16 if socket.closed else 0)
             elif isinstance(file.device, RouteSocket):
                 returned = events & (5 if self.network.route_ready(file.device) else 4)
@@ -1807,25 +2071,41 @@ class LinuxProcess:
                 returned = file.device.poll(file, events)
             elif isinstance(file.device, PtyEnd):
                 returned = file.device.poll(events)
-            elif isinstance(file.device, (SocketState, PipeEnd)) or file.path == "venus-fence":
+            elif isinstance(file.device, PipeEnd):
                 returned = host_events.get(file.host, 0) & (events | 56)
-            if returned != previous:
-                struct.pack_into("<h", pollfds, slot * 8 + 6, returned)
-                changed = True
-            ready += bool(returned)
-        if changed:
-            self.uc.mem_write(array, bytes(pollfds))
+                # Darwin 在 events=0 時不一定回報對端關閉。使用所有客體共享的計數。
+                if not file.device.references[1 - file.device.access]:
+                    returned = file.device.poll_after_peer_close(file.host, events, returned)
+            elif isinstance(file.device, SocketState) or file.path == "venus-fence":
+                returned = host_events.get(file.host, 0) & (events | 56)
+            if returned:
+                results.append((slots, returned))
+                ready += len(slots)
+        if ready or finish_empty:
+            poll.finish(self.uc, results, data)
+        elif refresh_host:
+            # Metal 完成通知可能在檢查期間移除描述符。
+            poll.host, poll.host_only = self.host_poll_fds(poll.slots)
         return ready
 
-    def host_poll_fds(self, pollfds):
+    def host_poll_fds(self, interests):
         descriptors = {}
-        for fd, events, _ in struct.iter_unpack("<ihh", pollfds):
+        host_only = True
+        for fd, events in interests:
             file = self.files.get(fd)
+            if file is not None and (isinstance(file.device, (SocketState, PipeEnd)) or file.path == "venus-fence"):
+                descriptors[file.host] = descriptors.get(file.host, 0) | events
+                if fd != 0:
+                    continue
+            # fd 0 也可能收到桌面訊息；虛擬裝置仍須向各自的佇列查詢。
+            host_only = False
             if file is not None and isinstance(file.device, (PcmStream, PtyEnd)):
                 descriptors[file.host] = select.POLLIN
-            elif file is not None and (isinstance(file.device, (SocketState, PipeEnd)) or file.path == "venus-fence"):
-                descriptors[file.host] = descriptors.get(file.host, 0) | events
-        return descriptors
+            elif file is not None and isinstance(file.device, GraphicsSocket):
+                completion = file.device.completion_fd
+                if completion is not None:
+                    descriptors[completion] = select.POLLIN
+        return descriptors, host_only
 
     def ppoll(self, array, count, timeout, *_):
         if count > 1024:
@@ -1838,10 +2118,11 @@ class LinuxProcess:
                 return -22
             delay = secs + nanos / 1_000_000_000
             deadline = time.monotonic() + delay
-        ready = self.poll_ready(array, count)
+        data = self.uc.mem_read(array, count * 8) if count else b""
+        poll = PollWait(array, data, self.poll_generation)
+        ready = self.poll_ready(poll, delay == 0, data)
         if not ready and delay != 0:
-            host = self.host_poll_fds(self.uc.mem_read(array, count * 8)) if count else {}
-            self.thread.poll = PollWait(array, count, self.poll_generation, host)
+            self.thread.poll = poll
             self.thread.runnable_at = deadline
             self.uc.emu_stop()
         return ready
@@ -1849,6 +2130,10 @@ class LinuxProcess:
     def display_message(self, kind, text):
         payload = text.encode()
         os.write(self.wire, struct.pack("<2sBH", b"\xa5\x5a", kind, len(payload)) + payload)
+
+    def pointer_position(self):
+        x, y = getattr(self, "display_pointer", (0.5, 0.5))
+        return (int(x * self.events.width), int(y * self.events.height))
 
     def start_app_library(self):
         if len(self.processes) >= 32:
@@ -1940,10 +2225,22 @@ class LinuxProcess:
         for line in lines:
             message = json.loads(line)
             kind, *values = message
-            if kind in ("pointer", "key", "scroll", "frame", "frames", "text-enter"):
+            if kind in ("pointer", "pointer-unit", "key", "scroll", "frame", "frames", "text-enter", "display-mode"):
                 self.poll_generation += 1
             if kind == "pointer":
                 self.events.pointer(*values)
+            elif kind == "pointer-unit":
+                self.display_pointer = tuple(max(0, min(float(value), 0.999999)) for value in values[:2])
+                self.events.pointer(*self.pointer_position(), *values[2:4])
+            elif kind == "display-mode":
+                width, height = map(int, values)
+                if not self.display_resize_supported or self.framebuffer.pending is not None or not valid_extent(width, height):
+                    self.display_message(0x81, "rejected")
+                    continue
+                try:
+                    self.framebuffer.stage(width, height)
+                except (OSError, MemoryError):
+                    self.display_message(0x81, "rejected")
             elif kind == "key":
                 self.events.report([(1, int(values[0]), int(values[1]))])
             elif kind == "scroll":
@@ -1952,8 +2249,8 @@ class LinuxProcess:
                 frames = values[0] if kind == "frames" else [values if kind == "frame" else ("V", values[0])]
                 for frame_type, text in frames:
                     payload = text.encode()
-                    if len(frame_type) == 1 and frame_type.isascii() and len(payload) <= 16384:
-                        self.message_input.extend(struct.pack("<2scH", b"\xa5\x5a", frame_type.encode(), len(payload)))
+                    if len(frame_type) == 1 and ord(frame_type) <= 255 and len(payload) <= 16384:
+                        self.message_input.extend(struct.pack("<2sBH", b"\xa5\x5a", ord(frame_type), len(payload)))
                         self.message_input.extend(payload)
                         if kind == "text-enter":
                             # 先讓桌面讀完字元，再由 evdev 送出 Enter。
@@ -1970,7 +2267,7 @@ class LinuxProcess:
                     self.framebuffer.refresh = refresh
                     print(f"display_refresh_millihertz={refresh}", file=self.diagnostics, flush=True)
 
-    def step(self, wait_host):
+    def step(self, wait_host, observed, services):
         ran = False
         wake_at = float("inf")
         for thread in self.threads.copy():
@@ -1982,7 +2279,7 @@ class LinuxProcess:
                 try:
                     os.read(fd, 1)
                 except BlockingIOError:
-                    wait_host[fd] = select.POLLIN
+                    services[fd] = select.POLLIN
                     continue
                 thread.frame_completion = None
                 self.frame_snapshot_pending = False
@@ -1997,17 +2294,30 @@ class LinuxProcess:
                 if child is None and pending:
                     continue
             socket_wait = thread.socket_wait
-            if socket_wait and not socket_wait.ready(self.files):
-                fd = socket_wait.host
-                wait_host[fd] = wait_host.get(fd, 0) | socket_wait.events
-                wake_at = min(wake_at, socket_wait.deadline)
+            if socket_wait and not socket_wait.ready(self.files, observed):
+                wake_at = min(wake_at, socket_wait.register(wait_host))
                 continue
             now = time.monotonic()
             poll = thread.poll
             input_arrived = poll and poll.generation != self.poll_generation
-            if thread.runnable_at > now and not input_arrived and not (poll and poll.host):
+            if thread.runnable_at > now and not input_arrived and (
+                    not poll or not poll.host or (poll.host_only and poll.host.keys().isdisjoint(observed))):
+                if poll:
+                    poll.register(wait_host)
                 wake_at = min(wake_at, thread.runnable_at)
                 continue
+            if poll:
+                try:
+                    expired = thread.runnable_at <= now
+                    ready = self.poll_ready(poll, expired, observed=None if expired or input_arrived else observed)
+                except UcError:
+                    ready = -14
+                if not ready and thread.runnable_at > now:
+                    poll.generation = self.poll_generation
+                    poll.register(wait_host)
+                    wake_at = min(wake_at, thread.runnable_at)
+                    continue
+            # 等候未結束時，裝置查詢只需要客體記憶體，毋須還原 ARM64 暫存器。
             self.uc.context_restore(thread.context)
             if child_wait:
                 thread.child_wait = None
@@ -2017,23 +2327,10 @@ class LinuxProcess:
                 thread.socket_wait = None
                 result = self.invoke(socket_wait.resume) if self.files.get(socket_wait.fd) is socket_wait.file else -9
                 if thread.socket_wait:
-                    fd = thread.socket_wait.host
-                    wait_host[fd] = wait_host.get(fd, 0) | thread.socket_wait.events
-                    wake_at = min(wake_at, thread.socket_wait.deadline)
+                    wake_at = min(wake_at, thread.socket_wait.register(wait_host))
                     continue
                 self.uc.reg_write(UC_ARM64_REG_X0, result & ((1 << 64) - 1))
             if poll:
-                try:
-                    ready = self.poll_ready(poll.array, poll.count)
-                except UcError:
-                    ready = -14
-                if not ready and thread.runnable_at > now:
-                    poll.generation = self.poll_generation
-                    poll.host = self.host_poll_fds(self.uc.mem_read(poll.array, poll.count * 8)) if poll.count else {}
-                    for fd, events in poll.host.items():
-                        wait_host[fd] = wait_host.get(fd, 0) | events
-                    wake_at = min(wake_at, thread.runnable_at)
-                    continue
                 thread.poll = None
                 thread.runnable_at = 0
                 self.uc.reg_write(UC_ARM64_REG_X0, ready & ((1 << 64) - 1))
@@ -2058,7 +2355,13 @@ class LinuxProcess:
         self.pending_signals.remove(number)
         if thread.socket_wait or thread.poll or thread.child_wait or thread.waiting or thread.runnable_at:
             self.uc.context_restore(thread.context)
-            self.uc.reg_write(UC_ARM64_REG_X0, (1 << 64) - errno.EINTR)
+            error = errno.EINTR
+            if thread.poll:
+                try:
+                    thread.poll.finish(self.uc, (), None)
+                except UcError:
+                    error = errno.EFAULT
+            self.uc.reg_write(UC_ARM64_REG_X0, (1 << 64) - error)
             thread.socket_wait = thread.poll = thread.child_wait = None
             thread.waiting = thread.runnable_at = 0
         else:
@@ -2074,26 +2377,31 @@ class LinuxProcess:
 
     def run(self):
         os.set_blocking(self.control, False)
+        registered = None
+        observed = {}
+        control_ready = True
         while True:
             leader = self.processes[LEADER_PID]
             if leader.stopped:
                 raise RuntimeError(leader.stopped)
             if leader.status is not None:
                 return leader.status
-            leader.read_control()
-            if leader.status is not None:
-                return leader.status
+            if control_ready:
+                leader.read_control()
+                if leader.status is not None:
+                    return leader.status
             ran = False
             wait_host = {}
-            wake_at = self.mesa.service_fences(wait_host)
-            leader.poll_app_library(wait_host)
+            services = {}
+            wake_at = self.mesa.service_fences(services)
+            leader.poll_app_library(services)
             for process in tuple(self.processes.values()):
                 # 快照未完成時，只讓已核對翻頁協定的桌面執行緒繼續執行。
                 if process is not leader and leader.frame_snapshot_pending:
                     continue
                 if process.status is None:
                     try:
-                        stepped, deadline = process.step(wait_host)
+                        stepped, deadline = process.step(wait_host, observed, services)
                     except UcError:
                         if process.pid == LEADER_PID:
                             raise
@@ -2105,13 +2413,30 @@ class LinuxProcess:
                 if process.pid != LEADER_PID and (process.status is not None or process.stopped):
                     self.retire(process)
                     ran = True
+            timeout = 0
             if not ran:
                 delay = None if wake_at == float("inf") else max(0, wake_at - time.monotonic())
-                if wait_host:
-                    timeout = -1 if delay is None else min(2**31 - 1, int(delay * 1000 + 0.999))
-                    poll_host({**wait_host, self.control: select.POLLIN}, timeout)
-                else:
-                    select.select([self.control], [], [], delay)
+                # 繪圖與應用程式庫在每輪自行收取通知，只在排程器要休眠時合併。
+                for fd, events in services.items():
+                    wait_host[fd] = wait_host.get(fd, 0) | events
+                if not wait_host:
+                    readable, _, _ = select.select([self.control], [], [], delay)
+                    control_ready = bool(readable)
+                    observed = {}
+                    continue
+                timeout = -1 if delay is None else min(2**31 - 1, int(delay * 1000 + 0.999))
+            if wait_host:
+                wait_host[self.control] = wait_host.get(self.control, 0) | select.POLLIN
+                # 每輪只查詢一次共用的 Darwin 等候清單。交付前仍重驗就緒狀態，
+                # 因為同一輪中另一執行緒可能先讀走資料。
+                if wait_host != registered:
+                    poller = host_poller(wait_host)
+                    registered = wait_host
+                observed = dict(poller.poll(timeout))
+                control_ready = self.control in observed
+            else:
+                observed = {}
+                control_ready = True
 
     def retire(self, process):
         pid = process.pid
@@ -2157,6 +2482,7 @@ class LinuxProcess:
         self.host_mappings.clear()
         self.graphics = None
         self.allocate_graphics = None
+        self.stage_source = None
         self.graphics_transfer = None
         self.native_orb = None
         self.native_orb_mask = None
@@ -2173,8 +2499,8 @@ class LinuxProcess:
             process.close_process()
         self.processes.clear()
         self.exited_children.clear()
-        if self.framebuffer.memory is not None:
-            self.framebuffer.memory.close()
+        if self.framebuffer.pending is not None:
+            self.framebuffer.finish(False)
         if self.lock is not None:
             self.lock.close()
 
@@ -2192,7 +2518,8 @@ def run_mesa_smoke(folder, executable, control, output, diagnostics):
         probe.shutdown()
 
 
-def run_embedded(root, profile, control, wire, log, present, graphics, width, height, surface=0):
+def run_embedded(root, profile, control, wire, log, present, graphics, width, height, surface=0,
+                 create_surface=None, open_webview=None):
     import traceback
 
     with os.fdopen(os.dup(log), "w", encoding="utf-8", buffering=1) as diagnostics:
@@ -2207,7 +2534,9 @@ def run_embedded(root, profile, control, wire, log, present, graphics, width, he
                     if status:
                         return status
             process = LinuxProcess(Path(root), Path(profile), control=control, wire=wire, diagnostics=diagnostics,
-                                   present=present, graphics=graphics, width=width, height=height, surface=surface)
+                                   present=present, graphics=graphics, width=width, height=height,
+                                   surface=surface, create_surface=create_surface)
+            process.open_webview = open_webview
             install_shell(process, Path(__file__).with_name("GuestShell"))
             print(f"display_framebuffer width={width} height={height}", file=diagnostics)
             entry = "/opt/agenticos/agenticos-desktop"
@@ -2239,21 +2568,23 @@ def unpack_embedded(archive, target):
     return 0
 
 
+def valid_extent(width, height):
+    return 0 < width <= 4096 and 0 < height <= 4096 and width * height <= 4096 * 2160
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--height", type=int, default=768)
-    parser.add_argument("--apple-host", action="store_true")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
-    if not (0 < args.width <= 4096 and 0 < args.height <= 4096 and args.width * args.height <= 4096 * 2160):
+    if not valid_extent(args.width, args.height):
         parser.error("framebuffer 解析度超出支援範圍")
     print(f"display_framebuffer width={args.width} height={args.height}", file=sys.stderr)
     process = LinuxProcess(args.root, args.profile, args.trace, width=args.width, height=args.height)
-    process.framebuffer.apple_host = args.apple_host
     source = process.host_path(args.arguments[0])
     try:
         if args.arguments[0] == "/opt/agenticos/agenticos-desktop":

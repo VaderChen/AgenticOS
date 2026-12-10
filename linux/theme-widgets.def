@@ -1,0 +1,7 @@
+AOS_WIDGET(AGENT,"agent",workbench_agent_title)
+AOS_WIDGET(PLANS,"plans",plans)
+AOS_WIDGET(RECENT,"recent",workbench_recent_title)
+AOS_WIDGET(CLIPBOARD,"clipboard",clipboard_history)
+AOS_WIDGET(CLOCK,"clock",workbench_clock_title)
+AOS_WIDGET(NETWORK,"network",net_title)
+AOS_WIDGET(DEVICE,"device",workbench_device_title)

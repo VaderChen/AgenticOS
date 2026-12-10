@@ -2,12 +2,13 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Document Editor</title>
 <style>
-  :root{color-scheme:light;accent-color:var(--aos-accent,#0964c6)}
+  :root{color-scheme:var(--aos-color-scheme,light);color:var(--aos-text,#232730);background:var(--aos-canvas,#fbfbfc);accent-color:var(--aos-accent,#0964c6)}
   body{margin:0;min-block-size:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
-  header,footer{padding:8px 12px;background:var(--aos-nav,#e8ebef)}
-  header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-block-end:1px solid var(--aos-line,#c7ccd4)}
+  header,footer{padding:8px 12px;background:var(--aos-navigation,#e8ebef)}
+  header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-block-end:1px solid var(--aos-border,#c7ccd4)}
   .actions{display:flex;gap:4px;flex-wrap:wrap}
   button,select{min-block-size:32px}
   :is(button,select,textarea):focus-visible{outline:2px solid var(--aos-accent,#0964c6);outline-offset:1px}
@@ -17,12 +18,12 @@
   textarea,pre,iframe{box-sizing:border-box;width:100%;height:100%;margin:0}
   textarea,pre{padding:10px 12px;font:14px/1.55 ui-monospace,monospace;tab-size:4}
   textarea{resize:vertical;min-block-size:100%;max-block-size:100%;white-space:pre;overflow:auto}
-  #preview{min-width:0;min-height:0;border:1px solid var(--aos-line,#c7ccd4);border-radius:8px;overflow:hidden;background:#fff}
+  #preview{min-width:0;min-height:0;border:1px solid var(--aos-border,#c7ccd4);border-radius:var(--aos-radius,8px);overflow:hidden;background:var(--aos-surface,#fff)}
   pre{overflow:auto;white-space:pre}
   iframe{display:block;border:0}
-  .comment{color:#476757}.literal{color:#a33341}.keyword{color:#1754a0}.number{color:#705228}
-  ::selection{background:var(--aos-selection,#c4ddfb);color:#17202b}
-  footer{display:flex;gap:12px;align-items:center;justify-content:space-between;border-block-start:1px solid var(--aos-line,#c7ccd4)}
+  .comment{color:var(--aos-syntax-comment,#476757)}.literal{color:var(--aos-syntax-literal,#a33341)}.keyword{color:var(--aos-syntax-keyword,#1754a0)}.number{color:var(--aos-syntax-value,#705228)}
+  ::selection{background:var(--aos-selection,#c4ddfb);color:var(--aos-text,#17202b)}
+  footer{display:flex;gap:12px;align-items:center;justify-content:space-between;border-block-start:1px solid var(--aos-border,#c7ccd4)}
   #status{overflow-wrap:anywhere}
   progress{width:93px}
   dialog{max-inline-size:min(360px,calc(100vw - 32px));border-radius:12px}

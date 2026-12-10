@@ -9,7 +9,30 @@ supports_avx2() {
                present["fma"] && present["bmi2"] && present["sse4_2"])
     } END {if (!seen) exit 1}' /proc/cpuinfo
 }
+register_backend() (
+    pid=$1 backend=$2 device=$3
+    status_dir=/run/agenticos-local-ai
+    [ -d "$status_dir" ] || exit 0
+    started=$(awk '{sub(/^.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null) || exit 0
+    case "$started" in ''|*[!0-9]*) exit 0;; esac
+    staging=$(mktemp "$status_dir/runtime.XXXXXX") || exit 0
+    trap 'rm -f "$staging"' EXIT
+    if printf 'v1\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "$backend" "$device" "$model_id" > "$staging" &&
+       chmod 0644 "$staging"; then
+        mv -f "$staging" "$status_dir/runtime" || :
+    fi
+)
+bind=127.0.0.1
 case "${1:-}" in
+    --compat-socket)
+        [ "$#" = 2 ] || exit 2
+        case "$2" in /run/agenticos-local-ai/strata/*/llama.sock) bind=$2 ;; *) exit 2 ;; esac
+        unset AGENTICOS_LOCAL_AI_ENGINE ;;
+    --register-runtime)
+        [ "$#" = 5 ] || exit 2
+        model_id=$5
+        register_backend "$2" "$3" "$4"
+        exit 0 ;;
     "") ;;
     --runtime-package)
         if supports_avx2; then
@@ -42,8 +65,8 @@ elif [ "$model_id" = qwen3-0.6b ]; then
     if [ "${memory:-0}" -ge 4194304 ]; then context=16384; fi
 fi
 set -- --model "$data/$directory/$file" --alias "$alias" \
-    --host 127.0.0.1 --port 17865 --api-key-file "$data/api-key" \
-    --ctx-size "$context" --batch-size "$batch" --ubatch-size "$ubatch" \
+    --host "$bind" --port 17865 --api-key-file "$data/api-key" \
+    --ctx-size "${LLAMA_ARG_CTX_SIZE:-$context}" \
     --parallel 1 --jinja --no-ui --cache-ram 128 --sleep-idle-seconds 180
 if [ "$runtime" = modern ]; then
     set -- "$@" --load-mode mmap
@@ -55,22 +78,40 @@ if [ "$runtime" = modern ]; then
         set -- "$@" --no-op-offload
     fi
 fi
-register_backend() (
-    pid=$1 backend=$2 device=$3
-    status_dir=/run/agenticos-local-ai
-    [ -d "$status_dir" ] || exit 0
-    started=$(awk '{sub(/^.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null) || exit 0
-    case "$started" in ''|*[!0-9]*) exit 0;; esac
-    staging=$(mktemp "$status_dir/runtime.XXXXXX") || exit 0
-    trap 'rm -f "$staging"' EXIT
-    if printf 'v1\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "$backend" "$device" "$model_id" > "$staging" &&
-       chmod 0644 "$staging"; then
-        mv -f "$staging" "$status_dir/runtime" || :
-    fi
-)
 run_accelerated() {
     backend=$1 device=$2
     shift 2
+    profile_batch=$batch profile_ubatch=$ubatch
+    # 依模型、後端、裝置與引擎回報的總容量選取已量測的組合。
+    description=${device_line#*: }
+    gpu=${description%% (*}
+    capacity=${description##* (}
+    capacity=${capacity%% MiB*}
+    case "$capacity" in ''|*[!0-9]*) capacity=0 ;; esac
+    if [ "$runtime" = modern ]; then
+        while IFS='|' read -r model engine name minimum maximum b ub mtp kv; do
+            [ "$model" = "$model_id" ] && [ "$engine" = "$backend" ] && [ "$name" = "$gpu" ] || continue
+            [ "$capacity" -ge "$minimum" ] && { [ "$maximum" = 0 ] || [ "$capacity" -le "$maximum" ]; } || continue
+            profile_batch=$b profile_ubatch=$ub
+            if [ "$mtp" != 0 ] && [ "${LLAMA_ARG_SPEC_TYPE:-draft-mtp}" = draft-mtp ]; then
+                set -- "$@" --spec-type draft-mtp --spec-draft-n-max "${LLAMA_ARG_SPEC_DRAFT_N_MAX:-$mtp}"
+            fi
+            if [ "$kv" != default ]; then
+                set -- "$@" --cache-type-k "${LLAMA_ARG_CACHE_TYPE_K:-$kv}" --cache-type-v "${LLAMA_ARG_CACHE_TYPE_V:-$kv}"
+            fi
+            break
+        done <<'PROFILES'
+inkling-2-mini|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|512|256|0|q8_0
+qwen4-35b-a3b|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|2048|1024|2|default
+inkling-2-mini|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|0|default
+qwen4-35b-a3b|vulkan|AMD Radeon 8060S Graphics|48000|0|1024|512|2|default
+PROFILES
+    fi
+    set -- "$@" --batch-size "${LLAMA_ARG_BATCH:-$profile_batch}" --ubatch-size "${LLAMA_ARG_UBATCH:-$profile_ubatch}"
+    if [ "$bind" != 127.0.0.1 ]; then
+        register_backend "$$" "$backend" "$device"
+        exec "$@"
+    fi
     "$@" &
     child=$!
     trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 0' HUP INT TERM
@@ -79,6 +120,13 @@ run_accelerated() {
     wait "$child" || result=$?
     trap - HUP INT TERM
     return "$result"
+}
+run_vulkan() {
+    if [ "$runtime" = modern ]; then
+        run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto
+    else
+        run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --n-gpu-layers 99
+    fi
 }
 list_device() {
     preference=$1
@@ -90,14 +138,39 @@ list_device() {
         list && $1 ~ ("^" backend "[0-9]+:$") {
             if (preference == "NVK" && $0 !~ /(NVIDIA|GeForce)/) next
             if (backend == "Vulkan" && tolower($0) ~ /(llvmpipe|lavapipe|swiftshader)/) next
-            sub(/:$/, "", $1); print $1; exit
+            sub(/^[[:space:]]+/, ""); print; exit
         }'
+}
+select_device() {
+    device_line=$(list_device "$@") && [ -n "$device_line" ] || return 1
+    device=${device_line%%:*}
 }
 
 cuda=/opt/agenticos/local-ai/cuda/run
-if [ "$runtime" = modern ] && [ "$(uname -m)" = x86_64 ] && [ -x "$cuda" ] &&
+strata=/opt/agenticos/local-ai/strata-models/$model_id
+setting=/etc/agenticos-local-ai/engines/$model_id
+if [ "$bind" = 127.0.0.1 ] && [ -r "$setting" ] && [ "$(cat "$setting")" = strata ] &&
+   [ -x "$strata/run" ] && [ -r "$strata/profile" ]; then
+    read -r installed_id backend < "$strata/profile"
+    device=
+    case "$backend" in
+        cuda) if [ -c /dev/nvidia-uvm ] && [ -x "$cuda" ]; then select_device CUDA "$cuda" || device=; fi ;;
+        hip) if [ -r /dev/kfd ] && [ -w /dev/kfd ]; then device=HIP0; fi ;;
+    esac
+    if [ -n "$device" ] && [ "$installed_id" = "$model_id" ]; then
+        "$strata/run" --http "$data/$directory/$file" "$alias" "$device" &
+        child=$!
+        trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 0' HUP INT TERM
+        rc=0
+        wait "$child" || rc=$?
+        trap - HUP INT TERM
+        [ "$rc" -ne 0 ] || exit 0
+        printf '%s\n' 'Strata 程序異常結束，使用系統預設引擎。' >&2
+    fi
+fi
+if [ "$(uname -m)" = x86_64 ] && [ -x "$cuda" ] &&
    [ -c /dev/nvidiactl ] && [ -c /dev/nvidia-uvm ]; then
-    if device=$(list_device CUDA "$cuda") && [ -n "$device" ]; then
+    if select_device CUDA "$cuda"; then
         printf '啟動 CUDA 推論後端 %s。\n' "$device" >&2
         run_accelerated cuda "$device" "$cuda" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
         printf '%s\n' 'CUDA 推論程序啟動失敗或異常退出，嘗試 Vulkan。' >&2
@@ -117,13 +190,9 @@ for card in /sys/class/drm/renderD*; do
     for icd in /usr/share/vulkan/icd.d/nouveau_icd*.json; do
         [ -r "$icd" ] || continue
         export VK_DRIVER_FILES="$icd"
-        if device=$(list_device NVK "$binary") && [ -n "$device" ]; then
+        if select_device NVK "$binary"; then
             vulkan_attempted=yes
-            if [ "$runtime" = modern ]; then
-                run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
-            else
-                run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --n-gpu-layers 99 && exit 0
-            fi
+            run_vulkan "$@" && exit 0
             printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
             unset VK_DRIVER_FILES
             break 2
@@ -131,11 +200,12 @@ for card in /sys/class/drm/renderD*; do
         unset VK_DRIVER_FILES
     done
 done
-if [ "$runtime" = modern ] && [ "$render_available" = yes ] && [ "$vulkan_attempted" = no ] &&
-   device=$(list_device Vulkan "$binary") && [ -n "$device" ]; then
+if [ "$render_available" = yes ] && [ "$vulkan_attempted" = no ] &&
+   select_device Vulkan "$binary"; then
     printf '啟動 Vulkan 推論後端 %s。\n' "$device" >&2
-    run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
+    run_vulkan "$@" && exit 0
     printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
 fi
 register_backend "$$" cpu none
-exec "$binary" "$@" --device none --n-gpu-layers 0
+exec "$binary" "$@" --device none --n-gpu-layers 0 \
+    --batch-size "${LLAMA_ARG_BATCH:-$batch}" --ubatch-size "${LLAMA_ARG_UBATCH:-$ubatch}"

@@ -70,6 +70,10 @@ static void read_saved(void) {
   if (!count) focus=SAVED_BACK;
   desktop_invalidate();
 }
+bool wifi_saved_has(const char *ssid) {
+  for (size_t i=0;i<count;++i) if (!strcmp(rows[i].name,ssid)) return true;
+  return false;
+}
 void wifi_saved_open(void) {
   wifi_saved_close();
   scroll = (struct ScrollBarInput){0};

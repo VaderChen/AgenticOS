@@ -1,8 +1,27 @@
 #undef NDEBUG
 #include "../linux/clipboard.h"
+#include "../kernel/messages.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+static unsigned history_calls, summary_calls;
+static void history_notice(uint32_t topic,uint64_t changes) {
+  assert(topic == DESKTOP_CONTENT_CHANGED && changes == DESKTOP_CLIPBOARD_ENTRIES);
+  ++history_calls;
+}
+static void summary_notice(uint32_t topic,uint64_t changes) {
+  assert(topic == DESKTOP_CONTENT_CHANGED && changes == DESKTOP_CLIPBOARD_SUMMARY);
+  ++summary_calls;
+}
+static void check_delivery(unsigned history,unsigned summary) {
+  const struct DesktopSubscription subscriptions[] = {
+    {DESKTOP_CONTENT_CHANGED,DESKTOP_CLIPBOARD_ENTRIES,history_notice},
+    {DESKTOP_CONTENT_CHANGED,DESKTOP_CLIPBOARD_SUMMARY,summary_notice},
+  };
+  desktop_messages_deliver(subscriptions,2);
+  assert(history_calls == history && summary_calls == summary);
+}
 
 static void check_pins(void) {
   clipboard_history_enable(true);
@@ -63,6 +82,7 @@ int main(void) {
 
   clipboard_history_enable(true);
   assert(clipboard_history_count() == 0);
+  check_delivery(1,1);
   for (unsigned i = 0; i <= CLIPBOARD_HISTORY_LIMIT; ++i) {
     char number[16];
     snprintf(number,sizeof number,"item %u",i);
@@ -70,7 +90,11 @@ int main(void) {
   }
   assert(clipboard_history_count() == CLIPBOARD_HISTORY_LIMIT);
   assert(!strcmp(clipboard_history_text(CLIPBOARD_HISTORY_LIMIT-1),"item 1"));
+  check_delivery(2,2);
   clipboard_copy("item 1");
+  check_delivery(3,2);
+  clipboard_copy("item 1");
+  check_delivery(3,2);
   assert(clipboard_history_count() == CLIPBOARD_HISTORY_LIMIT);
   assert(!strcmp(clipboard_history_text(0),"item 1"));
   assert(clipboard_history_restore(1));
@@ -78,6 +102,7 @@ int main(void) {
   clipboard_history_remove(0);
   assert(clipboard_history_count() == CLIPBOARD_HISTORY_LIMIT-1);
   assert(!clipboard_history_restore(CLIPBOARD_HISTORY_LIMIT));
+  check_delivery(4,3);
   clipboard_history_enable(false);
   assert(!clipboard_history_enabled() && clipboard_history_count() == 0);
   assert(clipboard_paste(pasted));

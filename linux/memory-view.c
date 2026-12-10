@@ -407,7 +407,7 @@ void memory_view_draw(int w,int h) {
         linux_icon(IC_CLOSE,clear.x+7,clear.y+2,16,DIM,0);
         control_hint(clear,T_hint_reset_field);
       }
-      label(count_x,107,size,strlen(view.note)>TEXT_BYTES ? 0x9e392f : DIM,1,w-10);
+      label(count_x,107,size,strlen(view.note)>TEXT_BYTES ? DANGER_INK : DIM,1,w-10);
       control_field(note.x,note.y,note.w,note.h,focused);
       int y = note.y+5, bottom = note.y+note.h-4;
       view.note_limit = wrap(18,0,w-21,view.note,1,0,INK)-(bottom-y);

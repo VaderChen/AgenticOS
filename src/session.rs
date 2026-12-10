@@ -8,7 +8,7 @@ use crate::{
     prompt_usage::ReplyUsage,
     responses::Model,
     status_code,
-    store::{ConversationAppearance, Message, PendingReply, Store},
+    store::{ConversationAppearance, HomeMode, Message, PendingReply, Store},
     valid_language,
     voice::Microphone,
     wire::{
@@ -465,16 +465,16 @@ impl Session {
         };
         let switched = self.store.desktop.current != id;
         self.cancel_recording()?;
-        if !self.store.desktop.advanced_home {
+        if self.store.desktop.home_mode() != HomeMode::Agent {
             self.store.update(|desktop| {
-                desktop.advanced_home = true;
+                desktop.set_home_mode(HomeMode::Agent);
                 desktop.current = id.into();
                 Ok(())
             })?;
         } else if switched {
             self.store.select_thread(id)?;
         }
-        self.wire.send(b'@', "advanced")?;
+        self.wire.send(b'@', HomeMode::Agent.wire())?;
         self.thread_page = position / self.thread_rows;
         self.open_thread_through((message > 0).then_some(message))?;
         self.threads()?;
@@ -523,14 +523,7 @@ impl Session {
             HOME_APPEARANCE,
             self.store.desktop.conversation_appearance.name(),
         )?;
-        self.wire.send(
-            b'@',
-            if self.store.desktop.advanced_home {
-                "advanced"
-            } else {
-                "simple"
-            },
-        )?;
+        self.wire.send(b'@', self.store.desktop.home_mode().wire())?;
         self.dock_snapshot.clear();
         self.sync_dock()?;
         self.open_thread()?;
@@ -706,7 +699,8 @@ impl Session {
         }
         if crate::workbench_apps::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT,
-                if id == crate::workbench_apps::PAINT { "paint" } else { "mail" })?;
+                match id { crate::workbench_apps::PAINT => "paint", crate::workbench_apps::CALENDAR => "calendar",
+                    crate::workbench_apps::WEATHER => "weather", _ => "mail" })?;
         }
         if let Some(view) = view {
             view.validate()?;
@@ -2017,7 +2011,7 @@ impl Session {
         Ok(())
     }
     fn temporary_playback(&mut self, action: &str) -> Result<()> {
-        if self.store.desktop.advanced_home || self.record_until.is_some() {
+        if self.store.desktop.home_mode() != HomeMode::Conversation || self.record_until.is_some() {
             return Ok(());
         }
         match action {
@@ -2051,7 +2045,8 @@ impl Session {
         Ok(())
     }
     fn voice(&mut self, language: &str, simple: bool) -> Result<()> {
-        if simple == self.store.desktop.advanced_home {
+        let expected = if simple { HomeMode::Conversation } else { HomeMode::Agent };
+        if self.store.desktop.home_mode() != expected {
             return Ok(());
         }
         if simple && (language == "stop") != self.record_until.is_some() {
@@ -2161,10 +2156,12 @@ impl Session {
                 self.cancel_recording()?;
                 self.refresh()?;
             }
-            b'@' if matches!(v.as_str(), "simple" | "advanced") => {
-                self.cancel_recording()?;
-                self.store.set_desktop_field(|desktop| &mut desktop.advanced_home, v == "advanced")?;
-                self.wire.send(b'@', v)?;
+            b'@' => {
+                if let Some(mode) = HomeMode::from_wire(v) {
+                    self.cancel_recording()?;
+                    self.store.set_home_mode(mode)?;
+                    self.wire.send(b'@', mode.wire())?;
+                }
             }
             b'M' => self.device = serde_json::from_str(v)?,
             b't' => {
@@ -2205,7 +2202,7 @@ impl Session {
             }
             b';' if v.is_empty() => {
                 self.wire.acknowledge_clear();
-                if !self.store.desktop.advanced_home {
+                if self.store.desktop.home_mode() == HomeMode::Conversation {
                     self.cancel_recording()?;
                     self.temporary = None;
                     self.wire.send(b'S', "ready")?;

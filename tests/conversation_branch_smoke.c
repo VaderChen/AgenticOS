@@ -79,7 +79,7 @@ static void pending_reply_search_smoke(void) {
     on_frame(CONVERSATION_EDIT_FRAME,"resume-search");
     render(NULL);
     assert(occlusion_hint_box(WIN_NONE,T_chat_pending_title).w == CONTROL_QUICK_WIDTH);
-    tap(thread_pending_box);
+    tap(thread_pending_box(agent_sidebar_width(WIDTH)));
     assert(window_focus() == WIN_QUICK_LAUNCH && quick_launch_title() == T_chat_pending_title);
     quick_launch_tick(hal.millis()+500);
     unsigned pending, all;
@@ -337,7 +337,15 @@ int main(int argc,char **argv) {
     on_frame('H',"");
     on_frame('B',"測試");
     on_frame('G',"zh-TW");
-    on_frame('@',"advanced");
+    const enum HomeMode modes[] = {HOME_DESKTOP,HOME_CONVERSATION,HOME_AGENT};
+    const char *tokens[] = {"desktop","simple","advanced"};
+    const char *titles[] = {"傳統桌面","對話模式","助理模式"};
+    for (unsigned i=0; i<MODE_COUNT; ++i) {
+        assert(desktop_menu_mode(i) == modes[i]);
+        assert(same(tr(desktop_mode_label(modes[i])),titles[i]));
+        on_frame('@',tokens[i]);
+        assert(desktop_mode() == modes[i]);
+    }
     if (getenv("AOS_PENDING_REPLY_SEARCH_SMOKE")) {
         pending_reply_search_smoke();
         return 0;
@@ -359,12 +367,14 @@ int main(int argc,char **argv) {
     unsigned branch_hints = 0;
     for (size_t i = 0; i < control_hint_count; ++i)
         if (control_hints[i].title == T_chat_branch_action) ++branch_hints;
-    assert(branch_hints == 1 && chat_scroll_button(area.w-24,true).x+CONTROL_QUICK_WIDTH < selected.x);
-    assert(export.x == selected.x+selected.w+CONTROL_QUICK_GAP && export.y == selected.y);
+    struct ControlRect copy_tool = chat_copy_button(area.w-24);
+    assert(branch_hints == 1 && copy_tool.x == selected.x+selected.w+CONTROL_QUICK_GAP);
+    assert(export.x == copy_tool.x+copy_tool.w+CONTROL_QUICK_GAP && export.y == selected.y);
     assert(occlusion_hint_box(WIN_NONE,T_conversation_export).x == area.x+export.x);
-    assert(thread_search_box.x == new_chat_box.x+new_chat_box.w+CONTROL_QUICK_GAP);
-    assert(thread_search_box.y == new_chat_box.y);
-    tap(thread_search_box);
+    struct ControlRect search = sidebar_action(agent_sidebar_width(area.w),false);
+    struct ControlRect create = sidebar_action(agent_sidebar_width(area.w),true);
+    assert(search.x+search.w < create.x && search.y == create.y && search.h == create.h);
+    tap(search);
     assert(window_focus() == WIN_QUICK_LAUNCH);
     window_close(WIN_QUICK_LAUNCH);
     tap(export);
@@ -449,11 +459,11 @@ int main(int argc,char **argv) {
         desktop_set_language(locale);
         render(NULL);
         assert(occlusion_hint_box(WIN_NONE,T_chat_branch_action).w == selected.w);
-        assert(chat_origin_button(SIDE+26,height-180).w < WIDTH/2);
+        assert(chat_origin_button(agent_sidebar_width(area.w)+26,chat_status_y(area.w,area.h)).w < WIDTH/2);
     }
     desktop_set_language(1);
     render(argc >= 3 ? argv[2] : NULL);
-    tap(chat_origin_button(SIDE+26,height-180));
+    tap(chat_origin_button(agent_sidebar_width(area.w)+26,chat_status_y(area.w,area.h)));
     assert(requests == 2 && ends_with(selection,"\tbranch\torigin\t7"));
     on_frame(CONVERSATION_EDIT_FRAME,"done\t2\tmissing");
     assert(chat_branch_available() && status_id == T_chat_branch_missing);

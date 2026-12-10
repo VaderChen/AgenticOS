@@ -1,0 +1,7 @@
+/* 代號同時供 CLI、原生桌面和系統 WebView 讀取。
+ * 欄位：NAME, id, title, radius, window_radius, dock_radius, bar_opacity,
+ *       ground, horizon, light, icon_style, desktop_layout, accent_length, dark */
+AOS_THEME(CLASSIC, classic, theme_classic, 8, 13, 18, 214, 8eb2cc, c4dae8, f6f1e6, 0, 1, 0, 0)
+AOS_THEME(WORKBENCH, workbench, theme_workbench, 6, 10, 10, 228, 121c2a, 24364d, d99b56, 1, 2, 28, 1)
+AOS_THEME(STUDIO, studio, theme_studio, 12, 16, 20, 224, f4dcd2, e5eee4, fcf7ef, 2, 3, 0, 0)
+AOS_THEME(MIDNIGHT, midnight, theme_midnight, 4, 6, 8, 236, 060e16, 0f2334, 00e5ff, 3, 4, 12, 1)

@@ -12,6 +12,7 @@ void webview_set_visible(bool visible);
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms);
 void webview_desktop_ready(void);
 void webview_set_reduced_motion(bool reduced);
+void webview_set_theme(unsigned preset);
 void webview_defer_prewarm(bool defer);
 int webview_descriptor(void);
 short webview_events(void);

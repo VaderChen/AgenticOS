@@ -4,6 +4,7 @@
 bool app_document_busy(void);
 void app_document_request(unsigned id,const char *request);
 void app_document_image_request(unsigned id,const char *request);
+void app_document_daily_request(unsigned id,const char *request,bool weather);
 void app_document_mail_request(unsigned id,const char *request);
 void app_document_open_path(unsigned id,const char *path,bool image);
 void app_document_poll(void);

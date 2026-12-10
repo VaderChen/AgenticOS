@@ -7,10 +7,10 @@ macOS 앱과 iPadOS 앱은 부팅 메뉴, 환경 관리자, ARM64 Linux 사용�
 ## 주요 기능
 
 - **AgenticOS ARM64 설치**를 선택하면 여러 환경을 만들고 각각 부팅할 수 있습니다. 각 환경의 `linux-root`, AgenticFS 데이터 볼륨, 대화 기록은 Application Support의 `AgenticOS/Environments/<UUID>` 아래에 저장됩니다. **전원 → 지금 종료**를 선택하면 Linux 세션을 닫고 환경 선택 메뉴로 돌아갑니다. 환경을 삭제할 때는 확인 대화상자가 표시됩니다.
-- Unicorn이 게스트 CPU 명령을 실행합니다. ELF 로더, Linux 시스템 호출 변환, 파일 경로 격리, `fbdev` 및 `evdev` 장치는 프로젝트에서 구현합니다. macOS에서는 AppKit이 프레임버퍼를 표시하고 키보드와 마우스 입력을 전달합니다. iPadOS에는 Python과 Unicorn TCI 인터프리터를 내장합니다. 그래픽 작업자 ABI를 통해 데스크톱 합성, 대화 화면의 빛 띠, 삼각형 장면을 Metal로 보냅니다. 호환 계층과 Metal은 픽셀 메모리를 공유합니다. Metal이 `fbdev` 갱신 결과를 표시하고 UIKit이 터치 입력을 전달합니다. [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [iOS에 Python 내장하기](https://docs.python.org/3.14/using/ios.html)
+- Unicorn이 게스트 CPU 명령을 실행합니다. ELF 로더, Linux 시스템 호출 변환, 파일 경로 격리, `fbdev` 및 `evdev` 장치는 프로젝트에서 구현합니다. macOS와 iPadOS는 그래픽 작업자 ABI를 통해 데스크톱 합성, 대화 화면의 빛 띠, 삼각형 장면을 Metal로 보냅니다. 호환 계층은 `fbdev` 화면을 표시하도록 Metal과 픽셀 메모리를 공유합니다. AppKit은 키보드와 마우스 입력을 전달하고 UIKit은 터치 입력을 전달합니다. [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [iOS에 Python 내장하기](https://docs.python.org/3.14/using/ios.html)
 - 테스트 범위에는 데스크톱 창, 대화 화면의 빛 띠, 콘솔 키보드·마우스 입력, 데이터 볼륨이 포함됩니다. Linux는 rtnetlink와 sysfs를 통해 유선 인터페이스 `eth0`을 찾습니다. Apple 네트워크 스택이 IPv4·IPv6의 TCP·UDP 소켓을 처리하고 DNS 및 조회 가능한 경로 정보를 제공합니다. 실제 Wi-Fi 및 유선 연결은 iPadOS가 관리합니다.
 - 데스크톱의 마이크 버튼과 도구 막대의 **음성 대화**는 기기 마이크를 사용합니다. iPadOS 26 및 macOS 26 이상에서는 처음 사용할 때 선택한 언어의 음성 리소스를 다운로드하면 이후 오프라인으로 인식할 수 있습니다. **답변 읽어주기**는 시스템 오디오 출력을 사용합니다. 범용 Linux 오디오 장치, 서비스 관리, 자식 프로세스, 전체 `agenticos --linux-desktop` 서비스는 개발 중입니다.
-- **모델 설정 → 로컬 AI**에서 기기 메모리에 맞는 GGUF 모델을 다운로드할 수 있습니다. 앱은 파일 크기와 SHA-256을 확인한 뒤 내장 llama.cpp로 추론합니다. Metal 지원 기기에서는 GPU를 사용합니다. 같은 기기의 환경들은 모델 가중치를 공유하며 대화 기록은 각 환경에 저장합니다.
+- **모델 설정 → 로컬 AI**에서 기기 메모리에 맞는 GGUF 모델을 다운로드할 수 있습니다. 앱은 파일 크기와 SHA-256을 확인한 뒤 내장 llama.cpp로 추론합니다. Metal 지원 기기에서는 GPU를 사용합니다. 같은 기기의 환경들은 모델 가중치를 공유하며 대화 기록은 각 환경에 저장합니다. 지원되는 모델은 같은 대화의 후속 질문에서 입력 앞부분이 일치하면 이미 처리한 토큰을 다시 사용합니다. 대화를 바꾸면 새 추론 컨텍스트를 만들고 앱이 백그라운드로 전환되면 캐시를 해제합니다.
 - 모델 설정에서 OpenAI 호환 `/v1/responses` API를 사용할 수 있습니다. 원격 연결은 HTTPS를 사용하며 Mac에서 실행하는 로컬 서버에는 `http://127.0.0.1`로 연결할 수 있습니다. API 키는 실행 중인 프로세스의 메모리에만 보관합니다.
 - 모델이 `linux_uname`을 호출하면 Swift 런타임이 설치된 정적 ARM64 ELF를 로드합니다. 도구에 필요한 A64 명령과 Linux ABI의 `uname`, `write`, `exit`를 처리하고 결과를 모델에 반환합니다. [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 시스템 호출 규약](https://man7.org/linux/man-pages/man2/syscall.2.html)
 
@@ -26,13 +26,13 @@ xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
 open .build/mac-arm64/Build/Products/Debug/AgenticOS.app
 ```
 
-준비 스크립트는 `VERSION`이 가리키는 OTA ARM64 릴리스 디렉터리와 `build/host/installer/trust/package.rsa.pub`를 사용합니다. 저장소와 신뢰 경로는 `AGENTICOS_ARM64_REPOSITORY` 및 `AGENTICOS_APK_TRUST`로 변경할 수 있습니다. 스크립트는 Unicorn을 준비하고 Meson, Ninja, OpenSSL, zstd로 `apk-tools`를 빌드합니다. 앱은 `/usr/bin/python3`로 내장 사용자 공간 런타임을 불러옵니다. Zig가 별도 경로에 있으면 Xcode에서 `AGENTICOS_ZIG`를 설정합니다.
+준비 스크립트는 `VERSION`이 가리키는 OTA ARM64 릴리스 디렉터리와 `build/host/installer/trust/package.rsa.pub`를 사용합니다. 저장소와 신뢰 경로는 `AGENTICOS_ARM64_REPOSITORY` 및 `AGENTICOS_APK_TRUST`로 변경할 수 있습니다. 스크립트는 Unicorn을 준비하고 Meson, Ninja, OpenSSL, zstd로 `apk-tools`를 빌드합니다. macOS 앱은 빌드에 사용한 Xcode의 Python3 프레임워크를 연결하고 내장 사용자 공간 런타임을 같은 프로세스에서 불러옵니다. Zig가 별도 경로에 있으면 Xcode에서 `AGENTICOS_ZIG`를 설정합니다.
 
 환경 설치 후 목록에서 **시작**을 누릅니다. Linux 데스크톱에서 `F9`를 누르면 AgenticOS 콘솔이 열립니다. 최소 배포 대상은 iPadOS 17과 macOS 14입니다.
 
 ## 실제 iPad에서 실행
 
-`apple-app/`에서 `sh Scripts/prepare-ipad-userland.sh`를 실행합니다. 스크립트가 지정된 버전의 내장 Python, AArch64 전용 Unicorn 인터프리터, 검증된 ARM64 Linux 데이터를 준비합니다. 개발자 모드를 켠 등록 기기를 사용하고 아래의 DEVICE_ID와 TEAM_ID를 실제 기기 ID와 개발 팀 ID로 바꿉니다.
+`apple-app/`에서 `sh Scripts/prepare-ipad-userland.sh`를 실행합니다. 스크립트가 지정된 버전의 내장 Python, AArch64 전용 Unicorn 인터프리터, 검증된 ARM64 Linux 데이터를 준비합니다. iPad용 엔진은 링크 시 ThinLTO를 사용해 컴파일러가 인터프리터와 네이티브 함수 간의 호출을 소스 파일 경계를 넘어 최적화할 수 있도록 합니다. 개발자 모드를 켠 등록 기기를 사용하고 아래의 DEVICE_ID와 TEAM_ID를 실제 기기 ID와 개발 팀 ID로 바꿉니다. 새 릴리스를 준비할 때 스크립트는 이전에 검증한 데스크톱 ELF를 로컬 빌드 캐시에 보관합니다. 앱은 실행 파일의 SHA-256에 맞는 가속 정보를 선택하므로 기존 환경에서도 설치된 데스크톱 버전을 계속 사용할 수 있습니다.
 
 ```sh
 xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
@@ -50,21 +50,31 @@ Xcode에서 iPad를 선택한 다음 **Run**을 눌러 앱을 설치하고 열 �
 
 ## 화면 표시 및 성능 진단
 
-macOS와 iPadOS는 데스크톱을 시작할 때 표시 영역을 물리 픽셀로 환산하고, 같은 크기를 프레임버퍼와 마우스·터치 좌표 변환에 사용합니다. ARM64 및 x64 PC는 Linux 프레임버퍼가 보고한 디스플레이 모드를 사용합니다. 세 경로 모두 동일한 논리 배율 규칙을 적용해 조작 요소의 크기를 유지합니다. 실행 중 창 크기를 바꾸면 현재 화면이 비율에 맞게 조정되며 다음 부팅 때 Linux가 새 프레임버퍼 모드를 읽습니다.
+macOS와 iPadOS는 데스크톱을 시작할 때 표시 영역을 물리 픽셀로 환산하고, 같은 크기를 프레임버퍼와 마우스·터치 좌표 변환에 사용합니다. ARM64 및 x64 PC는 Linux 프레임버퍼가 보고한 디스플레이 모드를 사용합니다. 세 경로 모두 동일한 논리 배율 규칙을 적용해 조작 요소의 크기를 유지합니다. 실행 중 창 크기를 바꾸면 현재 화면이 비율에 맞게 조정되며 다음 부팅 때 Linux가 새 프레임버퍼 모드를 읽습니다. iPad에서는 창이 표시된 화면의 `nativeScale`로 Linux 프레임버퍼, 부팅 애니메이션, Metal 출력 크기를 정합니다. 디스플레이 공간을 넓히는 모드에서도 전체 화면 데스크톱은 패널의 기본 해상도로 그립니다.
 
 iPad 앱은 `CADisplayLink`가 보고한 화면 주사율을 `fbdev`에 전달합니다. 대화 화면의 빛 띠를 30 Hz로 갱신하는 릴리스에서는 호환 계층이 ELF와 스케줄링 명령을 확인한 뒤 다음 프레임을 화면 주기에 맞춥니다. 픽셀 쓰기 함수도 일치하면 Apple CPU가 빛 띠의 픽셀을 직접 기록합니다. 두 최적화는 서명된 앱에서 제공하며 설치된 Linux ELF는 원본을 유지합니다.
 
-iPad의 Metal 경로와 PC의 Vulkan 경로는 빛 띠의 밝은 선을 패널 픽셀 단위로 샘플링하고 서브픽셀 혼합으로 대각선과 곡선의 계단 현상을 줄입니다. Linux 마스크 버퍼 용량이 충분하면 Apple CPU가 마스크를 재구성하며 창에 가려진 영역을 보존합니다. `native_orb_mask`은 마스크 재구성 시간을, `ipad_native_orb_blit`의 `ribbon_frames`는 픽셀 단위로 그린 프레임 수를 기록합니다.
+iPad의 Metal 경로와 PC의 Vulkan 경로는 빛 띠의 밝은 선을 패널 픽셀 단위로 샘플링하고 서브픽셀 혼합으로 대각선과 곡선의 계단 현상을 줄입니다. Linux 마스크 버퍼 용량이 충분하면 Apple CPU가 마스크를 재구성하며 창에 가려진 영역을 보존합니다. `native_orb_mask`은 마스크 재구성 시간을, `ipad_native_orb_blit`의 `ribbon_frames`는 픽셀 단위로 그린 프레임 수를 기록합니다. iPad의 Metal 셰이더는 같은 논리 열의 픽셀끼리 빛 띠의 위상과 색상을 공유하고 패널 픽셀마다 두 개의 서브픽셀 샘플을 혼합합니다.
 
-전체 데스크톱을 다시 그릴 때 릴리스 명령과 메모리 범위 검사를 통과한 빛 띠 마스크는 Apple CPU가 행 단위로 채웁니다. `native_bulk_memory operation=glow_fill`에서 처리 횟수와 바이트 수를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1`를 설정하면 이 최적화를 끄고 동일한 해상도와 재생 시간에서 프레임 간격을 비교할 수 있습니다.
+전체 데스크톱을 다시 그릴 때 릴리스 명령과 메모리 범위 검사를 통과한 빛 띠 마스크는 Apple CPU가 행 단위로 채웁니다. `native_bulk_memory operation=glow_fill`에서 처리 횟수와 바이트 수를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1`를 설정하면 이 최적화를 끄고 동일한 해상도와 재생 시간에서 프레임 간격을 비교할 수 있습니다. 컴파일러가 생성한 벡터 루프의 명령이 일치하면 Apple CPU가 여러 행을 한 번에 채웁니다. `vector_rows_0` 등의 카운터가 호출 횟수와 바이트 수를 기록합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1`을 설정하면 사각형과 벡터 행 채우기 가속을 함께 끌 수 있습니다.
 
-릴리스의 `memcpy` 및 `memset` 명령이 일치하고 메모리 권한과 범위가 맞으면 Apple CPU가 대량 연산을 처리합니다. `desktop.log`의 `native_bulk_memory`에 호출 횟수와 바이트 수가 기록됩니다. 입력 대기 중에는 터치나 키 입력이 데스크톱을 깨우며 Linux의 대기 기한을 따릅니다. Metal이 최신 프레임버퍼를 다 읽으면 호환 계층은 변경된 512바이트 블록만 제자리에서 갱신합니다. GPU가 읽는 중이면 다른 빈 버퍼를 사용합니다. `ipad_frame_transfer`에서 실제 복사량과 전체 프레임 복사 기준값을 확인할 수 있습니다.
+릴리스의 `memcpy` 및 `memset` 명령이 일치하고 메모리 권한과 범위가 맞으면 Apple CPU가 대량 연산을 처리합니다. `desktop.log`의 `native_bulk_memory`에 호출 횟수와 바이트 수가 기록됩니다. 입력 대기 중에는 터치나 키 입력이 데스크톱을 깨우며 Linux의 대기 기한을 따릅니다. iPad에서 Linux는 Metal 공유 메모리에 직접 씁니다. fbdev가 화면을 전환할 때마다 GPU가 픽셀을 비교해 사용 가능한 표시 버퍼를 갱신합니다. 같은 화면은 다시 표시하지 않습니다. Metal 스냅샷을 사용할 수 없으면 CPU가 처리합니다. 데스크톱 성능 측정을 켜면 `ipad_frame_snapshot`에 GPU 스냅샷 횟수, 전송 경과 시간, 호출 스레드의 CPU 시간이 기록됩니다. `ipad_frame_transfer`의 `bytes`는 CPU가 복사한 바이트 수입니다. Linux 그래픽 작업 프로세스는 공유 Metal 버퍼를 매핑하고 마지막 매핑 구간을 해제할 때까지 그리기 요청에 재사용합니다. `ipad_metal_transfer`는 할당 횟수, 공유 버퍼 사용 횟수와 임시 바인딩 횟수를 기록합니다.
 
 Linux가 클리핑과 안티앨리어싱 데이터 갱신을 마친 뒤 명령과 메모리 범위가 일치하면 Apple CPU가 사각형 영역을 여러 픽셀 행 단위로 채웁니다. `native_bulk_memory operation=rectangle_fill`은 처리 범위를 기록합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1`를 설정하고 같은 드래그 테스트를 실행하면 이 최적화의 효과를 비교할 수 있습니다.
 
 명령을 확인한 뒤 단일 픽셀·4분면 안티앨리어싱 혼합과 상태 표시줄 채우기를 Apple CPU에서 수행합니다. Linux는 클리핑, 레이어 색상 샘플링, 에지 인덱스 할당을 담당합니다. `native_bulk_memory`에 `coverage_pixel`, `coverage_quadrants`, `status_fill` 횟수가 기록됩니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_DESKTOP_BLEND=1`를 설정하면 세 경로를 끄고 드래그 테스트를 비교할 수 있습니다.
 
-글꼴을 그릴 때 Linux 데스크톱의 클리핑과 색상 채널 순서를 유지합니다. 명령과 메모리 검사를 통과한 행은 NEON이 한 번에 8픽셀씩 혼합합니다. 아래 레이어의 색이 필요한 행은 기존 데스크톱 경로를 사용합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_GLYPH_ROW=1`로 드래그 테스트를 다시 실행해 비교할 수 있습니다. `desktop.log`의 `operation=glyph_row`에 처리한 행 수와 바이트 수가 기록됩니다.
+ARM64에서는 NEON이 네 분면의 피복률과 색상 채널을 병렬로 계산하며 기존 정수 반올림을 유지합니다. 앱의 `LinuxUserland/OrbBlitter.json`을 [분면 테스트](Scripts/coverage-quadrants-smoke.py)에 전달하면 배포판 ARM64 명령의 결과와 픽셀별로 비교할 수 있습니다.
+
+글꼴을 그릴 때 Linux 데스크톱의 클리핑과 색상 채널 순서를 유지합니다. 명령과 메모리 검사를 통과한 행은 NEON이 한 번에 8픽셀씩 혼합합니다. 아래 레이어의 색이 필요한 행은 기존 데스크톱 경로를 사용합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_GLYPH_ROW=1`로 드래그 테스트를 다시 실행해 비교할 수 있습니다. `desktop.log`의 `operation=glyph_row` 및 `operation=bold_glyph_row`에 처리한 행 수와 바이트 수가 기록됩니다. 굵은 획이 겹치면 Apple CPU가 게스트와 같은 순서로 두 번 혼합하고 각 단계의 반올림을 유지합니다. 가장자리 타일 갱신이나 이미지 레이어 조회가 필요한 행은 게스트가 처리합니다.
+
+캐시에 없는 글리프의 윤곽선이 릴리스 명령과 메모리 검사를 통과하면 Apple CPU가 래스터화합니다. 글리프 분석과 캐시는 계속 Linux가 담당합니다. `desktop.log`의 `operation=font_raster`에 실행 횟수가 기록됩니다. `AGENTICOS_INTERPRETED_FONT_RASTER=1`로 기존 경로와 비교할 수 있습니다.
+
+번들 TrueType 글꼴의 게스트 글리프 인덱스, 윤곽선, 복합 글리프 구성 요소를 대조한 뒤 Apple CPU에서 윤곽선 해석과 래스터화를 수행합니다. 실행 횟수는 `operation=font_bitmap`에 기록됩니다. `AGENTICOS_INTERPRETED_FONT_BITMAP=1`로 래스터화만 가속했을 때와 비교할 수 있습니다.
+
+Apple CPU가 아이콘 획의 Linux 8 × 8 커버리지 마스크를 갱신하고 둥근 모서리와 아이콘의 가장자리 타일을 조회합니다. 타일 할당과 갱신은 Linux가 처리합니다. `desktop.log`의 `operation=icon_stroke`와 `operation=edge_slot`에서 실행 횟수를 확인할 수 있습니다. `AGENTICOS_INTERPRETED_ICON_STROKE=1` 및 `AGENTICOS_INTERPRETED_EDGE_SLOT=1`로 기존 경로와 비교할 수 있습니다.
+
+명령이 일치하고 기존 타일과 기록 공간이 충분하면 Apple CPU가 기본 픽셀과 네 사분면을 한 번에 혼합합니다. 할당은 Linux가 처리합니다. `desktop.log`의 `operation=coverage_tail`에 실행 횟수가 기록됩니다. `AGENTICOS_INTERPRETED_COVERAGE_TAIL=1`로 통합 경로를 끌 수 있습니다.
 
 이미 할당한 안티앨리어싱 에지 데이터를 지울 때는 메모리 권한과 범위를 확인한 블록을 Apple CPU가 일괄 처리할 수 있습니다. `desktop.log`의 `operation=edge_clear`를 확인하고 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1`로 인터프리터 경로와 비교합니다.
 
@@ -72,7 +82,19 @@ Linux가 클리핑과 안티앨리어싱 데이터 갱신을 마친 뒤 명령�
 
 `testConversationFramePacing`은 대화 모드로 전환하고 빛 띠를 캡처합니다. 종료 후 해당 환경의 `desktop.log`에서 `ipad_drawable_presented`의 실제 표시 시각과 Metal 합성 통계를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_PACING_SECONDS=65`로 측정을 65초로 연장하거나 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1`로 소프트웨어 합성 기준을 측정합니다. Linux 그래픽 진단은 작업자를 `renderer=vulkan`으로 표시합니다. 실제 백엔드는 `Apple Metal` 장치 이름과 `ipad_metal_composition`에서 확인합니다.
 
-iPad의 64비트 TCI 인터프리터는 연속된 레지스터로 네이티브 함수에 인수를 전달하며 호출 후에도 필요한 레지스터 값을 유지합니다. 연속된 상수 로드 뒤에 함수 호출이나 메모리 쓰기가 오면 인터프리터가 이 명령들을 함께 처리합니다. Linux 시스템 호출은 호출 번호와 인수 6개를 한 번에 읽습니다. 그래픽 콜백도 각자의 레지스터 버퍼를 재사용합니다. macOS에서 검증할 때는 Unicorn 바인딩을 설치한 Python을 사용하고 `LIBUNICORN_PATH`를 같은 소스로 빌드한 macOS ARM64 TCI 라이브러리 디렉터리로 지정합니다. 테스트는 SIMD 테이블 조회, 뺄셈 콜백, 시간 분할 전후의 연산 결과와 메모리 오류 후 재개 위치를 확인합니다. [네이티브 함수 호출 테스트](Scripts/tci-call-smoke.py)
+iPad의 64비트 TCI 인터프리터는 연속된 레지스터로 네이티브 함수에 인수를 전달하며 호출 후에도 필요한 레지스터 값을 유지합니다. 연속된 상수 로드 뒤에 함수 호출이나 메모리 쓰기가 오면 인터프리터가 이 명령들을 함께 처리합니다. 변환 시 모든 인수가 정해져 있으면 인터프리터가 바이트코드에 인수를 정렬해 저장하고 Apple CPU가 직접 읽습니다. 블록 단위로 명령 수를 차감하며 시간 할당량이 끝난 게스트 명령에서 실행을 재개합니다. Linux 시스템 호출은 호출 번호와 인수 6개를 한 번에 읽습니다. 그래픽 콜백도 각자의 레지스터 버퍼를 재사용합니다. macOS에서 검증할 때는 Unicorn 바인딩을 설치한 Python을 사용하고 `LIBUNICORN_PATH`를 같은 소스로 빌드한 macOS ARM64 TCI 라이브러리 디렉터리로 지정합니다. 테스트는 SIMD 테이블 조회, 뺄셈 콜백, 시간 분할 전후의 연산 결과와 메모리 오류 후 재개 위치를 확인합니다. [네이티브 함수 호출 테스트](Scripts/tci-call-smoke.py)
+
+ARM64 인터프리터는 현재 매핑과 권한을 확인한 뒤 쓰기 가능한 일반 데이터 페이지에 직접 씁니다. 페이지 경계를 넘는 쓰기, 읽기 전용 또는 실행 가능한 매핑, 스냅샷 및 감시 중인 쓰기는 전체 메모리 처리 경로를 사용합니다. [데이터 페이지 테스트](Scripts/tci-ram-smoke.py)
+
+iPad의 그리기 콜백은 현재 ARM64 범용 레지스터를 직접 읽습니다. 네이티브 메모리 연산은 실행 상태를 복원한 뒤에도 접근할 때마다 SCTLR_EL1의 주소 변환 및 정렬 설정을 확인합니다.
+
+64비트 인터프리터는 조건 선택, 부호 있는 비트 필드와 부호 없는 비트 필드 추출, 반전된 피연산자와의 AND 및 OR를 각각 하나의 내부 명령으로 Apple CPU에서 실행합니다. Apple ARM64 릴리스 빌드는 읽기 전용 점프 테이블에서 명령 처리기를 선택하고 32비트 및 64비트 레지스터 값이 0인지 직접 검사합니다. [ARM64 연산 테스트](Scripts/tci-alu-smoke.py)
+
+플래그를 설정하는 ARM64의 즉시값 및 시프트 레지스터 덧셈과 뺄셈은 한 인터프리터 명령으로 결과와 NZCV를 갱신합니다. 인접한 CPU 상태 연산도 함께 처리하며 분기, 단일 단계 실행, 타임 슬라이스의 명령 위치를 유지합니다.
+
+일반 RAM의 한 페이지 안에서 정렬된 ARM64 범용 레지스터 쌍은 Apple CPU가 인터프리터 명령 하나로 읽고 씁니다. 장치 메모리, 페이지 경계를 넘는 접근 및 스냅샷에는 기존 메모리 처리 경로를 사용합니다. 한 페이지에서 주소가 연속으로 증가하거나 감소하면 최대 여덟 쌍이 메모리 검사를 한 번만 수행합니다. [레지스터 쌍 테스트](Scripts/tci-pair-smoke.py)
+
+Apple TCI 인터프리터는 인스턴스마다 바이트코드용 주소 공간을 기본 64 MiB 예약합니다. 예약이 실패하면 기본 크기를 줄여 재시도하며, 그래도 실패하면 메모리 부족 오류를 반환합니다. [다중 인스턴스 테스트](Scripts/tci-buffer-smoke.py)
 
 ## Linux 그래픽 API와 Metal
 

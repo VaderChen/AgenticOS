@@ -12,7 +12,25 @@ use std::{
 
 const BACKGROUND: u32 = 0x26384b;
 const LIMIT: usize = 8 * 1024 * 1024;
-const USAGE: &str = "用法 agenticos --wallpaper status [--json] | color '#RRGGBB' | image 路徑 [fill|fit] | layout fill|fit | default | show | open";
+const VIDEO_PATH_LIMIT: usize = 4096;
+const USAGE: &str = "用法 agenticos --wallpaper status [--json] | motion [on|off] | color '#RRGGBB' | image 路徑 [fill|fit] | video 路徑 [fill|fit] | layout fill|fit | default | show | open";
+
+fn wallpaper_motion() -> Result<bool> {
+    let path = layout_storage::location("wallpaper-motion")?;
+    match layout_storage::load(&path, 4)?.as_deref() {
+        None | Some(b"on\n") => Ok(true),
+        Some(b"off\n") => Ok(false),
+        _ => bail!("動態桌布設定無效"),
+    }
+}
+
+fn set_wallpaper_motion(value: &OsStr) -> Result<()> {
+    ensure!(value == "on" || value == "off", USAGE);
+    layout_storage::save(
+        &layout_storage::location("wallpaper-motion")?,
+        if value == "on" { b"on\n" } else { b"off\n" },
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModeKind {
@@ -20,6 +38,8 @@ enum ModeKind {
     Color,
     Fill,
     Fit,
+    VideoFill,
+    VideoFit,
 }
 
 impl ModeKind {
@@ -29,11 +49,25 @@ impl ModeKind {
             Self::Color => "color",
             Self::Fill => "fill",
             Self::Fit => "fit",
+            Self::VideoFill => "video-fill",
+            Self::VideoFit => "video-fit",
         }
     }
 
     fn image(self) -> bool {
         matches!(self, Self::Fill | Self::Fit)
+    }
+
+    fn video(self) -> bool {
+        matches!(self, Self::VideoFill | Self::VideoFit)
+    }
+
+    fn as_video(self) -> Self {
+        if self == Self::Fit {
+            Self::VideoFit
+        } else {
+            Self::VideoFill
+        }
     }
 }
 
@@ -90,13 +124,18 @@ impl Profile {
             Some("color") => ModeKind::Color,
             Some("fill") => ModeKind::Fill,
             Some("fit") => ModeKind::Fit,
+            Some("video-fill") => ModeKind::VideoFill,
+            Some("video-fit") => ModeKind::VideoFit,
             _ => bail!("桌布配置無效"),
         };
         let color = color(fields.next().context("缺少桌布色碼")?)?;
         ensure!(
-            fields.next().is_none() && mode.image() != picture.is_empty(),
+            fields.next().is_none() && (mode.image() || mode.video()) != picture.is_empty(),
             "桌布設定無效"
         );
+        if mode.video() {
+            validate_video_path(picture)?;
+        }
         Ok(Self {
             mode,
             color,
@@ -121,9 +160,40 @@ impl Profile {
             }),
             [action, value] if action == "layout" => {
                 let mut profile = Self::load(path)?;
-                ensure!(profile.mode.image(), "請先選擇桌布圖片");
-                profile.mode = layout(value)?;
+                ensure!(
+                    profile.mode.image() || profile.mode.video(),
+                    "請先選擇桌布檔案"
+                );
+                let requested = layout(value)?;
+                profile.mode = if profile.mode.video() {
+                    requested.as_video()
+                } else {
+                    requested
+                };
                 Ok(profile)
+            }
+            [action, source, rest @ ..] if action == "video" && rest.len() <= 1 => {
+                let mode = rest
+                    .first()
+                    .map(|value| layout(value))
+                    .transpose()?
+                    .unwrap_or(ModeKind::Fill);
+                let source = std::path::absolute(source)?;
+                let file = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&source)?;
+                ensure!(
+                    file.metadata()?.is_file(),
+                    "動態桌布來源必須是本機的一般檔案"
+                );
+                let picture = source.as_os_str().as_encoded_bytes().to_vec();
+                validate_video_path(&picture)?;
+                Ok(Self {
+                    mode: mode.as_video(),
+                    color: BACKGROUND,
+                    picture,
+                })
             }
             [action, source, rest @ ..] if action == "image" && rest.len() <= 1 => {
                 let mode = rest
@@ -187,6 +257,14 @@ impl Profile {
     }
 }
 
+fn validate_video_path(path: &[u8]) -> Result<()> {
+    ensure!(
+        path.starts_with(b"/") && path.len() < VIDEO_PATH_LIMIT && !path.contains(&0),
+        "動態桌布的本機檔案路徑無效"
+    );
+    Ok(())
+}
+
 fn mutate<T>(
     path: &Path,
     args: &[OsString],
@@ -230,6 +308,13 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
         [] => println!("{USAGE}"),
         [action] if action == "--help" => println!("{USAGE}"),
         [action] if action == "show" || action == "open" => notify(action.as_encoded_bytes())?,
+        [action] if action == "motion" => {
+            println!("{}", if wallpaper_motion()? { "on" } else { "off" });
+        }
+        [action, value] if action == "motion" => {
+            set_wallpaper_motion(value)?;
+            let _ = notify(b"reload");
+        }
         [action, flags @ ..] if action == "status" && (flags.is_empty() || flags == ["--json"]) => {
             let profile = Profile::load(&path)?;
             let mode = profile.mode.name();
@@ -237,7 +322,10 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             if flags.is_empty() {
                 println!("{mode}\t{color}");
             } else {
-                println!("{}", serde_json::json!({"mode": mode, "color": color}));
+                println!(
+                    "{}",
+                    serde_json::json!({"mode": mode, "color": color, "motion": wallpaper_motion()?})
+                );
             }
         }
         _ => {
@@ -256,40 +344,49 @@ pub(super) fn worker(args: Vec<OsString>) -> Result<()> {
     ensure!(width <= 1920 && height <= 1200, "桌布畫布超出系統上限");
     let path = layout_storage::location("wallpaper")?;
     let describe = |profile: &mut Profile| {
-        let pixels = if operation.is_empty() {
-            profile.render(width, height)?
+        let pixels = profile.render(width, height)?;
+        let video = if profile.mode.video() {
+            std::mem::take(&mut profile.picture)
         } else {
+            Vec::new()
+        };
+        Ok((profile.mode, profile.color, pixels, video))
+    };
+    let (mode, color, pixels, video) = if let [action, value] = operation
+        && action == "motion"
+    {
+        let payload = describe(&mut Profile::load(&path)?)?;
+        set_wallpaper_motion(value)?;
+        payload
+    } else if operation.is_empty() {
+        describe(&mut Profile::load(&path)?)?
+    } else {
+        mutate(&path, operation, |profile| {
             // 寫入前先檢查生成結果，並保留待寫入的圖片。
             let mut render = Profile {
                 mode: profile.mode,
                 color: profile.color,
                 picture: profile.picture.clone(),
             };
-            render.render(width, height)?
-        };
-        Ok((profile.mode, profile.color, pixels))
-    };
-    let (mode, color, pixels) = if operation.is_empty() {
-        describe(&mut Profile::load(&path)?)?
-    } else {
-        mutate(&path, operation, describe)?
+            describe(&mut render)
+        })?
     };
     let mut out = BufWriter::new(io::stdout().lock());
     let dimensions = if mode.image() {
         (width, height)
+    } else if mode.video() {
+        (video.len() as u32, 0)
     } else {
         (0, 0)
     };
-    writeln!(
-        out,
-        "W\t{}\t{color:06x}\t{}\t{}",
-        mode.name(),
-        dimensions.0,
-        dimensions.1
-    )?;
+    let (w, h) = dimensions;
+    // 維持動態預設值的原始標頭，讓舊版桌面仍可讀取。
+    let suffix = if wallpaper_motion()? { "" } else { "\t0" };
+    writeln!(out, "W\t{}\t{color:06x}\t{w}\t{h}{suffix}", mode.name())?;
     if let Some(pixels) = pixels {
         image_preview::write_pixels(&pixels, &mut out)?;
     }
+    out.write_all(&video)?;
     out.flush()?;
     Ok(())
 }

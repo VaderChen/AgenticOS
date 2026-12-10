@@ -33,7 +33,16 @@ release=$(printf '%s' "$version" | sed 's/ build /-build./')
 stem=$(printf '%s' "$version" | sed 's/ build /./')
 repository="${AGENTICOS_ARM64_REPOSITORY:-$source_root/dist/OTA/releases/$release/repository/aarch64}"
 trust="${AGENTICOS_APK_TRUST:-$source_root/build/host/installer/trust}"
-desktop="$repository/agenticos-desktop-$stem-r0.apk"
+# 同版號的桌面修正使用 APK 修訂號，取數值最大的已簽章版本。
+desktop=
+latest=-1
+for package in "$repository/agenticos-desktop-$stem-r"*.apk; do
+    [ -f "$package" ] || continue
+    revision=${package##*-r}
+    revision=${revision%.apk}
+    case "$revision" in ''|*[!0-9]*) continue ;; esac
+    if [ "$revision" -gt "$latest" ]; then latest=$revision; desktop=$package; fi
+done
 set -- "$repository"/agenticos-fonts-*.apk
 test -f "$desktop" && test "$#" -eq 1 && test -f "$1"
 fonts=$1

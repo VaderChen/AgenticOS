@@ -33,6 +33,8 @@
 #include "git-view.h"
 #include "print-view.h"
 #include "desktop-open.h"
+#include "desktop-folder.h"
+#include "theme-runtime.h"
 #include "surface.h"
 #include "wallpaper.h"
 #include "screenshot.h"
@@ -99,9 +101,15 @@ static size_t magnifier_capacity;
 
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
-static bool host_fullscreen;
+static bool resizable_panel, tablet_panel, host_fullscreen;
+/* 只用於實作此協定的 fbdev。實體裝置仍以標準 fbdev 路徑運作。 */
+struct PendingPanel { uint32_t width, height; };
+#define FBIO_AGENTICOS_PENDING _IOR('F', 0xe2, struct PendingPanel)
+#define FBIO_AGENTICOS_FINISH _IOW('F', 0xe3, uint32_t)
 #define FBIO_AGENTICOS_HOST_FULLSCREEN _IO('F', 0xe4)
 bool linux_host_fullscreen_supported(void) { return host_fullscreen; }
+enum { PENDING_PANEL_OFFSET = 4096 };
+static void apply_pending_panel(uint64_t current);
 enum InputKeyState {
   INPUT_KEY_UP, INPUT_KEY_FORWARDED, INPUT_KEY_MOUSE, INPUT_KEY_WAITING, INPUT_KEY_REJECTED,
   INPUT_KEY_MODIFIER, INPUT_KEY_CHORD
@@ -155,11 +163,17 @@ static struct {
   uint64_t launch, splash, desktop, vulkan;
   enum DisplayFrame first_renderer;
 } startup;
+static struct FrameSpec panel_frame(void) {
+  return (struct FrameSpec){.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
+}
+bool linux_surface_uses_edge_patches(void) {
+  const struct FrameSpec frame = panel_frame();
+  unsigned sx, sy;
+  return graphics_edge_scale(&frame,&sx,&sy);
+}
 const uint32_t *linux_surface_edge_baseline(void) {
-  unsigned w=angle%180?var.yres:var.xres, h=angle%180?var.xres:var.yres;
   if (force_present || !previous.screen || previous.width!=screen.width ||
-      previous.height!=screen.height || !screen.width || !screen.height || !w || !h ||
-      w%(2*screen.width) || h%(2*screen.height)) return NULL;
+      previous.height!=screen.height || !linux_surface_uses_edge_patches()) return NULL;
   return previous.screen;
 }
 void linux_surface_edge_damage(const struct DamageRegions *logical) {
@@ -443,7 +457,9 @@ static void idle(void) {
          HARDWARE_QUERY = HARDWARE_EVENTS + 1, FILE_THUMBNAILS = HARDWARE_QUERY + 1,
          POWER_PROFILE = FILE_THUMBNAILS + 1, FILE_BACKGROUND = POWER_PROFILE + 1,
          WALLPAPER = FILE_BACKGROUND + 1, AUDIO_DEVICES = WALLPAPER + 1,
-         AUDIO_HOTPLUG = AUDIO_DEVICES + 1, BASE_WAITERS = AUDIO_HOTPLUG + 1 };
+         AUDIO_HOTPLUG = AUDIO_DEVICES + 1, PANEL_MODE = AUDIO_HOTPLUG + 1,
+         DESKTOP_FOLDER = PANEL_MODE + 1, THEME = DESKTOP_FOLDER + DESKTOP_FOLDER_WAITERS,
+         WALLPAPER_VIDEO = THEME + 1, BASE_WAITERS = WALLPAPER_VIDEO + 1 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -474,8 +490,14 @@ static void idle(void) {
   waiters[POWER_PROFILE]=(struct pollfd){power_profile_fd(),POLLIN,0};
   waiters[FILE_BACKGROUND]=(struct pollfd){files_background_fd(),POLLIN,0};
   waiters[WALLPAPER]=(struct pollfd){wallpaper_fd(),POLLIN,0};
+  waiters[WALLPAPER_VIDEO]=(struct pollfd){wallpaper_video_fd(),POLLIN,0};
   waiters[AUDIO_DEVICES]=(struct pollfd){audio_devices_fd(),POLLIN,0};
   waiters[AUDIO_HOTPLUG]=(struct pollfd){audio_devices_hotplug_fd(),POLLIN,0};
+  waiters[PANEL_MODE]=(struct pollfd){desktop_active && resizable_panel ? fb : -1,POLLPRI,0};
+  desktop_folder_prepare(clock_visible && desktop_mode() == HOME_DESKTOP &&
+                         window_fullscreen_id() == WIN_NONE && windows_desktop_available(),
+                         current,waiters+DESKTOP_FOLDER);
+  waiters[THEME] = theme_waiter(current);
   size_t terminal_count = terminal_waiters(waiters+BASE_WAITERS);
   size_t first_input = BASE_WAITERS+terminal_count;
   for (unsigned i = 0; i < input_count; i++)
@@ -495,7 +517,10 @@ static void idle(void) {
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   wait_ms = media_view_idle_wait(current, wait_ms);
+  wait_ms = wallpaper_video_wait(current,wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
+  wait_ms = desktop_folder_wait(current,wait_ms);
+  wait_ms = theme_wait(current,wait_ms);
   wait_ms = clock_timer_wait(wait_ms,clock_visible);
   wait_ms = hardware_event_wait(current,wait_ms);
   wait_ms = key_repeat_wait(current,wait_ms);
@@ -512,10 +537,15 @@ static void idle(void) {
   int ready = poll(waiters, first_input+input_count, timeout);
   if ((ready > 0 && waiters[WALLPAPER].revents) || wallpaper_reap_pending()) wallpaper_poll();
   uint64_t awakened = now();
+  wallpaper_video_poll(ready > 0 ? waiters[WALLPAPER_VIDEO].revents : 0,awakened);
+  desktop_folder_poll(ready > 0 ? waiters+DESKTOP_FOLDER : NULL,awakened);
+  theme_poll(ready > 0 ? waiters[THEME].revents : 0,awakened);
   short graphics_events = ready > 0 ? waiters[GRAPHICS].revents : 0;
   if ((graphics_events || graphics_ms != UINT_MAX) &&
       graphics_event_poll(awakened, graphics_events, desktop_active))
     desktop_invalidate();
+  if (ready > 0 && (waiters[PANEL_MODE].revents & POLLPRI))
+    apply_pending_panel(awakened);
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
   wire_readable = ready < 0 || waiters[0].revents;
   watch_readable = ready < 0 || waiters[INPUT_WATCH].revents;
@@ -602,7 +632,7 @@ static bool forwarded_keyboard(enum WinId focus) {
 static bool native_repeat_allowed(unsigned key,enum WinId focus) {
   if (!screen_awake || screen_guard_active() || power_waiting() || shell_menu_active() ||
       linux_context_menu_active() || windows_switcher_active() || windows_adjusting() ||
-      focus == WIN_KEY_REPEAT || focus == WIN_SLOW_KEYS || focus == WIN_BOUNCE_KEYS || focus == WIN_STICKY_KEYS ||
+      (focus == WIN_INPUT && !linux_keyboard_editor()) ||
       forwarded_keyboard(focus)) return false;
   static const unsigned modifiers[] = {KEY_LEFTCTRL,KEY_RIGHTCTRL,KEY_LEFTALT,KEY_RIGHTALT,
                                        KEY_LEFTMETA,KEY_RIGHTMETA};
@@ -1521,6 +1551,79 @@ static void release_magnifier_samples(void) {
   magnifier_samples = NULL;
   magnifier_capacity = 0;
 }
+static void map_panel_axes(void) {
+  for (unsigned x = 0; x < var.xres; x++)
+    map_x[x] = (uint64_t)(angle == 90 || angle == 180 ? var.xres - 1 - x : x) *
+               (angle % 180 ? screen.height : screen.width) / var.xres;
+  for (unsigned y = 0; y < var.yres; y++)
+    map_y[y] = (uint64_t)(angle == 180 || angle == 270 ? var.yres - 1 - y : y) *
+               (angle % 180 ? screen.width : screen.height) / var.yres;
+}
+
+static void apply_pending_panel(uint64_t current) {
+  struct PendingPanel mode;
+  if (ioctl(fb, FBIO_AGENTICOS_PENDING, &mode)) return;
+  struct DesktopOutput output = desktop_output(mode.width, mode.height, (unsigned)angle, tablet_panel);
+  uint32_t decide = 0;
+  if (!graphics_extent(mode.width,mode.height) || output.logical_width < 800 || output.logical_height < 600) {
+    ioctl(fb, FBIO_AGENTICOS_FINISH, &decide);
+    return;
+  }
+
+  size_t panel_bytes = (size_t)mode.width * mode.height * 4;
+  size_t logical_bytes = (size_t)output.logical_width * output.logical_height * 4;
+  uint32_t *pixels = mmap(NULL,logical_bytes,PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS,-1,0);
+  uint8_t *next_panel = mmap(NULL,panel_bytes,PROT_READ | PROT_WRITE,MAP_SHARED,fb,PENDING_PANEL_OFFSET);
+  unsigned *next_x = calloc(mode.width,sizeof *next_x), *next_y = calloc(mode.height,sizeof *next_y);
+  if (pixels != MAP_FAILED && next_panel != MAP_FAILED && next_x && next_y) {
+    wait_for_panel();
+    decide = 1;
+    if (!ioctl(fb, FBIO_AGENTICOS_FINISH, &decide)) {
+      desktop_release_pointer();
+      graphics_stop();
+      munmap(panel,fix.smem_len);
+      munmap(screen.pixels,desktop_frame_bytes());
+      free(map_x);
+      free(map_y);
+      panel = next_panel;
+      map_x = next_x;
+      map_y = next_y;
+      fix.smem_len = (uint32_t)panel_bytes;
+      fix.line_length = mode.width * 4;
+      var.xres = var.xres_virtual = mode.width;
+      var.yres = var.yres_virtual = mode.height;
+      panel_w = output.width;
+      panel_h = output.height;
+      screen.width = screen.stride = output.logical_width;
+      screen.height = output.logical_height;
+      screen.pixels = pixels;
+      map_panel_axes();
+      free(previous.screen);
+      free(previous.layer);
+      previous = (struct DamageHistory){0};
+      pending_edges.count = 0;
+      previous_magnifier = (struct MagnifierView){0};
+      release_magnifier_samples();
+      force_present = true;
+      refresh_check_at = 0;
+      for (unsigned i = 0; i < input_count; ++i) {
+        ioctl(inputs[i].fd, EVIOCGABS(ABS_X), &inputs[i].ax);
+        ioctl(inputs[i].fd, EVIOCGABS(ABS_Y), &inputs[i].ay);
+        inputs[i].valid_x = inputs[i].valid_y = false;
+      }
+      linux_desktop_relayout();
+      graphics_start(screen.width,screen.height,var.xres,var.yres,current);
+      fprintf(stderr,"display_mode_changed width=%u height=%u\n",var.xres,var.yres);
+      return;
+    }
+  } else {
+    ioctl(fb, FBIO_AGENTICOS_FINISH, &decide);
+  }
+  if (pixels != MAP_FAILED) munmap(pixels,logical_bytes);
+  if (next_panel != MAP_FAILED) munmap(next_panel,panel_bytes);
+  free(next_x);
+  free(next_y);
+}
 bool linux_set_screen(bool awake) {
   static bool hardware_blanked;
   if (!awake && power_waiting()) return false;
@@ -1617,9 +1720,6 @@ static void *animate_during_setup(void *unused) {
   return NULL;
 }
 struct ActivityScale { unsigned x, y, bytes, bar; uint64_t pixels; };
-static struct FrameSpec panel_frame(void) {
-  return (struct FrameSpec){.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
-}
 static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   struct ActivityScale *scale = data;
   scale->pixels += scale->x * scale->y;
@@ -2161,8 +2261,8 @@ int main(int argc, char **argv) {
   }
   if (angle != 90 && angle != 180 && angle != 270)
     angle = 0;
-  struct DesktopOutput output = desktop_output(var.xres, var.yres, (unsigned)angle,
-                                                access("/etc/tablet-board", F_OK) == 0);
+  tablet_panel = access("/etc/tablet-board", F_OK) == 0;
+  struct DesktopOutput output = desktop_output(var.xres, var.yres, (unsigned)angle, tablet_panel);
   panel_w = output.width;
   panel_h = output.height;
   screen.width = output.logical_width;
@@ -2177,14 +2277,12 @@ int main(int argc, char **argv) {
   map_y = calloc(var.yres, sizeof *map_y);
   if (!map_x || !map_y)
     die("calloc");
-  host_fullscreen = !strncmp(fix.id,"AgenticOS fbdev",sizeof fix.id)
-    && ioctl(fb, FBIO_AGENTICOS_HOST_FULLSCREEN, 0) == 0;
-  for (unsigned x = 0; x < var.xres; x++)
-    map_x[x] = (uint64_t)(angle == 90 || angle == 180 ? var.xres - 1 - x : x) *
-               (angle % 180 ? screen.height : screen.width) / var.xres;
-  for (unsigned y = 0; y < var.yres; y++)
-    map_y[y] = (uint64_t)(angle == 180 || angle == 270 ? var.yres - 1 - y : y) *
-               (angle % 180 ? screen.width : screen.height) / var.yres;
+  map_panel_axes();
+  if (!strncmp(fix.id,"AgenticOS fbdev",sizeof fix.id)) {
+    struct PendingPanel pending;
+    resizable_panel = ioctl(fb, FBIO_AGENTICOS_PENDING, &pending) == 0 || errno == EAGAIN;
+    host_fullscreen = ioctl(fb, FBIO_AGENTICOS_HOST_FULLSCREEN, 0) == 0;
+  }
   ioctl(fb, FBIOBLANK, FB_BLANK_UNBLANK);
   find_backlight();
   if (max_brightness && (stored_percent = display_brightness_load()))

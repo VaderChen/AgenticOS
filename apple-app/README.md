@@ -7,14 +7,20 @@ macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空�
 ## 目前功能
 
 - 從「安裝 AgenticOS ARM64」可安裝多套 AgenticOS ARM64 環境並個別啟動。每套有自己的 `linux-root`、AgenticFS 資料卷和對話紀錄，存於 App 的 Application Support `AgenticOS/Environments/<UUID>`。桌面的「電源 → 立即關機」會結束本次 Linux 工作階段並回到系統環境選單。刪除前會顯示所選環境的確認視窗。
-- Linux 執行層用 Unicorn 執行 CPU 指令。專案實作 ELF 載入、Linux 系統呼叫轉接、隔離檔案路徑及 `fbdev`、`evdev` 裝置。macOS 的 AppKit 顯示 framebuffer 並轉送鍵鼠。iPadOS 內嵌 Python 與 Unicorn 的 TCI 解譯器，透過圖形工作程序 ABI 將桌面合成、對話光帶和三角形場景提交給 Metal。相容層和 Metal 共用畫素記憶體。`fbdev` 提交後由 Metal 顯示畫面，UIKit 轉送觸控。 [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [在 iOS 嵌入 Python](https://docs.python.org/3.14/using/ios.html)
+- Linux 執行層用 Unicorn 執行 CPU 指令。專案實作 ELF 載入、Linux 系統呼叫轉接、隔離檔案路徑及 `fbdev`、`evdev` 裝置。macOS 與 iPadOS 都在 App 程序內執行 Linux 相容層，透過圖形工作程序 ABI 將桌面合成、對話光帶和三角形場景提交給 Metal。相容層和 Metal 共用畫素記憶體，AppKit 與 UIKit 各自轉送平台輸入。 [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [在 iOS 嵌入 Python](https://docs.python.org/3.14/using/ios.html)
 - 測試覆蓋原始桌面程式的視窗、對話光帶、主控台鍵鼠和資料卷。Linux 透過標準 rtnetlink 與 sysfs 列舉有線介面 `eth0`，IPv4／IPv6 的 TCP 與 UDP socket 由 Apple 系統處理。DNS 與可讀取的路由資訊取自 Apple 系統。iPad 的 Wi‑Fi 與實體網路連線由 iPadOS 管理。
-- 桌面麥克風與工具列的「語音對話」使用裝置麥克風。iPadOS 26、macOS 26 以上會在首次使用時下載所選語言的裝置端語音模型，之後可離線辨識。工具列的「朗讀回覆」透過系統音訊輸出。一般 Linux 音訊裝置、服務管理、子程序和完整 `agenticos --linux-desktop` 服務程序尚待支援。
-- 「模型設定 → 本地 AI」可從 AgenticOS 模型目錄下載適合裝置記憶體的 GGUF。App 核對檔案大小與 SHA-256，並透過內建 llama.cpp 執行推論。支援 Metal 的 Apple 裝置會將模型運算交給 GPU。權重由同一部裝置的環境共用，對話紀錄由各環境分別儲存。
+- 桌面麥克風與工具列的「語音對話」使用裝置麥克風。iPadOS 26、macOS 26 以上會在首次使用時下載所選語言的裝置端語音模型，之後可離線辨識。工具列的「朗讀回覆」透過系統音訊輸出。ARM64 Linux 程式可使用 ALSA `hw:0,0` 的交錯 16 位元 PCM 播放與錄音，App 透過 Apple Audio Queue 使用系統選定的輸出與輸入。錄音須先在 Apple 系統設定授予 App 麥克風權限。
+- ALSA 的 `MMAP_INTERLEAVED` 可讓 Linux 程式直接存取 Apple 音訊佇列使用的 PCM 環形緩衝區，省去在相容層複製樣本。應用程式可透過 `snd_pcm_mmap_begin`、`snd_pcm_mmap_commit` 管理讀寫範圍，原有的 ALSA 讀寫模式也可使用。[ALSA 直接存取](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m___direct.html) · [PCM 測試程式](Guest/alsa-mmap-smoke.c)
+- ARM64 Linux 程式可透過 `fork`、`posix_spawn` 及 `execve` 啟動客體內的 ELF 或有已安裝直譯器的腳本，透過管線交換資料，並用 `waitpid` 取得結束狀態。服務管理及完整 `agenticos --linux-desktop` 服務程序仍在開發中。
+- iPadOS 的 ARM64 執行層透過 Darwin `vm_copy` 處理 `fork()`。父子程序的私有映射共享完整宿主頁，任一方寫入時分離。共用映射依原有 Linux 語意保留。不符合宿主頁對齊、權限或執行層要求的範圍仍逐段複製。設定 `AGENTICOS_PROFILE_FORK=1` 可在 `desktop.log` 查看 `snapshot_bytes`，再加上 `AGENTICOS_COPIED_FORK=1` 可對照逐段複製路徑。[Apple 記憶體配置說明](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/ManagingMemory/Articles/MemoryAlloc.html)
+- 桌面內建的「終端機」透過 App 提供的 Linux `/dev/ptmx` 啟動客體 shell，支援鍵盤輸入、回顯、管線、視窗尺寸變更與 Ctrl+C。App 會在缺少時安裝隨附的 ARM64 BusyBox 和 `/bin/sh`，並補上使用者目錄。終端機建立的檔案隨各環境保存。BusyBox 的原始碼、授權及 Alpine 套件來源隨 App 封裝。[BusyBox 授權](https://busybox.net/license.html)
+- 「模型設定 → 本地 AI」可從 AgenticOS 模型目錄下載適合裝置記憶體的 GGUF。App 核對檔案大小與 SHA-256，並透過內建 llama.cpp 執行推論。支援 Metal 的 Apple 裝置會將模型運算交給 GPU。權重由同一部裝置的環境共用，對話紀錄由各環境分別儲存。支援此功能的模型可在同一對話中重用已算過、且仍與輸入相符的 token 前綴。切換對話會建立新的推論上下文，進入背景會釋放快取。
 - 模型設定接受 OpenAI 相容的 `/v1/responses` API。一般連線使用 HTTPS，Mac 本機模型可用 `http://127.0.0.1`。API 金鑰只保留在目前程序的記憶體中。
 - 模型可呼叫 `linux_uname`，由 Swift 執行層載入安裝內的靜態 ARM64 ELF。執行層提供該工具所需的 A64 指令與 Linux ABI `uname`、`write`、`exit`，並將結果回送模型。 [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 系統呼叫慣例](https://man7.org/linux/man-pages/man2/syscall.2.html)
 
 ## 建置與使用
+
+在已建置的 macOS App 執行 `python3 Scripts/fork-memory-smoke.py <AgenticOS.app>`，可核對多層子程序的私有頁、共用頁、頁面權限及 4 KiB 頁尾。
 
 準備 Xcode、Zig 以及 ARM64 發行套件的 APK 和公鑰。Xcode 首次建置時會取得鎖定版本的 llama.cpp XCFramework 並核對套件雜湊。若簽出後缺少原型所需的桌面資源，先在專案根目錄執行 `scripts/prepare-source-assets.sh`，再執行 `cargo run --locked --release --bin image-build -- --resources`。進入 `apple-app/` 後執行以下指令。
 
@@ -26,13 +32,15 @@ xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
 open .build/mac-arm64/Build/Products/Debug/AgenticOS.app
 ```
 
-準備腳本預設使用 `VERSION` 所指向的 OTA ARM64 發行目錄與 `build/host/installer/trust/package.rsa.pub`。可用 `AGENTICOS_ARM64_REPOSITORY` 和 `AGENTICOS_APK_TRUST` 指定目錄。腳本會在本機準備 Unicorn，以及使用 Meson、Ninja、OpenSSL 和 zstd 建置的 `apk-tools`。App 由 `/usr/bin/python3` 載入隨附的使用者空間執行層。若 Zig 位於自訂路徑，可在 Xcode 設定 `AGENTICOS_ZIG`。
+準備腳本預設使用 `VERSION` 所指向的 OTA ARM64 發行目錄與 `build/host/installer/trust/package.rsa.pub`。可用 `AGENTICOS_ARM64_REPOSITORY` 和 `AGENTICOS_APK_TRUST` 指定目錄。腳本會在本機準備 Unicorn，以及使用 Meson、Ninja、OpenSSL 和 zstd 建置的 `apk-tools`。macOS App 會連結建置所用 Xcode 內的 Python3 framework，並在同一程序載入隨附的使用者空間執行層。若 Zig 位於自訂路徑，可在 Xcode 設定 `AGENTICOS_ZIG`。
 
-安裝後從清單按「啟動」。進入 Linux 桌面後，`F9` 可開啟 AgenticOS 主控台。最低部署版本為 iPadOS 17、macOS 14。
+在 macOS 啟動選單按「安裝」，選取 AgenticOS ARM64 的 `.iso`。標準開機 ISO 依 SHA-256 對應至已簽章的發行索引。多個發行版共用同一張開機 ISO 時，使用索引中對應的最新發行版。含已簽章桌面與字型 APK 的套件 ISO 可離線安裝。每次安裝建立獨立環境，從清單按「啟動」即可進入桌面。`F9` 可開啟 AgenticOS 主控台。最低部署版本為 iPadOS 17、macOS 14。
+
+啟動選單和設定使用 App 內附的 WebView 介面。右上角的齒輪可開啟「設定」，在「介面」調整語言與配色。「自動」依裝置的語言偏好選擇，配色預設為「明亮」。設定會保留在這部裝置。「關於」顯示建置時從專案 `VERSION` 讀取的版本，格式為 `0.YY.MMDD build HHmm`。
 
 ## iPadOS 實機
 
-從 `apple-app/` 執行 `sh Scripts/prepare-ipad-userland.sh`。腳本會準備鎖定版本的嵌入式 Python、只包含 AArch64 CPU 的 Unicorn 解譯器，以及已驗證的 ARM64 Linux 資料包。使用已登記且開啟開發者模式的 iPad，將下列指令中的 DEVICE_ID 與 TEAM_ID 替換為裝置及開發團隊識別碼。
+從 `apple-app/` 執行 `sh Scripts/prepare-ipad-userland.sh`。腳本會準備鎖定版本的嵌入式 Python、只包含 AArch64 CPU 的 Unicorn 解譯器，以及已驗證的 ARM64 Linux 資料包。iPad 版引擎在連結時使用 ThinLTO，讓編譯器能跨原始檔最佳化解譯器與原生輔助函式。使用已登記且開啟開發者模式的 iPad，將下列指令中的 DEVICE_ID 與 TEAM_ID 替換為裝置及開發團隊識別碼。 準備新版套件時，腳本會在本機保留先前已驗證的桌面 ELF。App 依執行檔的 SHA-256 選用對應的原生加速資料，因此既有環境可以繼續使用原先的桌面版本。
 
 ```sh
 xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
@@ -50,21 +58,37 @@ iPad 首次使用語音時，先允許 AgenticOS 使用麥克風並等待語音�
 
 ## 顯示與效能診斷
 
-macOS 和 iPadOS 啟動 Linux 桌面時，會把目前顯示區域換算成實體像素，設定 framebuffer 並用同一尺寸轉換滑鼠與觸控座標。ARM64 與 X64 PC 使用 Linux framebuffer 回報的面板模式。三條路徑共用邏輯桌面的縮放規則，保留介面可操作的尺寸。執行中調整 App 視窗時，會按比例呈現目前畫面。Linux 在下次啟動讀取更新後的 framebuffer 模式。
+「設定 → 環境 → 解析度」預設為「自動」。macOS 和 iPadOS 會依桌面可用區域的實體像素設定 framebuffer，並在視窗尺寸變更後請支援的 AgenticOS 桌面重新配置 framebuffer、版面和輸入座標。較舊的桌面沿用啟動時的解析度。選取 4K、1440p、1080p 或 720p 後，下一次啟動的 Linux 桌面會維持所選的固定解析度，App 依視窗等比例縮放畫面。ARM64 與 X64 PC 使用 Linux framebuffer 回報的面板模式。iPad 的開機動畫及 Metal 輸出使用視窗所在螢幕的 `nativeScale`。
 
-iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 回報的更新率轉交給 `fbdev`。對仍以固定 30 Hz 排程的發行版，相容層會比對套件 ELF 和已驗證的排程指令，再依螢幕更新率排定對話光帶下一幀。符合寫入函式特徵的 ELF 也會使用 Apple CPU 的原生光帶像素寫入。兩項最佳化皆從已簽署的 App 提供，已安裝的 Linux ELF 保留原始內容。
+iPad 全螢幕會從中心等比例放大以填滿可用畫面。長寬比不同時，五指向內抓握即可顯示工具列並查看完整桌面。macOS 的「自動」模式也會在等待新解析度時沿用等比例填滿，調整完成後使用新的 Linux 畫面尺寸。
 
-光帶的亮線在 iPad Metal 與 PC Vulkan 路徑按面板像素取樣，以次像素混色減輕斜線與曲線的鋸齒。Apple CPU 在 Linux 端的遮罩緩衝區容量足夠時重建光帶遮罩，並保留 Linux 的視窗遮蔽。`native_orb_mask` 記錄遮罩重建耗時，`ipad_native_orb_blit` 的 `ribbon_frames` 記錄逐像素呈現的畫格數。
+Mac 和 iPad App 都會將目前螢幕的更新率轉交給 `fbdev`，並由 Metal 呈現畫格。對仍以固定 30 Hz 排程的發行版，相容層會比對套件 ELF 和已驗證的排程指令，再依螢幕更新率排定對話光帶下一幀。符合寫入函式特徵的 ELF 也會使用 Apple CPU 的原生光帶像素寫入。兩項最佳化皆從已簽署的 App 提供，已安裝的 Linux ELF 保留原始內容。
 
-需要重繪整個桌面時，符合發行版指令與記憶體範圍檢查的光帶遮罩填色由 Apple CPU 整列寫入。`native_bulk_memory operation=glow_fill` 記錄處理次數與位元組數。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1` 只關閉這段加速，對照相同解析度及動畫時間的更新節奏。
+光帶的亮線在 Apple Metal 與 PC Vulkan 路徑按面板像素取樣，以次像素混色減輕斜線與曲線的鋸齒。Apple CPU 在 Linux 端的遮罩緩衝區容量足夠時重建光帶遮罩，並保留 Linux 的視窗遮蔽。`native_orb_mask` 記錄遮罩重建耗時，`ipad_native_orb_blit` 的 `ribbon_frames` 記錄逐像素呈現的畫格數。 Apple App 的 Metal 著色器讓同一邏輯欄的像素共用光帶相位與色彩，每個面板像素仍以兩個子像素樣本混色。
 
-發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Metal 完成讀取後，相容層可直接更新最新的畫格緩衝區，只複製有變更的 512 位元組區塊。若 GPU 仍在讀取，就改用空閒緩衝區，`ipad_frame_transfer` 同時記錄實際複製量和整幀複製基準。
+需要重繪整個桌面時，符合發行版指令與記憶體範圍檢查的光帶遮罩填色由 Apple CPU 整列寫入。`native_bulk_memory operation=glow_fill` 記錄處理次數與位元組數。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1` 只關閉這段加速，對照相同解析度及動畫時間的更新節奏。編譯器產生的跨列向量填色迴圈也能由 Apple CPU 批次執行。`vector_rows_0` 等計數器記錄各區段的呼叫次數與處理位元組數，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` 一併關閉矩形與向量填色加速。
 
-符合發行版指令與記憶體範圍檢查的矩形填色，由 Apple CPU 批次寫入像素列。Linux 先完成裁切與反鋸齒資料更新。`native_bulk_memory operation=rectangle_fill` 記錄實際處理的填色範圍。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` 執行相同的拖曳測試，只關閉矩形填色加速。
+發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Linux 直接寫入 Metal 的共享記憶體。每次 fbdev 翻頁時，GPU 比對像素並更新可用的顯示緩衝區，重複的畫面不會送交呈現。Metal 快照無法使用時，CPU 會接手。啟用桌面效能診斷後，`ipad_frame_snapshot` 記錄 GPU 快照次數、處理總耗時與提交及完成處理的 CPU 時間，`ipad_frame_transfer` 的 `bytes` 只計算 CPU 複製的位元組。 Linux 圖形工作程序的共享映射直接使用 Metal 緩衝區。客體可重複送件，直到最後一段映射解除。 `ipad_metal_transfer` 記錄配置數、共用次數及暫時綁定次數。
+
+在已核對發行檔的 ARM64 桌面上，翻頁執行緒等待 Metal 完成快照期間，桌面的其他執行緒可以繼續工作。GPU 完成後透過可重複使用的通知描述符喚醒翻頁執行緒，並發布對應畫格。`ipad_frame_snapshot` 的 `async_calls` 記錄非同步快照數。設定 `AGENTICOS_SYNC_FRAME_SNAPSHOT=1` 可對照同步路徑。[Metal 的 CPU 與 GPU 同步](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work)
+
+一般檔案的私有 `mmap` 會由 Darwin 直接讀入客體使用的匿名記憶體，供動態載入器映射共享函式庫。關閉檔案描述符後映射仍然有效，`fork()` 後保留父子程序的寫入隔離。相容層會對通過雜湊驗證的內建字型沿用原有載入流程。設定 `AGENTICOS_PROFILE_FILE_MAPPING=1` 可在 `desktop.log` 查看映射次數及讀取位元組數。加上 `AGENTICOS_COPIED_FILE_MAPPING=1` 可對照原有的緩衝區複製路徑。[映射測試](Guest/private-mmap-smoke.c)
+
+符合發行版指令與記憶體範圍檢查的矩形填色，由 Apple CPU 批次寫入像素列。Linux 先完成裁切與反鋸齒資料更新。`native_bulk_memory operation=rectangle_fill` 記錄實際處理的填色範圍。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` 執行相同的拖曳測試，比較關閉矩形與向量填色加速後的結果。
 
 反鋸齒的單像素、四象限混色和狀態列填色通過發行版指令比對後，交給 Apple CPU 處理。Linux 負責裁切、圖層取色及邊緣索引的配置。`native_bulk_memory` 會記錄 `coverage_pixel`、`coverage_quadrants` 和 `status_fill` 的執行次數。使用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DESKTOP_BLEND=1` 可關閉這三個路徑，用相同的拖曳測試比對。
 
-字型繪製沿用 Linux 桌面的裁切和色序。通過指令與記憶體檢查的字型列，由 Apple CPU 的 NEON 指令一次混合八個像素。需要讀取底層圖層時，整列沿用桌面的取色流程。用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLYPH_ROW=1` 重跑拖曳測試，即可與原始路徑比較。`desktop.log` 的 `operation=glyph_row` 記錄實際處理的列數和涵蓋的位元組數。
+ARM64 上的 NEON 會平行計算四個象限的覆蓋率與各色彩通道，保留原始的整數捨入。可將 App 內的 `LinuxUserland/OrbBlitter.json` 傳給[四象限測試](Scripts/coverage-quadrants-smoke.py)，逐像素核對發行版的 ARM64 指令結果。
+
+字型繪製沿用 Linux 桌面的裁切和色序。通過指令與記憶體檢查的字型列，由 Apple CPU 的 NEON 指令一次混合八個像素。需要讀取底層圖層時，整列沿用桌面的取色流程。用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLYPH_ROW=1` 重跑拖曳測試，即可與原始路徑比較。`desktop.log` 的 `operation=glyph_row`、`operation=bold_glyph_row` 記錄實際處理的列數和涵蓋的位元組數。粗體筆畫重疊時，Apple CPU 依客體順序混色兩次，並保留每一步的捨入。需要更新邊緣圖磚或查詢影像圖層時由客體處理。
+
+遇到首次出現的字形，通過發行版指令及記憶體檢查的輪廓由 Apple CPU 點陣化，Linux 繼續負責字型解析與快取。`desktop.log` 的 `operation=font_raster` 記錄執行次數。將 `AGENTICOS_INTERPRETED_FONT_RASTER` 設為 `1` 可用原有路徑比對。
+
+對 App 隨附的 TrueType 字型，相容層會核對客體的字形索引、輪廓及複合字形的子輪廓，再將輪廓解析和點陣化一起交給 Apple CPU。`operation=font_bitmap` 記錄處理次數。使用 `AGENTICOS_INTERPRETED_FONT_BITMAP=1` 可比較只加速點陣化的結果。
+
+圖示筆畫可由 Apple CPU 更新 Linux 的 8 × 8 覆蓋遮罩。圓角和圖示共用的反鋸齒索引可由 Apple CPU 查找，圖磚配置和更新仍由 Linux 處理。`desktop.log` 的 `operation=icon_stroke` 和 `operation=edge_slot` 記錄使用次數。兩項可分別用 `AGENTICOS_INTERPRETED_ICON_STROKE=1` 和 `AGENTICOS_INTERPRETED_EDGE_SLOT=1` 切回原有路徑。
+
+已通過指令比對的主像素與四象限可以在同一次 Apple CPU 呼叫中混色。已有圖磚和紀錄容量足夠時使用此路徑，需要配置時按 Linux 的既有流程處理。`desktop.log` 的 `operation=coverage_tail` 記錄成功次數。使用 `AGENTICOS_INTERPRETED_COVERAGE_TAIL=1` 可單獨關閉合併路徑。
 
 清除已配置的反鋸齒邊緣資料時，Apple CPU 可批次處理通過記憶體權限與範圍檢查的區塊。可在 `desktop.log` 查看 `operation=edge_clear`，並用 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1` 比對解譯路徑。
 
@@ -72,7 +96,23 @@ iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 
 
 `testConversationFramePacing` 會切到對話模式並擷取光帶畫面。關機後可從該環境的 `desktop.log` 讀取 `ipad_drawable_presented` 的實際上螢幕時間與 Metal 合成統計。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` 可延長動畫量測至 65 秒。可用 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` 重跑軟體合成基準。Linux 的既有圖形診斷仍用 `renderer=vulkan` 標示工作程序，實際後端由 `Apple Metal` 裝置名稱和 `ipad_metal_composition` 確認。
 
-iPad 的 64 位元 TCI 解譯器以連續暫存器將參數傳給原生輔助函式，並保留呼叫後仍要使用的暫存器值。若連續載入常數後緊接著呼叫輔助函式或寫入記憶體，解譯器會合併處理這些指令。Linux 系統呼叫會一次讀取呼叫編號與六個參數，繪圖回呼也重複使用各自的暫存器緩衝區。開發時可用安裝了 Unicorn Python 綁定的 macOS Python 執行測試，將 `LIBUNICORN_PATH` 指向相同原始碼建置的 macOS ARM64 TCI 函式庫目錄。測試會比對 SIMD 查表、減法回呼、跨時間片的運算結果，以及記憶體例外後的續跑位置。[原生函式呼叫測試](Scripts/tci-call-smoke.py)
+iPad 的 Metal 工作程序可將 Linux 送來的 2 至 4 個重繪區域放進同一個命令緩衝區。批次採用 Linux 的既有共享配置，可重用重疊的來源像素，各區域仍有獨立的輸出。超出批次條件時由 Linux 按原本的區域逐一重試。`desktop.log` 的 `ipad_metal_batch` 記錄批次與區域數，設 `AGENTICOS_METAL_SINGLE_TILE=1` 可比較逐區域提交。[批次像素測試](Guest/metal-batch-smoke.c)
+
+iPad 的 64 位元 TCI 解譯器以連續暫存器將參數傳給原生輔助函式，並保留呼叫後仍要使用的暫存器值。若連續載入常數後緊接著呼叫輔助函式或寫入記憶體，解譯器會合併處理這些指令。若呼叫的所有參數在轉譯時已知，解譯器會將它們對齊存入位元碼，供 Apple CPU 直接讀取。解譯器也直接扣除區塊的指令數，並在時間片用盡時精確續跑。Linux 系統呼叫會一次讀取呼叫編號與六個參數，繪圖回呼也重複使用各自的暫存器緩衝區。開發時可用安裝了 Unicorn Python 綁定的 macOS Python 執行測試，將 `LIBUNICORN_PATH` 指向相同原始碼建置的 macOS ARM64 TCI 函式庫目錄。測試會比對 SIMD 查表、減法回呼、跨時間片的運算結果，以及記憶體例外後的續跑位置。[原生函式呼叫測試](Scripts/tci-call-smoke.py)
+
+ARM64 解譯器直接寫入符合 Linux 權限的普通資料頁。每次快速寫入都會核對現行區域與權限。跨頁、唯讀、可執行映射、快照與受監看的寫入則交由完整的記憶體處理流程。[資料頁測試](Scripts/tci-ram-smoke.py)
+
+iPadOS 的 ARM64 執行層可以直接用 Apple 系統時鐘處理桌面常用的 `clock_gettime` 與 `gettimeofday`。可直接寫入的客體資料頁由原生程式填入。跨映射或需要額外處理的請求沿用相容層，唯讀輸出會依 Linux ABI 回報 `EFAULT`。設 `AGENTICOS_PROFILE_CLOCK=1` 可在 `desktop.log` 查看 `linux_native_clock` 的呼叫數。加上 `AGENTICOS_PYTHON_CLOCK=1` 可與 Python 路徑比較。[Linux 時鐘介面](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) · [時鐘測試程式](Guest/clock-smoke.c)
+
+iPad 繪圖回呼直接讀取目前的 ARM64 一般暫存器。原生記憶體操作每次核對 SCTLR_EL1 的位址轉譯與對齊設定，切換設定或還原執行狀態會立即生效。
+
+64 位元解譯器可用一個內部操作執行條件選擇、帶符號及無符號位元欄位擷取，以及反相後的 AND 或 OR。這些整數運算由 Apple CPU 執行。 在 Apple ARM64 上，發行版解譯器透過唯讀跳躍表選取指令處理函式，並直接測試 32 與 64 位元暫存器是否為零。[ARM64 運算測試](Scripts/tci-alu-smoke.py)
+
+對於會更新條件旗標的 ARM64 立即數與位移暫存器加減法，解譯器以單一內部操作更新結果與 NZCV。相鄰的 CPU 狀態存取也可合併執行，保留單步、分支與時間片的原始指令位置。
+
+一般記憶體同一頁內對齊的 ARM64 成對讀寫可由 Apple CPU 一次處理。裝置記憶體、跨頁存取與快照沿用原有處理流程。 相鄰的成對指令若沿同一頁連續遞增或遞減，可共用一次記憶體檢查，每組最多八對。 [成對讀寫測試](Scripts/tci-pair-smoke.py)
+
+每個 Apple TCI 解譯器預設預留 64 MiB 的位元碼空間。位址空間不足時會縮小預設配置，若仍然失敗則回傳記憶體不足，App 可繼續執行。 [多執行個體測試](Scripts/tci-buffer-smoke.py)
 
 ## Linux 圖形 API 與 Metal
 
@@ -86,7 +126,7 @@ Venus 的 GPU 完成通知會透過原生管線喚醒 Linux 排程器。等待 G
 
 EGL pbuffer、OpenGL 與 Vulkan 的離屏繪圖均已驗證。ARM64 Vulkan 程式可用標準 `VK_KHR_display` 列舉 AgenticOS 面板，再透過 `VK_KHR_swapchain` 全螢幕呈現。Mesa 等待 Vulkan 佇列完成後，將 GPU 複製到 Venus 共享緩衝區的畫格交給既有 fbdev 呈現路徑。使用 ARM64 glibc 工具鏈編譯 [Vulkan 顯示測試](Guest/vulkan-display-smoke.c) 並連結 `-lvulkan`，可將四色畫格呈現到面板。X11、Wayland 與 musl 版 Mesa 的呈現仍待整合。Zink 在這組後端回報缺少邏輯運算、自訂邊框色及深度裁切控制，使用這些功能的程式可能有繪圖差異。
 
-Vulkan 客體也可透過專案的 `AGENTICOS_FBIO_PRESENT` ioctl 顯示全螢幕畫面。程式先把 XRGB8888 像素寫入已映射的 Venus 緩衝區並等待 Vulkan 佇列完成，再提交指標、解析度與列距。iPad 的 Metal 快照直接讀取同一份共享記憶體並更新顯示緩衝區。macOS 會更新 AppKit 使用的 fbdev 檔案。呼叫返回後可重用來源緩衝區。介面宣告在 [agenticos-fb-present.h](Guest/agenticos-fb-present.h)，可用 [四色情境測試](Guest/vulkan-present-smoke.c) 驗證實體解析度、非緊密列距與非零偏移。iPad 的 `desktop.log` 會記錄 `ipad_venus_frames`，設定 `AGENTICOS_PROFILE_DESKTOP=1` 可查看實際呈現的序號。[Metal 共享緩衝區](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
+Vulkan 客體也可透過專案的 `AGENTICOS_FBIO_PRESENT` ioctl 顯示全螢幕畫面。程式先把 XRGB8888 像素寫入已映射的 Venus 緩衝區並等待 Vulkan 佇列完成，再提交指標、解析度與列距。macOS 與 iPadOS 的 Metal 快照均直接讀取同一份共享記憶體並更新顯示緩衝區。呼叫返回後可重用來源緩衝區。介面宣告在 [agenticos-fb-present.h](Guest/agenticos-fb-present.h)，可用 [四色情境測試](Guest/vulkan-present-smoke.c) 驗證實體解析度、非緊密列距與非零偏移。iPad 的 `desktop.log` 會記錄 `ipad_venus_frames`，設定 `AGENTICOS_PROFILE_DESKTOP=1` 可查看實際呈現的序號。[Metal 共享緩衝區](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
 
 使用 ARM64 glibc 工具鏈編譯 `Guest/vulkan-present-smoke.c` 並連結 `-lvulkan`。在客體執行測試程式時加上 `--paced`，會按 60 Hz 提交 120 張畫格。iPad 可從 `ipad_drawable_presented` 的時間戳計算實際更新率。
 

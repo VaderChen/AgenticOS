@@ -3,14 +3,18 @@
 #undef NDEBUG
 #include "../linux/windows.c"
 #include "../linux/shell-menu.c"
+#include "../linux/desktop-design.c"
 #include "../linux/clipboard.h"
 #include "../linux/desktop-open.h"
+#include "../linux/desktop-folder.h"
 #include "../linux/file-picker.h"
 #include "../linux/firewall-view.h"
 #include "../linux/font.h"
 #include "../linux/quick-launch.h"
 #include <assert.h>
+#include <limits.h>
 #include <poll.h>
+#include <pwd.h>
 #include <unistd.h>
 #ifdef AOS_TEST_YOURDESK_HOST
 #include "../linux/yourdesk-host.c"
@@ -40,6 +44,64 @@ static void draw(int height,const char *path) {
   assert(!fclose(output));
 }
 
+static uint32_t frame_mix(unsigned under, unsigned over, unsigned hits, unsigned samples) {
+  unsigned alpha = (hits * 255 + samples / 2) / samples;
+  uint32_t rgb = 0;
+  for (unsigned shift = 0; shift < 24; shift += 8) {
+    unsigned bg = (under >> shift) & 255, fg = (over >> shift) & 255;
+    rgb |= ((bg * (255 - alpha) + fg * alpha + 127) / 255) << shift;
+  }
+  return rgb;
+}
+
+static void verify_window_outline(void) {
+  const unsigned background = 0x173243;
+  windows_size(WIDTH, BODY);
+  window_open(WIN_MONITOR);
+  const struct Window *p = window_get(WIN_MONITOR);
+  occlusion_begin(canvas, WIDTH, HEIGHT);
+  rect(0, 0, WIDTH, BODY, background);
+  draw_frame(WIN_MONITOR, p, NAV, true);
+
+  unsigned y = p->y + LINUX_STATUS_HEIGHT;
+  /* 依主題圓角找出外框全覆蓋且標題列只覆蓋部分的位置。 */
+  int radius = WINDOW_RADIUS*16, outer = radius+16;
+  int sample_x = -1, sample_y = -1;
+  unsigned hits[4] = {0}, total = 0;
+  for (int px=0; px<WINDOW_RADIUS && sample_x<0; ++px) {
+    for (int py=0; py<WINDOW_RADIUS; ++py) {
+      int x = radius-px*16-1, dy = radius-py*16-1;
+      if (x*x+dy*dy > outer*outer) continue;
+      memset(hits,0,sizeof hits);
+      total = 0;
+      for (int row=0; row<8; ++row) for (int col=0; col<8; ++col) {
+        int dx = x-2*col, d = dy-2*row;
+        if (dx*dx+d*d > radius*radius) continue;
+        ++hits[(row/4)*2+col/4];
+        ++total;
+      }
+      if (total && total < 64) { sample_x = px; sample_y = py; break; }
+    }
+  }
+  assert(sample_x >= 0 && total > 0 && total < 64);
+  const unsigned border = theme_resolve(LINE), title = theme_resolve(NAV);
+  const struct EdgePixel *edge = linux_edge_at(p->x+sample_x,y+sample_y);
+  assert(edge && linux_display_pixel(p->x+sample_x,y+sample_y) == frame_mix(border,title,total,64));
+  uint32_t samples[4];
+  linux_edge_colors(edge, samples);
+  for (unsigned i = 0; i < 4; ++i) assert(samples[i] == frame_mix(border,title,hits[i],16));
+  assert(linux_display_pixel(p->x+p->w-sample_x-1,y+sample_y) == edge->expected);
+
+  /* 四側只保留一像素外框，底部外側應能直接看到桌面。 */
+  assert(linux_display_pixel(p->x + p->w / 2, y - 1) == border);
+  assert(linux_display_pixel(p->x + p->w / 2, y + p->h) == border);
+  assert(linux_display_pixel(p->x + p->w / 2, y + p->h + 1) == background);
+  assert(linux_display_pixel(p->x - 1, y + p->h / 2) == border);
+  assert(linux_display_pixel(p->x + p->w, y + p->h / 2) == border);
+  window_close(WIN_MONITOR);
+  puts("視窗四側描邊、標題圓角及合成器取樣通過。");
+}
+
 static void key(unsigned scan) {
   on_key(scan,true);
   on_key(scan,false);
@@ -56,6 +118,117 @@ static void pointer(int x,int y,bool down,bool mouse) {
   linux_pointer(x,y+LINUX_STATUS_HEIGHT,down,mouse);
 }
 
+static void verify_traditional_desktop(void) {
+  on_frame('@',"advanced");
+  assert(desktop_agent() && desktop_clipboard_editor());
+  strcpy(desktop_clipboard_editor(),"Agent 草稿");
+  windows_desktop_toggle();
+  assert(windows_desktop_showing());
+  on_frame('@',"desktop");
+  assert(desktop_mode() == HOME_DESKTOP && !windows_desktop_showing());
+  assert(!desktop_clipboard_editor());
+
+  occlusion_begin(canvas,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  struct Scene scene = desktop_scene(WIDTH,BODY);
+  struct ControlRect tile = shortcut_box(&scene,0);
+  assert(tile.w && linux_display_pixel(tile.x+tile.w/2,tile.y+9+LINUX_STATUS_HEIGHT) != 0);
+  tap(tile.x+tile.w/2,tile.y+20);
+  assert(window_focus() == WIN_NONE);
+  tap(tile.x+tile.w/2,tile.y+20);
+  assert(window_focus() == WIN_FILES && desktop_mode() == HOME_DESKTOP);
+  window_close(WIN_FILES);
+
+  struct ControlRect apps = shortcut_box(&scene,1);
+  pointer(apps.x+apps.w/2,apps.y+20,true,false);
+  pointer(apps.x+apps.w/2,apps.y+20,false,false);
+  assert(window_focus() == WIN_APPS && !desktop_agent());
+  window_close(WIN_APPS);
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  key(KEY_ENTER);
+  assert(window_focus() == WIN_FILES);
+  window_close(WIN_FILES);
+
+  pointer(WIDTH-165,BODY-160,false,true);
+  linux_pointer_context();
+  assert(linux_context_menu_active());
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(window_focus() == WIN_DISPLAY && linux_wallpaper_settings_visible());
+  window_close(WIN_DISPLAY);
+  on_frame('@',"simple");
+  assert(desktop_simple() && !desktop_clipboard_editor());
+  on_frame('@',"advanced");
+  assert(desktop_agent() && !strcmp(desktop_clipboard_editor(),"Agent 草稿"));
+  *desktop_clipboard_editor() = 0;
+  puts("三種模式、桌面快捷方式、觸控鍵盤與桌布選單通過。");
+}
+
+static void desktop_folder_step(bool active) {
+  struct pollfd waiters[DESKTOP_FOLDER_WAITERS];
+  uint64_t now = hal.millis();
+  desktop_folder_prepare(active,now,waiters);
+  int ready = poll(waiters,DESKTOP_FOLDER_WAITERS,(int)desktop_folder_wait(now,30));
+  desktop_folder_poll(ready > 0 ? waiters : NULL,hal.millis());
+}
+
+static void verify_desktop_folder(const char *path) {
+  on_frame('@',"desktop");
+  uint64_t deadline = hal.millis()+5000;
+  while (!desktop_folder_available() && hal.millis() < deadline) desktop_folder_step(true);
+  assert(desktop_folder_available() && !desktop_folder_count() && access(path,F_OK));
+  pointer(WIDTH-215,BODY-200,false,true);
+  linux_pointer_context();
+  assert(linux_context_menu_active());
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  deadline = hal.millis()+5000;
+  while (window_focus() != WIN_FILES && hal.millis() < deadline) desktop_folder_step(true);
+  struct stat st;
+  assert(!stat(path,&st) && S_ISDIR(st.st_mode));
+  const struct passwd *desktop_user = getpwnam("agenticos");
+  assert(desktop_user && st.st_uid == desktop_user->pw_uid);
+  assert(window_focus() == WIN_FILES);
+  window_close(WIN_FILES);
+
+  char report[PATH_MAX], directory[PATH_MAX], moved[PATH_MAX], hidden[PATH_MAX];
+  assert(snprintf(report,sizeof report,"%s/01-工作摘要.txt",path) < (int)sizeof report);
+  assert(snprintf(directory,sizeof directory,"%s/02-素材",path) < (int)sizeof directory);
+  assert(snprintf(moved,sizeof moved,"%s/03-待辦.txt",path) < (int)sizeof moved);
+  assert(snprintf(hidden,sizeof hidden,"%s/.隱藏",path) < (int)sizeof hidden);
+  FILE *file = fopen(report,"w");
+  assert(file && fputs("AgenticOS\n",file) >= 0 && !fclose(file));
+  assert(!mkdir(directory,0755));
+  assert(!mkdir(hidden,0755));
+  deadline = hal.millis()+5000;
+  while (desktop_folder_count() != 2 && hal.millis() < deadline) desktop_folder_step(true);
+  assert(desktop_folder_count() == 2 && desktop_folder_item(0)->kind == 'f');
+  assert(!strcmp(desktop_folder_item(0)->label,"01-工作摘要.txt"));
+  assert(desktop_folder_item(1)->kind == 'd');
+
+  draw(HEIGHT,getenv("AOS_DESKTOP_FOLDER_SCREENSHOT"));
+  struct Scene grid = desktop_scene(WIDTH,BODY);
+  struct ControlRect tile = shortcut_box(&grid,BUILTIN_COUNT+1);
+  assert(tile.w > 0 && grid.count == BUILTIN_COUNT+2);
+  tap(tile.x+tile.w/2,tile.y+18);
+  assert(window_focus() == WIN_NONE);
+  tap(tile.x+tile.w/2,tile.y+18);
+  assert(window_focus() == WIN_FILES);
+  window_close(WIN_FILES);
+
+  assert(!rename(report,moved) && !rmdir(directory));
+  deadline = hal.millis()+5000;
+  while (desktop_folder_count() != 1 && hal.millis() < deadline) desktop_folder_step(true);
+  assert(desktop_folder_count() == 1 && !strcmp(desktop_folder_item(0)->label,"03-待辦.txt"));
+  on_frame('@',"advanced");
+  desktop_folder_step(false);
+  assert(!desktop_folder_available() && !desktop_folder_count() && desktop_agent());
+  puts("桌面資料夾的建立、圖示開啟、即時更名與刪除均通過。");
+}
+
 static void verify_compact_switch(void) {
   struct ControlRect input = {70,56,46,36};
   int left = input.x+input.w-CONTROL_SWITCH_WIDTH;
@@ -67,7 +240,7 @@ static void verify_compact_switch(void) {
     int min_x=WIDTH, min_y=HEIGHT, max_x=-1, max_y=-1;
     for (int y=top-4;y<top+24;++y) {
       for (int x=left-4;x<left+40;++x) {
-        if ((pixels[y*WIDTH+x]&0xffffff)==NAV) continue;
+        if ((pixels[y*WIDTH+x]&0xffffff)==theme_resolve(NAV)) continue;
         if (x<min_x) min_x=x;
         if (x>max_x) max_x=x;
         if (y<min_y) min_y=y;
@@ -447,7 +620,7 @@ static void verify_keyboard_adjustment(void) {
   key(KEY_F4);
   assert(window_focus() == WIN_TERMINAL && !window_get(WIN_ACCOUNT)->open);
   draw(HEIGHT,getenv("AOS_WINDOW_MOVE_SCREENSHOT"));
-  assert(pixels[(adjust.preview.top+LINUX_STATUS_HEIGHT)*WIDTH+adjust.preview.left] == ACCENT);
+  assert(pixels[(adjust.preview.top+LINUX_STATUS_HEIGHT)*WIDTH+adjust.preview.left] == theme_resolve(ACCENT));
   key(KEY_ENTER);
   assert(!windows_adjusting() && terminal->x == original.x+16 && terminal->y == original.y+1);
 
@@ -520,7 +693,7 @@ static void verify_snap(void) {
   pointer(1,220,true,true);
   assert(left->placement == WINDOW_FLOATING && snap_preview == WINDOW_LEFT);
   draw(HEIGHT,getenv("AOS_WINDOW_SNAP_PREVIEW"));
-  assert(pixels[(220+LINUX_STATUS_HEIGHT)*WIDTH+area.x+3] == ACCENT);
+  assert(pixels[(220+LINUX_STATUS_HEIGHT)*WIDTH+area.x+3] == theme_resolve(ACCENT));
   pointer(1,220,false,true);
   assert(left->placement == WINDOW_LEFT && left->x == area.x+3 && left->w == half_width);
   assert(left->y+left->h == area.y+area.h-SNAP_BOTTOM_INSET && drag == WIN_NONE);
@@ -777,7 +950,7 @@ static void verify_tile_dividers(void) {
   assert(split_grips(grips) == 0);
 }
 
-static enum WinId selection(void) {
+static enum WinId switcher_selection(void) {
   assert(windows_switcher_active());
   return switcher.ids[switcher.selected];
 }
@@ -862,9 +1035,9 @@ static void verify_show_desktop(void) {
 
   arrange_key(KEY_D);
   show_from_menu();
-  assert(selection() == WIN_SETTINGS);
+  assert(switcher_selection() == WIN_SETTINGS);
   key(KEY_DOWN);
-  assert(selection() == WIN_TIME);
+  assert(switcher_selection() == WIN_TIME);
   key(KEY_ENTER);
   assert(!windows_desktop_showing() && window_focus() == WIN_TIME);
   assert(!clock->minimized && settings->open);
@@ -903,11 +1076,11 @@ static void verify_keyboard(void) {
   window_open(WIN_SETTINGS);
   on_key(KEY_LEFT_ALT,true);
   key(KEY_TAB);
-  assert(selection() == WIN_PLANS && window_focus() == WIN_SETTINGS);
+  assert(switcher_selection() == WIN_PLANS && window_focus() == WIN_SETTINGS);
   key(KEY_TAB);
-  assert(selection() == WIN_FILES);
+  assert(switcher_selection() == WIN_FILES);
   key(KEY_TAB);
-  assert(selection() == WIN_SETTINGS);
+  assert(switcher_selection() == WIN_SETTINGS);
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_PLANS);
@@ -916,7 +1089,7 @@ static void verify_keyboard(void) {
   on_key(KEY_RIGHT_ALT,true);
   on_key(KEY_LEFT_SHIFT,true);
   key(KEY_TAB);
-  assert(selection() == WIN_FILES && window_focus() == WIN_PLANS);
+  assert(switcher_selection() == WIN_FILES && window_focus() == WIN_PLANS);
   key(KEY_ESCAPE);
   on_key(KEY_LEFT_SHIFT,false);
   on_key(KEY_RIGHT_ALT,false);
@@ -929,7 +1102,7 @@ static void verify_keyboard(void) {
   assert(plan->minimized && window_focus() == WIN_SETTINGS);
   on_key(KEY_LEFT_ALT,true);
   key(KEY_TAB);
-  assert(selection() == WIN_PLANS);
+  assert(switcher_selection() == WIN_PLANS);
   on_key(KEY_LEFT_ALT,false);
   assert(!plan->minimized && window_focus() == WIN_PLANS);
 
@@ -938,23 +1111,23 @@ static void verify_keyboard(void) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   on_key(KEY_LEFT_CTRL,false);
-  assert(selection() == WIN_PLANS);
+  assert(switcher_selection() == WIN_PLANS);
   key(KEY_DOWN);
-  assert(selection() == WIN_SETTINGS);
+  assert(switcher_selection() == WIN_SETTINGS);
   key(KEY_ENTER);
   assert(window_focus() == WIN_SETTINGS && !windows_switcher_active());
 
   on_key(KEY_LEFT_ALT,true);
   key(KEY_TAB);
-  assert(selection() == WIN_PLANS);
+  assert(switcher_selection() == WIN_PLANS);
   window_close(WIN_PLANS);
-  assert(selection() == WIN_FILES);
+  assert(switcher_selection() == WIN_FILES);
   on_key(KEY_LEFT_ALT,false);
   assert(!plan->open && window_focus() == WIN_FILES);
 
   on_key(KEY_LEFT_ALT,true);
   key(KEY_TAB);
-  assert(selection() == WIN_SETTINGS);
+  assert(switcher_selection() == WIN_SETTINGS);
   linux_reset_input_modifiers();
   key(KEY_TAB);
   assert(!windows_switcher_active() && window_focus() == WIN_FILES);
@@ -967,7 +1140,7 @@ static void verify_touch(void) {
   assert(linux_surface_tap(plan->x+plan->w-56,plan->y+16,WIDTH,BODY) && plan->minimized);
   window_open(WIN_TIME);
   show_from_menu();
-  assert(selection() == WIN_TIME);
+  assert(switcher_selection() == WIN_TIME);
   draw(HEIGHT,getenv("AOS_WINDOW_SWITCHER_SCREENSHOT"));
   struct SwitcherLayout layout = switcher_layout();
   int index = 0;
@@ -1116,8 +1289,8 @@ static void verify_pinned_windows(void) {
   assert(window_focus() == WIN_CONSOLE && window_at(330,100) == WIN_TERMINAL);
   assert(window_at(190,100) == WIN_CONSOLE);
   draw(HEIGHT,getenv("AOS_WINDOW_PIN_SCREENSHOT"));
-  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+330] == ROW_SURFACE);
-  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+190] == NAV);
+  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+330] == theme_resolve(ROW_SURFACE));
+  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+190] == theme_resolve(TITLE_SURFACE));
 
   arrange_key(KEY_T);
   assert(console->pinned && window_at(330,100) == WIN_CONSOLE);
@@ -1340,10 +1513,12 @@ static void verify_settings_navigation(void) {
   linux_pointer_wheel(12);
   assert(!settings_offset);
 
+  const int travel = 105;
   pointer(x,y,true,false);
-  pointer(x,y-105,true,false);
-  pointer(x,y-105,false,false);
-  assert(settings_offset == layout.bar.last && window_focus() == WIN_SETTINGS);
+  pointer(x,y-travel,true,false);
+  pointer(x,y-travel,false,false);
+  size_t expected_offset = layout.bar.last < (size_t)travel ? layout.bar.last : (size_t)travel;
+  assert(settings_offset == expected_offset && window_focus() == WIN_SETTINGS);
   key(KEY_HOME);
   assert(!settings_offset);
 
@@ -1373,7 +1548,7 @@ static void verify_settings_navigation(void) {
   y = origin_y+last.y+layout.grid.header+settings_focus_row*layout.grid.row+layout.grid.row/2;
   x = origin_x+last.x+last.w-15;
   draw(COMPACT_HEIGHT,NULL);
-  assert(pixels[(y+LINUX_STATUS_HEIGHT)*WIDTH+x] == TINT);
+  assert(pixels[(y+LINUX_STATUS_HEIGHT)*WIDTH+x] == theme_resolve(TINT));
   tap(x,y);
   assert(window_focus() == WIN_DEVELOPMENT);
   window_close(WIN_DEVELOPMENT);
@@ -1506,13 +1681,14 @@ static void verify_language_navigation(void) {
   on_key(KEY_SPACE,true);
   on_key(KEY_SPACE,true);
   on_key(KEY_SPACE,false);
-  assert(!window_get(WIN_INPUT)->open && desktop_input_option() == 1);
+  assert(window_get(WIN_INPUT)->open && desktop_input_option() == 1);
   assert(!strcmp(desktop_input_id(desktop_input_option()),"japanese-romaji"));
   linux_open_panel(WIN_INPUT);
   key(KEY_END);
   key(KEY_ENTER);
-  assert(!window_get(WIN_INPUT)->open && keyboard_visible());
-  keyboard_toggle();
+  assert(window_get(WIN_INPUT)->open && keyboard_visible());
+  key(KEY_ESCAPE);
+  assert(!keyboard_visible() && !window_get(WIN_INPUT)->open);
 
   draw(366,NULL);
   linux_open_panel(WIN_VOICE);
@@ -1553,6 +1729,46 @@ static void verify_shortcut_guide(void) {
   assert(quick_launch_shortcuts_request("search\tCTRL+SUPER+M",reply,sizeof reply) &&
          strstr(reply,"magnifier\tsystem\t") && !strstr(reply,"clipboard-history"));
   desktop_set_language(1);
+  assert(shell_settings_request("list",reply,sizeof reply) &&
+         strstr(reply,"interaction\tkeyboard\t鍵盤\n") &&
+         !strstr(reply,"interaction\tkeyboard-shortcuts\t") &&
+         !strstr(reply,"interaction\tslow-keys\t"));
+  assert(shell_settings_open_page("keyboard") && window_focus() == WIN_INPUT && !linux_keyboard_editor());
+  const unsigned tabs[] = {T_input_method,T_key_repeat_title,T_slow_keys_title,T_bounce_keys_title,
+                           T_sticky_keys_title,T_shortcuts_title};
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    for (unsigned i=0; i<KEYBOARD_PAGE_COUNT; ++i)
+      assert(occlusion_hint_box(WIN_INPUT,tabs[i]).h == 34);
+  }
+  desktop_set_language(1);
+  struct Window *keyboard = &windows[WIN_INPUT];
+  keyboard->w = keyboard->min_w;
+  draw(HEIGHT,NULL);
+  occlusion_draw_scene();
+  struct ControlRect input = occlusion_hint_box(WIN_INPUT,T_input_method);
+  struct ControlRect guide = occlusion_hint_box(WIN_INPUT,T_shortcuts_title);
+  assert(guide.y > input.y && guide.x+guide.w < keyboard->x+keyboard->w);
+  tap(guide.x+guide.w/2,guide.y+guide.h/2);
+  assert(window_focus() == WIN_INPUT && linux_keyboard_editor());
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_TAB);
+  assert(window_focus() == WIN_INPUT && !linux_keyboard_editor());
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(window_focus() == WIN_INPUT && linux_keyboard_editor());
+  key(KEY_F6);
+  assert(!linux_keyboard_editor());
+  key(KEY_RIGHT);
+  key(KEY_LEFT);
+  key(KEY_ENTER);
+  assert(linux_keyboard_editor() && !keyboard_visible());
+  key(KEY_ESCAPE);
+
   enum WinId previous = window_focus();
   key(KEY_F10);
   assert(shell_menu_active());
@@ -1561,18 +1777,22 @@ static void verify_shortcut_guide(void) {
   key(KEY_RIGHT);
   while (menu_workspace[menu.selection] != MENU_SHORTCUTS) key(KEY_DOWN);
   key(KEY_ENTER);
-  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  assert(window_focus()==WIN_INPUT && linux_keyboard_editor());
   draw(HEIGHT,getenv("AOS_SHORTCUTS_SCREENSHOT"));
   desktop_clipboard_paste("Ctrl+Super+M");
   draw(HEIGHT,NULL);
   occlusion_draw_scene();
-  struct ControlRect copy = occlusion_hint_box(WIN_QUICK_LAUNCH,T_clipboard_copy);
+  struct ControlRect copy = occlusion_hint_box(WIN_INPUT,T_clipboard_copy);
   assert(copy.w > 0);
   tap(copy.x+copy.w/2,copy.y+copy.h/2);
   char pasted[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(pasted) && !strcmp(pasted,"Ctrl+Super+M"));
+  linux_open_panel(WIN_QUICK_LAUNCH);
+  assert(window_focus() == WIN_QUICK_LAUNCH && !*quick_launch_editor());
   key(KEY_ESCAPE);
-  assert(window_focus()==previous && !window_get(WIN_QUICK_LAUNCH)->open);
+  assert(window_focus() == WIN_INPUT && !strcmp(linux_keyboard_editor(),"Ctrl+Super+M"));
+  key(KEY_ESCAPE);
+  assert(window_focus()==previous && !window_get(WIN_INPUT)->open);
 
   window_open(WIN_SETTINGS);
   on_key(KEY_LEFT_CTRL,true);
@@ -1580,7 +1800,7 @@ static void verify_shortcut_guide(void) {
   on_key(KEY_LEFT_CTRL,false);
   desktop_clipboard_paste("keyboard-shortcuts");
   key(KEY_ENTER);
-  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  assert(window_focus()==WIN_INPUT && linux_keyboard_editor());
   on_key(KEY_LEFT_CTRL,true);
   on_key(KEY_LEFT_SUPER,true);
   key(KEY_F1);
@@ -1590,7 +1810,7 @@ static void verify_shortcut_guide(void) {
   on_key(KEY_F1,false);
   on_key(KEY_LEFT_SUPER,false);
   on_key(KEY_LEFT_CTRL,false);
-  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  assert(window_focus()==WIN_INPUT && linux_keyboard_editor());
   key(KEY_ESCAPE);
   window_close(WIN_SETTINGS);
   puts("快捷鍵工具的四語索引、查詢、系統選單、設定、熱鍵與剪貼簿驗證通過。");
@@ -1679,6 +1899,10 @@ static void verify_window_actions(void) {
 }
 
 int main(int argc,char **argv) {
+  if (getenv("AOS_WINDOW_FRAME_SMOKE")) {
+    verify_window_outline();
+    return 0;
+  }
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
   on_frame('@',"advanced");
@@ -1689,16 +1913,27 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  if (getenv("AOS_SETTINGS_SEARCH_UI_SMOKE")) {
+    verify_settings_navigation();
+    verify_settings_search();
+    return 0;
+  }
+  if (getenv("AOS_SHORTCUTS_UI_SMOKE")) {
+    verify_shortcut_guide();
+    verify_language_navigation();
+    return 0;
+  }
+  verify_window_outline();
+  const char *desktop_path = getenv("AOS_DESKTOP_FOLDER_SMOKE");
+  if (desktop_path) {
+    verify_desktop_folder(desktop_path);
+    return 0;
+  }
   bool language = getenv("AOS_LANGUAGE_SETTINGS_IPC") != NULL;
   const bool shortcuts = getenv("AOS_SHORTCUTS_IPC") != NULL;
   const bool recents = getenv("AOS_RECENTS_IPC") != NULL;
   if (language || shortcuts || recents || getenv("AOS_SETTINGS_IPC")) {
     verify_settings_ipc(language,shortcuts,recents);
-    return 0;
-  }
-  if (getenv("AOS_SETTINGS_SEARCH_UI_SMOKE")) {
-    verify_settings_navigation();
-    verify_settings_search();
     return 0;
   }
   if (getenv("AOS_COMPACT_SWITCH_SMOKE")) {
@@ -1707,10 +1942,6 @@ int main(int argc,char **argv) {
   }
   if (getenv("AOS_FIREWALL_EDITOR_SMOKE")) {
     verify_firewall_editor();
-    return 0;
-  }
-  if (getenv("AOS_SHORTCUTS_UI_SMOKE")) {
-    verify_shortcut_guide();
     return 0;
   }
   if (getenv("AOS_SYSTEM_SUBMENU_SMOKE")) {
@@ -1770,6 +2001,7 @@ int main(int argc,char **argv) {
   verify_touch_title_menu();
   verify_window_actions();
   verify_show_desktop();
+  verify_traditional_desktop();
   verify_snap();
   verify_workspace_fit();
   verify_corner_tiles();

@@ -3,6 +3,12 @@ import QuartzCore
 import SwiftUI
 
 struct BootSplashView: View {
+    enum Playback {
+        case local, waitingForGuest, guest
+    }
+
+    var pixelScale: CGFloat? = nil
+    var playback: Playback = .local
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var started = Date.now
@@ -10,22 +16,37 @@ struct BootSplashView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let mode = DesktopDisplayMode(points: geometry.size, scale: displayScale)
-            TimelineView(.periodic(from: started, by: 1.0 / 20)) { _ in
-                if let frame = player.frame(mode: mode, animate: !reduceMotion) {
-                    Image(decorative: frame, scale: displayScale)
-                        .resizable()
-                        .interpolation(.high)
+            let scale = pixelScale ?? displayScale
+            let mode = DesktopDisplayMode(points: geometry.size, scale: scale)
+            Group {
+                if playback == .guest && !reduceMotion {
+                    Color.clear
+                } else if playback == .local && !reduceMotion {
+                    TimelineView(.periodic(from: started, by: 1.0 / 20)) { _ in
+                        artwork(mode: mode, scale: scale, animate: true)
+                    }
+                } else {
+                    artwork(mode: mode, scale: scale, animate: false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("AgenticOS 開機動畫")
             .accessibilityValue(Text(verbatim: "\(mode.width)×\(mode.height)"))
             .accessibilityIdentifier("boot-animation")
         }
         .allowsHitTesting(false)
+    }
+
+    private func artwork(mode: DesktopDisplayMode, scale: CGFloat, animate: Bool) -> some View {
+        ZStack {
+            Color.black
+            if let frame = player.frame(mode: mode, animate: animate) {
+                Image(decorative: frame, scale: scale)
+                    .resizable()
+                    .interpolation(.high)
+            }
+        }
     }
 }
 

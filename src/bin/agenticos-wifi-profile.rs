@@ -19,21 +19,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn request_fields(request: &[u8]) -> Result<(&[u8], &[u8])> {
+fn request_fields(request: &[u8]) -> Result<(&[u8], &[u8], bool)> {
     let mut lines = request.split(|b| *b == b'\n');
-    let (Some(ssid), Some(pass), Some([]), None) =
-        (lines.next(), lines.next(), lines.next(), lines.next())
-    else {
+    let (Some(ssid), Some(pass)) = (lines.next(), lines.next()) else {
         bail!("網路設定格式錯誤");
+    };
+    let automatic = match (lines.next(), lines.next(), lines.next()) {
+        (Some([]), None, None) => true,
+        (Some(b"0"), Some([]), None) => false,
+        _ => bail!("網路設定格式錯誤"),
     };
     ensure!(
         (1..=32).contains(&ssid.len()) && !ssid.contains(&0),
         "無效的網路名稱"
     );
-    Ok((ssid, pass))
+    Ok((ssid, pass, automatic))
 }
 
-fn network_block(ssid: &[u8], pass: &[u8]) -> Result<String> {
+fn network_block(ssid: &[u8], pass: &[u8], automatic: bool) -> Result<String> {
     let authentication = match pass.len() {
         0 => "key_mgmt=NONE".to_owned(),
         8..=63 => {
@@ -52,17 +55,18 @@ fn network_block(ssid: &[u8], pass: &[u8]) -> Result<String> {
         }
         _ => bail!("無效的 Wi-Fi 密碼長度"),
     };
+    let disabled = if automatic { "" } else { " disabled=1\n" };
     Ok(format!(
-        "network={{\n ssid={}\n scan_ssid=1\n {authentication}\n}}\n",
+        "network={{\n ssid={}\n scan_ssid=1\n {authentication}\n{disabled}}}\n",
         hex(ssid)
     ))
 }
 
 fn profile(request: &[u8]) -> Result<String> {
-    let (ssid, pass) = request_fields(request)?;
+    let (ssid, pass, automatic) = request_fields(request)?;
     Ok(format!(
         "ctrl_interface=/run/wpa_supplicant\n{}",
-        network_block(ssid, pass)?
+        network_block(ssid, pass, automatic)?
     ))
 }
 
@@ -270,17 +274,17 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => io::stdout().write_all(profile(&read_stdin(100)?)?.as_bytes())?,
+        [] => io::stdout().write_all(profile(&read_stdin(102)?)?.as_bytes())?,
         ["--merge", path] => {
-            let request = read_stdin(100)?;
-            let (ssid, pass) = request_fields(&request)?;
-            let block = network_block(ssid, pass)?;
+            let request = read_stdin(102)?;
+            let (ssid, pass, automatic) = request_fields(&request)?;
+            let block = network_block(ssid, pass, automatic)?;
             print!(
                 "{}",
                 rewrite(&fs::read_to_string(path)?, ssid, Some(&block))?
             );
         }
-        ["--request-id"] => println!("{}", hex(request_fields(&read_stdin(100)?)?.0)),
+        ["--request-id"] => println!("{}", hex(request_fields(&read_stdin(102)?)?.0)),
         ["--resolve", id] => println!(
             "{}",
             runtime_id(
@@ -319,6 +323,7 @@ mod tests {
 
     #[test]
     fn personal_network_profile_accepts_pipe_input() {
+        assert!(profile(b"manual\npassword\n0\n").unwrap().contains(" disabled=1\n"));
         let s = profile(b"IEEE\npassword\n").unwrap();
         assert!(s.contains("ssid=49454545\n"));
         assert!(
@@ -339,10 +344,10 @@ mod tests {
         let mixed = format!(
             "{legacy}\n# 保留原設定\nnetwork={{\n ssid=\"Lab #1\" # description \"quoted\"\n priority=42\n password=\"not-for-listing\"\n}}\nnetwork={{\n ssid=P\"Guest\\x09Lab\"\n key_mgmt=NONE\n}}\n"
         );
-        let wifi = network_block("測試".as_bytes(), b"")?;
+        let wifi = network_block("測試".as_bytes(), b"", true)?;
         let added = rewrite(&mixed, "測試".as_bytes(), Some(&wifi))?;
         assert!(added.starts_with(&mixed));
-        let replacement = network_block(b"IEEE", b"new test pass")?;
+        let replacement = network_block(b"IEEE", b"new test pass", true)?;
         let updated = rewrite(&added, b"IEEE", Some(&replacement))?;
         assert_eq!(networks(&updated)?.len(), 4);
         assert!(!updated.contains("f42c6fc5"));

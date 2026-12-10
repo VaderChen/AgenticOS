@@ -270,6 +270,7 @@ static void invoke(int i) {
 #include "../linux/collection.h"
 #include "../linux/input-text.h"
 #include "../linux/shell-menu.h"
+#include "../linux/theme-runtime.h"
 
 static struct ControlRect package_launch_button(int right,int y,bool installed) {
     int width = installed ? 40 : text_width(tr(T_install))+20;
@@ -314,6 +315,7 @@ static void app_status(int x, int y, int right, const char *status) {
 
 static void draw_package(int i,int index,int x,int end,int y) {
     int text_right = end-200;
+    int text_left = x+12;
 #ifdef AGENTICOS_LINUX
     bool installed = packages[i].installed;
     struct ControlRect launch = package_launch_button(end,y,installed);
@@ -340,13 +342,17 @@ static void draw_package(int i,int index,int x,int end,int y) {
         control_face(launch.x,launch.y,launch.w,launch.h,true);
         row_label(launch.x,launch.y,launch.w,launch.h,tr(T_install),PAPER,1,true);
     }
+    if (text_right-x >= 92) {
+        theme_app_icon(x+7,y+8,34,packages[i].id,packages[i].title);
+        text_left = x+49;
+    }
 #else
     rect(x,y,end-x,50,index == selected ? TINT : PAPER);
     if (packages[i].installed) button(end-182,y+9,90,tr(T_uninstall),false);
     button(end-86,y+9,80,tr(packages[i].installed ? T_open : T_install),true);
 #endif
-    label(x+12,y+5,packages[i].title,INK,1,text_right);
-    label(x+12,y+26,packages[i].id,DIM,1,text_right);
+    label(text_left,y+5,packages[i].title,INK,1,text_right);
+    label(text_left,y+26,packages[i].id,DIM,1,text_right);
 }
 
 enum { CATEGORY_WIDTH = 128, CATEGORY_ROW = 30 };

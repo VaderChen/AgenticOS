@@ -165,15 +165,27 @@ static void set_legacy_visual(mpv_handle *mpv,unsigned selection) {
     mpv_set_property_string(mpv,"lavfi-complex","");
 }
 
-int main(void) {
+int main(int argc,char **argv) {
   signal(SIGPIPE,SIG_IGN);
   char source[MEDIA_TEXT_LIMIT];
-  uint32_t length;
-  if (!transfer(STDIN_FILENO,&length,sizeof length,false) || !length || length >= sizeof source ||
-      !transfer(STDIN_FILENO,source,length,false) || memchr(source,0,length)) return 2;
-  source[length] = 0;
+  const bool wallpaper = argc == 6 && !strcmp(argv[1],"--wallpaper");
+  int frame_width = MEDIA_WIDTH, frame_height = MEDIA_HEIGHT;
+  if (wallpaper) {
+    char extra;
+    if (strlen(argv[2]) >= sizeof source ||
+        sscanf(argv[3],"%d%c",&frame_width,&extra) != 1 || frame_width < 1 || frame_width > MEDIA_WIDTH ||
+        sscanf(argv[4],"%d%c",&frame_height,&extra) != 1 || frame_height < 1 || frame_height > MEDIA_HEIGHT ||
+        (strcmp(argv[5],"fit") && strcmp(argv[5],"fill"))) return 2;
+    strcpy(source,argv[2]);
+  } else {
+    uint32_t length;
+    if (argc != 1 || !transfer(STDIN_FILENO,&length,sizeof length,false) || !length || length >= sizeof source ||
+        !transfer(STDIN_FILENO,source,length,false) || memchr(source,0,length)) return 2;
+    source[length] = 0;
+  }
   const bool remote = media_url_host(source) != NULL;
   struct stat file;
+  if (wallpaper && remote) return 2;
   if (!remote && (source[0] != '/' || stat(source,&file) || !S_ISREG(file.st_mode))) {
     send_packet((struct MediaPacket){MEDIA_FAILED,0,0,0});
     return 2;
@@ -196,18 +208,24 @@ int main(void) {
   /* 系統合成器仍接收 BGR0。可用時以硬體解碼，再讀回既有畫格格式。 */
   mpv_set_option_string(mpv,"hwdec","auto-copy");
   mpv_set_option_string(mpv,"tls-verify","yes");
-  mpv_set_option_string(mpv,"sub-auto",remote ? "no" : "exact");
+  mpv_set_option_string(mpv,"sub-auto",remote || wallpaper ? "no" : "exact");
   mpv_set_option_string(mpv,"audio-file-auto","no");
   mpv_set_option_string(mpv,"access-references",remote ? "yes" : "no");
   if (remote) {
     mpv_set_option_string(mpv,"demuxer-lavf-o","protocol_whitelist=http,https,tcp,tls,crypto");
     mpv_set_option_string(mpv,"network-timeout","15");
   }
-  mpv_set_option_string(mpv,"demuxer-max-bytes","16MiB");
-  mpv_set_option_string(mpv,"demuxer-max-back-bytes","8MiB");
+  mpv_set_option_string(mpv,"demuxer-max-bytes",wallpaper ? "4MiB" : "16MiB");
+  mpv_set_option_string(mpv,"demuxer-max-back-bytes",wallpaper ? "0" : "8MiB");
   const char *output = getenv("AGENTICOS_MEDIA_AUDIO");
   struct AudioOutput preferred;
-  if (output && !strcmp(output,"null")) mpv_set_option_string(mpv,"ao","null");
+  if (wallpaper) {
+    mpv_set_option_string(mpv,"aid","no");
+    mpv_set_option_string(mpv,"sid","no");
+    mpv_set_option_string(mpv,"loop-file","inf");
+    mpv_set_option_string(mpv,"panscan",!strcmp(argv[5],"fill") ? "1" : "0");
+    mpv_set_option_string(mpv,"demuxer-lavf-o","protocol_whitelist=file");
+  } else if (output && !strcmp(output,"null")) mpv_set_option_string(mpv,"ao","null");
   else if (audio_output_selected(&preferred) && (preferred.card || preferred.device ||
             access("/run/agenticos-audio-route",X_OK))) {
     char device[64];
@@ -220,7 +238,7 @@ int main(void) {
     mpv_set_option_string(mpv,"audio-device","alsa/speaker");
   }
   if (mpv_initialize(mpv) < 0) goto done;
-  if (getenv("AGENTICOS_MEDIA_PROFILE"))
+  if (wallpaper || getenv("AGENTICOS_MEDIA_PROFILE"))
     mpv_observe_property(mpv,2,"hwdec-current",MPV_FORMAT_STRING);
   mpv_render_param init[] = {{MPV_RENDER_PARAM_API_TYPE,(void *)MPV_RENDER_API_TYPE_SW},{0}};
   if (mpv_render_context_create(&render,mpv,init) < 0) goto done;
@@ -289,6 +307,7 @@ int main(void) {
         ready = true;
         int64_t video = 0;
         mpv_get_property(mpv,"vid",MPV_FORMAT_INT64,&video);
+        if (wallpaper && video <= 0) goto done;
         audio = video <= 0 && audio_track(mpv) > 0;
         spectrum.at = 0;
         if (audio) {
@@ -299,7 +318,7 @@ int main(void) {
       } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == 2) {
         const mpv_event_property *property = event->data;
         if (property->format == MPV_FORMAT_STRING && property->data)
-          fprintf(stderr,"media_hwdec=%s\n",*(char *const *)property->data);
+          fprintf(stderr,"%s_hwdec=%s\n",wallpaper ? "wallpaper" : "media",*(char *const *)property->data);
       } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
         spectrum.at = 0;
       } else if (event->event_id == MPV_EVENT_END_FILE) {
@@ -320,7 +339,7 @@ int main(void) {
     pending_frame |= !!(mpv_render_context_update(render) & MPV_RENDER_UPDATE_FRAME);
     if (pending_frame && now >= frame_at) {
       pending_frame = false;
-      frame_at = now+1000/MEDIA_RATE;
+      frame_at = now+1000/(wallpaper ? WALLPAPER_RATE : MEDIA_RATE);
       int block = 0;
       if (!visible || !ready) {
         int skip = 1;
@@ -328,8 +347,8 @@ int main(void) {
                                       {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,&block},{0}};
         mpv_render_context_render(render,discard);
       } else {
-        int size[] = {analysis ? (detail ? DETAIL_WIDTH : MEDIA_WAVE_POINTS) : MEDIA_WIDTH,
-                      analysis ? (detail ? MEDIA_LEVELS : 2*MEDIA_LEVELS) : MEDIA_HEIGHT};
+        int size[] = {analysis ? (detail ? DETAIL_WIDTH : MEDIA_WAVE_POINTS) : frame_width,
+                      analysis ? (detail ? MEDIA_LEVELS : 2*MEDIA_LEVELS) : frame_height};
         size_t stride = (size_t)size[0]*4;
         const size_t needed = stride*(size_t)size[1];
         /* 純音訊只配置分析尺寸。影片或舊協定才需要完整畫格。 */
@@ -346,13 +365,13 @@ int main(void) {
         };
         if (mpv_render_context_render(render,target) >= 0) {
           const bool sent = analysis ? send_analysis(pixels,&spectrum,now,detail,visual & ~MEDIA_COLORS) :
-                            send_packet((struct MediaPacket){MEDIA_FRAME,MEDIA_WIDTH,MEDIA_HEIGHT,0}) &&
+                            send_packet((struct MediaPacket){MEDIA_FRAME,(unsigned)frame_width,(unsigned)frame_height,0}) &&
                             transfer(STDOUT_FILENO,pixels,needed,true);
           if (!sent) break;
         }
       }
     }
-    if (now >= report_at) {
+    if (!wallpaper && now >= report_at) {
       report_at = now+250;
       unsigned status = MEDIA_REFRESH_ON_SHOW | (ready ? MEDIA_READY : 0) | (audio ? MEDIA_AUDIO_ONLY : 0) |
                         (get_flag(mpv,"pause") ? MEDIA_PAUSED : 0) |

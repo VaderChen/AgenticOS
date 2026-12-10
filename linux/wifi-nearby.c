@@ -1,11 +1,14 @@
 #include "wifi-nearby.h"
 #include "collection.h"
 #include "surface.h"
+#include "font.h"
+#include "wifi-saved.h"
+#include "strings.h"
 #include <stdio.h>
 #include <string.h>
 
-enum { LIMIT=64, TOP=71, ROW=34, FOOT=17 };
-struct Networks { char names[LIMIT][WIFI_NAME_BYTES]; size_t count; };
+enum { LIMIT=64, TOP=92, ROW=46, FOOT=17 };
+struct Networks { struct WifiNearby rows[LIMIT]; size_t count; };
 static struct Networks live, incoming, drawn;
 static struct ListView drawn_list;
 static struct ScrollBarInput scroll;
@@ -13,13 +16,13 @@ static size_t first, cursor, visible_rows=1;
 static bool collecting;
 
 static size_t find_name(const struct Networks *list,const char *name) {
-  for (size_t i=0; i<list->count; ++i) if (!strcmp(list->names[i],name)) return i;
+  for (size_t i=0; i<list->count; ++i) if (!strcmp(list->rows[i].name,name)) return i;
   return list->count;
 }
 static bool append_name(struct Networks *list,const char *entry) {
   char name[WIFI_NAME_BYTES]={0};
   if (list->count==LIMIT || !wifi_decode_ssid(entry,name) || find_name(list,name)<list->count) return false;
-  memcpy(list->names[list->count++],name,sizeof name);
+  memcpy(list->rows[list->count++].name,name,sizeof name);
   return true;
 }
 static bool cursor_visible(void) { return cursor>=first && cursor-first<visible_rows; }
@@ -28,10 +31,10 @@ static void reveal(void) {
   else if (!cursor_visible()) first=cursor-visible_rows+1;
 }
 static void replace(const struct Networks *new) {
-  if (live.count==new->count && !memcmp(live.names,new->names,new->count*sizeof new->names[0])) return;
+  if (live.count==new->count && !memcmp(live.rows,new->rows,new->count*sizeof new->rows[0])) return;
   bool was_visible=cursor_visible();
-  size_t selected=cursor<live.count ? find_name(new,live.names[cursor]) : new->count;
-  size_t top=first && first<live.count ? find_name(new,live.names[first]) : new->count;
+  size_t selected=cursor<live.count ? find_name(new,live.rows[cursor].name) : new->count;
+  size_t top=first && first<live.count ? find_name(new,live.rows[first].name) : new->count;
   live=*new;
   if (selected<live.count) cursor=selected;
   else cursor=scroll_step(cursor,live.count ? live.count-1 : 0,0);
@@ -48,11 +51,26 @@ void wifi_nearby_reset(void) {
 }
 void wifi_nearby_event(enum WifiQueryEvent event,const char *entry) {
   switch(event) {
-  case WIFI_LIST: incoming.count=0; collecting=true; break;
+  case WIFI_LIST: memset(&incoming,0,sizeof incoming); collecting=true; break;
   case WIFI_LIST_END:
     if (collecting) replace(&incoming);
     collecting=false;
     break;
+  case WIFI_SCAN_ROW: {
+    char flags[256], name[WIFI_NAME_BYTES];
+    int mhz, db;
+    const char *ssid=entry;
+    for (int i=0;i<4 && ssid;++i) { ssid=strchr(ssid,'\t'); if (ssid) ++ssid; }
+    if (!collecting || !ssid || !wifi_decode_ssid(ssid,name) ||
+        sscanf(entry,"%*[^\t]\t%d\t%d\t%255[^\t]",&mhz,&db,flags)!=3) break;
+    append_name(&incoming,ssid);
+    size_t i=find_name(&incoming,name);
+    if (i==incoming.count || (incoming.rows[i].known && incoming.rows[i].signal>=db)) break;
+    struct WifiNearby *ap=&incoming.rows[i];
+    ap->known=true; ap->frequency=mhz; ap->signal=db;
+    ap->secured=strstr(flags,"WPA") || strstr(flags,"RSN") || strstr(flags,"WEP") || strstr(flags,"OWE") || strstr(flags,"SAE");
+    break;
+  }
   case WIFI_NETWORK:
     if (append_name(collecting ? &incoming : &live,entry) && !collecting) desktop_invalidate();
     break;
@@ -74,12 +92,15 @@ void wifi_nearby_read_cache(void) {
   replace(&names);
 }
 bool wifi_nearby_has_entries(void) { return live.count!=0; }
+const struct WifiNearby *wifi_nearby_at(unsigned row) { return row<live.count ? &live.rows[row] : NULL; }
+const struct WifiNearby *wifi_nearby_named(const char *name) { return wifi_nearby_at((unsigned)find_name(&live,name)); }
+int wifi_nearby_split(int w) { return w*37/100; }
 static struct ListView list(int w,int h) {
-  return list_view((struct ControlRect){w/2+12,TOP,w-w/2-42,h-TOP-FOOT},ROW);
+  return list_view((struct ControlRect){12,TOP,wifi_nearby_split(w)-37,h-TOP-FOOT},ROW);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView rows=list(w,h);
-  return scroll_bar((struct ControlRect){w-27,TOP,17,rows.area.h},live.count,(size_t)rows.rows,first);
+  return scroll_bar((struct ControlRect){wifi_nearby_split(w)-22,TOP,16,rows.area.h},live.count,(size_t)rows.rows,first);
 }
 void wifi_nearby_draw(int w,int h,bool focused,const char *ssid) {
   drawn_list=list(w,h);
@@ -93,14 +114,22 @@ void wifi_nearby_draw(int w,int h,bool focused,const char *ssid) {
     size_t index=first+(size_t)row;
     struct ControlRect box=list_view_row(drawn_list,row);
     box.h-=4;
-    const char *name=live.names[index];
+    const char *name=live.rows[index].name;
     bool chosen=!strcmp(name,ssid);
     if (focused && index==cursor) control_focus_outline(box);
-    control_row(box.x,box.y,box.w,box.h,chosen || (focused && index==cursor));
-    linux_icon(IC_WIFI,box.x+8,box.y+6,18,chosen ? ACCENT : DIM,3);
-    row_label(box.x+34,box.y,box.w-56,box.h,name,INK,1,false);
+    if (chosen || (focused && index==cursor)) control_row(box.x,box.y,box.w,box.h,true);
+    else rect(box.x+8,box.y+box.h,box.w-12,1,LINE);
+    linux_icon(IC_NET_WIFI,box.x+8,box.y+11,20,chosen ? ACCENT : DIM,0);
+    const struct WifiNearby *ap=&live.rows[index];
+    bool saved=wifi_saved_has(name);
+    const char *note=chosen ? tr(T_wifi_selected) : saved ? tr(T_wifi_remembered) :
+                     ap->known ? tr(ap->secured ? T_wifi_secured : T_wifi_open_network) : NULL;
+    row_label(box.x+38,box.y,box.w-65,note ? 24 : box.h,name,INK,1,false);
+    if (note) row_label_pixels(box.x+38,box.y+22,box.w-61,18,note,DIM,linux_font_pixels(12),false);
+    if (ap->known && ap->secured && !chosen)
+      linux_icon(IC_LOCK,box.x+box.w-22,box.y+9,15,DIM,0);
     if (chosen) linux_icon(IC_CHECK,box.x+box.w-24,box.y+7,16,ACCENT,0);
-    strcpy(drawn.names[drawn.count++],name);
+    strcpy(drawn.rows[drawn.count++].name,name);
   }
   scroll_bar_draw(bar(w,h),&scroll);
 }
@@ -109,7 +138,7 @@ bool wifi_nearby_tap(int x,int y,int w,int h,const char **ssid) {
   if (scroll_bar_press(bar(w,h),&scroll,x,y,hal.millis(),&first)) return true;
   int row=list_view_hit(drawn_list,x,y);
   if (row<0 || (size_t)row>=drawn.count || (y-TOP)%ROW>=ROW-4) return false;
-  *ssid=drawn.names[row];
+  *ssid=drawn.rows[row].name;
   size_t index=find_name(&live,*ssid);
   if (index<live.count) { cursor=index; reveal(); }
   return true;
@@ -131,11 +160,11 @@ const char *wifi_nearby_choose(void) {
   bool visible=cursor_visible();
   reveal();
   if (!visible) { desktop_invalidate(); return NULL; }
-  return live.names[cursor];
+  return live.rows[cursor].name;
 }
 void wifi_nearby_scroll(int x,int y,int w,int h,int lines) {
   struct ScrollBar grip=bar(w,h);
-  if (!grip.last || !lines || !control_contains((struct ControlRect){w/2+12,TOP,w-w/2-22,grip.track.h},x,y)) return;
+  if (!grip.last || !lines || !control_contains((struct ControlRect){8,TOP,wifi_nearby_split(w)-10,grip.track.h},x,y)) return;
   first=scroll_step(first,grip.last,lines);
   scroll_bar_show(&scroll,hal.millis());
   desktop_invalidate();

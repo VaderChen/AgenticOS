@@ -158,30 +158,30 @@ static void wait_for_repeat(void) {
 
 static void check_repeat(void) {
   repeat_request("status","v1\tdevice\t500\t25\n");
-  assert(shell_settings_open_page("keyboard-repeat") && window_focus() == WIN_KEY_REPEAT);
+  assert(shell_settings_open_page("keyboard-repeat") && window_focus() == WIN_INPUT);
   for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     render();
-    assert(occlusion_hint_box(WIN_KEY_REPEAT,T_key_repeat_more_delay).w == 40);
+    assert(occlusion_hint_box(WIN_INPUT,T_key_repeat_more_delay).w == 40);
   }
   desktop_set_language(0);
   render();
   key(KEY_RIGHT);
   key(KEY_ENTER);
   repeat_request("status","v1\tcustom\t500\t25\n");
-  struct ControlRect decrease = occlusion_hint_box(WIN_KEY_REPEAT,T_key_repeat_less_delay);
+  struct ControlRect decrease = occlusion_hint_box(WIN_INPUT,T_key_repeat_less_delay);
   assert(linux_surface_tap(decrease.x+20,decrease.y+18,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
   repeat_request("status","v1\tcustom\t250\t25\n");
   repeat_request("custom\t5000\t10","E\tinvalid\n");
   key_repeat_load();
   repeat_request("status","v1\tcustom\t250\t25\n");
-  key_repeat_arm(90,KEY_A,WIN_KEY_REPEAT,1000);
-  assert(!key_repeat_due(1249,WIN_KEY_REPEAT));
-  assert(key_repeat_due(1250,WIN_KEY_REPEAT) == KEY_A);
-  assert(!key_repeat_due(1289,WIN_KEY_REPEAT));
-  assert(key_repeat_due(1290,WIN_KEY_REPEAT) == KEY_A);
-  assert(key_repeat_due(1700,WIN_KEY_REPEAT) == KEY_A);
-  assert(!key_repeat_due(1700,WIN_KEY_REPEAT));
+  key_repeat_arm(90,KEY_A,WIN_INPUT,1000);
+  assert(!key_repeat_due(1249,WIN_INPUT));
+  assert(key_repeat_due(1250,WIN_INPUT) == KEY_A);
+  assert(!key_repeat_due(1289,WIN_INPUT));
+  assert(key_repeat_due(1290,WIN_INPUT) == KEY_A);
+  assert(key_repeat_due(1700,WIN_INPUT) == KEY_A);
+  assert(!key_repeat_due(1700,WIN_INPUT));
   assert(key_repeat_wait(1700,100) == 40);
   key_repeat_cancel();
   key(KEY_ESCAPE);
@@ -237,14 +237,14 @@ static void filter_request(const char *command,const char *expected) {
 
 static void check_slow_keys(void) {
   filter_request("status","v1\t0\t300\n");
-  assert(shell_settings_open_page("slow-keys") && window_focus() == WIN_SLOW_KEYS);
+  assert(shell_settings_open_page("slow-keys") && window_focus() == WIN_INPUT);
   for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     render();
-    assert(text_width(tr(T_slow_keys_hint)) < window_get(WIN_SLOW_KEYS)->w-38);
-    assert(occlusion_hint_box(WIN_SLOW_KEYS,T_key_repeat_more_delay).w == 40);
+    assert(text_width(tr(T_slow_keys_hint)) < window_get(WIN_INPUT)->w-38);
+    assert(occlusion_hint_box(WIN_INPUT,T_key_repeat_more_delay).w == 40);
   }
-  struct ControlRect less = occlusion_hint_box(WIN_SLOW_KEYS,T_key_repeat_less_delay);
+  struct ControlRect less = occlusion_hint_box(WIN_INPUT,T_key_repeat_less_delay);
   assert(linux_surface_tap(less.x+less.w/2,less.y+less.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
   filter_request("status","v1\t0\t200\n");
   key(KEY_RIGHT);
@@ -314,9 +314,9 @@ static void check_slow_keys(void) {
   assert(!strcmp(text,"Bcc"));
   input_key(&inputs[0],KEY_F,1,0);
   at = slow_presses[0].at;
-  linux_open_panel(WIN_SLOW_KEYS);
+  assert(shell_settings_open_page("slow-keys"));
   slow_input_tick(at);
-  window_close(WIN_SLOW_KEYS);
+  window_close(WIN_INPUT);
   input_key(&inputs[0],KEY_F,0,0);
   assert(!strcmp(text,"Bcc"));
 
@@ -336,14 +336,14 @@ static void check_slow_keys(void) {
 
 static void check_bounce_keys(void) {
   filter_request("bounce\tstatus","v1\t0\t300\n");
-  assert(shell_settings_open_page("bounce-keys") && window_focus() == WIN_BOUNCE_KEYS);
+  assert(shell_settings_open_page("bounce-keys") && window_focus() == WIN_INPUT);
   for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     render();
-    assert(text_width(tr(T_bounce_keys_hint)) < window_get(WIN_BOUNCE_KEYS)->w-38);
-    assert(occlusion_hint_box(WIN_BOUNCE_KEYS,T_key_repeat_more_delay).w == 40);
+    assert(text_width(tr(T_bounce_keys_hint)) < window_get(WIN_INPUT)->w-38);
+    assert(occlusion_hint_box(WIN_INPUT,T_key_repeat_more_delay).w == 40);
   }
-  struct ControlRect more = occlusion_hint_box(WIN_BOUNCE_KEYS,T_key_repeat_more_delay);
+  struct ControlRect more = occlusion_hint_box(WIN_INPUT,T_key_repeat_more_delay);
   assert(linux_surface_tap(more.x+more.w/2,more.y+more.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
   key(KEY_UP);
   key(KEY_UP);
@@ -431,12 +431,12 @@ static void physical_tap(unsigned device,unsigned code) {
 
 static void check_sticky_keys(void) {
   sticky_request("status","v1\t0\t0\n");
-  assert(shell_settings_open_page("sticky-keys") && window_focus() == WIN_STICKY_KEYS);
+  assert(shell_settings_open_page("sticky-keys") && window_focus() == WIN_INPUT);
   for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     render();
-    assert(text_width(tr(T_sticky_keys_hint)) < window_get(WIN_STICKY_KEYS)->w-38);
-    assert(text_width(tr(T_sticky_keys_lock_hint)) < window_get(WIN_STICKY_KEYS)->w-38);
+    assert(text_width(tr(T_sticky_keys_hint)) < window_get(WIN_INPUT)->w-38);
+    assert(text_width(tr(T_sticky_keys_lock_hint)) < window_get(WIN_INPUT)->w-38);
   }
   key(KEY_SPACE);
   sticky_request("status","v1\t1\t0\n");
@@ -503,10 +503,10 @@ static void check_sticky_keys(void) {
   physical_tap(1,KEY_ESC);
   assert(!linux_sticky_keys_state() && window_focus() == WIN_QUICK_LAUNCH);
   physical_tap(0,KEY_LEFTCTRL);
-  linux_open_panel(WIN_STICKY_KEYS);
+  assert(shell_settings_open_page("sticky-keys"));
   poll_inputs();
   assert(!linux_sticky_keys_state());
-  window_close(WIN_STICKY_KEYS);
+  window_close(WIN_INPUT);
   physical_tap(0,KEY_LEFTSHIFT);
   linux_reset_input_modifiers();
   assert(!linux_sticky_keys_state());

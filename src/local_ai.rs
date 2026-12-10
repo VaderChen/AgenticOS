@@ -11,6 +11,29 @@ pub(crate) mod benchmark;
 pub(crate) mod status;
 pub mod performance;
 
+/// 長上下文站台可以放寬本地生成時限，與遠端供應商的連線設定分開。
+pub(crate) fn generation_timeout(default: std::time::Duration) -> std::time::Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(model) = std::fs::read_to_string("/var/lib/agenticos-local-ai/model-id")
+            .ok()
+            .and_then(|id| catalog().iter().find(|model| model.id == id.trim()))
+        else {
+            return default;
+        };
+        let config = std::path::Path::new("/etc/agenticos-local-ai");
+        if std::fs::read_to_string(config.join("engines").join(&model.id))
+            .is_ok_and(|engine| engine.trim() == "strata")
+            && let Some(seconds) = std::fs::read_to_string(config.join("timeouts").join(&model.id))
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+        {
+            return default.max(std::time::Duration::from_secs(u64::from(seconds)));
+        }
+    }
+    default
+}
+
 pub const DEFAULT_ID: &str = "qwen3-0.6b";
 pub const DEFAULT_ALIAS: &str = "Qwen3-0.6B";
 

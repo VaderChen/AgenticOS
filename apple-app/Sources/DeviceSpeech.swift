@@ -17,20 +17,31 @@ enum DeviceSpeech {
         return nil
     }
 
-    private var modules: [any SpeechModule] {
+    private var module: any LocaleDependentSpeechModule {
         switch self {
-        case .dictation(let transcriber): [transcriber]
-        case .transcription(let transcriber): [transcriber]
+        case .dictation(let transcriber): transcriber
+        case .transcription(let transcriber): transcriber
         }
     }
 
     func install(progress: (Progress?) -> Void) async throws {
         defer { progress(nil) }
         do {
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: modules) {
-                progress(request.progress)
-                try await request.downloadAndInstall()
+            let selected = module
+            let modules: [any SpeechModule] = [selected]
+            if await AssetInventory.status(forModules: modules) == .installed {
+                let reserved = Set(await AssetInventory.reservedLocales.map { $0.identifier(.bcp47) })
+                if selected.selectedLocales.allSatisfy({ reserved.contains($0.identifier(.bcp47)) }) {
+                    try Task.checkCancellation()
+                    return
+                }
             }
+            guard let request = try await AssetInventory.assetInstallationRequest(supporting: modules) else {
+                try Task.checkCancellation()
+                return
+            }
+            progress(request.progress)
+            try await request.downloadAndInstall()
             try Task.checkCancellation()
             guard await AssetInventory.status(forModules: modules) == .installed else {
                 throw DesktopAudio.InputError.unavailable
@@ -42,11 +53,12 @@ enum DeviceSpeech {
     }
 
     func prepare(format: AVAudioFormat) async throws -> (SpeechAnalyzer, SpeechAudioStream) {
+        let modules: [any SpeechModule] = [module]
         guard format.sampleRate > 0, format.channelCount > 0,
               let compatible = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules, considering: format)
         else { throw DesktopAudio.InputError.unavailable }
         let stream = try SpeechAudioStream(from: format, to: compatible)
-        let analyzer = SpeechAnalyzer(modules: modules)
+        let analyzer = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .lingering))
         try await analyzer.prepareToAnalyze(in: compatible)
         return (analyzer, stream)
     }

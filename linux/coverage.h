@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+/* 此面板模式只使用邏輯像素的平均覆蓋率。 */
+bool linux_coverage_uses_average(void);
 /* 每個位元代表邏輯畫素內 8 × 8 網格的一次覆蓋。 */
 void linux_coverage(int x,int y,unsigned color,uint64_t samples);
 struct EdgePixel { uint16_t x,y; uint32_t expected,quad[4]; };

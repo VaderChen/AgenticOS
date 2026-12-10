@@ -4,6 +4,7 @@
 #include "../graphics/pixels.h"
 #include "../surface.h"
 #include "protocol.h"
+#include "../theme.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -45,6 +46,8 @@ static bool failed;
 static bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
 static bool allow_control_key, allow_hover, allow_reduced_motion;
 static bool reduced_motion;
+static bool allow_theme;
+static unsigned web_theme = THEME_CLASSIC;
 static int hover_x = -1, hover_y = -1;
 static bool frames_visible = true, frame_ack_pending;
 static uint64_t next_warm;
@@ -119,6 +122,7 @@ static void disconnect(void) {
   ready = false;
   allow_delta = false;
   allow_control_key = allow_hover = allow_reduced_motion = false;
+  allow_theme = false;
   hover_x = hover_y = -1;
   allow_editor = allow_editor_open = false;
   allow_raw_delta = allow_raw_spans = raw_base = false;
@@ -293,6 +297,11 @@ void webview_set_reduced_motion(bool reduced) {
   if (reduced_motion == reduced) return;
   reduced_motion = reduced;
   if (allow_reduced_motion) command(WEB_REDUCED_MOTION,reduced,0,NULL);
+}
+void webview_set_theme(unsigned preset) {
+  if (preset >= THEME_PRESET_COUNT || preset == web_theme) return;
+  web_theme = preset;
+  if (allow_theme) command(WEB_THEME,preset,0,NULL);
 }
 bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h) {
@@ -606,8 +615,10 @@ bool webview_poll_frame(void) {
         allow_editor_open = allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
         allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
         allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
+        allow_theme = (header.x & WEB_THEME_SUPPORT) != 0;
         if (allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
           return false;
+        if (allow_theme && !command(WEB_THEME,web_theme,0,NULL)) return false;
         if (allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,

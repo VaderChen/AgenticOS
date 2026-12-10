@@ -1,4 +1,7 @@
 #include "windows.h"
+#include "desktop_policy.h"
+#include "../kernel/messages.h"
+#include "host-display.h"
 #include "quick-launch.h"
 #include "clipboard-view.h"
 #include "clock-timer.h"
@@ -35,11 +38,16 @@
 #include "icons.h"
 #include "power.h"
 #include "coverage.h"
+#include "font.h"
 #include "collection.h"
 #include "keyboard.h"
 #include "strings.h"
 #include "surface.h"
 #include "shell-menu.h"
+#include "display-motion.h"
+#include "desktop-design.h"
+#include "theme-runtime.h"
+#include "../kernel/kernel.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +55,15 @@ static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
 static enum WinId visual_order[WIN_COUNT];
 static bool layers_dirty = true;
+enum { LOCKER_ANIMATION_MS=280 };
+static struct {
+  bool open,animating;
+  int first,selected;
+  enum WinId moving;
+  struct ControlRect origin;
+  uint64_t started;
+  struct ScrollBarInput scroll;
+} locker;
 static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] = {
   [WIN_WIFI]={"wifi",false}, [WIN_POWER]={"battery",false}, [WIN_TIME]={"clock",true},
   [WIN_APPS]={"apps",true}, [WIN_CONSOLE]={"console",true}, [WIN_INPUT]={"input",false},
@@ -68,15 +85,11 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_YOURDESK]={"yourdesk",true}, [WIN_VNC_VIEWER]={"vnc-viewer",true},
   [WIN_YOURDESK_HOST]={"yourdesk-sharing",true},
   [WIN_MOUSE]={"mouse",false}, [WIN_MEMORY]={"global-memory",false},
-  [WIN_KEY_REPEAT]={"keyboard-repeat",false},
   [WIN_STARTUP_APPS]={"startup-apps",false},
   [WIN_POWER_PROFILE]={"power-profile",false},
   [WIN_FILE_TRANSFERS]={"file-transfers",true},
   [WIN_AUDIO_DEVICES]={"audio-devices",false},
   [WIN_MOUSE_KEYS]={"mouse-keys",false},
-  [WIN_SLOW_KEYS]={"slow-keys",false},
-  [WIN_BOUNCE_KEYS]={"bounce-keys",false},
-  [WIN_STICKY_KEYS]={"sticky-keys",false},
 };
 const char *window_key(enum WinId id) {
   return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
@@ -90,7 +103,9 @@ static int sw, sh, dx, dy;
 static struct DockWorkspace workspace;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
-enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, SNAP_CORNER = 36, DRAG_THRESHOLD = 8,
+#define WINDOW_RADIUS ((int)theme_drawing_spec(theme_drawing()).window_radius)
+enum { WINDOW_TITLE_DIVIDER = 34,
+       EDGE_GRAB = 9, SNAP_DISTANCE = 14, SNAP_CORNER = 36, DRAG_THRESHOLD = 8,
        SNAP_BOTTOM_INSET = 68, SPLIT_GAP = 3, SPLIT_SCALE = 65536 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 enum SplitAxis { SPLIT_COLUMNS, SPLIT_ROWS, SPLIT_AXES };
@@ -109,7 +124,8 @@ static struct {
 static size_t split_request(const char *request,char *reply,size_t capacity);
 static struct RectBounds grabbed, drag_restore;
 static enum WindowPlacement snap_preview;
-static bool title_dragged, showing_desktop;
+static bool title_dragged;
+static enum { SHOW_WINDOWS, SHOW_DESKTOP, SHOW_CONVERSATION } revealed_workspace;
 static struct {
   enum WinId window;
   struct RectBounds initial, preview;
@@ -195,10 +211,6 @@ const char *window_title(enum WinId id) {
   case WIN_DISPLAY: return tr(T_display_panel);
   case WIN_MOUSE: return tr(T_mouse_settings);
   case WIN_MOUSE_KEYS: return tr(T_mouse_keys_title);
-  case WIN_KEY_REPEAT: return tr(T_key_repeat_title);
-  case WIN_SLOW_KEYS: return tr(T_slow_keys_title);
-  case WIN_BOUNCE_KEYS: return tr(T_bounce_keys_title);
-  case WIN_STICKY_KEYS: return tr(T_sticky_keys_title);
   case WIN_STARTUP_APPS: return tr(T_startup_apps_title);
   case WIN_POWER_PROFILE: return tr(T_power_profile_title);
   case WIN_POWER_ACTIONS: return tr(T_power_actions);
@@ -213,7 +225,7 @@ const char *window_title(enum WinId id) {
   case WIN_CONSOLE:
     return tr(T_console);
   case WIN_INPUT:
-    return tr(T_input_method);
+    return tr(T_keyboard_settings);
   case WIN_VOICE:
     return tr(T_voice_settings);
   case WIN_LANGUAGE:
@@ -228,13 +240,65 @@ const char *window_title(enum WinId id) {
     return "";
   }
 }
+/* 遮罩只與半徑有關。每列的部分覆蓋像素數至多為左右端點的
+   整數座標差加一；各列沿單調的圓弧前進，合計不超過兩倍半徑。 */
+enum { CACHED_CORNER_RADIUS = 32 };
+struct CornerMask { uint64_t left, right; };
+struct CornerCache {
+  bool ready;
+  struct { uint8_t first, solid; } rows[CACHED_CORNER_RADIUS];
+  struct CornerMask pixels[2*CACHED_CORNER_RADIUS];
+  bool alpha_ready;
+};
+static struct CornerCache corner_masks[CACHED_CORNER_RADIUS];
+
+#define KEEP_TITLE UINT32_MAX
+/* 四角共用同一塊 2r × 2r 圖集，只儲存各半徑實際使用的像素。 */
+static uint8_t corner_alpha[4*CACHED_CORNER_RADIUS*(CACHED_CORNER_RADIUS+1)*(2*CACHED_CORNER_RADIUS+1)/6];
+
+static bool blend_cached_corners(struct CornerCache *cache, int x, int y, int w, int h,
+                                 int r, unsigned body, unsigned title) {
+  const int pitch = 2*r;
+  uint8_t *atlas = corner_alpha + 4*(r-1)*r*(2*r-1)/6;
+  if (!cache->alpha_ready) {
+    unsigned offset = 0;
+    for (int row = 0; row < r; ++row) {
+      uint8_t *upper = atlas + row*pitch;
+      int first = cache->rows[row].first, solid = cache->rows[row].solid;
+      for (int col = first; col < solid; ++col) {
+        unsigned hits = __builtin_popcountll(cache->pixels[offset++].left);
+        upper[col] = upper[pitch-1-col] = (hits*255+32)/64;
+      }
+      memset(upper+solid,255,pitch-2*solid);
+      memcpy(atlas+(pitch-1-row)*pitch,upper,pitch);
+    }
+    cache->alpha_ready = true;
+  }
+  /* 四個角在同一個畫布模式下繪製，第一角可回退時，整個圖形維持逐點路徑。 */
+  const uint8_t *lower = atlas + r*pitch;
+  if (!linux_try_blend_bitmap(x,y+h-r,body,lower,r,r,pitch)) return false;
+  linux_try_blend_bitmap(x+w-r,y+h-r,body,lower+r,r,r,pitch);
+  if (w > pitch) rect(x+r,y+h-r,w-pitch,r,body);
+  if (title != KEEP_TITLE) {
+    linux_try_blend_bitmap(x,y,title,atlas,r,r,pitch);
+    linux_try_blend_bitmap(x+w-r,y,title,atlas+r,r,r,pitch);
+    if (w > pitch) rect(x+r,y,w-pitch,r,title);
+  }
+  return true;
+}
+
 static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
-                         const struct RectBounds *cover) {
+                         const struct RectBounds *cover, unsigned top_color, int top_height) {
   if (r < 1 || r > w / 2 || r > h / 2) {
-    rect(x, y, w, h, c);
+    int title = bound(top_height, 0, h);
+    if (title > 0 && top_color != KEEP_TITLE) rect(x, y, w, title, top_color);
+    rect(x, y + title, w, h - title, c);
     return;
   }
   int top = y + r, bottom = y + h - r;
+  int title_end = bound(y + top_height, top, bottom);
+  if (title_end > top && top_color != KEEP_TITLE) rect(x, top, w, title_end - top, top_color);
+  top = title_end;
   if (cover && cover->right > cover->left && cover->bottom > cover->top) {
     /* 只略過稍後會被不透明像素覆蓋的矩形，四角依原順序混色。 */
     int left = bound(cover->left, x, x + w);
@@ -252,37 +316,70 @@ static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
   int64_t edge = (int64_t)r * 8, dx = 1, dy = 2 * edge - 1;
   /* 子像素中心以 1/16 像素為單位，餘量為 (16r)² − dx² − dy²。取樣中心每次移動 2。 */
   int64_t remaining = 2 * dy;
+  struct CornerCache *cache = r <= CACHED_CORNER_RADIUS && linux_host_fullscreen_supported()
+                                ? &corner_masks[r-1] : NULL;
+  bool cached = cache && cache->ready;
+  if (cached && linux_coverage_uses_average() &&
+      blend_cached_corners(cache,x,y,w,h,r,c,top_color)) return;
+  int offset = 0;
   for (int row = 0; row < r; ++row) {
     int64_t first[8];
-    for (int j = 0; j < 8; ++j) {
-      while (edge > 0 && remaining >= 0) {
-        --edge;
-        remaining -= 4 * (dx + 1);
-        dx += 2;
-      }
-      first[j] = edge;
-      remaining += 4 * (dy - 1);
-      dy -= 2;
-    }
-    int solid = (int)((first[0] + 7) / 8);
-    for (int col = (int)(first[7] / 8); col < solid; ++col) {
-      uint64_t left = 0, right = 0;
+    int start, solid;
+    if (cached) {
+      start = cache->rows[row].first;
+      solid = cache->rows[row].solid;
+    } else {
       for (int j = 0; j < 8; ++j) {
-        int skip = bound((int)(first[j] - (int64_t)col * 8), 0, 8);
-        left |= (uint64_t)(uint8_t)(0xffu << skip) << (8 * j);
-        right |= (uint64_t)(0xffu >> skip) << (8 * j);
+        while (edge > 0 && remaining >= 0) {
+          --edge;
+          remaining -= 4 * (dx + 1);
+          dx += 2;
+        }
+        first[j] = edge;
+        remaining += 4 * (dy - 1);
+        dy -= 2;
       }
-      linux_coverage(x + col, y + row, c, left);
-      linux_coverage(x + w - 1 - col, y + row, c, right);
+      start = (int)(first[7] / 8);
+      solid = (int)((first[0] + 7) / 8);
+      if (cache) {
+        cache->rows[row].first = start;
+        cache->rows[row].solid = solid;
+      }
+    }
+    for (int col = start; col < solid; ++col) {
+      uint64_t left = 0, right = 0;
+      if (cached) {
+        left = cache->pixels[offset].left;
+        right = cache->pixels[offset].right;
+      } else {
+        for (int j = 0; j < 8; ++j) {
+          int skip = bound((int)(first[j] - (int64_t)col * 8), 0, 8);
+          left |= (uint64_t)(uint8_t)(0xffu << skip) << (8 * j);
+          right |= (uint64_t)(uint8_t)(0xffu >> skip) << (8 * j);
+        }
+        if (cache) cache->pixels[offset] = (struct CornerMask){ left, right };
+      }
+      if (cache) ++offset;
+      if (top_color != KEEP_TITLE) {
+        linux_coverage(x + col, y + row, top_color, left);
+        linux_coverage(x + w - 1 - col, y + row, top_color, right);
+      }
       linux_coverage(x + col, y + h - 1 - row, c, __builtin_bswap64(left));
       linux_coverage(x + w - 1 - col, y + h - 1 - row, c, __builtin_bswap64(right));
     }
-    rect(x + solid, y + row, w - 2 * solid, 1, c);
+    if (top_color != KEEP_TITLE) rect(x + solid, y + row, w - 2 * solid, 1, top_color);
     rect(x + solid, y + h - 1 - row, w - 2 * solid, 1, c);
   }
+  if (cache) cache->ready = true;
 }
 void rounded(int x, int y, int w, int h, int r, unsigned c) {
-  draw_rounded(x, y, w, h, r, c, NULL);
+  draw_rounded(x, y, w, h, r, c, NULL, c, 0);
+}
+
+void rounded_behind(int x, int y, int w, int h, int radius, unsigned color,
+                    const struct ControlRect *opaque) {
+  struct RectBounds cover = {opaque->x, opaque->y, opaque->x+opaque->w, opaque->y+opaque->h};
+  draw_rounded(x,y,w,h,radius,color,&cover,color,0);
 }
 
 static struct RectBounds window_bounds(const struct Window *p) {
@@ -426,6 +523,20 @@ void windows_size(int w, int h) {
   }
 }
 const struct Window *window_get(enum WinId id) { return &windows[id]; }
+static void window_changed(enum WinId id) {
+  _Static_assert(WIN_COUNT <= 64, "視窗通知位元不足");
+  desktop_message_publish(DESKTOP_WINDOW_CHANGED,UINT64_C(1) << id);
+}
+
+void windows_receive_message(uint32_t topic,uint64_t changed) {
+  (void)changed;
+  if (topic == DESKTOP_THEME_CHANGED) windows_size(sw,sh);
+  if (topic == DESKTOP_MODE_CHANGED && !desktop_agent()) {
+    if (windows[WIN_TOOL_LOG].open) window_close(WIN_TOOL_LOG);
+    if (windows[WIN_THREAD_OPTIONS].open) window_close(WIN_THREAD_OPTIONS);
+  }
+}
+
 static void raise_window(enum WinId id) {
   unsigned j = 0;
   while (j < WIN_COUNT && order[j] != id)
@@ -436,9 +547,55 @@ static void raise_window(enum WinId id) {
   }
   order[WIN_COUNT - 1] = id;
   layers_dirty = true;
+  window_changed(id);
 }
 static bool window_visible(const struct Window *p) {
-  return !showing_desktop && p->open && !p->minimized;
+  return !revealed_workspace && p->open && !p->minimized;
+}
+
+static int coordinate_order(const void *a,const void *b) {
+  int left = *(const int *)a,right = *(const int *)b;
+  return (left > right)-(left < right);
+}
+
+bool windows_cover_half(int width,int height) {
+  struct RectBounds boxes[WIN_COUNT];
+  int edges[2*WIN_COUNT], count = 0;
+  int64_t covered = 0, half = (int64_t)width*height/2;
+  if (revealed_workspace || width <= 0 || height <= 0) return false;
+  for (enum WinId id=0; id<WIN_COUNT; ++id) {
+    const struct Window *window = &windows[id];
+    if (!window_visible(window)) continue;
+    struct RectBounds box = {
+      .left=bound(window->x,0,width), .top=bound(window->y,0,height),
+      .right=bound(window->x+window->w,0,width), .bottom=bound(window->y+window->h,0,height),
+    };
+    if (box.left >= box.right || box.top >= box.bottom) continue;
+    if ((int64_t)(box.right-box.left)*(box.bottom-box.top) > half) return true;
+    edges[2*count] = box.left;
+    edges[2*count+1] = box.right;
+    // 依頂邊排序。掃過每條直帶時就能合併互相重疊的高度。
+    int index = count++;
+    while (index && boxes[index-1].top > box.top) {
+      boxes[index] = boxes[index-1];
+      --index;
+    }
+    boxes[index] = box;
+  }
+  qsort(edges,2*count,sizeof edges[0],coordinate_order);
+  for (int i=1; i<2*count; ++i) {
+    int left = edges[i-1], right = edges[i], bottom = 0, rows = 0;
+    if (left == right) continue;
+    for (int j=0; j<count; ++j) {
+      struct RectBounds box = boxes[j];
+      if (box.left > left || box.right < right || box.bottom <= bottom) continue;
+      rows += box.bottom-(box.top > bottom ? box.top : bottom);
+      bottom = box.bottom;
+    }
+    covered += (int64_t)(right-left)*rows;
+    if (covered > half) return true;
+  }
+  return false;
 }
 static bool placement_allowed(enum WinId id) {
   return (unsigned)id < WIN_COUNT && window_visible(&windows[id]) &&
@@ -456,7 +613,7 @@ bool window_place(enum WinId id,enum WindowPlacement placement) {
   window_fullscreen_set(id,false);
   windows_cancel_move();
   struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
-  if (place_window(p,placement,restore)) desktop_invalidate();
+  if (place_window(p,placement,restore)) window_changed(id);
   return true;
 }
 enum WinId window_focus_excluding(enum WinId excluded) {
@@ -487,8 +644,14 @@ static bool window_minimize(enum WinId id) {
   }
   if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
   p->minimized = true;
+  if (desktop_mode() == HOME_DESKTOP && !display_motion_reduced()) {
+    locker.origin = (struct ControlRect){p->x,p->y,p->w,p->h};
+    locker.moving = id;
+    locker.started = 0;
+    locker.animating = true;
+  }
   layers_dirty = true;
-  desktop_invalidate();
+  window_changed(id);
   return true;
 }
 
@@ -502,7 +665,7 @@ static bool window_set_pinned(enum WinId id,bool pinned) {
   if (windows[id].pinned != pinned) {
     windows[id].pinned = pinned;
     layers_dirty = true;
-    desktop_invalidate();
+    window_changed(id);
   }
   return true;
 }
@@ -614,7 +777,24 @@ bool window_fullscreen_set(enum WinId id,bool enabled) {
   return true;
 }
 
-bool windows_desktop_showing(void) { return showing_desktop; }
+bool windows_desktop_showing(void) { return revealed_workspace == SHOW_DESKTOP; }
+void windows_reveal_conversation(void) {
+  if (!windows_desktop_available() || power_waiting() || screen_guard_active()) return;
+  desktop_commit_input();
+  if (keyboard_visible()) keyboard_toggle();
+  windows_switcher_cancel();
+  windows_cancel_move();
+  fullscreen = WIN_NONE;
+  revealed_workspace = SHOW_CONVERSATION;
+  layers_dirty = true;
+  desktop_invalidate();
+}
+void windows_desktop_restore(void) {
+  if (!revealed_workspace) return;
+  revealed_workspace = SHOW_WINDOWS;
+  layers_dirty = true;
+  desktop_invalidate();
+}
 bool windows_desktop_available(void) {
   return !windows[WIN_INSTALL].open;
 }
@@ -622,127 +802,30 @@ void windows_desktop_toggle(void) {
   if (power_waiting() || screen_guard_active() || !windows_desktop_available()) return;
   windows_switcher_cancel();
   windows_cancel_move();
-  if (!showing_desktop) {
+  if (!revealed_workspace) {
     desktop_commit_input();
     if (keyboard_visible()) keyboard_toggle();
   }
   fullscreen = WIN_NONE;
-  showing_desktop = !showing_desktop;
+  revealed_workspace = windows_desktop_showing() ? SHOW_WINDOWS : SHOW_DESKTOP;
   layers_dirty = true;
   desktop_invalidate();
 }
 
 void window_open(enum WinId id) {
+  windows_locker_close();
+  if (locker.animating && locker.moving == id) locker.animating = false;
   windows_switcher_cancel();
   windows_cancel_move();
-  showing_desktop = false;
+  revealed_workspace = SHOW_WINDOWS;
   if (id != fullscreen) fullscreen = WIN_NONE;
   struct Window *p = &windows[id];
   if (!p->open) {
-    bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
-                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_VAULT ||
-                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE || id == WIN_FILES ||
-                 id == WIN_TEXT_EDITOR;
-    p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
-    p->h = large                                     ? sh - 68
-           : id == WIN_SETTINGS                      ? 468
-           : id == WIN_POWER_ACTIONS                 ? 280
-           : id == WIN_POWER                         ? 225
-           : id == WIN_VOICE                         ? 365
-           : id == WIN_INPUT                         ? 272
-           : id == WIN_LANGUAGE                      ? 240
-                                                     : 195;
-    if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
-    if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
-    if (id == WIN_TOOL_LOG) { p->w = sw > 664 ? 640 : sw - 24; p->h = sh > 464 ? 440 : sh - 24; }
-    if (id == WIN_SCREENSHOT) { p->w = 468; p->h = 412; }
-    if (id == WIN_USAGE) { p->w = 456; p->h = 454; }
-    if (id == WIN_MEMORY) { p->w = sw > 600 ? 576 : sw-24; p->h = sh > 460 ? 436 : sh-24; }
-    if (id == WIN_ACCOUNT) { p->w = 440; p->h = 337; }
-    if (id == WIN_DISPLAY) { p->w = 562; p->h = 408; }
-    if (id == WIN_MOUSE) { p->w = 440; p->h = 285; }
-    if (id == WIN_MOUSE_KEYS) { p->w = 444; p->h = 368; }
-    if (id == WIN_KEY_REPEAT) { p->w = 446; p->h = 306; }
-    if (id == WIN_SLOW_KEYS || id == WIN_BOUNCE_KEYS) { p->w = 446; p->h = 226; }
-    if (id == WIN_STICKY_KEYS) { p->w = 446; p->h = 246; }
-    if (id == WIN_STARTUP_APPS) { p->w = 446; p->h = 434; }
-    if (id == WIN_POWER_PROFILE) { p->w = 460; p->h = 470; }
-    if (id == WIN_AUDIO_DEVICES) { p->w = 484; p->h = 390; }
-    if (id == WIN_TIME) { p->w = 460; p->h = 506; }
-    if (id == WIN_DOCK) { p->w = 398; p->h = 324; }
-    if (id == WIN_REPLY_QUESTION) { p->w = sw > 584 ? 560 : sw-24; p->h = sh > 454 ? 430 : sh-24; }
-    if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
-    if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
-    if (id == WIN_VNC_SHARE) { p->w = 560; p->h = 275; }
-    if (id == WIN_YOURDESK_HOST) { p->w = 550; p->h = 340; }
-    if (remote_viewer(id)) { p->w = 768; p->h = 540; }
-    if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
-    if (id == WIN_NOTIFICATIONS) { p->w = sw > 454 ? 430 : sw - 24; p->h = sh > 466 ? 442 : sh - 24; }
-    if (id == WIN_CLIPBOARD_HISTORY) { p->w = sw > 524 ? 500 : sw - 24; p->h = sh > 444 ? 420 : sh - 24; }
-    if (id == WIN_CHARACTERS) { p->w = sw > 634 ? 610 : sw - 24; p->h = sh > 424 ? 400 : sh - 24; }
-    if (id == WIN_CALCULATOR) { p->w = 380; p->h = 448; }
-    if (id == WIN_COLOR_METER) { p->w = 430; p->h = 292; }
-    if (id == WIN_GIT_STATUS) { p->w = 640; p->h = 454; }
-    if (id == WIN_PRINT) { p->w = 580; p->h = 438; }
-    if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
-    if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
-    if (id == WIN_FILE_TRANSFERS) { p->w = sw > 544 ? 520 : sw-24; p->h = sh > 450 ? 426 : sh-24; }
-    if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
-    p->w = bound(p->w, 1, workspace.w);
-    p->h = bound(p->h, 1, workspace.h);
-    /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
-    int min_w = large ? 590 : p->w, min_h = large ? 398 : p->h;
-    switch (id) {
-    case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
-    case WIN_FILES: min_w = 540; min_h = 358; break;
-    case WIN_TIME: min_w = 342; min_h = 354; break;
-    case WIN_VIDEO: min_w = 510; min_h = 430; break;
-    case WIN_MEDIA: min_w = 510; min_h = 340; break;
-    case WIN_VNC_SHARE: min_w = 456; min_h = 260; break;
-    case WIN_YOURDESK_HOST: min_w = 420; min_h = 320; break;
-    case WIN_VNC_VIEWER: case WIN_YOURDESK: min_w = 400; min_h = 240; break;
-    case WIN_QUICK_LAUNCH: min_w = 430; min_h = 300; break;
-    case WIN_NOTIFICATIONS: min_w = 325; min_h = 225; break;
-    case WIN_CLIPBOARD_HISTORY: min_w = 398; min_h = 275; break;
-    case WIN_CHARACTERS: min_w = 484; min_h = 276; break;
-    case WIN_CALCULATOR: min_w = 330; min_h = 406; break;
-    case WIN_COLOR_METER: min_w = 365; min_h = 268; break;
-    case WIN_GIT_STATUS: min_w = 480; min_h = 378; break;
-    case WIN_PRINT: min_w = 420; min_h = 310; break;
-    case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
-    case WIN_FILE_TRANSFERS: min_w = 338; min_h = 258; break;
-    case WIN_AUDIO_DEVICES: min_w = 320; min_h = 232; break;
-    case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
-    case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
-    case WIN_TOOL_LOG: min_w = 460; min_h = 270; break;
-    case WIN_REPLY_QUESTION: min_w = 420; min_h = 280; break;
-    case WIN_INSTALL: min_w = 624; min_h = 474; break;
-    case WIN_VAULT: min_w = 864; min_h = 474; break;
-    case WIN_MEMORY: min_w = 400; min_h = 308; break;
-    default: break;
-    }
-    p->min_w = bound(min_w, 1, p->w);
-    p->min_h = bound(min_h, 1, p->h);
-    p->x = large ? 44
-                 : (id == WIN_SETTINGS || id == WIN_ABOUT ? 24
-                    : id == WIN_TIME                      ? sw - p->w - 12
-                                                          : sw - p->w - 72);
-    p->y = large ? 24 : 12;
-    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG || id == WIN_DOCK) {
-      p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
-    }
-    if (id == WIN_SCREENSHOT || id == WIN_VIDEO || id == WIN_MEDIA || id == WIN_FILE_PICKER ||
-        id == WIN_APP_REVIEW || id == WIN_REPLY_QUESTION) {
-      p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
-    }
-    if (id == WIN_QUICK_LAUNCH) { p->x = (sw-p->w)/2; p->y = 12; }
-    if (id == WIN_CLIPBOARD_HISTORY) { p->x = (sw-p->w)/2; p->y = 40; }
-    if (id == WIN_CHARACTERS) { p->x = (sw-p->w)/2; p->y = 28; }
-    if (id == WIN_CALCULATOR || id == WIN_COLOR_METER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
-    if (id == WIN_THREAD_OPTIONS) { p->x = (sw-p->w)/2; p->y = 40; }
-    if (id == WIN_NOTIFICATIONS) p->x = sw-p->w-12;
-    p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
-    p->y = bound(p->y,workspace.y,workspace.y+workspace.h-p->h);
+    struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
+    struct DesktopWindowGeometry g = desktop_window_geometry(window_key(id),area);
+    p->x = g.frame.x; p->y = g.frame.y;
+    p->w = g.frame.w; p->h = g.frame.h;
+    p->min_w = g.min_w; p->min_h = g.min_h;
   }
   p->open = true;
   p->minimized = false;
@@ -751,9 +834,9 @@ void window_open(enum WinId id) {
     windows[WIN_FILE_PICKER].minimized = false;
     raise_window(WIN_FILE_PICKER);
   }
-  desktop_invalidate();
 }
 void window_close(enum WinId id) {
+  if (locker.animating && locker.moving == id) locker.animating = false;
   if (id == WIN_PROVIDER && !provider_close()) return;
   if (id == WIN_CONTENT && !app_view_can_close()) return;
   if (id == WIN_APP_REVIEW) app_review_close();
@@ -761,9 +844,10 @@ void window_close(enum WinId id) {
   if (id == WIN_WIFI && windows[id].open) linux_wifi_close();
   file_picker_window_closed(id);
   if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
-  if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
+  if ((id == WIN_INPUT || id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
        id == WIN_CHARACTERS) && window_focus() == id)
     desktop_discard_input();
+  if (id == WIN_INPUT && window_focus() == id && keyboard_visible()) keyboard_toggle();
   if (id == WIN_MEMORY) {
     if (window_focus() == id && keyboard_visible()) keyboard_toggle();
     memory_view_close();
@@ -822,7 +906,7 @@ void window_close(enum WinId id) {
   if (id == WIN_TERMINAL) terminal_close(false);
   if (id == WIN_VAULT) vault_view_close();
   if (id == WIN_BROWSER) browser_close();
-  desktop_invalidate();
+  window_changed(id);
 }
 static bool has(int x, int y, int a, int b, int w, int h) {
   return x >= a && x < a + w && y >= b && y < b + h;
@@ -859,7 +943,7 @@ static bool split_pair(enum SplitAxis axis,int along,struct SplitGrip *grip) {
 }
 
 static int split_grips(struct SplitGrip out[4]) {
-  if (showing_desktop || window_fullscreen_id() != WIN_NONE ||
+  if (revealed_workspace || window_fullscreen_id() != WIN_NONE ||
       windows[WIN_INSTALL].open || power_waiting() || screen_guard_active()) return 0;
   int tiled = 0;
   for (int i=0;i<WIN_COUNT && tiled<2;i++)
@@ -1012,6 +1096,8 @@ static bool content_covered(const enum WinId *layers,int index) {
     int top = y - front->y, bottom = front->y + front->h - (y + h);
     if (left < 0 || right < 0 || top < 0 || bottom < 0)
       continue;
+    if (theme_effect(THEME_TRANSLUCENCY) && top <= WINDOW_TITLE_DIVIDER)
+      continue;
     int dx = bound(WINDOW_RADIUS - (left < right ? left : right), 0, WINDOW_RADIUS);
     int dy = bound(WINDOW_RADIUS - (top < bottom ? top : bottom), 0, WINDOW_RADIUS);
     if (dx * dx + dy * dy <= WINDOW_RADIUS * WINDOW_RADIUS)
@@ -1039,8 +1125,9 @@ static void cover_window_image(const enum WinId *layers,int index,int x,int y,in
     if (!front->open || front->minimized)
       continue;
     /* 窗框上下緣可能會混入下層色彩。只取實心視窗底色的中央帶。 */
+    int solid_top = theme_effect(THEME_TRANSLUCENCY) ? WINDOW_TITLE_DIVIDER+1 : WINDOW_RADIUS;
     struct RectBounds cover = {bound(front->x, x, x + w),
-      bound(front->y + WINDOW_RADIUS, y, y + h),
+      bound(front->y + solid_top, y, y + h),
       bound(front->x + front->w, x, x + w),
       bound(front->y + front->h - WINDOW_RADIUS, y, y + h)};
     if (cover.left >= cover.right || cover.top >= cover.bottom)
@@ -1067,6 +1154,25 @@ static void title_hint(const struct Window *p,enum WindowAction action,unsigned 
   box.y += p->y;
   control_hint(box,hint);
 }
+static void frame_button(int x,int y,enum ThemePreset style,enum Icon icon,
+                         unsigned surface,unsigned ink) {
+  if (style == THEME_CLASSIC) {
+    rounded(x,y+1,32,25,12,LINE);
+    rounded(x+1,y+2,30,23,11,surface);
+  } else if (style == THEME_WORKBENCH) {
+    rounded(x,y+1,32,25,6,LINE);
+    rounded(x+1,y+2,30,23,5,surface);
+  } else if (style == THEME_MIDNIGHT) {
+    rounded(x,y+1,32,25,3,ACCENT);
+    rounded(x+1,y+2,30,23,2,surface);
+  } else {
+    unsigned dot = icon == IC_CLOSE ? 0xef776b : icon == IC_MINIMIZE ? 0xf2c15a : 0x68c47e;
+    ds_aa_circle((float)(x+16),(float)(y+13),8.5f,dot,255);
+    linux_icon(icon,x+10,y+7,12,0x2e2521,0);
+    return;
+  }
+  linux_icon(icon,x+7,y+4,18,ink,0);
+}
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
   struct RectBounds body = {p->x, p->y + WINDOW_RADIUS, p->x + p->w,
                             p->y + p->h - WINDOW_RADIUS};
@@ -1074,35 +1180,58 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
                                p->y + p->h - 4};
   /* Chrome 與 App 自行填滿內容區，包含載入中或失敗時的底色。 */
   bool fills_content = id == WIN_BROWSER || id == WIN_CONTENT;
-  draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, &body);
-  draw_rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG, fills_content ? &content : NULL);
-  rounded(p->x, p->y, p->w, 35, 10, title_fill);
-  rect(p->x, p->y + 23, p->w, 12, title_fill);
-  rect(p->x, p->y + 34, p->w, 1, LINE);
+  bool clear = theme_effect(THEME_TRANSLUCENCY);
+  bool moving = id == drag && title_dragged && linux_host_fullscreen_supported();
+  theme_window_shadow(p->x-1,p->y-1,p->w+2,p->h+2,WINDOW_RADIUS+1,moving);
+  if (clear) {
+    bool glass = theme_effect(THEME_GLASS);
+    linux_protect_retained_rect(p->x-9,p->y-9,p->w+18,WINDOW_TITLE_DIVIDER+19);
+    linux_backdrop_title(p->x-1,p->y-1,p->w+2,WINDOW_TITLE_DIVIDER+2,WINDOW_RADIUS+1,
+                        LINE,title_fill,glass ? 150 : 189,glass);
+  }
+  draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, WINDOW_RADIUS + 1, LINE, &body,
+               clear ? KEEP_TITLE : LINE, clear ? WINDOW_TITLE_DIVIDER+1 : 0);
+  /* 標題色直接填入上方圓角，共用同一組覆蓋樣本。 */
+  draw_rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG, fills_content ? &content : NULL,
+               clear ? KEEP_TITLE : title_fill, WINDOW_TITLE_DIVIDER);
+  rect(p->x, p->y + WINDOW_TITLE_DIVIDER, p->w, 1, LINE);
+  control_panel_rim(p->x,p->y,p->w,WINDOW_RADIUS);
+  enum ThemePreset style = theme_drawing();
   bool modal_child = file_picker_belongs_to(id);
   bool pin_icon = controls && window_can_pin(id) && !modal_child;
   int title_inset = pin_icon ? 154 : !controls ? 14 : modal_child ? 48 : 120;
-  row_label(p->x+14,p->y,p->w-title_inset-14,34,window_title(id),INK,1,false);
+  const char *title = window_title(id);
+  if (style == THEME_STUDIO && p->w-2*title_inset >= text_width(title)+12)
+    row_label(p->x+title_inset,p->y,p->w-2*title_inset,34,title,INK,1,true);
+  else {
+    int left = style == THEME_MIDNIGHT ? 22 : style == THEME_WORKBENCH ? 18 : 14;
+    row_label(p->x+left,p->y,p->w-title_inset-left,34,title,INK,1,false);
+  }
+  if (style == THEME_WORKBENCH && id == window_focus()) {
+    rect(p->x+WINDOW_RADIUS,p->y,p->w-2*WINDOW_RADIUS,2,ACCENT);
+  } else if (style == THEME_MIDNIGHT) {
+    ds_hud_corners(p->x-1,p->y-1,p->w+2,p->h+2,11,ACCENT);
+    rounded(p->x+8,p->y+9,3,16,1,ACCENT);
+    if (p->w >= 260) ds_hud_slashes(p->x+p->w-196,p->y+11,5,11,ACCENT,120);
+    rect(p->x+2,p->y+35,p->w-4,1,WINDOW_CONTROL);
+  }
   if (!controls) return;
   if (pin_icon) {
     struct ControlRect button = pin_button(p);
     int x = p->x+button.x, y = p->y+button.y;
-    rounded(x,y,button.w,button.h,7,p->pinned ? TINT : PAPER);
+    rounded(x,y,button.w,button.h,8,p->pinned ? TINT : WINDOW_CONTROL);
     linux_icon(IC_PIN,x+8,y+5,16,p->pinned ? ACCENT : DIM,0);
     control_hint((struct ControlRect){x,y,button.w,button.h},p->pinned ? T_window_unpin : T_window_pin);
   }
   if (!modal_child) {
     title_hint(p,WINDOW_ACTION_ZOOM,p->placement != WINDOW_FLOATING ? T_window_restore : T_window_maximize);
     title_hint(p,WINDOW_ACTION_MINIMIZE,T_window_minimize);
-    rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
-    linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
-               p->y + 8, 18, 0x31553b, 0);
-    rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
-    linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
+    frame_button(p->x+p->w-113,p->y+4,style,p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE,
+                 WINDOW_CONTROL,WINDOW_CONTROL_TEXT);
+    frame_button(p->x+p->w-76,p->y+4,style,IC_MINIMIZE,WINDOW_CONTROL,WINDOW_CONTROL_TEXT);
   }
   title_hint(p,WINDOW_ACTION_CLOSE,T_window_close);
-  rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
-  linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+  frame_button(p->x+p->w-39,p->y+4,style,IC_CLOSE,DANGER_SURFACE,DANGER_INK);
   if (drag == id && resize_edges) {
     if (resize_edges & EDGE_LEFT) rect(p->x, p->y + 10, 2, p->h - 20, ACCENT);
     if (resize_edges & EDGE_RIGHT) rect(p->x + p->w - 2, p->y + 10, 2, p->h - 20, ACCENT);
@@ -1120,7 +1249,8 @@ void windows_draw_power_wait(int width, int height) {
   linux_viewport(0, 0, 0, 0, 0, 0);
 }
 static bool minimized_tile_visible(enum WinId id) {
-  return windows[id].open && windows[id].minimized &&
+  return desktop_mode() != HOME_DESKTOP && !revealed_workspace && windows[id].open && windows[id].minimized &&
+         (window_specs[id].pinnable || !shell_bar_restores(id,sw)) &&
          ((sw == workspace.w && sh == workspace.h) || !shell_dock_restores(id));
 }
 
@@ -1141,6 +1271,204 @@ enum WinId windows_minimized_at(int x,int y,struct ControlRect *target) {
     return id;
   }
   return WIN_NONE;
+}
+
+enum { LOCKER_INSET=10, LOCKER_HEADER=40, LOCKER_ROW=40, LOCKER_MAX_ROWS=7 };
+struct LockerList {
+  enum WinId ids[WIN_COUNT];
+  struct ControlRect button,panel;
+  struct ListView list;
+  struct ScrollBar bar;
+  int count;
+};
+static enum Icon switcher_icon(enum WinId id);
+static void window_app_icon(enum WinId id,int x,int y,int size) {
+  const char *app = shell_window_app_id(id);
+  if (*app) theme_app_icon(x,y,size,app,window_title(id));
+  else theme_symbol_icon(x,y,size,switcher_icon(id),0x426981);
+}
+
+static struct LockerList locker_layout(void) {
+  struct LockerList shelf = {0};
+  if ((desktop_mode() != HOME_DESKTOP && !revealed_workspace) ||
+      !windows_desktop_available() || window_fullscreen_id() != WIN_NONE || screen_guard_active() ||
+      power_waiting() || keyboard_visible() || windows[WIN_FILE_PICKER].open) return shelf;
+  if (workspace.w < 96 || workspace.h < LOCKER_HEADER+LOCKER_ROW+86) return shelf;
+  for (int i=WIN_COUNT-1; i>=0; --i) {
+    enum WinId id = order[i];
+    if (windows[id].open && windows[id].minimized) shelf.ids[shelf.count++] = id;
+  }
+  if (!shelf.count) return shelf;
+  const int right = workspace.x+workspace.w-LOCKER_INSET;
+  const int bottom = workspace.y+workspace.h-LOCKER_INSET;
+  shelf.button = control_quick_button(right-CONTROL_QUICK_WIDTH,bottom-CONTROL_QUICK_HEIGHT);
+  int width = workspace.w-2*LOCKER_INSET;
+  if (width > 320) width = 320;
+  int limit = bound((shelf.button.y-workspace.y-LOCKER_HEADER-24)/LOCKER_ROW,1,LOCKER_MAX_ROWS);
+  int rows = shelf.count < limit ? shelf.count : limit;
+  int height = LOCKER_HEADER+rows*LOCKER_ROW+8;
+  shelf.panel = (struct ControlRect){right-width,shelf.button.y-height-8,width,height};
+  locker.first = bound(locker.first,0,shelf.count-rows);
+  locker.selected = bound(locker.selected,0,shelf.count-1);
+  int padding = shelf.count > rows ? 22 : 12;
+  struct ControlRect list = {shelf.panel.x+6,shelf.panel.y+LOCKER_HEADER,width-padding,rows*LOCKER_ROW};
+  shelf.list = list_view(list,LOCKER_ROW);
+  shelf.bar = scroll_bar((struct ControlRect){list.x+list.w+2,list.y+1,10,list.h-2},
+                         (size_t)shelf.count,(size_t)rows,(size_t)locker.first);
+  return shelf;
+}
+
+void windows_locker_close(void) {
+  if (!locker.open) return;
+  locker.open = false;
+  locker.scroll = (struct ScrollBarInput){0};
+  desktop_invalidate();
+}
+
+bool windows_locker_overlay(int x,int y) {
+  struct LockerList shelf = locker_layout();
+  return shelf.count && (control_contains(shelf.button,x,y) ||
+                         (locker.open && control_contains(shelf.panel,x,y)));
+}
+
+unsigned windows_locker_hint(int x,int y,struct ControlRect *target) {
+  struct LockerList shelf = locker_layout();
+  if (!locker.open && shelf.count && control_contains(shelf.button,x,y)) {
+    *target = shelf.button;
+    return T_window_locker;
+  }
+  return 0;
+}
+
+static void locker_restore(enum WinId id) {
+  windows_locker_close();
+  window_activate(id);
+}
+
+bool windows_locker_tap(int x,int y) {
+  struct LockerList shelf = locker_layout();
+  if (shelf.count && control_contains(shelf.button,x,y)) {
+    if (locker.open) windows_locker_close();
+    else {
+      locker.first = locker.selected = 0;
+      locker.open = true;
+      desktop_invalidate();
+    }
+    return true;
+  }
+  if (!locker.open) return false;
+  if (!shelf.count || !control_contains(shelf.panel,x,y)) {
+    windows_locker_close();
+    return false;
+  }
+  size_t position = (size_t)locker.first;
+  if (scroll_bar_press(shelf.bar,&locker.scroll,x,y,hal.millis(),&position)) {
+    locker.first = (int)position;
+    desktop_invalidate();
+  } else {
+    int row = list_view_hit(shelf.list,x,y);
+    if (row >= 0) locker_restore(shelf.ids[locker.first+row]);
+  }
+  return true;
+}
+
+bool windows_locker_scroll(int x,int y,int lines) {
+  if (!locker.open) return false;
+  struct LockerList shelf = locker_layout();
+  if (!shelf.count || !control_contains(shelf.panel,x,y)) return false;
+  locker.first = (int)scroll_step((size_t)locker.first,shelf.bar.last,lines);
+  scroll_bar_show(&locker.scroll,hal.millis());
+  desktop_invalidate();
+  return true;
+}
+
+bool windows_locker_motion(int y,bool down) {
+  if (!locker.scroll.dragging) return false;
+  struct LockerList shelf = locker_layout();
+  size_t position = (size_t)locker.first;
+  if (scroll_bar_motion(shelf.bar,&locker.scroll,y,down && shelf.count,hal.millis(),&position)) {
+    locker.first = (int)position;
+    desktop_invalidate();
+  }
+  return true;
+}
+
+bool windows_locker_key(unsigned key,bool down,bool reverse) {
+  if (!locker.open) return false;
+  struct LockerList shelf = locker_layout();
+  if (!shelf.count) { windows_locker_close(); return false; }
+  int step;
+  switch (key) {
+  case KEY_ESCAPE: if (down) windows_locker_close(); return true;
+  case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:
+    if (down) locker_restore(shelf.ids[locker.selected]);
+    return true;
+  case KEY_UP: step = -1; break;
+  case KEY_DOWN: step = 1; break;
+  case KEY_TAB: step = reverse ? -1 : 1; break;
+  default: return false;
+  }
+  if (down) {
+    locker.selected = (locker.selected+step+shelf.count)%shelf.count;
+    if (locker.selected < locker.first) locker.first = locker.selected;
+    if (locker.selected >= locker.first+shelf.list.rows)
+      locker.first = locker.selected-shelf.list.rows+1;
+    scroll_bar_show(&locker.scroll,hal.millis());
+    desktop_invalidate();
+  }
+  return true;
+}
+
+bool windows_locker_animating(void) { return locker.animating; }
+
+void windows_locker_tick(uint64_t now) {
+  if (scroll_bar_tick(&locker.scroll,now)) desktop_invalidate();
+  if (!locker.animating) return;
+  if ((locker.started && now-locker.started >= LOCKER_ANIMATION_MS) || display_motion_reduced() ||
+      desktop_mode() != HOME_DESKTOP || window_fullscreen_id() != WIN_NONE || screen_guard_active())
+    locker.animating = false;
+  desktop_invalidate();
+}
+
+static void draw_locker(void) {
+  struct LockerList shelf = locker_layout();
+  if (!shelf.count) {
+    windows_locker_close();
+    return;
+  }
+  linux_protect_retained_rect(shelf.button.x,shelf.button.y,shelf.button.w,shelf.button.h);
+  control_icon_face(shelf.button,IC_ARCHIVE,locker.open);
+  if (locker.animating) {
+    struct ControlRect from = locker.origin, to = shelf.button;
+    uint64_t now = hal.millis();
+    if (!locker.started) locker.started = now;
+    float t = (float)(now-locker.started)/LOCKER_ANIMATION_MS;
+    t = t < 1 ? t*t*(3-2*t) : 1;
+    struct ControlRect ghost = {from.x+(int)((to.x-from.x)*t),from.y+(int)((to.y-from.y)*t),
+                                from.w+(int)((to.w-from.w)*t),from.h+(int)((to.h-from.h)*t)};
+    if (t < 0.995f) {
+      linux_protect_retained_rect(ghost.x,ghost.y,ghost.w,ghost.h);
+      control_card(ghost.x,ghost.y,ghost.w,ghost.h);
+      int title_height = ghost.h > 64 ? 36 : 24;
+      linux_icon(switcher_icon(locker.moving),ghost.x+10,ghost.y+(title_height-18)/2,18,ACCENT,0);
+      if (ghost.w > 100)
+        row_label(ghost.x+36,ghost.y,ghost.w-48,title_height,window_title(locker.moving),INK,1,false);
+    }
+  }
+  if (!locker.open) return;
+  struct ControlRect box = shelf.panel;
+  linux_protect_retained_rect(box.x,box.y,box.w,box.h);
+  theme_panel_surface(box.x,box.y,box.w,box.h,(int)theme_drawing_spec(theme_drawing()).radius,LINE,MENU_SURFACE);
+  row_label(box.x+14,box.y,box.w-28,LOCKER_HEADER,tr(T_window_locker),INK,1,false);
+  for (int i=0; i<shelf.list.rows; ++i) {
+    const int index = locker.first+i;
+    enum WinId id = shelf.ids[index];
+    struct ControlRect row = list_view_row(shelf.list,i);
+    list_view_row_draw(row,index == locker.selected,i%2);
+    window_app_icon(id,row.x+7,row.y+7,26);
+    row_label(row.x+39,row.y,row.w-50,row.h,window_title(id),INK,1,false);
+  }
+  scroll_bar_draw(shelf.bar,&locker.scroll);
 }
 
 static void draw_geometry_outline(struct RectBounds r) {
@@ -1180,7 +1508,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       continue;
     control_hint_owner(id);
     linux_protect_retained_rect(p->x-1,p->y-1,p->w+2,p->h+2);
-    draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
+    draw_frame(id,p,id == focus ? TITLE_SURFACE : ROW_SURFACE,true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
     bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT || (id == WIN_FILES && files_image_visible());
     if (draws_image && content_covered(layers,i)) {
@@ -1202,7 +1530,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     if (minimized_tile_visible(i)) {
       struct ControlRect r = minimized_tile(index++);
       linux_protect_retained_regions();
-      rounded(r.x,r.y,r.w,r.h,8,0xd2d9d5);
+      control_face(r.x,r.y,r.w,r.h,false);
       label(r.x+8,r.y+8,window_title(i),INK,1,r.x+r.w-4);
     }
   draw_split_handles();
@@ -1211,6 +1539,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     struct RectBounds preview;
     if (placement_bounds(&windows[drag],snap_preview,&preview)) draw_geometry_outline(preview);
   }
+  draw_locker();
 }
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
@@ -1497,6 +1826,7 @@ bool windows_switcher_available(void) {
 void windows_switcher_open(bool hold_alt,bool reverse) {
   if (power_waiting() || screen_guard_active() || sh < SWITCHER_HEADER+SWITCHER_ROW+30) return;
   if (windows_switcher_active()) return;
+  windows_locker_close();
   enum WinId focus = window_focus();
   if (focus != WIN_NONE) switcher.ids[switcher.count++] = focus;
   for (int i = WIN_COUNT-1; i >= 0; --i) {
@@ -1588,8 +1918,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
   case WIN_MOUSE: return IC_MOUSE;
-  case WIN_MOUSE_KEYS: return IC_KEYBOARD;
-  case WIN_KEY_REPEAT: case WIN_SLOW_KEYS: case WIN_BOUNCE_KEYS: case WIN_STICKY_KEYS: return IC_KEYBOARD;
+  case WIN_INPUT: case WIN_MOUSE_KEYS: return IC_KEYBOARD;
   case WIN_STARTUP_APPS: return IC_APPS;
   case WIN_POWER_PROFILE: return IC_POWER;
   case WIN_AUDIO_DEVICES: return IC_VOICE;
@@ -1611,8 +1940,7 @@ void windows_switcher_draw(void) {
   struct SwitcherLayout layout = switcher_layout();
   struct ControlRect box = layout.panel;
   linux_protect_retained_regions();
-  rounded(box.x,box.y+3,box.w,box.h,10,CONTROL_EDGE);
-  control_card(box.x,box.y,box.w,box.h);
+  theme_panel_surface(box.x,box.y,box.w,box.h,(int)theme_drawing_spec(theme_drawing()).radius,LINE,MENU_SURFACE);
   row_label(box.x+14,box.y,box.w-58,SWITCHER_HEADER,tr(T_window_switcher),INK,1,false);
   control_icon_face(layout.close,IC_CLOSE,false);
   for (int i = 0; i < layout.list.rows; ++i) {
@@ -1620,7 +1948,7 @@ void windows_switcher_draw(void) {
     enum WinId id = switcher.ids[index];
     struct ControlRect row = list_view_row(layout.list,i);
     list_view_row_draw(row,index == switcher.selected,index%2 != 0);
-    linux_icon(switcher_icon(id),row.x+10,row.y+10,20,ACCENT,0);
+    window_app_icon(id,row.x+7,row.y+7,26);
     int end = row.x+row.w-10;
     if (windows[id].pinned) {
       end -= 18;

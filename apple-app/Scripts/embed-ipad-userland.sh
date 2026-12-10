@@ -13,10 +13,14 @@ export CODESIGNING_FOLDER_PATH="$app"
 export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 export EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:-Ad Hoc}"
 mkdir -p "$app/Arm64Userland" "$app/LinuxUserland" "$app/Frameworks"
-rsync -a --delete "$kit/guest/" "$app/Arm64Userland/"
+if [[ -f "$SRCROOT/.build/Arm64Userland/linux-release.json" ]]; then
+    /usr/bin/python3 "$SRCROOT/Scripts/package-ipad-guest.py" "$SRCROOT/.build/Arm64Userland" "$kit/guest" "$app/Arm64Userland"
+else
+    rsync -a --delete "$kit/guest/" "$app/Arm64Userland/"
+fi
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
-/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$kit/guest/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
+/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" $app/Arm64Userland/rootfs.tar.gz "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
 rsync -a --delete "$kit/Unicorn.framework/" "$app/Frameworks/Unicorn.framework/"
 for framework in Python Unicorn; do

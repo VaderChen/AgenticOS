@@ -2,27 +2,28 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Paint</title>
 <style>
-:root{font:15px/1.45 system-ui,sans-serif;color:#202735;background:#f1f3f6;accent-color:#0865c9}
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#202735);background:var(--aos-canvas,#f1f3f6);accent-color:var(--aos-accent,#0865c9)}
 *{box-sizing:border-box}
 body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100vh}
-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;background:#fbfcfd;border-bottom:1px solid #ccd3de}
-.group{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border-inline-end:1px solid #ccd3de;padding-inline-end:8px}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;background:var(--aos-navigation,#fbfcfd);border-bottom:1px solid var(--aos-border,#ccd3de)}
+.group{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border-inline-end:1px solid var(--aos-border,#ccd3de);padding-inline-end:8px}
 button, input{font:inherit}
-button{background:#fff;border:1px solid #9ca9ba;border-radius:7px;color:inherit;min-height:32px;padding:4px 10px}
-button[aria-pressed=true],.primary{background:#0764c6;color:#fff;border-color:#0764c6}
+button{background:var(--aos-surface,#fff);border:1px solid var(--aos-secondary,#9ca9ba);border-radius:var(--aos-radius,7px);color:inherit;min-height:32px;padding:4px 10px}
+button[aria-pressed=true],.primary{background:var(--aos-accent,#0764c6);color:var(--aos-on-accent,#fff);border-color:var(--aos-accent,#0764c6)}
 button:disabled{opacity:.48}
-:focus-visible{outline:2px solid #075cc3;outline-offset:3px}
+:focus-visible{outline:2px solid var(--aos-accent,#075cc3);outline-offset:3px}
 label{display:flex;align-items:center;gap:4px}
 input[type=range]{width:78px}
 #color{width:calc(8ch + 14px);padding:4px 6px;border:1px solid #7b8797;border-radius:6px}
 .swatch{width:28px;min-height:28px;padding:0;border:2px solid #fff;box-shadow:0 0 0 1px #8794a6;background:var(--color)}
-#workspace{min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;padding:12px;background:#dce3ec}
+#workspace{min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;padding:12px;background:var(--aos-row,#dce3ec)}
 #board{max-width:100%;max-height:100%;display:grid;place-items:center;position:relative}
 canvas{display:block;width:100%;height:100%;box-shadow:0 1px 8px #18253655;touch-action:none;cursor:crosshair}
 #overlay{position:absolute;inset:0;pointer-events:none;box-shadow:none}
-footer{display:flex;gap:12px;align-items:center;min-height:32px;padding:4px 12px;background:#fbfcfd;border-top:1px solid #ccd3de}
+footer{display:flex;gap:12px;align-items:center;min-height:32px;padding:4px 12px;background:var(--aos-navigation,#fbfcfd);border-top:1px solid var(--aos-border,#ccd3de)}
 #status{flex:1}
 dialog{border:1px solid #a1adbc;border-radius:10px;padding:18px;color:inherit;max-width:min(90vw,22rem)}
 dialog::backdrop{background:#18253666}

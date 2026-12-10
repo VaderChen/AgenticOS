@@ -218,13 +218,37 @@ impl RecallExchange {
 }
 
 fn natural_terms(question: &str) -> Vec<&str> {
-    static CJK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]{2,}").expect("CJK 字組規則有效")
+    static TERMS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]{2,}|(?-u:\b)[A-Za-z]{4,48}(?-u:\b)")
+            .expect("對話自然語句字組規則有效")
     });
-    let question = &question[..utf8_prefix_len(question, QUERY_BYTES)];
+    static ENGLISH_FILLER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:about|after|again|also|another|before|been|being|both|could|",
+            r"decide|decided|decision|decisions|does|doing|done|",
+            r"earlier|each|even|find|from|have|having|here|into|just|last|latest|like|many|most|",
+            r"other|please|previous|rather|recall|remember|review|same|should|since|some|such|tell|",
+            r"than|that|their|them|then|there|these|they|this|those|through|very|want|were|what|",
+            r"when|where|which|while|will|with|within|would|your|yours)$"
+        )).expect("英文常用語格式有效")
+    });
+    let window = &question[..utf8_prefix_len(question, QUERY_BYTES)];
     let mut terms = Vec::new();
-    for span in CJK.find_iter(question) {
+    let mut english = 0;
+    for span in TERMS.find_iter(window) {
         let text = span.as_str();
+        if text.is_ascii() {
+            if english < NATURAL_ANCHORS / 2
+                && !question.as_bytes().get(span.end()).copied().is_some_and(ascii_word)
+                && !ENGLISH_FILLER.is_match(text)
+                && !terms.iter().any(|old: &&str| old.eq_ignore_ascii_case(text))
+            {
+                terms.push(text);
+                english += 1;
+                if terms.len() == NATURAL_ANCHORS { break; }
+            }
+            continue;
+        }
         let minimum = if text.chars().all(|ch| ('가'..='힣').contains(&ch)) {
             text.chars().count().min(NATURAL_ANCHOR_CHARS)
         } else {
@@ -243,6 +267,45 @@ fn natural_terms(question: &str) -> Vec<&str> {
     terms
 }
 
+fn ascii_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn natural_windows(text: &str, remaining: &mut usize) -> [Range<usize>; 2] {
+    recall_windows(text, remaining).map(|mut range| {
+        let bytes = text.as_bytes();
+        // 搜尋窗可能切過英文單字。略過窗邊的不完整單字，避免字首或字尾偽命中。
+        if range.start > 0 && ascii_word(bytes[range.start - 1]) {
+            while range.start < range.end && ascii_word(bytes[range.start]) {
+                range.start += 1;
+            }
+        }
+        if bytes.get(range.end).copied().is_some_and(ascii_word) {
+            while range.start < range.end && ascii_word(bytes[range.end - 1]) {
+                range.end -= 1;
+            }
+        }
+        range
+    })
+}
+
+fn natural_position(text: &str, windows: &[Range<usize>; 2], term: &str) -> Option<usize> {
+    windows.iter().find_map(|range| {
+        let window = &text[range.clone()];
+        if !term.is_ascii() {
+            return window.find(term).map(|offset| range.start + offset);
+        }
+        let bytes = window.as_bytes();
+        let width = term.len();
+        bytes.windows(width).enumerate().find_map(|(offset, word)| {
+            ((offset == 0 || !ascii_word(bytes[offset - 1]))
+                && word.eq_ignore_ascii_case(term.as_bytes())
+                && !bytes.get(offset + width).copied().is_some_and(ascii_word))
+                .then_some(range.start + offset)
+        })
+    })
+}
+
 fn natural_mask(text: &str, windows: &[Range<usize>; 2], patterns: &RegexSet) -> u32 {
     windows.iter().fold(0, |mut mask, range| {
         for i in patterns.matches(&text[range.clone()]).iter() {
@@ -252,23 +315,37 @@ fn natural_mask(text: &str, windows: &[Range<usize>; 2], patterns: &RegexSet) ->
     })
 }
 
-fn natural_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question: &str) -> Result<Vec<ConversationExcerpt<'a>>> {
+fn natural_excerpts<'a>(
+    messages: &'a [Message],
+    omitted: Range<usize>,
+    question: &str,
+    mut remaining: usize,
+) -> Result<Vec<ConversationExcerpt<'a>>> {
+    if remaining == 0 {
+        return Ok(Vec::new());
+    }
     let mut terms = natural_terms(question);
     if terms.len() < 2 { return Ok(Vec::new()); }
-    let mut remaining = RECALL_SCAN_BYTES;
     let mut retained = messages[omitted.end..].iter().rev().chain(messages[..omitted.start].iter().rev())
         .filter(|message| message.visible());
     if let Some(message) = retained.next() {
-        let windows = recall_windows(&message.content, &mut remaining);
+        let windows = natural_windows(&message.content, &mut remaining);
         // 近期原文已有線索時，先用字面比對避免建立不必要的搜尋器。
-        terms.retain(|term| !windows.iter().any(|range| message.content[range.clone()].contains(*term)));
+        terms.retain(|term| natural_position(&message.content, &windows, term).is_none());
         if terms.len() < 2 { return Ok(Vec::new()); }
     }
-    let patterns = RegexSet::new(terms.iter().map(|term| escape(term)))?;
+    let patterns = RegexSet::new(terms.iter().map(|term| {
+        let literal = escape(term);
+        if term.is_ascii() {
+            format!(r"(?i-u:\b{literal}\b)")
+        } else {
+            literal
+        }
+    }))?;
     let mut missing = u32::MAX >> (NATURAL_ANCHORS - terms.len());
     // 前綴或近期問答已經提供的線索不用再到舊紀錄搜尋。
     for message in retained {
-        let windows = recall_windows(&message.content, &mut remaining);
+        let windows = natural_windows(&message.content, &mut remaining);
         missing &= !natural_mask(&message.content, &windows, &patterns);
         if missing.count_ones() < 2 || remaining == 0 { return Ok(Vec::new()); }
     }
@@ -279,7 +356,7 @@ fn natural_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question
         let mut windows: [[Range<usize>; 2]; 2] = std::array::from_fn(|_| [0..0, 0..0]);
         let mut masks = [0; 2];
         for (i, message) in exchange.iter().enumerate() {
-            windows[i] = recall_windows(&message.content, &mut remaining);
+            windows[i] = natural_windows(&message.content, &mut remaining);
             masks[i] = natural_mask(&message.content, &windows[i], &patterns) & missing;
         }
         let score = (masks[0] | masks[1]).count_ones();
@@ -294,9 +371,7 @@ fn natural_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question
     let mut result = Vec::with_capacity(exchange.len());
     for (index, message) in exchange.iter().enumerate() {
         let position = terms.iter().enumerate().filter(|(bit, _)| masks[index] & (1 << bit) != 0)
-            .filter_map(|(_, term)| windows[index].iter().find_map(|range| {
-                message.content[range.clone()].find(*term).map(|offset| range.start + offset)
-            })).min();
+            .filter_map(|(_, term)| natural_position(&message.content, &windows[index], term)).min();
         result.push(record.excerpt(messages, index, position, true));
     }
     Ok(result)
@@ -304,10 +379,10 @@ fn natural_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question
 
 pub(crate) fn earlier_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question: &str) -> Result<Vec<ConversationExcerpt<'a>>> {
     let anchors = recall_anchors(question)?;
-    if anchors.is_empty() { return natural_excerpts(messages, omitted, question); }
+    if anchors.is_empty() { return natural_excerpts(messages, omitted, question, RECALL_SCAN_BYTES); }
     let mut remaining = RECALL_SCAN_BYTES;
     let mut candidates: [Option<RecallExchange>; 1 << RECALL_ANCHORS] = std::array::from_fn(|_| None);
-    for (first, exchange) in omitted_exchanges(messages, omitted) {
+    for (first, exchange) in omitted_exchanges(messages, omitted.clone()) {
         if remaining == 0 { break; }
         let mut record = RecallExchange { first, len: exchange.len(), anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
         for (hits, message) in record.hits.iter_mut().zip(exchange) {
@@ -327,6 +402,9 @@ pub(crate) fn earlier_excerpts<'a>(messages: &'a [Message], omitted: Range<usize
     }
     let matches = candidates.iter().flatten();
     let Some(best) = matches.clone().max_by_key(|record| (record.anchors.count_ones(), record.first)) else {
+        if anchors.iter().all(|(_, technical)| *technical) {
+            return natural_excerpts(messages, omitted, question, remaining);
+        }
         return Ok(Vec::new());
     };
     let pairs = matches.clone().flat_map(|older| {
@@ -767,6 +845,57 @@ mod tests {
         }
         assert_eq!(natural_terms("𠮷野家新菜單"), ["𠮷野家新", "野家新菜", "家新菜單"]);
         assert!(natural_terms("只有三").is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn english_recall_matches_whole_words_and_preserves_explicit_lookup() -> Result<()> {
+        let decision = "顯示驅動的 THERMAL shutdown threshold is 83 degrees.";
+        let mut messages: [Message; 5] = [
+            ("user", "Record the operating limits."),
+            ("assistant", decision),
+            ("user", "Draft terminology."),
+            ("assistant", "Thermally optimized shutdowns and thresholds."),
+            ("assistant", "The installation succeeded."),
+        ]
+        .map(|(role, content)| Message { role: role.into(), content: content.into() });
+        let question = "What did we decide about the thermal shutdown threshold?";
+        assert_eq!(natural_terms(question), ["thermal", "shutdown", "threshold"]);
+        assert_eq!(natural_terms("thermal THERMAL threshold"), ["thermal", "threshold"]);
+        for question in [
+            question,
+            "Could you recall ZX404 thermal shutdown threshold?",
+            "請回顧顯示驅動 thermal",
+        ] {
+            let rows = earlier_excerpts(&messages, 0..4, question)?;
+            assert_eq!(rows.len(), 2, "{question}");
+            assert_eq!(rows[1].read_cursor, "at:2:0");
+            assert_eq!(rows[1].related_read_cursor.as_deref(), Some("at:1:0"));
+            assert!(rows[1].matched && rows[1].excerpt.contains(decision));
+        }
+        assert!(earlier_excerpts(&messages, 0..4, "`different phrase` thermal shutdown")?.is_empty());
+        assert!(earlier_excerpts(&messages, 0..4, "What should we do about this?")?.is_empty());
+        messages[4].content = decision.into();
+        assert!(earlier_excerpts(&messages, 0..4, question)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn english_recall_ignores_words_cut_by_the_scan_window() -> Result<()> {
+        let question = format!("{}shutdown thermalized", " ".repeat(QUERY_BYTES - "shutdown thermal".len()));
+        assert_eq!(natural_terms(&question), ["shutdown"]);
+        let text = format!(
+            "{} thermalized {}thermal shutdown",
+            "x".repeat(RECALL_EDGE_BYTES - " thermal".len()),
+            "x".repeat(RECALL_EDGE_BYTES - "thermal shutdown".len() + 8),
+        );
+        let mut remaining = RECALL_SCAN_BYTES;
+        let windows = natural_windows(&text, &mut remaining);
+        let patterns = RegexSet::new([r"(?i-u:\bthermal\b)", r"(?i-u:\bshutdown\b)"])?;
+        assert_eq!(natural_mask(&text, &windows, &patterns), 0b10);
+        assert_eq!(natural_position(&text, &windows, "thermal"), None);
+        assert_eq!(natural_position(&text, &windows, "shutdown"), text.find("shutdown"));
+        assert_eq!(RECALL_SCAN_BYTES - remaining, 2 * RECALL_EDGE_BYTES);
         Ok(())
     }
 

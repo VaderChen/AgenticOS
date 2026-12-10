@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include "wifi-query.h"
 
+struct WifiNearby { char name[WIFI_NAME_BYTES]; int signal, frequency; bool known, secured; };
+int wifi_nearby_split(int width);
+const struct WifiNearby *wifi_nearby_at(unsigned row);
+const struct WifiNearby *wifi_nearby_named(const char *ssid);
 void wifi_nearby_reset(void);
 void wifi_nearby_event(enum WifiQueryEvent event,const char *entry);
 void wifi_nearby_read_cache(void);

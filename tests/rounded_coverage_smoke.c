@@ -1,12 +1,18 @@
 /* 核對每一個反鋸齒取樣，包含四角鏡射、純色內部與被裁切的圖形。 */
 #undef NDEBUG
 #include "../linux/windows.h"
+#include "../linux/host-display.h"
+#include "../linux/controls.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 enum { W = 167, H = 149, COLOR = 0x16a1cd };
+static bool hosted, average, allow_bitmap;
+static unsigned bitmaps;
+bool linux_coverage_uses_average(void) { return average; }
+bool linux_host_fullscreen_supported(void) { return hosted; }
 static uint64_t masks[H][W];
 static void paint(int x, int y, uint64_t mask) {
   if ((unsigned)x >= W || (unsigned)y >= H) return;
@@ -21,6 +27,20 @@ void rect(int x, int y, int w, int h, uint32_t color) {
 void linux_coverage(int x, int y, unsigned color, uint64_t samples) {
   assert(color == COLOR);
   paint(x, y, samples);
+}
+
+bool linux_try_blend_bitmap(int x,int y,unsigned color,const uint8_t *alpha,int w,int h,int pitch) {
+  if (!allow_bitmap) return false;
+  assert(color==COLOR && average && hosted);
+  ++bitmaps;
+  for (int row=0; row<h; ++row)
+    for (int col=0; col<w; ++col) {
+      unsigned a=alpha[row*pitch+col];
+      unsigned hits=(a*64+127)/255;
+      assert(a==(hits*255+32)/64);
+      if (hits) paint(x+col,y+row,UINT64_MAX >> (64-hits));
+    }
+  return true;
 }
 
 static uint64_t expected(int x, int y, int w, int h, int r) {
@@ -41,18 +61,56 @@ static void check(int left, int top, int w, int h, int r) {
   rounded(left, top, w, h, r, COLOR);
   for (int y = 0; y < H; ++y)
     for (int x = 0; x < W; ++x)
-      assert(masks[y][x] == expected(x - left, y - top, w, h, r));
+      if (allow_bitmap)
+        assert(__builtin_popcountll(masks[y][x]) == __builtin_popcountll(expected(x-left,y-top,w,h,r)));
+      else assert(masks[y][x] == expected(x-left,y-top,w,h,r));
+}
+
+static void check_opaque(struct ControlRect cover) {
+  const int left = -3, top = 8, w = 101, h = 76, r = 13;
+  memset(masks, 0, sizeof masks);
+  rounded_behind(left,top,w,h,r,COLOR,&cover);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      bool skipped = x >= cover.x && x < cover.x+cover.w && y >= cover.y && y < cover.y+cover.h &&
+                     y >= top+r && y < top+h-r;
+      uint64_t want = skipped ? 0 : expected(x-left,y-top,w,h,r);
+      if (allow_bitmap) assert(__builtin_popcountll(masks[y][x])==__builtin_popcountll(want));
+      else assert(masks[y][x]==want);
+    }
 }
 
 int main(void) {
+  check_opaque((struct ControlRect){9,19,63,54});
+  check_opaque((struct ControlRect){-20,0,160,120});
+  check_opaque((struct ControlRect){0,0,0,0});
+  check_opaque((struct ControlRect){130,25,14,12});
   for (int r = 1; r <= 93; ++r) {
+    hosted = false;
+    check(3, 2, 2 * r, 2 * r, r);
+    hosted = true;
     check(3, 2, 2 * r, 2 * r, r);
     check(7, 9, 2 * r + 13, 2 * r + 7, r);
   }
+  check_opaque((struct ControlRect){9,19,63,54});
+  average = true;
+  for (int r=1; r<=32; ++r) {
+    allow_bitmap=false;
+    check(-5,-7,2*r+5,2*r+8,r);
+    unsigned before=bitmaps;
+    allow_bitmap=true;
+    check(3,2,2*r,2*r,r);
+    check(-5,-7,2*r+5,2*r+8,r);
+    check(W-r,H-r,2*r+4,2*r+3,r);
+    assert(bitmaps==before+12);
+  }
+  check_opaque((struct ControlRect){9,19,63,54});
+  check_opaque((struct ControlRect){-20,0,160,120});
+  allow_bitmap=average=false;
   check(-51, -53, 193, 179, 83);
   check(65, 63, 198, 205, 93);
   check(4, 19, 31, 3, 3);
   check(-3, 0, 0, 11, 0);
   check(15, 16, 25, 10, -1);
-  puts("裁切、退回矩形與 1 至 93 像素半徑的取樣逐位元一致。");
+  puts("半徑 1 至 93 的取樣逐位元一致；四角遮罩的 32 種半徑、裁切與遮擋覆蓋率一致。");
 }

@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <style>
-:root { color-scheme: light; font: 100% system-ui, sans-serif; color: var(--aos-text,#232730); background: var(--aos-canvas,#fbfbfc); }
+:root { color-scheme: var(--aos-color-scheme,light); font: 100% system-ui, sans-serif; color: var(--aos-text,#232730); background: var(--aos-canvas,#fbfbfc); }
 * { box-sizing: border-box; }
 body { margin: 0; }
 main { margin: auto; max-inline-size: 55rem; padding: clamp(.625rem,2vw,1.25rem); display: grid; gap: .7rem; }
@@ -13,9 +14,9 @@ header h1 { margin: 0 auto 0 0; font-size: clamp(1.125rem,1rem + 1vw,1.625rem); 
 label { display: flex; align-items: center; gap: .45rem; }
 .control { font: inherit; min-block-size: 2.75rem; padding: .4rem .85rem; }
 p { margin: 0; }
-#status { min-block-size: 1.6em; color: var(--aos-muted,#475569); }
+#status { min-block-size: 1.6em; color: var(--aos-secondary,#475569); }
 .game-status { display: flex; align-items: center; gap: .5rem; }
-#detail { font-size: .875rem; color: var(--aos-muted,#475569); }
+#detail { font-size: .875rem; color: var(--aos-secondary,#475569); }
 #board { inline-size: min(100%, max(21rem, calc(100dvh - 13rem)), 42rem); justify-self: center; }
 .game-grid { --cell-ink: #312b24; display: grid; border: 1px solid #a08051; border-radius: .6rem; background: #e6c690; overflow: hidden; }
 .game-grid [role=row] { display: grid; grid-template-columns: repeat(var(--cols), minmax(0,1fr)); }
@@ -31,12 +32,12 @@ p { margin: 0; }
 .game-grid:not(.minefield) .point::before { inset: 50% 0 auto; height: 1px; }
 .game-grid:not(.minefield) .point::after { inset: 0 auto 0 50%; width: 1px; }
 .game-grid:not(.minefield) .stone { z-index: 1; }
-.minefield { background: #e1e9f1; border-color: #9eb3c7; gap: 1px; }
+.minefield { background: var(--aos-navigation,#e1e9f1); border-color: var(--aos-border,#9eb3c7); gap: 1px; }
 .minefield [role=row] { gap: 1px; }
-.minefield .point { background: #d3e1ee; color: #1c3650; font: 700 clamp(.7rem,1vw + .35rem,1.35rem) system-ui,sans-serif; }
-.minefield .point[data-open="true"] { background: #f8fbff; }
+.minefield .point { background: var(--aos-selection,#d3e1ee); color: var(--aos-text,#1c3650); font: 700 clamp(.7rem,1vw + .35rem,1.35rem) system-ui,sans-serif; }
+.minefield .point[data-open="true"] { background: var(--aos-surface,#f8fbff); }
 .minefield .point[data-hit="true"] { background: #b6404e; color: #fff; }
-.minefield .point[data-flag="true"] { color: #924038; }
+.minefield .point[data-flag="true"] { color: var(--aos-danger-text,#924038); }
 [hidden] { display: none !important; }
 </style>
 </head>

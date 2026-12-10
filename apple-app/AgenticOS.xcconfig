@@ -11,12 +11,15 @@ IPHONEOS_DEPLOYMENT_TARGET = 17.0
 MACOSX_DEPLOYMENT_TARGET = 14.0
 SUPPORTS_MACCATALYST = NO
 SWIFT_VERSION = 5.0
-SWIFT_OBJC_BRIDGING_HEADER = Native/DesktopBridge.h
+SWIFT_OBJC_BRIDGING_HEADER = Native/SwiftBridge.h
 OTHER_CFLAGS = $(inherited) -iquote "$(SRCROOT)/../build"
 FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) "$(SRCROOT)/.build/python-ios/Python.xcframework/ios-arm64"
+FRAMEWORK_SEARCH_PATHS[sdk=macosx*] = $(inherited) "$(DEVELOPER_DIR)/Library/Frameworks"
+HEADER_SEARCH_PATHS[sdk=macosx*] = $(inherited) "$(DEVELOPER_DIR)/Library/Frameworks/Python3.framework/Headers"
 OTHER_LDFLAGS[sdk=iphoneos*] = $(inherited) -framework Python
+OTHER_LDFLAGS[sdk=macosx*] = $(inherited) -framework Python3
 LD_RUNPATH_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) @executable_path/Frameworks
-LD_RUNPATH_SEARCH_PATHS[sdk=macosx*] = $(inherited) @executable_path/../Frameworks
+LD_RUNPATH_SEARCH_PATHS[sdk=macosx*] = $(inherited) @executable_path/../Frameworks "$(DEVELOPER_DIR)/Library/Frameworks"
 ENABLE_USER_SCRIPT_SANDBOXING = NO
 ALWAYS_SEARCH_USER_PATHS = NO
 CODE_SIGN_STYLE = Automatic

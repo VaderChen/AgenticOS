@@ -82,6 +82,39 @@ Linux 組譯輸入包含動畫資料的 SHA-256，資料更新時會重新組譯
 
 Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1920 × 1080 可使用原生像素。超過 1920 × 1200 畫布範圍時會等比例縮放。P10 的 1920 × 1200 面板沿用 960 × 600 觸控介面。VirtualBox 的 USB Tablet 使用絕對座標，支援滑鼠移動、點擊與拖曳。
 
+左上系統選單依序列出「傳統桌面」、「對話模式」、「助理模式」。傳統桌面顯示桌布、檔案、應用程式、垃圾桶圖示和 Dock。對話模式提供語音與臨時對話，助理模式提供對話紀錄、草稿與工具執行紀錄。滑鼠雙擊、觸控點一下圖示，或用 Tab 選取後按 Enter，即可開啟。視窗可在桌布上操作，點桌布空白處的右鍵選單可更換圖片或純色。重開後沿用上次選擇。舊存檔中的桌面模式會對應至助理模式。
+
+縮小的視窗收進桌面右下角的「儲物櫃」。點選圖示展開清單，再選視窗即可還原。清單開啟後可用方向鍵和 Enter 操作，或按 Esc 收合。縮小動畫在啟用「減少動態效果」時略過。
+
+桌面模式也列出登入使用者的 `XDG_DESKTOP_DIR`，預設路徑為 `~/Desktop`。桌面右鍵可開啟或重新整理資料夾，首次明確開啟時才建立尚未存在的目錄。終端機可用 `agenticos --files desktop-directory` 查詢路徑，加 `--create` 可建立。資料夾有變更時，Linux 透過 inotify 通知桌面更新畫面。相容層則在桌面可見時核對目錄時間與 inode，變更後才重新讀取。
+
+「系統設定 → 螢幕 → 主題」和桌面右鍵選單皆可進入主題設定。完整主題一起套用「繪圖配色」及「素材」，也可分別選擇。主題預覽會顯示桌面佈局。繪圖配色控制色彩、窗框、視窗控制按鈕和 Dock 造型。素材會一併切換預設桌布、圖示與桌面佈局。
+
+- **經典操作**使用明亮藍灰色窗框、白底面板與底部 Dock，桌面捷徑和狀態小工具分欄排列。
+- **工作效率**使用深石板色、藍色重點線、緊湊的列表及底部工作列。計畫、檔案與活動監視器可從狀態列開啟。
+- **美術設計**使用暖白面板、陶土色選取狀態、較大的圓角和置中的視窗標題。桌面將小工具與素材捷徑分列兩側。
+- **極客生活**使用暗青底色、亮青角標與窄邊框，右側保留 Dock。寬畫面上方排列狀態與操作卡片。
+
+視窗、卡片和桌面小工具共用主題色票與內緣高光。小工具使用桌面時鐘、連線狀態、電池或音量、計畫狀態與剪貼簿筆數。Agent 輸入欄沿用目前對話草稿。拖曳卡片到另一張卡片即可調整顯示順序。點右上角的 × 移除，可從主題設定重新開啟。排列和顯示狀態隨登入帳號保存。Linux WebView 與 Apple WebView 共用控制項樣式、圖示與鍵盤焦點外觀。
+
+原生桌面的 Rust 模組 `desktop_policy` 依扣除 Dock 後的可用範圍計算視窗初始位置、最小尺寸和 Widget 網格。網路面板靠右、檔案視窗置中。網格同時供繪製與指標命中判定。各素材有自己的小工具預設順序，經典操作以時鐘開頭、工作效率以計畫開頭、美術設計以最近檔案開頭、極客生活以網路開頭。`agenticos --theme status --json` 的 `order` 顯示使用者覆寫的順序，`effective_order` 顯示套用素材後的完整順序。`agenticos --theme order default` 恢復隨素材排列，保留已隱藏的小工具。
+
+UEFI 核心桌面和 Linux 桌面共用 Rust 訊息派送器。Linux 的核心桌面、視窗與 Widget 在同一個桌面程序透過 `kernel/messages.h` 發布及訂閱狀態變更。模式、視窗、狀態列、主題、Widget 配置和應用程式內容各有獨立的通知類型。每次繪製前由主迴圈派送快照，同一類型的異動位元會合併。訂閱者從元件讀取最新狀態，處理通知時新發布的訊息留給下一輪。視窗開啟、關閉等操作仍由對應元件執行，通知在狀態變更後送出。
+
+加入接收端時，在 `kernel/desktop.c` 的 `deliver_desktop_messages` 訂閱表登記回呼、主題及項目遮罩。派送器只把訂閱與異動的交集傳給回呼。要接收該主題的所有項目，可指定 `UINT64_MAX`。新增狀態來源時，在狀態更新後呼叫 `desktop_message_publish`，傳入主題和有變動的項目位元。在專案根目錄執行 `rustc --edition 2024 --test linux/desktop_policy/lib.rs -o build/desktop-policy-tests && build/desktop-policy-tests`，可驗證派送順序、訂閱篩選、桌面配置與網路取樣。
+
+剪貼簿歷史視窗訂閱項目異動，Widget 訂閱筆數與啟用狀態。釘選、取消釘選或重排既有項目時，只有可見的歷史視窗需要更新。計畫活動開始或結束時，計畫 Widget 與狀態列共用同一筆通知。狀態列優先重畫受影響的圖示，相鄰區段合併。超出繪圖區段容量時改畫整條狀態列。
+
+Wi-Fi 服務以原子更名更新的狀態和訊號檔，由桌面監看目錄通知。狀態列、網路小工具和連線面板共用快照。閒置時每 15 秒補取訊號、顯示網路設定時每 2 秒補取。連線或路由異動優先更新。未提供目錄通知時，連線狀態另以 2 秒間隔檢查。
+
+Dock 設成「依主題」時會隨繪圖風格改變位置。自訂位置與大小會保存。桌面捷徑與小工具共用同一組繪製和觸控範圍。窄視窗或大字體會切換成緊湊桌面。小工具沿用系統狀態列資料，點選即可開啟對應的系統面板。
+
+四款動態桌布分別描繪晨光下的藍色山脊、帶有琥珀反光的靛色摺面、粉彩紙張上的枝葉，以及沿青色電路移動的光點。Linux 軟體繪製、Vulkan 和 Apple Metal 使用同一套圖案和動畫週期。素材也包含應用程式圖示。應用程式庫、快速搜尋、Dock、視窗切換器和儲物櫃依同一個 App ID 取用圖示。未有專屬圖示的 App 會用名稱首字與代號衍生的色彩顯示。自行選定的桌布保留在桌布設定內，選「還原」會顯示目前素材的預設桌布。原生桌面與 WebView 共讀 `linux/theme.def` 和 `linux/theme-presets.def`。[Tech Rifle 桌面配置](https://www.youtube.com/watch?v=QepIVwhin4I) · [Rainmeter 小工具套組](https://docs.rainmeter.net/manual/skins/) · [Windhawk 工作列樣式](https://windhawk.net/mods/windows-11-taskbar-styler) · [DeviantArt 桌面素材社群](https://www.deviantart.com/customizers-world)
+
+新環境使用「經典操作」，預設開啟半透明、陰影與磨砂玻璃。開啟磨砂玻璃會一起開啟半透明，關閉半透明也會關閉磨砂玻璃。半透明作用於狀態列、系統選單、Dock、小工具、視窗標題列與視窗清單。磨砂玻璃由 Vulkan 或 Metal 濾波及混色。陰影使用 GPU 產生的小型圓角遮罩，按半徑快取並重複使用。舊圖形工作程序或無硬體加速時改用軟體計算。
+
+選擇儲存在登入帳號的 `~/.local/state/agenticos/theme`。終端機可用 `agenticos --theme list` 查看代號，`agenticos --theme status --json` 查詢目前組合，`agenticos --theme apply midnight` 套用整組。`agenticos --theme drawing studio` 只調整繪圖配色，`agenticos --theme assets classic` 只調整素材，`agenticos --theme effect glass on` 開啟磨砂玻璃。特效代號為 `translucency`、`shadow`、`glass`，切換主題後仍會保留各自的開關設定。
+
 在「系統設定 → 滑鼠」可調整指標速度及自然捲動，設定會立即套用並保存。預設速度為 100%，範圍為 25% 至 300%，每次調整 25 個百分點。速度適用於相對座標的滑鼠，觸控與 VirtualBox USB Tablet 依裝置回報的絕對座標定位。自然捲動調整本機垂直滾輪方向。[macOS 滑鼠設定](https://support.apple.com/guide/mac-help/mouse-settings-mh29222/mac) · [Linux 輸入事件](https://www.kernel.org/doc/html/latest/input/event-codes.html)
 
 從已解鎖的桌面帳號執行 `agenticos --mouse --json` 可查詢設定，`agenticos --mouse speed 125` 可調整速度，`agenticos --mouse scroll natural` 可開啟自然捲動，`agenticos --mouse reset` 可恢復預設值。Agent 可用唯讀工具 `cli.desktop_mouse_settings` 查詢。
@@ -98,17 +131,17 @@ Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1
 
 數字鍵盤的 `+` 可以雙擊。使用精簡鍵盤配置時，先按 Ctrl+Super+F6 暫停滑鼠鍵，再以這些按鍵輸入文字。終端機可用 `agenticos --mouse-keys on`、`off`、`layout keypad` 或 `layout compact` 設定，`--json` 可讀取狀態。Agent 可用唯讀工具 `cli.desktop_mouse_keys` 取得相同資訊。
 
-在「系統設定 → 語言與輸入 → 按鍵重複」可選擇裝置預設、自訂或關閉。自訂可設定按下後等待 250 至 2,000 毫秒，再以每秒 5 至 30 次重複。這套計時適用於原生桌面及系統 WebView 的實體鍵盤文字輸入、編輯與方向鍵導覽。桌面鎖定、熄屏、切換焦點或移除鍵盤時會結束正在進行的重複。裝置預設沿用 evdev 的重複事件。Chrome 和遠端連線視窗沿用各自的鍵盤行為。[macOS 按鍵重複設定](https://support.apple.com/en-hk/guide/mac-help/mchl0311bdb4/27/mac/27)
+在「系統設定 → 語言與輸入 → 鍵盤 → 按鍵重複」可選擇裝置預設、自訂或關閉。自訂可設定按下後等待 250 至 2,000 毫秒，再以每秒 5 至 30 次重複。這套計時適用於原生桌面及系統 WebView 的實體鍵盤文字輸入、編輯與方向鍵導覽。桌面鎖定、熄屏、切換焦點或移除鍵盤時會結束正在進行的重複。裝置預設沿用 evdev 的重複事件。Chrome 和遠端連線視窗沿用各自的鍵盤行為。[macOS 按鍵重複設定](https://support.apple.com/en-hk/guide/mac-help/mchl0311bdb4/27/mac/27)
 
-「系統設定 → 語言與輸入 → 慢速鍵」可忽略實體鍵盤的短按。預設關閉，接受延遲為 300 毫秒，可從 100 調到 1,000 毫秒。開啟後要按住設定的時間，文字鍵、方向鍵和修飾鍵才會受理。自訂按鍵重複從受理後重新計時，裝置重複事件也只在受理後傳遞。鎖定、熄屏、切換視窗或移除鍵盤時，待受理的輸入會取消。螢幕鍵盤與音量、電源鍵仍可直接操作。瀏覽器和遠端視窗收到已受理的本機實體按鍵。[macOS 慢速鍵](https://support.apple.com/en-sg/guide/mac-help/mchlp2264/26/mac/26) · [Windows 篩選鍵](https://support.microsoft.com/en-gb/accessibility/windows/make-your-mouse-keyboard-and-other-input-devices-easier-to-use)
+「系統設定 → 語言與輸入 → 鍵盤 → 慢速鍵」可忽略實體鍵盤的短按。預設關閉，接受延遲為 300 毫秒，可從 100 調到 1,000 毫秒。開啟後要按住設定的時間，文字鍵、方向鍵和修飾鍵才會受理。自訂按鍵重複從受理後重新計時，裝置重複事件也只在受理後傳遞。鎖定、熄屏、切換視窗或移除鍵盤時，待受理的輸入會取消。螢幕鍵盤與音量、電源鍵仍可直接操作。瀏覽器和遠端視窗收到已受理的本機實體按鍵。[macOS 慢速鍵](https://support.apple.com/en-sg/guide/mac-help/mchlp2264/26/mac/26) · [Windows 篩選鍵](https://support.microsoft.com/en-gb/accessibility/windows/make-your-mouse-keyboard-and-other-input-devices-easier-to-use)
 
 在終端機執行 `agenticos --slow-keys --json` 可查詢 `enabled` 和 `delay_ms`。用 `on`、`off` 切換，或用 `set 400` 調整延遲。Agent 可查找「慢速鍵」並呼叫唯讀工具 `cli.desktop_slow_keys`，取得同樣的設定。
 
-「系統設定 → 語言與輸入 → 防連按」可忽略同一把實體鍵盤快速重按的同一個鍵。從前一次有效按鍵放開起算，預設間隔為 300 毫秒，可設為 100 至 1,000 毫秒。功能預設關閉，設定獨立保存。按住同一鍵產生的自動重複沿用既有設定，其他鍵以及其他鍵盤可照常輸入。與慢速鍵一起啟用時，通過重按間隔的輸入仍須達到慢速鍵的按住時間。[Windows 篩選鍵](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog) · [GNOME 防連按](https://help.gnome.org/gnome-help/a11y-bouncekeys.html)
+「系統設定 → 語言與輸入 → 鍵盤 → 防連按」可忽略同一把實體鍵盤快速重按的同一個鍵。從前一次有效按鍵放開起算，預設間隔為 300 毫秒，可設為 100 至 1,000 毫秒。功能預設關閉，設定獨立保存。按住同一鍵產生的自動重複沿用既有設定，其他鍵以及其他鍵盤可照常輸入。與慢速鍵一起啟用時，通過重按間隔的輸入仍須達到慢速鍵的按住時間。[Windows 篩選鍵](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog) · [GNOME 防連按](https://help.gnome.org/gnome-help/a11y-bouncekeys.html)
 
 執行 `agenticos --bounce-keys --json` 可查詢狀態。用 `on`、`off` 切換，或用 `set 400` 調整間隔。Agent 可透過唯讀工具 `cli.desktop_bounce_keys` 取得同一份設定。
 
-在「系統設定 → 語言與輸入 → 暫留按鍵」開啟後，可先按下並放開 Ctrl、Alt 或 Super，再按下一個鍵完成快捷鍵。可逐一暫留多個修飾鍵。再點按同一修飾鍵會鎖定，第三次點按或按 Esc 解除。鍵盤圖示的藍點表示已有暫留鍵，橙點表示有鎖定鍵。切換視窗、進出鎖定畫面或移除輸入裝置會清除暫留狀態，同時按住快捷鍵仍可照常操作。功能預設關閉。[Windows 暫留按鍵設定](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog)
+在「系統設定 → 語言與輸入 → 鍵盤 → 暫留按鍵」開啟後，可先按下並放開 Ctrl、Alt 或 Super，再按下一個鍵完成快捷鍵。可逐一暫留多個修飾鍵。再點按同一修飾鍵會鎖定，第三次點按或按 Esc 解除。鍵盤圖示的藍點表示已有暫留鍵，橙點表示有鎖定鍵。切換視窗、進出鎖定畫面或移除輸入裝置會清除暫留狀態，同時按住快捷鍵仍可照常操作。功能預設關閉。[Windows 暫留按鍵設定](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog)
 
 「暫留 Shift 鍵」可獨立開啟，預設保留 Shift 單按切換輸入法。加入暫留後可從鍵盤選單切換輸入法。終端機可用 `agenticos --sticky-keys on`、`off` 或 `shift on`，加上 `--json` 可查詢。Agent 可透過唯讀工具 `cli.desktop_sticky_keys` 讀取設定。
 
@@ -158,7 +191,7 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 用 `agenticos-monitor power-profile --json` 查目前模式、可用選項及來源。以管理員權限執行 `agenticos-monitor power-profile set cpu schedutil` 可在支援的電腦套用 CPU 調頻策略。韌體模式使用 `set platform` 加上清單中的模式識別碼。Agent 可透過唯讀工具 `cli.power_profile` 查詢同一份資料。用 `agenticos --settings power-profile` 可直接開啟設定視窗。
 
-左上系統選單可開啟設定、終端機、計畫與活動監視器。桌面模式的 Dock 預設靠左，可用滑鼠或觸控開啟檔案、應用程式庫、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
+左上系統選單可開啟設定、終端機、計畫與活動監視器。助理模式與傳統桌面的 Dock 預設靠左，可用滑鼠或觸控開啟檔案、應用程式庫、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
 桌面上方的圖示可開啟對話、應用程式、主控台及工具執行紀錄。將滑鼠停在快捷圖示上，可依系統語言查看操作名稱。狀態列、Dock、工具視窗和最小化視窗的還原按鈕使用一致的提示樣式。檔案選擇器開啟時，原視窗右上角只顯示關閉按鈕，其他操作由選擇器接收。
 
@@ -174,7 +207,9 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 終端機可執行 `agenticos --settings search '放大鏡' --json` 查詢頁面 ID，再用 `agenticos --settings magnifier` 開啟。Agent 的唯讀工具 `cli.find_settings` 使用同一索引，輸入欄位為 `query`。
 
-從「系統選單 → 桌面與紀錄 → 鍵盤快捷鍵」、系統設定的「語言與輸入」或 Ctrl+Super+F1 都可開啟快捷鍵清單。可依操作、應用程式或按鍵組合搜尋。清單會顯示目前語言的操作與分類。按 Enter 或點複製圖示可複製按鍵組合。Super 對應 Windows 鍵或 Command 鍵。[macOS 快捷鍵](https://support.apple.com/en-us/102650) · [Windows 快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+在「系統設定 → 語言與輸入 → 鍵盤」可切換輸入方式、按鍵重複、慢速鍵、防連按、暫留按鍵與鍵盤快捷鍵分頁。Ctrl+Tab 可切換到下一個分頁，Ctrl+Shift+Tab 切到上一個分頁。F6 可在分頁列與內容間移動焦點。系統設定搜尋及既有的 `agenticos --settings slow-keys` 等指令會直接開啟對應分頁。
+
+從「系統選單 → 桌面與紀錄 → 鍵盤快捷鍵」或按 Ctrl+Super+F1 也可直接開啟鍵盤視窗的快捷鍵分頁。可依操作、應用程式或按鍵組合搜尋。清單會顯示目前語言的操作與分類。按 Enter 或點複製圖示可複製按鍵組合。Super 對應 Windows 鍵或 Command 鍵。[macOS 快捷鍵](https://support.apple.com/en-us/102650) · [Windows 快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 
 在已解鎖的 Linux 桌面，可用 `agenticos --shortcuts` 列出快捷鍵，用 `agenticos --shortcuts search 'Ctrl+F' --json` 查詢同一組按鍵在各應用程式的用途。Agent 可透過 `cli.find_keyboard_shortcuts` 使用相同索引，輸入為 `query`。
 
@@ -227,6 +262,12 @@ Dock 設定以方向圖示切換四個邊緣，卡片上方顯示目前位置。
 在「系統設定 → 裝置 → 螢幕 → 桌布」可選擇純色或開啟本機圖片。圖片可等比例填滿螢幕，或完整顯示並用純色補齊留白。設定頁會預覽目前的桌布。支援 PNG、JPEG、WebP、BMP 及 GIF 靜態畫格。[Apple 桌布設定](https://support.apple.com/guide/mac-help/choose-your-desktop-picture-mchlp3013/mac) · [Windows 背景配置](https://support.microsoft.com/en-us/windows/experience/personalization/change-the-desktop-background-in-windows)
 
 可用 `agenticos --wallpaper image ~/Pictures/picture.jpg fit` 設定圖片，以 `layout fill` 改用填滿、`color '#25483a'` 改用純色、`default` 還原預設色彩、`status --json` 查詢目前設定。按下圖示或執行 `agenticos --wallpaper open` 可進入桌布設定，`agenticos --wallpaper show` 則顯示桌面。設定按登入帳號保存在 `~/.local/state/agenticos/wallpaper`。圖片匯入後使用長邊最長 1920 像素的 JPEG，原始圖片可移到其他位置。圖片在背景讀取，桌面可沿用 Vulkan 合成的影像圖層。離開桌面與預覽後，會釋放解碼像素。
+
+「桌布」設定的「播放動態桌布」開關預設開啟，獨立於「減少動態效果」。它控制三套內建桌布，以及自行選擇的影片和動態 GIF。設定儲存在登入帳號下，終端機可用 `agenticos --wallpaper motion on` 或 `off` 修改。
+
+內建桌布由 Vulkan 或 Metal 產生 384 × 216 畫格，工作台的暖光與水色光帶在藍霧中移動，工作室用光影移過山形，午夜霓虹用光脈衝移過地平線和透視網格。共用一個保留圖層，硬體路徑每秒約 12 幀，軟體路徑約 8 幀。可見視窗遮住超過一半、離開桌面、熄屏或鎖定時暫停更新。
+
+桌布工具列的播放圖示可選本機影片或動態 GIF，也可用 `agenticos --wallpaper video ~/Videos/wallpaper.mp4 fill`。設定會保留原始檔案路徑。Linux 優先嘗試硬體解碼，另有軟體備援。Apple App 使用 AVFoundation 解碼影片、ImageIO 解碼 GIF，再以 Metal 縮放。影片靜音循環，最高 24 FPS。暫停時會關閉解碼程序並保留最後一幀，回到可播放狀態後重新開始播放。
 
 用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊使用 Dock 之外的工作區，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
 
@@ -677,7 +718,7 @@ WebView 會把已驗證的增量像素範圍交給合成器。合成器沿用同
 
 Chrome 位於最上層、桌面能直接更新顯示緩衝區時，將接收到的 RFB 矩形映射至視窗內的取樣座標，只重繪受影響的像素。重新佈局、畫格尺寸變更、遮擋與系統浮層出現時沿用完整重繪。Vulkan 和軟體合成共用變更範圍。以 960 × 520 來源和 960 × 600 桌面重播 5 × 6 像素變更，交錯執行 11 輪，每輪 240 幀。桌面繪製與變更偵測的每幀 CPU 時間中位數，在 ARM64 Linux 由 201.51 降至 0.24 微秒，在 Local_NVidia x64 由 130.48 降至 0.17 微秒。這段計時涵蓋接收後的桌面處理，瀏覽器渲染、Vulkan 提交及面板更新另計。另以 40 對畫格核對像素、反鋸齒與旋轉後的面板變更範圍，並以 1280 × 720 和 1280 × 800 驗證縮放。
 
-部分遮擋時，Chrome 與 WebView 只繪製上層最大實心遮擋區周圍的可見畫素。上層窗框的圓角和陰影仍會取得下層色彩。畫格沿用現有畫布，分成至多四個可見矩形。每個矩形從原視窗的取樣位置出發，以整數餘數推進縮放座標。各以 960 × 600 畫布交錯測試七輪，每輪重繪 200 次。設定視窗蓋住畫面中央後，每幀桌面畫布繪製 CPU 時間中位數如下。
+部分遮擋時，Chrome 與 WebView 只繪製上層最大實心遮擋區周圍的可見畫素。上層窗框保留一像素描邊，圓角外緣仍可取得下層色彩。標題列直接使用窗框內側上緣的 8 × 8 取樣，一次混色後提供給軟體與 Vulkan 合成。畫格沿用現有畫布，分成至多四個可見矩形。每個矩形從原視窗的取樣位置出發，以整數餘數推進縮放座標。各以 960 × 600 畫布交錯測試七輪，每輪重繪 200 次。設定視窗蓋住畫面中央後，每幀桌面畫布繪製 CPU 時間中位數如下。
 
 | 量測環境 | Chrome | WebView |
 | --- | ---: | ---: |
@@ -844,7 +885,7 @@ AgenticOS 防火牆開啟時會依實際監聽狀態加入或移除 TCP 17866 �
 
 狀態列的鍵盤選單依系統語言提供輸入法。繁體中文提供倉頡、注音（大千式）與智慧注音，日文提供羅馬字轉平假名與片假名，韓文提供羅馬字轉韓文。單按左或右 Shift 可在英文與所選輸入法間切換，Shift 搭配字母仍用於大寫。
 
-在「系統語言」、「輸入方式」和「語音設定」中，可用方向鍵或 Tab／Shift+Tab 移動焦點。按 Enter 或空白鍵套用反白項目，Esc 關閉視窗。輸入方式也可選取「顯示螢幕鍵盤」。藍色外框代表鍵盤焦點，勾號代表目前正在使用的選項。
+在「系統語言」、「鍵盤 → 輸入方式」和「語音設定」中，可用方向鍵或 Tab／Shift+Tab 移動焦點。按 Enter 或空白鍵套用反白項目，Esc 關閉視窗。在輸入方式分頁選取其他輸入法或「顯示螢幕鍵盤」後，仍可繼續操作鍵盤視窗。藍色外框代表鍵盤焦點，勾號代表目前正在使用的選項。
 
 注音（大千式）可輸入聲調後按 1 至 5 選字，按 Tab 翻頁。智慧注音沿用大千鍵位，每個音節以聲調收尾，一聲按空白鍵。它使用內建詞頻判斷前後詞組，預覽會隨後續輸入重新選字。按 Enter 確認組字，也可在音節結束後再按一次空白。日文按 Tab 切換假名，日文與韓文按 Enter 或空白鍵確認組字。桌面的可編輯欄位可用 Ctrl+C 和 Ctrl+V。終端機的剪貼簿捷徑見[終端機常用命令](#終端機常用命令)。
 
@@ -920,9 +961,9 @@ AgenticOS 防火牆開啟時會依實際監聽狀態加入或移除 TCP 17866 �
 
 在終端機可用 `agenticos --files --sort kind:asc list 目錄` 依同一規則查閱清單。改用 `kind:desc` 可倒序。`--file-tabs --json` 也會回報分頁的 `sort_by`。
 
-在一般資料夾可點上方工具列的檢視圖示，或按 Ctrl+1／Ctrl+2 切換圖示與詳細清單。Command+1／Command+2 也可使用。圖示依目前排序排列，並隨視窗寬度調整欄數。方向鍵可移動選取，空白鍵可預覽，滑鼠和觸控可開啟、選取或拖放。每個分頁可獨立設定，儲存分頁配置與重新開啟分頁都會保留檢視方式。[Finder 檢視方式](https://support.apple.com/en-gb/guide/mac-help/mchldaafb302/mac) · [Windows 檔案總管](https://support.microsoft.com/en-gb/windows/experience/fileexplorer/file-explorer-in-windows)
+在一般資料夾可在工具列選擇大圖示、小圖示或列表。Ctrl 或 Command 搭配 1 切換大圖示，搭配 2 切換列表，搭配 3 切換小圖示。圖示依目前排序排列，並隨視窗寬度調整欄數。方向鍵可移動選取，空白鍵可預覽，滑鼠和觸控可開啟、選取或拖放。每個分頁可獨立設定，儲存分頁配置與重新開啟分頁都會保留檢視方式。[Finder 檢視方式](https://support.apple.com/en-gb/guide/mac-help/mchldaafb302/mac) · [Windows 檔案總管](https://support.microsoft.com/en-gb/windows/experience/fileexplorer/file-explorer-in-windows)
 
-終端機可用 `agenticos --file-tabs view icons` 或 `agenticos --file-tabs view list` 切換目前分頁。以 `agenticos --file-tabs --json` 查閱時，`presentation` 顯示各分頁的資料夾排列設定。Agent 可透過唯讀工具 `cli.file_manager_tabs` 取得同一份狀態。
+終端機可用 `agenticos --file-tabs view icons` 、`agenticos --file-tabs view small-icons` 或 `agenticos --file-tabs view list` 切換目前分頁。以 `agenticos --file-tabs --json` 查閱時，`presentation` 顯示各分頁的資料夾排列設定。Agent 可透過唯讀工具 `cli.file_manager_tabs` 取得同一份狀態。
 
 圖示檢視會在背景為可見的 PNG、JPEG、WebP、BMP 和 GIF 逐張產生圖片縮圖。畫面保留比例及圖片記錄的方向，動態圖片顯示首個畫格。讀不到或解碼失敗時會顯示一般檔案圖示。切換資料夾、最小化檔案視窗、鎖定或熄屏時會釋放縮圖。桌面最多在記憶體保留 24 張縮圖，像素緩衝區上限為 216 KiB。Vulkan 合成時可共用一個縮圖來源。
 
@@ -1003,6 +1044,10 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 對 `SHA256SUMS` 或副檔名為 `.sha256`、`.sha256sum`、`.sha256sums` 的檔案開啟「取得資訊」，可點「驗證 SHA-256 清單」圖示或按 V。桌面在背景顯示驗證進度，可取消或重試；完成後可捲動查看雜湊不符、缺失或無法驗證的項目。清單支援 GNU `sha256sum` 與 `SHA256 (檔名) = 摘要` 格式，上限為 1 MiB、4,096 筆。路徑以清單所在目錄為起點，只讀取範圍內的一般檔案。符號連結、跨掛載點和指向上層的路徑都會列為問題。[GNU 校驗清單格式](https://manpages.debian.org/bookworm/coreutils/sha256sum.1.en.html)
 
 終端機可用 `agenticos --files verify-sha256 SHA256SUMS` 檢查，若有項目未通過會回傳非零狀態。用 `agenticos --files verify-sha256-json SHA256SUMS` 可取得各種結果的計數、`verified` 和問題明細。Agent 可透過唯讀工具 `cli.host_verify_sha256_manifest` 以桌面帳號權限查詢絕對路徑，最多回傳 16 筆明細。
+
+在檔案清單選取檔案或資料夾後，從右鍵選單點「建立 SHA-256 清單」。掃描時顯示等待動畫，開始讀取檔案後顯示進度，可按 Esc 取消。資料夾會納入其中的一般檔案。成功時在目前目錄建立 `SHA256SUMS` 並選取它。已有同名檔案時，另存為 `SHA256SUMS 2.sha256` 等可直接驗證的檔名。若項目超出上限、讀取時變更，或遇到連結、特殊檔案及其他掛載點，系統會中止並保留原有檔案。[GNU sha256sum 手冊](https://manpages.debian.org/bookworm/coreutils/sha256sum.1.en.html)
+
+終端機可用 `agenticos --files create-sha256 /下載/SHA256SUMS 安裝.iso 文件` 建立清單。來源路徑相對於輸出所在目錄，也可指定 `.` 讀取該目錄。用 `agenticos --files sha256-manifest /下載 安裝.iso 文件` 可把清單直接輸出至標準輸出。Agent 的 `cli.host_generate_sha256_manifest` 以桌面帳號產生相同文字，回傳上限為 32 KiB。含非 UTF-8 名稱時，以 `manifest_hex` 保留原始位元組。產出的清單可以用 AgenticOS 或在基準目錄執行 `sha256sum -c SHA256SUMS` 驗證。
 
 從一般檔案的「取得資訊」選「比較檔案」，或按 F6，再選擇第二個檔案。比較在背景逐位元組進行，可取消、重試或換檔。結果顯示兩檔大小、內容是否相同，以及第一個差異的位元組位置和行號，兩者從 1 起算。若共同內容完全相同但其中一檔較短，會指出哪一檔先結束。偵測到檔案在讀取期間被修改或替換時，會要求重試。終端機可使用 `cmp -- 檔案一 檔案二`，也可用 `agenticos --files compare-json 檔案一 檔案二` 取得結構化結果。Agent 可依兩個絕對路徑呼叫 `cli.host_file_compare`，Linux 會以桌面帳號的權限讀取。Agent 只會取得兩檔大小、比較結果及差異位置。
 
@@ -1443,13 +1488,13 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 ### 搜尋對話
 
-在桌面模式的對話紀錄旁點「⋯」，或對該列按滑鼠右鍵，可重新命名、釘選、取消釘選或刪除。更名可輸入最多 128 個 UTF-8 位元組。釘選的對話排在側欄最前面，釘選和未釘選的對話各依建立時間由新到舊排列。兩項設定會隨對話保存，重開後仍可使用。從側欄管理其他對話時，目前開啟的對話及草稿會保留。選「刪除」後仍需確認。[macOS 對話釘選](https://support.apple.com/en-lamr/guide/messages/ichtd3bb127f/mac) · [Codex 對話管理](https://developers.openai.com/blog/mastering-codex-remote-for-engineering)
+在助理模式的對話紀錄旁點「⋯」，或對該列按滑鼠右鍵，可重新命名、釘選、取消釘選或刪除。更名可輸入最多 128 個 UTF-8 位元組。釘選的對話排在側欄最前面，釘選和未釘選的對話各依建立時間由新到舊排列。兩項設定會隨對話保存，重開後仍可使用。從側欄管理其他對話時，目前開啟的對話及草稿會保留。選「刪除」後仍需確認。[macOS 對話釘選](https://support.apple.com/en-lamr/guide/messages/ichtd3bb127f/mac) · [Codex 對話管理](https://developers.openai.com/blog/mastering-codex-remote-for-engineering)
 
-點桌面模式左欄「對話紀錄」旁的放大鏡，或在對話畫面按 Ctrl+K／Command+K，可以搜尋一般對話的標題與原文。搜尋採不分大小寫的完整字串比對，空白查詢會列出最近對話。結果顯示標題與命中片段。在一般對話搜尋相符訊息時，可點該列的「引用到目前草稿」圖示，或選取後按 Shift+Enter，將顯示的摘要、來源標題與訊息序號附加到草稿。可再編輯並自行送出。僅符合標題的項目會開啟原對話。點結果或按 Enter 會開啟對話。命中較早的訊息時，會開啟以該訊息結尾的歷史頁，可點「回到最新訊息」繼續對話。[ChatGPT 對話搜尋](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt) · [macOS 訊息搜尋](https://support.apple.com/en-mide/guide/messages/icht6d66aae3/mac)
+點助理模式左欄的搜尋按鈕，或在對話畫面按 Ctrl+K／Command+K，可以搜尋一般對話的標題與原文。搜尋採不分大小寫的完整字串比對，空白查詢會列出最近對話。結果顯示標題與命中片段。在一般對話搜尋相符訊息時，可點該列的「引用到目前草稿」圖示，或選取後按 Shift+Enter，將顯示的摘要、來源標題與訊息序號附加到草稿。可再編輯並自行送出。僅符合標題的項目會開啟原對話。點結果或按 Enter 會開啟對話。命中較早的訊息時，會開啟以該訊息結尾的歷史頁，可點「回到最新訊息」繼續對話。[ChatGPT 對話搜尋](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt) · [macOS 訊息搜尋](https://support.apple.com/en-mide/guide/messages/icht6d66aae3/mac)
 
 搜尋使用本機的已儲存對話，每批最多列出 24 筆。可點「載入更多」或在選取最後一筆時按 Page Down，累計最多顯示 240 筆。CLI 可用 `agenticos --conversation-search '驗收報告' --json --data-dir 目錄`，再以 `--cursor` 傳入 JSON 的 `next_cursor` 查下一批。JSON 的 `pinned` 欄位表示命中的對話是否釘選。查詢涵蓋一般對話中的使用者及助理訊息，臨時語音對話仍留在各自的 30 分鐘工作階段。
 
-切換目前對話或單獨修改桌面模式、語言、語速與對話外觀時，服務只保留該欄位原值以備寫入失敗時復原。變更沿用既有 JSON 存檔與原子更名。送出相同值時會直接沿用現有存檔。
+切換目前對話、主畫面、語言、語速或對話外觀時，設定沿用既有 JSON 存檔與原子更名。主畫面模式與相容欄位一併保存。送出相同值時會直接沿用現有存檔。
 
 以 3.12 MiB 的合成對話資料在兩台實機的 tmpfs 測試，交替切換對話 25 次的耗時中位數，P10 ARM64 由 885 降至 627 毫秒，Local_NVidia x64 由 50.9 降至 31.2 毫秒。測試程序的峰值常駐記憶體分別下降 55% 與 53%。重選同一對話 25 次時，兩台的程序寫入量都由 78.0 MiB 降至 0。這組數字涵蓋存檔操作，畫面繪製和實體磁碟延遲未計入。
 
@@ -1543,7 +1588,7 @@ Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '
 
 ## 建置與安裝
 
-建置主機需要 Cargo、cargo-zigbuild、X64 與 ARM64 的 Rust musl target、Zig、FFmpeg、HarfBuzz 的 `hb-subset`、Vulkan 標頭與 `glslangValidator`。建置 P10 的驅動轉接程式時，請將 `ANDROID_NDK_HOME` 指向已安裝的 Android NDK。工具鏈與 WebKit 套件使用 Docker 或 OrbStack 建置。
+獨立 UEFI 核心使用 `rustup target add x86_64-unknown-uefi aarch64-unknown-uefi` 提供的目標。Linux 桌面的建置主機需要 Cargo、cargo-zigbuild、X64 與 ARM64 的 Rust musl target、Zig、FFmpeg、HarfBuzz 的 `hb-subset`、Vulkan 標頭與 `glslangValidator`。建置 P10 的驅動轉接程式時，請將 `ANDROID_NDK_HOME` 指向已安裝的 Android NDK。工具鏈與 WebKit 套件使用 Docker 或 OrbStack 建置。
 
 ```sh
 ./build.sh --linux ARM64
@@ -1621,9 +1666,9 @@ cc -std=c11 -O2 tests/webview_smoke.c -o /tmp/agenticos-webview-smoke
 
 ## 第一次使用
 
-1. **選擇主畫面。** 未設定外觀時，對話模式預設使用「流光字幕」。彩色光帶隨收音強度起伏，深色字幕卡顯示提問和答覆，麥克風與設定位於右下角。答覆支援 Markdown 和數學公式。用齒輪或 Alt+F10 可切換對話模式與桌面模式，也可選「大字對話」或「經典光球」。系統會記住手動選擇的外觀。三種外觀共用當前的臨時對話。流光字幕與經典光球使用兩至三個色調，動畫目標為每秒 30 幀。繪圖服務支援時以 Vulkan 算光帶或光球，其他環境使用軟體取樣。Linux 桌面的左上系統選單可以開啟 Apps。
-2. **設定 AI 供應商。** Linux 安裝精靈先建立本機管理員帳號，供 SSH 與桌面解鎖使用。要啟用 Agent，請至「系統設定 → 連線 → AI 供應商」。在 UEFI 桌面按 F4，或切到桌面模式後選擇登入。已設定裝置 API 的安裝版本會沿用現有的模型。使用 ChatGPT 登入時，依照主機瀏覽器指示授權。 [官方登入與適用範圍](https://developers.openai.com/siwc/quickstart) · [官方 Responses 合約](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
-3. **使用語音。** 開機時麥克風關閉。點麥克風或按 F3 才開始收音，結束時即關閉收音路由。收音強度會影響流光字幕的光帶、大字對話的聲波與經典光球的彩霧。說完停頓約 1.3 秒，或再點一次麥克風，即會結束收音。每次最多 60 秒。Vosk 在裝置端辨識，OpenCC 將中文轉成繁體，文字會直接交給 Agent。完整答覆會顯示在畫面上，可用觸控、滾輪或方向鍵捲動。平板依系統語言在本機合成並播放。流光字幕的字幕卡和大字對話底部的喇叭可停止朗讀或重播目前答覆。開始下一次收音或切換桌面模式會停止朗讀。Linux 左上角系統選單常駐「對話模式」與「桌面模式」，目前模式旁會顯示勾號。對話模式也可用底部的設定按鈕切換，桌面保留該區給訊息輸入與送出。可在同一段臨時對話繼續追問。點對話框內的垃圾桶會停止朗讀、清除這段對話，下一次提問從空白上下文開始。臨時對話只存在記憶體，桌面模式的對話紀錄不會列出。從建立起滿 30 分鐘便清除，重新啟動服務也會清除。桌面模式保有原有紀錄、鍵盤輸入，以及先確認語音草稿再送出的操作。
+1. **選擇主畫面。** 未設定外觀時，對話模式預設使用「流光字幕」。彩色光帶隨收音強度起伏，深色字幕卡顯示提問和答覆，麥克風與設定位於右下角。答覆支援 Markdown 和數學公式。用齒輪或左上系統選單可切換對話、Agent 與桌面模式，也可選「大字對話」或「經典光球」。系統會記住手動選擇的外觀。三種外觀共用當前的臨時對話。流光字幕與經典光球使用兩至三個色調，動畫目標為每秒 30 幀。繪圖服務支援時以 Vulkan 算光帶或光球，其他環境使用軟體取樣。Linux 桌面的左上系統選單可以開啟 Apps。
+2. **設定 AI 供應商。** Linux 安裝精靈先建立本機管理員帳號，供 SSH 與桌面解鎖使用。要啟用 Agent，請至「系統設定 → 連線 → AI 供應商」。在 UEFI 桌面按 F4，或切到助理模式後選擇登入。已設定裝置 API 的安裝版本會沿用現有的模型。使用 ChatGPT 登入時，依照主機瀏覽器指示授權。 [官方登入與適用範圍](https://developers.openai.com/siwc/quickstart) · [官方 Responses 合約](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+3. **使用語音。** 開機時麥克風關閉。點麥克風或按 F3 才開始收音，結束時即關閉收音路由。收音強度會影響流光字幕的光帶、大字對話的聲波與經典光球的彩霧。說完停頓約 1.3 秒，或再點一次麥克風，即會結束收音。每次最多 60 秒。Vosk 在裝置端辨識，OpenCC 將中文轉成繁體，文字會直接交給 Agent。完整答覆會顯示在畫面上，可用觸控、滾輪或方向鍵捲動。平板依系統語言在本機合成並播放。流光字幕的字幕卡和大字對話底部的喇叭可停止朗讀或重播目前答覆。開始下一次收音或切換桌面模式會停止朗讀。Linux 左上角系統選單依序列出「傳統桌面」、「對話模式」、「助理模式」，目前模式旁會顯示勾號。對話模式也可用底部的設定按鈕切換，桌面保留該區給訊息輸入與送出。可在同一段臨時對話繼續追問。點對話框內的垃圾桶會停止朗讀、清除這段對話，下一次提問從空白上下文開始。臨時對話只存在記憶體，助理模式的對話紀錄不會列出。從建立起滿 30 分鐘便清除，重新啟動服務也會清除。助理模式保有原有紀錄、鍵盤輸入，以及先確認語音草稿再送出的操作。
 4. **管理 App。** 「應用程式」頁可安裝、開啟和卸載套件，也可匯入 `.aosapp`。內建程式庫提供計數器與記事本。卸載會移除執行資格，重新安裝後可沿用原有資料。
 5. **請 Agent 設計 App。** 例如「幫我設計並安裝喝水計數器，每次加 250 毫升，也要能歸零」。Agent 透過 `design_app` 產生套件、驗證結構並保存，再依要求呼叫 `install_app`。App 會出現在同一個應用程式庫中。
 
@@ -1694,11 +1739,11 @@ vncviewer 127.0.0.1::5901
 
 Linux 桌面會按對話保存輸入框中尚未送出的文字，切換對話或重新啟動後可接著編輯。每份草稿最多 2 KiB。編輯時約每 750 毫秒檢查一次，有變更才儲存，切換對話時會先儲存目前內容。服務確認送出或刪除對話時會清除對應草稿。草稿只保存在本機桌面服務的私人資料目錄，送出前不會進入模型請求、對話搜尋或匯出。
 
-桌面模式中，你送出的訊息靠右，Agent 回覆靠左。桌面對話與簡易模式的臨時對話都預設使用目前的系統語言回覆。若系統設為繁體中文，輸入「hello」也會收到繁體中文回答。要讓某一則回覆使用其他語言，可以在該次訊息中明確指定，例如「請用英文回答」。語音辨識預設跟隨系統語言。在狀態列點選聲波圖示，可以固定使用另一種辨識語言，也可以切回「跟隨系統語言」。
+助理模式中，你送出的訊息靠右，Agent 回覆靠左。桌面對話與簡易模式的臨時對話都預設使用目前的系統語言回覆。若系統設為繁體中文，輸入「hello」也會收到繁體中文回答。要讓某一則回覆使用其他語言，可以在該次訊息中明確指定，例如「請用英文回答」。語音辨識預設跟隨系統語言。在狀態列點選聲波圖示，可以固定使用另一種辨識語言，也可以切回「跟隨系統語言」。
 
-在桌面模式選取已保存的對話，按右上方的「匯出對話」，可將完整訊息存成 Markdown。完成後點資料夾圖示，檔案管理員會開啟桌面帳號的 `Documents/AgenticOS Reports`。每次匯出會建立一份新檔案。檔案包含對話標題、使用者訊息與助理回覆，範圍限於所選對話的可見訊息。
+在助理模式選取已保存的對話，按右上方的「匯出對話」，可將完整訊息存成 Markdown。完成後點資料夾圖示，檔案管理員會開啟桌面帳號的 `Documents/AgenticOS Reports`。每次匯出會建立一份新檔案。檔案包含對話標題、使用者訊息與助理回覆，範圍限於所選對話的可見訊息。
 
-在桌面模式，點對話右上方的「複製最近回覆」圖示，或在輸入框送出 `/copy`，即可把目前頁面最近一則已完成的助理回覆複製成 Markdown 原文，再用 Ctrl+V 貼到其他程式。按圖示時會保留草稿，`/copy` 在本機處理。回覆超過 16 KiB 的剪貼簿容量時會保留原剪貼簿內容，可用「匯出對話」取得全文。[Codex 原始碼](https://github.com/openai/codex/blob/main/codex-rs/tui/src/slash_command.rs)
+在助理模式，點對話右上方的「複製最近回覆」圖示，或在輸入框送出 `/copy`，即可把目前頁面最近一則已完成的助理回覆複製成 Markdown 原文，再用 Ctrl+V 貼到其他程式。按圖示時會保留草稿，`/copy` 在本機處理。回覆超過 16 KiB 的剪貼簿容量時會保留原剪貼簿內容，可用「匯出對話」取得全文。[Codex 原始碼](https://github.com/openai/codex/blob/main/codex-rs/tui/src/slash_command.rs)
 
 命令列可執行 `agenticos --conversation-export --list` 列出對話識別碼、訊息數與標題。用 `--current` 或對話識別碼匯出一段對話。加上 `--json` 會輸出結構化資料。命令列讀取已提交的存檔，可在桌面運作時執行。標準安裝的存檔由系統服務持有，管理者可用下列指令匯出目前對話。
 
@@ -1706,7 +1751,7 @@ Linux 桌面會按對話保存輸入框中尚未送出的文字，切換對話�
 sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos-dev/home/.local/share/agenticos > conversation.md
 ```
 
-等待回覆時，桌面模式的送出鈕會切換成「停止回覆」，也可按 Esc。桌面收到主機的回覆確認後會將原提問納入對話，停止後可繼續回覆。簡易模式把麥克風圖示切換為方形停止鈕，會中止當前回覆。點對話區的清除圖示會一併清除臨時對話。
+等待回覆時，助理模式的送出鈕會切換成「停止回覆」，也可按 Esc。桌面收到主機的回覆確認後會將原提問納入對話，停止後可繼續回覆。簡易模式把麥克風圖示切換為方形停止鈕，會中止當前回覆。點對話區的清除圖示會一併清除臨時對話。
 
 一般桌面回覆進行中，可在輸入框填寫文字，按「補充指示」或 Enter 送出。主機會核對目前回覆的識別碼，停止舊的嘗試，將補充指示與已取得的工具結果保存後接續同一則請求。回覆結束時尚未確認的補充文字會留在輸入框。接續時會重新發出模型請求，原提問與新增的指示皆可在對話中查閱。回合核對參考 Codex App Server 的 `turn/steer`。[Codex App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)
 
@@ -1724,7 +1769,7 @@ sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos
 
 `agenticos --reply-status --json` 可查閱已保存的待接續回覆與目前的對話識別碼。`resumable` 表示可以接續。`journalled` 表示已有一次嘗試記錄在存檔中，可能仍在運作，也可能正在等候服務復原。臨時對話維持記憶體保存。
 
-桌面模式中，待接續回覆的「查看此提問的工具紀錄」圖示會開啟該則提問的歷次執行紀錄，包含成功、失敗、未派送和結果未知的工具。可先核對證據再繼續回覆，已移出待接續清單的提問也可查看。終端機從 `--reply-status --json` 取得 `thread_id` 與 `question_index` 後，可用 `agenticos --tool-log --thread 對話識別碼 --question 訊息索引 --json` 查同一則提問。提問尚未提交到對話或舊存檔缺少關聯時，`question_index` 會是 `null`。查詢正在執行的新提問可用 `--latest-question`。
+助理模式中，待接續回覆的「查看此提問的工具紀錄」圖示會開啟該則提問的歷次執行紀錄，包含成功、失敗、未派送和結果未知的工具。可先核對證據再繼續回覆，已移出待接續清單的提問也可查看。終端機從 `--reply-status --json` 取得 `thread_id` 與 `question_index` 後，可用 `agenticos --tool-log --thread 對話識別碼 --question 訊息索引 --json` 查同一則提問。提問尚未提交到對話或舊存檔缺少關聯時，`question_index` 會是 `null`。查詢正在執行的新提問可用 `--latest-question`。
 
 桌面側欄的「待接續回覆」圖示會開啟跨對話搜尋。可搜尋待接續的提問或對話標題，選取結果會回到該對話的最新訊息，再由使用者按「繼續回覆」。在「搜尋對話」也可點篩選圖示或按 F3 切換範圍。終端機可執行 `agenticos --conversation-search --resumable --json` 列出結果，或用 `agenticos --conversation-search '關鍵字' --resumable --json` 縮小範圍。輸出附上 `resume_run_id` 與原提問的查閱位置，續頁沿用 `--cursor`。篩選在服務端執行，參考 NR-Intern 依工作狀態查詢紀錄的做法。
 
@@ -1951,7 +1996,7 @@ Claude 的回覆文字會隨串流抵達而顯示。Harness 收齊工具參數�
 
 一般對話超過預算時，新提問若含明確引文或技術識別碼，例如 `Local_NVidia` 或「原始決策」，Agent 會搜尋同一對話被省略的訊息。查找優先採用符合最多線索的問答，分數相同時選較近的一輪。如果其他問答含有第一輪未找到的線索，最多附帶各一則片段。一般訊息可全文比對，超過 32 KiB 的長訊息優先搜尋開頭和末尾，總掃描量最多 512 KiB。片段與原文位置依 JSON 跳脫後的大小合計，額外上限為 1 KiB，並附在目前提問內。此方式保留前面穩定的問答前綴。用 `read_conversation` 搭配片段的 `read_cursor` 和空查詢可直接讀原文，若配對的另一側未附帶，`related_read_cursor` 可讀取該則提問或回答。原文逐頁回傳，每頁最多 4 KiB。供應商回覆上下文超限時，重試會移除附帶片段並保留使用者原文。臨時對話沿用獨立的上下文。
 
-當提問沒有明確引文或技術識別碼時，Agent 可用中文、日文與韓文的字組查找省略的問答。例如「重述顯示驅動驗收流程」可找到同一對話中對應的驗收決定。比對以連續四字為主，也採用有空格分隔的短韓文詞。已在保留訊息出現的字組不再計分，候選問答至少要命中兩個其餘字組。這個步驟沿用 512 KiB 掃描上限及原文片段的位元組預算，片段仍放在當前提問。做法參考 NR-Intern 以字組覆蓋率檢索記憶的設計。
+當提問沒有明確引文或技術識別碼時，Agent 可用中文、日文、韓文和英文的自然語句查找同一對話中省略的問答。中日韓語以連續四字為主，也採用有空格分隔的短韓文詞。英文忽略常見問句用語，以不區分大小寫的完整單字比對，並支援混合語言的提問。比對會略過保留訊息已出現的線索，候選問答至少要命中兩個其餘線索。只有技術識別碼且未找到完全符合的原文時，也會用剩餘的掃描額度嘗試自然語句比對。這些查找合計沿用 512 KiB 上限及原文片段的位元組預算，片段仍放在當前提問。做法參考 NR-Intern 以字組覆蓋率檢索記憶的設計。
 
 以 460 輪合成對話重播，超出預算後仍能保留首輪原文。在 64 KiB 預算下，264 組相鄰請求中有 198 組連最近問答的起點也相同。12 KiB 預算下則有 317／422 組。採用單純由後往前填滿預算的對照組，兩者均為零組。這項量測比較本機組成的請求，供應商的實際快取命中率可在「使用量」查看。
 
@@ -2003,6 +2048,8 @@ Responses 的工具清單先列桌面、再列系統，最後列按需發現的 
 
 前景對話會在同一模型回合的連續唯讀取樣中合併工具名稱與參數完全相同的呼叫，即使依並行上限分組也可沿用已完成的樣本。每個呼叫依原編號保留完整結果，可用既有的續讀工具查閱。共用的結果加上 `sample_from_call_id`，避免把一次取樣當成多次觀察。其他操作與下一個模型回合會重新開始取樣。畫面上的等待動畫反映實際執行中的工具。
 
+檔案屬性、權限、連結目標、掛載點及容量等唯讀查詢也可並行，沿用相同的工作數量上限、原呼叫順序和進度提示。相同工具與參數可在連續查詢中共用一次結果。工作區或桌面操作會結束這一組查詢，之後重新讀取。若回覆中斷，可以重新執行相同查詢取得新讀值，工具紀錄會保留先前結果未知的項目。
+
 一般前景對話中，須寫入工具紀錄的循序查詢結果會在下一個工具開始前保存到檢查點。並行取樣則在個別結果回傳時保存，包含共用該筆取樣的呼叫。正常完成時依原呼叫順序合併，之後移除檢查點。服務中斷後重開時，Harness 會把同一提問尚未合併的結果補回工具紀錄，使用者可接續提問並讀取原始結果。臨時對話的工具結果保留在記憶體。
 
 在 macOS、ARM64 與 x64 Linux 上，測試在其中一項取樣仍執行時強制終止程序。重新開啟資料庫兩次後，原提問、已完成結果及其共用呼叫均可查閱，且各只保留一份。兩種 Linux 架構另以實際的 `agenticos-monitor` 驗證一般與臨時對話的取樣順序及紀錄隔離。
@@ -2027,13 +2074,13 @@ x64 與 ARM64 Linux 虛擬機以本機模擬模型和桌面端點驗證。端點
 
 用 x64 與 ARM64 QEMU 客體測試，模型提出八次檔案變更請求，其中三筆重送只觸發唯讀查驗，五筆實際派送變更。測試也先覆寫檔案，再還原含換行與定位字元的原內容。兩次相同計畫請求都回傳同一個計畫 ID，重開資料庫後只讀到一份計畫。
 
-對話模式和桌面模式在工具開始時顯示名稱與等待動畫。並行查詢每完成一項，狀態文字便更新為還在執行的工具。整組完成後回到等待助理回覆。畫面收到的是工具名稱，詳細參數與結果仍由原有工具紀錄處理。
+對話模式與助理模式在工具開始時顯示名稱與等待動畫。並行查詢每完成一項，狀態文字便更新為還在執行的工具。整組完成後回到等待助理回覆。畫面收到的是工具名稱，詳細參數與結果仍由原有工具紀錄處理。
 
 在「工具執行紀錄」點執行狀態旁的圖示，或按 F7，可查看這批尚在執行的工具。清單逐列顯示工具名稱與命名空間，並以桌面收到開始通知的時間計算已等待多久。部分工具完成時，清單移除已完成項目，批次計時繼續。工具全部結束後，頁面顯示目前沒有執行中的工具。按 Esc 或返回圖示可回到原有紀錄與篩選。搭配舊版服務時，桌面仍會顯示原有的工具名稱提示。執行狀態參考 NR-Intern 的工具開始、更新與結束事件。
 
 「執行中的工具」右上方提供「停止回覆」圖示。按下後顯示正在停止，沿用對話內的停止流程。
 
-桌面模式上方的「工具執行紀錄」可查閱目前對話，最新紀錄列在最上方，向下捲動可查看較早的紀錄。視窗顯示執行中的工具，以及已回傳、失敗、未派送、結果未知與已查驗現況等狀態。完成的工具會記錄耗時，並行取樣由各工作分別計時。舊紀錄、未派送、直接重用取樣及沒有回覆的客體變更會以「—」顯示。耗時會隨結果留存，`list_tool_results` 也可回傳 `duration_ms`。背景讀取期間會顯示等待動畫。切換或刪除對話會清除原有清單，並載入目前對話的紀錄。桌面接收工具名稱、命名空間、狀態及耗時。臨時對話仍沿用記憶體保留期限。
+助理模式側欄底部的「工具執行紀錄」可查閱目前對話，最新紀錄列在最上方，向下捲動可查看較早的紀錄。視窗顯示執行中的工具，以及已回傳、失敗、未派送、結果未知與已查驗現況等狀態。完成的工具會記錄耗時，並行取樣由各工作分別計時。舊紀錄、未派送、直接重用取樣及沒有回覆的客體變更會以「—」顯示。耗時會隨結果留存，`list_tool_results` 也可回傳 `duration_ms`。背景讀取期間會顯示等待動畫。切換或刪除對話會清除原有清單，並載入目前對話的紀錄。桌面接收工具名稱、命名空間、狀態及耗時。臨時對話仍沿用記憶體保留期限。
 
 點選紀錄可查看當時保存的工具輸出。結果以純文字呈現，長內容依 UTF-8 邊界分頁，每次讀取約 4 KiB。新增紀錄後仍會開啟原先選取的結果。憑證金庫紀錄只顯示工具狀態與耗時。切換對話、鎖定畫面或離開詳情時，桌面會清除已載入的結果。
 
@@ -2267,7 +2314,7 @@ ls /notes
 
 點搜尋圖示或按 Ctrl+F，輸入關鍵字後按 Enter。系統會在本機比對鍵名和完整記憶內容，包含第二行以後的文字，並忽略英文字母大小寫。編輯後會依目前關鍵字重新篩選。按 Esc 可關閉搜尋並恢復完整清單。
 
-在桌面模式輸入 `/remember units 慣用公里與公尺`，可在目前工作區保存一筆共用記憶。相同鍵會更新原項目，`/forget units` 則會移除。命令在本機處理，結果顯示在輸入框上方。鍵最長 32 個字元，可用小寫英文字母、數字、連字號和底線。最多 24 筆，每筆內容最多 768 個 UTF-8 位元組，整份存檔上限為 4 KiB。
+在助理模式輸入 `/remember units 慣用公里與公尺`，可在目前工作區保存一筆共用記憶。相同鍵會更新原項目，`/forget units` 則會移除。命令在本機處理，結果顯示在輸入框上方。鍵最長 32 個字元，可用小寫英文字母、數字、連字號和底線。最多 24 筆，每筆內容最多 768 個 UTF-8 位元組，整份存檔上限為 4 KiB。
 
 「供一般對話使用」預設開啟。一般 Agent 對話會在模型請求開頭附上全局記憶，順序按鍵名固定。在全局記憶視窗關閉此開關後，下一次提問或續接回答就會略過共用記憶，終端機用量預覽的 `global_memory_bytes` 也會變成零。已儲存的記憶仍可查看和編輯，重新開啟即可沿用。先前已送出的內容和對話紀錄會保留。此設定可跨重啟使用，臨時對話持續使用獨立記憶。
 
@@ -2383,7 +2430,7 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 模型目錄固定來源修訂、檔案位元組數與 SHA-256。下載中斷後可續傳，Qwen4 的兩個 GGUF 分片通過驗證後才切換服務。先前的權重保留供切換回用，沿用舊版 Qwen3-0.6B 權重路徑。新版模型使用固定修訂的 llama.cpp。安裝程式依 CPU 能力選用 x64 的 AVX2 套件或 x64、ARM64 通用套件。推論服務只監聽本機，使用內部產生的驗證金鑰，閒置三分鐘後卸載權重。安裝精靈等候服務載入，接著用新設定的金鑰核對服務提供所選模型，兩項都通過才切換 Agent 的供應商。若檢查失敗，安裝程式會還原原先的模型與服務狀態。[模型目錄](linux/installer/local-models.json) · [llama.cpp v1.1.1](https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1) · [Inkling 2 Mini 模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
 
-偵測到 NVIDIA 顯示卡時，安裝 Alpine 的 NVIDIA 韌體及 Mesa NVK。有可用的 NVIDIA Vulkan 裝置時，Qwen4 與 Inkling 由 llama.cpp 依顯示記憶體安排 CPU 與 GPU 計算，目標預留 1 GiB 給桌面。參考 Tanpopo 使用 GGUF 記憶體映射和 Inkling 的 8,192 token 上下文及 128／64 批次上限。Qwen4 使用引擎內建的詞嵌入按需讀取。Inkling 將 CPU 張量的運算留在 CPU，控制 Vulkan 暫存空間。沒有可用的裝置或 Vulkan 程序啟動失敗時，使用 CPU。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M) · [Inkling GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/e8a2cecf0e78914f07cc27b9be711a9b2c7561d9)
+偵測到 NVIDIA 顯示卡時，安裝 Alpine 的 NVIDIA 韌體及 Mesa NVK。有可用的 NVIDIA Vulkan 裝置時，Qwen4 與 Inkling 由 llama.cpp 依顯示記憶體安排 CPU 與 GPU 計算，目標預留 1 GiB 給桌面。參考 Tanpopo 使用 GGUF 記憶體映射和 Inkling 的 8,192 token 上下文及 128／64 批次上限。Qwen4 使用引擎內建的詞嵌入按需讀取。Inkling 將 CPU 張量的運算留在 CPU，控制 Vulkan 暫存空間。沒有可用的裝置或 Vulkan 程序啟動失敗時，使用 CPU。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c/UD-Q4_K_M) · [Inkling GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/e8a2cecf0e78914f07cc27b9be711a9b2c7561d9)
 
 Inkling 2 Mini 的 IQ4_NL 權重約 16.4 GiB，安裝精靈顯示建議 24 GiB 系統記憶體。Agent 目前支援文字對話和系統工具呼叫。Local_NVidia 的 RTX 4060 Ti 使用隔離的 Vulkan 測試服務，服務約 8 秒完成載入，並通過串流文字回覆與 `local_time` 工具呼叫。重測的串流對話處理了 2,027 個輸入 token（約 69 token/s），生成 93 個 token（約 16 token/s），從送出請求到收到完整回覆約 35 秒。x64 和 ARM64 均通過安裝選單與進度的 Smoke 測試，且已從本機 APK 來源驗證推論套件的簽章、安裝及原生啟動。ARM64 與 P10 的完整模型推論仍待實機驗證。
 
@@ -2393,7 +2440,7 @@ Inkling 2 Mini 的 IQ4_NL 權重約 16.4 GiB，安裝精靈顯示建議 24 GiB �
 
 Local_NVidia 的 RTX 4060 Ti 在 NVIDIA 開放核心模組的支援清單內。AgenticOS 的 Alpine／musl 環境未列入 NVIDIA CUDA 驗證矩陣。主機需要與執行中 Linux 核心匹配的 NVIDIA 核心模組，以及同一驅動版本的 GSP 韌體與 NVIDIA 使用者空間元件。試驗版透過獨立的 Ubuntu 24.04 glibc 載入器執行 llama.cpp CUDA 後端。執行本地模型只需要 CUDA 執行函式庫，開發工具可另行安裝。[NVIDIA 核心模組](https://github.com/NVIDIA/open-gpu-kernel-modules) · [CUDA 驗證矩陣](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/)
 
-實機驗收需核對驅動與 CUDA 裝置，再以相同 GGUF、量化、上下文、批次和 GPU 卸載設定比較 Vulkan 與 CUDA。量測提示處理與生成 token/s、首 token 延遲、峰值 VRAM，以及桌面同時運作時的穩定性。主機核心更新須帶入相符的驅動組合與可開機的上一版，以便復原。這條路徑仍待 Local_NVidia 實機驗證。
+實機比較先固定 GGUF、量化、上下文與批次，再分別調整各後端的批次。提示處理和文字生成各自計算 token/s。核心更新時須為新核心建置模組，並保留可復原的開機設定。
 
 x64 試驗版可用 `scripts/build-local-ai-runtime.sh X64 <輸出目錄> cuda` 打包 llama.cpp 官方 CUDA 13.5 成品。建置會驗證兩份下載的 SHA-256。官方成品的 b12977 版和系統推論套件固定在同一個原始碼修訂 `1579b025`。試驗版安裝於 `/opt/agenticos/local-ai/cuda`，提供 glibc 載入器、CUDA 執行函式庫、llama-server 與服務入口。`libcuda.so.1` 由主機的 NVIDIA 驅動提供，可放在 `/opt/agenticos/local-ai/nvidia/lib`。標準安裝流程沿用既有套件，CUDA 試驗版另行打包與安裝。[llama.cpp 官方成品](https://github.com/ggml-org/llama.cpp/releases/tag/b12977)
 
@@ -2411,7 +2458,80 @@ x64 試驗版可用 `scripts/build-local-ai-runtime.sh X64 <輸出目錄> cuda` 
 
 NVIDIA 620.85.02 的官方 `libcuda.so.1` 已通過 Alpine x64 容器內的獨立 glibc 載入測試，回報 CUDA Driver API 13.5。打包後的 llama-server 也在同一種環境成功啟動、載入 GGUF，並透過本機 API 用 CPU 產生回覆。容器無 GPU，CUDA 裝置初始化回報 `CUDA_ERROR_NO_DEVICE`。Local_AMD2-2 的現有 llama.cpp 另成功列出 Radeon 8060S 的 Vulkan 裝置。[GGUF 測試模型](https://huggingface.co/ggml-org/models-moved/blob/96f460f/tinyllamas/stories260K.gguf)
 
-用 Alpine 已驗章的 x64 核心開發套件建置 NVIDIA 620.85.02 的五個開放核心模組，輸出的 `vermagic` 均為 `6.18.66-0-lts SMP preempt mod_unload modversions`。官方安裝檔內的預編譯物件在這組核心設定下觸發 objtool 的 `MITIGATION_RETHUNK` 警告，建置環境也因缺少 `vmlinux` 略過 BTF。這批模組只用於驗證可建置與核對核心版本。實機安裝前須以相同核心設定釐清警告，再驗證模組載入與桌面繪圖。
+官方安裝檔內預編譯的 NVIDIA 620.85.02 物件曾在 Alpine x64 的 `MITIGATION_RETHUNK` 核心觸發 objtool 警告。實機模組改用同版開放原始碼及 Alpine 驗章的核心開發套件建置。建置腳本依核心設定為 NVIDIA 資源管理程式加上返回跳板，檢查 objtool 訊息、驅動版本與核心版本。Local_NVidia 使用 `6.18.66-0-lts`，搭配同版 GSP、微碼與 glibc 驅動函式庫。OpenRC 依核心登記的字元裝置主編號與 GPU 次編號建立 CUDA 節點，推論服務帳號透過 video 群組存取。[模組建置腳本](scripts/build-local-ai-nvidia-modules.sh) · [OpenRC 裝置服務](linux/installer/local-ai-nvidia-compute.openrc)
+
+**2026-12-10 雙站實測。** Inkling 2 Mini 的官方上下文視窗最高為 1M tokens，輸入與生成內容共用這個視窗。Local_NVidia 當次將服務視窗設為 8,192 tokens。兩站的吞吐量比較各自固定模型、量化與服務視窗，每次送入 397 個 token、生成 48 個 token，關閉提示快取。下表取一次暖機後三輪的中位數，單位為 token/s。[Inkling 2 Mini 官方模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
+
+| 站台與模型 | 基準 → 最終設定 | 提示處理 | 文字生成 |
+| --- | --- | ---: | ---: |
+| Local_NVidia · Inkling 2 Mini IQ4_NL · 8,192 上下文 | RTX 4060 Ti 的 NVK → CUDA，批次／微批次由 128／64 改為 512／256 | 70.2 → 104.0 | 15.9 → 24.2 |
+| Local_AMD2-2 · Qwen4-35B-A3B UD-Q4_K_M · 16,384 上下文 | CPU → Radeon 8060S Vulkan，批次／微批次由 256／128 改為 1,024／512，每次用內建 MTP 預測 1 個 token | 164.1 → 1,011.0 | 25.1 → 59.5 |
+
+NVIDIA 先沿用 128／64 批次只切換後端，提示處理與生成分別達 98.9、24.5 token/s。最終批次提高提示吞吐量。重新開機後，服務帳號可使用 `CUDA0`，`nvidia-smi` 可辨識推論程序，桌面經 NVIDIA framebuffer 維持 1920×1080。GRUB 提供 `AgenticOS - Nouveau recovery` 項目。既有的 64-token 故事測試在 Inkling 上可能用完整個額度才結束思考，該次沒有可見文字。另以 256-token 上限實測 Responses 串流取得正確答案及完成事件，同一個 64-token 故事請求將 `reasoning_budget_tokens` 設為 0 也取得可見文字。
+
+AMD 先只切換 Vulkan，已達 793.0、48.0 token/s。參考 TANPOPO 的 Qwen4 配置再測試批次與 MTP。在相同的 1,024／256 批次下，每次預測 1、2、3 個 token 的生成中位數分別為 61.0、54.6、53.8 token/s。最終選用 512 的微批次以提高提示吞吐量，並以正式 Responses API 核對串流與算術回覆。[TANPOPO 的 Radeon 8060S 實測](https://github.com/VaderChen/Tanpopo/blob/v1.26.1204-build-1535/docs/QWEN4-AMD.md) · [AMD 的 Qwen4 推論測試](https://www.amd.com/en/developer/resources/technical-articles/2026/day-0-qwen4-35b-a3b-on-amd-ryzen-ai-max.html)
+
+**系統自動套用實測設定。** 本地 AI 啟動器依作用中的模型、後端、引擎列出的 GPU 名稱與總容量選擇參數。8 GiB RTX 4060 Ti 上的 Inkling 使用 CUDA、512／256 批次與 Q8_0 的 K、V 快取。Radeon 8060S 的引擎回報至少 48,000 MiB 時，Qwen4 使用 Vulkan、1,024／512 批次及內建 MTP。兩站都已移除舊的站台專用設定。管理員仍可在 `/etc/conf.d/agenticos-local-ai` 匯出 `LLAMA_ARG_BATCH`、`LLAMA_ARG_UBATCH`、`LLAMA_ARG_CACHE_TYPE_K`、`LLAMA_ARG_CACHE_TYPE_V`、`LLAMA_ARG_SPEC_TYPE` 或 `LLAMA_ARG_SPEC_DRAFT_N_MAX` 覆寫相應參數。其他硬體與 CPU 回退路徑沿用模型清單的批次設定。[系統啟動器](linux/installer/local-ai-server)
+
+**KV 快取對照。** 依 NVIDIA 的 llama.cpp CUDA 路徑與社群的 Inkling 測試，把 KV 精度當成獨立變因。兩站各固定既有調校、模型權重及服務視窗，向 `/completion` 送出 2,004 個提示 token，生成 64 個 token，固定種子與貪婪解碼，停用提示快取。每組先暖機一次，再取三次中位數，單位為 token/s。[NVIDIA 的 RTX 推論說明](https://developer.nvidia.com/blog/accelerating-llms-with-llama-cpp-on-nvidia-rtx-systems) · [Inkling 的 llama.cpp 社群實測](https://github.com/ggml-org/llama.cpp/discussions/33057)
+
+| 站台 | 原快取提示／生成 | Q8_0 提示／生成 | 採用設定 |
+| --- | ---: | ---: | --- |
+| Local_NVidia | 106.5／23.7 | 109.3／23.9 | Q8_0 |
+| Local_AMD2-2 | 1,280.9／56.8 | 1,276.7／55.9 | 引擎預設精度 |
+
+兩站正式 Responses 端點均答對算術題。Inkling 也從 2,031 個輸入 token 中取回指定代碼。對同一算術題強制指定 `reasoning_budget_tokens=0` 時，F16 與 Q8_0 都產生重複標記，使用模型預設思考設定時兩者都回覆正確。這組測試只涵蓋上述提示與視窗。
+
+**Qwen4 的 12 月 7 日 MTP 更新。** Local_AMD2-2 原有兩片 GGUF 的 SHA-256 與 12 月 4 日版完全相符。新版在第一片更換了 593,886,208 位元組的 MTP 張量，第二片的雜湊相同。已在副本重建第一片，比對上游完整分片的 SHA-256，再切換服務。固定模型修訂為 `252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`。程式與解說題各產生 128 個 token，每組暖機一次，再取三次單請求生成速度中位數。[Wisely Chen 的 MTP 文章](https://ai-coding.wiselychen.com/qwen4-35b-a3b-mtp-update-speedup/) · [Unsloth 更新說明](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/README.md)
+
+| 量化與 MTP 設定 | 程式題 token/s | 解說題 token/s |
+| --- | ---: | ---: |
+| 12 月 4 日版，深度 1 | 61.2 | 62.4 |
+| 12 月 7 日版，關閉 MTP | 48.4 | 43.0 |
+| 12 月 7 日版，深度 1 | 66.5 | 59.0 |
+| 12 月 7 日版，深度 2 | 73.5 | 64.3 |
+| 12 月 7 日版，深度 3 | 75.4 | 63.4 |
+
+Radeon 8060S 的新版預設採深度 2。舊有故事題在 397 個提示、48 個生成 token 時，深度 1／2／3 分別為 58.3／52.6／43.1 token/s。2,004 個提示、64 個生成 token 時則為 59.1／57.8／48.3 token/s。以短輸出為主的部署可匯出 `LLAMA_ARG_SPEC_DRAFT_N_MAX=1`。
+
+記憶體指南列出的 36 GB Mac 與 24 GB RTX 是特定 LiteRT-LM 轉換版的條件。這台 Radeon 跑 llama.cpp Vulkan，UD-Q4_K_M 兩片合計 35.18 GB（32.77 GiB），16,384 上下文、深度 2 推論後，DRM 回報該程序有 22.46 GiB 駐留於 VRAM。主機另回報約 30.99 GiB 系統 RAM；這兩種計數不應當作兩組完全獨立的實體記憶體相加。[AI 郵報的記憶體與驗收指南](https://www.aiposthub.com/qwen4-35b-a3b-local-memory-guide/)
+
+### 本地推論的 Strata 開關
+
+在已安裝系統的「AI 供應商 → 本地 AI」選取目前使用的模型，即可切換 **Strata**。每台站台按模型儲存偏好，初始為關閉。管理員也可以執行 `sudo agenticos-strata on` 或 `sudo agenticos-strata off`，一般帳號可以用 `agenticos-strata status` 查詢設定與實際回應的引擎。切換會重新啟動模型服務，並透過健康端點確認目標引擎已就緒；失敗時還原偏好與服務。首次啟用會核對引擎及 Control 封存的 SHA-256，並以站台現有 GGUF 準備 tokenizer。Qwen4 另產生 40 層主模型檢視、專家索引與第 40 區塊的 MTP 資料。
+
+一般對話、Responses 串流與工具呼叫使用 Strata。舊式 `/v1/completions` 與 `/completion` 使用同一份 API 金鑰，在同一個推論時段內卸載 Strata，再由既有 llama.cpp 透過私用 Unix socket 處理。接下來的對話會重新載入 Strata。切換前後沿用同一個本機 API 位址。管理員可在 `/etc/agenticos-local-ai/contexts/<模型識別碼>` 填入已驗證的視窗，並在 `/etc/agenticos-local-ai/timeouts/<模型識別碼>` 填入本機 Agent 與分享 API 等候生成的秒數。[Strata 專案](https://github.com/Niko1221/Strata) · [Qwen4 引擎文件](https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md)
+
+Radeon 8060S 上，Qwen4 使用 12 月 7 日的 UD-Q4_K_M、MTP 深度 2、16,384 上下文。相同 Chat Completions 提示各生成 128 個 token。Vulkan 的程式題及解說題中位數為 74.3、69.0 token/s，Strata HIP 為 64.5、61.7 token/s。Vulkan 回報重用 13 個提示 token，HIP 回報 0 個。Inkling 使用 IQ4_NL、8,192 上下文，Vulkan 將批次／微批次從 128／64 提高到 2,048／1,024，2,502-token 文件預填由 322.0 提高到 693.5 token/s，生成為 32.1 token/s。Strata HIP 自動配置在同組文件預填達 762.9、生成達 27.4 token/s。兩個引擎均在獨立檢索題取回正確代碼。Vulkan 的三輪 128-token 文件生成用完整個額度思考。另以 1,024／512 批次、64-token 思考額度測試，三輪皆有可見文字，文件預填／生成為 663.2／32.2 token/s。
+
+在 8 GiB RTX 4060 Ti 上，Inkling 沿用相同的 IQ4_NL 權重。Strata CUDA 將 554 個專家放在 GPU、2,518 個留在主機，以 8 個 CPU 執行緒協助推論。K8/V4 快取啟用主機卸載，524,288-token 視窗使用 6,400 MiB 鎖頁記憶體。這讓模型可以處理超過顯存容量的文件，但文件越長，每個輸出 token 的等待時間也越久。長文件驗收會記錄實際輸入、重用的提示 token、正常停止與檢索答案。[Strata Inkling 發行檔](https://github.com/Niko1221/Strata/releases/tag/v0.2.25) · [Inkling 模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
+
+兩站的 Inkling 均以 524,288 的引擎容量啟動，再逐步送入更長的文件。每輪都從文件取回指定代碼並正常停止，提示快取命中為零。最後兩輪的實際輸入為 522,994 與 522,993 個 token，第二輪改變文件開頭並改查另一筆記錄。此測試涵蓋單一請求的長文件檢索，兩站的 512K 設定只在使用者開啟 Inkling 的 Strata 時生效。
+
+| 實際輸入 token | RTX 4060 Ti 提示／生成 token/s | RTX 耗時 | Radeon 8060S 提示／生成 token/s | Radeon 耗時 |
+| ---: | ---: | ---: | ---: | ---: |
+| 14,908 | 267.6／19.4 | 1 分 04 秒 | 739.3／25.1 | 24 秒 |
+| 31,495 | 265.4／14.4 | 2 分 07 秒 | 673.9／22.8 | 51 秒 |
+| 63,796 | 249.0／9.4 | 4 分 25 秒 | 552.3／19.1 | 2 分 01 秒 |
+| 129,271 | 219.4／5.4 | 10 分 12 秒 | 404.0／14.0 | 5 分 25 秒 |
+| 260,221 | 174.6／2.9 | 25 分 14 秒 | 264.0／8.7 | 16 分 35 秒 |
+| 522,994 | 128.2／1.5 | 68 分 57 秒 | 154.8／4.5 | 56 分 41 秒 |
+| 522,993 | 128.0／1.5 | 68 分 45 秒 | 154.6／4.5 | 56 分 40 秒 |
+
+**512K 與公開跑分的差距。** AMD 站台的處理器是 Ryzen AI Max+ 395、Radeon 8060S。實際啟動記錄顯示，Strata HIP 以 FP16 保存 KV，預填區塊為 512，3,072 個專家全部使用 GPU 核心。另一個 128 GB Strix Halo 專案 libosmos 以常駐權重、Q8 KV 和 4,096-token 步長，在 128K、256K、512K 的預填分別達 1,046.4、776.1、522.9 token/s。512K 的 1,002.6 秒只計預填。本機第一次預填約 3,379 秒，完成答覆共 3,401 秒。公開速度約為本機的 3.38 倍。兩者有不同引擎、封裝與測試文件，這個比值不能當作任一參數的獨立收益。[libosmos 長上下文測試](https://github.com/mrsirg97-rgb/libosmos#long-context-inkling-2-prefill-fa_interior_kernel-0212-0-ulp-bit-exact) · [權重與注意力核心測量條件](https://github.com/mrsirg97-rgb/libosmos/blob/main/DESIGN.md)
+
+NVIDIA 站台的啟動記錄顯示 8 次全域注意力均由 GPU 存取主機上的 KV，另有 2,518 個專家留在主機。第一次 512K 約 4,080 秒花在預填，完整答覆為 4,137 秒。公開的雙 RTX 3090、每張 24 GB 的 vLLM 測試，500K 冷提示耗時 167 秒，啟用遠距注意力最佳化為 144–146 秒。該報告同時列出的 2 秒使用已快取前綴。本次檢索未找到單張 8 GB RTX 4060 Ti、相同 IQ4_NL、實際冷讀約 523K 的直接對照。另一個單張 Tenstorrent P150 測試以 K BFP8／V BFP4 在 524,288-token 文件首 token 等待 317.5 秒，預填 1,651、生成 35.4 token/s，三個檢索點皆正確。[雙 RTX 3090 原始測試](https://github.com/lulakien/inkling2-mini-3090-recipe) · [P150 實際長文件測試](https://huggingface.co/Lottolabs/Inkling-2-Mini-TT-Mixed-BFP4-BFP8-P150#long-context)
+
+**RTX 4060 Ti 上的 Qwen4。** 使用與 Radeon 相同的兩片 GGUF，以及 16,384-token 視窗。下表是一次暖機後三輪的中位數。文件有 2,547 個輸入 token，沒有提示快取命中，每次最多生成 128 個 token。另以 512-token 上限驗證各配置均能取回正確代碼。[Strata Qwen4 採用的 CUDA 發行版](https://github.com/Niko1221/Strata/releases/tag/v0.2.29)
+
+| 引擎與設定 | 文件預填 token/s | 文件生成 token/s | 程式題生成 token/s | 解說題生成 token/s |
+| --- | ---: | ---: | ---: | ---: |
+| llama.cpp CUDA，原始 256／128 批次，關閉 MTP | 168.3 | 40.1 | 40.8 | 40.7 |
+| llama.cpp CUDA，2,048／1,024 批次、MTP 深度 2，站台預設 | 607.6 | 48.6 | 50.4 | 47.9 |
+| Strata CUDA，關閉 MTP 與查表提議 | 1,411.3 | 60.6 | 63.3 | 62.3 |
+| Strata CUDA，MTP 深度 2，手動開啟 | 1,367.4 | 66.0 | 72.9 | 67.2 |
+
+生成速度涵蓋推理及可見答覆。上表各組的 128-token 題目都在思考階段用完額度。另固定 llama.cpp 批次 256／128、思考額度 64，三題各三輪都有可見文字。MTP 深度 2 將程式題的生成從 40.8 提高到 55.5 token/s，解說題從 40.8 提高到 49.3 token/s。站台保留模型原有的思考額度。強制所有 MoE 專家放在 CPU 時，文件預填降為 146.2、生成降為 37.5 token/s，因此沿用自動分配。
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，更新完成後可按視窗左下的「立即重新開機」。也可先關閉視窗，稍後再手動重新開機。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

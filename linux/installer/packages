@@ -67,7 +67,7 @@ while read -r component version package_arch; do
       done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
-      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
+      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
       put linux/installer/agenticos-wifi.openrc etc/init.d/agenticos-wifi 755
       put linux/installer/bmc.openrc etc/init.d/agenticos-bmc 755
@@ -75,6 +75,13 @@ while read -r component version package_arch; do
       put linux/installer/agenticos-time.openrc etc/init.d/agenticos-time 755
       put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
+      if [ "$arch" = x86_64 ]; then
+        put linux/installer/local-ai-strata usr/local/sbin/agenticos-strata 755
+        put linux/installer/local-ai-strata-model.py usr/local/libexec/local-ai-strata-model.py 644
+        put linux/installer/local-ai-install-strata usr/local/libexec/local-ai-install-strata 755
+        put linux/installer/local-ai-strata-http.py usr/local/libexec/local-ai-strata-http.py 644
+        put linux/installer/local-ai-strata-run usr/local/libexec/local-ai-strata-run 755
+      fi
       put linux/installer/local-ai.openrc etc/init.d/agenticos-local-ai 755
       put linux/installer/local-ai-api.openrc etc/init.d/agenticos-local-ai-api 755
       put VERSION etc/agenticos/version 644

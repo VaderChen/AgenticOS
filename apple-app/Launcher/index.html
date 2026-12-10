@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-Hant" data-palette="bright">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <title>AgenticOS</title>
+  <link rel="stylesheet" href="launcher.css">
+  <script src="launcher.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <div class="brand">
+      <img src="logo.png" width="46" height="46" alt="">
+      <h1 data-label="選擇系統環境">選擇系統環境</h1>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" id="install-agenticos" disabled><span aria-hidden="true">+</span><span id="install-label">安裝</span></button>
+      <button type="button" class="icon" id="app-settings" data-accessible="設定" aria-label="設定"><span aria-hidden="true">⚙</span></button>
+    </div>
+  </header>
+  <p id="status" role="status" class="notice" hidden></p>
+  <section id="empty" class="empty" hidden>
+    <h2 data-label="尚未安裝系統環境">尚未安裝系統環境</h2>
+    <p id="install-hint"></p>
+  </section>
+  <ul class="environments" id="environments" aria-labelledby="environment-label" hidden></ul>
+  <span id="environment-label" class="visually-hidden" data-label="選擇系統環境">選擇系統環境</span>
+</main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="dialog">
+    <header class="dialog-header"><h2 id="settings-title" data-label="設定">設定</h2></header>
+    <div class="dialog-body">
+      <nav class="pages" data-accessible="設定頁" aria-label="設定頁">
+        <button type="button" id="interface-page" aria-pressed="true" autofocus data-label="介面">介面</button>
+        <button type="button" id="environment-page" aria-pressed="false" data-label="環境">環境</button>
+        <button type="button" id="about-page" aria-pressed="false" data-label="關於">關於</button>
+      </nav>
+      <section id="interface" class="settings-page" aria-labelledby="interface-page">
+        <div class="setting">
+          <label for="appearance-language" data-label="語言">語言</label>
+          <select id="appearance-language">
+            <option value="automatic" data-label="自動">自動</option>
+            <option value="en" lang="en">English</option>
+            <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+            <option value="ja" lang="ja">日本語</option>
+            <option value="ko" lang="ko">한국어</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="appearance-palette" data-label="配色">配色</label>
+          <select id="appearance-palette">
+            <option value="bright" data-label="明亮">明亮</option>
+            <option value="soft" data-label="柔和">柔和</option>
+            <option value="pastel" data-label="淡彩">淡彩</option>
+            <option value="dark" data-label="深色">深色</option>
+          </select>
+        </div>
+      </section>
+      <section id="environment" class="settings-page" aria-labelledby="environment-page" hidden>
+        <div class="setting">
+          <label for="environment-resolution" data-label="解析度">解析度</label>
+          <select id="environment-resolution" aria-describedby="resolution-hint"></select>
+        </div>
+        <p id="resolution-hint" class="detail" data-label="自動會隨視窗調整，需環境支援。固定解析度會縮放畫面以符合視窗。">自動會隨視窗調整，需環境支援。固定解析度會縮放畫面以符合視窗。</p>
+      </section>
+      <section id="about" class="settings-page" aria-labelledby="about-page" hidden>
+        <div class="brand about-brand">
+          <img src="logo.png" width="52" height="52" alt="">
+          <div><h3>AgenticOS</h3><p id="version"></p></div>
+        </div>
+      </section>
+    </div>
+    <form method="dialog" class="dialog-footer">
+      <button class="primary" id="dismiss-app-settings" data-label="完成">完成</button>
+    </form>
+  </div>
+</dialog>
+</body>
+</html>

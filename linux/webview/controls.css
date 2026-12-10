@@ -1,6 +1,6 @@
 /* 使用低權重的系統預設，App 可為自己的內容宣告樣式。 */
 :where(:root) {
-  color-scheme: light;
+  color-scheme: var(--aos-color-scheme, light);
   color: var(--aos-text);
   background-color: var(--aos-canvas);
   accent-color: var(--aos-accent);
@@ -10,11 +10,11 @@
 :where(button, select, textarea, input:not([type]), input:is([type=text], [type=search], [type=password], [type=email], [type=number])) {
   color: var(--aos-text);
   background-color: var(--aos-surface);
-  border: 1px solid var(--aos-border);
+  border: 1px solid var(--aos-control-boundary, var(--aos-border));
   border-radius: var(--aos-radius);
 }
 :where(button) { padding: .35em .7em; box-shadow: 0 1px var(--aos-shadow); }
-:where(button.aos-primary) { background-color: var(--aos-accent); color: var(--aos-surface); }
+:where(button.aos-primary) { background-color: var(--aos-accent); color: var(--aos-on-accent, white); }
 :where(button:active:enabled) { background-color: var(--aos-selection); color: var(--aos-text); }
 :where(button:disabled) { color: var(--aos-secondary); box-shadow: none; }
 :where(:focus-visible) { outline: 2px solid var(--aos-accent); outline-offset: 2px; }
@@ -128,12 +128,18 @@ progress:indeterminate::-webkit-progress-bar { display: none; }
 }
 
 /* 卡片依內容分組。原生揭露控制可用鍵盤或觸控展開。 */
-:where(.aos-card) {
+:where(.aos-card, dialog) {
+  color: var(--aos-text);
   box-sizing: border-box;
   min-inline-size: 0;
   padding: 12px;
   overflow-wrap: anywhere;
-  background: var(--aos-surface);
+  background-color: var(--aos-surface);
+  background-image: linear-gradient(var(--aos-accent), var(--aos-accent)),
+                    linear-gradient(var(--aos-panel-rim), var(--aos-panel-rim));
+  background-position: var(--aos-radius) top;
+  background-size: var(--aos-rim-length, 0px) 1px, calc(100% - 2 * var(--aos-radius)) 1px;
+  background-repeat: no-repeat;
   border: 1px solid var(--aos-border);
   border-radius: var(--aos-radius);
 }

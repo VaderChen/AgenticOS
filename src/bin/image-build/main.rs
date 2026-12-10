@@ -146,6 +146,27 @@ fn build(arch: Arch, notice: &[u8]) -> Result<()> {
     let cc = tool("CC", &["clang"])?;
     let target = format!("--target={triple}-pc-windows-msvc");
     let mut objects = Vec::new();
+    let messages = dir.join("messages.obj");
+    run(
+        Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args([
+                "--edition",
+                "2024",
+                "--crate-type",
+                "lib",
+                "--emit=obj",
+                "-C",
+                "panic=abort",
+                "-C",
+                "opt-level=s",
+                "--target",
+                &format!("{triple}-unknown-uefi"),
+            ])
+            .arg("kernel/messages.rs")
+            .arg("-o")
+            .arg(&messages),
+    )?;
+    objects.push(messages);
     for srcdir in ["boot", "kernel", "kernel/drivers", &format!("arch/{name}")] {
         let mut files = fs::read_dir(srcdir)?
             .map(|e| e.map(|e| e.path()))
@@ -163,6 +184,7 @@ fn build(arch: Arch, notice: &[u8]) -> Result<()> {
                 &target,
                 "-std=c11",
                 "-ffreestanding",
+                "-DAGENTICOS_UEFI",
                 "-fno-stack-protector",
                 "-fno-builtin",
                 "-mgeneral-regs-only",

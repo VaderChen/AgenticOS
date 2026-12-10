@@ -1,0 +1,72 @@
+// 以實際 GGUF 比對重用前綴與重新計算的回覆。參數為模型目錄 JSON 與該目錄列出的權重檔。
+// 在 apple-app 目錄下，將 LLAMA_FRAMEWORK_DIR 指向 llama.xcframework 內的 macOS 目錄。
+// xcrun swiftc -swift-version 5 -F "$LLAMA_FRAMEWORK_DIR" -framework llama \
+//   -Xlinker -rpath -Xlinker "$LLAMA_FRAMEWORK_DIR" \
+//   Sources/{LinuxRuntime,Conversation,ResponsesClient,LocalInference,LocalModels}.swift \
+//   Scripts/inference-prefix-smoke.swift -o .build/inference-prefix-smoke
+// .build/inference-prefix-smoke /path/to/local-models.json /path/to/model.gguf
+import Foundation
+
+@main
+struct InferencePrefixSmoke {
+    @MainActor
+    static func main() async {
+        do {
+            try await verify()
+            await LocalInference.shared.unload()
+            print("通過相同提問、輸入過長、取消、分支對話、切換對話與釋放快取測試。")
+        } catch {
+            await LocalInference.shared.unload()
+            FileHandle.standardError.write(Data("測試失敗：\(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    private static func verify() async throws {
+        let arguments = CommandLine.arguments
+        guard arguments.count == 3 else {
+            throw failure("請提供模型目錄 JSON 和 GGUF 權重檔路徑。")
+        }
+        let catalog = try Data(contentsOf: URL(fileURLWithPath: arguments[1]))
+        let weights = URL(fileURLWithPath: arguments[2])
+        let models = try JSONDecoder().decode([LocalModel].self, from: catalog)
+        guard let model = models.first(where: { $0.files.count == 1 && $0.weight.path == weights.lastPathComponent }) else {
+            throw failure("模型目錄中找不到指定的權重檔。")
+        }
+
+        let question = "只用兩個字回答，色卡值是什麼？"
+        func reply(_ history: [TranscriptEntry], _ session: UUID, prompt: String = question) async throws -> String {
+            try await LocalInference.shared.reply(to: prompt, history: history, conversation: session,
+                                                 model: model, file: weights)
+        }
+        let blue = [TranscriptEntry(kind: .user, text: String(repeating: "色卡值是藍色。", count: 65)),
+                    TranscriptEntry(kind: .assistant, text: "好的。")]
+        let black = [TranscriptEntry(kind: .user, text: "色卡值是黑色。"),
+                     TranscriptEntry(kind: .assistant, text: "好的。")]
+        let session = UUID()
+        let first = try await reply(blue, session)
+        guard try await reply(blue, session) == first else { throw failure("重送相同提問後回覆不一致。") }
+        do {
+            _ = try await reply([], session, prompt: String(repeating: "a", count: 70_000))
+            throw failure("超長提問未被拒絕。")
+        } catch LocalModelError.promptTooLong {}
+        do {
+            _ = try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await reply(black, session)
+            }.value
+            throw failure("已取消的提問仍傳回結果。")
+        } catch is CancellationError {}
+
+        guard try await reply(blue, session) == first else { throw failure("取消後未能還原對話。") }
+        let branched = try await reply(black, session)
+        let independent = try await reply(black, UUID())
+        guard branched == independent, branched != first else { throw failure("改寫歷史或切換對話後的回覆有誤。") }
+        await LocalInference.shared.releaseContext()
+        guard try await reply(blue, session) == first else { throw failure("釋放快取後的回覆不一致。") }
+    }
+
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "AgenticOS.InferencePrefixSmoke", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}

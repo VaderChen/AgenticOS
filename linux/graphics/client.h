@@ -24,6 +24,12 @@ bool graphics_supports_packed_output(void);
 bool graphics_supports_color_filters(void);
 bool graphics_supports_warmth(void);
 bool graphics_supports_voice_ribbon(void);
+bool graphics_supports_theme_effects(void);
+const uint32_t *graphics_theme_wallpaper(unsigned style,unsigned phase,unsigned ground,
+                                         unsigned horizon,unsigned light);
+const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
+                                        unsigned tint,uint8_t opacity);
+const uint32_t *graphics_theme_shadow(unsigned radius);
 struct GraphicsTransfer { uint64_t requests, input_bytes, output_bytes; };
 struct GraphicsTransfer graphics_transfer_totals(void);
 struct LayerRow;

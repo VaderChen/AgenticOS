@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import llama
 
@@ -7,82 +8,515 @@ actor LocalInference {
 
     private var model: OpaquePointer?
     private var loadedFile: URL?
+    #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+    // Core ML 的狀態式推論使用 Apple 晶片 Mac 或 iPad 的 Neural Engine。
+    private struct NeuralPreparation {
+        let id: UUID
+        let directory: URL
+        let task: Task<Void, Never>
+        var callers: [UUID: CheckedContinuation<Void, Error>]
+    }
+
+    private var neuralPreparation: NeuralPreparation?
+    private var neuralEngine: AnyObject?
+    private var neuralPrefillTask: Task<Void, Never>?
+    private var neuralPrefillDeadline: ContinuousClock.Instant?
+    #endif
+    // 即使釋放權重，也可在同一程序重用原始檔的 SHA-256 驗證結果。
+    private var verifiedWeights = [URL: LocalModels.VerifiedWeight]()
+    private var cachedContext: OpaquePointer?
+    private var cpuSampler: UnsafeMutablePointer<llama_sampler>?
+    private var backendSampler: GreedyBackend?
+    private var backendSamplingAvailable = true
+    private var conversationID: UUID?
+    private var evaluatedTokens = [llama_token]()
     private var backendReady = false
     private let contextSize = 2_048
     private let outputTokens = 256
 
+    func releaseContext() {
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        if #available(macOS 15, iOS 18, *) { (neuralEngine as? NeuralEngineInference)?.clear() }
+        #endif
+        if let cachedContext { llama_free(cachedContext) }
+        cachedContext = nil
+        if let cpuSampler { llama_sampler_free(cpuSampler) }
+        backendSampler = nil
+        cpuSampler = nil
+        conversationID = nil
+        evaluatedTokens.removeAll(keepingCapacity: false)
+    }
+
     func unload() {
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        cancelNeuralPreparation()
+        #endif
+        unloadModel()
+    }
+
+    private func unloadModel() {
+        releaseContext()
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        neuralPrefillTask?.cancel()
+        neuralPrefillTask = nil
+        neuralPrefillDeadline = nil
+        neuralEngine = nil
+        #endif
         if let model { llama_model_free(model) }
         model = nil
         loadedFile = nil
+        backendSamplingAvailable = true
     }
 
-    func reply(to prompt: String, history: [TranscriptEntry], model option: LocalModel, file: URL) async throws -> String {
-        if loadedFile != file {
-            try await LocalModels.verify(file, option.weight)
+    func reply(to prompt: String, history: [TranscriptEntry], conversation: UUID, model option: LocalModel, file: URL,
+               preview: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        if option.usesNeuralEngine {
+            try await prepareNeuralModel(option, directory: file)
+            #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+            let engine = neuralEngine
+            // 若逐 token 模型由快取快速載入，給批次模型一小段時間讀回既有快取。
+            while let deadline = neuralPrefillDeadline, ContinuousClock.now < deadline,
+                  neuralEngine === engine {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard loadedFile == file, neuralEngine === engine else { throw CancellationError() }
+            #endif
+        } else if loadedFile != file || verifiedWeights[file]?.matches(file, weight: option.weight) != true {
+            let verified = try await LocalModels.verify(file, option.weight, reusing: verifiedWeights[file])
             try Task.checkCancellation()
-            if loadedFile != file {
+            guard verified.receipt.matches(file, weight: option.weight) else { throw LocalModelError.integrity }
+            if loadedFile != file || verifiedWeights[file] != verified.receipt {
                 unload()
                 if !backendReady {
                     llama_backend_init()
                     backendReady = true
                 }
-                var parameters = llama_model_default_params()
-                parameters.n_gpu_layers = llama_supports_gpu_offload() ? -1 : 0
-                guard let loaded = llama_model_load_from_file(file.path, parameters) else { throw LocalModelError.load }
+                let loaded = try loadModel(from: verified.file)
+                guard verified.receipt.matches(file, weight: option.weight) else {
+                    llama_model_free(loaded)
+                    throw LocalModelError.integrity
+                }
                 model = loaded
                 loadedFile = file
+                verifiedWeights[file] = verified.receipt
             }
         }
         guard let model, let vocabulary = llama_model_get_vocab(model) else { throw LocalModelError.load }
-        var parameters = llama_context_default_params()
-        parameters.n_ctx = UInt32(contextSize)
-        parameters.n_batch = 256
-        parameters.n_ubatch = 128
-        parameters.n_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
-        parameters.n_threads_batch = parameters.n_threads
-        guard let context = llama_init_from_model(model, parameters) else { throw LocalModelError.context }
-        defer { llama_free(context) }
-        guard let sampler = llama_sampler_init_greedy() else { throw LocalModelError.context }
-        defer { llama_sampler_free(sampler) }
-
         let system = ("system", "你是 AgenticOS，請以繁體中文簡潔回答。")
         var messages = history.filter { $0.kind != .tool }.suffix(8).map { ($0.kind.rawValue, $0.text) }
         messages.append(("user", prompt))
-        var tokens = try tokenize(chat([system] + messages, model: model, option: option), vocabulary: vocabulary)
+        var formatted = try chat([system] + messages, model: model, option: option)
+        var tokens = try tokenize(formatted, vocabulary: vocabulary)
         while tokens.count > contextSize - outputTokens && messages.count > 1 {
             // 對話歷史成對移除，保留最新的問題。
             messages.removeFirst(min(2, messages.count - 1))
-            tokens = try tokenize(chat([system] + messages, model: model, option: option), vocabulary: vocabulary)
+            formatted = try chat([system] + messages, model: model, option: option)
+            tokens = try tokenize(formatted, vocabulary: vocabulary)
         }
         guard !tokens.isEmpty, tokens.count <= contextSize - outputTokens else { throw LocalModelError.promptTooLong }
 
-        for start in stride(from: 0, to: tokens.count, by: 256) {
-            try Task.checkCancellation()
-            let code = tokens.withUnsafeMutableBufferPointer {
-                llama_decode(context, llama_batch_get_one($0.baseAddress! + start, Int32(min(256, $0.count - start))))
+        if option.usesNeuralEngine {
+            #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+            if #available(macOS 15, iOS 18, *), let engine = neuralEngine as? NeuralEngineInference {
+                return try engine.generate(tokens, vocabulary: vocabulary, conversation: conversation,
+                                           limit: outputTokens, preview: preview)
             }
-            guard code == 0 else { throw LocalModelError.inference }
+            #endif
+            throw LocalModelError.neuralEngine
+        }
+        let visible = formatted.hasSuffix("</think>\n\n")
+        do {
+            return try generate(tokens, model: model, vocabulary: vocabulary, conversation: conversation,
+                                plainPreview: visible, preview: preview)
+        } catch SamplingError.backendTokenUnavailable {
+            // 後端可能已省略詞彙分數。以 CPU 取樣重新計算原始輸入。
+            backendSamplingAvailable = false
+            preview?("")
+            return try generate(tokens, model: model, vocabulary: vocabulary, conversation: conversation,
+                                plainPreview: visible, preview: preview)
+        }
+    }
+
+    func prepareNeuralModel(_ option: LocalModel, directory: URL) async throws {
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        if #available(macOS 15, iOS 18, *), option.usesNeuralEngine {
+            try Task.checkCancellation()
+            let assets = option.installedFiles
+            if loadedFile == directory, neuralEngine != nil, assets.allSatisfy({ weight in
+                let url = directory.appending(path: weight.path)
+                return verifiedWeights[url]?.matches(url, weight: weight) == true
+            }) { return }
+
+            let caller = UUID()
+            // 桌面預載與實際送出訊息共用驗證及 Core ML 載入。
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else if neuralPreparation?.directory == directory {
+                        neuralPreparation?.callers[caller] = continuation
+                    } else {
+                        cancelNeuralPreparation()
+                        let id = UUID()
+                        let task = Task(priority: .userInitiated) { [weak self] in
+                            guard let self else { return }
+                            await self.prepareNeuralEngine(id, directory: directory, assets: assets)
+                        }
+                        neuralPreparation = NeuralPreparation(id: id, directory: directory, task: task,
+                                                              callers: [caller: continuation])
+                    }
+                }
+            } onCancel: {
+                Task { [weak self] in await self?.cancelNeuralCaller(caller) }
+            }
+            try Task.checkCancellation()
+            guard loadedFile == directory, neuralEngine != nil else { throw CancellationError() }
+            return
+        }
+        #endif
+        throw LocalModelError.neuralEngine
+    }
+
+    #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+    private func cancelNeuralCaller(_ caller: UUID) {
+        guard let waiter = neuralPreparation?.callers.removeValue(forKey: caller) else { return }
+        waiter.resume(throwing: CancellationError())
+        if neuralPreparation?.callers.isEmpty == true { cancelNeuralPreparation() }
+    }
+
+    private func cancelNeuralPreparation() {
+        guard let preparation = neuralPreparation else { return }
+        preparation.task.cancel()
+        finishNeuralPreparation(preparation.id, with: .failure(CancellationError()))
+    }
+
+    private func finishNeuralPreparation(_ id: UUID, with result: Result<Void, Error>) {
+        guard let preparation = neuralPreparation, preparation.id == id else { return }
+        neuralPreparation = nil
+        for waiter in preparation.callers.values { waiter.resume(with: result) }
+    }
+
+    @available(macOS 15, iOS 18, *)
+    private func prepareNeuralEngine(_ id: UUID, directory: URL, assets: [LocalModel.Weight]) async {
+        do {
+            try await loadNeuralModel(directory: directory, assets: assets)
+            finishNeuralPreparation(id, with: .success(()))
+        } catch {
+            finishNeuralPreparation(id, with: .failure(error))
+        }
+    }
+
+    @available(macOS 15, iOS 18, *)
+    private func loadNeuralModel(directory: URL, assets: [LocalModel.Weight]) async throws {
+        let vocabulary = directory.appending(path: LocalModel.neuralVocabulary.path)
+        var verifiedVocabulary: FileHandle?
+        var receipts: [URL: LocalModels.VerifiedWeight] = [:]
+        for weight in assets {
+            let url = directory.appending(path: weight.path)
+            let verified = try await LocalModels.verify(url, weight, reusing: verifiedWeights[url])
+            receipts[url] = verified.receipt
+            if url == vocabulary { verifiedVocabulary = verified.file }
+        }
+        try Task.checkCancellation()
+        guard let verifiedVocabulary else { throw LocalModelError.load }
+        guard let beforeLoad = refreshedNeuralReceipts(assets, at: directory, matching: receipts) else {
+            throw LocalModelError.changed
+        }
+        unloadModel()
+        let graphURL = directory.appending(path: LocalModel.neuralDirectory)
+        // 兩者都已通過檔案驗證，可在 Core ML 準備推論圖的同時載入詞彙表。
+        async let graph = NeuralEngineInference.loadInference(file: graphURL)
+        let started = ContinuousClock.now
+        if !backendReady {
+            llama_backend_init()
+            backendReady = true
+        }
+        var tokenizer: OpaquePointer? = try loadModel(from: verifiedVocabulary, vocabularyOnly: true)
+        defer { if let tokenizer { llama_model_free(tokenizer) } }
+        let engine: NeuralEngineInference
+        do {
+            let single = try await graph
+            try Task.checkCancellation()
+            engine = try NeuralEngineInference(model: single)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw LocalModelError.neuralEngine
+        }
+        let cached = started.duration(to: .now) < .seconds(1)
+        guard let afterLoad = refreshedNeuralReceipts(assets, at: directory, matching: beforeLoad) else {
+            throw LocalModelError.changed
+        }
+        model = tokenizer
+        tokenizer = nil
+        verifiedWeights.merge(afterLoad) { _, current in current }
+        neuralEngine = engine
+        loadedFile = directory
+        neuralPrefillDeadline = cached ? ContinuousClock.now.advanced(by: .milliseconds(320)) : nil
+        let owner = ObjectIdentifier(engine)
+        neuralPrefillTask = Task(priority: .userInitiated) { [weak self] in
+            await self?.prepareNeuralPrefill(owner: owner, graphURL: graphURL, directory: directory,
+                                             assets: assets, receipts: afterLoad)
+        }
+    }
+
+    @available(macOS 15, iOS 18, *)
+    private func prepareNeuralPrefill(owner: ObjectIdentifier, graphURL: URL, directory: URL,
+                                      assets: [LocalModel.Weight], receipts: [URL: LocalModels.VerifiedWeight]) async {
+        guard !Task.isCancelled else { return }
+        let prefill = try? await NeuralEngineInference.loadPrefill(file: graphURL)
+        guard !Task.isCancelled, let engine = neuralEngine as? NeuralEngineInference,
+              ObjectIdentifier(engine) == owner else { return }
+        neuralPrefillDeadline = nil
+        neuralPrefillTask = nil
+        guard let prefill, let current = refreshedNeuralReceipts(assets, at: directory, matching: receipts) else { return }
+        // 批次準備錯誤時仍可用已驗證的逐 token 模型回答。
+        if (try? engine.installPrefill(prefill)) != nil {
+            verifiedWeights.merge(current) { _, verified in verified }
+        }
+    }
+
+    private func refreshedNeuralReceipts(_ assets: [LocalModel.Weight], at directory: URL,
+                                         matching receipts: [URL: LocalModels.VerifiedWeight])
+        -> [URL: LocalModels.VerifiedWeight]? {
+        // 逐檔 SHA-256 驗證後允許檔案屬性更新，仍核對實際檔案與資料修改時間。
+        var updated: [URL: LocalModels.VerifiedWeight] = [:]
+        for weight in assets {
+            let url = directory.appending(path: weight.path)
+            guard let current = receipts[url]?.refreshedIfSameData(at: url, weight: weight) else { return nil }
+            updated[url] = current
+        }
+        return updated
+    }
+    #endif
+
+    private func loadModel(from file: FileHandle, vocabularyOnly: Bool = false) throws -> OpaquePointer {
+        // 以驗證時開啟的同一檔案載入詞彙表或建立 Metal 權重映射。
+        let descriptor = fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard descriptor >= 0 else { throw LocalModelError.load }
+        guard let stream = fdopen(descriptor, "rb") else {
+            close(descriptor)
+            throw LocalModelError.load
+        }
+        defer { fclose(stream) }
+        var parameters = llama_model_default_params()
+        parameters.vocab_only = vocabularyOnly
+        // 詞彙檔只有 GGUF 中繼資料，沒有需要映射的張量資料區。
+        if vocabularyOnly { parameters.load_mode = LLAMA_LOAD_MODE_NONE }
+        parameters.n_gpu_layers = !vocabularyOnly && llama_supports_gpu_offload() ? -1 : 0
+        guard let loaded = llama_model_load_from_file_ptr(stream, parameters) else { throw LocalModelError.load }
+        return loaded
+    }
+
+    private func generate(_ tokens: [llama_token], model: OpaquePointer, vocabulary: OpaquePointer,
+                          conversation: UUID, plainPreview: Bool,
+                          preview: (@Sendable (String) -> Void)?) throws -> String {
+        let supportsPrefixReuse = llama_model_n_swa(model) == 0
+            && !llama_model_is_recurrent(model) && !llama_model_is_hybrid(model)
+        let context = try context(for: model, conversation: conversation,
+                                  requiredTokens: tokens.count + outputTokens, supportsPrefixReuse: supportsPrefixReuse)
+        let memory = llama_get_memory(context)
+        let reusable = memory != nil && supportsPrefixReuse
+        var completed = false
+        defer { if !completed || !reusable { releaseContext() } }
+        guard let batch = llama_batch_ext_init(context) else { throw LocalModelError.inference }
+        defer { llama_batch_ext_free(batch) }
+
+        let prefix = memory.map { reusablePrefix(tokens, memory: $0) } ?? 0
+        let batchSize = Int(llama_n_batch(context))
+        for start in stride(from: prefix, to: tokens.count, by: batchSize) {
+            try Task.checkCancellation()
+            llama_batch_ext_clear(batch)
+            for position in start..<min(start + batchSize, tokens.count) {
+                try append(tokens[position], at: position, to: batch, requestingLogits: position == tokens.count - 1)
+            }
+            guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else { throw LocalModelError.inference }
         }
 
+        evaluatedTokens = tokens
         var bytes = [UInt8]()
         var piece = [CChar](repeating: 0, count: 256)
+        var lastPreview = ""
+        var previewDue = ContinuousClock.now
         for _ in 0..<outputTokens {
             try Task.checkCancellation()
-            var token = llama_sampler_sample(sampler, context, -1)
+            let token = try sampleToken(context: context)
             if llama_vocab_is_eog(vocabulary, token) { break }
             let length = llama_token_to_piece(vocabulary, token, &piece, Int32(piece.count), 0, false)
             guard length >= 0 else { throw LocalModelError.inference }
             bytes.append(contentsOf: piece.prefix(Int(length)).map(UInt8.init(bitPattern:)))
-            let code = withUnsafeMutablePointer(to: &token) { llama_decode(context, llama_batch_get_one($0, 1)) }
-            guard code == 0 else { throw LocalModelError.inference }
+            if let preview, ContinuousClock.now >= previewDue,
+               let text = Self.visiblePreview(bytes, plain: plainPreview), text != lastPreview {
+                lastPreview = text
+                previewDue = .now.advanced(by: .milliseconds(80))
+                preview(text)
+            }
+            llama_batch_ext_clear(batch)
+            try append(token, at: evaluatedTokens.count, to: batch, requestingLogits: true)
+            guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else { throw LocalModelError.inference }
+            evaluatedTokens.append(token)
         }
 
         let generated = String(decoding: bytes, as: UTF8.self)
         let text = generated.components(separatedBy: "</think>").last?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !text.isEmpty else { throw ProviderError.emptyResponse }
+        completed = true
         return text
+    }
+
+    static func visiblePreview(_ bytes: [UInt8], plain: Bool) -> String? {
+        guard var text = String(bytes: bytes, encoding: .utf8) else { return nil }
+        if let end = text.range(of: "</think>", options: .backwards) {
+            text.removeSubrange(..<end.upperBound)
+        } else if !plain {
+            return nil
+        }
+        if let start = text.range(of: "<think>") { text.removeSubrange(start.lowerBound...) }
+        // 標記和 UTF-8 字元都可能分散在相鄰 token，等收到完整內容再顯示。
+        for marker in ["<think>", "</think>"] {
+            if let size = (1..<marker.count).reversed().first(where: { text.hasSuffix(marker.prefix($0)) }) {
+                text.removeLast(size)
+            }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func append(_ token: llama_token, at position: Int, to batch: OpaquePointer,
+                        requestingLogits: Bool) throws {
+        let index = llama_batch_ext_add_token(batch, 0, token)
+        var absolutePosition = llama_pos(position)
+        guard index >= 0, llama_batch_ext_set_pos(batch, index, &absolutePosition),
+              llama_batch_ext_set_output_logits(batch, index, requestingLogits) else {
+            throw LocalModelError.inference
+        }
+    }
+
+    private func context(for model: OpaquePointer, conversation: UUID, requiredTokens: Int,
+                         supportsPrefixReuse: Bool) throws -> OpaquePointer {
+        if let cachedContext, conversationID == conversation, Int(llama_n_ctx_seq(cachedContext)) >= requiredTokens {
+            return cachedContext
+        }
+        releaseContext()
+        var parameters = llama_context_default_params()
+        let gpuOffload = llama_supports_gpu_offload()
+        parameters.n_ctx = UInt32(contextSize)
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        if gpuOffload && supportsPrefixReuse {
+            // 保留輸出空間，在較短的對話只配置所需的 Metal KV 快取。
+            // 對話變長時擴充容量並重新計算前綴，維持原本的上下文上限。
+            if requiredTokens <= 512 {
+                parameters.n_ctx = 512
+            } else if requiredTokens <= 1_024 {
+                parameters.n_ctx = 1_024
+            }
+        }
+        #endif
+        parameters.n_batch = gpuOffload ? 512 : 256
+        parameters.n_ubatch = gpuOffload ? 512 : 128
+        // 每批最多讀取一個位置的分數，依此限制 Metal 圖形的預留空間。
+        parameters.n_outputs_max = 1
+        parameters.n_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
+        parameters.n_threads_batch = parameters.n_threads
+        if backendSamplingAvailable, gpuOffload,
+           let chain = makeGreedySampler(), let sampler = GreedyBackend(chain: chain) {
+            var config = llama_sampler_seq_config(seq_id: 0, sampler: sampler.chain)
+            let acceleratedContext = withUnsafeMutablePointer(to: &config) { pointer in
+                var accelerated = parameters
+                accelerated.samplers = pointer
+                accelerated.n_samplers = 1
+                return llama_init_from_model(model, accelerated)
+            }
+            if let acceleratedContext {
+                backendSampler = sampler
+                cachedContext = acceleratedContext
+                conversationID = conversation
+                return acceleratedContext
+            }
+            backendSamplingAvailable = false
+        }
+        guard let sampler = makeGreedySampler() else { throw LocalModelError.context }
+        guard let context = llama_init_from_model(model, parameters) else {
+            llama_sampler_free(sampler)
+            throw LocalModelError.context
+        }
+        cpuSampler = sampler
+        cachedContext = context
+        conversationID = conversation
+        return context
+    }
+
+    private func makeGreedySampler() -> UnsafeMutablePointer<llama_sampler>? {
+        guard let chain = llama_sampler_chain_init(llama_sampler_chain_default_params()) else { return nil }
+        guard let greedy = llama_sampler_init_greedy() else {
+            llama_sampler_free(chain)
+            return nil
+        }
+        llama_sampler_chain_add(chain, greedy)
+        return chain
+    }
+
+    private func sampleToken(context: OpaquePointer) throws -> llama_token {
+        if let backendSampler {
+            let token = llama_get_sampled_token_ith(context, -1)
+            guard token >= 0 else { throw SamplingError.backendTokenUnavailable }
+            llama_sampler_accept(backendSampler.chain, token)
+            return token
+        }
+        guard let cpuSampler else { throw LocalModelError.context }
+        return llama_sampler_sample(cpuSampler, context, -1)
+    }
+
+    private enum SamplingError: Error {
+        case backendTokenUnavailable
+    }
+
+    private final class GreedyBackend {
+        let chain: UnsafeMutablePointer<llama_sampler>
+        private let outputInterface: UnsafeMutablePointer<llama_sampler_i>
+
+        init?(chain: UnsafeMutablePointer<llama_sampler>) {
+            var callbacks = llama_sampler_i()
+            callbacks.apply = { _, _ in }
+            callbacks.backend_init = { _, _, _ in true }
+            callbacks.backend_apply = { _, _, _, data in
+                guard let data, data.pointee.sampled != nil else { return }
+                // 最後一個 sampler 只留下 token，避免 llama.cpp 另行讀回整組 logits。
+                data.pointee.logits = nil
+            }
+            let interface = UnsafeMutablePointer<llama_sampler_i>.allocate(capacity: 1)
+            interface.initialize(to: callbacks)
+            guard let output = llama_sampler_init(interface, nil) else {
+                interface.deinitialize(count: 1)
+                interface.deallocate()
+                llama_sampler_free(chain)
+                return nil
+            }
+            llama_sampler_chain_add(chain, output)
+            self.chain = chain
+            outputInterface = interface
+        }
+
+        deinit {
+            llama_sampler_free(chain)
+            outputInterface.deinitialize(count: 1)
+            outputInterface.deallocate()
+        }
+    }
+
+    private func reusablePrefix(_ tokens: [llama_token], memory: llama_memory_t) -> Int {
+        guard !evaluatedTokens.isEmpty else { return 0 }
+        var prefix = 0
+        // 最後一個輸入 token 必須重新計算，以取得這次回覆的 logits。
+        let limit = min(tokens.count - 1, evaluatedTokens.count)
+        while prefix < limit && evaluatedTokens[prefix] == tokens[prefix] { prefix += 1 }
+        if prefix > 0, llama_memory_seq_pos_min(memory, 0) == 0,
+           llama_memory_seq_pos_max(memory, 0) == Int32(evaluatedTokens.count - 1),
+           llama_memory_seq_rm(memory, 0, Int32(prefix), -1) {
+            return prefix
+        }
+        llama_memory_clear(memory, true)
+        return 0
     }
 
     private func tokenize(_ text: String, vocabulary: OpaquePointer) throws -> [llama_token] {

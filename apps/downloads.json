@@ -120,6 +120,27 @@
       "linux/clipboard.h"
     ]
   },
+  "office.calendar": {
+    "source_files": [
+      "apps/calendar/index.html",
+      "apps/calendar/calendar.js",
+      "src/daily_workspace.rs",
+      "src/workbench_apps.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
+  "utilities.weather": {
+    "source_files": [
+      "apps/weather/index.html",
+      "apps/weather/weather.js",
+      "src/weather.rs",
+      "src/daily_workspace.rs",
+      "src/workbench_apps.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
   "office.mail": {
     "source_files": [
       "apps/mail/index.html",

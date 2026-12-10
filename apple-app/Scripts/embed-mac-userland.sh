@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+source="$SRCROOT/.build/Arm64Userland"
+destination="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Arm64Userland"
+if [ -d "$destination" ]; then rm -r "$destination"; fi
+ditto "$source" "$destination"
+openssl rsa -pubin -in "$destination/keys/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$destination/ota-public.der"
+cp "$SRCROOT/Userland/"*.py "$destination/"
+sh "$SRCROOT/Scripts/prepare-apple-unicorn.sh" macosx
+engine="$destination/unicorn/lib/libunicorn.2.dylib"
+cp "$SRCROOT/.build/unicorn-tci-mac/libunicorn.2.dylib" "$engine"
+cp "$SRCROOT/.build/unicorn-tci/COPYING" "$destination/unicorn/COPYING"
+codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$engine"
+
+# 先核對套件簽章，再為發行版實際使用的 ELF 和字型產生原生加速資料。
+work=$(mktemp -d "$TARGET_TEMP_DIR/mac-userland.XXXXXX")
+trap 'rm -r "$work"' EXIT
+mkdir "$work/root"
+apk="$destination/extractor/apk"
+set -- "$destination/"*.apk
+"$apk" --keys-dir "$destination/keys" verify "$@"
+"$apk" --keys-dir "$destination/keys" extract --no-chown --destination "$work/root" "$@"
+COPYFILE_DISABLE=1 bsdtar --format ustar -czf "$work/rootfs.tar.gz" -C "$work/root" .
+/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$work/rootfs.tar.gz" \
+    "$destination/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
+sh "$SRCROOT/Scripts/embed-mesa-metal.sh" "$destination"
+sh "$SRCROOT/Scripts/embed-guest-shell.sh" "$destination"

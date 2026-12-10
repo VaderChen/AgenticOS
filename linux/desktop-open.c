@@ -27,6 +27,7 @@
 #include "surface.h"
 #include "wallpaper.h"
 #include "terminal.h"
+#include "theme-runtime.h"
 #include "text-editor.h"
 #include "windows.h"
 #include "../kernel/system.h"
@@ -313,8 +314,8 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bm",2)) {
         reply(files_reorder_tab(request[2]-'1',request[3]-'1') ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 3 && !memcmp(request,"Bv",2) &&
-                 (request[2] == 'i' || request[2] == 'l')) {
-        reply(files_set_icon_view(request[2] == 'i') ? 0 : 4);
+                 (request[2] == 'i' || request[2] == 'l' || request[2] == 's')) {
+        reply(files_set_presentation(request[2] == 's' ? FILE_SMALL_ICONS : request[2] == 'i' ? FILE_LARGE_ICONS : FILE_LIST_VIEW) ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"Br",2)) {
         reply(files_apply_tab_action(FILE_TAB_REOPEN,-1) ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 3 && request[0] == 'B' &&
@@ -374,6 +375,9 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         else reply(4);
       } else if (count == 0 && can_dispatch && received == 7 && !memcmp(request,"hreload",7)) {
         wallpaper_reload();
+        reply(0);
+      } else if (count == 0 && can_dispatch && received == 6 && !memcmp(request,"htheme",6)) {
+        theme_reload();
         reply(0);
       } else if (count == 0 && can_dispatch && received == 5 && !window_get(WIN_INSTALL)->open &&
                  (!memcmp(request,"hshow",5) || !memcmp(request,"hopen",5))) {

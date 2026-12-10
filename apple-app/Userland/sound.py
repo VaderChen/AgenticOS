@@ -431,17 +431,17 @@ class PcmStream:
     def drain(self, guest, fd, file):
         self.discard_signal(file)
         written, completed = self.position()
-        if self.state == PREPARED and written != completed:
-            self.start()
-        if self.state == RUNNING:
-            self.state = DRAINING
+        if self.state == PREPARED and written == completed:
+            self.reset(SETUP)
+        if self.state in (PREPARED, RUNNING):
             self.driver.aos_audio_drain(self.native)
+            if self.state == PREPARED:
+                self.start()
+            self.state = DRAINING
         if self.state == DRAINING:
             require(not self.flags & 0x800, errno.EAGAIN)
             raise SocketWait(fd, file, select.POLLIN, lambda: self.drain(guest, fd, file))
-        require(self.state in (SETUP, PREPARED), errno.EPIPE)
-        if self.state == PREPARED:
-            self.reset(SETUP)
+        require(self.state == SETUP, errno.EPIPE)
         return 0
 
     def ioctl(self, guest, fd, file, request, pointer):

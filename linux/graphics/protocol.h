@@ -37,6 +37,11 @@ enum DisplayColorFilter { COLOR_FILTER_OFF, COLOR_FILTER_GRAYSCALE, COLOR_FILTER
 enum {
   GFX_LAYER_RGBA = 1, GFX_EXACT_SOURCE = 2,
   GFX_OUTPUT_PACK_SHIFT = 2, GFX_OUTPUT_PACK_MASK = 3u << GFX_OUTPUT_PACK_SHIFT,
+  GFX_THEME_BACKDROP = 1u << 4, GFX_THEME_SAMPLE_STEP = 8,
+  GFX_THEME_SHADOW = 1u << 5, GFX_THEME_WALLPAPER = 1u << 6,
+  GFX_THEME_EFFECT_MASK = GFX_THEME_BACKDROP | GFX_THEME_SHADOW | GFX_THEME_WALLPAPER,
+  GFX_THEME_SHADOW_SPREAD = 6, GFX_THEME_SHADOW_RADIUS = 32,
+  GFX_THEME_WALLPAPER_STYLES = 4, GFX_THEME_WALLPAPER_WIDTH = 384, GFX_THEME_WALLPAPER_HEIGHT = 216,
   GFX_COLOR_FILTER_SHIFT = 8, GFX_WARMTH_SHIFT = 16,
   GFX_FILTER_MASK = 255u << GFX_COLOR_FILTER_SHIFT,
   GFX_WARMTH_MASK = 255u << GFX_WARMTH_SHIFT,
@@ -113,6 +118,9 @@ struct GraphicsReply {
 };
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_THEME_ART_BYTE = 236, GFX_EXTENSION_THEME_ART = 0xb2,
+  GFX_THEME_WALLPAPER_BYTE = 238, GFX_EXTENSION_THEME_WALLPAPER = 0xd1,
+  GFX_THEME_EFFECTS_BYTE = 240, GFX_EXTENSION_THEME_EFFECTS = 0x9d,
   GFX_LARGE_BATCH_BYTE = 242, GFX_EXTENSION_LARGE_BATCH = 0xb9,
   GFX_PACKED_OUTPUT_BYTE = 244, GFX_EXTENSION_PACKED_OUTPUT = 0xbd,
   GFX_EXACT_SOURCE_BYTE = 246, GFX_EXTENSION_EXACT_SOURCE = 0xa7,
@@ -136,6 +144,23 @@ static inline int graphics_extent(uint32_t w, uint32_t h) {
 static inline int graphics_region(const struct FrameSpec *f) {
   return f->w && f->h && f->x < f->dw && f->y < f->dh &&
          f->w <= f->dw-f->x && f->h <= f->dh-f->y;
+}
+
+/* 磨砂傳入帶一圈相鄰樣本的格點。left 與 level 供濾波後的色彩混合。 */
+static inline int graphics_theme_effect_frame(const struct FrameSpec *f) {
+  if (f->bar_height || f->layer_pixels || f->rotation || f->x || f->y ||
+      f->w != f->dw || f->h != f->dh || f->orb.span) return 0;
+  if (f->layer_rgba == GFX_THEME_BACKDROP)
+    return f->sw == f->dw+2 && f->sh == f->dh+2 &&
+           f->orb.level <= 255 && f->orb.left <= 0xffffff;
+  if (f->layer_rgba == GFX_THEME_WALLPAPER)
+    return f->sw == 1 && f->sh == 1 &&
+           f->dw == GFX_THEME_WALLPAPER_WIDTH && f->dh == GFX_THEME_WALLPAPER_HEIGHT &&
+           f->orb.level < GFX_THEME_WALLPAPER_STYLES && f->orb.tick < 24000 &&
+           (f->orb.left | f->orb.middle | f->orb.right) <= 0xffffff;
+  if (f->layer_rgba != GFX_THEME_SHADOW || f->orb.level > GFX_THEME_SHADOW_RADIUS) return 0;
+  return f->sw == 1 && f->sh == 1 && f->dw == f->dh &&
+         f->dw == f->orb.level+GFX_THEME_SHADOW_SPREAD+1;
 }
 
 static inline int graphics_edge_scale(const struct FrameSpec *f, unsigned *sx, unsigned *sy) {

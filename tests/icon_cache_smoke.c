@@ -23,6 +23,34 @@ static struct { int x, y; uint64_t mask; } pixels[EDGE * EDGE];
 static unsigned length, cursor, cases;
 static int comparing;
 static uint32_t ink;
+static bool average;
+static unsigned row_calls;
+bool linux_coverage_uses_average(void) { return average; }
+
+static bool use_bitmap;
+static unsigned bitmap_calls;
+
+static void check_alpha(int x,int y,unsigned a) {
+  if (!a) return;
+  CHECK(cursor<length && pixels[cursor].x==x && pixels[cursor].y==y);
+  CHECK(a==(__builtin_popcountll(pixels[cursor].mask)*255+32)/64);
+  ++cursor;
+}
+
+bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  if (!use_bitmap) return false;
+  CHECK(comparing && rgb==ink && w>0 && h>0 && pitch>=w);
+  ++bitmap_calls;
+  for (int row=0; row<h; ++row)
+    for (int col=0; col<w; ++col)
+      check_alpha(x+col,y+row,alpha[row*pitch+col]);
+  return true;
+}
+void linux_blend_row(int x,int y,unsigned color,const uint8_t *alpha,int count) {
+  CHECK(comparing && color==ink && count>0 && alpha[0] && alpha[count-1]);
+  ++row_calls;
+  for (int i=0; i<count; ++i) check_alpha(x+i,y,alpha[i]);
+}
 
 void linux_coverage(int x, int y, unsigned color, uint64_t mask) {
   CHECK(color == ink && mask && cursor < EDGE * EDGE);
@@ -61,18 +89,52 @@ static void match(enum Icon id, int size, int value) {
 }
 
 static void reset_cache(void) {
-  for (unsigned i = 0; i < CACHE_COUNT; i++) free(masks[i].samples);
+  for (unsigned i = 0; i < CACHE_COUNT; i++) {
+    free(masks[i].samples);
+    free(masks[i].alpha_rows);
+  }
   memset(masks, 0, sizeof masks);
   replace_mask = 0;
 }
 
 int main(void) {
+#ifdef ICON_REFERENCE
+  const enum Icon last_icon = IC_LANG_KO;
+#else
+  const enum Icon last_icon = IC_WEATHER;
+#endif
+  for (int id=IC_CHAT; id<=(int)last_icon; ++id) {
+    unsigned before=row_calls;
+    average=false; match(id,22,0);
+    CHECK(row_calls==before);
+    average=true; fail_alloc=1; match(id,22,0); fail_alloc=0;
+    CHECK(row_calls==before);
+    match(id,22,0);
+    CHECK(!length || row_calls>before);
+    before=row_calls;
+    unsigned old_bitmaps=bitmap_calls;
+    use_bitmap=true; match(id,22,0); use_bitmap=false;
+    CHECK(!length || bitmap_calls==old_bitmaps+1);
+    CHECK(before==row_calls);
+    average=false; match(id,22,0);
+    CHECK(row_calls==before);
+  }
+  reset_cache();
   for (int size = 1; size <= 42; size++) {
     for (int id = IC_CHAT; id <= IC_LANG_KO; id++) {
       match(id, size, 0);
       match(id, size, 100);
     }
   }
+#ifndef ICON_REFERENCE
+  reset_cache();
+  for (int id=IC_FILE_PLUS;id<=IC_WEATHER;++id) {
+    match(id,20,0);
+    unsigned filled=replace_mask;
+    match(id,20,0);
+    CHECK(length && replace_mask==filled);
+  }
+#endif
   const int sizes[] = {1, 12, 22, 27, 40, 41, 64, 96};
   for (unsigned s = 0; s < sizeof sizes / sizeof sizes[0]; s++) {
     int size = sizes[s];

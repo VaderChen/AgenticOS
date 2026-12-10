@@ -2629,9 +2629,9 @@ static void draw_find_bar(const struct TerminalFind *find, int w) {
     snprintf(count,sizeof count,"%u / %u",find->active.number,find->count);
     caption = count;
   }
-  row_label(bar.count.x,bar.count.y,bar.count.w,bar.count.h,caption,PAPER,1,true);
+  row_label(bar.count.x,bar.count.y,bar.count.w,bar.count.h,caption,INK,1,true);
   control_face(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,find->case_sensitive);
-  row_label(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,"Aa",find->case_sensitive ? PAPER : INK,1,true);
+  row_label(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,"Aa",find->case_sensitive ? ON_ACCENT : INK,1,true);
   control_draw_icon(bar.older,IC_UP,false,find->count > 0);
   control_draw_icon(bar.newer,IC_DOWN,false,find->count > 0);
   control_icon_face(bar.close,IC_CLOSE,false);
@@ -2702,9 +2702,9 @@ static void draw_terminal_body(int x,int y,int w,int h) {
     struct ControlRect edge = layout.divider, active = layout.area[tab->focus];
     edge.x += x;
     edge.y += y-TERMINAL_CONTENT_TOP;
-    rect(edge.x,edge.y,edge.w,edge.h,tab->dragging ? ACCENT : 0x4d5964);
-    if (tab->below) rect(edge.x+(edge.w-26)/2,edge.y+2,26,3,0x87939d);
-    else rect(edge.x+2,edge.y+(edge.h-26)/2,3,26,0x87939d);
+    rect(edge.x,edge.y,edge.w,edge.h,tab->dragging ? ACCENT : CONTROL_BOUNDARY);
+    if (tab->below) rect(edge.x+(edge.w-26)/2,edge.y+2,26,3,LINE);
+    else rect(edge.x+2,edge.y+(edge.h-26)/2,3,26,LINE);
     if (focused) rect(active.x,active.y,active.w,2,ACCENT);
   }
 }
@@ -2729,23 +2729,23 @@ void terminal_draw(bool vault, int w, int h) {
   }
   bool finding = !vault && tty->find && tty->find->open;
   int tools_y = vault ? h-TERMINAL_FOOT : TERMINAL_TAB_STRIP;
-  rect(0,tools_y,w,vault ? TERMINAL_FOOT : TERMINAL_CONTENT_TOP-TERMINAL_TAB_STRIP,0x323a43);
+  rect(0,tools_y,w,vault ? TERMINAL_FOOT : TERMINAL_CONTENT_TOP-TERMINAL_TAB_STRIP,NAV);
   if (!vault && rename_tab.open) { draw_rename_bar(w); return; }
   if (finding) { draw_find_bar(tty->find,w); return; }
   struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w);
   int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w).x-4;
   bool loading_layout = !vault && !terminal_layout_available();
   if (loading_layout || (tty->starting && !tty->ended && tty->master >= 0))
-    if (notice_right > 35) linux_activity(12,tools_y+8,ON_DARK_ACCENT);
+    if (notice_right > 35) linux_activity(12,tools_y+8,ACCENT);
   if (loading_layout)
-    label(34,tools_y+12,tr(T_terminal_layout_working),PAPER,1,notice_right);
+    label(34,tools_y+12,tr(T_terminal_layout_working),INK,1,notice_right);
   else if (!vault && tty->export_notice)
-    label(12,tools_y+12,tr(tty->export_notice),PAPER,1,notice_right);
+    label(12,tools_y+12,tr(tty->export_notice),INK,1,notice_right);
   else if (tty->ended)
     label(12,tools_y+12,tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
-          PAPER, 1, notice_right);
+          INK, 1, notice_right);
   else if (!vault && tty->input_notice)
-    label(12,tools_y+12,tr(tty->input_notice),PAPER,1,notice_right);
+    label(12,tools_y+12,tr(tty->input_notice),INK,1,notice_right);
   if (!vault) {
     if (zoom.w) {
       char percent[12];
@@ -2763,7 +2763,7 @@ void terminal_draw(bool vault, int w, int h) {
     struct ControlRect save = export_button(w);
     if (tty->export_notice == T_terminal_exporting) {
       control_face(save.x,save.y,save.w,save.h,false);
-      linux_activity(save.x+5,save.y+5,ON_DARK_ACCENT);
+      linux_activity(save.x+5,save.y+5,ACCENT);
     } else control_draw_icon(save,IC_INSTALL,false,terminal_can_export(false));
     control_hint(save,T_terminal_export);
     control_icon_action(find_button(w),IC_SEARCH,T_terminal_find,false);

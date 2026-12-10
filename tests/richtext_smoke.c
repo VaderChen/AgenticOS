@@ -25,6 +25,10 @@ void linux_blend(int x, int y, unsigned fg, uint8_t a) {
     for (int s = 0; s < 24; s += 8)
         *p |= ((((fg >> s & 255) * a + (bg >> s & 255) * (255 - a) + 127) / 255) << s);
 }
+bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  (void)x; (void)y; (void)rgb; (void)alpha; (void)w; (void)h; (void)pitch;
+  return false;
+}
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);
 }

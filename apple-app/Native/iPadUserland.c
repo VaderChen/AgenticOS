@@ -1,8 +1,16 @@
+#define PY_SSIZE_T_CLEAN
 #include "DesktopBridge.h"
 #include <TargetConditionals.h>
 
-#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+#if TARGET_OS_OSX || (TARGET_OS_IOS && !TARGET_OS_SIMULATOR)
+#if TARGET_OS_OSX
+#include <Python3/Python.h>
+#include <dlfcn.h>
+#include <libgen.h>
+#include <limits.h>
+#else
 #include <Python/Python.h>
+#endif
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,19 +22,19 @@
 #include <time.h>
 
 // 由原生 Metal 合成器提供 Python 可呼叫的圖形工作程序。
-PyObject *aos_ipad_graphics(int log);
-void aos_ipad_graphics_report(PyObject *graphics);
+PyObject *aos_metal_graphics(int log);
+void aos_metal_graphics_report(PyObject *graphics);
 
 void *aos_snapshot_create(void *first, void *second, void *third, unsigned width,
                           unsigned height, size_t pitch, void **pixels);
 int aos_snapshot_copy(void *context, unsigned latest, unsigned slot, bool first);
 int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool first,
-                             void *pixels, size_t length, size_t offset, size_t pitch);
+                             void *pixels, size_t length, size_t offset, size_t pitch, PyObject *metal_import);
 bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool first,
                          void (*complete)(void *, int), void *transfer);
 void aos_snapshot_destroy(void *context);
 
-struct AOSiPadFrames {
+struct AOSMetalFrames {
     pthread_mutex_t lock;
     void *slots[3];
     bool rendering[3];
@@ -49,17 +57,17 @@ struct AOSiPadFrames {
     int completion[2];
     int fifo_event[2];
     bool fifo_waiting;
-    AOSiPadFrameUpdate update;
+    AOSMetalFrameUpdate update;
     void *update_context;
     int pacing_log;
 };
 
-AOSiPadFrames *aos_ipad_frames_create(void *first, void *second, void *third,
+AOSMetalFrames *aos_metal_frames_create(void *first, void *second, void *third,
                                      unsigned width, unsigned height, size_t pitch) {
     if (!first || !second || !third || !width || !height ||
         width > AOS_PANEL_MAX_EDGE || height > AOS_PANEL_MAX_EDGE ||
         (uint64_t)width * height > AOS_PANEL_MAX_PIXELS || pitch < width * sizeof(uint32_t)) return NULL;
-    AOSiPadFrames *frames = calloc(1, sizeof *frames);
+    AOSMetalFrames *frames = calloc(1, sizeof *frames);
     if (!frames) return NULL;
     if (pthread_mutex_init(&frames->lock, NULL)) {
         free(frames);
@@ -93,7 +101,7 @@ static bool open_event(int descriptors[2]) {
     return true;
 }
 
-void aos_ipad_frames_bind_buffers(AOSiPadFrames *frames, void *first, void *second, void *third) {
+void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second, void *third) {
     frames->snapshot = aos_snapshot_create(first, second, third, frames->width, frames->height,
                                             frames->pitch, &frames->surface);
     const char *cpu = getenv("AGENTICOS_CPU_FRAME_SYNC");
@@ -106,12 +114,12 @@ void aos_ipad_frames_bind_buffers(AOSiPadFrames *frames, void *first, void *seco
     }
 }
 
-void aos_ipad_frames_set_update(AOSiPadFrames *frames, AOSiPadFrameUpdate update, void *context) {
+void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context) {
     frames->update = update;
     frames->update_context = context;
 }
 
-void aos_ipad_frames_destroy(AOSiPadFrames *frames) {
+void aos_metal_frames_destroy(AOSMetalFrames *frames) {
     if (frames->completion[0] >= 0) {
         close(frames->completion[0]);
         close(frames->completion[1]);
@@ -127,7 +135,7 @@ void aos_ipad_frames_destroy(AOSiPadFrames *frames) {
 }
 
 /* FIFO 保留最早提交的畫格，直到 CAMetalDrawable 回報實際呈現。由呼叫端持有 lock。 */
-static unsigned fifo_head(const AOSiPadFrames *frames, bool unsent) {
+static unsigned fifo_head(const AOSMetalFrames *frames, bool unsent) {
     unsigned head = 3;
     for (unsigned slot = 0; slot < 3; ++slot) {
         if (frames->fifo_sequence[slot] && (!unsent || !frames->fifo_attempt[slot]) &&
@@ -137,14 +145,14 @@ static unsigned fifo_head(const AOSiPadFrames *frames, bool unsent) {
     return head;
 }
 
-static void wake_fifo(AOSiPadFrames *frames) {
+static void wake_fifo(AOSMetalFrames *frames) {
     if (!frames->fifo_waiting) return;
     frames->fifo_waiting = false;
     const char ready = 1;
     while (write(frames->fifo_event[1], &ready, sizeof ready) < 0 && errno == EINTR) {}
 }
 
-bool aos_ipad_frame_available(AOSiPadFrames *frames, uint64_t after) {
+bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after) {
     pthread_mutex_lock(&frames->lock);
     const unsigned head = fifo_head(frames, true);
     const uint64_t serial = head < 3 ? frames->fifo_sequence[head] : frames->fifo_count ? 0 : frames->sequence;
@@ -153,7 +161,7 @@ bool aos_ipad_frame_available(AOSiPadFrames *frames, uint64_t after) {
     return available;
 }
 
-int aos_ipad_frame_acquire(AOSiPadFrames *frames, uint64_t after, uint64_t *sequence) {
+int aos_metal_frame_acquire(AOSMetalFrames *frames, uint64_t after, uint64_t *sequence) {
     pthread_mutex_lock(&frames->lock);
     const unsigned head = fifo_head(frames, true);
     const unsigned candidate = head < 3 ? head : frames->latest;
@@ -171,7 +179,7 @@ int aos_ipad_frame_acquire(AOSiPadFrames *frames, uint64_t after, uint64_t *sequ
     return slot;
 }
 
-void aos_ipad_frame_release(AOSiPadFrames *frames, int slot) {
+void aos_metal_frame_release(AOSMetalFrames *frames, int slot) {
     pthread_mutex_lock(&frames->lock);
     frames->rendering[slot] = false;
     if (!frames->fifo_sequence[slot])
@@ -179,29 +187,29 @@ void aos_ipad_frame_release(AOSiPadFrames *frames, int slot) {
     pthread_mutex_unlock(&frames->lock);
 }
 
-bool aos_ipad_frame_is_fifo(AOSiPadFrames *frames, int slot, uint64_t sequence) {
+bool aos_metal_frame_is_fifo(AOSMetalFrames *frames, int slot, uint64_t sequence) {
     pthread_mutex_lock(&frames->lock);
     bool fifo = frames->fifo_sequence[slot] == sequence;
     pthread_mutex_unlock(&frames->lock);
     return fifo;
 }
 
-void aos_ipad_frame_submit_fifo(AOSiPadFrames *frames, int slot, uint64_t attempt) {
+void aos_metal_frame_submit_fifo(AOSMetalFrames *frames, int slot, uint64_t attempt) {
     pthread_mutex_lock(&frames->lock);
     frames->fifo_attempt[slot] = attempt;
     pthread_mutex_unlock(&frames->lock);
 }
 
-static void record_presentation(AOSiPadFrames *frames, uint64_t sequence, double time) {
+static void record_presentation(AOSMetalFrames *frames, uint64_t sequence, double time) {
     if (sequence > frames->last_presented) {
         frames->last_presented = sequence;
         frames->presentations++;
         if (frames->pacing_log >= 0)
-            dprintf(frames->pacing_log, "ipad_drawable_presented sequence=%llu at_s=%.6f\n", (unsigned long long)sequence, time);
+            dprintf(frames->pacing_log, AOS_DISPLAY_LOG "_drawable_presented sequence=%llu at_s=%.6f\n", (unsigned long long)sequence, time);
     }
 }
 
-void aos_ipad_frame_presented(AOSiPadFrames *frames, int slot, uint64_t sequence,
+void aos_metal_frame_presented(AOSMetalFrames *frames, int slot, uint64_t sequence,
                               uint64_t attempt, bool fifo, double time) {
     pthread_mutex_lock(&frames->lock);
     bool redraw = false;
@@ -238,7 +246,7 @@ void aos_ipad_frame_presented(AOSiPadFrames *frames, int slot, uint64_t sequence
 }
 
 // Linux 的像素列緊密排列，Metal 的列尾可能有對齊填充。
-static size_t sync_frame_pixels(AOSiPadFrames *frames, unsigned slot, const uint8_t *source) {
+static size_t sync_frame_pixels(AOSMetalFrames *frames, unsigned slot, const uint8_t *source) {
     const size_t row_bytes = frames->row_bytes;
     uint8_t *target = frames->slots[slot];
     size_t copied = 0;
@@ -263,14 +271,14 @@ static size_t sync_frame_pixels(AOSiPadFrames *frames, unsigned slot, const uint
 }
 
 struct FrameTransfer {
-    AOSiPadFrames *frames;
+    AOSMetalFrames *frames;
     const uint8_t *source;
     uint64_t start;
     unsigned latest, slot;
     bool first, profile, gpu, asynchronous, shared, fifo;
 };
 
-static bool reserve_frame(AOSiPadFrames *frames, struct FrameTransfer *transfer) {
+static bool reserve_frame(AOSMetalFrames *frames, struct FrameTransfer *transfer) {
     pthread_mutex_lock(&frames->lock);
     const unsigned latest = frames->latest;
     unsigned slot = latest;
@@ -300,7 +308,7 @@ static bool reserve_frame(AOSiPadFrames *frames, struct FrameTransfer *transfer)
 }
 
 static void finish_frame(const struct FrameTransfer *transfer, int changed, uint64_t cpu_start) {
-    AOSiPadFrames *frames = transfer->frames;
+    AOSMetalFrames *frames = transfer->frames;
     const unsigned slot = transfer->slot, latest = transfer->latest;
     const uint8_t *source = transfer->source;
     size_t copied = 0;
@@ -364,7 +372,7 @@ static void finish_frame(const struct FrameTransfer *transfer, int changed, uint
 
 static void snapshot_completed(void *opaque, int changed) {
     struct FrameTransfer *transfer = opaque;
-    AOSiPadFrames *frames = transfer->frames;
+    AOSMetalFrames *frames = transfer->frames;
     uint64_t cpu_start = transfer->profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
     finish_frame(transfer, changed, cpu_start);
     // 每次至多有一次翻頁在等待，重複使用同一組通知描述符。
@@ -377,7 +385,7 @@ static void snapshot_completed(void *opaque, int changed) {
 static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
     struct FrameTransfer *pending = malloc(sizeof *pending);
     if (!pending) return false;
-    AOSiPadFrames *frames = transfer.frames;
+    AOSMetalFrames *frames = transfer.frames;
     transfer.asynchronous = true;
     *pending = transfer;
     dispatch_group_enter(frames->pending_snapshots);
@@ -397,12 +405,14 @@ static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
 }
 
 static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
-    AOSiPadFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
+    AOSMetalFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
     if (!frames) return NULL;
     unsigned long long address, length = 0, offset = 0;
     unsigned pitch = 0;
     int overlap, fifo = 0;
-    if (!PyArg_ParseTuple(arguments, "Kp|KKIp", &address, &overlap, &length, &offset, &pitch, &fifo)) return NULL;
+    PyObject *metal_import = NULL;
+    if (!PyArg_ParseTuple(arguments, "Kp|KKIpO!", &address, &overlap, &length, &offset, &pitch, &fifo,
+                          &PyDict_Type, &metal_import)) return NULL;
     struct FrameTransfer transfer = {.frames = frames, .source = (const uint8_t *)(uintptr_t)address,
                                      .profile = frames->pacing_log >= 0, .shared = length != 0, .fifo = fifo};
     if (transfer.fifo && (!transfer.shared || frames->fifo_event[0] < 0)) return PyLong_FromLong(-ENOTSUP);
@@ -423,8 +433,9 @@ static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
     const uint64_t cpu_start = transfer.profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
     if (transfer.shared) {
         int changed = aos_snapshot_copy_shared(frames->snapshot, transfer.latest, transfer.slot, transfer.first,
-                                               (void *)(uintptr_t)address, length, offset, pitch);
+                                               (void *)(uintptr_t)address, length, offset, pitch, metal_import);
         finish_frame(&transfer, changed, cpu_start);
+        if (PyErr_Occurred()) return NULL;
         return PyLong_FromLong(changed < 0 ? -EIO : 0);
     }
     if (overlap && transfer.gpu && frames->allow_overlap && begin_snapshot(transfer, cpu_start)) {
@@ -436,6 +447,59 @@ static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
 }
 
 static PyMethodDef frame_callback = {"publish_frame", publish_frame, METH_VARARGS, NULL};
+
+struct FrameFactory {
+    void *context;
+    AOSMetalFrameCreate create;
+    AOSMetalFrameRelease release;
+    int pacing_log;
+};
+
+struct FrameOwner {
+    void *object;
+    AOSMetalFrameRelease release;
+};
+
+static void release_frame_owner(PyObject *capsule) {
+    struct FrameOwner *owner = PyCapsule_GetContext(capsule);
+    AOSMetalFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
+    if (frames->pending_snapshots)
+        dispatch_group_wait(frames->pending_snapshots, DISPATCH_TIME_FOREVER);
+    pthread_mutex_lock(&frames->lock);
+    frames->pacing_log = -1;
+    pthread_mutex_unlock(&frames->lock);
+    owner->release(owner->object);
+    free(owner);
+}
+
+static PyObject *create_frame_surface(PyObject *capsule, PyObject *arguments) {
+    struct FrameFactory *factory = PyCapsule_GetPointer(capsule, "AgenticOS.FrameFactory");
+    unsigned width, height;
+    if (!factory || !PyArg_ParseTuple(arguments, "II", &width, &height)) return NULL;
+    struct FrameOwner *owner = malloc(sizeof *owner);
+    if (!owner) return PyErr_NoMemory();
+    owner->release = factory->release;
+    AOSMetalFrames *frames = factory->create(factory->context, width, height, &owner->object);
+    if (!frames) {
+        free(owner);
+        return PyErr_NoMemory();
+    }
+    frames->pacing_log = factory->pacing_log;
+    PyObject *surface = PyCapsule_New(frames, "AgenticOS.Frames", NULL);
+    if (!surface) {
+        owner->release(owner->object);
+        free(owner);
+        return NULL;
+    }
+    PyCapsule_SetContext(surface, owner);
+    PyCapsule_SetDestructor(surface, release_frame_owner);
+    PyObject *present = PyCFunction_NewEx(&frame_callback, surface, NULL);
+    Py_DECREF(surface);
+    if (!present) return NULL;
+    return Py_BuildValue("(NK)", present, (unsigned long long)(uintptr_t)frames->surface);
+}
+
+static PyMethodDef frame_factory = {"create_frame_surface", create_frame_surface, METH_VARARGS, NULL};
 
 static pthread_mutex_t python_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool python_ready;
@@ -456,6 +520,17 @@ static int initialize_python(const char *home, const char *modules, const char *
     config.write_bytecode = 0;
     config.install_signal_handlers = 0;
     config.buffered_stdio = 0;
+    #if TARGET_OS_OSX
+    // 標準函式庫位於實際載入的 Xcode Python 版本旁。
+    Dl_info python_library;
+    char library_path[PATH_MAX];
+    if (!dladdr((const void *)Py_GetVersion, &python_library) ||
+        strlcpy(library_path, python_library.dli_fname, sizeof library_path) >= sizeof library_path) {
+        pthread_mutex_unlock(&python_lock);
+        return 1;
+    }
+    home = dirname(library_path);
+    #endif
     if (!PyStatus_Exception(status)) status = PyConfig_SetBytesString(&config, &config.home, home);
     if (!PyStatus_Exception(status)) status = Py_InitializeFromConfig(&config);
     PyConfig_Clear(&config);
@@ -479,6 +554,7 @@ static int call_userland(const char *name, PyObject *args, int log) {
     PyObject *result = function ? PyObject_CallObject(function, args) : NULL;
     long status = result ? PyLong_AsLong(result) : 126;
     if (PyErr_Occurred()) {
+        #if PY_VERSION_HEX >= 0x030C0000
         PyObject *error = PyErr_GetRaisedException();
         PyObject *message = error ? PyObject_Str(error) : NULL;
         const char *text = message ? PyUnicode_AsUTF8(message) : NULL;
@@ -487,6 +563,16 @@ static int call_userland(const char *name, PyObject *args, int log) {
         Py_XDECREF(error);
         Py_XDECREF(message);
         PyErr_Clear();
+        #else
+        PyObject *type, *error, *traceback;
+        PyErr_Fetch(&type, &error, &traceback);
+        PyObject *message = error ? PyObject_Str(error) : NULL;
+        const char *text = message ? PyUnicode_AsUTF8(message) : NULL;
+        if (text) dprintf(log, "%s\n", text);
+        Py_XDECREF(message);
+        PyErr_Restore(type, error, traceback);
+        PyErr_Print();
+        #endif
         status = 126;
     }
     Py_XDECREF(result);
@@ -504,8 +590,33 @@ int aos_ipad_unpack(const char *home, const char *modules, const char *engine, c
     return status;
 }
 
-int aos_ipad_run(const char *home, const char *modules, const char *engine, const char *root,
-                 const char *profile, int control, int wire, int log, AOSiPadFrames *frames) {
+struct GuestSurfaceHost {
+    void *context;
+    AOSGuestSurfaceOpen open;
+};
+
+static PyObject *open_guest_surface(PyObject *capsule, PyObject *argument) {
+    struct GuestSurfaceHost *host = PyCapsule_GetPointer(capsule, "AgenticOS.GuestSurface");
+    if (!host) return NULL;
+    int fd;
+    const char *video = NULL;
+    unsigned width = 0, height = 0;
+    int fill = 0;
+    if (PyTuple_Check(argument)) {
+        if (!PyArg_ParseTuple(argument, "iyIIp", &fd, &video, &width, &height, &fill)) return NULL;
+    } else if (!PyArg_Parse(argument, "i", &fd)) return NULL;
+    int endpoint = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (endpoint < 0) return PyErr_SetFromErrno(PyExc_OSError);
+    host->open(host->context, endpoint, video, width, height, fill);
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef surface_callback = {"open_guest_surface", open_guest_surface, METH_O, NULL};
+
+int aos_metal_run(const char *home, const char *modules, const char *engine, const char *root,
+                 const char *profile, int control, int wire, int log, AOSMetalFrames *frames,
+                 void *context, AOSMetalFrameCreate create, AOSMetalFrameRelease release,
+                 void *surface_context, AOSGuestSurfaceOpen surface_open) {
     if (initialize_python(home, modules, engine)) return 126;
     PyGILState_STATE state = PyGILState_Ensure();
     const char *profile_frames = getenv("AGENTICOS_PROFILE_DESKTOP");
@@ -514,32 +625,44 @@ int aos_ipad_run(const char *home, const char *modules, const char *engine, cons
     pthread_mutex_unlock(&frames->lock);
     PyObject *capsule = PyCapsule_New(frames, "AgenticOS.Frames", NULL);
     PyObject *present = capsule ? PyCFunction_NewEx(&frame_callback, capsule, NULL) : NULL;
-    PyObject *graphics = aos_ipad_graphics(log);
-    PyObject *args = present && graphics ? Py_BuildValue("(ssiiiOOIIK)", root, profile, control, wire, log,
-        present, graphics, frames->width, frames->height, (unsigned long long)(uintptr_t)frames->surface) : NULL;
+    PyObject *graphics = aos_metal_graphics(log);
+    struct FrameFactory factory = {context, create, release, frames->pacing_log};
+    PyObject *factory_capsule = PyCapsule_New(&factory, "AgenticOS.FrameFactory", NULL);
+    PyObject *new_surface = factory_capsule ? PyCFunction_NewEx(&frame_factory, factory_capsule, NULL) : NULL;
+    struct GuestSurfaceHost host = {surface_context, surface_open};
+    PyObject *surface_capsule = surface_open ? PyCapsule_New(&host, "AgenticOS.GuestSurface", NULL) : NULL;
+    PyObject *surface = surface_capsule ? PyCFunction_NewEx(&surface_callback, surface_capsule, NULL) : NULL;
+    PyObject *args = present && graphics && new_surface && (!surface_open || surface) ?
+        Py_BuildValue("(ssiiiOOIIKOO)", root, profile, control, wire, log, present, graphics,
+                      frames->width, frames->height, (unsigned long long)(uintptr_t)frames->surface,
+                      new_surface, surface ? surface : Py_None) : NULL;
+    Py_XDECREF(surface);
+    Py_XDECREF(surface_capsule);
+    Py_XDECREF(new_surface);
+    Py_XDECREF(factory_capsule);
     Py_XDECREF(present);
     Py_XDECREF(capsule);
     int status = call_userland("run_embedded", args, log);
     if (frames->pending_snapshots) dispatch_group_wait(frames->pending_snapshots, DISPATCH_TIME_FOREVER);
-    if (graphics) aos_ipad_graphics_report(graphics);
+    if (graphics) aos_metal_graphics_report(graphics);
     Py_XDECREF(graphics);
     pthread_mutex_lock(&frames->lock);
     uint64_t sequence = frames->sequence, presentations = frames->presentations, copied = frames->copied_bytes;
     uint64_t fifo_presented = frames->fifo_presented, fifo_waits = frames->fifo_waits, fifo_retries = frames->fifo_retries;
     frames->pacing_log = -1;
     pthread_mutex_unlock(&frames->lock);
-    dprintf(log, "ipad_frame_snapshot gpu_calls=%llu profiled_calls=%llu transfer_ms=%.3f cpu_ms=%.3f async_calls=%llu\n",
+    dprintf(log, AOS_DISPLAY_LOG "_frame_snapshot gpu_calls=%llu profiled_calls=%llu transfer_ms=%.3f cpu_ms=%.3f async_calls=%llu\n",
             (unsigned long long)frames->snapshots, (unsigned long long)frames->transfers,
             frames->transfer_ns / 1000000.0, frames->transfer_cpu_ns / 1000000.0,
             (unsigned long long)frames->async_snapshots);
     if (frames->shared_snapshots)
-        dprintf(log, "ipad_venus_frames gpu_calls=%llu published=%llu\n",
+        dprintf(log, AOS_DISPLAY_LOG "_venus_frames gpu_calls=%llu published=%llu\n",
                 (unsigned long long)frames->shared_snapshots, (unsigned long long)frames->shared_published);
     if (frames->fifo_queued)
-        dprintf(log, "ipad_venus_fifo queued=%llu presented=%llu peak=%u waits=%llu retries=%llu\n",
+        dprintf(log, AOS_DISPLAY_LOG "_venus_fifo queued=%llu presented=%llu peak=%u waits=%llu retries=%llu\n",
                 (unsigned long long)frames->fifo_queued, (unsigned long long)fifo_presented,
                 frames->fifo_peak, (unsigned long long)fifo_waits, (unsigned long long)fifo_retries);
-    dprintf(log, "ipad_frame_transfer frames=%llu presented=%llu bytes=%llu full_bytes=%llu\n",
+    dprintf(log, AOS_DISPLAY_LOG "_frame_transfer frames=%llu presented=%llu bytes=%llu full_bytes=%llu\n",
             (unsigned long long)sequence, (unsigned long long)presentations, (unsigned long long)copied,
             (unsigned long long)(sequence * frames->row_bytes * frames->height));
     PyGILState_Release(state);

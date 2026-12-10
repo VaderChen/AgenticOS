@@ -1,8 +1,43 @@
+#define PY_SSIZE_T_CLEAN
+#include "DesktopBridge.h"
+#if TARGET_OS_OSX || (TARGET_OS_IOS && !TARGET_OS_SIMULATOR)
+#if TARGET_OS_OSX
+#include <Python3/Python.h>
+#else
 #include <Python/Python.h>
+#endif
 #import <Metal/Metal.h>
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 #include "../../linux/graphics/orb-raster.h"
+
+static id<MTLComputePipelineState> desktop_compute_pipeline(id<MTLDevice> device, NSString *name) {
+    if (!device) return nil;
+    static NSMapTable<id<MTLDevice>, NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *> *devices;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        devices = [NSMapTable strongToStrongObjectsMapTable];
+    });
+    @synchronized (devices) {
+        NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pipelines = [devices objectForKey:device];
+        id<MTLComputePipelineState> pipeline = pipelines[name];
+        if (pipeline) return pipeline;
+        id<MTLFunction> function = [[device newDefaultLibrary] newFunctionWithName:name];
+        if (!function) return nil;
+        pipeline = [device newComputePipelineStateWithFunction:function error:NULL];
+        if (!pipeline) return nil;
+        if (!pipelines) {
+            pipelines = [NSMutableDictionary dictionary];
+            [devices setObject:pipelines forKey:device];
+        }
+        // Pipeline 不含畫面尺寸，可供同一裝置的 framebuffer 和後續桌面工作階段共用。
+        pipelines[name] = pipeline;
+        return pipeline;
+    }
+}
 
 @interface AOSFrameSnapshot : NSObject
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
@@ -27,9 +62,8 @@ void *aos_snapshot_create(void *first, void *second, void *third, unsigned width
         snapshot.height = height;
         snapshot.stride = pitch / sizeof(uint32_t);
         snapshot.queue = [device newCommandQueue];
-        id<MTLFunction> kernel = [[device newDefaultLibrary] newFunctionWithName:@"desktop_snapshot"];
-        if (!kernel || !snapshot.queue) return NULL;
-        snapshot.pipeline = [device newComputePipelineStateWithFunction:kernel error:NULL];
+        if (!snapshot.queue) return NULL;
+        snapshot.pipeline = desktop_compute_pipeline(device, @"desktop_snapshot");
         NSUInteger lanes = snapshot.pipeline.threadExecutionWidth;
         if (!lanes) return NULL;
         // 每個 SIMD 群組處理一列，多列共用同一次執行緒群組派送。
@@ -89,15 +123,39 @@ int aos_snapshot_copy(void *context, unsigned latest, unsigned slot, bool first)
     }
 }
 
+static const char *const frame_buffer_capsule = "AgenticOS.VenusFrameBuffer";
+
+static void release_frame_buffer(PyObject *capsule) {
+    CFRelease(PyCapsule_GetPointer(capsule, frame_buffer_capsule));
+}
+
+// 每個 Venus 映射保留最近使用的一段 Metal 緩衝區，解除映射前由 Backing 釋放。
+static id<MTLBuffer> import_frame_buffer(id<MTLDevice> device, void *pixels, size_t length, PyObject *cache) {
+    PyObject *capsule = cache ? PyDict_GetItemString(cache, "buffer") : NULL;
+    if (capsule) {
+        id<MTLBuffer> buffer = (__bridge id)PyCapsule_GetPointer(capsule, frame_buffer_capsule);
+        if (!buffer) return nil;
+        if (buffer.device == device && buffer.contents == pixels && buffer.length == length) return buffer;
+    }
+    id<MTLBuffer> buffer = [device newBufferWithBytesNoCopy:pixels length:length
+                                      options:MTLResourceStorageModeShared deallocator:nil];
+    if (!buffer || !cache) return buffer;
+    capsule = PyCapsule_New((__bridge void *)buffer, frame_buffer_capsule, release_frame_buffer);
+    if (!capsule) return nil;
+    CFRetain((__bridge CFTypeRef)buffer);
+    int result = PyDict_SetItemString(cache, "buffer", capsule);
+    Py_DECREF(capsule);
+    return result == 0 ? buffer : nil;
+}
+
 int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool first,
-                             void *pixels, size_t length, size_t offset, size_t pitch) {
+                             void *pixels, size_t length, size_t offset, size_t pitch, PyObject *cache) {
     @autoreleasepool {
         AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
         // 同一份由 Venus 匯出的宿主記憶體由 MoltenVK 寫入，再由 Metal 讀取。
         id<MTLDevice> device = snapshot.queue.device;
         if (length > device.maxBufferLength) return -1;
-        id<MTLBuffer> source = [device newBufferWithBytesNoCopy:pixels length:length
-                            options:MTLResourceStorageModeShared deallocator:nil];
+        id<MTLBuffer> source = import_frame_buffer(device, pixels, length, cache);
         if (!source) return -1;
         id<MTLCommandBuffer> command = encode_snapshot(snapshot, latest, slot, first, source, offset, pitch);
         if (!command) return -1;
@@ -127,8 +185,10 @@ struct GraphicsConstants {
     struct FrameSpec frame;
     struct Region tile;
     struct OrbRaster raster;
-    uint32_t inputWords, pass;
+    uint32_t inputWords, pass, outputWord;
 };
+
+@class AOSCompositionResult;
 
 @interface AOSGraphics : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
@@ -137,7 +197,13 @@ struct GraphicsConstants {
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
 @property(nonatomic) int log;
-@property(nonatomic) uint64_t frames, animationFrames, scenes;
+@property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
+@property(nonatomic) uint64_t themeBackdrops, themeShadows, themeWallpapers;
+@property(nonatomic) uint64_t batches, batchRegions, sharedBatches;
+@property(nonatomic) uint64_t asynchronousFrames;
+@property(nonatomic) bool allowAsync;
+@property(nonatomic, strong) AOSCompositionResult *availableResult;
+@property(nonatomic) NSUInteger ribbonGroupRows;
 @property(nonatomic) double gpuSeconds;
 @property(nonatomic) uint64_t cpuBlits, cpuBlitNS;
 @property(nonatomic) struct OrbMask maskScratch;
@@ -153,6 +219,96 @@ struct GraphicsConstants {
     free(_maskScratch.runs);
 }
 @end
+
+@interface AOSCompositionResult : NSObject
+@property(nonatomic, weak) AOSGraphics *graphics;
+@property(nonatomic) int reader, writer;
+@property(nonatomic) bool ribbon;
+@end
+
+@implementation AOSCompositionResult
+- (void)dealloc {
+    close(_reader);
+    close(_writer);
+}
+@end
+
+static const char composition_result_type[] = "AgenticOS.CompositionResult";
+
+struct CompositionStatus {
+    double gpuSeconds;
+    uint32_t code;
+};
+
+static void release_composition_result(PyObject *capsule) {
+    void *handle = PyCapsule_GetPointer(capsule, composition_result_type);
+    if (handle) CFRelease(handle);
+}
+
+static PyObject *collect_composition(PyObject *capsule, PyObject *unused) {
+    (void)unused;
+    AOSCompositionResult *result = (__bridge AOSCompositionResult *)PyCapsule_GetPointer(capsule, composition_result_type);
+    if (!result) return NULL;
+    struct CompositionStatus status;
+    ssize_t count;
+    do { count = read(result.reader, &status, sizeof status); } while (count < 0 && errno == EINTR);
+    if (count < 0 && errno == EAGAIN) Py_RETURN_NONE;
+    if (count != sizeof status) return PyLong_FromUnsignedLong(GFX_ERROR);
+    AOSGraphics *graphics = result.graphics;
+    if (!graphics.availableResult) graphics.availableResult = result;
+    if (status.code == GFX_OK) {
+        graphics.frames++;
+        graphics.animationFrames++;
+        graphics.ribbonCompositions += result.ribbon;
+        graphics.gpuSeconds += status.gpuSeconds;
+    }
+    return PyLong_FromUnsignedLong(status.code);
+}
+
+static PyMethodDef collect_method = {"collect_composition", collect_composition, METH_NOARGS, NULL};
+
+static PyObject *submit_composition(AOSGraphics *graphics, id<MTLCommandBuffer> command, bool ribbon) {
+    AOSCompositionResult *result = graphics.availableResult;
+    graphics.availableResult = nil;
+    if (!result) {
+        int ends[2];
+        if (pipe(ends) != 0) return NULL;
+        result = [AOSCompositionResult new];
+        if (!result) {
+            close(ends[0]);
+            close(ends[1]);
+            return NULL;
+        }
+        result.reader = ends[0];
+        result.writer = ends[1];
+        if (fcntl(result.reader, F_SETFL, O_NONBLOCK) < 0) return NULL;
+    }
+    result.graphics = graphics;
+    result.ribbon = ribbon;
+    void *handle = (__bridge_retained void *)result;
+    PyObject *capsule = PyCapsule_New(handle, composition_result_type, release_composition_result);
+    if (!capsule) {
+        CFRelease(handle);
+        return NULL;
+    }
+    PyObject *collect = PyCFunction_NewEx(&collect_method, capsule, NULL);
+    Py_DECREF(capsule);
+    if (!collect) return NULL;
+    PyObject *pending = Py_BuildValue("(iN)", result.reader, collect);
+    if (!pending) return NULL;
+    // Metal 的回呼只送出完成狀態。統計及 Linux 回覆由原來的客體執行緒處理。
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        struct CompositionStatus status = {.code = GFX_ERROR};
+        if (done.status == MTLCommandBufferStatusCompleted) {
+            status.gpuSeconds = done.GPUEndTime - done.GPUStartTime;
+            status.code = GFX_OK;
+        }
+        while (write(result.writer, &status, sizeof status) < 0 && errno == EINTR) {}
+    }];
+    [command commit];
+    graphics.asynchronousFrames++;
+    return pending;
+}
 
 static bool channel_valid(uint32_t field) {
     return (field & 15) <= 8 && (field >> 4) < 32 && (field >> 4) + (field & 15) <= 32;
@@ -223,24 +379,86 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
     return true;
 }
 
-static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
-                   void *memory, size_t size, size_t allocation) {
+static bool valid_frame(const struct FrameSpec *f) {
+    return graphics_extent(f->sw, f->sh) && graphics_extent(f->dw, f->dh) &&
+           graphics_layer_range(f) && f->bar_height < f->sh && f->rotation < 360 && !(f->rotation % 90) &&
+           graphics_warmth(f->layer_rgba) <= 100 && graphics_color_filter(f->layer_rgba) < COLOR_FILTER_COUNT &&
+           channel_valid(f->format.red) && channel_valid(f->format.green) &&
+           channel_valid(f->format.blue) && channel_valid(f->format.alpha);
+}
+
+static MTLSize compositionGroup(AOSGraphics *graphics, const struct FrameSpec *frame) {
+    if (!frame->orb.span || !(frame->orb.level & ORB_RIBBON)) return MTLSizeMake(8, 8, 1);
+    // 同欄像素重用相位與顏色。九十度旋轉時，沿實體橫向延伸才是同一個邏輯欄。
+    NSUInteger rows = graphics.ribbonGroupRows;
+    return frame->rotation == 90 || frame->rotation == 270 ? MTLSizeMake(rows, 8, 1) : MTLSizeMake(8, rows, 1);
+}
+
+static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest *request,
+                             id<MTLBuffer> storage, size_t size) {
     graphics.ribbonReady = false;
-    if (size > allocation) return false;
-    id<MTLBuffer> storage = [graphics.device newBufferWithBytesNoCopy:memory length:allocation
-                                                              options:MTLResourceStorageModeShared deallocator:nil];
-    if (!storage) return false;
+    const struct FrameSpec *frame = &request->frame;
+    unsigned count = request->count;
+    bool shared = request->op == GFX_UI_BATCH_SHARED;
+    if (!storage || size > storage.length || count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
+        size < count * sizeof(struct Region) || !valid_frame(frame) || frame->layer_pixels ||
+        graphics_output_pixel_bytes(frame->layer_rgba) != sizeof(uint32_t)) return GFX_RETRY_TILES;
+
+    struct Region areas[GFX_DAMAGE_MAX_REGIONS];
+    memcpy(areas, storage.contents, count * sizeof(*areas));
+    struct BatchLayout layout;
+    size_t limit = MIN(size, GFX_LARGE_BATCH_MAX_BYTES);
+    bool fits = shared ? graphics_batch_shared_layout(frame, areas, count, limit, &layout)
+                       : graphics_batch_layout(frame, areas, count, limit, &layout);
+    if (!fits) return GFX_RETRY_TILES;
+
+    id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return GFX_RETRY_TILES;
+    command.label = @"AgenticOS desktop regions";
+    [encoder setComputePipelineState:graphics.pipeline];
+    [encoder setBuffer:storage offset:0 atIndex:2];
+    for (unsigned i = 0; i < count; i++) {
+        const struct Region area = areas[i];
+        const struct BatchTile *tile = &layout.tiles[i];
+        struct GraphicsConstants args = {.frame = *frame, .tile = tile->source,
+            .outputWord = (uint32_t)((layout.input_bytes + tile->output_offset) / sizeof(uint32_t))};
+        args.frame.x = area.x;
+        args.frame.y = area.y;
+        args.frame.w = area.w;
+        args.frame.h = area.h;
+        // 各區塊保有自己的輸出範圍。重疊的來源可由 Linux ABI 共用。
+        [encoder setBuffer:storage offset:tile->input_offset atIndex:0];
+        [encoder setBytes:&args length:sizeof args atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(area.w, area.h, 1) threadsPerThreadgroup:compositionGroup(graphics, frame)];
+    }
+    [encoder endEncoding];
+    if (!finish(graphics, command)) return GFX_RETRY_TILES;
+    graphics.batches++;
+    graphics.batchRegions += count;
+    graphics.sharedBatches += shared;
+    if (frame->orb.span) {
+        graphics.animationFrames++;
+        if (frame->orb.level & ORB_RIBBON) graphics.ribbonCompositions++;
+    }
+    return GFX_OK;
+}
+
+static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
+                   id<MTLBuffer> storage, size_t size, id<MTLCommandBuffer> __strong *pending) {
+    graphics.ribbonReady = false;
+    if (!storage || size > storage.length) return false;
     if (request->op == GFX_SCENE) return render_scene(graphics, request, storage, size);
     const struct FrameSpec *f = &request->frame;
     bool raster = request->op == GFX_ORB_RASTER;
     bool tile = request->op == GFX_UI_TILE;
     if ((request->op != GFX_COMPOSE && !raster && !tile) || request->count ||
-        !graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh) || !graphics_region(f) ||
-        !graphics_layer_range(f) || f->bar_height >= f->sh || (f->rotation % 90) || f->rotation >= 360 ||
-        (graphics_layer_start(f->layer_rgba) && !tile) || graphics_warmth(f->layer_rgba) > 100 ||
-        graphics_color_filter(f->layer_rgba) >= COLOR_FILTER_COUNT ||
-        !channel_valid(f->format.red) || !channel_valid(f->format.green) ||
-        !channel_valid(f->format.blue) || !channel_valid(f->format.alpha)) return false;
+        !valid_frame(f) || !graphics_region(f) || (graphics_layer_start(f->layer_rgba) && !tile)) return false;
+    bool backdrop = (f->layer_rgba & GFX_THEME_BACKDROP) != 0;
+    bool shadow = (f->layer_rgba & GFX_THEME_SHADOW) != 0;
+    bool wallpaper = (f->layer_rgba & GFX_THEME_WALLPAPER) != 0;
+    if ((backdrop || shadow || wallpaper) &&
+        (request->op != GFX_COMPOSE || !graphics_theme_effect_frame(f))) return false;
 
     struct GraphicsConstants args = {.frame = *f};
     size_t source = (size_t)f->sw * f->sh;
@@ -271,7 +489,7 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     [encoder setComputePipelineState:graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
     [encoder setBuffer:fineRibbon ? graphics.ribbonPixels : storage offset:0 atIndex:2];
-    MTLSize group = MTLSizeMake(8, 8, 1);
+    MTLSize group = raster ? MTLSizeMake(8, 8, 1) : compositionGroup(graphics, f);
     args.pass = raster ? 1 : 0;
     [encoder setBytes:&args length:sizeof args atIndex:1];
     [encoder dispatchThreads:MTLSizeMake(raster ? args.raster.grid.w : f->w,
@@ -287,34 +505,104 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         // 保留 Linux 圖形 ABI 所需的格點，另外為 App 的遮罩合成寫入每一個面板像素。
         args.pass = 3;
         [encoder setBytes:&args length:sizeof args atIndex:1];
-        [encoder dispatchThreads:MTLSizeMake(f->w, f->h, 1) threadsPerThreadgroup:group];
+        [encoder dispatchThreads:MTLSizeMake(f->w, f->h, 1) threadsPerThreadgroup:compositionGroup(graphics, f)];
     }
     [encoder endEncoding];
+    if (pending && !raster && f->orb.span) {
+        *pending = command;
+        return true;
+    }
     if (!finish(graphics, command)) return false;
+    if (backdrop) graphics.themeBackdrops++;
+    if (shadow) graphics.themeShadows++;
+    if (wallpaper) graphics.themeWallpapers++;
     if (fineRibbon) {
         graphics.ribbonFrame = *f;
         graphics.ribbonReady = true;
     }
     if (raster || f->orb.span) graphics.animationFrames++;
+    if (f->orb.span && (f->orb.level & ORB_RIBBON)) graphics.ribbonCompositions++;
     return true;
 }
+
+// Linux 的共享記憶體映射和 GPU 工作都持有這份儲存，避免每幀重新註冊位址。
+static const char transfer_type[] = "AgenticOS.MetalTransfer";
+
+static void release_transfer(PyObject *capsule) {
+    void *handle = PyCapsule_GetPointer(capsule, transfer_type);
+    if (handle) CFRelease(handle);
+}
+
+static PyObject *allocate_transfer(PyObject *capsule, PyObject *length) {
+    AOSGraphics *graphics = (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition");
+    if (!graphics) return NULL;
+    size_t capacity = PyLong_AsSize_t(length);
+    if (PyErr_Occurred()) return NULL;
+    if (!capacity || capacity > 3u * GFX_MAX_PIXELS * sizeof(uint32_t) + (size_t)getpagesize()) Py_RETURN_NONE;
+    @autoreleasepool {
+        id<MTLBuffer> storage = [graphics.device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+        if (!storage || !storage.contents) Py_RETURN_NONE;
+        void *handle = (__bridge_retained void *)storage;
+        PyObject *owner = PyCapsule_New(handle, transfer_type, release_transfer);
+        if (!owner) {
+            CFRelease(handle);
+            return NULL;
+        }
+        graphics.transferBuffers++;
+        return Py_BuildValue("(NK)", owner, (unsigned long long)(uintptr_t)storage.contents);
+    }
+}
+
+static PyMethodDef allocate_method = {"allocate_transfer", allocate_transfer, METH_O, NULL};
 
 static PyObject *compose(PyObject *capsule, PyObject *arguments) {
     AOSGraphics *graphics = (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition");
     if (!graphics) return NULL;
     const char *packet;
     Py_ssize_t length;
-    unsigned long long address, size, allocation;
-    if (!PyArg_ParseTuple(arguments, "y#KKK", &packet, &length, &address, &size, &allocation)) return NULL;
-    if (length != sizeof(struct GraphicsRequest) || !address) Py_RETURN_FALSE;
+    PyObject *handle;
+    unsigned long long size, allocation;
+    if (!PyArg_ParseTuple(arguments, "y#OKK", &packet, &length, &handle, &size, &allocation)) return NULL;
+    if (length != sizeof(struct GraphicsRequest) || size > allocation) Py_RETURN_FALSE;
     struct GraphicsRequest request;
     memcpy(&request, packet, sizeof request);
-    bool success;
+    uint32_t status;
     @autoreleasepool {
-        success = render(graphics, &request, (void *)(uintptr_t)address, (size_t)size, (size_t)allocation);
+        id<MTLBuffer> storage;
+        if (PyCapsule_IsValid(handle, transfer_type)) {
+            storage = (__bridge id<MTLBuffer>)PyCapsule_GetPointer(handle, transfer_type);
+            if (storage.length != allocation || storage.device != graphics.device) Py_RETURN_FALSE;
+            graphics.transferBindings++;
+        } else {
+            void *memory = PyLong_AsVoidPtr(handle);
+            if (PyErr_Occurred()) return NULL;
+            if (!memory) Py_RETURN_FALSE;
+            storage = [graphics.device newBufferWithBytesNoCopy:memory length:(size_t)allocation
+                                                        options:MTLResourceStorageModeShared deallocator:nil];
+            graphics.temporaryBindings++;
+        }
+        if (request.op == GFX_UI_BATCH || request.op == GFX_UI_BATCH_SHARED) {
+            status = render_batch(graphics, &request, storage, (size_t)size);
+        } else {
+            id<MTLCommandBuffer> pending = nil;
+            bool mayDefer = graphics.allowAsync && PyCapsule_CheckExact(handle);
+            status = render(graphics, &request, storage, (size_t)size, mayDefer ? &pending : NULL) ? GFX_OK : GFX_ERROR;
+            if (pending) {
+                bool ribbon = (request.frame.orb.level & ORB_RIBBON) != 0;
+                PyObject *wait = submit_composition(graphics, pending, ribbon);
+                if (wait || PyErr_Occurred()) return wait;
+                if (finish(graphics, pending)) {
+                    graphics.animationFrames++;
+                    graphics.ribbonCompositions += ribbon;
+                } else {
+                    status = GFX_ERROR;
+                }
+            }
+        }
     }
-    if (!success) dprintf(graphics.log, "ipad_metal_composition_error op=%u count=%u\n", request.op, request.count);
-    return PyBool_FromLong(success);
+    if (status != GFX_OK)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition_status op=%u count=%u status=%u\n", request.op, request.count, status);
+    return PyLong_FromUnsignedLong(status);
 }
 
 static void destroy_graphics(PyObject *capsule) {
@@ -503,18 +791,47 @@ static PyObject *rebuild_orb_mask(PyObject *capsule, PyObject *arguments) {
 
 static PyMethodDef orb_mask_method = {"rebuild_orb_mask", rebuild_orb_mask, METH_VARARGS, NULL};
 
-PyObject *aos_ipad_graphics(int log) {
+// 光帶的桌面來源通常連續多幀相同。比對共享緩衝區的實際內容，只寫入有變動的列。
+static PyObject *stage_source_rows(PyObject *self, PyObject *args) {
+    Py_buffer source, target;
+    Py_ssize_t width, stride, height;
+    if (!PyArg_ParseTuple(args, "y*w*nnn", &source, &target, &width, &stride, &height)) return NULL;
+    Py_ssize_t changed = 0;
+    bool valid = width > 0 && stride >= width && height > 0 && source.len >= width &&
+                 height - 1 <= (source.len - width) / stride && height <= target.len / width &&
+                 ((uintptr_t)source.buf + source.len <= (uintptr_t)target.buf ||
+                  (uintptr_t)target.buf + target.len <= (uintptr_t)source.buf);
+    if (valid) {
+        for (Py_ssize_t y = 0; y < height; y++) {
+            const uint8_t *from = (const uint8_t *)source.buf + y * stride;
+            uint8_t *to = (uint8_t *)target.buf + y * width;
+            if (memcmp(from, to, width) != 0) {
+                memcpy(to, from, width);
+                changed++;
+            }
+        }
+    }
+    PyBuffer_Release(&target);
+    PyBuffer_Release(&source);
+    if (!valid) Py_RETURN_NONE;
+    return PyLong_FromSsize_t(changed);
+}
+
+static PyMethodDef stage_method = {"stage_source_rows", stage_source_rows, METH_VARARGS, NULL};
+
+PyObject *aos_metal_graphics(int log) {
     const char *software = getenv("AGENTICOS_SOFTWARE_GRAPHICS");
     if (software && !strcmp(software, "1")) Py_RETURN_NONE;
     @autoreleasepool {
         AOSGraphics *graphics = [AOSGraphics new];
         graphics.log = log;
+        const char *sync = getenv("AGENTICOS_SYNC_METAL_COMPOSITION");
+        graphics.allowAsync = !(sync && !strcmp(sync, "1"));
         graphics.device = MTLCreateSystemDefaultDevice();
-        id<MTLFunction> shader = [[graphics.device newDefaultLibrary] newFunctionWithName:@"compose_agenticos"];
-        if (!shader) Py_RETURN_NONE;
-        graphics.pipeline = [graphics.device newComputePipelineStateWithFunction:shader error:NULL];
+        graphics.pipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos");
         graphics.queue = [graphics.device newCommandQueue];
         if (!graphics.pipeline || !graphics.queue) Py_RETURN_NONE;
+        graphics.ribbonGroupRows = MIN((NSUInteger)16, graphics.pipeline.maxTotalThreadsPerThreadgroup / 8);
         void *handle = (__bridge_retained void *)graphics;
         PyObject *capsule = PyCapsule_New(handle, "AgenticOS.MetalComposition", destroy_graphics);
         if (!capsule) {
@@ -525,7 +842,12 @@ PyObject *aos_ipad_graphics(int log) {
         PyObject *blitter = PyCFunction_NewEx(&blit_method, capsule, NULL);
         PyObject *damage = PyCFunction_NewEx(&damage_method, NULL, NULL);
         PyObject *mask = PyCFunction_NewEx(&orb_mask_method, capsule, NULL);
-        PyObject *callbacks = callable && blitter && damage && mask ? PyTuple_Pack(4, callable, blitter, damage, mask) : NULL;
+        PyObject *allocator = PyCFunction_NewEx(&allocate_method, capsule, NULL);
+        PyObject *stage = PyCFunction_NewEx(&stage_method, NULL, NULL);
+        PyObject *callbacks = callable && blitter && damage && mask && allocator && stage
+            ? PyTuple_Pack(6, callable, blitter, damage, mask, allocator, stage) : NULL;
+        Py_XDECREF(stage);
+        Py_XDECREF(allocator);
         Py_XDECREF(callable);
         Py_XDECREF(blitter);
         Py_XDECREF(damage);
@@ -535,17 +857,30 @@ PyObject *aos_ipad_graphics(int log) {
     }
 }
 
-void aos_ipad_graphics_report(PyObject *callbacks) {
+void aos_metal_graphics_report(PyObject *callbacks) {
     if (!PyTuple_Check(callbacks) || !PyTuple_Size(callbacks)) return;
     PyObject *composeCallback = PyTuple_GET_ITEM(callbacks, 0);
     PyObject *capsule = PyCFunction_GetSelf(composeCallback);
     AOSGraphics *graphics = capsule
         ? (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition") : nil;
     if (!graphics) return;
-    dprintf(graphics.log, "ipad_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f\n",
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f ribbon_compositions=%llu\n",
             (unsigned long long)graphics.frames, (unsigned long long)graphics.animationFrames,
-            (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000);
-    dprintf(graphics.log, "ipad_native_orb_blit frames=%llu ribbon_frames=%llu cpu_ms=%.3f\n",
+            (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000,
+            (unsigned long long)graphics.ribbonCompositions);
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition_async submissions=%llu\n", (unsigned long long)graphics.asynchronousFrames);
+    if (graphics.themeBackdrops || graphics.themeShadows || graphics.themeWallpapers)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_backdrops=%llu shadows=%llu wallpapers=%llu\n",
+                (unsigned long long)graphics.themeBackdrops,(unsigned long long)graphics.themeShadows,
+                (unsigned long long)graphics.themeWallpapers);
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer allocations=%llu shared_bindings=%llu temporary_bindings=%llu\n",
+            (unsigned long long)graphics.transferBuffers, (unsigned long long)graphics.transferBindings,
+            (unsigned long long)graphics.temporaryBindings);
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_batch batches=%llu regions=%llu shared=%llu\n",
+            (unsigned long long)graphics.batches, (unsigned long long)graphics.batchRegions,
+            (unsigned long long)graphics.sharedBatches);
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_native_orb_blit frames=%llu ribbon_frames=%llu cpu_ms=%.3f\n",
             (unsigned long long)graphics.cpuBlits, (unsigned long long)graphics.ribbonFrames,
             graphics.cpuBlitNS / 1000000.0);
 }
+#endif

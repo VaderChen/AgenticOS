@@ -4,6 +4,8 @@
 
 struct ControlRect;
 struct ControlRect network_lookup_link(struct ControlRect card);
+bool network_gateway_result(const char *gateway,char *text,unsigned size);
+void network_lookup_gateway(const char *gateway);
 void network_lookup_open(void);
 void network_lookup_close(void);
 void network_lookup_draw(int w, int h);

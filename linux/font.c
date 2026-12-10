@@ -215,6 +215,29 @@ void linux_blend_glyph_span(uint32_t *pixels, const uint8_t *alpha, unsigned cou
   }
 }
 
+/* 呼叫端已核對裁切及底圖，透明像素須保留完整的舊值。 */
+void linux_blend_bitmap_pixels(uint32_t *pixels,const uint8_t *alpha,unsigned w,unsigned h,
+                               unsigned stride,unsigned pitch,uint32_t solid) {
+  const uint32_t lanes=0x00ff00ffu;
+  const uint32_t output_mask=solid>>24 ? UINT32_MAX : 0xffffffu;
+  for (unsigned y=0; y<h; ++y) {
+    uint32_t *row=pixels+(size_t)y*stride;
+    const uint8_t *mask=alpha+(size_t)y*pitch;
+    for (unsigned x=0; x<w; ++x) {
+      unsigned a=mask[x];
+      if (!a) continue;
+      if (a==255) {
+        row[x]=solid;
+        continue;
+      }
+      uint32_t old=row[x];
+      uint32_t rb=(old&lanes)*(255-a)+(solid&lanes)*a;
+      uint32_t ga=((old>>8)&lanes)*(255-a)+((solid>>8)&lanes)*a;
+      row[x]=(graphics_blend_channels(rb)|(graphics_blend_channels(ga)<<8))&output_mask;
+    }
+  }
+}
+
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style) {
   Glyph *g = lookup(cp, (unsigned)pixels);
   if (!g->advance)
@@ -223,6 +246,8 @@ int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels,
   if (g->state != RASTERIZED && !rasterize(g)) return 0;
   int left = x + g->x, top = baseline + g->y;
   if (!g->w) return 1;
+  if (!(style & (RT_ITALIC|RT_BOLD)) &&
+      linux_try_blend_bitmap(left,top,rgb,g->alpha,g->w,g->h,g->w)) return 1;
   for (int row = 0; row < g->h; row++) {
     const uint8_t *alpha = g->alpha + row * g->w;
     int start = left - (style & RT_ITALIC ? (g->y + row)/5 : 0);

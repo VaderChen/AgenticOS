@@ -85,6 +85,15 @@ impl<'a> Progress<'a> {
         self.active
     }
 
+    pub fn set_totals(&mut self, total: usize, size: u64) -> io::Result<()> {
+        self.total = total;
+        self.size = size;
+        if self.active {
+            self.publish()?;
+        }
+        Ok(())
+    }
+
     pub fn observe(&mut self, event: Event) -> io::Result<()> {
         self.observer()
             .map_or(Ok(()), |observer| observer.update(event))

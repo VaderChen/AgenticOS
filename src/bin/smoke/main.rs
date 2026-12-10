@@ -304,6 +304,8 @@ impl Probe {
             "中文輸入或工具回合未保存"
         );
         self.key_event("f8", b'F', "")?;
+        // 初始分類為已安裝，切換到全部後才能選到剛建立的套件。
+        self.key_event("left", b'F', "\t0\t0\t")?;
         self.key_event("ret", b'I', "agent.check")?;
         self.key_event("ret", b'L', "agent.check")?;
         self.key_event("ret", b'W', "up")?;
@@ -356,7 +358,8 @@ impl Probe {
     }
     fn enter_advanced(&mut self) -> Result<()> {
         self.q.key("f10")?;
-        self.q.key("down")?;
+        // 選單開啟時焦點在目前的外觀，第一個外觀的上一列為助理模式。
+        self.q.key("up")?;
         self.key_event("ret", b'@', "advanced")?;
         ensure!(self.desktop()?.advanced_home, "未記住桌面模式");
         Ok(())

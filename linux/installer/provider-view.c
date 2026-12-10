@@ -24,7 +24,7 @@ enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
-                 RUNTIME_STATUS, API_STATUS, API_ON, API_OFF, API_KEY };
+                 RUNTIME_STATUS, STRATA_ON, STRATA_OFF, API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
        LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
 struct LocalChoice {
@@ -53,6 +53,7 @@ static int channel = -1, kind = -1, active_kind = -1;
 static unsigned retained;
 static char cache_endpoint[65];
 static bool cache_routing;
+static bool strata_focus;
 static bool local_api_focus, api_ready, api_enabled, api_listening;
 static enum ApiControl api_control;
 static char api_url[64], api_key[65];
@@ -106,6 +107,7 @@ static void reset(void) {
   retained = 0;
   cache_endpoint[0] = 0;
   cache_routing = false;
+  strata_focus = false;
   local_api_focus = api_ready = api_enabled = api_listening = false;
   api_control = API_TOGGLE;
   api_url[0] = 0;
@@ -119,7 +121,7 @@ static void reset(void) {
 }
 bool provider_close(void) {
   if (op == INSTALL_LOCAL || op == SAVE || op == ACTIVATE || op == CACHE_ROUTING ||
-      op == API_ON || op == API_OFF)
+      op == STRATA_ON || op == STRATA_OFF || op == API_ON || op == API_OFF)
     return false;
   if (first_boot)
     unlink(LOCAL_AI_OFFER);
@@ -159,6 +161,13 @@ static void start(enum Operation task) {
     if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0)
       _exit(127);
     close(pair[1]);
+    if (task == STRATA_ON || task == STRATA_OFF) {
+      int sink = open("/dev/null", O_WRONLY);
+      if (sink >= 0) { dup2(sink, STDOUT_FILENO); close(sink); }
+      execl("/usr/local/sbin/agenticos-strata", "agenticos-strata",
+            task == STRATA_ON ? "on" : "off", (char *)NULL);
+      _exit(127);
+    }
     if (task >= API_STATUS) {
       const char *action = task == API_ON ? "on" : task == API_OFF ? "off" :
                            task == API_KEY ? "key" : "status";
@@ -473,7 +482,7 @@ static int choice_y(int i) {
 }
 static void enter_provider(void) {
   page = kind == LOCAL_LLM ? LOCAL_AI : CREDENTIALS;
-  local_api_focus = false;
+  strata_focus = local_api_focus = false;
   error = 0;
   phase = 0;
   percent = -1;
@@ -557,7 +566,7 @@ static struct ControlRect navigation_button(int h) {
 }
 static bool navigation_visible(void) {
   return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
-         op != API_ON && op != API_OFF &&
+         op != STRATA_ON && op != STRATA_OFF && op != API_ON && op != API_OFF &&
          !(page == LOCAL_AI && phase == T_local_ai_ready);
 }
 static void navigate_back(void) {
@@ -592,6 +601,28 @@ static void navigate_back(void) {
 }
 static struct ControlRect model_page_button(int w,bool next) {
   return (struct ControlRect){next ? w-60 : 20,TOP+ROWS*PITCH,40,36};
+}
+static bool strata_visible(void) {
+  if (page != LOCAL_AI || live || !local_count || op == INSTALL_LOCAL ||
+      access("/usr/local/sbin/agenticos-strata", X_OK) != 0) return false;
+  const char *id = local_models[local_index].id;
+  if (strcmp(id, "inkling-2-mini") && strcmp(id, "qwen4-35b-a3b")) return false;
+  char active[48] = "";
+  FILE *file = fopen("/var/lib/agenticos-local-ai/model-id", "r");
+  if (!file) return false;
+  bool match = fscanf(file, "%47s", active) == 1 && !strcmp(id, active);
+  fclose(file);
+  return match && (!access("/dev/nvidia-uvm", F_OK) || !access("/dev/kfd", F_OK));
+}
+static bool strata_enabled(void) {
+  char path[128];
+  snprintf(path, sizeof path, "/etc/agenticos-local-ai/engines/%s", local_models[local_index].id);
+  return access(path, F_OK) == 0;
+}
+static struct ControlRect strata_switch(int w, int h) {
+  int width = w - 222;
+  if (width > 174) width = 174;
+  return (struct ControlRect){60,h-46,width > 0 ? width : 0,36};
 }
 static bool api_entry_visible(void) {
   return page == LOCAL_AI && !live && op != INSTALL_LOCAL;
@@ -637,6 +668,7 @@ static struct ControlRect api_key_button(int w) {
   return control_quick_button(w-60,182);
 }
 static void api_open(void) {
+  strata_focus = false;
   page = LOCAL_API;
   local_api_focus = true;
   api_ready = api_enabled = api_listening = false;
@@ -804,8 +836,11 @@ void provider_draw(int w, int h) {
   }
   if (error)
     label(22, footer - 34, tr(error), INK, 1, w - 24);
-  if (op == SAVE || op == ACTIVATE || op == STATUS || op == CACHE_ROUTING)
+  if (op == SAVE || op == ACTIVATE || op == STATUS || op == CACHE_ROUTING || op == STRATA_ON || op == STRATA_OFF)
     linux_activity(w - 55, 20, ACCENT);
+  if (strata_visible())
+    control_switch_row(strata_switch(w,h), "Strata", strata_enabled(),
+                       strata_focus && op == IDLE);
   if (cache_switch_visible())
     control_switch_row(cache_switch_box(w,h),tr(T_provider_cache_routing),cache_routing,
                        choice_focus == choice_count());
@@ -843,7 +878,11 @@ bool provider_tap(int x, int y, int w, int h) {
   if (y >= h - 46 && y < h - 10) {
     if (navigation_visible() && control_contains(navigation_button(h),x,y))
       navigate_back();
-    else if (op == IDLE && cache_switch_visible() && control_contains(cache_switch_box(w,h),x,y)) {
+    else if (op == IDLE && strata_visible() && control_contains(strata_switch(w,h),x,y)) {
+      strata_focus = true;
+      local_api_focus = false;
+      start(strata_enabled() ? STRATA_OFF : STRATA_ON);
+    } else if (op == IDLE && cache_switch_visible() && control_contains(cache_switch_box(w,h),x,y)) {
       choice_focus = choice_count();
       start(CACHE_ROUTING);
     }
@@ -882,7 +921,7 @@ bool provider_tap(int x, int y, int w, int h) {
       int index = local_offset + (y - LOCAL_TOP) / PITCH;
       if (index < local_count && (y - LOCAL_TOP) % PITCH < PITCH - 3) {
         local_index = index;
-        local_api_focus = false;
+        strata_focus = local_api_focus = false;
         phase = 0;
       }
     } else if (page == MODEL && !manual) {
@@ -955,6 +994,15 @@ bool provider_key(unsigned keycode, bool down) {
     start(RUNTIME_STATUS);
   } else if (runtime_visible() && runtime_pid && keycode == KEY_F6) {
     open_runtime_gpu();
+  } else if (strata_visible() && strata_focus &&
+             (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE)) {
+    start(strata_enabled() ? STRATA_OFF : STRATA_ON);
+  } else if (strata_visible() && keycode == KEY_TAB && local_api_focus) {
+    local_api_focus = false;
+    strata_focus = true;
+  } else if (strata_focus && keycode == KEY_TAB) {
+    strata_focus = false;
+    local_index = local_offset = 0;
   } else if (api_entry_visible() && keycode == KEY_TAB &&
              (phase == T_local_ai_ready || local_api_focus || local_index + 1 >= local_count)) {
     local_api_focus = !local_api_focus;
@@ -983,7 +1031,7 @@ bool provider_key(unsigned keycode, bool down) {
              (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN)) {
     local_index = (local_index + (keycode == KEY_UP ? local_count - 1 : 1)) % local_count;
     local_offset = local_index / ROWS * ROWS;
-    local_api_focus = false;
+    strata_focus = local_api_focus = false;
     phase = 0;
   } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary())
     primary_action();

@@ -284,6 +284,7 @@ dock_left	Left	左側	左	왼쪽
 dock_top	Top	上方	上	위쪽
 dock_right	Right	右側	右	오른쪽
 dock_bottom	Bottom	下方	下	아래쪽
+dock_theme	Follow theme	依主題	テーマに合わせる	테마 따르기
 dock_save_error	Could not save Dock settings.	無法儲存 Dock 設定。	Dock の設定を保存できませんでした。	Dock 설정을 저장할 수 없습니다.
 install	Install	安裝	インストール	설치
 uninstall	Uninstall	卸載	アンインストール	제거
@@ -451,6 +452,7 @@ world_clock_no_results	No matching time zones.	找不到符合的時區。	一�
 world_clock_full	Remove a city before adding another.	請先移除一個城市。	先に都市を一つ削除してください。	도시를 먼저 하나 제거하세요.
 world_clock_error	Could not read or update world clocks.	無法讀取或更新世界時鐘。	世界時計を読み込めないか、更新できませんでした。	세계 시계를 읽거나 업데이트할 수 없습니다.
 input_method	Input method	輸入方式	入力方式	입력 방식
+keyboard_settings	Keyboard	鍵盤	キーボード	키보드
 voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
 sys_language	System language	系統語言	システム言語	시스템 언어
@@ -775,7 +777,43 @@ monitor_value	Reading	讀值	測定値	측정값
 monitor_stale	Update failed. Showing the last reading.	更新失敗，顯示上次讀值	更新に失敗しました。前回の値を表示しています。	업데이트 실패. 이전 측정값을 표시합니다.
 home_mode	Home screen	主畫面	ホーム画面	홈 화면
 home_simple	Conversation mode	對話模式	会話モード	대화 모드
-home_advanced	Desktop mode	桌面模式	デスクトップモード	데스크톱 모드
+home_advanced	Assistant mode	助理模式	アシスタントモード	어시스턴트 모드
+home_desktop	Traditional desktop	傳統桌面	従来のデスクトップ	기존 데스크톱
+desktop_change_wallpaper	Change Wallpaper	更換桌布	壁紙を変更	배경 화면 변경
+desktop_open_folder	Open Desktop Folder	開啟桌面資料夾	デスクトップフォルダを開く	바탕 화면 폴더 열기
+theme_title	Themes	主題	テーマ	테마
+theme_presets	Complete themes	完整主題	テーマセット	테마 세트
+theme_drawing	Drawing & colors	繪圖配色	描画と配色	그리기 및 색상
+theme_assets	Assets	素材	素材	에셋
+theme_classic	Classic	經典操作	クラシック	클래식
+theme_workbench	Workbench	工作效率	ワークベンチ	워크벤치
+workbench_items	Desktop items	桌面項目	デスクトップ項目	바탕 화면 항목
+workbench_agent_title	AI Partner	AI 夥伴	AI パートナー	AI 파트너
+workbench_agent	Continue the current conversation	繼續目前的對話	現在の会話を続ける	현재 대화 이어가기
+workbench_plans	Review and manage plans	查看與管理計畫	計画を確認・管理	계획 확인 및 관리
+workbench_recent	Reopen a recent file	重新開啟最近的檔案	最近のファイルを開く	최근 파일 다시 열기
+workbench_clipboard	Find and reuse copied items	查找與重用剪貼內容	コピーした項目を再利用	복사한 항목 찾아 다시 사용
+theme_widgets	Desktop widgets	桌面小工具	デスクトップウィジェット	바탕 화면 위젯
+workbench_recent_title	Recent files	最近開啟的檔案	最近使ったファイル	최근 파일
+workbench_clock_title	Clock	時鐘	時計	시계
+workbench_device_title	Battery or volume	電池或音量	バッテリーまたは音量	배터리 또는 음량
+theme_studio	Studio	美術設計	スタジオ	스튜디오
+theme_midnight	Nexus	極客生活	ネクサス	넥서스
+desktop_daily_hub	Daily Workspace	每日工作台	デイリーワークスペース	데일리 워크스페이스
+desktop_command_center	Command Center	指揮中心	コマンドセンター	커맨드 센터
+desktop_quick_controls	Quick Controls	快速控制	クイック操作	빠른 제어
+desktop_studio_board	Studio Board	創作畫板	スタジオボード	스튜디오 보드
+desktop_color_workshop	Color Workshop	色彩工坊	カラーワークショップ	컬러 워크숍
+desktop_creative_advisor	Creative Advisor	創意顧問	クリエイティブ顧問	크리에이티브 어드바이저
+desktop_reference_drawer	Reference Drawer	參考抽屜	リファレンス	레퍼런스 드로어
+desktop_nexus_topology	ACTIVE TOPOLOGY	核心拓撲	アクティブトポロジ	액티브 토폴로지
+desktop_nexus_stream	KERNEL STREAM	核心項目流	カーネルストリーム	커널 스트림
+desktop_nexus_shell	SHELL ROUTER	指令路由	シェルルーター	셸 라우터
+theme_effects	Visual effects	視覺特效	視覚効果	시각 효과
+theme_translucency	Translucency	半透明	半透明	반투명
+theme_shadow	Shadows	陰影	影	그림자
+theme_glass	Frosted glass	磨砂玻璃	すりガラス	서리 유리
+theme_save_error	Could not save the theme.	無法儲存主題。	テーマを保存できませんでした。	테마를 저장할 수 없습니다.
 home_appearance	Conversation appearance	對話外觀	会話の外観	대화 화면 스타일
 home_light_ribbon	Light ribbon	流光字幕	光のリボンと字幕	빛의 리본 자막
 home_large_text	Large text	大字對話	大きな文字	큰 글자
@@ -797,7 +835,11 @@ display_text_preview	Preview	預覽	プレビュー	미리 보기
 display_text_example	Sample text	範例文字	サンプル文字	샘플 문장
 display_text_save_failed	Could not confirm the text size was saved.	未能確認字型大小已儲存。	文字サイズの保存を確認できませんでした。	글자 크기가 저장되었는지 확인할 수 없습니다.
 wallpaper_title	Wallpaper	桌布	壁紙	배경 화면
+wallpaper_motion	Animate wallpaper	播放動態桌布	壁紙を動かす	움직이는 배경 화면 재생
 wallpaper_choose	Choose an image	選擇圖片	画像を選択	이미지 선택
+wallpaper_video	Animated wallpaper	動態桌布	動く壁紙	움직이는 배경 화면
+wallpaper_paused	Animated wallpaper paused	動態桌布已暫停	動く壁紙を一時停止しました	움직이는 배경 화면 일시 정지
+wallpaper_needs_media	Install the media component	安裝媒體播放元件	メディア再生をインストール	미디어 재생 구성 요소 설치
 wallpaper_fill	Fill screen	填滿螢幕	画面いっぱいに表示	화면 채우기
 wallpaper_fit	Fit entire image	顯示完整圖片	画像全体を表示	이미지 전체 맞춤
 wallpaper_reset	Restore default wallpaper	還原預設桌布	既定の壁紙に戻す	기본 배경 화면 복원
@@ -922,6 +964,7 @@ delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊�
 cancel_action	Cancel	取消	キャンセル	취소
 window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 전환
 window_switcher_close	Close window switcher	關閉視窗切換器	ウィンドウ切り替えを閉じる	창 전환 닫기
+window_locker	Window Locker	儲物櫃	ウィンドウ収納庫	창 보관함
 window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
 window_resize	Resize Window	調整視窗大小	ウィンドウのサイズを変更	창 크기 조정
 window_maximize	Maximize	最大化	最大化	최대화
@@ -1216,6 +1259,12 @@ files_checksum_invalid	Enter 64 hexadecimal characters.	請輸入 64 個十六�
 files_checksum_copy	Copy checksum	複製校驗值	チェックサムをコピー	체크섬 복사
 files_checksum_copied	Checksum copied.	已複製校驗值。	チェックサムをコピーしました。	체크섬을 복사했습니다.
 files_verify_manifest	Verify SHA-256 manifest	驗證 SHA-256 清單	SHA-256 一覧を検証	SHA-256 목록 검증
+files_create_manifest	Create SHA-256 manifest	建立 SHA-256 清單	SHA-256 一覧を作成	SHA-256 목록 만들기
+files_manifest_creating	Creating SHA-256 manifest…	正在建立 SHA-256 清單…	SHA-256 一覧を作成中…	SHA-256 목록 만드는 중…
+files_manifest_created	SHA-256 manifest saved.	已儲存 SHA-256 清單。	SHA-256 一覧を保存しました。	SHA-256 목록을 저장했습니다.
+files_manifest_empty	The selection contains no regular files.	選取的項目中沒有一般檔案。	選択した項目に通常ファイルがありません。	선택한 항목에 일반 파일이 없습니다.
+files_manifest_limit	The selection exceeds the manifest limits.	選取的項目超過清單大小或項目上限。	選択した項目が一覧のサイズまたは件数の上限を超えています。	선택한 항목이 목록 크기 또는 개수 한도를 초과했습니다.
+files_manifest_kind	The selection contains a link, special file or another mount.	選取的項目含連結、特殊檔案或其他掛載點。	選択した項目にリンク、特殊ファイル、または別のマウントがあります。	선택한 항목에 링크, 특수 파일 또는 다른 마운트가 있습니다.
 files_manifest_checking	Verifying · %llu / %llu	驗證中 · %llu / %llu	検証中 · %llu / %llu	검증 중 · %llu / %llu
 files_manifest_summary	%llu matched · %llu differ · %llu unverified	%llu 項相符 · %llu 項不符 · %llu 項未驗證	%llu 件一致 · %llu 件不一致 · %llu 件未検証	%llu개 일치 · %llu개 불일치 · %llu개 미검증
 files_manifest_mismatch	Hash differs	雜湊不符	ハッシュ不一致	해시 불일치
@@ -2612,3 +2661,33 @@ files_view_list	Show as list	切換為詳細清單	リスト表示に切り替�
 exit_fullscreen	Exit full screen	離開全螢幕	フルスクリーンを終了	전체 화면 종료
 ota_staged	Update downloaded	更新已下載	更新をダウンロードしました	업데이트를 다운로드했습니다
 ota_staged_note	Restart to install the downloaded update.	重新開機即可安裝已下載的更新。	ダウンロードした更新をインストールするには再起動してください。	다운로드한 업데이트를 설치하려면 다시 시작하세요.
+quick_ask	Quick ask	快速詢問	クイック質問	빠른 질문
+files_quick_access	Quick access	快速存取	クイックアクセス	빠른 접근
+files_computer	This computer	本機與位置	このコンピューター	내 컴퓨터
+files_items_count	%zu items	%zu 個項目	%zu 項目	항목 %zu개
+files_view_small	Small icons	小圖示	小アイコン	작은 아이콘
+files_view_large	Large icons	大圖示	大アイコン	큰 아이콘
+files_view_rows	List	列表	リスト	목록
+net_details	Connection details	連線詳細資訊	接続の詳細	연결 세부 정보
+net_nearby_empty	No nearby networks found	未找到附近的網路	近くのネットワークが見つかりません	주변 네트워크 없음
+net_connections	Network connections	網路與連線	ネットワーク接続	네트워크 연결
+net_hardware_address	MAC address	MAC 位址	MAC アドレス	MAC 주소
+net_link_speed	Link speed	連線速率	リンク速度	링크 속도
+net_subnet	Subnet mask	子網路遮罩	サブネットマスク	서브넷 마스크
+wifi_automatic	Connect automatically	自動連線	自動接続	자동 연결
+wifi_show_key	Show password	顯示密碼	パスワードを表示	비밀번호 표시
+wifi_hide_key	Hide password	隱藏密碼	パスワードを隠す	비밀번호 숨기기
+wifi_connection_test	Connection & test	連線與測試	接続とテスト	연결 및 테스트
+wifi_selected	Selected	已選取	選択中	선택됨
+wifi_remembered	Saved	已儲存	保存済み	저장됨
+wifi_secured	Secured	安全網路	保護されたネットワーク	보안 네트워크
+wifi_open_network	Open network	開放網路	オープンネットワーク	개방형 네트워크
+wifi_testing	Testing…	測試中…	テスト中…	테스트 중…
+assistant_name	AgenticOS Assistant	AgenticOS 助理	AgenticOS アシスタント	AgenticOS 도우미
+chat_current	Current conversation	目前的對話	現在の会話	현재 대화
+chat_start_summary	Summarize notes	摘要筆記	メモを要約	메모 요약
+chat_start_plan	Plan a task	規劃工作	タスクを計画	작업 계획
+chat_prompt_summary	Help me summarize these notes:	請幫我整理以下筆記的重點：	次のメモの要点をまとめてください：	다음 메모의 핵심을 요약해 주세요:
+chat_prompt_plan	Help me break this task into steps:	請幫我把這項工作拆成步驟：	次の作業を手順に分けてください：	다음 작업을 단계별로 나누어 주세요:
+net_advanced_menu	Advanced options	進階功能	詳細オプション	고급 기능
+chat_new_short	New	新增	新規	새 대화

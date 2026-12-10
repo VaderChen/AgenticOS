@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
-from panel_driver import build as build_panel_driver, fingerprint as panel_fingerprint
+from panel_driver import build as build_driver, fingerprint as panel_fingerprint
 
 
 def digest(path):
@@ -69,8 +69,9 @@ def build(kit):
                     target = staging / alias
                     target.parent.mkdir(exist_ok=True, parents=True)
                     shutil.copyfile(first, target)
-        driver = build_panel_driver(kit, staging / "lib/libdrm.so.2")
-        shutil.copyfile(driver, staging / "lib/libvulkan_virtio.so")
+        for zink in (False, True):
+            for name, product in build_driver(kit, staging / "lib", zink=zink).items():
+                shutil.copyfile(product, staging / name)
         (staging / "panel-wsi").write_text("1\n")
         with (temp / "runtime").open("wb") as output, gzip.GzipFile(fileobj=output, mode="wb", mtime=0, compresslevel=4) as gz:
             with tarfile.open(fileobj=gz, mode="w|") as tar:

@@ -22,9 +22,8 @@ enum WinId {
   WIN_SCREENSHOT, WIN_VIDEO, WIN_FILE_PICKER, WIN_APP_REVIEW, WIN_TEXT_EDITOR, WIN_MEDIA,
   WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_DOCK, WIN_REPLY_QUESTION,
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
-  WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_KEY_REPEAT, WIN_STARTUP_APPS,
-  WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_SLOW_KEYS, WIN_BOUNCE_KEYS,
-  WIN_STICKY_KEYS, WIN_COUNT,
+  WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_STARTUP_APPS,
+  WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
@@ -43,6 +42,7 @@ struct Window {
 };
 struct ControlRect;
 enum { WINDOWS_REPLY_LIMIT = 2048 };
+void windows_receive_message(uint32_t topic,uint64_t changed);
 void windows_size(int width, int height);
 int windows_width(void);
 int windows_height(void);
@@ -80,8 +80,20 @@ bool windows_place_key(unsigned key, bool down);
 bool windows_splitting(void);
 bool windows_split_key(unsigned key,bool down,bool fine);
 bool windows_desktop_showing(void);
+bool windows_cover_half(int width,int height);
+void windows_locker_close(void);
+bool windows_locker_overlay(int x,int y);
+unsigned windows_locker_hint(int x,int y,struct ControlRect *target);
+bool windows_locker_tap(int x,int y);
+bool windows_locker_scroll(int x,int y,int lines);
+bool windows_locker_motion(int y,bool down);
+bool windows_locker_key(unsigned key,bool down,bool reverse);
+bool windows_locker_animating(void);
+void windows_locker_tick(uint64_t now);
 bool windows_desktop_available(void);
 void windows_desktop_toggle(void);
+void windows_desktop_restore(void);
+void windows_reveal_conversation(void);
 bool windows_switcher_available(void);
 bool windows_switcher_active(void);
 void windows_switcher_open(bool hold_alt, bool reverse);
@@ -95,3 +107,5 @@ void windows_switcher_hover(int x, int y);
 bool windows_switcher_motion(int y, bool down);
 void windows_switcher_tick(uint64_t now);
 void rounded(int x, int y, int w, int h, int radius, unsigned color);
+/* opaque 指定稍後會被不透明內容覆蓋的區域，座標與圓角矩形相同。 */
+void rounded_behind(int x, int y, int w, int h, int radius, unsigned color, const struct ControlRect *opaque);

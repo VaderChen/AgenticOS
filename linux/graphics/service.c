@@ -36,6 +36,40 @@ static int orb_smoke(struct Gpu *g,struct PixelFormat format) {
   printf("orb_native_aa=%d/64 samples_at_edge=4\n",varied);
   return 0;
 }
+static int theme_effects_smoke(struct Gpu *g,struct PixelFormat format) {
+  uint32_t source[16], output[4];
+  for (unsigned i=0; i<16; ++i) source[i] = i%4 < 2 ? 0 : 0xffffff;
+  const uint32_t expected[] = {0x2a6b2a,0x559555,0x2a6b2a,0x559555};
+  struct FrameSpec backdrop = {.sw=4,.sh=4,.dw=2,.dh=2,.w=2,.h=2,.format=format,
+       .layer_rgba=GFX_THEME_BACKDROP,.orb={.level=128,.left=0x008000}};
+  if (!gpu_compose(g,&backdrop,source,output) || memcmp(output,expected,sizeof expected))
+    return 20;
+  enum { RADIUS=12, SIDE=RADIUS+GFX_THEME_SHADOW_SPREAD+1 };
+  uint32_t shadow[SIDE*SIDE];
+  struct FrameSpec corner = {.sw=1,.sh=1,.dw=SIDE,.dh=SIDE,.w=SIDE,.h=SIDE,.format=format,
+       .layer_rgba=GFX_THEME_SHADOW,.orb={.level=RADIUS}};
+  if (!gpu_compose(g,&corner,source,shadow) || shadow[0] || shadow[SIDE*SIDE-1] != 42 ||
+      shadow[(SIDE-1)*SIDE+3] == 0 || shadow[(SIDE-1)*SIDE+3] >= 42)
+    return 21;
+  enum { W=GFX_THEME_WALLPAPER_WIDTH, H=GFX_THEME_WALLPAPER_HEIGHT };
+  uint32_t *frames = malloc(2*W*H*sizeof *frames);
+  if (!frames) return 22;
+  struct FrameSpec wallpaper = {.sw=1,.sh=1,.dw=W,.dh=H,.w=W,.h=H,.format=format,
+       .layer_rgba=GFX_THEME_WALLPAPER,.orb={.left=0x557c9e,.middle=0xb8c9d1,.right=0xe9f5ff}};
+  bool animated = true;
+  for (unsigned style=0; style<GFX_THEME_WALLPAPER_STYLES && animated; ++style) {
+    wallpaper.orb.level = style;
+    wallpaper.orb.tick = 0;
+    animated = gpu_compose(g,&wallpaper,source,frames);
+    wallpaper.orb.tick = 6000;
+    animated = animated && gpu_compose(g,&wallpaper,source,frames+W*H) &&
+               memcmp(frames,frames+W*H,W*H*sizeof *frames) != 0;
+  }
+  free(frames);
+  if (!animated) return 22;
+  printf("theme_effects=backdrop+shadow animated_wallpapers=%d/%d\n",GFX_THEME_WALLPAPER_STYLES,GFX_THEME_WALLPAPER_STYLES);
+  return 0;
+}
 /* 同一組著色器和佇列同時驗證面板旋轉及遮蔽順序。 */
 static int smoke(struct Gpu *g) {
   struct FrameSpec f = {
@@ -72,6 +106,8 @@ static int smoke(struct Gpu *g) {
     return 19;
   int orb=orb_smoke(g,f.format);
   if(orb)return orb;
+  int theme = theme_effects_smoke(g,f.format);
+  if (theme) return theme;
   struct Vertex triangles[] = {{-.8f, -.8f, .2f, {220, 36, 84, 255}},
                                {.8f, -.8f, .2f, {220, 36, 84, 255}},
                                {0, .8f, .2f, {220, 36, 84, 255}},
@@ -97,7 +133,10 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_LARGE_BATCH_BYTE, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_THEME_ART_BYTE-1, "%s", gpu_name(g));
+  reply.device[GFX_THEME_ART_BYTE] = (char)GFX_EXTENSION_THEME_ART;
+  reply.device[GFX_THEME_WALLPAPER_BYTE] = (char)GFX_EXTENSION_THEME_WALLPAPER;
+  reply.device[GFX_THEME_EFFECTS_BYTE] = (char)GFX_EXTENSION_THEME_EFFECTS;
   reply.device[GFX_LARGE_BATCH_BYTE] = (char)GFX_EXTENSION_LARGE_BATCH;
   reply.device[GFX_PACKED_OUTPUT_BYTE] = (char)GFX_EXTENSION_PACKED_OUTPUT;
   reply.device[GFX_EXACT_SOURCE_BYTE] = (char)GFX_EXTENSION_EXACT_SOURCE;
@@ -133,6 +172,9 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     if (bytes != sizeof r)
       return 2;
     const struct FrameSpec *f = &r.frame;
+    if ((f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
+        (r.op != GFX_COMPOSE || r.count || !graphics_theme_effect_frame(f)))
+      return 2;
     unsigned pixel_bytes = graphics_output_pixel_bytes(f->layer_rgba);
     if (!graphics_extent(f->dw, f->dh) ||
         (graphics_layer_start(f->layer_rgba) && r.op != GFX_UI_TILE) ||

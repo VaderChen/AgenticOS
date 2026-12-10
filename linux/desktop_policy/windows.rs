@@ -1,0 +1,185 @@
+use super::Rect;
+use core::ffi::{CStr, c_char};
+
+#[repr(C)]
+pub struct Geometry {
+    frame: Rect,
+    min_w: i32,
+    min_h: i32,
+}
+
+#[derive(Clone, Copy)]
+enum Anchor {
+    Left(i32),
+    Right(i32),
+    Center,
+}
+
+use Anchor::{Center, Left, Right};
+
+struct Rule {
+    size: (i32, i32),
+    minimum: (i32, i32),
+    horizontal: Anchor,
+    top: Option<i32>,
+}
+
+impl Rule {
+    fn panel(w: i32, h: i32) -> Self {
+        Self {
+            size: (w, h),
+            minimum: (w, h),
+            horizontal: Right(72),
+            top: Some(12),
+        }
+    }
+
+    fn minimum(mut self, w: i32, h: i32) -> Self {
+        self.minimum = (w, h);
+        self
+    }
+
+    fn anchor(mut self, horizontal: Anchor, top: Option<i32>) -> Self {
+        self.horizontal = horizontal;
+        self.top = top;
+        self
+    }
+
+    fn fit(self, area: Rect) -> Geometry {
+        let w = self.size.0.max(1).min(area.w.max(1));
+        let h = self.size.1.max(1).min(area.h.max(1));
+        let dx = (area.w - w).max(0);
+        let dy = (area.h - h).max(0);
+        let x = match self.horizontal {
+            Left(gap) => gap,
+            Right(gap) => dx - gap,
+            Center => dx / 2,
+        };
+        Geometry {
+            frame: Rect {
+                x: area.x + x.clamp(0, dx),
+                y: area.y + self.top.unwrap_or(dy / 2).clamp(0, dy),
+                w,
+                h,
+            },
+            min_w: self.minimum.0.clamp(1, w),
+            min_h: self.minimum.1.clamp(1, h),
+        }
+    }
+}
+
+fn rule(key: &[u8], area: Rect) -> Rule {
+    let panel = Rule::panel;
+    let dialog = |w, h| panel(w, h).anchor(Center, None);
+    let inset = |w: i32, h: i32| panel(w.min(area.w - 24), h.min(area.h - 24));
+    let work = || {
+        panel(area.w - 88, area.h - 68)
+            .minimum(590, 398)
+            .anchor(Left(44), Some(24))
+    };
+    match key {
+        b"wifi" => panel(
+            (area.w * 3 / 5).clamp(590, 760),
+            (area.h * 2 / 3).clamp(432, 548),
+        )
+        .minimum(590, 398)
+        .anchor(Right(12), Some(8)),
+        b"files" => panel(
+            (area.w * 5 / 6).clamp(720, 1180),
+            (area.h * 5 / 6).clamp(470, 820),
+        )
+        .minimum(540, 358)
+        .anchor(Center, None),
+        b"settings" => panel(512, 468).anchor(Left(24), Some(12)),
+        b"about" => panel(340, 195).anchor(Left(24), Some(12)),
+        b"battery" => panel(340, 225),
+        b"voice" => panel(340, 365),
+        b"language" => panel(340, 240),
+        b"development" | b"software-update" => inset(540, 345).anchor(Center, None),
+        b"ai-provider" => inset(560, 400).anchor(Center, None),
+        b"power-actions" => dialog(340, 280),
+        b"installer" => work().minimum(624, 474),
+        b"vault" => work().minimum(864, 474),
+        b"browser" | b"app" | b"terminal" => work().minimum(340, 240),
+        b"text-editor" => work().minimum(423, 296),
+        b"apps" | b"console" | b"plans" | b"monitor" | b"hardware" | b"bluetooth" => work(),
+        b"tool-log" => inset(640, 440).minimum(460, 270).anchor(Center, None),
+        b"screenshot" => dialog(468, 412),
+        b"usage" => panel(456, 454),
+        b"global-memory" => inset(576, 436).minimum(400, 308),
+        b"account" => panel(440, 337),
+        b"display" => panel(562, 408),
+        b"mouse" => panel(440, 285),
+        b"mouse-keys" => panel(444, 368),
+        b"input" => inset(680, 426).minimum(410, 385).anchor(Center, Some(12)),
+        b"startup-apps" => panel(446, 434),
+        b"power-profile" => panel(460, 470),
+        b"audio-devices" => panel(484, 390).minimum(320, 232),
+        b"clock" => panel(460, 506)
+            .minimum(342, 354)
+            .anchor(Right(12), Some(12)),
+        b"dock-settings" => dialog(398, 324),
+        b"reply-question" => inset(560, 430).minimum(420, 280).anchor(Center, None),
+        b"video" => inset(760, 468).minimum(510, 430).anchor(Center, None),
+        b"media" => inset(760, 488).minimum(510, 340).anchor(Center, None),
+        b"vnc-share" => panel(560, 275).minimum(456, 260),
+        b"yourdesk-sharing" => panel(550, 340).minimum(420, 320),
+        b"vnc-viewer" | b"yourdesk" => panel(768, 540).minimum(400, 240),
+        b"quick-launch" => inset(592, 426).minimum(430, 300).anchor(Center, Some(12)),
+        b"notifications" => inset(430, 442)
+            .minimum(325, 225)
+            .anchor(Right(12), Some(12)),
+        b"clipboard-history" => inset(500, 420).minimum(398, 275).anchor(Center, Some(40)),
+        b"characters" => inset(610, 400).minimum(484, 276).anchor(Center, Some(28)),
+        b"calculator" => dialog(380, 448).minimum(330, 406),
+        b"color-meter" => dialog(430, 292).minimum(365, 268),
+        b"git-status" => panel(640, 454).minimum(480, 378),
+        b"print-center" => panel(580, 438).minimum(420, 310),
+        b"thread-options" => inset(440, 258).anchor(Center, Some(40)),
+        b"file-picker" => inset(660, 450).minimum(496, 340).anchor(Center, None),
+        b"file-transfers" => inset(520, 426).minimum(338, 258),
+        b"app-review" => inset(672, 346).minimum(584, 342).anchor(Center, None),
+        _ => panel(340, 195),
+    }
+}
+
+/// 呼叫端傳入視窗登錄表內的 NUL 結尾識別碼。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn desktop_window_geometry(key: *const c_char, area: Rect) -> Geometry {
+    let key = unsafe { CStr::from_ptr(key) }.to_bytes();
+    rule(key, area).fit(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dock_insets_and_small_workspaces() {
+        for area in [
+            Rect {
+                x: 65,
+                y: 32,
+                w: 1230,
+                h: 700,
+            },
+            Rect {
+                x: 8,
+                y: 16,
+                w: 176,
+                h: 130,
+            },
+        ] {
+            let wifi = rule(b"wifi", area).fit(area);
+            assert_eq!(
+                wifi.frame.x + wifi.frame.w,
+                area.x + area.w - 12.min(area.w - wifi.frame.w)
+            );
+            let files = rule(b"files", area).fit(area);
+            assert_eq!(files.frame.x, area.x + (area.w - files.frame.w) / 2);
+            for g in [wifi, files, rule(b"unknown", area).fit(area)] {
+                assert!(g.min_w <= g.frame.w && g.min_h <= g.frame.h);
+                assert!(g.frame.y >= area.y && g.frame.y + g.frame.h <= area.y + area.h);
+            }
+        }
+    }
+}

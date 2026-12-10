@@ -36,13 +36,13 @@ struct Layout<'a> {
     tabs: Vec<Tab<'a>>,
 }
 
-// AOF1/AOF2，分頁數、作用中的索引。AOF2 的旗標包含圖示檢視。
+// AOF2 加入大圖示，AOF3 加入小圖示。舊版記錄仍可載入。
 fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
     let (header, mut remaining) = bytes.split_at_checked(6).context("檔案分頁配置不完整")?;
     let count = usize::from(header[4]);
     let active = usize::from(header[5]);
     ensure!(
-        matches!(&header[..4], b"AOF1" | b"AOF2") && (1..=TABS).contains(&count) && active < count,
+        matches!(&header[..4], b"AOF1" | b"AOF2" | b"AOF3") && (1..=TABS).contains(&count) && active < count,
         "檔案分頁配置格式不符"
     );
     let mut tabs = Vec::with_capacity(count);
@@ -51,8 +51,12 @@ fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
             .split_at_checked(RECORD_BYTES)
             .context("檔案分頁記錄不完整")?;
         let flags = record[0];
-        let valid_flags = if header[3] == b'2' { 63 } else { 31 };
-        ensure!(flags & !valid_flags == 0, "檔案分頁設定無效");
+        let max_flags = match header[3] {
+            b'3' => 95,
+            b'2' => 63,
+            _ => 31,
+        };
+        ensure!(flags <= max_flags, "檔案分頁設定無效");
         let trash = flags & 16 != 0;
         let length = usize::from(u16::from_le_bytes(record[1..3].try_into()?));
         let (raw, rest) = tail
@@ -73,7 +77,11 @@ fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
             descending: flags & 4 != 0,
             show_hidden: flags & 8 != 0,
             scroll: u32::from_le_bytes(record[3..7].try_into()?),
-            presentation: if flags & 32 != 0 { "icons" } else { "list" },
+            presentation: match flags >> 5 {
+                2 => "small-icons",
+                1 => "icons",
+                _ => "list",
+            },
             directory: directory.map(Path::to_string_lossy),
             directory_hex: directory
                 .filter(|p| p.to_str().is_none())
@@ -178,4 +186,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         _ => bail!("{USAGE}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn restores_all_file_presentations() {
+        let mut record = *b"AOF1\x01\x00\x00\x01\x00\x00\x00\x00\x00/";
+        for (version, flags, expected) in [(b'1', 0, "list"), (b'2', 32, "icons"), (b'3', 64, "small-icons")] {
+            record[3] = version;
+            record[6] = flags;
+            assert_eq!(parse(&record, true).unwrap().tabs[0].presentation, expected);
+        }
+        record[6] = 96;
+        assert!(parse(&record, true).is_err());
+        record[3] = b'2';
+        record[6] = 64;
+        assert!(parse(&record, true).is_err());
+    }
 }

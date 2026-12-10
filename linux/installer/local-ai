@@ -115,10 +115,13 @@ check_space
 stage="packages-$backend"
 printf '%s -1\n' "$stage"
 set -- llama-server curl ca-certificates
+graphics=$("$agent" --graphics-drivers)
 if [ "$runtime" = alpine ]; then set -- "$@" llama.cpp; fi
 if [ "$backend" = nvidia ]; then
     set -- "$@" linux-firmware-nvidia mesa-vulkan-nouveau
-    if [ "$runtime" = alpine ]; then set -- "$@" llama.cpp-vulkan; fi
+fi
+if [ "$runtime" = alpine ]; then
+    if [ "$backend" = nvidia ] || [ -n "$graphics" ]; then set -- "$@" llama.cpp-vulkan; fi
 fi
 apk_add() {
     apk --no-cache --progress-fd 3 --repository "$repo" add "$@" \
@@ -200,7 +203,7 @@ chown root:llama-server "$work/new-key"
 chmod 0640 "$work/new-key"
 printf '%s\n' "$model_id" > "$work/new-model"
 chmod 0644 "$work/new-model"
-if [ "$backend" = nvidia ]; then
+if [ "$backend" = nvidia ] || [ -n "$graphics" ]; then
     for group in video render; do
         if grep -q "^${group}:" /etc/group &&
            ! id -Gn llama-server | tr ' ' '\n' | grep -Fxq "$group"; then

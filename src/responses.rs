@@ -970,7 +970,7 @@ impl Model for Responses {
                     .header("Accept", "text/event-stream")
                     .json(&body);
                 if self.local {
-                    request.timeout(Duration::from_secs(300))
+                    request.timeout(crate::local_ai::generation_timeout(Duration::from_secs(300)))
                 } else {
                     request
                 }

@@ -362,6 +362,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
         format!("{}{path}", gateway.upstream),
     );
     let generation = if generate {
+        upstream = upstream.timeout(crate::local_ai::generation_timeout(GENERATION_TIMEOUT));
         let Ok(permit) = gateway.generation.clone().try_acquire_owned() else {
             return error(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -463,7 +464,8 @@ async fn listen(listener: TcpListener, gateway: Arc<Gateway>) -> Result<()> {
                 .header_read_timeout(Duration::from_secs(5))
                 .timer(TokioTimer::new())
                 .serve_connection(TokioIo::new(socket), handler);
-            let _ = timeout(GENERATION_TIMEOUT + Duration::from_secs(30), request).await;
+            let limit = crate::local_ai::generation_timeout(GENERATION_TIMEOUT);
+            let _ = timeout(limit + Duration::from_secs(30), request).await;
         });
     }
 }

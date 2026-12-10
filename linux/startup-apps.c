@@ -157,7 +157,7 @@ void startup_apps_panel_draw(int w) {
     control_switch((struct ControlRect){w-65,y,48,ROW},(startup.enabled & app_bit(i)) != 0,false);
   }
   unsigned message = startup.save_failed ? T_startup_apps_save_failed : startup.invalid ? T_startup_apps_invalid : 0;
-  if (message) row_label(14,CARD_Y+ROW*APP_COUNT+11,w-28,33,tr(message),0x9e392f,1,false);
+  if (message) row_label(14,CARD_Y+ROW*APP_COUNT+11,w-28,33,tr(message),DANGER_INK,1,false);
 }
 
 void startup_apps_panel_tap(int x,int y,int w) {

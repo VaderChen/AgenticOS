@@ -1,5 +1,7 @@
-//! 在已選校驗清單的目錄範圍內，串流驗證檔案內容。
+//! 在選定的目錄範圍內建立或驗證 SHA-256 清單。
+mod create;
 use crate::{file_checksum, mount_scope::MountScope};
+pub use create::{CreationEvent, Manifest, create, generate};
 use rustix::fs::{self, Mode, OFlags, ResolveFlags};
 use serde::Serialize;
 use std::{
@@ -61,6 +63,16 @@ struct Root {
 }
 
 impl Root {
+    fn open(path: &Path) -> io::Result<Self> {
+        let directory = File::from(fs::open(
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let scope = MountScope::starting_at(directory.as_fd())?;
+        Ok(Self { directory, scope })
+    }
+
     fn entry(&self, path: &Path) -> io::Result<File> {
         if !valid_path(path) {
             return Err(ErrorKind::InvalidInput.into());
@@ -207,13 +219,7 @@ pub fn verify(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let directory = File::from(fs::open(
-        parent,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    let scope = MountScope::starting_at(directory.as_fd())?;
-    let root = Root { directory, scope };
+    let root = Root::open(parent)?;
     root.read(Path::new(name), expected, |file, manifest_before| {
         let mut bytes = Vec::new();
         file.take((MAX_MANIFEST_BYTES + 1) as u64)

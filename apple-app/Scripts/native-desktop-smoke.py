@@ -71,9 +71,8 @@ def main():
             if not requested or not actual or requested.groups() != actual.groups():
                 raise RuntimeError("Linux framebuffer 與 App 取得的像素尺寸不符。")
             width, height = map(int, actual.groups())
-            expected_bytes = (width * height * 4 + 4095) & ~4095
-            if (profile / "framebuffer.bin").stat().st_size != expected_bytes:
-                raise RuntimeError("Linux framebuffer 的檔案大小不符。")
+            if not re.search(r"^mac_metal_present device=.+ gpu_ms=", diagnostics, re.M):
+                raise RuntimeError("未取得實際提交的 Metal 桌面畫格。")
         if menu["environments"] != 2 or menu.get("selected") is not None:
             raise RuntimeError("返回啟動選單後未列出兩套可啟動的安裝。")
         print("兩套 AgenticOS 都已安裝，原生桌面接受滑鼠點擊和鍵盤輸入。")

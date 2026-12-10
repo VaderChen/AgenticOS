@@ -4,12 +4,13 @@
 #include "../kernel/ui.h"
 
 static inline void control_face(int x, int y, int w, int h, bool primary) {
-  rounded(x, y + 1, w, h, CONTROL_RADIUS, CONTROL_EDGE);
-  rounded(x, y, w, h - 1, CONTROL_RADIUS, primary ? ACCENT : PAPER);
+  int radius = (int)theme_drawing_spec(theme_drawing()).radius;
+  rounded(x,y,w,h,radius,primary ? ACCENT : CONTROL_BOUNDARY);
+  rounded(x+1,y+1,w-2,h-2,radius-1,primary ? ACCENT : PAPER);
 }
 static inline void control_action(int x, int y, int w, enum Icon icon, const char *text, bool primary) {
   control_face(x, y, w, 36, primary);
-  unsigned ink = primary ? PAPER : INK;
+  unsigned ink = primary ? ON_ACCENT : INK;
   int inset = (w - 26 - text_width(text)) / 2;
   if (inset < 5) inset = 5;
   linux_icon(icon, x + inset, y + 8, 20, ink, 0);
@@ -17,11 +18,12 @@ static inline void control_action(int x, int y, int w, enum Icon icon, const cha
 }
 static inline void control_field(int x, int y, int w, int h, bool focus) {
   int edge = focus ? 2 : 1;
-  rounded(x, y, w, h, CONTROL_RADIUS, focus ? ACCENT : LINE);
-  rounded(x + edge, y + edge, w - edge*2, h - edge*2, CONTROL_RADIUS - edge, PAPER);
+  int radius = (int)theme_drawing_spec(theme_drawing()).radius;
+  rounded(x,y,w,h,radius,focus ? ACCENT : CONTROL_BOUNDARY);
+  rounded(x+edge,y+edge,w-edge*2,h-edge*2,radius-edge,PAPER);
 }
 static inline void control_row(int x, int y, int w, int h, bool selected) {
-  rounded(x, y, w, h, CONTROL_RADIUS, selected ? TINT : ROW_SURFACE);
+  rounded(x,y,w,h,(int)theme_drawing_spec(theme_drawing()).radius,selected ? TINT : ROW_SURFACE);
 }
 
 /* 分類卡片採同一外框。可深入的卡片共用右下角按鈕的繪製與點擊範圍。 */
@@ -34,7 +36,7 @@ static inline struct ControlRect control_quick_button(int x,int y) {
 void control_hint(struct ControlRect target, unsigned title);
 void control_hint_owner(enum WinId owner);
 static inline void control_focus_outline(struct ControlRect box) {
-  rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS+2,ACCENT);
+  rounded(box.x-2,box.y-2,box.w+4,box.h+4,(int)theme_drawing_spec(theme_drawing()).radius+2,ACCENT);
 }
 static inline void control_switch(struct ControlRect box,bool on,bool focused) {
   int h = box.h < CONTROL_SWITCH_HEIGHT ? box.h : CONTROL_SWITCH_HEIGHT;
@@ -43,8 +45,8 @@ static inline void control_switch(struct ControlRect box,bool on,bool focused) {
   int inset = CONTROL_SWITCH_INSET, thumb = h-2*inset;
   if (thumb <= 0 || w < h) return;
   if (focused) rounded(x-2,y-2,w+4,h+4,h/2+2,ACCENT);
-  rounded(x,y,w,h,h/2,on ? 0x26804c : 0x777f87);
-  rounded(x+(on ? w-thumb-inset : inset),y+inset,thumb,thumb,thumb/2,0xffffff);
+  rounded(x,y,w,h,h/2,on ? ACCENT : DIM);
+  rounded(x+(on ? w-thumb-inset : inset),y+inset,thumb,thumb,thumb/2,on ? ON_ACCENT : PAPER);
 }
 /* 視窗內的對話框可以攔住後方內容區的提示。 */
 static inline void control_hint_block(struct ControlRect area) {
@@ -52,7 +54,7 @@ static inline void control_hint_block(struct ControlRect area) {
 }
 static inline void control_draw_icon(struct ControlRect box,enum Icon icon,bool selected,bool enabled) {
   control_face(box.x,box.y,box.w,box.h,selected);
-  linux_icon(icon,box.x+(box.w-20)/2,box.y+(box.h-20)/2,20,selected ? PAPER : enabled ? INK : DIM,0);
+  linux_icon(icon,box.x+(box.w-20)/2,box.y+(box.h-20)/2,20,selected ? ON_ACCENT : enabled ? INK : DIM,0);
 }
 static inline void control_icon_face(struct ControlRect box, enum Icon icon, bool selected) {
   control_draw_icon(box,icon,selected,true);
@@ -61,9 +63,20 @@ static inline void control_icon_action(struct ControlRect box, enum Icon icon, u
   control_icon_face(box,icon,selected);
   control_hint(box,title);
 }
+/* 視窗、卡片與桌面小工具使用同一條內緣高光及主題識別色。 */
+static inline void control_panel_rim(int x,int y,int w,int radius) {
+  int span = w-2*radius-2;
+  if (span <= 0) return;
+  int left = x+radius+1;
+  rect(left,y+1,span,1,PANEL_RIM);
+  unsigned accent = theme_drawing_spec(theme_drawing()).accent_length;
+  if (accent) rect(left,y+1,span < (int)accent ? span : (int)accent,1,ACCENT);
+}
 static inline void control_card(int x, int y, int w, int h) {
-  rounded(x, y, w, h, CONTROL_RADIUS, LINE);
-  rounded(x + 1, y + 1, w - 2, h - 2, CONTROL_RADIUS - 1, PAPER);
+  int radius = (int)theme_drawing_spec(theme_drawing()).radius;
+  rounded(x,y,w,h,radius,LINE);
+  rounded(x+1,y+1,w-2,h-2,radius-1,PAPER);
+  if (h > 3) control_panel_rim(x,y,w,radius);
 }
 static inline void control_switch_row(struct ControlRect box,const char *title,bool on,bool focused) {
   int switch_x = box.w-10-CONTROL_SWITCH_WIDTH;

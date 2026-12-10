@@ -43,6 +43,8 @@ uint surface(uvec2 q) {
     return p&0xffffffu;
 }
 uvec3 channels(uint p){return uvec3((p>>16u)&255u,(p>>8u)&255u,p&255u);}
+#include "theme-effects.glsl"
+#include "theme-wallpaper.inc"
 uvec3 adjusted(uvec3 rgb) {
     uint mode=(f.layer_rgba>>8u)&255u;
     if (mode == 1u || mode == 3u)
@@ -257,6 +259,33 @@ void composeScaled(uvec2 tile, vec2 footprint) {
                                                        quadColors[y1+a.x], quadColors[y1+b.x]);
 }
 void main() {
+    if ((f.layer_rgba & THEME_WALLPAPER_FLAG) != 0u) {
+        uvec2 p = gl_GlobalInvocationID.xy;
+        if (any(greaterThanEqual(p,uvec2(f.w,f.h)))) return;
+        vec2 uv = vec2(p) / vec2(f.w-1u,f.h-1u);
+        float phase = float(f.orb_tick)*(6.28318530718f/float(THEME_WALLPAPER_PERIOD));
+        output_pixels[f.grid.w+p.y*f.w+p.x] =
+            themeWallpaper(uv.x,uv.y,f.orb_level,sin(phase),sin(phase+1.57079632679f),
+                           f.orb_left,f.orb_middle,f.orb_right);
+        return;
+    }
+    if ((f.layer_rgba & THEME_SHADOW_FLAG) != 0u) {
+        uvec2 p = gl_GlobalInvocationID.xy;
+        if (any(greaterThanEqual(p,uvec2(f.w,f.h)))) return;
+        output_pixels[f.grid.w+p.y*f.w+p.x]=themeShadowAlpha(vec2(p),f.orb_level);
+        return;
+    }
+    if ((f.layer_rgba & THEME_BACKDROP_FLAG) != 0u) {
+        uvec2 p = gl_GlobalInvocationID.xy;
+        if (any(greaterThanEqual(p,uvec2(f.w,f.h)))) return;
+        uvec3 sum = uvec3(0u);
+        for (uint dy=0u; dy<3u; ++dy)
+            for (uint dx=0u; dx<3u; ++dx)
+                sum += channels(sourceAt(p+uvec2(dx,dy)));
+        uvec3 rgb=themeBackdropTint(sum,channels(f.orb_left),f.orb_level);
+        output_pixels[f.grid.w+p.y*f.w+p.x]=(rgb.r<<16u)|(rgb.g<<8u)|rgb.b;
+        return;
+    }
     uvec2 extent=uvec2(f.dw,f.dh);
     if(f.rotation==90u||f.rotation==270u)extent=extent.yx;
     // 輪廓清單沿用來源緩衝區；霧帶的 grid 則必定包含非零寬度。

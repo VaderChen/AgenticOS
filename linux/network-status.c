@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/inotify.h>
 #include <unistd.h>
 
 static long radio_value(const char *text,long low,long high) {
@@ -57,6 +58,49 @@ bool network_wifi_radio(const char *interface,uint64_t boot_seconds,struct WifiR
   network_wifi_details(interface,stamp,&sample);
   memcpy(out,&sample,sizeof sample);
   return true;
+}
+
+/* 服務透過原子更名發佈快照，監看目錄可以跟隨新 inode。 */
+struct WifiStateEvents network_wifi_events(uint64_t now) {
+  static int fd = -1;
+  static uint64_t retry_at;
+  struct WifiStateEvents events = {0};
+  if (fd < 0) {
+    if (now < retry_at) return events;
+    retry_at = now + 15000;
+    fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return events;
+    if (inotify_add_watch(fd,"/run/agenticos-wifi",IN_ONLYDIR | IN_MOVED_TO | IN_MOVED_FROM |
+                          IN_CLOSE_WRITE | IN_DELETE | IN_MOVE_SELF | IN_DELETE_SELF) < 0) {
+      close(fd);
+      fd = -1;
+      return events;
+    }
+    events.status = events.signal = true;
+  }
+  _Alignas(struct inotify_event) char data[4096];
+  ssize_t bytes = read(fd,data,sizeof data);
+  if (bytes < 0 && errno != EAGAIN && errno != EINTR) {
+    close(fd);
+    fd = -1;
+    events.status = events.signal = true;
+    return events;
+  }
+  for (ssize_t pos=0; pos<bytes;) {
+    const struct inotify_event *event = (const void *)(data+pos);
+    pos += sizeof *event + event->len;
+    if (event->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)) {
+      close(fd);
+      fd = -1;
+      events.status = events.signal = true;
+      break;
+    }
+    if (event->mask & IN_Q_OVERFLOW) events.status = events.signal = true;
+    if (event->len && !strcmp(event->name,"status")) events.status = true;
+    if (event->len && !strcmp(event->name,"signal")) events.signal = true;
+  }
+  events.watched = fd >= 0;
+  return events;
 }
 
 /* 路由與介面通知只用來標記快照過期，一批事件只需重讀一次。 */
@@ -114,6 +158,7 @@ static void addresses(struct NetLink *link, const struct ifaddrs *all) {
     size_t size = af == AF_INET ? sizeof link->ipv4 : sizeof link->ipv6;
     if (p->ifa_netmask && p->ifa_netmask->sa_family == af) {
       const unsigned char *mask = address(p->ifa_netmask);
+      if (af == AF_INET) inet_ntop(af,mask,link->subnet,sizeof link->subnet);
       int bits = 0;
       for (int i = 0; i < (af == AF_INET ? 4 : 16); ++i) bits += __builtin_popcount(mask[i]);
       snprintf(out, size, "%s/%d", text, bits);
@@ -184,8 +229,26 @@ bool network_sample(struct NetworkStatus *out, bool details) {
     best[wifi] = score;
     snprintf(link->name, sizeof link->name, "%s", name);
     link->carrier = carrier;
+    if (details) {
+      const struct sockaddr_ll *packet=(const struct sockaddr_ll *)p->ifa_addr;
+      link->mac[0]=0;
+      if (packet->sll_halen==6) {
+        const unsigned char *m=packet->sll_addr;
+        snprintf(link->mac,sizeof link->mac,"%02X:%02X:%02X:%02X:%02X:%02X",m[0],m[1],m[2],m[3],m[4],m[5]);
+      }
+    }
   }
   if (details) {
+    if (out->cable.carrier) {
+      char file[96];
+      snprintf(file,sizeof file,"/sys/class/net/%s/speed",out->cable.name);
+      FILE *speed=fopen(file,"r");
+      if (speed) {
+        long mbps=0;
+        if (fscanf(speed,"%ld",&mbps)==1 && mbps>0 && mbps<=INT_MAX) out->cable.speed_mbps=(unsigned)mbps;
+        fclose(speed);
+      }
+    }
     addresses(&out->wifi, all);
     addresses(&out->cable, all);
     gateways(out, false);

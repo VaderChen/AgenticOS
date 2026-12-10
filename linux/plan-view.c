@@ -6,6 +6,7 @@
 #include "font.h"
 #include "input-text.h"
 #include "plan-view.h"
+#include "../kernel/messages.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
@@ -512,6 +513,11 @@ static bool running(const char *key) {
   return !strcmp(key, "running") || !strcmp(key, "drafting");
 }
 bool plan_active(void) { return activity; }
+static void set_activity(bool active) {
+  if (activity == active) return;
+  activity = active;
+  desktop_message_publish(DESKTOP_STATUS_CHANGED,STATUS_PLAN);
+}
 static void show_plan_list(void) {
   clear_comparison();
   explicit_bzero(&question,sizeof question);
@@ -706,7 +712,7 @@ void plan_view_frame(char type, const char *s) {
       clear_plan_list();
     }
     count = 0;
-    activity = active != 0;
+    set_activity(active != 0);
   } else if (type == ']' && count < 6) {
     struct Row *r = &rows[count];
     *r = (struct Row){0};
@@ -716,7 +722,7 @@ void plan_view_frame(char type, const char *s) {
         used) {
       snprintf(r->goal, sizeof r->goal, "%s", s + used);
       r->retry_at[0] = 0;
-      if (!activity_reported) activity |= running(r->state);
+      if (!activity_reported && running(r->state)) set_activity(true);
       count++;
     }
   } else if (type == '=') {
@@ -1045,7 +1051,7 @@ static void draw_evidence(int w,int h) {
       char state = evidence.rows[index].state;
       bool pending = state == 'p';
       linux_icon(pending ? IC_TIME : state == 'f' || state == 'u' ? IC_INFO : IC_CHECK,
-                 20,r.y+8,19,pending ? DIM : state == 'f' ? 0x9b302c : ACCENT,0);
+                 20,r.y+8,19,pending ? DIM : state == 'f' ? DANGER_INK : ACCENT,0);
       row_label(48,r.y,r.w-231,r.h,evidence.rows[index].command,pending ? DIM : INK,1,false);
       unsigned status = pending ? T_plan_reading_pending : state == 'v' ? T_plan_evidence_used :
                         state == 'f' ? T_tool_log_failed : state == 'u' ? T_tool_log_unknown : T_tool_log_returned;

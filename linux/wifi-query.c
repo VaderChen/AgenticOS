@@ -141,6 +141,7 @@ static void received(char *data, uint64_t now, WifiQueryCallback notify) {
     notify(WIFI_LIST, NULL);
     char *line;
     while ((line = strsep(&data, "\n"))) {
+      notify(WIFI_SCAN_ROW,line);
       for (int f = 0; f < 4 && line; ++f)
         strsep(&line, "\t");
       if (line && *line)
@@ -157,6 +158,8 @@ static void received(char *data, uint64_t now, WifiQueryCallback notify) {
     notify(WIFI_QUERY_ERROR, NULL);
   }
 }
+
+void wifi_query_rescan(void) { need_scan=true; retry_at=0; }
 
 bool wifi_query_poll(bool active, uint64_t now, WifiQueryCallback notify) {
   if (!active) {

@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+case ${1-} in
+    '') rebuild=0 ;;
+    --build) rebuild=1 ;;
+    -h|--help)
+        printf '%s\n' '用法：./run.command [--build]' '在 macOS 開啟 AgenticOS。加上 --build 可先建置最新原始碼。'
+        exit 0 ;;
+    *) printf '%s\n' '用法：./run.command [--build]' >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+    printf '%s\n' '用法：./run.command [--build]' >&2
+    exit 2
+fi
+
+cd "$(dirname "$0")"
+arch=$(uname -m)
+build="$PWD/.build/mac-$arch"
+app="$build/Build/Products/Release/AgenticOS.app"
+
+if [ "$rebuild" = 1 ] || [ ! -x "$app/Contents/MacOS/AgenticOS" ] ||
+   [ ! -f "$app/Contents/Resources/Arm64Userland/linux-release.json" ]; then
+    # Finder 開啟的 Terminal 可能未載入套件管理器的路徑。
+    export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+    if [ ! -f .build/Arm64Userland/linux-release.json ]; then
+        printf '%s\n' '正在準備 ARM64 Linux 執行環境…'
+        sh Scripts/prepare-arm64-userland.sh
+    elif [ ! -f .build/MesaMetal/macosx/Frameworks/Venus.framework/Venus ] ||
+         [ ! -f .build/MesaMetal/mesa-runtime.tgz ]; then
+        sh Scripts/prepare-mesa-metal.sh macosx
+    fi
+    printf '%s\n' '正在建置 AgenticOS macOS App…'
+    xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Release \
+        -destination "platform=macOS,arch=$arch" -derivedDataPath "$build" \
+        -clonedSourcePackagesDirPath "$PWD/.build/apple-source-packages" \
+        ARCHS="$arch" CODE_SIGN_IDENTITY=- build
+fi
+
+open -a "$app"

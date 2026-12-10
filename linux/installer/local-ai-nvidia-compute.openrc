@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+description="AgenticOS 本地推論使用的 NVIDIA 裝置"
+depend() {
+    need localmount
+    after modules
+    before agenticos agenticos-local-ai
+}
+compute_node() {
+    path=$1 major=$2 minor=$3
+    case "$major" in ''|*[!0-9]*) return 1;; esac
+    case "$minor" in ''|*[!0-9]*) return 1;; esac
+    if [ ! -e "$path" ]; then mknod "$path" c "$major" "$minor" || return 1; fi
+    [ -c "$path" ] && [ "$(stat -c '%t:%T' "$path")" = "$(printf '%x:%x' "$major" "$minor")" ] &&
+        chown root:video "$path" && chmod 0660 "$path"
+}
+start() {
+    # 復原開機與其他顯示驅動沿用系統預設。
+    set -- /proc/driver/nvidia/gpus/*/information
+    [ -r "$1" ] || return 0
+    modprobe nvidia_uvm || return 1
+    frontend=$(awk '$2=="nvidia" || $2=="nvidia-frontend" {print $1; exit}' /proc/devices)
+    control=$(awk '$2=="nvidiactl" {print $1; exit}' /proc/devices)
+    uvm=$(awk '$2=="nvidia-uvm" {print $1}' /proc/devices)
+    compute_node /dev/nvidiactl "${control:-$frontend}" 255 && compute_node /dev/nvidia-uvm "$uvm" 0 || return 1
+    for info in "$@"; do
+        minor=$(awk -F: '$1=="Device Minor" {gsub(/[[:space:]]/,"",$2);print $2}' "$info")
+        compute_node "/dev/nvidia$minor" "$frontend" "$minor" || return 1
+    done
+}

@@ -4,19 +4,33 @@ use anyhow::Result;
 use serde_json::json;
 
 pub(crate) const PAINT: &str = "studio.paint";
+pub(crate) const CALENDAR: &str = "office.calendar";
+pub(crate) const WEATHER: &str = "utilities.weather";
 pub(crate) const MAIL: &str = "office.mail";
 
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     let (revision, category, names, html, script) = match id {
         PAINT => (
-            3,
+            4,
             "media",
             json!({"en":"Paint","zh-TW":"小畫家","ja":"ペイント","ko":"그림판"}),
             include_str!("../apps/paint/index.html"),
             include_str!("../apps/paint/paint.js"),
         ),
+        CALENDAR => (
+            2, "productivity",
+            json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
+            include_str!("../apps/calendar/index.html"),
+            include_str!("../apps/calendar/calendar.js"),
+        ),
+        WEATHER => (
+            3, "utilities",
+            json!({"en":"Weather","zh-TW":"天氣","ja":"天気","ko":"날씨"}),
+            include_str!("../apps/weather/index.html"),
+            include_str!("../apps/weather/weather.js"),
+        ),
         MAIL => (
-            3,
+            4,
             "productivity",
             json!({"en":"Mail","zh-TW":"郵件","ja":"メール","ko":"메일"}),
             include_str!("../apps/mail/index.html"),

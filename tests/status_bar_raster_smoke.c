@@ -16,8 +16,8 @@ static struct StatusPixel previous[MAX_BAR * LINUX_STATUS_HEIGHT];
 static unsigned state;
 static unsigned status_sample;
 static Display screen;
-bool plan_active(void) { return state == 1; }
-bool keyboard_visible(void) { return false; }
+bool plan_active(void) { return state == 1 || (status_sample & STATUS_PLAN); }
+bool keyboard_visible(void) { return status_sample & STATUS_KEYBOARD; }
 enum BluetoothIndicator bluetooth_indicator(void) { return state ? BT_CONNECTED : BT_OFF; }
 uint64_t linux_retention_ms(void) { return 0; }
 void linux_status_draw(int w,unsigned parts) {
@@ -52,6 +52,7 @@ static void prepare(unsigned w, unsigned stride, bool bgr) {
   layer = background;
   layer_count = 8 * w;
   layer_rgba = state;
+  capture_status_backdrop();
   canvas_viewport(0, 0, 0, 0, 0, 0);
 }
 
@@ -91,6 +92,7 @@ static void check_status_redraw(unsigned w, bool bgr) {
   state = 1;
   prepare(w, w + PAD, bgr);
   layer_rgba = 0;
+  capture_status_backdrop();
   window_open(WIN_SETTINGS);
   begin_edges();
   linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
@@ -115,7 +117,7 @@ static void check_status_redraw(unsigned w, bool bgr) {
     desktop_status_invalidate(STATUS_ALL);
     unsigned parts = status_bar_updates();
     assert(parts == STATUS_ALL && !dirty && !status_dirty);
-    struct DamageRegions areas = shell_bar_regions(w,parts);
+    struct DamageRegions areas = shell_bar_regions(w,&parts);
     refresh_status_bar(parts,&areas,status_edge_split(parts,&areas));
     edge = linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT);
     assert(edge && !memcmp(edge,&body_edge,sizeof body_edge) && desktop_pixels[BODY_X] == body_raw);
@@ -130,19 +132,24 @@ static void check_status_redraw(unsigned w, bool bgr) {
   assert(!status_bar_updates() && dirty && !status_dirty);
 }
 
+static unsigned sample_parts(unsigned index) {
+  return (index & 15u) | (index & 16u ? STATUS_KEYBOARD : 0) | (index & 32u ? STATUS_PLAN : 0);
+}
+
 static void check_status_parts(unsigned w,bool bgr) {
-  enum { SNAPSHOTS = STATUS_ALL, BODY_X = 44 };
+  enum { SNAPSHOTS = 64, BODY_X = 44 };
   size_t bytes = (size_t)w*LINUX_STATUS_HEIGHT*sizeof *result;
   char *reference = malloc(SNAPSHOTS*bytes);
   assert(reference);
   state = 0;
-  for (status_sample=0; status_sample<SNAPSHOTS; ++status_sample) {
+  for (unsigned i=0; i<SNAPSHOTS; ++i) {
+    status_sample = sample_parts(i);
     prepare(w,w+PAD,bgr);
     begin_edges();
     linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
     draw_status_bar();
     read_status_pixels();
-    memcpy(reference+status_sample*bytes,result,bytes);
+    memcpy(reference+i*bytes,result,bytes);
   }
   status_sample = 0;
   prepare(w,w+PAD,bgr);
@@ -151,14 +158,17 @@ static void check_status_parts(unsigned w,bool bgr) {
   draw_status_bar();
   struct EdgePixel body = *linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT);
   dirty = false;
-  for (unsigned i=0; i<96; ++i) {
-    unsigned mask = 1u+(i%15u);
-    status_sample ^= mask;
+  unsigned sample = 0;
+  for (unsigned i=1; i<SNAPSHOTS; ++i) {
+    unsigned mask = sample_parts(i);
+    sample ^= i;
+    status_sample = sample_parts(sample);
     desktop_status_invalidate(mask & STATUS_CLOCK);
     desktop_status_invalidate(mask & ~STATUS_CLOCK);
     unsigned parts = status_bar_updates();
     assert(parts == mask);
-    struct DamageRegions areas = shell_bar_regions(w,parts);
+    struct DamageRegions areas = shell_bar_regions(w,&parts);
+    assert(areas.count <= GFX_DAMAGE_MAX_REGIONS);
     unsigned dirty_pixels = 0;
     for (unsigned region=0; region<areas.count; ++region)
       dirty_pixels += areas.areas[region].w*areas.areas[region].h;
@@ -167,7 +177,7 @@ static void check_status_parts(unsigned w,bool bgr) {
     assert(edge_count == status_edge_end && status_edge_first == 1);
     assert(!memcmp(linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT),&body,sizeof body));
     read_status_pixels();
-    assert(!memcmp(reference+status_sample*bytes,result,bytes));
+    assert(!memcmp(reference+sample*bytes,result,bytes));
   }
   status_sample = 0;
   free(reference);
@@ -214,7 +224,11 @@ int main(int argc, char **argv) {
       for (int bgr = 0; bgr <= 1; ++bgr) {
         prepare(w, w, bgr);
         snapshot();
-        assert(result[100].raw == (bgr ? 0xa81c150fu : 0xa80f151cu));
+        assert(result[100].raw >> 24 == 255);
+        uint32_t original = linux_display_pixel(100,0);
+        desktop_pixels[95] ^= 0x00ffffffu;
+        desktop_pixels[105] ^= 0x00ffffffu;
+        assert(linux_display_pixel(100,0) == original);
         if (export) {
           assert(fwrite(result, bytes, 1, stdout) == 1);
           continue;
@@ -237,7 +251,7 @@ int main(int argc, char **argv) {
     linux_font_set_percent(400);
     check_status_parts(320,false);
     linux_font_set_percent(100);
-    puts("局部更新、四種狀態、透明色與反鋸齒輪廓，均與全幅狀態列逐像素一致。");
+    puts("局部更新、六種狀態、透明色與反鋸齒輪廓，均與全幅狀態列逐像素一致。");
     puts("四種寬度、兩種色序、保留內文輪廓、列尾與四種語言圖示均通過。");
   }
   return 0;

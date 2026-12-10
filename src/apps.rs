@@ -21,7 +21,7 @@ pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
         .map(|manifest| (manifest, None))
         .collect();
     manifests.push((crate::document_editor::manifest()?, None));
-    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL] {
+    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR, crate::workbench_apps::WEATHER] {
         manifests.push((crate::workbench_apps::manifest(id)?, None));
     }
     for entry in fs::read_dir(root.join("apps"))? {

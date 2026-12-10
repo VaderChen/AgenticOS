@@ -166,5 +166,22 @@ int main(int argc,char **argv) {
   key(KEY_ESCAPE);
   assert(!windows_desktop_showing() && shell_dock_workspace(W,BODY).w == W);
   puts("從對話模式也可顯示桌布與 Dock，按 Esc 回到原畫面。");
+
+  on_frame('@',"desktop");
+  settle();
+  assert(desktop_mode() == HOME_DESKTOP && !windows_desktop_showing());
+  assert(!command(image,output,sizeof output));
+  settle();
+  assert(pixel(W/2,BODY/2) == center && linux_layer_info(&count,&rgba,&again));
+  assert(!command(color,output,sizeof output));
+  settle();
+  window_open(WIN_ABOUT);
+  occlusion_draw_scene();
+  assert(pixel(W-20,6) == 0x174453 && desktop_mode() == HOME_DESKTOP);
+  window_close(WIN_ABOUT);
+  on_frame('@',"advanced");
+  settle();
+  assert(desktop_agent() && !strcmp(desktop_clipboard_editor(),"draft"));
+  puts("傳統桌面的圖片與純色桌布可套用，切回助理模式保留草稿。");
   return 0;
 }

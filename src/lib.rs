@@ -3,6 +3,7 @@ pub mod agent;
 pub mod apps;
 mod document_editor;
 mod workbench_apps;
+pub mod daily_workspace;
 pub mod auth;
 pub mod calculator;
 pub mod characters;

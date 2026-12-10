@@ -1,8 +1,14 @@
-/* 從 Linux 客體驗證驅動身分及 GPU 寫入，再讀回所有測試像素。 */
+/* 從 Linux 客體驗證驅動身分及 GPU 寫入，再讀回所有測試像素。
+ * AGENTICOS_MESA_FIXED_FUNCTION_SMOKE 驗證舊式 OpenGL 紋理座標與深度裁切。
+ * AGENTICOS_MESA_CAPABILITY_SMOKE 同時核對像素 XOR 與自訂邊框色。
+ * 單獨開啟後者會使用 GLSL，兩者都開啟則以固定功能管線驗證相同結果。
+ * AGENTICOS_MESA_BORDER_FILTER_SMOKE 比對雙取樣重建與 CPU 濾波參考值；
+ * 加上 AGENTICOS_MESA_NATIVE_BORDER_SMOKE 可用相同資料驗證驅動的標準取樣。 */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,6 +118,45 @@ static int vtest_fences(void) {
 }
 #endif
 
+/* 查詢驅動實際開放的功能位元，延伸名稱和功能位元分開記錄。 */
+static int device_capabilities(VkPhysicalDevice gpu, const char *label, FILE *out) {
+    uint32_t count = 0;
+    if (vkEnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) != VK_SUCCESS)
+        return 1;
+    VkExtensionProperties *ext = calloc(count ? count : 1, sizeof(*ext));
+    if (!ext)
+        return 1;
+    VkResult result = vkEnumerateDeviceExtensionProperties(gpu, NULL, &count, ext);
+    int has_clip = 0, has_border = 0;
+    for (uint32_t i = 0; result == VK_SUCCESS && i < count; ++i) {
+        has_clip |= !strcmp(ext[i].extensionName, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+        has_border |= !strcmp(ext[i].extensionName, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    }
+    free(ext);
+    if (result != VK_SUCCESS)
+        return 1;
+    VkPhysicalDeviceFeatures2 core = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceDepthClipEnableFeaturesEXT clip = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT};
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT border = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    if (has_clip) {
+        clip.pNext = core.pNext;
+        core.pNext = &clip;
+    }
+    if (has_border) {
+        border.pNext = core.pNext;
+        core.pNext = &border;
+    }
+    vkGetPhysicalDeviceFeatures2(gpu, &core);
+    fprintf(out,
+            "GPU_CAPS %s logicOp=%u depthClamp=%u depthClipExt=%d depthClipEnable=%u "
+            "customBorderExt=%d customBorderColors=%u withoutFormat=%u\n",
+            label, core.features.logicOp, core.features.depthClamp, has_clip, clip.depthClipEnable,
+            has_border, border.customBorderColors, border.customBorderColorWithoutFormat);
+    return 0;
+}
+
 static int vulkan_readback(void) {
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                              .pApplicationName = "AgenticOS",
@@ -132,6 +177,8 @@ static int vulkan_readback(void) {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
     printf("Vulkan device %s\n", props.deviceName);
+    if (device_capabilities(gpu, "guest", stdout))
+        return 4;
     if (!strstr(props.deviceName, "Venus") || !strstr(props.deviceName, "Apple"))
         return 5;
 #define CHECK(f)                                                                                        \
@@ -234,11 +281,9 @@ static int vulkan_readback(void) {
     return 0;
 }
 
-static int shader_readback(void) {
+static GLuint triangle_program(const char *vertex, const char *fragment) {
     const GLenum stages[] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
-    const char *sources[] = {
-        "#version 120\nattribute vec2 position;void main(){gl_Position=vec4(position,0.0,1.0);}",
-        "#version 120\nvoid main(){gl_FragColor=gl_FragCoord.x<2.0?vec4(1,0,0,1):vec4(0,0,1,1);}"};
+    const char *sources[] = {vertex, fragment};
     GLuint program = glCreateProgram();
     for (unsigned i = 0; i < 2; ++i) {
         GLuint shader = glCreateShader(stages[i]);
@@ -250,7 +295,9 @@ static int shader_readback(void) {
             char log[1024] = {0};
             glGetShaderInfoLog(shader, sizeof(log), NULL, log);
             fprintf(stderr, "GLSL %s\n", log);
-            return 8;
+            glDeleteShader(shader);
+            glDeleteProgram(program);
+            return 0;
         }
         glAttachShader(program, shader);
         glDeleteShader(shader);
@@ -263,8 +310,18 @@ static int shader_readback(void) {
         char log[1024] = {0};
         glGetProgramInfoLog(program, sizeof(log), NULL, log);
         fprintf(stderr, "GLSL link %s\n", log);
-        return 9;
+        glDeleteProgram(program);
+        return 0;
     }
+    return program;
+}
+
+static int shader_readback(void) {
+    GLuint program = triangle_program(
+        "#version 120\nattribute vec2 position;void main(){gl_Position=vec4(position,0.0,1.0);}",
+        "#version 120\nvoid main(){gl_FragColor=gl_FragCoord.x<2.0?vec4(1,0,0,1):vec4(0,0,1,1);}");
+    if (!program)
+        return 8;
     GLuint buffer;
     const float vertices[] = {-1, -1, 3, -1, -1, 3};
     glGenBuffers(1, &buffer);
@@ -294,6 +351,226 @@ static int shader_readback(void) {
     puts("GLSL GPU readback 16/16");
     return 0;
 }
+
+#if defined(AGENTICOS_MESA_CAPABILITY_SMOKE) || defined(AGENTICOS_MESA_FIXED_FUNCTION_SMOKE)
+/* 逐像素核對離屏表面，可分別使用 GLSL 或 OpenGL 2.1 固定功能管線。 */
+static int solid_readback(const char *name, const GLubyte expected[4]) {
+    GLubyte pixels[64] = {0};
+    glReadPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    GLenum error = glGetError();
+    unsigned correct = 0;
+    for (unsigned i = 0; i < 16; ++i)
+        correct += !memcmp(pixels + 4 * i, expected, 4);
+    printf("GL_CAP %s correct=%u/16 error=0x%x first=%u,%u,%u,%u\n", name, correct, error, pixels[0],
+           pixels[1], pixels[2], pixels[3]);
+    return correct == 16 && error == GL_NO_ERROR;
+}
+
+static void fill_triangle(GLuint program, float depth, float texcoord, int textured) {
+#ifdef AGENTICOS_MESA_FIXED_FUNCTION_SMOKE
+    (void)program;
+    (void)textured;
+    glBegin(GL_TRIANGLES);
+    glTexCoord2f(texcoord, texcoord);
+    glVertex3f(-1, -1, depth);
+    glVertex3f(3, -1, depth);
+    glVertex3f(-1, 3, depth);
+    glEnd();
+#else
+    glUniform1f(glGetUniformLocation(program, "depth"), depth);
+    glUniform1f(glGetUniformLocation(program, "coordinate"), texcoord);
+    glUniform1i(glGetUniformLocation(program, "textured"), textured);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+#endif
+}
+
+static int opengl_capabilities(void) {
+    const GLubyte blue[4] = {0, 0, 255, 255}, green[4] = {0, 255, 0, 255};
+    int ok = 1;
+    GLuint program = 0;
+#ifndef AGENTICOS_MESA_FIXED_FUNCTION_SMOKE
+    program = triangle_program(
+        "#version 120\nattribute vec2 position;uniform float depth;"
+        "void main(){gl_Position=vec4(position,depth,1.0);}",
+        "#version 120\nuniform sampler2D colorMap;uniform float coordinate;uniform bool textured;"
+        "void main(){gl_FragColor=textured?texture2D(colorMap,vec2(coordinate)):vec4(0,1,0,1);}");
+    if (!program)
+        return 8;
+    const GLfloat vertices[] = {-1, -1, 3, -1, -1, 3};
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glEnableVertexAttribArray(0);
+    glUseProgram(program);
+#endif
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glColor3ub(0, 255, 0);
+    fill_triangle(program, 0, 0, 0);
+    ok &= solid_readback("in-frustum", green);
+    glClear(GL_COLOR_BUFFER_BIT);
+    fill_triangle(program, 2, 0, 0);
+    ok &= solid_readback("beyond-far-plane", blue);
+#ifdef AGENTICOS_MESA_CAPABILITY_SMOKE
+    const GLubyte cyan[4] = {0, 255, 255, 255};
+    glEnable(GL_COLOR_LOGIC_OP);
+    glLogicOp(GL_XOR);
+    fill_triangle(program, 0, 0, 0);
+    ok &= solid_readback("logic-xor", cyan);
+    glDisable(GL_COLOR_LOGIC_OP);
+#endif
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, green);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+#ifdef AGENTICOS_MESA_CAPABILITY_SMOKE
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    const GLfloat edge[4] = {1, 0, 1, 1};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, edge);
+#endif
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    fill_triangle(program, 0, 0.5f, 1);
+    ok &= solid_readback("inside-texture", green);
+#ifdef AGENTICOS_MESA_CAPABILITY_SMOKE
+    const GLubyte magenta[4] = {255, 0, 255, 255};
+    fill_triangle(program, 0, -2.0f, 1);
+    ok &= solid_readback("custom-border", magenta);
+#endif
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &texture);
+#ifndef AGENTICOS_MESA_FIXED_FUNCTION_SMOKE
+    glDisableVertexAttribArray(0);
+    glDeleteBuffers(1, &buffer);
+    glUseProgram(0);
+    glDeleteProgram(program);
+#endif
+    return ok ? 0 : 12;
+}
+#endif
+
+#ifdef AGENTICOS_MESA_BORDER_FILTER_SMOKE
+/* 以同一張紋理的透明黑、白邊框取樣求出邊框權重，驗證 Apple GPU 的實際濾波結果。 */
+static const GLubyte border_levels[2][4][4] = {
+    {{21, 87, 153, 219}, {237, 103, 71, 49}, {62, 190, 31, 78}, {121, 59, 235, 200}}, {{16, 225, 97, 177}}};
+static const float border_coordinates[4] = {-0.25f, 0.0f, 0.375f, 1.125f};
+
+static float border_reference_channel(int level, float u, float v, int linear, const GLubyte *border,
+                                      int channel) {
+    int size = 2 >> level;
+    float x = u * size - (linear ? 0.5f : 0.0f);
+    float y = v * size - (linear ? 0.5f : 0.0f);
+    int ix = (int)floorf(x), iy = (int)floorf(y);
+    float value = 0;
+    for (int j = 0; j <= linear; ++j) {
+        for (int i = 0; i <= linear; ++i) {
+            int s = ix + i, t = iy + j;
+            float weight = linear ? (i ? x - ix : 1 - (x - ix)) * (j ? y - iy : 1 - (y - iy)) : 1;
+            const GLubyte *texel =
+                s < 0 || t < 0 || s >= size || t >= size ? border : border_levels[level][t * size + s];
+            value += weight * texel[channel];
+        }
+    }
+    return value;
+}
+
+static int border_filter_readback(void) {
+    const GLubyte borders[][4] = {{231, 3, 159, 102}, {13, 197, 81, 245}};
+    const GLuint program =
+        triangle_program("#version 120\nvoid main(){gl_Position=gl_Vertex;}",
+                         "#version 120\n#extension GL_ARB_shader_texture_lod : require\n"
+                         "uniform sampler2D blackMap,whiteMap;uniform vec4 border;uniform float lod;"
+                         "float coord(float p){return p<1.0?-0.25:p<2.0?0.0:p<3.0?0.375:1.125;}"
+                         "void main(){vec2 uv=vec2(coord(gl_FragCoord.x),coord(gl_FragCoord.y));"
+#ifdef AGENTICOS_MESA_NATIVE_BORDER_SMOKE
+                         "gl_FragColor=texture2DLod(blackMap,uv,lod);}");
+#else
+                         "vec4 black=texture2DLod(blackMap,uv,lod);vec4 white=texture2DLod(whiteMap,uv,lod);"
+                         "gl_FragColor=black+(white-black)*border;}");
+#endif
+    if (!program)
+        return 13;
+    GLuint texture, samplers[2];
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    for (int l = 0; l < 2; ++l)
+        glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA8, 2 >> l, 2 >> l, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     border_levels[l]);
+    glGenSamplers(2, samplers);
+    for (int unit = 0; unit < 2; ++unit) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindSampler(unit, samplers[unit]);
+        GLfloat edge[4] = {unit, unit, unit, unit};
+        glSamplerParameterfv(samplers[unit], GL_TEXTURE_BORDER_COLOR, edge);
+        glSamplerParameteri(samplers[unit], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+        glSamplerParameteri(samplers[unit], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    }
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "blackMap"), 0);
+    glUniform1i(glGetUniformLocation(program, "whiteMap"), 1);
+    unsigned failures = 0;
+    for (int mode = 0; mode < 3; ++mode) {
+        for (int unit = 0; unit < 2; ++unit) {
+            glSamplerParameteri(samplers[unit], GL_TEXTURE_MAG_FILTER, mode ? GL_LINEAR : GL_NEAREST);
+            glSamplerParameteri(samplers[unit], GL_TEXTURE_MIN_FILTER,
+                                mode == 2 ? GL_LINEAR_MIPMAP_LINEAR
+                                : mode    ? GL_LINEAR
+                                          : GL_NEAREST);
+        }
+        glUniform1f(glGetUniformLocation(program, "lod"), mode == 2 ? 0.5f : 0);
+        for (unsigned n = 0; n < sizeof(borders) / sizeof(borders[0]); ++n) {
+            GLfloat color[4];
+            for (int c = 0; c < 4; ++c)
+                color[c] = borders[n][c] / 255.0f;
+#ifdef AGENTICOS_MESA_NATIVE_BORDER_SMOKE
+            glSamplerParameterfv(samplers[0], GL_TEXTURE_BORDER_COLOR, color);
+#else
+            glUniform4fv(glGetUniformLocation(program, "border"), 1, color);
+#endif
+            glBegin(GL_TRIANGLES);
+            glVertex2f(-1, -1);
+            glVertex2f(3, -1);
+            glVertex2f(-1, 3);
+            glEnd();
+            GLubyte pixels[16][4] = {{0}};
+            glReadPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            unsigned max_error = 0;
+            for (int pixel = 0; pixel < 16; ++pixel) {
+                float u = border_coordinates[pixel % 4], v = border_coordinates[pixel / 4];
+                for (int c = 0; c < 4; ++c) {
+                    float expected = border_reference_channel(0, u, v, mode != 0, borders[n], c);
+                    if (mode == 2)
+                        expected = (expected + border_reference_channel(1, u, v, 1, borders[n], c)) * 0.5f;
+                    unsigned distance = abs((int)(expected + 0.5f) - pixels[pixel][c]);
+                    if (distance > max_error)
+                        max_error = distance;
+                }
+            }
+            GLenum error = glGetError();
+            printf("GL_BORDER_FILTER mode=%d color=%u pixels=16 max_error=%u gl_error=0x%x\n", mode, n,
+                   max_error, error);
+            unsigned tolerance = mode == 0 ? 0 : 1;
+            failures += max_error > tolerance || error != GL_NO_ERROR;
+        }
+    }
+    glUseProgram(0);
+    glDeleteSamplers(2, samplers);
+    glDeleteTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glDeleteProgram(program);
+    return failures ? 13 : 0;
+}
+#endif
 
 static int opengl_readback(void) {
     EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -345,6 +622,13 @@ static int opengl_readback(void) {
         return 7;
     puts("OpenGL GPU readback 16/16");
     int status = shader_readback();
+#ifdef AGENTICOS_MESA_BORDER_FILTER_SMOKE
+    if (!status) status = border_filter_readback();
+#endif
+#if defined(AGENTICOS_MESA_CAPABILITY_SMOKE) || defined(AGENTICOS_MESA_FIXED_FUNCTION_SMOKE)
+    if (!status)
+        status = opengl_capabilities();
+#endif
     eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(d, ctx);
     eglDestroySurface(d, surf);
@@ -353,6 +637,7 @@ static int opengl_readback(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     int status = vulkan_readback();
     return status ? status : opengl_readback();
 }

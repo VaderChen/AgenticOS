@@ -2,16 +2,94 @@
 #if os(macOS)
 import AppKit
 #endif
+import Darwin
 import Observation
 import SwiftUI
 import NaturalLanguage
 import UniformTypeIdentifiers
 
+// 選單可重用本程序已驗證的檔案。真正開機時仍會從磁碟完整驗證所選安裝。
+private actor DesktopEnvironmentList {
+    private struct FileStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let changed: timespec
+
+        init?(_ url: URL) {
+            var info = stat()
+            let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return fstatat(AT_FDCWD, path, &info, 0)
+            }
+            guard result == 0,
+                  info.st_mode & S_IFMT == S_IFREG else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            changed = info.st_ctimespec
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size &&
+                lhs.changed.tv_sec == rhs.changed.tv_sec && lhs.changed.tv_nsec == rhs.changed.tv_nsec
+        }
+    }
+
+    private struct Receipt {
+        let stamp: FileStamp
+        let hash: String
+    }
+
+    private var receipts = [URL: Receipt]()
+
+    func scan(_ root: URL) throws -> [DesktopWorkspaceState.Environment] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: root.path) else {
+            receipts.removeAll()
+            return []
+        }
+        let directories = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                                                          options: .skipsHiddenFiles)
+        var next = [URL: Receipt]()
+        var environments = [DesktopWorkspaceState.Environment]()
+        for url in directories {
+            guard let id = UUID(uuidString: url.lastPathComponent),
+                  (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let installation = DesktopInstallation(directory: url)
+            let name = installation.name
+            do {
+                let manifest = try installation.installed { file, hash in
+                    let stamp = FileStamp(file)
+                    if let stamp, let previous = receipts[file], previous.hash == hash, previous.stamp == stamp {
+                        next[file] = previous
+                        return
+                    }
+                    try DesktopInstallation.verifyFile(file, hash: hash)
+                    if let hash, let stamp, FileStamp(file) == stamp {
+                        next[file] = Receipt(stamp: stamp, hash: hash)
+                    }
+                }
+                environments.append(.init(id: id, installation: installation, name: name, manifest: manifest, issue: nil))
+            } catch {
+                environments.append(.init(id: id, installation: installation, name: name, manifest: nil,
+                                          issue: error.localizedDescription))
+            }
+        }
+        receipts = next
+        return environments.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
 @MainActor @Observable
 final class DesktopWorkspaceState {
-    struct Environment: Identifiable {
+    typealias Frame = (UInt8, String)
+    private static let historyCapacity = 24
+
+    struct Environment: Identifiable, Sendable {
         let id: UUID
         let installation: DesktopInstallation
+        let name: String
         let manifest: DesktopInstallation.Manifest?
         let issue: String?
 
@@ -24,10 +102,14 @@ final class DesktopWorkspaceState {
         }
     }
 
+    private let directoryList = DesktopEnvironmentList()
+    private var scanGeneration = 0
     private let root: URL
     private(set) var environments = [Environment]()
     private(set) var current: Environment?
     private(set) var conversation: Conversation?
+    @ObservationIgnored private var publishedHistory: [TranscriptEntry]?
+    @ObservationIgnored private var historyPreview: String?
     @ObservationIgnored private var otaTask: Task<Void, Never>?
     @ObservationIgnored private var otaOffer: DesktopOTA.Release?
     @ObservationIgnored private var otaArchive: URL?
@@ -35,74 +117,77 @@ final class DesktopWorkspaceState {
     private(set) var ready = false
     private(set) var linuxDesktop: LinuxDesktopProcess?
     private(set) var installing = false
+    private(set) var starting: UUID?
+    private(set) var loaded = false
+    var busy: Bool { installing || starting != nil }
     private(set) var returningToSelection = false
     var notice: String?
     // 主程式處理原生桌面送出的對話 frame。系統工具仍由原生桌面執行。
     private(set) var consoleOutput: String?
     var started: Bool { current != nil }
     var version: String? { current?.manifest?.version }
-    var installLabel: String { DesktopInstallation.linuxResources() == nil ? "安裝 Apple 原型" : "安裝 AgenticOS ARM64" }
 
     init(directory: URL) {
         root = directory
     }
 
-    func reloadEnvironments() {
+    func reloadEnvironments() async {
         guard !started else { return }
+        scanGeneration += 1
+        let generation = scanGeneration
+        defer { if generation == scanGeneration { loaded = true } }
         do {
-            guard FileManager.default.fileExists(atPath: root.path) else {
-                environments = []
-                return
-            }
-            let directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
-                                                                           options: .skipsHiddenFiles)
-            environments = directories.compactMap { url in
-                guard let id = UUID(uuidString: url.lastPathComponent),
-                      (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-                let installation = DesktopInstallation(directory: url)
-                do {
-                    return Environment(id: id, installation: installation, manifest: try installation.installed(), issue: nil)
-                } catch {
-                    return Environment(id: id, installation: installation, manifest: nil, issue: error.localizedDescription)
-                }
-            }.sorted { $0.installation.name.localizedStandardCompare($1.installation.name) == .orderedAscending }
+            let result = try await directoryList.scan(root)
+            if generation == scanGeneration && !started { environments = result }
         } catch {
-            notice = error.localizedDescription
+            if generation == scanGeneration && !started { notice = error.localizedDescription }
         }
     }
 
-    func install() {
-        guard !started, !installing else { return }
+    func install(iso: URL? = nil) async {
+        guard !started, !busy else { return }
         installing = true
         defer { installing = false }
         do {
             let id = UUID()
             let installation = DesktopInstallation(directory: root.appending(path: id.uuidString, directoryHint: .isDirectory))
-            let usedNames = Set(environments.map { $0.installation.name })
-            let systemName = DesktopInstallation.linuxResources() == nil ? "AgenticOS" : "AgenticOS ARM64"
+            let usedNames = Set(try await directoryList.scan(root).map(\.name))
+            let systemName = iso == nil && DesktopInstallation.linuxResources() == nil ? "AgenticOS" : "AgenticOS ARM64"
             var number = 1
             while usedNames.contains(number == 1 ? systemName : "\(systemName) \(number)") { number += 1 }
-            _ = try installation.install(name: number == 1 ? systemName : "\(systemName) \(number)")
+            let name = number == 1 ? systemName : "\(systemName) \(number)"
+            _ = try await Task.detached(priority: .userInitiated) { try installation.install(name: name, iso: iso) }.value
             notice = nil
-            reloadEnvironments()
+            await reloadEnvironments()
         } catch {
             notice = error.localizedDescription
         }
     }
 
-    func start(_ environment: Environment, displayMode: DesktopDisplayMode = .fallback) {
-        guard !started, !installing, environment.canStart else { return }
+    func start(_ environment: Environment, displayMode: DesktopDisplayMode = .fallback,
+               tracksWindow: Bool = false) async {
+        guard !started, !busy, environment.canStart else { return }
+        starting = environment.id
+        defer { starting = nil }
         do {
-            guard var manifest = try environment.installation.installed() else { return }
+            let installation = environment.installation
+            let verified = try await Task.detached(priority: .userInitiated) { try installation.installed() }.value
+            guard var manifest = verified else {
+                await reloadEnvironments()
+                return
+            }
             if manifest.supportsLinuxDesktop {
                 guard let resources = DesktopInstallation.linuxResources() else {
                     notice = "目前 App 缺少 ARM64 Linux 執行層。"
                     return
                 }
-                manifest = try environment.installation.refreshBundledDesktop(manifest, resources: resources)
-                try? DesktopOTA(installation: environment.installation, resources: resources).status("idle")
+                let previous = manifest
+                manifest = try await Task.detached(priority: .userInitiated) {
+                    try installation.refreshBundledDesktop(previous, resources: resources)
+                }.value
+                try? DesktopOTA(installation: installation, resources: resources).status("idle")
                 let desktop = try LinuxDesktopProcess(installation: environment.installation, resources: resources,
-                                                      displayMode: displayMode)
+                                                      displayMode: displayMode, tracksWindow: tracksWindow)
                 desktop.onExit = { [weak self, weak desktop] status in
                     guard let self, let desktop, self.linuxDesktop === desktop else { return }
                     self.desktopExited(status)
@@ -115,7 +200,10 @@ final class DesktopWorkspaceState {
                 guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(result)) }
             }
             conversation = Conversation(directory: environment.installation.directory)
-            current = Environment(id: environment.id, installation: environment.installation, manifest: manifest, issue: nil)
+            publishedHistory = nil
+            historyPreview = nil
+            current = Environment(id: environment.id, installation: installation, name: environment.name,
+                                  manifest: manifest, issue: nil)
             notice = nil
         } catch {
             notice = error.localizedDescription
@@ -123,13 +211,13 @@ final class DesktopWorkspaceState {
     }
 
     func remove(_ id: UUID) {
-        guard !started, !installing, let environment = environments.first(where: { $0.id == id }) else { return }
+        guard !started, !busy, let environment = environments.first(where: { $0.id == id }) else { return }
         do {
             try environment.installation.removeFromWorkspace()
             notice = nil
-            reloadEnvironments()
+            Task { await reloadEnvironments() }
         } catch {
-            notice = "無法刪除「\(environment.installation.name)」。\(error.localizedDescription)"
+            notice = "無法刪除「\(environment.name)」。\(error.localizedDescription)"
         }
     }
 
@@ -147,17 +235,11 @@ final class DesktopWorkspaceState {
             return
         }
         #if os(macOS)
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
-            Task { @MainActor in
-                if let error {
-                    self.returningToSelection = false
-                    self.notice = error.localizedDescription
-                } else {
-                    NSApp.terminate(nil)
-                }
-            }
+        do {
+            try AgenticOSInstance.reopenAfterQuit()
+        } catch {
+            returningToSelection = false
+            notice = error.localizedDescription
         }
         #else
         returningToSelection = false
@@ -167,6 +249,7 @@ final class DesktopWorkspaceState {
     private func desktopExited(_ status: Int32) {
         let resume = otaRestart && status == 0 ? current : nil
         let mode = linuxDesktop?.displayMode ?? .fallback
+        let tracksWindow = linuxDesktop?.tracksWindow ?? false
         let offer = otaOffer
         let archive = otaArchive
         otaRestart = false
@@ -180,6 +263,8 @@ final class DesktopWorkspaceState {
         returningToSelection = false
         consoleOutput = nil
         conversation = nil
+        publishedHistory = nil
+        historyPreview = nil
         notice = status == 0 ? nil : "ARM64 Linux 桌面程序已結束（\(status)）。啟動紀錄存於這套安裝的 desktop.log。"
         if let resume, let offer, let archive, let resources = DesktopInstallation.linuxResources() {
             installing = true
@@ -190,16 +275,16 @@ final class DesktopWorkspaceState {
                         try resume.installation.applyDesktopUpdate(offer, archive: archive, resources: resources)
                     }.value
                     installing = false
-                    start(resume, displayMode: mode)
+                    await start(resume, displayMode: mode, tracksWindow: tracksWindow)
                 } catch {
                     installing = false
-                    reloadEnvironments()
+                    await reloadEnvironments()
                     notice = error.localizedDescription
                 }
             }
         } else {
             if let archive { try? FileManager.default.removeItem(at: archive) }
-            reloadEnvironments()
+            Task { await reloadEnvironments() }
         }
     }
 
@@ -267,23 +352,127 @@ final class DesktopWorkspaceState {
         }
     }
 
-    func postText(first: UInt8, continuation: UInt8, _ text: String) {
-        let limit = Int(AOS_FRAME_LIMIT)
-        if text.utf8.count <= limit {
-            post(first, text)
-            return
+    @discardableResult
+    func postFrames(_ frames: [Frame]) -> Bool {
+        guard !frames.isEmpty else { return true }
+        let accepted = linuxDesktop?.send(["frames", frames.map { [String(UnicodeScalar($0.0)), $0.1] }])
+            ?? frames.allSatisfy { type, text in
+                text.withCString { aos_desktop_message(CChar(bitPattern: type), $0) }
+            }
+        if !accepted {
+            publishedHistory = nil
+            notice = "桌面暫時無法接收訊息。"
         }
+        return accepted
+    }
+
+    static func textFrames(first: UInt8, continuation: UInt8? = nil, _ text: String) -> [Frame] {
+        let limit = Int(AOS_FRAME_LIMIT)
+        if text.utf8.count <= limit { return [(first, text)] }
+        var frames = [Frame]()
         var type = first
         var chunk = ""
+        var bytes = 0
         for scalar in text.unicodeScalars {
-            if chunk.utf8.count + scalar.utf8.count > limit {
-                post(type, chunk)
+            let size = scalar.utf8.count
+            if bytes + size > limit {
+                frames.append((type, chunk))
+                guard let continuation else { return frames }
                 type = continuation
                 chunk.removeAll(keepingCapacity: true)
+                bytes = 0
             }
             chunk.unicodeScalars.append(scalar)
+            bytes += size
         }
-        post(type, chunk)
+        frames.append((type, chunk))
+        return frames
+    }
+
+    private var visibleHistory: [TranscriptEntry] {
+        // 依桌面 HISTORY 的容量保留尾端。工具訊息佔用紀錄窗口，但不顯示在桌面。
+        (conversation?.entries ?? []).suffix(Self.historyCapacity).filter { $0.kind != .tool }
+    }
+
+    func synchronizeHistory(force: Bool = false) {
+        let reset = force || historyPreview != nil
+        historyPreview = nil
+        let visible = visibleHistory
+        var entries = visible[...]
+        var frames: [Frame] = [(84, ""), (73, "apple\tAgenticOS"), (67, "apple")] // T、I、C
+        if !reset, linuxDesktop != nil, let previous = publishedHistory {
+            if previous == visible { return }
+            if let last = previous.last, let index = visible.lastIndex(of: last) {
+                entries = visible.suffix(from: index + 1)
+            }
+            // 桌面的環形緩衝區只有滿載才會移除最舊的訊息。
+            if (previous + entries).suffix(Self.historyCapacity).elementsEqual(visible) {
+                frames.removeAll()
+            } else {
+                entries = visible[...]
+            }
+        }
+        for entry in entries {
+            frames += entry.kind == .user
+                ? Self.textFrames(first: 117, entry.text) // u
+                : Self.textFrames(first: 97, continuation: 0x1e, entry.text) // a
+        }
+        if postFrames(frames) { publishedHistory = visible }
+    }
+
+    private static func suffix(of text: String, after previous: String) -> String? {
+        guard text.utf8.starts(with: previous.utf8) else { return nil }
+        return String(decoding: text.utf8.dropFirst(previous.utf8.count), as: UTF8.self)
+    }
+
+    static func homeReplyFrames(_ text: String, after previous: String?) -> [Frame] {
+        if let previous, let delta = suffix(of: text, after: previous) {
+            return delta.isEmpty ? [] : textFrames(first: 41, continuation: 41, delta) // )
+        }
+        return textFrames(first: 95, continuation: 41, text) // _
+    }
+
+    func previewHistory(prompt: String, reply: String) {
+        var frames: [Frame]
+        if let previous = historyPreview {
+            frames = Self.historyReplyFrames(reply, after: previous)
+        } else {
+            guard !reply.isEmpty else { return }
+            synchronizeHistory()
+            guard publishedHistory != nil else { return }
+            frames = Self.textFrames(first: 117, prompt) // u
+            frames += Self.textFrames(first: 68, continuation: 0x1e, reply) // D
+        }
+        // 保留暫存狀態。即使傳送失敗，回覆結束時仍可從已儲存的紀錄重建桌面。
+        historyPreview = reply
+        postFrames(frames)
+    }
+
+    private static func historyReplyFrames(_ reply: String, after previous: String) -> [Frame] {
+        if let delta = suffix(of: reply, after: previous) {
+            return delta.isEmpty ? [] : textFrames(first: 0x1e, continuation: 0x1e, delta)
+        }
+        return [(0x1d, "")] + textFrames(first: 0x1e, continuation: 0x1e, reply)
+    }
+
+    func finishHistoryReply(saved: Bool) {
+        guard let preview = historyPreview else {
+            if saved { synchronizeHistory() }
+            return
+        }
+        let visible = visibleHistory
+        guard saved, let publishedHistory, let turn = conversation?.entries.suffix(2),
+              let reply = turn.last, reply.kind == .assistant,
+              (publishedHistory + turn).suffix(Self.historyCapacity).elementsEqual(visible) else {
+            synchronizeHistory(force: true)
+            return
+        }
+        if postFrames(Self.historyReplyFrames(reply.text, after: preview) + [(69, "")]) { // E
+            self.publishedHistory = visible
+            historyPreview = nil
+        } else {
+            synchronizeHistory(force: true)
+        }
     }
 
     func processFrames(receive: (UInt8, String) -> Void) {
@@ -315,17 +504,22 @@ struct DesktopWorkspace: View {
     @AppStorage("responsesBaseURL") private var providerURL = "https://api.openai.com/v1"
     @AppStorage("responsesModel") private var providerModel = ""
     @AppStorage("localModelID") private var localModelID = ""
+    @AppStorage("appLanguage") private var appLanguage: AppLanguage = .automatic
+    @AppStorage("appPalette") private var appPalette: AppPalette = .bright
+    @AppStorage("appResolution") private var appResolution: AppResolution = .automatic
     @State private var localModels = LocalModels()
     @State private var apiKey = ""
     @State private var showSettings = false
     @State private var audio = DesktopAudio()
+    @State private var replyTask: Task<Void, Never>?
     @State private var voiceRequest: UUID?
     @State private var voiceTask: Task<Void, Never>?
     @State private var voiceModelProgress: Progress?
     @State private var voiceStatus = ""
     @State private var voicePreview = ""
     @State private var voiceLanguage = "zh-TW"
-    @State private var conversationHome = false
+    private enum HomeMode: String { case conversation = "simple", agent = "advanced", desktop }
+    @State private var homeMode = HomeMode.agent
     @State private var homeExpiry: ContinuousClock.Instant?
     @State private var pendingVoicePrompt: (text: String, onHome: Bool)?
     @State private var speaking = false
@@ -336,11 +530,13 @@ struct DesktopWorkspace: View {
     @State private var displayPoints = CGSize.zero
     #if os(macOS)
     @State private var toolbarHeight: CGFloat = 0
+    @State private var selectingISO = false
     @State private var desktopWindowNumber: Int?
     @State private var desktopFullscreen = false
     #endif
     #if os(iOS)
     @State private var nativePixelScale: CGFloat?
+    @State private var guestFrameReady = false
     @State private var showDesktopKeyboard = false
     @State private var showDesktopControls = false
     @State private var desktopText = ""
@@ -357,8 +553,13 @@ struct DesktopWorkspace: View {
     private var localModel: LocalModel? {
         localModels.catalog.first { $0.id == localModelID && localModels.installed.contains($0.id) }
     }
+    private var neuralModelForDesktop: LocalModel? {
+        guard state.started, scenePhase == .active, let model = localModel, model.usesNeuralEngine else { return nil }
+        return model
+    }
 
     private var displayMode: DesktopDisplayMode {
+        if let fixed = appResolution.fixedMode { return fixed }
         #if os(iOS)
         return DesktopDisplayMode(points: displayPoints, scale: nativePixelScale ?? displayScale)
         #else
@@ -366,78 +567,73 @@ struct DesktopWorkspace: View {
         if !desktopFullscreen { area.height -= toolbarHeight }
         return DesktopDisplayMode(points: area, scale: displayScale)
         #endif
+
+    }
+
+    private func handleLauncher(_ action: WorkspaceWebView.Action) {
+        switch action {
+        case .install:
+            guard state.loaded, !state.busy else { return }
+            #if os(macOS)
+            selectingISO = true
+            #else
+            Task { await state.install() }
+            #endif
+        case .start(let id):
+            if let environment = state.environments.first(where: { $0.id == id }) {
+                Task {
+                    await state.start(environment, displayMode: displayMode, tracksWindow: appResolution == .automatic)
+                }
+            }
+        case .delete(let id):
+            guard !state.busy else { return }
+            pendingDeletion = state.environments.first(where: { $0.id == id })
+        case .language(let selection): appLanguage = selection
+        case .palette(let selection): appPalette = selection
+        case .resolution(let selection): appResolution = selection
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if state.started {
                 #if os(macOS)
-                if !desktopFullscreen { desktopToolbar }
+                if !desktopFullscreen {
+                    desktopToolbar.background(appPalette.surface)
+                }
                 DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, onTick: update, onAttach: attached)
                     .overlay { if !state.ready { BootSplashView() } }
                     .overlay(alignment: .top) { voiceBanner }
                 #else
                 if let desktop = state.linuxDesktop {
                     if showDesktopControls { desktopToolbar }
-                    iPadDesktopCanvasSurface(desktop: desktop, consoleOutput: state.consoleOutput, onTick: update,
-                                             onGrab: showDesktopControls ? nil : { showDesktopControls = true })
+                    iPadDesktopCanvasSurface(desktop: desktop, consoleOutput: state.consoleOutput,
+                                             fillsScreen: !showDesktopControls, onTick: update,
+                                             onGrab: showDesktopControls ? nil : { showDesktopControls = true },
+                                             onFirstFrame: {
+                                                 if state.linuxDesktop === desktop { guestFrameReady = true }
+                                             })
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.black)
-                        .overlay { if !state.ready { BootSplashView() } }
+                        .overlay {
+                            if !state.ready {
+                                BootSplashView(pixelScale: nativePixelScale,
+                                               playback: guestFrameReady ? .guest : .waitingForGuest)
+                            }
+                        }
                         .overlay(alignment: .top) { voiceBanner }
                         .ignoresSafeArea(edges: showDesktopControls ? [] : .all)
                 }
                 #endif
-            } else if state.environments.isEmpty {
-                ContentUnavailableView {
-                    Label(state.installLabel, systemImage: "arrow.down.app")
-                } description: {
-                    Text("安裝完成後，在啟動選單選擇你的 AgenticOS 環境。")
-                } actions: {
-                    Button("安裝", action: state.install)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(state.installing)
-                        .accessibilityIdentifier("install-agenticos")
+                if let notice = state.notice {
+                    Label(LocalizedStringKey(notice), systemImage: "exclamationmark.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
                 }
             } else {
-                HStack {
-                    Text("選擇系統環境").font(.title2.bold())
-                    Spacer()
-                    Button(state.installLabel, systemImage: "plus", action: state.install)
-                        .disabled(state.installing)
-                        .accessibilityIdentifier("install-agenticos")
-                }.padding(20)
-                List(state.environments) { environment in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(environment.installation.name).font(.headline)
-                            if let manifest = environment.manifest {
-                                Text(manifest.displayDescription)
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let issue = environment.issue {
-                                Text(issue).font(.caption).foregroundStyle(.red)
-                            }
-                        }
-                        Spacer()
-                        Button("啟動") {
-                            state.start(environment, displayMode: displayMode)
-                        }
-                            .disabled(!environment.canStart)
-                            .accessibilityLabel("啟動 \(environment.installation.name)")
-                            .accessibilityIdentifier("start-environment-\(environment.id.uuidString)")
-                        Button("刪除", role: .destructive) { pendingDeletion = environment }
-                            .accessibilityLabel("刪除 \(environment.installation.name)")
-                            .accessibilityIdentifier("delete-environment-\(environment.id.uuidString)")
-                    }
-                    .buttonStyle(.bordered)
-                    .padding(.vertical, 6)
-                }
-            }
-            if let notice = state.notice {
-                Label(notice, systemImage: "exclamationmark.circle")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                WorkspaceWebView(page: .init(state: state, language: appLanguage, palette: appPalette,
+                                             resolution: appResolution),
+                                 onAction: handleLauncher)
             }
         }
         .fileImporter(isPresented: $importingApp, allowedContentTypes: [UTType(filenameExtension: "aosapp") ?? .data]) { result in
@@ -462,6 +658,7 @@ struct DesktopWorkspace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(appPalette.surface.ignoresSafeArea())
         .background {
             #if os(iOS)
             iPadDesktopGeometry { size, scale in
@@ -490,6 +687,12 @@ struct DesktopWorkspace: View {
                 desktopFullscreen = false
             }
         }
+        .fileImporter(isPresented: $selectingISO, allowedContentTypes: [UTType(filenameExtension: "iso") ?? .diskImage]) { result in
+            switch result {
+            case .success(let url): Task { await state.install(iso: url) }
+            case .failure(let error): state.notice = error.localizedDescription
+            }
+        }
         .background(alignment: .top) {
             desktopToolbar.hidden()
                 .background {
@@ -516,9 +719,9 @@ struct DesktopWorkspace: View {
             #endif
         } message: { environment in
             #if os(macOS)
-            Text("「\(environment.installation.name)」的安裝、資料卷和對話紀錄將一併移到垃圾桶。")
+            Text("「\(environment.name)」的安裝、資料卷和對話紀錄將一併移到垃圾桶。")
             #else
-            Text("「\(environment.installation.name)」的安裝、資料卷和對話紀錄將一併刪除。")
+            Text("「\(environment.name)」的安裝、資料卷和對話紀錄將一併刪除。")
             #endif
         }
         .onChange(of: localModelID) { _, _ in
@@ -546,6 +749,11 @@ struct DesktopWorkspace: View {
                 showSettings = false
             }
         }
+        .task(id: neuralModelForDesktop.map { localModels.file(for: $0) }) {
+            if let model = neuralModelForDesktop {
+                try? await LocalInference.shared.prepareNeuralModel(model, directory: localModels.file(for: model))
+            }
+        }
         #if os(iOS)
         .statusBarHidden(state.started && !showDesktopControls)
         .persistentSystemOverlays(state.started && !showDesktopControls ? .hidden : .automatic)
@@ -559,6 +767,7 @@ struct DesktopWorkspace: View {
         .onChange(of: state.started) { _, started in
             showDesktopControls = false
             if !started {
+                guestFrameReady = false
                 showDesktopKeyboard = false
                 showSettings = false
                 desktopText = ""
@@ -586,28 +795,39 @@ struct DesktopWorkspace: View {
         }
         #endif
         .task {
-            state.reloadEnvironments()
+            await state.reloadEnvironments()
         }
         .onChange(of: state.started) { _, started in
             if !started {
+                replyTask?.cancel()
                 homeExpiry = nil
                 pendingVoicePrompt = nil
-                conversationHome = false
+                homeMode = .agent
                 stopAudio()
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { stopAudio() }
+            if phase == .background {
+                stopAudio()
+                Task { await LocalInference.shared.releaseContext() }
+            }
         }
-        #if DEBUG && os(macOS)
-        .task(id: displayPoints) {
-            guard displayPoints.width > 0, displayPoints.height > 0 else { return }
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            state.reloadEnvironments()
-            smoke?.prepare(state: state, displayMode: displayMode)
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            Task { await LocalInference.shared.unload() }
         }
         #endif
+        #if DEBUG && os(macOS)
+        .task(id: displayPoints) {
+            guard let smoke, displayPoints.width > 0, displayPoints.height > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            await state.reloadEnvironments()
+            await smoke.prepare(state: state, displayMode: displayMode)
+        }
+        #endif
+        .environment(\.locale, appLanguage.locale)
+        .preferredColorScheme(appPalette.scheme)
     }
 
     @ViewBuilder
@@ -615,7 +835,7 @@ struct DesktopWorkspace: View {
         if voiceRequest != nil {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(voiceStatus).font(.subheadline.weight(.semibold))
+                    Text(LocalizedStringKey(voiceStatus)).font(.subheadline.weight(.semibold))
                     Spacer()
                     Button("取消", role: .cancel, action: cancelVoice)
                 }
@@ -642,7 +862,7 @@ struct DesktopWorkspace: View {
         HStack {
             Text(state.current?.installation.name ?? "AgenticOS").font(.headline)
             if let manifest = state.current?.manifest {
-                Text(manifest.displayDescription).font(.caption).foregroundStyle(.secondary)
+                Text(manifest.displayDescription(locale: appLanguage.locale)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             #if os(iOS)
@@ -653,12 +873,14 @@ struct DesktopWorkspace: View {
                 .disabled(!state.ready)
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
-            Button(voiceRequest == nil ? "語音對話" : "停止錄音", systemImage: "mic") {
-                toggleVoice(language: voiceLanguage, send: true, onHome: conversationHome)
+            Button(LocalizedStringKey(voiceRequest == nil ? "語音對話" : "停止錄音"), systemImage: "mic") {
+                toggleVoice(language: voiceLanguage, send: true, onHome: homeMode == .conversation)
             }
-            .disabled(!state.ready || state.conversation?.sending == true || (voiceRequest != nil && !audio.recording))
+            .disabled(!state.ready || homeMode == .desktop || state.conversation?.sending == true ||
+                      (voiceRequest != nil && !audio.recording))
             .accessibilityIdentifier("desktop-dictation")
-            Button(speaking ? "停止朗讀" : "朗讀回覆", systemImage: speaking ? "stop.circle" : "speaker.wave.2") {
+            Button(LocalizedStringKey(speaking ? "停止朗讀" : "朗讀回覆"),
+                   systemImage: speaking ? "stop.circle" : "speaker.wave.2") {
                 playReply(stop: speaking)
             }
             .disabled(state.conversation?.entries.contains { $0.kind == .assistant } != true || voiceRequest != nil)
@@ -724,10 +946,12 @@ struct DesktopWorkspace: View {
                 state.post(71, voiceLanguage) // G
                 state.post(64, "advanced") // @
                 publishModel()
-                showHistory()
+                state.synchronizeHistory(force: true)
             case 64: // @
-                conversationHome = text != "advanced"
-                state.post(64, text)
+                guard let mode = HomeMode(rawValue: text) else { return }
+                if homeMode != mode { stopAudio() }
+                homeMode = mode
+                state.post(64, mode.rawValue)
             case 59: // 清除對話頁上的問答
                 homeExpiry = nil
                 pendingVoicePrompt = nil
@@ -736,7 +960,7 @@ struct DesktopWorkspace: View {
             case 81: // Q
                 answer(text)
             case 79: // O
-                showHistory()
+                state.synchronizeHistory(force: true)
             case 78: // N
                 state.notice = "目前使用單一對話紀錄。"
             case 74: // J
@@ -749,6 +973,12 @@ struct DesktopWorkspace: View {
                 setDesktopFullscreen(false)
             case UInt8(HOST_OTA_FRAME):
                 state.handleOTA(text)
+            case UInt8(HOST_CLIPBOARD_FRAME) where state.linuxDesktop != nil:
+                if text.isEmpty {
+                    state.post(UInt8(HOST_CLIPBOARD_FRAME), AppleClipboard.textForGuest())
+                } else {
+                    AppleClipboard.write(text)
+                }
             case 70, 73, 76, 87, 90, 0x0f, 0x11, 0x18, 121:
                 if state.linuxDesktop != nil { postAppLibrary(type, text) }
             case 89 where state.linuxDesktop != nil && text.isEmpty:
@@ -763,7 +993,9 @@ struct DesktopWorkspace: View {
     }
 
     private func postAppLibrary(_ type: UInt8, _ text: String) {
-        if state.linuxDesktop?.send(["app-library", Int(type), text, voiceLanguage]) != true {
+        let locale = appLanguage.locale.identifier
+        let language = locale == "zh-Hant" ? "zh-TW" : locale
+        if state.linuxDesktop?.send(["app-library", Int(type), text, language]) != true {
             state.post(UInt8(ascii: "S"), "app_error")
         }
     }
@@ -877,64 +1109,81 @@ struct DesktopWorkspace: View {
         state.post(66, localModel?.alias ?? (connected ? providerModel : "")) // B
     }
 
-    private func showHistory() {
-        state.post(84) // T
-        state.post(73, "apple\tAgenticOS") // I
-        state.post(67, "apple") // C
-        for entry in (state.conversation?.entries ?? []).suffix(24) where entry.kind != .tool {
-            if entry.kind == .user {
-                state.post(117, entry.text) // u
-            } else {
-                state.postText(first: 97, continuation: 0x1e, entry.text) // a
-            }
-        }
-    }
-
     private func answer(_ text: String, onHome: Bool = false) {
         let settings = connection
-        guard let conversation = state.conversation, let environment = state.current else { return }
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let conversation = state.conversation, let environment = state.current,
+              replyTask == nil, !conversation.sending, !prompt.isEmpty else { return }
         let local = localModel
         let now = ContinuousClock.now
+        var opening: [DesktopWorkspaceState.Frame] = []
         if onHome {
             let expiry = homeExpiry.flatMap { $0 > now ? $0 : nil } ?? now.advanced(by: .seconds(30 * 60))
             homeExpiry = expiry
             let remaining = now.duration(to: expiry).components
             let milliseconds = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
-            state.post(59, String(milliseconds)) // ;
-            state.post(40, text) // (
+            opening.append((59, String(milliseconds)))
+            opening += DesktopWorkspaceState.textFrames(first: 40, prompt)
         }
         let expiry = homeExpiry
         guard local != nil || (try? settings.endpoint()) != nil else {
-            state.post(80, "0")
-            if !onHome { state.post(86, text) }
+            opening.append((80, "0"))
+            if !onHome { opening += DesktopWorkspaceState.textFrames(first: 86, prompt) }
+            state.postFrames(opening)
             state.notice = pendingVoicePrompt == nil ? "請選擇本地或遠端 AI 模型。" : "選好 AI 模型後會送出這段語音文字。"
             showSettings = true
             return
         }
         state.notice = nil
-        state.post(80, "1")
-        if onHome { state.post(83, "working") }
-        Task {
+        opening.append((80, "1"))
+        if onHome { opening.append((83, "working")) }
+        state.postFrames(opening)
+        replyTask = Task {
+            defer { replyTask = nil }
+            var homePreview: String?
             let success: Bool
             if let local {
-                success = await conversation.send(text, model: local, file: localModels.file(for: local))
+                success = await conversation.send(prompt, model: local, file: localModels.file(for: local)) { reply in
+                    guard state.conversation === conversation else { return }
+                    if onHome {
+                        guard let expiry, homeExpiry == expiry, ContinuousClock.now < expiry else { return }
+                        if state.postFrames(DesktopWorkspaceState.homeReplyFrames(reply, after: homePreview)) {
+                            homePreview = reply
+                        }
+                    } else {
+                        state.previewHistory(prompt: prompt, reply: reply)
+                    }
+                }
             } else {
-                success = await conversation.send(text, settings: settings, linuxTool: environment.installation.linuxTool)
+                success = await conversation.send(prompt, settings: settings, linuxTool: environment.installation.linuxTool)
             }
             guard state.conversation === conversation else { return }
+            let homeVisible = onHome && expiry.map { homeExpiry == $0 && ContinuousClock.now < $0 } == true
+            var closing: [DesktopWorkspaceState.Frame] = []
+            var speak = false
             if success {
-                state.post(75) // K
-                showHistory()
-                if onHome, let expiry, homeExpiry == expiry, ContinuousClock.now < expiry,
+                closing.append((75, "")) // K
+                if homeVisible,
                    let reply = conversation.entries.last(where: { $0.kind == .assistant }) {
-                    state.postText(first: 95, continuation: 41, reply.text) // _ 及 )
-                    if conversationHome { playReply(stop: false) }
+                    closing += DesktopWorkspaceState.homeReplyFrames(reply.text, after: homePreview)
+                    speak = homeMode == .conversation
                 }
             } else {
                 state.notice = conversation.error ?? "這次對話未能送出，請重試。"
+                if homeVisible, let homePreview, !homePreview.isEmpty {
+                    closing += DesktopWorkspaceState.homeReplyFrames("", after: homePreview)
+                }
             }
-            if onHome { state.post(83, success ? "ready" : "voice_error") }
-            state.post(80, "0")
+            if !onHome {
+                state.postFrames(closing)
+                state.finishHistoryReply(saved: success)
+                closing.removeAll()
+            }
+            if onHome { closing.append((83, success ? "ready" : "voice_error")) }
+            closing.append((80, "0"))
+            state.postFrames(closing)
+            if speak { playReply(stop: false) }
+            if success, onHome { state.synchronizeHistory() }
         }
     }
 }

@@ -430,6 +430,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Check all files listed in a local SHA256SUMS or .sha256 manifest using desktop account permissions. Supply the absolute manifest path. Listed files are confined to its directory and may not be symlinks or cross mounts. Reports counts by outcome and up to 16 issue rows with line numbers. Read-only.",
         &["path"],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_generate_sha256_manifest",
+        "Generate portable GNU sha256sum manifest text without writing a file. Supply an absolute directory and paths as a JSON array of relative file or folder paths encoded as a string. Folders are recursive. Returns entries and manifest text, or manifest_hex for non-UTF-8 names. Output is limited to 32 KiB. Uses desktop account permissions and rejects links, special files and other mount points.",
+        &["directory", "paths"],
+    ),
     (
         "host_file_compare",
         "Compare two local regular files byte for byte, like cmp. Supply both absolute host paths. Reports equality, file sizes and the first differing byte and line without returning the contents. A shorter matching file is reported as EOF.",
@@ -1189,7 +1195,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "world_time" | "find_world_time_zones" | "desktop_world_clocks"
         | "terminal_tabs" | "terminal_reopen_status" | "terminal_layout" | "file_manager_tabs" | "saved_file_layout" | "desktop_mouse_settings" | "desktop_mouse_keys" | "desktop_key_repeat" | "desktop_slow_keys" | "desktop_bounce_keys" | "desktop_sticky_keys"
         | "display_color_filter" | "display_night_light" | "display_motion" | "display_magnifier" | "host_default_app" | "host_file_tags" | "host_tag_search"
-        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at" | "host_verify_sha256_manifest"
+        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at" | "host_verify_sha256_manifest" | "host_generate_sha256_manifest"
         | "desktop_text_position" | "host_file_xattrs" | "host_file_selection_info" | "host_trash_items"
         | "network_connections" | "local_accounts" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
@@ -2586,6 +2592,24 @@ pub(super) fn run_with_stop(
                     _ => "無法讀取校驗清單",
                 });
             }
+            return serde_json::from_slice(&reply).context("校驗清單回覆格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "host_generate_sha256_manifest" => {
+            use std::time::{Duration, Instant};
+            let directory = Path::new(&args["directory"]);
+            ensure!(directory.is_absolute(), "請指定校驗清單的絕對基準目錄");
+            let input = &args["paths"];
+            ensure!(input.len() <= 16 * 1024, "相對路徑清單超過 16 KiB");
+            let paths: Vec<String> = serde_json::from_str(input).context("相對路徑須為 JSON 字串陣列")?;
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "sha256-manifest-json"]).arg(directory).args(paths);
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let (status, reply) = crate::process::bounded_output(
+                &mut command, &[], stop, 256 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法建立校驗清單，請核對相對路徑、檔案類型、存取權限和大小上限");
             return serde_json::from_slice(&reply).context("校驗清單回覆格式錯誤");
         }
         "host_file_compare" => return host_file_compare(&args["left"], &args["right"], until, stop),

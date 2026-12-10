@@ -2,7 +2,16 @@
 #include "../kernel/ui.h"
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
-void linux_draw_desktop_toolbar(void);
+struct DockWorkspace desktop_chat_workspace(int width,int height);
+int agent_sidebar_width(int width);
+void linux_draw_desktop_toolbar(int side,int height);
+void linux_desktop_clock_text(const char **time,const char **date);
+struct DesktopIndicators { bool wireless,connected; int network,charge,volume; };
+struct DesktopIndicators linux_desktop_indicators(void);
+void linux_backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
+                          unsigned tint,uint8_t opacity,bool blur);
+void linux_backdrop_title(int x,int y,int w,int h,int radius,unsigned border,
+                          unsigned tint,uint8_t opacity,bool blur);
 bool linux_control_hints_blocked(int x,int y,int w,int h);
 struct ControlRect;
 unsigned linux_overlay_control_hint(int x,int y,int w,int h,struct ControlRect *target);
@@ -12,6 +21,7 @@ bool linux_surface_key(unsigned key, bool down);
 void linux_surface_frame(bool animation_only);
 void linux_surface_sync(void);
 struct DamageRegions;
+bool linux_surface_uses_edge_patches(void);
 const uint32_t *linux_surface_edge_baseline(void);
 void linux_surface_edge_damage(const struct DamageRegions *logical);
 void linux_surface_changed(const struct DamageRegions *source, bool animate_orb);
@@ -73,15 +83,19 @@ void linux_pointer_wheel(int lines);
 bool linux_remote_pointer_drag(int x,int y,bool down);
 bool linux_dock_drag_press(int x,int y,int width,int height);
 void desktop_invalidate(void);
+void linux_desktop_relayout(void);
 enum StatusParts {
   STATUS_CLOCK = 1u << 0, STATUS_NETWORK = 1u << 1, STATUS_VOLUME = 1u << 2,
-  STATUS_BATTERY = 1u << 3, STATUS_ALL = 1u << 4, STATUS_KEYBOARD = 1u << 5
+  STATUS_BATTERY = 1u << 3, STATUS_ALL = 1u << 4, STATUS_KEYBOARD = 1u << 5,
+  STATUS_PLAN = 1u << 6
 };
 void desktop_status_invalidate(unsigned parts);
 void linux_activity(int x, int y, unsigned tint);
 bool desktop_waiting(const char *operations);
 char *desktop_editor(void);
 const char *desktop_conversation_draft(void);
+void desktop_workbench_draw_input(int x,int y,int right,bool focused);
+void desktop_workbench_send(void);
 const char *desktop_quote_target(void);
 bool desktop_pending_reply_search(void);
 bool desktop_quote_excerpt(const char *target,const char *title,size_t message,const char *snippet);
@@ -97,7 +111,13 @@ void linux_usage_model_frame(const char *model);
 void linux_open_conversation_search(void);
 void linux_open_pending_reply_search(void);
 void linux_open_settings_search(void);
+enum KeyboardPage {
+  KEYBOARD_INPUT, KEYBOARD_REPEAT, KEYBOARD_SLOW, KEYBOARD_BOUNCE,
+  KEYBOARD_STICKY, KEYBOARD_SHORTCUTS, KEYBOARD_PAGE_COUNT
+};
+bool linux_open_keyboard(enum KeyboardPage page);
 bool linux_open_shortcuts(void);
+char *linux_keyboard_editor(void);
 bool linux_open_recent_files(void);
 bool linux_open_display_idle(void);
 bool linux_open_display_colors(void);
@@ -131,11 +151,14 @@ void linux_status_poll(void);
 void linux_wifi_open(void);
 void linux_wifi_close(void);
 void linux_status_tap(int x, int width);
+void linux_network_context(int x,int width,int height);
 void linux_locked_status_tap(int x, int width);
 bool linux_context_menu(int x, int y, int width, int height);
 bool linux_context_menu_active(void);
+void linux_context_dismiss(void);
 char *desktop_clipboard_editor(void);
 bool linux_keyboard_text_focused(void);
+void linux_host_clipboard_paste(const char *text);
 char *linux_network_name_editor(void);
 void desktop_clipboard_paste(const char *text);
 void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused);

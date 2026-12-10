@@ -2,8 +2,14 @@
 #define AGENTICOS_LINUX
 #define CATALOG_DATA
 #define unlink mock_unlink
+#define access mock_access
+#define fopen mock_fopen
+#define execl mock_execl
 #include "../linux/installer/provider-view.c"
 #undef unlink
+#undef access
+#undef fopen
+#undef execl
 #undef NDEBUG
 #include <assert.h>
 
@@ -15,6 +21,26 @@ static bool checking_progress;
 static int bar_width, bar_fill, spinner;
 static const char *phase_text;
 static unsigned copied;
+static bool strata_available, strata_preference;
+int mock_access(const char *path, int mode) {
+  (void)mode;
+  if (!strata_available) return -1;
+  if (!strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
+  return strata_preference && !strcmp(path, "/etc/agenticos-local-ai/engines/inkling-2-mini") ? 0 : -1;
+}
+FILE *mock_fopen(const char *path, const char *mode) {
+  assert(!strcmp(mode, "r") && !strcmp(path, "/var/lib/agenticos-local-ai/model-id"));
+  FILE *file = tmpfile();
+  assert(file && fputs("inkling-2-mini\n", file) >= 0);
+  rewind(file);
+  return file;
+}
+int mock_execl(const char *path, const char *arg, ...) {
+  (void)path;
+  (void)arg;
+  errno = ENOENT;
+  return -1;
+}
 bool clipboard_copy(const char *text) {
   assert(text && !strcmp(text, "http://192.0.2.9:17866/v1"));
   ++copied;
@@ -56,6 +82,9 @@ void rect(int x, int y, int w, int h, uint32_t color) {
   assert(h == 1 && w > 0 && color == LINE);
   rule_end = x + w;
   ++rules;
+}
+bool monitor_open_process_gpu(unsigned pid, uint64_t start) {
+  return pid && start;
 }
 void desktop_invalidate(void) {}
 void control_hint(struct ControlRect box,unsigned title) { (void)box; (void)title; }
@@ -287,6 +316,14 @@ int main(void) {
   }
   kind = LOCAL_LLM;
   enter_provider();
+  struct ControlRect strata = strata_switch(w, h);
+  assert(strata.w > 0 && strata.x >= navigation_button(h).x + navigation_button(h).w);
+  assert(strata.x + strata.w <= w - 156);
+  op = STRATA_ON;
+  assert(!provider_close() && !navigation_visible());
+  op = STRATA_OFF;
+  assert(!provider_close() && !navigation_visible());
+  op = IDLE;
   struct ControlRect external = api_entry(w);
   assert(api_entry_visible() && external.y+external.h < LOCAL_TOP);
   provider_tap(external.x+16,external.y+12,w,h);
@@ -340,5 +377,21 @@ int main(void) {
   stop_worker();
   tap_navigation(w,h);
   assert(page == LOCAL_AI && phase == T_local_ai_ready);
-  puts("供應商分類、模型翻頁、本地 AI 安裝、對外 API 與自訂快取路由測試通過");
+  strata_available = true;
+  local_count = 1;
+  local_index = 0;
+  strcpy(local_models[0].id, "inkling-2-mini");
+  assert(strata_visible() && !strata_enabled());
+  provider_tap(strata.x + strata.w / 2, strata.y + strata.h / 2, w, h);
+  assert(op == STRATA_ON && strata_focus && !provider_close());
+  stop_worker();
+  strata_preference = true;
+  strata_focus = local_api_focus = false;
+  provider_key(KEY_TAB,true);
+  provider_key(KEY_TAB,true);
+  assert(strata_focus && !local_api_focus);
+  provider_key(KEY_SPACE,true);
+  assert(op == STRATA_OFF && !provider_close());
+  stop_worker();
+  puts("供應商分類、模型翻頁、本地 AI 安裝、Strata 開關、對外 API 與自訂快取路由測試通過");
 }

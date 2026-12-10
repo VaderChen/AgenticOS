@@ -263,7 +263,7 @@ void audio_devices_draw(int w,int h) {
   unsigned message = busy ? (query.applying ? T_audio_applying : T_monitor_loading) : notice;
   if (!message && disconnected) message = T_audio_disconnected;
   if (!message && !snapshot.count[direction]) message = T_audio_no_devices;
-  if (message) row_label(16,h-34,w-32,32,tr(message),notice && !busy ? 0x9e392f : DIM,1,false);
+  if (message) row_label(16,h-34,w-32,32,tr(message),notice && !busy ? DANGER_INK : DIM,1,false);
 }
 
 static void select_direction(enum Direction value) {

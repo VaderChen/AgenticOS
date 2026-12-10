@@ -1,5 +1,8 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
+#include "../kernel/messages.h"
+#include "host-display.h"
+#include "../kernel/kernel.h"
 #include <fcntl.h>
 #include <iconv.h>
 #include <linux/vboxguest.h>
@@ -36,6 +39,12 @@ size_t clipboard_history_count(void) { return history_count; }
 size_t clipboard_history_pinned_count(void) { return history_pinned; }
 const char *clipboard_history_text(size_t index) { return index < history_count ? history[index] : NULL; }
 
+static void history_changed(bool summary_changed) {
+  ++history_revision;
+  desktop_message_publish(DESKTOP_CONTENT_CHANGED,DESKTOP_CLIPBOARD_ENTRIES |
+                          (summary_changed ? DESKTOP_CLIPBOARD_SUMMARY : 0));
+}
+
 bool clipboard_history_set_pinned(size_t index,bool pinned) {
   if (index >= history_count || pinned == (index < history_pinned)) return false;
   char *text = history[index];
@@ -48,7 +57,7 @@ bool clipboard_history_set_pinned(size_t index,bool pinned) {
     memmove(history+index,history+index+1,(history_pinned-index)*sizeof history[0]);
     history[history_pinned] = text;
   }
-  ++history_revision;
+  history_changed(false);
   return true;
 }
 static void discard_history(char *text) {
@@ -62,7 +71,7 @@ void clipboard_history_remove(size_t index) {
   --history_count;
   memmove(history+index,history+index+1,(history_count-index)*sizeof history[0]);
   history[history_count] = NULL;
-  ++history_revision;
+  history_changed(true);
 }
 void clipboard_history_clear_unpinned(void) {
   if (history_count == history_pinned) return;
@@ -71,7 +80,7 @@ void clipboard_history_clear_unpinned(void) {
     history[i] = NULL;
   }
   history_count = history_pinned;
-  ++history_revision;
+  history_changed(true);
 }
 void clipboard_history_clear(void) {
   history_pinned = 0;
@@ -81,7 +90,7 @@ void clipboard_history_enable(bool enabled) {
   if (enabled == history_enabled) return;
   history_enabled = enabled;
   if (!enabled) clipboard_history_clear();
-  ++history_revision;
+  history_changed(true);
 }
 static void remember(const char *text) {
   if (!history_enabled || !*text || history_pinned == CLIPBOARD_HISTORY_LIMIT) return;
@@ -90,6 +99,7 @@ static void remember(const char *text) {
   if (index <= history_pinned && index < history_count) return;
   char *entry = index < history_count ? history[index] : strdup(text);
   if (!entry) return;
+  size_t previous_count = history_count;
   if (index == history_count) {
     if (history_count < CLIPBOARD_HISTORY_LIMIT) ++history_count;
     else {
@@ -99,7 +109,7 @@ static void remember(const char *text) {
   }
   memmove(history+history_pinned+1,history+history_pinned,(index-history_pinned)*sizeof history[0]);
   history[history_pinned] = entry;
-  ++history_revision;
+  history_changed(history_count != previous_count);
 }
 
 static Param number(uint32_t value) {
@@ -319,6 +329,10 @@ bool clipboard_copy(const char *text) {
   recalled = false;
   remember(local);
   if (!*local) return false;
+  if (linux_host_fullscreen_supported()) {
+    send_frame((char)HOST_CLIPBOARD_FRAME,local);
+    return true;
+  }
   if (!connect_guest()) return true;
   poll_guest();
   if (guest < 0) return true;

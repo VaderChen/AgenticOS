@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "protocol.h"
 #include "style.h"
+#include "theme-style.h"
 #include "transport.h"
 #include <errno.h>
 #include <epoxy/egl.h>
@@ -34,6 +35,7 @@ static WPEDisplay *display;
 static WPEView *view;
 static WPEToplevel *top;
 static WebKitWebView *web;
+static WebKitUserStyleSheet *theme_style;
 #ifdef WPE_SETTING_REDUCED_MOTION
 static WebKitUserStyleSheet *motion_refresh;
 #endif
@@ -538,7 +540,7 @@ static gboolean announce(unsigned features) {
 #ifdef WPE_SETTING_REDUCED_MOTION
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
-  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT |
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
                                    WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
@@ -745,6 +747,24 @@ static void set_reduced_motion(bool reduced) {
   }
 }
 #endif
+static bool set_theme(unsigned preset) {
+  char css[WEB_THEME_CSS_MAX];
+  if (!web_theme_css(preset,css,sizeof css)) return false;
+  const char *pages[] = {PAGE,NULL};
+  WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(web);
+  WebKitUserStyleSheet *next = webkit_user_style_sheet_new(css,WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+      WEBKIT_USER_STYLE_LEVEL_AUTHOR,pages,NULL);
+  if (theme_style) {
+    webkit_user_content_manager_remove_style_sheet(manager,theme_style);
+    webkit_user_style_sheet_unref(theme_style);
+  }
+  theme_style = next;
+  webkit_user_content_manager_add_style_sheet(manager,theme_style);
+  if (page_loaded) webkit_web_view_evaluate_javascript(web,"requestAnimationFrame(() => {})",-1,
+      "agenticos-theme",NULL,NULL,NULL,NULL);
+  return true;
+}
+
 static gboolean handle_input(struct WebPacket p, char *received) {
   g_autofree char *body = received;
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
@@ -778,6 +798,9 @@ static gboolean handle_input(struct WebPacket p, char *received) {
       webkit_web_context_set_preferred_languages(
           webkit_web_view_get_context(web), langs);
     }
+    break;
+  case WEB_THEME:
+    if (p.y || p.bytes || !set_theme(p.x)) return FALSE;
     break;
 #ifdef WPE_SETTING_REDUCED_MOTION
   case WEB_REDUCED_MOTION:
@@ -980,6 +1003,7 @@ int main(void) {
       system_style, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
   webkit_user_content_manager_add_style_sheet(webkit_web_view_get_user_content_manager(web), style);
   webkit_user_style_sheet_unref(style);
+  set_theme(THEME_CLASSIC);
   WebKitUserScript *controls = webkit_user_script_new(
       system_controls, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, pages, NULL);
   webkit_user_content_manager_add_script(manager, controls);
@@ -1028,6 +1052,7 @@ int main(void) {
   clear_raw_frame();
   clear_frame_fence();
   g_clear_object(&pending);
+  g_clear_pointer(&theme_style,webkit_user_style_sheet_unref);
 #ifdef WPE_SETTING_REDUCED_MOTION
   g_clear_pointer(&motion_refresh, webkit_user_style_sheet_unref);
 #endif
