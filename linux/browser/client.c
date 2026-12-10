@@ -9,6 +9,7 @@
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
 #include "../controls.h"
+#include "../keyboard.h"
 #include "../monitor-view.h"
 #include "../power.h"
 #include "../surface.h"
@@ -63,6 +64,7 @@ static pid_t child;
 static uint64_t close_time, opened;
 static bool closing, reopen;
 static bool joined = true, writer_running, failed, changed, shift, control_down;
+static unsigned key_modifiers;
 static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 enum { RFB_FRAME_MAX_W = 1920, RFB_FRAME_MAX_H = 1200 };
@@ -976,6 +978,7 @@ static void disconnect_display(void) {
   cancel_clipboard_transfer();
   shared_clipboard.enabled = false;
   shift = control_down = false;
+  key_modifiers = 0;
   failed = changed = false;
 }
 static bool url_control_available(void) {
@@ -1501,6 +1504,20 @@ void browser_press(int x,int y,int w,int h) {
   if (!pointer.left && pointer_position(x,y,w,h,false,&at)) send_left_button(at,true);
   pthread_mutex_unlock(&lock);
 }
+static unsigned browser_modifier_bit(unsigned key) {
+  switch (key) {
+  case KEY_LEFT_SHIFT: return 1u<<0;
+  case KEY_RIGHT_SHIFT: return 1u<<1;
+  case KEY_LEFT_CTRL: return 1u<<2;
+  case KEY_RIGHT_CTRL: return 1u<<3;
+  case KEY_LEFT_ALT: return 1u<<4;
+  case KEY_RIGHT_ALT: return 1u<<5;
+  case KEY_LEFT_SUPER: return 1u<<6;
+  case KEY_RIGHT_SUPER: return 1u<<7;
+  default: return 0;
+  }
+}
+
 bool browser_key(unsigned key, bool down) {
   if (closing)
     return true;
@@ -1509,6 +1526,12 @@ bool browser_key(unsigned key, bool down) {
       "1234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] =
       "\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+  unsigned modifier = browser_modifier_bit(key);
+  if (modifier) {
+    key_modifiers = down ? key_modifiers | modifier : key_modifiers & ~modifier;
+    shift = (key_modifiers & 3u) != 0;
+    control_down = (key_modifiers & 12u) != 0;
+  }
   unsigned sym = 0;
   switch (key) {
   case 1:
@@ -1524,18 +1547,29 @@ bool browser_key(unsigned key, bool down) {
   case 96:
     sym = 0xff0d;
     break;
-  case 29:
-  case 97:
-    control_down = down;
+  case KEY_LEFT_CTRL:
     sym = 0xffe3;
     break;
-  case 42:
-  case 54:
-    shift = down;
+  case KEY_RIGHT_CTRL:
+    sym = 0xffe4;
+    break;
+  case KEY_LEFT_SHIFT:
     sym = 0xffe1;
     break;
-  case 56:
+  case KEY_RIGHT_SHIFT:
+    sym = 0xffe2;
+    break;
+  case KEY_LEFT_ALT:
     sym = 0xffe9;
+    break;
+  case KEY_RIGHT_ALT:
+    sym = 0xffea;
+    break;
+  case KEY_LEFT_SUPER:
+    sym = 0xffeb;
+    break;
+  case KEY_RIGHT_SUPER:
+    sym = 0xffec;
     break;
   case 103:
     sym = 0xff52;
@@ -1553,9 +1587,13 @@ bool browser_key(unsigned key, bool down) {
     if (key < sizeof lower - 1)
       sym = (unsigned char)(shift ? upper : lower)[key];
   }
-  if (sym && down && sym != 0xffe3 && browser_image_pasting())
+  if (sym && down && sym != 0xffe3 && sym != 0xffe4 && browser_image_pasting())
     browser_image_invalidate(monotonic_ms());
   if (sym)
     key_event(sym, down);
   return true;
+}
+
+void browser_release_sticky_modifier(unsigned key) {
+  if (key_modifiers & browser_modifier_bit(key)) browser_key(key,false);
 }

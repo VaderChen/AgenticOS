@@ -21,6 +21,10 @@ fn revision(meta: &Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
+pub(crate) fn same_revision(before: &Metadata, after: &Metadata) -> bool {
+    identity(before) == identity(after) && revision(before) == revision(after)
+}
+
 /// 檔案服務用來比對已讀取版本的本機識別碼。
 pub fn revision_token(meta: &Metadata) -> String {
     let (dev, ino) = identity(meta);
@@ -79,10 +83,7 @@ pub(crate) fn read_unchanged<T>(
             error
         }
     })?;
-    if identity(&before) != identity(&after)
-        || revision(&before) != revision(&after)
-        || revision(&before) != revision(&file.metadata()?)
-    {
+    if !same_revision(&before, &after) || !same_revision(&before, &file.metadata()?) {
         return Err(changed());
     }
     Ok(result)
@@ -91,29 +92,35 @@ pub(crate) fn read_unchanged<T>(
 pub fn sha256(
     path: &Path,
     expected: Option<(u64, u64)>,
+    progress: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<String> {
+    read_unchanged(path, expected, |file, before| hash_open(file, before.len(), progress))
+}
+
+pub(crate) fn hash_open(
+    file: &mut File,
+    initial_len: u64,
     mut progress: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<String> {
-    read_unchanged(path, expected, |file, before| {
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            progress(total, before.len())?;
-            let read = match file.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => count,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
-            total += read as u64;
-            // procfs 可回報零長度。允許讀完穩定的檔案，持續增長的檔案及早退出。
-            if total > before.len() && file.metadata()?.len() != before.len() {
-                return Err(changed());
-            }
-            hash.update(&buffer[..read]);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        progress(total, initial_len)?;
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        total += read as u64;
+        // procfs 可回報零長度。允許讀完穩定的檔案，持續增長的檔案及早退出。
+        if total > initial_len && file.metadata()?.len() != initial_len {
+            return Err(changed());
         }
-        Ok(format!("{:x}", hash.finalize()))
-    })
+        hash.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]

@@ -74,6 +74,9 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_FILE_TRANSFERS]={"file-transfers",true},
   [WIN_AUDIO_DEVICES]={"audio-devices",false},
   [WIN_MOUSE_KEYS]={"mouse-keys",false},
+  [WIN_SLOW_KEYS]={"slow-keys",false},
+  [WIN_BOUNCE_KEYS]={"bounce-keys",false},
+  [WIN_STICKY_KEYS]={"sticky-keys",false},
 };
 const char *window_key(enum WinId id) {
   return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
@@ -193,6 +196,9 @@ const char *window_title(enum WinId id) {
   case WIN_MOUSE: return tr(T_mouse_settings);
   case WIN_MOUSE_KEYS: return tr(T_mouse_keys_title);
   case WIN_KEY_REPEAT: return tr(T_key_repeat_title);
+  case WIN_SLOW_KEYS: return tr(T_slow_keys_title);
+  case WIN_BOUNCE_KEYS: return tr(T_bounce_keys_title);
+  case WIN_STICKY_KEYS: return tr(T_sticky_keys_title);
   case WIN_STARTUP_APPS: return tr(T_startup_apps_title);
   case WIN_POWER_PROFILE: return tr(T_power_profile_title);
   case WIN_POWER_ACTIONS: return tr(T_power_actions);
@@ -657,6 +663,8 @@ void window_open(enum WinId id) {
     if (id == WIN_MOUSE) { p->w = 440; p->h = 285; }
     if (id == WIN_MOUSE_KEYS) { p->w = 444; p->h = 368; }
     if (id == WIN_KEY_REPEAT) { p->w = 446; p->h = 306; }
+    if (id == WIN_SLOW_KEYS || id == WIN_BOUNCE_KEYS) { p->w = 446; p->h = 226; }
+    if (id == WIN_STICKY_KEYS) { p->w = 446; p->h = 246; }
     if (id == WIN_STARTUP_APPS) { p->w = 446; p->h = 434; }
     if (id == WIN_POWER_PROFILE) { p->w = 460; p->h = 470; }
     if (id == WIN_AUDIO_DEVICES) { p->w = 484; p->h = 390; }
@@ -1066,7 +1074,6 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
                                p->y + p->h - 4};
   /* Chrome 與 App 自行填滿內容區，包含載入中或失敗時的底色。 */
   bool fills_content = id == WIN_BROWSER || id == WIN_CONTENT;
-  draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, &body);
   draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, &body);
   draw_rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG, fills_content ? &content : NULL);
   rounded(p->x, p->y, p->w, 35, 10, title_fill);
@@ -1172,7 +1179,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     if (!window_visible(p))
       continue;
     control_hint_owner(id);
-    linux_protect_retained_rect(p->x-2,p->y-1,p->w+4,p->h+7);
+    linux_protect_retained_rect(p->x-1,p->y-1,p->w+2,p->h+2);
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
     bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT || (id == WIN_FILES && files_image_visible());
@@ -1582,7 +1589,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_DOCK: return IC_SETTINGS;
   case WIN_MOUSE: return IC_MOUSE;
   case WIN_MOUSE_KEYS: return IC_KEYBOARD;
-  case WIN_KEY_REPEAT: return IC_KEYBOARD;
+  case WIN_KEY_REPEAT: case WIN_SLOW_KEYS: case WIN_BOUNCE_KEYS: case WIN_STICKY_KEYS: return IC_KEYBOARD;
   case WIN_STARTUP_APPS: return IC_APPS;
   case WIN_POWER_PROFILE: return IC_POWER;
   case WIN_AUDIO_DEVICES: return IC_VOICE;

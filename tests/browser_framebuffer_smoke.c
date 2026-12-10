@@ -526,6 +526,24 @@ static void expect_pointer(unsigned buttons,unsigned x,unsigned y) {
   assert(recv(peer,message,sizeof message,MSG_WAITALL) == sizeof message);
   assert(message[0] == 5 && message[1] == buttons && be16(message+2) == x && be16(message+4) == y);
 }
+static void check_modifier_releases(void) {
+  assert(browser_key(KEY_RIGHT_SHIFT,true));
+  assert(browser_key(30,true) && browser_key(30,false));
+  browser_release_sticky_modifier(KEY_RIGHT_SHIFT);
+  browser_release_sticky_modifier(KEY_RIGHT_SHIFT);
+  assert(browser_key(30,true) && browser_key(30,false));
+  assert(browser_key(KEY_RIGHT_ALT,true));
+  browser_release_sticky_modifier(KEY_RIGHT_ALT);
+  const uint8_t expected_events[] = {
+    4,1,0,0,0,0,0xff,0xe2, 4,1,0,0,0,0,0,'A', 4,0,0,0,0,0,0,'A',
+    4,0,0,0,0,0,0xff,0xe2, 4,1,0,0,0,0,0,'a', 4,0,0,0,0,0,0,'a',
+    4,1,0,0,0,0,0xff,0xea, 4,0,0,0,0,0,0xff,0xea,
+  };
+  uint8_t received[sizeof expected_events];
+  assert(recv(peer,received,sizeof received,MSG_WAITALL) == sizeof received);
+  assert(!memcmp(received,expected_events,sizeof received));
+  puts("瀏覽器修飾鍵釋放通過，延遲清除只送出一次放開事件。");
+}
 static void check_mouse(void) {
   int w = W*2, h = H*2;
   browser_pointer_hover(36,72,w,h);
@@ -1209,6 +1227,7 @@ int main(int argc,char **argv) {
   assert(recv(peer,key_events,sizeof key_events,MSG_WAITALL) == sizeof key_events);
   assert(!memcmp(key_events,download_keys,sizeof download_keys));
   check_mouse();
+  check_modifier_releases();
   check_input_under_backpressure();
 
   /* 零個子矩形的 RRE 更新只改動指定的區域。 */

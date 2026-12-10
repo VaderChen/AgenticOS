@@ -10,6 +10,9 @@
 #include "mouse-settings.h"
 #include "key-repeat.h"
 #include "mouse-keys.h"
+#include "keyboard-filters.h"
+#include "sticky-keys.h"
+#include "app-view.h"
 #include "color-meter.h"
 #include "magnifier.h"
 #include "coverage.h"
@@ -95,7 +98,10 @@ static size_t magnifier_capacity;
 
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
-enum InputKeyState { INPUT_KEY_UP, INPUT_KEY_FORWARDED, INPUT_KEY_MOUSE };
+enum InputKeyState {
+  INPUT_KEY_UP, INPUT_KEY_FORWARDED, INPUT_KEY_MOUSE, INPUT_KEY_WAITING, INPUT_KEY_REJECTED,
+  INPUT_KEY_MODIFIER, INPUT_KEY_CHORD
+};
 struct DesktopInput {
   int fd, slot, x, y, wheel;
   int64_t dx, dy;
@@ -105,11 +111,21 @@ struct DesktopInput {
   ino_t inode;
   struct input_absinfo ax, ay;
   bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
-  bool readable, discard_wake_report;
+  bool readable, discard_wake_report, monotonic_clock;
   uint8_t keys[128];
+  uint8_t chord[128];
+  uint64_t last_release[128];
 };
 static struct DesktopInput inputs[32];
 static unsigned input_count;
+static struct SlowPress { uint64_t at; int fd; unsigned code; } slow_presses[32];
+static unsigned slow_press_count;
+static enum WinId slow_press_focus;
+static const unsigned sticky_codes[] = {
+  KEY_LEFTSHIFT,KEY_RIGHTSHIFT,KEY_LEFTCTRL,KEY_RIGHTCTRL,
+  KEY_LEFTALT,KEY_RIGHTALT,KEY_LEFTMETA,KEY_RIGHTMETA
+};
+static struct { unsigned waiting, locked, emitting; enum WinId focus; bool guarded; } sticky;
 static int input_watch = -1;
 static bool watch_readable, wire_readable = true;
 static uint64_t retry_inputs;
@@ -163,6 +179,41 @@ static uint64_t now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+/* 已取消的按鍵維持等待狀態，直到實體放開為止。 */
+void linux_cancel_slow_keys(void) { slow_press_count = 0; }
+
+void linux_clear_key_releases(void) {
+  for (unsigned i = 0; i < input_count; ++i)
+    memset(inputs[i].last_release,0,sizeof inputs[i].last_release);
+}
+
+enum StickyKeysState linux_sticky_keys_state(void) {
+  return sticky.locked ? STICKY_KEYS_LOCKED : sticky.waiting ? STICKY_KEYS_WAITING : STICKY_KEYS_NONE;
+}
+
+static void sticky_status_changed(void) {
+  if (screen_guard_active()) desktop_invalidate();
+  else desktop_status_invalidate(STATUS_KEYBOARD);
+}
+
+void linux_reset_sticky_keys(void) {
+  if (sticky.waiting || sticky.locked) sticky_status_changed();
+  sticky.waiting = sticky.locked = 0;
+  for (unsigned i = 0; i < input_count; ++i) {
+    memset(inputs[i].chord,0,sizeof inputs[i].chord);
+    for (unsigned key = 0; key < sizeof sticky_codes/sizeof sticky_codes[0]; ++key) {
+      unsigned code = sticky_codes[key];
+      if (inputs[i].keys[code] == INPUT_KEY_MODIFIER) inputs[i].keys[code] = INPUT_KEY_REJECTED;
+    }
+  }
+}
+
+static unsigned slow_input_wait(uint64_t current,unsigned wait) {
+  if (!slow_press_count) return wait;
+  uint64_t at = slow_presses[0].at;
+  if (at <= current) return 0;
+  return at-current < wait ? (unsigned)(at-current) : wait;
 }
 static uint64_t monotonic_us(void) {
   struct timespec t;
@@ -445,6 +496,7 @@ static void idle(void) {
   wait_ms = hardware_event_wait(current,wait_ms);
   wait_ms = key_repeat_wait(current,wait_ms);
   wait_ms = mouse_keys_wait(current,wait_ms);
+  wait_ms = slow_input_wait(current,wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
@@ -546,7 +598,8 @@ static bool forwarded_keyboard(enum WinId focus) {
 static bool native_repeat_allowed(unsigned key,enum WinId focus) {
   if (!screen_awake || screen_guard_active() || power_waiting() || shell_menu_active() ||
       linux_context_menu_active() || windows_switcher_active() || windows_adjusting() ||
-      focus == WIN_KEY_REPEAT || forwarded_keyboard(focus)) return false;
+      focus == WIN_KEY_REPEAT || focus == WIN_SLOW_KEYS || focus == WIN_BOUNCE_KEYS || focus == WIN_STICKY_KEYS ||
+      forwarded_keyboard(focus)) return false;
   static const unsigned modifiers[] = {KEY_LEFTCTRL,KEY_RIGHTCTRL,KEY_LEFTALT,KEY_RIGHTALT,
                                        KEY_LEFTMETA,KEY_RIGHTMETA};
   for (size_t i = 0; i < sizeof modifiers / sizeof modifiers[0]; ++i) {
@@ -560,9 +613,16 @@ static bool native_repeat_allowed(unsigned key,enum WinId focus) {
          key == KEY_102ND || key == KEY_SPACE || key == KEY_DELETE;
 }
 
+static unsigned sticky_bit(unsigned code) {
+  for (unsigned i = 0; i < sizeof sticky_codes/sizeof sticky_codes[0]; ++i)
+    if (sticky_codes[i] == code) return 1u<<i;
+  return 0;
+}
+
 static bool key_pair(unsigned left,unsigned right) {
   return linux_physical_key_held(left) || linux_physical_key_held(right) ||
-         screen_share_key_held(left) || screen_share_key_held(right);
+         screen_share_key_held(left) || screen_share_key_held(right) ||
+         (sticky.emitting && (sticky.emitting & (sticky_bit(left)|sticky_bit(right))));
 }
 
 static bool pointer_key(struct DesktopInput *input,unsigned code) {
@@ -578,30 +638,12 @@ static bool pointer_key(struct DesktopInput *input,unsigned code) {
   return true;
 }
 
-static void input_key(struct DesktopInput *input,unsigned code,int value) {
-  uint8_t previous = input->keys[code];
-  if (previous == INPUT_KEY_MOUSE) {
-    if (!value) {
-      input->keys[code] = INPUT_KEY_UP;
-      mouse_keys_release(input->fd,code);
-    }
-    return;
-  }
-  if (value == 2) {
-    if (!screen_guard_active() && (key_repeat_uses_device() || forwarded_keyboard(window_focus())))
-      on_key(code,true);
-    return;
-  }
-  if (value != 0 && value != 1) return;
-  if (value && previous == INPUT_KEY_UP && pointer_key(input,code)) {
-    input->keys[code] = INPUT_KEY_MOUSE;
-    return;
-  }
-  input->keys[code] = value ? INPUT_KEY_FORWARDED : INPUT_KEY_UP;
-  if (!value) key_repeat_release(input->fd,code);
-  if (screen_share_key_held(code) || (!value && linux_physical_key_held(code))) return;
-  if (!value || key_repeat_uses_device()) {
-    on_key(code,value != 0);
+static void forward_input_key(struct DesktopInput *input,unsigned code,bool down) {
+  input->keys[code] = down ? INPUT_KEY_FORWARDED : INPUT_KEY_UP;
+  if (!down) key_repeat_release(input->fd,code);
+  if (screen_share_key_held(code) || (!down && linux_physical_key_held(code))) return;
+  if (!down || key_repeat_uses_device()) {
+    on_key(code,down);
     return;
   }
   enum WinId focus = window_focus();
@@ -611,8 +653,214 @@ static void input_key(struct DesktopInput *input,unsigned code,int value) {
   if (eligible && focus == window_focus()) key_repeat_arm(input->fd,code,focus,now());
 }
 
+static void sticky_watch_context(void) {
+  if (!sticky_keys_enabled()) return;
+  enum WinId focus = window_focus();
+  bool guarded = screen_guard_active();
+  if (focus != sticky.focus || guarded != sticky.guarded || power_waiting() || !screen_awake)
+    linux_reset_sticky_keys();
+  sticky.focus = focus;
+  sticky.guarded = guarded;
+}
+
+static void sticky_promote_modifiers(void) {
+  if (!sticky_keys_enabled()) return;
+  for (unsigned index = 0; index < sizeof sticky_codes/sizeof sticky_codes[0]; ++index) {
+    const unsigned code = sticky_codes[index];
+    for (unsigned i = 0; i < input_count; ++i) {
+      if (inputs[i].keys[code] != INPUT_KEY_MODIFIER) continue;
+      if (linux_physical_key_held(code)) inputs[i].keys[code] = INPUT_KEY_FORWARDED;
+      else forward_input_key(&inputs[i],code,true);
+    }
+  }
+}
+
+static void sticky_modifier_released(unsigned code) {
+  for (unsigned i = 0; i < input_count; ++i)
+    if (inputs[i].keys[code] == INPUT_KEY_MODIFIER || inputs[i].keys[code] == INPUT_KEY_FORWARDED) return;
+  unsigned bit = sticky_bit(code), pair = bit & 0x55u ? bit<<1 : bit>>1;
+  if (sticky.locked & bit) sticky.locked &= ~bit;
+  else if (sticky.waiting & bit) {
+    sticky.waiting &= ~bit;
+    sticky.locked |= bit;
+  } else {
+    sticky.locked &= ~pair;
+    sticky.waiting = (sticky.waiting & ~pair)|bit;
+  }
+  sticky_status_changed();
+}
+
+/* 暫留修飾鍵只在派送這個按鍵期間生效，依序送出成對的按下與放開。 */
+static void sticky_send(struct DesktopInput *input,unsigned code,unsigned mask,bool initial) {
+  enum WinId owner = window_focus();
+  bool guarded = screen_guard_active();
+  unsigned emit = mask;
+  for (unsigned i = 0; i < sizeof sticky_codes/sizeof sticky_codes[0]; i += 2) {
+    if (key_pair(sticky_codes[i],sticky_codes[i+1])) emit &= ~(3u<<i);
+  }
+  sticky.emitting = emit;
+  for (unsigned i = 0; i < sizeof sticky_codes/sizeof sticky_codes[0]; ++i)
+    if (emit & (1u<<i)) on_key(sticky_codes[i],true);
+  if (initial && pointer_key(input,code)) input->keys[code] = INPUT_KEY_MOUSE;
+  else if (!screen_share_key_held(code)) {
+    on_key(code,true);
+    on_key(code,false);
+  }
+  desktop_cancel_input_shift();
+  struct RemoteViewer *remote = guarded ? NULL : remote_viewer(owner);
+  for (unsigned i = sizeof sticky_codes/sizeof sticky_codes[0]; i > 0; --i) {
+    if (!(emit & (1u<<(i-1)))) continue;
+    unsigned modifier = sticky_codes[i-1];
+    on_key(modifier,false);
+    /* 系統快捷鍵可能先換焦點或攔截放開，仍要結束原視窗的修飾鍵。 */
+    if (!guarded && owner == WIN_BROWSER) browser_release_sticky_modifier(modifier);
+    else if (remote) remote_viewer_key(remote,modifier,false,false,false);
+  }
+  if (!guarded && owner == WIN_CONTENT && (emit & 3u)) app_view_clear_shift();
+  sticky.emitting = 0;
+  sticky_watch_context();
+}
+
+static void accept_input_key(struct DesktopInput *input,unsigned code) {
+  if (sticky_keys_enabled()) {
+    sticky_watch_context();
+    const unsigned bit = sticky_bit(code);
+    if (bit && (!(bit & 3u) || sticky_keys_shift())) {
+      input->keys[code] = INPUT_KEY_MODIFIER;
+      screen_idle_activity(now());
+      return;
+    }
+    sticky_promote_modifiers();
+    unsigned mask = sticky.waiting|sticky.locked;
+    if (!bit && mask) {
+      if (code == KEY_ESC && !screen_guard_active()) {
+        linux_reset_sticky_keys();
+        input->keys[code] = INPUT_KEY_REJECTED;
+        return;
+      }
+      if (sticky.waiting) sticky_status_changed();
+      sticky.waiting = 0;
+      input->keys[code] = INPUT_KEY_CHORD;
+      input->chord[code] = (uint8_t)mask;
+      enum WinId focus = window_focus();
+      bool repeat = !(mask & ~3u) && native_repeat_allowed(code,focus);
+      key_repeat_cancel();
+      sticky_send(input,code,mask,true);
+      if (repeat && input->keys[code] == INPUT_KEY_CHORD && input->chord[code] && focus == window_focus())
+        key_repeat_arm(input->fd,code,focus,now());
+      return;
+    }
+  }
+  if (pointer_key(input,code)) input->keys[code] = INPUT_KEY_MOUSE;
+  else forward_input_key(input,code,true);
+}
+
+static void slow_input_remove(unsigned index) {
+  --slow_press_count;
+  memmove(slow_presses+index,slow_presses+index+1,(slow_press_count-index)*sizeof slow_presses[0]);
+}
+
+static void slow_input_forget(int fd,int code) {
+  for (unsigned i = 0; i < slow_press_count;) {
+    if (slow_presses[i].fd == fd && (code < 0 || slow_presses[i].code == (unsigned)code))
+      slow_input_remove(i);
+    else ++i;
+  }
+}
+
+static void slow_input_tick(uint64_t current) {
+  while (slow_press_count) {
+    if (!screen_awake || power_waiting() || slow_press_focus != window_focus()) {
+      linux_cancel_slow_keys();
+      return;
+    }
+    if (slow_presses[0].at > current) return;
+    struct SlowPress press = slow_presses[0];
+    slow_input_remove(0);
+    for (unsigned i = 0; i < input_count; ++i) {
+      if (inputs[i].fd == press.fd && inputs[i].keys[press.code] == INPUT_KEY_WAITING) {
+        accept_input_key(&inputs[i],press.code);
+        break;
+      }
+    }
+  }
+}
+
+static void input_key(struct DesktopInput *input,unsigned code,int value,uint64_t event_at) {
+  sticky_watch_context();
+  uint8_t previous = input->keys[code];
+  if (previous == INPUT_KEY_REJECTED) {
+    if (!value) input->keys[code] = INPUT_KEY_UP;
+    return;
+  }
+  unsigned bounce_delay = keyboard_filter_delay(KEY_FILTER_BOUNCE);
+  if (bounce_delay && !event_at) event_at = now();
+  if (previous == INPUT_KEY_MODIFIER || previous == INPUT_KEY_CHORD) {
+    if (!value) {
+      input->keys[code] = INPUT_KEY_UP;
+      if (bounce_delay) input->last_release[code] = event_at;
+      if (previous == INPUT_KEY_MODIFIER) sticky_modifier_released(code);
+      else { input->chord[code] = 0; key_repeat_release(input->fd,code); }
+    } else if (previous == INPUT_KEY_CHORD && value == 2 && !screen_guard_active() &&
+               (key_repeat_uses_device() || forwarded_keyboard(window_focus())) &&
+               input->chord[code] && !(input->chord[code] & ~3u)) {
+      sticky_promote_modifiers();
+      sticky_send(input,code,input->chord[code],false);
+    }
+    return;
+  }
+  if (previous == INPUT_KEY_MOUSE || previous == INPUT_KEY_WAITING) {
+    if (!value) {
+      input->keys[code] = INPUT_KEY_UP;
+      if (previous == INPUT_KEY_MOUSE) {
+        if (bounce_delay) input->last_release[code] = event_at;
+        mouse_keys_release(input->fd,code);
+      }
+      else slow_input_forget(input->fd,(int)code);
+    }
+    return;
+  }
+  if (value == 2) {
+    if (previous == INPUT_KEY_FORWARDED && !screen_guard_active() &&
+        (key_repeat_uses_device() || forwarded_keyboard(window_focus()))) {
+      sticky_promote_modifiers();
+      on_key(code,true);
+    }
+    return;
+  }
+  if (!value) {
+    if (previous == INPUT_KEY_FORWARDED) {
+      if (bounce_delay) input->last_release[code] = event_at;
+      forward_input_key(input,code,false);
+    }
+    return;
+  }
+  if (value != 1 || previous != INPUT_KEY_UP) return;
+  uint64_t last = input->last_release[code];
+  if (bounce_delay && last && event_at-last < bounce_delay) {
+    input->keys[code] = INPUT_KEY_REJECTED;
+    screen_idle_activity(now());
+    return;
+  }
+  unsigned delay = keyboard_filter_delay(KEY_FILTER_SLOW);
+  if (!delay) {
+    accept_input_key(input,code);
+    return;
+  }
+  uint64_t current = now();
+  screen_idle_activity(current);
+  enum WinId active = window_focus();
+  if (active != slow_press_focus) linux_cancel_slow_keys();
+  slow_press_focus = active;
+  input->keys[code] = INPUT_KEY_WAITING;
+  /* 整批按鍵的接受延遲相同，依按下順序等待。 */
+  if (slow_press_count < sizeof slow_presses/sizeof slow_presses[0])
+    slow_presses[slow_press_count++] = (struct SlowPress){current+delay,input->fd,code};
+}
+
 static void poll_inputs(void) {
   update_inputs();
+  sticky_watch_context();
   struct input_event batch[32];
   for (unsigned i = 0; i < input_count; i++) {
     if (!inputs[i].readable) continue;
@@ -624,6 +872,11 @@ static void poll_inputs(void) {
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
           key_repeat_detach(inputs[i].fd);
           mouse_keys_detach(inputs[i].fd);
+          slow_input_forget(inputs[i].fd,-1);
+          if (sticky_keys_enabled()) linux_reset_sticky_keys();
+          memset(inputs[i].last_release,0,sizeof inputs[i].last_release);
+          for (unsigned code = 0; code < sizeof inputs[i].keys; ++code)
+            if (inputs[i].keys[code] == INPUT_KEY_REJECTED) inputs[i].keys[code] = INPUT_KEY_UP;
         }
         if (inputs[i].discard_wake_report) {
           if (e.type == EV_SYN && e.code == SYN_REPORT) inputs[i].discard_wake_report = false;
@@ -671,22 +924,27 @@ static void poll_inputs(void) {
             inputs[i].valid_y = true;
           }
           if (e.code == ABS_MT_TRACKING_ID) {
-            if (e.value >= 0) mouse_keys_cancel();
+            if (e.value >= 0) { sticky_promote_modifiers(); mouse_keys_cancel(); linux_cancel_slow_keys(); }
             inputs[i].down = e.value >= 0;
           }
           inputs[i].updated = true;
         } else if (e.type == EV_KEY) {
           if (e.code == BTN_TOUCH || e.code == BTN_LEFT) {
-            if (e.value == 1) { key_repeat_cancel(); mouse_keys_cancel(); }
+            if (e.value == 1) { sticky_promote_modifiers(); key_repeat_cancel(); mouse_keys_cancel(); linux_cancel_slow_keys(); }
             inputs[i].down = e.value != 0;
             inputs[i].updated = true;
           } else if (e.code == BTN_RIGHT && e.value == 1) {
+            sticky_promote_modifiers();
             key_repeat_cancel();
             mouse_keys_cancel();
+            linux_cancel_slow_keys();
             inputs[i].context_pending = true;
             inputs[i].updated = true;
           } else if (e.code < 128) {
-            input_key(&inputs[i],e.code,e.value);
+            /* 同一批 evdev 資料內的按鍵間隔仍以核心事件時間為準。 */
+            uint64_t event_at = inputs[i].monotonic_clock
+                ? (uint64_t)e.input_event_sec * 1000 + (uint64_t)e.input_event_usec / 1000 : 0;
+            input_key(&inputs[i],e.code,e.value,event_at);
           }
         } else if (e.type == EV_REL) {
           if (e.code == REL_X)
@@ -715,19 +973,33 @@ static void poll_inputs(void) {
             inputs[i].context_pending = false;
           }
           /* 同一份報告內的捲動使用更新後的絕對或相對指標位置。 */
-          if (inputs[i].wheel) linux_pointer_wheel(mouse_wheel_direction(inputs[i].wheel)*LINUX_WHEEL_LINES);
+          if (inputs[i].wheel) {
+            sticky_promote_modifiers();
+            linux_pointer_wheel(mouse_wheel_direction(inputs[i].wheel)*LINUX_WHEEL_LINES);
+          }
           inputs[i].dx = inputs[i].dy = inputs[i].wheel = 0;
           inputs[i].updated = false;
         }
       }
+    if (bytes < 0 && (errno == ENODEV || errno == EIO)) {
+      slow_input_forget(inputs[i].fd,-1);
+      if (sticky_keys_enabled()) linux_reset_sticky_keys();
+    }
   }
+  slow_input_tick(now());
   mouse_keys_tick(now(),screen_awake && !screen_guard_active() && !power_waiting());
   if (key_repeat_pending()) {
     enum WinId focus = window_focus();
     unsigned code = key_repeat_due(now(),focus);
-    if (code && native_repeat_allowed(code,focus) && linux_physical_key_held(code))
-      on_key(code,true);
-    else if (code) key_repeat_cancel();
+    if (code && native_repeat_allowed(code,focus)) {
+      unsigned i = 0;
+      while (i < input_count && inputs[i].fd != key_repeat_owner()) ++i;
+      if (i == input_count) key_repeat_cancel();
+      else if (inputs[i].keys[code] == INPUT_KEY_CHORD && inputs[i].chord[code])
+        sticky_send(&inputs[i],code,inputs[i].chord[code],false);
+      else if (inputs[i].keys[code] == INPUT_KEY_FORWARDED) on_key(code,true);
+      else key_repeat_cancel();
+    } else if (code) key_repeat_cancel();
   }
 }
 static bool input_bit(const unsigned long *bits, unsigned code) {
@@ -743,6 +1015,7 @@ static void enumerate_inputs(void) {
       continue;
     }
     desktop_cancel_input_shift();
+    if (sticky_keys_enabled()) linux_reset_sticky_keys();
     mouse_keys_detach(inputs[i].fd);
     if (inputs[i].keys[KEY_LEFT_ALT] || inputs[i].keys[KEY_RIGHT_ALT]) windows_switcher_cancel();
     for (unsigned key = 0; key < 128; ++key) {
@@ -755,6 +1028,7 @@ static void enumerate_inputs(void) {
     if (inputs[i].down) desktop_release_pointer();
     if (inputs[i].power_key) power_held = false;
     key_repeat_detach(inputs[i].fd);
+    slow_input_forget(inputs[i].fd,-1);
     close(inputs[i].fd);
     inputs[i] = inputs[--input_count];
   }
@@ -779,6 +1053,8 @@ static void enumerate_inputs(void) {
     unsigned long keys[(KEY_MAX+8*sizeof(long))/(8*sizeof(long))]={0};
     unsigned i = input_count++;
     inputs[i] = (struct DesktopInput){.fd=fd,.device=st.st_rdev,.inode=st.st_ino,.readable=true};
+    int event_clock = CLOCK_MONOTONIC;
+    inputs[i].monotonic_clock = ioctl(fd, EVIOCSCLOCKID, &event_clock) == 0;
     strcpy(inputs[i].path, path);
     ioctl(fd, EVIOCGBIT(EV_KEY,sizeof keys), keys);
     inputs[i].power_key = input_bit(keys, KEY_POWER);
@@ -1938,6 +2214,8 @@ int main(int argc, char **argv) {
   mouse_settings_load();
   mouse_keys_load();
   key_repeat_load();
+  keyboard_filters_load();
+  sticky_keys_load();
   display_color_load();
   display_text_load(output);
   night_light_load();

@@ -16,6 +16,8 @@
 #include "display-motion.h"
 #include "mouse-settings.h"
 #include "key-repeat.h"
+#include "keyboard-filters.h"
+#include "sticky-keys.h"
 #include "mouse-keys.h"
 #include "magnifier.h"
 #include "clock-timer.h"
@@ -908,6 +910,9 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_MOUSE && !window_get(id)->open) mouse_settings_panel_open();
   if (id == WIN_MOUSE_KEYS && !window_get(id)->open) mouse_keys_panel_open();
   if (id == WIN_KEY_REPEAT && !window_get(id)->open) key_repeat_panel_open();
+  if ((id == WIN_SLOW_KEYS || id == WIN_BOUNCE_KEYS) && !window_get(id)->open)
+    keyboard_filter_panel_open(id == WIN_SLOW_KEYS ? KEY_FILTER_SLOW : KEY_FILTER_BOUNCE);
+  if (id == WIN_STICKY_KEYS && !window_get(id)->open) sticky_keys_panel_open();
   if (id == WIN_STARTUP_APPS && !window_get(id)->open) startup_apps_panel_open();
   if (id==WIN_MONITOR) monitor_open();
   if (id == WIN_HARDWARE) hardware_open();
@@ -1631,6 +1636,10 @@ static void window_content(enum WinId id, int w, int h) {
     mouse_keys_panel_draw(w,window_focus() == WIN_MOUSE_KEYS);
   } else if (id == WIN_KEY_REPEAT) {
     key_repeat_panel_draw(w,window_focus() == WIN_KEY_REPEAT);
+  } else if (id == WIN_SLOW_KEYS || id == WIN_BOUNCE_KEYS) {
+    keyboard_filter_panel_draw(id == WIN_SLOW_KEYS ? KEY_FILTER_SLOW : KEY_FILTER_BOUNCE,w,window_focus() == id);
+  } else if (id == WIN_STICKY_KEYS) {
+    sticky_keys_panel_draw(w,window_focus() == id);
   } else if(id==WIN_VOLUME){
     int volume=display_volume;
     bool focused = window_focus() == WIN_VOLUME;
@@ -1971,6 +1980,10 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     mouse_keys_panel_tap(x,y,w);
   } else if (id == WIN_KEY_REPEAT) {
     key_repeat_panel_tap(x,y,w);
+  } else if (id == WIN_SLOW_KEYS || id == WIN_BOUNCE_KEYS) {
+    keyboard_filter_panel_tap(id == WIN_SLOW_KEYS ? KEY_FILTER_SLOW : KEY_FILTER_BOUNCE,x,y,w);
+  } else if (id == WIN_STICKY_KEYS) {
+    sticky_keys_panel_tap(x,y,w);
   } else if (id == WIN_STARTUP_APPS) {
     startup_apps_panel_tap(x,y,w);
   } else if (id == WIN_POWER) {
@@ -3242,6 +3255,9 @@ void keyboard_toggle(void) {
 }
 void linux_reset_input_modifiers(void) {
   key_repeat_cancel();
+  linux_cancel_slow_keys();
+  linux_clear_key_releases();
+  linux_reset_sticky_keys();
   mouse_keys_cancel();
   key_modifiers = 0;
   show_desktop_key_held = false;
@@ -3991,12 +4007,15 @@ bool linux_surface_key(unsigned key, bool down) {
                  key == KEY_SPACE)) panel_activation_key = key;
     return true;
   }
-  if (target == WIN_MOUSE || target == WIN_MOUSE_KEYS || target == WIN_KEY_REPEAT) {
+  if (target == WIN_MOUSE || target == WIN_MOUSE_KEYS || target == WIN_KEY_REPEAT ||
+      target == WIN_SLOW_KEYS || target == WIN_BOUNCE_KEYS || target == WIN_STICKY_KEYS) {
     if (!down || ctrl || command || alt) return true;
     if (key == KEY_ESCAPE) window_close(target);
     else if (target == WIN_MOUSE) mouse_settings_panel_key(key,shift);
     else if (target == WIN_MOUSE_KEYS) mouse_keys_panel_key(key,shift);
-    else key_repeat_panel_key(key,shift);
+    else if (target == WIN_KEY_REPEAT) key_repeat_panel_key(key,shift);
+    else if (target == WIN_STICKY_KEYS) sticky_keys_panel_key(key);
+    else keyboard_filter_panel_key(target == WIN_SLOW_KEYS ? KEY_FILTER_SLOW : KEY_FILTER_BOUNCE,key,shift);
     if (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
       panel_activation_key = key;
     return true;

@@ -51,6 +51,8 @@ To run the Agent locally, skip online provider setup during installation and cho
 | Copy or paste text | Right-click a system text field or use Ctrl+C and Ctrl+V. Toggle the on-screen keyboard from the status bar. In Clipboard History, pin frequently used text or clear unpinned entries. In VirtualBox, enable Shared Clipboard in the Devices menu. |
 | Find files or inspect Git changes | In the file list, press F3 to jump by filename prefix or F8 to select multiple items with checkboxes. Open Git Status → Commit History and select a commit to see the files it changed. |
 | Search text within selected file types | Press Ctrl+Shift+F in Files and enter text with optional criteria such as `ext:log depth:2`. Preview the matching line, save the search, or run it in the terminal with `--files search-content`. |
+| Verify downloads | In Files, open Get Info for `SHA256SUMS` or a `.sha256` file and choose Verify SHA-256 Manifest. In the terminal, run `agenticos --files verify-sha256 SHA256SUMS`. |
+| Adjust physical keyboard input | Open System Settings → Language & Input to configure Slow Keys, Bounce Keys, and Sticky Keys. |
 | Search shared agent memory | Open System Settings → System → Global Memory and select the search icon to search keys or contents. |
 | Enter credentials for the agent | The agent can prefill the entry name and connection details, then open Credential Vault so you can enter the password or key locally. |
 | Build an app | Ask the desktop assistant to make a to-do list app, then open or uninstall it from Apps. You can also import an existing `.aosapp`. [Calculator](apps/calculator.aosapp) · [3D viewer](apps/solid.aosapp) |

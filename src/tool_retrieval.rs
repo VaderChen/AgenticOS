@@ -181,6 +181,7 @@ fn aliases(name: &str) -> &'static str {
         "host_file_sha256" => {
             "檔案雜湊 檔案的雜湊 檔案校驗 檔案校驗碼 檔案摘要 檔案指紋 檔案的sha256 檔案的sha-256 檔案sha256 檔案sha-256 二進位檔案 file binary checksum sha256 sha 256 hash digest"
         }
+        "host_verify_sha256_manifest" => "校驗清單 驗證校驗清單 批次校驗 雜湊清單 sha256sums チェックサム一覧 체크섬목록|verify checksum manifest|sha256sum -c|verify sha256sums|check download checksums",
         "host_file_xattrs" => "延伸屬性 擴充屬性 擴展屬性 檔案附加屬性 擴充檔案屬性 getfattr listxattr xattr extended attributes file metadata|檢查檔案延伸屬性|顯示檔案延伸屬性|list file extended attributes|拡張属性|확장 속성",
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
@@ -245,6 +246,9 @@ fn aliases(name: &str) -> &'static str {
             "更新紀錄|軟體更新記錄|系統更新紀錄|OTA 歷史|查上次系統更新結果|system update history|OTA history|previous updates|ソフトウェア更新履歴|업데이트 기록"
         }
         "desktop_key_repeat" => "鍵盤重複 按鍵重複 長按重複打字 按鍵重複延遲 重複速率 キーリピート 키 반복|keyboard repeat|key repeat delay|repeat rate|hold key repeat",
+        "desktop_slow_keys" => "慢速鍵 慢速按鍵 按鍵接受延遲 過濾按鍵誤觸 スローキー 느린 키|slow keys|filter keys|key acceptance delay|ignore short key presses",
+        "desktop_bounce_keys" => "防連按 按鍵去彈跳 重按間隔 忽略快速重按 バウンスキー 바운스 키|bounce keys|keyboard debounce|ignore quick re-presses of the same key",
+        "desktop_sticky_keys" => "暫留按鍵 黏滯鍵 逐鍵輸入快捷鍵 逐一按修飾鍵 固定キー 고정 키|sticky keys|sequential keyboard shortcuts|press one key at a time",
         "desktop_language_settings" => {
             "語言與輸入設定 目前使用的輸入法 目前輸入法 系統語言 語音辨識語言 朗讀語言 朗讀語速 播報語速 語音是否跟隨系統 現在的語音設定 言語と入力設定 언어 및 입력 설정|language and input settings|active input method|speech recognition language|speaking rate"
         }
@@ -1068,6 +1072,18 @@ mod tests {
         }
     }
     #[test]
+    fn manifest_queries_distinguish_checksums_from_archive_validation() {
+        let catalog = [
+            Tool::new("cli", "host_archive_verify", "Verify a local ZIP archive", &["path"]),
+            Tool::new("cli", "host_file_sha256", "Return the SHA-256 digest of a file", &["path"]),
+            Tool::new("cli", "host_verify_sha256_manifest", "Check files listed in SHA256SUMS", &["path"]),
+        ];
+        for query in ["校驗清單", "verify SHA256SUMS", "sha256sum -c", "チェックサム一覧", "체크섬 목록"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_verify_sha256_manifest", "{query}");
+        }
+    }
+
+    #[test]
     fn git_worktree_queries_find_the_repository_status() {
         let catalog = [
             Tool::new("cli", "host_git_status", "", &["path"]),
@@ -1487,11 +1503,23 @@ mod tests {
 
     #[test]
     fn key_repeat_queries_find_the_keyboard_tool() {
-        let catalog = ["desktop_language_settings", "desktop_mouse_settings", "desktop_key_repeat"]
+        let catalog = ["desktop_language_settings", "desktop_mouse_settings", "desktop_key_repeat", "desktop_slow_keys", "desktop_bounce_keys", "desktop_sticky_keys"]
             .map(|name| Tool::new("cli", name, "", &[]));
         for query in ["按鍵重複延遲", "keyboard repeat", "キーリピート", "키 반복"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_key_repeat"), "{query}");
+        }
+        for query in ["按鍵接受延遲", "slow keys", "スローキー", "느린 키"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_slow_keys"), "{query}");
+        }
+        for query in ["防連按", "bounce keys", "バウンスキー", "바운스 키"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_bounce_keys"), "{query}");
+        }
+        for query in ["暫留按鍵", "sticky keys", "固定キー", "고정 키"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_sticky_keys"), "{query}");
         }
     }
 

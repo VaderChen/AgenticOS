@@ -10,6 +10,7 @@ void key_repeat_release(int device,unsigned key);
 void key_repeat_detach(int device);
 void key_repeat_cancel(void);
 bool key_repeat_pending(void);
+int key_repeat_owner(void);
 unsigned key_repeat_wait(uint64_t now,unsigned wait);
 unsigned key_repeat_due(uint64_t now,unsigned focus);
 size_t key_repeat_request(const char *request,char *reply,size_t capacity);

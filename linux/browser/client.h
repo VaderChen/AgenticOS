@@ -3,6 +3,7 @@
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
 void browser_press(int x,int y,int w,int h);
 bool browser_key(unsigned key,bool down);
+void browser_release_sticky_modifier(unsigned key);
 enum BrowserAction { BROWSER_DOWNLOADS, BROWSER_UPLOAD, BROWSER_IMAGE, BROWSER_COPY, BROWSER_PASTE, BROWSER_ACTIONS };
 unsigned browser_action_caption(enum BrowserAction action);
 bool browser_action_can(enum BrowserAction action);

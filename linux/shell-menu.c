@@ -74,7 +74,8 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_COLOR_METER, IC_COLOR_METER}, {WIN_SCREENSHOT, IC_DISPLAY},
                                             {WIN_PRINT, IC_PRINTER},
                                             {WIN_FILE_TRANSFERS, IC_COPY},
-                                            {WIN_POWER_ACTIONS, IC_POWER}};
+                                            {WIN_POWER_ACTIONS, IC_POWER},
+                                            {WIN_NONE, IC_EXIT_FULLSCREEN}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
 enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_POWER+1 };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_CONVERSATION,MENU_DESKTOP,MENU_QUICK_LAUNCH,
@@ -96,7 +97,7 @@ enum { SETTINGS_CONNECTIONS, SETTINGS_INTERACTION, SETTINGS_DEVICE, SETTINGS_SYS
 static const struct {
   const char *key;
   unsigned title;
-  struct SettingsEntry rows[8];
+  struct SettingsEntry rows[10];
   int count;
 } settings[] = {
   [SETTINGS_CONNECTIONS] = {"connectivity", T_settings_connectivity, {
@@ -109,11 +110,14 @@ static const struct {
     SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
     SETTING(WIN_INPUT,IC_KEYBOARD,"keyboard ime zhuyin 注音 拼音 倉頡 螢幕鍵盤 キーボード 키보드"),
     SETTING(WIN_KEY_REPEAT,IC_KEYBOARD,"keyboard repeat delay rate key repeat 長按 按鍵重複 重複速率 重複延遲 キーリピート 키 반복"),
+    SETTING(WIN_SLOW_KEYS,IC_KEYBOARD,"slow keys filter keys acceptance delay accessibility 慢速鍵 慢速按鍵 按鍵接受延遲 誤觸 スローキー 느린 키"),
+    SETTING(WIN_BOUNCE_KEYS,IC_KEYBOARD,"bounce keys keyboard debounce accessibility 防連按 按鍵去彈跳 忽略快速重按 バウンスキー 바운스 키"),
+    SETTING(WIN_STICKY_KEYS,IC_KEYBOARD,"sticky keys sequential shortcuts modifier latch 暫留按鍵 逐鍵輸入 組合鍵輔助 固定キー 고정 키"),
     SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
     SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
     SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키"),
     {{WIN_QUICK_LAUNCH,IC_KEYBOARD},T_shortcuts_title,"keyboard-shortcuts",linux_open_shortcuts,
-      "shortcuts hotkeys keybindings quick keys 快捷鍵 快速鍵 ショートカット 단축키"}}, 7},
+      "shortcuts hotkeys keybindings quick keys 快捷鍵 快速鍵 ショートカット 단축키"}}, 10},
   [SETTINGS_DEVICE] = {"device", T_settings_device, {
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
     SETTING(WIN_VOLUME,IC_VOLUME,"volume audio sound mute 靜音 喇叭 音量 ミュート 음소거 스피커"),
@@ -225,6 +229,7 @@ static int indicator_pitch(int w) {
 static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indicator_pitch(w); }
 static unsigned indicator_status_part(enum WinId id) {
   switch (id) {
+  case WIN_INPUT: return STATUS_KEYBOARD;
   case WIN_WIFI: return STATUS_NETWORK;
   case WIN_VOLUME: return STATUS_VOLUME;
   case WIN_POWER: return STATUS_BATTERY;
@@ -283,7 +288,12 @@ unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
   int index = indicator_at(x,w);
   if (index < 0) return 0;
   *hit = (struct ControlRect){first_indicator(w)+index*pitch,top,pitch,LINUX_STATUS_HEIGHT};
-  return index == KEYBOARD_INDICATOR && keyboard_visible() ? T_hint_hide_keyboard : indicators[index].hint;
+  if (index == KEYBOARD_INDICATOR) {
+    enum StickyKeysState sticky = linux_sticky_keys_state();
+    if (sticky) return sticky == STICKY_KEYS_LOCKED ? T_sticky_keys_locked : T_sticky_keys_waiting;
+    if (keyboard_visible()) return T_hint_hide_keyboard;
+  }
+  return indicators[index].hint;
 }
 static int keyboard_left(int w) { return first_indicator(w)+KEYBOARD_INDICATOR*indicator_pitch(w); }
 bool shell_keyboard_hit(int x, int w) {
@@ -295,6 +305,8 @@ void shell_draw_locked_bar(int w) {
   linux_status_background(0,w,NAV,255);
   if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,0x55616c);
   linux_icon(IC_KEYBOARD,left+(pitch-22)/2,3,22,INK,0);
+  enum StickyKeysState sticky = linux_sticky_keys_state();
+  if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? 0xffcf8a : 0x8bd8ff);
 }
 bool shell_menu_active(void) { return menu.open; }
 
@@ -351,6 +363,10 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
     if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_input_option()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
       rounded(left+pitch-8,19,4,4,2,0xb5f2cf);
+    if (p.id == WIN_INPUT) {
+      enum StickyKeysState sticky = linux_sticky_keys_state();
+      if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? 0xffcf8a : 0x8bd8ff);
+    }
     if (p.id == WIN_NOTIFICATIONS && notification_unread())
       rounded(left+pitch-9,4,6,6,3,0x8bd8ff);
   }

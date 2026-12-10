@@ -69,6 +69,35 @@ static void render(const char *name) {
   save_frame(name);
 }
 
+static unsigned frame_pixel(int x, int y) {
+  return resolved[(y + LINUX_STATUS_HEIGHT) * WIDTH + x];
+}
+
+static void verify_window_outline(void) {
+  const struct Window *window = window_get(WIN_FILES);
+  struct Window original = *window;
+  int x = original.x, y = original.y, w = original.w, h = original.h;
+  render(NULL);
+  assert(frame_pixel(x-1,y+h/2) == LINE);
+  assert(frame_pixel(x+w,y+h/2) == LINE);
+  assert(frame_pixel(x+w/2,y-1) == LINE);
+  assert(frame_pixel(x+w/2,y+h) == LINE);
+  assert(frame_pixel(x-1,y-1) == NAV);
+  assert(frame_pixel(x+w,y+h) == NAV);
+  for (int row = 1; row <= 6; ++row)
+    assert(frame_pixel(x+w/2,y+h+row) == NAV);
+  assert(frame_pixel(x-2,y+h/2) == NAV && frame_pixel(x+w+1,y+h/2) == NAV);
+
+  int title_x = x+24, title_y = y+16;
+  assert(windows_press(title_x,title_y,NULL));
+  assert(windows_move(title_x,title_y-20,true) && windows_move(title_x,title_y-20,false));
+  assert(window->y != y);
+  render(NULL);
+  assert(frame_pixel(x+w/2,y+h) == NAV);
+  assert(frame_pixel(window->x+window->w/2,window->y+window->h) == LINE);
+  puts("浮動視窗四邊維持單層描邊，拖曳後原底邊已清除。");
+}
+
 static void pick_name(const char *name, bool additive) {
   const struct Window *w = window_get(WIN_FILES);
   for (int i = 0; i < files->count; i++) {
@@ -2434,6 +2463,59 @@ static void verify_file_checksum(void) {
   assert(files->view == BROWSER && !files->info);
   assert(!unlink(path) && !unlink(previous));
   puts("檔案校驗的進度、取消、Ctrl+C/V、比對與過期項目保護均通過。");
+}
+
+static void verify_file_manifest(const char *home) {
+  static const char hash[] = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  char dir[PATH_MAX], good[PATH_MAX], bad[PATH_MAX], link[PATH_MAX], manifest[PATH_MAX], old[PATH_MAX];
+  assert(path_in(home,"manifest-test",dir,sizeof dir) && !mkdir(dir,0755));
+  assert(path_in(dir,"相符.bin",good,sizeof good) && path_in(dir,"不符.bin",bad,sizeof bad));
+  assert(path_in(dir,"連結.bin",link,sizeof link) && path_in(dir,"SHA256SUMS",manifest,sizeof manifest));
+  assert(path_in(dir,"old",old,sizeof old));
+  write_watch_file(good,"abc");
+  write_watch_file(bad,"different");
+  assert(!symlink("相符.bin",link));
+  FILE *fp = fopen(manifest,"w");
+  assert(fp && fprintf(fp,"%s  相符.bin\n%s  不符.bin\n%s  連結.bin\n%s  ../outside\n無效\n",
+                        hash,hash,hash,hash)>0);
+  for (int i = 0; i < 24; ++i) assert(fprintf(fp,"%s *缺失-%02d.bin\n",hash,i)>0);
+  assert(!fclose(fp));
+  open_properties(manifest,"SHA256SUMS",false);
+  finish();
+  assert(can_verify_manifest() && can_checksum());
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    verify_file_hint(T_files_verify_manifest,manifest_button(w,h));
+    assert(manifest_button(536,h).x > xattrs_button(h).x+xattrs_button(h).w);
+  }
+  desktop_set_language(1);
+  tap_browser(manifest_button(w,h));
+  assert(files->info->comparison.manifest && files->child > 0);
+  tap_browser(info_button(w,h));
+  finish();
+  assert(files->notice == T_files_checksum_cancelled && !files->info->comparison.outcome);
+  assert(files_key(KEY_F5,true));
+  finish();
+  struct FileComparison *result = &files->info->comparison;
+  assert(!files->notice && result->outcome == 'f' && result->scanned == 29);
+  assert(result->tree->differences == 1 && result->tree->unchecked == 27 && result->tree->count == 28);
+  assert(result->tree->rows[0].kind == 'c' && !strcmp(result->tree->rows[0].path,"不符.bin"));
+  assert(result->tree->rows[1].kind == 's' && result->tree->rows[2].kind == 's');
+  assert(result->tree->rows[3].kind == 't' && result->tree->rows[4].kind == 'l');
+  render(getenv("AOS_FILES_MANIFEST_SCREENSHOT"));
+  assert(files_key(KEY_END,true) && result->tree->top > 0);
+  assert(files_key(KEY_HOME,true) && !result->tree->top);
+  assert(!rename(manifest,old));
+  write_watch_file(manifest,"replacement");
+  assert(files_key(KEY_F5,true));
+  finish();
+  assert(files->notice == T_files_checksum_changed && !result->outcome);
+  assert(files_key(KEY_ESCAPE,true) && files->view == PROPERTIES && can_checksum());
+  assert(files_key(KEY_ESCAPE,true) && files->view == BROWSER);
+  assert(!unlink(manifest) && !unlink(old) && !unlink(good) && !unlink(bad) && !unlink(link) && !rmdir(dir));
+  puts("SHA-256 清單的四語入口、取消、捲動、問題明細及版本檢查通過。");
 }
 
 static void verify_file_shortcuts(void) {
@@ -7158,6 +7240,12 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FILE_ICON_VIEW_SMOKE")) {
     verify_file_icon_view(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_MANIFEST_SMOKE")) {
+    verify_window_outline();
+    verify_file_manifest(home);
+    verify_file_checksum();
     return 0;
   }
   if (getenv("AOS_FILES_COLUMNS_SMOKE")) {

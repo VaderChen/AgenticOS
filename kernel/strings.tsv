@@ -872,6 +872,21 @@ key_repeat_more_delay	Longer delay	延長延遲	待ち時間を長くする	지�
 key_repeat_less_rate	Slower repeat	降低重複速率	リピートを遅くする	반복 속도 낮추기
 key_repeat_more_rate	Faster repeat	提高重複速率	リピートを速くする	반복 속도 높이기
 key_repeat_save_failed	Could not save keyboard repeat settings	無法儲存按鍵重複設定	キーリピート設定を保存できませんでした	키 반복 설정을 저장할 수 없습니다
+slow_keys_title	Slow keys	慢速鍵	スローキー	느린 키
+slow_keys_hint	Hold a key until it is accepted.	按住按鍵直到系統受理。	キーが認識されるまで押し続けます。	입력이 인식될 때까지 키를 누릅니다.
+slow_keys_delay	Acceptance delay	按鍵接受延遲	認識までの待ち時間	입력 인식 지연
+slow_keys_save_failed	Could not save Slow Keys settings.	無法儲存慢速鍵設定。	スローキー設定を保存できませんでした。	느린 키 설정을 저장할 수 없습니다.
+bounce_keys_title	Bounce keys	防連按	バウンスキー	바운스 키
+bounce_keys_hint	Ignore quick re-presses of the same key.	忽略短時間內重按的同一個鍵。	同じキーの素早い押し直しを無視します。	같은 키를 빠르게 다시 누르면 무시합니다.
+bounce_keys_delay	Re-press interval	重按間隔	押し直しの間隔	다시 누르기 간격
+bounce_keys_save_failed	Could not save Bounce Keys settings.	無法儲存防連按設定。	バウンスキー設定を保存できませんでした。	바운스 키 설정을 저장할 수 없습니다.
+sticky_keys_title	Sticky keys	暫留按鍵	固定キー	고정 키
+sticky_keys_include_shift	Include Shift	暫留 Shift 鍵	Shift キーも固定する	Shift 키 포함
+sticky_keys_hint	Press and release a modifier before the next key.	先按下並放開修飾鍵，再按下一個鍵。	修飾キーを押して離してから、次のキーを押します。	보조 키를 눌렀다 놓은 뒤 다음 키를 누릅니다.
+sticky_keys_lock_hint	Tap twice to lock, a third time or Esc to clear.	按兩次鎖定，第三次或按 Esc 解除。	2 回でロックし、3 回目または Esc で解除します。	두 번 눌러 잠그고 세 번째나 Esc로 해제합니다.
+sticky_keys_save_failed	Could not save Sticky Keys settings.	無法儲存暫留按鍵設定。	固定キー設定を保存できませんでした。	고정 키 설정을 저장할 수 없습니다.
+sticky_keys_waiting	Modifier ready for the next key	修飾鍵暫留中	修飾キーが次の入力を待っています	다음 입력에 보조 키 적용
+sticky_keys_locked	Modifier locked	修飾鍵已鎖定	修飾キーがロックされています	보조 키 잠김
 mouse_save_failed	Could not confirm the mouse settings were saved.	未能確認滑鼠設定已儲存。	マウス設定の保存を確認できませんでした。	마우스 설정이 저장되었는지 확인할 수 없습니다.
 screen_idle_settings	Idle settings	閒置設定	アイドル設定	유휴 설정
 screen_idle_title	Turn off display when idle	閒置後關閉螢幕	アイドル時に画面を消す	유휴 시 화면 끄기
@@ -1200,6 +1215,14 @@ files_checksum_mismatch	Checksums differ.	校驗值不相符。	チェックサ�
 files_checksum_invalid	Enter 64 hexadecimal characters.	請輸入 64 個十六進位字元。	16 進数で 64 文字を入力してください。	16진수 64자를 입력하세요.
 files_checksum_copy	Copy checksum	複製校驗值	チェックサムをコピー	체크섬 복사
 files_checksum_copied	Checksum copied.	已複製校驗值。	チェックサムをコピーしました。	체크섬을 복사했습니다.
+files_verify_manifest	Verify SHA-256 manifest	驗證 SHA-256 清單	SHA-256 一覧を検証	SHA-256 목록 검증
+files_manifest_checking	Verifying · %llu / %llu	驗證中 · %llu / %llu	検証中 · %llu / %llu	검증 중 · %llu / %llu
+files_manifest_summary	%llu matched · %llu differ · %llu unverified	%llu 項相符 · %llu 項不符 · %llu 項未驗證	%llu 件一致 · %llu 件不一致 · %llu 件未検証	%llu개 일치 · %llu개 불일치 · %llu개 미검증
+files_manifest_mismatch	Hash differs	雜湊不符	ハッシュ不一致	해시 불일치
+files_manifest_missing	File missing	檔案缺失	ファイルが見つかりません	파일 없음
+files_manifest_blocked	Path not allowed	路徑不支援	許可されていないパス	허용되지 않는 경로
+files_manifest_bad_line	Invalid line	格式無效	無効な行	잘못된 줄
+files_manifest_invalid	The manifest is empty or exceeds its size or entry limit.	校驗清單為空白，或超過大小或項目上限。	一覧が空か、サイズまたは件数の上限を超えています。	목록이 비었거나 크기 또는 항목 한도를 초과했습니다.
 files_checksum_cancelled	Verification cancelled.	已取消校驗。	検証をキャンセルしました。	검증을 취소했습니다.
 files_checksum_changed	File changed. Reopen Get Info or retry.	檔案已變更，請重試或重新開啟取得資訊。	ファイルが変わりました。再試行するか、情報を開き直してください。	파일이 변경되었습니다. 다시 시도하거나 정보를 다시 여세요.
 files_compare	Compare files	比較檔案	ファイルを比較	파일 비교

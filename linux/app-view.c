@@ -495,3 +495,4 @@ bool app_view_key(unsigned code, bool down, bool control) {
     webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0) | (shift ? WEB_KEY_SHIFT : 0), sym, down);
   return true;
 }
+void app_view_clear_shift(void) { shift = false; }

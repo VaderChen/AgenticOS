@@ -100,6 +100,18 @@ Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1
 
 在「系統設定 → 語言與輸入 → 按鍵重複」可選擇裝置預設、自訂或關閉。自訂可設定按下後等待 250 至 2,000 毫秒，再以每秒 5 至 30 次重複。這套計時適用於原生桌面及系統 WebView 的實體鍵盤文字輸入、編輯與方向鍵導覽。桌面鎖定、熄屏、切換焦點或移除鍵盤時會結束正在進行的重複。裝置預設沿用 evdev 的重複事件。Chrome 和遠端連線視窗沿用各自的鍵盤行為。[macOS 按鍵重複設定](https://support.apple.com/en-hk/guide/mac-help/mchl0311bdb4/27/mac/27)
 
+「系統設定 → 語言與輸入 → 慢速鍵」可忽略實體鍵盤的短按。預設關閉，接受延遲為 300 毫秒，可從 100 調到 1,000 毫秒。開啟後要按住設定的時間，文字鍵、方向鍵和修飾鍵才會受理。自訂按鍵重複從受理後重新計時，裝置重複事件也只在受理後傳遞。鎖定、熄屏、切換視窗或移除鍵盤時，待受理的輸入會取消。螢幕鍵盤與音量、電源鍵仍可直接操作。瀏覽器和遠端視窗收到已受理的本機實體按鍵。[macOS 慢速鍵](https://support.apple.com/en-sg/guide/mac-help/mchlp2264/26/mac/26) · [Windows 篩選鍵](https://support.microsoft.com/en-gb/accessibility/windows/make-your-mouse-keyboard-and-other-input-devices-easier-to-use)
+
+在終端機執行 `agenticos --slow-keys --json` 可查詢 `enabled` 和 `delay_ms`。用 `on`、`off` 切換，或用 `set 400` 調整延遲。Agent 可查找「慢速鍵」並呼叫唯讀工具 `cli.desktop_slow_keys`，取得同樣的設定。
+
+「系統設定 → 語言與輸入 → 防連按」可忽略同一把實體鍵盤快速重按的同一個鍵。從前一次有效按鍵放開起算，預設間隔為 300 毫秒，可設為 100 至 1,000 毫秒。功能預設關閉，設定獨立保存。按住同一鍵產生的自動重複沿用既有設定，其他鍵以及其他鍵盤可照常輸入。與慢速鍵一起啟用時，通過重按間隔的輸入仍須達到慢速鍵的按住時間。[Windows 篩選鍵](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog) · [GNOME 防連按](https://help.gnome.org/gnome-help/a11y-bouncekeys.html)
+
+執行 `agenticos --bounce-keys --json` 可查詢狀態。用 `on`、`off` 切換，或用 `set 400` 調整間隔。Agent 可透過唯讀工具 `cli.desktop_bounce_keys` 取得同一份設定。
+
+在「系統設定 → 語言與輸入 → 暫留按鍵」開啟後，可先按下並放開 Ctrl、Alt 或 Super，再按下一個鍵完成快捷鍵。可逐一暫留多個修飾鍵。再點按同一修飾鍵會鎖定，第三次點按或按 Esc 解除。鍵盤圖示的藍點表示已有暫留鍵，橙點表示有鎖定鍵。切換視窗、進出鎖定畫面或移除輸入裝置會清除暫留狀態，同時按住快捷鍵仍可照常操作。功能預設關閉。[Windows 暫留按鍵設定](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-backup-settings-catalog)
+
+「暫留 Shift 鍵」可獨立開啟，預設保留 Shift 單按切換輸入法。加入暫留後可從鍵盤選單切換輸入法。終端機可用 `agenticos --sticky-keys on`、`off` 或 `shift on`，加上 `--json` 可查詢。Agent 可透過唯讀工具 `cli.desktop_sticky_keys` 讀取設定。
+
 從已解鎖的桌面帳號執行 `agenticos --key-repeat --json` 可查詢，`agenticos --key-repeat custom 500 20` 可設定 500 毫秒與每秒 20 次，`device`、`off` 可切換模式。設定會保存，自訂值可留供下次使用。Agent 可用唯讀工具 `cli.desktop_key_repeat` 查詢。
 
 P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條與百分比，點右上喇叭圖示可調整音量或靜音。點右上螢幕圖示，可點選或拖曳亮度條，在 1% 至 100% 之間即時調整背光。放開滑桿、用鍵盤調整或由 CLI 設定時，成功寫入背光的百分比會存到 `/etc/agenticos/brightness.conf`。下次啟動桌面時，系統在開機動畫前依驅動目前的亮度範圍還原設定。點「關閉螢幕」或短按電源鍵即可熄屏，再按電源鍵會恢復熄屏前的亮度。螢幕關閉期間暫停桌面動畫，背景服務繼續運作。
@@ -987,6 +999,10 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 在「編輯權限」右上角點「變更群組」，可選擇桌面帳號所屬的群組，再按「套用」。操作限於帳號自己擁有的一般檔案或資料夾，變更前會重新核對項目身分、權限版本和群組成員資格。畫面最多列出 128 個群組。終端機可用標準的 `chgrp 群組 檔案`。[Linux 檔案群組權限](https://man7.org/linux/man-pages/man2/chown.2.html)
 
 一般檔案的「取得資訊」提供「SHA-256 校驗」。檔案會在背景分段讀取，畫面顯示進度，可取消或重新計算。完成後可複製校驗值，或貼上 64 個十六進位字元比對，英文字母大小寫皆可。校驗時若檔案被改寫、移除或替換，系統會捨棄摘要。終端機可執行 `sha256sum -- 安裝映像.iso`，Agent 可透過 `cli.host_file_sha256` 查詢，同一讀取流程也支援 Agent 的停止操作。[GNU Coreutils 檔案校驗手冊](https://www.gnu.org/software/coreutils/manual/coreutils.html)
+
+對 `SHA256SUMS` 或副檔名為 `.sha256`、`.sha256sum`、`.sha256sums` 的檔案開啟「取得資訊」，可點「驗證 SHA-256 清單」圖示或按 V。桌面在背景顯示驗證進度，可取消或重試；完成後可捲動查看雜湊不符、缺失或無法驗證的項目。清單支援 GNU `sha256sum` 與 `SHA256 (檔名) = 摘要` 格式，上限為 1 MiB、4,096 筆。路徑以清單所在目錄為起點，只讀取範圍內的一般檔案。符號連結、跨掛載點和指向上層的路徑都會列為問題。[GNU 校驗清單格式](https://manpages.debian.org/bookworm/coreutils/sha256sum.1.en.html)
+
+終端機可用 `agenticos --files verify-sha256 SHA256SUMS` 檢查，若有項目未通過會回傳非零狀態。用 `agenticos --files verify-sha256-json SHA256SUMS` 可取得各種結果的計數、`verified` 和問題明細。Agent 可透過唯讀工具 `cli.host_verify_sha256_manifest` 以桌面帳號權限查詢絕對路徑，最多回傳 16 筆明細。
 
 從一般檔案的「取得資訊」選「比較檔案」，或按 F6，再選擇第二個檔案。比較在背景逐位元組進行，可取消、重試或換檔。結果顯示兩檔大小、內容是否相同，以及第一個差異的位元組位置和行號，兩者從 1 起算。若共同內容完全相同但其中一檔較短，會指出哪一檔先結束。偵測到檔案在讀取期間被修改或替換時，會要求重試。終端機可使用 `cmp -- 檔案一 檔案二`，也可用 `agenticos --files compare-json 檔案一 檔案二` 取得結構化結果。Agent 可依兩個絕對路徑呼叫 `cli.host_file_compare`，Linux 會以桌面帳號的權限讀取。Agent 只會取得兩檔大小、比較結果及差異位置。
 

@@ -34,6 +34,7 @@ bool key_repeat_uses_device(void) { return preference.mode == DEVICE; }
 
 void key_repeat_cancel(void) { repeat.at = 0; }
 bool key_repeat_pending(void) { return repeat.at != 0; }
+int key_repeat_owner(void) { return repeat.device; }
 
 void key_repeat_arm(int device,unsigned key,unsigned active,uint64_t now) {
   key_repeat_cancel();

@@ -104,6 +104,24 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "desktop_slow_keys",
+        "Read whether the desktop filters brief physical keyboard presses, and its configured acceptance delay in milliseconds. Read-only. Requires an unlocked Linux desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_bounce_keys",
+        "Read whether the desktop ignores quick re-presses of the same physical key, and its configured interval in milliseconds. Read-only. Requires an unlocked Linux desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_sticky_keys",
+        "Read whether sequential modifier shortcuts (Sticky Keys) are enabled on the desktop and whether they include Shift. Read-only. Requires an unlocked Linux desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "desktop_dock",
         "List the user's pinned AgenticOS Dock apps in display order, with application IDs and names. Requires an unlocked Linux desktop and takes no arguments.",
         &[],
@@ -404,6 +422,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "host_file_sha256",
         "Return the lowercase SHA-256 digest of a local regular file's actual bytes. Supply an absolute path. A symbolic link is followed to its target.",
+        &["path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_verify_sha256_manifest",
+        "Check all files listed in a local SHA256SUMS or .sha256 manifest using desktop account permissions. Supply the absolute manifest path. Listed files are confined to its directory and may not be symlinks or cross mounts. Reports counts by outcome and up to 16 issue rows with line numbers. Read-only.",
         &["path"],
     ),
     (
@@ -1067,6 +1091,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "host_git_commit_changes"
                 | "host_file_open_info"
                 | "host_file_xattrs"
+                | "host_verify_sha256_manifest"
                 | "print_queue"
                 | "print_history"
                 | "calculate"
@@ -1109,6 +1134,9 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "desktop_mouse_settings"
                 | "desktop_mouse_keys"
                 | "desktop_key_repeat"
+                | "desktop_slow_keys"
+                | "desktop_bounce_keys"
+                | "desktop_sticky_keys"
                 | "desktop_dock"
                 | "desktop_startup_apps"
                 | "system_update_history"
@@ -1159,9 +1187,9 @@ fn platform_program(name: &str) -> Option<&str> {
         | "desktop_settings" | "find_settings" | "find_keyboard_shortcuts" | "recent_files" | "desktop_device_levels" | "desktop_language_settings"
         | "desktop_startup_apps" | "desktop_dock" | "system_update_history"
         | "world_time" | "find_world_time_zones" | "desktop_world_clocks"
-        | "terminal_tabs" | "terminal_reopen_status" | "terminal_layout" | "file_manager_tabs" | "saved_file_layout" | "desktop_mouse_settings" | "desktop_mouse_keys" | "desktop_key_repeat"
+        | "terminal_tabs" | "terminal_reopen_status" | "terminal_layout" | "file_manager_tabs" | "saved_file_layout" | "desktop_mouse_settings" | "desktop_mouse_keys" | "desktop_key_repeat" | "desktop_slow_keys" | "desktop_bounce_keys" | "desktop_sticky_keys"
         | "display_color_filter" | "display_night_light" | "display_motion" | "display_magnifier" | "host_default_app" | "host_file_tags" | "host_tag_search"
-        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at"
+        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at" | "host_verify_sha256_manifest"
         | "desktop_text_position" | "host_file_xattrs" | "host_file_selection_info" | "host_trash_items"
         | "network_connections" | "local_accounts" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
@@ -2174,6 +2202,19 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("鍵盤重複設定回覆格式不符");
         }
         #[cfg(target_os = "linux")]
+        "desktop_slow_keys" | "desktop_bounce_keys" | "desktop_sticky_keys" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            let flag = match name {
+                "desktop_slow_keys" => "--slow-keys",
+                "desktop_bounce_keys" => "--bounce-keys",
+                _ => "--sticky-keys",
+            };
+            command.args([flag, "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
+            ensure!(status.success(), "目前無法取得按鍵輔助設定");
+            return serde_json::from_slice(&reply).context("按鍵輔助設定回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
         "desktop_dock" => {
             let (mut command, _) = crate::desktop_account::command()?;
             command.args(["--dock", "--json"]);
@@ -2523,6 +2564,29 @@ pub(super) fn run_with_stop(
         "host_file_sha256" => {
             let out = host_file_sha256(&args["path"], until, stop)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "host_verify_sha256_manifest" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定校驗清單的絕對路徑");
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "--ui", "verify-sha256-json"]).arg(path).arg("16");
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let (status, reply) = crate::process::bounded_output(
+                &mut command, &[], stop, 512 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "校驗清單程序未完成");
+            if let Some(error) = reply.strip_prefix(b"E\t") {
+                anyhow::bail!("{}", match error {
+                    b"changed\n" => "校驗清單已變更，請重新驗證",
+                    b"permission\n" => "桌面帳號沒有讀取校驗清單的權限",
+                    b"missing\n" => "找不到校驗清單",
+                    b"manifest_invalid\n" => "校驗清單為空白，或超過大小或項目上限",
+                    _ => "無法讀取校驗清單",
+                });
+            }
+            return serde_json::from_slice(&reply).context("校驗清單回覆格式錯誤");
         }
         "host_file_compare" => return host_file_compare(&args["left"], &args["right"], until, stop),
         #[cfg(target_os = "linux")]

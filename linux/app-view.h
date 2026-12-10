@@ -18,3 +18,4 @@ void app_view_hover(int x,int y,bool active);
 bool app_view_motion(int x,int y,int w,int h,bool down);
 void app_view_scroll(int x,int y,int w,int h,int lines);
 bool app_view_key(unsigned code, bool down, bool control);
+void app_view_clear_shift(void);

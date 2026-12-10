@@ -236,6 +236,12 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--key-repeat" => return open::key_repeat(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--slow-keys" => return open::keyboard_filter(&args.collect::<Vec<_>>(), false),
+            #[cfg(target_os = "linux")]
+            "--bounce-keys" => return open::keyboard_filter(&args.collect::<Vec<_>>(), true),
+            #[cfg(target_os = "linux")]
+            "--sticky-keys" => return open::sticky_keys(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--mouse-keys" => return open::mouse_keys(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--language-settings" => return open::language_settings(&args.collect::<Vec<_>>()),
@@ -467,6 +473,9 @@ fn launch() -> Result<()> {
                     println!("  --device-levels      查詢或調整桌面音量與背光亮度");
                     println!("  --mouse --help       查詢或調整指標速度與捲動方向");
                     println!("  --key-repeat --help  查詢或調整實體按鍵的重複輸入");
+                    println!("  --slow-keys --help  查詢或調整慢速鍵及按鍵接受延遲");
+                    println!("  --bounce-keys --help  查詢或調整防連按及重按間隔");
+                    println!("  --sticky-keys --help  查詢或調整暫留按鍵");
                     println!("  --mouse-keys --help  查詢或調整鍵盤指標控制");
                     println!("  --language-settings  查閱桌面語言、輸入法與語音設定");
                     println!("  --terminal-tabs [--json | --status-json | reopen]  查閱或重新開啟終端機分頁");

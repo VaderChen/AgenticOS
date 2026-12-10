@@ -2106,6 +2106,7 @@ static unsigned error_message(const char *code) {
     {"search_pattern", T_files_search_pattern_invalid},
     {"search_criteria", T_files_search_criteria_invalid},
     {"app_manifest_limit", T_app_review_limit}, {"app_manifest_invalid", T_app_error},
+    {"manifest_invalid", T_files_manifest_invalid},
     {"app_manifest_changed", T_app_review_changed},
     {"invalid", T_files_invalid},
     {"changed", T_files_info_changed},
@@ -3625,7 +3626,8 @@ static bool compare_record(char *line) {
   struct FileComparison *result = &files->info->comparison;
   if (files->notice || result->outcome || !line[0] || line[1] != '\t') return false;
   if (line[0] == 'E') {
-    notify(!strcmp(line+2,"changed") ? T_files_compare_changed : error_message(line+2));
+    notify(!strcmp(line+2,"changed") ? (result->manifest ? T_files_checksum_changed : T_files_compare_changed)
+                                    : error_message(line+2));
     return true;
   }
   if (line[0] == 'N') {
@@ -3637,6 +3639,12 @@ static bool compare_record(char *line) {
   if (line[0] == 'H' && file_wire_numbers(line+2,parts,2) && parts[0] >= result->scanned) {
     result->scanned = parts[0];
     result->total = parts[1];
+    result->entry_progress = 0;
+    return true;
+  }
+  if (result->manifest && line[0] == 'B' && file_wire_numbers(line+2,parts,1) &&
+      result->scanned < result->total && parts[0] >= result->entry_progress && parts[0] < 100) {
+    result->entry_progress = (unsigned)parts[0];
     return true;
   }
   struct DirectoryComparison *tree = result->tree;
@@ -4668,24 +4676,48 @@ static bool can_compare(void) {
   return files->info->compare_supported && !files->info->trashed && !files->info->show_rank && files->child <= 0;
 }
 
+static bool can_verify_manifest(void) {
+  if (!can_compare() || !can_checksum()) return false;
+  const char *name = files->info->name;
+  const char *suffix = strrchr(name,'.');
+  return !strcasecmp(name,"SHA256SUMS") || (suffix &&
+         (!strcasecmp(suffix,".sha256") || !strcasecmp(suffix,".sha256sum") || !strcasecmp(suffix,".sha256sums")));
+}
+
 static unsigned compare_caption(void) {
+  if (files->info->comparison.manifest) return T_files_verify_manifest;
   return files->info->kind == 'd' ? T_files_compare_folders : T_files_compare;
 }
 
 static void start_comparison(void) {
   struct FileInfo *info = files->info;
   struct FileComparison *comparison = &info->comparison;
-  if (!can_compare() || !comparison->path) return;
+  if (!can_compare() || (!comparison->manifest && !comparison->path)) return;
   char identity[48];
   snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
   free(comparison->label);
   comparison->label = NULL;
   comparison->scanned = comparison->total = 0;
+  comparison->entry_progress = 0;
   comparison->outcome = 0;
   directory_comparison_clear(comparison->tree);
-  char *args[] = {"agenticos","--files","--ui",comparison->tree ? "compare-tree" : "compare",
-                  info->path,comparison->path,identity,NULL};
+  char *operation = comparison->manifest ? "verify-sha256" : comparison->tree ? "compare-tree" : "compare";
+  char *args[] = {"agenticos","--files","--ui",operation,info->path,
+                  comparison->manifest ? identity : comparison->path,comparison->manifest ? NULL : identity,NULL};
   run_request(INFO_COMPARE,"/opt/agenticos/agenticos",args);
+}
+
+static void verify_manifest(void) {
+  if (!can_verify_manifest()) return;
+  struct DirectoryComparison *tree = calloc(1,sizeof *tree);
+  if (!tree) { notify(T_files_io); return; }
+  struct FileComparison *comparison = &files->info->comparison;
+  file_comparison_clear(comparison);
+  comparison->tree = tree;
+  comparison->open = comparison->manifest = true;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  start_comparison();
 }
 
 static bool can_text_diff(void) {
@@ -6041,6 +6073,11 @@ static struct ControlRect xattrs_button(int h) {
 }
 static struct ControlRect compare_button(int w,int h) {
   struct ControlRect button = info_button(w,h);
+  button.x -= button.w+8;
+  return button;
+}
+static struct ControlRect manifest_button(int w,int h) {
+  struct ControlRect button = compare_button(w,h);
   button.x -= button.w+8;
   return button;
 }
@@ -8618,9 +8655,9 @@ void files_tap(int x, int y, int w, int h) {
       else if (control_contains(info_button(w,h),x,y)) {
         if (files->child > 0) {
           cancel_properties_request();
-          notify(T_files_compare_cancelled);
+          notify(files->info->comparison.manifest ? T_files_checksum_cancelled : T_files_compare_cancelled);
         } else start_comparison();
-      } else if (files->child <= 0 && control_contains(compare_other_button(h),x,y))
+      } else if (!files->info->comparison.manifest && files->child <= 0 && control_contains(compare_other_button(h),x,y))
         choose_comparison();
     } else if (files->info->checksum_open) {
       files->info->checksum_focus = checksum_ready() && control_contains(checksum_field(w),x,y);
@@ -8650,7 +8687,8 @@ void files_tap(int x, int y, int w, int h) {
       else if (files->info->show_rank && files->info->usage_tab == USAGE_DUPLICATES) scan_duplicates();
       else if (files->info->rank && !files->info->show_rank) show_usage_rank(true);
       else measure_folder();
-    } else if (can_compare() && control_contains(compare_button(w,h),x,y)) choose_comparison();
+    } else if (can_verify_manifest() && control_contains(manifest_button(w,h),x,y)) verify_manifest();
+    else if (can_compare() && control_contains(compare_button(w,h),x,y)) choose_comparison();
     else if (can_checksum() && control_contains(info_button(w,h),x,y)) start_checksum();
     else if (files->info->show_rank && files->child <= 0) tap_usage_rank(x,y,w,h);
     return;
@@ -9089,7 +9127,7 @@ bool files_key(unsigned key, bool down) {
         files_scroll(key == KEY_PAGEUP ? -tree->visible : tree->visible);
       else if (tree && !files->notice && (key == KEY_HOME || key == KEY_END))
         scroll_to(key == KEY_HOME ? 0 : (size_t)tree->count);
-      else if (files->child <= 0 && key == KEY_TAB) {
+      else if (!files->info->comparison.manifest && files->child <= 0 && key == KEY_TAB) {
         files->info->comparison.choose_focus = !files->info->comparison.choose_focus;
         desktop_invalidate();
       } else if (files->child <= 0 && (key == KEY_ENTER || key == KEY_KP_ENTER) &&
@@ -9099,6 +9137,8 @@ bool files_key(unsigned key, bool down) {
       if (key == KEY_F5) start_checksum();
     } else if (key == KEY_U && can_find_file_users()) {
       find_file_users();
+    } else if (key == KEY_PASTE && can_verify_manifest()) {
+      verify_manifest();
     } else if (key == KEY_F7 && can_choose_default_app()) {
       start_open_with(files->info->path,files->info->name,true);
     } else if (key == KEY_F6 && can_compare()) {
@@ -10370,6 +10410,64 @@ static unsigned directory_difference_title(char kind) {
   }
 }
 
+static unsigned manifest_problem_title(char kind) {
+  switch (kind) {
+    case 'c': return T_files_manifest_mismatch;
+    case 'l': return T_files_manifest_missing;
+    case 's': return T_files_manifest_blocked;
+    case 't': return T_files_manifest_bad_line;
+    default: return T_files_compare_unchecked;
+  }
+}
+
+static void draw_comparison_rows(struct DirectoryComparison *tree,int w,int h,bool manifest) {
+  struct ListView list = comparison_table(w,h);
+  tree->visible = list.rows;
+  int last = max_top(tree->count,tree->visible);
+  if (tree->top > last) tree->top = last;
+  for (int i = 0; i < list.rows && tree->top+i < tree->count; ++i) {
+    struct ControlRect row = list_view_row(list,i);
+    int index = tree->top+i;
+    char kind = tree->rows[index].kind;
+    const char *status = tr(manifest ? manifest_problem_title(kind) : directory_difference_title(kind));
+    int status_width = row.w/3;
+    list_view_row_draw(row,false,index%2 != 0);
+    row_label(row.x+8,row.y,row.w-status_width-20,row.h,tree->rows[index].path,INK,1,false);
+    row_label(row.x+row.w-status_width,row.y,status_width-8,row.h,status,DIM,1,false);
+  }
+  scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+}
+
+static void draw_manifest_verification(int w,int h,bool busy,bool ready) {
+  const struct FileComparison *comparison = &files->info->comparison;
+  struct DirectoryComparison *tree = comparison->tree;
+  row_label(12,46,w-24,32,files->info->name,DIM,1,false);
+  if (files->notice) {
+    row_label(12,84,w-24,35,tr(files->notice),DIM,1,false);
+    return;
+  }
+  char summary[248];
+  if (busy) {
+    snprintf(summary,sizeof summary,tr(T_files_manifest_checking),
+             (unsigned long long)comparison->scanned,(unsigned long long)comparison->total);
+    if (comparison->total) {
+      int span = w-24;
+      double fraction = ((double)comparison->scanned+(double)comparison->entry_progress/100)/comparison->total;
+      int fill = (int)(span*(fraction < 1.0 ? fraction : 1.0));
+      rounded(12,116,span,8,4,LINE);
+      if (fill) rounded(12,116,fill,8,fill < 8 ? fill/2 : 4,ACCENT);
+    }
+  } else if (ready) {
+    snprintf(summary,sizeof summary,tr(T_files_manifest_summary),
+             (unsigned long long)(comparison->scanned-tree->differences-tree->unchecked),
+             (unsigned long long)tree->differences,(unsigned long long)tree->unchecked);
+  } else return;
+  row_label(12,80,w-24,31,summary,INK,1,false);
+  if (ready && (uint64_t)tree->count < tree->differences+tree->unchecked)
+    row_label(12,116,w-24,29,tr(T_files_compare_rows_limit),DIM,1,false);
+  draw_comparison_rows(tree,w,h,true);
+}
+
 static void draw_directory_comparison(int w,int h,const char *first,bool busy,bool ready) {
   const struct FileComparison *comparison = &files->info->comparison;
   struct DirectoryComparison *tree = comparison->tree;
@@ -10394,20 +10492,7 @@ static void draw_directory_comparison(int w,int h,const char *first,bool busy,bo
     unsigned title = tree->limited ? T_files_compare_scan_limit : T_files_compare_rows_limit;
     row_label(12,126,w-24,25,tr(title),DIM,1,false);
   }
-  struct ListView list = comparison_table(w,h);
-  tree->visible = list.rows;
-  int last = max_top(tree->count,tree->visible);
-  if (tree->top > last) tree->top = last;
-  for (int i = 0; i < list.rows && tree->top+i < tree->count; ++i) {
-    struct ControlRect row = list_view_row(list,i);
-    int index = tree->top+i;
-    const char *status = tr(directory_difference_title(tree->rows[index].kind));
-    int status_width = row.w/3;
-    list_view_row_draw(row,false,index%2 != 0);
-    row_label(row.x+8,row.y,row.w-status_width-20,row.h,tree->rows[index].path,INK,1,false);
-    row_label(row.x+row.w-status_width,row.y,status_width-8,row.h,status,DIM,1,false);
-  }
-  scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+  draw_comparison_rows(tree,w,h,false);
 }
 
 static void draw_regular_comparison(int w,const char *first,bool busy,bool ready) {
@@ -10453,10 +10538,11 @@ static void draw_comparison(int w,int h) {
   if (busy) linux_activity(w-36,17,ACCENT);
   else if (can_text_diff()) control_icon_action(text_diff_button(w),IC_FILE,T_files_text_diff,false);
   const char *first = info->values[INFO_LOCATION] ? info->values[INFO_LOCATION] : info->name;
-  if (comparison->tree) draw_directory_comparison(w,h,first,busy,ready);
+  if (comparison->manifest) draw_manifest_verification(w,h,busy,ready);
+  else if (comparison->tree) draw_directory_comparison(w,h,first,busy,ready);
   else draw_regular_comparison(w,first,busy,ready);
   if (files->request_cancelled) return;
-  if (!busy) {
+  if (!busy && !comparison->manifest) {
     struct ControlRect choose = compare_other_button(h);
     unsigned title = comparison->tree ? T_files_compare_other_folder : T_files_compare_other;
     control_action(choose.x,choose.y,choose.w,IC_FOLDER,tr(title),comparison->choose_focus);
@@ -10731,6 +10817,7 @@ static void draw_properties(int w, int h) {
     control_icon_action(info_button(w,h),IC_CHECK,T_files_checksum,false);
   }
   if (can_compare()) control_icon_action(compare_button(w,h),IC_SEARCH,compare_caption(),false);
+  if (can_verify_manifest()) control_icon_action(manifest_button(w,h),IC_TOOL_LOG,T_files_verify_manifest,false);
 }
 
 static void draw_info_button(int w) {

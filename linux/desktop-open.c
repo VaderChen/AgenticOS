@@ -11,6 +11,8 @@
 #include "display-motion.h"
 #include "mouse-settings.h"
 #include "key-repeat.h"
+#include "keyboard-filters.h"
+#include "sticky-keys.h"
 #include "magnifier.h"
 #include "files-view.h"
 #include "media-view.h"
@@ -475,6 +477,15 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         char payload[40] = {0};
         request[received] = 0;
         size_t length = key_repeat_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 24 &&
+                 request[0] == 'I' && !memchr(request+1,0,received-1)) {
+        char payload[24] = {0};
+        request[received] = 0;
+        size_t length = received > 8 && !memcmp(request+1,"sticky\t",7)
+            ? sticky_keys_request(request+8,payload+1,sizeof payload-1)
+            : keyboard_filter_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received >= 1 && received <= STARTUP_APPS_REQUEST &&

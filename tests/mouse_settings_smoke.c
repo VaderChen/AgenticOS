@@ -192,46 +192,351 @@ static void check_repeat(void) {
   input_count = 2;
   inputs[0] = (struct DesktopInput){.fd=90};
   inputs[1] = (struct DesktopInput){.fd=91};
-  input_key(&inputs[0],KEY_A,1);
-  input_key(&inputs[0],KEY_A,2);
+  input_key(&inputs[0],KEY_A,1,0);
+  input_key(&inputs[0],KEY_A,2,0);
   assert(!strcmp(text,"a") && key_repeat_pending());
   assert(key_repeat_wait(now(),1000) <= 250);
-  input_key(&inputs[1],KEY_A,0);
+  input_key(&inputs[1],KEY_A,0,0);
   wait_for_repeat();
   assert(!strcmp(text,"aa"));
-  input_key(&inputs[0],KEY_A,0);
+  input_key(&inputs[0],KEY_A,0,0);
   assert(!key_repeat_pending());
 
   repeat_request("off","v1\toff\t250\t25\n");
-  input_key(&inputs[0],KEY_B,1);
-  input_key(&inputs[0],KEY_B,2);
-  input_key(&inputs[0],KEY_B,0);
+  input_key(&inputs[0],KEY_B,1,0);
+  input_key(&inputs[0],KEY_B,2,0);
+  input_key(&inputs[0],KEY_B,0,0);
   assert(!strcmp(text,"aab") && !key_repeat_pending());
   repeat_request("device","v1\tdevice\t250\t25\n");
-  input_key(&inputs[0],KEY_A,1);
-  input_key(&inputs[0],KEY_A,2);
-  input_key(&inputs[0],KEY_A,0);
+  input_key(&inputs[0],KEY_A,1,0);
+  input_key(&inputs[0],KEY_A,2,0);
+  input_key(&inputs[0],KEY_A,0,0);
   assert(!strcmp(text,"aabaa") && !key_repeat_pending());
 
   repeat_request("custom\t250\t20","v1\tcustom\t250\t20\n");
-  input_key(&inputs[0],KEY_A,1);
+  input_key(&inputs[0],KEY_A,1,0);
   key_repeat_detach(inputs[0].fd);
   assert(!key_repeat_pending());
-  input_key(&inputs[0],KEY_A,0);
-  input_key(&inputs[0],KEY_A,1);
+  input_key(&inputs[0],KEY_A,0,0);
+  input_key(&inputs[0],KEY_A,1,0);
   window_close(WIN_QUICK_LAUNCH);
   poll_inputs();
   assert(!key_repeat_pending());
-  input_key(&inputs[0],KEY_A,0);
+  input_key(&inputs[0],KEY_A,0,0);
   input_count = 0;
   repeat_request("custom\t500\t25","v1\tcustom\t500\t25\n");
   repeat_request("device","v1\tdevice\t500\t25\n");
   key_repeat_load();
 }
 
+static void filter_request(const char *command,const char *expected) {
+  char response[24];
+  assert(keyboard_filter_request(command,response,sizeof response));
+  assert(!strcmp(response,expected));
+}
+
+static void check_slow_keys(void) {
+  filter_request("status","v1\t0\t300\n");
+  assert(shell_settings_open_page("slow-keys") && window_focus() == WIN_SLOW_KEYS);
+  for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    render();
+    assert(text_width(tr(T_slow_keys_hint)) < window_get(WIN_SLOW_KEYS)->w-38);
+    assert(occlusion_hint_box(WIN_SLOW_KEYS,T_key_repeat_more_delay).w == 40);
+  }
+  struct ControlRect less = occlusion_hint_box(WIN_SLOW_KEYS,T_key_repeat_less_delay);
+  assert(linux_surface_tap(less.x+less.w/2,less.y+less.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  filter_request("status","v1\t0\t200\n");
+  key(KEY_RIGHT);
+  key(KEY_UP);
+  key(KEY_SPACE);
+  filter_request("status","v1\t1\t300\n");
+  filter_request("set\t250","E\tinvalid\n");
+  keyboard_filters_load();
+  filter_request("status","v1\t1\t300\n");
+  key(KEY_ESCAPE);
+  linux_open_panel(WIN_QUICK_LAUNCH);
+  desktop_select_input(0);
+  char *text = desktop_clipboard_editor();
+  input_count = 2;
+  inputs[0] = (struct DesktopInput){.fd=90};
+  inputs[1] = (struct DesktopInput){.fd=91};
+
+  input_key(&inputs[0],KEY_A,1,0);
+  uint64_t at = slow_presses[0].at;
+  assert(slow_input_wait(at-1,80) == 1 && slow_input_wait(at,80) == 0);
+  slow_input_tick(at-1);
+  input_key(&inputs[0],KEY_A,2,0);
+  assert(!*text && !linux_physical_key_held(KEY_A));
+  input_key(&inputs[0],KEY_A,0,0);
+  slow_input_tick(at);
+  assert(!*text && slow_input_wait(at,80) == 80);
+
+  input_key(&inputs[1],KEY_LEFTSHIFT,1,0);
+  input_key(&inputs[0],KEY_B,1,0);
+  slow_input_tick(slow_presses[1].at);
+  assert(!strcmp(text,"B"));
+  input_key(&inputs[0],KEY_B,0,0);
+  input_key(&inputs[1],KEY_LEFTSHIFT,0,0);
+
+  assert(!mouse_keys_enabled());
+  input_key(&inputs[1],KEY_LEFTCTRL,1,0);
+  input_key(&inputs[1],KEY_LEFTMETA,1,0);
+  input_key(&inputs[0],KEY_F6,1,0);
+  slow_input_tick(slow_presses[2].at);
+  assert(mouse_keys_enabled());
+  input_key(&inputs[0],KEY_F6,0,0);
+  input_key(&inputs[1],KEY_LEFTMETA,0,0);
+  input_key(&inputs[1],KEY_LEFTCTRL,0,0);
+  mouse_keys_toggle();
+  assert(!mouse_keys_enabled());
+
+  repeat_request("custom\t250\t25","v1\tcustom\t250\t25\n");
+  input_key(&inputs[0],KEY_C,1,0);
+  assert(!key_repeat_pending());
+  slow_input_tick(slow_presses[0].at);
+  assert(!strcmp(text,"Bc") && key_repeat_pending());
+  wait_for_repeat();
+  input_key(&inputs[0],KEY_C,0,0);
+  assert(!strcmp(text,"Bcc") && !key_repeat_pending());
+
+  input_key(&inputs[0],KEY_D,1,0);
+  at = slow_presses[0].at;
+  slow_input_forget(inputs[0].fd,-1);
+  slow_input_tick(at);
+  input_key(&inputs[0],KEY_D,0,0);
+  assert(!strcmp(text,"Bcc"));
+  input_key(&inputs[1],KEY_E,1,0);
+  at = slow_presses[0].at;
+  linux_reset_input_modifiers();
+  slow_input_tick(at);
+  input_key(&inputs[1],KEY_E,0,0);
+  assert(!strcmp(text,"Bcc"));
+  input_key(&inputs[0],KEY_F,1,0);
+  at = slow_presses[0].at;
+  linux_open_panel(WIN_SLOW_KEYS);
+  slow_input_tick(at);
+  window_close(WIN_SLOW_KEYS);
+  input_key(&inputs[0],KEY_F,0,0);
+  assert(!strcmp(text,"Bcc"));
+
+  input_key(&inputs[0],KEY_G,1,0);
+  at = slow_presses[0].at;
+  filter_request("off","v1\t0\t300\n");
+  slow_input_tick(at);
+  input_key(&inputs[0],KEY_G,2,0);
+  input_key(&inputs[0],KEY_G,0,0);
+  assert(!strcmp(text,"Bcc"));
+  input_key(&inputs[0],KEY_G,1,0);
+  input_key(&inputs[0],KEY_G,0,0);
+  assert(!strcmp(text,"Bccg"));
+  input_count = 0;
+  window_close(WIN_QUICK_LAUNCH);
+}
+
+static void check_bounce_keys(void) {
+  filter_request("bounce\tstatus","v1\t0\t300\n");
+  assert(shell_settings_open_page("bounce-keys") && window_focus() == WIN_BOUNCE_KEYS);
+  for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    render();
+    assert(text_width(tr(T_bounce_keys_hint)) < window_get(WIN_BOUNCE_KEYS)->w-38);
+    assert(occlusion_hint_box(WIN_BOUNCE_KEYS,T_key_repeat_more_delay).w == 40);
+  }
+  struct ControlRect more = occlusion_hint_box(WIN_BOUNCE_KEYS,T_key_repeat_more_delay);
+  assert(linux_surface_tap(more.x+more.w/2,more.y+more.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_SPACE);
+  filter_request("bounce\tstatus","v1\t1\t400\n");
+  filter_request("bounce\tset\t99","E\tinvalid\n");
+  keyboard_filters_load();
+  filter_request("status","v1\t0\t300\n");
+  filter_request("bounce\tstatus","v1\t1\t400\n");
+  key(KEY_ESCAPE);
+  linux_open_panel(WIN_QUICK_LAUNCH);
+  desktop_select_input(0);
+  const char *text = desktop_clipboard_editor();
+  assert(text && !*text);
+  repeat_request("device","v1\tdevice\t250\t25\n");
+  input_count = 2;
+  inputs[0] = (struct DesktopInput){.fd=90,.monotonic_clock=true};
+  inputs[1] = (struct DesktopInput){.fd=91};
+
+  /* 整批資料一次讀取，應以裝置時間分辨誤觸、正常輸入及長按重複。 */
+  const struct input_event events[] = {
+    {.type=EV_KEY,.code=KEY_A,.value=1,.input_event_sec=1},
+    {.type=EV_KEY,.code=KEY_A,.value=0,.input_event_sec=1,.input_event_usec=50000},
+    {.type=EV_KEY,.code=KEY_A,.value=1,.input_event_sec=1,.input_event_usec=100000},
+    {.type=EV_KEY,.code=KEY_B,.value=1,.input_event_sec=1,.input_event_usec=150000},
+    {.type=EV_KEY,.code=KEY_B,.value=0,.input_event_sec=1,.input_event_usec=160000},
+    {.type=EV_KEY,.code=KEY_A,.value=2,.input_event_sec=1,.input_event_usec=500000},
+    {.type=EV_KEY,.code=KEY_A,.value=0,.input_event_sec=1,.input_event_usec=550000},
+    {.type=EV_KEY,.code=KEY_A,.value=1,.input_event_sec=1,.input_event_usec=600000},
+    {.type=EV_KEY,.code=KEY_A,.value=2,.input_event_sec=2},
+    {.type=EV_KEY,.code=KEY_A,.value=0,.input_event_sec=2,.input_event_usec=50000},
+  };
+  report(0,events,sizeof events/sizeof events[0]);
+  assert(!strcmp(text,"abaa"));
+  input_key(&inputs[1],KEY_A,1,2100);
+  input_key(&inputs[1],KEY_A,0,2110);
+  assert(!strcmp(text,"abaaa"));
+
+  filter_request("on","v1\t1\t300\n");
+  input_key(&inputs[0],KEY_A,1,2449);
+  assert(inputs[0].keys[KEY_A] == INPUT_KEY_REJECTED && !slow_press_count);
+  input_key(&inputs[0],KEY_A,0,2449);
+  input_key(&inputs[0],KEY_A,1,2450);
+  assert(slow_press_count == 1 && !strcmp(text,"abaaa"));
+  slow_input_tick(slow_presses[0].at);
+  input_key(&inputs[0],KEY_A,0,2750);
+  assert(!strcmp(text,"abaaaa"));
+  filter_request("off","v1\t0\t300\n");
+
+  input_key(&inputs[0],KEY_A,1,2800);
+  assert(inputs[0].keys[KEY_A] == INPUT_KEY_REJECTED);
+  filter_request("bounce\toff","v1\t0\t400\n");
+  input_key(&inputs[0],KEY_A,2,3200);
+  input_key(&inputs[0],KEY_A,0,3210);
+  assert(!strcmp(text,"abaaaa"));
+  filter_request("bounce\ton","v1\t1\t400\n");
+  input_key(&inputs[0],KEY_A,1,3220);
+  input_key(&inputs[0],KEY_A,0,3230);
+  linux_reset_input_modifiers();
+  input_key(&inputs[0],KEY_A,1,3240);
+  input_key(&inputs[0],KEY_A,0,3250);
+  assert(!strcmp(text,"abaaaaaa"));
+  input_key(&inputs[0],KEY_A,1,3260);
+  assert(inputs[0].keys[KEY_A] == INPUT_KEY_REJECTED);
+  const struct input_event dropped = {.type=EV_SYN,.code=SYN_DROPPED};
+  report(0,&dropped,1);
+  input_key(&inputs[0],KEY_A,1,3270);
+  input_key(&inputs[0],KEY_A,0,3280);
+  assert(!strcmp(text,"abaaaaaaa"));
+  filter_request("bounce\toff","v1\t0\t400\n");
+  input_count = 0;
+  window_close(WIN_QUICK_LAUNCH);
+}
+
+static void sticky_request(const char *command,const char *expected) {
+  char response[24];
+  assert(sticky_keys_request(command,response,sizeof response));
+  assert(!strcmp(response,expected));
+}
+
+static void physical_tap(unsigned device,unsigned code) {
+  input_key(&inputs[device],code,1,0);
+  input_key(&inputs[device],code,0,0);
+}
+
+static void check_sticky_keys(void) {
+  sticky_request("status","v1\t0\t0\n");
+  assert(shell_settings_open_page("sticky-keys") && window_focus() == WIN_STICKY_KEYS);
+  for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    render();
+    assert(text_width(tr(T_sticky_keys_hint)) < window_get(WIN_STICKY_KEYS)->w-38);
+    assert(text_width(tr(T_sticky_keys_lock_hint)) < window_get(WIN_STICKY_KEYS)->w-38);
+  }
+  key(KEY_SPACE);
+  sticky_request("status","v1\t1\t0\n");
+  key(KEY_TAB);
+  key(KEY_ENTER);
+  sticky_request("status","v1\t1\t1\n");
+  key(KEY_SPACE);
+  sticky_keys_load();
+  sticky_request("status","v1\t1\t0\n");
+  key(KEY_ESCAPE);
+  linux_open_panel(WIN_QUICK_LAUNCH);
+  desktop_set_language(1);
+  desktop_select_input(0);
+  const char *text = desktop_clipboard_editor();
+  assert(text && !*text);
+  input_count = 2;
+  inputs[0] = (struct DesktopInput){.fd=90};
+  inputs[1] = (struct DesktopInput){.fd=91};
+  physical_tap(0,KEY_LEFTSHIFT);
+  assert(desktop_input_option() != 0 && !linux_sticky_keys_state());
+  physical_tap(0,KEY_RIGHTSHIFT);
+  assert(!desktop_input_option() && !linux_sticky_keys_state());
+
+  assert(!mouse_keys_enabled());
+  physical_tap(0,KEY_LEFTCTRL);
+  assert(linux_sticky_keys_state() == STICKY_KEYS_WAITING && !linux_physical_key_held(KEY_LEFTCTRL));
+  physical_tap(1,KEY_RIGHTMETA);
+  physical_tap(0,KEY_F6);
+  assert(mouse_keys_enabled() && !linux_sticky_keys_state());
+  mouse_keys_toggle();
+  assert(!mouse_keys_enabled());
+
+  sticky_request("shift\ton","v1\t1\t1\n");
+  physical_tap(0,KEY_LEFTSHIFT);
+  assert(linux_sticky_keys_state() == STICKY_KEYS_WAITING && !desktop_input_option());
+  physical_tap(1,KEY_A);
+  physical_tap(1,KEY_B);
+  assert(!strcmp(text,"Ab") && !linux_sticky_keys_state());
+  physical_tap(0,KEY_RIGHTSHIFT);
+  physical_tap(0,KEY_RIGHTSHIFT);
+  assert(linux_sticky_keys_state() == STICKY_KEYS_LOCKED);
+  physical_tap(1,KEY_C);
+  physical_tap(1,KEY_D);
+  physical_tap(0,KEY_RIGHTSHIFT);
+  physical_tap(1,KEY_E);
+  assert(!strcmp(text,"AbCDe") && !linux_sticky_keys_state());
+
+  /* 同時按住修飾鍵仍會在實體鍵盤放開時結束。 */
+  input_key(&inputs[0],KEY_LEFTSHIFT,1,0);
+  physical_tap(1,KEY_F);
+  assert(linux_physical_key_held(KEY_LEFTSHIFT));
+  input_key(&inputs[0],KEY_LEFTSHIFT,0,0);
+  assert(!strcmp(text,"AbCDeF") && !linux_sticky_keys_state());
+
+  repeat_request("custom\t250\t25","v1\tcustom\t250\t25\n");
+  physical_tap(0,KEY_LEFTSHIFT);
+  input_key(&inputs[1],KEY_G,1,0);
+  assert(!strcmp(text,"AbCDeFG") && key_repeat_pending());
+  wait_for_repeat();
+  input_key(&inputs[1],KEY_G,0,0);
+  assert(!strcmp(text,"AbCDeFGG") && !key_repeat_pending());
+
+  physical_tap(0,KEY_LEFTSHIFT);
+  physical_tap(1,KEY_ESC);
+  assert(!linux_sticky_keys_state() && window_focus() == WIN_QUICK_LAUNCH);
+  physical_tap(0,KEY_LEFTCTRL);
+  linux_open_panel(WIN_STICKY_KEYS);
+  poll_inputs();
+  assert(!linux_sticky_keys_state());
+  window_close(WIN_STICKY_KEYS);
+  physical_tap(0,KEY_LEFTSHIFT);
+  linux_reset_input_modifiers();
+  assert(!linux_sticky_keys_state());
+
+  filter_request("on","v1\t1\t300\n");
+  physical_tap(0,KEY_LEFTSHIFT);
+  assert(!linux_sticky_keys_state() && !slow_press_count);
+  input_key(&inputs[0],KEY_LEFTSHIFT,1,0);
+  slow_input_tick(slow_presses[0].at);
+  input_key(&inputs[0],KEY_LEFTSHIFT,0,0);
+  assert(linux_sticky_keys_state() == STICKY_KEYS_WAITING);
+  filter_request("off","v1\t0\t300\n");
+  linux_reset_input_modifiers();
+  linux_open_panel(WIN_CALCULATOR);
+  assert(window_focus() == WIN_CALCULATOR);
+  physical_tap(0,KEY_LEFTALT);
+  physical_tap(1,KEY_TAB);
+  assert(window_focus() == WIN_QUICK_LAUNCH && !windows_switcher_active() && !linux_sticky_keys_state());
+  window_close(WIN_CALCULATOR);
+  sticky_request("off","v1\t0\t1\n");
+  assert(!linux_sticky_keys_state());
+  input_count = 0;
+  window_close(WIN_QUICK_LAUNCH);
+}
+
 int main(int argc,char **argv) {
   mouse_settings_load();
   key_repeat_load();
+  keyboard_filters_load();
+  sticky_keys_load();
   if (argc == 2) {
     const bool available = strcmp(argv[1],"--locked") != 0;
     desktop_open_start();
@@ -250,5 +555,8 @@ int main(int argc,char **argv) {
   check_inputs();
   check_panel();
   check_repeat();
-  puts("滑鼠、按鍵重複、四語介面、觸控座標與偏好保存通過。");
+  check_slow_keys();
+  check_bounce_keys();
+  check_sticky_keys();
+  puts("滑鼠、按鍵重複、慢速鍵、防連按、暫留按鍵、四語介面與偏好保存通過。");
 }

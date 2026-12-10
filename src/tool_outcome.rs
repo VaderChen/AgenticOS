@@ -100,6 +100,7 @@ pub(crate) fn local_file_inspection(name: &str) -> bool {
         name,
         "host_file_stat"
             | "host_file_sha256"
+            | "host_verify_sha256_manifest"
             | "host_file_compare"
             | "host_text_diff"
             | "host_directory_compare"

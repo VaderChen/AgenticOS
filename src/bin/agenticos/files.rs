@@ -7,6 +7,8 @@ mod association;
 mod text_editor;
 #[path = "files/archive.rs"]
 mod archive;
+#[path = "files/checksums.rs"]
+mod checksums;
 #[path = "files/favorites.rs"]
 mod favorites;
 #[path = "files/image_preview.rs"]
@@ -1686,6 +1688,21 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path, expected] if ui && cmd == "checksum" => {
             checksum(Path::new(path), expected, out)
         }
+        [cmd, path, expected] if ui && cmd == "verify-sha256" => {
+            checksums::desktop(Path::new(path), file_identity(expected)?, out)
+        }
+        [cmd, path] if !ui && cmd == "verify-sha256" => {
+            checksums::report(Path::new(path), 256, false, out)
+        }
+        [cmd, path, tail @ ..] if cmd == "verify-sha256-json" && tail.len() <= 1 => {
+            let limit = match tail {
+                [] => 256,
+                [value] => value.to_str().and_then(|value| value.parse::<usize>().ok())
+                    .filter(|limit| *limit <= agenticos::checksum_manifest::MAX_ENTRIES).ok_or_else(invalid)?,
+                _ => unreachable!(),
+            };
+            checksums::report(Path::new(path), limit, true, out)
+        }
         [cmd, first, second, expected] if ui && cmd == "compare" => {
             compare_files(Path::new(first), Path::new(second), expected, out)
         }
@@ -2198,6 +2215,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
+        writeln!(out, "\nAgenticOS SHA-256 校驗清單\n  agenticos --files verify-sha256 SHA256SUMS\n  agenticos --files verify-sha256-json SHA256SUMS [明細筆數]\n  以清單所在目錄為起點，驗證所列的一般檔案。")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint。")?;
@@ -2236,6 +2254,13 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     };
     match result {
         Err(err) if ui => {
+            if err.kind() == ErrorKind::InvalidData && commands.first().is_some_and(|command| {
+                command == "verify-sha256" || command == "verify-sha256-json"
+            }) {
+                writeln!(out, "E\tmanifest_invalid")?;
+                out.flush()?;
+                return Ok(());
+            }
             if commands.first().is_some_and(|command| command == "resolve-link")
                 && err.raw_os_error() == Some(libc::ELOOP)
             {

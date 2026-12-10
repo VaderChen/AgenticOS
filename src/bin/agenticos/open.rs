@@ -1638,6 +1638,95 @@ pub(super) fn key_repeat(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn keyboard_filter(args: &[String], bounce: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    let (command, label, interval, prefix) = if bounce {
+        ("--bounce-keys", "防連按", "重按間隔", "bounce\t")
+    } else {
+        ("--slow-keys", "慢速鍵", "按鍵接受延遲", "")
+    };
+    let usage = format!("用法  agenticos {command} [--json | on | off | set DELAY_MS]\n      100 至 1000 毫秒，每次 100 毫秒。");
+    let valid_delay = |delay: u16| (100..=1000).contains(&delay) && delay % 100 == 0;
+    let request = match args {
+        [] => "status".to_owned(),
+        [flag] if flag == "--json" => "status".to_owned(),
+        [flag] if flag == "--help" => {
+            println!("{usage}");
+            return Ok(());
+        }
+        [action] if matches!(action.as_str(), "on" | "off") => action.clone(),
+        [action, delay] if action == "set" => {
+            let delay: u16 = delay.parse().context("延遲須為毫秒整數")?;
+            ensure!(valid_delay(delay), "{usage}");
+            format!("set\t{delay}")
+        }
+        _ => bail!("{usage}"),
+    };
+    let mut socket = desktop_channel(b'I', format!("{prefix}{request}").as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut status = [0];
+    socket.read_exact(&mut status).with_context(|| format!("桌面未回報{label}設定"))?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供{label}設定");
+    let mut reply = String::new();
+    socket.take(24).read_to_string(&mut reply)?;
+    let body = reply.strip_suffix('\n').with_context(|| format!("{label}設定回覆未完整"))?;
+    ensure!(body != "E\tsave", "無法儲存{label}設定");
+    ensure!(body != "E\tinvalid", "目前的桌面未提供{label}設定");
+    let (enabled, delay) = body.strip_prefix("v1\t").and_then(|entry| entry.split_once('\t'))
+        .with_context(|| format!("{label}設定回覆格式不符"))?;
+    let delay: u16 = delay.parse().context("延遲回覆無效")?;
+    ensure!(matches!(enabled, "0" | "1") && valid_delay(delay), "{label}設定回覆無效");
+    let enabled = enabled == "1";
+    if args == ["--json"] {
+        println!("{}", serde_json::json!({"enabled": enabled, "delay_ms": delay}));
+    } else {
+        let title = if enabled { "開啟" } else { "關閉" };
+        println!("{label}\t{title}\n{interval}\t{delay} ms");
+    }
+    Ok(())
+}
+
+pub(super) fn sticky_keys(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --sticky-keys [--json | on | off | shift on | shift off]";
+    let request = match args {
+        [] => "sticky\tstatus".to_owned(),
+        [flag] if flag == "--json" => "sticky\tstatus".to_owned(),
+        [flag] if flag == "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [action] if matches!(action.as_str(), "on" | "off") => format!("sticky\t{action}"),
+        [shift, action] if shift == "shift" && matches!(action.as_str(), "on" | "off") => {
+            format!("sticky\tshift\t{action}")
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut socket = desktop_channel(b'I', request.as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut status = [0];
+    socket.read_exact(&mut status).context("桌面未回報暫留按鍵設定")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供暫留按鍵設定");
+    let mut reply = String::new();
+    socket.take(24).read_to_string(&mut reply)?;
+    let (enabled, include_shift) = match reply.as_str() {
+        "v1\t0\t0\n" => (false, false),
+        "v1\t0\t1\n" => (false, true),
+        "v1\t1\t0\n" => (true, false),
+        "v1\t1\t1\n" => (true, true),
+        "E\tsave\n" => bail!("無法儲存暫留按鍵設定"),
+        "E\tinvalid\n" => bail!("目前的桌面未提供暫留按鍵設定"),
+        _ => bail!("暫留按鍵設定回覆格式不符"),
+    };
+    if args == ["--json"] {
+        println!("{}", serde_json::json!({"enabled":enabled, "include_shift":include_shift}));
+    } else {
+        let state = |active| if active { "開啟" } else { "關閉" };
+        println!("暫留按鍵\t{}\n暫留 Shift 鍵\t{}", state(enabled), state(include_shift));
+    }
+    Ok(())
+}
+
 pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法  agenticos --language-settings [--json]";

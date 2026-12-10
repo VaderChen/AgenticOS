@@ -88,8 +88,9 @@ struct FileComparison {
   struct DirectoryComparison *tree;
   struct TextComparison text;
   uint64_t scanned, total, byte, line, left_size, right_size;
+  unsigned entry_progress;
   char outcome;
-  bool open, choose_focus;
+  bool open, choose_focus, manifest;
 };
 enum { FILE_XATTR_LIMIT = 32 };
 enum SelectionInfoField {

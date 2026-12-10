@@ -75,7 +75,7 @@ bool linux_dock_drag_press(int x,int y,int width,int height);
 void desktop_invalidate(void);
 enum StatusParts {
   STATUS_CLOCK = 1u << 0, STATUS_NETWORK = 1u << 1, STATUS_VOLUME = 1u << 2,
-  STATUS_BATTERY = 1u << 3, STATUS_ALL = 1u << 4
+  STATUS_BATTERY = 1u << 3, STATUS_ALL = 1u << 4, STATUS_KEYBOARD = 1u << 5
 };
 void desktop_status_invalidate(unsigned parts);
 void linux_activity(int x, int y, unsigned tint);
@@ -145,6 +145,11 @@ void linux_window_scroll_hover(int x, int y);
 void linux_window_scroll(int x, int y, int lines);
 void desktop_home_scroll(int x, int y, int lines);
 void linux_reset_input_modifiers(void);
+void linux_cancel_slow_keys(void);
+void linux_clear_key_releases(void);
+enum StickyKeysState { STICKY_KEYS_NONE, STICKY_KEYS_WAITING, STICKY_KEYS_LOCKED };
+enum StickyKeysState linux_sticky_keys_state(void);
+void linux_reset_sticky_keys(void);
 void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
                     int clip_w, int clip_h);
 void linux_image_occlusion(int left, int top, int right, int bottom);

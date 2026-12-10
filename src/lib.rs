@@ -17,6 +17,8 @@ pub mod directory_compare;
 pub mod file_acl;
 pub mod file_checksum;
 #[cfg(target_os = "linux")]
+pub mod checksum_manifest;
+#[cfg(target_os = "linux")]
 pub mod firewall;
 pub mod file_bytes;
 pub mod file_compare;
