@@ -40,6 +40,7 @@ while read -r component version package_arch; do
       deps="busybox-binsh busybox alpine-baselayout agenticos-fonts $wifi_apk_dependencies $firewall_apk_dependencies"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
+      put linux/terminal-profile opt/agenticos/terminal-profile 644
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
       put linux/agenticos-media usr/local/bin/agenticos-media 755
       put linux/xdg-open usr/local/bin/xdg-open 755

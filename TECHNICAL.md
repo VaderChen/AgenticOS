@@ -949,6 +949,10 @@ agenticos --alarm disable 1
 
 終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 
+終端機在呈現下一個桌面畫面前集中處理 PTY 輸出。前景視窗會局部重畫內容區、分割線與游標，並將變動範圍交給既有的 Vulkan 或軟體合成器。搜尋、可見捲軸、工具列狀態變更，以及有其他視窗覆蓋時，會重繪完整桌面。
+
+在 960 × 600 的 Linux 6.18.66 虛擬桌面交錯量測七輪，每輪 80 幀。桌面 CPU 重繪時間中位數在 ARM64 由 0.746 降至 0.137 毫秒，x64 由 8.558 降至 1.000 毫秒。PTY 讀取、GPU 合成與面板刷新另計。Apple M4 Pro 重播終端機畫面，在四種旋轉與三種色彩格式下，局部與全幅 Vulkan 合成逐像素一致。
+
 在終端機分頁或輸出區按右鍵，可選「開啟工作資料夾」或「在此資料夾新增分頁」。兩項操作也可用底列圖示或 Ctrl+Shift+O、Ctrl+Shift+D。新增分頁會啟動獨立的 Shell，位置取自原分頁的本機 Shell。即使在該 Shell 中連線到 SSH，工作資料夾仍以本機為準。一般加號與 Ctrl+Shift+T 從個人資料夾開始。若工作資料夾已移除，終端機會顯示原因。[Windows Terminal 的同目錄分頁](https://learn.microsoft.com/windows/terminal/tutorials/new-tab-same-directory)
 
 在 Shell 內可用標準的 `pwd` 查本身路徑，或用 `xdg-open .` 在檔案管理器開啟它。從桌面帳號執行 `agenticos --terminal-directory --json`，可讀取目前選取的終端機分頁位置。Agent 使用 `cli.terminal_directory` 取得相同資料。工作資料夾以核心回報的本機目錄為準，檔名不是 UTF-8 時，JSON 額外提供原始路徑的十六進位編碼。工作階段需要已解鎖且有執行中的本機 Shell。
@@ -959,7 +963,7 @@ agenticos --alarm disable 1
 
 終端機可用右鍵選單的「輸出標記」，或按 Ctrl+Shift+M／Command+Shift+M，切換選取文字首行的手動標記。未選取時，回看歷程會標記可視區的第一行，正在看即時輸出則標記游標所在行。點捲軸旁的短線可直接跳到標記，按 Ctrl／Command+Shift+↑ 或 ↓ 可前往上一個或下一個標記。每個窗格各自保留標記，可從同一選單清除。內容被清除或被歷程覆蓋時，相應標記也會移除。重開 Shell 會清除該窗格的輸出歷程與標記。
 
-支援 Shell 整合的程式可送出 `OSC 133;A` 標記提示符號。可在 Shell 用 `printf '\033]133;A\007'` 發出一個提示標記。全螢幕程式切換至獨立畫面時，原有的輸出標記會隨主畫面保留。[Windows Terminal 的標記與 Shell 整合](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
+內建 BusyBox Shell 會自動標記每次 `$` 提示符號出現的位置。用 Ctrl／Command+Shift+↑ 可從正在輸入的提示符號跳到上一個，或點捲軸旁的標記定位。其他 Shell 或程式也可送出 `OSC 133;A`，例如執行 `printf '\033]133;A\007'`。全螢幕程式切換至獨立畫面時，原有標記會隨主畫面保留。[Windows Terminal 的標記與 Shell 整合](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
 
 點終端機底部的放大鏡，或按 Ctrl+Shift+F、Command+F，可依目前欄寬搜尋該分頁保留的輸出。搜尋會標示命中，支援跨自動折行，並在欄位旁顯示目前位置和總數。Enter 跳到較早的命中，Shift+Enter 跳到較新的命中，也可點上下箭頭。點 Aa 可切換是否區分大小寫，按 Esc 可關閉搜尋列。搜尋欄可用系統輸入法及剪貼簿輸入單行文字。全螢幕程式使用獨立畫面時，搜尋範圍為該畫面。[Windows 終端機搜尋](https://learn.microsoft.com/windows/terminal/search)
 

@@ -16,6 +16,8 @@ uint64_t terminal_open_editor(const char *file);
 bool terminal_editor_running(uint64_t session);
 void terminal_close(bool vault);
 void terminal_poll(const struct pollfd *waiters, size_t count, uint64_t now);
+bool terminal_repaint_pending(void);
+void terminal_flush_repaint(void);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);
 void terminal_scroll_at(int x, int y, int width, int height, int delta);

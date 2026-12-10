@@ -703,23 +703,6 @@ void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint) 
     opaque_region.clip = clip;
     opaque_region.paint = paint;
 }
-bool linux_refresh_opaque_region(LinuxRegionPaint paint) {
-    if (dirty || canvas != desktop_pixels || !paint || opaque_region.paint != paint) return false;
-    struct ImageClip clip = opaque_region.clip;
-    int w = clip.right-clip.left, h = clip.bottom-clip.top;
-    /* 全螢幕使用顯示面板的第一列，也可重畫控制列之外的區域。 */
-    const int extra_height = desktop_bar_height ? 0 : LINUX_STATUS_HEIGHT;
-    if (extra_height) canvas = display->pixels;
-    height += extra_height;
-    canvas_viewport(0,0,clip.left,clip.top,w,h);
-    paint(opaque_region.x,opaque_region.y,opaque_region.w,opaque_region.h);
-    canvas_viewport(0,0,0,0,0,0);
-    height -= extra_height;
-    canvas = desktop_pixels;
-    graphics_add_region(&retained_damage,
-                        (struct Region){clip.left,clip.top+desktop_bar_height,w,h});
-    return true;
-}
 void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh) {
     linux_blit_rgb(0, 0, w, h, pixels, sw, sh);
     if (w > 0 && h > 0 && canvas == desktop_pixels && window_focus() == WIN_BROWSER) {
@@ -1174,6 +1157,36 @@ static void input_caret_finish(void) {
     if (!caret_visible_pixels)
         caret_drawn = false;
 }
+static bool refresh_opaque_region(LinuxRegionPaint paint,bool update_caret) {
+    if (dirty || canvas != desktop_pixels || !paint || opaque_region.paint != paint) return false;
+    struct ImageClip clip = opaque_region.clip;
+    if (update_caret && caret_drawn &&
+        (caret_last_x < clip.left || caret_last_y < clip.top ||
+         caret_last_x >= clip.right || caret_last_y >= clip.bottom ||
+         (caret_rect.w && (caret_rect.x+caret_rect.w > (unsigned)clip.right ||
+                           caret_rect.y+caret_rect.h > (unsigned)clip.bottom)))) return false;
+    int w = clip.right-clip.left, h = clip.bottom-clip.top;
+    /* 全螢幕使用顯示面板的第一列，也可重畫控制列之外的區域。 */
+    const int extra_height = desktop_bar_height ? 0 : LINUX_STATUS_HEIGHT;
+    if (extra_height) canvas = display->pixels;
+    height += extra_height;
+    canvas_viewport(0,0,clip.left,clip.top,w,h);
+    if (update_caret) input_caret_frame();
+    paint(opaque_region.x,opaque_region.y,opaque_region.w,opaque_region.h);
+    if (update_caret) input_caret_finish();
+    canvas_viewport(0,0,0,0,0,0);
+    height -= extra_height;
+    canvas = desktop_pixels;
+    graphics_add_region(&retained_damage,
+                        (struct Region){clip.left,clip.top+desktop_bar_height,w,h});
+    return true;
+}
+bool linux_refresh_opaque_region(LinuxRegionPaint paint) {
+    return refresh_opaque_region(paint,false);
+}
+bool linux_refresh_opaque_region_caret(LinuxRegionPaint paint) {
+    return refresh_opaque_region(paint,true);
+}
 static void input_line_draw(int x, int y, int right, const char *value,
                             const char *placeholder, bool focused, bool preview) {
     int limit = right - x - (focused ? CARET_WIDTH : 0);
@@ -1581,6 +1594,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
         if (current >= temp_until) return 0;
         return temp_until - current < idle_ms ? (unsigned)(temp_until - current) : idle_ms;
     }
+    if (terminal_repaint_pending()) return 0;
     idle_ms = activity_wait(now, idle_ms);
     idle_ms = input_caret_wait(now, idle_ms);
     idle_ms = screenshot_wait(now, idle_ms);
@@ -4331,6 +4345,7 @@ static void present_screen(void) {
     }
     if (screen_guard_active()) color_meter_cancel(false);
     color_meter_prepare(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
+    terminal_flush_repaint();
     bool caret_changed = input_caret_tick(now);
     bool animation_only=false;
 #endif

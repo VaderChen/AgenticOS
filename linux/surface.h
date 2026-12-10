@@ -46,6 +46,8 @@ void linux_protect_retained_rect(int x,int y,int w,int h);
 typedef void (*LinuxRegionPaint)(int x,int y,int w,int h);
 void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint);
 bool linux_refresh_opaque_region(LinuxRegionPaint paint);
+/* 重畫輸入游標的回呼必須覆蓋游標的舊位置和新位置。 */
+bool linux_refresh_opaque_region_caret(LinuxRegionPaint paint);
 bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh,
                                  const struct DamageRegions *changed);
 /* 同一個非零版本表示圖層內容未變。沒有圖層時回傳版本零。 */

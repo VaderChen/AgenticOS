@@ -437,10 +437,10 @@ static void check_marks(void) {
 
   x = w->x+2+16;
   y = w->y+36+TERMINAL_TAB_STRIP+15;
+  clipboard_clear();
+  assert(!terminal_has_selection() && !terminal_can_use_directory());
   assert(linux_context_menu(x,y,WIDTH,HEIGHT));
-  key(KEY_UP);
-  key(KEY_UP);
-  key(KEY_UP);
+  key(KEY_DOWN); /* 輸出標記 */
   key(KEY_RIGHT);
   key(KEY_DOWN);
   key(KEY_ENTER);
@@ -467,14 +467,41 @@ static void check_marks(void) {
   terminal_open(false,NULL);
   wait_cell(tty,0,0,'$');
   terminal_bytes(false,"printf '\\033]133;A\\007%s\\n' '提示標記完成'\r");
-  uint64_t until = hal.millis()+4000;
-  while (!terminal_mark_can(TERMINAL_MARK_CLEAR) && hal.millis() < until) wait_io();
-  assert(terminal_mark_can(TERMINAL_MARK_CLEAR));
+  wait_cell(tty,1,0,0x63d0);
+  wait_cell(tty,2,0,'$');
+  assert(tty->screen.marks[1] == MARK_PROMPT);
   assert(!terminal_mark_is_manual());
   terminal_mark_action(TERMINAL_MARK_CLEAR);
   assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
   window_close(WIN_TERMINAL);
   puts("終端機輸出標記、右鍵選單、捲軸定位、OSC 提示及歷程回收通過。");
+}
+
+static void check_shell_prompt_marks(void) {
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *tty = terminal_current(false);
+  assert(tty);
+  wait_cell(tty,0,0,'$');
+  assert(tty->screen.col == 2 && tty->screen.marks[0] == MARK_PROMPT);
+  assert(!terminal_mark_can(TERMINAL_MARK_PREVIOUS));
+
+  terminal_bytes(false,"cho edited\001e\r");
+  wait_cell(tty,1,0,'e');
+  wait_cell(tty,2,0,'$');
+  assert(!tty->screen.marks[1] && tty->screen.marks[2] == MARK_PROMPT);
+  terminal_bytes(false,"env | grep -E '^(ENV|PS1)=' || echo clean\r");
+  wait_cell(tty,3,0,'c');
+  wait_cell(tty,4,0,'$');
+  assert(!tty->screen.marks[3] && tty->screen.marks[4] == MARK_PROMPT);
+  control(KEY_UP,true);
+  assert(tty->screen.marked_row == 3);
+  control(KEY_UP,true);
+  assert(tty->screen.marked_row == 1);
+  control(KEY_DOWN,true);
+  assert(tty->screen.marked_row == 3);
+  window_close(WIN_TERMINAL);
+  puts("內建 Shell 自動標記、行編輯、提示符號間的跳轉及子程序環境通過。");
 }
 
 static void check_control_stream(struct Terminal *tty) {
@@ -1119,7 +1146,7 @@ static void check_split_panes(void) {
   alt_key(KEY_EQUAL,true);
   struct Terminal *right = terminal_current(false);
   assert(right && right != left && tab_count == 1 && !tabs[0].below);
-  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+  assert(!terminal_mark_is_manual());
   const pid_t left_pid = left->child, right_pid = right->child;
   assert(left_pid > 0 && right_pid > 0 && left_pid != right_pid && left->master != right->master);
   wait_cell(right,0,0,'$');
@@ -1184,10 +1211,13 @@ static void check_split_panes(void) {
   assert(!right->font_step);
 
   int left_x = x+layout.area[0].x+32;
+  clipboard_clear();
   assert(linux_context_menu(left_x,hit_y,WIDTH,HEIGHT));
-  assert(terminal_current(false) == left && !terminal_has_selection());
-  key(KEY_UP);
-  key(KEY_UP);
+  assert(terminal_current(false) == left && !terminal_has_selection() && terminal_can_use_directory());
+  key(KEY_DOWN); /* 開啟工作資料夾 */
+  key(KEY_DOWN); /* 在此資料夾新增分頁 */
+  key(KEY_DOWN); /* 輸出標記 */
+  key(KEY_DOWN); /* 文字大小 */
   key(KEY_ENTER);
   key(KEY_DOWN);
   key(KEY_ENTER);
@@ -1251,6 +1281,10 @@ int main(int argc, char **argv) {
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
   check_pty_events();
+  if (getenv("AOS_TERMINAL_PROMPT_PROFILE")) {
+    check_shell_prompt_marks();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_LAYOUT")) {
     check_layout();
     return 0;
