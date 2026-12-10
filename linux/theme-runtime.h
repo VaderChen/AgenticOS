@@ -17,6 +17,8 @@ unsigned theme_wallpaper_wait(uint64_t now,unsigned wait);
 void theme_wallpaper_poll(uint64_t now);
 void theme_symbol_icon(int x,int y,int size,enum Icon glyph,unsigned color);
 void theme_app_icon(int x,int y,int size,const char *id,const char *title);
+const uint32_t *theme_panel_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
+                                   unsigned tint,uint8_t opacity);
 void theme_panel_surface(int x,int y,int w,int h,int radius,unsigned border,unsigned tint);
 void theme_shadow(int x,int y,int w,int h,int radius);
 void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving);

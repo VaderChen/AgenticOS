@@ -242,7 +242,7 @@ static struct {
     RichMessage reply;
     char role;
     char text[8193];
-    int measured_width, measured_height, measured_font;
+    int measured_width, measured_height, measured_font, measured_text_width;
     unsigned measured_lang;
 } history[HISTORY];
 static int count;
@@ -1100,7 +1100,7 @@ static void backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
             for (int i=0; i<padded; ++i)
                 samples[j*padded+i] = resolve_layer_color(row[clamp(left+(i-1)*STEP,0,width-1)],true);
         }
-        blurred = graphics_theme_backdrop(samples,(unsigned)padded,(unsigned)rows+2,tint,opacity);
+        blurred = theme_panel_backdrop(samples,(unsigned)padded,(unsigned)rows+2,tint,opacity);
         if (!blurred) {
             for (int j=0; j<rows; ++j)
               for (int i=0; i<cols; ++i) {
@@ -2447,21 +2447,30 @@ static void draw_history(int left, int top, int right, int bottom) {
 #endif
     int agent_width = pane_width-avatar_space-2*agent_padding-agent_trailing;
     int role_height = (font > RICH_BODY ? font : RICH_BODY)+7;
+    bool cache_user_size = false;
+#ifdef AGENTICOS_LINUX
+    cache_user_size = linux_host_fullscreen_supported();
+#endif
     int total = 0;
     for (int i = 0; i < count; i++) {
         bool user = history[i].role == 'u';
-        if (user) {
-            body[i] = wrapped_text_size(0,0,user_limit,history[i].text,1,0,INK,body_font);
-        } else {
-            if (history[i].measured_width != agent_width || history[i].measured_lang != lang ||
-                history[i].measured_font != font) {
-                history[i].measured_height = rich_message(&history[i].reply,0,0,agent_width,0,0,body_font,false);
-                history[i].measured_width = agent_width;
-                history[i].measured_lang = lang;
-                history[i].measured_font = font;
+        int limit = user ? user_limit : agent_width;
+        /* 已送出的提問內容固定。只保留尺寸，避免歷史紀錄搬移時留下文字指標。 */
+        if ((user && !cache_user_size) || history[i].measured_width != limit ||
+            history[i].measured_lang != lang || history[i].measured_font != font || limit <= 0) {
+            if (user) {
+                struct TextExtent size = wrapped_text_size(0,0,limit,history[i].text,1,0,INK,body_font);
+                history[i].measured_text_width = size.width;
+                history[i].measured_height = size.height;
+            } else {
+                history[i].measured_height = rich_message(&history[i].reply,0,0,limit,0,0,body_font,false);
             }
-            body[i] = (struct TextExtent){.width = pane_width, .height = history[i].measured_height};
+            history[i].measured_width = limit;
+            history[i].measured_lang = lang;
+            history[i].measured_font = font;
         }
+        body[i] = (struct TextExtent){.width = user ? history[i].measured_text_width : pane_width,
+                                      .height = history[i].measured_height};
         total += role_height + body[i].height + (user || agent_padding ? 2 * PAD_Y : 0) + MESSAGE_GAP;
 #ifdef AGENTICOS_LINUX
         if (!user && chat_branch.revision && chat_branch.outputs[i].total) total += FILE_CHIP_H+FILE_CHIP_GAP;
@@ -2499,8 +2508,15 @@ static void draw_history(int left, int top, int right, int bottom) {
             if (avatar_space)
                 chat_avatar(user ? right-30 : left,y+2,30,user);
             int radius = theme_drawing_spec(theme_drawing()).window_radius;
-            rounded_box(box_x,y,box_w,role_height+box_h,radius,LINE);
-            rounded_box(box_x+1,y+1,box_w-2,role_height+box_h-2,radius-1,user ? CHAT_USER_SURFACE : PAPER);
+            int card_height = role_height + box_h;
+            if (linux_host_fullscreen_supported()) {
+                /* 內層會填滿直邊之間的內容區，底層只需畫邊框並保留四角的混色。 */
+                struct ControlRect opaque = {box_x+1,y+radius,box_w-2,card_height-2*radius};
+                rounded_behind(box_x,y,box_w,card_height,radius,LINE,&opaque);
+            } else {
+                rounded_box(box_x,y,box_w,card_height,radius,LINE);
+            }
+            rounded_box(box_x+1,y+1,box_w-2,card_height-2,radius-1,user ? CHAT_USER_SURFACE : PAPER);
             text_x = box_x+PAD_X;
             text_y = box_y+PAD_Y;
             row_label(text_x,y+4,box_w-2*PAD_X,role_height,tr(user ? T_you : T_agent),user ? DIM : ACCENT,1,false);

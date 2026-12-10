@@ -1,0 +1,84 @@
+--- a/md4c.c
++++ b/md4c.c
+@@ -166,0 +167,4 @@
++#ifdef MD_BLOCK_PREFIX
++    RichParsePrefix* block_prefix;
++    OFF prefix_offset;
++#endif
+@@ -4896,0 +4901,15 @@
++#ifdef MD_BLOCK_PREFIX
++    RichParsePrefix* prefix = ctx->block_prefix;
++    unsigned saved = 0;
++    if(prefix != NULL && !ctx->prefix_offset) {
++        /* 新出現的參照定義可以改變前文的連結。此時從頭處理所有區塊。 */
++        if(ctx->n_ref_defs || ctx->size > sizeof(prefix->text)) {
++            rich_prefix_reset(prefix);
++            prefix = NULL;
++        } else {
++            byte_off = (int)resume_prefix(prefix, ctx->block_bytes, ctx->n_block_bytes,
++                                          ctx->text, ctx->size, ctx->userdata);
++            saved = (unsigned)byte_off;
++        }
++    }
++#endif
+@@ -4904,0 +4924,23 @@
++#ifdef MD_BLOCK_PREFIX
++        if(prefix != NULL && !ctx->n_containers && (unsigned)byte_off > saved) {
++            OFF paragraph = 0;
++            if(block->type == MD_BLOCK_P && block->n_lines == 1) {
++                OFF beg = ((const MD_LINE*)(block + 1))->beg;
++                if(beg >= 2 && ctx->text[beg-2] == '\n' && ctx->text[beg-1] == '\n' &&
++                   paragraph_letter((unsigned char)ctx->text[beg]))
++                    paragraph = beg;
++            }
++            if(ctx->prefix_offset) {
++                /* 從已確認的獨立段落開始解析。只在另一個頂層文字段落前保留排版。 */
++                if(paragraph) {
++                    prefix->paragraph_start = ctx->prefix_offset + paragraph;
++                    prefix->record_bytes = 0;
++                    prefix->layout(ctx->userdata, 0);
++                }
++            } else if((unsigned)byte_off <= sizeof(prefix->records)) {
++                saved = (unsigned)byte_off;
++                prefix->paragraph_start = paragraph;
++                prefix->layout(ctx->userdata, 0);
++            }
++        }
++#endif
+@@ -4961,0 +5004,8 @@
++#ifdef MD_BLOCK_PREFIX
++    if(prefix != NULL && saved > prefix->record_bytes) {
++        memcpy(prefix->records, ctx->block_bytes, saved);
++        memcpy(prefix->text, ctx->text, ctx->size);
++        prefix->record_bytes = saved;
++        prefix->text_bytes = ctx->size;
++    }
++#endif
+@@ -5828,0 +5879,5 @@
++#ifdef MD_BLOCK_PREFIX
++    /* 未使用的區塊欄位也要有固定值，讓前後兩次解析可逐位元組比對。 */
++    if(ctx->block_prefix != NULL)
++        line->data = 0;
++#endif
+@@ -6418,0 +6474,5 @@
++#ifdef MD_BLOCK_PREFIX
++static int
++md_parse_impl(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata,
++              RichParsePrefix* prefix, OFF prefix_offset)
++#else
+@@ -6420,0 +6481 @@
++#endif
+@@ -6437,0 +6499,4 @@
++#ifdef MD_BLOCK_PREFIX
++    ctx.block_prefix = prefix;
++    ctx.prefix_offset = prefix_offset;
++#endif
+@@ -6464,0 +6530,8 @@
++
++#ifdef MD_BLOCK_PREFIX
++int
++md_parse(const MD_CHAR* text, MD_SIZE size, const MD_PARSER* parser, void* userdata)
++{
++    return md_parse_impl(text, size, parser, userdata, NULL, 0);
++}
++#endif

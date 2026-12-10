@@ -823,7 +823,7 @@ struct DesktopWorkspace: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             await state.reloadEnvironments()
-            await smoke.prepare(state: state, displayMode: displayMode)
+            await smoke.prepare(state: state, displayMode: displayMode, tracksWindow: appResolution == .automatic)
         }
         #endif
         .environment(\.locale, appLanguage.locale)

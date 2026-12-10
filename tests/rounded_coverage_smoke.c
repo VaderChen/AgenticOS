@@ -11,6 +11,8 @@
 enum { W = 167, H = 149, COLOR = 0x16a1cd };
 static bool hosted, average, allow_bitmap;
 static unsigned bitmaps;
+static int declined_corner = -1;
+static unsigned attempts;
 bool linux_coverage_uses_average(void) { return average; }
 bool linux_host_fullscreen_supported(void) { return hosted; }
 static uint64_t masks[H][W];
@@ -29,17 +31,19 @@ void linux_coverage(int x, int y, unsigned color, uint64_t samples) {
   paint(x, y, samples);
 }
 
-bool linux_try_blend_bitmap(int x,int y,unsigned color,const uint8_t *alpha,int w,int h,int pitch) {
-  if (!allow_bitmap) return false;
+void linux_blend_row(int x,int y,unsigned color,const uint8_t *alpha,int count) {
   assert(color==COLOR && average && hosted);
+  for (int col=0; col<count; ++col) {
+    unsigned a=alpha[col], hits=(a*64+127)/255;
+    assert(a==(hits*255+32)/64);
+    if (hits) paint(x+col,y,UINT64_MAX >> (64-hits));
+  }
+}
+
+bool linux_try_blend_bitmap(int x,int y,unsigned color,const uint8_t *alpha,int w,int h,int pitch) {
+  if (!allow_bitmap || (int)(attempts++ % 4) == declined_corner) return false;
   ++bitmaps;
-  for (int row=0; row<h; ++row)
-    for (int col=0; col<w; ++col) {
-      unsigned a=alpha[row*pitch+col];
-      unsigned hits=(a*64+127)/255;
-      assert(a==(hits*255+32)/64);
-      if (hits) paint(x+col,y+row,UINT64_MAX >> (64-hits));
-    }
+  for (int row=0; row<h; ++row) linux_blend_row(x,y+row,color,alpha+row*pitch,w);
   return true;
 }
 
@@ -61,7 +65,7 @@ static void check(int left, int top, int w, int h, int r) {
   rounded(left, top, w, h, r, COLOR);
   for (int y = 0; y < H; ++y)
     for (int x = 0; x < W; ++x)
-      if (allow_bitmap)
+      if (average)
         assert(__builtin_popcountll(masks[y][x]) == __builtin_popcountll(expected(x-left,y-top,w,h,r)));
       else assert(masks[y][x] == expected(x-left,y-top,w,h,r));
 }
@@ -75,12 +79,32 @@ static void check_opaque(struct ControlRect cover) {
       bool skipped = x >= cover.x && x < cover.x+cover.w && y >= cover.y && y < cover.y+cover.h &&
                      y >= top+r && y < top+h-r;
       uint64_t want = skipped ? 0 : expected(x-left,y-top,w,h,r);
-      if (allow_bitmap) assert(__builtin_popcountll(masks[y][x])==__builtin_popcountll(want));
+      if (average) assert(__builtin_popcountll(masks[y][x])==__builtin_popcountll(want));
       else assert(masks[y][x]==want);
     }
 }
 
+static void check_scrolled_card(int x,int y,int w,int h,int radius) {
+  struct ControlRect opaque = {x+1,y+radius,w-2,h-2*radius};
+  memset(masks,0,sizeof masks);
+  rounded_behind(x,y,w,h,radius,COLOR,&opaque);
+  unsigned saved = 0;
+  for (int j=0; j<H; ++j)
+    for (int i=0; i<W; ++i) {
+      uint64_t outer = expected(i-x,j-y,w,h,radius);
+      if (masks[j][i] == outer) continue;
+      /* 每個省掉的底色像素都必須被內層完整覆蓋，包含裁切到邊界的卡片。 */
+      assert(masks[j][i] == 0 && outer == UINT64_MAX);
+      assert(expected(i-x-1,j-y-1,w-2,h-2,radius-1) == UINT64_MAX);
+      ++saved;
+    }
+  assert(saved > 0);
+}
+
 int main(void) {
+  check_scrolled_card(7,13,90,72,9);
+  check_scrolled_card(-20,-4000,140,4200,12);
+  check_scrolled_card(30,-4200,170,4270,1);
   check_opaque((struct ControlRect){9,19,63,54});
   check_opaque((struct ControlRect){-20,0,160,120});
   check_opaque((struct ControlRect){0,0,0,0});
@@ -106,11 +130,16 @@ int main(void) {
   }
   check_opaque((struct ControlRect){9,19,63,54});
   check_opaque((struct ControlRect){-20,0,160,120});
+  for (declined_corner=0; declined_corner<4; ++declined_corner) {
+    attempts=0;
+    check(3,2,77,63,12);
+  }
+  declined_corner=-1;
   allow_bitmap=average=false;
   check(-51, -53, 193, 179, 83);
   check(65, 63, 198, 205, 93);
   check(4, 19, 31, 3, 3);
   check(-3, 0, 0, 11, 0);
   check(15, 16, 25, 10, -1);
-  puts("半徑 1 至 93 的取樣逐位元一致；四角遮罩的 32 種半徑、裁切與遮擋覆蓋率一致。");
+  puts("半徑 1 至 93 的取樣逐位元一致。四角遮罩、個別圓角回退與捲動卡片的覆蓋率一致。");
 }

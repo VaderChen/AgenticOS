@@ -43,6 +43,20 @@ static void glyphs(Page *p, char *out, size_t cap) {
         if (p->ops[i].cp)
             append_unicode(out, cap, p->ops[i].cp);
 }
+static void check_same_layout(const Page *cached, const Page *fresh) {
+    assert(fresh != cached && fresh->height == cached->height && fresh->count == cached->count &&
+           fresh->fallback == cached->fallback);
+    for (int j = 0; j < fresh->count; ++j) {
+        const Op *a = &cached->ops[j], *b = &fresh->ops[j];
+        assert(a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
+               a->cp == b->cp && a->size == b->size && a->style == b->style && a->shade == b->shade);
+        int group = j / OPS_PER_GROUP;
+        if (cached->block_id && group < cached->count / OPS_PER_GROUP) {
+            assert(cached->bounds[group].top <= b->y - b->size);
+            assert(cached->bounds[group].bottom >= b->y + max(b->h, b->size));
+        }
+    }
+}
 static void check_streamed_layout(void) {
     const char *samples[] = {
         "第一段。\n\n第二段。\n\nA plain sentence!\nStill the same paragraph.\n\nThird",
@@ -63,19 +77,141 @@ static void check_streamed_layout(void) {
             Page *cached = prepare(stream, 80, 1, RICH_BODY, n, i + 1);
             assert(prepare(stream, 80, 1, RICH_BODY, n, i + 1) == cached);
             Page *fresh = layout(stream, 80, 1, RICH_BODY);
-            assert(fresh != cached && fresh->height == cached->height && fresh->count == cached->count &&
-                   fresh->fallback == cached->fallback);
-            for (int j = 0; j < fresh->count; ++j) {
-                const Op *a = &cached->ops[j], *b = &fresh->ops[j];
-                assert(a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
-                       a->cp == b->cp && a->size == b->size && a->style == b->style && a->shade == b->shade);
-            }
+            check_same_layout(cached, fresh);
             if (i == 0 && n == strlen(samples[i])) assert(cached->prefix_ops && cached->prefix_height > 0);
         }
         for (int j = 0; j < 5; ++j) {
             int width = 100 + (j % 2) * 60, font = RICH_BODY + j;
             int saved = rich_render(stream, n, i + 1, 9, -30, width, 20, 100, j % 2, font, true);
             assert(saved == rich_height(stream, width, j % 2, font));
+        }
+    }
+}
+#ifdef AGENTICOS_LINUX
+static void check_formatted_history(void) {
+    char document[2048] = "";
+    const char *chunks[] = {
+        "## 測試\n\n> **前言**與 [未定義][id]。\n\n",
+        "- [x] 第一項\n- 第二項", "\n\n  接續同一項。\n\n",
+        "| A | B |\n|---|---|\n| 內容 | $x^2$ |\n\n",
+        "```tex\n\\[a+b\\]\n```\n\n尾端", "\r", "\n\r\n",
+        "[id]: https://example.com\n\n", "[id] 與 `程式碼`。"
+    };
+    for (unsigned i = 0; i < sizeof chunks / sizeof chunks[0]; ++i) {
+        strcat(document, chunks[i]);
+        Page *cached = prepare(document, 137, 1, 18, (unsigned)strlen(document), 707);
+        Page *fresh = layout(document, 137, 1, 18);
+        check_same_layout(cached, fresh);
+        if (i == 3) assert(formatted_prefix.record_bytes && saved_op_count > 0);
+        if (i >= 7) assert(!formatted_prefix.record_bytes);
+    }
+    /* 捨棄舊頁後在相同位址寫入另一則訊息，再更動字級與欄寬。 */
+    for (int i = 0; i < 5; ++i) layout(document, 70+i, 0, 15);
+    strcpy(document, "## 新訊息\n\n> 區塊\n\n尾");
+    for (int i = 0; i < 5; ++i) {
+        strcat(document, "。");
+        int width = i < 2 ? 105 : 90, font = i < 3 ? 16 : 22;
+        Page *cached = prepare(document, width, 1, font, (unsigned)strlen(document), 708);
+        check_same_layout(cached, layout(document, width, 1, font));
+    }
+}
+
+static void check_paragraph_continuation(void) {
+    char document[1024] = "## 摘要\n\n> 待解析的 [文件][id]\n\n進度";
+    const char *chunks[] = {"", " **處理", "中**，請見 [文件", "](https://example.com)",
+                            " 與 \\(x^2", "\\)", "\n下一行", "\n---\n", "\n[id]: /doc\n"};
+    for (unsigned i = 0; i < sizeof chunks / sizeof chunks[0]; ++i) {
+        strcat(document, chunks[i]);
+        Page *cached = prepare(document, 107, 1, 18, (unsigned)strlen(document), 709);
+        check_same_layout(cached, layout(document, 107, 1, 18));
+        if (i < 6) assert(formatted_prefix.paragraph_start && formatted_prefix.record_bytes);
+        if (i == 8) assert(!formatted_prefix.record_bytes);
+    }
+    /* 只收到「尾」的第一個位元組時，不可把緩衝區後方的資料當作輸入。 */
+    const char full[] = "## 標題\n\n末段尾";
+    char cut[sizeof full];
+    unsigned bytes = sizeof full - 3;
+    memcpy(cut, full, bytes);
+    cut[bytes] = 0;
+    Page *cached = prepare(full, 107, 1, 18, bytes, 710);
+    check_same_layout(cached, layout(cut, 107, 1, 18));
+}
+static void check_committed_paragraphs(void) {
+    char text[1024] = "# Notes\n\n> [source][id]\n\n第一段";
+    const char *chunks[] = {"", "\n\n第二段", "。", "\n下一行", "\n\nA new paragraph",
+                            "\n---", "\n\n- item\n\n  continuation", "\n\n[id]: /resolved\n"};
+    unsigned previous = 0;
+    for (unsigned i = 0; i < sizeof chunks / sizeof chunks[0]; ++i) {
+        strcat(text, chunks[i]);
+        Page *cached = prepare(text, 107, 1, 18, (unsigned)strlen(text), 711);
+        check_same_layout(cached, layout(text, 107, 1, 18));
+        if (i == 1 || i == 4) {
+            assert(!formatted_prefix.record_bytes && formatted_prefix.text_bytes);
+            assert(formatted_prefix.paragraph_start > previous);
+        }
+        if (i == 7) assert(!formatted_prefix.text_bytes);
+        previous = formatted_prefix.paragraph_start;
+    }
+}
+/* 程式碼與清單內的空行不能作為起點。頂層文字段落則可接手先前的格式區塊。 */
+static void check_formatted_boundaries(void) {
+    char doc[2048] = "# Notes\n\n> Original [label][ref]\n\nBegin";
+    const char *parts[] = {"", " **bold**.\n\n- item\n  - child", "\n\nNext paragraph",
+        " with math $x^2$\n\n~~~c\n\nInside the fence", "\n~~~\n\nAfter fence",
+        "\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter table", "\n---", "\n\n[ref]: /destination\n"};
+    unsigned boundary = 0;
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        strcat(doc, parts[i]);
+        Page *cached = prepare(doc, 124, 1, 18, (unsigned)strlen(doc), 712);
+        check_same_layout(cached, layout(doc, 124, 1, 18));
+        if (i == 2 || i == 4 || i == 5) {
+            assert(formatted_prefix.paragraph_start > boundary && !formatted_prefix.record_bytes);
+            assert(!strncmp(doc + formatted_prefix.paragraph_start,
+                            i == 2 ? "Next" : "After", i == 2 ? 4 : 5));
+        }
+        if (i == 3) assert(formatted_prefix.paragraph_start == boundary);
+        if (i == 7) assert(!formatted_prefix.text_bytes);
+        boundary = formatted_prefix.paragraph_start;
+    }
+}
+
+static void check_reference_delimiter(void) {
+    char doc[1024] = "# Intro\n\n> Match [earlier][two words]\n\nFirst";
+    const char *parts[] = {"", " with **style**\n\nSecond", "\n\n[inline](https://a.b)",
+        "\n\nUse [two words].", "\n\n[two", "\nwords]", ":", "\n  /resolved", "\n"};
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        strcat(doc, parts[i]);
+        Page *cached = prepare(doc, 120, 1, 18, (unsigned)strlen(doc), 713);
+        check_same_layout(cached, layout(doc, 120, 1, 18));
+        if (i == 3) assert(formatted_prefix.paragraph_start == (unsigned)(strstr(doc,"Use")-doc));
+        if (i >= 7) assert(!formatted_prefix.text_bytes);
+    }
+}
+
+#endif
+/* 逐次延長同一段 Markdown，檢查捲到開頭、中段、結尾與頁面以外的畫面。 */
+static void check_clipped_stream(void) {
+    static uint32_t reference[W * H];
+    char document[8192] = "";
+    const char *part[] = {
+        "Paragraph of ordinary text that spans several lines.\n\n",
+        "| A | B |\n|---|---|\n| longer cell with text that wraps | 短 |\n\n",
+        "> **粗體**、刪除 ~~text~~、連結 [ABC](https://example.com) 與 $\\frac{x}{2}$。\n\n",
+    };
+    for (unsigned i = 0; i < 30; ++i) {
+        strcat(document, part[i < 12 ? 0 : i % 3]);
+        int width = i < 20 ? 120 : 190;
+        Page *indexed = prepare(document, width, 1, 17, (unsigned)strlen(document), 500);
+        Page *full = layout(document, width, 1, 17);
+        assert(full != indexed && full->height == indexed->height);
+        int offsets[] = {0, 35, -full->height / 2, 44 - full->height, -full->height - 80};
+        for (unsigned j = 0; j < sizeof offsets / sizeof offsets[0]; ++j) {
+            memset(pixels, 0, sizeof pixels);
+            draw_page(full, 12, offsets[j], 20, 70, false);
+            memcpy(reference, pixels, sizeof pixels);
+            memset(pixels, 0, sizeof pixels);
+            draw_page(indexed, 12, offsets[j], 20, 70, false);
+            assert(memcmp(reference, pixels, sizeof pixels) == 0);
         }
     }
 }
@@ -106,6 +242,14 @@ int main(int argc, char **argv) {
            !strstr(raw, "sqrt"));
     assert(p->height > 190 && p->height < H);
     check_streamed_layout();
+#ifdef AGENTICOS_LINUX
+    check_formatted_history();
+    check_paragraph_continuation();
+    check_committed_paragraphs();
+    check_formatted_boundaries();
+    check_reference_delimiter();
+#endif
+    check_clipped_stream();
     MathBox f, s;
     assert(math_layout("\\frac{1}{2}", strlen("\\frac{1}{2}"), false, 16, &f, NULL));
     assert(math_layout("x^2", 3, false, 16, &s, NULL));

@@ -1,12 +1,12 @@
 #include "richtext.h"
 #include "math-layout.h"
 #include "ui.h"
-#include "third_party/md4c/md4c.h"
+#include "md-parser.h"
 #ifdef AGENTICOS_LINUX
 #include "../linux/font.h"
+#include <string.h>
 #endif
 extern const uint8_t font_width[], font_bitmap[];
-int rich_parse(const char *, unsigned, const MD_PARSER *, void *);
 static int max(int a, int b) {
     return a > b ? a : b;
 }
@@ -40,7 +40,7 @@ void rich_glyph(int x, int baseline, unsigned c, int size, unsigned flags, uint3
     }
 }
 
-enum { MAX_OPS = 24000, INPUT_MAX = 16384, LEVELS = 32 };
+enum { MAX_OPS = 24000, INPUT_MAX = 16384, LEVELS = 32, OPS_PER_GROUP = 64 };
 enum Shade { FOREGROUND, SECONDARY, LINK, CODE_BG, RULE };
 typedef struct {
     int x, y, w, h;
@@ -55,6 +55,7 @@ typedef struct {
     int prefix_ops, prefix_height;
     int width, font, height, count;
     bool fallback;
+    struct { int top, bottom; } bounds[(MAX_OPS + OPS_PER_GROUP - 1) / OPS_PER_GROUP];
     Op ops[MAX_OPS];
 } Page;
 static Page pages[3];
@@ -62,6 +63,7 @@ static unsigned age;
 static char normalized[INPUT_MAX + 1], formula[INPUT_MAX + 1];
 typedef struct {
     Page *page;
+    int unchanged_ops;
     int y, x, left, right, line_start, up, down, size, quote, depth, code, bold, italic, link,
         strike, mono;
     int cols, col, cell_left, cell_right, row_y, row_bottom;
@@ -70,6 +72,22 @@ typedef struct {
     bool display_math, error, has_line;
     size_t math_used;
 } Layout;
+#ifdef AGENTICOS_LINUX
+static Layout saved_layout;
+static int saved_op_count;
+static void transfer_layout(void *state, int restore) {
+    Layout *layout = state;
+    if (restore) {
+        *layout = saved_layout;
+        layout->page->count = saved_op_count;
+        layout->unchanged_ops = layout->line_start;
+    } else {
+        saved_layout = *layout;
+        saved_op_count = layout->page->count;
+    }
+}
+static RichParsePrefix formatted_prefix = {.layout = transfer_layout};
+#endif
 static int text_scale(const Layout *l, int units) {
     return (units * l->page->font + RICH_BODY / 2) / RICH_BODY;
 }
@@ -456,28 +474,27 @@ static unsigned normalize(const char *s, unsigned n) {
     normalized[j] = 0;
     return j;
 }
-/* 空白行結束的一般段落可獨立排版。縮排、Markdown 標記與參照定義交給完整解析器。 */
-static unsigned stable_paragraph_end(const char *s, unsigned start, unsigned n) {
-    unsigned end = start;
-    bool line_start = true;
-    for (unsigned i = start; i < n; ++i) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '\n') {
-            if (line_start) end = i + 1;
-            line_start = true;
-            continue;
-        }
-        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128;
-        if (!letter && (line_start || !((c >= '0' && c <= '9') || c == ' ' ||
-            c == '.' || c == ',' || c == '!' || c == '?' || c == ':' || c == ';'))) break;
-        line_start = false;
-    }
-    return end;
-}
-
 static const MD_PARSER parser = {.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS,
                                  .enter_block = enter_block, .leave_block = leave_block,
                                  .enter_span = enter_span, .leave_span = leave_span, .text = token};
+
+/* 表格與數學式的繪圖順序未必依高度排列，以整組指令的最小和最大座標裁切。 */
+static void index_op_bounds(Page *p, int unchanged) {
+    /* 保留前幀未變動的整組索引，重算從第一筆變更開始涵蓋的群組。 */
+    for (int first = unchanged - unchanged % OPS_PER_GROUP;
+         first + OPS_PER_GROUP <= p->count; first += OPS_PER_GROUP) {
+        int end = first + OPS_PER_GROUP;
+        const Op *op = &p->ops[first];
+        int top = op->y - op->size, bottom = op->y + max(op->h, op->size);
+        for (int i = first + 1; i < end; ++i) {
+            op = &p->ops[i];
+            top = min(top, op->y - op->size);
+            bottom = max(bottom, op->y + max(op->h, op->size));
+        }
+        p->bounds[first / OPS_PER_GROUP].top = top;
+        p->bounds[first / OPS_PER_GROUP].bottom = bottom;
+    }
+}
 
 static Page *prepare(const char *s, int w, unsigned language, int font, unsigned n, uint64_t block_id) {
     unsigned hash = 2166136261u;
@@ -520,9 +537,13 @@ static Page *prepare(const char *s, int w, unsigned language, int font, unsigned
     p->age = ++age;
     p->count = p->prefix_ops;
     p->fallback = false;
-    Layout l = {.page = p, .right = w, .size = font, .y = p->prefix_height, .line_start = p->count};
+    Layout l = {.page = p, .right = w, .size = font, .y = p->prefix_height,
+                .line_start = p->count, .unchanged_ops = p->prefix_ops};
     unsigned start = p->prefix_bytes;
-    unsigned end = block_id ? stable_paragraph_end(s, start, n) : start;
+    unsigned end = block_id ? rich_plain_paragraph_end(s, start, n) : start;
+#ifdef AGENTICOS_LINUX
+    if (saved_layout.page == p && (!appended || end > start)) rich_prefix_reset(&formatted_prefix);
+#endif
     bool ok = true;
     if (end > start) {
         ok = rich_parse(s + start, end - start, &parser, &l) == 0;
@@ -532,9 +553,27 @@ static Page *prepare(const char *s, int w, unsigned language, int font, unsigned
             p->prefix_height = l.y;
         }
     }
-    unsigned len = normalize(s + end, n - end);
-    if (ok && rich_parse(normalized, len, &parser, &l) != 0) ok = false;
+    unsigned len = n - end;
+#ifdef AGENTICOS_LINUX
+    if (block_id && !memchr(s + end, '\\', len)) {
+        /* 串流可能停在 UTF-8 字元中途。解碼器使用結尾的零位元組。 */
+        memcpy(normalized, s + end, len);
+        normalized[len] = 0;
+    } else
+#endif
+        len = normalize(s + end, len);
+#ifdef AGENTICOS_LINUX
+    if (block_id && len && ok) {
+        if (saved_layout.page != p)
+            rich_prefix_reset(&formatted_prefix);
+        ok = rich_parse_cached(normalized, len, &parser, &l, &formatted_prefix) == 0;
+    } else
+#endif
+    if (ok) ok = rich_parse(normalized, len, &parser, &l) == 0;
     if (!ok) {
+#ifdef AGENTICOS_LINUX
+        rich_prefix_reset(&formatted_prefix);
+#endif
         p->prefix_bytes = 0;
         p->prefix_ops = p->prefix_height = 0;
         l = (Layout){.page = p, .right = w, .size = font};
@@ -544,17 +583,16 @@ static Page *prepare(const char *s, int w, unsigned language, int font, unsigned
     }
     line(&l, false);
     p->height = max(text_scale(&l,20), l.y);
+    if (block_id) index_op_bounds(p, l.unchanged_ops);
     return p;
 }
 static Page *layout(const char *s, int width, unsigned lang, int font) {
     return prepare(s, width, lang, font, 0, 0);
 }
 
-static void draw_page(const Page *p, int x, int y, int top, int bottom, bool dark) {
-    const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
-                               dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
-                               dark ? 0x607084 : LINE};
-    for (int i = 0; i < p->count; i++) {
+static void draw_ops(const Page *p, int first, int end, int x, int y, int top, int bottom,
+                     const uint32_t *shades) {
+    for (int i = first; i < end; i++) {
         const Op *o = &p->ops[i];
         int yy = y + o->y;
         if (yy + max(o->h, o->size) < top || yy - o->size >= bottom)
@@ -571,6 +609,21 @@ static void draw_page(const Page *p, int x, int y, int top, int bottom, bool dar
         if (o->style & RT_STRIKE)
             rect(x + o->x, yy - o->size / 3, o->w, 1, shades[o->shade]);
     }
+}
+
+static void draw_page(const Page *p, int x, int y, int top, int bottom, bool dark) {
+    const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
+                               dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
+                               dark ? 0x607084 : LINE};
+    int groups = p->block_id ? p->count / OPS_PER_GROUP : 0;
+    int begin = 0, end = groups;
+    while (begin < end && y + p->bounds[begin].bottom < top) ++begin;
+    while (end > begin && y + p->bounds[end - 1].top >= bottom) --end;
+    if (end < groups) {
+        draw_ops(p, begin * OPS_PER_GROUP, end * OPS_PER_GROUP, x, y, top, bottom, shades);
+        begin = groups;
+    }
+    draw_ops(p, begin * OPS_PER_GROUP, p->count, x, y, top, bottom, shades);
 }
 
 int rich_render(const char *s, unsigned bytes, uint64_t block_id, int x, int y, int width,

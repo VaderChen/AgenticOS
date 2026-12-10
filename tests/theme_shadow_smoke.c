@@ -26,6 +26,45 @@ const uint32_t *graphics_theme_shadow(unsigned radius) {
   return samples;
 }
 
+static unsigned backdrop_requests;
+static uint32_t transfer[16];
+
+const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
+                                        unsigned tint,uint8_t opacity) {
+  ++backdrop_requests;
+  if (!hardware) return NULL;
+  assert((cols-2)*(rows-2)<=16);
+  for (unsigned y=0; y<rows-2; ++y)
+    for (unsigned x=0; x<cols-2; ++x)
+      transfer[y*(cols-2)+x]=samples[y*cols+x]^samples[(y+2)*cols+x+2]^tint^opacity;
+  return transfer;
+}
+
+static void check_panel_backdrop(void) {
+  uint32_t grid[24], expected[16];
+  for (unsigned i=0; i<24; ++i) grid[i]=i*12345u;
+  hosted=hardware=true;
+  const uint32_t *first=theme_panel_backdrop(grid,6,4,0x123456,128);
+  assert(first && first!=transfer && backdrop_requests==1);
+  memcpy(expected,first,8*sizeof *first);
+  memset(transfer,0xff,sizeof transfer);
+  assert(!memcmp(expected,theme_panel_backdrop(grid,6,4,0x123456,128),8*sizeof *first));
+  assert(backdrop_requests==1);
+  grid[23]^=1;
+  const uint32_t *changed=theme_panel_backdrop(grid,6,4,0x123456,128);
+  assert(changed[7]==(expected[7]^1) && backdrop_requests==2);
+  theme_panel_backdrop(grid,4,6,0x123456,128);
+  theme_panel_backdrop(grid,4,6,0x123455,128);
+  theme_panel_backdrop(grid,4,6,0x123455,127);
+  assert(backdrop_requests==5);
+  hardware=false;
+  assert(!theme_panel_backdrop(grid,4,6,0x123455,127));
+  hardware=true;
+  assert(theme_panel_backdrop(grid,4,6,0x123455,127) && backdrop_requests==7);
+  hosted=false;
+  assert(theme_panel_backdrop(grid,4,6,0x123455,127)==transfer && backdrop_requests==8);
+}
+
 void linux_protect_retained_rect(int x,int y,int w,int h) {
   (void)x; (void)y; (void)w; (void)h;
 }
@@ -79,6 +118,7 @@ int main(void) {
     }
   }
   assert(strips && declined);
-  puts("陰影遮罩分塊、逐列混色、裁切、拖曳與放開後還原均已通過。");
+  check_panel_backdrop();
+  puts("陰影、拖曳還原、面板背景取樣、GPU 緩衝區重用與回退均已通過。");
   return 0;
 }

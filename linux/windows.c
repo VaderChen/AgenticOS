@@ -256,7 +256,13 @@ static struct CornerCache corner_masks[CACHED_CORNER_RADIUS];
 /* 四角共用同一塊 2r × 2r 圖集，只儲存各半徑實際使用的像素。 */
 static uint8_t corner_alpha[4*CACHED_CORNER_RADIUS*(CACHED_CORNER_RADIUS+1)*(2*CACHED_CORNER_RADIUS+1)/6];
 
-static bool blend_cached_corners(struct CornerCache *cache, int x, int y, int w, int h,
+static void blend_corner(int x,int y,unsigned color,const uint8_t *mask,int r,int pitch) {
+  /* 同一個圓角框可能跨過影像圖層邊界，每個角分別選擇可用的混色路徑。 */
+  if (linux_try_blend_bitmap(x,y,color,mask,r,r,pitch)) return;
+  for (int row=0; row<r; ++row) linux_blend_row(x,y+row,color,mask+row*pitch,r);
+}
+
+static void blend_cached_corners(struct CornerCache *cache, int x, int y, int w, int h,
                                  int r, unsigned body, unsigned title) {
   const int pitch = 2*r;
   uint8_t *atlas = corner_alpha + 4*(r-1)*r*(2*r-1)/6;
@@ -274,17 +280,15 @@ static bool blend_cached_corners(struct CornerCache *cache, int x, int y, int w,
     }
     cache->alpha_ready = true;
   }
-  /* 四個角在同一個畫布模式下繪製，第一角可回退時，整個圖形維持逐點路徑。 */
   const uint8_t *lower = atlas + r*pitch;
-  if (!linux_try_blend_bitmap(x,y+h-r,body,lower,r,r,pitch)) return false;
-  linux_try_blend_bitmap(x+w-r,y+h-r,body,lower+r,r,r,pitch);
+  blend_corner(x,y+h-r,body,lower,r,pitch);
+  blend_corner(x+w-r,y+h-r,body,lower+r,r,pitch);
   if (w > pitch) rect(x+r,y+h-r,w-pitch,r,body);
   if (title != KEEP_TITLE) {
-    linux_try_blend_bitmap(x,y,title,atlas,r,r,pitch);
-    linux_try_blend_bitmap(x+w-r,y,title,atlas+r,r,r,pitch);
+    blend_corner(x,y,title,atlas,r,pitch);
+    blend_corner(x+w-r,y,title,atlas+r,r,pitch);
     if (w > pitch) rect(x+r,y,w-pitch,r,title);
   }
-  return true;
 }
 
 static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
@@ -319,8 +323,10 @@ static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
   struct CornerCache *cache = r <= CACHED_CORNER_RADIUS && linux_host_fullscreen_supported()
                                 ? &corner_masks[r-1] : NULL;
   bool cached = cache && cache->ready;
-  if (cached && linux_coverage_uses_average() &&
-      blend_cached_corners(cache,x,y,w,h,r,c,top_color)) return;
+  if (cached && linux_coverage_uses_average()) {
+    blend_cached_corners(cache,x,y,w,h,r,c,top_color);
+    return;
+  }
   int offset = 0;
   for (int row = 0; row < r; ++row) {
     int64_t first[8];

@@ -30,6 +30,8 @@ fetch "$md/md4c.h" "$raw/mity/md4c/release-0.5.3/src/md4c.h" 4efd19bf7ec270691d5
 fetch "$tmp/md4c.c" "$raw/mity/md4c/release-0.5.3/src/md4c.c" f12907817a17ae7d0f6c8d18770df839f187cad5649dd36a475dba0675c5c1f8
 patch -s "$tmp/md4c.c" < "$md/freestanding.patch"
 test "$(hash "$tmp/md4c.c")" = bc739c7d7a9d0e3853bacc23acd5e53fbb073c1a64d0ca1ce9010be00cd157a9
+patch -s "$tmp/md4c.c" < "$md/block-prefix.patch"
+test "$(hash "$tmp/md4c.c")" = 908bbb9f6ee222986f184f3aaad071958bc906ee183cd01e245ba433d5704a9a
 mv "$tmp/md4c.c" "$md/md4c.c"
 hal=linux/graphics/tb-x705f/include/hardware
 mkdir -p "$hal"

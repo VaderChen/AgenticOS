@@ -1,4 +1,28 @@
-#include "third_party/md4c/md4c.h"
+#include "md-parser.h"
+#include <stdbool.h>
+
+static bool paragraph_letter(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128;
+}
+
+/* 空白行結束的一般段落可獨立排版。縮排、Markdown 標記與參照定義交給完整解析器。 */
+unsigned rich_plain_paragraph_end(const char *s, unsigned start, unsigned n) {
+    unsigned end = start;
+    bool line_start = true;
+    for (unsigned i = start; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n') {
+            if (line_start) end = i + 1;
+            line_start = true;
+            continue;
+        }
+        if (!paragraph_letter(c) && (line_start || !((c >= '0' && c <= '9') || c == ' ' ||
+            c == '.' || c == ',' || c == '!' || c == '?' || c == ':' || c == ';'))) break;
+        line_start = false;
+    }
+    return end;
+}
+
 #ifndef AGENTICOS_LINUX
 #include "system.h"
 #include <stdint.h>
@@ -84,10 +108,63 @@ static void *md_search(const void *key, const void *base, size_t n, size_t size,
 #define qsort md_sort
 #define bsearch md_search
 #endif
+#ifdef AGENTICOS_LINUX
+#include <string.h>
+#define MD_BLOCK_PREFIX
+/* 由完整解析器確認的頂層文字段落開始。跨行時若可能含參照定義，
+ * 必須讓完整解析器判斷前面區塊中的連結是否受到影響。 */
+static bool independent_tail(const RichParsePrefix *prefix, const char *text, unsigned size) {
+    unsigned start = prefix->paragraph_start;
+    if (!start || start >= prefix->text_bytes || prefix->text_bytes > size ||
+        size > sizeof(prefix->text) || !paragraph_letter((unsigned char)text[start])) return false;
+    /* MD4C 要求參照標籤的結尾緊接冒號。一般連結及未完的標籤仍可在尾段解析。 */
+    const char *end = text + size;
+    const char *scan = text + start;
+    while ((scan = memchr(scan, ':', (size_t)(end - scan))) != NULL) {
+        if (scan[-1] == ']') return false;
+        ++scan;
+    }
+    return !memcmp(prefix->text, text, prefix->text_bytes);
+}
+static unsigned resume_prefix(RichParsePrefix *prefix, const void *blocks, unsigned bytes,
+                              const char *text, unsigned size, void *state) {
+    if (prefix->record_bytes && prefix->record_bytes <= bytes && prefix->text_bytes <= size &&
+        !memcmp(prefix->text, text, prefix->text_bytes) &&
+        !memcmp(prefix->records, blocks, prefix->record_bytes)) {
+        prefix->layout(state, 1);
+        return prefix->record_bytes;
+    }
+    rich_prefix_reset(prefix);
+    return 0;
+}
+#endif
 #include "third_party/md4c/md4c.c"
 int rich_parse(const char *s, unsigned n, const MD_PARSER *parser, void *state) {
 #ifndef AGENTICOS_LINUX
     used = 0;
 #endif
     return md_parse(s, n, parser, state);
+}
+
+int rich_parse_cached(const char *s, unsigned n, const MD_PARSER *parser, void *state,
+                      RichParsePrefix *prefix) {
+#ifdef AGENTICOS_LINUX
+    if (independent_tail(prefix, s, n)) {
+        unsigned start = prefix->paragraph_start;
+        prefix->layout(state, 1);
+        int result = md_parse_impl(s + start, n - start, parser, state, prefix, start);
+        /* 已保存的排版依賴前文與新段落的起點，後續更新必須再次核對。 */
+        unsigned protected_bytes = prefix->paragraph_start + 1;
+        if (!result && protected_bytes > prefix->text_bytes) {
+            memcpy(prefix->text + prefix->text_bytes, s + prefix->text_bytes,
+                   protected_bytes - prefix->text_bytes);
+            prefix->text_bytes = protected_bytes;
+        }
+        return result;
+    }
+    return md_parse_impl(s, n, parser, state, prefix, 0);
+#else
+    (void)prefix;
+    return rich_parse(s, n, parser, state);
+#endif
 }

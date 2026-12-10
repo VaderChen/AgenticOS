@@ -33,7 +33,7 @@ final class NativeDesktopSmoke {
         self.phase = phase
     }
 
-    func prepare(state: DesktopWorkspaceState, displayMode: DesktopDisplayMode) async {
+    func prepare(state: DesktopWorkspaceState, displayMode: DesktopDisplayMode, tracksWindow: Bool) async {
         guard !prepared else { return }
         prepared = true
         if phase == "write-a", state.environments.isEmpty {
@@ -59,7 +59,7 @@ final class NativeDesktopSmoke {
             let marker = state.environments[index].installation.guestRoot.appending(path: "etc/agenticos/wifi-onboarded")
             try? Data().write(to: marker)
         }
-        await state.start(state.environments[index], displayMode: displayMode)
+        await state.start(state.environments[index], displayMode: displayMode, tracksWindow: tracksWindow)
         if !state.started { writeReport(state, error: state.notice ?? "所選環境無法啟動。") }
     }
 
@@ -75,9 +75,13 @@ final class NativeDesktopSmoke {
         let expected = writing ? "OK" : label
         var failure: String?
         do {
-            try await wait { state.ready && canvas.window != nil && canvas.panelRect.width > 0 }
-            try await Task.sleep(for: .milliseconds(300))
+            try await wait { canvas.window != nil && canvas.panelRect.width > 0 }
             guard let window = canvas.window else { throw SmokeError.noWindow }
+            // 從命令列啟動測試副本時，先讓測試視窗真正可見，才能驗證 Metal 與輸入。
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            try await wait { state.ready && window.occlusionState.contains(.visible) }
+            try await Task.sleep(for: .milliseconds(300))
             let logical = state.linuxDesktop?.displayMode.logicalSize ?? canvas.panelSize
             // 關閉首次啟動的網路視窗，再由 Linux F9 鍵開啟原生主控台。
             if !phase.hasPrefix("theme") && phase != "wallpaper-themes-a" && phase != "assistant-workspace-a" && phase != "daily-workspace-a" {
@@ -171,8 +175,8 @@ final class NativeDesktopSmoke {
                 try key(String(character), code: code, window: window)
             }
             try await Task.sleep(for: .milliseconds(180))
-            // 以滑鼠點擊原生主控台的執行鍵，讓動作本身也驗證 evdev 指標事件。
-            try click(logical.width - 54, logical.height - 79, canvas: canvas, window: window)
+            // 浮動主控台可隨工作區移動，以主控台支援的 Return 送出指令。
+            try key("\r", code: 36, window: window)
             try await wait { state.consoleOutput != nil }
             guard state.consoleOutput == expected else { throw SmokeError.consoleOutput }
             if phase == "return-a" {
@@ -181,7 +185,9 @@ final class NativeDesktopSmoke {
                 try key("", code: 119, window: window) // End 選取最後的電源項目。
                 try key("\r", code: 36, window: window)
                 try await Task.sleep(for: .milliseconds(150))
-                try click(logical.width / 2 - 32, logical.height / 2 - 61, canvas: canvas, window: window)
+                // 電源面板剛開啟時尚未選取項目，向下移到第一項「關機」。
+                try key("", code: 125, window: window)
+                try key("\r", code: 36, window: window)
                 try await wait { !state.started }
                 writeReport(state, error: state.notice)
                 return
