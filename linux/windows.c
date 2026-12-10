@@ -12,6 +12,8 @@
 #include "remote-viewer.h"
 #include "yourdesk.h"
 #include "print-view.h"
+#include "power-profile-view.h"
+#include "audio-devices-view.h"
 #include "file-picker.h"
 #include "app-review.h"
 #include "text-editor.h"
@@ -67,6 +69,11 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_YOURDESK_HOST]={"yourdesk-sharing",true},
   [WIN_MOUSE]={"mouse",false}, [WIN_MEMORY]={"global-memory",false},
   [WIN_KEY_REPEAT]={"keyboard-repeat",false},
+  [WIN_STARTUP_APPS]={"startup-apps",false},
+  [WIN_POWER_PROFILE]={"power-profile",false},
+  [WIN_FILE_TRANSFERS]={"file-transfers",true},
+  [WIN_AUDIO_DEVICES]={"audio-devices",false},
+  [WIN_MOUSE_KEYS]={"mouse-keys",false},
 };
 const char *window_key(enum WinId id) {
   return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
@@ -144,6 +151,7 @@ const char *window_title(enum WinId id) {
     return tr(T_about);
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
+  case WIN_FILE_TRANSFERS: return tr(T_files_transfers_title);
   case WIN_GIT_STATUS: return tr(T_git_status);
   case WIN_PRINT: return tr(T_print_center);
   case WIN_VIDEO: return tr(T_video_title);
@@ -180,9 +188,13 @@ const char *window_title(enum WinId id) {
   case WIN_WIFI:
     return tr(T_net_title);
   case WIN_VOLUME: return tr(T_volume);
+  case WIN_AUDIO_DEVICES: return tr(T_audio_devices);
   case WIN_DISPLAY: return tr(T_display_panel);
   case WIN_MOUSE: return tr(T_mouse_settings);
+  case WIN_MOUSE_KEYS: return tr(T_mouse_keys_title);
   case WIN_KEY_REPEAT: return tr(T_key_repeat_title);
+  case WIN_STARTUP_APPS: return tr(T_startup_apps_title);
+  case WIN_POWER_PROFILE: return tr(T_power_profile_title);
   case WIN_POWER_ACTIONS: return tr(T_power_actions);
   case WIN_POWER:
     return tr(T_battery);
@@ -598,7 +610,7 @@ bool window_fullscreen_set(enum WinId id,bool enabled) {
 
 bool windows_desktop_showing(void) { return showing_desktop; }
 bool windows_desktop_available(void) {
-  return showing_desktop || (!windows[WIN_INSTALL].open && window_focus() != WIN_NONE);
+  return !windows[WIN_INSTALL].open;
 }
 void windows_desktop_toggle(void) {
   if (power_waiting() || screen_guard_active() || !windows_desktop_available()) return;
@@ -629,6 +641,7 @@ void window_open(enum WinId id) {
     p->h = large                                     ? sh - 68
            : id == WIN_SETTINGS                      ? 468
            : id == WIN_POWER_ACTIONS                 ? 280
+           : id == WIN_POWER                         ? 225
            : id == WIN_VOICE                         ? 365
            : id == WIN_INPUT                         ? 272
            : id == WIN_LANGUAGE                      ? 240
@@ -642,7 +655,11 @@ void window_open(enum WinId id) {
     if (id == WIN_ACCOUNT) { p->w = 440; p->h = 337; }
     if (id == WIN_DISPLAY) { p->w = 562; p->h = 408; }
     if (id == WIN_MOUSE) { p->w = 440; p->h = 285; }
+    if (id == WIN_MOUSE_KEYS) { p->w = 444; p->h = 368; }
     if (id == WIN_KEY_REPEAT) { p->w = 446; p->h = 306; }
+    if (id == WIN_STARTUP_APPS) { p->w = 446; p->h = 434; }
+    if (id == WIN_POWER_PROFILE) { p->w = 460; p->h = 470; }
+    if (id == WIN_AUDIO_DEVICES) { p->w = 484; p->h = 390; }
     if (id == WIN_TIME) { p->w = 460; p->h = 506; }
     if (id == WIN_DOCK) { p->w = 398; p->h = 324; }
     if (id == WIN_REPLY_QUESTION) { p->w = sw > 584 ? 560 : sw-24; p->h = sh > 454 ? 430 : sh-24; }
@@ -661,6 +678,7 @@ void window_open(enum WinId id) {
     if (id == WIN_PRINT) { p->w = 580; p->h = 438; }
     if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
     if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
+    if (id == WIN_FILE_TRANSFERS) { p->w = sw > 544 ? 520 : sw-24; p->h = sh > 450 ? 426 : sh-24; }
     if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
     p->w = bound(p->w, 1, workspace.w);
     p->h = bound(p->h, 1, workspace.h);
@@ -684,6 +702,8 @@ void window_open(enum WinId id) {
     case WIN_GIT_STATUS: min_w = 480; min_h = 378; break;
     case WIN_PRINT: min_w = 420; min_h = 310; break;
     case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
+    case WIN_FILE_TRANSFERS: min_w = 338; min_h = 258; break;
+    case WIN_AUDIO_DEVICES: min_w = 320; min_h = 232; break;
     case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
     case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
     case WIN_TOOL_LOG: min_w = 460; min_h = 270; break;
@@ -744,6 +764,7 @@ void window_close(enum WinId id) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
     files_close();
   }
+  if (id == WIN_FILE_TRANSFERS) files_transfers_close();
   if (id == WIN_VIDEO && window_focus() == id && video_view_editor()) video_view_end_edit();
   if (id == WIN_MEDIA) media_view_close();
   if (id == WIN_TIME) {
@@ -779,6 +800,8 @@ void window_close(enum WinId id) {
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_GIT_STATUS) git_view_close();
   if (id == WIN_PRINT) print_view_close();
+  if (id == WIN_POWER_PROFILE) power_profile_close();
+  if (id == WIN_AUDIO_DEVICES) audio_devices_close();
   if (id == WIN_TOOL_LOG) tool_log_clear();
   if (id == WIN_QUICK_LAUNCH) quick_launch_close();
   if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_close();
@@ -1052,7 +1075,7 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   bool modal_child = file_picker_belongs_to(id);
   bool pin_icon = controls && window_can_pin(id) && !modal_child;
   int title_inset = pin_icon ? 154 : !controls ? 14 : modal_child ? 48 : 120;
-  label(p->x+14,p->y+10,window_title(id),INK,1,p->x+p->w-title_inset);
+  row_label(p->x+14,p->y,p->w-title_inset-14,34,window_title(id),INK,1,false);
   if (!controls) return;
   if (pin_icon) {
     struct ControlRect button = pin_button(p);
@@ -1262,6 +1285,8 @@ static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
   if (placement != WINDOW_FLOATING && placement_bounds(p,placement,&rect)) return placement;
   return WINDOW_FLOATING;
 }
+
+bool window_resizing(enum WinId id) { return id != WIN_NONE && drag == id && resize_edges; }
 
 void windows_cancel_move(void) {
   if (drag == WIN_NONE && !windows_adjusting() && !windows_splitting()) return;
@@ -1540,6 +1565,7 @@ static void switcher_activate(int index) {
 static enum Icon switcher_icon(enum WinId id) {
   switch (id) {
   case WIN_FILES: case WIN_FILE_PICKER: return IC_FOLDER;
+  case WIN_FILE_TRANSFERS: return IC_COPY;
   case WIN_VIDEO: case WIN_MEDIA: return IC_PLAY;
   case WIN_VNC_SHARE: return IC_MONITOR;
   case WIN_YOURDESK: return IC_MONITOR;
@@ -1555,7 +1581,11 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
   case WIN_MOUSE: return IC_MOUSE;
+  case WIN_MOUSE_KEYS: return IC_KEYBOARD;
   case WIN_KEY_REPEAT: return IC_KEYBOARD;
+  case WIN_STARTUP_APPS: return IC_APPS;
+  case WIN_POWER_PROFILE: return IC_POWER;
+  case WIN_AUDIO_DEVICES: return IC_VOICE;
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_CHARACTERS: return IC_CHARACTERS;
   case WIN_CALCULATOR: return IC_CALCULATOR;

@@ -4,7 +4,9 @@
 
 struct CaptureImage { uint8_t *rgb; unsigned width, height; };
 struct CaptureImage screenshot_pixels(const struct BootPanel *, struct Region);
+struct CaptureImage screenshot_record_pixels(const struct BootPanel *, struct Region);
 struct CaptureImage linux_capture_panel(struct Region);
+struct CaptureImage linux_capture_recording(struct Region);
 struct CaptureImage linux_capture_panel_region(struct Region physical, struct Region *oriented);
 
 bool screenshot_selecting(void);
@@ -17,6 +19,8 @@ bool screenshot_overlay_press(int x, int y, int width);
 void screenshot_pointer(int x, int y, bool down, int width);
 bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt, bool ctrl);
 void screenshot_presented(int width, int height);
+void screenshot_record_frame(uint64_t now, int width, int height, bool changed);
+bool screenshot_stop_recording(void);
 void screenshot_tick(uint64_t now);
 unsigned screenshot_wait(uint64_t now, unsigned wait_ms);
 void screenshot_draw(int width, int height);

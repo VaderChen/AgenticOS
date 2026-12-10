@@ -1,5 +1,7 @@
 #[path = "agenticos/ota.rs"]
 mod ota;
+#[path = "agenticos/graphics_drivers.rs"]
+mod graphics_drivers;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/files.rs"]
 mod files;
@@ -13,8 +15,23 @@ mod open;
 #[path = "agenticos/terminal_layout.rs"]
 mod terminal_layout;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/file_layout.rs"]
+mod file_layout;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/layout_storage.rs"]
+mod layout_storage;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/world_clock.rs"]
+mod world_clock;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/screenshot.rs"]
 mod screenshot;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/screen_record.rs"]
+mod screen_record;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/wallpaper.rs"]
+mod wallpaper;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/video.rs"]
 mod video;
@@ -135,6 +152,10 @@ fn launch() -> Result<()> {
         Some("--vnc-viewer-worker") => return vnc_viewer::run(),
         Some("--screenshot") => return screenshot::request(env::args_os().skip(2)),
         Some("--screenshot-encode") => return screenshot::encode(env::args_os().skip(2)),
+        Some("--screen-record") => return screenshot::request_recording(env::args_os().skip(2)),
+        Some("--screen-record-encode") => return screenshot::encode_recording(env::args_os().skip(2)),
+        Some("--wallpaper") => return wallpaper::command(env::args_os().skip(2).collect()),
+        Some("--wallpaper-render") => return wallpaper::worker(env::args_os().skip(2).collect()),
         _ => {}
     }
     let mut arch = Arch::native();
@@ -178,6 +199,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--screen-idle" => return open::screen_idle(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--startup-apps" => return open::startup_apps(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--display-color" => return open::display_color(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--night-light" => return open::night_light(&args.collect::<Vec<_>>()),
@@ -191,6 +214,8 @@ fn launch() -> Result<()> {
             "--stopwatch" => return open::stopwatch(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--alarm" => return open::alarm(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--world-clock" => return world_clock::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--alarm-cue" if args.next().is_none() => return agenticos::voice::alarm_cue(),
             #[cfg(target_os = "linux")]
@@ -211,6 +236,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--key-repeat" => return open::key_repeat(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--mouse-keys" => return open::mouse_keys(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--language-settings" => return open::language_settings(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-directory" => {
@@ -227,11 +254,17 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--terminal-tabs" => return open::terminal_tabs(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--dock" => return open::dock(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--terminal-layout" => return terminal_layout::run(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--file-layout" => return file_layout::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--file-tabs" => return open::file_tabs(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--file-selection" => return open::file_selection(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--editor-position" => return open::editor_position(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--display-info" => {
                 const USAGE: &str = "用法  agenticos --display-info [--retry] [--json]\n       agenticos --display-info --help";
@@ -265,10 +298,19 @@ fn launch() -> Result<()> {
             "--video" => return video::run(args.map(Into::into).collect()),
             "--plan-report" => return agenticos::plans::report::cli(args),
             "--plan-status" => return agenticos::plans::status::cli(args),
+            "--plan-evidence" => return agenticos::plans::evidence::cli(args),
             #[cfg(target_os = "linux")]
             "--firewall" => return agenticos::firewall::cli(args),
             #[cfg(target_os = "linux")]
             "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
+            #[cfg(target_os = "linux")]
+            "--local-ai-status" => {
+                return agenticos::provider::local_status_cli(&args.collect::<Vec<_>>());
+            }
+            #[cfg(target_os = "linux")]
+            "--local-ai-benchmark" => {
+                return agenticos::provider::local_benchmark_cli(&args.collect::<Vec<_>>());
+            }
             #[cfg(target_os = "linux")]
             "--plan-control" => return open::plan_control(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -286,6 +328,8 @@ fn launch() -> Result<()> {
             "--reply-question" => return open::reply_question(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--reply-resume" => return open::reply_resume(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--reply-queue" => return open::reply_queue(&args.collect::<Vec<_>>()),
             "--tool-log" => return agenticos::session::tool_log_cli(args),
             "--find-tools" => {
                 #[cfg(target_os = "linux")]
@@ -340,6 +384,12 @@ fn launch() -> Result<()> {
                 return agenticos::plans::report::save_tool_result_from_stdin(&id);
             }
             #[cfg(target_os = "linux")]
+            "--tool-audit-export-save" => {
+                let id = args.next().context("缺少對話識別碼")?;
+                ensure!(args.next().is_none(), "多餘的匯出參數");
+                return agenticos::plans::report::save_tool_audit_from_stdin(&id);
+            }
+            #[cfg(target_os = "linux")]
             "--guest-file-export-save" => {
                 let name = args.next().context("缺少成果檔名")?;
                 ensure!(args.next().is_none(), "多餘的匯出參數");
@@ -352,6 +402,7 @@ fn launch() -> Result<()> {
             }
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
+            "--graphics-drivers" => return graphics_drivers::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--vault" => return agenticos::vault::run(args.collect()),
             #[cfg(target_os = "linux")]
@@ -366,10 +417,15 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
+                println!("  --plan-evidence --help 查閱背景計畫已保存的證據原文");
                 #[cfg(target_os = "linux")]
                 println!("  --firewall --help   查看及設定入站防火牆");
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-api --help   管理本地 AI 對外 API");
+                #[cfg(target_os = "linux")]
+                println!("  --local-ai-status       查看本地模型與推論後端");
+                #[cfg(target_os = "linux")]
+                println!("  --local-ai-benchmark    量測本地模型的首段文字延遲與生成速度");
                 println!("  --calculate --help   計算算式或開啟原生計算機");
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 println!("  --apps --help       搜尋應用程式庫與安裝狀態");
@@ -379,6 +435,8 @@ fn launch() -> Result<()> {
                     println!("  --reply-question --help 查閱或回答前景 Agent 提問");
                     println!("  --color-meter --help 開啟螢幕取色器或讀取已選色值");
                     println!("  --screenshot --help 擷取圖形桌面，支援選區、倒數、PNG 與剪貼簿");
+                    println!("  --screen-record --help 錄製全螢幕或區域為 MKV");
+                    println!("  --wallpaper --help 設定桌布與顯示桌面");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-history 路徑  以 JSON 讀取 Git 提交紀錄");
@@ -386,12 +444,16 @@ fn launch() -> Result<()> {
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
+                    println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
                     println!("  --clipboard-history [clear | clear-unpinned]  開啟或清除剪貼簿記錄");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
+                    println!("  --graphics-drivers  列出相容的圖形設定，可加 --packages 列出套件");
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
                     println!("  --screen-idle        查閱或調整閒置熄屏時間與鎖定");
+                    println!("  --startup-apps      查看或設定開機時開啟的內建應用程式");
+                    println!("  --ota history       查看本機的系統更新紀錄（可加 --json）");
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --display-motion    查閱或設定減少動態效果");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
@@ -405,10 +467,12 @@ fn launch() -> Result<()> {
                     println!("  --device-levels      查詢或調整桌面音量與背光亮度");
                     println!("  --mouse --help       查詢或調整指標速度與捲動方向");
                     println!("  --key-repeat --help  查詢或調整實體按鍵的重複輸入");
+                    println!("  --mouse-keys --help  查詢或調整鍵盤指標控制");
                     println!("  --language-settings  查閱桌面語言、輸入法與語音設定");
-                    println!("  --terminal-tabs [--json] 查閱終端機分頁與窗格");
+                    println!("  --terminal-tabs [--json | --status-json | reopen]  查閱或重新開啟終端機分頁");
+                    println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
-                    println!("  --file-tabs [--json] 查閱檔案管理員分頁");
+                    println!("  --file-tabs --help   查閱、排列、複製、關閉或重開檔案分頁");
                     println!("  --file-selection [status | on | off] [--json] 查閱或切換目前分頁的勾選模式");
                     println!("  --video --help     Vulkan 影片生成");
                 }
@@ -417,12 +481,16 @@ fn launch() -> Result<()> {
                 println!("  --conversation-export [--json] [--include-incomplete] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
                 println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
                 println!("  --global-memory --help    管理、備份或還原跨對話的記憶");
-                println!("  --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
+                println!("  --conversation-search [關鍵字] [--resumable] [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
                 println!("  --reply-status --help  查詢待接續或已記錄的回覆");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");
                 #[cfg(target_os = "linux")]
-                println!("  --reply-resume --help  接續目前對話的回覆");
+                println!("  --reply-resume --help  接續目前的回覆，或開啟指定對話並接續");
+                #[cfg(target_os = "linux")]
+                println!("  --reply-queue --help  移出或恢復待接續回覆");
+                #[cfg(target_os = "linux")]
+                println!("  --world-clock --help  開啟世界時鐘、查詢各時區時間及管理常用清單");
                 println!("  --tool-log --help    查閱工具紀錄、檢查點與結果");
                 println!("  --find-tools --help  查找 Agent 工具名稱與參數");
                 #[cfg(target_os = "linux")]

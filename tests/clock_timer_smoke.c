@@ -49,7 +49,6 @@ int main(int argc, char **argv) {
     expect("v1\n");
     linux_status_tap(WIDTH-32,WIDTH);
     assert(window_focus() == WIN_TIME);
-    const struct Window *w = window_get(WIN_TIME);
     const unsigned add[] = {T_timer_add_hour,T_timer_add_minute,T_timer_add_second};
     const unsigned subtract[] = {T_timer_subtract_hour,T_timer_subtract_minute,T_timer_subtract_second};
     for (unsigned i = 0; i < sizeof add/sizeof *add; ++i) {
@@ -67,7 +66,7 @@ int main(int argc, char **argv) {
       desktop_set_language(language);
       render();
     }
-    tap_time(w,w->w/2,73);
+    key_time(KEY_F6);
     stopwatch_expect("v1\tidle\t0\n");
     tap_time_icon(T_stopwatch_start);
     stopwatch_expect("v1\trunning\t");

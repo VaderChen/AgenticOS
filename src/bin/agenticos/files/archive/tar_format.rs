@@ -9,7 +9,7 @@ use std::{
 };
 use tar::{Archive, Entries, Entry};
 
-fn parse_error(error: io::Error) -> io::Error {
+pub(super) fn parse_error(error: io::Error) -> io::Error {
     match error.kind() {
         ErrorKind::Other | ErrorKind::UnexpectedEof => {
             io::Error::new(ErrorKind::InvalidData, error)
@@ -18,8 +18,22 @@ fn parse_error(error: io::Error) -> io::Error {
     }
 }
 
-fn gzip(file: File) -> Archive<MultiGzDecoder<BufReader<File>>> {
-    Archive::new(MultiGzDecoder::new(BufReader::new(file)))
+#[derive(Clone, Copy)]
+pub(super) enum Compression {
+    Gzip,
+    Zstandard,
+}
+
+pub(super) fn decoder(input: impl Read + 'static, compression: Compression) -> io::Result<Box<dyn Read>> {
+    match compression {
+        Compression::Gzip => Ok(Box::new(MultiGzDecoder::new(BufReader::new(input)))),
+        Compression::Zstandard => {
+            let mut decoder = zstd::stream::read::Decoder::new(input).map_err(parse_error)?;
+            // 限制解碼視窗至 128 MiB，保留封存工作程序內的解析空間。
+            decoder.window_log_max(27).map_err(parse_error)?;
+            Ok(Box::new(decoder))
+        }
+    }
 }
 
 fn preview_row<R: Read>(index: usize, entry: &Entry<'_, R>) -> Member {
@@ -72,10 +86,10 @@ pub(super) fn listing(file: File, first: usize) -> io::Result<MemberPage> {
     index(archive.entries_with_seek().map_err(parse_error)?, first)
 }
 
-pub(super) fn listing_gzip(file: File, first: usize) -> io::Result<MemberPage> {
-    let mut archive = gzip(file);
+pub(super) fn listing_compressed(file: File, first: usize, compression: Compression) -> io::Result<MemberPage> {
+    let mut archive = Archive::new(decoder(file, compression)?);
     let page = index(archive.entries().map_err(parse_error)?, first)?;
-    // TAR 讀到結束標頭就會停止，繼續讀取以檢查 gzip 的校驗值。
+    // TAR 讀到結束標頭就會停止，繼續驗證壓縮串流結尾。
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(parse_error)?;
     Ok(page)
 }
@@ -123,8 +137,8 @@ pub(super) fn unpack(file: File, result: &mut Extraction) -> io::Result<()> {
     extract(&mut Archive::new(BufReader::new(file)), result)
 }
 
-pub(super) fn unpack_gzip(file: File, result: &mut Extraction) -> io::Result<()> {
-    let mut archive = gzip(file);
+pub(super) fn unpack_compressed(file: File, result: &mut Extraction, compression: Compression) -> io::Result<()> {
+    let mut archive = Archive::new(decoder(file, compression)?);
     extract(&mut archive, result)?;
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(parse_error)?;
     Ok(())
@@ -160,11 +174,11 @@ pub(super) fn unpack_member(
     extract_member(archive.entries_with_seek().map_err(parse_error)?, index, result, progress)
 }
 
-pub(super) fn unpack_gzip_member(
-    file: File, index: usize, result: &mut Extraction, progress: &mut Progress<'_>,
+pub(super) fn unpack_compressed_member(
+    file: File, index: usize, result: &mut Extraction, progress: &mut Progress<'_>, compression: Compression,
 ) -> io::Result<()> {
     let input = ArchiveInput { file, cancellable: progress.enabled() };
-    let mut archive = Archive::new(MultiGzDecoder::new(BufReader::new(input)));
+    let mut archive = Archive::new(decoder(input, compression)?);
     extract_member(archive.entries().map_err(parse_error)?, index, result, progress)?;
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(parse_error)?;
     Ok(())

@@ -6,14 +6,16 @@
 enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_PASTE_KEEP_BOTH, FILE_DUPLICATE, FILE_SYMLINK, FILE_INFO, FILE_ZIP_PACK, FILE_ZIP_UNPACK,
                   FILE_TRASH, FILE_SELECT_ALL, FILE_SELECT_INVERT, FILE_SELECT_NONE, FILE_RENAME, FILE_NEW_FILE, FILE_TAGS,
                   FILE_UNDO_RENAME, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
-                  FILE_GIT_STATUS, FILE_PRINT, FILE_GROUP_SELECTION, FILE_SHOW_LINK_TARGET, FILE_ACTIONS };
+                  FILE_GIT_STATUS, FILE_PRINT, FILE_GROUP_SELECTION, FILE_SHOW_LINK_TARGET, FILE_RESTORE_TO,
+                  FILE_COPY_TO, FILE_MOVE_TO, FILE_PASTE_LINK, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE,
-                    FOLDER_PASTE_KEEP_BOTH, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
-                    FOLDER_INFO, FOLDER_GIT_STATUS, FOLDER_ZIP_PACK, FOLDER_FAVORITE, FOLDER_TRASH, FOLDER_EMPTY_TRASH, FOLDER_UNMOUNT,
+                    FOLDER_PASTE_KEEP_BOTH, FOLDER_PASTE_LINK, FOLDER_COPY_TO, FOLDER_MOVE_TO, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
+                    FOLDER_INFO, FOLDER_GIT_STATUS, FOLDER_ZIP_PACK, FOLDER_FAVORITE, FOLDER_TRASH, FOLDER_EMPTY_TRASH,
+                    FOLDER_VOLUME_USERS, FOLDER_UNMOUNT,
                     FOLDER_ACTIONS };
 enum FolderMenuGroup { FOLDER_MENU_DIRECT, FOLDER_MENU_NAVIGATE, FOLDER_MENU_CREATE,
-                       FOLDER_MENU_CLIPBOARD, FOLDER_MENU_MORE, FOLDER_MENU_GROUPS };
+                       FOLDER_MENU_CLIPBOARD, FOLDER_MENU_MORE, FOLDER_MENU_TRANSFER, FOLDER_MENU_GROUPS };
 struct FolderMenuEntry { enum FolderAction action; enum FolderMenuGroup group; };
 struct FolderMenu {
   struct FolderMenuEntry rows[FOLDER_ACTIONS];
@@ -22,6 +24,9 @@ struct FolderMenu {
 };
 struct ControlRect;
 enum { FILES_TAB_STRIP = 38, FILE_TABS = 8 };
+enum FileTabAction { FILE_TAB_DUPLICATE, FILE_TAB_CLOSE, FILE_TAB_CLOSE_OTHERS, FILE_TAB_CLOSE_LEFT,
+                     FILE_TAB_CLOSE_RIGHT, FILE_TAB_REOPEN, FILE_TAB_ACTIONS };
+enum { FILE_LAYOUT_LIMIT = 6 + FILE_TABS * (7 + 4095) };
 void files_open(void);
 bool files_open_default_settings(void);
 bool files_open_target(const char *path,bool folder);
@@ -32,6 +37,15 @@ void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
 void files_close(void);
 int files_fd(void);
+int files_background_fd(void);
+bool files_background_pending(void);
+void files_background_poll(void);
+int files_thumbnail_fd(void);
+bool files_thumbnail_pending(void);
+int files_layout_fd(void);
+bool files_layout_pending(void);
+void files_layout_action(bool save);
+void files_layout_poll(void);
 int files_watch_fd(void);
 void files_watch_poll(void);
 bool files_image_visible(void);
@@ -43,9 +57,19 @@ bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range);
 bool files_drag_press(int x, int y, int w, int h);
 bool files_drag_motion(int x, int y, int w, int h, bool down, bool copy);
 bool files_drag_cancel(void);
+bool files_fit_columns(int width,bool reset);
 void files_drag_copy(bool copy);
 bool files_tab_key(unsigned key, bool down, bool reverse);
-size_t files_tabs_status(char *reply, size_t capacity);
+bool files_reorder_tab(int from, int to);
+bool files_apply_tab_action(enum FileTabAction action, int index);
+bool files_tab_context_hit(int x, int y, int width);
+bool files_tab_context_anchor(int width, struct ControlRect *anchor);
+bool files_tab_context_can(enum FileTabAction action);
+void files_tab_context_run(enum FileTabAction action);
+size_t files_tabs_status(char *reply, size_t capacity, bool report_presentation);
+bool files_set_icon_view(bool icons);
+size_t files_layout_snapshot(unsigned char *data, size_t capacity);
+unsigned char files_layout_restore(const unsigned char *data, size_t size);
 size_t files_selection_request(const char *action, char *reply, size_t capacity);
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command);
 bool files_key(unsigned key, bool down);
@@ -75,6 +99,14 @@ bool files_folder_expanded(void);
 unsigned files_favorite_caption(bool folder);
 bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
+void files_transfers_draw(int w,int h);
+void files_transfers_tap(int x,int y,int w,int h);
+void files_transfers_scroll(int lines,int w,int h);
+void files_transfers_hover(int x,int y,int w,int h);
+bool files_transfers_motion(int y,bool down,int w,int h);
+void files_transfers_tick(uint64_t now);
+void files_transfers_close(void);
+bool files_transfers_key(unsigned key,bool down,int w,int h);
 void files_clear_transfer(void);
 void files_find(void);
 bool files_search_shortcut(unsigned key,bool down);

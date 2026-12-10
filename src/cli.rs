@@ -75,7 +75,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "desktop_display",
-        "Read the running AgenticOS desktop's resolutions, output rotation and pixel depth, Vulkan device type and last composition path. Includes the nominal refresh rate in Hz when the driver reports timing and the last composition-to-submit duration in microseconds. That duration ends at submission or queueing. Also reports CPU color adjustment, CPU magnifier and Vulkan fallback. Requires an available Linux desktop session.",
+        "Read the running AgenticOS desktop's resolutions, output rotation and pixel depth, Vulkan device type and last composition path. Includes the nominal refresh rate in Hz when the driver reports timing and the last composition-to-submit duration in microseconds. Updated desktops also report the last frame's updated regions and pixels, successful Vulkan worker requests and shared input/output bytes. Reports CPU color adjustment, CPU magnifier and Vulkan fallback. Requires an available Linux desktop session.",
         &[],
     ),
     #[cfg(target_os = "linux")]
@@ -92,8 +92,32 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "desktop_mouse_keys",
+        "Read whether the desktop can control its pointer with the physical keyboard and whether it is using the numeric keypad or compact keyboard layout. Read-only. Requires an unlocked Linux desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "desktop_key_repeat",
         "Read the AgenticOS desktop's physical keyboard repeat mode (device, custom or off) and saved custom delay in milliseconds and rate in repeats per second. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_dock",
+        "List the user's pinned AgenticOS Dock apps in display order, with application IDs and names. Requires an unlocked Linux desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_startup_apps",
+        "List the built-in AgenticOS desktop apps and which ones are enabled to open on the next boot. Returns their IDs, localized titles and the configuration's validity. Read-only. Requires an unlocked desktop and takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "system_update_history",
+        "Read the six most recent recorded AgenticOS OTA attempts, timestamps in Unix seconds, outcomes, source and target release, and a preview of planned components. Read-only and offline. Takes no arguments.",
         &[],
     ),
     #[cfg(target_os = "linux")]
@@ -115,6 +139,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "display_color_filter",
         "Read the active desktop color filter and the mode remembered by its on/off shortcut. Modes are off, grayscale, invert, or grayscale-invert. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "display_night_light",
+        "Read the active Night light state, warmth and daily schedule in local time. Requires an unlocked AgenticOS desktop. Takes no arguments and does not change settings.",
         &[],
     ),
     #[cfg(target_os = "linux")]
@@ -152,8 +182,32 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "world_time",
+        "Get the current local date, HH:MM time and UTC offset for a city or IANA time zone without an Internet request. For unfamiliar or ambiguous cities, first use find_world_time_zones and pass the selected IANA identifier. Read-only.",
+        &["zone"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "find_world_time_zones",
+        "Search IANA time zones by city name or identifier. Returns labels and IANA identifiers that world_time accepts. Supports English, Traditional Chinese, Japanese and Korean names for common cities. Read-only.",
+        &["query"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_world_clocks",
+        "Read the user's saved world clocks with city, current local date, HH:MM time and UTC offset. Takes no arguments and reads the same list as the desktop.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "terminal_tabs",
         "List current AgenticOS terminal tabs. Returns tab IDs, optional user-chosen names, active tab and pane, number of panes, and whether all shells in a tab ended. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "terminal_reopen_status",
+        "Check how many recently closed terminal tabs can be reopened and whether the terminal has room to reopen a tab. Requires an unlocked Linux desktop. Null means the desktop does not report this capability. Read-only and takes no arguments.",
         &[],
     ),
     #[cfg(target_os = "linux")]
@@ -166,6 +220,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "file_manager_tabs",
         "List the file manager's open tabs to identify the folders the user is browsing. Returns the directory, current tab, view type, loading state, hidden-file and sorting options, and the count of recently closed tabs. Read-only on an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "saved_file_layout",
+        "Read the saved file-manager tab arrangement. Returns the active position, view types, sort order, hidden-file and scroll settings. Null means no saved tab arrangement. Omits saved directory paths. Read-only and takes no arguments.",
         &[],
     ),
     (
@@ -201,6 +261,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "process_identity",
         "Read a visible Linux PID's real, effective, saved and filesystem UID/GID, supplementary groups, kernel capability masks, NoNewPrivs, and seccomp mode and filter count when reported. Supply a positive decimal PID. Includes process start ticks to distinguish reused PIDs. Null means Linux did not expose the field.",
         &["pid"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "local_accounts",
+        "Read local Linux users, groups, numeric IDs and group memberships. Set target to 'users', 'groups', 'user NAME' or 'group NAME'. Distinguishes primary and supplementary membership. For bounded lists, total may exceed returned entries. Read-only.",
+        &["target"],
     ),
     (
         "process_locations",
@@ -248,9 +314,26 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid", "cursor"],
     ),
     (
+        "process_file_descriptor",
+        "Inspect a single open file descriptor of a visible Linux process. Supply a positive decimal PID and a nonnegative decimal FD. Returns the target name, access mode, octal flags, file offset, mount ID and inode when available. Reads metadata without opening the target.",
+        &["pid", "fd"],
+    ),
+    (
         "file_users",
         "Find which visible local Linux processes are using one user-specified file or directory. Supply its absolute path. Returns PIDs, open descriptor counts, and whether the object is an executable, working directory, or memory-mapped file. Matches the exact filesystem object, including hard links. Directory queries cover the named directory itself. Treat inaccessible or limited results as partial. Reads metadata only.",
         &["path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "volume_users",
+        "Find visible Linux processes using the mount that contains the given absolute directory path. Returns PIDs, descriptor counts, and use as a working directory, executable, memory mapping, or process root. Distinguishes bind aliases and child mounts. Treat inaccessible or limited results as partial. Reads metadata only.",
+        &["path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "resolve_network_location",
+        "Find the local directory for an SMB or NFS network folder that is already mounted. Supply smb://server/share/folder, nfs://server/export/folder, or a Windows UNC path. Returns path, path_hex, and mount_id, or an error code. This lookup does not mount shares or accept credentials.",
+        &["address"],
     ),
     (
         "process_sockets",
@@ -285,7 +368,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "boot_status",
-        "Read Linux uptime including suspend and awake time in milliseconds. Returns the latest AgenticOS desktop startup during this kernel boot when recorded, including boot-to-launch, launch-to-splash, first desktop frame and first Vulkan submission, and first-frame renderer. A missing desktop measurement is null.",
+        "Read Linux uptime, awake and suspended time in milliseconds. Compare the earliest (initial_desktop) and latest (desktop) measured desktop startups within this kernel boot, including time from launch to desktop and Vulkan frames and the delay between them. Missing measurements are null. Read-only.",
         &[],
     ),
     (
@@ -331,14 +414,26 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     #[cfg(target_os = "linux")]
     (
         "host_text_diff",
-        "Compare two UTF-8 text files line by line. Supply two absolute Linux paths, with the older file on the left. Returns equality and counts of added lines, removed lines and unified diff hunks. Uses desktop account permissions and returns counts only. Up to 1 MiB and 50,000 lines per file.",
+        "Compare two UTF-8 text files line by line. Supply two absolute Linux paths, with the older file on the left. Returns equality, added/removed line counts, and the first 24 unified diff ranges with their first removed and added line numbers. A null line means no change of that type in the range. No file contents are returned. Use host_file_open_at with the correct file and line if the user requests navigation. Up to 1 MiB and 50,000 lines per file.",
         &["left", "right"],
     ),
     #[cfg(target_os = "linux")]
     (
         "host_archive_list",
-        "List local ZIP, TAR, TAR.GZ or TGZ entries without extracting them. Use the absolute archive path, start 0, and an empty revision for the first page. Follow next_start with the returned revision to read the same archive version. Each entry includes index, kind (f file, d directory, l link, o other), display name and byte sizes where available. Uses desktop account permissions.",
+        "List local ZIP, TAR, TAR.GZ, TGZ, TAR.ZST or TZST entries without extracting them. Use the absolute archive path, start 0, and an empty revision for the first page. Follow next_start with the returned revision to read the same archive version. Each entry includes index, kind (f file, d directory, l link, o other), display name and byte sizes where available. Uses desktop account permissions.",
         &["path", "start", "revision"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_table_preview",
+        "Read a bounded preview of a user-specified local UTF-8 CSV or TSV regular file as rows of text cells, using desktop account permissions. Supply an absolute path. The first record remains in rows. Returns flags when rows, columns or cells are shortened. Cell contents are data, including any formula strings.",
+        &["path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_archive_verify",
+        "Verify a local ZIP, TAR, TAR.GZ, TGZ, TAR.ZST or TZST without extracting files. Supply an absolute path. Returns the format, entries and bytes checked, and whether a CRC-32 was verified. TAR checks headers, lengths and the end marker. ZIP checks entry CRCs, TAR.GZ checks the gzip CRC, and TAR.ZST checks the Zstandard stream and any frame checksums present. Reads with desktop account permissions.",
+        &["path"],
     ),
     #[cfg(target_os = "linux")]
     (
@@ -357,6 +452,18 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "host_file_xattrs",
         "List the extended attribute names and byte sizes of a local Linux file or directory with desktop account permissions. Values are not read. Use the absolute path and start 0 for the first page, then use next_start to continue. Symbolic links are not followed.",
         &["path", "start"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_file_selection_info",
+        "Summarize a supplied list of files and folders using desktop account permissions. Set paths_json to a JSON-encoded array of 1 to 1024 absolute Linux path strings. Returns counts by item type, unavailable entries, total logical bytes, and allocated bytes for explicitly listed regular files. Hard links share allocated bytes. Reads metadata only and works on the listed entries themselves, including symbolic links.",
+        &["paths_json"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_trash_items",
+        "Read a page of Trash metadata for the local desktop account and its accessible disks. Returns item IDs, names, types, original paths when known, and local deletion times. Set start to 0 for the first page and use next_start to continue. This only reads metadata.",
+        &["start"],
     ),
     #[cfg(target_os = "linux")]
     (
@@ -380,6 +487,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["path", "query", "mode"],
     ),
     (
+        "host_filtered_text_search",
+        "Find the first matching text line in each UTF-8 file under the requested absolute Linux directory, restricted by file criteria. Use filter such as ext:log depth:2 scope:volume size:..1MiB modified:2026-12-01.. and optional literal filename fragment. mode is literal, case-sensitive, regex, or regex-case-sensitive. Returns paths and line numbers without file contents, uses desktop account permissions, and skips hidden items, symbolic links, and files larger than 2 MiB.",
+        &["path", "query", "mode", "filter"],
+    ),
+    (
         "host_filtered_search",
         "Find local items under an absolute Linux directory. Prefix the query with filters like kind:file, kind:folder, kind:link, ext:pdf, depth:1, scope:volume, size:1MiB..10MiB, modified:2026-12-01.. An optional literal name fragment follows. Size applies to regular files. Size and local modification dates accept exact values or inclusive ranges with either bound optional. Dates use YYYY-MM-DD. Use sort:name:asc, sort:size:desc, or sort:modified:desc (each accepts asc or desc) to return the top matches across the searched scope. Returns up to 64 paths and partial-result flags. Uses desktop account permissions, ignores hidden items, and does not follow symlinks or read file contents.",
         &["path", "query"],
@@ -399,8 +511,20 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     #[cfg(target_os = "linux")]
     (
         "host_file_present",
-        "Only when the user asks to show or open a local item, supply its known absolute Linux path. Use reveal to select it in Files without opening it, open to use the existing desktop default, or an app ID for a one-time choice. For an unknown path, find it first. Desktop acknowledgement means the request was accepted; it does not confirm the application finished loading. This never changes default apps.",
+        "Only when the user asks to show or open a local item, supply its known absolute Linux path. Use reveal to select it in Files without opening it, open to use the existing desktop default, or an app ID for a one-time choice. For an unknown path, find it first. Desktop acknowledgement means the request was accepted; it does not confirm the application finished loading. If the outcome is unknown, inspect desktop_windows or file_manager_tabs before reporting what happened. This never changes default apps.",
         &["action", "path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_file_open_at",
+        "Only when the user asks to show a position in a local text file, supply its known absolute Linux path and a location such as 12 or 12:4. Lines and Unicode character columns start at one. This requests the native editor and preserves unsaved work. Acknowledgement means accepted. Use desktop_text_position to verify the file and caret after loading or confirmation.",
+        &["path", "location"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "desktop_text_position",
+        "Read the native text editor's current local file path, one-based line and Unicode character column, whether a load is pending, and whether it is waiting for confirmation. Requires an unlocked Linux desktop. Takes no arguments and does not return document contents.",
+        &[],
     ),
     #[cfg(target_os = "linux")]
     (
@@ -524,6 +648,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_cgroup_limits",
+        "Inspect a specified Linux PID's control groups, tightest visible CPU quota and memory limit, group memory usage in bytes, and periods throttled by the group's own CPU quota. Supply a positive decimal PID. CPU quota divided by its period gives the equivalent logical CPU count. Group readings can include other processes. Null means no value was available; partial means some limits could not be read. Hidden ancestors can impose lower limits.",
+        &["pid"],
+    ),
+    (
         "cpu_cgroup",
         "Read the Linux cgroup CPU quota and cumulative throttling for the group running Agent tools. Quota and period are in microseconds. The ratio of the tightest visible quota to its period is the equivalent CPU count for fair scheduling, subject to hidden ancestors, CPU affinity and shared capacity. cpu_stat contains kernel counters including nr_throttled when available. throttled_usec is normalized across cgroup versions, and v2 local_throttled_usec can include throttling inherited from ancestors.",
         &[],
@@ -634,8 +763,18 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "power_profile",
+        "Read the current Linux power profile and the available options. Reports a system-wide platform profile if supported, otherwise the common CPU frequency governors across online policies. Reports mixed CPU governors and unsupported hardware explicitly. Read-only.",
+        &[],
+    ),
+    (
+        "audio_devices",
+        "List Linux ALSA playback and capture endpoints, including their device names and card IDs. Reports the preferred endpoint for each direction and whether it is connected. Read-only. Does not open a microphone.",
+        &[],
+    ),
+    (
         "battery_health",
-        "Read Linux system battery health. Report current charge, charging status, maximum capacity relative to design capacity, full and design values with the same unit, cycle count, temperature, and the driver-reported condition. Missing values are null.",
+        "Read Linux system battery health. Includes charge, charging status, full and design capacity in the same unit, maximum capacity relative to design capacity, cycle count, temperature, and reported condition. When available, time_to_empty and time_to_full report estimated seconds and their source. Rates can change with workload. Missing values are null.",
         &[],
     ),
     (
@@ -649,8 +788,13 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_memory_maps",
+        "List virtual memory mappings of a visible Linux process using procfs. Supply a positive decimal PID and cursor 0 for the first page, then copy next_cursor verbatim for subsequent pages. Includes hexadecimal address range, access permissions, file offset, mapped size, device and inode, and the backing path or region name if reported. The size describes virtual address space rather than resident memory. Pages are live, and normal procfs access restrictions apply.",
+        &["pid", "cursor"],
+    ),
+    (
         "process_gpu",
-        "Inspect DRM or KGSL GPU device handles for one Linux PID. Reports per-client GPU memory and engine counters supplied by the driver. A device handle alone does not prove rendering activity. Use mode snapshot or sample for a one-second engine comparison when supported. Start with cursor 0 and follow next_cursor for more clients. Shared memory can appear in more than one client.",
+        "Inspect DRM, KGSL and NVIDIA GPU device handles for one Linux PID. Reports driver-supplied client memory and engine counters and, where available, NVIDIA compute memory for the process. A device handle alone does not prove activity. Use mode snapshot or sample for a one-second engine comparison where supported. Start with cursor 0 and follow next_cursor. Shared memory can appear in more than one client.",
         &["pid", "mode", "cursor"],
     ),
     (
@@ -724,6 +868,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "directory_duplicate_files",
+        "Find groups of nonempty regular files with the same content under an absolute directory, using the desktop account. Returns relative paths, copy counts and duplicate logical bytes. Skips symlinks, other mounts and additional hard links to the same inode. Reports incomplete scans, read errors and skipped mounts. Displays up to three groups and up to four paths per group. Logical bytes are not a physical space estimate.",
+        &["path"],
+    ),
+    (
         "storage_health",
         "Read storage health. Use device all, nvmeN (NVMe controller), mmcblkN (whole eMMC), or a whole SCSI block device such as sda for ATA/SATA, SAS or supported USB bridges. Start with cursor 0 and use next_cursor to page all. SMART may require read permission and smartmontools. Standby and unavailable SMART data are reported separately. NVMe transfer counts use 512000-byte units rounded up and eMMC wear is estimated in ranges. Does not run a self-test.",
         &["device", "cursor"],
@@ -762,6 +911,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "service_logs",
         "Read recent log lines from one Linux service. Supply a service name such as sshd or systemd-journald.service and a line count from 1 to 100. Uses the systemd journal or matches an exact program tag in syslog. Log visibility depends on the current account.",
         &["service", "lines"],
+    ),
+    (
+        "scheduled_tasks",
+        "List configured cron schedules and systemd timers visible to the desktop account. Specify a literal filter or an empty string for all. Reports sources, schedule expressions, timer trigger times, and incomplete coverage. Use to inspect periodic maintenance and backups.",
+        &["filter"],
     ),
     (
         "system_logs",
@@ -812,6 +966,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "list_block_devices",
         "List block devices, sizes, types and mount points.",
         &[],
+    ),
+    (
+        "block_device_topology",
+        "List Linux block devices and partitions, including devices with no direct mount. Reports capacity in bytes, parent disk, backing devices, sector sizes, read-only state, and mount points reported for the same major:minor in the current mount namespace. Use device all, a kernel name, or major:minor. Start with cursor 0 and pass next_cursor to continue.",
+        &["device", "cursor"],
     ),
     ("jq", "Validate and pretty-print JSON input.", &["text"]),
     (
@@ -921,6 +1080,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "host_memory"
                 | "memory_cgroup"
                 | "process_memory_cgroup"
+                | "process_cgroup_limits"
                 | "cpu_cgroup"
                 | "io_cgroup"
                 | "filesystem_usage"
@@ -930,9 +1090,13 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "directory_disk_usage"
                 | "directory_largest_files"
                 | "directory_file_types"
+                | "directory_duplicate_files"
                 | "file_users"
+                | "volume_users"
+                | "resolve_network_location"
                 | "storage_health"
                 | "list_block_devices"
+                | "block_device_topology"
                 | "mount_for_path"
                 | "hardware_sensors"
                 | "list_bmc_controllers"
@@ -943,11 +1107,17 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "desktop_display"
                 | "desktop_device_levels"
                 | "desktop_mouse_settings"
+                | "desktop_mouse_keys"
                 | "desktop_key_repeat"
+                | "desktop_dock"
+                | "desktop_startup_apps"
+                | "system_update_history"
                 | "desktop_language_settings"
                 | "screen_idle"
                 | "thermal_status"
                 | "power_status"
+                | "power_profile"
+                | "audio_devices"
                 | "battery_health"
                 | "kernel_log"
                 | "lsmod"
@@ -959,6 +1129,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "process_identity"
                 | "process_locations"
                 | "process_memory"
+                | "process_memory_maps"
                 | "process_tree"
                 | "process_threads"
                 | "process_sockets"
@@ -973,7 +1144,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
 fn platform_program(name: &str) -> Option<&str> {
     let linux = cfg!(target_os = "linux");
     match name {
-        "list_bmc_controllers" | "bmc_query" => linux.then_some("agenticos-monitor"),
+        "list_bmc_controllers" | "bmc_query" | "scheduled_tasks" => linux.then_some("agenticos-monitor"),
         "bmc_listener_status" | "firewall_status" => linux.then_some(name),
         "host_git_status" | "host_git_history" | "host_git_commit_changes" => linux.then_some("git"),
         "print_queue" | "print_history" => linux.then_some(name),
@@ -983,13 +1154,16 @@ fn platform_program(name: &str) -> Option<&str> {
         "network_ping" => linux.then_some("ping"),
         "network_trace" => linux.then_some("traceroute"),
         "network_tcp" | "network_tls" => linux.then_some(name),
-        "host_name_search" | "host_text_search" | "host_pattern_search" | "host_filtered_search" | "host_archive_list" | "host_font_info" | "host_image_info" | "desktop_display" | "terminal_directory"
+        "host_name_search" | "host_text_search" | "host_pattern_search" | "host_filtered_text_search" | "host_filtered_search" | "host_archive_list" | "host_archive_verify" | "host_table_preview" | "host_font_info" | "host_image_info" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_alarms" | "desktop_windows"
         | "desktop_settings" | "find_settings" | "find_keyboard_shortcuts" | "recent_files" | "desktop_device_levels" | "desktop_language_settings"
-        | "terminal_tabs" | "terminal_layout" | "file_manager_tabs" | "desktop_mouse_settings" | "desktop_key_repeat"
-        | "display_color_filter" | "display_motion" | "display_magnifier" | "host_default_app" | "host_file_tags" | "host_tag_search"
-        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_xattrs"
-        | "network_connections" => linux.then_some(name),
+        | "desktop_startup_apps" | "desktop_dock" | "system_update_history"
+        | "world_time" | "find_world_time_zones" | "desktop_world_clocks"
+        | "terminal_tabs" | "terminal_reopen_status" | "terminal_layout" | "file_manager_tabs" | "saved_file_layout" | "desktop_mouse_settings" | "desktop_mouse_keys" | "desktop_key_repeat"
+        | "display_color_filter" | "display_night_light" | "display_motion" | "display_magnifier" | "host_default_app" | "host_file_tags" | "host_tag_search"
+        | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at"
+        | "desktop_text_position" | "host_file_xattrs" | "host_file_selection_info" | "host_trash_items"
+        | "network_connections" | "local_accounts" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -997,7 +1171,10 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_locations"
         | "process_cgroups"
         | "process_open_files"
+        | "process_file_descriptor"
         | "file_users"
+        | "volume_users"
+        | "resolve_network_location"
         | "process_sockets"
         | "process_deleted_files"
         | "system_pressure"
@@ -1041,6 +1218,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "mount_policy"
         | "memory_cgroup"
         | "process_memory_cgroup"
+        | "process_cgroup_limits"
         | "cpu_cgroup"
         | "io_cgroup"
         | "cgroup_pressure"
@@ -1051,11 +1229,14 @@ fn platform_program(name: &str) -> Option<&str> {
         | "directory_disk_usage"
         | "directory_largest_files"
         | "directory_file_types"
+        | "directory_duplicate_files"
         | "storage_health"
+        | "block_device_topology"
         | "disk_latency"
         | "kvm_status"
         | "task_scheduling"
         | "process_memory"
+        | "process_memory_maps"
         | "process_gpu"
         | "process_tree"
         | "process_status"
@@ -1063,6 +1244,8 @@ fn platform_program(name: &str) -> Option<&str> {
         | "top_io_processes"
         | "top_cpu_processes"
         | "power_status"
+        | "power_profile"
+        | "audio_devices"
         | "battery_health"
         | "network_counters"
         | "network_link_status"
@@ -1085,6 +1268,7 @@ fn program(name: &str) -> Option<&str> {
             Path::new("/proc/self/mountinfo").is_file() && Path::new("/proc/self/fdinfo").is_dir()
         }
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
+        "block_device_topology" => Path::new("/sys/class/block").is_dir(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
         "network_link_status" => Path::new("/sys/class/net").is_dir(),
@@ -1101,12 +1285,15 @@ fn program(name: &str) -> Option<&str> {
         "process_tree" => Path::new("/proc/self/stat").is_file(),
         #[cfg(target_os = "linux")]
         "process_memory" => crate::monitor::process_memory::available(Path::new("/proc")),
+        "process_memory_maps" => Path::new("/proc/self/maps").is_file(),
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
+        "local_accounts" => Path::new("/etc/passwd").is_file() && Path::new("/etc/group").is_file(),
         "process_locations" => Path::new("/proc/self/stat").is_file(),
         "process_cgroups"
         | "process_memory_cgroup"
+        | "process_cgroup_limits"
         | "cpu_cgroup"
         | "io_cgroup"
         | "cgroup_pressure" => Path::new("/proc/self/cgroup").is_file(),
@@ -1115,7 +1302,9 @@ fn program(name: &str) -> Option<&str> {
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
         "sysctl" => Path::new("/proc/sys").is_dir(),
         "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
-        "file_users" => Path::new("/proc/self/fd").is_dir() && executable("agenticos-monitor").is_some(),
+        "process_file_descriptor" => Path::new("/proc/self/fdinfo").is_dir(),
+        "file_users" | "volume_users" => Path::new("/proc/self/fd").is_dir() && executable("agenticos-monitor").is_some(),
+        "resolve_network_location" => Path::new("/proc/self/mountinfo").is_file() && executable("agenticos-monitor").is_some(),
         "process_sockets" => {
             Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/net").is_dir()
         }
@@ -1185,6 +1374,9 @@ pub(super) fn tools() -> &'static [Tool] {
                 }
                 if *n == "host_pattern_search" {
                     tool.params.insert("mode".into(), HOST_PATTERN_MODES.map(str::to_owned).into());
+                }
+                if *n == "host_filtered_text_search" {
+                    tool.params.insert("mode".into(), ["literal", "case-sensitive", "regex", "regex-case-sensitive"].map(str::to_owned).into());
                 }
                 if *n == "host_file_present" {
                     tool.params.insert(
@@ -1571,7 +1763,7 @@ fn host_text_diff(
     command.args(["--files", "--ui", "text-diff-summary", left, right]);
     let deadline = Instant::now() + Duration::from_secs(6);
     let (status, reply) = crate::process::bounded_output(
-        &mut command, &[], stop, 4096, Some(until.map_or(deadline, |end| end.min(deadline))),
+        &mut command, &[], stop, 8192, Some(until.map_or(deadline, |end| end.min(deadline))),
     )?;
     ensure!(status.success(), "文字差異比較程序未完成");
     if let Some(error) = reply.strip_prefix(b"E\t") {
@@ -1644,12 +1836,77 @@ pub(super) fn run(
     run_with_stop(name, args, until, None)
 }
 
+#[cfg(target_os = "linux")]
+fn present_file(
+    args: &BTreeMap<String, String>,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value> {
+    let path = &args["path"];
+    let action = args.get("action").map_or("text-editor", String::as_str);
+    let location = args.get("location");
+    let skipped = |error: &str| json!({
+        "error":error, "execution_state":"not_dispatched", "dispatched":false,
+        "action":action, "path":path,
+    });
+    let unknown = || json!({
+        "error":"desktop_file_request_unconfirmed", "execution_state":"outcome_unknown",
+        "action":action, "path":path,
+    });
+    if !Path::new(path).is_absolute() || path.len() >= libc::PATH_MAX as usize || path.contains('\0') {
+        return Ok(skipped("invalid_absolute_path"));
+    }
+    let location = match location.map(|value| value.parse::<crate::editor_location::EditorLocation>()).transpose() {
+        Ok(value) => value.map(|value| value.to_string()),
+        Err(_) => return Ok(skipped("invalid_text_location")),
+    };
+    let Ok((mut command, _)) = crate::desktop_account::command() else {
+        return Ok(skipped("desktop_account_unavailable"));
+    };
+    command.args(["--open-result", action, path]);
+    if let Some(location) = &location { command.args(["--at", location]); }
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let result = crate::process::bounded_output(
+        &mut command, &[], stop, 64 * 1024,
+        Some(until.map_or(deadline, |end| end.min(deadline))),
+    );
+    Ok(match result {
+        Ok((status, bytes)) if status.success() => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(|reply| {
+                reply["action"] == action && reply["path"] == *path &&
+                reply.get("location").and_then(Value::as_str) == location.as_deref() && (
+                    reply["desktop_acknowledged"] == true
+                    || matches!(reply["error"].as_str(), Some(
+                        "desktop_file_request_not_dispatched" | "desktop_file_request_rejected"
+                        | "desktop_file_request_unconfirmed"
+                    ))
+                )
+            })
+            .unwrap_or_else(unknown),
+        Err(error) if error.is::<crate::process::BeforeSpawn>() => {
+            if crate::status_code(&error) == "interrupted" {
+                skipped("reply_stopped")
+            } else if until.is_some_and(|end| end <= Instant::now()) {
+                skipped("expired")
+            } else {
+                skipped("desktop_file_worker_not_started")
+            }
+        }
+        _ => unknown(),
+    })
+}
+
 pub(super) fn run_with_stop(
     name: &str,
     args: &BTreeMap<String, String>,
     until: Option<Instant>,
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Value> {
+    #[cfg(target_os = "linux")]
+    if matches!(name, "host_file_present" | "host_file_open_at") {
+        return present_file(args, until, stop);
+    }
     let input = args.get("text").map_or("", String::as_str);
     ensure!(input.len() <= MAX_TEXT_BYTES, "輸入文字超過 32 KiB");
     ensure!(
@@ -1845,6 +2102,18 @@ pub(super) fn run_with_stop(
             let report = crate::monitor::service_log::read(&args["service"], lines, until, stop)?;
             return Ok(serde_json::to_value(report)?);
         }
+        #[cfg(target_os = "linux")]
+        "scheduled_tasks" => {
+            let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
+            let (mut command, home) = crate::desktop_account::command_for(&tool)?;
+            command.current_dir(home).args(["scheduled-tasks", "--filter", &args["filter"], "--json"]);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let (status, output) = crate::process::bounded_output(
+                &mut command, &[], stop, 256 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法查詢排程工作");
+            return serde_json::from_slice(&output).context("排程工作回覆無效");
+        }
         "system_logs" => {
             let lines = args["lines"].parse()?;
             let report = crate::monitor::service_log::system(&args["filter"], lines, until, stop)?;
@@ -1889,12 +2158,45 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("滑鼠設定回覆格式不符");
         }
         #[cfg(target_os = "linux")]
+        "desktop_mouse_keys" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--mouse-keys", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
+            ensure!(status.success(), "目前無法取得滑鼠鍵設定");
+            return serde_json::from_slice(&reply).context("滑鼠鍵設定回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
         "desktop_key_repeat" => {
             let (mut command, _) = crate::desktop_account::command()?;
             command.args(["--key-repeat", "--json"]);
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
             ensure!(status.success(), "目前無法取得桌面的鍵盤重複設定");
             return serde_json::from_slice(&reply).context("鍵盤重複設定回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_dock" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--dock", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "目前無法查閱 Dock 釘選的應用程式");
+            return serde_json::from_slice(&reply).context("Dock 應用程式回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_startup_apps" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--startup-apps", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 2048, until)?;
+            ensure!(status.success(), "目前無法取得桌面的啟動應用程式");
+            return serde_json::from_slice(&reply).context("啟動應用程式回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "system_update_history" => {
+            let mut history = crate::update_history::Store::system().read()?;
+            history.attempts.truncate(6);
+            for entry in &mut history.attempts {
+                entry.components.truncate(8);
+            }
+            return Ok(serde_json::to_value(history)?);
         }
         #[cfg(target_os = "linux")]
         "desktop_language_settings" => {
@@ -1911,6 +2213,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
             ensure!(status.success(), "目前無法取得桌面的色彩濾鏡");
             return serde_json::from_slice(&reply).context("色彩濾鏡回覆格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "display_night_light" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--night-light", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
+            ensure!(status.success(), "目前無法取得桌面的夜間暖色設定");
+            return serde_json::from_slice(&reply).context("夜間暖色回覆格式不符");
         }
         #[cfg(target_os = "linux")]
         "display_motion" => {
@@ -1961,6 +2271,28 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("鬧鐘回覆格式不符");
         }
         #[cfg(target_os = "linux")]
+        "world_time" | "find_world_time_zones" | "desktop_world_clocks" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.arg("--world-clock");
+            match name {
+                "world_time" => { command.args(["now", &args["zone"]]); }
+                "find_world_time_zones" => { command.args(["search", &args["query"]]); }
+                _ => { command.arg("list"); }
+            }
+            command.arg("--json");
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 8192, until)?;
+            ensure!(status.success(), "無法查詢世界時鐘。請確認時區名稱或先搜尋可用的時區");
+            return serde_json::from_slice(&reply).context("世界時鐘回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_text_position" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--editor-position", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 65536, until)?;
+            ensure!(status.success(), "目前無法查閱文字編輯器的位置");
+            return serde_json::from_slice(&reply).context("文字編輯器位置回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
         "desktop_windows" => {
             let (mut command, _) = crate::desktop_account::command()?;
             command.args(["--windows", "list", "--all", "--json"]);
@@ -2005,12 +2337,19 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("最近開啟的檔案回覆格式不符");
         }
         #[cfg(target_os = "linux")]
-        "terminal_tabs" => {
+        "terminal_tabs" | "terminal_reopen_status" => {
             let (mut command, _) = crate::desktop_account::command()?;
-            command.args(["--terminal-tabs", "--json"]);
+            let reopen = name == "terminal_reopen_status";
+            command.args(["--terminal-tabs", if reopen { "--status-json" } else { "--json" }]);
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前無法取得終端機分頁");
-            return serde_json::from_slice(&reply).context("終端機分頁格式不符");
+            let report: Value = serde_json::from_slice(&reply).context("終端機分頁格式不符")?;
+            if reopen {
+                let tabs = report["tabs"].as_array().context("終端機分頁格式不符")?;
+                let count = report["recently_closed"].as_u64();
+                return Ok(json!({"recently_closed": count, "can_reopen": count.map(|n| n > 0 && tabs.len() < 8)}));
+            }
+            return Ok(report);
         }
         #[cfg(target_os = "linux")]
         "terminal_layout" => {
@@ -2027,6 +2366,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 280 * 1024, until)?;
             ensure!(status.success(), "目前無法取得檔案管理員分頁");
             return serde_json::from_slice(&reply).context("檔案管理員分頁格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "saved_file_layout" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--file-layout", "show", "--summary-json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "目前無法讀取已儲存的檔案分頁配置");
+            return serde_json::from_slice(&reply).context("檔案分頁配置格式不符");
         }
         #[cfg(target_os = "linux")]
         "screen_idle" => {
@@ -2048,6 +2395,14 @@ pub(super) fn run_with_stop(
         "process_identity" => {
             let report = crate::monitor::process_identity::read(&args["pid"])?;
             return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "local_accounts" => {
+            let target = args["target"].trim();
+            let (mode,name) = target.split_once(' ')
+                .map_or((target,None), |(mode,name)| (mode,Some(name.trim())));
+            let query = crate::monitor::accounts::Query::new(mode,name)?;
+            return Ok(serde_json::to_value(crate::monitor::accounts::read(query)?)?);
         }
         #[cfg(target_os = "linux")]
         "process_locations" => {
@@ -2075,18 +2430,50 @@ pub(super) fn run_with_stop(
             return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
-        "file_users" => {
+        "process_file_descriptor" => {
+            let report = crate::monitor::descriptors::read_detail(&args["pid"], &args["fd"], None)?;
+            return Ok(serde_json::to_value(report)?);
+        }
+        #[cfg(target_os = "linux")]
+        "directory_duplicate_files" => {
             let path = Path::new(&args["path"]);
-            ensure!(path.is_absolute(), "請提供檔案或資料夾的絕對路徑");
+            ensure!(path.is_absolute(), "請提供資料夾的絕對路徑");
             let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
             let (mut command, home) = crate::desktop_account::command_for(&tool)?;
-            command.current_dir(home).arg("file-users").arg(path).arg("--json");
+            command.current_dir(home).arg("disk-duplicates").arg(path).args(["--json", "--agent"]);
+            let deadline = Instant::now() + Duration::from_secs(16);
+            let (status, output) = crate::process::bounded_output(
+                &mut command, &[], stop, 512 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法查詢重複檔案，請確認路徑和存取權限");
+            return serde_json::from_slice(&output).context("重複檔案查詢回覆無效");
+        }
+        #[cfg(target_os = "linux")]
+        "resolve_network_location" => {
+            let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
+            let (mut command, home) = crate::desktop_account::command_for(&tool)?;
+            command.current_dir(home).arg("network-location").arg(&args["address"]).arg("--json");
             let deadline = Instant::now() + Duration::from_secs(5);
             let (status, output) = crate::process::bounded_output(
                 &mut command, &[], stop, 32 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
             )?;
-            ensure!(status.success(), "無法查詢指定檔案，請確認路徑和存取權限");
-            return serde_json::from_slice(&output).context("檔案使用程序回覆無效");
+            ensure!(status.success(), "無法查詢共享資料夾的掛載位置");
+            return serde_json::from_slice(&output).context("網路資料夾的掛載查詢回覆無效");
+        }
+        #[cfg(target_os = "linux")]
+        "file_users" | "volume_users" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請提供檔案或資料夾的絕對路徑");
+            let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
+            let (mut command, home) = crate::desktop_account::command_for(&tool)?;
+            let query = if name == "volume_users" { "volume-users" } else { "file-users" };
+            command.current_dir(home).arg(query).arg(path).arg("--json");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (status, output) = crate::process::bounded_output(
+                &mut command, &[], stop, 32 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法查詢使用程序，請確認路徑和存取權限");
+            return serde_json::from_slice(&output).context("使用程序回覆無效");
         }
         #[cfg(target_os = "linux")]
         "ip_route_get" => {
@@ -2165,29 +2552,61 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("資料夾比較結果格式錯誤");
         }
         #[cfg(target_os = "linux")]
-        "host_archive_list" => {
+        "host_table_preview" => {
             let path = Path::new(&args["path"]);
-            ensure!(path.is_absolute(), "請指定主機上的絕對封存檔路徑");
-            let start = args["start"].parse::<usize>().context("起始索引須為非負整數")?;
-            let revision = &args["revision"];
-            ensure!(revision.len() < 128 && revision.bytes().all(|c| c.is_ascii_hexdigit() || matches!(c, b':' | b'-')), "版本識別碼格式錯誤");
-            ensure!(start == 0 || !revision.is_empty(), "翻頁時請提供上一頁回傳的版本識別碼");
+            ensure!(path.is_absolute(), "請指定 CSV 或 TSV 檔案的絕對路徑");
             let (mut command, _) = crate::desktop_account::command()?;
-            command.args(["--files", "--ui", "archive-list-json"]).arg(path).arg(start.to_string());
-            if !revision.is_empty() { command.arg(revision); }
-            let deadline = Instant::now() + Duration::from_secs(25);
+            command.args(["--files", "--ui", "table-preview"]).arg(path);
+            let deadline = Instant::now() + Duration::from_secs(5);
             let (status, result) = crate::process::bounded_output(
                 &mut command, &[], stop, 64 * 1024,
                 Some(until.map_or(deadline, |end| end.min(deadline))),
             )?;
-            ensure!(status.success(), "封存清單程序未完成");
+            ensure!(status.success(), "表格預覽程序未完成");
             if let Some(error) = result.strip_prefix(b"E\t") {
                 anyhow::bail!("{}", match error {
+                    b"permission\n" => "桌面帳號沒有讀取此檔案的權限",
+                    b"missing\n" => "找不到要預覽的檔案",
+                    b"unsupported\n" => "請指定一般 CSV 或 TSV 檔案",
+                    b"table_invalid\n" => "表格預覽需要有效的 UTF-8 文字",
+                    _ => "無法讀取表格預覽",
+                });
+            }
+            return serde_json::from_slice(&result).context("表格預覽回覆格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "host_archive_list" | "host_archive_verify" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定主機上的絕對封存檔路徑");
+            let verify = name == "host_archive_verify";
+            let (mut command, _) = crate::desktop_account::command()?;
+            if verify {
+                command.args(["--files", "--ui", "archive-test"]).arg(path);
+            } else {
+                let start = args["start"].parse::<usize>().context("起始索引須為非負整數")?;
+                let revision = &args["revision"];
+                ensure!(revision.len() < 128 && revision.bytes().all(|c| c.is_ascii_hexdigit() || matches!(c, b':' | b'-')), "版本識別碼格式錯誤");
+                ensure!(start == 0 || !revision.is_empty(), "翻頁時請提供上一頁回傳的版本識別碼");
+                command.args(["--files", "--ui", "archive-list-json"]).arg(path).arg(start.to_string());
+                if !revision.is_empty() { command.arg(revision); }
+            }
+            let deadline = Instant::now() + Duration::from_secs(if verify { 120 } else { 25 });
+            let (status, result) = crate::process::bounded_output(
+                &mut command, &[], stop, 64 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "封存檔查詢程序未完成");
+            if let Some(error) = result.strip_prefix(b"E\t") {
+                anyhow::bail!("{}", match error {
+                    b"changed\n" if verify => "封存檔在驗證期間已變更，請重新驗證",
                     b"changed\n" => "封存檔已變更，請從第一頁重新讀取",
                     b"permission\n" => "桌面帳號沒有讀取封存檔的權限",
                     b"missing\n" => "找不到封存檔",
                     b"archive_unsupported\n" => "封存格式不支援",
                     b"archive_limit\n" => "封存檔超過大小或項目上限",
+                    b"archive_password\n" if verify => "封存檔需密碼，無法完成驗證",
+                    b"archive_invalid\n" if verify => "封存檔的結構、資料長度或校驗值有誤",
+                    _ if verify => "無法完成封存檔驗證",
                     _ => "無法讀取封存清單",
                 });
             }
@@ -2252,6 +2671,37 @@ pub(super) fn run_with_stop(
             return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
+        "host_file_selection_info" => {
+            let input = &args["paths_json"];
+            ensure!(input.len() <= MAX_TEXT_BYTES, "路徑清單超過 32 KiB");
+            let paths: Vec<String> = serde_json::from_str(input).context("請提供 JSON 路徑字串陣列")?;
+            ensure!(
+                (1..=1024).contains(&paths.len())
+                    && paths.iter().all(|path| Path::new(path).is_absolute() && !path.contains('\0')),
+                "請提供 1 至 1,024 個有效的 Linux 絕對路徑"
+            );
+            let (mut command, home) = crate::desktop_account::command()?;
+            command.current_dir(home).args(["--files", "selection-info-json", "--"]).args(paths);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (status, result) = crate::process::bounded_output(
+                &mut command, &[], stop, 4096, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法讀取檔案選取摘要");
+            return serde_json::from_slice(&result).context("檔案選取摘要格式無效");
+        }
+        #[cfg(target_os = "linux")]
+        "host_trash_items" => {
+            let start = args["start"].parse::<usize>().context("起始位置須為非負整數")?;
+            let (mut command, home) = crate::desktop_account::command()?;
+            command.current_dir(home).args(["--files", "trash-list-json"]).arg(start.to_string());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (status, result) = crate::process::bounded_output(
+                &mut command, &[], stop, 512 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法讀取垃圾桶清單");
+            return serde_json::from_slice(&result).context("垃圾桶清單格式無效");
+        }
+        #[cfg(target_os = "linux")]
         "host_rename_undo_status" => {
             let path = Path::new(&args["path"]);
             ensure!(path.is_absolute(), "請指定主機上的絕對資料夾路徑");
@@ -2275,7 +2725,7 @@ pub(super) fn run_with_stop(
             return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
-        "host_file_open_info" | "host_file_present" => {
+        "host_file_open_info" => {
             let path = Path::new(&args["path"]);
             ensure!(
                 path.is_absolute() && args["path"].len() < libc::PATH_MAX as usize
@@ -2283,30 +2733,14 @@ pub(super) fn run_with_stop(
                 "請指定有效的主機絕對路徑"
             );
             let (mut command, _) = crate::desktop_account::command()?;
-            let present = name == "host_file_present";
-            if present {
-                command.args(["--open-result", args["action"].as_str()]).arg(path);
-            } else {
-                command.args(["--files", "open-handlers"]).arg(path);
-            }
+            command.args(["--files", "open-handlers"]).arg(path);
             let deadline = Instant::now() + Duration::from_secs(12);
-            let result = crate::process::bounded_output(
+            let (status, result) = crate::process::bounded_output(
                 &mut command, &[], stop, 64 * 1024,
                 Some(until.map_or(deadline, |end| end.min(deadline))),
-            );
-            if !present {
-                let (status, result) = result?;
-                ensure!(status.success(), "無法查詢程式，請確認指定項目是桌面帳號可讀的一般檔案");
-                return Ok(serde_json::from_slice(&result)?);
-            }
-            return match result {
-                Ok((status, bytes)) if status.success() => Ok(serde_json::from_slice(&bytes)
-                    .unwrap_or_else(|_| json!({"error":"desktop_file_request_unconfirmed",
-                                               "execution_state":"outcome_unknown"}))),
-                Err(error) if crate::status_code(&error) == "stopped_before_dispatch" => Err(error),
-                _ => Ok(json!({"error":"desktop_file_request_unconfirmed",
-                              "execution_state":"outcome_unknown"})),
-            };
+            )?;
+            ensure!(status.success(), "無法查詢程式，請確認指定項目是桌面帳號可讀的一般檔案");
+            return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
         "host_file_tags" => {
@@ -2319,13 +2753,15 @@ pub(super) fn run_with_stop(
             return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
-        "host_name_search" | "host_text_search" | "host_pattern_search" | "host_filtered_search" | "host_tag_search" => {
+        "host_name_search" | "host_text_search" | "host_pattern_search" | "host_filtered_text_search" | "host_filtered_search" | "host_tag_search" => {
             let location = &args["path"];
             let path = Path::new(location);
             let home = name == "host_name_search" && location == "~";
-            let pattern_mode = if name == "host_pattern_search" { args["mode"].as_str() } else { "" };
+            let uses_mode = matches!(name, "host_pattern_search" | "host_filtered_text_search");
+            let pattern_mode = if uses_mode { args["mode"].as_str() } else { "" };
             let flags: &[&str] = match pattern_mode {
-                "" if name != "host_pattern_search" => &[],
+                "" if !uses_mode => &[],
+                "literal" if name == "host_filtered_text_search" => &[],
                 "case-sensitive" => &["--case-sensitive"],
                 "regex" => &["--regex"],
                 "regex-case-sensitive" => &["--regex", "--case-sensitive"],
@@ -2357,6 +2793,11 @@ pub(super) fn run_with_stop(
                 command.arg(operation).arg(path);
             }
             command.arg(query).args(flags);
+            if name == "host_filtered_text_search" {
+                let filter = args["filter"].trim();
+                ensure!(!filter.is_empty() && filter.len() <= 1024 && !filter.chars().any(char::is_control), "請輸入單行檔案搜尋條件");
+                command.arg("--filter").arg(filter);
+            }
             let deadline = Instant::now() + Duration::from_secs(16);
             let (status, result) = crate::process::bounded_output(
                 &mut command,
@@ -2562,6 +3003,9 @@ pub(super) fn run_with_stop(
         "process_memory" => {
             cmd.args(["process-memory", positive_pid(&args["pid"])?, "--json"]);
         }
+        "process_memory_maps" => {
+            cmd.args(["process-maps", positive_pid(&args["pid"])?, &args["cursor"], "--json"]);
+        }
         "process_gpu" => {
             let cursor = args["cursor"].as_str();
             ensure!(
@@ -2610,6 +3054,9 @@ pub(super) fn run_with_stop(
         }
         "process_memory_cgroup" => {
             cmd.args(["memory-cgroup", positive_pid(&args["pid"])?, "--json"]);
+        }
+        "process_cgroup_limits" => {
+            cmd.args(["cgroups", positive_pid(&args["pid"])?, "--limits", "--json"]);
         }
         "cpu_cgroup" => {
             cmd.args(["cpu-cgroup", "--json"]);
@@ -2680,6 +3127,12 @@ pub(super) fn run_with_stop(
         }
         "power_status" => {
             cmd.arg("power");
+        }
+        "power_profile" => {
+            cmd.args(["power-profile", "--json"]);
+        }
+        "audio_devices" => {
+            cmd.args(["audio-devices", "--json"]);
         }
         "battery_health" => {
             cmd.args(["power", "--health", "--json"]);
@@ -2800,6 +3253,10 @@ pub(super) fn run_with_stop(
         "disk_latency" => {
             cmd.args(["disk-latency", &args["device"], "--json"]);
         }
+        "block_device_topology" => {
+            let cursor = args["cursor"].parse::<usize>().context("磁碟裝置分頁位置無效")?;
+            cmd.args(["block-devices", &args["device"], &cursor.to_string(), "--json"]);
+        }
         "storage_health" => {
             let cursor = args["cursor"]
                 .parse::<usize>()
@@ -2858,6 +3315,13 @@ pub(super) fn run_with_stop(
     }
     if name == "process_status" && !status.success() {
         anyhow::bail!("無法讀取指定 PID 的基本程序狀態，請確認程序仍在執行且有讀取權限。");
+    }
+    if name == "process_cgroup_limits" {
+        ensure!(
+            status.success(),
+            "無法查詢指定 PID 的控制群組限制，請確認程序仍在執行且可讀取。"
+        );
+        return serde_json::from_slice(&out).context("控制群組限制的回覆格式無效");
     }
     ensure!(
         status.success()
@@ -2996,6 +3460,19 @@ mod tests {
         Ok(())
     }
 
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+    fn process_cgroup_limits_requires_a_positive_pid_and_can_run_in_a_plan() {
+        let tool = "process_cgroup_limits";
+        assert!(plan_diagnostic(tool));
+        for pid in ["--help", "0", "-1"] {
+            let args = BTreeMap::from([("pid".to_owned(), pid.to_owned())]);
+            let error = run(tool, &args, None).unwrap_err();
+            assert_eq!(error.to_string(), "PID 必須是正整數");
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

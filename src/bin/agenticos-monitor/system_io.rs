@@ -451,7 +451,7 @@ impl BlockCounters {
     }
 }
 
-fn proc_table(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn proc_table(path: &Path) -> io::Result<Vec<u8>> {
     // procfs 不提供表格長度，先留 4 KiB 以免從幾十個位元組逐次擴充。
     let mut bytes = Vec::with_capacity(4096);
     fs::File::open(path)?.read_to_end(&mut bytes)?;
@@ -517,25 +517,53 @@ impl DiskCounters {
         counts
     }
 }
-struct MountEntry<'a> {
-    id: &'a [u8],
+fn mount_field_separator(byte: &u8) -> bool { *byte == b' ' }
+
+pub(super) struct MountEntry<'a> {
+    pub(super) id: &'a [u8],
     #[cfg(target_os = "linux")]
     parent: &'a [u8],
-    device: &'a [u8],
-    path: &'a [u8],
+    pub(super) device: &'a [u8],
+    #[cfg(target_os = "linux")]
+    pub(super) root: &'a [u8],
+    pub(super) path: &'a [u8],
     options: &'a [u8],
-    kind: &'a [u8],
-    source: &'a [u8],
+    tags: std::slice::Split<'a, u8, fn(&u8) -> bool>,
+    pub(super) kind: &'a [u8],
+    pub(super) source: &'a [u8],
+    super_options: &'a [u8],
 }
 
-fn mount_entries(table: &[u8]) -> impl Iterator<Item = MountEntry<'_>> {
-    table.split(|&b| b == b'\n').filter_map(|line| {
-        let mut fields = line.split(|&b| b == b' ');
+#[derive(Default)]
+pub(super) struct MountPropagation {
+    pub(super) peer_group: Option<u64>,
+    pub(super) master_group: Option<u64>,
+    pub(super) propagate_from: Option<u64>,
+    unbindable: bool,
+}
+
+impl MountPropagation {
+    pub(super) fn mode(&self) -> &'static str {
+        match (self.unbindable, self.peer_group.is_some(), self.master_group.is_some()) {
+            (true, _, _) => "unbindable",
+            (_, true, true) => "shared+slave",
+            (_, true, false) => "shared",
+            (_, false, true) => "slave",
+            _ => "private",
+        }
+    }
+}
+
+impl<'a> MountEntry<'a> {
+    pub(super) fn parse(line: &'a [u8]) -> Option<Self> {
+        let mut fields = line.split(mount_field_separator as fn(&u8) -> bool);
         let id = fields.next()?;
         let _parent = fields.next()?;
         let device = fields.next()?;
-        let path = fields.nth(1)?;
+        let _root = fields.next()?;
+        let path = fields.next()?;
         let options = fields.next()?;
+        let tags = fields.clone();
         if !fields.any(|field| field == b"-") {
             return None;
         }
@@ -544,12 +572,67 @@ fn mount_entries(table: &[u8]) -> impl Iterator<Item = MountEntry<'_>> {
             #[cfg(target_os = "linux")]
             parent: _parent,
             device,
+            #[cfg(target_os = "linux")]
+            root: _root,
             path,
             options,
+            tags,
             kind: fields.next()?,
             source: fields.next()?,
+            super_options: fields.next()?,
         })
-    })
+    }
+
+    pub(super) fn read_only_modes(&self) -> (Option<bool>, Option<bool>) {
+        let mode = |options: &[u8]| {
+            options.split(|&b| b == b',').find_map(|item| match item {
+                b"ro" => Some(true),
+                b"rw" => Some(false),
+                _ => None,
+            })
+        };
+        (mode(self.options), mode(self.super_options))
+    }
+
+    pub(super) fn propagation(&self) -> Result<MountPropagation> {
+        let mut tags = MountPropagation::default();
+        for field in self.tags.clone().take_while(|field| *field != b"-") {
+            if field == b"unbindable" {
+                tags.unbindable = true;
+            }
+            let Some(separator) = field.iter().position(|&b| b == b':') else { continue };
+            let target = match &field[..separator] {
+                b"shared" => &mut tags.peer_group,
+                b"master" => &mut tags.master_group,
+                b"propagate_from" => &mut tags.propagate_from,
+                _ => continue,
+            };
+            *target = Some(std::str::from_utf8(&field[separator + 1..])?.parse()
+                .context("mountinfo 傳播群組 ID 無效")?);
+        }
+        Ok(tags)
+    }
+}
+
+pub(super) fn mount_entries(table: &[u8]) -> impl Iterator<Item = MountEntry<'_>> {
+    table.split(|&b| b == b'\n').filter_map(MountEntry::parse)
+}
+
+fn write_disk_access(out: &mut impl Write, entry: &MountEntry<'_>) -> io::Result<()> {
+    let (mount, filesystem) = entry.read_only_modes();
+    let effective = match (mount, filesystem) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    let mode = |value| match value {
+        Some(true) => "ro",
+        Some(false) => "rw",
+        None => "unknown",
+    };
+    let propagation = entry.propagation().map_or("unknown", |tags| tags.mode());
+    writeln!(out, "M\taccess\t\t{}\t\tmount_policy\t{}\t{}\t{propagation}",
+        mode(effective), mode(mount), mode(filesystem))
 }
 
 #[cfg(target_os = "linux")]
@@ -773,21 +856,12 @@ fn disks(
 ) -> Result<()> {
     let mounts = proc_table(Path::new("/proc/self/mountinfo"))?;
     let mut entries = Vec::new();
-    for MountEntry {
-        id,
-        device: dev,
-        path,
-        options,
-        kind,
-        source: src,
-        ..
-    } in mount_entries(&mounts)
-    {
-        let device = String::from_utf8_lossy(dev);
-        let kind = String::from_utf8_lossy(kind);
-        if path != b"/"
+    for entry in mount_entries(&mounts) {
+        let device = String::from_utf8_lossy(entry.device);
+        let kind = String::from_utf8_lossy(entry.kind);
+        if entry.path != b"/"
             && device.starts_with("0:")
-            && !src.starts_with(b"/dev/")
+            && !entry.source.starts_with(b"/dev/")
             && !matches!(
                 &*kind,
                 "overlay" | "nfs" | "nfs4" | "cifs" | "smb3" | "zfs" | "9p" | "virtiofs"
@@ -796,7 +870,7 @@ fn disks(
         {
             continue;
         }
-        entries.push((unescape(path), device, kind, id, src, options));
+        entries.push((unescape(entry.path), device, kind, entry));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let next = counters
@@ -815,7 +889,7 @@ fn disks(
                 Path::new("/proc/diskstats"),
             )
         });
-    for (mount, dev, kind, id, src, options) in entries {
+    for (mount, dev, kind, entry) in entries {
         let data = filesystem_stats(OsStr::from_bytes(&mount))
             .as_ref()
             .map(FilesystemCapacity::from_stats)
@@ -840,24 +914,16 @@ fn disks(
         let activity = after.map(|sample| disk_activity_values(before, sample, elapsed));
         group(
             out,
-            &String::from_utf8_lossy(id),
+            &String::from_utf8_lossy(entry.id),
             &label,
             &summary,
             opens_in_files,
             activity.as_ref().map_or(&[], |values| values.as_slice()),
         )?;
         field(out, "mount", &label)?;
-        field(out, "device", &String::from_utf8_lossy(&unescape(src)))?;
+        field(out, "device", &String::from_utf8_lossy(&unescape(entry.source)))?;
         field(out, "fs", &kind)?;
-        field(
-            out,
-            "access",
-            if options.split(|&b| b == b',').any(|v| v == b"ro") {
-                "ro"
-            } else {
-                "rw"
-            },
-        )?;
+        write_disk_access(out, &entry)?;
         write_disk_capacity(out, &data)?;
         let (read, write) = rates(
             before.and_then(BlockCounters::bytes).as_ref(),
@@ -1255,6 +1321,25 @@ mod tests {
             (overflow.total, overflow.used, overflow.free),
             (None, None, Some(8192))
         );
+    }
+
+    #[test]
+    fn disk_access_reports_both_mount_modes_and_propagation_in_one_record() -> Result<()> {
+        for (options, tags, filesystem, expected) in [
+            ("ro,nosuid", "shared:7", "rw,errors=remount-ro", "ro\t\tmount_policy\tro\trw\tshared"),
+            ("rw", "master:9", "ro", "ro\t\tmount_policy\trw\tro\tslave"),
+            ("rw", "shared:7 master:9 future:unknown", "rw", "rw\t\tmount_policy\trw\trw\tshared+slave"),
+            ("rw", "unbindable", "rw", "rw\t\tmount_policy\trw\trw\tunbindable"),
+            ("rw", "", "rw", "rw\t\tmount_policy\trw\trw\tprivate"),
+            ("rw", "shared:invalid", "errors=remount-ro", "unknown\t\tmount_policy\trw\tunknown\tunknown"),
+        ] {
+            let line = format!("42 1 8:1 / /mnt {options} {tags} - ext4 /dev/x {filesystem}");
+            let entry = MountEntry::parse(line.as_bytes()).context("缺少掛載資料")?;
+            let mut out = Vec::new();
+            write_disk_access(&mut out, &entry)?;
+            assert_eq!(String::from_utf8(out)?, format!("M\taccess\t\t{expected}\n"));
+        }
+        Ok(())
     }
 
     #[test]

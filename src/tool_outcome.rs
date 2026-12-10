@@ -94,16 +94,59 @@ pub(crate) fn interrupted_before_dispatch(record: &Observation) -> bool {
         })
 }
 
+// 前景檔案查詢可重新取得讀值。這份清單只用於回覆中斷後的核對。
+pub(crate) fn local_file_inspection(name: &str) -> bool {
+    matches!(
+        name,
+        "host_file_stat"
+            | "host_file_sha256"
+            | "host_file_compare"
+            | "host_text_diff"
+            | "host_directory_compare"
+            | "host_file_selection_info"
+            | "host_archive_list"
+            | "host_archive_verify"
+            | "host_font_info"
+            | "host_image_info"
+            | "host_name_search"
+            | "host_text_search"
+            | "host_pattern_search"
+            | "host_filtered_text_search"
+            | "host_filtered_search"
+    )
+}
+
+fn interrupted_cli_read(record: &Observation) -> bool {
+    #[derive(Deserialize)]
+    struct Dispatch<'a> {
+        error: &'a str,
+        #[serde(default)]
+        read_only: bool,
+    }
+    record.namespace() == Some("cli")
+        && serde_json::from_str::<Dispatch<'_>>(&record.result).is_ok_and(|dispatch| {
+            // 舊版只標註背景診斷工具。可依本機檔案查詢的名稱辨認舊紀錄。
+            dispatch.error == "cli_result_not_recorded"
+                && (dispatch.read_only || local_file_inspection(&record.name))
+        })
+}
+
 pub(crate) struct Unresolved<'a> {
     index: usize,
     record: &'a Observation,
     status: ToolOutcome,
 }
 
+impl<'a> Unresolved<'a> {
+    pub(crate) fn receipt(&self) -> (&'a Observation, ToolOutcome) {
+        (self.record, self.status)
+    }
+}
+
 pub(crate) fn unresolved<'a>(
     records: impl Iterator<Item = &'a Observation>,
 ) -> Vec<Unresolved<'a>> {
-    let mut pending = BTreeMap::new();
+    let mut pending = BTreeMap::<_, Unresolved<'_>>::new();
     for (index, record) in records.enumerate() {
         // arguments 含命名空間與正規化參數。不同目標的成功不能清除原操作的失敗。
         let status = ToolOutcome::of(record);
@@ -116,13 +159,8 @@ pub(crate) fn unresolved<'a>(
                 previous.remove();
             }
             (ToolOutcome::Returned, Entry::Occupied(previous))
-                if matches!(
-                    previous.get(),
-                    Unresolved {
-                        status: ToolOutcome::Failed | ToolOutcome::NotDispatched,
-                        ..
-                    }
-                ) =>
+                if matches!(previous.get().status, ToolOutcome::Failed | ToolOutcome::NotDispatched)
+                    || interrupted_cli_read(previous.get().record) =>
             {
                 previous.remove();
             }
@@ -150,8 +188,15 @@ pub(crate) fn unresolved<'a>(
         }
     }
     let mut remaining: Vec<_> = pending.into_values().collect();
-    // 簡短摘要要優先保留曾派送的操作。
-    remaining.sort_unstable_by_key(|entry| (entry.status == ToolOutcome::NotDispatched, entry.index));
+    // 先確認可能已生效的操作，再檢查失敗與從未派送的項目。
+    remaining.sort_unstable_by_key(|entry| {
+        let priority = match entry.status {
+            ToolOutcome::Unknown => 0,
+            ToolOutcome::Failed => 1,
+            _ => 2,
+        };
+        (priority, entry.index)
+    });
     remaining
 }
 
@@ -176,7 +221,7 @@ pub(crate) fn review_prompt(pending: &[Unresolved<'_>], current_run: &str) -> St
         ""
     };
     let remaining = if pending.len() > 8 {
-        " If tools are available, find additional receipts with list_tool_results using cursors such as outcome_unknown:current:0 for this answer or failed:latest:0 for the latest saved question."
+        " If tools are available, find additional receipts for this question using list_tool_results with outcome_unknown:turn:0, failed:turn:0, or not_dispatched:turn:0."
     } else {
         ""
     };
@@ -282,5 +327,22 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(review_note(&pending, "zh-TW"), "\n\n> 工具執行紀錄 · 未派送 1");
         assert!(unresolved([&queued, &invalid, &retry_result].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn fresh_reads_resolve_missing_cli_results_for_the_same_target_only() {
+        let mut missing = observation("old", "/first",
+            r#"{"error":"cli_result_not_recorded","execution_state":"outcome_unknown","read_only":true}"#);
+        missing.name = "directory_disk_usage".into();
+        missing.arguments = r#"cli {"path":"/first"}"#.into();
+        let mut fresh = missing.clone();
+        fresh.call = "fresh".into();
+        fresh.result = r#"{"bytes":512}"#.into();
+        let mut other = fresh.clone();
+        other.arguments = r#"cli {"path":"/second"}"#.into();
+        assert_eq!(unresolved([&missing, &other].into_iter()).len(), 1);
+        assert!(unresolved([&missing, &fresh].into_iter()).is_empty());
+        missing.result = r#"{"error":"cli_result_not_recorded","execution_state":"outcome_unknown","read_only":false}"#.into();
+        assert_eq!(unresolved([&missing, &fresh].into_iter()).len(), 1);
     }
 }

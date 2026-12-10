@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "audio-control.h"
+#include "media/audio-route.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -21,6 +22,19 @@ static bool have_volume;
 static bool subscribed;
 static int sampled_volume = -1;
 static uint64_t sample_deadline;
+static uint64_t route_deadline;
+static int selected_card = -1;
+
+void linux_volume_refresh_route(void) {
+  struct AudioOutput output;
+  int card = audio_output_selected(&output) ? (int)output.card : -1;
+  if (card == selected_card) return;
+  selected_card = card;
+  if (mixer >= 0) close(mixer);
+  mixer = -1;
+  sampled_volume = -1;
+  sample_deadline = 0;
+}
 static bool add_control(const char *name,long limit,bool mute_switch,unsigned register_mask){
   if(count==MAX_CONTROLS)return false;
   struct Control c={.mute_switch=mute_switch,.register_mask=register_mask};
@@ -84,18 +98,21 @@ static bool apply(int percent){
 static bool connect_mixer(void){
   if(mixer>=0)return true;
   if(access("/dev/snd", F_OK)<0)return false;
-  static const char *const stems[]={"Master","Speaker","PCM","Headphone"};
-  for(int card=0;card<8;card++){
+  static const char *const stems[]={"Master","Speaker","PCM","Headphone","Front","Headset"};
+  int first = selected_card < 0 ? 0 : selected_card;
+  int end = selected_card < 0 ? 8 : selected_card+1;
+  for(int card=first;card<end;card++){
     char path[64];snprintf(path,sizeof path,"/dev/snd/controlC%d",card);
     mixer=open(path,O_RDWR|O_CLOEXEC|O_NONBLOCK);if(mixer<0)continue;
     count=0;have_volume=false;
-    if(!profile()){
+    if(card != 0 || !profile()){
       count=0;
       for(unsigned i=0;i<sizeof stems/sizeof *stems;i++){
         char name[44];snprintf(name,sizeof name,"%s Playback Volume",stems[i]);
         if(!add_control(name,-1,false,0))continue;
         snprintf(name,sizeof name,"%s Playback Switch",stems[i]);add_control(name,1,true,0);break;
       }
+      if (!have_volume) add_control("Master Volume",-1,false,0);
     }
     if(have_volume)break;
     close(mixer);mixer=-1;
@@ -134,6 +151,10 @@ int linux_volume(void){
   return connect_mixer() ? linux_volume_status() : -1;
 }
 int linux_volume_sample(uint64_t now) {
+  if (now >= route_deadline) {
+    linux_volume_refresh_route();
+    route_deadline = now + 2000;
+  }
   if (!connect_mixer()) return -1;
   if (subscribed) {
     struct pollfd p = {.fd=mixer, .events=POLLIN};

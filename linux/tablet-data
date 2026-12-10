@@ -24,4 +24,10 @@ if ! grep -qs " $data " /proc/mounts; then
     blkid /dev/disk/by-partlabel/userdata | grep -q 'LABEL="AGENTICDEV"'
     mount -t ext4 -o nosuid,nodev /dev/disk/by-partlabel/userdata "$data"
 fi
+# 先掛載大容量程式目錄，再啟動桌面。初次建置及救援仍可使用根分割區上的程式。
+desktop="$data/system/desktop"
+if [ ! -L "$desktop" ] && [ -x "$desktop/agenticos" ] && [ -x "$desktop/agenticos-desktop" ] &&
+        ! grep -qs ' /opt/agenticos ' /proc/mounts; then
+    mount -o bind "$desktop" /opt/agenticos
+fi
 if [ -s "$data/last-clock" ] && [ "$(date +%s)" -lt "$(cat "$data/last-clock")" ]; then date -u -s "@$(cat "$data/last-clock")" >/dev/null; fi

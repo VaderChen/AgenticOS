@@ -8,11 +8,15 @@
 #include "collection.h"
 #include "controls.h"
 #include "power.h"
+#include "power-profile-view.h"
+#include "audio-devices-view.h"
 #include "screen-idle.h"
+#include "startup-apps.h"
 #include "display-color.h"
 #include "display-motion.h"
 #include "mouse-settings.h"
 #include "key-repeat.h"
+#include "mouse-keys.h"
 #include "magnifier.h"
 #include "clock-timer.h"
 #include "input-text.h"
@@ -59,6 +63,7 @@
 #include "notification-view.h"
 #include "browser/client.h"
 #include "surface.h"
+#include "wallpaper.h"
 #include "screenshot.h"
 #include "windows.h"
 #include <arpa/inet.h>
@@ -77,6 +82,8 @@ static bool wifi_editing(void) { return wifi_focus==WIFI_SSID || wifi_focus==WIF
 static char local_account[33];
 static bool local_administrator;
 static struct ControlRect mail_account_button(int w) { return (struct ControlRect){22,149,w-44,36}; }
+static struct ControlRect local_accounts_button(int w) { return control_quick_button(w-59,24); }
+static bool local_accounts_focused;
 static char ssid[WIFI_NAME_BYTES], pass[65], notice[100];
 static bool keyboard_shown, shifted, symbols;
 enum { MOD_CTRL = 3, MOD_COMMAND = 12, MOD_SHIFT = 48, MOD_ALT = 192 };
@@ -100,10 +107,11 @@ struct ContextPanel {
 };
 static struct {
   bool open, title, files, folder, favorite, trash, open_with, terminal_font, git_status, print;
-  bool terminal_tab, group_selection, link_target;
+  bool terminal_tab, file_tab, group_selection, link_target, folder_transfer, paste_link;
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
+  struct ChatTraceTarget trace;
   unsigned group;
   int parent, folder_edge, width, height;
 } context;
@@ -111,14 +119,15 @@ static void open_terminal_font_menu(int x,int y,int w,int h);
 static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20,
-       WINDOW_TILE_SUBMENU = FOLDER_MENU_GROUPS, TERMINAL_MARK_SUBMENU, BROWSER_TOOLS_SUBMENU };
+       WINDOW_TILE_SUBMENU = FOLDER_MENU_GROUPS, TERMINAL_MARK_SUBMENU, BROWSER_TOOLS_SUBMENU,
+       TERMINAL_CLEAR_SUBMENU };
 static const struct { enum WindowPlacement placement; unsigned title; const char *shortcut; } window_tiles[] = {
   {WINDOW_LEFT,T_window_tile_left,"Ctrl+Super+←"}, {WINDOW_RIGHT,T_window_tile_right,"Ctrl+Super+→"},
   {WINDOW_TOP_LEFT,T_window_tile_top_left,"Ctrl+Super+1"}, {WINDOW_TOP_RIGHT,T_window_tile_top_right,"Ctrl+Super+2"},
   {WINDOW_BOTTOM_LEFT,T_window_tile_bottom_left,"Ctrl+Super+3"},
   {WINDOW_BOTTOM_RIGHT,T_window_tile_bottom_right,"Ctrl+Super+4"},
 };
-enum { TERMINAL_CONTEXT_MARKS = 4, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
+enum { TERMINAL_CONTEXT_CLEAR = 4, TERMINAL_CONTEXT_MARKS, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
        TERMINAL_CONTEXT_EXPORT_SELECTION, TERMINAL_CONTEXT_LAYOUT_SAVE,
        TERMINAL_CONTEXT_LAYOUT_OPEN, TERMINAL_CONTEXT_RENAME_TAB };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
@@ -126,30 +135,38 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
   [FOLDER_NEW_FILE]=T_files_new_file,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
+  [FOLDER_COPY_TO]=T_files_copy_to,[FOLDER_MOVE_TO]=T_files_move_to,
   [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_DUPLICATE]=T_files_duplicate,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
   [FOLDER_PASTE_KEEP_BOTH]=T_files_paste_keep_both,
+  [FOLDER_PASTE_LINK]=T_files_paste_link,
   [FOLDER_GIT_STATUS]=T_git_status,
   [FOLDER_SYMLINK]=T_files_create_symlink,
   [FOLDER_ZIP_PACK]=T_files_zip_pack,
   [FOLDER_TRASH]=T_files_send_to_trash,[FOLDER_EMPTY_TRASH]=T_files_empty_trash,[FOLDER_UNMOUNT]=T_files_unmount,
+  [FOLDER_VOLUME_USERS]=T_files_volume_users_title,
 };
 static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_PARENT]=IC_UP,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
   [FOLDER_TERMINAL]=IC_CONSOLE,[FOLDER_SEARCH]=IC_SEARCH,[FOLDER_REFRESH]=IC_RELOAD,[FOLDER_NEW_FILE]=IC_FILE,
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,[FOLDER_DUPLICATE]=IC_COPY,
+  [FOLDER_COPY_TO]=IC_COPY,[FOLDER_MOVE_TO]=IC_CUT,
   [FOLDER_PASTE_KEEP_BOTH]=IC_PASTE,
+  [FOLDER_PASTE_LINK]=IC_LINK,
   [FOLDER_SYMLINK]=IC_LINK,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
   [FOLDER_GIT_STATUS]=IC_BRANCH,
   [FOLDER_EMPTY_TRASH]=IC_DELETE,[FOLDER_UNMOUNT]=IC_EJECT,
+  [FOLDER_VOLUME_USERS]=IC_MONITOR,
 };
 static const unsigned group_captions[FOLDER_MENU_GROUPS] = {
   [FOLDER_MENU_NAVIGATE]=T_files_menu_navigate,[FOLDER_MENU_CREATE]=T_files_menu_create,
   [FOLDER_MENU_CLIPBOARD]=T_files_menu_clipboard,[FOLDER_MENU_MORE]=T_files_menu_more,
+  [FOLDER_MENU_TRANSFER]=T_files_menu_transfer,
 };
 static const enum Icon group_icons[FOLDER_MENU_GROUPS] = {
   [FOLDER_MENU_NAVIGATE]=IC_OPEN,[FOLDER_MENU_CREATE]=IC_ADD,
   [FOLDER_MENU_CLIPBOARD]=IC_PASTE,[FOLDER_MENU_MORE]=IC_APPS,
+  [FOLDER_MENU_TRANSFER]=IC_FOLDER,
 };
 static unsigned folder_caption(enum FolderAction action) {
   if (action == FOLDER_TOGGLE) return files_folder_expanded() ? T_files_collapse_folder : T_files_expand_folder;
@@ -165,6 +182,7 @@ static int folder_action_group(enum FolderAction action) {
 static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_PASTE_KEEP_BOTH]=T_files_paste_keep_both,
+  [FILE_PASTE_LINK]=T_files_paste_link,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,[FILE_SYMLINK]=T_files_create_symlink,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_SELECT_INVERT]=T_files_select_invert,[FILE_SELECT_NONE]=T_files_select_none,
@@ -173,10 +191,13 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_RESTORE]=T_files_restore,[FILE_OPEN_WITH]=T_files_open_with,
   [FILE_GIT_STATUS]=T_git_status,[FILE_PRINT]=T_print_send,[FILE_GROUP_SELECTION]=T_files_group_selection,
   [FILE_SHOW_LINK_TARGET]=T_files_show_link_target,
+  [FILE_RESTORE_TO]=T_files_restore_to,
+  [FILE_COPY_TO]=T_files_copy_to,[FILE_MOVE_TO]=T_files_move_to,
 };
-static const enum FileAction trash_actions[] = {FILE_RESTORE, FILE_INFO, FILE_SELECT_ALL, FILE_SELECT_INVERT, FILE_SELECT_NONE};
+static const enum FileAction trash_actions[] = {FILE_RESTORE, FILE_RESTORE_TO, FILE_INFO, FILE_SELECT_ALL, FILE_SELECT_INVERT, FILE_SELECT_NONE};
 static int file_context_rows(void) {
-  return FILE_RESTORE-!context.favorite+context.open_with+context.print+context.group_selection+context.link_target;
+  return FILE_RESTORE-!context.favorite+context.open_with+context.print+context.group_selection+context.link_target+
+         2*context.folder_transfer+context.paste_link;
 }
 static enum FileAction context_file_action(int row) {
   if (context.trash) return trash_actions[row];
@@ -197,24 +218,41 @@ static enum FileAction context_file_action(int row) {
     if (!row) return FILE_PRINT;
     --row;
   }
+  if (context.folder_transfer && row >= FILE_PASTE) {
+    if (row == FILE_PASTE) return FILE_COPY_TO;
+    if (row == FILE_PASTE+1) return FILE_MOVE_TO;
+    row -= 2;
+  }
+  if (context.paste_link && row > FILE_PASTE_KEEP_BOTH) {
+    if (row == FILE_PASTE_KEEP_BOTH+1) return FILE_PASTE_LINK;
+    --row;
+  }
   return (enum FileAction)row;
 }
 static bool context_file_icon(int row,enum Icon *icon) {
   if (!context.files) return false;
   switch (context_file_action(row)) {
-  case FILE_GROUP_SELECTION: *icon=IC_FOLDER; return true;
+  case FILE_GROUP_SELECTION: case FILE_RESTORE_TO: *icon=IC_FOLDER; return true;
   case FILE_GIT_STATUS: *icon=IC_BRANCH; return true;
   case FILE_PRINT: *icon=IC_PRINTER; return true;
-  case FILE_SHOW_LINK_TARGET: *icon=IC_LINK; return true;
+  case FILE_SHOW_LINK_TARGET: case FILE_PASTE_LINK: *icon=IC_LINK; return true;
+  case FILE_COPY_TO: *icon=IC_COPY; return true;
+  case FILE_MOVE_TO: *icon=IC_CUT; return true;
   default: return false;
   }
 }
 static bool terminal_mark_child(const struct ContextPanel *panel) {
   return panel == &context.child && context.group == TERMINAL_MARK_SUBMENU;
 }
-static bool terminal_mark_parent(const struct ContextPanel *panel,int row) {
-  return panel == &context.root && !context.title && !context.terminal_font &&
-      context.target == WIN_TERMINAL && row == TERMINAL_CONTEXT_MARKS;
+static bool terminal_clear_child(const struct ContextPanel *panel) {
+  return panel == &context.child && context.group == TERMINAL_CLEAR_SUBMENU;
+}
+static unsigned terminal_context_submenu(const struct ContextPanel *panel,int row) {
+  if (panel != &context.root || context.title || context.terminal_font || context.target != WIN_TERMINAL)
+    return 0;
+  if (row == TERMINAL_CONTEXT_MARKS) return TERMINAL_MARK_SUBMENU;
+  if (row == TERMINAL_CONTEXT_CLEAR) return TERMINAL_CLEAR_SUBMENU;
+  return 0;
 }
 static int context_window_actions(void) {
   return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
@@ -223,8 +261,11 @@ static bool browser_tools_child(const struct ContextPanel *panel) {
   return panel == &context.child && context.group == BROWSER_TOOLS_SUBMENU;
 }
 static int context_rows(const struct ContextPanel *panel) {
+  if (context.trace.message) return 1;
+  if (context.file_tab) return FILE_TAB_ACTIONS;
   if (context.terminal_font) return TERMINAL_FONT_ACTIONS;
   if (terminal_mark_child(panel)) return TERMINAL_MARK_ACTIONS;
+  if (terminal_clear_child(panel)) return TERMINAL_CLEAR_ACTIONS;
   if (browser_tools_child(panel)) return BROWSER_ACTIONS;
   if (panel == &context.child) return context.title ? (int)(sizeof window_tiles/sizeof *window_tiles)
                                                    : context.menu.group_count[context.group];
@@ -262,7 +303,8 @@ static struct ScrollBar context_bar(const struct ContextPanel *panel) {
 static char wifi_state[96], battery[24], clock_value[32];
 static char battery_status[40];
 static int display_volume = -1;
-static bool volume_mute_focused;
+enum VolumeFocus { VOLUME_SLIDER, VOLUME_MUTE, VOLUME_DEVICES, VOLUME_FOCUS_COUNT };
+static enum VolumeFocus volume_focus;
 static bool wifi_ready, wifi_joining;
 static int signal_db, signal_bars;
 static struct NetworkStatus network;
@@ -281,8 +323,9 @@ static bool refresh_network(bool details) {
 static bool first_wifi;
 static int display_brightness = -1, brightness_offset = -1, pending_brightness = -1;
 enum DisplayPage { DISPLAY_MAIN, DISPLAY_IDLE_SETTINGS, DISPLAY_COLORS, DISPLAY_MAGNIFIER_PAGE,
-                   DISPLAY_MOTION_PAGE, DISPLAY_NIGHT_LIGHT_PAGE };
-enum DisplayAction { DISPLAY_SLEEP, DISPLAY_FILTERS, DISPLAY_IDLE, DISPLAY_MAGNIFIER, DISPLAY_MOTION, DISPLAY_NIGHT_LIGHT,
+                   DISPLAY_MOTION_PAGE, DISPLAY_NIGHT_LIGHT_PAGE, DISPLAY_TEXT_PAGE, DISPLAY_WALLPAPER_PAGE };
+enum DisplayAction { DISPLAY_SLEEP, DISPLAY_FILTERS, DISPLAY_IDLE, DISPLAY_MAGNIFIER, DISPLAY_MOTION,
+                     DISPLAY_NIGHT_LIGHT, DISPLAY_TEXT, DISPLAY_WALLPAPER,
                      DISPLAY_ACTION_COUNT, DISPLAY_BRIGHTNESS = DISPLAY_ACTION_COUNT,
                      DISPLAY_GRAPHICS_RETRY, DISPLAY_FOCUS_COUNT };
 static enum DisplayPage display_page;
@@ -290,6 +333,7 @@ static unsigned display_focus = DISPLAY_IDLE;
 static int speech_rate = 100, speech_offset = -1;
 static struct OptionFocus { enum WinId panel; unsigned row; } option_focus = {WIN_NONE,0};
 static unsigned long usage[3];
+static char usage_model[256];
 
 static bool has_usage;
 static struct {
@@ -300,7 +344,12 @@ static struct {
   bool valid, draft;
 } conversation_context;
 static struct PromptUsage latest_usage, total_usage;
-static bool show_total_usage;
+static struct {
+  bool valid;
+  char model[64], backend[8], first[21], prompt[16], generation[16];
+} inference_usage;
+enum UsageTab { USAGE_LATEST, USAGE_TOTAL, USAGE_INFERENCE, USAGE_TAB_COUNT };
+static enum UsageTab usage_selected;
 static bool wifi_query_scanning, wifi_service_scanning;
 static void wifi_event(enum WifiQueryEvent event,const char *entry) {
   wifi_nearby_event(event,entry);
@@ -315,6 +364,7 @@ static void usage_request(const char *draft) {
   conversation_context.valid = false;
   conversation_context.recalled = 0;
   latest_usage.valid = total_usage.valid = false;
+  inference_usage.valid = false;
   conversation_context.deadline = hal.millis()+8000;
   char query[DESKTOP_EDIT_BYTES+32];
   snprintf(query,sizeof query,"v1\t%u\t%s",conversation_context.serial,draft);
@@ -327,8 +377,14 @@ void linux_usage_resync(void) {
   if (usage_panel->open && !usage_panel->minimized) usage_request("");
   else {
     latest_usage.valid = total_usage.valid = false;
+    inference_usage.valid = false;
     ++conversation_context.serial;
   }
+}
+
+void linux_usage_model_frame(const char *model) {
+  snprintf(usage_model,sizeof usage_model,"%s",model);
+  linux_usage_resync();
 }
 
 void linux_usage_frame(const char *text) {
@@ -379,6 +435,25 @@ bool linux_prompt_usage_read(const char *text,struct PromptUsage *out) {
 }
 
 void linux_prompt_usage_frame(const char *text) {
+  if (!strncmp(text,"performance-v1\t",15)) {
+    unsigned serial;
+    int end = 0;
+    char model[64], backend[8], first[21], prompt[16], generation[16];
+    if (sscanf(text+15,"%u\t%63[A-Za-z0-9._-]\t%7[a-z-]\t%20[0-9-]\t%15[0-9.-]\t%15[0-9.-]%n",
+               &serial,model,backend,first,prompt,generation,&end) != 6 ||
+        !end || text[15+end] || !serial || serial != conversation_context.serial ||
+        !conversation_context.valid ||
+        (strcmp(backend,"-") && strcmp(backend,"cpu") && strcmp(backend,"vulkan") && strcmp(backend,"cuda")))
+      return;
+    strcpy(inference_usage.model,model);
+    strcpy(inference_usage.backend,backend);
+    strcpy(inference_usage.first,first);
+    strcpy(inference_usage.prompt,prompt);
+    strcpy(inference_usage.generation,generation);
+    inference_usage.valid = true;
+    desktop_invalidate();
+    return;
+  }
   if (!strncmp(text,"recall-v1\t",10)) {
     unsigned serial, count;
     int end = 0;
@@ -403,7 +478,7 @@ void linux_prompt_usage_frame(const char *text) {
 }
 
 static struct ControlRect usage_refresh_button(int w) {
-  return (struct ControlRect){w-57,128,34,30};
+  return (struct ControlRect){w-57,167,34,27};
 }
 
 static void usage_value(int y,int right,unsigned title,const char *value) {
@@ -412,22 +487,48 @@ static void usage_value(int y,int right,unsigned title,const char *value) {
   label(number,y,value,INK,1,right);
 }
 
-static struct ControlRect usage_tab(int w,bool total) {
-  int half = (w-36)/2;
-  return (struct ControlRect){total ? 20+half : 16,302,half,26};
+static struct ControlRect usage_tab(int w,enum UsageTab tab) {
+  int width = (w-40)/USAGE_TAB_COUNT;
+  return (struct ControlRect){16+(width+4)*tab,302,width,26};
+}
+
+static void draw_inference_usage(int right) {
+  if (!inference_usage.valid) {
+    label(22,337,tr(T_inference_usage_unavailable),DIM,1,right);
+    return;
+  }
+  const char *const fields[] = {inference_usage.first,inference_usage.prompt,inference_usage.generation};
+  const unsigned labels[] = {T_inference_usage_first,T_inference_usage_prompt,T_inference_usage_generation};
+  char value[36];
+  for (int i=0;i<3;++i) {
+    if (!strcmp(fields[i],"-")) snprintf(value,sizeof value,"—");
+    else snprintf(value,sizeof value,"%s %s",fields[i],i == 0 ? "ms" : "token/s");
+    usage_value(330+i*21,right,labels[i],value);
+  }
+  const char *backend = !strcmp(inference_usage.backend,"cpu") ? "CPU" :
+                        !strcmp(inference_usage.backend,"vulkan") ? "Vulkan" :
+                        !strcmp(inference_usage.backend,"cuda") ? "CUDA" : "";
+  char caption[84];
+  snprintf(caption,sizeof caption,"%s%s%s",inference_usage.model,*backend ? " · " : "",backend);
+  label(22,391,caption,DIM,1,right);
 }
 
 static void draw_prompt_usage(int w) {
   int right = w-24;
-  control_card(10,298,w-20,106);
-  for (int i=0;i<2;++i) {
-    struct ControlRect tab = usage_tab(w,i != 0);
-    bool selected = show_total_usage == (i != 0);
+  control_card(10,298,w-20,112);
+  const unsigned titles[] = {T_prompt_usage_latest,T_prompt_usage_total,T_inference_usage_tab};
+  for (enum UsageTab i=USAGE_LATEST;i<USAGE_TAB_COUNT;++i) {
+    struct ControlRect tab = usage_tab(w,i);
+    bool selected = usage_selected == i;
     control_row(tab.x,tab.y,tab.w,tab.h,selected);
-    row_label(tab.x,tab.y,tab.w,tab.h,tr(i ? T_prompt_usage_total : T_prompt_usage_latest),INK,1,true);
+    row_label(tab.x,tab.y,tab.w,tab.h,tr(titles[i]),INK,1,true);
   }
-  const struct PromptUsage *reading = show_total_usage ? &total_usage : &latest_usage;
-  linux_prompt_usage_rows(reading,331,right,show_total_usage ? T_prompt_usage_no_total : T_prompt_usage_unavailable);
+  if (usage_selected == USAGE_INFERENCE) {
+    draw_inference_usage(right);
+  } else {
+    bool total = usage_selected == USAGE_TOTAL;
+    linux_prompt_usage_rows(total ? &total_usage : &latest_usage,331,right,total ? T_prompt_usage_no_total : T_prompt_usage_unavailable);
+  }
 }
 
 void linux_prompt_usage_rows(const struct PromptUsage *reading,int y,int right,unsigned unavailable) {
@@ -450,50 +551,53 @@ void linux_prompt_usage_rows(const struct PromptUsage *reading,int y,int right,u
 }
 
 static void draw_usage(int w) {
-  draw_prompt_usage(w);
-  control_card(10,9,w-20,108);
+  int right = w-24;
+  control_card(10,9,w-20,54);
+  label(22,17,tr(T_usage_current_model),DIM,1,right);
+  label(22,38,*usage_model ? usage_model : tr(T_provider_unset),INK,1,right);
+  control_card(10,71,w-20,83);
   const unsigned labels[] = {T_thread_total,T_agent_total,T_tool_total};
   for (int i=0; i<3; ++i) {
     char number[24] = "—";
     if (has_usage) snprintf(number,sizeof number,"%lu",usage[i]);
-    int y = 21+i*30, right = w-24;
+    int y = 81+i*23;
     label(22,y,tr(labels[i]),DIM,1,right-90);
     label(right-text_width(number),y,number,INK,1,right);
   }
-  control_card(10,124,w-20,166);
+  draw_prompt_usage(w);
+  control_card(10,162,w-20,128);
   struct ControlRect refresh = usage_refresh_button(w);
-  label(22,136,tr(T_context_title),INK,1,refresh.x-27);
+  label(22,173,tr(T_context_title),INK,1,refresh.x-27);
   control_icon_action(refresh,IC_RELOAD,T_hardware_refresh,false);
   if (conversation_context.deadline) {
-    linux_activity(refresh.x-25,135,ACCENT);
-    label(22,171,tr(T_monitor_loading),DIM,1,w-24);
+    linux_activity(refresh.x-25,172,ACCENT);
+    label(22,201,tr(T_monitor_loading),DIM,1,right);
     return;
   }
   if (!conversation_context.valid) {
-    label(22,171,tr(T_context_unavailable),DIM,1,w-24);
+    label(22,201,tr(T_context_unavailable),DIM,1,right);
     return;
   }
   char value[72];
-  int right = w-24;
   snprintf(value,sizeof value,"%lu / %lu",conversation_context.retained,conversation_context.history);
   int number = right-text_width(value);
-  label(22,166,tr(T_context_history),DIM,1,number-8);
-  label(number,166,value,INK,1,right);
+  label(22,198,tr(T_context_history),DIM,1,number-8);
+  label(number,198,value,INK,1,right);
   snprintf(value,sizeof value,"%.1f / %.1f",conversation_context.bytes/1024.,conversation_context.budget/1024.);
   number = right-text_width(value);
-  label(22,194,tr(T_context_bytes),DIM,1,number-8);
-  label(number,194,value,INK,1,right);
+  label(22,220,tr(T_context_bytes),DIM,1,number-8);
+  label(number,220,value,INK,1,right);
   int track = w-46;
   int used = conversation_context.bytes >= conversation_context.budget ? track :
     (int)((double)track*conversation_context.bytes/conversation_context.budget);
-  rounded(22,222,track,7,3,LINE);
-  if (used > 0) rounded(22,222,used,7,3,ACCENT);
-  label(22,241,tr(conversation_context.draft ? T_context_draft : T_context_saved),DIM,1,right);
+  rounded(22,241,track,6,3,LINE);
+  if (used > 0) rounded(22,241,used,6,3,ACCENT);
+  label(22,251,tr(conversation_context.draft ? T_context_draft : T_context_saved),DIM,1,right);
   if (conversation_context.recalled) {
     snprintf(value,sizeof value,"%u",conversation_context.recalled);
-    usage_value(264,right,T_context_recalled,value);
+    usage_value(271,right,T_context_recalled,value);
   } else if (conversation_context.retained < conversation_context.history)
-    label(22,264,tr(T_context_older),DIM,1,right);
+    label(22,271,tr(T_context_older),DIM,1,right);
 }
 
 void linux_wifi_open(void) {
@@ -558,6 +662,7 @@ static bool config_save(void) {
   return true;
 }
 static void character(char c) {
+  if (windows_desktop_showing()) return;
   input_caret_reset();
   if (window_focus() == WIN_SETTINGS && shell_settings_port_editor()) { shell_settings_port_character(c); return; }
   if (window_focus()==WIN_CALCULATOR) { calculator_character(c); return; }
@@ -608,7 +713,7 @@ static void remember_setup(void) {
   if (f)
     fclose(f);
 }
-static void keyboard_hide(void) {
+void keyboard_hide(void) {
   keyboard_shown = false;
   shifted = symbols = false;
 }
@@ -630,6 +735,7 @@ static void join_wifi(void) {
   keyboard_hide();
 }
 static void keyboard_accept(void) {
+  if (windows_desktop_showing()) { keyboard_hide(); return; }
   enum WinId focus = window_focus();
   if (focus == WIN_SETTINGS && shell_settings_port_editor()) {
     shell_settings_key(KEY_ENTER,true,false);
@@ -672,6 +778,9 @@ static void keyboard_accept(void) {
   } else if (focus == WIN_MONITOR && monitor_search_editor()) {
     if (desktop_commit_input()) return;
     monitor_accept_search();
+  } else if (focus == WIN_HARDWARE && hardware_search_editor()) {
+    if (desktop_commit_input()) return;
+    hardware_accept_search();
   } else if (focus == WIN_TOOL_LOG && tool_log_editor()) {
     tool_log_end_search();
   } else if (focus == WIN_APPS && app_search_editor()) {
@@ -746,7 +855,11 @@ static void prepare_search_panel(void) {
 }
 void linux_open_conversation_search(void) {
   prepare_search_panel();
-  quick_launch_open_conversations();
+  quick_launch_open_conversations(false);
+}
+void linux_open_pending_reply_search(void) {
+  prepare_search_panel();
+  quick_launch_open_conversations(true);
 }
 void linux_open_settings_search(void) {
   prepare_search_panel();
@@ -779,7 +892,10 @@ void linux_open_panel(enum WinId id) {
     return;
   }
   keyboard_hide();
-  if (id == WIN_ACCOUNT) screen_local_account(local_account,sizeof local_account,&local_administrator);
+  if (id == WIN_ACCOUNT) {
+    local_accounts_focused = false;
+    screen_local_account(local_account,sizeof local_account,&local_administrator);
+  }
   if (id == WIN_WIFI) {
     linux_wifi_open();
     return;
@@ -787,8 +903,12 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_TEXT_EDITOR) { text_editor_show(); return; }
   if (id == WIN_MEMORY) { memory_view_open(); return; }
   if (id == WIN_POWER_ACTIONS) power_panel_open();
+  if (id == WIN_POWER_PROFILE && !window_get(id)->open) power_profile_open();
+  if (id == WIN_AUDIO_DEVICES && !window_get(id)->open) audio_devices_open();
   if (id == WIN_MOUSE && !window_get(id)->open) mouse_settings_panel_open();
+  if (id == WIN_MOUSE_KEYS && !window_get(id)->open) mouse_keys_panel_open();
   if (id == WIN_KEY_REPEAT && !window_get(id)->open) key_repeat_panel_open();
+  if (id == WIN_STARTUP_APPS && !window_get(id)->open) startup_apps_panel_open();
   if (id==WIN_MONITOR) monitor_open();
   if (id == WIN_HARDWARE) hardware_open();
   if (id == WIN_FILES) files_open();
@@ -807,8 +927,10 @@ void linux_open_panel(enum WinId id) {
     usage_request(desktop_conversation_draft());
   }
   if (id == WIN_VOLUME) {
-    if (!window_get(id)->open) volume_mute_focused = false;
+    linux_volume_refresh_route();
     display_volume = linux_volume();
+    if (!window_get(id)->open)
+      volume_focus = display_volume >= 0 ? VOLUME_SLIDER : VOLUME_DEVICES;
   }
   if (id == WIN_DISPLAY) {
     display_brightness = linux_brightness();
@@ -1005,6 +1127,12 @@ static void display_action(unsigned choice) {
   } else if (choice == DISPLAY_NIGHT_LIGHT) {
     display_page = DISPLAY_NIGHT_LIGHT_PAGE;
     night_light_panel_open();
+  } else if (choice == DISPLAY_TEXT) {
+    display_page = DISPLAY_TEXT_PAGE;
+    display_text_panel_open();
+  } else if (choice == DISPLAY_WALLPAPER) {
+    display_page = DISPLAY_WALLPAPER_PAGE;
+    wallpaper_panel_open();
   } else if (choice == DISPLAY_GRAPHICS_RETRY) {
     linux_retry_graphics();
     return;
@@ -1030,7 +1158,13 @@ bool linux_open_display_idle(void) { return open_display_page(DISPLAY_IDLE); }
 bool linux_open_display_colors(void) { return open_display_page(DISPLAY_FILTERS); }
 bool linux_open_display_magnifier(void) { return open_display_page(DISPLAY_MAGNIFIER); }
 bool linux_open_display_motion(void) { return open_display_page(DISPLAY_MOTION); }
+bool linux_open_display_text(void) { return open_display_page(DISPLAY_TEXT); }
 bool linux_open_night_light(void) { return open_display_page(DISPLAY_NIGHT_LIGHT); }
+bool linux_open_wallpaper(void) { return open_display_page(DISPLAY_WALLPAPER); }
+bool linux_wallpaper_settings_visible(void) {
+  return display_page == DISPLAY_WALLPAPER_PAGE &&
+         (window_content_visible(WIN_DISPLAY) || file_picker_belongs_to(WIN_DISPLAY));
+}
 static void draw_brightness(int w) {
   label(16, 10, tr(T_brightness), INK, 1, w - 66);
   if (display_brightness < 0) {
@@ -1064,7 +1198,7 @@ static void drag_brightness_to(int x, int w) {
 static void apply_pending_brightness(void) {
   if (pending_brightness < 0)
     return;
-  if (!linux_set_brightness(pending_brightness)) {
+  if (!linux_set_brightness(pending_brightness,brightness_offset < 0)) {
     display_brightness = linux_brightness();
     brightness_offset = -1;
     desktop_invalidate();
@@ -1089,7 +1223,7 @@ size_t linux_device_levels_request(const char *request,char *reply,size_t capaci
       if (level < (brightness ? 1 : 0) || level > 100) error = "invalid";
       else if (brightness) {
         if (linux_brightness() < 0) error = "unavailable";
-        else if (!linux_set_brightness(level)) error = "failed";
+        else if (!linux_set_brightness(level,true)) error = "failed";
         else {
           /* 此次操作比手勢尚未提交的值新。 */
           pending_brightness = brightness_offset = -1;
@@ -1127,25 +1261,28 @@ static int level_key_value(unsigned key,int current,int minimum) {
   default: return -1;
   }
 }
-static bool volume_key(unsigned key,bool down) {
+static bool volume_key(unsigned key,bool down,bool shift) {
   switch (key) {
   case KEY_ESCAPE:
     if (down) window_close(WIN_VOLUME);
     return true;
   case KEY_TAB:
-    if (down && display_volume >= 0) {
-      volume_mute_focused = !volume_mute_focused;
+    if (down) {
+      volume_focus = display_volume < 0 ? VOLUME_DEVICES :
+        (volume_focus+(shift ? VOLUME_FOCUS_COUNT-1 : 1))%VOLUME_FOCUS_COUNT;
       desktop_invalidate();
     }
     return true;
   case KEY_SPACE: case KEY_ENTER: case KEY_KP_ENTER:
-    if (down && volume_mute_focused && display_volume >= 0) {
+    if (down && (volume_focus == VOLUME_DEVICES || display_volume < 0))
+      linux_open_panel(WIN_AUDIO_DEVICES);
+    else if (down && volume_focus == VOLUME_MUTE) {
       linux_volume_mute();
       refresh_desktop_volume();
     }
     return true;
   case KEY_HOME: case KEY_END: case KEY_LEFT: case KEY_RIGHT: case KEY_UP: case KEY_DOWN:
-    if (down && !volume_mute_focused) {
+    if (down && volume_focus == VOLUME_SLIDER) {
       int current = linux_volume_status();
       int level = level_key_value(key,current,0);
       if (level >= 0 && level != current) linux_volume_set(level);
@@ -1340,16 +1477,20 @@ static void wifi_setup_key(unsigned key,bool shift) {
 static struct ControlRect volume_mute_button(void) {
   return (struct ControlRect){12,40,44,44};
 }
-static struct ControlRect battery_health_button(int h) {
-  return (struct ControlRect){16,h-45,40,36};
-}
+static struct ControlRect volume_devices_button(int w) { return control_quick_button(w-52,8); }
+static struct ControlRect battery_health_button(void) { return control_quick_button(16,8); }
+static struct ControlRect battery_profile_button(void) { return control_quick_button(62,8); }
 static const struct ControlRect network_back_box = {8,4,40,36};
 
 static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
+  if (id == WIN_STARTUP_APPS) { startup_apps_panel_draw(w); return; }
+  if (id == WIN_POWER_PROFILE) { power_profile_draw(w,h); return; }
+  if (id == WIN_AUDIO_DEVICES) { audio_devices_draw(w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
   if (id == WIN_COLOR_METER) { color_meter_draw(w,h); return; }
   if (id == WIN_FILES) { files_draw(w,h,context.folder && linux_context_menu_active()); return; }
+  if (id == WIN_FILE_TRANSFERS) { files_transfers_draw(w,h); return; }
   if (id == WIN_VIDEO) { video_view_draw(w,h); return; }
   if (id == WIN_MEDIA) { media_view_draw(w,h); return; }
   if (id == WIN_VNC_SHARE) { vnc_share_draw(w); return; }
@@ -1372,7 +1513,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_OTA) { ota_view_draw(w,h); return; }
   if (id == WIN_INSTALL) { install_view_draw(w,h); return; }
   if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
-  if (id == WIN_HARDWARE) { hardware_draw(w, h); return; }
+  if (id == WIN_HARDWARE) { hardware_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_GIT_STATUS) { git_view_draw(w,h); return; }
   if (id == WIN_PRINT) { print_view_draw(w,h); return; }
   if(id==WIN_MONITOR){monitor_draw(w,h);return;}
@@ -1457,14 +1598,18 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (option_panel(id)) {
     option_content(id,w,h);
   } else if (id == WIN_ACCOUNT) {
+    bool focused = window_focus() == id;
     control_card(12,10,w-24,64);
     linux_icon(IC_ACCOUNT,25,31,22,ACCENT,0);
-    label(57,20,tr(local_administrator ? T_setup_local_admin : T_account_local),DIM,1,w-20);
-    label(57,45,*local_account ? local_account : tr(T_account_local_missing),INK,1,w-20);
+    struct ControlRect local = local_accounts_button(w);
+    label(57,20,tr(local_administrator ? T_setup_local_admin : T_account_local),DIM,1,local.x-7);
+    label(57,45,*local_account ? local_account : tr(T_account_local_missing),INK,1,local.x-7);
+    control_icon_action(local,IC_OPEN,T_local_accounts_title,focused && local_accounts_focused);
     control_card(12,82,w-24,123);
     label(23,92,tr(T_account_service_access),DIM,1,w-20);
     label(23,116,"Gmail · iCloud Mail · IMAP / SMTP",INK,1,w-20);
     struct ControlRect mail = mail_account_button(w);
+    if (focused && !local_accounts_focused) control_focus_outline(mail);
     control_action(mail.x,mail.y,mail.w,IC_ACCOUNT,tr(T_mail_account_settings),false);
     control_card(12,213,w-24,64);
     label(23,224,"Google · Microsoft · Apple",INK,1,w-20);
@@ -1482,18 +1627,22 @@ static void window_content(enum WinId id, int w, int h) {
       console_draw(w + SIDE, h + 65, reading);
   } else if (id == WIN_MOUSE) {
     mouse_settings_panel_draw(w,window_focus() == WIN_MOUSE);
+  } else if (id == WIN_MOUSE_KEYS) {
+    mouse_keys_panel_draw(w,window_focus() == WIN_MOUSE_KEYS);
   } else if (id == WIN_KEY_REPEAT) {
     key_repeat_panel_draw(w,window_focus() == WIN_KEY_REPEAT);
   } else if(id==WIN_VOLUME){
     int volume=display_volume;
-    if(volume<0){label(16,25,tr(T_audio_missing),DIM,1,w-12);return;}
-    char percent[12];snprintf(percent,sizeof percent,"%d%%",volume);
-    label(w-72,13,percent,INK,1,w-12);
-    struct ControlRect mute = volume_mute_button();
     bool focused = window_focus() == WIN_VOLUME;
-    if (focused && !volume_mute_focused) control_field(62,46,w-78,34,true);
-    label(16,13,tr(T_volume_mute),INK,1,w-76);
-    control_switch(mute,volume == 0,focused && volume_mute_focused);
+    struct ControlRect devices = volume_devices_button(w);
+    control_icon_action(devices,IC_VOICE,T_audio_devices,focused && (volume_focus == VOLUME_DEVICES || volume < 0));
+    if(volume<0){row_label(16,8,devices.x-24,36,tr(T_audio_missing),DIM,1,false);return;}
+    char percent[12];snprintf(percent,sizeof percent,"%d%%",volume);
+    row_label(devices.x-64,8,60,36,percent,INK,1,true);
+    struct ControlRect mute = volume_mute_button();
+    if (focused && volume_focus == VOLUME_SLIDER) control_field(62,46,w-78,34,true);
+    label(16,13,tr(T_volume_mute),INK,1,devices.x-64);
+    control_switch(mute,volume == 0,focused && volume_focus == VOLUME_MUTE);
     control_hint(mute,volume ? T_volume_mute : T_volume_unmute);
     int left=70,track=w-left-26,knob=left+track*volume/100;
     rounded(left,60,track,6,3,LINE);
@@ -1505,10 +1654,14 @@ static void window_content(enum WinId id, int w, int h) {
     if (display_page == DISPLAY_MAGNIFIER_PAGE) { magnifier_panel_draw(w); return; }
     if (display_page == DISPLAY_MOTION_PAGE) { display_motion_panel_draw(w); return; }
     if (display_page == DISPLAY_NIGHT_LIGHT_PAGE) { night_light_panel_draw(w,window_focus()==id); return; }
+    if (display_page == DISPLAY_TEXT_PAGE) { display_text_panel_draw(w,window_focus()==id); return; }
+    if (display_page == DISPLAY_WALLPAPER_PAGE) { wallpaper_panel_draw(w,window_focus()==id); return; }
     draw_brightness(w);
     static const unsigned captions[] = {T_screen_off,T_display_color_filters,T_screen_idle_settings,
-                                        T_display_magnifier,T_display_motion,T_night_light};
-    static const enum Icon icons[] = {IC_DISPLAY,IC_COLOR_METER,IC_TIME,IC_SEARCH,IC_WAVEFORM,IC_NIGHT_LIGHT};
+                                        T_display_magnifier,T_display_motion,T_night_light,T_display_text_size,
+                                        T_wallpaper_title};
+    static const enum Icon icons[] = {IC_DISPLAY,IC_COLOR_METER,IC_TIME,IC_SEARCH,IC_WAVEFORM,IC_NIGHT_LIGHT,
+                                     IC_CHARACTERS,IC_IMAGE};
     for (unsigned i = 0; i < DISPLAY_ACTION_COUNT; ++i) {
       struct ControlRect r = display_button(i,w);
       if (i == display_focus && window_focus() == WIN_DISPLAY)
@@ -1521,14 +1674,28 @@ static void window_content(enum WinId id, int w, int h) {
     label(16, 132, tr(linux_has_power_key() ? T_wake_key : T_wake_input), DIM, 1, w - 12);
     display_info_draw(w,window_focus() == WIN_DISPLAY && display_focus == DISPLAY_GRAPHICS_RETRY);
   } else if (id == WIN_POWER) {
-    label(16, 18, tr(T_power_level), DIM, 1, w - 12);
-    label(178, 18, *battery ? battery : tr(T_unknown), INK, 2, w - 8);
-    label(16, 68, tr(T_power_state), DIM, 1, w - 12);
-    label(178,68,tr(monitor_battery_status_label(battery_status)),INK,1,w-8);
-    control_icon_action(battery_health_button(h),IC_BATTERY,T_battery_health,false);
-  } else if (id == WIN_TIME) clock_timer_draw(w,h);
+    control_icon_action(battery_health_button(),IC_BATTERY,T_battery_health,false);
+    control_icon_action(battery_profile_button(),IC_POWER,T_power_profile_title,false);
+    label(16, 58, tr(T_power_level), DIM, 1, w - 12);
+    label(178, 58, *battery ? battery : tr(T_unknown), INK, 2, w - 8);
+    label(16, 99, tr(T_power_state), DIM, 1, w - 12);
+    label(178,99,tr(monitor_battery_status_label(battery_status)),INK,1,w-8);
+    unsigned estimate_label = !strcmp(battery_status,"Charging") ? T_battery_time_to_full :
+                              !strcmp(battery_status,"Discharging") ? T_battery_time_to_empty : 0;
+    if (estimate_label && h >= 174) {
+      bool loading;
+      const char *estimate = linux_battery_estimate_text(&loading);
+      const char *value = *estimate ? estimate : "—";
+      int value_x = w-16-text_width(value);
+      label(16,138,tr(estimate_label),DIM,1,loading ? w-46 : value_x-8);
+      if (loading) linux_activity(w-37,133,ACCENT);
+      else label(value_x,138,value,INK,1,w-12);
+    }
+  } else if (id == WIN_TIME) clock_timer_draw(w,keyboard_content_height(id,h));
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_POWER_PROFILE) { power_profile_tap(x,y,w,h); return; }
+  if (id == WIN_AUDIO_DEVICES) { audio_devices_tap(x,y,w,h); return; }
   if (id == WIN_CALCULATOR) { calculator_tap(x,y,w,h); return; }
   if (id == WIN_REPLY_QUESTION) {
     reply_question_tap(x,y,w,keyboard_content_height(id,h));
@@ -1537,7 +1704,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   }
   if (id == WIN_DOCK) { shell_dock_settings_tap(x,y,w); return; }
   if (id == WIN_TIME) {
-    clock_timer_tap(x,y,w,h);
+    clock_timer_tap(x,y,w,keyboard_content_height(id,h));
     if (!clock_timer_editor()) keyboard_hide();
     return;
   }
@@ -1566,7 +1733,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
   if (id == WIN_PROVIDER) { provider_tap(x,y,w,h); return; }
   if (id == WIN_ACCOUNT) {
-    if (control_contains(mail_account_button(w),x,y)) app_view_open_mail_settings();
+    if (control_contains(local_accounts_button(w),x,y)) monitor_open_local_accounts();
+    else if (control_contains(mail_account_button(w),x,y)) app_view_open_mail_settings();
     return;
   }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
@@ -1577,7 +1745,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if (!bluetooth_editing()) keyboard_hide();
     return;
   }
-  if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
+  if (id == WIN_HARDWARE) {
+    hardware_tap(x,y,w,keyboard_content_height(id,h));
+    if (!hardware_search_editor()) keyboard_hide();
+    return;
+  }
   if (id == WIN_GIT_STATUS) { git_view_tap(x,y,w,h); return; }
   if (id == WIN_PRINT) { print_view_tap(x,y,w,h); return; }
   if (id == WIN_VIDEO) {
@@ -1597,6 +1769,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if (!remote_viewer_editing(remote_viewer(id))) keyboard_hide();
     return;
   }
+  if (id == WIN_FILE_TRANSFERS) { files_transfers_tap(x,y,w,h); return; }
   if (id == WIN_FILE_PICKER) {
     file_picker_tap(x,y,w,h);
     if (!file_picker_editor()) keyboard_hide();
@@ -1631,17 +1804,21 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     return;
   }
   if (id == WIN_PLANS) {
-    bool answering = plan_question_open();
+    bool answering = plan_question_open(), editing = plan_editor() != NULL;
     plan_view_tap(x,y,w,plan_visible_height(h));
-    if (answering && (!plan_question_open() || !plan_editor())) keyboard_hide();
+    if ((answering && !plan_question_open()) || (editing && !plan_editor())) keyboard_hide();
     return;
   }
   if (id == WIN_NOTIFICATIONS) { notification_view_tap(x,y,w,h); return; }
   if (id == WIN_USAGE) {
     if (control_contains(usage_refresh_button(w),x,y)) usage_request(desktop_conversation_draft());
-    else if (control_contains(usage_tab(w,false),x,y) || control_contains(usage_tab(w,true),x,y)) {
-      show_total_usage = control_contains(usage_tab(w,true),x,y);
-      desktop_invalidate();
+    else {
+      for (enum UsageTab i=USAGE_LATEST;i<USAGE_TAB_COUNT;++i) {
+        if (!control_contains(usage_tab(w,i),x,y)) continue;
+        usage_selected = i;
+        desktop_invalidate();
+        break;
+      }
     }
     return;
   }
@@ -1653,32 +1830,38 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   }
   if(id==WIN_TERMINAL){
     if (terminal_tab_tap(x,y,w)) { keyboard_hide(); return; }
-    if (terminal_rename_tap(x,y,w,h)) {
+    if (terminal_rename_tap(x,y,w)) {
       if (!terminal_rename_editor()) keyboard_hide();
       return;
     }
-    if (terminal_find_tap(x,y,w,h)) {
+    if (terminal_find_tap(x,y,w)) {
       if (!terminal_find_editor()) keyboard_hide();
       return;
     }
-    if (terminal_font_hit(x,y,w,h)) {
+    if (terminal_font_hit(x,y,w)) {
       const struct Window *p = window_get(id);
-      open_terminal_font_menu(p->x+2+x-24,p->y+36+y-TERMINAL_FONT_ACTIONS*CONTEXT_ROW-2*CONTEXT_PAD,
+      open_terminal_font_menu(p->x+2+x-24,p->y+36+y+16,
                               windows_width(),windows_height());
       return;
     }
-    if (terminal_directory_tap(x,y,w,h) || terminal_export_tap(x,y,w,h)) {
+    if (terminal_directory_tap(x,y,w) || terminal_export_tap(x,y,w)) {
       keyboard_hide();
       return;
     }
-    if (terminal_body_tap(x,y,w,h) || y < h-39) return;
-    if(x<w-240 && terminal_fd(false)<0) terminal_open(false, NULL);
-    else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
-    else if (x >= w-144) {
+    if (terminal_body_tap(x,y,w,h)) return;
+    switch (terminal_tool_at(x,y,w)) {
+    case TERMINAL_SCROLL_UP: terminal_scroll(false,5); break;
+    case TERMINAL_SCROLL_DOWN: terminal_scroll(false,-5); break;
+    case TERMINAL_COPY_OR_INTERRUPT:
       if (terminal_has_selection()) clipboard_action(false);
       else terminal_interrupt(false);
+      break;
+    case TERMINAL_KEYBOARD: keyboard_toggle(); break;
+    case TERMINAL_TOOLS_END:
+      if (y >= TERMINAL_TAB_STRIP && y < TERMINAL_CONTENT_TOP &&
+          x < w/2 && terminal_fd(false) < 0) terminal_open(false,NULL);
+      break;
     }
-    else if(x>=w-202)keyboard_toggle();
     return;
   }
   if (id == WIN_CONTENT) {
@@ -1738,13 +1921,16 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     input_caret_reset();
     desktop_invalidate();
   } else if(id==WIN_VOLUME){
-    if(control_contains(volume_mute_button(),x,y)) {
-      volume_mute_focused = true;
+    if(control_contains(volume_devices_button(w),x,y)) {
+      volume_focus = VOLUME_DEVICES;
+      linux_open_panel(WIN_AUDIO_DEVICES);
+    } else if(display_volume >= 0 && control_contains(volume_mute_button(),x,y)) {
+      volume_focus = VOLUME_MUTE;
       linux_volume_mute();
       refresh_desktop_volume();
     }
-    else if(inside(x,y,62,40,w-78,44)){
-      volume_mute_focused = false;
+    else if(display_volume >= 0 && inside(x,y,62,40,w-78,44)){
+      volume_focus = VOLUME_SLIDER;
       int value=(x-70)*100/(w-96);
       linux_volume_set(value);
       refresh_desktop_volume();
@@ -1765,6 +1951,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     } else if (display_page == DISPLAY_NIGHT_LIGHT_PAGE) {
       if (!night_light_panel_tap(x,y,w)) display_page = DISPLAY_MAIN;
       desktop_invalidate();
+    } else if (display_page == DISPLAY_TEXT_PAGE) {
+      if (!display_text_panel_tap(x,y,w)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
+    } else if (display_page == DISPLAY_WALLPAPER_PAGE) {
+      if (!wallpaper_panel_tap(x,y)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
     } else if (display_brightness >= 0 && inside(x, y, 12, BRIGHTNESS_Y - 22, w - 24, 44)) {
       display_focus = DISPLAY_BRIGHTNESS;
       drag_brightness_to(x, w);
@@ -1775,10 +1967,15 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
         if (control_contains(display_button(i,w),x,y)) { display_action(i); break; }
   } else if (id == WIN_MOUSE) {
     mouse_settings_panel_tap(x,y,w);
+  } else if (id == WIN_MOUSE_KEYS) {
+    mouse_keys_panel_tap(x,y,w);
   } else if (id == WIN_KEY_REPEAT) {
     key_repeat_panel_tap(x,y,w);
+  } else if (id == WIN_STARTUP_APPS) {
+    startup_apps_panel_tap(x,y,w);
   } else if (id == WIN_POWER) {
-    if (control_contains(battery_health_button(h),x,y)) monitor_open_battery();
+    if (control_contains(battery_health_button(),x,y)) monitor_open_battery();
+    else if (control_contains(battery_profile_button(),x,y)) linux_open_panel(WIN_POWER_PROFILE);
   } else if (id == WIN_SETTINGS) {
     shell_settings_tap(x,y,w,h);
   } else if (option_panel(id)) {
@@ -1943,6 +2140,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   case WIN_PROVIDER: return provider_focus_input(x, y, w);
   case WIN_INSTALL: return install_view_focus_input(x, y, w);
   case WIN_MONITOR: return monitor_focus_input(x, y, w);
+  case WIN_HARDWARE: return hardware_focus_input(x,y,w);
   case WIN_TOOL_LOG: return tool_log_input_hit(x,y,w);
   case WIN_BLUETOOTH: return bluetooth_focus_input(x,y);
   case WIN_WIFI:
@@ -1954,15 +2152,14 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else return false;
     return true;
   case WIN_TERMINAL:
-    return terminal_rename_field(x,y,w,h) || terminal_pane_focus_at(x,y,w,h) || terminal_find_field(x,y,w,h);
+    return terminal_rename_field(x,y,w) || terminal_pane_focus_at(x,y,w,h) || terminal_find_field(x,y,w);
   case WIN_VAULT: return vault_view_focus_input(x,y,w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
   case WIN_APPS:
     return app_opened() ? x > 20 && x < w - 24 && y >= h - 150 && y < h - 80
                         : app_search_field(x+SIDE,y+65,w+SIDE);
   case WIN_PLANS:
-    return plan_question_open() ? plan_question_input_hit(x,y,w,plan_visible_height(h))
-                                : plan_editor() && inside(x,y,15,62,w-30,75);
+    return plan_input_hit(x,y,w,plan_visible_height(h));
   default: return false;
   }
 }
@@ -1980,11 +2177,12 @@ static bool focus_context(enum WinId id, int x, int y, int w, int h) {
     const struct Window *p=window_get(id);
     return remote_pointer_uncovered(p->x+2+x,p->y+36+y) && remote_viewer_context(remote_viewer(id),x,y,w,h);
   }
-  context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP,
+  context.file_tab = id == WIN_FILES && files_tab_context_hit(x,y,w);
+  context.folder = id == WIN_FILES && !context.file_tab && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP,
                                                            &context.folder_edge);
-  context.files = id == WIN_FILES && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
+  context.files = id == WIN_FILES && !context.file_tab && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
   context.terminal_tab = id == WIN_TERMINAL && terminal_tab_context(x,y,w);
-  context_hit = context.folder || context.files || context.terminal_tab || context_field(id,x,y,w,h);
+  context_hit = context.file_tab || context.folder || context.files || context.terminal_tab || context_field(id,x,y,w,h);
   return context_hit;
 }
 static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *panel, int row) {
@@ -1993,6 +2191,15 @@ static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *pa
   return context.menu.rows[row];
 }
 static unsigned context_caption(const struct ContextPanel *panel, int row) {
+  if (context.trace.message) return T_tool_log_message_action;
+  if (context.file_tab) {
+    static const unsigned captions[FILE_TAB_ACTIONS] = {
+      [FILE_TAB_DUPLICATE]=T_files_duplicate_tab,[FILE_TAB_CLOSE]=T_hint_close_tab,
+      [FILE_TAB_CLOSE_OTHERS]=T_files_close_other_tabs,[FILE_TAB_CLOSE_LEFT]=T_files_close_left_tabs,
+      [FILE_TAB_CLOSE_RIGHT]=T_files_close_right_tabs,[FILE_TAB_REOPEN]=T_files_reopen_tab,
+    };
+    return captions[row];
+  }
   if (context.terminal_font) {
     static const unsigned captions[] = {T_terminal_font_smaller,T_terminal_font_reset,T_terminal_font_larger};
     return captions[row];
@@ -2023,9 +2230,13 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
     if (row == TERMINAL_MARK_TOGGLE && terminal_mark_is_manual()) return T_terminal_mark_remove;
     return captions[row];
   }
+  if (terminal_clear_child(panel)) {
+    static const unsigned captions[] = {T_terminal_clear_screen,T_terminal_clear_scrollback,T_terminal_clear_all};
+    return captions[row];
+  }
   if (context.target == WIN_TERMINAL && row >= 2) {
     static const unsigned captions[] = {T_terminal_show_directory,T_terminal_duplicate_directory,
-                                        T_terminal_marks,T_terminal_font_size,T_terminal_export,
+                                        T_terminal_clear_output,T_terminal_marks,T_terminal_font_size,T_terminal_export,
                                         T_terminal_export_selection,T_terminal_layout_save,
                                         T_terminal_layout_open,T_terminal_rename_tab};
     return captions[row-2];
@@ -2033,6 +2244,7 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
 }
 static const char *context_shortcut(const struct ContextPanel *panel,int row) {
+  if (terminal_clear_child(panel) && row == TERMINAL_CLEAR_SCROLLBACK) return "Ctrl+Shift+K";
   if (context.files && context_file_action(row)==FILE_GROUP_SELECTION) return "Ctrl+Alt+N";
   if (context.files && context_file_action(row)==FILE_PRINT) return "Ctrl+P";
   if (context.files && context_file_action(row)==FILE_SHOW_LINK_TARGET) return "Ctrl+R";
@@ -2056,15 +2268,15 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
   panel->visible = (context.height-header-CONTEXT_PAD-4)/context_row_height();
   if (panel->visible <= 0 || !rows) return false;
   if (panel->visible > rows) panel->visible = rows;
-  if (context.title || context.folder || context.files || context.target == WIN_TERMINAL) {
+  if (context.title || context.folder || context.files || context.file_tab || context.trace.message || context.target == WIN_TERMINAL) {
     for (int i = 0; i < rows; ++i) {
-      int inset = context.folder ? 50 : 24;
+      int inset = context.folder || context.file_tab ? 50 : 24;
       enum Icon icon;
       if (context_file_icon(i,&icon)) inset += 22;
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
       if (context.title && (panel == &context.child || context_title_submenu(i)))
         inset += 23;
-      if (terminal_mark_parent(panel,i)) inset += 23;
+      if (terminal_context_submenu(panel,i)) inset += 23;
       const char *shortcut = context_shortcut(panel,i);
       if (*shortcut) inset += text_width(shortcut)+14;
       int needed = text_width(tr(context_caption(panel,i)))+inset;
@@ -2096,20 +2308,24 @@ bool linux_context_menu(int x, int y, int w, int h) {
   if (windows_switcher_active()) return true;
   if (windows_adjusting() || windows_splitting()) { windows_cancel_move(); return true; }
   context.open = context.files = context.folder = context_hit = false;
-  context.terminal_font = context.terminal_tab = false;
+  context.terminal_font = context.terminal_tab = context.file_tab = false;
   context.trash = false;
+  context.trace = (struct ChatTraceTarget){0};
   enum WindowContext hit = windows_context(x,y,focus_context);
   context.title = hit == WINDOW_CONTEXT_TITLE;
   if (hit == WINDOW_CONTEXT_CONTENT && window_focus() == WIN_BROWSER) return true;
   if (hit == WINDOW_CONTEXT_CONTENT && !context_hit) return false;
-  if (hit == WINDOW_CONTEXT_NONE && (window_focus() != WIN_NONE || !desktop_edit_hit(x,y))) {
-    return false;
+  if (hit == WINDOW_CONTEXT_NONE) {
+    if (window_focus() != WIN_NONE) return false;
+    if (!desktop_edit_hit(x,y) && !desktop_chat_trace_at(x,y,&context.trace)) return false;
   }
   context.target = window_focus();
   context.group = FOLDER_MENU_DIRECT;
   context.width = w;
   context.height = h;
-  if (context.folder) {
+  if (context.file_tab) {
+    y = window_get(WIN_FILES)->y+36+FILES_TAB_STRIP-2;
+  } else if (context.folder) {
     files_folder_menu(&context.menu);
     x = window_get(WIN_FILES)->x+2+context.folder_edge;
   } else if (context.files) {
@@ -2120,6 +2336,8 @@ bool linux_context_menu(int x, int y, int w, int h) {
     context.print = !context.trash && files_can_transfer(FILE_PRINT);
     context.group_selection = !context.trash && files_can_transfer(FILE_GROUP_SELECTION);
     context.link_target = files_can_transfer(FILE_SHOW_LINK_TARGET);
+    context.folder_transfer = !context.trash && files_can_transfer(FILE_COPY_TO);
+    context.paste_link = files_can_transfer(FILE_PASTE_LINK);
   }
   if (!context_layout(&context.root,x,y)) return false;
   context.open = true;
@@ -2175,6 +2393,21 @@ static void open_files_sidebar_menu(void) {
   input_caret_reset();
   desktop_invalidate();
 }
+static void open_file_tab_menu(void) {
+  const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect tab;
+  if (!files_tab_context_anchor(window->w-4,&tab)) return;
+  shell_menu_close();
+  keyboard_hide();
+  memset(&context,0,sizeof context);
+  context.target = WIN_FILES;
+  context.file_tab = true;
+  context.width = windows_width();
+  context.height = windows_height();
+  context.open = context_layout(&context.root,window->x+2+tab.x,window->y+36+tab.y+tab.h);
+  input_caret_reset();
+  desktop_invalidate();
+}
 static enum FolderAction files_sidebar_shortcut(unsigned key,bool shortcut,bool shift,bool alt) {
   if ((shortcut && !alt && key == KEY_I) || (!shortcut && alt && (key == KEY_ENTER || key == KEY_KP_ENTER)))
     return FOLDER_INFO;
@@ -2195,9 +2428,14 @@ static enum FolderAction files_sidebar_shortcut(unsigned key,bool shortcut,bool 
 }
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
+  if (context.trace.message) return desktop_chat_trace_available(&context.trace);
+  if (context.file_tab) return files_tab_context_can((enum FileTabAction)row);
   if (context.terminal_font) return terminal_font_can((enum TerminalFontAction)row);
   if (terminal_mark_child(panel)) return terminal_mark_can((enum TerminalMarkAction)row);
-  if (terminal_mark_parent(panel,row)) return terminal_mark_can(TERMINAL_MARK_TOGGLE);
+  if (terminal_clear_child(panel)) return terminal_clear_can((enum TerminalClearAction)row);
+  unsigned terminal_submenu = terminal_context_submenu(panel,row);
+  if (terminal_submenu == TERMINAL_MARK_SUBMENU) return terminal_mark_can(TERMINAL_MARK_TOGGLE);
+  if (terminal_submenu == TERMINAL_CLEAR_SUBMENU) return terminal_clear_can(TERMINAL_CLEAR_SCREEN);
   if (context.title) {
     if (browser_tools_child(panel)) return browser_action_can((enum BrowserAction)row);
     if (panel == &context.child) return window_can_place(context.target,window_tiles[row].placement);
@@ -2269,6 +2507,15 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       }
     }
     enum Icon file_icon;
+    if (context.file_tab) {
+      static const enum Icon icons[FILE_TAB_ACTIONS] = {
+        [FILE_TAB_DUPLICATE]=IC_COPY,[FILE_TAB_CLOSE]=IC_CLOSE,[FILE_TAB_CLOSE_OTHERS]=IC_CLOSE,
+        [FILE_TAB_CLOSE_LEFT]=IC_BACK,[FILE_TAB_CLOSE_RIGHT]=IC_FORWARD,[FILE_TAB_REOPEN]=IC_RESTORE,
+      };
+      if (row == FILE_TAB_REOPEN && i) rect(r.x+7,r.y,r.w-14,1,LINE);
+      linux_icon(icons[row],r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
+      left = 32;
+    }
     if (context_file_icon(row,&file_icon)) {
       linux_icon(file_icon,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
       left = 32;
@@ -2291,7 +2538,7 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       if (row == 2 && i) rect(r.x+7,r.y,r.w-14,1,LINE);
       left = 34;
     } else if ((context.title && panel == &context.root && context_title_submenu(row)) ||
-               terminal_mark_parent(panel,row)) {
+               terminal_context_submenu(panel,row)) {
       linux_icon(IC_FORWARD,r.x+r.w-21,r.y+(r.h-14)/2,14,enabled ? ACCENT : DIM,0);
       right = 24;
     }
@@ -2337,11 +2584,17 @@ static void context_folder_action(enum FolderAction action) {
 }
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
-  if (context.terminal_font) terminal_font_change((enum TerminalFontAction)row);
+  unsigned terminal_submenu = terminal_context_submenu(panel,row);
+  if (context.trace.message) tool_log_open_message(context.trace.message);
+  else if (context.file_tab) {
+    files_tab_context_run((enum FileTabAction)row);
+    keyboard_hide();
+  } else if (context.terminal_font) terminal_font_change((enum TerminalFontAction)row);
   else if (terminal_mark_child(panel)) terminal_mark_action((enum TerminalMarkAction)row);
-  else if (terminal_mark_parent(panel,row)) {
-    if (context.group) context_close_group();
-    else context_enter_group(row,TERMINAL_MARK_SUBMENU);
+  else if (terminal_clear_child(panel)) terminal_clear_output((enum TerminalClearAction)row);
+  else if (terminal_submenu) {
+    if (context.group == terminal_submenu) context_close_group();
+    else context_enter_group(row,terminal_submenu);
     return;
   } else if (context.title) {
     if (browser_tools_child(panel)) browser_action_run((enum BrowserAction)row);
@@ -2451,7 +2704,7 @@ static bool context_key(unsigned key, bool down) {
     int row = panel->selected;
     if (down && panel == &context.root && row >= 0 &&
         ((context.title && context_title_submenu(row)) ||
-         (context.folder && context.menu.rows[row].group) || terminal_mark_parent(panel,row)))
+         (context.folder && context.menu.rows[row].group) || terminal_context_submenu(panel,row)))
       context_activate(panel,row);
     return true;
   }
@@ -2507,7 +2760,7 @@ bool linux_control_hints_blocked(int x,int y,int w,int h) {
   if (window_fullscreen_id() != WIN_NONE) return windows_switcher_active();
   return surface_menu_covers_hints() || notification_banner_contains(x,y,w) ||
          (keyboard_shown && y >= h-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT) ||
-         (!desktop_simple() && shell_dock_contains(x,y,w,h));
+         ((!desktop_simple() || windows_desktop_showing()) && shell_dock_contains(x,y,w,h));
 }
 unsigned linux_overlay_control_hint(int x,int y,int w,int h,struct ControlRect *target) {
   if (windows_switcher_active())
@@ -2526,6 +2779,10 @@ static bool remote_pointer_drag_allowed(void) {
          !windows_splitting() && !shell_menu_active() && !linux_context_menu_active() && !power_waiting() &&
          !screen_guard_active() && !screenshot_selecting() && !color_meter_selecting();
 }
+bool linux_dock_drag_press(int x,int y,int w,int h) {
+  return remote_pointer_drag_allowed() && !notification_banner_contains(x,y,w) &&
+    (!keyboard_visible() || y < h-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT) && shell_dock_drag_press(x,y,w,h);
+}
 bool linux_remote_pointer_drag(int x,int y,bool down) {
   const enum WinId focus=window_focus();
   struct RemoteViewer *remote=remote_viewer(focus);
@@ -2542,7 +2799,8 @@ bool linux_remote_pointer_drag(int x,int y,bool down) {
   return browser_pointer_drag(x-p->x-2,y-p->y-36,p->w-4,p->h-40,down);
 }
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
-  (void)w;
+  if (!remote_pointer_drag_allowed() && shell_dock_drag_cancel()) return true;
+  if (shell_dock_drag_motion(x,y,down,w,h)) return true;
   if (windows_splitting()) return windows_move(x,y,down);
   if (windows_switcher_active()) {
     terminal_scroll_cancel();
@@ -2584,8 +2842,9 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
       drag_brightness_to(x - p->x - 2, p->w - 4);
     }
     if (!down || !focused) {
-      apply_pending_brightness();
       brightness_offset = -1;
+      pending_brightness = display_brightness;
+      apply_pending_brightness();
       display_brightness = linux_brightness();
     }
     return true;
@@ -2594,6 +2853,10 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   if (night_light_panel_motion(x-display->x-2,display->w-4,down,
                                window_focus()==WIN_DISPLAY && display_page==DISPLAY_NIGHT_LIGHT_PAGE &&
                                !screen_guard_active() && !power_waiting()))
+    return true;
+  if (display_text_panel_motion(x-display->x-2,display->w-4,down,
+                                window_focus()==WIN_DISPLAY && display_page==DISPLAY_TEXT_PAGE &&
+                                !screen_guard_active() && !power_waiting()))
     return true;
   const struct Window *terminal = window_get(WIN_TERMINAL);
   if (terminal_body_motion(x-terminal->x-2,y-terminal->y-36,terminal->w-4,terminal->h-40,down)) return true;
@@ -2633,6 +2896,9 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *picker = window_get(WIN_FILE_PICKER);
   if (file_picker_motion(y-picker->y-36,down && focus == WIN_FILE_PICKER,picker->w-4,picker->h-40))
     return true;
+  const struct Window *transfers = window_get(WIN_FILE_TRANSFERS);
+  if (files_transfers_motion(y-transfers->y-36,down && focus == WIN_FILE_TRANSFERS,transfers->w-4,transfers->h-40))
+    return true;
   const struct Window *media = window_get(WIN_MEDIA);
   if (media_view_motion(y-media->y-36,down && focus == WIN_MEDIA,media->w-4,media->h-40)) return true;
   const struct Window *log = window_get(WIN_TOOL_LOG);
@@ -2657,16 +2923,25 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   if (notification_view_motion(y-notices->y-36,down && focus == WIN_NOTIFICATIONS,
                                notices->w-4,notices->h-40)) return true;
   const struct Window *timer = window_get(WIN_TIME);
-  if (clock_timer_motion(y-timer->y-36,down && focus == WIN_TIME,timer->w-4,timer->h-40)) return true;
+  if (clock_timer_motion(y-timer->y-36,down && focus == WIN_TIME,timer->w-4,
+                         keyboard_content_height(WIN_TIME,timer->h-40))) return true;
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
-                             hardware->w-4,hardware->h-40)) return true;
+                             hardware->w-4,keyboard_content_height(WIN_HARDWARE,hardware->h-40))) return true;
   const struct Window *git_status = window_get(WIN_GIT_STATUS);
   if (git_view_motion(y-git_status->y-36,down && focus == WIN_GIT_STATUS,
                       git_status->w-4,git_status->h-40)) return true;
   const struct Window *printing = window_get(WIN_PRINT);
   if (print_view_motion(y-printing->y-36,down && focus == WIN_PRINT,
                         printing->w-4,printing->h-40)) return true;
+  const struct Window *profile = window_get(WIN_POWER_PROFILE);
+  if (power_profile_motion(y-profile->y-36,down && focus == WIN_POWER_PROFILE,
+                           profile->w-4,profile->h-40)) return true;
+  const struct Window *audio = window_get(WIN_AUDIO_DEVICES);
+  if (audio_devices_motion(y-audio->y-36,down && focus == WIN_AUDIO_DEVICES,
+                           audio->w-4,audio->h-40)) return true;
+  const struct Window *ota = window_get(WIN_OTA);
+  if (ota_view_motion(y-ota->y-36,ota->w-4,ota->h-40,down && focus == WIN_OTA)) return true;
   const struct Window *monitor = window_get(WIN_MONITOR);
   if (monitor_scroll_motion(y-monitor->y-36,down,focus==WIN_MONITOR,
                             monitor->w-4,monitor->h-40)) return true;
@@ -2693,7 +2968,7 @@ void linux_window_scroll_hover(int x, int y) {
     }
     return;
   }
-  if (!desktop_simple()) shell_dock_hover(x,y);
+  if (!desktop_simple() || windows_desktop_showing()) shell_dock_hover(x,y);
   enum WinId hovered = window_at(x,y);
   if (hovered == WIN_BROWSER && !file_picker_belongs_to(hovered) && remote_pointer_uncovered(x,y)) {
     const struct Window *p = window_get(hovered);
@@ -2708,6 +2983,21 @@ void linux_window_scroll_hover(int x, int y) {
   if (id == WIN_SETTINGS) {
     const struct Window *p = window_get(id);
     shell_settings_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
+    return;
+  }
+  if (id == WIN_POWER_PROFILE) {
+    const struct Window *p = window_get(id);
+    power_profile_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
+    return;
+  }
+  if (id == WIN_AUDIO_DEVICES) {
+    const struct Window *p = window_get(id);
+    audio_devices_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
+    return;
+  }
+  if (id == WIN_OTA) {
+    const struct Window *p = window_get(id);
+    ota_view_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
     return;
   }
   if (id==WIN_WIFI && (wifi_setup || net_page==NET_SAVED)) {
@@ -2727,7 +3017,7 @@ void linux_window_scroll_hover(int x, int y) {
     firewall_view_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
     return;
   }
-  if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR && id != WIN_MEMORY &&
+  if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_FILE_TRANSFERS && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR && id != WIN_MEMORY &&
       id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_REPLY_QUESTION && id != WIN_APPS && id != WIN_TERMINAL &&
       id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY &&
       id != WIN_CHARACTERS && id != WIN_TIME && id != WIN_GIT_STATUS && id != WIN_BLUETOOTH && id != WIN_PRINT) return;
@@ -2736,10 +3026,11 @@ void linux_window_scroll_hover(int x, int y) {
   y -= p->y+36;
   if (id == WIN_FILES) files_scroll_hover(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP);
   else if (id == WIN_FILE_PICKER) file_picker_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_FILE_TRANSFERS) files_transfers_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_MEDIA) media_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TEXT_EDITOR) text_editor_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_MEMORY) memory_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
-  else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_BLUETOOTH) bluetooth_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_GIT_STATUS) git_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_PRINT) print_view_hover(x,y,p->w-4,p->h-40);
@@ -2748,7 +3039,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_CHARACTERS) character_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_NOTIFICATIONS) notification_view_hover(x,y,p->w-4,p->h-40);
-  else if (id == WIN_TIME) clock_timer_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_TIME) clock_timer_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,plan_visible_height(p->h-40));
   else if (id == WIN_REPLY_QUESTION) reply_question_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_APPS) app_scroll_hover(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65);
@@ -2778,7 +3069,10 @@ void linux_window_scroll(int x, int y, int lines) {
   }
   if (shell_dock_scroll(x,y,lines,windows_width(),windows_height())) return;
   enum WinId id = window_at(x,y);
-  if (id == WIN_NONE) { desktop_home_scroll(x,y,lines); return; }
+  if (id == WIN_NONE) {
+    if (!windows_desktop_showing()) desktop_home_scroll(x,y,lines);
+    return;
+  }
   if (file_picker_belongs_to(id)) return;
   if (id == WIN_BROWSER) {
     const struct Window *p = window_get(id);
@@ -2789,6 +3083,15 @@ void linux_window_scroll(int x, int y, int lines) {
   } else if (id == WIN_SETTINGS) {
     const struct Window *p = window_get(id);
     shell_settings_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
+  } else if (id == WIN_POWER_PROFILE) {
+    const struct Window *p = window_get(id);
+    power_profile_scroll(x-p->x-2,y-p->y-36,lines,p->w-4,p->h-40);
+  } else if (id == WIN_AUDIO_DEVICES) {
+    const struct Window *p = window_get(id);
+    audio_devices_scroll(x-p->x-2,y-p->y-36,lines,p->w-4,p->h-40);
+  } else if (id == WIN_OTA) {
+    const struct Window *p = window_get(id);
+    ota_view_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
   } else if (id==WIN_WIFI && wifi_setup) {
     const struct Window *p=window_get(id);
     wifi_nearby_scroll(x-p->x-2,y-p->y-36,p->w-4,keyboard_content_height(id,p->h-40),lines);
@@ -2819,8 +3122,9 @@ void linux_window_scroll(int x, int y, int lines) {
     if (inside(x,y,p->x+2,p->y+36,p->w-4,h)) memory_view_scroll(lines,p->w-4,h);
   } else if (id == WIN_TIME) {
     const struct Window *p = window_get(id);
-    if (inside(x,y,p->x,p->y,p->w,p->h)) clock_timer_scroll(lines,p->h-40);
-  } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
+    int h = keyboard_content_height(id,p->h-40);
+    if (inside(x,y,p->x+2,p->y+36,p->w-4,h)) clock_timer_scroll(lines,h);
+  } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_FILE_TRANSFERS || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
              id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_REPLY_QUESTION || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
              id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS ||
              id == WIN_GIT_STATUS || id == WIN_BLUETOOTH || id == WIN_PRINT) {
@@ -2834,8 +3138,9 @@ void linux_window_scroll(int x, int y, int lines) {
       }
     }
     else if (id == WIN_FILE_PICKER) file_picker_scroll(x,y,p->w-4,p->h-40,lines);
+    else if (id == WIN_FILE_TRANSFERS && inside(x,y,0,0,p->w-4,p->h-40)) files_transfers_scroll(lines,p->w-4,p->h-40);
     else if (id == WIN_MEDIA) media_view_scroll(x,y,p->w-4,p->h-40,lines);
-    else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
+    else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,keyboard_content_height(id,p->h-40),lines);
     else if (id == WIN_BLUETOOTH) bluetooth_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_GIT_STATUS) git_view_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_PRINT) print_view_scroll(x,y,p->w-4,p->h-40,lines);
@@ -2937,6 +3242,7 @@ void keyboard_toggle(void) {
 }
 void linux_reset_input_modifiers(void) {
   key_repeat_cancel();
+  mouse_keys_cancel();
   key_modifiers = 0;
   show_desktop_key_held = false;
   media_fullscreen_key = 0;
@@ -3002,7 +3308,7 @@ void linux_surface_draw(int w, int h) {
     }
   }
   windows_draw(window_content);
-  if (!desktop_simple())
+  if (!desktop_simple() || windows_desktop_showing())
     shell_draw_dock(w,h,!shell_menu_active() && !linux_context_menu_active() && !windows_switcher_active() &&
                     !windows_adjusting() && !windows_splitting() && !keyboard_shown);
   notification_banner_draw(w);
@@ -3033,6 +3339,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_PROVIDER && provider_editing()) caption = provider_caption();
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
     else if (focus == WIN_MONITOR && (monitor_editing() || monitor_search_editor())) caption = monitor_caption();
+    else if (focus == WIN_HARDWARE && hardware_search_editor()) caption = tr(T_hardware_search);
     else if (focus == WIN_VAULT && vault_view_editing()) caption = vault_view_caption();
     else if (focus == WIN_TERMINAL && terminal_rename_editor()) caption = tr(T_terminal_rename_tab);
     else if (focus == WIN_TERMINAL && terminal_find_editor()) caption = tr(T_terminal_find);
@@ -3108,7 +3415,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     }
     return true;
   }
-  if (desktop_simple() || desktop_mode_menu()) return false;
+  if (desktop_simple() || desktop_mode_menu() || windows_desktop_showing()) return false;
   struct DockWorkspace area = shell_dock_workspace(w,h);
   int base_x = x-area.x, base_y = y-area.y;
   if (desktop_toolbar_tap(base_x,base_y)) return true;
@@ -3209,6 +3516,7 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (mod & MOD_ALT) files_drag_copy(alt);
+  if (down && !mod && key == KEY_ESCAPE && shell_dock_drag_cancel()) return true;
   if (down && !mod && files_drag_cancel() && key == KEY_ESCAPE) return true;
   if (screenshot_key(key,down,command,shift,alt,ctrl)) {
     context.open = false;
@@ -3239,6 +3547,17 @@ bool linux_surface_key(unsigned key, bool down) {
       context.open = false;
       shell_menu_close();
       windows_switcher_open(!ctrl,shift);
+    }
+    return true;
+  }
+  if (key == KEY_F10 && ctrl && shift && !command && !alt && window_focus() == WIN_FILES &&
+      window_fullscreen_id() == WIN_NONE && !windows_adjusting() && !screenshot_selecting()) {
+    if (down) {
+      if (linux_context_menu_active() && context.file_tab) {
+        context.open = false;
+        desktop_invalidate();
+      } else open_file_tab_menu();
+      panel_activation_key = key;
     }
     return true;
   }
@@ -3350,7 +3669,13 @@ bool linux_surface_key(unsigned key, bool down) {
       return true;
     }
     if (!alt && (ctrl != command) && terminal_font_key(key,shift)) return true;
-    if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
+    if (key == KEY_T && ((command && shift && !ctrl && !alt) || (ctrl && alt && !shift && !command))) {
+      terminal_reopen_last_tab();
+      keyboard_hide();
+    } else if (key == KEY_K && ctrl && shift && !alt && !command) {
+      terminal_clear_output(TERMINAL_CLEAR_SCROLLBACK);
+      keyboard_hide();
+    } else if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
     else if (shift && !alt && clipboard_modifiers && terminal_mark_key(key)) keyboard_hide();
     else if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
       terminal_directory_action(key == KEY_D);
@@ -3388,9 +3713,28 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) keyboard_hide();
     return true;
   }
+  if (target == WIN_FILE_TRANSFERS) {
+    const struct Window *p = window_get(target);
+    return files_transfers_key(key,down,p->w-4,p->h-40);
+  }
+  if (target == WIN_FILES && clipboard_modifiers && alt && !shift && !files_editor() &&
+      (key == KEY_S || key == KEY_O)) {
+    if (down) files_layout_action(key == KEY_S);
+    return true;
+  }
+  if (target == WIN_FILES && clipboard_modifiers && !alt && !shift &&
+      !files_editor() && (key == KEY_1 || key == KEY_2)) {
+    if (down) files_set_icon_view(key == KEY_1);
+    return true;
+  }
   if (target == WIN_FILES) {
     const struct Window *p = window_get(target);
     int w = p->w-4, h = p->h-40-FILES_TAB_STRIP;
+    if (ctrl && !command && !alt && !files_editor() &&
+        ((shift && key == KEY_EQUAL) || (!shift && (key == KEY_KP_PLUS || key == KEY_0)))) {
+      if (down) files_fit_columns(w,key == KEY_0);
+      return true;
+    }
     if (!clipboard_modifiers && !alt && files_sidebar_key(key,down,w,h)) {
       if (down && (key == KEY_F6 || key == KEY_ENTER || key == KEY_KP_ENTER ||
                    key == KEY_SPACE || key == KEY_ESCAPE)) panel_activation_key = key;
@@ -3480,6 +3824,10 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) monitor_find();
     return true;
   }
+  if (target == WIN_HARDWARE && clipboard_modifiers && !shift && !alt && key == KEY_F) {
+    if (down) hardware_find();
+    return true;
+  }
   if (target == WIN_MONITOR && clipboard_modifiers && !shift && !alt && key == KEY_S && monitor_export_log(down)) {
     if (down) {
       keyboard_hide();
@@ -3517,7 +3865,7 @@ bool linux_surface_key(unsigned key, bool down) {
         notification_view_key(key,down,read_all,window_get(target)->h-40)) return true;
   }
   if (target == WIN_TIME && !ctrl && !command && !alt &&
-      clock_timer_key(key,down,shift,window_get(target)->h-40)) {
+      clock_timer_key(key,down,shift,keyboard_content_height(target,window_get(target)->h-40))) {
     if (down && (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER ||
                  (key == KEY_SPACE && !clock_timer_editor()))) panel_activation_key = key;
     if (!clock_timer_editor()) keyboard_hide();
@@ -3538,13 +3886,24 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down && key == KEY_ESCAPE) panel_activation_key = key;
     return true;
   }
+  if (target == WIN_STARTUP_APPS && !ctrl && !command && !alt && startup_apps_panel_key(key,down,shift)) {
+    if (down && (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE))
+      panel_activation_key = key;
+    return true;
+  }
+  if (target == WIN_POWER_PROFILE && !ctrl && !command && !alt &&
+      power_profile_key(key,down,shift,window_get(target)->h-40)) {
+    if (down && (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE))
+      panel_activation_key = key;
+    return true;
+  }
   if (target == WIN_USAGE && !mod && key == KEY_F5) {
     if (down) usage_request(desktop_conversation_draft());
     return true;
   }
   if (target == WIN_USAGE && !mod && (key == KEY_LEFT || key == KEY_RIGHT)) {
     if (down) {
-      show_total_usage = key == KEY_RIGHT;
+      usage_selected = (usage_selected+(key == KEY_RIGHT ? 1 : USAGE_TAB_COUNT-1))%USAGE_TAB_COUNT;
       desktop_invalidate();
     }
     return true;
@@ -3598,13 +3957,23 @@ bool linux_surface_key(unsigned key, bool down) {
   if (key==KEY_F4) { if(down)linux_open_panel(WIN_ACCOUNT); return true; }
   if (window_focus()==WIN_ACCOUNT) {
     if(down && key==KEY_ESCAPE)window_close(WIN_ACCOUNT);
-    else if (down && (key == KEY_ENTER || key == KEY_KP_ENTER)) app_view_open_mail_settings();
+    else if (down && key == KEY_TAB) {
+      local_accounts_focused = !local_accounts_focused;
+      desktop_invalidate();
+    } else if (down && (key == KEY_F6 || (local_accounts_focused &&
+               (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE))))
+      monitor_open_local_accounts();
+    else if (down && (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE))
+      app_view_open_mail_settings();
     return true;
   }
   bool provider_input = window_focus()==WIN_PROVIDER;
   if(provider_input && provider_key(key,down))return true;
   if (window_focus() == WIN_DEVELOPMENT) return development_key(key,down);
-  if (window_focus() == WIN_OTA) return ota_view_key(key,down);
+  if (window_focus() == WIN_OTA) {
+    const struct Window *p = window_get(WIN_OTA);
+    return ota_view_key(key,down,p->w-4,p->h-40);
+  }
   bool install_input=window_focus()==WIN_INSTALL;
   if (install_input && install_view_key(key,down)) return true;
   if (option_panel(target) && !ctrl && !command && !alt && option_key(target,key,down,shift)) {
@@ -3612,15 +3981,21 @@ bool linux_surface_key(unsigned key, bool down) {
                  key == KEY_SPACE)) panel_activation_key = key;
     return true;
   }
-  if (target == WIN_VOLUME && !ctrl && !command && !alt && volume_key(key,down)) {
+  if (target == WIN_AUDIO_DEVICES && !ctrl && !command && !alt &&
+      audio_devices_key(key,down,window_get(target)->h-40)) {
+    if (down) panel_activation_key = key;
+    return true;
+  }
+  if (target == WIN_VOLUME && !ctrl && !command && !alt && volume_key(key,down,shift)) {
     if (down && (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER ||
                  key == KEY_SPACE)) panel_activation_key = key;
     return true;
   }
-  if (target == WIN_MOUSE || target == WIN_KEY_REPEAT) {
+  if (target == WIN_MOUSE || target == WIN_MOUSE_KEYS || target == WIN_KEY_REPEAT) {
     if (!down || ctrl || command || alt) return true;
     if (key == KEY_ESCAPE) window_close(target);
     else if (target == WIN_MOUSE) mouse_settings_panel_key(key,shift);
+    else if (target == WIN_MOUSE_KEYS) mouse_keys_panel_key(key,shift);
     else key_repeat_panel_key(key,shift);
     if (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
       panel_activation_key = key;
@@ -3642,6 +4017,14 @@ bool linux_surface_key(unsigned key, bool down) {
       desktop_invalidate();
     } else if (display_page == DISPLAY_NIGHT_LIGHT_PAGE) {
       if (!night_light_panel_key(key,shift)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
+    } else if (display_page == DISPLAY_TEXT_PAGE) {
+      if (!display_text_panel_key(key,shift)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
+    } else if (display_page == DISPLAY_WALLPAPER_PAGE) {
+      if (!wallpaper_panel_key(key,shift)) display_page = DISPLAY_MAIN;
+      if (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
+        panel_activation_key = key;
       desktop_invalidate();
     } else if (key == KEY_ESCAPE) {
       window_close(WIN_DISPLAY);
@@ -3688,6 +4071,11 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) app_pin_selected();
     return true;
   }
+  if (target == WIN_APPS && !app_opened() && !app_search_editor() &&
+      clipboard_modifiers && shift && !alt && (key == KEY_LEFT || key == KEY_RIGHT)) {
+    if (down) app_move_dock_selected(key == KEY_LEFT ? -1 : 1);
+    return true;
+  }
   if (target == WIN_APPS && !app_opened() && clipboard_modifiers && !alt && key == KEY_O) {
     if (down) app_pick_import();
     return true;
@@ -3717,10 +4105,11 @@ bool linux_surface_key(unsigned key, bool down) {
     }
   }
   if (target == WIN_PLANS) {
+    if (down && clipboard_modifiers && !shift && !alt && key == KEY_F && plan_find()) return true;
     const struct Window *p = window_get(target);
-    bool answering = plan_question_open();
+    bool answering = plan_question_open(), editing = plan_editor() != NULL;
     if (plan_evidence_key(key,down,p->w-4,plan_visible_height(p->h-40))) {
-      if (answering && (!plan_question_open() || !plan_editor())) keyboard_hide();
+      if ((answering && !plan_question_open()) || (editing && !plan_editor())) keyboard_hide();
       return true;
     }
   }
@@ -3866,7 +4255,25 @@ bool linux_surface_key(unsigned key, bool down) {
     desktop_invalidate();
     return true;
   }
-  if (window_focus() == WIN_HARDWARE) return hardware_key(key, down);
+  if (target == WIN_HARDWARE) {
+    if (hardware_search_editor()) {
+      if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+        if (down) keyboard_accept();
+        return true;
+      }
+      if (key == KEY_TAB || key == KEY_DOWN) {
+        if (down) {
+          hardware_accept_search();
+          keyboard_hide();
+        }
+        return true;
+      }
+      if (key != KEY_ESCAPE && key != KEY_F5 && key != KEY_F6 && key != KEY_F7) return false;
+    }
+    bool handled = hardware_key(key,down);
+    if (down && !hardware_search_editor()) keyboard_hide();
+    return handled;
+  }
   if (window_focus() == WIN_GIT_STATUS) {
     if (clipboard_modifiers && !shift && !alt && key == KEY_COPY)
       return !down || git_view_copy_commit();
@@ -3972,6 +4379,8 @@ void linux_status_poll(void) {
   const enum WinId focus=window_focus();
   if (focus!=WIN_DISPLAY || display_page!=DISPLAY_NIGHT_LIGHT_PAGE || screen_guard_active() || power_waiting())
     night_light_panel_motion(0,0,false,false);
+  if (focus!=WIN_DISPLAY || display_page!=DISPLAY_TEXT_PAGE || screen_guard_active() || power_waiting())
+    display_text_panel_motion(0,0,false,false);
   const bool remote_pointer_allowed=remote_pointer_drag_allowed();
   if (focus!=WIN_BROWSER || !remote_pointer_allowed) browser_pointer_cancel();
   if (focus!=WIN_VNC_VIEWER || !remote_pointer_allowed) remote_viewer_cancel_input(remote_viewer(WIN_VNC_VIEWER));
@@ -3988,6 +4397,7 @@ void linux_status_poll(void) {
   shell_menu_tick(t);
   windows_switcher_tick(t);
   files_scroll_tick(t);
+  files_transfers_tick(t);
   file_picker_tick(t);
   media_view_tick(t);
   text_editor_tick(t);
@@ -4064,9 +4474,11 @@ void linux_status_poll(void) {
     if (fscanf(signal_file, "%d", &db) != 1 || db >= 0 || db < -127) db = 0;
     fclose(signal_file);
   }
-  change |= db != signal_db;
+  change |= visible && db != signal_db;
   signal_db = db;
-  signal_bars = !db ? 0 : db >= -60 ? 3 : db >= -75 ? 2 : 1;
+  int bars = !db ? 0 : db >= -60 ? 3 : db >= -75 ? 2 : 1;
+  unsigned bar_change = network.wifi.carrier && bars != signal_bars ? STATUS_NETWORK : 0;
+  signal_bars = bars;
   if (wifi_ready) {
     char name[WIFI_NAME_BYTES]="";
     wifi_decode_ssid(raw+7,name);
@@ -4089,8 +4501,10 @@ void linux_status_poll(void) {
     snprintf(data, sizeof data, "%s", tr(network.wifi.carrier ? T_connected : T_disconnected));
   time_t epoch = time(NULL);
   struct tm tm;
-  if (localtime_r(&epoch, &tm))
+  if (localtime_r(&epoch, &tm)) {
     strftime(timebuf, sizeof timebuf, "%H:%M", &tm);
+    night_light_tick((unsigned)tm.tm_hour*60+(unsigned)tm.tm_min);
+  }
   char level[16], state[sizeof battery_status];
   linux_battery_sample(t, level, sizeof level, power_open ? state : NULL, sizeof state);
   if (power_open) change |= update_text(battery_status, sizeof battery_status, state);
@@ -4098,7 +4512,9 @@ void linux_status_poll(void) {
   if (sscanf(level, "%d", &value) == 1 && value >= 0 && value <= 100)
     snprintf(batbuf, sizeof batbuf, "%d%%", value);
   int volume=linux_volume_sample(t);
-  change |= volume != display_volume;
+  bool volume_changed = volume != display_volume;
+  change |= volume_changed && window_content_visible(WIN_VOLUME);
+  if (volume_changed) bar_change |= STATUS_VOLUME;
   display_volume = volume;
   change |= update_text(wifi_state, sizeof wifi_state, data);
   const struct Window *display = window_get(WIN_DISPLAY);
@@ -4108,8 +4524,10 @@ void linux_status_poll(void) {
     display_brightness = level;
     if (level < 0 && display_focus == DISPLAY_BRIGHTNESS) display_focus = DISPLAY_IDLE;
   }
-  change |= update_text(clock_value, sizeof clock_value, timebuf);
-  change |= update_text(battery, sizeof battery, batbuf);
+  if (update_text(clock_value, sizeof clock_value, timebuf)) bar_change |= STATUS_CLOCK;
+  bool battery_changed = update_text(battery, sizeof battery, batbuf);
+  change |= battery_changed && power_open;
+  if (battery_changed) bar_change |= STATUS_BATTERY;
   if (scan && !wifi_live) wifi_nearby_read_cache();
   if (submitted_at && (wifi_ready || wifi_joining ||
                        !strcmp(raw, "wrong_key") || t - submitted_at > 5000)) {
@@ -4124,10 +4542,12 @@ void linux_status_poll(void) {
   }
   if (change)
     desktop_invalidate();
+  else if (bar_change)
+    desktop_status_invalidate(bar_change);
 }
-void linux_status_draw(int w) {
+void linux_status_draw(int w,unsigned parts) {
   if (screen_guard_active()) { shell_draw_locked_bar(w); return; }
   shell_draw_bar(w, clock_value, network.wifi.carrier,
                  network.wifi.carrier ? signal_bars : network.cable.carrier ? 1 : -1,
-                 battery[0] ? atoi(battery) : -1,display_volume);
+                 battery[0] ? atoi(battery) : -1,display_volume,parts);
 }

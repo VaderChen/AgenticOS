@@ -115,6 +115,26 @@ fn tool_log_watch_reports_checkpoints_and_merges_with_stable_references() -> Res
     assert!(String::from_utf8(result.stdout)?.contains("read result fixture"));
     drop(child);
     reader.join().unwrap();
+
+    let mut filtered = Watcher(Command::new(env!("CARGO_BIN_EXE_agenticos"))
+        .args(["--tool-log", "--watch", "--json", "--thread", &thread_id,
+               "--contains", "read result fixture", "--data-dir"])
+        .arg(directory.path())
+        .stdout(Stdio::piped())
+        .spawn()?);
+    let reader = BufReader::new(filtered.0.stdout.take().unwrap());
+    let (send, receive) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        if let Some(line) = reader.lines().next() { let _ = send.send(line); }
+    });
+    let line = receive.recv_timeout(Duration::from_secs(15))??;
+    let matching: Value = serde_json::from_str(&line)?;
+    assert_eq!(matching["event"], "existing");
+    assert_eq!(matching["name"], "cpu_activity");
+    assert_eq!(matching["match_offset"], 0);
+    assert!(!line.contains("read result fixture"));
+    drop(filtered);
+    worker.join().unwrap();
     Ok(())
 }
 
@@ -233,6 +253,10 @@ fn terminal_tool_lookup_exposes_the_registered_schema_without_opening_a_store() 
         ("這個檔案可以用什麼開啟", "host_file_open_info", json!(["path"])),
         ("在檔案管理員選取這個檔案", "host_file_present", json!(["action", "path"])),
         ("顯示檔案延伸屬性", "host_file_xattrs", json!(["path", "start"])),
+        ("檔案大小合計", "host_file_selection_info", json!(["paths_json"])),
+        ("combined size of these files", "host_file_selection_info", json!(["paths_json"])),
+        ("選択ファイルの合計サイズ", "host_file_selection_info", json!(["paths_json"])),
+        ("선택한 파일 크기 합계", "host_file_selection_info", json!(["paths_json"])),
     ] {
         let result = lookup(query, "1")?;
         let tool = &result["matches"][0]["tool"];
@@ -435,6 +459,13 @@ fn searches_the_same_saved_tool_result_from_cli_and_agent() -> Result<()> {
     };
     let list = parse(&["--name", "system_info"])?;
     let reference = list["entries"][0]["reference"].as_str().unwrap();
+    let output_list = parse(&["--contains", query])?;
+    let output_rows = output_list["entries"].as_array().unwrap();
+    assert_eq!(output_rows.len(), 1);
+    assert_eq!(output_rows[0]["reference"], reference);
+    assert_eq!(output_rows[0]["match_offset"], json!(text.find(query)));
+    assert_eq!(parse(&["--contains", query, "--offset", "1"])?["entries"], json!([]));
+    assert_eq!(parse(&["--contains", query, "--state", "failed"])?["total"], 0);
     let first = parse(&["--result", reference, "--contains", query])?;
     let next = first["next_offset"].as_str().unwrap();
     let last = parse(&["--result", "history:past:large", "--contains", query, "--offset", next])?;
@@ -475,9 +506,20 @@ fn searches_the_same_saved_tool_result_from_cli_and_agent() -> Result<()> {
     assert_eq!(model.result["matches"], last["matches"]);
     assert!(model.result["next_offset"].is_null());
     drop(agent);
+    let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+    let mut across = Discovery {
+        round: 0, namespace: "desktop", query: "search across tool outputs", name: "find_tool_results",
+        args: json!({"tool":"", "query":query, "cursor":"0"}), expected: "第1筆", result: Value::Null,
+    };
+    assert_eq!(agent.answer(&mut across, vec![])?, "完成");
+    assert_eq!(across.result["entries"].as_array().unwrap().len(), 1);
+    let hit = &across.result["entries"][0];
+    assert_eq!(hit["result_ref"], "history:past:large");
+    assert_eq!(hit["output_match"]["offset"], output_rows[0]["match_offset"]);
+    drop(agent);
     drop(store);
     let store = Store::open(dir.path())?;
-    assert!(store.desktop.observations.iter().all(|record| record.name != "search_tool_result"));
+    assert!(store.desktop.observations.iter().all(|record| !matches!(record.name.as_str(), "search_tool_result" | "find_tool_results")));
     Ok(())
 }
 
@@ -975,6 +1017,52 @@ fn discover_process_control_groups() -> Result<()> {
             json!({"pid":pid.to_string()}),
             &format!("\"pid\":{pid}"),
         )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_process_control_group_limits() -> Result<()> {
+    let fixture = std::env::var("AOS_TEST_CGROUP_PID").ok();
+    let pid: u32 = if let Some(pid) = &fixture {
+        pid.parse()?
+    } else {
+        std::process::id()
+    };
+    let direct = std::process::Command::new("agenticos-monitor")
+        .args(["cgroups", &pid.to_string(), "--limits", "--json"])
+        .output()?;
+    ensure!(direct.status.success(), "{}", String::from_utf8_lossy(&direct.stderr));
+    let direct: Value = serde_json::from_slice(&direct.stdout)?;
+    for query in [
+        "查這個 PID 的 CPU 額度與記憶體上限",
+        "show cgroup CPU and memory limits for this PID",
+        "この PID の CPU 割り当てとメモリ上限",
+        "이 PID의 CPU 할당량과 메모리 한도",
+    ] {
+        let result = discover_result(
+            query,
+            "process_cgroup_limits",
+            json!({"pid":pid.to_string()}),
+            "\"cpu_quota\"",
+        )?;
+        assert_eq!(result["pid"], pid);
+        assert_eq!(result["start_ticks"], direct["start_ticks"]);
+        assert_eq!(result["memberships"], direct["memberships"]);
+        let limits = &result["limits"];
+        assert_eq!(limits["cpu_quota"], direct["limits"]["cpu_quota"]);
+        assert_eq!(limits["memory_limit_bytes"], direct["limits"]["memory_limit_bytes"]);
+        assert!(limits["partial"].is_boolean());
+        if fixture.is_some() {
+            assert_eq!(limits["cpu_quota"]["quota_usec"], 25000);
+            assert_eq!(limits["cpu_quota"]["period_usec"], 100000);
+            assert_eq!(limits["cpu_quota"]["parent_levels"], 1);
+            assert_eq!(limits["memory_limit_bytes"], 67108864);
+            assert!(limits["memory_current_bytes"].as_u64().is_some());
+            assert_eq!(limits["partial"], false);
+        }
     }
     Ok(())
 }
@@ -1736,6 +1824,23 @@ fn discover_process_open_files() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_file_descriptor() -> Result<()> {
+    use std::{io::{Seek, SeekFrom}, os::fd::AsRawFd};
+    let mut target = tempfile::NamedTempFile::new()?;
+    target.as_file_mut().seek(SeekFrom::Start(4271))?;
+    for query in ["檔案描述元詳情與檔案位移", "file descriptor details and flags"] {
+        discover(
+            query,
+            "process_file_descriptor",
+            json!({"pid":std::process::id().to_string(),"fd":target.as_file().as_raw_fd().to_string()}),
+            "\"position_bytes\":4271",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn open_files_console_and_json_pages() -> Result<()> {
     use std::{
         fs::File,
@@ -2136,6 +2241,50 @@ fn discover_directory_disk_usage() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需安裝新版 agenticos-monitor 至系統工具路徑並使用一般帳號"]
+fn discover_duplicate_files() -> Result<()> {
+    use std::{ffi::OsStr, fs, os::unix::{ffi::OsStrExt, fs::symlink}, process::Command};
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().join("重複檔案");
+    let child = root.join("內層");
+    fs::create_dir_all(&child)?;
+    let original = root.join("a.txt");
+    fs::write(&original,b"same bytes")?;
+    fs::write(child.join(OsStr::from_bytes(b"b\xff.txt")),b"same bytes")?;
+    fs::write(root.join("不同內容"),b"diff bytes")?;
+    fs::write(root.join("空檔"),b"")?;
+    fs::write(child.join("另一空檔"),b"")?;
+    fs::hard_link(&original,child.join("硬連結"))?;
+    symlink(&original,child.join("符號連結"))?;
+    let cli = Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+        .arg("disk-duplicates").arg(&root).args(["--json", "--progress"]).output()?;
+    assert!(cli.status.success(),"{}",String::from_utf8_lossy(&cli.stderr));
+    assert!(String::from_utf8_lossy(&cli.stderr).contains("已掃描"));
+    let cli: Value = serde_json::from_slice(&cli.stdout)?;
+    assert_eq!(cli["groups_found"],1);
+    assert_eq!(cli["duplicate_logical_bytes"],10);
+    assert_eq!(cli["skipped_hard_links"],1);
+    assert_eq!(cli["read_errors"],0);
+    assert_eq!(cli["limited"],false);
+    let group = &cli["groups"][0];
+    assert_eq!(group["copies"],2);
+    assert!(group["files"].as_array().unwrap().iter().any(|file| file["path_hex"] == "e585a7e5b1a42f62ff2e747874"));
+    let agent = discover_result("找出重複檔案", "directory_duplicate_files", json!({"path":root}), "b�.txt")?;
+    assert_eq!(agent,cli);
+    if let Some(mount_fixture) = std::env::var_os("AOS_DUPLICATES_BIND_FIXTURE") {
+        let output = Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+            .arg("disk-duplicates").arg(mount_fixture).arg("--json").output()?;
+        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["skipped_mounts"],1);
+        assert_eq!(report["groups_found"],0);
+        assert_eq!(report["read_errors"],0);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
     use std::{
         fs::{self, File},
@@ -2402,6 +2551,50 @@ fn discover_thermal_status() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_process_memory_maps() -> Result<()> {
+    let pid = std::process::id().to_string();
+    let output = discover_result(
+        "查看這個程序的記憶體映射和虛擬位址區段",
+        "process_memory_maps",
+        json!({"pid":&pid,"cursor":"0"}),
+        "\"mappings\":",
+    )?;
+    let report: Value = serde_json::from_str(output["stdout"].as_str().unwrap())?;
+    assert_eq!(report["pid"], std::process::id());
+    let mappings = report["mappings"].as_array().unwrap();
+    assert!(!mappings.is_empty());
+    assert!(mappings.iter().any(|row| {
+        row["permissions"].as_str().is_some_and(|mode| mode.len() == 4)
+            && row["size_bytes"].as_u64().unwrap_or(0) > 0
+    }));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_block_device_topology() -> Result<()> {
+    let device = std::env::var("AOS_TEST_BLOCK_DEVICE").unwrap_or_else(|_| "all".into());
+    let output = discover_result(
+        "查看未掛載分割區和上層磁碟",
+        "block_device_topology",
+        json!({"device":&device,"cursor":"0"}),
+        "\"devices\":",
+    )?;
+    let report: Value = serde_json::from_str(output["stdout"].as_str().unwrap())?;
+    if device != "all" {
+        let rows = report["devices"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], device);
+        assert_eq!(rows[0]["kind"], "partition");
+        assert_eq!(rows[0]["direct_mounts"]["count"], 0);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
 fn discover_storage_health() -> Result<()> {
     discover(
         "看看 SSD 磨耗與 eMMC 壽命",
@@ -2432,6 +2625,62 @@ fn discover_battery_health() -> Result<()> {
         discover(query, "battery_health", json!({}), "[")?;
     }
     discover("電池電量", "power_status", json!({}), "CAPACITY")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discovers_power_profile_without_modifying_it() -> Result<()> {
+    let expected = std::process::Command::new("agenticos-monitor")
+        .args(["power-profile", "--json"])
+        .output()?;
+    assert!(expected.status.success());
+    let expected: Value = serde_json::from_slice(&expected.stdout)?;
+    for query in ["查詢當前電源模式", "which power profile is active"] {
+        let reply = discover_result(query, "power_profile", json!({}), "\"source\"")?;
+        let actual: Value = serde_json::from_str(reply["stdout"].as_str().unwrap())?;
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discovers_audio_devices_with_the_same_report_as_the_cli() -> Result<()> {
+    let expected = std::process::Command::new("agenticos-monitor")
+        .args(["audio-devices", "--json"])
+        .output()?;
+    assert!(expected.status.success());
+    let expected: Value = serde_json::from_slice(&expected.stdout)?;
+    assert!(expected["devices"].is_array());
+    for query in ["列出目前可用的音訊裝置", "list audio inputs and outputs"] {
+        let reply = discover_result(query, "audio_devices", json!({}), "\"devices\"")?;
+        let actual: Value = serde_json::from_str(reply["stdout"].as_str().unwrap())?;
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已解鎖的 AgenticOS 桌面"]
+fn exposes_mouse_keys_status_and_agent_catalog_entry() -> Result<()> {
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = std::process::Command::new("agenticos").args(args).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let state = run(&["--mouse-keys", "--json"])?;
+    assert!(state["enabled"].is_boolean());
+    assert!(matches!(state["layout"].as_str(), Some("keypad" | "compact")));
+    for query in ["查詢滑鼠鍵是否開啟", "is Mouse Keys enabled"] {
+        let found = run(&["--find-tools", query, "--limit", "1", "--json"])?;
+        let tool = &found["matches"][0]["tool"];
+        assert_eq!(tool["name"], "desktop_mouse_keys");
+        assert_eq!(tool["parameters"]["required"], json!([]));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

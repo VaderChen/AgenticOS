@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "clock-timer.h"
 #include "clock-alarm.h"
+#include "clock-world.h"
 #include "collection.h"
 #include "notification-view.h"
 #include "strings.h"
@@ -48,7 +49,7 @@ static unsigned duration = 300;
 static enum TimerError error;
 static uint64_t last_draw;
 static struct ScrollBarInput scroll;
-enum ClockPage { COUNTDOWN_PAGE, STOPWATCH_PAGE, ALARM_PAGE, CLOCK_PAGE_COUNT };
+enum ClockPage { COUNTDOWN_PAGE, STOPWATCH_PAGE, ALARM_PAGE, WORLD_PAGE, CLOCK_PAGE_COUNT };
 static enum ClockPage page;
 static struct {
   uint64_t started, elapsed, laps[MAX_LAPS];
@@ -266,6 +267,7 @@ bool clock_timer_finished(void) {
 void clock_timer_poll(bool can_draw) {
   bool visible = can_draw && window_content_visible(WIN_TIME);
   clock_alarm_poll(visible && page == ALARM_PAGE);
+  clock_world_tick(visible && page == WORLD_PAGE);
   if (!visible && !state.count) return;
   uint64_t now = linux_retention_ms();
   const struct Timer *finished = NULL;
@@ -282,7 +284,7 @@ void clock_timer_poll(bool can_draw) {
     desktop_invalidate();
   }
   if (!visible) return;
-  bool scrolled = page != ALARM_PAGE && scroll_bar_tick(page == STOPWATCH_PAGE ? &lap_scroll : &scroll,hal.millis());
+  bool scrolled = page < ALARM_PAGE && scroll_bar_tick(page == STOPWATCH_PAGE ? &lap_scroll : &scroll,hal.millis());
   uint64_t sample = stopwatch_elapsed(now)/STOPWATCH_REFRESH_MS;
   bool refresh = page == STOPWATCH_PAGE && stopwatch.state == STOPWATCH_RUNNING && sample != last_stopwatch_draw;
   if (now/1000 != last_draw || refresh || scrolled) {
@@ -371,12 +373,13 @@ static void frame_for(struct ControlRect box, bool selected_control) {
 }
 
 static struct ControlRect tab_box(int index, int w) {
-  int column = (w-36)/CLOCK_PAGE_COUNT;
+  int column = (w-24-6*(CLOCK_PAGE_COUNT-1))/CLOCK_PAGE_COUNT;
   return (struct ControlRect){12+index*(column+6),TAB_Y,column,TAB_HEIGHT};
 }
 static void switch_tab(enum ClockPage next) {
   if (page == next) return;
   if (page == ALARM_PAGE) clock_alarm_leave();
+  if (page == WORLD_PAGE) clock_world_leave();
   scroll.dragging = lap_scroll.dragging = false;
   page = next;
   desktop_invalidate();
@@ -387,11 +390,16 @@ void clock_timer_select_countdown(void) {
 void clock_timer_select_alarm(void) {
   switch_tab(ALARM_PAGE);
 }
+void clock_timer_select_world(void) {
+  switch_tab(WORLD_PAGE);
+}
 char *clock_timer_editor(void) {
+  if (page == WORLD_PAGE) return clock_world_editor();
   return page == ALARM_PAGE ? clock_alarm_editor() : NULL;
 }
 void clock_timer_close(void) {
   if (page == ALARM_PAGE) clock_alarm_leave();
+  if (page == WORLD_PAGE) clock_world_leave();
 }
 static struct ControlRect stopwatch_button(bool secondary, int w) {
   return (struct ControlRect){w/2+(secondary ? 4 : -48),157,44,36};
@@ -475,8 +483,8 @@ void clock_timer_draw(int w, int h) {
     if (strftime(text,sizeof text,"%Y-%m-%d  %H:%M:%S",&local)) label(18,10,text,INK,2,w-16);
     if (strftime(text,sizeof text,"%Z  UTC%z",&local)) label(18,38,text,DIM,1,w-16);
   }
-  static const unsigned tabs[] = {T_countdown_timer,T_stopwatch,T_alarm};
-  static const enum Icon icons[] = {IC_TIME,IC_PLAY,IC_BELL};
+  static const unsigned tabs[] = {T_countdown_timer,T_stopwatch,T_alarm,T_world_clock};
+  static const enum Icon icons[] = {IC_TIME,IC_PLAY,IC_BELL,IC_GLOBE};
   for (int i = 0; i < CLOCK_PAGE_COUNT; ++i) {
     struct ControlRect box = tab_box(i,w);
     bool active = (enum ClockPage)i == page;
@@ -489,6 +497,7 @@ void clock_timer_draw(int w, int h) {
   }
   if (page == STOPWATCH_PAGE) { stopwatch_draw(w,h); return; }
   if (page == ALARM_PAGE) { clock_alarm_draw(w,h); return; }
+  if (page == WORLD_PAGE) { clock_world_draw(w,h); return; }
   control_card(12,92,w-24,128);
   static const unsigned captions[] = {T_timer_hours,T_timer_minutes,T_timer_seconds};
   static const unsigned step_hints[][2] = {
@@ -569,6 +578,7 @@ void clock_timer_tap(int x, int y, int w, int h) {
     if (control_contains(tab_box(i,w),x,y)) { switch_tab((enum ClockPage)i); return; }
   }
   if (page == ALARM_PAGE) { clock_alarm_tap(x,y,w,h); return; }
+  if (page == WORLD_PAGE) { clock_world_tap(x,y,w,h); return; }
   if (page == STOPWATCH_PAGE) {
     if (control_contains(stopwatch_button(false,w),x,y)) {
       lap_focus = false;
@@ -618,16 +628,21 @@ static bool stopwatch_key(unsigned key, bool down, int h) {
   return true;
 }
 bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
+  if (key == KEY_F12) {
+    if (down) clock_timer_select_world();
+    return true;
+  }
   if (key == KEY_F6 || key == KEY_F7) {
     if (down) switch_tab(key == KEY_F7 ? ALARM_PAGE : page == STOPWATCH_PAGE ? COUNTDOWN_PAGE : STOPWATCH_PAGE);
     return true;
   }
   if (page == ALARM_PAGE && clock_alarm_key(key,down,reverse,h)) return true;
+  if (page == WORLD_PAGE && clock_world_key(key,down,reverse,h)) return true;
   if (key == KEY_ESCAPE) {
     if (down) window_close(WIN_TIME);
     return true;
   }
-  if (page == ALARM_PAGE) return false;
+  if (page >= ALARM_PAGE) return false;
   if (page == STOPWATCH_PAGE) return stopwatch_key(key,down,h);
   switch (key) {
   case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
@@ -666,6 +681,7 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
 }
 void clock_timer_scroll(int lines, int h) {
   if (page == ALARM_PAGE) { clock_alarm_scroll(lines,h); return; }
+  if (page == WORLD_PAGE) { clock_world_scroll(lines,h); return; }
   if (page == STOPWATCH_PAGE) {
     size_t next = scroll_step(lap_top,scroll_last(stopwatch.count,(size_t)lap_list(0,h).rows),lines);
     if (next == lap_top) return;
@@ -682,11 +698,13 @@ void clock_timer_scroll(int lines, int h) {
 }
 void clock_timer_hover(int x, int y, int w, int h) {
   if (page == ALARM_PAGE) { clock_alarm_hover(x,y,w,h); return; }
+  if (page == WORLD_PAGE) { clock_world_hover(x,y,w,h); return; }
   struct ScrollBar track = page == STOPWATCH_PAGE ? lap_bar(w,lap_list(w,h)) : bar(w,list(w,h));
   if (scroll_bar_hover(track,page == STOPWATCH_PAGE ? &lap_scroll : &scroll,x,y,hal.millis())) desktop_invalidate();
 }
 bool clock_timer_motion(int y, bool down, int w, int h) {
   if (page == ALARM_PAGE) return clock_alarm_motion(y,down,w,h);
+  if (page == WORLD_PAGE) return clock_world_motion(y,down,w,h);
   if (page == STOPWATCH_PAGE) {
     if (!lap_scroll.dragging) return false;
     if (scroll_bar_motion(lap_bar(w,lap_list(w,h)),&lap_scroll,y,down,hal.millis(),&lap_top))

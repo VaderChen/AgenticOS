@@ -3,11 +3,12 @@ use super::{
     sensors::{Temperature, temperatures},
 };
 use anyhow::{Context, Result, ensure};
+use flate2::read::GzDecoder;
 use std::{
     collections::HashMap,
     fmt::Write as _,
     fs,
-    io::{self, Write as _},
+    io::{self, BufRead, BufReader, Write as _},
     net::{Ipv4Addr, SocketAddr},
     os::unix::{
         fs::{PermissionsExt, chown},
@@ -26,13 +27,24 @@ use tokio::{
 };
 
 const USER: &str = "agenticos-bmc-ipmi";
+pub(super) const PACKAGE: &str = "openipmi-lanserv";
 
-fn executable(name: &str) -> Result<PathBuf> {
+fn tool_path(name: &str) -> Option<PathBuf> {
     ["/usr/bin", "/usr/sbin"]
         .into_iter()
         .map(|p| Path::new(p).join(name))
         .find(|path| path.is_file())
-        .context("請安裝 Alpine 的 openipmi-lanserv 套件")
+}
+
+fn executable(name: &str) -> Result<PathBuf> {
+    tool_path(name).with_context(|| format!("請安裝 Alpine 的 {PACKAGE} 套件"))
+}
+
+pub(super) fn missing_package() -> Option<&'static str> {
+    ["ipmi_sim", "sdrcomp"]
+        .iter()
+        .any(|tool| tool_path(tool).is_none())
+        .then_some(PACKAGE)
 }
 
 pub(super) fn tools() -> Result<()> {
@@ -63,6 +75,15 @@ fn service_ids() -> Result<(u32, u32)> {
     Ok((uid, gid))
 }
 
+fn android_network_group() -> Option<libc::gid_t> {
+    let config = fs::File::open("/proc/config.gz").ok()?;
+    BufReader::new(GzDecoder::new(config))
+        .lines()
+        .map_while(io::Result::ok)
+        .any(|line| line == "CONFIG_ANDROID_PARANOID_NETWORK=y")
+        .then_some(3003)
+}
+
 struct Hardware {
     child: Child,
     directory: TempDir,
@@ -78,7 +99,9 @@ impl Drop for Hardware {
 
 impl Hardware {
     fn sample(&mut self) -> Result<()> {
-        ensure!(self.child.try_wait()?.is_none(), "本機 IPMI 服務程序已退出");
+        if let Some(status) = self.child.try_wait()? {
+            anyhow::bail!("本機 IPMI 服務程序已退出（{status}）");
+        }
         for (index, sensor) in self.sensors.iter().enumerate() {
             let path = self.directory.path().join(format!("temp-{index}"));
             if let Some(value) = sensor.read().filter(|v| *v <= 127.0) {
@@ -186,6 +209,7 @@ fn launch(
         chown(path, Some(uid), Some(gid))?;
     }
     let parent = std::process::id();
+    let network_group = android_network_group();
     let mut process = Command::new(executable("ipmi_sim")?);
     process
         .env_clear()
@@ -196,12 +220,16 @@ fn launch(
         .arg("-s")
         .arg(root)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .uid(uid)
-        .gid(gid);
+        .stdout(Stdio::null());
     unsafe {
         process.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            // 此類核心以 AID_INET 授權 AF_INET，服務檔案仍由獨立帳號群組隔離。
+            let groups = network_group.as_slice();
+            if libc::setgroups(groups.len(), groups.as_ptr()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+            {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() as u32 != parent {

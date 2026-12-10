@@ -1,7 +1,13 @@
 //! 通知訂閱會先於首次讀取，避免漏掉原子更名。
 use anyhow::{Context, Result, ensure};
-use std::{io, path::Path};
+use std::{io, path::Path, time::Instant};
 pub(crate) use watch::Changes;
+
+impl Changes {
+    pub(crate) fn wait(&mut self, matches: impl Fn(&[u8]) -> bool) -> Result<()> {
+        self.wait_until(matches, None)
+    }
+}
 
 #[cfg(target_os = "linux")]
 mod watch {
@@ -40,10 +46,34 @@ mod watch {
             Ok(Self(file))
         }
 
-        pub(crate) fn wait(&mut self, matches: impl Fn(&[u8]) -> bool) -> Result<()> {
+        pub(crate) fn wait_until(
+            &mut self, matches: impl Fn(&[u8]) -> bool, deadline: Option<Instant>,
+        ) -> Result<()> {
             const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
             let mut buffer = [0u8; 4096];
             loop {
+                if let Some(deadline) = deadline {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(());
+                    }
+                    let millis = remaining.as_nanos().div_ceil(1_000_000);
+                    let millis = i32::try_from(millis).unwrap_or(i32::MAX);
+                    let mut descriptor = libc::pollfd {
+                        fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0,
+                    };
+                    match unsafe { libc::poll(&mut descriptor, 1, millis) } {
+                        0 => return Ok(()),
+                        -1 => {
+                            let error = io::Error::last_os_error();
+                            if error.kind() == io::ErrorKind::Interrupted {
+                                continue;
+                            }
+                            return Err(error.into());
+                        }
+                        _ => (),
+                    }
+                }
                 let count = match self.0.read(&mut buffer) {
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     result => result?,
@@ -130,9 +160,18 @@ mod watch {
             })
         }
 
-        pub(crate) fn wait(&mut self, _matches: impl Fn(&[u8]) -> bool) -> Result<()> {
+        pub(crate) fn wait_until(
+            &mut self, _matches: impl Fn(&[u8]) -> bool, deadline: Option<Instant>,
+        ) -> Result<()> {
             loop {
                 let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+                let timeout = deadline.map(|end| {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    libc::timespec {
+                        tv_sec: remaining.as_secs().min(i64::MAX as u64) as _,
+                        tv_nsec: remaining.subsec_nanos() as _,
+                    }
+                });
                 let ready = unsafe {
                     libc::kevent(
                         self.queue.as_raw_fd(),
@@ -140,7 +179,7 @@ mod watch {
                         0,
                         event.as_mut_ptr(),
                         1,
-                        ptr::null(),
+                        timeout.as_ref().map_or(ptr::null(), |value| value),
                     )
                 };
                 if ready < 0 {
@@ -149,6 +188,9 @@ mod watch {
                         continue;
                     }
                     return Err(error.into());
+                }
+                if ready == 0 && deadline.is_some() {
+                    return Ok(());
                 }
                 ensure!(ready == 1, "資料變更監看已關閉");
                 let event = unsafe { event.assume_init() };

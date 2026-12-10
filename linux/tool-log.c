@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "collection.h"
 #include "files-view.h"
+#include "font.h"
 #include "input-text.h"
 #include "power.h"
 #include "reply-question.h"
@@ -12,12 +13,15 @@
 #include "windows.h"
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 enum { ROWS = 48, ROW_HEIGHT = 34, LIST_TOP = 72, FILTER_HEIGHT = 77, FILTER_MS = 160, WAIT_MS = 30000,
-       RESULT_TOP = 86, RESULT_FOOT = 54, RESULT_BYTES = 4096*3,
-       SEARCH_HEIGHT = 40, SEARCH_BYTES = 256, ACTIVE_TOOLS = 4 };
+       RESULT_TOP = 86, RESULT_FOOT = 38, RESULT_BYTES = 4096*3,
+       SEARCH_HEIGHT = 40, SEARCH_BYTES = 256, ACTIVE_TOOLS = 4,
+       FIELD_TOP = 104, FIELD_BYTES = 1536*3, COMPARISON_BYTES = 8192,
+       JSON_FILTER_HEIGHT = 34, JSON_VALUE_BYTES = 1536 };
 
 struct ActiveTool { char scope[8], name[65]; };
 static struct {
@@ -108,7 +112,15 @@ static struct {
   unsigned mode;
   int focused;
   bool editing, question_scope, latest, result_search, result_export, outputs, watch_copied;
+  bool can_search_outputs, by_output, audit_probed, audit_supported, result_field, can_filter_json, result_compare;
 } filter = {.focused=-1};
+enum JsonInput { JSON_STOPPED, JSON_POINTER, JSON_VALUE };
+static struct {
+  char path[DESKTOP_EDIT_BYTES], value[DESKTOP_EDIT_BYTES];
+  char applied_path[SEARCH_BYTES+1], applied_value[JSON_VALUE_BYTES+1];
+  enum JsonInput editing;
+  bool open, active, invalid, stdout_source, applied_stdout;
+} json_filter;
 
 struct ToolRow {
   uint64_t recorded_at_ms;
@@ -116,6 +128,7 @@ struct ToolRow {
   bool has_duration, has_recorded_at;
   char state, scope[8], name[65], reference[55], path[96];
 };
+static struct ToolRow comparison_base;
 static struct {
   struct ToolRow rows[ROWS];
   struct ScrollBarInput scroll;
@@ -128,7 +141,7 @@ static struct {
   struct ToolRow row;
   struct ScrollBarInput scroll;
   size_t page, pages, requested, top, extent;
-  unsigned nonce;
+  unsigned nonce, measured_font;
   int measured_w;
   uint64_t sent;
   char status;
@@ -151,13 +164,25 @@ static struct {
   char status;
   bool open, editing, waiting, reveal;
 } search;
+static struct {
+  char draft[DESKTOP_EDIT_BYTES], query[SEARCH_BYTES+1];
+  char *body;
+  uint64_t sent;
+  size_t raw_top, offset, previous, next;
+  unsigned nonce;
+  char status;
+  bool open, editing, source_focus, stdout_source, copied, comparing;
+} field;
 static unsigned last_nonce;
 
-static int header_shift(void) { return filter.protocol == FILTERABLE ? FILTER_HEIGHT : 0; }
+static int header_shift(void) {
+  return filter.protocol == FILTERABLE ? FILTER_HEIGHT+(json_filter.open ? JSON_FILTER_HEIGHT : 0) : 0;
+}
 static int table_top(void) { return header_shift()+(filter.message ? 0 : 36); }
 static int list_top(void) { return table_top()+LIST_TOP-36; }
 static struct ControlRect catalog_button(int w) { return (struct ControlRect){w-48,table_top()+1,32,32}; }
 static struct ControlRect watch_button(int w) { return (struct ControlRect){w-90,table_top()+1,32,32}; }
+static struct ControlRect audit_button(int w) { return (struct ControlRect){w-132,table_top()+1,32,32}; }
 static struct ControlRect activity_button(int w) { return (struct ControlRect){w-52,header_shift()+1,40,33}; }
 static bool activity_available(void) {
   return !filter.message && (active_tools.count || reply_question_can_reveal());
@@ -172,33 +197,49 @@ static struct ScrollBar bar(int w, int h) {
                     log_view.total,(size_t)list.rows,log_view.top);
 }
 static unsigned next_nonce(void) {
-  last_nonce = (last_nonce+1) & (TOOL_LOG_RECORDED_AT-1);
+  last_nonce = (last_nonce+1) & (TOOL_LOG_RESULT_COMPARE-1);
   if (!last_nonce) last_nonce = 1;
   return last_nonce;
 }
+static const char *json_source(void) { return json_filter.applied_stdout ? "stdout" : "result"; }
+static void json_query_prefix(char *prefix,size_t capacity) {
+  *prefix = 0;
+  if (json_filter.active)
+    snprintf(prefix,capacity,"i\t%s\t%zu\t%zu\t%s%s",json_source(),strlen(json_filter.applied_path),
+             strlen(json_filter.applied_value),json_filter.applied_path,json_filter.applied_value);
+}
+enum { JSON_QUERY_BYTES = SEARCH_BYTES+JSON_VALUE_BYTES+64 };
 static void request(size_t first) {
   const char *thread = desktop_thread_id();
-  if (!*thread) return;
+  if (!*thread || (filter.by_output && strlen(filter.query) > SEARCH_BYTES)) return;
+  if (!filter.outputs && !filter.audit_probed) {
+    filter.audit_probed = true;
+    send_frame(TOOL_LOG_FRAME,"z\tprobe");
+  }
   filter.watch_copied = false;
   log_view.nonce = next_nonce() | TOOL_LOG_TIMING | TOOL_LOG_REFERENCES | TOOL_LOG_RECORDED_AT;
   if (filter.protocol != LEGACY)
-    log_view.nonce |= TOOL_LOG_QUESTION_SCOPE | TOOL_LOG_RESULT_SEARCH | TOOL_LOG_RESULT_EXPORT;
+    log_view.nonce |= TOOL_LOG_QUESTION_SCOPE | TOOL_LOG_RESULT_SEARCH | TOOL_LOG_RESULT_EXPORT |
+                      TOOL_LOG_OUTPUT_FILTER | TOOL_LOG_RESULT_FIELD | TOOL_LOG_HISTORY_FIELD |
+                      TOOL_LOG_RESULT_COMPARE;
   if (filter.latest) log_view.nonce |= TOOL_LOG_LATEST_QUESTION;
   log_view.sent = hal.millis();
   log_view.requested = first;
   log_view.waiting = true;
   log_view.failed = false;
-  char message[DESKTOP_EDIT_BYTES+96];
+  char message[DESKTOP_EDIT_BYTES+JSON_QUERY_BYTES+96], json[JSON_QUERY_BYTES];
+  json_query_prefix(json,sizeof json);
+  const char *output = filter.by_output && *filter.query ? "r\t" : "";
   if (filter.outputs)
     snprintf(message,sizeof message,"o\t%u\t%zu\t%s\t%zu",log_view.nonce,first,thread,filter.message);
   else if (filter.protocol == LEGACY)
     snprintf(message,sizeof message,"%u\t%zu\t%s",log_view.nonce,first,thread);
   else if (filter.message)
-    snprintf(message,sizeof message,"m\t%u\t%zu\t%s\t%zu\t%c\t%s",log_view.nonce,first,thread,
-             filter.message,filters[filter.mode].code,filter.query);
+    snprintf(message,sizeof message,"m\t%u\t%zu\t%s\t%zu\t%c\t%s%s%s",log_view.nonce,first,thread,
+             filter.message,filters[filter.mode].code,json,output,filter.query);
   else
-    snprintf(message,sizeof message,"%u\t%zu\t%s\t%c\t%s",log_view.nonce,first,thread,
-             filters[filter.mode].code,filter.query);
+    snprintf(message,sizeof message,"%u\t%zu\t%s\t%c\t%s%s%s",log_view.nonce,first,thread,
+             filters[filter.mode].code,json,output,filter.query);
   send_frame(TOOL_LOG_FRAME,message);
 }
 
@@ -226,10 +267,21 @@ static void open_message(size_t index,bool outputs) {
 void tool_log_open_message(size_t index) { open_message(index,false); }
 void tool_log_open_outputs(size_t index) { open_message(index,true); }
 unsigned tool_log_title(void) { return filter.outputs ? T_chat_outputs : T_tool_log_title; }
+static void close_result_field(void) {
+  if (!field.open) return;
+  if (field.editing && window_focus() == WIN_TOOL_LOG) desktop_discard_input();
+  free(field.body);
+  detail.top = field.raw_top;
+  detail.measured_w = 0;
+  detail.scroll = (struct ScrollBarInput){0};
+  memset(&field,0,sizeof field);
+  desktop_invalidate();
+}
 void tool_log_hide_result(void) {
   filter.editing = false;
   filter.focused = -1;
   if (!detail.open) return;
+  close_result_field();
   if (search.editing && window_focus() == WIN_TOOL_LOG) desktop_discard_input();
   memset(&search,0,sizeof search);
   memset(&detail,0,sizeof detail);
@@ -238,13 +290,16 @@ void tool_log_hide_result(void) {
 static void reset_list(void) {
   memset(&log_view,0,sizeof log_view);
   log_view.cursor = SIZE_MAX;
+  if (!filter.outputs) memset(&output_folder,0,sizeof output_folder);
 }
 static void clear_log(void) {
-  if (filter.editing && window_focus() == WIN_TOOL_LOG) desktop_discard_input();
+  if ((filter.editing || json_filter.editing) && window_focus() == WIN_TOOL_LOG) desktop_discard_input();
   tool_log_hide_result();
   reset_list();
   memset(&output_folder,0,sizeof output_folder);
   memset(&filter,0,sizeof filter);
+  memset(&json_filter,0,sizeof json_filter);
+  memset(&comparison_base,0,sizeof comparison_base);
   filter.focused = -1;
   active_tools.open = false;
 }
@@ -266,9 +321,26 @@ void tool_log_sync(void) {
 }
 
 static struct ControlRect latest_button(int w) { return (struct ControlRect){w-151,8,139,33}; }
+static struct ControlRect output_filter_button(int w) {
+  int right = filter.question_scope ? latest_button(w).x-8 : w-12;
+  return (struct ControlRect){right-36,8,36,33};
+}
+static struct ControlRect json_filter_button(int w) {
+  struct ControlRect button = output_filter_button(w);
+  if (filter.can_search_outputs) button.x -= button.w+6;
+  return button;
+}
 static struct ControlRect query_field(int w) {
   int right = filter.question_scope ? latest_button(w).x-8 : w-12;
+  if (filter.can_search_outputs) right = output_filter_button(w).x-6;
+  if (filter.can_filter_json) right = json_filter_button(w).x-6;
   return (struct ControlRect){12,8,right-12,33};
+}
+static struct ControlRect json_source_button(int w) { return (struct ControlRect){w-90,78,36,29}; }
+static struct ControlRect json_apply_button(int w) { return (struct ControlRect){w-48,78,36,29}; }
+static struct ControlRect json_input_box(int w,enum JsonInput field) {
+  int width = (w-114)/2;
+  return (struct ControlRect){field == JSON_POINTER ? 12 : 18+width,78,width,29};
 }
 static struct ControlRect query_clear(int w) {
   struct ControlRect field = query_field(w);
@@ -281,6 +353,62 @@ static struct ControlRect filter_button(int w,unsigned index) {
 }
 static struct ControlRect result_find_button(int w) { return control_quick_button(w-100,7); }
 static struct ControlRect result_find_field(int w) { return (struct ControlRect){12,78,w-154,34}; }
+static struct ControlRect result_field_input(int w) { return (struct ControlRect){12,52,w-75,34}; }
+static struct ControlRect result_field_query(int w) { return control_quick_button(w-52,51); }
+static struct ControlRect result_field_source(int w) { return (struct ControlRect){w-192,7,180,36}; }
+static void focus_result_field(void) {
+  field.editing = true;
+  field.source_focus = false;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void clear_field_value(void) {
+  free(field.body);
+  field.body = NULL;
+  field.status = 0;
+  field.nonce = 0;
+  field.offset = field.previous = field.next = 0;
+  field.copied = false;
+  detail.top = 0;
+  detail.measured_w = 0;
+  detail.scroll = (struct ScrollBarInput){0};
+}
+static void request_field_page(size_t offset) {
+  const char *thread = desktop_thread_id();
+  if (!field.open || !*thread || screen_guard_active()) return;
+  if (field.editing) desktop_commit_input();
+  bool already_waiting = field.status == 'w' && offset == field.offset && !strcmp(field.draft,field.query);
+  field.editing = field.source_focus = false;
+  if (!already_waiting) {
+    clear_field_value();
+    size_t length = strlen(field.draft);
+    if (length > SEARCH_BYTES) field.status = 'i';
+    else {
+      memcpy(field.query,field.draft,length+1);
+      field.nonce = next_nonce();
+      field.sent = hal.millis();
+      field.status = 'w';
+      char frame[SEARCH_BYTES+196];
+      const char *source = field.stdout_source ? "stdout" : "result";
+      field.offset = offset;
+      if (field.comparing)
+        snprintf(frame,sizeof frame,"G\t%u\t%s\t%s\t%s\t%s\t%zu\t%s",field.nonce,thread,
+                 comparison_base.reference,detail.row.reference,source,offset,field.query);
+      else
+        snprintf(frame,sizeof frame,"j\t%u\t%s\t%s\t%s\t%s",field.nonce,thread,detail.row.reference,
+                 source,field.query);
+      send_frame(TOOL_LOG_FRAME,frame);
+    }
+  }
+  desktop_invalidate();
+}
+static void request_field(void) { request_field_page(0); }
+static void toggle_field_source(void) {
+  field.stdout_source = !field.stdout_source;
+  clear_field_value();
+  request_field();
+  field.source_focus = true;
+}
 enum SearchAction { MATCH_PREVIOUS, MATCH_NEXT, SEARCH_CLOSE, SEARCH_ACTIONS };
 static struct ControlRect result_find_action(int w,enum SearchAction action) {
   return (struct ControlRect){w-134+41*action,78,36,34};
@@ -336,17 +464,36 @@ static void end_result_find_input(void) {
 char *tool_log_editor(void) {
   if (tool_catalog_active()) return tool_catalog_editor();
   if (active_tools.open) return NULL;
+  if (field.open) return field.editing ? field.draft : NULL;
   if (detail.open) return search.editing ? search.draft : NULL;
+  if (json_filter.editing) return json_filter.editing == JSON_POINTER ? json_filter.path : json_filter.value;
   return filter.editing ? filter.draft : NULL;
+}
+static void end_filter_input(void);
+static void end_json_input(void) {
+  if (!json_filter.editing) return;
+  desktop_commit_input();
+  json_filter.editing = JSON_STOPPED;
+  desktop_invalidate();
+}
+static void focus_json_input(enum JsonInput input) {
+  end_filter_input();
+  end_json_input();
+  filter.focused = -1;
+  json_filter.editing = input;
+  input_caret_reset();
+  desktop_invalidate();
 }
 bool tool_log_find(void) {
   if (tool_catalog_active()) return tool_catalog_find();
   if (active_tools.open) return false;
+  if (field.open) { focus_result_field(); return true; }
   if (detail.open) {
     if (!result_find_available()) return false;
     search.open = search.editing = true;
   } else {
     if (filter.outputs || filter.protocol != FILTERABLE) return false;
+    end_json_input();
     filter.editing = true;
     filter.focused = -1;
   }
@@ -356,7 +503,15 @@ bool tool_log_find(void) {
 }
 bool tool_log_input_hit(int x,int y,int w) {
   if (tool_catalog_active()) return tool_catalog_input_hit(x,y,w);
+  if (field.open) return control_contains(result_field_input(w),x,y) && tool_log_find();
   if (detail.open) return search.open && control_contains(result_find_field(w),x,y) && tool_log_find();
+  if (json_filter.open) {
+    for (enum JsonInput input=JSON_POINTER; input<=JSON_VALUE; ++input) {
+      if (!control_contains(json_input_box(w,input),x,y)) continue;
+      focus_json_input(input);
+      return true;
+    }
+  }
   return control_contains(query_field(w),x,y) && tool_log_find();
 }
 static void query_changed(uint64_t now) {
@@ -379,9 +534,58 @@ static void end_filter_input(void) {
   query_changed(hal.millis());
   desktop_invalidate();
 }
+
+static void toggle_output_filter(void) {
+  end_filter_input();
+  filter.by_output = !filter.by_output;
+  filter.due = hal.millis()+FILTER_MS;
+  reset_list();
+  send_filter();
+}
+static void apply_json_filter(void) {
+  end_json_input();
+  end_filter_input();
+  size_t path = strlen(json_filter.path), value = strlen(json_filter.value);
+  json_filter.invalid = path > SEARCH_BYTES || value > JSON_VALUE_BYTES;
+  if (!json_filter.invalid) {
+    memcpy(json_filter.applied_path,json_filter.path,path+1);
+    memcpy(json_filter.applied_value,json_filter.value,value+1);
+    json_filter.applied_stdout = json_filter.stdout_source;
+    json_filter.active = true;
+    filter.due = 0;
+    reset_list();
+    request(0);
+  }
+  desktop_invalidate();
+}
+static void toggle_json_filter(void) {
+  end_json_input();
+  end_filter_input();
+  filter.focused = -1;
+  if (json_filter.open) {
+    bool refresh = json_filter.active;
+    memset(&json_filter,0,sizeof json_filter);
+    if (refresh) {
+      filter.due = 0;
+      reset_list();
+      request(0);
+    }
+  } else {
+    json_filter.open = true;
+    focus_json_input(JSON_POINTER);
+  }
+  desktop_invalidate();
+}
+static void toggle_json_source(void) {
+  end_json_input();
+  json_filter.stdout_source = !json_filter.stdout_source;
+  desktop_invalidate();
+}
 void tool_log_end_search(void) {
   if (tool_catalog_active()) { tool_catalog_end_search(); return; }
+  if (field.open) { request_field(); return; }
   if (detail.open && search.open) { end_result_find_input(); return; }
+  end_json_input();
   end_filter_input();
   send_filter();
 }
@@ -475,6 +679,42 @@ static const char *matched_reference(const char *text) {
       !memcmp(text,detail.row.reference,(size_t)(tab-text)) ? tab+1 : NULL;
 }
 
+static bool field_frame(const char *text,bool comparing) {
+  if (!field.open || comparing != field.comparing || field.status != 'w' || screen_guard_active() ||
+      strcmp(field.draft,field.query)) return false;
+  size_t nonce;
+  if (!number(&text,'\t',&nonce) || nonce != field.nonce) return false;
+  text = matched_reference(text);
+  if (!text || !*text || text[1] != '\n') return false;
+  char status = *text;
+  const char *body = text+2;
+  if (status == 'r') {
+    size_t bytes = strlen(body);
+    if (!bytes || bytes > (comparing ? COMPARISON_BYTES : FIELD_BYTES)) return false;
+    field.body = strdup(body);
+    if (!field.body) status = 'e';
+  } else if (!strchr(comparing ? "eniqjp" : "eniljp",status) || *body) return false;
+  field.status = status;
+  desktop_invalidate();
+  return true;
+}
+
+static void comparison_frame(const char *text) {
+  if (!field.comparing || !*comparison_base.reference) return;
+  const char *tab = strchr(text,'\t');
+  if (!tab || (size_t)(tab-text) != strlen(comparison_base.reference) ||
+      memcmp(text,comparison_base.reference,(size_t)(tab-text))) return;
+  text = tab+1;
+  size_t offset,previous,next;
+  if (!number(&text,'\t',&offset) || offset != field.offset ||
+      !number(&text,'\t',&previous) || (previous && previous >= offset) ||
+      !number(&text,'\t',&next) || (next && next <= offset)) return;
+  if (field_frame(text,true)) {
+    field.previous = previous;
+    field.next = next;
+  }
+}
+
 static void result_frame(const char *text) {
   if (!detail.open || !detail.waiting || screen_guard_active()) return;
   size_t nonce, page, pages;
@@ -496,6 +736,7 @@ static void result_frame(const char *text) {
   detail.measured_w = 0;
   detail.waiting = false;
   if (status != 'r' && search.open) close_result_find();
+  if (status == 'r' && search.due) request_match(false);
   if (detail.save_on_load) {
     detail.save_on_load = false;
     if (file) tool_log_export_file(true);
@@ -565,11 +806,11 @@ static void export_frame(const char *text,bool file) {
   detail.export_state = state;
   desktop_invalidate();
 }
-static void folder_frame(const char *text) {
+static void folder_frame(const char *text,bool audit) {
   size_t nonce;
-  if (!filter.outputs || output_folder.state!='w' ||
+  if (filter.outputs == audit || output_folder.state!='w' ||
       !number(&text,'\t',&nonce) || nonce!=output_folder.nonce) return;
-  char state = export_response(text,output_folder.path,sizeof output_folder.path,false);
+  char state = export_response(text,output_folder.path,sizeof output_folder.path,audit);
   if (!state) return;
   output_folder.state = state;
   desktop_invalidate();
@@ -610,7 +851,16 @@ void tool_log_frame(const char *text) {
   if (tool_catalog_frame(text)) return;
   if (text[0] == 'd' && text[1] == '\t') { result_frame(text+2); return; }
   if (text[0] == 's' && text[1] == '\t') { search_frame(text+2); return; }
-  if (text[0] == 'b' && text[1] == '\t') { folder_frame(text+2); return; }
+  if (text[0] == 'j' && text[1] == '\t') { field_frame(text+2,false); return; }
+  if (text[0] == 'G' && text[1] == '\t') { comparison_frame(text+2); return; }
+  if (text[0] == 'b' && text[1] == '\t') { folder_frame(text+2,false); return; }
+  if (text[0] == 'z' && text[1] == '\t') {
+    if (!strcmp(text+2,"capability") && filter.audit_probed && window_get(WIN_TOOL_LOG)->open) {
+      filter.audit_supported = true;
+      desktop_invalidate();
+    } else folder_frame(text+2,true);
+    return;
+  }
   if ((text[0] == 'x' || text[0] == 'a') && text[1] == '\t') {
     export_frame(text+2,text[0] == 'a');
     return;
@@ -624,6 +874,25 @@ void tool_log_frame(const char *text) {
   if (result_export) text += 2;
   bool result_search = text[0] == 'v' && text[1] == '\t';
   if (result_search) text += 2;
+  bool can_search_outputs = text[0] == 'y' && text[1] == '\t';
+  if (can_search_outputs) text += 2;
+  bool result_field = text[0] == 'h' && text[1] == '\t';
+  if (result_field) text += 2;
+  bool result_compare = text[0] == 'g' && text[1] == '\t';
+  if (result_compare) text += 2;
+  bool can_filter_json = text[0] == 'i' && text[1] == '\t';
+  if (can_filter_json) {
+    text += 2;
+    const char *tail = text;
+    size_t nonce, first;
+    if (json_filter.active && number(&tail,'\t',&nonce) && nonce == log_view.nonce &&
+        number(&tail,'\t',&first) && first == log_view.requested && !strcmp(tail,"e")) {
+      log_view.waiting = false;
+      json_filter.invalid = true;
+      desktop_invalidate();
+      return;
+    }
+  }
   bool message_scope = text[0] == 'm' && text[1] == '\t';
   if (message_scope != (filter.message != 0)) return;
   bool question_scope = message_scope || (text[0] == 'q' && text[1] == '\t');
@@ -680,13 +949,18 @@ void tool_log_frame(const char *text) {
   if (*text) return;
   filter.result_search = result_search;
   filter.result_export = result_export;
+  filter.result_field = result_field;
+  filter.result_compare = result_compare;
+  filter.can_search_outputs = can_search_outputs;
+  filter.can_filter_json = can_filter_json;
+  if (!can_filter_json) memset(&json_filter,0,sizeof json_filter);
+  if (!can_search_outputs) filter.by_output = false;
   if (filtered) {
     filter.protocol = FILTERABLE;
     filter.question_scope = question_scope;
-    if (!question_scope) {
-      filter.latest = false;
-      if (filter.focused == FILTER_COUNT) filter.focused = -1;
-    }
+    if (!question_scope) filter.latest = false;
+    if (filter.focused >= FILTER_COUNT + filter.question_scope + filter.can_search_outputs +
+                          (can_filter_json ? json_filter.open ? 3 : 1 : 0)) filter.focused = -1;
   }
   receive_rows(rows,first,total,count);
 }
@@ -735,17 +1009,27 @@ static bool format_recorded_at(const struct ToolRow *row,char text[32],bool full
       strftime(text,32,full ? "%Y-%m-%d %H:%M:%S" : "%m-%d %H:%M:%S",&local);
 }
 
-static int result_top(void) { return RESULT_TOP+(search.open ? SEARCH_HEIGHT : 0); }
+static int result_top(void) {
+  return field.open ? FIELD_TOP+(field.comparing ? 25 : 0) : RESULT_TOP+(search.open ? SEARCH_HEIGHT : 0);
+}
+static bool result_has_footer_actions(void) {
+  return field.open ? field.comparing : filter.result_compare && !detail.waiting && detail.status == 'r';
+}
+static int result_bottom(int h) { return h-RESULT_FOOT-(result_has_footer_actions() ? 10 : 0); }
+static const char *result_body(void) { return field.open ? (field.body ? field.body : "") : detail.body; }
 static struct ScrollBar detail_bar(int w,int h) {
-  int top = result_top(), visible = h-top-RESULT_FOOT;
+  int top = result_top(), visible = result_bottom(h)-top;
   if (visible < 0) visible = 0;
-  if (detail.measured_w != w && search.mark_end) search.reveal = true;
-  if (detail.measured_w != w || (search.reveal && visible > 24)) {
+  unsigned font = linux_font_percent();
+  bool remeasure = detail.measured_w != w || detail.measured_font != font;
+  if (remeasure && search.mark_end) search.reveal = true;
+  if (remeasure || (search.reveal && visible > 24)) {
     int row = 0;
     int height = search.mark_end
         ? wrap_highlight(22,0,w-40,detail.body,1,0,INK,search.mark_start,search.mark_end,&row)
-        : wrap(22,0,w-40,detail.body,1,0,INK);
+        : wrap(22,0,w-40,result_body(),1,0,INK);
     detail.measured_w = w;
+    detail.measured_font = font;
     detail.extent = height > 0 ? (size_t)height : 0;
     if (search.reveal && visible > 24) {
       detail.top = row > 23 ? (size_t)(row-23) : 0;
@@ -755,10 +1039,13 @@ static struct ScrollBar detail_bar(int w,int h) {
   return scroll_bar((struct ControlRect){w-28,top,20,visible},
                     detail.extent,(size_t)visible,detail.top);
 }
-static struct ControlRect detail_arrow(int w,int h,bool next) {
-  return (struct ControlRect){w-(next ? 54 : 167),h-46,40,32};
+static struct ControlRect detail_arrow(int w,bool next) {
+  return control_quick_button(w-(next ? 166 : 270),44);
 }
-static struct ControlRect copy_button(int h) { return (struct ControlRect){17,h-46,40,36}; }
+static struct ControlRect copy_button(int w) {
+  if (field.open) return control_quick_button(result_field_source(w).x-48,7);
+  return control_quick_button(w-286,7);
+}
 static struct ControlRect command_button(int w) { return (struct ControlRect){w-52,7,40,34}; }
 static struct ControlRect export_button(int w) { return control_quick_button(w-148,7); }
 static struct ControlRect file_button(int w) { return control_quick_button(w-194,7); }
@@ -770,34 +1057,78 @@ static const char *command_thread(void) {
 static bool command_available(void) {
   return detail.open && !detail.waiting && detail.status == 'r' && command_thread() && *detail.row.reference;
 }
+static bool base_available(void) { return filter.result_compare && command_available(); }
+static bool current_is_base(void) { return !strcmp(comparison_base.reference,detail.row.reference); }
+static bool comparison_available(void) {
+  return base_available() && *comparison_base.reference && !current_is_base();
+}
+static void toggle_comparison_base(void) {
+  if (!base_available()) return;
+  comparison_base = current_is_base() ? (struct ToolRow){0} : detail.row;
+  desktop_invalidate();
+}
 static bool watch_available(void) {
-  return !filter.outputs && command_thread();
+  return !filter.outputs && !json_filter.invalid && command_thread() &&
+         (!filter.by_output || strlen(filter.query) <= SEARCH_BYTES);
+}
+static bool audit_available(void) {
+  return filter.audit_supported && watch_available() && log_view.loaded && !log_view.failed &&
+         !filter.due && log_view.total > 0;
+}
+static void request_audit(void) {
+  const char *thread = command_thread();
+  if (!thread || !audit_available() || output_folder.state=='w') return;
+  if (output_folder.state=='s') { files_reveal(output_folder.path); return; }
+  char scope[24];
+  if (filter.message) snprintf(scope,sizeof scope,"%zu",filter.message);
+  else snprintf(scope,sizeof scope,"%s",filter.latest ? "latest" : "conversation");
+  const bool raw = filter.by_output && *filter.query;
+  output_folder.nonce = next_nonce();
+  output_folder.sent = hal.millis();
+  output_folder.state = 'w';
+  output_folder.path[0] = 0;
+  char frame[DESKTOP_EDIT_BYTES+JSON_QUERY_BYTES+128], json[JSON_QUERY_BYTES];
+  json_query_prefix(json,sizeof json);
+  snprintf(frame,sizeof frame,"z\t%u\t%s\t%s\t%s\t%c\t%s%s",output_folder.nonce,thread,scope,
+           filters[filter.mode].name,raw ? 'r' : 'n',json,filter.query);
+  send_frame(TOOL_LOG_FRAME,frame);
+  desktop_invalidate();
+}
+static char *append_watch_argument(char *at,const char *option,const char *value) {
+  *at++ = ' ';
+  size_t length = strlen(option);
+  memcpy(at,option,length);
+  at += length;
+  *at++ = ' ';
+  *at++ = '\'';
+  for (const char *p=value; *p; ++p) {
+    if (*p=='\'') {
+      memcpy(at,"'\\''",4);
+      at += 4;
+    } else *at++ = *p;
+  }
+  *at++ = '\'';
+  *at = 0;
+  return at;
 }
 static void copy_watch_command(void) {
   const char *thread = command_thread();
-  if (filter.outputs || !thread) return;
+  if (!thread || !watch_available()) return;
   char scope[48] = "";
   if (filter.message) snprintf(scope,sizeof scope," --question %zu",filter.message);
   else if (filter.latest) strcpy(scope," --latest-question");
-  char command[384+4*DESKTOP_EDIT_BYTES];
+  char command[384+4*(DESKTOP_EDIT_BYTES+SEARCH_BYTES+JSON_VALUE_BYTES)];
   int length = snprintf(command,sizeof command,
       "sudo /opt/agenticos/agenticos --tool-log --watch --data-dir /var/lib/agenticos-dev/home/.local/share/agenticos"
       " --thread %s%s%s%s",thread,scope,filter.mode ? " --state " : "",filters[filter.mode].name);
   if (length < 0 || (size_t)length >= sizeof command) return;
-  if (*filter.query) {
-    // 把篩選值保留為單一 shell 參數。
-    const char prefix[] = " --name '";
-    char *at = command+length;
-    memcpy(at,prefix,sizeof prefix-1);
-    at += sizeof prefix-1;
-    for (const char *p=filter.query; *p; ++p) {
-      if (*p=='\'') {
-        memcpy(at,"'\\''",4);
-        at += 4;
-      } else *at++ = *p;
-    }
-    *at++ = '\'';
-    *at = 0;
+  char *at = command+length;
+  if (*filter.query)
+    at = append_watch_argument(at,filter.by_output ? "--contains" : "--name",filter.query);
+  if (json_filter.active) {
+    at = append_watch_argument(at,"--pointer",json_filter.applied_path);
+    if (json_filter.applied_stdout) at = append_watch_argument(at,"--source",json_source());
+    if (*json_filter.applied_value) append_watch_argument(at,"--equals",json_filter.applied_value);
   }
   clipboard_copy(command);
   filter.watch_copied = true;
@@ -845,6 +1176,7 @@ static bool request_folder(bool down) {
   return true;
 }
 bool tool_log_export_result(bool down) {
+  if (field.open) return false;
   if (filter.outputs && !detail.open) return request_folder(down);
   return request_export(false,down);
 }
@@ -852,6 +1184,7 @@ bool tool_log_export_result(bool down) {
 static bool export_saved(bool file) { return file == detail.export_file && detail.export_state == 's'; }
 
 bool tool_log_export_file(bool down) {
+  if (field.open) return false;
   if (!export_available(true) || search.editing) return false;
   if (!export_saved(true)) return request_export(true,down);
   if (down) files_reveal(detail.export_path);
@@ -870,15 +1203,20 @@ static void copy_command(void) {
   desktop_invalidate();
 }
 static bool copy_available(void) {
+  if (field.open) return field.status == 'r' && !strcmp(field.draft,field.query) && !screen_guard_active();
   return detail.open && !detail.waiting && detail.status == 'r' && *detail.body && !screen_guard_active();
 }
 bool tool_log_copy_result(bool down) {
   if (tool_catalog_active()) return tool_catalog_copy(down);
+  if (field.open && field.editing) return false;
   if (!copy_available()) return false;
   if (down) {
-    clipboard_copy(detail.body);
-    detail.copied = true;
-    detail.command_copied = false;
+    clipboard_copy(result_body());
+    if (field.open) field.copied = true;
+    else {
+      detail.copied = true;
+      detail.command_copied = false;
+    }
     desktop_invalidate();
   }
   return true;
@@ -889,7 +1227,7 @@ static void detail_icon(struct ControlRect r,enum Icon icon,unsigned hint) {
   control_hint(r,hint);
 }
 static bool detail_can_page(bool next) {
-  return !detail.waiting && detail.status == 'r' &&
+  return !field.open && !detail.waiting && detail.status == 'r' &&
          (next ? detail.page+1 < detail.pages : detail.page != 0);
 }
 static void turn_detail_page(bool next) {
@@ -904,6 +1242,11 @@ static void open_detail(size_t index) {
   detail.open = true;
   detail.save_on_load = filter.outputs;
   log_view.scroll.dragging = false;
+  if (filter.by_output && filter.result_search && *filter.query && strlen(filter.query) <= SEARCH_BYTES) {
+    search.open = true;
+    memcpy(search.draft,filter.query,strlen(filter.query)+1);
+    result_find_changed(hal.millis());
+  }
   request_detail(0);
 }
 static bool can_find_next(bool previous) {
@@ -950,6 +1293,96 @@ static void draw_export(struct ControlRect button,bool file) {
   }
 }
 
+static struct ControlRect field_button(int w) {
+  return control_quick_button(w-(export_available(true) ? 240 : export_available(false) ? 194 : 148),7);
+}
+static bool field_available(void) {
+  return filter.result_field && command_available();
+}
+static void open_result_field(bool comparing) {
+  if (comparing ? !comparison_available() : !field_available()) return;
+  close_result_find();
+  field.open = true;
+  field.comparing = comparing;
+  field.raw_top = detail.top;
+  clear_field_value();
+  if (comparing) request_field();
+  else focus_result_field();
+}
+static struct ControlRect compare_base_button(int w,int h) { return control_quick_button(w-62,h-RESULT_FOOT+1); }
+static struct ControlRect compare_open_button(int w,int h) { return control_quick_button(w-110,h-RESULT_FOOT+1); }
+static struct ControlRect compare_page_button(int w,int h,bool next) {
+  return control_quick_button(w-(next ? 62 : 110),h-RESULT_FOOT+1);
+}
+static bool comparison_can_page(bool next) {
+  return field.comparing && field.status == 'r' && !strcmp(field.draft,field.query) &&
+         (next ? field.next != 0 : field.offset != 0);
+}
+static void comparison_page(bool next) {
+  if (comparison_can_page(next)) request_field_page(next ? field.next : field.previous);
+}
+static void draw_comparison_label(const struct ToolRow *row,int x,int w,bool base) {
+  char caption[200], timestamp[32] = {0};
+  format_recorded_at(row,timestamp,false);
+  snprintf(caption,sizeof caption,"%s  %s%s%s  %s",
+           tr(base ? T_tool_log_compare_base : T_tool_log_compare_after),row->scope,*row->scope ? "." : "",
+           row->name,timestamp);
+  row_label(x,91,w,28,caption,DIM,1,false);
+}
+static void draw_result_field(int w,int h) {
+  detail_icon((struct ControlRect){12,8,36,32},IC_BACK,T_back);
+  bool copy_ready = copy_available();
+  struct ControlRect copy = copy_button(w);
+  struct ControlRect source = result_field_source(w);
+  int title_end = copy_ready ? copy.x : source.x;
+  row_label(58,8,title_end-66,32,tr(field.comparing ? T_tool_log_compare : T_tool_log_field),INK,1,false);
+  if (copy_ready)
+    control_icon_action(copy,field.copied ? IC_CHECK : IC_COPY,
+                        field.comparing ? (field.copied ? T_tool_log_result_copied : T_tool_log_result_copy) :
+                        (field.copied ? T_tool_log_field_copied : T_tool_log_field_copy),false);
+  bool focused = window_focus() == WIN_TOOL_LOG;
+  control_action(source.x,source.y,source.w,field.stdout_source ? IC_CONSOLE : IC_FILE,
+                 tr(field.stdout_source ? T_tool_log_field_stdout : T_tool_log_field_result),
+                 focused && field.source_focus);
+  control_hint(source,T_tool_log_field_source);
+  struct ControlRect input = result_field_input(w);
+  control_field(input.x,input.y,input.w,input.h,focused && field.editing);
+  input_draw_line(input.x+9,input.y+9,input.x+input.w-8,field.draft,tr(T_tool_log_field_pointer),focused && field.editing);
+  control_icon_action(result_field_query(w),field.comparing ? IC_SPLIT_COLUMNS : IC_SEARCH,
+                      field.comparing ? T_tool_log_compare : T_tool_log_field_query,false);
+  int top = result_top(), bottom = result_bottom(h);
+  if (bottom < top+20) return;
+  if (field.comparing) {
+    draw_comparison_label(&comparison_base,12,w/2-18,true);
+    draw_comparison_label(&detail.row,w/2,w/2-12,false);
+  }
+  control_card(10,top-8,w-20,field.comparing ? bottom-top+10 : h-top);
+  if (field.comparing) {
+    if (comparison_can_page(false)) control_icon_action(compare_page_button(w,h,false),IC_BACK,T_previous,false);
+    if (comparison_can_page(true)) control_icon_action(compare_page_button(w,h,true),IC_FORWARD,T_next,false);
+  }
+  if (copy_available()) {
+    struct ScrollBar scroll = detail_bar(w,h);
+    if (detail.top > scroll.last) detail.top = scroll.last;
+    wrap(22,top-(int)detail.top,w-40,field.body,top,bottom,INK);
+    scroll_bar_draw(scroll,&detail.scroll);
+    return;
+  }
+  unsigned notice = 0;
+  switch (field.status) {
+  case 'w': notice = T_tool_log_result_loading; break;
+  case 'n': notice = field.comparing ? T_tool_log_compare_missing : T_tool_log_field_missing; break;
+  case 'q': notice = T_tool_log_compare_equal; break;
+  case 'i': notice = T_tool_log_field_invalid; break;
+  case 'l': notice = T_tool_log_field_large; break;
+  case 'j': notice = T_tool_log_field_unreadable; break;
+  case 'p': notice = T_tool_log_result_private; break;
+  case 'e': notice = T_tool_log_result_error; break;
+  }
+  if (field.status == 'w') linux_activity(22,top+9,ACCENT);
+  if (notice) wrap(field.status == 'w' ? 46 : 22,top+9,w-40,tr(notice),top,bottom,DIM);
+}
+
 static void draw_detail(int w,int h) {
   detail_icon((struct ControlRect){12,8,36,32},IC_BACK,T_back);
   bool command = command_available();
@@ -959,6 +1392,17 @@ static void draw_detail(int w,int h) {
   struct ControlRect save = export_button(w);
   struct ControlRect file = file_button(w);
   int title_end = can_save_file ? file.x : can_export ? save.x : can_find ? result_find_button(w).x : command ? action.x : w-10;
+  if (field_available()) {
+    struct ControlRect lookup = field_button(w);
+    title_end = lookup.x;
+    control_icon_action(lookup,IC_TREE,T_tool_log_field,false);
+  }
+  if (copy_available() || detail.status == 't') {
+    struct ControlRect copy = copy_button(w);
+    title_end = copy.x;
+    control_icon_action(copy,detail.status == 't' ? IC_RELOAD : detail.copied ? IC_CHECK : IC_COPY,
+        detail.status == 't' ? T_hardware_refresh : detail.copied ? T_tool_log_result_copied : T_tool_log_result_copy,false);
+  }
   draw_name(&detail.row,(struct ControlRect){58,8,title_end-66,32});
   if (can_find) control_icon_action(result_find_button(w),IC_SEARCH,T_terminal_find,search.open);
   if (command) control_icon_action(action,detail.command_copied ? IC_CHECK : IC_CONSOLE,
@@ -967,19 +1411,34 @@ static void draw_detail(int w,int h) {
   if (can_save_file) draw_export(file,true);
   char timestamp[32];
   bool recorded = format_recorded_at(&detail.row,timestamp,true);
-  draw_state(&detail.row,(struct ControlRect){22,43,w-150,recorded ? 17 : 34});
+  int status_right = detail.pages > 1 ? detail_arrow(w,false).x-8 : w-128;
+  draw_state(&detail.row,(struct ControlRect){22,43,status_right-22,recorded ? 17 : 34});
   char duration[24];
   format_duration(&detail.row,duration);
   row_label(w-120,46,98,31,duration,DIM,1,true);
   if (recorded) {
     char caption[112];
     snprintf(caption,sizeof caption,"%s  %s",tr(T_tool_log_recorded_at),timestamp);
-    row_label(22,60,w-150,18,caption,DIM,1,false);
+    row_label(22,60,status_right-22,18,caption,DIM,1,false);
+  }
+  if (detail.pages > 1) {
+    char page[48];
+    snprintf(page,sizeof page,"%zu / %zu",detail.page+1,detail.pages);
+    row_label(w-228,44,60,36,page,DIM,1,true);
+    if (detail_can_page(false)) detail_icon(detail_arrow(w,false),IC_BACK,T_previous);
+    if (detail_can_page(true)) detail_icon(detail_arrow(w,true),IC_FORWARD,T_next);
   }
   if (search.open) draw_result_find(w);
-  int top = result_top();
-  if (h < top+RESULT_FOOT+20) return;
-  control_card(10,top-8,w-20,h-top);
+  int top = result_top(), bottom = result_bottom(h);
+  if (bottom < top+20) return;
+  control_card(10,top-8,w-20,result_has_footer_actions() ? bottom-top+10 : h-top);
+  if (base_available()) {
+    bool pinned = current_is_base();
+    control_icon_action(compare_base_button(w,h),IC_PIN,
+                        pinned ? T_tool_log_compare_clear : T_tool_log_compare_pin,pinned);
+    if (comparison_available())
+      control_icon_action(compare_open_button(w,h),IC_SPLIT_COLUMNS,T_tool_log_compare,false);
+  }
   if (detail.waiting) {
     linux_activity(22,top+9,ACCENT);
     row_label(46,top,w-66,36,tr(T_tool_log_result_loading),DIM,1,false);
@@ -988,34 +1447,59 @@ static void draw_detail(int w,int h) {
   if (detail.status != 'r' || !*detail.body) {
     unsigned message = detail.status == 'p' ? T_tool_log_result_private :
                        detail.status == 'r' ? T_tool_log_result_empty : T_tool_log_result_error;
-    wrap(22,top+8,w-22,tr(message),top,h-RESULT_FOOT,DIM);
-    if (detail.status == 't') control_icon_action(copy_button(h),IC_RELOAD,T_hardware_refresh,false);
+    wrap(22,top+8,w-22,tr(message),top,bottom,DIM);
     return;
   }
   struct ScrollBar scroll = detail_bar(w,h);
   if (detail.top > scroll.last) detail.top = scroll.last;
   if (search.mark_end)
-    wrap_highlight(22,top-(int)detail.top,w-40,detail.body,top,h-RESULT_FOOT,INK,
+    wrap_highlight(22,top-(int)detail.top,w-40,detail.body,top,bottom,INK,
                    search.mark_start,search.mark_end,NULL);
-  else wrap(22,top-(int)detail.top,w-40,detail.body,top,h-RESULT_FOOT,INK);
+  else wrap(22,top-(int)detail.top,w-40,detail.body,top,bottom,INK);
   scroll_bar_draw(scroll,&detail.scroll);
-  rect(20,h-RESULT_FOOT,w-40,1,LINE);
-  struct ControlRect copy = copy_button(h);
-  control_icon_action(copy,detail.copied ? IC_CHECK : IC_COPY,
-                      detail.copied ? T_tool_log_result_copied : T_tool_log_result_copy,false);
   unsigned search_notice = search.status == 'i' ? T_tool_log_result_query_limit :
       search.status == 'e' ? T_tool_log_result_find_error : search.status == 'n' ?
       (search.end ? T_tool_log_result_more : T_terminal_find_empty) : 0;
   if (!search_notice && detail.export_state=='e') search_notice = T_tool_log_export_failed;
-  if (search_notice)
-    row_label(66,h-46,detail.pages>1 ? w-241 : w-84,32,tr(search_notice),DIM,1,false);
-  if (detail.pages > 1) {
-    char page[48];
-    snprintf(page,sizeof page,"%zu / %zu",detail.page+1,detail.pages);
-    row_label(w-124,h-46,67,32,page,DIM,1,true);
-    if (detail_can_page(false)) detail_icon(detail_arrow(w,h,false),IC_BACK,T_previous);
-    if (detail_can_page(true)) detail_icon(detail_arrow(w,h,true),IC_FORWARD,T_next);
+  if (search_notice) {
+    rect(20,h-RESULT_FOOT,w-40,1,LINE);
+    int right = comparison_available() ? compare_open_button(w,h).x :
+                base_available() ? compare_base_button(w,h).x : w-22;
+    row_label(22,h-RESULT_FOOT+2,right-28,32,tr(search_notice),DIM,1,false);
   }
+}
+
+static int json_focus_start(void) { return FILTER_COUNT+filter.question_scope+filter.can_search_outputs; }
+enum JsonFocus { JSON_TOGGLE_FOCUS, JSON_SOURCE_FOCUS, JSON_APPLY_FOCUS };
+static bool json_focused(enum JsonFocus focus) {
+  return filter.focused == json_focus_start()+(int)focus && window_focus() == WIN_TOOL_LOG;
+}
+static void draw_json_filter(int w) {
+  struct ControlRect button = json_filter_button(w);
+  if (json_focused(JSON_TOGGLE_FOCUS)) {
+    rounded(button.x,button.y,button.w,button.h,CONTROL_RADIUS,ACCENT);
+    button = (struct ControlRect){button.x+2,button.y+2,button.w-4,button.h-4};
+  }
+  control_icon_action(button,IC_TREE,T_tool_log_filter_json,json_filter.open);
+  if (!json_filter.open) return;
+  for (enum JsonInput input=JSON_POINTER; input<=JSON_VALUE; ++input) {
+    struct ControlRect box = json_input_box(w,input);
+    bool editing = json_filter.editing == input && window_focus() == WIN_TOOL_LOG;
+    const char *value = input == JSON_POINTER ? json_filter.path : json_filter.value;
+    unsigned placeholder = input == JSON_POINTER ? T_tool_log_field_pointer : T_tool_log_filter_json_value;
+    control_field(box.x,box.y,box.w,box.h,editing);
+    input_draw_line(box.x+9,box.y+6,box.x+box.w-8,value,tr(placeholder),editing);
+    control_hint(box,placeholder);
+  }
+  struct ControlRect source = json_source_button(w);
+  control_icon_action(source,json_filter.stdout_source ? IC_CONSOLE : IC_FILE,
+                      json_filter.stdout_source ? T_tool_log_field_stdout : T_tool_log_field_result,
+                      json_focused(JSON_SOURCE_FOCUS));
+  bool applied = json_filter.active && !json_filter.invalid &&
+                 json_filter.stdout_source == json_filter.applied_stdout &&
+                 !strcmp(json_filter.path,json_filter.applied_path) && !strcmp(json_filter.value,json_filter.applied_value);
+  control_icon_action(json_apply_button(w),applied ? IC_CHECK : IC_SEARCH,T_tool_log_field_query,
+                      json_focused(JSON_APPLY_FOCUS));
 }
 
 static void draw_filters(int w) {
@@ -1030,7 +1514,15 @@ static void draw_filters(int w) {
     control_hint(clear,T_hint_clear_search);
     right = clear.x-2;
   }
-  input_draw_line(field.x+35,field.y+8,right,filter.draft,tr(T_tool_log_filter_name),focused);
+  input_draw_line(field.x+35,field.y+8,right,filter.draft,
+                  tr(filter.by_output ? T_tool_log_filter_output : T_tool_log_filter_name),focused);
+  if (filter.can_search_outputs) {
+    struct ControlRect scope = output_filter_button(w);
+    bool scope_focus = filter.focused == FILTER_COUNT+filter.question_scope && window_focus() == WIN_TOOL_LOG;
+    if (scope_focus) rounded(scope.x,scope.y,scope.w,scope.h,CONTROL_RADIUS,ACCENT);
+    struct ControlRect inner = scope_focus ? (struct ControlRect){scope.x+2,scope.y+2,scope.w-4,scope.h-4} : scope;
+    control_icon_action(inner,IC_TOOL_LOG,filter.by_output ? T_tool_log_filter_name : T_tool_log_filter_output,filter.by_output);
+  }
   if (filter.question_scope) {
     struct ControlRect scope = latest_button(w);
     bool scoped = filter.latest || filter.message;
@@ -1058,6 +1550,7 @@ static void draw_filters(int w) {
     } else control_row(r.x,r.y,r.w,r.h,selected);
     row_label(r.x+4,r.y,r.w-8,r.h,tr(filters[index].caption),selected ? ACCENT : INK,1,true);
   }
+  if (filter.can_filter_json) draw_json_filter(w);
 }
 
 static struct ControlRect activity_stop_button(int w) { return (struct ControlRect){w-52,9,36,32}; }
@@ -1102,6 +1595,7 @@ static void draw_activity(int w) {
 void tool_log_draw(int w, int h) {
   if (tool_catalog_active()) { tool_catalog_draw(w,h); return; }
   if (active_tools.open) { draw_activity(w); return; }
+  if (field.open) { draw_result_field(w,h); return; }
   if (detail.open) { draw_detail(w,h); return; }
   struct ListView list = layout(w,h);
   size_t last = scroll_last(log_view.total,(size_t)list.rows);
@@ -1119,8 +1613,10 @@ void tool_log_draw(int w, int h) {
   if (activity_available())
     control_icon_action(activity_button(w),IC_MONITOR,T_tool_activity_title,false);
   bool watch = watch_available();
-  int duration_x = w-(watch ? 193 : 151);
-  int state_x = duration_x-154;
+  bool audit = audit_available();
+  int duration_x = w-(audit ? 218 : watch ? 193 : 151);
+  int duration_width = audit ? 78 : 96;
+  int state_x = duration_x-(audit && w < 560 ? 114 : 154);
   int table_y = table_top();
   control_card(10,table_y,w-20,h-8-table_y);
   if (filter.outputs) {
@@ -1144,7 +1640,19 @@ void tool_log_draw(int w, int h) {
   } else {
     row_label(22,table_y+4,state_x-28,28,tr(T_tool_log_name),DIM,1,false);
     row_label(state_x,table_y+4,duration_x-state_x-8,28,tr(T_tool_log_state),DIM,1,false);
-    row_label(duration_x,table_y+4,96,28,tr(T_tool_log_duration),DIM,1,true);
+    row_label(duration_x,table_y+4,duration_width,28,tr(T_tool_log_duration),DIM,1,true);
+    if (audit) {
+      struct ControlRect save = audit_button(w);
+      if (output_folder.state=='w') {
+        control_face(save.x,save.y,save.w,save.h,false);
+        linux_activity(save.x+6,save.y+6,ACCENT);
+        control_hint(save,T_tool_log_audit_exporting);
+      } else if (output_folder.state=='s') {
+        control_icon_action(save,IC_FOLDER,T_plan_report_folder,false);
+      } else {
+        control_icon_action(save,IC_DISK,output_folder.state=='e' ? T_tool_log_export_failed : T_tool_log_audit_export,false);
+      }
+    }
     if (watch) control_icon_action(watch_button(w),filter.watch_copied ? IC_CHECK : IC_CONSOLE,
       filter.watch_copied ? T_tool_log_command_copied : T_tool_log_watch_command,false);
     control_icon_action(catalog_button(w),IC_SEARCH,T_tool_catalog_title,false);
@@ -1156,7 +1664,11 @@ void tool_log_draw(int w, int h) {
   bool missing = log_view.top < end && (!in_cache(log_view.top) || !in_cache(end-1));
   int top = list_top();
   if (missing && !log_view.waiting && !log_view.failed && !filter.due) request(retry_start());
-  if (filter.due || (log_view.waiting && (!log_view.loaded || missing))) {
+  if (json_filter.invalid) {
+    wrap(22,top+8,w-44,tr(T_tool_log_filter_json_invalid),top,h-12,DIM);
+  } else if (filter.by_output && strlen(filter.query) > SEARCH_BYTES) {
+    row_label(22,top,w-44,40,tr(T_tool_log_result_query_limit),DIM,1,false);
+  } else if (filter.due || (log_view.waiting && (!log_view.loaded || missing))) {
     linux_activity(22,top+10,ACCENT);
     row_label(45,top,w-67,40,tr(T_tool_log_loading),DIM,1,false);
   } else if (log_view.failed) {
@@ -1164,7 +1676,8 @@ void tool_log_draw(int w, int h) {
     control_icon_action(list_retry(),IC_RELOAD,T_hardware_refresh,false);
   } else if (!log_view.total) {
     unsigned caption = filter.outputs ? T_chat_outputs_empty :
-        filter.mode || filter.latest || filter.message || *filter.query ? T_tool_log_no_matches : T_tool_log_empty;
+        filter.mode || filter.latest || filter.message || *filter.query || json_filter.active ?
+        T_tool_log_no_matches : T_tool_log_empty;
     row_label(22,top,w-44,40,tr(caption),DIM,1,false);
   } else if (!missing) {
     for (size_t index = log_view.top; index < end; ++index) {
@@ -1184,8 +1697,11 @@ void tool_log_draw(int w, int h) {
         draw_state(row,(struct ControlRect){state_x,r.y,duration_x-state_x-8,r.h});
         char duration[24];
         format_duration(row,duration);
-        row_label(duration_x,r.y,96,r.h,duration,DIM,1,true);
-        if (*row->reference) linux_icon(IC_FORWARD,w-49,r.y+9,16,ACCENT,0);
+        row_label(duration_x,r.y,duration_width,r.h,duration,DIM,1,true);
+        if (*row->reference) {
+          bool pinned = !strcmp(row->reference,comparison_base.reference);
+          linux_icon(pinned ? IC_PIN : IC_FORWARD,w-49,r.y+9,16,ACCENT,0);
+        }
       }
     }
   }
@@ -1204,8 +1720,29 @@ void tool_log_tap(int x, int y, int w, int h) {
     return;
   }
   uint64_t now = hal.millis();
+  if (field.open) {
+    if (control_contains((struct ControlRect){12,8,36,32},x,y)) close_result_field();
+    else if (tool_log_input_hit(x,y,w)) return;
+    else if (control_contains(result_field_source(w),x,y)) toggle_field_source();
+    else if (control_contains(result_field_query(w),x,y)) request_field();
+    else if (comparison_can_page(false) && control_contains(compare_page_button(w,h,false),x,y))
+      comparison_page(false);
+    else if (comparison_can_page(true) && control_contains(compare_page_button(w,h,true),x,y))
+      comparison_page(true);
+    else if (control_contains(copy_button(w),x,y) && copy_available()) {
+      if (field.editing) desktop_discard_input();
+      field.editing = false;
+      tool_log_copy_result(true);
+    } else if (scroll_bar_press(detail_bar(w,h),&detail.scroll,x,y,now,&detail.top)) desktop_invalidate();
+    return;
+  }
   if (detail.open) {
     if (control_contains((struct ControlRect){12,8,36,32},x,y)) { tool_log_hide_result(); return; }
+    if (field_available() && control_contains(field_button(w),x,y)) { open_result_field(false); return; }
+    if (result_bottom(h) >= result_top()+20) {
+      if (base_available() && control_contains(compare_base_button(w,h),x,y)) { toggle_comparison_base(); return; }
+      if (comparison_available() && control_contains(compare_open_button(w,h),x,y)) { open_result_field(true); return; }
+    }
     if (export_available(true) && control_contains(file_button(w),x,y)) {
       if (search.editing) end_result_find_input();
       tool_log_export_file(true);
@@ -1233,22 +1770,40 @@ void tool_log_tap(int x, int y, int w, int h) {
       }
       if (search.editing) end_result_find_input();
     }
-    if (h < result_top()+RESULT_FOOT+20 && !control_contains(command_button(w),x,y)) return;
     if (control_contains(command_button(w),x,y)) copy_command();
-    else if (detail.status == 't' && control_contains(copy_button(h),x,y))
+    else if (detail.status == 't' && control_contains(copy_button(w),x,y))
       request_detail(detail.requested);
-    else if (control_contains(copy_button(h),x,y)) tool_log_copy_result(true);
-    else if (control_contains(detail_arrow(w,h,false),x,y)) turn_detail_page(false);
-    else if (control_contains(detail_arrow(w,h,true),x,y)) turn_detail_page(true);
-    else if (scroll_bar_press(detail_bar(w,h),&detail.scroll,x,y,now,&detail.top))
+    else if (copy_available() && control_contains(copy_button(w),x,y)) tool_log_copy_result(true);
+    else if (detail_can_page(false) && control_contains(detail_arrow(w,false),x,y)) turn_detail_page(false);
+    else if (detail_can_page(true) && control_contains(detail_arrow(w,true),x,y)) turn_detail_page(true);
+    else if (h >= result_top()+RESULT_FOOT+20 &&
+             scroll_bar_press(detail_bar(w,h),&detail.scroll,x,y,now,&detail.top))
       desktop_invalidate();
     return;
   }
   if (activity_available() && control_contains(activity_button(w),x,y)) { toggle_activity(); return; }
+  if (audit_available() && control_contains(audit_button(w),x,y)) {
+    tool_log_end_search();
+    request_audit();
+    return;
+  }
   if (watch_available() && control_contains(watch_button(w),x,y)) { copy_watch_command(); return; }
   if (folder_available() && control_contains(catalog_button(w),x,y)) { request_folder(true); return; }
   if (!filter.outputs && control_contains(catalog_button(w),x,y)) { show_catalog(); return; }
   if (filter.protocol == FILTERABLE) {
+    if (filter.can_filter_json && control_contains(json_filter_button(w),x,y)) {
+      filter.focused = -1;
+      toggle_json_filter();
+      return;
+    }
+    if (json_filter.open && control_contains(json_source_button(w),x,y)) {
+      toggle_json_source();
+      return;
+    }
+    if (json_filter.open && control_contains(json_apply_button(w),x,y)) {
+      apply_json_filter();
+      return;
+    }
     if (*filter.draft && control_contains(query_clear(w),x,y)) {
       desktop_discard_input();
       filter.draft[0] = 0;
@@ -1257,6 +1812,12 @@ void tool_log_tap(int x, int y, int w, int h) {
       return;
     }
     if (tool_log_input_hit(x,y,w)) return;
+    end_json_input();
+    if (filter.can_search_outputs && control_contains(output_filter_button(w),x,y)) {
+      filter.focused = -1;
+      toggle_output_filter();
+      return;
+    }
     if (filter.question_scope && control_contains(latest_button(w),x,y)) {
       filter.focused = -1;
       toggle_latest();
@@ -1271,6 +1832,7 @@ void tool_log_tap(int x, int y, int w, int h) {
     filter.focused = -1;
     tool_log_end_search();
   }
+  if (json_filter.invalid) return;
   if (log_view.failed && control_contains(list_retry(),x,y)) {
     request(retry_start());
     desktop_invalidate();
@@ -1316,6 +1878,32 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
   }
   if (!down) return true;
   if (detail.open) {
+    if (field.open) {
+      if (key == KEY_ESCAPE || key == KEY_F8) { close_result_field(); return true; }
+      if (key == KEY_TAB) {
+        if (field.editing) {
+          desktop_commit_input();
+          field.editing = false;
+          field.source_focus = true;
+          desktop_invalidate();
+        } else focus_result_field();
+        return true;
+      }
+      if (key == KEY_F5 || key == KEY_ENTER || key == KEY_KP_ENTER) {
+        if (field.source_focus && key != KEY_F5) toggle_field_source();
+        else request_field();
+        return true;
+      }
+      if (field.editing) return false;
+      if (field.comparing && (key == KEY_LEFT || key == KEY_RIGHT)) {
+        comparison_page(key == KEY_RIGHT);
+        return true;
+      }
+    } else {
+      if (key == KEY_F8 && field_available()) { open_result_field(false); return true; }
+      if (key == KEY_F11 && base_available()) { toggle_comparison_base(); return true; }
+      if (key == KEY_F12 && comparison_available()) { open_result_field(true); return true; }
+    }
     if (search.open && key == KEY_ESCAPE) { close_result_find(); return true; }
     if (search.open && key == KEY_F3) { advance_match(reverse); return true; }
     if (search.editing) {
@@ -1342,6 +1930,7 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
     return true;
   }
   if (key == KEY_F5) {
+    if (json_filter.open) { apply_json_filter(); return true; }
     end_filter_input();
     filter.due = 0;
     reset_list();
@@ -1353,7 +1942,27 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
     copy_watch_command();
     return true;
   }
-  int buttons = FILTER_COUNT + filter.question_scope;
+  if (key == KEY_F9 && audit_available() && !filter.editing) {
+    request_audit();
+    return true;
+  }
+  if (filter.can_filter_json && (key == KEY_F3 || (json_filter.open && key == KEY_ESCAPE))) {
+    toggle_json_filter();
+    return true;
+  }
+  if (json_filter.editing) {
+    if (key == KEY_TAB) {
+      if ((json_filter.editing == JSON_POINTER) != reverse)
+        focus_json_input(reverse ? JSON_POINTER : JSON_VALUE);
+      else {
+        end_json_input();
+        filter.focused = json_focus_start()+(reverse ? JSON_TOGGLE_FOCUS : JSON_SOURCE_FOCUS);
+      }
+    } else if (key == KEY_ENTER || key == KEY_KP_ENTER) apply_json_filter();
+    else return false;
+    return true;
+  }
+  int buttons = json_focus_start() + (filter.can_filter_json ? json_filter.open ? 3 : 1 : 0);
   if (filter.protocol == FILTERABLE && key == KEY_TAB) {
     if (filter.editing) {
       tool_log_end_search();
@@ -1361,6 +1970,8 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
     } else if (filter.focused < 0) {
       if (reverse) filter.focused = buttons-1;
       else tool_log_find();
+    } else if (json_filter.open && (reverse ? json_focused(JSON_SOURCE_FOCUS) : json_focused(JSON_TOGGLE_FOCUS))) {
+      focus_json_input(reverse ? JSON_VALUE : JSON_POINTER);
     } else {
       filter.focused += reverse ? -1 : 1;
       if (filter.focused == buttons) filter.focused = -1;
@@ -1387,14 +1998,19 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
       return true;
     }
     if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE) {
-      if (filter.focused == FILTER_COUNT) toggle_latest();
-      else select_filter((unsigned)filter.focused);
+      if (filter.focused < FILTER_COUNT) select_filter((unsigned)filter.focused);
+      else if (filter.question_scope && filter.focused == FILTER_COUNT) toggle_latest();
+      else if (json_focused(JSON_TOGGLE_FOCUS)) toggle_json_filter();
+      else if (json_focused(JSON_SOURCE_FOCUS)) toggle_json_source();
+      else if (json_focused(JSON_APPLY_FOCUS)) apply_json_filter();
+      else toggle_output_filter();
       return true;
     }
     filter.focused = -1;
     desktop_invalidate();
     if (key == KEY_ESCAPE) return true;
   }
+  if (json_filter.invalid) return true;
   int page = layout(0,h).rows;
   size_t selected = log_view.cursor == SIZE_MAX ? log_view.top : log_view.cursor;
   size_t last = log_view.total ? log_view.total-1 : 0;
@@ -1462,6 +2078,15 @@ void tool_log_tick(uint64_t now) {
   if (detail.export_state=='w' && now >= detail.export_sent && now-detail.export_sent >= WAIT_MS) {
     detail.export_state = 'e';
     desktop_invalidate();
+  }
+  if (field.open && !screen_guard_active()) {
+    if (field.status && field.status != 'i' && strcmp(field.draft,field.query)) {
+      clear_field_value();
+      desktop_invalidate();
+    } else if (field.status == 'w' && now >= field.sent && now-field.sent >= WAIT_MS) {
+      field.status = 'e';
+      desktop_invalidate();
+    }
   }
   if (search.open && !screen_guard_active()) {
     result_find_changed(now);

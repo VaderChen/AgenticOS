@@ -5,6 +5,12 @@ use std::{
     sync::OnceLock,
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) mod benchmark;
+#[cfg(target_os = "linux")]
+pub(crate) mod status;
+pub mod performance;
+
 pub const DEFAULT_ID: &str = "qwen3-0.6b";
 pub const DEFAULT_ALIAS: &str = "Qwen3-0.6B";
 

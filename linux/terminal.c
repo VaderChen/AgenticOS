@@ -110,6 +110,8 @@ struct PaneLayout {
 static struct TerminalTab tabs[TERMINAL_TABS];
 static bool terminal_repaint;
 static struct Terminal *closed_tabs;
+static struct { unsigned char *data; size_t size; } recently_closed[TERMINAL_TABS];
+static unsigned recently_closed_count;
 static int tab_count, active_tab, tab_start;
 static unsigned next_serial;
 static uint64_t next_editor_session;
@@ -161,7 +163,7 @@ static const struct TerminalFont *terminal_font(const struct Terminal *tty) {
 
 static struct PaneLayout pane_layout(const struct TerminalTab *tab, int w, int h) {
   struct PaneLayout layout = {0};
-  struct ControlRect body = {0,TERMINAL_TAB_STRIP,w,h-TERMINAL_TAB_STRIP-TERMINAL_FOOT};
+  struct ControlRect body = {0,TERMINAL_CONTENT_TOP,w,h-TERMINAL_CONTENT_TOP};
   int axis = tab->below ? body.h : body.w;
   int limit = tab->below ? PANE_MIN_H : PANE_MIN_W;
   if (tab->below && tab->panes[1])
@@ -512,12 +514,37 @@ static void erase_display(struct Terminal *tty, unsigned mode) {
     break;
   case 3:
     clear_selection(tty);
-    for (int row = s->first; row < s->anchor; ++row) s->marks[row % ROWS] = 0;
+    for (int row = s->first; row < s->anchor; ++row) {
+      int slot = row % ROWS;
+      memset(s->cells[slot],0,sizeof s->cells[slot]);
+      if (s->styles) memset(s->styles[slot],0,sizeof s->styles[slot]);
+      s->wrapped[slot] = s->marks[slot] = 0;
+    }
     s->marked_row = 0;
     s->first = s->anchor;
     s->scrollback = 0;
+    tty->history_scroll = (struct ScrollBarInput){0};
     break;
   }
+}
+
+bool terminal_clear_can(enum TerminalClearAction action) {
+  const struct Terminal *tty = terminal_current(false);
+  return tty && tty->screen.cells && action >= TERMINAL_CLEAR_SCREEN && action < TERMINAL_CLEAR_ACTIONS &&
+         (action != TERMINAL_CLEAR_SCROLLBACK || tty->screen.first < tty->screen.anchor);
+}
+void terminal_clear_output(enum TerminalClearAction action) {
+  if (!terminal_clear_can(action)) return;
+  struct Terminal *tty = terminal_current(false);
+  if (action != TERMINAL_CLEAR_SCREEN) erase_display(tty,3);
+  if (action != TERMINAL_CLEAR_SCROLLBACK) {
+    erase_display(tty,2);
+    tty->screen.col = 0;
+    tty->screen.line = tty->screen.anchor;
+    tty->screen.scrollback = 0;
+  }
+  ++tty->revision;
+  desktop_invalidate();
 }
 static void csi(struct Terminal *tty, unsigned c) {
   if (tty->invalid_csi) return;
@@ -1042,6 +1069,21 @@ static void retire_pane(struct Terminal *tty) {
     closed_tabs = tty;
   }
 }
+static size_t write_tab_layout(unsigned char *data,const struct TerminalTab *tab);
+static void remember_closed_tab(const struct TerminalTab *tab) {
+  if (tab->panes[0]->editor_session) return;
+  unsigned char layout[TERMINAL_TAB_LAYOUT_LIMIT];
+  memcpy(layout,"AOT1\1\0",6);
+  size_t size = 6 + write_tab_layout(layout+6,tab);
+  unsigned char *copy = malloc(size);
+  if (!copy) return;
+  memcpy(copy,layout,size);
+  if (recently_closed_count == TERMINAL_TABS) free(recently_closed[--recently_closed_count].data);
+  memmove(recently_closed+1,recently_closed,recently_closed_count*sizeof recently_closed[0]);
+  recently_closed[0].data = copy;
+  recently_closed[0].size = size;
+  recently_closed_count++;
+}
 static void close_tab(int index) {
   if (tab_count == 1) { window_close(WIN_TERMINAL); return; }
   if (index == active_tab) {
@@ -1050,6 +1092,7 @@ static void close_tab(int index) {
   }
   terminal_current(false)->screen.selecting = false;
   tabs[active_tab].dragging = false;
+  remember_closed_tab(&tabs[index]);
   for (unsigned j = 0; j < TERMINAL_PANES; ++j) retire_pane(tabs[index].panes[j]);
   memmove(tabs+index,tabs+index+1,(size_t)(tab_count-index-1)*sizeof tabs[0]);
   tabs[--tab_count] = (struct TerminalTab){0};
@@ -1118,6 +1161,7 @@ void terminal_close(bool vault) {
   }
   tab_count = active_tab = tab_start = 0;
   next_serial = 0;
+  while (recently_closed_count) free(recently_closed[--recently_closed_count].data);
 }
 static bool poll_terminal(struct Terminal *tty, int burst, short events, bool check_child) {
   char buf[4096];
@@ -1342,7 +1386,7 @@ void terminal_scroll_at(int x, int y, int w, int h, int delta) {
   const struct TerminalTab *tab = &tabs[active_tab];
   int pane = pane_at(pane_layout(tab,w,h),x,y);
   if (pane >= 0) scroll_session(tab->panes[pane],delta);
-  else if (y >= h-TERMINAL_FOOT) terminal_scroll(false,delta);
+  else if (y >= TERMINAL_TAB_STRIP && y < TERMINAL_CONTENT_TOP) terminal_scroll(false,delta);
 }
 
 static struct ScrollBar pane_history_bar(const struct Terminal *tty, struct ControlRect area) {
@@ -1629,9 +1673,9 @@ bool terminal_body_motion(int x, int y, int w, int h, bool down) {
   struct PaneLayout layout = pane_layout(tab,w,h);
   if (tab->dragging) {
     if (window_focus() == WIN_TERMINAL && !windows_switcher_active() && layout.divider.w) {
-      int axis = tab->below ? h-TERMINAL_TAB_STRIP-TERMINAL_FOOT : w;
+      int axis = tab->below ? h-TERMINAL_CONTENT_TOP : w;
       int length = axis-DIVIDER_WIDTH, limit = tab->below ? PANE_MIN_H : PANE_MIN_W;
-      int pointer = (tab->below ? y-TERMINAL_TAB_STRIP : x)-DIVIDER_WIDTH/2;
+      int pointer = (tab->below ? y-TERMINAL_CONTENT_TOP : x)-DIVIDER_WIDTH/2;
       int split_at = bound(pointer,limit,length-limit)*DIVIDER_SCALE/length;
       if (split_at != tab->split_at) {
         tab->split_at = split_at;
@@ -2133,9 +2177,21 @@ static struct PaneTools pane_tools(int w) {
   }
   return tools;
 }
-static struct TabStrip terminal_tabs_layout(int w) {
+static int terminal_tab_right(int w) {
   struct PaneTools tools = pane_tools(w);
-  return tab_strip_layout(tools.columns.w ? tools.columns.x-4 : w,12,tab_count,active_tab,&tab_start);
+  return tools.columns.w ? tools.columns.x-4 : w;
+}
+enum { REOPEN_TAB_SPACE = 38 };
+static struct ControlRect reopen_tab_button(int right) {
+  return (struct ControlRect){right-46-REOPEN_TAB_SPACE,3,
+    right >= 192 && recently_closed_count && terminal_can_open_tab() ? 34 : 0,30};
+}
+static struct TabStrip terminal_tabs_layout(int w) {
+  int right = terminal_tab_right(w);
+  int space = reopen_tab_button(right).w ? REOPEN_TAB_SPACE : 0;
+  struct TabStrip strip = tab_strip_layout(right-space,12,tab_count,active_tab,&tab_start);
+  strip.add.x += space;
+  return strip;
 }
 bool terminal_tab_tap(int x, int y, int w) {
   if (y < 0 || y >= TERMINAL_TAB_STRIP) return false;
@@ -2146,6 +2202,7 @@ bool terminal_tab_tap(int x, int y, int w) {
   if (control_contains(tools.close,x,y)) { close_split(); return true; }
   struct TabStrip strip = terminal_tabs_layout(w);
   if (control_contains(strip.add,x,y)) open_tab();
+  else if (control_contains(reopen_tab_button(terminal_tab_right(w)),x,y)) terminal_reopen_last_tab();
   else if (strip.first && control_contains(strip.back,x,y)) select_tab(strip.first-1);
   else if (strip.first+strip.shown < tab_count && control_contains(strip.forward,x,y))
     select_tab(strip.first+strip.shown);
@@ -2169,11 +2226,13 @@ bool terminal_tab_context(int x, int y, int w) {
     }
   return false;
 }
-size_t terminal_tabs_status(char *reply,size_t capacity) {
-  int written = snprintf(reply,capacity,"v1\n");
+size_t terminal_tabs_status(char *reply,size_t capacity,bool include_recently_closed) {
+  bool open = window_get(WIN_TERMINAL)->open;
+  int written = include_recently_closed ? snprintf(reply,capacity,"v2\t%u\n",open ? recently_closed_count : 0) :
+                                         snprintf(reply,capacity,"v1\n");
   if (written < 0 || (size_t)written >= capacity) return 0;
   size_t used = (size_t)written;
-  if (!window_get(WIN_TERMINAL)->open) return used;
+  if (!open) return used;
   for (int i = 0; i < tab_count; ++i) {
     const struct TerminalTab *tab = &tabs[i];
     const struct Terminal *second = tab->panes[1];
@@ -2186,39 +2245,42 @@ size_t terminal_tabs_status(char *reply,size_t capacity) {
   return used;
 }
 
-/* AOT1, 分頁數與焦點。每一分頁接著記錄標題、分割設定及各窗格路徑。 */
+/* 每一分頁記錄標題、分割設定及各窗格路徑。 */
+static size_t write_tab_layout(unsigned char *data,const struct TerminalTab *tab) {
+  _Static_assert(TAB_TITLE_BYTES + 5 + TERMINAL_PANES*(PATH_MAX+2) <= TERMINAL_TAB_LAYOUT_LIMIT-6,
+                 "終端機分頁配置容量不足");
+  size_t title = strlen(tab->title), used = 0;
+  unsigned count = tab->panes[1] ? 2 : 1;
+  unsigned ratio = count == 2 ? (unsigned)tab->split_at : DIVIDER_SCALE/2;
+  data[used++] = title;
+  data[used++] = count;
+  data[used++] = tab->focus;
+  data[used++] = count == 2 && tab->below;
+  data[used++] = ratio & 255;
+  data[used++] = ratio >> 8;
+  memcpy(data+used,tab->title,title);
+  used += title;
+  for (unsigned p = 0; p < count; ++p) {
+    const struct Terminal *pane = tab->panes[p];
+    char path[PATH_MAX];
+    int fd = pane_open_directory(pane,path,sizeof path);
+    size_t length = fd >= 0 ? strlen(path) : 0;
+    if (fd >= 0) close(fd);
+    data[used++] = pane->font_step-MIN_FONT_STEP;
+    data[used++] = length & 255;
+    data[used++] = length >> 8;
+    if (length) memcpy(data+used,path,length);
+    used += length;
+  }
+  return used;
+}
 size_t terminal_layout_snapshot(unsigned char *data,size_t capacity) {
   if (!tab_count || capacity < TERMINAL_LAYOUT_LIMIT) return 0;
   memcpy(data,"AOT1",4);
   data[4] = tab_count;
   data[5] = active_tab;
   size_t used = 6;
-  for (int i = 0; i < tab_count; ++i) {
-    const struct TerminalTab *tab = &tabs[i];
-    size_t title = strlen(tab->title);
-    unsigned count = tab->panes[1] ? 2 : 1;
-    unsigned ratio = count == 2 ? (unsigned)tab->split_at : DIVIDER_SCALE/2;
-    data[used++] = title;
-    data[used++] = count;
-    data[used++] = tab->focus;
-    data[used++] = count == 2 && tab->below;
-    data[used++] = ratio & 255;
-    data[used++] = ratio >> 8;
-    memcpy(data+used,tab->title,title);
-    used += title;
-    for (unsigned p = 0; p < count; ++p) {
-      const struct Terminal *pane = tab->panes[p];
-      char path[PATH_MAX];
-      int fd = pane_open_directory(pane,path,sizeof path);
-      size_t length = fd >= 0 ? strlen(path) : 0;
-      if (fd >= 0) close(fd);
-      data[used++] = pane->font_step-MIN_FONT_STEP;
-      data[used++] = length & 255;
-      data[used++] = length >> 8;
-      if (length) memcpy(data+used,path,length);
-      used += length;
-    }
-  }
+  for (int i = 0; i < tab_count; ++i) used += write_tab_layout(data+used,&tabs[i]);
   return used;
 }
 
@@ -2291,6 +2353,18 @@ failed:
   return 4;
 }
 
+unsigned char terminal_reopen_last_tab(void) {
+  if (!recently_closed_count) return 7;
+  unsigned char status = terminal_layout_restore(recently_closed[0].data,recently_closed[0].size);
+  if (status == 0) {
+    free(recently_closed[0].data);
+    memmove(recently_closed,recently_closed+1,--recently_closed_count*sizeof recently_closed[0]);
+  } else if (terminal_current(false)) {
+    input_notice(terminal_current(false),status == 5 ? T_files_tab_limit : T_terminal_layout_failed);
+  }
+  return status;
+}
+
 static void draw_terminal_tabs(int w) {
   struct TabStrip strip = terminal_tabs_layout(w);
   rect(0,0,w,TERMINAL_TAB_STRIP,NAV);
@@ -2301,6 +2375,8 @@ static void draw_terminal_tabs(int w) {
     control_hint(strip.forward,T_hint_next_tab);
   }
   if (tab_count < TERMINAL_TABS) { tab_icon(strip.add,IC_ADD); control_hint(strip.add,T_files_new_tab); }
+  struct ControlRect reopen = reopen_tab_button(terminal_tab_right(w));
+  if (reopen.w) { tab_icon(reopen,IC_RESTORE); control_hint(reopen,T_files_reopen_tab); }
   for (int i = 0; i < strip.shown; ++i) {
     int index = strip.first+i;
     const struct TerminalTab *tab = &tabs[index];
@@ -2425,68 +2501,81 @@ static void draw_find_matches(const struct Terminal *tty,int row,int base,int pi
 }
 
 struct FindBar { struct ControlRect field, count, mode, older, newer, close; };
-static struct FindBar find_bar(int w, int h) {
-  int y = h-35, buttons = w-134, stats = buttons-84;
+enum { TERMINAL_TOOL_Y = TERMINAL_TAB_STRIP+5 };
+enum { TOOL_FIND = TERMINAL_TOOLS_END, TOOL_DUPLICATE, TOOL_FOLDER, TOOL_EXPORT };
+static struct ControlRect terminal_tool_box(int w,int slot) {
+  int pitch = bound((w-16)/8,28,CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
+  struct ControlRect box = control_quick_button(w-8-pitch*(slot+1)+2,TERMINAL_TOOL_Y);
+  if (box.w > pitch-4) box.w = pitch-4;
+  return box;
+}
+enum TerminalTool terminal_tool_at(int x,int y,int w) {
+  for (enum TerminalTool tool = 0; tool < TERMINAL_TOOLS_END; ++tool)
+    if (control_contains(terminal_tool_box(w,tool),x,y)) return tool;
+  return TERMINAL_TOOLS_END;
+}
+static struct FindBar find_bar(int w) {
+  int y = TERMINAL_TOOL_Y+2, buttons = w-134, stats = buttons-84;
   return (struct FindBar){
     {8,y,stats-12,31}, {stats,y,80,31},
     {buttons,y,30,31}, {buttons+32,y,30,31}, {buttons+64,y,30,31}, {buttons+96,y,30,31}
   };
 }
-static struct ControlRect find_button(int w, int h) { return (struct ControlRect){w-235,h-35,30,31}; }
-static struct ControlRect directory_button(int w, int h, bool duplicate) {
-  return (struct ControlRect){w-(duplicate ? 267 : 299),h-35,30,31};
+static struct ControlRect find_button(int w) { return terminal_tool_box(w,TOOL_FIND); }
+static struct ControlRect directory_button(int w,bool duplicate) {
+  return terminal_tool_box(w,duplicate ? TOOL_DUPLICATE : TOOL_FOLDER);
 }
-static struct ControlRect export_button(int w, int h) {
-  return (struct ControlRect){w-(terminal_can_use_directory() ? 331 : 267),h-35,30,31};
+static struct ControlRect export_button(int w) {
+  return terminal_tool_box(w,terminal_can_use_directory() ? TOOL_EXPORT : TOOL_DUPLICATE);
 }
-static struct ControlRect font_button(int w,int h) {
-  struct ControlRect save = export_button(w,h);
-  return save.x >= 94 && !terminal_find_editor() ? (struct ControlRect){save.x-59,h-35,54,31}
+static struct ControlRect font_button(int w) {
+  struct ControlRect save = export_button(w);
+  return save.x >= 64 && !terminal_find_editor() ? (struct ControlRect){save.x-59,TERMINAL_TOOL_Y,54,CONTROL_QUICK_HEIGHT}
                                                   : (struct ControlRect){0};
 }
-bool terminal_font_hit(int x,int y,int w,int h) {
-  return terminal_current(false) && control_contains(font_button(w,h),x,y);
+bool terminal_font_hit(int x,int y,int w) {
+  return terminal_current(false) && control_contains(font_button(w),x,y);
 }
-bool terminal_export_tap(int x, int y, int w, int h) {
+bool terminal_export_tap(int x, int y, int w) {
   if (terminal_find_editor() || !terminal_can_export(false) ||
-      !control_contains(export_button(w,h),x,y)) return false;
+      !control_contains(export_button(w),x,y)) return false;
   terminal_export(false);
   return true;
 }
 
-bool terminal_directory_tap(int x, int y, int w, int h) {
+bool terminal_directory_tap(int x, int y, int w) {
   if (!terminal_can_use_directory() || terminal_find_editor()) return false;
-  if (control_contains(directory_button(w,h,false),x,y)) terminal_directory_action(false);
-  else if (control_contains(directory_button(w,h,true),x,y)) terminal_directory_action(true);
+  if (control_contains(directory_button(w,false),x,y)) terminal_directory_action(false);
+  else if (control_contains(directory_button(w,true),x,y)) terminal_directory_action(true);
   else return false;
   return true;
 }
 
-bool terminal_find_field(int x, int y, int w, int h) {
+bool terminal_find_field(int x, int y, int w) {
   struct Terminal *tty = terminal_current(false);
-  if (!tty || !tty->find || !tty->find->open || !control_contains(find_bar(w,h).field,x,y)) return false;
+  if (!tty || !tty->find || !tty->find->open || !control_contains(find_bar(w).field,x,y)) return false;
   clear_selection(tty);
   input_caret_reset();
   return true;
 }
 
-bool terminal_find_tap(int x, int y, int w, int h) {
-  if (y < h-39) return false;
+bool terminal_find_tap(int x, int y, int w) {
+  if (y < TERMINAL_TAB_STRIP || y >= TERMINAL_CONTENT_TOP) return false;
   struct Terminal *tty = terminal_current(false);
   if (!tty) return false;
   if (!tty->find || !tty->find->open) {
-    if (!control_contains(find_button(w,h),x,y)) return false;
+    if (!control_contains(find_button(w),x,y)) return false;
     terminal_find_open();
     return true;
   }
-  struct FindBar bar = find_bar(w,h);
+  struct FindBar bar = find_bar(w);
   if (control_contains(bar.close,x,y)) terminal_find_close();
   else if (control_contains(bar.mode,x,y)) {
     tty->find->case_sensitive = !tty->find->case_sensitive;
     terminal_find_move(0);
   } else if (control_contains(bar.older,x,y)) terminal_find_move(-1);
   else if (control_contains(bar.newer,x,y)) terminal_find_move(1);
-  else terminal_find_field(x,y,w,h);
+  else terminal_find_field(x,y,w);
   return true;
 }
 
@@ -2503,33 +2592,33 @@ static void draw_editor_line(struct ControlRect field,int inset,const char *text
 }
 
 struct RenameBar { struct ControlRect field, apply, cancel; };
-static struct RenameBar rename_bar(int w,int h) {
-  const int y = h-34;
+static struct RenameBar rename_bar(int w) {
+  const int y = TERMINAL_TOOL_Y+2;
   return (struct RenameBar){{8,y,w-84,30},{w-70,y,30,30},{w-36,y,30,30}};
 }
-bool terminal_rename_field(int x,int y,int w,int h) {
-  return rename_tab.open && control_contains(rename_bar(w,h).field,x,y);
+bool terminal_rename_field(int x,int y,int w) {
+  return rename_tab.open && control_contains(rename_bar(w).field,x,y);
 }
-bool terminal_rename_tap(int x,int y,int w,int h) {
+bool terminal_rename_tap(int x,int y,int w) {
   if (!rename_tab.open) return false;
-  struct RenameBar bar = rename_bar(w,h);
+  struct RenameBar bar = rename_bar(w);
   if (control_contains(bar.apply,x,y)) terminal_rename_accept();
   else if (control_contains(bar.cancel,x,y)) terminal_rename_cancel();
   return true;
 }
 
-static void draw_rename_bar(int w,int h) {
-  struct RenameBar bar = rename_bar(w,h);
+static void draw_rename_bar(int w) {
+  struct RenameBar bar = rename_bar(w);
   struct ControlRect field = bar.field;
   control_field(field.x,field.y,field.w,field.h,window_focus() == WIN_TERMINAL);
   draw_editor_line(field,8,rename_tab.draft,T_terminal_rename_tab);
   control_icon_action(bar.apply,IC_CHECK,T_done,true);
   control_icon_action(bar.cancel,IC_CLOSE,T_cancel_action,false);
-  if (rename_tab.error) control_hint_label(8,h-TERMINAL_FOOT-32,w-16,tr(rename_tab.error));
+  if (rename_tab.error) control_hint_label(8,TERMINAL_CONTENT_TOP+4,w-16,tr(rename_tab.error));
 }
 
-static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
-  struct FindBar bar = find_bar(w,h);
+static void draw_find_bar(const struct TerminalFind *find, int w) {
+  struct FindBar bar = find_bar(w);
   bool focused = window_focus() == WIN_TERMINAL;
   control_field(bar.field.x,bar.field.y,bar.field.w,bar.field.h,focused);
   linux_icon(IC_SEARCH,bar.field.x+6,bar.field.y+7,17,DIM,0);
@@ -2601,18 +2690,18 @@ static void draw_pane(struct Terminal *tty, struct ControlRect area, bool vault,
 
 static void draw_terminal_body(int x,int y,int w,int h) {
   const struct TerminalTab *tab = &tabs[active_tab];
-  struct PaneLayout layout = pane_layout(tab,w,h+TERMINAL_TAB_STRIP+TERMINAL_FOOT);
+  struct PaneLayout layout = pane_layout(tab,w,h+TERMINAL_CONTENT_TOP);
   bool focused = window_focus() == WIN_TERMINAL;
   rect(x,y,w,h,TERM_BG);
   for (unsigned i=0;i<TERMINAL_PANES;++i) {
     layout.area[i].x += x;
-    layout.area[i].y += y-TERMINAL_TAB_STRIP;
+    layout.area[i].y += y-TERMINAL_CONTENT_TOP;
     draw_pane(tab->panes[i],layout.area[i],false,focused && tab->focus == i);
   }
   if (layout.divider.w) {
     struct ControlRect edge = layout.divider, active = layout.area[tab->focus];
     edge.x += x;
-    edge.y += y-TERMINAL_TAB_STRIP;
+    edge.y += y-TERMINAL_CONTENT_TOP;
     rect(edge.x,edge.y,edge.w,edge.h,tab->dragging ? ACCENT : 0x4d5964);
     if (tab->below) rect(edge.x+(edge.w-26)/2,edge.y+2,26,3,0x87939d);
     else rect(edge.x+2,edge.y+(edge.h-26)/2,3,26,0x87939d);
@@ -2634,29 +2723,29 @@ void terminal_draw(bool vault, int w, int h) {
       rect(0,TERMINAL_TAB_STRIP,w,h-TERMINAL_TAB_STRIP,TERM_BG);
       return;
     }
-    int body_height = h-TERMINAL_TAB_STRIP-TERMINAL_FOOT;
-    draw_terminal_body(0,TERMINAL_TAB_STRIP,w,body_height);
+    draw_terminal_body(0,TERMINAL_CONTENT_TOP,w,h-TERMINAL_CONTENT_TOP);
     if (terminal_body_retained())
-      linux_retain_opaque_region(0,TERMINAL_TAB_STRIP,w,body_height,draw_terminal_body);
+      linux_retain_opaque_region(0,TERMINAL_CONTENT_TOP,w,h-TERMINAL_CONTENT_TOP,draw_terminal_body);
   }
   bool finding = !vault && tty->find && tty->find->open;
-  rect(0,h-TERMINAL_FOOT,w,TERMINAL_FOOT,0x323a43);
-  if (!vault && rename_tab.open) { draw_rename_bar(w,h); return; }
-  if (finding) { draw_find_bar(tty->find,w,h); return; }
-  struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w,h);
-  int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w,h).x-4;
+  int tools_y = vault ? h-TERMINAL_FOOT : TERMINAL_TAB_STRIP;
+  rect(0,tools_y,w,vault ? TERMINAL_FOOT : TERMINAL_CONTENT_TOP-TERMINAL_TAB_STRIP,0x323a43);
+  if (!vault && rename_tab.open) { draw_rename_bar(w); return; }
+  if (finding) { draw_find_bar(tty->find,w); return; }
+  struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w);
+  int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w).x-4;
   bool loading_layout = !vault && !terminal_layout_available();
   if (loading_layout || (tty->starting && !tty->ended && tty->master >= 0))
-    linux_activity(12,h-31,ON_DARK_ACCENT);
+    if (notice_right > 35) linux_activity(12,tools_y+8,ON_DARK_ACCENT);
   if (loading_layout)
-    label(34,h-28,tr(T_terminal_layout_working),PAPER,1,notice_right);
+    label(34,tools_y+12,tr(T_terminal_layout_working),PAPER,1,notice_right);
   else if (!vault && tty->export_notice)
-    label(12,h-28,tr(tty->export_notice),PAPER,1,notice_right);
+    label(12,tools_y+12,tr(tty->export_notice),PAPER,1,notice_right);
   else if (tty->ended)
-    label(12, h - 28, tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
+    label(12,tools_y+12,tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
           PAPER, 1, notice_right);
   else if (!vault && tty->input_notice)
-    label(12,h-28,tr(tty->input_notice),PAPER,1,notice_right);
+    label(12,tools_y+12,tr(tty->input_notice),PAPER,1,notice_right);
   if (!vault) {
     if (zoom.w) {
       char percent[12];
@@ -2666,29 +2755,30 @@ void terminal_draw(bool vault, int w, int h) {
       control_hint(zoom,T_terminal_font_size);
     }
     if (terminal_can_use_directory()) {
-      struct ControlRect folder = directory_button(w,h,false), duplicate = directory_button(w,h,true);
+      struct ControlRect folder = directory_button(w,false), duplicate = directory_button(w,true);
       control_icon_action(folder,IC_FOLDER,T_terminal_show_directory,false);
       control_draw_icon(duplicate,IC_COPY,false,terminal_can_open_tab());
       control_hint(duplicate,T_terminal_duplicate_directory);
     }
-    struct ControlRect save = export_button(w,h);
+    struct ControlRect save = export_button(w);
     if (tty->export_notice == T_terminal_exporting) {
       control_face(save.x,save.y,save.w,save.h,false);
       linux_activity(save.x+5,save.y+5,ON_DARK_ACCENT);
     } else control_draw_icon(save,IC_INSTALL,false,terminal_can_export(false));
     control_hint(save,T_terminal_export);
-    control_icon_action(find_button(w,h),IC_SEARCH,T_terminal_find,false);
+    control_icon_action(find_button(w),IC_SEARCH,T_terminal_find,false);
   }
   bool selection = terminal_has_selection();
   bool keyboard = keyboard_visible();
-  control_icon_face(control_quick_button(w-193,h-37),IC_KEYBOARD,keyboard);
-  control_icon_face(control_quick_button(w-131,h-37),selection ? IC_COPY : IC_CLOSE,false);
-  control_icon_face((struct ControlRect){w-76,h-35,31,31},IC_UP,false);
-  control_icon_face((struct ControlRect){w-39,h-35,34,31},IC_DOWN,false);
-  control_hint((struct ControlRect){w-202,h-TERMINAL_FOOT,58,TERMINAL_FOOT},
-               keyboard ? T_hint_hide_keyboard : T_show_keyboard);
-  control_hint((struct ControlRect){w-144,h-TERMINAL_FOOT,66,TERMINAL_FOOT},
-               selection ? T_clipboard_copy : T_hint_cancel_command);
-  control_hint((struct ControlRect){w-78,h-TERMINAL_FOOT,35,TERMINAL_FOOT},T_hint_scroll_up);
-  control_hint((struct ControlRect){w-43,h-TERMINAL_FOOT,43,TERMINAL_FOOT},T_hint_scroll_down);
+  int dy = vault ? h-TERMINAL_FOOT-TERMINAL_TAB_STRIP : 0;
+  struct ControlRect keys = terminal_tool_box(w,TERMINAL_KEYBOARD),
+                     cancel = terminal_tool_box(w,TERMINAL_COPY_OR_INTERRUPT),
+                     up = terminal_tool_box(w,TERMINAL_SCROLL_UP),
+                     down = terminal_tool_box(w,TERMINAL_SCROLL_DOWN);
+  keys.y += dy; cancel.y += dy; up.y += dy; down.y += dy;
+  control_icon_action(keys,IC_KEYBOARD,keyboard ? T_hint_hide_keyboard : T_show_keyboard,keyboard);
+  control_icon_action(cancel,selection ? IC_COPY : IC_CLOSE,
+                      selection ? T_clipboard_copy : T_hint_cancel_command,false);
+  control_icon_action(up,IC_UP,T_hint_scroll_up,false);
+  control_icon_action(down,IC_DOWN,T_hint_scroll_down,false);
 }

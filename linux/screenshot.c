@@ -10,6 +10,7 @@
 #include "file-picker.h"
 #include "files-view.h"
 #include "icons.h"
+#include "media-view.h"
 #include "monitor-view.h"
 #include "power.h"
 #include "shell-menu.h"
@@ -27,12 +28,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum CaptureState { READY, SELECTING, COUNTDOWN, PENDING, SAVING, SAVED, COPIED,
+enum CaptureState { READY, SELECTING, COUNTDOWN, PENDING, SAVING, RECORDING, FINISHING, SAVED, COPIED,
                     CLIPBOARD_TOO_LARGE, FAILED, WINDOW_UNAVAILABLE, CANCELLED };
 enum CaptureMode { FULL, CURRENT_WINDOW, AREA, CAPTURE_MODES };
 static const unsigned delays[] = {0,3,5,10};
-enum { MAX_CAPTURE_DELAY = 60, CAPTURE_ROW = 42, TIMER_Y = 167, FOLDER_Y = 216, RESULT_Y = 278,
-       TIMER_OPTIONS = sizeof delays/sizeof *delays, FIRST_TIMER = CAPTURE_MODES,
+enum { MAX_CAPTURE_DELAY = 60, TIMER_Y = 80, FOLDER_Y = 129, RECORD_Y = 188, RESULT_Y = 239,
+       TIMER_OPTIONS = sizeof delays/sizeof *delays, RECORD_FULL = CAPTURE_MODES, RECORD_AREA,
+       FIRST_TIMER,
        CHOOSE_FOLDER = FIRST_TIMER+TIMER_OPTIONS, DEFAULT_FOLDER, COPY_DESTINATION,
        OPEN_IMAGE, EDIT_IMAGE, OPEN_LOCATION, COPY_PATH, PANEL_ACTIONS };
 static enum CaptureState state;
@@ -58,6 +60,12 @@ static uint64_t clipboard_revision;
 static char result[PATH_MAX];
 static char folder[PATH_MAX], requested_output[PATH_MAX];
 static bool custom_result;
+static bool video_capture, video_dirty, video_ended;
+static unsigned video_width, video_height, video_seconds, video_stamp_sent;
+static int video_screen_width, video_screen_height;
+static uint64_t video_time, video_stop_at;
+static const uint64_t video_end_bit = UINT64_C(1) << 63;
+enum { VIDEO_INTERVAL_MS = 67 }; // 最高約 15 FPS
 
 struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r) {
   const struct CaptureImage empty = {0};
@@ -86,18 +94,62 @@ struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r
   return out;
 }
 
+struct CaptureImage screenshot_record_pixels(const struct BootPanel *p, struct Region r) {
+  const struct CaptureImage empty = {0};
+  if (!panel_pixels_readable(p) || !r.w || !r.h || r.x >= p->width || r.y >= p->height ||
+      r.w > p->width-r.x || r.h > p->height-r.y) return empty;
+  bool quarter = p->rotation == 90 || p->rotation == 270;
+  unsigned width = quarter ? r.h : r.w, height = quarter ? r.w : r.h;
+  unsigned max_w = width >= height ? 1280 : 720, max_h = width >= height ? 720 : 1280;
+  unsigned w = width, h = height;
+  if (w > max_w || h > max_h) {
+    if ((uint64_t)width*max_h > (uint64_t)height*max_w) {
+      w = max_w;
+      h = (unsigned)((uint64_t)height*max_w/width);
+    } else {
+      h = max_h;
+      w = (unsigned)((uint64_t)width*max_h/height);
+    }
+  }
+  if (!w || !h) return empty;
+  if (w == width && h == height) return screenshot_pixels(p,r);
+  struct CaptureImage image = {malloc((size_t)w*h*3),w,h};
+  if (!image.rgb) return empty;
+  uint8_t *out = image.rgb;
+  for (unsigned y = 0; y < h; ++y) {
+    unsigned sy = (unsigned)((uint64_t)y*height/h);
+    for (unsigned x = 0; x < w; ++x) {
+      unsigned sx = (unsigned)((uint64_t)x*width/w);
+      unsigned px = sx, py = sy;
+      switch (p->rotation) {
+      case 90:  px = r.w-1-sy; py = sx; break;
+      case 180: px = r.w-1-sx; py = r.h-1-sy; break;
+      case 270: px = sy; py = r.h-1-sx; break;
+      }
+      const uint8_t *pixel = p->pixels+(size_t)(r.y+py)*p->stride+(size_t)(r.x+px)*p->bytes;
+      uint32_t rgb = panel_pixel_rgb(p,pixel);
+      *out++ = (uint8_t)(rgb>>16);
+      *out++ = (uint8_t)(rgb>>8);
+      *out++ = (uint8_t)rgb;
+    }
+  }
+  return image;
+}
+
 bool screenshot_selecting(void) { return state == SELECTING; }
 bool screenshot_pending(void) { return state == PENDING; }
-bool screenshot_saving(void) { return state == SAVING; }
+bool screenshot_saving(void) { return state == SAVING || state == RECORDING || state == FINISHING; }
 int screenshot_fd(void) { return channel; }
-short screenshot_events(void) { return POLLIN | (payload ? POLLOUT : 0); }
+short screenshot_events(void) {
+  return POLLIN | (payload || (state == FINISHING && !video_ended) ? POLLOUT : 0);
+}
 int screenshot_client_fd(void) {
-  return state == SELECTING || state == COUNTDOWN || state == PENDING ? capture_client : -1;
+  return state == SELECTING || state == COUNTDOWN || state == PENDING || state == RECORDING ? capture_client : -1;
 }
 void screenshot_client_poll(short events) {
   // 命令已關閉寫入端以標記要求結尾。只把整條連線關閉視為取消。
-  if (screenshot_client_fd() >= 0 && (events & (POLLHUP | POLLERR | POLLNVAL)))
-    screenshot_cancel();
+  if (screenshot_client_fd() >= 0 && (events & (POLLHUP | POLLERR | POLLNVAL)) &&
+      !screenshot_stop_recording()) screenshot_cancel();
 }
 
 static void reply_capture(enum CaptureState outcome) {
@@ -150,6 +202,16 @@ static bool capture_allowed(void) {
   return linux_screen_awake() && !screen_guard_active() && !power_waiting();
 }
 
+bool screenshot_stop_recording(void) {
+  if (state != RECORDING) return false;
+  uint64_t elapsed = hal.millis()-started;
+  video_stop_at = elapsed > video_time ? elapsed : video_time+1;
+  state = FINISHING;
+  if (!payload) video_stamp_sent = 0;
+  desktop_invalidate();
+  return true;
+}
+
 static void arm_capture(void) {
   if (armed_delay) {
     countdown = armed_delay;
@@ -160,8 +222,8 @@ static void arm_capture(void) {
   desktop_invalidate();
 }
 
-static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboard) {
-  if (capture_client >= 0 || state == SAVING || state == COUNTDOWN || state == PENDING || !capture_allowed() ||
+static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboard, bool video) {
+  if (capture_client >= 0 || screenshot_saving() || state == COUNTDOWN || state == PENDING || !capture_allowed() ||
       color_meter_selecting()) return false;
   enum WinId id = WIN_NONE;
   if (mode == CURRENT_WINDOW) {
@@ -177,6 +239,7 @@ static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboa
   capture_window = id;
   full_screen = mode == FULL;
   capture_to_clipboard = to_clipboard;
+  video_capture = video;
   clipboard_aborted = false;
   requested_output[0] = 0;
   armed_delay = delay;
@@ -203,8 +266,8 @@ static bool command_region(const char *numbers, const char *end, struct Region *
 
 bool screenshot_request(const char *command, int reply) {
   if (state == SELECTING || file_picker_belongs_to(WIN_SCREENSHOT)) return false;
-  bool to_clipboard = *command == 'c';
-  if (to_clipboard) ++command;
+  bool to_clipboard = *command == 'c', video = *command == 'v';
+  if (to_clipboard || video) ++command;
   unsigned delay = 0;
   if (*command == 'd') {
     const char *digits = command+1;
@@ -223,10 +286,10 @@ bool screenshot_request(const char *command, int reply) {
   struct Region area = {0};
   bool interactive = separator == command+1 && *command == 'i';
   if (interactive || (*command == 'a' && command_region(command+1,separator,&area))) mode = AREA;
-  else if (separator == command+1 && *command == 'w') mode = CURRENT_WINDOW;
+  else if (!video && separator == command+1 && *command == 'w') mode = CURRENT_WINDOW;
   else if (separator == command+1 && *command == 'f') mode = FULL;
   else return false;
-  if (!start_capture(mode,delay,to_clipboard)) return false;
+  if (!start_capture(mode,delay,to_clipboard,video)) return false;
   if (mode == AREA && !interactive) {
     target = area;
     arm_capture();
@@ -243,6 +306,11 @@ static void cancel_countdown(void) {
 }
 
 unsigned screenshot_wait(uint64_t now, unsigned wait_ms) {
+  if (state == RECORDING && video_dirty && !payload) {
+    uint64_t next = started+video_time+VIDEO_INTERVAL_MS;
+    if (now >= next) return 0;
+    return next-now < wait_ms ? (unsigned)(next-now) : wait_ms;
+  }
   if (state != COUNTDOWN) return wait_ms;
   uint64_t next = capture_at-1000u*(countdown-1);
   if (now >= next) return 0;
@@ -250,6 +318,14 @@ unsigned screenshot_wait(uint64_t now, unsigned wait_ms) {
 }
 
 void screenshot_tick(uint64_t now) {
+  if (state == RECORDING) {
+    if (!capture_allowed()) screenshot_stop_recording();
+    else if ((now-started)/1000 != video_seconds) {
+      video_seconds = (unsigned)((now-started)/1000);
+      desktop_invalidate();
+    }
+    return;
+  }
   if (screenshot_client_fd() >= 0 && !capture_allowed()) { screenshot_cancel(); return; }
   if (state != COUNTDOWN) return;
   if (!capture_allowed()) { screenshot_cancel(); return; }
@@ -266,6 +342,11 @@ void screenshot_tick(uint64_t now) {
 }
 
 bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt, bool ctrl) {
+  if (key == KEY_6 && command && shift && !alt && !ctrl &&
+      (state == RECORDING || state == FINISHING)) {
+    if (down) screenshot_stop_recording();
+    return true;
+  }
   if (key == KEY_ESCAPE && (state == SELECTING || state == COUNTDOWN)) {
     if (down) {
       if (state == COUNTDOWN) cancel_countdown();
@@ -290,20 +371,25 @@ bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt,
     }
     pressed_keys |= bit;
     if (key != KEY_5)
-      start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL,0,ctrl);
+      start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL,0,ctrl,false);
   }
   return true;
 }
 
 static struct ControlRect selection_hint(int w) { return (struct ControlRect){(w-430)/2,12,430,44}; }
 static struct ControlRect countdown_hint(int w) { return (struct ControlRect){w-312,12,300,44}; }
+static struct ControlRect recording_hint(int w) {
+  int card = w > 320 ? 300 : w-16;
+  return (struct ControlRect){w-card-8,12,card,44};
+}
 static struct ControlRect overlay_cancel_button(struct ControlRect card) {
   return (struct ControlRect){card.x+card.w-46,card.y+4,40,36};
 }
 
 bool screenshot_overlay_hit(int x,int y,int w,struct ControlRect *cancel) {
-  if (state != COUNTDOWN && (state != SELECTING || dragging)) return false;
-  struct ControlRect card = state == COUNTDOWN ? countdown_hint(w) : selection_hint(w);
+  if (state != RECORDING && state != COUNTDOWN && (state != SELECTING || dragging)) return false;
+  struct ControlRect card = state == RECORDING ? recording_hint(w) :
+                            state == COUNTDOWN ? countdown_hint(w) : selection_hint(w);
   if (!control_contains(card,x,y)) return false;
   if (cancel) *cancel = overlay_cancel_button(card);
   return true;
@@ -314,6 +400,7 @@ bool screenshot_overlay_press(int x,int y,int w) {
   if (!capture_allowed() || !screenshot_overlay_hit(x,y,w,&cancel)) return false;
   if (control_contains(cancel,x,y)) {
     if (state == COUNTDOWN) cancel_countdown();
+    else if (state == RECORDING) screenshot_stop_recording();
     else screenshot_cancel();
   }
   return true;
@@ -326,12 +413,31 @@ static struct Region dragged_region(void) {
 }
 
 void screenshot_draw_overlay(int w) {
+  if (state == FINISHING) {
+    linux_protect_retained_regions();
+    struct ControlRect hint = recording_hint(w);
+    control_card(hint.x,hint.y,hint.w,hint.h);
+    linux_activity(hint.x+12,hint.y+12,ACCENT);
+    row_label(hint.x+44,hint.y,hint.w-56,hint.h,tr(T_screen_record_saving),INK,1,false);
+    return;
+  }
+  if (state == RECORDING) {
+    linux_protect_retained_regions();
+    struct ControlRect hint = recording_hint(w), stop = overlay_cancel_button(hint);
+    char text[120];
+    snprintf(text,sizeof text,tr(T_screen_recording),video_seconds/60,video_seconds%60);
+    control_card(hint.x,hint.y,hint.w,hint.h);
+    rounded(hint.x+12,hint.y+16,12,12,6,0xc33444);
+    row_label(hint.x+34,hint.y,stop.x-hint.x-39,hint.h,text,INK,1,false);
+    control_icon_action(stop,IC_STOP,T_screen_record_stop,false);
+    return;
+  }
   if (state != SELECTING && state != COUNTDOWN) return;
   linux_protect_retained_regions();
   if (state == COUNTDOWN) {
     struct ControlRect hint = countdown_hint(w), cancel = overlay_cancel_button(hint);
     char text[96];
-    snprintf(text,sizeof text,tr(T_screenshot_countdown),countdown);
+    snprintf(text,sizeof text,tr(video_capture ? T_screen_record_countdown : T_screenshot_countdown),countdown);
     control_card(hint.x,hint.y,hint.w,hint.h);
     linux_icon(IC_TIME,hint.x+12,hint.y+12,20,ACCENT,0);
     row_label(hint.x+40,hint.y,cancel.x-hint.x-48,hint.h,text,INK,1,false);
@@ -341,7 +447,8 @@ void screenshot_draw_overlay(int w) {
   if (!dragging) {
     struct ControlRect hint = selection_hint(w), cancel = overlay_cancel_button(hint);
     control_card(hint.x,hint.y,hint.w,hint.h);
-    row_label(hint.x+14,hint.y,cancel.x-hint.x-22,hint.h,tr(T_screenshot_select_hint),INK,1,false);
+    row_label(hint.x+14,hint.y,cancel.x-hint.x-22,hint.h,
+              tr(video_capture ? T_screen_record_select : T_screenshot_select_hint),INK,1,false);
     control_icon_face(cancel,IC_CLOSE,false);
     return;
   }
@@ -413,7 +520,7 @@ void screenshot_presented(int w, int h) {
     capture_result(FAILED);
     return;
   }
-  struct CaptureImage image = linux_capture_panel(r);
+  struct CaptureImage image = video_capture ? linux_capture_recording(r) : linux_capture_panel(r);
   if (!image.rgb) { capture_result(FAILED); return; }
   char columns[16], rows[16];
   snprintf(columns,sizeof columns,"%u",image.width);
@@ -421,7 +528,7 @@ void screenshot_presented(int w, int h) {
   char *destination = *requested_output ? requested_output : folder;
   char *option = capture_to_clipboard ? "--clipboard" :
                  !*destination ? NULL : *requested_output ? "--output" : "--directory";
-  char *args[] = {"agenticos","--screenshot-encode",columns,rows,option,
+  char *args[] = {"agenticos",video_capture ? "--screen-record-encode" : "--screenshot-encode",columns,rows,option,
                   capture_to_clipboard ? NULL : destination,NULL};
   child = desktop_start_helper("/opt/agenticos/agenticos",args,&channel,false);
   if (child < 0) {
@@ -437,12 +544,66 @@ void screenshot_presented(int w, int h) {
   result[0] = 0;
   custom_result = option != NULL;
   write_failed = false;
-  state = SAVING;
+  if (video_capture) {
+    target = r;
+    video_width = image.width;
+    video_height = image.height;
+    video_screen_width = w;
+    video_screen_height = h;
+    video_seconds = video_stamp_sent = 0;
+    video_time = 0;
+    video_dirty = video_ended = false;
+    state = RECORDING;
+  } else state = SAVING;
   desktop_invalidate();
 }
 
+void screenshot_record_frame(uint64_t now,int w,int h,bool changed) {
+  if (state != RECORDING || !capture_allowed()) return;
+  if (w != video_screen_width || h != video_screen_height) {
+    screenshot_stop_recording();
+    return;
+  }
+  video_dirty |= changed;
+  if (!video_dirty || payload || now < started+video_time+VIDEO_INTERVAL_MS) return;
+  struct CaptureImage image = linux_capture_recording(target);
+  if (!image.rgb || image.width != video_width || image.height != video_height) {
+    free(image.rgb);
+    screenshot_stop_recording();
+    return;
+  }
+  payload = image.rgb;
+  sent = video_stamp_sent = 0;
+  video_time = now-started;
+  video_dirty = false;
+}
+
+static bool send_video_time(uint64_t value) {
+  if (video_stamp_sent == 8) return true;
+  unsigned char stamp[8];
+  for (unsigned i = 0; i < sizeof stamp; ++i) stamp[i] = (unsigned char)(value>>(8*i));
+  ssize_t n = send(channel,stamp+video_stamp_sent,sizeof stamp-video_stamp_sent,MSG_DONTWAIT|MSG_NOSIGNAL);
+  if (n > 0) video_stamp_sent += (unsigned)n;
+  else if (!(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))) {
+    write_failed = true;
+    shutdown(channel,SHUT_WR);
+  }
+  return video_stamp_sent == sizeof stamp;
+}
+
 static void send_pixels(void) {
-  if (!payload) return;
+  if (!payload) {
+    if (state == FINISHING && !video_ended &&
+        (send_video_time(video_stop_at | video_end_bit) || write_failed)) {
+      video_ended = true;
+      shutdown(channel,SHUT_WR);
+    }
+    return;
+  }
+  if (video_capture && !send_video_time(video_time)) {
+    if (write_failed) { free(payload); payload = NULL; }
+    return;
+  }
   size_t remaining = payload_size-sent;
   size_t count = remaining < 256*1024 ? remaining : 256*1024;
   ssize_t n = send(channel,payload+sent,count,MSG_DONTWAIT|MSG_NOSIGNAL);
@@ -452,7 +613,8 @@ static void send_pixels(void) {
   if (sent == payload_size || write_failed) {
     free(payload);
     payload = NULL;
-    shutdown(channel,SHUT_WR);
+    if (!video_capture || write_failed) shutdown(channel,SHUT_WR);
+    else video_stamp_sent = 0;
   }
 }
 
@@ -494,7 +656,8 @@ static void receive_output(void) {
 }
 
 void screenshot_poll(short events) {
-  if (state != SAVING) return;
+  if (!screenshot_saving()) return;
+  if (state == RECORDING && !capture_allowed()) screenshot_stop_recording();
   if (capture_to_clipboard && !capture_allowed()) abort_clipboard_capture();
   if (channel >= 0 && (events & POLLOUT)) send_pixels();
   if (channel >= 0 && (events & (POLLIN|POLLHUP|POLLERR))) receive_output();
@@ -503,6 +666,7 @@ void screenshot_poll(short events) {
   pid_t done = waitpid(child,&status,WNOHANG);
   if (done == 0 || (done < 0 && errno == EINTR)) return;
   bool valid = done == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+               (!video_capture || video_ended) &&
                !write_failed && received && !clipboard_aborted;
   enum CaptureState outcome = FAILED;
   if (capture_to_clipboard) {
@@ -524,8 +688,11 @@ void screenshot_poll(short events) {
   capture_result(outcome);
 }
 
-static struct ControlRect action_row(int w, enum CaptureMode mode) {
-  return (struct ControlRect){12,10+mode*CAPTURE_ROW,w-24,36};
+static struct ControlRect capture_button(enum CaptureMode mode) {
+  return control_quick_button(12+mode*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),10);
+}
+static struct ControlRect record_button(bool area) {
+  return control_quick_button(12+area*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),RECORD_Y);
 }
 
 static struct ControlRect timer_button(int w, unsigned option) {
@@ -548,20 +715,22 @@ static void choose_folder(const char *path, void *context) {
   desktop_invalidate();
 }
 
-static struct ControlRect result_button(int w, int h, unsigned action) {
-  return (struct ControlRect){w-52-48*(int)(COPY_PATH-action),h-42,40,36};
+static struct ControlRect result_button(int w,unsigned action) {
+  return control_quick_button(w-52-(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP)*(int)(COPY_PATH-action),10);
 }
 
 static bool action_enabled(int action) {
-  if (state == SAVING || state == COUNTDOWN || state == PENDING || state == SELECTING) return false;
-  if (action >= OPEN_IMAGE) return state == SAVED;
+  if (screenshot_saving() || state == COUNTDOWN || state == PENDING || state == SELECTING) return false;
+  if (action >= OPEN_IMAGE) return state == SAVED && (!video_capture || action != EDIT_IMAGE);
   if (action == DEFAULT_FOLDER) return *folder;
   return action != CURRENT_WINDOW || window_focus_excluding(WIN_SCREENSHOT) != WIN_NONE;
 }
 
 static void activate(int action) {
   if (!action_enabled(action)) return;
-  if (action < CAPTURE_MODES) start_capture((enum CaptureMode)action,delays[delay_option],clipboard_option);
+  if (action < CAPTURE_MODES) start_capture((enum CaptureMode)action,delays[delay_option],clipboard_option,false);
+  else if (action == RECORD_FULL || action == RECORD_AREA)
+    start_capture(action == RECORD_FULL ? FULL : AREA,delays[delay_option],false,true);
   else if (action < CHOOSE_FOLDER) {
     focused_action = action;
     delay_option = (unsigned)(action-FIRST_TIMER);
@@ -578,7 +747,10 @@ static void activate(int action) {
     clipboard_option = !clipboard_option;
     focused_action = COPY_DESTINATION;
     desktop_invalidate();
-  } else if (action == OPEN_IMAGE) files_open_image(result);
+  } else if (action == OPEN_IMAGE) {
+    if (video_capture) media_view_open_file(result);
+    else files_open_image(result);
+  }
   else if (action == EDIT_IMAGE) {
     result_notice = app_view_open_image(result) ? 0 : T_screenshot_edit_busy;
     desktop_invalidate();
@@ -590,7 +762,7 @@ static void activate(int action) {
     files_open_directory(folder);
   } else if (action == COPY_PATH) {
     clipboard_copy(result);
-    result_notice = T_screenshot_path_copied;
+    result_notice = video_capture ? T_screen_record_path_copied : T_screenshot_path_copied;
     desktop_invalidate();
   }
 }
@@ -601,7 +773,8 @@ bool screenshot_panel_key(unsigned key, bool down, bool reverse) {
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (down) activate(focused_action >= 0 ? focused_action : state == SAVED ? OPEN_IMAGE : FULL);
+    if (down && state == RECORDING) screenshot_stop_recording();
+    else if (down) activate(focused_action >= 0 ? focused_action : state == SAVED ? OPEN_IMAGE : FULL);
     return true;
   }
   if (key != KEY_UP && key != KEY_DOWN && key != KEY_TAB) return false;
@@ -615,21 +788,24 @@ bool screenshot_panel_key(unsigned key, bool down, bool reverse) {
 }
 
 void screenshot_draw(int w, int h) {
+  (void)h;
   static const unsigned captions[] = {T_screenshot_full,T_screenshot_window,T_screenshot_area};
   static const enum Icon icons[] = {IC_DISPLAY,IC_RESTORE,IC_SEARCH};
-  if (state == SAVING) {
-    window_draw_loading(WIN_SCREENSHOT,tr(capture_to_clipboard ? T_screenshot_copying : T_screenshot_saving),started,w);
+  if (state == RECORDING) {
+    control_icon_action(record_button(false),IC_STOP,T_screen_record_stop,true);
+    return;
+  }
+  if (state == SAVING || state == FINISHING) {
+    unsigned message = video_capture ? T_screen_record_saving : capture_to_clipboard ? T_screenshot_copying : T_screenshot_saving;
+    window_draw_loading(WIN_SCREENSHOT,tr(message),started,w);
     return;
   }
   for (enum CaptureMode mode = FULL; mode < CAPTURE_MODES; ++mode) {
-    struct ControlRect r = action_row(w,mode);
-    if (!action_enabled((int)mode)) {
-      row_label(r.x+30,r.y,r.w-30,r.h,tr(captions[mode]),DIM,1,false);
-      continue;
-    }
-    control_action(r.x,r.y,r.w,icons[mode],tr(captions[mode]),focused_action == (int)mode);
+    struct ControlRect r = capture_button(mode);
+    control_draw_icon(r,icons[mode],focused_action == (int)mode,action_enabled((int)mode));
+    control_hint(r,captions[mode]);
   }
-  label(14,143,tr(T_screenshot_delay),DIM,1,w-14);
+  label(14,56,tr(T_screenshot_delay),DIM,1,w-14);
   for (unsigned option = 0; option < TIMER_OPTIONS; ++option) {
     struct ControlRect r = timer_button(w,option);
     char text[56];
@@ -653,23 +829,33 @@ void screenshot_draw(int w, int h) {
     control_icon_action(folder_button(true),IC_RESTORE,T_screenshot_destination_default,
                         focused_action == DEFAULT_FOLDER);
   }
+  control_icon_action(record_button(false),IC_DISPLAY,T_screen_record_full,focused_action == RECORD_FULL);
+  control_icon_action(record_button(true),IC_FULLSCREEN,T_screen_record_area,focused_action == RECORD_AREA);
+  for (unsigned i = 0; i < 2; ++i) {
+    struct ControlRect r = record_button(i != 0);
+    rounded(r.x+r.w-12,r.y+6,7,7,4,0xc33444);
+  }
+  label(14+2*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),RECORD_Y+8,tr(T_screen_record_label),DIM,1,w-14);
   if (state == SAVED) {
     unsigned label_id = custom_result ? T_screenshot_saved_custom : T_screenshot_saved;
+    if (video_capture) label_id = T_screen_record_saved;
     label(14,RESULT_Y,tr(result_notice ? result_notice : label_id),INK,1,w-14);
     label(14,RESULT_Y+24,strrchr(result,'/')+1,DIM,1,w-14);
     static const enum Icon icons[] = {IC_IMAGE,IC_NEW,IC_FOLDER,IC_COPY};
     static const unsigned hints[] = {T_screenshot_open,T_screenshot_edit,T_files_search_locate,T_files_copy_path};
     for (int action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action) {
-      struct ControlRect r = result_button(w,h,(unsigned)action);
+      if (!action_enabled(action)) continue;
+      struct ControlRect r = result_button(w,(unsigned)action);
       bool selected = focused_action == action || (action == OPEN_IMAGE && focused_action < 0);
-      control_icon_action(r,icons[action-OPEN_IMAGE],hints[action-OPEN_IMAGE],selected);
+      control_icon_action(r,video_capture && action == OPEN_IMAGE ? IC_PLAY : icons[action-OPEN_IMAGE],
+                          video_capture && action == OPEN_IMAGE ? T_screen_record_play : hints[action-OPEN_IMAGE],selected);
     }
   } else {
     unsigned message = 0;
     switch (state) {
     case COPIED: message = T_screenshot_copied; break;
     case CLIPBOARD_TOO_LARGE: message = T_screenshot_clipboard_limit; break;
-    case FAILED: message = capture_to_clipboard ? T_screenshot_copy_failed : T_screenshot_failed; break;
+    case FAILED: message = video_capture ? T_screen_record_failed : capture_to_clipboard ? T_screenshot_copy_failed : T_screenshot_failed; break;
     case WINDOW_UNAVAILABLE: message = T_screenshot_window_unavailable; break;
     default: break;
     }
@@ -678,8 +864,13 @@ void screenshot_draw(int w, int h) {
 }
 
 void screenshot_tap(int x, int y, int w, int h) {
+  (void)h;
+  if (state == RECORDING) {
+    if (control_contains(record_button(false),x,y)) screenshot_stop_recording();
+    return;
+  }
   for (enum CaptureMode mode = FULL; mode < CAPTURE_MODES; ++mode)
-    if (control_contains(action_row(w,mode),x,y)) {
+    if (control_contains(capture_button(mode),x,y)) {
       activate((int)mode);
       return;
     }
@@ -688,7 +879,9 @@ void screenshot_tap(int x, int y, int w, int h) {
   if (control_contains(folder_button(false),x,y)) { activate(CHOOSE_FOLDER); return; }
   if (*folder && control_contains(folder_button(true),x,y)) { activate(DEFAULT_FOLDER); return; }
   if (control_contains(clipboard_button(w),x,y)) { activate(COPY_DESTINATION); return; }
+  if (control_contains(record_button(false),x,y)) { activate(RECORD_FULL); return; }
+  if (control_contains(record_button(true),x,y)) { activate(RECORD_AREA); return; }
   if (state != SAVED) return;
   for (unsigned action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action)
-    if (control_contains(result_button(w,h,action),x,y)) { activate((int)action); return; }
+    if (control_contains(result_button(w,action),x,y)) { activate((int)action); return; }
 }

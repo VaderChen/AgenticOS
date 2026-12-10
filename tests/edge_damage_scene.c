@@ -13,6 +13,40 @@ static void *qa_calloc(size_t n,size_t z) { return fail_snapshot==2 ? NULL : cal
 
 static struct Region last_cursor;
 static uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH];
+struct ExpectedEdges {
+    const struct EdgePixel *items[8];
+    unsigned count, seen;
+    bool stop;
+};
+static bool check_edge(const struct EdgePixel *edge,void *context) {
+    struct ExpectedEdges *expected = context;
+    assert(expected->seen < expected->count && edge == expected->items[expected->seen++]);
+    return !expected->stop;
+}
+static void verify_edge_scan(void) {
+    const struct Region areas[] = {{0,0,45,56}, {9,34,1,1}, {8,25,15,26}, {31,1,0,10}, {32,0,10,50}};
+    for (unsigned i=0; i<sizeof areas/sizeof *areas; ++i) {
+        struct Region a = areas[i];
+        struct ExpectedEdges expected = {0};
+        for (unsigned y=a.y; y<a.y+a.h && y<display->height; ++y) {
+            for (unsigned x=a.x; x<a.x+a.w && x<display->width; ++x) {
+                const struct EdgePixel *edge = linux_edge_at(x,y);
+                if (edge) {
+                    assert(expected.count < sizeof expected.items/sizeof *expected.items);
+                    expected.items[expected.count++] = edge;
+                }
+            }
+        }
+        assert(linux_visit_edge_rect(a.x,a.y,a.x+a.w,a.y+a.h,check_edge,&expected));
+        assert(expected.seen == expected.count);
+        if (expected.count) {
+            expected.seen = 0;
+            expected.stop = true;
+            assert(!linux_visit_edge_rect(a.x,a.y,a.x+a.w,a.y+a.h,check_edge,&expected));
+            assert(expected.seen == 1);
+        }
+    }
+}
 void edge_scene_init(Display *view) {
     display=view; width=view->width; height=view->height-LINUX_STATUS_HEIGHT;
     desktop_pixels=canvas=view->pixels+LINUX_STATUS_HEIGHT*view->stride;
@@ -25,7 +59,7 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
     struct EdgeSnapshot snapshot={0};
     if (draw_scene) {
         fail_snapshot=fail;
-        if(baseline)snapshot=save_edges(last_cursor);
+        if(baseline)snapshot=save_edges(last_cursor,0,false);
         fail_snapshot=0;
         begin_edges();
         memset(display->pixels,0,(size_t)display->stride*display->height*4);
@@ -56,11 +90,12 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
     } else if(baseline)cursor_edge_changes(last_cursor,pointer,baseline);
     pointer_x=8;pointer_y=30;pointer_visible=cursor;
     if(cursor)cursor_overlay(saved,false);
+    verify_edge_scan();
     if(draw_scene && baseline){fail_snapshot=fail;compare_edges(snapshot,baseline);fail_snapshot=0;}
     if(draw_scene)linux_surface_frame(false);
     else {
         struct DamageRegions source={.count=2,.areas={last_cursor,pointer}};
-        linux_surface_changed(&source);
+        linux_surface_changed(&source,false);
     }
     if(cursor)cursor_overlay(saved,true);
     last_cursor=pointer;

@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::Read,
+    io::{self, Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -12,6 +12,8 @@ use std::{
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 const MAX_SOURCES: usize = 10;
 const MAX_BUSY_CPUS: usize = 4;
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const UI_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -334,11 +336,99 @@ fn report<'a>(
 }
 
 fn end_of_label(label: &str) -> usize {
-    let mut end = label.len().min(192);
+    label_end(label, 192)
+}
+
+fn label_end(label: &str, limit: usize) -> usize {
+    let mut end = label.len().min(limit);
     while !label.is_char_boundary(end) {
         end -= 1;
     }
     end
+}
+
+fn ui_frame(report: &Report<'_>, out: &mut impl Write) -> io::Result<()> {
+    let elapsed = report
+        .elapsed_seconds
+        .map(|n| format!("{n:.3}"))
+        .unwrap_or_default();
+    writeln!(out, "BEGIN\tirq-load")?;
+    writeln!(
+        out,
+        "M\tirq_summary\t{}\t{elapsed}\t{}\t{}",
+        report.matched_sources, report.cpu_columns, report.skipped_rows
+    )?;
+    if report.matched_sources > report.sources.len() {
+        writeln!(out, "LIMIT")?;
+    }
+    for row in &report.sources {
+        let label = super::clean(row.label);
+        let display_id = if report.kind == Kind::Hard && row.id.bytes().all(|b| b.is_ascii_digit())
+        {
+            format!("IRQ {}", row.id)
+        } else {
+            row.id.to_owned()
+        };
+        let rate = row
+            .events_per_second
+            .map(|n| format!("{n:.1}"))
+            .unwrap_or_default();
+        let count = row.events.map(|n| n.to_string()).unwrap_or_default();
+        let value = if report.elapsed_seconds.is_some() {
+            &rate
+        } else {
+            &count
+        };
+        writeln!(out, "M\titem\t{display_id}\t{value}\t{}", row.id)?;
+        let mut field = |key, title, value| writeln!(out, "M\t{key}\t{title}\t{value}\t");
+        if !label.is_empty() {
+            field(
+                "irq_driver",
+                String::new(),
+                label[..label_end(&label, 119)].to_owned(),
+            )?;
+        }
+        field("irq_events", String::new(), count)?;
+        if report.elapsed_seconds.is_some() {
+            field(
+                "irq_delta",
+                String::new(),
+                row.delta.map(|n| n.to_string()).unwrap_or_default(),
+            )?;
+            field("irq_rate", String::new(), rate)?;
+        }
+        if row.global {
+            field("irq_scope", String::new(), "global".into())?;
+        }
+        for (key, affinity) in [
+            ("irq_configured", &row.configured_affinity),
+            ("irq_effective", &row.effective_affinity),
+        ] {
+            if let Some(cpus) = affinity {
+                // 桌面欄位顯示可容納的範圍。CLI JSON 仍提供完整 CPU 清單。
+                let cpus = if cpus.len() <= 119 {
+                    cpus.clone()
+                } else {
+                    format!("{}…", &cpus[..116])
+                };
+                field(key, String::new(), cpus)?;
+            }
+        }
+        for cpu in &row.busiest_cpus {
+            let title = format!("CPU {}", cpu.cpu);
+            field("irq_cpu_events", title.clone(), cpu.events.to_string())?;
+            if report.elapsed_seconds.is_some() {
+                field(
+                    "irq_cpu_delta",
+                    title,
+                    cpu.delta.map(|n| n.to_string()).unwrap_or_default(),
+                )?;
+            }
+        }
+        out.flush()?;
+    }
+    writeln!(out, "END")?;
+    out.flush()
 }
 
 fn print_table(report: &Report<'_>) {
@@ -391,7 +481,8 @@ fn print_table(report: &Report<'_>) {
 
 pub(super) fn print(args: &[String]) -> Result<()> {
     let json = args.last().is_some_and(|arg| arg == "--json");
-    let args = &args[..args.len() - usize::from(json)];
+    let ui = args.last().is_some_and(|arg| arg == "--ui-events");
+    let args = &args[..args.len() - usize::from(json || ui)];
     let sample = args.last().is_some_and(|arg| arg == "--sample");
     let args = &args[..args.len() - usize::from(sample)];
     let kind = match args.first().map(String::as_str) {
@@ -413,9 +504,34 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         .map(|arg| arg.parse::<u32>().context("CPU 必須為編號或 all"))
         .transpose()?;
     let (first, start) = read(kind, &filter)?;
+    let irq_root = Path::new("/proc/irq");
+    if ui && sample {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let (mut previous, mut started) = (first, start);
+        let mut interval = SAMPLE_INTERVAL;
+        loop {
+            std::thread::sleep(
+                interval
+                    .saturating_sub(started.elapsed())
+                    .max(Duration::from_millis(200)),
+            );
+            let (current, at) = read(kind, &filter)?;
+            let ranked = report(
+                kind,
+                Some((&previous, at.duration_since(started))),
+                &current,
+                cpu,
+                irq_root,
+            )?;
+            ui_frame(&ranked, &mut out)?;
+            previous = current;
+            started = at;
+            interval = UI_INTERVAL;
+        }
+    }
     let after;
     let report = if sample {
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(SAMPLE_INTERVAL);
         let (snapshot, stop) = read(kind, &filter)?;
         after = snapshot;
         report(
@@ -423,13 +539,15 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             Some((&first, stop.duration_since(start))),
             &after,
             cpu,
-            Path::new("/proc/irq"),
+            irq_root,
         )?
     } else {
-        report(kind, None, &first, cpu, Path::new("/proc/irq"))?
+        report(kind, None, &first, cpu, irq_root)?
     };
     if json {
         println!("{}", serde_json::to_string(&report)?);
+    } else if ui {
+        ui_frame(&report, &mut io::BufWriter::new(io::stdout().lock()))?;
     } else {
         print_table(&report);
     }
@@ -474,6 +592,14 @@ mod tests {
         assert_eq!(first.busiest_cpus[0].cpu, 2);
         assert_eq!(first.configured_affinity.as_deref(), Some("0-2,8"));
         assert_eq!(first.effective_affinity.as_deref(), Some("2"));
+        let mut ui = Vec::new();
+        ui_frame(&report, &mut ui)?;
+        let ui = std::str::from_utf8(&ui)?;
+        assert!(ui.starts_with("BEGIN\tirq-load\nM\tirq_summary\t4\t2.000\t2\t1\n"));
+        assert!(ui.contains("M\titem\tIRQ 9\t15.5\t9\n"));
+        assert!(ui.contains("M\tirq_cpu_delta\tCPU 2\t31\t\n"));
+        assert!(ui.contains("M\tirq_effective\t\t2\t\n"));
+        assert!(ui.ends_with("END\n"));
         let global = report.sources.iter().find(|row| row.id == "ERR").unwrap();
         assert_eq!(global.events, Some(9));
         assert_eq!(global.delta, Some(1));
@@ -498,6 +624,11 @@ mod tests {
         let first = &total.sources[0];
         assert_eq!(first.events, Some(407));
         assert_eq!(first.delta, None);
+        let mut ui = Vec::new();
+        ui_frame(&total, &mut ui)?;
+        let ui = std::str::from_utf8(&ui)?;
+        assert!(ui.contains("M\titem\tNET_RX\t\tNET_RX\n"));
+        assert!(ui.contains("M\tirq_cpu_delta\tCPU 5\t\t\n"));
         assert_eq!(
             first
                 .busiest_cpus

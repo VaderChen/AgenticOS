@@ -36,7 +36,7 @@ static void submit_region(size_t input) {
   struct GraphicsRequest request = {.op = GFX_COMPOSE, .frame = {.w = 4096, .h = 2048}};
   protected_end = input + 32 * MIB;
   memset(pages, 1, (protected_end + page_size - 1) / page_size);
-  record_transfer(&request, input);
+  record_transfer(&request, input, 0);
   transfer_used = true;
   transfer_deadline = 0;
 }
@@ -70,4 +70,20 @@ int main(void) {
   check(65536, false);
   check(4096, true);
   check(65536, true);
+  struct GraphicsRequest request = {.op = GFX_UI_TILE, .frame = {.w = 321, .h = 205}};
+  tmpfs_transfer = 0;
+  for (unsigned bytes = 2; bytes <= 3; ++bytes) {
+    request.frame.layer_rgba = bytes << GFX_OUTPUT_PACK_SHIFT;
+    retained = (struct ByteRange){0};
+    record_transfer(&request, 4096, 0);
+    assert(retained.end == 4096 + 321 * 205 * bytes);
+    size_t rejected = retained.end + 4096;
+    struct GraphicsTransfer before = graphics_transfer_totals();
+    record_transfer(&request, 4096, rejected);
+    assert(retained.end == rejected);
+    struct GraphicsTransfer after = graphics_transfer_totals();
+    assert(after.requests - before.requests == 1);
+    assert(after.input_bytes - before.input_bytes == 4096);
+    assert(after.output_bytes - before.output_bytes == 321 * 205 * bytes);
+  }
 }

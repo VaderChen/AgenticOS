@@ -5,7 +5,7 @@ use crate::{
     store::{Message, Thread},
 };
 use anyhow::{Context, Result, ensure};
-use regex::{Regex, RegexBuilder, escape};
+use regex::{Regex, RegexBuilder, RegexSet, escape};
 use serde::Serialize;
 use std::{
     fmt::Write as _,
@@ -19,14 +19,70 @@ const QUERY_BYTES: usize = 2048;
 const PAGE_SIZE: usize = 24;
 const RECALL_PAGE: usize = 6;
 const RECALL_SCAN_BYTES: usize = 512 * 1024;
+const RECALL_EDGE_BYTES: usize = 16 * 1024;
+const RECALL_ANCHORS: usize = 4;
+const NATURAL_ANCHORS: usize = u32::BITS as usize;
+const NATURAL_ANCHOR_CHARS: usize = 4;
+const MAX_REFERENCES: usize = 2;
+const EXCERPT_BYTES: usize = 230;
+const EXCERPT_LEAD_BYTES: usize = 48;
 
 #[derive(Serialize)]
 pub(crate) struct ConversationExcerpt<'a> {
     message_index: usize,
     role: &'a str,
     excerpt: String,
+    pub(crate) read_cursor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    related_read_cursor: Option<String>,
     #[serde(skip)]
     pub(crate) matched: bool,
+}
+
+pub(crate) fn parse_message_cursor(cursor: &str) -> Result<(usize, usize)> {
+    let (index, offset) = cursor.strip_prefix("at:").and_then(|position| position.split_once(':'))
+        .context("原文位置格式有誤")?;
+    let index = index.parse::<usize>()?.checked_sub(1).context("原文位置格式有誤")?;
+    Ok((index, offset.parse()?))
+}
+
+pub(crate) fn referenced_excerpts<'a>(messages: &'a [Message], question: &str) -> Vec<ConversationExcerpt<'a>> {
+    static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"at:[0-9]{1,20}:[0-9]{1,20}").expect("訊息位置格式有效")
+    });
+    let window = &question[..utf8_prefix_len(question, QUERY_BYTES)];
+    let attached = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(*byte, b':' | b'_' | b'-' | b'/' | b'@');
+    let mut result: Vec<ConversationExcerpt<'_>> = Vec::new();
+    for found in REFERENCE.find_iter(window) {
+        if found.start().checked_sub(1).and_then(|before| question.as_bytes().get(before)).is_some_and(attached)
+            || question.as_bytes().get(found.end()).is_some_and(attached)
+        {
+            continue;
+        }
+        let Ok((index, offset)) = parse_message_cursor(found.as_str()) else { continue; };
+        let Some(message) = messages.get(index).filter(|message| {
+            message.visible() && message.content.is_char_boundary(offset)
+        }) else { continue; };
+        let related = if message.role == "assistant" {
+            index.checked_sub(1).filter(|&previous| messages[previous].role == "user")
+        } else {
+            messages.get(index+1).filter(|next| next.role == "assistant").map(|_| index+1)
+        };
+        let source = ConversationExcerpt {
+            message_index: index+1,
+            role: &message.role,
+            excerpt: excerpt_at(&message.content, offset),
+            read_cursor: format!("at:{}:{offset}", index+1),
+            related_read_cursor: related.map(|index| format!("at:{}:0", index+1)),
+            matched: true,
+        };
+        if result.iter().any(|old| old.read_cursor == source.read_cursor) {
+            continue;
+        }
+        result.push(source);
+        if result.len() == MAX_REFERENCES { break; }
+    }
+    result
 }
 
 fn recall_anchors(question: &str) -> Result<Vec<(Regex, bool)>> {
@@ -49,64 +105,272 @@ fn recall_anchors(question: &str) -> Result<Vec<(Regex, bool)>> {
         {
             continue;
         }
-        if term.chars().count() < 3 || term.len() > 96 || seen.iter().any(|old: &&str| old.eq_ignore_ascii_case(term)) {
+        if term.starts_with("at:") || term.chars().count() < 3 || term.len() > 96
+            || seen.iter().any(|old: &&str| old.eq_ignore_ascii_case(term)) {
             continue;
         }
         seen.push(term);
         anchors.push((case_insensitive_literal(term)?, quoted.is_none()));
-        if anchors.len() == 4 { break; }
+        if anchors.len() == RECALL_ANCHORS { break; }
     }
     Ok(anchors)
 }
 
-fn anchor_position(pattern: &Regex, exact_token: bool, text: &str) -> Option<usize> {
+fn anchor_position(pattern: &Regex, exact_token: bool, text: &str, range: Range<usize>) -> Option<usize> {
     let token_byte = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'-');
-    pattern.find_iter(text).find(|hit| !exact_token || (
-        !hit.start().checked_sub(1).and_then(|before| text.as_bytes().get(before)).is_some_and(token_byte)
-        && !text.as_bytes().get(hit.end()).is_some_and(token_byte)
-    )).map(|hit| hit.start())
+    pattern.find_iter(&text[range.clone()]).find_map(|hit| {
+        let start = range.start + hit.start();
+        let end = range.start + hit.end();
+        (!exact_token || (
+            !start.checked_sub(1).and_then(|before| text.as_bytes().get(before)).is_some_and(token_byte)
+            && !text.as_bytes().get(end).is_some_and(token_byte)
+        )).then_some(start)
+    })
+}
+
+fn recall_windows(text: &str, remaining: &mut usize) -> [Range<usize>; 2] {
+    let budget = (*remaining).min(2 * RECALL_EDGE_BYTES);
+    let windows = if text.len() <= budget {
+        [0..text.len(), 0..0]
+    } else {
+        let head = utf8_prefix_len(text, budget / 2);
+        let mut tail = text.len() - (budget - head);
+        while !text.is_char_boundary(tail) {
+            tail += 1;
+        }
+        [0..head, tail..text.len()]
+    };
+    *remaining -= windows.iter().map(Range::len).sum::<usize>();
+    windows
+}
+
+fn recall_hits(
+    text: &str,
+    remaining: &mut usize,
+    anchors: &[(Regex, bool)],
+) -> [Option<usize>; RECALL_ANCHORS] {
+    let windows = recall_windows(text, remaining);
+    let mut hits = [None; RECALL_ANCHORS];
+    for (hit, (pattern, exact)) in hits.iter_mut().zip(anchors) {
+        *hit = windows.iter().filter(|range| !range.is_empty())
+            .find_map(|range| anchor_position(pattern, *exact, text, range.clone()));
+    }
+    hits
+}
+
+fn omitted_exchanges(messages: &[Message], omitted: Range<usize>) -> impl Iterator<Item = (usize, &[Message])> {
+    let mut upper = omitted.end;
+    std::iter::from_fn(move || {
+        while upper > omitted.start {
+            let mut first = upper - 1;
+            if !messages[first].visible() {
+                upper = first;
+                continue;
+            }
+            if messages[first].role == "assistant" && first > omitted.start && messages[first - 1].role == "user" {
+                first -= 1;
+            }
+            let exchange = &messages[first..upper];
+            upper = first;
+            return Some((first, exchange));
+        }
+        None
+    })
+}
+
+struct RecallExchange {
+    first: usize,
+    len: usize,
+    anchors: u8,
+    hits: [[Option<usize>; RECALL_ANCHORS]; 2],
+}
+
+impl RecallExchange {
+    fn excerpt<'a>(
+        &self,
+        messages: &'a [Message],
+        index: usize,
+        position: Option<usize>,
+        related: bool,
+    ) -> ConversationExcerpt<'a> {
+        let message_index = self.first + index + 1;
+        let message = &messages[message_index - 1];
+        let (offset, excerpt) = excerpt(&message.content, position.unwrap_or(0));
+        ConversationExcerpt {
+            message_index,
+            role: &message.role,
+            excerpt,
+            read_cursor: format!("at:{message_index}:{offset}"),
+            related_read_cursor: (related && self.len == 2)
+                .then(|| format!("at:{}:0", self.first + (1 - index) + 1)),
+            matched: position.is_some(),
+        }
+    }
+
+    fn matching_excerpt<'a>(&self, messages: &'a [Message], anchors: u8) -> ConversationExcerpt<'a> {
+        let positions = |index: usize| {
+            self.hits[index].iter().enumerate()
+                .filter_map(move |(bit, &pos)| pos.filter(|_| anchors & (1 << bit) != 0))
+        };
+        let index = usize::from(self.len == 2 && positions(1).count() >= positions(0).count());
+        self.excerpt(messages, index, positions(index).next(), true)
+    }
+}
+
+fn natural_terms(question: &str) -> Vec<&str> {
+    static CJK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]{2,}").expect("CJK 字組規則有效")
+    });
+    let question = &question[..utf8_prefix_len(question, QUERY_BYTES)];
+    let mut terms = Vec::new();
+    for span in CJK.find_iter(question) {
+        let text = span.as_str();
+        let minimum = if text.chars().all(|ch| ('가'..='힣').contains(&ch)) {
+            text.chars().count().min(NATURAL_ANCHOR_CHARS)
+        } else {
+            NATURAL_ANCHOR_CHARS
+        };
+        let starts = text.char_indices().map(|(offset, _)| offset);
+        let ends = starts.clone().chain([text.len()]).skip(minimum);
+        for (start, end) in starts.zip(ends) {
+            let group = &text[start..end];
+            if !terms.contains(&group) {
+                terms.push(group);
+                if terms.len() == NATURAL_ANCHORS { return terms; }
+            }
+        }
+    }
+    terms
+}
+
+fn natural_mask(text: &str, windows: &[Range<usize>; 2], patterns: &RegexSet) -> u32 {
+    windows.iter().fold(0, |mut mask, range| {
+        for i in patterns.matches(&text[range.clone()]).iter() {
+            mask |= 1 << i;
+        }
+        mask
+    })
+}
+
+fn natural_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question: &str) -> Result<Vec<ConversationExcerpt<'a>>> {
+    let mut terms = natural_terms(question);
+    if terms.len() < 2 { return Ok(Vec::new()); }
+    let mut remaining = RECALL_SCAN_BYTES;
+    let mut retained = messages[omitted.end..].iter().rev().chain(messages[..omitted.start].iter().rev())
+        .filter(|message| message.visible());
+    if let Some(message) = retained.next() {
+        let windows = recall_windows(&message.content, &mut remaining);
+        // 近期原文已有線索時，先用字面比對避免建立不必要的搜尋器。
+        terms.retain(|term| !windows.iter().any(|range| message.content[range.clone()].contains(*term)));
+        if terms.len() < 2 { return Ok(Vec::new()); }
+    }
+    let patterns = RegexSet::new(terms.iter().map(|term| escape(term)))?;
+    let mut missing = u32::MAX >> (NATURAL_ANCHORS - terms.len());
+    // 前綴或近期問答已經提供的線索不用再到舊紀錄搜尋。
+    for message in retained {
+        let windows = recall_windows(&message.content, &mut remaining);
+        missing &= !natural_mask(&message.content, &windows, &patterns);
+        if missing.count_ones() < 2 || remaining == 0 { return Ok(Vec::new()); }
+    }
+    let mut best = None;
+    let mut best_score = 1;
+    for (first, exchange) in omitted_exchanges(messages, omitted) {
+        if remaining == 0 { break; }
+        let mut windows: [[Range<usize>; 2]; 2] = std::array::from_fn(|_| [0..0, 0..0]);
+        let mut masks = [0; 2];
+        for (i, message) in exchange.iter().enumerate() {
+            windows[i] = recall_windows(&message.content, &mut remaining);
+            masks[i] = natural_mask(&message.content, &windows[i], &patterns) & missing;
+        }
+        let score = (masks[0] | masks[1]).count_ones();
+        if score <= best_score { continue; }
+        best_score = score;
+        best = Some((first, masks, windows, exchange));
+        if score == missing.count_ones() { break; }
+    }
+    let Some((first, masks, windows, exchange)) = best else { return Ok(Vec::new()); };
+    let record = RecallExchange { first, len: exchange.len(), anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
+    // 同樣能取回原文。優先保留實際命中片段，未命中的配對訊息沿用開頭。
+    let mut result = Vec::with_capacity(exchange.len());
+    for (index, message) in exchange.iter().enumerate() {
+        let position = terms.iter().enumerate().filter(|(bit, _)| masks[index] & (1 << bit) != 0)
+            .filter_map(|(_, term)| windows[index].iter().find_map(|range| {
+                message.content[range.clone()].find(*term).map(|offset| range.start + offset)
+            })).min();
+        result.push(record.excerpt(messages, index, position, true));
+    }
+    Ok(result)
 }
 
 pub(crate) fn earlier_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question: &str) -> Result<Vec<ConversationExcerpt<'a>>> {
     let anchors = recall_anchors(question)?;
-    if anchors.is_empty() { return Ok(Vec::new()); }
-    let mut upper = omitted.end;
+    if anchors.is_empty() { return natural_excerpts(messages, omitted, question); }
     let mut remaining = RECALL_SCAN_BYTES;
-    let mut best = Vec::new();
-    let mut best_score = 0;
-    while upper > omitted.start && remaining > 0 {
-        let mut first = upper - 1;
-        if !messages[first].visible() { upper = first; continue; }
-        if messages[first].role == "assistant" && first > omitted.start && messages[first - 1].role == "user" {
-            first -= 1;
-        }
-        let exchange = &messages[first..upper];
-        upper = first;
-        let mut positions = [None; 2];
-        let mut score = 0;
-        for (index, message) in exchange.iter().enumerate() {
-            let used = utf8_prefix_len(&message.content, remaining.min(16 * 1024));
-            remaining -= used;
-            let text = &message.content[..used];
-            for (bit, (pattern, exact_token)) in anchors.iter().enumerate() {
-                if let Some(position) = anchor_position(pattern, *exact_token, text) {
-                    positions[index].get_or_insert(position);
-                    score |= 1u8 << bit;
+    let mut candidates: [Option<RecallExchange>; 1 << RECALL_ANCHORS] = std::array::from_fn(|_| None);
+    for (first, exchange) in omitted_exchanges(messages, omitted) {
+        if remaining == 0 { break; }
+        let mut record = RecallExchange { first, len: exchange.len(), anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
+        for (hits, message) in record.hits.iter_mut().zip(exchange) {
+            *hits = recall_hits(&message.content, &mut remaining, &anchors);
+            for (bit, hit) in hits.iter().enumerate() {
+                if hit.is_some() {
+                    record.anchors |= 1 << bit;
                 }
             }
         }
-        if score.count_ones() > best_score {
-            best_score = score.count_ones();
-            best = exchange.iter().enumerate().map(|(index, message)| ConversationExcerpt {
-                message_index: first + index + 1,
-                role: &message.role,
-                excerpt: excerpt(&message.content, positions[index].unwrap_or(0)).1,
-                matched: positions[index].is_some(),
-            }).collect();
-            if best_score as usize == anchors.len() { break; }
+        let matched = record.anchors;
+        if matched != 0 {
+            // 由近到遠搜尋，對相同線索組合只保留最新一輪。
+            candidates[usize::from(matched)].get_or_insert(record);
+            if matched.count_ones() as usize == anchors.len() { break; }
         }
     }
-    Ok(best)
+    let matches = candidates.iter().flatten();
+    let Some(best) = matches.clone().max_by_key(|record| (record.anchors.count_ones(), record.first)) else {
+        return Ok(Vec::new());
+    };
+    let pairs = matches.clone().flat_map(|older| {
+        matches.clone().filter(move |newer| older.first < newer.first)
+            .map(move |newer| (older, newer))
+    });
+    if let Some((older, newer)) = pairs
+        .filter(|(older, newer)| (older.anchors | newer.anchors).count_ones() > best.anchors.count_ones())
+        .max_by_key(|(older, newer)| ((older.anchors | newer.anchors).count_ones(), newer.first, older.first))
+    {
+        return Ok(vec![
+            older.matching_excerpt(messages, older.anchors & !newer.anchors),
+            newer.matching_excerpt(messages, newer.anchors & !older.anchors),
+        ]);
+    }
+    Ok((0..best.len).map(|index| best.excerpt(messages, index,
+        best.hits[index].iter().flatten().copied().next(), false)).collect())
+}
+
+pub(crate) fn latest_omitted_exchange(
+    messages: &[Message],
+    omitted: Range<usize>,
+) -> Vec<ConversationExcerpt<'_>> {
+    let Some(relative) = messages[omitted.start..].windows(2)
+        .rposition(|pair| pair[0].role == "user" && pair[1].role == "assistant") else {
+        return Vec::new();
+    };
+    let first = omitted.start + relative;
+    if first + 2 > omitted.end {
+        return Vec::new();
+    }
+    let exchange = RecallExchange { first, len: 2, anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
+    let mut result = vec![
+        exchange.excerpt(messages, 0, None, false),
+        exchange.excerpt(messages, 1, None, false),
+    ];
+    let reply = &messages[first + 1].content;
+    // 只在不重疊時加上結尾。從 UTF-8 邊界開始，並保留可查閱原文的位元組位置。
+    if reply.len() > EXCERPT_BYTES {
+        let mut tail = (reply.len() - EXCERPT_BYTES).max(utf8_prefix_len(reply, EXCERPT_BYTES));
+        while !reply.is_char_boundary(tail) { tail += 1; }
+        result.push(exchange.excerpt(messages, 1, Some(tail + EXCERPT_LEAD_BYTES), false));
+    }
+    result
 }
 
 #[derive(Serialize)]
@@ -115,6 +379,10 @@ struct Hit<'a> {
     title: String,
     pinned: bool,
     message: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_run_id: Option<&'a str>,
     snippet: String,
 }
 
@@ -133,18 +401,22 @@ pub(super) fn display(text: &str, bytes: usize) -> String {
 }
 
 fn excerpt(text: &str, hit_start: usize) -> (usize, String) {
-    let start = utf8_prefix_len(text, hit_start.saturating_sub(48));
+    let start = utf8_prefix_len(text, hit_start.saturating_sub(EXCERPT_LEAD_BYTES));
+    (start, excerpt_at(text, start))
+}
+
+fn excerpt_at(text: &str, start: usize) -> String {
     let tail = &text[start..];
-    let used = utf8_prefix_len(tail, 230);
+    let used = utf8_prefix_len(tail, EXCERPT_BYTES);
     let mut result = String::new();
     if start > 0 {
         result.push('…');
     }
-    result.push_str(&display(&tail[..used], 230));
+    result.push_str(&display(&tail[..used], EXCERPT_BYTES));
     if used < tail.len() {
         result.push('…');
     }
-    (start, result)
+    result
 }
 
 fn keywords(query: &str) -> Result<Vec<Regex>> {
@@ -253,7 +525,53 @@ pub(crate) fn literal_pattern(query: &str) -> Result<Option<Regex>> {
         .transpose()?)
 }
 
-fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize) -> Result<Page<'a>> {
+fn pending_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a>> {
+    let run = thread.resumable_run()?;
+    let question = &thread.messages.last()?.content;
+    let matched = pattern.and_then(|pattern| pattern.find(question));
+    if matched.is_none() && pattern.is_some_and(|pattern| !pattern.is_match(&thread.title)) {
+        return None;
+    }
+    let (offset, snippet) = matched.map_or_else(
+        || (0, excerpt_at(question, 0)),
+        |found| excerpt(question, found.start()),
+    );
+    Some(Hit {
+        id: &thread.id,
+        title: display(&thread.title, 160),
+        pinned: thread.pinned,
+        message: None,
+        read_cursor: Some(format!("at:{}:{offset}", thread.messages.len())),
+        resume_run_id: Some(run),
+        snippet,
+    })
+}
+
+fn history_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a>> {
+    let (message, snippet, read_cursor) = match pattern {
+        Some(pattern) if !pattern.is_match(&thread.title) => {
+            let (number, (offset, text)) = thread.messages.iter().enumerate().rev().find_map(|(index,message)| {
+                message.visible()
+                    .then(|| pattern.find(&message.content))
+                    .flatten()
+                    .map(|found| (index + 1, excerpt(&message.content, found.start())))
+            })?;
+            (Some(number), text, Some(format!("at:{number}:{offset}")))
+        }
+        _ => (None, String::new(), None),
+    };
+    Some(Hit {
+        id: &thread.id,
+        title: display(&thread.title, 160),
+        pinned: thread.pinned,
+        message,
+        read_cursor,
+        resume_run_id: None,
+        snippet,
+    })
+}
+
+fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, pending: bool) -> Result<Page<'a>> {
     let pattern = literal_pattern(query)?;
     let mut page = Page {
         hits: Vec::with_capacity(PAGE_SIZE),
@@ -263,43 +581,18 @@ fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize) -> Result<Page<
         if !valid_id(&thread.id) {
             continue;
         }
-        let title = display(&thread.title, 160);
-        let (message, snippet) = match &pattern {
-            Some(pattern) if !pattern.is_match(&thread.title) => {
-                let hit = thread
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(index, message)| {
-                        matches!(message.role.as_str(), "user" | "assistant")
-                            .then(|| pattern.find(&message.content))
-                            .flatten()
-                            .map(|found| (index + 1, excerpt(&message.content, found.start()).1))
-                    });
-                let Some((number, text)) = hit else {
-                    continue;
-                };
-                (Some(number), text)
-            }
-            _ => (None, String::new()),
-        };
+        let Some(hit) = (if pending { pending_hit(thread, pattern.as_ref()) }
+                        else { history_hit(thread, pattern.as_ref()) }) else { continue; };
         if page.hits.len() == PAGE_SIZE {
             page.next_cursor = Some(offset);
             break;
         }
-        page.hits.push(Hit {
-            id: &thread.id,
-            title,
-            pinned: thread.pinned,
-            message,
-            snippet,
-        });
+        page.hits.push(hit);
     }
     Ok(page)
 }
 
-pub(super) fn frame(threads: &[Thread], request: &str) -> Result<Option<String>> {
+pub(super) fn frame(threads: &[Thread], request: &str, pending: bool) -> Result<Option<String>> {
     let mut fields = request.splitn(3, '\t');
     let (Some(serial), Some(cursor), Some(query)) = (fields.next(), fields.next(), fields.next())
     else {
@@ -311,7 +604,7 @@ pub(super) fn frame(threads: &[Thread], request: &str) -> Result<Option<String>>
     if serial == 0 || query.len() > QUERY_BYTES {
         return Ok(None);
     }
-    let page = search(threads, query, cursor)?;
+    let page = search(threads, query, cursor, pending)?;
     let mut frame = format!(
         "chat-results\t{serial}\t{}\n",
         page.next_cursor.unwrap_or_default()
@@ -331,15 +624,18 @@ pub(super) fn frame(threads: &[Thread], request: &str) -> Result<Option<String>>
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str =
-        "用法  agenticos --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]";
-    let query = args.next().context(USAGE)?;
-    if matches!(query.as_str(), "--help" | "-h") {
+        "用法  agenticos --conversation-search 關鍵字 [--resumable] [--json] [--cursor 索引] [--data-dir 目錄]\n      agenticos --conversation-search --resumable [--json] [--cursor 索引] [--data-dir 目錄]";
+    let first = args.next().context(USAGE)?;
+    if matches!(first.as_str(), "--help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
+    let mut pending = first == "--resumable";
+    let query = if pending { "" } else { &first };
     let (mut json, mut cursor, mut directory) = (false, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--resumable" if !pending => pending = true,
             "--json" if !json => json = true,
             "--cursor" if cursor.is_none() => cursor = Some(args.next().context(USAGE)?.parse()?),
             "--data-dir" if directory.is_none() => {
@@ -353,7 +649,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         None => default_data_directory()?,
     };
     let data = snapshot(&directory)?;
-    let page = search(&data.threads, &query, cursor.unwrap_or_default())?;
+    let page = search(&data.threads, query, cursor.unwrap_or_default(), pending)?;
     let mut out = io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, &page)?;
@@ -380,6 +676,99 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::store::Message;
+
+    #[test]
+    fn pending_search_uses_the_latest_saved_question_and_keeps_cursor_positions() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = crate::store::Store::open(directory.path())?;
+        let id = store.desktop.current.clone();
+        let reply = store.begin_reply(id, Message {
+            role: "user".into(), content: "驗證 Qwen\n與新 GPU".into(),
+        })?;
+        store.recover_reply()?;
+        let resumed = store.desktop.active()?.clone();
+        let mut threads = Vec::new();
+        for index in 0..28 {
+            let mut entry = resumed.clone();
+            entry.id = format!("pending-{index}");
+            entry.title = format!("GPU 驗收 {index}");
+            entry.messages.insert(0, Message { role: "assistant".into(), content: "較早的提問".into() });
+            threads.push(entry);
+        }
+        // 一般未獲回覆的使用者訊息沒有已保存的嘗試，和可接續的回覆不同。
+        threads.push(thread("not-journalled", "GPU 驗收", vec![Message {
+            role: "user".into(), content: "Qwen".into(),
+        }]));
+        assert!(search(&threads, "較早的提問", 0, true)?.hits.is_empty());
+        let first = search(&threads, "qWEN", 0, true)?;
+        assert_eq!(first.hits.len(), 24);
+        assert_eq!(first.hits[0].id, "pending-27");
+        assert_eq!(first.hits[0].resume_run_id, Some(reply.run.as_str()));
+        assert_eq!(first.hits[0].read_cursor.as_deref(), Some("at:2:0"));
+        assert_eq!(first.hits[0].message, None);
+        assert_eq!(first.hits[0].snippet, "驗證 Qwen 與新 GPU");
+        let next = first.next_cursor.unwrap();
+        let second = search(&threads, "qWEN", next, true)?;
+        assert_eq!(second.hits.first().unwrap().id, "pending-3");
+        assert_eq!(second.hits.len(), 4);
+        assert!(second.next_cursor.is_none());
+        assert_eq!(search(&threads, "GPU 驗收 27", 0, true)?.hits.len(), 1);
+        let response = frame(&threads, "25\t0\tQwen", true)?.unwrap();
+        assert!(response.starts_with("chat-results\t25\t25\npending-27\t0\tGPU 驗收 27\t驗證 Qwen 與新 GPU\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn recall_does_not_match_an_identifier_cut_by_the_head_window() -> Result<()> {
+        let anchors = recall_anchors("AOS_GPU7")?;
+        let text = format!("{} AOS_GPU70 {}", "x".repeat(RECALL_EDGE_BYTES - 9), "後".repeat(18_000));
+        let mut left = RECALL_SCAN_BYTES;
+        let hits = recall_hits(&text, &mut left, &anchors);
+        assert!(hits.iter().all(Option::is_none));
+        assert!(RECALL_SCAN_BYTES - left <= 2 * RECALL_EDGE_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    fn recall_uses_two_exchanges_that_together_match_the_most_anchors() -> Result<()> {
+        let messages = ["UNIT_A1 UNIT_B2", "UNIT_C3 UNIT_D4", "UNIT_A1 UNIT_C3"]
+            .map(|content| Message { role: "assistant".into(), content: content.into() });
+        let rows = earlier_excerpts(&messages, 0..messages.len(), "UNIT_A1 UNIT_B2 UNIT_C3 UNIT_D4")?;
+        assert_eq!(rows.iter().map(|row| row.message_index).collect::<Vec<_>>(), [1, 2]);
+        assert!(rows.iter().all(|row| row.matched));
+        Ok(())
+    }
+
+    #[test]
+    fn natural_recall_uses_novel_cjk_matches_without_repeating_retained_messages() -> Result<()> {
+        let message = |role: &str, content: &str| Message { role: role.into(), content: content.into() };
+        for (question, decision, single_group) in [
+            ("請重述顯示驅動驗收流程", "顯示驅動驗收流程已記錄，開啟時請強制旋轉。", "顯示驅動"),
+            ("仮想端末の履歴消去手順を教えて", "履歴消去手順に従って試験する。", "履歴消去"),
+            ("하드웨어 가속 검증 절차를 알려줘", "하드웨어 가속 검증 결과를 저장했습니다.", "하드웨어"),
+        ] {
+            let mut messages = [
+                message("user", "先記下決定。"),
+                message("assistant", decision),
+                message("user", "測試另一件事。"),
+                message("assistant", single_group),
+                message("user", "現在確認更新進度。"),
+                message("assistant", "已收到其他項目。"),
+            ];
+            let result = earlier_excerpts(&messages, 0..4, question)?;
+            assert_eq!(result.len(), 2, "{question}");
+            assert_eq!(result[0].read_cursor, "at:1:0");
+            assert_eq!(result[1].related_read_cursor.as_deref(), Some("at:1:0"));
+            assert!(result[1].matched && result[1].excerpt.contains(decision));
+            // 最新訊息已提供同一組線索時，應視為已涵蓋。
+            messages[5] = message("assistant", decision);
+            assert!(earlier_excerpts(&messages, 0..4, question)?.is_empty());
+            assert!(earlier_excerpts(&messages, 2..4, question)?.is_empty());
+        }
+        assert_eq!(natural_terms("𠮷野家新菜單"), ["𠮷野家新", "野家新菜", "家新菜單"]);
+        assert!(natural_terms("只有三").is_empty());
+        Ok(())
+    }
 
     fn thread(id: &str, title: &str, messages: Vec<Message>) -> Thread {
         let mut thread = Thread::default();
@@ -410,7 +799,7 @@ mod tests {
             ),
             thread("hidden", "", vec![message("system", "résumé".into())]),
         ];
-        let page = search(&threads, " Résumé ", 0)?;
+        let page = search(&threads, " Résumé ", 0, false)?;
         assert_eq!(
             page.hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
             ["content", "title"]
@@ -419,8 +808,30 @@ mod tests {
         assert_eq!(page.hits[1].message, None);
         assert!(page.hits[0].snippet.starts_with('…'));
         assert!(page.hits[0].snippet.contains("résumé 交付 完成"));
-        assert!(search(&threads, "[.", 0)?.hits.is_empty());
+        let (index, offset) = parse_message_cursor(page.hits[0].read_cursor.as_deref().unwrap())?;
+        assert_eq!(index, 1);
+        assert!(threads[1].messages[index].content[offset..].contains("résumé 交付"));
+        assert!(page.hits[1].read_cursor.is_none());
+        assert!(search(&threads, "[.", 0, false)?.hits.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn explicit_references_skip_internal_messages_and_require_real_byte_boundaries() {
+        let messages = [
+            ("system", "專用指示"),
+            ("user", "歷史請求"),
+            ("assistant", "交付結果🌊"),
+            ("user", "下一項要求"),
+        ].map(|(role, content)| Message { role: role.into(), content: content.into() });
+        let refs = referenced_excerpts(&messages,
+            "myat:4:0，/at:4:0，at:4:0:5，at:1:0，at:3:1，再比對 at:3:0、at:3:0、at:2:0 及 at:4:0");
+        assert_eq!(refs.iter().map(|source| source.read_cursor.as_str()).collect::<Vec<_>>(), ["at:3:0", "at:2:0"]);
+        assert_eq!(refs[0].related_read_cursor.as_deref(), Some("at:2:0"));
+        assert_eq!(refs[1].related_read_cursor.as_deref(), Some("at:3:0"));
+        assert!(referenced_excerpts(&messages, "at:0:0 at:5:0 at:2:999 at:3:18446744073709551616").is_empty());
+        let split = format!("{} at:3:01", " ".repeat(QUERY_BYTES-7));
+        assert!(referenced_excerpts(&messages, &split).is_empty());
     }
 
     #[test]
@@ -529,15 +940,15 @@ mod tests {
                 )
             })
             .collect();
-        let first = search(&threads, "定位", 0)?;
+        let first = search(&threads, "定位", 0, false)?;
         let cursor = first.next_cursor.unwrap();
-        let second = search(&threads, "定位", cursor)?;
+        let second = search(&threads, "定位", cursor, false)?;
         assert_eq!(first.hits.len(), 24);
         assert_eq!(first.hits[0].id, "id72");
         assert_eq!(second.hits[0].id, "id24");
         assert_eq!(second.hits.len(), 13);
         assert!(second.next_cursor.is_none());
-        let response = frame(&threads, &format!("7\t{cursor}\t定位"))?.unwrap();
+        let response = frame(&threads, &format!("7\t{cursor}\t定位"), false)?.unwrap();
         assert!(response.starts_with("chat-results\t7\t0\nid24\t0\t定位\t\n"));
         Ok(())
     }

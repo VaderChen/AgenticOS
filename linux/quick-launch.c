@@ -44,6 +44,7 @@ static const struct {
   {WIN_VAULT, IC_LOCK, "vault credentials password 金庫 憑證"},
   {WIN_ACCOUNT, IC_ACCOUNT, "system account user 帳號"},
   {WIN_POWER, IC_BATTERY, "battery charge 電池"},
+  {WIN_POWER_PROFILE, IC_POWER, "power profile energy mode governor 電源模式 省電模式 調頻策略 電源モード 전원 모드"},
   {WIN_POWER_ACTIONS, IC_POWER, "power shutdown reboot lock 電源 關機 重新啟動"},
   {WIN_LANGUAGE, IC_LANG_EN, "language locale localization 語言"},
   {WIN_VOICE, IC_VOICE, "voice speech microphone tts 語音 麥克風"},
@@ -57,7 +58,7 @@ static const struct {
   {WIN_OTA, IC_RELOAD, "update software ota 更新"},
   {WIN_CONSOLE, IC_CONSOLE, "agent console 主控台"},
   {WIN_USAGE, IC_USAGE, "usage quota 使用量"},
-  {WIN_SCREENSHOT, IC_DISPLAY, "screenshot capture 截圖"},
+  {WIN_SCREENSHOT, IC_DISPLAY, "screenshot capture screen recording 截圖 螢幕錄影 画面収録 화면 녹화"},
   {WIN_COLOR_METER, IC_COLOR_METER, "color meter color picker rgb hex 取色 測色 色碼 カラーピッカー 색상 선택"},
   {WIN_PRINT, IC_PRINTER, "printing CUPS printer print queue 列印 印表機 送印 印刷 プリンター 인쇄 프린터"},
   {WIN_ABOUT, IC_INFO, "about version operating system 關於 版本"},
@@ -94,10 +95,12 @@ static const struct Shortcut {
   {SYSTEM_KEYS,"characters",T_characters_title,"Ctrl+Super+Space"},
   {SYSTEM_KEYS,"color-filters",T_display_color_filters,"Ctrl+Super+C"},
   {SYSTEM_KEYS,"magnifier",T_display_magnifier,"Ctrl+Super+M"},
+  {SYSTEM_KEYS,"mouse-keys",T_mouse_keys_title,"Ctrl+Super+F6"},
   {SYSTEM_KEYS,"capture-screen",T_shortcuts_capture_screen,"Print Screen, Super+Shift+3"},
   {SYSTEM_KEYS,"capture-window",T_shortcuts_capture_window,"Alt+Print Screen"},
   {SYSTEM_KEYS,"capture-area",T_shortcuts_capture_area,"Super+Shift+4"},
   {SYSTEM_KEYS,"screenshot-options",T_shortcuts_screenshot_options,"Super+Shift+5"},
+  {SYSTEM_KEYS,"stop-screen-recording",T_screen_record_stop,"Super+Shift+6"},
   {WINDOW_KEYS,"switch-window",T_window_switcher,"Alt+Tab, Alt+Shift+Tab"},
   {WINDOW_KEYS,"window-list",T_shortcuts_window_list,"Ctrl+Alt+Tab"},
   {WINDOW_KEYS,"show-desktop",T_show_desktop,"Ctrl+Super+D"},
@@ -114,10 +117,15 @@ static const struct Shortcut {
   {FILE_KEYS,"file-search",T_files_search_folder,"Ctrl+F"},
   {FILE_KEYS,"file-content",T_files_search_content,"Ctrl+Shift+F"},
   {FILE_KEYS,"file-location",T_shortcuts_file_location,"Ctrl+L, Alt+D"},
+  {FILE_KEYS,"file-columns-fit",T_shortcuts_file_columns_fit,"Ctrl+Shift+=, Ctrl+Keypad+"},
+  {FILE_KEYS,"file-columns-reset",T_shortcuts_file_columns_reset,"Ctrl+0"},
+  {FILE_KEYS,"file-icon-view",T_files_view_icons,"Ctrl+1, Super+1"},
+  {FILE_KEYS,"file-list-view",T_files_view_list,"Ctrl+2, Super+2"},
   {FILE_KEYS,"file-info",T_files_info,"Ctrl+I, Alt+Enter"},
   {FILE_KEYS,"file-acl",T_files_acl_show,"F8"},
   {FILE_KEYS,"file-print",T_print_send,"Ctrl+P"},
   {FILE_KEYS,"file-tab-new",T_files_new_tab,"Ctrl+T"},
+  {FILE_KEYS,"file-tab-menu",T_files_tab_menu,"Ctrl+Shift+F10"},
   {FILE_KEYS,"file-tab-restore",T_files_reopen_tab,"Ctrl+Shift+T"},
   {FILE_KEYS,"file-tab-close",T_hint_close_tab,"Ctrl+W"},
   {FILE_KEYS,"file-select-all",T_files_select_all,"Ctrl+A"},
@@ -127,8 +135,10 @@ static const struct Shortcut {
   {TERMINAL_KEYS,"terminal-new-tab",T_files_new_tab,"Ctrl+Shift+T"},
   {TERMINAL_KEYS,"terminal-close-tab",T_hint_close_tab,"Ctrl+Shift+W"},
   {TERMINAL_KEYS,"terminal-rename-tab",T_terminal_rename_tab,"Ctrl+Shift+R"},
+  {TERMINAL_KEYS,"terminal-clear-scrollback",T_terminal_clear_scrollback,"Ctrl+Shift+K"},
   {DOCUMENT_KEYS,"document-find",T_text_find,"Ctrl+F"},
   {DOCUMENT_KEYS,"document-replace",T_text_find_replace,"Ctrl+H"},
+  {DOCUMENT_KEYS,"document-go-to-line",T_text_location,"Ctrl+G, Ctrl+L"},
   {DOCUMENT_KEYS,"document-save",T_shortcuts_save,"Ctrl+S"},
   {DOCUMENT_KEYS,"document-save-copy",T_picker_save_title,"Ctrl+Shift+S"},
   {DOCUMENT_KEYS,"document-print",T_print_send,"Ctrl+P"},
@@ -198,6 +208,7 @@ static struct {
   char quote_target[24];
   unsigned quote_error;
   enum LaunchScope scope;
+  bool pending_only, saved_pending_only;
   bool waiting, failed;
   bool file_pending, file_partial, file_failed;
 } search;
@@ -258,8 +269,11 @@ static void clear_chats(void) {
 }
 static bool update_query(uint64_t now) {
   unsigned locale = desktop_locale();
-  if (search.locale == locale && !strcmp(search.saved_query,search.query)) return false;
+  if (!desktop_pending_reply_search()) search.pending_only = false;
+  if (search.locale == locale && search.saved_pending_only == search.pending_only &&
+      !strcmp(search.saved_query,search.query)) return false;
   search.locale = locale;
+  search.saved_pending_only = search.pending_only;
   memcpy(search.saved_query,search.query,sizeof search.saved_query);
   clear_files();
   clear_chats();
@@ -295,7 +309,8 @@ static void request(uint64_t now) {
   char message[sizeof search.saved_query+64];
   if (search.scope == LAUNCH_CHATS) {
     search.requested_chat = search.next_chat;
-    snprintf(message,sizeof message,"chats\t%u\t%zu\t%s",serial,search.requested_chat,search.saved_query);
+    snprintf(message,sizeof message,"%s\t%u\t%zu\t%s",
+             search.pending_only ? "pending-chats" : "chats",serial,search.requested_chat,search.saved_query);
     send_frame(APP_LAUNCHER_FRAME,message);
     desktop_invalidate();
     return;
@@ -513,9 +528,10 @@ void quick_launch_close(void) {
   clear_chats();
   memset(&search,0,sizeof search);
 }
-static void open_search(enum LaunchScope scope) {
+static void open_search(enum LaunchScope scope,bool pending) {
   quick_launch_close();
   search.scope = scope;
+  search.pending_only = pending;
   if (scope == LAUNCH_CHATS) {
     const char *target = desktop_quote_target();
     if (target) snprintf(search.quote_target,sizeof search.quote_target,"%s",target);
@@ -524,21 +540,36 @@ static void open_search(enum LaunchScope scope) {
   window_open(WIN_QUICK_LAUNCH);
   update_query(hal.millis());
 }
-void quick_launch_open(void) { open_search(LAUNCH_ALL); }
-void quick_launch_open_conversations(void) { open_search(LAUNCH_CHATS); }
-void quick_launch_open_settings(void) { open_search(LAUNCH_SETTINGS); }
-void quick_launch_open_shortcuts(void) { open_search(LAUNCH_SHORTCUTS); }
-void quick_launch_open_recents(void) { open_search(LAUNCH_RECENTS); }
+void quick_launch_open(void) { open_search(LAUNCH_ALL,false); }
+void quick_launch_open_conversations(bool pending) { open_search(LAUNCH_CHATS,pending); }
+void quick_launch_open_settings(void) { open_search(LAUNCH_SETTINGS,false); }
+void quick_launch_open_shortcuts(void) { open_search(LAUNCH_SHORTCUTS,false); }
+void quick_launch_open_recents(void) { open_search(LAUNCH_RECENTS,false); }
 bool quick_launch_conversations(void) { return search.scope == LAUNCH_CHATS; }
 bool quick_launch_shortcuts(void) { return search.scope == LAUNCH_SHORTCUTS; }
 unsigned quick_launch_title(void) {
   if (search.scope == LAUNCH_RECENTS) return T_files_recent;
+  if (search.scope == LAUNCH_CHATS) return search.pending_only ? T_chat_pending_title : T_chat_search_title;
   return search.scope == LAUNCH_SHORTCUTS ? T_shortcuts_title : search.scope == LAUNCH_SETTINGS ? T_settings_search :
-         search.scope == LAUNCH_CHATS ? T_chat_search_title : T_quick_launch_title;
+         T_quick_launch_title;
 }
 char *quick_launch_editor(void) { return search.query; }
 
-static struct ControlRect input_box(int w) { return (struct ControlRect){12,8,w-24,38}; }
+static bool pending_filter_available(void) {
+  return search.scope == LAUNCH_CHATS && desktop_pending_reply_search();
+}
+static struct ControlRect pending_box(int w) {
+  return (struct ControlRect){w-12-CONTROL_QUICK_WIDTH,9,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
+}
+static struct ControlRect input_box(int w) {
+  int reserved = pending_filter_available() ? CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP : 0;
+  return (struct ControlRect){12,8,w-24-reserved,38};
+}
+static void toggle_pending_filter(void) {
+  search.pending_only = !search.pending_only;
+  update_query(hal.millis());
+  desktop_invalidate();
+}
 bool quick_launch_input_hit(int x,int y,int w) { return control_contains(input_box(w),x,y); }
 static struct ListView results_view(int w,int h) {
   return list_view((struct ControlRect){12,SEARCH_TOP,w-42,h-SEARCH_TOP-FOOT_H},ROW_H);
@@ -641,8 +672,11 @@ void quick_launch_draw(int w,int h) {
   unsigned placeholder = search.scope == LAUNCH_RECENTS ? T_recent_search :
                          search.scope == LAUNCH_SHORTCUTS ? T_shortcuts_search :
                          search.scope == LAUNCH_SETTINGS ? T_settings_search :
+                         search.pending_only ? T_chat_pending_placeholder :
                          search.scope == LAUNCH_CHATS ? T_chat_search_placeholder : T_quick_launch_placeholder;
-  input_draw_line(49,19,w-22,search.query,tr(placeholder),focused);
+  input_draw_line(49,19,input.x+input.w-10,search.query,tr(placeholder),focused);
+  if (pending_filter_available())
+    control_icon_action(pending_box(w),IC_RESTORE,T_chat_pending_filter,search.pending_only);
   if (focused) {
     char composition[160] = "";
     desktop_input_preview(composition,sizeof composition);
@@ -679,7 +713,7 @@ void quick_launch_draw(int w,int h) {
     }
     if (search.scope == LAUNCH_CHATS) {
       const struct ChatHit *chat = &search.chats[n];
-      linux_icon(IC_CHAT,row.x+8,row.y+10,19,ACCENT,0);
+      linux_icon(search.pending_only ? IC_RESTORE : IC_CHAT,row.x+8,row.y+10,19,ACCENT,0);
       const char *title = *chat->title ? chat->title : tr(T_newchat);
       if (chat->snippet[0]) {
         int width = row.w-64;
@@ -733,7 +767,8 @@ void quick_launch_draw(int w,int h) {
   } else if (search.scope == LAUNCH_CHATS && search.next_chat) {
     row_label(18,y,w-32,34,tr(T_chat_search_limited),DIM,1,false);
   } else if (!count_results() && list.rows) {
-    unsigned empty = search.scope == LAUNCH_RECENTS && !*search.query ? T_files_recent_empty : T_quick_launch_empty;
+    unsigned empty = search.pending_only && !*search.query ? T_chat_pending_empty :
+      search.scope == LAUNCH_RECENTS && !*search.query ? T_files_recent_empty : T_quick_launch_empty;
     row_label(18,SEARCH_TOP,w-32,36,tr(empty),DIM,1,false);
   } else if (search.selected < count_results() && file_result(search.selected)) {
     row_label(18,y,w-32,34,tr(T_quick_launch_file_hint),DIM,1,false);
@@ -745,6 +780,10 @@ void quick_launch_draw(int w,int h) {
 }
 void quick_launch_tap(int x,int y,int w,int h) {
   update_query(hal.millis());
+  if (pending_filter_available() && control_contains(pending_box(w),x,y)) {
+    toggle_pending_filter();
+    return;
+  }
   if (!search.quote_error && footer_action_title(h) && control_contains(footer_action_box(w,h),x,y)) {
     request(hal.millis());
     return;
@@ -777,6 +816,10 @@ bool quick_launch_key(unsigned key,bool down,bool shift,int h) {
   update_query(hal.millis());
   size_t last = count_results() ? count_results()-1 : 0;
   switch (key) {
+  case KEY_F3:
+    if (!pending_filter_available()) return false;
+    toggle_pending_filter();
+    break;
   case KEY_ESCAPE: window_close(WIN_QUICK_LAUNCH); break;
   case KEY_ENTER: case KEY_KP_ENTER:
     if (!desktop_commit_input()) {

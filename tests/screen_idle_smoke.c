@@ -139,6 +139,158 @@ static void verify_night_light(void) {
     puts("夜間暖色開關、滑鼠與觸控拖曳、放開才儲存、鍵盤與四語畫面通過。");
 }
 
+static void verify_night_light_schedule(void) {
+    char status[80];
+    assert(display_color_request("night\tset\t50",status,sizeof status));
+    night_light_panel_open();
+    tap(80,219);
+    night_light_tick(22*60-1);
+    assert(!night_light_enabled());
+    night_light_tick(22*60);
+    assert(graphics_warmth(display_output_colors())==50);
+    night_light_tick(0);
+    assert(night_light_enabled());
+    night_light_tick(7*60);
+    assert(!night_light_enabled());
+    on_key(KEY_TAB,true);
+    on_key(KEY_TAB,false);
+    on_key(KEY_SPACE,true);
+    on_key(KEY_SPACE,false);
+    tap(window_get(WIN_DISPLAY)->w-32,305);
+    assert(display_color_request("night\tschedule-status",status,sizeof status) &&
+           !strcmp(status,"v2\t0\t50\t1\t22:00\t07:00\n"));
+    tap_hint(T_monitor_save);
+    night_light_load();
+    night_light_tick(21*60);
+    assert(display_color_request("night\tschedule-status",status,sizeof status) &&
+           !strcmp(status,"v2\t1\t50\t1\t21:00\t07:01\n"));
+    night_light_tick(7*60+1);
+    assert(!night_light_enabled());
+    assert(display_color_request("night\tschedule\t21:00\t21:00",status,sizeof status) &&
+           !strcmp(status,"E\tinvalid\n"));
+    assert(display_color_request("night\tschedule\t24:00\t00:00",status,sizeof status) &&
+           !strcmp(status,"E\tinvalid\n"));
+    assert(display_color_request("night\tschedule\t09:14\t13:40",status,sizeof status));
+    night_light_tick(9*60+13);
+    assert(!night_light_enabled());
+    night_light_tick(9*60+14);
+    assert(night_light_enabled());
+    night_light_tick(13*60+40);
+    assert(!night_light_enabled());
+    assert(display_color_request("night\toff",status,sizeof status) && !strcmp(status,"v1\t0\t50\n"));
+    assert(display_color_request("night\tschedule-status",status,sizeof status) &&
+           !strcmp(status,"v2\t0\t50\t0\t09:14\t13:40\n"));
+    for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+        desktop_set_language(language);
+        render(NULL);
+        assert(occlusion_hint_box(WIN_DISPLAY,T_monitor_save).w==40);
+    }
+    desktop_set_language(1);
+    puts("夜間暖色的跨午夜與白天時段、鍵鼠修改、持久設定、四語及手動覆寫通過。");
+}
+
+static void verify_text_size(const char *screenshot) {
+    static const struct { unsigned width, height, rotation, percent; bool tablet; } presets[] = {
+        {960,600,0,100,false}, {1280,720,0,100,false}, {1280,800,0,110,false},
+        {1920,1080,0,120,false}, {2048,1080,0,125,false}, {2560,1440,0,130,false},
+        {3839,2160,0,130,false}, {3840,2160,0,150,false}, {2160,4096,90,150,false},
+        {1200,1920,90,100,true}, {3840,2160,0,120,true},
+    };
+    for (size_t i=0; i<sizeof presets/sizeof *presets; ++i) {
+        struct DesktopOutput output = desktop_output(presets[i].width,presets[i].height,
+                                                     presets[i].rotation,presets[i].tablet);
+        display_text_load(output);
+        assert(linux_font_percent() == presets[i].percent);
+    }
+    struct DesktopOutput qhd = desktop_output(2560,1440,0,false);
+    struct DesktopOutput uhd = desktop_output(3840,2160,0,false);
+    struct DesktopOutput standard = desktop_output(960,600,0,false);
+    assert(qhd.logical_width == uhd.logical_width && qhd.logical_height == uhd.logical_height);
+    display_text_load(standard);
+    const char *sample = "系統設定與對話文字 System settings and conversation";
+    int initial_width = text_width(sample), initial_height = wrap(0,0,230,sample,1,0,INK);
+    tap_hint(T_display_text_size);
+    render(NULL);
+    struct ControlRect slider = occlusion_hint_box(WIN_DISPLAY,T_display_text_size);
+    const struct Window *window = window_get(WIN_DISPLAY);
+    assert(slider.w > 320);
+    int y = slider.y+slider.h/2+LINUX_STATUS_HEIGHT;
+    linux_pointer(slider.x+slider.w/2,y,false,true);
+    linux_pointer(slider.x+slider.w/2,y,true,true);
+    linux_pointer(slider.x+slider.w,y,true,true);
+    assert(linux_font_percent() == 100);
+    render(NULL);
+    linux_pointer(slider.x+slider.w,y,false,true);
+    assert(linux_font_percent() == 400);
+    FILE *settings = fopen("/etc/agenticos/text-size.conf","r");
+    char saved[16];
+    assert(settings && fgets(saved,sizeof saved,settings));
+    assert(!strcmp(saved,"v1\t400\n") && fgetc(settings) == EOF);
+    assert(!fclose(settings));
+    assert(text_width(sample) > 3*initial_width && wrap(0,0,230,sample,1,0,INK) > initial_height);
+    assert(linux_font_pixels(RICH_BODY) == 60);
+    occlusion_begin(panel,WIDTH,HEIGHT);
+    input_caret_frame();
+    input_draw_line(16,98,260,"400% 字級的一行文字 A readable single-line input",NULL,true);
+    assert(caret_drawn && caret_rect.w == CARET_WIDTH && caret_rect.h == CARET_HEIGHT);
+    assert(caret_rect.x > 16 && caret_rect.x+caret_rect.w <= 260);
+    for (unsigned lang=0; lang<UI_LANGUAGE_COUNT; ++lang) {
+        desktop_set_language(lang);
+        render(NULL);
+        assert(occlusion_hint_box(WIN_DISPLAY,T_back).w == 40);
+    }
+    desktop_set_language(1);
+    linux_status_poll();
+    render(screenshot);
+    unsigned clock_ink = 0;
+    for (int y=0; y<LINUX_STATUS_HEIGHT; ++y)
+        for (int x=WIDTH-59; x<WIDTH-4; ++x)
+            clock_ink += (pixels[y*WIDTH+x]&0xff) > 0xc0;
+    assert(clock_ink > 40);
+    display_text_load(uhd);
+    assert(linux_font_percent() == 400);
+    tap_back();
+    tap_hint(T_display_text_size);
+    on_key(KEY_HOME,true); on_key(KEY_HOME,false);
+    assert(linux_font_percent() == 50);
+    assert(linux_font_pixels(RICH_BODY) == 8 && text_width(sample) < initial_width);
+    on_key(KEY_RIGHT,true); on_key(KEY_RIGHT,false);
+    assert(linux_font_percent() == 55);
+    on_key(KEY_END,true); on_key(KEY_END,false);
+    assert(linux_font_percent() == 400);
+    on_key(KEY_TAB,true); on_key(KEY_TAB,false);
+    on_key(KEY_TAB,true); on_key(KEY_TAB,false);
+    on_key(KEY_SPACE,true); on_key(KEY_SPACE,false);
+    assert(linux_font_percent() == 150);
+    display_text_load(qhd);
+    assert(linux_font_percent() == 130);
+    tap_back();
+    tap_hint(T_display_text_size);
+    render(NULL);
+    slider = occlusion_hint_box(WIN_DISPLAY,T_display_text_size);
+    y = slider.y+slider.h/2+LINUX_STATUS_HEIGHT;
+    assert(window->open);
+    linux_pointer(slider.x,y,true,false);
+    linux_pointer(slider.x,y,false,false);
+    assert(linux_font_percent() == 50);
+    display_text_load(qhd);
+    assert(linux_font_percent() == 50);
+    tap(36,75);
+    display_text_load(standard);
+    assert(linux_font_percent() == 100 && text_width(sample) == initial_width);
+    static const struct { unsigned saved, expected; } preferences[] = {
+        {120,120}, {90,90}, {405,150}, {399,150}, {45,150}, {0,150},
+    };
+    for (size_t i=0; i<sizeof preferences/sizeof *preferences; ++i) {
+        settings = fopen("/etc/agenticos/text-size.conf","w");
+        assert(settings && fprintf(settings,"v1\t%u\n",preferences[i].saved) > 0);
+        assert(!fclose(settings));
+        display_text_load(uhd);
+        assert(linux_font_percent() == preferences[i].expected);
+    }
+    puts("系統字級通過 50% 至 400% 操作、2K 與 4K 預設、P10 映射、四語繪製及設定重讀。");
+}
+
 int main(int argc,char **argv) {
     assert(argc == 2 && linux_font_load("/fonts") >= 2);
     screen_idle_start(hal.millis());
@@ -146,6 +298,10 @@ int main(int argc,char **argv) {
     render(NULL);
     if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
     linux_open_panel(WIN_DISPLAY);
+    if (getenv("AOS_DISPLAY_TEXT_SMOKE")) {
+        verify_text_size(argv[1]);
+        return 0;
+    }
     tap_hint(T_screen_idle_settings);
     tap(60,167);
     tap(72,213);
@@ -216,13 +372,18 @@ int main(int argc,char **argv) {
         desktop_set_language(1);
     }
     if (getenv("AOS_DISPLAY_MOTION_SMOKE")) verify_motion();
-    if (getenv("AOS_NIGHT_LIGHT_SMOKE")) verify_night_light();
+    bool test_night = getenv("AOS_NIGHT_LIGHT_SMOKE") != NULL;
+    if (test_night) {
+        verify_night_light();
+        verify_night_light_schedule();
+    }
     render(argv[1]);
     desktop_open_start();
     FILE *ready = fopen("/tmp/idle-ready","w");
     assert(ready && !fclose(ready));
     uint64_t end = hal.millis()+12000;
     while (hal.millis() < end && access("/tmp/idle-done",F_OK)) {
+        if (test_night) linux_status_poll();
         struct pollfd waiters[DESKTOP_OPEN_FDS];
         desktop_open_waiters(waiters);
         poll(waiters,DESKTOP_OPEN_FDS,20);

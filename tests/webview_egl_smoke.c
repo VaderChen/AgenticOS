@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 
@@ -13,6 +14,7 @@ static unsigned live_surfaces, live_contexts;
 static unsigned bind_calls, current_calls;
 static unsigned framebuffer_names, rgba_reads, bgra_reads;
 static int fail_image, reject_bgra, packed_bgra, lost_context;
+static int without_pbuffer;
 static size_t write_limit;
 
 /* 用實際 socket 的內容驗證停在增量表頭中間的短寫。 */
@@ -61,6 +63,17 @@ static GLenum read_error(void) {
   return epoxy_glGetError();
 }
 
+static EGLBoolean choose_config(EGLDisplay d, const EGLint *attributes, EGLConfig *config,
+                                EGLint capacity, EGLint *count) {
+  for (const EGLint *attribute = attributes; without_pbuffer && *attribute != EGL_NONE; attribute += 2) {
+    if (*attribute == EGL_SURFACE_TYPE && (attribute[1] & EGL_PBUFFER_BIT)) {
+      *count = 0;
+      return EGL_TRUE;
+    }
+  }
+  return eglChooseConfig(d, attributes, config, capacity, count);
+}
+
 static EGLSurface create_surface(EGLDisplay d, EGLConfig c, const EGLint *a) {
   EGLSurface s = fail == SURFACE ? EGL_NO_SURFACE : eglCreatePbufferSurface(d, c, a);
   if (s != EGL_NO_SURFACE)
@@ -93,12 +106,14 @@ static EGLBoolean destroy_context(EGLDisplay d, EGLContext ctx) {
   live_contexts--;
   return EGL_TRUE;
 }
+#undef eglChooseConfig
 #undef eglCreatePbufferSurface
 #undef eglCreateContext
 #undef eglMakeCurrent
 #undef eglBindAPI
 #undef eglDestroySurface
 #undef eglDestroyContext
+#define eglChooseConfig choose_config
 #define eglCreatePbufferSurface create_surface
 #define eglCreateContext create_context
 #define eglMakeCurrent make_current
@@ -522,6 +537,155 @@ static void check_readback(void) {
   assert(glGetError() == GL_NO_ERROR && !pixel[0] && pixel[1] == 255 && !pixel[2]);
 }
 
+static void expect_fence_frame(int fd, unsigned type, guint32 color) {
+  struct WebPacket packet;
+  assert(read(fd, &packet, sizeof packet) == sizeof packet);
+  assert(packet.type == type && packet.x == 1 && packet.y == 1);
+  assert(packet.bytes == (type == WEB_FRAME ? sizeof color : 0));
+  if (packet.bytes) {
+    guint32 received;
+    assert(read(fd, &received, sizeof received) == sizeof received && received == color);
+  }
+}
+
+static void check_frame_fences(void) {
+  int sockets[2], stdout_fd = dup(STDOUT_FILENO);
+  assert(stdout_fd >= 0 && !socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  assert(dup2(sockets[0], STDOUT_FILENO) >= 0);
+  loop = g_main_loop_new(NULL, FALSE);
+  waiting = FALSE;
+  guint input_source = g_unix_fd_add(sockets[0], G_IO_IN, input, NULL);
+  const guint32 color = 0xff634187;
+  g_autoptr(GBytes) pixels = g_bytes_new(&color, sizeof color);
+  g_autoptr(WPEBuffer) buffer = WPE_BUFFER(wpe_buffer_shm_new(
+      display, 1, 1, WPE_PIXEL_FORMAT_ARGB8888, pixels, sizeof color));
+  int fence = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  assert(fence >= 0);
+  wpe_buffer_set_rendering_fence(buffer, fence);
+  html = g_strdup("<p>test</p>");
+  rendered(NULL, buffer, NULL);
+  assert(pending == buffer && frame_fence_source && !waiting);
+  int watched_fd = frame_fence_fd;
+  const struct WebPacket features = {.type = WEB_FEATURES, .x = WEB_RLE_SUPPORT};
+  gint64 started = g_get_monotonic_time();
+  assert(write(sockets[1], &features, sizeof features) == sizeof features);
+  for (unsigned attempt = 0; !allow_runs && attempt < 16; ++attempt)
+    g_main_context_iteration(NULL, FALSE);
+  gint64 input_elapsed = g_get_monotonic_time() - started;
+  assert(allow_runs && pending == buffer && !waiting);
+  assert(eventfd_write(fence, 1) == 0);
+  for (unsigned attempt = 0; pending && attempt < 16; ++attempt)
+    g_main_context_iteration(NULL, FALSE);
+  assert(!pending && waiting && !frame_fence_source && frame_fence_fd < 0);
+  assert(fcntl(watched_fd, F_GETFD) == -1 && errno == EBADF);
+  expect_fence_frame(sockets[1], WEB_FRAME, color);
+
+  /* 已完成的 fence 可在收到上一幀確認時立即送出。 */
+  rendered(NULL, buffer, NULL);
+  assert(pending == buffer && !frame_fence_source);
+  const struct WebPacket ack = {.type = WEB_ACK};
+  assert(write(sockets[1], &ack, sizeof ack) == sizeof ack);
+  assert(input(sockets[0], G_IO_IN, NULL));
+  assert(!pending && waiting && !frame_fence_source);
+  expect_fence_frame(sockets[1], WEB_FRAME, color);
+
+  waiting = FALSE;
+  int dma_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  assert(dma_fd >= 0);
+  guint32 offset = 0, stride = sizeof color;
+  /* 使用同樣可輪詢的 FD，測試 DMA-BUF 無顯式 fence 時的等待與回收。 */
+  g_autoptr(WPEBuffer) dma = WPE_BUFFER(wpe_buffer_dma_buf_new(
+      display, 1, 1, 0, 1, &dma_fd, &offset, &stride, 0));
+  rendered(NULL, dma, NULL);
+  assert(pending == dma && frame_fence_source);
+  released(NULL, dma, NULL);
+  assert(!pending && !frame_fence_source && frame_fence_fd < 0);
+  assert(eventfd_write(dma_fd, 1) == 0);
+  g_main_context_iteration(NULL, FALSE);
+  assert(!waiting);
+
+  eventfd_t count;
+  assert(eventfd_read(fence, &count) == 0);
+  rendered(NULL, buffer, NULL);
+  assert(pending == buffer && frame_fence_source);
+  /* 讓同一個 GSource 到期，等候中的畫格以既有錯誤封包回報。 */
+  GSource *watch = g_main_context_find_source_by_id(NULL, frame_fence_source);
+  assert(watch);
+  g_source_set_ready_time(watch, 0);
+  for (unsigned attempt = 0; pending && attempt < 16; ++attempt)
+    g_main_context_iteration(NULL, FALSE);
+  assert(!pending && waiting && !frame_fence_source && frame_fence_fd < 0);
+  expect_fence_frame(sockets[1], WEB_ERROR, 0);
+
+  waiting = FALSE;
+  rendered(NULL, buffer, NULL);
+  assert(pending == buffer && frame_fence_source);
+  g_autoptr(WPEBuffer) next = WPE_BUFFER(wpe_buffer_shm_new(
+      display, 1, 1, WPE_PIXEL_FORMAT_ARGB8888, pixels, sizeof color));
+  rendered(NULL, next, NULL);
+  assert(!pending && waiting && !frame_fence_source && frame_fence_fd < 0);
+  expect_fence_frame(sockets[1], WEB_FRAME, color);
+
+  waiting = allow_runs = FALSE;
+  g_source_remove(input_source);
+  g_clear_pointer(&html, g_free);
+  g_clear_pointer(&loop, g_main_loop_unref);
+  assert(dup2(stdout_fd, STDOUT_FILENO) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  printf("繪圖 fence 保持未完成時，輸入回呼在 %" G_GINT64_FORMAT
+         " 微秒內執行；ACK、釋放、逾時與替換均通過。\n", input_elapsed);
+}
+
+static void check_native_dma(void) {
+  assert(init_egl());
+  if (!epoxy_has_gl_extension("GL_OES_EGL_image") ||
+      !epoxy_has_egl_extension(egl_display, "EGL_KHR_gl_texture_2D_image") ||
+      !epoxy_has_egl_extension(egl_display, "EGL_EXT_image_dma_buf_import") ||
+      !epoxy_has_egl_extension(egl_display, "EGL_MESA_image_dma_buf_export")) {
+    puts("EGL 驅動缺少 DMA-BUF 匯入或匯出能力，略過實體緩衝區測試。");
+    return;
+  }
+  enum { W = 19, H = 17 };
+  guint32 expected[W * H], received[W * H];
+  TestImage *image = create_image(W, H, GL_RGBA, expected);
+  int fourcc = 0, planes = 0, fd = -1;
+  EGLuint64KHR modifiers[4] = {0};
+  EGLint stride = 0, offset = 0;
+  assert(eglExportDMABUFImageQueryMESA(egl_display, image->image, &fourcc, &planes, modifiers));
+  assert(planes == 1);
+  assert(eglExportDMABUFImageMESA(egl_display, image->image, &fd, &stride, &offset));
+  assert(fd >= 0 && stride >= W * 4 && offset >= 0);
+  guint32 dma_stride = stride, dma_offset = offset;
+  g_autoptr(WPEBuffer) buffer = WPE_BUFFER(wpe_buffer_dma_buf_new(
+      display, W, H, fourcc, 1, &fd, &dma_offset, &dma_stride, modifiers[0]));
+
+  int sockets[2], stdout_fd = dup(STDOUT_FILENO);
+  assert(stdout_fd >= 0 && !socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  assert(dup2(sockets[0], STDOUT_FILENO) >= 0);
+  loop = g_main_loop_new(NULL, FALSE);
+  html = g_strdup("<p>test</p>");
+  rendered(NULL, buffer, NULL);
+  while (frame_fence_source)
+    g_main_context_iteration(NULL, TRUE);
+  struct WebPacket packet;
+  assert(read(sockets[1], &packet, sizeof packet) == sizeof packet);
+  assert(packet.type == WEB_FRAME_DMA && packet.x == W && packet.y == H &&
+         packet.bytes == sizeof received);
+  assert(read(sockets[1], received, sizeof received) == sizeof received);
+  assert(!memcmp(received, expected, sizeof received));
+  assert(dup2(stdout_fd, STDOUT_FILENO) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  g_clear_pointer(&html, g_free);
+  g_clear_pointer(&loop, g_main_loop_unref);
+  waiting = FALSE;
+  g_object_unref(image);
+  printf("實體 DMA-BUF 匯入並送出 %u 個像素，與原始 GPU 紋理逐像素一致。\n", W * H);
+}
+
 int main(void) {
   check_transport();
   check_delta_transport();
@@ -530,6 +694,7 @@ int main(void) {
   check_sparse_transport();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
+  check_frame_fences();
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {
     fail = step;
     for (int i = 0; i < 3; i++) {
@@ -589,10 +754,26 @@ int main(void) {
   fail = NONE;
   check_readback();
   check_images();
+  check_native_dma();
   clear_egl();
   assert(epoxy_eglDestroyContext(d, other_context));
   assert(epoxy_eglDestroySurface(d, other_surface));
   check_empty();
+  if (epoxy_has_egl_extension(d, "EGL_KHR_surfaceless_context") &&
+      epoxy_has_egl_extension(d, "EGL_KHR_gl_texture_2D_image")) {
+    without_pbuffer = 1;
+    assert(init_egl() && egl_surface == EGL_NO_SURFACE && live_contexts == 1 && !live_surfaces);
+    assert(eglGetCurrentSurface(EGL_READ) == EGL_NO_SURFACE);
+    if (epoxy_has_gl_extension("GL_OES_EGL_image")) {
+      guint32 expected[6], pixels[6];
+      TestImage *image = create_image(3, 2, GL_RGBA, expected);
+      assert(dma_pixels(WPE_BUFFER(image), pixels, 3, 2) && !memcmp(expected, pixels, sizeof pixels));
+      g_object_unref(image);
+      puts("無 pbuffer 的 EGL 裝置可透過 FBO 讀回相同像素。");
+    }
+    clear_egl();
+    check_empty();
+  }
   g_clear_object(&display);
   puts("EGL 三種初始化失敗、資源釋放、上下文切換及重新綁定後的像素讀回通過。");
   return 0;

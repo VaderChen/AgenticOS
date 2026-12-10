@@ -1,13 +1,14 @@
 //! 讀取執行中的服務所提交的工具紀錄，沿用現有存檔與檢查點。
 use super::{
-    JOURNAL_PREFIX, Observation, PENDING_REPLY, QuestionTrace, REPLY_TOOL_PROGRESS, journal_name,
+    JOURNAL_PREFIX, Observation, PENDING_REPLY, QuestionTrace, REPLY_TOOL_DISPATCH,
+    REPLY_TOOL_PROGRESS, journal_name,
     latest_question_runs, null_default, observations_fit_journal, trace_runs, valid_checkpoint,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io::{self, BufReader},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -50,6 +51,8 @@ pub(crate) struct ToolLogSnapshot {
     pending_reply: Option<PendingScope>,
     #[serde(skip)]
     pub(crate) checkpoint: Vec<Observation>,
+    #[serde(skip)]
+    pub(crate) running: Vec<Observation>,
 }
 
 struct SnapshotFile {
@@ -117,22 +120,40 @@ impl SnapshotFile {
         let now = open_regular(&self.path)?;
         Ok(self.stamp == now.as_ref().map(FileStamp::read).transpose()?)
     }
+
+    fn locked(&self) -> Result<bool> {
+        let Some(file) = &self.file else { return Ok(false); };
+        match file.try_lock_shared() {
+            Ok(()) => {
+                file.unlock()?;
+                Ok(false)
+            }
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error).context("無法核對工具派送狀態"),
+        }
+    }
 }
 
 pub(crate) struct ToolLogRevision {
     reply_files: [SnapshotFile; 2],
+    dispatch: SnapshotFile,
+    dispatch_locked: bool,
     journal: Option<SnapshotFile>,
     base: SnapshotFile,
 }
 
 impl ToolLogRevision {
+    pub(crate) fn has_live_dispatch(&self) -> bool {
+        self.dispatch_locked
+    }
+
     pub(crate) fn unchanged(&self) -> Result<bool> {
         for file in self.reply_files.iter().chain(&self.journal).chain(std::iter::once(&self.base)) {
             if !file.unchanged()? {
                 return Ok(false);
             }
         }
-        Ok(true)
+        Ok(self.dispatch.unchanged()? && self.dispatch_locked == self.dispatch.locked()?)
     }
 }
 
@@ -147,6 +168,7 @@ impl ToolLogSnapshot {
         name == b"desktop.json"
             || name == PENDING_REPLY.as_bytes()
             || name == REPLY_TOOL_PROGRESS.as_bytes()
+            || name == REPLY_TOOL_DISPATCH.as_bytes()
             || (name.starts_with(JOURNAL_PREFIX.as_bytes()) && name.ends_with(b".json"))
     }
 
@@ -173,6 +195,8 @@ impl ToolLogSnapshot {
             let pending = SnapshotFile::open(dir, PENDING_REPLY)?;
             data.pending_reply = pending.read()?;
             let checkpoint = SnapshotFile::open(dir, REPLY_TOOL_PROGRESS)?;
+            let dispatch = SnapshotFile::open(dir, REPLY_TOOL_DISPATCH)?;
+            let dispatch_locked = dispatch.locked()?;
             if let Some(reply) = &data.pending_reply {
                 let entries: Vec<Observation> = checkpoint.read()?.unwrap_or_default();
                 let mut seen: BTreeSet<_> = data
@@ -190,11 +214,28 @@ impl ToolLogSnapshot {
                             && seen.insert(entry.call.clone())
                     })
                     .collect();
+                let dispatched: Vec<Observation> = dispatch.read()?.unwrap_or_default();
+                let outstanding = dispatched.into_iter().filter(|entry| {
+                    entry.thread == reply.thread
+                        && entry.run == reply.run
+                        && (entry.namespace() == Some("cli")
+                            || (entry.namespace() == Some("desktop") && entry.name == "build_native_app")
+                            || (entry.not_dispatched && entry.namespace().is_some()))
+                        && entry.guest_outcome.is_none()
+                        && seen.insert(entry.call.clone())
+                });
+                if dispatch_locked {
+                    data.running = outstanding.filter(|entry| !entry.not_dispatched).collect();
+                } else {
+                    data.checkpoint.extend(outstanding);
+                }
             }
 
             // 服務以原子更名替換存檔。若讀取期間曾合併檢查點，從新版本重讀。
             let revision = ToolLogRevision {
                 reply_files: [pending, checkpoint],
+                dispatch,
+                dispatch_locked,
                 journal,
                 base,
             };

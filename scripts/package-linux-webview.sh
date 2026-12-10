@@ -10,7 +10,7 @@ trap 'if [ -n "$id" ]; then docker rm "$id" >/dev/null; fi; rm -rf "$stage"' EXI
 mkdir -p dist "$stage/out"
 image="agenticos-webkit:$platform"
 mkdir "$stage/engine"
-cp linux/webview/Containerfile linux/webview/service.c linux/webview/protocol.h linux/webview/transport.h linux/60-agenticos.conf "$stage/engine/"
+cp linux/webview/Containerfile linux/webview/service.c linux/webview/render-display.h linux/webview/protocol.h linux/webview/transport.h linux/60-agenticos.conf "$stage/engine/"
 sh linux/webview/embed-controls.sh > "$stage/engine/style.h"
 cp -R "dist/linux-$1/fonts" "$stage/engine/"
 docker build --platform "linux/$platform" -f "$stage/engine/Containerfile" -t "$image" "$stage/engine"

@@ -2,6 +2,7 @@
 #include "tool-catalog.h"
 #include "clipboard.h"
 #include "collection.h"
+#include "font.h"
 #include "input-text.h"
 #include "power.h"
 #include "strings.h"
@@ -25,7 +26,7 @@ static struct {
   uint64_t due, sent;
   unsigned nonce;
   int measured_width, extent;
-  unsigned measured_locale;
+  unsigned measured_locale, measured_font;
   bool open, editing, detail, pending, failed, more, appending, changed, copied;
 } catalog;
 
@@ -55,10 +56,13 @@ static int render_detail(int w,int y,int top,int bottom) {
 }
 static struct ScrollBar detail_bar(int w,int h) {
   unsigned locale = desktop_locale();
-  if (catalog.body && (catalog.measured_width != w || catalog.measured_locale != locale)) {
+  unsigned font = linux_font_percent();
+  if (catalog.body && (catalog.measured_width != w || catalog.measured_locale != locale ||
+                       catalog.measured_font != font)) {
     catalog.extent = render_detail(w,0,1,0);
     catalog.measured_width = w;
     catalog.measured_locale = locale;
+    catalog.measured_font = font;
   }
   int visible = h>TOP+10 ? h-TOP-10 : 0;
   return scroll_bar((struct ControlRect){w-27,TOP,20,visible},

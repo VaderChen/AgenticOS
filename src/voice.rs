@@ -108,6 +108,7 @@ struct Capture {
 #[cfg(target_os = "linux")]
 pub fn alarm_cue() -> Result<()> {
     let mut player = Command::new("/opt/agenticos/voice/play");
+    crate::audio_devices::configure_voice(&mut player, crate::audio_devices::Direction::Output);
     player.stderr(Stdio::null());
     let (status, _) = process::bounded_output(
         &mut player,
@@ -160,6 +161,8 @@ impl Voice {
                 .env("AGENTICOS_SPEECH_RATE", rate.to_string());
             cmd
         };
+        #[cfg(target_os = "linux")]
+        crate::audio_devices::configure_voice(&mut command, crate::audio_devices::Direction::Output);
         command
             .process_group(0)
             .stdin(Stdio::piped())
@@ -189,6 +192,8 @@ impl Voice {
             cmd.stdin(file.reopen()?);
             cmd
         };
+        #[cfg(target_os = "linux")]
+        crate::audio_devices::configure_voice(&mut cmd, crate::audio_devices::Direction::Output);
         let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         let until = Instant::now() + Duration::from_secs(2);
         while child.try_wait()?.is_none() {
@@ -332,7 +337,8 @@ impl Microphone for Voice {
         };
         let device = env::var("AGENTICOS_AUDIO_INPUT").unwrap_or_else(|_| default.into());
         let capture = voice_dir(&self.root).join("capture");
-        let mut cmd = if capture.is_file() {
+        let bundled_capture = capture.is_file();
+        let mut cmd = if bundled_capture {
             Command::new(capture)
         } else {
             let mut cmd = Command::new("ffmpeg");
@@ -356,6 +362,10 @@ impl Microphone for Voice {
             ]);
             cmd
         };
+        #[cfg(target_os = "linux")]
+        if bundled_capture {
+            crate::audio_devices::configure_voice(&mut cmd, crate::audio_devices::Direction::Input);
+        }
         self.silence();
         self.microphone_cue(true);
         let mut child = cmd

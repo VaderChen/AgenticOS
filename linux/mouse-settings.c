@@ -1,8 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include "mouse-settings.h"
+#include "mouse-keys.h"
 #include "collection.h"
 #include "controls.h"
 #include "keyboard.h"
+#include "shell-menu.h"
 #include "strings.h"
 #include "surface.h"
 #include <fcntl.h>
@@ -18,7 +20,7 @@
 #define MOUSE_SETTINGS_FILE MOUSE_SETTINGS_DIR "/mouse.conf"
 
 enum { SPEED_STEP = 25, SPEED_MIN = 25, SPEED_DEFAULT = 100, SPEED_MAX = 300 };
-enum MouseControl { SPEED_DOWN, SPEED_UP, SCROLL_DIRECTION, RESET_MOUSE, MOUSE_CONTROLS };
+enum MouseControl { SPEED_DOWN, SPEED_UP, SCROLL_DIRECTION, RESET_MOUSE, OPEN_MOUSE_KEYS, MOUSE_CONTROLS };
 
 static struct {
   unsigned revision;
@@ -119,6 +121,7 @@ void mouse_scale_motion(struct MouseMotion *motion,int64_t raw_x,int64_t raw_y,
 int mouse_wheel_direction(int steps) { return mouse.natural ? -steps : steps; }
 
 size_t mouse_settings_request(const char *request,char *reply,size_t capacity) {
+  if (!strncmp(request,"keys\t",5)) return mouse_keys_request(request+5,reply,capacity);
   int speed = mouse.speed;
   bool natural = mouse.natural, change = true, valid = true;
   if (!strcmp(request,"status")) change = false;
@@ -139,6 +142,7 @@ static struct ControlRect control_box(enum MouseControl control,int width) {
   if (control == SPEED_DOWN) return control_quick_button(width-176,49);
   if (control == SPEED_UP) return control_quick_button(width-64,49);
   if (control == SCROLL_DIRECTION) return (struct ControlRect){20,113,width-40,36};
+  if (control == OPEN_MOUSE_KEYS) return control_quick_button(width-64,14);
   return (struct ControlRect){20,168,width-40,36};
 }
 
@@ -153,6 +157,7 @@ static void activate(enum MouseControl control) {
   case SPEED_UP: step_speed(SPEED_STEP); break;
   case SCROLL_DIRECTION: save_settings(mouse.speed,!mouse.natural); break;
   case RESET_MOUSE: save_settings(SPEED_DEFAULT,false); break;
+  case OPEN_MOUSE_KEYS: linux_open_panel(WIN_MOUSE_KEYS); break;
   case MOUSE_CONTROLS: break;
   }
 }
@@ -161,11 +166,12 @@ void mouse_settings_panel_open(void) { mouse.focus = SPEED_DOWN; }
 
 void mouse_settings_panel_draw(int width,bool focused) {
   control_card(12,12,width-24,88);
-  row_label(24,16,width-48,32,tr(T_mouse_tracking_speed),INK,1,false);
+  row_label(24,16,width-96,32,tr(T_mouse_tracking_speed),INK,1,false);
   char value[12];
   snprintf(value,sizeof value,"%d%%",mouse.speed);
   row_label(width-129,49,58,36,value,INK,1,true);
   if (focused && mouse.focus != SCROLL_DIRECTION) control_focus_outline(control_box(mouse.focus,width));
+  control_icon_action(control_box(OPEN_MOUSE_KEYS,width),IC_KEYBOARD,T_mouse_keys_title,false);
   struct ControlRect down = control_box(SPEED_DOWN,width), up = control_box(SPEED_UP,width);
   control_draw_icon(down,IC_MINIMIZE,false,mouse.speed > SPEED_MIN);
   control_draw_icon(up,IC_ADD,false,mouse.speed < SPEED_MAX);

@@ -1,6 +1,7 @@
 use crate::{
     fault,
     http::{Http, JsonEvents, Response},
+    local_ai::performance::Timing,
 };
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -17,6 +18,7 @@ pub struct Round {
     pub items: Vec<Value>,
 }
 pub use crate::prompt_usage::InputUsage;
+pub use crate::local_ai::performance::Inference;
 
 #[derive(Debug)]
 struct RetryModel(Option<Duration>);
@@ -338,7 +340,7 @@ mod tests {
         ] {
             let completed = json!({"type":"response.completed","response":{"output":[],"usage":usage}});
             let body = format!("data: {completed}\n\n");
-            let (_, summary) = read_stream_report(body.as_bytes(), &mut |_| Ok(()))?;
+            let (_, summary, _) = read_stream_report(body.as_bytes(), &mut |_| Ok(()))?;
             assert_eq!(summary, Some(InputUsage { input_tokens: 45, cached_tokens: cached }));
         }
         Ok(())
@@ -586,6 +588,35 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_can_measure_a_response_ending_at_its_token_limit() -> Result<()> {
+        let mut terminal = json!({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "story"}]}],
+            },
+            "timings": {"prompt_n": 20, "prompt_ms": 4.0, "predicted_n": 64, "predicted_ms": 160.0},
+        });
+        let stream = format!("data: {terminal}\n\n");
+        let mut visible = String::new();
+        let (round, _, timing) = read_stream_with_limit(stream.as_bytes(), &mut |part| {
+            visible.push_str(part);
+            Ok(())
+        }, true)?;
+        assert_eq!(round.text, "story");
+        assert_eq!(visible, round.text);
+        assert!(timing.is_some());
+        assert!(read_stream(stream.as_bytes(), &mut |_| Ok(()))
+            .err()
+            .is_some_and(|error| error.is::<OutputTruncated>()));
+        terminal["response"]["incomplete_details"]["reason"] = json!("content_filter");
+        let filtered = format!("data: {terminal}\n\n");
+        assert!(read_stream_with_limit(filtered.as_bytes(), &mut |_| Ok(()), true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn terminal_requires_a_complete_event_and_response_object() {
         let draft = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"暫存\"}\n\n";
         for terminal in [
@@ -681,6 +712,9 @@ pub trait Model: Send {
     fn take_input_usage(&mut self) -> Option<InputUsage> {
         None
     }
+    fn take_inference(&mut self) -> Option<Inference> {
+        None
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
         None
     }
@@ -701,6 +735,7 @@ pub struct Responses {
     local: bool,
     cache_routing: CacheRouting,
     input_usage: Option<InputUsage>,
+    inference: Option<Inference>,
     prompt_cache_key: Option<String>,
 }
 
@@ -740,6 +775,7 @@ impl Responses {
                 CacheRouting::Disabled
             },
             input_usage: None,
+            inference: None,
             prompt_cache_key: None,
         }
     }
@@ -876,6 +912,9 @@ impl Model for Responses {
     fn take_input_usage(&mut self) -> Option<InputUsage> {
         self.input_usage.take()
     }
+    fn take_inference(&mut self) -> Option<Inference> {
+        self.inference.take()
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
         let mut model = self.clone();
         model.prompt_cache_key = None;
@@ -889,6 +928,7 @@ impl Model for Responses {
         delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
         self.input_usage = None;
+        self.inference = None;
         let mut instructions = instructions(language);
         let (local_input, local_definitions);
         let (input, tools) = if self.local {
@@ -913,7 +953,15 @@ impl Model for Responses {
             prompt_cache_key: self.prompt_cache_key.as_deref(),
             instructions,
         };
-        let (mut round, usage) = model_request(
+        #[cfg(target_os = "linux")]
+        let backend_before = if self.local && self.base == crate::provider::LOCAL_BASE {
+            crate::local_ai::status::backend_identity(&self.model)
+        } else {
+            None
+        };
+        let started = self.local.then(std::time::Instant::now);
+        let mut first_text_ms = None;
+        let (mut round, usage, timings) = model_request(
             &self.client,
             |c| {
                 let request = c
@@ -932,11 +980,27 @@ impl Model for Responses {
                     return Err(bad_model_request(res));
                 }
                 check_status(&res)?;
-                read_stream_report(res, delta)
+                read_stream_report(res, &mut |part| {
+                    if let Some(started) = started.filter(|_| !part.is_empty()) {
+                        first_text_ms.get_or_insert_with(|| {
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        });
+                    }
+                    delta(part)
+                })
             },
         )?;
         self.input_usage = usage;
         if self.local {
+            if let Some(timings) = timings {
+                #[cfg(target_os = "linux")]
+                let backend = backend_before
+                    .filter(|&before| crate::local_ai::status::backend_identity(&self.model) == Some(before))
+                    .map(|(_, _, backend)| backend);
+                #[cfg(not(target_os = "linux"))]
+                let backend = None;
+                self.inference = Inference::new(&self.model, backend, first_text_ms, timings);
+            }
             for item in &mut round.items {
                 if item["type"] == "function_call"
                     && let Some((namespace, name)) =
@@ -1047,7 +1111,7 @@ fn finished_round(
 }
 
 pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
-    read_stream_report(body, delta).map(|(round, _)| round)
+    read_stream_report(body, delta).map(|(round, _, _)| round)
 }
 
 fn input_usage(usage: &Value) -> Option<InputUsage> {
@@ -1061,7 +1125,15 @@ fn input_usage(usage: &Value) -> Option<InputUsage> {
 fn read_stream_report(
     body: impl Read,
     delta: &mut dyn FnMut(&str) -> Result<()>,
-) -> Result<(Round, Option<InputUsage>)> {
+) -> Result<(Round, Option<InputUsage>, Option<Timing>)> {
+    read_stream_with_limit(body, delta, false)
+}
+
+pub(crate) fn read_stream_with_limit(
+    body: impl Read,
+    delta: &mut dyn FnMut(&str) -> Result<()>,
+    accept_output_limit: bool,
+) -> Result<(Round, Option<InputUsage>, Option<Timing>)> {
     let mut events = JsonEvents::new(body);
     let mut answer = String::new();
     let mut observed = false;
@@ -1103,11 +1175,17 @@ fn read_stream_report(
                     && e["response"]["error"].is_null() =>
             {
                 let usage = input_usage(&e["response"]["usage"]);
-                return Ok((finished_round(&mut e["response"], &tools, answer, delta)?, usage));
+                let timings = Timing::from_server(&e["timings"]);
+                return Ok((finished_round(&mut e["response"], &tools, answer, delta)?, usage, timings));
             }
             Some("response.incomplete" | "response.completed")
                 if e["response"]["incomplete_details"]["reason"] == "max_output_tokens" =>
             {
+                if accept_output_limit && e["response"]["error"].is_null() {
+                    let usage = input_usage(&e["response"]["usage"]);
+                    let timings = Timing::from_server(&e["timings"]);
+                    return Ok((finished_round(&mut e["response"], &tools, answer, delta)?, usage, timings));
+                }
                 return Err(truncated_output());
             }
             Some("error" | "response.failed" | "response.incomplete" | "response.completed") => {

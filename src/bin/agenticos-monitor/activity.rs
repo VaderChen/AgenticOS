@@ -179,10 +179,24 @@ fn sample(
         writeln!(out, "P\tdeleted_files\t1")?;
         writeln!(out, "P\tgpu\t1")?;
         writeln!(out, "P\tactivity_counters\t1")?;
+        writeln!(out, "P\tsocket_details\t1")?;
+        writeln!(out, "P\tfile_details\t1")?;
     }
     #[cfg(target_os = "linux")]
     if agenticos::monitor::process_memory::available(procfs) {
         writeln!(out, "P\tmemory\t1")?;
+    }
+    #[cfg(target_os = "linux")]
+    if agenticos::monitor::process_maps::available(procfs) {
+        writeln!(out, "P\tmaps\t1")?;
+    }
+    #[cfg(target_os = "linux")]
+    if procfs.join("self/cgroup").is_file() {
+        writeln!(out, "P\tcgroups\t1")?;
+    }
+    #[cfg(target_os = "linux")]
+    if procfs.join("self/status").is_file() {
+        writeln!(out, "P\tidentity\t1")?;
     }
     if let Some(available) = actions {
         writeln!(out, "P\tactions\t{}", u8::from(available))?;
@@ -664,7 +678,7 @@ mod tests {
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
         let resources = if cfg!(target_os = "linux") {
-            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\nP\tactivity_counters\t1\n"
+            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\nP\tactivity_counters\t1\nP\tsocket_details\t1\nP\tfile_details\t1\n"
         } else {
             ""
         };

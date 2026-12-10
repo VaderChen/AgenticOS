@@ -63,9 +63,25 @@ ipmi() {
   IPMI_PASSWORD=$ipmi_password ipmitool -I lanplus -C 3 -L USER -E -U reader -H 127.0.0.2 -p "$port" -R 1 -N 1 "$@"
 }
 ready 19443
-"$monitor" listener status | jq -e 'all(.[]; .state == "listening" and .listening_at != null)'
+ready_scope() {
+  for n in 1 2 3 4 5 6 7 8; do
+    if "$monitor" listener status |
+        jq -e 'all(.[]; .state == "listening" and .listening_at != null and
+          .scope == {bind:"127.0.0.2",allowed_sources:["127.0.0.1"]})' >/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  "$monitor" listener status >&2
+  cat listener.log >&2
+  return 1
+}
+ready_scope
 su -s /bin/sh agenticos-bmc-ipmi -c "$monitor listener status redfish" |
-  jq -e '.state == "listening" and .configured and .profile == null'
+  jq -e '.state == "listening" and .configured and .profile == null and
+    .scope == {bind:"127.0.0.2",allowed_sources:["127.0.0.1"]}'
+if grep -Fq "$ipmi_password" /run/agenticos-bmc/ipmi.scope ||
+    grep -E -q 'PRIVATE KEY|manager' /run/agenticos-bmc/redfish.scope; then exit 1; fi
 if fetch 19443 /redfish/v1/ --interface 127.0.0.3; then exit 1; fi
 if fetch 19443 /redfish/v1/Systems/Local; then exit 1; fi
 if fetch 19443 /redfish/v1/Systems/Local --user manager:wrong; then exit 1; fi
@@ -113,7 +129,8 @@ sleep 1
 kill -0 "$blocker"
 "$monitor" listener port redfish 19446 >/dev/null
 sleep 2
-"$monitor" listener status redfish | jq -e '.state == "address_in_use" and .port == 19446 and .listening_at == null'
+"$monitor" listener status redfish |
+  jq -e '.state == "address_in_use" and .port == 19446 and .listening_at == null and .scope.bind == "127.0.0.2"'
 kill "$blocker"
 wait "$blocker" 2>/dev/null || :
 blocker=
@@ -123,6 +140,9 @@ ready 19446
 ready 19444
 touch /etc/agenticos/redfish.disabled /etc/agenticos/ipmi.disabled
 sleep 2
+"$monitor" listener status | jq -e 'all(.[]; .state == "disabled" and .scope == null)'
+test ! -e /run/agenticos-bmc/ipmi.scope
+test ! -e /run/agenticos-bmc/redfish.scope
 if fetch 19444 /redfish/v1/ || ipmi 19625 mc info; then exit 1; fi
 rm /etc/agenticos/redfish.disabled /etc/agenticos/ipmi.disabled
 ready 19444
@@ -131,7 +151,8 @@ ipmi 19625 mc info | grep -F 'IPMI Version'
 kill "$listener"
 wait "$listener" 2>/dev/null || :
 listener=
-"$monitor" listener status redfish | jq -e '.state == "unavailable" and .configured and .listening_at == null'
+"$monitor" listener status redfish |
+  jq -e '.state == "unavailable" and .configured and .listening_at == null and .scope == null'
 "$monitor" listener serve >>listener.log 2>&1 &
 listener=$!
 ready 19444

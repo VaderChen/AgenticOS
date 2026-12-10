@@ -26,7 +26,8 @@
 enum Page { PRINTERS, JOBS, HISTORY, PAGES };
 enum Work { READ, READ_HISTORY, SEND, CANCEL };
 enum Focus { TABS, LIST, FILE_PICK, REFRESH, ACTION, FOCUSES };
-enum { ROWS=96, WIRE_LIMIT=32768, LIST_Y=104, ROW_HEIGHT=38, DRAFT_LIMIT=64*1024 };
+enum { ROWS=96, WIRE_LIMIT=32768, PRINT_TOOLS_Y=96, LIST_Y=146, LIST_FOOT=15,
+       ROW_HEIGHT=38, DRAFT_LIMIT=64*1024 };
 static const char print_extensions[]="pdf,txt,png,jpg,jpeg,ps";
 struct Row { const char *name; uint64_t value; bool preferred; };
 struct Snapshot {
@@ -294,7 +295,7 @@ static void reveal_selected(enum Page page,int visible) {
   else if (visible>0 && current-*first>=(size_t)visible) *first=current-(size_t)visible+1;
 }
 static void install_snapshot(struct Snapshot *next) {
-  const int visible=(window_get(WIN_PRINT)->h-40-LIST_Y-57)/ROW_HEIGHT;
+  const int visible=(window_get(WIN_PRINT)->h-40-LIST_Y-LIST_FOOT)/ROW_HEIGHT;
   for (int page=0;page<HISTORY;page++) {
     const struct Row *prior=selected((enum Page)page);
     const char *wanted=prior ? prior->name : NULL;
@@ -320,7 +321,7 @@ static void install_history(struct History *next) {
   view.selected[HISTORY]=0;
   for (size_t i=0;name && i<next->count;i++)
     if (!strcmp(next->rows[i].name,name)) { view.selected[HISTORY]=i; break; }
-  const int visible=(window_get(WIN_PRINT)->h-40-LIST_Y-57)/ROW_HEIGHT;
+  const int visible=(window_get(WIN_PRINT)->h-40-LIST_Y-LIST_FOOT)/ROW_HEIGHT;
   reveal_selected(HISTORY,visible);
   free_history(view.history);
   view.history=next;
@@ -394,9 +395,11 @@ static size_t total(void) {
   return view.snapshot ? view.snapshot->count[view.page] : 0;
 }
 static struct ControlRect refresh_icon(int w) { return (struct ControlRect){w-54,12,34,32}; }
-static struct ControlRect choose_icon(int h) { return (struct ControlRect){16,h-44,34,32}; }
-static struct ControlRect action_button(int w,int h) { return (struct ControlRect){w-151,h-44,131,36}; }
-static struct ListView list(int w,int h) { return list_view((struct ControlRect){16,LIST_Y,w-48,h-LIST_Y-57},ROW_HEIGHT); }
+static struct ControlRect choose_icon(void) { return control_quick_button(16,PRINT_TOOLS_Y); }
+static struct ControlRect action_button(int w) { return (struct ControlRect){w-151,PRINT_TOOLS_Y,131,36}; }
+static struct ListView list(int w,int h) {
+  return list_view((struct ControlRect){16,LIST_Y,w-48,h-LIST_Y-LIST_FOOT},ROW_HEIGHT);
+}
 static struct ScrollBar bar(int w,int h) {
   struct ListView rows=list(w,h);
   return scroll_bar((struct ControlRect){w-30,LIST_Y,16,rows.area.h},total(),(size_t)rows.rows,view.first[view.page]);
@@ -480,14 +483,14 @@ void print_view_draw(int w,int h) {
   }
   scroll_bar_draw(scrollbar,&view.scroll);
   if (view.page==PRINTERS) {
-    struct ControlRect choose=choose_icon(h);
+    struct ControlRect choose=choose_icon();
     focus_ring(choose,view.focus==FILE_PICK);
     control_icon_action(choose,IC_FOLDER,T_print_choose_file,false);
     const char *document=document_label();
-    row_label(58,h-44,w-219,32,*document ? document : tr(T_print_no_file),DIM,1,false);
+    row_label(choose.x+choose.w+8,choose.y,w-226,choose.h,*document ? document : tr(T_print_no_file),DIM,1,false);
   }
   if (!history) {
-    struct ControlRect action=action_button(w,h);
+    struct ControlRect action=action_button(w);
     focus_ring(action,view.focus==ACTION && action_enabled());
     if (action_enabled()) button(action.x,action.y,action.w,tr(action_title()),true);
     else row_label(action.x,action.y,action.w,action.h,tr(action_title()),DIM,1,true);
@@ -554,8 +557,8 @@ void print_view_tap(int x,int y,int w,int h) {
     if (control_contains(dismiss(w,h),x,y)) end_confirm(false);
     else if (control_contains(confirm(w,h),x,y)) end_confirm(true);
   } else if (control_contains(refresh_icon(w),x,y)) { view.result=0; refresh(); }
-  else if (view.page==PRINTERS && control_contains(choose_icon(h),x,y)) choose_file();
-  else if (control_contains(action_button(w,h),x,y)) open_confirm();
+  else if (view.page==PRINTERS && control_contains(choose_icon(),x,y)) choose_file();
+  else if (control_contains(action_button(w),x,y)) open_confirm();
   else if (!scroll_bar_press(bar(w,h),&view.scroll,x,y,hal.millis(),&view.first[view.page])) {
     const int row=list_view_hit(list(w,h),x,y);
     if (row>=0 && view.first[view.page]+(size_t)row<total()) {
@@ -611,7 +614,7 @@ bool print_view_key(unsigned key,bool down,bool reverse) {
 }
 
 void print_view_scroll(int x,int y,int w,int h,int lines) {
-  if (view.confirm || y<LIST_Y || y>=h-57 || x<16 || x>=w-12) return;
+  if (view.confirm || y<LIST_Y || y>=h-LIST_FOOT || x<16 || x>=w-12) return;
   struct ScrollBar scrollbar=bar(w,h);
   view.first[view.page]=scroll_step(view.first[view.page],scrollbar.last,lines);
   scroll_bar_show(&view.scroll,hal.millis());

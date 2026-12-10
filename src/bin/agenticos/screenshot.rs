@@ -29,19 +29,24 @@ fn dimension(value: Option<OsString>) -> Result<u32> {
         .parse()?)
 }
 
-fn png_path(path: &Path) -> bool {
+fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-fn destination(args: &mut impl Iterator<Item = OsString>) -> Result<PathBuf> {
+fn destination(args: &mut impl Iterator<Item = OsString>, recording: bool) -> Result<PathBuf> {
+    let (default_root, default_folder, prefix, extension) = if recording {
+        ("Videos", "Recordings", "Screen-recording", "mkv")
+    } else {
+        ("Pictures", "Screenshots", "Screenshot", "png")
+    };
     let (folder, name) = match args.next().as_deref() {
         None => {
             let pictures =
-                PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?).join("Pictures");
+                PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?).join(default_root);
             private_directory(&pictures)?;
-            let folder = pictures.join("Screenshots");
+            let folder = pictures.join(default_folder);
             private_directory(&folder)?;
             (folder, None)
         }
@@ -51,7 +56,10 @@ fn destination(args: &mut impl Iterator<Item = OsString>) -> Result<PathBuf> {
         }
         Some(flag) if flag == "--output" => {
             let path = PathBuf::from(args.next().context("缺少輸出路徑")?);
-            ensure!(path.is_absolute() && png_path(&path), "請指定 PNG 檔案路徑");
+            ensure!(
+                path.is_absolute() && has_extension(&path, extension),
+                "請指定 .{extension} 檔案路徑"
+            );
             let folder = fs::canonicalize(path.parent().context("缺少儲存目錄")?)?;
             let name = path.file_name().context("缺少檔名")?.to_owned();
             (folder, Some(name))
@@ -64,7 +72,7 @@ fn destination(args: &mut impl Iterator<Item = OsString>) -> Result<PathBuf> {
     );
     let name = name.unwrap_or_else(|| {
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S-%3f");
-        format!("Screenshot_{stamp}.png").into()
+        format!("{prefix}_{stamp}.{extension}").into()
     });
     Ok(folder.join(name))
 }
@@ -153,7 +161,7 @@ pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         ensure!(options.next().is_none(), "截圖輸出參數無效");
         return encode_clipboard(width, height);
     }
-    let path = destination(&mut options)?;
+    let path = destination(&mut options, false)?;
     let mut staged = tempfile::Builder::new()
         .prefix(".screenshot-")
         .tempfile_in(path.parent().context("缺少儲存目錄")?)?;
@@ -168,9 +176,58 @@ pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     Ok(())
 }
 
-pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+pub fn encode_recording(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let width = dimension(args.next())?;
+    let height = dimension(args.next())?;
+    let path = destination(&mut args, true)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => bail!("錄影目的檔案已存在"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    let mut staged = tempfile::Builder::new()
+        .prefix(".screen-recording-")
+        .tempfile_in(path.parent().context("缺少儲存目錄")?)?;
+    super::screen_record::encode(
+        io::stdin().lock(),
+        io::BufWriter::new(staged.as_file_mut()),
+        width,
+        height,
+    )?;
+    staged.as_file().sync_all()?;
+    staged
+        .persist_noclobber(&path)
+        .map_err(|failure| failure.error)
+        .context("無法提交錄影檔案")?;
+    io::stdout().lock().write_all(path.as_os_str().as_bytes())?;
+    Ok(())
+}
+
+pub fn request_recording(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let first = args.next();
+    if first.as_deref() == Some(OsStr::new("stop")) {
+        ensure!(
+            args.next().is_none(),
+            "用法  agenticos --screen-record stop"
+        );
+        return super::open::stop_recording();
+    }
+    request_capture(first.into_iter().chain(args), true)
+}
+
+pub fn request(args: impl Iterator<Item = OsString>) -> Result<()> {
+    request_capture(args, false)
+}
+
+fn request_capture(mut args: impl Iterator<Item = OsString>, recording: bool) -> Result<()> {
     const MAX_DELAY: u32 = 60;
     const USAGE: &str = "用法  agenticos --screenshot [--window | --area X,Y,寬,高 | --select] [--delay 0–60] [--output 檔案.png | --clipboard]\n  --select 在桌面拖曳選區，選定後開始倒數。選區或倒數期間按 Esc 可取消。";
+    let usage = if recording {
+        "用法  agenticos --screen-record [--area X,Y,寬,高 | --select] [--delay 0–60] [--output 檔案.mkv]\n  以 agenticos --screen-record stop 或桌面停止按鈕結束錄影。"
+    } else {
+        USAGE
+    };
+    let extension = if recording { "mkv" } else { "png" };
     let mut region = None;
     let mut window = false;
     let mut interactive = false;
@@ -188,46 +245,63 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                     && output.is_none()
                     && args.next().is_none() =>
             {
-                println!("{USAGE}");
+                println!("{usage}");
                 return Ok(());
             }
-            Some("--window") if !window && !interactive && region.is_none() => window = true,
+            Some("--window") if !recording && !window && !interactive && region.is_none() => {
+                window = true
+            }
             Some("--select") if !window && !interactive && region.is_none() => interactive = true,
             Some("--area") if !window && !interactive && region.is_none() => {
                 let coords = args.next().context("缺少擷取區域")?;
                 let mut values = coords.to_str().unwrap_or_default().split(',');
                 let mut coordinates = [0u32; 4];
                 for value in &mut coordinates {
-                    *value = values.next().context(USAGE)?.parse()?;
+                    *value = values.next().context(usage)?.parse()?;
                 }
                 let [x, y, w, h] = coordinates;
-                ensure!(values.next().is_none(), "{USAGE}");
+                ensure!(values.next().is_none(), "{usage}");
                 ensure!(w > 0 && h > 0, "擷取區域的寬和高必須大於零");
                 region = Some(format!("a{x},{y},{w},{h}"));
             }
             Some("--delay") if delay.is_none() => {
                 let value = args.next().context("缺少倒數秒數")?;
-                let seconds: u32 = value.to_str().context("無效的倒數秒數")?
-                    .parse().context("倒數須為 0 至 60 秒的整數")?;
+                let seconds: u32 = value
+                    .to_str()
+                    .context("無效的倒數秒數")?
+                    .parse()
+                    .context("倒數須為 0 至 60 秒的整數")?;
                 ensure!(seconds <= MAX_DELAY, "倒數須為 0 至 60 秒的整數");
                 delay = Some(seconds);
             }
             Some("--output") if output.is_none() => {
                 let path = std::path::absolute(args.next().context("缺少輸出路徑")?)?;
-                ensure!(png_path(&path), "請指定 PNG 檔案路徑");
+                ensure!(
+                    has_extension(&path, extension),
+                    "請指定 .{extension} 檔案路徑"
+                );
                 output = Some(path);
             }
-            Some("--clipboard") if !clipboard => clipboard = true,
-            _ => bail!("{USAGE}"),
+            Some("--clipboard") if !recording && !clipboard => clipboard = true,
+            _ => bail!("{usage}"),
         }
     }
-    ensure!(!clipboard || output.is_none(), "{USAGE}");
+    ensure!(!clipboard || output.is_none(), "{usage}");
     let delay = delay.unwrap_or(0);
     let mode = region.unwrap_or_else(|| {
-        if interactive { "i" } else if window { "w" } else { "f" }.into()
+        if interactive {
+            "i"
+        } else if window {
+            "w"
+        } else {
+            "f"
+        }
+        .into()
     });
     let mut message = Vec::new();
-    if clipboard {
+    if recording {
+        message.push(b'v');
+    } else if clipboard {
         message.push(b'c');
     }
     if delay != 0 {
@@ -239,5 +313,9 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         message.extend_from_slice(path.as_os_str().as_bytes());
     }
     let wait = 30 + u64::from(delay) + if interactive { 120 } else { 0 };
-    super::open::capture(&message, clipboard, Duration::from_secs(wait))
+    super::open::capture(
+        &message,
+        clipboard,
+        (!recording).then(|| Duration::from_secs(wait)),
+    )
 }

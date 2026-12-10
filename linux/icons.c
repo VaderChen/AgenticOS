@@ -1,6 +1,7 @@
 #include "icons.h"
 #include "font.h"
 #include "coverage.h"
+#include "icon-stroke.h"
 #include <stdlib.h>
 #include <math.h>
 #include <stdbool.h>
@@ -16,12 +17,6 @@ struct Mask {
 static struct Mask masks[CACHE_COUNT];
 static uint64_t scratch[MASK_EDGE * MASK_EDGE];
 static unsigned replace_mask;
-typedef struct {
-  int x, y, s;
-  uint32_t c;
-  uint64_t *samples;
-  int pitch;
-} Pen;
 
 enum Icon linux_locale_icon(unsigned locale) {
   /* 與介面語言目錄的 en、zh-TW、ja、ko 順序一致。 */
@@ -29,38 +24,6 @@ enum Icon linux_locale_icon(unsigned locale) {
   return locale < sizeof icons / sizeof icons[0] ? icons[locale] : IC_LANG_EN;
 }
 
-static void stroke(Pen p, float ax, float ay, float bx, float by, float width) {
-  float k = p.s / 24.f;
-  ax *= k;
-  ay *= k;
-  bx *= k;
-  by *= k;
-  width = width * k / 2;
-  int x0 = (int)floorf(fminf(ax, bx) - width - 1),
-      x1 = (int)ceilf(fmaxf(ax, bx) + width + 1);
-  int y0 = (int)floorf(fminf(ay, by) - width - 1),
-      y1 = (int)ceilf(fmaxf(ay, by) + width + 1);
-  float dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
-  for (int y = y0; y <= y1; y++)
-    for (int x = x0; x <= x1; x++) {
-      float px = x + .5f - ax, py = y + .5f - ay,
-            t = len ? (px * dx + py * dy) / len : 0;
-      t = fmaxf(0, fminf(1, t));
-      if(x < -2 || y < -2 || x>=p.s+2 || y>=p.s+2)continue;
-      float ex=px-t*dx,ey=py-t*dy;
-      float distance=sqrtf(ex*ex+ey*ey);
-      if(distance>=width+0.71f)continue;
-      uint64_t *mask=&p.samples[(y+2)*p.pitch+x+2];
-      if(*mask==UINT64_MAX)continue;
-      if(distance<=width-0.71f){*mask=UINT64_MAX;continue;}
-      for(int row=0;row<8;row++)for(int col=0;col<8;col++){
-        float sx=px+(col-3.5f)/8.f, sy=py+(row-3.5f)/8.f;
-        float along=len?fminf(1.f,fmaxf(0.f,(sx*dx+sy*dy)/len)):0.f;
-        float ex=sx-along*dx, ey=sy-along*dy;
-        if(ex*ex+ey*ey<=width*width)*mask|=UINT64_C(1)<<(8*row+col);
-      }
-    }
-}
 static void path(Pen p, const signed char *points, int n) {
   for (int i = 2; i < n; i += 2)
     stroke(p, points[i - 2], points[i - 1], points[i], points[i + 1], 1.8f);

@@ -120,27 +120,33 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut out = io::stdout().lock();
     if json {
         #[derive(Serialize)]
-        struct Report {
+        struct Report<'a> {
             #[serde(flatten)]
             context: crate::agent::ConversationContext,
-            last_reply_usage: Option<crate::prompt_usage::ReplyUsage>,
+            last_reply_usage: Option<&'a crate::prompt_usage::ReplyUsage>,
             conversation_usage: Option<crate::prompt_usage::ReplyUsage>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            local_inference: Option<serde_json::Value>,
         }
+        let last_reply_usage = thread.last_reply_usage.as_ref();
         serde_json::to_writer(&mut out, &Report {
-            context, last_reply_usage: thread.last_reply_usage, conversation_usage: thread.conversation_usage(),
+            context, last_reply_usage, conversation_usage: thread.conversation_usage(),
+            local_inference: last_reply_usage.and_then(|usage| usage.inference.as_ref()).map(|sample| sample.report()),
         })?;
         writeln!(out)?;
     } else {
         writeln!(out, "歷史訊息  {} / {}", context.retained_history_messages, context.history_messages)?;
         if context.recalled_history_messages > 0 {
-            writeln!(out, "另附較早訊息片段  {} 則", context.recalled_history_messages)?;
+            writeln!(out, "另附原文片段  {} 則（{}）",
+                context.recalled_history_messages, context.recalled_read_cursors.join("、"))?;
         }
         writeln!(out, "對話預算  {} / {} 位元組", context.dialogue_bytes, context.budget_bytes)?;
         if context.global_memory_bytes > 0 {
             writeln!(out, "其中全局記憶  {} 位元組", context.global_memory_bytes)?;
         }
         if context.draft_included { writeln!(out, "已計入標準輸入的草稿")?; }
-        for (label, usage) in [("最近回覆", thread.last_reply_usage), ("本對話累計", thread.conversation_usage())] {
+        let total = thread.conversation_usage();
+        for (label, usage) in [("最近回覆", thread.last_reply_usage.as_ref()), ("本對話累計", total.as_ref())] {
             let Some(usage) = usage else { continue };
             if usage.reported_rounds == 0 {
                 writeln!(out, "{label}未回報輸入 token（0/{} 回合）", usage.rounds)?;
@@ -153,6 +159,26 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                     cache.cached_tokens, cache.input_tokens, cache.reported_rounds)?;
             } else {
                 writeln!(out, "供應商未回報快取讀值")?;
+            }
+        }
+        if let Some(sample) = thread.last_reply_usage.as_ref().and_then(|usage| usage.inference.as_ref()) {
+            let [model, backend] = sample.display_values();
+            let [first, prompt, generation] = sample.display_metrics();
+            write!(out, "本地推論  {model}")?;
+            if backend != "-" {
+                write!(out, " · {backend}")?;
+            }
+            writeln!(out)?;
+            for (label, value, unit) in [
+                ("首段文字", first, "ms"),
+                ("提示處理", prompt, "token/s"),
+                ("文字生成", generation, "token/s"),
+            ] {
+                if value == "-" {
+                    writeln!(out, "{label}  —")?;
+                } else {
+                    writeln!(out, "{label}  {value} {unit}")?;
+                }
             }
         }
     }

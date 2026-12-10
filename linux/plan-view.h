@@ -10,6 +10,8 @@ bool plan_view_tap(int x,int y,int w,int h);
 bool plan_question_open(void);
 bool plan_question_input_hit(int x,int y,int w,int h);
 char *plan_editor(void);
+bool plan_find(void);
+bool plan_input_hit(int x,int y,int w,int h);
 void plan_submit(void);
 bool plan_active(void);
 void plan_evidence_frame(const char *text);

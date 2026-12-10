@@ -51,6 +51,17 @@ async function run() {
         release.applications = await packageAppDownloads(work,version,id,add);
         const versions=(await fs.readFile('linux/installer/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         const admin=(await fs.readFile('linux/installer/admin/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
+        const graphics=(await fs.readFile('linux/installer/graphics-apk.tsv','utf8'))
+            .split('\n').filter(line=>line && !line.startsWith('#')).map(line=>{
+                const [id,arch,device,drivers,packages,...extra]=line.split('\t');
+                if(!/^[a-z][a-z0-9-]*$/.test(id) || !['any','x86_64','aarch64'].includes(arch) ||
+                   !device || !drivers || extra.length ||
+                   !packages || !packages.split(' ').every(name=>/^[a-z][a-z0-9._+-]*$/.test(name)))
+                    throw Error('圖形套件設定無效');
+                return {id,arch,packages};
+            });
+        if(new Set(graphics.map(profile=>profile.id)).size!==graphics.length)
+            throw Error('重複的圖形套件設定');
         for(const [arch,flavor] of [['aarch64','ARM64'],['x86_64','X64']]){
             const dir='repository/'+arch;
             const platform=arch==='aarch64'?'linux/arm64':'linux/amd64';
@@ -67,30 +78,53 @@ async function run() {
                 const input=path.join('dist/InstallerSource',dir,name+'-'+version+'.apk');
                 pkgs.push({kind:'tools',name,version,...await add(input,dir)});
             }
-            // 標準桌面與瀏覽器共用相依項。媒體專用的相依項只在選裝播放器時安裝。
+            // 共享的圖形相依項只存一份，記下所有會用到它的硬體設定。
+            const drivers=graphics.filter(profile=>profile.arch==='any'||profile.arch===arch);
             const dependencies=await fs.mkdtemp(path.join(work,'.dependencies-'));
             try {
+                const previousRepo=path.resolve(kernels,arch);
+                const reuse=await fs.stat(path.join(previousRepo,'Packages.adb')).then(
+                    entry=>entry.isFile(),error=>{if(error.code!=='ENOENT')throw error;return false;}
+                );
+                const cached=reuse?[
+                    '-v',previousRepo+':/previous:ro',
+                    '-v',path.resolve('build/host/installer/trust/package.rsa.pub')+':/etc/apk/keys/package.rsa.pub:ro',
+                ]:[];
                 execFileSync('docker',['run','--rm','--platform',platform,
+                    ...cached,
                     '-v',dependencies+':/deps',
                     '-v',path.resolve('linux/installer/browser-apk-dependencies')+':/browser-apk-dependencies:ro',
                     'alpine:3.24.4','sh','-ec',
-                    '. /browser-apk-dependencies; apk update; mkdir /deps/media; '+
-                    'apk fetch -R -o /deps $wifi_apk_dependencies $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
-                    'apk fetch -R -o /deps/media $media_apk_dependencies'],
+                    '. /browser-apk-dependencies; repos=/etc/apk/repositories; '+
+                    'if [ -f /previous/Packages.adb ]; then apk verify /previous/Packages.adb; '+
+                    '{ printf "%s\\n" /previous/Packages.adb; cat "$repos"; } >/tmp/ota-repositories; repos=/tmp/ota-repositories; fi; '+
+                    'packages() { apk --repositories-file "$repos" "$@"; }; packages update; mkdir /deps/media; '+
+                    'packages fetch -R -o /deps $wifi_apk_dependencies $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
+                    'packages fetch -R -o /deps/media $media_apk_dependencies; '+
+                    'while [ "$#" -gt 0 ]; do mkdir "/deps/$1"; packages fetch -R -o "/deps/$1" $2; shift 2; done',
+                    'fetch-ota',...drivers.flatMap(profile=>[profile.id,profile.packages])],
                     {stdio:'inherit'});
                 const included=new Map();
-                for(const [folder,kind] of [[dependencies,'tools'],[path.join(dependencies,'media'),'optional']]){
+                const groups=[
+                    {folder:dependencies,kind:'tools'},
+                    ...drivers.map(profile=>({folder:path.join(dependencies,profile.id),kind:'optional',hardware:profile.id})),
+                    {folder:path.join(dependencies,'media'),kind:'optional'},
+                ];
+                for(const {folder,kind,hardware} of groups){
                     for(const file of (await fs.readdir(folder,{withFileTypes:true})).filter(entry=>entry.isFile()).map(entry=>entry.name).sort()){
                         const match=/^(.+)-([0-9a-zA-Z._]+-r[0-9]+)\.apk$/.exec(file);
                         if(!match)throw Error('相依套件檔名無效 '+file);
                         const [,name,version]=match;
                         // 開機媒體已提供基底套件。
                         if(['busybox','busybox-binsh','musl'].includes(name))continue;
-                        if(included.has(name)){
-                            if(included.get(name)!==version)throw Error('相依套件版本不一致 '+name);
+                        const previous=included.get(name);
+                        if(previous){
+                            if(previous.version!==version)throw Error('相依套件版本不一致 '+name);
+                            if(hardware && previous.hardware){
+                                previous.hardware=[].concat(previous.hardware,hardware);
+                            }
                             continue;
                         }
-                        included.set(name,version);
                         const input=path.join(folder,file);
                         let artifact=await add(input,dir);
                         if(file.includes('+')){
@@ -98,7 +132,9 @@ async function run() {
                             (release.repository_assets ??= []).push(artifact);
                             artifact=await add(input,dir+'/ota',artifact.sha256+'.apk');
                         }
-                        pkgs.push({kind,name,version,...artifact});
+                        const entry={kind,name,version,...(hardware && {hardware}),...artifact};
+                        included.set(name,entry);
+                        pkgs.push(entry);
                     }
                 }
             } finally {

@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     ffi::OsStr,
     fs::{self, File},
-    io::{Read, Seek},
+    io::{self, Read, Seek, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt},
@@ -15,6 +15,7 @@ use std::{
 
 const PAGE_BYTES: usize = 20 * 1024;
 const PAGE_ROWS: usize = 8;
+const UI_ROWS: usize = 64;
 
 #[derive(Serialize)]
 struct Report {
@@ -100,7 +101,7 @@ fn zram_for_device(path: &Path, sys_block: &Path) -> Option<Zram> {
     Some(Zram::read(device, &entry))
 }
 
-fn parse_devices(raw: &[u8], cursor: usize, sys_block: &Path) -> Result<Report> {
+fn parse_devices(raw: &[u8], page: Option<usize>, sys_block: &Path) -> Result<Report> {
     let mut lines = raw.split(|b| *b == b'\n');
     ensure!(
         lines
@@ -116,6 +117,8 @@ fn parse_devices(raw: &[u8], cursor: usize, sys_block: &Path) -> Result<Report> 
         next_cursor: None,
         paging: None,
     };
+    let cursor = page.unwrap_or(0);
+    let limit = if page.is_some() { PAGE_ROWS } else { UI_ROWS };
     let mut bytes = 0;
     let kib = |s| -> Result<u64> {
         str::from_utf8(s)?
@@ -146,7 +149,7 @@ fn parse_devices(raw: &[u8], cursor: usize, sys_block: &Path) -> Result<Report> 
         if index < cursor || report.next_cursor.is_some() {
             continue;
         }
-        if report.devices.len() == PAGE_ROWS {
+        if report.devices.len() == limit {
             report.next_cursor = Some(index);
             continue;
         }
@@ -169,7 +172,9 @@ fn parse_devices(raw: &[u8], cursor: usize, sys_block: &Path) -> Result<Report> 
                 None
             },
         };
-        bytes += serde_json::to_vec(&device)?.len() + 1;
+        if page.is_some() {
+            bytes += serde_json::to_vec(&device)?.len() + 1;
+        }
         if bytes > PAGE_BYTES && !report.devices.is_empty() {
             report.next_cursor = Some(index);
         } else {
@@ -209,7 +214,7 @@ fn counters(file: &mut File) -> Result<Counters> {
     Ok(counts)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct Paging {
     page_bytes: u64,
     in_pages: Option<u64>,
@@ -217,7 +222,7 @@ struct Paging {
     interval: Option<Interval>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct Interval {
     elapsed_seconds: f64,
     in_bytes_per_second: Option<f64>,
@@ -274,6 +279,106 @@ fn paging(sample: bool) -> Result<Option<Paging>> {
     }))
 }
 
+fn write_ui(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    writeln!(out, "BEGIN\tswap")?;
+    writeln!(
+        out,
+        "R\t0\tswap_capacity\t{}\t{}\t{}",
+        report.device_count, report.used_bytes, report.total_bytes
+    )?;
+    let current = report.paging.as_ref();
+    let interval = current.and_then(|sample| sample.interval);
+    let number = |value: Option<u64>| value.map_or_else(String::new, |n| n.to_string());
+    let speed = |value: Option<f64>| value.map_or_else(String::new, |n| format!("{n:.0}"));
+    writeln!(
+        out,
+        "R\t1\tswap_paging\t\t{}\t{}\t\t{}\t{}",
+        speed(interval.and_then(|sample| sample.in_bytes_per_second)),
+        speed(interval.and_then(|sample| sample.out_bytes_per_second)),
+        number(current.and_then(|sample| sample.in_pages)),
+        number(current.and_then(|sample| sample.out_pages)),
+    )?;
+    for (index, device) in report.devices.iter().enumerate() {
+        let kind = if device.zram.is_some() {
+            "zram"
+        } else {
+            device.kind
+        };
+        write!(
+            out,
+            "R\t{}\tswap_device\t{}\t{}\t{}\t{kind}\t{}",
+            index + 2,
+            super::clean(&device.path),
+            device.used_bytes,
+            device.size_bytes,
+            device.priority,
+        )?;
+        if let Some(zram) = &device.zram {
+            let ratio = zram
+                .original_to_allocated_ratio
+                .map_or_else(String::new, |v| format!("{v:.2}"));
+            write!(
+                out,
+                "\t{}\t{}\t{}\t{}\t{ratio}",
+                super::clean(zram.algorithm.as_deref().unwrap_or_default()),
+                number(zram.original_bytes),
+                number(zram.compressed_bytes),
+                number(zram.allocated_ram_bytes),
+            )?;
+        }
+        writeln!(out)?;
+    }
+    writeln!(out, "END")
+}
+
+pub(super) fn run_ui(watch: bool) -> Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut previous: Option<(Instant, Paging)> = None;
+    loop {
+        match fs::read("/proc/swaps")
+            .map_err(anyhow::Error::from)
+            .and_then(|raw| parse_devices(&raw, None, Path::new("/sys/dev/block")))
+        {
+            Ok(mut report) => {
+                let now = Instant::now();
+                report.paging = paging(false).ok().flatten().map(|mut current| {
+                    if let Some((last, before)) = previous {
+                        let elapsed_seconds = now.duration_since(last).as_secs_f64();
+                        current.interval = Some(Interval {
+                            elapsed_seconds,
+                            in_bytes_per_second: rate(
+                                before.in_pages,
+                                current.in_pages,
+                                current.page_bytes,
+                                elapsed_seconds,
+                            ),
+                            out_bytes_per_second: rate(
+                                before.out_pages,
+                                current.out_pages,
+                                current.page_bytes,
+                                elapsed_seconds,
+                            ),
+                        });
+                    }
+                    current
+                });
+                previous = report.paging.map(|current| (now, current));
+                write_ui(&mut out, &report)?;
+            }
+            Err(error) if watch => {
+                previous = None;
+                writeln!(out, "ERR\t{}", super::clean(&error.to_string()))?;
+            }
+            Err(error) => return Err(error),
+        }
+        out.flush()?;
+        if !watch {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
     let json = args.last().is_some_and(|s| s == "--json");
     let args = &args[..args.len() - usize::from(json)];
@@ -290,7 +395,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     let swap = paging(sample)?;
     let mut report = parse_devices(
         &fs::read("/proc/swaps")?,
-        cursor,
+        Some(cursor),
         Path::new("/sys/dev/block"),
     )?;
     report.paging = swap;
@@ -365,17 +470,19 @@ mod tests {
             input.extend_from_slice(format!("/dev/test{n}\tpartition 64 3 55\n").as_bytes());
         }
         let sys = tempfile::tempdir()?;
-        let first = parse_devices(&input, 0, sys.path())?;
+        let first = parse_devices(&input, Some(0), sys.path())?;
         assert_eq!((first.device_count, first.next_cursor), (9, Some(8)));
         assert_eq!(first.devices[0].path, "/var/a b\\swap");
         assert_eq!(first.devices[0].priority, -2);
-        let last = parse_devices(&input, 8, sys.path())?;
+        let last = parse_devices(&input, Some(8), sys.path())?;
         assert_eq!(last.devices[0].used_bytes, 3 * 1024);
         assert_eq!(last.total_bytes, 640 * 1024);
         assert_eq!(last.used_bytes, 41 * 1024);
         assert_eq!(last.next_cursor, None);
-        assert!(parse_devices(&input, 10, sys.path()).is_err());
-        assert_eq!(parse_devices(HEADER, 0, sys.path())?.device_count, 0);
+        assert!(parse_devices(&input, Some(10), sys.path()).is_err());
+        assert_eq!(parse_devices(HEADER, Some(0), sys.path())?.device_count, 0);
+        let overview = parse_devices(&input, None, sys.path())?;
+        assert_eq!((overview.devices.len(), overview.next_cursor), (9, None));
         Ok(())
     }
 

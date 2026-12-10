@@ -180,7 +180,10 @@ unsigned character_view_wait(uint64_t now,unsigned idle_ms) {
   return view.due-now < idle_ms ? (unsigned)(view.due-now) : idle_ms;
 }
 
-static struct ControlRect input_box(int w) { return (struct ControlRect){12,10,w-24,38}; }
+static struct ControlRect copy_box(int w) { return control_quick_button(w-52,11); }
+static struct ControlRect input_box(int w) {
+  return (struct ControlRect){12,10,copy_box(w).x-20,38};
+}
 bool character_view_input_hit(int x,int y,int w) { return control_contains(input_box(w),x,y); }
 static void group_boxes(int w,struct ControlRect boxes[GROUPS]) {
   int widths[GROUPS], needed = 0;
@@ -196,7 +199,6 @@ static void group_boxes(int w,struct ControlRect boxes[GROUPS]) {
     x = right;
   }
 }
-static struct ControlRect copy_box(int w,int h) { return (struct ControlRect){w-52,h-45,38,36}; }
 struct Grid { int cols, rows; };
 static struct Grid grid(int w,int h) {
   return (struct Grid){(w-42)/CELL,(h-GRID_TOP-FOOT)/CELL};
@@ -240,7 +242,7 @@ void character_view_draw(int w,int h) {
   bool focused = window_focus() == WIN_CHARACTERS && view.field == SEARCH;
   control_field(input.x,input.y,input.w,input.h,focused);
   linux_icon(IC_SEARCH,input.x+8,input.y+8,21,DIM,0);
-  input_draw_line(input.x+37,input.y+10,w-20,view.query,tr(T_characters_search),focused);
+  input_draw_line(input.x+37,input.y+10,input.x+input.w-8,view.query,tr(T_characters_search),focused);
   if (h < GRID_TOP) return;
   struct ControlRect boxes[GROUPS];
   group_boxes(w,boxes);
@@ -263,6 +265,7 @@ void character_view_draw(int w,int h) {
   }
   struct Grid g = grid(w,h);
   if (g.cols < 1 || g.rows < 1) return;
+  control_icon_action(copy_box(w),IC_COPY,T_clipboard_copy,false);
   struct ScrollBar bar = grid_bar(w,h);
   if (view.top > bar.last) view.top = bar.last;
   size_t at = view.top*(size_t)g.cols;
@@ -275,11 +278,10 @@ void character_view_draw(int w,int h) {
   scroll_bar_draw(bar,&view.scroll);
   const struct Character *item = &view.rows[view.selected];
   rect(12,h-FOOT,w-24,1,LINE);
-  label(16,h-64,item->code,INK,1,w-58);
+  label(16,h-64,item->code,INK,1,w-16);
   if (view.copied)
-    label(30+text_width(item->code),h-64,tr(T_characters_copied),ACCENT,1,w-58);
-  wrap(16,h-44,w-58,*item->name ? item->name : tr(T_characters_unnamed),h-44,h-6,INK);
-  control_icon_action(copy_box(w,h),IC_COPY,T_clipboard_copy,false);
+    label(30+text_width(item->code),h-64,tr(T_characters_copied),ACCENT,1,w-16);
+  wrap(16,h-44,w-16,*item->name ? item->name : tr(T_characters_unnamed),h-44,h-6,INK);
 }
 
 void character_view_tap(int x,int y,int w,int h) {
@@ -292,7 +294,7 @@ void character_view_tap(int x,int y,int w,int h) {
     return;
   }
   if (!view.count) return;
-  if (control_contains(copy_box(w,h),x,y)) { copy_selected(); return; }
+  if (control_contains(copy_box(w),x,y)) { copy_selected(); return; }
   if (scroll_bar_press(grid_bar(w,h),&view.scroll,x,y,hal.millis(),&view.top)) { desktop_invalidate(); return; }
   struct Grid g = grid(w,h);
   if (x < 12 || y < GRID_TOP || g.cols < 1 || g.rows < 1) return;

@@ -11,6 +11,8 @@ static unsigned lookup[SH][SW], entry_count, direct, linear, samples;
 static uint32_t fill[MAX_TARGET * MAX_TARGET];
 static unsigned source_x[MAX_TARGET], source_y[MAX_TARGET];
 
+bool graphics_supports_color_filters(void) { return true; }
+bool graphics_supports_warmth(void) { return true; }
 const struct EdgePixel *linux_edges(unsigned *n) { *n = entry_count; return entries; }
 bool linux_edge_visible(unsigned i) {
   ++linear;
@@ -20,6 +22,14 @@ const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) {
   assert(x < SW && y < SH);
   ++direct;
   return lookup[y][x] ? entries + lookup[y][x] - 1 : NULL;
+}
+bool linux_visit_edge_rect(unsigned x,unsigned y,unsigned right,unsigned bottom,
+                           EdgeVisitor visit,void *context) {
+  for (; y < bottom; ++y) for (unsigned px=x; px < right; ++px) {
+    const struct EdgePixel *edge = linux_edge_at(px,y);
+    if (edge && !visit(edge,context)) return false;
+  }
+  return true;
 }
 uint32_t linux_resolve_pixel(unsigned x, unsigned y, uint32_t raw) {
   return (raw ^ (x * 16513u + y * 74511u)) & 0xffffff;
@@ -109,13 +119,27 @@ static void check_patch_collection(void) {
   }
   assert(slot == count && count >= 2);
   assert(!collect_gpu_edges(&frame,patches,count-1));
+  frame.x = 7; frame.y = 19; frame.w = frame.h = 64;
+  struct Region crop = graphics_source_bounds(&frame);
+  assert(crop.w*crop.h < entry_count);
+  count = collect_gpu_edges(&frame,patches,SW*SH);
+  slot = 0;
+  for (unsigned y=crop.y; y<crop.y+crop.h; ++y) for (unsigned x=crop.x; x<crop.x+crop.w; ++x) {
+    const struct EdgePixel *edge = linux_edge_at(x,y);
+    if (!edge) continue;
+    assert(slot < count && patches[slot].position == ((uint32_t)x | (uint32_t)y<<16));
+    uint32_t colors[4];
+    linux_edge_colors(edge,colors);
+    assert(!memcmp(colors,patches[slot++].rgb,sizeof colors));
+  }
+  assert(slot == count && count >= MIN_GPU_EDGE_PATCHES);
   frame.w = frame.h = 16;
   assert(!collect_gpu_edges(&frame,patches,SW*SH));
 }
 
 int main(void) {
   for (unsigned y=0; y<SH; ++y) for (unsigned x=0; x<SW; ++x) {
-    if ((x+2*y)%3) continue;
+    if ((x+2*y)%3 == 1) continue;
     struct EdgePixel *edge = &entries[entry_count++];
     *edge = (struct EdgePixel){x,y,0,{0x3979c7,0xfc2764,0x318f49,0x1c2778}};
     if ((x+y)%11) lookup[y][x] = entry_count;

@@ -382,6 +382,25 @@ impl Desktop {
         }
         Ok(())
     }
+
+    pub(crate) fn move_dock_pin(&mut self, id: &str, anchor: &str, after: bool) -> Result<()> {
+        ensure!(id != anchor, crate::fault("app_error"));
+        let locate = |name: &str| {
+            self.apps
+                .get(name)
+                .filter(|package| package.installed)
+                .and_then(|_| self.dock_apps.iter().position(|pinned| pinned == name))
+                .ok_or_else(|| crate::fault("app_error"))
+        };
+        let source = locate(id)?;
+        let target = locate(anchor)?;
+        let destination = target - usize::from(source < target) + usize::from(after);
+        if source != destination {
+            let pinned = self.dock_apps.remove(source);
+            self.dock_apps.insert(destination, pinned);
+        }
+        Ok(())
+    }
 }
 impl Package {
     pub fn display(&self, f: &Field) -> String {

@@ -1,7 +1,9 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "collection.h"
 #include "files-view.h"
 #include "hardware-view.h"
+#include "hotplug.h"
+#include "input-text.h"
 #include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
@@ -9,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,8 +21,8 @@
 #include <unistd.h>
 
 enum { BUS, IDENTIFIER, NAME, REVISION, FIRMWARE, DRIVER, DRIVER_VERSION, FIELDS };
-enum { TOP = 78, ROW = 46, FOOT = 46, READ_CHUNK = 8192 };
-struct Device { char *field[FIELDS]; bool seen; };
+enum { TOP = 78, ROW = 46, FOOT = 46, READ_CHUNK = 8192, HOTPLUG_DELAY_MS = 220 };
+struct Device { char *field[FIELDS]; bool seen, graphics_adapter; };
 struct BusGroup {
   size_t first, count;
   unsigned rank;
@@ -34,19 +37,28 @@ static struct Snapshot shown;
 static char *partial;
 static size_t partial_size, partial_capacity;
 static int channel = -1, last_h, detail_offset, detail_height;
+static int hotplug_fd = -1;
+static uint64_t rescan_at;
+static bool watching;
 static pid_t child;
 static bool visible, discard, failed, detail, sidebar_focus, explicit_choice;
 static bool exporting, export_failed;
 static char report_path[PATH_MAX];
 static size_t report_size;
 static size_t selected, active_bus, nav_top, device_top;
+static struct HardwareSearch {
+  bool open, focused, failed;
+  char text[DESKTOP_EDIT_BYTES], phrase[DESKTOP_EDIT_BYTES];
+  size_t *matches, count, capacity;
+} search;
 enum HardwarePane { HW_NONE, HW_CATEGORIES, HW_DEVICES, HW_DETAILS, HW_PANES };
 static enum HardwarePane dragging;
 static struct ScrollBarInput pane_input[HW_PANES];
+static void reveal_category(int h);
 
 /* 依核心回報的分類命名。未登錄的新匯流排仍保有獨立分類。 */
 static const struct { const char *bus; unsigned title; } bus_labels[] = {
-  {"system",T_hw_board}, {"cpu",T_hw_processors}, {"memory",T_hw_memory},
+  {"system",T_hw_board}, {"cpu",T_hw_processors}, {"gpu",T_gpu_devices}, {"memory",T_hw_memory},
   {"soc",T_hw_soc}, {"block",T_hw_storage}, {"scsi",T_hw_scsi}, {"mmc",T_hw_mmc}, {"nvme",T_hw_nvme},
   {"net",T_io_interfaces}, {"drm",T_hw_display}, {"graphics",T_hw_graphics}, {"sound",T_hw_audio},
   {"video4linux",T_hw_video}, {"media",T_hw_media},
@@ -78,6 +90,108 @@ static void close_channel(void) {
     close(channel);
   channel = -1;
 }
+static const char *device_category(const struct Device *device) {
+  return device->graphics_adapter ? "gpu" : device->field[BUS];
+}
+
+static size_t first_device(void) {
+  return active_bus ? shown.groups[active_bus - 1].first : 0;
+}
+static size_t category_count(void) {
+  return active_bus ? shown.groups[active_bus - 1].count : shown.count;
+}
+static size_t list_count(void) { return *search.phrase ? search.count : category_count(); }
+static size_t list_device(size_t position) {
+  return *search.phrase ? search.matches[position] : first_device() + position;
+}
+static size_t list_position(void) {
+  if (!*search.phrase) return selected - first_device();
+  for (size_t i = 0; i < search.count; ++i)
+    if (search.matches[i] == selected) return i;
+  return 0;
+}
+static void set_position(size_t position) {
+  if (position < list_count()) selected = list_device(position);
+}
+
+static bool device_matches(const struct Device *device) {
+  for (int field = 0; field < FIELDS; ++field)
+    if (strcasestr(device->field[field],search.phrase)) return true;
+  return false;
+}
+
+/* 索引指向既有裝置列。串流每批增補後重建，保留仍可見的選取。 */
+static void rebuild_matches(void) {
+  search.count = 0;
+  search.failed = false;
+  if (!*search.phrase) return;
+  if (shown.count > search.capacity) {
+    size_t *matches = realloc(search.matches,shown.count * sizeof *matches);
+    if (!matches) { search.failed = true; detail = false; return; }
+    search.matches = matches;
+    search.capacity = shown.count;
+  }
+  bool found = false;
+  size_t first = first_device(), end = first + category_count();
+  for (size_t i = first; i < end; ++i) {
+    if (!device_matches(&shown.rows[i])) continue;
+    search.matches[search.count++] = i;
+    if (i == selected) found = true;
+  }
+  if (!found) {
+    set_position(0);
+    detail = false;
+    detail_offset = detail_height = 0;
+    device_top = 0;
+  }
+}
+
+static void update_search(void) {
+  const char *space = " \t\r\n\v\f";
+  const char *text = search.text + strspn(search.text,space);
+  size_t len = strlen(text);
+  while (len && strchr(space,text[len-1])) --len;
+  if (strlen(search.phrase) == len && !memcmp(search.phrase,text,len)) return;
+  memcpy(search.phrase,text,len);
+  search.phrase[len] = 0;
+  device_top = 0;
+  rebuild_matches();
+  set_position(0);
+  scroll_bar_show(&pane_input[HW_DEVICES],hal.millis());
+  desktop_invalidate();
+}
+
+char *hardware_search_editor(void) { return search.focused ? search.text : NULL; }
+
+void hardware_find(void) {
+  if (!search.open) {
+    active_bus = 0;
+    device_top = 0;
+    explicit_choice = true;
+    reveal_category(last_h);
+  }
+  search.open = search.focused = true;
+  sidebar_focus = detail = false;
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+void hardware_accept_search(void) {
+  update_search();
+  if (search.focused && window_focus() == WIN_HARDWARE) desktop_discard_input();
+  search.focused = false;
+  desktop_invalidate();
+}
+
+static void close_search(void) {
+  if (!search.open) return;
+  search.open = false;
+  search.text[0] = 0;
+  hardware_accept_search();
+  free(search.matches);
+  search.matches = NULL;
+  search.capacity = 0;
+}
 
 /* 每列擁有自己的字串，後續增補驅動、韌體時不會使其他列的指標失效。 */
 static bool device_event(char *line) {
@@ -90,30 +204,38 @@ static bool device_event(char *line) {
     *tab = 0;
     d.field[f] = tab + 1;
   }
-  if (!*line || !*d.field[IDENTIFIER] || strchr(d.field[DRIVER_VERSION], '\t'))
+  if (!*line || !*d.field[IDENTIFIER])
     return false;
+  char *category = strchr(d.field[DRIVER_VERSION], '\t');
+  if (category) {
+    *category++ = 0;
+    if (strcmp(category, "gpu")) return false;
+    d.graphics_adapter = true;
+  }
   if (!strcmp(line, "bus") && !strcmp(d.field[IDENTIFIER], "id") &&
       !strcmp(d.field[NAME], "name")) {
     free(line);
     return true;
   }
-  unsigned rank = bus_rank(line);
+  const char *group = device_category(&d);
+  unsigned rank = bus_rank(group);
   size_t g = 0;
   for (; g < shown.group_count; ++g) {
-    const char *bus = shown.rows[shown.groups[g].first].field[BUS];
-    if (!strcmp(line, bus))
+    const char *bus = device_category(&shown.rows[shown.groups[g].first]);
+    if (!strcmp(group, bus))
       break;
     unsigned other = shown.groups[g].rank;
-    if (rank < other || (rank == other && strcmp(line, bus) < 0))
+    if (rank < other || (rank == other && strcmp(group, bus) < 0))
       break;
   }
   bool existing = g < shown.group_count &&
-                  !strcmp(line, shown.rows[shown.groups[g].first].field[BUS]);
+                  !strcmp(group, device_category(&shown.rows[shown.groups[g].first]));
   size_t pos = g < shown.group_count ? shown.groups[g].first : shown.count;
   if (existing) {
     size_t end = pos + shown.groups[g].count;
     for (; pos < end; ++pos)
-      if (!strcmp(d.field[IDENTIFIER], shown.rows[pos].field[IDENTIFIER])) {
+      if (!strcmp(d.field[BUS], shown.rows[pos].field[BUS]) &&
+          !strcmp(d.field[IDENTIFIER], shown.rows[pos].field[IDENTIFIER])) {
         free(shown.rows[pos].field[0]);
         shown.rows[pos] = d;
         return true;
@@ -193,6 +315,7 @@ static bool consume(const char *p, size_t n) {
   if (pos) {
     partial_size -= pos;
     memmove(partial, partial + pos, partial_size);
+    rebuild_matches();
     desktop_invalidate();
   }
   return true;
@@ -235,6 +358,7 @@ static void finish_devices(void) {
     detail = false;
     detail_offset = 0;
   }
+  rebuild_matches();
 }
 static bool start_query(char *const args[]) {
   child = monitor_start_cli(args, &channel);
@@ -251,13 +375,66 @@ static bool start_query(char *const args[]) {
 
 static void refresh(void) {
   if (child > 0) return;
+  rescan_at = 0;
   exporting = false;
   partial_size = 0;
   for (size_t i=0; i<shown.count; ++i) shown.rows[i].seen=false;
-  char *args[] = {"agenticos-monitor", "hardware", "--ui-events", NULL};
+  char *args[] = {"agenticos-monitor", "hardware", "--ui-categories", NULL};
   failed = !start_query(args);
   desktop_invalidate();
 }
+
+static bool inventory_event(const char *message,size_t bytes) {
+  static const char devices[] = "/devices/";
+  const char *end = memchr(message,0,bytes);
+  if (!end) return false;
+  const char *at = memchr(message,'@',(size_t)(end-message));
+  if (!at || strncmp(at+1,devices,sizeof devices-1)) return false;
+  const char *path = at + sizeof devices;
+  // 多數虛擬裝置，例如暫時的網路介面，沒有硬體清單項目。
+  if (!strncmp(path,"virtual/",8) && strncmp(path+8,"power_supply/",13) &&
+      strncmp(path+8,"soc/",4) && strncmp(path+8,"kgsl/",5)) return false;
+  static const char *const actions[] = {"add","remove","bind","unbind","move","online","offline"};
+  for (size_t i = 0; i < sizeof actions / sizeof *actions; ++i)
+    if ((size_t)(at-message) == strlen(actions[i]) && !memcmp(message,actions[i],(size_t)(at-message)))
+      return true;
+  return false;
+}
+
+static void stop_watching(void) {
+  if (hotplug_fd >= 0) close(hotplug_fd);
+  hotplug_fd = -1;
+  rescan_at = 0;
+  watching = false;
+}
+
+int hardware_event_fd(bool exposed,uint64_t now) {
+  if (visible && exposed && !watching) {
+    hotplug_fd = linux_hotplug_open();
+    watching = true;
+    rescan_at = now + HOTPLUG_DELAY_MS;
+  } else if (watching && !exposed) stop_watching();
+  return hotplug_fd;
+}
+
+unsigned hardware_event_wait(uint64_t now,unsigned limit) {
+  if (!rescan_at || child > 0) return limit;
+  if (rescan_at <= now) return 0;
+  return rescan_at-now < limit ? (unsigned)(rescan_at-now) : limit;
+}
+
+void hardware_event_poll(uint64_t now,short events) {
+  if (hotplug_fd >= 0 && (events & (POLLIN|POLLERR)) &&
+      linux_hotplug_changed(hotplug_fd,inventory_event) && !rescan_at)
+    rescan_at = now + HOTPLUG_DELAY_MS;
+  if (hotplug_fd >= 0 && (events & (POLLHUP|POLLNVAL))) {
+    close(hotplug_fd);
+    hotplug_fd = -1;
+  }
+  if (rescan_at && now >= rescan_at) refresh();
+}
+
+int hardware_query_fd(void) { return channel; }
 
 static void export_report(void) {
   if (child > 0) return;
@@ -277,6 +454,7 @@ void hardware_open(void) {
   if (visible) return;
   visible = true;
   uint64_t now = hal.millis();
+  hardware_event_fd(true,now);
   scroll_bar_show(&pane_input[HW_CATEGORIES],now);
   scroll_bar_show(&pane_input[HW_DEVICES],now);
   refresh();
@@ -284,6 +462,8 @@ void hardware_open(void) {
 
 void hardware_close(void) {
   visible = false;
+  stop_watching();
+  close_search();
   close_channel();
   if (child > 0) {
     discard = true;
@@ -327,6 +507,7 @@ static void open_report_folder(void) {
 }
 
 void hardware_poll(void) {
+  if (search.open) update_search();
   if (child <= 0) return;
   /* 每次更新至多讀 64 KiB，裝置數量多時仍可操作其他視窗。 */
   for (int i = 0; channel >= 0 && i < 8; ++i) {
@@ -372,17 +553,9 @@ static int detail_page(int h) { return h > TOP + FOOT ? h - TOP - FOOT : 20; }
 static const char *field_value(const struct Device *d, int field) {
   return *d->field[field] ? d->field[field] : tr(T_hardware_unreported);
 }
-static size_t first_device(void) {
-  return active_bus ? shown.groups[active_bus - 1].first : 0;
-}
-static size_t list_count(void) {
-  return active_bus ? shown.groups[active_bus - 1].count : shown.count;
-}
-static size_t list_position(void) { return selected - first_device(); }
-static void set_position(size_t position) { selected = first_device() + position; }
 static const char *bus_name(size_t n) {
   if (!n) return tr(T_hardware_all);
-  const char *bus = shown.rows[shown.groups[n - 1].first].field[BUS];
+  const char *bus = device_category(&shown.rows[shown.groups[n - 1].first]);
   unsigned i = shown.groups[n - 1].rank;
   return i < sizeof bus_labels / sizeof *bus_labels ? tr(bus_labels[i].title) : bus;
 }
@@ -483,6 +656,7 @@ static void select_category(size_t index) {
   detail_offset = detail_height = 0;
   device_top = 0;
   explicit_choice = true;
+  rebuild_matches();
   scroll_bar_show(&pane_input[HW_DEVICES],hal.millis());
 }
 static void draw_sidebar(int w, int h) {
@@ -523,7 +697,7 @@ static void draw_detail(int left, int w, int h) {
   detail_height = y + detail_offset - TOP;
 }
 static void navigate(int direction, int h) {
-  if (!shown.count) return;
+  if (!list_count()) return;
   if (detail) {
     int step = detail_page(h);
     detail_offset = (int)scroll_step((size_t)detail_offset,
@@ -540,34 +714,64 @@ static void navigate(int direction, int h) {
 static struct ControlRect report_button(int right) {
   return control_quick_button(right-2*CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,10);
 }
+static struct ControlRect search_button(int right) {
+  return control_quick_button(right-3*CONTROL_QUICK_WIDTH-2*CONTROL_QUICK_GAP,10);
+}
+static struct ControlRect report_folder_button(int right) {
+  return control_quick_button(search_button(right).x-CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,10);
+}
+static int toolbar_left(int right) {
+  return (report_path[0] && !exporting ? report_folder_button(right) : search_button(right)).x;
+}
+static struct ControlRect search_field(int w) {
+  int left = sidebar_width(w)+14, right = toolbar_left(w-12)-8;
+  return (struct ControlRect){left,10,right-left,CONTROL_QUICK_HEIGHT};
+}
+bool hardware_focus_input(int x,int y,int w) {
+  if (!search.open || detail || !control_contains(search_field(w),x,y)) return false;
+  hardware_find();
+  return true;
+}
 static struct ControlRect refresh_button(int right) {
   return control_quick_button(right-CONTROL_QUICK_WIDTH,10);
 }
-static struct ControlRect report_folder_button(int right,int h) {
-  return control_quick_button(right-CONTROL_QUICK_WIDTH,h-FOOT+4);
-}
-
 void hardware_draw(int w, int h) {
   last_h = h;
+  if (h < 48) return;
   int side = sidebar_width(w), left = side + 14, right = w - 12;
   draw_sidebar(w,h);
   const char *state = child > 0 && !exporting ? tr(T_monitor_loading) :
       failed ? tr(shown.count ? T_monitor_stale : T_monitor_unavailable) : NULL;
-  struct ControlRect report = report_button(right);
+  struct ControlRect report = report_button(right), find = search_button(right);
+  int title_end = toolbar_left(right)-8;
   if (detail) {
-    control_detail_title(left, report.x - 34, shown.rows[selected].field[IDENTIFIER], T_back);
+    control_detail_title(left,title_end,shown.rows[selected].field[IDENTIFIER],T_back);
+  } else if (search.open) {
+    struct ControlRect field = search_field(w);
+    bool focused = search.focused && window_focus() == WIN_HARDWARE;
+    control_field(field.x,field.y,field.w,field.h,focused);
+    input_draw_line(field.x+9,field.y+9,field.x+field.w-9,
+                    search.text,tr(T_hardware_search),focused);
   } else if (shown.count) {
     char title[192];
     snprintf(title, sizeof title, "%s · %zu", bus_name(active_bus), list_count());
-    row_label(left, 4, report.x - left - 34, 42, title, INK, 2, false);
+    row_label(left,4,title_end-left,42,title,INK,2,false);
   }
+  bool searching = search.open && !detail;
+  control_icon_action(find,searching ? IC_CLOSE : IC_SEARCH,
+                      searching ? T_hardware_search_close : T_hardware_search,false);
+  if (report_path[0] && !exporting)
+    control_icon_action(report_folder_button(right),IC_FOLDER,T_plan_report_folder,false);
   if (child <= 0) {
     control_icon_action(report,IC_UPLOAD,T_hardware_export_all,false);
     control_icon_action(refresh_button(right),IC_RELOAD,T_hardware_refresh,false);
   }
-  if (child > 0 && !exporting) linux_activity(report.x - 29,16,ACCENT);
-  if (!shown.count) {
-    label(left, TOP + 12, state ? state : tr(T_hardware_empty), DIM, 1, right);
+  if (child > 0 && !exporting) linux_activity(right-26,16,ACCENT);
+  if (h < TOP+FOOT) return;
+  if (!list_count()) {
+    unsigned empty = search.failed ? T_monitor_unavailable :
+                     *search.phrase ? T_hardware_search_empty : T_hardware_empty;
+    label(left, TOP + 12, state ? state : tr(empty), DIM, 1, right);
   } else if (detail) {
     draw_detail(left, w, h);
     int limit = detail_height - detail_page(h);
@@ -593,7 +797,7 @@ void hardware_draw(int w, int h) {
       int y = row.y;
       card.y = row.y;
       list_view_row_draw(row,i==pos,i%2!=0);
-      const struct Device *d = &shown.rows[first_device() + i];
+      const struct Device *d = &shown.rows[list_device(i)];
       const char *name = *d->field[NAME] ? d->field[NAME] : d->field[IDENTIFIER];
       bool stacked = !id_column && strcmp(name, d->field[IDENTIFIER]);
       row_label(left + 9, y, id_x - left - 14, stacked ? card.h / 2 : card.h, name, INK, 1, false);
@@ -610,19 +814,25 @@ void hardware_draw(int w, int h) {
     linux_activity(left,y-3,ACCENT);
     label(left+26,y,tr(T_plan_report_saving),DIM,1,right);
   } else if (export_failed) label(left,y,tr(T_plan_report_failed),DIM,1,right);
-  else if (report_path[0]) {
-    struct ControlRect folder = report_folder_button(right,h);
-    control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
-    label(left,y,failed && shown.count ? tr(T_monitor_stale) : tr(T_conversation_export_saved),DIM,1,folder.x-8);
-  } else if (state && shown.count) label(left,y,state,DIM,1,right);
+  else if (report_path[0])
+    label(left,y,failed && shown.count ? tr(T_monitor_stale) : tr(T_conversation_export_saved),DIM,1,right);
+  else if (state && list_count()) label(left,y,state,DIM,1,right);
+  else if (*search.phrase && list_count() && !detail) {
+    char count[192];
+    snprintf(count,sizeof count,"%s · %zu",tr(T_hardware_search_matches),list_count());
+    row_label(left,h-FOOT,right-left,FOOT,count,DIM,1,false);
+  }
 }
 static void open_detail(void) {
+  hardware_accept_search();
   detail = true;
   detail_offset = detail_height = 0;
   scroll_bar_show(&pane_input[HW_DETAILS],hal.millis());
 }
 void hardware_tap(int x, int y, int w, int h) {
   int side = sidebar_width(w), left = side + 14, right = w - 12;
+  if (hardware_focus_input(x,y,w)) return;
+  if (search.focused) hardware_accept_search();
   if (shown.count) {
     enum HardwarePane pane = pane_at(x,w);
     size_t goal = pane_first(pane);
@@ -645,8 +855,11 @@ void hardware_tap(int x, int y, int w, int h) {
     if (y >= 5 && y < 48) {
       if (child <= 0 && control_contains(refresh_button(right),x,y)) refresh();
       else if (child <= 0 && control_contains(report_button(right),x,y)) export_report();
-    } else if (!exporting && report_path[0] && control_contains(report_folder_button(right,h),x,y)) {
-      open_report_folder();
+      else if (control_contains(search_button(right),x,y)) {
+        if (search.open && !detail) close_search();
+        else hardware_find();
+      } else if (!exporting && report_path[0] && control_contains(report_folder_button(right),x,y))
+        open_report_folder();
     } else if (!detail && shown.count) {
       int row = list_view_hit(device_list(w,h),x,y);
       if (row >= 0 && device_top+(size_t)row < list_count()) {
@@ -663,6 +876,7 @@ bool hardware_key(unsigned key, bool down) {
   if (!down) return true;
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) {
     if (detail) detail = false;
+    else if (search.open) close_search();
     else if (sidebar_focus) sidebar_focus = false;
     else window_close(WIN_HARDWARE);
   } else if (key == KEY_F5) refresh();
@@ -683,7 +897,7 @@ bool hardware_key(unsigned key, bool down) {
   } else if (key == KEY_PAGEDOWN || key == KEY_RIGHT) navigate(1,last_h);
   else if (key == KEY_PAGEUP || key == KEY_LEFT) navigate(-1,last_h);
   else if (detail && (key == KEY_DOWN || key == KEY_UP)) navigate(key == KEY_DOWN ? 1 : -1,last_h);
-  else if (!detail && shown.count) {
+  else if (!detail && list_count()) {
     size_t pos = list_position(), rows = device_visible(last_h);
     if (key == KEY_UP || key == KEY_DOWN) {
       if (pos < device_top || pos >= device_top+rows) pos = device_top;

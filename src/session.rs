@@ -443,7 +443,8 @@ impl Session {
         } else {
             self.publish_reply_resume()?;
             let t = self.store.desktop.active()?;
-            if let Some((run, preview)) = t.resumable_run().zip(t.incomplete_reply()) {
+            let run = t.resumable_run().or_else(|| t.parked_reply_run());
+            if let Some((run, preview)) = run.zip(t.incomplete_reply()) {
                 self.wire.send(REPLY_PREVIEW, &format!(
                     "{run}\t{}\t{}", u8::from(preview.truncated), preview.text
                 ))?;
@@ -477,7 +478,7 @@ impl Session {
         self.thread_page = position / self.thread_rows;
         self.open_thread_through((message > 0).then_some(message))?;
         self.threads()?;
-        if switched && !preserve_draft { self.wire.send(b'K', "")?; }
+        if switched && !preserve_draft { self.wire.send(b'K', "navigation")?; }
         Ok(())
     }
     fn publish_reply_resume(&mut self) -> Result<()> {
@@ -485,6 +486,7 @@ impl Session {
         let payload = thread
             .resumable_run()
             .map(|run| format!("{}\t{run}", thread.id))
+            .or_else(|| thread.parked_reply_run().map(|run| format!("{}\t{run}\tparked", thread.id)))
             .unwrap_or_default();
         self.wire.send(REPLY_RESUME, &payload)
     }
@@ -534,6 +536,8 @@ impl Session {
         self.open_thread()?;
         self.notifications_view()?;
         self.wire.send(CONVERSATION_EDIT, "ready")?;
+        self.wire.send(CONVERSATION_EDIT, "resume-search")?;
+        self.wire.send(CONVERSATION_EDIT, "reply-queue")?;
         self.threads()
     }
     fn sync_dock(&mut self) -> Result<()> {
@@ -770,7 +774,7 @@ impl Session {
         self.wire.send(
             b'[',
             &format!(
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t1",
                 self.plan_page + 1,
                 pages,
                 u8::from(
@@ -840,7 +844,7 @@ impl Session {
                     u8::from(p.can_resume_with_budget()),
                 ),
             )?;
-            let usage = match p.model_usage {
+            let usage = match &p.model_usage {
                 Some(usage) => usage.frame("usage-v1", &p.id),
                 None => format!("usage-v1\t{}\t-", p.id),
             };
@@ -876,19 +880,35 @@ impl Session {
         wire.send(PLAN_ORIGIN, &format!("{}\t{source}\t{copied_at}", plan.id))
     }
 
-    fn plan_range(&mut self, arg: &str) -> Result<()> {
+    fn plan_range(&mut self, arg: &str, search: bool) -> Result<()> {
         const ROWS: usize = 48;
         const GOAL_BYTES: usize = 224;
-        let Some((nonce, offset)) = arg.split_once('\t') else { return Ok(()) };
+        let mut fields = arg.splitn(4, '\t');
+        let (Some(nonce), Some(offset)) = (fields.next(), fields.next()) else { return Ok(()) };
         let (Ok(nonce @ 1..=u32::MAX), Ok(offset)) = (nonce.parse::<u32>(), offset.parse::<usize>()) else {
             return Ok(());
         };
+        let filter = match (search, fields.next(), fields.next()) {
+            (false, None, None) => None,
+            (true, Some(state), Some(query)) => {
+                let Ok(filter) = crate::plans::status::PlanFilter::new(query, state) else {
+                    return self.wire.send(b'[', &format!("f\t{nonce}"));
+                };
+                Some(filter)
+            }
+            _ => return Ok(()),
+        };
         let plans = &self.store.desktop.plans;
-        let first = offset.min(plans.len().saturating_sub(ROWS));
         let now = chrono::Utc::now().timestamp_millis();
+        let matched = filter.map(|filter| {
+            plans.iter().rev().filter(|plan| filter.matches(plan, now)).collect::<Vec<_>>()
+        });
+        let total = matched.as_ref().map_or(plans.len(), Vec::len);
+        let first = offset.min(total.saturating_sub(ROWS));
         // 以單一訊框提交，避免桌面的可捲動清單讀到混合了不同快照的列。
-        let mut payload = format!("r\t{nonce}\t{first}\t{}\n", plans.len());
-        for plan in plans.iter().rev().skip(first).take(ROWS) {
+        let mut payload = format!("r\t{nonce}\t{first}\t{total}\n");
+        for index in first..(first + ROWS).min(total) {
+            let plan = matched.as_ref().map_or_else(|| &plans[total-index-1], |matched| matched[index]);
             let retry = plan.retry_at(now)
                 .and_then(chrono::DateTime::from_timestamp_millis)
                 .map(|time| time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string());
@@ -1008,7 +1028,7 @@ impl Session {
         Ok(state)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     fn desktop_control(&mut self, value: &str) -> Result<()> {
         use crate::wire::DESKTOP_PLAN_CONTROL;
         let Some((nonce, args)) = value.split_once('\t') else { return Ok(()) };
@@ -1031,10 +1051,14 @@ impl Session {
             if !conversation_search::valid_id(id) {
                 return reply(&mut self.wire, "e");
             }
-            let Some(Ok(run)) = detail.map(uuid::Uuid::parse_str) else {
+            let Some(detail) = detail else {
                 return reply(&mut self.wire, "e");
             };
-            let pending = match self.prepare_reply_resume(id, &run.to_string()) {
+            let (run, open) = detail.strip_suffix("\topen").map_or((detail, false), |run| (run, true));
+            let Ok(run) = uuid::Uuid::parse_str(run) else {
+                return reply(&mut self.wire, "e");
+            };
+            let pending = match self.prepare_reply_resume(id, &run.to_string(), open) {
                 Ok(pending) => pending,
                 Err(error) => return reply(&mut self.wire, match status_code(&error) {
                     "reply_thread_changed" => "c",
@@ -1054,6 +1078,19 @@ impl Session {
                 self.wire.send(b'&', "")?;
             }
             return Ok(());
+        }
+        if matches!(action, "park-reply" | "restore-reply") {
+            let Some(run) = detail else { return reply(&mut self.wire, "e") };
+            return match self.set_reply_parked(id, run, action == "park-reply") {
+                Ok(true) => {
+                    reply(&mut self.wire, "s")?;
+                    if self.store.desktop.current == id { self.publish_reply_resume()?; }
+                    Ok(())
+                }
+                Ok(false) => reply(&mut self.wire, "t"),
+                Err(error) if status_code(&error) == "reply_busy" => reply(&mut self.wire, "b"),
+                Err(_) => reply(&mut self.wire, "e"),
+            };
         }
         let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
             return reply(&mut self.wire, "e");
@@ -1131,7 +1168,7 @@ impl Session {
             "answer" => return self.plan_answer(arg),
             "compare" => return self.plan_compare(arg),
             "export" => return self.export_plan(arg),
-            "range" => return self.plan_range(arg),
+            "range" | "search-range" => return self.plan_range(arg, op == "search-range"),
             "list" => {
                 self.plan_page = arg.parse().unwrap_or(0);
                 self.plan_selected.clear();
@@ -1323,7 +1360,16 @@ impl Session {
         let Some((thread, reference)) = tail.split_once('\t') else { return Ok(()) };
         #[cfg(target_os = "linux")]
         if self.tool_report.is_none() {
-            let started = if prefix == 'b' {
+            let started = if prefix == 'z' {
+                tool_log::audit_data(&self.store.desktop, thread, reference).ok()
+                    .is_some_and(|data| {
+                        let thread = thread.to_owned();
+                        self.start_tool_export(nonce, prefix, move |stop| {
+                            use crate::plans::report::{LocalReport, export_report};
+                            export_report(LocalReport::ToolAudit, &thread, &data, stop)
+                        })
+                    })
+            } else if prefix == 'b' {
                 reference.parse::<usize>().ok()
                     .and_then(|answer| tool_log::output_folder_data(&self.store.desktop, thread, answer).ok())
                     .is_some_and(|data| self.start_tool_export(nonce, prefix, move |stop| {
@@ -1503,24 +1549,16 @@ impl Session {
         };
         match event {
             PlanWorkerEvent::Sample(index, read) => {
-                if self.active_plan(&worker.id, worker.generation) {
-                    let (progress, notification) = self.store.update_background_plan(&worker.id, |d| {
-                        crate::plans::record_host_sample(
-                            d,
-                            &worker.id,
-                            worker.generation,
-                            index,
-                            read,
-                        )
-                    })?;
-                    if self.plan_selected == worker.id
-                        && let Some(progress) = progress
-                    {
-                        Self::plan_progress_frame(&mut self.wire, &worker.id, progress)?;
-                    }
-                    if notification {
-                        self.notification_added()?;
-                    }
+                let (progress, notification) = self.store.record_background_plan_sample(
+                    &worker.id, worker.generation, index, read,
+                )?;
+                if self.plan_selected == worker.id
+                    && let Some(progress) = progress
+                {
+                    Self::plan_progress_frame(&mut self.wire, &worker.id, progress)?;
+                }
+                if notification {
+                    self.notification_added()?;
                 }
             }
             PlanWorkerEvent::Finished(result, usage) => {
@@ -1738,28 +1776,50 @@ impl Session {
         }
         Ok(())
     }
-    fn prepare_reply_resume(&mut self, thread: &str, run: &str) -> Result<PendingReply> {
+    fn prepare_reply_resume(&mut self, thread: &str, run: &str, open: bool) -> Result<PendingReply> {
         if self.record_until.is_some() {
             return Err(fault("reply_busy"));
         }
-        let current = self.store.desktop.active()?;
-        ensure!(current.id == thread, fault("reply_thread_changed"));
-        ensure!(current.resumable_run() == Some(run), fault("reply_resume_stale"));
+        ensure!(open || self.store.desktop.current == thread, fault("reply_thread_changed"));
+        ensure!(self.store.desktop.threads.iter().any(|candidate| {
+            candidate.id == thread && candidate.resumable_run() == Some(run)
+        }), fault("reply_resume_stale"));
         self.require_reply_provider()?;
-        self.store.begin_reply_resume(thread, run)?.ok_or_else(|| fault("reply_resume_stale"))
+        let pending = self.store.begin_reply_resume(thread, run)?.ok_or_else(|| fault("reply_resume_stale"))?;
+        if open && let Err(error) = self.open_conversation_hit(&format!("{thread}\t0"), true) {
+            // 尚未開始模型回覆，原先的待接續紀錄仍保留在對話內。
+            self.store.discard_reply()?;
+            return Err(error);
+        }
+        Ok(pending)
     }
 
     fn resume_reply(&mut self, selection: &str) -> Result<()> {
+        if let Some((action @ ("park" | "restore"), target)) = selection.split_once('\t') {
+            if let Some((thread, run)) = target.split_once('\t')
+                && thread == self.store.desktop.current
+            {
+                self.set_reply_parked(thread, run, action == "park")?;
+            }
+            return self.publish_reply_resume();
+        }
         let Some((thread, run)) = selection.split_once('\t') else {
             return self.publish_reply_resume();
         };
-        match self.prepare_reply_resume(thread, run) {
+        match self.prepare_reply_resume(thread, run, false) {
             Ok(pending) => self.reply(pending),
             Err(error) if matches!(status_code(&error), "reply_thread_changed" | "reply_resume_stale" | "reply_busy") => {
                 self.publish_reply_resume()
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn set_reply_parked(&mut self, thread: &str, run: &str, parked: bool) -> Result<bool> {
+        ensure!(self.record_until.is_none(), fault("reply_busy"));
+        ensure!(conversation_search::valid_id(thread), "對話識別碼無效");
+        let run = uuid::Uuid::parse_str(run).context("執行識別碼無效")?;
+        self.store.set_reply_parked(thread, &run.to_string(), parked)
     }
     fn reply(&mut self, mut pending: PendingReply) -> Result<()> {
         let resumed = pending.is_resume();
@@ -2048,7 +2108,7 @@ impl Session {
         match *k {
             GLOBAL_MEMORY => self.manage_memory(v)?,
             MEMORY_PANEL => self.memory_panel(v)?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", test))]
             crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_control(v)?,
             HOME_APPEARANCE => {
                 let saved = match ConversationAppearance::parse(v) {
@@ -2071,6 +2131,9 @@ impl Session {
             TOOL_LOG if v.starts_with("x\t") => self.export_tool_result(&v[2..], 'x')?,
             TOOL_LOG if v.starts_with("a\t") => self.export_tool_result(&v[2..], 'a')?,
             TOOL_LOG if v.starts_with("b\t") => self.export_tool_result(&v[2..], 'b')?,
+            #[cfg(target_os = "linux")]
+            TOOL_LOG if v == "z\tprobe" => self.wire.send(TOOL_LOG, "z\tcapability")?,
+            TOOL_LOG if v.starts_with("z\t") => self.export_tool_result(&v[2..], 'z')?,
             TOOL_LOG => {
                 let page = if matches!(v.as_bytes(), [b'c' | b'p' | b'k', b'\t', ..]) {
                     crate::agent::tool_catalog_frame(
@@ -2151,13 +2214,17 @@ impl Session {
             }
             b'z' => {
                 let previous = self.store.desktop.current.clone();
+                let existed = self.native_provider && self.store.desktop.threads.iter().any(|t| t.id == *v);
                 self.store.update(|d| {
                     d.delete_thread(v);
                     Ok(())
                 })?;
+                if existed {
+                    self.wire.send(CONVERSATION_EDIT, &format!("draft-deleted\t{v}"))?;
+                }
                 if previous != self.store.desktop.current {
                     self.open_thread()?;
-                    self.wire.send(b'K', "")?;
+                    self.wire.send(b'K', "navigation")?;
                 }
                 self.threads()?;
             }
@@ -2174,7 +2241,7 @@ impl Session {
                     .position(|thread| thread.id == self.store.desktop.current).unwrap_or_default() / self.thread_rows;
                 self.open_thread()?;
                 self.threads()?;
-                self.wire.send(b'K', "")?;
+                self.wire.send(b'K', "navigation")?;
             }
             b'U' => open_url("https://chatgpt.com/settings/usage")?,
             b'g' => {
@@ -2189,6 +2256,7 @@ impl Session {
                 let mut measured = None;
                 let mut total = None;
                 let mut recalled = None;
+                let mut performance = None;
                 if let Some((serial, draft)) = v.strip_prefix("v1\t").and_then(|v| v.split_once('\t'))
                     && let Ok(serial) = serial.parse::<u32>()
                     && serial != 0
@@ -2202,14 +2270,17 @@ impl Session {
                     write!(report, "\tv1\t{serial}\t{}\t{}\t{}\t{}\t{}",
                            context.history_messages, context.retained_history_messages,
                            context.dialogue_bytes, context.budget_bytes, u8::from(context.draft_included))?;
-                    measured = thread.last_reply_usage.map(|usage| usage.frame("v1", serial));
+                    if let Some(usage) = &thread.last_reply_usage {
+                        measured = Some(usage.frame("v1", serial));
+                        performance = usage.inference.as_ref().and_then(|sample| sample.frame(serial));
+                    }
                     total = thread.conversation_usage().map(|usage| usage.frame("total-v1", serial));
                     if context.recalled_history_messages > 0 {
                         recalled = Some(format!("recall-v1\t{serial}\t{}", context.recalled_history_messages));
                     }
                 }
                 self.wire.send(b'g', &report)?;
-                for frame in [measured, total, recalled].into_iter().flatten() {
+                for frame in [measured, total, recalled, performance].into_iter().flatten() {
                     self.wire.send(PROMPT_USAGE, &frame)?;
                 }
             }
@@ -2279,8 +2350,10 @@ impl Session {
                     self.open_conversation_hit(selection, false)?;
                 } else if v == "chat-latest" {
                     self.open_thread()?;
-                } else if let Some(request) = v.strip_prefix("chats\t") {
-                    if let Some(results) = conversation_search::frame(&self.store.desktop.threads, request)? {
+                } else if let Some((mode @ ("chats" | "pending-chats"), request)) = v.split_once('\t') {
+                    if let Some(results) = conversation_search::frame(
+                        &self.store.desktop.threads, request, mode == "pending-chats",
+                    )? {
                         self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
                     }
                 } else if let Some(results) = quick_launch::search(&self.store.desktop, v) {
@@ -2330,8 +2403,14 @@ impl Session {
             crate::wire::APP_GAME => self.request_game_move(v)?,
             APP_DOCK => {
                 let (op, id) = v.split_once('\t').ok_or_else(|| fault("app_error"))?;
-                ensure!(matches!(op, "pin" | "unpin"), fault("app_error"));
-                self.store.update(|d| d.set_dock_pin(id, op == "pin"))?;
+                match op {
+                    "pin" | "unpin" => self.store.update(|d| d.set_dock_pin(id, op == "pin"))?,
+                    "before" | "after" => {
+                        let (id, anchor) = id.split_once('\t').ok_or_else(|| fault("app_error"))?;
+                        self.store.update(|d| d.move_dock_pin(id, anchor, op == "after"))?;
+                    }
+                    _ => return Err(fault("app_error")),
+                }
                 self.sync_dock()?;
             }
             b'W' => {
@@ -2471,6 +2550,7 @@ impl Session {
                             match export {
                                 'a' => "a\t",
                                 'b' => "b\t",
+                                'z' => "z\t",
                                 _ => "x\t",
                             }
                         } else {

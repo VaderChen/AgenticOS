@@ -78,7 +78,7 @@ static void finish(void) {
   print_view_draw(W,H);
 }
 static void start_action(void) {
-  print_view_tap(W-90,H-34,W,H);
+  print_view_tap(action_button(W).x+20,PRINT_TOOLS_Y+12,W,H);
   assert(view.confirm && !view.confirm_ok && !view.child);
   print_view_draw(W,H);
 }
@@ -99,7 +99,7 @@ int main(int argc,char **argv) {
   finish();
   assert(selected(PRINTERS)->preferred && !strcmp(selected(PRINTERS)->name,"QA-One"));
   assert(view.snapshot->count[JOBS]==0 && !view.history);
-  print_view_tap(30,H-30,W,H);
+  print_view_tap(choose_icon().x+12,PRINT_TOOLS_Y+12,W,H);
   assert(!strcmp(view.path,document));
 
   start_action();
@@ -124,7 +124,7 @@ int main(int argc,char **argv) {
   assert(view.history->count==1 && !strcmp(view.history->rows[0].name,cancelled));
   assert(view.history->rows[0].outcome==4 && view.history->rows[0].completed_at);
   assert(!action_enabled());
-  print_view_tap(W-90,H-34,W,H);
+  print_view_tap(action_button(W).x+20,PRINT_TOOLS_Y+12,W,H);
   assert(!view.confirm && !view.child);
   assert(print_view_key(KEY_F6,true,true) && view.page==JOBS);
   finish();
@@ -158,4 +158,5 @@ int main(int argc,char **argv) {
   window_close(WIN_PRINT);
   assert(!view.snapshot && !view.history && !*view.path && view.draft<0 && fcntl(staged,F_GETFD)==-1 && errno==EBADF);
   puts("文件預選、列印確認、記憶體草稿送印、取消與紀錄通過。");
+  return 0;
 }

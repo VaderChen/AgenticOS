@@ -1,16 +1,12 @@
 //! 終端機配置在桌面帳號的狀態目錄保存，工作資料夾以 Linux 原始位元組記錄。
+use super::layout_storage;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
-    env,
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
-    path::{Path, PathBuf},
+    os::unix::ffi::OsStrExt,
+    path::Path,
 };
 
 const TABS: usize = 8;
@@ -106,33 +102,6 @@ fn parse(mut bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
     })
 }
 
-fn location() -> Result<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?);
-    ensure!(home.is_absolute(), "個人資料夾路徑無效");
-    Ok(home.join(".local/state/agenticos/terminal-layout"))
-}
-
-fn load(path: &Path) -> Result<Option<Vec<u8>>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
-        "終端機配置的檔案權限不符"
-    );
-    let mut body = Vec::new();
-    file.take((LIMIT + 1) as u64).read_to_end(&mut body)?;
-    ensure!(body.len() <= LIMIT, "終端機配置過長");
-    Ok(Some(body))
-}
-
 fn save(path: &Path) -> Result<()> {
     let mut channel =
         super::open::desktop_channel(b'y', &[]).map_err(|(_, msg)| anyhow::anyhow!(msg))?;
@@ -146,14 +115,7 @@ fn save(path: &Path) -> Result<()> {
     channel.take((LIMIT + 1) as u64).read_to_end(&mut body)?;
     ensure!(body.len() <= LIMIT, "終端機配置過長");
     parse(&body, false)?;
-    let directory = path.parent().context("找不到配置資料夾")?;
-    fs::create_dir_all(directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(&body)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    File::open(directory)?.sync_all()?;
-    Ok(())
+    layout_storage::save(path, &body)
 }
 
 pub(super) fn run(args: &[String]) -> Result<()> {
@@ -163,7 +125,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let path = location()?;
+    let path = layout_storage::location("terminal-layout")?;
     match args.as_slice() {
         ["save"] | ["save", "--ui"] => {
             save(&path)?;
@@ -175,7 +137,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
         ["open"] | ["open", "--ui"] => {
             let ui = args.len() == 2;
-            let Some(body) = load(&path)? else {
+            let Some(body) = layout_storage::load(&path, LIMIT)? else {
                 if ui {
                     io::stdout().write_all(b"m")?;
                     return Ok(());
@@ -202,7 +164,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             }
         }
         ["show"] | ["show", "--json" | "--summary-json"] => {
-            let body = load(&path)?;
+            let body = layout_storage::load(&path, LIMIT)?;
             let summary = args.get(1) == Some(&"--summary-json");
             let layout = body
                 .as_deref()

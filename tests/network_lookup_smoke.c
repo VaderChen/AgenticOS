@@ -330,6 +330,57 @@ static void test_dns_configuration(int w, bool missing) {
   puts("DNS 設定頁開啟、背景讀取、重新整理及鍵盤返回通過。");
 }
 
+static void test_route_table(int w) {
+  struct ControlRect route = mode_button(w,ROUTE_MODE);
+  tap(route.x+12,route.y+12);
+  draw(NULL);
+  assert(occlusion_hint_box(WIN_WIFI,T_net_route_table).w == 40);
+  struct ControlRect button = table_button(w);
+  tap(button.x+12,button.y+12);
+  assert(lookup.mode == TABLE_MODE && lookup.pending && !network_lookup_editor());
+  settle();
+  assert(!lookup.error && !lookup.limited && lookup.count > 0);
+  assert(strstr(lookup.copied,"198.51.100.0/24 dev lo table 42") && strstr(lookup.copied,"metric 137"));
+  struct ControlRect ipv6 = family_button(true);
+  tap(ipv6.x+12,ipv6.y+12);
+  assert(lookup.routes_ipv6 && lookup.pending && !lookup.count);
+  settle();
+  assert(!lookup.error && !lookup.limited && lookup.count > 0);
+  bool custom = false;
+  for (size_t row=0; row<lookup.count; ++row)
+    if (strstr(lookup.rows[row],"blackhole 2001:db8:42::/64") && strstr(lookup.rows[row]," table 42 "))
+      custom = true;
+  assert(custom && !strstr(lookup.copied,"198.51.100."));
+  for (unsigned lang=0; lang<UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    draw(NULL);
+    assert(occlusion_hint_box(WIN_WIFI,T_clipboard_copy).w == 40);
+  }
+  desktop_set_language(1);
+  draw(getenv("AOS_ROUTE_TABLE_SCREENSHOT"));
+  shortcut(KEY_COPY);
+  char text[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(text) && !strcmp(text,lookup.copied));
+  press(KEY_F5);
+  assert(lookup.pending);
+  press(KEY_ESCAPE);
+  settle();
+  assert(!lookup.count && lookup.error == T_net_lookup_cancelled);
+  press(KEY_F5);
+  settle();
+  assert(!lookup.error && lookup.count > 0);
+  on_key(KEY_LEFT_SHIFT,true);
+  press(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(lookup.focus == TABLE_IPV4);
+  press(KEY_SPACE);
+  settle();
+  assert(!lookup.routes_ipv6 && !lookup.error && strstr(lookup.copied,"198.51.100.0/24"));
+  press(KEY_ESCAPE);
+  assert(lookup.mode == ROUTE_MODE && network_lookup_editor() && window_get(WIN_WIFI)->open);
+  puts("路由表通過 IPv4、IPv6、非主路由表、重新整理、取消、四語繪製及剪貼簿。");
+}
+
 int main(void) {
   assert(getuid() != 0 && linux_font_load("/fonts") >= 2);
   desktop_set_language(1);
@@ -354,6 +405,10 @@ int main(void) {
   }
   if (getenv("AOS_ROUTE_ONLY")) {
     test_local_route(w,window->min_w-4);
+    return 0;
+  }
+  if (getenv("AOS_ROUTE_TABLE_ONLY")) {
+    test_route_table(w);
     return 0;
   }
   if (getenv("AOS_TCP_ONLY")) {

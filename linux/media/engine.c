@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "protocol.h"
+#include "audio-route.h"
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <errno.h>
@@ -192,6 +193,8 @@ int main(void) {
   mpv_set_option_string(mpv,"idle","yes");
   mpv_set_option_string(mpv,"keep-open","yes");
   mpv_set_option_string(mpv,"vo","libmpv");
+  /* 系統合成器仍接收 BGR0。可用時以硬體解碼，再讀回既有畫格格式。 */
+  mpv_set_option_string(mpv,"hwdec","auto-copy");
   mpv_set_option_string(mpv,"tls-verify","yes");
   mpv_set_option_string(mpv,"sub-auto",remote ? "no" : "exact");
   mpv_set_option_string(mpv,"audio-file-auto","no");
@@ -203,12 +206,22 @@ int main(void) {
   mpv_set_option_string(mpv,"demuxer-max-bytes","16MiB");
   mpv_set_option_string(mpv,"demuxer-max-back-bytes","8MiB");
   const char *output = getenv("AGENTICOS_MEDIA_AUDIO");
+  struct AudioOutput preferred;
   if (output && !strcmp(output,"null")) mpv_set_option_string(mpv,"ao","null");
-  else if (!access("/opt/agenticos/voice/alsa.conf",R_OK)) {
+  else if (audio_output_selected(&preferred) && (preferred.card || preferred.device ||
+            access("/run/agenticos-audio-route",X_OK))) {
+    char device[64];
+    snprintf(device,sizeof device,"alsa/plughw:CARD=%s,DEV=%u",preferred.id,preferred.device);
+    mpv_set_option_string(mpv,"audio-device",device);
+  }
+  else if (!access("/run/agenticos-audio-route",X_OK) &&
+           !access("/opt/agenticos/voice/alsa.conf",R_OK)) {
     setenv("ALSA_CONFIG_PATH","/opt/agenticos/voice/alsa.conf",1);
     mpv_set_option_string(mpv,"audio-device","alsa/speaker");
   }
   if (mpv_initialize(mpv) < 0) goto done;
+  if (getenv("AGENTICOS_MEDIA_PROFILE"))
+    mpv_observe_property(mpv,2,"hwdec-current",MPV_FORMAT_STRING);
   mpv_render_param init[] = {{MPV_RENDER_PARAM_API_TYPE,(void *)MPV_RENDER_API_TYPE_SW},{0}};
   if (mpv_render_context_create(&render,mpv,init) < 0) goto done;
   const char *load[] = {"loadfile",source,"replace",NULL};
@@ -283,6 +296,10 @@ int main(void) {
           if (!analysis) set_legacy_visual(mpv,visual);
         }
         report_at = 0;
+      } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == 2) {
+        const mpv_event_property *property = event->data;
+        if (property->format == MPV_FORMAT_STRING && property->data)
+          fprintf(stderr,"media_hwdec=%s\n",*(char *const *)property->data);
       } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
         spectrum.at = 0;
       } else if (event->event_id == MPV_EVENT_END_FILE) {

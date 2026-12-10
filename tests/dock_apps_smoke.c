@@ -1,7 +1,10 @@
 /* 模擬主機的 Dock 封包，從正式的桌面輸入與畫布操作捷徑。 */
+#define _POSIX_C_SOURCE 200809L
 #undef NDEBUG
 #include "../linux/font.h"
 #include "../linux/collection.h"
+#include "../linux/desktop-open.h"
+#include "../linux/monitor-view.h"
 #include "../linux/screenshot.h"
 #include "../linux/shell-menu.h"
 #include "../linux/surface.h"
@@ -11,12 +14,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 static unsigned messages;
 static char sent_kind, sent_text[200];
+static bool simulate_dock_service;
+static const char dock_original[] = "list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n";
+static const char dock_reordered[] = "list\nsystem.solid\t3D 檢視器\nstudio.counter\t計數器\n";
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
 void occlusion_draw_scene(void);
@@ -26,6 +33,10 @@ void send_frame(char kind,const char *text) {
   ++messages;
   sent_kind = kind;
   snprintf(sent_text,sizeof sent_text,"%s",text);
+  if (simulate_dock_service && kind == APP_DOCK_FRAME) {
+    assert(!strcmp(text,"before\tsystem.solid\tstudio.counter"));
+    on_frame(APP_DOCK_FRAME,dock_reordered);
+  }
 }
 
 static void draw(const char *path) {
@@ -44,9 +55,81 @@ static void draw(const char *path) {
   assert(!fclose(file));
 }
 
-static void tap_app(unsigned index) {
+static int app_y(unsigned index) {
   int pitch = 54, start = (BODY-8*pitch-10)/2+5;
-  assert(linux_surface_tap(34,start+(5+(int)index)*pitch+pitch/2,WIDTH,BODY));
+  return start+(5+(int)index)*pitch+pitch/2;
+}
+static void tap_app(unsigned index) {
+  assert(linux_surface_tap(34,app_y(index),WIDTH,BODY));
+}
+static void drag_app(unsigned index,bool down,bool mouse) {
+  linux_pointer(34,app_y(index)+LINUX_STATUS_HEIGHT,down,mouse);
+}
+static void check_order(char *const args[],bool available,bool expected,char *output,size_t capacity) {
+  int fd, status;
+  pid_t child = desktop_start_helper("/opt/agenticos/agenticos",args,&fd,false);
+  assert(child > 0);
+  uint64_t deadline = hal.millis()+6000;
+  for (;;) {
+    pid_t exited = waitpid(child,&status,WNOHANG);
+    if (exited == child) break;
+    assert(!exited);
+    assert(hal.millis() < deadline);
+    struct pollfd waiters[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(waiters);
+    if (poll(waiters,DESKTOP_OPEN_FDS,20) >= 0)
+      desktop_open_poll(waiters,hal.millis(),available);
+  }
+  assert(WIFEXITED(status) && (!WEXITSTATUS(status)) == expected);
+  if (output) {
+    FILE *stream = fdopen(fd,"r");
+    assert(stream && fgets(output,(int)capacity,stream) && !fclose(stream));
+  } else close(fd);
+}
+static void check_reorder(void) {
+  unsigned before = messages;
+  drag_app(1,true,true);
+  drag_app(0,true,true);
+  assert(messages == before);
+  drag_app(0,false,true);
+  assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"before\tsystem.solid\tstudio.counter"));
+  on_frame(APP_DOCK_FRAME,dock_reordered);
+  before = messages;
+  drag_app(1,true,true);
+  drag_app(0,true,true);
+  assert(linux_surface_key(KEY_ESCAPE,true));
+  linux_surface_key(KEY_ESCAPE,false);
+  drag_app(0,false,true);
+  assert(messages == before);
+  drag_app(1,true,true);
+  linux_pointer(300,app_y(1)+LINUX_STATUS_HEIGHT,true,true);
+  linux_pointer(300,app_y(1)+LINUX_STATUS_HEIGHT,false,true);
+  assert(messages == before);
+  drag_app(1,true,false);
+  drag_app(0,true,false);
+  drag_app(0,false,false);
+  assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"before\tstudio.counter\tsystem.solid"));
+  on_frame(APP_DOCK_FRAME,dock_original);
+
+  if (getenv("AOS_DOCK_CLI_SMOKE")) {
+    desktop_open_start();
+    char output[DOCK_ORDER_REPLY];
+    char *status[] = {"agenticos","--dock","--json",NULL};
+    char *move[] = {"agenticos","--dock","move","system.solid","before","studio.counter",NULL};
+    check_order(status,true,true,output,sizeof output);
+    const char *counter = strstr(output,"\"id\":\"studio.counter\"");
+    const char *viewer = strstr(output,"\"id\":\"system.solid\"");
+    assert(counter && viewer && counter < viewer && strstr(output,"計數器"));
+    check_order(status,false,false,NULL,0);
+    simulate_dock_service = true;
+    check_order(move,true,true,NULL,0);
+    simulate_dock_service = false;
+    check_order(status,true,true,output,sizeof output);
+    counter = strstr(output,"\"id\":\"studio.counter\"");
+    viewer = strstr(output,"\"id\":\"system.solid\"");
+    assert(counter && viewer && viewer < counter && strstr(output,"3D 檢視器"));
+    on_frame(APP_DOCK_FRAME,dock_original);
+  }
 }
 
 static void minimize(enum WinId id) {
@@ -69,8 +152,8 @@ static void check_capture_over_dock(void) {
   window_close(WIN_DOCK);
   window_open(WIN_SCREENSHOT);
   const struct Window *shot = window_get(WIN_SCREENSHOT);
-  screenshot_tap(161,183,shot->w-4,shot->h-40);
-  screenshot_tap(75,26,shot->w-4,shot->h-40);
+  screenshot_tap(161,96,shot->w-4,shot->h-40);
+  screenshot_tap(32,26,shot->w-4,shot->h-40);
   assert(screenshot_overlay_hit(x,y,WIDTH,NULL));
   linux_pointer(x,72+LINUX_STATUS_HEIGHT,false,true);
   occlusion_draw_scene();
@@ -85,6 +168,17 @@ static void check_capture_over_dock(void) {
   linux_open_panel(WIN_DOCK);
 }
 
+static void check_horizontal_reorder(void) {
+  on_frame(APP_DOCK_FRAME,dock_original);
+  int first = (WIDTH-8*54-10)/2+5+5*54+27;
+  int y = 34+LINUX_STATUS_HEIGHT;
+  linux_pointer(first,y,true,false);
+  linux_pointer(first+54,y,true,false);
+  linux_pointer(first+54,y,false,false);
+  assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"after\tstudio.counter\tsystem.solid"));
+  on_frame(APP_DOCK_FRAME,"list\nsystem.solid\t3D 檢視器\n");
+}
+
 static void check_dock_placement(void) {
   struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
   assert(area.x > 0 && area.y == 0 && area.x+area.w == WIDTH && area.h == BODY);
@@ -97,7 +191,10 @@ static void check_dock_placement(void) {
     assert((area.y > 0) == (side == 1));
     assert((area.x+area.w < WIDTH) == (side == 2));
     assert((area.y+area.h < BODY) == (side == 3));
-    if (side == 1) check_capture_over_dock();
+    if (side == 1) {
+      check_horizontal_reorder();
+      check_capture_over_dock();
+    }
   }
   struct DockWorkspace old = area;
   const struct Window *w = window_get(WIN_DOCK);
@@ -145,6 +242,13 @@ int main(int argc,char **argv) {
   linux_surface_key(KEY_LEFT_CTRL,false);
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"pin\tstudio.counter"));
   on_frame(APP_DOCK_FRAME,"list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n");
+  linux_surface_key(KEY_LEFT_CTRL,true);
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  assert(linux_surface_key(KEY_RIGHT,true));
+  linux_surface_key(KEY_RIGHT,false);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  linux_surface_key(KEY_LEFT_CTRL,false);
+  assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"after\tstudio.counter\tsystem.solid"));
   draw(getenv("AOS_DOCK_CATALOG_SCREENSHOT"));
   occlusion_draw_scene();
   struct ControlRect unpin = occlusion_hint_box(WIN_APPS,T_app_dock_unpin);
@@ -153,9 +257,11 @@ int main(int argc,char **argv) {
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"unpin\tstudio.counter"));
   on_frame(APP_DOCK_FRAME,"list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n");
   window_close(WIN_APPS);
+  check_reorder();
   linux_window_scroll_hover(34,(BODY-8*54-10)/2+5+5*54+27);
   draw(getenv("AOS_DOCK_SCREENSHOT"));
-  tap_app(0);
+  drag_app(0,true,true);
+  drag_app(0,false,true);
   assert(sent_kind == 'L' && !strcmp(sent_text,"studio.counter"));
   on_frame('o',"計數器");
   on_frame(APP_DOCK_FRAME,"view\ta\tstudio.counter");
@@ -192,5 +298,5 @@ int main(int argc,char **argv) {
   // 六個捷徑加上翻頁，最後一個捷徑仍能從短邊開啟。
   assert(shell_dock_tap(211,short_h-30,short_w,short_h));
   assert(sent_kind == 'L' && !strcmp(sent_text,"f"));
-  puts("Dock 釘選、移除、開啟、視窗還原與縮窄排版的 Smoke 測試通過。");
+  puts("Dock 釘選、鍵盤與觸控重排、取消拖曳、CLI、視窗還原與縮窄排版通過。");
 }

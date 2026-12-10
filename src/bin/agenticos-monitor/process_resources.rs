@@ -1,16 +1,18 @@
 //! 活動監視器的逐頁輸出。每頁沿用 CLI 的讀值和程序身分核對。
 use super::{
     activity::{positive_pid, write_activity_counters},
-    scheduling,
+    cpu_cgroup, memory_cgroup, scheduling,
 };
 use agenticos::monitor::{
-    descriptors, process_gpu, process_limits, process_location, process_memory, sockets, threads,
-    unlinked_files,
+    cgroups, descriptors, namespaces, process_gpu, process_identity, process_limits, process_location,
+    process_maps, process_memory, sockets, threads, unlinked_files,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rustix::io::Errno;
+use serde::Serialize;
 use std::{
-    io::{self, Write},
+    fs::File,
+    io::{self, BufReader, Write},
     path::Path,
 };
 
@@ -31,9 +33,9 @@ fn cell(value: &str) -> String {
 }
 
 enum ResourceList {
-    Files,
+    Files { stamped: bool },
     DeletedFiles,
-    Sockets,
+    Sockets { extended: bool },
     Threads { stamped: bool },
 }
 
@@ -45,6 +47,43 @@ fn target_cell(target: &str, truncated: bool) -> String {
     target
 }
 
+fn socket_detail(
+    out: &mut impl Write,
+    row: &sockets::Entry,
+    namespace: Option<u64>,
+) -> io::Result<()> {
+    write!(out, "S\t{}\t{}\t", row.fd, row.inode)?;
+    if let Some(namespace) = namespace {
+        write!(out, "{namespace}")?;
+    }
+    let Some(details) = &row.details else {
+        return writeln!(out, "\t\t\t\t\t\t");
+    };
+    for queue in [details.rx_queue, details.tx_queue] {
+        write!(out, "\t")?;
+        if let Some(queue) = queue {
+            write!(out, "{queue}")?;
+        }
+    }
+    let local = details
+        .local
+        .map(|address| address.to_string())
+        .or_else(|| details.path.as_deref().map(cell))
+        .unwrap_or_default();
+    let remote = details
+        .remote
+        .filter(|address| address.port() != 0)
+        .map(|address| address.to_string())
+        .unwrap_or_default();
+    writeln!(
+        out,
+        "\t{}\t{}  {}\t{local}\t{remote}",
+        details.socket_type.unwrap_or_default(),
+        details.protocol.to_ascii_uppercase(),
+        details.state.to_ascii_uppercase()
+    )
+}
+
 fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Result<()> {
     let mut cursor = "0".to_owned();
     let mut count = 0;
@@ -52,12 +91,12 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
     let mut limited = false;
     for _ in 0..MAX_PAGES {
         let next = match list {
-            ResourceList::Files => {
-                let page = descriptors::read_page_for(pid, &cursor, Some(start))?;
+            ResourceList::Files { stamped } => {
+                let page = descriptors::read_page_with_ids(pid, &cursor, Some(start), stamped)?;
                 limited |= page.entries.len() > MAX_ROWS - count;
                 for row in page.entries.iter().take(MAX_ROWS - count) {
                     let target = target_cell(&row.target, row.truncated);
-                    writeln!(out, "R\t{}\t{target}\t", row.fd)?;
+                    writeln!(out, "R\t{}\t{target}\t{}", row.fd, row.target_id.as_deref().unwrap_or_default())?;
                     count += 1;
                 }
                 page.next_cursor
@@ -77,7 +116,7 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
                 }
                 page.next_cursor
             }
-            ResourceList::Sockets => {
+            ResourceList::Sockets { extended } => {
                 let page = sockets::read_page_for(pid, &cursor, Some(start), &|| Ok(()))?;
                 partial |= page.changed_fds > 0
                     || page.denied_fds > 0
@@ -85,7 +124,9 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
                     || !page.limited_tables.is_empty();
                 limited |= page.entries.len() > MAX_ROWS - count;
                 for row in page.entries.iter().take(MAX_ROWS - count) {
-                    if let Some(details) = &row.details {
+                    if extended {
+                        socket_detail(out, row, page.network_namespace)?;
+                    } else if let Some(details) = &row.details {
                         let protocol = details.protocol.to_ascii_uppercase();
                         let state = details.state.to_ascii_uppercase();
                         let endpoint =
@@ -184,6 +225,90 @@ fn write_locations(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+fn write_identity(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let pid = positive_pid(pid)?;
+    let dir = File::open(format!("/proc/{pid}"))?;
+    let report = process_identity::read_at(pid, &dir)?;
+    if start != report.start_ticks {
+        return Err(Errno::STALE).context("程序啟動時間已變更");
+    }
+    let spaces = namespaces::read_at(pid, &dir);
+    let uid = report.uid.context("缺少 UID")?;
+    let gid = report.gid.context("缺少 GID")?;
+    writeln!(out, "G\tids")?;
+    for (key, user, group) in [
+        ("effective", uid.effective, gid.effective),
+        ("real", uid.real, gid.real),
+        ("saved", uid.saved, gid.saved),
+        ("filesystem", uid.filesystem, gid.filesystem),
+    ] {
+        writeln!(out, "K\t{key}\t{user} / {group}")?;
+    }
+    write!(out, "K\tgroups\t")?;
+    if let Some(groups) = report.supplementary_groups {
+        let mut written = 0;
+        if groups.is_empty() {
+            write!(out, "none")?;
+        }
+        for group in groups {
+            let group = group.to_string();
+            let separator = if written == 0 { "" } else { ", " };
+            let width = separator.len() + group.len();
+            if written + width > CELL_BYTES {
+                write!(out, "…")?;
+                break;
+            }
+            write!(out, "{separator}{group}")?;
+            written += width;
+        }
+    }
+    writeln!(out, "\nG\tsandbox")?;
+    let flag = report
+        .no_new_privs
+        .map(|enabled| if enabled { "1" } else { "0" });
+    let number = |number: Option<u32>| number.map(|n| n.to_string()).unwrap_or_default();
+    writeln!(out, "K\tno_new_privs\t{}", flag.unwrap_or_default())?;
+    writeln!(out, "K\tseccomp\t{}", number(report.seccomp_mode))?;
+    writeln!(out, "K\tfilters\t{}", number(report.seccomp_filters))?;
+    writeln!(out, "G\tcapabilities")?;
+    let caps = report.capabilities;
+    for (key, value) in [
+        ("cap_eff", caps.effective),
+        ("cap_prm", caps.permitted),
+        ("cap_inh", caps.inheritable),
+        ("cap_bnd", caps.bounding),
+        ("cap_amb", caps.ambient),
+    ] {
+        writeln!(out, "K\t{key}\t{}", value.as_deref().unwrap_or_default())?;
+    }
+    writeln!(out, "G\tnamespaces")?;
+    match spaces {
+        Ok(spaces) if !spaces.is_empty() => {
+            for space in spaces {
+                let value = space
+                    .inode
+                    .map(|inode| inode.to_string())
+                    .unwrap_or_else(|| space.unavailable.unwrap_or_default().into());
+                writeln!(out, "N\t{}\t{value}", cell(&space.name))?;
+            }
+        }
+        result => {
+            let status = result.err().filter(|error| failure(error) == "permission");
+            writeln!(
+                out,
+                "K\tnamespace_status\t{}",
+                if status.is_some() {
+                    "permission_denied"
+                } else {
+                    ""
+                }
+            )?;
+        }
+    }
+    writeln!(out, "END\tok")?;
+    Ok(())
+}
+
 pub(super) fn print_locations(args: &[String]) -> Result<()> {
     let json = args.last().is_some_and(|flag| flag == "--json");
     let fields = &args[..args.len() - usize::from(json)];
@@ -213,6 +338,64 @@ pub(super) fn print_locations(args: &[String]) -> Result<()> {
             println!("{label}\t{}\t{}", place.status, super::clean(&shown));
         }
     }
+    Ok(())
+}
+
+pub(super) fn print_descriptor(args: &[String]) -> Result<()> {
+    let json = args.last().is_some_and(|flag| flag == "--json");
+    let fields = &args[..args.len() - usize::from(json)];
+    let [pid, fd, rest @ ..] = fields else {
+        bail!("用法：agenticos-monitor file-descriptor PID FD [START_TICKS] [--json]");
+    };
+    ensure!(rest.len() <= 1, "用法：agenticos-monitor file-descriptor PID FD [START_TICKS] [--json]");
+    let expected = rest.first().map(|s| s.parse()).transpose().context("無效的程序啟動時間")?;
+    let row = descriptors::read_detail(pid, fd, expected)?;
+    let text = if json {
+        serde_json::to_string(&row)? + "\n"
+    } else {
+        let info = &row.metadata;
+        let mode = match info.access {
+            Some("read_only") => "唯讀",
+            Some("write_only") => "唯寫",
+            Some("read_write") => "讀寫",
+            Some("path") => "路徑參照",
+            Some("special") => "特殊模式",
+            _ => "—",
+        };
+        format!(
+            "PID {}，啟動計數 {}，FD {}\n目標\t{}\n存取模式\t{mode}\n檔案位移（B）\t{}\n旗標（八進位）\t{}\n掛載 ID\t{}\n索引節點\t{}\n",
+            row.pid, row.start_ticks, row.fd, row.target.escape_debug(),
+            info.position_bytes.map(|n| n.to_string()).as_deref().unwrap_or("—"),
+            info.flags_octal.as_deref().unwrap_or("—"),
+            info.mount_id.map(|n| n.to_string()).as_deref().unwrap_or("—"),
+            info.inode.map(|n| n.to_string()).as_deref().unwrap_or("—")
+        )
+    };
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_descriptor(pid: &str, start: u64, rest: &[String], out: &mut impl Write) -> Result<()> {
+    let [fd, target_id, inode, mount] = rest else { bail!("無效的描述元查詢參數"); };
+    let row = descriptors::read_detail(pid, fd, Some(start))?;
+    let info = &row.metadata;
+    let identity_matches = |expected: &str, current: Option<u64>| {
+        expected.is_empty() || expected.parse().ok().is_some_and(|n| Some(n) == current)
+    };
+    if row.target_id != *target_id ||
+        !identity_matches(inode, info.inode) || !identity_matches(mount, info.mount_id)
+    {
+        return Err(Errno::STALE).context("檔案描述元已變更");
+    }
+    writeln!(out, "F\t{}\t{}\t{}\t{}\t{}\t{}",
+        row.fd, info.access.unwrap_or_default(), info.position_bytes.map(|n| n.to_string()).unwrap_or_default(),
+        info.flags_octal.as_deref().unwrap_or_default(),
+        info.inode.map(|n| n.to_string()).unwrap_or_default(),
+        info.mount_id.map(|n| n.to_string()).unwrap_or_default())?;
+    writeln!(out, "END\tok")?;
     Ok(())
 }
 
@@ -256,6 +439,52 @@ fn write_memory(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
         writeln!(out, "M\t{field}\t{amount}")?;
     }
     writeln!(out, "END\tok")?;
+    Ok(())
+}
+
+pub(super) fn print_maps(args: &[String]) -> Result<()> {
+    let json = args.last().is_some_and(|flag| flag == "--json");
+    let fields = &args[..args.len() - usize::from(json)];
+    ensure!(
+        (1..=2).contains(&fields.len()),
+        "用法  agenticos-monitor process-maps PID [CURSOR] [--json]"
+    );
+    let position = fields.get(1).map_or("0", String::as_str);
+    let report = process_maps::read(&fields[0], position, None, process_maps::CLI_ROWS)?;
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        println!("起點\t終點（不含）\t權限\t大小（B）\t位移（B）\t裝置\t索引節點\t來源");
+        for row in report.mappings {
+            let path = row.path.as_deref().map(|path| path.escape_debug().to_string());
+            println!("{}\t{}\t{}\t{}\t{}\t{}:{}\t{}\t{}{}",
+                row.address_start, row.address_end, row.permissions, row.size_bytes, row.offset_bytes,
+                row.device_major, row.device_minor, row.inode,
+                path.as_deref().unwrap_or("—"), if row.path_truncated { "…" } else { "" });
+        }
+        if let Some(next) = report.next_cursor {
+            println!("下一頁位置 {next}");
+        }
+        if report.partial {
+            println!("部分映射無法列出。");
+        }
+    }
+    Ok(())
+}
+
+fn write_maps(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let report = process_maps::read(pid, "0", Some(start), MAX_ROWS)?;
+    for batch in report.mappings.chunks(16) {
+        for row in batch {
+            let path = target_cell(row.path.as_deref().unwrap_or_default(), row.path_truncated);
+            writeln!(out, "V\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{path}",
+                row.address_start, row.address_end, row.permissions, row.size_bytes, row.offset_bytes,
+                row.device_major, row.device_minor, row.inode)?;
+        }
+        out.flush()?;
+    }
+    let state = if report.next_cursor.is_some() { "limit" } else if report.partial { "partial" } else { "ok" };
+    writeln!(out, "END\t{state}")?;
     Ok(())
 }
 
@@ -317,32 +546,197 @@ fn write_runtime(pid: &str, start: u64, thread: Option<(u32, u64)>, out: &mut im
     Ok(())
 }
 
+#[derive(Serialize)]
+struct CgroupLimits {
+    cpu_quota: Option<cpu_cgroup::Bandwidth>,
+    cpu_throttled_periods: Option<u64>,
+    memory_current_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
+    partial: bool,
+}
+
+fn cgroup_limits(pid: &str, start: Option<u64>) -> Result<(cgroups::Report, CgroupLimits)> {
+    let process = cgroups::ProcessMembership::open(pid)?;
+    if start.is_some_and(|start| start != process.start_ticks) {
+        return Err(Errno::STALE).context("程序啟動計數已變更");
+    }
+    let report = process.report()?;
+    let mounts = || File::open("/proc/self/mountinfo").map(BufReader::new);
+    let cpu = mounts()
+        .map_err(anyhow::Error::from)
+        .and_then(|mounts| cpu_cgroup::snapshot(&process.raw, mounts, process.pid));
+    let memory = mounts()
+        .map_err(anyhow::Error::from)
+        .and_then(|mounts| memory_cgroup::snapshot(&process.raw, mounts, process.pid));
+    let (cpu_quota, cpu_throttled_periods, cpu_partial) =
+        cpu.map_or((None, None, true), |report| report.process_limits());
+    let (memory_current_bytes, memory_limit_bytes, memory_partial) =
+        memory.map_or((None, None, true), |report| report.process_limits());
+    process.verify()?;
+    Ok((
+        report,
+        CgroupLimits {
+            cpu_quota,
+            cpu_throttled_periods,
+            memory_current_bytes,
+            memory_limit_bytes,
+            partial: cpu_partial || memory_partial,
+        },
+    ))
+}
+
+impl CgroupLimits {
+    fn display(&self) -> [String; 4] {
+        let bytes = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| format!("{n} B"));
+        [
+            self.cpu_quota.map_or_else(
+                || "—".to_owned(),
+                |quota| {
+                    let percent = 100.0 * quota.quota_usec as f64 / quota.period_usec as f64;
+                    format!(
+                        "{percent:.1}% · {} / {} µs",
+                        quota.quota_usec, quota.period_usec
+                    )
+                },
+            ),
+            self.cpu_throttled_periods
+                .map_or_else(|| "—".to_owned(), |n| n.to_string()),
+            bytes(self.memory_current_bytes),
+            bytes(self.memory_limit_bytes),
+        ]
+    }
+}
+
+fn write_cgroups(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let (report, limits) = cgroup_limits(pid, Some(start))?;
+    let values = limits.display();
+    let capacity = MAX_ROWS - values.len();
+    for group in report.memberships.iter().take(capacity) {
+        let controllers = if group.version == 1 {
+            format!("#{} {}", group.hierarchy_id, group.controllers.join(","))
+        } else {
+            String::new()
+        };
+        writeln!(
+            out,
+            "R\t{}\t{}\t{}",
+            group.version,
+            cell(&group.path),
+            cell(&controllers)
+        )?;
+    }
+    for (index, value) in values.iter().enumerate() {
+        writeln!(out, "R\t{}\t{value}\t", index + 3)?;
+    }
+    let state = if report.memberships.len() > capacity {
+        "limit"
+    } else if limits.partial {
+        "partial"
+    } else {
+        "ok"
+    };
+    writeln!(out, "END\t{state}")?;
+    Ok(())
+}
+
+pub(super) fn print_cgroups(args: &[String]) -> Result<()> {
+    let [pid, options @ ..] = args else {
+        bail!("用法：agenticos-monitor cgroups PID [--limits] [--json]");
+    };
+    let mut json = false;
+    let mut extended = false;
+    for option in options {
+        match option.as_str() {
+            "--json" if !json => json = true,
+            "--limits" if !extended => extended = true,
+            _ => bail!("用法：agenticos-monitor cgroups PID [--limits] [--json]"),
+        }
+    }
+    let (report, limits) = if extended {
+        let (report, limits) = cgroup_limits(pid, None)?;
+        (report, Some(limits))
+    } else {
+        (cgroups::read(pid)?, None)
+    };
+    if json {
+        #[derive(Serialize)]
+        struct CgroupReport {
+            #[serde(flatten)]
+            report: cgroups::Report,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            limits: Option<CgroupLimits>,
+        }
+        println!(
+            "{}",
+            serde_json::to_string(&CgroupReport { report, limits })?
+        );
+        return Ok(());
+    }
+    println!("PID {}，啟動計數 {}", report.pid, report.start_ticks);
+    println!("版本\t階層編號\t控制器\t路徑");
+    for group in report.memberships {
+        println!(
+            "v{}\t{}\t{}\t{}",
+            group.version,
+            group.hierarchy_id,
+            group.controllers.join(","),
+            group.path.escape_debug()
+        );
+    }
+    if let Some(limits) = limits {
+        for (name, value) in [
+            "最緊的可見 CPU 額度",
+            "本群組 CPU 節流週期數",
+            "群組記憶體用量",
+            "可見記憶體上限",
+        ]
+        .into_iter()
+        .zip(limits.display())
+        {
+            println!("{name}\t{value}");
+        }
+        if limits.partial {
+            println!("部分控制群組限制無法讀取。");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|locations|threads|runtime|memory|gpu|activity-counters --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|sockets-detail|locations|threads|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
     let start = start.parse::<u64>().context("無效的程序啟動時間")?;
     let thread = match rest {
         [] => None,
+        [_, _, _, _] if mode == "file-detail" => None,
         [tid, ticks] if mode == "runtime" => Some((positive_pid(tid)?, ticks.parse::<u64>()?)),
         _ => bail!("無效的執行緒資源查詢參數"),
     };
     let mut out = io::BufWriter::new(io::stdout().lock());
     let result = match mode.as_str() {
-        "files" => scan(pid, start, ResourceList::Files, &mut out),
+        "files" | "files-stamped" => scan(pid, start, ResourceList::Files {
+            stamped: mode == "files-stamped",
+        }, &mut out),
+        "file-detail" => write_descriptor(pid, start, rest, &mut out),
         "deleted-files" => scan(pid, start, ResourceList::DeletedFiles, &mut out),
-        "sockets" => scan(pid, start, ResourceList::Sockets, &mut out),
+        "sockets" | "sockets-detail" => scan(pid, start, ResourceList::Sockets {
+            extended: mode == "sockets-detail",
+        }, &mut out),
         "threads" | "threads-stamped" => scan(pid, start, ResourceList::Threads {
             stamped: mode == "threads-stamped",
         }, &mut out),
         "runtime" => write_runtime(pid, start, thread, &mut out),
         "locations" => write_locations(pid, start, &mut out),
         "memory" => write_memory(pid, start, &mut out),
+        "maps" => write_maps(pid, start, &mut out),
         "gpu" => process_gpu::write_ui(pid, start, MAX_ROWS, &mut out),
         "activity-counters" => write_activity_counters(pid, start, &mut out),
+        "identity" => write_identity(pid, start, &mut out),
+        "cgroups" => write_cgroups(pid, start, &mut out),
         _ => bail!("無效的程序資源查詢參數"),
     };
     if let Err(error) = result {
@@ -399,7 +793,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let udp = UdpSocket::bind(("127.0.0.1", 0))?;
         let mut output = Vec::new();
-        scan(&pid, started, ResourceList::Files, &mut output)?;
+        scan(&pid, started, ResourceList::Files { stamped: false }, &mut output)?;
         let text = String::from_utf8(output)?;
         for file in &files {
             let signature = format!("R\t{}\t", file.as_raw_fd());
@@ -412,7 +806,7 @@ mod tests {
         assert!(text.ends_with("END\tok\n"));
 
         let mut output = Vec::new();
-        scan(&pid, started, ResourceList::Sockets, &mut output)?;
+        scan(&pid, started, ResourceList::Sockets { extended: false }, &mut output)?;
         let text = String::from_utf8(output)?;
         assert!(text.contains(&format!(
             "R\t{}\tTCP  LISTEN\t{}\n",
@@ -424,10 +818,23 @@ mod tests {
                 && line.ends_with(&udp.local_addr().unwrap().to_string())
         ));
 
+        let mut extended = Vec::new();
+        scan(&pid, started, ResourceList::Sockets { extended: true }, &mut extended)?;
+        let extended = String::from_utf8(extended)?;
+        let signature = format!("S\t{}\t", listener.as_raw_fd());
+        let record = extended.lines().find(|line| line.starts_with(&signature))
+            .context("缺少監聽通訊端的詳細資料")?;
+        let fields: Vec<_> = record.split('\t').collect();
+        assert_eq!(fields.len(), 10);
+        assert!(fields[2].parse::<u64>()? > 0 && fields[3].parse::<u64>()? > 0);
+        assert_eq!(&fields[4..8], &["0", "0", "", "TCP  LISTEN"]);
+        assert_eq!(fields[8], listener.local_addr()?.to_string());
+        assert_eq!(fields[9], "");
+
         for list in [
-            ResourceList::Files,
+            ResourceList::Files { stamped: false },
             ResourceList::DeletedFiles,
-            ResourceList::Sockets,
+            ResourceList::Sockets { extended: true },
             ResourceList::Threads { stamped: false },
         ] {
             let mut rejected = Vec::new();

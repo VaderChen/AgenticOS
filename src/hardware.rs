@@ -15,12 +15,24 @@ use std::{
 #[derive(Clone, Debug, Serialize)]
 pub struct Device {
     pub bus: String,
+    #[serde(skip)]
+    pub graphics_adapter: bool,
     pub id: String,
     pub name: String,
     pub hardware_version: String,
     pub firmware_version: String,
     pub driver: String,
     pub driver_version: String,
+}
+
+impl Device {
+    /// 比對已去除首尾空白並轉為小寫的搜尋詞。
+    pub fn matches_filter(&self, filter: &str) -> bool {
+        filter.is_empty() || [
+            &self.bus, &self.id, &self.name, &self.hardware_version, &self.firmware_version,
+            &self.driver, &self.driver_version,
+        ].into_iter().any(|field| field.to_lowercase().contains(filter))
+    }
 }
 
 fn text(path: &Path) -> Option<String> {
@@ -193,6 +205,21 @@ fn combined(a: String, b: String) -> String {
 
 fn describe(bus: &str, id: String, path: &Path) -> Device {
     let attrs = Attributes::indexed(path);
+    let graphics_adapter = match bus {
+        "pci" => attrs
+            .read("class")
+            .is_some_and(|class| class.starts_with("0x03")),
+        "drm" => entries(&path.join("device/drm"))
+            .iter()
+            .any(|node| numbered(&basename(node), "renderD")),
+        "kgsl" => numbered(&id, "kgsl-3d") || numbered(&id, "kgsl-2d"),
+        _ => {
+            attrs.contains("drm")
+                && entries(&path.join("drm"))
+                    .iter()
+                    .any(|node| numbered(&basename(node), "renderD"))
+        }
+    };
     let vendor = attrs.first(&["manufacturer", "vendor_name"]);
     let mut model = attrs.first(&[
         "product",
@@ -273,6 +300,7 @@ fn describe(bus: &str, id: String, path: &Path) -> Device {
     };
     Device {
         bus: bus.to_owned(),
+        graphics_adapter,
         id,
         name,
         hardware_version: hw,
@@ -299,6 +327,7 @@ fn board(root: &Path) -> Option<Device> {
     }
     Some(Device {
         bus: "system".into(),
+        graphics_adapter: false,
         id: "board".into(),
         name,
         hardware_version: dmi.version(&["board_version", "product_version"]),
@@ -435,6 +464,7 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
             if (*class == "input" && !numbered(&id, "input"))
                 || (*class == "sound" && !numbered(&id, "card"))
                 || (*class == "drm" && !numbered(&id, "card"))
+                || (*class == "kgsl" && !numbered(&id, "kgsl-3d") && !numbered(&id, "kgsl-2d"))
                 || (*class == "block" && path.join("partition").exists())
             {
                 continue;
@@ -453,10 +483,10 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
                     p.is_dir() && p.starts_with(&physical) && !p.starts_with(&virtual_root)
                 });
             }
-            // Android 部分實體電源與 SoC 沒有 device 連結，僅在 class 發佈。
+            // Android 部分實體電源、SoC 與 GPU 只在 class 發佈。
             if real.starts_with(&virtual_root)
                 && backing.is_none()
-                && !matches!(*class, "power_supply" | "soc")
+                && !matches!(*class, "power_supply" | "soc" | "kgsl")
             {
                 continue;
             }
@@ -478,6 +508,7 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
                 }
             }
             if let Some(parent) = backing.as_ref().and_then(|p| nodes.get_mut(p))
+                && (!info.graphics_adapter || parent.graphics_adapter)
                 && (parent.driver.is_empty()
                     || info.driver.is_empty()
                     || info.driver == parent.driver)
@@ -642,9 +673,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identifies_pci_and_kgsl_adapters_while_preserving_their_bus() -> Result<()> {
+        let sys = tempfile::tempdir()?;
+        let root = sys.path();
+        let pci = root.join("bus/pci/devices");
+        fs::create_dir_all(&pci)?;
+        for (id, class) in [("0000:c5:00.0", "0x030000"), ("0000:c5:00.1", "0x040300")] {
+            let device = root.join("devices").join(id);
+            fs::create_dir_all(&device)?;
+            fs::write(device.join("class"), class)?;
+            std::os::unix::fs::symlink(device, pci.join(id))?;
+        }
+        let kgsl = root.join("class/kgsl");
+        let adreno = root.join("devices/virtual/kgsl/kgsl-3d0");
+        fs::create_dir_all(&kgsl)?;
+        fs::create_dir_all(&adreno)?;
+        fs::write(adreno.join("gpu_model"), "Adreno 506")?;
+        std::os::unix::fs::symlink(adreno, kgsl.join("kgsl-3d0"))?;
+        let drm = root.join("class/drm");
+        fs::create_dir_all(&drm)?;
+        let radeon = root.join("devices/0000:c5:00.0");
+        let card = radeon.join("drm/card1");
+        fs::create_dir_all(&card)?;
+        fs::create_dir(radeon.join("drm/renderD128"))?;
+        std::os::unix::fs::symlink(&radeon, card.join("device"))?;
+        std::os::unix::fs::symlink(card, drm.join("card1"))?;
+        let framebuffer = root.join("devices/platform/simple-framebuffer/drm/card0");
+        fs::create_dir_all(&framebuffer)?;
+        std::os::unix::fs::symlink(framebuffer, drm.join("card0"))?;
+        let devices = collect_at(root)?;
+        let adapters: Vec<_> = devices
+            .iter()
+            .filter(|device| device.graphics_adapter)
+            .map(|device| (device.bus.as_str(), device.id.as_str()))
+            .collect();
+        assert_eq!(adapters, [("kgsl", "kgsl-3d0"), ("pci", "0000:c5:00.0")]);
+        Ok(())
+    }
+
+    #[test]
     fn hardware_report_groups_and_escapes_device_text() -> Result<()> {
         let device = |bus: &str, id: &str, name: &str| Device {
-            bus: bus.into(), id: id.into(), name: name.into(), hardware_version: "r2".into(),
+            bus: bus.into(), graphics_adapter: false, id: id.into(), name: name.into(), hardware_version: "r2".into(),
             firmware_version: "".into(), driver: "drm_test".into(), driver_version: "1.2".into(),
         };
         let rows = [

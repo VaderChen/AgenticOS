@@ -7,6 +7,19 @@ for user in agenticos agenticos-browser; do
     id "$user" >/dev/null 2>&1 || adduser -D -h "$home" -s /bin/sh "$user"
     mkdir -p "$home"; chown "$user:$(id -gn "$user")" "$home"; chmod 700 "$home"
 done
+
+# 早期安裝可能只允許 root 存取桌面目錄。只讓桌面帳號的群組穿越該目錄。
+desktop=/opt/agenticos
+if [ -d "$desktop" ] && [ ! -L "$desktop" ]; then
+    desktop_gid=$(id -g agenticos)
+    if [ "$desktop_gid" -ne 0 ]; then
+        case "$(stat -c '%a:%u:%g' "$desktop")" in
+            700:0:0|700:0:"$desktop_gid")
+                chgrp "$desktop_gid" "$desktop"
+                chmod g+x "$desktop" ;;
+        esac
+    fi
+fi
 if ! id agenticos-bmc-ipmi >/dev/null 2>&1; then
     grep -q '^agenticos-bmc-ipmi:' /etc/group || addgroup -S agenticos-bmc-ipmi
     adduser -S -D -H -G agenticos-bmc-ipmi -s /sbin/nologin agenticos-bmc-ipmi

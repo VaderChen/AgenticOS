@@ -4,14 +4,242 @@ use crate::{
     tool_outcome::ToolOutcome,
     wire::Wire,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
-use std::ops::Range;
+use serde_json::{Value, json};
+use std::{borrow::Cow, io, ops::Range, str::FromStr};
+
+mod compare;
+pub(crate) use compare::{COMPARISON_ROWS, compare};
 
 const QUERY_BYTES: usize = 256;
 const MATCHES_PER_PAGE: usize = 4;
 const SIDE_BYTES: usize = 48;
+const FIELD_POINTER_BYTES: usize = 256;
+const FIELD_INPUT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const FIELD_VALUE_BYTES: usize = 1536;
+const HISTORY_FIELD_VALUE_BYTES: usize = 256;
+const TARGET_VALUE_BYTES: usize = 512;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum RequestedTarget<'a> {
+    File { path: Cow<'a, str> },
+    App { app_id: Cow<'a, str> },
+}
+
+// 從既有呼叫紀錄取得定位資訊。檔案內容、輸入文字及金庫參數留在原紀錄。
+pub(crate) fn requested_target(record: &Observation) -> Option<RequestedTarget<'_>> {
+    #[derive(Deserialize)]
+    struct Parameters<'a> {
+        #[serde(borrow)]
+        path: Option<Cow<'a, str>>,
+        #[serde(borrow)]
+        id: Option<Cow<'a, str>>,
+    }
+
+    if record.result_is_private() {
+        return None;
+    }
+    let (namespace, arguments) = record.arguments.split_once(' ')?;
+    let tool = record.name.as_str();
+    let file_tool = match namespace {
+        "system" => matches!(tool, "write" | "mkdir" | "rm" | "stat" | "cat" | "ls" | "crc32" | "file_search"),
+        "cli" => crate::tool_outcome::local_file_inspection(tool)
+            || matches!(tool, "host_file_present" | "host_file_open_at" | "host_file_open_info"),
+        _ => false,
+    };
+    if file_tool {
+        let path = serde_json::from_str::<Parameters<'_>>(arguments).ok()?.path?;
+        let valid = !path.is_empty() && path.len() <= TARGET_VALUE_BYTES
+            && (namespace != "system" || path.starts_with('/'))
+            && !path.chars().any(|c| c.is_control()
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+        return valid.then_some(RequestedTarget::File { path });
+    }
+    if namespace == "desktop" && matches!(tool, "install_app" | "uninstall_app" | "build_native_app") {
+        let app_id = serde_json::from_str::<Parameters<'_>>(arguments).ok()?.id?;
+        return crate::apps::valid_id(&app_id).then_some(RequestedTarget::App { app_id });
+    }
+    None
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FieldSource {
+    Result,
+    Stdout,
+}
+
+impl FieldSource {
+    pub(crate) const NAMES: [&'static str; 2] = ["result", "stdout"];
+}
+
+impl FromStr for FieldSource {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "result" => Ok(Self::Result),
+            "stdout" => Ok(Self::Stdout),
+            _ => anyhow::bail!("結果來源須為 result 或 stdout"),
+        }
+    }
+}
+
+pub(crate) fn validate_pointer(pointer: &str) -> Result<()> {
+    ensure!(
+        pointer.len() <= FIELD_POINTER_BYTES && (pointer.is_empty() || pointer.starts_with('/')),
+        "JSON Pointer 須為空字串或以 / 開頭，最多 {FIELD_POINTER_BYTES} 位元組"
+    );
+    ensure!(
+        pointer
+            .match_indices('~')
+            .all(|(index, _)| { matches!(pointer.as_bytes().get(index + 1), Some(b'0' | b'1')) }),
+        "JSON Pointer 的 ~ 後須接 0 或 1"
+    );
+    Ok(())
+}
+
+struct SizeLimit(usize);
+
+impl io::Write for SizeLimit {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn field_document(result: &str, source: FieldSource) -> Result<Value> {
+    ensure!(
+        result.len() <= FIELD_INPUT_BYTES,
+        "工具結果過大，請分段查閱原文"
+    );
+    match source {
+        FieldSource::Result => {
+            serde_json::from_str(result).context("工具結果沒有有效的 JSON")
+        }
+        FieldSource::Stdout => {
+            #[derive(Deserialize)]
+            struct Output<'a> {
+                #[serde(borrow)]
+                stdout: Option<Cow<'a, str>>,
+            }
+            let output: Output<'_> =
+                serde_json::from_str(result).context("工具結果沒有可讀取的 stdout 文字")?;
+            serde_json::from_str(
+                output
+                    .stdout
+                    .as_deref()
+                    .context("工具結果沒有 stdout 文字")?,
+            )
+            .context("stdout 沒有有效的 JSON")
+        }
+    }
+}
+
+fn json_kind(node: &Value) -> &'static str {
+    match node {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+pub(crate) fn field(
+    record: &Observation,
+    reference: &str,
+    source: FieldSource,
+    pointer: &str,
+) -> Result<Value> {
+    ensure!(
+        !record.result_is_private(),
+        "憑證金庫紀錄只顯示工具狀態與耗時"
+    );
+    validate_pointer(pointer)?;
+    let mut document = field_document(&record.result, source)?;
+    let node = document.pointer_mut(pointer);
+    let mut response = json!({
+        "result_ref": reference, "tool": record.name, "status": ToolOutcome::of(record).status(),
+        "source": source, "pointer": pointer, "found": node.is_some(),
+    });
+    let Some(node) = node else {
+        return Ok(response);
+    };
+    let items = match node {
+        Value::Array(values) => Some(values.len()),
+        Value::Object(values) => Some(values.len()),
+        _ => None,
+    };
+    response["type"] = json!(json_kind(node));
+    let fits = serde_json::to_writer(SizeLimit(FIELD_VALUE_BYTES), node).is_ok();
+    response["value_included"] = json!(fits);
+    if fits {
+        response["value"] = node.take();
+    } else if let Some(items) = items {
+        response["children"] = json!(items);
+        if let Value::Object(values) = node {
+            let keys: Vec<_> = values
+                .keys()
+                .filter(|key| key.len() <= 64)
+                .take(8)
+                .collect();
+            response["keys"] = json!(keys);
+        }
+    }
+    Ok(response)
+}
+
+pub(crate) struct HistoryField<'a> {
+    source: FieldSource,
+    pointer: &'a str,
+    equals: Option<Value>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct HistoryFieldMatch {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    value_included: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<Value>,
+}
+
+impl<'a> HistoryField<'a> {
+    pub(crate) fn new(source: FieldSource, pointer: &'a str, equals: Option<&str>) -> Result<Self> {
+        validate_pointer(pointer)?;
+        let equals = equals.map(|text| {
+            ensure!(text.len() <= FIELD_VALUE_BYTES, "比對值最多 {FIELD_VALUE_BYTES} 位元組");
+            serde_json::from_str(text).context("比對值須為有效的 JSON")
+        }).transpose()?;
+        Ok(Self { source, pointer, equals })
+    }
+
+    pub(crate) fn select(&self, record: &Observation) -> Option<Value> {
+        if record.result_is_private() || record.is_result_lookup() || record.not_dispatched {
+            return None;
+        }
+        let mut document = field_document(&record.result, self.source).ok()?;
+        let node = document.pointer_mut(self.pointer)?;
+        self.equals.as_ref().is_none_or(|expected| expected == node).then(|| node.take())
+    }
+
+    pub(crate) fn matching_field(value: Value) -> HistoryFieldMatch {
+        let kind = json_kind(&value);
+        let fits = serde_json::to_writer(SizeLimit(HISTORY_FIELD_VALUE_BYTES), &value).is_ok();
+        HistoryFieldMatch {kind, value_included: fits, value: fits.then_some(value)}
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct FileOutput {
@@ -72,11 +300,38 @@ pub(crate) struct MatchPage<'a> {
     pub(crate) next_offset: Option<String>,
 }
 
-fn validate(result: &str, query: &str, offset: usize) -> Result<()> {
+fn validate_query(query: &str) -> Result<()> {
     ensure!(
         !query.is_empty() && query.len() <= QUERY_BYTES,
         "工具結果搜尋片段須為 1 至 {QUERY_BYTES} 位元組"
     );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryQuery<'a>(&'a str);
+
+impl<'a> HistoryQuery<'a> {
+    pub(crate) fn new(query: &'a str) -> Result<Self> {
+        validate_query(query)?;
+        ensure!(!query.chars().any(char::is_control), "工具結果搜尋片段須為單行文字");
+        Ok(Self(query))
+    }
+
+    pub(crate) fn find(self, record: &Observation) -> Option<usize> {
+        if record.result_is_private() || record.is_result_lookup() {
+            return None;
+        }
+        record.result.find(self.0)
+    }
+
+    pub(crate) fn excerpt(self, record: &'a Observation, offset: usize) -> Match<'a> {
+        excerpt(&record.result, offset, offset + self.0.len())
+    }
+}
+
+fn validate(result: &str, query: &str, offset: usize) -> Result<()> {
+    validate_query(query)?;
     ensure!(
         result.is_char_boundary(offset),
         "請使用工具提供的 UTF-8 位元組位置"
@@ -107,15 +362,7 @@ pub(crate) fn search<'a>(result: &'a str, query: &str, offset: usize) -> Result<
         .take(MATCHES_PER_PAGE)
         .map(|(start, matched)| {
             let offset = offset + start;
-            let end_offset = offset + matched.len();
-            let excerpt_offset = utf8_prefix_len(result, offset.saturating_sub(SIDE_BYTES));
-            let excerpt_end = utf8_prefix_len(result, end_offset.saturating_add(SIDE_BYTES));
-            Match {
-                offset,
-                end_offset,
-                excerpt_offset,
-                excerpt: result[excerpt_offset..excerpt_end].into(),
-            }
+            excerpt(result, offset, offset + matched.len())
         })
         .collect();
     Ok(MatchPage {
@@ -125,4 +372,100 @@ pub(crate) fn search<'a>(result: &'a str, query: &str, offset: usize) -> Result<
             .next()
             .map(|(start, _)| (offset + start).to_string()),
     })
+}
+
+fn excerpt(result: &str, offset: usize, end_offset: usize) -> Match<'_> {
+    let excerpt_offset = utf8_prefix_len(result, offset.saturating_sub(SIDE_BYTES));
+    let excerpt_end = utf8_prefix_len(result, end_offset.saturating_add(SIDE_BYTES));
+    Match { offset, end_offset, excerpt_offset, excerpt: result[excerpt_offset..excerpt_end].into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_targets_keep_only_valid_identifiers_from_known_tools() {
+        let mut record = Observation {
+            thread: "thread".into(), run: "run".into(), call: "queued".into(),
+            name: "write".into(), arguments: String::new(), result: "{}".into(),
+            duration_ms: None, recorded_at_ms: None, guest_outcome: None, not_dispatched: true,
+        };
+        record.arguments = r#"system {"path":"/資料/\u7d50果.md","content":"私密文件內容"}"#.into();
+        let target = serde_json::to_value(requested_target(&record)).unwrap();
+        assert_eq!(target, json!({"path":"/資料/結果.md"}));
+        record.arguments = r#"system {"path":"/one","path":"/two"}"#.into();
+        assert!(requested_target(&record).is_none());
+        record.arguments = r#"system {"path":"/文字\u202e.md"}"#.into();
+        assert!(requested_target(&record).is_none());
+        record.arguments = format!("system {}", json!({"path":format!("/{}", "x".repeat(TARGET_VALUE_BYTES))}));
+        assert!(requested_target(&record).is_none());
+        record.name = "build_native_app".into();
+        record.arguments = r#"desktop {"id":"studio.sample","source":"應用程式原始碼"}"#.into();
+        let target = serde_json::to_value(requested_target(&record)).unwrap();
+        assert_eq!(target, json!({"app_id":"studio.sample"}));
+        record.name = "vault_request".into();
+        assert!(requested_target(&record).is_none());
+        record.name = "install_app".into();
+        record.arguments = r#"cli {"id":"studio.sample"}"#.into();
+        assert!(requested_target(&record).is_none());
+    }
+
+    #[test]
+    fn field_preserves_types_and_bounds_results() -> Result<()> {
+        let wrapped = json!({
+            "stdout": json!({
+                "a/b": {"~段": [null, false, 7_378_697_629_483_820_646u64]},
+                "long": {"名": "\0".repeat(FIELD_VALUE_BYTES / 4)},
+            }).to_string(),
+            "exit_code": 0,
+        });
+        let mut record = Observation {
+            thread: "thread".into(),
+            run: "run".into(),
+            call: "id".into(),
+            name: "block_device_topology".into(),
+            arguments: "cli {}".into(),
+            result: wrapped.to_string(),
+            duration_ms: None,
+            recorded_at_ms: None,
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        for (pointer, value) in [
+            ("/a~1b/~0段/0", Value::Null),
+            ("/a~1b/~0段/1", json!(false)),
+            ("/a~1b/~0段/2", json!(7_378_697_629_483_820_646u64)),
+        ] {
+            let selected = field(&record, "id", FieldSource::Stdout, pointer)?;
+            assert_eq!(selected["found"], true);
+            assert_eq!(selected["value_included"], true);
+            assert_eq!(selected["status"], "returned");
+            assert_eq!(selected["value"], value);
+        }
+        let missing = field(&record, "id", FieldSource::Stdout, "/a~1b/~0段/03")?;
+        assert_eq!(missing["found"], false);
+        assert!(missing.get("value").is_none());
+        let meta = field(&record, "id", FieldSource::Result, "/exit_code")?;
+        assert_eq!(meta["value"], 0);
+        let oversized = field(&record, "id", FieldSource::Stdout, "/long")?;
+        assert_eq!(oversized["type"], "object");
+        assert_eq!(oversized["value_included"], false);
+        assert_eq!(oversized["keys"], json!(["名"]));
+        assert!(oversized.get("value").is_none());
+        assert!(field(&record, "id", FieldSource::Stdout, "/a~2b").is_err());
+        let history = HistoryField::new(FieldSource::Stdout, "/long", None)?;
+        let summary = serde_json::to_value(HistoryField::matching_field(history.select(&record).unwrap()))?;
+        assert_eq!(summary["type"], "object");
+        assert_eq!(summary["value_included"], false);
+        assert!(summary.get("value").is_none());
+        let null = HistoryField::new(FieldSource::Stdout, "/a~1b/~0段/0", Some("null"))?;
+        assert_eq!(null.select(&record), Some(Value::Null));
+        let missing = HistoryField::new(FieldSource::Stdout, "/missing", Some("null"))?;
+        assert_eq!(missing.select(&record), None);
+        record.name = "vault_check".into();
+        assert!(field(&record, "id", FieldSource::Result, "").is_err());
+        assert!(history.select(&record).is_none());
+        Ok(())
+    }
 }

@@ -1,4 +1,5 @@
-/* 用 Vulkan 函式替身驗證記憶體類型、分配失敗的回退與小區域緩衝區的生命週期。 */
+/* 用 Vulkan 函式替身驗證記憶體類型、分配失敗的回退與繪圖資源的生命週期。 */
+#define _POSIX_C_SOURCE 200809L
 #undef NDEBUG
 #include <assert.h>
 #include "../linux/graphics/gpu.c"
@@ -114,6 +115,42 @@ static void try_staging_growth(void) {
   free_buffer(&g,src);
   assert(creates == destroys);
 }
+static void try_device_targets(void) {
+  struct Gpu g = fake_gpu();
+  size_t full = 2 * STAGING_RESERVE;
+  struct Buffer *dst = compose_output(&g, full, false);
+  assert(dst == &g.dst && dst->mapped);
+  unsigned allocated = creates;
+  g.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  g.memory.memoryTypes[1].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  assert(compose_target(&g, dst, full, false) == dst && allocated == creates);
+  assert(compose_target(&g, dst, full, true) == dst && allocated == creates);
+  g.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+  assert(compose_target(&g, dst, DEVICE_TARGET_BYTES - 4, false) == dst && allocated == creates);
+  assert(compose_target(&g, dst, DOUBLE_DEVICE_TARGET_BYTES - 4, true) == dst && allocated == creates);
+  refuse_allocation = true;
+  assert(compose_target(&g, dst, full, false) == dst && g.device_dst_unavailable);
+  assert(!g.device_dst.handle && !g.device_dst_expires_ms);
+  assert(compose_target(&g, dst, full, true) == dst && creates == allocated + 1);
+  gpu_idle(&g);
+  assert(!g.device_dst_unavailable && !g.dst.handle);
+
+  dst = compose_output(&g, full, false);
+  struct Buffer *render = compose_target(&g, dst, full, false);
+  assert(render == &g.device_dst && render->handle && !render->mapped && render->capacity == full);
+  assert(render->memory == (VkDeviceMemory)(uintptr_t)2 && dst->memory != render->memory);
+  assert(g.device_dst_expires_ms && compose_target(&g, dst, full, false) == render);
+  g.device_dst_expires_ms = 1;
+  expire_idle_targets(&g);
+  assert(!render->handle && !g.device_dst_expires_ms && dst->mapped);
+  assert(compose_target(&g, dst, DOUBLE_DEVICE_TARGET_BYTES, true) == render);
+  assert(render->capacity == DOUBLE_DEVICE_TARGET_BYTES);
+  assert(compose_target(&g, dst, DEVICE_TARGET_BYTES - 4, false) == dst);
+  assert(compose_target(&g, dst, DEVICE_TARGET_BYTES, false) == render);
+  assert(render->capacity == DEVICE_TARGET_BYTES);
+  gpu_idle(&g);
+  assert(!g.device_dst.handle && creates == destroys);
+}
 static void try_memory(bool primary_coherent, bool tile_available, bool allocation_failure) {
   enum { FULL = 1200 * 1920 * 4, TILE = 52 * 52 * 4 };
   struct Gpu g = fake_gpu();
@@ -194,12 +231,53 @@ static void try_bands(void) {
   assert(!gpu_idle(&g) && !g.band_unavailable);
   assert(!readback_rows(&g, &f, &dst) && pools_created == 2 && pools_freed == 2);
 }
+
+static unsigned scene_released;
+static void VKAPI_CALL release_framebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks *cb) {
+  (void)device; (void)cb;
+  assert(fb && scene_released == 0);
+  ++scene_released;
+}
+static void VKAPI_CALL release_view(VkDevice device, VkImageView view, const VkAllocationCallbacks *cb) {
+  (void)device; (void)cb;
+  assert(view && (scene_released == 1 || scene_released == 4));
+  ++scene_released;
+}
+static void VKAPI_CALL release_image(VkDevice device, VkImage image, const VkAllocationCallbacks *cb) {
+  (void)device; (void)cb;
+  assert(image && (scene_released == 2 || scene_released == 5));
+  ++scene_released;
+}
+static void VKAPI_CALL release_scene_memory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks *cb) {
+  (void)device; (void)cb;
+  assert(memory && (scene_released == 3 || scene_released == 6));
+  ++scene_released;
+}
+static void try_scene_timeout(void) {
+  struct Image attachment = {(VkImage)1,(VkDeviceMemory)2,(VkImageView)3};
+  struct Gpu g = {.DestroyFramebuffer = release_framebuffer, .DestroyImageView = release_view,
+                  .DestroyImage = release_image, .FreeMemory = release_scene_memory,
+                  .framebuffer = (VkFramebuffer)4, .color = attachment, .depth = attachment,
+                  .target_width = 1280, .target_height = 800, .scene_expires_ms = UINT64_MAX,
+                  .dst.handle = (VkBuffer)5, .scene_pipeline = (VkPipeline)6};
+  expire_idle_targets(&g);
+  assert(g.framebuffer && !scene_released);
+  g.scene_expires_ms = 1;
+  expire_idle_targets(&g);
+  assert(scene_released == 7 && !g.framebuffer && !g.color.memory && !g.depth.memory);
+  assert(!g.target_width && !g.target_height && !g.scene_expires_ms && g.dst.handle && g.scene_pipeline);
+  expire_idle_targets(&g);
+  assert(scene_released == 7);
+}
+
 int main(void) {
   try_memory(false, true, false);
   try_memory(true, true, false);
   try_memory(false, false, false);
   try_memory(false, true, true);
   try_staging_growth();
+  try_device_targets();
   try_bands();
-  puts("一致記憶體、小區塊重用、緩衝區增長與縮小、配置失敗回退、待機回收均通過。");
+  try_scene_timeout();
+  puts("Vulkan 記憶體同步、顯示記憶體與讀回緩衝、配置回退及目標回收均通過。");
 }

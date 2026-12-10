@@ -27,8 +27,10 @@ static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
 static enum GraphicsDeviceKind device_kind;
-static bool supports_tiles, supports_batch, supports_edges, supports_color_filters, supports_voice_ribbon;
-static bool supports_warmth;
+static bool supports_tiles, supports_batch, supports_edges, supports_batch_edges, supports_batch_shared, supports_layer_range;
+static bool supports_large_batch;
+static bool supports_color_filters, supports_voice_ribbon;
+static bool supports_warmth, supports_exact_source, supports_packed_output;
 enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const struct { const char *path; unsigned startup_ms; } workers[] = {
@@ -50,7 +52,16 @@ static const unsigned recovery_delays[] = {1000, 5000, 30000};
 struct ByteRange { size_t start, end; };
 static struct ByteRange retained, recent, keep;
 static unsigned recent_requests;
+static struct GraphicsTransfer transfer_totals;
 enum { TRANSFER_WINDOW = 60 };
+
+struct GraphicsTransfer graphics_transfer_totals(void) { return transfer_totals; }
+
+static void count_transfer(size_t input, size_t output) {
+  ++transfer_totals.requests;
+  transfer_totals.input_bytes += input;
+  transfer_totals.output_bytes += output;
+}
 
 static void include_range(struct ByteRange *total, struct ByteRange range) {
   if (!total->end || range.start < total->start) total->start = range.start;
@@ -68,7 +79,7 @@ static void mark_transfer(struct ByteRange used) {
 }
 
 /* 單次提交只會使用一段連續範圍。光球的輸入來自 GPU 常數，只有輸出會碰到共享頁。 */
-static void record_transfer(const struct GraphicsRequest *r, size_t input) {
+static void record_transfer(const struct GraphicsRequest *r, size_t input, size_t rejected_edges_end) {
   const struct FrameSpec *f = &r->frame;
   size_t pixels = r->op == GFX_SCENE ? (size_t)f->dw * f->dh : (size_t)f->w * f->h;
   size_t start = 0;
@@ -77,7 +88,10 @@ static void record_transfer(const struct GraphicsRequest *r, size_t input) {
     pixels = graphics_orb_layout(f, &raster) ? graphics_orb_samples(&raster) : (size_t)f->dw * f->dh;
     start = input;
   }
-  mark_transfer((struct ByteRange){start, input + pixels * sizeof(uint32_t)});
+  size_t output = pixels * graphics_output_pixel_bytes(f->layer_rgba);
+  size_t end = input + output;
+  count_transfer(input, output);
+  mark_transfer((struct ByteRange){start, end > rejected_edges_end ? end : rejected_edges_end});
 }
 
 static void trim_transfer_window(void) {
@@ -179,7 +193,12 @@ static void close_service(void) {
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
   supports_tiles = supports_batch = supports_edges = supports_color_filters = false;
-  supports_voice_ribbon = supports_warmth = false;
+  supports_batch_edges = false;
+  supports_batch_shared = false;
+  supports_large_batch = false;
+  supports_layer_range = false;
+  supports_voice_ribbon = supports_warmth = supports_exact_source = false;
+  supports_packed_output = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -200,6 +219,7 @@ enum GraphicsState graphics_state(void) {
 }
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
+bool graphics_supports_packed_output(void) { return connection >= 0 && supports_packed_output; }
 bool graphics_supports_color_filters(void) { return connection >= 0 && supports_color_filters; }
 bool graphics_supports_warmth(void) { return connection >= 0 && supports_warmth; }
 bool graphics_supports_voice_ribbon(void) { return connection >= 0 && supports_voice_ribbon; }
@@ -244,9 +264,21 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   if ((reply->abi != GRAPHICS_ABI && reply->abi != 6) || reply->status || !reply->device[0])
     return false;
   supports_tiles = reply->abi == GRAPHICS_ABI;
+  supports_packed_output = supports_tiles && !reply->device[GFX_PACKED_OUTPUT_BYTE-1] &&
+      (unsigned char)reply->device[GFX_PACKED_OUTPUT_BYTE] == GFX_EXTENSION_PACKED_OUTPUT;
+  supports_exact_source = supports_tiles && !reply->device[GFX_EXACT_SOURCE_BYTE-1] &&
+      (unsigned char)reply->device[GFX_EXACT_SOURCE_BYTE] == GFX_EXTENSION_EXACT_SOURCE;
   unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
+  supports_large_batch = supports_batch && !reply->device[GFX_LARGE_BATCH_BYTE-1] &&
+      (unsigned char)reply->device[GFX_LARGE_BATCH_BYTE] == GFX_EXTENSION_LARGE_BATCH;
   supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
+  supports_batch_edges = supports_batch && supports_edges && !reply->device[GFX_BATCH_EDGES_BYTE-1] &&
+      (unsigned char)reply->device[GFX_BATCH_EDGES_BYTE] == GFX_EXTENSION_BATCH_EDGES;
+  supports_batch_shared = supports_batch && !reply->device[GFX_BATCH_SHARED_BYTE-1] &&
+      (unsigned char)reply->device[GFX_BATCH_SHARED_BYTE] == GFX_EXTENSION_BATCH_SHARED;
+  supports_layer_range = supports_tiles && !reply->device[GFX_LAYER_RANGE_BYTE-1] &&
+      (unsigned char)reply->device[GFX_LAYER_RANGE_BYTE] == GFX_EXTENSION_LAYER_RANGE;
   supports_color_filters = (caps & GFX_CAP_COLOR_FILTERS) != 0;
   supports_warmth = supports_tiles && !reply->device[GFX_EXTENSIONS_BYTE-1] &&
                     (unsigned char)reply->device[GFX_EXTENSIONS_BYTE] == GFX_EXTENSION_WARMTH;
@@ -392,14 +424,31 @@ bool graphics_event_poll(uint64_t now_ms, short events, bool active) {
   }
   return false;
 }
-static void copy_layer_span(const struct FrameSpec *f, const uint32_t *row, unsigned width,
-                            unsigned left, unsigned right, const uint32_t *colors, uint32_t *dest) {
+static void copy_layer_border(const uint32_t *row, unsigned width, unsigned left,
+                              unsigned right, uint32_t *dest) {
   if (left) memcpy(dest, row, left * sizeof *dest);
   if (right < width) memcpy(dest + right, row + right, (width - right) * sizeof *dest);
+}
+
+static void copy_layer_span(const struct FrameSpec *f, const uint32_t *row, unsigned width,
+                            unsigned left, unsigned right, const uint32_t *colors, uint32_t *dest) {
+  copy_layer_border(row, width, left, right, dest);
   if (f->layer_rgba & GFX_LAYER_RGBA) {
     for (unsigned x = left; x < right; ++x) dest[x] = __builtin_bswap32(colors[x - left]) >> 8;
   } else {
     for (unsigned x = left; x < right; ++x) dest[x] = colors[x - left] & 0xffffffu;
+  }
+}
+
+static void copy_ordered_layer_span(const struct FrameSpec *f, const uint32_t *row, unsigned width,
+                                    unsigned left, unsigned right, const uint32_t *layer, uint32_t *dest) {
+  copy_layer_border(row, width, left, right, dest);
+  if (f->layer_rgba & GFX_LAYER_RGBA) {
+    for (unsigned x = left; x < right; ++x)
+      dest[x] = __builtin_bswap32(layer[row[x] - GFX_LAYER_TAG]) >> 8;
+  } else {
+    for (unsigned x = left; x < right; ++x)
+      dest[x] = layer[row[x] - GFX_LAYER_TAG] & 0xffffffu;
   }
 }
 
@@ -409,15 +458,26 @@ static bool copy_known_layer_row(const struct FrameSpec *f, const struct Region 
                                  const uint32_t *layer, uint32_t *dest) {
   unsigned end = tile->x + tile->w;
   if (tile->x < known->right && end > known->left && known->first_index < f->layer_pixels) {
-    if (!known->sequential) return false;
+    if (!known->ordered) return false;
     unsigned left = tile->x > known->left ? tile->x : known->left;
     unsigned right = end < known->right ? end : known->right;
-    unsigned valid = known->left + f->layer_pixels - known->first_index;
-    if (right > valid) right = valid;
-    if (left < right) {
-      unsigned index = known->first_index + left - known->left;
-      copy_layer_span(f, row, tile->w, left - tile->x, right - tile->x, layer + index, dest);
-      return true;
+    if (known->sequential) {
+      unsigned valid = known->left + f->layer_pixels - known->first_index;
+      if (right > valid) right = valid;
+      if (left < right) {
+        unsigned index = known->first_index + left - known->left;
+        copy_layer_span(f, row, tile->w, left - tile->x, right - tile->x, layer + index, dest);
+        return true;
+      }
+    } else {
+      left -= tile->x;
+      right -= tile->x;
+      if (left < right && row[right - 1] - GFX_LAYER_TAG >= f->layer_pixels)
+        right = layer_lower_bound(row, left, right, f->layer_pixels);
+      if (left < right) {
+        copy_ordered_layer_span(f, row, tile->w, left, right, layer, dest);
+        return true;
+      }
     }
   }
   memcpy(dest, row, tile->w * sizeof *dest);
@@ -484,35 +544,44 @@ static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Regi
   return pairs >= tile->w / 2;
 }
 
-/* 保留索引不變，只從尾端略過確定未取樣的圖層。區域已包含狀態列背景與插值的鄰點。 */
+/* 來源範圍已包含狀態列背景與插值的鄰點。以列索引保守地界定可能被取樣的圖層。 */
 struct LayerTransfer {
-  unsigned pixels;
+  unsigned first, end;
   bool referenced;
 };
 
 static struct LayerTransfer layer_transfer_for_tile(const struct FrameSpec *f, struct Region tile,
-                                                    const struct LayerRow *rows) {
-  if (!f->layer_pixels || !rows) return (struct LayerTransfer){.pixels=f->layer_pixels};
-  struct LayerTransfer transfer = {0};
+                                                    const uint32_t *source,
+                                                    const struct LayerRow *rows, bool track_start) {
+  if (!f->layer_pixels || !rows) return (struct LayerTransfer){.end=f->layer_pixels};
+  struct LayerTransfer transfer = {.first=track_start ? f->layer_pixels : 0};
   unsigned right = tile.x + tile.w;
   unsigned top = tile.y > f->bar_height ? tile.y : f->bar_height;
   for (unsigned y = tile.y + tile.h; y > top;) {
     const struct LayerRow *row = &rows[--y];
     if (tile.x >= row->right || right <= row->left || row->first_index >= f->layer_pixels)
       continue;
-    unsigned end = row->end_index;
+    unsigned first = row->first_index, end = row->end_index;
     if (row->sequential) {
-      if (tile.x > row->left && row->first_index + tile.x - row->left >= f->layer_pixels)
-        continue;
+      if (tile.x > row->left) first += tile.x - row->left;
+      if (first >= f->layer_pixels) continue;
       if (right < row->right) end = row->first_index + right - row->left;
+      transfer.referenced = true;
+    } else if (row->ordered) {
+      const uint32_t *pixels = source + (size_t)y * f->sw;
+      unsigned left = tile.x > row->left ? tile.x : row->left;
+      first = pixels[left] - GFX_LAYER_TAG;
+      if (first >= f->layer_pixels) continue;
+      if (right < row->right) end = pixels[right - 1] - GFX_LAYER_TAG + 1;
       transfer.referenced = true;
     } else if (tile.x <= row->left && right >= row->right) {
       /* 整段可見時，列的最小索引必定落在區塊內。 */
       transfer.referenced = true;
     }
     if (end > f->layer_pixels) end = f->layer_pixels;
-    if (end > transfer.pixels) transfer.pixels = end;
-    if (transfer.pixels == f->layer_pixels && transfer.referenced) break;
+    if (first < transfer.first) transfer.first = first;
+    if (end > transfer.end) transfer.end = end;
+    if (transfer.end == f->layer_pixels && transfer.referenced && !transfer.first) break;
   }
   return transfer;
 }
@@ -526,10 +595,11 @@ static void select_areas(const struct Region *areas, unsigned count, unsigned bi
 
 /* 整批過大時，只合併旁邊的小區域，避免較大的批次增加讀回時間。 */
 static unsigned select_batch(const struct FrameSpec *base, const struct Region *areas, unsigned count,
-                             struct Region selected[], struct BatchLayout *layout) {
+                             size_t limit, struct Region selected[], struct BatchLayout *layout) {
   enum { PARTIAL_BATCH_MAX_BYTES = 128 * 1024 };
+  const size_t partial_limit = limit < PARTIAL_BATCH_MAX_BYTES ? limit : PARTIAL_BATCH_MAX_BYTES;
   const unsigned all = (1u << count) - 1;
-  if (graphics_batch_layout(base, areas, count, layout)) return all;
+  if (graphics_batch_layout(base, areas, count, limit, layout)) return all;
   if (count == 2) return 0;
   for (unsigned i = 0; i < count; ++i) {
     struct FrameSpec region = *base;
@@ -541,32 +611,114 @@ static unsigned select_batch(const struct FrameSpec *base, const struct Region *
     for (unsigned bits = 1; bits < all; ++bits) {
       if ((unsigned)__builtin_popcount(bits) != size) continue;
       select_areas(areas, count, bits, selected);
-      if (graphics_batch_layout(base, selected, size, layout) &&
-          layout->input_bytes + layout->output_bytes <= PARTIAL_BATCH_MAX_BYTES)
+      if (graphics_batch_layout(base, selected, size, partial_limit, layout))
         return bits;
     }
   }
   return 0;
 }
 
+static bool collect_batch_edges(const struct FrameSpec *base, const struct Region *areas,
+                                unsigned count, size_t limit, struct BatchLayout *layout,
+                                GraphicsEdgeWriter edges, uint32_t edge_counts[],
+                                size_t *touched_end) {
+  unsigned sx, sy;
+  if (!edges || !supports_batch_edges || !graphics_edge_scale(base,&sx,&sy) || sx > 4 || sy > 4)
+    return false;
+  const size_t budget = limit-layout->input_bytes-layout->output_bytes;
+  size_t inserted = 0;
+  bool any = false;
+  for (unsigned i = 0; i < count; ++i) {
+    struct Region area = areas[i];
+    const struct BatchTile *tile = &layout->tiles[i];
+    struct FrameSpec f = *base;
+    f.x=area.x; f.y=area.y; f.w=area.w; f.h=area.h;
+    size_t source = (size_t)tile->source.w * tile->source.h * sizeof(uint32_t);
+    size_t aligned = graphics_batch_align(source);
+    size_t available = (budget-inserted)/GFX_BATCH_ALIGNMENT*GFX_BATCH_ALIGNMENT + aligned-source;
+    size_t output = (size_t)area.w * area.h * sizeof(uint32_t);
+    if (available > output) available = output;
+    unsigned slots = available / sizeof(struct GraphicsEdgePatch);
+    if (!slots) continue;
+    /* 直接填寫展開後的共用輸入。收集不足的區塊會被後續資料覆寫，且不提交給 GPU。 */
+    size_t offset = tile->input_offset + inserted + source;
+    size_t end = offset + slots * sizeof(struct GraphicsEdgePatch);
+    if (end > *touched_end) *touched_end = end;
+    unsigned found = edges(&f,(struct GraphicsEdgePatch *)(shared+offset),slots);
+    if (!found || found > slots) continue;
+    edge_counts[i] = found;
+    inserted += graphics_batch_align(source + found * sizeof(struct GraphicsEdgePatch)) - aligned;
+    any = true;
+  }
+  struct BatchLayout expanded;
+  if (any && graphics_batch_edge_layout(base,areas,count,edge_counts,limit,&expanded)) {
+    *layout = expanded;
+    return true;
+  }
+  return false;
+}
+
 unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
-                              const struct LayerRow *rows, const uint32_t *pixels[]) {
+                              const struct LayerRow *rows, const uint32_t *pixels[],
+                              GraphicsEdgeWriter edges, bool applied[]) {
   struct BatchLayout layout;
   struct Region selected[GFX_DAMAGE_MAX_REGIONS];
   if (connection < 0 || !supports_batch || !src || count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
       !graphics_extent(base->sw, base->sh) ||
       base->layer_pixels > base->sw * base->sh || (base->layer_pixels && !layer))
     return 0;
-  unsigned bits = select_batch(base, areas, count, selected, &layout);
-  if (!bits || layout.input_bytes + layout.output_bytes > capacity) return 0;
+  struct FrameSpec transfer_frame = *base;
+  if (supports_exact_source) transfer_frame.layer_rgba |= GFX_EXACT_SOURCE;
+  if (!supports_packed_output) transfer_frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
+  base = &transfer_frame;
+  size_t limit = capacity < GFX_BATCH_MAX_BYTES ? capacity : GFX_BATCH_MAX_BYTES;
+  unsigned bits = select_batch(base, areas, count, limit, selected, &layout);
+  const unsigned all = (1u << count) - 1;
+  bool shared_input = false;
+  struct BatchLayout packed;
+  /* 來源縮小後，如果能讓原本放不下的更新留在同一次提交，就優先使用完整批次。 */
+  if (supports_batch_shared && bits != all && (!bits || !edges || !supports_batch_edges) &&
+      graphics_batch_shared_layout(base,areas,count,limit,&packed)) {
+    layout = packed;
+    bits = all;
+    shared_input = true;
+  }
+  bool large_batch = false;
+  if (supports_large_batch && bits != all && capacity > limit) {
+    size_t larger = capacity < GFX_LARGE_BATCH_MAX_BYTES ? capacity : GFX_LARGE_BATCH_MAX_BYTES;
+    bool fits = graphics_batch_layout(base,areas,count,larger,&packed);
+    bool shared_large = !fits && supports_batch_shared &&
+                         graphics_batch_shared_layout(base,areas,count,larger,&packed);
+    /* 只有整批能取代原本分開送出的區域，才增加這次提交的上限。 */
+    if (fits || shared_large) {
+      layout = packed;
+      bits = all;
+      limit = larger;
+      shared_input = shared_large;
+      large_batch = true;
+    }
+  }
+  if (!bits) return 0;
   unsigned batched = (unsigned)__builtin_popcount(bits);
-  memcpy(shared, batched == count ? areas : selected, batched * sizeof *areas);
+  const struct Region *submitted = batched == count ? areas : selected;
+  uint32_t edge_counts[GFX_DAMAGE_MAX_REGIONS] = {0};
+  size_t touched_end = 0;
+  bool patched = !shared_input && applied &&
+      collect_batch_edges(base,submitted,batched,limit,&layout,edges,edge_counts,&touched_end);
+  /* 輪廓資料仍與各區塊獨立綁定。其餘區塊可共用重疊的來源像素。 */
+  if (!patched && !shared_input && supports_batch_shared)
+    shared_input = graphics_batch_share_sources(&layout,batched,limit);
+  memcpy(shared,submitted,batched * sizeof *areas);
+  if (patched) memcpy(shared + batched * sizeof *areas,edge_counts,batched * sizeof *edge_counts);
   for (unsigned i = 0; i < batched; ++i) {
+    if (!(layout.source_copies & (1u << i))) continue;
     const struct BatchTile *tile = &layout.tiles[i];
     copy_layer_tile(base, &tile->source, src, layer, rows, (uint32_t *)(shared + tile->input_offset));
   }
-  struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = batched, .frame = *base};
+  struct GraphicsRequest request = {.op = patched ? GFX_UI_BATCH_EDGES :
+                                          shared_input ? GFX_UI_BATCH_SHARED : GFX_UI_BATCH,
+                                    .count = batched, .frame = *base};
   request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
   request.frame.layer_rgba = graphics_worker_color_flags(request.frame.layer_rgba,
                                                         supports_color_filters,supports_warmth);
@@ -578,13 +730,20 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
     return 0;
   }
   if (status == GFX_RETRY_TILES) {
-    supports_batch = false;
-    mark_transfer((struct ByteRange){0, layout.input_bytes});
+    if (large_batch) supports_large_batch = false;
+    else if (patched) supports_batch_edges = false;
+    else if (shared_input) supports_batch_shared = false;
+    else supports_batch = false;
+    mark_transfer((struct ByteRange){0, layout.input_bytes > touched_end ? layout.input_bytes : touched_end});
     return 0;
   }
-  mark_transfer((struct ByteRange){0, layout.input_bytes + layout.output_bytes});
-  for (unsigned i = 0; i < batched; ++i)
+  size_t presented_bytes = layout.input_bytes + layout.output_bytes;
+  count_transfer(layout.input_bytes, layout.output_bytes);
+  mark_transfer((struct ByteRange){0, presented_bytes > touched_end ? presented_bytes : touched_end});
+  for (unsigned i = 0; i < batched; ++i) {
     pixels[i] = (const uint32_t *)(shared + layout.input_bytes + layout.tiles[i].output_offset);
+    if (applied) applied[i] = layout.tiles[i].edges != 0;
+  }
   if (batched < count) {
     select_areas(areas, count, ((1u << count) - 1) ^ bits, selected + batched);
     memcpy(areas, selected, count * sizeof *areas);
@@ -592,13 +751,39 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   return batched;
 }
 enum LayerPacking { LAYER_CHECK, LAYER_REFERENCED, LAYER_RESOLVE };
+struct SourceRows { size_t stride; bool swap_red_blue; };
+
+static void stage_rgb32(const struct FrameSpec *frame, const uint8_t *source, struct SourceRows rows) {
+  size_t row_bytes = (size_t)frame->sw * sizeof(uint32_t);
+  if (!rows.swap_red_blue && rows.stride == row_bytes) {
+    memcpy(shared, source, row_bytes * frame->sh);
+    return;
+  }
+  for (unsigned y = 0; y < frame->sh; ++y) {
+    const uint8_t *row = source + y * rows.stride;
+    uint32_t *dest = (uint32_t *)(shared + y * row_bytes);
+    if (rows.swap_red_blue) {
+      for (unsigned x = 0; x < frame->sw; ++x) {
+        uint32_t color;
+        __builtin_memcpy(&color, row + x * sizeof color, sizeof color);
+        dest[x] = __builtin_bswap32(color) >> 8;
+      }
+    } else {
+      memcpy(dest, row, row_bytes);
+    }
+  }
+}
 
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
-                              size_t size, const uint32_t *layer, const struct Region *tile,
+                              size_t size, struct SourceRows source_rows, const uint32_t *layer,
+                              const struct Region *tile,
                               const struct LayerRow *rows, enum LayerPacking packing,
                               GraphicsEdgeWriter edges, bool *applied) {
+  if (!supports_packed_output || r.op == GFX_ORB_RASTER || r.op == GFX_SCENE)
+    r.frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
+  unsigned pixel_bytes = graphics_output_pixel_bytes(r.frame.layer_rgba);
   size_t extra = (size_t)r.frame.layer_pixels * 4;
-  size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * 4;
+  size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
       size + extra + panel_bytes > capacity)
@@ -634,26 +819,31 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
         r.frame.layer_pixels = 0;
         extra = 0;
       }
-      if (extra) memcpy(shared + size, layer, extra);
+      if (extra) memcpy(shared + size, layer + graphics_layer_start(r.frame.layer_rgba), extra);
+    } else if (source_rows.stride) {
+      stage_rgb32(&r.frame, data, source_rows);
     } else {
       memcpy(shared, data, size);
       if (extra) memcpy(shared + size, layer, extra);
     }
   }
+  size_t rejected_edges_end = 0;
   if (edges && supports_edges) {
     unsigned sx, sy;
     if (graphics_edge_scale(&r.frame, &sx, &sy) && sx <= 4 && sy <= 4) {
       size_t available = capacity - size - extra - panel_bytes;
+      /* 維持輪廓數量上限。緊密輸出可能少於放棄的輪廓暫存範圍。 */
       size_t update_bytes = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);
-      // 回呼放棄時，已填入的內容仍在下一次輸出會覆寫的範圍內。
       if (available > update_bytes) available = update_bytes;
       available /= sizeof(struct GraphicsEdgePatch);
       unsigned limit = available > GFX_MAX_EDGE_PATCHES ? GFX_MAX_EDGE_PATCHES : (unsigned)available;
       if (limit) {
         unsigned count = edges(&r.frame, (struct GraphicsEdgePatch *)(shared + size + extra), limit);
-        if (count <= limit) {
+        if (count && count <= limit) {
           r.count = count;
           extra += count * sizeof(struct GraphicsEdgePatch);
+        } else {
+          rejected_edges_end = size + extra + limit * sizeof(struct GraphicsEdgePatch);
         }
       }
     }
@@ -662,7 +852,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   r.frame.layer_rgba = graphics_worker_color_flags(r.frame.layer_rgba,supports_color_filters,supports_warmth);
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
   if (sent && transfer_released) {
-    size_t output = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);
+    size_t output = (size_t)r.frame.w * r.frame.h * pixel_bytes;
     if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE) && output >= 4 * 1024 * 1024) {
       /* 大型視窗與全幅合成都會完整寫回提交範圍。在 GPU 工作時先配置已回收的輸出頁。 */
       if (size + extra + output > retained.end)
@@ -674,7 +864,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     transfer_failed();
     return NULL;
   }
-  record_transfer(&r, size + extra);
+  record_transfer(&r, size + extra, rejected_edges_end);
   if (applied) *applied = r.count != 0;
   return (const uint32_t *)(shared + size + extra);
 }
@@ -689,26 +879,34 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
   if (!graphics_region(f) || f->bar_height >= f->sh) return NULL;
   if (!compact_orb && supports_tiles) {
     bool partial = f->w < f->dw || f->h < f->dh;
-    struct Region tile = partial ? graphics_source_tile(f) : (struct Region){0, 0, f->sw, f->sh};
-    struct LayerTransfer transfer = layer_transfer_for_tile(f, tile, rows);
-    r.frame.layer_pixels = transfer.pixels;
+    if (partial && supports_exact_source) r.frame.layer_rgba |= GFX_EXACT_SOURCE;
+    struct Region tile = partial ? graphics_source_tile(&r.frame) : (struct Region){0, 0, f->sw, f->sh};
+    struct LayerTransfer transfer = layer_transfer_for_tile(f, tile, src, rows, partial && supports_layer_range);
+    r.frame.layer_pixels = transfer.end;
     if (partial) {
       size_t count = (size_t)tile.w * tile.h;
       size_t canvas_pixels = (size_t)f->sw * f->sh;
       bool small = count <= canvas_pixels / 2;
       bool resolve = r.frame.layer_pixels &&
                      (small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src));
-      /* 大型區塊仍可交由 Vulkan 解索引。以畫布和圖層的總上傳量判斷是否值得裁切。 */
-      bool saves_quarter = count + transfer.pixels <= (canvas_pixels + transfer.pixels) * 3 / 4;
+      /* 來源標記維持原值，支援範圍的工作程序用起點解索引。 */
+      unsigned first_block = transfer.referenced && !resolve ? transfer.first >> GFX_LAYER_BLOCK_SHIFT : 0;
+      unsigned layer_start = first_block << GFX_LAYER_BLOCK_SHIFT;
+      bool saves_quarter = count + transfer.end - layer_start <= (canvas_pixels + transfer.end) * 3 / 4;
       if (small || resolve || saves_quarter) {
         r.op = GFX_UI_TILE;
+        r.frame.layer_pixels -= layer_start;
+        r.frame.layer_rgba |= first_block << GFX_LAYER_START_SHIFT;
         enum LayerPacking packing = resolve ? LAYER_RESOLVE :
                                     transfer.referenced ? LAYER_REFERENCED : LAYER_CHECK;
-        return submit(r, src, count * sizeof *src, layer, &tile, rows, packing, edges, applied);
+        return submit(r, src, count * sizeof *src, (struct SourceRows){0},
+                      layer, &tile, rows, packing, edges, applied);
       }
+      r.frame.layer_rgba &= ~GFX_EXACT_SOURCE;
     }
   }
-  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, NULL, LAYER_CHECK, edges, applied);
+  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, (struct SourceRows){0},
+                layer, NULL, NULL, LAYER_CHECK, edges, applied);
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, const struct LayerRow *rows, bool compact_orb) {
@@ -720,11 +918,26 @@ const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *
   *applied = false;
   return frame(f, src, layer, rows, false, edges, applied);
 }
+const uint32_t *graphics_scale_rgb32(const void *source, size_t stride, unsigned sw, unsigned sh,
+                                     unsigned dw, unsigned dh, struct PixelFormat format) {
+  enum { LOW_CHANNEL = 8, GREEN_CHANNEL = (8 << 4) | 8, HIGH_CHANNEL = (16 << 4) | 8 };
+  bool rgb = format.red == HIGH_CHANNEL && format.blue == LOW_CHANNEL;
+  bool bgr = format.red == LOW_CHANNEL && format.blue == HIGH_CHANNEL;
+  if (!source || !graphics_extent(sw,sh) || !graphics_extent(dw,dh)) return NULL;
+  if (format.green != GREEN_CHANNEL || (!rgb && !bgr)) return NULL;
+  size_t row_bytes = (size_t)sw * sizeof(uint32_t);
+  if (stride < row_bytes || (sh > 1 && stride > (SIZE_MAX - row_bytes) / (sh - 1))) return NULL;
+  struct GraphicsRequest r = {.op=GFX_COMPOSE,
+    .frame={.sw=sw,.sh=sh,.dw=dw,.dh=dh,.format=format,.w=dw,.h=dh}};
+  return submit(r, source, row_bytes * sh, (struct SourceRows){stride,bgr},
+                NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
+}
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
                                unsigned n) {
   if (!n || n % 3 || n > GFX_MAX_VERTICES)
     return NULL;
   struct GraphicsRequest r = {
       .op = GFX_SCENE, .count = n, .frame = {.dw = w, .dh = h}};
-  return submit(r, v, n * sizeof *v, NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
+  return submit(r, v, n * sizeof *v, (struct SourceRows){0},
+                NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
 }

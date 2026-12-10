@@ -1,3 +1,4 @@
+#include "boot-art.h"
 .section .rodata
 .balign 8
 .global font_width, font_bitmap, cj_table, cj_end
@@ -19,6 +20,9 @@ zy_phrases_end:
 zy_text: .incbin "build/zhuyin-text.bin"
 .global zhuyin_license
 zhuyin_license: .incbin "assets/McBopomofo-MIT.txt"
-.global boot_art
+.global boot_art, boot_art_end
 boot_art: .incbin "build/boot-art.bin"
+boot_art_end:
+/* 讓組譯輸入隨動畫資料更新，避免重用舊的 .incbin 內容。 */
+.asciz BOOT_ART_SHA256
 .section .note.GNU-stack,"",%progbits

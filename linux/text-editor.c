@@ -23,12 +23,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { LIMIT=64*1024, OUTPUT=LIMIT+PATH_MAX*3+256, TOP=78, STEP=22 };
+enum { LIMIT=64*1024, OUTPUT=LIMIT+PATH_MAX*3+256, TOP=78, STEP=22, VERSION_BYTES=160 };
 enum Operation { IDLE, LOADING, SAVING, COPYING };
 enum Decision { CANCEL, DISCARD, SAVE, DECISIONS };
 enum NextDocument { STAY, CLOSE_DOCUMENT, NEW_DOCUMENT, OPEN_DOCUMENT };
 enum { FIND_BYTES = 256, FIND_ROW = 42, EDIT_LIMIT = 32, HISTORY_BYTES = 136*1024 };
-enum EditorField { DOCUMENT, FIND_TEXT, REPLACE_TEXT };
+enum EditorField { DOCUMENT, FIND_TEXT, REPLACE_TEXT, LOCATION_TEXT };
+struct TextLocation { size_t line, column; };
 struct FindInput {
   char text[FIND_BYTES];
   size_t cursor, anchor;
@@ -39,10 +40,10 @@ struct EditChange {
   char contents[];
 };
 static struct {
-  struct FindInput query, replacement;
+  struct FindInput query, replacement, location;
   size_t current, count;
   unsigned notice;
-  bool open, replacing;
+  bool open, replacing, locating;
   enum EditorField focus;
 } search;
 static struct {
@@ -52,7 +53,8 @@ static struct {
 } history;
 static struct {
   char *text, *wire;
-  char path[PATH_MAX], origin[PATH_MAX], pending[PATH_MAX], name[768], version[160];
+  char path[PATH_MAX], origin[PATH_MAX], pending[PATH_MAX], name[768];
+  char version[VERSION_BYTES], expected_version[VERSION_BYTES];
   char destination[PATH_MAX], loading[PATH_MAX], match_query[PATH_MAX];
   unsigned match_options;
   size_t length, cursor, anchor, top, left, lines, received, sent;
@@ -62,13 +64,39 @@ static struct {
   enum Operation operation;
   enum Decision decision;
   enum NextDocument next_document;
+  struct TextLocation location;
   unsigned status, format;
   struct ScrollBarInput scroll;
   bool dirty, prompt, after_save, copy_after, conflict, reveal, sent_all, selecting;
 } edit = {.stream=-1};
 static size_t row_at(size_t index);
 static size_t row_start(size_t row);
+static bool locate(struct TextLocation position);
+static bool valid_version(const char *version);
 static void find_scan(int direction,bool select);
+
+static size_t location_number(const char **text) {
+  size_t value = 0;
+  while (**text >= '0' && **text <= '9') {
+    value = value*10+(size_t)(**text-'0');
+    ++*text;
+    if (value > LIMIT+1) return 0;
+  }
+  return value;
+}
+static bool parse_location(const char *text,struct TextLocation *position) {
+  if (strlen(text) > 11) return false;
+  size_t line = location_number(&text);
+  if (!line) return false;
+  size_t column = 1;
+  if (*text == ':') {
+    ++text;
+    column = location_number(&text);
+  }
+  if (!column || *text) return false;
+  *position = (struct TextLocation){line,column};
+  return true;
+}
 
 static void history_drop(size_t index) {
   struct EditChange *change = history.items[index];
@@ -136,7 +164,11 @@ static void begin(enum Operation operation) {
     edit.wire = NULL;
     edit.status = T_files_io;
     edit.after_save = false;
-    if (operation == LOADING) edit.match_query[0] = 0;
+    if (operation == LOADING) {
+      edit.match_query[0] = 0;
+      edit.expected_version[0] = 0;
+      edit.location = (struct TextLocation){0};
+    }
   } else {
     edit.operation = operation;
     if (fcntl(edit.stream,F_SETFL,O_NONBLOCK) < 0) close_stream();
@@ -181,12 +213,17 @@ void text_editor_show(void) {
   window_open(WIN_TEXT_EDITOR);
   if (!open) new_document();
 }
-static bool open_document(const char *path,const char *query,unsigned options) {
+static bool open_document(const char *path,const char *query,unsigned options,
+                          struct TextLocation position,const char *version) {
   if (!path || path[0] != '/' || strlen(path) >= sizeof edit.origin) return false;
   if ((query && strlen(query) >= sizeof edit.match_query) || edit.operation || edit.prompt) return false;
   window_open(WIN_TEXT_EDITOR);
-  bool same_document = edit.text && !strcmp(path,edit.origin);
-  if (same_document && !query && !edit.conflict) return true;
+  bool same_document = edit.text && (!strcmp(path,edit.origin) || (position.line && !strcmp(path,edit.path)));
+  if (same_document && !query && !version && (!edit.conflict || position.line)) {
+    if (!position.line) return true;
+    desktop_commit_input();
+    return locate(position);
+  }
   if (same_document && query) {
     desktop_commit_input();
     if (edit.dirty) {
@@ -196,7 +233,9 @@ static bool open_document(const char *path,const char *query,unsigned options) {
     }
   }
   snprintf(edit.match_query,sizeof edit.match_query,"%s",query ? query : "");
+  strcpy(edit.expected_version,version ? version : "");
   edit.match_options = options;
+  edit.location = position;
   if (confirm_transition(OPEN_DOCUMENT)) {
     snprintf(edit.pending,sizeof edit.pending,"%s",path);
     return true;
@@ -205,19 +244,29 @@ static bool open_document(const char *path,const char *query,unsigned options) {
   return edit.operation == LOADING;
 }
 bool text_editor_open(const char *path) {
-  return open_document(path,NULL,0);
+  return open_document(path,NULL,0,(struct TextLocation){0},NULL);
+}
+bool text_editor_open_at(const char *path,const char *location) {
+  struct TextLocation position;
+  return parse_location(location,&position) && open_document(path,NULL,0,position,NULL);
+}
+bool text_editor_open_version(const char *path,unsigned line,const char *version) {
+  return line && line <= LIMIT+1 && valid_version(version) &&
+         open_document(path,NULL,0,(struct TextLocation){.line=line,.column=1},version);
 }
 void text_editor_open_match(const char *path,const char *query,unsigned options) {
-  if (query && *query) open_document(path,query,options);
+  if (query && *query) open_document(path,query,options,(struct TextLocation){0},NULL);
 }
 bool text_editor_close(void) {
   if (edit.operation || confirm_transition(CLOSE_DOCUMENT)) return false;
   if (window_focus() == WIN_TEXT_EDITOR) desktop_discard_input();
   discard_buffer();
   edit.origin[0] = edit.pending[0] = edit.match_query[0] = 0;
+  edit.expected_version[0] = 0;
   edit.status = 0;
   edit.prompt = false;
   edit.next_document = STAY;
+  edit.location = (struct TextLocation){0};
   return true;
 }
 static void apply_transition(void) {
@@ -287,11 +336,14 @@ static void finish(bool success) {
       uint64_t line = 0;
       bool valid_line = *edit.match_query ?
                         file_wire_numbers(fields,&line,1) && line && line <= LIMIT+1 : !fields;
-      if (valid_version(version) && format && *format >= '0' && *format <= '3' && !format[1] &&
+      if (valid_version(version) && *edit.expected_version && strcmp(version,edit.expected_version)) {
+        edit.status = T_files_diff_stale;
+      } else if (valid_version(version) && format && *format >= '0' && *format <= '3' && !format[1] &&
           valid_line && loaded(body,line)) {
         strcpy(edit.version,version);
         edit.format = (unsigned)(*format-'0');
         edit.status = 0;
+        if (edit.location.line) locate(edit.location);
       }
     } else if (operation != LOADING && (!strncmp(header,"S\t",2) || !strncmp(header,"U\t",2)) &&
                valid_version(header+2)) {
@@ -315,7 +367,11 @@ static void finish(bool success) {
   free(edit.wire);
   edit.wire = NULL;
   edit.after_save = false;
-  if (operation == LOADING) edit.match_query[0] = 0;
+  if (operation == LOADING) {
+    edit.match_query[0] = 0;
+    edit.expected_version[0] = 0;
+    edit.location = (struct TextLocation){0};
+  }
   desktop_invalidate();
   if (proceed) apply_transition();
 }
@@ -387,6 +443,7 @@ static size_t selection_end(void) { return edit.anchor > edit.cursor ? edit.anch
 static struct FindInput *find_field(void) {
   if (search.focus == FIND_TEXT) return &search.query;
   if (search.focus == REPLACE_TEXT) return &search.replacement;
+  if (search.focus == LOCATION_TEXT) return &search.location;
   return NULL;
 }
 bool text_editor_find_focused(void) { return search.focus != DOCUMENT && text_editor_editing(); }
@@ -402,6 +459,45 @@ static void move_to(size_t index,bool extend) {
   input_caret_reset();
   find_scan(0,false);
   desktop_invalidate();
+}
+static bool locate(struct TextLocation position) {
+  if (position.line > edit.lines) {
+    search.notice = T_text_location_range;
+  } else {
+    size_t at = row_start(position.line-1);
+    size_t end = seek_column(at,position.column-1);
+    if (column_at(end)+1 == position.column) {
+      if (search.locating) keyboard_hide();
+      search.locating = search.open = search.replacing = false;
+      search.focus = DOCUMENT;
+      search.notice = 0;
+      move_to(end,false);
+      return true;
+    }
+    search.notice = T_text_location_range;
+  }
+  desktop_invalidate();
+  return false;
+}
+
+size_t text_editor_position(char *out,size_t capacity) {
+  static const char hex[] = "0123456789abcdef";
+  bool active = window_get(WIN_TEXT_EDITOR)->open;
+  const unsigned char *path = (const unsigned char *)(active ? edit.origin : "");
+  size_t bytes = strlen((const char *)path);
+  int prefix = snprintf(out,capacity,"v1\t%d\t%d\t%d\t%d\t%zu\t%zu\t",active,active && edit.dirty,
+                        active && edit.operation,active && edit.prompt,
+                        active && edit.text ? row_at(edit.cursor)+1 : 0,
+                        active && edit.text ? column_at(edit.cursor)+1 : 0);
+  if (prefix < 0 || (size_t)prefix >= capacity || bytes*2+2 > capacity-(size_t)prefix) return 0;
+  char *field = out+prefix;
+  for (size_t i = 0; i < bytes; ++i) {
+    *field++ = hex[path[i]>>4];
+    *field++ = hex[path[i]&15];
+  }
+  *field++ = '\n';
+  *field = 0;
+  return (size_t)(field-out);
 }
 static void history_record(const char *text,size_t length,size_t begin,size_t end) {
   while (history.count > history.applied) history_drop(history.count-1);
@@ -491,7 +587,7 @@ static void field_replace(struct FindInput *field,const char *text,size_t length
   size_t end = field->anchor > field->cursor ? field->anchor : field->cursor;
   size_t old = strlen(field->text);
   if (length >= FIND_BYTES-(old-(end-begin))) {
-    search.notice = T_text_find_limit;
+    search.notice = field == &search.location ? T_text_location_invalid : T_text_find_limit;
   } else {
     memmove(field->text+begin+length,field->text+end,old-end+1);
     memcpy(field->text+begin,text,length);
@@ -572,6 +668,7 @@ static void find_open(bool replacing) {
     }
   }
   search.open = true;
+  search.locating = false;
   search.replacing = replacing;
   search.query.anchor = 0;
   search.query.cursor = strlen(search.query.text);
@@ -581,11 +678,32 @@ static void find_open(bool replacing) {
 }
 static void find_close(void) {
   desktop_discard_input();
-  search.open = search.replacing = false;
+  search.open = search.replacing = search.locating = false;
   search.focus = DOCUMENT;
+  search.notice = 0;
   edit.reveal = true;
   input_caret_reset();
   desktop_invalidate();
+}
+static void location_open(void) {
+  desktop_commit_input();
+  search.open = search.replacing = false;
+  search.locating = true;
+  search.notice = 0;
+  struct FindInput *field = &search.location;
+  snprintf(field->text,sizeof field->text,"%zu",row_at(edit.cursor)+1);
+  field->anchor = 0;
+  field->cursor = strlen(field->text);
+  find_focus(LOCATION_TEXT);
+}
+static void location_submit(void) {
+  desktop_commit_input();
+  struct TextLocation position;
+  if (parse_location(search.location.text,&position)) locate(position);
+  else {
+    search.notice = T_text_location_invalid;
+    desktop_invalidate();
+  }
 }
 static void find_move(int direction) {
   desktop_commit_input();
@@ -657,6 +775,14 @@ static bool find_field_key(unsigned key,bool shift) {
   return true;
 }
 
+static bool location_field_key(unsigned key,bool shift) {
+  if (find_field_key(key,shift)) return true;
+  if (key == KEY_BACKSPACE) { text_editor_delete(true); return true; }
+  const char value = text_key(key,shift);
+  if ((value >= '0' && value <= '9') || value == ':') field_replace(&search.location,&value,1);
+  return value >= 32;
+}
+
 static void copy_picked(const char *path,void *context) {
   (void)context;
   if (!edit.text || edit.operation || strlen(path) >= sizeof edit.destination) return;
@@ -719,6 +845,8 @@ static void decide(enum Decision decision) {
     edit.prompt = false;
     edit.next_document = STAY;
     edit.pending[0] = edit.match_query[0] = 0;
+    edit.expected_version[0] = 0;
+    edit.location = (struct TextLocation){0};
     desktop_invalidate();
   }
 }
@@ -750,6 +878,7 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       if (key == KEY_F || key == KEY_H) find_open(key == KEY_H);
       else if (key == KEY_P && !shift) print_document();
       else if (key == KEY_G && search.open) find_move(shift ? -1 : 1);
+      else if (!shift && (key == KEY_G || key == KEY_L)) location_open();
       else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && search.replacing) find_apply(shift);
       else if (key == KEY_S) {
         desktop_commit_input();
@@ -771,6 +900,18 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
     return true;
   }
   if (!text_editor_editing()) return true;
+  if (search.locating) {
+    if (key == KEY_ESCAPE) { find_close(); keyboard_hide(); return true; }
+    if (key == KEY_TAB) {
+      find_focus(search.focus == LOCATION_TEXT ? DOCUMENT : LOCATION_TEXT);
+      return true;
+    }
+    if (search.focus == LOCATION_TEXT && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+      if (!desktop_commit_input()) location_submit();
+      return true;
+    }
+    if (search.focus == LOCATION_TEXT && location_field_key(key,shift)) return true;
+  }
   if (search.open) {
     if (key == KEY_ESCAPE) { find_close(); return true; }
     if (key == KEY_F3) { find_move(shift ? -1 : 1); return true; }
@@ -818,7 +959,7 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
 }
 
 static int document_top(void) {
-  return TOP+FIND_ROW*(search.open+search.replacing);
+  return TOP+FIND_ROW*(search.open+search.replacing+search.locating);
 }
 static int visible_rows(int h) {
   int bottom = h-42;
@@ -840,9 +981,10 @@ void text_editor_scroll(int lines,int h) {
   scroll_bar_show(&edit.scroll,hal.millis());
   desktop_invalidate();
 }
-enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_FIND, TOOL_PRINT, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
+enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_FIND, TOOL_LOCATION, TOOL_PRINT, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
 static bool action_visible(enum ToolbarAction action) {
   if (action == TOOL_PRINT) return text_editor_editing() && edit.length;
+  if (action == TOOL_LOCATION) return text_editor_editing();
   return action != TOOL_COPY || (*edit.path && !edit.conflict);
 }
 static struct ControlRect toolbar_box(enum ToolbarAction action,int w) {
@@ -851,7 +993,8 @@ static struct ControlRect toolbar_box(enum ToolbarAction action,int w) {
   case TOOL_NEW: return (struct ControlRect){14,10,create,36};
   case TOOL_OPEN: return (struct ControlRect){22+create,10,open,36};
   case TOOL_FIND: return (struct ControlRect){30+create+open,10,36,36};
-  case TOOL_PRINT: return (struct ControlRect){74+create+open,10,36,36};
+  case TOOL_LOCATION: return (struct ControlRect){74+create+open,10,36,36};
+  case TOOL_PRINT: return (struct ControlRect){118+create+open,10,36,36};
   case TOOL_COPY: return (struct ControlRect){w-102,10,40,36};
   case TOOL_SAVE: return (struct ControlRect){w-54,10,40,36};
   default: return (struct ControlRect){0};
@@ -863,6 +1006,11 @@ static void toolbar_action(enum ToolbarAction action) {
   else if (action == TOOL_OPEN) request_open_document();
   else if (text_editor_editing()) {
     if (action == TOOL_PRINT) { print_document(); return; }
+    if (action == TOOL_LOCATION) {
+      if (search.locating) { find_close(); keyboard_hide(); }
+      else location_open();
+      return;
+    }
     if (action == TOOL_FIND) {
       if (search.open) find_close();
       else find_open(false);
@@ -887,11 +1035,13 @@ static struct ControlRect find_box(enum FindAction action,int w) {
 }
 static struct ControlRect field_box(enum EditorField field,int w) {
   if (field == REPLACE_TEXT) return (struct ControlRect){20,TOP+FIND_ROW,w-257,34};
+  if (field == LOCATION_TEXT) return (struct ControlRect){20,TOP,w-117,34};
   return (struct ControlRect){20,TOP,w-283,34};
 }
 static enum EditorField field_at(int x,int y,int w) {
   if (search.open && control_contains(field_box(FIND_TEXT,w),x,y)) return FIND_TEXT;
   if (search.replacing && control_contains(field_box(REPLACE_TEXT,w),x,y)) return REPLACE_TEXT;
+  if (search.locating && control_contains(field_box(LOCATION_TEXT,w),x,y)) return LOCATION_TEXT;
   return DOCUMENT;
 }
 bool text_editor_context_field(int x,int y,int w,int h) {
@@ -964,7 +1114,8 @@ static bool find_tap(int x,int y,int w,bool extend) {
   return false;
 }
 static void draw_find_field(enum EditorField id,int w) {
-  const struct FindInput *field = id == FIND_TEXT ? &search.query : &search.replacement;
+  const struct FindInput *field = id == FIND_TEXT ? &search.query :
+                                  id == LOCATION_TEXT ? &search.location : &search.replacement;
   struct ControlRect box = field_box(id,w);
   bool focused = search.focus == id && text_editor_find_focused() && window_focus() == WIN_TEXT_EDITOR;
   control_field(box.x,box.y,box.w,box.h,focused);
@@ -985,7 +1136,8 @@ static void draw_find_field(enum EditorField id,int w) {
       x += width;
     }
   } else {
-    unsigned hint = id == FIND_TEXT ? T_files_search : T_text_replacement;
+    unsigned hint = id == FIND_TEXT ? T_files_search :
+                    id == LOCATION_TEXT ? T_text_location_hint : T_text_replacement;
     label(x+4,box.y+9,tr(hint),DIM,1,right);
   }
   if (focused) {
@@ -995,6 +1147,20 @@ static void draw_find_field(enum EditorField id,int w) {
     if (*composing && !keyboard_visible())
       label(w/2,box.y+35,composing,ACCENT,1,w-15);
   }
+}
+static struct ControlRect location_button(bool close,int w) {
+  return (struct ControlRect){w-(close ? 50 : 90),TOP,32,34};
+}
+static bool location_tap(int x,int y,int w,bool extend) {
+  if (control_contains(location_button(false,w),x,y)) location_submit();
+  else if (control_contains(location_button(true,w),x,y)) { find_close(); keyboard_hide(); }
+  else if (field_at(x,y,w) == LOCATION_TEXT) {
+    find_focus(LOCATION_TEXT);
+    struct ControlRect box = field_box(LOCATION_TEXT,w);
+    search.location.cursor = field_hit(&search.location,box,x);
+    if (!extend) search.location.anchor = search.location.cursor;
+  } else return false;
+  return true;
 }
 static void draw_find(int w) {
   draw_find_field(FIND_TEXT,w);
@@ -1082,6 +1248,7 @@ void text_editor_tap(int x,int y,int w,int h,bool extend) {
     return;
   }
   if (text_editor_editing() && search.open && find_tap(x,y,w,extend)) return;
+  if (text_editor_editing() && search.locating && location_tap(x,y,w,extend)) return;
   if (edit.text && scroll_bar_press(bar(w,h),&edit.scroll,x,y,hal.millis(),&edit.top)) {
     edit.reveal = false;
     desktop_invalidate();
@@ -1092,17 +1259,23 @@ void text_editor_tap(int x,int y,int w,int h,bool extend) {
   }
 }
 void text_editor_draw(int w,int h) {
-  const unsigned captions[] = {T_text_new,T_open,T_text_find,T_print_send,T_picker_save_title,
+  const unsigned captions[] = {T_text_new,T_open,T_text_find,T_text_location,T_print_send,T_picker_save_title,
                                edit.conflict ? T_picker_save_title : T_files_confirm};
-  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_SEARCH,IC_PRINTER,IC_COPY,edit.conflict ? IC_COPY : IC_DISK};
+  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_SEARCH,IC_FORWARD,IC_PRINTER,IC_COPY,edit.conflict ? IC_COPY : IC_DISK};
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     if (!action_visible(action)) continue;
     struct ControlRect button = toolbar_box(action,w);
     bool primary = action == TOOL_SAVE && text_editor_editing() && (edit.dirty || !*edit.path);
-    control_icon_action(button,icons[action],captions[action],primary || (action == TOOL_FIND && search.open));
+    bool active = (action == TOOL_FIND && search.open) || (action == TOOL_LOCATION && search.locating);
+    control_icon_action(button,icons[action],captions[action],primary || active);
   }
   if (edit.text) label(17,53,*edit.name ? edit.name : tr(T_text_untitled),DIM,1,w-16);
   if (search.open) draw_find(w);
+  if (search.locating) {
+    draw_find_field(LOCATION_TEXT,w);
+    control_icon_action(location_button(false,w),IC_CHECK,T_text_location_go,true);
+    control_icon_action(location_button(true,w),IC_CLOSE,T_cancel_action,false);
+  }
   int top = document_top();
   control_card(12,top-4,w-24,h-top-33);
   if (edit.text) {
@@ -1168,7 +1341,8 @@ void text_editor_draw(int w,int h) {
   if (edit.operation) {
     linux_activity(16,h-32,ACCENT);
     label(44,h-27,tr(edit.operation == LOADING ? T_monitor_loading : T_text_saving),DIM,1,w-15);
-  } else if (search.open && search.notice && (!edit.status || edit.status == T_text_saved)) {
+  } else if (search.notice == T_text_location_range || (search.locating && search.notice) ||
+             (search.open && search.notice && (!edit.status || edit.status == T_text_saved))) {
     label(16,h-27,tr(search.notice),DIM,1,w-15);
   } else if (edit.status || edit.dirty) {
     label(16,h-27,tr(edit.status ? edit.status : T_text_unsaved),DIM,1,w-15);

@@ -26,13 +26,18 @@ size_t display_info_line(char *out,size_t capacity,unsigned version) {
     [DISPLAY_NO_FRAME]="none", [DISPLAY_SOFTWARE_FRAME]="software", [DISPLAY_VULKAN_FRAME]="vulkan"
   };
   struct DisplayInfo info = linux_display_info();
-  char device[256], output[sizeof info.output], suffix[64] = "\n";
+  char device[256], output[sizeof info.output], suffix[192] = "\n";
   visible_name(device,sizeof device,info.device);
   visible_name(output,sizeof output,info.output);
-  if (version == 3) {
+  if (version >= 3) {
     char submit[24] = "-";
     if (info.last_submit_us != UINT64_MAX) snprintf(submit,sizeof submit,"%" PRIu64,info.last_submit_us);
-    snprintf(suffix,sizeof suffix,"\t%u\t%" PRIu64 "\t%s\n",info.frame_flags,info.refresh_millihertz,submit);
+    if (version == 4) {
+      const struct DisplayFrameWork *work = &info.last_work;
+      snprintf(suffix,sizeof suffix,"\t%u\t%" PRIu64 "\t%s\t%u\t%" PRIu64
+               "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",info.frame_flags,info.refresh_millihertz,submit,
+               work->regions,work->pixels,work->vulkan.requests,work->vulkan.input_bytes,work->vulkan.output_bytes);
+    } else snprintf(suffix,sizeof suffix,"\t%u\t%" PRIu64 "\t%s\n",info.frame_flags,info.refresh_millihertz,submit);
   } else if (version == 2) snprintf(suffix,sizeof suffix,"\t%u\n",info.frame_flags);
   int used = snprintf(out,capacity,"v%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s%s",
     version,
@@ -93,7 +98,12 @@ void display_info_draw(int w,bool retry_focused) {
   display_row(x,y+85,width,T_display_rotation,value);
   snprintf(value,sizeof value,"%u bpp",info.bits);
   display_row(x,y+110,width,T_display_depth,info.bits ? value : "—");
-  snprintf(value,sizeof value,"%" PRIu64 ".%03" PRIu64 " Hz",info.refresh_millihertz/1000,info.refresh_millihertz%1000);
+  uint64_t centihertz = (info.refresh_millihertz + 5) / 10;
+  unsigned fraction = (unsigned)(centihertz % 100);
+  uint64_t hz = centihertz / 100;
+  if (!fraction) snprintf(value,sizeof value,"%" PRIu64 " Hz",hz);
+  else if (fraction % 10 == 0) snprintf(value,sizeof value,"%" PRIu64 ".%u Hz",hz,fraction/10);
+  else snprintf(value,sizeof value,"%" PRIu64 ".%02u Hz",hz,fraction);
   display_row(x,y+135,width,T_display_refresh_rate,info.refresh_millihertz ? value : "—");
   visible_name(output,sizeof output,info.output);
   snprintf(value,sizeof value,"fbdev%s%s",*output ? " · " : "",output);
@@ -125,6 +135,4 @@ void display_info_draw(int w,bool retry_focused) {
   row_label(right+11,y+124,frame_width,20,frame,INK,1,false);
   unsigned detail = frame_detail_label(info.frame_flags);
   if (detail) row_label(right+11,y+145,frame_width,20,tr(detail),DIM,1,false);
-  snprintf(value,sizeof value,"%" PRIu64 ".%03" PRIu64 " ms",info.last_submit_us/1000,info.last_submit_us%1000);
-  display_row(right,y+164,width,T_display_submit_time,info.last_submit_us != UINT64_MAX ? value : "—");
 }

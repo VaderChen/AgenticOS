@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 pub(crate) mod comparison;
+pub mod evidence;
 pub mod report;
 pub mod status;
 
@@ -147,6 +148,25 @@ fn evidence_state(read: &Reading, cited: bool) -> char {
     }
 }
 
+fn step_inspection(plan: &Plan, index: usize) -> Option<&Inspection> {
+    plan.inspection.as_ref().filter(|_| index == plan.completed())
+}
+
+fn staged_readings(inspection: Option<&Inspection>) -> &[Option<Reading>] {
+    match inspection {
+        Some(Inspection::HostBatch { readings, .. }) => readings,
+        _ => &[],
+    }
+}
+
+fn digest_reading<'a>(
+    step: &'a Step, staged: &'a [Option<Reading>], reference: &str,
+) -> Option<(Option<usize>, &'a Reading)> {
+    step.readings.iter().enumerate().rev().map(|(i, reading)| (Some(i + 1), reading))
+        .chain(staged.iter().flatten().map(|reading| (None, reading)))
+        .find(|(_, reading)| evidence_reference(reading) == reference)
+}
+
 fn evidence_list(step: &Step, inspection: Option<&Inspection>) -> Option<String> {
     let mut list = String::from("L\n");
     for (index, read) in step.readings.iter().take(STEP_READING_LIMIT).enumerate() {
@@ -190,11 +210,8 @@ fn evidence_view(d: &Desktop, selected: &str, request: &str) -> Option<String> {
     let page: usize = fields.next()?.parse().ok()?;
     let plan = d.plans.iter().find(|p| p.id == id && p.id == selected)?;
     let step = plan.steps.get(index)?;
-    let inspection = plan.inspection.as_ref().filter(|_| index == plan.completed());
-    let checkpoint = match inspection {
-        Some(Inspection::HostBatch { readings, .. }) => readings.as_slice(),
-        _ => &[],
-    };
+    let inspection = step_inspection(plan, index);
+    let checkpoint = staged_readings(inspection);
     if reference == "list" && page == 0 {
         return evidence_list(step, inspection);
     }
@@ -214,10 +231,7 @@ fn evidence_view(d: &Desktop, selected: &str, request: &str) -> Option<String> {
         if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        step.readings
-            .iter()
-            .chain(checkpoint.iter().flatten())
-            .find(|read| evidence_reference(read) == reference)?
+        digest_reading(step, checkpoint, reference)?.1
     } else {
         legacy.nth(reference.parse::<usize>().ok()?.checked_sub(1)?)?
     };
@@ -1108,6 +1122,34 @@ impl Plan {
         }
     }
 
+    pub(crate) fn record_host_sample(
+        &mut self,
+        index: usize,
+        read: Reading,
+    ) -> Result<Option<(usize, usize)>> {
+        let Some(Inspection::HostBatch { calls, readings }) = self.inspection.as_mut() else {
+            bail!("invalid_inspection_result");
+        };
+        ensure!(
+            (readings.is_empty() || readings.len() == calls.len())
+                && calls.get(index).is_some_and(|call| call.matches(&read)),
+            "invalid_inspection_result"
+        );
+        readings.resize_with(calls.len(), || None);
+        if let Some(previous) = &readings[index] {
+            ensure!(*previous == read, "invalid_inspection_result");
+            return Ok(None);
+        }
+        readings[index] = Some(read);
+        let progress = (readings.iter().flatten().count(), calls.len());
+        if progress.0 == progress.1 {
+            // 最後一筆與整批合併至步驟讀值，在同一次存檔提交。
+            let added = self.keep_batch_readings()?;
+            self.finish_readings(added);
+        }
+        Ok(Some(progress))
+    }
+
     fn append_readings(&mut self, readings: impl IntoIterator<Item = Reading>) -> Result<bool> {
         let at = self.completed();
         let step = self
@@ -1715,34 +1757,14 @@ pub fn record_host_sample(
     index: usize,
     read: Reading,
 ) -> Result<Option<(usize, usize)>> {
-    let Some(p) = d
+    let Some(plan) = d
         .plans
         .iter_mut()
         .find(|p| p.id == id && p.generation == generation && p.state == State::Running)
     else {
         return Ok(None);
     };
-    let Some(Inspection::HostBatch { calls, readings }) = p.inspection.as_mut() else {
-        bail!("invalid_inspection_result");
-    };
-    ensure!(
-        (readings.is_empty() || readings.len() == calls.len())
-            && calls.get(index).is_some_and(|call| call.matches(&read)),
-        "invalid_inspection_result"
-    );
-    readings.resize_with(calls.len(), || None);
-    if let Some(previous) = &readings[index] {
-        ensure!(*previous == read, "invalid_inspection_result");
-        return Ok(None);
-    }
-    readings[index] = Some(read);
-    let progress = (readings.iter().flatten().count(), calls.len());
-    if progress.0 == progress.1 {
-        // 最後一筆與整批轉入正式讀值在同一次存檔提交。
-        let added = p.keep_batch_readings()?;
-        p.finish_readings(added);
-    }
-    Ok(Some(progress))
+    plan.record_host_sample(index, read)
 }
 
 pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>) -> Result<()> {
@@ -1813,7 +1835,7 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
     });
     let p = &mut d.plans[i];
     if usage.rounds > 0 {
-        p.model_usage.get_or_insert_with(ReplyUsage::default).merge(usage);
+        p.model_usage.get_or_insert_with(ReplyUsage::default).merge(&usage);
     }
     if p.model_round_pending
         && p.inspection.is_none()
@@ -2569,21 +2591,21 @@ mod tests {
         d.plans.push(plan);
         let mut usage = ReplyUsage::default();
         usage.record(None);
-        apply_with_usage(&mut d, &id, generation, Err(crate::fault("limit")), usage)?;
+        apply_with_usage(&mut d, &id, generation, Err(crate::fault("limit")), usage.clone())?;
         let plan = &d.plans[0];
         assert_eq!(plan.state, State::Paused);
         assert_eq!(plan.note, "provider_limit");
         assert!(plan.model_round_pending && plan.provider_retry.is_none());
-        assert_eq!(plan.model_usage, Some(usage));
+        assert_eq!(plan.model_usage.as_ref(), Some(&usage));
         d.plans[0].command("run")?;
         assert!(d.plans[0].begin());
         let retry_generation = d.plans[0].generation;
         assert_ne!(generation, retry_generation);
-        apply_with_usage(&mut d, &id, generation, Err(crate::fault("limit")), usage)?;
-        assert_eq!(d.plans[0].model_usage, Some(usage));
+        apply_with_usage(&mut d, &id, generation, Err(crate::fault("limit")), usage.clone())?;
+        assert_eq!(d.plans[0].model_usage.as_ref(), Some(&usage));
         apply_with_usage(&mut d, &id, retry_generation, Err(crate::fault("limit")), usage)?;
         assert_eq!(d.plans[0].rounds, 1);
-        assert_eq!(d.plans[0].model_usage.unwrap().rounds, 2);
+        assert_eq!(d.plans[0].model_usage.as_ref().unwrap().rounds, 2);
         Ok(())
     }
 

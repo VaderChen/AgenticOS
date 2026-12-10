@@ -814,7 +814,11 @@ static void desktop_menu_item(void) {
 }
 
 static void verify_show_desktop(void) {
-  assert(!windows_desktop_available());
+  assert(windows_desktop_available());
+  arrange_key(KEY_D);
+  assert(windows_desktop_showing() && window_focus() == WIN_NONE);
+  key(KEY_ESCAPE);
+  assert(!windows_desktop_showing());
   window_open(WIN_TERMINAL);
   arrange_key(KEY_LEFT);
   const struct Window *terminal = window_get(WIN_TERMINAL);
@@ -1359,8 +1363,12 @@ static void verify_settings_navigation(void) {
   assert(fixed_search.y == origin_y+5 && fixed_search.h == 36);
 
   key(KEY_END);
-  key(KEY_UP);
-  assert(settings[settings_focus_group].rows[settings_focus_row].panel.id == WIN_DEVELOPMENT);
+  for (int i = 0; i < settings[SETTINGS_SYSTEM].count; ++i) {
+    if (settings[settings_focus_group].rows[settings_focus_row].panel.id == WIN_DEVELOPMENT) break;
+    key(KEY_UP);
+  }
+  assert(settings_focus_group == SETTINGS_SYSTEM &&
+         settings[settings_focus_group].rows[settings_focus_row].panel.id == WIN_DEVELOPMENT);
   last = settings_card(layout,SETTINGS_SYSTEM);
   y = origin_y+last.y+layout.grid.header+settings_focus_row*layout.grid.row+layout.grid.row/2;
   x = origin_x+last.x+last.w-15;

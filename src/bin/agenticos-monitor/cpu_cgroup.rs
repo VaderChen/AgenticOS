@@ -16,9 +16,9 @@ struct Quota {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct Bandwidth {
-    quota_usec: u64,
-    period_usec: u64,
+pub(super) struct Bandwidth {
+    pub(super) quota_usec: u64,
+    pub(super) period_usec: u64,
     parent_levels: usize,
 }
 
@@ -44,7 +44,7 @@ struct VisibleBandwidth {
 }
 
 #[derive(Debug, Default, Serialize)]
-struct Report {
+pub(super) struct Report {
     status: &'static str,
     version: Option<u8>,
     group: Option<String>,
@@ -54,6 +54,22 @@ struct Report {
     usage_usec: Option<u64>,
     throttled_usec: Option<u64>,
     local_throttled_usec: Option<u64>,
+}
+
+impl Report {
+    pub(super) fn process_limits(&self) -> (Option<Bandwidth>, Option<u64>, bool) {
+        (
+            self.visible_bandwidth
+                .as_ref()
+                .and_then(|view| view.minimum),
+            self.cpu_stat.get("nr_throttled").copied(),
+            self.status == "group_not_visible"
+                || self
+                    .visible_bandwidth
+                    .as_ref()
+                    .is_some_and(|view| !view.reached_mount_root),
+        )
+    }
 }
 
 fn control(path: &Path, name: &str) -> io::Result<Option<String>> {
@@ -145,7 +161,7 @@ fn visible_bandwidth(
     })
 }
 
-fn snapshot(membership: &[u8], mounts: impl BufRead) -> Result<Report> {
+pub(super) fn snapshot(membership: &[u8], mounts: impl BufRead, pid: u32) -> Result<Report> {
     let Some(group) = Group::current(membership, b"cpu") else {
         return Ok(Report {
             status: "no_controller",
@@ -158,7 +174,7 @@ fn snapshot(membership: &[u8], mounts: impl BufRead) -> Result<Report> {
         group: Some(group.member.to_string_lossy().into_owned()),
         ..Report::default()
     };
-    let Some(location) = group.widest(mounts, std::process::id())? else {
+    let Some(location) = group.widest(mounts, pid)? else {
         return Ok(report);
     };
     let path = location.path();
@@ -207,6 +223,7 @@ fn read() -> Result<Report> {
     let report = snapshot(
         &membership,
         BufReader::new(fs::File::open("/proc/self/mountinfo")?),
+        std::process::id(),
     )?;
     cgroup_scope::verify_membership(&membership)?;
     Ok(report)
@@ -291,7 +308,11 @@ mod tests {
         fs::write(leaf.join("cpu.stat.local"), "throttled_usec 182\n")?;
         let shallow = mount(&leaf, "/app/worker", "cgroup2", "rw")?;
         let deeper = mount(root.path(), "/", "cgroup2", "rw")?;
-        let report = snapshot(b"0::/app/worker\n", format!("{shallow}{deeper}").as_bytes())?;
+        let report = snapshot(
+            b"0::/app/worker\n",
+            format!("{shallow}{deeper}").as_bytes(),
+            std::process::id(),
+        )?;
         assert_eq!(report.status, "available");
         assert_eq!(report.version, Some(2));
         assert_eq!(report.usage_usec, Some(6780));
@@ -308,7 +329,7 @@ mod tests {
             })
         );
         assert_eq!(
-            snapshot(b"0::/app/worker\n", shallow.as_bytes())?
+            snapshot(b"0::/app/worker\n", shallow.as_bytes(), std::process::id())?
                 .visible_bandwidth
                 .unwrap()
                 .minimum
@@ -340,7 +361,11 @@ mod tests {
             "cgroup",
             "rw,cpu,cpuacct",
         )?);
-        let report = snapshot(b"0::/\n5:cpu,cpuacct:/team A/client\n", mounts.as_bytes())?;
+        let report = snapshot(
+            b"0::/\n5:cpu,cpuacct:/team A/client\n",
+            mounts.as_bytes(),
+            std::process::id(),
+        )?;
         assert_eq!(report.status, "available");
         assert_eq!(report.version, Some(1));
         assert_eq!(report.quota.unwrap().quota_usec, None);
@@ -364,7 +389,7 @@ mod tests {
     fn missing_limits_counters_and_out_of_namespace_paths_are_distinct() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mounts = mount(root.path(), "/", "cgroup2", "rw")?;
-        let sample = || snapshot(b"0::/\n", mounts.as_bytes());
+        let sample = || snapshot(b"0::/\n", mounts.as_bytes(), std::process::id());
         assert_eq!(sample()?.status, "no_cpu_files");
         fs::write(root.path().join("cpu.stat"), "usage_usec 0\n")?;
         let report = sample()?;
@@ -373,7 +398,7 @@ mod tests {
         assert_eq!(report.usage_usec, Some(0));
         assert_eq!(report.throttled_usec, None);
         assert_eq!(
-            snapshot(b"0::/../outside\n", mounts.as_bytes())?.status,
+            snapshot(b"0::/../outside\n", mounts.as_bytes(), std::process::id())?.status,
             "group_not_visible"
         );
         fs::write(root.path().join("cpu.max"), "max 0\n")?;

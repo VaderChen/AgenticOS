@@ -40,7 +40,7 @@ pub(super) async fn watch(dir: PathBuf, protocol: Protocol, mut health: Reporter
         let result = async {
             let next = configured(&dir, &protocol)?;
             reading_configuration = false;
-            if next == current {
+            if next == current && (next.is_some() || !health.has_report()) {
                 match running.try_join_next() {
                     None => return Ok(()),
                     Some(Ok(Err(error))) => eprintln!("{} 監聽中斷。{error}", protocol.name()),
@@ -56,6 +56,9 @@ pub(super) async fn watch(dir: PathBuf, protocol: Protocol, mut health: Reporter
                 attempted_port = Some(port);
                 if let Err(error) = health.applying(port) {
                     eprintln!("無法更新管理服務狀態。{error}");
+                }
+                if let Err(error) = health.publish_scope(endpoint.address, &profile.clients) {
+                    eprintln!("無法更新管理連線範圍。{error}");
                 }
                 match protocol {
                     Protocol::Ipmi => {
@@ -87,6 +90,11 @@ pub(super) async fn watch(dir: PathBuf, protocol: Protocol, mut health: Reporter
                 previous_error = Some(message);
             }
             let state = if reading_configuration {
+                if health.has_report()
+                    && let Err(error) = health.clear_scope()
+                {
+                    eprintln!("無法移除管理連線範圍。{error}");
+                }
                 State::ConfigurationError
             } else {
                 State::bind_failure(&error)

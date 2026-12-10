@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "font.h"
+#include "graphics/pixels.h"
 #include "surface.h"
 #include "../kernel/richtext.h"
 #include <fcntl.h>
@@ -141,8 +142,16 @@ void linux_font_release_bitmaps(void) {
     }
   }
 }
+static unsigned font_percent = 100;
+unsigned linux_font_percent(void) { return font_percent; }
+void linux_font_set_percent(unsigned percent) {
+  if (percent == font_percent) return;
+  font_percent = percent;
+  linux_font_release_bitmaps();
+}
+int linux_font_pixels(int nominal) { return (nominal * (int)font_percent + 50) / 100; }
 int linux_font_size(unsigned cp, int pixels) { return lookup(cp, (unsigned)pixels)->advance; }
-int linux_font_advance(unsigned cp) { return linux_font_size(cp, 15); }
+int linux_font_advance(unsigned cp) { return linux_font_size(cp, linux_font_pixels(15)); }
 static void measure_ink(Glyph *g) {
   if (g->state == MEASURED) {
     int right, bottom;
@@ -153,15 +162,20 @@ static void measure_ink(Glyph *g) {
     g->state = BOUNDED;
   }
 }
-int linux_font_ink(unsigned cp, int scale, int *x, int *y, int *w, int *h) {
-  Glyph *g = lookup(cp, (unsigned)(15 * scale));
+int linux_font_pixel_ink(unsigned cp, int pixels, int *x, int *y, int *w, int *h) {
+  Glyph *g = lookup(cp, (unsigned)pixels);
   if (!g->advance) return 0;
   measure_ink(g);
-  *x = g->x; *y = 13 * scale + g->y; *w = g->w; *h = g->h;
+  *x = g->x; *y = g->y; *w = g->w; *h = g->h;
+  return 1;
+}
+int linux_font_ink(unsigned cp, int scale, int *x, int *y, int *w, int *h) {
+  if (!linux_font_pixel_ink(cp, linux_font_pixels(15)*scale, x, y, w, h)) return 0;
+  *y += linux_font_pixels(13)*scale;
   return 1;
 }
 int linux_font_draw(int x, int y, unsigned cp, unsigned rgb, int scale) {
-  return linux_font_paint(x, y+13*scale, cp, rgb, 15*scale, 0);
+  return linux_font_paint(x, y+linux_font_pixels(13)*scale, cp, rgb, linux_font_pixels(15)*scale, 0);
 }
 
 static bool make_bitmap(Glyph *g, FontScratch *s) {
@@ -189,6 +203,18 @@ static bool rasterize(Glyph *g) {
   g->state = RASTERIZED;
   return true;
 }
+/* 呼叫端已裁切範圍，並處理需要重算的輪廓與影像圖層。 */
+void linux_blend_glyph_span(uint32_t *pixels, const uint8_t *alpha, unsigned count,
+                           uint32_t solid, unsigned previous, bool bold) {
+  bool bar = solid >> 24 == 255;
+  for (; count >= 4; count -= 4, pixels += 4, alpha += 4) {
+    uint32_t coverage;
+    __builtin_memcpy(&coverage, alpha, sizeof coverage);
+    graphics_blend_glyph_four(pixels, coverage, bold ? (coverage << 8) | previous : 0, solid, bar);
+    previous = coverage >> 24;
+  }
+}
+
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style) {
   Glyph *g = lookup(cp, (unsigned)pixels);
   if (!g->advance)

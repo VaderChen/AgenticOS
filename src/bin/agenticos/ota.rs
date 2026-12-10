@@ -2,6 +2,8 @@
 #[path = "ota/download.rs"]
 mod download;
 
+use super::graphics_drivers;
+use agenticos::update_history::{Attempt, Outcome, Store};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use ring::signature;
@@ -96,10 +98,26 @@ struct Release {
     packages: BTreeMap<String, Vec<Artifact>>,
 }
 #[derive(Deserialize, Serialize, Clone)]
+#[serde(untagged)]
+enum HardwareProfiles {
+    One(String),
+    Any(Vec<String>),
+}
+impl HardwareProfiles {
+    fn matches(&self, detected: &BTreeSet<&str>) -> bool {
+        match self {
+            Self::One(name) => detected.contains(name.as_str()),
+            Self::Any(names) => names.iter().any(|name| detected.contains(name.as_str())),
+        }
+    }
+}
+#[derive(Deserialize, Serialize, Clone)]
 struct Artifact {
     name: String,
     version: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hardware: Option<HardwareProfiles>,
     path: String,
     size: u64,
     sha256: String,
@@ -202,6 +220,13 @@ fn installed() -> Result<BTreeMap<String, String>> {
     }
     Ok(pkgs)
 }
+fn install_missing(item: &Artifact, desktop: bool, graphics: &BTreeSet<&str>) -> bool {
+    desktop
+        && match &item.hardware {
+            None => matches!(item.kind.as_str(), "ui" | "tools"),
+            Some(hardware) => item.kind == "optional" && hardware.matches(graphics),
+        }
+}
 fn plan(release: Release, tools: &UpdateTools) -> Result<Plan> {
     let arch = output("apk", &["--print-arch"])?;
     let pkgs = installed()?;
@@ -220,7 +245,14 @@ fn plan(release: Release, tools: &UpdateTools) -> Result<Plan> {
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     let mut bytes = 0u64;
-    for item in release.packages.get(&arch).context("版本沒有此架構")? {
+    let artifacts = release.packages.get(&arch).context("版本沒有此架構")?;
+    let desktop = Path::new("/opt/agenticos/agenticos-desktop").is_file();
+    let graphics = if desktop && artifacts.iter().any(|item| item.hardware.is_some()) {
+        graphics_drivers::detected(&arch)
+    } else {
+        BTreeSet::new()
+    };
+    for item in artifacts {
         ensure!(seen.insert(&item.name), "重複的套件名稱");
         let should_update = match item.kind.as_str() {
             "board-kernel"
@@ -235,10 +267,7 @@ fn plan(release: Release, tools: &UpdateTools) -> Result<Plan> {
             "kernel" if owner.as_ref() != Some(&item.name) => false,
             "kernel" | "ui" | "tools" | "optional" => match pkgs.get(&item.name) {
                 Some(current) => output("apk", &["version", "-t", current, &item.version])? == "<",
-                None => {
-                    matches!(item.kind.as_str(), "ui" | "tools")
-                        && Path::new("/opt/agenticos/agenticos-desktop").is_file()
-                }
+                None => install_missing(item, desktop, &graphics),
             },
             _ => bail!("未知的元件類型"),
         };
@@ -332,11 +361,10 @@ fn install_progress(cmd: &mut Command, p: &Plan, offset: u64, span: u64) -> Resu
             }
         }
     }
-    ensure!(child.wait()?.success(), "安裝失敗，請檢查更新紀錄");
+    ensure!(child.wait()?.success(), "安裝失敗，請查看套件管理日誌");
     Ok(())
 }
 fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
-    ensure!(!p.items.is_empty(), "目前沒有可安裝的更新");
     let base = Path::new(DATA);
     fs::create_dir_all(base)?;
     let cache = download::prepare_cache(base, &p.token)?;
@@ -456,9 +484,87 @@ fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
     if let Err(error) = fs::remove_dir_all(cache) {
         eprintln!("無法清除已安裝的套件暫存（{error}）");
     }
+    Ok(())
+}
+
+fn apply_confirmed(p: &Plan, tools: &UpdateTools) -> Result<()> {
+    ensure!(!p.items.is_empty(), "目前沒有可安裝的更新");
+    let source = File::open("/etc/agenticos/version").ok().and_then(|file| {
+        let mut text = String::new();
+        file.take(128).read_to_string(&mut text).ok()?;
+        Some(text)
+    });
+    // 紀錄失敗時仍可安裝可驗證的安全更新。
+    let store = Store::system();
+    let entry = Attempt::new(
+        source.as_deref().map(str::trim), &p.version, p.sequence, p.bytes,
+        p.items.iter().map(|item| (item.name.as_str(), item.version.as_str(), item.kind.as_str())),
+    );
+    let id = store.begin(entry).map_err(|error| {
+        eprintln!("無法寫入更新紀錄（{error:#}）");
+    }).ok();
+    let result = apply(p, tools);
+    if let Some(id) = id {
+        let outcome = if result.is_ok() { Outcome::Installed } else { Outcome::Failed };
+        if let Err(error) = store.finish(id, outcome) {
+            eprintln!("無法寫入更新結果（{error:#}）");
+        }
+    }
+    result?;
     status("done", 100, Some(p), "")
 }
+
+fn history(args: &[String]) -> Result<()> {
+    let format = match args {
+        [] => "",
+        [flag] if flag == "--json" || flag == "--ui" => flag.as_str(),
+        _ => bail!("用法  agenticos --ota history [--json]"),
+    };
+    let history = Store::system().read()?;
+    if format == "--json" {
+        println!("{}", serde_json::to_string_pretty(&history)?);
+        return Ok(());
+    }
+    if format == "--ui" {
+        println!("v1");
+    } else if history.attempts.is_empty() {
+        println!("沒有已記錄的系統更新。");
+    }
+    for entry in history.attempts {
+        let at = |time| chrono::DateTime::from_timestamp(time, 0)
+            .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "—".into());
+        let date = at(entry.started_at as i64);
+        let from = entry.source_version.as_deref().unwrap_or("");
+        if format == "--ui" {
+            let components = entry.components.iter().map(|part| format!("{} {}", part.name, part.version))
+                .collect::<Vec<_>>().join("|");
+            println!("{date}\t{}\t{}\t{from}\t{}\t{components}",
+                entry.outcome.code(), entry.target_version, entry.component_count);
+        } else {
+            let outcome = match entry.outcome {
+                Outcome::Pending => "尚無結果",
+                Outcome::Installed => "已安裝",
+                Outcome::Failed => "未完成",
+                Outcome::Interrupted => "已中斷",
+            };
+            let from = if from.is_empty() { "—" } else { from };
+            println!("{date}\t{outcome}\t{from} → {}\t{} 個計畫元件",
+                entry.target_version, entry.component_count);
+            for part in &entry.components {
+                println!("  {} {} ({})", part.name, part.version, part.kind);
+            }
+            if entry.component_count > entry.components.len() {
+                println!("  另有 {} 個元件未列出", entry.component_count - entry.components.len());
+            }
+        }
+    }
+    Ok(())
+}
 pub fn run(args: Vec<String>) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "history") {
+        return history(&args[1..]);
+    }
     fs::create_dir_all(STATE)?;
     let lock = File::options()
         .write(true)
@@ -495,9 +601,9 @@ pub fn run(args: Vec<String>) -> Result<()> {
             ["apply", token] => {
                 let p = plan(checked_catalog(false, &tools)?, &tools)?;
                 ensure!(p.token == *token, "待更新內容已改變，請重新檢查並確認");
-                apply(&p, &tools)?;
+                apply_confirmed(&p, &tools)?;
             }
-            _ => bail!("用法：--ota check 或 --ota apply <已確認的計畫識別碼>"),
+            _ => bail!("用法  --ota check、--ota apply <已確認的計畫識別碼> 或 --ota history [--json]"),
         }
         Ok(())
     })();
@@ -505,4 +611,33 @@ pub fn run(args: Vec<String>) -> Result<()> {
         status("error", 0, None, &format!("{e:#}"))?;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_graphics_packages_accept_single_and_shared_hardware_profiles() -> Result<()> {
+        let mut item: Artifact = serde_json::from_str(
+            r#"{"name":"mesa-vulkan-ati","version":"26.1.6-r0","kind":"optional","path":"rad.apk","size":1,"sha256":""}"#,
+        )?;
+        let amd = BTreeSet::from(["amd-vulkan"]);
+        let nvidia = BTreeSet::from(["nvidia-vulkan"]);
+        let neither = BTreeSet::from(["mali-vulkan"]);
+        assert!(!install_missing(&item, true, &amd));
+        assert!(serde_json::to_value(&item)?.get("hardware").is_none());
+        item.hardware = Some(serde_json::from_str(r#""amd-vulkan""#)?);
+        assert!(install_missing(&item, true, &amd));
+        assert!(!install_missing(&item, false, &amd));
+        assert!(!install_missing(&item, true, &nvidia));
+        item.hardware = Some(serde_json::from_str(r#"["amd-vulkan","nvidia-vulkan"]"#)?);
+        assert!(install_missing(&item, true, &amd));
+        assert!(install_missing(&item, true, &nvidia));
+        assert!(!install_missing(&item, true, &neither));
+        item.hardware = None;
+        item.kind = "tools".into();
+        assert!(install_missing(&item, true, &neither));
+        Ok(())
+    }
 }

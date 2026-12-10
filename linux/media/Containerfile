@@ -4,7 +4,7 @@ RUN apk add --no-cache gcc musl-dev && mkdir /mpv && cd /mpv && \
     tar -xzf mpv-dev-*.apk usr/include/mpv && \
     tar -xzf mpv-libs-*.apk usr/lib
 WORKDIR /src
-COPY engine.c protocol.h ./
+COPY engine.c protocol.h audio-route.h ./
 RUN cc -std=c11 -O2 -Wall -Wextra -Werror -I/mpv/usr/include engine.c \
     -o /agenticos-media -L/mpv/usr/lib -Wl,--allow-shlib-undefined -l:libmpv.so.2 -lm
 FROM scratch

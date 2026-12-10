@@ -9,6 +9,8 @@ use std::{
 
 mod busybox_init;
 pub mod dependencies;
+#[cfg(any(target_os = "linux", test))]
+pub mod scheduled;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,11 +29,16 @@ impl Manager {
             Some(Self::OpenRc)
         } else if Path::new("/run/systemd/system").is_dir() {
             Some(Self::Systemd)
-        } else if busybox_init::running(Path::new("/proc"), Path::new("/sbin/init")) {
+        } else if Self::busybox_running() {
             Some(Self::Busybox)
         } else {
             None
         }
+    }
+
+    pub fn busybox_running() -> bool {
+        cfg!(target_os = "linux")
+            && busybox_init::running(Path::new("/proc"), Path::new("/sbin/init"))
     }
 
     pub fn command(self) -> Option<&'static str> {
@@ -181,7 +188,9 @@ pub fn controllable(manager: Manager, name: &str) -> bool {
     valid_name(name)
         && !matches!(name, "." | "..")
         && !name.starts_with('-')
-        && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.:@-\\".contains(&c))
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:@-\\".contains(&c))
         && match manager {
             Manager::OpenRc => !name.contains('\\'),
             Manager::Systemd => name.ends_with(".service") && !name.ends_with("@.service"),
@@ -239,7 +248,9 @@ pub fn control(action: &str, target: &str, by_id: bool) -> Result<()> {
     } else {
         None
     };
-    let name = service.as_ref().map_or(target, |service| service.name.as_str());
+    let name = service
+        .as_ref()
+        .map_or(target, |service| service.name.as_str());
     ensure!(controllable(manager, name), "請指定單一、完整的服務名稱");
     if let Some(desired) = startup {
         let current = service
@@ -250,7 +261,8 @@ pub fn control(action: &str, target: &str, by_id: bool) -> Result<()> {
             return Ok(());
         }
     }
-    let (binary, args) = control_command(manager, action, name).context("服務管理器未提供此操作")?;
+    let (binary, args) =
+        control_command(manager, action, name).context("服務管理器未提供此操作")?;
     let mut command = manager_command(binary)?;
     command.args(args);
     // 服務管理器自行等待作業完成，服務程序不會繼承桌面的輸出管線。
@@ -404,8 +416,16 @@ mod tests {
         assert!(controllable(Manager::OpenRc, "net.eth0"));
         assert!(controllable(Manager::Systemd, "worker@profile.service"));
         assert!(controllable(Manager::Systemd, "worker@foo\\x2dbar.service"));
-        for invalid in ["-a.service", "*.service", "a?.service", "[a].service",
-                        "a b.service", "/tmp/a.service", "worker@.service", "other.target"] {
+        for invalid in [
+            "-a.service",
+            "*.service",
+            "a?.service",
+            "[a].service",
+            "a b.service",
+            "/tmp/a.service",
+            "worker@.service",
+            "other.target",
+        ] {
             assert!(!controllable(Manager::Systemd, invalid), "{invalid}");
         }
         assert!(!controllable(Manager::Busybox, "agenticos"));
@@ -415,8 +435,7 @@ mod tests {
     #[test]
     fn openrc_lists_stopped_services_and_excludes_dynamic_groups_from_boot_configuration() {
         let states = "foo = stopped\nsshd = started 01:02:03 (1)\nnet = crashed\n";
-        let levels =
-            "[default]\nsshd = started\n[boot]\nfoo = stopped\nsshd = started\n[Dynamic manual]\nnet = crashed\n";
+        let levels = "[default]\nsshd = started\n[boot]\nfoo = stopped\nsshd = started\n[Dynamic manual]\nnet = crashed\n";
         let list = openrc_services(states, Some(levels));
         assert_eq!(list[0].name, "foo");
         assert_eq!(list[0].state, State::Stopped);
@@ -458,7 +477,11 @@ mod tests {
             ),
         );
         assert_eq!(rows[0].startup_state(Manager::Systemd), Some(false));
-        assert!(rows[1..].iter().all(|row| row.startup_state(Manager::Systemd).is_none()));
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|row| row.startup_state(Manager::Systemd).is_none())
+        );
     }
 
     #[test]
@@ -473,7 +496,16 @@ mod tests {
         );
         assert_eq!(
             control_command(Manager::Systemd, "disable", "sshd.service"),
-            Some(("systemctl", vec!["--no-pager", "--no-ask-password", "disable", "--", "sshd.service"]))
+            Some((
+                "systemctl",
+                vec![
+                    "--no-pager",
+                    "--no-ask-password",
+                    "disable",
+                    "--",
+                    "sshd.service"
+                ]
+            ))
         );
         assert_eq!(
             control_command(Manager::OpenRc, "restart", "sshd"),

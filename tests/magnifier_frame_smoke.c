@@ -33,15 +33,54 @@ static void verify_outside(struct Region lens,unsigned bytes) {
   }
 }
 
-static void verify_zoom(unsigned rotation,unsigned bytes,bool gpu) {
+static void verify_strided_upload(void) {
+  enum { SW=17, SH=11, DW=53, DH=37, STRIDE=SW*4+7 };
+  const struct PixelFormat format = {(16u<<4)|8u,(8u<<4)|8u,8u,(24u<<4)|8u};
+  const struct FrameSpec frame = {.sw=SW,.sh=SH,.dw=DW,.dh=DH,.format=format,.w=DW,.h=DH};
+  uint32_t packed[SW*SH], expected[DW*DH];
+  uint8_t rows[STRIDE*SH+1];
+  memset(rows,0x6d,sizeof rows);
+  for (unsigned y = 0; y < SH; ++y) for (unsigned x = 0; x < SW; ++x) {
+    unsigned index = y*SW+x;
+    packed[index] = (index * 0x02400713u) & 0xffffffu;
+    uint32_t panel_word = packed[index] | (index % 2 ? 0xfe000000u : 0xff000000u);
+    memcpy(rows+1+y*STRIDE+4*x,&panel_word,sizeof panel_word);
+  }
+  const uint32_t *reference = graphics_frame(&frame,packed,NULL,NULL,false);
+  assert(reference);
+  memcpy(expected,reference,sizeof expected);
+  const uint32_t *actual = graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,format);
+  assert(actual && !memcmp(expected,actual,sizeof expected));
+  actual = graphics_scale_rgb32(packed,SW*4,SW,SH,DW,DH,format);
+  assert(actual && !memcmp(expected,actual,sizeof expected));
+  assert(!graphics_scale_rgb32(rows+1,SW*4-1,SW,SH,DW,DH,format));
+  assert(!graphics_scale_rgb32(rows+1,SIZE_MAX,SW,SH,DW,DH,format));
+  struct FrameSpec reversed = frame;
+  reversed.format.red = format.blue;
+  reversed.format.blue = format.red;
+  reference = graphics_frame(&reversed,packed,NULL,NULL,false);
+  assert(reference);
+  memcpy(expected,reference,sizeof expected);
+  for (unsigned y = 0; y < SH; ++y) for (unsigned x = 0; x < SW; ++x) {
+    uint32_t bgr = (__builtin_bswap32(packed[y*SW+x]) >> 8) | 0xfe000000u;
+    memcpy(rows+1+y*STRIDE+4*x,&bgr,sizeof bgr);
+  }
+  actual = graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,reversed.format);
+  assert(actual && !memcmp(expected,actual,sizeof expected));
+  const struct PixelFormat unsupported = {(11u<<4)|5u,(5u<<4)|6u,5u,0u};
+  assert(!graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,unsupported));
+  assert(graphics_device());
+}
+
+static void verify_zoom(unsigned rotation,unsigned bytes,bool swapped,bool gpu) {
   angle = (int)rotation;
   var = (struct fb_var_screeninfo){
     .xres=rotation%180 ? PHYSICAL_HEIGHT : PHYSICAL_WIDTH,
     .yres=rotation%180 ? PHYSICAL_WIDTH : PHYSICAL_HEIGHT,
     .xoffset=1,.yoffset=1,.bits_per_pixel=bytes*8,
-    .red={bytes==2 ? 11u : 16u,bytes==2 ? 5u : 8u,0},
+    .red={bytes==2 ? 11u : swapped ? 0u : 16u,bytes==2 ? 5u : 8u,0},
     .green={bytes==2 ? 5u : 8u,bytes==2 ? 6u : 8u,0},
-    .blue={0,bytes==2 ? 5u : 8u,0},.transp={24,bytes==4 ? 8u : 0u,0}
+    .blue={swapped ? 16u : 0u,bytes==2 ? 5u : 8u,0},.transp={24,bytes==4 ? 8u : 0u,0}
   };
   fix.line_length = (var.xres+4)*bytes;
   for (unsigned x = 0; x < var.xres; ++x)
@@ -58,7 +97,7 @@ static void verify_zoom(unsigned rotation,unsigned bytes,bool gpu) {
   struct FrameSpec spec = {.sw=WIDTH,.sh=HEIGHT,.dw=var.xres,.dh=var.yres,.rotation=rotation,
     .bar_height=LINUX_STATUS_HEIGHT,.format={
       (var.red.offset<<4)|var.red.length,(var.green.offset<<4)|var.green.length,
-      var.blue.length,(var.transp.offset<<4)|var.transp.length}};
+      (var.blue.offset<<4)|var.blue.length,(var.transp.offset<<4)|var.transp.length}};
   request("set\toff");
   force_present = true;
   linux_surface_frame(false);
@@ -77,8 +116,15 @@ static void verify_zoom(unsigned rotation,unsigned bytes,bool gpu) {
     assert(!same_region(lens,magnifier_view(&spec,false).lens));
     assert(memcmp(output,outside,sizeof output));
     if (gpu) {
+      assert((magnifier_samples == NULL) == (bytes == 4));
+      if (bytes == 4 && i == 0) {
+        /* 模擬繪圖服務恢復前，由軟體放大留下的取樣緩衝區。 */
+        assert(capture_magnifier(source,bytes,false));
+        assert(magnifier_capacity >= (size_t)source.w*source.h);
+      }
       const uint32_t *scaled = scale_magnifier(&spec,view,bytes);
       assert(scaled && last_display_frame == DISPLAY_VULKAN_FRAME);
+      assert((magnifier_samples == NULL) == (bytes == 4));
       unsigned px = lens.w/2, py = lens.h/2;
       assert(panel_sample(panel_at(lens.x+px,lens.y+py,bytes),bytes) == scaled[(size_t)py*lens.w+px]);
     } else {
@@ -99,11 +145,11 @@ static void verify_zoom(unsigned rotation,unsigned bytes,bool gpu) {
   uint32_t old = panel_sample(center,bytes);
   for (unsigned y = change.y; y < change.y+change.h; ++y)
     for (unsigned x = change.x; x < change.x+change.w; ++x) canvas_pixels[y*WIDTH+x] = 0xff0ca734u;
-  linux_surface_changed(&damage);
+  linux_surface_changed(&damage,false);
   wait_for_panel();
   assert(same_region(lens,previous_magnifier.lens) && panel_sample(center,bytes) != old);
   fill();
-  linux_surface_changed(&damage);
+  linux_surface_changed(&damage,false);
   wait_for_panel();
   assert(panel_sample(center,bytes) == old);
   request("set\toff");
@@ -126,9 +172,12 @@ int main(void) {
     }
     assert(graphics_device() && graphics_supports_tiles());
     printf("Vulkan 裝置 %s\n",graphics_device());
+    verify_strided_upload();
   }
-  for (unsigned r = 0; r < 360; r += 90)
-    for (unsigned bytes = 2; bytes <= 4; ++bytes) verify_zoom(r,bytes,gpu);
+  for (unsigned r = 0; r < 360; r += 90) {
+    for (unsigned bytes = 2; bytes <= 4; ++bytes) verify_zoom(r,bytes,false,gpu);
+    verify_zoom(r,4,true,gpu);
+  }
   if (getenv("AOS_MAGNIFIER_LOCK_SMOKE")) {
     request("set\t2");
     linux_surface_frame(false);
@@ -149,5 +198,5 @@ int main(void) {
     assert(!screen_guard_active() && previous_magnifier.lens.w);
   }
   graphics_stop();
-  puts("放大窗取樣、位置切換、正常畫面還原及 12 種旋轉與色深組合通過。");
+  puts("放大窗取樣、位置切換、正常畫面還原及 16 種旋轉與像素格式組合通過。");
 }

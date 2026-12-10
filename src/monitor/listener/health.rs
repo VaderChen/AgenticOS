@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -76,6 +76,16 @@ pub struct Health {
     pub requested_port: Option<u16>,
     pub state: State,
     pub listening_at: Option<SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_package: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<NetworkScope>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkScope {
+    pub bind: IpAddr,
+    pub allowed_sources: Vec<IpAddr>,
 }
 
 fn filename(protocol: &Protocol) -> &'static str {
@@ -151,6 +161,7 @@ impl Owner {
             pid: self.pid,
             start: self.start,
             last: None,
+            scope: None,
         }
     }
 }
@@ -167,9 +178,14 @@ pub(super) struct Reporter {
     pid: u32,
     start: u64,
     last: Option<Publication>,
+    scope: Option<(SocketAddr, NetworkScope)>,
 }
 
 impl Reporter {
+    pub(super) fn has_report(&self) -> bool {
+        self.last.is_some() || self.scope.is_some()
+    }
+
     pub(super) fn applying(&mut self, port: u16) -> Result<()> {
         if self
             .last
@@ -182,10 +198,50 @@ impl Reporter {
 
     pub(super) fn clear(&mut self) -> io::Result<()> {
         self.last = None;
-        match fs::remove_file(&self.file) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
+        let state = remove_if_present(&self.file);
+        let scope = self.clear_scope();
+        state.and(scope)
+    }
+
+    pub(super) fn clear_scope(&mut self) -> io::Result<()> {
+        remove_if_present(&self.file.with_extension("scope"))?;
+        self.scope = None;
+        Ok(())
+    }
+
+    pub(super) fn publish_scope(&mut self, address: SocketAddr, clients: &[IpAddr]) -> Result<()> {
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|(old, scope)| *old == address && scope.allowed_sources == clients)
+        {
+            return Ok(());
         }
+        let mut output = snapshot_file(&self.file)?;
+        write!(
+            output,
+            "v1\t{}\t{}\t{}\t{}\t",
+            self.pid,
+            self.start,
+            address.port(),
+            address.ip()
+        )?;
+        for (index, client) in clients.iter().enumerate() {
+            if index != 0 {
+                write!(output, ",")?;
+            }
+            write!(output, "{client}")?;
+        }
+        writeln!(output)?;
+        output.persist(self.file.with_extension("scope"))?;
+        self.scope = Some((
+            address,
+            NetworkScope {
+                bind: address.ip(),
+                allowed_sources: clients.to_vec(),
+            },
+        ));
+        Ok(())
     }
 
     pub(super) fn publish(
@@ -202,11 +258,7 @@ impl Reporter {
         if Some(value) == self.last {
             return Ok(());
         }
-        let mut output =
-            tempfile::NamedTempFile::new_in(self.file.parent().context("缺少狀態目錄")?)?;
-        output
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
+        let mut output = snapshot_file(&self.file)?;
         writeln!(
             output,
             "v1\t{}\t{}\t{}\t{}\t{}",
@@ -219,6 +271,20 @@ impl Reporter {
         output.persist(&self.file)?;
         self.last = Some(value);
         Ok(())
+    }
+}
+
+fn snapshot_file(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let file = tempfile::NamedTempFile::new_in(path.parent().context("缺少狀態目錄")?)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    Ok(file)
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -270,6 +336,39 @@ fn read_status(
     })
 }
 
+fn read_scope(dir: &Path, protocol: &Protocol, expected_port: u16) -> Option<NetworkScope> {
+    let file = open_status(&dir.join(filename(protocol)).with_extension("scope")).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    let line = read_bounded(file, 800).ok()?;
+    let mut fields = line.strip_suffix('\n')?.split('\t');
+    if fields.next()? != "v1" {
+        return None;
+    }
+    let pid: u32 = fields.next()?.parse().ok()?;
+    let start: u64 = fields.next()?.parse().ok()?;
+    let port: u16 = fields.next()?.parse().ok()?;
+    let bind = fields.next()?.parse().ok()?;
+    if expected_port != port || process_start(pid) != Some(start) {
+        return None;
+    }
+    let allowed_sources = fields
+        .next()?
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<IpAddr>, _>>()
+        .ok()?;
+    if fields.next().is_some() || !(1..=16).contains(&allowed_sources.len()) {
+        return None;
+    }
+    Some(NetworkScope {
+        bind,
+        allowed_sources,
+    })
+}
+
 fn status_at(
     settings: &Path,
     state_dir: &Path,
@@ -311,11 +410,23 @@ fn status_at(
         requested_port,
         state,
         listening_at: configured.then_some(listening_at).flatten(),
+        missing_package: None,
+        scope: None,
     })
 }
 
 pub fn status(protocol: Protocol) -> Result<Health> {
-    status_at(Path::new(SETTINGS), Path::new(STATE_DIR), protocol, None)
+    let mut health = status_at(Path::new(SETTINGS), Path::new(STATE_DIR), protocol, None)?;
+    if health.protocol == Protocol::Ipmi && health.listening_at.is_none() {
+        health.missing_package = super::ipmi::missing_package();
+    }
+    if health.enabled
+        && health.configured
+        && let Some(port) = health.requested_port
+    {
+        health.scope = read_scope(Path::new(STATE_DIR), &health.protocol, port);
+    }
+    Ok(health)
 }
 
 pub(crate) fn status_in_network(protocol: Protocol, network_namespace: u64) -> Result<Health> {

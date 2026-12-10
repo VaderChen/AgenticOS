@@ -145,6 +145,7 @@ impl Guest {
         let console = console::Console::acquire().context("無法接管圖形桌面的虛擬終端")?;
         let child = Command::new(root.join("agenticos-desktop"))
             .arg(data_volume(state)?)
+            .env("AGENTICOS_CONVERSATION_DRAFT_DIR", state.join("conversation-drafts"))
             .stdin(Stdio::from(input))
             .stdout(Stdio::from(output))
             .spawn()

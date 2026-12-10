@@ -1,7 +1,11 @@
 use super::proc_entries::ProcessDirectory;
 use anyhow::{Context, Result};
-use rustix::{fs::readlinkat_raw, io::Errno};
+use rustix::{
+    fs::{Dir, Mode, OFlags, openat, readlinkat_raw},
+    io::Errno,
+};
 use serde::Serialize;
+use std::fs::File;
 
 #[derive(Serialize)]
 pub struct Namespace {
@@ -25,6 +29,25 @@ pub fn read(pid: &str) -> Result<Report> {
         mut dir,
         ..
     } = ProcessDirectory::open(pid, "ns", "0")?;
+    Ok(Report {
+        pid,
+        start_ticks,
+        namespaces: read_entries(pid, &mut dir)?,
+    })
+}
+
+/// 從與程序身分查詢相同的程序目錄讀取命名空間。
+pub fn read_at(pid: u32, process: &File) -> Result<Vec<Namespace>> {
+    let fd = openat(
+        process,
+        c"ns",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
+        Mode::empty(),
+    )?;
+    read_entries(pid, &mut Dir::new(fd)?)
+}
+
+fn read_entries(pid: u32, dir: &mut Dir) -> Result<Vec<Namespace>> {
     let mut namespaces = Vec::new();
     let mut target = [0u8; 128];
     while let Some(entry) = dir.read() {
@@ -38,7 +61,8 @@ pub fn read(pid: &str) -> Result<Report> {
                 Ok(0) | Err(Errno::NOENT) => (None, Some("not_available")),
                 Err(Errno::ACCESS | Errno::PERM) => (None, Some("permission_denied")),
                 Err(e) => {
-                    return Err(e).with_context(|| format!("無法讀取 PID {pid} 的 {name} 命名空間"));
+                    return Err(e)
+                        .with_context(|| format!("無法讀取 PID {pid} 的 {name} 命名空間"));
                 }
                 Ok(n) => {
                     let value = std::str::from_utf8(&target[..n])?;
@@ -60,9 +84,5 @@ pub fn read(pid: &str) -> Result<Report> {
         });
     }
     namespaces.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    Ok(Report {
-        pid,
-        start_ticks,
-        namespaces,
-    })
+    Ok(namespaces)
 }

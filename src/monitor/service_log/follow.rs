@@ -1,5 +1,5 @@
 //! 輸出新增的完整日誌行，並處理 syslog 檔案輪替。
-use super::{Source, journal_command, open_log_file, prepare_command, source, system_keyword};
+use super::{Source, journal_command, matches_line, open_log_file, prepare_command, service_tag, source, system_keyword};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use std::{
@@ -27,17 +27,29 @@ pub enum FollowEvent<'a> {
 
 pub fn follow_system(filter: &str, emit: impl FnMut(FollowEvent<'_>) -> Result<()>) -> Result<()> {
     let keyword = system_keyword(filter)?;
+    follow(None, &keyword, emit)
+}
+
+pub fn follow_service(service: &str, emit: impl FnMut(FollowEvent<'_>) -> Result<()>) -> Result<()> {
+    follow(Some(service_tag(service)?), "", emit)
+}
+
+fn follow(tag: Option<&str>, keyword: &str, emit: impl FnMut(FollowEvent<'_>) -> Result<()>) -> Result<()> {
     match source().context("找不到可讀取的系統日誌來源")? {
-        Source::File(path) => follow_file(Path::new(path), &keyword, emit),
+        Source::File(path) => follow_file(Path::new(path), tag, keyword, emit),
         Source::Journal(path) => {
             let mut cmd = journal_command(path);
             cmd.args(["--follow", "--lines=0"]);
-            follow_command(cmd, "journal", &keyword, emit)
+            if let Some(tag) = tag {
+                cmd.arg(format!("--unit={tag}.service"));
+            }
+            // journalctl 已選好服務，也可能輸出獨立的續行。
+            follow_command(cmd, "journal", None, keyword, emit)
         }
         Source::Logread(path) => {
             let mut cmd = Command::new(path);
             cmd.arg("-f");
-            follow_command(cmd, "logread", &keyword, emit)
+            follow_command(cmd, "logread", tag, keyword, emit)
         }
     }
 }
@@ -54,6 +66,7 @@ impl Lines {
         &mut self,
         bytes: &[u8],
         source: &str,
+        tag: Option<&str>,
         keyword: &str,
         emit: &mut impl FnMut(FollowEvent<'_>) -> Result<()>,
     ) -> Result<()> {
@@ -72,7 +85,7 @@ impl Lines {
             if complete {
                 let message = self.bytes.strip_suffix(b"\r").unwrap_or(&self.bytes);
                 let text = String::from_utf8_lossy(message);
-                if keyword.is_empty() || text.to_lowercase().contains(keyword) {
+                if matches_line(&text, tag, keyword) {
                     emit(FollowEvent::Entry {
                         source,
                         text: &text,
@@ -96,6 +109,7 @@ impl Lines {
 fn follow_command(
     mut cmd: Command,
     source: &str,
+    tag: Option<&str>,
     keyword: &str,
     mut emit: impl FnMut(FollowEvent<'_>) -> Result<()>,
 ) -> Result<()> {
@@ -103,7 +117,7 @@ fn follow_command(
     let mut lines = Lines::default();
     emit(FollowEvent::Ready(source))?;
     let status = crate::process::observe_output(&mut cmd, b"", None, u64::MAX, None, |chunk| {
-        lines.push(chunk, source, keyword, &mut emit)
+        lines.push(chunk, source, tag, keyword, &mut emit)
     })?;
     ensure!(status.success(), "日誌追蹤工具結束碼 {status}");
     Ok(())
@@ -135,6 +149,7 @@ fn drain_file(
 
 fn follow_file(
     path: &Path,
+    tag: Option<&str>,
     keyword: &str,
     mut emit: impl FnMut(FollowEvent<'_>) -> Result<()>,
 ) -> Result<()> {
@@ -165,7 +180,7 @@ fn follow_file(
         ..Lines::default()
     };
     emit(FollowEvent::Ready(&source))?;
-    let mut push = |lines: &mut Lines, chunk: &[u8]| lines.push(chunk, &source, keyword, &mut emit);
+    let mut push = |lines: &mut Lines, chunk: &[u8]| lines.push(chunk, &source, tag, keyword, &mut emit);
     let mut buffer = [MaybeUninit::uninit(); 4096];
     let mut events = inotify::Reader::new(&watch, &mut buffer);
     loop {
@@ -220,6 +235,26 @@ mod tests {
     use std::{fs, fs::OpenOptions, io::Write, sync::mpsc, thread, time::Duration};
 
     #[test]
+    fn service_follow_matches_the_tag_across_input_chunks() -> Result<()> {
+        let mut lines = Lines::default();
+        let mut seen = Vec::new();
+        let mut collect = |event: FollowEvent<'_>| {
+            if let FollowEvent::Entry { text, .. } = event {
+                seen.push(text.to_owned());
+            }
+            Ok(())
+        };
+        let first = "Dec  9 12:01:00 host sshd-helper[8]: sshd 假比對\nDec  9 12:01:01 host ssh";
+        let second = "d[9]: 已登入\nDec  9 12:01:02 host cron: 訊息提到 sshd\n";
+        lines.push(first.as_bytes(),"syslog",Some("sshd"),"",&mut collect)?;
+        lines.push(second.as_bytes(),"syslog",Some("sshd"),"",&mut collect)?;
+        assert_eq!(seen, ["Dec  9 12:01:01 host sshd[9]: 已登入"]);
+        assert_eq!(service_tag("sshd.service")?, "sshd");
+        assert!(service_tag("ssh*.service").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn file_follow_keeps_complete_records_across_rotation_and_truncation() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let path = temporary.path().join("messages");
@@ -228,7 +263,7 @@ mod tests {
         let watching = path.clone();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || {
-            follow_file(&watching, "net", |event| {
+            follow_file(&watching, None, "net", |event| {
                 match event {
                     FollowEvent::Ready(_) => sender.send(String::new())?,
                     FollowEvent::Entry {

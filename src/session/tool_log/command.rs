@@ -1,6 +1,7 @@
 use super::{
-    FILTER_BYTES, RESULT_PAGE_BYTES, ROWS, digest_valid, display_result, fingerprint, listed,
-    answer_outputs, file_output, matches_name, reference, result_page_range, visible_name, write_export,
+    FILTER_BYTES, RESULT_PAGE_BYTES, ROWS, digest_valid, display_result, listed,
+    AuditFilter, AuditScope, answer_outputs, file_output, matches_name, reference, result_page_range,
+    visible_name, write_audit, write_export,
 };
 use crate::{
     directory_watch::Changes,
@@ -13,24 +14,50 @@ use std::{
     collections::{HashMap, VecDeque},
     io::{self, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const USAGE: &str = "用法
   agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態]
+    [--contains 片段] [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
     [--offset 筆數 | --watch] [--limit 1–250] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 [--thread 識別碼] [--page 頁碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-json [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-file [--thread 識別碼] [--data-dir 目錄]
+  agenticos --tool-log --audit-json [--thread 識別碼] [--latest-question | --question 訊息索引]
+    [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
+    [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
   agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
+  agenticos --tool-log --result 參照 --pointer JSON位置 [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
+  agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--source result|stdout]
+    [--offset 差異筆數] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --outputs 回答索引 [--export-folder] [--thread 識別碼] [--json] [--data-dir 目錄]
   預設查閱目前對話，最新紀錄在前。頁碼從 1 起算。
-  --watch 先依時間順序列出最近的紀錄，再持續輸出新增或更新的結果。--limit 只限制初次列出的筆數。
+  --watch 先列出最近的紀錄，再持續輸出工具的派送與結果。--limit 只限制初次列出的筆數。
   --watch --json 使用逐行 JSON。按 Ctrl+C 結束追蹤。
-  --contains 搜尋結果原文，區分大小寫。使用下一個位元組位置續查。
+  --contains 搜尋結果原文，區分大小寫。清單的 --offset 是筆數，搭配 --result 時是位元組位置。
+  --pointer 查工具結果中的 JSON 值。預設查原始結果，--source stdout 查標準輸出中的 JSON。
+  清單使用 --pointer 時會篩選含該欄位的結果。--equals 比對 JSON 原有型別及值。
   --export-file 將已確認的 AgenticFS 寫入內容原樣輸出至標準輸出。
   --export-folder 將指定回答的成果一起儲存至個人報告目錄。
-  狀態可用 returned、failed、not_dispatched、outcome_unknown、state_verified。";
+  --audit-json 依紀錄順序匯出篩選範圍的執行狀態與查閱參照。
+  狀態可用 running、returned、failed、not_dispatched、outcome_unknown、state_verified。";
 const LIST_HEADER: &str = "參照\t工具\t狀態\t耗時（ms）\t紀錄時間（UTC）\t來源";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogStatus {
+    Running,
+    Outcome(ToolOutcome),
+}
+
+impl LogStatus {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Outcome(outcome) => outcome.status(),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Options {
@@ -38,16 +65,21 @@ struct Options {
     latest: bool,
     question: Option<usize>,
     name: Option<String>,
-    state: Option<ToolOutcome>,
+    state: Option<LogStatus>,
     offset: Option<usize>,
     limit: Option<usize>,
     result: Option<String>,
+    compare: Option<String>,
     contains: Option<String>,
+    pointer: Option<String>,
+    equals: Option<String>,
+    source: Option<tool_result::FieldSource>,
     page: Option<usize>,
     json: bool,
     watch: bool,
     export: bool,
     export_file: bool,
+    audit: bool,
     outputs: Option<usize>,
     export_folder: bool,
     directory: Option<PathBuf>,
@@ -75,7 +107,12 @@ impl Options {
                     options.name = Some(filter.trim().to_ascii_lowercase());
                 }
                 "--state" if options.state.is_none() => {
-                    options.state = Some(ToolOutcome::from_status(&value()?).context("工具狀態無效")?);
+                    let state = value()?;
+                    options.state = Some(if state == "running" {
+                        LogStatus::Running
+                    } else {
+                        LogStatus::Outcome(ToolOutcome::from_status(&state).context("工具狀態無效")?)
+                    });
                 }
                 "--offset" if options.offset.is_none() => {
                     options.offset = Some(value()?.parse().context("起始位置須為非負整數")?);
@@ -86,7 +123,15 @@ impl Options {
                     options.limit = Some(limit);
                 }
                 "--result" if options.result.is_none() => options.result = Some(value()?),
+                "--compare" if options.compare.is_none() => options.compare = Some(value()?),
                 "--contains" if options.contains.is_none() => options.contains = Some(value()?),
+                "--pointer" if options.pointer.is_none() => {
+                    let pointer = value()?;
+                    tool_result::validate_pointer(&pointer)?;
+                    options.pointer = Some(pointer);
+                }
+                "--equals" if options.equals.is_none() => options.equals = Some(value()?),
+                "--source" if options.source.is_none() => options.source = Some(value()?.parse()?),
                 "--page" if options.page.is_none() => {
                     let page = value()?.parse::<usize>().context("頁碼須為整數")?;
                     options.page = Some(page.checked_sub(1).context("頁碼從 1 起算")?);
@@ -95,6 +140,7 @@ impl Options {
                 "--watch" if !options.watch => options.watch = true,
                 "--export-json" if !options.export => options.export = true,
                 "--export-file" if !options.export_file => options.export_file = true,
+                "--audit-json" if !options.audit => options.audit = true,
                 "--outputs" if options.outputs.is_none() => {
                     let index: usize = value()?.parse().context("回答索引須為正整數")?;
                     ensure!(index > 0, "回答索引從 1 起算");
@@ -108,7 +154,27 @@ impl Options {
                 _ => bail!("{USAGE}"),
             }
         }
+        ensure!(
+            options.equals.is_none() || (options.pointer.is_some() && options.result.is_none()),
+            "--equals 須搭配工具清單的 --pointer"
+        );
+        ensure!(
+            options.source.is_none() || options.pointer.is_some() || options.compare.is_some(),
+            "--source 須搭配 --pointer 或 --compare"
+        );
+        ensure!(options.compare.is_none() || (options.result.is_some() && options.contains.is_none()
+            && options.page.is_none() && !options.export && !options.export_file),
+            "--compare 須搭配 --result，可選擇 JSON 路徑與差異起始位置");
         ensure!(!options.export_folder || options.outputs.is_some(), "匯出資料夾須搭配 --outputs");
+        ensure!(
+            !options.audit || options.state != Some(LogStatus::Running),
+            "執行中的工具可用工具清單或 --watch 查詢"
+        );
+        ensure!(
+            !options.audit || (!options.watch && options.offset.is_none() && options.limit.is_none()
+                && options.result.is_none() && options.outputs.is_none() && !options.json),
+            "工具稽核報告須使用單一範圍與篩選，無須分頁"
+        );
         ensure!(
             !options.watch || (options.offset.is_none() && options.outputs.is_none() && options.result.is_none()),
             "--watch 須用於工具清單，不支援 --offset、--outputs 或 --result"
@@ -119,6 +185,7 @@ impl Options {
                     && options.state.is_none() && options.offset.is_none()
                     && options.limit.is_none() && options.result.is_none()
                     && options.contains.is_none() && options.page.is_none()
+                    && options.pointer.is_none()
                     && !options.export && !options.export_file,
                 "--outputs 須單獨指定查閱範圍"
             );
@@ -136,6 +203,11 @@ impl Options {
                 options.contains.is_none() || options.page.is_none(),
                 "--contains 與 --page 請擇一"
             );
+            ensure!(
+                options.pointer.is_none() ||
+                    (options.contains.is_none() && options.page.is_none() && !options.export && !options.export_file),
+                "--pointer 須單獨使用於 JSON 欄位查詢"
+            );
             ensure!(!(options.export && options.export_file), "匯出格式只能擇一");
             ensure!(
                 !(options.export || options.export_file) ||
@@ -143,16 +215,29 @@ impl Options {
                 "請單獨匯出完整結果"
             );
             ensure!(
-                options.offset.is_none() || options.contains.is_some(),
-                "查閱單筆結果時，--offset 須搭配 --contains"
+                options.offset.is_none() || options.contains.is_some() || options.compare.is_some(),
+                "--offset 須搭配 --contains 或 --compare"
             );
         } else {
             ensure!(!(options.export || options.export_file), "匯出須搭配 --result");
             ensure!(options.page.is_none(), "--page 須搭配 --result");
-            ensure!(options.contains.is_none(), "--contains 須搭配 --result");
+            options.output_query()?;
+            options.field_query()?;
             ensure!(!options.latest || options.question.is_none(), "請選擇一個提問範圍");
         }
         Ok(Some(options))
+    }
+
+    fn output_query(&self) -> Result<Option<tool_result::HistoryQuery<'_>>> {
+        self.contains.as_deref().map(tool_result::HistoryQuery::new).transpose()
+    }
+
+    fn field_query(&self) -> Result<Option<tool_result::HistoryField<'_>>> {
+        self.pointer.as_deref().map(|pointer| {
+            tool_result::HistoryField::new(
+                self.source.unwrap_or(tool_result::FieldSource::Result), pointer, self.equals.as_deref(),
+            )
+        }).transpose()
     }
 }
 
@@ -168,14 +253,19 @@ struct Row<'a> {
     result_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     file_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field_match: Option<tool_result::HistoryFieldMatch>,
 }
 
 impl<'a> Row<'a> {
     fn new(
         reference: String,
         record: &'a Observation,
-        status: ToolOutcome,
+        status: LogStatus,
         checkpoint: bool,
+        match_offset: Option<usize>,
     ) -> Self {
         Self {
             reference,
@@ -185,8 +275,11 @@ impl<'a> Row<'a> {
             duration_ms: record.duration_ms,
             recorded_at_ms: record.recorded_at_ms(),
             checkpoint,
-            result_available: !record.result_is_private(),
-            file_path: file_output(record).map(|file| file.path),
+            result_available: status != LogStatus::Running && !record.result_is_private(),
+            file_path: (status != LogStatus::Running).then(|| file_output(record))
+                .flatten().map(|file| file.path),
+            match_offset,
+            field_match: None,
         }
     }
 
@@ -204,7 +297,7 @@ impl<'a> Row<'a> {
             .and_then(|ms| i64::try_from(ms).ok())
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map_or_else(|| "—".to_owned(), |time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        let source = if self.checkpoint { "檢查點" } else { "紀錄" };
+        let source = if self.status == "running" { "派送" } else if self.checkpoint { "檢查點" } else { "紀錄" };
         writeln!(out, "{}\t{tool}\t{}\t{duration}\t{time}\t{source}", self.reference, self.status)
     }
 }
@@ -232,22 +325,25 @@ fn write_list(
     let offset = options.offset.unwrap_or(0);
     let limit = options.limit.unwrap_or(ROWS);
     let query = options.name.as_deref().unwrap_or("");
+    let output_query = options.output_query()?;
+    let field_query = options.field_query()?;
     let observations = snapshot
-        .checkpoint
+        .running
         .iter()
         .rev()
-        .map(|record| (None, record))
+        .map(|record| (None, true, record))
+        .chain(snapshot.checkpoint.iter().rev().map(|record| (None, false, record)))
         .chain(
             snapshot
                 .observations
                 .iter()
                 .enumerate()
                 .rev()
-                .map(|(i, record)| (Some(i), record)),
+                .map(|(i, record)| (Some(i), false, record)),
         );
     let mut total = 0usize;
     let mut entries = Vec::with_capacity(limit);
-    for (index, record) in observations {
+    for (index, running, record) in observations {
         if !listed(record, thread)
             || runs
                 .as_ref()
@@ -256,18 +352,30 @@ fn write_list(
         {
             continue;
         }
+        let match_offset = match output_query {
+            Some(_) if running => continue,
+            Some(needle) => match needle.find(record) { Some(offset) => Some(offset), None => continue },
+            None => None,
+        };
         let in_page = total >= offset && total - offset < limit;
-        if in_page || options.state.is_some() {
-            let outcome = ToolOutcome::of(record);
+        if in_page || options.state.is_some() || field_query.is_some() {
+            let outcome = if running { LogStatus::Running } else { LogStatus::Outcome(ToolOutcome::of(record)) };
             if options.state.is_some_and(|state| state != outcome) {
                 continue;
             }
+            let field = match &field_query {
+                Some(_) if running => continue,
+                Some(query) => match query.select(record) { Some(value) => Some(value), None => continue },
+                None => None,
+            };
             if in_page {
                 let id = index.map_or_else(
-                    || format!("p:{}", fingerprint(record)),
+                    || format!("p:{}", record.identity_digest()),
                     |i| reference(i, record),
                 );
-                entries.push(Row::new(id, record, outcome, index.is_none()));
+                let mut row = Row::new(id, record, outcome, index.is_none(), match_offset);
+                row.field_match = field.map(tool_result::HistoryField::matching_field);
+                entries.push(row);
             }
         }
         total += 1;
@@ -341,10 +449,11 @@ fn write_event(out: &mut impl Write, options: &Options, thread: &str, event: Wat
 
 #[derive(PartialEq, Eq)]
 struct WatchEntry {
-    status: ToolOutcome,
+    status: LogStatus,
     duration_ms: Option<u32>,
     recorded_at_ms: Option<u64>,
     checkpoint: bool,
+    match_offset: Option<usize>,
 }
 
 fn watch_updates(
@@ -358,27 +467,46 @@ fn watch_updates(
     let runs = scoped_runs(snapshot, thread, options)?;
     let limit = options.limit.unwrap_or(ROWS);
     let query = options.name.as_deref().unwrap_or("");
+    let output_query = options.output_query()?;
+    let field_query = options.field_query()?;
     let mut history = VecDeque::new();
     let mut current = HashMap::new();
-    let observations = snapshot.observations.iter().map(|record| (false, record))
-        .chain(snapshot.checkpoint.iter().map(|record| (true, record)));
-    for (checkpoint, record) in observations {
+    let observations = snapshot.observations.iter().map(|record| (false, false, record))
+        .chain(snapshot.checkpoint.iter().map(|record| (true, false, record)))
+        .chain(snapshot.running.iter().map(|record| (true, true, record)));
+    for (checkpoint, running, record) in observations {
         if !listed(record, thread)
             || runs.as_ref().is_some_and(|runs| !runs.contains(&record.run.as_str()))
             || !matches_name(record, query)
         {
             continue;
         }
-        let id = fingerprint(record);
-        let status = ToolOutcome::of(record);
+        let match_offset = match output_query {
+            Some(_) if running => continue,
+            Some(needle) => match needle.find(record) { Some(offset) => Some(offset), None => continue },
+            None => None,
+        };
+        let field = match &field_query {
+            Some(_) if running => continue,
+            Some(query) => match query.select(record) { Some(value) => Some(value), None => continue },
+            None => None,
+        };
+        let id = record.identity_digest();
+        let status = if running { LogStatus::Running } else { LogStatus::Outcome(ToolOutcome::of(record)) };
         let entry = WatchEntry {
             status, duration_ms: record.duration_ms,
-            recorded_at_ms: record.recorded_at_ms(), checkpoint,
+            recorded_at_ms: record.recorded_at_ms(), checkpoint, match_offset,
         };
-        if options.state.is_none_or(|wanted| wanted == status) {
-            let row = || Row::new(format!("p:{id}"), record, status, checkpoint);
-            if let Some(previous) = previous.as_ref() {
-                match previous.get(&id) {
+        let before = previous.as_ref().and_then(|prior| prior.get(&id));
+        if options.state.is_none_or(|wanted| wanted == status ||
+            (wanted == LogStatus::Running && before.is_some_and(|row| row.status == LogStatus::Running))) {
+            let row = || {
+                let mut row = Row::new(format!("p:{id}"), record, status, checkpoint, match_offset);
+                row.field_match = field.map(tool_result::HistoryField::matching_field);
+                row
+            };
+            if previous.is_some() {
+                match before {
                     Some(before) if before == &entry => (),
                     Some(_) => write_event(out, options, thread, WatchEvent::Updated, row())?,
                     None => write_event(out, options, thread, WatchEvent::Recorded, row())?,
@@ -418,7 +546,10 @@ fn watch_log(out: &mut impl Write, directory: &Path, options: &Options) -> Resul
     watch_updates(out, &initial, &thread, options, &mut previous)?;
     drop(initial);
     loop {
-        watch.wait(ToolLogSnapshot::changed_file)?;
+        // 行程非正常退出時，檔案仍可在磁碟。只有存在執行中的派送才定期核對它的鎖。
+        let deadline = revision.has_live_dispatch()
+            .then(|| Instant::now() + Duration::from_millis(500));
+        watch.wait_until(ToolLogSnapshot::changed_file, deadline)?;
         if !revision.unchanged()?
             && let Some((snapshot, updated)) = ToolLogSnapshot::read_with_revision(directory)?
         {
@@ -449,7 +580,7 @@ fn lookup<'a>(snapshot: &'a ToolLogSnapshot, thread: &str, id: &str) -> Option<&
             .iter()
             .chain(&snapshot.observations)
             .rev()
-            .find(|record| listed(record, thread) && fingerprint(record) == digest);
+            .find(|record| listed(record, thread) && record.identity_digest() == digest);
     }
     let index = index.parse::<usize>().ok()?;
     snapshot
@@ -465,11 +596,46 @@ fn write_result(
     id: &str,
     options: &Options,
 ) -> Result<()> {
-    let record = lookup(snapshot, thread, id).context("找不到這筆工具紀錄")?;
+    let record = lookup(snapshot, thread, id).with_context(|| {
+        if snapshot.running.iter().any(|record| {
+            listed(record, thread) && (id == record.result_ref() || id == format!("p:{}", record.identity_digest()))
+        }) {
+            "工具仍在執行，尚無結果"
+        } else {
+            "找不到這筆工具紀錄"
+        }
+    })?;
     ensure!(
         !record.result_is_private(),
         "憑證金庫紀錄只顯示工具狀態與耗時"
     );
+    if let Some(base) = &options.compare {
+        let before = lookup(snapshot, thread, base).context("找不到比較基準的工具結果")?;
+        let comparison = tool_result::compare(
+            (base, before),
+            (id, record),
+            options.source.unwrap_or(tool_result::FieldSource::Result),
+            options.pointer.as_deref().unwrap_or(""),
+            options.offset.unwrap_or(0),
+        )?;
+        if options.json {
+            serde_json::to_writer(&mut *out, &comparison)?;
+            writeln!(out)?;
+        } else if comparison.both_missing() {
+            writeln!(out, "兩筆結果都沒有此欄位")?;
+        } else if comparison.equal {
+            writeln!(out, "兩筆結果的值相同")?;
+        } else {
+            let mut preview = String::new();
+            comparison.write_text(&mut preview)?;
+            let preview: String = preview.chars().map(display_result).collect();
+            write!(out, "{preview}")?;
+            if let Some(next) = comparison.next_offset {
+                writeln!(out, "以 --offset {next} 查閱後續差異")?;
+            }
+        }
+        return Ok(());
+    }
     if options.export {
         return write_export(out, record, id);
     }
@@ -481,6 +647,17 @@ fn write_result(
     if let Some(query) = &options.contains {
         let matches = tool_result::search(&record.result, query, options.offset.unwrap_or(0))?;
         return write_search(out, id, matches, options.json);
+    }
+    if let Some(pointer) = &options.pointer {
+        let source = options.source.unwrap_or(tool_result::FieldSource::Result);
+        let field = tool_result::field(record, id, source, pointer)?;
+        if options.json {
+            serde_json::to_writer(&mut *out, &field)?;
+        } else {
+            serde_json::to_writer_pretty(&mut *out, &field)?;
+        }
+        writeln!(out)?;
+        return Ok(());
     }
     let pages = record.result.len().div_ceil(RESULT_PAGE_BYTES).max(1);
     let body = if let Some(page) = options.page {
@@ -497,6 +674,8 @@ fn write_result(
             page: Option<usize>,
             pages: usize,
             output: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            requested_target: Option<tool_result::RequestedTarget<'a>>,
         }
         serde_json::to_writer(
             &mut *out,
@@ -505,6 +684,11 @@ fn write_result(
                 page: options.page.map(|page| page + 1),
                 pages,
                 output: &text,
+                requested_target: if options.page.is_none_or(|page| page == 0) {
+                    tool_result::requested_target(record)
+                } else {
+                    None
+                },
             },
         )?;
         writeln!(out)?;
@@ -608,6 +792,32 @@ fn write_outputs(
     Ok(())
 }
 
+fn write_audit_snapshot(
+    out: &mut impl Write, snapshot: &ToolLogSnapshot, thread: &str, options: &Options,
+) -> Result<()> {
+    let runs = scoped_runs(snapshot, thread, options)?;
+    let scope = if let Some(index) = options.question {
+        AuditScope::Message(index)
+    } else if options.latest {
+        AuditScope::LatestQuestion
+    } else {
+        AuditScope::Conversation
+    };
+    let field = options.field_query()?;
+    write_audit(
+        out, thread, scope,
+        AuditFilter {
+            name: options.name.as_deref().unwrap_or(""),
+            state: match options.state { Some(LogStatus::Outcome(outcome)) => Some(outcome), _ => None },
+            output: options.output_query()?,
+            field: field.as_ref(),
+        },
+        |run| runs.as_ref().is_none_or(|runs| runs.contains(&run)),
+        snapshot.observations.iter().enumerate().map(|(index, record)| (Some(index), record))
+            .chain(snapshot.checkpoint.iter().map(|record| (None, record))),
+    )
+}
+
 pub fn cli(args: impl Iterator<Item = String>) -> Result<()> {
     let Some(options) = Options::parse(args)? else {
         println!("{USAGE}");
@@ -631,6 +841,8 @@ pub fn cli(args: impl Iterator<Item = String>) -> Result<()> {
         write_result(&mut out, &snapshot, thread, id, &options)?;
     } else if let Some(answer) = options.outputs {
         write_outputs(&mut out, &snapshot, thread, answer, &options)?;
+    } else if options.audit {
+        write_audit_snapshot(&mut out, &snapshot, thread, &options)?;
     } else {
         write_list(&mut out, &snapshot, thread, &options)?;
     }
@@ -667,6 +879,117 @@ mod tests {
     }
 
     #[test]
+    fn running_cli_row_keeps_its_reference_when_the_result_arrives() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(thread.clone(), Message {
+            role: "user".into(), content: "查看磁碟活動".into(),
+        })?;
+        let mut running = record(&thread, &pending.run, "disk_latency",
+            json!({"error":"cli_result_not_recorded","execution_state":"outcome_unknown"}).to_string());
+        running.duration_ms = None;
+        let mut alias = running.clone();
+        alias.name = "disk_latency_copy".into();
+        alias.call = "copy".into();
+        alias.not_dispatched = true;
+        store.checkpoint_reply_dispatch(&[running.clone(), alias])?;
+        let snapshot = ToolLogSnapshot::read(directory.path())?;
+        let options = Options::parse(["--watch", "--json", "--state", "running", "--latest-question"]
+            .into_iter().map(str::to_owned))?.unwrap();
+        let output = list(&snapshot, &thread, Options { latest: true, ..Options::default() })?;
+        assert_eq!(output["total"], 1);
+        let entry = &output["entries"][0];
+        assert_eq!(entry["status"], "running");
+        assert_eq!(entry["result_available"], false);
+        assert!(entry["duration_ms"].is_null());
+        assert!(!entry.to_string().contains("private test argument"));
+        let reference = entry["reference"].as_str().unwrap();
+        assert!(write_result(&mut Vec::new(), &snapshot, &thread, reference, &Options::default())
+            .unwrap_err().to_string().contains("仍在執行"));
+        let mut previous = None;
+        let mut events = Vec::new();
+        watch_updates(&mut events, &snapshot, &thread, &options, &mut previous)?;
+        let existing: Value = serde_json::from_slice(&events)?;
+        assert_eq!(existing["event"], "existing");
+        assert_eq!(existing["reference"], reference);
+
+        running.result = json!({"value":"known"}).to_string();
+        running.duration_ms = Some(10);
+        store.checkpoint_reply_tools(&[&running])?;
+        let finished = ToolLogSnapshot::read(directory.path())?;
+        assert!(finished.running.is_empty());
+        events.clear();
+        watch_updates(&mut events, &finished, &thread, &options, &mut previous)?;
+        let updated: Value = serde_json::from_slice(&events)?;
+        assert_eq!(updated["event"], "updated");
+        assert_eq!(updated["status"], "returned");
+        assert_eq!(updated["reference"], reference);
+        assert_eq!(updated["result_available"], true);
+        assert_eq!(lookup(&finished, &thread, reference).unwrap().result, running.result);
+        assert!(Options::parse(["--audit-json", "--state", "running"].into_iter().map(str::to_owned)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn watch_rechecks_a_dispatch_lock_when_its_owner_exits() -> Result<()> {
+        use std::{sync::mpsc, thread};
+
+        struct EventOutput {
+            send: mpsc::Sender<Vec<u8>>,
+            output: Vec<u8>,
+            remaining: usize,
+        }
+        impl Write for EventOutput {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.output.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                if !self.output.is_empty() {
+                    self.send.send(std::mem::take(&mut self.output))
+                        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                    self.remaining -= 1;
+                    if self.remaining == 0 {
+                        return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let thread_id = store.desktop.current.clone();
+        let pending = store.begin_reply(thread_id.clone(), Message {
+            role: "user".into(), content: "查看 CPU 取樣".into(),
+        })?;
+        let mut running = record(&thread_id, &pending.run, "cpu_activity",
+            json!({"error":"cli_result_not_recorded","execution_state":"outcome_unknown"}).to_string());
+        running.duration_ms = None;
+        store.checkpoint_reply_dispatch(&[running])?;
+        let path = directory.path().to_owned();
+        let (send, receive) = mpsc::channel();
+        let watcher = thread::spawn(move || watch_log(
+            &mut EventOutput { send, output: Vec::new(), remaining: 2 },
+            &path,
+            &Options { json: true, watch: true, ..Options::default() },
+        ));
+        let first = receive.recv_timeout(Duration::from_secs(5))?;
+        let existing: Value = serde_json::from_slice(&first)?;
+        assert_eq!(existing["status"], "running");
+        drop(store);
+        let second = receive.recv_timeout(Duration::from_secs(5))?;
+        let updated: Value = serde_json::from_slice(&second)?;
+        assert_eq!(updated["event"], "updated");
+        assert_eq!(updated["status"], "outcome_unknown");
+        assert_eq!(updated["reference"], existing["reference"]);
+        let error = watcher.join().unwrap().unwrap_err();
+        assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::BrokenPipe);
+        Ok(())
+    }
+
+    #[test]
     fn export_keeps_all_output_and_rejects_private_or_other_thread_results() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -700,6 +1023,198 @@ mod tests {
         }
         let invalid = ["--result", "anything", "--export-json", "--page", "1"];
         assert!(Options::parse(invalid.into_iter().map(str::to_owned)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn field_lookup_reads_saved_json_only_in_the_selected_conversation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let value = json!({"stdout":r#"{"bytes":{"available":4096}}"#, "exit_code":0}).to_string();
+        store.append_observations([
+            record(&thread, "run", "filesystem_capacity_for_path", value.clone()),
+            record(&thread, "run", "vault_check", value.clone()),
+            record("other-thread", "run", "process_status", value),
+        ])?;
+        drop(store);
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let parse = |args: &[&str]| Options::parse(args.iter().map(|arg| (*arg).to_owned()));
+        let reference = "history:run:call_filesystem_capacity_for_path";
+        let options = parse(&[
+            "--result", reference, "--source", "stdout", "--pointer", "/bytes/available", "--json",
+        ])?.unwrap();
+        let mut output = Vec::new();
+        write_result(&mut output, &snapshot, &thread, reference, &options)?;
+        let body: Value = serde_json::from_slice(&output)?;
+        assert_eq!(body["status"], "returned");
+        assert_eq!(body["value"], 4096);
+        assert_eq!(body["result_ref"], reference);
+        assert!(body.get("stdout").is_none() && !String::from_utf8(output)?.contains("private test argument"));
+        for reference in ["history:run:call_vault_check", "history:run:call_process_status"] {
+            assert!(write_result(&mut Vec::new(), &snapshot, &thread, reference, &options).is_err());
+        }
+        assert!(parse(&["--source", "stdout"]).is_err());
+        assert!(parse(&["--pointer", "/bytes"])?.is_some());
+        assert!(parse(&["--result", reference, "--pointer", "", "--page", "1"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn result_json_can_identify_an_undispatched_target_without_exposing_arguments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let mut queued = record(&thread, "run", "write",
+            r#"{"error":"batch_interrupted","execution_state":"not_dispatched"}"#.into());
+        queued.arguments = r#"system {"path":"/報告.md","content":"尚未寫入的資料"}"#.into();
+        queued.not_dispatched = true;
+        let reference = queued.result_ref();
+        let other_thread = "other";
+        let mut unrelated = queued.clone();
+        unrelated.thread = other_thread.into();
+        unrelated.call = "elsewhere".into();
+        let unrelated_ref = unrelated.result_ref();
+        store.append_observations([queued, unrelated])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let options = Options::parse(["--result", &reference, "--json"]
+            .into_iter().map(str::to_owned))?.unwrap();
+        let mut response = Vec::new();
+        write_result(&mut response, &snapshot, &thread, &reference, &options)?;
+        let exact = String::from_utf8(response)?;
+        let report: Value = serde_json::from_str(&exact)?;
+        assert_eq!(report["requested_target"], json!({"path":"/報告.md"}));
+        assert!(!exact.contains("尚未寫入的資料"));
+        assert!(write_result(&mut Vec::new(), &snapshot, &thread, &unrelated_ref, &options).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_log_field_filter_respects_type_scope_and_follow_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let result = |node: Value| json!({"stdout":node.to_string(), "exit_code":0}).to_string();
+        let query = |args: &[&str]| -> Result<Options> {
+            let mut options = vec!["--source", "stdout", "--pointer", "/device/online"];
+            options.extend_from_slice(args);
+            Ok(Options::parse(options.into_iter().map(str::to_owned))?.unwrap())
+        };
+        let false_value = result(json!({"device":{"online":false}}));
+        let mut not_run = record(&thread, "run", "unstarted_read", false_value.clone());
+        not_run.not_dispatched = true;
+        store.append_observations([
+            record(&thread, "run", "hardware_sensors", false_value.clone()),
+            record(&thread, "run", "power_status", result(json!({"device":{"online":"false"}}))),
+            record(&thread, "run", "network_counters", result(json!({"device":{"online":null}}))),
+            record(&thread, "run", "link", result(json!({"device":{}}))),
+            record(&thread, "run", "bad_json", json!({"stdout":"not json"}).to_string()),
+            record(&thread, "run", "vault_check", false_value.clone()),
+            record("other-thread", "run", "another", false_value),
+            not_run,
+        ])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let found = list(&snapshot, &thread, query(&["--equals", "false"])?)?;
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["entries"][0]["name"], "hardware_sensors");
+        assert_eq!(found["entries"][0]["field_match"]["value"], false);
+        let found = list(&snapshot, &thread, query(&["--equals", "\"false\""])?)?;
+        assert_eq!(found["entries"][0]["name"], "power_status");
+        assert_eq!(found["entries"][0]["field_match"]["type"], "string");
+        let found = list(&snapshot, &thread, query(&["--equals", "null"])?)?;
+        assert_eq!(found["entries"][0]["field_match"]["type"], "null");
+        let found = list(&snapshot, &thread, query(&["--offset", "1", "--limit", "1"])?)?;
+        assert_eq!(found["total"], 3);
+        assert_eq!(found["entries"][0]["name"], "power_status");
+
+        let mut output = Vec::new();
+        let audit = query(&["--equals", "false", "--audit-json"])?;
+        write_audit_snapshot(&mut output, &snapshot, &thread, &audit)?;
+        let report: Value = serde_json::from_slice(&output)?;
+        assert_eq!(report["total"], 1);
+        assert_eq!(report["filters"]["output_field"], true);
+        assert!(!report.to_string().contains("/device/online"));
+        assert!(report["entries"][0].get("field_match").is_none());
+
+        let watch = query(&["--watch", "--json", "--equals", "false"])?;
+        let mut previous = None;
+        watch_updates(&mut Vec::new(), &snapshot, &thread, &watch, &mut previous)?;
+        store.append_observations([record(&thread, "new", "gpu_status", result(json!({"device":{"online":false}})))])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        output.clear();
+        watch_updates(&mut output, &snapshot, &thread, &watch, &mut previous)?;
+        let event: Value = serde_json::from_slice(&output)?;
+        assert_eq!(event["event"], "recorded");
+        assert_eq!(event["field_match"]["value"], false);
+        assert!(query(&["--equals", "invalid JSON"]).is_err());
+        assert!(Options::parse(["--equals", "null"].into_iter().map(str::to_owned)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_log_compare_keeps_types_pages_and_conversation_scope() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        store.desktop.advanced_home = true;
+        let wrap = |value: Value| json!({"stdout":value.to_string()}).to_string();
+        let before = wrap(json!({"devices":{"a/b~c":null,"power":false,"states":[1,2,3],"large":"a".repeat(512)}}));
+        let after = wrap(json!({"devices":{"power":"false","states":[1,4],"new":null,"large":"b".repeat(512)}}));
+        store.append_observations([
+            record(&thread,"early","devices",before.clone()),
+            record(&thread,"late","devices",after.clone()),
+            record(&thread,"private","vault_check",before),
+            record("other","late","devices",after),
+        ])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let refs: Vec<_> = snapshot.observations.iter().enumerate()
+            .map(|(index, record)| reference(index, record)).collect();
+        let read = |base: &str, extra: &[&str]| -> Result<Value> {
+            let mut args = vec!["--result",&refs[1],"--compare",base,"--source","stdout","--json"];
+            args.extend_from_slice(extra);
+            let options = Options::parse(args.into_iter().map(str::to_owned))?.unwrap();
+            let mut out = Vec::new();
+            write_result(&mut out,&snapshot,&thread,&refs[1],&options)?;
+            Ok(serde_json::from_slice(&out)?)
+        };
+        let first = read(&refs[0], &["--pointer","/devices"])?;
+        assert_eq!(first["equal"], false);
+        assert_eq!(first["next_offset"], tool_result::COMPARISON_ROWS);
+        let second = read("history:early:call_devices", &["--pointer","/devices","--offset","4"])?;
+        assert!(second["next_offset"].is_null());
+        let changes: Vec<_> = first["changes"].as_array().unwrap().iter()
+            .chain(second["changes"].as_array().unwrap()).collect();
+        assert_eq!(changes.len(),6);
+        let find = |key: &str| changes.iter().find(|change| change["pointer"] == key).unwrap();
+        let removed = find("/devices/a~1b~0c");
+        assert_eq!(removed["kind"], "removed");
+        assert_eq!(removed["before"]["type"], "null");
+        assert!(removed["after"].is_null());
+        let added = find("/devices/new");
+        assert_eq!(added["kind"], "added");
+        assert_eq!(added["after"]["type"], "null");
+        let changed = find("/devices/power");
+        assert_eq!(changed["before"]["value"], false);
+        assert_eq!(changed["after"]["value"], "false");
+        assert_eq!(find("/devices/states/1")["after"]["value"], 4);
+        assert!(find("/devices/large")["before"].get("value").is_none());
+        let missing = read(&refs[0], &["--pointer","/missing"])?;
+        assert_eq!(missing["before"]["found"], false);
+        assert_eq!(missing["after"]["found"], false);
+        assert_eq!(read(&refs[1], &[])?["equal"], true);
+        assert!(read(&refs[2], &[]).is_err());
+        assert!(read(&refs[3], &[]).is_err());
+        assert!(read(&refs[0], &["--offset","8"]).is_err());
+        assert!(Options::parse(["--compare","ref"].into_iter().map(str::to_owned)).is_err());
+
+        let request = format!("G\t31\t{thread}\t{}\t{}\tstdout\t0\t/devices",refs[0],refs[1]);
+        let page = super::super::page(&store.desktop,&request).unwrap();
+        assert!(page.starts_with(&format!("G\t{}\t0\t0\t4\t31\t{}\tr\n",refs[0],refs[1])));
+        assert!(page.contains("@ \"/devices/a~1b~0c\"\n  - null"));
+        let request = format!("G\t32\t{thread}\t{}\t{}\tstdout\t0\t",refs[2],refs[1]);
+        assert!(super::super::page(&store.desktop,&request).unwrap().ends_with("\tp\n"));
+        let request = format!("G\t33\t{thread}\t{}\t{}\tstdout\t0\t",refs[3],refs[1]);
+        assert!(super::super::page(&store.desktop,&request).unwrap().ends_with("\te\n"));
         Ok(())
     }
 
@@ -918,6 +1433,39 @@ mod tests {
         assert_eq!(latest["entries"][1]["result_available"], false);
         assert_eq!(latest["entries"][2]["status"], "failed");
         assert_eq!(list(&snapshot, &other, Options::default())?["total"], 0);
+        let mut audit = Vec::new();
+        let audit_options = Options::parse(["--audit-json", "--latest-question"].into_iter().map(str::to_owned))?.unwrap();
+        write_audit_snapshot(&mut audit, &snapshot, &thread, &audit_options)?;
+        let report: Value = serde_json::from_slice(&audit)?;
+        assert_eq!(report["scope"], json!({"kind":"latest_question"}));
+        assert_eq!(report["total"], 3);
+        assert_eq!(report["status_counts"]["failed"], 1);
+        assert_eq!(report["entries"][0]["name"], "disk_latency");
+        assert_eq!(report["entries"][1]["reference"], Value::Null);
+        assert_eq!(report["entries"][1]["run_id"], Value::Null);
+        assert_eq!(report["entries"][2]["checkpoint"], true);
+        assert_eq!(report["entries"][2]["reference"], latest["entries"][0]["reference"]);
+        let text = std::str::from_utf8(&audit)?;
+        for excluded in ["驗證用私密資料", "private test argument", "再查閱", "old_sample", "other_probe"] {
+            assert!(!text.contains(excluded));
+        }
+        let mut filtered_audit = Vec::new();
+        let filter = Options::parse(["--audit-json", "--contains", "再查閱"].into_iter().map(str::to_owned))?.unwrap();
+        write_audit_snapshot(&mut filtered_audit, &snapshot, &thread, &filter)?;
+        let filtered_audit: Value = serde_json::from_slice(&filtered_audit)?;
+        assert_eq!(filtered_audit["total"], 1);
+        assert_eq!(filtered_audit["filters"]["output_contains"], true);
+        assert!(!filtered_audit.to_string().contains("再查閱"));
+        assert!(Options::parse(["--audit-json", "--limit", "1"].into_iter().map(str::to_owned)).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            store.desktop.advanced_home = true;
+            let data = super::super::audit_data(&store.desktop, &thread, "conversation\tfailed\tn\tCLI.disk")?;
+            let saved: Value = serde_json::from_slice(&data)?;
+            assert_eq!(saved["total"], 1);
+            assert_eq!(saved["entries"][0], report["entries"][0]);
+            assert!(super::super::audit_data(&store.desktop, &other, "conversation\t\tn\t").is_err());
+        }
         let id = latest["entries"][0]["reference"].as_str().unwrap();
         let private = latest["entries"][1]["reference"].as_str().unwrap();
         assert!(id.starts_with("p:") && lookup(&snapshot, &other, id).is_none());
@@ -940,7 +1488,7 @@ mod tests {
             &thread,
             Options {
                 name: Some("cli.disk".into()),
-                state: Some(ToolOutcome::Failed),
+                state: Some(LogStatus::Outcome(ToolOutcome::Failed)),
                 ..Default::default()
             },
         )?;

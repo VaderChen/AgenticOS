@@ -7,7 +7,7 @@ struct Patch {
   unsigned x, y, width, height;
 };
 #include "boot-art.h"
-extern const uint8_t boot_art[];
+extern const uint8_t boot_art[], boot_art_end[];
 
 struct BootSplash {
   struct BootPanel panel;
@@ -60,21 +60,32 @@ static void span(const struct BootSplash *s, unsigned x, unsigned until, unsigne
 static unsigned read_u16(const uint8_t *data) {
   return data[0] | ((unsigned)data[1] << 8);
 }
-static void draw(const struct BootSplash *s, struct Patch area, const uint8_t *data) {
+static bool draw(const struct BootSplash *s, unsigned frame) {
+  struct Patch area = frame ? motion : base;
+  size_t cursor = offsets[frame];
+  size_t limit = frame + 1 < BOOT_FRAMES ? offsets[frame + 1] : BOOT_ART_BYTES;
+  if (cursor > limit || limit > BOOT_ART_BYTES)
+    return false;
   for (unsigned y = area.y; y < area.y + area.height; y++) {
     unsigned x = area.x;
     while (x < area.x + area.width) {
-      unsigned end = x + read_u16(data), index = read_u16(data + 2);
-      span(s, x, end, y, s->native_colors[index]);
-      x = end;
-      data += 4;
+      if (limit - cursor < 4)
+        return false;
+      unsigned run = read_u16(boot_art + cursor), index = read_u16(boot_art + cursor + 2);
+      if (!run || run > area.x + area.width - x || index >= sizeof colors / sizeof *colors)
+        return false;
+      span(s, x, x + run, y, s->native_colors[index]);
+      x += run;
+      cursor += 4;
     }
   }
+  return cursor == limit;
 }
 static bool start(struct BootSplash *s, const struct BootPanel *target, uint64_t now) {
   s->playing = false;
   if (!target->pixels || !target->width || !target->height || target->bytes < 2 ||
-      target->bytes > 4 || target->stride < (size_t)target->width * target->bytes)
+      target->bytes > 4 || target->stride < (size_t)target->width * target->bytes ||
+      (uintptr_t)boot_art_end - (uintptr_t)boot_art != BOOT_ART_BYTES)
     return false;
   s->panel = *target;
   bool quarter = target->rotation == 90 || target->rotation == 270;
@@ -92,7 +103,8 @@ static bool start(struct BootSplash *s, const struct BootPanel *target, uint64_t
                           component(c & 255, target->blue) | component(255, target->alpha);
   }
   fill(target, 0, 0, target->width, target->height, s->native_colors[0]);
-  draw(s, base, boot_art);
+  if (!draw(s, 0))
+    return false;
   if (target->present)
     target->present();
   s->current = 0;
@@ -109,7 +121,10 @@ static bool tick(struct BootSplash *s, uint64_t now) {
     return false;
   }
   if (frame != s->current) {
-    draw(s, frame ? motion : base, boot_art + offsets[frame]);
+    if (!draw(s, (unsigned)frame)) {
+      s->playing = false;
+      return false;
+    }
     if (s->panel.present)
       s->panel.present();
     s->current = (unsigned)frame;

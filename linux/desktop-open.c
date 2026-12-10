@@ -19,9 +19,11 @@
 #include "reply-question.h"
 #include "screenshot.h"
 #include "screen-idle.h"
+#include "startup-apps.h"
 #include "shell-menu.h"
 #include "quick-launch.h"
 #include "surface.h"
+#include "wallpaper.h"
 #include "terminal.h"
 #include "text-editor.h"
 #include "windows.h"
@@ -130,8 +132,10 @@ static void request_desktop_control(uint64_t now) {
   request[received] = 0;
   const char *command=request+1;
   const bool current=!strcmp(command,"resume-current");
-  const bool resume=current || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1);
-  if (resume && desktop_reply_busy()) { reply('b'); return; }
+  const bool reply_control=current || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1) ||
+      !strncmp(command,"park-reply\t",sizeof "park-reply\t"-1) ||
+      !strncmp(command,"restore-reply\t",sizeof "restore-reply\t"-1);
+  if (reply_control && desktop_reply_busy()) { reply('b'); return; }
   char selection[64];
   if (current) {
     if (!desktop_reply_selection(selection,sizeof selection)) { reply('t'); return; }
@@ -192,10 +196,16 @@ static unsigned char dispatch(void) {
     desktop_invalidate();
     return 0;
   }
-  const char *path = request+1;
+  char *path = request+1;
   if (received < 2 || received == sizeof request ||
       memchr(path,0,received-1)) return 4;
   request[received] = 0;
+  if (request[0] == 't' && *path == '#') {
+    char *separator = strchr(path+1,'\t');
+    if (!separator) return 4;
+    *separator = 0;
+    return text_editor_open_at(separator+1,path+1) ? 0 : 4;
+  }
   if (request[0] == 'l') return app_view_open_mailto(path) ? 0 : 4;
   return request[0] == 'u' ? browser_open_url(path) : desktop_open_file(request[0],path);
 }
@@ -232,9 +242,12 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
     if (count < 0 && errno == EINTR) continue;
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     if (count <= 0) {
-      if (received > PATH_MAX && request[0] != 'P' && request[0] != 'y') { reply(4); return; }
+      if (received > PATH_MAX && request[0] != 'P' && request[0] != 'y' && request[0] != 'x') {
+        reply(4);
+        return;
+      }
       if (count == 0 && can_dispatch && request[0] == 'i' &&
-          (received == 1 || (received == 3 && request[1] == 'v' && (request[2] == '2' || request[2] == '3')))) {
+          (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '4'))) {
         char payload[640] = {0};
         unsigned version = received == 1 ? 1 : (unsigned)(request[2]-'0');
         size_t length = display_info_line(payload+1,sizeof payload-1,version);
@@ -257,11 +270,14 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (terminal_working_directory(payload+1,sizeof payload-1))
           send_reply(payload,strlen(payload+1)+2);
         else reply(4);
-      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'T') {
+      } else if (count == 0 && can_dispatch && request[0] == 'T' &&
+                 (received == 1 || (received == 3 && !memcmp(request,"Tv2",3)))) {
         char payload[1+TERMINAL_TABS_REPLY] = {0};
-        size_t length = terminal_tabs_status(payload+1,sizeof payload-1);
+        size_t length = terminal_tabs_status(payload+1,sizeof payload-1,received == 3);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"Tr",2)) {
+        reply(terminal_reopen_last_tab());
       } else if (count == 0 && can_dispatch && received && request[0] == 'y') {
         if (received == 1) {
           unsigned char *payload = malloc(1+TERMINAL_LAYOUT_LIMIT);
@@ -272,14 +288,46 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
           else reply(4);
           free(payload);
         } else reply(terminal_layout_restore((const unsigned char *)request+1,received-1));
-      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'B') {
+      } else if (count == 0 && can_dispatch && received && request[0] == 'x') {
+        if (received == 1) {
+          unsigned char *payload = malloc(1+FILE_LAYOUT_LIMIT);
+          if (!payload) { reply(4); return; }
+          payload[0] = 0;
+          size_t length = files_layout_snapshot(payload+1,FILE_LAYOUT_LIMIT);
+          if (length) send_reply(payload,length+1);
+          else reply(4);
+          free(payload);
+        } else reply(files_layout_restore((const unsigned char *)request+1,received-1));
+      } else if (count == 0 && can_dispatch &&
+                 ((received == 1 && request[0] == 'B') ||
+                  (received == 2 && !memcmp(request,"Bg",2)))) {
         char *payload = malloc(1+FILE_TABS_RESPONSE_LIMIT);
         if (!payload) { reply(4); return; }
         payload[0] = 0;
-        size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT);
+        size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT,received == 2);
         if (length) send_reply(payload,length+1);
         else reply(4);
         free(payload);
+      } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bm",2)) {
+        reply(files_reorder_tab(request[2]-'1',request[3]-'1') ? 0 : 4);
+      } else if (count == 0 && can_dispatch && received == 3 && !memcmp(request,"Bv",2) &&
+                 (request[2] == 'i' || request[2] == 'l')) {
+        reply(files_set_icon_view(request[2] == 'i') ? 0 : 4);
+      } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"Br",2)) {
+        reply(files_apply_tab_action(FILE_TAB_REOPEN,-1) ? 0 : 4);
+      } else if (count == 0 && can_dispatch && received == 3 && request[0] == 'B' &&
+                 request[2] >= '0' && request[2] <= '0'+FILE_TABS) {
+        enum FileTabAction action;
+        switch (request[1]) {
+        case 'd': action = FILE_TAB_DUPLICATE; break;
+        case 'c': action = FILE_TAB_CLOSE; break;
+        case 'o': action = FILE_TAB_CLOSE_OTHERS; break;
+        case 'l': action = FILE_TAB_CLOSE_LEFT; break;
+        case 't': action = FILE_TAB_CLOSE_RIGHT; break;
+        default: reply(4); return;
+        }
+        reply((request[2] != '0' || action == FILE_TAB_DUPLICATE) &&
+              files_apply_tab_action(action,request[2]-'1') ? 0 : 4);
       } else if (count == 0 && can_dispatch && received > 2 && received <= sizeof "Bsstatus"-1 &&
                  !memcmp(request,"Bs",2) && !memchr(request+2,0,received-2)) {
         char payload[32] = {0};
@@ -290,6 +338,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'L') {
         char payload[1+LANGUAGE_SETTINGS_REPLY_LIMIT] = {0};
         size_t length = linux_language_settings_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received >= 1 && received <= DOCK_ORDER_REQUEST &&
+                 request[0] == 'K' && !memchr(request+1,0,received-1)) {
+        char payload[1+DOCK_ORDER_REPLY] = {0};
+        request[received] = 0;
+        size_t length = shell_dock_order_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
@@ -310,8 +365,27 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"t?",2)) {
+        char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
+        size_t length = text_editor_position(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received == 7 && !memcmp(request,"hreload",7)) {
+        wallpaper_reload();
+        reply(0);
+      } else if (count == 0 && can_dispatch && received == 5 && !window_get(WIN_INSTALL)->open &&
+                 (!memcmp(request,"hshow",5) || !memcmp(request,"hopen",5))) {
+        if (request[1] == 'o') reply(linux_open_wallpaper() ? 0 : 4);
+        else {
+          if (!windows_desktop_showing()) windows_desktop_toggle();
+          reply(windows_desktop_showing() ? 0 : 4);
+        }
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'O') {
+        linux_open_panel(WIN_TIME);
+        clock_timer_select_world();
+        reply(0);
       } else if (count == 0 && can_dispatch && received > 1 && received <= CLOCK_ALARM_REQUEST &&
-                 request[0] == 'a' && !memchr(request+1,0,received-1)) {
+                 request[0] == 'a' && request[1] != '/' && !memchr(request+1,0,received-1)) {
         char payload[1+CLOCK_ALARM_REPLY] = {0};
         request[received] = 0;
         size_t length = clock_alarm_request(request+1,payload+1,sizeof payload-1);
@@ -403,6 +477,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = key_repeat_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received >= 1 && received <= STARTUP_APPS_REQUEST &&
+                 request[0] == 'b' && !memchr(request+1,0,received-1)) {
+        char payload[1+STARTUP_APPS_REPLY] = {0};
+        request[received] = 0;
+        size_t length = startup_apps_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {
         char payload[80] = {0};
         request[received] = 0;
@@ -413,7 +494,8 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && request[0] == 's' &&
                  received > 1 && !memchr(request+1,0,received-1)) {
         request[received] = 0;
-        if (screenshot_request(request+1,connection)) detach_client();
+        if (strcmp(request+1,"stop-recording") == 0) reply(screenshot_stop_recording() ? 0 : 4);
+        else if (screenshot_request(request+1,connection)) detach_client();
         else reply(4);
       } else reply(count == 0 && can_dispatch ? dispatch() : 4);
       return;

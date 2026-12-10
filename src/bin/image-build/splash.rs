@@ -163,8 +163,9 @@ pub fn build() -> Result<()> {
         }
     }
     let mut header = format!(
-        "#define BOOT_W {w}\n#define BOOT_H {h}\n#define BOOT_FRAMES {count}\n#define BOOT_FRAME_MS {}\n#define BOOT_ART_SHA256 \"{:x}\"\n#ifndef __ASSEMBLER__\n",
+        "#define BOOT_W {w}\n#define BOOT_H {h}\n#define BOOT_FRAMES {count}\n#define BOOT_FRAME_MS {}\n#define BOOT_ART_BYTES {}\n#define BOOT_ART_SHA256 \"{:x}\"\n#ifndef __ASSEMBLER__\n",
         1000 / FPS,
+        pixels.len(),
         Sha256::digest(&pixels)
     );
     for (name, bounds) in [("base", base), ("motion", motion)] {

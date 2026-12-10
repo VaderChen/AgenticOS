@@ -1,4 +1,5 @@
-//! 讀取單一程序的 GPU 描述元及 Linux DRM 客戶端統計。
+//! 讀取單一程序的 GPU 描述元、DRM 客戶端統計與 NVIDIA 運算記憶體。
+mod nvidia;
 use super::proc_entries::{parse_pid, start_ticks};
 use anyhow::{Context, Result};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
@@ -227,6 +228,7 @@ impl FdInfo {
 enum Interface {
     Drm,
     Kgsl,
+    Nvidia,
 }
 
 impl Interface {
@@ -234,6 +236,7 @@ impl Interface {
         match self {
             Self::Drm => "DRM",
             Self::Kgsl => "KGSL",
+            Self::Nvidia => "NVIDIA",
         }
     }
 }
@@ -308,6 +311,8 @@ pub struct Client {
     status: &'static str,
     memory: BTreeMap<String, Region>,
     engines: BTreeMap<String, Engine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nvidia_compute_memory_bytes: Option<u64>,
     fields_limited: bool,
     #[serde(skip)]
     at: Instant,
@@ -352,6 +357,7 @@ impl Snapshot {
         let mut coverage = Coverage::default();
         let mut clients: BTreeMap<Key, Client> = BTreeMap::new();
         let mut devices = BTreeMap::new();
+        let mut nvidia_devices = None;
         let mut text = String::new();
         let mut frame = String::new();
         while let Some(entry) = directory.read() {
@@ -388,7 +394,23 @@ impl Snapshot {
             let (major, minor) = (fs::major(stat.st_rdev), fs::minor(stat.st_rdev));
             let Some(device) = devices
                 .entry((major, minor))
-                .or_insert_with(|| Device::detect(sysfs, major, minor))
+                .or_insert_with(|| {
+                    if major != nvidia::MAJOR {
+                        return Device::detect(sysfs, major, minor);
+                    }
+                    // 254、255 是 modeset 與 control，無法指向單一顯示卡。
+                    if minor >= 254 {
+                        return None;
+                    }
+                    let pci = nvidia_devices.get_or_insert_with(|| {
+                        nvidia::device_minors(Path::new("/proc/driver/nvidia/gpus"))
+                    }).get(&minor)?.clone();
+                    Some(Device {
+                        interface: Interface::Nvidia,
+                        driver: Some("nvidia".into()),
+                        pci: Some(pci),
+                    })
+                })
                 .as_ref()
             else {
                 continue;
@@ -457,6 +479,7 @@ impl Snapshot {
                         },
                         memory: info.memory,
                         engines: info.engines,
+                        nvidia_compute_memory_bytes: None,
                         fields_limited: info.fields_limited,
                         at: Instant::now(),
                     });
@@ -468,6 +491,13 @@ impl Snapshot {
             coverage,
             at: Instant::now(),
         })
+    }
+
+    fn read_nvidia_memory(&mut self, mut read: impl FnMut(&str) -> Option<u64>) {
+        for client in self.clients.values_mut().filter(|client| client.interface == Interface::Nvidia) {
+            client.nvidia_compute_memory_bytes = client.pci_device.as_deref().and_then(&mut read);
+            client.status = if client.nvidia_compute_memory_bytes.is_some() { "metrics" } else { "device_only" };
+        }
     }
 
     fn compare(&mut self, before: &Self) {
@@ -497,7 +527,7 @@ fn open_process(pid: u32, expected: Option<u64>) -> Result<(File, u64)> {
     Ok((directory, start))
 }
 
-fn sample_process(directory: &File, start: u64, sample: bool) -> Result<(Snapshot, Option<f64>)> {
+fn sample_process(directory: &File, pid: u32, start: u64, sample: bool) -> Result<(Snapshot, Option<f64>)> {
     let sysfs = Path::new("/sys");
     let mut current = Snapshot::read(directory, sysfs)?;
     let elapsed_seconds = if sample
@@ -513,6 +543,14 @@ fn sample_process(directory: &File, start: u64, sample: bool) -> Result<(Snapsho
     } else {
         None
     };
+    if current.clients.values().any(|client| client.interface == Interface::Nvidia)
+        && let Some(executable) = nvidia::executable()
+    {
+        let deadline = nvidia::reading_deadline();
+        current.read_nvidia_memory(|address| {
+            nvidia::compute_bytes(&executable, sysfs, address, pid, deadline)
+        });
+    }
     // 兩次讀取皆由同一個開啟的程序目錄進行，結束後勿將樣本視為該 PID 的目前程序。
     if start_ticks(directory, c"stat")? != start {
         return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
@@ -533,7 +571,7 @@ pub fn read(pid: &str, cursor: &str, sample: bool) -> Result<Report> {
             .filter(|&offset| offset > 0 && offset <= MAX_DESCRIPTORS)
             .context("GPU 分頁位置無效或 PID 已變更，請從第一頁重新查詢")?
     };
-    let (current, elapsed_seconds) = sample_process(&directory, start, sample)?;
+    let (current, elapsed_seconds) = sample_process(&directory, pid, start, sample)?;
     let mut entries = current.clients.into_values().skip(offset);
     let clients = entries.by_ref().take(PAGE_SIZE).collect::<Vec<_>>();
     let next_cursor = entries
@@ -553,7 +591,8 @@ fn write_ui_snapshot(snapshot: &Snapshot, mut remaining: usize, out: &mut impl W
     let coverage = &snapshot.coverage;
     let mut limited = coverage.scan_limited || coverage.clients_limited;
     for client in snapshot.clients.values() {
-        let rows = 1 + client.engines.len() + client.memory.len();
+        let rows = 1 + client.engines.len() + client.memory.len()
+            + usize::from(client.nvidia_compute_memory_bytes.is_some());
         if rows > remaining {
             limited = true;
             break;
@@ -570,6 +609,9 @@ fn write_ui_snapshot(snapshot: &Snapshot, mut remaining: usize, out: &mut impl W
             out, "G\t{interface}\t{driver}\t{device}\t{}\t{}\t{}",
             client.fd, client.fd_count, u8::from(client.status == "metrics"),
         )?;
+        if let Some(bytes) = client.nvidia_compute_memory_bytes {
+            writeln!(out, "V\t{bytes}")?;
+        }
         for (name, region) in &client.memory {
             write!(out, "M\t{name}")?;
             for bytes in region.amounts() {
@@ -601,8 +643,9 @@ fn write_ui_snapshot(snapshot: &Snapshot, mut remaining: usize, out: &mut impl W
 }
 
 pub fn write_ui(pid: &str, start: u64, limit: usize, out: &mut impl Write) -> Result<()> {
-    let (directory, start) = open_process(parse_pid(pid)?, Some(start))?;
-    let (snapshot, _) = sample_process(&directory, start, true)?;
+    let pid = parse_pid(pid)?;
+    let (directory, start) = open_process(pid, Some(start))?;
+    let (snapshot, _) = sample_process(&directory, pid, start, true)?;
     write_ui_snapshot(&snapshot, limit, out)
 }
 
@@ -629,6 +672,9 @@ pub fn print_table(report: &Report) {
         );
         if row.status == "device_only" {
             println!("  驅動未提供可讀的客戶端統計");
+        }
+        if let Some(bytes) = row.nvidia_compute_memory_bytes {
+            println!("  NVIDIA 運算記憶體 {bytes} B");
         }
         for (name, region) in &row.memory {
             let bytes = |value: Option<u64>| value.map_or_else(|| "—".into(), |n| format!("{n} B"));
@@ -786,12 +832,14 @@ mod tests {
             interface: Interface::Drm, driver: Some("amdgpu".into()),
             pci_device: Some("0000:74:00.0".into()), client_id: Some(17),
             fd: 10, fd_count: 2, device_major: 226, device_minor: 128, status: "metrics",
-            memory: drm.memory, engines: drm.engines, fields_limited: false, at: now,
+            memory: drm.memory, engines: drm.engines, nvidia_compute_memory_bytes: None,
+            fields_limited: false, at: now,
         };
         let kgsl = Client {
             interface: Interface::Kgsl, driver: None, pci_device: None, client_id: None,
             fd: 20, fd_count: 1, device_major: 240, device_minor: 0, status: "device_only",
-            memory: BTreeMap::new(), engines: BTreeMap::new(), fields_limited: false, at: now,
+            memory: BTreeMap::new(), engines: BTreeMap::new(), nvidia_compute_memory_bytes: None,
+            fields_limited: false, at: now,
         };
         let snapshot = Snapshot {
             clients: BTreeMap::from([(Key::Descriptor(10), amd), (Key::Device(240, 0), kgsl)]),
@@ -812,6 +860,46 @@ mod tests {
         let mut limited = Vec::new();
         write_ui_snapshot(&snapshot, 4, &mut limited)?;
         assert_eq!(String::from_utf8(limited)?, format!("{drm}END\tlimit\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn nvidia_memory_keeps_a_single_aggregate_for_a_gpu_and_pid() -> Result<()> {
+        let now = Instant::now();
+        let client = Client {
+            interface: Interface::Nvidia,
+            driver: Some("nvidia".into()),
+            pci_device: Some("0000:01:00.0".into()),
+            client_id: None,
+            fd: 14,
+            fd_count: 2,
+            device_major: 195,
+            device_minor: 0,
+            status: "device_only",
+            memory: BTreeMap::new(),
+            engines: BTreeMap::new(),
+            nvidia_compute_memory_bytes: None,
+            fields_limited: false,
+            at: now,
+        };
+        let mut snapshot = Snapshot {
+            clients: BTreeMap::from([(Key::Device(195, 0), client)]),
+            coverage: Coverage::default(),
+            at: now,
+        };
+        let mut queries = 0;
+        snapshot.read_nvidia_memory(|address| {
+            assert_eq!(address, "0000:01:00.0");
+            queries += 1;
+            Some(0)
+        });
+        assert_eq!(queries, 1);
+        let mut output = Vec::new();
+        write_ui_snapshot(&snapshot, 2, &mut output)?;
+        assert_eq!(output, b"G\tNVIDIA\tnvidia\t0000:01:00.0\t14\t2\t1\nV\t0\nEND\tok\n");
+        let mut limited = Vec::new();
+        write_ui_snapshot(&snapshot, 1, &mut limited)?;
+        assert_eq!(limited, b"END\tlimit\n");
         Ok(())
     }
 

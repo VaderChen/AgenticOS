@@ -4,20 +4,33 @@ float fog(float distance, float width) {
     float v = clamp(1.0-abs(distance)/width,0.0,1.0);
     return v*v;
 }
-vec3 voiceRibbon(vec2 p, float loud, float time, vec3 a, vec3 b, vec3 c) {
-    float fade=clamp((235.0-abs(p.x))/85.0,0.0,1.0)*clamp((92.0-abs(p.y))/25.5,0.0,1.0);
-    float center=sin(p.x*0.02148+time)*(22.0+loud/5.0)
-                +sin(p.x*0.03528-time/2.0+1.35)*8.0;
-    float fold=sin(p.x*0.02454-time+1.89)*(12.0+loud/8.0);
-    float width=12.0+6.4*(1.0+sin(p.x*0.02454+time))+loud/10.0;
-    float x=clamp((p.x+210.0)/210.0+sin(time+p.x*0.00614)*0.125,0.0,2.0);
-    vec3 tint=x<1.0?mix(a,b,x):mix(b,c,x-1.0);
-    float d=p.y-center;
+struct RibbonColumn {
+    float fade, center, fold, width;
+    vec3 tint;
+};
+RibbonColumn ribbonColumn(float px, float loud, float time, vec3 a, vec3 b, vec3 c) {
+    RibbonColumn col;
+    col.fade=clamp((235.0-abs(px))/85.0,0.0,1.0);
+    col.center=sin(px*0.02148+time)*(22.0+loud/5.0)
+              +sin(px*0.03528-time/2.0+1.35)*8.0;
+    col.fold=sin(px*0.02454-time+1.89)*(12.0+loud/8.0);
+    col.width=12.0+6.4*(1.0+sin(px*0.02454+time))+loud/10.0;
+    float x=clamp((px+210.0)/210.0+sin(time+px*0.00614)*0.125,0.0,2.0);
+    col.tint=x<1.0?mix(a,b,x):mix(b,c,x-1.0);
+    return col;
+}
+vec3 ribbonLight(float y, RibbonColumn col, vec3 a, vec3 c) {
+    float fade=col.fade*clamp((92.0-abs(y))/25.5,0.0,1.0);
+    float d=y-col.center, fold=col.fold, width=col.width;
+    vec3 tint=col.tint;
     return vec3(7,12,25)/255.0+fade*(
           fog(d,52.0)*0.62*tint+fog(d-fold,width)*0.86*tint
         + fog(d-fold+width/4.0,4.0)*1.16*mix(tint,vec3(1),0.28)
         + fog(d+fold,width+8.0)*0.52*mix(tint,a,0.31)
         + fog(d+fold+width/3.0,5.0)*0.57*mix(tint,c,0.35));
+}
+vec3 voiceRibbon(vec2 p, float loud, float time, vec3 a, vec3 b, vec3 c) {
+    return ribbonLight(p.y,ribbonColumn(p.x,loud,time,a,b,c),a,c);
 }
 vec3 sphereAndRing(vec2 p, float radius, float ring, float px, vec3 mist,
                    vec3 a, vec3 b, vec3 c, float loud, float time) {

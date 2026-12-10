@@ -40,6 +40,9 @@ find sdk -type f -print | while IFS= read -r f; do
 done
 for f in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile; do put "$f" "/opt/agenticos/$f" 755; done
 put terminal-profile /opt/agenticos/terminal-profile 644
+if [ ! -e /usr/local/bin/agenticos ] && [ ! -L /usr/local/bin/agenticos ]; then
+    ln -s /opt/agenticos/agenticos /usr/local/bin/agenticos
+fi
 for f in agenticos-wifi agenticos-dhcp agenticos-time; do put "$f" "/opt/agenticos/$f" 755; done
 for f in apps/*.aosapp licenses/*; do put "$f" "/opt/agenticos/$f" 644; done
 for f in fonts/*; do put "$f" "/usr/share/fonts/agenticos/${f##*/}" 644; done

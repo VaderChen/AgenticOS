@@ -12,6 +12,14 @@ umask 077
 mkdir -p -m 755 "$root/etc/apk/keys" "$root/etc/runlevels/default" "$root/etc/network"
 # 設定檔所在的父目錄必須允許一般帳號穿越。
 chmod 755 "$root/etc" "$root/etc/apk" "$root/etc/runlevels"
+# 驅動如無法從已驗證的來源取得，系統仍可安裝並於後續 OTA 補上。
+if [ -x /opt/agenticos/agenticos ] && graphics=$(/opt/agenticos/agenticos --graphics-drivers --packages) && [ -n "$graphics" ]; then
+    if apk --simulate add linux-lts "$@" $graphics; then
+        set -- "$@" $graphics
+    else
+        printf '%s\n' '無法從目前套件來源選用圖形驅動，系統將先以基本繪圖設定安裝。' >&2
+    fi
+fi
 printf '%s\n' alpine-base "$@" > "$root/etc/apk/world"
 printf '%s\n' "$mirror" > "$root/etc/apk/repositories"
 mkdir -m 700 "$root/etc/agenticos"

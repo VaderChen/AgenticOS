@@ -13,7 +13,7 @@ use std::{
 #[cfg(target_os = "linux")]
 mod follow;
 #[cfg(target_os = "linux")]
-pub use follow::{FollowEvent, follow_system};
+pub use follow::{FollowEvent, follow_service, follow_system};
 
 pub const MAX_LINES: usize = 100;
 const MAX_REPORT_BYTES: usize = 32 * 1024;
@@ -92,12 +92,16 @@ pub fn read(
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<Report> {
+    let tag = service_tag(service)?;
+    read_query(Query { tag: Some(tag), keyword: "", lines }, until, stop)
+}
+
+fn service_tag(service: &str) -> Result<&str> {
     ensure!(
         valid_service(service),
         "請指定一個服務名稱，例如 sshd 或 systemd-journald.service"
     );
-    let tag = service.strip_suffix(".service").unwrap_or(service);
-    read_query(Query { tag: Some(tag), keyword: "", lines }, until, stop)
+    Ok(service.strip_suffix(".service").unwrap_or(service))
 }
 
 pub fn system(
@@ -211,6 +215,11 @@ fn syslog_tag(line: &str) -> Option<&str> {
     }
 }
 
+fn matches_line(line: &str, tag: Option<&str>, keyword: &str) -> bool {
+    tag.is_none_or(|tag| syslog_tag(line) == Some(tag))
+        && (keyword.is_empty() || line.to_lowercase().contains(keyword))
+}
+
 fn open_log_file(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -256,8 +265,7 @@ fn report(
     for line in text
         .lines()
         .rev()
-        .filter(|line| query.tag.is_none_or(|tag| syslog_tag(line) == Some(tag)))
-        .filter(|line| query.keyword.is_empty() || line.to_lowercase().contains(query.keyword))
+        .filter(|line| matches_line(line, query.tag, query.keyword))
         .take(query.lines)
     {
         if bytes + line.len() + 1 > MAX_REPORT_BYTES {

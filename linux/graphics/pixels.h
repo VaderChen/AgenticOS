@@ -1,6 +1,145 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
+#include <stdatomic.h>
+#include <tmmintrin.h>
+#endif
+
+typedef uint8_t GlyphCoverage4 __attribute__((vector_size(4)));
+typedef uint8_t GlyphColor8 __attribute__((vector_size(8)));
+typedef uint16_t GlyphChannel8 __attribute__((vector_size(16)));
+
+static inline GlyphColor8 graphics_blend_glyph_half(GlyphColor8 previous, GlyphChannel8 tint,
+                                                  GlyphColor8 alpha, bool bar) {
+  GlyphChannel8 coverage = __builtin_convertvector(alpha, GlyphChannel8);
+  GlyphChannel8 old = __builtin_convertvector(previous, GlyphChannel8);
+  if (!bar)
+    old &= (GlyphChannel8){255,255,255,0,255,255,255,0};
+  /* 各色頻獨立四捨五入除以 255。完全透明的樣本保留原有像素與其標記。 */
+  GlyphChannel8 weighted = old * (255 - coverage) + tint * coverage + 128;
+  GlyphChannel8 mixed = (weighted + (weighted >> 8)) >> 8;
+  GlyphColor8 active = __builtin_convertvector(coverage != 0, GlyphColor8);
+  return (previous & ~active) | (__builtin_convertvector(mixed, GlyphColor8) & active);
+}
+
+static inline void graphics_blend_glyph_four(uint32_t *pixels, uint32_t packed, uint32_t shifted,
+                                             uint32_t solid, bool bar) {
+  if (!(packed | shifted)) return;
+  if (packed == UINT32_MAX || shifted == UINT32_MAX) {
+    const uint32_t colors[4] = {solid,solid,solid,solid};
+    __builtin_memcpy(pixels, colors, sizeof colors);
+    return;
+  }
+  GlyphChannel8 tint = {
+    solid&255,(solid>>8)&255,(solid>>16)&255,solid>>24,
+    solid&255,(solid>>8)&255,(solid>>16)&255,solid>>24,
+  };
+  GlyphColor8 first, second;
+  __builtin_memcpy(&first,pixels,sizeof first);
+  __builtin_memcpy(&second,pixels+2,sizeof second);
+  if (shifted) {
+    /* 粗體先畫左側字形的延伸像素，保留兩遍混色各自的捨入。 */
+    GlyphCoverage4 prior;
+    __builtin_memcpy(&prior, &shifted, sizeof prior);
+    GlyphColor8 a = __builtin_shufflevector(prior,prior,0,0,0,0,1,1,1,1);
+    GlyphColor8 b = __builtin_shufflevector(prior,prior,2,2,2,2,3,3,3,3);
+    first = graphics_blend_glyph_half(first,tint,a,bar);
+    second = graphics_blend_glyph_half(second,tint,b,bar);
+  }
+  GlyphCoverage4 samples;
+  __builtin_memcpy(&samples, &packed, sizeof samples);
+  GlyphColor8 a = __builtin_shufflevector(samples,samples,0,0,0,0,1,1,1,1);
+  GlyphColor8 b = __builtin_shufflevector(samples,samples,2,2,2,2,3,3,3,3);
+  first = graphics_blend_glyph_half(first,tint,a,bar);
+  second = graphics_blend_glyph_half(second,tint,b,bar);
+  __builtin_memcpy(pixels,&first,sizeof first);
+  __builtin_memcpy(pixels+2,&second,sizeof second);
+}
+
+static inline void graphics_pack_panel_24_tail(uint8_t *restrict dest,
+                                                const uint32_t *restrict source, size_t count) {
+  /* x64 與 ARM64 都以低位元組在前。四個像素連成三個字。 */
+  const uint32_t mask = 0xffffff;
+  while (count >= 4) {
+    uint32_t first = source[0] & mask, second = source[1] & mask;
+    uint32_t third = source[2] & mask, fourth = source[3];
+    uint32_t words[] = {first | (second << 24),
+                        (second >> 8) | (third << 16),
+                        (third >> 16) | (fourth << 8)};
+    __builtin_memcpy(dest, words, sizeof words);
+    source += 4;
+    dest += sizeof words;
+    count -= 4;
+  }
+  for (size_t i = 0; i < count; ++i)
+    __builtin_memcpy(dest + i * 3, source + i, 3);
+}
+
+#if defined(__x86_64__)
+static inline bool graphics_panel_has_ssse3(void) {
+  enum { UNKNOWN, UNAVAILABLE, AVAILABLE };
+  static atomic_uchar support;
+  unsigned state = atomic_load_explicit(&support,memory_order_relaxed);
+  if (state == UNKNOWN) {
+    unsigned eax, ebx, ecx, edx;
+    state = __get_cpuid(1,&eax,&ebx,&ecx,&edx) && (ecx & bit_SSSE3) ? AVAILABLE : UNAVAILABLE;
+    atomic_store_explicit(&support,state,memory_order_relaxed);
+  }
+  return state == AVAILABLE;
+}
+
+static __attribute__((target("ssse3"))) void graphics_pack_panel_24_ssse3(
+    uint8_t *restrict dest, const uint32_t *restrict source, size_t count) {
+  const __m128i rgb = _mm_setr_epi8(0,1,2,4,5,6,8,9,10,12,13,14,-1,-1,-1,-1);
+  while (count >= 16) {
+    __m128i a = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+0)), rgb);
+    __m128i b = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+4)), rgb);
+    __m128i c = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+8)), rgb);
+    __m128i d = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+12)), rgb);
+    /* 將四段 12 位元組緊密接成三段 16 位元組，避免寫到區塊外。 */
+    _mm_storeu_si128((__m128i *)(dest+0), _mm_or_si128(a, _mm_slli_si128(b,12)));
+    _mm_storeu_si128((__m128i *)(dest+16), _mm_or_si128(_mm_srli_si128(b,4), _mm_slli_si128(c,8)));
+    _mm_storeu_si128((__m128i *)(dest+32), _mm_or_si128(_mm_srli_si128(c,8), _mm_slli_si128(d,4)));
+    source += 16;
+    dest += 48;
+    count -= 16;
+  }
+  graphics_pack_panel_24_tail(dest,source,count);
+}
+#endif
+
+static inline void graphics_store_panel_pixels(uint8_t *restrict dest,
+                                               const uint32_t *restrict source,
+                                               size_t count, unsigned bytes) {
+  if (bytes == 4) {
+    __builtin_memcpy(dest, source, count * sizeof *source);
+  } else if (bytes == 2) {
+    for (size_t i = 0; i < count; ++i)
+      __builtin_memcpy(dest + i * 2, source + i, 2);
+  } else {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    while (count >= 16) {
+      uint8x16x4_t input = vld4q_u8((const uint8_t *)source);
+      uint8x16x3_t colors = {{input.val[0],input.val[1],input.val[2]}};
+      vst3q_u8(dest,colors);
+      source += 16;
+      dest += 48;
+      count -= 16;
+    }
+#elif defined(__x86_64__)
+    if (count >= 16 && graphics_panel_has_ssse3()) {
+      graphics_pack_panel_24_ssse3(dest,source,count);
+      return;
+    }
+#endif
+    graphics_pack_panel_24_tail(dest,source,count);
+  }
+}
 
 #define GFX_LAYER_TAG UINT32_C(0xfe000000)
 #define GFX_LAYER_INDEX_COUNT UINT32_C(0x01000000)
@@ -32,6 +171,17 @@ static inline unsigned layer_end(const uint32_t *row, unsigned left, unsigned wi
   while (width - left >= 4 && !layer_refs_in_four(row + width - 4, layer_pixels)) width -= 4;
   while (width > left && row[width - 1] - GFX_LAYER_TAG >= layer_pixels) width--;
   return width;
+}
+
+/* 已核對為遞增的區段可用二分搜尋裁切索引。 */
+static inline unsigned layer_lower_bound(const uint32_t *row, unsigned left, unsigned right,
+                                         unsigned index) {
+  while (left < right) {
+    unsigned middle = left + (right - left) / 2;
+    if (row[middle] - GFX_LAYER_TAG < index) left = middle + 1;
+    else right = middle;
+  }
+  return left;
 }
 
 /* 首尾相符仍可能有遮擋或重排，因此也要核對區間裡的每一個索引。 */

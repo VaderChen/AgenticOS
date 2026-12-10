@@ -8,7 +8,7 @@ use rustix::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs::{DirBuilder, File, OpenOptions, read_link, read_to_string},
+    fs::{DirBuilder, File, OpenOptions, read_link},
     io::{self, ErrorKind, Read},
     ops::Range,
     os::{
@@ -51,13 +51,7 @@ pub(super) fn fd_path(fd: &impl AsRawFd) -> PathBuf {
     Path::new("/proc/self/fd").join(fd.as_raw_fd().to_string())
 }
 
-pub(super) fn mount_id(fd: &impl AsRawFd) -> io::Result<u64> {
-    read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?
-        .lines()
-        .find_map(|line| line.strip_prefix("mnt_id:"))
-        .and_then(|id| id.trim().parse().ok())
-        .ok_or(ErrorKind::Unsupported.into())
-}
+pub(super) use agenticos::mount_scope::mount_id;
 
 pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     Ok(openat(
@@ -463,16 +457,23 @@ fn publish_sibling(
     Err(ErrorKind::AlreadyExists.into())
 }
 
-pub(super) fn make_symlink(source: &Path) -> io::Result<PathBuf> {
+pub(super) fn make_symlink(source: &Path, folder: Option<&Path>) -> io::Result<PathBuf> {
     let (parent, name) = open_parent(source)?;
     let entry = openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
     let directory = FileType::from_raw_mode(fstat(&entry)?.st_mode) == FileType::Directory;
-    let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
     let target = read_link(fd_path(&parent))?.join(name);
+    let destination = folder.map(open_dir).transpose()?;
+    let destination_fd = destination.as_ref().unwrap_or(&parent);
+    let limit = (fstatfs(destination_fd)?.f_namelen as usize).min(255);
     for attempt in 1..=1000 {
         let candidate = sibling_name(name, directory, "link", attempt, limit)?;
-        match symlinkat(&target, &parent, &candidate) {
-            Ok(()) => return Ok(source.with_file_name(candidate)),
+        match symlinkat(&target, destination_fd, &candidate) {
+            Ok(()) => {
+                return Ok(match folder {
+                    Some(dir) => dir.join(candidate),
+                    None => source.with_file_name(candidate),
+                });
+            }
             Err(Errno::EXIST) => continue,
             Err(error) => return Err(error.into()),
         }

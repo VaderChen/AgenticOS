@@ -9,6 +9,9 @@ enum { FILE_PICKER_CHOICE_LIMIT = 64 };
 /* extensions 為 NULL 時選擇資料夾。* 為任意檔案，逗號清單可限制副檔名。 */
 void file_picker_open(enum WinId owner, const char *directory, const char *extensions,
                       FilePickerChoice chosen, void *context);
+/* 選擇完成或關閉後釋放呼叫端交付的操作資料。 */
+void file_picker_open_folder(enum WinId owner,const char *directory,unsigned title,
+                             FilePickerChoice chosen,void *context,void (*release)(void *));
 void file_picker_open_many(enum WinId owner,const char *directory,const char *extensions,
                            size_t limit,FilePickerChoices chosen,void *context);
 void file_picker_open_app(enum WinId owner,const char *directory);

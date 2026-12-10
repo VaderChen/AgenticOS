@@ -1,5 +1,6 @@
 //! 統一供應商回報的輸入 token 計量，保留未回報快取欄位的情形。
 use serde::{Deserialize, Serialize};
+use crate::local_ai::performance::Inference;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputUsage {
@@ -16,12 +17,14 @@ pub(crate) struct CacheUsage {
     pub cached_tokens: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ReplyUsage {
     pub rounds: u32,
     pub reported_rounds: u32,
     pub input_tokens: u64,
     pub cache: Option<CacheUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference: Option<Inference>,
 }
 
 impl ReplyUsage {
@@ -34,10 +37,10 @@ impl ReplyUsage {
                 CacheUsage { reported_rounds: 1, input_tokens: usage.input_tokens, cached_tokens }
             });
         }
-        self.merge(round);
+        self.merge(&round);
     }
 
-    pub fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, other: &Self) {
         self.rounds = self.rounds.saturating_add(other.rounds);
         self.reported_rounds = self.reported_rounds.saturating_add(other.reported_rounds);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
@@ -50,7 +53,17 @@ impl ReplyUsage {
     }
 
     pub fn observed(self) -> Option<Self> {
-        (self.reported_rounds != 0).then_some(self)
+        (self.reported_rounds != 0 || self.inference.is_some()).then_some(self)
+    }
+
+    pub fn totals(&self) -> Self {
+        Self {
+            rounds: self.rounds,
+            reported_rounds: self.reported_rounds,
+            input_tokens: self.input_tokens,
+            cache: self.cache,
+            inference: None,
+        }
     }
 
     pub fn frame(&self, kind: &str, subject: impl std::fmt::Display) -> String {

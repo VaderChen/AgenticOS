@@ -82,23 +82,24 @@ impl ProcessMembership {
     }
 
     pub fn verify(&self) -> Result<()> {
-        ensure!(
-            self.raw == read_membership(&self.dir, self.pid)?,
-            "讀取期間 PID {} 的控制群組已變更，請重試",
-            self.pid
-        );
+        if self.raw != read_membership(&self.dir, self.pid)? {
+            return Err(rustix::io::Errno::STALE)
+                .with_context(|| format!("讀取期間 PID {} 的控制群組已變更，請重試", self.pid));
+        }
         Ok(())
+    }
+
+    pub fn report(&self) -> Result<Report> {
+        Ok(Report {
+            pid: self.pid,
+            start_ticks: self.start_ticks,
+            memberships: parse(&String::from_utf8_lossy(&self.raw))?,
+        })
     }
 }
 
 pub fn read(raw_pid: &str) -> Result<Report> {
-    let process = ProcessMembership::open(raw_pid)?;
-    let memberships = parse(&String::from_utf8_lossy(&process.raw))?;
-    Ok(Report {
-        pid: process.pid,
-        start_ticks: process.start_ticks,
-        memberships,
-    })
+    ProcessMembership::open(raw_pid)?.report()
 }
 
 #[cfg(test)]

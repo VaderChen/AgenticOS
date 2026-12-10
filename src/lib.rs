@@ -10,6 +10,7 @@ mod claude;
 #[cfg(target_os = "linux")]
 mod desktop_account;
 mod directory_watch;
+pub mod editor_location;
 #[cfg(target_os = "linux")]
 pub mod directory_compare;
 #[cfg(target_os = "linux")]
@@ -38,6 +39,8 @@ pub mod network_tls;
 pub mod network_trace;
 pub mod http;
 pub mod machine;
+#[cfg(target_os = "linux")]
+pub mod audio_devices;
 pub mod mailto;
 pub mod native_apps;
 #[cfg(target_os = "linux")]
@@ -54,6 +57,7 @@ pub mod session;
 pub mod store;
 mod tool_outcome;
 mod tool_result;
+pub mod update_history;
 #[cfg(target_os = "linux")]
 pub mod vault;
 pub mod voice;
@@ -79,3 +83,5 @@ fn valid_language(lang: &str) -> bool {
     LANGUAGES.contains(&lang)
 }
 pub mod monitor;
+#[cfg(target_os = "linux")]
+pub mod mount_scope;

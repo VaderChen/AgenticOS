@@ -21,7 +21,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
     assert(tile_index);
   }
   begin_edges();
-  activity_begin(0,false);
+  activity_begin(0,false,60000);
   layer = NULL;
   layer_count = layer_rgba = 0;
   layer_blended = layer_refresh_pending = false;
@@ -105,6 +105,51 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
   assert(linux_display_pixel(15,y+3) == next[3] && linux_display_pixel(23,y+3) == after[3]);
   linux_image_detach(next);
   assert(!linux_layer_info(&count,&rgba,&revision) && dirty);
+}
+
+void check_browser_layer(uint32_t *panel, int w, int h) {
+  uint32_t source[] = {0x001122,0x334455,0x667788,0x99aabb};
+  unsigned count, rgba;
+  uint64_t revision;
+  const unsigned y = LINUX_STATUS_HEIGHT;
+  const struct DamageRegions changed = {.count=1,.areas={{1,0,1,1}}};
+  occlusion_begin(panel,w,h);
+  draw_browser_frame(8,6,source,2,2,true);
+  const uint32_t *snapshot = linux_layer_info(&count,&rgba,&revision);
+  assert(snapshot && snapshot != source && count == 4 && revision && !rgba);
+  struct FrameSpec frame = {.sw=w,.sh=h,.dw=w,.dh=h,.layer_pixels=count,.bar_height=y};
+  struct DamageHistory history = {0}, reference = {0};
+  graphics_damage_from(&history,&frame,panel,snapshot,NULL,NULL,revision);
+  graphics_damage_from(&reference,&frame,panel,snapshot,NULL,NULL,revision);
+  dirty = false;
+  source[1] = 0xabcdef;
+  assert(linux_display_pixel(4,y) == 0x334455);
+  assert(linux_refresh_browser_frame(source,2,2,&changed));
+  struct LayerUpdate update = linux_layer_update();
+  assert(update.base_revision == revision && update.first == 1 && update.end == 2 && update.projected);
+  linux_layer_info(&count,&rgba,&revision);
+  struct DamageRegions dirty_rects = retained_damage;
+  struct Region reported = graphics_damage_with_layer_update(&history,&frame,panel,snapshot,NULL,&dirty_rects,revision,update);
+  struct Region compared = graphics_damage_from(&reference,&frame,panel,snapshot,NULL,NULL,revision);
+  assert(reported.w && compared.w && reported.x <= compared.x && reported.y <= compared.y);
+  assert(reported.x+reported.w >= compared.x+compared.w && reported.y+reported.h >= compared.y+compared.h);
+  assert(history.layer[1] == source[1]);
+  free(history.screen);
+  free(history.layer);
+  free(reference.screen);
+  free(reference.layer);
+  assert(linux_display_pixel(4,y) == 0xabcdef && linux_display_pixel(3,y) == source[0]);
+  assert(linux_display_pixel(7,y+3) == source[3]);
+  /* 先前半透明繪製依賴來源色，後續畫格需重新混色。 */
+  linux_blend(4,0,0xffffff,128);
+  assert(!linux_refresh_browser_frame(source,2,2,&changed));
+  release_browser_layer();
+  assert(!linux_layer_info(&count,&rgba,&revision) && dirty);
+
+  occlusion_begin(panel,w,h);
+  draw_browser_frame(2,2,source,2,2,true);
+  assert(!linux_layer_info(&count,&rgba,&revision));
+  assert(linux_display_pixel(1,y) == source[1]);
 }
 
 void occlusion_finish(uint32_t *out) {

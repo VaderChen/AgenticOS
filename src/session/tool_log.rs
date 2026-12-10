@@ -4,7 +4,6 @@ use crate::{
     tool_outcome::ToolOutcome,
     tool_result::{self, FileOutput, file_output},
 };
-use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Write};
 
 mod command;
@@ -20,29 +19,32 @@ const RESULT_SEARCH: u32 = 1 << 27;
 const RESULT_EXPORT: u32 = 1 << 26;
 pub(super) const FILE_EXPORT: u32 = 1 << 25;
 const RECORDED_AT: u32 = 1 << 24;
+const OUTPUT_FILTER: u32 = 1 << 23;
+const RESULT_FIELD: u32 = 1 << 22;
+const HISTORY_FIELD: u32 = 1 << 21;
+const RESULT_COMPARE: u32 = 1 << 20;
 const RESULT_PAGE_BYTES: usize = 4096;
 const FILTER_BYTES: usize = 2048;
+
+fn history_field(query: &str) -> anyhow::Result<(Option<tool_result::HistoryField<'_>>, &str)> {
+    use anyhow::Context;
+    let Some(payload) = query.strip_prefix("i\t") else { return Ok((None, query)) };
+    let (source, payload) = payload.split_once('\t').context("缺少 JSON 來源")?;
+    let (pointer_bytes, payload) = payload.split_once('\t').context("缺少路徑長度")?;
+    let (value_bytes, payload) = payload.split_once('\t').context("缺少比對值長度")?;
+    let (pointer, payload) = payload.split_at_checked(pointer_bytes.parse()?).context("路徑長度無效")?;
+    let (value, query) = payload.split_at_checked(value_bytes.parse()?).context("比對值長度無效")?;
+    let field = tool_result::HistoryField::new(source.parse()?, pointer, (!value.is_empty()).then_some(value))?;
+    Ok((Some(field), query))
+}
 
 fn listed(record: &Observation, thread: &str) -> bool {
     record.thread == thread && !record.is_result_lookup()
 }
 
-fn fingerprint(record: &Observation) -> String {
-    let mut hash = Sha256::new();
-    for field in [&record.thread, &record.run, &record.call, &record.name] {
-        hash.update((field.len() as u64).to_le_bytes());
-        hash.update(field.as_bytes());
-    }
-    let mut reference = String::with_capacity(32);
-    for byte in &hash.finalize()[..16] {
-        write!(reference, "{byte:02x}").unwrap();
-    }
-    reference
-}
-
 fn reference(index: usize, record: &Observation) -> String {
     // 附加新結果不會改變索引，刪除或改排紀錄時仍須核對原本的呼叫。
-    format!("{index}:{}", fingerprint(record))
+    format!("{index}:{}", record.identity_digest())
 }
 
 fn visible_name(record: &Observation) -> &str {
@@ -131,6 +133,137 @@ fn write_export(out: &mut impl std::io::Write, record: &Observation, reference: 
     })?;
     writeln!(out)?;
     Ok(())
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(tag = "kind", content = "message_index", rename_all = "snake_case")]
+enum AuditScope {
+    Conversation,
+    LatestQuestion,
+    Message(usize),
+}
+
+struct AuditFilter<'a> {
+    name: &'a str,
+    state: Option<ToolOutcome>,
+    output: Option<tool_result::HistoryQuery<'a>>,
+    field: Option<&'a tool_result::HistoryField<'a>>,
+}
+
+fn write_audit<'a>(
+    out: &mut impl std::io::Write,
+    thread: &str,
+    scope: AuditScope,
+    filter: AuditFilter<'_>,
+    includes_run: impl Fn(&str) -> bool,
+    records: impl Iterator<Item = (Option<usize>, &'a Observation)>,
+) -> anyhow::Result<()> {
+    #[derive(serde::Serialize)]
+    struct AuditRow<'a> {
+        run_id: Option<&'a str>,
+        reference: Option<String>,
+        namespace: Option<&'a str>,
+        name: &'a str,
+        status: &'static str,
+        duration_ms: Option<u32>,
+        recorded_at_ms: Option<u64>,
+        checkpoint: bool,
+        result_available: bool,
+    }
+    write!(out, "{{\"schema_version\":1,\"thread_id\":")?;
+    serde_json::to_writer(&mut *out, thread)?;
+    write!(out, ",\"scope\":")?;
+    serde_json::to_writer(&mut *out, &scope)?;
+    write!(out, ",\"filters\":")?;
+    let mut filters = serde_json::json!({
+        "tool_name": !filter.name.is_empty(),
+        "output_contains": filter.output.is_some(),
+        "status": filter.state.map(ToolOutcome::status),
+    });
+    if filter.field.is_some() {
+        filters["output_field"] = serde_json::json!(true);
+    }
+    serde_json::to_writer(&mut *out, &filters)?;
+    write!(out, ",\"entries\":[")?;
+    let mut counts = BTreeMap::<&str, usize>::new();
+    let mut total = 0;
+    for (index, record) in records {
+        if !listed(record, thread) || !includes_run(&record.run) || !matches_name(record, filter.name)
+            || filter.output.is_some_and(|query| query.find(record).is_none())
+        {
+            continue;
+        }
+        let outcome = ToolOutcome::of(record);
+        if filter.state.is_some_and(|state| state != outcome) {
+            continue;
+        }
+        if filter.field.is_some_and(|query| query.select(record).is_none()) {
+            continue;
+        }
+        let visible = !record.result_is_private();
+        let run = record.run.as_str();
+        let row = AuditRow {
+            run_id: (visible && !run.is_empty() && run.len() <= 96
+                && run.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))).then_some(run),
+            reference: visible.then(|| index.map_or_else(|| format!("p:{}", record.identity_digest()),
+                                                        |index| reference(index, record))),
+            namespace: record.namespace(),
+            name: visible_name(record),
+            status: outcome.status(),
+            duration_ms: record.duration_ms,
+            recorded_at_ms: record.recorded_at_ms(),
+            checkpoint: index.is_none(),
+            result_available: visible,
+        };
+        if total > 0 { write!(out, ",")?; }
+        serde_json::to_writer(&mut *out, &row)?;
+        total += 1;
+        *counts.entry(row.status).or_default() += 1;
+    }
+    write!(out, "],\"total\":{total},\"status_counts\":")?;
+    serde_json::to_writer(&mut *out, &counts)?;
+    writeln!(out, "}}")?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn audit_data(desktop: &Desktop, thread: &str, request: &str) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{Context, ensure};
+    ensure!(desktop.advanced_home && thread == desktop.current, "目前的對話無法匯出");
+    let active = desktop.active()?;
+    let mut parts = request.splitn(4, '\t');
+    let (Some(scope), Some(status), Some(kind), Some(query)) =
+        (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        anyhow::bail!("工具稽核範圍無效");
+    };
+    let (scope, runs) = match scope {
+        "conversation" => (AuditScope::Conversation, None),
+        "latest" => (AuditScope::LatestQuestion, Some(active.latest_question_runs())),
+        message => {
+            let index = message.parse::<usize>()?;
+            let runs = active.question_runs(index).context("找不到這則訊息的工具紀錄")?;
+            (AuditScope::Message(index), Some(runs))
+        }
+    };
+    let state = if status.is_empty() { None } else {
+        Some(ToolOutcome::from_status(status).context("工具狀態無效")?)
+    };
+    let (field, query) = history_field(query)?;
+    let (name, output) = match kind {
+        "n" => {
+            ensure!(query.len() <= FILTER_BYTES && !query.bytes().any(|b| b.is_ascii_control()), "工具名稱篩選無效");
+            (query.trim().to_ascii_lowercase(), None)
+        }
+        "r" => (String::new(), Some(tool_result::HistoryQuery::new(query)?)),
+        _ => anyhow::bail!("工具篩選無效"),
+    };
+    let mut report = BoundedReport(Vec::new());
+    write_audit(
+        &mut report, thread, scope, AuditFilter { name: &name, state, output, field: field.as_ref() },
+        |run| runs.is_none_or(|runs| runs.iter().any(|candidate| candidate == run)),
+        desktop.observations.iter().enumerate().map(|(index, record)| (Some(index), record)),
+    )?;
+    Ok(report.0)
 }
 
 fn answer_runs(thread: &Thread, index: usize) -> Option<&[String]> {
@@ -230,21 +363,24 @@ pub(super) fn export_guest_file(record: &Observation, stop: &std::sync::atomic::
 }
 
 #[cfg(target_os = "linux")]
+struct BoundedReport(Vec<u8>);
+
+#[cfg(target_os = "linux")]
+impl std::io::Write for BoundedReport {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > crate::plans::report::REPORT_LIMIT.saturating_sub(self.0.len()) {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn export_file(record: &Observation, reference: &str, stop: &std::sync::atomic::AtomicBool)
     -> anyhow::Result<String>
 {
-    use crate::plans::report::{LocalReport, REPORT_LIMIT, export_report};
-    use std::io::{self, Write};
-    struct BoundedReport(Vec<u8>);
-    impl Write for BoundedReport {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if bytes.len() > REPORT_LIMIT.saturating_sub(self.0.len()) {
-                return Err(io::ErrorKind::FileTooLarge.into());
-            }
-            self.0.write(bytes)
-        }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
-    }
+    use crate::plans::report::{LocalReport, export_report};
     let mut report = BoundedReport(Vec::new());
     write_export(&mut report, record, reference)?;
     export_report(LocalReport::ToolResult, &record.thread, &report.0, stop)
@@ -327,6 +463,99 @@ fn search_result(desktop: &Desktop, tail: &str) -> Option<String> {
     Some(frame)
 }
 
+fn result_field(desktop: &Desktop, tail: &str) -> Option<String> {
+    let mut fields = tail.splitn(5, '\t');
+    let nonce = fields.next()?.parse::<u32>().ok().filter(|n| *n != 0)?;
+    let thread = fields.next()?;
+    let selected = fields.next()?;
+    let source = fields.next()?.parse::<tool_result::FieldSource>().ok()?;
+    let pointer = fields.next()?;
+    let (index, digest) = selected.split_once(':')?;
+    if index.parse::<usize>().is_err() || !digest_valid(digest) {
+        return None;
+    }
+    let reply = |status| format!("j\t{nonce}\t{selected}\t{status}\n");
+    let Some(record) = result_record(desktop, thread, selected) else {
+        return Some(reply('e'));
+    };
+    if record.result_is_private() {
+        return Some(reply('p'));
+    }
+    if pointer.bytes().any(|b| b.is_ascii_control()) || tool_result::validate_pointer(pointer).is_err() {
+        return Some(reply('i'));
+    }
+    let Ok(result) = tool_result::field(record, selected, source, pointer) else {
+        return Some(reply('j'));
+    };
+    if result["found"].as_bool() != Some(true) {
+        return Some(reply('n'));
+    }
+    let Some(value) = result.get("value") else {
+        return Some(reply('l'));
+    };
+    let formatted = serde_json::to_string_pretty(value).ok()?;
+    let mut frame = reply('r');
+    // 保留 JSON 的原值，避免雙向控制字元或其他控制字元進入畫布。
+    let formatted = if formatted.len() <= tool_result::FIELD_VALUE_BYTES {
+        formatted
+    } else {
+        serde_json::to_string(value).ok()?
+    };
+    for ch in formatted.chars() {
+        if ch != '\n' && display_result(ch) != ch {
+            write!(frame, "\\u{:04x}", u32::from(ch)).ok()?;
+        } else {
+            frame.push(ch);
+        }
+    }
+    Some(frame)
+}
+
+fn result_compare(desktop: &Desktop, tail: &str) -> Option<String> {
+    let mut fields = tail.splitn(7, '\t');
+    let nonce = fields.next()?.parse::<u32>().ok().filter(|&nonce| nonce != 0)?;
+    let thread = fields.next()?;
+    let base = fields.next()?;
+    let selected = fields.next()?;
+    let source = fields.next()?.parse::<tool_result::FieldSource>().ok()?;
+    let offset = fields.next()?.parse::<usize>().ok()?;
+    let pointer = fields.next()?;
+    for reference in [base, selected] {
+        let (index, digest) = reference.split_once(':')?;
+        if index.parse::<usize>().is_err() || !digest_valid(digest) {
+            return None;
+        }
+    }
+    let previous = offset.saturating_sub(tool_result::COMPARISON_ROWS);
+    let reply = |status, next| format!("G\t{base}\t{offset}\t{previous}\t{next}\t{nonce}\t{selected}\t{status}\n");
+    let (Some(before), Some(after)) = (result_record(desktop, thread, base),
+                                      result_record(desktop, thread, selected)) else {
+        return Some(reply('e', 0));
+    };
+    if before.result_is_private() || after.result_is_private() {
+        return Some(reply('p', 0));
+    }
+    if offset % tool_result::COMPARISON_ROWS != 0 || pointer.bytes().any(|c| c.is_ascii_control())
+        || tool_result::validate_pointer(pointer).is_err()
+    {
+        return Some(reply('i', 0));
+    }
+    let Ok(comparison) = tool_result::compare((base, before), (selected, after), source, pointer, offset) else {
+        return Some(reply('j', 0));
+    };
+    if comparison.both_missing() {
+        return Some(reply('n', 0));
+    }
+    if comparison.equal {
+        return Some(reply('q', 0));
+    }
+    let mut body = String::new();
+    comparison.write_text(&mut body).ok()?;
+    let mut frame = reply('r', comparison.next_offset.unwrap_or(0));
+    frame.extend(body.chars().map(display_result));
+    Some(frame)
+}
+
 pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     if let Some(tail) = request.strip_prefix("o\t") {
         return file_page(desktop, tail);
@@ -336,6 +565,12 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     }
     if let Some(tail) = request.strip_prefix("s\t") {
         return search_result(desktop, tail);
+    }
+    if let Some(tail) = request.strip_prefix("j\t") {
+        return result_field(desktop, tail);
+    }
+    if let Some(tail) = request.strip_prefix("G\t") {
+        return result_compare(desktop, tail);
     }
     let scoped_request = request.strip_prefix("m\t");
     let request = scoped_request.unwrap_or(request);
@@ -347,6 +582,12 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     let recorded_at = references && nonce & RECORDED_AT != 0;
     let export = cfg!(target_os = "linux") && references && nonce & RESULT_EXPORT != 0;
     let result_search = references && nonce & RESULT_SEARCH != 0;
+    let output_filter = references && nonce & OUTPUT_FILTER != 0;
+    let output_capability = if output_filter { "y\t" } else { "" };
+    let field_capability = if references && nonce & RESULT_FIELD != 0 { "h\t" } else { "" };
+    let history_fields = references && nonce & HISTORY_FIELD != 0;
+    let history_capability = if history_fields { "i\t" } else { "" };
+    let compare_capability = if references && nonce & RESULT_COMPARE != 0 { "g\t" } else { "" };
     let capability = match (export, result_search) {
         (true, true) => "e\tv\t",
         (true, false) => "e\t",
@@ -359,6 +600,8 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         return None;
     }
     let start = start.parse::<usize>().ok()?;
+    let mut output = None;
+    let mut field = None;
     // 舊版服務把附加欄位視為對話識別的一部分，回傳原格式的空白頁。
     let (thread, prefix, message, state, query) = if let Some((thread, tail)) = thread.split_once('\t') {
         let (message, tail) = if message_scope {
@@ -369,6 +612,12 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
             (None, tail)
         };
         let (state, query) = tail.split_once('\t')?;
+        let query = if history_fields {
+            match history_field(query) {
+                Ok((selection, rest)) => { field = selection; rest }
+                Err(_) => return Some(format!("i\t{nonce}\t{start}\te")),
+            }
+        } else { query };
         let state = match state {
             "a" => None,
             "f" => Some(ToolOutcome::Failed),
@@ -376,18 +625,24 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
             "n" => Some(ToolOutcome::NotDispatched),
             _ => return None,
         };
-        if query.len() > FILTER_BYTES || query.bytes().any(|byte| byte.is_ascii_control()) {
-            return None;
-        }
+        let query = if let Some(query) = query.strip_prefix("r\t").filter(|_| output_filter) {
+            output = Some(tool_result::HistoryQuery::new(query).ok()?);
+            String::new()
+        } else {
+            if query.len() > FILTER_BYTES || query.bytes().any(|byte| byte.is_ascii_control()) {
+                return None;
+            }
+            query.trim().to_ascii_lowercase()
+        };
         // 只向宣告支援的桌面回傳提問範圍協定。
         let prefix = if message_scope { "m\t" } else if question_scope { "q\t" } else { "f\t" };
-        (thread, prefix, message, state, query.trim().to_ascii_lowercase())
+        (thread, prefix, message, state, query)
     } else {
         if message_scope { return None; }
         (thread, "", None, None, String::new())
     };
     if !desktop.advanced_home || thread != desktop.current {
-        return Some(format!("{capability}{prefix}{nonce}\t{start}\t0\n"));
+        return Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t0\n"));
     }
     let runs = if let Some(message) = message {
         Some(desktop.active().ok().and_then(|thread| thread.question_runs(message)).unwrap_or_default())
@@ -408,7 +663,7 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         })
     {
         let in_page = total >= start && total - start < ROWS;
-        if !in_page && query.is_empty() && state.is_none() {
+        if !in_page && query.is_empty() && state.is_none() && output.is_none() && field.is_none() {
             total += 1;
             continue;
         }
@@ -424,6 +679,12 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         } else {
             None
         };
+        if output.is_some_and(|query| query.find(record).is_none()) {
+            continue;
+        }
+        if field.as_ref().is_some_and(|query| query.select(record).is_none()) {
+            continue;
+        }
         if total >= start && total - start < ROWS {
             let outcome = outcome.unwrap_or_else(|| ToolOutcome::of(record));
             let scope = record.namespace().unwrap_or("");
@@ -449,5 +710,5 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         }
         total += 1;
     }
-    Some(format!("{capability}{prefix}{nonce}\t{start}\t{total}\n{rows}"))
+    Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t{total}\n{rows}"))
 }

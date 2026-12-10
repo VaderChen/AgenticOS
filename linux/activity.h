@@ -5,7 +5,7 @@
 
 #include "theme.h"
 enum { ACTIVITY_GAP = 7 };
-void activity_begin(uint64_t now, bool reduce_motion);
+void activity_begin(uint64_t now, bool reduce_motion, unsigned millihertz);
 void activity_place(uint32_t *pixels, int stride, int x, int y, int left, int top,
                     int right, int bottom, uint32_t tint);
 void activity_finish(uint32_t *pixels, int stride);

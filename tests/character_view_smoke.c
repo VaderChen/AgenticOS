@@ -106,7 +106,7 @@ int main(void) {
   assert(view.count>=1 && !strcmp(view.rows[0].glyph,"√"));
   occlusion_draw_scene();
   tap(cell(0,0));
-  tap(copy_box(w->w-4,w->h-40));
+  tap(copy_box(w->w-4));
   char pasted[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(pasted) && !strcmp(pasted,"√"));
   assert(view.copied);

@@ -14,20 +14,21 @@ void linux_surface_sync(void);
 struct DamageRegions;
 const uint32_t *linux_surface_edge_baseline(void);
 void linux_surface_edge_damage(const struct DamageRegions *logical);
-void linux_surface_changed(const struct DamageRegions *source);
+void linux_surface_changed(const struct DamageRegions *source, bool animate_orb);
 bool linux_surface_activity_frame(void);
 bool linux_screen_awake(void);
 bool linux_has_power_key(void);
 bool linux_set_screen(bool awake);
 int linux_brightness(void);
 int linux_brightness_status(bool *pending);
-/* 背光接受最新的百分比要求，熄屏前會等待驅動完成。 */
-bool linux_set_brightness(int percent);
+/* 手勢預覽只更新背光，完成操作時一併儲存百分比。 */
+bool linux_set_brightness(int percent,bool persist);
 enum { DEVICE_LEVEL_REQUEST_LIMIT = 14, DEVICE_LEVEL_REPLY_LIMIT = 64 };
 size_t linux_device_levels_request(const char *request, char *reply, size_t capacity);
 void linux_volume_feedback(void);
 void linux_draw_volume_feedback(int width);
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms);
+unsigned linux_ui_refresh_millihertz(void);
 uint64_t linux_retention_ms(void);
 uint32_t linux_orb_seed(uint32_t fallback);
 bool linux_orb_available(bool ribbon);
@@ -36,7 +37,12 @@ void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
 void linux_image_blit(int x, int y, int w, int h, const uint32_t *pixels,
                       unsigned stride, bool rgba, bool retain);
+/* 在同一個影像圖層上繪製不同矩形。first 是來源的第一個像素。 */
+void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
+                             unsigned count,unsigned first,unsigned stride,bool retain);
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+/* 圖層像素唯讀期間沿用版本，由呼叫端在換圖時清除。 */
+void linux_image_keep_revision(const uint32_t *pixels,uint64_t *revision);
 void linux_image_detach(const uint32_t *pixels);
 void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh);
 /* 後畫的系統浮層可能覆蓋或借用可局部重畫的底色。 */
@@ -65,12 +71,19 @@ void linux_pointer_context(void);
 enum { LINUX_WHEEL_LINES = 3, LINUX_WHEEL_STEPS_MAX = 16 };
 void linux_pointer_wheel(int lines);
 bool linux_remote_pointer_drag(int x,int y,bool down);
+bool linux_dock_drag_press(int x,int y,int width,int height);
 void desktop_invalidate(void);
+enum StatusParts {
+  STATUS_CLOCK = 1u << 0, STATUS_NETWORK = 1u << 1, STATUS_VOLUME = 1u << 2,
+  STATUS_BATTERY = 1u << 3, STATUS_ALL = 1u << 4
+};
+void desktop_status_invalidate(unsigned parts);
 void linux_activity(int x, int y, unsigned tint);
 bool desktop_waiting(const char *operations);
 char *desktop_editor(void);
 const char *desktop_conversation_draft(void);
 const char *desktop_quote_target(void);
+bool desktop_pending_reply_search(void);
 bool desktop_quote_excerpt(const char *target,const char *title,size_t message,const char *snippet);
 bool desktop_reply_busy(void);
 bool desktop_reply_can_stop(void);
@@ -80,7 +93,9 @@ bool desktop_reply_stop_run(const char *run);
 size_t desktop_reply_live_status(char *out,size_t capacity,bool detailed);
 bool desktop_reply_selection(char *out,size_t capacity);
 void linux_usage_resync(void);
+void linux_usage_model_frame(const char *model);
 void linux_open_conversation_search(void);
+void linux_open_pending_reply_search(void);
 void linux_open_settings_search(void);
 bool linux_open_shortcuts(void);
 bool linux_open_recent_files(void);
@@ -88,8 +103,16 @@ bool linux_open_display_idle(void);
 bool linux_open_display_colors(void);
 bool linux_open_display_magnifier(void);
 bool linux_open_display_motion(void);
+bool linux_open_display_text(void);
 bool linux_open_night_light(void);
 bool desktop_conversation_search_allowed(void);
+struct ChatTraceTarget {
+  size_t message;
+  unsigned revision;
+  char thread[24];
+};
+bool desktop_chat_trace_at(int x,int y,struct ChatTraceTarget *target);
+bool desktop_chat_trace_available(const struct ChatTraceTarget *target);
 char *thread_options_editor(void);
 void thread_options_draw(int width, int height);
 void thread_options_tap(int x,int y,int width);
@@ -102,8 +125,8 @@ const char *linux_system_value(const char *command, char *output);
 
 enum { LINUX_STATUS_HEIGHT = 28 };
 unsigned linux_desktop_bar_height(void);
-void linux_status_draw(int width);
-void linux_status_background(unsigned rgb, uint8_t alpha);
+void linux_status_draw(int width,unsigned parts);
+void linux_status_background(int left,int right,unsigned rgb,uint8_t alpha);
 void linux_status_poll(void);
 void linux_wifi_open(void);
 void linux_wifi_close(void);
@@ -156,3 +179,4 @@ void linux_prompt_usage_rows(const struct PromptUsage *reading,int y,int right,u
 void linux_speech_rate_frame(const char *text);
 void linux_vault_frame(const char *text);
 void linux_relative_pointer(int dx, int dy, bool down);
+bool linux_pointer_pressed(void);

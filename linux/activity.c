@@ -1,4 +1,5 @@
 #include "activity.h"
+#include "display-timing.h"
 #include "windows.h"
 #include <math.h>
 #include <stddef.h>
@@ -12,7 +13,7 @@ struct Indicator {
 };
 static struct Indicator tiles[WIN_COUNT + 1];
 static struct { uint8_t angle, coverage; } ring[AREA];
-static unsigned count, phase;
+static unsigned count, phase, refresh_millihertz;
 static struct DamageRegions visible;
 static uint64_t frame_time, deadline;
 static bool initialized, reduced_motion;
@@ -29,7 +30,6 @@ static void prepare_ring(void) {
 }
 
 static unsigned angle_at(uint64_t now) { return (unsigned)(now % ACTIVITY_PERIOD) * 256 / ACTIVITY_PERIOD; }
-static uint64_t next_frame(uint64_t now) { return ((now * 30 / 1000 + 1) * 1000 + 29) / 30; }
 static uint32_t sample(const struct Indicator *tile, int i) {
   unsigned trail = (phase - ring[i].angle) & 255;
   unsigned strength = 34 + (trail < 208 ? (208 - trail) * 221 / 208 : 0);
@@ -42,10 +42,11 @@ static uint32_t sample(const struct Indicator *tile, int i) {
   return rgb;
 }
 
-void activity_begin(uint64_t now, bool reduce_motion) {
+void activity_begin(uint64_t now, bool reduce_motion, unsigned millihertz) {
   count = 0;
   visible.count = 0;
   frame_time = now;
+  refresh_millihertz = millihertz;
   reduced_motion = reduce_motion;
   phase = reduce_motion ? 0 : angle_at(now);
   deadline = 0;
@@ -83,11 +84,11 @@ void activity_finish(uint32_t *pixels, int stride) {
         if (y < top) top = y;
         if (x >= right) right = x + 1;
         if (y >= bottom) bottom = y + 1;
-        if (!reduced_motion) deadline = next_frame(frame_time);
       } else tile->background[i] = UINT32_MAX;  /* 後畫的視窗、選單或鍵盤已覆蓋此處。 */
     }
     if (right) graphics_add_region(&visible, (struct Region){left, top, right-left, bottom-top});
   }
+  if (visible.count && !reduced_motion) deadline = display_next_frame(frame_time,refresh_millihertz);
 }
 struct DamageRegions activity_regions(void) { return visible; }
 bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
@@ -100,7 +101,7 @@ bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
       pixels[(size_t)(tile->y + i / ACTIVITY_SIZE) * stride + tile->x + i % ACTIVITY_SIZE] = sample(tile, i);
     }
   }
-  deadline = next_frame(now);
+  deadline = display_next_frame(now,refresh_millihertz);
   return true;
 }
 unsigned activity_wait(uint64_t now, unsigned maximum) {

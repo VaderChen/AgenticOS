@@ -4,6 +4,10 @@
 #include <stdint.h>
 
 bool text_editor_open(const char *path);
+bool text_editor_open_at(const char *path,const char *location);
+bool text_editor_open_version(const char *path,unsigned line,const char *version);
+size_t text_editor_position(char *out,size_t capacity);
+#define TEXT_EDITOR_POSITION_REPLY 8320
 enum TextMatchOption { TEXT_MATCH_CASE = 1u, TEXT_MATCH_REGEX = 2u };
 static inline void text_match_args(char **args,unsigned options) {
   if (options & TEXT_MATCH_CASE) *args++ = "--case-sensitive";

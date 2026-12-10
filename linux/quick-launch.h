@@ -6,7 +6,7 @@
 enum { APP_LAUNCHER_FRAME = 0x20 };
 enum { SHORTCUT_REQUEST_LIMIT = 2055, SHORTCUT_REPLY_LIMIT = 8192 };
 void quick_launch_open(void);
-void quick_launch_open_conversations(void);
+void quick_launch_open_conversations(bool pending);
 void quick_launch_open_settings(void);
 void quick_launch_open_shortcuts(void);
 void quick_launch_open_recents(void);

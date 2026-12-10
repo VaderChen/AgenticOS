@@ -1,9 +1,12 @@
 use crate::apps::Package;
+use crate::plans::{Reading, State};
 use crate::prompt_usage::ReplyUsage;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -77,6 +80,8 @@ pub struct Thread {
     last_saved_run: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unanswered_runs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parked_reply: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     question_attempts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -93,13 +98,27 @@ pub struct Thread {
 impl Thread {
     pub(crate) fn conversation_usage(&self) -> Option<ReplyUsage> {
         // 舊存檔可核實的用量只有最後一筆。第一次追加時納入這筆，之後沿用累計值。
-        self.conversation_usage.or(self.last_reply_usage)
+        self.conversation_usage.as_ref().or(self.last_reply_usage.as_ref()).map(ReplyUsage::totals)
     }
     pub(crate) fn resumable_run(&self) -> Option<&str> {
         self.unanswered_runs().last().map(String::as_str)
     }
 
     pub(crate) fn unanswered_runs(&self) -> &[String] {
+        let runs = self.saved_unanswered_runs();
+        if runs.last().is_some_and(|run| self.parked_reply.as_ref() == Some(run)) {
+            return &[];
+        }
+        runs
+    }
+
+    pub(crate) fn parked_reply_run(&self) -> Option<&str> {
+        self.saved_unanswered_runs().last()
+            .filter(|run| self.parked_reply.as_ref() == Some(*run))
+            .map(String::as_str)
+    }
+
+    fn saved_unanswered_runs(&self) -> &[String] {
         if !self
             .messages
             .last()
@@ -115,7 +134,7 @@ impl Thread {
     }
 
     pub(crate) fn question_attempts(&self) -> &[String] {
-        if self.unanswered_runs().is_empty() {
+        if self.saved_unanswered_runs().is_empty() {
             return &[];
         }
         self.latest_question_runs()
@@ -130,7 +149,7 @@ impl Thread {
     }
 
     pub(crate) fn incomplete_reply(&self) -> Option<&ReplyPreview> {
-        self.resumable_run()?;
+        self.saved_unanswered_runs().last()?;
         self.incomplete_reply.as_ref()
     }
 }
@@ -221,6 +240,19 @@ impl Observation {
         format!("history:{}:{}", self.run, self.call)
     }
 
+    pub(crate) fn identity_digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for field in [&self.thread, &self.run, &self.call, &self.name] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        let mut reference = String::with_capacity(32);
+        for byte in &hash.finalize()[..16] {
+            write!(reference, "{byte:02x}").unwrap();
+        }
+        reference
+    }
+
     pub(crate) fn result_is_private(&self) -> bool {
         self.name.starts_with("vault_")
     }
@@ -228,7 +260,8 @@ impl Observation {
     pub(crate) fn is_result_lookup(&self) -> bool {
         matches!(
             self.name.as_str(),
-            "list_tool_results" | "read_tool_result" | "search_tool_result"
+            "list_tool_results" | "read_tool_result" | "read_tool_result_field"
+                | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results"
         )
     }
 }
@@ -387,6 +420,7 @@ pub struct Identity {
 pub struct Store {
     dir: PathBuf,
     lock: File,
+    reply_dispatch: Option<File>,
     snapshot_observations: usize,
     pub desktop: Desktop,
     pub identity: Identity,
@@ -395,6 +429,7 @@ pub struct Store {
 const JOURNAL_PREFIX: &str = "observations-";
 pub(crate) const PENDING_REPLY: &str = "pending-reply.json";
 const REPLY_TOOL_PROGRESS: &str = "pending-reply-tools.json";
+pub(crate) const REPLY_TOOL_DISPATCH: &str = "pending-reply-dispatch.json";
 const MIN_JOURNAL_SNAPSHOT: u64 = 1024 * 1024;
 const MAX_JOURNAL_OBSERVATIONS: usize = 64;
 const MAX_JOURNAL_TEXT: usize = 1024 * 1024;
@@ -429,6 +464,9 @@ fn observations_fit_journal(observations: &[Observation]) -> bool {
 impl Drop for Store {
     fn drop(&mut self) {
         // 子程序可能在 exec 前暫時繼承描述元。結束工作階段時直接解除鎖。
+        if let Some(dispatch) = &self.reply_dispatch {
+            let _ = dispatch.unlock();
+        }
         let _ = self.lock.unlock();
     }
 }
@@ -441,8 +479,7 @@ fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
         Err(e) => Err(e.into()),
     }
 }
-fn replace_snapshot<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<File> {
-    let directory = File::open(dir)?;
+fn prepare_snapshot<T: Serialize>(dir: &Path, value: &T) -> Result<NamedTempFile> {
     let mut tmp = NamedTempFile::new_in(dir)?;
     {
         let mut writer = BufWriter::new(tmp.as_file_mut());
@@ -450,7 +487,12 @@ fn replace_snapshot<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<F
         writer.flush()?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(dir.join(name))?;
+    Ok(tmp)
+}
+
+fn replace_snapshot<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<File> {
+    let directory = File::open(dir)?;
+    prepare_snapshot(dir, value)?.persist(dir.join(name))?;
     Ok(directory)
 }
 
@@ -579,6 +621,7 @@ impl Store {
         let mut store = Self {
             dir: dir.into(),
             lock,
+            reply_dispatch: None,
             snapshot_observations,
             desktop,
             identity: load(&dir.join("identity.json"))?,
@@ -656,6 +699,42 @@ impl Store {
             Ok((value, added))
         })
     }
+    pub(crate) fn record_background_plan_sample(
+        &mut self,
+        id: &str,
+        generation: u32,
+        index: usize,
+        reading: Reading,
+    ) -> Result<(Option<(usize, usize)>, bool)> {
+        let Some(position) = self.desktop.plans.iter().position(|plan| {
+            plan.id == id && plan.generation == generation && plan.state == State::Running
+        }) else {
+            return Ok((None, false));
+        };
+        // 查詢完成只會變更同一份計畫及其通知。保留大型對話與工具紀錄的配置。
+        let mut next = self.desktop.plans[position].clone();
+        let Some(progress) = next.record_host_sample(index, reading)? else {
+            return Ok((None, false));
+        };
+        let previous = std::mem::replace(&mut self.desktop.plans[position], next);
+        let plan = &self.desktop.plans[position];
+        let previous_notices =
+            (previous.state != plan.state).then(|| self.desktop.notifications.clone());
+        let notification = previous_notices.is_some()
+            && self.desktop.notifications.record_plan(Some(previous.state), plan);
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                self.desktop.plans[position] = previous;
+                if let Some(notices) = previous_notices {
+                    self.desktop.notifications = notices;
+                }
+                return Err(error);
+            }
+        };
+        self.finish_checkpoint(checkpoint)?;
+        Ok((Some(progress), notification))
+    }
     pub(crate) fn append_observations(
         &mut self,
         observations: impl IntoIterator<Item = Observation>,
@@ -707,14 +786,14 @@ impl Store {
             .last_mut()
             .context("缺少待確認的工具紀錄")?;
         ensure!(
-            last.guest_outcome == Some(GuestOutcome::Unconfirmed),
+            crate::tool_outcome::ToolOutcome::of(last) == crate::tool_outcome::ToolOutcome::Unknown,
             "最後一筆工具紀錄已確認"
         );
         let previous = std::mem::replace(&mut last.result, result);
         let previous_duration = std::mem::replace(&mut last.duration_ms, duration_ms);
         let previous_dispatch = std::mem::replace(&mut last.not_dispatched, not_dispatched);
         let previous_time = last.recorded_at_ms;
-        last.guest_outcome = None;
+        let previous_outcome = last.guest_outcome.take();
         last.mark_recorded();
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
@@ -723,7 +802,7 @@ impl Store {
                 last.result = previous;
                 last.duration_ms = previous_duration;
                 last.recorded_at_ms = previous_time;
-                last.guest_outcome = Some(GuestOutcome::Unconfirmed);
+                last.guest_outcome = previous_outcome;
                 last.not_dispatched = previous_dispatch;
                 return Err(error);
             }
@@ -745,14 +824,37 @@ impl Store {
         run: &str,
     ) -> Result<Option<PendingReply>> {
         self.recover_reply()?;
-        let thread = self.desktop.active()?;
-        if thread.id != thread_id || thread.resumable_run() != Some(run) {
+        let Some(thread) = self.desktop.threads.iter().find(|thread| {
+            thread.id == thread_id && thread.resumable_run() == Some(run)
+        }) else {
             return Ok(None);
-        }
+        };
         let question = thread.messages.last().context("找不到原提問")?.clone();
         self.journal_reply(
             thread.id.clone(), question, Some(run.to_owned()), thread.reply_question.clone(),
         ).map(Some)
+    }
+
+    pub(crate) fn set_reply_parked(&mut self, id: &str, run: &str, parked: bool) -> Result<bool> {
+        let Some(index) = self.desktop.threads.iter().position(|thread| {
+            thread.id == id && thread.saved_unanswered_runs().last().is_some_and(|last| last == run)
+        }) else {
+            return Ok(false);
+        };
+        let thread = &mut self.desktop.threads[index];
+        if thread.parked_reply_run().is_some() == parked {
+            return Ok(true);
+        }
+        let previous = std::mem::replace(&mut thread.parked_reply, parked.then(|| run.to_owned()));
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                self.desktop.threads[index].parked_reply = previous;
+                return Err(error);
+            }
+        };
+        self.finish_checkpoint(checkpoint)?;
+        Ok(true)
     }
 
     fn journal_reply(
@@ -822,6 +924,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn checkpoint_reply_dispatch<'a>(
+        &mut self, entries: impl IntoIterator<Item = &'a Observation>,
+    ) -> Result<()> {
+        let directory = File::open(&self.dir)?;
+        let entries: Vec<_> = entries.into_iter().collect();
+        let snapshot = prepare_snapshot(&self.dir, &entries)?;
+        // 先鎖定新檔再公開。讀者即使在重新開機前查詢，仍能區分執行中與遺留紀錄。
+        snapshot.as_file().try_lock()?;
+        let dispatch = snapshot.persist(self.dir.join(REPLY_TOOL_DISPATCH))?;
+        if let Some(previous) = self.reply_dispatch.replace(dispatch) {
+            previous.unlock()?;
+        }
+        directory.sync_all()?;
+        Ok(())
+    }
+
     fn remove_reply_file(&self, name: &str) -> Result<()> {
         match fs::remove_file(self.dir.join(name)) {
             Ok(()) => Ok(File::open(&self.dir)?.sync_all()?),
@@ -830,13 +948,18 @@ impl Store {
         }
     }
 
-    pub(crate) fn clear_reply_tool_checkpoint(&self) -> Result<()> {
+    pub(crate) fn clear_reply_tool_checkpoint(&mut self) -> Result<()> {
+        self.remove_reply_file(REPLY_TOOL_DISPATCH)?;
+        if let Some(dispatch) = self.reply_dispatch.take() {
+            dispatch.unlock()?;
+        }
         self.remove_reply_file(REPLY_TOOL_PROGRESS)
     }
 
     pub(crate) fn recover_reply_tools(&mut self, pending: &PendingReply) -> Result<()> {
         let checkpoint: Vec<Observation> = load(&self.dir.join(REPLY_TOOL_PROGRESS))?;
-        if checkpoint.is_empty() {
+        let dispatch: Vec<Observation> = load(&self.dir.join(REPLY_TOOL_DISPATCH))?;
+        if checkpoint.is_empty() && dispatch.is_empty() {
             return Ok(());
         }
         // 已回寫的主紀錄優先。程序可能在合併後、刪除檢查點前中斷。
@@ -847,7 +970,8 @@ impl Store {
             .filter(|entry| entry.thread == pending.thread && entry.run == pending.run)
             .map(|entry| entry.call.clone())
             .collect();
-        self.append_observations(checkpoint.into_iter().filter(|entry| {
+        // 已完成的檢查點優先於派送紀錄，避免已取得結果的工具在重啟後被還原成未知。
+        self.append_observations(checkpoint.into_iter().chain(dispatch).filter(|entry| {
             entry.thread == pending.thread
                 && entry.run == pending.run
                 && entry.guest_outcome.is_none()
@@ -856,7 +980,7 @@ impl Store {
         self.clear_reply_tool_checkpoint()
     }
 
-    pub(crate) fn discard_reply(&self) -> Result<()> {
+    pub(crate) fn discard_reply(&mut self) -> Result<()> {
         self.clear_reply_tool_checkpoint()?;
         self.clear_reply_preview()?;
         self.remove_reply_file(PENDING_REPLY)
@@ -925,6 +1049,7 @@ impl Store {
         attempts.push(pending.run.clone());
         let previous_attempts = std::mem::replace(&mut thread.question_attempts, attempts);
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
+        let previous_parked = thread.parked_reply.take();
         let previous_question = std::mem::replace(&mut thread.reply_question, waiting);
         let previous_preview = thread.incomplete_reply.clone();
         if preview.is_some() || !keep_preview || !resumed {
@@ -937,11 +1062,11 @@ impl Store {
             thread.messages.push(Message { role: "user".into(), content });
         }
         let previous_run = thread.last_saved_run.replace(pending.run);
-        let previous_usage = thread.last_reply_usage;
-        let previous_total = thread.conversation_usage;
+        let previous_usage = thread.last_reply_usage.clone();
+        let previous_total = thread.conversation_usage.clone();
         if let Some(answer) = answer {
             let mut total = thread.conversation_usage();
-            if let Some(usage) = usage {
+            if let Some(usage) = &usage {
                 total.get_or_insert_with(ReplyUsage::default).merge(usage);
             }
             thread.conversation_usage = total;
@@ -972,6 +1097,7 @@ impl Store {
                 thread.messages.truncate(previous_len);
                 thread.last_saved_run = previous_run;
                 thread.unanswered_runs = previous_unanswered;
+                thread.parked_reply = previous_parked;
                 thread.question_attempts = previous_attempts;
                 thread.reply_question = previous_question;
                 thread.incomplete_reply = previous_preview;
@@ -1075,6 +1201,88 @@ mod tests {
     }
 
     #[test]
+    fn background_samples_keep_history_in_place_and_resume_after_reopen() -> Result<()> {
+        use crate::plans::{Inspection, Plan};
+
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let path = dir.path().join("desktop.json");
+        let thread = store.desktop.current.clone();
+        let mut plan = Plan::new("核對主機", &thread, "zh-TW", true)?;
+        plan.state = State::Running;
+        plan.steps.push("收集讀值".into());
+        let inspection = serde_json::from_value::<Inspection>(serde_json::json!({
+            "target": "host_batch",
+            "calls": [
+                {"name":"current_identity","arguments":{}},
+                {"name":"system_load","arguments":{}}
+            ]
+        }))?;
+        plan.inspection = Some(inspection.clone());
+        let id = plan.id.clone();
+        store.update(|desktop| {
+            desktop.plans.push(plan);
+            desktop.threads[0].messages.push(Message {
+                role: "user".into(),
+                content: "a".repeat(2 * 1024 * 1024),
+            });
+            desktop.observations.push(observation(&thread, "existing"));
+            Ok(())
+        })?;
+        let reading = |tool: &str| Reading {
+            command: format!("cli.{tool}"),
+            path: String::new(),
+            arguments: BTreeMap::new(),
+            output: r#"{"exit_code":0,"stdout":"test"}"#.into(),
+        };
+        let second = || reading("system_load");
+        let first = || reading("current_identity");
+        let message = store.desktop.threads[0].messages[0].content.as_ptr();
+        let observation = store.desktop.observations[0].result.as_ptr();
+        let inode = fs::metadata(&path)?.ino();
+        assert_eq!(store.record_background_plan_sample(&id, 1, 1, second())?, (None, false));
+        assert_eq!(inode, fs::metadata(&path)?.ino());
+        assert_eq!(store.record_background_plan_sample(&id, 0, 1, second())?, (Some((1, 2)), false));
+        assert_eq!(message, store.desktop.threads[0].messages[0].content.as_ptr());
+        assert_eq!(observation, store.desktop.observations[0].result.as_ptr());
+        let inode = fs::metadata(&path)?.ino();
+        assert_eq!(store.record_background_plan_sample(&id, 0, 1, second())?, (None, false));
+        assert_eq!(inode, fs::metadata(&path)?.ino());
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.plans[0].batch_progress(), Some((1, 2)));
+        assert_eq!(store.record_background_plan_sample(&id, 0, 0, first())?, (Some((2, 2)), false));
+        assert_eq!(store.desktop.plans[0].steps[0].readings.len(), 2);
+        assert_eq!(store.desktop.plans[0].steps[0].readings[1].command, "cli.system_load");
+        store.update(|desktop| {
+            let plan = &mut desktop.plans[0];
+            plan.inspection = Some(inspection);
+            plan.idle = 1;
+            Ok(())
+        })?;
+        assert_eq!(store.record_background_plan_sample(&id, 0, 0, first())?, (Some((1, 2)), false));
+        let preserved = dir.path().join("preserved.json");
+        fs::rename(&path, &preserved)?;
+        fs::create_dir(&path)?;
+        assert!(store.record_background_plan_sample(&id, 0, 1, second()).is_err());
+        assert_eq!(store.desktop.plans[0].state, State::Running);
+        assert_eq!(store.desktop.plans[0].batch_progress(), Some((1, 2)));
+        assert!(store.desktop.notifications.is_empty());
+        fs::remove_dir(&path)?;
+        fs::rename(preserved, &path)?;
+        assert_eq!(store.record_background_plan_sample(&id, 0, 1, second())?, (Some((2, 2)), true));
+        drop(store);
+
+        let reopened = Store::open(dir.path())?;
+        assert_eq!(reopened.desktop.plans[0].state, State::Paused);
+        assert!(reopened.desktop.plans[0].inspection.is_none());
+        assert_eq!(reopened.desktop.plans[0].steps[0].readings.len(), 2);
+        assert!(!reopened.desktop.notifications.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn setting_one_field_skips_unchanged_writes_and_rolls_back_on_failed_replace() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -1149,7 +1357,7 @@ mod tests {
         let mut first = ReplyUsage::default();
         first.record(Some(InputUsage { input_tokens: 600, cached_tokens: Some(300) }));
         store.update(|desktop| {
-            desktop.threads[0].last_reply_usage = Some(first);
+            desktop.threads[0].last_reply_usage = Some(first.clone());
             Ok(())
         })?;
         drop(store);
@@ -1389,16 +1597,28 @@ mod tests {
         second.run.clone_from(&pending.run);
         let stale = observation(&thread, "stale");
         store.checkpoint_reply_tools(&[&first, &second, &stale])?;
+        let pending_result = |mut row: Observation| {
+            row.result = r#"{"error":"cli_result_not_recorded","execution_state":"outcome_unknown"}"#.into();
+            row
+        };
+        let mut third = observation(&thread, "unconfirmed");
+        third.run.clone_from(&pending.run);
+        store.checkpoint_reply_dispatch(&[
+            pending_result(first.clone()), pending_result(second.clone()),
+            pending_result(third), pending_result(stale),
+        ])?;
         first.result = "已正式保存".into();
         store.append_observations([first])?;
         drop(store);
 
         let store = Store::open(dir.path())?;
-        assert_eq!(store.desktop.observations.len(), 2);
+        assert_eq!(store.desktop.observations.len(), 3);
         assert_eq!(store.desktop.observations[0].result, "已正式保存");
         assert_eq!(store.desktop.observations[1].call, "second");
+        assert_eq!(store.desktop.observations[2].call, "unconfirmed");
         assert_eq!(store.desktop.active()?.messages.len(), 1);
         assert!(!dir.path().join(REPLY_TOOL_PROGRESS).exists());
+        assert!(!dir.path().join(REPLY_TOOL_DISPATCH).exists());
         Ok(())
     }
 

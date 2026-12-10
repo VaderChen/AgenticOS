@@ -1,5 +1,6 @@
 #include "damage.h"
 #include "pixels.h"
+#include "../../kernel/voice-orb.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,11 +21,16 @@ struct Region graphics_source_bounds(const struct FrameSpec *f) {
 struct Region graphics_source_tile(const struct FrameSpec *f) {
   struct Region area = graphics_source_bounds(f);
   unsigned l=area.x, t=area.y, r=l+area.w, b=t+area.h;
-  /* 雙線性取樣跨越邊界，狀態列的半透明背景還會左右各取五個像素。 */
-  if (l) l--;
-  if (t) t--;
-  if (r < f->sw) r++;
-  if (b < f->sh) b++;
+  bool quarter = f->rotation == 90 || f->rotation == 270;
+  bool exact = (f->layer_rgba & GFX_EXACT_SOURCE) && !f->orb.span &&
+               f->sw == (quarter ? f->dh : f->dw) && f->sh == (quarter ? f->dw : f->dh);
+  /* 原尺寸取樣直接讀取對應的像素。狀態列仍須保留半透明背景的取樣範圍。 */
+  if (!exact) {
+    if (l) l--;
+    if (t) t--;
+    if (r < f->sw) r++;
+    if (b < f->sh) b++;
+  }
   if (t < f->bar_height) {
     unsigned bar_end = b < f->bar_height ? b : f->bar_height;
     unsigned under = f->bar_height + (bar_end - 1) / 4 + 1;
@@ -34,30 +40,114 @@ struct Region graphics_source_tile(const struct FrameSpec *f) {
   }
   return (struct Region){l,t,r-l,b-t};
 }
-static size_t batch_aligned(size_t bytes) {
-  return (bytes + GFX_BATCH_ALIGNMENT - 1) & ~(size_t)(GFX_BATCH_ALIGNMENT - 1);
-}
-bool graphics_batch_layout(const struct FrameSpec *base, const struct Region *areas,
-                           unsigned count, struct BatchLayout *out) {
+static bool batch_layout(const struct FrameSpec *base, const struct Region *areas,
+                         unsigned count, const uint32_t *edge_counts, struct BatchLayout *out) {
   if (count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
       !graphics_extent(base->sw, base->sh) || !graphics_extent(base->dw, base->dh) ||
       base->bar_height >= base->sh)
     return false;
-  size_t input = batch_aligned(count * sizeof *areas), output = 0;
+  unsigned sx, sy;
+  if (edge_counts && (!graphics_edge_scale(base,&sx,&sy) || sx > 4 || sy > 4)) return false;
+  size_t header = count * sizeof *areas + (edge_counts ? count * sizeof *edge_counts : 0);
+  size_t input = graphics_batch_align(header), output = 0, gpu_output = 0;
+  unsigned pixel_bytes = graphics_output_pixel_bytes(base->layer_rgba);
   for (unsigned i = 0; i < count; ++i) {
     struct Region area = areas[i];
     struct FrameSpec frame = *base;
     frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
-    if (!graphics_region(&frame)) return false;
+    unsigned edges = edge_counts ? edge_counts[i] : 0;
+    if (!graphics_region(&frame) || edges > GFX_MAX_EDGE_PATCHES) return false;
     struct Region tile = graphics_source_tile(&frame);
-    out->tiles[i] = (struct BatchTile){tile, input, output};
-    input += batch_aligned((size_t)tile.w * tile.h * sizeof(uint32_t));
-    output += batch_aligned((size_t)area.w * area.h * sizeof(uint32_t));
-    if (input + output > GFX_BATCH_MAX_BYTES) return false;
+    out->tiles[i] = (struct BatchTile){.source = tile, .input_offset = input,
+        .output_offset = output, .gpu_output_offset = gpu_output, .edges = edges};
+    input += graphics_batch_align((size_t)tile.w * tile.h * sizeof(uint32_t) +
+                                  edges * sizeof(struct GraphicsEdgePatch));
+    size_t pixels = (size_t)area.w * area.h;
+    output += graphics_batch_align(pixels * pixel_bytes);
+    gpu_output += graphics_batch_align(pixels * sizeof(uint32_t));
   }
   out->input_bytes = input;
   out->output_bytes = output;
+  out->gpu_output_bytes = gpu_output;
+  out->source_copies = (1u << count) - 1;
   return true;
+}
+bool graphics_batch_edge_layout(const struct FrameSpec *base, const struct Region *areas,
+                                unsigned count, const uint32_t *edge_counts, size_t limit,
+                                struct BatchLayout *out) {
+  return batch_layout(base,areas,count,edge_counts,out) &&
+         out->input_bytes + out->output_bytes <= limit;
+}
+bool graphics_batch_layout(const struct FrameSpec *base, const struct Region *areas,
+                           unsigned count, size_t limit, struct BatchLayout *out) {
+  return graphics_batch_edge_layout(base,areas,count,NULL,limit,out);
+}
+
+static size_t tile_bytes(struct Region source) {
+  return (size_t)source.w * source.h * sizeof(uint32_t);
+}
+
+bool graphics_batch_share_sources(struct BatchLayout *out, unsigned count, size_t limit) {
+  struct Region sources[GFX_DAMAGE_MAX_REGIONS];
+  unsigned owner[GFX_DAMAGE_MAX_REGIONS];
+  const unsigned all = out->source_copies;
+  unsigned distinct = all;
+  size_t input_bytes = out->input_bytes;
+  for (unsigned i = 0; i < count; ++i) {
+    sources[i] = out->tiles[i].source;
+    owner[i] = i;
+  }
+  /* 只有合併後的包圍矩形能同時減少實際像素與對齊後的空間，才共用來源。 */
+  for (;;) {
+    size_t saved = 0;
+    unsigned keep = 0, discard = 0;
+    struct Region best = {0};
+    for (unsigned i = 0; i < count; ++i) {
+      if (!(distinct & (1u << i))) continue;
+      size_t first = tile_bytes(sources[i]);
+      for (unsigned j = i + 1; j < count; ++j) {
+        if (!(distinct & (1u << j))) continue;
+        struct Region a = sources[i], b = sources[j];
+        if (a.x >= b.x+b.w || b.x >= a.x+a.w || a.y >= b.y+b.h || b.y >= a.y+a.h) continue;
+        size_t second = tile_bytes(sources[j]);
+        struct Region region = graphics_bounds(a,b);
+        size_t combined = tile_bytes(region);
+        if (combined >= first + second) continue;
+        size_t separate = graphics_batch_align(first) + graphics_batch_align(second);
+        size_t merged = graphics_batch_align(combined);
+        if (separate > merged + saved) {
+          saved = separate - merged;
+          keep = i;
+          discard = j;
+          best = region;
+        }
+      }
+    }
+    if (!saved) break;
+    input_bytes -= saved;
+    distinct &= ~(1u << discard);
+    sources[keep] = best;
+    for (unsigned i = 0; i < count; ++i)
+      if (owner[i] == discard) owner[i] = keep;
+  }
+  if (distinct == all || input_bytes + out->output_bytes > limit) return false;
+  size_t offset = graphics_batch_align(count * sizeof(struct Region));
+  for (unsigned i = 0; i < count; ++i) {
+    struct BatchTile *tile = &out->tiles[i];
+    tile->source = sources[owner[i]];
+    if (owner[i] == i) {
+      tile->input_offset = offset;
+      offset += graphics_batch_align(tile_bytes(tile->source));
+    } else tile->input_offset = out->tiles[owner[i]].input_offset;
+  }
+  out->input_bytes = offset;
+  out->source_copies = distinct;
+  return true;
+}
+
+bool graphics_batch_shared_layout(const struct FrameSpec *base, const struct Region *areas,
+                                  unsigned count, size_t limit, struct BatchLayout *out) {
+  return batch_layout(base,areas,count,NULL,out) && graphics_batch_share_sources(out,count,limit);
 }
 /* 以合成器使用的反向取樣公式還原實體邊界，也適用於非整數縮放。 */
 struct Region graphics_project(const struct FrameSpec *f, unsigned x, unsigned y,
@@ -84,8 +174,8 @@ struct Region graphics_orb_damage(struct DamageHistory *d, const struct FrameSpe
   d->orb=*orb;
   /* 霧帶中心的最大偏移與淡出寬度。縮小時也要涵蓋上一幀。 */
   unsigned ry=72+(level*2+6)/7;
-  if(ry>92)ry=92;
-  if (orb->level & ORB_RIBBON) ry=64;
+  if (ry > VOICE_ORB_HEIGHT) ry = VOICE_ORB_HEIGHT;
+  if (orb->level & ORB_RIBBON) ry = VOICE_RIBBON_HEIGHT;
   unsigned dx=(orb->span*236+239)/240+1, dy=(orb->span*ry+239)/240+1;
   unsigned x=orb->cx>dx?orb->cx-dx:0, y=orb->cy>dy?orb->cy-dy:0;
   unsigned r=orb->cx+dx+1, b=orb->cy+dy+1;
@@ -95,14 +185,30 @@ struct Span { unsigned start, end; };
 
 _Static_assert(sizeof(struct LayerRow) == 4 * sizeof(unsigned), "layer row size");
 
+static bool ordered_layer_refs(const uint32_t *pixels, unsigned left, unsigned right) {
+  /* 首尾均為有效索引。若區間含超出首尾的值，必有一次下降。 */
+  unsigned middle = left + (right - left) / 2;
+  if (pixels[left] > pixels[middle] || pixels[middle] > pixels[right - 1]) return false;
+  for (unsigned start = left + 1; start < right;) {
+    unsigned end = right - start > 64 ? start + 64 : right;
+    unsigned unordered = 0;
+    for (unsigned x = start; x < end; ++x) unordered |= pixels[x] < pixels[x - 1];
+    if (unordered) return false;
+    start = end;
+  }
+  return true;
+}
+
 /* 只在桌面像素或圖層的有無改變時，重新記錄該列引用的索引。遮擋或不連續索引都適用。 */
 static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
   unsigned left = layer_prefix(pixels, width, GFX_LAYER_INDEX_COUNT);
-  if (left == width) return (struct LayerRow){width, 0, UINT32_MAX, 0, 0};
+  if (left == width) return (struct LayerRow){width, 0, UINT32_MAX, 0, 0, 0};
   unsigned right = layer_end(pixels, left, width, GFX_LAYER_INDEX_COUNT);
   unsigned first = pixels[left] - GFX_LAYER_TAG;
   if (sequential_layer_refs(pixels + left, right - left))
-    return (struct LayerRow){left, right, first, first + right - left, 1};
+    return (struct LayerRow){left, right, first, first + right - left, 1, 1};
+  if (ordered_layer_refs(pixels,left,right))
+    return (struct LayerRow){left, right, first, pixels[right - 1] - GFX_LAYER_TAG + 1, 0, 1};
   /* 無效索引大於所有有效索引。只遮罩最大值的無效候選，讓編譯器一次比對多個像素。 */
   unsigned first_index = first, last_index = first;
   for (unsigned x = left + 1; x < right; x++) {
@@ -111,7 +217,7 @@ static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
     unsigned candidate = index < GFX_LAYER_INDEX_COUNT ? index : 0;
     if (candidate > last_index) last_index = candidate;
   }
-  return (struct LayerRow){left, right, first_index, last_index + 1, 0};
+  return (struct LayerRow){left, right, first_index, last_index + 1, 0, 0};
 }
 
 /* 來源寫入與原有圖層無交集時，只有新寫入的圖層引用會使該列失效。 */
@@ -179,7 +285,7 @@ static bool pixel_changed(uint32_t pixel, uint32_t old, bool orb_row, struct Spa
 }
 
 static bool orb_covers_row(const struct OrbSpec *orb, unsigned y) {
-  unsigned radius = orb->span * (orb->level & ORB_RIBBON ? 64 : 92) / 240 + 1;
+  unsigned radius = orb->span * (orb->level & ORB_RIBBON ? VOICE_RIBBON_HEIGHT : VOICE_ORB_HEIGHT) / 240 + 1;
   return orb->span && y + radius >= orb->cy && y <= orb->cy + radius;
 }
 struct Region graphics_bounds(struct Region a, struct Region b) {
@@ -207,6 +313,22 @@ static struct Region project_damage(const struct FrameSpec *f, struct Region are
     r = r + 5 > f->sw ? f->sw : r + 5;
   }
   return graphics_project(f, l, t, r, b);
+}
+
+/* 原生桌面只在這個矩形填入光球標記。游標和其他浮層仍按各自的區塊比對。 */
+struct Region graphics_orb_overlay_damage(struct DamageHistory *d, const struct FrameSpec *f) {
+  const struct OrbSpec *orb = &f->orb;
+  const struct OrbSpec *prior = &d->orb;
+  if (!orb->span || orb->span > f->sw || orb->cx >= f->sw || orb->cy >= f->sh ||
+      orb->span != prior->span || orb->cx != prior->cx || orb->cy != prior->cy ||
+      ((orb->level ^ prior->level) & ORB_RIBBON) || !memcmp(orb,prior,sizeof *orb))
+    return (struct Region){0};
+  d->orb = *orb;
+  unsigned radius = orb->span * (orb->level & ORB_RIBBON ? VOICE_RIBBON_HEIGHT : VOICE_ORB_HEIGHT) / 240;
+  unsigned l = orb->cx > orb->span ? orb->cx - orb->span : 0;
+  unsigned t = orb->cy > radius ? orb->cy - radius : 0;
+  unsigned r = orb->cx + orb->span + 1, b = orb->cy + radius + 1;
+  return project_damage(f,(struct Region){l,t,(r < f->sw ? r : f->sw)-l,(b < f->sh ? b : f->sh)-t});
 }
 
 enum { MAX_MERGE_EXPANSION = 8192 };
@@ -350,7 +472,8 @@ static struct Span middle_gap(const uint32_t *current, const uint32_t *prior,
 /* 圖層和光球沿用時，各塊來源可獨立比對，避免跨過同一列的大片空隙。 */
 static struct Region damage_source_regions(struct DamageHistory *d, const struct FrameSpec *f,
                                            const uint32_t *pixels, struct DamageRegions *regions,
-                                           const struct DamageRegions *source, unsigned budget) {
+                                           const struct DamageRegions *source, unsigned budget,
+                                           bool projected_layer) {
   struct Region whole = {0};
   struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
   for (unsigned i = 0; i < source->count; i++) {
@@ -359,6 +482,10 @@ static struct Region damage_source_regions(struct DamageHistory *d, const struct
     if (a.x >= f->sw || a.y >= f->sh || !a.w || !a.h) continue;
     if (a.w > f->sw - a.x) a.w = f->sw - a.x;
     if (a.h > f->sh - a.y) a.h = f->sh - a.y;
+    if (projected_layer) {
+      whole = whole.h ? graphics_bounds(whole, a) : a;
+      if (regions) graphics_add_region(regions, project_damage(f, a));
+    }
     unsigned right = a.x + a.w;
     for (unsigned y = a.y; y < a.y + a.h; y++) {
       size_t offset = (size_t)y * f->sw;
@@ -372,7 +499,7 @@ static struct Region damage_source_regions(struct DamageHistory *d, const struct
       if (f->layer_pixels && affects_layer_row(&rows[y], row, (struct Span){first, end}))
         rows[y] = layer_row(row, f->sw);
       struct Span gap = {line.w, line.w};
-      if (regions) {
+      if (regions && !projected_layer) {
         gap = middle_gap(row + first, previous + first, line.w);
         add_line(regions, f, &bands[0], budget, y, first, first + gap.start);
         if (gap.end < line.w)
@@ -408,29 +535,108 @@ static struct Span source_columns(const struct DamageRegions *source, unsigned y
   return columns;
 }
 
+static void store_layer(struct DamageHistory *d, const struct FrameSpec *f, const uint32_t *layer,
+                        uint64_t revision, struct Span delta) {
+  if (d->count != f->layer_pixels || (f->layer_pixels && !d->layer)) {
+    free(d->layer);
+    d->layer = f->layer_pixels ? malloc(f->layer_pixels * sizeof(*layer)) : NULL;
+    if (d->layer) memcpy(d->layer, layer, f->layer_pixels * sizeof(*layer));
+  } else if (delta.start < delta.end) {
+    memcpy(d->layer + delta.start, layer + delta.start, (delta.end - delta.start) * sizeof(*layer));
+  }
+  d->count = f->layer_pixels;
+  d->rgba = f->layer_rgba;
+  d->layer_revision = revision;
+}
+
+struct Region graphics_damage_refresh(struct DamageHistory *d, const struct FrameSpec *f,
+                                       const uint32_t *pixels, const uint32_t *layer,
+                                       uint64_t layer_revision, struct LayerUpdate update) {
+  const size_t count = (size_t)f->sw * f->sh;
+  const bool reuse = d->screen && d->width == f->sw && d->height == f->sh;
+  if (!reuse) {
+    free(d->screen);
+    d->screen = malloc(count * sizeof(*pixels) + f->sh * sizeof(struct LayerRow));
+  }
+  if (d->screen) {
+    struct LayerRow *rows = (void *)(d->screen + count);
+    if (!reuse || (f->layer_pixels && !d->count)) {
+      memcpy(d->screen, pixels, count * sizeof(*pixels));
+      if (f->layer_pixels)
+        for (unsigned y = 0; y < f->sh; ++y)
+          rows[y] = layer_row(pixels + (size_t)y * f->sw, f->sw);
+    } else {
+      /* 輸出模式變動不會影響邏輯列索引。只同步有變化的來源區段。 */
+      enum { ROWS_PER_BLOCK = 16 };
+      for (unsigned first = 0; first < f->sh; first += ROWS_PER_BLOCK) {
+        unsigned height = f->sh - first;
+        if (height > ROWS_PER_BLOCK) height = ROWS_PER_BLOCK;
+        size_t offset = (size_t)first * f->sw;
+        size_t bytes = (size_t)height * f->sw * sizeof(*pixels);
+        uint32_t *prior = d->screen + offset;
+        const uint32_t *current = pixels + offset;
+        if (!memcmp(prior, current, bytes)) continue;
+        if (f->layer_pixels)
+          for (unsigned i = 0; i < height; ++i) {
+            size_t at = (size_t)i * f->sw;
+            if (!same_pixels(prior + at, current + at, f->sw))
+              rows[first + i] = layer_row(current + at, f->sw);
+          }
+        memcpy(prior, current, bytes);
+      }
+    }
+  }
+  struct Span delta = {0, f->layer_pixels};
+  if (f->layer_pixels == d->count) {
+    if (layer_revision && layer_revision == d->layer_revision) delta = (struct Span){0};
+    else if (update.base_revision && update.base_revision == d->layer_revision &&
+             update.first < update.end && update.end <= d->count)
+      delta = (struct Span){update.first, update.end};
+  }
+  store_layer(d, f, layer, layer_revision, delta);
+  d->width = f->sw;
+  d->height = f->sh;
+  d->dw = f->dw;
+  d->dh = f->dh;
+  d->rotation = f->rotation;
+  d->bar = f->bar_height;
+  d->format = f->format;
+  d->orb = f->orb;
+  return (struct Region){0, 0, f->dw, f->dh};
+}
+
 struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
                                                 const struct FrameSpec *f, const uint32_t *pixels,
                                                 const uint32_t *layer, struct DamageRegions *regions,
                                                 const struct DamageRegions *source, uint64_t layer_revision,
                                                 struct LayerUpdate layer_update) {
+  if (regions) regions->count = 0;
+  if (!d->screen || d->width != f->sw || d->height != f->sh || d->dw != f->dw || d->dh != f->dh ||
+      d->rotation != f->rotation || d->bar != f->bar_height || memcmp(&d->format,&f->format,sizeof d->format)) {
+    struct Region panel = graphics_damage_refresh(d,f,pixels,layer,layer_revision,layer_update);
+    if (regions) regions->areas[regions->count++] = panel;
+    return panel;
+  }
   unsigned l = f->sw, t = f->sh, r = 0, b = 0;
   struct DamageBand bands[2] = {0};
   unsigned budget = regions ? band_budget(f) : 0;
-  if (regions) regions->count = 0;
-  size_t bytes = (size_t)f->sw * f->sh * sizeof(*pixels);
   struct OrbSpec old_orb=d->orb;
   bool orb_changed=memcmp(&old_orb,&f->orb,sizeof f->orb)!=0;
   d->orb=f->orb;
-  bool full = !d->screen || d->width != f->sw || d->height != f->sh || d->dw!=f->dw || d->dh!=f->dh || d->rotation!=f->rotation || d->bar!=f->bar_height || memcmp(&d->format,&f->format,sizeof d->format);
   bool retained = layer_revision && layer_revision == d->layer_revision &&
                   d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba;
-  struct Span delta = retained ? (struct Span){0} : changed_layer(d, f, layer, layer_update);
+  bool projected_layer = source && !orb_changed && layer_update.projected && !retained &&
+                         d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba &&
+                         layer_update.base_revision && layer_update.base_revision == d->layer_revision &&
+                         layer_update.first < layer_update.end && layer_update.end <= d->count;
+  struct Span delta = projected_layer ? (struct Span){layer_update.first,layer_update.end} :
+                      retained ? (struct Span){0} : changed_layer(d, f, layer, layer_update);
   bool sparse = source && !orb_changed && delta.start == delta.end;
-  bool by_source = !full && sparse && source->count > 1;
+  bool by_source = projected_layer || (sparse && source->count > 1);
   if (by_source) {
-    struct Region area = damage_source_regions(d, f, pixels, regions, source, budget);
+    struct Region area = damage_source_regions(d, f, pixels, regions, source, budget, projected_layer);
     l = area.x; t = area.y; r = area.x + area.w; b = area.y + area.h;
-  } else if (!full) {
+  } else {
     /* 各列索引緊接在上一幀的像素後面，與像素使用同一塊配置。 */
     struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
     /* 游標與等待動畫標出所有改寫位置。圖層或光球有變動時仍須檢查其餘各列。 */
@@ -444,12 +650,12 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       uint32_t *previous = d->screen + offset;
       bool same = !written.end || same_pixels(row + written.start, previous + written.start,
                                               written.end - written.start);
-      if (f->layer_pixels && (!d->count ||
-          (!same && (!source || written.end - written.start == f->sw ||
-                     affects_layer_row(&rows[y], row, written)))))
-        rows[y] = layer_row(row, f->sw);
       bool orb_row=orb_changed && (orb_covers_row(&old_orb, y) || orb_covers_row(&f->orb, y));
       bool raw_only = !orb_row && delta.start == delta.end;
+      if (f->layer_pixels && (!d->count ||
+          (!raw_only && !same && (!source || written.end - written.start == f->sw ||
+                                  affects_layer_row(&rows[y], row, written)))))
+        rows[y] = layer_row(row, f->sw);
       struct Span columns = {0, f->sw};
       const uint32_t *current = NULL, *prior = NULL;
       if (same && !orb_row) {
@@ -469,6 +675,10 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
             prior = d->layer + start_index;
           } else {
             unsigned count = end_index - start_index;
+            if (rows[y].ordered) {
+              if (first < start_index) columns.start = layer_lower_bound(row, columns.start, columns.end, start_index);
+              if (end_index < end) columns.end = layer_lower_bound(row, columns.start, columns.end, end_index);
+            }
             while (columns.start < columns.end &&
                    !changed_index(row[columns.start], start_index, count, layer, d->layer)) columns.start++;
             if (columns.start == columns.end) continue;
@@ -527,6 +737,12 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
         add_line(regions, f, &bands[0], budget, y, columns.start, left_end);
       }
       if (!same) {
+        /* 旁邊的原生視窗重繪時，已核對相同的中間區段不會使圖層索引失效。 */
+        if (raw_only && f->layer_pixels && d->count &&
+            (affects_layer_row(&rows[y], row, (struct Span){columns.start, left_end}) ||
+              (right_start < columns.end &&
+               affects_layer_row(&rows[y], row, (struct Span){right_start, columns.end}))))
+          rows[y] = layer_row(row, f->sw);
         /* 分開的兩段之間已核對為相同，不需要寫回歷史緩衝區。 */
         memcpy(previous + columns.start, row + columns.start, (left_end - columns.start) * sizeof(*row));
         if (right_start < columns.end)
@@ -534,36 +750,7 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       }
     }
   }
-  if (full) {
-    free(d->screen);
-    d->screen = malloc(bytes + f->sh * sizeof(struct LayerRow));
-    d->dw=f->dw; d->dh=f->dh; d->rotation=f->rotation;d->bar=f->bar_height;d->format=f->format;
-    d->width = f->sw;
-    d->height = f->sh;
-  }
-  if (d->screen && full) {
-    memcpy(d->screen, pixels, bytes);
-    if (f->layer_pixels) {
-      struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
-      for (unsigned y = 0; y < f->sh; y++)
-        rows[y] = layer_row(pixels + (size_t)y * f->sw, f->sw);
-    }
-  }
-  if (d->count != f->layer_pixels || (f->layer_pixels && !d->layer)) {
-    free(d->layer);
-    d->layer = f->layer_pixels ? malloc(f->layer_pixels * sizeof(*layer)) : NULL;
-    if (d->layer) memcpy(d->layer, layer, f->layer_pixels * sizeof(*layer));
-  } else if (delta.start < delta.end) {
-    memcpy(d->layer + delta.start, layer + delta.start, (delta.end - delta.start) * sizeof(*layer));
-  }
-  d->count = f->layer_pixels;
-  d->rgba = f->layer_rgba;
-  d->layer_revision = layer_revision;
-  if (full) {
-    struct Region panel = {0, 0, f->dw, f->dh};
-    if (regions) regions->areas[regions->count++] = panel;
-    return panel;
-  }
+  store_layer(d, f, layer, layer_revision, delta);
   if (!r)
     return (struct Region){0};
   struct Region whole = project_damage(f, (struct Region){l, t, r - l, b - t});

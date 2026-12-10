@@ -1,7 +1,9 @@
+#define _POSIX_C_SOURCE 200809L
 #include "gpu.h"
 #include "orb-raster.h"
 #include "composite_comp.h"
 #include "driver.h"
+#include "pixels.h"
 #include "scene_frag.h"
 #include "scene_vert.h"
 #include <dlfcn.h>
@@ -10,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define DEVICE_FUNCTIONS(F)                                                        \
   F(DestroyDevice)                                                                 \
@@ -28,8 +31,8 @@
                           DestroyPipelineLayout) F(CreateComputePipelines)         \
                           F(DestroyPipeline) F(CmdBindDescriptorSets) F(           \
                               CmdBindPipeline) F(CmdPushConstants) F(CmdDispatch)  \
-                              F(CmdPipelineBarrier) F(CreateImage) F(              \
-                                  DestroyImage) F(GetImageMemoryRequirements)      \
+                              F(CmdPipelineBarrier) F(CmdCopyBuffer) F(             \
+                                  CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) \
                                   F(BindImageMemory) F(CreateImageView) F(         \
                                       DestroyImageView) F(CreateRenderPass)        \
                                       F(DestroyRenderPass) F(                      \
@@ -86,7 +89,8 @@ struct DoublePipeline {
 };
 enum {
   PANEL_DIRECTIONS = 4, DOUBLE_SLOTS = PANEL_DIRECTIONS + 1,
-  PANEL_STABLE_FRAMES = 3, DOUBLE_THREAD_RETRY_FRAMES = 30
+  PANEL_STABLE_FRAMES = 3, DOUBLE_THREAD_RETRY_FRAMES = 30,
+  COMPOSITOR_IDLE_MS = 2000
 };
 struct Gpu {
   struct Driver driver;
@@ -104,13 +108,12 @@ struct Gpu {
 #define DECLARE(n) PFN_vk##n n;
   DEVICE_FUNCTIONS(DECLARE)
 #undef DECLARE
-  struct Buffer src, dst, tile_dst;
-  bool tile_dst_unavailable, band_unavailable;
+  struct Buffer src, dst, tile_dst, device_dst;
+  bool tile_dst_unavailable, band_unavailable, device_dst_unavailable;
   struct ReadbackBand band;
   VkDescriptorSetLayout descriptors;
-  VkDescriptorPool descriptor_pool, batch_pool;
+  VkDescriptorPool descriptor_pool;
   struct ComputeSet compose_set;
-  struct ComputeSet batch_sets[GFX_DAMAGE_MAX_REGIONS - 1];
   VkPipelineLayout compute_layout, scene_layout;
   VkPipeline compute_pipeline, scene_pipeline;
   struct DoublePipeline double_cache[DOUBLE_SLOTS], pending_double;
@@ -126,7 +129,16 @@ struct Gpu {
   struct Image color, depth;
   VkFramebuffer framebuffer;
   uint32_t target_width, target_height;
+  uint64_t scene_expires_ms, device_dst_expires_ms;
 };
+static void targets_free(struct Gpu *g);
+
+static uint64_t monotonic_millis(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+  return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 #define CHECK(call)                                                            \
   do {                                                                         \
     VkResult checked_result = (call);                                          \
@@ -291,9 +303,6 @@ static void free_buffer(struct Gpu *g, struct Buffer *b) {
         g->compose_set.buffers[i].buffer = VK_NULL_HANDLE;
       if (g->band.set.buffers[i].buffer == b->handle)
         g->band.set.buffers[i].buffer = VK_NULL_HANDLE;
-      for (unsigned j = 0; j < GFX_DAMAGE_MAX_REGIONS - 1; j++)
-        if (g->batch_sets[j].buffers[i].buffer == b->handle)
-          g->batch_sets[j].buffers[i].buffer = VK_NULL_HANDLE;
     }
     g->DestroyBuffer(g->device, b->handle, NULL);
   }
@@ -302,21 +311,25 @@ static void free_buffer(struct Gpu *g, struct Buffer *b) {
   memset(b, 0, sizeof *b);
 }
 static bool create_buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
-                          VkBufferUsageFlags usage, VkMemoryPropertyFlags prefer) {
+                          VkBufferUsageFlags usage, VkMemoryPropertyFlags needed,
+                          VkMemoryPropertyFlags prefer) {
   VkBufferCreateInfo ci = {INFO(BUFFER_CREATE_INFO), .size = bytes,
                            .usage = usage,
                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
   CHECK(g->CreateBuffer(g->device, &ci, NULL, &b->handle));
   VkMemoryRequirements req;
   g->GetBufferMemoryRequirements(g->device, b->handle, &req);
-  if (!allocate(g, req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, prefer, &b->memory, &b->coherent))
+  if (!allocate(g, req, needed, prefer, &b->memory, &b->coherent))
     return false;
   CHECK(g->BindBufferMemory(g->device, b->handle, b->memory, 0));
-  CHECK(g->MapMemory(g->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
+  if (needed & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+    CHECK(g->MapMemory(g->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
   b->capacity = bytes;
   return true;
 }
-enum { STAGING_RESERVE = 1024 * 1024, STAGING_SMALL_STEP = 64 * 1024, STAGING_GROW_STEP = 256 * 1024 };
+enum { STAGING_RESERVE = 1024 * 1024, STAGING_SMALL_STEP = 64 * 1024,
+       STAGING_GROW_STEP = 256 * 1024, DEVICE_TARGET_BYTES = 128 * 1024,
+       DOUBLE_DEVICE_TARGET_BYTES = 16 * 1024 };
 static bool buffer_underused(struct Buffer *b, size_t bytes) {
   if (bytes > b->capacity / 4 || b->capacity - bytes < STAGING_RESERVE) {
     b->small_requests = 0;
@@ -326,9 +339,12 @@ static bool buffer_underused(struct Buffer *b, size_t bytes) {
 }
 static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
                    VkBufferUsageFlags usage) {
+  bool device_output = b == &g->device_dst;
+  VkMemoryPropertyFlags needed = device_output ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+                                              : VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   /* 合成結果每幀都由 CPU 讀回，優先使用主機端可快取的記憶體。 */
-  VkMemoryPropertyFlags prefer = b == &g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
-                                              : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  VkMemoryPropertyFlags prefer = device_output ? 0 : b == &g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+                                                                 : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   if (bytes > b->capacity) {
     size_t capacity = bytes;
     size_t limit = g->properties.limits.maxStorageBufferRange;
@@ -339,9 +355,9 @@ static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
       capacity += spare < limit-bytes ? spare : limit-bytes;
     }
     free_buffer(g, b);
-    if (create_buffer(g, b, capacity, usage, prefer)) return true;
+    if (create_buffer(g, b, capacity, usage, needed, prefer)) return true;
     free_buffer(g, b);
-    if (capacity != bytes && create_buffer(g, b, bytes, usage, prefer)) return true;
+    if (capacity != bytes && create_buffer(g, b, bytes, usage, needed, prefer)) return true;
     free_buffer(g, b);
     return false;
   }
@@ -349,7 +365,7 @@ static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
   if (buffer_underused(b, bytes)) {
     b->small_requests = 0;
     struct Buffer next = {0};
-    if (create_buffer(g, &next, bytes, usage, prefer)) {
+    if (create_buffer(g, &next, bytes, usage, needed, prefer)) {
       free_buffer(g, b);
       *b = next;
     } else {
@@ -369,7 +385,8 @@ static struct Buffer *compose_output(struct Gpu *g, size_t bytes, bool tile) {
       size_t capacity = small;
       while (capacity < bytes) capacity *= 2;
       struct Buffer next = {0};
-      if (create_buffer(g, &next, capacity, usage, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && next.coherent) {
+      if (create_buffer(g, &next, capacity, usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && next.coherent) {
         free_buffer(g, &g->tile_dst);
         g->tile_dst = next;
       } else {
@@ -383,6 +400,29 @@ static struct Buffer *compose_output(struct Gpu *g, size_t bytes, bool tile) {
     }
   }
   return buffer(g, &g->dst, bytes, usage) ? &g->dst : NULL;
+}
+static void expire_idle_targets(struct Gpu *g) {
+  if (!g->scene_expires_ms && !g->device_dst_expires_ms) return;
+  uint64_t now = monotonic_millis();
+  if (g->scene_expires_ms && now >= g->scene_expires_ms) targets_free(g);
+  if (g->device_dst_expires_ms && now >= g->device_dst_expires_ms) {
+    free_buffer(g, &g->device_dst);
+    g->device_dst_expires_ms = 0;
+  }
+}
+static struct Buffer *compose_target(struct Gpu *g, struct Buffer *dst, size_t bytes,
+                                     bool double_scale) {
+  /* 兩倍縮放的每個工作項目跨列寫入多個像素，較小區域也適合先寫入顯示記憶體。 */
+  size_t minimum_bytes = double_scale ? DOUBLE_DEVICE_TARGET_BYTES : DEVICE_TARGET_BYTES;
+  if (bytes < minimum_bytes || g->properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ||
+      g->device_dst_unavailable) return dst;
+  VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (!buffer(g, &g->device_dst, bytes, usage)) {
+    g->device_dst_unavailable = true;
+    return dst;
+  }
+  g->device_dst_expires_ms = monotonic_millis() + COMPOSITOR_IDLE_MS;
+  return &g->device_dst;
 }
 static bool sync_range(struct Gpu *g, struct Buffer *b, size_t offset, size_t bytes, bool upload) {
   if (b->coherent)
@@ -417,20 +457,37 @@ static bool submit(struct Gpu *g, VkCommandBuffer commands, VkFence fence,
   CHECK(g->QueueSubmit(g->queue, 1, &si, fence));
   return true;
 }
+static bool submit_compose(struct Gpu *g, VkCommandBuffer commands, VkFence fence,
+                           const struct Buffer *render, const struct Buffer *dst,
+                           size_t offset, size_t length) {
+  if (render == dst)
+    return submit(g, commands, fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER), .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                           .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+  g->CmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &ready, 0, NULL, 0, NULL);
+  VkBufferCopy region = {offset, offset, length};
+  g->CmdCopyBuffer(commands, render->handle, dst->handle, 1, &region);
+  return submit(g, commands, fence, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+}
 static bool wait_readback(struct Gpu *g, VkFence fence, struct Buffer *dst,
                           size_t offset, size_t length) {
   CHECK(g->WaitForFences(g->device, 1, &fence, VK_TRUE, 3000000000ULL));
   return sync_range(g, dst, offset, length, false);
 }
 static bool readback(struct Gpu *g, VkFence fence, struct Buffer *dst, uint32_t *out,
-                     size_t offset, size_t length) {
+                     size_t offset, size_t length, unsigned pixel_bytes) {
   if (!wait_readback(g, fence, dst, offset, length)) return false;
-  memcpy((char *)out + offset, (const char *)dst->mapped + offset, length);
+  size_t first = offset / sizeof(uint32_t);
+  graphics_store_panel_pixels((uint8_t *)out + first * pixel_bytes,
+                              (const uint32_t *)dst->mapped + first,
+                              length / sizeof(uint32_t), pixel_bytes);
   return true;
 }
 static bool finish(struct Gpu *g, VkPipelineStageFlags stage, VkAccessFlags writes,
-                   struct Buffer *dst, uint32_t *out, size_t length) {
-  return submit(g, g->commands, g->fence, stage, writes) && readback(g, g->fence, dst, out, 0, length);
+                   struct Buffer *dst, uint32_t *out, size_t length, unsigned pixel_bytes) {
+  return submit(g, g->commands, g->fence, stage, writes) &&
+         readback(g, g->fence, dst, out, 0, length, pixel_bytes);
 }
 static bool shader(struct Gpu *g, const uint32_t *code, size_t size,
                    VkShaderModule *out) {
@@ -539,19 +596,16 @@ static void *build_generic(void *context) {
   struct Gpu *g = context;
   return compute_pipeline(g, NULL, &g->compute_pipeline) ? g : NULL;
 }
-static bool create_descriptor_sets(struct Gpu *g, VkDescriptorPool *pool, VkDescriptorSet *sets,
-                                   unsigned count) {
-  VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * count};
+static bool create_descriptor_set(struct Gpu *g, VkDescriptorPool *pool, VkDescriptorSet *set) {
+  VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
   VkDescriptorPoolCreateInfo pi = {INFO(DESCRIPTOR_POOL_CREATE_INFO),
-                                   .maxSets = count, .poolSizeCount = 1,
+                                   .maxSets = 1, .poolSizeCount = 1,
                                    .pPoolSizes = &size};
   CHECK(g->CreateDescriptorPool(g->device, &pi, NULL, pool));
-  VkDescriptorSetLayout layouts[GFX_DAMAGE_MAX_REGIONS - 1];
-  for (unsigned i = 0; i < count; i++) layouts[i] = g->descriptors;
   VkDescriptorSetAllocateInfo ai = {
       INFO(DESCRIPTOR_SET_ALLOCATE_INFO), .descriptorPool = *pool,
-      .descriptorSetCount = count, .pSetLayouts = layouts};
-  CHECK(g->AllocateDescriptorSets(g->device, &ai, sets));
+      .descriptorSetCount = 1, .pSetLayouts = &g->descriptors};
+  CHECK(g->AllocateDescriptorSets(g->device, &ai, set));
   return true;
 }
 static bool compute_setup(struct Gpu *g) {
@@ -566,7 +620,7 @@ static bool compute_setup(struct Gpu *g) {
   VkDescriptorSetLayoutCreateInfo di = {INFO(DESCRIPTOR_SET_LAYOUT_CREATE_INFO),
                                         .bindingCount = 2, .pBindings = binds};
   CHECK(g->CreateDescriptorSetLayout(g->device, &di, NULL, &g->descriptors));
-  if (!create_descriptor_sets(g, &g->descriptor_pool, &g->compose_set.handle, 1)) return false;
+  if (!create_descriptor_set(g, &g->descriptor_pool, &g->compose_set.handle)) return false;
   VkPushConstantRange constants = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                    sizeof(struct ComposeConstants)};
   VkPipelineLayoutCreateInfo li = {
@@ -593,23 +647,7 @@ static void free_band(struct Gpu *g) {
 static bool create_band(struct Gpu *g) {
   struct ReadbackBand *b = &g->band;
   return create_commands(g, &b->pool, &b->commands, &b->fence) &&
-         create_descriptor_sets(g, &b->descriptors, &b->set.handle, 1);
-}
-static void free_batch_sets(struct Gpu *g) {
-  if (g->batch_pool) g->DestroyDescriptorPool(g->device, g->batch_pool, NULL);
-  g->batch_pool = VK_NULL_HANDLE;
-  memset(g->batch_sets, 0, sizeof g->batch_sets);
-}
-static bool prepare_batch_sets(struct Gpu *g) {
-  if (g->batch_pool) return true;
-  VkDescriptorSet handles[GFX_DAMAGE_MAX_REGIONS - 1];
-  if (!create_descriptor_sets(g, &g->batch_pool, handles, GFX_DAMAGE_MAX_REGIONS - 1)) {
-    free_batch_sets(g);
-    return false;
-  }
-  for (unsigned i = 0; i < GFX_DAMAGE_MAX_REGIONS - 1; ++i)
-    g->batch_sets[i].handle = handles[i];
-  return true;
+         create_descriptor_set(g, &b->descriptors, &b->set.handle);
 }
 static unsigned readback_rows(struct Gpu *g, const struct FrameSpec *f, const struct Buffer *dst) {
   size_t stride = (size_t)f->w * sizeof(uint32_t);
@@ -651,14 +689,18 @@ static void bind_compose_pipeline(struct Gpu *g, VkCommandBuffer commands, bool 
   g->CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                      double_scale ? g->active_double->handle : g->compute_pipeline);
 }
-static void record_compose(struct Gpu *g, VkCommandBuffer commands, struct ComputeSet *set,
-                           const struct FrameSpec *f, const struct OrbRaster *raster, const struct Region *tile,
-                           bool double_scale, const VkDescriptorBufferInfo infos[2]) {
+static void bind_compose_buffers(struct Gpu *g, VkCommandBuffer commands, struct ComputeSet *set,
+                                 const VkDescriptorBufferInfo infos[2]) {
   update_compose_buffers(g, set, infos);
   g->CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                            g->compute_layout, 0, 1, &set->handle, 0,
                            NULL);
-  struct ComposeConstants constants = {.frame = *f};
+}
+static void record_compose(struct Gpu *g, VkCommandBuffer commands, const struct FrameSpec *f,
+                           const struct OrbRaster *raster, const struct Region *tile,
+                           bool double_scale, unsigned source_word, unsigned output_word) {
+  /* 非光球畫格的 grid.x 與 grid.w 分別是來源與輸出起點，單位為 uint32_t。 */
+  struct ComposeConstants constants = {.frame = *f, .raster.grid = {.x = source_word, .h = output_word}};
   if (raster) constants.raster.grid = raster->grid;
   if (tile) constants.raster.core = *tile;
   g->CmdPushConstants(commands, g->compute_layout,
@@ -709,25 +751,34 @@ static bool prepare_double(struct Gpu *g, const struct FrameSpec *f, bool compac
   }
   return double_scale && g->active_double;
 }
-static void record_edges(struct Gpu *g, VkCommandBuffer commands, unsigned begin,
-                         unsigned count, bool double_scale) {
-  if (!count) return;
+static void sync_edge_writes(struct Gpu *g, VkCommandBuffer commands) {
   VkMemoryBarrier ready = {INFO(MEMORY_BARRIER), .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                            .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT};
   g->CmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, NULL, 0, NULL);
-  struct Region entries = {begin, count, 0, 0};
-  g->CmdPushConstants(commands, g->compute_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                      offsetof(struct ComposeConstants, raster), sizeof entries, &entries);
+}
+static void dispatch_edges(struct Gpu *g, VkCommandBuffer commands,
+                           unsigned count, bool double_scale) {
   unsigned lanes = COMPUTE_GROUP * (double_scale ? g->active_double->height : COMPUTE_GROUP);
   g->CmdDispatch(commands, (count + lanes - 1) / lanes, 1, 1);
+}
+static void record_edges(struct Gpu *g, VkCommandBuffer commands, unsigned begin,
+                         unsigned count, bool double_scale, unsigned output_word) {
+  if (!count) return;
+  sync_edge_writes(g, commands);
+  /* 輪廓派送改用清單的起點和筆數，沿用該區塊輸出起點。 */
+  struct Region entries = {begin, count, 0, output_word};
+  g->CmdPushConstants(commands, g->compute_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                      offsetof(struct ComposeConstants, raster), sizeof entries, &entries);
+  dispatch_edges(g, commands, count, double_scale);
 }
 static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRaster *raster,
                     const struct Region *tile, const uint32_t *input, uint32_t *out,
                     unsigned edges) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh))
     return false;
-  if (!graphics_region(f) || f->layer_pixels > f->sw * f->sh || f->bar_height >= f->sh)
+  if (!graphics_region(f) || !graphics_layer_range(f) ||
+      (graphics_layer_start(f->layer_rgba) && !tile) || f->bar_height >= f->sh)
     return false;
   unsigned sx, sy;
   if (edges && (raster || edges > GFX_MAX_EDGE_PATCHES ||
@@ -738,9 +789,11 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   size_t first_edge = source_pixels + f->layer_pixels;
   size_t in = raster ? sizeof(uint32_t) : first_edge * 4 + edges * sizeof(struct GraphicsEdgePatch),
          bytes = (raster ? graphics_orb_samples(raster) : (size_t)f->w * f->h) * 4;
+  unsigned pixel_bytes = raster ? sizeof(uint32_t) : graphics_output_pixel_bytes(f->layer_rgba);
   VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
   if (in > range_limit || bytes > range_limit)
     return false;
+  expire_idle_targets(g);
   if (!input && !raster && g->src.capacity < in)
     return false;
   if (!buffer(g, &g->src, in,
@@ -755,10 +808,11 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   if (!begin(g, g->commands))
     return false;
   bool double_scale = prepare_double(g, f, raster != NULL);
+  const struct Buffer *render = compose_target(g, dst, raster ? 0 : bytes, double_scale);
   /* 著色器依畫格座標限制讀寫範圍。單區塊重用目前可用的容量，
      避免更新尺寸變動時重寫描述元。分段輸出在下方指定各自的範圍。 */
   VkDescriptorBufferInfo infos[2] = {
-      compose_buffer_info(&g->src, range_limit), compose_buffer_info(dst, range_limit)};
+      compose_buffer_info(&g->src, range_limit), compose_buffer_info(render, range_limit)};
   unsigned rows = double_scale ? readback_rows(g, f, dst) : 0;
   bind_compose_pipeline(g, g->commands, double_scale);
   if (rows) {
@@ -770,20 +824,24 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     if (!begin(g, g->band.commands)) return false;
     bind_compose_pipeline(g, g->band.commands, true);
     infos[1].range = split;
-    record_compose(g, g->commands, &g->compose_set, &upper, NULL, tile, true, infos);
-    record_edges(g, g->commands, (unsigned)first_edge, edges, true);
-    infos[1] = (VkDescriptorBufferInfo){dst->handle, split, bytes - split};
-    record_compose(g, g->band.commands, &g->band.set, &lower, NULL, tile, true, infos);
-    record_edges(g, g->band.commands, (unsigned)first_edge, edges, true);
+    bind_compose_buffers(g, g->commands, &g->compose_set, infos);
+    record_compose(g, g->commands, &upper, NULL, tile, true, 0, 0);
+    record_edges(g, g->commands, (unsigned)first_edge, edges, true, 0);
+    infos[1] = (VkDescriptorBufferInfo){render->handle, split, bytes - split};
+    bind_compose_buffers(g, g->band.commands, &g->band.set, infos);
+    record_compose(g, g->band.commands, &lower, NULL, tile, true, 0, 0);
+    record_edges(g, g->band.commands, (unsigned)first_edge, edges, true, 0);
     /* 兩塊先依序提交；主機讀取上方的同時，裝置可繼續合成下方。 */
-    if (!submit(g, g->commands, g->fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
-        !submit(g, g->band.commands, g->band.fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
-        !readback(g, g->fence, dst, out, 0, split) ||
-        !readback(g, g->band.fence, dst, out, split, bytes-split)) return false;
+    if (!submit_compose(g, g->commands, g->fence, render, dst, 0, split) ||
+        !submit_compose(g, g->band.commands, g->band.fence, render, dst, split, bytes - split) ||
+        !readback(g, g->fence, dst, out, 0, split, pixel_bytes) ||
+        !readback(g, g->band.fence, dst, out, split, bytes-split, pixel_bytes)) return false;
   } else {
-    record_compose(g, g->commands, &g->compose_set, f, raster, tile, double_scale, infos);
-    record_edges(g, g->commands, (unsigned)first_edge, edges, double_scale);
-    if (!finish(g, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, dst, out, bytes))
+    bind_compose_buffers(g, g->commands, &g->compose_set, infos);
+    record_compose(g, g->commands, f, raster, tile, double_scale, 0, 0);
+    record_edges(g, g->commands, (unsigned)first_edge, edges, double_scale, 0);
+    if (!submit_compose(g, g->commands, g->fence, render, dst, 0, bytes) ||
+        !readback(g, g->fence, dst, out, 0, bytes, pixel_bytes))
       return false;
   }
   return true;
@@ -802,40 +860,73 @@ bool gpu_compose_edges(struct Gpu *g, const struct FrameSpec *f, const struct Re
 uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const struct Region *areas,
                            unsigned count, const struct BatchLayout *layout,
                            const uint8_t *input, uint8_t *output) {
-  /* 批次的描述元偏移依 Vulkan 核心保證的最大對齊需求配置。 */
-  if (g->properties.limits.minStorageBufferOffsetAlignment > GFX_BATCH_ALIGNMENT ||
-      !prepare_batch_sets(g) ||
+  expire_idle_targets(g);
+  VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
+  if (layout->input_bytes > range_limit || layout->gpu_output_bytes > range_limit ||
       !buffer(g, &g->src, layout->input_bytes,
               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
     return GFX_RETRY_TILES;
-  struct Buffer *dst = compose_output(g, layout->output_bytes, true);
+  struct Buffer *dst = compose_output(g, layout->gpu_output_bytes, true);
   if (!dst) return GFX_RETRY_TILES;
+  /* 較大的批次也先合成到裝置端，避免讓每個工作項目分別寫入主機記憶體。 */
+  const struct Buffer *render = compose_target(g, dst, layout->gpu_output_bytes, false);
   memcpy(g->src.mapped, input, layout->input_bytes);
   if (!sync_memory(g, &g->src, layout->input_bytes, true) || !begin(g, g->commands))
     return GFX_ERROR;
   bool double_scale = prepare_double(g, base, false);
-  /* 同一命令緩衝區內，各區塊只換描述元與推送常數。 */
   bind_compose_pipeline(g, g->commands, double_scale);
+  const VkDescriptorBufferInfo infos[2] = {
+      compose_buffer_info(&g->src, range_limit), compose_buffer_info(render, range_limit)};
+  bind_compose_buffers(g, g->commands, &g->compose_set, infos);
+  unsigned edge_tiles = 0;
+  for (unsigned i = 0; i < count; ++i)
+    if (layout->tiles[i].edges) edge_tiles |= 1u << i;
+  bool group_edges = (edge_tiles & (edge_tiles - 1u)) != 0;
   for (unsigned i = 0; i < count; ++i) {
     struct Region area = areas[i];
     const struct BatchTile *tile = &layout->tiles[i];
     struct FrameSpec frame = *base;
     frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
-    const VkDescriptorBufferInfo infos[2] = {
-      {g->src.handle, tile->input_offset, (size_t)tile->source.w * tile->source.h * 4},
-      {dst->handle, tile->output_offset, (size_t)area.w * area.h * 4},
-    };
-    /* 每次 dispatch 綁定自己的範圍，整批只需一次提交與讀回同步。 */
-    struct ComputeSet *set = i ? &g->batch_sets[i - 1] : &g->compose_set;
-    record_compose(g, g->commands, set, &frame, NULL, &tile->source, double_scale, infos);
+    unsigned source_word = (unsigned)(tile->input_offset / sizeof(uint32_t));
+    unsigned output_word = (unsigned)(tile->gpu_output_offset / sizeof(uint32_t));
+    /* 來源可重疊或重用。各區塊只寫入版面配置所分配的獨立輸出範圍。 */
+    record_compose(g, g->commands, &frame, NULL, &tile->source, double_scale, source_word, output_word);
+    if (!group_edges)
+      record_edges(g, g->commands, source_word + tile->source.w * tile->source.h,
+                   tile->edges, double_scale, output_word);
   }
-  if (!submit(g, g->commands, g->fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
-      !wait_readback(g, g->fence, dst, 0, layout->output_bytes))
+  if (group_edges) {
+    /* 各區塊的輸出不相交。一次同步後才覆寫輪廓，可省去區塊間的等候。 */
+    sync_edge_writes(g, g->commands);
+    do {
+      unsigned i = (unsigned)__builtin_ctz(edge_tiles);
+      struct Region area = areas[i];
+      const struct BatchTile *tile = &layout->tiles[i];
+      struct ComposeConstants constants = {.frame = *base};
+      constants.frame.x = area.x;
+      constants.frame.y = area.y;
+      constants.frame.w = area.w;
+      constants.frame.h = area.h;
+      constants.raster.grid = (struct Region){
+          (unsigned)(tile->input_offset / sizeof(uint32_t)) + tile->source.w * tile->source.h,
+          tile->edges, 0, (unsigned)(tile->gpu_output_offset / sizeof(uint32_t))};
+      const uint32_t offset = offsetof(struct ComposeConstants, frame.x);
+      const uint32_t size = offsetof(struct ComposeConstants, raster.core) - offset;
+      g->CmdPushConstants(g->commands, g->compute_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                          offset, size, (const char *)&constants + offset);
+      dispatch_edges(g, g->commands, tile->edges, double_scale);
+      edge_tiles &= edge_tiles - 1u;
+    } while (edge_tiles);
+  }
+  if (!submit_compose(g, g->commands, g->fence, render, dst, 0, layout->gpu_output_bytes) ||
+      !wait_readback(g, g->fence, dst, 0, layout->gpu_output_bytes))
     return GFX_ERROR;
+  unsigned pixel_bytes = graphics_output_pixel_bytes(base->layer_rgba);
   for (unsigned i = 0; i < count; ++i) {
-    size_t offset = layout->tiles[i].output_offset;
-    memcpy(output + offset, (const uint8_t *)dst->mapped + offset,
-           (size_t)areas[i].w * areas[i].h * 4);
+    const struct BatchTile *tile = &layout->tiles[i];
+    const uint32_t *source = (const uint32_t *)dst->mapped + tile->gpu_output_offset / sizeof(uint32_t);
+    graphics_store_panel_pixels(output + tile->output_offset, source,
+                                (size_t)areas[i].w * areas[i].h, pixel_bytes);
   }
   return GFX_OK;
 }
@@ -1000,16 +1091,19 @@ static void targets_free(struct Gpu *g) {
     memset(im, 0, sizeof *im);
   }
   g->target_width = g->target_height = 0;
+  g->scene_expires_ms = 0;
 }
 bool gpu_idle(struct Gpu *g) {
   collect_double(g);
   free_band(g);
-  free_batch_sets(g);
   /* 已有可用的小緩衝區時，喚醒後可再嘗試先前因資源不足而失敗的擴充。 */
   if (g->tile_dst.handle) g->tile_dst_unavailable = false;
   g->band_unavailable = false;  /* 暫時缺少記憶體時，下次活動可再次嘗試。 */
   /* 前一幀已完成 fence 回讀。視窗和面板都持有自己的結果。 */
   free_buffer(g, &g->tile_dst);
+  free_buffer(g, &g->device_dst);
+  g->device_dst_expires_ms = 0;
+  g->device_dst_unavailable = false;
   if (g->src.capacity > STAGING_RESERVE)
     free_buffer(g, &g->src);
   if (g->dst.capacity > STAGING_RESERVE)
@@ -1046,6 +1140,7 @@ bool gpu_scene(struct Gpu *g, uint32_t w, uint32_t h, const struct Vertex *v,
                unsigned n, uint32_t *out) {
   if (!graphics_extent(w, h) || !n || n % 3 || n > GFX_MAX_VERTICES)
     return false;
+  expire_idle_targets(g);
   if (!g->scene_pipeline && !scene_setup(g))
     return false;
   if (!target(g, w, h))
@@ -1084,8 +1179,13 @@ bool gpu_scene(struct Gpu *g, uint32_t w, uint32_t h, const struct Vertex *v,
   g->CmdCopyImageToBuffer(g->commands, g->color.handle,
                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->dst.handle,
                           1, &region);
-  return finish(g, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                &g->dst, out, bytes);
+  /* 只在 3D 的 fence 已完成並讀回後安排回收。2D 和光球不會延後期限。 */
+  g->scene_expires_ms = 0;
+  if (!finish(g, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+              &g->dst, out, bytes, sizeof(uint32_t))) return false;
+  uint64_t now = monotonic_millis();
+  if (now) g->scene_expires_ms = now + COMPOSITOR_IDLE_MS;
+  return true;
 }
 struct Gpu *gpu_open(bool allow_cpu) {
   struct Gpu *g = calloc(1, sizeof *g);
@@ -1115,11 +1215,11 @@ static void device_close(struct Gpu *g) {
     if (g->DeviceWaitIdle)
       g->DeviceWaitIdle(g->device);
     free_band(g);
-    free_batch_sets(g);
     targets_free(g);
     free_buffer(g, &g->src);
     free_buffer(g, &g->dst);
     free_buffer(g, &g->tile_dst);
+    free_buffer(g, &g->device_dst);
 #define DESTROY(field, fn)                                                     \
   if (g->field)                                                                \
   g->fn(g->device, g->field, NULL)

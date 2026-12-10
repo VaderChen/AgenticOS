@@ -20,6 +20,7 @@ const Hardware hal = {.millis=test_clock};
 void desktop_invalidate(void) { ++redraws; }
 void desktop_discard_input(void) {}
 void input_caret_reset(void) {}
+void window_open(enum WinId id) { assert(id == WIN_MONITOR); }
 void window_close(enum WinId id) {
   if (id == WIN_FILE_PICKER) { log_picker = NULL; return; }
   assert(id == WIN_MONITOR);
@@ -42,6 +43,10 @@ const struct Window *window_get(enum WinId id) {
   return &w;
 }
 bool window_content_visible(enum WinId id) { return window_get(id)->open && monitor_visible; }
+static const char *test_graphics_name;
+static enum GraphicsDeviceKind test_graphics_kind;
+const char *graphics_device(void) { return test_graphics_name; }
+enum GraphicsDeviceKind graphics_device_kind(void) { return test_graphics_kind; }
 bool screen_guard_active(void) { return approval != NULL; }
 bool linux_screen_awake(void) { return true; }
 bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
@@ -54,10 +59,16 @@ const char *tr(unsigned id) {
   if (id == T_proc_tree) return "Process tree";
   if (id == T_proc_signal_changed) return "Process identity changed";
   if (id == T_unknown) return "Unknown";
+  if (id == T_io_ro) return "Read only";
+  if (id == T_io_rw) return "Read / write";
+  if (id == T_io_mount_shared_slave) return "Shared and receives upstream changes";
   if (id == T_battery_cold) return "Too cold";
+  if (id == T_battery_time_to_empty) return "Estimated runtime left";
+  if (id == T_battery_time_to_full) return "Estimated time to full";
   if (id == T_thermal_fan) return "Fan";
   if (id == T_thermal_flag_on) return "Yes";
   if (id == T_gpu_suspended) return "Suspended";
+  if (id == T_hardware_unreported) return "Unreported";
   if (id == T_cpu_offline) return "Offline";
   if (id == T_monitor_unavailable) return "Unavailable";
   if (id == T_monitor_bmc_disabled) return "Controller protocol is disabled";
@@ -68,6 +79,7 @@ const char *tr(unsigned id) {
   if (id == T_dependency_after) return "Starts after";
   if (id == T_services_dependencies_error) return "Could not read service dependencies";
   if (id == T_boot_first) return "Boot to first desktop frame";
+  if (id == T_boot_latest_first) return "Boot to current desktop frame";
   return "";
 }
 int text_width(const char *text) { return (int)strlen(text)*8; }
@@ -242,12 +254,79 @@ static void verify_top_io_stream(void) {
   deliver("BEGIN");
   deliver("P\t41\t201\t1\tS\t1\t0\t-1\t0\t0\t0\tReused");
   deliver("END");
-  assert(!detail_pid && !process_target.pid && *error);
+  assert(!detail_pid && !process_target.pid && process_target_notice == T_proc_signal_changed);
   process_target = (struct ProcessTarget){.pid=41,.start=201};
   deliver("BEGIN");
   deliver("P\t41\t201\t1\tS\t1\t0\t-1\t0\t0\t0\tReused");
   deliver("END");
   assert(detail_pid == 41 && detail_start == 201 && !process_target.pid && !*error);
+  monitor_close();
+}
+
+static void verify_interrupts(void) {
+  enum { W = 680, H = 450 };
+  page = sampled_page = INTERRUPTS;
+  deliver("BEGIN\tirq-load");
+  deliver("M\tirq_summary\t2\t2.004\t3\t0");
+  deliver("M\titem\tIRQ 42\t0.0\t42");
+  deliver("M\tirq_events\t\t400\t");
+  deliver("M\tirq_cpu_delta\tCPU 6\t0\t");
+  deliver("M\titem\tERR\t\tERR");
+  deliver("M\tirq_events\t\t5\t");
+  deliver("M\tirq_rate\t\t\t");
+  deliver("END");
+  struct IoPageLayout layout = io_layout(H);
+  assert(!querying && !*error && layout.count == 2);
+  assert(!strcmp(layout.irq_summary->value,"2.004"));
+  assert(!strcmp(io_value(&rows[1]),"0.0") && !strcmp(io_value(&rows[6]),"Unknown"));
+
+  deliver("BEGIN\tirq-load");
+  deliver("M\tirq_summary\t1\t2.001\t3\t0");
+  deliver("M\titem\tIRQ 54\t1.0\t54");
+  deliver("END");
+  assert(!querying && *error && io_layout(H).count == 2 && !strcmp(rows[1].unit,"42"));
+
+  irq_sample = false;
+  layout = io_layout(H);
+  io_pick(&layout,0);
+  layout = io_layout(H);
+  assert(layout.group && !strcmp(layout.group->unit,"42") && layout.count == 2);
+  assert(!strcmp(layout.records[layout.begin+1].label,"CPU 6"));
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && !*io_detail);
+  irq_sample = true;
+  monitor_close();
+  puts("中斷活動的零速率、未知值、不完整快照及來源明細通過。");
+}
+
+static void verify_inference_gpu_target(void) {
+  page = PROCESSES;
+  process_target = (struct ProcessTarget){.pid=41,.start=200,.view=PROCESS_DETAIL_GPU};
+  deliver("BEGIN");
+  deliver("P\tresources\t1");
+  deliver("P\t41\t200\t1\tS\t1\t0\t-1\t0\t0\t0\tInference");
+  deliver("END");
+  assert(detail_pid == 41 && detail_start == 200);
+  assert(resources.page == RESOURCE_NONE && process_target_notice == T_proc_gpu_unavailable);
+
+  process_view_clear_detail();
+  process_target = (struct ProcessTarget){.pid=41,.start=200,.view=PROCESS_DETAIL_GPU};
+  deliver("BEGIN");
+  deliver("P\tgpu\t1");
+  deliver("P\t41\t201\t1\tS\t1\t0\t-1\t0\t0\t0\tReused");
+  deliver("END");
+  assert(!detail_pid && resources.page == RESOURCE_NONE && process_target_notice == T_proc_signal_changed);
+  deliver("BEGIN");
+  deliver("P\t41\t200\t1\tS\t1\t0\t-1\t0\t0\t0\tInference");
+  deliver("END");
+  assert(!detail_pid && process_target_notice == T_proc_signal_changed);
+
+  process_target_notice = 0;
+  process_target = (struct ProcessTarget){.pid=41,.start=200,.view=PROCESS_DETAIL_GPU};
+  deliver("BEGIN");
+  deliver("P\t41\t200\t1\tS\t1\t0\t-1\t0\t0\t0\tInference");
+  deliver("END");
+  assert(detail_pid == 41 && detail_start == 200 && resources.page == RESOURCE_GPU);
+  assert(!process_target.pid && !process_target_notice);
   monitor_close();
 }
 
@@ -281,6 +360,28 @@ static void verify_connections(void) {
   show_connection(2);
   assert(*detail.limits[4] && !connection_owner_pid(&detail));
   assert(monitor_key(KEY_ENTER,true,false,590,358) && page == CONNECTIONS);
+  monitor_close();
+  page = DEVICE;
+}
+
+static void verify_neighbors(void) {
+  page = NEIGHBORS;
+  health_query.cursor = 0;
+  deliver("BEGIN\tneighbors");
+  deliver("M\tconnection\told\t—\ttcp\tLISTEN");
+  assert(!connection_count());
+  deliver("M\tneighbor\tfe80::4\t—\tIPv6\tINCOMPLETE\twlan0");
+  assert(querying && !count && connection_count() == 1);
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && showing_detail);
+  assert(!strcmp(monitor_copy_text(),"fe80::4\twlan0\t—\tINCOMPLETE"));
+  deliver("M\tneighbor\t192.0.2.5\t02:00:00:00:00:05\tIPv4\tSTALE\teth0");
+  deliver("END");
+  assert(!querying && health_query.done && count == 2);
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && !showing_detail && page == NEIGHBORS);
+  assert(monitor_key(KEY_DOWN,true,false,590,358) && health_query.cursor == 1);
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && showing_detail);
+  assert(!strcmp(detail.label,"192.0.2.5") && !strcmp(detail.limits[0],"eth0"));
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && page == NEIGHBORS);
   monitor_close();
   page = DEVICE;
 }
@@ -332,6 +433,157 @@ static void verify_live_connections(void) {
   close(listener);
 }
 
+static void verify_live_neighbors(void) {
+  page = NETWORK;
+  struct ControlRect entrance = neighbors_button(575);
+  monitor_tap(entrance.x+10,entrance.y+5,590,358);
+  assert(page == NEIGHBORS && querying);
+  for (int i = 0; i < 300 && !health_query.done; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(health_query.done && !*error && count == 2);
+  assert(monitor_key(KEY_LEFT,true,false,590,358) && connection_filter == 2);
+  for (int i = 0; i < 300 && !health_query.done; ++i) {
+    monitor_poll_health_reap();
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(health_query.done && !*error && count == 1);
+  show_connection(0);
+  assert(showing_detail && !strcmp(detail.label,"2001:db8::5") && !strcmp(detail.limits[0],"lo"));
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && !showing_detail);
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && page == NETWORK);
+  monitor_close();
+  page = DEVICE;
+}
+
+static void wait_for_account_query(void) {
+  for (int i = 0; i < 300 && (querying || monitor_fd() >= 0); ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll_health_reap();
+    monitor_poll();
+  }
+  assert(!querying && health_query.done && !*error);
+}
+
+static void verify_live_accounts(void) {
+  monitor_open_local_accounts();
+  assert(page == LOCAL_ACCOUNTS && querying && !account_groups);
+  wait_for_account_query();
+  int index = 0;
+  while (index < count && strcmp(rows[index].label,"agenticos")) ++index;
+  assert(index < count && !strcmp(rows[index].value,"1000"));
+  health_query.cursor = index;
+  assert(!strcmp(monitor_copy_text(),"agenticos"));
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && !strcmp(account_name,"agenticos"));
+  wait_for_account_query();
+  assert(count == 6 && !strcmp(rows[0].label,"uid") && !strcmp(rows[0].value,"1000"));
+  assert(!strcmp(rows[3].label,"shell") && !strcmp(rows[3].value,"/bin/sh"));
+  assert(!strcmp(rows[4].label,"primary_group") && !strcmp(rows[4].value,"agenticos (1000)"));
+  assert(!strcmp(rows[5].label,"supplementary_group") && !strcmp(rows[5].value,"lab (2200)"));
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && !*account_name);
+  wait_for_account_query();
+  assert(health_query.cursor == index);
+  struct ControlRect tab = account_kind(575,true);
+  monitor_tap(tab.x+8,tab.y+8,590,358);
+  assert(account_groups && querying);
+  wait_for_account_query();
+  index = 0;
+  while (index < count && strcmp(rows[index].label,"lab")) ++index;
+  assert(index < count && !strcmp(rows[index].value,"2200"));
+  open_account(index);
+  wait_for_account_query();
+  assert(count==4 && !strcmp(rows[1].label,"primary_member") && !strcmp(rows[1].value,"developer"));
+  assert(!strcmp(rows[2].label,"supplementary_member") && !strcmp(rows[2].value,"agenticos"));
+  assert(!strcmp(rows[3].label,"supplementary_member") && !strcmp(rows[3].value,"stale"));
+  assert(monitor_key(KEY_F5,true,false,590,358));
+  wait_for_account_query();
+  assert(!strcmp(account_name,"lab"));
+  monitor_close();
+  assert(!rows && !batch);
+  puts("本機使用者與群組的背景查詢、主要及附加成員、鍵盤、重新整理和返回通過。");
+}
+
+static void verify_live_schedules(void) {
+  enum { W = 900, H = 600 };
+  struct ListView navigation = source_list(H);
+  top_source = SCHEDULED_TASKS - navigation.rows + 1;
+  struct ControlRect entry = list_view_row(navigation,SCHEDULED_TASKS-top_source);
+  monitor_tap(entry.x+12,entry.y+10,W,H);
+  assert(page == SCHEDULED_TASKS && querying);
+  wait_for_account_query();
+  assert(health_query.limited);
+  struct IoPageLayout layout = io_layout(H);
+  int number = 0;
+  for (int i = 0; i < layout.end; ++i) {
+    if (strcmp(layout.records[i].key,"item")) continue;
+    if (!strcmp(layout.records[i].label,"agenticos-packages")) break;
+    ++number;
+  }
+  assert(number < layout.count);
+  health_query.cursor = number;
+  assert(monitor_key(KEY_ENTER,true,false,W,H));
+  layout = io_layout(H);
+  assert(layout.group && !strcmp(layout.group->label,"agenticos-packages"));
+  bool schedule = false, source = false, target = false;
+  for (int i = layout.begin; i < layout.end; ++i) {
+    const struct Row *r = &layout.records[i];
+    schedule |= !strcmp(r->key,"job_schedule") && !strcmp(r->value,"0 2 * * *");
+    source |= !strcmp(r->key,"job_source") && !strcmp(r->value,"/etc/crontab:1");
+    target |= !strcmp(r->key,"job_target") && !strcmp(r->value,"/etc/periodic/daily/agenticos-packages");
+  }
+  assert(schedule && source && target);
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && !*io_detail);
+  struct ControlRect box = schedule_search_box(W-15);
+  struct ControlRect search = schedule_search_submit(W-15);
+  assert(monitor_tap(box.x+10,box.y+10,W,H));
+  assert(monitor_search_editor());
+  strcpy(monitor_search_editor(),"NO-MATCH-AOS-FIXTURE");
+  monitor_tap(search.x+10,search.y+10,W,H);
+  assert(querying && !monitor_search_editor() && !io_layout(H).count);
+  monitor_find();
+  strcpy(monitor_search_editor(),"/etc/periodic/daily/agenticos-packages");
+  monitor_accept_search();
+  wait_for_account_query();
+  layout = io_layout(H);
+  assert(layout.count == 1 && !strcmp(layout.records[0].label,"agenticos-packages"));
+  assert(monitor_key(KEY_ENTER,true,false,W,H) && *io_detail);
+  monitor_find();
+  assert(!*io_detail && !strcmp(monitor_search_editor(),"/etc/periodic/daily/agenticos-packages"));
+  strcpy(monitor_search_editor(),"cancel this edit");
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H));
+  assert(!monitor_search_editor() && !strcmp(schedule_search.draft,schedule_search.applied));
+  assert(monitor_key(KEY_F5,true,false,W,H) && querying);
+  wait_for_account_query();
+  assert(io_layout(H).count == 1);
+  monitor_find();
+  strcpy(monitor_search_editor(),"NO-MATCH-AOS-FIXTURE");
+  monitor_accept_search();
+  wait_for_account_query();
+  assert(!io_layout(H).count && health_query.limited);
+  monitor_find();
+  memset(monitor_search_editor(),'a',257);
+  monitor_search_editor()[257] = 0;
+  monitor_accept_search();
+  for (int i = 0; i < 200 && (querying || stream >= 0); ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(!querying && !strcmp(error,"invalid_filter"));
+  struct ControlRect clear = schedule_search_clear(box);
+  monitor_tap(clear.x+10,clear.y+10,W,H);
+  wait_for_account_query();
+  assert(!*schedule_search.applied && !*schedule_search.draft && io_layout(H).count > 1);
+  monitor_close();
+  assert(!rows && !batch && stream < 0);
+  puts("排程工作側欄、鍵盤詳情、搜尋取代、重新整理、無結果、輸入驗證與清除均通過。");
+}
+
 static void verify_live_disk_capacity(void) {
   page = DISKS;
   start(false);
@@ -352,7 +604,7 @@ static void verify_live_disk_capacity(void) {
   assert(index < list.count);
   io_pick(&list,index);
   struct IoPageLayout root = io_layout(360);
-  assert(root.group && root.capacity && !strcmp(root.group->label,"/"));
+  assert(root.group && root.capacity && root.mount_mode && !strcmp(root.group->label,"/"));
   struct statvfs stats;
   assert(!statvfs("/",&stats));
   char total[32];
@@ -360,7 +612,9 @@ static void verify_live_disk_capacity(void) {
   if (inodes && inodes != UINT64_MAX) snprintf(total,sizeof total,"%" PRIu64,inodes);
   else snprintf(total,sizeof total,"—");
   assert(!strcmp(root.capacity->limits[2],total));
-  assert(root.count == root.end-root.begin+root.disk_fields+5);
+  const char *mode = stats.f_flag & ST_RDONLY ? "ro" : "rw";
+  assert(!strcmp(root.mount_mode->value,mode));
+  assert(root.count == root.end-root.begin+root.disk_fields+5+DISK_MOUNT_FIELDS);
   monitor_close();
   puts("磁碟詳情已由實際掛載點載入 inode 與空間讀值。");
 }
@@ -397,6 +651,20 @@ static void verify_services(void) {
   assert(!strcmp(monitor_copy_text(),"ERR\t內容只是日誌\n後半段\n"));
   deliver("L\t忽略完成後的資料");
   assert(!strstr(monitor_copy_text(),"忽略"));
+  struct ControlRect follow = log_live_button(900);
+  tap_services(follow.x+4,follow.y+4,900,600);
+  assert(service_log_open() && log_view.live && querying && monitor_copy_text());
+  deliver("READY");
+  assert(log_view.live && !querying);
+  deliver("A\tsshd 的新事件");
+  assert(strstr(monitor_copy_text(),"sshd 的新事件\n"));
+  assert(monitor_key(KEY_F6,true,false,900,600));
+  assert(!log_view.live && log_view.done && monitor_fd() < 0 && monitor_copy_text());
+  assert(monitor_key(KEY_F6,true,false,900,600));
+  assert(log_view.live && querying);
+  deliver("ERR\tpermission");
+  assert(!log_view.live && log_view.done && strstr(monitor_copy_text(),"sshd 的新事件"));
+  stop_reader();
   close_log_view();
   assert(!log_view.body && !log_view.open && selected_service());
   deliver("BEGIN");
@@ -450,6 +718,8 @@ static void verify_services(void) {
   assert(service_has_dependencies(selected_service()));
   assert(monitor_key(KEY_F6,true,false,900,600));
   assert(log_view.open && log_view.dependencies && !log_view.follow_latest);
+  tap_services(follow.x+4,follow.y+4,900,600);
+  assert(log_view.dependencies && !log_view.live);
   deliver("G\trequires");
   deliver("L\t  network");
   deliver("N");
@@ -530,6 +800,44 @@ static void verify_storage_health(void) {
   monitor_poll();
   assert(stream < 0 && !*error && health_query.done && !health_query.reader);
   monitor_close();
+}
+
+static void verify_live_block_devices(void) {
+  strcpy(selected,"local");
+  page = DISKS;
+  assert(monitor_key(KEY_F8,true,false,900,600) && page == BLOCK_DEVICES && querying);
+  for (int i = 0; i < 300 && querying; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(!querying && health_query.done && !*error);
+  struct IoPageLayout layout = io_layout(600);
+  int device = 0;
+  bool found = false;
+  for (int i = 0; i < layout.end; ++i) {
+    const struct Row *row = &layout.records[i];
+    if (strcmp(row->key,"item")) continue;
+    if (!strcmp(row->label,"vda2")) {
+      assert(!strcmp(row->state,"partition") && !strcmp(row->limits[0],"vda"));
+      found = true;
+      break;
+    }
+    ++device;
+  }
+  assert(found);
+  io_pick(&layout,device);
+  layout = io_layout(600);
+  assert(layout.group && !layout.actions && !strcmp(layout.group->label,"vda2"));
+  found = false;
+  for (int i = layout.begin; i < layout.end; ++i)
+    if (!strcmp(layout.records[i].key,"block_mount_count") && !strcmp(layout.records[i].value,"0"))
+      found = true;
+  assert(found);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*io_detail);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && page == DISKS);
+  monitor_close();
+  puts("磁碟裝置入口、未掛載分割區詳情與返回磁碟狀態通過。");
 }
 
 static void verify_kernel_logs(void) {
@@ -656,6 +964,48 @@ static void verify_system_logs(void) {
   }
 }
 
+static void verify_live_service_log(const char *id) {
+  page = SERVICES;
+  start(false);
+  snprintf(service_detail,sizeof service_detail,"%s",id);
+  request_log();
+  for (unsigned i = 0; i < 300 && !log_view.done; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  const char *snapshot = monitor_copy_text();
+  assert(snapshot && strstr(snapshot,"保留的服務快照") && !strstr(snapshot,"無關服務快照"));
+  assert(monitor_key(KEY_F6,true,false,575,375));
+  for (unsigned i = 0; i < 300 && querying; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(log_view.live && !querying);
+  FILE *messages = fopen("/run/agenticos-messages","a");
+  assert(messages && fprintf(messages,
+    "Dec  9 12:06:00 localhost sshd-helper[5]: 無關服務的即時事件\n"
+    "Dec  9 12:06:01 localhost sshd[7]: 此服務的即時事件\n") > 0 && !fclose(messages));
+  for (unsigned i = 0; i < 300 && !strstr(log_view.body,"此服務的即時事件"); ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  const char *body = monitor_copy_text();
+  assert(body && strstr(body,"保留的服務快照") && strstr(body,"此服務的即時事件") &&
+         !strstr(body,"無關服務的即時事件"));
+  monitor_visible = false;
+  monitor_poll();
+  assert(page_paused && log_view.live && monitor_fd() < 0);
+  monitor_visible = true;
+  monitor_poll();
+  assert(!page_paused && log_view.live && monitor_fd() >= 0);
+  monitor_session_locked();
+  assert(!log_view.open && !log_view.body && monitor_fd() < 0);
+  puts("服務日誌的實際快照、即時追蹤、服務篩選與視窗生命週期已驗證。");
+}
+
 static void verify_log_export(void) {
   const enum LocalPage pages[] = {KERNEL_LOGS,SERVICES,SYSTEM_LOGS};
   const char *const names[] = {"kernel.log","service.log","system.log"};
@@ -732,16 +1082,20 @@ static void verify_battery_health(void) {
   deliver("M\titem\tBAT0\t42%\t170\tok");
   deliver("M\tbattery_level\t\t42%\t");
   deliver("M\tbattery_maximum\t\t90.0%\t");
+  deliver("M\tbattery_time_to_empty\t\t1:30:00\t");
   assert(io_layout(600).count == 1 && querying);
   deliver("M\titem\tBAT1\t\t171\twarning");
   deliver("M\tbattery_maximum\t\t\t");
   deliver("M\tbattery_condition\t\tCold\t");
+  deliver("M\tbattery_time_to_full\t\t0:15:00\t");
   assert(monitor_key(KEY_DOWN,true,false,900,600));
   assert(monitor_key(KEY_ENTER,true,false,900,600));
   struct IoPageLayout layout = io_layout(600);
-  assert(layout.group && !strcmp(io_detail,"171") && layout.count == 2 && !layout.actions);
+  assert(layout.group && !strcmp(io_detail,"171") && layout.count == 3 && !layout.actions);
   assert(!strcmp(io_value(&layout.records[layout.begin]),"Unknown"));
   assert(!strcmp(io_value(&layout.records[layout.begin+1]),"Too cold"));
+  assert(!strcmp(io_label(layout.records[layout.begin+2].key),"Estimated time to full"));
+  assert(!strcmp(io_value(&layout.records[layout.begin+2]),"0:15:00"));
   assert(monitor_battery_status_label("Discharging") == T_discharging);
   deliver("END");
   assert(!querying && health_query.done);
@@ -749,9 +1103,11 @@ static void verify_battery_health(void) {
   assert(monitor_key(KEY_UP,true,false,900,600));
   assert(monitor_key(KEY_ENTER,true,false,900,600));
   layout = io_layout(600);
-  assert(layout.group && !strcmp(io_detail,"170") && layout.count == 2);
+  assert(layout.group && !strcmp(io_detail,"170") && layout.count == 3);
   assert(!strcmp(io_value(&layout.records[layout.begin]),"42%"));
   assert(!strcmp(io_value(&layout.records[layout.begin+1]),"90.0%"));
+  assert(!strcmp(io_label(layout.records[layout.begin+2].key),"Estimated runtime left"));
+  assert(!strcmp(io_value(&layout.records[layout.begin+2]),"1:30:00"));
   monitor_close();
 }
 
@@ -816,6 +1172,28 @@ static void verify_gpu_devices(void) {
   assert(!*io_detail && io_layout(600).count == 1);
   monitor_close();
   page = DEVICE;
+}
+
+static void verify_graphics_overview(void) {
+  page = DEVICE;
+  snprintf(selected,sizeof selected,"local");
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\t18\t%");
+  deliver("M\tmemory\tRAM\t33\t%");
+  assert(graphics_overview_index() == 1 && reading_count() == 3);
+  deliver("END");
+  test_graphics_name = "Radeon 8060S";
+  test_graphics_kind = GFX_DEVICE_INTEGRATED;
+  assert(!strcmp(graphics_overview_value(),"Radeon 8060S"));
+  test_graphics_name = "llvmpipe";
+  test_graphics_kind = GFX_DEVICE_CPU;
+  assert(!strcmp(graphics_overview_value(),"Unreported"));
+  test_graphics_name = NULL;
+  snprintf(selected,sizeof selected,"bmc");
+  assert(graphics_overview_index() == -1 && reading_count() == 2);
+  snprintf(selected,sizeof selected,"local");
+  monitor_close();
+  samples = 0;
 }
 
 static void verify_cpu_cores(void) {
@@ -890,6 +1268,65 @@ static void verify_memory_metrics(void) {
   monitor_close();
 }
 
+static void verify_swap_metrics(void) {
+  enum { W = 820, H = 320 };
+  const int right = W-15;
+  page = MEMORY;
+  struct ControlRect button = memory_swap_button(right);
+  monitor_tap(button.x+5,button.y+5,W,H);
+  assert(page == SWAP && !showing_detail);
+  stop_reader();
+  deliver("R\t0\tswap_capacity\t0\t0\t0");
+  deliver("END");
+  assert(!count);
+  deliver("BEGIN\tswap");
+  deliver("R\t0\tswap_capacity\t2\t32768\t65536");
+  deliver("R\t1\tswap_paging\t\t8192\t0\t\t17\t20");
+  deliver("R\t2\tswap_device\t/dev/zram0\t32768\t49152\tzram\t50\tlz4\t32768\t4096\t8192\t4.00");
+  char long_path[144], record[192];
+  memset(long_path,'a',118);
+  long_path[0] = '/';
+  strcpy(long_path+118,"測試 swap");
+  snprintf(record,sizeof record,"R\t3\tswap_device\t%s\t0\t16384\tfile\t-2",long_path);
+  receive_line(record);
+  assert(querying && !swap_devices());
+  deliver("END");
+  assert(!querying && swap_devices() == 2);
+  char amount[32];
+  swap_amount(amount,rows[1].value,true);
+  assert(!strcmp(amount,"8.00 KiB/s"));
+  swap_amount(amount,rows[1].unit,true);
+  assert(!strcmp(amount,"0 B/s"));
+  swap_amount(amount,"",true);
+  assert(!strcmp(amount,"—"));
+  struct ListView list = swap_list(right,H);
+  struct ControlRect item = list_view_row(list,0);
+  monitor_tap(item.x+item.w-23,item.y+14,W,H);
+  assert(showing_detail && swap_detail_rows() == 9 && !strcmp(detail.limits[4],"8192"));
+  struct ScrollBar bar = swap_bar(right,H);
+  assert(bar.last > 0);
+  assert(monitor_key(KEY_END,true,false,W,H) && (size_t)io_top == bar.last);
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && page == SWAP && !showing_detail);
+  open_swap_detail(1);
+  assert(showing_detail && swap_detail_rows() == 4 && !strcmp(detail.limits[0],"-2"));
+  assert(strlen(detail.label) == 118);
+  struct ControlRect back = control_detail_back(CONTENT_X);
+  monitor_tap(back.x+4,back.y+4,W,H);
+  assert(!showing_detail);
+  deliver("BEGIN\tswap");
+  deliver("R\t0\tswap_capacity\t1\t1\t2");
+  deliver("END");
+  assert(!querying && swap_devices() == 2 && *error);
+  deliver("BEGIN\tswap");
+  deliver("R\t0\tswap_capacity\t0\t0\t0");
+  deliver("R\t1\tswap_paging\t\t\t");
+  deliver("END");
+  assert(!*error && count == 2 && !swap_devices());
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && page == MEMORY);
+  monitor_close();
+  puts("交換空間的頁面切換、快照保留、zram 詳情、速率與空狀態通過。");
+}
+
 static void verify_pressure_metrics(void) {
   page = PRESSURE;
   samples = count = 0;
@@ -946,14 +1383,36 @@ static void verify_boot_timing(void) {
   assert(!querying && view_count() == 3 && reading_list(850,360).area.y == 55);
   assert(!strcmp(reading_label(&view_rows()[1]),"Boot to first desktop frame"));
   assert(!strcmp(view_rows()[2].value,"software"));
+  deliver("BEGIN\tboot");
+  deliver("B\t900\t1440\t320\t320");
+  deliver("R\t0\tboot_uptime\tUptime\t00:02:08\t");
+  deliver("R\t1\tboot_first\tFirst frame\t132.320\ts");
+  assert(!boot_runs.latest.measured);
+  deliver("END");
+  assert(boot_runs.earliest.first==900 && boot_runs.earliest.vulkan==1440);
+  assert(boot_runs.latest.first==320 && boot_runs.latest.accelerated);
+  assert(!strcmp(reading_label(&view_rows()[1]),"Boot to current desktop frame"));
+  assert(reading_list(850,360).area.y==181 && reading_list(CONTENT_X+150,360).area.y==55);
   deliver("BEGIN");
   deliver("R\t0\tcpu\tCPU\t25.0\t%");
   deliver("END");
-  assert(!receiving && !querying && *error && view_count() == 3);
+  assert(!receiving && !querying && *error && view_count() == 2 && boot_runs.earliest.measured);
+  deliver("BEGIN\tboot");
+  deliver("B\t900\t800\t320\t320");
+  deliver("R\t0\tboot_uptime\tUptime\t00:02:09\t");
+  deliver("END");
+  assert(!boot_runs.latest.measured && !*error && list_y(850)==55);
+  deliver("BEGIN\tboot");
+  deliver("B\t-\t-\t0\t-");
+  deliver("R\t0\tboot_uptime\tUptime\t00:02:09\t");
+  deliver("END");
+  assert(boot_runs.latest.measured && !boot_runs.latest.accelerated && !boot_runs.earliest.measured);
+  assert(list_y(850)==147);
   deliver("BEGIN\tboot");
   deliver("R\t0\tboot_uptime\tUptime\t00:02:10\t");
   deliver("END");
   assert(!*error && view_count() == 1 && !strcmp(view_rows()[0].value,"00:02:10"));
+  assert(!boot_runs.latest.measured && list_y(850)==55);
   monitor_close();
   page = DEVICE;
 }
@@ -1014,9 +1473,18 @@ static void verify_remote_snapshots(void) {
 }
 
 int main(void) {
+  if (getenv("AOS_SCHEDULED_TASKS_LIVE")) {
+    verify_live_schedules();
+    return 0;
+  }
+  if (getenv("AOS_BLOCK_DEVICES_LIVE")) {
+    verify_live_block_devices();
+    return 0;
+  }
   verify_resource_stream();
   verify_location_stream();
   verify_gpu_devices();
+  verify_graphics_overview();
   verify_cpu_cores();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
@@ -1118,9 +1586,10 @@ int main(void) {
   deliver("END");
   tap_io(350, 105, 900, 600);
   assert(!strcmp(io_detail, "32") && io_layout(600).count == 1);
-  assert(!io_layout(600).actions && !io_layout(600).capacity);
+  assert(!io_layout(600).actions && !io_layout(600).capacity && !io_layout(600).mount_mode);
   deliver("BEGIN");
   deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00");
+  deliver("M\taccess\t\tro\t\tmount_policy\tro\trw\tshared+slave");
   deliver("M\tsize\t\t16 GiB\t\tcapacity\t9 GiB\t1 GiB\t42\t42\t0");
   deliver("M\tavail\t\t8 GiB\t");
   assert(io_layout(600).group);
@@ -1131,7 +1600,11 @@ int main(void) {
   tap_io(350, 105, 900, 600);
   assert(!strcmp(io_detail,"44") && io_layout(600).actions);
   struct IoPageLayout disk = io_layout(360);
-  assert(disk.disk_fields == 6 && disk.count == 13 && disk.visible < disk.count);
+  assert(disk.disk_fields == 6 && disk.count == 17 && disk.visible < disk.count);
+  assert(disk.mount_mode && !strcmp(io_value(disk.mount_mode),"Read only"));
+  assert(!strcmp(disk_access_mode(disk.mount_mode->limits[0]),"Read only"));
+  assert(!strcmp(disk_access_mode(disk.mount_mode->limits[1]),"Read / write"));
+  assert(!strcmp(disk_mount_propagation(disk.mount_mode->limits[2]),"Shared and receives upstream changes"));
   assert(disk.capacity && !strcmp(disk.capacity->value,"16 GiB") &&
          !strcmp(disk.capacity->limits[1],"1 GiB") && !strcmp(disk.capacity->limits[4],"0"));
   assert(!strcmp(disk.group->limits[0],"75.00%") && !strcmp(disk.group->limits[3],"2.50"));
@@ -1150,18 +1623,26 @@ int main(void) {
   verify_services();
   verify_kernel_logs();
   verify_system_logs();
+  const char *service_log_id = getenv("AOS_SERVICE_LOG_SMOKE_ID");
+  if (service_log_id) verify_live_service_log(service_log_id);
   verify_log_export();
   verify_storage_health();
   verify_battery_health();
   verify_thermal_page();
   verify_memory_metrics();
+  verify_swap_metrics();
   verify_pressure_metrics();
   verify_boot_timing();
   verify_top_io_stream();
+  verify_interrupts();
+  verify_inference_gpu_target();
   verify_connections();
+  verify_neighbors();
   verify_remote_snapshots();
   if (getenv("AOS_CONNECTIONS_LIVE")) verify_live_connections();
+  if (getenv("AOS_NEIGHBORS_LIVE")) verify_live_neighbors();
   if (getenv("AOS_DISK_CAPACITY_LIVE")) verify_live_disk_capacity();
   if (getenv("AOS_PRESSURE_LIVE")) verify_live_pressure();
+  if (getenv("AOS_ACCOUNTS_LIVE")) verify_live_accounts();
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
 }

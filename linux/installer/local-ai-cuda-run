@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+# NVIDIA 驅動函式庫由主機管理，CUDA 套件提供對應的 glibc 與 CUDA 執行函式庫。
+driver=/opt/agenticos/local-ai/nvidia/lib
+cd "$base"
+unset GGML_BACKEND_PATH
+exec "$base/loader" --library-path "$base/lib:$driver" "$base/llama-server" "$@"

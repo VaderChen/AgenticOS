@@ -5,10 +5,11 @@
 #include <string.h>
 
 #ifdef __APPLE__
-__asm__(".section __TEXT,__const\n.globl _boot_art\n_boot_art: .incbin \"build/boot-art.bin\"\n");
+__asm__(".section __TEXT,__const\n.globl _boot_art, _boot_art_end\n_boot_art: .incbin "
+        "\"build/boot-art.bin\"\n_boot_art_end:\n");
 #else
-__asm__(".pushsection .rodata\n.global boot_art\nboot_art: .incbin "
-        "\"build/boot-art.bin\"\n.popsection");
+__asm__(".pushsection .rodata\n.global boot_art, boot_art_end\nboot_art: .incbin "
+        "\"build/boot-art.bin\"\nboot_art_end:\n.popsection");
 #endif
 static unsigned presents;
 static void present(void) { presents++; }

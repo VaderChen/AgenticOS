@@ -13,11 +13,13 @@ struct DamageHistory {
 struct LayerUpdate {
   uint64_t base_revision;
   unsigned first, end;
+  /* 呼叫端已把變動來源投影到 source 的邏輯桌面矩形。 */
+  bool projected;
 };
 struct LayerRow {
   unsigned left, right, first_index;
-  /* 圖層索引只有 24 位元，在同一個字內記錄是否連續。 */
-  unsigned end_index : 31, sequential : 1;
+  /* 圖層索引只有 24 位元。縮放可能重複或跳過索引，仍可維持由小到大。 */
+  unsigned end_index : 30, sequential : 1, ordered : 1;
 };
 struct Region {
   unsigned x, y, w, h;
@@ -28,17 +30,32 @@ struct DamageRegions {
   struct Region areas[GFX_DAMAGE_MAX_REGIONS];
 };
 /* 批次共享資料以面板矩形清單開始，後接各區塊的來源及輸出。 */
-enum { GFX_BATCH_ALIGNMENT = 256, GFX_BATCH_MAX_BYTES = 256 * 1024 };
+enum { GFX_BATCH_ALIGNMENT = 256, GFX_BATCH_MAX_BYTES = 256 * 1024,
+       GFX_LARGE_BATCH_MAX_BYTES = 512 * 1024 };
+_Static_assert(GFX_DAMAGE_MAX_REGIONS * (sizeof(struct Region) + sizeof(uint32_t)) <=
+               GFX_BATCH_ALIGNMENT, "批次標頭須保留相同的來源起點");
+static inline size_t graphics_batch_align(size_t bytes) {
+  return (bytes + GFX_BATCH_ALIGNMENT - 1) & ~(size_t)(GFX_BATCH_ALIGNMENT - 1);
+}
 struct BatchTile {
   struct Region source;
-  size_t input_offset, output_offset;
+  /* Vulkan 以 32 位元儲存每個像素，共享輸出依面板格式配置。 */
+  size_t input_offset, output_offset, gpu_output_offset;
+  unsigned edges;
 };
 struct BatchLayout {
   struct BatchTile tiles[GFX_DAMAGE_MAX_REGIONS];
-  size_t input_bytes, output_bytes;
+  size_t input_bytes, output_bytes, gpu_output_bytes;
+  unsigned source_copies;
 };
 bool graphics_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
-                           struct BatchLayout *);
+                           size_t limit, struct BatchLayout *);
+bool graphics_batch_edge_layout(const struct FrameSpec *, const struct Region *, unsigned count,
+                                const uint32_t *edge_counts, size_t limit, struct BatchLayout *);
+bool graphics_batch_shared_layout(const struct FrameSpec *, const struct Region *, unsigned count,
+                                  size_t limit, struct BatchLayout *);
+/* 對已驗證且無輪廓資料的批次共用來源。沒有可用的合併時保留原配置。 */
+bool graphics_batch_share_sources(struct BatchLayout *, unsigned count, size_t limit);
 struct Region graphics_bounds(struct Region a, struct Region b);
 /* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
 void graphics_add_region(struct DamageRegions *, struct Region);
@@ -62,6 +79,12 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *, const st
                                                 const uint32_t *pixels, const uint32_t *layer,
                                                 struct DamageRegions *, const struct DamageRegions *,
                                                 uint64_t layer_revision, struct LayerUpdate);
+/* 同步完整畫格的來源歷史，回傳整個面板範圍。 */
+struct Region graphics_damage_refresh(struct DamageHistory *, const struct FrameSpec *,
+                                       const uint32_t *pixels, const uint32_t *layer,
+                                       uint64_t layer_revision, struct LayerUpdate);
 /* 回傳剛完成變更比對的來源列，供同一畫格的傳輸使用。 */
 const struct LayerRow *graphics_layer_rows(const struct DamageHistory *, const struct FrameSpec *);
 struct Region graphics_orb_damage(struct DamageHistory *, const struct FrameSpec *);
+/* 畫布位置不變的光球動畫可與其他局部更新分開投影。 */
+struct Region graphics_orb_overlay_damage(struct DamageHistory *, const struct FrameSpec *);

@@ -24,6 +24,7 @@ pub(crate) enum LocalReport {
     Plan,
     Conversation,
     ToolResult,
+    ToolAudit,
 }
 
 impl LocalReport {
@@ -32,6 +33,7 @@ impl LocalReport {
             Self::Plan => "Plan",
             Self::Conversation => "Conversation",
             Self::ToolResult => "Tool Result",
+            Self::ToolAudit => "Tool Audit",
         }
     }
     fn option(self) -> &'static str {
@@ -39,12 +41,13 @@ impl LocalReport {
             Self::Plan => "--plan-report-save",
             Self::Conversation => "--conversation-export-save",
             Self::ToolResult => "--tool-result-export-save",
+            Self::ToolAudit => "--tool-audit-export-save",
         }
     }
     fn identifier(self, id: &str) -> Result<String> {
         match self {
             Self::Plan => Ok(Uuid::parse_str(id)?.simple().to_string()),
-            Self::Conversation | Self::ToolResult => {
+            Self::Conversation | Self::ToolResult | Self::ToolAudit => {
                 ensure!(
                     !id.is_empty()
                         && id.len() <= 23
@@ -60,7 +63,7 @@ impl LocalReport {
     fn extension(self) -> &'static str {
         match self {
             Self::Plan | Self::Conversation => "md",
-            Self::ToolResult => "json",
+            Self::ToolResult | Self::ToolAudit => "json",
         }
     }
 }
@@ -206,6 +209,9 @@ pub fn save_conversation_from_stdin(id: &str) -> Result<()> {
 }
 pub fn save_tool_result_from_stdin(id: &str) -> Result<()> {
     save_report_from_stdin(LocalReport::ToolResult, id)
+}
+pub fn save_tool_audit_from_stdin(id: &str) -> Result<()> {
+    save_report_from_stdin(LocalReport::ToolAudit, id)
 }
 
 pub fn save_memory_backup_from_stdin() -> Result<()> {

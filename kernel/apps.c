@@ -294,6 +294,13 @@ void app_pin_selected(void) {
         shell_dock_pin_request(packages[index].id);
 #endif
 }
+#ifdef AGENTICOS_LINUX
+void app_move_dock_selected(int direction) {
+    int index = package_index(selected);
+    if (!running && index >= 0 && index < n_packages && packages[index].installed)
+        shell_dock_shift(packages[index].id,direction);
+}
+#endif
 static void app_status(int x, int y, int right, const char *status) {
 #ifdef AGENTICOS_LINUX
     if ((!running && (catalog.pending || search.due)) || desktop_waiting("FILWZY\x18\x0f")) {

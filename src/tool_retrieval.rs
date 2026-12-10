@@ -56,6 +56,8 @@ fn aliases(name: &str) -> &'static str {
         "calculate" => "計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
         "plan_status" => "計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress",
+        "search_plans" => "搜尋計畫|找背景任務|哪些計畫等待回覆|找待處理的計畫|search plans|find background tasks|plans waiting for an answer|計画を探す|계획 검색",
+        "plan_evidence" => "計畫證據|背景任務讀值|背景計畫原始輸出|查計畫證據參照|plan evidence|background task evidence|background plan output|計画の証拠|계획 근거",
         "current_identity" => {
             "執行身分 執行身份 使用者身分 使用者身份 目前使用者 目前帳號 有效使用者 所屬群組 主要群組 補充群組 群組成員 身分識別 id uid gid euid egid groups whoami identity"
         }
@@ -94,6 +96,9 @@ fn aliases(name: &str) -> &'static str {
         "disk_latency" => {
             "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
         }
+        "block_device_topology" => {
+            "磁碟分割區 未掛載分割區 上層磁碟 邏輯磁區 實體磁區 底層裝置 區塊裝置拓樸 磁碟拓樸 disk partition topology block device parent backing devices unmounted partition sector size パーティション 파티션"
+        }
         "storage_health" => {
             "磁碟健康 磁碟壽命 儲存健康 儲存壽命 SSD磨耗 NVMe健康 NVMe磨耗 eMMC磨耗 eMMC壽命 SATA 硬碟健康 SAS 磁碟健康 USB 外接硬碟 SMART 待重配置磁區 重配置磁區 媒體錯誤 剩餘備援區 磁碟老化 nvme smart-log smartctl sata disk health ssd wear endurance pre_eol_info life_time ストレージ寿命 저장장치수명"
         }
@@ -128,6 +133,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_text_search" => "本機檔案 主機檔案 檔案內容搜尋 文字內容 搜尋文件 行號 host text search local file content grep",
         "host_pattern_search" => "正規表示式 區分大小寫 擴充文字搜尋 檔案內容 regular expression regex case sensitive content grep|本機檔案正規表示式搜尋|區分大小寫找檔案內容|regex search files|正規表現でファイル検索|정규 표현식 파일 검색",
+        "host_filtered_text_search" => "檔案內容副檔名 篩選檔案後搜尋內容 限定檔案類型搜尋文字 限定深度文字搜尋 文字內容加檔案條件 search text by file extension filtered text search text with file filters grep with criteria|限定副檔名搜尋檔案內容|篩選檔案後搜尋內容|find text only in log files|search text with file filters|拡張子で絞り込みテキスト検索|확장자로 필터링하여 내용 검색",
         "host_name_search" => "搜尋檔名 尋找檔名 按檔名找檔案 本機檔案名稱 本機資料夾名稱 本機目錄 快速搜尋 個人資料夾 find local filename search file names find directories quick launch home folder",
         "host_filtered_search" => "副檔名 檔案類型 條件搜尋 檔名篩選 搜尋深度 檔案大小 修改日期 filename extension file type size modified date xdev maxdepth|按副檔名搜尋|依副檔名找檔案|只在同一掛載搜尋|按檔案大小搜尋|依修改日期找檔案|search files by size|search by modification date|limit file search depth|filter files by extension|拡張子で検索|확장자로 파일 검색",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",
@@ -154,6 +160,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "service_logs" => {
             "查服務日誌 系統服務日誌 服務日誌 服務記錄 sshd日誌 服務錯誤日誌 journalctl syslog logread service logs"
+        }
+        "scheduled_tasks" => {
+            "排程工作 系統排程 定時工作 定期維護 週期性工作 cron crontab systemd timers タスクスケジューラ 예약 작업|列出排程工作|查下次定時備份|list scheduled tasks|list cron jobs"
         }
         "system_logs" => {
             "跨服務查閱系統日誌 系統事件紀錄 系統日誌 搜尋系統記錄 system logs across services system event viewer system-wide log messages システムログ 시스템 로그"
@@ -187,6 +196,10 @@ fn aliases(name: &str) -> &'static str {
         "host_archive_list" => {
             "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
         }
+        "host_table_preview" => "CSV 表格預覽 TSV 表格預覽 讀取 CSV 表頭 表格欄位|preview csv table|preview tsv rows|read csv cells|CSV テーブルのプレビュー|CSV 표 미리 보기",
+        "host_archive_verify" => {
+            "驗證封存檔 驗證壓縮檔完整性 檢查壓縮檔損毀 測試壓縮檔 CRC 校驗 ZIP TAR TGZ unzip -t gzip -t verify archive integrity test damaged archive archive checksum アーカイブの検証 압축 파일 무결성 검사"
+        }
         "host_font_info" => {
             "查字型檔資訊 字型名稱 字型樣式 TTF OTF TTC 字型集合 字形數量 字體資料 font file information font metadata inspect typeface fc-scan フォント情報 글꼴 정보"
         }
@@ -201,6 +214,8 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
         "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
+        "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|go to line in file|open file at line|show this line in editor",
+        "desktop_text_position" => "文字編輯器游標位置 目前行號與欄號 編集カーソル位置 편집기 커서 위치|editor cursor position|current line and column|verify editor location",
         "host_tag_search" => {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
@@ -211,7 +226,7 @@ fn aliases(name: &str) -> &'static str {
             "資料夾差異 比較資料夾 比較目錄 比對兩個資料夾 目錄比較 遞迴比較 compare directories folders recursive diff diff -qr フォルダー比較 폴더 비교"
         }
         "desktop_display" => {
-            "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 framebuffer compositor display resolution GPU rendering backend desktop display rotation 画面解像度 디스플레이 해상도"
+            "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 畫格傳輸量 重繪像素 更新區域 Vulkan 請求 framebuffer compositor display resolution GPU rendering backend desktop display rotation|compositor transfer bytes|updated pixels|Vulkan frame work|画面解像度|ディスプレイの描画範囲|디스플레이 해상도|다시 그린 픽셀"
         }
         "desktop_device_levels" => {
             "音量與亮度 目前音量 目前的音量 螢幕亮度 目前亮度 背光亮度 喇叭音量 是否靜音 靜音狀態 音量百分比 亮度百分比 音量と画面の明るさ 볼륨과 화면 밝기|volume and brightness|current volume|screen brightness|muted"
@@ -219,12 +234,25 @@ fn aliases(name: &str) -> &'static str {
         "desktop_mouse_settings" => {
             "滑鼠設定 滑鼠靈敏度 指標速度 游標速度 自然捲動 滾輪方向 マウス設定 ポインタ速度 마우스 설정 포인터 속도|mouse settings|pointer speed|mouse sensitivity|natural scrolling|scroll wheel direction"
         }
+        "desktop_mouse_keys" => "滑鼠鍵 鍵盤指標 鍵盤控制游標 輔助使用指標 數字鍵盤移動滑鼠 マウスキー 마우스 키|mouse keys|move the mouse with the keyboard|keyboard pointer control|is Mouse Keys enabled|查詢滑鼠鍵是否開啟",
+        "desktop_dock" => {
+            "Dock 釘選|Dock 捷徑順序|Dock 固定的程式|Dock 程式排列|pinned dock apps|dock app order|list dock shortcuts|Dock の固定アプリ|Dock に追加したアプリ|Dock 고정 앱|Dock 앱 순서"
+        }
+        "desktop_startup_apps" => {
+            "啟動應用程式|登入項目|查開機自動開啟哪些程式|startup apps|login items|show apps enabled at startup|ログイン項目|起動時のアプリ|시작 앱|로그인 시 실행"
+        }
+        "system_update_history" => {
+            "更新紀錄|軟體更新記錄|系統更新紀錄|OTA 歷史|查上次系統更新結果|system update history|OTA history|previous updates|ソフトウェア更新履歴|업데이트 기록"
+        }
         "desktop_key_repeat" => "鍵盤重複 按鍵重複 長按重複打字 按鍵重複延遲 重複速率 キーリピート 키 반복|keyboard repeat|key repeat delay|repeat rate|hold key repeat",
         "desktop_language_settings" => {
             "語言與輸入設定 目前使用的輸入法 目前輸入法 系統語言 語音辨識語言 朗讀語言 朗讀語速 播報語速 語音是否跟隨系統 現在的語音設定 言語と入力設定 언어 및 입력 설정|language and input settings|active input method|speech recognition language|speaking rate"
         }
         "display_color_filter" => {
             "色彩濾鏡 灰階反相 色彩反相 螢幕變成黑白 黑白畫面 灰階模式 display color filter inverted color invert grayscale black and white screen カラーフィルタ グレイスケール 화면 색상 필터 회색조 색 반전"
+        }
+        "display_night_light" => {
+            "夜間暖色 色溫 排程暖色 夜覽 ナイトライト 色温度 야간 모드 색온도|夜間暖色排程|night light schedule|night shift schedule|ナイトライトのスケジュール|야간 모드 일정"
         }
         "display_motion" => {
             "減少動態效果 減少動畫 動態效果設定 靜態光球 暫停等待動畫 reduce motion motion effects desktop animation 動きを減らす 동작 줄이기"
@@ -244,6 +272,9 @@ fn aliases(name: &str) -> &'static str {
         "desktop_alarms" => {
             "鬧鐘 清單 已設定鬧鐘 下次響鈴 何時響鈴 喚醒提醒 稍後提醒 每週鬧鐘 定時提醒 アラームの一覧 다음 알람|clock alarms|list alarms|next alarm|snoozed alarms"
         }
+        "desktop_world_clocks" => "世界時鐘清單 已儲存的世界時鐘 常用時區 世界時計の一覧 세계 시계 목록|list world clocks|saved time zones|my world clocks",
+        "world_time" => "當地時間 城市現在時間 當地日期 另一個城市幾點 世界時間 都市の現在時刻 현지 시간|current time in a city|local time in another city|time by time zone",
+        "find_world_time_zones" => "搜尋時區 查找城市時區 IANA 時區名 タイムゾーン検索 시간대 검색|search time zones|find a city time zone|IANA zone identifier",
         "desktop_windows" => {
             "視窗清單 開啟的對話框 已開啟的設定視窗 列出所有視窗 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 open dialog settings windows pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
         }
@@ -254,8 +285,10 @@ fn aliases(name: &str) -> &'static str {
         "find_keyboard_shortcuts" => "鍵盤快捷鍵 鍵盤快速鍵 按鍵組合 ショートカット 단축키|keyboard shortcuts|key combinations|hotkeys|what key opens",
         "recent_files" => "最近開啟的檔案 最近使用的文件 最近打開的文件 剛開過的檔案 最近開いたファイル 최근에 연 파일|recent files|recently opened documents|recently opened files|what file did I open",
         "terminal_tabs" => "終端機分頁 分頁名稱 終端機標籤 終端機窗格 終端機頁籤 터미널탭 ターミナルのタブ|terminal tabs|terminal panes",
+        "terminal_reopen_status" => "能否重新開啟終端機分頁 最近關閉的終端機分頁 終端機分頁復原 終端機分頁還原 최근 닫은 터미널 탭 閉じたターミナルのタブ|recently closed terminal tabs|can reopen terminal tabs",
         "terminal_layout" => "已儲存的終端機配置 終端機版面配置 保存的終端機分頁窗格 終端機窗格排列 ターミナルの保存済みレイアウト 터미널 저장 레이아웃|saved terminal layout|terminal pane arrangement|terminal window group",
         "file_manager_tabs" => "檔案管理員分頁 檔案總管分頁 檔案分頁 開著的資料夾 開著哪些資料夾 已開啟的資料夾 瀏覽中的資料夾 파일관리자탭 ファイルマネージャーのタブ|file manager tabs|file explorer tabs|currently open folders|folders are open|folders am i browsing",
+        "saved_file_layout" => "已儲存的檔案分頁配置 檔案總管保存的分頁組合 ファイルの保存済みタブ配置 저장된 파일 탭 레이아웃|saved file manager tab arrangement|saved file tab layout",
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
         }
@@ -312,6 +345,9 @@ fn aliases(name: &str) -> &'static str {
         "directory_file_types" => {
             "檔案類型占用空間 檔案類型用量 依副檔名分類 磁碟空間分類 依檔案類型統計 ファイルの種類別使用量 파일 유형별 사용량|disk usage by file type|storage breakdown by file type|allocated bytes by category"
         }
+        "directory_duplicate_files" => {
+            "重複檔案 相同內容的副本 搜尋重複文件 重複副本 同內容檔案 重複ファイル 중복 파일|find duplicate files|find identical files|duplicate content in a folder"
+        }
         "mounted_volumes" => {
             "掛載位置 磁碟區 外接磁碟 外接硬碟 網路磁碟 網路磁碟機 已掛載磁碟 mounted volume external disk network drive SMB NFS マウント場所 네트워크드라이브"
         }
@@ -322,7 +358,7 @@ fn aliases(name: &str) -> &'static str {
             "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
-        "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time timing first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간|desktop startup|system startup|startup time",
+        "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time timing first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간|比較重啟桌面耗時|首次桌面啟動|desktop startup|system startup|startup time|compare desktop restart times|first desktop startup",
         "clock_status" => {
             "時鐘同步 校時狀態 網路校時 時鐘偏移 時間誤差 時鐘飄移 時鐘漂移 時鐘來源 系統時間不準 clock synchronization clock drift clock offset NTP time sync clocksource adjtimex sta_unsync time_error 時刻同期 시간동기화"
         }
@@ -336,7 +372,9 @@ fn aliases(name: &str) -> &'static str {
             "記憶體狀態 記憶體用量 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
         }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
-        "battery_health" => "電池健康 電池壽命 最大容量 充滿時容量 設計容量 循環次數 battery health wear maximum capacity cycle count",
+        "power_profile" => "電源模式 電源方案 省電模式 效能模式 平衡模式 韌體電源策略 CPU 調頻策略 power profile power mode energy mode CPU frequency governor platform profile|查詢當前電源模式|目前 CPU 調頻策略是什麼|which power profile is active|電源モード|省電力モード|전원 모드|절전 모드",
+        "audio_devices" => "音訊裝置 音效裝置 輸入裝置 輸出裝置 收音裝置 聲卡 麥克風 喇叭 ALSA sound card audio input output playback capture endpoint|列出目前可用的音訊裝置|list audio inputs and outputs|オーディオ入出力機器|오디오 입출력 장치",
+        "battery_health" => "電池健康 電池壽命 最大容量 充滿時容量 設計容量 循環次數 剩餘續航 還能用多久 充滿時間 バッテリー 残り使用時間 満充電 배터리 남은 사용 시간 완전 충전 battery health wear maximum capacity cycle count runtime left time to empty time to full charging time",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",
         "pgrep" => {
@@ -348,7 +386,12 @@ fn aliases(name: &str) -> &'static str {
         "process_open_files" => {
             "程序開啟的檔案 程序開啟的文件 行程開啟的檔案 開啟哪些檔案 開啟的檔案描述元 程序描述元 lsof lsfd descriptors handles"
         }
+        "process_file_descriptor" => {
+            "檔案描述元詳情 描述元旗標 檔案位移 讀寫模式 FD資訊 ファイル記述子の詳細 파일 디스크립터 정보|file descriptor details|file descriptor flags|fdinfo|open file offset"
+        }
         "file_users" => "誰開了這個檔案 哪個程序正在使用這個檔案 哪個程式佔用檔案 誰占用檔案 檔案使用中的程序 使用資料夾的程序 鎖住檔案的程序 使用中のファイル 파일을 사용 중인 프로세스|what process is using this file|who has this file open|file locksmith|fuser by path|find file users|file in use",
+        "volume_users" => "誰在使用磁碟區 磁碟忙碌 無法卸載 哪個程序占用掛載點 退出磁碟時的使用者|processes using volume|busy mount|cannot unmount|fuser -m",
+        "resolve_network_location" => "開啟網路資料夾|網路共用路徑|UNC 路徑|SMB 掛載位置|NFS 掛載位置|resolve mounted share|open smb folder|open nfs folder|Windows UNC path|共有フォルダのマウント場所|공유 폴더 마운트 위치",
         "process_locations" => {
             "程序執行檔路徑 行程執行檔路徑 程序工作目錄 行程工作目錄 執行檔位置 工作目錄 目前目錄 調查程序從哪裡啟動 process executable path binary location current working directory proc exe cwd"
         }
@@ -370,8 +413,12 @@ fn aliases(name: &str) -> &'static str {
         "process_identity" => {
             "程序執行身分 程序有效UID 程序有效使用者 程序權限 行程權限 程序沙箱 沙箱狀態 程序補充群組 程序能力遮罩 有效能力 process credentials effective UID GID supplementary groups capability getpcaps capeff nonewprivs seccomp seccomp_filters"
         }
+        "local_accounts" => "本機使用者與群組 本機帳號清單 附加群組 主要群組 群組成員 ローカルユーザーとグループ 로컬 사용자 및 그룹|local users and groups|local group membership|local user inventory",
         "process_cgroups" => {
             "程序所屬控制群組 行程所屬控制群組 程序控制群組 程序cgroup 程序資源群組 程序cgroup階層 cgroup membership control group hierarchy proc pid cgroup"
+        }
+        "process_cgroup_limits" => {
+            "程序控制群組限制 群組資源限額 程序群組cpu額度 程序群組cpu限額 所在群組的cpu額度 cgroup資源限制 cpu與記憶體上限 cpu額度與記憶體上限 プロセスのcgroup制限 cpu割り当てとメモリ上限 프로세스제어그룹한도 cpu할당량과메모리한도 process pid cgroup quota|process cgroup limits|cpu quota for a specific pid|cgroup cpu quota for this process|cgroup cpu and memory limits"
         }
         "pidstat" => {
             "程序切換率 執行緒切換 自願切換 非自願切換 上下文切換 排程切換 每秒切換 每秒缺頁 缺頁率 程序取樣 thread context switches voluntary involuntary per-process io i/o fault faults rate rates"
@@ -394,8 +441,11 @@ fn aliases(name: &str) -> &'static str {
         "process_memory" => {
             "程序記憶體分類 行程記憶體分類 記憶體分類 記憶體分攤 私有髒頁 共享髒頁 私有頁 共享頁 匿名記憶體 分攤記憶體 pss smaps rollup dirty breakdown"
         }
+        "process_memory_maps" => {
+            "記憶體映射 記憶體對映 虛擬位址區段 程序映射 行程映射 映射檔案 記憶體映射來源 pmap vmmap virtual memory map mapping mappings process memory ranges メモリマッピング 메모리 매핑"
+        }
         "process_gpu" => {
-            "程序GPU 行程GPU 程序顯示卡 程序顯卡 GPU用量 顯示卡使用率 顯卡使用率 顯示記憶體 顯存 每程序GPU 程序顯存 硬體加速 繪圖引擎 Vulkan GPU engine process gpu per-process vram drm fdinfo kgsl hardware acceleration graphics engine"
+            "程序GPU 行程GPU 程序顯示卡 程序顯卡 GPU用量 顯示卡使用率 顯卡使用率 顯示記憶體 顯存 每程序GPU 程序顯存 硬體加速 繪圖引擎 Vulkan CUDA NVIDIA 運算記憶體 GPU engine process gpu per-process vram drm fdinfo kgsl hardware acceleration graphics engine"
         }
         "gpu_status" => {
             "整機 GPU 主機 GPU 顯示卡清單 GPU 裝置 顯示卡型號 顯卡使用率 VRAM 顯存用量 GPU 溫度 顯示卡時脈 host GPU adapters system graphics cards device utilization dedicated memory VRAM GTT GPU temperature graphics driver GPU全体 그래픽 카드 목록"
@@ -420,6 +470,10 @@ fn aliases(name: &str) -> &'static str {
         "host_file_stat" => {
             "檔案屬性 檔案權限 檔案大小 檔案擁有者 檔案所有者 檔案修改時間 最後修改時間 檔案中繼資料 符號連結屬性 metadata permissions ownership mtime lstat stat"
         }
+        "host_file_selection_info" => {
+            "選取摘要 多選摘要 批次檔案資訊 檔案大小合計 多個檔案的大小合計 多個檔案磁碟占用 選択ファイルの合計サイズ 선택한 파일 크기 합계|file selection summary|combined size of these files|total size of selected files"
+        }
+        "host_trash_items" => "垃圾桶 清單 回收桶 資源回收筒 已刪除檔案 回收站 原始位置 ゴミ箱 ごみ箱 휴지통 trash recycle bin deleted files restore original path",
         "readlink" => "讀取符號連結 符號連結目標 讀取連結目標 symlink target",
         "realpath" => "解析實際路徑 標準絕對路徑 真實路徑 canonical path",
         "namei" => {
@@ -440,8 +494,14 @@ fn aliases(name: &str) -> &'static str {
         "vault_check" => "憑證金庫 金庫連線 驗證金庫連線 代用憑證 授權連線 credential vault check connection",
         "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
+        "local_ai_status" => "本地AI 本地模型 推論服務 推論後端 顯示卡加速 CUDA Vulkan CPU 로컬 추론 ローカル推論",
+        "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
         "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
         "search_tool_result" => "工具輸出搜尋 搜尋工具輸出 搜尋工具結果 工具結果內找字 工具結果關鍵字 search within tool output find text in tool result",
+        "read_tool_result_field" => "讀取工具結果JSON欄位 工具結果欄位 工具輸出欄位 讀取JSON欄位 JSON指標 已存工具欄位 extract JSON field from tool result inspect result JSON pointer",
+        "compare_tool_results" => "比對工具結果|比較兩次工具執行的差異|比對診斷讀值|compare tool results|diff previous tool outputs|ツール結果を比較|도구 결과 비교",
+        "find_tool_results" => "跨工具結果搜尋 從所有工具輸出找字 找哪個工具回傳 歷史工具輸出內容 對話的工具輸出搜尋|search across tool outputs|find which tool returned|search saved tool outputs",
+        "find_tool_results_by_field" => "依 JSON 欄位搜尋工具歷史|以欄位值篩選工具紀錄|查工具結果欄位是否存在|search tool history by json field|filter saved tool results by field value|JSON フィールドでツール履歴を検索|JSON 필드로 도구 기록 검색",
         "read_conversation" => "先前對話 舊訊息 歷史對話 較早訊息 找回之前說過的內容 earlier messages previous conversation history",
         "design_app" | "build_native_app" => "設計 開發 編譯 應用程式 build app",
         "install_app" => "安裝",
@@ -997,6 +1057,17 @@ mod tests {
         }
     }
     #[test]
+    fn archive_integrity_queries_select_the_verifier() {
+        let catalog = [
+            Tool::new("cli", "host_archive_list", "", &["path", "start", "revision"]),
+            Tool::new("cli", "host_archive_verify", "", &["path"]),
+            Tool::new("cli", "host_file_sha256", "", &["path"]),
+        ];
+        for query in ["驗證壓縮檔完整性", "verify archive integrity", "unzip -t"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_archive_verify");
+        }
+    }
+    #[test]
     fn git_worktree_queries_find_the_repository_status() {
         let catalog = [
             Tool::new("cli", "host_git_status", "", &["path"]),
@@ -1263,6 +1334,12 @@ mod tests {
             ("查 PID 42 所屬群組的記憶體峰值", "process_memory_cgroup"),
             ("cgroup memory limit for a specific PID", "process_memory_cgroup"),
             ("cgroup membership for this PID", "process_cgroups"),
+            ("查 PID 42 的程序控制群組限制與節流次數", "process_cgroup_limits"),
+            ("看 PID 42 的 CPU 額度與記憶體上限", "process_cgroup_limits"),
+            ("show cgroup CPU and memory limits for PID 42", "process_cgroup_limits"),
+            ("CPU quota for a specific PID", "process_cgroup_limits"),
+            ("この PID の CPU 割り当てとメモリ上限", "process_cgroup_limits"),
+            ("이 PID의 CPU 할당량과 메모리 한도", "process_cgroup_limits"),
             ("查指定 PID 的開檔上限", "process_limits"),
         ] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
@@ -1392,6 +1469,10 @@ mod tests {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("screen_idle"), "{query}");
         }
+        for query in ["查畫格傳輸量和重繪像素", "compositor transfer bytes", "ディスプレイの描画範囲"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_display"), "{query}");
+        }
     }
 
     #[test]
@@ -1421,6 +1502,19 @@ mod tests {
         for query in ["檔案類型用量", "disk usage by file type", "ファイルの種類別使用量", "파일 유형별 사용량"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("directory_file_types"), "{query}");
+        }
+    }
+
+    #[test]
+    fn battery_time_queries_find_the_battery_health_tool() {
+        let catalog = [
+            Tool::new("cli", "power_status", "Read battery percentage and charging state", &[]),
+            Tool::new("cli", "battery_health", "Read battery health and estimated charging time", &[]),
+            Tool::new("cli", "desktop_timers", "Read countdown timers", &[]),
+        ];
+        for query in ["電池剩餘續航", "電池充滿時間", "battery time to full", "バッテリー残り使用時間", "배터리 완전 충전 시간"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("battery_health"), "{query}");
         }
     }
 
@@ -1473,10 +1567,18 @@ mod tests {
         for (query, expected) in [
             ("列出終端機分頁的名稱", "terminal_tabs"),
             ("which terminal panes are open", "terminal_tabs"),
+            ("最近關閉的終端機分頁可以重新開啟嗎", "terminal_reopen_status"),
+            ("recently closed terminal tabs", "terminal_reopen_status"),
+            ("閉じたターミナルのタブ", "terminal_reopen_status"),
+            ("최근 닫은 터미널 탭", "terminal_reopen_status"),
             ("查終端機目前的工作資料夾", "terminal_directory"),
             ("列出檔案管理員分頁", "file_manager_tabs"),
             ("檔案總管目前開著哪些資料夾", "file_manager_tabs"),
             ("which folders are open in the file manager", "file_manager_tabs"),
+            ("查看已儲存的檔案分頁配置", "saved_file_layout"),
+            ("saved file tab layout", "saved_file_layout"),
+            ("ファイルの保存済みタブ配置", "saved_file_layout"),
+            ("저장된 파일 탭 레이아웃", "saved_file_layout"),
         ] {
             assert_eq!(
                 search(super::super::cli::tools(), query, 1, |_| true)
@@ -1499,6 +1601,21 @@ mod tests {
         ] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("display_color_filter"), "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn night_light_queries_find_the_schedule_in_the_complete_catalog() {
+        for query in [
+            "查一下夜間暖色排程",
+            "night light schedule",
+            "ナイトライトのスケジュール",
+            "야간 모드 일정",
+            "cli.display_night_light",
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("display_night_light"), "{query}");
         }
     }
 

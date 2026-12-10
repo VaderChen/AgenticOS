@@ -11,16 +11,20 @@ static uint32_t saved[H][W], colors[] = {0x702108ef, 0xd3178056, 0x28ff317b};
 static uint8_t mask[N];
 static Display surface;
 
-static void prepare(bool bar, bool bgr, bool has_edges) {
+enum LayerPattern { NO_LAYER, DENSE_LAYER, SPARSE_LAYER };
+
+static void prepare(bool bar, bool bgr, bool has_edges, enum LayerPattern pattern) {
     begin_edges();
     surface = (Display){.width = W, .height = H, .stride = STRIDE, .pixels = backing, .rgb = bgr};
     display = &surface;
     canvas = backing;
     width = W; height = H; drawing_bar = bar;
-    layer = colors; layer_count = 3;
+    layer = pattern != NO_LAYER ? colors : NULL;
+    layer_count = pattern != NO_LAYER ? 3 : 0;
     canvas_viewport(0, 0, 0, 0, 0, 0);
+    unsigned spacing = pattern == SPARSE_LAYER ? 13 : 3;
     for (unsigned i = 0; i < H * STRIDE; i++)
-        backing[i] = i % 3 == 0 ? 0xfe000000u + i % 5 : 0x412bda08u * (i + 1);
+        backing[i] = i % spacing == 0 ? GFX_LAYER_TAG + i % 5 : 0x412bda08u * (i + 1);
     if (has_edges)
         for (int y = 0; y < H; y += 2)
             for (int x = (y % 3); x < W; x += 3)
@@ -67,14 +71,16 @@ int main(void) {
     assert(tile_index);
     for (int i = 0; i < N; i++)
         mask[i] = i % 5 == 0 ? 255 : i % 4 == 0 ? 0 : (uint8_t)(31 * i + 7);
+    memset(mask+16,0,8);
+    memset(mask+32,255,8);
     unsigned cases = 0;
-    for (unsigned flags = 0; flags < 64; flags++)
+    for (unsigned flags = 0; flags < 192; flags++)
         for (int x = -24; x <= W + 2; x += 5)
             for (int count = 0; count <= N; count += 8) {
                 layer_rgba = flags & 16;
                 bool bold = flags & 32, blended = false;
                 for (int pass = 0; pass < 2; pass++) {
-                    prepare(flags & 1, flags & 2, flags & 4);
+                    prepare(flags & 1, flags & 2, flags & 4, (enum LayerPattern)(flags >> 6));
                     if (flags & 8) canvas_viewport(-3, 1, 5, 2, W-12, H-5);
                     for (int y = -2; y <= H + 1; y++) {
                         if (pass) {

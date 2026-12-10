@@ -93,7 +93,7 @@ fn percent(value: &str) -> Option<f64> {
     (0.0..=100.0).contains(&value).then_some(value)
 }
 
-fn pci_address(value: &str) -> Option<String> {
+pub(super) fn pci_address(value: &str) -> Option<String> {
     let (domain, rest) = value.split_once(':')?;
     let (bus, rest) = rest.split_once(':')?;
     let (device, function) = rest.split_once('.')?;

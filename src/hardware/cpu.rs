@@ -96,6 +96,7 @@ mod tests {
         let id = format!("cpu{n}");
         Device {
             bus: "cpu".into(),
+            graphics_adapter: false,
             name: id.clone(),
             id,
             hardware_version: String::new(),

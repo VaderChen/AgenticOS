@@ -14,13 +14,18 @@ static uint32_t background[MAX_BAR * 8];
 static struct StatusPixel { uint32_t raw, resolved, quadrants[4]; } result[MAX_BAR * LINUX_STATUS_HEIGHT];
 static struct StatusPixel previous[MAX_BAR * LINUX_STATUS_HEIGHT];
 static unsigned state;
+static unsigned status_sample;
 static Display screen;
 bool plan_active(void) { return state == 1; }
 bool keyboard_visible(void) { return false; }
 enum BluetoothIndicator bluetooth_indicator(void) { return state ? BT_CONNECTED : BT_OFF; }
-void linux_status_draw(int w) {
-  shell_draw_bar(w, state ? "23:59" : "06:02", state != 0, state ? 3 : -1,
-                 state ? 79 : 14, state ? 68 : 0);
+uint64_t linux_retention_ms(void) { return 0; }
+void linux_status_draw(int w,unsigned parts) {
+  bool wifi = state || (status_sample & STATUS_NETWORK);
+  shell_draw_bar(w, state || (status_sample & STATUS_CLOCK) ? "23:59" : "06:02",
+                 wifi, wifi ? 3 : -1,
+                 state || (status_sample & STATUS_BATTERY) ? 79 : 14,
+                 state || (status_sample & STATUS_VOLUME) ? 68 : 0, parts);
 }
 
 static void prepare(unsigned w, unsigned stride, bool bgr) {
@@ -50,11 +55,7 @@ static void prepare(unsigned w, unsigned stride, bool bgr) {
   canvas_viewport(0, 0, 0, 0, 0, 0);
 }
 
-static void snapshot(void) {
-  uint32_t *saved = canvas;
-  begin_edges();
-  draw_status_bar();
-  assert(!drawing_bar && canvas == saved);
+static void read_status_pixels(void) {
   for (unsigned y = 0; y < LINUX_STATUS_HEIGHT; ++y) {
     for (int x = 0; x < width; ++x) {
       struct StatusPixel *p = result + (size_t)y * width + x;
@@ -77,10 +78,109 @@ static void snapshot(void) {
   }
 }
 
+static void snapshot(void) {
+  uint32_t *saved = canvas;
+  begin_edges();
+  draw_status_bar();
+  assert(!drawing_bar && canvas == saved);
+  read_status_pixels();
+}
+
+static void check_status_redraw(unsigned w, bool bgr) {
+  enum { BODY_X = 44 };
+  state = 1;
+  prepare(w, w + PAD, bgr);
+  layer_rgba = 0;
+  window_open(WIN_SETTINGS);
+  begin_edges();
+  linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
+  draw_status_bar();
+  read_status_pixels();
+  size_t bytes = (size_t)w * LINUX_STATUS_HEIGHT * sizeof *result;
+  memcpy(previous,result,bytes);
+
+  state = 0;
+  prepare(w, w + PAD, bgr);
+  begin_edges();
+  linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
+  draw_status_bar();
+  const struct EdgePixel *edge = linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT);
+  assert(edge && status_edge_first == 1 && status_edge_end > status_edge_first);
+  struct EdgePixel body_edge = *edge;
+  uint32_t body_raw = desktop_pixels[BODY_X];
+  unsigned counts[] = {status_edge_end, 0};
+  dirty = false;
+  for (unsigned i = 0; i < 20; ++i) {
+    state ^= 1;
+    desktop_status_invalidate(STATUS_ALL);
+    unsigned parts = status_bar_updates();
+    assert(parts == STATUS_ALL && !dirty && !status_dirty);
+    struct DamageRegions areas = shell_bar_regions(w,parts);
+    refresh_status_bar(parts,&areas,status_edge_split(parts,&areas));
+    edge = linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT);
+    assert(edge && !memcmp(edge,&body_edge,sizeof body_edge) && desktop_pixels[BODY_X] == body_raw);
+    if (!counts[state]) counts[state] = edge_count;
+    assert(edge_count == counts[state] && status_edge_first == 1);
+    read_status_pixels();
+    if (state) assert(!memcmp(previous,result,bytes));
+  }
+  linux_coverage(BODY_X+1,2,ACCENT,UINT64_C(0xffff0000ffffffff));
+  assert(edge_count > status_edge_end);
+  desktop_status_invalidate(STATUS_CLOCK);
+  assert(!status_bar_updates() && dirty && !status_dirty);
+}
+
+static void check_status_parts(unsigned w,bool bgr) {
+  enum { SNAPSHOTS = STATUS_ALL, BODY_X = 44 };
+  size_t bytes = (size_t)w*LINUX_STATUS_HEIGHT*sizeof *result;
+  char *reference = malloc(SNAPSHOTS*bytes);
+  assert(reference);
+  state = 0;
+  for (status_sample=0; status_sample<SNAPSHOTS; ++status_sample) {
+    prepare(w,w+PAD,bgr);
+    begin_edges();
+    linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
+    draw_status_bar();
+    read_status_pixels();
+    memcpy(reference+status_sample*bytes,result,bytes);
+  }
+  status_sample = 0;
+  prepare(w,w+PAD,bgr);
+  begin_edges();
+  linux_coverage(BODY_X,0,ACCENT,UINT64_C(0xffff0000ffffffff));
+  draw_status_bar();
+  struct EdgePixel body = *linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT);
+  dirty = false;
+  for (unsigned i=0; i<96; ++i) {
+    unsigned mask = 1u+(i%15u);
+    status_sample ^= mask;
+    desktop_status_invalidate(mask & STATUS_CLOCK);
+    desktop_status_invalidate(mask & ~STATUS_CLOCK);
+    unsigned parts = status_bar_updates();
+    assert(parts == mask);
+    struct DamageRegions areas = shell_bar_regions(w,parts);
+    unsigned dirty_pixels = 0;
+    for (unsigned region=0; region<areas.count; ++region)
+      dirty_pixels += areas.areas[region].w*areas.areas[region].h;
+    if (parts == STATUS_CLOCK) assert(areas.count == 1 && dirty_pixels == 64*LINUX_STATUS_HEIGHT);
+    refresh_status_bar(parts,&areas,status_edge_split(parts,&areas));
+    assert(edge_count == status_edge_end && status_edge_first == 1);
+    assert(!memcmp(linux_edge_at(BODY_X,LINUX_STATUS_HEIGHT),&body,sizeof body));
+    read_status_pixels();
+    assert(!memcmp(reference+status_sample*bytes,result,bytes));
+  }
+  status_sample = 0;
+  free(reference);
+}
+
 static void check_language_icons(unsigned w, bool bgr) {
-  /* 右側固定有九個狀態項目及時鐘，語言位於它們的左側。 */
-  unsigned left = w - 64 - 10 * 40;
-  struct StatusPixel icons[UI_LANGUAGE_COUNT][LINUX_STATUS_HEIGHT][40];
+  struct ControlRect hit = {0};
+  unsigned x = 0;
+  while (x < w && shell_bar_hint((int)x,(int)w,&hit) != T_sys_language) ++x;
+  assert(x < w && hit.x >= 0 && hit.w > 0 && hit.w <= 40);
+  unsigned left = (unsigned)hit.x, right = left + (unsigned)hit.w;
+  assert(right <= w);
+  struct StatusPixel icons[UI_LANGUAGE_COUNT][LINUX_STATUS_HEIGHT][40] = {0};
   unsigned saved_voice = voice_lang;
   voice_lang = 0;
   for (lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
@@ -88,12 +188,11 @@ static void check_language_icons(unsigned w, bool bgr) {
     snapshot();
     for (unsigned y = 0; y < LINUX_STATUS_HEIGHT; ++y) {
       const struct StatusPixel *row = result + y * w;
-      memcpy(icons[lang][y], row + left, sizeof icons[lang][y]);
+      memcpy(icons[lang][y], row + left, (right - left) * sizeof *row);
       if (lang) {
         const struct StatusPixel *before = previous + y * w;
         assert(!memcmp(row, before, left * sizeof *row));
-        assert(!memcmp(row + left + 40, before + left + 40,
-                       (w - left - 40) * sizeof *row));
+        assert(!memcmp(row + right, before + right, (w - right) * sizeof *row));
       }
     }
     if (!lang) memcpy(previous, result, w * LINUX_STATUS_HEIGHT * sizeof *result);
@@ -127,6 +226,19 @@ int main(int argc, char **argv) {
         check_language_icons(w, bgr);
       }
     }
+    if (!export) {
+      check_status_redraw(w,false);
+      check_status_redraw(w,true);
+      check_status_parts(w,false);
+      check_status_parts(w,true);
+    }
   }
-  if (!export) puts("四種寬度、兩種色序與兩種狀態的半透明畫素、反鋸齒、列尾及四種語言圖示均通過。");
+  if (!export) {
+    linux_font_set_percent(400);
+    check_status_parts(320,false);
+    linux_font_set_percent(100);
+    puts("局部更新、四種狀態、透明色與反鋸齒輪廓，均與全幅狀態列逐像素一致。");
+    puts("四種寬度、兩種色序、保留內文輪廓、列尾與四種語言圖示均通過。");
+  }
+  return 0;
 }

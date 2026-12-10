@@ -2,6 +2,7 @@
 #include "protocol.h"
 #include "style.h"
 #include "transport.h"
+#include <errno.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <fcntl.h>
@@ -16,6 +17,9 @@
 #include <wpe/headless/wpe-headless.h>
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+#include "render-display.h"
+#endif
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -24,6 +28,7 @@
 #define WARM "agentic-app://app/warm"
 #define WARM_SCRIPT "agentic-app://app/warm.js"
 #define SCRIPT "agentic-app://app/app.js"
+#define FRAME_FENCE_TIMEOUT_MS 1500
 static GMainLoop *loop;
 static WPEDisplay *display;
 static WPEView *view;
@@ -46,6 +51,8 @@ static gint64 raw_idle_at;
 static guint dense_frame_pixels;
 static guint warm_timer;
 static WPEBuffer *pending;
+static guint frame_fence_source;
+static int frame_fence_fd = -1;
 static struct WebOutput output;
 static gpointer output_storage;
 static guint output_source;
@@ -92,19 +99,25 @@ static gboolean init_egl(void) {
     EGLDisplay dpy = wpe_display_get_egl_display(display, NULL);
     if (dpy == EGL_NO_DISPLAY)
       return FALSE;
-    const EGLint config_attr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                                  EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    EGLint config_attr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
     EGLConfig config;
     EGLint n = 0;
-    if (!eglChooseConfig(dpy, config_attr, &config, 1, &n) || n != 1)
-      return FALSE;
-    const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE},
-                 sa[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
-    egl_surface = eglCreatePbufferSurface(dpy, config, sa);
-    if (egl_surface == EGL_NO_SURFACE)
-      return FALSE;
+    if (eglChooseConfig(dpy, config_attr, &config, 1, &n) && n == 1) {
+      const EGLint surface_attr[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+      egl_surface = eglCreatePbufferSurface(dpy, config, surface_attr);
+      if (egl_surface == EGL_NO_SURFACE)
+        return FALSE;
+    } else {
+      /* GBM 顯示器可能只提供 window config。讀回走 FBO，不需要預設表面。 */
+      config_attr[3] = 0;
+      if (!epoxy_has_egl_extension(dpy, "EGL_KHR_surfaceless_context") ||
+          !eglChooseConfig(dpy, config_attr, &config, 1, &n) || n != 1)
+        return FALSE;
+    }
+    const EGLint context_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
     egl_display = dpy;
-    egl_context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, ca);
+    egl_context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, context_attr);
   }
   /* WPE 與服務共用主執行緒，讀回前重新綁定自己的內容與表面。 */
   if (egl_context != EGL_NO_CONTEXT &&
@@ -139,12 +152,6 @@ static void frame_rgb(guint32 *dst, guint count, GLenum format) {
 }
 
 static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
-  int fence = wpe_buffer_get_rendering_fence(b);
-  if (fence >= 0) {
-    struct pollfd pf = {fence, POLLIN, 0};
-    if (poll(&pf, 1, 1500) <= 0)
-      return FALSE;
-  }
   if (!init_egl() || (!readback_fbo && !epoxy_has_gl_extension("GL_OES_EGL_image")))
     return FALSE;
   EGLImageKHR image = wpe_buffer_import_to_egl_image(b, NULL);
@@ -192,14 +199,70 @@ static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
     frame_rgb(dst, w * h, format);
   return ok;
 }
-static void emit_frame(WPEBuffer *b);
+static void emit_frame(WPEBuffer *b, gboolean ready);
+
+static void clear_frame_fence(void) {
+  if (frame_fence_source) {
+    g_source_remove(frame_fence_source);
+    frame_fence_source = 0;
+  }
+  if (frame_fence_fd >= 0) {
+    close(frame_fence_fd);
+    frame_fence_fd = -1;
+  }
+}
+
+static void finish_pending(gboolean ready) {
+  g_autoptr(WPEBuffer) b = g_steal_pointer(&pending);
+  emit_frame(b, ready);
+}
+
+static gboolean frame_fence_ready(gint fd, GIOCondition condition, gpointer explicit_sync) {
+  (void)fd;
+  frame_fence_source = 0;
+  clear_frame_fence();
+  const GIOCondition failed = G_IO_ERR | G_IO_HUP | G_IO_NVAL;
+  /* 逾時時 condition 為零。隱式同步若不支援輪詢，由 EGL 接手。 */
+  gboolean ready = (condition & failed) ? !GPOINTER_TO_INT(explicit_sync) : condition & G_IO_IN;
+  finish_pending(ready);
+  return G_SOURCE_REMOVE;
+}
 
 static void emit_pending(void) {
-  if (!waiting && !output_source && pending) {
-    WPEBuffer *b = g_steal_pointer(&pending);
-    emit_frame(b);
-    g_object_unref(b);
+  if (waiting || output_source || !pending || frame_fence_source)
+    return;
+  int fence = wpe_buffer_get_rendering_fence(pending);
+  gboolean explicit_sync = fence >= 0;
+  if (!explicit_sync && WPE_IS_BUFFER_DMA_BUF(pending)) {
+    WPEBufferDMABuf *dma = WPE_BUFFER_DMA_BUF(pending);
+    /* 單平面 DMA-BUF 可用 POLLIN 等待寫入完成。多平面的同步仍由 EGL 處理。 */
+    if (wpe_buffer_dma_buf_get_n_planes(dma) == 1)
+      fence = wpe_buffer_dma_buf_get_fd(dma, 0);
   }
+  if (fence < 0) {
+    finish_pending(TRUE);
+    return;
+  }
+  struct pollfd pf = {fence, POLLIN, 0};
+  int result;
+  do {
+    result = poll(&pf, 1, 0);
+  } while (result < 0 && errno == EINTR);
+  if (result != 0) {
+    finish_pending((pf.revents & (POLLERR | POLLHUP | POLLNVAL)) || result < 0
+                       ? !explicit_sync : (pf.revents & POLLIN) != 0);
+    return;
+  }
+  frame_fence_fd = fcntl(fence, F_DUPFD_CLOEXEC, 0);
+  if (frame_fence_fd < 0) {
+    finish_pending(!explicit_sync);
+    return;
+  }
+  GSource *source = g_unix_fd_source_new(frame_fence_fd, G_IO_IN | G_IO_ERR | G_IO_HUP | G_IO_NVAL);
+  g_source_set_callback(source, G_SOURCE_FUNC(frame_fence_ready), GINT_TO_POINTER(explicit_sync), NULL);
+  g_source_set_ready_time(source, g_get_monotonic_time() + FRAME_FENCE_TIMEOUT_MS * G_TIME_SPAN_MILLISECOND);
+  frame_fence_source = g_source_attach(source, NULL);
+  g_source_unref(source);
 }
 
 static gboolean send_packet(struct WebPacket packet, const void *bytes, guint32 **owned);
@@ -389,14 +452,14 @@ static gboolean try_raw_delta(struct WebPacket packet, const void *pixels) {
   return TRUE;
 }
 
-static void emit_frame(WPEBuffer *b) {
+static void emit_frame(WPEBuffer *b, gboolean ready) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
     return;
   g_autofree guint32 *storage = NULL;
   const void *pixels = NULL;
   gboolean dma = WPE_IS_BUFFER_DMA_BUF(b);
-  if (WPE_IS_BUFFER_SHM(b)) {
+  if (ready && WPE_IS_BUFFER_SHM(b)) {
     WPEBufferSHM *s = WPE_BUFFER_SHM(b);
     gsize n = 0;
     const guint8 *data = g_bytes_get_data(wpe_buffer_shm_get_data(s), &n);
@@ -412,7 +475,7 @@ static void emit_frame(WPEBuffer *b) {
         pixels = storage;
       }
     }
-  } else if (dma) {
+  } else if (ready && dma) {
     storage = g_new(guint32, (size_t)w * h);
     if (dma_pixels(b, storage, w, h))
       pixels = storage;
@@ -456,13 +519,20 @@ static void emit_frame(WPEBuffer *b) {
 static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   (void)v;
   (void)data;
-  if (!html)
+  if (!html || !web_size(wpe_buffer_get_width(b), wpe_buffer_get_height(b)))
     return;
-  if (waiting || output_source) {
-    g_set_object(&pending, b);
-    return;
+  clear_frame_fence();
+  g_set_object(&pending, b);
+  emit_pending();
+}
+static void released(WPEView *v, WPEBuffer *b, gpointer data) {
+  (void)v;
+  (void)data;
+  /* WPE 釋放後可能重用同一塊顯示記憶體，先取消尚未讀回的畫格。 */
+  if (pending == b) {
+    clear_frame_fence();
+    g_clear_object(&pending);
   }
-  emit_frame(b);
 }
 static gboolean announce(unsigned features) {
 #ifdef WPE_SETTING_REDUCED_MOTION
@@ -870,10 +940,25 @@ int main(void) {
   display = wpe_display_headless_new();
   if (!wpe_display_connect(display, NULL))
     return 2;
-#ifdef WPE_SETTING_REDUCED_MOTION
-  /* WebKit 從主顯示器取得媒體查詢偏好。 */
-  wpe_display_set_primary(display);
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  if (!wpe_display_get_drm_device(display)) {
+    g_autoptr(WPEDisplay) render_display = render_display_new();
+    if (render_display) {
+      WPEDisplay *headless = display;
+      display = render_display;
+      /* 在 WebKit 啟動前確認渲染裝置和像素匯入共用同一個可用的 EGL 路徑。 */
+      if (init_egl() && epoxy_has_gl_extension("GL_OES_EGL_image")) {
+        g_object_unref(headless);
+        g_steal_pointer(&render_display);
+      } else {
+        clear_egl();
+        display = headless;
+      }
+    }
+  }
 #endif
+  /* 主顯示器提供 GPU 位置與媒體查詢設定，須在建立 WebKit context 前指定。 */
+  wpe_display_set_primary(display);
   g_autoptr(WebKitNetworkSession) session =
       webkit_network_session_new_ephemeral();
   g_autoptr(WebKitWebContext) context = webkit_web_context_new();
@@ -916,6 +1001,7 @@ int main(void) {
   wpe_view_map(view);
   wpe_view_focus_in(view);
   g_signal_connect(view, "buffer-rendered", G_CALLBACK(rendered), NULL);
+  g_signal_connect(view, "buffer-released", G_CALLBACK(released), NULL);
   g_signal_connect(web, "load-changed", G_CALLBACK(load_changed), NULL);
   g_signal_connect(web, "decide-policy", G_CALLBACK(decide), NULL);
   g_signal_connect(web, "permission-request", G_CALLBACK(deny), NULL);
@@ -940,6 +1026,7 @@ int main(void) {
   g_clear_pointer(&input_body, g_free);
   g_clear_pointer(&last_runs, g_free);
   clear_raw_frame();
+  clear_frame_fence();
   g_clear_object(&pending);
 #ifdef WPE_SETTING_REDUCED_MOTION
   g_clear_pointer(&motion_refresh, webkit_user_style_sheet_unref);

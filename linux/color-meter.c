@@ -226,9 +226,9 @@ void color_meter_overlay(int w,int h) {
   label(left,box.y+76,tr(T_color_meter_select),DIM,1,box.x+box.w-10);
 }
 
-static struct ControlRect control(enum Control action,int w,int h) {
-  if (action == PICK) return (struct ControlRect){15,h-55,w-30,38};
-  return (struct ControlRect){w-52,action == COPY_HEX ? 33 : 78,36,36};
+static struct ControlRect control(enum Control action,int w) {
+  if (action == PICK) return (struct ControlRect){15,9,w-30,36};
+  return control_quick_button(w-56,action == COPY_HEX ? 77 : 122);
 }
 
 static void activate(enum Control action) {
@@ -244,10 +244,10 @@ static void activate(enum Control action) {
 void color_meter_draw(int w,int h) {
   const struct ColorSample *sample = &meter.confirmed;
   if (sample->valid) {
-    draw_grid(sample,18,21,17);
+    draw_grid(sample,18,57,17);
     const unsigned captions[] = {T_color_meter_copy_hex,T_color_meter_copy_rgb};
     for (enum Control action = COPY_HEX; action <= COPY_RGB; ++action) {
-      struct ControlRect box = control(action,w,h);
+      struct ControlRect box = control(action,w);
       char text[32];
       color_text(sample,action == COPY_RGB,text);
       label(154,box.y+10,text,INK,1,box.x-6);
@@ -255,19 +255,20 @@ void color_meter_draw(int w,int h) {
     }
     char position[56];
     snprintf(position,sizeof position,"X %u    Y %u",sample->x,sample->y);
-    label(154,128,position,DIM,1,w-14);
-  } else label(18,35,tr(T_color_meter_empty),DIM,1,w-14);
+    label(154,166,position,DIM,1,w-14);
+  } else label(18,61,tr(T_color_meter_empty),DIM,1,w-14);
   if (meter.unavailable || meter.copied) {
     unsigned status = meter.unavailable ? T_color_meter_unavailable : T_color_meter_copied;
-    label(18,h-81,tr(status),DIM,1,w-14);
+    label(18,h-29,tr(status),DIM,1,w-14);
   }
-  struct ControlRect button = control(PICK,w,h);
+  struct ControlRect button = control(PICK,w);
   control_action(button.x,button.y,button.w,IC_COLOR_METER,tr(T_color_meter_start),meter.focus == PICK);
 }
 
 void color_meter_tap(int x,int y,int w,int h) {
+  (void)h;
   for (enum Control action = PICK; action < COLOR_CONTROLS; ++action) {
-    if (!control_contains(control(action,w,h),x,y)) continue;
+    if (!control_contains(control(action,w),x,y)) continue;
     if (action != PICK && !meter.confirmed.valid) return;
     meter.focus = action;
     activate(action);

@@ -64,8 +64,9 @@ font_bitmap: incbin "build/font.bin"
 align 4
 cj_table: incbin "build/cangjie.bin"
 cj_end:
-global boot_art
+global boot_art, boot_art_end
 boot_art: incbin "build/boot-art.bin"
+boot_art_end:
 section .bss
 align 16
 resb 65536

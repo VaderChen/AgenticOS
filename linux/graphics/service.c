@@ -97,7 +97,13 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_EXTENSIONS_BYTE, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_LARGE_BATCH_BYTE, "%s", gpu_name(g));
+  reply.device[GFX_LARGE_BATCH_BYTE] = (char)GFX_EXTENSION_LARGE_BATCH;
+  reply.device[GFX_PACKED_OUTPUT_BYTE] = (char)GFX_EXTENSION_PACKED_OUTPUT;
+  reply.device[GFX_EXACT_SOURCE_BYTE] = (char)GFX_EXTENSION_EXACT_SOURCE;
+  reply.device[GFX_BATCH_SHARED_BYTE] = (char)GFX_EXTENSION_BATCH_SHARED;
+  reply.device[GFX_LAYER_RANGE_BYTE] = (char)GFX_EXTENSION_LAYER_RANGE;
+  reply.device[GFX_BATCH_EDGES_BYTE] = (char)GFX_EXTENSION_BATCH_EDGES;
   reply.device[GFX_EXTENSIONS_BYTE] = (char)GFX_EXTENSION_WARMTH;
   reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES |
                                       GFX_CAP_COLOR_FILTERS | GFX_CAP_VOICE_RIBBON |
@@ -127,18 +133,27 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     if (bytes != sizeof r)
       return 2;
     const struct FrameSpec *f = &r.frame;
-    if (!graphics_extent(f->dw, f->dh) || graphics_warmth(f->layer_rgba) > 100 ||
+    unsigned pixel_bytes = graphics_output_pixel_bytes(f->layer_rgba);
+    if (!graphics_extent(f->dw, f->dh) ||
+        (graphics_layer_start(f->layer_rgba) && r.op != GFX_UI_TILE) ||
+        (pixel_bytes < 4 && (r.op == GFX_SCENE || r.op == GFX_ORB_RASTER)) ||
+        graphics_warmth(f->layer_rgba) > 100 ||
         graphics_color_filter(f->layer_rgba) >= COLOR_FILTER_COUNT)
       return 2;
-    if (r.op == GFX_UI_BATCH) {
+    if (r.op == GFX_UI_BATCH || r.op == GFX_UI_BATCH_EDGES || r.op == GFX_UI_BATCH_SHARED) {
       struct Region areas[GFX_DAMAGE_MAX_REGIONS];
+      uint32_t counts[GFX_DAMAGE_MAX_REGIONS];
       struct BatchLayout layout;
+      bool edges = r.op == GFX_UI_BATCH_EDGES;
       if (r.count < 2 || r.count > GFX_DAMAGE_MAX_REGIONS || f->layer_pixels ||
-          r.count * sizeof *areas > size)
+          r.count * (sizeof *areas + (edges ? sizeof *counts : 0)) > size)
         return 2;
       memcpy(areas, shared, r.count * sizeof *areas);
-      if (!graphics_batch_layout(f, areas, r.count, &layout) ||
-          layout.input_bytes + layout.output_bytes > size)
+      if (edges) memcpy(counts, shared + r.count * sizeof *areas, r.count * sizeof *counts);
+      size_t limit = size < GFX_LARGE_BATCH_MAX_BYTES ? size : GFX_LARGE_BATCH_MAX_BYTES;
+      bool valid = r.op == GFX_UI_BATCH_SHARED ? graphics_batch_shared_layout(f,areas,r.count,limit,&layout) :
+                   graphics_batch_edge_layout(f,areas,r.count,edges ? counts : NULL,limit,&layout);
+      if (!valid || layout.input_bytes + layout.output_bytes > size)
         return 2;
       uint32_t status = gpu_compose_batch(g, f, areas, r.count, &layout, shared,
                                           shared + layout.input_bytes);
@@ -151,7 +166,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     bool raster=r.op==GFX_ORB_RASTER;
     struct Region tile = {0};
     if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || raster) && graphics_extent(f->sw, f->sh) &&
-        graphics_region(f) && f->layer_pixels <= f->sw * f->sh && f->bar_height < f->sh) {
+        graphics_region(f) && graphics_layer_range(f) && f->bar_height < f->sh) {
       size_t source = (size_t)f->sw * f->sh;
       if (r.op == GFX_UI_TILE) {
         tile = graphics_source_tile(f);
@@ -167,7 +182,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       in = r.count * sizeof(struct Vertex);
     else
       return 2;
-    if (in + (size_t)f->dw * f->dh * 4 > size)
+    if (in + (size_t)f->dw * f->dh * pixel_bytes > size)
       return 2;
     uint32_t *out = (uint32_t *)(shared + in);
     bool ok;

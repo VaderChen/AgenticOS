@@ -55,31 +55,74 @@ if [ "$runtime" = modern ]; then
         set -- "$@" --no-op-offload
     fi
 fi
-run_vulkan() {
-    "$binary" "$@" &
+register_backend() (
+    pid=$1 backend=$2 device=$3
+    status_dir=/run/agenticos-local-ai
+    [ -d "$status_dir" ] || exit 0
+    started=$(awk '{sub(/^.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null) || exit 0
+    case "$started" in ''|*[!0-9]*) exit 0;; esac
+    staging=$(mktemp "$status_dir/runtime.XXXXXX") || exit 0
+    trap 'rm -f "$staging"' EXIT
+    if printf 'v1\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "$backend" "$device" "$model_id" > "$staging" &&
+       chmod 0644 "$staging"; then
+        mv -f "$staging" "$status_dir/runtime" || :
+    fi
+)
+run_accelerated() {
+    backend=$1 device=$2
+    shift 2
+    "$@" &
     child=$!
     trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 0' HUP INT TERM
+    register_backend "$child" "$backend" "$device"
     result=0
     wait "$child" || result=$?
     trap - HUP INT TERM
     return "$result"
 }
+list_device() {
+    preference=$1
+    shift
+    devices=$(timeout -k 2 10 "$@" --list-devices 2>&1) || return 1
+    printf '%s\n' "$devices" | awk -v preference="$preference" '
+        BEGIN { backend=preference == "NVK" ? "Vulkan" : preference }
+        /^Available devices:$/ { list=1; next }
+        list && $1 ~ ("^" backend "[0-9]+:$") {
+            if (preference == "NVK" && $0 !~ /(NVIDIA|GeForce)/) next
+            if (backend == "Vulkan" && tolower($0) ~ /(llvmpipe|lavapipe|swiftshader)/) next
+            sub(/:$/, "", $1); print $1; exit
+        }'
+}
+
+cuda=/opt/agenticos/local-ai/cuda/run
+if [ "$runtime" = modern ] && [ "$(uname -m)" = x86_64 ] && [ -x "$cuda" ] &&
+   [ -c /dev/nvidiactl ] && [ -c /dev/nvidia-uvm ]; then
+    if device=$(list_device CUDA "$cuda") && [ -n "$device" ]; then
+        printf '啟動 CUDA 推論後端 %s。\n' "$device" >&2
+        run_accelerated cuda "$device" "$cuda" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
+        printf '%s\n' 'CUDA 推論程序啟動失敗或異常退出，嘗試 Vulkan。' >&2
+    else
+        printf '%s\n' 'CUDA 推論引擎未回報可用裝置，嘗試 Vulkan。' >&2
+    fi
+fi
+render_available=no
+vulkan_attempted=no
 for card in /sys/class/drm/renderD*; do
+    node=/dev/dri/${card##*/}
+    [ -c "$node" ] && [ -r "$node" ] && [ -w "$node" ] || continue
+    render_available=yes
     [ -r "$card/device/vendor" ] && [ "$(cat "$card/device/vendor")" = 0x10de ] || continue
     driver=$(readlink "$card/device/driver" || :)
     [ "${driver##*/}" = nouveau ] || continue
-    node=/dev/dri/${card##*/}
-    [ -r "$node" ] && [ -w "$node" ] || continue
     for icd in /usr/share/vulkan/icd.d/nouveau_icd*.json; do
         [ -r "$icd" ] || continue
         export VK_DRIVER_FILES="$icd"
-        device=$("$binary" --list-devices 2>&1 |
-            awk '/^[[:space:]]+Vulkan[0-9]+:.*(NVIDIA|GeForce)/ {sub(/:$/, "", $1); print $1; exit}')
-        if [ -n "$device" ]; then
+        if device=$(list_device NVK "$binary") && [ -n "$device" ]; then
+            vulkan_attempted=yes
             if [ "$runtime" = modern ]; then
-                run_vulkan "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
+                run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
             else
-                run_vulkan "$@" --device "$device" --n-gpu-layers 99 && exit 0
+                run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --n-gpu-layers 99 && exit 0
             fi
             printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
             unset VK_DRIVER_FILES
@@ -88,4 +131,11 @@ for card in /sys/class/drm/renderD*; do
         unset VK_DRIVER_FILES
     done
 done
+if [ "$runtime" = modern ] && [ "$render_available" = yes ] && [ "$vulkan_attempted" = no ] &&
+   device=$(list_device Vulkan "$binary") && [ -n "$device" ]; then
+    printf '啟動 Vulkan 推論後端 %s。\n' "$device" >&2
+    run_accelerated vulkan "$device" "$binary" "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
+    printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
+fi
+register_backend "$$" cpu none
 exec "$binary" "$@" --device none --n-gpu-layers 0

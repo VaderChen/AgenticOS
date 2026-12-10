@@ -1,6 +1,9 @@
 //! 封存內容在同一掛載點準備完成，最後才公開檔名。
 #[path = "archive/tar_format.rs"]
 mod tar_format;
+#[path = "archive/verify.rs"]
+mod verify;
+pub(super) use verify::verify;
 
 use super::{
     PAGE, SELECTION_LIMIT, hex, label,
@@ -29,6 +32,7 @@ use std::{
     time::SystemTime,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
+use tar_format::Compression;
 
 const ENTRY_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 const MAX_DEPTH: usize = 128;
@@ -48,7 +52,7 @@ fn zip_error(error: ZipError) -> io::Error {
 enum Format {
     Zip,
     Tar,
-    TarGzip,
+    CompressedTar(Compression),
 }
 
 fn format_and_suffix(name: &OsStr) -> Option<(Format, usize)> {
@@ -56,8 +60,10 @@ fn format_and_suffix(name: &OsStr) -> Option<(Format, usize)> {
     [
         (Format::Zip, b".zip".as_slice()),
         (Format::Tar, b".tar"),
-        (Format::TarGzip, b".tar.gz"),
-        (Format::TarGzip, b".tgz"),
+        (Format::CompressedTar(Compression::Gzip), b".tar.gz"),
+        (Format::CompressedTar(Compression::Gzip), b".tgz"),
+        (Format::CompressedTar(Compression::Zstandard), b".tar.zst"),
+        (Format::CompressedTar(Compression::Zstandard), b".tzst"),
     ]
     .into_iter()
     .find_map(|(format, suffix)| {
@@ -132,7 +138,7 @@ pub(super) fn listing(
     let (start, total, entries) = match format {
         Format::Zip => zip_listing(file.try_clone()?, first)?,
         Format::Tar => tar_format::listing(file.try_clone()?, first)?,
-        Format::TarGzip => tar_format::listing_gzip(file.try_clone()?, first)?,
+        Format::CompressedTar(compression) => tar_format::listing_compressed(file.try_clone()?, first, compression)?,
     };
     verify_revision(&dir, name, &file, &version)?;
     if matches!(output, Listing::Json) {
@@ -732,7 +738,7 @@ fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
 }
 
 fn unpack_to(
-    path: &Path, member: Option<(usize, &str)>, ui: bool, out: &mut impl Write,
+    path: &Path, member: Option<usize>, expected: Option<&str>, ui: bool, out: &mut impl Write,
 ) -> io::Result<(char, OsString)> {
     let mut progress = member.map(|_| Progress::start(out, ui, 1)).transpose()?;
     if let Some(progress) = &mut progress {
@@ -747,10 +753,9 @@ fn unpack_to(
         base
     };
     let file = open_archive(&dir, name)?;
-    if let Some((_, expected)) = member {
-        if revision(&file)? != expected {
-            return Err(ErrorKind::StaleNetworkFileHandle.into());
-        }
+    let version = revision(&file)?;
+    if expected.is_some_and(|expected| expected != version) {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
     }
     let available = fs::fstatvfs(&dir)?;
     let remaining = if available.f_blocks == 0 || available.f_frsize == 0 {
@@ -770,30 +775,42 @@ fn unpack_to(
         directory_times: Vec::new(),
     };
     create_dir(&result.root)?;
-    if let (Some((index, expected)), Some(progress)) = (member, &mut progress) {
-        let input = file.try_clone()?;
+    let input = file.try_clone()?;
+    if let (Some(index), Some(progress)) = (member, &mut progress) {
         let extracted = match format {
             Format::Zip => unpack_zip_member(input, index, &mut result, progress),
             Format::Tar => tar_format::unpack_member(input, index, &mut result, progress),
-            Format::TarGzip => tar_format::unpack_gzip_member(input, index, &mut result, progress),
+            Format::CompressedTar(compression) => {
+                tar_format::unpack_compressed_member(input, index, &mut result, progress, compression)
+            }
         };
         progress.observe(Event::Checkpoint)?;
         extracted?;
-        verify_revision(&dir, name, &file, expected)?;
-        progress.observe(Event::Checkpoint)?;
     } else {
         match format {
-            Format::Zip => unpack_zip(file, &mut result)?,
-            Format::Tar => tar_format::unpack(file, &mut result)?,
-            Format::TarGzip => tar_format::unpack_gzip(file, &mut result)?,
+            Format::Zip => unpack_zip(input, &mut result)?,
+            Format::Tar => tar_format::unpack(input, &mut result)?,
+            Format::CompressedTar(compression) => tar_format::unpack_compressed(input, &mut result, compression)?,
         }
+    }
+    verify_revision(&dir, name, &file, &version)?;
+    if let Some(progress) = &mut progress {
+        progress.observe(Event::Checkpoint)?;
     }
     result.publish(&stage_fd, &dir, base)
 }
 
-pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let saved = unpack_to(path, None, true, out)?;
-    report(saved, out)
+fn report_extraction(path: &Path, saved: (char, OsString), ui: bool, out: &mut impl Write) -> io::Result<()> {
+    if ui {
+        return report(saved, out);
+    }
+    out.write_all(path.with_file_name(saved.1).as_os_str().as_bytes())?;
+    writeln!(out)
+}
+
+pub(super) fn unpack(path: &Path, expected: Option<&str>, ui: bool, out: &mut impl Write) -> io::Result<()> {
+    let saved = unpack_to(path, None, expected, ui, out)?;
+    report_extraction(path, saved, ui, out)
 }
 
 pub(super) fn unpack_member(
@@ -802,12 +819,8 @@ pub(super) fn unpack_member(
     if index >= MAX_ENTRIES {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let saved = unpack_to(path, Some((index, expected)), ui, out)?;
-    if ui {
-        return report(saved, out);
-    }
-    out.write_all(path.with_file_name(saved.1).as_os_str().as_bytes())?;
-    writeln!(out)
+    let saved = unpack_to(path, Some(index), Some(expected), ui, out)?;
+    report_extraction(path, saved, ui, out)
 }
 
 #[cfg(test)]
@@ -815,6 +828,76 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn tar_zstd_lists_verifies_and_extracts_concatenated_frames() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let payload = "Звіт・檔案報告".as_bytes();
+        let mut tar = tar::Builder::new(Vec::new());
+        for index in 0..PAGE + 2 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, format!("附件-{index}.txt"), payload)?;
+        }
+        let tar = tar.into_inner()?;
+        let mut encoded = Vec::new();
+        for part in [&tar[..779], &tar[779..]] {
+            let mut encoder = zstd::stream::write::Encoder::new(encoded, 1)?;
+            encoder.include_checksum(true)?;
+            encoder.write_all(part)?;
+            encoded = encoder.finish()?;
+        }
+        let path = root.join("下載.TAR.ZST");
+        fs::write(&path, &encoded)?;
+        let mut out = Vec::new();
+        listing(&path, 0, None, Listing::Json, &mut out)?;
+        let first: serde_json::Value = serde_json::from_slice(&out)?;
+        let stamp = first["revision"].as_str().unwrap();
+        assert_eq!(first["next_start"], PAGE);
+        out.clear();
+        listing(&path, PAGE, Some(stamp), Listing::Json, &mut out)?;
+        let last: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(last["total"], PAGE + 2);
+        assert_eq!(last["entries"][1]["name"], format!("附件-{}.txt", PAGE + 1));
+        assert_eq!(last["next_start"], serde_json::Value::Null);
+        out.clear();
+        verify(&path, None, &mut out)?;
+        let verification: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(verification["format"], "tar_zstd");
+        assert_eq!(verification["checked_entries"], PAGE + 2);
+        assert_eq!(verification["checked_bytes"], payload.len() * (PAGE + 2));
+        assert_eq!(verification["crc32"], false);
+
+        out.clear();
+        unpack_member(&path, PAGE + 1, stamp, false, &mut out)?;
+        let member = root.join(format!("附件-{}.txt", PAGE + 1));
+        assert_eq!(out.strip_suffix(b"\n").unwrap(), member.as_os_str().as_bytes());
+        assert_eq!(fs::read(member)?, payload);
+        fs::write(root.join("下載"), b"keep me")?;
+        out.clear();
+        unpack(&path, Some(stamp), false, &mut out)?;
+        let extracted = root.join("下載 2");
+        assert_eq!(out.strip_suffix(b"\n").unwrap(), extracted.as_os_str().as_bytes());
+        assert_eq!(fs::read(root.join("下載"))?, b"keep me");
+        assert_eq!(fs::read(extracted.join("附件-0.txt"))?, payload);
+
+        let bad = root.join("損壞.TZST");
+        *encoded.last_mut().unwrap() ^= 1;
+        fs::write(&bad, encoded)?;
+        assert!(matches(&bad));
+        let entry_count = fs::read_dir(root)?.count();
+        assert!(listing(&bad, 0, None, Listing::Json, &mut Vec::new()).is_err());
+        assert!(verify(&bad, None, &mut Vec::new()).is_err());
+        assert!(unpack(&bad, None, false, &mut Vec::new()).is_err());
+        let bad_stamp = revision(&File::open(&bad)?)?;
+        assert!(unpack_member(&bad, 1, &bad_stamp, false, &mut Vec::new()).is_err());
+        assert_eq!(fs::read_dir(root)?.count(), entry_count);
+        assert_eq!(unpack(&path, Some(&bad_stamp), false, &mut Vec::new()).unwrap_err().kind(),
+                   ErrorKind::StaleNetworkFileHandle);
+        Ok(())
+    }
 
     #[test]
     fn zip_round_trip_keeps_relative_links_and_existing_names() -> io::Result<()> {
@@ -836,7 +919,7 @@ mod tests {
         listing(&zip, 0, None, Listing::Legacy, &mut response)?;
         let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("Z\t0\t4\n") && text.contains("資料夾/子資料夾/連結"));
-        unpack(&zip, &mut Vec::new())?;
+        unpack(&zip, None, true, &mut Vec::new())?;
         let extracted = directory.path().join("資料夾 2");
         assert_eq!(fs::read_to_string(extracted.join("報告.txt"))?, "測試資料");
         assert_eq!(
@@ -874,7 +957,7 @@ mod tests {
         let zip = root.join("Archive 2.zip");
         assert_eq!(out.strip_suffix(b"\n").unwrap(), zip.as_os_str().as_bytes());
         assert_eq!(fs::read_to_string(root.join("Archive.zip"))?, "既有檔案");
-        unpack(&zip, &mut Vec::new())?;
+        unpack(&zip, None, true, &mut Vec::new())?;
         assert_eq!(fs::read_to_string(root.join("Archive 2/筆記.txt"))?, "筆記");
         assert_eq!(
             fs::read_to_string(root.join("Archive 2/資料/附件.txt"))?,
@@ -913,7 +996,7 @@ mod tests {
             zip.write_all(b"refused")?;
             zip.finish().map_err(zip_error)?;
             assert_eq!(
-                unpack(&archive, &mut Vec::new()).unwrap_err().kind(),
+                unpack(&archive, None, true, &mut Vec::new()).unwrap_err().kind(),
                 ErrorKind::InvalidData
             );
             assert_eq!(fs::read_dir(directory.path())?.count(), 1);
@@ -932,7 +1015,7 @@ mod tests {
             .map_err(zip_error)?;
         zip.write_all(b"private draft")?;
         zip.finish().map_err(zip_error)?;
-        assert!(unpack(&archive, &mut Vec::new()).is_err());
+        assert!(unpack(&archive, None, true, &mut Vec::new()).is_err());
         assert_eq!(fs::read_dir(directory.path())?.count(), 1);
         Ok(())
     }

@@ -1,16 +1,19 @@
 /* 透過正式桌面繪圖、實體按鍵與指標事件核對訊息分支。 */
 #include "window_occlusion_raster.c"
 #include "../linux/app-document.h"
+#include "../linux/quick-launch.h"
 #include <stdio.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 static char selection[128], trace_request[128], export_request[128], submitted_text[128];
 static char memory_panel_request[1024];
+static char launcher_request[256];
 static unsigned requests, submitted, traces, exports, mail_settings_requests, memory_requests, usage_serial;
 
 void send_frame(char kind,const char *text) {
     if (kind == MEMORY_PANEL_FRAME) copy(memory_panel_request,sizeof memory_panel_request,text);
+    if (kind == APP_LAUNCHER_FRAME) copy(launcher_request,sizeof launcher_request,text);
     if (kind == 'g') assert(sscanf(text,"v1\t%u\t",&usage_serial) == 1);
     if (kind == CONVERSATION_EDIT_FRAME) {
         ++requests;
@@ -28,7 +31,7 @@ void send_frame(char kind,const char *text) {
         copy(export_request,sizeof export_request,text);
     }
     if (kind == APP_DOCUMENT_FRAME && same(text,"mail-settings")) ++mail_settings_requests;
-    if (kind == TOOL_LOG_FRAME) {
+    if (kind == TOOL_LOG_FRAME && !same(text,"z\tprobe")) {
         ++traces;
         copy(trace_request,sizeof trace_request,text);
     }
@@ -69,6 +72,36 @@ static void shortcut(unsigned key) {
 static void press(unsigned key) {
     on_key(key,true);
     on_key(key,false);
+}
+static void pending_reply_search_smoke(void) {
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_NONE,T_chat_pending_title).w);
+    on_frame(CONVERSATION_EDIT_FRAME,"resume-search");
+    render(NULL);
+    assert(occlusion_hint_box(WIN_NONE,T_chat_pending_title).w == CONTROL_QUICK_WIDTH);
+    tap(thread_pending_box);
+    assert(window_focus() == WIN_QUICK_LAUNCH && quick_launch_title() == T_chat_pending_title);
+    quick_launch_tick(hal.millis()+500);
+    unsigned pending, all;
+    assert(sscanf(launcher_request,"pending-chats\t%u\t0\t",&pending) == 1);
+    press(KEY_F3);
+    quick_launch_tick(hal.millis()+500);
+    assert(quick_launch_title() == T_chat_search_title &&
+           sscanf(launcher_request,"chats\t%u\t0\t",&all) == 1 && all != pending);
+    char frame[256];
+    snprintf(frame,sizeof frame,"chat-results\t%u\t0\nold\t0\t已失效\t上一次的清單\n",pending);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    press(KEY_ENTER);
+    assert(window_focus() == WIN_QUICK_LAUNCH && !strncmp(launcher_request,"chats\t",6));
+    press(KEY_F3);
+    quick_launch_tick(hal.millis()+500);
+    assert(sscanf(launcher_request,"pending-chats\t%u\t0\t",&pending) == 1 && pending != all);
+    snprintf(frame,sizeof frame,"chat-results\t%u\t0\ninterrupted\t0\t待接續的對話\t重新核對測試結果\n",pending);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    render(getenv("AOS_PENDING_REPLY_SEARCH_SCREENSHOT"));
+    press(KEY_ENTER);
+    assert(!window_get(WIN_QUICK_LAUNCH)->open && same(launcher_request,"open-chat\tinterrupted\t0"));
+    puts("待接續回覆的入口、F3 篩選、舊回覆丟棄和開啟最新對話通過。");
 }
 static void memory_tap(int x,int y) {
     const struct Window *window = window_get(WIN_MEMORY);
@@ -305,6 +338,10 @@ int main(int argc,char **argv) {
     on_frame('B',"測試");
     on_frame('G',"zh-TW");
     on_frame('@',"advanced");
+    if (getenv("AOS_PENDING_REPLY_SEARCH_SMOKE")) {
+        pending_reply_search_smoke();
+        return 0;
+    }
     on_frame('C',"source");
     on_frame('u',"原先的需求");
     on_frame('a',"可保留這一段，接著探索另一個做法。");
@@ -341,16 +378,25 @@ int main(int argc,char **argv) {
     copy(draft,sizeof draft,"未送出的草稿");
     on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t5\t110");
     render(NULL);
-    assert(!chat_branch.trace_hit[1].w);
+    assert(!chat_branch.trace_region[1].w);
     on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t6\t110");
     for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
         desktop_set_language(locale);
         render(NULL);
-        assert(chat_branch.trace_hit[1].w && !chat_branch.trace_hit[2].w);
+        assert(chat_branch.trace_region[1].w && !chat_branch.trace_region[2].w);
+        assert(!occlusion_hint_box(WIN_NONE,T_tool_log_message_action).w);
     }
     desktop_set_language(1);
     render(NULL);
-    tap(chat_branch.trace_hit[1]);
+    struct ControlRect traced_message = chat_branch.trace_region[1];
+    tap(traced_message);
+    assert(!traces);
+    linux_pointer(area.x+traced_message.x+traced_message.w/2,
+                  LINUX_STATUS_HEIGHT+area.y+traced_message.y+traced_message.h/2,false,true);
+    linux_pointer_context();
+    assert(linux_context_menu_active());
+    press(KEY_DOWN);
+    press(KEY_ENTER);
     assert(traces == 1 && window_focus() == WIN_TOOL_LOG && !strncmp(trace_request,"m\t",2));
     assert(ends_with(trace_request,"\tsource\t7\ta\t") && same(draft,"未送出的草稿"));
     window_close(WIN_TOOL_LOG);
@@ -493,6 +539,17 @@ int main(int argc,char **argv) {
     linux_open_panel(WIN_USAGE);
     assert(usage_serial && window_focus() == WIN_USAGE);
     render(NULL);
+    uint64_t no_model = usage_region_pixels(9,54);
+    on_frame('m',"gpt-6.2-sol");
+    render(NULL);
+    uint64_t openai_model = usage_region_pixels(9,54);
+    assert(openai_model != no_model);
+    on_frame('m',"inkling-2-mini");
+    render(NULL);
+    assert(usage_region_pixels(9,54) != openai_model);
+    on_frame('m',"");
+    render(NULL);
+    assert(usage_region_pixels(9,54) == no_model);
     uint64_t empty_usage = usage_card_pixels();
     char usage_event[128];
     snprintf(usage_event,sizeof usage_event,"v1\t%u\t2\t2\t4548\t1\t2048\t1024",usage_serial+1);
@@ -507,18 +564,18 @@ int main(int argc,char **argv) {
     snprintf(context_event,sizeof context_event,"1\t4\t0\tv1\t%u\t8\t4\t7800\t12288\t1",usage_serial);
     on_frame('g',context_event);
     render(NULL);
-    uint64_t without_excerpts = usage_region_pixels(256,31);
+    uint64_t without_excerpts = usage_region_pixels(267,23);
     snprintf(recalled_event,sizeof recalled_event,"recall-v1\t%u\t2",usage_serial+1);
     on_frame(PROMPT_USAGE_FRAME,recalled_event);
     render(NULL);
-    assert(usage_region_pixels(256,31) == without_excerpts);
+    assert(usage_region_pixels(267,23) == without_excerpts);
     snprintf(recalled_event,sizeof recalled_event,"recall-v1\t%u\t2",usage_serial);
     on_frame(PROMPT_USAGE_FRAME,recalled_event);
     render(NULL);
-    assert(usage_region_pixels(256,31) != without_excerpts);
+    assert(usage_region_pixels(267,23) != without_excerpts);
     uint64_t latest_pixels = usage_card_pixels();
     const struct Window *usage_window = window_get(WIN_USAGE);
-    int tab_x = usage_window->x+usage_window->w*3/4;
+    int tab_x = usage_window->x+usage_window->w/2;
     int tab_y = usage_window->y+36+LINUX_STATUS_HEIGHT+314;
     linux_pointer(tab_x,tab_y,false,true);
     linux_pointer(tab_x,tab_y,true,true);
@@ -530,7 +587,24 @@ int main(int argc,char **argv) {
     snprintf(total_event,sizeof total_event,"total-v1\t%u\t4\t3\t1500\t2\t1000\t300",usage_serial);
     on_frame(PROMPT_USAGE_FRAME,total_event);
     render(NULL);
-    assert(usage_card_pixels() != empty_total);
+    uint64_t populated_total = usage_card_pixels();
+    assert(populated_total != empty_total);
+    press(KEY_RIGHT);
+    render(NULL);
+    uint64_t empty_inference = usage_card_pixels();
+    assert(empty_inference != populated_total);
+    char inference_event[128];
+    snprintf(inference_event,sizeof inference_event,"performance-v1\t%u\tQwen3-1.7B\tvulkan\t56\t180.4\t42.0",usage_serial+1);
+    on_frame(PROMPT_USAGE_FRAME,inference_event);
+    render(NULL);
+    assert(usage_card_pixels() == empty_inference);
+    snprintf(inference_event,sizeof inference_event,"performance-v1\t%u\tQwen3-1.7B\tvulkan\t56\t180.4\t42.0",usage_serial);
+    on_frame(PROMPT_USAGE_FRAME,inference_event);
+    render(NULL);
+    assert(usage_card_pixels() != empty_inference);
+    press(KEY_LEFT);
+    render(NULL);
+    assert(usage_card_pixels() == populated_total);
     press(KEY_LEFT);
     render(NULL);
     assert(usage_card_pixels() == latest_pixels);

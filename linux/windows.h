@@ -22,7 +22,8 @@ enum WinId {
   WIN_SCREENSHOT, WIN_VIDEO, WIN_FILE_PICKER, WIN_APP_REVIEW, WIN_TEXT_EDITOR, WIN_MEDIA,
   WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_DOCK, WIN_REPLY_QUESTION,
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
-  WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_KEY_REPEAT, WIN_COUNT,
+  WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_KEY_REPEAT, WIN_STARTUP_APPS,
+  WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
@@ -70,6 +71,7 @@ bool windows_title_hold_at(int x,int y);
 enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 void windows_title_action(enum WinId id, enum WindowAction action);
 bool windows_move(int x, int y, bool down);
+bool window_resizing(enum WinId id);
 void windows_cancel_move(void);
 bool windows_adjusting(void);
 void windows_adjust_key(unsigned key, bool down, bool fine);

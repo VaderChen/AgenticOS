@@ -1,0 +1,7 @@
+# 識別碼	架構	PCI 廠商或裝置樹相容前綴	Linux 驅動	套件
+amd-vulkan	any	0x1002	amdgpu	linux-firmware-amdgpu mesa-vulkan-ati vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium mesa-va-gallium
+intel-vulkan	x86_64	0x8086	i915,xe	linux-firmware-i915 linux-firmware-xe mesa-vulkan-intel vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium
+nvidia-vulkan	any	0x10de	nouveau	linux-firmware-nvidia mesa-vulkan-nouveau vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium mesa-va-gallium
+mali-vulkan	aarch64	arm,mali-	panfrost,panthor	linux-firmware-arm mesa-vulkan-panfrost vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium
+snapdragon-vulkan	aarch64	qcom,adreno	adreno,msm,msm_drm	linux-firmware-qcom mesa-vulkan-freedreno vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium
+virtio-vulkan	any	virtio:0x0010	virtio_gpu	mesa-vulkan-virtio vulkan-loader mesa-egl mesa-gbm mesa-gl mesa-gles mesa-dri-gallium

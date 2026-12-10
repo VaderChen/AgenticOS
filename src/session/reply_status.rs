@@ -15,6 +15,7 @@ use std::{
 enum State {
     Resumable,
     Journalled,
+    Parked,
 }
 
 #[derive(Serialize)]
@@ -24,6 +25,7 @@ struct Reply<'a> {
     title: &'a str,
     state: State,
     has_preview: bool,
+    question_index: Option<usize>,
 }
 
 fn journal(directory: &Path) -> Result<Option<PendingReply>> {
@@ -47,12 +49,14 @@ fn journal(directory: &Path) -> Result<Option<PendingReply>> {
 }
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
-    const USAGE: &str = "用法 agenticos --reply-status [--json] [--data-dir 目錄]";
+    const USAGE: &str = "用法 agenticos --reply-status [--parked] [--json] [--data-dir 目錄]";
     let mut json = false;
+    let mut parked = false;
     let mut directory = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" if !json => json = true,
+            "--parked" if !parked => parked = true,
             "--data-dir" if directory.is_none() => {
                 directory = Some(PathBuf::from(args.next().context(USAGE)?))
             }
@@ -64,26 +68,40 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     let directory = directory.map_or_else(default_data_directory, Ok)?;
-    write_status(&mut io::stdout().lock(), &directory, json)
+    write_status(&mut io::stdout().lock(), &directory, json, parked)
 }
 
-fn write_status(out: &mut impl Write, directory: &Path, json: bool) -> Result<()> {
+fn write_status(out: &mut impl Write, directory: &Path, json: bool, parked: bool) -> Result<()> {
     // 先開啟提問小檔，再讀已提交對話。回覆若已提交，遺留的小檔會被排除。
     let pending = journal(directory)?;
     let data = snapshot(directory)?;
     let replies = data.threads.iter().rev().filter_map(|thread| {
-        let (run_id, state) =
-            if let Some(pending) = pending.as_ref().filter(|p| p.uncommitted_for(thread)) {
-                (pending.run.as_str(), State::Journalled)
-            } else {
-                (thread.resumable_run()?, State::Resumable)
-            };
+        let preview = thread.incomplete_reply().is_some();
+        let active = pending.as_ref().filter(|p| p.uncommitted_for(thread));
+        let (run_id, state, has_preview) = if let Some(pending) = active {
+            if parked {
+                return None;
+            }
+            (
+                pending.run.as_str(),
+                State::Journalled,
+                pending.is_resume() && preview,
+            )
+        } else if parked {
+            (thread.parked_reply_run()?, State::Parked, preview)
+        } else {
+            (thread.resumable_run()?, State::Resumable, preview)
+        };
         Some(Reply {
             thread_id: &thread.id,
             run_id,
             title: &thread.title,
             state,
-            has_preview: thread.incomplete_reply().is_some(),
+            has_preview,
+            question_index: active
+                .is_none_or(PendingReply::is_resume)
+                .then_some(thread.messages.len())
+                .filter(|&index| thread.question_runs(index).is_some()),
         })
     });
     if json {
@@ -95,6 +113,7 @@ fn write_status(out: &mut impl Write, directory: &Path, json: bool) -> Result<()
             let state = match reply.state {
                 State::Resumable => "可接續",
                 State::Journalled => "等待完成或復原",
+                State::Parked => "已移出待接續",
             };
             writeln!(
                 out,
@@ -118,9 +137,9 @@ mod tests {
     fn reply_status_tracks_recovery_without_counting_an_old_journal() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path();
-        let read = || -> Result<Value> {
+        let read = |parked| -> Result<Value> {
             let mut output = Vec::new();
-            write_status(&mut output, path, true)?;
+            write_status(&mut output, path, true, parked)?;
             Ok(serde_json::from_slice(&output)?)
         };
         let mut store = Store::open(path)?;
@@ -132,19 +151,29 @@ mod tests {
                 content: "盤點設備".into(),
             },
         )?;
-        let initial = read()?;
+        let initial = read(false)?;
         assert_eq!(initial["current_thread"], thread);
         assert_eq!(initial["replies"][0]["state"], "journalled");
         assert_eq!(initial["replies"][0]["run_id"], first.run);
+        assert!(initial["replies"][0]["question_index"].is_null());
 
         store.recover_reply()?;
-        assert_eq!(read()?["replies"][0]["state"], "resumable");
+        assert_eq!(read(false)?["replies"][0]["state"], "resumable");
+        assert_eq!(read(false)?["replies"][0]["question_index"], 1);
+        assert!(store.set_reply_parked(&thread, &first.run, true)?);
+        assert_eq!(read(false)?["replies"], serde_json::json!([]));
+        assert_eq!(read(true)?["replies"][0]["state"], "parked");
+        assert_eq!(read(true)?["replies"][0]["run_id"], first.run);
+        assert_eq!(read(true)?["replies"][0]["question_index"], 1);
+        assert!(store.set_reply_parked(&thread, &first.run, false)?);
+        assert_eq!(read(true)?["replies"], serde_json::json!([]));
         let resume = store.begin_reply_resume(&thread, &first.run)?.unwrap();
-        assert_eq!(read()?["replies"][0]["run_id"], resume.run);
+        assert_eq!(read(false)?["replies"][0]["run_id"], resume.run);
+        assert_eq!(read(false)?["replies"][0]["question_index"], 1);
         let old = std::fs::read(path.join(PENDING_REPLY))?;
         store.finish_reply(resume, "已盤點".into())?;
         std::fs::write(path.join(PENDING_REPLY), old)?;
-        assert_eq!(read()?["replies"], serde_json::json!([]));
+        assert_eq!(read(false)?["replies"], serde_json::json!([]));
         Ok(())
     }
 }

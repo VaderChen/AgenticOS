@@ -11,7 +11,7 @@ use std::{
 };
 
 #[derive(Debug, Default, Serialize)]
-struct Report {
+pub(super) struct Report {
     status: &'static str,
     pid: u32,
     start_ticks: Option<u64>,
@@ -27,6 +27,46 @@ struct VisibleLimit {
     minimum_max_bytes: Option<u64>,
     source_parent_levels: Option<usize>,
     reached_mount_root: bool,
+}
+
+impl Report {
+    pub(super) fn process_limits(&self) -> (Option<u64>, Option<u64>, bool) {
+        let current = self
+            .files
+            .get("memory.current")
+            .or_else(|| self.files.get("memory.usage_in_bytes"))
+            .and_then(Value::as_u64);
+        let maximum = if self.version == Some(1) {
+            self.v1_limit()
+        } else {
+            self.visible_v2_limit
+                .as_ref()
+                .and_then(|view| view.minimum_max_bytes)
+        };
+        let partial = self.status == "group_not_visible"
+            || self
+                .visible_v2_limit
+                .as_ref()
+                .is_some_and(|view| !view.reached_mount_root);
+        (current, maximum, partial)
+    }
+
+    fn v1_limit(&self) -> Option<u64> {
+        let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        // v1 用可表示的最大頁對齊值表示無限制。此查詢只建置於 64 位元核心。
+        let unlimited = (i64::MAX as u64).checked_div(page_size)? * page_size;
+        [
+            self.files.get("memory.limit_in_bytes"),
+            self.files
+                .get("memory.stat")
+                .and_then(|stat| stat.get("hierarchical_memory_limit")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .filter(|&n| n < unlimited)
+        .min()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -137,7 +177,7 @@ fn visible_limit(location: Location, own: Option<&Value>) -> Result<VisibleLimit
     })
 }
 
-fn snapshot(membership: &[u8], mounts: impl BufRead, pid: u32) -> Result<Report> {
+pub(super) fn snapshot(membership: &[u8], mounts: impl BufRead, pid: u32) -> Result<Report> {
     let mut report = Report {
         status: "no_controller",
         pid,
@@ -299,6 +339,14 @@ mod tests {
             report.files["memory.stat"],
             json!({"hierarchical_memory_limit":12345,"hierarchical_memsw_limit":23456})
         );
+        assert_eq!(report.process_limits(), (Some(6208), Some(12345), false));
+        fs::remove_file(group.join("memory.stat"))?;
+        let unlimited = snapshot(
+            b"0::/other\n7:memory,cpuset:/team A/app:worker\n",
+            mounts.as_bytes(),
+            PID,
+        )?;
+        assert_eq!(unlimited.process_limits(), (Some(6208), None, false));
         assert_eq!(report.files["memory.oom_control"]["under_oom"], 0);
         assert!(!report.files.contains_key("memory.memsw.usage_in_bytes"));
         assert!(!report.files.contains_key("memory.events"));

@@ -4,11 +4,13 @@
 #include "../clipboard.h"
 #include "../collection.h"
 #include "../input-text.h"
+#include "../monitor-view.h"
 #include "../surface.h"
 #include "strings.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +24,7 @@ enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
-                 API_STATUS, API_ON, API_OFF, API_KEY };
+                 RUNTIME_STATUS, API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
        LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
 struct LocalChoice {
@@ -41,6 +43,10 @@ static size_t used, count, capacity, offset;
 static char **models;
 static struct LocalChoice local_models[LOCAL_LIMIT];
 static char saved_local[48];
+static char runtime_device[16];
+static unsigned runtime_state;
+static unsigned runtime_pid;
+static uint64_t runtime_start;
 static int local_count, local_index, local_offset;
 static pid_t worker;
 static int channel = -1, kind = -1, active_kind = -1;
@@ -92,6 +98,9 @@ static void reset(void) {
   clear_models();
   base[0] = current[0] = 0;
   saved_local[0] = 0;
+  runtime_device[0] = 0;
+  runtime_state = T_local_ai_inference_unknown;
+  runtime_pid = 0;
   local_count = local_index = local_offset = 0;
   kind = choice_focus = active_kind = -1;
   retained = 0;
@@ -134,6 +143,7 @@ static void start(enum Operation task) {
   stop_worker();
   field = NO_FIELD;
   error = 0;
+  if (task == RUNTIME_STATUS) runtime_pid = 0;
   if (task != STATUS && task != CACHE_ROUTING && (kind < 0 || kind >= KIND_COUNT))
     return;
   const char *source = active_kind >= 0 ? kinds[active_kind] : "";
@@ -169,7 +179,8 @@ static void start(enum Operation task) {
       _exit(127);
     }
     const char *action = task == LIST ? "models" : task == SAVE ? "save-switch" :
-                         task == ACTIVATE ? "activate" : "inventory";
+                         task == ACTIVATE ? "activate" :
+                         task == RUNTIME_STATUS ? "local-runtime-status" : "inventory";
     execl("/opt/agenticos/agenticos", "agenticos", "--provider-setup", action,
           live ? "live" : "installed", (char *)NULL);
     _exit(127);
@@ -209,6 +220,38 @@ static void provider_inventory(char *record) {
   char *part = strchr(record, '\t');
   if (!part) return;
   *part++ = 0;
+  if (!strcmp(record, "local-runtime")) {
+    runtime_pid = 0;
+    char state[8], backend[8], device[16], alias[64], extra;
+    if (sscanf(part, "%7[a-z]\t%7[a-z-]\t%15[A-Za-z0-9-]\t%63[A-Za-z0-9.-]%c",
+               state, backend, device, alias, &extra) != 4)
+      return;
+    runtime_state = !strcmp(state, "ready") ? T_local_ai_inference_ready :
+                    !strcmp(state, "unready") ? T_local_ai_inference_unready :
+                    T_local_ai_inference_unknown;
+    runtime_device[0] = 0;
+    if (runtime_state != T_local_ai_inference_unknown)
+      snprintf(runtime_device, sizeof runtime_device, "%s",
+               !strcmp(backend,"cpu") ? "CPU" : device);
+    return;
+  }
+  if (!strcmp(record, "local-process")) {
+    runtime_pid = 0;
+    if (runtime_state == T_local_ai_inference_unknown || *part < '0' || *part > '9') return;
+    char *end;
+    errno = 0;
+    unsigned long pid = strtoul(part,&end,10);
+    if (*end != '\t' || !pid || pid > INT_MAX || errno == ERANGE) return;
+    part = end+1;
+    if (*part < '0' || *part > '9') return;
+    errno = 0;
+    uintmax_t ticks = strtoumax(part,&end,10);
+    if (*end || ticks > UINT64_MAX || errno == ERANGE) return;
+    runtime_pid = (unsigned)pid;
+    runtime_start = (uint64_t)ticks;
+    return;
+  }
+  if (op == RUNTIME_STATUS) return;
   if (!strcmp(record, "cache-routing")) {
     if (strlen(part) == 66 && (part[0] == '0' || part[0] == '1') &&
         part[1] == '\t' && strspn(part+2, "0123456789abcdef") == 64) {
@@ -275,7 +318,7 @@ static void result_line(void) {
     local_ai_progress_parse(line, &phase, &percent);
     return;
   }
-  if (op == STATUS) provider_inventory(line);
+  if (op == STATUS || op == RUNTIME_STATUS) provider_inventory(line);
   if (op != LIST)
     return;
   if (!strcmp(line, "!auth")) {
@@ -349,6 +392,11 @@ void provider_poll(void) {
   if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
     error = task >= API_STATUS ? T_local_ai_api_failed : T_provider_failed;
     if (task == API_KEY) wipe(api_key, sizeof api_key);
+    if (task == RUNTIME_STATUS) {
+      runtime_state = T_local_ai_inference_unknown;
+      runtime_device[0] = 0;
+      runtime_pid = 0;
+    }
   }
   if (task == LIST && !error && (count || manual))
     page = MODEL;
@@ -552,6 +600,33 @@ static struct ControlRect api_entry(int w) {
   int width = text_width(tr(T_local_ai_api_title)) + 44;
   return (struct ControlRect){w-width-20,13,width,36};
 }
+static bool runtime_visible(void) {
+  return page == LOCAL_AI && phase != T_local_ai_ready && op != INSTALL_LOCAL &&
+         (saved_local[0] || runtime_device[0]);
+}
+static struct ControlRect runtime_refresh(void) {
+  return (struct ControlRect){20,39,29,29};
+}
+static struct ControlRect runtime_gpu(void) {
+  return (struct ControlRect){56,39,29,29};
+}
+static void open_runtime_gpu(void) {
+  error = monitor_open_process_gpu(runtime_pid,runtime_start) ? 0 : T_monitor_unavailable;
+}
+static void runtime_draw(int w) {
+  if (op == RUNTIME_STATUS) {
+    linux_activity(24,43,ACCENT);
+    label(58,46,tr(T_monitor_loading),DIM,1,w-22);
+    return;
+  }
+  control_icon_action(runtime_refresh(),IC_RELOAD,T_hardware_refresh,false);
+  if (runtime_pid)
+    control_icon_action(runtime_gpu(),IC_DISPLAY,T_local_ai_inspect_gpu,false);
+  char caption[120];
+  snprintf(caption,sizeof caption,"%s%s%s",tr(runtime_state),
+           runtime_device[0] ? "  ·  " : "",runtime_device);
+  label(runtime_pid ? 94 : 58,46,caption,DIM,1,w-22);
+}
 static struct ControlRect api_switch(int w) {
   return (struct ControlRect){20,52,w-40,40};
 }
@@ -666,7 +741,8 @@ void provider_draw(int w, int h) {
         label(22, 47, local_models[local_index].alias, DIM, 1, w - 22);
       local_ai_progress_draw(22, 85, w - 44, phase, percent);
     } else {
-      label(22, 45, tr(T_local_ai_intro), DIM, 1, w - 22);
+      if (runtime_visible()) runtime_draw(w);
+      else label(22, 45, tr(T_local_ai_intro), DIM, 1, w - 22);
       for (int i = 0; i < ROWS && local_offset + i < local_count; ++i) {
         int index = local_offset + i;
         int y = LOCAL_TOP + i * PITCH;
@@ -787,6 +863,10 @@ bool provider_tap(int x, int y, int w, int h) {
       else if (y >= 197 && y < 233) choose_retention(true);
     } else if (api_entry_visible() && control_contains(api_entry(w), x, y)) {
       api_open();
+    } else if (runtime_visible() && control_contains(runtime_refresh(),x,y)) {
+      start(RUNTIME_STATUS);
+    } else if (runtime_visible() && runtime_pid && control_contains(runtime_gpu(),x,y)) {
+      open_runtime_gpu();
     } else if (page == LOCAL_API) {
       if (control_contains(api_switch(w), x, y))
         api_control = API_TOGGLE;
@@ -871,6 +951,10 @@ bool provider_key(unsigned keycode, bool down) {
     } else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE) {
       api_activate_control();
     }
+  } else if (runtime_visible() && keycode == KEY_F5) {
+    start(RUNTIME_STATUS);
+  } else if (runtime_visible() && runtime_pid && keycode == KEY_F6) {
+    open_runtime_gpu();
   } else if (api_entry_visible() && keycode == KEY_TAB &&
              (phase == T_local_ai_ready || local_api_focus || local_index + 1 >= local_count)) {
     local_api_focus = !local_api_focus;

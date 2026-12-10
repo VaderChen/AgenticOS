@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     fmt,
+    io::Write,
     net::IpAddr,
     process::Command,
     sync::atomic::AtomicBool,
@@ -134,9 +135,123 @@ pub fn lookup(input: &str, until: Option<Instant>, stop: Option<&AtomicBool>) ->
     Ok(Report { route, stdout })
 }
 
+pub enum TableFormat {
+    Text,
+    Json,
+    UiEvents,
+}
+
+pub fn write_table(family: &str, format: TableFormat, out: &mut impl Write) -> Result<()> {
+    let family = match family {
+        "ipv4" => "-4",
+        "ipv6" => "-6",
+        _ => anyhow::bail!("請指定 ipv4 或 ipv6"),
+    };
+    let executable = crate::process::executable("ip").context("找不到系統的 ip 指令")?;
+    let mut command = Command::new(executable);
+    command.env("LC_ALL", "C").arg(family);
+    command.arg(match format {
+        TableFormat::Json => "-json",
+        TableFormat::Text | TableFormat::UiEvents => "-oneline",
+    });
+    command.args(["route", "show", "table", "all"]);
+    crate::process::stop_with_parent(&mut command);
+    let deadline = Some(Instant::now() + Duration::from_secs(3));
+    let limit = 4 * 1024 * 1024;
+    if !matches!(format, TableFormat::UiEvents) {
+        let (status, output) =
+            crate::process::bounded_output(&mut command, &[], None, limit, deadline)?;
+        ensure!(status.success(), "ip route show 執行失敗（結束碼 {:?}）", status.code());
+        out.write_all(&output)?;
+        return Ok(());
+    }
+
+    let mut events = TableEvents::default();
+    let status = crate::process::observe_output(&mut command, &[], None, limit, deadline, |bytes| {
+        events.receive(bytes, out)
+    })?;
+    ensure!(status.success(), "ip route show 執行失敗（結束碼 {:?}）", status.code());
+    events.row(out)?;
+    writeln!(out, "END\t{}", u8::from(events.limited))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct TableEvents {
+    line: Vec<u8>,
+    count: usize,
+    limited: bool,
+}
+
+impl TableEvents {
+    // 桌面診斷清單與剪貼簿可容納的項目數及欄寬。
+    const ROWS: usize = 64;
+    const BYTES: usize = 255;
+
+    fn receive(&mut self, bytes: &[u8], out: &mut impl Write) -> Result<()> {
+        for &byte in bytes {
+            if byte == b'\n' {
+                self.row(out)?;
+            } else if self.line.len() < Self::BYTES {
+                self.line.push(byte);
+            } else {
+                self.limited = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn row(&mut self, out: &mut impl Write) -> Result<()> {
+        let line = String::from_utf8_lossy(&self.line);
+        if !line.trim().is_empty() {
+            if self.count == Self::ROWS {
+                self.limited = true;
+            } else {
+                let mut text = String::with_capacity(line.len());
+                for ch in line.trim().chars() {
+                    let ch = if ch.is_control() { ' ' } else { ch };
+                    if text.len() + ch.len_utf8() > Self::BYTES {
+                        self.limited = true;
+                        break;
+                    }
+                    text.push(ch);
+                }
+                writeln!(out, "ENTRY\t{text}")?;
+                out.flush()?;
+                self.count += 1;
+            }
+        }
+        self.line.clear();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routing_events_keep_complete_fields_and_bound_the_display() -> Result<()> {
+        let mut events = TableEvents::default();
+        let mut bytes = Vec::new();
+        events.receive(b"default via 192.0.2.1\tdev eth0", &mut bytes)?;
+        assert!(bytes.is_empty());
+        events.receive(b"\nlocal ::1 dev lo table local\n", &mut bytes)?;
+        assert_eq!(
+            bytes,
+            b"ENTRY\tdefault via 192.0.2.1 dev eth0\nENTRY\tlocal ::1 dev lo table local\n"
+        );
+        let long = format!("2001:db8::1 {}\n", "網".repeat(260));
+        events.receive(long.as_bytes(), &mut bytes)?;
+        assert!(events.limited);
+        for _ in 0..TableEvents::ROWS {
+            events.receive(b"192.0.2.1 dev lo\n", &mut bytes)?;
+        }
+        let entries = std::str::from_utf8(&bytes)?;
+        assert_eq!(entries.lines().count(), TableEvents::ROWS);
+        assert!(entries.lines().all(|entry| entry.len() <= TableEvents::BYTES + 6));
+        Ok(())
+    }
 
     #[test]
     fn parses_dual_stack_gateway_and_keeps_keyword_interface_names() -> Result<()> {

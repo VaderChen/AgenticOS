@@ -2,13 +2,18 @@ use image::{
     DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage,
     metadata::Orientation,
 };
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use std::{
     ffi::OsStr,
-    io::{self, BufRead, Cursor, ErrorKind, Read, Seek, Write},
+    fs::File,
+    io::{self, BufRead, BufReader, Cursor, ErrorKind, Read, Seek, Write},
+    os::fd::AsFd,
 };
 
 pub(super) const MAX_PREVIEW: (u32, u32) = (1600, 1200);
 pub(super) const MAX_INPUT: u64 = 64 * 1024 * 1024;
+pub(super) const GRID_THUMB_EDGE: u32 = 48;
+pub(super) const CLI_THUMB_EDGE: u32 = 512;
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 24_000_000;
 const MAX_DECODE_BYTES: u64 = 160 * 1024 * 1024;
@@ -18,7 +23,7 @@ pub(super) fn viewport(size: &OsStr) -> io::Result<(u32, u32)> {
     Ok((width.min(MAX_PREVIEW.0), height.min(MAX_PREVIEW.1)))
 }
 
-pub(super) fn dimensions(size: &OsStr) -> io::Result<(u32, u32)> {
+pub(crate) fn dimensions(size: &OsStr) -> io::Result<(u32, u32)> {
     let invalid = || io::Error::from(ErrorKind::InvalidInput);
     let (w, h) = size
         .to_str()
@@ -34,7 +39,7 @@ pub(super) fn dimensions(size: &OsStr) -> io::Result<(u32, u32)> {
     Ok(fit)
 }
 
-pub(super) fn format(signature: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn format(signature: &[u8]) -> Option<ImageFormat> {
     let format = image::guess_format(signature).ok()?;
     if format == ImageFormat::Bmp {
         // 兩個 ASCII 字元「BM」也可能是文字檔的開頭。
@@ -63,7 +68,7 @@ pub(super) fn decode_error(err: ImageError) -> io::Error {
     kind.into()
 }
 
-pub(super) fn read(input: impl Read) -> io::Result<Vec<u8>> {
+pub(crate) fn read(input: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT {
@@ -99,7 +104,7 @@ pub(super) fn orientation(decoder: &mut impl ImageDecoder) -> Orientation {
     decoder.orientation().unwrap_or(Orientation::NoTransforms)
 }
 
-pub(super) fn decode(bytes: Vec<u8>, format: ImageFormat) -> io::Result<DynamicImage> {
+pub(crate) fn decode(bytes: Vec<u8>, format: ImageFormat) -> io::Result<DynamicImage> {
     let mut decoder = decoder(Cursor::new(bytes), format)?;
     let orientation = orientation(&mut decoder);
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
@@ -107,7 +112,7 @@ pub(super) fn decode(bytes: Vec<u8>, format: ImageFormat) -> io::Result<DynamicI
     Ok(image)
 }
 
-pub(super) fn white_background(image: DynamicImage) -> DynamicImage {
+pub(crate) fn white_background(image: DynamicImage) -> DynamicImage {
     if image.color().has_alpha() {
         // 先合成到預覽的白色底板，再取樣，保留透明邊緣的色彩。
         let mut rgba = image.into_rgba8();
@@ -130,19 +135,60 @@ pub(super) fn write(
     fit: Option<(u32, u32)>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let mut image = white_background(decode(read(input)?, format)?);
+    let image = decode(read(input)?, format)?;
     let (width, height) = (image.width(), image.height());
-    let (max_w, max_h) = fit.unwrap_or(MAX_PREVIEW);
-    if width > max_w || height > max_h {
-        image = image.resize(max_w, max_h, image::imageops::FilterType::Triangle);
-    }
-    let rgb = image.into_rgb8();
+    let rgb = fit_rgb(image, fit.unwrap_or(MAX_PREVIEW));
     let (w, h) = rgb.dimensions();
     writeln!(out, "I\t{w}\t{h}\t{width}\t{height}")?;
     write_pixels(&rgb, out)
 }
 
-pub(super) fn write_pixels(rgb: &RgbImage, out: &mut impl Write) -> io::Result<()> {
+fn fit_rgb(image: DynamicImage, (width, height): (u32, u32)) -> RgbImage {
+    let image = white_background(image);
+    if image.width() > width || image.height() > height {
+        image.resize(width, height, image::imageops::FilterType::Triangle).into_rgb8()
+    } else {
+        image.into_rgb8()
+    }
+}
+
+fn same_file_version(a: &Stat, b: &Stat) -> bool {
+    a.st_dev == b.st_dev
+        && a.st_ino == b.st_ino
+        && a.st_size == b.st_size
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+pub(super) fn thumbnail(directory: impl AsFd, name: &OsStr, edge: u32) -> io::Result<RgbImage> {
+    let before = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    if before.st_size as u64 > MAX_INPUT {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    let fd = openat(
+        &directory, name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    if !same_file_version(&before, &fstat(&fd)?) {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    let mut file = BufReader::new(File::from(fd));
+    let format = format(file.fill_buf()?).ok_or(ErrorKind::Unsupported)?;
+    let image = decode(read(&mut file)?, format)?;
+    let result = fit_rgb(image, (edge, edge));
+    if !same_file_version(&before, &statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?) {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    Ok(result)
+}
+
+pub(crate) fn write_pixels(rgb: &RgbImage, out: &mut impl Write) -> io::Result<()> {
     let mut row = Vec::with_capacity(rgb.width() as usize * 4);
     for pixels in rgb.rows() {
         row.clear();

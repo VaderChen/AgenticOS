@@ -2,15 +2,16 @@
 use super::{
     PREVIEW, Sort, SortKey, association, hex, label, show_name,
     tags::{self, Tag},
-    transfer::mount_id,
 };
+use agenticos::mount_scope::MountScope;
+#[cfg(test)]
+use agenticos::mount_scope::mount_id;
 use chrono::{DateTime, Local, NaiveDate};
 use rustix::{
     fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, fstatfs, openat, openat2,
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, fstatfs, openat,
         statat,
     },
-    io::Errno,
 };
 use serde_json::json;
 use std::{
@@ -35,6 +36,8 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 const GUI_LIMIT: usize = 512;
 const AGENT_LIMIT: usize = 64;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const CONTENT_FILTER_LIMIT: usize = 1024;
+const TEXT_FILE: OFlags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
 
 #[derive(Clone, Copy)]
 struct SearchBudget {
@@ -68,7 +71,7 @@ impl Output {
             SearchBudget {
                 limit: GUI_LIMIT,
                 duration: None,
-                sort,
+                sort: if self == Self::Desktop { sort.map(Sort::for_desktop) } else { sort },
             }
         }
     }
@@ -90,7 +93,7 @@ struct Folder {
 enum Filter<'a> {
     Name(&'a OsStr),
     Criteria(&'a Criteria),
-    Content(&'a TextQuery),
+    Content(&'a TextQuery, Option<&'a Criteria>),
     Tag(Tag),
 }
 
@@ -173,6 +176,17 @@ pub(super) struct Criteria {
 }
 
 impl Criteria {
+    pub(super) fn for_content(query: &OsStr) -> io::Result<Self> {
+        if query.len() > CONTENT_FILTER_LIMIT || !query.to_str().is_some_and(|query| !query.chars().any(char::is_control)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let parsed = Self::parse(query)?;
+        if parsed.kind.is_some_and(|kind| kind != 'f') {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(parsed)
+    }
+
     pub(super) fn parse(query: &OsStr) -> io::Result<Self> {
         let normalized = normalized_query(query, true)?;
         let mut name = normalized.as_str();
@@ -267,53 +281,6 @@ impl Criteria {
     }
 }
 
-#[derive(Clone, Copy)]
-enum MountScope {
-    Kernel,
-    Descriptor(u64),
-}
-
-impl MountScope {
-    const ENTRY: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
-
-    fn starting_at(root: BorrowedFd<'_>) -> io::Result<Self> {
-        match openat2(
-            root,
-            c".",
-            Self::ENTRY,
-            Mode::empty(),
-            ResolveFlags::NO_XDEV,
-        ) {
-            Ok(_) => Ok(Self::Kernel),
-            // 舊核心及限制 openat2 的環境用描述元的掛載 ID 核對，含同裝置 bind mount。
-            Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP | Errno::PERM) => mount_id(&root)
-                .map(Self::Descriptor)
-                .map_err(|_| io::Error::new(ErrorKind::Unsupported, "無法辨識搜尋起點的掛載範圍")),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn entry(self, parent: BorrowedFd<'_>, name: &CStr) -> io::Result<Option<OwnedFd>> {
-        match self {
-            Self::Kernel => match openat2(
-                parent,
-                name,
-                Self::ENTRY,
-                Mode::empty(),
-                ResolveFlags::NO_XDEV,
-            ) {
-                Ok(entry) => Ok(Some(entry)),
-                Err(Errno::XDEV) => Ok(None),
-                Err(error) => Err(error.into()),
-            },
-            Self::Descriptor(root) => {
-                let entry = openat(parent, name, Self::ENTRY, Mode::empty())?;
-                Ok((mount_id(&entry)? == root).then_some(entry))
-            }
-        }
-    }
-}
-
 fn pin_on_mount(
     mount: Option<MountScope>,
     parent: BorrowedFd<'_>,
@@ -394,19 +361,8 @@ pub(super) fn record(
     out.flush()
 }
 
-fn read_candidate(
-    bytes: &mut Vec<u8>,
-    parent: impl AsFd,
-    name: impl rustix::path::Arg,
-) -> io::Result<bool> {
+fn read_candidate(bytes: &mut Vec<u8>, fd: OwnedFd, metadata: &Stat) -> io::Result<bool> {
     // 即使檔案在走訪和開啟之間被替換，描述元也只能供一般檔案讀取。
-    let fd = openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let metadata = fstat(&fd)?;
     if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
         return Ok(false);
     }
@@ -425,11 +381,13 @@ fn read_candidate(
 
 fn first_line(
     bytes: &mut Vec<u8>,
-    parent: impl AsFd,
-    name: &CStr,
+    fd: OwnedFd,
     query: &TextQuery,
-) -> io::Result<Option<usize>> {
-    if !read_candidate(bytes, parent, name)? {
+    criteria: Option<&Criteria>,
+) -> io::Result<Option<(usize, Stat)>> {
+    let stat = fstat(&fd)?;
+    if criteria.is_some_and(|criteria| !criteria.matches_stat(&stat)) ||
+        !read_candidate(bytes, fd, &stat)? {
         return Ok(None);
     }
     if let TextQuery::Folded(query) = query
@@ -440,12 +398,12 @@ fn first_line(
         }
         bytes.make_ascii_lowercase();
         let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-        return Ok(text.find(query).map(|offset| line_number(text, offset)));
+        return Ok(text.find(query).map(|offset| (line_number(text, offset), stat)));
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
-    Ok(query.find(text).map(|hit| hit.line))
+    Ok(query.find(text).map(|hit| (hit.line, stat)))
 }
 
 fn line_number(text: &str, offset: usize) -> usize {
@@ -531,7 +489,7 @@ impl TextMode {
             .find(|mode| key == mode.key())
     }
 
-    pub(super) fn from_flags(flags: &[OsString]) -> io::Result<Self> {
+    pub(super) fn from_flags<'a>(flags: impl IntoIterator<Item = &'a OsString>) -> io::Result<Self> {
         let (mut exact, mut regex) = (false, false);
         for flag in flags {
             match flag.to_str() {
@@ -548,6 +506,21 @@ impl TextMode {
         })
     }
 
+}
+
+pub(super) fn content_options(flags: &[OsString]) -> io::Result<(TextMode, Option<Criteria>)> {
+    let mut remaining = flags.iter();
+    let mut mode_flags = Vec::new();
+    let mut criteria = None;
+    while let Some(flag) = remaining.next() {
+        if flag == "--filter" && criteria.is_none() {
+            let value = remaining.next().ok_or(ErrorKind::InvalidInput)?;
+            criteria = Some(Criteria::for_content(value)?);
+        } else {
+            mode_flags.push(flag);
+        }
+    }
+    Ok((TextMode::from_flags(mode_flags)?, criteria))
 }
 
 pub(super) enum TextQuery {
@@ -607,7 +580,10 @@ impl TextQuery {
 
 pub(super) fn preview(path: &Path, query: &TextQuery, out: &mut impl Write) -> io::Result<()> {
     let mut bytes = Vec::new();
-    match read_candidate(&mut bytes, CWD, path) {
+    match openat(CWD, path, TEXT_FILE, Mode::empty()).map_err(io::Error::from).and_then(|fd| {
+        let stat = fstat(&fd)?;
+        read_candidate(&mut bytes, fd, &stat)
+    }) {
         Ok(true) => {}
         Ok(false) => return Err(ErrorKind::Unsupported.into()),
         Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
@@ -679,7 +655,7 @@ fn compare_matches(
     (b_path, b): (&Path, MatchFields),
 ) -> Ordering {
     match sort.key {
-        SortKey::Name => sort.compare_field(a_path.file_name(), b_path.file_name()),
+        SortKey::Name | SortKey::Natural => sort.compare_names(a_path.file_name(), b_path.file_name()),
         SortKey::Size => sort.compare_field(a.size, b.size),
         SortKey::Modified => sort.compare_field(a.modified, b.modified),
         SortKey::Kind => Ordering::Equal,
@@ -719,7 +695,7 @@ fn scan(
 ) -> io::Result<Summary> {
     let query = match filter {
         Filter::Name(query) => normalized_query(query, false)?,
-        Filter::Content(_) | Filter::Criteria(_) | Filter::Tag(_) => String::new(),
+        Filter::Content(_, _) | Filter::Criteria(_) | Filter::Tag(_) => String::new(),
     };
     let mut path = fs::canonicalize(root)?;
     if output == Output::Agent
@@ -738,7 +714,7 @@ fn scan(
     }
     let stat = fstat(&root)?;
     let (depth, mount) = match filter {
-        Filter::Criteria(criteria) => (
+        Filter::Criteria(criteria) | Filter::Content(_, Some(criteria)) => (
             criteria.depth,
             criteria
                 .same_mount
@@ -811,9 +787,19 @@ fn scan(
             _ => continue,
         };
         let matched = match filter {
-            Filter::Content(query) if kind == 'f' => {
-                match first_line(&mut text, parent, name, query) {
-                    Ok(line) => line.map(Some),
+            Filter::Content(query, criteria) if kind == 'f' && criteria.is_none_or(|filter| filter.matches(name_os,kind)) => {
+                let opened = match mount {
+                    Some(scope) => scope.open(parent, name, TEXT_FILE),
+                    None => openat(parent, name, TEXT_FILE, Mode::empty()).map(Some).map_err(Into::into),
+                };
+                match opened.and_then(|fd| {
+                    fd.map(|fd| first_line(&mut text, fd, query, criteria)).transpose().map(Option::flatten)
+                }) {
+                    Ok(Some((line, stat))) => {
+                        metadata = Some(stat);
+                        Some(Some(line))
+                    }
+                    Ok(None) => None,
                     Err(_) => {
                         summary.skipped += 1;
                         None
@@ -1063,16 +1049,18 @@ fn home_at(home: &Path, query: &OsStr, output: Output, out: &mut impl Write) -> 
 pub(super) fn content(
     root: &Path,
     query: &TextQuery,
+    criteria: Option<&Criteria>,
     hide_dotfiles: bool,
     output: Output,
     sort: Option<Sort>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut matches = Vec::new();
+    let sort = sort.or(criteria.and_then(|criteria| criteria.sort));
     desktop_sort(out, output, sort)?;
     let result = scan(
         root,
-        Filter::Content(query),
+        Filter::Content(query, criteria),
         hide_dotfiles,
         output,
         output.budget(sort),
@@ -1150,7 +1138,7 @@ pub(super) fn tagged(
 fn desktop_sort(out: &mut impl Write, output: Output, sort: Option<Sort>) -> io::Result<()> {
     if let (Output::Desktop, Some(sort)) = (output, sort) {
         let field = match sort.key {
-            SortKey::Name => "name",
+            SortKey::Name | SortKey::Natural => "name",
             SortKey::Size => "size",
             SortKey::Modified => "modified",
             SortKey::Kind => return Err(ErrorKind::InvalidInput.into()),
@@ -1571,6 +1559,7 @@ mod tests {
         content(
             home.path(),
             &query,
+            None,
             true,
             Output::Agent,
             None,
@@ -1591,6 +1580,7 @@ mod tests {
         content(
             home.path(),
             &query,
+            None,
             true,
             Output::Desktop,
             None,
@@ -1599,6 +1589,31 @@ mod tests {
         let record = std::str::from_utf8(&out).unwrap();
         assert!(record.starts_with("C\t") && record.contains("\t2\t筆記.txt\t"));
         assert_eq!(record.lines().last(), Some("S\t1\t0"));
+        Ok(())
+    }
+
+    #[test]
+    fn content_filter_excludes_unrelated_files_before_reading_them() -> io::Result<()> {
+        let root = tempfile::Builder::new().prefix("aos-filter-content-").tempdir()?;
+        let directory = root.path();
+        fs::write(directory.join("備份.LOG"), "開頭\nERROR 42\n")?;
+        fs::write(directory.join("不同.txt"), "ERROR 42\n")?;
+        fs::write(directory.join(".隱藏.log"), "ERROR 42\n")?;
+        fs::write(directory.join("太小.log"), "ERROR 42")?;
+        fs::create_dir(directory.join("子目錄"))?;
+        fs::write(directory.join("子目錄/更深.log"), "開頭\nERROR 42\n")?;
+        std::os::unix::fs::symlink("備份.LOG", directory.join("連結.log"))?;
+        File::create(directory.join("過大.bin"))?.set_len((MAX_TEXT_BYTES + 1) as u64)?;
+        let flags = ["--regex", "--filter", "ext:log depth:1 size:10B..", "--case-sensitive"].map(OsString::from);
+        let (mode, criteria) = content_options(&flags)?;
+        let query = TextQuery::compile(OsStr::new("^ERROR [0-9]+"), mode)?;
+        let mut out = Vec::new();
+        content(directory, &query, criteria.as_ref(), true, Output::Agent, None, &mut out)?;
+        let response: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(response["matches"], json!([{ "path": directory.canonicalize()?.join("備份.LOG"), "line":2 }]));
+        assert_eq!(response["skipped"], 0);
+        assert!(content_options(&["--filter", "kind:link"].map(OsString::from)).is_err());
+        assert!(content_options(&["--filter", "ext:log", "--filter", "ext:txt"].map(OsString::from)).is_err());
         Ok(())
     }
 
@@ -1616,7 +1631,7 @@ mod tests {
         ] {
             let query = TextQuery::compile(OsStr::new(pattern),mode)?;
             let mut stdout = Vec::new();
-            content(&root,&query,true,Output::Agent, None, &mut stdout)?;
+            content(&root,&query,None,true,Output::Agent, None, &mut stdout)?;
             let reply: serde_json::Value = serde_json::from_slice(&stdout)?;
             assert_eq!(reply["matches"][0]["line"],expected);
             assert_eq!(reply["matches"][0]["path"],json!(path));

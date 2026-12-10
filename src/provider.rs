@@ -383,6 +383,26 @@ fn read_local_id(options: &[String]) -> Result<&'static local_ai::LocalModel> {
         .context("未知本地模型")
 }
 
+#[cfg(target_os = "linux")]
+pub fn local_status_cli(options: &[String]) -> Result<()> {
+    local_ai::status::cli(options)
+}
+
+#[cfg(target_os = "linux")]
+pub fn local_benchmark_cli(options: &[String]) -> Result<()> {
+    local_ai::benchmark::cli(options)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn load_local() -> Result<Provider> {
+    let mut profiles = Profiles::load(&path())?.context("尚未設定本地 AI")?;
+    if profiles.active.provider == Kind::Local {
+        Ok(profiles.active)
+    } else {
+        profiles.retained.remove(&Kind::Local).context("尚未設定本地 AI")
+    }
+}
+
 /// 以匿名管線傳遞 UI 欄位，不把金鑰放在程序參數或日誌。
 pub fn setup(args: Vec<String>) -> Result<()> {
     let [action, scope, options @ ..] = args.as_slice() else {
@@ -440,6 +460,8 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         }
         if scope == "installed" {
             let mut out = io::stdout().lock();
+            #[cfg(target_os = "linux")]
+            local_ai::status::read().write_ui(&mut out)?;
             for model in local_ai::catalog() {
                 model.list_entry(&mut out)?;
             }
@@ -447,6 +469,11 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match (action.as_str(), scope.as_str()) {
+        #[cfg(target_os = "linux")]
+        ("local-runtime-status", "installed") => {
+            local_ai::status::read().write_ui(io::stdout().lock())?;
+            return Ok(());
+        }
         ("local-model", "installed") => {
             read_local_id(options)?.manifest(io::stdout().lock())?;
             return Ok(());

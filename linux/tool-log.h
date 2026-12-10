@@ -12,6 +12,10 @@ enum { TOOL_LOG_FRAME = 0x19, TOOL_ACTIVITY_FRAME = 0x1c };
 #define TOOL_LOG_RESULT_EXPORT UINT32_C(0x04000000)
 #define TOOL_LOG_FILE_EXPORT UINT32_C(0x02000000)
 #define TOOL_LOG_RECORDED_AT UINT32_C(0x01000000)
+#define TOOL_LOG_OUTPUT_FILTER UINT32_C(0x00800000)
+#define TOOL_LOG_RESULT_FIELD UINT32_C(0x00400000)
+#define TOOL_LOG_HISTORY_FIELD UINT32_C(0x00200000)
+#define TOOL_LOG_RESULT_COMPARE UINT32_C(0x00100000)
 const char *desktop_thread_id(void);
 const char *desktop_running_tools(void);
 bool tool_log_activity_frame(const char *message, char *summary, size_t capacity);

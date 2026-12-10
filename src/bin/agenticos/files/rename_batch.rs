@@ -16,6 +16,12 @@ enum Rule<'a> {
     Prefix(&'a [u8]),
     Suffix(&'a [u8]),
     Replace(&'a [u8], &'a [u8]),
+    Number {
+        base: &'a [u8],
+        start: u64,
+        digits: usize,
+        before: bool,
+    },
 }
 
 impl<'a> Rule<'a> {
@@ -40,11 +46,31 @@ impl<'a> Rule<'a> {
             (Some("replace"), [replacement, names @ ..]) => {
                 Ok((Self::Replace(first, fragment(replacement)?), names))
             }
+            (Some("number"), [start, position, names @ ..]) => {
+                let start = start
+                    .to_str()
+                    .filter(|n| n.len() <= 10 && n.bytes().all(|digit| digit.is_ascii_digit()))
+                    .ok_or_else(invalid)?;
+                let before = match position.to_str() {
+                    Some("before") => true,
+                    Some("after") => false,
+                    _ => return Err(invalid()),
+                };
+                Ok((
+                    Self::Number {
+                        base: first,
+                        start: start.parse().map_err(|_| invalid())?,
+                        digits: start.len(),
+                        before,
+                    },
+                    names,
+                ))
+            }
             _ => Err(invalid()),
         }
     }
 
-    fn name(&self, old: &OsStr, folder: bool) -> Option<OsString> {
+    fn name(&self, old: &OsStr, folder: bool, index: usize) -> Option<OsString> {
         let path = Path::new(old);
         let stem = if folder { old } else { path.file_stem()? }.as_bytes();
         let tail = &old.as_bytes()[stem.len()..];
@@ -69,6 +95,23 @@ impl<'a> Rule<'a> {
                     left = &left[offset + find.len()..];
                 }
                 name.extend_from_slice(left);
+            }
+            Self::Number {
+                base,
+                start,
+                digits,
+                before,
+            } => {
+                let number = start + index as u64;
+                let number = format!("{number:0digits$}");
+                let (left, right) = if before {
+                    (number.as_bytes(), base)
+                } else {
+                    (base, number.as_bytes())
+                };
+                name.extend_from_slice(left);
+                name.push(b'-');
+                name.extend_from_slice(right);
             }
         }
         if name.is_empty() || name.len() + tail.len() > 255 {
@@ -144,7 +187,7 @@ pub(super) fn run(
     validate_batch_names(&dir, names)?;
     let mut plan = Vec::with_capacity(names.len());
     let mut targets = HashMap::new();
-    for old in names {
+    for (index, old) in names.iter().enumerate() {
         let stat = match fs::statat(&fd, old, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Some(stat),
             Err(Errno::NOENT) => None,
@@ -154,6 +197,7 @@ pub(super) fn run(
             rule.name(
                 old,
                 FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+                index,
             )
         });
         let state = match new.as_deref() {
@@ -172,22 +216,43 @@ pub(super) fn run(
             state,
         });
     }
+    for row in &mut plan {
+        if row.state == State::Change && targets[row.new.as_deref().unwrap()] > 1 {
+            row.state = State::Conflict;
+        }
+    }
+    let mut moves = Vec::new();
+    for (index, row) in plan
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.state == State::Change)
+    {
+        let target = row.new.as_deref().unwrap();
+        let occupied = match fs::statat(&fd, target, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => true,
+            Err(Errno::NOENT) => false,
+            Err(error) => return Err(error.into()),
+        };
+        moves.push(rename_undo::RenameMove {
+            index,
+            source: row.old,
+            target,
+            occupied,
+        });
+    }
+    let order = rename_undo::schedule(moves);
+    let mut scheduled = vec![false; plan.len()];
+    for step in &order {
+        scheduled[step.index] = true;
+    }
     let mut hash = Sha256::new();
     hash.update(dir.as_os_str().as_bytes());
     hash.update([0]);
     hash.update(folder.st_dev.to_le_bytes());
     hash.update(folder.st_ino.to_le_bytes());
-    for row in &mut plan {
-        if row.state == State::Change {
-            let new = row.new.as_deref().unwrap();
-            let exists = match fs::statat(&fd, new, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(_) => true,
-                Err(Errno::NOENT) => false,
-                Err(error) => return Err(error.into()),
-            };
-            if exists || targets[new] > 1 {
-                row.state = State::Conflict;
-            }
+    for (row, scheduled) in plan.iter_mut().zip(scheduled) {
+        if row.state == State::Change && !scheduled {
+            row.state = State::Conflict;
         }
         hash.update(row.old.as_bytes());
         hash.update([0]);
@@ -201,7 +266,7 @@ pub(super) fn run(
         }
     }
     let fingerprint = hex(OsStr::from_bytes(&hash.finalize()));
-    let changes = plan.iter().filter(|row| row.state == State::Change).count();
+    let changes = order.len();
     let blocked = plan.iter().filter(|row| row.state.blocked()).count();
     if let Some(token) = token {
         if token != OsStr::new(&fingerprint) {
@@ -218,11 +283,14 @@ pub(super) fn run(
         }
         let mut failures = Vec::new();
         let mut done = Vec::with_capacity(changes);
-        for (index, row) in plan
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.state == State::Change)
-        {
+        let mut completed = vec![false; plan.len()];
+        for step in order {
+            let index = step.index;
+            let row = &plan[index];
+            if step.requires.is_some_and(|required| !completed[required]) {
+                failures.push((index, ErrorKind::AlreadyExists));
+                continue;
+            }
             let expected = row.stat.as_ref().unwrap();
             let result = fs::statat(&fd, row.old, AtFlags::SYMLINK_NOFOLLOW).and_then(|current| {
                 if current.st_dev != expected.st_dev || current.st_ino != expected.st_ino {
@@ -239,9 +307,11 @@ pub(super) fn run(
             if let Err(error) = result {
                 failures.push((index, io::Error::from(error).kind()));
             } else {
+                completed[index] = true;
                 done.push((row.old, row.new.as_deref().unwrap(), expected));
             }
         }
+        failures.sort_unstable_by_key(|&(index, _)| index);
         rename_undo::remember(
             &dir,
             &folder,

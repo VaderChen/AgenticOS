@@ -7,7 +7,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, ErrorKind, Read, Write},
@@ -52,6 +52,58 @@ impl From<&Stat> for Revision {
             size: stat.st_size,
         }
     }
+}
+
+impl Revision {
+    fn matches_restored(self, original: Self) -> bool {
+        // 更名會更新 ctime。用其餘欄位確認重開前已復原的檔案。
+        Self {
+            changed: original.changed,
+            ..self
+        } == original
+    }
+}
+
+pub(super) struct RenameMove<'a> {
+    pub index: usize,
+    pub source: &'a OsStr,
+    pub target: &'a OsStr,
+    pub occupied: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RenameStep {
+    pub index: usize,
+    pub requires: Option<usize>,
+}
+
+/* 來源與目標各自唯一，因此每個空名稱只會解開一條更名序列。 */
+pub(super) fn schedule(moves: Vec<RenameMove<'_>>) -> Vec<RenameStep> {
+    let mut waiting = HashMap::new();
+    let mut ready = Vec::new();
+    for item in moves {
+        if item.occupied {
+            waiting.insert(item.target, item);
+        } else {
+            ready.push(item);
+        }
+    }
+    let mut order = Vec::new();
+    for mut item in ready {
+        let mut requires = None;
+        loop {
+            order.push(RenameStep {
+                index: item.index,
+                requires,
+            });
+            let Some(next) = waiting.remove(item.source) else {
+                break;
+            };
+            requires = Some(item.index);
+            item = next;
+        }
+    }
+    order
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -116,7 +168,8 @@ fn load(path: &Path) -> io::Result<Database> {
     if db.version != 1
         || db.batches.len() > BATCH_LIMIT
         || db.batches.iter().any(|batch| {
-            let mut names = HashSet::new();
+            let mut before_names = HashSet::new();
+            let mut after_names = HashSet::new();
             !seen.insert(&batch.directory)
                 || !valid_id(&batch.id)
                 || favorites::decode(&batch.directory).is_none()
@@ -125,7 +178,7 @@ fn load(path: &Path) -> io::Result<Database> {
                 || batch.entries.iter().any(|entry| {
                     !entry
                         .names()
-                        .is_ok_and(|(before, after)| names.insert(before) && names.insert(after))
+                        .is_ok_and(|(before, after)| before_names.insert(before) && after_names.insert(after))
                 })
         })
     {
@@ -208,13 +261,6 @@ pub(super) fn remember(directory: &Path, folder: &Stat, entries: Vec<Entry>) {
     }
 }
 
-enum State {
-    Ready,
-    Restored,
-    Occupied,
-    Changed,
-}
-
 fn undo_error(kind: ErrorKind) -> io::Error {
     match kind {
         ErrorKind::AlreadyExists => io::Error::new(kind, "原名已被使用，請先處理名稱衝突"),
@@ -233,27 +279,51 @@ fn stat(fd: &impl AsFd, name: &OsStr) -> io::Result<Option<Revision>> {
     }
 }
 
-fn state(fd: &impl AsFd, entry: &Entry, before: &OsStr, after: &OsStr) -> io::Result<State> {
-    let current = stat(fd, after)?;
-    let original = stat(fd, before)?;
-    Ok(match current {
-        Some(stamp) if stamp == entry.stamp => {
-            if original.is_some() {
-                State::Occupied
-            } else {
-                State::Ready
+struct UndoPlan {
+    names: Vec<(OsString, OsString)>,
+    ready: Vec<RenameStep>,
+    occupied: usize,
+    changed: usize,
+}
+
+fn inspect(fd: &impl AsFd, batch: &Batch) -> io::Result<UndoPlan> {
+    let names = batch
+        .entries
+        .iter()
+        .map(Entry::names)
+        .collect::<io::Result<Vec<_>>>()?;
+    let originals: HashSet<_> = names
+        .iter()
+        .map(|(before, _)| before.as_os_str())
+        .collect();
+    let mut moves = Vec::new();
+    let mut changed = 0;
+    for (index, ((before, after), entry)) in names.iter().zip(&batch.entries).enumerate() {
+        let current = stat(fd, after)?;
+        let original = stat(fd, before)?;
+        if current == Some(entry.stamp) {
+            moves.push(RenameMove {
+                index,
+                source: after,
+                target: before,
+                occupied: original.is_some(),
+            });
+        } else {
+            // 已復原的項目以原名為準。更名後的名稱若也是同組原名，交由該項目檢查占用。
+            let restored = original.is_some_and(|stamp| stamp.matches_restored(entry.stamp))
+                && (current.is_none() || originals.contains(after.as_os_str()));
+            if !restored {
+                changed += 1;
             }
         }
-        None if original.is_some_and(|stamp| {
-            stamp.identity == entry.stamp.identity
-                && stamp.modified == entry.stamp.modified
-                && stamp.mode == entry.stamp.mode
-                && stamp.size == entry.stamp.size
-        }) =>
-        {
-            State::Restored
-        }
-        _ => State::Changed,
+    }
+    let pending = moves.len();
+    let ready = schedule(moves);
+    Ok(UndoPlan {
+        names,
+        occupied: pending - ready.len(),
+        ready,
+        changed,
     })
 }
 
@@ -278,15 +348,10 @@ pub(super) fn status(
     if let Some(batch) = db.batches.iter().find(|batch| batch.directory == key) {
         status.id = Some(&batch.id);
         if batch.folder == Identity::from(&folder) {
-            for entry in &batch.entries {
-                let (before, after) = entry.names()?;
-                match state(&fd, entry, &before, &after)? {
-                    State::Ready => status.ready += 1,
-                    State::Occupied => status.occupied += 1,
-                    State::Changed => status.changed += 1,
-                    State::Restored => {}
-                }
-            }
+            let plan = inspect(&fd, batch)?;
+            status.ready = plan.ready.len();
+            status.occupied = plan.occupied;
+            status.changed = plan.changed;
         } else {
             status.changed = batch.entries.len();
         }
@@ -329,26 +394,29 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
             if batch.folder != Identity::from(&folder) {
                 return Err(undo_error(ErrorKind::StaleNetworkFileHandle));
             }
-            let mut ready = Vec::new();
             // 先核對全批。已經還原的項目可在程序中斷後安全略過。
-            for (index, entry) in batch.entries.iter().enumerate() {
-                let (before, after) = entry.names()?;
-                match state(&fd, entry, &before, &after)? {
-                    State::Ready => ready.push((index, before, after)),
-                    State::Restored => {}
-                    State::Occupied => return Err(undo_error(ErrorKind::AlreadyExists)),
-                    State::Changed => return Err(undo_error(ErrorKind::StaleNetworkFileHandle)),
-                }
+            let UndoPlan {
+                names,
+                ready,
+                occupied,
+                changed,
+            } = inspect(&fd, batch)?;
+            if changed != 0 {
+                return Err(undo_error(ErrorKind::StaleNetworkFileHandle));
+            }
+            if occupied != 0 {
+                return Err(undo_error(ErrorKind::AlreadyExists));
             }
             let mut restored = 0;
             let mut failure = None;
-            for (index, before, after) in &ready {
-                let result = match state(&fd, &batch.entries[*index], before, after) {
-                    Ok(State::Ready) => {
+            for step in &ready {
+                let (before, after) = &names[step.index];
+                let expected = batch.entries[step.index].stamp;
+                let result = match stat(&fd, after) {
+                    Ok(Some(stamp)) if stamp == expected => {
                         fs::renameat_with(&fd, after, &fd, before, RenameFlags::NOREPLACE)
                             .map_err(io::Error::from)
                     }
-                    Ok(State::Occupied) => Err(ErrorKind::AlreadyExists.into()),
                     Ok(_) => Err(ErrorKind::StaleNetworkFileHandle.into()),
                     Err(error) => Err(error),
                 };
@@ -357,7 +425,7 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
                     break;
                 }
                 restored += 1;
-                let identity = batch.entries[*index].stamp.identity;
+                let identity = expected.identity;
                 if let Ok(Some(current)) = stat(&fd, before) {
                     // 同一 inode 的其他硬連結也會隨更名更新 ctime。
                     if current.identity == identity {
@@ -375,7 +443,7 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
             } else {
                 let pending: HashSet<_> = ready[restored..]
                     .iter()
-                    .map(|(index, _, _)| *index)
+                    .map(|step| step.index)
                     .collect();
                 let mut row = 0;
                 batch.entries.retain(|_| {
@@ -397,5 +465,47 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
         writeln!(out, "已復原 {restored} 項，剩餘 {remaining} 項。")?;
         out.flush()?;
         failure.map_or(Ok(()), |kind| Err(undo_error(kind)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chained_rename_undo_identifies_names_already_restored_after_restart() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (path, fd, folder) = open_folder(directory.path())?;
+        let mut entries = Vec::new();
+        for index in 1..=3 {
+            let before = format!("照片-{index}.txt");
+            let after = format!("照片-{}.txt", index + 1);
+            std::fs::write(path.join(&after), index.to_string())?;
+            let stamp = stat(&fd, OsStr::new(&after))?.unwrap();
+            entries.push(Entry {
+                before: hex(OsStr::new(&before)),
+                after: hex(OsStr::new(&after)),
+                stamp,
+            });
+        }
+        let batch = Batch {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            directory: hex(path.as_os_str()),
+            folder: (&folder).into(),
+            entries,
+        };
+        let plan = inspect(&fd, &batch)?;
+        assert_eq!(plan.ready.iter().map(|step| step.index).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!((plan.occupied, plan.changed), (0, 0));
+        std::fs::rename(path.join("照片-2.txt"), path.join("照片-1.txt"))?;
+        std::fs::rename(path.join("照片-3.txt"), path.join("照片-2.txt"))?;
+        let reopened = inspect(&fd, &batch)?;
+        assert_eq!(reopened.ready, [RenameStep { index: 2, requires: None }]);
+        assert_eq!((reopened.occupied, reopened.changed), (0, 0));
+        std::fs::write(path.join("照片-3.txt"), "外部檔案")?;
+        let blocked = inspect(&fd, &batch)?;
+        assert!(blocked.ready.is_empty());
+        assert_eq!((blocked.occupied, blocked.changed), (1, 0));
+        Ok(())
     }
 }

@@ -31,6 +31,7 @@ static struct {
   FilePickerChoice chosen;
   FilePickerChoices chosen_many;
   void *context;
+  void (*release)(void *);
   struct Item items[PAGE];
   char names[FILE_PICKER_CHOICE_LIMIT][NAME_BYTES];
   char directory[PATH_MAX], display[PATH_MAX*3], pending[PATH_MAX];
@@ -55,7 +56,7 @@ static bool multiple(void) { return picker.mode == OPEN_MANY; }
 static bool can_go_parent(void) { return *picker.directory && strcmp(picker.directory,"/"); }
 static int body_top(void) { return BODY_TOP+(saving() ? 48 : 0); }
 const char *file_picker_title(void) {
-  return tr(saving() ? picker.title : multiple() ? T_picker_many_title : T_picker_title);
+  return tr(picker.title ? picker.title : multiple() ? T_picker_many_title : T_picker_title);
 }
 static struct ListView rows(int w,int h) {
   int top = body_top();
@@ -134,14 +135,19 @@ static void change_directory(const char *path) {
 }
 static void open_picker(enum WinId owner,const char *directory,const char *extensions,
                         FilePickerChoice chosen,FilePickerChoices chosen_many,void *context,
-                        enum Mode mode,const char *suggested,unsigned title,size_t limit) {
+                        enum Mode mode,const char *suggested,unsigned title,size_t limit,
+                        void (*release)(void *)) {
   if ((!chosen && !chosen_many && mode != OPEN_PACKAGE) || (unsigned)owner >= WIN_COUNT ||
-      owner == WIN_FILE_PICKER || !window_get(owner)->open) return;
+      owner == WIN_FILE_PICKER || !window_get(owner)->open) {
+    if (release) release(context);
+    return;
+  }
   if (window_get(WIN_FILE_PICKER)->open) window_close(WIN_FILE_PICKER);
   picker.owner = owner;
   picker.chosen = chosen;
   picker.chosen_many = chosen_many;
   picker.context = context;
+  picker.release = release;
   picker.mode = mode;
   picker.title = title;
   picker.directory[0] = picker.display[0] = picker.input[0] = 0;
@@ -165,19 +171,23 @@ static void open_picker(enum WinId owner,const char *directory,const char *exten
 }
 void file_picker_open(enum WinId owner,const char *directory,const char *extensions,
                       FilePickerChoice chosen,void *context) {
-  open_picker(owner,directory,extensions,chosen,NULL,context,OPEN_PATH,NULL,0,0);
+  open_picker(owner,directory,extensions,chosen,NULL,context,OPEN_PATH,NULL,0,0,NULL);
+}
+void file_picker_open_folder(enum WinId owner,const char *directory,unsigned title,
+                             FilePickerChoice chosen,void *context,void (*release)(void *)) {
+  open_picker(owner,directory,NULL,chosen,NULL,context,OPEN_PATH,NULL,title,0,release);
 }
 void file_picker_open_many(enum WinId owner,const char *directory,const char *extensions,
                            size_t limit,FilePickerChoices chosen,void *context) {
   if (chosen && extensions && limit && limit <= FILE_PICKER_CHOICE_LIMIT)
-    open_picker(owner,directory,extensions,NULL,chosen,context,OPEN_MANY,NULL,0,limit);
+    open_picker(owner,directory,extensions,NULL,chosen,context,OPEN_MANY,NULL,0,limit,NULL);
 }
 void file_picker_open_app(enum WinId owner,const char *directory) {
-  open_picker(owner,directory,"aosapp",NULL,NULL,NULL,OPEN_PACKAGE,NULL,0,0);
+  open_picker(owner,directory,"aosapp",NULL,NULL,NULL,OPEN_PACKAGE,NULL,0,0,NULL);
 }
 void file_picker_save(enum WinId owner,const char *directory,const char *suggested,unsigned title,
                       FilePickerChoice chosen,void *context) {
-  open_picker(owner,directory,"*",chosen,NULL,context,SAVE_PATH,suggested,title,0);
+  open_picker(owner,directory,"*",chosen,NULL,context,SAVE_PATH,suggested,title,0,NULL);
 }
 bool file_picker_belongs_to(enum WinId owner) {
   return (picker.chosen || picker.chosen_many || picker.mode == OPEN_PACKAGE) && picker.owner == owner;
@@ -190,6 +200,10 @@ void file_picker_window_closed(enum WinId window) {
   if (file_picker_editor() && window_focus() == WIN_FILE_PICKER) desktop_discard_input();
   picker.chosen = NULL;
   picker.chosen_many = NULL;
+  if (picker.release) picker.release(picker.context);
+  picker.context = NULL;
+  picker.release = NULL;
+  picker.title = 0;
   picker.selected = 0;
   picker.mode = OPEN_PATH;
   picker.focus = FILE_LIST;
@@ -270,11 +284,14 @@ static void finish_choice(const char *value) {
   FilePickerChoice chosen = picker.chosen;
   enum WinId owner = picker.owner;
   void *context = picker.context;
+  void (*release)(void *) = picker.release;
+  picker.release = NULL;
   window_close(WIN_FILE_PICKER);
   if (window_get(owner)->open) {
     window_open(owner);
     chosen(value,context);
   }
+  if (release) release(context);
 }
 static void finish_choices(void) {
   FilePickerChoices chosen = picker.chosen_many;

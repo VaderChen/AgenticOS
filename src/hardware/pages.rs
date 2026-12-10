@@ -30,21 +30,7 @@ impl Pages {
         if page == 1 || self.filter.as_ref() != Some(&filter) {
             *self = Self::default();
             let mut rows = collect()?;
-            if !filter.is_empty() {
-                rows.retain(|d| {
-                    [
-                        &d.bus,
-                        &d.id,
-                        &d.name,
-                        &d.hardware_version,
-                        &d.firmware_version,
-                        &d.driver,
-                        &d.driver_version,
-                    ]
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&filter))
-                });
-            }
+            rows.retain(|d| d.matches_filter(&filter));
             self.rows = rows;
             self.filter = Some(filter);
         }
@@ -68,6 +54,7 @@ mod tests {
             Ok((0..count)
                 .map(|i| Device {
                     bus: "usb".into(),
+                    graphics_adapter: false,
                     id: i.to_string(),
                     name: String::new(),
                     hardware_version: String::new(),

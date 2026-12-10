@@ -50,6 +50,7 @@ To run the Agent locally, skip online provider setup during installation and cho
 | Check the device | Select the network icon for Wi-Fi and Ethernet details. Open Activity monitor in the system menu to inspect CPU, memory and I/O activity by PID. |
 | Copy or paste text | Right-click a system text field or use Ctrl+C and Ctrl+V. Toggle the on-screen keyboard from the status bar. In Clipboard History, pin frequently used text or clear unpinned entries. In VirtualBox, enable Shared Clipboard in the Devices menu. |
 | Find files or inspect Git changes | In the file list, press F3 to jump by filename prefix or F8 to select multiple items with checkboxes. Open Git Status → Commit History and select a commit to see the files it changed. |
+| Search text within selected file types | Press Ctrl+Shift+F in Files and enter text with optional criteria such as `ext:log depth:2`. Preview the matching line, save the search, or run it in the terminal with `--files search-content`. |
 | Search shared agent memory | Open System Settings → System → Global Memory and select the search icon to search keys or contents. |
 | Enter credentials for the agent | The agent can prefill the entry name and connection details, then open Credential Vault so you can enter the password or key locally. |
 | Build an app | Ask the desktop assistant to make a to-do list app, then open or uninstall it from Apps. You can also import an existing `.aosapp`. [Calculator](apps/calculator.aosapp) · [3D viewer](apps/solid.aosapp) |

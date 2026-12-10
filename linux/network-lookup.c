@@ -19,8 +19,10 @@
 #include <unistd.h>
 
 enum { MAX_ROWS = 64, ADDRESS_BYTES = 80, CONFIG_BYTES = 256, PING_PROBES = 4, TRACE_HOPS = 24, TCP_ATTEMPTS = 8, RESULT_Y = 200, ROW_H = 34 };
-enum Mode { DNS_MODE, PING_MODE, TRACE_MODE, ROUTE_MODE, TCP_MODE, TLS_MODE, MODES, CONFIG_MODE = MODES, MODE_COUNT };
-enum Focus { HOST, LOOKUP, COPY, BACK, DNS_TAB, PING_TAB, TRACE_TAB, ROUTE_TAB, TCP_TAB, TLS_TAB, CONFIG_ACTION, FOCUS_COUNT };
+enum Mode { DNS_MODE, PING_MODE, TRACE_MODE, ROUTE_MODE, TCP_MODE, TLS_MODE, MODES, CONFIG_MODE = MODES,
+            TABLE_MODE, MODE_COUNT };
+enum Focus { HOST, LOOKUP, COPY, BACK, DNS_TAB, PING_TAB, TRACE_TAB, ROUTE_TAB, TCP_TAB, TLS_TAB,
+             CONFIG_ACTION, TABLE_ACTION, TABLE_IPV4, TABLE_IPV6, FOCUS_COUNT };
 static const struct { const char *command; unsigned tab, run, wait, failure, copy, copied; } modes[MODE_COUNT] = {
   [DNS_MODE] = {"resolve-host",T_net_lookup,T_net_lookup_run,T_net_lookup_wait,T_net_lookup_failed,
                 T_net_lookup_copy,T_net_lookup_copied},
@@ -36,6 +38,8 @@ static const struct { const char *command; unsigned tab, run, wait, failure, cop
                 T_clipboard_copy,T_net_tls_copied},
   [CONFIG_MODE] = {"dns-config",T_net_config,T_hardware_refresh,T_net_config_wait,T_net_config_failed,
                    T_clipboard_copy,T_net_config_copied},
+  [TABLE_MODE] = {"routes",T_net_route_table,T_hardware_refresh,T_net_route_list_wait,T_net_route_list_failed,
+                  T_clipboard_copy,T_net_route_list_copied},
 };
 struct KeyLabel { const char *key; unsigned label; };
 static const struct KeyLabel config_fields[] = {
@@ -85,7 +89,7 @@ static struct {
   char target[ADDRESS_BYTES];
   char line[CONFIG_BYTES+48];
   size_t used, count, replies, top, copied_bytes, last_hop_offset;
-  bool pending, config_loading, limited, copied_notice, copy_limited, reached;
+  bool pending, page_loading, limited, copied_notice, copy_limited, reached, routes_ipv6;
   unsigned error;
   enum Focus focus;
   enum Mode mode, previous_mode;
@@ -114,19 +118,23 @@ static struct ControlRect mode_button(int w,enum Mode mode) {
   return (struct ControlRect){14+start+(int)mode*4,51,right-start,35};
 }
 static struct ControlRect host_field(int w) { return (struct ControlRect){14,123,w-79,36}; }
+static bool auxiliary_page(void) { return lookup.mode >= CONFIG_MODE; }
 static struct ControlRect config_button(int w) { return control_quick_button(w-54,7); }
+static struct ControlRect table_button(int w) { return control_quick_button(w-102,7); }
+static struct ControlRect family_button(bool ipv6) { return (struct ControlRect){14+(ipv6 ? 96 : 0),52,88,36}; }
 static struct ControlRect lookup_button(int w) {
-  return lookup.mode == CONFIG_MODE ? control_quick_button(w-102,7) : control_quick_button(w-54,123);
+  return auxiliary_page() ? table_button(w) : control_quick_button(w-54,123);
 }
 static struct ControlRect copy_button(int w) {
-  return lookup.mode == CONFIG_MODE ? config_button(w) : control_quick_button(w-54,161);
+  return auxiliary_page() ? config_button(w) : control_quick_button(w-54,161);
 }
 struct ControlRect network_lookup_link(struct ControlRect card) {
   return (struct ControlRect){card.x+card.w-48,card.y+card.h-44,40,36};
 }
 static struct ListView results(int w, int h) {
-  int top = lookup.mode == CONFIG_MODE ? 90 : RESULT_Y;
-  int height = lookup.mode == CONFIG_MODE || lookup.mode == TLS_MODE ? 42 : lookup.mode == TCP_MODE ? 56 : ROW_H;
+  int top = lookup.mode == CONFIG_MODE ? 90 : lookup.mode == TABLE_MODE ? 130 : RESULT_Y;
+  int height = lookup.mode == CONFIG_MODE || lookup.mode == TLS_MODE ? 42 :
+               lookup.mode == TCP_MODE || lookup.mode == TABLE_MODE ? 56 : ROW_H;
   return list_view((struct ControlRect){14,top,w-48,h-top-12},height);
 }
 static struct ScrollBar result_bar(int w, int h) {
@@ -134,7 +142,7 @@ static struct ScrollBar result_bar(int w, int h) {
   return scroll_bar((struct ControlRect){w-29,view.area.y,20,view.area.h},lookup.count,(size_t)view.rows,lookup.top);
 }
 static char *input_text(void) { return lookup.mode == TCP_MODE || lookup.mode == TLS_MODE ? lookup.endpoint : lookup.host; }
-char *network_lookup_editor(void) { return lookup.mode != CONFIG_MODE && lookup.focus == HOST ? input_text() : NULL; }
+char *network_lookup_editor(void) { return !auxiliary_page() && lookup.focus == HOST ? input_text() : NULL; }
 unsigned network_lookup_input_label(void) {
   if (lookup.mode == TCP_MODE) return T_net_tcp_endpoint;
   if (lookup.mode == TLS_MODE) return T_net_tls_endpoint;
@@ -152,10 +160,10 @@ static void finish(unsigned error, bool terminate) {
   lookup.fd = -1;
   if (terminate && lookup.child > 0) kill(lookup.child,SIGKILL);
   lookup.pending = false;
-  lookup.config_loading = false;
+  lookup.page_loading = false;
   lookup.error = error;
   lookup.used = 0;
-  if (error && (lookup.mode == DNS_MODE || lookup.mode == ROUTE_MODE || lookup.mode == CONFIG_MODE))
+  if (error && (lookup.mode == DNS_MODE || lookup.mode == ROUTE_MODE || auxiliary_page()))
     clear_results();
 }
 void network_lookup_close(void) {
@@ -163,23 +171,24 @@ void network_lookup_close(void) {
   clear_results();
   lookup.host[0] = lookup.endpoint[0] = lookup.submitted[0] = 0;
   lookup.mode = lookup.previous_mode = DNS_MODE;
+  lookup.routes_ipv6 = false;
   lookup.focus = HOST;
 }
 void network_lookup_open(void) { network_lookup_close(); }
 
 static void submit(void) {
-  bool config = lookup.mode == CONFIG_MODE;
-  if (lookup.pending || (!config && !*input_text())) return;
+  if (lookup.pending || (!auxiliary_page() && !*input_text())) return;
   if (lookup.child > 0) {
-    lookup.config_loading = config;
+    lookup.page_loading = auxiliary_page();
     return;
   }
-  lookup.config_loading = false;
+  lookup.page_loading = false;
   clear_results();
   strcpy(lookup.submitted,input_text());
   lookup.error = 0;
   char *args[] = {"agenticos-monitor",(char *)modes[lookup.mode].command,lookup.submitted,"--ui-events",NULL};
-  if (config) { args[2] = args[3]; args[3] = NULL; }
+  if (lookup.mode == CONFIG_MODE) { args[2] = args[3]; args[3] = NULL; }
+  else if (lookup.mode == TABLE_MODE) args[2] = lookup.routes_ipv6 ? "ipv6" : "ipv4";
   lookup.child = desktop_start_helper(MONITOR_CLI_PATH,args,&lookup.fd,false);
   if (lookup.child <= 0 || fcntl(lookup.fd,F_SETFL,O_NONBLOCK) < 0) {
     finish(modes[lookup.mode].failure,true);
@@ -227,19 +236,29 @@ static void switch_mode(enum Mode mode) {
   if (mode != lookup.mode) {
     finish(0,true);
     clear_results();
-    if (mode == CONFIG_MODE) lookup.previous_mode = lookup.mode;
+    if (mode >= CONFIG_MODE && !auxiliary_page()) lookup.previous_mode = lookup.mode;
     lookup.mode = mode;
   }
-  lookup.focus = mode == CONFIG_MODE ? LOOKUP : HOST;
-  if (mode == CONFIG_MODE) submit();
+  lookup.focus = auxiliary_page() ? LOOKUP : HOST;
+  if (auxiliary_page()) submit();
   input_caret_reset();
 }
+static void switch_route_family(bool ipv6) {
+  if (ipv6 == lookup.routes_ipv6) return;
+  finish(0,true);
+  clear_results();
+  lookup.routes_ipv6 = ipv6;
+  submit();
+}
+
 static void accept_action(void) {
   if (lookup.focus == COPY) copy_results();
   else if (lookup.focus == CONFIG_ACTION) switch_mode(CONFIG_MODE);
-  else if (lookup.focus == BACK && lookup.mode == CONFIG_MODE) switch_mode(lookup.previous_mode);
-  else if (lookup.focus >= DNS_TAB) switch_mode((enum Mode)(lookup.focus-DNS_TAB));
-  else if (lookup.focus == LOOKUP && (lookup.pending || lookup.config_loading)) finish(T_net_lookup_cancelled,true);
+  else if (lookup.focus == TABLE_ACTION) switch_mode(TABLE_MODE);
+  else if (lookup.focus == TABLE_IPV4 || lookup.focus == TABLE_IPV6) switch_route_family(lookup.focus == TABLE_IPV6);
+  else if (lookup.focus == BACK && auxiliary_page()) switch_mode(lookup.previous_mode);
+  else if (lookup.focus >= DNS_TAB && lookup.focus <= TLS_TAB) switch_mode((enum Mode)(lookup.focus-DNS_TAB));
+  else if (lookup.focus == LOOKUP && (lookup.pending || lookup.page_loading)) finish(T_net_lookup_cancelled,true);
   else submit();
 }
 bool network_lookup_accept(void) {
@@ -413,6 +432,10 @@ static void read_event(void) {
       lookup.limited = flag;
       finish(lookup.count || flag ? 0 : T_net_config_empty,false);
       break;
+    case TABLE_MODE:
+      lookup.limited = flag;
+      finish(lookup.count || flag ? 0 : T_net_route_list_empty,false);
+      break;
     default: break;
     }
   } else if (!strncmp(line,"ERR\t",4)) {
@@ -427,6 +450,10 @@ static void read_event(void) {
     finish(error,false);
   } else if (lookup.mode == CONFIG_MODE && !strncmp(line,"CONFIG\t",7)) {
     if (!labeled_event(line+7,false)) finish(T_net_config_failed,true);
+  } else if (lookup.mode == TABLE_MODE && !strncmp(line,"ENTRY\t",6) && line[6] &&
+             strlen(line+6) < CONFIG_BYTES && !strchr(line+6,'\t') && lookup.count < MAX_ROWS) {
+    strcpy(lookup.rows[lookup.count++],line+6);
+    append_copy(line+6);
   } else if (lookup.mode == TLS_MODE && !strncmp(line,"TLS\t",4)) {
     if (!labeled_event(line+4,true)) finish(T_net_tls_failed,true);
   } else if ((lookup.mode == TRACE_MODE || lookup.mode == PING_MODE || lookup.mode == ROUTE_MODE) &&
@@ -455,7 +482,7 @@ void network_lookup_poll(bool visible, uint64_t now) {
   }
   if (!visible) return;
   bool changed = scroll_bar_tick(&lookup.scroll,now);
-  if (lookup.config_loading && lookup.child == 0) {
+  if (lookup.page_loading && lookup.child == 0) {
     submit();
     changed = true;
   }
@@ -487,7 +514,9 @@ static void action(struct ControlRect at, enum Focus focus, enum Icon icon, unsi
 }
 static void draw_diagnostics(int w) {
   struct ControlRect config = config_button(w);
-  label(64,14,tr(T_net_diagnostics),INK,1,config.x-8);
+  struct ControlRect table = table_button(w);
+  row_label(64,7,table.x-72,36,tr(T_net_diagnostics),INK,1,false);
+  action(table,TABLE_ACTION,IC_TREE,T_net_route_table,true);
   action(config,CONFIG_ACTION,IC_INFO,T_net_config,true);
   for (enum Mode mode = DNS_MODE; mode < MODES; ++mode) {
     struct ControlRect button = mode_button(w,mode);
@@ -548,7 +577,7 @@ static void draw_diagnostics(int w) {
 static void draw_config(int w) {
   struct ControlRect refresh = lookup_button(w);
   label(64,14,tr(T_net_config),INK,1,refresh.x-8);
-  bool busy = lookup.pending || lookup.config_loading;
+  bool busy = lookup.pending || lookup.page_loading;
   action(refresh,LOOKUP,busy ? IC_CLOSE : IC_RELOAD,busy ? T_cancel_action : T_hardware_refresh,true);
   if (copy_available()) action(copy_button(w),COPY,IC_COPY,T_clipboard_copy,true);
   unsigned notice = busy ? T_net_config_wait :
@@ -557,9 +586,55 @@ static void draw_config(int w) {
   if (busy) linux_activity(14,49,ACCENT);
   label(busy ? 41 : 14,55,notice ? tr(notice) : "/etc/resolv.conf",DIM,1,w-14);
 }
+
+static void draw_table(int w) {
+  struct ControlRect refresh = lookup_button(w);
+  bool busy = lookup.pending || lookup.page_loading;
+  row_label(64,7,refresh.x-72,36,tr(T_net_route_table),INK,1,false);
+  action(refresh,LOOKUP,busy ? IC_CLOSE : IC_RELOAD,busy ? T_cancel_action : T_hardware_refresh,true);
+  if (copy_available()) action(copy_button(w),COPY,IC_COPY,T_clipboard_copy,true);
+  for (int family=0; family<2; ++family) {
+    struct ControlRect button = family_button(family);
+    bool selected = family == lookup.routes_ipv6;
+    if (lookup.focus == (family ? TABLE_IPV6 : TABLE_IPV4) && window_focus() == WIN_WIFI)
+      control_focus_outline(button);
+    control_face(button.x,button.y,button.w,button.h,selected);
+    row_label(button.x,button.y,button.w,button.h,family ? "IPv6" : "IPv4",selected ? PAPER : INK,1,true);
+  }
+  char summary[96];
+  unsigned notice = busy ? T_net_route_list_wait : lookup.error ? lookup.error :
+                    lookup.limited ? T_net_route_list_limited :
+                    lookup.copied_notice ? T_net_route_list_copied : 0;
+  if (busy) linux_activity(14,97,ACCENT);
+  if (!notice) snprintf(summary,sizeof summary,tr(T_net_route_list_count),(unsigned)lookup.count);
+  int left = busy ? 41 : 14;
+  row_label(left,94,w-left-14,30,notice ? tr(notice) : summary,DIM,1,false);
+}
+
+static void draw_route_entry(struct ControlRect row,const char *value) {
+  static const char *const types[] = {"local","broadcast","multicast","unreachable","blackhole",
+                                     "prohibit","throw","anycast","nat","unicast"};
+  size_t destination = strcspn(value," ");
+  if (value[destination]) {
+    for (size_t i=0; i<sizeof types/sizeof *types; ++i)
+      if (strlen(types[i]) == destination && !memcmp(types[i],value,destination)) {
+        size_t address = strspn(value+destination," ");
+        destination += address+strcspn(value+destination+address," ");
+        break;
+      }
+  }
+  char heading[CONFIG_BYTES];
+  snprintf(heading,sizeof heading,"%.*s",(int)destination,value);
+  const char *detail = value+destination;
+  while (*detail == ' ') ++detail;
+  row_label(row.x+8,row.y+3,row.w-16,24,heading,INK,1,false);
+  row_label(row.x+8,row.y+28,row.w-16,24,detail,DIM,1,false);
+}
+
 void network_lookup_draw(int w, int h) {
   action(back_button(),BACK,IC_BACK,T_back,true);
   if (lookup.mode == CONFIG_MODE) draw_config(w);
+  else if (lookup.mode == TABLE_MODE) draw_table(w);
   else draw_diagnostics(w);
   struct ListView view = results(w,h);
   struct ScrollBar bar = result_bar(w,h);
@@ -570,7 +645,11 @@ void network_lookup_draw(int w, int h) {
     size_t index = lookup.top+(size_t)i;
     const char *value = lookup.rows[index];
     bool labeled = lookup.mode == CONFIG_MODE || lookup.mode == TLS_MODE;
-    list_view_row_draw(row,false,(labeled || lookup.mode == TCP_MODE) && index%2 == 0);
+    list_view_row_draw(row,false,(labeled || lookup.mode == TCP_MODE || lookup.mode == TABLE_MODE) && index%2 == 0);
+    if (lookup.mode == TABLE_MODE) {
+      draw_route_entry(row,value);
+      continue;
+    }
     if (labeled) {
       row_label(row.x+8,row.y+2,row.w-16,19,tr(lookup.captions[index]),DIM,1,false);
       row_label(row.x+8,row.y+21,row.w-16,19,field_value(index),INK,1,false);
@@ -614,26 +693,31 @@ void network_lookup_draw(int w, int h) {
   scroll_bar_draw(bar,&lookup.scroll);
 }
 bool network_lookup_focus_input(int x, int y, int w) {
-  if (lookup.mode == CONFIG_MODE || !control_contains(host_field(w),x,y)) return false;
+  if (auxiliary_page() || !control_contains(host_field(w),x,y)) return false;
   lookup.focus = HOST;
   input_caret_reset();
   return true;
 }
 bool network_lookup_tap(int x, int y, int w, int h) {
   if (control_contains(back_button(),x,y)) {
-    if (lookup.mode != CONFIG_MODE) return false;
+    if (!auxiliary_page()) return false;
     switch_mode(lookup.previous_mode);
     return true;
   }
-  if (lookup.mode != CONFIG_MODE && control_contains(config_button(w),x,y)) {
-    switch_mode(CONFIG_MODE);
-    return true;
-  }
-  if (network_lookup_focus_input(x,y,w)) return true;
-  if (lookup.mode != CONFIG_MODE) {
+  if (!auxiliary_page()) {
+    if (control_contains(config_button(w),x,y)) { switch_mode(CONFIG_MODE); return true; }
+    if (control_contains(table_button(w),x,y)) { switch_mode(TABLE_MODE); return true; }
+    if (network_lookup_focus_input(x,y,w)) return true;
     for (enum Mode mode = DNS_MODE; mode < MODES; ++mode) {
       if (!control_contains(mode_button(w,mode),x,y)) continue;
       switch_mode(mode);
+      return true;
+    }
+  } else if (lookup.mode == TABLE_MODE) {
+    for (int family=0; family<2; ++family) {
+      if (!control_contains(family_button(family),x,y)) continue;
+      lookup.focus = family ? TABLE_IPV6 : TABLE_IPV4;
+      switch_route_family(family);
       return true;
     }
   }
@@ -650,23 +734,29 @@ bool network_lookup_tap(int x, int y, int w, int h) {
   return true;
 }
 bool network_lookup_back_key(unsigned key) {
-  if (lookup.mode == CONFIG_MODE) return false;
+  if (auxiliary_page()) return false;
   return (key == KEY_ESCAPE && !lookup.pending) ||
          ((key == KEY_ENTER || key == KEY_KP_ENTER) && lookup.focus == BACK);
 }
+static bool focus_available(enum Focus focus) {
+  if (focus == COPY) return copy_available();
+  if (lookup.mode == TABLE_MODE) return (focus >= LOOKUP && focus <= BACK) || focus >= TABLE_IPV4;
+  if (lookup.mode == CONFIG_MODE) return focus >= LOOKUP && focus <= BACK;
+  return focus <= TABLE_ACTION;
+}
+
 bool network_lookup_key(unsigned key, bool shift, int h) {
   if (key == KEY_TAB) {
     desktop_discard_input();
     do {
       lookup.focus = (lookup.focus + (shift ? FOCUS_COUNT-1 : 1)) % FOCUS_COUNT;
-    } while ((lookup.focus == COPY && !copy_available()) ||
-             (lookup.mode == CONFIG_MODE && (lookup.focus == HOST || lookup.focus > BACK)));
+    } while (!focus_available(lookup.focus));
   } else if (key == KEY_ESCAPE) {
-    if (lookup.pending || lookup.config_loading) finish(T_net_lookup_cancelled,true);
-    else if (lookup.mode == CONFIG_MODE) switch_mode(lookup.previous_mode);
-  } else if (lookup.mode == CONFIG_MODE && key == KEY_F5) {
+    if (lookup.pending || lookup.page_loading) finish(T_net_lookup_cancelled,true);
+    else if (auxiliary_page()) switch_mode(lookup.previous_mode);
+  } else if (auxiliary_page() && key == KEY_F5) {
     submit();
-  } else if (lookup.mode == CONFIG_MODE && key == KEY_SPACE) {
+  } else if (auxiliary_page() && key == KEY_SPACE) {
     accept_action();
   } else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN || key == KEY_UP || key == KEY_DOWN) {
     int step = key == KEY_UP ? -1 : key == KEY_DOWN ? 1 : results(400,h).rows * (key == KEY_PAGEUP ? -1 : 1);

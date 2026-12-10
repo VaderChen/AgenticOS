@@ -22,6 +22,8 @@
 
 GCC、G++、rustc 與 Cargo 位於開發資料卷。第一版使用 sysroot 目錄，新的工具鏈安裝器透過 toolchains/current 選取版本。系統 shell 可用 `agenticos-dev g++ --version` 或 `agenticos-dev cargo --version` 查詢版本。Agent 透過 `build_native_app` 建置 C、C++ 或 Rust App，使用者可在「應用程式」安裝、執行與卸載。桌面服務、WebKit 客體與編譯器皆可從 eMMC 啟動。
 
+桌面套件可使用開發資料卷上的 `system/desktop` 目錄。完成已有檔案的複製與核對後，開機時由 `/sbin/tablet-data` 把這個目錄掛載到 `/opt/agenticos`，APK 沿用原有安裝路徑。救援環境中的系統分割區可使用原有程式。開發平板已透過這項配置完成 OTA，重開後確認桌面啟用 Adreno Vulkan，正式 OTA 索引回報沒有待安裝元件。
+
 ### 原生 WebView 核心組態
 
 平板現在以 Lenovo 的 3.18.120 核心開機。從實機 `/proc/config.gz` 解壓得到板級原始組態後，可在 Linux 建置主機產生候選組態。指令用所選 Linux 原始碼的 Kconfig 檢查 WebKit 沙箱所需的命名空間與 seccomp，核對模組版本及簽章設定，並列出候選來源停用或缺少的原設定。

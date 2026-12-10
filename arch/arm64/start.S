@@ -56,8 +56,9 @@ font_bitmap: .incbin "build/font.bin"
 .balign 4
 cj_table: .incbin "build/cangjie.bin"
 cj_end:
-.globl boot_art
+.globl boot_art, boot_art_end
 boot_art: .incbin "build/boot-art.bin"
+boot_art_end:
 .bss
 .balign 16
 .space 65536

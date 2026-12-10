@@ -246,8 +246,9 @@ static void check_find(void) {
   assert(tty->find->count == 1);
   set_query(tty,"warn");
   const struct Window *window = window_get(WIN_TERMINAL);
-  int w = window->w-4, h = window->h-40;
-  struct ControlRect aa = find_bar(w,h).mode;
+  int w = window->w-4;
+  struct ControlRect aa = find_bar(w).mode;
+  assert(aa.y >= TERMINAL_TAB_STRIP && aa.y+aa.h < TERMINAL_CONTENT_TOP);
   assert(linux_surface_tap(window->x+2+aa.x+12,window->y+36+aa.y+10,WIDTH,HEIGHT));
   assert(tty->find->case_sensitive && tty->find->count == 1);
   assert(linux_surface_tap(window->x+2+aa.x+12,window->y+36+aa.y+10,WIDTH,HEIGHT));
@@ -436,10 +437,11 @@ static void check_marks(void) {
   assert(linux_surface_tap(x,y,WIDTH,HEIGHT) && tty->screen.marked_row == 1);
 
   x = w->x+2+16;
-  y = w->y+36+TERMINAL_TAB_STRIP+15;
+  y = w->y+36+TERMINAL_CONTENT_TOP+15;
   clipboard_clear();
   assert(!terminal_has_selection() && !terminal_can_use_directory());
   assert(linux_context_menu(x,y,WIDTH,HEIGHT));
+  key(KEY_DOWN); /* 清除輸出 */
   key(KEY_DOWN); /* 輸出標記 */
   key(KEY_RIGHT);
   key(KEY_DOWN);
@@ -504,6 +506,69 @@ static void check_shell_prompt_marks(void) {
   puts("內建 Shell 自動標記、行編輯、提示符號間的跳轉及子程序環境通過。");
 }
 
+static void check_clear_output(void) {
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *tty = terminal_current(false);
+  assert(tty);
+  wait_cell(tty,0,0,'$');
+  render(NULL);
+  pid_t shell = tty->child;
+  struct TerminalScreen *s = &tty->screen;
+  feed_text(tty,"\033[31m");
+  for (int row = 0; row < ROWS+20; ++row) feed_text(tty,"\r\nold-output");
+  feed_text(tty,"\r\n\033[0mlive-screen");
+  assert(s->first > 0 && s->anchor > s->first);
+  int discarded = (s->first+1)%ROWS, cursor = s->line, anchor = s->anchor;
+  assert(s->cells[discarded][0] == 'o' && s->styles[discarded][0].fg);
+  s->marks[discarded] = MARK_MANUAL;
+  s->marks[cursor%ROWS] = MARK_PROMPT;
+  s->wrapped[discarded] = 4;
+  terminal_scroll(false,2);
+
+  struct Terminal *other = append_tab();
+  assert(other && (other->screen.cells = calloc(ROWS,sizeof other->screen.cells[0])));
+  feed_text(other,"other-tab");
+  select_tab(0);
+  uint64_t revision = tty->revision;
+  control(KEY_K,true);
+  assert(tty->revision > revision && s->first == anchor && !s->scrollback);
+  assert(!s->cells[discarded][0] && !s->styles[discarded][0].fg &&
+         !s->wrapped[discarded] && !s->marks[discarded]);
+  assert(s->line == cursor && s->cells[cursor%ROWS][0] == 'l' && s->marks[cursor%ROWS] == MARK_PROMPT);
+  assert(other->screen.cells[0][0] == 'o' && tty->child == shell);
+
+  for (int row = 0; row < tty->rows+3; ++row) feed_text(tty,"\r\ncontext-example");
+  int old_first = s->first;
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int x = window->x+24, y = window->y+36+TERMINAL_CONTENT_TOP+15;
+  clipboard_clear();
+  assert(linux_context_menu(x,y,WIDTH,HEIGHT));
+  key(KEY_DOWN); /* 開啟工作資料夾 */
+  key(KEY_DOWN); /* 在此資料夾新增分頁 */
+  key(KEY_DOWN); /* 清除輸出 */
+  key(KEY_RIGHT);
+  key(KEY_DOWN); /* 清除畫面 */
+  key(KEY_ENTER);
+  assert(!linux_context_menu_active() && s->first == old_first && s->line == s->anchor);
+  assert(!s->cells[s->anchor%ROWS][0] && s->cells[(s->anchor-1)%ROWS][0] == 'c');
+
+  feed_text(tty,"\033[Hmain-screen\033[?1049hfull-screen");
+  assert(tty->primary && !terminal_clear_can(TERMINAL_CLEAR_SCROLLBACK));
+  terminal_clear_output(TERMINAL_CLEAR_ALL);
+  assert(!s->cells[0][0] && tty->primary->cells[tty->primary->anchor%ROWS][0] == 'm');
+  feed_text(tty,"\033[?1049l");
+  assert(s->first == old_first && s->cells[s->anchor%ROWS][0] == 'm');
+  terminal_bytes(false,"printf '\\033[3J'; printf 'same-shell\\n' > clear-output-proof\r");
+  wait_file("/home/agenticos/clear-output-proof","same-shell\n");
+  uint64_t deadline = hal.millis()+4000;
+  while (s->first < s->anchor && hal.millis() < deadline) wait_io();
+  assert(s->first > old_first && s->first == s->anchor && tty->child == shell);
+  assert(!unlink("/home/agenticos/clear-output-proof"));
+  window_close(WIN_TERMINAL);
+  puts("終端機清除畫面、歷程、右鍵子選單、全螢幕隔離與 PTY 控制序列通過。");
+}
+
 static void check_control_stream(struct Terminal *tty) {
   release_screen(tty);
   tty->cols = 12;
@@ -550,7 +615,7 @@ static void check_control_stream(struct Terminal *tty) {
   render(NULL);
   const struct Window *window = window_get(WIN_TERMINAL);
   int x = window->x+2+12+CELL_W+4;
-  int y = LINUX_STATUS_HEIGHT+window->y+36+TERMINAL_TAB_STRIP+7+CELL_H+18;
+  int y = LINUX_STATUS_HEIGHT+window->y+36+TERMINAL_CONTENT_TOP+7+CELL_H+18;
   assert(resolved[y*WIDTH+x] == 0xff0000);
   release_screen(tty);
 }
@@ -641,7 +706,7 @@ static void check_history_scrollbar(struct Terminal *tty) {
   render(NULL);
   assert((resolved[sample]&0xffffff) == TERM_BG);
 
-  terminal_select(12,8,h-TERMINAL_TAB_STRIP);
+  terminal_select(12,8,h-TERMINAL_CONTENT_TOP);
   assert(terminal_select_motion(12+3*CELL_W,8,false) && terminal_has_selection());
   assert(linux_surface_tap(x,y,WIDTH,HEIGHT) && tty->history_scroll.dragging);
   assert(linux_window_motion(x,top+bar.track.y-4,true,WIDTH,HEIGHT));
@@ -873,7 +938,7 @@ static void check_tab_names(void) {
   render(NULL);
   clipboard_copy("維運 🌊\n第二行");
   const struct Window *window = window_get(WIN_TERMINAL);
-  struct ControlRect field = rename_bar(window->w-4,window->h-40).field;
+  struct ControlRect field = rename_bar(window->w-4).field;
   assert(linux_context_menu(window->x+2+field.x+7,window->y+36+field.y+10,WIDTH,HEIGHT));
   key(KEY_DOWN);
   key(KEY_ENTER);
@@ -945,6 +1010,83 @@ static void wait_layout(void) {
   uint64_t deadline = hal.millis()+4000;
   while (!terminal_layout_available() && hal.millis() < deadline) pump_layout();
   assert(terminal_layout_available());
+}
+
+static void wait_directory(const char *expected) {
+  char path[PATH_MAX];
+  uint64_t deadline = hal.millis()+4000;
+  do {
+    if (terminal_working_directory(path,sizeof path) && !strcmp(path,expected)) return;
+    wait_io();
+  } while (hal.millis() < deadline);
+  assert(!"工作資料夾未就緒");
+}
+
+static void check_reopen_tabs(void) {
+  desktop_open_start();
+  const struct passwd *user = getpwnam("agenticos");
+  assert(user && user->pw_uid);
+  const char opaque[] = "/home/agenticos/reopen-\xff";
+  const char second[] = "/home/agenticos/reopen-second";
+  assert(!mkdir(opaque,0700) && !chown(opaque,user->pw_uid,user->pw_gid));
+  assert(!mkdir(second,0700) && !chown(second,user->pw_uid,user->pw_gid));
+  terminal_open_directory(user->pw_dir);
+  wait_directory("/home/agenticos");
+  terminal_open_directory(second);
+  wait_directory(second);
+  strcpy(tabs[1].title,"紀錄");
+  terminal_open_directory(opaque);
+  wait_directory(opaque);
+  strcpy(tabs[2].title,"分割工作");
+  split_pane(true);
+  wait_directory(opaque);
+  tabs[2].split_at = 645;
+  tabs[2].panes[0]->font_step = -1;
+  tabs[2].panes[1]->font_step = 2;
+  const pid_t original = tabs[2].panes[1]->child;
+  feed_text(tabs[2].panes[1],"SUITE-OUTPUT-NOT-RESTORED");
+  close_tab(1);
+  close_tab(1);
+  assert(tab_count == 1 && recently_closed_count == 2);
+  check_terminal_cli_args("--terminal-tabs","--status-json",NULL,true,0,"\"recently_closed\":2");
+  check_terminal_cli_args("--terminal-tabs","reopen",NULL,false,1,NULL);
+  assert(tab_count == 1 && recently_closed_count == 2);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  struct ControlRect reopen = reopen_tab_button(terminal_tab_right(window->w-4));
+  assert(reopen.w);
+  render(getenv("AOS_TERMINAL_REOPEN_SCREENSHOT"));
+  assert(linux_surface_tap(window->x+2+reopen.x+12,window->y+36+reopen.y+10,WIDTH,HEIGHT));
+  assert(tab_count == 2 && active_tab == 1 && recently_closed_count == 1 && !strcmp(tabs[1].title,"分割工作"));
+  assert(tabs[1].focus == 1 && tabs[1].below && tabs[1].split_at == 645);
+  assert(tabs[1].panes[0]->font_step == -1 && tabs[1].panes[1]->font_step == 2);
+  assert(tabs[1].panes[1]->child != original);
+  wait_directory(opaque);
+  const uint64_t deadline = hal.millis()+4000;
+  while (terminal_reap_pending() && hal.millis() < deadline) wait_io();
+  assert(!terminal_reap_pending() && kill(original,0) < 0 && errno == ESRCH);
+  char contents[COLS*4+2];
+  assert(copy_cells(tabs[1].panes[1],0,COLS,contents,sizeof contents,false,true));
+  assert(!strstr(contents,"SUITE-OUTPUT-NOT-RESTORED"));
+  while (tab_count < TERMINAL_TABS) assert(append_tab());
+  check_terminal_cli_args("--terminal-tabs","reopen",NULL,true,1,NULL);
+  assert(recently_closed_count == 1);
+  while (tab_count > 2) retire_pane(tabs[--tab_count].panes[0]);
+  select_tab(1);
+  assert(!rmdir(second));
+  check_terminal_cli_args("--terminal-tabs","reopen",NULL,true,0,NULL);
+  assert(tab_count == 3 && active_tab == 2 && !recently_closed_count && !strcmp(tabs[2].title,"紀錄"));
+  wait_directory("/home/agenticos");
+  close_tab(2);
+  linux_surface_key(KEY_LEFT_CTRL,true);
+  linux_surface_key(KEY_LEFT_ALT,true);
+  key(KEY_T);
+  linux_surface_key(KEY_LEFT_ALT,false);
+  linux_surface_key(KEY_LEFT_CTRL,false);
+  assert(tab_count == 3 && !recently_closed_count && !strcmp(tabs[2].title,"紀錄"));
+  close_tab(2);
+  window_close(WIN_TERMINAL);
+  check_terminal_cli_args("--terminal-tabs","--status-json",NULL,true,0,"\"recently_closed\":0");
+  puts("終端機重新開啟分頁通過滑鼠、鍵盤、CLI、工作資料夾與安全鎖定驗證。");
 }
 
 static void check_layout(void) {
@@ -1082,12 +1224,14 @@ static void check_transcript(void) {
   wait_io();
   assert(!transcript.text && access(selection,F_OK) < 0);
   const struct Window *window = window_get(WIN_TERMINAL);
-  assert(linux_context_menu(window->x+26,window->y+TERMINAL_TAB_STRIP+46,WIDTH,HEIGHT));
+  assert(linux_context_menu(window->x+26,window->y+TERMINAL_CONTENT_TOP+46,WIDTH,HEIGHT));
+  key(KEY_UP);
+  key(KEY_UP);
   key(KEY_UP);
   key(KEY_ENTER);
   finish_transcript(tty,selection,"j中X");
 
-  struct ControlRect button = export_button(window->w-4,window->h-38);
+  struct ControlRect button = export_button(window->w-4);
   assert(linux_surface_tap(window->x+2+button.x+10,window->y+36+button.y+10,WIDTH,HEIGHT));
   assert(window_focus() == WIN_FILE_PICKER);
   export_picked(full,NULL);
@@ -1195,7 +1339,7 @@ static void check_split_panes(void) {
   assert(clipboard_paste(copied) && !strcmp(copied,"右側結果"));
   render(getenv("AOS_TERMINAL_FONT_SCREENSHOT"));
 
-  struct ControlRect size_button = font_button(width,height);
+  struct ControlRect size_button = font_button(width);
   assert(size_button.w && linux_surface_tap(x+size_button.x+15,y+size_button.y+10,WIDTH,HEIGHT));
   key(KEY_DOWN);
   key(KEY_DOWN);
@@ -1211,13 +1355,12 @@ static void check_split_panes(void) {
   assert(!right->font_step);
 
   int left_x = x+layout.area[0].x+32;
-  clipboard_clear();
   assert(linux_context_menu(left_x,hit_y,WIDTH,HEIGHT));
-  assert(terminal_current(false) == left && !terminal_has_selection() && terminal_can_use_directory());
-  key(KEY_DOWN); /* 開啟工作資料夾 */
-  key(KEY_DOWN); /* 在此資料夾新增分頁 */
-  key(KEY_DOWN); /* 輸出標記 */
-  key(KEY_DOWN); /* 文字大小 */
+  assert(terminal_current(false) == left && !terminal_has_selection());
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_UP);
   key(KEY_ENTER);
   key(KEY_DOWN);
   key(KEY_ENTER);
@@ -1251,7 +1394,7 @@ static void check_split_panes(void) {
   struct winsize top, bottom;
   assert(!ioctl(left->master,TIOCGWINSZ,&top) && !ioctl(right->master,TIOCGWINSZ,&bottom));
   assert(top.ws_col == bottom.ws_col && top.ws_row < first.ws_row && bottom.ws_row < second.ws_row);
-  struct PaneLayout compact = pane_layout(&tabs[0],width,TERMINAL_TAB_STRIP+TERMINAL_FOOT+100);
+  struct PaneLayout compact = pane_layout(&tabs[0],width,TERMINAL_CONTENT_TOP+100);
   assert(!compact.divider.w && !compact.area[0].w && compact.area[1].w == width);
   alt_key(KEY_UP,false);
   assert(terminal_current(false) == left);
@@ -1285,8 +1428,16 @@ int main(int argc, char **argv) {
     check_shell_prompt_marks();
     return 0;
   }
+  if (getenv("AOS_TERMINAL_CLEAR")) {
+    check_clear_output();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_LAYOUT")) {
     check_layout();
+    return 0;
+  }
+  if (getenv("AOS_TERMINAL_REOPEN")) {
+    check_reopen_tabs();
     return 0;
   }
   if (getenv("AOS_TERMINAL_TAB_NAMES")) {
@@ -1318,7 +1469,7 @@ int main(int argc, char **argv) {
   terminal_bytes(false, "printf '\\033[2J\\033[H%s\\n%s\\n' '輸出甲🌊' '輸出乙'; sleep 60\r");
   wait_cell(tty, 1, 4, 0x4e59);
   const struct Window *window = window_get(WIN_TERMINAL);
-  int x = window->x+2+12, y = window->y+36+TERMINAL_TAB_STRIP+12;
+  int x = window->x+2+12, y = window->y+36+TERMINAL_CONTENT_TOP+12;
   assert(linux_surface_tap(x, y, WIDTH, HEIGHT));
   assert(linux_window_motion(x + 6 * CELL_W, y + CELL_H, true, WIDTH, HEIGHT));
   assert(linux_window_motion(x + 6 * CELL_W, y + CELL_H, false, WIDTH, HEIGHT));
@@ -1391,7 +1542,7 @@ int main(int argc, char **argv) {
   while ((terminal_fd(false) >= 0 || tty->child > 0) && hal.millis() < until) wait_io();
   assert(terminal_fd(false) < 0 && tty->child == 0);
   assert(linux_surface_tap(x, y, WIDTH, HEIGHT) && terminal_fd(false) < 0);
-  assert(linux_surface_tap(x, window->y + window->h - 20, WIDTH, HEIGHT));
+  assert(linux_surface_tap(x,window->y+36+TERMINAL_TOOL_Y+8,WIDTH,HEIGHT));
   wait_cell(tty, 0, 0, '$');
   check_tabs(tty);
   if (getenv("AOS_TERMINAL_DIRECTORY_SMOKE")) check_working_directory();

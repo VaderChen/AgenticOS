@@ -293,6 +293,7 @@ static void verify_narrow_threads(int left) {
     draw(capture ? name : NULL);
     struct ResourceTabs tabs = resource_tabs(right-left);
     for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
+      if (!has_resource_tab(page)) continue;
       unsigned name = resource_labels[page].short_name;
       if (!name) name = resource_labels[page].name;
       struct ControlRect button = resource_button(left,tabs,page);
@@ -476,6 +477,38 @@ static void verify_activity_wire(void) {
   stop_resources();
 }
 
+static void verify_maps(void) {
+  char path[] = "/tmp/映射 檔案.XXXXXX";
+  int file = mkstemp(path);
+  long page = sysconf(_SC_PAGESIZE);
+  assert(file >= 0 && page > 0 && !ftruncate(file,page*2));
+  void *mapping = mmap(NULL,(size_t)page,PROT_READ,MAP_SHARED,file,page);
+  assert(mapping != MAP_FAILED && !close(file));
+  assert(resources.maps);
+  key(KEY_TAB);
+  assert(resources.page == RESOURCE_MAPS && process_view_resources_pending());
+  finish();
+  assert(!resources.notice && resources.count);
+  size_t selected = 0;
+  while (selected < resources.count && strcmp(resources.rows[selected].title,path)) ++selected;
+  assert(selected < resources.count);
+  const struct MemoryMapping *row = &resources.rows[selected].map;
+  assert(row->size == (uint64_t)page && row->offset == (uint64_t)page);
+  assert(row->inode && !strcmp(row->rights,"r--s"));
+  for (size_t i = 0; i <= selected; ++i) key(KEY_DOWN);
+  assert(resources.selected == selected);
+  draw(getenv("AOS_PROC_MAPS_SCREENSHOT"));
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && strstr(copied,path) && strstr(copied,"r--s"));
+
+  assert(!munmap(mapping,(size_t)page) && !unlink(path));
+  key(KEY_F5);
+  finish();
+  assert(!resources.notice);
+  for (size_t i = 0; i < resources.count; ++i) assert(strcmp(resources.rows[i].title,path));
+}
+
 static void verify_memory(int left,int right) {
   enum { ALLOCATION = 8*1024*1024 };
   long page_size = sysconf(_SC_PAGESIZE);
@@ -506,6 +539,7 @@ static void verify_memory(int left,int right) {
   assert(process_view_resources_pending() && !resources.count);
   finish();
   assert(!resources.notice && resources.breakdown.kib[dirty]+ALLOCATION/2048 < private_dirty);
+  verify_maps();
   key(KEY_TAB);
   assert(resources.page == RESOURCE_DELETED_FILES);
   key(KEY_TAB);
@@ -513,14 +547,28 @@ static void verify_memory(int left,int right) {
   key(KEY_TAB);
   assert(resources.page == RESOURCE_ACTIVITY);
   key(KEY_TAB);
+  assert(resources.page == RESOURCE_IDENTITY);
+  key(KEY_TAB);
+  if (resources.cgroups) {
+    assert(resources.page == RESOURCE_CGROUPS);
+    key(KEY_TAB);
+  }
   assert(resources.page == RESOURCE_FILES);
   finish();
   key(KEY_LEFT);
+  if (resources.cgroups) {
+    assert(resources.page == RESOURCE_CGROUPS);
+    key(KEY_LEFT);
+  }
+  assert(resources.page == RESOURCE_IDENTITY);
+  key(KEY_LEFT);
   assert(resources.page == RESOURCE_ACTIVITY);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_GPU);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_DELETED_FILES);
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_MAPS);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_MEMORY);
   finish();
@@ -613,14 +661,19 @@ static void verify_gpu(int left,int right) {
     "N\tgfx\t250\t250000000\n"
     "N\tdecode\t\t\n"
     "G\tKGSL\t\t240:0\t20\t1\t0\n"
+    "G\tNVIDIA\tnvidia\t0000:01:00.0\t14\t2\t1\n"
+    "V\t0\n"
     "END\tpartial\n";
   for (size_t i=0; i<sizeof report-1; ++i) assert(resource_bytes(report+i,1));
-  assert(resources.count == 5 && resources.ended && resources.notice == T_proc_deleted_partial);
+  assert(resources.count == 7 && resources.ended && resources.notice == T_proc_deleted_partial);
   assert(strstr(resources.rows[0].address,"0000:74:00.0") && resources.rows[1].gpu.bytes[0] == 12288);
   assert(resources.rows[1].gpu.present == 5 && resources.rows[1].gpu.bytes[2] == 0);
   assert(resources.rows[2].gpu.has_rate && resources.rows[2].gpu.rate == 250);
   assert(!resources.rows[3].gpu.has_rate && !resources.rows[3].gpu.present);
   assert(resources.rows[4].gpu.device_only);
+  assert(!resources.rows[5].gpu.device_only && strstr(resources.rows[5].address,"0000:01:00.0"));
+  assert(resources.rows[6].kind == 'V' && resources.rows[6].gpu.bytes[0] == 0);
+  assert(!strcmp(gpu_text(&resources.rows[6]).detail,"nvidia-smi"));
   int h=window_get(WIN_MONITOR)->h-40;
   struct ControlRect row=list_view_row(resource_rows(left,right,h),1);
   tap(row.x+15,row.y+12);
@@ -670,7 +723,7 @@ static void verify_activity_counters(int left,int right) {
   snprintf(heading,sizeof heading,"PID %u",detail_pid);
   assert(strstr(copied,heading));
   clipboard_clear();
-  struct ControlRect action = activity_copy_button(right);
+  struct ControlRect action = resource_copy_button(right);
   tap(action.x+action.w/2,action.y+action.h/2);
   assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_activity_minor)));
   key(KEY_F5);
@@ -680,6 +733,138 @@ static void verify_activity_counters(int left,int right) {
   key(KEY_ESCAPE);
   assert(resources.page == RESOURCE_NONE && !resources.counters.received_status);
   puts("程序 I/O 與缺頁的實際取樣、捲動、複製、重新整理與返回通過。");
+}
+
+static void verify_control_groups(int left,int right) {
+  if (!resources.cgroups) {
+    assert(access("/proc/self/cgroup",R_OK) != 0);
+    return;
+  }
+  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_CGROUPS);
+  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  assert(resources.page == RESOURCE_CGROUPS && process_view_resources_pending());
+  finish();
+  assert(resources.ended && resources.count >= 4);
+  char copied[CLIPBOARD_CAPACITY];
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_cgroup_cpu_quota)) &&
+         strstr(copied,tr(T_proc_cgroup_memory_limit)));
+  const char *group = getenv("AOS_CGROUP_TEST_PATH");
+  if (group)
+    assert(strstr(copied,group) && strstr(copied,"25.0%") && strstr(copied,"67108864 B"));
+  draw(getenv("AOS_CGROUP_SCREENSHOT"));
+  key(KEY_END);
+  struct ControlRect action = resource_copy_button(right);
+  clipboard_clear();
+  tap(action.x+action.w/2,action.y+action.h/2);
+  assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_cgroup_memory)));
+  key(KEY_F5);
+  assert(process_view_resources_pending() && !process_view_copy_text());
+  finish();
+  assert(resources.ended && resources.count >= 4);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE);
+  puts("控制群組分頁、活動資料、複製、重新整理與返回通過。");
+}
+
+static void verify_identity(int left,int right) {
+  assert(resources.identity);
+  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_IDENTITY);
+  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  assert(resources.page == RESOURCE_IDENTITY && process_view_resources_pending() && !process_view_copy_text());
+  finish();
+  assert(identity_visible() && !resources.notice);
+  char ids[128];
+  snprintf(ids,sizeof ids,"%s\t%u / %u",tr(T_proc_identity_effective),(unsigned)geteuid(),(unsigned)getegid());
+  char copied[CLIPBOARD_CAPACITY];
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(copied) && strstr(copied,ids) && strstr(copied,tr(T_proc_identity_sandbox)));
+  char ns[64];
+  ssize_t length = readlink("/proc/self/ns/net",ns,sizeof ns-1);
+  if (length > 0) {
+    ns[length] = 0;
+    assert(!strncmp(ns,"net:[",5) && ns[length-1] == ']');
+    ns[length-1] = 0;
+    char row[64];
+    snprintf(row,sizeof row,"\nnet\t%s\n",ns+5);
+    assert(strstr(copied,row));
+  }
+  assert(strstr(copied,tr(T_proc_identity_cap_eff)));
+  draw(getenv("AOS_PROC_IDENTITY_SCREENSHOT"));
+  key(KEY_END);
+  assert(resources.first > 0);
+  clipboard_clear();
+  struct ControlRect copy = resource_copy_button(right);
+  tap(copy.x+copy.w/2,copy.y+copy.h/2);
+  assert(clipboard_paste(copied) && strstr(copied,ids));
+  key(KEY_F5);
+  assert(process_view_resources_pending() && !process_view_copy_text());
+  finish();
+  assert(identity_visible());
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE);
+  puts("程序身分與隔離分頁、UID／GID、命名空間、捲動、複製和重新整理通過。");
+}
+
+static size_t socket_index(unsigned fd) {
+  for (size_t index=0; index<resources.count; ++index)
+    if (resources.rows[index].id == fd) return index;
+  return SIZE_MAX;
+}
+
+static void verify_socket_details(int listener,const struct sockaddr_in *local,int left,int right) {
+  assert(resources.socket_details);
+  int client = socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+  assert(client >= 0 && !connect(client,(const struct sockaddr *)local,sizeof *local));
+  int accepted = accept(listener,NULL,NULL);
+  assert(accepted >= 0);
+  struct sockaddr_in remote;
+  socklen_t length = sizeof remote;
+  assert(!getpeername(accepted,(struct sockaddr *)&remote,&length));
+  char remote_address[32];
+  snprintf(remote_address,sizeof remote_address,"127.0.0.1:%u",ntohs(remote.sin_port));
+  key(KEY_F5);
+  finish();
+  size_t index = socket_index((unsigned)accepted);
+  assert(index < resources.count);
+  const struct Window *window = window_get(WIN_MONITOR);
+  int h = window->h-40;
+  process_view_scroll_to(index,right-left,h);
+  struct ListView list = resource_rows(left,right,h);
+  struct ControlRect row = list_view_row(list,(int)(index-resources.first));
+  tap(row.x+20,row.y+10);
+  const struct ResourceRow *selected = socket_selection();
+  assert(selected && selected->id == (unsigned)accepted && selected->socket.has_rx && selected->socket.has_tx);
+  assert(!strcmp(selected->title,"TCP  ESTABLISHED") && !strcmp(selected->address+selected->socket.remote,remote_address));
+  uint64_t inode = selected->socket.inode;
+  assert(inode && selected->socket.namespace_id && visible_resource_count() == 8);
+  draw(getenv("AOS_PROC_SOCKET_DETAIL_SCREENSHOT"));
+  char copied[CLIPBOARD_CAPACITY];
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(copied) && strstr(copied,remote_address) && strstr(copied,tr(T_connection_rx)));
+  clipboard_clear();
+  struct ControlRect copy = resource_copy_button(right);
+  tap(copy.x+copy.w/2,copy.y+copy.h/2);
+  assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_socket_namespace)));
+  key(KEY_F5);
+  finish();
+  assert(socket_selection() && socket_selection()->socket.inode == inode);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_SOCKETS && !socket_selection());
+  key(KEY_ENTER);
+  assert(socket_selection() && socket_selection()->id == (unsigned)accepted);
+
+  int replacement = socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+  assert(replacement >= 0 && replacement != accepted && dup2(replacement,accepted) == accepted);
+  close(replacement);
+  key(KEY_F5);
+  finish();
+  assert(!socket_selection() && resources.notice == T_proc_socket_updated_missing);
+  size_t reused = socket_index((unsigned)accepted);
+  assert(reused < resources.count && resources.rows[reused].socket.inode != inode);
+  close(accepted);
+  close(client);
+  puts("程序通訊端的端點與佇列、詳細內容複製、重新整理及 FD 重用驗證通過。");
 }
 
 static void verify_top_io(int file,int right) {
@@ -737,6 +922,59 @@ static void verify_top_io(int file,int right) {
   puts("從磁碟狀態以圖示開啟排行、辨識實際寫入程序，再以鍵盤進入同一 PID 的 I/O 詳情通過。");
 }
 
+static void verify_file_descriptor(const char *path,int left,int right) {
+  assert(resources.file_details && resources.page == RESOURCE_FILES);
+  char sample[PATH_MAX];
+  assert(snprintf(sample,sizeof sample,"%s-descriptor-XXXXXX",path) < (int)sizeof sample);
+  int fd = mkstemp(sample);
+  assert(fd >= 0 && lseek(fd,32768,SEEK_SET) == 32768);
+  struct stat st;
+  assert(!fstat(fd,&st));
+  key(KEY_F5);
+  finish();
+  size_t index = 0;
+  while (index < resources.count && resources.rows[index].id != (unsigned)fd) ++index;
+  assert(index < resources.count);
+  const struct Window *window = window_get(WIN_MONITOR);
+  int h = window->h-40;
+  process_view_scroll_to(index,right-left,h);
+  struct ControlRect row = list_view_row(resource_rows(left,right,h),(int)(index-resources.first));
+  tap(row.x+20,row.y+10);
+  assert(resources.page == RESOURCE_FILE_DETAIL && process_view_resources_pending());
+  finish();
+  const struct DescriptorSelection *details = &resources.descriptor;
+  assert(!resources.notice && descriptor_visible() && details->fd == (unsigned)fd);
+  assert(details->mode == T_io_rw && !strcmp(details->position,"32768") && *details->mount &&
+         strtoull(details->inode,NULL,10) == st.st_ino && visible_resource_count() == FD_FIELDS);
+  draw(NULL);
+  char copied[CLIPBOARD_CAPACITY];
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(copied) && strstr(copied,sample) && strstr(copied,"32768"));
+  key(KEY_ESCAPE);
+  finish();
+  assert(resources.page == RESOURCE_FILES && resources.selected < resources.count &&
+         resources.rows[resources.selected].id == (unsigned)fd);
+  key(KEY_ENTER);
+  finish();
+  assert(descriptor_visible());
+
+  assert(lseek(fd,65536,SEEK_SET) == 65536);
+  key(KEY_F5);
+  finish();
+  assert(descriptor_visible() && !strcmp(details->position,"65536"));
+  assert(!unlink(sample));
+  int replacement = open(sample,O_CREAT|O_WRONLY|O_EXCL|O_CLOEXEC,0600);
+  assert(replacement >= 0 && replacement != fd && dup2(replacement,fd) == fd && !close(replacement));
+  key(KEY_F5);
+  finish();
+  assert(!descriptor_visible() && resources.notice == T_proc_fd_changed);
+  key(KEY_ESCAPE);
+  finish();
+  assert(resources.page == RESOURCE_FILES);
+  assert(!close(fd) && !unlink(sample));
+  puts("檔案描述元詳情、存取模式、位移、複製、返回、重新整理與 FD 重用已驗證。");
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
   verify_memory_wire();
@@ -771,6 +1009,7 @@ int main(int argc,char **argv) {
     struct pollfd sample = {monitor_fd(),POLLIN,0};
     poll(&sample,1,20);
     monitor_poll();
+    if (!committed || incomplete) continue;
     const struct Snapshot *s = snapshot();
     for (int i = 0; i < s->count; ++i)
       if (s->rows[i].pid == (unsigned)getpid()) own = i;
@@ -792,6 +1031,8 @@ int main(int argc,char **argv) {
   assert(detail_pid == (unsigned)getpid() && detail_process());
   verify_memory(left,right);
   verify_activity_counters(left,right);
+  verify_identity(left,right);
+  verify_control_groups(left,right);
   verify_deleted_files(argv[1],left,right);
   verify_gpu(left,right);
   struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
@@ -809,6 +1050,7 @@ int main(int argc,char **argv) {
   key(KEY_END);
   assert(resources.first > 0);
   draw(getenv("AOS_PROC_FILES_SCREENSHOT"));
+  verify_file_descriptor(argv[1],left,right);
   key(KEY_TAB);
   assert(resources.page == RESOURCE_SOCKETS);
   finish();
@@ -818,6 +1060,7 @@ int main(int argc,char **argv) {
         !strcmp(resources.rows[j].address,address)) present = true;
   assert(present);
   draw(getenv("AOS_PROC_SOCKETS_SCREENSHOT"));
+  verify_socket_details(listener,&loopback,left,right);
   verify_locations();
   verify_threads(left,right);
 

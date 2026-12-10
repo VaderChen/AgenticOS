@@ -94,7 +94,7 @@ pub(super) fn list(
             modified: None,
         });
     }
-    let order = Sort::default();
+    let order = Sort::default().for_desktop();
     entries.sort_unstable_by(|a, b| order.compare(a, b));
     write_listing(&directory, &entries, first, out, true, super::Listing::default())
 }

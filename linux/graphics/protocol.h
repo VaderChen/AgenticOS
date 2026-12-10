@@ -8,6 +8,8 @@ enum {
   GFX_ORB_RASTER,
   GFX_UI_TILE,
   GFX_UI_BATCH,
+  GFX_UI_BATCH_EDGES,
+  GFX_UI_BATCH_SHARED,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536,
@@ -25,7 +27,7 @@ struct OrbSpec {
 struct FrameSpec {
   uint32_t sw, sh, dw, dh, rotation;
   struct PixelFormat format;
-  uint32_t bar_height, layer_pixels, layer_rgba; /* 位元 0 為圖層色序，高位元記錄面板色彩。 */
+  uint32_t bar_height, layer_pixels, layer_rgba; /* 圖層色序、面板格式與色彩、圖層起點。 */
   uint32_t x, y, w, h;
   struct OrbSpec orb;
 };
@@ -33,7 +35,9 @@ _Static_assert(sizeof(struct FrameSpec)==96, "Vulkan push constants ABI");
 enum DisplayColorFilter { COLOR_FILTER_OFF, COLOR_FILTER_GRAYSCALE, COLOR_FILTER_INVERT,
                           COLOR_FILTER_GRAYSCALE_INVERT, COLOR_FILTER_COUNT };
 enum {
-  GFX_LAYER_RGBA = 1, GFX_COLOR_FILTER_SHIFT = 8, GFX_WARMTH_SHIFT = 16,
+  GFX_LAYER_RGBA = 1, GFX_EXACT_SOURCE = 2,
+  GFX_OUTPUT_PACK_SHIFT = 2, GFX_OUTPUT_PACK_MASK = 3u << GFX_OUTPUT_PACK_SHIFT,
+  GFX_COLOR_FILTER_SHIFT = 8, GFX_WARMTH_SHIFT = 16,
   GFX_FILTER_MASK = 255u << GFX_COLOR_FILTER_SHIFT,
   GFX_WARMTH_MASK = 255u << GFX_WARMTH_SHIFT,
   GFX_OUTPUT_COLOR_MASK = GFX_FILTER_MASK | GFX_WARMTH_MASK,
@@ -41,6 +45,10 @@ enum {
   GFX_LAYER_BLOCK_PIXELS = 1u << GFX_LAYER_BLOCK_SHIFT,
   GFX_WARM_GREEN_REDUCTION = 46, GFX_WARM_BLUE_REDUCTION = 146,
 };
+static inline unsigned graphics_output_pixel_bytes(uint32_t flags) {
+  unsigned bytes = (flags & GFX_OUTPUT_PACK_MASK) >> GFX_OUTPUT_PACK_SHIFT;
+  return bytes >= 2 ? bytes : sizeof(uint32_t);
+}
 static inline uint32_t graphics_layer_start(uint32_t flags) {
   return (flags >> GFX_LAYER_START_SHIFT) << GFX_LAYER_BLOCK_SHIFT;
 }
@@ -103,8 +111,14 @@ struct GraphicsReply {
   uint32_t abi, status;
   char device[256];
 };
-/* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
+/* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_LARGE_BATCH_BYTE = 242, GFX_EXTENSION_LARGE_BATCH = 0xb9,
+  GFX_PACKED_OUTPUT_BYTE = 244, GFX_EXTENSION_PACKED_OUTPUT = 0xbd,
+  GFX_EXACT_SOURCE_BYTE = 246, GFX_EXTENSION_EXACT_SOURCE = 0xa7,
+  GFX_BATCH_SHARED_BYTE = 248, GFX_EXTENSION_BATCH_SHARED = 0x71,
+  GFX_LAYER_RANGE_BYTE = 250, GFX_EXTENSION_LAYER_RANGE = 0x57,
+  GFX_BATCH_EDGES_BYTE = 252, GFX_EXTENSION_BATCH_EDGES = 0x6b,
   GFX_EXTENSIONS_BYTE = 254, GFX_EXTENSION_WARMTH = 0xac,
   GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
   GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32,

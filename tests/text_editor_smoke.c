@@ -4,6 +4,7 @@
 #include "../linux/shell-menu.c"
 #include "../linux/font.h"
 #include "../linux/print-view.h"
+#include "../linux/desktop-open.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -67,6 +68,126 @@ static void settle(void) {
     files_poll();
   }
   draw(NULL);
+}
+static void position_event(void) {
+  struct pollfd input[DESKTOP_OPEN_FDS+1];
+  desktop_open_waiters(input);
+  input[DESKTOP_OPEN_FDS] = (struct pollfd){text_editor_fd(),text_editor_events(),0};
+  assert(poll(input,DESKTOP_OPEN_FDS+1,15) >= 0);
+  desktop_open_poll(input,hal.millis(),true);
+  text_editor_poll();
+}
+static void position_cli(char *const command[],const char *expected) {
+  int output[2];
+  assert(!pipe(output));
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    close(output[0]);
+    assert(dup2(output[1],STDOUT_FILENO) >= 0);
+    close(output[1]);
+    execv("/opt/agenticos/agenticos",command);
+    _exit(127);
+  }
+  close(output[1]);
+  int status = 0;
+  pid_t stopped = 0;
+  for (unsigned i = 0; i < 350 && !stopped; ++i) {
+    position_event();
+    stopped = waitpid(child,&status,WNOHANG);
+  }
+  assert(stopped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  char reply[1024];
+  FILE *reader = fdopen(output[0],"r");
+  assert(reader && fgets(reply,sizeof reply,reader) && !fclose(reader));
+  assert(strstr(reply,expected));
+}
+static void expect_position(size_t line,size_t column) {
+  assert(edit.cursor == edit.anchor && row_at(edit.cursor)+1 == line && column_at(edit.cursor)+1 == column);
+}
+static void verify_location(char *original) {
+  char folder[] = "/tmp/editor-position-XXXXXX";
+  assert(mkdtemp(folder));
+  char path[128];
+  snprintf(path,sizeof path,"%s/notes: 左\t右.txt",folder);
+  FILE *source = fopen(path,"w");
+  assert(source);
+  for (unsigned i = 1; i <= 48; ++i) {
+    if (i == 38) assert(fputs("欄\t😀字\r\n",source) >= 0);
+    else assert(fprintf(source,"Line %u\r\n",i) > 0);
+  }
+  assert(!fclose(source));
+  assert(text_editor_open(path));
+  settle();
+  ctrl(KEY_G);
+  assert(search.locating && search.focus == LOCATION_TEXT && !keyboard_visible());
+  clipboard_copy("38:4");
+  ctrl(KEY_PASTE);
+  press(KEY_ENTER);
+  expect_position(38,4);
+  assert(!strncmp(edit.text+edit.cursor,"字",strlen("字")));
+  draw(getenv("AOS_POSITION_SCREENSHOT"));
+  assert(edit.top > 0 && !edit.dirty && !history.count);
+  desktop_select_input(1);
+  ctrl(KEY_G);
+  press(KEY_3);
+  press(KEY_ENTER);
+  expect_position(3,1);
+  desktop_select_input(0);
+  ctrl(KEY_G);
+  clipboard_copy("38:4");
+  ctrl(KEY_PASTE);
+  press(KEY_ENTER);
+  expect_position(38,4);
+  ctrl(KEY_L);
+  clipboard_copy("38:9");
+  ctrl(KEY_PASTE);
+  press(KEY_ENTER);
+  assert(search.notice == T_text_location_range && search.locating);
+  expect_position(38,4);
+  press(KEY_ESCAPE);
+  assert(!search.locating);
+
+  occlusion_begin(frame,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  struct ControlRect go = occlusion_hint_box(WIN_TEXT_EDITOR,T_text_location);
+  const struct Window *w = window_get(WIN_TEXT_EDITOR);
+  assert(go.w && go.h);
+  tap(WIN_TEXT_EDITOR,go.x-w->x-2+go.w/2,go.y-w->y-36+go.h/2);
+  assert(search.locating);
+  press(KEY_ESCAPE);
+  text_editor_insert("尚未儲存");
+  assert(edit.dirty && history.count == 1);
+
+  desktop_open_start();
+  position_cli((char *const[]){"agenticos","--open-result","text-editor",path,"--at","38:2",NULL},
+               "\"desktop_acknowledged\":true");
+  expect_position(38,2);
+  assert(!edit.prompt && edit.dirty && strstr(edit.text,"尚未儲存"));
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"column\":2");
+  assert(edit.dirty && history.count == 1);
+  position_cli((char *const[]){"agenticos","--open-result","text-editor",original,"--at","2:2",NULL},
+               "\"desktop_acknowledged\":true");
+  assert(edit.prompt && !strcmp(edit.origin,path) && edit.dirty);
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"awaiting_confirmation\":true");
+  press(KEY_ESCAPE);
+  assert(!edit.prompt && edit.dirty && !strcmp(edit.origin,path));
+  position_cli((char *const[]){"agenticos","--open-result","text-editor",original,"--at","2:2",NULL},
+               "\"location\":\"2:2\"");
+  press(KEY_RIGHT);
+  press(KEY_ENTER);
+  settle();
+  expect_position(2,2);
+  assert(!strcmp(edit.origin,original) && !edit.dirty && !history.count);
+  assert(!unlink(path) && !rmdir(folder));
+  puts("文字編輯器行欄定位通過原生鍵鼠、UTF-8、CLI、未儲存提示與位置查閱驗證。");
+  if (!getenv("AOS_POSITION_AGENT_FIXTURE")) return;
+  FILE *ready = fopen("/tmp/editor-position-ready","w");
+  assert(ready && !fclose(ready));
+  uint64_t deadline = hal.millis()+50000;
+  while (hal.millis() < deadline && access("/tmp/editor-position-done",F_OK)) position_event();
+  assert(!access("/tmp/editor-position-done",F_OK));
+  expect_position(2,1);
 }
 static void contents(const char *path,const char *expected) {
   size_t length = strlen(expected);
@@ -467,6 +588,12 @@ int main(int argc,char **argv) {
   desktop_set_language(1);
   draw(NULL);
   window_close(WIN_WIFI);
+  if (getenv("AOS_POSITION_SMOKE")) {
+    verify_location(path);
+    window_close(WIN_TEXT_EDITOR);
+    verify_find_replace();
+    return 0;
+  }
   if (getenv("AOS_TEXT_PRINT_SMOKE")) {
     assert(text_editor_open(path));
     settle();

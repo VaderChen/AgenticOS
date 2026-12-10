@@ -12,6 +12,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug)]
+pub(crate) struct BeforeSpawn(String);
+
+impl std::fmt::Display for BeforeSpawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn before_spawn(error: anyhow::Error) -> anyhow::Error {
+    let detail = BeforeSpawn(error.to_string());
+    error.context(detail)
+}
+
 pub(crate) fn executable(name: &str) -> Option<PathBuf> {
     ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         .iter()
@@ -353,12 +367,13 @@ fn observe_streams(
     stderr: Option<&mut Vec<u8>>,
 ) -> Result<ExitStatus> {
     let wait = Wait { stop, deadline };
-    wait.remaining()?;
+    wait.remaining().map_err(before_spawn)?;
     let mut child = command
         .process_group(0)
         .stdout(Stdio::piped())
         .stderr(if stderr.is_some() { Stdio::piped() } else { Stdio::null() })
-        .spawn()?;
+        .spawn()
+        .map_err(|error| before_spawn(error.into()))?;
     let result = communicate(&mut child, input, limit, &wait, observe, stderr)
         .and_then(|broken| Ok((wait_exit(&mut child, &wait)?, broken)));
     if result.is_err() {
@@ -382,6 +397,19 @@ fn observe_streams(
 mod tests {
     use super::*;
     use std::{thread, time::Instant};
+
+    #[test]
+    fn distinguishes_a_child_that_never_started_from_a_capture_failure() {
+        let stopped = AtomicBool::new(true);
+        let cancelled = bounded_output(Command::new("sh").args(["-c", "exit 0"]), &[], Some(&stopped), 32, None).unwrap_err();
+        assert!(cancelled.is::<BeforeSpawn>());
+        assert_eq!(crate::status_code(&cancelled), "interrupted");
+        let fixture = tempfile::tempdir().unwrap();
+        let missing = bounded_output(&mut Command::new(fixture.path().join("missing")), &[], None, 32, None).unwrap_err();
+        assert!(missing.is::<BeforeSpawn>());
+        let too_large = bounded_output(Command::new("sh").args(["-c", "printf too-large"]), &[], None, 1, None).unwrap_err();
+        assert!(!too_large.is::<BeforeSpawn>());
+    }
 
     #[test]
     fn transfers_large_input_while_the_child_fills_stdout() {

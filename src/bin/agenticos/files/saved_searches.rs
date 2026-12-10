@@ -55,6 +55,8 @@ struct Preset {
     scope: String,
     query: String,
     hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filter: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -109,6 +111,9 @@ fn load(path: &Path) -> io::Result<Database> {
                 || !names.insert(preset.name.as_str())
                 || !valid_text(&preset.query, favorites::PATH_LIMIT - 1)
                 || preset.path().is_err()
+                || preset.filter.as_ref().is_some_and(|filter| {
+                    preset.mode.text_mode().is_none() || search::Criteria::for_content(OsStr::new(filter)).is_err()
+                })
                 || (preset.mode == Mode::Criteria
                     && search::Criteria::parse(OsStr::new(&preset.query)).is_err())
         })
@@ -152,6 +157,7 @@ pub(super) fn add(
     root: &Path,
     query: &OsStr,
     visibility: &OsStr,
+    filter: Option<&OsStr>,
 ) -> io::Result<()> {
     let title = name(title)?;
     let query = query
@@ -175,6 +181,10 @@ pub(super) fn add(
             }
         }
     };
+    if let Some(filter) = filter {
+        if mode.text_mode().is_none() { return Err(ErrorKind::InvalidInput.into()); }
+        search::Criteria::for_content(filter)?;
+    }
     let hidden = match visibility.to_str() {
         Some("visible") => false,
         Some("all") => true,
@@ -193,6 +203,7 @@ pub(super) fn add(
             scope: hex(root.as_os_str()),
             query: query.to_owned(),
             hidden,
+            filter: filter.map(|filter| filter.to_string_lossy().into_owned()),
         },
     )
 }
@@ -250,6 +261,7 @@ pub(super) fn run(title: &OsStr, out: &mut impl Write, ui: bool) -> io::Result<(
     let text_query = preset.mode.text_mode()
         .map(|mode| search::TextQuery::compile(query, mode))
         .transpose()?;
+    let criteria = preset.filter.as_deref().map(|filter| search::Criteria::for_content(OsStr::new(filter))).transpose()?;
     if ui {
         writeln!(
             out,
@@ -260,6 +272,9 @@ pub(super) fn run(title: &OsStr, out: &mut impl Write, ui: bool) -> io::Result<(
             hex(query),
             scope_label(&path)
         )?;
+        if let Some(filter) = &preset.filter {
+            writeln!(out, "F\t{}", hex(OsStr::new(filter)))?;
+        }
         out.flush()?;
     }
     let output = if ui { search::Output::Desktop } else { search::Output::Terminal };
@@ -276,6 +291,7 @@ pub(super) fn run(title: &OsStr, out: &mut impl Write, ui: bool) -> io::Result<(
         _ => search::content(
             &path,
             text_query.as_ref().expect("內容搜尋模式"),
+            criteria.as_ref(),
             !preset.hidden,
             output,
             None,
@@ -296,6 +312,7 @@ mod tests {
             scope: hex(folder.as_os_str()),
             query: query.to_owned(),
             hidden: false,
+            filter: None,
         }
     }
 

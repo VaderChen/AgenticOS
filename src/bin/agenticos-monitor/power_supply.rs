@@ -5,7 +5,7 @@ use std::{
     fs::{self, DirEntry},
     io::{self, Write},
     os::unix::fs::DirEntryExt,
-    path::Path,
+    path::{Component, Path},
 };
 
 const UI_DEVICES: usize = 256;
@@ -39,7 +39,7 @@ fn attribute(path: &Path, name: &str) -> Option<String> {
     (!value.is_empty()).then(|| clean(value).into_owned())
 }
 
-fn supply(entry: &DirEntry, path: &Path) -> Option<PowerSupply> {
+fn supply(path: &Path) -> Option<PowerSupply> {
     let read = |name| attribute(path, name);
     let flag = |name| match read(name).as_deref() {
         Some("1") => Some(true),
@@ -48,7 +48,7 @@ fn supply(entry: &DirEntry, path: &Path) -> Option<PowerSupply> {
     };
     Some(PowerSupply {
         kind: read("type")?,
-        name: clean(&entry.file_name().to_string_lossy()).into_owned(),
+        name: clean(&path.file_name()?.to_string_lossy()).into_owned(),
         capacity_percent: read("capacity")
             .and_then(|value| value.parse().ok())
             .filter(|&percent| percent <= 100),
@@ -62,7 +62,7 @@ fn supply(entry: &DirEntry, path: &Path) -> Option<PowerSupply> {
 fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
     let mut supplies: Vec<_> = devices(root)?
         .iter()
-        .filter_map(|entry| supply(entry, &entry.path()))
+        .filter_map(|entry| supply(&entry.path()))
         .collect();
     supplies.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(supplies)
@@ -73,6 +73,120 @@ struct FullCapacity {
     full: u64,
     design: u64,
     unit: &'static str,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TimeSource {
+    DriverAverage,
+    DriverInstant,
+    EnergyRate,
+    ChargeRate,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct BatteryTime {
+    seconds: u64,
+    source: TimeSource,
+}
+
+impl BatteryTime {
+    fn display(self) -> String {
+        let seconds = self.seconds;
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    }
+}
+
+fn time_estimate(path: &Path, charging: bool) -> Option<BatteryTime> {
+    let read = |name| attribute(path, name);
+    let unsigned = |name| read(name)?.parse::<u64>().ok();
+    let (avg, now) = if charging {
+        ("time_to_full_avg", "time_to_full_now")
+    } else {
+        ("time_to_empty_avg", "time_to_empty_now")
+    };
+    for (name, source) in [
+        (avg, TimeSource::DriverAverage),
+        (now, TimeSource::DriverInstant),
+    ] {
+        if let Some(seconds) = unsigned(name).filter(|&value| value > 0) {
+            return Some(BatteryTime { seconds, source });
+        }
+    }
+    let estimate = |now, full, empty, rate, source| {
+        let current = unsigned(now)?;
+        // 由充電狀態決定估算方向。ACPI 可在放電時回報速率的絕對值。
+        let rate = read(rate)?.parse::<i64>().ok()?.unsigned_abs();
+        if rate == 0 {
+            return None;
+        }
+        let remaining = if charging {
+            unsigned(full)?.checked_sub(current)?
+        } else {
+            current.checked_sub(unsigned(empty).unwrap_or(0))?
+        };
+        if remaining == 0 {
+            return None;
+        }
+        let seconds =
+            u64::try_from((u128::from(remaining) * 3600).div_ceil(u128::from(rate))).ok()?;
+        Some(BatteryTime { seconds, source })
+    };
+    estimate(
+        "energy_now",
+        "energy_full",
+        "energy_empty",
+        "power_now",
+        TimeSource::EnergyRate,
+    )
+    .or_else(|| {
+        estimate(
+            "charge_now",
+            "charge_full",
+            "charge_empty",
+            "current_now",
+            TimeSource::ChargeRate,
+        )
+    })
+}
+
+fn battery_source(path: &Path) -> Option<PowerSupply> {
+    let source = supply(path)?;
+    (source.kind == "Battery"
+        && source.scope.as_deref() != Some("Device")
+        && source.present != Some(false))
+    .then_some(source)
+}
+
+fn battery_times(path: &Path, status: Option<&str>) -> (Option<BatteryTime>, Option<BatteryTime>) {
+    match status {
+        Some("Discharging") => (time_estimate(path, false), None),
+        Some("Charging") => (None, time_estimate(path, true)),
+        _ => (None, None),
+    }
+}
+
+fn ui_estimate(root: &Path, name: &str, out: &mut impl Write) -> Result<()> {
+    let path = Path::new(name);
+    if !matches!(path.components().next(), Some(Component::Normal(part)) if part == path.as_os_str())
+    {
+        bail!("電池裝置名稱不正確");
+    }
+    let path = root.join(path);
+    if let Some(source) = battery_source(&path) {
+        let (empty, full) = battery_times(&path, source.status.as_deref());
+        if let Some(time) = empty {
+            writeln!(out, "D\t{}", time.display())?;
+        } else if let Some(time) = full {
+            writeln!(out, "C\t{}", time.display())?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -86,17 +200,13 @@ struct Battery {
     temperature_celsius: Option<f64>,
     full_capacity: Option<FullCapacity>,
     maximum_capacity_percent: Option<f64>,
+    time_to_empty: Option<BatteryTime>,
+    time_to_full: Option<BatteryTime>,
 }
 
 fn read_battery(entry: &DirEntry) -> Option<Battery> {
     let path = entry.path();
-    let source = supply(entry, &path)?;
-    if source.kind != "Battery"
-        || source.scope.as_deref() == Some("Device")
-        || source.present == Some(false)
-    {
-        return None;
-    }
+    let source = battery_source(&path)?;
     let read = |name| attribute(&path, name);
     let positive = |name| read(name)?.parse::<u64>().ok().filter(|&value| value > 0);
     let pair = |full, design, unit| {
@@ -112,6 +222,7 @@ fn read_battery(entry: &DirEntry) -> Option<Battery> {
     let maximum_capacity_percent = full_capacity
         .as_ref()
         .map(|capacity| (capacity.full as f64 * 1_000.0 / capacity.design as f64).round() / 10.0);
+    let (time_to_empty, time_to_full) = battery_times(&path, source.status.as_deref());
     Some(Battery {
         name: source.name,
         model: read("model_name"),
@@ -125,6 +236,8 @@ fn read_battery(entry: &DirEntry) -> Option<Battery> {
             .map(|value| f64::from(value) / 10.0),
         full_capacity,
         maximum_capacity_percent,
+        time_to_empty,
+        time_to_full,
     })
 }
 
@@ -162,6 +275,14 @@ fn ui_battery(out: &mut impl Write, battery: &Battery, id: u64) -> io::Result<()
     }
     battery_field(out, "battery_level", charge.as_deref())?;
     battery_field(out, "battery_status", battery.status.as_deref())?;
+    for (key, time) in [
+        ("battery_time_to_empty", battery.time_to_empty),
+        ("battery_time_to_full", battery.time_to_full),
+    ] {
+        if let Some(time) = time {
+            battery_field(out, key, Some(&time.display()))?;
+        }
+    }
     let maximum = battery
         .maximum_capacity_percent
         .map(|value| format!("{value:.1}%"));
@@ -211,6 +332,9 @@ fn ui_events(root: &Path, out: &mut impl Write) -> Result<()> {
 pub(super) fn print(args: &[String]) -> Result<()> {
     let root = Path::new("/sys/class/power_supply");
     match args {
+        [mode, name] if mode == "--estimate-ui" => {
+            ui_estimate(root, name, &mut io::stdout().lock())
+        }
         [health, events] if health == "--health" && events == "--ui-events" => {
             ui_events(root, &mut io::BufWriter::new(io::stdout().lock()))
         }
@@ -220,10 +344,12 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             Ok(())
         }
         [health] if health == "--health" => {
-            println!("NAME\tCHARGE\tMAXIMUM CAPACITY\tCYCLES\tTEMPERATURE\tKERNEL HEALTH");
+            println!(
+                "NAME\tCHARGE\tMAXIMUM CAPACITY\tCYCLES\tTEMPERATURE\tKERNEL HEALTH\tRUNTIME LEFT\tTIME TO FULL"
+            );
             for r in devices(root)?.iter().filter_map(read_battery) {
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.name,
                     percent(r.charge_percent).unwrap_or_else(|| "-".into()),
                     r.maximum_capacity_percent
@@ -232,7 +358,11 @@ pub(super) fn print(args: &[String]) -> Result<()> {
                         .map_or_else(|| "-".into(), |value| value.to_string()),
                     r.temperature_celsius
                         .map_or_else(|| "-".into(), |value| format!("{value:.1} °C")),
-                    r.kernel_health.as_deref().unwrap_or("-")
+                    r.kernel_health.as_deref().unwrap_or("-"),
+                    r.time_to_empty
+                        .map_or_else(|| "-".into(), BatteryTime::display),
+                    r.time_to_full
+                        .map_or_else(|| "-".into(), BatteryTime::display)
                 );
             }
             Ok(())
@@ -374,6 +504,131 @@ mod tests {
         assert!(output.contains("M\tbattery_full\t\t5200.00 mAh\t\n"));
         assert!(output.contains("M\tbattery_condition\t\tCold\t\n") && output.ends_with("END\n"));
         assert!(!output.contains("MOUSE") && !output.contains("EMPTY"));
+        Ok(())
+    }
+
+    #[test]
+    fn battery_time_uses_matching_state_and_units() -> Result<()> {
+        let sys = tempfile::tempdir()?;
+        let estimates: &[(&str, &str, &[(&str, &str)], Option<(u64, &str)>)] = &[
+            (
+                "BAT0",
+                "Discharging",
+                &[
+                    ("time_to_empty_avg", "5400"),
+                    ("time_to_empty_now", "5000"),
+                    ("time_to_full_now", "90"),
+                ],
+                Some((5400, "driver_average")),
+            ),
+            (
+                "BAT1",
+                "Charging",
+                &[("time_to_full_avg", "-1"), ("time_to_full_now", "900")],
+                Some((900, "driver_instant")),
+            ),
+            (
+                "BAT2",
+                "Discharging",
+                &[
+                    ("energy_now", "25000000"),
+                    ("energy_empty", "1000000"),
+                    ("power_now", "12000000"),
+                ],
+                Some((7200, "energy_rate")),
+            ),
+            (
+                "BAT3",
+                "Discharging",
+                &[
+                    ("energy_now", "24000000"),
+                    ("power_now", "0"),
+                    ("charge_now", "2500000"),
+                    ("charge_empty", "100000"),
+                    ("current_now", "-800000"),
+                ],
+                Some((10800, "charge_rate")),
+            ),
+            (
+                "BAT4",
+                "Charging",
+                &[
+                    ("charge_now", "2000000"),
+                    ("charge_full", "3500000"),
+                    ("current_now", "1000000"),
+                ],
+                Some((5400, "charge_rate")),
+            ),
+            (
+                "BAT5",
+                "Charging",
+                &[
+                    ("energy_now", "45000000"),
+                    ("energy_full", "42000000"),
+                    ("power_now", "2000000"),
+                ],
+                None,
+            ),
+            (
+                "BAT6",
+                "Full",
+                &[("time_to_full_now", "5100"), ("time_to_empty_avg", "8000")],
+                None,
+            ),
+            (
+                "BAT7",
+                "Discharging",
+                &[("charge_now", "2500000"), ("power_now", "2000000")],
+                None,
+            ),
+        ];
+        for (name, status, fields, _) in estimates {
+            let mut supply = vec![("type", "Battery"), ("status", *status)];
+            supply.extend_from_slice(fields);
+            write_supply(sys.path(), name, &supply)?;
+        }
+        let batteries: Vec<_> = devices(sys.path())?
+            .iter()
+            .filter_map(read_battery)
+            .collect();
+        assert_eq!(batteries.len(), estimates.len());
+        for (battery, (name, state, _, expectation)) in batteries.iter().zip(estimates) {
+            let record = serde_json::to_value(battery)?;
+            assert_eq!(record["name"], *name);
+            for (mode, key) in [
+                ("Charging", "time_to_full"),
+                ("Discharging", "time_to_empty"),
+            ] {
+                if let Some((seconds, source)) = expectation.filter(|_| mode == *state) {
+                    assert_eq!(
+                        record[key],
+                        serde_json::json!({"seconds": seconds, "source": source})
+                    );
+                } else {
+                    assert!(record[key].is_null(), "{name} {key}");
+                }
+            }
+        }
+        let mut events = Vec::new();
+        ui_events(sys.path(), &mut events)?;
+        let text = String::from_utf8(events)?;
+        assert!(text.contains("M\tbattery_time_to_empty\t\t1:30:00\t\n"));
+        assert!(text.contains("M\tbattery_time_to_full\t\t0:15:00\t\n"));
+        assert_eq!(text.matches("M\tbattery_time_to_").count(), 5);
+
+        for (name, expected) in [
+            ("BAT0", "D\t1:30:00\n"),
+            ("BAT1", "C\t0:15:00\n"),
+            ("BAT6", ""),
+            ("absent", ""),
+        ] {
+            let mut out = Vec::new();
+            ui_estimate(sys.path(), name, &mut out)?;
+            assert_eq!(out, expected.as_bytes());
+        }
+        for invalid in ["", "..", "../BAT0", "BAT0/", "/BAT0"] {
+            assert!(ui_estimate(sys.path(), invalid, &mut Vec::new()).is_err());
+        }
         Ok(())
     }
 }

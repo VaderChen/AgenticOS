@@ -20,14 +20,23 @@ enum GraphicsState { GFX_STATE_SOFTWARE, GFX_STATE_STARTING, GFX_STATE_RETRY, GF
 enum GraphicsState graphics_state(void);
 enum GraphicsDeviceKind graphics_device_kind(void);
 bool graphics_supports_tiles(void);
+bool graphics_supports_packed_output(void);
 bool graphics_supports_color_filters(void);
 bool graphics_supports_warmth(void);
 bool graphics_supports_voice_ribbon(void);
+struct GraphicsTransfer { uint64_t requests, input_bytes, output_bytes; };
+struct GraphicsTransfer graphics_transfer_totals(void);
 struct LayerRow;
-/* rows 可傳入本幀變更比對所得的圖層資訊，未建立時傳入 NULL。 */
+/* rows 可傳入本幀變更比對所得的圖層資訊，未建立時傳入 NULL。
+   已公告支援且 FrameSpec 指定 2 或 3 位元組時，2D 合成結果須以位元組讀取。
+   此規則也適用於含輪廓與批次合成。壓縮光球一律傳回 32 位元樣本。 */
 const uint32_t *graphics_frame(const struct FrameSpec *frame,
                                const uint32_t *src, const uint32_t *layer,
                                const struct LayerRow *rows, bool compact_orb);
+/* 輸入與輸出使用同一面板格式，支援低 24 位元為 RGB888 或 BGR888 的 32 位元像素。
+   輸入的高 8 位元不參與取色。列距以位元組計，輸出指標有效至下次提交。 */
+const uint32_t *graphics_scale_rgb32(const void *source, size_t stride, unsigned sw, unsigned sh,
+                                     unsigned dw, unsigned dh, struct PixelFormat format);
 /* 回呼直接填寫共享輸入。容量不足時傳回零，由桌面沿用面板補畫。 */
 typedef unsigned (*GraphicsEdgeWriter)(const struct FrameSpec *, struct GraphicsEdgePatch *, unsigned);
 const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
@@ -35,10 +44,12 @@ const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *s
                                      GraphicsEdgeWriter, bool *applied);
 struct Region;
 /* 傳回本批完成的區域數，將這些區域移到陣列開頭。回傳零時保留原順序。
-   呼叫端必須在下次繪圖提交前使用 pixels 中的像素。 */
+   呼叫端必須在下次繪圖提交前使用 pixels 中的像素。
+   edges 可為 NULL。applied 記錄完成區域是否已合成反鋸齒輪廓。 */
 unsigned graphics_frame_batch(const struct FrameSpec *, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
-                              const struct LayerRow *rows, const uint32_t *pixels[]);
+                              const struct LayerRow *rows, const uint32_t *pixels[],
+                              GraphicsEdgeWriter edges, bool applied[]);
 const uint32_t *graphics_scene(unsigned w, unsigned h,
                                const struct Vertex *verts, unsigned count);
 /* 在主執行緒消費完 graphics_frame / graphics_scene 回傳的畫素後呼叫。 */

@@ -241,7 +241,7 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         plan.steps.len()
     )?;
     writeln!(out, "- {rounds} · {} / {}", plan.rounds, plan.round_limit())?;
-    if let Some(usage) = plan.model_usage {
+    if let Some(usage) = &plan.model_usage {
         let [input, coverage, cache] = [
             ["Reported input tokens", "Rounds reporting input", "Cache reads / input tokens in rounds reporting cache"],
             ["已回報的輸入 token", "回報輸入用量的回合", "快取讀取／有回報快取的回合輸入 token"],
@@ -448,7 +448,7 @@ pub use local_file::save_memory_backup_from_stdin;
 #[cfg(target_os = "linux")]
 pub(crate) use local_file::{LocalReport, REPORT_LIMIT, export, export_guest_file, export_guest_folder, export_report, guest_folder_data};
 #[cfg(target_os = "linux")]
-pub use local_file::{save_conversation_from_stdin, save_from_stdin, save_guest_file_from_stdin, save_guest_folder_from_stdin, save_hardware_report, save_tool_result_from_stdin};
+pub use local_file::{save_conversation_from_stdin, save_from_stdin, save_guest_file_from_stdin, save_guest_folder_from_stdin, save_hardware_report, save_tool_audit_from_stdin, save_tool_result_from_stdin};
 
 #[cfg(test)]
 mod tests {

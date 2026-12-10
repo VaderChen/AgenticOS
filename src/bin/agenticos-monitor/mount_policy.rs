@@ -1,5 +1,6 @@
 //! 依開啟的路徑識別目前命名空間中實際生效的掛載。
-use anyhow::{Context, Result, bail, ensure};
+use super::system_io::MountEntry;
+use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, StatVfsMountFlags, fstatvfs, open};
 use serde::Serialize;
 use std::{
@@ -24,17 +25,6 @@ struct MountPolicy {
     propagate_from: Option<u64>,
 }
 
-fn read_only(options: &str) -> Result<bool> {
-    for option in options.split(',') {
-        match option {
-            "ro" => return Ok(true),
-            "rw" => return Ok(false),
-            _ => (),
-        }
-    }
-    bail!("mountinfo 缺少 ro/rw 選項")
-}
-
 fn lookup(mut mounts: impl BufRead, mount_id: u64) -> Result<Option<MountPolicy>> {
     let id = mount_id.to_string();
     let mut line = Vec::new();
@@ -51,56 +41,24 @@ fn lookup(mut mounts: impl BufRead, mount_id: u64) -> Result<Option<MountPolicy>
         if row_id != id.as_bytes() {
             continue;
         }
-        let row = String::from_utf8_lossy(&line);
-        let mut fields = row.split_ascii_whitespace();
-        let path = fields.nth(4).context("mountinfo 缺少掛載點")?;
-        let mount_read_only = read_only(fields.next().context("mountinfo 缺少掛載選項")?)?;
-        let (mut peer_group, mut master_group, mut propagate_from) = (None, None, None);
-        let mut unbindable = false;
-        loop {
-            let field = fields.next().context("mountinfo 缺少分隔符號")?;
-            if field == "-" {
-                break;
-            }
-            if field == "unbindable" {
-                unbindable = true;
-                continue;
-            }
-            if let Some((tag, value)) = field.split_once(':') {
-                let out = match tag {
-                    "shared" => &mut peer_group,
-                    "master" => &mut master_group,
-                    "propagate_from" => &mut propagate_from,
-                    _ => continue,
-                };
-                *out = Some(value.parse().context("mountinfo 傳播群組 ID 無效")?);
-            }
-        }
-        let filesystem_type = fields
-            .next()
-            .context("mountinfo 缺少檔案系統類型")?
-            .to_owned();
-        let superblock_read_only = read_only(fields.nth(1).context("mountinfo 缺少超級區塊選項")?)?;
-        let propagation = match (unbindable, peer_group.is_some(), master_group.is_some()) {
-            (true, _, _) => "unbindable",
-            (_, true, true) => "shared+slave",
-            (_, true, false) => "shared",
-            (_, false, true) => "slave",
-            _ => "private",
-        };
-        let raw_path = super::system_io::unescape(path.as_bytes());
+        let entry = MountEntry::parse(line.trim_ascii_end()).context("mountinfo 掛載紀錄不完整")?;
+        let (mount, filesystem) = entry.read_only_modes();
+        let mount_read_only = mount.context("mountinfo 掛載缺少 ro/rw 選項")?;
+        let superblock_read_only = filesystem.context("mountinfo 超級區塊缺少 ro/rw 選項")?;
+        let tags = entry.propagation()?;
+        let raw_path = super::system_io::unescape(entry.path);
         return Ok(Some(MountPolicy {
             mount_id,
             mountinfo_visible: true,
             mount_point: Some(String::from_utf8_lossy(&raw_path).into_owned()),
-            filesystem_type: Some(filesystem_type),
+            filesystem_type: Some(String::from_utf8_lossy(entry.kind).into_owned()),
             mount_read_only: Some(mount_read_only),
             superblock_read_only: Some(superblock_read_only),
             effective_read_only: mount_read_only || superblock_read_only,
-            propagation: Some(propagation),
-            peer_group,
-            master_group,
-            propagate_from,
+            propagation: Some(tags.mode()),
+            peer_group: tags.peer_group,
+            master_group: tags.master_group,
+            propagate_from: tags.propagate_from,
         }));
     }
 }

@@ -71,7 +71,7 @@ static void render(const char *path) {
 static void check_focus_ring(void) {
   render(getenv("AOS_VAULT_FOCUS_SCREENSHOT"));
   const struct Window *window = window_get(WIN_VAULT);
-  struct ControlRect row = list_view_row(entry_list(window->w-4),active_row);
+  struct ControlRect row = list_view_row(entry_list(window->w-4,window->h-40),active_row);
   size_t pixel = (size_t)(window->y+36+LINUX_STATUS_HEIGHT+row.y-1)*WIDTH+
                  window->x+2+row.x+row.w/2;
   unsigned outline = composited[pixel];

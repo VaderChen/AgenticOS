@@ -24,16 +24,21 @@ uint channel(uint value, uint field) {
     return bits == 0u ? 0u : (value >> (8u - bits)) << (field >> 4u);
 }
 uint sourceAt(uvec2 q) {
-    if(f.core.z==0u)return input_pixels[q.y*f.sw+q.x];
+    // 桌面使用 grid.x 與 grid.w 作為共用緩衝區起點。光球分支使用自己的格點配置。
+    if(f.core.z==0u)return input_pixels[f.grid.x+q.y*f.sw+q.x];
     uvec2 local=q-f.core.xy;
-    return input_pixels[local.y*f.core.z+local.x];
+    return input_pixels[f.grid.x+local.y*f.core.z+local.x];
 }
 uint surface(uvec2 q) {
-    uint p=sourceAt(q), index=p&0xffffffu;
-    if((p>>24)==254u && index<f.layer_pixels) {
-        uint base=f.core.z==0u?f.sw*f.sh:f.core.z*f.core.w;
-        p=input_pixels[base+index];
-        if((f.layer_rgba&1u)!=0u)p=((p&255u)<<16u)|(p&0xff00u)|((p>>16u)&255u);
+    uint p=sourceAt(q);
+    if((p>>24)==254u) {
+        // 舊畫格的起點為零。低於起點的索引相減後超出圖層長度。
+        uint index=(p&0xffffffu)-((f.layer_rgba>>24u)<<16u);
+        if(index<f.layer_pixels) {
+            uint base=f.core.z==0u?f.sw*f.sh:f.core.z*f.core.w;
+            p=input_pixels[f.grid.x+base+index];
+            if((f.layer_rgba&1u)!=0u)p=((p&255u)<<16u)|(p&0xff00u)|((p>>16u)&255u);
+        }
     }
     return p&0xffffffu;
 }
@@ -67,9 +72,12 @@ vec2 oriented(vec2 center, uint rotation) {
     return center;
 }
 vec2 oriented(vec2 center) { return oriented(center, f.rotation); }
-uint packPanel(vec3 color, uvec4 format) {
-    uvec3 v=adjusted(uvec3(clamp(color+0.5,0.0,255.0)));
+uint packPanel(uvec3 color, uvec4 format) {
+    uvec3 v=adjusted(color);
     return channel(v.r,format.x)|channel(v.g,format.y)|channel(v.b,format.z)|channel(255u,format.w);
+}
+uint packPanel(vec3 color, uvec4 format) {
+    return packPanel(uvec3(clamp(color+0.5,0.0,255.0)),format);
 }
 uint packPanel(vec3 color) { return packPanel(color, uvec4(f.red, f.green, f.blue, f.alpha)); }
 // 兩倍放大時，對齊到奇數面板座標的四個像素共用一組雙線性取樣。
@@ -79,16 +87,20 @@ uvec2 logicalCorner(uvec2 q, uint rotation) {
     if(rotation==270u)return uvec2(f.sw-1u-q.y,q.x);
     return q;
 }
-vec2 doubleWeight(ivec2 p, vec2 footprint, uint rotation) {
-    // 與通用合成器使用相同的浮點座標及取樣順序，涵蓋不同 GPU 的除法精度。
-    vec2 logical=oriented(vec2(p)+0.5,rotation)*footprint;
-    return fract(clamp(logical-0.5,vec2(0),vec2(f.sw-1u,f.sh-1u)));
+uvec4 doubleRgb(uvec4 rgb) {
+    // 每軸權重為 1/4、3/4。兩次加權後各色頻至多為 4080，紅藍可共用一個字。
+    uvec4 rb = rgb & 0xff00ffu, green = rgb & 0xff00u;
+    rb = 3u * rb + rb.yxwz;
+    green = 3u * green + green.yxwz;
+    rb = ((3u * rb + rb.zwxy + 0x080008u) >> 4u) & 0xff00ffu;
+    green = ((3u * green + green.zwxy + 0x0800u) >> 4u) & 0xff00u;
+    return rb | green;
 }
 void storeBlock(ivec2 p, uvec4 colors) {
     uvec2 local = uvec2(p) - uvec2(f.x, f.y);
     // 四個像素皆在更新區域內時，共用列起點。邊界工作可能只寫入一行或一點。
     if (all(lessThan(local, uvec2(f.w - 1u, f.h - 1u)))) {
-        uint i = local.y * f.w + local.x;
+        uint i = f.grid.w + local.y * f.w + local.x;
         output_pixels[i] = colors.x;
         output_pixels[i + 1u] = colors.y;
         output_pixels[i + f.w] = colors.z;
@@ -98,7 +110,7 @@ void storeBlock(ivec2 p, uvec4 colors) {
             for (uint x = 0; x < 2u; x++) {
                 uvec2 a = local + uvec2(x, y);
                 if (all(lessThan(a, uvec2(f.w, f.h))))
-                    output_pixels[a.y * f.w + a.x] = colors[y * 2u + x];
+                    output_pixels[f.grid.w + a.y * f.w + a.x] = colors[y * 2u + x];
             }
         }
     }
@@ -108,7 +120,7 @@ const uint cornerStride = gl_WorkGroupSize.x + 1u;
 const uint cornerCount = cornerStride * (gl_WorkGroupSize.y + 1u);
 shared uint quadColors[cornerCount];
 
-void composeDouble(vec2 footprint, uint rotation, uvec4 format) {
+void composeDouble(uint rotation, uvec4 format) {
     ivec2 corner=ivec2((uvec2(f.x,f.y)+1u)/2u+gl_GlobalInvocationID.xy);
     ivec2 p=corner*2-1;
     ivec2 end = ivec2(f.x + f.w, f.y + f.h);
@@ -122,29 +134,18 @@ void composeDouble(vec2 footprint, uint rotation, uvec4 format) {
     barrier();
     if (any(greaterThanEqual(p, end))) return;
     uint k = gl_LocalInvocationID.y * cornerStride + gl_LocalInvocationID.x;
-    // 將面板取樣的四角排列為邏輯桌面的左上、右上、左下、右下。
-    uvec4 order = uvec4(0, 1, cornerStride, cornerStride + 1u);
-    if (rotation == 90u) order = uvec4(1, cornerStride + 1u, 0, cornerStride);
-    if (rotation == 180u) order = uvec4(cornerStride + 1u, cornerStride, 1, 0);
-    if (rotation == 270u) order = uvec4(cornerStride, 0, cornerStride + 1u, 1);
-    uint c0 = quadColors[k + order.x], c1 = quadColors[k + order.y];
-    uint c2 = quadColors[k + order.z], c3 = quadColors[k + order.w];
+    // 載入角點時已映射旋轉。兩軸權重相同且只在最後捨入，可直接按面板方向計算。
+    uvec4 rgb = uvec4(quadColors[k], quadColors[k + 1u],
+                     quadColors[k + cornerStride], quadColors[k + cornerStride + 1u]);
     // 字列背景、卡片等連續色塊的四個取樣已是相同的整數 RGB。
-    if (c0 == c1 && c0 == c2 && c0 == c3) {
-        uint packed = packPanel(vec3(channels(c0)),format);
+    if (all(equal(rgb, rgb.xxxx))) {
+        uint packed = packPanel(channels(rgb.x),format);
         storeBlock(p, uvec4(packed));
         return;
     }
-    // 正交旋轉不會混合兩軸。方塊的兩個對角提供四個畫素的完整軸權重。
-    vec2 w0=doubleWeight(p,footprint,rotation),w1=doubleWeight(p+ivec2(1),footprint,rotation);
-    vec3 tl = vec3(channels(c0)), tr = vec3(channels(c1));
-    vec3 bl = vec3(channels(c2)), br = vec3(channels(c3));
-    vec3 t0=mix(tl,tr,w0.x),b0=mix(bl,br,w0.x);
-    vec3 t1=mix(tl,tr,w1.x),b1=mix(bl,br,w1.x);
-    uvec4 colors = uvec4(packPanel(mix(t0, b0, w0.y),format), packPanel(mix(t1, b1, w0.y),format),
-                         packPanel(mix(t0, b0, w1.y),format), packPanel(mix(t1, b1, w1.y),format));
-    if (rotation == 90u || rotation == 270u) colors = colors.xzyw;
-    storeBlock(p, colors);
+    rgb = doubleRgb(rgb);
+    storeBlock(p, uvec4(packPanel(channels(rgb.x),format), packPanel(channels(rgb.y),format),
+                        packPanel(channels(rgb.z),format), packPanel(channels(rgb.w),format)));
 }
 uvec2 sourcePixel(uvec2 p,uvec2 extent) {
     uvec2 q=p;
@@ -158,13 +159,16 @@ vec3 animatedColor(vec2 panel,vec2 footprint) {
     vec2 p=(oriented(panel+0.5)*footprint-vec2(f.orb_cx,f.orb_cy))*scale;
     float loud=float(f.orb_level&255u),time=float(f.orb_tick)*(6.28318530718/14080.0);
     vec3 a=orbColor(f.orb_left),b=orbColor(f.orb_middle),c=orbColor(f.orb_right);
-    if ((f.orb_level&256u)!=0u)
-        return 255.0*voiceRibbon(vec2(p.x,p.y*(92.0/64.0)),loud,time,a,b,c);
+    if ((f.orb_level&256u)!=0u) {
+        vec2 ribbonScale=vec2(1.0,92.0/64.0);
+        vec2 point=p*ribbonScale, offset=footprint*scale*ribbonScale*vec2(0.125,0.25);
+        return 127.5*(voiceRibbon(point-offset,loud,time,a,b,c)+voiceRibbon(point+offset,loud,time,a,b,c));
+    }
     vec3 mist=orbMist(p,loud,time,a,b,c);
     return 255.0*orbSurface(p,footprint*scale,mist,loud,time,a,b,c);
 }
 uint panelFromRgb(uint c) {
-    if ((f.layer_rgba>>8u)!=0u) {
+    if ((f.layer_rgba&0xffff00u)!=0u) {
         uvec3 v=adjusted(channels(c));
         c=(v.r<<16u)|(v.g<<8u)|v.b;
     }
@@ -204,7 +208,7 @@ void coverEdges(uvec2 extent) {
         return;
     }
     for(uint y=begin.y;y<end.y;++y) {
-        uint row=(y-origin.y)*f.w, quadrant=(y-at.y>=size.y/2u?2u:0u);
+        uint row=f.grid.w+(y-origin.y)*f.w, quadrant=(y-at.y>=size.y/2u?2u:0u);
         for(uint x=begin.x;x<end.x;++x)
             output_pixels[row+x-origin.x]=values[quadrant+(x-at.x>=size.x/2u?1u:0u)];
     }
@@ -232,7 +236,7 @@ void composeScaled(uvec2 tile, vec2 footprint) {
     uvec2 shape=last-first+1u;
     if (any(greaterThan(shape,gl_WorkGroupSize.xy+1u))) {
         if (all(lessThan(tile,size)))
-            output_pixels[tile.y*f.w+tile.x]=scaledDesktopPixel(samplePosition(tile+offset,footprint));
+            output_pixels[f.grid.w+tile.y*f.w+tile.x]=scaledDesktopPixel(samplePosition(tile+offset,footprint));
         return;
     }
     // 直接以執行緒座標載入角點。若多出一列或一欄，由邊緣的執行緒補齊。
@@ -249,7 +253,7 @@ void composeScaled(uvec2 tile, vec2 footprint) {
     vec2 pos=samplePosition(tile+offset,footprint);
     uvec2 a=uvec2(pos)-first,b=min(a+1u,shape-1u);
     uint y0=a.y*cornerStride,y1=b.y*cornerStride;
-    output_pixels[tile.y*f.w+tile.x]=mixPanel(fract(pos), quadColors[y0+a.x], quadColors[y0+b.x],
+    output_pixels[f.grid.w+tile.y*f.w+tile.x]=mixPanel(fract(pos), quadColors[y0+a.x], quadColors[y0+b.x],
                                                        quadColors[y1+a.x], quadColors[y1+b.x]);
 }
 void main() {
@@ -260,17 +264,17 @@ void main() {
         coverEdges(extent);
         return;
     }
-    vec2 footprint=vec2(f.sw,f.sh)/vec2(extent);
     if (doubleScale) {
         uvec4 format = uvec4(f.red,f.green,f.blue,f.alpha);
         const uvec4 firstFormat = uvec4(firstRed,firstGreen,firstBlue,firstAlpha);
         // 格式或方向切換時直接使用傳入的配置，既有管線也能產生正確畫格。
         if (f.rotation == firstRotation && all(equal(format,firstFormat)))
-            composeDouble(footprint,firstRotation,firstFormat);
+            composeDouble(firstRotation,firstFormat);
         else
-            composeDouble(footprint,f.rotation,format);
+            composeDouble(f.rotation,format);
         return;
     }
+    vec2 footprint=vec2(f.sw,f.sh)/vec2(extent);
     uvec2 tile=gl_GlobalInvocationID.xy;
     if(f.grid.z!=0u) {
         bool detail=f.core.z!=0u;
@@ -308,7 +312,7 @@ void main() {
     if (f.orb_span == 0u && all(equal(uvec2(f.sw, f.sh), extent))) {
         // 原尺寸時每一個面板像素都對應一個桌面像素，仍須解析狀態列與外部圖層。
         uvec2 target = tile + uvec2(f.x, f.y);
-        output_pixels[tile.y * f.w + tile.x] = panelFromRgb(uiRgb(logicalCorner(target,f.rotation)));
+        output_pixels[f.grid.w + tile.y * f.w + tile.x] = panelFromRgb(uiRgb(logicalCorner(target,f.rotation)));
         return;
     }
     uvec2 p=tile+uvec2(f.x,f.y);
@@ -318,5 +322,5 @@ void main() {
         color=packPanel(animatedColor(vec2(p),footprint));
     else if(nearest) color=panelFromRgb(uiRgb(q));
     else color=scaledDesktopPixel(samplePosition(p,footprint));
-    output_pixels[tile.y*f.w+tile.x]=color;
+    output_pixels[f.grid.w+tile.y*f.w+tile.x]=color;
 }

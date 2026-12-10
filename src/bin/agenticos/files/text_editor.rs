@@ -1,5 +1,6 @@
 //! 一般帳號的純文字讀寫、格式辨識與原子換檔。
 use super::{hex, label, picker::validate_destination_name, search};
+use agenticos::file_checksum::revision_token as version;
 use rustix::fs::{self as fd, FlockOperation, XattrFlags};
 use std::{
     ffi::OsStr,
@@ -48,19 +49,6 @@ fn open_file(path: &Path, write: bool) -> io::Result<File> {
         return Err(ErrorKind::InvalidInput.into());
     }
     Ok(file)
-}
-
-fn version(meta: &Metadata) -> String {
-    format!(
-        "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec()
-    )
 }
 
 fn stale() -> io::Error {

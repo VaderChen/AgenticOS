@@ -3,7 +3,9 @@
 #include "windows.h"
 
 struct ControlRect;
-void shell_draw_bar(int width, const char *clock, bool wireless, int network, int charge, int volume);
+struct DamageRegions;
+struct DamageRegions shell_bar_regions(int width,unsigned parts);
+void shell_draw_bar(int width,const char *clock,bool wireless,int network,int charge,int volume,unsigned parts);
 unsigned shell_bar_hint(int x,int width,struct ControlRect *hit);
 void shell_bar_tap(int x, int width);
 bool shell_keyboard_hit(int x, int width);
@@ -38,12 +40,18 @@ int shell_search_rank(const char *query,const char *title,const char *const *ali
 size_t shell_settings_request(const char *request, char *reply, size_t capacity);
 void linux_open_panel(enum WinId id);
 void shell_launch_app(const char *id);
-enum { APP_DOCK_FRAME = 0x18 };
+enum { APP_DOCK_FRAME = 0x18, DOCK_APP_ID = 49,
+       DOCK_ORDER_REQUEST = 2*DOCK_APP_ID+1, DOCK_ORDER_REPLY = 1400 };
 void shell_dock_frame(const char *message);
 bool shell_dock_available(void);
 bool shell_dock_full(void);
 bool shell_dock_pinned(const char *id);
 void shell_dock_pin_request(const char *id);
+void shell_dock_shift(const char *id,int direction);
+size_t shell_dock_order_request(const char *request,char *reply,size_t capacity);
+bool shell_dock_drag_press(int x,int y,int width,int height);
+bool shell_dock_drag_motion(int x,int y,bool down,int width,int height);
+bool shell_dock_drag_cancel(void);
 void shell_draw_dock(int width,int height,bool show_hint);
 bool shell_dock_contains(int x,int y,int w,int h);
 bool shell_dock_tap(int x,int y,int width,int height);

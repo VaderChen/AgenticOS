@@ -3,12 +3,15 @@
 #include "view.h"
 #include "../collection.h"
 #include "../controls.h"
+#include "../monitor-view.h"
 #include "../power.h"
 #include "../surface.h"
 #include "strings.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,150 @@ static bool media_window_opened;
 static bool have_status;
 static bool restart_focused;
 static struct stat previous_status;
+
+enum { HISTORY_ROWS = 24, HISTORY_COMPONENTS = 64, HISTORY_BYTES = 512*1024 };
+struct HistoryRow {
+    char *time, *target, *source, *components;
+    unsigned outcome;
+    size_t count, shown;
+};
+static struct {
+    struct HistoryRow rows[HISTORY_ROWS];
+    struct ScrollBarInput scroll;
+    char *text;
+    size_t used, capacity, total, selected, top, detail_top;
+    uint64_t deadline;
+    pid_t pid;
+    int fd;
+    bool open, requested, detail, failed;
+} history = {.fd=-1};
+
+static char *take_field(char **text, char separator) {
+    char *field = *text;
+    if (field) {
+        char *end = strchr(field,separator);
+        if (end) *end = 0;
+        *text = end ? end+1 : NULL;
+    }
+    return field;
+}
+static bool history_decode(void) {
+    if (history.used < 3 || history.text[history.used-1] != '\n') return false;
+    char *next = history.text;
+    if (strcmp(take_field(&next,'\n'),"v1")) return false;
+    while (*next) {
+        if (history.total == HISTORY_ROWS) return false;
+        char *fields = take_field(&next,'\n');
+        struct HistoryRow row = {0};
+        row.time = take_field(&fields,'\t');
+        const char *code = take_field(&fields,'\t');
+        row.target = take_field(&fields,'\t');
+        row.source = take_field(&fields,'\t');
+        const char *count = take_field(&fields,'\t');
+        row.components = take_field(&fields,'\t');
+        if (!row.components || fields || !*row.time || !*row.target || !*count) return false;
+        if (!strcmp(code,"pending")) row.outcome = T_ota_history_pending;
+        else if (!strcmp(code,"installed")) row.outcome = T_ota_done;
+        else if (!strcmp(code,"failed")) row.outcome = T_ota_error;
+        else if (!strcmp(code,"interrupted")) row.outcome = T_ota_history_interrupted;
+        else return false;
+        char *end;
+        errno = 0;
+        unsigned long parsed = strtoul(count,&end,10);
+        if (errno || *end || count[0] < '0' || count[0] > '9') return false;
+        row.count = parsed;
+        if (*row.components) {
+            row.shown = 1;
+            for (const char *p=row.components; (p=strchr(p,'|')); ++p) ++row.shown;
+        }
+        if (row.shown > HISTORY_COMPONENTS || row.shown > row.count) return false;
+        history.rows[history.total++] = row;
+    }
+    return true;
+}
+static void history_close_fd(void) {
+    if (history.fd >= 0) close(history.fd);
+    history.fd = -1;
+}
+static void history_cancel(void) {
+    if (history.pid > 0 && history.deadline) kill(history.pid,SIGKILL);
+    history.deadline = 0;
+    history_close_fd();
+}
+static void history_reset(void) {
+    history_cancel();
+    free(history.text);
+    history.text = NULL;
+    history.used = history.capacity = history.total = history.selected = history.top = history.detail_top = 0;
+    history.scroll = (struct ScrollBarInput){0};
+    history.detail = history.failed = false;
+}
+static void history_show(bool open) {
+    history_reset();
+    history.open = history.requested = open;
+    desktop_invalidate();
+}
+static void history_refresh(void) {
+    if (history.pid > 0 || history.requested) return;
+    history_show(true);
+}
+static bool history_read(void) {
+    char chunk[4096];
+    for (;;) {
+        ssize_t count = read(history.fd,chunk,sizeof chunk);
+        if (count == 0) { history_close_fd(); return true; }
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return errno == EAGAIN || errno == EWOULDBLOCK;
+        }
+        size_t needed = history.used+(size_t)count+1;
+        if (needed > HISTORY_BYTES || memchr(chunk,0,(size_t)count)) return false;
+        if (needed > history.capacity) {
+            size_t capacity = history.capacity ? history.capacity*2 : sizeof chunk*2;
+            while (capacity < needed) capacity *= 2;
+            char *buffer = realloc(history.text,capacity);
+            if (!buffer) return false;
+            history.text = buffer;
+            history.capacity = capacity;
+        }
+        memcpy(history.text+history.used,chunk,(size_t)count);
+        history.used += (size_t)count;
+        history.text[history.used] = 0;
+    }
+}
+static void history_poll(uint64_t now) {
+    if (history.pid > 0) {
+        if (history.deadline && (now >= history.deadline ||
+            (history.fd >= 0 && !history_read()))) history_cancel();
+        if (history.fd >= 0) return;
+        int status = 0;
+        pid_t result = waitpid(history.pid,&status,WNOHANG);
+        if (!result || (result < 0 && errno == EINTR)) return;
+        history.pid = 0;
+        if (history.open && !history.requested) {
+            history.failed = !history.deadline || result < 0 ||
+                !WIFEXITED(status) || WEXITSTATUS(status) != 0 || !history_decode();
+            if (history.failed) history.total = 0;
+            desktop_invalidate();
+        }
+        history.deadline = 0;
+    }
+    if (history.open && history.requested) {
+        char *args[] = {"agenticos","--ota","history","--ui",NULL};
+        history.requested = false;
+        history.deadline = now+5000;
+        history.pid = desktop_start_helper("/opt/agenticos/agenticos",args,&history.fd,false);
+        if (history.pid > 0 && history.fd >= 0 && fcntl(history.fd,F_SETFL,O_NONBLOCK) == 0) {
+            shutdown(history.fd,SHUT_WR);
+        } else {
+            history_cancel();
+            history.failed = true;
+            desktop_invalidate();
+        }
+    }
+    if (history.open && scroll_bar_tick(&history.scroll,now)) desktop_invalidate();
+}
+
 bool ota_view_from_media(void) {
     static int from_media = -1;
     if (from_media < 0) {
@@ -65,6 +212,8 @@ void ota_view_open(void) {
 }
 void ota_view_poll(uint64_t now) {
     if (!initialized) { initialized=true; next_check=now+(ota_view_from_media()?86400000:20000); }
+    if (history.open && !window_get(WIN_OTA)->open) history_show(false);
+    if (history.open || history.pid > 0) history_poll(now);
     if (now<next_read) return;
     bool visible=window_get(WIN_OTA)->open;
     if (worker>0) {
@@ -128,13 +277,160 @@ static struct ControlRect update_choice(int w,int h,bool accept) {
 static struct ControlRect restart_box(int h) {
     return (struct ControlRect){12,h-48,text_width(tr(T_ota_restart_now))+46,36};
 }
+static struct ControlRect history_box(int w) { return control_quick_button(w-53,12); }
+static struct ListView history_list(int w,int h) {
+    int y = history.detail ? 150 : 54;
+    return list_view((struct ControlRect){14,y,w-32,h-y-12},history.detail ? 28 : 48);
+}
+static size_t *history_offset(void) { return history.detail ? &history.detail_top : &history.top; }
+static size_t history_count(void) {
+    return history.detail ? history.rows[history.selected].shown : history.total;
+}
+static struct ScrollBar history_bar(struct ListView list) {
+    size_t count = history_count();
+    size_t last = scroll_last(count,(size_t)list.rows);
+    size_t *top = history_offset();
+    if (*top > last) *top = last;
+    return scroll_bar((struct ControlRect){list.area.x+list.area.w,list.area.y,14,list.area.h},
+                      count,(size_t)list.rows,*top);
+}
+static void history_draw(int w,int h) {
+    const struct HistoryRow *selected = &history.rows[history.selected];
+    control_detail_title(16,w-61,history.detail ? selected->target : tr(T_ota_history),T_back);
+    if (history.requested || (history.pid > 0 && !history.failed)) {
+        linux_activity(w-53,20,ACCENT);
+        row_label(16,56,w-32,42,tr(T_ota_history_loading),DIM,1,false);
+        return;
+    }
+    control_icon_action(history_box(w),IC_RELOAD,T_hardware_refresh,false);
+    if (history.failed || history.total == 0) {
+        row_label(16,56,w-32,42,tr(history.failed ? T_ota_history_read_error : T_ota_history_empty),DIM,1,false);
+        return;
+    }
+    if (history.detail) {
+        char line[128];
+        snprintf(line,sizeof line,"%s  ·  %s",selected->time,tr(selected->outcome));
+        label(18,55,line,INK,1,w-16);
+        snprintf(line,sizeof line,"%s  %s",tr(T_ota_history_source),*selected->source?selected->source:"—");
+        label(18,84,line,DIM,1,w-16);
+        snprintf(line,sizeof line,tr(T_ota_history_components),selected->shown,selected->count);
+        label(18,115,line,DIM,1,w-16);
+    }
+    struct ListView list = history_list(w,h);
+    struct ScrollBar bar = history_bar(list);
+    size_t top = *history_offset();
+    const char *part = history.detail ? selected->components : NULL;
+    if (part) {
+        for (size_t i=0;i<top;++i) part = strchr(part,'|')+1;
+    }
+    for (int i=0;i<list.rows && top+(size_t)i<history_count();++i) {
+        size_t row = top+(size_t)i;
+        struct ControlRect box = list_view_row(list,i);
+        list_view_row_draw(box,!history.detail && row==history.selected,row%2==0);
+        if (history.detail) {
+            char component[160];
+            size_t n = strcspn(part,"|");
+            snprintf(component,sizeof component,"%.*s",(int)n,part);
+            part += n + (part[n] == '|');
+            row_label(box.x+8,box.y,box.w-16,box.h,component,INK,1,false);
+        } else {
+            const struct HistoryRow *entry = &history.rows[row];
+            char line[128];
+            snprintf(line,sizeof line,"%s  ·  %s",entry->time,tr(entry->outcome));
+            row_label(box.x+8,box.y+3,box.w-40,22,entry->target,INK,1,false);
+            row_label(box.x+8,box.y+23,box.w-40,20,line,DIM,1,false);
+            linux_icon(IC_FORWARD,box.x+box.w-25,box.y+15,16,DIM,0);
+        }
+    }
+    scroll_bar_draw(bar,&history.scroll);
+}
+static void history_detail(bool show) {
+    history.detail = show;
+    history.detail_top = 0;
+    history.scroll = (struct ScrollBarInput){0};
+    desktop_invalidate();
+}
+static void history_back(void) {
+    if (history.detail) history_detail(false);
+    else history_show(false);
+}
+static void history_tap(int x,int y,int w,int h) {
+    if (control_contains(control_detail_back(16),x,y)) { history_back(); return; }
+    if (control_contains(history_box(w),x,y)) { history_refresh(); return; }
+    struct ListView list = history_list(w,h);
+    if (scroll_bar_press(history_bar(list),&history.scroll,x,y,linux_retention_ms(),history_offset())) {
+        desktop_invalidate();
+        return;
+    }
+    int row = list_view_hit(list,x,y);
+    if (!history.detail && row >= 0 && history.top+(size_t)row < history.total) {
+        history.selected = history.top+(size_t)row;
+        history_detail(true);
+    }
+}
+void ota_view_scroll(int x,int y,int w,int h,int lines) {
+    if (!history.open) return;
+    struct ListView list = history_list(w,h);
+    if (!control_contains(list.area,x,y)) return;
+    struct ScrollBar bar = history_bar(list);
+    if (!bar.last) return;
+    size_t *top = history_offset();
+    *top = scroll_step(*top,bar.last,lines);
+    scroll_bar_show(&history.scroll,linux_retention_ms());
+    desktop_invalidate();
+}
+void ota_view_hover(int x,int y,int w,int h) {
+    if (history.open && scroll_bar_hover(history_bar(history_list(w,h)),&history.scroll,x,y,linux_retention_ms()))
+        desktop_invalidate();
+}
+bool ota_view_motion(int y,int w,int h,bool down) {
+    if (!history.open || !history.scroll.dragging) return false;
+    scroll_bar_motion(history_bar(history_list(w,h)),&history.scroll,y,down,linux_retention_ms(),history_offset());
+    desktop_invalidate();
+    return true;
+}
+static void history_key(unsigned key,int w,int h) {
+    if (key==KEY_ESCAPE || key==KEY_BACKSPACE) { history_back(); return; }
+    if (key==KEY_F5) { history_refresh(); return; }
+    if (!history.total) return;
+    if (!history.detail && (key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_SPACE)) {
+        history_detail(true);
+        return;
+    }
+    struct ListView list = history_list(w,h);
+    int page = list.rows > 0 ? list.rows : 1;
+    int delta;
+    switch (key) {
+    case KEY_UP: delta=-1; break;
+    case KEY_DOWN: delta=1; break;
+    case KEY_PAGEUP: delta=-page; break;
+    case KEY_PAGEDOWN: delta=page; break;
+    case KEY_HOME: delta=-HISTORY_COMPONENTS; break;
+    case KEY_END: delta=HISTORY_COMPONENTS; break;
+    default: return;
+    }
+    if (history.detail) {
+        struct ScrollBar bar = history_bar(list);
+        history.detail_top = scroll_step(history.detail_top,bar.last,delta);
+    }
+    else {
+        history.selected = scroll_step(history.selected,history.total-1,delta);
+        if (history.selected < history.top) history.top = history.selected;
+        if (history.selected >= history.top+(size_t)page) history.top = history.selected-(size_t)page+1;
+    }
+    scroll_bar_show(&history.scroll,linux_retention_ms());
+    desktop_invalidate();
+}
 void ota_view_draw(int w,int h) {
+    if (history.open) { history_draw(w,h); return; }
+    bool show_history = !ota_view_from_media();
     bool transfer=phase("downloading")||phase("installing")||phase("done");
     unsigned title=phase("available")?T_ota_available:phase("current")?T_ota_current:phase("error")?T_ota_error:
         phase("done")?T_ota_done:phase("installing")?T_ota_install:phase("downloading")?T_ota_download:T_ota_check;
     int footer=h-48;
     control_card(8,8,w-16,footer-16);
-    label(24,22,tr(title),INK,1,w-24);
+    label(24,22,tr(title),INK,1,w-(show_history ? 64 : 24));
+    if (show_history) control_icon_action(history_box(w),IC_TIME,T_ota_history,false);
     if(update.version[0]) {
         char description[128];snprintf(description,sizeof description,"%s   ·   %.1f MiB",update.version,update.bytes/1048576.0);
         label(24,53,description,DIM,1,w-20);
@@ -146,7 +442,7 @@ void ota_view_draw(int w,int h) {
         if(phase("done"))wrap(24,200,w-24,tr(T_ota_restart_note),193,footer-10,DIM);
     }
     if(phase("error"))wrap(24,63,w-24,update.error,55,footer-10,DIM);
-    if(!*update.phase||phase("checking"))linux_activity(w-53,20,ACCENT);
+    if(!*update.phase||phase("checking"))linux_activity(w-(show_history ? 94 : 53),20,ACCENT);
     if(phase("available")) {
         struct ControlRect later=update_choice(w,h,false), accept=update_choice(w,h,true);
         control_action(later.x,later.y,later.w,IC_CLOSE,tr(T_ota_later),false);
@@ -161,6 +457,11 @@ void ota_view_draw(int w,int h) {
     }
 }
 void ota_view_tap(int x,int y,int w,int h) {
+    if (history.open) { history_tap(x,y,w,h); return; }
+    if (!ota_view_from_media() && control_contains(history_box(w),x,y)) {
+        history_show(true);
+        return;
+    }
     if(y<h-48 || y>=h-12 || busy())return;
     if(phase("available")) {
         if(control_contains(update_choice(w,h,true),x,y))start(true);
@@ -168,7 +469,12 @@ void ota_view_tap(int x,int y,int w,int h) {
     } else if(restart_ready() && control_contains(restart_box(h),x,y))power_restart();
     else if(control_contains(retry_box(w,h),x,y))start(false);
 }
-bool ota_view_key(unsigned key,bool down) {
+bool ota_view_key(unsigned key,bool down,int w,int h) {
+    if (history.open) {
+        if (down) history_key(key,w,h);
+        return true;
+    }
+    if (down && key==KEY_F6 && !ota_view_from_media()) { history_show(true); return true; }
     if(down && key==KEY_ESCAPE)window_close(WIN_OTA);
     if(down && key==KEY_F5 && !busy())start(false);
     if(down && restart_ready()) {

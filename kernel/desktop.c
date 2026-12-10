@@ -4,15 +4,18 @@
 #include "../linux/clipboard.h"
 #include "../linux/ime.h"
 #include "../linux/input-text.h"
+#include "../linux/conversation-draft.h"
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
 #include "../linux/display-motion.h"
 #include "../linux/magnifier.h"
 #include "../linux/surface.h"
+#include "../linux/display-timing.h"
 #include "../linux/desktop-open.h"
 #include "../linux/screenshot.h"
 #include "../linux/power.h"
 #include "../linux/screen-idle.h"
+#include "../linux/startup-apps.h"
 #include "../linux/activity.h"
 #include "../linux/font.h"
 #include "../linux/coverage.h"
@@ -33,6 +36,7 @@
 #include "../linux/reply-question.h"
 #include "../linux/memory-view.h"
 #include "../linux/files-view.h"
+#include "../linux/hardware-view.h"
 #include "../linux/monitor-view.h"
 #include "../linux/terminal.h"
 #include "../linux/tool-log.h"
@@ -44,6 +48,8 @@
 #include "../linux/color-meter.h"
 #include "../linux/notification-view.h"
 #include "../linux/shell-menu.h"
+#include "../linux/wallpaper.h"
+#include "../linux/graphics/client.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -194,6 +200,9 @@ static void rich_append(RichMessage *message, const char *s) {
     }
 }
 static int rich_message(RichMessage *message, int x, int y, int w, int top, int bottom, int font, bool dark) {
+#ifdef AGENTICOS_LINUX
+    font = linux_font_pixels(font);
+#endif
     int start = y;
     for (RichBlock *b = message->first; b; b = b->next) {
         if (b->width != w || b->language != lang || b->font != font) {
@@ -212,13 +221,13 @@ static struct {
     RichMessage reply;
     char role;
     char text[8193];
-    int measured_width, measured_height;
+    int measured_width, measured_height, measured_font;
     unsigned measured_lang;
 } history[HISTORY];
 static int count;
 static struct {
     RichMessage text;
-    int width, height;
+    int width, height, font;
     unsigned language;
     bool truncated;
 } incomplete_reply;
@@ -240,6 +249,24 @@ enum { NEW_CHAT_Y = 78, THREAD_LABEL_Y = 133, THREAD_LIST_Y = 156, SIDE_BOTTOM =
 #endif
 static char active[24];
 #ifdef AGENTICOS_LINUX
+static char saved_draft[DRAFT];
+static uint64_t draft_save_at;
+static bool draft_save_failed;
+
+static void save_conversation_draft(void) {
+    if (!*active || !conversation_draft_enabled() || !strcmp(saved_draft, draft)) return;
+    bool saved = conversation_draft_save(active, draft);
+    if (saved) memcpy(saved_draft, draft, strlen(draft) + 1);
+    if (draft_save_failed != !saved) dirty = true;
+    draft_save_failed = !saved;
+}
+
+static void conversation_draft_tick(uint64_t now) {
+    if (now < draft_save_at) return;
+    draft_save_at = now + 750;
+    save_conversation_draft();
+}
+
 static struct {
     char run[37], thread[sizeof active];
     uint64_t started;
@@ -249,6 +276,7 @@ static struct {
 enum { CONVERSATION_EXPORT_FRAME = 0x23, CONVERSATION_EXPORT_WAIT = 30000, CONVERSATION_EXPORT_BOTTOM = 124 };
 enum { CONVERSATION_EDIT_FRAME = '*', THREAD_EDIT_TIMEOUT = 12000, THREAD_ACTIONS = 3 };
 static bool thread_edit_available;
+static bool pending_reply_search_available;
 static unsigned thread_edit_nonce;
 static struct {
     char id[sizeof active], title[sizeof threads[0].title], input[DRAFT];
@@ -268,7 +296,7 @@ struct ChatFileChip {
     struct ControlRect hit;
 };
 static struct {
-    struct ControlRect trace_hit[HISTORY];
+    struct ControlRect trace_region[HISTORY];
     struct ChatFileChip outputs[HISTORY];
     size_t index[HISTORY];
     unsigned revision, pending;
@@ -278,14 +306,17 @@ static struct {
 } chat_branch;
 #endif
 static char resume_run[37];
+static bool reply_parked;
 static bool chat_history_page;
 static bool chat_history_overflow;
 static char deleting_id[24], deleting_title[sizeof threads[0].title];
 static bool delete_selected;
 static bool advanced, mode_menu;
-static bool resume_available(void) {
-    return advanced && !apps && !console && !details && online && !busy && *active && *resume_run && !chat_history_page;
+static bool reply_queue_visible(void) {
+    return advanced && !apps && !console && !details && online && !busy && !recording &&
+           *active && *resume_run && !chat_history_page;
 }
+static bool resume_available(void) { return reply_queue_visible() && !reply_parked; }
 static bool reply_instruction_editable(void) {
 #ifdef AGENTICOS_LINUX
     if (window_focus() != WIN_NONE) return false;
@@ -295,6 +326,10 @@ static bool reply_instruction_editable(void) {
 }
 static unsigned mode_choice, mic_level, envelope;
 static uint64_t orb_at, orb_sample, temp_until;
+#ifdef AGENTICOS_LINUX
+static uint64_t desktop_frame_at, orb_level_at;
+static unsigned desktop_refresh;
+#endif
 static uint32_t orb_seed;
 static char heard[2049];
 static RichMessage response;
@@ -354,6 +389,9 @@ static uint32_t color(uint32_t rgb) {
 }
 #ifdef AGENTICOS_LINUX
 static bool drawing_bar;
+static unsigned status_dirty;
+static unsigned status_edge_first, status_edge_end;
+void desktop_status_invalidate(unsigned parts) { status_dirty |= parts; }
 static unsigned desktop_bar_height = LINUX_STATUS_HEIGHT;
 unsigned linux_desktop_bar_height(void) { return desktop_bar_height; }
 static char host_operation;
@@ -372,15 +410,20 @@ bool desktop_recording(void){return recording;}
 void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
 static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
-static uint64_t layer_revision;
+static uint64_t layer_revision, layer_fixed_revision;
 static struct LayerUpdate layer_update;
 static bool layer_blended, layer_refresh_pending;
 static struct DamageRegions retained_damage;
 const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
     *n = layer_count;
     *rgba = layer_rgba;
-    *revision = layer ? layer_revision : 0;
+    *revision = layer ? (layer_fixed_revision ? layer_fixed_revision : layer_revision) : 0;
     return layer;
+}
+void linux_image_keep_revision(const uint32_t *pixels,uint64_t *revision) {
+    if (!pixels || pixels != layer) return;
+    if (!*revision) *revision = layer_revision;
+    layer_fixed_revision = *revision;
 }
 struct LayerUpdate linux_layer_update(void) {
     return layer_refresh_pending ? layer_update : (struct LayerUpdate){0};
@@ -392,13 +435,15 @@ bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *p
     if (!length || first >= count || length > count-first) {
         layer_update = (struct LayerUpdate){0};
     } else if (!layer_refresh_pending) {
-        layer_update = (struct LayerUpdate){layer_revision,first,first+length};
+        layer_update = (struct LayerUpdate){.base_revision=layer_fixed_revision ? layer_fixed_revision : layer_revision,
+                                            .first=first,.end=first+length};
     } else if (layer_update.end) {
         if (first < layer_update.first) layer_update.first = first;
         if (first+length > layer_update.end) layer_update.end = first+length;
     }
     layer = pixels;
     /* WebView 的差分畫格可以直接寫回原緩衝區。 */
+    layer_fixed_revision = 0;
     ++layer_revision;
     layer_refresh_pending = true;
     return true;
@@ -538,12 +583,46 @@ bool linux_edge_visible(unsigned i){
     return slot && *slot==i+1 &&
            display->pixels[(size_t)e->y*display->stride+e->x]==e->expected;
 }
-const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) {
-    if(cursor_on_surface && cursor_covers(x,y,pointer_x,pointer_y))return NULL;
-    const uint32_t *slot = edge_slot(x, y, false);
-    if (!slot || !*slot) return NULL;
-    const struct EdgePixel *edge = &edges[*slot - 1];
+static inline const struct EdgePixel *visible_edge_at_slot(uint32_t id, unsigned x, unsigned y) {
+    if (!id || (cursor_on_surface && cursor_covers(x,y,pointer_x,pointer_y))) return NULL;
+    const struct EdgePixel *edge = &edges[id - 1];
     return display->pixels[(size_t)y * display->stride + x] == edge->expected ? edge : NULL;
+}
+const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) {
+    const uint32_t *slot = edge_slot(x, y, false);
+    return slot ? visible_edge_at_slot(*slot,x,y) : NULL;
+}
+bool linux_visit_edge_rect(unsigned x, unsigned y, unsigned right, unsigned bottom,
+                           EdgeVisitor visit, void *context) {
+    if (!edge_count || !tile_index) return true;
+    if (right > display->width) right = display->width;
+    if (bottom > display->height) bottom = display->height;
+    if (x >= right || y >= bottom) return true;
+    unsigned first_col = x / EDGE_TILE, end_col = (right + EDGE_TILE - 1) / EDGE_TILE;
+    while (y < bottom) {
+        unsigned tile_row = y / EDGE_TILE, end_y = (tile_row + 1) * EDGE_TILE;
+        if (end_y > bottom) end_y = bottom;
+        struct EdgeTileSpan span = edge_tile_spans[tile_row];
+        unsigned first = first_col > span.first ? first_col : span.first;
+        unsigned end = end_col < span.end ? end_col : span.end;
+        if (first >= end) { y = end_y; continue; }
+        const uint16_t *index = tile_index + (size_t)tile_row * tile_columns;
+        for (; y < end_y; ++y) {
+            unsigned row = (y % EDGE_TILE) * EDGE_TILE;
+            for (unsigned col = first; col < end; ++col) {
+                unsigned id = index[col];
+                if (!id) continue;
+                unsigned left = col * EDGE_TILE, stop = left + EDGE_TILE;
+                if (stop > right) stop = right;
+                const uint32_t *slots = edge_tiles[id - 1].slot + row;
+                for (unsigned px = x > left ? x : left; px < stop; ++px) {
+                    const struct EdgePixel *edge = visible_edge_at_slot(slots[px-left],px,y);
+                    if (edge && !visit(edge,context)) return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 struct ImageClip { int left, top, right, bottom; };
 static struct ImageClip image_occlusion;
@@ -684,6 +763,22 @@ static struct {
     struct ImageClip clip;
 } browser_frame;
 static struct {
+    uint32_t *pixels;
+    size_t capacity;
+} browser_layer;
+
+static void release_browser_layer(void) {
+    if (!browser_layer.pixels) return;
+    if (layer == browser_layer.pixels) {
+        linux_image_detach(browser_layer.pixels);
+        browser_frame.w = 0;
+    }
+    free(browser_layer.pixels);
+    browser_layer.pixels = NULL;
+    browser_layer.capacity = 0;
+}
+
+static struct {
     int x, y, w, h;
     struct ImageClip clip;
     LinuxRegionPaint paint;
@@ -703,9 +798,28 @@ void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint) 
     opaque_region.clip = clip;
     opaque_region.paint = paint;
 }
-void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh) {
-    linux_blit_rgb(0, 0, w, h, pixels, sw, sh);
-    if (w > 0 && h > 0 && canvas == desktop_pixels && window_focus() == WIN_BROWSER) {
+static void draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh,
+                               bool use_layer) {
+    if (!pixels || w <= 0 || h <= 0 || !sw || !sh) return;
+    bool foreground = canvas == desktop_pixels && window_focus() == WIN_BROWSER;
+    bool scaled = (unsigned)w != sw || (unsigned)h != sh;
+    uint64_t count = (uint64_t)sw * sh;
+    if (foreground && scaled && !layer && use_layer &&
+        count <= GFX_LAYER_INDEX_COUNT && count <= (uint64_t)display->width * display->height) {
+        if (count > browser_layer.capacity) {
+            uint32_t *copy = realloc(browser_layer.pixels,(size_t)count*sizeof *copy);
+            if (copy) {
+                browser_layer.pixels = copy;
+                browser_layer.capacity = count;
+            }
+        }
+        if (count <= browser_layer.capacity) {
+            /* 接收端可能改寫或換掉畫格。桌面持有自己的來源，離開接收鎖後也可安全合成。 */
+            memcpy(browser_layer.pixels,pixels,(size_t)count*sizeof *pixels);
+            linux_image_blit_scaled(0,0,w,h,browser_layer.pixels,sw,sh);
+        } else linux_blit_rgb(0,0,w,h,pixels,sw,sh);
+    } else linux_blit_rgb(0,0,w,h,pixels,sw,sh);
+    if (foreground) {
         browser_frame.x = tx;
         browser_frame.y = ty;
         browser_frame.w = w;
@@ -714,6 +828,11 @@ void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw,
         browser_frame.sh = sh;
         browser_frame.clip = rgb_bounds(tx, ty, w, h);
     }
+}
+void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh) {
+    /* 共用記憶體的 GPU 可在拖曳改變尺寸時取樣。固定尺寸的差分更新走原有小區塊路徑。 */
+    bool use_layer = window_resizing(WIN_BROWSER) && graphics_device_kind() == GFX_DEVICE_INTEGRATED;
+    draw_browser_frame(w,h,pixels,sw,sh,use_layer);
 }
 void linux_protect_retained_regions(void) {
     browser_frame.w = 0;
@@ -732,10 +851,25 @@ static int image_boundary(unsigned source, unsigned span, unsigned samples) {
 }
 bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh,
                                  const struct DamageRegions *changed) {
-    if (dirty || !browser_frame.w || browser_frame.sw != sw || browser_frame.sh != sh)
+    if (dirty || !browser_frame.w || browser_frame.sw != sw || browser_frame.sh != sh ||
+        changed->count > GFX_DAMAGE_MAX_REGIONS)
         return false;
     struct DamageRegions updates = *changed;
-    if (updates.count > 1) {
+    bool indexed = layer && layer == browser_layer.pixels;
+    unsigned first = sw * sh, end = 0;
+    for (unsigned i = 0; i < updates.count; ++i) {
+        struct Region part = updates.areas[i];
+        if (!part.w || !part.h || part.x >= sw || part.y >= sh ||
+            part.w > sw - part.x || part.h > sh - part.y) return false;
+        unsigned start_index = part.y * sw + part.x;
+        unsigned end_index = (part.y + part.h - 1) * sw + part.x + part.w;
+        if (start_index < first) first = start_index;
+        if (end_index > end) end = end_index;
+    }
+    if (indexed && end > first &&
+        !linux_refresh_image_layer_range(browser_layer.pixels,browser_layer.pixels,sw*sh,first,end-first))
+        return false;
+    if (!indexed && updates.count > 1) {
         struct Region bounds = updates.areas[0];
         unsigned area = bounds.w * bounds.h;
         for (unsigned i = 1; i < updates.count; ++i) {
@@ -751,6 +885,11 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
     struct ImageClip clip = browser_frame.clip;
     for (unsigned i = 0; i < updates.count; ++i) {
         struct Region part = updates.areas[i];
+        if (indexed) {
+            size_t at = (size_t)part.y * sw + part.x;
+            for (unsigned row = 0; row < part.h; ++row, at += sw)
+                memcpy(browser_layer.pixels+at,pixels+at,part.w*sizeof *pixels);
+        }
         int left = x + image_boundary(part.x, w, sw);
         int top = y + image_boundary(part.y, h, sh);
         int right = x + image_boundary(part.x + part.w, w, sw);
@@ -759,11 +898,12 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
                                     clamp(right, clip.left, clip.right), clamp(bottom, clip.top, clip.bottom)};
         if (visible.left >= visible.right || visible.top >= visible.bottom)
             continue;
-        blit_rgb_clip(x, y, w, h, pixels, sw, sh, visible);
+        if (!indexed) blit_rgb_clip(x, y, w, h, pixels, sw, sh, visible);
         struct Region area = {visible.left, visible.top + desktop_bar_height,
                               visible.right - visible.left, visible.bottom - visible.top};
         graphics_add_region(&retained_damage, area);
     }
+    if (indexed && end > first) layer_update.projected = true;
     return true;
 }
 static bool retain_image(const uint32_t *pixels, uint64_t count, bool rgba) {
@@ -775,22 +915,24 @@ static bool retain_image(const uint32_t *pixels, uint64_t count, bool rgba) {
     layer_count = (unsigned)count;
     layer_rgba = rgba;
     layer_update = (struct LayerUpdate){0};
+    layer_fixed_revision = 0;
     ++layer_revision;
     return true;
 }
-void linux_image_blit(int x,int y,int w,int h,const uint32_t *pixels,unsigned stride,bool rgba,bool retain) {
+static void image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,uint64_t pixels_count,
+                              unsigned first,unsigned stride,bool rgba,bool retain) {
     if (w <= 0 || h <= 0 || !pixels || (unsigned)w > stride) return;
     x += tx;
     y += ty;
     struct ImageClip visible[4];
     unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),visible);
     if (!count) return;
-    bool indexed = retain && retain_image(pixels,(uint64_t)h*stride,rgba);
+    bool indexed = retain && retain_image(pixels,pixels_count,rgba);
     for (unsigned i = 0; i < count; ++i) {
         struct ImageClip clip = visible[i];
         forget_edges(clip.left, clip.top, clip.right, clip.bottom);
         for (int yy = clip.top; yy < clip.bottom; ++yy) {
-            size_t start = (size_t)(yy-y)*stride + (unsigned)(clip.left-x);
+            size_t start = first + (size_t)(yy-y)*stride + (unsigned)(clip.left-x);
             uint32_t *out = canvas + (size_t)yy * width + clip.left;
             unsigned span = (unsigned)(clip.right-clip.left);
             if (indexed) {
@@ -802,6 +944,14 @@ void linux_image_blit(int x,int y,int w,int h,const uint32_t *pixels,unsigned st
             }
         }
     }
+}
+void linux_image_blit(int x,int y,int w,int h,const uint32_t *pixels,unsigned stride,bool rgba,bool retain) {
+    image_blit_region(x,y,w,h,pixels,(uint64_t)h*stride,0,stride,rgba,retain);
+}
+void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
+                             unsigned count,unsigned first,unsigned stride,bool retain) {
+    if (w <= 0 || h <= 0 || first+(uint64_t)(h-1)*stride+(unsigned)w > count) return;
+    image_blit_region(x,y,w,h,pixels,count,first,stride,false,retain);
 }
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
     if (w <= 0 || h <= 0 || !sw || !sh || !pixels) return;
@@ -887,6 +1037,18 @@ static inline struct GlyphRowClip glyph_row_clip(int x, int y, int count, bool b
     return (struct GlyphRowClip){left, right};
 }
 /* 同一列共用裁切與色序，透明樣本保留底圖既有的反鋸齒輪廓。 */
+static int glyph_row_segment(int left, int right, unsigned y, uint32_t **slots) {
+    *slots = NULL;
+    if (!edge_count || !tile_index) return right;
+    int end = left + EDGE_TILE - left % EDGE_TILE;
+    *slots = edge_slot(left, y, false);
+    if (!*slots) {
+        const uint16_t *indices = tile_index + y / EDGE_TILE * tile_columns;
+        while (end < right && !indices[end / EDGE_TILE]) end += EDGE_TILE;
+    }
+    return end < right ? end : right;
+}
+
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     x += tx;
     y += ty;
@@ -896,10 +1058,23 @@ void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count
     uint32_t fg = color(rgb) & 0xffffffu, solid = fg | (drawing_bar ? 0xff000000u : 0);
     uint32_t *row = canvas + (size_t)y * canvas_stride();
     unsigned edge_y = edge_row(y);
+    bool may_reference_layer = !drawing_bar && layer_count;
     while (left < right) {
-        int end = clamp(left + EDGE_TILE - left % EDGE_TILE, left, right);
-        uint32_t *slots = edge_count ? edge_slot(left, edge_y, false) : NULL;
-        for (int col = left; col < end; col++) {
+        uint32_t *slots;
+        int end = glyph_row_segment(left, right, edge_y, &slots);
+        int col = left;
+        if (!slots) {
+            /* 可見底圖與保留的影像圖層可能同列出現。從第一個圖層索引起逐點處理。 */
+            int last = end;
+            if (may_reference_layer && end-col >= 4)
+                last = col + (int)layer_prefix(row+col, (unsigned)(end-col), layer_count);
+            unsigned span = (last - col) & ~3u;
+            if (span) {
+                linux_blend_glyph_span(row+col,alpha+(col-x),span,solid,0,false);
+                col += (int)span;
+            }
+        }
+        for (; col < end; col++) {
             unsigned a = alpha[col - x];
             if (!a) continue;
             if (slots) slots[col - left] = 0;
@@ -919,11 +1094,23 @@ void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int 
     uint32_t fg = color(rgb) & 0xffffffu, solid = fg | (drawing_bar ? 0xff000000u : 0);
     uint32_t *row = canvas + (size_t)y * canvas_stride();
     unsigned edge_y = edge_row(y);
+    bool may_reference_layer = !drawing_bar && layer_count;
     unsigned previous = left > x ? alpha[left - x - 1] : 0;
     while (left < right) {
-        int end = clamp(left + EDGE_TILE - left % EDGE_TILE, left, right);
-        uint32_t *slots = edge_count ? edge_slot(left, edge_y, false) : NULL;
-        for (int col = left; col < end; col++) {
+        uint32_t *slots;
+        int end = glyph_row_segment(left, right, edge_y, &slots);
+        int col = left, limit = end < glyph_end ? end : glyph_end;
+        if (!slots && limit-col >= 4) {
+            if (may_reference_layer)
+                limit = col + (int)layer_prefix(row+col, (unsigned)(limit-col), layer_count);
+            unsigned span = (limit - col) & ~3u;
+            if (span) {
+                linux_blend_glyph_span(row+col,alpha+(col-x),span,solid,previous,true);
+                col += (int)span;
+                previous = alpha[col - x - 1];
+            }
+        }
+        for (; col < end; col++) {
             unsigned current = col < glyph_end ? alpha[col - x] : 0;
             unsigned shifted = previous;
             previous = current;
@@ -1003,6 +1190,11 @@ static void glyph(int x, int y, unsigned cp, uint32_t rgb, int scale) {
 #ifdef AGENTICOS_LINUX
     if (linux_font_draw(x, y, cp, rgb, scale))
         return;
+    if (linux_font_percent() != 100) {
+        int pixels = linux_font_pixels(15)*scale;
+        rich_glyph(x,y+pixels*13/15,cp,pixels,RT_CODE,rgb);
+        return;
+    }
 #endif
     if (cp > 65535 || !font_width[cp])
         cp = 0xfffd;
@@ -1020,7 +1212,12 @@ static int advance(unsigned c) {
     if (a > 0)
         return a;
 #endif
-    return c < 65536 && font_width[c] ? font_width[c] : 16;
+    int fallback = c < 65536 && font_width[c] ? font_width[c] : 16;
+#ifdef AGENTICOS_LINUX
+    return linux_font_pixels(fallback);
+#else
+    return fallback;
+#endif
 }
 #ifndef AGENTICOS_LINUX
 static
@@ -1042,6 +1239,22 @@ void label(int x, int y, const char *s, uint32_t rgb, int scale, int right) {
     }
 }
 #ifdef AGENTICOS_LINUX
+static int text_width_pixels(const char *s,int pixels) {
+    int width = 0;
+    while (*s) width += rich_advance(next_unicode(&s),pixels);
+    return width;
+}
+
+static void label_pixels(int x,int baseline,const char *s,uint32_t rgb,int pixels,int right) {
+    while (*s) {
+        unsigned cp = next_unicode(&s);
+        int step = rich_advance(cp,pixels);
+        if (x+step > right) break;
+        rich_glyph(x,baseline,cp,pixels,0,rgb);
+        x += step;
+    }
+}
+
 enum { CARET_WIDTH = 2, CARET_HEIGHT = 22, CARET_PIXELS = CARET_WIDTH * CARET_HEIGHT,
        CARET_INTERVAL_MS = 500 };
 _Static_assert(CARET_PIXELS <= 64, "插入游標像素遮罩容量");
@@ -1192,14 +1405,21 @@ static void input_line_draw(int x, int y, int right, const char *value,
     int limit = right - x - (focused ? CARET_WIDTH : 0);
     if (limit < 1)
         return;
-    int measured = focused ? text_width(value) : 0;
+    int pixels = linux_font_pixels(15);
+    bool fitted = pixels > CARET_HEIGHT;
+    int measured = focused ? (fitted ? text_width_pixels(value,CARET_HEIGHT) : text_width(value)) : 0;
     /* 對焦時保留結尾與游標，並以完整 UTF-8 字元為單位移動可視範圍。 */
-    while (measured > limit && *value)
-        measured -= advance(next_unicode(&value));
-    if (*value)
-        label(x, y, value, INK, 1, x + limit);
-    else if (placeholder)
-        label(x + (focused ? CARET_WIDTH + 2 : 0), y, placeholder, DIM, 1, x + limit);
+    while (measured > limit && *value) {
+        unsigned cp = next_unicode(&value);
+        measured -= fitted ? rich_advance(cp,CARET_HEIGHT) : advance(cp);
+    }
+    bool empty = !*value;
+    const char *text = empty ? placeholder : value;
+    int inset = empty && focused ? CARET_WIDTH+2 : 0;
+    if (text && fitted)
+        label_pixels(x+inset,y+16,text,empty ? DIM : INK,CARET_HEIGHT,x+limit);
+    else if (text)
+        label(x+inset,y,text,empty ? DIM : INK,1,x+limit);
     if (focused)
         input_caret(x + measured, y - 3, CARET_WIDTH, CARET_HEIGHT, ACCENT, preview ? NULL : value);
 }
@@ -1218,7 +1438,43 @@ static void right_label(int left, int y, int right, const char *s, uint32_t rgb)
     label(clamp(right - text_width(s), left, right), y, s, rgb, 1, right);
 }
 #ifdef AGENTICOS_LINUX
+void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t rgb,int pixels,bool centered) {
+    if (w <= 0 || h <= 0 || pixels <= 0) return;
+    int pen = 0, left = w, right = 0, top = h, bottom = -h;
+    for (const char *p=s; *p;) {
+        unsigned cp = next_unicode(&p);
+        int step = rich_advance(cp,pixels);
+        if (pen+step > w) break;
+        int gx, gy, gw, gh;
+        if (!linux_font_pixel_ink(cp,pixels,&gx,&gy,&gw,&gh)) {
+            gx = 0;
+            gy = -pixels*13/15;
+            gw = step;
+            gh = (16*pixels+7)/15;
+        }
+        if (gw > 0 && gh > 0) {
+            if (pen+gx < left) left = pen+gx;
+            if (pen+gx+gw > right) right = pen+gx+gw;
+            if (gy < top) top = gy;
+            if (gy+gh > bottom) bottom = gy+gh;
+        }
+        pen += step;
+    }
+    if (bottom <= top) return;
+    int inset = centered ? clamp((w-right-left)/2,0,w-pen) : 0;
+    label_pixels(x+inset,y+(h-bottom-top)/2,s,rgb,pixels,x+w);
+}
+
 void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scale, bool centered) {
+    /* 固定高度的控制元件仍需保留可辨識的標籤與點擊區。 */
+    if (linux_font_percent() > 130 && h > 9 && w > 0) {
+        int pixels = linux_font_pixels(15)*scale;
+        if (pixels > h-4) pixels = h-4;
+        int measured = text_width_pixels(s,pixels);
+        if (pixels > 12 && measured > w) pixels = clamp(pixels*w/measured,12,pixels);
+        row_label_pixels(x,y,w,h,s,rgb,pixels,centered);
+        return;
+    }
     int pen = 0, left = w, right = 0, top = h, bottom = 0;
     const char *p = s;
     while (*p) {
@@ -1227,7 +1483,7 @@ void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scal
         if (pen + step > w) break;
         int gx, gy, gw, gh;
         if (!linux_font_ink(cp, scale, &gx, &gy, &gw, &gh)) {
-            gx = gy = 0; gw = step; gh = 16 * scale;
+            gx = gy = 0; gw = step; gh = linux_font_pixels(16) * scale;
         }
         if (gw > 0 && gh > 0) {
             if (pen + gx < left) left = pen + gx;
@@ -1248,14 +1504,18 @@ static struct TextExtent wrapped_text_marked(int x, int y, int limit, const char
                                              int lo, int hi, uint32_t rgb, int font,
                                              struct TextMark *mark) {
     int line = 0, widest = 0, row = y;
-    int line_height = font + 5;
+    int pixels = font;
+#ifdef AGENTICOS_LINUX
+    pixels = linux_font_pixels(font);
+#endif
+    int line_height = pixels + 5;
     const char *last_line = s;
     while (*s) {
         const char *previous = s;
         unsigned c = next_unicode(&s);
         if (c == '\r')
             continue;
-        int step = c == '\n' ? 0 : font == RICH_BODY ? advance(c) : rich_advance(c,font);
+        int step = c == '\n' ? 0 : font == RICH_BODY ? advance(c) : rich_advance(c,pixels);
         if (c == '\n' || line + step > limit) {
             if (line > widest) widest = line;
             line = 0;
@@ -1269,10 +1529,10 @@ static struct TextExtent wrapped_text_marked(int x, int y, int limit, const char
             mark->first_row = row;
             mark->found = true;
         }
-        if (row >= lo && row + font + 1 <= hi) {
-            if (matched) rect(x + line,row,step,font+1,TINT);
+        if (row >= lo && row + pixels + 1 <= hi) {
+            if (matched) rect(x + line,row,step,pixels+1,TINT);
             if (font == RICH_BODY) glyph(x + line,row,c,rgb,1);
-            else rich_glyph(x + line,row + font * 13/15,c,font,0,rgb);
+            else rich_glyph(x + line,row + pixels * 13/15,c,pixels,0,rgb);
         }
         line += step;
     }
@@ -1305,7 +1565,7 @@ void desktop_wrap_input(int x, int y, int right, const char *text, int top, int 
     if (y + size.height > bottom)
         y = bottom - size.height;
     wrapped_text(x, y, limit, text, top, bottom, INK);
-    int caret_y = y + size.height - 23;
+    int caret_y = y + size.height - linux_font_pixels(RICH_BODY) - 8;
     if (focused && caret_y >= top - 3)
         input_caret(x + size.last_width, caret_y, CARET_WIDTH, CARET_HEIGHT, ACCENT, size.last_line);
 }
@@ -1567,13 +1827,13 @@ static int home_glow_y(void) {
     return home_reading() ? home_read_top()/2 : height/2;
 }
 static int home_glow_span(void) {
-    int cy = home_glow_y(), radius=home_ribbon() ? VOICE_RIBBON_HEIGHT : 92;
+    int cy = home_glow_y(), radius=home_ribbon() ? VOICE_RIBBON_HEIGHT : VOICE_ORB_HEIGHT;
     return clamp(width*(home_ribbon() ? 49 : 37)/100,1,(cy-2)*240/radius);
 }
 static bool home_visible(void) {
     return !advanced && !apps && !console
 #ifdef AGENTICOS_LINUX
-        && !screen_guard_active() && window_focus()==WIN_NONE
+        && !screen_guard_active() && !windows_desktop_showing() && window_focus()==WIN_NONE
 #endif
         ;
 }
@@ -1594,16 +1854,21 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
         if (current >= temp_until) return 0;
         return temp_until - current < idle_ms ? (unsigned)(temp_until - current) : idle_ms;
     }
-    if (terminal_repaint_pending()) return 0;
-    idle_ms = activity_wait(now, idle_ms);
-    idle_ms = input_caret_wait(now, idle_ms);
     idle_ms = screenshot_wait(now, idle_ms);
     idle_ms = character_view_wait(now, idle_ms);
     idle_ms = calculator_wait(idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
-    if (!orb_at || !home_animating()) return idle_ms;
-    if (now>=orb_at) return 0;
-    return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
+    unsigned paint_ms = activity_wait(now, idle_ms);
+    paint_ms = input_caret_wait(now, paint_ms);
+    if (dirty || moved || status_dirty || layer_refresh_pending || retained_damage.count ||
+        terminal_repaint_pending()) paint_ms = 0;
+    else if (home_animating()) {
+        uint64_t orb_ms = orb_at > now ? orb_at - now : 0;
+        if (orb_ms < paint_ms) paint_ms = (unsigned)orb_ms;
+    }
+    uint64_t gate_ms = desktop_frame_at > now ? desktop_frame_at - now : 0;
+    if (gate_ms > paint_ms) return gate_ms < idle_ms ? (unsigned)gate_ms : idle_ms;
+    return paint_ms;
 }
 static void update_gpu_glow(void) {
     uint64_t sample = home_motion_reduced() ? 0 : orb_sample;
@@ -1620,9 +1885,12 @@ static void home_draw_glow(void) {
 #ifdef AGENTICOS_LINUX
     if(linux_orb_available(ribbon)) {
         update_gpu_glow();
-        int radius=span*(ribbon ? VOICE_RIBBON_HEIGHT : 92)/240;
-        for(int y=cy-radius;y<=cy+radius;y++)
-            for(int x=width/2-span;x<=width/2+span;x++)canvas[y*width+x]=GFX_ORB_PIXEL;
+        int radius=span*(ribbon ? VOICE_RIBBON_HEIGHT : VOICE_ORB_HEIGHT)/240;
+        const int stride = width, left = stride / 2 - span, columns = span * 2 + 1;
+        for (int y = cy - radius; y <= cy + radius; ++y) {
+            uint32_t *row = canvas + y * stride + left;
+            for (int x = 0; x < columns; ++x) row[x] = GFX_ORB_PIXEL;
+        }
         return;
     }
 #endif
@@ -1815,6 +2083,7 @@ static char *editor(void) {
     if (window_focus()==WIN_REPLY_QUESTION && reply_question_editor()) return reply_question_editor();
     if (window_focus()==WIN_TIME && clock_timer_editor()) return clock_timer_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
+    if (window_focus()==WIN_HARDWARE && hardware_search_editor()) return hardware_search_editor();
     if (window_focus()==WIN_WIFI && linux_network_name_editor()) return linux_network_name_editor();
     if (window_focus()==WIN_TOOL_LOG && tool_log_editor()) return tool_log_editor();
     if (window_focus()==WIN_APPS && app_search_editor()) return app_search_editor();
@@ -1844,6 +2113,36 @@ static struct ControlRect chat_scroll_button(int right,bool down) {
 }
 static struct ControlRect chat_copy_button(int right) {
     return chat_right_tool(right,4);
+}
+static bool reply_queue_supported;
+enum { REPLY_QUEUE_WIDTH = 36 };
+struct ReplyControls {
+    struct ControlRect resume, queue, trace;
+    size_t message;
+    int status_end;
+};
+static struct ReplyControls chat_reply_controls(int left,int right,int bottom) {
+    struct ReplyControls controls = {.status_end=right};
+    if (!reply_queue_visible()) return controls;
+    if (count && history[count-1].role == 'u' && chat_branch.trace[count-1] && chat_branch_available())
+        controls.message = chat_branch.index[count-1];
+    int additional = (reply_queue_supported + (controls.message != 0)) *
+                     (REPLY_QUEUE_WIDTH+CONTROL_QUICK_GAP);
+    if (resume_available()) {
+        int w = right-left < RESUME_WIDTH+additional+24 ? REPLY_QUEUE_WIDTH : RESUME_WIDTH;
+        controls.resume = (struct ControlRect){right-w,bottom-2,w,32};
+        right = controls.resume.x-CONTROL_QUICK_GAP;
+    }
+    if (reply_queue_supported) {
+        controls.queue = (struct ControlRect){right-REPLY_QUEUE_WIDTH,bottom-2,REPLY_QUEUE_WIDTH,32};
+        right = controls.queue.x-CONTROL_QUICK_GAP;
+    }
+    if (controls.message) {
+        controls.trace = (struct ControlRect){right-REPLY_QUEUE_WIDTH,bottom-2,REPLY_QUEUE_WIDTH,32};
+        right = controls.trace.x-CONTROL_QUICK_GAP;
+    }
+    controls.status_end = right;
+    return controls;
 }
 static const RichMessage *chat_copyable_reply(void) {
     if (!advanced || apps || console || details || busy || stream || *deleting_id || !*active)
@@ -1902,41 +2201,47 @@ static void draw_file_chip(struct ChatFileChip *chip,int x,int y,int right) {
 }
 #endif
 static void draw_history(int left, int top, int right, int bottom) {
-    enum { PAD_X = 12, PAD_Y = 6, ROLE_HEIGHT = 22, MESSAGE_GAP = 14 };
+    enum { PAD_X = 12, PAD_Y = 6, MESSAGE_GAP = 14 };
     struct TextExtent body[HISTORY];
     int pane_width = right - left;
     int user_limit = pane_width * 3 / 4 - 2 * PAD_X;
+    int font = RICH_BODY;
 #ifdef AGENTICOS_LINUX
+    font = linux_font_pixels(font);
     bool trace_links = chat_branch_available();
-    enum { MESSAGE_ACTION_WIDTH = 32 };
 #endif
+    int role_height = (font > RICH_BODY ? font : RICH_BODY)+7;
     int total = 0;
     for (int i = 0; i < count; i++) {
         bool user = history[i].role == 'u';
         if (user) {
             body[i] = wrapped_text(0, 0, user_limit, history[i].text, 1, 0, INK);
         } else {
-            if (history[i].measured_width != pane_width || history[i].measured_lang != lang) {
+            if (history[i].measured_width != pane_width || history[i].measured_lang != lang ||
+                history[i].measured_font != font) {
                 history[i].measured_height = rich_message(&history[i].reply, 0, 0, pane_width, 0, 0, RICH_BODY, false);
                 history[i].measured_width = pane_width;
                 history[i].measured_lang = lang;
+                history[i].measured_font = font;
             }
             body[i] = (struct TextExtent){.width = pane_width, .height = history[i].measured_height};
         }
-        total += ROLE_HEIGHT + body[i].height + (user ? 2 * PAD_Y : 0) + MESSAGE_GAP;
+        total += role_height + body[i].height + (user ? 2 * PAD_Y : 0) + MESSAGE_GAP;
 #ifdef AGENTICOS_LINUX
         if (!user && chat_branch.revision && chat_branch.outputs[i].total) total += FILE_CHIP_H+FILE_CHIP_GAP;
 #endif
     }
     bool show_preview = incomplete_reply.text.first && !busy && !chat_history_page;
     if (show_preview) {
-        if (incomplete_reply.width != pane_width || incomplete_reply.language != lang) {
+        if (incomplete_reply.width != pane_width || incomplete_reply.language != lang ||
+            incomplete_reply.font != font) {
             incomplete_reply.height = rich_message(&incomplete_reply.text,0,0,pane_width,0,0,RICH_BODY,false);
             incomplete_reply.width = pane_width;
             incomplete_reply.language = lang;
+            incomplete_reply.font = font;
         }
-        total += ROLE_HEIGHT+incomplete_reply.height+MESSAGE_GAP;
-        if (incomplete_reply.truncated) total += ROLE_HEIGHT;
+        total += role_height+incomplete_reply.height+MESSAGE_GAP;
+        if (incomplete_reply.truncated) total += role_height;
     }
     int excess = clamp(total - (bottom - top), 0, total);
     scroll = clamp(scroll, 0, excess);
@@ -1944,10 +2249,13 @@ static void draw_history(int left, int top, int right, int bottom) {
     canvas_viewport(0, 0, left, top, pane_width, bottom - top);
     for (int i = 0; i < count; i++) {
         bool user = history[i].role == 'u';
-        int box_y = y + ROLE_HEIGHT;
+        int box_y = y + role_height;
         int box_h = body[i].height + (user ? 2 * PAD_Y : 0);
         if (y < bottom && box_y + box_h > top) {
             int text_x = left, text_y = box_y;
+#ifdef AGENTICOS_LINUX
+            int message_left = left;
+#endif
             if (user) {
                 int box_w = body[i].width + 2 * PAD_X;
                 int box_x = right - box_w;
@@ -1955,17 +2263,17 @@ static void draw_history(int left, int top, int right, int bottom) {
                 rounded_box(box_x, box_y, box_w, box_h, 12, TINT);
                 text_x = box_x + PAD_X;
                 text_y += PAD_Y;
+#ifdef AGENTICOS_LINUX
+                message_left = box_x;
+#endif
             } else {
                 label(left, y, tr(T_agent), ACCENT, 1, right);
             }
 #ifdef AGENTICOS_LINUX
-            if (trace_links && chat_branch.trace[i] && chat_branch.index[i] && y >= top && y+ROLE_HEIGHT <= bottom) {
-                int role_width = text_width(tr(user ? T_you : T_agent));
-                int trace_x = user ? right-role_width-MESSAGE_ACTION_WIDTH-12 : left+role_width+12;
-                if (trace_x >= left && trace_x+MESSAGE_ACTION_WIDTH <= right) {
-                    chat_branch.trace_hit[i] = (struct ControlRect){trace_x,y,MESSAGE_ACTION_WIDTH,ROLE_HEIGHT};
-                    control_icon_action(chat_branch.trace_hit[i],IC_TOOL_LOG,T_tool_log_message_action,false);
-                }
+            if (trace_links && chat_branch.trace[i] && chat_branch.index[i]) {
+                int first = y > top ? y : top;
+                int last = box_y+box_h < bottom ? box_y+box_h : bottom;
+                chat_branch.trace_region[i] = (struct ControlRect){message_left,first,right-message_left,last-first};
             }
 #endif
             if (user)
@@ -1986,10 +2294,10 @@ static void draw_history(int left, int top, int right, int bottom) {
     }
     if (show_preview) {
         label(left,y,tr(T_reply_preview),DIM,1,right);
-        y += ROLE_HEIGHT;
+        y += role_height;
         if (incomplete_reply.truncated) {
             label(left,y,tr(T_reply_preview_limit),DIM,1,right);
-            y += ROLE_HEIGHT;
+            y += role_height;
         }
         rich_message(&incomplete_reply.text,left,y,pane_width,top,bottom,RICH_BODY,false);
     }
@@ -2006,21 +2314,78 @@ static void draw_history(int left, int top, int right, int bottom) {
     }
 }
 #ifdef AGENTICOS_LINUX
-void linux_status_background(unsigned rgb, uint8_t alpha) {
-    /* begin_edges 已清除上幀的索引。整列直接寫入相同的預乘色與透明度，再繪製圖示。 */
+void linux_status_background(int left,int right,unsigned rgb,uint8_t alpha) {
+    /* 呼叫端已清除待重畫範圍的輪廓索引。 */
+    left = clamp(left,0,width);
+    right = clamp(right,left,width);
     uint32_t tint = blend_color(0, color(rgb), alpha);
     for (unsigned y = 0; y < LINUX_STATUS_HEIGHT; ++y) {
         uint32_t *row = canvas + (size_t)y * display->stride;
-        for (int x = 0; x < width; ++x) row[x] = tint;
+        for (int x = left; x < right; ++x) row[x] = tint;
     }
 }
-static void draw_status_bar(void) {
+static void paint_status_bar(unsigned parts) {
     uint32_t *saved_canvas = canvas;
     drawing_bar = true;
     canvas = display->pixels;
-    linux_status_draw(width);
+    linux_status_draw(width,parts);
     drawing_bar = false;
     canvas = saved_canvas;
+    status_edge_end = edge_count;
+}
+static void draw_status_bar(void) {
+    status_edge_first = edge_count;
+    paint_status_bar(STATUS_ALL);
+}
+
+static unsigned status_bar_updates(void) {
+    unsigned parts = status_dirty;
+    status_dirty = 0;
+    if (!parts || dirty || !desktop_bar_height || window_fullscreen_id() != WIN_NONE ||
+        screen_guard_active() || power_waiting()) return 0;
+    /* 偶爾有局部視窗重繪在狀態列之後加入輪廓，這時重新建立整份索引。 */
+    if (edge_count != status_edge_end) {
+        dirty = true;
+        return 0;
+    }
+    return parts;
+}
+
+static bool status_edge_changes(unsigned x,const struct DamageRegions *areas) {
+    for (unsigned i=0; i<areas->count; ++i) {
+        const struct Region *area = &areas->areas[i];
+        if (x >= area->x && x-area->x < area->w) return true;
+    }
+    return false;
+}
+
+static unsigned status_edge_split(unsigned parts,const struct DamageRegions *areas) {
+    if (parts & STATUS_ALL) return status_edge_first;
+    /* 將待重畫的輪廓移至尾端，保留其他圖示和工作區的輪廓。 */
+    unsigned first = status_edge_first, end = status_edge_end;
+    while (first < end) {
+        if (!status_edge_changes(edges[first].x,areas)) { ++first; continue; }
+        if (status_edge_changes(edges[end-1].x,areas)) { --end; continue; }
+        --end;
+        struct EdgePixel a = edges[first], b = edges[end];
+        uint32_t *a_slot = edge_slot(a.x,a.y,false), *b_slot = edge_slot(b.x,b.y,false);
+        if (a_slot && *a_slot == first+1) *a_slot = end+1;
+        if (b_slot && *b_slot == end+1) *b_slot = first+1;
+        edges[first++] = b;
+        edges[end] = a;
+    }
+    return first;
+}
+
+static void refresh_status_bar(unsigned parts,const struct DamageRegions *areas,unsigned first) {
+    drawing_bar = true;
+    for (unsigned i=0; i<areas->count; ++i) {
+        const struct Region *area = &areas->areas[i];
+        forget_edges(area->x,0,area->x+area->w,LINUX_STATUS_HEIGHT);
+    }
+    drawing_bar = false;
+    edge_count = first;
+    paint_status_bar(parts);
 }
 
 static bool chat_export_visible(void) {
@@ -2240,6 +2605,8 @@ bool thread_options_key(unsigned key,bool down,bool reverse) {
 }
 static void thread_options_frame(const char *text) {
     if (same(text,"ready")) { thread_edit_available = true; return; }
+    if (same(text,"resume-search")) { pending_reply_search_available = true; return; }
+    if (same(text,"reply-queue")) { reply_queue_supported = true; return; }
     if (!strncmp(text,"pins\t",5)) {
         for (const char *id=text+5; *id;) {
             size_t len = strcspn(id,"\t");
@@ -2286,6 +2653,13 @@ static void chat_files_frame(const char *text) {
     memcpy(chat_branch.outputs,chips,sizeof chips);
 }
 static void chat_edit_frame(const char *text) {
+    if (!strncmp(text, "draft-deleted\t", 14)) {
+        if (!conversation_draft_enabled()) return;
+        const char *id = text + 14;
+        if (same(active, id)) draft[0] = composing[0] = saved_draft[0] = 0;
+        conversation_draft_save(id, "");
+        return;
+    }
     if (!strncmp(text,"output-page\t",12)) {
         chat_files_frame(text+12);
         return;
@@ -2340,6 +2714,9 @@ static void chat_edit_frame(const char *text) {
 static const struct ControlRect new_chat_box = {14,NEW_CHAT_Y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
 static const struct ControlRect thread_search_box = {
     14+CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,NEW_CHAT_Y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT,
+};
+static const struct ControlRect thread_pending_box = {
+    14+2*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),NEW_CHAT_Y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT,
 };
 static struct ControlRect thread_page_box(bool next) {
     return (struct ControlRect){SIDE-(next ? 42 : 78),THREAD_LABEL_Y-8,30,32};
@@ -2450,15 +2827,18 @@ static void draw(void) {
     collecting_hints = true;
     control_hint_owner(WIN_NONE);
     input_caret_frame();
-    memset(chat_branch.trace_hit,0,sizeof chat_branch.trace_hit);
+    memset(chat_branch.trace_region,0,sizeof chat_branch.trace_region);
     for (int i=0; i<count; ++i) chat_branch.outputs[i].hit = (struct ControlRect){0};
-    activity_begin(hal.millis(),display_motion_reduced());
+    activity_begin(hal.millis(),display_motion_reduced(),linux_ui_refresh_millihertz());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
     layer_update = (struct LayerUpdate){0};
     layer_blended = false;
     linux_protect_retained_regions();
     gpu_orb=(struct OrbSpec){0};
+    bool desktop_available = !fullscreen && !power_waiting() && !screen_guard_active();
+    bool show_desktop = desktop_available && windows_desktop_showing();
+    wallpaper_prepare(width,height,show_desktop,desktop_available && linux_wallpaper_settings_visible());
     if (fullscreen) {
         height += LINUX_STATUS_HEIGHT;
         if (canvas == desktop_pixels) canvas = display->pixels;
@@ -2474,6 +2854,11 @@ static void draw(void) {
         goto finish_linux;
     }
     if (screen_guard_active()) { screen_guard_draw(width, height); goto finish_linux; }
+    if (show_desktop) {
+        linux_viewport(0,0,0,0,width,height);
+        wallpaper_draw(width,height);
+        goto present;
+    }
 #endif
     if (!advanced && !apps && !console) { home_draw(); goto present; }
 #ifdef AGENTICOS_LINUX
@@ -2496,6 +2881,8 @@ static void draw(void) {
     control_icon_action(new_chat_box,IC_NEW,T_newchat,true);
     label(20,THREAD_LABEL_Y,tr(T_threads),DIM,1,SIDE-84);
     control_icon_action(thread_search_box,IC_SEARCH,T_chat_search_title,false);
+    if (desktop_pending_reply_search())
+        control_icon_action(thread_pending_box,IC_RESTORE,T_chat_pending_title,false);
     if (threads_prev) control_icon_action(thread_page_box(false),IC_BACK,T_previous,false);
     if (threads_next) control_icon_action(thread_page_box(true),IC_FORWARD,T_next,false);
 #else
@@ -2587,10 +2974,31 @@ static void draw(void) {
 #endif
     char progress[192];
     bool resume = resume_available(), latest = chat_history_page && !details;
-    label(status_x, bottom + 4, work_status(progress, sizeof progress), DIM, 1,
-          (resume || latest) ? end - RESUME_WIDTH - 10 : end);
-    if (resume || latest)
-        button(end - RESUME_WIDTH, bottom - 2, RESUME_WIDTH, tr(latest ? T_chat_search_latest : T_resume_reply), false);
+    const char *status = work_status(progress, sizeof progress);
+    int resume_width = RESUME_WIDTH;
+    int status_end = (resume || latest) ? end - RESUME_WIDTH - 10 : end;
+#ifdef AGENTICOS_LINUX
+    struct ReplyControls reply = chat_reply_controls(x,end,bottom);
+    if (reply.resume.w) resume_width = reply.resume.w;
+    if (!latest) status_end = reply.status_end;
+    if (reply.queue.w) {
+        control_icon_action(reply.queue,reply_parked ? IC_BACK : IC_ARCHIVE,
+                            reply_parked ? T_reply_queue_restore : T_reply_queue_park,false);
+        if (reply_parked) status = tr(T_reply_queue_parked);
+    }
+    if (reply.trace.w) control_icon_action(reply.trace,IC_TOOL_LOG,T_reply_tool_history,false);
+    if (draft_save_failed && !busy) status = tr(T_chat_draft_save_failed);
+#endif
+    label(status_x, bottom + 4, status, DIM, 1,status_end);
+    if (resume || latest) {
+#ifdef AGENTICOS_LINUX
+        if (resume && resume_width == REPLY_QUEUE_WIDTH)
+            control_icon_action((struct ControlRect){end-resume_width,bottom-2,resume_width,32},
+                                IC_PLAY,T_resume_reply,false);
+        else
+#endif
+            button(end-resume_width,bottom-2,resume_width,tr(latest ? T_chat_search_latest : T_resume_reply),false);
+    }
 #ifdef AGENTICOS_LINUX
     bool focused = draft_focused && (!busy || reply_instruction_editable()) && !*deleting_id && window_focus() == WIN_NONE;
     control_field(x, bottom + 31, end - x, 99, focused);
@@ -2649,7 +3057,11 @@ static void draw(void) {
     button(end - send_width, y, send_width, tr(*answer_id ? T_stop_reply : T_send), true);
 #endif
 present:
-    if (!advanced && !apps && !console) { home_icon(HOME_SETTINGS); if(mode_menu)home_menu(); }
+    if (!advanced && !apps && !console
+#ifdef AGENTICOS_LINUX
+        && !show_desktop
+#endif
+    ) { home_icon(HOME_SETTINGS); if(mode_menu)home_menu(); }
 #ifdef AGENTICOS_LINUX
     chat_viewport_active = false;
     canvas_viewport(0,0,0,0,0,0);
@@ -2690,6 +3102,7 @@ finish_linux:
         canvas = normal_canvas;
         height -= LINUX_STATUS_HEIGHT;
     } else draw_status_bar();
+    if (layer != browser_layer.pixels) release_browser_layer();
 #endif
     dirty = false;
     moved = true;
@@ -2714,13 +3127,14 @@ static void cursor_overlay(uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH], bool res
 /* 兩種不同輪廓可能有相同的平均色。只有完整重畫且面板會顯示四象限時，
    暫存上一幀可見輪廓；面板既有邏輯像素歷史仍負責一般顏色異動。 */
 struct SavedEdge { uint16_t x,y; uint32_t quad[4]; };
-struct EdgeSnapshot { struct SavedEdge *list; unsigned count; };
-static struct EdgeSnapshot save_edges(struct Region cursor) {
-    struct EdgeSnapshot old={0};
-    if (!edge_count) return old;
-    old.list=malloc((size_t)edge_count*sizeof *old.list);
-    if (!old.list) {old.count=edge_count;return old;}
-    for (unsigned i=0;i<edge_count;i++) {
+struct EdgeSnapshot { struct SavedEdge *list; unsigned count, first; bool status_only; };
+static struct EdgeSnapshot save_edges(struct Region cursor,unsigned first,bool status_only) {
+    struct EdgeSnapshot old={.first=first,.status_only=status_only};
+    unsigned count=edge_count-old.first;
+    if (!count) return old;
+    old.list=malloc((size_t)count*sizeof *old.list);
+    if (!old.list) {old.count=count;return old;}
+    for (unsigned i=old.first;i<edge_count;i++) {
         const struct EdgePixel *e=&edges[i];
         if (linux_edge_visible(i) && !(cursor.w && cursor_covers(e->x,e->y,cursor.x,cursor.y))) {
             struct SavedEdge *p=&old.list[old.count++];
@@ -2737,7 +3151,7 @@ static void add_edge_change(struct DamageRegions *out,const uint32_t *baseline,u
 /* 同一頁重畫時通常依相同順序產生可見輪廓，不必建立配對索引。 */
 static bool compare_ordered_edges(struct EdgeSnapshot old,const uint32_t *baseline,struct DamageRegions *changed) {
     unsigned n=0;
-    for (unsigned i=0;i<edge_count;i++) {
+    for (unsigned i=old.first;i<edge_count;i++) {
         if (!linux_edge_visible(i)) continue;
         const struct EdgePixel *e=&edges[i];
         if (n==old.count || old.list[n].x!=e->x || old.list[n].y!=e->y) return false;
@@ -2754,23 +3168,26 @@ static void compare_edges(struct EdgeSnapshot old,const uint32_t *baseline) {
         linux_surface_edge_damage(&changed);
         return;
     }
-    uint8_t *seen=old.list && old.count && edge_count ? calloc(((size_t)edge_count+7)/8,1) : NULL;
-    if ((old.count && !old.list) || (old.count && edge_count && !seen)) {
-        graphics_add_region(&changed,(struct Region){0,0,width,display->height});
+    unsigned count=edge_count-old.first;
+    uint8_t *seen=old.list && old.count && count ? calloc(((size_t)count+7)/8,1) : NULL;
+    if ((old.count && !old.list) || (old.count && count && !seen)) {
+        unsigned rows=old.status_only ? LINUX_STATUS_HEIGHT : display->height;
+        graphics_add_region(&changed,(struct Region){0,0,width,rows});
     } else {
         for (unsigned i=0;i<old.count;i++) {
             const struct SavedEdge *p=&old.list[i];
             const struct EdgePixel *e=linux_edge_at(p->x,p->y);
             if (e) {
-                unsigned n=(unsigned)(e-edges);
+                unsigned n=(unsigned)(e-edges)-old.first;
                 seen[n/8]|=1u<<(n%8);
                 if (same_pixels(p->quad,e->quad,4)) continue;
             }
             add_edge_change(&changed,baseline,p->x,p->y);
         }
-        for (unsigned i=0;i<edge_count;i++) {
-            if ((!seen || !(seen[i/8] & (1u<<(i%8)))) && linux_edge_visible(i))
-                add_edge_change(&changed,baseline,edges[i].x,edges[i].y);
+        for (unsigned i=0;i<count;i++) {
+            unsigned index=old.first+i;
+            if ((!seen || !(seen[i/8] & (1u<<(i%8)))) && linux_edge_visible(index))
+                add_edge_change(&changed,baseline,edges[index].x,edges[index].y);
         }
     }
     free(seen);
@@ -3056,6 +3473,7 @@ static void submit(void) {
 void desktop_invalidate(void) { dirty = true; }
 char *desktop_editor(void) { return editor(); }
 const char *desktop_conversation_draft(void) { return draft; }
+bool desktop_pending_reply_search(void) { return online && pending_reply_search_available; }
 const char *desktop_quote_target(void) {
     return advanced && !apps && !console && !details && !busy && !recording &&
            !mode_menu && !*deleting_id && *active ? active : NULL;
@@ -3105,12 +3523,32 @@ size_t desktop_reply_live_status(char *out,size_t capacity,bool detailed) {
     return tools == SIZE_MAX ? 0 : (size_t)size+tools;
 }
 bool desktop_reply_selection(char *out,size_t capacity) {
-    if (!*active || !*resume_run) return false;
+    if (!*active || !*resume_run || reply_parked) return false;
     int written = snprintf(out,capacity,"%s\t%s",active,resume_run);
     return written > 0 && (size_t)written < capacity;
 }
 bool desktop_conversation_search_allowed(void) {
-    return advanced && !apps && !console && !details && window_focus() == WIN_NONE;
+    return advanced && !apps && !console && !details && !windows_desktop_showing() &&
+           window_focus() == WIN_NONE;
+}
+bool desktop_chat_trace_at(int x,int y,struct ChatTraceTarget *target) {
+    if (!chat_branch_available()) return false;
+    struct DockWorkspace area = shell_dock_workspace(width,height);
+    for (int i = count-1; i >= 0; --i) {
+        if (!chat_branch.trace[i] || !chat_branch.index[i] ||
+            !control_contains(chat_branch.trace_region[i],x-area.x,y-area.y)) continue;
+        *target = (struct ChatTraceTarget){.message=chat_branch.index[i],.revision=chat_branch.revision};
+        copy(target->thread,sizeof target->thread,active);
+        return true;
+    }
+    return false;
+}
+bool desktop_chat_trace_available(const struct ChatTraceTarget *target) {
+    if (!target->message || !chat_branch_available() || target->revision != chat_branch.revision ||
+        !same(target->thread,active)) return false;
+    for (int i = 0; i < count; ++i)
+        if (chat_branch.index[i] == target->message) return chat_branch.trace[i];
+    return false;
 }
 char *desktop_clipboard_editor(void) {
     enum WinId target = window_focus();
@@ -3127,12 +3565,13 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_REPLY_QUESTION) return reply_question_editor();
     if (target == WIN_TIME) return clock_timer_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
+    if (target == WIN_HARDWARE) return hardware_search_editor();
     if (target == WIN_WIFI) return linux_network_name_editor();
     if (target == WIN_TOOL_LOG) return tool_log_editor();
     if (target == WIN_TERMINAL) return terminal_input_editor();
     if (target == WIN_APPS) return app_opened() ? editor() : app_search_editor();
     if (target == WIN_CONSOLE) return editor();
-    if (target == WIN_NONE && (!busy || reply_instruction_editable()) &&
+    if (target == WIN_NONE && !windows_desktop_showing() && (!busy || reply_instruction_editable()) &&
         (advanced || console || (apps && app_opened())))
         return editor();
     return NULL;
@@ -3144,7 +3583,8 @@ void desktop_clipboard_paste(const char *text) {
     clipboard_append(out, DRAFT, text);
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_TOOL_LOG ||
         window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS ||
-        window_focus() == WIN_CHARACTERS || (window_focus() == WIN_APPS && app_search_editor()))
+        window_focus() == WIN_CHARACTERS || window_focus() == WIN_HARDWARE ||
+        (window_focus() == WIN_APPS && app_search_editor()))
         for (char *p = out; *p; ++p) if (*p == '\n' || *p == '\t') *p = ' ';
     draft_focused = true;
     dirty = true;
@@ -3296,7 +3736,7 @@ void desktop_home_scroll(int x,int y,int lines) {
     dirty=true;
 }
 bool desktop_edit_hit(int x, int y) {
-    if(!advanced && !apps && !console) return false;
+    if (windows_desktop_showing() || (!advanced && !apps && !console)) return false;
     struct DockWorkspace area = shell_dock_workspace(width,height);
     x -= area.x;
     y -= area.y;
@@ -3319,6 +3759,7 @@ void linux_pointer_context(void) {
         return;
     screen_idle_activity(hal.millis());
     if (shell_menu_active()) { shell_menu_close(); return; }
+    if (windows_desktop_showing()) return;
     struct DockWorkspace area = shell_dock_workspace(width,height);
     if (desktop_conversation_search_allowed() &&
         open_thread_options(thread_row_at(pointer_x-area.x,pointer_y-LINUX_STATUS_HEIGHT-area.y,area.h))) return;
@@ -3389,6 +3830,7 @@ void desktop_release_pointer(void){
     linux_remote_pointer_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false);
     shell_menu_close();
     shell_settings_cancel_scroll();
+    shell_dock_drag_cancel();
     windows_cancel_move();
     files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
@@ -3436,6 +3878,7 @@ void linux_relative_pointer(int dx, int dy, bool down) {
     linux_pointer(clamp(pointer_x + dx, 0, width - 1),
                   clamp(pointer_y + dy, 0, height + LINUX_STATUS_HEIGHT - 1), down, true);
 }
+bool linux_pointer_pressed(void) { return held; }
 #endif
 void on_mouse(int dx, int dy, bool pressed) {
     mx = clamp(mx + dx, 0, width - 1);
@@ -3445,8 +3888,9 @@ void on_mouse(int dx, int dy, bool pressed) {
 #endif
     bool click = pressed && !held;
 #ifdef AGENTICOS_LINUX
-    if (power_waiting()) { held = pressed; return; }
+    if (power_waiting()) { shell_dock_drag_cancel(); held = pressed; return; }
     if (screen_guard_active()) {
+        shell_dock_drag_cancel();
         held = pressed;
         if (click) screen_guard_tap(mx, my, width, height);
         return;
@@ -3462,14 +3906,19 @@ void on_mouse(int dx, int dy, bool pressed) {
         dirty=true;return;
     }
 #ifdef AGENTICOS_LINUX
-    if (linux_window_motion(mx, my, pressed, width, height)) {
+    if (linux_window_motion(mx, my, pressed, width, height) ||
+        (click && linux_dock_drag_press(mx,my,width,height))) {
         held = pressed;
         dirty = true;
         return;
     }
 #endif
     held = pressed;
-    if (!advanced && !apps && !console && pressed && !click && touch_y && home_reading()) {
+    if (!advanced && !apps && !console && pressed && !click && touch_y && home_reading()
+#ifdef AGENTICOS_LINUX
+        && !windows_desktop_showing()
+#endif
+    ) {
         response_scroll=clamp(response_scroll+touch_y-my,0,response_scroll_max);
         touch_y=my;
         dirty=true;
@@ -3482,6 +3931,7 @@ void on_mouse(int dx, int dy, bool pressed) {
         dirty = true;
         return;
     }
+    if (windows_desktop_showing()) return;
     if (window_focus() == WIN_NONE) draft_focused = false;
     struct DockWorkspace area = shell_dock_workspace(width,height);
     int local_x = mx-area.x, local_y = my-area.y;
@@ -3582,10 +4032,6 @@ void on_mouse(int dx, int dy, bool pressed) {
                 tool_log_open_outputs(chat_branch.index[i]);
                 return;
             }
-            if (control_contains(chat_branch.trace_hit[i],mx,my)) {
-                tool_log_open_message(chat_branch.index[i]);
-                return;
-            }
         }
     }
     if (chat_history_page && desktop_conversation_search_allowed() && mx >= end - RESUME_WIDTH && mx < end &&
@@ -3594,8 +4040,23 @@ void on_mouse(int dx, int dy, bool pressed) {
         return;
     }
 #endif
-    if (resume_available() && mx >= end - RESUME_WIDTH && mx < end &&
-        my >= height - 182 && my < height - 150) {
+#ifdef AGENTICOS_LINUX
+    struct ReplyControls reply = chat_reply_controls(x,end,height-180);
+    if (reply.message && control_contains(reply.trace,mx,my)) {
+        tool_log_open_message(reply.message);
+        return;
+    }
+    if (!chat_branch.pending && control_contains(reply.queue,mx,my)) {
+        char selection[sizeof active + sizeof resume_run + sizeof "restore\t"];
+        snprintf(selection,sizeof selection,"%s\t%s\t%s",reply_parked ? "restore" : "park",active,resume_run);
+        send_frame(REPLY_RESUME,selection);
+        return;
+    }
+    bool resume_hit = control_contains(reply.resume,mx,my);
+#else
+    bool resume_hit = mx >= end - RESUME_WIDTH && mx < end && my >= height - 182 && my < height - 150;
+#endif
+    if (resume_available() && resume_hit) {
         char selection[sizeof active + sizeof resume_run];
         copy(selection, sizeof selection, active);
         append(selection, sizeof selection, "\t");
@@ -3626,6 +4087,10 @@ void on_mouse(int dx, int dy, bool pressed) {
 #ifdef AGENTICOS_LINUX
         if (control_contains(thread_search_box,mx,my)) {
             linux_open_conversation_search();
+            return;
+        }
+        if (desktop_pending_reply_search() && control_contains(thread_pending_box,mx,my)) {
+            linux_open_pending_reply_search();
             return;
         }
         bool previous = threads_prev && control_contains(thread_page_box(false),mx,my);
@@ -3806,6 +4271,7 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  (window_focus() == WIN_APPS && app_search_editor()) ||
+                 (window_focus() == WIN_HARDWARE && hardware_search_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||
                  (window_focus() == WIN_TIME && clock_timer_editor()) ||
                  (window_focus() == WIN_TERMINAL && terminal_rename_editor()) ||
@@ -3820,6 +4286,10 @@ void on_key(unsigned scan, bool down) {
     }
     if (linux_surface_key(scan, down)) {
         dirty = true;
+        return;
+    }
+    if (windows_desktop_showing()) {
+        if (down && scan == KEY_ESCAPE) windows_desktop_toggle();
         return;
     }
     if (window_focus() == WIN_TEXT_EDITOR) {
@@ -3868,6 +4338,7 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_MEDIA && media_view_editor()) ||
                  (window_focus() == WIN_FILE_PICKER && file_picker_editor()) ||
                  (window_focus() == WIN_MONITOR && monitor_search_editor()) ||
+                 (window_focus() == WIN_HARDWARE && hardware_search_editor()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_TOOL_LOG && tool_log_editor()) ||
                  (window_focus() == WIN_APPS && app_search_editor()) ||
@@ -4101,7 +4572,7 @@ void on_frame(char type, const char *text) {
         break;
     case 'm':
         provider_ready = *text != 0;
-        linux_usage_resync();
+        linux_usage_model_frame(text);
         break;
 #endif
     case 'H':
@@ -4110,6 +4581,8 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
         memory_view_reset();
         thread_edit_available = false;
+        pending_reply_search_available = false;
+        reply_queue_supported = false;
         chat_branch.revision = chat_branch.pending = 0;
         chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
@@ -4122,6 +4595,7 @@ void on_frame(char type, const char *text) {
         reply_instruction_pending[0] = 0;
         reply_instruction_ready = preserve_reply_draft = false;
         resume_run[0] = 0;
+        reply_parked = false;
         tool_activity[0] = 0;
         send_frame(REPLY_INSTRUCTION,"enable");
         set_status("ready");
@@ -4184,6 +4658,9 @@ void on_frame(char type, const char *text) {
                 reply_instruction_ready = true;
                 if (flag[1] == '1') {
                     draft[0] = composing[0] = 0;
+#ifdef AGENTICOS_LINUX
+                    save_conversation_draft();
+#endif
                     preserve_reply_draft = true;
                 }
             }
@@ -4191,20 +4668,32 @@ void on_frame(char type, const char *text) {
                    same(id,reply_instruction_pending)) {
             reply_instruction_pending[0] = 0;
             draft[0] = composing[0] = 0;
+#ifdef AGENTICOS_LINUX
+            save_conversation_draft();
+#endif
         }
         break;
     }
     case REPLY_RESUME: {
         if (!*text) {
             resume_run[0] = 0;
+            reply_parked = false;
             clear_reply_preview();
             break;
         }
         size_t i = 0;
         while (active[i] && active[i] == text[i])
             i++;
-        if (*active && !active[i] && text[i] == '\t' && length(text+i+1) == sizeof resume_run-1)
-            copy(resume_run, sizeof resume_run, text+i+1);
+        if (*active && !active[i] && text[i] == '\t') {
+            const char *run = text+i+1;
+            const size_t size = sizeof resume_run-1, received = length(run);
+            bool parked = received == size+sizeof "\tparked"-1 && same(run+size,"\tparked");
+            if (received == size || parked) {
+                memcpy(resume_run,run,size);
+                resume_run[size] = 0;
+                reply_parked = parked;
+            }
+        }
         break;
     }
     case REPLY_PREVIEW: {
@@ -4238,9 +4727,19 @@ void on_frame(char type, const char *text) {
         }
         break;
     case 'C':
+#ifdef AGENTICOS_LINUX
+        if (conversation_draft_enabled() && strcmp(active, text)) {
+            save_conversation_draft();
+            conversation_draft_load(text, draft, sizeof draft);
+            memcpy(saved_draft, draft, strlen(draft) + 1);
+            composing[0] = 0;
+            candidates();
+        }
+#endif
         copy(active, sizeof active, text);
         chat_history_page = false;
         resume_run[0] = 0;
+        reply_parked = false;
         clear_reply_preview();
 #ifdef AGENTICOS_LINUX
         chat_branch.revision = 0;
@@ -4292,7 +4791,13 @@ void on_frame(char type, const char *text) {
         stream = false;
         break;
     case 'K':
+#ifdef AGENTICOS_LINUX
+        if (conversation_draft_enabled() && same(text, "navigation")) break;
+#endif
         if (!preserve_reply_draft) draft[0] = composing[0] = 0;
+#ifdef AGENTICOS_LINUX
+        save_conversation_draft();
+#endif
         preserve_reply_draft = false;
         break;
     case 'V':
@@ -4318,6 +4823,7 @@ static void present_screen(void) {
         clear_temporary();dirty=true;
     }
 #ifdef AGENTICOS_LINUX
+    conversation_draft_tick(now);
     screenshot_tick(now);
     if (chat_export.waiting && now-chat_export.sent >= CONVERSATION_EXPORT_WAIT) {
         chat_export.waiting = false;
@@ -4334,44 +4840,62 @@ static void present_screen(void) {
         chat_branch.revision = 0;
         set_status("chat_branch_unconfirmed");
     }
-    if(!linux_screen_awake()){ color_meter_cancel(false); return; }
+    if(!linux_screen_awake()){ release_browser_layer(); color_meter_cancel(false); return; }
     if (power_waiting()) { screenshot_cancel(); color_meter_cancel(false); power_poll(); }
     else {
         screen_guard_poll(now);
         linux_status_poll();
         screen_idle_poll(now,recording || screen_guard_authorizing() || screenshot_pending() ||
                          (!screen_guard_active() && media_view_keep_screen_awake()));
-        if (!linux_screen_awake()) { color_meter_cancel(false); return; }
+        if (!linux_screen_awake()) { release_browser_layer(); color_meter_cancel(false); return; }
     }
     if (screen_guard_active()) color_meter_cancel(false);
+    unsigned refresh = linux_ui_refresh_millihertz();
+    if (desktop_refresh != refresh) {
+        desktop_refresh = refresh;
+        desktop_frame_at = 0;
+        orb_at = 0;
+    }
+    if (now < desktop_frame_at) {
+        screenshot_record_frame(now,width,height+LINUX_STATUS_HEIGHT,false);
+        startup_apps_poll();
+        return;
+    }
     color_meter_prepare(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
     terminal_flush_repaint();
     bool caret_changed = input_caret_tick(now);
-    bool animation_only=false;
+    bool orb_changed=false;
 #endif
     if(home_animating() && now>=orb_at) {
-        /* 對齊單調時鐘的 30 Hz 格點，逾時直接畫目前的影格。 */
         orb_sample=now;
-        orb_at=((now*30/1000+1)*1000+29)/30;
-        envelope=(envelope+(recording?mic_level:0)*2)/3;
 #ifdef AGENTICOS_LINUX
-        if(home_dark() && !dirty && !moved && gpu_orb.span && linux_orb_available(home_ribbon()) &&
+        orb_at=display_next_frame(now,refresh);
+        if (now >= orb_level_at) {
+            envelope=(envelope+(recording?mic_level:0)*2)/3;
+            orb_level_at=display_next_frame(now,30000);
+        }
+        if(home_dark() && !dirty && gpu_orb.span && linux_orb_available(home_ribbon()) &&
            !(home_ribbon() && recording && home_reading())) {
             update_gpu_glow();
-            animation_only=true;
+            orb_changed=true;
         } else
+#else
+        orb_at=((now*30/1000+1)*1000+29)/30;
+        envelope=(envelope+(recording?mic_level:0)*2)/3;
 #endif
             dirty=true;
     }
 #ifdef AGENTICOS_LINUX
+    unsigned bar_parts = status_bar_updates();
+    struct DamageRegions bar_areas = bar_parts ? shell_bar_regions(width,bar_parts) : (struct DamageRegions){0};
+    bool redraw_bar = bar_areas.count != 0;
     uint32_t *activity_surface = desktop_bar_height ? desktop_pixels : display->pixels;
     bool activity_changed = !dirty && activity_animate(activity_surface, display->stride, now);
     bool image_changed = layer_refresh_pending || retained_damage.count;
-    if (image_changed) animation_only = false;
-    bool local_overlays = !dirty && !animation_only && (moved || caret_changed || image_changed);
-    bool activity_only = activity_changed && !moved && !caret_changed && !animation_only;
-    if (activity_changed || caret_changed) animation_only = false;
-    bool changed = dirty || moved || animation_only || activity_changed || caret_changed || image_changed;
+    bool local_overlays = !dirty && (moved || caret_changed || image_changed || redraw_bar ||
+                                   (orb_changed && activity_changed));
+    bool activity_only = activity_changed && !local_overlays;
+    bool changed = dirty || moved || orb_changed || activity_changed || caret_changed || image_changed || redraw_bar;
     bool drawing=dirty;
     bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
     bool draw_pointer=pointer_visible && !capture && !color_meter_selecting() &&
@@ -4380,18 +4904,24 @@ static void present_screen(void) {
     static struct Region last_pointer;
     struct Region pointer=draw_pointer ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
                                          : (struct Region){0};
-    const uint32_t *baseline=(drawing || moved) ? linux_surface_edge_baseline() : NULL;
+    const uint32_t *baseline=(drawing || moved || redraw_bar) ? linux_surface_edge_baseline() : NULL;
     struct EdgeSnapshot old={0};
-    if (baseline && drawing) old=save_edges(last_pointer);
+    unsigned first_edge = redraw_bar ? status_edge_split(bar_parts,&bar_areas) : 0;
+    if (baseline && (drawing || redraw_bar)) old=save_edges(last_pointer,first_edge,redraw_bar);
 #endif
     if (dirty)
         draw();
 #ifdef AGENTICOS_LINUX
+    if (redraw_bar) {
+        refresh_status_bar(bar_parts,&bar_areas,first_edge);
+        for (unsigned i=0; i<bar_areas.count; ++i) graphics_add_region(&retained_damage,bar_areas.areas[i]);
+    }
     if (changed) {
+        desktop_frame_at = display_next_frame(now,refresh);
         uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH];
         if (baseline && !drawing && moved) cursor_edge_changes(last_pointer,pointer,baseline);
         if (draw_pointer) cursor_overlay(saved, false);
-        if (baseline && drawing) compare_edges(old,baseline);
+        if (baseline && (drawing || redraw_bar)) compare_edges(old,baseline);
         if (local_overlays) {
             struct DamageRegions source = retained_damage;
             if (activity_changed) {
@@ -4411,9 +4941,9 @@ static void present_screen(void) {
                 area.y += desktop_bar_height;
                 graphics_add_region(&source, area);
             }
-            linux_surface_changed(&source);
+            linux_surface_changed(&source,orb_changed);
         } else if (!(activity_only && linux_surface_activity_frame())) {
-            linux_surface_frame(animation_only);
+            linux_surface_frame(orb_changed);
         }
         if (draw_pointer) cursor_overlay(saved, true);
         last_pointer = pointer;
@@ -4427,13 +4957,20 @@ static void present_screen(void) {
             power_frame_presented();
         }
     }
+    screenshot_record_frame(now,width,height+LINUX_STATUS_HEIGHT,changed);
 #else
     if (moved) cursor();
 #endif
     if (!announced) {
         send_frame('^', "desktop-ready");
         announced = true;
+#ifdef AGENTICOS_LINUX
+        startup_apps_desktop_ready();
+#endif
     }
+#ifdef AGENTICOS_LINUX
+    startup_apps_poll();
+#endif
 }
 void desktop(Display *screen) {
     hal.init();

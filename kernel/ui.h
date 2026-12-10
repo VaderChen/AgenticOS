@@ -21,6 +21,7 @@ void label(int x, int y, const char *s, uint32_t color, int scale, int right);
 #ifdef AGENTICOS_LINUX
 int text_width(const char *s);
 void row_label(int x, int y, int w, int h, const char *s, uint32_t color, int scale, bool centered);
+void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool centered);
 int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t color,
                    size_t start,size_t end,int *first_row);
 #endif
@@ -49,6 +50,7 @@ void app_frame(char kind, const char *text);
 void app_catalog(void);
 void app_open_id(const char *id);
 void app_pin_selected(void);
+void app_move_dock_selected(int direction);
 void app_pick_import(void);
 void app_language_changed(void);
 bool app_opened(void);

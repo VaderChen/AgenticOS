@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <sys/ioctl.h>
 #include <time.h>
+#include <stdarg.h>
 static int test_ioctl(int fd, unsigned long request, ...);
 static FILE *test_fopen(const char *path, const char *mode);
 static int test_clock(clockid_t id, struct timespec *time);
@@ -33,17 +34,21 @@ enum { W = 960, H = 600 };
 static uint32_t *source;
 static uint32_t result[W * H];
 static bool gpu_online = true, tile_service = true;
-static bool filter_service, ribbon_service, warmth_service;
+static bool filter_service, ribbon_service, warmth_service, packed_service;
 static enum DisplayColorFilter filter_mode;
 static unsigned warmth_level;
 static unsigned shown_bar = LINUX_STATUS_HEIGHT;
+static struct OrbSpec shown_orb;
 static bool batch_service;
 static unsigned batch_calls;
 static uint32_t batch_result[GFX_DAMAGE_MAX_REGIONS][128];
 static unsigned calls, fail_on_call, desktop_ready;
+static struct GraphicsTransfer mock_transfer;
 static atomic_uint pans;
 static unsigned clock_reads;
 static bool allow_blank;
+static struct fb_var_screeninfo reported_mode;
+static const char *reported_mode_name, *reported_mdss_fps;
 static unsigned transfer_releases;
 static _Thread_local bool simulate_panel_wait;
 static _Thread_local unsigned simulated_seconds;
@@ -82,15 +87,35 @@ static int test_cond_wait(pthread_cond_t *cond, pthread_mutex_t *lock) {
 static int test_ioctl(int fd, unsigned long request, ...) {
   (void)fd;
   if (request == FBIOBLANK) return allow_blank ? 0 : -1;
+  if (request == FBIOGET_VSCREENINFO) {
+    va_list args;
+    va_start(args,request);
+    *va_arg(args,struct fb_var_screeninfo *) = reported_mode;
+    va_end(args);
+    return 0;
+  }
   assert(request == FBIOPAN_DISPLAY);
   atomic_fetch_add(&pans, 1);
   return 0;
 }
 static FILE *test_fopen(const char *path, const char *mode) {
-  assert(!strcmp(path, "/sys/class/graphics/fb0/blank") && !strcmp(mode, "w"));
-  return NULL;
+  const char *value = NULL;
+  if (!strcmp(path,"/sys/class/graphics/fb0/mode")) value = reported_mode_name;
+  else if (!strcmp(path,"/sys/class/graphics/fb0/dynamic_fps")) value = reported_mdss_fps;
+  else {
+    assert(!strcmp(path, "/sys/class/graphics/fb0/blank") && !strcmp(mode, "w"));
+    return NULL;
+  }
+  assert(!strcmp(mode,"r"));
+  return value ? fmemopen((void *)value,strlen(value),"r") : NULL;
 }
 void webview_desktop_ready(void) { desktop_ready++; }
+const uint32_t *graphics_scale_rgb32(const void *source,size_t stride,unsigned sw,unsigned sh,
+                                     unsigned dw,unsigned dh,struct PixelFormat format) {
+  (void)source; (void)stride; (void)sw; (void)sh; (void)dw; (void)dh; (void)format;
+  assert(false && "畫面送出測試未啟用放大鏡");
+  return NULL;
+}
 void browser_screen_changed(bool awake) { (void)awake; }
 void desktop_invalidate(void) {}
 void vnc_share_close(void) {}
@@ -108,7 +133,7 @@ void graphics_release_transfer(void) { transfer_releases++; }
 void linux_font_release_bitmaps(void) {}
 void notification_banner_clear(void) {}
 void screen_idle_woke(uint64_t now) { (void)now; }
-void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
+void linux_orb_frame(struct OrbSpec *orb) { *orb = shown_orb; }
 unsigned linux_desktop_bar_height(void) { return shown_bar; }
 const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revision) {
   *count = *rgba = 0;
@@ -117,7 +142,12 @@ const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revi
 }
 struct LayerUpdate linux_layer_update(void) { return (struct LayerUpdate){0}; }
 const struct EdgePixel *linux_edges(unsigned *count) { *count = 0; return NULL; }
-const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) { (void)x; (void)y; return NULL; }
+bool linux_visit_edge_rect(unsigned x,unsigned y,unsigned right,unsigned bottom,
+                           EdgeVisitor visit,void *context) {
+  (void)x; (void)y; (void)right; (void)bottom; (void)visit; (void)context;
+  assert(false);
+  return true;
+}
 bool linux_edge_visible(unsigned index) { (void)index; return false; }
 void linux_edge_colors(const struct EdgePixel *edge, uint32_t rgb[4]) { (void)edge; (void)rgb; assert(false); }
 uint32_t linux_resolve_pixel(unsigned x, unsigned y, uint32_t color) {
@@ -128,9 +158,11 @@ const char *graphics_device(void) { return gpu_online ? "測試繪圖服務" : N
 enum GraphicsState graphics_state(void) { return gpu_online ? GFX_STATE_VULKAN : GFX_STATE_SOFTWARE; }
 enum GraphicsDeviceKind graphics_device_kind(void) { return gpu_online ? GFX_DEVICE_VIRTUAL : GFX_DEVICE_UNKNOWN; }
 bool graphics_supports_tiles(void) { return tile_service; }
+bool graphics_supports_packed_output(void) { return packed_service; }
 bool graphics_supports_color_filters(void) { return filter_service; }
 bool graphics_supports_warmth(void) { return warmth_service; }
 bool graphics_supports_voice_ribbon(void) { return ribbon_service; }
+struct GraphicsTransfer graphics_transfer_totals(void) { return mock_transfer; }
 uint32_t display_output_colors(void) { return graphics_color_flags(filter_mode,warmth_level); }
 
 static uint32_t test_rgb(unsigned x,unsigned y,uint32_t flags) {
@@ -140,7 +172,9 @@ static uint32_t test_rgb(unsigned x,unsigned y,uint32_t flags) {
   case 180: sx=W-1-x; sy=H-1-y; break;
   case 270: sx=W-1-y; sy=x; break;
   }
-  return graphics_adjust_rgb(source[sy * W + sx],flags);
+  uint32_t rgb = source[sy * W + sx];
+  if (shown_orb.span && rgb == GFX_ORB_PIXEL) rgb = shown_orb.tick & 0xffffffu;
+  return graphics_adjust_rgb(rgb,flags);
 }
 
 static uint32_t expect_color(unsigned x,unsigned y,bool gpu,uint32_t flags) {
@@ -162,12 +196,28 @@ static uint32_t worker_color(const struct FrameSpec *f,unsigned x,unsigned y) {
   }
   return pixel ^ (unsigned)!display_output_colors();
 }
+static void worker_tile(const struct FrameSpec *f, struct Region area, uint32_t *result) {
+  unsigned bytes = graphics_output_pixel_bytes(f->layer_rgba);
+  unsigned expected = packed_service && worker_adjusts_colors(display_output_colors()) ?
+                      var.bits_per_pixel / 8 : sizeof(uint32_t);
+  assert(bytes == expected);
+  uint8_t *dest = (uint8_t *)result;
+  for (unsigned y = 0; y < area.h; ++y) {
+    for (unsigned x = 0; x < area.w; ++x) {
+      uint32_t color = worker_color(f,area.x+x,area.y+y);
+      for (unsigned byte = 0; byte < bytes; ++byte) *dest++ = color >> (8 * byte);
+    }
+  }
+}
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
-                              const struct LayerRow *rows, const uint32_t *pixels[]) {
+                              const struct LayerRow *rows, const uint32_t *pixels[],
+                              GraphicsEdgeWriter edges, bool applied[]) {
+  assert(!edges && applied);
   if (!batch_service) return 0;
   assert(gpu_online && src == source && !layer && !rows && f->dw == var.xres && count >= 2 && count <= 3);
   ++batch_calls;
+  ++mock_transfer.requests;
   if (count == 3) {
     assert(areas[1].w * areas[1].h > sizeof batch_result[0] / sizeof *batch_result[0]);
     struct Region large = areas[1];
@@ -177,9 +227,9 @@ unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, u
   for (unsigned i = 0; i < 2; ++i) {
     const struct Region *area = &areas[i];
     assert(area->w * area->h <= sizeof batch_result[i] / sizeof *batch_result[i]);
-    for (unsigned y = 0; y < area->h; ++y)
-      for (unsigned x = 0; x < area->w; ++x)
-        batch_result[i][y * area->w + x] = worker_color(f,area->x+x,area->y+y);
+    worker_tile(f, *area, batch_result[i]);
+    mock_transfer.input_bytes += area->w * area->h * sizeof(uint32_t);
+    mock_transfer.output_bytes += area->w * area->h * graphics_output_pixel_bytes(f->layer_rgba);
     pixels[i] = batch_result[i];
   }
   return 2;
@@ -192,9 +242,10 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
     gpu_online = false;
     return NULL;
   }
-  for (unsigned y = 0; y < f->h; y++)
-    for (unsigned x = 0; x < f->w; x++)
-      result[y * f->w + x] = worker_color(f,f->x+x,f->y+y);
+  worker_tile(f, (struct Region){f->x,f->y,f->w,f->h}, result);
+  ++mock_transfer.requests;
+  mock_transfer.input_bytes += f->sw * f->sh * sizeof(uint32_t);
+  mock_transfer.output_bytes += f->w * f->h * graphics_output_pixel_bytes(f->layer_rgba);
   return result;
 }
 const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
@@ -239,10 +290,20 @@ static void show(unsigned expected_pans, const char *renderer, unsigned async_pa
   assert(dup2(fileno(log), STDERR_FILENO) == STDERR_FILENO);
   clock_reads = 0;
   uint64_t previous_submit = linux_display_info().last_submit_us;
+  struct DisplayFrameWork previous_work = linux_display_info().last_work;
+  struct GraphicsTransfer previous_transfer = mock_transfer;
   linux_surface_frame(false);
   struct DisplayInfo info = linux_display_info();
-  if (expected_pans) assert(info.last_submit_us != UINT64_MAX);
-  else assert(info.last_submit_us == previous_submit);
+  if (expected_pans) {
+    assert(info.last_submit_us != UINT64_MAX && info.last_work.regions && info.last_work.pixels);
+    assert(info.last_work.vulkan.requests == mock_transfer.requests - previous_transfer.requests);
+    assert(info.last_work.vulkan.input_bytes == mock_transfer.input_bytes - previous_transfer.input_bytes);
+    assert(info.last_work.vulkan.output_bytes == mock_transfer.output_bytes - previous_transfer.output_bytes);
+  } else {
+    assert(info.last_submit_us == previous_submit && info.last_work.regions == previous_work.regions);
+    assert(info.last_work.pixels == previous_work.pixels &&
+           info.last_work.vulkan.requests == previous_work.vulkan.requests);
+  }
   if (waited) assert(info.last_submit_us >= 1000000);
   if (renderer) {
     assert(info.last_frame == (gpu_online ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME));
@@ -331,21 +392,55 @@ static void packed_panel(unsigned bytes) {
     }
     blit_region(&region, pixels, bytes);
     assert(!memcmp(actual, reference, sizeof actual));
+    uint32_t packed[3 * 35];
+    memset(actual, 0xa5, sizeof actual);
+    graphics_store_panel_pixels((uint8_t *)packed, pixels, region.w * region.h, bytes);
+    region.layer_rgba = bytes << GFX_OUTPUT_PACK_SHIFT;
+    blit_region(&region, packed, bytes);
+    assert(!memcmp(actual, reference, sizeof actual));
+    region.layer_rgba = 0;
   }
 }
-static void large_panel(bool contiguous) {
+static void packed_rgb24_boundaries(void) {
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  assert(page >= 4096 && page <= 65536);
+  uint8_t *source = mmap(NULL,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  uint8_t *output = mmap(NULL,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(source != MAP_FAILED && output != MAP_FAILED);
+  assert(!mprotect(source+page,page,PROT_NONE) && !mprotect(output+page,page,PROT_NONE));
+  // 每次讓輸入與輸出緊鄰不可存取的頁面，涵蓋向量邊界與未對齊尾端。
+  for (size_t count = 0; count <= 65; ++count) {
+    uint32_t *colors = (uint32_t *)(source+page-count*4);
+    uint8_t *bytes = output+page-count*3;
+    for (size_t i = 0; i < count; ++i) colors[i] = 0xfedcab89u + i*0x5d5d5d5du;
+    memset(bytes-16,0xa5,count*3+16);
+    graphics_store_panel_pixels(bytes,colors,count,3);
+    for (size_t i = 0; i < count; ++i)
+      for (unsigned c = 0; c < 3; ++c) assert(bytes[3*i+c] == (uint8_t)(colors[i] >> (8*c)));
+    for (unsigned i = 0; i < 16; ++i) assert((bytes-16)[i] == 0xa5);
+  }
+  assert(!munmap(source,2*page) && !munmap(output,2*page));
+  puts("24 位元輸出在保護頁前核對 66 種像素長度，無越界讀寫。");
+}
+static void large_panel(bool contiguous, unsigned size) {
   struct FrameSpec region = {.sw=1107, .sh=1093, .dw=1107, .dh=1093,
                              .x=5, .y=9, .w=1089, .h=1007};
+  if (size < 4) {
+    region.layer_rgba = size << GFX_OUTPUT_PACK_SHIFT;
+    region.sh *= 2;
+    region.dh *= 2;
+    region.h *= 2;
+  }
   if (contiguous) {
     region.x = 0;
     region.w = region.dw;
   }
-  size_t count = (size_t)region.w * region.h;
-  uint32_t *pixels = malloc(count * sizeof *pixels);
+  size_t row_bytes = (size_t)region.w * size;
+  uint8_t *pixels = malloc(row_bytes * region.h);
   var.xoffset = contiguous ? 0 : 2;
   var.yoffset = 1;
   angle = 0;
-  fix.line_length = (region.dw + (contiguous ? 0 : 4)) * 4;
+  fix.line_length = (region.dw + (contiguous ? 0 : 4)) * size;
   size_t bytes = (region.dh + var.yoffset) * fix.line_length;
   panel = malloc(bytes);
   uint8_t *expected_panel = malloc(bytes);
@@ -356,13 +451,13 @@ static void large_panel(bool contiguous) {
     available_cpus = cpus[k];
     memset(panel, 0xa5, bytes);
     memset(expected_panel, 0xa5, bytes);
-    for (size_t i = 0; i < count; i++) pixels[i] = i * 661u + k;
+    for (size_t i = 0; i < row_bytes * region.h; ++i) pixels[i] = i * 661u + k;
     for (unsigned y = 0; y < region.h; y++)
       memcpy(expected_panel + (size_t)(var.yoffset + region.y + y) * fix.line_length +
-             (var.xoffset + region.x) * 4, pixels + (size_t)y * region.w, region.w * 4);
+             (var.xoffset + region.x) * size, pixels + (size_t)y * row_bytes, row_bytes);
     unsigned before = copies_submitted;
-    blit_region(&region, pixels, 4);
-    memset(pixels, 0, count * sizeof *pixels);
+    blit_region(&region, (const uint32_t *)pixels, size);
+    memset(pixels, 0, row_bytes * region.h);
     assert(!memcmp(panel, expected_panel, bytes));
     assert(copies_submitted - before == (unsigned)(available_cpus > 1));
     assert(!present_pending && !pending_rows.source);
@@ -384,6 +479,34 @@ static void check_refresh(void) {
   mode.xres = 0;
   assert(framebuffer_refresh_millihertz(&mode) == 0);
   assert(linux_display_info().last_submit_us == UINT64_MAX);
+  assert(linux_ui_refresh_millihertz() == DISPLAY_FALLBACK_MILLIHERTZ);
+  var = (struct fb_var_screeninfo){.xres=1280,.yres=800};
+  reported_mode = var;
+  reported_mode_name = "U:1280x800p-120\n";
+  poll_display_refresh(50);
+  assert(linux_display_info().refresh_millihertz == 120000);
+  assert(linux_ui_refresh_millihertz() == 120000);
+  assert(framebuffer_mode_refresh("U:1280x801p-120\n",1280,800) == 0);
+  assert(framebuffer_mode_refresh("U:1280x800p-1001\n",1280,800) == 0);
+  assert(framebuffer_mode_refresh("U:1280x800p-120\nU:1280x800p-60\n",1280,800) == 0);
+  reported_mode = (struct fb_var_screeninfo){.xres=1280,.yres=800,.left_margin=80,.right_margin=120,
+    .hsync_len=120,.upper_margin=16,.lower_margin=12,.vsync_len=7,.pixclock=12500};
+  poll_display_refresh(100);
+  assert(linux_ui_refresh_millihertz() == 120000);
+  poll_display_refresh(2050);
+  assert(linux_display_info().refresh_millihertz == 59880 && linux_ui_refresh_millihertz() == 59880);
+  strcpy(fix.id,"mdssfb_80000");
+  reported_mdss_fps = "60\n";
+  poll_display_refresh(4050);
+  assert(linux_display_info().refresh_millihertz == 60000 && linux_ui_refresh_millihertz() == 60000);
+  reported_mdss_fps = "0\n";
+  poll_display_refresh(6050);
+  assert(linux_display_info().refresh_millihertz == 59880);
+  reported_mode = var;
+  reported_mode_name = NULL;
+  memset(fix.id,0,sizeof fix.id);
+  poll_display_refresh(8050);
+  assert(!linux_display_info().refresh_millihertz && linux_ui_refresh_millihertz() == 60000);
 }
 
 int main(int argc, char **argv) {
@@ -399,6 +522,7 @@ int main(int argc, char **argv) {
   angle = atoi(argv[2]);
   assert((angle == 0 || angle == 90 || angle == 180 || angle == 270) &&
          (var.bits_per_pixel == 16 || var.bits_per_pixel == 24 || var.bits_per_pixel == 32));
+  packed_service = var.bits_per_pixel < 32;
   var.xres = angle % 180 ? H : W; var.yres = angle % 180 ? W : H;
   var.xoffset = 2; var.yoffset = 1;
   var.red = (struct fb_bitfield){16, 8, 0};
@@ -414,6 +538,7 @@ int main(int argc, char **argv) {
   assert(panel && map_x && map_y);
   memset(panel, 0xa5, bytes);
   screen.width = screen.stride = W; screen.height = H;
+  panel_w = W; panel_h = H;
   assert(allocate_desktop_frame());
   source = screen.pixels;
   for (unsigned x = 0; x < var.xres; x++) map_x[x] = (angle == 90 || angle == 180) ? var.xres - 1 - x : x;
@@ -439,6 +564,15 @@ int main(int argc, char **argv) {
     return 0;
   }
   show(1, "vulkan", 0); assert(calls == 1);
+  char display_line[640], work_suffix[160];
+  struct DisplayFrameWork full_work = linux_display_info().last_work;
+  assert(full_work.regions == 1 && full_work.pixels == (uint64_t)W * H);
+  snprintf(work_suffix,sizeof work_suffix,"\t1\t%u\t1\t%u\t%u\n",W*H,W*H*4,
+           W*H*(var.bits_per_pixel/8));
+  assert(display_info_line(display_line,sizeof display_line,4) && !strncmp(display_line,"v4\t",3));
+  assert(strlen(display_line) > strlen(work_suffix) &&
+         !strcmp(display_line+strlen(display_line)-strlen(work_suffix),work_suffix));
+  assert(display_info_line(display_line,sizeof display_line,3) && !strstr(display_line,work_suffix));
   sharing = true;
   show(0, NULL, 0); assert(calls == 0);
   assert(shared_damage.count == 0);
@@ -448,22 +582,28 @@ int main(int argc, char **argv) {
   fputs("下一幀模擬前次面板提交等待 1000 ms，以驗證計時區間。\n", stderr);
   change_apart(0x3ab6cc); show(1, "vulkan", 1); assert(calls > 1);
   assert(shared_damage.count == 2);
+  assert(linux_display_info().last_work.regions == 2);
   assert_shared_pixels();
   batch_service = true;
   change_apart(0x3bc6dc); show(1, "vulkan", 1); assert(batch_calls == 1 && calls == 0);
+  assert(linux_display_info().last_work.vulkan.requests == 1);
   change_mixed(0x97b8cb); show(1, "vulkan", 1); assert(batch_calls == 2 && calls == 1);
   fail_on_call = 1;
   change_mixed(0x14a8cd);
   show(1, "vulkan_then_software", 0); assert(batch_calls == 3 && calls == 1 && !gpu_online);
   assert(shared_damage.count == 1 && shared_damage.areas[0].w == var.xres &&
          shared_damage.areas[0].h == var.yres);
+  assert(linux_display_info().last_work.pixels == (uint64_t)var.xres * var.yres);
+  assert(linux_display_info().last_work.vulkan.requests == 1);
   batch_service = false;
   gpu_online = true;
   fail_on_call = 0;
   show(1, "vulkan", 1); assert(calls == 1);
   tile_service = false;
+  packed_service = false;
   change_apart(0xf46285); show(1, "vulkan", 1); assert(calls == 1);
   tile_service = true;
+  packed_service = var.bits_per_pixel < 32;
   fail_on_call = 2;
   change_apart(0xa8c382); show(1, "vulkan_then_software", 0); assert(calls == 2 && !gpu_online);
   change_apart(0x387e11); show(1, "software", 0); assert(calls == 0);
@@ -489,7 +629,7 @@ int main(int argc, char **argv) {
   shown_bar = LINUX_STATUS_HEIGHT;
   show(1, NULL, 0); assert(calls == 1 && previous.bar == LINUX_STATUS_HEIGHT);
   uint32_t *content = source + LINUX_STATUS_HEIGHT * W;
-  activity_begin(0,false);
+  activity_begin(0,false,linux_ui_refresh_millihertz());
   activity_place(content, W, 30, 40, 0, 0, W, H - LINUX_STATUS_HEIGHT, 0x176ae0);
   activity_finish(content, W);
   show(1, NULL, 0);
@@ -509,6 +649,7 @@ int main(int argc, char **argv) {
   assert(linux_surface_activity_frame());
   assert(clock_reads == 2 && linux_display_info().last_frame == DISPLAY_SOFTWARE_FRAME);
   assert(linux_display_info().last_submit_us != UINT64_MAX);
+  assert(linux_display_info().last_work.pixels && !linux_display_info().last_work.vulkan.requests);
   assert(shared_damage.count == 1 && shared_damage.areas[0].w < var.xres);
   assert_shared_pixels();
   magnifier_toggle();
@@ -601,17 +742,35 @@ int main(int argc, char **argv) {
   filter_mode = COLOR_FILTER_OFF;
   show(1,NULL,0);
   assert(calls == 1);
+  shown_orb = (struct OrbSpec){.cx=W/2,.cy=H/2,.span=42,.tick=0x173849};
+  unsigned radius=shown_orb.span*92/240;
+  for (unsigned y=shown_orb.cy-radius;y<=shown_orb.cy+radius;y++)
+    for (unsigned x=shown_orb.cx-shown_orb.span;x<=shown_orb.cx+shown_orb.span;x++)
+      source[y*W+x]=GFX_ORB_PIXEL;
+  force_present=true;
+  show(1,NULL,0);
+  unsigned before=atomic_load(&pans);
+  shown_orb.tick=0x44a5a2;
+  source[47*W+5]=0x44cc11u;
+  struct DamageRegions overlay={.count=1,.areas={{5,47,1,1}}};
+  calls=0;
+  linux_surface_changed(&overlay,true);
+  wait_for_panel();
+  assert(atomic_load(&pans)==before+1 && previous.orb.tick==shown_orb.tick);
+  assert(calls==2 && shared_damage.count==2);
+  assert_shared_pixels();
   free(previous.screen); free(map_x); free(map_y); free(panel);
   assert(munmap(source, desktop_frame_bytes()) == 0);
   printf("面板 %u 位元、旋轉 %d 度，局部繪圖、夜間暖色、相容服務、失敗回復與喚醒通過。\n",
          var.bits_per_pixel, angle);
-  if (var.bits_per_pixel == 32) {
-    large_panel(false);
-    large_panel(true);
-    puts("大型面板並行寫入、單核心與無法查詢核心數的回退、來源畫格生命週期通過。");
-  } else {
-    packed_panel(var.bits_per_pixel / 8);
+  unsigned pixel_bytes = var.bits_per_pixel / 8;
+  if (pixel_bytes < 4) {
+    packed_panel(pixel_bytes);
     puts("緊密色彩格式的非對齊列、裁切及尾端像素通過。");
   }
+  if (pixel_bytes == 3) packed_rgb24_boundaries();
+  large_panel(false, pixel_bytes);
+  large_panel(true, pixel_bytes);
+  puts("大型面板並行寫入、單核心與無法查詢核心數的回退、來源畫格生命週期通過。");
   return 0;
 }

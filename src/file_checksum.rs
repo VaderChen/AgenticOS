@@ -21,6 +21,13 @@ fn revision(meta: &Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
+/// 檔案服務用來比對已讀取版本的本機識別碼。
+pub fn revision_token(meta: &Metadata) -> String {
+    let (dev, ino) = identity(meta);
+    let (bytes, mtime, mtime_ns, ctime, ctime_ns) = revision(meta);
+    format!("{dev:x}:{ino:x}:{bytes:x}:{mtime:x}:{mtime_ns:x}:{ctime:x}:{ctime_ns:x}")
+}
+
 pub(crate) fn changed() -> io::Error {
     io::Error::new(
         ErrorKind::StaleNetworkFileHandle,

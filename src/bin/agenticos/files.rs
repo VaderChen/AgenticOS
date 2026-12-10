@@ -10,7 +10,7 @@ mod archive;
 #[path = "files/favorites.rs"]
 mod favorites;
 #[path = "files/image_preview.rs"]
-mod image_preview;
+pub(crate) mod image_preview;
 #[path = "files/image_export.rs"]
 mod image_export;
 #[path = "files/font_preview.rs"]
@@ -31,6 +31,8 @@ mod saved_searches;
 mod search;
 #[path = "files/tags.rs"]
 mod tags;
+#[path = "files/table_preview.rs"]
+mod table_preview;
 #[path = "files/transfer.rs"]
 mod transfer;
 #[path = "files/transfer_progress.rs"]
@@ -58,7 +60,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files restore-to 目的資料夾 項目識別碼…\n  agenticos --files trash-list-json [起始項目]\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -74,6 +76,7 @@ enum SortKey {
     Kind,
     Size,
     Modified,
+    Natural,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,10 +90,62 @@ struct Listing {
     sort: Option<Sort>,
     hide_dotfiles: bool,
     badges: bool,
+    desktop: bool,
+}
+
+impl Listing {
+    fn order(self) -> Sort {
+        let order = self.sort.unwrap_or_default();
+        if self.desktop {
+            order.for_desktop()
+        } else {
+            order
+        }
+    }
 }
 
 fn show_name(name: &OsStr, hide_dotfiles: bool) -> bool {
     !hide_dotfiles || !name.as_bytes().starts_with(b".")
+}
+
+fn split_number(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(bytes.len());
+    let significant = bytes[..end]
+        .iter()
+        .position(|byte| *byte != b'0')
+        .unwrap_or(end);
+    (&bytes[significant..end], &bytes[end..])
+}
+
+fn natural_name_order(a: &OsStr, b: &OsStr) -> Ordering {
+    let mut left = a.as_bytes();
+    let mut right = b.as_bytes();
+    while let (Some((&x, tail_x)), Some((&y, tail_y))) =
+        (left.split_first(), right.split_first())
+    {
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let (nx, rest_x) = split_number(left);
+            let (ny, rest_y) = split_number(right);
+            // 同位數可直接比對。超長的編號也不需要轉成整數。
+            let order = nx.len().cmp(&ny.len()).then_with(|| nx.cmp(ny));
+            if order != Ordering::Equal {
+                return order;
+            }
+            left = rest_x;
+            right = rest_y;
+        } else {
+            if x != y {
+                return x.cmp(&y);
+            }
+            left = tail_x;
+            right = tail_y;
+        }
+    }
+    // 同一數值可有不同的前導零。以原始檔名固定相同鍵的順序。
+    left.len().cmp(&right.len()).then_with(|| a.cmp(b))
 }
 
 impl Sort {
@@ -105,6 +160,7 @@ impl Sort {
             "kind" => SortKey::Kind,
             "size" => SortKey::Size,
             "modified" => SortKey::Modified,
+            "natural" => SortKey::Natural,
             _ => return None,
         };
         let descending = match direction {
@@ -113,6 +169,13 @@ impl Sort {
             _ => return None,
         };
         Some(Self { key, descending })
+    }
+
+    fn for_desktop(mut self) -> Self {
+        if self.key == SortKey::Name {
+            self.key = SortKey::Natural;
+        }
+        self
     }
 
     fn compare_field<T: Ord>(self, a: Option<T>, b: Option<T>) -> Ordering {
@@ -125,10 +188,20 @@ impl Sort {
         }
     }
 
+    fn compare_names(self, a: Option<&OsStr>, b: Option<&OsStr>) -> Ordering {
+        match (a, b) {
+            (Some(a), Some(b)) if self.key == SortKey::Natural && self.descending => {
+                natural_name_order(b, a)
+            }
+            (Some(a), Some(b)) if self.key == SortKey::Natural => natural_name_order(a, b),
+            _ => self.compare_field(a, b),
+        }
+    }
+
     fn compare(self, a: &Entry, b: &Entry) -> Ordering {
         (a.kind != 'd').cmp(&(b.kind != 'd')).then_with(|| {
             match self.key {
-                SortKey::Name => self.compare_field(Some(&a.name), Some(&b.name)),
+                SortKey::Name | SortKey::Natural => self.compare_names(Some(&a.name), Some(&b.name)),
                 SortKey::Kind => self.compare_field(Some(a.kind), Some(b.kind)).then_with(|| {
                     match (a.extension(), b.extension()) {
                         (Some(a), Some(b)) => {
@@ -251,7 +324,7 @@ fn directory_entries_matching(
             break;
         }
     }
-    let sort = view.sort.unwrap_or_default();
+    let sort = view.order();
     entries.sort_unstable_by(|a, b| sort.compare(a, b));
     Ok(entries)
 }
@@ -478,7 +551,12 @@ fn write_selection<'a>(
     Ok(())
 }
 
-fn restore_batch(keys: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
+fn restore_batch(
+    keys: &[OsString],
+    destination: Option<&Path>,
+    out: &mut impl Write,
+    ui: bool,
+) -> io::Result<()> {
     let mut seen = HashSet::new();
     if keys.is_empty()
         || keys.len() > SELECTION_LIMIT
@@ -496,7 +574,7 @@ fn restore_batch(keys: &[OsString], out: &mut impl Write, ui: bool) -> io::Resul
             "批次還原的識別碼無效、重複或超過上限",
         ));
     }
-    let failures = trash::restore_batch(keys)?;
+    let failures = trash::restore_batch(keys, destination)?;
     if ui {
         return write_batch(out, keys.len(), &failures);
     }
@@ -528,7 +606,7 @@ enum Batch<'a> {
     Move(&'a Path, bool),
     Drop(&'a Path),
     Duplicate,
-    Symlink,
+    Symlink(Option<&'a Path>),
     Trash,
 }
 
@@ -574,7 +652,7 @@ fn batch_files(
             }
             Batch::Drop(target) => transfer::drop_into_folder(&path, target, &mut observer),
             Batch::Duplicate => transfer::duplicate_observed(&path, &mut observer).map(|_| ()),
-            Batch::Symlink => transfer::make_symlink(&path).map(|_| ()),
+            Batch::Symlink(folder) => transfer::make_symlink(&path, folder).map(|_| ()),
             Batch::Trash => trash::put(&path),
         }
     });
@@ -699,7 +777,7 @@ fn folders(path: &Path, start: usize, hide_dotfiles: bool, out: &mut impl Write)
             Err(err) => return Err(err),
         }
     }
-    names.sort_unstable();
+    names.sort_unstable_by(|a, b| natural_name_order(a, b));
     let end = start.saturating_add(PAGE);
     let next = if end < names.len() { end } else { 0 };
     writeln!(out, "F\t{next}")?;
@@ -723,7 +801,7 @@ fn preview_page(
         .iter()
         .position(|entry| entry.previewable() && entry.name == current.name);
     let boundary = found.unwrap_or_else(|| {
-        let order = view.sort.unwrap_or_default();
+        let order = view.order();
         entries.partition_point(|entry| order.compare(entry, current).is_lt())
     });
     let index = if forward {
@@ -1116,6 +1194,42 @@ fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>)
     Ok(())
 }
 
+fn thumbnail_edge(input: &OsStr, limit: u32) -> io::Result<u32> {
+    input.to_str().and_then(|value| value.parse().ok())
+        .filter(|value| (1..=limit).contains(value))
+        .ok_or(ErrorKind::InvalidInput.into())
+}
+
+fn thumbnail_strip(directory: &Path, edge: u32, names: &[OsString], out: &mut impl Write) -> io::Result<()> {
+    if names.len() > PAGE { return Err(ErrorKind::InvalidInput.into()); }
+    validate_batch_names(directory,names)?;
+    let dir = rustix::fs::open(directory,rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY |
+                             rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,rustix::fs::Mode::empty())?;
+    for name in names {
+        match image_preview::thumbnail(&dir,name,edge) {
+            Ok(rgb) => {
+                out.write_all(&[rgb.width() as u8,rgb.height() as u8])?;
+                image_preview::write_pixels(&rgb,out)?;
+            }
+            Err(_) => out.write_all(&[0,0])?,
+        }
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn thumbnail_png(path: &Path, edge: u32, out: &mut impl Write) -> io::Result<()> {
+    use image::ImageEncoder;
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = rustix::fs::open(parent,rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY |
+                              rustix::fs::OFlags::CLOEXEC,rustix::fs::Mode::empty())?;
+    let rgb = image_preview::thumbnail(&dir,name,edge)?;
+    image::codecs::png::PngEncoder::new(out)
+        .write_image(rgb.as_raw(),rgb.width(),rgb.height(),image::ExtendedColorType::Rgb8)
+        .map_err(image_preview::decode_error)
+}
+
 fn open_ui_file(
     original: &Path,
     path: &Path,
@@ -1222,6 +1336,41 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn trash_json(start: usize, out: &mut impl Write) -> io::Result<()> {
+    const JSON_PAGE: usize = 8;
+    let items = trash::list()?;
+    let total = items.len();
+    let start = start.min(total);
+    let end = (start + JSON_PAGE).min(total);
+    let entries: Vec<_> = items[start..end]
+        .iter()
+        .map(|item| {
+            let original = item.original.as_deref().map(Path::as_os_str);
+            let kind = match item.kind {
+                'f' => "file",
+                'd' => "directory",
+                'l' => "symlink",
+                _ => "other",
+            };
+            serde_json::json!({
+                "id": item.key, "name": item.name.to_string_lossy(),
+                "name_hex": item.name.to_str().is_none().then(|| hex(&item.name)),
+                "original_path": original.map(OsStr::to_string_lossy),
+                "original_path_hex": original.filter(|path| path.to_str().is_none()).map(hex),
+                "deleted_at_local": (!item.date.is_empty()).then_some(item.date.as_str()),
+                "kind": kind,
+            })
+        })
+        .collect();
+    serde_json::to_writer(
+        &mut *out,
+        &serde_json::json!({
+            "total": total, "start": start, "next_start": (end < total).then_some(end), "entries": entries,
+        }),
+    )?;
+    writeln!(out)
+}
+
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Option<PathBuf>) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
     let badges = ui && args.first().is_some_and(|flag| flag == "--tag-badges");
@@ -1271,6 +1420,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         sort,
         hide_dotfiles,
         badges,
+        desktop: ui,
     };
     match args {
         [cmd, path] if matches!(cmd.to_str(), Some("tags" | "tags-json")) => {
@@ -1377,7 +1527,10 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, keys @ ..]
             if (ui && cmd == "restore-set") || (!ui && cmd == "restore" && keys.len() > 1) =>
         {
-            restore_batch(keys, out, ui)
+            restore_batch(keys, None, out, ui)
+        }
+        [cmd, folder, keys @ ..] if cmd == "restore-to" => {
+            restore_batch(keys, Some(Path::new(folder)), out, ui)
         }
         [cmd, dir, target, names @ ..]
             if ui && matches!(cmd.to_str(),
@@ -1414,9 +1567,12 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, names @ ..] if ui && cmd == "trash-set" => {
             batch_files(Path::new(dir), names, Batch::Trash, out)
         }
+        [cmd, dir, folder, names @ ..] if ui && cmd == "symlink-to-set" => {
+            batch_files(Path::new(dir), names, Batch::Symlink(Some(Path::new(folder))), out)
+        }
         [cmd, dir, names @ ..] if ui && (cmd == "duplicate-set" || cmd == "symlink-set") => {
             let op = if cmd == "symlink-set" {
-                Batch::Symlink
+                Batch::Symlink(None)
             } else {
                 Batch::Duplicate
             };
@@ -1453,8 +1609,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             writeln!(out, "D")
         }
         [cmd] if cmd == "saved-search-list" => saved_searches::list(out, ui),
-        [cmd, name, mode, root, query, visibility] if cmd == "saved-search-add" => {
-            saved_searches::add(name, mode, Path::new(root), query, visibility)?;
+        [cmd, name, mode, root, query, visibility, options @ ..] if cmd == "saved-search-add" => {
+            let filter = match options {
+                [] => None,
+                [option, filter] if option == "--filter" => Some(filter.as_os_str()),
+                _ => return Err(invalid()),
+            };
+            saved_searches::add(name, mode, Path::new(root), query, visibility, filter)?;
             if ui { writeln!(out, "D")?; }
             Ok(())
         }
@@ -1485,13 +1646,29 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let index = index.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
             archive::unpack_member(Path::new(path), index, expected.to_str().ok_or_else(invalid)?, ui, out)
         }
+        [cmd, path] if cmd == "archive-test" => archive::verify(Path::new(path), None, out),
+        [cmd, path, expected, count] if ui && cmd == "archive-test" => {
+            let expected = expected.to_str().ok_or_else(invalid)?;
+            let count = count.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?;
+            archive::verify(Path::new(path), Some((expected, count)), out)
+        }
         [cmd, path] if ui && cmd == "archive-pack" => archive::pack(Path::new(path), out),
         [cmd, directory, names @ ..] if ui && cmd == "archive-pack-set" => {
             archive::pack_set(Path::new(directory), names, out)
         }
-        [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
+        [cmd, path] if cmd == "archive-unpack" => archive::unpack(Path::new(path), None, ui, out),
+        [cmd, path, expected] if cmd == "archive-unpack" => {
+            archive::unpack(Path::new(path), Some(expected.to_str().ok_or_else(invalid)?), ui, out)
+        }
         [cmd, paths @ ..] if !ui && cmd == "zip" => archive::pack_cli(paths, out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
+        [cmd, directory, names @ ..] if ui && cmd == "selection-info-in" => {
+            info::selection_in(Path::new(directory), names, out)
+        }
+        [cmd, keys @ ..] if ui && cmd == "selection-info-trash" => info::trash_selection(keys, out),
+        [cmd, paths @ ..] if !ui && matches!(cmd.to_str(), Some("selection-info" | "selection-info-json")) => {
+            info::selection(paths, cmd == "selection-info-json", out)
+        }
         [cmd, path, expected] if ui && cmd == "acl" => {
             info::acl(Path::new(path), file_identity(expected)?, out)
         }
@@ -1512,11 +1689,23 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, first, second, expected] if ui && cmd == "compare" => {
             compare_files(Path::new(first), Path::new(second), expected, out)
         }
-        [cmd, first, second, expected] if ui && cmd == "text-diff" => {
+        [cmd, first, second, expected] if ui && matches!(cmd.to_str(), Some("text-diff" | "text-diff-indexed")) => {
             let result = agenticos::file_compare::text::compare(
                 Path::new(first), Path::new(second), Some(file_identity(expected)?), true,
             )?;
-            writeln!(out, "D\t{}", u8::from(result.truncated))?;
+            if cmd == "text-diff-indexed" {
+                let [older, newer] = result.versions.each_ref().map(|(bytes, token)| {
+                    if *bytes <= text_editor::LIMIT as u64 { token.as_str() } else { "-" }
+                });
+                writeln!(out, "D2\t{}\t{older}\t{newer}", u8::from(result.truncated))?;
+                for range in result.preview_ranges {
+                    writeln!(out, "{}\t{}\t{}", range.offset,
+                        range.first_removed.unwrap_or_default(), range.first_added.unwrap_or_default())?;
+                }
+                writeln!(out)?;
+            } else {
+                writeln!(out, "D\t{}", u8::from(result.truncated))?;
+            }
             out.write_all(result.preview.as_bytes())
         }
         [cmd, first, second] if cmd == "text-diff-summary" => {
@@ -1548,7 +1737,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path, expected, mode] if ui && cmd == "chmod" => {
             info::change_mode(Path::new(path), expected, mode, out)
         }
+        [cmd, path, expected] if ui && cmd == "chgrp-candidates" => {
+            info::group_choices(Path::new(path), expected, out)
+        }
+        [cmd, path, expected, group] if ui && cmd == "chgrp" => {
+            info::change_group(Path::new(path), expected, group, out)
+        }
         [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
+        [cmd, directory, edge, names @ ..] if ui && cmd == "thumbnail-strip" => {
+            thumbnail_strip(Path::new(directory),thumbnail_edge(edge,image_preview::GRID_THUMB_EDGE)?,names,out)
+        }
+        [cmd, path] if !ui && cmd == "thumbnail-png" => thumbnail_png(Path::new(path),128,out),
+        [cmd, path, edge] if !ui && cmd == "thumbnail-png" => {
+            thumbnail_png(Path::new(path),thumbnail_edge(edge,image_preview::CLI_THUMB_EDGE)?,out)
+        }
         [cmd, root, query] if cmd == "search" || (!ui && cmd == "search-name-json") => {
             let output = if ui {
                 search::Output::Desktop
@@ -1588,10 +1790,17 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             } else {
                 search::Output::Terminal
             };
-            let query = search::TextQuery::compile(query, search::TextMode::from_flags(flags)?)?;
+            let (mode, criteria) = match search::content_options(flags) {
+                Err(_) if ui && flags.iter().any(|flag| flag == "--filter") => {
+                    return writeln!(out, "E\tsearch_criteria");
+                }
+                parsed => parsed?,
+            };
+            let query = search::TextQuery::compile(query, mode)?;
             search::content(
                 Path::new(root),
                 &query,
+                criteria.as_ref(),
                 hide_dotfiles || output == search::Output::Agent,
                 output,
                 sort,
@@ -1629,6 +1838,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             }
         }
         [cmd, path] if cmd == "open-handlers" => write_open_handlers(Path::new(path), ui, out),
+        [cmd, path] if cmd == "table-preview" || (ui && cmd == "table-preview-wire") => {
+            table_preview::preview(Path::new(path), out, cmd == "table-preview-wire")
+        }
         [cmd, path, offset, revision] if ui && cmd == "hex-page" => {
             let revision = revision.to_str().ok_or_else(invalid)?;
             file_bytes::read(
@@ -1766,7 +1978,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path] if !ui && (cmd == "duplicate" || cmd == "symlink") => {
             let path = Path::new(path);
             let destination = if cmd == "symlink" {
-                transfer::make_symlink(path)?
+                transfer::make_symlink(path, None)?
             } else {
                 transfer::duplicate(path)?
             };
@@ -1785,6 +1997,10 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             Ok(())
         }
         [cmd] if cmd == "trash-list" => list_trash(0, out, ui),
+        [cmd] if !ui && cmd == "trash-list-json" => trash_json(0, out),
+        [cmd, start] if !ui && cmd == "trash-list-json" => {
+            trash_json(start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?, out)
+        }
         [cmd, confirm] if cmd == "trash-empty" && confirm == "--yes" => {
             let result = trash::empty()?;
             if ui {
@@ -1798,7 +2014,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             }
             Ok(())
         }
-        [cmd, start] if cmd == "trash-list" || (ui && cmd == "trash-list-v2") => {
+        [cmd, start] if cmd == "trash-list" || (ui && (cmd == "trash-list-v2" || cmd == "trash-list-v3")) => {
             let start = start
                 .to_str()
                 .and_then(|s| s.parse().ok())
@@ -1964,18 +2180,23 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
-        writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort kind:asc list 目錄 [起始索引]\n  可依 name、kind、size、modified 排序，方向為 asc 或 desc。")?;
+        writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort natural:asc list 目錄 [起始索引]\n  可依 name、natural、kind、size、modified 排序，方向為 asc 或 desc。\n  natural 依檔名中的數值排序，例如第2集排在第10集前。")?;
         writeln!(out, "\nAgenticOS 檔名定位\n  agenticos --files prefix-json 目錄 檔名開頭 [--show-hidden]\n  可在命令前加上 --sort。找不到項目時輸出 null。")?;
+        writeln!(out, "\nAgenticOS 圖片縮圖\n  agenticos --files thumbnail-png 圖片 [最大邊長] > 縮圖.png\n  預設 128 像素，可指定 1 至 512。")?;
         writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
+        writeln!(out, "\nAgenticOS 選取摘要\n  agenticos --files selection-info [--] 路徑…\n  agenticos --files selection-info-json [--] 路徑…\n  列出項目類型，以及所選檔案的大小與配置空間。")?;
+        writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  依參數順序編號。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
+        writeln!(out, "  套用時會先移開同批會讓出名稱的項目。外部占用、重複目標及循環換名會在預覽中顯示衝突。")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
+        writeln!(out, "\nAgenticOS 表格預覽\n  agenticos --files table-preview 檔案.csv\n  支援 UTF-8 CSV、TSV，輸出 JSON 與截斷狀態。")?;
         writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 延伸屬性\n  agenticos --files xattrs-json 路徑 [起始索引]\n  顯示屬性名稱與大小。下一頁使用 next_start。")?;
         writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
         writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
-        writeln!(out, "\nAgenticOS 封存檔\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。")?;
+        writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
@@ -1983,9 +2204,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。tags-json 和 search-tag-json 輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
-        writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、size、modified 排序，方向為 asc 或 desc。")?;
-        writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex]\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex]")?;
-        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex 或 content-regex-case。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
+        writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
+        writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex] [--filter 條件]")?;
+        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex 或 content-regex-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
         out.flush()?;
         return Ok(());
     }
@@ -1993,8 +2214,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let archive = commands.first().is_some_and(|cmd| {
         matches!(
             (ui, cmd.to_str()),
-            (true, Some("archive-list" | "archive-page" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract"))
-                | (false, Some("zip" | "archive-list-json" | "archive-extract"))
+            (true, Some("archive-list" | "archive-page" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract" | "archive-test"))
+                | (false, Some("zip" | "archive-list-json" | "archive-unpack" | "archive-extract" | "archive-test"))
         )
     });
     let favorite = ui && commands.first().is_some_and(|cmd| {
@@ -2004,8 +2225,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         matches!(cmd.to_str(), Some("saved-search-list" | "saved-search-add" | "saved-search-remove"))
     });
     let text_diff = commands.first().is_some_and(|cmd| {
-        matches!(cmd.to_str(), Some("text-diff" | "text-diff-summary"))
+        matches!(cmd.to_str(), Some("text-diff" | "text-diff-indexed" | "text-diff-summary"))
     });
+    let table = commands.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("table-preview" | "table-preview-wire")));
     let mut opened = None;
     let result = if archive {
         archive::bound_worker_memory().and_then(|()| execute(commands, &mut out, ui, &mut opened))
@@ -2040,6 +2262,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
             let status = match err.kind() {
                 ErrorKind::InvalidInput if err.get_ref().is_some_and(|cause| cause.is::<regex::Error>()) => "search_pattern",
                 ErrorKind::InvalidData if text_diff => "diff_binary",
+                ErrorKind::InvalidData if table => "table_invalid",
                 ErrorKind::FileTooLarge if text_diff => "diff_limit",
                 ErrorKind::Unsupported if text_diff => "diff_tool",
                 ErrorKind::TimedOut if text_diff => "diff_timeout",
@@ -2070,6 +2293,33 @@ mod tests {
 
     fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
         super::execute(args, out, ui, &mut None)
+    }
+
+    #[test]
+    fn thumbnails_keep_order_and_fit_png() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let image = directory.path().join("照片\u{3000}01.png");
+        image::RgbImage::from_pixel(80,40,image::Rgb([31,72,194]))
+            .save(&image).map_err(image_preview::decode_error)?;
+        std::os::unix::fs::symlink(&image,directory.path().join("link.png"))?;
+        fs::write(directory.path().join("broken.png"),b"invalid png")?;
+        // 拒絕重複的名稱，單筆檔案失敗後繼續依序回覆。
+        let mut strip = Vec::new();
+        execute(&["thumbnail-strip".into(),directory.path().as_os_str().into(),"48".into(),
+                  "link.png".into(),image.file_name().unwrap().into(),"broken.png".into(),
+                  image.file_name().unwrap().into()],&mut strip,true).unwrap_err();
+        assert!(strip.is_empty());
+        execute(&["thumbnail-strip".into(),directory.path().as_os_str().into(),"48".into(),
+                  "link.png".into(),image.file_name().unwrap().into(),"broken.png".into()],&mut strip,true)?;
+        assert_eq!(&strip[..8], &[0,0,48,24,194,72,31,0]);
+        assert_eq!(strip.len(),6+48*24*4);
+        assert_eq!(&strip[strip.len()-2..], &[0,0]);
+        let mut png = Vec::new();
+        execute(&["thumbnail-png".into(),image.as_os_str().into(),"24".into()],&mut png,false)?;
+        let actual = image::load_from_memory(&png).map_err(image_preview::decode_error)?.into_rgb8();
+        assert_eq!(actual.dimensions(),(24,12));
+        assert_eq!(actual.get_pixel(0,0).0,[31,72,194]);
+        Ok(())
     }
 
     #[test]
@@ -2226,6 +2476,94 @@ mod tests {
         assert!(page.starts_with("P\t0\nL\t"));
         assert!(page.contains(&format!("\t{PAGE}\t{}\t", PAGE + 1)));
         assert!(page.ends_with(&format!("\t{:03}\n", PAGE + 1)));
+        Ok(())
+    }
+
+    #[test]
+    fn natural_file_names_handle_long_runs_and_keep_raw_names() {
+        let lesser = format!("item-{}", "9".repeat(40));
+        let greater = format!("item-1{}", "0".repeat(40));
+        for (left, right) in [
+            (lesser.as_str(), greater.as_str()),
+            ("第2集", "第10集"),
+            ("1-2", "1-10"),
+            ("1-2", "01-3"),
+            ("item-02", "item-2"),
+            ("item-000", "item-0-a"),
+            ("item-2", "item-20"),
+        ] {
+            assert_eq!(natural_name_order(OsStr::new(left), OsStr::new(right)), Ordering::Less);
+            assert_eq!(natural_name_order(OsStr::new(right), OsStr::new(left)), Ordering::Greater);
+        }
+        let raw = OsString::from_vec(b"item-2-\xff".to_vec());
+        let other = OsString::from_vec(b"item-10-\xff".to_vec());
+        assert_eq!(natural_name_order(&raw, &other), Ordering::Less);
+        assert_eq!(natural_name_order(&raw, &raw), Ordering::Equal);
+    }
+
+    #[test]
+    fn natural_file_names_are_shared_across_desktop_and_cli() -> io::Result<()> {
+        let directory = tempfile::Builder::new().prefix("aos-filenames-").tempdir()?;
+        let root = directory.path().to_str().unwrap();
+        fs::create_dir(directory.path().join("folder-10"))?;
+        fs::create_dir(directory.path().join("folder-2"))?;
+        for number in (1..=28).rev() {
+            fs::write(directory.path().join(format!("第{number}集.txt")), "sample")?;
+        }
+
+        let command = |ui, args: &[&str]| -> io::Result<String> {
+            let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+            let mut out = Vec::new();
+            execute(&args, &mut out, ui)
+                .map_err(|err| io::Error::new(err.kind(), format!("{args:?} 執行失敗：{err}")))?;
+            Ok(String::from_utf8(out).unwrap())
+        };
+        let first_rows = |text: &str, count| -> Vec<String> {
+            text.lines()
+                .skip(1)
+                .take(count)
+                .map(|row| row.rsplit_once('\t').unwrap().1.to_owned())
+                .collect()
+        };
+        let expected = ["folder-2", "folder-10", "第1集.txt", "第2集.txt"];
+        let list = command(true, &["--sort", "name:asc", "list", root])?;
+        assert_eq!(first_rows(&list, 4), expected);
+        let cli = command(false, &["--sort", "natural:asc", "list", root])?;
+        assert_eq!(first_rows(&cli, 4), expected);
+        let descent = command(true, &["--sort", "name:desc", "list", root])?;
+        assert_eq!(
+            first_rows(&descent, 4),
+            ["folder-10", "folder-2", "第28集.txt", "第27集.txt"]
+        );
+        let lexical = command(false, &["list", root])?;
+        assert_eq!(first_rows(&lexical, 3), ["folder-10", "folder-2", "第10集.txt"]);
+        let tree = command(true, &["folders", root, "0"])?;
+        assert_eq!(first_rows(&tree, 2), expected[..2]);
+        let picker = command(true, &["picker-list", root, "0", "txt", "hide"])?;
+        assert_eq!(first_rows(&picker, 4), expected);
+
+        let anchor = directory.path().join("第23集.txt");
+        let args = ["--sort", "name:asc", "reveal-entry", anchor.to_str().unwrap()];
+        let reveal = command(true, &args)?;
+        assert_eq!(first_rows(&reveal, 1), ["第23集.txt"]);
+        let args = ["--sort", "name:asc", "preview-next", root, "第22集.txt", "f\t6\t"];
+        let preview = command(true, &args)?;
+        assert!(preview.starts_with("P\t0\n"), "{preview}");
+        assert!(preview.lines().nth(2).unwrap().ends_with("\t第23集.txt"));
+        fs::remove_file(directory.path().join("第22集.txt"))?;
+        let preview = command(true, &args)?;
+        assert!(preview.starts_with("P\t23\n"), "{preview}");
+        assert!(preview.lines().nth(25).unwrap().ends_with("\t第23集.txt"));
+
+        for (ui, args) in [
+            (false, &["search-filtered-json", root, "ext:txt sort:natural:asc"][..]),
+            (true, &["--sort", "name:asc", "search", root, ".txt"][..]),
+        ] {
+            let search = command(ui, args)?;
+            let first = search.find("第1集.txt").unwrap();
+            let second = search.find("第2集.txt").unwrap();
+            assert!(first < second && second < search.find("第10集.txt").unwrap(), "{search}");
+        }
         Ok(())
     }
 
@@ -2658,7 +2996,7 @@ mod tests {
         fs::remove_file(moved)?;
         assert!(source.is_file());
 
-        let folder_link = transfer::make_symlink(&directory)?;
+        let folder_link = transfer::make_symlink(&directory, None)?;
         assert_eq!(folder_link, root.path().join("資料.v1 (link)"));
         assert_eq!(fs::read_link(&folder_link)?, directory);
         assert!(folder_link.is_dir());

@@ -40,6 +40,7 @@ void windows_cancel_move(void){}
 bool files_drag_cancel(void){return false;}
 bool linux_remote_pointer_drag(int x,int y,bool down){(void)x;(void)y;(void)down;return false;}
 void shell_menu_close(void){}
+void shell_settings_cancel_scroll(void){}
 void color_meter_cancel(bool reopen){(void)reopen;}
 bool screenshot_selecting(void){return false;}
 void screenshot_cancel(void){}
@@ -50,13 +51,16 @@ bool linux_window_motion(int x,int y,bool down,int w,int h){
 void graphics_release_transfer(void){}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
+bool graphics_supports_packed_output(void){return false;}
 bool graphics_supports_color_filters(void){return false;}
 bool graphics_supports_warmth(void){return false;}
 uint32_t display_output_colors(void){return 0;}
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
-                              const struct LayerRow *rows, const uint32_t *pixels[]) {
+                              const struct LayerRow *rows, const uint32_t *pixels[],
+                              GraphicsEdgeWriter edges, bool applied[]) {
     (void)f;(void)areas;(void)count;(void)src;(void)layer;(void)rows;(void)pixels;
+    (void)edges;(void)applied;
     return 0;
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,

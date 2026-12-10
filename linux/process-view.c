@@ -79,7 +79,9 @@ static struct {
 } action = {.fd=-1};
 enum ResourcePage {
   RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS,
-  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_DELETED_FILES, RESOURCE_GPU, RESOURCE_ACTIVITY, RESOURCE_END
+  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_MAPS, RESOURCE_DELETED_FILES, RESOURCE_GPU,
+  RESOURCE_ACTIVITY, RESOURCE_IDENTITY, RESOURCE_CGROUPS, RESOURCE_END,
+  RESOURCE_FILE_DETAIL
 };
 enum LocationSlot { LOC_EXE, LOC_CWD, LOC_COUNT };
 enum LocationState { LOC_EMPTY, LOC_OK, LOC_UNREACHABLE, LOC_PERMISSION, LOC_UNAVAILABLE, LOC_IO };
@@ -87,7 +89,7 @@ enum LocationAction { LOC_COPY, LOC_OPEN, LOC_ACTIONS };
 enum { LOCATION_HEIGHT = 84, LOCATION_STEP = 90 };
 struct ProcessLocation { char *path; enum LocationState state; bool text_path; };
 enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400,
-       RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74,
+       RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74, MAP_STEP = 70,
        DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65, GPU_STEP = 70, GPU_NARROW_STEP = 104 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
 enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS };
@@ -126,6 +128,10 @@ struct ProcessActivity {
   unsigned notice;
   bool received_status;
 };
+enum CgroupResource {
+  CGROUP_V1 = 1, CGROUP_V2, CGROUP_CPU_QUOTA, CGROUP_CPU_THROTTLED,
+  CGROUP_MEMORY, CGROUP_MEMORY_LIMIT,
+};
 struct DeletedFile {
   uint64_t inode, size, allocated;
   unsigned major, minor;
@@ -141,6 +147,17 @@ struct GpuResource {
   unsigned rate, present;
   bool has_rate, device_only;
 };
+struct SocketResource {
+  uint64_t inode, namespace_id, rx, tx;
+  unsigned remote;
+  char type[16];
+  bool decoded, has_rx, has_tx;
+};
+struct MemoryMapping {
+  uint64_t size, offset, inode;
+  unsigned major, minor;
+  char rights[5];
+};
 struct ResourceRow {
   unsigned id;
   char title[RESOURCE_CELL], address[RESOURCE_CELL];
@@ -153,11 +170,24 @@ struct ResourceRow {
     };
     struct DeletedFile deleted;
     struct GpuResource gpu;
+    struct SocketResource socket;
+    struct MemoryMapping map;
   };
+};
+enum DescriptorField { FD_ID, FD_TARGET, FD_MODE, FD_POSITION, FD_FLAGS, FD_INODE, FD_MOUNT, FD_FIELDS };
+static const unsigned descriptor_labels[FD_FIELDS] = {
+  T_proc_socket_descriptor,T_proc_fd_target,T_proc_fd_access,T_proc_fd_offset,
+  T_proc_fd_flags,T_files_info_inode,T_proc_fd_mount,
+};
+struct DescriptorSelection {
+  unsigned fd, mode;
+  char target[RESOURCE_CELL], target_id[65], position[24], flags[24], inode[24], mount[24];
+  bool ready, restore;
 };
 static struct {
   enum ResourcePage page, choice;
-  bool available, locations, threads, runtime, memory, deleted_files, gpu, activity, queued, ended;
+  bool available, locations, threads, runtime, memory, maps, deleted_files, gpu, activity, identity, cgroups, socket_details, file_details,
+       queued, ended;
   int fd, location_focus;
   pid_t child;
   uint64_t deadline;
@@ -167,6 +197,10 @@ static struct {
   uint64_t thread_start;
   size_t return_offset;
   struct ProcessIdentity restore_thread;
+  bool socket_open;
+  size_t socket_list_first;
+  struct { unsigned fd; uint64_t inode; } restore_socket;
+  struct DescriptorSelection descriptor;
   char line[2*PATH_MAX+32];
   struct ResourceRow *rows;
   struct ProcessLocation places[LOC_COUNT];
@@ -174,6 +208,21 @@ static struct {
   struct ProcessActivity counters;
   struct DeletedSummary deleted;
 } resources = {.fd=-1};
+
+static const struct ResourceRow *socket_selection(void) {
+  if (resources.page != RESOURCE_SOCKETS || !resources.socket_open || resources.selected >= resources.count)
+    return NULL;
+  return &resources.rows[resources.selected];
+}
+
+static void open_socket_resource(size_t index) {
+  if (index >= resources.count || !resources.rows[index].socket.inode) return;
+  resources.socket_open = true;
+  resources.selected = index;
+  resources.socket_list_first = resources.first;
+  resources.first = 0;
+  desktop_invalidate();
+}
 
 static void close_resource_stream(void) {
   if (resources.fd >= 0) close(resources.fd);
@@ -206,6 +255,10 @@ static void stop_resources(void) {
   resources.thread_start = 0;
   resources.return_offset = 0;
   resources.restore_thread = (struct ProcessIdentity){0};
+  resources.socket_open = false;
+  resources.socket_list_first = 0;
+  resources.restore_socket.inode = 0;
+  resources.descriptor = (struct DescriptorSelection){0};
 }
 
 void process_view_end_search(void) {
@@ -245,9 +298,14 @@ void process_view_reset(void) {
   resources.threads = false;
   resources.runtime = false;
   resources.memory = false;
+  resources.maps = false;
   resources.deleted_files = false;
   resources.gpu = false;
   resources.activity = false;
+  resources.identity = false;
+  resources.cgroups = false;
+  resources.socket_details = false;
+  resources.file_details = false;
   process_view_end_search();
   free_filter_index();
   free_tree_projection();
@@ -306,6 +364,14 @@ static bool signed_field(const char **s, int *out) {
 }
 
 bool process_view_append(char *record) {
+  if (!strcmp(record,"P\tfile_details\t1")) {
+    resources.file_details = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tsocket_details\t1")) {
+    resources.socket_details = true;
+    return true;
+  }
   if (!strcmp(record,"P\tresources\t1")) {
     resources.available = true;
     return true;
@@ -326,6 +392,10 @@ bool process_view_append(char *record) {
     resources.memory = true;
     return true;
   }
+  if (!strcmp(record,"P\tmaps\t1")) {
+    resources.maps = true;
+    return true;
+  }
   if (!strcmp(record,"P\tdeleted_files\t1")) {
     resources.deleted_files = true;
     return true;
@@ -336,6 +406,14 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\tactivity_counters\t1")) {
     resources.activity = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tidentity\t1")) {
+    resources.identity = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tcgroups\t1")) {
+    resources.cgroups = true;
     return true;
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
@@ -743,9 +821,12 @@ static bool has_resource_tab(enum ResourcePage page) {
          (page == RESOURCE_THREADS && resources.threads) ||
          (page == RESOURCE_RUNTIME && resources.runtime) ||
          (page == RESOURCE_MEMORY && resources.memory) ||
+         (page == RESOURCE_MAPS && resources.maps) ||
          (page == RESOURCE_DELETED_FILES && resources.deleted_files) ||
          (page == RESOURCE_GPU && resources.gpu) ||
-         (page == RESOURCE_ACTIVITY && resources.activity);
+         (page == RESOURCE_ACTIVITY && resources.activity) ||
+         (page == RESOURCE_IDENTITY && resources.identity) ||
+         (page == RESOURCE_CGROUPS && resources.cgroups);
 }
 
 static const struct { unsigned name, short_name; enum Icon icon; } resource_labels[] = {
@@ -755,41 +836,45 @@ static const struct { unsigned name, short_name; enum Icon icon; } resource_labe
   [RESOURCE_THREADS] = {T_proc_threads,0,IC_TREE},
   [RESOURCE_RUNTIME] = {T_proc_runtime,T_proc_runtime_short,IC_SETTINGS},
   [RESOURCE_MEMORY] = {T_monitor_memory,0,IC_USAGE},
+  [RESOURCE_MAPS] = {T_proc_maps,T_proc_maps_short,IC_TREE},
   [RESOURCE_DELETED_FILES] = {T_proc_deleted_files,T_proc_deleted_short,IC_DELETE},
   [RESOURCE_GPU] = {T_proc_gpu,0,IC_DISPLAY},
   [RESOURCE_ACTIVITY] = {T_proc_activity,T_proc_activity_short,IC_DISK},
+  [RESOURCE_IDENTITY] = {T_proc_identity,T_proc_identity_short,IC_LOCK},
+  [RESOURCE_CGROUPS] = {T_proc_cgroups,T_proc_cgroups_short,IC_TREE},
 };
 struct ResourceTabs { int columns, body, width[RESOURCE_END-1]; };
 
 static struct ResourceTabs resource_tabs(int width) {
-  int count = 0, min_width = 0, captions[RESOURCE_END-1];
+  int count = 0, captions[RESOURCE_END-1];
   for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
     if (!has_resource_tab(page)) continue;
     unsigned caption = resource_labels[page].short_name;
-    int needed = text_width(tr(caption ? caption : resource_labels[page].name))+10;
-    if (min_width < needed) min_width = needed;
-    captions[count++] = needed;
+    captions[count++] = text_width(tr(caption ? caption : resource_labels[page].name))+10;
   }
-  bool wrap = width < count*min_width+8*(count-1);
-  int columns = wrap ? (count+1)/2 : count;
-  struct ResourceTabs tabs = {.columns=columns,.body=RESOURCE_TOP+(wrap ? RESOURCE_TAB_STEP : 0)};
-  int space = width-8*(columns-1), equal = space/columns;
-  int preferred[RESOURCE_END-1] = {0}, total = 0;
-  for (int i = 0; equal < min_width && i < count; ++i) {
-    int *column = &preferred[i%columns];
-    if (captions[i] > *column) {
-      total += captions[i]-*column;
-      *column = captions[i];
+  for (int columns = count; columns > 0; --columns) {
+    struct ResourceTabs tabs = {.columns=columns,
+      .body=RESOURCE_TOP+((count-1)/columns)*RESOURCE_TAB_STEP};
+    int spare = width-8*(columns-1);
+    for (int i = 0; i < count; ++i) {
+      int *column = &tabs.width[i%columns];
+      if (captions[i] > *column) {
+        spare -= captions[i]-*column;
+        *column = captions[i];
+      }
     }
+    if (spare < 0 && columns > 1) continue;
+    for (int i = 0; i < columns; ++i) {
+      int target = tabs.width[i]+spare/columns;
+      tabs.width[i] = target > 170 ? 170 : target;
+    }
+    return tabs;
   }
-  for (int column = 0; column < columns; ++column) {
-    int target = total <= space ? preferred[column]+(space-total)/columns : equal;
-    tabs.width[column] = target > 170 ? 170 : target;
-  }
-  return tabs;
+  return (struct ResourceTabs){.columns=1,.body=RESOURCE_TOP};
 }
 
 static enum ResourcePage adjacent_resource(enum ResourcePage page,bool reverse) {
+  if (page == RESOURCE_FILE_DETAIL) page = RESOURCE_FILES;
   do {
     if (reverse) page = page <= RESOURCE_FILES ? RESOURCE_END-1 : page-1;
     else page = page == RESOURCE_END-1 ? RESOURCE_FILES : page+1;
@@ -809,16 +894,27 @@ static void start_resources(void) {
   static char *const modes[] = {
     [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
     [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
-    [RESOURCE_MEMORY]="memory", [RESOURCE_DELETED_FILES]="deleted-files", [RESOURCE_GPU]="gpu",
+    [RESOURCE_MEMORY]="memory", [RESOURCE_MAPS]="maps", [RESOURCE_DELETED_FILES]="deleted-files", [RESOURCE_GPU]="gpu",
     [RESOURCE_ACTIVITY]="activity-counters",
+    [RESOURCE_IDENTITY]="identity",
+    [RESOURCE_CGROUPS]="cgroups",
+    [RESOURCE_FILE_DETAIL]="file-detail",
   };
-  char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" : modes[resources.page];
-  char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL};
+  char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" :
+               resources.page == RESOURCE_FILES && resources.file_details ? "files-stamped" :
+               resources.page == RESOURCE_SOCKETS && resources.socket_details ? "sockets-detail" : modes[resources.page];
+  char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL,NULL,NULL};
   if (resources.thread) {
     snprintf(tid,sizeof tid,"%u",resources.thread);
     snprintf(ticks,sizeof ticks,"%" PRIu64,resources.thread_start);
     args[6] = tid;
     args[7] = ticks;
+  } else if (resources.page == RESOURCE_FILE_DETAIL) {
+    snprintf(tid,sizeof tid,"%u",resources.descriptor.fd);
+    args[6] = tid;
+    args[7] = resources.descriptor.target_id;
+    args[8] = resources.descriptor.inode;
+    args[9] = resources.descriptor.mount;
   }
   pid_t child = monitor_start_cli(args,&resources.fd);
   if (child < 0) {
@@ -831,24 +927,46 @@ static void start_resources(void) {
   if (fcntl(resources.fd,F_SETFL,O_NONBLOCK)<0) close_resource_stream();
 }
 
+static void queue_resources(void) {
+  if (resources.child > 0) resources.queued = true;
+  else start_resources();
+  desktop_invalidate();
+}
 static void open_resource_target(enum ResourcePage page,unsigned tid,uint64_t start) {
   stop_resources();
   resources.page = page;
   resources.thread = tid;
   resources.thread_start = start;
-  if (resources.child > 0) resources.queued = true;
-  else start_resources();
-  desktop_invalidate();
+  queue_resources();
 }
 static void open_resources(enum ResourcePage page) {
   open_resource_target(page,0,0);
 }
+static void request_descriptor(struct DescriptorSelection selection,size_t offset) {
+  stop_resources();
+  resources.page = RESOURCE_FILE_DETAIL;
+  resources.descriptor = selection;
+  resources.descriptor.ready = false;
+  resources.return_offset = offset;
+  queue_resources();
+}
 
 bool process_view_reload_resources(void) {
   if (resources.page == RESOURCE_NONE) return false;
+  if (resources.page == RESOURCE_FILE_DETAIL) {
+    request_descriptor(resources.descriptor,resources.return_offset);
+    return true;
+  }
   size_t offset = resources.return_offset;
+  const struct ResourceRow *socket = socket_selection();
+  unsigned fd = socket ? socket->id : 0;
+  uint64_t inode = socket ? socket->socket.inode : 0;
+  if (socket) offset = resources.selected >= resources.socket_list_first ?
+                       resources.selected-resources.socket_list_first : 0;
   open_resource_target(resources.page,resources.thread,resources.thread_start);
   resources.return_offset = offset;
+  resources.restore_socket.fd = fd;
+  resources.restore_socket.inode = inode;
   return true;
 }
 
@@ -926,6 +1044,100 @@ static bool append_resource(const struct ResourceRow *row) {
   return true;
 }
 
+static bool socket_record(char *line) {
+  if (strncmp(line,"S\t",2)) return false;
+  struct ResourceRow row = {0};
+  struct SocketResource *socket = &row.socket;
+  const char *input = line+2;
+  if (!unsigned_field(&input,'\t',&row.id) || !decimal(&input,'\t',UINT64_MAX,&socket->inode) || !socket->inode)
+    return false;
+  char *fields = (char *)input;
+  uint64_t *numbers[] = {&socket->namespace_id,&socket->rx,&socket->tx};
+  for (unsigned i=0; i<sizeof numbers/sizeof *numbers; ++i) {
+    const char *field = strsep(&fields,"\t");
+    if (!field) return false;
+    bool present = *field != 0;
+    if (present && !decimal(&field,'\0',UINT64_MAX,numbers[i])) return false;
+    if (i == 1) socket->has_rx = present;
+    if (i == 2) socket->has_tx = present;
+  }
+  const char *type = strsep(&fields,"\t"), *summary = strsep(&fields,"\t"), *local = strsep(&fields,"\t");
+  if (!type || !summary || !local || !fields || strchr(fields,'\t') ||
+      strlen(type) >= sizeof socket->type || strlen(summary) >= sizeof row.title) return false;
+  size_t remote = strlen(local)+1;
+  if (remote+strlen(fields)+1 > sizeof row.address) return false;
+  strcpy(socket->type,type);
+  strcpy(row.title,summary);
+  strcpy(row.address,local);
+  strcpy(row.address+remote,fields);
+  socket->remote = (unsigned)remote;
+  socket->decoded = *summary != 0;
+  return append_resource(&row);
+}
+
+static bool map_address(const char *text) {
+  if (!text || strncmp(text,"0x",2)) return false;
+  size_t length = strlen(text+2);
+  return length && length <= 16 && strspn(text+2,"0123456789abcdef") == length;
+}
+
+static bool mapping_record(char *line) {
+  if (strncmp(line,"V\t",2)) return false;
+  struct ResourceRow row = {0};
+  struct MemoryMapping *map = &row.map;
+  char *fields = line+2;
+  const char *start = strsep(&fields,"\t"), *end = strsep(&fields,"\t"), *rights = strsep(&fields,"\t");
+  if (!map_address(start) || !map_address(end) || !rights || strlen(rights) != 4 ||
+      !strchr("r-",rights[0]) || !strchr("w-",rights[1]) ||
+      !strchr("x-",rights[2]) || !strchr("ps",rights[3])) return false;
+  const char *input = fields;
+  if (!input || !decimal(&input,'\t',UINT64_MAX,&map->size) || !map->size ||
+      !decimal(&input,'\t',UINT64_MAX,&map->offset) ||
+      !unsigned_field(&input,'\t',&map->major) || !unsigned_field(&input,'\t',&map->minor) ||
+      !decimal(&input,'\t',UINT64_MAX,&map->inode) || strchr(input,'\t') ||
+      strlen(input) >= sizeof row.title) return false;
+  snprintf(row.address,sizeof row.address,"%s–%s",start,end);
+  memcpy(map->rights,rights,sizeof map->rights);
+  strcpy(row.title,input);
+  return append_resource(&row);
+}
+
+static const struct ResourceRow *mapping_selection(void) {
+  return resources.page == RESOURCE_MAPS && resources.selected < resources.count ?
+         &resources.rows[resources.selected] : NULL;
+}
+
+static bool descriptor_record(char *line) {
+  if (strncmp(line,"F\t",2) || resources.descriptor.ready) return false;
+  struct DescriptorSelection next = resources.descriptor;
+  const char *input = line+2;
+  unsigned fd;
+  if (!unsigned_field(&input,'\t',&fd) || fd != next.fd) return false;
+  char *fields = (char *)input;
+  const char *mode = strsep(&fields,"\t");
+  if (!mode) return false;
+  static const struct { const char *key; unsigned label; } modes[] = {
+    {"",0},{"read_only",T_io_ro},{"write_only",T_proc_fd_write_only},
+    {"read_write",T_io_rw},{"path",T_proc_fd_path},{"special",T_proc_fd_special},
+  };
+  size_t selected = 0;
+  while (selected < sizeof modes/sizeof *modes && strcmp(mode,modes[selected].key)) ++selected;
+  if (selected == sizeof modes/sizeof *modes) return false;
+  next.mode = modes[selected].label;
+  char *const values[] = {next.position,next.flags,next.inode,next.mount};
+  for (size_t i = 0; i < sizeof values/sizeof *values; ++i) {
+    const char *value = strsep(&fields,"\t");
+    if (!value || strlen(value) >= sizeof next.position) return false;
+    const char *digits = value+(i == 0 && *value == '-');
+    if ((*value && !*digits) || digits[strspn(digits,i == 1 ? "01234567" : "0123456789")]) return false;
+    strcpy(values[i],value);
+  }
+  if (fields) return false;
+  next.ready = true;
+  resources.descriptor = next;
+  return true;
+}
+
 static bool deleted_file_record(const char *line) {
   if (strncmp(line,"D\t",2)) return false;
   struct ResourceRow row = {0};
@@ -981,6 +1193,39 @@ static bool runtime_record(char *line) {
   return append_resource(&row);
 }
 
+static bool identity_record(char *line) {
+  static const struct { char kind; const char *key; unsigned caption; } labels[] = {
+    {'G',"ids",T_proc_identity_ids}, {'G',"sandbox",T_proc_identity_sandbox},
+    {'G',"capabilities",T_proc_identity_caps}, {'G',"namespaces",T_proc_identity_namespaces},
+    {'K',"effective",T_proc_identity_effective}, {'K',"real",T_proc_identity_real},
+    {'K',"saved",T_proc_identity_saved}, {'K',"filesystem",T_proc_identity_filesystem},
+    {'K',"groups",T_proc_identity_groups}, {'K',"no_new_privs",T_proc_identity_no_new_privs},
+    {'K',"seccomp",T_proc_identity_seccomp}, {'K',"filters",T_proc_identity_filters},
+    {'K',"cap_eff",T_proc_identity_cap_eff}, {'K',"cap_prm",T_proc_identity_cap_prm},
+    {'K',"cap_inh",T_proc_identity_cap_inh}, {'K',"cap_bnd",T_proc_identity_cap_bnd},
+    {'K',"cap_amb",T_proc_identity_cap_amb}, {'K',"namespace_status",T_proc_identity_namespaces},
+  };
+  if (!line[0] || line[1] != '\t') return false;
+  struct ResourceRow row = {.kind=line[0]};
+  char *value = line+2;
+  const char *key = strsep(&value,"\t");
+  if (!*key || strlen(key) >= RESOURCE_CELL || (row.kind == 'G') != !value ||
+      (value && (strlen(value) >= RESOURCE_CELL || strchr(value,'\t')))) return false;
+  if (row.kind == 'N') {
+    if (key[strspn(key,"abcdefghijklmnopqrstuvwxyz0123456789_")]) return false;
+    strcpy(row.title,key);
+  } else {
+    for (size_t i = 0; i < sizeof labels/sizeof *labels; ++i) {
+      if (row.kind != labels[i].kind || strcmp(key,labels[i].key)) continue;
+      row.id = labels[i].caption;
+      break;
+    }
+    if (!row.id) return false;
+  }
+  if (value) strcpy(row.address,value);
+  return append_resource(&row);
+}
+
 static bool memory_record(char *line) {
   struct ProcessMemory *memory = &resources.breakdown;
   if (!memory->source) {
@@ -1006,6 +1251,11 @@ static bool memory_record(char *line) {
 static bool gpu_record(char *line) {
   if (!line[0] || line[1] != '\t') return false;
   struct ResourceRow row = {.kind=line[0]};
+  if (row.kind == 'V') {
+    const char *value = line+2;
+    if (!decimal(&value,'\0',UINT64_MAX,&row.gpu.bytes[0])) return false;
+    return append_resource(&row);
+  }
   char *rest = line+2;
   const char *name = strsep(&rest,"\t");
   const char *field = strsep(&rest,"\t");
@@ -1015,7 +1265,7 @@ static bool gpu_record(char *line) {
     const char *device = strsep(&rest,"\t");
     const char *numbers = rest;
     unsigned copies;
-    if ((strcmp(name,"DRM") && strcmp(name,"KGSL")) || !*device || strlen(device)>48 ||
+    if ((strcmp(name,"DRM") && strcmp(name,"KGSL") && strcmp(name,"NVIDIA")) || !*device || strlen(device)>48 ||
         !numbers || !unsigned_field(&numbers,'\t',&row.id) ||
         !unsigned_field(&numbers,'\t',&copies) || !copies ||
         (strcmp(numbers,"0") && strcmp(numbers,"1"))) return false;
@@ -1092,7 +1342,12 @@ static bool resource_record(char *line) {
       return false;
     if (resources.page == RESOURCE_ACTIVITY && (strcmp(state,"ok") || !resources.counters.received_status))
       return false;
+    if (resources.page == RESOURCE_IDENTITY &&
+        (strcmp(state,"ok") || !resources.count || resources.rows[0].id != T_proc_identity_ids)) return false;
+    if (resources.page == RESOURCE_FILE_DETAIL && (strcmp(state,"ok") || !resources.descriptor.ready))
+      return false;
     if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ? T_proc_runtime_partial :
+        resources.page == RESOURCE_CGROUPS ? T_proc_cgroup_partial :
         resources.page == RESOURCE_DELETED_FILES || resources.page == RESOURCE_GPU ?
         T_proc_deleted_partial : T_proc_resource_partial;
     else if (!strcmp(state,"limit"))
@@ -1109,6 +1364,28 @@ static bool resource_record(char *line) {
       }
       resources.restore_thread = (struct ProcessIdentity){0};
     }
+    if (resources.page == RESOURCE_SOCKETS && resources.restore_socket.inode) {
+      for (size_t i = 0; i < resources.count; ++i) {
+        const struct ResourceRow *entry = &resources.rows[i];
+        if (entry->id != resources.restore_socket.fd ||
+            entry->socket.inode != resources.restore_socket.inode) continue;
+        resources.first = i > resources.return_offset ? i-resources.return_offset : 0;
+        open_socket_resource(i);
+        break;
+      }
+      if (!resources.socket_open && !resources.notice) resources.notice = T_proc_socket_updated_missing;
+      resources.restore_socket.inode = 0;
+    }
+    if (resources.page == RESOURCE_FILES && resources.descriptor.restore) {
+      for (size_t i = 0; i < resources.count; ++i) {
+        const struct ResourceRow *entry = &resources.rows[i];
+        if (entry->id != resources.descriptor.fd || strcmp(entry->address,resources.descriptor.target_id)) continue;
+        resources.selected = i;
+        resources.first = i > resources.return_offset ? i-resources.return_offset : 0;
+        break;
+      }
+      resources.descriptor.restore = false;
+    }
     resources.ended = true;
     return true;
   }
@@ -1116,12 +1393,16 @@ static bool resource_record(char *line) {
     clear_locations();
     resources.breakdown = (struct ProcessMemory){0};
     resources.counters = (struct ProcessActivity){0};
+    resources.descriptor.ready = false;
+    if (resources.page == RESOURCE_IDENTITY) resources.count = resources.first = 0;
     if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
       resources.count = resources.first = 0;
+      resources.socket_open = false;
       resources.deleted = (struct DeletedSummary){0};
       bool changed = !strcmp(line+2,"changed");
-      resources.notice = resources.thread ? (changed ? T_proc_thread_changed : T_proc_thread_gone) :
-                                           (changed ? T_proc_signal_changed : T_proc_gone);
+      resources.notice = resources.page == RESOURCE_FILE_DETAIL ? T_proc_fd_changed :
+                         resources.thread ? (changed ? T_proc_thread_changed : T_proc_thread_gone) :
+                         (changed ? T_proc_signal_changed : T_proc_gone);
     } else resources.notice = !strcmp(line+2,"permission") ? T_files_permission : T_monitor_unavailable;
     resources.ended = true;
     return true;
@@ -1129,14 +1410,19 @@ static bool resource_record(char *line) {
   if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
   if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
   if (resources.page == RESOURCE_MEMORY) return memory_record(line);
+  if (resources.page == RESOURCE_MAPS) return mapping_record(line);
   if (resources.page == RESOURCE_DELETED_FILES) return deleted_file_record(line);
   if (resources.page == RESOURCE_GPU) return gpu_record(line);
   if (resources.page == RESOURCE_ACTIVITY) return activity_counter_record(line);
+  if (resources.page == RESOURCE_IDENTITY) return identity_record(line);
+  if (resources.page == RESOURCE_FILE_DETAIL) return descriptor_record(line);
+  if (resources.page == RESOURCE_SOCKETS && resources.socket_details) return socket_record(line);
   bool thread = resources.page == RESOURCE_THREADS;
   if (strncmp(line,thread ? "T\t" : "R\t",2) || resources.count >= RESOURCE_ROWS) return false;
   struct ResourceRow row = {0};
   const char *fields = line+2;
   if (!unsigned_field(&fields,'\t',&row.id)) return false;
+  if (resources.page == RESOURCE_CGROUPS && (row.id < CGROUP_V1 || row.id > CGROUP_MEMORY_LIMIT)) return false;
   char *title = (char *)fields;
   if (thread && !thread_fields(&title,&row)) return false;
   char *separator = strchr(title,'\t');
@@ -1151,6 +1437,9 @@ static bool resource_record(char *line) {
     row.stamped = true;
   }
   if (strlen(separator) >= RESOURCE_CELL || strchr(separator,'\t')) return false;
+  if (resources.page == RESOURCE_FILES && resources.file_details && *separator &&
+      (strlen(separator) != sizeof resources.descriptor.target_id-1 ||
+       strspn(separator,"0123456789abcdef") != sizeof resources.descriptor.target_id-1)) return false;
   strcpy(row.title,title);
   strcpy(row.address,separator);
   return append_resource(&row);
@@ -1202,6 +1491,8 @@ void process_view_poll_resources(void) {
     clear_locations();
     resources.breakdown = (struct ProcessMemory){0};
     resources.counters = (struct ProcessActivity){0};
+    resources.descriptor.ready = false;
+    if (resources.page == RESOURCE_IDENTITY) resources.count = resources.first = 0;
     resources.notice = T_monitor_unavailable;
   } else if (resources.page == RESOURCE_MEMORY && resources.breakdown.source) {
     resources.count = MEMORY_FIELDS-MEMORY_DETAILS;
@@ -1334,16 +1625,51 @@ static struct ListView process_rows(int left, int right, int h) {
 }
 static int gpu_columns(int row_width) { return row_width >= 500 ? GPU_MEMORY_FIELDS : 3; }
 
+enum SocketField { SOCKET_FD, SOCKET_INODE, SOCKET_NAMESPACE, SOCKET_PROTOCOL, SOCKET_TYPE,
+                   SOCKET_PATH, SOCKET_LOCAL, SOCKET_REMOTE, SOCKET_RX, SOCKET_TX };
+static const unsigned socket_caption[] = {
+  [SOCKET_FD]=T_proc_socket_descriptor, [SOCKET_INODE]=T_connection_inode,
+  [SOCKET_NAMESPACE]=T_proc_socket_namespace, [SOCKET_PROTOCOL]=T_proc_socket_protocol,
+  [SOCKET_TYPE]=T_proc_socket_type, [SOCKET_PATH]=T_files_info_location,
+  [SOCKET_LOCAL]=T_connection_local,[SOCKET_REMOTE]=T_connection_remote,
+  [SOCKET_RX]=T_connection_rx,[SOCKET_TX]=T_connection_tx,
+};
+struct SocketFields { enum SocketField fields[8]; unsigned count; };
+enum { SOCKET_WIDE_ROW = 34, SOCKET_STACKED_ROW = 50, SOCKET_WIDE_WIDTH = 480 };
+
+static struct SocketFields socket_fields(const struct ResourceRow *row) {
+  struct SocketFields view = {{SOCKET_FD,SOCKET_INODE,SOCKET_NAMESPACE,SOCKET_PROTOCOL},4};
+  if (*row->socket.type) {
+    view.fields[view.count++] = SOCKET_TYPE;
+    if (*row->address) view.fields[view.count++] = SOCKET_PATH;
+  } else if (row->socket.decoded) {
+    view.fields[view.count++] = SOCKET_LOCAL;
+    view.fields[view.count++] = SOCKET_REMOTE;
+    view.fields[view.count++] = SOCKET_RX;
+    view.fields[view.count++] = SOCKET_TX;
+  }
+  return view;
+}
+
+static size_t visible_resource_count(void) {
+  if (resources.page == RESOURCE_FILE_DETAIL) return resources.descriptor.ready ? FD_FIELDS : 0;
+  const struct ResourceRow *socket = socket_selection();
+  return socket ? socket_fields(socket).count : resources.count;
+}
+
 static struct ListView resource_rows(int left,int right,int h) {
   int top = resource_tabs(right-left).body;
   int step = RESOURCE_STEP;
   if (resources.page == RESOURCE_MEMORY) top += MEMORY_HEADER;
+  if (resources.page == RESOURCE_MAPS) step = MAP_STEP;
   if (resources.page == RESOURCE_DELETED_FILES) {
     top += DELETED_FILE_HEADER;
     step = DELETED_FILE_STEP;
   }
   if (resources.page == RESOURCE_GPU)
     step = gpu_columns(right-left-24) == GPU_MEMORY_FIELDS ? GPU_STEP : GPU_NARROW_STEP;
+  if (socket_selection() || resources.page == RESOURCE_FILE_DETAIL || resources.page == RESOURCE_IDENTITY)
+    step = right-left-24 >= SOCKET_WIDE_WIDTH ? SOCKET_WIDE_ROW : SOCKET_STACKED_ROW;
   return list_view((struct ControlRect){left,top,right-left-24,h-top-FOOT},step);
 }
 static void clamp_first(int n, int h) {
@@ -1353,7 +1679,7 @@ struct ScrollBar process_view_bar(int x, int right, int h) {
   if (resources.page != RESOURCE_NONE) {
     struct ListView list = resource_rows(x,right,h);
     return scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
-                      resources.count,(size_t)list.rows,resources.first);
+                      visible_resource_count(),(size_t)list.rows,resources.first);
   }
   struct ListView list = process_rows(x,right,h);
   size_t count = detail_pid ? 0 : (size_t)visible_processes();
@@ -1363,7 +1689,7 @@ struct ScrollBar process_view_bar(int x, int right, int h) {
 size_t process_view_position(void) { return resources.page != RESOURCE_NONE ? resources.first : (size_t)first; }
 void process_view_scroll_to(size_t position, int width, int h) {
   if (resources.page != RESOURCE_NONE) {
-    size_t last = scroll_last(resources.count,(size_t)resource_rows(0,width,h).rows);
+    size_t last = scroll_last(visible_resource_count(),(size_t)resource_rows(0,width,h).rows);
     resources.first = position < last ? position : last;
   } else if (!detail_pid) {
     size_t last = scroll_last((size_t)visible_processes(),(size_t)process_rows(0,0,h).rows);
@@ -1376,6 +1702,21 @@ bool process_view_back(void) {
     return true;
   }
   if (resources.page != RESOURCE_NONE) {
+    if (resources.page == RESOURCE_FILE_DETAIL) {
+      struct DescriptorSelection origin = resources.descriptor;
+      size_t offset = resources.return_offset;
+      open_resources(RESOURCE_FILES);
+      resources.descriptor = origin;
+      resources.descriptor.restore = true;
+      resources.return_offset = offset;
+      return true;
+    }
+    if (resources.socket_open) {
+      resources.socket_open = false;
+      resources.first = resources.socket_list_first;
+      desktop_invalidate();
+      return true;
+    }
     if (resources.thread) {
       struct ProcessIdentity origin = {resources.thread,resources.thread_start};
       size_t offset = resources.return_offset;
@@ -1406,18 +1747,28 @@ static void select_process(const struct Process *process) {
   desktop_invalidate();
 }
 
-bool process_view_open_detail(unsigned pid,uint64_t start,bool sockets) {
-  if (!committed || incomplete) return false;
+void process_view_clear_detail(void) {
+  stop_resources();
+  signal_choice = -1;
+  detail_pid = 0;
+}
+
+enum ProcessDetailResult process_view_open_detail(unsigned pid,uint64_t start,enum ProcessDetail view) {
+  if (!committed || incomplete) return PROCESS_DETAIL_MISSING;
   struct ProcessIdentity identity = {pid,start};
+  enum ResourcePage resource = view == PROCESS_DETAIL_GPU ? RESOURCE_GPU :
+                               view == PROCESS_DETAIL_SOCKETS ? RESOURCE_SOCKETS : RESOURCE_ACTIVITY;
   for (int i = 0; i < current.count; ++i) {
     const struct Process *process = &current.rows[i];
     if (!process->state || !same_process(identity,process)) continue;
     select_process(process);
-    enum ResourcePage resource = sockets ? RESOURCE_SOCKETS : RESOURCE_ACTIVITY;
-    if (can_inspect(process) && has_resource_tab(resource)) open_resources(resource);
-    return true;
+    if (can_inspect(process) && has_resource_tab(resource)) {
+      open_resources(resource);
+      return PROCESS_DETAIL_OPENED;
+    }
+    return view == PROCESS_DETAIL_GPU ? PROCESS_DETAIL_GPU_UNAVAILABLE : PROCESS_DETAIL_OPENED;
   }
-  return false;
+  return PROCESS_DETAIL_MISSING;
 }
 
 static void select_tree_row(int index,int h) {
@@ -1528,6 +1879,12 @@ static struct GpuText gpu_text(const struct ResourceRow *row) {
     snprintf(text.detail,sizeof text.detail,"%s",row->address);
     return text;
   }
+  if (row->kind == 'V') {
+    snprintf(text.title,sizeof text.title,"%s",tr(T_proc_gpu_nvidia_memory));
+    snprintf(text.detail,sizeof text.detail,"nvidia-smi");
+    monitor_format_bytes(text.value,sizeof text.value,gpu->bytes[0]);
+    return text;
+  }
   snprintf(text.title,sizeof text.title,"%.48s · %s",row->title,tr(T_proc_gpu_engine));
   if (gpu->has_rate)
     snprintf(text.value,sizeof text.value,"%u.%u %%",gpu->rate/10,gpu->rate%10);
@@ -1546,12 +1903,116 @@ static void activity_counter_text(unsigned field,char *value,size_t capacity) {
   else snprintf(value,capacity,"—");
 }
 
-static struct ControlRect activity_copy_button(int right) {
+static struct ControlRect resource_copy_button(int right) {
   return (struct ControlRect){right-88,10,34,34};
+}
+
+static const char *socket_value(const struct ResourceRow *row,enum SocketField field,char number[24]) {
+  const struct SocketResource *socket = &row->socket;
+  uint64_t value;
+  switch (field) {
+  case SOCKET_FD: value = row->id; break;
+  case SOCKET_INODE: value = socket->inode; break;
+  case SOCKET_NAMESPACE: if (!socket->namespace_id) return "—"; value = socket->namespace_id; break;
+  case SOCKET_PROTOCOL: return socket->decoded ? row->title : tr(T_proc_socket_unresolved);
+  case SOCKET_TYPE: return socket->type;
+  case SOCKET_PATH: case SOCKET_LOCAL: return *row->address ? row->address : "—";
+  case SOCKET_REMOTE: return row->address[socket->remote] ? row->address+socket->remote : "—";
+  case SOCKET_RX: if (!socket->has_rx) return "—"; value = socket->rx; break;
+  case SOCKET_TX: if (!socket->has_tx) return "—"; value = socket->tx; break;
+  default: return "—";
+  }
+  snprintf(number,24,"%" PRIu64,value);
+  return number;
+}
+
+static bool descriptor_visible(void) {
+  return resources.page == RESOURCE_FILE_DETAIL && resources.descriptor.ready;
+}
+static const char *descriptor_value(enum DescriptorField field,char number[24]) {
+  const struct DescriptorSelection *file = &resources.descriptor;
+  const char *value = "";
+  switch (field) {
+  case FD_ID: snprintf(number,24,"%u",file->fd); return number;
+  case FD_TARGET: value = file->target; break;
+  case FD_MODE: return file->mode ? tr(file->mode) : "—";
+  case FD_POSITION: value = file->position; break;
+  case FD_FLAGS: value = file->flags; break;
+  case FD_INODE: value = file->inode; break;
+  case FD_MOUNT: value = file->mount; break;
+  default: break;
+  }
+  return *value ? value : "—";
+}
+
+static void cgroup_caption(const struct ResourceRow *row,char *text,size_t size) {
+  static const unsigned labels[] = {
+    T_proc_cgroup_cpu_quota, T_proc_cgroup_cpu_throttled, T_proc_cgroup_memory,
+    T_proc_cgroup_memory_limit,
+  };
+  if (row->id <= CGROUP_V2)
+    snprintf(text,size,"cgroup v%u%s%s",row->id,*row->address ? " · " : "",row->address);
+  else
+    snprintf(text,size,"%s",tr(labels[row->id-CGROUP_CPU_QUOTA]));
+}
+
+static const char *identity_value(const struct ResourceRow *row) {
+  const char *value = row->address;
+  if (!*value || !strcmp(value,"not_available")) return "—";
+  if (!strcmp(value,"permission_denied")) return tr(T_files_permission);
+  if (row->id == T_proc_identity_groups && !strcmp(value,"none")) return tr(T_proc_identity_no_groups);
+  if (row->id == T_proc_identity_no_new_privs) {
+    if (!strcmp(value,"1")) return tr(T_settings_switch_on);
+    if (!strcmp(value,"0")) return tr(T_settings_switch_off);
+  }
+  if (row->id == T_proc_identity_seccomp) {
+    if (!strcmp(value,"0")) return tr(T_proc_identity_seccomp_off);
+    if (!strcmp(value,"1")) return tr(T_proc_identity_seccomp_strict);
+    if (!strcmp(value,"2")) return tr(T_proc_identity_seccomp_filter);
+  }
+  return value;
+}
+
+static bool identity_visible(void) {
+  return resources.page == RESOURCE_IDENTITY && resources.ended && resources.count;
 }
 
 const char *process_view_copy_text(void) {
   if (!can_inspect(detail_process())) return NULL;
+  if (descriptor_visible()) {
+    static char report[2048];
+    size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_resource_files));
+    for (enum DescriptorField field = FD_ID; field < FD_FIELDS && used < sizeof report; ++field) {
+      char number[24];
+      used += (size_t)snprintf(report+used,sizeof report-used,"\n%s\t%s",tr(descriptor_labels[field]),
+                               descriptor_value(field,number));
+    }
+    return report;
+  }
+  const struct ResourceRow *socket = socket_selection();
+  if (socket) {
+    static char report[2048];
+    struct SocketFields view = socket_fields(socket);
+    size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_resource_sockets));
+    for (unsigned i=0; i<view.count && used<sizeof report; ++i) {
+      enum SocketField field = view.fields[i];
+      char number[24];
+      used += (size_t)snprintf(report+used,sizeof report-used,"\n%s\t%s",tr(socket_caption[field]),
+                               socket_value(socket,field,number));
+    }
+    return report;
+  }
+  const struct ResourceRow *mapping = mapping_selection();
+  if (mapping) {
+    static char report[RESOURCE_CELL+380];
+    const struct MemoryMapping *map = &mapping->map;
+    snprintf(report,sizeof report,"PID %u · %s\n%s\n%s · %s · %" PRIu64 " B\n%s %" PRIu64
+             "\n%s %u:%u · %s %" PRIu64,
+             detail_pid,tr(T_proc_maps),*mapping->title ? mapping->title : tr(T_proc_maps_anonymous),
+             mapping->address,map->rights,map->size,tr(T_proc_fd_offset),map->offset,
+             tr(T_io_device),map->major,map->minor,tr(T_files_info_inode),map->inode);
+    return report;
+  }
   if (resources.page == RESOURCE_ACTIVITY && resources.count) {
     static char report[2048];
     size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_activity));
@@ -1566,6 +2027,35 @@ const char *process_view_copy_text(void) {
       }
     }
     if (resources.notice && used < sizeof report)
+      snprintf(report+used,sizeof report-used,"\n\n%s",tr(resources.notice));
+    return report;
+  }
+  if (identity_visible()) {
+    static char report[CLIPBOARD_CAPACITY];
+    size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_identity));
+    for (size_t i = 0; i < resources.count && used < sizeof report; ++i) {
+      const struct ResourceRow *row = &resources.rows[i];
+      if (row->kind == 'G') used += (size_t)snprintf(report+used,sizeof report-used,"\n\n%s",tr(row->id));
+      else used += (size_t)snprintf(report+used,sizeof report-used,"\n%s\t%s",
+                                   row->id ? tr(row->id) : row->title,identity_value(row));
+    }
+    return report;
+  }
+  if (resources.page == RESOURCE_CGROUPS && resources.count) {
+    static char report[CLIPBOARD_CAPACITY];
+    size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_cgroups));
+    for (size_t i = 0; i < resources.count; ++i) {
+      const struct ResourceRow *row = &resources.rows[i];
+      char caption[RESOURCE_CELL+24];
+      cgroup_caption(row,caption,sizeof caption);
+      int written = snprintf(report+used,sizeof report-used,"\n%s\t%s",caption,row->title);
+      if (written < 0 || (size_t)written >= sizeof report-used) {
+        report[used] = 0;
+        break;
+      }
+      used += (size_t)written;
+    }
+    if (resources.notice)
       snprintf(report+used,sizeof report-used,"\n\n%s",tr(resources.notice));
     return report;
   }
@@ -1614,11 +2104,29 @@ static void open_thread_resource(size_t index) {
   resources.return_offset = offset;
 }
 
+static void open_descriptor_resource(size_t index) {
+  if (index >= resources.count || !can_inspect(detail_process())) return;
+  const struct ResourceRow *entry = &resources.rows[index];
+  if (!*entry->address) return;
+  struct DescriptorSelection selection = {.fd=entry->id};
+  memcpy(selection.target,entry->title,sizeof selection.target);
+  memcpy(selection.target_id,entry->address,sizeof selection.target_id);
+  request_descriptor(selection,index >= resources.first ? index-resources.first : 0);
+}
+
 static bool resource_selection_key(unsigned key,int width,int h) {
   if (!resources.count) return false;
   size_t chosen = resources.selected < resources.count ? resources.selected : resources.first;
   if (resources.page == RESOURCE_THREADS && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
     open_thread_resource(chosen);
+    return true;
+  }
+  if (resources.page == RESOURCE_SOCKETS && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    open_socket_resource(chosen);
+    return true;
+  }
+  if (resources.page == RESOURCE_FILES && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    open_descriptor_resource(chosen);
     return true;
   }
   if (key != KEY_UP && key != KEY_DOWN) return false;
@@ -1634,7 +2142,9 @@ static bool resource_selection_key(unsigned key,int width,int h) {
 }
 
 static bool selectable_resource_rows(void) {
-  return resources.page == RESOURCE_DELETED_FILES || resources.page == RESOURCE_GPU ||
+  return resources.page == RESOURCE_DELETED_FILES || resources.page == RESOURCE_GPU || resources.page == RESOURCE_MAPS ||
+         (resources.page == RESOURCE_SOCKETS && resources.socket_details && !resources.socket_open) ||
+         (resources.page == RESOURCE_FILES && resources.file_details) ||
          (resources.page == RESOURCE_THREADS && resources.runtime);
 }
 
@@ -1696,7 +2206,9 @@ static void detail_cell(int x, int y, int right, const char *key, const char *va
   label(x, y, key, DIM, 1, right);
   label(x, y + 23, value, INK, 1, right);
 }
-static struct ControlRect signal_button(int x,int h) { return (struct ControlRect){x,h-44,40,36}; }
+static struct ControlRect signal_button(int right) {
+  return control_quick_button(right-82,9);
+}
 static struct ControlRect choice_button(int x,int right,enum SignalChoice choice) {
   bool two_rows = signal_suspend != SIGNAL_CANCEL;
   int stride = (right-x-24)/(two_rows ? 2 : 3);
@@ -1723,17 +2235,12 @@ static void draw_signal_dialog(int x,int right,const struct Process *p) {
   }
 }
 static void draw_signal_status(int x,int right,int h,const struct Process *p) {
-  struct ControlRect r = signal_button(x,h);
-  bool allowed = can_signal(p);
   bool same = action.pid == detail_pid && action.start == detail_start;
-  if (allowed) control_icon_action(r,suspend_available ? IC_SETTINGS : IC_STOP,
-                                  suspend_available ? T_proc_signal_manage : T_proc_signal_dialog,false);
-  int notice_x = x+(allowed ? 48 : 0);
   if (same && action.child > 0) {
-    linux_activity(notice_x,h-36,ACCENT);
-    label(notice_x+24,h-31,tr(T_proc_signal_sending),DIM,1,right);
+    linux_activity(x,h-36,ACCENT);
+    label(x+24,h-31,tr(T_proc_signal_sending),DIM,1,right);
   } else if (same && action.notice && (action.notice != T_proc_gone || p)) {
-    label(notice_x,h-31,tr(action.notice),DIM,1,right);
+    label(x,h-31,tr(action.notice),DIM,1,right);
   }
 }
 static struct ControlRect resource_button(int left,struct ResourceTabs tabs,enum ResourcePage page) {
@@ -1746,7 +2253,8 @@ static struct ControlRect resource_button(int left,struct ResourceTabs tabs,enum
 }
 
 static void draw_resource_buttons(int x,struct ResourceTabs tabs) {
-  enum ResourcePage focused = resources.page != RESOURCE_NONE ? resources.page : resources.choice;
+  enum ResourcePage focused = resources.page == RESOURCE_FILE_DETAIL ? RESOURCE_FILES :
+                              resources.page != RESOURCE_NONE ? resources.page : resources.choice;
   for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
     if (!has_resource_tab(page)) continue;
     struct ControlRect r = resource_button(x,tabs,page);
@@ -2006,10 +2514,64 @@ static void draw_gpu_resource(const struct ResourceRow *entry,struct ControlRect
   }
 }
 
+static void draw_resource_field(struct ControlRect row,size_t index,const char *caption,const char *value) {
+  list_view_row_draw(row,false,index%2 != 0);
+  if (row.h == SOCKET_STACKED_ROW) {
+    row_label(row.x+9,row.y+2,row.w-18,20,caption,DIM,1,false);
+    row_label(row.x+9,row.y+21,row.w-18,26,value,INK,1,false);
+  } else {
+    int split = row.w*2/5;
+    row_label(row.x+9,row.y,split-15,row.h,caption,DIM,1,false);
+    row_label(row.x+split,row.y,row.w-split-10,row.h,value,INK,1,false);
+  }
+}
+
+static void draw_socket_details(const struct ResourceRow *entry,struct ListView list) {
+  struct SocketFields view = socket_fields(entry);
+  for (int i = 0; i < list.rows && resources.first+(size_t)i < view.count; ++i) {
+    size_t index = resources.first+(size_t)i;
+    enum SocketField field = view.fields[index];
+    char number[24];
+    draw_resource_field(list_view_row(list,i),index,tr(socket_caption[field]),socket_value(entry,field,number));
+  }
+}
+
+static void draw_socket_row(const struct ResourceRow *entry,struct ControlRect row) {
+  int x = row.x+93, width = row.w-126;
+  const char *description = entry->socket.decoded ? entry->title : tr(T_proc_socket_unresolved);
+  if (*entry->address) {
+    const char *remote = entry->address+entry->socket.remote;
+    char endpoints[RESOURCE_CELL+8];
+    snprintf(endpoints,sizeof endpoints,"%s%s%s",entry->address,*remote ? " → " : "",remote);
+    row_label(x,row.y,width,21,description,INK,1,false);
+    row_label(x,row.y+21,width,21,endpoints,DIM,1,false);
+  } else row_label(x,row.y,width,row.h,description,INK,1,false);
+  linux_icon(IC_FORWARD,row.x+row.w-21,row.y+14,14,ACCENT,0);
+}
+
+static void draw_mapping_row(const struct ResourceRow *entry,struct ControlRect row) {
+  const struct MemoryMapping *map = &entry->map;
+  int left = row.x+9, width = row.w-18;
+  char amount[56], metadata[240];
+  snprintf(amount,sizeof amount,"%s · %" PRIu64 " KiB",map->rights,map->size/1024);
+  int amount_width = text_width(amount)+6;
+  row_label(left,row.y+2,width-amount_width,21,
+            *entry->title ? entry->title : tr(T_proc_maps_anonymous),INK,1,false);
+  row_label(left+width-amount_width,row.y+2,amount_width,21,amount,ACCENT,1,true);
+  row_label(left,row.y+23,width,20,entry->address,DIM,1,false);
+  snprintf(metadata,sizeof metadata,"%s %" PRIu64 " · %s %u:%u · %s %" PRIu64,
+           tr(T_proc_fd_offset),map->offset,tr(T_io_device),map->major,map->minor,
+           tr(T_files_info_inode),map->inode);
+  row_label(left,row.y+43,width,20,metadata,DIM,1,false);
+}
+
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
-  bool copy = resources.page == RESOURCE_ACTIVITY && resources.count && can_inspect(p);
+  const struct ResourceRow *socket = socket_selection();
+  bool descriptor = descriptor_visible();
+  bool copy = can_inspect(p) && (socket || descriptor || mapping_selection() || identity_visible() ||
+      ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS) && resources.count));
   draw_process_title(x,copy ? right-54 : right,p);
-  if (copy) control_icon_action(activity_copy_button(right),IC_COPY,T_clipboard_copy,false);
+  if (copy) control_icon_action(resource_copy_button(right),IC_COPY,T_clipboard_copy,false);
   struct ResourceTabs tabs = resource_tabs(right-x);
   draw_resource_buttons(x,tabs);
   bool busy = resources.child > 0 || resources.queued;
@@ -2030,6 +2592,17 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     draw_deleted_summary(x,right,tabs.body);
   struct ListView list = resource_rows(x,right,h);
   process_view_scroll_to(resources.first,right-x,h);
+  if (socket || descriptor) {
+    if (socket) draw_socket_details(socket,list);
+    else for (int i = 0; i < list.rows && resources.first+(size_t)i < FD_FIELDS; ++i) {
+      size_t field = resources.first+(size_t)i;
+      char number[24];
+      draw_resource_field(list_view_row(list,i),field,tr(descriptor_labels[field]),descriptor_value(field,number));
+    }
+    scroll_bar_draw(process_view_bar(x,right,h),input);
+    if (resources.notice) label(x,h-29,tr(resources.notice),DIM,1,right);
+    return;
+  }
   for (int i = 0; i < list.rows && resources.first+(size_t)i < resources.count; ++i) {
     size_t index = resources.first+(size_t)i;
     struct ControlRect row = list_view_row(list,i);
@@ -2042,6 +2615,13 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
       continue;
     }
     const struct ResourceRow *entry = &resources.rows[index];
+    if (resources.page == RESOURCE_IDENTITY) {
+      if (entry->kind == 'G') {
+        control_face(row.x,row.y+2,row.w,row.h-4,false);
+        row_label(row.x+9,row.y,row.w-18,row.h,tr(entry->id),INK,1,false);
+      } else draw_resource_field(row,index,entry->id ? tr(entry->id) : entry->title,identity_value(entry));
+      continue;
+    }
     if (resources.page == RESOURCE_RUNTIME) {
       draw_runtime(entry,row,index);
       continue;
@@ -2051,11 +2631,36 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
       draw_gpu_resource(entry,row);
       continue;
     }
+    if (resources.page == RESOURCE_MAPS) {
+      draw_mapping_row(entry,row);
+      continue;
+    }
+    if (resources.page == RESOURCE_CGROUPS) {
+      char caption[RESOURCE_CELL+24], amount[32];
+      const char *value = entry->title;
+      if (entry->id == CGROUP_MEMORY || entry->id == CGROUP_MEMORY_LIMIT) {
+        const char *tail = value;
+        uint64_t bytes;
+        if (decimal(&tail,' ',UINT64_MAX,&bytes) && !strcmp(tail,"B")) {
+          monitor_format_bytes(amount,sizeof amount,bytes);
+          value = amount;
+        }
+      }
+      cgroup_caption(entry,caption,sizeof caption);
+      row_label(row.x+9,row.y,row.w-18,21,caption,DIM,1,false);
+      row_label(row.x+9,row.y+21,row.w-18,21,value,INK,1,false);
+      continue;
+    }
     bool thread = resources.page == RESOURCE_THREADS;
     char id[24];
     snprintf(id,sizeof id,"%s %u",thread ? "TID" : "FD",entry->id);
     row_label(x+9,row.y,78,row.h,id,DIM,1,false);
     if (resources.page == RESOURCE_DELETED_FILES) draw_deleted_file(entry,row);
+    else if (resources.page == RESOURCE_SOCKETS && resources.socket_details) draw_socket_row(entry,row);
+    else if (resources.page == RESOURCE_FILES && resources.file_details) {
+      row_label(x+93,row.y,row.w-125,row.h,entry->title,INK,1,false);
+      if (*entry->address) linux_icon(IC_FORWARD,row.x+row.w-21,row.y+14,14,ACCENT,0);
+    }
     else if (thread) {
       int arrow = entry->stamped ? 23 : 0;
       draw_thread(entry,x+93,row.y,row.w-103-arrow);
@@ -2074,7 +2679,8 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   }
   if (resources.notice)
     label(x,h-29,tr(resources.notice),DIM,1,right);
-  else if (resources.count && resources.page != RESOURCE_ACTIVITY) {
+  else if (resources.count && resources.page != RESOURCE_ACTIVITY && resources.page != RESOURCE_CGROUPS &&
+           resources.page != RESOURCE_IDENTITY) {
     char count[32];
     size_t end = resources.first+(size_t)list.rows;
     if (end > resources.count) end = resources.count;
@@ -2084,8 +2690,11 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
 }
 
 static void draw_process_detail(int x, int right, int h, const struct Process *p) {
-  draw_process_title(x,right,p);
+  bool signal = can_signal(p) && !process_view_confirming();
+  draw_process_title(x,signal ? right-48 : right,p);
   if (process_view_confirming()) { draw_signal_dialog(x,right,p); return; }
+  if (signal) control_icon_action(signal_button(right),suspend_available ? IC_SETTINGS : IC_STOP,
+                                  suspend_available ? T_proc_signal_manage : T_proc_signal_dialog,false);
   draw_signal_status(x,right,h,p);
   if (!p || !p->state) {
     label(x, 75, tr(p ? T_proc_private : T_proc_gone), DIM, 1, right);
@@ -2217,7 +2826,8 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       label(x + 166,h-30,tr(T_out_of_memory),0xb14a43,1,right);
   }
   if (*error || incomplete)
-    label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30), tr(T_monitor_unavailable), 0xb14a43, 1, right);
+    label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30),
+          *error ? error : tr(T_monitor_unavailable), 0xb14a43, 1, right);
   if (waiting) linux_activity(right - 26, 17, ACCENT);
   else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
 }
@@ -2227,7 +2837,9 @@ void process_view_tap(int x, int y, int left, int right, int h) {
       process_view_back();
       return;
     }
-    if (resources.page == RESOURCE_ACTIVITY && control_contains(activity_copy_button(right),x,y)) {
+    if ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS || identity_visible() ||
+         socket_selection() || descriptor_visible() || mapping_selection()) &&
+        control_contains(resource_copy_button(right),x,y)) {
       const char *report = process_view_copy_text();
       if (report) clipboard_copy(report);
       return;
@@ -2245,7 +2857,9 @@ void process_view_tap(int x, int y, int left, int right, int h) {
       struct ResourceTabs tabs = resource_tabs(right-left);
       for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
         if (!has_resource_tab(page) || !control_contains(resource_button(left,tabs,page),x,y)) continue;
-        if (resources.page != page || resources.thread) open_resources(page);
+        if (resources.page == RESOURCE_FILE_DETAIL && page == RESOURCE_FILES) process_view_back();
+        else if (resources.page != page || resources.thread) open_resources(page);
+        else if (resources.socket_open) process_view_back();
         return;
       }
     }
@@ -2262,12 +2876,14 @@ void process_view_tap(int x, int y, int left, int right, int h) {
       size_t index = resources.first+(size_t)row;
       if (index < resources.count) {
         if (resources.page == RESOURCE_THREADS) open_thread_resource(index);
+        else if (resources.page == RESOURCE_SOCKETS) open_socket_resource(index);
+        else if (resources.page == RESOURCE_FILES) open_descriptor_resource(index);
         else {
           resources.selected = index;
           desktop_invalidate();
         }
       }
-    } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog(true);
+    } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(right),x,y)) open_signal_dialog(true);
     return;
   }
   if (control_contains(tree_button(left,right),x,y)) {

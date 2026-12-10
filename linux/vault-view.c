@@ -17,7 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { ROWS = 8, ROW_TOP = 17, ROW_HEIGHT = 38, FIELD_TOP = 112,
+enum { ROWS = 8, ROW_TOP = 55, ROW_HEIGHT = 38, FIELD_TOP = 112,
        ACTION_WIDTH = 164, ACTION_STEP = ACTION_WIDTH + 8, ACTION_HEIGHT = 36, MAX_INPUT = 16384 };
 enum VaultAction { VAULT_ADD, VAULT_DETAILS, VAULT_EDIT, VAULT_REMOVE, VAULT_AUTHORIZE, VAULT_ACTIONS };
 static const struct {
@@ -363,20 +363,26 @@ static bool focusable(enum VaultFocus control) {
   }
 }
 static struct ControlRect button_box(enum VaultFocus control,int w,int h) {
-  int y = h-50;
   if (control >= FOCUS_ADD && control < FOCUS_PREV)
-    return (struct ControlRect){16+48*(control-FOCUS_ADD),y,40,ACTION_HEIGHT};
+    return control_quick_button(16+(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP)*(control-FOCUS_ADD),8);
   if (control == FOCUS_PREV || control == FOCUS_NEXT)
-    return (struct ControlRect){w-(control == FOCUS_NEXT ? 56 : 104),y,40,ACTION_HEIGHT};
+    return control_quick_button(w-(control == FOCUS_NEXT ? 56 : 104),8);
   if (control == FOCUS_REVIEW)
-    return (struct ControlRect){w-ACTION_WIDTH-16,8,ACTION_WIDTH,ACTION_HEIGHT};
-  return (struct ControlRect){16+(control == FOCUS_SUBMIT ? ACTION_STEP : 0),y,ACTION_WIDTH,ACTION_HEIGHT};
+    return (struct ControlRect){w-ACTION_WIDTH-16,ROW_TOP,ACTION_WIDTH,ACTION_HEIGHT};
+  return (struct ControlRect){16+(control == FOCUS_SUBMIT ? ACTION_STEP : 0),h-50,ACTION_WIDTH,ACTION_HEIGHT};
 }
 static struct ListView vault_rows(int w,int top,unsigned total) {
   return list_view((struct ControlRect){16,top,w-32,(int)total*ROW_HEIGHT},ROW_HEIGHT);
 }
-static struct ListView entry_list(int w) {
-  return vault_rows(w,ROW_TOP+(*pending ? ROW_HEIGHT : 0),count);
+static struct ListView entry_list(int w,int h) {
+  int top = ROW_TOP+(*pending ? ROW_HEIGHT+4 : 0);
+  int available = h-top-32;
+  int row_height = ROW_HEIGHT;
+  if (count && available < (int)count*ROW_HEIGHT) {
+    row_height = available/(int)count;
+    if (row_height < 24) row_height = 24;
+  }
+  return list_view((struct ControlRect){16,top,w-32,(int)count*row_height},row_height);
 }
 static void focus_outline(enum VaultFocus control,struct ControlRect box) {
   if (focused_control == control && window_focus() == WIN_VAULT)
@@ -389,11 +395,11 @@ static void draw_action(enum VaultFocus control,int w,int h,enum Icon icon,unsig
   else control_icon_action(box,icon,title,primary);
 }
 void vault_view_draw(int w, int h) {
-  if (status) label(16, h - 73, tr(status), DIM, 1, w - 16);
+  if (status) label(16,mode == LIST ? h-26 : h-73,tr(status),DIM,1,w-16);
   if (mode == WAITING) {
     window_draw_loading(WIN_VAULT, tr(T_vault_working), hal.millis(), w);
   } else if (mode == LIST) {
-    struct ListView list = entry_list(w);
+    struct ListView list = entry_list(w,h);
     if (!count) label(16,list.area.y,tr(T_vault_empty),DIM,1,w-16);
     for (unsigned i = 0; i < count; i++) {
       struct ControlRect row = list_view_row(list,(int)i);
@@ -401,8 +407,8 @@ void vault_view_draw(int w, int h) {
       bool selected = (int)i == active_row;
       if (selected) focus_outline(FOCUS_ENTRIES,row);
       control_row(row.x,row.y,row.w,row.h,selected);
-      label(28,row.y+10,rows[i].name,INK,1,w-125);
-      label(w-104,row.y+10,rows[i].kind,DIM,1,w-28);
+      row_label(28,row.y,w-153,row.h,rows[i].name,INK,1,false);
+      row_label(w-104,row.y,76,row.h,rows[i].kind,DIM,1,false);
     }
     for (enum VaultAction i = VAULT_ADD; i < VAULT_ACTIONS; ++i)
       if (list_action_enabled(i))
@@ -483,7 +489,7 @@ static void activate(enum VaultFocus control) {
 void vault_view_tap(int x, int y, int w, int h) {
   if (vault_view_focus_input(x,y,w)) return;
   if (mode == LIST) {
-    int row = list_view_hit(entry_list(w),x,y);
+    int row = list_view_hit(entry_list(w,h),x,y);
     if (row >= 0) {
       active_row = row;
       focused_control = FOCUS_ENTRIES;

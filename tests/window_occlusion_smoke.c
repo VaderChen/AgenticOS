@@ -31,6 +31,7 @@ void occlusion_finish(uint32_t *out);
 struct DamageRegions occlusion_take_retained_damage(void);
 uint64_t occlusion_edges_hash(void);
 void check_retained_layer(uint32_t *panel, int w, int h);
+void check_browser_layer(uint32_t *panel, int w, int h);
 
 static uint64_t nanos(void) {
   struct timespec t;
@@ -136,12 +137,14 @@ static void check_window_resize(void) {
       int x = p->x + (horizontal < 0 ? 3 : horizontal > 0 ? p->w-3 : p->w/2);
       int y = p->y + (vertical < 0 ? 3 : vertical > 0 ? p->h-3 : p->h/2);
       assert(windows_press(x,y,NULL));
+      assert(window_resizing(WIN_FILES) && !window_resizing(WIN_BROWSER));
       assert(windows_move(x-horizontal*47,y-vertical*29,true));
       assert(p->x == initial.x+(horizontal < 0 ? 47 : 0));
       assert(p->y == initial.y+(vertical < 0 ? 29 : 0));
       assert(p->w == initial.w-(horizontal ? 47 : 0));
       assert(p->h == initial.h-(vertical ? 29 : 0));
       assert(windows_move(x-horizontal*W,y-vertical*H,false));
+      assert(!window_resizing(WIN_FILES));
       assert(p->w == (horizontal ? p->min_w : initial.w));
       assert(p->h == (vertical ? p->min_h : initial.h));
       assert(!windows_move(x,y,false));
@@ -222,6 +225,7 @@ int main(int argc, char **argv) {
   pixels = chrome_frame;
   width = W; height = H; first_content = true;
   window_open(WIN_BROWSER);
+  check_browser_layer(panel,W,H);
   first_content = false;
   scene("Chrome loading", WIN_BROWSER, true, 1);
   failed = true;

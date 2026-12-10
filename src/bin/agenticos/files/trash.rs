@@ -1,5 +1,5 @@
 //! Linux 垃圾桶。檔案與原始位置分開保存，移入及還原皆用同磁碟更名。
-use super::transfer::mount_id;
+use super::transfer::{fd_path, mount_id, open_dir};
 use chrono::Local;
 use rustix::{
     fs::{
@@ -10,12 +10,12 @@ use rustix::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, OwnedFd},
         unix::ffi::{OsStrExt, OsStringExt},
     },
     path::{Component, Path, PathBuf},
@@ -373,6 +373,18 @@ fn locations() -> io::Result<Vec<Trash>> {
 }
 
 fn collect(trash: &[Trash], only: Option<&OsStr>) -> io::Result<Vec<Item>> {
+    collect_matching(
+        trash,
+        |key| only.is_none_or(|wanted| key == wanted),
+        if only.is_some() { 1 } else { usize::MAX },
+    )
+}
+
+fn collect_matching(
+    trash: &[Trash],
+    matches: impl Fn(&OsStr) -> bool,
+    limit: usize,
+) -> io::Result<Vec<Item>> {
     let mut items = Vec::new();
     for (index, directory) in trash.iter().enumerate() {
         let staging = directory.staging(false).ok().flatten();
@@ -388,7 +400,7 @@ fn collect(trash: &[Trash], only: Option<&OsStr>) -> io::Result<Vec<Item>> {
                 }
                 let stored_name = OsString::from_vec(raw.to_vec());
                 let key = directory.key(&stored_name, staged);
-                if only.is_some_and(|wanted| OsStr::new(&key) != wanted) {
+                if !matches(OsStr::new(&key)) {
                     continue;
                 }
                 let metadata = if staged && directory.active_entry(&stored_name)? {
@@ -419,7 +431,7 @@ fn collect(trash: &[Trash], only: Option<&OsStr>) -> io::Result<Vec<Item>> {
                     stored_name,
                     staged,
                 });
-                if only.is_some() {
+                if items.len() == limit {
                     return Ok(items);
                 }
             }
@@ -445,6 +457,22 @@ pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, Strin
         .into_iter()
         .next()
         .ok_or(ErrorKind::NotFound)?;
+    let file = open_stored_item(&trash, &item)?;
+    Ok((file, item.original, item.date))
+}
+
+pub(super) fn selected_metadata(
+    keys: &[OsString],
+) -> io::Result<impl Iterator<Item = io::Result<fs::Metadata>>> {
+    let trash = locations()?;
+    let keys: HashSet<_> = keys.iter().map(OsString::as_os_str).collect();
+    let items = collect_matching(&trash, |key| keys.contains(key), keys.len())?;
+    Ok(items
+        .into_iter()
+        .map(move |item| open_stored_item(&trash, &item)?.metadata()))
+}
+
+fn open_stored_item(trash: &[Trash], item: &Item) -> io::Result<File> {
     let directory = &trash[item.trash];
     let staging = if item.staged {
         directory.staging(false)?
@@ -462,7 +490,7 @@ pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, Strin
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    Ok((file.into(), item.original, item.date))
+    Ok(file.into())
 }
 
 pub(super) fn restore(key: &OsStr) -> io::Result<()> {
@@ -471,21 +499,31 @@ pub(super) fn restore(key: &OsStr) -> io::Result<()> {
         .into_iter()
         .next()
         .ok_or(ErrorKind::NotFound)?;
-    restore_item(&trash, item)
+    restore_item(&trash, item, None)
 }
 
-pub(super) fn restore_batch(keys: &[OsString]) -> io::Result<Vec<(usize, ErrorKind)>> {
+pub(super) fn restore_batch(
+    keys: &[OsString],
+    destination: Option<&Path>,
+) -> io::Result<Vec<(usize, ErrorKind)>> {
     let trash = locations()?;
-    let mut items: HashMap<_, _> = collect(&trash, None)?
-        .into_iter()
-        .map(|item| (OsString::from(&item.key), item))
-        .collect();
+    let destination = destination.map(|path| open_restore_folder(&trash, path));
+    let wanted: HashSet<_> = keys.iter().map(OsString::as_os_str).collect();
+    let mut items: HashMap<_, _> =
+        collect_matching(&trash, |key| wanted.contains(key), keys.len())?
+            .into_iter()
+            .map(|item| (OsString::from(&item.key), item))
+            .collect();
     let mut failures = Vec::new();
     for (index, key) in keys.iter().enumerate() {
         let result = items
             .remove(key)
             .ok_or_else(|| ErrorKind::NotFound.into())
-            .and_then(|item| restore_item(&trash, item));
+            .and_then(|item| match destination.as_ref() {
+                Some(Err(error)) => Err(error.kind().into()),
+                Some(Ok(folder)) => restore_item(&trash, item, Some(folder)),
+                None => restore_item(&trash, item, None),
+            });
         if let Err(error) = result {
             failures.push((index, error.kind()));
         }
@@ -493,7 +531,19 @@ pub(super) fn restore_batch(keys: &[OsString]) -> io::Result<Vec<(usize, ErrorKi
     Ok(failures)
 }
 
-fn restore_item(trash: &[Trash], item: Item) -> io::Result<()> {
+fn open_restore_folder(trash: &[Trash], path: &Path) -> io::Result<OwnedFd> {
+    let folder = open_dir(path)?;
+    let actual_path = fs::read_link(fd_path(&folder))?;
+    if trash
+        .iter()
+        .any(|bin| actual_path.starts_with(&bin.location))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(folder)
+}
+
+fn restore_item(trash: &[Trash], item: Item, destination: Option<&OwnedFd>) -> io::Result<()> {
     let directory = &trash[item.trash];
     let _lock = directory.lock()?;
     let staging = if item.staged {
@@ -509,26 +559,29 @@ fn restore_item(trash: &[Trash], item: Item) -> io::Result<()> {
     if item.staged && directory.active_entry(&item.stored_name)? {
         return Err(ErrorKind::AlreadyExists.into());
     }
-    let original = item.original.ok_or(ErrorKind::InvalidData)?;
-    let (path, _) = directory.metadata(&item.stored_name)?;
-    if path != original {
+    let original = directory
+        .metadata(&item.stored_name)
+        .ok()
+        .map(|(path, _)| path);
+    if original != item.original {
         return Err(ErrorKind::InvalidData.into());
     }
-    if trash.iter().any(|bin| path.starts_with(&bin.location)) {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let target = openat(
-        CWD,
-        path.parent().ok_or(ErrorKind::InvalidData)?,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let filename = path.file_name().ok_or(ErrorKind::InvalidData)?;
+    let original_parent;
+    let target = if let Some(folder) = destination {
+        folder
+    } else {
+        let path = original.as_deref().ok_or(ErrorKind::InvalidData)?;
+        if trash.iter().any(|bin| path.starts_with(&bin.location)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        original_parent = open_restore_folder(trash, path.parent().ok_or(ErrorKind::InvalidData)?)?;
+        &original_parent
+    };
     renameat_with(
         storage,
         &item.stored_name,
         target,
-        filename,
+        &item.name,
         RenameFlags::NOREPLACE,
     )?;
     let _ = unlinkat(
@@ -678,6 +731,48 @@ mod tests {
             assert_eq!(row.name, name);
             assert_eq!(row.date.len(), 19);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn restore_to_uses_the_original_name_and_keeps_conflicts_in_trash() -> io::Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = fs::canonicalize(work.path())?;
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&source)?;
+        fs::create_dir(&destination)?;
+        let bin = Trash::home(&root.join("share"), true)?;
+        let bins = std::slice::from_ref(&bin);
+        let name = OsStr::from_bytes(b"recovered \xff");
+        let original = source.join(name);
+        fs::write(&original, "原檔案")?;
+        bin.put(&File::open(&source)?, name, &original)?;
+        fs::remove_dir(&source)?;
+
+        let target = destination.join(name);
+        fs::write(&target, "同名檔案")?;
+        let folder = open_restore_folder(bins, &destination)?;
+        let row = collect(bins, None)?.pop().unwrap();
+        assert_eq!(
+            restore_item(bins, row, Some(&folder)).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&target)?, "同名檔案");
+        fs::remove_file(&target)?;
+        let row = collect(bins, None)?.pop().unwrap();
+        restore_item(bins, row, Some(&folder))?;
+        assert!(collect(bins, None)?.is_empty());
+        assert_eq!(fs::read_to_string(&target)?, "原檔案");
+
+        let unsafe_folder = root.join("trash-alias");
+        std::os::unix::fs::symlink(&bin.location, &unsafe_folder)?;
+        assert_eq!(
+            open_restore_folder(bins, &unsafe_folder)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
         Ok(())
     }
 }
