@@ -1688,10 +1688,12 @@ int main(int argc, char **argv) {
   }
   if (angle != 90 && angle != 180 && angle != 270)
     angle = 0;
-  panel_w = angle % 180 ? var.yres : var.xres;
-  panel_h = angle % 180 ? var.xres : var.yres;
-  desktop_extent(panel_w, panel_h, access("/etc/tablet-board", F_OK) == 0,
-                 &screen.width, &screen.height);
+  struct DesktopOutput output = desktop_output(var.xres, var.yres, (unsigned)angle,
+                                                access("/etc/tablet-board", F_OK) == 0);
+  panel_w = output.width;
+  panel_h = output.height;
+  screen.width = output.logical_width;
+  screen.height = output.logical_height;
   if (screen.width < 800 || screen.height < 600)
     return 1;
   screen.stride = screen.width;
