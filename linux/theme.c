@@ -148,6 +148,24 @@ struct ShadowRow {
   uint8_t reverse[GFX_THEME_SHADOW_SPREAD+GFX_THEME_SHADOW_RADIUS];
 };
 
+/* 直邊每列取樣相同。整塊交給遮罩混色，遇到保留圖層或輪廓時才逐列處理。 */
+static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool mirror) {
+  enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=32 };
+  uint8_t strip[ROWS*WIDTH];
+  for (int i=0; i<WIDTH; ++i) strip[i]=alpha[mirror ? WIDTH-1-i : i];
+  int first=0, end=WIDTH;
+  while (first<end && !strip[first]) ++first;
+  while (end>first && !strip[end-1]) --end;
+  if (first==end) return;
+  for (int row=1; row<ROWS && row<height; ++row) memcpy(strip+row*WIDTH,strip,WIDTH);
+  for (int row=0; row<height; row+=ROWS) {
+    int block=height-row < ROWS ? height-row : ROWS;
+    if (!linux_try_blend_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
+      for (int i=0; i<block; ++i)
+        linux_blend_row(x+first,y+row+i,0x080b18,strip+first,end-first);
+  }
+}
+
 static void paint_shadow_row(struct ShadowRow *row,int x,int y,int w,int extent,
                              const uint8_t *alpha,bool outside) {
   enum { SPREAD=GFX_THEME_SHADOW_SPREAD };
@@ -192,6 +210,14 @@ void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
   struct ShadowRow cached_row = {0};
   linux_protect_retained_rect(x-SPREAD,y-SPREAD+OFFSET,w+2*SPREAD,h+2*SPREAD);
   for (int row=-SPREAD+OFFSET; row<h+SPREAD+OFFSET; ++row) {
+    if (batch && row==radius+OFFSET && row<h-radius) {
+      int straight=h-radius-row;
+      const uint8_t *alpha=mask+(side-1)*side;
+      paint_shadow_side(x-SPREAD,y+row,straight,alpha,false);
+      paint_shadow_side(x+w,y+row,straight,alpha,true);
+      row+=straight-1;
+      continue;
+    }
     bool inside = row >= 0 && row < h;
     int inset = 0;
     if (inside) {

@@ -53,7 +53,8 @@ static void queue_state(void *context, AudioQueueRef queue, AudioQueuePropertyID
 static void queue_output(void *context, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     GuestAudio *audio = context;
     pthread_mutex_lock(&audio->lock);
-    audio->completed += (uintptr_t)buffer->mUserData;
+    uintptr_t completed = (uintptr_t)buffer->mUserData;
+    audio->completed += completed;
     buffer->mUserData = NULL;
     uint32_t frames = (uint32_t)(audio->written - audio->queued);
     if (frames > audio->quantum) frames = audio->quantum;
@@ -80,7 +81,8 @@ static void queue_output(void *context, AudioQueueRef queue, AudioQueueBufferRef
     } else if (submit && AudioQueueEnqueueBuffer(queue, buffer, 0, NULL)) {
         audio_error(audio);
     }
-    wake_guest(audio);
+    // 補靜音不會釋放客體的播放空間，停止與錯誤另有通知。
+    if (completed) wake_guest(audio);
 }
 
 static void write_ring(GuestAudio *audio, const void *source, unsigned frames) {

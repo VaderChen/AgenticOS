@@ -246,8 +246,17 @@ int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels,
   if (g->state != RASTERIZED && !rasterize(g)) return 0;
   int left = x + g->x, top = baseline + g->y;
   if (!g->w) return 1;
-  if (!(style & (RT_ITALIC|RT_BOLD)) &&
-      linux_try_blend_bitmap(left,top,rgb,g->alpha,g->w,g->h,g->w)) return 1;
+  if (!(style & RT_ITALIC)) {
+    /* 粗體先畫右移的筆畫，再疊上原遮罩，保留逐列混色的順序與捨入。 */
+    bool bold = (style & RT_BOLD) != 0;
+    if (linux_try_blend_bitmap(left + bold, top, rgb, g->alpha, g->w, g->h, g->w)) {
+      if (bold && !linux_try_blend_bitmap(left, top, rgb, g->alpha, g->w, g->h, g->w)) {
+        for (int row = 0; row < g->h; row++)
+          linux_blend_row(left, top + row, rgb, g->alpha + row * g->w, g->w);
+      }
+      return 1;
+    }
+  }
   for (int row = 0; row < g->h; row++) {
     const uint8_t *alpha = g->alpha + row * g->w;
     int start = left - (style & RT_ITALIC ? (g->y + row)/5 : 0);

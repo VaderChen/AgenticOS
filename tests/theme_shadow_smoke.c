@@ -12,6 +12,7 @@
 enum { W=640, H=90 };
 static uint8_t pixels[H][W], reference[H][W];
 static bool hosted, hardware;
+static unsigned strips, declined;
 
 bool linux_host_fullscreen_supported(void) { return hosted; }
 bool graphics_supports_theme_effects(void) { return hardware; }
@@ -31,7 +32,10 @@ void linux_protect_retained_rect(int x,int y,int w,int h) {
 
 void linux_blend(int x,int y,unsigned rgb,uint8_t alpha) {
   assert(rgb == 0x080b18);
-  if (x >= 0 && x < W && y >= 0 && y < H) pixels[y][x] = alpha;
+  if (x >= 0 && x < W && y >= 0 && y < H) {
+    assert(!pixels[y][x]);
+    pixels[y][x] = alpha;
+  }
 }
 
 void linux_blend_row(int x,int y,unsigned rgb,const uint8_t *alpha,int count) {
@@ -40,9 +44,18 @@ void linux_blend_row(int x,int y,unsigned rgb,const uint8_t *alpha,int count) {
     if (alpha[i]) linux_blend(x+i,y,rgb,alpha[i]);
 }
 
+bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  assert(hosted && w>0 && h>0 && pitch>=w);
+  if ((x+y)&1) { ++declined; return false; }
+  ++strips;
+  for (int row=0; row<h; ++row) linux_blend_row(x,y+row,rgb,alpha+row*pitch,w);
+  return true;
+}
+
 int main(void) {
   const struct { int x,y,w,h,r; } frames[] = {
-    {0,0,3,3,0}, {1,-3,7,9,32}, {2,4,46,23,11}, {-3,7,594,69,32}, {637,80,8,8,4}
+    {0,0,3,3,0}, {1,-3,7,9,32}, {2,4,46,23,11}, {-3,7,594,69,32}, {637,80,8,8,4},
+    {25,-11,71,113,8}, {7,3,65,35,1}, {18,19,47,14,6}
   };
   for (int phase=0; phase<3; ++phase) {
     hardware = phase == 1;
@@ -65,6 +78,7 @@ int main(void) {
       }
     }
   }
-  puts("陰影整列混色、裁切、拖曳與放開後還原均已通過。");
+  assert(strips && declined);
+  puts("陰影遮罩分塊、逐列混色、裁切、拖曳與放開後還原均已通過。");
   return 0;
 }

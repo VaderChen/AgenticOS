@@ -165,6 +165,9 @@ typedef struct RichBlock {
     struct RichBlock *next;
     int used, width, height, font;
     unsigned language;
+#ifdef AGENTICOS_LINUX
+    uint64_t layout_id;
+#endif
     char text[RICH_BLOCK_BYTES + 1];
 } RichBlock;
 typedef struct { RichBlock *first, *last; bool incomplete; } RichMessage;
@@ -194,6 +197,12 @@ static void rich_append(RichMessage *message, const char *s) {
             b->used += (int)take;
             b->text[b->used] = 0;
             b->width = 0;
+#ifdef AGENTICOS_LINUX
+            if (!b->layout_id && linux_host_fullscreen_supported()) {
+                static uint64_t next_layout_id;
+                b->layout_id = ++next_layout_id;
+            }
+#endif
             s += take;
             remaining -= take;
         }
@@ -213,14 +222,18 @@ static int rich_message(RichMessage *message, int x, int y, int w, int top, int 
 #endif
     int start = y;
     for (RichBlock *b = message->first; b; b = b->next) {
-        if (b->width != w || b->language != lang || b->font != font) {
-            b->height = rich_height(b->text, w, lang, font);
+        bool measure = b->width != w || b->language != lang || b->font != font;
+        if (measure || (bottom > top && y < bottom && y + b->height > top)) {
+            uint64_t layout_id = 0;
+#ifdef AGENTICOS_LINUX
+            layout_id = b->layout_id;
+#endif
+            b->height = rich_render(b->text, (unsigned)b->used, layout_id, x, y, w,
+                                    top, bottom, lang, font, dark);
             b->width = w;
             b->font = font;
             b->language = lang;
         }
-        if (bottom > top && y < bottom && y + b->height > top)
-            rich_draw(b->text, x, y, w, top, bottom, lang, font, dark);
         y += b->height;
     }
     return y - start;
@@ -1176,17 +1189,31 @@ static int glyph_row_segment(int left, int right, unsigned y, uint32_t **slots) 
     return end < right ? end : right;
 }
 
-/* 平均色面板上，可將整張遮罩交給同一個混色操作。圖層索引仍由逐列路徑解析。 */
+/* Apple 面板可整張混色，帶輪廓圖磚或圖層索引的區域仍交給逐列路徑。 */
 bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
-    if (!average_coverage || (layer_count && !drawing_bar)) return false;
-    if (w<=0 || h<=0) return true;
+    if (!average_coverage && !linux_host_fullscreen_supported()) return false;
+    if (w<=0 || h<=0) return average_coverage;
     x += tx;
     y += ty;
     struct ImageClip clip = {clamp(x,0,width),clamp(y,0,height),
                              clamp(x+w,0,width),clamp(y+h,0,height)};
     if (cw>0) clip=rgb_bounds(x,y,w,h);
     if (clip.left>=clip.right || clip.top>=clip.bottom) return true;
+    if (edge_count && tile_index) {
+        unsigned first = (unsigned)clip.left / EDGE_TILE, last = (unsigned)(clip.right-1) / EDGE_TILE;
+        unsigned bottom = edge_row(clip.bottom-1) / EDGE_TILE;
+        for (unsigned row=edge_row(clip.top)/EDGE_TILE; row<=bottom; ++row) {
+            const uint16_t *index=tile_index+(size_t)row*tile_columns;
+            for (unsigned col=first; col<=last; ++col)
+                if (index[col]) return false;
+        }
+    }
     unsigned stride=canvas_stride();
+    if (layer_count && !drawing_bar) {
+        unsigned span=(unsigned)(clip.right-clip.left);
+        for (int row=clip.top; row<clip.bottom; ++row)
+            if (layer_prefix(canvas+(size_t)row*stride+clip.left,span,layer_count)<span) return false;
+    }
     uint32_t solid=(color(rgb)&0xffffffu) | (drawing_bar ? 0xff000000u : 0);
     linux_blend_bitmap_pixels(canvas+(size_t)clip.top*stride+clip.left,
                               alpha+(size_t)(clip.top-y)*pitch+(clip.left-x),

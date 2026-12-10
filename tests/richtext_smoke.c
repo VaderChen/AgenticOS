@@ -43,6 +43,42 @@ static void glyphs(Page *p, char *out, size_t cap) {
         if (p->ops[i].cp)
             append_unicode(out, cap, p->ops[i].cp);
 }
+static void check_streamed_layout(void) {
+    const char *samples[] = {
+        "第一段。\n\n第二段。\n\nA plain sentence!\nStill the same paragraph.\n\nThird",
+        "Opening.\n\nwww.example.com\n\n[來源][id]\n\n[id]: https://example.com",
+        "Intro\n\n- loose item\n\n  continuation\n- **bold**\n\n後記",
+        "Intro\n\n標題\n===\n\n| A | B |\n|---|---|\n| a | b |",
+        "\n\nMixed 42.\n\n逗點，\n後段。\n\n`code` and $x^2$",
+        "    indented\n\n    still code\n\n一般段落",
+        "[forward]\n\nParagraph.\n\n[forward]: https://example.com",
+        "Before\n\n```tex\n\\[a+b\\]\n\n```\n\n尾端",
+    };
+    char stream[256];
+    for (unsigned i = 0; i < sizeof samples / sizeof *samples; ++i) {
+        unsigned n = 0;
+        while (samples[i][n]) {
+            do { stream[n] = samples[i][n]; ++n; } while (((unsigned char)samples[i][n] & 0xc0) == 0x80);
+            stream[n] = 0;
+            Page *cached = prepare(stream, 80, 1, RICH_BODY, n, i + 1);
+            assert(prepare(stream, 80, 1, RICH_BODY, n, i + 1) == cached);
+            Page *fresh = layout(stream, 80, 1, RICH_BODY);
+            assert(fresh != cached && fresh->height == cached->height && fresh->count == cached->count &&
+                   fresh->fallback == cached->fallback);
+            for (int j = 0; j < fresh->count; ++j) {
+                const Op *a = &cached->ops[j], *b = &fresh->ops[j];
+                assert(a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
+                       a->cp == b->cp && a->size == b->size && a->style == b->style && a->shade == b->shade);
+            }
+            if (i == 0 && n == strlen(samples[i])) assert(cached->prefix_ops && cached->prefix_height > 0);
+        }
+        for (int j = 0; j < 5; ++j) {
+            int width = 100 + (j % 2) * 60, font = RICH_BODY + j;
+            int saved = rich_render(stream, n, i + 1, 9, -30, width, 20, 100, j % 2, font, true);
+            assert(saved == rich_height(stream, width, j % 2, font));
+        }
+    }
+}
 int main(int argc, char **argv) {
 #ifdef AGENTICOS_LINUX
     assert(argc >= 2 && linux_font_load(argv[1]) >= 2);
@@ -69,6 +105,7 @@ int main(int argc, char **argv) {
     assert(!p->fallback && strstr(raw, "∑") && strstr(raw, "π") && !strstr(raw, "frac") &&
            !strstr(raw, "sqrt"));
     assert(p->height > 190 && p->height < H);
+    check_streamed_layout();
     MathBox f, s;
     assert(math_layout("\\frac{1}{2}", strlen("\\frac{1}{2}"), false, 16, &f, NULL));
     assert(math_layout("x^2", 3, false, 16, &s, NULL));

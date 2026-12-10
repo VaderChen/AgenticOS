@@ -20,7 +20,6 @@ actor LocalInference {
     private var neuralPreparation: NeuralPreparation?
     private var neuralEngine: AnyObject?
     private var neuralPrefillTask: Task<Void, Never>?
-    private var neuralPrefillDeadline: ContinuousClock.Instant?
     #endif
     // 即使釋放權重，也可在同一程序重用原始檔的 SHA-256 驗證結果。
     private var verifiedWeights = [URL: LocalModels.VerifiedWeight]()
@@ -59,7 +58,6 @@ actor LocalInference {
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
         neuralPrefillTask?.cancel()
         neuralPrefillTask = nil
-        neuralPrefillDeadline = nil
         neuralEngine = nil
         #endif
         if let model { llama_model_free(model) }
@@ -72,15 +70,7 @@ actor LocalInference {
                preview: (@Sendable (String) -> Void)? = nil) async throws -> String {
         if option.usesNeuralEngine {
             try await prepareNeuralModel(option, directory: file)
-            #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
-            let engine = neuralEngine
-            // 若逐 token 模型由快取快速載入，給批次模型一小段時間讀回既有快取。
-            while let deadline = neuralPrefillDeadline, ContinuousClock.now < deadline,
-                  neuralEngine === engine {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            guard loadedFile == file, neuralEngine === engine else { throw CancellationError() }
-            #endif
+            guard loadedFile == file else { throw CancellationError() }
         } else if loadedFile != file || verifiedWeights[file]?.matches(file, weight: option.weight) != true {
             let verified = try await LocalModels.verify(file, option.weight, reusing: verifiedWeights[file])
             try Task.checkCancellation()
@@ -219,14 +209,13 @@ actor LocalInference {
         }
         try Task.checkCancellation()
         guard let verifiedVocabulary else { throw LocalModelError.load }
-        guard let beforeLoad = refreshedNeuralReceipts(assets, at: directory, matching: receipts) else {
+        guard let beforeLoad = Self.refreshedNeuralReceipts(assets, at: directory, matching: receipts) else {
             throw LocalModelError.changed
         }
         unloadModel()
         let graphURL = directory.appending(path: LocalModel.neuralDirectory)
         // 兩者都已通過檔案驗證，可在 Core ML 準備推論圖的同時載入詞彙表。
         async let graph = NeuralEngineInference.loadInference(file: graphURL)
-        let started = ContinuousClock.now
         if !backendReady {
             llama_backend_init()
             backendReady = true
@@ -243,8 +232,7 @@ actor LocalInference {
         } catch {
             throw LocalModelError.neuralEngine
         }
-        let cached = started.duration(to: .now) < .seconds(1)
-        guard let afterLoad = refreshedNeuralReceipts(assets, at: directory, matching: beforeLoad) else {
+        guard let afterLoad = Self.refreshedNeuralReceipts(assets, at: directory, matching: beforeLoad) else {
             throw LocalModelError.changed
         }
         model = tokenizer
@@ -252,31 +240,27 @@ actor LocalInference {
         verifiedWeights.merge(afterLoad) { _, current in current }
         neuralEngine = engine
         loadedFile = directory
-        neuralPrefillDeadline = cached ? ContinuousClock.now.advanced(by: .milliseconds(320)) : nil
         let owner = ObjectIdentifier(engine)
-        neuralPrefillTask = Task(priority: .userInitiated) { [weak self] in
-            await self?.prepareNeuralPrefill(owner: owner, graphURL: graphURL, directory: directory,
-                                             assets: assets, receipts: afterLoad)
+        let pending = engine.pendingPrefill
+        neuralPrefillTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var refreshed: [URL: LocalModels.VerifiedWeight]?
+            if !Task.isCancelled, let model = try? await NeuralEngineInference.loadPrefill(file: graphURL),
+               !Task.isCancelled, let current = Self.refreshedNeuralReceipts(assets, at: directory, matching: afterLoad) {
+                // 專屬於這次載入的推論圖。背景只交付已驗證的模型，輸入、輸出與對話狀態仍由推論端操作。
+                pending.withLockUnchecked { $0 = model }
+                refreshed = current
+            }
+            await self?.finishPrefill(owner: owner, receipts: refreshed)
         }
     }
 
-    @available(macOS 15, iOS 18, *)
-    private func prepareNeuralPrefill(owner: ObjectIdentifier, graphURL: URL, directory: URL,
-                                      assets: [LocalModel.Weight], receipts: [URL: LocalModels.VerifiedWeight]) async {
-        guard !Task.isCancelled else { return }
-        let prefill = try? await NeuralEngineInference.loadPrefill(file: graphURL)
-        guard !Task.isCancelled, let engine = neuralEngine as? NeuralEngineInference,
-              ObjectIdentifier(engine) == owner else { return }
-        neuralPrefillDeadline = nil
+    private func finishPrefill(owner: ObjectIdentifier, receipts: [URL: LocalModels.VerifiedWeight]?) {
+        guard !Task.isCancelled, let engine = neuralEngine, ObjectIdentifier(engine) == owner else { return }
         neuralPrefillTask = nil
-        guard let prefill, let current = refreshedNeuralReceipts(assets, at: directory, matching: receipts) else { return }
-        // 批次準備錯誤時仍可用已驗證的逐 token 模型回答。
-        if (try? engine.installPrefill(prefill)) != nil {
-            verifiedWeights.merge(current) { _, verified in verified }
-        }
+        if let receipts { verifiedWeights.merge(receipts) { _, current in current } }
     }
 
-    private func refreshedNeuralReceipts(_ assets: [LocalModel.Weight], at directory: URL,
+    private nonisolated static func refreshedNeuralReceipts(_ assets: [LocalModel.Weight], at directory: URL,
                                          matching receipts: [URL: LocalModels.VerifiedWeight])
         -> [URL: LocalModels.VerifiedWeight]? {
         // 逐檔 SHA-256 驗證後允許檔案屬性更新，仍核對實際檔案與資料修改時間。

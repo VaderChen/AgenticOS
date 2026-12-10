@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+/usr/bin/python3 "$SRCROOT/Scripts/ensure-guest-release.py"
 source="$SRCROOT/.build/Arm64Userland"
 destination="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Arm64Userland"
 if [ -d "$destination" ]; then rm -r "$destination"; fi

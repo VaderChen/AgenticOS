@@ -50,6 +50,9 @@ typedef struct {
 typedef struct {
     const char *source;
     unsigned hash, language, age;
+    uint64_t block_id;
+    unsigned bytes, prefix_bytes;
+    int prefix_ops, prefix_height;
     int width, font, height, count;
     bool fallback;
     Op ops[MAX_OPS];
@@ -453,39 +456,87 @@ static unsigned normalize(const char *s, unsigned n) {
     normalized[j] = 0;
     return j;
 }
-static Page *layout(const char *s, int w, unsigned language, int font) {
-    unsigned hash = 2166136261u, n = 0;
-    while (n < INPUT_MAX && s[n]) {
-        hash = (hash ^ (unsigned char)s[n]) * 16777619u;
-        n++;
+/* 空白行結束的一般段落可獨立排版。縮排、Markdown 標記與參照定義交給完整解析器。 */
+static unsigned stable_paragraph_end(const char *s, unsigned start, unsigned n) {
+    unsigned end = start;
+    bool line_start = true;
+    for (unsigned i = start; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n') {
+            if (line_start) end = i + 1;
+            line_start = true;
+            continue;
+        }
+        bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128;
+        if (!letter && (line_start || !((c >= '0' && c <= '9') || c == ' ' ||
+            c == '.' || c == ',' || c == '!' || c == '?' || c == ':' || c == ';'))) break;
+        line_start = false;
+    }
+    return end;
+}
+
+static const MD_PARSER parser = {.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS,
+                                 .enter_block = enter_block, .leave_block = leave_block,
+                                 .enter_span = enter_span, .leave_span = leave_span, .text = token};
+
+static Page *prepare(const char *s, int w, unsigned language, int font, unsigned n, uint64_t block_id) {
+    unsigned hash = 2166136261u;
+    if (!block_id) {
+        n = 0;
+        while (n < INPUT_MAX && s[n]) {
+            hash = (hash ^ (unsigned char)s[n]) * 16777619u;
+            n++;
+        }
     }
     Page *p = &pages[0];
+    bool appended = false;
     for (unsigned i = 0; i < 3; i++) {
         Page *q = &pages[i];
-        if (q->source == s && q->hash == hash && q->width == w && q->language == language && q->font == font) {
-            q->age = ++age;
-            return q;
+        if (q->source == s && q->block_id == block_id && q->width == w &&
+            q->language == language && q->font == font) {
+            if (q->bytes == n && q->hash == hash) {
+                q->age = ++age;
+                return q;
+            }
+            if (block_id && n > q->bytes) {
+                p = q;
+                appended = true;
+                break;
+            }
         }
-        if (q->age < p->age)
-            p = q;
+        if (q->age < p->age) p = q;
+    }
+    if (!appended) {
+        p->prefix_bytes = 0;
+        p->prefix_ops = p->prefix_height = 0;
     }
     p->source = s;
     p->hash = hash;
+    p->bytes = n;
+    p->block_id = block_id;
     p->width = w;
     p->font = font;
     p->language = language;
     p->age = ++age;
-    p->count = 0;
+    p->count = p->prefix_ops;
     p->fallback = false;
-    Layout l = {.page = p, .right = w, .size = font};
-    unsigned len = normalize(s, n);
-    const MD_PARSER parser = {.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS,
-                              .enter_block = enter_block,
-                              .leave_block = leave_block,
-                              .enter_span = enter_span,
-                              .leave_span = leave_span,
-                              .text = token};
-    if (rich_parse(normalized, len, &parser, &l) != 0) {
+    Layout l = {.page = p, .right = w, .size = font, .y = p->prefix_height, .line_start = p->count};
+    unsigned start = p->prefix_bytes;
+    unsigned end = block_id ? stable_paragraph_end(s, start, n) : start;
+    bool ok = true;
+    if (end > start) {
+        ok = rich_parse(s + start, end - start, &parser, &l) == 0;
+        if (ok) {
+            p->prefix_bytes = end;
+            p->prefix_ops = p->count;
+            p->prefix_height = l.y;
+        }
+    }
+    unsigned len = normalize(s + end, n - end);
+    if (ok && rich_parse(normalized, len, &parser, &l) != 0) ok = false;
+    if (!ok) {
+        p->prefix_bytes = 0;
+        p->prefix_ops = p->prefix_height = 0;
         l = (Layout){.page = p, .right = w, .size = font};
         p->count = 0;
         p->fallback = true;
@@ -495,16 +546,16 @@ static Page *layout(const char *s, int w, unsigned language, int font) {
     p->height = max(text_scale(&l,20), l.y);
     return p;
 }
-int rich_height(const char *s, int w, unsigned lang, int font) {
-    return layout(s, w, lang, font)->height;
+static Page *layout(const char *s, int width, unsigned lang, int font) {
+    return prepare(s, width, lang, font, 0, 0);
 }
-void rich_draw(const char *s, int x, int y, int w, int top, int bottom, unsigned lang, int font, bool dark) {
-    Page *p = layout(s, w, lang, font);
+
+static void draw_page(const Page *p, int x, int y, int top, int bottom, bool dark) {
     const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
                                dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
                                dark ? 0x607084 : LINE};
     for (int i = 0; i < p->count; i++) {
-        Op *o = &p->ops[i];
+        const Op *o = &p->ops[i];
         int yy = y + o->y;
         if (yy + max(o->h, o->size) < top || yy - o->size >= bottom)
             continue;
@@ -520,4 +571,20 @@ void rich_draw(const char *s, int x, int y, int w, int top, int bottom, unsigned
         if (o->style & RT_STRIKE)
             rect(x + o->x, yy - o->size / 3, o->w, 1, shades[o->shade]);
     }
+}
+
+int rich_render(const char *s, unsigned bytes, uint64_t block_id, int x, int y, int width,
+                int top, int bottom, unsigned lang, int font, bool dark) {
+    Page *p = prepare(s, width, lang, font, bytes < INPUT_MAX ? bytes : INPUT_MAX, block_id);
+    if (top < bottom && y < bottom && y + p->height > top)
+        draw_page(p, x, y, top, bottom, dark);
+    return p->height;
+}
+
+int rich_height(const char *s, int width, unsigned lang, int font) {
+    return layout(s, width, lang, font)->height;
+}
+
+void rich_draw(const char *s, int x, int y, int width, int top, int bottom, unsigned lang, int font, bool dark) {
+    draw_page(layout(s, width, lang, font), x, y, top, bottom, dark);
 }

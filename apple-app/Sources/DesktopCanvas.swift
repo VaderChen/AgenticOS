@@ -211,13 +211,12 @@ final class DesktopCanvas: NSView {
         let position = convert(event.locationInWindow, from: nil)
         let area = panelRect
         guard area.width > 0, area.height > 0, allowOutside || area.contains(position) else { return }
-        let x = (position.x - area.minX) * panelSize.width / area.width
-        let y = (position.y - area.minY) * panelSize.height / area.height
+        let x = position.x - area.minX, y = position.y - area.minY
         if let linuxDesktop {
-            linuxDesktop.send(["pointer-unit", (position.x - area.minX) / area.width,
-                               (position.y - area.minY) / area.height, down, secondary])
+            linuxDesktop.sendPointer(x: x / area.width, y: y / area.height, down: down, secondary: secondary)
+        } else {
+            _ = aos_desktop_pointer(Int32(x * panelSize.width / area.width), Int32(y * panelSize.height / area.height), down)
         }
-        else { _ = aos_desktop_pointer(Int32(x), Int32(y), down) }
     }
 
     override func scrollWheel(with event: NSEvent) {

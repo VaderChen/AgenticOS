@@ -311,11 +311,11 @@ struct DesktopInstallation: Sendable {
                 }
                 try mergeDesktopFiles(from: entry, into: target)
             } else {
-                if exists {
-                    guard info.st_mode & S_IFMT != S_IFDIR else { throw InstallationError.invalidDirectory }
-                    try manager.removeItem(at: target)
+                // 解包與合併都在同一檔案系統的暫存目錄內，可直接移入檔案並取代舊項目。
+                guard !exists || info.st_mode & S_IFMT != S_IFDIR else { throw InstallationError.invalidDirectory }
+                guard rename(entry.path, target.path) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
-                try manager.copyItem(at: entry, to: target)
             }
         }
     }

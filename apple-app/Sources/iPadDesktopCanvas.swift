@@ -571,7 +571,7 @@ final class iPadDesktopCanvas: UIView {
         let projection = desktopProjection(source: desktop.displayMode.size, target: target, fillsScreen: fillsScreen)
         let x = 0.5 + (position.x - bounds.midX) / (bounds.width * projection.width)
         let y = 0.5 + (position.y - bounds.midY) / (bounds.height * projection.height)
-        desktop.send(["pointer-unit", x, y, down, secondary])
+        desktop.sendPointer(x: x, y: y, down: down, secondary: secondary)
     }
 
     private func pressPointer() {

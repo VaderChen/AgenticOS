@@ -42,19 +42,33 @@ static void check_bitmap(uint32_t *pixels,bool bar) {
         canvas_viewport(-2,1,1,1,c ? 21 : 0,c ? 10 : 0);
         drawing_bar=bar;
         layer_count=0;
-        for (unsigned i=0; i<sizeof positions/sizeof *positions; ++i) {
-            for (unsigned n=0; n<SH*STRIDE; ++n) pixels[n]=reference[n]=0x8a2300ef+n;
-            int x=positions[i][0], y=positions[i][1];
-            canvas=reference;
-            for (int row=0; row<12; ++row) linux_blend_row(x,y+row,THEME_BRUSH_BASE,alpha+19*row,15);
-            canvas=pixels;
-            assert(linux_try_blend_bitmap(x,y,THEME_BRUSH_BASE,alpha,15,12,19));
-            assert(!memcmp(reference,pixels,sizeof reference));
-        }
+        for (unsigned i=0; i<sizeof positions/sizeof *positions; ++i)
+            for (int bold=0; bold<=1; ++bold) {
+                for (unsigned n=0; n<SH*STRIDE; ++n) pixels[n]=reference[n]=0x8a2300ef+n;
+                int x=positions[i][0], y=positions[i][1];
+                canvas=reference;
+                for (int row=0; row<12; ++row) {
+                    if (bold) linux_blend_bold_row(x,y+row,THEME_BRUSH_BASE,alpha+19*row,15);
+                    else linux_blend_row(x,y+row,THEME_BRUSH_BASE,alpha+19*row,15);
+                }
+                canvas=pixels;
+                if (bold) assert(linux_try_blend_bitmap(x+1,y,THEME_BRUSH_BASE,alpha,15,12,19));
+                assert(linux_try_blend_bitmap(x,y,THEME_BRUSH_BASE,alpha,15,12,19));
+                assert(!memcmp(reference,pixels,sizeof reference));
+            }
     }
+    canvas_viewport(0,0,0,0,0,0);
     if (!bar) {
         layer_count=1;
+        pixels[0]=GFX_LAYER_TAG;
         assert(!linux_try_blend_bitmap(0,0,0,alpha,15,12,19));
+        pixels[0]=0x123456;
+        assert(linux_try_blend_bitmap(0,0,0,alpha,15,12,19));
+        layer_count=0;
+    }
+    if (!average_coverage) {
+        linux_coverage(0,0,0x123456,UINT64_C(0xaaf06c9388552db9));
+        assert(edge_count && !linux_try_blend_bitmap(0,0,0,alpha,15,12,19));
     }
 }
 
@@ -73,6 +87,8 @@ int main(void) {
             panel.rgb=f&1;
             apple_host=false; bind_linux_display(); paint(pixels,f&2);
             assert(!linux_coverage_uses_average() && edge_count);
+            uint8_t opaque=255;
+            assert(!linux_try_blend_bitmap(0,0,0,&opaque,1,1,1));
             unsigned count=edge_count;
             assert(count<=SW*SH);
             memcpy(reference_edges,edges,count*sizeof *edges);
@@ -84,8 +100,8 @@ int main(void) {
                 assert(edge_count==count && !memcmp(reference_edges,edges,count*sizeof *edges));
             else assert(!edge_count);
             assert(blended==layer_blended && !memcmp(reference,pixels,sizeof pixels));
-            if (!modes[m].quadrants) check_bitmap(pixels,f&2);
-            else assert(!linux_try_blend_bitmap(0,0,0,NULL,0,0,0));
+            begin_edges();
+            check_bitmap(pixels,f&2);
         }
     }
     free(tile_index); free(edges); free(edge_tiles);

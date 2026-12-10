@@ -20,13 +20,11 @@ build="$PWD/.build/mac-$arch"
 app="$build/Build/Products/Release/AgenticOS.app"
 
 if [ "$rebuild" = 1 ] || [ ! -x "$app/Contents/MacOS/AgenticOS" ] ||
-   [ ! -f "$app/Contents/Resources/Arm64Userland/linux-release.json" ]; then
+   ! /usr/bin/python3 Scripts/ensure-guest-release.py --check "$app/Contents/Resources/Arm64Userland"; then
     # Finder 開啟的 Terminal 可能未載入套件管理器的路徑。
     export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-    if [ ! -f .build/Arm64Userland/linux-release.json ]; then
-        printf '%s\n' '正在準備 ARM64 Linux 執行環境…'
-        sh Scripts/prepare-arm64-userland.sh
-    elif [ ! -f .build/MesaMetal/macosx/Frameworks/Venus.framework/Venus ] ||
+    /usr/bin/python3 Scripts/ensure-guest-release.py
+    if [ ! -f .build/MesaMetal/macosx/Frameworks/Venus.framework/Venus ] ||
          [ ! -f .build/MesaMetal/mesa-runtime.tgz ]; then
         sh Scripts/prepare-mesa-metal.sh macosx
     fi

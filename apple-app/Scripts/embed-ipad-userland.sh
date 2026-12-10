@@ -8,6 +8,7 @@ if [[ ! -f "$kit/guest/linux-release.json" ]]; then
     exit 1
 fi
 cd "$SRCROOT"
+/usr/bin/python3 "$SRCROOT/Scripts/ensure-guest-release.py" --fallback "$kit/guest"
 app="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 export CODESIGNING_FOLDER_PATH="$app"
 export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
@@ -20,7 +21,7 @@ else
 fi
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
-/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" $app/Arm64Userland/rootfs.tar.gz "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
+/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$app/Arm64Userland/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
 rsync -a --delete "$kit/Unicorn.framework/" "$app/Frameworks/Unicorn.framework/"
 for framework in Python Unicorn; do

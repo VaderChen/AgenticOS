@@ -22,20 +22,10 @@ sh "$app/Scripts/prepare-apple-unicorn.sh" iphoneos
 engine="$build/unicorn-tci"
 
 mac="$build/Arm64Userland"
-if [ -n "${AGENTICOS_ARM64_REPOSITORY:-}${AGENTICOS_APK_TRUST:-}" ] ||
-   ! /usr/bin/python3 - "$mac/linux-release.json" "$app/../VERSION" <<'CHECK'
-import json
-import sys
-from pathlib import Path
-manifest, version = map(Path, sys.argv[1:])
-try:
-    current = json.loads(manifest.read_text()).get("version") == version.read_text().strip()
-except (OSError, ValueError):
-    current = False
-sys.exit(0 if current else 1)
-CHECK
-then
+if [ -n "${AGENTICOS_ARM64_REPOSITORY:-}${AGENTICOS_APK_TRUST:-}" ]; then
     sh "$app/Scripts/prepare-arm64-userland.sh"
+else
+    /usr/bin/python3 "$app/Scripts/ensure-guest-release.py"
 fi
 temp=$(mktemp -d "$build/ipad-resources.XXXXXX")
 trap 'rm -r "$temp"' EXIT

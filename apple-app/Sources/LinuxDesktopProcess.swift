@@ -154,6 +154,17 @@ final class LinuxDesktopProcess {
     func send(_ values: [Any]) -> Bool {
         guard exitStatus == nil, var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
         data.append(10)
+        return writeControl(data)
+    }
+
+    func sendPointer(x: CGFloat, y: CGFloat, down: Bool, secondary: Bool) {
+        guard exitStatus == nil, x.isFinite, y.isFinite else { return }
+        // 拖曳時每個取樣都會走這條路。直接編碼固定欄位並保留座標精度與事件順序。
+        let line = "[\"pointer-unit\",\(Double(x)),\(Double(y)),\(down),\(secondary)]\n"
+        _ = writeControl(Data(line.utf8))
+    }
+
+    private func writeControl(_ data: Data) -> Bool {
         do { try control.fileHandleForWriting.write(contentsOf: data) }
         catch { return false }
         return true

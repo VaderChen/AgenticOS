@@ -117,6 +117,9 @@ class Framebuffer:
 
 
 class InputDevice:
+    # ARM64 evdev 的 ABS_X、ABS_Y 與 SYN_REPORT。最後 24 個零位元組是同步事件。
+    _motion_report = struct.Struct("<16xHHi16xHHi24x")
+
     def __init__(self, width, height):
         self.width = width
         self.height = height
@@ -151,6 +154,9 @@ class InputDevice:
             self.pending.extend(struct.pack("<qqHHi", 0, 0, kind, code, value))
 
     def pointer(self, x, y, down, secondary=False):
+        if down == self.down and not secondary:
+            self.pending.extend(self._motion_report.pack(3, 0, x, 3, 1, y))
+            return
         events = [(3, 0, x), (3, 1, y)]
         if down != self.down:
             events.append((1, 272, int(down)))

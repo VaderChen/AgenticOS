@@ -1,6 +1,7 @@
 #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
 import CoreML
 import CoreVideo
+import os
 import llama
 
 @available(macOS 15, iOS 18, *)
@@ -79,6 +80,7 @@ final class NeuralEngineInference {
     private let single: MLModel
     private let singleInput: Input
     private let singleOutput: MLPredictionOptions
+    let pendingPrefill = OSAllocatedUnfairLock<MLModel?>(uncheckedState: nil)
     private var batch: Prefill?
     private let names = (1...NeuralEngineInference.banks).map { "logits\($0)" }
     private var state: MLState?
@@ -134,7 +136,22 @@ final class NeuralEngineInference {
         var result: Int32?
         var next = prefix
         while next < tokens.count {
-            let batched = batch != nil && tokens.count - next >= 4 && next + Self.batchSize <= Self.context
+            // 較慢的批次圖可在處理提示期間就緒。在兩次預測之間切換，沿用同一個狀態和有效前綴。
+            if batch == nil, let prepared = pendingPrefill.withLockUnchecked({ stored in
+                defer { stored = nil }
+                return stored
+            }) {
+                try? installPrefill(prepared)
+                // 批次與逐 token 的半精度中間值可能不同。從已確認的對話前綴重新寫入本次提示，
+                // 讓之後的追問也沿用同一次批次推論的 KV 值。
+                if batch != nil && next > prefix && tokens.count - prefix >= 2 &&
+                    prefix + Self.batchSize <= Self.context {
+                    evaluated.removeLast(next - prefix)
+                    next = prefix
+                }
+            }
+            // 單一 token 直接推論。從兩個起合併送入 Neural Engine，可省下逐次呼叫的延遲。
+            let batched = batch != nil && tokens.count - next >= 2 && next + Self.batchSize <= Self.context
             let end = min(next + (batched ? Self.batchSize : 1), tokens.count)
             // 固定形狀的最後一批可補齊。只讀最後一個真實 token 的分數，
             // 下一次寫入從真實結尾開始，因此補齊的槽位不會進入有效上下文。
