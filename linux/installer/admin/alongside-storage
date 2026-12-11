@@ -4,6 +4,8 @@ root_type=0fc63daf-8483-4772-8e79-3d69d8477de4
 original_loader=/EFI/Microsoft/Boot/bootmgfw.efi
 
 storage_fail() { code=$1; shift; printf '%s\n' "$*" >&2; exit "$code"; }
+# 新增分割區會刷新核心裝置；直接從裝置讀取檔案系統識別碼。
+storage_property() { blkid -p -s "$1" -o value "$2"; }
 
 plan_storage() {
     [ -d /sys/firmware/efi ] || storage_fail 66 '並存安裝需要 UEFI。'
@@ -50,11 +52,11 @@ plan_storage() {
         number=$(cat "$node")
         [ "$(sfdisk --part-type "$disk" "$number" | tr A-F a-f)" = "$esp_type" ] || continue
         device=/dev/${part##*/}
-        [ "$(blkid -s TYPE -o value "$device")" = vfat ] || continue
+        [ "$(storage_property TYPE "$device")" = vfat ] || continue
         mount -t vfat -o ro,nosuid,nodev,noexec "$device" "$work/esp" || continue
         if [ -s "$work/esp$original_loader" ] && [ "$(head -c2 "$work/esp$original_loader")" = MZ ]; then
             esp=$device; efi_number=$number
-            efi_uuid=$(blkid -s UUID -o value "$esp")
+            efi_uuid=$(storage_property UUID "$esp")
             efi_guid=$(sfdisk --part-uuid "$disk" "$number")
         fi
         umount "$work/esp"
@@ -111,9 +113,15 @@ prepare_alongside_boot() {
 }
 
 register_alongside_boot() {
-    [ "$(blkid -s UUID -o value "$device")" = "$root_uuid" ]
-    [ "$(sfdisk --part-uuid "$disk" "$efi_number")" = "$efi_guid" ]
-    [ "$(blkid -s UUID -o value "$esp")" = "$efi_uuid" ]
+    # Live 環境安裝套件後可能暫時缺少原 EFI 分割區的裝置節點。
+    if [ ! -b "$esp" ]; then
+        mdev -s || storage_fail 67 '無法重新取得 EFI 系統分割區的裝置節點。'
+    fi
+    [ "$(storage_property UUID "$device")" = "$root_uuid" ] ||
+        storage_fail 67 '新根分割區的檔案系統識別碼已變更。'
+    [ "$(sfdisk --part-uuid "$disk" "$efi_number")" = "$efi_guid" ] &&
+    [ "$(storage_property UUID "$esp")" = "$efi_uuid" ] ||
+        storage_fail 67 'EFI 系統分割區的識別已變更。'
     mount -t vfat -o rw,nosuid,nodev,noexec "$esp" "$work/esp"
     vendor="$work/esp/EFI/AgenticOS/$root_uuid"
     [ -s "$work/esp$original_loader" ]
