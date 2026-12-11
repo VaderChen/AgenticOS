@@ -3,16 +3,16 @@
 set -eu
 pending=/etc/agenticos/deferred-packages
 [ -r "$pending" ] || exit 0
-set -- agenticos-standard
-case "$(cat "$pending")" in
-    yes) set -- "$@" agenticos-toolchain ;;
-    no) ;;
-    *) exit 2 ;;
-esac
+development=$(cat "$pending")
+case "$development" in yes|no) ;; *) exit 2 ;; esac
 index=$(/usr/local/sbin/agenticos-source --online-index)
+install_package() {
+    apk info --exists "$1" || apk --no-cache --timeout 15 --repository "$index" --wait 30 --cache-predownload add "$1"
+}
 while [ -r "$pending" ]; do
     if [ -n "$(ip -4 route show default)$(ip -6 route show default)" ]; then
-        if apk --no-cache --timeout 15 --repository "$index" --wait 30 --cache-predownload add "$@"; then
+        if install_package agenticos-standard &&
+           { [ "$development" = no ] || install_package agenticos-toolchain; }; then
             rm -f "$pending"
             rc-update del agenticos-deferred-packages default || :
             exit 0

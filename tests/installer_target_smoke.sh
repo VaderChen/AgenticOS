@@ -142,3 +142,57 @@ tar -tvzf "$fixture/overlay.tar.gz" | grep -E '^\-rw-------.*etc/agenticos/wifi\
     stop
     [ "$action" = stopped ]
 )
+
+# 已有預設路由時才補裝。開發工具暫時失敗時保留工作，已補齊的標準套件不重裝。
+export FIXTURE_PENDING="$fixture/pending" FIXTURE_STATE="$fixture/state"
+sed -e 's|pending=/etc/agenticos/deferred-packages|pending=$FIXTURE_PENDING|' \
+    -e 's|/usr/local/sbin/agenticos-source|agenticos-source|' \
+    "$repo/linux/installer/deferred-packages" > "$fixture/deferred-packages"
+cat > "$fixture/bin/agenticos-source" <<'SOURCE'
+#!/bin/sh
+[ "$1" = --online-index ] || exit 2
+echo https://example.invalid/Packages.adb
+SOURCE
+cat > "$fixture/bin/ip" <<'IP'
+#!/bin/sh
+[ ! -e "$FIXTURE_STATE/online" ] || echo 'default dev wlan0'
+IP
+cat > "$fixture/bin/apk" <<'APK'
+#!/bin/sh
+set -eu
+test -e "$FIXTURE_STATE/online"
+if [ "$1" = info ]; then
+    [ "$2" = --exists ] && [ -e "$FIXTURE_STATE/$3" ] && exit 0
+    exit 1
+fi
+package=${10}
+test "$*" = "--no-cache --timeout 15 --repository https://example.invalid/Packages.adb --wait 30 --cache-predownload add $package"
+echo "$package" >> "$FIXTURE_STATE/attempts"
+if [ "$package" = agenticos-toolchain ] && [ ! -e "$FIXTURE_STATE/retry" ]; then exit 1; fi
+touch "$FIXTURE_STATE/$package"
+APK
+cat > "$fixture/bin/sleep" <<'SLEEP'
+#!/bin/sh
+set -eu
+case "$1" in
+    10) test ! -e "$FIXTURE_STATE/attempts"; touch "$FIXTURE_STATE/online" ;;
+    60) test -e "$FIXTURE_PENDING"; test -e "$FIXTURE_STATE/agenticos-standard";
+        test ! -e "$FIXTURE_STATE/retry"; touch "$FIXTURE_STATE/retry" ;;
+    *) exit 2 ;;
+esac
+SLEEP
+cat > "$fixture/bin/rc-update" <<'RC_UPDATE'
+#!/bin/sh
+test "$*" = 'del agenticos-deferred-packages default' && test ! -e "$FIXTURE_PENDING" &&
+    touch "$FIXTURE_STATE/service-disabled"
+RC_UPDATE
+chmod +x "$fixture/bin/agenticos-source" "$fixture/bin/ip" "$fixture/bin/apk" "$fixture/bin/sleep" "$fixture/bin/rc-update"
+printf 'yes\n' > "$FIXTURE_PENDING"
+sh "$fixture/deferred-packages"
+printf '%s\n' agenticos-standard agenticos-toolchain agenticos-toolchain > "$fixture/expected-attempts"
+cmp "$fixture/expected-attempts" "$FIXTURE_STATE/attempts"
+[ -e "$FIXTURE_STATE/agenticos-toolchain" ] && [ -e "$FIXTURE_STATE/service-disabled" ] && [ ! -e "$FIXTURE_PENDING" ]
+rm "$FIXTURE_STATE/attempts" "$FIXTURE_STATE/agenticos-standard" "$FIXTURE_STATE/agenticos-toolchain"
+printf 'no\n' > "$FIXTURE_PENDING"
+sh "$fixture/deferred-packages"
+[ "$(cat "$FIXTURE_STATE/attempts")" = agenticos-standard ] && [ ! -e "$FIXTURE_PENDING" ]

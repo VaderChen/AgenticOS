@@ -2455,8 +2455,8 @@ ARM64 與 x64 的標準 UEFI 安裝 ISO 內含已簽章的基本系統套件庫�
 
 | 架構 | 安裝映像 |
 | --- | --- |
-| ARM64 | [標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) |
-| x64 | [標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) |
+| ARM64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) |
+| x64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) |
 
 略過開發工具後，開啟「系統設定 → 系統 → 開發工具」，按「安裝」即可補裝。系統管理員也可執行 `agenticos-dev --install`。兩種方式都會從套件媒體或正式站台取得同一份簽章套件。安裝完成後，可以直接請 Agent 用 C、C++ 或 Rust 建立 App。管理員執行 `agenticos-dev` 可進入開發環境，或用 `agenticos-dev rustc --version` 查詢編譯器版本。
 

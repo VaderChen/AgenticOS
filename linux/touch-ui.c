@@ -4179,7 +4179,10 @@ void linux_surface_draw(int w, int h) {
     else if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); }
     else {
       offer_local_ai = access(LOCAL_AI_OFFER, F_OK) == 0;
-      if (first_wifi) first_wifi_after=hal.millis()+12000;
+      if (first_wifi) {
+        bool saved=access("/etc/agenticos/wifi.conf",R_OK)==0;
+        first_wifi_after=hal.millis()+(saved ? 20000 : 12000);
+      }
     }
   }
   // 等候已儲存的網路自動連線，也讓首次設定視窗優先於本地 AI 提示。
@@ -5362,9 +5365,11 @@ void linux_status_poll(void) {
   static struct DesktopNetworkSchedule schedule;
   char data[96] = "", timebuf[32] = "", batbuf[24] = "";
   struct WifiStateEvents events = network_wifi_events(t);
+  // 首次開機在網路視窗關閉時也需要讀取預設路由。
+  bool network_details = visible || first_wifi;
   struct DesktopNetworkReads reads = desktop_network_reads(&schedule,t,network_changed(),
-      events.status,events.signal,events.watched,visible,wifi_joining || submitted_at != 0);
-  bool change = reads.links && refresh_network(visible);
+      events.status,events.signal,events.watched,network_details,wifi_joining || submitted_at != 0);
+  bool change = reads.links && refresh_network(network_details);
   bool show_radio = visible && (wifi_setup || net_page==NET_WIFI || net_page==NET_RADIO) && network.wifi.carrier;
   static bool was_showing_radio;
   if (show_radio && (!was_showing_radio || reads.links || reads.signal)) {
@@ -5466,12 +5471,14 @@ void linux_status_poll(void) {
     change = true;
   }
   bool wired_ready=network.cable.carrier && (*network.cable.gateway4 || *network.cable.gateway6);
-  if (first_wifi && (wifi_ready || wired_ready)) {
+  bool wireless_ready=wifi_ready || (network.wifi.carrier && (*network.wifi.gateway4 || *network.wifi.gateway6));
+  if (first_wifi && (wireless_ready || wired_ready)) {
     first_wifi = false;
     first_wifi_after=0;
     remember_setup();
     change = true;
   } else if (first_wifi && first_wifi_after && t>=first_wifi_after &&
+             (!wifi_joining || t-first_wifi_after>=20000) &&
              !screen_guard_active() && !power_waiting()) {
     first_wifi_after=0;
     if (!window_get(WIN_WIFI)->open) linux_wifi_open();
