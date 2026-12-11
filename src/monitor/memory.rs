@@ -18,6 +18,16 @@ pub struct MemoryStatus {
     pub shared_bytes: Option<u64>,
     pub reclaimable_slab_bytes: Option<u64>,
     pub unreclaimable_slab_bytes: Option<u64>,
+    pub anonymous_bytes: Option<u64>,
+    pub buffer_bytes: Option<u64>,
+    pub file_backed_bytes: Option<u64>,
+    pub wired_bytes: Option<u64>,
+    pub purgeable_bytes: Option<u64>,
+    pub compressed_bytes: Option<u64>,
+    pub commit_limit_bytes: Option<u64>,
+    pub committed_bytes: Option<u64>,
+    pub swap_in_bytes: Option<u64>,
+    pub swap_out_bytes: Option<u64>,
     pub swap: Option<Swap>,
     pub pressure: Option<Pressure>,
 }
@@ -48,7 +58,7 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
         total_bytes: to_bytes(total).context("記憶體容量超出範圍")?,
         used_bytes: to_bytes(used).context("記憶體用量超出範圍")?,
         available_bytes: to_bytes(total - used).context("可用記憶體超出範圍")?,
-        available_estimated: bytes("MemAvailable").is_none(),
+        available_estimated: bytes("MemAvailable").is_none() || bytes("AgenticOSEstimated").is_some(),
         free_bytes: bytes("MemFree"),
         // Cached 包含 tmpfs 與共享記憶體。扣除 Shmem 後才顯示為檔案快取。
         file_cache_bytes: bytes("Cached")
@@ -57,6 +67,16 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
         shared_bytes: shared,
         reclaimable_slab_bytes: bytes("SReclaimable"),
         unreclaimable_slab_bytes: bytes("SUnreclaim"),
+        anonymous_bytes: bytes("AnonPages"),
+        buffer_bytes: bytes("Buffers"),
+        file_backed_bytes: bytes("AgenticOSFileBacked"),
+        wired_bytes: bytes("AgenticOSWired"),
+        purgeable_bytes: bytes("AgenticOSPurgeable"),
+        compressed_bytes: bytes("Zswap").or_else(|| bytes("AgenticOSCompressed")),
+        commit_limit_bytes: bytes("CommitLimit"),
+        committed_bytes: bytes("Committed_AS"),
+        swap_in_bytes: bytes("AgenticOSSwapIn"),
+        swap_out_bytes: bytes("AgenticOSSwapOut"),
         swap: bytes("SwapTotal")
             .zip(bytes("SwapFree"))
             .and_then(|(total, free)| {
@@ -73,7 +93,23 @@ pub fn read() -> Result<MemoryStatus> {
     let proc = Path::new("/proc");
     let meminfo = fs::read_to_string(proc.join("meminfo")).context("讀取 /proc/meminfo")?;
     let psi = fs::read_to_string(proc.join("pressure/memory")).ok();
-    parse(&meminfo, psi.as_deref())
+    let mut memory = parse(&meminfo, psi.as_deref())?;
+    if let Ok(vmstat) = fs::read_to_string(proc.join("vmstat")) {
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page_size > 0 {
+            for line in vmstat.lines() {
+                let mut fields = line.split_ascii_whitespace();
+                let target = match fields.next() {
+                    Some("pswpin") => &mut memory.swap_in_bytes,
+                    Some("pswpout") => &mut memory.swap_out_bytes,
+                    _ => continue,
+                };
+                *target = fields.next().and_then(|n| n.parse::<u64>().ok())
+                    .and_then(|pages| pages.checked_mul(page_size as u64));
+            }
+        }
+    }
+    Ok(memory)
 }
 
 impl MemoryStatus {
@@ -139,6 +175,16 @@ impl MemoryStatus {
                 "不可回收核心快取",
                 self.unreclaimable_slab_bytes,
             ),
+            ("memory_anonymous", "匿名頁面", self.anonymous_bytes),
+            ("memory_buffers", "緩衝區", self.buffer_bytes),
+            ("memory_file_backed", "檔案支援記憶體", self.file_backed_bytes),
+            ("memory_wired", "常駐記憶體", self.wired_bytes),
+            ("memory_purgeable", "可清除記憶體", self.purgeable_bytes),
+            ("memory_compressed", "壓縮交換記憶體", self.compressed_bytes),
+            ("memory_commit_limit", "記憶體承諾上限", self.commit_limit_bytes),
+            ("memory_committed", "已承諾虛擬記憶體", self.committed_bytes),
+            ("memory_swap_in", "累計換入", self.swap_in_bytes),
+            ("memory_swap_out", "累計換出", self.swap_out_bytes),
         ] {
             if let Some(bytes) = value {
                 rows.push(Metric::text(key, label, &bytes.to_string(), "B"));

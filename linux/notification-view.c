@@ -14,7 +14,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { HISTORY_LIMIT = 64, TITLE_BYTES = 160, ROW_HEIGHT = 55, LOAD_MS = 8000, BANNER_MS = 6000 };
+enum { HISTORY_LIMIT = 64, TITLE_BYTES = 160, ROW_HEIGHT = 110, LOAD_MS = 8000, BANNER_MS = 6000 };
 enum FocusMode { FOCUS_OFF, FOCUS_MANUAL, FOCUS_HOUR };
 static struct Notice {
   unsigned long long id;
@@ -23,8 +23,9 @@ static struct Notice {
   char time[17], title[TITLE_BYTES+1];
 } notices[HISTORY_LIMIT];
 static size_t count, top, selected;
-static bool unread, waiting, failed;
-static uint64_t opened;
+static bool waiting, failed, filter_unread, focus_options;
+static unsigned unread;
+static uint64_t opened, age_updated;
 static struct ScrollBarInput scroll;
 static enum FocusMode focus_mode;
 static time_t focus_end;
@@ -43,9 +44,10 @@ static void command(const char *action, unsigned long long id) {
 void notification_view_open(void) {
   count = top = selected = 0;
   scroll = (struct ScrollBarInput){0};
-  failed = false;
+  failed = focus_options = false;
   waiting = true;
   opened = hal.millis();
+  age_updated = opened;
   send_frame(NOTIFICATIONS_FRAME,"list");
   desktop_invalidate();
 }
@@ -134,7 +136,7 @@ static void focus_frame(const char *text) {
 void notification_view_frame(const char *text) {
   if (!strncmp(text,"badge\t",6)) {
     unsigned value;
-    if (sscanf(text+6,"%u",&value) == 1) unread = value != 0;
+    if (sscanf(text+6,"%u",&value) == 1) unread = value;
     return;
   }
   if (!strncmp(text,"focus\t",6)) {
@@ -172,32 +174,89 @@ void notification_view_frame(const char *text) {
   waiting = failed = false;
 }
 
-static int list_top(void) { return focus_known ? 92 : 54; }
+static size_t filtered_count(void) {
+  size_t total = 0;
+  for (size_t i = 0; i < count; ++i) total += !filter_unread || !notices[i].read;
+  return total;
+}
+static size_t filtered_index(size_t position) {
+  for (size_t i = 0; i < count; ++i)
+    if ((!filter_unread || !notices[i].read) && position-- == 0) return i;
+  return count;
+}
+static size_t filtered_position(size_t index) {
+  size_t position = 0;
+  for (size_t i = 0; i < index && i < count; ++i) position += !filter_unread || !notices[i].read;
+  return position;
+}
+static int list_top(void) { return focus_options ? 146 : 93; }
 
 static struct ListView layout(int w, int h) {
   int start = list_top();
-  struct ListView list = list_view((struct ControlRect){10,start,w-34,h-start-8},ROW_HEIGHT);
-  size_t last = scroll_last(count,(size_t)list.rows);
+  struct ListView list = list_view((struct ControlRect){12,start,w-36,h-start-32},ROW_HEIGHT);
+  size_t last = scroll_last(filtered_count(),(size_t)list.rows);
   if (top > last) top = last;
   return list;
 }
 
 static struct ScrollBar bar(int w, struct ListView list) {
-  return scroll_bar((struct ControlRect){w-22,list_top(),18,list.area.h},count,(size_t)list.rows,top);
+  return scroll_bar((struct ControlRect){w-22,list_top(),18,list.area.h},filtered_count(),(size_t)list.rows,top);
 }
-
-static struct ControlRect read_button(int w) {
-  return (struct ControlRect){w-52,focus_known ? 48 : 9,40,34};
+static struct ControlRect filter_button(int w) { return control_quick_button(w-52,8); }
+static struct ControlRect options_button(int w) { return control_quick_button(w-98,8); }
+static struct ControlRect clear_button(int w) {
+  int width = text_width(tr(T_notification_clear))+18;
+  if (width > w-188) width = w-188;
+  return (struct ControlRect){w-106-width,8,width,36};
 }
-
-static int empty_label_y(void) { return focus_known ? list_top()+10 : 29; }
-
+static struct ControlRect quiet_button(int w) {
+  unsigned title = notification_quiet() ? T_notification_quiet_on : T_notification_quiet_off;
+  int width = text_width(tr(title))+45;
+  return (struct ControlRect){12,49,width < w-24 ? width : w-24,33};
+}
+static int empty_label_y(void) { return list_top()+10; }
 static struct ControlRect retry_button(void) {
   return (struct ControlRect){16,empty_label_y()+33,40,34};
 }
 
+static void notice_time(const struct Notice *notice,time_t now,char text[50]) {
+  unsigned year,month,day,hour,minute;
+  char extra;
+  if (sscanf(notice->time,"%4u-%2u-%2u %2u:%2u%c",&year,&month,&day,&hour,&minute,&extra) == 5 &&
+      year >= 1970 && year < 10000 && month >= 1 && month <= 12 && day >= 1 && day <= 31 &&
+      hour <= 23 && minute <= 59) {
+    struct tm local = {.tm_year=(int)year-1900,.tm_mon=(int)month-1,.tm_mday=(int)day,
+                       .tm_hour=(int)hour,.tm_min=(int)minute,.tm_isdst=-1};
+    time_t stamp = mktime(&local);
+    double age = difftime(now,stamp);
+    if (stamp >= 0 && age >= 0 && age < 24*3600) {
+      unsigned minutes = (unsigned)age/60;
+      snprintf(text,50,tr(!minutes ? T_notification_now :
+               minutes < 60 ? T_notification_minutes : T_notification_hours),minutes < 60 ? minutes : minutes/60);
+      return;
+    }
+  }
+  snprintf(text,50,"%.10s",notice->time);
+}
+
 static struct ControlRect dismiss_button(struct ControlRect row) {
-  return (struct ControlRect){row.x+row.w-41,row.y+10,36,34};
+  return (struct ControlRect){row.x+row.w-40,row.y+5,34,30};
+}
+static struct ControlRect notice_action(struct ControlRect card,bool mark) {
+  int x = card.x+53, width = text_width(tr(T_notification_view_plan))+18;
+  if (mark) { x += width+7; width = text_width(tr(T_notification_mark))+18; }
+  return (struct ControlRect){x,card.y+card.h-33,width,26};
+}
+static struct ControlRect notice_card(struct ControlRect row,size_t position,time_t now,char stamp[50]) {
+  size_t index = filtered_index(position);
+  notice_time(&notices[index],now,stamp);
+  if (position > top) {
+    char previous[50];
+    notice_time(&notices[filtered_index(position-1)],now,previous);
+    if (!strcmp(previous,stamp)) stamp[0] = 0;
+  }
+  int heading = *stamp ? 24 : 0;
+  return (struct ControlRect){row.x,row.y+heading,row.w,row.h-heading-7};
 }
 
 static const unsigned focus_captions[] = {T_focus_off,T_focus_manual,T_focus_hour};
@@ -217,7 +276,7 @@ static void focus_buttons(int w,struct ControlRect buttons[3]) {
     if (i == 2) size = remaining;
     else if (!even && total <= available) size = sizes[i]+(available-total)/3;
     else if (!even) size = sizes[i]*available/total;
-    buttons[i] = (struct ControlRect){x,9,size,33};
+    buttons[i] = (struct ControlRect){x,89,size,33};
     x += size+6;
     remaining -= size;
   }
@@ -232,15 +291,15 @@ static void focus_draw(int w) {
     control_face(box.x,box.y,box.w,box.h,mode == current);
     row_label(box.x,box.y,box.w,box.h,tr(focus_captions[mode]),mode == current ? PAPER : INK,1,true);
   }
-  int right = count ? read_button(w).x-6 : w-12;
-  if (focus_requested) linux_activity(14,55,ACCENT);
-  else if (focus_error) label(13,57,tr(T_focus_save_error),DIM,1,right);
+  int right = w-12;
+  if (focus_requested) linux_activity(14,124,ACCENT);
+  else if (focus_error) label(13,125,tr(T_focus_save_error),DIM,1,right);
   else if (current == FOCUS_HOUR) {
     struct tm local;
     char stamp[16], title[90];
     if (localtime_r(&focus_end,&local) && strftime(stamp,sizeof stamp,"%H:%M",&local)) {
       snprintf(title,sizeof title,tr(T_focus_until),stamp);
-      label(13,57,title,DIM,1,right);
+      label(13,125,title,DIM,1,right);
     }
   }
 }
@@ -255,67 +314,111 @@ static void request_focus(enum FocusMode mode) {
 }
 
 void notification_view_draw(int w, int h) {
-  if (waiting) {
-    window_draw_loading(WIN_NOTIFICATIONS,tr(T_notification_loading),opened,w);
-    return;
+  char badge[24], summary[90];
+  snprintf(badge,sizeof badge,"%u",unread);
+  int badge_width = text_width(badge)+37;
+  control_row(12,12,badge_width,28,false);
+  linux_icon(IC_BELL,19,17,18,unread ? ACCENT : DIM,0);
+  row_label(40,12,badge_width-29,28,badge,INK,1,true);
+  struct ControlRect clear = clear_button(w), quiet = quiet_button(w);
+  control_face(clear.x,clear.y,clear.w,clear.h,false);
+  row_label(clear.x+3,clear.y,clear.w-6,clear.h,tr(T_notification_clear),count ? INK : DIM,1,true);
+  control_icon_action(options_button(w),IC_SETTINGS,T_notification_settings,focus_options);
+  control_icon_action(filter_button(w),IC_LIST_VIEW,
+                      filter_unread ? T_notification_show_all : T_notification_only_unread,filter_unread);
+  if (focus_known) {
+    bool active = notification_quiet();
+    unsigned title = active ? T_notification_quiet_on : T_notification_quiet_off;
+    control_face(quiet.x,quiet.y,quiet.w,quiet.h,active);
+    unsigned color = active ? ON_ACCENT : INK;
+    linux_icon(IC_NIGHT_LIGHT,quiet.x+9,quiet.y+8,17,color,0);
+    row_label(quiet.x+32,quiet.y,quiet.w-38,quiet.h,tr(title),color,1,false);
+    control_hint(quiet,title);
+    if (focus_options) focus_draw(w);
+    else if (focus_requested) linux_activity(quiet.x+quiet.w+6,quiet.y+7,ACCENT);
   }
-  if (focus_known) focus_draw(w);
-  if (failed || !count) {
-    label(16,empty_label_y(),tr(failed ? T_notification_unavailable : T_notification_empty),DIM,1,w-12);
+  rect(12,list_top()-6,w-24,1,LINE);
+  size_t total = filtered_count();
+  if (!total || waiting || failed) {
+    unsigned title = waiting ? T_notification_loading : failed ? T_notification_unavailable :
+                     filter_unread ? T_notification_no_unread : T_notification_empty;
+    label(16,empty_label_y(),tr(title),DIM,1,w-12);
+    if (waiting) linux_activity(w-32,empty_label_y(),ACCENT);
     if (failed) control_icon_action(retry_button(),IC_RELOAD,T_notification_retry,false);
-    return;
-  }
-  struct ControlRect all = read_button(w);
-  control_icon_action(all,IC_CHECK,T_notification_read_all,false);
-  struct ListView list = layout(w,h);
-  for (int i = 0; i < list.rows && top+(size_t)i < count; ++i) {
-    size_t n = top+(size_t)i;
-    const struct Notice *notice = &notices[n];
-    struct ControlRect row = list_view_row(list,i), dismiss = dismiss_button(row);
-    list_view_row_draw(row,selected == n,(i&1) == 0);
-    if (!notice->read) rounded(row.x+6,row.y+11,6,6,3,ACCENT);
-    label(row.x+19,row.y+4,tr(notice->kind),notice->read ? DIM : ACCENT,1,dismiss.x-6);
-    const char *stamp = notice->time;
-    int stamp_x = dismiss.x-9-text_width(stamp);
-    int label_end = row.x+27+text_width(tr(notice->kind));
-    if (stamp_x <= label_end && strlen(stamp) == 16) {
-      stamp += 11;
-      stamp_x = dismiss.x-9-text_width(stamp);
+  } else {
+    struct ListView list = layout(w,h);
+    time_t now = time(NULL);
+    for (int i = 0; i < list.rows && top+(size_t)i < total; ++i) {
+      size_t pos = top+(size_t)i, index = filtered_index(pos);
+      const struct Notice *notice = &notices[index];
+      char stamp[50];
+      struct ControlRect row = list_view_row(list,i), card = notice_card(row,pos,now,stamp);
+      struct ControlRect dismiss = dismiss_button(card);
+      if (*stamp) row_label_pixels(row.x,row.y,row.w,22,stamp,DIM,13,false);
+      control_card(card.x,card.y,card.w,card.h);
+      if (selected == index) rounded(card.x+3,card.y+11,3,card.h-22,1,ACCENT);
+      linux_icon(IC_PLAN,card.x+14,card.y+15,25,notice->read ? DIM : ACCENT,0);
+      row_label_pixels(card.x+53,card.y+4,dismiss.x-card.x-59,25,tr(notice->kind),INK,15,false);
+      row_label_pixels(card.x+53,card.y+29,card.w-66,21,notice->title,DIM,13,false);
+      linux_icon(IC_CLOSE,dismiss.x+8,dismiss.y+7,17,DIM,0);
+      control_hint(dismiss,T_hint_remove_item);
+      for (int mark = 0; mark <= !notice->read; ++mark) {
+        struct ControlRect action = notice_action(card,mark != 0);
+        control_face(action.x,action.y,action.w,action.h,!mark);
+        row_label(action.x,action.y,action.w,action.h,
+                  tr(mark ? T_notification_mark : T_notification_view_plan),mark ? INK : ON_ACCENT,1,true);
+      }
     }
-    if (stamp_x > label_end) label(stamp_x,row.y+4,stamp,DIM,1,dismiss.x-6);
-    label(row.x+19,row.y+27,notice->title,INK,1,dismiss.x-7);
-    linux_icon(IC_CLOSE,dismiss.x+8,dismiss.y+7,20,DIM,0);
-    control_hint(dismiss,T_hint_remove_item);
+    scroll_bar_draw(bar(w,list),&scroll);
   }
-  scroll_bar_draw(bar(w,list),&scroll);
+  snprintf(summary,sizeof summary,tr(T_notification_total),(unsigned)total);
+  rect(12,h-30,w-24,1,LINE);
+  row_label(12,h-29,w-24,27,summary,DIM,1,false);
 }
 
 void notification_view_tap(int x, int y, int w, int h) {
-  if (!waiting && focus_known) {
+  if (control_contains(options_button(w),x,y) && focus_known) {
+    focus_options = !focus_options;
+    desktop_invalidate();
+    return;
+  }
+  if (control_contains(filter_button(w),x,y)) {
+    filter_unread = !filter_unread;
+    top = 0;
+    selected = filtered_index(0);
+    desktop_invalidate();
+    return;
+  }
+  if (focus_known && control_contains(quiet_button(w),x,y)) {
+    request_focus(notification_quiet() ? FOCUS_OFF : FOCUS_MANUAL);
+    return;
+  }
+  if (focus_options) {
     struct ControlRect buttons[3];
     focus_buttons(w,buttons);
     for (enum FocusMode mode = FOCUS_OFF; mode <= FOCUS_HOUR; ++mode)
-      if (control_contains(buttons[mode],x,y)) {
-        request_focus(mode);
-        return;
-      }
+      if (control_contains(buttons[mode],x,y)) { request_focus(mode); return; }
   }
   if (failed && control_contains(retry_button(),x,y)) {
     notification_view_open();
     return;
   }
-  if (!count) return;
-  if (control_contains(read_button(w),x,y)) {
-    command("read-through",notices[0].id);
+  if (!waiting && !failed && count && control_contains(clear_button(w),x,y)) {
+    command("dismiss-through",notices[0].id);
     return;
   }
   struct ListView list = layout(w,h);
   if (scroll_bar_press(bar(w,list),&scroll,x,y,hal.millis(),&top)) { desktop_invalidate(); return; }
   int row = list_view_hit(list,x,y);
-  if (row < 0 || top+(size_t)row >= count) return;
-  selected = top+(size_t)row;
-  bool dismiss = control_contains(dismiss_button(list_view_row(list,row)),x,y);
-  command(dismiss ? "dismiss" : "open",notices[selected].id);
+  size_t position = row < 0 ? filtered_count() : top+(size_t)row;
+  if (position >= filtered_count()) return;
+  char stamp[50];
+  struct ControlRect card = notice_card(list_view_row(list,row),position,time(NULL),stamp);
+  if (!control_contains(card,x,y)) return;
+  selected = filtered_index(position);
+  const char *action = control_contains(dismiss_button(card),x,y) ? "dismiss" :
+                       !notices[selected].read && control_contains(notice_action(card,true),x,y) ? "read" : "open";
+  command(action,notices[selected].id);
   desktop_invalidate();
 }
 
@@ -382,7 +485,8 @@ bool notification_view_key(unsigned key, bool down, bool read_all, int h) {
     if (down) request_focus(key == KEY_F7 ? FOCUS_HOUR : notification_quiet() ? FOCUS_OFF : FOCUS_MANUAL);
     return true;
   case KEY_ENTER: case KEY_KP_ENTER: case KEY_DELETE:
-    if (down && count) command(key == KEY_DELETE ? "dismiss" : "open",notices[selected].id);
+    if (down && selected < count && (!filter_unread || !notices[selected].read))
+      command(key == KEY_DELETE ? "dismiss" : "open",notices[selected].id);
     return true;
   case KEY_UP: delta = -1; break;
   case KEY_DOWN: delta = 1; break;
@@ -392,10 +496,12 @@ bool notification_view_key(unsigned key, bool down, bool read_all, int h) {
   case KEY_END: delta = HISTORY_LIMIT; break;
   default: return false;
   }
-  if (down && count) {
-    selected = scroll_step(selected,count-1,delta);
-    if (selected < top) top = selected;
-    if (selected >= top+(size_t)rows) top = selected-(size_t)rows+1;
+  size_t visible = filtered_count();
+  if (down && visible) {
+    size_t position = scroll_step(filtered_position(selected),visible-1,delta);
+    selected = filtered_index(position);
+    if (position < top) top = position;
+    if (position >= top+(size_t)rows) top = position-(size_t)rows+1;
     scroll_bar_show(&scroll,hal.millis());
     desktop_invalidate();
   }
@@ -404,7 +510,7 @@ bool notification_view_key(unsigned key, bool down, bool read_all, int h) {
 
 void notification_view_scroll(int lines, int h) {
   struct ListView list = layout(0,h);
-  top = scroll_step(top,scroll_last(count,(size_t)list.rows),lines);
+  top = scroll_step(top,scroll_last(filtered_count(),(size_t)list.rows),lines);
   scroll_bar_show(&scroll,hal.millis());
   desktop_invalidate();
 }
@@ -436,6 +542,10 @@ void notification_view_tick(uint64_t now) {
   if (waiting && now-opened >= LOAD_MS) {
     waiting = false;
     failed = true;
+    redraw = true;
+  }
+  if (count && now-age_updated >= 60000) {
+    age_updated = now;
     redraw = true;
   }
   if (redraw && window_content_visible(WIN_NOTIFICATIONS)) desktop_invalidate();

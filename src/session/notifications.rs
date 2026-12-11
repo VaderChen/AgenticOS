@@ -246,8 +246,8 @@ impl Session {
             return self.notifications_view();
         };
         let changed = match action {
-            "open" => !selected.read,
-            "dismiss" => true,
+            "open" | "read" => !selected.read,
+            "dismiss" | "dismiss-through" => true,
             "read-through" => items.iter().any(|item| item.id <= id && !item.read),
             _ => return self.notifications_view(),
         };
@@ -265,8 +265,9 @@ impl Session {
             self.store.update(|desktop| {
                 let history = &mut desktop.notifications;
                 match action {
-                    "open" => history.mark_read(id),
+                    "open" | "read" => history.mark_read(id),
                     "dismiss" => history.items.retain(|item| item.id != id),
+                    "dismiss-through" => history.items.retain(|item| item.id > id),
                     _ => history.read_through(id),
                 }
                 Ok(())

@@ -2691,3 +2691,36 @@ chat_prompt_summary	Help me summarize these notes:	請幫我整理以下筆記�
 chat_prompt_plan	Help me break this task into steps:	請幫我把這項工作拆成步驟：	次の作業を手順に分けてください：	다음 작업을 단계별로 나누어 주세요:
 net_advanced_menu	Advanced options	進階功能	詳細オプション	고급 기능
 chat_new_short	New	新增	新規	새 대화
+notification_clear	Clear all	全部清除	すべて消去	모두 지우기
+notification_settings	Focus settings	勿擾設定	通知停止の設定	방해 금지 설정
+notification_show_all	Show all notifications	顯示全部通知	すべての通知を表示	모든 알림 표시
+notification_only_unread	Show unread only	只顯示未讀通知	未読のみ表示	읽지 않은 알림만 표시
+notification_quiet_on	Do not disturb is on	勿擾模式已開啟	通知停止はオン	방해 금지 켜짐
+notification_quiet_off	Do not disturb is off	勿擾模式已關閉	通知停止はオフ	방해 금지 꺼짐
+notification_view_plan	View plan	檢視計畫	計画を表示	계획 보기
+notification_mark	Mark as read	標記已讀	既読にする	읽음으로 표시
+notification_now	Just now	剛剛	たった今	방금
+notification_minutes	%u min ago	%u 分鐘前	%u 分前	%u분 전
+notification_hours	%u h ago	%u 小時前	%u 時間前	%u시간 전
+notification_total	%u notifications	共 %u 則通知	通知 %u 件	알림 %u개
+notification_no_unread	No unread notifications	沒有未讀通知	未読の通知はありません	읽지 않은 알림 없음
+monitor_ram_subtitle	Physical memory and swap usage	實體記憶體與交換空間使用狀態	物理メモリとスワップ使用状況	물리 메모리 및 스왑 사용 현황
+monitor_ram_overview	Memory allocation	記憶體配置總覽	メモリ割り当て	메모리 할당
+monitor_ram_breakdown	Memory composition	記憶體組成與分布	メモリ構成	메모리 구성
+monitor_ram_virtual	Virtual memory and swap	虛擬記憶體與交換空間	仮想メモリとスワップ	가상 메모리 및 스왑
+monitor_ram_installed	Usable physical RAM	系統可用的實體記憶體總量	使用可能な物理メモリ容量	사용 가능한 물리 메모리 용량
+monitor_ram_used_hint	Total minus available RAM	總記憶體扣除可用記憶體	合計から利用可能量を差し引いた値	총량에서 사용 가능 메모리를 뺀 값
+monitor_ram_available_hint	Includes reclaimable memory	包含可回收的記憶體	回収可能なメモリを含む	회수 가능한 메모리를 포함
+monitor_ram_free_hint	Currently unallocated RAM	目前尚未配置的記憶體	未割り当ての物理メモリ	현재 할당되지 않은 물리 메모리
+monitor_ram_pressure	Memory pressure	記憶體壓力	メモリ圧力	메모리 압력
+monitor_ram_normal	Memory pressure · Normal	記憶體壓力 · 正常	メモリ圧力 · 正常	메모리 압력 · 정상
+monitor_ram_anonymous	Anonymous memory	應用程式匿名記憶體	匿名メモリ	익명 메모리
+monitor_ram_buffers	I/O buffers	輸入輸出緩衝區	I/O バッファ	I/O 버퍼
+monitor_ram_compressed	Compressed memory	壓縮記憶體	圧縮メモリ	압축 메모리
+monitor_ram_commit_limit	Commit limit	記憶體承諾上限	コミット上限	커밋 한도
+monitor_ram_committed	Committed virtual memory	已承諾虛擬記憶體	コミット済み仮想メモリ	커밋된 가상 메모리
+monitor_ram_swapped	Swap page-ins / page-outs	交換分頁移入／移出	スワップのページイン／ページアウト	스왑 페이지 인/아웃
+monitor_ram_file_backed	File-backed memory	檔案支援記憶體	ファイルバックのメモリ	파일 기반 메모리
+monitor_ram_wired	Wired memory	常駐記憶體	固定メモリ	고정 메모리
+monitor_ram_purgeable	Purgeable memory	可清除記憶體	消去可能なメモリ	제거 가능 메모리
+monitor_refresh	Refresh	重新整理	更新	새로 고침

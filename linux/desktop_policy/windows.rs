@@ -114,7 +114,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"input" => inset(680, 426).minimum(410, 385).anchor(Center, Some(12)),
         b"startup-apps" => panel(446, 434),
         b"power-profile" => panel(460, 470),
-        b"audio-devices" => panel(484, 390).minimum(320, 232),
+        b"audio-devices" => panel(484, 390).minimum(320, 250),
         b"clock" => panel(460, 506)
             .minimum(342, 354)
             .anchor(Right(12), Some(12)),
@@ -126,8 +126,8 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"yourdesk-sharing" => panel(550, 340).minimum(420, 320),
         b"vnc-viewer" | b"yourdesk" => panel(768, 540).minimum(400, 240),
         b"quick-launch" => inset(592, 426).minimum(430, 300).anchor(Center, Some(12)),
-        b"notifications" => inset(430, 442)
-            .minimum(325, 225)
+        b"notifications" => inset(480, 580)
+            .minimum(345, 345)
             .anchor(Right(12), Some(12)),
         b"clipboard-history" => inset(500, 420).minimum(398, 275).anchor(Center, Some(40)),
         b"characters" => inset(610, 400).minimum(484, 276).anchor(Center, Some(28)),

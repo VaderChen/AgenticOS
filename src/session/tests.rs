@@ -689,7 +689,9 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
     std::thread::scope(|scope| -> Result<()> {
         let desktop = scope.spawn(move || -> Result<()> {
             for role in ["paint", "mail", "mail-settings", "mail-draft", "mail-draft\t8", "paint", "!"] {
-                let panel = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCUMENT)?;
+                let panel = wait_frame(&mut peer, |frame| {
+                    frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t")
+                })?;
                 if role == "mail-draft" {
                     let raw = panel.1.strip_prefix("mail-draft\t7\t").unwrap();
                     let draft: serde_json::Value = serde_json::from_str(raw)?;
@@ -782,6 +784,10 @@ fn associated_document_open_requires_the_installed_bundled_editor() -> Result<()
         .store
         .update(|desktop| desktop.install(crate::document_editor::ID, true))?;
     let reader = std::thread::spawn(move || -> Result<()> {
+        assert_eq!(
+            wait_frame(&mut peer, editor)?.1,
+            format!("window\t{}", crate::document_editor::ID)
+        );
         assert_eq!(wait_frame(&mut peer, editor)?.1, "+");
         assert!(
             wait_frame(&mut peer, |f| f.0 == b'h')?

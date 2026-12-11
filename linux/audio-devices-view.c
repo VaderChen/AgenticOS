@@ -14,7 +14,7 @@
 #include <sys/wait.h>
 
 enum Direction { OUTPUT, INPUT, DIRECTIONS };
-enum { MAX_REPLY = 256*1024, LIST_Y = 52, ROW_H = 40 };
+enum { MAX_REPLY = 256*1024, LIST_Y = AUDIO_DEVICES_HEADER_HEIGHT+52, ROW_H = 40 };
 static const char *const directions[] = {"output","input"};
 static const unsigned titles[] = {T_audio_output,T_audio_input};
 static struct Snapshot {
@@ -206,10 +206,10 @@ void audio_devices_close(void) {
   snapshot_free(&snapshot);
 }
 
-static struct ControlRect refresh_button(int w) { return control_quick_button(w-52,8); }
+static struct ControlRect refresh_button(int w) { return control_quick_button(w-52,AUDIO_DEVICES_HEADER_HEIGHT+8); }
 static struct ControlRect tab(enum Direction d,int w) {
   int width = (w-74)/2;
-  return (struct ControlRect){12+d*(width+4),8,width,36};
+  return (struct ControlRect){12+d*(width+4),AUDIO_DEVICES_HEADER_HEIGHT+8,width,36};
 }
 static size_t entries(void) { return snapshot.reply ? snapshot.count[direction]+1 : 0; }
 static struct ListView list(int w,int h) {

@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { AUDIO_DEVICES_HEADER_HEIGHT = 78 };
+
 void audio_devices_open(void);
 void audio_devices_close(void);
 int audio_devices_fd(void);

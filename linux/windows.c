@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "windows.h"
 #include "desktop_policy.h"
 #include "../kernel/messages.h"
@@ -51,6 +52,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
 static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
 static enum WinId visual_order[WIN_COUNT];
@@ -99,6 +104,7 @@ static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_MAXIMIZED]="maximized", [WINDOW_TOP_LEFT]="top-left", [WINDOW_TOP_RIGHT]="top-right",
   [WINDOW_BOTTOM_LEFT]="bottom-left", [WINDOW_BOTTOM_RIGHT]="bottom-right",
 };
+static char content_layout_key[53] = "app";
 static int sw, sh, dx, dy;
 static struct DockWorkspace workspace;
 static unsigned resize_edges;
@@ -492,11 +498,94 @@ static bool place_window(struct Window *p, enum WindowPlacement placement, struc
   return true;
 }
 
+/* 每個程式有獨立的設定檔，套件程式沿用清單 ID。 */
+static int layout_directory(bool create) {
+  const char *home = getenv("HOME");
+  char path[PATH_MAX];
+  if (!home || home[0] != '/') return -1;
+  int length = snprintf(path,sizeof path,"%s/.agenticos-windows",home);
+  if (length < 0 || length >= (int)sizeof path) return -1;
+  if (create) mkdir(path,0700);
+  return open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
+static bool read_layout(const char *key,char *record,size_t size) {
+  int dir = layout_directory(false);
+  if (dir < 0) return false;
+  int fd = openat(dir,key,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+  close(dir);
+  if (fd < 0) return false;
+  struct stat file;
+  bool regular = !fstat(fd,&file) && S_ISREG(file.st_mode) && file.st_size > 0 &&
+                 file.st_size < (off_t)size;
+  ssize_t length = regular ? read(fd,record,size-1) : -1;
+  close(fd);
+  if (length <= 0 || length != file.st_size || record[length-1] != '\n' ||
+      memchr(record,0,(size_t)length)) return false;
+  record[length-1] = 0;
+  return true;
+}
+static void write_layout(const char *key,const char *record) {
+  char saved[128];
+  if (read_layout(key,saved,sizeof saved) && !strcmp(saved,record)) return;
+  int dir = layout_directory(true);
+  if (dir < 0) return;
+  static unsigned serial;
+  char temporary[64];
+  snprintf(temporary,sizeof temporary,".write-%ld-%u",(long)getpid(),++serial);
+  int fd = openat(dir,temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+  if (fd >= 0) {
+    bool ok = dprintf(fd,"%s\n",record) > 0 && !fsync(fd);
+    if (!close(fd) && ok && !renameat(dir,temporary,dir,key)) fsync(dir);
+    else unlinkat(dir,temporary,0);
+  }
+  close(dir);
+}
+static const char *layout_key(enum WinId id) {
+  return id == WIN_CONTENT ? content_layout_key : window_key(id);
+}
+static void save_window_layout(enum WinId id) {
+  const struct Window *p = &windows[id];
+  struct RectBounds floating = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
+  char record[128];
+  snprintf(record,sizeof record,"v1 %s %d %d %d %d",placement_keys[p->placement],
+           floating.left,floating.top,floating.right-floating.left,floating.bottom-floating.top);
+  write_layout(layout_key(id),record);
+}
+static void reset_window_layout(enum WinId id) {
+  struct Window *p = &windows[id];
+  struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
+  struct DesktopWindowGeometry g = desktop_window_geometry(window_key(id),area);
+  p->x = g.frame.x; p->y = g.frame.y;
+  p->w = g.frame.w; p->h = g.frame.h;
+  p->min_w = g.min_w; p->min_h = g.min_h;
+  p->placement = WINDOW_FLOATING;
+  char record[128], placement[18], extra;
+  long x,y,w,h;
+  if (!read_layout(layout_key(id),record,sizeof record) ||
+      sscanf(record,"v1 %17s %10ld %10ld %10ld %10ld%c",placement,&x,&y,&w,&h,&extra) != 5 ||
+      x < -100000 || x > 100000 || y < -100000 || y > 100000 ||
+      w < 1 || w > 100000 || h < 1 || h > 100000) return;
+  enum WindowPlacement mode = WINDOW_FLOATING;
+  while (mode < WINDOW_PLACEMENTS && strcmp(placement,placement_keys[mode])) ++mode;
+  if (mode == WINDOW_PLACEMENTS) return;
+  p->x = (int)x; p->y = (int)y; p->w = (int)w; p->h = (int)h;
+  fit_workspace(p);
+  place_window(p,mode,window_bounds(p));
+}
+
 void windows_size(int w, int h) {
   static bool initialized;
   if (!initialized) {
     for (int i = 0; i < WIN_COUNT; i++)
       order[i] = (enum WinId)i;
+    char record[128], extra;
+    int columns, rows;
+    if (read_layout("splits",record,sizeof record) &&
+        sscanf(record,"v1 %6d %6d%c",&columns,&rows,&extra) == 2 &&
+        columns > 0 && columns < SPLIT_SCALE && rows > 0 && rows < SPLIT_SCALE) {
+      split_ratios[SPLIT_COLUMNS] = columns;
+      split_ratios[SPLIT_ROWS] = rows;
+    }
     layers_dirty = true;
     initialized = true;
   }
@@ -619,7 +708,10 @@ bool window_place(enum WinId id,enum WindowPlacement placement) {
   window_fullscreen_set(id,false);
   windows_cancel_move();
   struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
-  if (place_window(p,placement,restore)) window_changed(id);
+  if (place_window(p,placement,restore)) {
+    save_window_layout(id);
+    window_changed(id);
+  }
   return true;
 }
 enum WinId window_focus_excluding(enum WinId excluded) {
@@ -826,13 +918,7 @@ void window_open(enum WinId id) {
   revealed_workspace = SHOW_WINDOWS;
   if (id != fullscreen) fullscreen = WIN_NONE;
   struct Window *p = &windows[id];
-  if (!p->open) {
-    struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
-    struct DesktopWindowGeometry g = desktop_window_geometry(window_key(id),area);
-    p->x = g.frame.x; p->y = g.frame.y;
-    p->w = g.frame.w; p->h = g.frame.h;
-    p->min_w = g.min_w; p->min_h = g.min_h;
-  }
+  if (!p->open) reset_window_layout(id);
   p->open = true;
   p->minimized = false;
   raise_window(id);
@@ -840,6 +926,19 @@ void window_open(enum WinId id) {
     windows[WIN_FILE_PICKER].minimized = false;
     raise_window(WIN_FILE_PICKER);
   }
+}
+void window_open_content(const char *app_id) {
+  char key[sizeof content_layout_key] = "app";
+  size_t length = strspn(app_id,"abcdefghijklmnopqrstuvwxyz0123456789-_.");
+  if (length && length <= 48 && !app_id[length] && app_id[0] >= 'a' && app_id[0] <= 'z')
+    snprintf(key,sizeof key,"app.%s",app_id);
+  if (strcmp(key,content_layout_key)) {
+    windows_cancel_move();
+    snprintf(content_layout_key,sizeof content_layout_key,"%s",key);
+    if (fullscreen == WIN_CONTENT) fullscreen = WIN_NONE;
+    if (windows[WIN_CONTENT].open) reset_window_layout(WIN_CONTENT);
+  }
+  window_open(WIN_CONTENT);
 }
 void window_close(enum WinId id) {
   if (locker.animating && locker.moving == id) locker.animating = false;
@@ -992,6 +1091,9 @@ static void apply_split(enum SplitAxis axis,int position) {
   int next = bound(position,limits.first,limits.last);
   if (next == split_position(axis)) return;
   remember_split(axis,next);
+  char record[40];
+  snprintf(record,sizeof record,"v1 %d %d",split_ratios[SPLIT_COLUMNS],split_ratios[SPLIT_ROWS]);
+  write_layout("splits",record);
   for (int i=0;i<WIN_COUNT;i++) {
     struct Window *p = &windows[i];
     if (!p->open || !tile_edges[p->placement]) continue;
@@ -1660,8 +1762,10 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
     break;
   }
   case WINDOW_ACTION_ZOOM:
-    if (place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p)))
+    if (place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p))) {
+      save_window_layout(id);
       desktop_invalidate();
+    }
     break;
   case WINDOW_ACTION_MINIMIZE:
     window_minimize(id);
@@ -1703,6 +1807,8 @@ void windows_adjust_key(unsigned key, bool down, bool fine) {
         before.right != after.right || before.bottom != after.bottom)) {
       set_window_bounds(p,after);
       p->placement = WINDOW_FLOATING;
+      save_window_layout(adjust.window);
+      window_changed(adjust.window);
     }
     windows_cancel_move();
     return;
@@ -1817,7 +1923,13 @@ bool windows_move(int x, int y, bool down) {
     enum WindowPlacement placement = placement_at(p,x,y);
     if (placement != WINDOW_FLOATING) place_window(p,placement,drag_restore);
   }
-  if (!down) windows_cancel_move();
+  if (!down) {
+    if (title_dragged || resize_edges) {
+      save_window_layout(drag);
+      window_changed(drag);
+    }
+    windows_cancel_move();
+  }
   return true;
 }
 

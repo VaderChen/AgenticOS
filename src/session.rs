@@ -691,6 +691,10 @@ impl Session {
             apps::localized(labels, &d.language).to_owned()
         };
         self.wire.send(b'o', &label(&p.manifest.name))?;
+        if self.native_provider {
+            self.wire
+                .send(crate::wire::APP_DOCUMENT, &format!("window\t{id}"))?;
+        }
         if crate::games::Game::trusted(p).is_some() {
             self.wire.send(crate::wire::APP_GAME, "+")?;
         }
@@ -2378,6 +2382,8 @@ impl Session {
                 let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
                 if let Some(apps::AppView::Web { html, script }) = mail.view {
                     self.wire.send(b'o', apps::localized(&mail.name, &self.store.desktop.language))?;
+                    self.wire.send(crate::wire::APP_DOCUMENT,
+                                   &format!("window\t{}", crate::workbench_apps::MAIL))?;
                     self.wire.send(crate::wire::APP_DOCUMENT, &role)?;
                     self.wire.send(b'h', &script)?;
                     self.wire.send(b'b', &html)?;

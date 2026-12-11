@@ -47,6 +47,7 @@ void windows_size(int width, int height);
 int windows_width(void);
 int windows_height(void);
 void window_open(enum WinId id);
+void window_open_content(const char *app_id);
 void window_close(enum WinId id);
 enum WinId window_focus(void);
 enum WinId window_focus_excluding(enum WinId excluded);

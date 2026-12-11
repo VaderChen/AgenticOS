@@ -37,6 +37,7 @@ from sound import CONTROL, PcmStream, SoundCard, SoundControl
 from signals import SIGILL, SignalState
 from terminal import FIONBIO, PTS, PtyEnd, TerminalContext, TerminalTable
 from guest_shell import install_shell
+from host_metrics import memory_info
 
 
 PAGE = 4096
@@ -598,6 +599,11 @@ class LinuxProcess:
         else:
             self.cwd = path
 
+    def system_node(self, path):
+        if path == "/proc/meminfo":
+            return memory_info()
+        return self.network.node(path)
+
     def access(self, fd, address, mode, *_):
         path = self.path(fd, address)
         if path == "/run/agenticos-profile-frames" and os.getenv("AGENTICOS_PROFILE_DESKTOP") == "1":
@@ -608,7 +614,7 @@ class LinuxProcess:
             return -30 if mode & 2 and path.startswith("/proc/") else 0
         if path == PTS[:-1] or self.terminals.info(path, self):
             return 0
-        if self.network.node(path) is not None:
+        if self.system_node(path) is not None:
             return -30 if mode & 2 else 0
         return 0 if path in self.devices or os.access(self.host_path(path), mode) else -2
 
@@ -643,7 +649,7 @@ class LinuxProcess:
         if isinstance(node, SoundControl):
             return self.new_fd(File(path, -1, device=node, cloexec=cloexec))
         if node is None:
-            node = self.network.node(path)
+            node = self.system_node(path)
         if node is not None:
             if flags & (3 | 0x40 | 0x200):
                 return -30
@@ -1141,7 +1147,7 @@ class LinuxProcess:
         if isinstance(node, SoundControl):
             return node.info
         if node is None:
-            node = self.network.node(path)
+            node = self.system_node(path)
         if isinstance(node, bytes):
             return self.file_stat(File(path, -1, device=node))
         if isinstance(node, tuple):

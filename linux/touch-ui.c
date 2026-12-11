@@ -1018,10 +1018,10 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_USAGE) {
     usage_request(desktop_conversation_draft());
   }
-  if (id == WIN_VOLUME) {
+  if (id == WIN_VOLUME || id == WIN_AUDIO_DEVICES) {
     linux_volume_refresh_route();
     display_volume = linux_volume();
-    if (!window_get(id)->open)
+    if (id == WIN_VOLUME && !window_get(id)->open)
       volume_focus = display_volume >= 0 ? VOLUME_SLIDER : VOLUME_DEVICES;
   }
   if (id == WIN_DISPLAY) {
@@ -1429,6 +1429,10 @@ static void refresh_desktop_volume(void) {
   display_volume = linux_volume_status();
   desktop_invalidate();
 }
+static void toggle_desktop_mute(void) {
+  linux_volume_mute();
+  refresh_desktop_volume();
+}
 
 size_t linux_device_levels_request(const char *request,char *reply,size_t capacity) {
   if (capacity < DEVICE_LEVEL_REPLY_LIMIT) return 0;
@@ -1496,10 +1500,7 @@ static bool volume_key(unsigned key,bool down,bool shift) {
   case KEY_SPACE: case KEY_ENTER: case KEY_KP_ENTER:
     if (down && (volume_focus == VOLUME_DEVICES || display_volume < 0))
       linux_open_panel(WIN_AUDIO_DEVICES);
-    else if (down && volume_focus == VOLUME_MUTE) {
-      linux_volume_mute();
-      refresh_desktop_volume();
-    }
+    else if (down && volume_focus == VOLUME_MUTE) toggle_desktop_mute();
     return true;
   case KEY_HOME: case KEY_END: case KEY_LEFT: case KEY_RIGHT: case KEY_UP: case KEY_DOWN:
     if (down && volume_focus == VOLUME_SLIDER) {
@@ -1754,8 +1755,61 @@ static void wifi_setup_key(unsigned key,bool shift) {
   }
   desktop_invalidate();
 }
-static struct ControlRect volume_mute_button(void) {
-  return (struct ControlRect){12,40,44,44};
+static struct ControlRect volume_mute_button(int w,int y) {
+  int width = text_width(tr(T_volume_unmute));
+  int mute = text_width(tr(T_volume_mute));
+  if (mute > width) width = mute;
+  width = bound(width+40,76,w/2);
+  return (struct ControlRect){w-12-width,y,width,36};
+}
+static struct ControlRect volume_slider_box(struct ControlRect mute) {
+  return (struct ControlRect){12,mute.y,mute.x-20,mute.h};
+}
+static struct ControlRect volume_slider_track(struct ControlRect slider) {
+  return (struct ControlRect){slider.x+38,slider.y+15,slider.w-91,6};
+}
+static void draw_volume_controls(int w,int y,enum VolumeFocus focus) {
+  struct ControlRect mute = volume_mute_button(w,y), slider = volume_slider_box(mute);
+  bool available = display_volume >= 0, muted = display_volume == 0;
+  unsigned title = muted ? T_volume_unmute : T_volume_mute;
+  unsigned ink = muted ? ON_ACCENT : available ? INK : DIM;
+  if (focus == VOLUME_MUTE) control_focus_outline(mute);
+  control_face(mute.x,mute.y,mute.w,mute.h,muted);
+  int icon_x = mute.x + bound((mute.w-text_width(tr(title))-24)/2,7,mute.w-24);
+  linux_icon(IC_VOLUME,icon_x,mute.y+9,18,ink,muted ? 70 : 0);
+  row_label(icon_x+24,mute.y,mute.x+mute.w-icon_x-30,mute.h,tr(title),ink,1,false);
+  control_hint(mute,available ? title : T_audio_missing);
+  control_field(slider.x,slider.y,slider.w,slider.h,focus == VOLUME_SLIDER);
+  if (!available) {
+    row_label(slider.x+10,slider.y,slider.w-20,slider.h,tr(T_audio_missing),DIM,1,false);
+    return;
+  }
+  struct ControlRect track = volume_slider_track(slider);
+  linux_icon(IC_VOLUME,slider.x+10,slider.y+9,18,muted ? DIM : INK,display_volume);
+  if (track.w > 0) {
+    int filled = track.w*display_volume/100;
+    rounded(track.x,track.y,track.w,track.h,3,LINE);
+    if (filled) rounded(track.x,track.y,filled,track.h,3,ACCENT);
+    rounded(track.x+filled-7,track.y-4,14,14,7,ACCENT);
+  }
+  char percent[12];
+  snprintf(percent,sizeof percent,"%d%%",display_volume);
+  row_label(slider.x+slider.w-48,slider.y,44,slider.h,percent,INK,1,true);
+}
+static bool volume_controls_tap(int x,int y,int w,int row_y,enum VolumeFocus *focus) {
+  struct ControlRect mute = volume_mute_button(w,row_y), slider = volume_slider_box(mute);
+  if (display_volume < 0) return false;
+  if (control_contains(mute,x,y)) {
+    if (focus) *focus = VOLUME_MUTE;
+    toggle_desktop_mute();
+    return true;
+  }
+  struct ControlRect track = volume_slider_track(slider);
+  if (track.w <= 0 || !control_contains(slider,x,y)) return false;
+  if (focus) *focus = VOLUME_SLIDER;
+  linux_volume_set((x-track.x)*100/track.w);
+  refresh_desktop_volume();
+  return true;
 }
 static struct ControlRect volume_devices_button(int w) { return control_quick_button(w-52,8); }
 static struct ControlRect battery_health_button(void) { return control_quick_button(16,8); }
@@ -1915,7 +1969,13 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
   if (id == WIN_STARTUP_APPS) { startup_apps_panel_draw(w); return; }
   if (id == WIN_POWER_PROFILE) { power_profile_draw(w,h); return; }
-  if (id == WIN_AUDIO_DEVICES) { audio_devices_draw(w,h); return; }
+  if (id == WIN_AUDIO_DEVICES) {
+    row_label(12,0,w-24,30,tr(T_volume),INK,1,false);
+    draw_volume_controls(w,32,VOLUME_FOCUS_COUNT);
+    rect(12,AUDIO_DEVICES_HEADER_HEIGHT-1,w-24,1,LINE);
+    audio_devices_draw(w,h);
+    return;
+  }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
   if (id == WIN_COLOR_METER) { color_meter_draw(w,h); return; }
   if (id == WIN_FILES) { files_draw(w,h,context.folder && linux_context_menu_active()); return; }
@@ -2000,22 +2060,10 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (id == WIN_MOUSE_KEYS) {
     mouse_keys_panel_draw(w,window_focus() == WIN_MOUSE_KEYS);
   } else if(id==WIN_VOLUME){
-    int volume=display_volume;
     bool focused = window_focus() == WIN_VOLUME;
     struct ControlRect devices = volume_devices_button(w);
-    control_icon_action(devices,IC_VOICE,T_audio_devices,focused && (volume_focus == VOLUME_DEVICES || volume < 0));
-    if(volume<0){row_label(16,8,devices.x-24,36,tr(T_audio_missing),DIM,1,false);return;}
-    char percent[12];snprintf(percent,sizeof percent,"%d%%",volume);
-    row_label(devices.x-64,8,60,36,percent,INK,1,true);
-    struct ControlRect mute = volume_mute_button();
-    if (focused && volume_focus == VOLUME_SLIDER) control_field(62,46,w-78,34,true);
-    label(16,13,tr(T_volume_mute),INK,1,devices.x-64);
-    control_switch(mute,volume == 0,focused && volume_focus == VOLUME_MUTE);
-    control_hint(mute,volume ? T_volume_mute : T_volume_unmute);
-    int left=70,track=w-left-26,knob=left+track*volume/100;
-    rounded(left,60,track,6,3,LINE);
-    if(knob>left)rounded(left,60,knob-left,6,3,ACCENT);
-    rounded(knob-8,55,16,16,8,ACCENT);
+    control_icon_action(devices,IC_VOICE,T_audio_devices,focused && (volume_focus == VOLUME_DEVICES || display_volume < 0));
+    draw_volume_controls(w,52,focused ? volume_focus : VOLUME_FOCUS_COUNT);
   } else if(id==WIN_DISPLAY){
     if (display_page == DISPLAY_IDLE_SETTINGS) { screen_idle_panel_draw(w); return; }
     if (display_page == DISPLAY_COLORS) { display_color_panel_draw(w); return; }
@@ -2064,7 +2112,10 @@ static void window_content(enum WinId id, int w, int h) {
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_POWER_PROFILE) { power_profile_tap(x,y,w,h); return; }
-  if (id == WIN_AUDIO_DEVICES) { audio_devices_tap(x,y,w,h); return; }
+  if (id == WIN_AUDIO_DEVICES) {
+    if (!volume_controls_tap(x,y,w,32,NULL)) audio_devices_tap(x,y,w,h);
+    return;
+  }
   if (id == WIN_CALCULATOR) { calculator_tap(x,y,w,h); return; }
   if (id == WIN_REPLY_QUESTION) {
     reply_question_tap(x,y,w,keyboard_content_height(id,h));
@@ -2294,17 +2345,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if(control_contains(volume_devices_button(w),x,y)) {
       volume_focus = VOLUME_DEVICES;
       linux_open_panel(WIN_AUDIO_DEVICES);
-    } else if(display_volume >= 0 && control_contains(volume_mute_button(),x,y)) {
-      volume_focus = VOLUME_MUTE;
-      linux_volume_mute();
-      refresh_desktop_volume();
-    }
-    else if(display_volume >= 0 && inside(x,y,62,40,w-78,44)){
-      volume_focus = VOLUME_SLIDER;
-      int value=(x-70)*100/(w-96);
-      linux_volume_set(value);
-      refresh_desktop_volume();
-    }
+    } else volume_controls_tap(x,y,w,52,&volume_focus);
   } else if(id==WIN_DISPLAY){
     if (display_page == DISPLAY_IDLE_SETTINGS) {
       if (!screen_idle_panel_tap(x,y,w)) display_page = DISPLAY_MAIN;
@@ -4506,10 +4547,15 @@ bool linux_surface_key(unsigned key, bool down) {
                  key == KEY_SPACE)) panel_activation_key = key;
     return true;
   }
-  if (target == WIN_AUDIO_DEVICES && !ctrl && !command && !alt &&
-      audio_devices_key(key,down,window_get(target)->h-40)) {
-    if (down) panel_activation_key = key;
-    return true;
+  if (target == WIN_AUDIO_DEVICES && !ctrl && !command && !alt) {
+    if (key == KEY_M) {
+      if (down && display_volume >= 0) toggle_desktop_mute();
+      return true;
+    }
+    if (audio_devices_key(key,down,window_get(target)->h-40)) {
+      if (down) panel_activation_key = key;
+      return true;
+    }
   }
   if (target == WIN_VOLUME && !ctrl && !command && !alt && volume_key(key,down,shift)) {
     if (down && (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER ||
@@ -5070,7 +5116,7 @@ void linux_status_poll(void) {
     snprintf(batbuf, sizeof batbuf, "%d%%", value);
   int volume=linux_volume_sample(t);
   bool volume_changed = volume != display_volume;
-  change |= volume_changed && window_content_visible(WIN_VOLUME);
+  change |= volume_changed && (window_content_visible(WIN_VOLUME) || window_content_visible(WIN_AUDIO_DEVICES));
   if (volume_changed) bar_change |= STATUS_VOLUME;
   display_volume = volume;
   change |= update_text(wifi_state, sizeof wifi_state, data);

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 static char title[180], next_title[180], script[12001];
+static char next_layout_id[49];
 static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
@@ -233,6 +234,7 @@ bool app_view_can_close(void) {
 void app_view_message(char kind, const char *text) {
   if (kind == 'o') {
     snprintf(next_title, sizeof next_title, "%s", text);
+    next_layout_id[0] = 0;
     script[0] = 0;
     next_game = false;
     next_mail_settings = false;
@@ -246,6 +248,11 @@ void app_view_message(char kind, const char *text) {
     return;
   }
   if (kind == APP_DOCUMENT_FRAME) {
+    if (!strncmp(text,"window\t",7)) {
+      size_t length = strlen(text+7);
+      if (length < sizeof next_layout_id) memcpy(next_layout_id,text+7,length+1);
+      return;
+    }
     if (!strcmp(text,"!")) {
       if (document_open.launching) open_native_fallback();
       return;
@@ -302,7 +309,7 @@ void app_view_message(char kind, const char *text) {
   if (kind != 'b' || next_editor != APP_EDITOR_MAIL) clear_mail_open();
   else mail_open.staged = false;
   snprintf(title, sizeof title, "%s", next_title);
-  window_open(WIN_CONTENT);
+  window_open_content(next_layout_id);
   opened = hal.millis();
   const struct Window *win = window_get(WIN_CONTENT);
   if (kind == 'b') {

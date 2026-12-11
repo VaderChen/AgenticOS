@@ -3255,6 +3255,7 @@ static void tap_services(int x,int y,int right,int h) {
     }
 }
 
+#include "monitor-memory.inc"
 static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   if (pane == MONITOR_SOURCES_PANE) {
     struct ListView list = source_list(h);
@@ -3268,6 +3269,11 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   if (page == SWAP) return swap_bar(right,h);
   if (page == LOCAL_ACCOUNTS) return account_bar(right,h);
   if (log_view.open) return log_view_bar(right,h);
+  if (page == MEMORY && !remote_source()) {
+    struct ListView memory = memory_details_list(right,h);
+    return scroll_bar((struct ControlRect){right-22,memory.area.y,22,memory.area.h},
+                      memory_detail_count(),(size_t)memory.rows,(size_t)offset);
+  }
   struct ListView list;
   size_t count, first;
   if (io_page()) {
@@ -3640,6 +3646,7 @@ void monitor_draw(int w, int h) {
   if (page == SWAP) { draw_swap(right,h); return; }
   if (page == LOCAL_ACCOUNTS) { draw_accounts(x,right,h); return; }
   if (io_page()) { draw_io(x, right, h); return; }
+  if (page == MEMORY && !remote_source()) { draw_memory_monitor(x,right,h); return; }
   if (page == SERVICES) { draw_services(x,right,h); return; }
   if (searchable_log()) { draw_searchable_log(x,right,h); return; }
   if (showing_detail) {
@@ -3650,8 +3657,7 @@ void monitor_draw(int w, int h) {
   bool local = !remote_source();
   int item_y = list_y(right);
   label(x, 14, local ? tr(page == BOOT ? T_boot_monitor : page_labels[page]) : selected, INK, 2,
-        right - (page == MEMORY ? 86 : 45));
-  if (page == MEMORY) control_icon_action(memory_swap_button(right),IC_DISK,T_monitor_swap,false);
+        right-45);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (local && page == BOOT) draw_boot_comparison(x,right);
@@ -3871,9 +3877,12 @@ bool monitor_tap(int x, int y, int w, int h) {
         if (row >= 0) open_swap_detail((unsigned)(offset+row));
       }
     }
-  } else if (page == MEMORY && control_contains(memory_swap_button(w-15),x,y)) {
-    page = SWAP;
-    start(false);
+  } else if (page == MEMORY && !remote_source()) {
+    if (control_contains(monitor_refresh_button(w-15),x,y)) start(false);
+    else if (control_contains(memory_swap_button(w-15),x,y)) {
+      page = SWAP;
+      start(false);
+    }
   } else if (page == LOCAL_ACCOUNTS) {
     tap_accounts(x,y,w-15,h);
   } else if (io_page()) {
