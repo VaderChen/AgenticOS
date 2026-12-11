@@ -391,6 +391,7 @@ static bool refresh_network(bool details) {
   return true;
 }
 static bool first_wifi;
+static uint64_t first_wifi_after;
 static int display_brightness = -1, brightness_offset = -1, pending_brightness = -1;
 enum DisplayPage { DISPLAY_MAIN, DISPLAY_IDLE_SETTINGS, DISPLAY_COLORS, DISPLAY_MAGNIFIER_PAGE,
                    DISPLAY_MOTION_PAGE, DISPLAY_NIGHT_LIGHT_PAGE, DISPLAY_TEXT_PAGE, DISPLAY_WALLPAPER_PAGE,
@@ -4178,11 +4179,11 @@ void linux_surface_draw(int w, int h) {
     else if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); }
     else {
       offer_local_ai = access(LOCAL_AI_OFFER, F_OK) == 0;
-      if (first_wifi) linux_wifi_open();
+      if (first_wifi) first_wifi_after=hal.millis()+12000;
     }
   }
-  // 先讓使用者完成網路設定，等首次設定視窗關閉後再清除磁碟上的提示。
-  if (offer_local_ai && !power_waiting() && !window_get(WIN_WIFI)->open &&
+  // 等候已儲存的網路自動連線，也讓首次設定視窗優先於本地 AI 提示。
+  if (offer_local_ai && !first_wifi && !power_waiting() && !window_get(WIN_WIFI)->open &&
       !window_get(WIN_PROVIDER)->open && !screen_guard_active()) {
     offer_local_ai = false;
     if (access("/etc/agenticos/provider.json", R_OK) != 0) {
@@ -5464,10 +5465,17 @@ void linux_status_poll(void) {
     notice[0] = 0;
     change = true;
   }
-  if (wifi_ready && first_wifi) {
+  bool wired_ready=network.cable.carrier && (*network.cable.gateway4 || *network.cable.gateway6);
+  if (first_wifi && (wifi_ready || wired_ready)) {
     first_wifi = false;
+    first_wifi_after=0;
     remember_setup();
     change = true;
+  } else if (first_wifi && first_wifi_after && t>=first_wifi_after &&
+             !screen_guard_active() && !power_waiting()) {
+    first_wifi_after=0;
+    if (!window_get(WIN_WIFI)->open) linux_wifi_open();
+    change=true;
   }
   desktop_message_publish(DESKTOP_STATUS_CHANGED,bar_change);
   if (change) desktop_invalidate();

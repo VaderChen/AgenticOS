@@ -5,6 +5,14 @@ online_index() {
     IFS= read -r origin < /etc/agenticos/release-url
     printf '%sstable/repository/%s/Packages.adb\n' "$origin" "$1"
 }
+if [ "${1:-}" = --embedded-index ]; then
+    arch=$(apk --print-arch)
+    for volume in /media/* /mnt /mnt/*; do
+        index="$volume/agenticos-offline/repository/$arch/Packages.adb"
+        if [ -r "$index" ]; then printf '%s\n' "$index"; exit 0; fi
+    done
+    exit 1
+fi
 if [ "${1:-}" = --online-index ]; then
     online_index "$(apk --print-arch)"
     exit 0

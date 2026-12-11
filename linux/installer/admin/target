@@ -56,6 +56,9 @@ if [ "$mode" = desktop ]; then
 fi
 chroot "$root" /bin/sh "$inside/install"
 if [ "$mode" = first-install ] || [ "$mode" = first-install-partition ]; then
+    if [ -f "$root/etc/agenticos/deferred-packages" ]; then
+        printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main' > "$root/etc/apk/repositories"
+    fi
     /usr/local/libexec/agenticos-install-desktop "$root"
     chroot "$root" /bin/sh "$inside/account" create < "$seed"
     rm -f "$seed"

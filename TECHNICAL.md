@@ -2449,9 +2449,9 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 ### Linux 安裝媒體與套件來源
 
-ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是否安裝 GCC、G++、Rust 與 Cargo，預設略過。開機後可在圖形精靈選取至少 12 GiB 的空白磁碟，再輸入使用容量。預設 `0` 會使用整顆磁碟。輸入 13 以上的整數可指定十進位 GB 容量，其餘空間保留為未配置。確認後才開始寫入。精靈透過網路取得 Alpine 基底套件。自製套件優先從本機媒體讀取，也可從發行站台的 stable 套件庫下載。P10 使用板型專用的開機與救援流程。
+ARM64 與 x64 的標準 UEFI 安裝 ISO 內含已簽章的基本系統套件庫，可在離線時完成安裝及開機。其餘標準套件會在首次開機後連線時補裝。安裝精靈詢問是否加裝 GCC、G++、Rust 與 Cargo，預設略過，有勾選時也會延後補裝。可選取至少 12 GiB 的空白磁碟，預設容量 `0` 會使用整顆磁碟。輸入 13 以上的整數可指定十進位 GB 容量，其餘空間保留為未配置。確認後才開始寫入。選擇清除已有資料的磁碟時，確認對話框會顯示目標及「立即安裝」。完成後預設自動重新啟動，開關位於磁碟選項卡片左下。P10 使用板型專用的開機與救援流程。
 
-標準 ISO 使用媒體內的 `wpa_supplicant` 啟用安裝精靈的 Wi-Fi。取得網路位址後，精靈會重新檢查套件來源。整碟與指定分割區安裝沿用同一套目標設定，安裝 Wi-Fi 執行元件與區域規範資料，並將精靈已建立的無線設定以 `0600` 權限保存在目標系統。OpenRC 在可偵測到無線介面時啟動管理服務。硬體韌體沿用 Alpine 安裝器依已載入核心模組選用的套件。[Alpine 安裝器的韌體選擇](https://github.com/alpinelinux/alpine-conf/blob/master/setup-disk.in)
+整碟與指定分割區安裝共用 Wi-Fi 執行元件和區域規範資料，並以 `0600` 權限沿用精靈中儲存的無線設定。首次開機會等候已儲存的網路連線，尚無網路時才開啟 Wi-Fi 設定。ISO 收錄常見無線韌體，安裝時由 Alpine 依已載入的核心模組選用。背景服務會透過已驗章的套件來源補裝，從 `/var/log/agenticos-deferred-packages.log` 可查看進度。[Alpine 安裝器的韌體選擇](https://github.com/alpinelinux/alpine-conf/blob/master/setup-disk.in)
 
 | 架構 | 安裝映像 |
 | --- | --- |
@@ -2704,7 +2704,7 @@ apk -X "$index" del agenticos-toolchain
 
 圖形精靈會列出可辨識的實體磁碟與限制。選取已有分割區的磁碟後，可選「保留 Windows」或「清除整顆磁碟」。保留模式使用同一顆 GPT 磁碟上至少 12 GiB 的連續未配置空間，並驗證既有 Windows EFI 載入器。寫入前會重新核對磁碟身分和配置。系統在未配置空間新增 ext4，將 AgenticOS 開機檔放入獨立 EFI 目錄，並保留 Windows 分割區、原 EFI 載入器與原有韌體開機項目。釋出未配置空間時，可用 Windows 的「磁碟管理」縮小磁碟區。Windows 啟用 BitLocker 時，先備妥復原金鑰。 [Microsoft 磁碟管理](https://support.microsoft.com/en-gb/windows/experience/storage-filemanagement/disk-management-in-windows?nochrome=true)
 
-選擇整碟清除時，精靈要求輸入指定的磁碟名稱，並在安裝前核對裝置世代、唯讀狀態、掛載與使用中分割區。安裝來源使用中的磁碟會在畫面標示「使用中」。
+選擇整碟清除時，精靈以對話框確認目標磁碟。寫入前會核對裝置世代、唯讀狀態、掛載與使用中分割區。安裝來源使用中的磁碟會在畫面標示「使用中」。
 
 新版 Live 媒體的管理主控台提供 `agenticos-install-partition <分割區裝置> <PARTUUID> [--development]`。先在獨立救援環境備份原系統及 GPT，再從未配置空間準備目標。目標須是空的 `agenticos-root` ext4 分割區。安裝程式會核對分割區識別、掛載狀態及檔案內容，再把核心、桌面與自訂本機管理員裝入該分割區。請先在精靈設定帳號，到磁碟選擇頁後切至主控台操作。
 

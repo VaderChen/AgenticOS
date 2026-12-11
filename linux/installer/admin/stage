@@ -9,6 +9,8 @@ install -m755 linux/installer/admin/account "$out/usr/local/libexec/agenticos-ac
 install -m755 linux/installer/admin/target "$out/usr/local/libexec/agenticos-admin-target"
 install -m755 linux/installer/admin/desktop "$out/usr/local/libexec/agenticos-install-desktop"
 install -m755 linux/installer/admin/install-overlay "$out/usr/local/libexec/agenticos-install-overlay"
+install -m755 linux/installer/deferred-packages "$out/usr/local/share/agenticos-admin/deferred-packages"
+install -m755 linux/installer/deferred-packages.openrc "$out/usr/local/share/agenticos-admin/deferred-packages.openrc"
 install -m755 linux/installer/admin/setup-disk "$out/usr/local/libexec/agenticos-setup-disk"
 install -m755 linux/installer/admin/disks "$out/usr/local/libexec/agenticos-install-disks"
 install -m644 linux/installer/admin/disk-request "$out/usr/local/libexec/agenticos-disk-request"

@@ -61,15 +61,22 @@ validate_target() {
 if [ "$mode" = prepared ]; then validate_target; fi
 [ -s "$state/account" ] || fail '請先透過安裝精靈準備本機帳號。'
 /usr/local/libexec/agenticos-account check < "$state/account"
-index=$(/usr/local/sbin/agenticos-source --index)
 source_mirror=$mirror
-offline=/media/agenticos-packages/alpine/main
-if [ -r "$offline/$(apk --print-arch)/APKINDEX.tar.gz" ]; then source_mirror=$offline; fi
-for repo in "$index" "$source_mirror"; do
-    grep -Fxq "$repo" /etc/apk/repositories || printf '%s\n' "$repo" >> /etc/apk/repositories
-done
-set -- agenticos-standard openssh openssh-server-common-openrc
-if [ -n "$development" ]; then set -- "$@" agenticos-toolchain; fi
+if [ -n "${AGENTICOS_INSTALL_EMBEDDED:-}" ]; then
+    set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
+    AGENTICOS_INSTALL_DEFERRED=no
+    if [ -n "$development" ]; then AGENTICOS_INSTALL_DEFERRED=yes; fi
+    export AGENTICOS_INSTALL_DEFERRED
+else
+    index=$(/usr/local/sbin/agenticos-source --index)
+    offline=/media/agenticos-packages/alpine/main
+    if [ -r "$offline/$(apk --print-arch)/APKINDEX.tar.gz" ]; then source_mirror=$offline; fi
+    for repo in "$index" "$source_mirror"; do
+        grep -Fxq "$repo" /etc/apk/repositories || printf '%s\n' "$repo" >> /etc/apk/repositories
+    done
+    set -- agenticos-standard openssh openssh-server-common-openrc
+    if [ -n "$development" ]; then set -- "$@" agenticos-toolchain; fi
+fi
 
 work=$(mktemp -d)
 mkdir "$work/root" "$work/esp"

@@ -21,7 +21,12 @@ if [ -x /opt/agenticos/agenticos ] && graphics=$(/opt/agenticos/agenticos --grap
     fi
 fi
 printf '%s\n' alpine-base "$@" > "$root/etc/apk/world"
-printf '%s\n' "$mirror" > "$root/etc/apk/repositories"
+# setup-disk 會由 Live 環境取得媒體路徑，目標系統安裝完成後才啟用網路來源。
+if [ -n "${AGENTICOS_INSTALL_EMBEDDED:-}" ]; then
+    : > "$root/etc/apk/repositories"
+else
+    printf '%s\n' "$mirror" > "$root/etc/apk/repositories"
+fi
 mkdir -m 700 "$root/etc/agenticos"
 install -m 644 /etc/apk/keys/package.rsa.pub "$root/etc/apk/keys/"
 if [ -s "$provider" ]; then
@@ -32,6 +37,17 @@ fi
 if [ -s /run/agenticos-installer/edition ] && [ -s /etc/agenticos/wifi.conf ]; then
     install -m600 /etc/agenticos/wifi.conf "$root/etc/agenticos/wifi.conf"
 fi
+case "${AGENTICOS_INSTALL_DEFERRED:-}" in
+    yes|no)
+        mkdir -m 755 -p "$root/usr/local/libexec" "$root/etc/init.d"
+        chmod 755 "$root/usr" "$root/usr/local"
+        admin=/usr/local/share/agenticos-admin
+        install -m755 "$admin/deferred-packages" "$root/usr/local/libexec/agenticos-deferred-packages"
+        install -m755 "$admin/deferred-packages.openrc" "$root/etc/init.d/agenticos-deferred-packages"
+        printf '%s\n' "$AGENTICOS_INSTALL_DEFERRED" > "$root/etc/agenticos/deferred-packages"
+        ln -s /etc/init.d/agenticos-deferred-packages "$root/etc/runlevels/default/agenticos-deferred-packages"
+        ;;
+esac
 printf '%s\n' agenticos > "$root/etc/hostname"
 for level in sysinit boot shutdown; do cp -a "/etc/runlevels/$level" "$root/etc/runlevels/"; done
 ln -snf /etc/init.d/cgroups "$root/etc/runlevels/sysinit/cgroups"
@@ -39,4 +55,6 @@ printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > 
 ln -s /etc/init.d/networking "$root/etc/runlevels/default/networking"
 ln -s /etc/init.d/agenticos-wifi "$root/etc/runlevels/default/agenticos-wifi"
 chmod 644 "$root/etc/apk/world" "$root/etc/apk/repositories" "$root/etc/hostname" "$root/etc/network/interfaces"
-tar -czf "$archive" -C "$root" etc
+set -- etc
+if [ -d "$root/usr" ]; then set -- "$@" usr; fi
+tar -czf "$archive" -C "$root" "$@"

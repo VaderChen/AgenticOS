@@ -42,8 +42,15 @@ LC_ALL=C grep -aqF '/run/agenticos-installer/account' "$live/opt/agenticos/agent
 if ! docker image inspect agenticos-local-iso-tools >/dev/null 2>&1; then
     docker build -t agenticos-local-iso-tools -f linux/installer/Containerfile linux/installer
 fi
-docker run --rm -v "$base:/base.iso:ro" -v "$stage:/work" agenticos-local-iso-tools sh -ec '
+offline=${AGENTICOS_INSTALLER_OFFLINE_REPO:-"$stage/offline"}
+if [ -z "${AGENTICOS_INSTALLER_OFFLINE_REPO:-}" ]; then
+    sh ./scripts/package-installer-offline.sh "$1" "$offline"
+fi
+test -s "$offline/repository/$cpu/Packages.adb"
+docker run --rm -v "$base:/base.iso:ro" -v "$stage:/work" -v "$offline:/offline:ro" agenticos-local-iso-tools sh -ec '
     cp -a /work/root /tmp/live; chown -Rh 0:0 /tmp/live; tar -czf /work/agenticos.apkovl.tar.gz -C /tmp/live .
-    xorriso -indev /base.iso -outdev /work/installer.iso -map /work/agenticos.apkovl.tar.gz /agenticos.apkovl.tar.gz -boot_image any replay -commit'
+    xorriso -indev /base.iso -outdev /work/installer.iso \
+        -map /work/agenticos.apkovl.tar.gz /agenticos.apkovl.tar.gz \
+        -map /offline /agenticos-offline -boot_image any replay -commit'
 mv -f "$stage/installer.iso" "$out"
 ls -lh "$out"

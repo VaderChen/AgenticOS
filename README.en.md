@@ -36,12 +36,12 @@ Once a local model is running, you can enable LAN access under Local AI → Exte
 
 ## Quick installation
 
-Connect to a network and prepare **at least 12 GiB of installation space**. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
+Prepare **at least 12 GiB of installation space**. The ISO installs the base system offline. Additional packages install after startup when a network is available. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
 
-1. Boot the installer in UEFI mode. Use the language menu to choose English, Traditional Chinese, Japanese or Korean. Saved Wi-Fi settings from the live session carry over. Create the local administrator account for unlocking the desktop and signing in over SSH.
+1. Boot the installer in UEFI mode. Under Local administrator, choose the username and password for unlocking the desktop and signing in over SSH.
 2. After saving the account, choose OpenAI, Claude or a custom Responses API. Enter the API key, then select a default model. To skip this step, choose Set up later. You can return to System settings → Connectivity → AI provider.
-3. Choose whether to install GCC, G++, Rust and Cargo. On a Windows GPT disk, choose Keep Windows to install in contiguous unallocated space, or choose Erase disk and type the displayed disk name to confirm. You can also install these tools later from System settings → System → Developer tools.
-4. Remove the installation media and reboot from the system disk. For future updates, open Software update in the top-left system menu, review the changes and confirm to see download and installation progress.
+3. Choose whether to install GCC, G++, Rust and Cargo. If you choose to erase a disk, check the target in the confirmation dialog and select Install now. You can also install developer tools later from System settings → System → Developer tools.
+4. Remove the installation media when setup finishes. The wizard restarts the system automatically by default. On first boot, the desktop opens Wi-Fi setup if there is no network connection.
 
 To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)
 

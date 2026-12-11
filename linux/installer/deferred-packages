@@ -1,0 +1,24 @@
+#!/bin/sh
+# 只在已安裝系統補齊標準套件，以及安裝時有勾選的開發工具。
+set -eu
+pending=/etc/agenticos/deferred-packages
+[ -r "$pending" ] || exit 0
+set -- agenticos-standard
+case "$(cat "$pending")" in
+    yes) set -- "$@" agenticos-toolchain ;;
+    no) ;;
+    *) exit 2 ;;
+esac
+index=$(/usr/local/sbin/agenticos-source --online-index)
+while [ -r "$pending" ]; do
+    if [ -n "$(ip -4 route show default)$(ip -6 route show default)" ]; then
+        if apk --no-cache --timeout 15 --repository "$index" --wait 30 --cache-predownload add "$@"; then
+            rm -f "$pending"
+            rc-update del agenticos-deferred-packages default || :
+            exit 0
+        fi
+        sleep 60
+    else
+        sleep 10
+    fi
+done

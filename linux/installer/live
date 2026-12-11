@@ -7,31 +7,87 @@ cd "$state"
 printf 'AgenticOS %s · %s\n' "$(cat /etc/agenticos/version)" "$(apk --print-arch)" > edition
 set_status() { echo "$1" > status.next; mv status.next status; }
 . /usr/local/libexec/agenticos-disk-request
+connect_wired() {
+    [ -z "$(ip -4 route show default)" ] || return 0
+    for device in /sys/class/net/*; do
+        [ -e "$device/device" ] && [ "$(cat "$device/type")" = 1 ] || continue
+        [ ! -d "$device/wireless" ] && [ ! -e "$device/phy80211" ] || continue
+        interface=${device##*/}
+        ip link set "$interface" up || continue
+        [ "$(cat "$device/carrier" 2>/dev/null || :)" = 1 ] || continue
+        if ip -4 addr show dev "$interface" | grep -q 'scope global'; then continue; fi
+        if udhcpc -i "$interface" -s /opt/agenticos/agenticos-dhcp -n -q -t 3 -T 1; then return 0; fi
+    done
+    return 0
+}
+register_efi_boot() (
+    disk=$1
+    case "$(uname -m)" in
+        x86_64) loader=grubx64.efi ;;
+        aarch64) loader=grubaa64.efi ;;
+        *) exit 1 ;;
+    esac
+    esp=$(mktemp -d)
+    trap 'if mountpoint -q "$esp"; then umount "$esp"; fi; rmdir "$esp"' EXIT
+    for path in "/sys/block/${disk##*/}"/*/partition; do
+        [ -r "$path" ] || continue
+        node=${path%/partition}
+        mount -t vfat -o ro,nosuid,nodev,noexec "/dev/${node##*/}" "$esp" 2>/dev/null || continue
+        if [ -s "$esp/EFI/alpine/$loader" ] && [ "$(head -c2 "$esp/EFI/alpine/$loader")" = MZ ]; then
+            umount "$esp"
+            if ! { mountpoint -q /sys/firmware/efi/efivars || mount -t efivarfs efivarfs /sys/firmware/efi/efivars; } ||
+               ! efibootmgr --create -d "$disk" -p "$(cat "$path")" -L AgenticOS -l "\\EFI\\alpine\\$loader"; then
+                printf '%s\n' '無法登錄 UEFI 開機項目，可使用系統磁碟上的預設備用載入器。' >&2
+            fi
+            exit 0
+        fi
+        umount "$esp"
+    done
+    exit 1
+)
 refresh() {
+    set_status checking-source
     rm -f alongside-plan
     candidates inventory > disks.next; mv disks.next disks
+    AGENTICOS_INSTALL_EMBEDDED=$(/usr/local/sbin/agenticos-source --embedded-index) || AGENTICOS_INSTALL_EMBEDDED=
+    export AGENTICOS_INSTALL_EMBEDDED
+    if [ -n "$AGENTICOS_INSTALL_EMBEDDED" ]; then
+        printf '%s\n' "$AGENTICOS_INSTALL_EMBEDDED" > /etc/apk/repositories
+        printf '%s\n' "$AGENTICOS_INSTALL_EMBEDDED" > source-location.next
+        mv source-location.next source-location
+        set_status ready
+        return
+    fi
     index=$(/usr/local/sbin/agenticos-source --index)
     echo "$index" > source-location.next; mv source-location.next source-location
-    case "$index" in https:*) if wget -q -T 8 -O /dev/null "$index"; then set_status ready; else set_status source; fi ;;
+    case "$index" in https:*)
+            connect_wired
+            if wget -q -T 8 -O /dev/null "$index"; then set_status ready; else set_status source; fi ;;
         *) set_status ready ;; esac
 }
 install_system() (
     set -eu
     selection=$1
     /usr/local/libexec/agenticos-account check < "$state/account"
-    set -- agenticos-standard openssh openssh-server-common-openrc
-    case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
+    mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+    if [ -n "$AGENTICOS_INSTALL_EMBEDDED" ]; then
+        set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
+        export AGENTICOS_INSTALL_DEFERRED=$tools
+    else
+        set -- agenticos-standard openssh openssh-server-common-openrc
+        case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
+        index=$(/usr/local/sbin/agenticos-source --index)
+        for repo in "$index" "$mirror"; do
+            grep -Fxq "$repo" /etc/apk/repositories || echo "$repo" >> /etc/apk/repositories
+        done
+    fi
     candidates "$candidate_mode" > fresh
     grep -Fxq "$selection" fresh
     dev=${selection%% *}
-    index=$(/usr/local/sbin/agenticos-source --index)
-    mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
-    for repo in "$index" "$mirror"; do
-        grep -Fxq "$repo" /etc/apk/repositories || echo "$repo" >> /etc/apk/repositories
-    done
     # 在分割磁碟前確認可取得本版核心、開機載入器及所有桌面套件。
     apk update
-    apk add --simulate linux-lts grub-efi "$@"
+    apk add --simulate linux-lts grub-efi efibootmgr "$@"
+    apk add --no-progress efibootmgr
     /usr/local/libexec/agenticos-install-overlay "$state/target.tar.gz" "$state/provider.json" "$mirror" "$@"
     candidates "$candidate_mode" > fresh; grep -Fxq "$selection" fresh
     # 保留管理員提供的核心參數，並讓 Alpine 的核心啟用資源壓力統計。
@@ -43,9 +99,9 @@ install_system() (
     ERASE_DISKS="$dev" USE_EFI=1 BOOTLOADER=grub DEFAULT_DISK=none KERNELOPTS="$kernel_options" \
         /usr/local/libexec/agenticos-setup-disk "$dev" -m sys -s 0 -o "$state/target.tar.gz" < /dev/null
     /usr/local/libexec/agenticos-admin-target first-install "$dev"
+    register_efi_boot "$dev"
 )
-# 網路設好後可由安裝程式取得 Alpine 基底套件。介面尚未就緒時由 Wi-Fi 視窗處理。
-if [ -e /sys/class/net/eth0 ]; then (ip link set eth0 up && udhcpc -i eth0 -q -t 4 && touch net-ready) >/dev/null 2>&1 & fi
+# Wi-Fi 取得網路位址時通知精靈重查來源，有線介面可在手動重查時取得位址。
 refresh
 while :; do
     if [ -f net-ready ]; then rm -f net-ready; [ "$(cat status)" != source ] || refresh; fi

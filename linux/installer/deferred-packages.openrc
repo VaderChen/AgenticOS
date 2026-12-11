@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+description="補裝 AgenticOS 的選用套件"
+command=/usr/local/libexec/agenticos-deferred-packages
+command_background=true
+pidfile=/run/agenticos-deferred-packages.pid
+output_log=/var/log/agenticos-deferred-packages.log
+error_log=/var/log/agenticos-deferred-packages.log
+depend() { need localmount; after networking agenticos-wifi; }

@@ -20,22 +20,23 @@
 #define STATE "/run/agenticos-installer/"
 static char status[32], edition[80], disks[24][120], models[24][64];
 static int count, chosen, page;
-static bool confirm, tools, capacity_error, auto_restart, restart_sent;
+static bool confirm, erase_accept_focused, tools, capacity_error, restart_sent, embedded_source;
+static bool auto_restart=true;
+static uint64_t restart_at;
 static enum { ACCOUNT, TOOLS, DISK } step;
 static enum { EMPTY_DISK, ALONGSIDE, ERASE_DISK } method;
-static enum { NO_FIELD, LOGIN, DISPLAY_NAME, PASSWORD, REPEAT, CAPACITY, ERASE_NAME } field;
+static enum { NO_FIELD, LOGIN, DISPLAY_NAME, PASSWORD, REPEAT, CAPACITY } field;
 static char login[33], display_name[97], password[128], repeat[128], capacity[10]="0";
 static bool show_password, show_repeat;
-static char erase_name[64], planned_disk[120], planned_gib[20], plan_token[65];
+static char planned_disk[120], planned_gib[20], plan_token[65];
 static unsigned long long capacity_limit;
 static unsigned account_error;
-static const unsigned titles[]={0,T_setup_login_name,T_setup_display_name,T_password,T_setup_repeat,T_setup_capacity,T_setup_disk_name};
+static const unsigned titles[]={0,T_setup_login_name,T_setup_display_name,T_password,T_setup_repeat,T_setup_capacity};
 bool install_view_editing(void) {
-  return (step==ACCOUNT && field!=NO_FIELD) || (step==DISK && (field==CAPACITY || field==ERASE_NAME));
+  return (step==ACCOUNT && field!=NO_FIELD) || (step==DISK && field==CAPACITY);
 }
 const char *install_view_copy_text(void) {
   if (field==CAPACITY) return capacity;
-  if (field==ERASE_NAME) return erase_name;
   if (field==DISPLAY_NAME) return display_name;
   return field==LOGIN ? login : NULL;
 }
@@ -50,13 +51,6 @@ void install_view_character(char c) {
       if (n+1<sizeof capacity) { capacity[n]=c; capacity[n+1]=0; }
     }
     capacity_error=false;
-    desktop_invalidate();
-    return;
-  }
-  if (field==ERASE_NAME) {
-    const size_t n=strlen(erase_name);
-    if (c=='\b' && n) erase_name[n-1]=0;
-    else if (c>=33 && c<127 && n+1<sizeof erase_name) { erase_name[n]=c; erase_name[n+1]=0; }
     desktop_invalidate();
     return;
   }
@@ -187,24 +181,41 @@ static void account_draw(int w,int h) {
   }
   control_action(w-196,h-54,177,IC_FORWARD,tr(T_next_step),true);
 }
-enum { PER_PAGE=3, TOP=151, ROW=45, DISK_OPTIONS_HEIGHT=72 };
+enum { MAX_DISK_ROWS=3, TOP=151, ROW=58, DISK_CARD_GAP=6, DISK_OPTIONS_HEIGHT=96 };
+static int disks_per_page=MAX_DISK_ROWS;
+static void fit_disk_list(int h) {
+  int rows=(h-SETUP_FOOTER_HEIGHT-10-TOP-DISK_CARD_GAP-DISK_OPTIONS_HEIGHT)/ROW;
+  if (rows<1) rows=1;
+  if (rows>MAX_DISK_ROWS) rows=MAX_DISK_ROWS;
+  if (rows==disks_per_page) return;
+  int first=page*disks_per_page;
+  int anchor=chosen>=first && chosen<first+disks_per_page ? chosen : first;
+  disks_per_page=rows;
+  page=anchor/rows;
+}
 static struct ControlRect disk_shortcut(int h,int index) {
   return (struct ControlRect){12+index*46,h-54,40,36};
 }
 static int disk_rows(void) {
-  int remaining=count-page*PER_PAGE;
+  int remaining=count-page*disks_per_page;
   if (remaining<1) return 1;
-  return remaining>PER_PAGE ? PER_PAGE : remaining;
+  return remaining>disks_per_page ? disks_per_page : remaining;
 }
-static int disk_options_top(void) { return TOP+disk_rows()*ROW+10; }
-static struct ControlRect capacity_box(int w,bool erase) {
-  return (struct ControlRect){159,disk_options_top()+8,erase?w-185:w/2-161,34};
+static struct ControlRect disk_row(int w,int row) {
+  return (struct ControlRect){26,TOP+row*ROW,w-52,ROW-6};
+}
+static int disk_options_top(void) { return TOP+disk_rows()*ROW+DISK_CARD_GAP; }
+static struct ControlRect capacity_box(int w) {
+  return (struct ControlRect){159,disk_options_top()+8,w-185,34};
 }
 static struct ControlRect restart_option(int w) {
-  return (struct ControlRect){w/2+15,disk_options_top()+8,w/2-41,34};
+  return (struct ControlRect){27,disk_options_top()+67,w-54,23};
 }
 static struct ControlRect disk_help_line(int w) {
-  return (struct ControlRect){27,disk_options_top()+46,w-54,20};
+  return (struct ControlRect){27,disk_options_top()+44,w-54,21};
+}
+static struct ControlRect disk_primary_button(int w,int h) {
+  return (struct ControlRect){w-206,h-54,192,36};
 }
 bool install_view_active(void) { return !access(STATE "edition", R_OK); }
 static void read_line(const char *path, char *out, size_t cap) {
@@ -239,7 +250,6 @@ static void choose_disk(int index) {
   method=EMPTY_DISK;
   confirm=capacity_error=false;
   if (field>=CAPACITY) field=NO_FIELD;
-  *erase_name=0;
   strcpy(capacity,"0");
   capacity_limit=0;
   char path[112];
@@ -270,6 +280,13 @@ void install_view_poll(void) {
   char state[32], list[24][120]={{0}};
   read_line(STATE "status",state,sizeof state);
   read_line(STATE "edition",edition,sizeof edition);
+  char source[512];
+  read_line(STATE "source-location",source,sizeof source);
+  bool embedded=strstr(source,"/agenticos-offline/")!=NULL;
+  if (embedded!=embedded_source) {
+    embedded_source=embedded;
+    desktop_invalidate();
+  }
   int found=0;
   FILE *f=fopen(STATE "disks","r");
   if (f) {
@@ -284,7 +301,7 @@ void install_view_poll(void) {
     int first=0;
     while (first<count && disk_unavailable(first)) ++first;
     choose_disk(first<count ? first : 0);
-    page=chosen/PER_PAGE;
+    page=chosen/disks_per_page;
     for (int i=0;i<count;++i) {
       char path[112];
       models[i][0]=0;
@@ -300,8 +317,13 @@ void install_view_poll(void) {
   }
   poll_plan();
   if (auto_restart && !restart_sent && !strcmp(status,"done")) {
-    restart_sent=true;
-    power_restart();
+    uint64_t now=hal.millis();
+    if (!restart_at) restart_at=now+10000;
+    if (now>=restart_at) {
+      restart_sent=true;
+      power_restart();
+    }
+    desktop_invalidate();
   }
 }
 static void command(const char *action,const char *disk,const char *proof) {
@@ -313,7 +335,12 @@ static void command(const char *action,const char *disk,const char *proof) {
   if (proof && fprintf(f,"%s\n",proof)<0) ok=0;
   if (!fclose(f) && ok) rename(STATE "request.tmp",STATE "request");
 }
-static bool disk_on_page(void) { return chosen<count && chosen/PER_PAGE==page; }
+static bool disk_on_page(void) { return chosen<count && chosen/disks_per_page==page; }
+static bool disk_has_options(void) {
+  if (!disk_on_page() || !strcmp(status,"done") || !strcmp(status,"failed")) return false;
+  unsigned reason=disk_unavailable(chosen);
+  return !reason || reason==T_setup_disk_partitioned || reason==T_setup_disk_signature;
+}
 static bool recoverable_storage_status(void) {
   return !strcmp(status,"disk-layout") || !strcmp(status,"disk-space") || !strcmp(status,"disk-changed");
 }
@@ -329,33 +356,43 @@ static bool ready_to_install(void) {
   if (method==ERASE_DISK) return reason==T_setup_disk_partitioned || reason==T_setup_disk_signature;
   return !reason;
 }
-static bool erase_verified(void) {
-  char device[64];
-  return disk_name(chosen,device) && !strcmp(erase_name,device);
-}
+static bool erase_dialog(void) { return step==DISK && confirm && method==ERASE_DISK; }
 static bool valid_capacity(void) {
   unsigned long requested=strtoul(capacity,NULL,10);
   return *capacity && (!requested || (requested>=13 && (!capacity_limit || requested<=capacity_limit)));
 }
+static bool disk_primary_enabled(void) {
+  if (!strcmp(status,"done") || !strcmp(status,"source")) return true;
+  return ready_to_install();
+}
+static unsigned disk_primary_title(void) {
+  if (!strcmp(status,"done")) return T_setup_restart;
+  if (!strcmp(status,"source")) return T_setup_retry_source;
+  if (!strcmp(status,"checking-source")) return T_setup_checking_source;
+  if (method==ALONGSIDE && !planned()) return T_setup_probe_space;
+  if (confirm) return T_setup_install_now;
+  return T_next_step;
+}
 static void action(void) {
   if (!strcmp(status,"done")) { power_restart(); return; }
   if (step==TOOLS) { step=DISK; return; }
-  if (!ready_to_install()) return;
+  if (!disk_primary_enabled()) return;
+  if (!strcmp(status,"source")) { command("refresh","",NULL); return; }
   if (method==ALONGSIDE && !planned()) { command("inspect",disks[chosen],NULL); return; }
   if (method==EMPTY_DISK && !valid_capacity()) { field=NO_FIELD; capacity_error=true; return; }
   if (!confirm) {
     confirm=true;
-    field=method==ERASE_DISK ? ERASE_NAME : NO_FIELD;
-    *erase_name=0;
+    field=NO_FIELD;
+    erase_accept_focused=false;
     return;
   }
-  if (method==ERASE_DISK && !erase_verified()) return;
+  char device[64];
+  if (method==ERASE_DISK && !disk_name(chosen,device)) return;
   const char *operation=method==ALONGSIDE?"alongside":method==ERASE_DISK?"erase":"install";
-  const char *proof=method==ALONGSIDE?plan_token:method==ERASE_DISK?erase_name:NULL;
+  const char *proof=method==ALONGSIDE?plan_token:method==ERASE_DISK?device:NULL;
   command(operation,disks[chosen],proof);
   confirm=false;
   field=NO_FIELD;
-  *erase_name=0;
 }
 static struct ControlRect method_button(int w,bool erase) {
   const int width=(w-66)/2;
@@ -365,26 +402,37 @@ static void select_method(bool erase) {
   method=erase?ERASE_DISK:ALONGSIDE;
   confirm=false;
   field=NO_FIELD;
-  *erase_name=0;
+}
+static struct ControlRect erase_panel(int w,int h) {
+  int width=w-56<550?w-56:550;
+  return (struct ControlRect){(w-width)/2,(h-168)/2,width,168};
+}
+static struct ControlRect erase_button(int w,int h,bool accept) {
+  struct ControlRect panel=erase_panel(w,h);
+  return (struct ControlRect){panel.x+panel.w-(accept?208:330),panel.y+112,accept?192:112,36};
+}
+static void draw_erase_dialog(int w,int h) {
+  struct ControlRect panel=erase_panel(w,h);
+  struct ControlRect cancel=erase_button(w,h,false), install=erase_button(w,h,true);
+  int x=panel.x+20, width=panel.w-40;
+  control_hint_block((struct ControlRect){0,0,w,h});
+  control_card(panel.x,panel.y,panel.w,panel.h);
+  linux_icon(IC_DISK,x,panel.y+18,22,INK,0);
+  setup_fit_line((struct ControlRect){x+32,panel.y+16,width-32,27},tr(T_setup_erase_disk),INK);
+  char device[64], target[152];
+  if (disk_name(chosen,device)) {
+    snprintf(target,sizeof target,"%s%s/dev/%s",models[chosen],*models[chosen]?"  ·  ":"",device);
+    setup_fit_line((struct ControlRect){x,panel.y+49,width,24},target,INK);
+  }
+  setup_fit_line((struct ControlRect){x,panel.y+76,width,23},tr(T_setup_erase_warning),DIM);
+  control_focus_outline(erase_accept_focused?install:cancel);
+  control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
+  setup_action(install,IC_CHECK,tr(T_setup_install_now),true);
 }
 static void draw_disk_method(int w) {
   const unsigned reason=disk_unavailable(chosen);
   if (reason!=T_setup_disk_partitioned && reason!=T_setup_disk_signature) return;
-  control_card(14,disk_options_top(),w-28,DISK_OPTIONS_HEIGHT);
-  if (confirm && method==ERASE_DISK) {
-    char device[64];
-    if (!disk_name(chosen,device)) return;
-    struct ControlRect box=capacity_box(w,true);
-    setup_fit_line((struct ControlRect){27,box.y,box.x-35,box.h},tr(T_setup_disk_name),INK);
-    bool focused=field==ERASE_NAME && window_focus()==WIN_INSTALL;
-    control_field(box.x,box.y,box.w,box.h,focused);
-    input_draw_line(box.x+10,box.y+9,box.x+box.w-9,erase_name,NULL,focused);
-    char hint[192];
-    snprintf(hint,sizeof hint,tr(T_setup_erase_prompt),device);
-    setup_fit_line(disk_help_line(w),hint,INK);
-    return;
-  }
-  if (!confirm) {
+  if (!confirm || erase_dialog()) {
     struct ControlRect preserve=method_button(w,false), erase=method_button(w,true);
     if (reason==T_setup_disk_partitioned)
       control_action(preserve.x,preserve.y,preserve.w,IC_LOCK,tr(T_setup_keep_windows),method==ALONGSIDE);
@@ -408,8 +456,13 @@ void install_view_draw(int w,int h) {
   bool disk_step=step==DISK || finished;
   bool show_provider = show_provider_action();
   unsigned heading=disk_step?T_setup_pick_disk:step==TOOLS?T_dev_choice:T_setup_account_heading;
-  unsigned subtitle=disk_step?T_setup_disk_intro:step==TOOLS?T_dev_later:T_setup_account_intro;
-  if (disk_step && !strcmp(status,"source")) subtitle=T_setup_source_wait;
+  unsigned subtitle=disk_step?(embedded_source?T_setup_offline_intro:T_setup_disk_intro):
+                    step==TOOLS?T_dev_later:T_setup_account_intro;
+  if (disk_step) {
+    fit_disk_list(h);
+    if (!strcmp(status,"source")) subtitle=T_setup_source_wait;
+    else if (!strcmp(status,"checking-source")) subtitle=T_setup_checking_source;
+  }
   setup_header(w,disk_step?IC_DISK:step==TOOLS?IC_CONSOLE:IC_ACCOUNT,heading,subtitle,disk_step);
   setup_footer(w,h);
   if (show_provider)
@@ -437,67 +490,75 @@ void install_view_draw(int w,int h) {
     return;
   }
   if (finished) {
-    control_card(14,130,w-28,94);
-    label(29,151,tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed),INK,1,w-28);
+    control_card(14,130,w-28,88);
+    const char *message=tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed);
+    char countdown[160];
+    if (restart_at && !restart_sent && !strcmp(status,"done")) {
+      uint64_t now=hal.millis();
+      unsigned seconds=now<restart_at ? (unsigned)((restart_at-now+999)/1000) : 0;
+      snprintf(countdown,sizeof countdown,tr(T_setup_restart_countdown),seconds);
+      message=countdown;
+    }
+    setup_fit_line((struct ControlRect){29,147,w-58,26},message,INK);
     if (!strcmp(status,"done") && access(STATE "provider.json",R_OK))
-      wrap(22,158,w-22,tr(T_local_ai_after_restart),158,h-60,DIM);
+      setup_fit_line((struct ControlRect){29,176,w-58,26},tr(T_local_ai_after_restart),DIM);
   } else {
-    control_card(14,126,w-28,TOP-126+disk_rows()*ROW+5);
-    label(27,133,tr(!confirm?T_setup_target:method==ALONGSIDE?T_setup_alongside_confirm:T_setup_confirm),INK,1,w-30);
-    if (!count) label(27,TOP+8,tr(T_setup_empty),DIM,1,w-30);
-    for (int i=0;i<PER_PAGE && page*PER_PAGE+i<count;++i) {
-      int n=page*PER_PAGE+i, y=TOP+i*ROW;
-      struct ControlRect row={26,y,w-52,ROW-5};
+    control_card(14,126,w-28,TOP-126+disk_rows()*ROW+1);
+    unsigned target=!confirm || erase_dialog()?T_setup_target:method==ALONGSIDE?T_setup_alongside_confirm:T_setup_confirm;
+    setup_fit_line((struct ControlRect){27,128,w-54,21},tr(target),INK);
+    if (!count) setup_fit_line((struct ControlRect){27,TOP+8,w-54,28},tr(T_setup_empty),DIM);
+    for (int i=0;i<disk_rows() && page*disks_per_page+i<count;++i) {
+      int n=page*disks_per_page+i;
+      struct ControlRect row=disk_row(w,i);
       bool selected=n==chosen;
       control_field(row.x,row.y,row.w,row.h,selected);
       if (selected) control_row(row.x+2,row.y+2,row.w-4,row.h-4,true);
-      linux_icon(IC_DISK,row.x+11,y+10,24,selected?ACCENT:DIM,0);
-      if (selected) linux_icon(IC_CHECK,w-59,y+11,20,ACCENT,0);
+      linux_icon(IC_DISK,row.x+11,row.y+(row.h-24)/2,24,selected?ACCENT:DIM,0);
+      if (selected) linux_icon(IC_CHECK,w-59,row.y+(row.h-20)/2,20,ACCENT,0);
       const char *sequence=strstr(disks[n],"  #");
       int length=sequence ? (int)(sequence-disks[n]) : (int)strlen(disks[n]);
       unsigned reason=disk_unavailable(n);
       char name[64], detail[240];
       snprintf(detail,sizeof detail,"%.*s%s%s",length,disks[n],reason?"  ·  ":"",reason?tr(reason):"");
-      label(74,y+4,*models[n]?models[n]:disk_name(n,name)?name:disks[n],INK,1,w-69);
-      label(74,y+23,detail,DIM,1,w-69);
+      setup_fit_line((struct ControlRect){74,row.y+3,w-143,23},
+                     *models[n]?models[n]:disk_name(n,name)?name:disks[n],INK);
+      setup_fit_line((struct ControlRect){74,row.y+26,w-143,23},detail,DIM);
     }
-    if (disk_on_page() && !disk_unavailable(chosen)) {
-      struct ControlRect box=capacity_box(w,false);
+    if (disk_has_options()) {
       control_card(14,disk_options_top(),w-28,DISK_OPTIONS_HEIGHT);
-      setup_fit_line((struct ControlRect){27,box.y,box.x-35,box.h},tr(T_setup_capacity),INK);
-      bool focused=field==CAPACITY && window_focus()==WIN_INSTALL && !confirm;
-      control_field(box.x,box.y,box.w,box.h,focused);
-      input_draw_line(box.x+10,box.y+9,box.x+box.w-9,capacity,NULL,focused);
-      setup_fit_line(disk_help_line(w),tr(capacity_error?T_setup_capacity_invalid:T_setup_capacity_hint),capacity_error?INK:DIM);
-      if (!confirm) {
-        struct ControlRect restart=restart_option(w);
-        control_field(restart.x,restart.y+8,18,18,auto_restart);
-        if (auto_restart) linux_icon(IC_CHECK,restart.x+2,restart.y+10,14,ACCENT,0);
-        setup_fit_line((struct ControlRect){restart.x+25,restart.y,restart.w-25,restart.h},tr(T_setup_auto_restart),INK);
-      }
-    } else if (disk_on_page()) draw_disk_method(w);
+      if (!disk_unavailable(chosen)) {
+        struct ControlRect box=capacity_box(w);
+        setup_fit_line((struct ControlRect){27,box.y,box.x-35,box.h},tr(T_setup_capacity),INK);
+        bool focused=field==CAPACITY && window_focus()==WIN_INSTALL && !confirm;
+        control_field(box.x,box.y,box.w,box.h,focused);
+        input_draw_line(box.x+10,box.y+9,box.x+box.w-9,capacity,NULL,focused);
+        setup_fit_line(disk_help_line(w),tr(capacity_error?T_setup_capacity_invalid:T_setup_capacity_hint),
+                       capacity_error?INK:DIM);
+      } else draw_disk_method(w);
+      struct ControlRect restart=restart_option(w);
+      const int label_inset=CONTROL_SWITCH_WIDTH+10;
+      control_switch((struct ControlRect){restart.x,restart.y,CONTROL_SWITCH_WIDTH,restart.h},auto_restart,false);
+      setup_fit_line((struct ControlRect){restart.x+label_inset,restart.y,restart.w-label_inset,restart.h},
+                     tr(T_setup_auto_restart),INK);
+    }
   }
   control_icon_action(disk_shortcut(h,0),IC_RELOAD,T_hardware_refresh,false);
-  if (!finished && !confirm && disk_on_page() && disk_unavailable(chosen))
-    control_icon_action(disk_shortcut(h,3),IC_POWER,T_setup_auto_restart,auto_restart);
   if (!confirm && strcmp(status,"done"))
     control_action(w-327,h-54,112,IC_BACK,tr(T_previous),false);
   if (!confirm && page>0)
     control_icon_action(disk_shortcut(h,1),IC_BACK,T_previous,false);
-  if (!confirm && (page+1)*PER_PAGE<count)
+  if (!confirm && (page+1)*disks_per_page<count)
     control_icon_action(disk_shortcut(h,2),IC_FORWARD,T_next,false);
-  if (confirm) control_action(155,h-54,126,IC_BACK,tr(T_cancel_action),false);
-  if (!strcmp(status,"done") || (ready_to_install() && (!confirm || method!=ERASE_DISK || erase_verified()))) {
-    const unsigned text=!strcmp(status,"done")?T_setup_restart:
-      method==ALONGSIDE && !planned()?T_setup_probe_space:confirm && method!=ALONGSIDE?T_setup_write:
-      confirm?T_install:T_next_step;
-    control_action(w-206,h-54,192,IC_CHECK,tr(text),true);
-  }
+  if (confirm && !erase_dialog()) control_action(155,h-54,126,IC_BACK,tr(T_cancel_action),false);
+  unsigned primary=disk_primary_title();
+  enum Icon icon=primary==T_setup_retry_source || primary==T_setup_checking_source ? IC_RELOAD :
+                 primary==T_setup_restart ? IC_POWER : IC_CHECK;
+  setup_action(disk_primary_button(w,h),icon,tr(erase_dialog()?T_next_step:primary),disk_primary_enabled() && !erase_dialog());
+  if (erase_dialog()) draw_erase_dialog(w,h);
 }
 bool install_view_focus_input(int x, int y, int w) {
-  if (step==DISK && ready_to_install() && control_contains(capacity_box(w,method==ERASE_DISK),x,y)) {
+  if (step==DISK && ready_to_install() && control_contains(capacity_box(w),x,y)) {
     if (!confirm && method==EMPTY_DISK) field=CAPACITY;
-    else if (confirm && method==ERASE_DISK) field=ERASE_NAME;
     else return false;
     desktop_invalidate(); return true;
   }
@@ -513,6 +574,13 @@ bool install_view_focus_input(int x, int y, int w) {
   return false;
 }
 void install_view_tap(int x,int y,int w,int h) {
+  if (step==DISK) fit_disk_list(h);
+  if (erase_dialog()) {
+    if (control_contains(erase_button(w,h,false),x,y)) confirm=false;
+    if (control_contains(erase_button(w,h,true),x,y)) action();
+    desktop_invalidate();
+    return;
+  }
   if (show_provider_action() && control_contains(header_shortcut(w,false),x,y)) {
     linux_open_panel(WIN_PROVIDER);
     return;
@@ -554,8 +622,7 @@ void install_view_tap(int x,int y,int w,int h) {
   if (!confirm && strcmp(status,"done") && x>=w-327 && x<w-215 && y>=h-54 && y<h-18) {
     step=TOOLS; field=NO_FIELD; desktop_invalidate(); return;
   }
-  if (!confirm && disk_on_page() && strcmp(status,"done") && strcmp(status,"failed") &&
-      control_contains(disk_unavailable(chosen)?disk_shortcut(h,3):restart_option(w),x,y)) {
+  if (disk_has_options() && control_contains(restart_option(w),x,y)) {
     auto_restart=!auto_restart; desktop_invalidate(); return;
   }
   if (!confirm && disk_on_page()) {
@@ -565,19 +632,31 @@ void install_view_tap(int x,int y,int w,int h) {
         control_contains(method_button(w,true),x,y)) select_method(true);
   }
   if (y>=h-54 && y<h-18) {
-    if (x>=w-206 && x<w-14) action();
+    if (control_contains(disk_primary_button(w,h),x,y)) action();
     else if (control_contains(disk_shortcut(h,0),x,y)) { confirm=false; field=NO_FIELD; command("refresh","",NULL); }
     else if (confirm && x>=155 && x<281) { confirm=false; field=NO_FIELD; }
     else if (!confirm && page>0 && control_contains(disk_shortcut(h,1),x,y)) { --page; field=NO_FIELD; }
-    else if (!confirm && (page+1)*PER_PAGE<count && control_contains(disk_shortcut(h,2),x,y)) { ++page; field=NO_FIELD; }
-  } else if (!confirm && x>=18 && x<w-18 && y>=TOP && y<TOP+PER_PAGE*ROW) {
-    int n=page*PER_PAGE+(y-TOP)/ROW;
-    if (n<count && chosen!=n) choose_disk(n);
+    else if (!confirm && (page+1)*disks_per_page<count && control_contains(disk_shortcut(h,2),x,y)) { ++page; field=NO_FIELD; }
+  } else if (!confirm && y>=TOP && y<TOP+disks_per_page*ROW) {
+    int row=(y-TOP)/ROW, n=page*disks_per_page+row;
+    if (n<count && chosen!=n && control_contains(disk_row(w,row),x,y)) choose_disk(n);
   }
   desktop_invalidate();
 }
 bool install_view_key(unsigned key,bool down) {
   if (installer_busy()) return true;
+  if (erase_dialog()) {
+    if (!down) return true;
+    if (key==KEY_TAB) erase_accept_focused=!erase_accept_focused;
+    if (key==KEY_LEFT || key==KEY_RIGHT) erase_accept_focused=key==KEY_RIGHT;
+    if (key==KEY_ESCAPE) confirm=false;
+    if (key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_SPACE) {
+      if (erase_accept_focused) action();
+      else confirm=false;
+    }
+    desktop_invalidate();
+    return true;
+  }
   if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) {
     if (key==KEY_TAB || key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_ESCAPE) {
       if (down) {
@@ -592,10 +671,9 @@ bool install_view_key(unsigned key,bool down) {
     if (down && field==NO_FIELD) field=LOGIN;
     return false;
   }
-  if (step==DISK && (field==CAPACITY || field==ERASE_NAME)) {
+  if (step==DISK && field==CAPACITY) {
     if (key==KEY_TAB || key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_ESCAPE) {
       if (down) {
-        if (key==KEY_ESCAPE && field==ERASE_NAME) confirm=false;
         install_view_accept();
       }
       return true;
@@ -611,9 +689,9 @@ bool install_view_key(unsigned key,bool down) {
   }
   if (key==KEY_ESCAPE) { if(confirm) confirm=false; else if(strcmp(status,"done"))step=TOOLS; }
   if (key==KEY_F5) { confirm=false; command("refresh","",NULL); }
+  if (step==DISK && key==KEY_SPACE && disk_has_options()) auto_restart=!auto_restart;
   if (key==KEY_TAB && ready_to_install()) {
     if (!confirm && method==EMPTY_DISK) field=CAPACITY;
-    if (confirm && method==ERASE_DISK) field=ERASE_NAME;
   }
   if (!confirm && disk_on_page()) {
     const unsigned reason=disk_unavailable(chosen);
@@ -623,5 +701,5 @@ bool install_view_key(unsigned key,bool down) {
   if (!confirm && key==KEY_DOWN && chosen+1<count) choose_disk(chosen+1);
   if (!confirm && key==KEY_UP && chosen>0) choose_disk(chosen-1);
   if (key==KEY_ENTER || key==KEY_KP_ENTER) action();
-  page=chosen/PER_PAGE; desktop_invalidate(); return true;
+  page=chosen/disks_per_page; desktop_invalidate(); return true;
 }
