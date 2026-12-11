@@ -1535,7 +1535,7 @@ size_t shell_settings_request(const char *request,char *reply,size_t capacity) {
 
 static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
 enum { DOCK_APP_LIMIT = 6, DOCK_DEFAULT_SIZE = 44,
-       DOCK_MIN_SIZE = 28, DOCK_MAX_SIZE = 64, DOCK_MIN_PITCH = 34, DOCK_MARGIN = 8, DOCK_PAD = 5 };
+       DOCK_MIN_SIZE = 16, DOCK_MAX_SIZE = 64, DOCK_MIN_PITCH = 34, DOCK_MARGIN = 8, DOCK_PAD = 5 };
 enum DockPosition { DOCK_LEFT, DOCK_TOP, DOCK_RIGHT, DOCK_BOTTOM, DOCK_THEME, DOCK_POSITIONS };
 enum { DOCK_NO_HIT = -1, DOCK_PREVIOUS = -2, DOCK_NEXT = -3, DOCK_SETTINGS_ITEM = -4 };
 #ifndef DOCK_CONFIG_DIR
@@ -1586,6 +1586,10 @@ static void dock_load(void) {
       return;
     }
   }
+}
+int shell_icon_size(void) {
+  dock_load();
+  return dock_size;
 }
 static bool dock_save(void) {
   int dir = open(DOCK_CONFIG_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -1723,10 +1727,11 @@ static struct DockLayout dock_layout(int w,int h) {
   int count = LENGTH(dock)+dock_count;
   if (room < 4*18 || across < 2*(DOCK_MARGIN+DOCK_PAD)+18) return layout;
   int pitch = dock_size+10;
+  int min_pitch = pitch < DOCK_MIN_PITCH ? pitch : DOCK_MIN_PITCH;
   int fit = room/(count+1);
-  if (fit < DOCK_MIN_PITCH) {
+  if (fit < min_pitch) {
     int pages = room/4;
-    pitch = pages < DOCK_MIN_PITCH ? pages : DOCK_MIN_PITCH;
+    pitch = pages < min_pitch ? pages : min_pitch;
   } else if (fit < pitch) pitch = fit;
   int limit = across-2*(DOCK_MARGIN+DOCK_PAD);
   if (pitch > limit) pitch = limit;

@@ -208,6 +208,14 @@ static void check_dock_placement(void) {
   char state[40];
   assert(settings && fgets(state,sizeof state,settings) && !strcmp(state,"v1\tbottom\t64\n"));
   fclose(settings);
+  assert(linux_surface_tap(right,y,WIDTH,BODY));
+  assert(linux_window_motion(x,y,true,WIDTH,BODY));
+  assert(linux_window_motion(x,y,false,WIDTH,BODY));
+  area = shell_dock_workspace(WIDTH,BODY);
+  assert(area.h > old.h && shell_dock_workspace(220,BODY).h == area.h);
+  settings = fopen("/etc/agenticos/dock.conf","r");
+  assert(settings && fgets(state,sizeof state,settings) && !strcmp(state,"v1\tbottom\t16\n"));
+  fclose(settings);
   window_close(WIN_DOCK);
   draw(NULL);
   window_open(WIN_CONSOLE);

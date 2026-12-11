@@ -135,6 +135,7 @@ struct Scene {
   struct ControlRect widgets[THEME_WIDGET_COUNT];
   struct ControlRect shortcuts, prompt, send;
   int rows, columns, count;
+  int icon_size, caption_pad, caption_height, column_width, row_pitch;
   bool list, more;
 };
 
@@ -149,13 +150,25 @@ static struct Scene desktop_scene(int width,int height) {
   struct ControlRect body = {a.x+14,a.y+12,a.w-28,a.h-24};
   enum ThemeDesktopLayout layout = theme_assets_spec(theme_assets()).layout;
   int font = linux_font_pixels(15);
-  int tile_pitch = 62+font;
   int enabled = 0;
   for (int i=0; i<THEME_WIDGET_COUNT; ++i) enabled += theme_widget(i);
   _Static_assert(THEME_DESKTOP_CLASSIC == 1 && THEME_DESKTOP_WORKBENCH == 2 &&
                  THEME_DESKTOP_STUDIO == 3 && THEME_DESKTOP_NEXUS == 4, "桌面配置識別碼");
   struct DesktopWidgetGrid grid = desktop_widget_grid(layout,body,enabled,font);
   scene.list = grid.list;
+  scene.icon_size = shell_icon_size();
+  scene.caption_pad = (scene.icon_size+7)/8;
+  scene.caption_height = font+2*scene.caption_pad;
+  int label_room = 4*font+2*scene.caption_pad;
+  if (scene.list) {
+    int content_height = scene.icon_size > scene.caption_height ? scene.icon_size : scene.caption_height;
+    scene.row_pitch = content_height+14;
+    scene.column_width = scene.icon_size+label_room+44;
+  } else {
+    int tile_width = 2*scene.icon_size+12;
+    scene.row_pitch = scene.icon_size+scene.caption_height+12;
+    scene.column_width = (tile_width > label_room ? tile_width : label_room)+8;
+  }
   body = grid.shortcuts;
   if (grid.columns) {
     int next = 0;
@@ -167,15 +180,14 @@ static struct Scene desktop_scene(int width,int height) {
   }
   /* 經典桌面的捷徑沿左側往下排列；檔案增加時擴展欄位。 */
   int items = BUILTIN_COUNT+desktop_folder_count();
-  if (layout == THEME_DESKTOP_CLASSIC && body.h >= tile_pitch) {
-    int lanes = (items-1)/(body.h/tile_pitch)+1;
-    if (lanes <= body.w/116) body.w = lanes*116;
+  if (layout == THEME_DESKTOP_CLASSIC && body.h >= scene.row_pitch) {
+    int lanes = (items-1)/(body.h/scene.row_pitch)+1;
+    if (lanes <= body.w/scene.column_width) body.w = lanes*scene.column_width;
   }
   scene.shortcuts = body;
-  int pitch = scene.list ? font+31 : tile_pitch;
-  scene.columns = body.w/(scene.list ? 174 : 110);
+  scene.columns = body.w/scene.column_width;
   if (scene.columns < 1) scene.columns = 1;
-  scene.rows = body.h/pitch;
+  scene.rows = body.h/scene.row_pitch;
   scene.count = scene.rows*scene.columns;
   scene.more = scene.count > BUILTIN_COUNT && scene.count < items;
   if (scene.count > items) scene.count = items;
@@ -187,7 +199,7 @@ static struct Scene desktop_scene(int width,int height) {
   return scene;
 }
 static struct ControlRect shortcut_box(const struct Scene *s,int index) {
-  return grid_cell(s->shortcuts,s->columns,s->list ? linux_font_pixels(15)+31 : 62+linux_font_pixels(15),index);
+  return grid_cell(s->shortcuts,s->columns,s->row_pitch,index);
 }
 
 static struct ControlRect widget_remove_box(struct ControlRect box) {
@@ -295,12 +307,18 @@ void desktop_design_draw(int width,int height) {
     if (selection == i) control_focus_outline(box);
     if (s.list) {
       control_card(box.x,box.y,box.w,box.h);
-      theme_symbol_icon(box.x+6,box.y+(box.h-27)/2,27,icon,color);
-      row_label(box.x+40,box.y,box.w-46,box.h,caption,INK,1,false);
+      theme_symbol_icon(box.x+6,box.y+(box.h-s.icon_size)/2,s.icon_size,icon,color);
+      int inset = s.icon_size+13;
+      row_label(box.x+inset,box.y,box.w-inset-6,box.h,caption,INK,1,false);
     } else {
-      theme_symbol_icon(box.x+(box.w-40)/2,box.y+1,40,icon,color);
-      rounded(box.x,box.y+43,box.w,box.h-43,spec.radius,selection == i ? TINT : STATUS_SURFACE);
-      row_label(box.x+3,box.y+43,box.w-6,box.h-43,caption,STATUS_TEXT,1,true);
+      theme_symbol_icon(box.x+(box.w-s.icon_size)/2,box.y+1,s.icon_size,icon,color);
+      int cap_w = text_width(caption)+2*s.caption_pad;
+      if (cap_w < s.icon_size) cap_w = s.icon_size;
+      if (cap_w > s.column_width-8) cap_w = s.column_width-8;
+      if (cap_w > box.w) cap_w = box.w;
+      int x = box.x+(box.w-cap_w)/2, y = box.y+s.icon_size+4;
+      rounded(x,y,cap_w,s.caption_height,spec.radius,selection == i ? TINT : STATUS_SURFACE);
+      row_label(x+s.caption_pad,y,cap_w-2*s.caption_pad,s.caption_height,caption,STATUS_TEXT,1,true);
     }
   }
   struct DesktopIndicators status = linux_desktop_indicators();

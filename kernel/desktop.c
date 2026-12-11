@@ -264,7 +264,11 @@ static struct {
 static int thread_count;
 static bool threads_prev, threads_next;
 #ifdef AGENTICOS_LINUX
-enum { NEW_CHAT_Y = 62, THREAD_LABEL_Y = 122, THREAD_LIST_Y = 151, THREAD_PITCH = 60, SIDE_BOTTOM = 136 };
+enum {
+    CHAT_TOOL_INSET_Y = 10, CHAT_TOOL_ROW_HEIGHT = 2*CHAT_TOOL_INSET_Y+CONTROL_QUICK_HEIGHT,
+    CHAT_STATUS_ROW_HEIGHT = 28, THREAD_LABEL_Y = CHAT_TOOL_ROW_HEIGHT+12,
+    THREAD_LIST_Y = THREAD_LABEL_Y+29, THREAD_PITCH = 60, SIDE_BOTTOM = 136
+};
 #else
 enum { NEW_CHAT_Y = 78, THREAD_LABEL_Y = 133, THREAD_LIST_Y = 156, THREAD_PITCH = 32, SIDE_BOTTOM = 178 };
 #endif
@@ -2316,9 +2320,10 @@ int agent_sidebar_width(int w) {
     return apps || console ? SIDE : clamp(w*27/100,SIDE,400);
 }
 static bool chat_stacked_header(int w) { return w-agent_sidebar_width(w) < 530; }
-static int chat_header_height(int w) { return chat_stacked_header(w) ? 102 : 70; }
+static int chat_header_height(int w) { return CHAT_TOOL_ROW_HEIGHT+(chat_stacked_header(w) ? CHAT_STATUS_ROW_HEIGHT : 0); }
 static struct ControlRect chat_right_tool(int right,int slot) {
-    return control_quick_button(right-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),chat_stacked_header(right+24) ? 57 : 16);
+    return control_quick_button(right-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),
+                                chat_header_height(right+24)-CHAT_TOOL_INSET_Y-CONTROL_QUICK_HEIGHT);
 }
 enum ChatTool { CHAT_EXPORT, CHAT_COPY, CHAT_BRANCH, CHAT_DOWN, CHAT_UP, CHAT_TOOL_COUNT };
 struct ChatToolbar { struct ControlRect box[CHAT_TOOL_COUNT]; int left; };
@@ -2992,7 +2997,7 @@ static void chat_edit_frame(const char *text) {
 static struct ControlRect sidebar_action(int side,bool create) {
     int inset = 16, gap = 8, room = side-2*inset-gap;
     int search = room/2;
-    return (struct ControlRect){create ? inset+search+gap : inset,NEW_CHAT_Y,create ? room-search : search,36};
+    return (struct ControlRect){create ? inset+search+gap : inset,CHAT_TOOL_INSET_Y,create ? room-search : search,CONTROL_QUICK_HEIGHT};
 }
 static struct ControlRect thread_pending_box(int side) {
     return control_quick_button(side-50-36*(threads_prev+threads_next),THREAD_LABEL_Y-8);
@@ -3193,19 +3198,17 @@ static void draw_chat_welcome(int w,int h) {
 static struct ControlRect chat_files_box(int left,struct ChatToolbar tools,int w) {
     int span = clamp(text_width(tr(T_files_title))+48,82,172);
     if (chat_stacked_header(w) || tools.left-span-left < 210) return (struct ControlRect){0};
-    return (struct ControlRect){tools.left-span-8,16,span,36};
+    return (struct ControlRect){tools.left-span-8,CHAT_TOOL_INSET_Y,span,CONTROL_QUICK_HEIGHT};
 }
 static void draw_chat_header(int x,int end,int width,int height) {
-    const char *title = tr(count ? T_conversation : T_newchat);
-    for (int i=0; i<thread_count; ++i)
-        if (same(threads[i].id,active) && *threads[i].title) { title = threads[i].title; break; }
     struct ChatToolbar tools = chat_toolbar(end);
     struct ControlRect files = chat_files_box(x,tools,width);
     if (files.w) control_action(files.x,files.y,files.w,IC_FOLDER,tr(T_files_title),false);
-    int title_end = chat_stacked_header(width) ? end : (files.w ? files.x : tools.left)-10;
-    row_label_pixels(x,4,title_end-x,34,title,INK,linux_font_pixels(23),false);
-    rounded(x,43,8,8,4,online ? SUCCESS_INK : DIM);
-    row_label(x+15,36,title_end-x-15,24,tr(online ? T_connected : T_disconnected),DIM,1,false);
+    bool stacked = chat_stacked_header(width);
+    int status_end = stacked ? end : (files.w ? files.x : tools.left)-10;
+    int status_height = stacked ? CHAT_STATUS_ROW_HEIGHT+CHAT_TOOL_INSET_Y : CHAT_TOOL_ROW_HEIGHT;
+    rounded(x,(status_height-8)/2,8,8,4,online ? SUCCESS_INK : DIM);
+    row_label(x+15,0,status_end-x-15,status_height,tr(online ? T_connected : T_disconnected),DIM,1,false);
     if (chat_branch.pending && tools.box[CHAT_BRANCH].w) {
         struct ControlRect b = tools.box[CHAT_BRANCH];
         control_face(b.x,b.y,b.w,b.h,false);
@@ -3294,8 +3297,7 @@ static void draw(void) {
     int side = agent_sidebar_width(width);
     rect(0,0,side,height,NAV);
     rect(side-1,0,1,height,LINE);
-    row_label_pixels(16,6,side-32,48,tr(T_assistant_name),INK,linux_font_pixels(25),false);
-    rect(0,110,side-1,1,LINE);
+    rect(0,CHAT_TOOL_ROW_HEIGHT-1,side-1,1,LINE);
     struct ControlRect search = sidebar_action(side,false), create = sidebar_action(side,true);
     const char *search_text = tr(T_chat_search_title);
     if (text_width(search_text)+34>search.w) search_text=tr(T_files_search);

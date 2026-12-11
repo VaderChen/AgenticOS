@@ -65,6 +65,7 @@ bool shell_dock_contains(int x,int y,int w,int h);
 bool shell_dock_tap(int x,int y,int width,int height);
 struct DockWorkspace { int x, y, w, h; };
 struct DockWorkspace shell_dock_workspace(int width,int height);
+int shell_icon_size(void);
 bool shell_dock_restores(enum WinId id);
 void shell_dock_hover(int x,int y);
 bool shell_dock_scroll(int x,int y,int lines,int width,int height);

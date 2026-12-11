@@ -253,7 +253,7 @@ Dock 設定以方向圖示切換四個邊緣，卡片上方顯示目前位置。
 
 在已解鎖的桌面執行 `agenticos --dock --json` 可查詢釘選順序，用 `agenticos --dock move studio.counter before system.solid` 可將計數器放到 3D 檢視器之前。Agent 可用唯讀工具 `cli.desktop_dock` 查閱順序及應用程式 ID。
 
-點 Dock 的齒輪，或從「系統設定 → 裝置 → Dock」選擇畫面上、下、左、右四邊。拖曳大小滑桿可即時預覽 28 至 64 個桌面像素的圖示，位置與大小在重新開機後保留。邊緣空間不足時，可按箭頭或使用滾輪看其餘捷徑。浮動、還原、貼齊及最大化的視窗都會留出 Dock 的空間。變更解析度或 Dock 位置時，系統會將已開啟的視窗調整到目前的工作區。[macOS Dock 設定](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
+點 Dock 的齒輪，或從「系統設定 → 裝置 → Dock」選擇畫面上、下、左、右四邊。拖曳「圖示大小」滑桿可在 16 至 64 px 之間調整 Dock 與桌面捷徑。捷徑的名稱框依圖示大小和文字寬度置中排列。重新開機後會沿用設定。邊緣空間不足時，可按箭頭或使用滾輪看其餘捷徑。浮動、還原、貼齊及最大化的視窗都會留出 Dock 的空間。變更解析度或 Dock 位置時，系統會將已開啟的視窗調整到目前的工作區。[macOS Dock 設定](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
 
 按住 Alt 並連按 Tab，可依最近使用順序選擇開啟的視窗，放開 Alt 時切換。加按 Shift 可反向選擇，按 Esc 可取消。左上系統選單的「切換視窗」或 Ctrl+Alt+Tab 可開啟常駐選單，使用滑鼠、觸控或方向鍵與 Enter 選擇。選取已最小化的項目會還原原視窗。切換器顯示視窗名稱與圖示，由桌面既有的繪圖流程合成。[Windows 視窗切換快捷鍵](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 

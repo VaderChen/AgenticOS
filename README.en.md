@@ -46,8 +46,9 @@ To run the Agent locally, skip online provider setup during installation and cho
 | Task | Where to start |
 | --- | --- |
 | Use the traditional desktop | Choose Traditional desktop from the top-left system menu. Open tools from the desktop icons or Dock. Right-click an empty area and choose Change Wallpaper. |
+| Resize icons | In Dock settings, set Icon size to 16–64 px. Desktop shortcuts resize with the Dock. Each label stays centered beneath its icon, with a background that fits the icon size and text width. |
 | Ask a question by voice | In conversation mode, tap the microphone in the lower-right corner. Light ribbon is the default appearance. Use the gear to change it. The microphone is off at startup. Temporary conversations are kept for 30 minutes. Assistant mode history lists saved conversations. |
-| Resume a conversation | Choose Assistant mode in the top-left system menu to open conversation history, read Markdown and mathematical formulas, or open another window. |
+| Resume a conversation | Choose Assistant mode in the top-left system menu to open conversation history, read Markdown and mathematical formulas, or open another window. The window title identifies the assistant, and the connection status appears above the conversation. |
 | Check the device | Select the network icon for Wi-Fi and Ethernet details. Open Activity monitor in the system menu to inspect CPU, memory and I/O activity by PID. |
 | Copy or paste text | Right-click a system text field or use Ctrl+C and Ctrl+V. Toggle the on-screen keyboard from the status bar. In Clipboard History, pin frequently used text or clear unpinned entries. In VirtualBox, enable Shared Clipboard in the Devices menu. |
 | Find files or inspect Git changes | In the file list, press F3 to jump by filename prefix or F8 to select multiple items with checkboxes. Open Git Status → Commit History and select a commit to see the files it changed. |
