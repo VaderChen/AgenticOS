@@ -27,13 +27,13 @@ const uint32_t *graphics_theme_shadow(unsigned radius) {
 }
 
 static unsigned backdrop_requests;
-static uint32_t transfer[16];
+static uint32_t transfer[64];
 
 const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
                                         unsigned tint,uint8_t opacity) {
   ++backdrop_requests;
   if (!hardware) return NULL;
-  assert((cols-2)*(rows-2)<=16);
+  assert((cols-2)*(rows-2)<=sizeof transfer / sizeof *transfer);
   for (unsigned y=0; y<rows-2; ++y)
     for (unsigned x=0; x<cols-2; ++x)
       transfer[y*(cols-2)+x]=samples[y*cols+x]^samples[(y+2)*cols+x+2]^tint^opacity;
@@ -71,6 +71,23 @@ static void check_panel_backdrop(void) {
   assert(theme_panel_backdrop(grid,4,6,0x123455,127) && backdrop_requests==7);
   hosted=false;
   assert(theme_panel_backdrop(grid,4,6,0x123455,127)==transfer && backdrop_requests==8);
+
+  /* 改動每個取樣位置，包含完整向量區塊和最後不足一塊的位置。 */
+  hosted=true;
+  uint32_t larger[66]={0};
+  const unsigned grids[][2]={{8,8},{11,6}};
+  for (unsigned g=0; g<sizeof grids / sizeof *grids; ++g) {
+    unsigned cols=grids[g][0],rows=grids[g][1];
+    assert(theme_panel_backdrop(larger,cols,rows,0,128));
+    unsigned requests=backdrop_requests;
+    for (unsigned i=0; i<cols*rows; ++i) {
+      larger[i]++;
+      ++requests;
+      assert(theme_panel_backdrop(larger,cols,rows,0,128));
+      assert(theme_panel_backdrop(larger,cols,rows,0,128));
+      assert(backdrop_requests==requests);
+    }
+  }
 }
 
 void linux_protect_retained_rect(int x,int y,int w,int h) {

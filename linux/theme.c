@@ -6,6 +6,7 @@
 #include "font.h"
 #include "host-display.h"
 #include "graphics/client.h"
+#include "graphics/pixels.h"
 #include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
@@ -245,6 +246,19 @@ void theme_shadow(int x,int y,int w,int h,int radius) {
   theme_window_shadow(x,y,w,h,radius,false);
 }
 
+static bool backdrop_samples_equal(const uint32_t *a, const uint32_t *b, unsigned count) {
+  /* 面板至少有 3×3 個取樣。兩端不同時可直接排除這組快取。 */
+  if (a[0]!=b[0] || a[count-1]!=b[count-1]) return false;
+  /* 整批比對可讓 ARM64 使用向量指令，也能在背景改變時提早結束。 */
+  while (count >= 32) {
+    if (!same_pixels(a,b,32)) return false;
+    a += 32;
+    b += 32;
+    count -= 32;
+  }
+  return same_pixels(a,b,count);
+}
+
 /* 不同面板會交錯取樣。保留最近兩組輸入與結果，避開重送相同的 Metal 工作。 */
 const uint32_t *theme_panel_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
                                     unsigned tint,uint8_t opacity) {
@@ -266,7 +280,7 @@ const uint32_t *theme_panel_backdrop(const uint32_t *samples,unsigned cols,unsig
     unsigned slot=recent^i;
     struct Backdrop *item=&cache[slot];
     if (item->cols==cols && item->rows==rows && item->tint==tint && item->opacity==opacity &&
-        graphics_supports_theme_effects() && !memcmp(item->pixels,samples,count*sizeof *samples)) {
+        graphics_supports_theme_effects() && backdrop_samples_equal(item->pixels,samples,(unsigned)count)) {
       recent=slot;
       return item->pixels+count;
     }
