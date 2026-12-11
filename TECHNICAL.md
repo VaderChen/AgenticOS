@@ -177,7 +177,7 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 在「系統設定 → 螢幕 → 放大鏡」可選擇 2×、3× 或 4×。用滑鼠指向或觸碰想看的位置，放大的畫面會顯示在另一側，輸入位置維持原本的桌面座標。Ctrl+Super+M 切換放大鏡，Ctrl+Super+= 與 Ctrl+Super+− 調整倍率。設定在當次桌面工作階段保留，螢幕鎖定時暫時隱藏。[Windows 放大鏡檢視方式](https://support.microsoft.com/en-us/accessibility/windows/magnifier/chapter-2-choosing-view) · [macOS 螢幕縮放](https://support.apple.com/en-ae/guide/mac-help/mchl779716b8/mac)
 
-放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。每個來源像素可省去一次中間緩衝區寫入及讀取。其他面板格式在上傳前轉成 RGB888，軟體路徑採最近鄰取樣。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
+放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。RGB565、24 位元與其他支援的真彩色配置，也會從有列距的面板讀取，在寫入共享輸入時轉成 RGB888。這些格式各省去一份每個來源像素四位元組的中間緩衝區。軟體路徑採最近鄰取樣。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
 
 終端機支援 `agenticos --magnifier set 3`、`set off`、`toggle` 和 `--json`。Agent 可透過唯讀工具 `cli.display_magnifier` 查詢狀態與倍率。
 
@@ -264,6 +264,8 @@ Dock 設定以方向圖示切換四個邊緣，卡片上方顯示目前位置。
 可用 `agenticos --wallpaper image ~/Pictures/picture.jpg fit` 設定圖片，以 `layout fill` 改用填滿、`color '#25483a'` 改用純色、`default` 還原預設色彩、`status --json` 查詢目前設定。按下圖示或執行 `agenticos --wallpaper open` 可進入桌布設定，`agenticos --wallpaper show` 則顯示桌面。設定按登入帳號保存在 `~/.local/state/agenticos/wallpaper`。圖片匯入後使用長邊最長 1920 像素的 JPEG，原始圖片可移到其他位置。圖片在背景讀取，桌面可沿用 Vulkan 合成的影像圖層。離開桌面與預覽後，會釋放解碼像素。
 
 「桌布」設定的「播放動態桌布」開關預設開啟，獨立於「減少動態效果」。它控制三套內建桌布，以及自行選擇的影片和動態 GIF。設定儲存在登入帳號下，終端機可用 `agenticos --wallpaper motion on` 或 `off` 修改。
+
+Linux 傳統桌面的內建程序桌布會在本機輸入時暫緩更新相位。輸入停止約 150 毫秒後，動畫從原相位接續。動畫使用較小的桌布取樣緩衝區，螢幕與視窗仍以原輸出解析度合成。DRM/KMS 大面積更新會在區域接近時合併 Vulkan 送件，分散的小區域仍保留局部更新。
 
 內建桌布由 Vulkan 或 Metal 產生 384 × 216 畫格，工作台的暖光與水色光帶在藍霧中移動，工作室用光影移過山形，午夜霓虹用光脈衝移過地平線和透視網格。共用一個保留圖層，硬體路徑每秒約 12 幀，軟體路徑約 8 幀。可見視窗遮住超過一半、離開桌面、熄屏或鎖定時暫停更新。
 
@@ -399,7 +401,7 @@ Google Chrome 也會讀取自己的字型索引格式。ARM64、x64 安裝包會
 
 從狀態列的「螢幕」圖示可查看桌面的邏輯解析度、面板輸出解析度、旋轉方向及色彩深度。繪圖卡片顯示 Vulkan 裝置類型及最近一次桌面更新的實際合成路徑。虛擬機會顯示客體可辨識的虛擬 GPU。較早期的 Vulkan 工作者會顯示裝置名稱與未知類型。桌面套件將 `agenticos` 命令放在 `/usr/local/bin`，同一圖形工作階段可直接執行 `agenticos --display-info` 或加上 `--json`。Agent 可呼叫 `cli.desktop_display` 查詢同一份資料。[Linux Framebuffer API](https://docs.kernel.org/fb/api.html) · [Vulkan 裝置類型](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceType.html)
 
-螢幕設定的「目前更新率」取自 framebuffer 的像素時脈與掃描週期，或驅動提供的作用中模式。使用 Qualcomm MDSS 的板型優先讀取驅動回報的動態更新率。桌面亮屏時重新讀取時序，桌面繪圖、光球與等待動畫以該頻率排程，遇到延遲會跳過已錯過的影格。驅動沒有回報時，螢幕設定顯示 `—`，CLI 的 `output.nominal_refresh_hz` 為 `null`，桌面採用 60 Hz 排程。[Linux framebuffer 時序轉換](https://github.com/torvalds/linux/blob/v6.18/drivers/video/fbdev/core/modedb.c)
+螢幕設定的「目前更新率」優先取自 framebuffer 所屬 DRM 裝置的作用中 CRTC，依像素時脈及掃描總長度計算。取得實體 vblank 時戳時，桌面以該時戳作為繪圖和光球的排程原點。只有模式時，沿用單調時鐘排程，兩種路徑遇到延遲都跳過已錯過的畫格。板級裝置可使用 framebuffer 的時序或 Qualcomm MDSS 的動態更新率。無法取得時序時，設定顯示 `—`，CLI 的 `output.nominal_refresh_hz` 為 `null`，並採 60 Hz 排程。Local_AMD2-2 和 Local_NVidia 的 HDMI 實機均回報 1920 × 1080、60 Hz。AMD 提供 vblank 時戳，RTX 驅動提供作用中模式。測試涵蓋 16、24、32 位元面板和四個旋轉方向。[Linux DRM 使用者介面](https://docs.kernel.org/6.19/gpu/drm-uapi.html)
 
 CLI 與 Agent 查詢提供合成送出耗時，JSON 欄位為 `composition.last_submit_us`。它記錄最近一次有更新的畫面從確認更新範圍、開始合成，到送出或排入提交佇列的時間。畫面掃出及背景提交完成的時間在此區間之外。查詢沿用桌面已取得的資料。
 
@@ -608,7 +610,23 @@ Vulkan 啟動或回退期間，軟體合成可讓映射到同一來源的相鄰�
 
 桌面將 Vulkan 回傳的 16 位元畫格以可向量化的方式轉存。24 位元每四個像素合併寫入 12 位元組。32 位元的連續列可整段複製，局部區塊與有間距的面板依列複製。以 1280 × 800 記憶體面板交錯量測九輪，每輪 64 幀，Local_NVidia 的 16、24 位元寫入中位數分別由 0.222、0.255 降至 0.052、0.207 毫秒。OrbStack ARM64 分別由 0.417、0.665 降至 0.059、0.160 毫秒。1200 × 1920 的 ARM64 連續 32 位元寫入由 0.379 降至 0.277 毫秒，x64 同場景前後約 0.14 毫秒。測試核對了非對齊列起點、1 至 35 個像素寬度的裁切區域、尾端像素、背景及並行寫入。數值只涵蓋 CPU 寫入記憶體面板，P10 實體面板的更新時間待測。
 
-「關於 AgenticOS」可查看桌面正在使用的繪圖裝置。合成器依序嘗試獨立、內建及虛擬 GPU。若某張 GPU 缺少所需的深度格式，或無法建立繪圖管線，桌面會釋放該次配置再嘗試下一張。簡易模式的光球由 GPU 繪製，桌面再批次寫入面板。P10 在同一組動畫幀上量測，待機光球從 17.39 降到 16.38 毫秒，說話光球從 22.42 降到 21.00 毫秒。計時包含 GPU 工作與面板寫入。
+「螢幕 → 繪圖顯示卡」預設跟隨桌面已開啟的 framebuffer 所屬的顯示卡。桌面透過 sysfs 取得輸出裝置的 PCI 位址，再由 Vulkan 核對對應裝置。韌體 framebuffer 沒有 PCI 父裝置時，只有啟用中的實體接頭都在同一張卡上才採用該卡。使用者可依廠牌和 PCI 位址手動指定，偏好儲存在 `/etc/agenticos/display-gpu.conf`，套用時重新啟動 Vulkan 工作程序。指定的顯示卡啟動失敗時，依序嘗試螢幕輸出的卡、一般硬體 Vulkan，再回到軟體合成。合成器卡片會標示備用 GPU，裝置名稱也可在「關於 AgenticOS」查看。瀏覽器及推論服務各自選擇其執行後端。[Vulkan PCI 裝置識別](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_pci_bus_info.html)
+
+實體 Linux 面板支援 DRM/KMS 時，Vulkan 合成器把畫格留在 GPU，交替輸出至兩個 XRGB8888 掃描緩衝區。KMS 匯入 DMA-BUF，等垂直同步完成頁面翻轉。兩塊緩衝區各自補繪未套用的區域。既有 framebuffer 路徑供不相容的輸出裝置、截圖、錄影、放大鏡及螢幕分享使用。`agenticos --display-info --json` 可查看 `output.interface` 和 `vulkan_output_bytes`。Local_NVidia 在輸出裝置無法辨識時採用 `/etc/agenticos/display-gpu-default.conf` 的 RTX PCI 位址。站台使用 `nvidia_drm` 的 `vblank=1` 取得硬體同步計數。[Linux DRM/KMS](https://docs.kernel.org/gpu/drm-kms.html)
+
+使用 NVIDIA 開放核心模組的 Alpine x64 工作站，可由 `vulkan-nvidia` 啟動獨立的 glibc 工作程序。它核對執行中核心模組版本與 `/opt/agenticos/nvidia-vulkan/version`，並從同目錄讀取官方 EGL Vulkan ICD 設定。Local_NVidia 使用 620.85.02，透過硬連結重用已安裝的同版 GPU 編譯器與 glibc 檔案。其他 GPU 仍可透過系統 Vulkan 程序使用。[NVIDIA 作業系統元件](https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/README/installedcomponents.html)
+
+620 系列驅動的桌面 Vulkan 工作者使用 `__GL_31a07b=0`，避免驅動的背景監控執行緒在合成後持續耗用 CPU。這項設定由獨立啟動器套用。Local_NVidia 的六秒桌布測試中，桌面與 Vulkan 工作者合計 CPU 時間由約 3.6 秒降至 0.35 秒。持續移動游標時，約 6.8 秒測試的 CPU 時間由約 2.5 秒降至 0.25 秒，穩定段為 59.6 FPS。[NVIDIA 驅動討論](https://forums.developer.nvidia.com/t/560-35-03-gtk4-apps-background-cpu-usage-with-vulkan-renderer/311721/24)
+
+兩站以同一份 1920 × 1080 畫格與 256 × 144 局部更新交錯測量七輪，每輪每版各 18 幀。Local_AMD2-2 的 Radeon 8060S 全幅提交與讀回中位數由 0.615 降至 0.537 毫秒，局部維持 0.036 毫秒。Local_NVidia 由 AMD 內顯改用 HDMI 所接的 RTX 4060 Ti，全幅由 2.724 降至 2.211 毫秒，局部由 0.054 增至 0.061 毫秒。各路徑的合成畫格逐位元組一致。測試時間涵蓋送件、合成與讀回。
+
+Vulkan 緩衝連續 60 次只用到半數以下，而且可釋放至少 1 MiB 時，會縮到近期提交所需的容量。4K 畫面持續縮至 1440p 的配置驗證中，每塊受影響的緩衝減少 17.58 MiB。反覆放大和縮小仍沿用原容量，配置失敗時保留可用緩衝。RTX 4060 Ti 工作者的同場景 RSS 由約 277 MiB 降至 205 MiB，兩站的 AMD 工作者 RSS 在這組直接送件測試中大致持平。各顯示驅動的程序 RSS 包含其映射的共享頁面。
+
+另以兩站已安裝的 Vulkan 工作者提交 4K 畫面。閒置約 2.35 秒並依桌面路徑清除傳輸區的共享頁後，Local_AMD2-2 工作者的 PSS 減少 63.25 MiB，Local_NVidia 減少 126.53 MiB。重新提交同一畫面仍通過像素比對。PSS 取自工作程序的 `smaps_rollup`，只反映工作程序可見的常駐記憶體與其分攤的共享頁。
+
+面積達 16,384 像素的磨砂區域可由 Vulkan 完成色彩混合、插值、折射與顆粒。相鄰執行緒共用濾波格點，桌面只需複製圓角內部的結果並繪製邊框。較小區域和狀態列沿用格點合成。Radeon 8060S 與 RTX 4060 Ti 的冒煙測試核對了不同折射設定的像素，並通過原有陰影與光球測試。
+
+簡易模式的光球由 GPU 繪製，桌面再批次寫入面板。P10 在同一組動畫幀上量測，待機光球從 17.39 降到 16.38 毫秒，說話光球從 22.42 降到 21.00 毫秒。計時包含 GPU 工作與面板寫入。
 
 要診斷單幀延遲，可在啟動桌面前建立 `/run/agenticos-profile-frames`。桌面記錄會列出這一幀實際使用的合成器、前一次面板提交的等待時間、將像素寫入 framebuffer 的時間，以及本次面板提交是否在背景排程。`gpu_ms` 涵蓋與 Vulkan 工作程序往返的時間，包括像素複製與等候 GPU 完成。此標記存於 RAM，重開機後恢復一般模式。
 
@@ -617,6 +635,14 @@ Vulkan 啟動或回退期間，軟體合成可讓映射到同一來源的相鄰�
 共用程式透過標準 Vulkan loader 選取裝置。P10 的板級轉接程式從唯讀原廠分割區取得 Adreno 驅動與韌體。平板的 Linux 3.18 缺少 WebKit 程序沙箱使用的命名空間，因此 WebView 可在本機執行無網路介面的唯讀 Linux 客體。一般 Linux 平台可直接使用原生 WPE。Web App 可載入套件自身的文件和程式，瀏覽器程序使用獨立身分與暫存工作階段。[WPE 平台架構](https://wpewebkit.org/about/architecture.html)
 
 WebKit 原生引擎和 WebView 客體套件均提供 x64 與 ARM64。啟動器優先選用相依函式庫可載入、且目前執行身分能建立沙箱命名空間的原生引擎。相容路徑依 `/dev/kvm` 權限選用 KVM 或 TCG。以桌面的執行身分執行 `/usr/local/libexec/agenticos-webview-launch --probe`，可查看目前的架構、啟動模式、原生引擎相容性與第一個沙箱阻礙。TB-X705F 實機核心停用了使用者、PID 與 UTS 命名空間，也缺少 IPC 命名空間。原生移植需驗證這些核心能力，並提供可在 Alpine 執行的 WPE 及 Bubblewrap 相依套件。[WebKit 沙箱實作](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp)
+
+新的原生 WebView 優先驗證桌面指定的 DRM 渲染節點，預設跟隨實體螢幕，也可沿用使用者選的顯示卡。EGL 內容或像素匯入能力不足時，會嘗試沙箱內其他可用的硬體節點。原生引擎可以和唯讀 WebView 映像配對更新，Bubblewrap 在原有沙箱內載入該程式。Local_AMD2-2 的 WebView 使用 Radeon 8060S。Local_NVidia 的螢幕接在 RTX 4060 Ti 時，WebView 使用同卡的 OpenGL ES。選用 AMD 或 NVIDIA EGL 初始化失敗時，WebView 可改用 AMD 內顯。
+
+NVIDIA 的 EGL 與 GBM 組件從同版官方驅動組成 `/opt/agenticos/nvidia-webview`，版號與執行中的核心模組核對後才以唯讀方式提供給原生 WebView。沙箱只加入所選 GPU 的 NVIDIA 裝置與必要控制節點，並保留 Mesa。`linux/webview/stage-nvidia-runtime` 可從已校驗的發行包重新組裝。Local_NVidia 以硬連結重用約 124 MiB 的 NVIDIA GPU 編譯器，獨立的驅動檔案配置占 44.17 MiB。 [NVIDIA GBM 驅動說明](https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/README/gbm.html)
+
+前景原生 WebView 和 Vulkan 工作者都公告支援時，透過本機 Unix socket 傳遞單平面 RGB DMA-BUF 描述元與格式。WPE 等候來源可讀並保留畫格。Vulkan 查驗格式與 modifier，匯入後在 GPU 內複製到合成器的緩衝區，完成才回覆。原生桌面合成直接取用該緩衝區。跨卡路徑使用相容的線性格式。匯入不相容、繪圖工作程序失去回應或桌面需要讀取底色時，WebView 沿用 EGL 讀回最近的有效畫格。舊版、客體與軟體繪圖沿用原畫格協定。桌面的 GPU 選擇仍由螢幕設定控制。 [Vulkan DMA-BUF 匯入](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_external_memory_dma_buf.html) · [DRM 格式修飾碼](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_image_drm_format_modifier.html)
+
+兩站以既有原生沙箱驗證隔離候選及正式安裝。Local_AMD2-2 的 Radeon 8060S 同卡、Local_NVidia 的 AMD 內顯同卡及 AMD 內顯到 RTX 4060 Ti 跨卡均通過靜態畫面和點擊後更新。Local_NVidia 的 RTX 同卡使用 GBM 可配置的未壓縮 NVIDIA block-linear 格式。程序裝置與函式庫確認 WebView 及 WebKit 內容程序皆使用 RTX。RTX 同卡與 AMD 路徑均通過 WebGL 1、WebGL 2 及點擊測試，傳送 DMA-BUF 期間的像素封包為零。以 EGL 重送目前畫面時，各組 64,000 個 RGB 像素逐一相同。另在保留 NVIDIA 沙箱的情況下模擬 EGL 初始化失敗，確認可自動改用 AMD，再跨卡交給 RTX。 [Linux DRM 格式定義](https://codebrowser.dev/linux/linux/include/uapi/drm/drm_fourcc.h.html)
 
 在 OrbStack 的 ARM64 Linux 以一般使用者執行 `tests/webview_native_root_smoke.sh`，可直接測試從 `agenticos-webkit:arm64` 匯出的根目錄。WebKit 以唯讀方式載入套件內的函式庫，測頁使用獨立的網路及程序命名空間。320 × 200 測頁的兩次量測為 0.59、0.74 秒可操作，點擊後 48、79 毫秒變色。另檢查網頁程序的 `NSpid`、`NoNewPrivs=1` 及 `Seccomp=2`，確認 WebKit 的內容沙箱仍在執行。這項測試驗證了原生 ARM64 使用者空間，P10 的板級核心與驅動相容性需在平板另行驗證。
 
@@ -858,6 +884,8 @@ Chrome 會依 AgenticOS 視窗內容區的實際尺寸調整內部顯示。改�
 從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最多 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
 
 點項目右側的圖釘，或選取後按 F6，可釘選或取消釘選。釘選項目排在最前方，後續複製會優先淘汰最舊的未釘選項目。20 筆都已釘選時，新複製的文字仍可正常貼上，取消釘選即可讓後續複製加入記錄。可移除單筆、清除全部，或點工具列的時鐘圖示只清除未釘選項目。在已解鎖的桌面帳號可執行 `agenticos --clipboard-history clear` 或 `agenticos --clipboard-history clear-unpinned`，指令只回報操作狀態。所有記錄都暫存於記憶體，鎖定螢幕、關閉記錄或結束桌面工作階段時會一併清除。
+
+在已解鎖的桌面帳號可用 `指令 | agenticos --clipboard-text set` 將 UTF-8 文字複製到桌面剪貼簿，再用 `agenticos --clipboard-text get` 原樣輸出有效的剪貼簿文字。指令保留換行與 Tab，CRLF 沿用桌面剪貼簿的換行正規化，並共用 16 KiB 上限。啟用剪貼簿記錄時，複製的文字也會列入記錄。[Windows 終端機剪貼簿寫入](https://learn.microsoft.com/windows-server/administration/windows-commands/clip) · [PowerShell 剪貼簿讀取](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-clipboard)
 
 ### 憑證金庫
 
@@ -1488,11 +1516,15 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 ### 搜尋對話
 
-在助理模式的對話紀錄旁點「⋯」，或對該列按滑鼠右鍵，可重新命名、釘選、取消釘選或刪除。更名可輸入最多 128 個 UTF-8 位元組。釘選的對話排在側欄最前面，釘選和未釘選的對話各依建立時間由新到舊排列。兩項設定會隨對話保存，重開後仍可使用。從側欄管理其他對話時，目前開啟的對話及草稿會保留。選「刪除」後仍需確認。[macOS 對話釘選](https://support.apple.com/en-lamr/guide/messages/ichtd3bb127f/mac) · [Codex 對話管理](https://developers.openai.com/blog/mastering-codex-remote-for-engineering)
+在助理模式的對話紀錄旁點「⋯」，或對該列按滑鼠右鍵，可重新命名、釘選、取消釘選、封存或刪除。更名可輸入最多 128 個 UTF-8 位元組。釘選的對話排在側欄最前面，釘選和未釘選的對話各依建立時間由新到舊排列。兩項設定會隨對話保存，重開後仍可使用。從側欄管理其他對話時，目前開啟的對話及草稿會保留。選「刪除」後仍需確認。[macOS 對話釘選](https://support.apple.com/en-lamr/guide/messages/ichtd3bb127f/mac) · [Codex 對話管理](https://developers.openai.com/blog/mastering-codex-remote-for-engineering)
 
 點助理模式左欄的搜尋按鈕，或在對話畫面按 Ctrl+K／Command+K，可以搜尋一般對話的標題與原文。搜尋採不分大小寫的完整字串比對，空白查詢會列出最近對話。結果顯示標題與命中片段。在一般對話搜尋相符訊息時，可點該列的「引用到目前草稿」圖示，或選取後按 Shift+Enter，將顯示的摘要、來源標題與訊息序號附加到草稿。可再編輯並自行送出。僅符合標題的項目會開啟原對話。點結果或按 Enter 會開啟對話。命中較早的訊息時，會開啟以該訊息結尾的歷史頁，可點「回到最新訊息」繼續對話。[ChatGPT 對話搜尋](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt) · [macOS 訊息搜尋](https://support.apple.com/en-mide/guide/messages/icht6d66aae3/mac)
 
 搜尋使用本機的已儲存對話，每批最多列出 24 筆。可點「載入更多」或在選取最後一筆時按 Page Down，累計最多顯示 240 筆。CLI 可用 `agenticos --conversation-search '驗收報告' --json --data-dir 目錄`，再以 `--cursor` 傳入 JSON 的 `next_cursor` 查下一批。JSON 的 `pinned` 欄位表示命中的對話是否釘選。查詢涵蓋一般對話中的使用者及助理訊息，臨時語音對話仍留在各自的 30 分鐘工作階段。
+
+封存後，對話會從側欄、一般搜尋和待接續回覆清單移出，原文、草稿、釘選與工具紀錄會隨原識別碼保留。在對話搜尋按 F6 或點封存圖示，可依標題與原文搜尋封存項目。選取結果按 Enter 或點「還原對話」，即可讓它回到一般清單。封存目前對話時會切到最近建立的一般對話。若一般清單為空，會建立一則新對話。已封存的來源可在還原後從對話分支開啟。
+
+終端機可用 `agenticos --conversation-search --archived --json` 列出封存項目，或用 `agenticos --conversation-search 關鍵字 --archived --json` 篩選。從解鎖的桌面帳號執行 `agenticos --conversation-archive archive 對話識別碼` 或 `agenticos --conversation-archive restore 對話識別碼` 可變更狀態。封存後仍可指定識別碼匯出原文。JSON 匯出的 `archived: true` 表示已封存。[Codex App Server 封存與還原](https://learn.chatgpt.com/docs/app-server#archive-a-thread)
 
 切換目前對話、主畫面、語言、語速或對話外觀時，設定沿用既有 JSON 存檔與原子更名。主畫面模式與相容欄位一併保存。送出相同值時會直接沿用現有存檔。
 
@@ -1734,6 +1766,12 @@ vncviewer 127.0.0.1::5901
 從「應用程式 → 工具程式」開啟 VNC Viewer，輸入主機名稱或 IP。省略連接埠時使用 `5900`，也可輸入 `主機:連接埠` 或 `[IPv6]:連接埠`。按下連線圖示後可在視窗內操作遠端鍵盤、滑鼠、觸控和滾輪。中斷圖示及關閉視窗會結束連線。
 
 支援 RFB 3.3／3.7／3.8、Raw、CopyRect 與遠端解析度切換，最高 4096 × 2160。標準 VNC 密碼只使用前 8 個位元組，畫面與輸入可經 SSH 通道加密。透過通道連到 `127.0.0.1:5901` 等回送位址時，支援伺服器的 `None` 驗證。密碼僅經本機桌面通道傳給一般帳號的工作程序。工作程序負責網路收發，原生桌面使用既有圖層呈現畫面。[RFB 規格](https://datatracker.ietf.org/doc/html/rfc6143)
+
+### 觸控板
+
+Linux 原生桌面依 evdev 裝置屬性辨識觸控板。觸控板會以相對位移移動可見指標，觸控螢幕仍以絕對位置操作。支援單指輕點、實體按鍵與拖曳、兩指上下捲動和兩指輕點叫出右鍵選單。Clickpad 也可放著兩指按下右鍵。滑動速度和捲動方向沿用「系統設定」的滑鼠選項。核心有標記掌觸時，桌面會排除該接觸點。
+
+x64 與 ARM64 安裝版在裝置初始化後啟用 evdev。Linux LTS 核心依硬體載入對應的 HID、I²C 或 PS/2 驅動。支援多點槽的裝置可回報每個手指的位置與掌觸。能回報手指數的單點相容裝置也可使用兩指捲動。事件遺失時，桌面會重新讀取手指及按鍵狀態，並忽略該次手勢直到手指和按鍵放開。[Linux evdev 裝置屬性](https://docs.kernel.org/input/event-codes.html) · [Linux 多點觸控通訊協定](https://docs.kernel.org/input/multi-touch-protocol.html)
 
 ### 鍵盤與語言
 
@@ -2446,6 +2484,8 @@ x64 試驗版可用 `scripts/build-local-ai-runtime.sh X64 <輸出目錄> cuda` 
 
 本地 AI 服務實際偵測到 CUDA 裝置後才優先啟動 CUDA，保留原模型與上下文設定，並讓自動配置預留 1 GiB 顯示記憶體。CUDA 探測失敗或程序異常退出時，服務嘗試既有 NVK 或其他可用的硬體 Vulkan 裝置。GPU 後端不可用時由 CPU 接手。Alpine BusyBox 與本機 shell 的 Smoke 測試涵蓋裝置缺席、探測程序失敗、CUDA 程序異常終止、混合顯示卡及軟體 Vulkan。
 
+Strata 安裝器在同一個安裝鎖下，共用 `control`、`lib` 與 `engine` 中相同的唯讀執行檔。比對涵蓋完整內容、檔案模式、擴充屬性及存取控制。舊套件的群組權限與其他使用者完全相同時，其唯讀檔案可沿用現行服務群組。Local_AMD2-2 與 Local_NVidia 的已安裝環境實測分別釋放 384.75 MiB 與 337.93 MiB。兩站以推論服務帳號核對兩套執行環境皆能啟動。
+
 「系統設定 → 連線 → AI 供應商 → 本地 AI」可查看目前的推論後端與就緒狀態，用重新整理圖示或 F5 更新。終端機可執行 `agenticos --local-ai-status` 或加上 `--json`。Agent 可透過工具搜尋找到 `desktop.local_ai_status`。三個入口共用相同的狀態查詢，核對推論程序的啟動時間並讀取本機健康端點。這項查詢可在模型休眠時執行。
 
 本地 AI 確認推論程序後，可點擊狀態旁的顯示器圖示或按 F6，直接開啟活動監視器的程序 GPU 頁籤。活動監視器以 PID 和啟動時間核對程序，服務已重啟時可回到本地 AI 按 F5 取得目前的程序。若系統缺少 GPU 統計支援，仍可查看已確認程序的基本資訊。
@@ -2471,7 +2511,7 @@ NVIDIA 先沿用 128／64 批次只切換後端，提示處理與生成分別達
 
 AMD 先只切換 Vulkan，已達 793.0、48.0 token/s。參考 TANPOPO 的 Qwen4 配置再測試批次與 MTP。在相同的 1,024／256 批次下，每次預測 1、2、3 個 token 的生成中位數分別為 61.0、54.6、53.8 token/s。最終選用 512 的微批次以提高提示吞吐量，並以正式 Responses API 核對串流與算術回覆。[TANPOPO 的 Radeon 8060S 實測](https://github.com/VaderChen/Tanpopo/blob/v1.26.1204-build-1535/docs/QWEN4-AMD.md) · [AMD 的 Qwen4 推論測試](https://www.amd.com/en/developer/resources/technical-articles/2026/day-0-qwen4-35b-a3b-on-amd-ryzen-ai-max.html)
 
-**系統自動套用實測設定。** 本地 AI 啟動器依作用中的模型、後端、引擎列出的 GPU 名稱與總容量選擇參數。8 GiB RTX 4060 Ti 上的 Inkling 使用 CUDA、512／256 批次與 Q8_0 的 K、V 快取。Radeon 8060S 的引擎回報至少 48,000 MiB 時，Qwen4 使用 Vulkan、1,024／512 批次及內建 MTP。兩站都已移除舊的站台專用設定。管理員仍可在 `/etc/conf.d/agenticos-local-ai` 匯出 `LLAMA_ARG_BATCH`、`LLAMA_ARG_UBATCH`、`LLAMA_ARG_CACHE_TYPE_K`、`LLAMA_ARG_CACHE_TYPE_V`、`LLAMA_ARG_SPEC_TYPE` 或 `LLAMA_ARG_SPEC_DRAFT_N_MAX` 覆寫相應參數。其他硬體與 CPU 回退路徑沿用模型清單的批次設定。[系統啟動器](linux/installer/local-ai-server)
+**系統自動套用實測設定。** 本地 AI 啟動器依作用中的模型、後端、引擎列出的 GPU 名稱與總容量選擇參數。8 GiB RTX 4060 Ti 上的 Inkling 使用 CUDA、512／256 批次與 Q8_0 的 K、V 快取。Radeon 8060S 的引擎回報至少 48,000 MiB 時，Qwen4 使用 Vulkan、2,048／1,024 批次及內建 MTP。兩站都已移除舊的站台專用設定。管理員仍可在 `/etc/conf.d/agenticos-local-ai` 匯出 `LLAMA_ARG_BATCH`、`LLAMA_ARG_UBATCH`、`LLAMA_ARG_CACHE_TYPE_K`、`LLAMA_ARG_CACHE_TYPE_V`、`LLAMA_ARG_SPEC_TYPE` 或 `LLAMA_ARG_SPEC_DRAFT_N_MAX` 覆寫相應參數。其他硬體與 CPU 回退路徑沿用模型清單的批次設定。[系統啟動器](linux/installer/local-ai-server)
 
 **KV 快取對照。** 依 NVIDIA 的 llama.cpp CUDA 路徑與社群的 Inkling 測試，把 KV 精度當成獨立變因。兩站各固定既有調校、模型權重及服務視窗，向 `/completion` 送出 2,004 個提示 token，生成 64 個 token，固定種子與貪婪解碼，停用提示快取。每組先暖機一次，再取三次中位數，單位為 token/s。[NVIDIA 的 RTX 推論說明](https://developer.nvidia.com/blog/accelerating-llms-with-llama-cpp-on-nvidia-rtx-systems) · [Inkling 的 llama.cpp 社群實測](https://github.com/ggml-org/llama.cpp/discussions/33057)
 
@@ -2504,7 +2544,7 @@ Radeon 8060S 的新版預設採深度 2。舊有故事題在 397 個提示、48 
 
 Radeon 8060S 上，Qwen4 使用 12 月 7 日的 UD-Q4_K_M、MTP 深度 2、16,384 上下文。相同 Chat Completions 提示各生成 128 個 token。Vulkan 的程式題及解說題中位數為 74.3、69.0 token/s，Strata HIP 為 64.5、61.7 token/s。Vulkan 回報重用 13 個提示 token，HIP 回報 0 個。Inkling 使用 IQ4_NL、8,192 上下文，Vulkan 將批次／微批次從 128／64 提高到 2,048／1,024，2,502-token 文件預填由 322.0 提高到 693.5 token/s，生成為 32.1 token/s。Strata HIP 自動配置在同組文件預填達 762.9、生成達 27.4 token/s。兩個引擎均在獨立檢索題取回正確代碼。Vulkan 的三輪 128-token 文件生成用完整個額度思考。另以 1,024／512 批次、64-token 思考額度測試，三輪皆有可見文字，文件預填／生成為 663.2／32.2 token/s。
 
-在 8 GiB RTX 4060 Ti 上，Inkling 沿用相同的 IQ4_NL 權重。Strata CUDA 將 554 個專家放在 GPU、2,518 個留在主機，以 8 個 CPU 執行緒協助推論。K8/V4 快取啟用主機卸載，524,288-token 視窗使用 6,400 MiB 鎖頁記憶體。這讓模型可以處理超過顯存容量的文件，但文件越長，每個輸出 token 的等待時間也越久。長文件驗收會記錄實際輸入、重用的提示 token、正常停止與檢索答案。[Strata Inkling 發行檔](https://github.com/Niko1221/Strata/releases/tag/v0.2.25) · [Inkling 模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
+**原始 Strata 配置的長上下文基準。** 在 8 GiB RTX 4060 Ti 上，Inkling 沿用相同的 IQ4_NL 權重。Strata CUDA 將 554 個專家放在 GPU、2,518 個留在主機，以 8 個 CPU 執行緒協助推論。K8/V4 快取啟用主機卸載，524,288-token 視窗使用 6,400 MiB 鎖頁記憶體。這讓模型可以處理超過顯存容量的文件，但文件越長，每個輸出 token 的等待時間也越久。長文件驗收會記錄實際輸入、重用的提示 token、正常停止與檢索答案。[Strata Inkling 發行檔](https://github.com/Niko1221/Strata/releases/tag/v0.2.25) · [Inkling 模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
 
 兩站的 Inkling 均以 524,288 的引擎容量啟動，再逐步送入更長的文件。每輪都從文件取回指定代碼並正常停止，提示快取命中為零。最後兩輪的實際輸入為 522,994 與 522,993 個 token，第二輪改變文件開頭並改查另一筆記錄。此測試涵蓋單一請求的長文件檢索，兩站的 512K 設定只在使用者開啟 Inkling 的 Strata 時生效。
 
@@ -2522,16 +2562,89 @@ Radeon 8060S 上，Qwen4 使用 12 月 7 日的 UD-Q4_K_M、MTP 深度 2、16,38
 
 NVIDIA 站台的啟動記錄顯示 8 次全域注意力均由 GPU 存取主機上的 KV，另有 2,518 個專家留在主機。第一次 512K 約 4,080 秒花在預填，完整答覆為 4,137 秒。公開的雙 RTX 3090、每張 24 GB 的 vLLM 測試，500K 冷提示耗時 167 秒，啟用遠距注意力最佳化為 144–146 秒。該報告同時列出的 2 秒使用已快取前綴。本次檢索未找到單張 8 GB RTX 4060 Ti、相同 IQ4_NL、實際冷讀約 523K 的直接對照。另一個單張 Tenstorrent P150 測試以 K BFP8／V BFP4 在 524,288-token 文件首 token 等待 317.5 秒，預填 1,651、生成 35.4 token/s，三個檢索點皆正確。[雙 RTX 3090 原始測試](https://github.com/lulakien/inkling2-mini-3090-recipe) · [P150 實際長文件測試](https://huggingface.co/Lottolabs/Inkling-2-Mini-TT-Mixed-BFP4-BFP8-P150#long-context)
 
-**RTX 4060 Ti 上的 Qwen4。** 使用與 Radeon 相同的兩片 GGUF，以及 16,384-token 視窗。下表是一次暖機後三輪的中位數。文件有 2,547 個輸入 token，沒有提示快取命中，每次最多生成 128 個 token。另以 512-token 上限驗證各配置均能取回正確代碼。[Strata Qwen4 採用的 CUDA 發行版](https://github.com/Niko1221/Strata/releases/tag/v0.2.29)
+#### Inkling 實際輸入 512 至 524,288 個 token
+
+Local_NVidia 與 Local_AMD2-2 使用相同的 Inkling-2-Mini-IQ4_NL GGUF。每級各產生三個新檢索碼，分別置於文件開頭、中段及末尾，並以 API 回報的實際 token 數核對輸入。通過條件為零快取命中、依序找齊三個代碼、正常停止。測試分別記錄讀入提示與生成答案的速度，完整答覆時間另計。NVIDIA 每級在計時前重新載入引擎，避免模板前綴重用。512K 級會送入完整 524,288 個 token。兩站採用 526,336 的引擎視窗，容納答案與模板開銷。先前設為 524,800 時，兩個服務都因扣除模板後僅剩 504 格，低於服務要求的 1,024 格，而在推論前拒絕請求。
+
+Radeon 8060S 使用原生 Strata HIP、FP16 KV 及 2,048-token 預填區塊。以相同的 63,796-token 文件比較，區塊從 512 增至 2,048，冷預填從 554.2 提升到 736.4 token/s，生成為 19.1 與 19.0 token/s。同一級改用 FP8 KV 只達 681.5／17.2 token/s。正式設定保存在 `/etc/agenticos-local-ai/strata-profiles/inkling-2-mini-hip.json`。128 GB Strix Halo 的 libosmos 公開基準使用另一份 19.6 GB 權重封裝與 Q8 KV，報告的 512K 預填為 522.9 token/s。[libosmos 原始量測](https://github.com/mrsirg97-rgb/libosmos#long-context-inkling-2-prefill-fa_interior_kernel-0212-0-ulp-bit-exact)
+
+RTX 4060 Ti 8 GB 使用 PolyStrata CUDA、Q4_0 KV 及完整注意力。引擎將專家與注意力快取放在同一個顯存池，為桌面保留 896 MiB。1,024-token 預填批次在 256K 達到 783.9／18.3 token/s，處理 512K 時讀到 464,896 個 token 後，KV 快取無法再擴充。正式設定把預填批次縮小到 256。站台藉由 `/etc/agenticos-local-ai/strata-variants/inkling-2-mini-cuda` 選定 PolyStrata，從相符的 GGUF 建立 tokenizer，並對引擎和前端源碼核對 SHA-256。使用者仍可在桌面或終端開關 Strata。另有 RTX 4060 8 GB 的實驗分支，使用稀疏注意力在 128K 達到 1,310 token/s，測試條件與本站的完整注意力不同。[PolyStrata 發行版](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.13) · [RTX 4060 實驗條件](https://github.com/simplexai-labs/PolyStrata/issues/324)
+
+| 實際輸入 token | RTX 4060 Ti 預填／生成（token/s） | RTX 4060 Ti 整次請求 | Radeon 8060S 預填／生成（token/s） | Radeon 8060S 整次請求 |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 409.3／44.7 | 4 秒 | 638.5／28.0 | 11 秒 |
+| 1,024 | 446.1／45.7 | 8 秒 | 1,061.5／26.7 | 7 秒 |
+| 2,048 | 582.3／43.7 | 10 秒 | 1,169.4／26.5 | 10 秒 |
+| 4,096 | 804.1／42.0 | 12 秒 | 1,145.1／26.2 | 9 秒 |
+| 16,384 | 1,125.2／40.4 | 21 秒 | 1,031.0／24.2 | 24 秒 |
+| 65,536 | 1,044.2／33.6 | 1 分 09 秒 | 729.1／17.6 | 1 分 40 秒 |
+| 131,072 | 906.8／26.7 | 2 分 35 秒 | 522.6／12.6 | 4 分 24 秒 |
+| 262,144 | 680.8／18.4 | 6 分 38 秒 | 331.4／7.6 | 13 分 34 秒 |
+| 524,288 | 204.8／11.4 | 43 分 05 秒 | 188.9／4.3 | 47 分 20 秒 |
+
+AMD 的 512K 答覆由前次接近 512K 的 56 分 41 秒縮至 47 分 20 秒，NVIDIA 由 68 分 57 秒縮至 43 分 05 秒。前次輸入為 522,994 個 token，測試文件與實際生成長度也不同。各級速度為單次請求觀測值。
+
+在站台以具有本機 API 金鑰讀取權限的帳號執行下列測程。模型已載入後才計算請求時間。結果逐級寫入 JSON Lines，重跑會接續同一結果檔。若測程中斷或需修正配置，可用 `--prior-results` 指定先前的結果檔，以獨立結果檔接續未完成的級距並保存舊檔雜湊。
+
+```sh
+python3 scripts/benchmark-local-context.py --model Inkling-2-Mini --port 17865 \
+  --profile inkling-station --capacity 526336 --cold-reload \
+  --key-file /var/lib/agenticos-local-ai/api-key --output inkling-station.jsonl
+```
+
+**RTX 4060 Ti 上的 Qwen4（2026-12-10 的 16K 基準）。** 使用與 Radeon 相同的兩片 GGUF，以及 16,384-token 視窗。下表是一次暖機後三輪的中位數。文件有 2,547 個輸入 token，沒有提示快取命中，每次最多生成 128 個 token。另以 512-token 上限驗證各配置均能取回正確代碼。[Strata Qwen4 採用的 CUDA 發行版](https://github.com/Niko1221/Strata/releases/tag/v0.2.29)
 
 | 引擎與設定 | 文件預填 token/s | 文件生成 token/s | 程式題生成 token/s | 解說題生成 token/s |
 | --- | ---: | ---: | ---: | ---: |
 | llama.cpp CUDA，原始 256／128 批次，關閉 MTP | 168.3 | 40.1 | 40.8 | 40.7 |
-| llama.cpp CUDA，2,048／1,024 批次、MTP 深度 2，站台預設 | 607.6 | 48.6 | 50.4 | 47.9 |
+| llama.cpp CUDA，2,048／1,024 批次、MTP 深度 2，當時的站台預設 | 607.6 | 48.6 | 50.4 | 47.9 |
 | Strata CUDA，關閉 MTP 與查表提議 | 1,411.3 | 60.6 | 63.3 | 62.3 |
 | Strata CUDA，MTP 深度 2，手動開啟 | 1,367.4 | 66.0 | 72.9 | 67.2 |
 
 生成速度涵蓋推理及可見答覆。上表各組的 128-token 題目都在思考階段用完額度。另固定 llama.cpp 批次 256／128、思考額度 64，三題各三輪都有可見文字。MTP 深度 2 將程式題的生成從 40.8 提高到 55.5 token/s，解說題從 40.8 提高到 49.3 token/s。站台保留模型原有的思考額度。強制所有 MoE 專家放在 CPU 時，文件預填降為 146.2、生成降為 37.5 token/s，因此沿用自動分配。
+
+**Qwen4 的預設引擎與長上下文實測（2026-12-11）。** 兩站使用同一版 Qwen4-35B-A3B UD-Q4_K_M 兩片 GGUF。預設服務使用 llama.cpp。使用者可在「本地 AI」切換 Strata，系統會記住目前模型的選擇。兩片檔案合計約 32.77 GiB，使用含 12 月 7 日 MTP 更新的權重。[MTP 權重更新與測試條件](https://ai-coding.wiselychen.com/qwen4-35b-a3b-mtp-update-speedup/) · [完整權重與啟用參數的記憶體說明](https://www.aiposthub.com/qwen4-35b-a3b-local-memory-guide/)
+
+下表是預設引擎在 16,384-token 視窗的實測，每組以相同的三份 4,096-token 輸入交錯比較，均要求零快取、三碼正確和正常停止。速度與耗時取各自的中位數。
+
+| 站台與預設後端 | 批次／微批次 | 預填 token/s | 生成 token/s | 整次請求 |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4060 Ti，CUDA | 2,048／1,024 → 4,096／2,048 | 666.2 → 999.1 | 59.3 → 58.6 | 7.26 → 5.17 秒 |
+| Radeon 8060S，Vulkan | 1,024／512 → 2,048／1,024 | 1,056.2 → 1,136.5 | 70.0 → 76.8 | 4.78 → 4.35 秒 |
+
+RTX 4060 Ti 在 512-token 短題的中位耗時由 2.63 增至 2.84 秒。再將批次提高到 8,192／4,096，4K 輸入會觸發 CUDA 顯存不足。正式設定已用 15,872 個實際輸入 token 檢查接近視窗上限的情形，預填 1,021.0 token/s。Radeon 的 4,096／2,048 批次在 4K 預填為 1,172.8 token/s，但 512-token 預填降到 763.5 token/s。採用的 2,048／1,024 批次在兩級分別為 1,136.5 與 805.9 token/s。
+
+Strata 的 MTP 草稿深度由 2 調為 3。固定三份 16K 輸入，RTX 4060 Ti 生成中位數從 71.8 提升到 81.5 token/s，Radeon 從 56.6 提升到 67.4 token/s。RTX 的 4,096 預填批次在引擎日誌顯示實際降為 1,024。強制另配預填緩衝區後，16K 預填中位數從 1,466.7 降為 1,034.9 token/s。Radeon 上針對 Strix Halo 的 EXACT 模式以這份 GGUF 得到 412.8 token/s，原設定為 489.9 token/s。兩站沿用原來的預填批次，CUDA 為 1,024，HIP 為 4,096。[Strata Qwen4 的 KV 串流與 Strix Halo 測量條件](https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md)
+
+RTX 4060 Ti 的 8 GiB 顯存放不下 526,336 位置的完整 INT8 KV 與模型工作區，引擎實際回報工作階段配置失敗。指定顯存保留 20,480 個 KV 位置後，引擎把完整 KV 放在 5.18 GiB 的鎖頁系統記憶體，成功讀入 524,288 個 token。Radeon 的 HIP 配置在裝置上保存完整 INT8 KV。另一組採用 RTX 4060 Laptop 8 GB 的公開實測，以 UD-IQ4_XS、關閉 MTP 的條件，在 130,892 個 token 得到 1,771 token/s 預填。此處保留本機權重與 MTP，以兩站自己的零快取測量作比較。[RTX 4060 Laptop 的引擎、量化及檢索結果](https://github.com/Niko1221/Strata/issues/8677)
+
+以下每一格均為一次完整請求的預填／生成速度（token/s）。每級使用新的三組檢索碼，核對首、中、尾的回覆、正常停止、實際輸入數與零快取命中。Strata 每級先卸載並重載模型，Vulkan 每次停用提示快取，並核對引擎實際處理的 token 數。整次請求時間從送出聊天請求開始，模型啟動時間另計。
+
+| 實際輸入 token | RTX 4060 Ti Strata CUDA | Radeon 8060S Strata HIP | Radeon 8060S llama.cpp Vulkan，長視窗 |
+| ---: | ---: | ---: | ---: |
+| 512 | 764.7／77.6 | 561.0／70.7 | 678.8／67.9 |
+| 1,024 | 1,247.9／75.6 | 524.6／79.7 | 1,000.3／69.8 |
+| 2,048 | 1,335.2／71.7 | 516.8／62.7 | 1,058.7／67.2 |
+| 4,096 | 1,402.2／79.3 | 536.4／69.0 | 1,031.8／66.1 |
+| 16,384 | 1,474.9／81.2 | 493.8／41.3 | 925.0／66.8 |
+| 65,536 | 1,512.0／80.5 | 467.7／61.5 | 749.7／63.1 |
+| 131,072 | 1,432.7／74.9 | 453.0／53.7 | 637.2／57.5 |
+| 262,144 | 1,277.4／73.6 | 420.2／46.0 | 493.2／54.1 |
+| 524,288 | 1,053.8／69.3 | 302.4／40.4 | 360.5／40.5 |
+
+524,288 個輸入 token 的整次請求耗時依序為 8 分 18 秒、28 分 56 秒、24 分 15 秒，實際生成長度為 55、68、42 個 token。測程使用結構化倉儲文件，其他文件和較長答覆的時間會不同。
+
+兩站的 Strata 都設定 526,336 個位置。管理員可在模型的站台設定檔 `/etc/agenticos-local-ai/strata-profiles/qwen4-35b-a3b-{cuda,hip}.json` 調整 `prefill`、`mtp_draft_tokens`，CUDA 站另設 `kv_resident` 為 20,480。桌面 Agent 與分享 API 在啟用 Strata 時會讀取該模型的生成時限，兩台分別為 1,140 和 3,600 秒。兩站均已透過正式服務入口檢查算術、中文檢索、程式題、聊天串流、工具呼叫、舊式補全與 Responses 串流。
+
+Radeon 的 llama.cpp 平常使用 16,384-token 視窗。管理員明確指定 `LLAMA_ARG_CTX_SIZE` 大於 16,384 且不超過 526,336 時，此硬體配置會採用 Q8_0 K/V 和 Flash Attention。此模式適合可自行設定時限的本機 HTTP 用戶端；使用桌面 Agent 讀取 512K 文件可開啟 Strata，以套用上述模型時限。兩種模式都保留手動覆寫的批次與快取格式。 [逐級檢索測程](scripts/benchmark-local-context.py)
+
+在已啟用 526,336-token 視窗的 Vulkan 服務上，可用下列指令重測九個級距。測程會向實際服務套用對話模板、分詞並核對每級處理數。
+
+```sh
+python3 scripts/benchmark-local-context.py --engine llama.cpp --model Qwen4-35B-A3B \
+  --port 17865 --capacity 526336 --profile qwen4-vulkan-long \
+  --key-file /var/lib/agenticos-local-ai/api-key --output qwen4-vulkan.jsonl
+```
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，更新完成後可按視窗左下的「立即重新開機」。也可先關閉視窗，稍後再手動重新開機。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

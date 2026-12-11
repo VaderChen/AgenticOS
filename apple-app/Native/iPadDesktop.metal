@@ -33,13 +33,22 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
                              uint lanes [[threads_per_simdgroup]]) {
     if (position.y >= layout.height) return;
     const uint first = group.x * lanes * 8 + lane;
+    // 首張與 FIFO 畫格必定發布，只複製有效像素並保留列尾填充。
+    if (layout.mode == 2) {
+        for (uint step = 0; step < 8; ++step) {
+            const uint x = first + step * lanes;
+            if (x < layout.width)
+                target[position.y * layout.stride + x] = source[position.y * layout.sourceStride + x];
+        }
+        return;
+    }
     bool changed = false;
     for (uint step = 0; step < 8; ++step) {
         const uint x = first + step * lanes;
         if (x < layout.width) {
             const uint index = position.y * layout.stride + x;
             const uint pixel = source[position.y * layout.sourceStride + x];
-            const bool differs = layout.mode == 2 || previous[index] != pixel;
+            const bool differs = previous[index] != pixel;
             if (differs || layout.mode != 0) target[index] = pixel;
             changed |= differs;
         }

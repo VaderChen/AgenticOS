@@ -13,6 +13,7 @@
 #include "file-wire.h"
 #include "git-view.h"
 #include "hotplug.h"
+#include "host-display.h"
 #include "print-view.h"
 #include "input-text.h"
 #include "keyboard.h"
@@ -362,6 +363,7 @@ struct Files {
   bool trash_empty_supported, picked_from_trash, confirm_accept, trash_report;
   enum TrashAPI trash_request;
   uint64_t unmount_id;
+  bool unmount_from_monitor;
   char mount_token[65];
   enum FileConfirmation confirmation;
   int match_count, match_capacity;
@@ -6240,17 +6242,13 @@ static struct ControlRect sort_column(const struct FileColumns *columns, enum So
   return (struct ControlRect){x,BROWSER_HEADER_Y,columns->edge[column+1]-x,DIRECTORY_TOP-BROWSER_HEADER_Y};
 }
 
-static struct ControlRect sort_control(const struct FileColumns *columns,enum SortColumn column) {
-  if (!files->icon_view) return sort_column(columns,column);
-  int left = columns->edge[0], available = columns->edge[SORT_COLUMNS]-left;
-  int width = (available-24)/SORT_COLUMNS;
-  if (width > 120) width = 120;
-  return (struct ControlRect){left+(width+6)*column,BROWSER_HEADER_Y+1,width,26};
+static bool directory_has_sort_headers(void) {
+  return files && files->view == BROWSER && *files->dir && files->icon_view == FILE_LIST_VIEW &&
+         workspace.listing_api >= LISTING_SORTED;
 }
 
 static bool adjustable_columns(int w) {
-  return files && files->view == BROWSER && *files->dir && !files->confirmation && !files->icon_view &&
-         workspace.listing_api >= LISTING_SORTED && w-38-content_left(w) > column_minimum_total();
+  return directory_has_sort_headers() && !files->confirmation && w-38-content_left(w) > column_minimum_total();
 }
 
 static struct ControlRect column_handle(const struct FileColumns *columns,int boundary) {
@@ -6279,7 +6277,7 @@ static struct ListView file_rows(int w, int h) {
   int top = files->view == SEARCH_RESULTS ? SEARCH_TOP :
             files->view == TRASH ? TRASH_HEADER_Y+30 : TOP;
   if (files->view == BROWSER)
-    top = workspace.listing_api >= LISTING_SORTED ? DIRECTORY_TOP : BROWSER_HEADER_Y;
+    top = directory_has_sort_headers() ? DIRECTORY_TOP : BROWSER_HEADER_Y;
   int height = h-top-FILE_LIST_FOOT;
   if (files->view != SEARCH_RESULTS && height > PAGE*ROW) height = PAGE*ROW;
   return list_view((struct ControlRect){left,top,w-left-38,height},ROW);
@@ -6418,6 +6416,16 @@ bool files_set_presentation(enum FilePresentation icons) {
   desktop_invalidate();
   return true;
 }
+static bool host_volume_picker(void) {
+  static int available = -1;
+  if (available < 0) available = getenv("AGENTICOS_VOLUME_PICKER") != NULL;
+  return available != 0;
+}
+
+static struct ControlRect connect_volume_button(int left) {
+  return (struct ControlRect){left-45,149,30,28};
+}
+
 static struct ListView folder_rows(int h) {
   return list_view((struct ControlRect){12,177,148,h-191},ROW);
 }
@@ -6440,10 +6448,24 @@ static struct ControlRect volume_eject(struct ControlRect row) {
 static void ask_unmount(const struct Volume *volume) {
   if (!volume || files->child > 0 || !removable_location(volume->path)) return;
   files->unmount_id = volume->id;
+  files->unmount_from_monitor=false;
   snprintf(files->selected_path,sizeof files->selected_path,"%s",volume->path);
   files->confirmation = CONFIRM_UNMOUNT;
   files->confirm_accept = false;
   desktop_invalidate();
+}
+bool files_can_unmount(const char *path) { return removable_location(path); }
+
+void files_confirm_unmount(const char *id,const char *path) {
+  if (!removable_location(path)) return;
+  char *end=NULL;
+  uint64_t mount=strtoull(id,&end,10);
+  if (!mount || *end) return;
+  window_open(WIN_FILES);
+  if ((!files || files->child>0) && !append_tab()) return;
+  struct Volume target={.id=mount,.path=(char *)path};
+  ask_unmount(&target);
+  files->unmount_from_monitor=true;
 }
 static void ask_mount(const struct Volume *volume) {
   if (!volume || !volume->token || files->child > 0) return;
@@ -6801,7 +6823,7 @@ static void finish_confirmation(bool accept) {
   files->confirmation = CONFIRM_NONE;
   if (accept && pending == CONFIRM_UNMOUNT && files->child <= 0) {
     const char *path = files->selected_path;
-    if (!find_volume(volumes.items,volumes.count,files->unmount_id,path)) {
+    if (!files->unmount_from_monitor && !find_volume(volumes.items,volumes.count,files->unmount_id,path)) {
       notify(T_io_gone);
     } else {
       char id[24];
@@ -8850,10 +8872,10 @@ void files_tap(int x, int y, int w, int h) {
   }
   int left = content_left(w);
   bool trash = files->view == TRASH;
-  if (!trash && *files->dir && workspace.listing_api >= LISTING_SORTED) {
+  if (directory_has_sort_headers()) {
     struct FileColumns columns = file_columns(w);
     for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
-      if (!control_contains(sort_control(&columns,column),x,y)) continue;
+      if (!control_contains(sort_column(&columns,column),x,y)) continue;
       sort_files_by(column);
       return;
     }
@@ -8910,7 +8932,11 @@ void files_tap(int x, int y, int w, int h) {
       return;
     }
   }
-  if (left > 12 && hit(x,y,12,100,148,folder_rows(h).area.h)) folder_tap(x,y,h);
+  if (left > 12 && host_volume_picker() && control_contains(connect_volume_button(left),x,y)) {
+    send_frame((char)HOST_VOLUME_PICKER_FRAME,"open");
+    return;
+  }
+  if (left > 12 && list_view_hit(folder_rows(h),x,y) >= 0) folder_tap(x,y,h);
   else if (trash && control_contains(trash_back_shortcut(w),x,y)) list(*files->dir ? files->dir : ".", 0);
   else if (control_contains(refresh_button(w),x,y)) {
     refresh_folder_view();
@@ -10030,12 +10056,10 @@ static const unsigned column_captions[] = {T_files_name,T_files_info_kind,T_file
 static void draw_sort_headers(int w,const struct FileColumns *columns) {
   rect(columns->edge[0],DIRECTORY_TOP-1,columns->edge[SORT_COLUMNS]-columns->edge[0],1,LINE);
   for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
-    struct ControlRect r = sort_control(columns,column);
-    int inset = files->icon_view ? 8 : sort_inset(column), right = r.x+r.w-8;
-    int x = r.x+inset;
+    struct ControlRect r = sort_column(columns,column);
+    int x = r.x+sort_inset(column), right = r.x+r.w-8;
     bool selected = column == files->order.column;
     const char *caption = tr(column_captions[column]);
-    if (files->icon_view) control_row(r.x,r.y,r.w,r.h,selected);
     if (column == SORT_KIND) control_hint(r,T_files_sort_kind_hint);
     if (selected) {
       int icon = x+text_width(caption)+5;
@@ -11283,7 +11307,9 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       rect(left-7,0,1,h,LINE);
       row_label(18,49,left-38,25,tr(T_files_quick_access),DIM,1,false);
       rect(16,148,left-42,1,LINE);
-      row_label(18,151,left-38,25,tr(T_files_computer),DIM,1,false);
+      bool picker = host_volume_picker();
+      row_label(18,151,left-(picker ? 65 : 38),25,tr(T_files_computer),DIM,1,false);
+      if (picker) control_icon_action(connect_volume_button(left),IC_ADD,T_files_connect_disk,false);
       draw_folders(h,trash,folder_menu);
       if (!folder_menu && !files->confirmation && window_focus() == WIN_FILES &&
           workspace.sidebar.kind == SIDEBAR_TRASH)
@@ -11382,7 +11408,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         linux_icon(IC_VISIBILITY,r.x+8,r.y+6,18,busy ? DIM : ACCENT,files->show_hidden);
         control_hint(r,files->show_hidden ? T_hint_hide_hidden : T_picker_hidden);
       }
-      if (workspace.listing_api >= LISTING_SORTED) draw_sort_headers(w,&columns);
+      if (directory_has_sort_headers()) draw_sort_headers(w,&columns);
     }
     struct FileItems items = file_items(w,h);
     struct ListView list = items.lines;

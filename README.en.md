@@ -24,6 +24,8 @@ Both ISOs were tested in matching UEFI virtual machines through the graphical in
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1211 build 1846** · The Linux desktop samples MP4 frames directly in Vulkan for wallpaper previews and blur. RTX decoding defaults to low power, with auto boost available in Wallpaper settings.
+
 **0.26.1211 build 1807** · The desktop remembers each app’s window position, size and tile placement. The volume slider has a mute button. Notification Center groups alerts by time and supports unread filtering, clearing and Do Not Disturb. Activity Monitor shows live memory usage, allocation and swap.
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.

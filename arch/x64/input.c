@@ -75,7 +75,9 @@ void ps2_poll(void) {
             extended = true;
         else {
             static const uint8_t ext[128] = {
-                [28] = KEY_KP_ENTER, [72] = KEY_UP,       [73] = KEY_PAGEUP,
+                [28] = KEY_KP_ENTER, [29] = KEY_RIGHT_CTRL, [53] = KEY_KP_DIVIDE,
+                [56] = KEY_RIGHT_ALT, [71] = KEY_HOME, [79] = KEY_END, [82] = KEY_INSERT,
+                [91] = KEY_LEFT_SUPER, [92] = KEY_RIGHT_SUPER, [72] = KEY_UP,       [73] = KEY_PAGEUP,
                 [75] = KEY_LEFT,     [77] = KEY_RIGHT,    [80] = KEY_DOWN,
                 [81] = KEY_PAGEDOWN, [83] = KEY_DELETE};
             unsigned key = extended ? ext[byte & 127] : (byte & 127);

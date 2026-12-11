@@ -37,7 +37,7 @@ final class DesktopCanvas: NSView {
     private var metalLayer: CAMetalLayer?
     private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
         self?.presenter?.refreshPeriod = 1000 / Double(rate)
-        self?.linuxDesktop?.send(["display-refresh", rate])
+        self?.linuxDesktop?.setDisplayRefresh(rate)
     }
     private var pointerTracking: NSTrackingArea?
     private var forwardedModifiers: NSEvent.ModifierFlags = []
@@ -319,11 +319,13 @@ final class DesktopCanvas: NSView {
         11: 48, 12: 16, 13: 17, 14: 18, 15: 19, 16: 21, 17: 20, 18: 2, 19: 3,
         20: 4, 21: 5, 22: 7, 23: 6, 24: 13, 25: 10, 26: 8, 27: 12, 28: 9, 29: 11,
         30: 27, 31: 24, 32: 22, 33: 26, 34: 23, 35: 25, 37: 38, 38: 36, 39: 40,
-        40: 37, 41: 39, 42: 43, 43: 51, 44: 53, 45: 49, 46: 50, 47: 52, 49: 57, 50: 41
+        40: 37, 41: 39, 42: 43, 43: 51, 44: 53, 45: 49, 46: 50, 47: 52, 49: 57, 50: 41,
+        65: 83, 67: 55, 69: 78, 75: 98, 78: 74, 81: 117, 82: 82, 83: 79, 84: 80,
+        85: 81, 86: 75, 87: 76, 88: 77, 89: 71, 91: 72, 92: 73, 95: 121
     ]
 
     private static let specialKeys: [UInt16: UInt32] = [
-        36: 28, 76: 96, 48: 15, 51: 14, 53: 1, 117: 111,
+        36: 28, 71: 69, 76: 96, 48: 15, 51: 14, 53: 1, 117: 111,
         123: 105, 124: 106, 125: 108, 126: 103, 115: 102, 119: 107, 116: 104, 121: 109,
         122: 59, 120: 60, 99: 61, 118: 62, 96: 63, 97: 64, 98: 65, 100: 66,
         101: 67, 109: 68, 103: 87, 111: 88

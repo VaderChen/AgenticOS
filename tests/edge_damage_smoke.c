@@ -38,23 +38,47 @@ void browser_screen_changed(bool awake){(void)awake;}
 void screen_idle_woke(uint64_t now){(void)now;}
 void windows_cancel_move(void){}
 bool files_drag_cancel(void){return false;}
+void keyboard_drag_cancel(void){}
+void desktop_design_cancel_press(void){}
+bool shell_dock_drag_cancel(void){return false;}
 bool linux_remote_pointer_drag(int x,int y,bool down){(void)x;(void)y;(void)down;return false;}
 void shell_menu_close(void){}
 void shell_settings_cancel_scroll(void){}
 void color_meter_cancel(bool reopen){(void)reopen;}
 bool screenshot_selecting(void){return false;}
+bool screenshot_recording_active(void){return false;}
 void screenshot_cancel(void){}
 bool window_content_visible(enum WinId id){(void)id;return false;}
 bool linux_window_motion(int x,int y,bool down,int w,int h){
     (void)x;(void)y;(void)down;(void)w;(void)h;return false;
 }
 void graphics_release_transfer(void){}
+void graphics_scanout_release(void){assert(false);}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
+bool graphics_supports_scanout(void){return false;}
 bool graphics_supports_packed_output(void){return false;}
 bool graphics_supports_color_filters(void){return false;}
 bool graphics_supports_warmth(void){return false;}
 uint32_t display_output_colors(void){return 0;}
+bool graphics_dma_active(void){return false;}
+void webview_fallback_dma(void){assert(false);}
+struct GraphicsTransfer graphics_transfer_totals(void){return (struct GraphicsTransfer){0};}
+int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *image){
+    (void)slot;(void)width;(void)height;(void)image;assert(false);return -1;
+}
+bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *f,const uint32_t *source,
+                           const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges){
+    (void)slot;(void)f;(void)source;(void)layer;(void)rows;(void)edges;assert(false);return false;
+}
+const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
+                                   GraphicsEdgeWriter edges,bool *applied){
+    (void)f;(void)src;(void)edges;(void)applied;assert(false);return NULL;
+}
+const uint32_t *graphics_scale_panel(const void *source,size_t stride,unsigned pixel_bytes,unsigned sw,unsigned sh,
+                                     unsigned dw,unsigned dh,struct PixelFormat fmt){
+    (void)source;(void)stride;(void)pixel_bytes;(void)sw;(void)sh;(void)dw;(void)dh;(void)fmt;assert(false);return NULL;
+}
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
                               const struct LayerRow *rows, const uint32_t *pixels[],
@@ -89,7 +113,7 @@ static void frame(int shape,bool redraw,bool cursor,int fail,unsigned expected_p
     assert(atomic_load(&pans)-before==expected_pans);
     if(expected_area)assert(calls==1 && last_area==expected_area);
     for (unsigned y=0;y<scale;y++) for (unsigned x=0;x<scale;x++) {
-        uint32_t rgb=INK;
+        uint32_t rgb=theme_resolve(INK);
         if(scale==2 && shape && !cursor) {
             if(shape<3)rgb+=((shape==1)==(y==0))?0x010101u:(uint32_t)-0x010101;
             else if(shape==4+(int)(2*y+x))rgb++;

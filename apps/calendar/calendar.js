@@ -34,18 +34,33 @@ async function request(input) {
   events=data.events.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)||a.title.localeCompare(b.title,lang));
   $("status").textContent=t[24];
 }
+let lastTime="";
+function setEventWhen(allDay,date,time) {
+  const field=$("when");
+  $("all-day").checked=allDay;
+  $("date-label").textContent=allDay?t[17]:[t[17],t[18]].join(" / ");
+  field.type=allDay?"date":"datetime-local";
+  field.value=allDay?date:date+"T"+time;
+}
+$("all-day").onchange=()=>{
+  const [date,time]=$("when").value.split("T");
+  if(time)lastTime=time;
+  setEventWhen($("all-day").checked,date || key(selected),lastTime || "09:00");
+};
 function editor(event) {
   activeId=event?.id || "";pendingDelete=false;
   $("edit-title").textContent=activeId?t[23]:t[6];
-  $("name").value=event?.title || "";$("date").value=event?.date || key(selected);
-  $("time").value=event?.time || "";$("category").value=String(event?.category || 0);
+  $("name").value=event?.title || "";lastTime=event?.time || "";
+  setEventWhen(!lastTime,event?.date || key(selected),lastTime);
+  $("category").value=String(event?.category || 0);
   $("remove").hidden=!activeId;$("remove").textContent=t[22];
   $("editor").showModal();$("name").focus();
 }
 async function change(op) {
   if(busy)return;
   busy=true;const fields=Array.from($("form").elements);
-  const event={id:activeId,date:$("date").value,time:$("time").value,title:$("name").value.trim(),category:Number($("category").value)};
+  const [date,time=""]=$("when").value.split("T");
+  const event={id:activeId,date,time,title:$("name").value.trim(),category:Number($("category").value)};
   fields.forEach(n=>n.disabled=true);
   try {await request(op==="delete"?{op,id:activeId}:{op,event});selected=new Date(event.date+"T12:00:00");$("editor").close();draw();}
   catch { $("status").textContent=t[25];$("edit-title").textContent=t[25]; }
@@ -116,7 +131,7 @@ function navigate(delta){
   const date=at(selected.getFullYear()+(mode===4?delta:0),selected.getMonth()+(mode===4?0:delta),1);
   date.setDate(Math.min(selected.getDate(),at(date.getFullYear(),date.getMonth()+1,0).getDate()));pick(date);
 }
-for(const [id,index] of Object.entries({title:0,add:6,today:7,"filter-title":8,"name-label":16,"date-label":17,"time-label":18,"category-label":19,cancel:20,save:21}))$(id).textContent=t[index];
+for(const [id,index] of Object.entries({title:0,add:6,today:7,"filter-title":8,"name-label":16,"date-label":17,"all-day-label":15,"category-label":19,cancel:20,save:21}))$(id).textContent=t[index];
 for(let i=1;i<=5;i++)$("views").append(button(t[i],()=>{mode=i;draw();}));
 for(let i=0;i<4;i++){const label=element("label"), input=element("input");input.type="checkbox";input.checked=true;
  input.onchange=()=>{if(input.checked)filters.add(i);else filters.delete(i);draw();};setTag(label,i);label.append(input,t[9+i]);$("filters").append(label);

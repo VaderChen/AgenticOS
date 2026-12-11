@@ -13,6 +13,33 @@ use std::{
     process::Command,
 };
 
+// 桌面時鐘與世界時鐘共用城市名稱，精簡系統使用同一版 IANA 資料的延伸規則。
+fn clock_zones() -> Result<()> {
+    let mut rows = String::new();
+    for line in include_str!("../../../assets/world-clock.tsv").lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        ensure!(fields.len() == 5, "時區資料欄位不符");
+        let (_, data) = jiff_tzdb::get(fields[0]).context("缺少時區資料")?;
+        let rule = data
+            .strip_suffix(b"\n")
+            .and_then(|s| s.rsplit(|b| *b == b'\n').next())
+            .context("缺少時區規則")?;
+        let rule = std::str::from_utf8(rule)?;
+        ensure!(!rule.is_empty(), "時區規則為空");
+        let names = fields[1..]
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<serde_json::Result<Vec<_>>>()?
+            .join(",");
+        rows.push_str(&format!(
+            "{{{},{},{{{names}}}}},\n",
+            serde_json::to_string(fields[0])?,
+            serde_json::to_string(rule)?
+        ));
+    }
+    fs::write("build/clock-zones.inc", rows)?;
+    Ok(())
+}
 fn resources() -> Result<()> {
     let mut widths = vec![0u8; 65536];
     let mut font = vec![0; 65536 * 32];
@@ -112,6 +139,7 @@ fn resources() -> Result<()> {
         serde_json::to_string(include_str!("../../../VERSION").trim())?
     ));
     fs::write("build/strings.h", out)?;
+    clock_zones()?;
     splash::build()
 }
 fn tool(var: &str, candidates: &[&str]) -> Result<PathBuf> {

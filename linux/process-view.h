@@ -13,6 +13,7 @@ void process_view_clear_detail(void);
 void process_view_draw(int x, int right, int h, bool waiting, const char *error,
                        const struct ScrollBarInput *input);
 void process_view_tap(int x, int y, int left, int right, int h);
+bool process_view_refresh_hit(int x,int y,int right);
 struct ScrollBar process_view_bar(int x, int right, int h);
 size_t process_view_position(void);
 void process_view_scroll_to(size_t position, int width, int h);

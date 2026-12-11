@@ -13,3 +13,5 @@ bool clock_world_key(unsigned key, bool down, bool reverse, int h);
 void clock_world_scroll(int lines, int h);
 void clock_world_hover(int x, int y, int w, int h);
 bool clock_world_motion(int y, bool down, int w, int h);
+
+const char *clock_world_widget_row(unsigned index,const char **time);

@@ -41,6 +41,7 @@ enum TerminalClearAction { TERMINAL_CLEAR_SCREEN, TERMINAL_CLEAR_SCROLLBACK,
                            TERMINAL_CLEAR_ALL, TERMINAL_CLEAR_ACTIONS };
 bool terminal_clear_can(enum TerminalClearAction action);
 void terminal_clear_output(enum TerminalClearAction action);
+bool terminal_application_keypad(void);
 void terminal_key(unsigned key, bool shift, bool control, bool alt);
 enum TerminalFontAction { TERMINAL_FONT_SMALLER, TERMINAL_FONT_NORMAL, TERMINAL_FONT_LARGER, TERMINAL_FONT_ACTIONS };
 bool terminal_font_can(enum TerminalFontAction action);

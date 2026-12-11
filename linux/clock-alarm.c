@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include "clock-alarm.h"
+#include "date-time-picker.h"
 #include "clock-timer.h"
 #include "collection.h"
+#include "clock-ui.h"
 #include "input-text.h"
 #include "monitor-view.h"
 #include "notification-view.h"
@@ -27,7 +29,7 @@
 #define ALARM_FILE CLOCK_TIMER_DIR "/alarms.state"
 
 enum {
-  MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 141, ROW_HEIGHT = 52,
+  MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 102, ROW_HEIGHT = 52,
   SNOOZE_SECONDS = 9*60, RING_MS = 60000, CUE_INTERVAL_MS = 8000,
 };
 enum AlarmError { ALARM_OK, ALARM_INVALID, ALARM_FULL, ALARM_STALE, ALARM_IO };
@@ -49,7 +51,8 @@ static uint64_t ring_until, cue_at;
 static pid_t cue_child;
 
 static struct {
-  bool editing;
+  bool editing, picking;
+  struct DateTimePicker picker;
   uint64_t id, selected;
   unsigned minute, weekdays;
   int focus;
@@ -196,6 +199,19 @@ static bool save(void) {
   if (published && fsync(dir)) perror("alarms state directory");
   close(dir);
   return published;
+}
+
+void clock_alarm_zone_changed(void) {
+  time_t now = time(NULL);
+  bool changed = false;
+  for (size_t i = 0; i < alarms.count; ++i) {
+    struct Alarm *alarm = &alarms.rows[i];
+    if (alarm->next > now) {
+      alarm->next = next_occurrence(now,alarm->minute,alarm->weekdays);
+      changed = true;
+    }
+  }
+  if (changed && !save()) view.error = ALARM_IO;
 }
 
 static enum AlarmError configure(uint64_t id,unsigned minute,unsigned weekdays,const char *title) {
@@ -367,9 +383,9 @@ size_t clock_alarm_request(const char *request,char *out,size_t capacity) {
   return used;
 }
 
-enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM };
+enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM, FIRST_ALARM_PRESET };
 enum {
-  SUBTRACT_HOUR, ADD_HOUR, SUBTRACT_MINUTE, ADD_MINUTE, FIRST_DAY,
+  EDIT_TIME, FIRST_DAY,
   EDIT_TITLE = FIRST_DAY+7, SAVE_ALARM, CANCEL_ALARM, REMOVE_ALARM,
 };
 static const unsigned day_text[] = {
@@ -383,6 +399,7 @@ char *clock_alarm_editor(void) {
 
 void clock_alarm_leave(void) {
   if (clock_alarm_editor()) desktop_discard_input();
+  view.picking = false;
   view.editing = false;
   view.focus = ADD_ALARM;
   view.scroll = (struct ScrollBarInput){0};
@@ -392,7 +409,7 @@ static void begin_edit(const struct Alarm *alarm) {
   struct tm local;
   time_t soon = time(NULL)+60;
   view.editing = true;
-  view.focus = SUBTRACT_HOUR;
+  view.focus = EDIT_TIME;
   view.id = alarm ? alarm->id : 0;
   view.minute = alarm ? alarm->minute :
       localtime_r(&soon,&local) ? (unsigned)(60*local.tm_hour+local.tm_min) : 8*60;
@@ -401,10 +418,7 @@ static void begin_edit(const struct Alarm *alarm) {
 }
 
 static struct ControlRect edit_control(int i,int w) {
-  if (i <= ADD_MINUTE) {
-    int col = (w-40)/2;
-    return (struct ControlRect){20+i/2*col+(i%2 ? col-34 : 0),105,34,36};
-  }
+  if (i==EDIT_TIME) return (struct ControlRect){w-150,101,126,36};
   if (i < EDIT_TITLE) {
     int col = (w-36)/7;
     return (struct ControlRect){18+(i-FIRST_DAY)*col,165,col-4,32};
@@ -422,17 +436,8 @@ static void draw_action(struct ControlRect box,enum Icon icon,unsigned hint,bool
 
 static void draw_edit(int w) {
   control_card(12,94,w-24,207);
-  const unsigned hints[] = {
-    T_timer_subtract_hour,T_timer_add_hour,T_timer_subtract_minute,T_timer_add_minute,
-  };
-  for (int i = SUBTRACT_HOUR; i <= ADD_MINUTE; ++i)
-    draw_action(edit_control(i,w),i%2 ? IC_ADD : IC_MINIMIZE,hints[i],view.focus == i,false);
-  char time[8];
-  snprintf(time,sizeof time,"%02u",view.minute/60);
-  row_label(55,105,(w-40)/2-70,36,time,INK,1,true);
-  snprintf(time,sizeof time,"%02u",view.minute%60);
-  row_label(55+(w-40)/2,105,(w-40)/2-70,36,time,INK,1,true);
-  row_label(w/2-10,105,20,36,":",INK,1,true);
+  row_label(24,101,w-186,36,tr(T_alarm),INK,1,false);
+  picker_time_field(edit_control(EDIT_TIME,w),view.minute,view.focus==EDIT_TIME,view.picking);
   row_label(18,141,w-36,24,tr(T_alarm_repeat),DIM,1,false);
   for (int i = 0; i < 7; ++i) {
     struct ControlRect box = edit_control(FIRST_DAY+i,w);
@@ -462,7 +467,8 @@ static struct ScrollBar bar(int w,int h) {
   return scroll_bar((struct ControlRect){w-22,ROW_Y,18,rows.area.h},alarms.count,(size_t)rows.rows,view.top);
 }
 static struct ControlRect list_action(int i,int w) {
-  return control_quick_button(w-52-48*(i == ADD_ALARM ? 0 : i-1),96);
+  struct ControlRect add=clock_add_box(w,T_alarm_add);
+  return i==ADD_ALARM ? add : control_quick_button(add.x-48*(i-1),54);
 }
 static struct ControlRect toggle_box(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-47,row.y+4,36,row.h-8};
@@ -497,16 +503,40 @@ static bool selection_is_ringing(void) {
   return selected && selected->ringing;
 }
 
+static const struct AlarmPreset { unsigned minute,days,title; } presets[]={
+  {7*60,62,T_clock_workdays},{8*60+30,65,T_clock_weekends},{12*60+30,0,T_clock_lunch}
+};
+static struct ControlRect preset_box(int i,int w,int h) {
+  int col=(w-44)/3;
+  if (col>132) col=132;
+  return (struct ControlRect){(w-col*3)/2+i*col+2,(ROW_Y+h)/2+49,col-4,30};
+}
+static void empty_alarms(int w,int h) {
+  clock_card(12,ROW_Y,w-24,h-ROW_Y-16);
+  int mid=(ROW_Y+h)/2;
+  linux_icon(IC_ALARM_CLOCK,w/2-24,mid-74,48,0xd99158,0);
+  row_label_pixels(22,mid-17,w-44,30,tr(T_alarm_empty),INK,23,true);
+  row_label(22,mid+15,w-44,26,tr(T_clock_alarm_hint),DIM,1,true);
+  for (int i=0;i<3;++i) {
+    char text[64];
+    snprintf(text,sizeof text,"%02u:%02u %s",presets[i].minute/60,presets[i].minute%60,tr(presets[i].title));
+    clock_caption(preset_box(i,w,h),text,true,view.focus==FIRST_ALARM_PRESET+i);
+  }
+}
+
 void clock_alarm_draw(int w,int h) {
-  if (view.editing) draw_edit(w);
+  if (view.editing) {
+    draw_edit(w);
+    if (view.picking) picker_draw(&view.picker,picker_box(PICK_TIME,w,298));
+  }
   else {
-    draw_action(list_action(ADD_ALARM,w),IC_ADD,T_alarm_add,view.focus == ADD_ALARM,true);
+    clock_add_action(list_action(ADD_ALARM,w),T_alarm_add,view.focus==ADD_ALARM);
     if (selection_is_ringing()) {
       draw_action(list_action(SNOOZE_ALARM,w),IC_TIME,T_alarm_snooze,view.focus == SNOOZE_ALARM,false);
       draw_action(list_action(DISMISS_ALARM,w),IC_CHECK,T_alarm_dismiss,view.focus == DISMISS_ALARM,false);
     }
     struct ListView rows = list(w,h);
-    if (!alarms.count) row_label(20,ROW_Y,w-40,36,tr(T_alarm_empty),DIM,1,false);
+    if (!alarms.count) empty_alarms(w,h);
     for (int i = 0;i < rows.rows && view.top+(size_t)i < alarms.count;++i)
       draw_alarm_row(&alarms.rows[view.top+(size_t)i],list_view_row(rows,i));
     scroll_bar_draw(bar(w,h),&view.scroll);
@@ -524,11 +554,9 @@ static void edit_focus(int i) {
 }
 
 static void edit_use(int i) {
-  if (i <= ADD_MINUTE) {
-    static const int step[] = {-60,60,-1,1};
-    int minute = (int)view.minute;
-    if (i <= ADD_HOUR) view.minute = (unsigned)((minute/60+step[i]/60+24)%24*60+minute%60);
-    else view.minute = (unsigned)(minute/60*60+(minute%60+step[i]+60)%60);
+  if (i==EDIT_TIME) {
+    picker_open(&view.picker,PICK_TIME,(struct PickerValue){.hour=view.minute/60,.minute=view.minute%60});
+    view.picking=true;
   } else if (i < EDIT_TITLE) view.weekdays ^= day_bit(i-FIRST_DAY);
   else if (i == CANCEL_ALARM) clock_alarm_leave();
   else if (i == SAVE_ALARM)
@@ -539,7 +567,13 @@ static void edit_use(int i) {
 
 static void list_use(int i) {
   if (i == ADD_ALARM) begin_edit(NULL);
-  else if (i == SELECT_ALARM) {
+  else if (!alarms.count && i>=FIRST_ALARM_PRESET && i<FIRST_ALARM_PRESET+3) {
+    const struct AlarmPreset *preset=&presets[i-FIRST_ALARM_PRESET];
+    begin_edit(NULL);
+    view.minute=preset->minute;
+    view.weekdays=preset->days;
+    snprintf(view.title,sizeof view.title,"%s",tr(preset->title));
+  } else if (i == SELECT_ALARM) {
     const struct Alarm *alarm = lookup(view.selected);
     if (alarm && !alarm->ringing) begin_edit(alarm);
   } else if (selection_is_ringing()) {
@@ -553,10 +587,20 @@ static void toggle(const struct Alarm *alarm) {
     view.error = change(alarm->id,alarm->next || alarm->snooze ? "disable" : "enable");
 }
 
+static void alarm_picker_result(enum PickerResult result) {
+  if (result==PICK_CONFIRMED) view.minute=view.picker.value.hour*60+view.picker.value.minute;
+  view.picking=result==PICK_EDITING;
+  desktop_invalidate();
+}
+
 void clock_alarm_tap(int x,int y,int w,int h) {
+  if (view.picking) {
+    alarm_picker_result(picker_tap(&view.picker,picker_box(PICK_TIME,w,298),x,y));
+    return;
+  }
   if (view.editing) {
     int end = view.id ? REMOVE_ALARM : CANCEL_ALARM;
-    for (int i = SUBTRACT_HOUR;i <= end;++i) {
+    for (int i = EDIT_TIME;i <= end;++i) {
       if (!control_contains(edit_control(i,w),x,y)) continue;
       edit_focus(i);
       edit_use(i);
@@ -564,6 +608,13 @@ void clock_alarm_tap(int x,int y,int w,int h) {
       return;
     }
     return;
+  }
+  if (!alarms.count) for (int i=0;i<3;++i) {
+    if (control_contains(preset_box(i,w,h),x,y)) {
+      list_use(FIRST_ALARM_PRESET+i);
+      desktop_invalidate();
+      return;
+    }
   }
   if (control_contains(list_action(ADD_ALARM,w),x,y)) list_use(ADD_ALARM);
   else if (selection_is_ringing() && control_contains(list_action(SNOOZE_ALARM,w),x,y)) list_use(SNOOZE_ALARM);
@@ -597,11 +648,18 @@ static bool edit_key(unsigned key,bool down,bool reverse) {
 }
 
 bool clock_alarm_key(unsigned key,bool down,bool reverse,int h) {
+  if (view.picking) {
+    if (down) alarm_picker_result(picker_key(&view.picker,key,reverse));
+    return true;
+  }
   if (view.editing) return edit_key(key,down,reverse);
-  int last = selection_is_ringing() ? DISMISS_ALARM : alarms.count ? SELECT_ALARM : ADD_ALARM;
+  int last = selection_is_ringing() ? DISMISS_ALARM : alarms.count ? SELECT_ALARM : FIRST_ALARM_PRESET+2;
   switch (key) {
   case KEY_TAB:
-    if (down) view.focus = (view.focus+last+1+(reverse ? -1 : 1))%(last+1);
+    if (down) {
+      do { view.focus=(view.focus+last+1+(reverse ? -1 : 1))%(last+1); }
+      while (!alarms.count && view.focus>ADD_ALARM && view.focus<FIRST_ALARM_PRESET);
+    }
     break;
   case KEY_UP: case KEY_DOWN: case KEY_HOME: case KEY_END: case KEY_PAGEUP: case KEY_PAGEDOWN:
     if (down && alarms.count) {

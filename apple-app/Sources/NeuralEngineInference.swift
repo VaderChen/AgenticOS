@@ -76,21 +76,34 @@ final class NeuralEngineInference {
         let input: Input
         let output: MLPredictionOptions
     }
+    private struct InactiveContext {
+        let conversation: String
+        let state: MLState
+        let evaluated: [Int32]
+    }
 
     private let single: MLModel
     private let singleInput: Input
     private let singleOutput: MLPredictionOptions
+    private let stateBytes: Int
     let pendingPrefill = OSAllocatedUnfairLock<MLModel?>(uncheckedState: nil)
     private var batch: Prefill?
     private let names = (1...NeuralEngineInference.banks).map { "logits\($0)" }
     private var state: MLState?
     private var evaluated = [Int32]()
-    private var conversationID: UUID?
+    private var conversationPath: String?
+    private var inactive: InactiveContext?
 
     init(model: MLModel) throws {
         single = model
         singleInput = try Input(capacity: 1)
         singleOutput = try Self.backings(model: single)
+        let descriptions = model.modelDescription.stateDescriptionsByName.values
+        let constraints = descriptions.compactMap(\.stateConstraint)
+        stateBytes = constraints.count == descriptions.count && constraints.allSatisfy({ $0.dataType == .float16 })
+            ? constraints.reduce(0) { total, buffer in
+                total + buffer.bufferShape.reduce(MemoryLayout<Float16>.stride, *)
+            } : 0
     }
 
     private static func configuration(function: String) -> MLModelConfiguration {
@@ -120,17 +133,48 @@ final class NeuralEngineInference {
     }
 
     func clear() {
-        state = nil
-        evaluated.removeAll(keepingCapacity: true)
-        conversationID = nil
+        clearCurrentContext()
+        inactive = nil
     }
 
-    private func prefill(_ tokens: [Int32], conversation: UUID) throws -> Int32 {
-        // 只重用相同環境的前綴。每一批都從有效前綴的位置重新覆寫快取。
-        let prefix = conversationID == conversation
-            ? zip(tokens.dropLast(), evaluated).prefix { $0 == $1 }.count : 0
+    func discardContext(for conversation: String) {
+        if conversationPath == conversation { clearCurrentContext() }
+        if inactive?.conversation == conversation { inactive = nil }
+    }
+
+    private func clearCurrentContext() {
+        state = nil
+        evaluated.removeAll()
+        conversationPath = nil
+    }
+
+    private var canKeepInactiveContext: Bool {
+        #if os(iOS)
+        // 為新狀態和推論暫存各保留一份模型狀態大小。系統記憶體警告會清除所有狀態。
+        return stateBytes > 0 && os_proc_available_memory() >= stateBytes*2
+        #else
+        return stateBytes > 0
+        #endif
+    }
+
+    private func selectContext(for conversation: String) {
+        guard conversationPath != conversation else { return }
+        let restored = inactive?.conversation == conversation ? inactive : nil
+        if let conversationPath, let state, !evaluated.isEmpty, canKeepInactiveContext {
+            inactive = InactiveContext(conversation: conversationPath, state: state, evaluated: evaluated)
+        } else {
+            inactive = nil
+        }
+        conversationPath = conversation
+        state = restored?.state
+        evaluated = restored?.evaluated ?? []
+    }
+
+    private func prefill(_ tokens: [Int32], conversation: String) throws -> Int32 {
+        selectContext(for: conversation)
+        // 同一個對話仍須核對 token。歷史編輯或長度截斷時，從第一個不同的 token 重算。
+        let prefix = zip(tokens.dropLast(), evaluated).prefix { $0 == $1 }.count
         if prefix == 0 { state = single.makeState() }
-        conversationID = conversation
         evaluated.removeLast(evaluated.count - prefix)
 
         var result: Int32?
@@ -238,10 +282,10 @@ final class NeuralEngineInference {
         }
     }
 
-    func generate(_ tokens: [Int32], vocabulary: OpaquePointer, conversation: UUID, limit: Int,
+    func generate(_ tokens: [Int32], vocabulary: OpaquePointer, conversation: String, limit: Int,
                   preview: (@Sendable (String) -> Void)?) throws -> String {
         var complete = false
-        defer { if !complete { clear() } }
+        defer { if !complete { clearCurrentContext() } }
         var token = try prefill(tokens, conversation: conversation)
         var bytes = [UInt8]()
         var piece = [CChar](repeating: 0, count: 256)

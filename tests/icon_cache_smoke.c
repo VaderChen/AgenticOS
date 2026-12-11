@@ -37,7 +37,7 @@ static void check_alpha(int x,int y,unsigned a) {
   ++cursor;
 }
 
-bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
   if (!use_bitmap) return false;
   CHECK(comparing && rgb==ink && w>0 && h>0 && pitch>=w);
   ++bitmap_calls;

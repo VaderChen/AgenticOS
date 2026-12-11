@@ -49,6 +49,12 @@ static unsigned clock_reads;
 static bool allow_blank;
 static struct fb_var_screeninfo reported_mode;
 static const char *reported_mode_name, *reported_mdss_fps;
+static struct DisplayTiming reported_drm_timing;
+struct DisplayTiming display_gpu_timing(int fb_fd,unsigned width,unsigned height) {
+  (void)fb_fd;
+  assert(width && height);
+  return reported_drm_timing;
+}
 static unsigned transfer_releases;
 static _Thread_local bool simulate_panel_wait;
 static _Thread_local unsigned simulated_seconds;
@@ -56,6 +62,58 @@ static int available_cpus = 2;
 static unsigned copies_submitted;
 static struct DamageRegions shared_damage;
 static bool sharing;
+static bool scanout_enabled;
+static unsigned scanout_flips,scanout_releases;
+static struct DamageRegions scanout_tiles;
+static struct DisplayKms { bool open; } scanout;
+
+void display_gpu_output(int fd,char pci[DISPLAY_GPU_PCI_SIZE]) {
+  (void)fd;
+  strcpy(pci,"0000:01:00.0");
+}
+void display_gpu_primary_node(const char *pci,char path[DISPLAY_GPU_RENDER_PATH]) {
+  assert(!strcmp(pci,"0000:01:00.0"));
+  strcpy(path,"/dev/dri/card0");
+}
+struct DisplayKms *display_kms_open(const char *card,unsigned width,unsigned height) {
+  assert(scanout_enabled && !scanout.open && !strcmp(card,"/dev/dri/card0"));
+  assert(width == var.xres && height == var.yres);
+  scanout.open = true;
+  return &scanout;
+}
+bool display_kms_buffer(struct DisplayKms *output,unsigned slot,int fd,const struct GraphicsScanout *image) {
+  assert(output == &scanout && scanout.open && slot < GFX_SCANOUT_SLOTS && fd >= 0);
+  return image->format == GFX_SCANOUT_XRGB && image->pitch == var.xres*4;
+}
+bool display_kms_flip(struct DisplayKms *output,unsigned slot,struct KmsVblank *event) {
+  assert(output == &scanout && scanout.open && slot == scanout_flips%GFX_SCANOUT_SLOTS);
+  ++scanout_flips;
+  *event = (struct KmsVblank){(uint64_t)scanout_flips*16666667,scanout_flips};
+  return true;
+}
+void display_kms_close(struct DisplayKms *output) {
+  assert(output == &scanout && scanout.open);
+  scanout.open = false;
+}
+bool graphics_supports_scanout(void) { return scanout_enabled; }
+int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *image) {
+  assert(slot < GFX_SCANOUT_SLOTS && width == var.xres && height == var.yres);
+  *image = (struct GraphicsScanout){.pitch=width*4,.format=GFX_SCANOUT_XRGB};
+  return open("/dev/null",O_RDONLY|O_CLOEXEC);
+}
+void graphics_scanout_release(void) {
+  assert(!scanout.open);
+  ++scanout_releases;
+}
+bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *f,const uint32_t *input,
+                           const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
+  (void)layer; (void)rows; (void)edges;
+  assert(input == source && slot == scanout_flips%GFX_SCANOUT_SLOTS);
+  graphics_add_region(&scanout_tiles,(struct Region){f->x,f->y,f->w,f->h});
+  ++mock_transfer.requests;
+  mock_transfer.input_bytes += (uint64_t)f->w*f->h*4;
+  return true;
+}
 
 static int test_affinity(pid_t pid, size_t size, cpu_set_t *set) {
   assert(pid == 0 && size == sizeof *set);
@@ -110,9 +168,9 @@ static FILE *test_fopen(const char *path, const char *mode) {
   return value ? fmemopen((void *)value,strlen(value),"r") : NULL;
 }
 void webview_desktop_ready(void) { desktop_ready++; }
-const uint32_t *graphics_scale_rgb32(const void *source,size_t stride,unsigned sw,unsigned sh,
+const uint32_t *graphics_scale_panel(const void *source,size_t stride,unsigned pixel_bytes,unsigned sw,unsigned sh,
                                      unsigned dw,unsigned dh,struct PixelFormat format) {
-  (void)source; (void)stride; (void)sw; (void)sh; (void)dw; (void)dh; (void)format;
+  (void)source; (void)stride; (void)pixel_bytes; (void)sw; (void)sh; (void)dw; (void)dh; (void)format;
   assert(false && "畫面送出測試未啟用放大鏡");
   return NULL;
 }
@@ -141,6 +199,22 @@ const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revi
   return NULL;
 }
 struct LayerUpdate linux_layer_update(void) { return (struct LayerUpdate){0}; }
+bool linux_layer_dma(void) { return false; }
+bool linux_layer_dma_needs_pixels(void) { return false; }
+bool graphics_dma_active(void) { return false; }
+void webview_fallback_dma(void) { assert(false); }
+bool wallpaper_video_owns_dma(void) { return false; }
+uint64_t wallpaper_video_frame(void) { return 0; }
+void wallpaper_video_fallback(void) { assert(false); }
+bool linux_upload_video_effects(void) { return true; }
+struct DamageRegions linux_dma_frame_regions(void) { return (struct DamageRegions){0}; }
+void linux_video_effect_counts(unsigned *glass,unsigned *previews) { *glass = *previews = 0; }
+const uint32_t *graphics_frame_dma(const struct FrameSpec *frame,const uint32_t *src,
+                                   GraphicsEdgeWriter edges,bool *applied) {
+  (void)frame; (void)src; (void)edges; (void)applied;
+  assert(false);
+  return NULL;
+}
 const struct EdgePixel *linux_edges(unsigned *count) { *count = 0; return NULL; }
 bool linux_visit_edge_rect(unsigned x,unsigned y,unsigned right,unsigned bottom,
                            EdgeVisitor visit,void *context) {
@@ -507,6 +581,38 @@ static void check_refresh(void) {
   memset(fix.id,0,sizeof fix.id);
   poll_display_refresh(8050);
   assert(!linux_display_info().refresh_millihertz && linux_ui_refresh_millihertz() == 60000);
+  reported_drm_timing = (struct DisplayTiming){120000,10049800000ull};
+  poll_display_refresh(10050);
+  assert(linux_display_info().refresh_millihertz == 120000);
+  assert(linux_ui_next_frame(10050) == 10059);
+  assert(linux_ui_next_frame(10059) == 10067);
+  reported_drm_timing = (struct DisplayTiming){0};
+}
+
+static void check_scanout(void) {
+  sharing = false;
+  scanout_enabled = true;
+  force_present = true;
+  const uint64_t output_bytes = mock_transfer.output_bytes;
+  unsigned before = atomic_load(&pans);
+  linux_surface_frame(false);
+  assert(scanout_flips == 1 && scanout_tiles.count == 1 && scanout_tiles.areas[0].w == W);
+  scanout_tiles.count = 0;
+  source[40*W+50] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(scanout_flips == 2 && scanout_tiles.count == 1 && scanout_tiles.areas[0].w == W);
+  scanout_tiles.count = 0;
+  source[(H-40)*W+(W-50)] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(scanout_flips == 3 && scanout_tiles.count == 2);
+  assert(mock_transfer.output_bytes == output_bytes && atomic_load(&pans) == before);
+  assert(linux_display_info().frame_flags == DISPLAY_FRAME_DRM_KMS);
+  assert(linux_display_info().last_work.vulkan.output_bytes == 0);
+  sharing = true;
+  linux_surface_frame(false);
+  wait_for_panel();
+  assert(scanout_releases == 1 && !scanout.open && atomic_load(&pans) == before+1);
+  assert(linux_display_info().last_work.vulkan.output_bytes > 0);
 }
 
 int main(int argc, char **argv) {
@@ -759,6 +865,7 @@ int main(int argc, char **argv) {
   assert(atomic_load(&pans)==before+1 && previous.orb.tick==shown_orb.tick);
   assert(calls==2 && shared_damage.count==2);
   assert_shared_pixels();
+  if (var.bits_per_pixel == 32 && angle == 0) check_scanout();
   free(previous.screen); free(map_x); free(map_y); free(panel);
   assert(munmap(source, desktop_frame_bytes()) == 0);
   printf("面板 %u 位元、旋轉 %d 度，局部繪圖、夜間暖色、相容服務、失敗回復與喚醒通過。\n",

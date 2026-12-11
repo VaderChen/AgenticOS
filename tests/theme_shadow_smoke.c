@@ -11,11 +11,14 @@
 
 enum { W=640, H=90 };
 static uint8_t pixels[H][W], reference[H][W];
-static bool hosted, hardware;
+static bool hosted, hardware, video;
 static unsigned strips, declined;
 
 bool linux_host_fullscreen_supported(void) { return hosted; }
 bool graphics_supports_theme_effects(void) { return hardware; }
+bool graphics_supports_video_effects(void) { return video; }
+bool linux_layer_dma(void) { return video; }
+bool wallpaper_video_owns_dma(void) { return video; }
 
 const uint32_t *graphics_theme_shadow(unsigned radius) {
   static uint32_t samples[(GFX_THEME_SHADOW_RADIUS+GFX_THEME_SHADOW_SPREAD+1) *
@@ -108,8 +111,8 @@ void linux_blend_row(int x,int y,unsigned rgb,const uint8_t *alpha,int count) {
     if (alpha[i]) linux_blend(x+i,y,rgb,alpha[i]);
 }
 
-bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
-  assert(hosted && w>0 && h>0 && pitch>=w);
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  assert((hosted || video) && w>0 && h>0 && pitch>=w);
   if ((x+y)&1) { ++declined; return false; }
   ++strips;
   for (int row=0; row<h; ++row) linux_blend_row(x,y+row,rgb,alpha+row*pitch,w);
@@ -125,20 +128,23 @@ int main(void) {
     hardware = phase == 1;
     for (size_t i=0; i<sizeof frames / sizeof *frames; ++i) {
       int x=frames[i].x, y=frames[i].y, w=frames[i].w, h=frames[i].h, r=frames[i].r;
-      hosted = false;
+      hosted = video = false;
       memset(pixels,0,sizeof pixels);
       theme_shadow(x,y,w,h,r);
       memcpy(reference,pixels,sizeof reference);
-      hosted = true;
-      for (int pass=0; pass<3; ++pass) {
-        bool moving = pass == 1;
-        memset(pixels,0,sizeof pixels);
-        theme_window_shadow(x,y,w,h,r,moving);
-        for (int row=0; row<H; ++row)
-          for (int col=0; col<W; ++col) {
-            unsigned a = reference[row][col];
-            assert(pixels[row][col] == (moving && a <= 3 ? 0 : a));
-          }
+      for (int backend=0; backend<2; ++backend) {
+        hosted = backend == 0;
+        video = backend == 1;
+        for (int pass=0; pass<3; ++pass) {
+          bool moving = pass == 1;
+          memset(pixels,0,sizeof pixels);
+          theme_window_shadow(x,y,w,h,r,moving);
+          for (int row=0; row<H; ++row)
+            for (int col=0; col<W; ++col) {
+              unsigned a = reference[row][col];
+              assert(pixels[row][col] == (moving && a <= 3 ? 0 : a));
+            }
+        }
       }
     }
   }

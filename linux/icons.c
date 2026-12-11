@@ -401,6 +401,12 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(7,8,8,9,10,7); PATH(13,8,17,8);
     PATH(7,15,8,16,10,14); PATH(13,15,17,15);
     break;
+  case IC_SMILE:
+    oval(p,12,12,9,9);
+    PATH(8,9,9,9);
+    PATH(15,9,16,9);
+    arc(p,12,12,5,5,25,155,1.6f);
+    break;
   case IC_CHARACTERS:
     PATH(3,19,9,5,15,19); PATH(5,14,13,14);
     PATH(16,9,22,9); PATH(19,6,19,12);
@@ -416,6 +422,16 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(11,6,19,14);
     PATH(12,9,4,17,3,21,7,20,15,12);
     break;
+  case IC_COUNTDOWN:
+    arc(p,12,12,9,9,-85,235,1.8f);
+    PATH(12,3,12,7); PATH(7,7,12,12); break;
+  case IC_STOPWATCH:
+    oval(p,12,14,8,8); PATH(10,2,14,2); PATH(12,2,12,6);
+    PATH(18,7,20,5); PATH(12,9,12,14); break;
+  case IC_ALARM_CLOCK:
+    oval(p,12,13,8,8); PATH(12,8,12,13,8,13);
+    PATH(3,6,5,3,8,2); PATH(16,2,19,3,21,6);
+    PATH(7,20,5,22); PATH(17,20,19,22); break;
   case IC_TIME:
     oval(p, 12, 12, 9, 9);
     PATH(12, 6, 12, 12, 16, 14);
@@ -472,7 +488,7 @@ static bool draw_alpha_rows(struct Mask *mask,int x,int y,uint32_t color) {
     }
     mask->alpha_rows = rows;
   }
-  if (linux_try_blend_bitmap(x-2,y-2,color,mask->alpha_rows+2,pitch,pitch,stride)) return true;
+  if (linux_try_blend_single_pass_bitmap(x-2,y-2,color,mask->alpha_rows+2,pitch,pitch,stride)) return true;
   for (int j=0; j<pitch; ++j) {
     const uint8_t *row = mask->alpha_rows+j*stride;
     int left = row[0], end = row[1];

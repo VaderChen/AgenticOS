@@ -29,23 +29,27 @@ pub(super) fn size(bytes: u64) -> String {
     }
 }
 type Counts = HashMap<String, (u64, u64)>;
-fn rates(
+fn raw_rates(
     previous: Option<&(u64, u64)>,
     now: Option<&(u64, u64)>,
     elapsed: f64,
-) -> (String, String) {
+) -> (Option<u64>, Option<u64>) {
     let rate = |first: u64, last: u64| {
         last.checked_sub(first)
             .filter(|_| elapsed > 0.)
-            .map_or_else(
-                || "—".into(),
-                |v| format!("{}/s", size((v as f64 / elapsed).round() as u64)),
-            )
+            .map(|v| (v as f64 / elapsed).round() as u64)
     };
     match (previous, now) {
         (Some(a), Some(b)) => (rate(a.0, b.0), rate(a.1, b.1)),
-        _ => ("—".into(), "—".into()),
+        _ => (None, None),
     }
+}
+fn shown_rate(rate: Option<u64>) -> String {
+    rate.map_or_else(|| "—".into(), |v| format!("{}/s", size(v)))
+}
+fn rates(previous: Option<&(u64, u64)>, now: Option<&(u64, u64)>, elapsed: f64) -> (String, String) {
+    let (rx, tx) = raw_rates(previous, now, elapsed);
+    (shown_rate(rx), shown_rate(tx))
 }
 fn field(out: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(out, "M\t{key}\t\t{}\t", clean(value))
@@ -864,7 +868,7 @@ fn disks(
             && !entry.source.starts_with(b"/dev/")
             && !matches!(
                 &*kind,
-                "overlay" | "nfs" | "nfs4" | "cifs" | "smb3" | "zfs" | "9p" | "virtiofs"
+                "overlay" | "nfs" | "nfs4" | "cifs" | "smb3" | "zfs" | "9p" | "virtiofs" | "applefs"
             )
             && !kind.starts_with("fuse.")
         {
@@ -925,6 +929,12 @@ fn disks(
         field(out, "fs", &kind)?;
         write_disk_access(out, &entry)?;
         write_disk_capacity(out, &data)?;
+        if let Some((total, used, available)) = data.bytes.as_ref()
+            .and_then(|capacity| Some((capacity.total?, capacity.used?, capacity.available?)))
+        {
+            writeln!(out, "M\tspace_bytes\t\t{total}\t\tbytes\t{used}\t{available}")?;
+        }
+        field(out, "mount_options", &String::from_utf8_lossy(entry.options))?;
         let (read, write) = rates(
             before.and_then(BlockCounters::bytes).as_ref(),
             after.and_then(BlockCounters::bytes).as_ref(),
@@ -942,7 +952,7 @@ fn disks(
 struct InterfaceAddresses {
     index: Option<i32>,
     hardware: Option<String>,
-    ips: Vec<String>,
+    ips: Vec<(String, Option<Ipv4Addr>)>,
 }
 
 fn addresses() -> Option<HashMap<String, InterfaceAddresses>> {
@@ -994,7 +1004,12 @@ fn addresses() -> Option<HashMap<String, InterfaceAddresses>> {
             .to_string(),
             _ => continue,
         };
-        entry.ips.push(ip);
+        let mask = (!a.ifa_netmask.is_null() && family == libc::AF_INET
+            && unsafe { (*a.ifa_netmask).sa_family } as i32 == libc::AF_INET)
+            .then(|| Ipv4Addr::from(unsafe {
+                (*a.ifa_netmask.cast::<libc::sockaddr_in>()).sin_addr.s_addr.to_ne_bytes()
+            }));
+        entry.ips.push((ip, mask));
     }
     unsafe { libc::freeifaddrs(head) };
     Some(result)
@@ -1098,13 +1113,19 @@ struct Network {
     events: Option<OwnedFd>,
     links: HashMap<String, Link>,
     refresh_at: Option<Instant>,
+    dns: String,
 }
 struct Link {
     physical: bool,
     id: String,
     state: String,
     mac: Option<String>,
-    addresses: Vec<String>,
+    addresses: Vec<(String, Option<Ipv4Addr>)>,
+    kind: &'static str,
+    carrier: Option<bool>,
+    speed: Option<u32>,
+    duplex: Option<&'static str>,
+    mtu: Option<u32>,
 }
 const IO_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MIN_LINK_SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
@@ -1187,6 +1208,17 @@ impl Network {
             let mut complete = interfaces.is_some();
             let mut interfaces = interfaces.unwrap_or_default();
             self.links.clear();
+            #[cfg(target_os = "linux")]
+            {
+                self.dns = agenticos::monitor::dns::read().map_or_else(|_| String::new(), |dns| {
+                    dns.nameservers
+                        .iter()
+                        .take(2)
+                        .map(|server| server.address.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                });
+            }
             for r in &rows {
                 let name = r.interface;
                 let dir = Path::new("/sys/class/net").join(name);
@@ -1202,15 +1234,26 @@ impl Network {
                     .or_else(|| attr("ifindex"));
                 let state = attr("operstate");
                 let mac = interface.hardware.or_else(|| attr("address"));
+                let wireless = dir.join("wireless").exists() || dir.join("phy80211").exists();
                 complete &= id.is_some() && state.is_some() && mac.is_some();
                 self.links.insert(
                     name.to_owned(),
                     Link {
-                        physical: dir.join("device").exists() || dir.join("wireless").exists(),
+                        physical: dir.join("device").exists() || wireless,
                         id: id.unwrap_or_else(|| name.to_owned()),
                         state: state.unwrap_or_else(|| "unknown".into()),
                         mac,
                         addresses: interface.ips,
+                        kind: if name == "lo" { "loopback" } else if wireless { "wireless" }
+                              else if attr("type").as_deref() == Some("1") { "ethernet" } else { "other" },
+                        carrier: match attr("carrier").as_deref() {
+                            Some("1") => Some(true), Some("0") => Some(false), _ => None,
+                        },
+                        speed: attr("speed").and_then(|v| v.parse::<u32>().ok()).filter(|&v| v>0 && v!=u32::MAX),
+                        duplex: match attr("duplex").as_deref() {
+                            Some("full") => Some("full"), Some("half") => Some("half"), _ => None,
+                        },
+                        mtu: attr("mtu").and_then(|v| v.parse::<u32>().ok()).filter(|&v| v>0),
                     },
                 );
             }
@@ -1227,7 +1270,8 @@ impl Network {
         for row in rows {
             let link = &self.links[row.interface];
             let bytes = (row.rx_bytes, row.tx_bytes);
-            let (r, t) = rates(prev.get(&link.id), Some(&bytes), elapsed);
+            let (rx_rate, tx_rate) = raw_rates(prev.get(&link.id), Some(&bytes), elapsed);
+            let (r, t) = (shown_rate(rx_rate), shown_rate(tx_rate));
             group(
                 out,
                 &link.id,
@@ -1237,8 +1281,13 @@ impl Network {
                 &[],
             )?;
             field(out, "link", &link.state)?;
-            for ip in &link.addresses {
-                field(out, if ip.contains(':') { "ipv6" } else { "ipv4" }, ip)?;
+            let number = |value: Option<u32>| value.map(|v| v.to_string()).unwrap_or_default();
+            let carrier = link.carrier.map(|v| if v { "1" } else { "0" }).unwrap_or_default();
+            writeln!(out, "M\tlink_info\t\t{}\t\t\t{carrier}\t{}\t{}\t{}", link.kind,
+                number(link.speed), link.duplex.unwrap_or_default(), number(link.mtu))?;
+            for (ip, mask) in &link.addresses {
+                let kind = if ip.contains(':') { "ipv6" } else { "ipv4" };
+                writeln!(out, "M\t{kind}\t\t{}\t{}", clean(ip), mask.map(|v| v.to_string()).unwrap_or_default())?;
             }
             if let Some(mac) = &link.mac {
                 field(out, "mac", mac)?;
@@ -1249,6 +1298,13 @@ impl Network {
             field(out, "tx", &size(row.tx_bytes))?;
             field(out, "rxerr", &row.rx_errors.to_string())?;
             field(out, "txerr", &row.tx_errors.to_string())?;
+            let rate = |value: Option<u64>| value.map(|v| v.to_string()).unwrap_or_default();
+            writeln!(out, "M\tnet_sample\t\t{}\t{}\t\t{}\t{}\t{}\t{}", row.rx_bytes, row.tx_bytes,
+                rate(rx_rate), rate(tx_rate), row.rx_dropped, row.tx_dropped)?;
+            writeln!(out, "M\tnet_packets\t\t{}\t{}", row.rx_packets, row.tx_packets)?;
+            if !self.dns.is_empty() {
+                field(out, "net_dns", &self.dns)?;
+            }
             next.insert(link.id.clone(), bytes);
         }
         Ok(next)

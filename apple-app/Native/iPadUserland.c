@@ -22,7 +22,7 @@
 #include <time.h>
 
 // 由原生 Metal 合成器提供 Python 可呼叫的圖形工作程序。
-PyObject *aos_metal_graphics(int log);
+PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox);
 void aos_metal_graphics_report(PyObject *graphics);
 
 void *aos_snapshot_create(void *first, void *second, void *third, unsigned width,
@@ -157,6 +157,21 @@ bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after) {
     const unsigned head = fifo_head(frames, true);
     const uint64_t serial = head < 3 ? frames->fifo_sequence[head] : frames->fifo_count ? 0 : frames->sequence;
     bool available = serial > after;
+    pthread_mutex_unlock(&frames->lock);
+    return available;
+}
+
+bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity) {
+    if (!destination || capacity < frames->row_bytes * frames->height) return false;
+    pthread_mutex_lock(&frames->lock);
+    // 只複製已發布的完整畫格。呈現器可以同時讀取，寫入端須等到複製結束。
+    bool available = frames->sequence && frames->writing != (int)frames->latest;
+    if (available) {
+        const uint8_t *source = frames->slots[frames->latest];
+        uint8_t *target = destination;
+        for (unsigned y = 0; y < frames->height; ++y)
+            memcpy(target + y * frames->row_bytes, source + y * frames->pitch, frames->row_bytes);
+    }
     pthread_mutex_unlock(&frames->lock);
     return available;
 }
@@ -601,13 +616,13 @@ static PyObject *open_guest_surface(PyObject *capsule, PyObject *argument) {
     int fd;
     const char *video = NULL;
     unsigned width = 0, height = 0;
-    int fill = 0;
+    int fill = 0, delta = 0, share = 0;
     if (PyTuple_Check(argument)) {
-        if (!PyArg_ParseTuple(argument, "iyIIp", &fd, &video, &width, &height, &fill)) return NULL;
+        if (!PyArg_ParseTuple(argument, "iyIIppp", &fd, &video, &width, &height, &fill, &delta, &share)) return NULL;
     } else if (!PyArg_Parse(argument, "i", &fd)) return NULL;
     int endpoint = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (endpoint < 0) return PyErr_SetFromErrno(PyExc_OSError);
-    host->open(host->context, endpoint, video, width, height, fill);
+    host->open(host->context, endpoint, video, width, height, fill, delta, share);
     Py_RETURN_NONE;
 }
 
@@ -616,7 +631,7 @@ static PyMethodDef surface_callback = {"open_guest_surface", open_guest_surface,
 int aos_metal_run(const char *home, const char *modules, const char *engine, const char *root,
                  const char *profile, int control, int wire, int log, AOSMetalFrames *frames,
                  void *context, AOSMetalFrameCreate create, AOSMetalFrameRelease release,
-                 void *surface_context, AOSGuestSurfaceOpen surface_open) {
+                 void *surface_context, AOSGuestSurfaceOpen surface_open, void *wallpaper_mailbox) {
     if (initialize_python(home, modules, engine)) return 126;
     PyGILState_STATE state = PyGILState_Ensure();
     const char *profile_frames = getenv("AGENTICOS_PROFILE_DESKTOP");
@@ -625,7 +640,7 @@ int aos_metal_run(const char *home, const char *modules, const char *engine, con
     pthread_mutex_unlock(&frames->lock);
     PyObject *capsule = PyCapsule_New(frames, "AgenticOS.Frames", NULL);
     PyObject *present = capsule ? PyCFunction_NewEx(&frame_callback, capsule, NULL) : NULL;
-    PyObject *graphics = aos_metal_graphics(log);
+    PyObject *graphics = aos_metal_graphics(log, wallpaper_mailbox);
     struct FrameFactory factory = {context, create, release, frames->pacing_log};
     PyObject *factory_capsule = PyCapsule_New(&factory, "AgenticOS.FrameFactory", NULL);
     PyObject *new_surface = factory_capsule ? PyCFunction_NewEx(&frame_factory, factory_capsule, NULL) : NULL;

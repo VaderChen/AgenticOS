@@ -17,6 +17,7 @@
 #include "bmc-scope.h"
 #include "desktop-folder.h"
 #include "desktop-design.h"
+#include "display-info.h"
 #include "theme-runtime.h"
 #include "files-view.h"
 #include "graphics/client.h"
@@ -82,14 +83,14 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_POWER_ACTIONS, IC_POWER},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
-enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_EXIT_FULLSCREEN+1 };
+enum { MENU_GROUP_BASE = MENU_EXIT_FULLSCREEN+1 };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
   MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_APPLICATIONS,MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
-static const int menu_workspace[] = {MENU_BACK,MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
+static const int menu_workspace[] = {MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
   MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
-static const int menu_applications[] = {MENU_BACK,MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_PLANS,MENU_CHROME,
+static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_PLANS,MENU_CHROME,
   MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
-static const int menu_management[] = {MENU_BACK,MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
+static const int menu_management[] = {MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
 struct SettingsEntry {
   struct Panel panel;
   unsigned title;
@@ -115,7 +116,7 @@ static const struct {
     SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
     {{WIN_INPUT,IC_KEYBOARD},0,"keyboard",NULL,"keyboard 鍵盤 キーボード 키보드"},
     SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
-    SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
+    SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel touchpad trackpad 滑鼠 觸控板 指標速度 自然捲動 滾輪 マウス トラックパッド 마우스 터치패드"),
     SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키")}, 5},
   [SETTINGS_DEVICE] = {"device", T_settings_device, {
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
@@ -196,7 +197,7 @@ enum {
   MENU_DRAG_THRESHOLD = 7
 };
 static struct {
-  size_t first;
+  size_t first, parent_first;
   int selection, parent_selection;
   bool open;
   enum MenuPage page;
@@ -214,37 +215,62 @@ struct MenuLayout {
   struct ScrollBar bar;
 };
 
-static int menu_count(void) {
-  return menu_pages[menu.page].count + (menu.page == MENU_ROOT && linux_host_fullscreen_supported());
+static int page_count(enum MenuPage page) {
+  return menu_pages[page].count + (page == MENU_ROOT && linux_host_fullscreen_supported());
 }
 
-static int menu_item(int row) {
-  if (menu.page == MENU_ROOT && linux_host_fullscreen_supported() && row >= LENGTH(menu_root)-1)
+static int page_item(enum MenuPage page,int row) {
+  if (page == MENU_ROOT && linux_host_fullscreen_supported() && row >= LENGTH(menu_root)-1)
     return row == LENGTH(menu_root)-1 ? MENU_EXIT_FULLSCREEN : MENU_POWER;
-  return menu_pages[menu.page].items[row];
+  return menu_pages[page].items[row];
 }
 
-static struct MenuLayout menu_layout(int height) {
-  const int count = menu_count();
+static int menu_count(void) { return page_count(menu.page); }
+static int menu_item(int row) { return page_item(menu.page,row); }
+
+static struct MenuLayout page_layout(enum MenuPage page,int x,int y,int width,int height,size_t *first,int selection) {
+  const int count = page_count(page);
   int available = height-MENU_Y-2*MENU_PAD-4;
   int row = available/count;
   if (row < MENU_MIN_ROW) row = MENU_MIN_ROW;
   if (row > MENU_MAX_ROW) row = MENU_MAX_ROW;
   int visible = available > 0 ? available/row : 0;
   if (visible > count) visible = count;
-  struct ControlRect box = {MENU_X,MENU_Y,MENU_WIDTH,2*MENU_PAD+visible*row};
+  struct ControlRect box = {x,y,width,2*MENU_PAD+visible*row};
+  if (box.y+box.h > height-4) box.y = height-4-box.h;
+  if (box.y < MENU_Y) box.y = MENU_Y;
   int gutter = visible < count ? MENU_SCROLL_GUTTER : 0;
   struct ListView list = list_view((struct ControlRect){box.x+5,box.y+MENU_PAD,
                                    box.w-10-gutter,visible*row},row);
   size_t last = scroll_last((size_t)count,(size_t)visible);
-  menu.first = scroll_step(menu.first,last,0);
-  if (visible && menu.selection >= 0) {
-    size_t selected = (size_t)menu.selection;
-    if (selected < menu.first) menu.first = selected;
-    else if (selected >= menu.first+(size_t)visible) menu.first = selected-(size_t)visible+1;
+  (*first) = scroll_step((*first),last,0);
+  if (visible && selection >= 0) {
+    size_t selected = (size_t)selection;
+    if (selected < (*first)) (*first) = selected;
+    else if (selected >= (*first)+(size_t)visible) (*first) = selected-(size_t)visible+1;
   }
   struct ControlRect track = {list.area.x+list.area.w,list.area.y,gutter,list.area.h};
-  return (struct MenuLayout){box,list,scroll_bar(track,(size_t)count,(size_t)visible,menu.first)};
+  return (struct MenuLayout){box,list,scroll_bar(track,(size_t)count,(size_t)visible,(*first))};
+}
+
+static int menu_width(void) {
+  int half = (windows_width()-MENU_X-6)/2;
+  return half < MENU_WIDTH ? half : MENU_WIDTH;
+}
+
+static struct MenuLayout root_layout(int height) {
+  bool root = menu.page == MENU_ROOT;
+  return page_layout(MENU_ROOT,MENU_X,MENU_Y,menu_width(),height,
+                     root ? &menu.first : &menu.parent_first,
+                     root ? menu.selection : menu.parent_selection);
+}
+
+static struct MenuLayout menu_layout(int height) {
+  struct MenuLayout parent = root_layout(height);
+  if (menu.page == MENU_ROOT) return parent;
+  int row = menu.parent_selection-(int)menu.parent_first;
+  int y = list_view_row(parent.list,row).y-MENU_PAD;
+  return page_layout(menu.page,parent.box.x+parent.box.w,y,menu_width(),height,&menu.first,menu.selection);
 }
 
 static int indicator_pitch(int w) {
@@ -513,31 +539,28 @@ static bool menu_item_enabled(int index) {
   if (index == MENU_SHOW_DESKTOP) return windows_desktop_available();
   return true;
 }
-void shell_draw_menu(int height) {
-  if (!menu.open) return;
-  struct MenuLayout layout = menu_layout(height);
+static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t first,int selection,const struct ScrollBarInput *scroll) {
   if (!layout.list.rows) return;
   linux_protect_retained_regions();
   struct ControlRect box = layout.box;
   int radius = (int)theme_drawing_spec(theme_drawing()).radius+4;
   theme_panel_surface(box.x-1,box.y-1,box.w+2,box.h+2,radius,LINE,MENU_SURFACE);
   for (int offset = 0; offset < layout.list.rows; ++offset) {
-    int index = (int)menu.first+offset;
-    int i = menu_item(index);
+    int index = (int)first+offset;
+    int i = page_item(page,index);
     struct ControlRect row = list_view_row(layout.list,offset);
-    bool selected = index == menu.selection;
+    bool selected = index == selection;
     bool enabled = menu_item_enabled(i);
     if (selected)
       rounded(row.x,row.y+2,row.w,row.h-4,7,enabled ? ACCENT : TINT);
     unsigned color = enabled ? (selected ? ON_ACCENT : INK) : DIM;
     int icon = 20;
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
-    enum Icon glyph = i == MENU_BACK ? IC_BACK : i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
+    enum Icon glyph = i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
     linux_icon(glyph,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
     int label_width = row.w-49;
     const char *title;
-    if (i == MENU_BACK) title = tr(menu_pages[menu.page].title);
-    else if (i >= MENU_GROUP_BASE) {
+    if (i >= MENU_GROUP_BASE) {
       title = tr(menu_pages[i-MENU_GROUP_BASE].title);
       label_width -= 24;
       linux_icon(IC_FORWARD,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
@@ -554,14 +577,26 @@ void shell_draw_menu(int height) {
     else if (i == MENU_EXIT_FULLSCREEN) title = tr(T_exit_fullscreen);
     else title = window_title(system_items[i].id);
     row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
-    if (i == MENU_BACK || i == MENU_SETTINGS || i == MENU_AGENT || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
+    if (i == MENU_SETTINGS || i == MENU_AGENT || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
       rect(row.x+8,row.y+row.h-1,row.w-16,1,LINE);
   }
-  scroll_bar_draw(layout.bar,&menu.scroll);
+  scroll_bar_draw(layout.bar,scroll);
+}
+void shell_draw_menu(int height) {
+  if (!menu.open) return;
+  struct MenuLayout root = root_layout(height);
+  bool child = menu.page != MENU_ROOT;
+  const struct ScrollBarInput idle = {0};
+  draw_menu_page(root,MENU_ROOT,child ? menu.parent_first : menu.first,
+                 child ? menu.parent_selection : menu.selection,child ? &idle : &menu.scroll);
+  if (child) {
+    struct MenuLayout layout = menu_layout(height);
+    draw_menu_page(layout,menu.page,menu.first,menu.selection,&menu.scroll);
+  }
 }
 static void change_menu_page(enum MenuPage page,int selection) {
   menu.page = page;
-  menu.first = 0;
+  menu.first = page == MENU_ROOT ? menu.parent_first : 0;
   menu.selection = selection;
   memset(&menu.scroll,0,sizeof menu.scroll);
   memset(&menu.press,0,sizeof menu.press);
@@ -572,10 +607,10 @@ static void select_menu(int index) {
   if (index < 0 || index >= menu_count()) { shell_menu_close(); return; }
   int row = index;
   index = menu_item(index);
-  if (index == MENU_BACK) { change_menu_page(MENU_ROOT,menu.parent_selection); return; }
   if (index >= MENU_GROUP_BASE) {
+    menu.parent_first = menu.first;
     menu.parent_selection = row;
-    change_menu_page((enum MenuPage)(index-MENU_GROUP_BASE),1);
+    change_menu_page((enum MenuPage)(index-MENU_GROUP_BASE),0);
     return;
   }
   if (!menu_item_enabled(index)) return;
@@ -597,8 +632,14 @@ static int menu_hit(struct MenuLayout layout,int x,int y) {
   return row < 0 ? -1 : (int)menu.first+row;
 }
 
+static void target_menu(int x,int y,int height) {
+  if (menu.page != MENU_ROOT && control_contains(root_layout(height).box,x,y))
+    change_menu_page(MENU_ROOT,menu.parent_selection);
+}
+
 bool shell_menu_tap(int x, int y, int height) {
   if (!menu.open) return false;
+  target_menu(x,y,height);
   struct MenuLayout layout = menu_layout(height);
   int index = menu_hit(layout,x,y);
   if (index >= 0 || !control_contains(layout.box,x,y)) select_menu(index);
@@ -608,6 +649,7 @@ bool shell_menu_tap(int x, int y, int height) {
 bool shell_menu_motion(int x,int y,bool down,int height) {
   if (!menu.open) return false;
   if (!down && !menu.press.active && !menu.scroll.dragging) return false;
+  if (!menu.press.active && !menu.scroll.dragging) target_menu(x,y,height);
   struct MenuLayout layout = menu_layout(height);
   uint64_t now = hal.millis();
   if (menu.scroll.dragging) {
@@ -656,6 +698,7 @@ bool shell_menu_motion(int x,int y,bool down,int height) {
 
 bool shell_menu_scroll(int x,int y,int lines,int height) {
   if (!menu.open) return false;
+  if (!menu.press.active && !menu.scroll.dragging) target_menu(x,y,height);
   struct MenuLayout layout = menu_layout(height);
   if (!menu.press.active && !menu.scroll.dragging && layout.bar.last && lines &&
       control_contains(layout.box,x,y)) {
@@ -669,11 +712,22 @@ bool shell_menu_scroll(int x,int y,int lines,int height) {
 
 bool shell_menu_hover(int x,int y,int height) {
   if (!menu.open) return false;
+  if (menu.press.active || menu.scroll.dragging) return true;
+  if (menu.page != MENU_ROOT) {
+    struct MenuLayout root = root_layout(height);
+    int row = list_view_hit(root.list,x,y);
+    if (row >= 0 && row+(int)menu.parent_first == menu.parent_selection) return true;
+    target_menu(x,y,height);
+  }
   struct MenuLayout layout = menu_layout(height);
   int row = menu_hit(layout,x,y);
   bool redraw = scroll_bar_hover(layout.bar,&menu.scroll,x,y,hal.millis());
   if (redraw || row != menu.selection) desktop_invalidate();
   menu.selection = row;
+  if (row >= 0 && menu.page == MENU_ROOT && menu_item(row) >= MENU_GROUP_BASE) {
+    select_menu(row);
+    menu.selection = -1;
+  }
   return true;
 }
 
@@ -1168,25 +1222,107 @@ static void settings_reveal_focus(void) {
   size_t offset = scroll_step(settings_offset,layout.bar.last,delta);
   if (offset != settings_offset) settings_scroll_to(offset);
 }
-void shell_settings_draw(enum WinId id,int w,int h) {
-  if (id == WIN_ABOUT) {
-    struct utsname info;
-    linux_icon(IC_MARK, 16, 13, 36, ACCENT, 0);
-    label(64, 15, "AgenticOS", INK, 2, w - 12);
-    label(64,44,AGENTICOS_RELEASE,DIM,1,w-12);
-    char line[120];
-    if (!uname(&info)) {
-      snprintf(line, sizeof line, "%.28s %.40s", info.sysname, info.release);
-      label(18, 67, line, INK, 1, w - 12);
+enum AboutAction { ABOUT_REPORT, ABOUT_UPDATE, ABOUT_OK, ABOUT_ACTIONS };
+static enum AboutAction about_focus=ABOUT_OK;
+
+void shell_about_open(void) { about_focus=ABOUT_OK; }
+static struct ControlRect about_button(enum AboutAction action,int w,int h) {
+  int width=w>=480 ? 126 : (w-52)/3;
+  int x=action==ABOUT_REPORT ? 14 : w-14-width-(action==ABOUT_UPDATE ? width+8 : 0);
+  return (struct ControlRect){x,h-48,width,34};
+}
+static void about_activate(enum AboutAction action) {
+  window_close(WIN_ABOUT);
+  if (action==ABOUT_REPORT) linux_open_panel(WIN_HARDWARE);
+  if (action==ABOUT_UPDATE) linux_open_panel(WIN_OTA);
+}
+void shell_about_tap(int x,int y,int w,int h) {
+  for (int i=0;i<ABOUT_ACTIONS;++i)
+    if (control_contains(about_button(i,w,h),x,y)) { about_activate(i); return; }
+}
+bool shell_about_key(unsigned key,bool down,bool reverse) {
+  switch (key) {
+  case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
+    if (down) {
+      int step=key==KEY_LEFT || (key==KEY_TAB && reverse) ? -1 : 1;
+      about_focus=(about_focus+ABOUT_ACTIONS+step)%ABOUT_ACTIONS;
+      desktop_invalidate();
     }
-    snprintf(line, sizeof line, "%s  ·  %llu MiB RAM", hal.arch,
-             (unsigned long long)(memory_pages(false) / 256));
-    label(18, 100, line, DIM, 1, w - 12);
-    const char *device = graphics_device();
-    snprintf(line, sizeof line, "%s", device ? device : tr(T_software_renderer));
-    label(18, 128, line, DIM, 1, w - 12);
-    return;
+    return true;
+  case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE: case KEY_ESCAPE:
+    if (down) about_activate(key==KEY_ESCAPE ? ABOUT_OK : about_focus);
+    return true;
+  default: return false;
   }
+}
+static void about_draw(int w,int h) {
+  struct utsname info={0};
+  char kernel[112],release[144],memory[48];
+  if (uname(&info)) snprintf(kernel,sizeof kernel,"—");
+  else snprintf(kernel,sizeof kernel,"%.38s %.68s",info.sysname,info.release);
+  uint64_t pages=memory_pages(false);
+  if (pages) snprintf(memory,sizeof memory,"%llu MiB RAM",(unsigned long long)(pages/256));
+  else snprintf(memory,sizeof memory,"—");
+
+  const char *architecture=hal.arch;
+  if (!strcmp(architecture,"aarch64") || !strcmp(architecture,"arm64")) architecture="ARM64";
+  struct DisplayInfo display=linux_display_info();
+  const char *device=display.device;
+  if (!device) device=tr(T_software_renderer);
+  const char *product_release=AGENTICOS_RELEASE;
+  const char *build=strstr(product_release," build ");
+  if (build) {
+    char version[48];
+    snprintf(version,sizeof version,"%.*s",(int)(build-product_release),product_release);
+    snprintf(release,sizeof release,tr(T_about_release),version,build+7);
+  } else snprintf(release,sizeof release,"%s",product_release);
+
+  int hero=h>=340 ? 134 : 98;
+  int mark_size=h>=340 ? 91 : 68;
+  int text_x=w>=480 ? 132 : 100;
+  int mark_y=(hero-mark_size)/2;
+  rounded(20,mark_y,mark_size,mark_size,19,TINT);
+  linux_icon(IC_MARK,25,mark_y+5,mark_size-10,ACCENT,0);
+  row_label_pixels(text_x,hero/2-39,w-text_x-15,46,"AgenticOS",INK,w>=480 ? 43 : 33,false);
+  int badge_w=text_width_pixels(release,14)+20;
+  if (badge_w>w-text_x-14) badge_w=w-text_x-14;
+  rounded(text_x,hero/2+10,badge_w,25,7,ROW_SURFACE);
+  row_label_pixels(text_x+9,hero/2+10,badge_w-17,25,release,INK,14,false);
+  rect(14,hero,w-28,1,LINE);
+
+  int top=hero+14,row=(h-top-81)/4;
+  if (row>39) row=39;
+  if (row<20) row=20;
+  control_card(14,top,w-28,4*row);
+  static const unsigned titles[]={T_about_kernel,T_about_arch,T_hw_memory,T_about_graphics};
+  static const enum Icon icons[]={IC_INFO,IC_SETTINGS,IC_USAGE,IC_COLORS};
+  const char *values[]={kernel,architecture,memory,device};
+  int label_w=(w-28)*2/5;
+  for (int i=0;i<4;++i) {
+    int y=top+i*row;
+    if (i) rect(24,y,w-48,1,LINE);
+    linux_icon(icons[i],25,y+(row-17)/2,17,ACCENT,0);
+    row_label_pixels(49,y,label_w-36,row,tr(titles[i]),INK,14,false);
+    int left=14+label_w, right=w-24;
+    int width=text_width_pixels(values[i],14);
+    int x=right-width>left ? right-width : left;
+    row_label_pixels(x,y,right-x,row,values[i],INK,14,false);
+  }
+  if (top+4*row+18<=h-51)
+    row_label_pixels(14,top+4*row+4,w-28,h-51-top-4*row-4,"© AgenticOS",DIM,12,true);
+
+  static const unsigned actions[]={T_about_system_report,T_ota_title,T_vault_confirm};
+  for (int i=0;i<ABOUT_ACTIONS;++i) {
+    struct ControlRect r=about_button(i,w,h);
+    bool primary=i==ABOUT_OK;
+    if (window_focus()==WIN_ABOUT && (int)about_focus==i) control_focus_outline(r);
+    control_face(r.x,r.y,r.w,r.h,primary);
+    row_label_pixels(r.x+5,r.y,r.w-10,r.h,tr(actions[i]),primary ? ON_ACCENT : INK,w>=480 ? 14 : 12,true);
+    control_hint(r,actions[i]);
+  }
+}
+void shell_settings_draw(enum WinId id,int w,int h) {
+  if (id==WIN_ABOUT) { about_draw(w,h); return; }
   if (port_entry) {
     control_detail_title(12,w-12,setting_title(port_entry),T_back);
     struct SettingsLayout layout = bmc_detail_layout(w,h);

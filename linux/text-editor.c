@@ -963,10 +963,8 @@ static int document_top(void) {
 }
 static int visible_rows(int h) {
   int bottom = h-42;
-  if (keyboard_visible()) {
-    int keyboard_top = windows_height()-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT-window_get(WIN_TEXT_EDITOR)->y-36;
-    if (keyboard_top < bottom) bottom = keyboard_top;
-  }
+  const struct Window *win=window_get(WIN_TEXT_EDITOR);
+  bottom=keyboard_content_height_for(win->x+2,win->y+36,win->w-4,bottom);
   int available = bottom-document_top();
   return available > STEP ? available/STEP : 1;
 }

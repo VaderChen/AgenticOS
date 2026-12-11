@@ -15,6 +15,7 @@ case "$model_id" in
     qwen4-35b-a3b) engine=$base/engine/strata ;;
     *) exit 2 ;;
 esac
+if [ -d "$base/polystrata" ]; then engine=$base/engine/strata-poly; fi
 engine_lib=$base/engine:$libs
 control=$base/control
 export PYTHONHOME="$control/python" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1

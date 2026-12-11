@@ -91,7 +91,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         .minimum(540, 358)
         .anchor(Center, None),
         b"settings" => panel(512, 468).anchor(Left(24), Some(12)),
-        b"about" => panel(340, 195).anchor(Left(24), Some(12)),
+        b"about" => inset(546, 412).minimum(392, 336).anchor(Center, None),
         b"battery" => panel(340, 225),
         b"voice" => panel(340, 365),
         b"language" => panel(340, 240),
@@ -108,17 +108,18 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"usage" => panel(456, 454),
         b"global-memory" => inset(576, 436).minimum(400, 308),
         b"account" => panel(440, 337),
-        b"display" => panel(562, 408),
+        b"display" => panel(780, 596).minimum(410, 368),
         b"mouse" => panel(440, 285),
         b"mouse-keys" => panel(444, 368),
         b"input" => inset(680, 426).minimum(410, 385).anchor(Center, Some(12)),
         b"startup-apps" => panel(446, 434),
         b"power-profile" => panel(460, 470),
         b"audio-devices" => panel(484, 390).minimum(320, 250),
-        b"clock" => panel(460, 506)
+        b"clock" => panel(684, 390)
             .minimum(342, 354)
             .anchor(Right(12), Some(12)),
         b"dock-settings" => dialog(398, 324),
+        b"widget-gallery" => inset(742, 486).minimum(448, 340).anchor(Center, None),
         b"reply-question" => inset(560, 430).minimum(420, 280).anchor(Center, None),
         b"video" => inset(760, 468).minimum(510, 430).anchor(Center, None),
         b"media" => inset(760, 488).minimum(510, 340).anchor(Center, None),
@@ -135,7 +136,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"color-meter" => dialog(430, 292).minimum(365, 268),
         b"git-status" => panel(640, 454).minimum(480, 378),
         b"print-center" => panel(580, 438).minimum(420, 310),
-        b"thread-options" => inset(440, 258).anchor(Center, Some(40)),
+        b"thread-options" => inset(440, 300).anchor(Center, Some(40)),
         b"file-picker" => inset(660, 450).minimum(496, 340).anchor(Center, None),
         b"file-transfers" => inset(520, 426).minimum(338, 258),
         b"app-review" => inset(672, 346).minimum(584, 342).anchor(Center, None),

@@ -39,7 +39,7 @@ done
 
 mkdir "$work/engine/webview"
 cp linux/theme.h linux/theme.def linux/theme-presets.def linux/theme-widgets.def "$work/engine/"
-cp linux/webview/service.c linux/webview/theme-style.h linux/webview/render-display.h linux/webview/protocol.h linux/webview/transport.h "$work/engine/webview/"
+cp linux/webview/service.c linux/webview/theme-style.h linux/webview/render-display.h linux/webview/protocol.h linux/webview/transport.h linux/webview/dma-frame.h "$work/engine/webview/"
 sh linux/webview/embed-controls.sh > "$work/engine/webview/style.h"
 awk '/context = webkit_web_context_new\(\);/ {
     print

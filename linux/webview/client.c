@@ -4,6 +4,7 @@
 #include "../graphics/pixels.h"
 #include "../surface.h"
 #include "protocol.h"
+#include "dma-frame.h"
 #include "../theme.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +34,10 @@ static uint64_t back_deadline;
 static uint32_t *last_runs;
 static unsigned last_run_words, last_run_capacity;
 static struct WebPacket header;
+static struct DmaFrame dma_frame;
+static int dma_fd = -1;
+static bool allow_dma, dma_requested, dma_refused, dma_active;
+static bool (*dma_import)(const struct DmaFrame *,int);
 static size_t offset;
 static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
 static bool game_request_ready;
@@ -95,6 +100,9 @@ static void reap_retiring(bool force) {
 }
 static void disconnect(void) {
   frame_damage = (struct WebPixelSpan){0};
+  if (dma_fd >= 0) close(dma_fd);
+  dma_fd = -1;
+  allow_dma = dma_requested = dma_refused = dma_active = false;
   if (channel >= 0) {
     close(channel);
     channel = -1;
@@ -245,6 +253,48 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
   }
   return true;
 }
+static char render_node_env[64];
+static gid_t nvidia_render_group;
+static void update_dma_mode(void) {
+  bool enable = dma_import && !dma_refused;
+  if (allow_dma && enable != dma_requested && command(WEB_DMA_MODE,enable,0,NULL))
+    dma_requested = enable;
+}
+void webview_set_dma_import(bool (*import)(const struct DmaFrame *,int)) {
+  if (dma_import == import) return;
+  dma_import = import;
+  dma_refused = false;
+  update_dma_mode();
+}
+bool webview_dma_extent(unsigned *w,unsigned *h) {
+  if (!dma_active) return false;
+  *w = frame_width;
+  *h = frame_height;
+  return true;
+}
+void webview_fallback_dma(void) {
+  dma_refused = true;
+  update_dma_mode();
+}
+void webview_set_render_node(const char *node) {
+  render_node_env[0] = 0;
+  nvidia_render_group = 0;
+  if (!node || strncmp(node,"/dev/dri/renderD",16) || !node[16] ||
+      node[16+strspn(node+16,"0123456789")] || strlen(node) >= 32) return;
+  snprintf(render_node_env,sizeof render_node_env,"AGENTICOS_WEBVIEW_RENDER_NODE=%s",node);
+  if (access("/opt/agenticos/nvidia-webview/version",R_OK)) return;
+  char sys[80], driver[128];
+  snprintf(sys,sizeof sys,"/sys/class/drm/%s/device/driver",node+9);
+  ssize_t length = readlink(sys,driver,sizeof driver-1);
+  if (length < 0 || length == sizeof driver-1) return;
+  driver[length] = '\0';
+  const char *base = strrchr(driver,'/');
+  struct stat ctrl;
+  if (base && !strcmp(base+1,"nvidia") && !lstat("/dev/nvidiactl",&ctrl) &&
+      S_ISCHR(ctrl.st_mode) && !ctrl.st_uid && (ctrl.st_mode & 0060) == 0060)
+    nvidia_render_group = ctrl.st_gid;
+}
+
 static void run(int socket) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || setsid() < 0 ||
       dup2(socket, 0) < 0 || dup2(socket, 1) < 0)
@@ -253,7 +303,8 @@ static void run(int socket) {
     close(socket);
   if (!geteuid()) {
     struct group *render = getgrnam("render");
-    gid_t group = render ? render->gr_gid : 65534;
+    /* 根據實體節點的群組授權，讓外層使用者命名空間能保留裝置存取。 */
+    gid_t group = nvidia_render_group ? nvidia_render_group : render ? render->gr_gid : 65534;
     if (setgroups(1, &group) || setgid(group) || setuid(65534))
       _exit(126);
   }
@@ -262,7 +313,7 @@ static void run(int socket) {
     _exit(126);
   char *const args[] = {"agenticos-webview-launch", NULL};
   char *const env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
-                       NULL};
+                       *render_node_env ? render_node_env : NULL, NULL};
   execve("/usr/local/libexec/agenticos-webview-launch", args, env);
   perror("啟動 WebView");
   _exit(127);
@@ -564,7 +615,7 @@ bool webview_poll_frame(void) {
         memory_pages(true) < (1024u * 1024u / 4u) || !launch())
       return false;
   }
-  if ((!ready || (attached && !front)) && hal.millis() - opened > 600000) {
+  if ((!ready || (attached && !front && !dma_active)) && hal.millis() - opened > 600000) {
     failure();
     return false;
   }
@@ -580,7 +631,9 @@ bool webview_poll_frame(void) {
     size_t have = reading_header ? offset : offset - sizeof header;
     ssize_t n;
     if (reading_header)
-      n = recv(channel, (uint8_t *)&header + have, sizeof header - have, MSG_DONTWAIT);
+      n = dma_recv_fd(channel,(uint8_t *)&header+have,sizeof header-have,MSG_DONTWAIT,&dma_fd);
+    else if (header.type == WEB_FRAME_FD)
+      n = recv(channel,(uint8_t *)&dma_frame+have,sizeof dma_frame-have,MSG_DONTWAIT);
     else if (header.type == WEB_GAME_REQUEST)
       n = recv(channel, game_input + have, header.bytes - have, MSG_DONTWAIT);
     else if (header.type == WEB_EDITOR_REQUEST)
@@ -599,6 +652,16 @@ bool webview_poll_frame(void) {
     }
     offset += (size_t)n;
     if (reading_header && offset == sizeof header) {
+      if (header.type == WEB_FRAME_FD) {
+        if (ready && allow_dma && attached && dma_fd >= 0 && header.bytes == sizeof dma_frame &&
+            web_size(header.x,header.y)) continue;
+        failure();
+        return false;
+      }
+      if (dma_fd >= 0) {
+        failure();
+        return false;
+      }
       if (header.type == WEB_READY && !header.bytes && !ready) {
         offset = 0;
         ready = true;
@@ -616,6 +679,7 @@ bool webview_poll_frame(void) {
         allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
         allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
         allow_theme = (header.x & WEB_THEME_SUPPORT) != 0;
+        allow_dma = (header.x & WEB_DMA_SUPPORT) != 0;
         if (allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
           return false;
         if (allow_theme && !command(WEB_THEME,web_theme,0,NULL)) return false;
@@ -624,6 +688,7 @@ bool webview_poll_frame(void) {
         if (features && !command(WEB_FEATURES, features,
                                  (features & WEB_DIRECT_LOAD) && !attached, NULL))
           return false;
+        update_dma_mode();
         if (attached && !load_page())
           return false;
         continue;
@@ -663,6 +728,32 @@ bool webview_poll_frame(void) {
       }
       decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
+      if (header.type == WEB_FRAME_FD) {
+        int fd = dma_fd;
+        dma_fd = -1;
+        offset = 0;
+        bool ok = dma_requested && dma_import && header.x == dma_frame.width && header.y == dma_frame.height &&
+                  dma_frame_valid(&dma_frame) && dma_import(&dma_frame,fd);
+        close(fd);
+        if (!ok) {
+          webview_fallback_dma();
+          return false;
+        }
+        if (!dma_active) fprintf(stderr,"WebView 畫格已由 Vulkan 匯入\n");
+        dma_active = true;
+        frame_width = header.x;
+        frame_height = header.y;
+        raw_base = false;
+        free(front);
+        front = NULL;
+        release_back();
+        free(last_runs);
+        last_runs = NULL;
+        last_run_words = last_run_capacity = 0;
+        if (!frames_visible) frame_ack_pending = true;
+        else if (!command(WEB_ACK,0,0,NULL)) return false;
+        return true;
+      }
       if (header.type == WEB_EDITOR_REQUEST) {
         if (memchr(editor_input,0,header.bytes)) { failure(); return false; }
         editor_input[header.bytes] = 0;
@@ -716,6 +807,8 @@ bool webview_poll_frame(void) {
           back_bytes = (size_t)frame_width * frame_height * sizeof *back;
         }
       }
+      if (dma_active) changed = true;
+      dma_active = false;
       if (changed) {
         frame_width = header.x;
         frame_height = header.y;

@@ -29,9 +29,15 @@ static uint64_t now(void) { return timestamp; }
 const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
+void wallpaper_video_yield_dma(bool webview) { (void)webview; }
 void app_document_poll(void) {}
 void app_document_reset(void) {}
 bool app_document_busy(void) { return false; }
+void app_document_daily_request(unsigned id,const char *request,bool weather) {
+  (void)id; (void)request; (void)weather;
+  assert(false);
+}
+bool linux_host_fullscreen_supported(void) { return false; }
 bool screen_guard_active(void) { return locked_screen; }
 bool power_waiting(void) { return false; }
 void app_document_request(unsigned id,const char *request) {
@@ -141,6 +147,16 @@ bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *p
   return true;
 }
 bool graphics_starting(void) { return gpu_pending; }
+bool graphics_supports_dma(void) { return false; }
+bool graphics_dma_active(void) { return false; }
+bool graphics_import_dma(const struct DmaFrame *frame,int fd) { (void)frame; (void)fd; return false; }
+void graphics_release_dma(void) {}
+bool linux_refresh_dma_layer(unsigned count) { (void)count; return false; }
+bool linux_image_blit_dma(int x,int y,int w,int h,unsigned sw,unsigned sh) {
+  (void)x; (void)y; (void)w; (void)h; (void)sw; (void)sh;
+  assert(false);
+  return false;
+}
 const char *graphics_device(void) { return gpu_online ? "測試 GPU" : NULL; }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v, unsigned n) {
   assert(gpu_online && !gpu_pending && w == 4 && h == 4 && n == 3 && v[0].color[0] == 0xff);

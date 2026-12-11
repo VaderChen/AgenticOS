@@ -49,6 +49,18 @@ static void key(unsigned scan) {
   linux_surface_key(scan,false);
 }
 
+static void tap_resource(int left,int right,enum ResourcePage page) {
+  assert(has_resource_tab(page));
+  if (overview_page()) {
+    for (int i=0;i<RESOURCE_END && resources.choice!=page;++i) key(KEY_TAB);
+    assert(resources.choice==page);
+    key(KEY_ENTER);
+  } else {
+    struct ControlRect tab=resource_button(left,resource_tabs(right-left),page);
+    tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  }
+}
+
 static void press(unsigned scan) {
   on_key(scan,true);
   on_key(scan,false);
@@ -130,8 +142,10 @@ static void verify_tree_projection(int left,int right) {
   fixture_process(45,46,20,10,"cycle a");
   fixture_process(46,45,20,10,"cycle b");
   process_view_end();
-  struct ControlRect toggle = tree_button(left,right);
+  struct ControlRect toggle=process_filter_button(left,right);
   tap(toggle.x+8,toggle.y+12);
+  struct ControlRect item=process_filter_row(process_filter_popup(left,right),PROCESS_FILTERS);
+  tap(item.x+8,item.y+12);
   assert(tree.enabled && visible_processes() == current.count);
   assert(tree.rows[tree_row_for(7)].depth == 2 && tree.rows[tree_row_for(9)].depth == 3);
   assert(tree.rows[tree_row_for(11)].depth == 0 && tree.rows[tree_row_for(12)].depth == 0);
@@ -302,8 +316,7 @@ static void verify_narrow_threads(int left) {
         fprintf(stderr,"語言 %u 的分頁「%s」需要 %d px，目前 %d px\n",language,tr(name),text_width(tr(name))+10,button.w);
       assert(text_width(tr(name))+10 <= button.w);
     }
-    struct ControlRect tab = resource_button(left,tabs,RESOURCE_THREADS);
-    tap(tab.x+tab.w/2,tab.y+tab.h/2);
+    tap_resource(left,right,RESOURCE_THREADS);
     assert(resources.page == RESOURCE_THREADS);
   }
   desktop_set_language(1);
@@ -321,9 +334,7 @@ static void verify_threads(int left,int right) {
     assert(!pthread_create(&pool[i],NULL,worker,&index[i]));
   }
   rendezvous();
-  struct ResourceTabs tabs = resource_tabs(right-left);
-  struct ControlRect tab = resource_button(left,tabs,RESOURCE_THREADS);
-  tap(tab.x+18,tab.y+15);
+  tap_resource(left,right,RESOURCE_THREADS);
   assert(resources.page == RESOURCE_THREADS && process_view_resources_pending());
   finish();
   assert(resources.count == THREAD_COUNT+1 && !resources.notice);
@@ -372,8 +383,7 @@ static void verify_threads(int left,int right) {
   assert(resources.page == RESOURCE_THREADS && resources.selected < resources.count &&
          resources.rows[resources.selected].id == tids[0]);
 
-  struct ControlRect runtime = resource_button(left,tabs,RESOURCE_RUNTIME);
-  tap(runtime.x+8,runtime.y+8);
+  tap_resource(left,right,RESOURCE_RUNTIME);
   finish();
   assert(resources.page == RESOURCE_RUNTIME && !resources.thread && !resources.notice);
   bool files_limit = false;
@@ -518,8 +528,7 @@ static void verify_memory(int left,int right) {
   for (size_t offset = 0; offset < ALLOCATION; offset += (size_t)page_size) pages[offset] = 1;
 
   assert(resources.memory);
-  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_MEMORY);
-  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  tap_resource(left,right,RESOURCE_MEMORY);
   assert(resources.page == RESOURCE_MEMORY && process_view_resources_pending() && !resources.count);
   finish();
   assert(!resources.notice && resources.count == MEMORY_FIELDS-MEMORY_DETAILS && !resources.rows);
@@ -573,7 +582,7 @@ static void verify_memory(int left,int right) {
   assert(resources.page == RESOURCE_MEMORY);
   finish();
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid() && !resources.breakdown.present);
+  assert(overview_page() && detail_pid == (unsigned)getpid() && !resources.breakdown.present);
 }
 
 static void verify_deleted_files(const char *fixture,int left,int right) {
@@ -595,8 +604,7 @@ static void verify_deleted_files(const char *fixture,int left,int right) {
   assert(!fstat(handles[0],&allocated_info) && !fstat(sparse,&sparse_info));
   assert(allocated_info.st_blocks > 0 && sparse_info.st_blocks == 0);
 
-  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_DELETED_FILES);
-  tap(tab.x+18,tab.y+15);
+  tap_resource(left,right,RESOURCE_DELETED_FILES);
   assert(resources.page == RESOURCE_DELETED_FILES && process_view_resources_pending());
   finish();
   assert(resources.count == 20 && !resources.notice && resources.deleted.files == 2);
@@ -646,8 +654,7 @@ static void verify_deleted_files(const char *fixture,int left,int right) {
 
 static void verify_gpu(int left,int right) {
   assert(resources.gpu);
-  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_GPU);
-  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  tap_resource(left,right,RESOURCE_GPU);
   assert(resources.page == RESOURCE_GPU && process_view_resources_pending());
   finish();
   assert(!resources.count && !resources.notice && resources.ended);
@@ -700,15 +707,13 @@ static void verify_gpu(int left,int right) {
   finish();
   assert(resources.ended && !resources.notice && !resources.count);
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid());
+  assert(overview_page() && detail_pid == (unsigned)getpid());
   puts("程序 GPU 的背景查詢、裝置與引擎資料、未知值、複製及重新整理通過。");
 }
 
 static void verify_activity_counters(int left,int right) {
   assert(resources.activity && detail_pid == (unsigned)getpid());
-  struct ResourceTabs tabs = resource_tabs(right-left);
-  struct ControlRect tab = resource_button(left,tabs,RESOURCE_ACTIVITY);
-  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  tap_resource(left,right,RESOURCE_ACTIVITY);
   assert(resources.page == RESOURCE_ACTIVITY && process_view_resources_pending());
   finish();
   assert(resources.ended && resources.count == ACTIVITY_FIELDS && resources.counters.received_status);
@@ -740,8 +745,7 @@ static void verify_control_groups(int left,int right) {
     assert(access("/proc/self/cgroup",R_OK) != 0);
     return;
   }
-  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_CGROUPS);
-  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  tap_resource(left,right,RESOURCE_CGROUPS);
   assert(resources.page == RESOURCE_CGROUPS && process_view_resources_pending());
   finish();
   assert(resources.ended && resources.count >= 4);
@@ -769,8 +773,7 @@ static void verify_control_groups(int left,int right) {
 
 static void verify_identity(int left,int right) {
   assert(resources.identity);
-  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_IDENTITY);
-  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  tap_resource(left,right,RESOURCE_IDENTITY);
   assert(resources.page == RESOURCE_IDENTITY && process_view_resources_pending() && !process_view_copy_text());
   finish();
   assert(identity_visible() && !resources.notice);
@@ -1035,8 +1038,7 @@ int main(int argc,char **argv) {
   verify_control_groups(left,right);
   verify_deleted_files(argv[1],left,right);
   verify_gpu(left,right);
-  struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
-  tap(files.x+18,files.y+15);
+  tap_resource(left,right,RESOURCE_FILES);
   assert(resources.page == RESOURCE_FILES && process_view_resources_pending());
   finish();
   assert(resources.count >= 40 && !resources.notice);
@@ -1071,7 +1073,7 @@ int main(int argc,char **argv) {
   finish();
   assert(resources.count >= 40 && !resources.notice);
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid());
+  assert(overview_page() && detail_pid == (unsigned)getpid());
   key(KEY_ESCAPE);
   assert(!detail_pid && visible_processes() == 1 && *filter.text);
   key(KEY_ESCAPE);

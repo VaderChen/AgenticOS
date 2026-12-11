@@ -78,6 +78,7 @@ while read -r component version package_arch; do
       if [ "$arch" = x86_64 ]; then
         put linux/installer/local-ai-strata usr/local/sbin/agenticos-strata 755
         put linux/installer/local-ai-strata-model.py usr/local/libexec/local-ai-strata-model.py 644
+        put linux/installer/local-ai-strata-dedup.py usr/local/libexec/local-ai-strata-dedup.py 644
         put linux/installer/local-ai-install-strata usr/local/libexec/local-ai-install-strata 755
         put linux/installer/local-ai-strata-http.py usr/local/libexec/local-ai-strata-http.py 644
         put linux/installer/local-ai-strata-run usr/local/libexec/local-ai-strata-run 755
@@ -122,7 +123,11 @@ while read -r component version package_arch; do
     voice) unpack Voice opt/agenticos/voice ;;
     media)
       deps="$media_apk_dependencies"
-      put "$a/agenticos-media" usr/local/libexec/agenticos-media 755 ;;
+      put "$a/agenticos-media" usr/local/libexec/agenticos-media 755
+      put "$a/agenticos-wallpaper-vaapi" usr/local/libexec/agenticos-wallpaper-vaapi 755
+      if [ "$arch" = x86_64 ]; then
+        put linux/media/wallpaper-nvidia usr/local/libexec/agenticos-wallpaper-nvidia 755
+      fi ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
       deps="$webview_apk_dependencies"
       test -x "$root/var/lib/agenticos-dev/webview-vm/host/usr/bin/slirp4netns" || {
@@ -131,7 +136,8 @@ while read -r component version package_arch; do
       image="$root/var/lib/agenticos-dev/webview-vm/web.ext4"
       normalize_browser_image "$image"
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"
-      put "$work/native/agenticos-webview" opt/agenticos/webkit/agenticos-webview 755 ;;
+      put "$work/native/agenticos-webview" opt/agenticos/webkit/agenticos-webview 755
+      ln "$root/opt/agenticos/webkit/agenticos-webview" "${image%/*}/agenticos-webview-native" ;;
     chrome) unpack Chrome var/lib/agenticos-dev/browser
       grep -qx '9p2000.L' "$root/var/lib/agenticos-dev/browser/profile-9p" || {
         echo 'Chrome 套件須包含支援共用設定檔的客體。' >&2; exit 1;

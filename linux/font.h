@@ -14,6 +14,7 @@ int linux_font_size(unsigned cp, int pixels);
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style);
 void linux_blend(int x,int y,unsigned rgb,uint8_t alpha);
 bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch);
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch);
 void linux_blend_bitmap_pixels(uint32_t *pixels,const uint8_t *alpha,unsigned w,unsigned h,
                                unsigned stride,unsigned pitch,uint32_t solid);
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count);

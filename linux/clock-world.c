@@ -1,6 +1,9 @@
 #define _GNU_SOURCE
 #include "clock-world.h"
+#include "clock-zone.h"
+#include <stdlib.h>
 #include "collection.h"
+#include "clock-ui.h"
 #include "input-text.h"
 #include "monitor-view.h"
 #include "strings.h"
@@ -222,20 +225,24 @@ void clock_world_tick(bool visible) {
 }
 
 static struct ListView list(int w,int h) {
-  struct ListView rows = list_view((struct ControlRect){12,ROW_Y,w-36,h-ROW_Y-28},ROW_HEIGHT);
+  int y=view.finding ? ROW_Y : 101;
+  int row_height=(h-y-10)/4;
+  if (row_height<54) row_height=54;
+  if (row_height>78) row_height=78;
+  struct ListView rows=list_view((struct ControlRect){12,y,w-28,h-y-10},view.finding ? ROW_HEIGHT : row_height);
   size_t last = scroll_last(view.rows.count,(size_t)rows.rows);
   if (view.top > last) view.top = last;
   return rows;
 }
 static struct ScrollBar bar(int w,struct ListView rows) {
-  return scroll_bar((struct ControlRect){w-22,ROW_Y,18,rows.area.h},
+  return scroll_bar((struct ControlRect){w-17,rows.area.y,15,rows.area.h},
                     view.rows.count,(size_t)rows.rows,view.top);
 }
-static struct ControlRect action_box(int w) { return control_quick_button(w-52,96); }
+static struct ControlRect action_box(int w) { return view.finding ? control_quick_button(w-52,96) : clock_add_box(w,T_world_clock_add); }
 static struct ControlRect back_box(void) { return control_quick_button(12,96); }
 static struct ControlRect search_box(int w) { return (struct ControlRect){58,96,w-116,36}; }
 static struct ControlRect row_button(struct ControlRect row) {
-  return (struct ControlRect){row.x+row.w-40,row.y+6,34,36};
+  return (struct ControlRect){row.x+row.w-48,row.y+(row.h-36)/2,34,36};
 }
 static bool busy(void) {
   return view.dirty || (view.finding && strcmp(view.query,view.observed)) ||
@@ -245,10 +252,12 @@ static bool retry_list(void) { return !view.finding && view.error == T_world_clo
 
 void clock_world_draw(int w,int h) {
   struct ControlRect action = action_box(w);
-  if (view.focus == TOOLBAR && window_focus() == WIN_TIME) control_focus_outline(action);
-  control_icon_action(action,view.finding ? IC_SEARCH : retry_list() ? IC_RELOAD : IC_ADD,
-                      view.finding ? T_files_search : retry_list() ? T_notification_retry : T_world_clock_add,
-                      !view.finding);
+  if (!view.finding && !retry_list()) clock_add_action(action,T_world_clock_add,view.focus==TOOLBAR);
+  else {
+    if (view.focus==TOOLBAR && window_focus()==WIN_TIME) control_focus_outline(action);
+    control_icon_action(action,view.finding ? IC_SEARCH : IC_RELOAD,
+                        view.finding ? T_files_search : T_notification_retry,!view.finding);
+  }
   if (view.finding) {
     control_icon_action(back_box(),IC_BACK,T_back,false);
     struct ControlRect box = search_box(w);
@@ -269,16 +278,38 @@ void clock_world_draw(int w,int h) {
     struct ControlRect row = list_view_row(rows,i);
     const struct ClockRow *clock = &view.rows.items[index];
     struct ControlRect button = row_button(row);
-    list_view_row_draw(row,view.focus == CLOCK_ROWS && view.selected == index,true);
-    int title_end = view.finding ? button.x-8 : button.x-74;
-    label(row.x+9,row.y+7,clock->name,INK,1,title_end);
+    bool selected=view.focus==CLOCK_ROWS && view.selected==index;
     if (view.finding) {
+      list_view_row_draw(row,selected,true);
+      label(row.x+9,row.y+7,clock->name,INK,1,button.x-8);
       label(row.x+9,row.y+27,clock->zone,DIM,1,button.x-8);
     } else {
-      char detail[40];
-      snprintf(detail,sizeof detail,"%s  UTC%s",clock->date,clock->offset);
-      label(row.x+9,row.y+27,detail,DIM,1,button.x-9);
-      row_label(button.x-72,row.y+3,67,24,clock->time,INK,1,true);
+      if (selected) rounded(row.x-2,row.y,row.w+4,row.h-3,13,ACCENT);
+      clock_card(row.x,row.y+2,row.w,row.h-7);
+      int x=row.x+14, width=button.x-x-68;
+      row_label_pixels(x,row.y+(row.h-50)/2,width,25,clock->name,INK,19,false);
+      char badge[20], detail[120];
+      snprintf(badge,sizeof badge,"UTC%s",clock->offset);
+      snprintf(detail,sizeof detail,"%s",clock->date);
+      time_t now=time(NULL);
+      struct tm local;
+      int hour,minute;
+      if (!strcmp(clock->zone,clock_zone_local_id())) {
+        snprintf(detail,sizeof detail,"%s · %s",clock->date,tr(T_clock_local));
+      } else if (localtime_r(&now,&local) && sscanf(clock->offset+1,"%2d:%2d",&hour,&minute)==2) {
+        int delta=(clock->offset[0]=='-' ? -1 : 1)*(hour*60+minute)-(int)(local.tm_gmtoff/60);
+        snprintf(detail,sizeof detail,"%s · %s %c%02d:%02d",clock->date,tr(T_clock_difference),
+                 delta<0 ? '-' : '+',abs(delta)/60,abs(delta)%60);
+      }
+      int bw=text_width_pixels(badge,12)+12, dw=text_width_pixels(detail,13);
+      if (dw+bw+9>width) { snprintf(detail,sizeof detail,"%s",clock->date); dw=text_width_pixels(detail,13); }
+      row_label_pixels(x,row.y+(row.h-50)/2+28,width,21,detail,DIM,13,false);
+      if (dw+bw+7<=width) {
+        rounded(x+dw+7,row.y+(row.h-50)/2+29,bw,19,5,NAV);
+        row_label_pixels(x+dw+7,row.y+(row.h-50)/2+29,bw,19,badge,DIM,12,true);
+      }
+      row_label_pixels(button.x-72,row.y,68,row.h-4,clock->time,INK,23,true);
+      control_face(button.x,button.y,button.w,button.h,false);
     }
     if (!busy()) {
       linux_icon(view.finding ? IC_ADD : IC_DELETE,button.x+7,button.y+8,20,DIM,0);
@@ -378,4 +409,10 @@ bool clock_world_motion(int y,bool down,int w,int h) {
   if (!view.scroll.dragging) return false;
   if (scroll_bar_motion(bar(w,list(w,h)),&view.scroll,y,down,hal.millis(),&view.top)) desktop_invalidate();
   return true;
+}
+
+const char *clock_world_widget_row(unsigned index,const char **time) {
+  if (view.finding || index>=view.rows.count) return NULL;
+  *time=view.rows.items[index].time;
+  return view.rows.items[index].name;
 }

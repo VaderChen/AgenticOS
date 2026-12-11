@@ -33,6 +33,10 @@ fn widgets() -> impl Iterator<Item = &'static str> {
 }
 
 fn default_widgets() -> u32 {
+    (1u32 << widgets().take_while(|id| *id != "mute").count()) - 1
+}
+
+fn all_widgets() -> u32 {
     (1u32 << widgets().count()) - 1
 }
 
@@ -71,7 +75,7 @@ impl Default for Profile {
 
 impl Profile {
     fn load(path: &Path) -> Result<Self> {
-        let Some(body) = layout_storage::load(path, 256)? else {
+        let Some(body) = layout_storage::load(path, 384)? else {
             return Ok(Self::default());
         };
         let mut fields = std::str::from_utf8(&body)?
@@ -97,7 +101,7 @@ impl Profile {
             .transpose()?
             .unwrap_or_default();
         ensure!(
-            effects <= 7 && widgets <= default_widgets() && fields.next().is_none(),
+            effects <= 7 && widgets <= all_widgets() && fields.next().is_none(),
             "主題配置欄位無效"
         );
         Ok(Self {

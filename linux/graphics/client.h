@@ -5,6 +5,10 @@
 /* 啟動選定順序中的工作程序，回覆由桌面事件迴圈接收。所有時間使用單調時鐘。 */
 bool graphics_start(unsigned source_w, unsigned source_h, unsigned panel_w,
                     unsigned panel_h, uint64_t now_ms);
+/* 使用 sysfs 格式的 PCI 位址。空值略過該候選。 */
+void graphics_gpu_preference(const char *selected, const char *display);
+void graphics_restart(uint64_t now_ms);
+bool graphics_gpu_fallback(void);
 enum GraphicsRetry { GFX_RETRY_UNAVAILABLE, GFX_RETRY_STARTED, GFX_RETRY_STARTING, GFX_RETRY_ACTIVE };
 enum GraphicsRetry graphics_retry(uint64_t now_ms);
 bool graphics_can_retry(void);
@@ -20,15 +24,37 @@ enum GraphicsState { GFX_STATE_SOFTWARE, GFX_STATE_STARTING, GFX_STATE_RETRY, GF
 enum GraphicsState graphics_state(void);
 enum GraphicsDeviceKind graphics_device_kind(void);
 bool graphics_supports_tiles(void);
+struct DmaFrame;
+struct VideoFrame;
+struct VideoMemory;
+bool graphics_supports_dma(void);
+bool graphics_supports_video(void);
+bool graphics_supports_video_effects(void);
+bool graphics_supports_wallpaper_upload(void);
+bool graphics_supports_wallpaper_share(void);
+bool graphics_share_wallpaper(unsigned w,unsigned h,unsigned ticket);
+bool graphics_upload_wallpaper(const uint32_t *pixels,unsigned w,unsigned h,unsigned first,unsigned length);
+bool graphics_set_video_effects(const struct GraphicsVideoEffect *,unsigned,const uint32_t *,unsigned,unsigned);
+bool graphics_import_video(const struct VideoFrame *,int fd);
+int graphics_allocate_video(struct VideoMemory *);
+bool graphics_supports_scanout(void);
+int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *);
+void graphics_scanout_release(void);
+bool graphics_import_dma(const struct DmaFrame *,int fd);
+bool graphics_dma_active(void);
+void graphics_release_dma(void);
 bool graphics_supports_packed_output(void);
 bool graphics_supports_color_filters(void);
 bool graphics_supports_warmth(void);
 bool graphics_supports_voice_ribbon(void);
 bool graphics_supports_theme_effects(void);
-const uint32_t *graphics_theme_wallpaper(unsigned style,unsigned phase,unsigned ground,
+struct Region;
+const uint32_t *graphics_theme_wallpaper(unsigned w,unsigned h,unsigned style,unsigned phase,unsigned ground,
                                          unsigned horizon,unsigned light);
 const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
                                         unsigned tint,uint8_t opacity);
+const uint32_t *graphics_theme_glass(const uint32_t *samples,unsigned cols,unsigned rows,
+                                    struct Region area,unsigned tint,uint8_t opacity,bool refract);
 const uint32_t *graphics_theme_shadow(unsigned radius);
 struct GraphicsTransfer { uint64_t requests, input_bytes, output_bytes; };
 struct GraphicsTransfer graphics_transfer_totals(void);
@@ -41,10 +67,13 @@ const uint32_t *graphics_frame(const struct FrameSpec *frame,
                                const struct LayerRow *rows, bool compact_orb);
 /* 輸入與輸出使用同一面板格式，支援低 24 位元為 RGB888 或 BGR888 的 32 位元像素。
    輸入的高 8 位元不參與取色。列距以位元組計，輸出指標有效至下次提交。 */
-const uint32_t *graphics_scale_rgb32(const void *source, size_t stride, unsigned sw, unsigned sh,
+const uint32_t *graphics_scale_panel(const void *source, size_t stride, unsigned pixel_bytes, unsigned sw, unsigned sh,
                                      unsigned dw, unsigned dh, struct PixelFormat format);
 /* 回呼直接填寫共享輸入。容量不足時傳回零，由桌面沿用面板補畫。 */
 typedef unsigned (*GraphicsEdgeWriter)(const struct FrameSpec *, struct GraphicsEdgePatch *, unsigned);
+bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uint32_t *source,
+                           const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges);
+const uint32_t *graphics_frame_dma(const struct FrameSpec *,const uint32_t *,GraphicsEdgeWriter,bool *);
 const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
                                      const uint32_t *layer, const struct LayerRow *,
                                      GraphicsEdgeWriter, bool *applied);

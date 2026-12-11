@@ -24,7 +24,8 @@ enum ThemeWidget {
 #undef AOS_WIDGET
   THEME_WIDGET_COUNT
 };
-enum { THEME_WIDGETS_DEFAULT = (1u << THEME_WIDGET_COUNT)-1 };
+enum { THEME_WIDGETS_DEFAULT = (1u << THEME_WIDGET_MUTE)-1,
+       THEME_WIDGETS_ALL = (1u << THEME_WIDGET_COUNT)-1 };
 bool theme_widget(enum ThemeWidget widget);
 enum {
 #ifdef AGENTICOS_LINUX

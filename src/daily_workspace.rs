@@ -159,3 +159,138 @@ pub fn run(is_weather: bool) -> Result<()> {
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }
+
+fn widget_field(value: &str, max_bytes: usize) -> String {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end]
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+pub fn widget_snapshot(date: &str, locale: &str, recent: &str) -> Result<()> {
+    let dir = data_dir()?;
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")?.to_string();
+    let today = chrono::Local::now();
+    let today_date = today.format("%Y-%m-%d").to_string();
+    let now = today.format("%H:%M").to_string();
+    let mut events: Vec<Event> = load(&dir.join("calendar.json")).unwrap_or_default();
+    events.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
+    let mut output = io::stdout().lock();
+    writeln!(output, "recent\t{}", widget_field(recent, 220))?;
+    if let Some(event) = events
+        .iter()
+        .find(|event| event.date == today_date && (event.time.is_empty() || event.time >= now))
+    {
+        writeln!(
+            output,
+            "next\t{}  {}",
+            widget_field(&event.time, 5),
+            widget_field(&event.title, 180)
+        )?;
+    }
+    for event in events.iter().filter(|event| event.date == date).take(5) {
+        writeln!(
+            output,
+            "event\t{}\t{}",
+            widget_field(&event.time, 5),
+            widget_field(&event.title, 180)
+        )?;
+    }
+    output.flush()?;
+    if !locale.is_empty() {
+        let cache = weather(&dir, &json!({"op":"forecast","locale":locale}))
+            .ok()
+            .or_else(|| {
+                load::<Option<Value>>(&dir.join("weather-cache.json"))
+                    .ok()
+                    .flatten()
+            });
+        if let Some(cache) = cache {
+            let data = &cache["data"];
+            if let Some(temp) = data["current"]["temperature_2m"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+            {
+                let city = data["place"]["name"].as_str().unwrap_or_default();
+                let aqi = data["aqi"]["us_aqi"].as_i64().unwrap_or(-1);
+                let code = data["current"]["weather_code"].as_i64().unwrap_or(-1);
+                let updated = cache["updated"].as_i64().unwrap_or(0);
+                writeln!(
+                    output,
+                    "weather\t{temp:.0}\t{aqi}\t{code}\t{updated}\t{}",
+                    widget_field(city, 150)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn widget_exchange_rate() -> Result<()> {
+    use std::time::Duration;
+
+    let dir = data_dir()?;
+    let path = dir.join("widget-usd-twd.json");
+    let cached = load::<Option<Value>>(&path).unwrap_or_default();
+    let now = Utc::now().timestamp();
+    let fresh = cached
+        .as_ref()
+        .and_then(|v| v["updated"].as_i64())
+        .is_some_and(|at| (0..3600).contains(&(now.saturating_sub(at))));
+    let result = if fresh {
+        cached
+    } else {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        let received = agent
+            .get("https://api.frankfurter.dev/v2/rate/USD/TWD")
+            .call()
+            .ok()
+            .and_then(|mut response| {
+                let mut body = Vec::new();
+                response
+                    .body_mut()
+                    .as_reader()
+                    .take(4097)
+                    .read_to_end(&mut body)
+                    .ok()?;
+                if body.len() > 4096 {
+                    return None;
+                }
+                serde_json::from_slice::<Value>(&body).ok()
+            })
+            .filter(|v| {
+                v["base"] == "USD"
+                    && v["quote"] == "TWD"
+                    && v["rate"]
+                        .as_f64()
+                        .is_some_and(|rate| rate.is_finite() && rate > 0.0)
+                    && v["date"]
+                        .as_str()
+                        .is_some_and(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
+            })
+            .map(|data| json!({"data":data,"updated":now}));
+        if let Some(value) = &received {
+            let _ = save(&path, value);
+        }
+        received.or(cached)
+    };
+    if let Some(result) = result {
+        if let (Some(rate), Some(date)) = (
+            result["data"]["rate"].as_f64(),
+            result["data"]["date"].as_str(),
+        ) {
+            if rate.is_finite() && rate > 0.0 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+            {
+                println!("rate\t{rate:.8}\t{date}");
+            }
+        }
+    }
+    Ok(())
+}

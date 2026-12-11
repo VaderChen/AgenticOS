@@ -17,6 +17,7 @@ void rect(int x, int y, int w, int h, unsigned color) {
             pixels[j * W + i] = color;
 }
 #ifdef AGENTICOS_LINUX
+bool linux_host_fullscreen_supported(void) { return false; }
 void linux_blend(int x, int y, unsigned fg, uint8_t a) {
     if (x < 0 || y < 0 || x >= W || y >= H)
         return;
@@ -28,6 +29,9 @@ void linux_blend(int x, int y, unsigned fg, uint8_t a) {
 bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
   (void)x; (void)y; (void)rgb; (void)alpha; (void)w; (void)h; (void)pitch;
   return false;
+}
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+  return linux_try_blend_bitmap(x,y,rgb,alpha,w,h,pitch);
 }
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);

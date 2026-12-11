@@ -10,6 +10,7 @@ layout(constant_id=4) const uint firstBlue=0u;
 layout(constant_id=5) const uint firstAlpha=0u;
 layout(std430, binding=0) readonly buffer Source { uint input_pixels[]; };
 layout(std430, binding=1) buffer Target { uint output_pixels[]; };
+layout(std430, binding=2) readonly buffer ExternalLayer { uint external_pixels[]; };
 layout(push_constant) uniform Frame {
     uint sw, sh, dw, dh;
     uint rotation, red, green, blue;
@@ -29,14 +30,23 @@ uint sourceAt(uvec2 q) {
     uvec2 local=q-f.core.xy;
     return input_pixels[f.grid.x+local.y*f.core.z+local.x];
 }
+uint videoEffectColor(uint p) {
+    if ((f.grid.y & 0x40000000u) == 0u) return p & 0xffffffu;
+    uint index = p & 0xffffffu;
+    if ((p >> 24u) == 254u && index < f.layer_pixels) return external_pixels[index];
+    uint limit = (f.layer_rgba & 128u) != 0u ? f.x : f.grid.y & 0x3fffffffu;
+    if ((p >> 24u) == 252u && index < limit) return external_pixels[f.layer_pixels+index];
+    return p & 0xffffffu;
+}
 uint surface(uvec2 q) {
     uint p=sourceAt(q);
+    if ((f.grid.y & 0x40000000u) != 0u) return videoEffectColor(p);
     if((p>>24)==254u) {
         // 舊畫格的起點為零。低於起點的索引相減後超出圖層長度。
         uint index=(p&0xffffffu)-((f.layer_rgba>>24u)<<16u);
         if(index<f.layer_pixels) {
             uint base=f.core.z==0u?f.sw*f.sh:f.core.z*f.core.w;
-            p=input_pixels[f.grid.x+base+index];
+            p=(f.grid.y&0x80000000u)!=0u ? external_pixels[index] : input_pixels[f.grid.x+base+index];
             if((f.layer_rgba&1u)!=0u)p=((p&255u)<<16u)|(p&0xff00u)|((p>>16u)&255u);
         }
     }
@@ -258,7 +268,64 @@ void composeScaled(uvec2 tile, vec2 footprint) {
     output_pixels[f.grid.w+tile.y*f.w+tile.x]=mixPanel(fract(pos), quadColors[y0+a.x], quadColors[y0+b.x],
                                                        quadColors[y1+a.x], quadColors[y1+b.x]);
 }
+shared uint glassSamples[9];
+int glass_coord(int pixel,int span) {
+    if (f.orb_tick == 0u) return pixel;
+    return clamp(pixel + clamp(10-pixel,0,10)/3 - clamp(pixel-span+11,0,10)/3,0,span-1);
+}
+uint glass_color(uvec3 rgb) {
+    return (rgb.r<<16u)|(rgb.g<<8u)|rgb.b;
+}
+uvec3 glass_mix(uvec3 a,uvec3 b,uint weight) {
+    return (a*(255u-weight)+b*weight+127u)/255u;
+}
+void composeGlass() {
+    ivec2 size = ivec2(f.w,f.h);
+    ivec2 base = ivec2(gl_WorkGroupID.xy)*8;
+    ivec2 last = min(base+7,size-1);
+    ivec2 firstGrid = ivec2(glass_coord(base.x,size.x),glass_coord(base.y,size.y))/8;
+    ivec2 gridShape = ivec2(glass_coord(last.x,size.x),glass_coord(last.y,size.y))/8-firstGrid+2;
+    int lane = int(gl_LocalInvocationIndex);
+    // 同一工作組共用 3×3 濾波後的格點。折射跨格時最多取三列與三欄。
+    if (lane < gridShape.x*gridShape.y) {
+        uvec2 q = uvec2(firstGrid+ivec2(lane%gridShape.x,lane/gridShape.x));
+        uvec3 sum = uvec3(0u);
+        for (uint dy=0u; dy<3u; ++dy)
+            for (uint dx=0u; dx<3u; ++dx)
+                sum += channels(videoEffectColor(sourceAt(q+uvec2(dx,dy))));
+        glassSamples[lane] = glass_color(themeBackdropTint(sum,channels(f.orb_left),f.orb_level));
+    }
+    barrier();
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,size))) return;
+    ivec2 samplePoint = ivec2(glass_coord(p.x,size.x),glass_coord(p.y,size.y));
+    ivec2 grid = samplePoint/8-firstGrid;
+    uvec2 weight = uvec2(samplePoint%8)*32u;
+    int index = grid.y*gridShape.x+grid.x;
+    uvec3 top = glass_mix(channels(glassSamples[index]),channels(glassSamples[index+1]),weight.x);
+    index += gridShape.x;
+    uvec3 bottom = glass_mix(channels(glassSamples[index]),channels(glassSamples[index+1]),weight.x);
+    uvec3 rgb = glass_mix(top,bottom,weight.y);
+    if (f.orb_tick != 0u) {
+        uint seed = (uint(p.x)+f.orb_cx)*0x85ebca6bu ^ (uint(p.y)+f.orb_cy)*0xc2b2ae35u;
+        uint grain = (seed^(seed>>16u))&3u;
+        if (grain != 1u) rgb = glass_mix(rgb,uvec3(grain == 0u ? 0u : 255u),3u);
+    }
+    output_pixels[f.grid.w+uint(p.y)*f.w+uint(p.x)] = glass_color(rgb);
+}
 void main() {
+    if ((f.layer_rgba & 144u) == 144u) {
+        uint index = gl_GlobalInvocationID.y*1024u+gl_GlobalInvocationID.x;
+        if (index >= f.orb_span) return;
+        uint old = input_pixels[f.grid.x+index*2u];
+        uint fg = input_pixels[f.grid.x+index*2u+1u];
+        output_pixels[f.grid.w+index] = glass_color(glass_mix(channels(videoEffectColor(old)),channels(fg),fg>>24u));
+        return;
+    }
+    if ((f.layer_rgba & 128u) != 0u) {
+        composeGlass();
+        return;
+    }
     if ((f.layer_rgba & THEME_WALLPAPER_FLAG) != 0u) {
         uvec2 p = gl_GlobalInvocationID.xy;
         if (any(greaterThanEqual(p,uvec2(f.w,f.h)))) return;
@@ -289,7 +356,7 @@ void main() {
     uvec2 extent=uvec2(f.dw,f.dh);
     if(f.rotation==90u||f.rotation==270u)extent=extent.yx;
     // 輪廓清單沿用來源緩衝區；霧帶的 grid 則必定包含非零寬度。
-    if(f.grid.z==0u && f.grid.y!=0u) {
+    if(f.grid.z==0u && (f.grid.y&0x40000000u)==0u && (f.grid.y&0x3fffffffu)!=0u) {
         coverEdges(extent);
         return;
     }

@@ -20,6 +20,14 @@ const Hardware hal = {.millis=test_clock};
 void desktop_invalidate(void) { ++redraws; }
 void desktop_discard_input(void) {}
 void input_caret_reset(void) {}
+void linux_open_network_diagnostics(void) {}
+const char *linux_connected_wifi_name(const char *name) { (void)name; return ""; }
+bool network_wifi_radio(const char *name,uint64_t now,struct WifiRadio *out) {
+  (void)name;
+  (void)now;
+  (void)out;
+  return false;
+}
 void window_open(enum WinId id) { assert(id == WIN_MONITOR); }
 void window_close(enum WinId id) {
   if (id == WIN_FILE_PICKER) { log_picker = NULL; return; }
@@ -93,6 +101,8 @@ int wrap(int x,int y,int right,const char *text,int lo,int hi,uint32_t ink) {
 static char mount_request[32];
 static bool mount_analyze;
 void files_open_directory(const char *path) { (void)path; }
+bool files_can_unmount(const char *path) { return !strncmp(path,"/mnt",4); }
+void files_confirm_unmount(const char *id,const char *path) { (void)id; (void)path; }
 void files_open_mount(const char *id, bool analyze) {
   snprintf(mount_request,sizeof mount_request,"%s",id);
   mount_analyze = analyze;
@@ -1523,6 +1533,8 @@ int main(void) {
   deliver("END");
   assert(current.count == 2 && current.rows[0].pid == 1);
   process_view_tap(250, LIST_Y + STEP + 1, 186, 880, 620);
+  assert(!detail_pid && selected_list_process()->pid == 3);
+  process_view_tap(250, LIST_Y + STEP + 1, 186, 880, 620);
   assert(detail_pid == 3 && detail_start == 123);
   assert(!open_signal_dialog(true));
   deliver("BEGIN");
@@ -1585,7 +1597,7 @@ int main(void) {
   assert(io_layout(600).count == 1);
   deliver("END");
   tap_io(350, 105, 900, 600);
-  assert(!strcmp(io_detail, "32") && io_layout(600).count == 1);
+  assert(!strcmp(io_detail, "32") && io_layout(600).count == 11);
   assert(!io_layout(600).actions && !io_layout(600).capacity && !io_layout(600).mount_mode);
   deliver("BEGIN");
   deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00");
@@ -1611,7 +1623,7 @@ int main(void) {
   assert(!strcmp(disk.group->limits[5],"3.00"));
   monitor_scroll(250,150,590,360,50);
   assert(io_top == disk.count-disk.visible);
-  struct ControlRect open = io_mount_button(false), analyze = io_mount_button(true);
+  struct ControlRect open = disk_files_action(900,false), analyze = disk_files_action(900,true);
   tap_io(open.x+10,open.y+10,900,600);
   assert(!strcmp(mount_request,"44") && !mount_analyze);
   tap_io(analyze.x+10,analyze.y+10,900,600);

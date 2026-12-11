@@ -74,7 +74,11 @@ static const struct { const char *id; unsigned title; } widgets[] = {
 };
 static const enum ThemeWidget default_order[] = {
   THEME_WIDGET_CLOCK, THEME_WIDGET_NETWORK, THEME_WIDGET_DEVICE, THEME_WIDGET_AGENT,
-  THEME_WIDGET_PLANS, THEME_WIDGET_RECENT, THEME_WIDGET_CLIPBOARD
+  THEME_WIDGET_PLANS, THEME_WIDGET_RECENT, THEME_WIDGET_CLIPBOARD,
+  THEME_WIDGET_MUTE, THEME_WIDGET_FOCUS, THEME_WIDGET_VOLUME, THEME_WIDGET_WEATHER,
+  THEME_WIDGET_RESOURCES, THEME_WIDGET_MEDIA, THEME_WIDGET_TEAM, THEME_WIDGET_POMODORO,
+  THEME_WIDGET_NOTES, THEME_WIDGET_BRIGHTNESS, THEME_WIDGET_CAPTURE, THEME_WIDGET_EXCHANGE,
+  THEME_WIDGET_WORLD, THEME_WIDGET_TODO, THEME_WIDGET_CALENDAR
 };
 _Static_assert(sizeof default_order/sizeof *default_order == THEME_WIDGET_COUNT, "小工具預設排列數量錯誤");
 static struct {
@@ -89,9 +93,9 @@ static struct {
   unsigned widgets, requested_widgets;
   enum ThemeWidget order[THEME_WIDGET_COUNT];
   bool has_order,order_pending;
-  char requested_order[128];
+  char requested_order[256];
   size_t used;
-  char reply[256];
+  char reply[384];
 } theme = {.drawing=THEME_CLASSIC,.assets=THEME_CLASSIC,.fd=-1,.reload=true,
            .effects=7,.widgets=THEME_WIDGETS_DEFAULT,.requested_widgets=THEME_WIDGETS_DEFAULT};
 
@@ -149,7 +153,7 @@ struct ShadowRow {
   uint8_t reverse[GFX_THEME_SHADOW_SPREAD+GFX_THEME_SHADOW_RADIUS];
 };
 
-/* 直邊每列取樣相同。整塊交給遮罩混色，遇到保留圖層或輪廓時才逐列處理。 */
+/* 直邊每列取樣相同。共用同一塊遮罩，批次混色無法處理時逐列繪製。 */
 static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool mirror) {
   enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=32 };
   uint8_t strip[ROWS*WIDTH];
@@ -161,7 +165,7 @@ static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool m
   for (int row=1; row<ROWS && row<height; ++row) memcpy(strip+row*WIDTH,strip,WIDTH);
   for (int row=0; row<height; row+=ROWS) {
     int block=height-row < ROWS ? height-row : ROWS;
-    if (!linux_try_blend_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
+    if (!linux_try_blend_single_pass_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
       for (int i=0; i<block; ++i)
         linux_blend_row(x+first,y+row+i,0x080b18,strip+first,end-first);
   }
@@ -206,7 +210,8 @@ void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
   if (radius > h/2) radius = h/2;
   if (radius > GFX_THEME_SHADOW_RADIUS) radius = GFX_THEME_SHADOW_RADIUS;
   const uint8_t *mask = shadow_mask((unsigned)radius,moving);
-  bool batch = linux_host_fullscreen_supported();
+  bool batch = linux_host_fullscreen_supported() ||
+               (linux_layer_dma() && wallpaper_video_owns_dma() && graphics_supports_video_effects());
   int side = radius+SPREAD+1;
   struct ShadowRow cached_row = {0};
   linux_protect_retained_rect(x-SPREAD,y-SPREAD+OFFSET,w+2*SPREAD,h+2*SPREAD);
@@ -377,14 +382,22 @@ void theme_move_widget(enum ThemeWidget widget,enum ThemeWidget target) {
   }
   memcpy(theme.order,order,sizeof order);
   theme.has_order = theme.order_pending = true;
-  desktop_message_publish(DESKTOP_WIDGET_CHANGED,THEME_WIDGETS_DEFAULT);
+  desktop_message_publish(DESKTOP_WIDGET_CHANGED,THEME_WIDGETS_ALL);
 }
-void theme_hide_widget(enum ThemeWidget widget) {
+bool theme_widget_pending(enum ThemeWidget widget) {
+  if ((unsigned)widget>=THEME_WIDGET_COUNT || !theme.widgets_pending) return false;
+  return ((theme.widgets ^ theme.requested_widgets) & (1u << widget)) != 0;
+}
+static void set_widget(enum ThemeWidget widget,bool enabled) {
+  if ((unsigned)widget>=THEME_WIDGET_COUNT) return;
   unsigned flags = theme.widgets_pending ? theme.requested_widgets : theme.widgets;
-  theme.requested_widgets = flags & ~(1u << widget);
+  unsigned bit = 1u << widget;
+  theme.requested_widgets = enabled ? flags | bit : flags & ~bit;
   theme.widgets_pending = true;
   desktop_invalidate();
 }
+void theme_show_widget(enum ThemeWidget widget) { set_widget(widget,true); }
+void theme_hide_widget(enum ThemeWidget widget) { set_widget(widget,false); }
 static bool begin(enum ThemeCommand operation,unsigned id,uint64_t now) {
   static char *operations[] = {"status","apply","drawing","assets","effect","widget","order"};
   if (theme.worker > 0) return false;
@@ -482,7 +495,7 @@ static bool read_profile(void) {
   if (widgets_field) {
     char *end = NULL;
     unsigned long parsed = strtoul(widgets_field,&end,10);
-    if (!*widgets_field || *end || parsed > THEME_WIDGETS_DEFAULT) return false;
+    if (!*widgets_field || *end || parsed > THEME_WIDGETS_ALL) return false;
     new_widgets = (unsigned)parsed;
   }
   unsigned changed_widgets = theme.widgets ^ new_widgets;
@@ -500,7 +513,7 @@ static bool read_profile(void) {
     }
     for (int i=0; i<THEME_WIDGET_COUNT; ++i)
       if (!(seen & (1u << default_order[i]))) parsed[count++] = default_order[i];
-    if (!theme.has_order || memcmp(theme.order,parsed,sizeof parsed)) changed_widgets = THEME_WIDGETS_DEFAULT;
+    if (!theme.has_order || memcmp(theme.order,parsed,sizeof parsed)) changed_widgets = THEME_WIDGETS_ALL;
     memcpy(theme.order,parsed,sizeof parsed);
     theme.has_order = true;
   }
@@ -544,7 +557,8 @@ void theme_poll(short events,uint64_t now) {
 }
 
 enum { ART_WIDTH=GFX_THEME_WALLPAPER_WIDTH, ART_HEIGHT=GFX_THEME_WALLPAPER_HEIGHT };
-static uint32_t wallpaper_art[ART_HEIGHT][ART_WIDTH];
+static uint32_t *wallpaper_art;
+static int wallpaper_width,wallpaper_height;
 static enum ThemePreset wallpaper_style = THEME_PRESET_COUNT;
 static uint64_t wallpaper_revision;
 
@@ -654,7 +668,7 @@ void theme_app_icon(int x,int y,int size,const char *id,const char *title) {
 static uint64_t wallpaper_due,wallpaper_previous;
 static unsigned wallpaper_phase,wallpaper_cached_phase;
 static bool wallpaper_hardware;
-static unsigned wallpaper_interval(void) { return wallpaper_hardware ? 84 : 125; }
+static unsigned wallpaper_interval(void) { return wallpaper_hardware ? 80 : 125; }
 
 void theme_wallpaper_active(bool active,uint64_t now) {
   if (!active) wallpaper_due = 0;
@@ -667,75 +681,146 @@ unsigned theme_wallpaper_wait(uint64_t now,unsigned wait) {
   if (!wallpaper_due || wallpaper_due > now+wait) return wait;
   return wallpaper_due > now ? (unsigned)(wallpaper_due-now) : 0;
 }
-void theme_wallpaper_poll(uint64_t now) {
-  if (!wallpaper_due || now < wallpaper_due) return;
+void theme_wallpaper_poll(uint64_t now,bool input_ready) {
+  if (!wallpaper_due) return;
+  if (input_ready) {
+    /* 先處理輸入，維持剛顯示的桌布相位，讓動畫在互動結束後接續。 */
+    wallpaper_previous = now;
+    wallpaper_due = now+150;
+    return;
+  }
+  if (now < wallpaper_due) return;
   wallpaper_phase = (unsigned)((wallpaper_phase+now-wallpaper_previous)%THEME_WALLPAPER_PERIOD);
   wallpaper_previous = now;
   wallpaper_due = now+wallpaper_interval();
   desktop_invalidate();
 }
-static void theme_wallpaper_render(void) {
+static bool theme_wallpaper_render(int w,int h) {
   const enum ThemePreset id = theme_assets();
-  if (wallpaper_style == id && wallpaper_cached_phase == wallpaper_phase) return;
+  if (wallpaper_style == id && wallpaper_cached_phase == wallpaper_phase &&
+      wallpaper_width == w && wallpaper_height == h) return true;
   const struct ThemeAssets art = theme_assets_spec(id);
-  linux_image_detach(&wallpaper_art[0][0]);
+  linux_image_detach(wallpaper_art);
+  if (w != wallpaper_width || h != wallpaper_height) {
+    uint32_t *pixels = realloc(wallpaper_art,(size_t)w*h*sizeof *pixels);
+    if (!pixels) return false;
+    wallpaper_art = pixels;
+    wallpaper_width = w;
+    wallpaper_height = h;
+  }
   wallpaper_revision = 0;
   wallpaper_style = id;
   wallpaper_cached_phase = wallpaper_phase;
-  const uint32_t *gpu = graphics_theme_wallpaper(id,wallpaper_phase,art.ground,art.horizon,art.light);
+  const uint32_t *gpu = graphics_theme_wallpaper(w,h,id,wallpaper_phase,art.ground,art.horizon,art.light);
   wallpaper_hardware = gpu != NULL;
   if (gpu) {
-    memcpy(wallpaper_art,gpu,sizeof wallpaper_art);
+    memcpy(wallpaper_art,gpu,(size_t)w*h*sizeof *gpu);
+  } else {
+    uint64_t start = hal.millis();
+    const float phase = (float)wallpaper_phase*(6.28318530718f/THEME_WALLPAPER_PERIOD);
+    const float wave = sinf(phase), cross = sinf(phase+1.57079632679f);
+    for (int row=0; row<h; ++row)
+      for (int col=0; col<w; ++col)
+        wallpaper_art[(size_t)row*w+col] = themeWallpaper((float)col/(w-1),(float)row/(h-1),
+                                               id,wave,cross,art.ground,art.horizon,art.light);
+    if (wallpaper_due) {
+      uint64_t end = hal.millis(), cost = end-start;
+      wallpaper_due = end+(cost > 125 ? cost : 125);
+    }
+  }
+  return true;
+}
+static void draw_wallpaper(int x,int y,int width,int height,int w,int h) {
+  if (width <= 0 || height <= 0) return;
+  if (!theme_wallpaper_render(w < 2 ? 2 : w,h < 2 ? 2 : h)) {
+    rect(x,y,width,height,theme_assets_spec(theme_assets()).ground);
     return;
   }
-  const float phase = (float)wallpaper_phase*(6.28318530718f/THEME_WALLPAPER_PERIOD);
-  const float wave = sinf(phase), cross = sinf(phase+1.57079632679f);
-  for (int row=0; row<ART_HEIGHT; ++row)
-    for (int col=0; col<ART_WIDTH; ++col)
-      wallpaper_art[row][col] = themeWallpaper((float)col/(ART_WIDTH-1),(float)row/(ART_HEIGHT-1),
-                                               id,wave,cross,art.ground,art.horizon,art.light);
+  linux_image_blit_scaled(x,y,width,height,wallpaper_art,wallpaper_width,wallpaper_height);
+  linux_image_keep_revision(wallpaper_art,&wallpaper_revision);
 }
 void theme_wallpaper_preview(int x,int y,int width,int height) {
-  theme_wallpaper_render();
-  linux_image_blit_scaled(x,y,width,height,&wallpaper_art[0][0],ART_WIDTH,ART_HEIGHT);
-  linux_image_keep_revision(&wallpaper_art[0][0],&wallpaper_revision);
+  // 桌面與設定同時可見時，縮圖直接取用同一畫格。
+  if (wallpaper_art && wallpaper_style == theme_assets() && wallpaper_cached_phase == wallpaper_phase) {
+    linux_image_blit_scaled(x,y,width,height,wallpaper_art,wallpaper_width,wallpaper_height);
+    return;
+  }
+  draw_wallpaper(x,y,width,height,width,height);
 }
 void theme_background(int width,int height) {
-  theme_wallpaper_preview(0,0,width,height);
+  int max_w = width >= height ? ART_WIDTH : ART_HEIGHT;
+  int max_h = width >= height ? ART_HEIGHT : ART_WIDTH;
+  if (wallpaper_due) {
+    /* 程序桌布的色帶變化較慢。動畫取樣使用較小的畫格，桌面仍以面板尺寸合成。 */
+    max_w /= 2;
+    max_h /= 2;
+  }
+  int w = width, h = height;
+  if (w > max_w) { h = (int)((int64_t)h*max_w/w); w = max_w; }
+  if (h > max_h) { w = (int)((int64_t)w*max_h/h); h = max_h; }
+  draw_wallpaper(0,0,width,height,w,h);
 }
 
 enum { THEME_SECTIONS=3, THEME_ROWS=THEME_SECTIONS*THEME_PRESET_COUNT,
        THEME_WALLPAPER=THEME_ROWS, THEME_EFFECTS=THEME_WALLPAPER+1,
        THEME_WIDGETS_START=THEME_EFFECTS+(int)(sizeof effects/sizeof effects[0]),
-       THEME_ACTIONS=THEME_WIDGETS_START+THEME_WIDGET_COUNT,
-       THEME_SEC_STEP=142, THEME_WALLPAPER_Y=46+THEME_SECTIONS*THEME_SEC_STEP-6,
+       THEME_CANCEL=THEME_WIDGETS_START+THEME_WIDGET_COUNT, THEME_SAVE, THEME_ACTIONS,
+       HEADER=56, FOOTER=44,
+       THEME_SEC_STEP=142, THEME_WALLPAPER_Y=HEADER+4+THEME_SECTIONS*THEME_SEC_STEP-6,
        THEME_EFFECTS_Y=THEME_WALLPAPER_Y+54,
-       THEME_WIDGETS_Y=THEME_EFFECTS_Y+148,
-       THEME_CONTENT=THEME_WIDGETS_Y+42+THEME_WIDGET_COUNT*35+34 };
+       THEME_WIDGETS_Y=THEME_EFFECTS_Y+172,
+       THEME_CONTENT=THEME_WIDGETS_Y+42+THEME_WIDGET_COUNT*35+12 };
 static int panel_focus, panel_scroll;
 static struct ScrollBarInput panel_bar;
 
-void theme_panel_open(void) { panel_focus = 0; panel_scroll = 0; panel_bar = (struct ScrollBarInput){0}; }
-static int scroll_limit(int height) { return height < THEME_CONTENT ? THEME_CONTENT-height : 0; }
+static struct {
+  enum ThemePreset colors,assets;
+  unsigned effects,widgets;
+  bool colors_changed,assets_changed,effects_changed,widgets_changed;
+} draft;
+
+void theme_panel_open(void) {
+  memset(&draft,0,sizeof draft);
+  panel_focus = 0;
+  panel_scroll = 0;
+  panel_bar = (struct ScrollBarInput){0};
+}
+static unsigned panel_effects(void) {
+  return draft.effects_changed ? draft.effects : theme.effects_pending ? theme.requested_effects : theme.effects;
+}
+static unsigned panel_widgets(void) {
+  return draft.widgets_changed ? draft.widgets : theme.widgets_pending ? theme.requested_widgets : theme.widgets;
+}
+static void apply_panel(void) {
+  if (draft.colors_changed) request_style(THEME_DRAWING,draft.colors);
+  if (draft.assets_changed) request_style(THEME_ASSETS,draft.assets);
+  if (draft.effects_changed) { theme.requested_effects=draft.effects; theme.effects_pending=true; }
+  if (draft.widgets_changed) { theme.requested_widgets=draft.widgets; theme.widgets_pending=true; }
+  desktop_invalidate();
+}
+static struct ControlRect footer_button(bool save,int width,int height) {
+  return (struct ControlRect){width-(save ? 111 : 201),height-36,save ? 98 : 82,29};
+}
+static int scroll_limit(int height) { return height-FOOTER < THEME_CONTENT ? THEME_CONTENT+FOOTER-height : 0; }
 static int panel_offset(int value,int height) {
   int limit = scroll_limit(height);
   return value < 0 ? 0 : value > limit ? limit : value;
 }
 static struct ScrollBar panel_scrollbar(int width,int height) {
-  return scroll_bar((struct ControlRect){width-12,46,10,height-52},
-      THEME_CONTENT,(size_t)height,(size_t)panel_scroll);
+  return scroll_bar((struct ControlRect){width-12,HEADER,10,height-HEADER-FOOTER},
+      THEME_CONTENT-HEADER,(size_t)(height-HEADER-FOOTER),(size_t)panel_scroll);
 }
 static struct ControlRect tile(int index,int width) {
   int section = index/THEME_PRESET_COUNT, item = index%THEME_PRESET_COUNT;
   int col = item%2, row = item/2;
   int w = (width-47)/2;
-  return (struct ControlRect){16+(w+7)*col,72+section*THEME_SEC_STEP+row*54-panel_scroll,w,48};
+  return (struct ControlRect){16+(w+7)*col,HEADER+30+section*THEME_SEC_STEP+row*54-panel_scroll,w,48};
 }
 static struct ControlRect wallpaper_link(int width) {
   return (struct ControlRect){16,THEME_WALLPAPER_Y-panel_scroll,width-34,36};
 }
 static struct ControlRect effect_row(int i,int width) {
-  return (struct ControlRect){16,THEME_EFFECTS_Y+28+i*35-panel_scroll,width-34,32};
+  return (struct ControlRect){16,THEME_EFFECTS_Y+26+i*46-panel_scroll,width-40,46};
 }
 static struct ControlRect widget_row(int i,int width) {
   return (struct ControlRect){16,THEME_WIDGETS_Y+28+i*35-panel_scroll,width-34,32};
@@ -746,41 +831,31 @@ static void preview_desktop(enum ThemePreset id,int x,int y) {
   const unsigned panel = theme_palette(id,THEME_COLOR_PAPER);
   const unsigned badge = theme_palette(id,THEME_COLOR_ACCENT);
   const unsigned line = theme_palette(id,THEME_COLOR_LINE);
-  rounded(x,y,50,22,3,assets.horizon);
-  switch (assets.layout) {
-  case THEME_DESKTOP_CLASSIC:
-    rounded(x+11,y+3,25,13,2,panel);
-    for (int r=0; r<3; ++r) rect(x+3,y+3+4*r,5,3,panel);
-    for (int r=0; r<2; ++r) rounded(x+38,y+3+6*r,9,5,1,panel);
-    rounded(x+14,y+18,22,3,1,panel);
-    break;
-  case THEME_DESKTOP_WORKBENCH:
-    rect(x+2,y+18,46,3,panel);
-    rounded(x+3,y+3,10,13,1,panel);
-    rounded(x+15,y+3,19,13,2,panel);
-    rect(x+17,y+5,7,2,badge);
-    rounded(x+36,y+3,11,13,2,line);
-    break;
-  case THEME_DESKTOP_STUDIO:
-    rounded(x+3,y+3,9,13,2,panel);
-    rounded(x+14,y+3,22,9,2,panel);
-    rect(x+16,y+14,4,2,badge);
-    rect(x+22,y+14,4,2,assets.ground);
-    rect(x+28,y+14,4,2,assets.horizon);
-    rounded(x+38,y+3,9,13,2,panel);
-    rounded(x+16,y+18,18,3,1,panel);
-    break;
-  case THEME_DESKTOP_NEXUS:
-    rect(x+3,y+2,40,3,line);
-    rect(x+3,y+7,9,12,panel);
-    rounded(x+22,y+10,6,6,3,badge);
-    rect(x+15,y+12,7,1,line);
-    rect(x+28,y+12,7,1,line);
-    rect(x+35,y+7,8,12,panel);
-    rounded(x+45,y+3,3,16,1,badge);
-    break;
-  case THEME_DESKTOP_COMPACT:
-    break;
+  enum { W=72, H=36 };
+  static uint32_t pixels[THEME_PRESET_COUNT][W*H];
+  static bool ready[THEME_PRESET_COUNT];
+  if (!ready[id]) {
+    for (int r=0;r<H;++r) for (int c=0;c<W;++c)
+      pixels[id][r*W+c]=themeWallpaper((float)c/(W-1),(float)r/(H-1),id,0,1,
+                                      assets.ground,assets.horizon,assets.light);
+    ready[id]=true;
+  }
+  linux_image_blit(x,y,W,H,pixels[id],W,false,false);
+  if (assets.layout==THEME_DESKTOP_NEXUS) return;
+  rounded(x+12,y+5,42,24,3,panel);
+  rect(x+12,y+5,42,3,line);
+  if (assets.layout==THEME_DESKTOP_WORKBENCH) {
+    rect(x+14,y+10,9,16,line);
+    for (int i=0;i<3;++i) rounded(x+25+i*4,y+10+i*5,12,3,1,i==2 ? assets.light : badge);
+  } else {
+    for (int i=0;i<3;++i) rounded(x+3,y+6+i*7,5,4,1,panel);
+    rounded(x+57,y+5,11,9,2,line);
+    rounded(x+57,y+16,11,9,2,line);
+    rounded(x+24,y+31,25,3,1,panel);
+    if (assets.layout==THEME_DESKTOP_STUDIO) {
+      rounded(x+19,y+12,12,12,6,assets.ground);
+      rounded(x+34,y+16,14,7,3,assets.horizon);
+    }
   }
 }
 
@@ -788,24 +863,31 @@ void theme_panel_draw(int width,int height,bool focused) {
   static const unsigned heads[] = {T_theme_presets,T_theme_drawing,T_theme_assets};
   panel_scroll = panel_offset(panel_scroll,height);
   for (int row=0; row<THEME_SECTIONS; ++row) {
-    int top = row*THEME_SEC_STEP+46-panel_scroll;
+    int top = row*THEME_SEC_STEP+HEADER+4-panel_scroll;
     int card_height = row == 2 ? 182 : 136;
     if (top+card_height <= 39 || top >= height) continue;
     control_card(10,top,width-22,card_height);
-    label(19,top+8,tr(heads[row]),row==0 ? INK : DIM,1,width-20);
+    label(19,top+8,tr(heads[row]),INK,1,width-20);
     for (enum ThemePreset id=THEME_CLASSIC; id<THEME_PRESET_COUNT; ++id) {
       int index = row*THEME_PRESET_COUNT+id;
       struct ControlRect cell = tile(index,width);
-      bool selected = row==0 ? id==theme.drawing && id==theme.assets : id==(row==1 ? theme.drawing : theme.assets);
+      enum ThemePreset colors=draft.colors_changed ? draft.colors : theme.drawing;
+      enum ThemePreset assets=draft.assets_changed ? draft.assets : theme.assets;
+      bool selected = row==0 ? id==colors && id==assets : id==(row==1 ? colors : assets);
       if (focused && panel_focus==index) control_focus_outline(cell);
-      control_row(cell.x,cell.y,cell.w,cell.h,selected);
-      if (row == 0) preview_desktop(id,cell.x+8,cell.y+3);
+      rounded(cell.x,cell.y,cell.w,cell.h,8,selected ? ACCENT : LINE);
+      int edge=selected ? 2 : 1;
+      rounded(cell.x+edge,cell.y+edge,cell.w-2*edge,cell.h-2*edge,8-edge,selected ? TINT : ROW_SURFACE);
+      if (row == 0) preview_desktop(id,cell.x+7,cell.y+6);
       else {
         for (int i=0; i<3; ++i) {
           if (row==2) {
-            static const enum Icon icons[] = {IC_FOLDER,IC_PLAY,IC_PAINT};
+            static const enum Icon icons[THEME_PRESET_COUNT][3] = {
+              {IC_FOLDER,IC_PLAY,IC_PAINT},{IC_BOARD,IC_CODE,IC_USAGE},
+              {IC_IMAGE,IC_COLOR_METER,IC_PAINT},{IC_WIFI,IC_CONSOLE,IC_APPS}
+            };
             static const unsigned colors[] = {0x385f8d,0x367477,0x92536d};
-            asset_icon(id,cell.x+8+i*21,cell.y+4,18,icons[i],colors[i]);
+            asset_icon(id,cell.x+8+i*21,cell.y+4,18,icons[id][i],colors[i]);
           } else {
             static const enum ThemeColor roles[] = {THEME_COLOR_BG,THEME_COLOR_ACCENT,THEME_COLOR_INK};
             rounded(cell.x+9+i*15,cell.y+7,12,12,4,theme_palette(id,roles[i]));
@@ -813,70 +895,93 @@ void theme_panel_draw(int width,int height,bool focused) {
         }
       }
       if (selected) linux_icon(IC_CHECK,cell.x+cell.w-24,cell.y+5,17,ACCENT,0);
-      row_label(cell.x+8,cell.y+21,cell.w-16,26,tr(theme_preset_title(id)),INK,1,false);
+      if (row==0) {
+        bool classic=id==THEME_CLASSIC;
+        row_label(cell.x+85,cell.y+3,cell.w-108,classic ? 23 : 40,tr(theme_preset_title(id)),INK,1,false);
+        if (classic) row_label(cell.x+85,cell.y+25,cell.w-97,18,tr(T_screenshot_destination_default),DIM,1,false);
+      } else row_label(cell.x+8,cell.y+21,cell.w-16,26,tr(theme_preset_title(id)),INK,1,false);
     }
   }
   struct ControlRect link = wallpaper_link(width);
   if (link.y+link.h >= 43 && link.y < height) {
-    control_action(link.x,link.y,link.w,IC_IMAGE,tr(T_wallpaper_title),false);
+    control_action(link.x,link.y,link.w,IC_IMAGE,tr(T_theme_wallpaper_action),false);
     if (focused && panel_focus == THEME_WALLPAPER) control_focus_outline(link);
   }
   int top = THEME_EFFECTS_Y-panel_scroll;
-  if (top+140 > 43 && top < height) {
-    control_card(10,top,width-22,140);
-    label(19,top+8,tr(T_theme_effects),DIM,1,width-20);
-    for (unsigned i=0; i<sizeof effects/sizeof effects[0]; ++i)
-      control_switch_row(effect_row((int)i,width),tr(effects[i].title),
-                         ((theme.effects_pending ? theme.requested_effects : theme.effects) & effects[i].bit) != 0,
-                         focused && panel_focus == THEME_EFFECTS+(int)i);
+  if (top+166>HEADER && top<height) {
+    static const unsigned hints[]={T_theme_translucency_hint,T_theme_shadow_hint,T_theme_glass_hint};
+    control_card(10,top,width-22,166);
+    label(19,top+7,tr(T_theme_effects),INK,1,width-20);
+    for (unsigned i=0;i<sizeof effects/sizeof effects[0];++i) {
+      struct ControlRect r=effect_row(i,width);
+      rect(r.x+4,r.y,r.w-8,1,LINE);
+      row_label(r.x+4,r.y+2,r.w-56,21,tr(effects[i].title),INK,1,false);
+      row_label_pixels(r.x+4,r.y+22,r.w-56,19,tr(hints[i]),DIM,13,false);
+      control_switch((struct ControlRect){r.x+r.w-38,r.y,32,r.h},(panel_effects()&effects[i].bit)!=0,
+                     focused && panel_focus==THEME_EFFECTS+(int)i);
+    }
   }
   int wtop = THEME_WIDGETS_Y-panel_scroll;
   int wcard_h = 36+THEME_WIDGET_COUNT*35;
   if (wtop+wcard_h > 43 && wtop < height) {
     control_card(10,wtop,width-22,wcard_h);
     label(19,wtop+8,tr(T_theme_widgets),DIM,1,width-20);
-    unsigned shown = theme.widgets_pending ? theme.requested_widgets : theme.widgets;
+    unsigned shown = panel_widgets();
     for (int i=0; i<THEME_WIDGET_COUNT; ++i)
       control_switch_row(widget_row(i,width),tr(widgets[i].title),
                          (shown & (1u << i)) != 0,
                          focused && panel_focus == THEME_WIDGETS_START+i);
   }
-  int status_y = THEME_WIDGETS_Y+wcard_h+8-panel_scroll;
-  if (theme.worker > 0 || theme.error) {
-    if (theme.worker > 0) linux_activity(17,status_y,ACCENT);
-    label(theme.worker > 0 ? 44 : 17,status_y+2,tr(theme.error ? T_theme_save_error : T_monitor_loading),DIM,1,width-12);
+  rect(0,0,width,HEADER,BG);
+  linux_icon(IC_BACK,16,17,20,DIM,0);
+  control_hint(control_detail_back(16),T_back);
+  row_label_pixels(48,3,width-64,30,tr(T_theme_title),INK,23,false);
+  row_label_pixels(48,30,width-64,20,tr(T_theme_intro),DIM,13,false);
+  rect(0,height-FOOTER,width,FOOTER,BG);
+  rect(12,height-FOOTER,width-24,1,LINE);
+  for (int i=0;i<2;++i) {
+    struct ControlRect r=footer_button(i,width,height);
+    if (focused && panel_focus==THEME_CANCEL+i) control_focus_outline(r);
+    control_face(r.x,r.y,r.w,r.h,i);
+    row_label(r.x,r.y,r.w,r.h,tr(i ? T_theme_apply_action : T_cancel_action),i ? ON_ACCENT : INK,1,true);
   }
-  rect(0,0,width,43,BG);
-  control_detail_title(16,width-12,tr(T_theme_title),T_back);
+  if (theme.error || theme.worker>0)
+    row_label(14,height-FOOTER,width-220,FOOTER,tr(theme.error ? T_theme_save_error : T_monitor_loading),DIM,1,false);
   scroll_bar_draw(panel_scrollbar(width,height),&panel_bar);
 }
 
 static void choose_tile(int index) {
   panel_focus = index;
-  request_style((enum ThemeCommand)(THEME_APPLY+index/THEME_PRESET_COUNT),
-                (enum ThemePreset)(index%THEME_PRESET_COUNT));
+  int group=index/THEME_PRESET_COUNT;
+  if (group!=2) { draft.colors=index%THEME_PRESET_COUNT; draft.colors_changed=true; }
+  if (group!=1) { draft.assets=index%THEME_PRESET_COUNT; draft.assets_changed=true; }
+  desktop_invalidate();
 }
 static void choose_effect(int index) {
   panel_focus = THEME_EFFECTS+index;
-  unsigned flags = theme.effects_pending ? theme.requested_effects : theme.effects;
+  unsigned flags = panel_effects();
   unsigned bit = effects[index].bit;
   flags ^= bit;
   if (bit == THEME_GLASS && (flags & THEME_GLASS)) flags |= THEME_TRANSLUCENCY;
   if (bit == THEME_TRANSLUCENCY && !(flags & THEME_TRANSLUCENCY)) flags &= ~THEME_GLASS;
-  theme.requested_effects = flags;
-  theme.effects_pending = true;
+  draft.effects=flags;
+  draft.effects_changed=true;
   desktop_invalidate();
 }
 static void choose_widget(int index) {
   panel_focus = THEME_WIDGETS_START+index;
-  unsigned flags = theme.widgets_pending ? theme.requested_widgets : theme.widgets;
+  unsigned flags = panel_widgets();
   flags ^= 1u << index;
-  theme.requested_widgets = flags;
-  theme.widgets_pending = true;
+  draft.widgets=flags;
+  draft.widgets_changed=true;
   desktop_invalidate();
 }
 bool theme_panel_tap(int x,int y,int width,int height) {
-  if (y < 43) return !control_contains(control_detail_back(16),x,y);
+  if (y >= height-FOOTER) {
+    if (control_contains(footer_button(true,width,height),x,y)) { apply_panel(); return false; }
+    return !control_contains(footer_button(false,width,height),x,y);
+  }
+  if (y < HEADER) return !control_contains(control_detail_back(16),x,y);
   size_t position = (size_t)panel_scroll;
   if (scroll_bar_press(panel_scrollbar(width,height),&panel_bar,x,y,hal.millis(),&position)) {
     panel_scroll = (int)position;
@@ -900,6 +1005,8 @@ bool theme_panel_key(unsigned key,bool reverse,int height) {
   case KEY_LEFT: step = -1; break;
   case KEY_RIGHT: step = 1; break;
   case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:
+    if (panel_focus == THEME_SAVE) { apply_panel(); return false; }
+    if (panel_focus == THEME_CANCEL) return false;
     if (panel_focus == THEME_WALLPAPER) linux_open_wallpaper();
     else if (panel_focus >= THEME_WIDGETS_START) choose_widget(panel_focus-THEME_WIDGETS_START);
     else if (panel_focus >= THEME_EFFECTS) choose_effect(panel_focus-THEME_EFFECTS);
@@ -909,12 +1016,13 @@ bool theme_panel_key(unsigned key,bool reverse,int height) {
   default: return true;
   }
   panel_focus = (panel_focus+THEME_ACTIONS+step)%THEME_ACTIONS;
+  if (panel_focus>=THEME_CANCEL) { desktop_invalidate(); return true; }
   int top = panel_focus >= THEME_WIDGETS_START ? THEME_WIDGETS_Y+24+35*(panel_focus-THEME_WIDGETS_START) :
-            panel_focus >= THEME_EFFECTS ? THEME_EFFECTS_Y+24+35*(panel_focus-THEME_EFFECTS) :
+            panel_focus >= THEME_EFFECTS ? THEME_EFFECTS_Y+24+46*(panel_focus-THEME_EFFECTS) :
             panel_focus == THEME_WALLPAPER ? THEME_WALLPAPER_Y-4 :
-            68+(panel_focus/THEME_PRESET_COUNT)*THEME_SEC_STEP+((panel_focus%THEME_PRESET_COUNT)/2)*54;
-  if (top < 43+panel_scroll) panel_scroll = top-43;
-  else if (top+60 > height+panel_scroll) panel_scroll = top+60-height;
+            HEADER+26+(panel_focus/THEME_PRESET_COUNT)*THEME_SEC_STEP+((panel_focus%THEME_PRESET_COUNT)/2)*54;
+  if (top < HEADER+panel_scroll) panel_scroll = top-HEADER;
+  else if (top+54 > height-FOOTER+panel_scroll) panel_scroll = top+54+FOOTER-height;
   panel_scroll = panel_offset(panel_scroll,height);
   scroll_bar_show(&panel_bar,hal.millis());
   desktop_invalidate();

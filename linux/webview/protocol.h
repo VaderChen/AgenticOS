@@ -30,6 +30,8 @@ enum {
   WEB_POINTER_HOVER,
   WEB_REDUCED_MOTION,
   WEB_THEME,
+  WEB_FRAME_FD,
+  WEB_DMA_MODE,
   WEB_EDITOR_FILE_LIMIT = 512 * 1024,
   WEB_EDITOR_REPLY_LIMIT = 4 * 1024 * 1024,
   WEB_GAME_LIMIT = 512,
@@ -50,6 +52,7 @@ enum {
   WEB_RAW_SPANS_SUPPORT = 256,
   WEB_REDUCED_MOTION_SUPPORT = 512,
   WEB_THEME_SUPPORT = 1024,
+  WEB_DMA_SUPPORT = 2048,
   WEB_KEY_CONTROL = 1u << 16,
   WEB_KEY_SHIFT = 1u << 17,
   WEB_RLE_DELTA_MAX = 128 * 1024,
@@ -125,7 +128,12 @@ static inline uint32_t web_split_pixels(const void *previous, const void *next,
     if (web_pixels_match(a + offset, b + offset, pixels)) {
       if (end - at >= large) {
         offset += block * sizeof(uint32_t);
+#ifdef __APPLE__
+        /* 原生 Apple 發送端使用系統的長區塊比較，遇到不同位元組即可返回。 */
+        if (!memcmp(a + offset, b + offset, (large - block) * sizeof(uint32_t))) pixels = large;
+#else
         if (web_pixels_match(a + offset, b + offset, large - block)) pixels = large;
+#endif
       }
     } else {
       if (!count || spans[count - 1].start + spans[count - 1].count != at) {

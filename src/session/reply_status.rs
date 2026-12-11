@@ -75,7 +75,7 @@ fn write_status(out: &mut impl Write, directory: &Path, json: bool, parked: bool
     // 先開啟提問小檔，再讀已提交對話。回覆若已提交，遺留的小檔會被排除。
     let pending = journal(directory)?;
     let data = snapshot(directory)?;
-    let replies = data.threads.iter().rev().filter_map(|thread| {
+    let replies = data.threads.iter().rev().filter(|thread| !thread.archived).filter_map(|thread| {
         let preview = thread.incomplete_reply().is_some();
         let active = pending.as_ref().filter(|p| p.uncommitted_for(thread));
         let (run_id, state, has_preview) = if let Some(pending) = active {

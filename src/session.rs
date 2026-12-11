@@ -264,7 +264,8 @@ impl Session {
         Ok(())
     }
     fn threads(&mut self) -> Result<()> {
-        let pages = self.store.desktop.threads.len().div_ceil(self.thread_rows);
+        let pages = self.store.desktop.threads.iter().filter(|thread| !thread.archived)
+            .count().div_ceil(self.thread_rows);
         self.thread_page = self.thread_page.min(pages.saturating_sub(1));
         self.wire.send(b'T', "")?;
         self.wire.send(
@@ -302,9 +303,13 @@ impl Session {
             let status = self.branch_command(id, action, value)?;
             return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
         }
+        if action == "archive" && value.is_empty() {
+            let status = self.set_thread_archived(id, true)?;
+            return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
+        }
         let status = if !conversation_search::valid_id(id) {
             "missing"
-        } else if let Some(index) = self.store.desktop.threads.iter().position(|t| t.id == id) {
+        } else if let Some(index) = self.store.desktop.threads.iter().position(|t| t.id == id && !t.archived) {
             let thread = &self.store.desktop.threads[index];
             let changed = match action {
                 "rename" if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) =>
@@ -339,6 +344,28 @@ impl Session {
         if status == "ok" { self.threads()?; }
         self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"))
     }
+
+    fn set_thread_archived(&mut self, id: &str, archived: bool) -> Result<&'static str> {
+        if !conversation_search::valid_id(id) {
+            return Ok("missing");
+        }
+        if self.record_until.is_some() {
+            return Ok("busy");
+        }
+        let switched = archived && self.store.desktop.current == id;
+        match self.store.set_thread_archived(id, archived) {
+            Ok(false) => return Ok("missing"),
+            Err(_) => return Ok("error"),
+            Ok(true) => {}
+        }
+        if switched {
+            self.thread_page = self.store.desktop.sidebar_threads()
+                .position(|thread| thread.id == self.store.desktop.current).unwrap_or_default() / self.thread_rows;
+            self.open_thread()?;
+        }
+        self.threads()?;
+        Ok("ok")
+    }
     fn open_thread(&mut self) -> Result<()> {
         self.open_thread_through(None)
     }
@@ -357,13 +384,14 @@ impl Session {
         }
         if action == "origin" {
             let Some(origin) = self.store.desktop.active()?.origin.clone() else { return Ok("missing"); };
-            if origin.thread_id == id || !conversation_search::valid_id(&origin.thread_id)
-                || !self.store.desktop.threads.iter().any(|thread| {
-                thread.id == origin.thread_id && origin.message_index.checked_sub(1)
-                    .and_then(|index| thread.messages.get(index)).is_some_and(Message::visible)
-            }) {
+            if origin.thread_id == id || !conversation_search::valid_id(&origin.thread_id) {
                 return Ok("missing");
             }
+            let Some(source) = self.store.desktop.threads.iter().find(|thread| {
+                thread.id == origin.thread_id && origin.message_index.checked_sub(1)
+                    .and_then(|index| thread.messages.get(index)).is_some_and(Message::visible)
+            }) else { return Ok("missing"); };
+            if source.archived { return Ok("archived"); }
             self.open_conversation_hit(&format!("{}\t{}",origin.thread_id,origin.message_index), true)?;
             return Ok("ok");
         }
@@ -531,6 +559,7 @@ impl Session {
         self.wire.send(CONVERSATION_EDIT, "ready")?;
         self.wire.send(CONVERSATION_EDIT, "resume-search")?;
         self.wire.send(CONVERSATION_EDIT, "reply-queue")?;
+        self.wire.send(CONVERSATION_EDIT, "archive-search")?;
         self.threads()
     }
     fn sync_dock(&mut self) -> Result<()> {
@@ -769,17 +798,26 @@ impl Session {
         let now = chrono::Utc::now().timestamp_millis();
         let pages = all.len().div_ceil(6).max(1);
         self.plan_page = self.plan_page.min(pages - 1);
+        let mut counts = [0usize; 3];
+        for plan in all {
+            match plan.key() {
+                "running" => counts[0] += 1,
+                "done" => counts[1] += 1,
+                "paused" => counts[2] += 1,
+                _ => {}
+            }
+        }
         self.wire.send(
             b'[',
             &format!(
-                "{}\t{}\t{}\t{}\t1",
+                "{}\t{}\t{}\t{}\t1\t{}\t{}\t{}",
                 self.plan_page + 1,
                 pages,
                 u8::from(
                     all.iter()
                         .any(|p| p.runnable() && p.retry_at(now).is_none())
                 ),
-                all.len(),
+                all.len(), counts[0], counts[1], counts[2],
             ),
         )?;
         for p in all.iter().rev().skip(self.plan_page * 6).take(6) {
@@ -1089,6 +1127,15 @@ impl Session {
                 Err(error) if status_code(&error) == "reply_busy" => reply(&mut self.wire, "b"),
                 Err(_) => reply(&mut self.wire, "e"),
             };
+        }
+        if matches!(action, "archive-thread" | "restore-thread") && detail.is_none() {
+            let status = self.set_thread_archived(id, action == "archive-thread")?;
+            return reply(&mut self.wire, match status {
+                "ok" => "s",
+                "missing" => "t",
+                "busy" => "b",
+                _ => "e",
+            });
         }
         let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
             return reply(&mut self.wire, "e");
@@ -1780,7 +1827,7 @@ impl Session {
         }
         ensure!(open || self.store.desktop.current == thread, fault("reply_thread_changed"));
         ensure!(self.store.desktop.threads.iter().any(|candidate| {
-            candidate.id == thread && candidate.resumable_run() == Some(run)
+            candidate.id == thread && !candidate.archived && candidate.resumable_run() == Some(run)
         }), fault("reply_resume_stale"));
         self.require_reply_provider()?;
         let pending = self.store.begin_reply_resume(thread, run)?.ok_or_else(|| fault("reply_resume_stale"))?;
@@ -2349,11 +2396,17 @@ impl Session {
             crate::wire::APP_LAUNCHER => {
                 if let Some(selection) = v.strip_prefix("open-chat\t") {
                     self.open_conversation_hit(selection, false)?;
+                } else if let Some((serial, id)) = v.strip_prefix("restore-chat\t").and_then(|value| value.split_once('\t')) {
+                    if let Ok(serial @ 1..) = serial.parse::<u32>() {
+                        let status = self.set_thread_archived(id, false)?;
+                        self.wire.send(crate::wire::APP_LAUNCHER, &format!("restore-result\t{serial}\t{status}"))?;
+                    }
                 } else if v == "chat-latest" {
                     self.open_thread()?;
-                } else if let Some((mode @ ("chats" | "pending-chats"), request)) = v.split_once('\t') {
+                } else if let Some((mode, request)) = v.split_once('\t')
+                    && let Some(scope) = conversation_search::Scope::from_frame(mode) {
                     if let Some(results) = conversation_search::frame(
-                        &self.store.desktop.threads, request, mode == "pending-chats",
+                        &self.store.desktop.threads, request, scope,
                     )? {
                         self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
                     }

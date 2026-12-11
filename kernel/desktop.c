@@ -56,9 +56,15 @@
 #include "../linux/shell-menu.h"
 #include "../linux/desktop-design.h"
 #include "../linux/wallpaper.h"
+#include "../linux/media/protocol.h"
 #include "../linux/graphics/client.h"
 #include "../linux/graphics/damage.h"
-#include "../linux/graphics/pixels.h"
+#define GRAPHICS_IMAGE_SCALE_LINKAGE __attribute__((noinline))
+#include "../linux/graphics/image-scale.h"
+#define GRAPHICS_VIDEO_BLEND_LINKAGE __attribute__((noinline))
+#include "../linux/graphics/video-blend-row.h"
+#define GRAPHICS_VIDEO_GLASS_LINKAGE __attribute__((noinline))
+#include "../linux/graphics/video-glass.h"
 #endif
 #define CATALOG_DATA
 #include "boot-splash.h"
@@ -299,7 +305,8 @@ static struct {
 } live_reply;
 
 enum { CONVERSATION_EXPORT_FRAME = 0x23, CONVERSATION_EXPORT_WAIT = 30000, CONVERSATION_EXPORT_BOTTOM = 124 };
-enum { CONVERSATION_EDIT_FRAME = '*', THREAD_EDIT_TIMEOUT = 12000, THREAD_ACTIONS = 3 };
+enum { CONVERSATION_EDIT_FRAME = '*', THREAD_EDIT_TIMEOUT = 12000 };
+static bool archive_search_available;
 static bool thread_edit_available;
 static bool pending_reply_search_available;
 static unsigned thread_edit_nonce;
@@ -337,6 +344,8 @@ static bool chat_history_overflow;
 static char deleting_id[24], deleting_title[sizeof threads[0].title];
 static bool delete_selected;
 static enum HomeMode home_mode;
+static bool keypad_numeric = true, num_lock_held;
+static unsigned char keypad_held[KEY_KP_DECIMAL-KEY_KP_7+1];
 static bool mode_menu;
 static bool reply_queue_visible(void) {
     return desktop_agent() && !apps && !console && !details && online && !busy && !recording &&
@@ -446,12 +455,59 @@ static unsigned layer_count,layer_rgba;
 static uint64_t layer_revision, layer_fixed_revision;
 static struct LayerUpdate layer_update;
 static bool layer_blended, layer_refresh_pending;
+static struct {
+    const uint32_t *pixels;
+    uint64_t used[(MEDIA_WIDTH*MEDIA_HEIGHT+63)/64];
+} wallpaper_samples;
 static struct DamageRegions retained_damage;
+static const uint32_t dma_layer_key;
+static struct DamageRegions dma_layer_areas;
+static bool dma_needs_pixels;
+static bool status_video_backdrop;
+static struct {
+    struct GraphicsVideoEffect items[GFX_VIDEO_EFFECT_MAX];
+    uint32_t *input;
+    unsigned count, words, outputs, capacity, glass, previews;
+    bool changed;
+} video_effects;
+bool linux_layer_dma(void) { return layer == &dma_layer_key; }
+bool linux_layer_dma_needs_pixels(void) { return dma_needs_pixels; }
+static bool video_layer_effects(void) {
+    return linux_layer_dma() && wallpaper_video_owns_dma() && graphics_supports_video_effects();
+}
+static bool video_pixel(uint32_t p) {
+    return p-GFX_LAYER_TAG < layer_count || p-GFX_VIDEO_EFFECT_TAG < video_effects.outputs;
+}
+void linux_video_preview_drawn(void) { ++video_effects.previews; }
+bool linux_upload_video_effects(void) {
+    if (!video_effects.changed || !video_layer_effects()) return true;
+    if (!graphics_set_video_effects(video_effects.items,video_effects.count,video_effects.input,
+                                    video_effects.words,video_effects.outputs)) return false;
+    video_effects.changed = false;
+    return true;
+}
+void linux_video_effect_counts(unsigned *glass,unsigned *previews) {
+    *glass = video_effects.glass;
+    *previews = video_effects.previews;
+}
+struct DamageRegions linux_dma_frame_regions(void) {
+    struct DamageRegions regions = dma_layer_areas;
+    if (status_video_backdrop)
+        graphics_add_region(&regions,(struct Region){0,0,(unsigned)width,desktop_bar_height});
+    return regions;
+}
+bool linux_refresh_dma_layer(unsigned pixels) {
+    if (dirty || !linux_layer_dma() || dma_needs_pixels || layer_count != pixels) return false;
+    struct DamageRegions regions = linux_dma_frame_regions();
+    for (unsigned i=0; i<regions.count; ++i)
+        graphics_add_region(&retained_damage,regions.areas[i]);
+    return true;
+}
 const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
     *n = layer_count;
     *rgba = layer_rgba;
     *revision = layer ? (layer_fixed_revision ? layer_fixed_revision : layer_revision) : 0;
-    return layer;
+    return linux_layer_dma() ? NULL : layer;
 }
 void linux_image_keep_revision(const uint32_t *pixels,uint64_t *revision) {
     if (!pixels || pixels != layer) return;
@@ -461,11 +517,8 @@ void linux_image_keep_revision(const uint32_t *pixels,uint64_t *revision) {
 struct LayerUpdate linux_layer_update(void) {
     return layer_refresh_pending ? layer_update : (struct LayerUpdate){0};
 }
-bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
-                                     unsigned first, unsigned length) {
-    if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
-        return false;
-    if (!length || first >= count || length > count-first) {
+static void refresh_layer(const uint32_t *pixels,unsigned first,unsigned length) {
+    if (!length || first >= layer_count || length > layer_count-first) {
         layer_update = (struct LayerUpdate){0};
     } else if (!layer_refresh_pending) {
         layer_update = (struct LayerUpdate){.base_revision=layer_fixed_revision ? layer_fixed_revision : layer_revision,
@@ -479,10 +532,41 @@ bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *p
     layer_fixed_revision = 0;
     ++layer_revision;
     layer_refresh_pending = true;
+}
+bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
+                                     unsigned first, unsigned length) {
+    if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
+        return false;
+    refresh_layer(pixels,first,length);
     return true;
 }
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
     return linux_refresh_image_layer_range(previous,pixels,count,0,0);
+}
+void linux_track_wallpaper_samples(const uint32_t *pixels) {
+    if (!pixels || layer != pixels || layer_blended || layer_count > MEDIA_WIDTH*MEDIA_HEIGHT ||
+        wallpaper_samples.pixels == pixels) return;
+    memset(wallpaper_samples.used,0,((layer_count+63)/64)*sizeof *wallpaper_samples.used);
+    wallpaper_samples.pixels = pixels;
+}
+bool linux_refresh_wallpaper_frame(const uint32_t *previous,const uint32_t *incoming,
+                                   unsigned count,unsigned first,unsigned length,bool patch) {
+    if (dirty || !previous || !incoming || layer != previous || wallpaper_samples.pixels != previous ||
+        layer_count != count || !length || first >= count || length > count-first) return false;
+    /* 前景已混色的底圖取樣保持相同時，沿用前景，未混色的圖層索引由顯示卡重取樣。 */
+    unsigned end = first+length;
+    for (unsigned block=first/64; block<=(end-1)/64; ++block) {
+        uint64_t used = wallpaper_samples.used[block];
+        while (used) {
+            unsigned index = block*64+(unsigned)__builtin_ctzll(used);
+            if (index >= end) break;
+            if (index >= first && previous[index] != incoming[index-first]) return false;
+            used &= used-1;
+        }
+    }
+    wallpaper_samples.pixels = patch ? previous : incoming;
+    refresh_layer(wallpaper_samples.pixels,first,length);
+    return true;
 }
 void linux_image_detach(const uint32_t *pixels) {
     if (!pixels || layer != pixels) return;
@@ -496,10 +580,22 @@ static uint32_t image_rgb(uint32_t pixel, bool rgba) {
     return pixel & 0xffffff;
 }
 static inline uint32_t resolve_layer_color(uint32_t p, bool blending) {
+    if (p-GFX_VIDEO_EFFECT_TAG < video_effects.outputs && video_layer_effects()) {
+        dma_needs_pixels = true;
+        return 0;
+    }
     unsigned i=p&0xffffff;
     if (p >> 24 == 254 && i < layer_count) {
+        if (linux_layer_dma()) {
+            dma_needs_pixels = true;
+            return 0;
+        }
         /* 原生半透明像素會保存混色後的 RGB，下次更新圖層時必須重算。 */
-        if (blending) layer_blended = true;
+        if (blending) {
+            layer_blended = true;
+            if (layer == wallpaper_samples.pixels)
+                wallpaper_samples.used[i/64] |= UINT64_C(1) << (i%64);
+        }
         return image_rgb(layer[i], layer_rgba);
     }
     return p&0xffffff;
@@ -687,21 +783,20 @@ static unsigned visible_image_clips(struct ImageClip bounds, struct ImageClip vi
         visible[count++] = (struct ImageClip){bounds.left, cover.bottom, bounds.right, bounds.bottom};
     return count;
 }
-struct ImageSamples { unsigned index, remainder, step, fraction, extent; };
-static struct ImageSamples image_samples(unsigned offset, unsigned source, unsigned extent) {
-    uint64_t first = (uint64_t)offset * source;
-    return (struct ImageSamples){first / extent, first % extent, source / extent,
-                                  source % extent, extent};
+static bool try_scale_bitmap(const uint32_t *source,unsigned sw,unsigned sh,
+                             int x,int y,int w,int h,struct ImageClip clip) {
+    unsigned span=(unsigned)(clip.right-clip.left), lines=(unsigned)(clip.bottom-clip.top);
+    if (span < 32 || lines < 2 || !linux_host_fullscreen_supported()) return false;
+    struct GraphicsImageScale scale = {
+        .rows=image_samples(clip.top-y,sh,(unsigned)h),
+        .width=span,.height=lines,.stride=(unsigned)width,.source_width=sw,.source_height=sh,
+    };
+    uint32_t columns[MAX_W];
+    struct ImageSamples cols = image_samples(clip.left-x,sw,(unsigned)w);
+    for (unsigned col=0; col<span; ++col) columns[col] = next_image_sample(&cols);
+    return graphics_try_scale_bitmap(canvas+(size_t)clip.top*width+clip.left,columns,&scale,source);
 }
-static unsigned next_image_sample(struct ImageSamples *samples) {
-    unsigned index = samples->index;
-    unsigned remainder = samples->remainder + samples->fraction;
-    bool carry = remainder >= samples->extent;
-    samples->index += samples->step + carry;
-    samples->remainder = carry ? remainder - samples->extent : remainder;
-    return index;
-}
-static void blit_rgb_clip(int x, int y, int w, int h, const uint32_t *src, unsigned sw,
+static __attribute__((noinline)) void blit_rgb_rows(int x, int y, int w, int h, const uint32_t *src, unsigned sw,
                           unsigned sh, struct ImageClip clip) {
     int left = clip.left, top = clip.top, right = clip.right, bottom = clip.bottom;
     forget_edges(left, top, right, bottom);
@@ -776,6 +871,14 @@ static void blit_rgb_clip(int x, int y, int w, int h, const uint32_t *src, unsig
         }
         for (; i < n; ++i) out[i] = row[columns[i]] & 0xffffffu;
     }
+}
+static void blit_rgb_clip(int x,int y,int w,int h,const uint32_t *src,unsigned sw,
+                          unsigned sh,struct ImageClip clip) {
+    if (try_scale_bitmap(src,sw,sh,x,y,w,h,clip)) {
+        forget_edges(clip.left,clip.top,clip.right,clip.bottom);
+        return;
+    }
+    blit_rgb_rows(x,y,w,h,src,sw,sh,clip);
 }
 static struct ImageClip rgb_bounds(int x, int y, int w, int h) {
     return (struct ImageClip){clamp(clamp(x, cx, cx + cw), 0, width),
@@ -973,9 +1076,12 @@ static void image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,uin
             if (indexed) {
                 uint32_t index = GFX_LAYER_TAG + (uint32_t)start;
                 for (unsigned col = 0; col < span; ++col) out[col] = index++;
+            } else if (rgba) {
+                const uint32_t *in = pixels + start;
+                for (unsigned col = 0; col < span; ++col) out[col] = image_rgb(in[col],true);
             } else {
                 const uint32_t *in = pixels + start;
-                for (unsigned col = 0; col < span; ++col) out[col] = image_rgb(in[col],rgba);
+                for (unsigned col = 0; col < span; ++col) out[col] = in[col] & 0xffffffu;
             }
         }
     }
@@ -988,35 +1094,61 @@ void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
     if (w <= 0 || h <= 0 || first+(uint64_t)(h-1)*stride+(unsigned)w > count) return;
     image_blit_region(x,y,w,h,pixels,count,first,stride,false,retain);
 }
-void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
-    if (w <= 0 || h <= 0 || !sw || !sh || !pixels) return;
-    if ((unsigned)w == sw && (unsigned)h == sh) {
+static bool image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
+    if (w <= 0 || h <= 0 || !sw || !sh || !pixels) return false;
+    bool dma = pixels == &dma_layer_key;
+    if (!dma && (unsigned)w == sw && (unsigned)h == sh) {
         linux_image_blit(x,y,w,h,pixels,sw,false,true);
-        return;
+        return true;
     }
     x += tx;
     y += ty;
     struct ImageClip clips[4];
     unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),clips);
-    if (!count) return;
+    if (!count) return true;
+    if (dma && layer && !linux_layer_dma()) {
+        if ((uint64_t)sw*sh > GFX_LAYER_INDEX_COUNT ||
+            (uint64_t)sw*sh > (uint64_t)display->width*display->height) return false;
+        /* 系統仍可保留一個可取樣圖層。先解析已畫好的底圖索引，再交給 WebView。 */
+        for (size_t i = 0, n = (size_t)width*height; i < n; ++i) {
+            uint32_t p = canvas[i];
+            if (p >> 24 == 254 && (p&0xffffffu) < layer_count) canvas[i] = surface_color(p);
+        }
+        layer = NULL;
+    }
     if (!retain_image(pixels,(uint64_t)sw*sh,false)) {
+        if (dma) return false;
         for (unsigned i = 0; i < count; ++i)
             blit_rgb_clip(x,y,w,h,pixels,sw,sh,clips[i]);
-        return;
+        return true;
     }
     for (unsigned part = 0; part < count; ++part) {
         struct ImageClip r = clips[part];
+        if (dma) {
+            struct Region area = {r.left,r.top+desktop_bar_height,r.right-r.left,r.bottom-r.top};
+            graphics_add_region(&dma_layer_areas,area);
+        }
         forget_edges(r.left,r.top,r.right,r.bottom);
         unsigned columns[MAX_W], span = (unsigned)(r.right-r.left);
         struct ImageSamples cols = image_samples(r.left-x,sw,(unsigned)w);
-        struct ImageSamples rows = image_samples(r.top-y,sh,(unsigned)h);
         for (unsigned i = 0; i < span; ++i) columns[i] = next_image_sample(&cols);
-        for (int yy = r.top; yy < r.bottom; ++yy) {
-            uint32_t *out = canvas+(size_t)yy*width+r.left;
-            const uint32_t base = GFX_LAYER_TAG+next_image_sample(&rows)*sw;
-            for (unsigned i = 0; i < span; ++i) out[i] = base+columns[i];
-        }
+        struct GraphicsImageScale scale = {
+            .rows=image_samples(r.top-y,sh,(unsigned)h), .width=span,
+            .height=(unsigned)(r.bottom-r.top), .stride=(unsigned)width,
+            .source_width=sw, .source_height=sh,
+        };
+        uint32_t *out=canvas+(size_t)r.top*width+r.left;
+        if (span >= 32 && scale.height >= 2 && linux_host_fullscreen_supported() &&
+            graphics_try_scale_bitmap(out,columns,&scale,NULL)) continue;
+        graphics_scale_bitmap(out,columns,&scale,NULL);
     }
+    return true;
+}
+void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
+    (void)image_blit_scaled(x,y,w,h,pixels,sw,sh);
+}
+bool linux_image_blit_dma(int x,int y,int w,int h,unsigned sw,unsigned sh) {
+    return image_blit_scaled(x,y,w,h,&dma_layer_key,sw,sh);
 }
 #if defined(__aarch64__)
 static uint32_t blend_color(uint32_t old, uint32_t fg, unsigned alpha) {
@@ -1038,6 +1170,71 @@ static uint32_t blend_color(uint32_t old,uint32_t fg,unsigned alpha){
     return (coverage<<24)|(red<<16)|(green<<8)|blue;
 }
 #endif
+static bool reserve_video_effect(unsigned words,unsigned outputs,bool new_item) {
+    if (words > GFX_VIDEO_EFFECT_WORDS-video_effects.words ||
+        outputs > GFX_VIDEO_EFFECT_WORDS-video_effects.outputs ||
+        (new_item && video_effects.count >= GFX_VIDEO_EFFECT_MAX)) return false;
+    unsigned needed = video_effects.words+words;
+    if (needed <= video_effects.capacity) return true;
+    unsigned capacity = video_effects.capacity ? video_effects.capacity*2 : 1024;
+    if (capacity < needed) capacity = needed;
+    if (capacity > GFX_VIDEO_EFFECT_WORDS) capacity = GFX_VIDEO_EFFECT_WORDS;
+    uint32_t *input = realloc(video_effects.input,(size_t)capacity*sizeof *input);
+    if (!input) return false;
+    video_effects.input = input;
+    video_effects.capacity = capacity;
+    return true;
+}
+static struct GraphicsVideoEffect *start_video_blend(void) {
+    struct GraphicsVideoEffect *op = &video_effects.items[video_effects.count++];
+    *op = (struct GraphicsVideoEffect){.kind=GFX_VIDEO_BLEND,
+                                       .input=video_effects.words,.output=video_effects.outputs};
+    return op;
+}
+static uint32_t write_video_blend(struct GraphicsVideoEffect *op,uint32_t base,uint32_t rgba) {
+    ++op->w;
+    video_effects.input[video_effects.words++] = base;
+    video_effects.input[video_effects.words++] = rgba;
+    video_effects.changed = true;
+    return GFX_VIDEO_EFFECT_TAG+video_effects.outputs++;
+}
+static uint32_t blend_surface(uint32_t base,uint32_t fg,unsigned alpha) {
+    if (!alpha) return base;
+    if (drawing_bar) return blend_color(base,fg,alpha);
+    if (alpha == 255) return fg&0xffffffu;
+    if (video_pixel(base) && video_layer_effects()) {
+        struct GraphicsVideoEffect *last = video_effects.count ? video_effects.items+video_effects.count-1 : NULL;
+        bool append = last && last->kind == GFX_VIDEO_BLEND &&
+                      (base-GFX_VIDEO_EFFECT_TAG >= video_effects.outputs ||
+                       base-GFX_VIDEO_EFFECT_TAG < last->output);
+        if (reserve_video_effect(2,1,!append))
+            return write_video_blend(append ? last : start_video_blend(),base,(alpha<<24)|(fg&0xffffffu));
+    }
+    return blend_color(resolve_layer_color(base,true),fg,alpha);
+}
+static struct GraphicsVideoBlendSpan video_blend_span(void) {
+    struct GraphicsVideoEffect *next = &video_effects.items[video_effects.count];
+    return (struct GraphicsVideoBlendSpan){
+        .input=video_effects.input+video_effects.words, .next=next,
+        .previous=video_effects.count && next[-1].kind == GFX_VIDEO_BLEND ? next-1 : NULL,
+        .words=video_effects.words, .outputs=video_effects.outputs,
+    };
+}
+static void finish_video_blend(const struct GraphicsVideoBlendSpan *span) {
+    if (span->words != video_effects.words) {
+        video_effects.count += span->added;
+        video_effects.words = span->words;
+        video_effects.outputs = span->outputs;
+        video_effects.changed = true;
+    }
+}
+static bool blend_video_row(uint32_t *row,const uint8_t *alpha,uint32_t *slots,unsigned count,uint32_t fg) {
+    if (!reserve_video_effect(count*2,count,true)) return false;
+    struct GraphicsVideoBlendSpan span = video_blend_span();
+    graphics_video_blend_row(&span,row,alpha,slots,count,fg,layer_count);
+    finish_video_blend(&span);
+    return true;
+}
 /* 狀態列直接畫到顯示緩衝區，桌面工作畫布使用緊密排列的邏輯列。 */
 static unsigned canvas_stride(void) {
     return drawing_bar ? display->stride : (unsigned)width;
@@ -1052,7 +1249,7 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha){
     uint32_t *pixel=&canvas[(size_t)y*canvas_stride()+x];
     uint32_t *slot=edge_slot(x,edge_row(y),false);
     if(slot)*slot=0;
-    *pixel=blend_color(drawing_bar?*pixel:resolve_layer_color(*pixel,alpha<255),color(rgb),alpha);
+    *pixel=blend_surface(*pixel,color(rgb),alpha);
 }
 
 static int backdrop_inset(int y,int h,int radius) {
@@ -1060,6 +1257,19 @@ static int backdrop_inset(int y,int h,int radius) {
     if (edge >= radius) return 0;
     float dy = radius-edge-0.5f;
     return (int)(radius-sqrtf(radius*radius-dy*dy)+0.5f);
+}
+
+static const struct GraphicsGlassInset *backdrop_insets(int radius) {
+    static struct GraphicsGlassInset insets[DESKTOP_MAX_WIDTH/2];
+    static int cached = -1;
+    if (radius != cached) {
+        for (int edge=0; edge<radius; ++edge) {
+            insets[edge].outer = (uint16_t)backdrop_inset(edge,2*radius+1,radius);
+            insets[edge].inner = (uint16_t)backdrop_inset(edge,2*radius-1,radius-1);
+        }
+        cached = radius;
+    }
+    return insets;
 }
 
 /* 同一列背景樣本供多條掃描線使用。保留兩條水平內插列，逐行只混合垂直方向。 */
@@ -1093,20 +1303,48 @@ static void backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
     enum { STEP=GFX_THEME_SAMPLE_STEP, SAMPLE_COLS=DESKTOP_MAX_WIDTH/STEP+4,
            SAMPLE_ROWS=DESKTOP_MAX_HEIGHT/STEP+4 };
     static uint32_t samples[SAMPLE_ROWS*SAMPLE_COLS], software[SAMPLE_ROWS*SAMPLE_COLS];
-    const uint32_t *blurred = NULL;
+    const uint32_t *blurred = NULL, *glass = NULL;
     int cols = 0;
+    bool refract = blur && theme_drawing() == THEME_CLASSIC;
     border = color(border);
     tint = color(tint);
     if (blur) {
         cols = (right-left+STEP-1)/STEP+1;
         int rows = (bottom-top+STEP-1)/STEP+1, padded = cols+2;
+        unsigned span = (unsigned)(right-left), lines = (unsigned)(bottom-top);
+        unsigned words = (unsigned)(rows+2)*padded;
+        if (!drawing_bar && video_layer_effects() && reserve_video_effect(words,span*lines,true)) {
+            struct GraphicsVideoEffect *op = &video_effects.items[video_effects.count++];
+            *op = (struct GraphicsVideoEffect){.kind=GFX_VIDEO_GLASS,.input=video_effects.words,
+                .output=video_effects.outputs,.w=span,.h=lines,.x=(unsigned)left,.y=(unsigned)top,
+                .color=tint&0xffffffu,.opacity=opacity,.refract=refract};
+            const struct GraphicsVideoGlass panel = {
+                .x=x,.y=y,.w=w,.h=h,.left=left,.top=top,.right=right,.bottom=bottom,
+                .width=width,.height=height,.stride=(int)stride,.radius=radius>0 ? radius : 0,
+                .title=title,.border=border,.tag=GFX_VIDEO_EFFECT_TAG+video_effects.outputs,
+            };
+            forget_edges(left,top,right,bottom);
+            graphics_prepare_video_glass(canvas,video_effects.input+video_effects.words,
+                                         &panel,backdrop_insets(panel.radius));
+            video_effects.words += words;
+            video_effects.outputs += span*lines;
+            video_effects.changed = true;
+            ++video_effects.glass;
+            graphics_add_region(&dma_layer_areas,(struct Region){left,top+desktop_bar_height,span,lines});
+            return;
+        }
         for (int j=0; j<rows+2; ++j) {
             const uint32_t *row = canvas+(size_t)clamp(top+(j-1)*STEP,0,height-1)*stride;
-            for (int i=0; i<padded; ++i)
-                samples[j*padded+i] = resolve_layer_color(row[clamp(left+(i-1)*STEP,0,width-1)],true);
+            for (int i=0; i<padded; ++i) {
+                uint32_t sample = row[clamp(left+(i-1)*STEP,0,width-1)];
+                samples[j*padded+i] = resolve_layer_color(sample,true);
+            }
         }
-        blurred = theme_panel_backdrop(samples,(unsigned)padded,(unsigned)rows+2,tint,opacity);
-        if (!blurred) {
+        if (!drawing_bar && span*lines >= 16384)
+            glass = graphics_theme_glass(samples,(unsigned)padded,(unsigned)rows+2,
+                                         (struct Region){left,top,span,lines},tint,opacity,refract);
+        if (!glass) blurred = theme_panel_backdrop(samples,(unsigned)padded,(unsigned)rows+2,tint,opacity);
+        if (!glass && !blurred) {
             for (int j=0; j<rows; ++j)
               for (int i=0; i<cols; ++i) {
                 unsigned red=0,green=0,blue=0;
@@ -1123,7 +1361,6 @@ static void backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
     }
     forget_edges(left,top,right,bottom);
     int shape = title ? h+radius : h;
-    bool refract = blur && theme_drawing() == THEME_CLASSIC;
     static uint32_t scanlines[2][DESKTOP_MAX_WIDTH];
     uint32_t *upper = scanlines[0], *lower = scanlines[1];
     int previous_sample = -2;
@@ -1132,6 +1369,16 @@ static void backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
         int start = clamp(x+edge,left,right), end = clamp(x+w-edge,left,right);
         int inner = line == 0 || line == h-1 ? w/2 : 1+backdrop_inset(line-1,shape-2,radius-1);
         uint32_t *row = canvas+(size_t)yy*stride;
+        if (glass) {
+            int middle = line == 0 || line == h-1 ? end : clamp(x+inner,start,end);
+            int edge_end = clamp(x+w-inner,middle,end);
+            for (int xx=start; xx<middle; ++xx) row[xx] = border;
+            if (middle < edge_end)
+                memcpy(row+middle,glass+(size_t)(yy-top)*(right-left)+middle-left,
+                       (size_t)(edge_end-middle)*sizeof *row);
+            for (int xx=edge_end; xx<end; ++xx) row[xx] = border;
+            continue;
+        }
         int sy = yy-top;
         if (refract) sy = clamp(sy+clamp(10-sy,0,10)/3-clamp(yy-bottom+11,0,10)/3,0,bottom-top-1);
         int j = sy/STEP;
@@ -1158,7 +1405,7 @@ static void backdrop_panel(int x,int y,int w,int h,int radius,unsigned border,
                     unsigned grain = (seed ^ (seed >> 16)) & 3u;
                     if (grain != 1) row[xx] = blend_color(row[xx],grain == 0 ? 0 : 0xffffff,3);
                 }
-            } else row[xx] = blend_color(resolve_layer_color(row[xx],true),tint,opacity);
+            } else row[xx] = blend_surface(row[xx],tint,opacity);
         }
     }
 }
@@ -1185,18 +1432,25 @@ static inline struct GlyphRowClip glyph_row_clip(int x, int y, int count, bool b
 static int glyph_row_segment(int left, int right, unsigned y, uint32_t **slots) {
     *slots = NULL;
     if (!edge_count || !tile_index) return right;
+    unsigned row = y / EDGE_TILE;
+    const struct EdgeTileSpan occupied = edge_tile_spans[row];
+    int first = occupied.first * EDGE_TILE, limit = occupied.end * EDGE_TILE;
+    if (left >= limit || right <= first) return right;
+    if (left < first) return first;
     int end = left + EDGE_TILE - left % EDGE_TILE;
     *slots = edge_slot(left, y, false);
     if (!*slots) {
-        const uint16_t *indices = tile_index + y / EDGE_TILE * tile_columns;
+        const uint16_t *indices = tile_index + row * tile_columns;
         while (end < right && !indices[end / EDGE_TILE]) end += EDGE_TILE;
     }
     return end < right ? end : right;
 }
 
-/* Apple 面板可整張混色，帶輪廓圖磚或圖層索引的區域仍交給逐列路徑。 */
-bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
-    if (!average_coverage && !linux_host_fullscreen_supported()) return false;
+/* 沒有輪廓圖磚時，單次混色的遮罩共用裁切及圖層暫存空間。 */
+static bool try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch,bool single_pass) {
+    bool video_blend = !drawing_bar && video_layer_effects();
+    if (video_blend && !single_pass) return false;
+    if (!video_blend && !average_coverage && !linux_host_fullscreen_supported()) return false;
     if (w<=0 || h<=0) return average_coverage;
     x += tx;
     y += ty;
@@ -1205,25 +1459,44 @@ bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,
     if (cw>0) clip=rgb_bounds(x,y,w,h);
     if (clip.left>=clip.right || clip.top>=clip.bottom) return true;
     if (edge_count && tile_index) {
-        unsigned first = (unsigned)clip.left / EDGE_TILE, last = (unsigned)(clip.right-1) / EDGE_TILE;
+        unsigned first = (unsigned)clip.left / EDGE_TILE, end = (unsigned)(clip.right-1) / EDGE_TILE + 1;
         unsigned bottom = edge_row(clip.bottom-1) / EDGE_TILE;
         for (unsigned row=edge_row(clip.top)/EDGE_TILE; row<=bottom; ++row) {
+            const struct EdgeTileSpan occupied = edge_tile_spans[row];
             const uint16_t *index=tile_index+(size_t)row*tile_columns;
-            for (unsigned col=first; col<=last; ++col)
+            unsigned col = first > occupied.first ? first : occupied.first;
+            unsigned stop = end < occupied.end ? end : occupied.end;
+            for (; col<stop; ++col)
                 if (index[col]) return false;
         }
     }
     unsigned stride=canvas_stride();
+    unsigned span=(unsigned)(clip.right-clip.left), lines=(unsigned)(clip.bottom-clip.top);
+    uint32_t *pixels=canvas+(size_t)clip.top*stride+clip.left;
+    const uint8_t *mask=alpha+(size_t)(clip.top-y)*pitch+(clip.left-x);
+    if (video_blend) {
+        if (lines < 2 || span > GFX_VIDEO_EFFECT_WORDS / 2 / lines) return false;
+        unsigned count=span*lines;
+        if (!reserve_video_effect(count*2,count,true)) return false;
+        struct GraphicsVideoBlendSpan blend = video_blend_span();
+        graphics_video_blend_bitmap(&blend,pixels,mask,lines,span,color(rgb)&0xffffffu,layer_count,
+                                    ((uint64_t)stride<<32)|(unsigned)pitch);
+        finish_video_blend(&blend);
+        return true;
+    }
     if (layer_count && !drawing_bar) {
-        unsigned span=(unsigned)(clip.right-clip.left);
         for (int row=clip.top; row<clip.bottom; ++row)
             if (layer_prefix(canvas+(size_t)row*stride+clip.left,span,layer_count)<span) return false;
     }
     uint32_t solid=(color(rgb)&0xffffffu) | (drawing_bar ? 0xff000000u : 0);
-    linux_blend_bitmap_pixels(canvas+(size_t)clip.top*stride+clip.left,
-                              alpha+(size_t)(clip.top-y)*pitch+(clip.left-x),
-                              clip.right-clip.left,clip.bottom-clip.top,stride,pitch,solid);
+    linux_blend_bitmap_pixels(pixels,mask,span,lines,stride,pitch,solid);
     return true;
+}
+bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+    return try_blend_bitmap(x,y,rgb,alpha,w,h,pitch,false);
+}
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+    return try_blend_bitmap(x,y,rgb,alpha,w,h,pitch,true);
 }
 
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
@@ -1236,11 +1509,16 @@ void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count
     uint32_t *row = canvas + (size_t)y * canvas_stride();
     unsigned edge_y = edge_row(y);
     bool may_reference_layer = !drawing_bar && layer_count;
+    bool video_blend = !drawing_bar && video_layer_effects();
     while (left < right) {
         uint32_t *slots;
         int end = glyph_row_segment(left, right, edge_y, &slots);
         int col = left;
-        if (!slots) {
+        if (video_blend && blend_video_row(row+col,alpha+(col-x),slots,(unsigned)(end-col),fg)) {
+            left = end;
+            continue;
+        }
+        if (!slots && !video_blend) {
             /* 可見底圖與保留的影像圖層可能同列出現。從第一個圖層索引起逐點處理。 */
             int last = end;
             if (may_reference_layer && end-col >= 4)
@@ -1255,8 +1533,7 @@ void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count
             unsigned a = alpha[col - x];
             if (!a) continue;
             if (slots) slots[col - left] = 0;
-            row[col] = a == 255 ? solid :
-                blend_color(drawing_bar ? row[col] : resolve_layer_color(row[col], true), fg, a);
+            row[col] = a == 255 ? solid : blend_surface(row[col],fg,a);
         }
         left = end;
     }
@@ -1272,12 +1549,13 @@ void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int 
     uint32_t *row = canvas + (size_t)y * canvas_stride();
     unsigned edge_y = edge_row(y);
     bool may_reference_layer = !drawing_bar && layer_count;
+    bool video_blend = !drawing_bar && video_layer_effects();
     unsigned previous = left > x ? alpha[left - x - 1] : 0;
     while (left < right) {
         uint32_t *slots;
         int end = glyph_row_segment(left, right, edge_y, &slots);
         int col = left, limit = end < glyph_end ? end : glyph_end;
-        if (!slots && limit-col >= 4) {
+        if (!slots && !video_blend && limit-col >= 4) {
             if (may_reference_layer)
                 limit = col + (int)layer_prefix(row+col, (unsigned)(limit-col), layer_count);
             unsigned span = (limit - col) & ~3u;
@@ -1298,20 +1576,25 @@ void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int 
                 continue;
             }
             /* 保留左側筆畫先混色的順序、兩次捨入及圖層取樣狀態。 */
-            uint32_t pixel = drawing_bar ? row[col] : resolve_layer_color(row[col], true);
             if (current == 255) {
                 row[col] = solid;
                 continue;
             }
-            if (shifted) pixel = blend_color(pixel, fg, shifted);
-            row[col] = current ? blend_color(pixel, fg, current) : pixel;
+            if (video_blend && video_pixel(row[col])) {
+                unsigned coverage = shifted+current-(shifted*current+127)/255;
+                row[col] = blend_surface(row[col],fg,coverage);
+            } else {
+                uint32_t pixel = drawing_bar ? row[col] : resolve_layer_color(row[col],true);
+                if (shifted) pixel = blend_color(pixel,fg,shifted);
+                row[col] = current ? blend_color(pixel,fg,current) : pixel;
+            }
         }
         left = end;
     }
 }
 void linux_coverage(int x,int y,unsigned rgb,uint64_t samples){
     if(samples==UINT64_MAX){linux_blend(x,y,rgb,255);return;}
-    if (average_coverage) {
+    if (average_coverage || video_layer_effects()) {
         if (samples) linux_blend(x,y,rgb,(__builtin_popcountll(samples)*255+32)/64);
         return;
     }
@@ -1489,7 +1772,7 @@ static unsigned input_caret_wait(uint64_t now, unsigned idle) {
 void input_caret(int x, int y, int w, int h, uint32_t tint, const char *preview) {
     if (caret_drawn || w <= 0 || h <= 0)
         return;
-    if (preview && keyboard_visible() && y + ty + h > height - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT) {
+    if (preview && keyboard_covers(x+tx,y+ty+h-1,width,height)) {
         copy(caret_preview, sizeof caret_preview, preview);
         caret_above_keyboard = true;
         return;
@@ -2582,6 +2865,11 @@ static void capture_status_backdrop(void) {
     static int previous_width;
     const uint32_t *row = canvas;
     if (width <= 0) return;
+    status_video_backdrop = linux_layer_dma() && wallpaper_video_owns_dma();
+    if (status_video_backdrop) {
+        previous_width = 0;
+        return;
+    }
     if (linux_host_fullscreen_supported()) {
         if (previous_width == width && same_pixels(previous,row,(unsigned)width)) return;
         // 圖層像素可在索引不變時更新。只重用完全由直接色值組成的背景列。
@@ -2591,9 +2879,10 @@ static void capture_status_backdrop(void) {
             previous_width = width;
         }
     } else previous_width = 0;
+    bool remember = layer && layer == wallpaper_samples.pixels;
     for (int x=0; x<width; ++x) {
-        uint32_t a = surface_color(row[clamp(x-5,0,width-1)]);
-        uint32_t b = surface_color(row[clamp(x+5,0,width-1)]);
+        uint32_t a = resolve_layer_color(row[clamp(x-5,0,width-1)],remember);
+        uint32_t b = resolve_layer_color(row[clamp(x+5,0,width-1)],remember);
         status_backdrop[x] = (a & b)+(((a ^ b) & 0xfefefe) >> 1);
     }
 }
@@ -2602,8 +2891,13 @@ void linux_status_background(int left,int right,unsigned rgb,uint8_t alpha) {
     right = clamp(right,left,width);
     if (left == right) return;
     uint32_t tint = color(rgb);
-    for (int x=left; x<right; ++x)
-        canvas[x] = blend_color(0xff000000u|status_backdrop[x],tint,alpha);
+    if (status_video_backdrop) {
+        uint32_t value = blend_color(0,tint,alpha);
+        for (int x=left; x<right; ++x) canvas[x] = value;
+    } else {
+        for (int x=left; x<right; ++x)
+            canvas[x] = blend_color(0xff000000u|status_backdrop[x],tint,alpha);
+    }
     for (unsigned y=1; y<LINUX_STATUS_HEIGHT; ++y)
         memcpy(canvas+(size_t)y*display->stride+left,canvas+left,(size_t)(right-left)*sizeof(*canvas));
 }
@@ -2767,6 +3061,7 @@ static struct ControlRect thread_title_clear(int w) { return (struct ControlRect
 static struct ControlRect thread_option_row(int w,unsigned option) {
     return (struct ControlRect){16,46+(int)option*42,w-32,36};
 }
+static unsigned thread_action_count(void) { return archive_search_available ? 4 : 3; }
 static struct ControlRect thread_title_action(int w,bool save) {
     return (struct ControlRect){save ? w-138 : 16,108,122,36};
 }
@@ -2804,6 +3099,8 @@ static void thread_options_pick(unsigned option) {
         input_caret_reset();
     } else if (option == 1) {
         thread_options_submit("pin",thread_options.pinned ? "0" : "1");
+    } else if (option == 2 && archive_search_available) {
+        thread_options_submit("archive","");
     } else {
         if (!online || busy) return;
         confirm_thread_delete(thread_options.id,thread_options.title);
@@ -2828,9 +3125,10 @@ void thread_options_draw(int w,int h) {
         if (!thread_options.pending) button(save.x,save.y,save.w,tr(T_files_confirm),true);
     } else {
         label(16,17,*thread_options.title ? thread_options.title : tr(T_newchat),INK,1,w-16);
-        const unsigned captions[] = {T_thread_rename,thread_options.pinned ? T_thread_unpin : T_thread_pin,T_delete_action};
-        const enum Icon icons[] = {IC_NEW,IC_PIN,IC_DELETE};
-        for (unsigned i=0;i<THREAD_ACTIONS;++i) {
+        const unsigned captions[] = {T_thread_rename,thread_options.pinned ? T_thread_unpin : T_thread_pin,
+                                     archive_search_available ? T_thread_archive : T_delete_action,T_delete_action};
+        const enum Icon icons[] = {IC_NEW,IC_PIN,archive_search_available ? IC_ARCHIVE : IC_DELETE,IC_DELETE};
+        for (unsigned i=0;i<thread_action_count();++i) {
             struct ControlRect row = thread_option_row(w,i);
             bool selected = !thread_options.pending && i == thread_options.selection;
             control_row(row.x,row.y,row.w,row.h,selected);
@@ -2861,7 +3159,7 @@ void thread_options_tap(int x,int y,int w) {
         } else if (control_contains(thread_title_action(w,true),x,y)) thread_options_accept();
         else if (control_contains(thread_title_action(w,false),x,y)) close_thread_rename();
     } else {
-        for (unsigned i=0;i<THREAD_ACTIONS;++i) {
+        for (unsigned i=0;i<thread_action_count();++i) {
             if (!control_contains(thread_option_row(w,i),x,y)) continue;
             thread_options.selection = i;
             thread_options_pick(i);
@@ -2881,7 +3179,8 @@ bool thread_options_key(unsigned key,bool down,bool reverse) {
         return key != KEY_BACKSPACE && key != KEY_TAB && text_key(key,false) < 32;
     } else if (key == KEY_UP || key == KEY_DOWN || key == KEY_TAB) {
         bool back = key == KEY_UP || (key == KEY_TAB && reverse);
-        thread_options.selection = (thread_options.selection+(back ? THREAD_ACTIONS-1 : 1))%THREAD_ACTIONS;
+        unsigned actions = thread_action_count();
+        thread_options.selection = (thread_options.selection+(back ? actions-1 : 1))%actions;
         dirty = true;
     }
     return true;
@@ -2889,6 +3188,7 @@ bool thread_options_key(unsigned key,bool down,bool reverse) {
 static void thread_options_frame(const char *text) {
     if (same(text,"ready")) { thread_edit_available = true; return; }
     if (same(text,"resume-search")) { pending_reply_search_available = true; return; }
+    if (same(text,"archive-search")) { archive_search_available = true; return; }
     if (same(text,"reply-queue")) { reply_queue_supported = true; return; }
     if (!strncmp(text,"pins\t",5)) {
         for (const char *id=text+5; *id;) {
@@ -2987,6 +3287,7 @@ static void chat_edit_frame(const char *text) {
         const char *status = text+6+used;
         chat_branch.pending = 0;
         set_status(same(status,"ok") ? "ready" : same(status,"missing") ? "chat_branch_missing" :
+                   same(status,"archived") ? "chat_branch_archived" :
                    same(status,"stale") ? "chat_branch_stale" : "chat_branch_failed");
         return;
     }
@@ -3112,8 +3413,7 @@ static void draw_control_hint(void) {
     int w = clamp(text_width(title)+22,30,width-12);
     int x = clamp(target.x+(target.w-w)/2,6,width-w-6), y = target.y+target.h+5;
     int bottom = height;
-    if (keyboard_visible() && window_fullscreen_id() == WIN_NONE)
-        bottom -= KEYBOARD_HEIGHT+KEYBOARD_BAR_HEIGHT;
+
     if (y+30 > bottom-4) y = target.y-35;
     y = clamp(y,4,bottom-34);
     linux_protect_retained_rect(x,y,w,30);
@@ -3242,15 +3542,25 @@ static void draw(void) {
     activity_begin(hal.millis(),display_motion_reduced(),linux_ui_refresh_millihertz());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
+    wallpaper_samples.pixels = NULL;
     layer_update = (struct LayerUpdate){0};
     layer_blended = false;
+    dma_needs_pixels = false;
+    dma_layer_areas.count = 0;
+    video_effects.count = video_effects.words = video_effects.outputs = 0;
+    video_effects.glass = video_effects.previews = 0;
+    video_effects.changed = true;
+    status_video_backdrop = false;
     linux_protect_retained_regions();
     gpu_orb=(struct OrbSpec){0};
     bool desktop_available = !fullscreen && !power_waiting() && !screen_guard_active();
     bool show_desktop = desktop_available && (home_mode == HOME_DESKTOP || windows_desktop_showing());
-    wallpaper_prepare(width,height,show_desktop,desktop_available && linux_wallpaper_settings_visible());
-    wallpaper_set_active(show_desktop && wallpaper_motion_requested() &&
-                         !windows_cover_half(width,height),width,height);
+    bool preview_wallpaper = desktop_available && linux_wallpaper_settings_visible();
+    wallpaper_prepare(width,height,show_desktop,preview_wallpaper);
+    bool live_glass = wallpaper_has_video() && theme_effect(THEME_GLASS) && graphics_supports_video_effects();
+    bool visible_wallpaper = (show_desktop && (live_glass || !windows_cover_half(width,height))) ||
+                             (preview_wallpaper && wallpaper_has_video());
+    wallpaper_set_active(visible_wallpaper && wallpaper_motion_requested(),width,height);
     if (fullscreen) {
         height += LINUX_STATUS_HEIGHT;
         if (canvas == desktop_pixels) canvas = display->pixels;
@@ -3961,6 +4271,7 @@ void desktop_quick_ask(void) {
     }
 }
 bool desktop_pending_reply_search(void) { return online && pending_reply_search_available; }
+bool desktop_archived_conversation_search(void) { return online && archive_search_available; }
 const char *desktop_quote_target(void) {
     return desktop_agent() && !apps && !console && !details && !busy && !recording &&
            !mode_menu && !*deleting_id && *active ? active : NULL;
@@ -4079,9 +4390,12 @@ void desktop_clipboard_paste(const char *text) {
     dirty = true;
 }
 
-static const struct LocaleIme { unsigned count, modes[4]; } locale_ime[UI_LANGUAGE_COUNT] = {
-  {1, {IME_ABC}}, {4, {IME_ABC, IME_CANGJIE, IME_ZHUYIN, IME_SMART_ZHUYIN}},
-  {2, {IME_ABC, IME_JAPANESE}}, {2, {IME_ABC, IME_KOREAN}}
+/* 各語系將慣用輸入法優先排列，切換字碼不必更動介面語言。 */
+static const unsigned locale_ime[UI_LANGUAGE_COUNT][6] = {
+    {IME_ABC, IME_ZHUYIN, IME_SMART_ZHUYIN, IME_CANGJIE, IME_JAPANESE, IME_KOREAN},
+    {IME_ABC, IME_CANGJIE, IME_ZHUYIN, IME_SMART_ZHUYIN, IME_JAPANESE, IME_KOREAN},
+    {IME_ABC, IME_JAPANESE, IME_KOREAN, IME_ZHUYIN, IME_SMART_ZHUYIN, IME_CANGJIE},
+    {IME_ABC, IME_KOREAN, IME_JAPANESE, IME_ZHUYIN, IME_SMART_ZHUYIN, IME_CANGJIE}
 };
 static const unsigned input_labels[] = {
     T_ime_en, T_cangjie, T_ime_zhuyin, T_ime_romaji, T_ime_hangul, T_ime_smart_zhuyin
@@ -4092,10 +4406,19 @@ static void reset_ime(unsigned method) {
     use_katakana = false;
     candidates();
 }
-unsigned desktop_input_count(void) { return locale_ime[lang].count; }
+unsigned desktop_input_count(void) { return sizeof locale_ime[0] / sizeof locale_ime[0][0]; }
 const char *desktop_input_name(unsigned index) {
     return index == 0 ? "ABC" :
-           index < desktop_input_count() ? tr(input_labels[locale_ime[lang].modes[index]]) : "";
+           index < desktop_input_count() ? tr(input_labels[locale_ime[lang][index]]) : "";
+}
+const char *desktop_keyboard_method(unsigned index) {
+    /* 選單保留語言自稱，無論使用哪種介面語言都能辨識。 */
+    static const char *const names[] = {
+        [IME_ABC]="English (US)", [IME_CANGJIE]="繁體中文 · 倉頡",
+        [IME_ZHUYIN]="繁體中文 · 注音", [IME_SMART_ZHUYIN]="繁體中文 · 智慧注音",
+        [IME_JAPANESE]="日本語 · ローマ字", [IME_KOREAN]="한국어 · 로마자"
+    };
+    return index < desktop_input_count() ? names[locale_ime[lang][index]] : "";
 }
 const char *desktop_input_id(unsigned index) {
     static const char *const ids[] = {
@@ -4103,17 +4426,17 @@ const char *desktop_input_id(unsigned index) {
         [IME_JAPANESE] = "japanese-romaji", [IME_KOREAN] = "korean-romaja",
         [IME_SMART_ZHUYIN] = "smart-zhuyin",
     };
-    return index < desktop_input_count() ? ids[locale_ime[lang].modes[index]] : "";
+    return index < desktop_input_count() ? ids[locale_ime[lang][index]] : "";
 }
 unsigned desktop_input_option(void) {
     for (unsigned i = 0; i < desktop_input_count(); i++)
-        if (ime == locale_ime[lang].modes[i]) return i;
+        if (ime == locale_ime[lang][i]) return i;
     return 0;
 }
 void desktop_select_input(unsigned index) {
     if (index >= desktop_input_count()) return;
     if (index) preferred_ime[lang] = index;
-    if (ime != locale_ime[lang].modes[index]) reset_ime(locale_ime[lang].modes[index]);
+    if (ime != locale_ime[lang][index]) reset_ime(locale_ime[lang][index]);
     input_caret_reset();
     dirty = true;
 }
@@ -4133,10 +4456,38 @@ void desktop_discard_input(void) {
     dirty = true;
 }
 void desktop_input_preview(char *buf, size_t cap) { candidate_label(buf, cap); }
+unsigned desktop_keyboard_candidates(void) {
+    if (!*composing || (!desktop_clipboard_editor() &&
+        !(window_focus() == WIN_TEXT_EDITOR && text_editor_editing()))) return 0;
+    if (ime == IME_CANGJIE || ime == IME_ZHUYIN)
+        return choice_count - choice_page > 5 ? 5 : choice_count - choice_page;
+    return 1;
+}
+void desktop_keyboard_candidate(unsigned index,char *buf,size_t cap) {
+    if (!cap) return;
+    buf[0] = 0;
+    if (index >= desktop_keyboard_candidates()) return;
+    if (ime == IME_CANGJIE || ime == IME_ZHUYIN)
+        append_unicode(buf,cap,choices[choice_page + index]);
+    else candidate_label(buf,cap);
+}
+void desktop_choose_candidate(unsigned index) {
+    if (index >= desktop_keyboard_candidates()) return;
+    commit_choice(index);
+    input_caret_reset();
+    dirty = true;
+}
+bool desktop_more_candidates(void) {
+    return desktop_keyboard_candidates() && (ime == IME_CANGJIE || ime == IME_ZHUYIN) && choice_count > 5;
+}
+void desktop_page_candidates(void) {
+    if (desktop_more_candidates()) {
+        choice_page = choice_page + 5 < choice_count ? choice_page + 5 : 0;
+        dirty = true;
+    }
+}
 unsigned desktop_key_legend(char c) {
     if (!desktop_zhuyin_keyboard()) return 0;
-    size_t size = length(composing);
-    if (ime == IME_ZHUYIN && size && zhuyin_tone(composing[size - 1])) return 0;
     const unsigned mark[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
     unsigned cp = zhuyin_symbol(c);
     return cp ? cp : mark[zhuyin_tone(c)];
@@ -4146,7 +4497,11 @@ bool desktop_zhuyin_keyboard(void) {
            (desktop_clipboard_editor() || (window_focus() == WIN_TEXT_EDITOR && text_editor_editing()));
 }
 void desktop_cancel_input_shift(void) { shift_tap = false; }
-void desktop_reset_input_keys(void) { shifts = shortcut_modifiers = 0; shift_tap = false; }
+void desktop_reset_input_keys(void) {
+    shifts = shortcut_modifiers = 0;
+    shift_tap = num_lock_held = false;
+    memset(keypad_held,0,sizeof keypad_held);
+}
 static bool native_input_key(char c, unsigned scan) {
     size_t size = length(composing);
     if (ime == IME_SMART_ZHUYIN) {
@@ -4297,6 +4652,11 @@ static void pointer_event(int x, int y, bool pressed) {
         held = pressed;
         return;
     }
+    if (!power_waiting() && !*deleting_id && !mode_menu &&
+        keyboard_drag_pointer(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,pressed,pressed && !held,width,height)) {
+        held=pressed;
+        return;
+    }
     if (held && !*deleting_id && !mode_menu &&
         linux_remote_pointer_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,pressed)) {
         mx = pointer_x;
@@ -4324,6 +4684,7 @@ static void pointer_event(int x, int y, bool pressed) {
     on_mouse(x - mx, y - LINUX_STATUS_HEIGHT - my, pressed);
 }
 void desktop_release_pointer(void){
+    keyboard_drag_cancel();
     desktop_design_cancel_press();
     held=false;
     touch_title_armed=false;
@@ -4693,7 +5054,12 @@ static void type_input(char c, unsigned scan) {
         commit_choice(0);
         composing[0] = 0;
     }
-    if (ime != IME_ABC && ime != IME_CANGJIE && native_input_key(c, scan)) return;
+    if (keypad_character(scan)) {
+        if (*composing) {
+            commit_choice(0);
+            desktop_discard_input();
+        }
+    } else if (ime != IME_ABC && ime != IME_CANGJIE && native_input_key(c, scan)) return;
 #endif
     if (ime == 1 && c >= 'a' && c <= 'z' && length(composing) < 5) {
         append_unicode(composing, sizeof composing, c);
@@ -4729,6 +5095,25 @@ static void type_input(char c, unsigned scan) {
     }
 }
 void on_key(unsigned scan, bool down) {
+    bool raw_keypad = false;
+#ifdef AGENTICOS_LINUX
+    enum WinId focus = window_focus();
+    raw_keypad = !screen_guard_active() &&
+                 focus == WIN_TERMINAL && !terminal_input_editor() && terminal_application_keypad();
+#endif
+    if (scan == KEY_NUM_LOCK) {
+        if (down && !num_lock_held) keypad_numeric = !keypad_numeric;
+        num_lock_held = down;
+        if (!raw_keypad) return;
+    }
+    if (scan >= KEY_KP_7 && scan <= KEY_KP_DECIMAL) {
+        unsigned char *held = &keypad_held[scan-KEY_KP_7];
+        unsigned translated = *held ? (unsigned)*held-1 :
+                              keypad_numeric || raw_keypad ? scan : keypad_navigation(scan);
+        *held = down ? translated+1 : 0;
+        if (!translated) return;
+        scan = translated;
+    }
 #ifdef AGENTICOS_LINUX
     if (down) screen_idle_activity(hal.millis());
     if (power_waiting()) return;
@@ -5017,7 +5402,7 @@ edit_draft:
             erase_char(editor());
         return;
     }
-    char c = scan < sizeof plain - 1 ? (shifts ? shifted : plain)[scan] : 0;
+    char c = scan < sizeof plain - 1 ? (shifts ? shifted : plain)[scan] : keypad_character(scan);
 #ifdef AGENTICOS_LINUX
     if (shortcut_modifiers & (1u | 2u | 16u | 32u)) return;
     if (c >= 32 && c < 127 && window_focus() == WIN_NONE)
@@ -5164,6 +5549,7 @@ void on_frame(char type, const char *text) {
         memory_view_reset();
         thread_edit_available = false;
         pending_reply_search_available = false;
+        archive_search_available = false;
         reply_queue_supported = false;
         chat_branch.revision = chat_branch.pending = 0;
         chat_branch.origin = false;
@@ -5503,7 +5889,7 @@ static void present_screen(void) {
     if(home_animating() && now>=orb_at) {
         orb_sample=now;
 #ifdef AGENTICOS_LINUX
-        orb_at=display_next_frame(now,refresh);
+        orb_at=linux_ui_next_frame(now);
         if (now >= orb_level_at) {
             envelope=(envelope+(recording?mic_level:0)*2)/3;
             orb_level_at=display_next_frame(now,30000);
@@ -5551,7 +5937,7 @@ static void present_screen(void) {
         for (unsigned i=0; i<bar_areas.count; ++i) graphics_add_region(&retained_damage,bar_areas.areas[i]);
     }
     if (changed) {
-        desktop_frame_at = display_next_frame(now,refresh);
+        desktop_frame_at = linux_ui_next_frame(now);
         uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH];
         if (baseline && !drawing && moved) cursor_edge_changes(last_pointer,pointer,baseline);
         if (draw_pointer) cursor_overlay(saved, false);
@@ -5710,3 +6096,22 @@ void desktop(Display *screen) {
     task_register("display", present_screen);
     scheduler_run();
 }
+
+#ifdef AGENTICOS_LINUX
+const char *desktop_widget_latest_reply(void) {
+    static char line[256];
+    for (int i = count-1; i >= 0; --i) {
+        const RichBlock *block = history[i].reply.first;
+        if (history[i].role != 'a' || !block) continue;
+        size_t length = 0;
+        while (length < (size_t)block->used && length < sizeof line-1 &&
+               block->text[length] != '\n' && block->text[length] != '\r') ++length;
+        while (length && length < (size_t)block->used &&
+               ((unsigned char)block->text[length] & 0xc0) == 0x80) --length;
+        memcpy(line,block->text,length);
+        line[length] = 0;
+        return line;
+    }
+    return "";
+}
+#endif

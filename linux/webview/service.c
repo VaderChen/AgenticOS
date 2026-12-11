@@ -19,7 +19,10 @@
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
 #ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+#include "dma-frame.h"
 #include "render-display.h"
+static unsigned render_minor;
+static gboolean dma_mode, replay_pixels, dma_offered;
 #endif
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -128,6 +131,44 @@ static gboolean init_egl(void) {
   clear_egl();
   return FALSE;
 }
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+static gboolean select_render_node(const char *node) {
+  g_autoptr(WPEDisplay) candidate = render_display_for_node(node);
+  if (!candidate) return FALSE;
+  WPEDisplay *old = display;
+  display = candidate;
+  if (init_egl() && epoxy_has_gl_extension("GL_OES_EGL_image")) {
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    g_autofree char *name = renderer ? g_ascii_strdown(renderer,-1) : NULL;
+    if (name && !strstr(name,"llvmpipe") && !strstr(name,"softpipe") && !strstr(name,"swrast")) {
+      fprintf(stderr,"WebView GPU %s: %s\n",node,renderer);
+      render_minor = (unsigned)strtoul(node+16,NULL,10);
+      g_object_unref(old);
+      g_steal_pointer(&candidate);
+      return TRUE;
+    }
+  }
+  clear_egl();
+  display = old;
+  return FALSE;
+}
+
+static void select_render_device(void) {
+  const char *preferred = g_getenv("AGENTICOS_WEBVIEW_RENDER_NODE");
+  glob_t nodes = {0};
+  if (!glob("/dev/dri/renderD[0-9]*",0,NULL,&nodes)) {
+    gboolean selected = FALSE;
+    for (size_t i = 0; preferred && i < nodes.gl_pathc && !selected; ++i)
+      if (!strcmp(preferred,nodes.gl_pathv[i]))
+        selected = select_render_node(nodes.gl_pathv[i]);
+    if (!wpe_display_get_drm_device(display))
+      for (size_t i = 0; i < nodes.gl_pathc && !selected; ++i)
+        if (!preferred || strcmp(preferred,nodes.gl_pathv[i]))
+          selected = select_render_node(nodes.gl_pathv[i]);
+  }
+  globfree(&nodes);
+}
+#endif
 /* 桌面協定的像素為 0x00RRGGBB。以四個像素為組，尾端可為任意寬度。 */
 static void frame_rgb(guint32 *dst, guint count, GLenum format) {
   guint i = 0;
@@ -231,6 +272,14 @@ static gboolean frame_fence_ready(gint fd, GIOCondition condition, gpointer expl
 }
 
 static void emit_pending(void) {
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  if (replay_pixels && !output_source && leased_buffer) {
+    replay_pixels = waiting = FALSE;
+    g_autoptr(WPEBuffer) replay = g_object_ref(leased_buffer);
+    emit_frame(replay,TRUE);
+    return;
+  }
+#endif
   if (waiting || output_source || !pending || frame_fence_source)
     return;
   int fence = wpe_buffer_get_rendering_fence(pending);
@@ -454,6 +503,41 @@ static gboolean try_raw_delta(struct WebPacket packet, const void *pixels) {
   return TRUE;
 }
 
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+static gboolean offer_dma(WPEBuffer *buffer) {
+  WPEBufferDMABuf *dma = WPE_BUFFER_DMA_BUF(buffer);
+  if (wpe_buffer_dma_buf_get_n_planes(dma) != 1) return FALSE;
+  struct DmaFrame frame = {.modifier=wpe_buffer_dma_buf_get_modifier(dma),
+    .width=wpe_buffer_get_width(buffer),.height=wpe_buffer_get_height(buffer),
+    .format=wpe_buffer_dma_buf_get_format(dma),.stride=wpe_buffer_dma_buf_get_stride(dma,0),
+    .offset=wpe_buffer_dma_buf_get_offset(dma,0),.render_minor=render_minor};
+  if (!dma_frame_valid(&frame)) return FALSE;
+  const struct WebPacket packet = {.type=WEB_FRAME_FD,.x=frame.width,.y=frame.height,.bytes=sizeof frame};
+  unsigned char first;
+  memcpy(&first,&packet,1);
+  struct iovec part = {&first,1};
+  if (dma_send_fd(1,&part,1,wpe_buffer_dma_buf_get_fd(dma,0),MSG_DONTWAIT) != 1) return FALSE;
+  render_view_lease(view,buffer);
+  g_clear_pointer(&last_runs,g_free);
+  last_run_words = 0;
+  clear_raw_frame();
+  output = (struct WebOutput){.header_used=1,.header_bytes=sizeof packet,.body=(const uint8_t *)&frame,
+                             .remaining=sizeof frame};
+  memcpy(output.header,&packet,sizeof packet);
+  waiting = TRUE;
+  enum WebIo written = web_write_part(1,&output);
+  if (written == WEB_IO_WAIT) {
+    output_storage = g_memdup2(output.body,output.remaining);
+    output.body = output_storage;
+    output_source = g_unix_fd_add(1,G_IO_OUT | G_IO_ERR | G_IO_HUP,output_ready,NULL);
+  } else if (written == WEB_IO_ERROR) g_main_loop_quit(loop);
+  if (!dma_offered) fprintf(stderr,"WebView DMA-BUF renderD%u fourcc=%08x modifier=%016" G_GINT64_MODIFIER "x\n",
+                            render_minor,frame.format,frame.modifier);
+  dma_offered = TRUE;
+  return TRUE;
+}
+#endif
+
 static void emit_frame(WPEBuffer *b, gboolean ready) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
@@ -461,6 +545,9 @@ static void emit_frame(WPEBuffer *b, gboolean ready) {
   g_autofree guint32 *storage = NULL;
   const void *pixels = NULL;
   gboolean dma = WPE_IS_BUFFER_DMA_BUF(b);
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  if (ready && dma && dma_mode && offer_dma(b)) return;
+#endif
   if (ready && WPE_IS_BUFFER_SHM(b)) {
     WPEBufferSHM *s = WPE_BUFFER_SHM(b);
     gsize n = 0;
@@ -482,6 +569,9 @@ static void emit_frame(WPEBuffer *b, gboolean ready) {
     if (dma_pixels(b, storage, w, h))
       pixels = storage;
   }
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  if (leased_buffer) render_view_lease(view,NULL);
+#endif
   gboolean ok = pixels != NULL;
   struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
                         h, ok ? w * h * 4 : 0};
@@ -537,6 +627,12 @@ static void released(WPEView *v, WPEBuffer *b, gpointer data) {
   }
 }
 static gboolean announce(unsigned features) {
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  int type;
+  socklen_t length = sizeof type;
+  if (render_minor && getsockopt(1,SOL_SOCKET,SO_TYPE,&type,&length) == 0 && type == SOCK_STREAM)
+    features |= WEB_DMA_SUPPORT;
+#endif
 #ifdef WPE_SETTING_REDUCED_MOTION
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
@@ -866,6 +962,14 @@ static gboolean handle_input(struct WebPacket p, char *received) {
       emit_pending();
     }
     break;
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  case WEB_DMA_MODE:
+    if (p.x > 1 || p.y || p.bytes || !render_minor) return FALSE;
+    dma_mode = p.x;
+    if (!dma_mode && leased_buffer) replay_pixels = TRUE;
+    emit_pending();
+    break;
+#endif
   case WEB_GAME_REPLY: {
     unsigned id;
     int move, end = 0;
@@ -964,27 +1068,22 @@ int main(void) {
   if (!wpe_display_connect(display, NULL))
     return 2;
 #ifdef AGENTICOS_WEBVIEW_RENDER_NODE
-  if (!wpe_display_get_drm_device(display)) {
-    g_autoptr(WPEDisplay) render_display = render_display_new();
-    if (render_display) {
-      WPEDisplay *headless = display;
-      display = render_display;
-      /* 在 WebKit 啟動前確認渲染裝置和像素匯入共用同一個可用的 EGL 路徑。 */
-      if (init_egl() && epoxy_has_gl_extension("GL_OES_EGL_image")) {
-        g_object_unref(headless);
-        g_steal_pointer(&render_display);
-      } else {
-        clear_egl();
-        display = headless;
-      }
-    }
-  }
+  select_render_device();
 #endif
   /* 主顯示器提供 GPU 位置與媒體查詢設定，須在建立 WebKit context 前指定。 */
   wpe_display_set_primary(display);
   g_autoptr(WebKitNetworkSession) session =
       webkit_network_session_new_ephemeral();
   g_autoptr(WebKitWebContext) context = webkit_web_context_new();
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  const char *nvidia_device = g_getenv("AGENTICOS_WEBVIEW_NVIDIA_DEVICE");
+  if (nvidia_device && g_str_has_prefix(nvidia_device,"/dev/nvidia") && nvidia_device[11] &&
+      !nvidia_device[11+strspn(nvidia_device+11,"0123456789")]) {
+    webkit_web_context_add_path_to_sandbox(context,"/run/agenticos-webview-nvidia",TRUE);
+    if (strcmp(nvidia_device,"/dev/nvidia0"))
+      webkit_web_context_add_path_to_sandbox(context,nvidia_device,FALSE);
+  }
+#endif
   webkit_web_context_register_uri_scheme(context, "agentic-app", scheme, NULL,
                                          NULL);
   WebKitSecurityManager *security =
@@ -1052,6 +1151,9 @@ int main(void) {
   clear_raw_frame();
   clear_frame_fence();
   g_clear_object(&pending);
+#ifdef AGENTICOS_WEBVIEW_RENDER_NODE
+  g_clear_object(&leased_buffer);
+#endif
   g_clear_pointer(&theme_style,webkit_user_style_sheet_unref);
 #ifdef WPE_SETTING_REDUCED_MOTION
   g_clear_pointer(&motion_refresh, webkit_user_style_sheet_unref);

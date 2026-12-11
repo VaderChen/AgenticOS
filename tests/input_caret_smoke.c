@@ -13,6 +13,7 @@ static uint64_t clock_ms(void) { return milliseconds; }
 const Hardware hal = {.millis = clock_ms};
 const uint8_t font_width[65536], font_bitmap[32];
 
+bool keyboard_covers(int x,int y,int w,int h) { return keyboard && x>=0 && x<w && y>h/4 && y<h; }
 bool keyboard_visible(void) { return keyboard; }
 int linux_font_advance(unsigned cp) { return cp >= 128 ? CELL * 2 : CELL; }
 int linux_font_draw(int x, int y, unsigned cp, uint32_t tint, int scale) {

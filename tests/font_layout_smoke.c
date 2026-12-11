@@ -21,8 +21,10 @@ static void font_free(void *block) {
 
 enum { WIDTH = 160, HEIGHT = 160 };
 static unsigned lang;
+static unsigned single_pass_attempts;
 static uint32_t surface[HEIGHT][WIDTH];
 unsigned desktop_locale(void) { return lang; }
+bool linux_host_fullscreen_supported(void) { return lang != 0; }
 void linux_blend(int x, int y, unsigned rgb, uint8_t alpha) {
     assert(x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && rgb == 0x182736);
     surface[y][x] = surface[y][x] * 257u + alpha;
@@ -34,6 +36,10 @@ bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,
     for (int col=0; col<w; ++col)
       if (alpha[row*pitch+col]) linux_blend(x+col,y+row,rgb,alpha[row*pitch+col]);
   return true;
+}
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
+    ++single_pass_attempts;
+    return linux_try_blend_bitmap(x,y,rgb,alpha,w,h,pitch);
 }
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);
@@ -70,8 +76,10 @@ static void check_glyph(unsigned cp, int scale) {
     assert(allocations == before);
     const unsigned styles[] = {0, RT_ITALIC, RT_BOLD, RT_BOLD | RT_ITALIC};
     for (unsigned i = 0; i < sizeof styles / sizeof *styles; i++) {
+        unsigned attempts = single_pass_attempts;
         memset(surface, 0, sizeof surface);
         assert(linux_font_paint(10, 40, cp, 0x182736, 15*scale, styles[i]));
+        assert(single_pass_attempts - attempts == (lang != 0 && styles[i] == 0 && ww > 0));
         static uint32_t reference[HEIGHT][WIDTH];
         memset(reference, 0, sizeof reference);
         for (int row = 0; row < hh; row++) for (int col = 0; col < ww; col++) {

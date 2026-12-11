@@ -1,6 +1,6 @@
 //! 活動監視器的逐頁輸出。每頁沿用 CLI 的讀值和程序身分核對。
 use super::{
-    activity::{positive_pid, write_activity_counters},
+    activity::{positive_pid, write_activity_counters, write_overview_fields},
     cpu_cgroup, memory_cgroup, scheduling,
 };
 use agenticos::monitor::{
@@ -705,7 +705,7 @@ pub(super) fn print_cgroups(args: &[String]) -> Result<()> {
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|sockets-detail|locations|threads|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS overview|files|deleted-files|sockets|sockets-detail|locations|threads|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
@@ -718,6 +718,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     };
     let mut out = io::BufWriter::new(io::stdout().lock());
     let result = match mode.as_str() {
+        "overview" => write_overview(pid, start, &mut out),
         "files" | "files-stamped" => scan(pid, start, ResourceList::Files {
             stamped: mode == "files-stamped",
         }, &mut out),
@@ -743,6 +744,26 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         writeln!(out, "E\t{}", failure(&error))?;
     }
     out.flush()?;
+    Ok(())
+}
+
+fn write_overview(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    write_overview_fields(pid, start, out)?;
+    if let Ok(page) = threads::read_page_for(pid, "0", Some(start)) {
+        for thread in page.entries.iter().take(3) {
+            writeln!(out, "T\t{}\t{}\t{}\t{:.2}\t{}\t{}", thread.tid, thread.state,
+                thread.last_cpu.map(|cpu| cpu.to_string()).unwrap_or_default(),
+                thread.user_seconds + thread.system_seconds,
+                cell(if thread.name.is_empty() { "—" } else { &thread.name }),
+                cell(thread.wait_channel.as_deref().unwrap_or_default()))?;
+        }
+    }
+    if let Ok(page) = descriptors::read_page_for(pid, "0", Some(start))
+        && let Some(entry) = page.entries.iter().find(|entry| entry.target.starts_with('/'))
+    {
+        writeln!(out, "V\tfile\t{}", target_cell(&entry.target, entry.truncated))?;
+    }
+    writeln!(out, "END\tok")?;
     Ok(())
 }
 

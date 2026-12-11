@@ -1,11 +1,4 @@
 /* 活動監視器的記憶體摘要與配置卡片。 */
-static struct ScrollBar monitor_bar(enum MonitorPane pane,int w,int h);
-static void memory_metric(int x,int y,int w,int height,unsigned title,const char *value) {
-  int split = w*2/5;
-  row_label_pixels(x,y,split-5,height,tr(title),DIM,12,false);
-  row_label_pixels(x+split,y,w-split,height,value,INK,13,false);
-}
-
 enum { MEMORY_METRIC_HEIGHT = 24, MEMORY_DETAIL_ROWS = 6 };
 static int memory_summary_height(int h) { return h < 420 ? 79 : 98; }
 static int memory_configuration_top(int h) { return 67+memory_summary_height(h)+12; }
@@ -65,7 +58,7 @@ static void draw_memory_monitor(int x,int right,int h) {
   struct ControlRect refresh = monitor_refresh_button(right);
   row_label_pixels(x,6,refresh.x-x-10,36,tr(T_monitor_memory),INK,23,false);
   row_label_pixels(x,42,right-x,20,tr(T_monitor_ram_subtitle),DIM,13,false);
-  control_icon_action(memory_swap_button(right),IC_DISK,T_monitor_swap,false);
+  if (!limited_local_sources) control_icon_action(memory_swap_button(right),IC_DISK,T_monitor_swap,false);
   if (querying) linux_activity(refresh.x+8,refresh.y+8,ACCENT);
   else control_icon_action(refresh,IC_RELOAD,T_monitor_refresh,false);
 
@@ -144,7 +137,7 @@ static void draw_memory_monitor(int x,int right,int h) {
       int y = list.area.y+(i-offset)*MEMORY_METRIC_HEIGHT;
       if (!host || i < (int)(sizeof host_keys/sizeof *host_keys)) {
         memory_amount(host ? host_keys[i] : left_keys[i],left,sizeof left);
-        memory_metric(x+12,y,left_w-24,MEMORY_METRIC_HEIGHT,host ? host_labels[i] : left_labels[i],left);
+        disk_metric(x+12,y,left_w-24,MEMORY_METRIC_HEIGHT,host ? host_labels[i] : left_labels[i],left);
       }
       if (host && i >= 3) continue;
       int metric = host ? i+2 : i;
@@ -155,7 +148,7 @@ static void draw_memory_monitor(int x,int right,int h) {
       } else if (metric == 5) snprintf(value,sizeof value,"%s%s",full ? full : "—",full ? "%" : "");
       else memory_amount(metric == 0 ? "memory_commit_limit" : metric == 1 ? "memory_committed" : "memory_compressed",
                          value,sizeof value);
-      memory_metric(second+12,y,edge-second-24,MEMORY_METRIC_HEIGHT,right_labels[metric],value);
+      disk_metric(second+12,y,edge-second-24,MEMORY_METRIC_HEIGHT,right_labels[metric],value);
     }
   }
   rect(x,h-31,right-x,1,LINE);

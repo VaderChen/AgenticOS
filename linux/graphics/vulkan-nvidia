@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    --serve) [ "$#" = 4 ] || exit 2 ;;
+    --smoke) [ "$#" = 2 ] || exit 2 ;;
+    *) exit 2 ;;
+esac
+for pci do :; done
+case "$pci" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]) ;;
+    *) exit 2 ;;
+esac
+driver=$(readlink "/sys/bus/pci/devices/$pci/driver") || exit 1
+[ "${driver##*/}" = nvidia ] || exit 1
+graphics=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+runtime=$(CDPATH='' cd "$graphics/../nvidia-vulkan" 2>/dev/null && pwd -P) || exit 1
+IFS= read -r version < "$runtime/version"
+IFS= read -r loaded < /sys/module/nvidia/version
+[ "$version" = "$loaded" ] && [ -x "$runtime/lib/ld-linux-x86-64.so.2" ] || exit 1
+# Alpine 的 Mesa 繼續使用原生 musl 載入器。NVIDIA 檔案僅於指定裝置的工作程序可見。
+export VK_DRIVER_FILES="$runtime/nvidia_icd.json"
+export VK_LOADER_LAYERS_DISABLE='~implicit~'
+# 620 系列驅動的背景監控執行緒可能在同步合成後持續耗用 CPU。
+case "$loaded" in
+    620.*) export __GL_31a07b="${__GL_31a07b:-0}" ;;
+esac
+exec "$runtime/lib/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$runtime/lib" "$graphics/vulkan-gnu" "$@"

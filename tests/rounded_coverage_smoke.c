@@ -40,7 +40,7 @@ void linux_blend_row(int x,int y,unsigned color,const uint8_t *alpha,int count) 
   }
 }
 
-bool linux_try_blend_bitmap(int x,int y,unsigned color,const uint8_t *alpha,int w,int h,int pitch) {
+bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned color,const uint8_t *alpha,int w,int h,int pitch) {
   if (!allow_bitmap || (int)(attempts++ % 4) == declined_corner) return false;
   ++bitmaps;
   for (int row=0; row<h; ++row) linux_blend_row(x,y+row,color,alpha+row*pitch,w);

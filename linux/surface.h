@@ -39,6 +39,7 @@ void linux_volume_feedback(void);
 void linux_draw_volume_feedback(int width);
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms);
 unsigned linux_ui_refresh_millihertz(void);
+uint64_t linux_ui_next_frame(uint64_t current);
 uint64_t linux_retention_ms(void);
 uint32_t linux_orb_seed(uint32_t fallback);
 bool linux_orb_available(bool ribbon);
@@ -51,6 +52,14 @@ void linux_image_blit(int x, int y, int w, int h, const uint32_t *pixels,
 void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
                              unsigned count,unsigned first,unsigned stride,bool retain);
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+bool linux_image_blit_dma(int x,int y,int w,int h,unsigned sw,unsigned sh);
+bool linux_refresh_dma_layer(unsigned pixels);
+bool linux_layer_dma(void);
+bool linux_layer_dma_needs_pixels(void);
+bool linux_upload_video_effects(void);
+struct DamageRegions linux_dma_frame_regions(void);
+void linux_video_preview_drawn(void);
+void linux_video_effect_counts(unsigned *glass,unsigned *previews);
 /* 圖層像素唯讀期間沿用版本，由呼叫端在換圖時清除。 */
 void linux_image_keep_revision(const uint32_t *pixels,uint64_t *revision);
 void linux_image_detach(const uint32_t *pixels);
@@ -74,6 +83,9 @@ struct LayerUpdate linux_layer_update(void);
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count);
 bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
                                      unsigned first, unsigned length);
+void linux_track_wallpaper_samples(const uint32_t *pixels);
+bool linux_refresh_wallpaper_frame(const uint32_t *previous,const uint32_t *incoming,
+                                   unsigned count,unsigned first,unsigned length,bool patch);
 uint32_t linux_display_pixel(unsigned x,unsigned y);
 void desktop_release_pointer(void);
 void linux_pointer(int x, int y, bool down, bool show_cursor);
@@ -98,6 +110,7 @@ void desktop_workbench_draw_input(int x,int y,int right,bool focused);
 void desktop_workbench_send(void);
 const char *desktop_quote_target(void);
 bool desktop_pending_reply_search(void);
+bool desktop_archived_conversation_search(void);
 bool desktop_quote_excerpt(const char *target,const char *title,size_t message,const char *snippet);
 bool desktop_reply_busy(void);
 bool desktop_reply_can_stop(void);
@@ -150,6 +163,8 @@ void linux_status_background(int left,int right,unsigned rgb,uint8_t alpha);
 void linux_status_poll(void);
 void linux_wifi_open(void);
 void linux_wifi_close(void);
+void linux_open_network_diagnostics(void);
+const char *linux_connected_wifi_name(const char *interface);
 void linux_status_tap(int x, int width);
 void linux_network_context(int x,int width,int height);
 void linux_locked_status_tap(int x, int width);
@@ -184,6 +199,12 @@ const char *desktop_input_id(unsigned index);
 void desktop_select_input(unsigned index);
 bool desktop_commit_input(void), desktop_zhuyin_keyboard(void);
 void desktop_discard_input(void);
+const char *desktop_keyboard_method(unsigned index);
+unsigned desktop_keyboard_candidates(void);
+void desktop_keyboard_candidate(unsigned index,char *buf,size_t cap);
+void desktop_choose_candidate(unsigned index);
+bool desktop_more_candidates(void);
+void desktop_page_candidates(void);
 void desktop_input_preview(char *buf, size_t cap);
 unsigned desktop_key_legend(char key);
 void desktop_cancel_input_shift(void), desktop_reset_input_keys(void);
@@ -208,3 +229,5 @@ void linux_speech_rate_frame(const char *text);
 void linux_vault_frame(const char *text);
 void linux_relative_pointer(int dx, int dy, bool down);
 bool linux_pointer_pressed(void);
+
+const char *desktop_widget_latest_reply(void);

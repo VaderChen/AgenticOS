@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../../linux/graphics/orb-raster.h"
+#include "../../linux/media/protocol.h"
 
 static id<MTLComputePipelineState> desktop_compute_pipeline(id<MTLDevice> device, NSString *name) {
     if (!device) return nil;
@@ -106,9 +107,9 @@ static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned
     return command;
 }
 
-static int snapshot_result(AOSFrameSnapshot *snapshot, id<MTLCommandBuffer> command) {
+static int snapshot_result(AOSFrameSnapshot *snapshot, id<MTLCommandBuffer> command, bool first) {
     if (command.status != MTLCommandBufferStatusCompleted) return -1;
-    return memchr(snapshot.changes.contents, 1, snapshot.groups * snapshot.height) != NULL;
+    return first || memchr(snapshot.changes.contents, 1, snapshot.groups * snapshot.height) != NULL;
 }
 
 // Linux 可在翻頁呼叫返回後立刻覆寫 fbdev，須先完成這次 GPU 快照。
@@ -120,7 +121,7 @@ int aos_snapshot_copy(void *context, unsigned latest, unsigned slot, bool first)
         if (!command) return -1;
         [command commit];
         [command waitUntilCompleted];
-        return snapshot_result(snapshot, command);
+        return snapshot_result(snapshot, command, first);
     }
 }
 
@@ -163,7 +164,7 @@ int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool
         command.label = @"AgenticOS Venus fbdev snapshot";
         [command commit];
         [command waitUntilCompleted];
-        return snapshot_result(snapshot, command);
+        return snapshot_result(snapshot, command, first);
     }
 }
 
@@ -175,7 +176,7 @@ bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool fir
                                                         snapshot.width * sizeof(uint32_t));
         if (!command) return false;
         [command addCompletedHandler:^(id<MTLCommandBuffer> result) {
-            complete(transfer, snapshot_result(snapshot, result));
+            complete(transfer, snapshot_result(snapshot, result, first));
         }];
         [command commit];
         return true;
@@ -191,15 +192,71 @@ struct GraphicsConstants {
 
 @class AOSCompositionResult;
 
+@interface AOSWallpaperMailbox : NSObject
+@property(nonatomic, strong) id<MTLBuffer> pending;
+@property(nonatomic) uint32_t generation, nextTicket, ticket;
+@property(nonatomic) bool active;
+@end
+@implementation AOSWallpaperMailbox
+@end
+
+void *aos_wallpaper_mailbox_create(void) {
+    return (__bridge_retained void *)[AOSWallpaperMailbox new];
+}
+
+void aos_wallpaper_mailbox_destroy(void *handle) {
+    if (handle) CFRelease(handle);
+}
+
+uint32_t aos_wallpaper_begin(void *handle) {
+    AOSWallpaperMailbox *box = (__bridge AOSWallpaperMailbox *)handle;
+    @synchronized (box) {
+        if (++box.generation == 0) ++box.generation;
+        box.active = true;
+        box.pending = nil;
+        return box.generation;
+    }
+}
+
+uint32_t aos_wallpaper_offer(void *handle, uint32_t stream, void *buffer) {
+    AOSWallpaperMailbox *box = (__bridge AOSWallpaperMailbox *)handle;
+    @synchronized (box) {
+        if (!box.active || stream != box.generation || box.pending || !buffer) return 0;
+        if (++box.nextTicket == 0) ++box.nextTicket;
+        box.ticket = box.nextTicket;
+        box.pending = (__bridge id<MTLBuffer>)buffer;
+        return box.ticket;
+    }
+}
+
+void aos_wallpaper_end(void *handle, uint32_t stream) {
+    AOSWallpaperMailbox *box = (__bridge AOSWallpaperMailbox *)handle;
+    @synchronized (box) {
+        if (stream == box.generation) {
+            box.active = false;
+            box.pending = nil;
+        }
+    }
+}
+
 @interface AOSGraphics : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
-@property(nonatomic, strong) id<MTLComputePipelineState> pipeline;
+@property(nonatomic, strong) id<MTLComputePipelineState> pipeline, glassPipeline;
+@property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend;
+@property(nonatomic, strong) id<MTLBuffer> wallpaperPixels, effectInputs, effectPixels;
+@property(nonatomic, strong) AOSWallpaperMailbox *wallpaperMailbox;
+@property(nonatomic, copy) NSData *effectPlan;
+@property(nonatomic) unsigned wallpaperWidth, wallpaperHeight, effectOutputs;
+@property(nonatomic) bool effectsDirty;
+@property(nonatomic) uint64_t wallpaperUploads, wallpaperUploadPixels, wallpaperEffects, wallpaperCompositions;
+@property(nonatomic) uint64_t wallpaperGlass;
+@property(nonatomic) uint64_t wallpaperSharedFrames;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
-@property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers;
+@property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers, themeGlass;
 @property(nonatomic) uint64_t batches, batchRegions, sharedBatches;
 @property(nonatomic) uint64_t asynchronousFrames;
 @property(nonatomic) bool allowAsync;
@@ -419,6 +476,8 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     command.label = @"AgenticOS desktop regions";
     [encoder setComputePipelineState:graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:2];
+    [encoder setBuffer:storage offset:0 atIndex:3];
+    [encoder setBuffer:storage offset:0 atIndex:4];
     for (unsigned i = 0; i < count; i++) {
         const struct Region area = areas[i];
         const struct BatchTile *tile = &layout.tiles[i];
@@ -471,6 +530,125 @@ static void backdrop_filter(const uint32_t *restrict source, uint32_t *restrict 
     }
 }
 
+static bool supports_wallpaper(AOSGraphics *graphics) {
+    return graphics.videoGlass && graphics.videoBlend;
+}
+
+static void release_wallpaper(AOSGraphics *graphics) {
+    graphics.wallpaperPixels = nil;
+    graphics.wallpaperWidth = graphics.wallpaperHeight = 0;
+    graphics.effectInputs = graphics.effectPixels = nil;
+    graphics.effectPlan = nil;
+    graphics.effectOutputs = 0;
+    graphics.effectsDirty = false;
+}
+
+static bool upload_wallpaper(AOSGraphics *graphics,const struct GraphicsRequest *request,
+                             id<MTLBuffer> storage,size_t size) {
+    const struct FrameSpec *f = &request->frame;
+    if (!supports_wallpaper(graphics) || request->count || !f->sw || !f->sh ||
+        f->sw > MEDIA_WIDTH || f->sh > MEDIA_HEIGHT) return false;
+    unsigned count = f->sw*f->sh;
+    size_t bytes = (size_t)f->w*sizeof(uint32_t);
+    if (!f->w || f->x >= count || f->w > count-f->x || bytes > size || !storage.contents) return false;
+    if (graphics.wallpaperWidth != f->sw || graphics.wallpaperHeight != f->sh ||
+        graphics.wallpaperPixels.storageMode != MTLStorageModeShared) {
+        if (f->x || f->w != count) return false;
+        id<MTLBuffer> pixels = [graphics.device newBufferWithLength:(size_t)count*sizeof(uint32_t)
+                                                            options:MTLResourceStorageModeShared];
+        if (!pixels) return false;
+        release_wallpaper(graphics);
+        graphics.wallpaperPixels = pixels;
+        graphics.wallpaperWidth = f->sw;
+        graphics.wallpaperHeight = f->sh;
+    }
+    memcpy((uint32_t *)graphics.wallpaperPixels.contents+f->x,storage.contents,bytes);
+    graphics.effectsDirty = graphics.effectPlan.length != 0;
+    ++graphics.wallpaperUploads;
+    graphics.wallpaperUploadPixels += f->w;
+    return true;
+}
+
+static bool share_wallpaper(AOSGraphics *graphics, const struct GraphicsRequest *request) {
+    const struct FrameSpec *f = &request->frame;
+    AOSWallpaperMailbox *box = graphics.wallpaperMailbox;
+    if (!box || !supports_wallpaper(graphics) || request->count || !f->x || !f->sw || !f->sh ||
+        f->sw > MEDIA_WIDTH || f->sh > MEDIA_HEIGHT) return false;
+    id<MTLBuffer> pixels;
+    @synchronized (box) {
+        if (!box.active || box.ticket != f->x || !box.pending) return false;
+        pixels = box.pending;
+        box.pending = nil;
+    }
+    if (pixels.device != graphics.device || pixels.length < (size_t)f->sw*f->sh*sizeof(uint32_t)) return false;
+    if (graphics.wallpaperWidth != f->sw || graphics.wallpaperHeight != f->sh) release_wallpaper(graphics);
+    graphics.wallpaperPixels = pixels;
+    graphics.wallpaperWidth = f->sw;
+    graphics.wallpaperHeight = f->sh;
+    graphics.effectsDirty = graphics.effectPlan.length != 0;
+    ++graphics.wallpaperSharedFrames;
+    return true;
+}
+
+static bool video_effects(AOSGraphics *graphics,const struct GraphicsRequest *request,
+                          id<MTLBuffer> storage,size_t size) {
+    const unsigned count = request->count, words = request->frame.sw, outputs = request->frame.sh;
+    if (!graphics.wallpaperPixels || count > GFX_VIDEO_EFFECT_MAX || words > GFX_VIDEO_EFFECT_WORDS ||
+        outputs > GFX_VIDEO_EFFECT_WORDS || !storage.contents) return false;
+    size_t header = count*sizeof(struct GraphicsVideoEffect), bytes = (size_t)words*sizeof(uint32_t);
+    if (header+bytes > size) return false;
+    const struct GraphicsVideoEffect *plan = storage.contents;
+    if (!graphics_video_effects_valid(plan,count,words,outputs)) return false;
+    if (count) {
+        size_t outputBytes = (size_t)outputs*sizeof(uint32_t);
+        if (graphics.effectPixels.length < outputBytes)
+            graphics.effectPixels = [graphics.device newBufferWithLength:outputBytes options:MTLResourceStorageModePrivate];
+        if (graphics.effectInputs.length < bytes)
+            graphics.effectInputs = [graphics.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!graphics.effectPixels || !graphics.effectInputs) return false;
+        memcpy(graphics.effectInputs.contents,(const uint8_t *)plan+header,bytes);
+    }
+    graphics.effectPlan = count ? [NSData dataWithBytes:plan length:header] : nil;
+    graphics.effectOutputs = outputs;
+    graphics.effectsDirty = count != 0;
+    return true;
+}
+
+static bool encode_video_effects(AOSGraphics *graphics,id<MTLCommandBuffer> command) {
+    if (!graphics.effectsDirty) return true;
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return false;
+    [encoder setBuffer:graphics.effectInputs offset:0 atIndex:0];
+    [encoder setBuffer:graphics.wallpaperPixels offset:0 atIndex:2];
+    [encoder setBuffer:graphics.effectPixels offset:0 atIndex:3];
+    const struct GraphicsVideoEffect *ops = graphics.effectPlan.bytes;
+    unsigned count = (unsigned)(graphics.effectPlan.length/sizeof *ops);
+    for (unsigned i=0; i<count; ++i) {
+        const struct GraphicsVideoEffect *op = ops+i;
+        struct GraphicsConstants args = {.frame = {
+            .sw = (op->w+GFX_THEME_SAMPLE_STEP-1)/GFX_THEME_SAMPLE_STEP+3, .w = op->w, .h = op->h,
+            .orb = {.cx=op->x,.cy=op->y,.tick=op->refract,.level=op->opacity,.left=op->color}},
+            .raster.grid = {.x=graphics.wallpaperWidth*graphics.wallpaperHeight,.y=op->output,
+                            .w=op->input,.h=op->output}};
+        [encoder setBytes:&args length:sizeof args atIndex:1];
+        if (op->kind == GFX_VIDEO_BLEND) {
+            [encoder setComputePipelineState:graphics.videoBlend];
+            NSUInteger lanes = graphics.videoBlend.threadExecutionWidth;
+            [encoder dispatchThreads:MTLSizeMake(op->w,1,1) threadsPerThreadgroup:MTLSizeMake(lanes,1,1)];
+        } else {
+            [encoder setComputePipelineState:graphics.videoGlass];
+            ++graphics.wallpaperGlass;
+            unsigned step = GFX_THEME_SAMPLE_STEP;
+            [encoder dispatchThreadgroups:MTLSizeMake((op->w+step-1)/step,(op->h+step-1)/step,1)
+                    threadsPerThreadgroup:MTLSizeMake(step,step,1)];
+        }
+        if (i+1 < count) [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    }
+    [encoder endEncoding];
+    graphics.wallpaperEffects += count;
+    return true;
+}
+
 static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
                    id<MTLBuffer> storage, size_t size, id<MTLCommandBuffer> __strong *pending) {
     graphics.ribbonReady = false;
@@ -478,14 +656,19 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     if (request->op == GFX_SCENE) return render_scene(graphics, request, storage, size);
     const struct FrameSpec *f = &request->frame;
     bool raster = request->op == GFX_ORB_RASTER;
-    bool tile = request->op == GFX_UI_TILE;
+    bool video = request->op == GFX_DMA_COMPOSE;
+    bool tile = request->op == GFX_UI_TILE || video;
     if ((request->op != GFX_COMPOSE && !raster && !tile) || request->count ||
         !valid_frame(f) || !graphics_region(f) || (graphics_layer_start(f->layer_rgba) && !tile)) return false;
     bool backdrop = (f->layer_rgba & GFX_THEME_BACKDROP) != 0;
     bool shadow = (f->layer_rgba & GFX_THEME_SHADOW) != 0;
     bool wallpaper = (f->layer_rgba & GFX_THEME_WALLPAPER) != 0;
-    if ((backdrop || shadow || wallpaper) &&
+    bool glass = (f->layer_rgba & GFX_THEME_GLASS_PIXELS) != 0;
+    if ((backdrop || shadow || wallpaper || glass) &&
         (request->op != GFX_COMPOSE || !graphics_theme_effect_frame(f))) return false;
+    if (glass && !graphics.glassPipeline) return false;
+    if (video && (!graphics.wallpaperPixels || f->layer_pixels != graphics.wallpaperWidth*graphics.wallpaperHeight ||
+                  graphics_layer_start(f->layer_rgba))) return false;
 
     struct GraphicsConstants args = {.frame = *f};
     size_t source = (size_t)f->sw * f->sh;
@@ -499,8 +682,29 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         if (!graphics_orb_layout(f, &args.raster)) return false;
         pixels = graphics_orb_samples(&args.raster);
     }
-    args.inputWords = (uint32_t)(source + f->layer_pixels);
+    args.inputWords = (uint32_t)(source + (video ? 0 : f->layer_pixels));
+    if (video) {
+        args.raster.grid.x = graphics.effectOutputs;
+        args.raster.grid.y = UINT32_C(0x80000000);
+    }
     if ((args.inputWords + pixels) * sizeof(uint32_t) > size) return false;
+
+    if (glass) {
+        id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        if (!encoder) return false;
+        _Static_assert(GFX_THEME_SAMPLE_STEP == 8, "Metal glass tile size");
+        NSUInteger step = GFX_THEME_SAMPLE_STEP;
+        [encoder setComputePipelineState:graphics.glassPipeline];
+        [encoder setBuffer:storage offset:0 atIndex:0];
+        [encoder setBytes:&args length:sizeof args atIndex:1];
+        [encoder dispatchThreadgroups:MTLSizeMake((f->w + step - 1) / step, (f->h + step - 1) / step, 1)
+                threadsPerThreadgroup:MTLSizeMake(step, step, 1)];
+        [encoder endEncoding];
+        if (!finish(graphics, command)) return false;
+        graphics.themeGlass++;
+        return true;
+    }
 
     // 小格點直接在共享記憶體濾波，省下同步提交與等待 Metal 的時間。
     if (backdrop && pixels <= 2048 && storage.storageMode == MTLStorageModeShared) {
@@ -521,11 +725,14 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         fineRibbon = graphics.ribbonPixels != nil;
     }
     id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
+    if (video && !encode_video_effects(graphics, command)) return false;
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return false;
     [encoder setComputePipelineState:graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
     [encoder setBuffer:fineRibbon ? graphics.ribbonPixels : storage offset:0 atIndex:2];
+    [encoder setBuffer:video ? graphics.wallpaperPixels : storage offset:0 atIndex:3];
+    [encoder setBuffer:video && graphics.effectOutputs ? graphics.effectPixels : storage offset:0 atIndex:4];
     MTLSize group = raster ? MTLSizeMake(8, 8, 1) : compositionGroup(graphics, f);
     args.pass = raster ? 1 : 0;
     [encoder setBytes:&args length:sizeof args atIndex:1];
@@ -545,11 +752,15 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         [encoder dispatchThreads:MTLSizeMake(f->w, f->h, 1) threadsPerThreadgroup:compositionGroup(graphics, f)];
     }
     [encoder endEncoding];
-    if (pending && !raster && f->orb.span) {
+    if (pending && !video && !raster && f->orb.span) {
         *pending = command;
         return true;
     }
     if (!finish(graphics, command)) return false;
+    if (video) {
+        graphics.effectsDirty = false;
+        ++graphics.wallpaperCompositions;
+    }
     if (backdrop) graphics.themeBackdrops++;
     if (shadow) graphics.themeShadows++;
     if (wallpaper) graphics.themeWallpapers++;
@@ -618,12 +829,22 @@ static PyObject *compose(PyObject *capsule, PyObject *arguments) {
                                                         options:MTLResourceStorageModeShared deallocator:nil];
             graphics.temporaryBindings++;
         }
-        if (request.op == GFX_UI_BATCH || request.op == GFX_UI_BATCH_SHARED) {
+        if (request.op == GFX_WALLPAPER_UPLOAD) {
+            status = upload_wallpaper(graphics,&request,storage,(size_t)size) ? GFX_OK : GFX_DMA_UNSUPPORTED;
+        } else if (request.op == GFX_WALLPAPER_SHARE) {
+            status = share_wallpaper(graphics,&request) ? GFX_OK : GFX_DMA_UNSUPPORTED;
+        } else if (request.op == GFX_VIDEO_EFFECTS) {
+            status = video_effects(graphics,&request,storage,(size_t)size) ? GFX_OK : GFX_DMA_UNSUPPORTED;
+        } else if (request.op == GFX_DMA_RELEASE) {
+            release_wallpaper(graphics);
+            status = GFX_OK;
+        } else if (request.op == GFX_UI_BATCH || request.op == GFX_UI_BATCH_SHARED) {
             status = render_batch(graphics, &request, storage, (size_t)size);
         } else {
             id<MTLCommandBuffer> pending = nil;
             bool mayDefer = graphics.allowAsync && PyCapsule_CheckExact(handle);
-            status = render(graphics, &request, storage, (size_t)size, mayDefer ? &pending : NULL) ? GFX_OK : GFX_ERROR;
+            status = render(graphics, &request, storage, (size_t)size, mayDefer ? &pending : NULL) ? GFX_OK :
+                     request.op == GFX_DMA_COMPOSE ? GFX_DMA_UNSUPPORTED : GFX_ERROR;
             if (pending) {
                 bool ribbon = (request.frame.orb.level & ORB_RIBBON) != 0;
                 PyObject *wait = submit_composition(graphics, pending, ribbon);
@@ -709,11 +930,25 @@ static bool disjoint(const void *a, size_t aLength, const void *b, size_t bLengt
     return first <= second ? second - first >= aLength : first - second >= bLength;
 }
 
+// 有索引的列會被合成器直接用來定址。先檢查每列的快取範圍再借用客體記憶體。
+static bool valid_damage_rows(const struct LayerRow *rows, const struct FrameSpec *frame) {
+    for (unsigned y = 0; y < frame->sh; ++y) {
+        const struct LayerRow row = rows[y];
+        if (row.left == frame->sw && !row.right && row.first_index == UINT32_MAX && !row.end_index) continue;
+        if (row.left >= row.right || row.right > frame->sw || row.first_index >= row.end_index ||
+            row.end_index > frame->layer_pixels ||
+            (row.sequential && row.end_index - row.first_index != row.right - row.left)) return false;
+    }
+    return true;
+}
+
 static PyObject *compare_damage(PyObject *unused, PyObject *arguments) {
     unsigned long long resolver, engine, historyAddress, frameAddress, screenAddress, regionsAddress,
-                       sourceAddress, revision;
-    if (!PyArg_ParseTuple(arguments, "KKKKKKKK", &resolver, &engine, &historyAddress, &frameAddress,
-                          &screenAddress, &regionsAddress, &sourceAddress, &revision)) return NULL;
+                       sourceAddress, revision, layerAddress = 0, updateAddress = 0;
+    int layerRedraw = 0;
+    if (!PyArg_ParseTuple(arguments, "KKKKKKKK|KKp", &resolver, &engine, &historyAddress, &frameAddress,
+                          &screenAddress, &regionsAddress, &sourceAddress, &revision, &layerAddress,
+                          &updateAddress, &layerRedraw)) return NULL;
     GuestRAMView resolve = (GuestRAMView)(uintptr_t)resolver;
     struct uc_struct *guest = (struct uc_struct *)(uintptr_t)engine;
     struct FrameSpec frame;
@@ -725,7 +960,8 @@ static PyObject *compare_damage(PyObject *unused, PyObject *arguments) {
     memcpy(&history, historyView, sizeof history);
     // 尺寸、格式或圖層改變時，由 Linux 執行原函式來配置及管理記憶體。
     if (!graphics_extent(frame.sw, frame.sh) || !graphics_extent(frame.dw, frame.dh) ||
-        frame.bar_height >= frame.sh || frame.layer_pixels || history.layer || history.count ||
+        frame.bar_height >= frame.sh || !history.screen || frame.layer_pixels != history.count ||
+        (history.layer != NULL) != (history.count != 0) ||
         frame.sw != history.width || frame.sh != history.height || frame.dw != history.dw ||
         frame.dh != history.dh || frame.rotation != history.rotation || frame.bar_height != history.bar ||
         memcmp(&frame.format, &history.format, sizeof frame.format)) Py_RETURN_NONE;
@@ -751,12 +987,43 @@ static PyObject *compare_damage(PyObject *unused, PyObject *arguments) {
     }
     if (regionsView) memcpy(&regions, regionsView, sizeof regions);
 
+    uint32_t *guestLayer = history.layer;
+    const uint32_t *layer = NULL;
+    struct LayerUpdate update = {0};
+    if (frame.layer_pixels) {
+        _Static_assert(sizeof update > 16, "AArch64 LayerUpdate indirect argument");
+        // 重繪桌面會重建列索引，僅在已驗證該函式與向量常數時交給宿主執行。
+        if (!layerAddress || !updateAddress || (!layerRedraw && (!sourceView || source.count)) || history.rgba != frame.layer_rgba ||
+            frame.layer_pixels > (size_t)frame.sw * frame.sh ||
+            memcmp(&frame.orb, &history.orb, sizeof frame.orb)) Py_RETURN_NONE;
+        size_t layerBytes = (size_t)frame.layer_pixels * sizeof(uint32_t);
+        layer = resolve(guest, layerAddress, layerBytes, GuestRead);
+        uint32_t *saved = resolve(guest, (uintptr_t)guestLayer, layerBytes, GuestReadWrite);
+        const uint8_t *updateView = resolve(guest, updateAddress, sizeof update, GuestRead);
+        if (!layer || !saved || !updateView || updateView[offsetof(struct LayerUpdate, projected)] > 1 ||
+            ((uintptr_t)layer | (uintptr_t)saved) % _Alignof(uint32_t)) Py_RETURN_NONE;
+        // 前四項會寫回，其餘是輸入。只讀範圍之間可以共用記憶體。
+        const struct { const void *address; size_t bytes; } buffers[] = {
+            {saved, layerBytes}, {historyView, sizeof history}, {previous, historyBytes},
+            {regionsView, sizeof regions}, {layer, layerBytes}, {frameView, sizeof frame},
+            {screen, pixelBytes}, {sourceView, sizeof source}, {updateView, sizeof update}
+        };
+        for (unsigned i = 0; i < 4; ++i)
+            for (unsigned j = i + 1; j < sizeof buffers / sizeof buffers[0]; ++j)
+                if (buffers[i].address && buffers[j].address &&
+                    !disjoint(buffers[i].address, buffers[i].bytes, buffers[j].address, buffers[j].bytes))
+                    Py_RETURN_NONE;
+        const struct LayerRow *rows = (const void *)((const uint8_t *)previous + pixelBytes);
+        if (!valid_damage_rows(rows, &frame)) Py_RETURN_NONE;
+        memcpy(&update, updateView, sizeof update);
+        history.layer = saved;
+    }
     uint32_t *guestHistory = history.screen;
     history.screen = previous;
-    // 無外部圖層時，圖層像素與 LayerUpdate 均不會被讀取。
-    struct Region area = graphics_damage_with_layer_update(&history, &frame, screen, NULL,
-        regionsView ? &regions : NULL, sourceView ? &source : NULL, revision, (struct LayerUpdate){0});
+    struct Region area = graphics_damage_with_layer_update(&history, &frame, screen, layer,
+        regionsView ? &regions : NULL, sourceView ? &source : NULL, revision, update);
     history.screen = guestHistory;
+    history.layer = guestLayer;
     memcpy(historyView, &history, sizeof history);
     if (regionsView) memcpy(regionsView, &regions, sizeof regions);
     uint64_t result[2];
@@ -856,18 +1123,24 @@ static PyObject *stage_source_rows(PyObject *self, PyObject *args) {
 
 static PyMethodDef stage_method = {"stage_source_rows", stage_source_rows, METH_VARARGS, NULL};
 
-PyObject *aos_metal_graphics(int log) {
+PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
     const char *software = getenv("AGENTICOS_SOFTWARE_GRAPHICS");
     if (software && !strcmp(software, "1")) Py_RETURN_NONE;
     @autoreleasepool {
         AOSGraphics *graphics = [AOSGraphics new];
         graphics.log = log;
+        graphics.wallpaperMailbox = (__bridge AOSWallpaperMailbox *)wallpaper_mailbox;
         const char *sync = getenv("AGENTICOS_SYNC_METAL_COMPOSITION");
         graphics.allowAsync = !(sync && !strcmp(sync, "1"));
         graphics.device = MTLCreateSystemDefaultDevice();
         graphics.pipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos");
         graphics.queue = [graphics.device newCommandQueue];
         if (!graphics.pipeline || !graphics.queue) Py_RETURN_NONE;
+        graphics.glassPipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos_glass");
+        if (graphics.glassPipeline.maxTotalThreadsPerThreadgroup < 64) graphics.glassPipeline = nil;
+        graphics.videoGlass = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_glass");
+        if (graphics.videoGlass.maxTotalThreadsPerThreadgroup < 64) graphics.videoGlass = nil;
+        graphics.videoBlend = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_blend");
         graphics.ribbonGroupRows = MIN((NSUInteger)16, graphics.pipeline.maxTotalThreadsPerThreadgroup / 8);
         void *handle = (__bridge_retained void *)graphics;
         PyObject *capsule = PyCapsule_New(handle, "AgenticOS.MetalComposition", destroy_graphics);
@@ -882,7 +1155,10 @@ PyObject *aos_metal_graphics(int log) {
         PyObject *allocator = PyCFunction_NewEx(&allocate_method, capsule, NULL);
         PyObject *stage = PyCFunction_NewEx(&stage_method, NULL, NULL);
         PyObject *callbacks = callable && blitter && damage && mask && allocator && stage
-            ? PyTuple_Pack(6, callable, blitter, damage, mask, allocator, stage) : NULL;
+            ? PyTuple_Pack(9, callable, blitter, damage, mask, allocator, stage,
+                           graphics.glassPipeline ? Py_True : Py_False,
+                           supports_wallpaper(graphics) ? Py_True : Py_False,
+                           graphics.wallpaperMailbox && supports_wallpaper(graphics) ? Py_True : Py_False) : NULL;
         Py_XDECREF(stage);
         Py_XDECREF(allocator);
         Py_XDECREF(callable);
@@ -901,6 +1177,14 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     AOSGraphics *graphics = capsule
         ? (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition") : nil;
     if (!graphics) return;
+    if (graphics.wallpaperSharedFrames)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_shared frames=%llu\n",
+                (unsigned long long)graphics.wallpaperSharedFrames);
+    if (graphics.wallpaperUploads || graphics.wallpaperSharedFrames)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper uploads=%llu pixels=%llu effects=%llu glass=%llu compositions=%llu\n",
+                (unsigned long long)graphics.wallpaperUploads, (unsigned long long)graphics.wallpaperUploadPixels,
+                (unsigned long long)graphics.wallpaperEffects, (unsigned long long)graphics.wallpaperGlass,
+                (unsigned long long)graphics.wallpaperCompositions);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f ribbon_compositions=%llu\n",
             (unsigned long long)graphics.frames, (unsigned long long)graphics.animationFrames,
             (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000,
@@ -910,6 +1194,8 @@ void aos_metal_graphics_report(PyObject *callbacks) {
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_backdrops=%llu shadows=%llu wallpapers=%llu native_backdrops=%llu\n",
                 (unsigned long long)graphics.themeBackdrops,(unsigned long long)graphics.themeShadows,
                 (unsigned long long)graphics.themeWallpapers, (unsigned long long)graphics.nativeBackdrops);
+    if (graphics.themeGlass)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_glass panels=%llu\n", (unsigned long long)graphics.themeGlass);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer allocations=%llu shared_bindings=%llu temporary_bindings=%llu\n",
             (unsigned long long)graphics.transferBuffers, (unsigned long long)graphics.transferBindings,
             (unsigned long long)graphics.temporaryBindings);

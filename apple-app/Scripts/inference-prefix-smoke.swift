@@ -39,7 +39,7 @@ struct InferencePrefixSmoke {
             guard let neural = LocalModel.available().first(where: { $0.usesNeuralEngine }) else {
                 throw failure("此裝置無法執行 Neural Engine 測試。")
             }
-            return try await LocalInference.shared.reply(to: "只回覆「收到」。", history: [], conversation: UUID(),
+            return try await LocalInference.shared.reply(to: "只回覆「收到」。", history: [], conversation: temporaryConversation(),
                                                          model: neural, file: directory)
         }
         let neuralDirectory = arguments.count == 4 ? URL(fileURLWithPath: arguments[3], isDirectory: true) : nil
@@ -48,7 +48,7 @@ struct InferencePrefixSmoke {
         else { beforeSwitch = nil }
 
         let question = "只用兩個字回答，色卡值是什麼？"
-        func reply(_ history: [TranscriptEntry], _ session: UUID, prompt: String = question) async throws -> String {
+        func reply(_ history: [TranscriptEntry], _ session: URL, prompt: String = question) async throws -> String {
             try await LocalInference.shared.reply(to: prompt, history: history, conversation: session,
                                                  model: model, file: weights)
         }
@@ -56,7 +56,7 @@ struct InferencePrefixSmoke {
                     TranscriptEntry(kind: .assistant, text: "好的。")]
         let black = [TranscriptEntry(kind: .user, text: "色卡值是黑色。"),
                      TranscriptEntry(kind: .assistant, text: "好的。")]
-        let session = UUID()
+        let session = temporaryConversation()
         let first = try await reply(blue, session)
         guard try await reply(blue, session) == first else { throw failure("重送相同提問後回覆不一致。") }
         do {
@@ -73,7 +73,7 @@ struct InferencePrefixSmoke {
 
         guard try await reply(blue, session) == first else { throw failure("取消後未能還原對話。") }
         let branched = try await reply(black, session)
-        let independent = try await reply(black, UUID())
+        let independent = try await reply(black, temporaryConversation())
         guard branched == independent, branched != first else { throw failure("改寫歷史或切換對話後的回覆有誤。") }
         await LocalInference.shared.releaseContext()
         guard try await reply(blue, session) == first else { throw failure("釋放快取後的回覆不一致。") }
@@ -83,6 +83,10 @@ struct InferencePrefixSmoke {
             }
             print("通過 Neural Engine、GGUF 及切回 Neural Engine 的推論測試。")
         }
+    }
+
+    private static func temporaryConversation() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     }
 
     private static func failure(_ message: String) -> NSError {

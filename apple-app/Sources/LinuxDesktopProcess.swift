@@ -1,6 +1,150 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
 import Darwin
 import Foundation
+import Observation
+#if os(macOS)
+import AppKit
+#endif
+
+@MainActor @Observable
+final class DesktopVolumes {
+    @Observable final class Grant: Identifiable {
+        let id: UUID
+        let url: URL
+        let scoped: Bool
+        var mountPath = ""
+        var disconnecting = false
+        @ObservationIgnored var watcher: DispatchSourceFileSystemObject?
+        init(_ url: URL, id: UUID = UUID()) {
+            self.id = id
+            self.url = url
+            scoped = url.startAccessingSecurityScopedResource()
+        }
+        deinit {
+            watcher?.cancel()
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+    }
+
+    private(set) var grants = [Grant]()
+    var error: String?
+    var available = [URL]()
+
+    private struct Approval: Codable {
+        let bookmark: Data
+        let volumeID: String?
+    }
+    private let approvalsFile: URL
+    private var approvals: [UUID: Approval]
+
+    init(directory: URL) {
+        approvalsFile = directory.appendingPathComponent("external-folders.plist")
+        approvals = (try? PropertyListDecoder().decode([UUID: Approval].self, from: Data(contentsOf: approvalsFile))) ?? [:]
+    }
+
+    private func saveApprovals() {
+        do {
+            try PropertyListEncoder().encode(approvals).write(to: approvalsFile, options: .atomic)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func remember(_ grant: Grant) {
+        do {
+            #if os(macOS)
+            let options: URL.BookmarkCreationOptions = .withSecurityScope
+            #else
+            let options: URL.BookmarkCreationOptions = .minimalBookmark
+            #endif
+            let bookmark = try grant.url.bookmarkData(options: options, includingResourceValuesForKeys: [.volumeUUIDStringKey],
+                                                      relativeTo: nil)
+            let volumeID = try? grant.url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+            approvals[grant.id] = Approval(bookmark: bookmark, volumeID: volumeID)
+            saveApprovals()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func reconnect(to desktop: LinuxDesktopProcess, mountedAt root: URL? = nil) {
+        refresh()
+        for (id, approval) in approvals where !grants.contains(where: { $0.id == id }) {
+            var stale = false
+            #if os(macOS)
+            let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI, .withoutMounting]
+            #else
+            let options: URL.BookmarkResolutionOptions = [.withoutUI]
+            #endif
+            guard let url = try? URL(resolvingBookmarkData: approval.bookmark, options: options,
+                                     relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
+            if let root, !url.standardizedFileURL.pathComponents.starts(with: root.standardizedFileURL.pathComponents) { continue }
+            let grant = Grant(url, id: id)
+            guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .volumeUUIDStringKey]),
+                  info.isDirectory == true, approval.volumeID == nil || approval.volumeID == info.volumeUUIDString else { continue }
+            attach(grant, to: desktop)
+        }
+    }
+
+    func refresh() {
+        #if os(macOS)
+        let keys: Set<URLResourceKey> = [.volumeIsInternalKey, .volumeIsLocalKey, .volumeIsBrowsableKey]
+        let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys),
+                                                           options: [.skipHiddenVolumes]) ?? []
+        available = mounted.filter {
+            guard let info = try? $0.resourceValues(forKeys: keys) else { return false }
+            return info.volumeIsLocal == true && info.volumeIsInternal == false && info.volumeIsBrowsable != false
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        #endif
+    }
+
+    func attach(_ url: URL, to desktop: LinuxDesktopProcess) {
+        attach(Grant(url), to: desktop)
+    }
+
+    private func attach(_ grant: Grant, to desktop: LinuxDesktopProcess) {
+        let url = grant.url
+        guard !grants.contains(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) else { return }
+        guard desktop.send(["mount-folder", grant.id.uuidString, url.path, url.lastPathComponent]) else {
+            error = CocoaError(.fileReadUnknown).localizedDescription
+            return
+        }
+        error = nil
+        grants.append(grant)
+        let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
+        if fd >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.revoke, .delete, .rename],
+                                                                   queue: .main)
+            source.setEventHandler { [weak self, weak desktop, weak grant] in
+                guard let desktop, let grant else { return }
+                self?.detach(grant, from: desktop)
+            }
+            source.setCancelHandler { Darwin.close(fd) }
+            grant.watcher = source
+            source.activate()
+        }
+    }
+
+    func detach(_ grant: Grant, from desktop: LinuxDesktopProcess, forget: Bool = false) {
+        guard !grant.disconnecting else { return }
+        if desktop.send(["unmount-folder", grant.id.uuidString]) {
+            grant.disconnecting = true
+            if forget { approvals.removeValue(forKey: grant.id); saveApprovals() }
+        } else {
+            error = CocoaError(.fileWriteUnknown).localizedDescription
+        }
+    }
+
+    func receive(_ text: String) {
+        guard let reply = try? JSONDecoder().decode([String].self, from: Data(text.utf8)),
+              reply.count == 3, let index = grants.firstIndex(where: { $0.id.uuidString == reply[0] }) else { return }
+        if reply[1].isEmpty {
+            grants.remove(at: index)
+            if !reply[2].isEmpty { error = reply[2] }
+        } else {
+            grants[index].mountPath = reply[1]
+            remember(grants[index])
+        }
+    }
+
+    func endSession() { grants.removeAll() }
+}
 
 enum AppResolution: String, CaseIterable {
     case automatic, uhd = "2160p", qhd = "1440p", fullHD = "1080p", hd = "720p"
@@ -55,6 +199,7 @@ struct DesktopDisplayMode: Equatable {
 
 @MainActor
 final class LinuxDesktopProcess {
+    let volumes: DesktopVolumes
     private let control = Pipe()
     private let output = Pipe()
     private let videoSwitch = AppleFrameSwitch()
@@ -76,6 +221,7 @@ final class LinuxDesktopProcess {
     var onExit: ((Int32) -> Void)?
 
     init(installation: DesktopInstallation, resources: URL, displayMode: DesktopDisplayMode, tracksWindow: Bool = false) throws {
+        volumes = DesktopVolumes(directory: installation.directory)
         self.displayMode = displayMode
         self.tracksWindow = tracksWindow
         log = installation.directory.appending(path: "desktop.log")
@@ -103,6 +249,7 @@ final class LinuxDesktopProcess {
         let profile = installation.directory.path
         let videoSwitch = videoSwitch
         let webViewHost = webViewHost
+        let wallpaperMailbox = webViewHost.wallpaperMailbox
         Task.detached(priority: .userInitiated) { [weak self] in
             let context = Unmanaged.passUnretained(videoSwitch).toOpaque()
             let status = aos_metal_run(embedded.home?.path, embedded.modules.path, embedded.engine.path, root, profile,
@@ -115,17 +262,19 @@ final class LinuxDesktopProcess {
                 return frames.queue
             }, { owner in
                 if let owner { Unmanaged<AppleMetalFrames>.fromOpaque(owner).release() }
-            }, Unmanaged.passUnretained(webViewHost).toOpaque(), { context, fd, video, width, height, fill in
-                if let video {
-                    GuestWallpaper.open(fd, path: FileManager.default.string(withFileSystemRepresentation: video,
-                                                                             length: strlen(video)),
-                                        width: Int(width), height: Int(height), fill: fill)
-                    return
-                }
+            }, Unmanaged.passUnretained(webViewHost).toOpaque(), { context, fd, video, width, height, fill, delta, share in
                 guard let context else { Darwin.close(fd); return }
                 let host = Unmanaged<GuestWebViewHost>.fromOpaque(context).takeUnretainedValue()
-                Task { @MainActor in host.open(fd) }
-            })
+                if let video {
+                    let path = FileManager.default.string(withFileSystemRepresentation: video, length: strlen(video))
+                    Task { @MainActor in
+                        host.openWallpaper(fd, path: path, width: Int(width), height: Int(height),
+                                           fill: fill, delta: delta, share: share)
+                    }
+                } else {
+                    Task { @MainActor in host.open(fd) }
+                }
+            }, wallpaperMailbox?.handle)
             withExtendedLifetime(videoSwitch) {}
             withExtendedLifetime(webViewHost) {}
             try? source.close()
@@ -145,7 +294,13 @@ final class LinuxDesktopProcess {
         webViewHost.container = container
     }
 
+    func setDisplayRefresh(_ millihertz: Int) {
+        webViewHost.setRefreshRate(millihertz)
+        send(["display-refresh", millihertz])
+    }
+
     private func didExit(_ status: Int32) {
+        volumes.endSession()
         exitStatus = status
         close()
         onExit?(status)
@@ -159,6 +314,7 @@ final class LinuxDesktopProcess {
     }
 
     func setDisplayVisible(_ visible: Bool) {
+        webViewHost.setVisible(visible)
         guard visible != displayVisible else { return }
         if send(["frame", String(UnicodeScalar(UInt8(HOST_DISPLAY_VISIBILITY_FRAME))), visible ? "visible" : "hidden"]) {
             displayVisible = visible
@@ -225,12 +381,15 @@ final class LinuxDesktopProcess {
             let text = String(decoding: messages.dropFirst(5).prefix(size), as: UTF8.self)
             messages.removeFirst(5 + size)
             switch header[2] {
+            case UInt8(HOST_VOLUME_REPLY_FRAME):
+                volumes.receive(text)
             case 0x80:
                 resizeSupported = true
                 scheduleResize()
             case 0x81:
                 finishResize(applied: text == "applied")
             case 94:
+                if !desktopReady { volumes.reconnect(to: self) }
                 desktopReady = true
                 scheduleResize()
                 frames.append((header[2], text))

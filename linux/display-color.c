@@ -2,6 +2,7 @@
 #include "display-color.h"
 #include "collection.h"
 #include "display-size.h"
+#include "date-time-picker.h"
 #include "font.h"
 #include "keyboard.h"
 #include "strings.h"
@@ -40,6 +41,8 @@ static struct {
   struct NightLightSettings settings;
   bool active, save_failed;
   unsigned preview, focus, draft[2];
+  struct DateTimePicker picker;
+  bool picking;
 } night_light = {.settings={false,false,50,NIGHT_DEFAULT_START,NIGHT_DEFAULT_END}};
 enum { TEXT_MIN = 50, TEXT_MAX = 400, TEXT_STEP = 5 };
 enum { TEXT_AUTO, TEXT_SLIDER, TEXT_BACK, TEXT_CONTROLS };
@@ -513,8 +516,8 @@ bool display_color_panel_key(unsigned key,bool reverse) {
   return true;
 }
 
-enum { NIGHT_SWITCH, NIGHT_STRENGTH, NIGHT_SCHEDULE, NIGHT_FIRST_STEP,
-       NIGHT_APPLY = NIGHT_FIRST_STEP+8, NIGHT_BACK, NIGHT_CONTROLS };
+enum { NIGHT_SWITCH, NIGHT_STRENGTH, NIGHT_SCHEDULE, NIGHT_START, NIGHT_END,
+       NIGHT_APPLY, NIGHT_BACK, NIGHT_CONTROLS };
 static struct ControlRect night_switch(int width) {
   return (struct ControlRect){14,56,width-28,42};
 }
@@ -530,13 +533,14 @@ static struct ControlRect night_schedule_switch(int width) {
   return (struct ControlRect){14,199,width-28,42};
 }
 
-static struct ControlRect night_step(unsigned index,int width) {
-  static const int offset[] = {0,71,116,187};
-  return (struct ControlRect){width-240+offset[index%4],246+(int)(index/4)*41,34,36};
+static struct ControlRect night_time_field(unsigned row,int width) {
+  return (struct ControlRect){width-152,250+(int)row*47,126,36};
 }
-
+static struct ControlRect night_picker_box(int width) {
+  return picker_box(PICK_TIME,width,night_time_field(night_light.focus==NIGHT_END,width).y-4);
+}
 static struct ControlRect night_apply(int width) {
-  return control_quick_button(width-58,329);
+  return control_quick_button(width-58,343);
 }
 
 static bool night_draft_changed(void) {
@@ -546,6 +550,7 @@ static bool night_draft_changed(void) {
 
 void night_light_panel_open(void) {
   night_light.preview = 0;
+  night_light.picking = false;
   night_light.focus = NIGHT_SWITCH;
   night_light_reset_draft();
 }
@@ -572,26 +577,14 @@ void night_light_panel_draw(int width,bool focused) {
   rounded(track.x+fill-8,y-5,16,16,8,ACCENT);
   control_switch_row(night_schedule_switch(width),tr(T_night_light_schedule),
                      night_light.settings.scheduled,focused && night_light.focus == NIGHT_SCHEDULE);
-  control_card(14,245,width-28,80);
-  static const unsigned step_hints[] = {
-    T_timer_subtract_hour,T_timer_add_hour,T_timer_subtract_minute,T_timer_add_minute,
-  };
-  for (unsigned row = 0; row < 2; ++row) {
-    unsigned index = row*4, minute = night_light.draft[row];
-    struct ControlRect first = night_step(index,width);
-    row_label(24,first.y,first.x-32,36,tr(row ? T_night_light_end : T_night_light_start),INK,1,false);
-    for (unsigned column = 0; column < 4; ++column) {
-      struct ControlRect box = night_step(index+column,width);
-      if (focused && night_light.focus == NIGHT_FIRST_STEP+index+column)
-        control_focus_outline(box);
-      control_icon_action(box,column%2 ? IC_ADD : IC_MINIMIZE,step_hints[column],false);
-    }
-    char hours[4], minutes[4];
-    snprintf(hours,sizeof hours,"%02u",minute/60%24);
-    snprintf(minutes,sizeof minutes,"%02u",minute%60);
-    row_label(first.x+34,first.y,37,36,hours,INK,1,true);
-    row_label(first.x+105,first.y,11,36,":",DIM,1,true);
-    row_label(first.x+150,first.y,37,36,minutes,INK,1,true);
+  control_card(14,244,width-28,94);
+  for (unsigned row=0;row<2;++row) {
+    struct ControlRect field=night_time_field(row,width);
+    row_label(26,field.y,field.x-34,36,tr(row ? T_night_light_end : T_night_light_start),INK,1,false);
+    unsigned minute=night_light.draft[row];
+    picker_time_field(field,minute,focused && night_light.focus==NIGHT_START+row,
+                      night_light.picking && night_light.focus==NIGHT_START+row);
+    control_hint(field,row ? T_night_light_end : T_night_light_start);
   }
   struct ControlRect apply = night_apply(width);
   if (focused && night_light.focus == NIGHT_APPLY) control_focus_outline(apply);
@@ -602,7 +595,8 @@ void night_light_panel_draw(int width,bool focused) {
     notice = T_night_light_save_failed;
   else if (night_light.draft[0] == night_light.draft[1])
     notice = T_night_light_distinct_times;
-  if (notice) row_label(18,329,apply.x-30,36,tr(notice),DIM,1,false);
+  if (notice) row_label(18,apply.y,apply.x-30,36,tr(notice),DIM,1,false);
+  if (night_light.picking) picker_draw(&night_light.picker,night_picker_box(width));
 }
 
 static void preview_strength(int x,int width) {
@@ -650,10 +644,9 @@ static void night_use_control(unsigned choice) {
     next.start = night_light.draft[0];
     next.end = night_light.draft[1];
   } else {
-    static const int steps[] = {-60,60,-1,1};
-    unsigned index = choice-NIGHT_FIRST_STEP, row = index/4;
-    int minute = (int)night_light.draft[row]+steps[index%4];
-    night_light.draft[row] = (unsigned)((minute+DAY_MINUTES)%DAY_MINUTES);
+    unsigned minute=night_light.draft[choice-NIGHT_START];
+    picker_open(&night_light.picker,PICK_TIME,(struct PickerValue){.hour=minute/60,.minute=minute%60});
+    night_light.picking=true;
     desktop_invalidate();
     return;
   }
@@ -661,7 +654,19 @@ static void night_use_control(unsigned choice) {
   desktop_invalidate();
 }
 
+static bool night_picker_result(enum PickerResult result) {
+  if (result==PICK_CONFIRMED) {
+    struct PickerValue v=night_light.picker.value;
+    night_light.draft[night_light.focus-NIGHT_START]=(unsigned)(v.hour*60+v.minute);
+  }
+  night_light.picking=result==PICK_EDITING;
+  desktop_invalidate();
+  return true;
+}
+
 bool night_light_panel_tap(int x,int y,int width) {
+  if (night_light.picking)
+    return night_picker_result(picker_tap(&night_light.picker,night_picker_box(width),x,y));
   if (control_contains(choice_rect(BACK,width),x,y)) return false;
   if (control_contains(night_switch(width),x,y)) {
     night_use_control(NIGHT_SWITCH);
@@ -673,9 +678,9 @@ bool night_light_panel_tap(int x,int y,int width) {
   } else if (control_contains(night_apply(width),x,y)) {
     night_use_control(NIGHT_APPLY);
   } else {
-    for (unsigned index = 0; index < 8; ++index)
-      if (control_contains(night_step(index,width),x,y)) {
-        night_use_control(NIGHT_FIRST_STEP+index);
+    for (unsigned index = 0; index < 2; ++index)
+      if (control_contains(night_time_field(index,width),x,y)) {
+        night_use_control(NIGHT_START+index);
         break;
       }
   }
@@ -683,6 +688,7 @@ bool night_light_panel_tap(int x,int y,int width) {
 }
 
 bool night_light_panel_key(unsigned key,bool reverse) {
+  if (night_light.picking) return night_picker_result(picker_key(&night_light.picker,key,reverse));
   bool enter = key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE;
   if (key == KEY_ESCAPE || (enter && night_light.focus == NIGHT_BACK)) {
     night_light_panel_motion(0,0,false,false);

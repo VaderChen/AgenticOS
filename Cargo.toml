@@ -17,6 +17,7 @@ bytes = "1"
 chrono = "0.4"
 crc32fast = "1"
 flate2 = "1"
+jiff-tzdb = "0.1"
 jsonwebtoken = { version = "9.3", default-features = false }
 libc = "0.2"
 libloading = "0.8"

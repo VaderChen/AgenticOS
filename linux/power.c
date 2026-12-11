@@ -229,7 +229,6 @@ void screen_guard_key(unsigned key,bool down) {
     if (key==KEY_ENTER || key==KEY_KP_ENTER) { unlock(); return; }
     char c=text_key(key,left_shift || right_shift);
     if (caps && ((c>='a' && c<='z') || (c>='A' && c<='Z'))) c^=32;
-    if (key>=71 && key<=83) c="789-456+1230."[key-71];
     if (c) password_char(c);
 }
 static int guard_top(int h) {

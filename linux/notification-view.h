@@ -25,3 +25,5 @@ void notification_view_scroll(int lines, int h);
 bool notification_view_motion(int y, bool down, int w, int h);
 void notification_view_hover(int x, int y, int w, int h);
 void notification_view_tick(uint64_t now);
+
+void notification_toggle_quiet(void);

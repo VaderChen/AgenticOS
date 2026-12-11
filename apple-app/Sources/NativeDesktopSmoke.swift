@@ -119,7 +119,7 @@ final class NativeDesktopSmoke {
                 return
             }
             if phase == "wallpaper-video-a" {
-                try await verifyAnimatedWallpaper(canvas: canvas, window: window, state: state)
+                try await verifyAnimatedWallpaper(window: window, state: state)
                 writeReport(state, error: nil)
                 return
             }
@@ -498,19 +498,11 @@ final class NativeDesktopSmoke {
 
     private func screenshot(_ state: DesktopWorkspaceState) -> NSBitmapImageRep? {
         guard let video = state.linuxDesktop?.video else { return nil }
-        var sequence: UInt64 = 0
-        let slot = aos_metal_frame_acquire(video.queue, 0, &sequence)
-        guard slot >= 0 else { return nil }
-        defer { aos_metal_frame_release(video.queue, slot) }
-        let texture = video.textures[Int(slot)]
+        let texture = video.textures[0]
         let stride = texture.width * 4
         var pixels = Data(count: stride * texture.height)
-        pixels.withUnsafeMutableBytes { bytes in
-            if let base = bytes.baseAddress {
-                texture.getBytes(base, bytesPerRow: stride,
-                                 from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
-            }
-        }
+        guard pixels.withUnsafeMutableBytes({ aos_metal_copy_pixels(video.queue, $0.baseAddress, $0.count) })
+        else { return nil }
         let bitmap = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
         guard let provider = CGDataProvider(data: pixels as CFData),
               let image = CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8,
@@ -898,11 +890,10 @@ final class NativeDesktopSmoke {
         guard midway != nil else { throw SmokeError.wallpaper("尚未擷取縮小動畫的中間畫格。") }
     }
 
-    private func verifyAnimatedWallpaper(canvas: DesktopCanvas, window: NSWindow,
-                                         state: DesktopWorkspaceState) async throws {
+    private func verifyAnimatedWallpaper(window: NSWindow, state: DesktopWorkspaceState) async throws {
         func sample() -> Int? {
             guard let bitmap = screenshot(state),
-                  let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: 38)?
+                  let color = bitmap.colorAt(x: 4, y: bitmap.pixelsHigh / 2)?
                       .usingColorSpace(.deviceRGB) else { return nil }
             if color.redComponent > 0.7 && color.blueComponent < 0.2 { return 1 }
             if color.blueComponent > 0.7 && color.redComponent < 0.2 { return 2 }
@@ -919,12 +910,13 @@ final class NativeDesktopSmoke {
             try await Task.sleep(for: .milliseconds(300))
             try screenshot(state)?.representation(using: .png, properties: [:])?
                 .write(to: root.appending(path: "wallpaper-\(label).png"))
-            guard let frozen = sample() else {
-                throw SmokeError.wallpaper("「\(label)」時找不到保留的桌布畫格。")
-            }
+            var frozen: Int?
+            try await wait { frozen = sample(); return frozen != nil }
             for _ in 0..<12 {
                 try await Task.sleep(for: .milliseconds(100))
-                guard sample() == frozen else { throw SmokeError.wallpaper("「\(label)」後桌布仍在變換。") }
+                var observed: Int?
+                try await wait { observed = sample(); return observed != nil }
+                guard observed == frozen else { throw SmokeError.wallpaper("「\(label)」後桌布仍在變換。") }
             }
         }
         state.post(64, "desktop")
@@ -933,17 +925,10 @@ final class NativeDesktopSmoke {
             .write(to: root.appending(path: "wallpaper-playing.png"))
         try key("", code: 101, window: window)
         try await verifyCovered("covered")
-        let logical = state.linuxDesktop?.displayMode.logicalSize ?? canvas.panelSize
-        try click(logical.width - 30, 53, canvas: canvas, window: window)
-        try await Task.sleep(for: .milliseconds(120))
-        try screenshot(state)?.representation(using: .png, properties: [:])?
-            .write(to: root.appending(path: "window-minimizing.png"))
+        // 使用客體的「顯示桌面」操作，讓桌布測試適用於不同的視窗位置與佈景。
+        try key("d", code: 2, modifiers: [.control, .command], window: window)
         try await detectLoop()
-        try click(logical.width - 30, logical.height - 28, canvas: canvas, window: window)
-        try await Task.sleep(for: .milliseconds(200))
-        try screenshot(state)?.representation(using: .png, properties: [:])?
-            .write(to: root.appending(path: "window-locker.png"))
-        try click(logical.width - 46, logical.height - 82, canvas: canvas, window: window)
+        try key("", code: 53, window: window)
         try await verifyCovered("restored")
     }
 

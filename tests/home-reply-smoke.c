@@ -256,25 +256,51 @@ static void check_hint_capacity(void) {
     assert(hovered_control().title==T_window_close && hovered_control().owner==WIN_CALCULATOR);
     window_close(WIN_CALCULATOR);
 }
+static struct ControlRect keyboard_tool(unsigned title) {
+    int y=(H-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT)/2+12;
+    for (int x=0;x<W;x++) {
+        struct ControlRect box;
+        if (linux_overlay_control_hint(x,y,W,H,&box)==title) return box;
+    }
+    assert(!"鍵盤工具缺少可點選的按鈕");
+    return (struct ControlRect){0};
+}
 static void check_overlay_hints(void) {
     window_open(WIN_CALCULATOR);
+    calculator_key(KEY_ESCAPE,true,false);
+    const unsigned pad[]={KEY_KP_0,KEY_KP_1,KEY_KP_2,KEY_KP_3,KEY_KP_4,
+                          KEY_KP_5,KEY_KP_6,KEY_KP_7,KEY_KP_8,KEY_KP_9,KEY_KP_DECIMAL,
+                          KEY_KP_PLUS,KEY_KP_MINUS,KEY_KP_MULTIPLY,KEY_KP_DIVIDE};
+    for (unsigned i=0;i<sizeof pad/sizeof *pad;i++) {
+        on_key(pad[i],true);
+        on_key(pad[i],false);
+    }
+    assert(!strcmp(calculator_copy_text(),"0123456789.+-*/"));
+    on_key(KEY_NUM_LOCK,true);
+    on_key(KEY_NUM_LOCK,false);
+    on_key(KEY_KP_7,true);
+    on_key(KEY_KP_7,false);
+    on_key(KEY_NUM_LOCK,true);
+    on_key(KEY_NUM_LOCK,false);
+    on_key(KEY_KP_1,true);
+    on_key(KEY_KP_1,false);
+    assert(!strcmp(calculator_copy_text(),"10123456789.+-*/"));
     calculator_key(KEY_ESCAPE,true,false);
     calculator_character('2');
     clipboard_copy("3");
     keyboard_toggle();
-    int bar=H-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT;
-    struct ControlRect paste={W-50,bar+1,40,30}, copy={W-96,bar+1,40,30}, history={W-142,bar+1,40,30};
-    const struct ControlRect targets[]={copy,paste,history};
     const unsigned titles[]={T_clipboard_copy,T_clipboard_paste,T_clipboard_history};
     for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
         desktop_set_language(locale);
         for (unsigned i=0; i<sizeof titles/sizeof *titles; ++i) {
-            hover_at(targets[i],false,true);
+            hover_at(keyboard_tool(titles[i]),false,true);
             draw();
             assert(visible_hint.title==titles[i] && visible_hint.owner==WIN_NONE && *tr(titles[i]));
         }
     }
     desktop_set_language(1);
+    struct ControlRect copy=keyboard_tool(T_clipboard_copy), paste=keyboard_tool(T_clipboard_paste);
+    struct ControlRect history=keyboard_tool(T_clipboard_history);
     hover_at(paste,false,true);
     const char *preview=getenv("AOS_KEYBOARD_TOOLBAR_SCREENSHOT");
     if (preview) snapshot(preview);

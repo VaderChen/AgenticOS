@@ -330,6 +330,49 @@ static uint64_t usage_region_pixels(int offset,int height) {
 
 static uint64_t usage_card_pixels(void) { return usage_region_pixels(298,106); }
 
+static void archived_conversation_smoke(void) {
+    on_frame(CONVERSATION_EDIT_FRAME,"ready");
+    on_frame(CONVERSATION_EDIT_FRAME,"archive-search");
+    on_frame('T',"");
+    on_frame('I',"source\t原始對話");
+    assert(open_thread_options(0));
+    press(KEY_DOWN);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    unsigned archive;
+    assert(sscanf(selection,"%u",&archive) == 1 && ends_with(selection,"\tsource\tarchive\t"));
+    char frame[256];
+    snprintf(frame,sizeof frame,"done\t%u\tok",archive);
+    on_frame(CONVERSATION_EDIT_FRAME,frame);
+    assert(!window_get(WIN_THREAD_OPTIONS)->open);
+
+    linux_open_conversation_search();
+    press(KEY_F6);
+    assert(window_focus() == WIN_QUICK_LAUNCH && quick_launch_title() == T_chat_archived_title);
+    quick_launch_tick(hal.millis()+500);
+    unsigned list;
+    assert(sscanf(launcher_request,"archived-chats\t%u\t0\t",&list) == 1);
+    snprintf(frame,sizeof frame,"chat-results\t%u\t0\nsource\t0\t原始對話\t\n",list);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    render(NULL);
+    assert(occlusion_hint_box(WIN_QUICK_LAUNCH,T_thread_restore).w);
+    press(KEY_ENTER);
+    unsigned restore;
+    assert(sscanf(launcher_request,"restore-chat\t%u\t",&restore) == 1 && ends_with(launcher_request,"\tsource"));
+    snprintf(frame,sizeof frame,"restore-result\t%u\tok",restore+1);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    press(KEY_ENTER);
+    assert(ends_with(launcher_request,"\tsource"));
+    snprintf(frame,sizeof frame,"restore-result\t%u\tok",restore);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    quick_launch_tick(hal.millis()+500);
+    unsigned updated;
+    assert(sscanf(launcher_request,"archived-chats\t%u\t0\t",&updated) == 1 && updated != list);
+    assert(window_get(WIN_QUICK_LAUNCH)->open);
+    press(KEY_ESCAPE);
+    puts("原生對話選單的封存、F6 搜尋、還原確認及清單刷新通過。");
+}
+
 int main(int argc,char **argv) {
     assert(argc >= 2 && argc <= 4 && linux_font_load(argv[1]) >= 2);
     render(NULL);
@@ -348,6 +391,10 @@ int main(int argc,char **argv) {
     }
     if (getenv("AOS_PENDING_REPLY_SEARCH_SMOKE")) {
         pending_reply_search_smoke();
+        return 0;
+    }
+    if (getenv("AOS_ARCHIVED_CONVERSATION_SMOKE")) {
+        archived_conversation_smoke();
         return 0;
     }
     on_frame('C',"source");

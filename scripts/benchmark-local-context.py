@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """逐級量測本機推論服務的實際輸入、冷預填、生成和三點檢索。"""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -32,6 +33,18 @@ def messages(tag, codes, blocks, padding):
 
 
 def run(args):
+    with args.output.open("a+") as result_file:
+        try:
+            fcntl.flock(result_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("另一個測試正在寫入相同結果檔") from None
+        return measure(args, result_file)
+
+
+def measure(args, result_file):
+    engine = getattr(args, "engine", "strata")
+    if engine == "llama.cpp" and args.cold_reload:
+        raise ValueError("llama.cpp 的冷讀使用 cache_prompt=false，請省略 --cold-reload")
     endpoint = f"http://127.0.0.1:{args.port}"
     headers = {"Content-Type": "application/json"}
     if args.key_file:
@@ -44,11 +57,13 @@ def run(args):
             return json.load(response)
 
     def count(msg):
+        if engine == "llama.cpp":
+            prompt = post("/apply-template", {"messages": msg})["prompt"]
+            return len(post("/tokenize", {"content": prompt, "add_special": True, "parse_special": True})["tokens"])
         return post("/v1/messages/count_tokens", {"model": args.model, "messages": msg})["input_tokens"]
 
     def prepare(stage, tag, codes, delta):
-        target = min(stage, args.capacity - OUTPUT_ROOM)
-        desired = target - delta
+        desired = stage - delta
         base = count(messages(tag, codes, 0, 0))
         unit = count(messages(tag, codes, 1, 0)) - base
         if unit <= 0 or desired < base:
@@ -59,7 +74,7 @@ def run(args):
             msg = messages(tag, codes, blocks, padding)
             measured = count(msg)
             if measured == desired:
-                return msg, target, measured
+                return msg, measured
             padding += desired - measured
             if padding < 0:
                 if blocks == 0:
@@ -69,48 +84,84 @@ def run(args):
         raise ValueError("無法校準至指定輸入長度")
 
     fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    identity = {"model": args.model, "profile": args.profile, "capacity": args.capacity,
+    identity = {"model": args.model, "profile": args.profile, "capacity": args.capacity, "cold_reload": args.cold_reload,
                 "harness": fingerprint}
-    records = [json.loads(s) for s in args.output.read_text().splitlines()] if args.output.exists() else []
+    if engine == "llama.cpp":
+        identity["engine"] = engine
     completed = 0
     delta = 0
+    if args.prior_results:
+        if args.prior_results.resolve() == args.output.resolve():
+            raise ValueError("請以獨立輸出檔記錄修正後的測量")
+        prior = args.prior_results.read_bytes()
+        previous = [json.loads(line) for line in prior.splitlines()]
+        if not previous:
+            raise ValueError("接續資料沒有測量紀錄")
+        for row in previous:
+            if (completed >= len(STAGES) or row["stage"] != STAGES[completed] or row["model"] != args.model
+                    or row["profile"] != args.profile or row.get("cold_reload", False) != args.cold_reload
+                    or row.get("engine", "strata") != engine):
+                raise ValueError("接續資料的級距、模型或測試配置不符")
+            if row["pass"]:
+                if (row["input"] != row["stage"] or row["cached"] != 0 or not row["correct"]
+                        or row["finish"] != "stop" or (engine == "llama.cpp" and row.get("processed") != row["stage"])):
+                    raise ValueError("先前級距未通過冷讀檢索")
+                completed += 1
+            if "input" in row and "counted" in row:
+                delta = row["input"] - row["counted"]
+        identity["prior_sha256"] = hashlib.sha256(prior).hexdigest()
+        if completed == len(STAGES):
+            raise ValueError("接續資料已通過全部級距")
+    result_file.seek(0)
+    records = [json.loads(line) for line in result_file]
     for row in records:
-        if any(row.get(k) != v for k, v in identity.items()):
+        if any(row.get(k) != v for k, v in identity.items()) or row.get("engine", "strata") != engine:
             raise ValueError("結果檔的模型、設定或測試版本不同")
         if completed >= len(STAGES) or row["stage"] != STAGES[completed]:
             raise ValueError("結果檔的級距順序不符")
         if row["pass"]:
             completed += 1
+        if "input" in row and "counted" in row:
             delta = row["input"] - row["counted"]
     for stage in STAGES[completed:]:
-        if stage > args.capacity:
-            raise ValueError(f"引擎容量 {args.capacity} 小於下一級 {stage}")
+        if stage > args.through:
+            break
+        if stage + OUTPUT_ROOM > args.capacity:
+            raise ValueError(f"引擎容量 {args.capacity} 不足以讀入 {stage} 個 token 並保留 {OUTPUT_ROOM} 個輸出 token")
         tag = secrets.token_hex(8)
         codes = [secrets.token_hex(3).upper() for _ in range(3)]
         row = dict(identity, stage=stage, nonce=tag)
         try:
-            msg, target, measured = prepare(stage, tag, codes, delta)
+            msg, measured = prepare(stage, tag, codes, delta)
+            if args.cold_reload:
+                post("/v1/unload?wait=1", {"model": args.model})
+                post("/v1/load", {"model": args.model})
+            payload = {"model": args.model, "messages": msg, "temperature": 0,
+                       "max_tokens": OUTPUT_ROOM, "stream": False}
+            if engine == "llama.cpp":
+                payload["cache_prompt"] = False
             start = time.monotonic()
-            result = post("/v1/chat/completions", {"model": args.model, "messages": msg,
-                          "temperature": 0, "max_tokens": OUTPUT_ROOM, "stream": False})
+            result = post("/v1/chat/completions", payload)
             seconds = time.monotonic() - start
             usage, timings, choice = result["usage"], result["timings"], result["choices"][0]
             cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", timings.get("cache_n"))
             answer = choice["message"].get("content") or ""
             correct = re.findall(r"\b[0-9A-Fa-f]{6}\b", answer.upper()) == codes
-            row.update(target=target, counted=measured, input=usage["prompt_tokens"], cached=cached,
+            row.update(target=stage, counted=measured, input=usage["prompt_tokens"], cached=cached,
                        output=usage["completion_tokens"], finish=choice["finish_reason"], correct=correct,
                        pp=timings["prompt_per_second"], tg=timings["predicted_per_second"],
                        seconds=round(seconds, 2))
-            row["pass"] = (abs(row["input"] - target) <= 8 and cached == 0 and correct and
+            row["pass"] = (row["input"] == stage and cached == 0 and correct and
                            row["finish"] == "stop" and row["pp"] > 0 and row["tg"] > 0)
+            if engine == "llama.cpp":
+                row["processed"] = timings["prompt_n"]
+                row["pass"] = row["pass"] and row["processed"] == stage
         except Exception as exc:
             row.update(error=f"{type(exc).__name__}: {exc}")
             row["pass"] = False
-        with args.output.open("a") as out:
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-            out.flush()
-            os.fsync(out.fileno())
+        result_file.write(json.dumps(row, ensure_ascii=False) + "\n")
+        result_file.flush()
+        os.fsync(result_file.fileno())
         print(json.dumps(row, ensure_ascii=False), flush=True)
         if not row["pass"]:
             return 1
@@ -122,9 +173,14 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--model", required=True)
+    p.add_argument("--engine", choices=("strata", "llama.cpp"), default="strata",
+                   help="llama.cpp 以實際對話模板分詞，並逐次停用提示快取")
     p.add_argument("--profile", required=True, help="可識別站台和引擎配置的名稱")
-    p.add_argument("--capacity", type=int, default=524288)
+    p.add_argument("--capacity", type=int, required=True, help="實際引擎容量；兩站的 512K 實測設定為 526336")
     p.add_argument("--key-file", type=Path)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--timeout", type=int, default=10800)
+    p.add_argument("--through", type=int, choices=STAGES, default=STAGES[-1], help="最後要檢查的級距，預設 524288")
+    p.add_argument("--cold-reload", action="store_true", help="每級推論前重新載入模型，清除對話模板前綴快取")
+    p.add_argument("--prior-results", type=Path, help="核對舊測量，以新輸出檔接續未完成的級距")
     raise SystemExit(run(p.parse_args()))

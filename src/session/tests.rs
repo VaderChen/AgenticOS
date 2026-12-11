@@ -50,7 +50,12 @@ fn plan_list_ranges_keep_order_and_fit_the_wire() -> Result<()> {
     store.update(|desktop| {
         for index in 0..127 {
             let goal = format!("計畫 {index:03}\t跨行\n{}", "讀值".repeat(70));
-            let plan = crate::plans::Plan::new(&goal, &desktop.current, "zh-TW", false)?;
+            let mut plan = crate::plans::Plan::new(&goal, &desktop.current, "zh-TW", false)?;
+            plan.state = match index % 3 {
+                0 => crate::plans::State::Running,
+                1 => crate::plans::State::Done,
+                _ => crate::plans::State::Paused,
+            };
             desktop.plans.push(plan);
         }
         Ok(())
@@ -60,7 +65,7 @@ fn plan_list_ranges_keep_order_and_fit_the_wire() -> Result<()> {
     let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
     session.handle(&Frame(b'{',"list\t0".into()))?;
     let header = wait_frame(&mut peer, |frame| frame.0 == b'[')?;
-    assert!(header.1.starts_with("1\t22\t") && header.1.ends_with("\t127\t1"));
+    assert!(header.1.starts_with("1\t22\t") && header.1.split('\t').skip(3).eq(["127", "1", "43", "42", "42"]));
     for index in (121..=126).rev() {
         let row = crate::wire::read_frame(&mut peer)?;
         assert_eq!(row.0,b']');
@@ -151,6 +156,60 @@ fn pending_reply_search_opens_another_thread_without_starting_a_reply() -> Resul
     let resume = wait_frame(&mut peer, |frame| frame.0 == REPLY_RESUME)?;
     assert_eq!(resume.1,format!("{interrupted}\t{}",reply.run));
     assert_eq!(session.store.desktop.active()?.resumable_run(),Some(reply.run.as_str()));
+    Ok(())
+}
+
+#[test]
+fn archived_conversation_survives_reopen_and_returns_to_reply_queue_on_restore() -> Result<()> {
+    use crate::wire::{APP_LAUNCHER, DESKTOP_PLAN_CONTROL as CONTROL};
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let id = store.desktop.current.clone();
+    store.update(|desktop| {
+        desktop.threads[0].pinned = true;
+        desktop.threads[0].title = "顯示測試".into();
+        Ok(())
+    })?;
+    let pending = store.begin_reply(id.clone(), Message {
+        role: "user".into(), content: "保存原始問題".into(),
+    })?;
+    store.recover_reply()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.handle(&Frame(CONVERSATION_EDIT,format!("1\t{id}\tarchive\t")))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT)?.1, "done\t1\tok");
+    let current = session.store.desktop.current.clone();
+    assert_ne!(current, id);
+    assert_eq!(session.store.desktop.sidebar_threads().count(), 1);
+    assert!(session.store.select_thread(&id).is_err());
+    assert!(session.store.begin_reply_resume(&id, &pending.run)?.is_none());
+    for mode in ["chats", "pending-chats"] {
+        session.handle(&Frame(APP_LAUNCHER, format!("{mode}\t2\t0\t顯示測試")))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == APP_LAUNCHER)?.1, "chat-results\t2\t0\n");
+    }
+    session.handle(&Frame(APP_LAUNCHER, "archived-chats\t3\t0\t保存原始問題".into()))?;
+    let results = wait_frame(&mut peer, |f| f.0 == APP_LAUNCHER)?.1;
+    assert!(results.contains(&format!("\n{id}\t1\t顯示測試\t保存原始問題")));
+    drop(session);
+    let store = Store::open(dir.path())?;
+    assert_eq!(store.desktop.current, current);
+    assert!(store.desktop.threads[0].archived);
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    let deadline = retention_clock().as_millis() + 2000;
+    session.handle(&Frame(CONTROL,format!("4\t{deadline}\tarchive-thread\t{id}")))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "4\ts");
+    assert_eq!(session.store.desktop.threads.len(), 2);
+    session.handle(&Frame(APP_LAUNCHER,format!("restore-chat\t5\t{id}")))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == APP_LAUNCHER)?.1, "restore-result\t5\tok");
+    assert_eq!(session.store.desktop.current, current);
+    let restored = session.store.desktop.sidebar_threads().next().unwrap();
+    assert_eq!(restored.id, id);
+    assert!(restored.pinned);
+    assert_eq!(restored.resumable_run(), Some(pending.run.as_str()));
+    assert_eq!(restored.messages[0].content, "保存原始問題");
     Ok(())
 }
 

@@ -158,6 +158,12 @@ fn launch() -> Result<()> {
             return Ok(());
         }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--widget-daily") => return agenticos::daily_workspace::widget_snapshot(
+            &env::args().nth(2).unwrap_or_default(),
+            &env::args().nth(3).unwrap_or_default(),
+            &files::recents::latest_name().unwrap_or_default(),
+        ),
+        Some("--widget-fx") => return agenticos::daily_workspace::widget_exchange_rate(),
         Some("--calendar-ui") => return agenticos::daily_workspace::run(false),
         Some("--weather-ui") => return agenticos::daily_workspace::run(true),
         Some("--mail-ui") => return agenticos::vault::mail_ui(),
@@ -305,6 +311,8 @@ fn launch() -> Result<()> {
                 };
             }
             #[cfg(target_os = "linux")]
+            "--clipboard-text" => return open::clipboard_text(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--clipboard-history" => {
                 const USAGE: &str = "用法  agenticos --clipboard-history [clear | clear-unpinned | --help]";
                 let option = args.next();
@@ -344,6 +352,8 @@ fn launch() -> Result<()> {
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
             "--global-memory" => return agenticos::store::global_memory_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
+            #[cfg(target_os = "linux")]
+            "--conversation-archive" => return open::conversation_archive(&args.collect::<Vec<_>>()),
             "--reply-status" => return agenticos::session::reply_status_cli(args),
             #[cfg(target_os = "linux")]
             "--reply-live" => return open::reply_activity(&args.collect::<Vec<_>>(),false),
@@ -472,6 +482,7 @@ fn launch() -> Result<()> {
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
                     println!("  --clipboard-history [clear | clear-unpinned]  開啟或清除剪貼簿記錄");
+                    println!("  --clipboard-text --help    從終端機讀寫桌面剪貼簿文字");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --graphics-drivers  列出相容的圖形設定，可加 --packages 列出套件");
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
@@ -509,7 +520,9 @@ fn launch() -> Result<()> {
                 println!("  --conversation-export [--json] [--include-incomplete] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
                 println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
                 println!("  --global-memory --help    管理、備份或還原跨對話的記憶");
-                println!("  --conversation-search [關鍵字] [--resumable] [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
+                println!("  --conversation-search --help    搜尋一般、待接續或已封存的對話");
+                #[cfg(target_os = "linux")]
+                println!("  --conversation-archive --help   封存或還原指定對話");
                 println!("  --reply-status --help  查詢待接續或已記錄的回覆");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");

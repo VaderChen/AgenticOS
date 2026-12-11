@@ -20,11 +20,42 @@ wait_ready() {
     "$@"
 }
 
+webview_nvidia() {
+    # 只提供已選取的 NVIDIA GPU，缺少同版使用者空間組件時仍讓 Mesa 嘗試其他卡。
+    case "${AGENTICOS_WEBVIEW_RENDER_NODE:-}" in
+        /dev/dri/renderD[0-9]*) number=${AGENTICOS_WEBVIEW_RENDER_NODE#/dev/dri/renderD} ;;
+        *) return 1 ;;
+    esac
+    case "$number" in *[!0-9]*) return 1 ;; esac
+    node=/sys/class/drm/renderD$number/device
+    [ "$(cat "$node/vendor" 2>/dev/null)" = 0x10de ] || return 1
+    pci=$(basename "$(readlink -f "$node")")
+    index=$(awk '/^Device Minor:/ && $NF ~ /^[0-9]+$/ { print $NF; exit }' \
+        "/proc/driver/nvidia/gpus/$pci/information" 2>/dev/null) || return 1
+    case "$index" in ''|*[!0-9]*) return 1 ;; esac
+    gpu=/dev/nvidia$index
+    for device in "$gpu" /dev/nvidiactl; do
+        [ -c "$device" ] && [ ! -L "$device" ] && [ -r "$device" ] && [ -w "$device" ] || return 1
+    done
+    driver=/opt/agenticos/nvidia-webview
+    [ -d "$driver" ] && [ ! -L "$driver" ] && [ ! -w "$driver" ] &&
+        [ "$(stat -c %u "$driver")" = 0 ] && [ -f "$driver/version" ] && [ -r "$driver/version" ] &&
+        [ ! -L "$driver/version" ] && [ ! -w "$driver/version" ] || return 1
+    IFS= read -r version < "$driver/version" || return 1
+    IFS= read -r loaded < /sys/module/nvidia/version || return 1
+    [ -n "$version" ] && [ "$version" = "$loaded" ] &&
+        [ -r "$driver/glvnd/10_nvidia.json" ] && [ -r "$driver/egl/15_nvidia_gbm.json" ] &&
+        [ -r "$driver/gbm/nvidia-drm_gbm.so" ] || return 1
+    printf '%s %s\n' "$driver" "$gpu"
+}
+
 if [ "${1:-}" = --mounted ]; then
     read -r inner_uid host_uid ids < /proc/self/uid_map
     [ "$inner_uid" = 0 ] && [ "$host_uid" -ne 0 ] && [ "$ids" = 1 ] || exit 125
     mode=$2 image=$3 runtime=$4
     profile=${5:-}
+    native_engine=${6:-}
+    nvidia_root=${7:-} nvidia_gpu=${8:-}
     root=$runtime/root
     fuse2fs -f -o ro,norecovery,cache_size=8M "$image" "$root" </dev/null > "$runtime/fuse.log" 2>&1 &
     fs=$!
@@ -67,6 +98,28 @@ if [ "${1:-}" = --mounted ]; then
         set -- --unshare-net --perms 0700 --dir /tmp/webprofile \
             --setenv HOME /tmp/webprofile --setenv XDG_RUNTIME_DIR /tmp/webprofile \
             --setenv GSETTINGS_BACKEND memory -- "$engine"
+        if [ -n "$native_engine" ]; then
+            set -- --ro-bind "$native_engine" "$engine" "$@"
+        fi
+        if [ -n "$nvidia_root" ]; then
+            nvidia=/run/agenticos-webview-nvidia
+            gbm_backends="$nvidia/gbm:/usr/lib/$(uname -m)-linux-gnu/gbm:/usr/lib/gbm"
+            set -- --ro-bind "$nvidia_root" "$nvidia" \
+                --dev-bind "$nvidia_gpu" "$nvidia_gpu" --dev-bind /dev/nvidiactl /dev/nvidiactl \
+                --setenv AGENTICOS_WEBVIEW_NVIDIA_DEVICE "$nvidia_gpu" \
+                --setenv GBM_BACKENDS_PATH "$gbm_backends" \
+                --setenv LD_LIBRARY_PATH "$nvidia/lib" \
+                --setenv __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS "$nvidia/egl" \
+                --setenv __EGL_VENDOR_LIBRARY_FILENAMES "$nvidia/glvnd/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json" "$@"
+        fi
+        case "${AGENTICOS_WEBVIEW_RENDER_NODE:-}" in
+            /dev/dri/renderD[0-9]*)
+                number=${AGENTICOS_WEBVIEW_RENDER_NODE#/dev/dri/renderD}
+                case "$number" in
+                    *[!0-9]*) ;;
+                    *) set -- --setenv AGENTICOS_WEBVIEW_RENDER_NODE "$AGENTICOS_WEBVIEW_RENDER_NODE" "$@" ;;
+                esac ;;
+        esac
         registry=/usr/share/agenticos/gstreamer-registry.bin
         if [ -r "$root$registry" ]; then
             set -- --setenv GST_REGISTRY_UPDATE no --setenv GST_REGISTRY "$registry" "$@"
@@ -95,6 +148,21 @@ if [ "${1:-}" = --chrome ]; then mode=chrome; shift; fi
 image=${1:-}
 [ "$(id -u)" -ne 0 ] && [ -f "$image" ] && [ ! -L "$image" ] && [ -r "$image" ] && [ ! -w "$image" ] || exit 125
 [ "$(stat -c %u "$image")" = 0 ] || exit 125
+native_engine=''
+nvidia_root='' nvidia_gpu=''
+if [ "$mode" = web ]; then
+    image_dir=$(dirname "$image")
+    candidate="$image_dir/agenticos-webview-native"
+    if [ -d "$image_dir" ] && [ ! -w "$image_dir" ] && [ "$(stat -c %u "$image_dir")" = 0 ] &&
+       [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -x "$candidate" ] && [ ! -w "$candidate" ] &&
+       [ "$(stat -c %u "$candidate")" = 0 ]; then
+        native_engine=$candidate
+    fi
+    if nvidia_info=$(webview_nvidia); then
+        nvidia_root=${nvidia_info% *}
+        nvidia_gpu=${nvidia_info##* }
+    fi
+fi
 [ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ] || exit 125
 for ns in user pid mnt net ipc uts; do [ -e "/proc/self/ns/$ns" ] || exit 125; done
 for dep in unshare setpriv bwrap fuse2fs; do command -v "$dep" >/dev/null || exit 125; done
@@ -173,7 +241,8 @@ else
 fi
 exec 4<&0
 setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-child "$@" \
-    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- 6<&- 7<&- &
+    "$0" --mounted "$mode" "$image" "$runtime" "$profile" "$native_engine" \
+    "$nvidia_root" "$nvidia_gpu" <&4 4<&- 6<&- 7<&- &
 child=$!
 trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
 if [ "$mode" = chrome ]; then

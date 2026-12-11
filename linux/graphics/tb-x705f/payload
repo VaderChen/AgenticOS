@@ -10,9 +10,10 @@ inputs() {
     digest scripts/build-graphics.sh linux/graphics/tb-x705f/payload \
         linux/graphics/gpu.c linux/graphics/service.c linux/graphics/damage.c linux/graphics/orb-raster.c \
         linux/graphics/gpu.h linux/graphics/driver.h linux/graphics/protocol.h linux/graphics/damage.h \
-        linux/graphics/orb-raster.h linux/graphics/pixels.h linux/graphics/shaders/* \
+        linux/graphics/orb-raster.h linux/graphics/pixels.h linux/graphics/shaders/* linux/media/video-frame.h \
         linux/graphics/tb-x705f/*.c linux/graphics/tb-x705f/include/hardware/*.h \
-        build/graphics-ARM64/composite_comp.h build/graphics-ARM64/scene_vert.h build/graphics-ARM64/scene_frag.h
+        build/graphics-ARM64/composite_comp.h build/graphics-ARM64/video_comp.h \
+        build/graphics-ARM64/scene_vert.h build/graphics-ARM64/scene_frag.h
 }
 case "$1" in
     inputs) inputs ;;

@@ -115,6 +115,24 @@ static void try_staging_growth(void) {
   free_buffer(&g,src);
   assert(creates == destroys);
 }
+static void try_staging_shrink(void) {
+  struct Gpu g = fake_gpu();
+  const size_t large = 3840u*2160*4, medium = 2560u*1440*4;
+  struct Buffer *b = &g.dst;
+  VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  g.properties.limits.maxStorageBufferRange = (uint32_t)large;
+  assert(buffer(&g,b,large,usage));
+  for (unsigned i = 0; i < 80; ++i) {
+    assert(buffer(&g,b,medium,usage) && b->capacity == large);
+    assert(buffer(&g,b,large,usage) && !b->small_requests);
+  }
+  for (unsigned i = 0; i < 59; ++i)
+    assert(buffer(&g,b,medium,usage) && b->capacity == large);
+  assert(buffer(&g,b,medium,usage) && b->capacity == medium);
+  assert(buffer(&g,b,large,usage) && b->capacity == large);
+  gpu_idle(&g);
+  assert(!b->handle && creates == destroys);
+}
 static void try_device_targets(void) {
   struct Gpu g = fake_gpu();
   size_t full = 2 * STAGING_RESERVE;
@@ -271,6 +289,7 @@ static void try_scene_timeout(void) {
 }
 
 int main(void) {
+  try_staging_shrink();
   try_memory(false, true, false);
   try_memory(true, true, false);
   try_memory(false, false, false);

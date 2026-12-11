@@ -138,6 +138,7 @@ struct CaptureImage screenshot_record_pixels(const struct BootPanel *p, struct R
 
 bool screenshot_selecting(void) { return state == SELECTING; }
 bool screenshot_pending(void) { return state == PENDING; }
+bool screenshot_recording_active(void) { return state == RECORDING; }
 bool screenshot_saving(void) { return state == SAVING || state == RECORDING || state == FINISHING; }
 int screenshot_fd(void) { return channel; }
 short screenshot_events(void) {

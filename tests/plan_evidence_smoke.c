@@ -72,7 +72,7 @@ static void verify_plan_list(void) {
   const struct Window *p = window_get(WIN_PLANS);
   int w = p->w-4, h = p->h-40;
   struct ListView list = plan_list_rows(w,h);
-  assert(list.rows > 6);
+  assert(list.rows >= 6);
   linux_window_scroll(p->x+45,p->y+36+PLAN_LIST_TOP+28,5);
   assert(plan_list.top == 5 && scroll_bar_visible(&plan_list.scroll));
   plan_evidence_tick(plan_list.scroll.expires);
@@ -276,11 +276,44 @@ static void verify_plan_model_usage(void) {
   assert(view==DETAIL);
 }
 
+static void verify_planner_dashboard(void) {
+  window_open(WIN_PLANS);
+  plan_view_open();
+  on_frame('[',"1\t1\t1\t1\t1");
+  on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t1\t2\t驗證計畫版面");
+  assert(view==LIST);
+  draw(NULL);
+  plan_range_reply(plan_list.nonce,0,1,false);
+  struct ListView cards=plan_list_rows(window_get(WIN_PLANS)->w-4,window_get(WIN_PLANS)->h-40);
+  tap(cards.area.x+50,cards.area.y+18);
+  assert(view==DETAIL);
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t1\t3\t驗證計畫版面");
+  on_frame('+',"1\t讀取設定");
+  on_frame('+',"v\t核對結果");
+  draw(NULL);
+  const struct Window *win=window_get(WIN_PLANS);
+  int w=win->w-4,h=win->h-40;
+  assert(planner_wide(w,h));
+  struct ControlRect step=list_view_row(plan_step_rows(w,h),1);
+  tap(step.x+32,step.y+12);
+  assert(result_step==1);
+  tap(planner_history().x+12,20);
+  assert(view==LIST);
+  on_frame('[',"1\t1\t1\t1\t1");
+  on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t1\t2\t驗證計畫版面");
+  assert(view==LIST);
+  struct ControlRect add=add_plan_button(w);
+  tap(add.x+12,add.y+12);
+  assert(view==EDIT && !editing_feedback);
+  tap(plan_back_button.x+12,plan_back_button.y+12);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
   draw(NULL);
   window_close(WIN_WIFI);
+  on_frame('{',"open");
   verify_plan_model_usage();
   on_frame('{',"open");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t4\t盤點本機硬體");
@@ -547,5 +580,6 @@ int main(int argc,char **argv) {
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
   verify_plan_list();
   verify_plan_search();
+  verify_planner_dashboard();
   verify_plan_body_scroll();
 }

@@ -19,6 +19,7 @@ struct DesktopNetworkReads { bool links, status, signal; };
 
 struct DesktopWindowGeometry desktop_window_geometry(const char *key,struct ControlRect area);
 struct DesktopWidgetGrid desktop_widget_grid(unsigned layout,struct ControlRect body,int count,int font);
+struct ControlRect desktop_widget_snap(struct ControlRect area,struct ControlRect box,int dx,int dy,unsigned edges,int min_width);
 struct DesktopNetworkReads desktop_network_reads(struct DesktopNetworkSchedule *state,uint64_t now,
     bool route,bool status,bool signal,bool watched,bool details,bool joining);
 int desktop_signal_bars(int db);

@@ -8,9 +8,11 @@ respawn_delay=3
 export HOME=/var/lib/agenticos-dev/home
 output_log=/var/log/agenticos.log
 error_log=/var/log/agenticos.log
-depend() { need localmount; after modules; }
+depend() { need localmount; after modules mdev udev-trigger; }
 start_pre() {
     mkdir -p "$HOME"
+    # 由核心依裝置別名綁定硬體驅動，桌面透過 evdev 接收事件。
+    [ -d /sys/module/evdev ] || modprobe evdev 2>/dev/null || :
     # ARM64 改用與目前核心 ABI 相符的模組，實體裝置不載入。
     if [ ! -c /dev/vboxuser ] &&
        grep -qis '^pci:v000080EEd0000CAFE' /sys/bus/pci/devices/*/modalias; then

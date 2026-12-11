@@ -4,6 +4,8 @@
 #include "font.h"
 #include "display-size.h"
 #include "display-info.h"
+#include "display-gpu.h"
+#include "display-kms.h"
 #include "host-display.h"
 #include "display-timing.h"
 #include "display-color.h"
@@ -16,6 +18,7 @@
 #include "app-view.h"
 #include "color-meter.h"
 #include "magnifier.h"
+#include "touchpad.h"
 #include "coverage.h"
 #include "audio-control.h"
 #include "activity.h"
@@ -74,6 +77,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +106,12 @@ static size_t magnifier_capacity;
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
 static bool resizable_panel, tablet_panel, host_fullscreen;
+static struct DisplayKms *kms;
+static struct DamageRegions kms_previous_damage;
+static uint64_t kms_vblank_ns,kms_retry_at;
+static unsigned kms_next_slot,kms_frames;
+static bool cpu_panel_requested;
+static volatile sig_atomic_t stop_requested;
 /* 只用於實作此協定的 fbdev。實體裝置仍以標準 fbdev 路徑運作。 */
 struct PendingPanel { uint32_t width, height; };
 #define FBIO_AGENTICOS_PENDING _IOR('F', 0xe2, struct PendingPanel)
@@ -118,12 +128,13 @@ struct DesktopInput {
   int fd, slot, x, y, wheel;
   int64_t dx, dy;
   struct MouseMotion motion;
+  struct Touchpad *touchpad;
   char path[64];
   dev_t device;
   ino_t inode;
   struct input_absinfo ax, ay;
   bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
-  bool readable, discard_wake_report, monotonic_clock;
+  bool readable, discard_wake_report, monotonic_clock, touchpad_lost;
   uint8_t keys[128];
   uint8_t chord[128];
   uint64_t last_release[128];
@@ -148,6 +159,7 @@ static unsigned last_display_flags;
 static uint64_t last_display_submit_us = UINT64_MAX;
 static struct DisplayFrameWork last_display_work;
 static unsigned display_refresh_millihertz;
+static uint64_t display_vblank_ns;
 static uint64_t refresh_check_at;
 static uint8_t received[16384], outgoing[20000];
 static size_t available, pos, pending;
@@ -337,7 +349,9 @@ static unsigned framebuffer_current_refresh(const struct fb_var_screeninfo *mode
 
 static void update_display_refresh(const struct fb_var_screeninfo *mode,uint64_t current) {
   refresh_check_at = current + 2000;
-  unsigned refresh = framebuffer_current_refresh(mode);
+  struct DisplayTiming timing = display_gpu_timing(fb,mode->xres,mode->yres);
+  display_vblank_ns = timing.vblank_ns;
+  unsigned refresh = timing.refresh_millihertz ? timing.refresh_millihertz : framebuffer_current_refresh(mode);
   if (display_refresh_millihertz == refresh) return;
   display_refresh_millihertz = refresh;
   desktop_invalidate();
@@ -354,6 +368,13 @@ static void poll_display_refresh(uint64_t current) {
 
 unsigned linux_ui_refresh_millihertz(void) {
   return display_refresh_millihertz ? display_refresh_millihertz : DISPLAY_FALLBACK_MILLIHERTZ;
+}
+uint64_t linux_ui_next_frame(uint64_t current) {
+  unsigned refresh = linux_ui_refresh_millihertz();
+  if (!kms_vblank_ns) return display_next_vblank(current,refresh,display_vblank_ns);
+  /* 安排合成在垂直同步前開始，避免同一格點醒來才送件。 */
+  unsigned lead_ms = refresh > 120000 ? 2 : 4;
+  return display_next_vblank(current+lead_ms,refresh,kms_vblank_ns)-lead_ms;
 }
 
 struct DisplayInfo linux_display_info(void) {
@@ -376,6 +397,50 @@ enum GraphicsRetry linux_retry_graphics(void) {
   enum GraphicsRetry result = graphics_retry(now());
   if (result == GFX_RETRY_STARTED || result == GFX_RETRY_UNAVAILABLE) desktop_invalidate();
   return result;
+}
+
+static void set_graphics_preference(const char *selected) {
+  char output[DISPLAY_GPU_PCI_SIZE], render[DISPLAY_GPU_RENDER_PATH];
+  display_gpu_output(fb,output);
+  const char *automatic = *output ? output : display_gpu_site_default();
+  graphics_gpu_preference(selected,automatic);
+  const char *target = *selected ? selected : automatic;
+  display_gpu_render_node(target,render);
+  if (*selected && !*render) {
+    target = automatic;
+    display_gpu_render_node(target,render);
+  }
+  webview_set_render_node(render);
+  wallpaper_video_set_gpu(render,target);
+}
+
+static void close_kms(void) {
+  if (!kms) return;
+  display_kms_close(kms);
+  kms = NULL;
+  kms_vblank_ns = 0;
+  kms_frames = 0;
+  graphics_scanout_release();
+  force_present = true;
+}
+
+static void request_desktop_stop(int sig) {
+  (void)sig;
+  stop_requested = 1;
+}
+
+bool linux_select_display_gpu(const char *pci) {
+  if (!screen_awake || screen_guard_active() || power_waiting()) return false;
+  bool changed = strcmp(pci,display_gpu_load()) != 0;
+  if (changed && !display_gpu_save(pci)) return false;
+  if (!changed && !graphics_gpu_fallback() && !graphics_can_retry()) return true;
+  close_kms();
+  kms_retry_at = 0;
+  set_graphics_preference(pci);
+  graphics_restart(now());
+  force_present = true;
+  desktop_invalidate();
+  return true;
 }
 
 static void record_display_frame(enum DisplayFrame frame,unsigned flags,uint64_t started_us,
@@ -435,9 +500,11 @@ static int get(void) {
   return received[pos++];
 }
 static void idle(void) {
+  if (stop_requested) exit(0);
   sync_wire();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
+  if (!desktop_active) close_kms();
   bool clock_visible = desktop_active && !screen_guard_active();
   struct RemoteViewer *vnc=remote_viewer(WIN_VNC_VIEWER), *yourdesk=remote_viewer(WIN_YOURDESK);
   if (!clock_visible) {
@@ -537,13 +604,19 @@ static void idle(void) {
   int ready = poll(waiters, first_input+input_count, timeout);
   if ((ready > 0 && waiters[WALLPAPER].revents) || wallpaper_reap_pending()) wallpaper_poll();
   uint64_t awakened = now();
-  wallpaper_video_poll(ready > 0 ? waiters[WALLPAPER_VIDEO].revents : 0,awakened);
+  bool input_ready = false;
+  for (unsigned i=0; ready > 0 && i<input_count; ++i)
+    input_ready |= (waiters[first_input+i].revents & POLLIN) != 0;
+  wallpaper_video_poll(ready > 0 ? waiters[WALLPAPER_VIDEO].revents : 0,awakened,input_ready);
   desktop_folder_poll(ready > 0 ? waiters+DESKTOP_FOLDER : NULL,awakened);
   theme_poll(ready > 0 ? waiters[THEME].revents : 0,awakened);
   short graphics_events = ready > 0 ? waiters[GRAPHICS].revents : 0;
   if ((graphics_events || graphics_ms != UINT_MAX) &&
-      graphics_event_poll(awakened, graphics_events, desktop_active))
+      graphics_event_poll(awakened, graphics_events, desktop_active)) {
+    if (!graphics_device()) close_kms();
+    kms_retry_at = 0;
     desktop_invalidate();
+  }
   if (ready > 0 && (waiters[PANEL_MODE].revents & POLLPRI))
     apply_pending_panel(awakened);
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
@@ -593,6 +666,11 @@ static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   return (unsigned)(((int64_t)v - a.minimum) * (size - 1) /
                     (a.maximum - a.minimum));
 }
+static bool touchpad_button_held(void) {
+  for (unsigned i=0; i<input_count; ++i)
+    if (inputs[i].touchpad && inputs[i].touchpad->primary) return true;
+  return false;
+}
 static void touch(unsigned i) {
   unsigned x = axis(inputs[i].x, inputs[i].ax, var.xres),
            y = axis(inputs[i].y, inputs[i].ay, var.yres);
@@ -615,7 +693,8 @@ static void touch(unsigned i) {
     sy = y;
   }
   linux_pointer((int)((uint64_t)sx * screen.width / panel_w),
-                (int)((uint64_t)sy * screen.height / panel_h), inputs[i].down || mouse_keys_dragging(),
+                (int)((uint64_t)sy * screen.height / panel_h),
+                inputs[i].down || touchpad_button_held() || mouse_keys_dragging(),
                 inputs[i].show_cursor);
 }
 bool linux_physical_key_held(unsigned key) {
@@ -892,6 +971,49 @@ static void input_key(struct DesktopInput *input,unsigned code,int value,uint64_
     slow_presses[slow_press_count++] = (struct SlowPress){current+delay,input->fd,code};
 }
 
+static bool another_pointer_pressed(const struct DesktopInput *device) {
+  if (mouse_keys_dragging()) return true;
+  for (unsigned i=0; i<input_count; ++i)
+    if (&inputs[i] != device && (inputs[i].touchpad ? inputs[i].touchpad->primary : inputs[i].down))
+      return true;
+  return false;
+}
+
+static void release_touchpad(struct DesktopInput *device) {
+  if (device->touchpad->primary && screen_awake && !another_pointer_pressed(device))
+    desktop_release_pointer();
+  device->touchpad->primary = false;
+}
+
+static void dispatch_touchpad(struct DesktopInput *device,const struct input_event *event,uint64_t at) {
+  struct TouchpadReport report;
+  if (!touchpad_event(device->touchpad,event->type,event->code,event->value,at,&report)) return;
+  if (report.touching) screen_idle_activity(now());
+  if (!report.dx && !report.dy && !report.wheel && !report.button_changed && !report.tap && !report.context)
+    return;
+  if (report.tap || report.context || (report.button_changed && report.down)) {
+    sticky_promote_modifiers();
+    key_repeat_cancel();
+    mouse_keys_cancel();
+    linux_cancel_slow_keys();
+  }
+  bool other_pressed = another_pointer_pressed(device);
+  if (report.dx || report.dy || report.button_changed) {
+    int dx, dy;
+    mouse_scale_motion(&device->motion,report.dx,report.dy,screen.width,screen.height,&dx,&dy);
+    linux_relative_pointer(dx,dy,report.down || other_pressed);
+  }
+  if (report.tap && !other_pressed) {
+    linux_relative_pointer(0,0,true);
+    linux_relative_pointer(0,0,false);
+  }
+  if (report.context && !other_pressed) linux_pointer_context();
+  if (report.wheel) {
+    sticky_promote_modifiers();
+    linux_pointer_wheel(mouse_wheel_direction(report.wheel)*LINUX_WHEEL_LINES);
+  }
+}
+
 static void poll_inputs(void) {
   update_inputs();
   sticky_watch_context();
@@ -903,6 +1025,13 @@ static void poll_inputs(void) {
     while ((bytes = read(inputs[i].fd, batch, sizeof batch)) > 0)
       for (unsigned j = 0; j < (size_t)bytes / sizeof *batch; j++) {
         struct input_event e = batch[j];
+        struct DesktopInput *device = &inputs[i];
+        if (device->touchpad && e.type == EV_SYN && e.code == SYN_DROPPED) {
+          release_touchpad(device);
+          device->touchpad_lost = true;
+          continue;
+        }
+        if (device->touchpad_lost) continue;
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
           key_repeat_detach(inputs[i].fd);
           mouse_keys_detach(inputs[i].fd);
@@ -913,7 +1042,10 @@ static void poll_inputs(void) {
             if (inputs[i].keys[code] == INPUT_KEY_REJECTED) inputs[i].keys[code] = INPUT_KEY_UP;
         }
         if (inputs[i].discard_wake_report) {
-          if (e.type == EV_SYN && e.code == SYN_REPORT) inputs[i].discard_wake_report = false;
+          if (e.type == EV_SYN && e.code == SYN_REPORT) {
+            if (device->touchpad) device->touchpad_lost = true;
+            inputs[i].discard_wake_report = false;
+          }
           continue;
         }
         if(e.type==EV_KEY){
@@ -944,7 +1076,12 @@ static void poll_inputs(void) {
             inputs[i].discard_wake_report = true;
           continue;
         }
-        if (e.type == EV_ABS) {
+        if (device->touchpad && (e.type == EV_ABS || e.type == EV_SYN ||
+                                (e.type == EV_KEY && e.code >= BTN_MISC))) {
+          uint64_t at = device->monotonic_clock
+              ? (uint64_t)e.input_event_sec*1000+(uint64_t)e.input_event_usec/1000 : now();
+          dispatch_touchpad(device,&e,at);
+        } else if (e.type == EV_ABS) {
           if (e.code == ABS_MT_SLOT)
             inputs[i].slot = e.value;
           if (inputs[i].slot)
@@ -1000,7 +1137,7 @@ static void poll_inputs(void) {
             int dx, dy;
             mouse_scale_motion(&inputs[i].motion,inputs[i].dx,inputs[i].dy,screen.width,screen.height,&dx,&dy);
             if (!dx && !dy && (inputs[i].dx || inputs[i].dy)) screen_idle_activity(now());
-            linux_relative_pointer(dx,dy,inputs[i].down || mouse_keys_dragging());
+            linux_relative_pointer(dx,dy,inputs[i].down || touchpad_button_held() || mouse_keys_dragging());
           }
           if (inputs[i].context_pending) {
             linux_pointer_context();
@@ -1015,7 +1152,12 @@ static void poll_inputs(void) {
           inputs[i].updated = false;
         }
       }
-    if (bytes < 0 && (errno == ENODEV || errno == EIO)) {
+    if (bytes < 0 && errno == EAGAIN && inputs[i].touchpad_lost) {
+      /* 核心快照可能已包含多筆報告，排空佇列後才讀取一次。 */
+      touchpad_resync(inputs[i].touchpad,inputs[i].fd);
+      inputs[i].touchpad_lost = false;
+    } else if (bytes < 0 && (errno == ENODEV || errno == EIO)) {
+      if (inputs[i].touchpad) release_touchpad(&inputs[i]);
       slow_input_forget(inputs[i].fd,-1);
       if (sticky_keys_enabled()) linux_reset_sticky_keys();
     }
@@ -1059,10 +1201,14 @@ static void enumerate_inputs(void) {
         if (i != j && inputs[j].keys[key] == INPUT_KEY_FORWARDED) held = true;
       if (!held && !screen_share_key_held(key)) on_key(key, false);
     }
-    if (inputs[i].down) desktop_release_pointer();
+    if (inputs[i].down && !touchpad_button_held()) desktop_release_pointer();
     if (inputs[i].power_key) power_held = false;
     key_repeat_detach(inputs[i].fd);
     slow_input_forget(inputs[i].fd,-1);
+    if (inputs[i].touchpad) {
+      release_touchpad(&inputs[i]);
+      free(inputs[i].touchpad);
+    }
     close(inputs[i].fd);
     inputs[i] = inputs[--input_count];
   }
@@ -1095,12 +1241,38 @@ static void enumerate_inputs(void) {
     unsigned long axes[(ABS_MAX+8*sizeof(long))/(8*sizeof(long))]={0};
     ioctl(fd, EVIOCGBIT(EV_ABS,sizeof axes), axes);
     bool mt = input_bit(axes, ABS_MT_POSITION_X) && input_bit(axes, ABS_MT_POSITION_Y);
+    unsigned long props[(INPUT_PROP_MAX+8*sizeof(long))/(8*sizeof(long))]={0};
+    ioctl(fd,EVIOCGPROP(sizeof props),props);
+    bool clickpad = input_bit(props,INPUT_PROP_BUTTONPAD);
+    bool pad = touchpad_is_indirect(input_bit(props,INPUT_PROP_DIRECT),input_bit(props,INPUT_PROP_POINTER),
+                                   clickpad,input_bit(keys,BTN_TOOL_FINGER),input_bit(keys,BTN_TOUCH),
+                                   input_bit(keys,BTN_LEFT) || input_bit(keys,BTN_RIGHT),
+                                   input_bit(keys,BTN_TOOL_PEN) || input_bit(keys,BTN_STYLUS));
+    unsigned slots = 0;
+    struct input_absinfo slot_axis;
+    if (pad && mt && input_bit(axes,ABS_MT_TRACKING_ID) &&
+        ioctl(fd,EVIOCGABS(ABS_MT_SLOT),&slot_axis) == 0 && slot_axis.minimum == 0 &&
+        slot_axis.maximum >= 0 && slot_axis.maximum < TOUCHPAD_MAX_SLOTS)
+      slots = (unsigned)slot_axis.maximum+1;
+    if (pad) mt = slots != 0;
     inputs[i].multitouch = mt;
     unsigned ax = mt ? ABS_MT_POSITION_X : ABS_X, ay = mt ? ABS_MT_POSITION_Y : ABS_Y;
     inputs[i].absolute = input_bit(axes, ax) && input_bit(axes, ay) &&
         ioctl(fd, EVIOCGABS(ax), &inputs[i].ax) == 0 && ioctl(fd, EVIOCGABS(ay), &inputs[i].ay) == 0;
     if (inputs[i].absolute && inputs[i].ax.maximum > inputs[i].ax.minimum &&
         inputs[i].ay.maximum > inputs[i].ay.minimum) {
+      if (pad) {
+        struct Touchpad *touchpad = calloc(1,sizeof *touchpad);
+        if (touchpad) {
+          touchpad_init(touchpad,inputs[i].ax,inputs[i].ay,slots,clickpad);
+          inputs[i].touchpad = touchpad;
+          touchpad_resync(touchpad,fd);
+          ioctl(fd,EVIOCGNAME(sizeof name),name);
+          fprintf(stderr,"觸控板 %s（%u 個多點槽）\n",name,slots);
+        }
+        inputs[i].absolute = false;
+        continue;
+      }
       inputs[i].show_cursor = !mt && input_bit(keys, BTN_LEFT) && !input_bit(keys, BTN_TOUCH);
       if (!mt) {
         inputs[i].x = inputs[i].ax.value;
@@ -1576,6 +1748,8 @@ static void apply_pending_panel(uint64_t current) {
   uint8_t *next_panel = mmap(NULL,panel_bytes,PROT_READ | PROT_WRITE,MAP_SHARED,fb,PENDING_PANEL_OFFSET);
   unsigned *next_x = calloc(mode.width,sizeof *next_x), *next_y = calloc(mode.height,sizeof *next_y);
   if (pixels != MAP_FAILED && next_panel != MAP_FAILED && next_x && next_y) {
+    close_kms();
+    kms_retry_at = 0;
     wait_for_panel();
     decide = 1;
     if (!ioctl(fb, FBIO_AGENTICOS_FINISH, &decide)) {
@@ -1633,6 +1807,7 @@ bool linux_set_screen(bool awake) {
   static bool hardware_blanked;
   if (!awake && power_waiting()) return false;
   if(awake==screen_awake)return true;
+  close_kms();
   wait_for_panel();
   int mode=awake?FB_BLANK_UNBLANK:FB_BLANK_POWERDOWN;
   if (!awake) {
@@ -1889,13 +2064,7 @@ static uint32_t panel_sample(const uint8_t *address,unsigned size) {
   memcpy(&value,address,size);
   return value;
 }
-static unsigned unpack_channel(uint32_t native,struct fb_bitfield field) {
-  if (!field.length) return 0;
-  const uint32_t maximum = (1u<<field.length)-1;
-  return (((native>>field.offset)&maximum)*255u+maximum/2)/maximum;
-}
-
-static const uint32_t *capture_magnifier(struct Region source,unsigned size,bool rgb) {
+static const uint32_t *capture_magnifier(struct Region source,unsigned size) {
   size_t count = (size_t)source.w*source.h;
   if (count > magnifier_capacity) {
     uint32_t *larger = realloc(magnifier_samples,count*sizeof *larger);
@@ -1906,10 +2075,7 @@ static const uint32_t *capture_magnifier(struct Region source,unsigned size,bool
   for (unsigned y = 0; y < source.h; ++y) {
     const uint8_t *row = panel_at(source.x,source.y+y,size);
     for (unsigned x = 0; x < source.w; ++x) {
-      uint32_t native = panel_sample(row+x*size,size);
-      if (rgb) native = (unpack_channel(native,var.red)<<16) |
-          (unpack_channel(native,var.green)<<8) | unpack_channel(native,var.blue);
-      magnifier_samples[(size_t)y*source.w+x] = native;
+      magnifier_samples[(size_t)y*source.w+x] = panel_sample(row+x*size,size);
     }
   }
   return magnifier_samples;
@@ -1917,22 +2083,11 @@ static const uint32_t *capture_magnifier(struct Region source,unsigned size,bool
 
 static const uint32_t *scale_magnifier(const struct FrameSpec *base,struct MagnifierView view,unsigned size) {
   struct Region source = view.source, lens = view.lens;
-  /* 常見 32 位元面板可直接填寫共享輸入，其他格式沿用各色頻轉換。 */
-  if (size == sizeof(uint32_t)) {
-    const uint32_t *pixels = graphics_scale_rgb32(panel_at(source.x,source.y,size),fix.line_length,
-                                                  source.w,source.h,lens.w,lens.h,base->format);
-    if (pixels) {
-      if (magnifier_capacity) release_magnifier_samples();
-      return pixels;
-    }
-    if (!graphics_device()) return NULL;
-  }
-  const uint32_t *samples = capture_magnifier(source,size,true);
-  if (!samples) return NULL;
   /* 來源已由主合成器解析並上色，放大窗只需以畫面座標取樣。 */
-  struct FrameSpec patch = {.sw=source.w,.sh=source.h,.dw=lens.w,.dh=lens.h,
-    .format=base->format,.w=lens.w,.h=lens.h};
-  return graphics_frame(&patch,samples,NULL,NULL,false);
+  const uint32_t *pixels = graphics_scale_panel(panel_at(source.x,source.y,size),fix.line_length,size,
+                                                source.w,source.h,lens.w,lens.h,base->format);
+  if (pixels && magnifier_capacity) release_magnifier_samples();
+  return pixels;
 }
 
 static void magnifier_outline(struct Region lens,unsigned size,unsigned inset,uint32_t color) {
@@ -1958,7 +2113,7 @@ static bool blit_magnifier(const struct FrameSpec *base,struct MagnifierView vie
     struct FrameSpec target = {.format=base->format,.x=lens.x,.y=lens.y,.w=lens.w,.h=lens.h};
     blit_pixels(&target,pixels,size);
   } else {
-    const uint32_t *samples = capture_magnifier(source,size,false);
+    const uint32_t *samples = capture_magnifier(source,size);
     for (unsigned y = 0; y < lens.h; ++y) {
       unsigned sample_y = y*source.h/lens.h;
       const uint8_t *from = panel_at(source.x,source.y+sample_y,size);
@@ -1976,8 +2131,114 @@ static bool blit_magnifier(const struct FrameSpec *base,struct MagnifierView vie
   return pixels != NULL;
 }
 
+static void kms_fallback(const char *operation) {
+  fprintf(stderr,"DRM/KMS 切回 framebuffer（%s）\n",operation);
+  close_kms();
+  /* 保留 fbdev；切換繪圖程序或面板時再重新協商掃描輸出。 */
+  kms_retry_at = UINT64_MAX;
+}
+
+static bool open_kms(const struct FrameSpec *frame) {
+  char pci[DISPLAY_GPU_PCI_SIZE], card[DISPLAY_GPU_RENDER_PATH];
+  display_gpu_output(fb,pci);
+  display_gpu_primary_node(pci,card);
+  if (!*card) {
+    kms_retry_at = UINT64_MAX;
+    return false;
+  }
+  wait_for_panel();
+  kms = display_kms_open(card,frame->dw,frame->dh);
+  if (!kms) {
+    /* 其他桌面可能暫時握有 DRM 主控權。 */
+    kms_retry_at = now()+10000;
+    return false;
+  }
+  for (unsigned slot=0; slot<GFX_SCANOUT_SLOTS; ++slot) {
+    struct GraphicsScanout image;
+    int fd = graphics_scanout_allocate(slot,frame->dw,frame->dh,&image);
+    bool imported = fd >= 0 && display_kms_buffer(kms,slot,fd,&image);
+    if (fd >= 0) close(fd);
+    if (!imported) {
+      kms_fallback("建立掃描緩衝區");
+      return false;
+    }
+  }
+  kms_next_slot = 0;
+  kms_previous_damage = (struct DamageRegions){0};
+  return true;
+}
+
+static bool present_kms(struct FrameSpec frame,const struct DamageRegions *updates,
+                        const uint32_t *layer,const struct LayerRow *rows,uint64_t started_us) {
+  struct DamageRegions tiles = *updates;
+  /* 翻轉採雙緩衝，寫入前補上此緩衝區未顯示的上一幀變更。 */
+  if (kms_frames < GFX_SCANOUT_SLOTS)
+    tiles = (struct DamageRegions){.count=1,.areas={{0,0,frame.dw,frame.dh}}};
+  else
+    for (unsigned i=0; i<kms_previous_damage.count; ++i)
+      graphics_add_region(&tiles,kms_previous_damage.areas[i]);
+  if (tiles.count > 1) {
+    struct Region bounds = tiles.areas[0];
+    uint64_t pixels = 0;
+    for (unsigned i=0; i<tiles.count; ++i) {
+      struct Region tile = tiles.areas[i];
+      pixels += (uint64_t)tile.w*tile.h;
+      bounds = graphics_bounds(bounds,tile);
+    }
+    /* 大面積且相鄰的更新共用一次 Vulkan 送件。分散的小區域保留原本裁切。 */
+    if (pixels >= (uint64_t)frame.dw*frame.dh/4 &&
+        (uint64_t)bounds.w*bounds.h <= pixels+pixels/4)
+      tiles = (struct DamageRegions){.count=1,.areas={bounds}};
+  }
+  struct GraphicsTransfer prior = graphics_transfer_totals();
+  struct DisplayFrameWork work = {.regions=tiles.count};
+  for (unsigned i=0; i<tiles.count; ++i) {
+    struct Region tile = tiles.areas[i];
+    frame.x=tile.x; frame.y=tile.y; frame.w=tile.w; frame.h=tile.h;
+    if (!graphics_scanout_tile(kms_next_slot,&frame,screen.pixels,layer,rows,collect_gpu_edges)) {
+      kms_fallback("Vulkan 合成");
+      return false;
+    }
+    work.pixels += (uint64_t)tile.w*tile.h;
+  }
+  struct KmsVblank vblank;
+  if (!display_kms_flip(kms,kms_next_slot,&vblank)) {
+    kms_fallback("頁面翻轉");
+    return false;
+  }
+  if (kms_frames < GFX_SCANOUT_SLOTS) ++kms_frames;
+  kms_next_slot = (kms_next_slot+1)%GFX_SCANOUT_SLOTS;
+  kms_previous_damage = *updates;
+  /* 部分驅動只提供完成通知，未提供可當作垂直同步基準的計數。 */
+  if (vblank.sequence && vblank.timestamp_ns) kms_vblank_ns = vblank.timestamp_ns;
+  struct GraphicsTransfer current = graphics_transfer_totals();
+  work.vulkan = (struct GraphicsTransfer){current.requests-prior.requests,
+    current.input_bytes-prior.input_bytes,current.output_bytes-prior.output_bytes};
+  record_display_frame(DISPLAY_VULKAN_FRAME,DISPLAY_FRAME_DRM_KMS,started_us,work);
+  if (kms_frames == 1 || profile_frames) {
+    unsigned glass = 0, previews = 0;
+    bool video = frame.layer_pixels && wallpaper_video_owns_dma();
+    if (video) linux_video_effect_counts(&glass,&previews);
+    fprintf(stderr,"scanout=drm-kms gpu=\"%s\" vblank=%u timestamp_ns=%llu output_bytes=%llu requests=%llu pixels=%llu wallpaper_frame=%llu wallpaper_glass=%u wallpaper_preview=%u\n",
+            graphics_device(),vblank.sequence,(unsigned long long)vblank.timestamp_ns,
+            (unsigned long long)work.vulkan.output_bytes,(unsigned long long)work.vulkan.requests,
+            (unsigned long long)work.pixels,(unsigned long long)(video ? wallpaper_video_frame() : 0),glass,previews);
+  }
+  return true;
+}
+
+static void finish_desktop_frame(enum DisplayFrame renderer,bool *first) {
+  startup_present(renderer);
+  if (!*first) return;
+  fprintf(stderr,"boot_splash_frames=%u\n",splash_frames);
+  fprintf(stderr,"desktop_first_present_ms=%llu\n",(unsigned long long)now());
+  *first = false;
+  webview_desktop_ready();
+}
+
 static void surface_frame(bool animate_orb, const struct DamageRegions *source) {
   static bool first = true, last_gpu_frame;
+  static uint64_t last_video_frame;
   static uint32_t last_colors;
   static struct OrbMask mask;
   static bool mask_ready;
@@ -1999,6 +2260,19 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   uint64_t layer_revision;
   const uint32_t *layer =
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba, &layer_revision);
+  unsigned dma_count = linux_layer_dma() ? frame.layer_pixels : 0;
+  if (dma_count) {
+    if (linux_layer_dma_needs_pixels() || !graphics_dma_active() ||
+        (wallpaper_video_owns_dma() && !linux_upload_video_effects())) {
+      if (wallpaper_video_owns_dma()) wallpaper_video_fallback();
+      else webview_fallback_dma();
+      force_present = true;
+      return;
+    }
+    /* 傷害比對只保存畫布索引。WebView 的畫格更換直接排入區域更新。 */
+    frame.layer_pixels = 0;
+    layer_revision = 0;
+  }
   uint32_t colors = display_output_colors();
   frame.layer_rgba |= colors;
   bool waking = force_present;
@@ -2027,6 +2301,15 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     graphics_damage_with_layer_update(&previous, &frame, screen.pixels, layer, &updates, source,
                                       layer_revision, layer_update);
   }
+  uint64_t video_frame = dma_count && wallpaper_video_owns_dma() ? wallpaper_video_frame() : 0;
+  if (video_frame && video_frame != last_video_frame) {
+    const struct DamageRegions video_areas = linux_dma_frame_regions();
+    /* 影片更新的是 GPU 內容。CPU 畫布中的索引在相鄰畫格之間通常相同。 */
+    for (unsigned i=0; i<video_areas.count; ++i) {
+      struct Region r = video_areas.areas[i];
+      graphics_add_region(&updates,graphics_project(&frame,r.x,r.y,r.x+r.w,r.y+r.h));
+    }
+  }
   if (updates.count && (!updates.areas[0].w || !updates.areas[0].h)) updates.count = 0;
   if (glow.w) graphics_add_region(&updates,glow);
   if (pending_edges.count) {
@@ -2049,10 +2332,19 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     draw_lens |= overlaps_region(lens.lens,updates.areas[0]) || overlaps_region(lens.source,updates.areas[0]);
   }
   if (!animation_only) mask_ready=false;
+  bool use_kms = screen_awake && !power_waiting() && !resizable_panel && size == 4 &&
+    !cpu_colors && !lens.lens.w && !cpu_panel_requested && graphics_supports_scanout() &&
+    !screenshot_recording_active() && !vnc_share_capturing() && !yourdesk_host_capturing();
+  if (kms && !use_kms) {
+    close_kms();
+    updates = (struct DamageRegions){.count=1,.areas={{0,0,frame.dw,frame.dh}}};
+    draw_lens = lens.lens.w != 0;
+  }
   if (!updates.count && !draw_lens) return;
   uint64_t started_us = monotonic_us();
   struct GraphicsTransfer prior = graphics_transfer_totals();
   struct FrameSpec job = frame;
+  if (dma_count) job.layer_pixels = dma_count;
   if (cpu_colors)
     job.format = (struct PixelFormat){(16u<<4)|8u,(8u<<4)|8u,8u,0};
   else if (gpu && size < 4 && graphics_supports_packed_output()) {
@@ -2067,7 +2359,30 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   bool batch_edges[GFX_DAMAGE_MAX_REGIONS] = {0};
   unsigned batched = 0;
   const struct LayerRow *rows = gpu && !animation_only ? graphics_layer_rows(&previous, &frame) : NULL;
-  if (gpu && !animation_only && updates.count > 1) {
+  if (use_kms && (kms || (now() >= kms_retry_at && open_kms(&job)))) {
+    if (present_kms(job,&updates,layer,rows,started_us)) {
+      last_video_frame = video_frame;
+      last_gpu_frame = true;
+      last_colors = colors;
+      if (first || waking) light_panel();
+      finish_desktop_frame(DISPLAY_VULKAN_FRAME,&first);
+      return;
+    }
+    updates = (struct DamageRegions){.count=1,.areas={{0,0,frame.dw,frame.dh}}};
+    animation_only = false;
+  }
+  if (gpu && !graphics_device()) {
+    gpu = false;
+    frame_flags |= DISPLAY_FRAME_VULKAN_FALLBACK;
+    renderer = "software_after_vulkan_error";
+    if (dma_count) {
+      if (wallpaper_video_owns_dma()) wallpaper_video_fallback();
+      else webview_fallback_dma();
+      force_present = true;
+      return;
+    }
+  }
+  if (gpu && !dma_count && !animation_only && updates.count > 1) {
     uint64_t before_gpu = profile_frames ? now() : 0;
     unsigned edges;
     linux_edges(&edges);
@@ -2081,7 +2396,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     struct OrbRaster raster;
     /* 壓縮光球會先量化色階再插值。色彩調整啟用時使用原生像素的 Vulkan 合成。 */
     /* 光帶的細線直接取樣到面板像素，避免從格點放大時形成鋸齒。 */
-    bool compact = animation_only && gpu && size == 4 && !colors && !(frame.orb.level & ORB_RIBBON) &&
+    bool compact = animation_only && gpu && !dma_count && size == 4 && !colors && !(frame.orb.level & ORB_RIBBON) &&
                    graphics_orb_layout(&frame, &raster);
     if (compact && !mask_ready)
       mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
@@ -2092,7 +2407,8 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
       job.x=area.x; job.y=area.y; job.w=area.w; job.h=area.h;
       /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
       uint64_t before_gpu = profile_frames ? now() : 0;
-      if (animation_only) pixels = graphics_frame(&job, screen.pixels, layer, rows, compact);
+      if (dma_count) pixels = graphics_frame_dma(&job,screen.pixels,collect_gpu_edges,&gpu_edges);
+      else if (animation_only) pixels = graphics_frame(&job, screen.pixels, layer, rows, compact);
       else pixels = graphics_frame_edges(&job, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
       if (profile_frames) gpu_ms += now() - before_gpu;
     }
@@ -2102,6 +2418,12 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
       if (profile_frames) panel_wait_ms = now() - before_wait;
     }
     if (gpu && !pixels) {
+      if (dma_count) {
+        if (wallpaper_video_owns_dma()) wallpaper_video_fallback();
+        else webview_fallback_dma();
+        force_present = true;
+        return;
+      }
       /* 即使先前的區域已成功，也用同一個軟體取樣方式補畫整張畫面。 */
       gpu = false;
       frame_flags |= DISPLAY_FRAME_VULKAN_FALLBACK;
@@ -2132,6 +2454,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   last_gpu_frame = gpu;
   last_colors = colors;
   uint64_t pan_ms = profile_frames ? now() : 0;
+  last_video_frame = video_frame;
   bool async_pan = commit_panel(gpu && !first && !waking);
   enum DisplayFrame presented = (updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME;
   struct GraphicsTransfer current = graphics_transfer_totals();
@@ -2151,14 +2474,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   }
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
-  uint64_t first_log_ms = first ? now() : 0;
-  startup_present(presented);
-  if (first) {
-    fprintf(stderr, "boot_splash_frames=%u\n", splash_frames);
-    fprintf(stderr, "desktop_first_present_ms=%llu\n", (unsigned long long)first_log_ms);
-    first = false;
-    webview_desktop_ready();
-  }
+  finish_desktop_frame(presented,&first);
   if (profile_frames) {
     uint64_t presented = now();
     /* 保留舊欄位的區間。blit_ms 包含準備與面板等待，pan_ms 包含喚醒工作。
@@ -2178,6 +2494,12 @@ void linux_surface_changed(const struct DamageRegions *source, bool animate_orb)
 }
 
 static struct BootPanel front_panel(void) {
+  if (kms) {
+    cpu_panel_requested = true;
+    close_kms();
+    surface_frame(false,NULL);
+    cpu_panel_requested = false;
+  }
   const unsigned bytes = var.bits_per_pixel/8;
   return (struct BootPanel){
     panel+(size_t)var.yoffset*fix.line_length+(size_t)var.xoffset*bytes,
@@ -2303,6 +2625,7 @@ int main(int argc, char **argv) {
   pthread_t player;
   atomic_store(&preparing, true);
   bool started_player = pthread_create(&player, NULL, animate_during_setup, NULL) == 0;
+  set_graphics_preference(display_gpu_load());
   if ((var.bits_per_pixel == 16 || var.bits_per_pixel == 24 || var.bits_per_pixel == 32) &&
       var.red.length <= 8 && var.green.length <= 8 && var.blue.length <= 8 && var.transp.length <= 8 &&
       !var.red.msb_right && !var.green.msb_right && !var.blue.msb_right && !var.transp.msb_right)
@@ -2331,5 +2654,8 @@ int main(int argc, char **argv) {
   display_motion_load();
   clock_timer_init();
   desktop_open_start();
+  struct sigaction stop = {.sa_handler=request_desktop_stop};
+  sigemptyset(&stop.sa_mask);
+  if (sigaction(SIGTERM,&stop,NULL) || atexit(close_kms)) die("DRM/KMS");
   desktop(&screen);
 }

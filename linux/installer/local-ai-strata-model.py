@@ -7,6 +7,7 @@ import sys
 
 base = Path(__file__).resolve().parent
 control = base / "control"
+polystrata = base / "polystrata"
 model_id, backend = (base / "profile").read_text().split()
 
 
@@ -16,6 +17,10 @@ def prepare(model):
     def python_tool(name, *args):
         subprocess.run([base / "python", tools / name, *args], check=True)
 
+    if polystrata.is_dir():
+        subprocess.run([base / "python", polystrata / "tools/strata_tokenizer.py", "--gguf", model,
+                        "--out", base, "--check"], check=True)
+        return
     if model_id == "inkling-2-mini":
         export = base / "tokenizer-export"
         subprocess.run([base / "run", "--export-tokenizer", model, export], check=True)
@@ -40,6 +45,36 @@ def prepare(model):
     write_uniform_profile(base / "profile.bin")
 
 
+def station_settings(allowed):
+    path = Path("/etc/agenticos-local-ai/strata-profiles") / f"{model_id}-{backend}.json"
+    values = json.loads(path.read_text()) if path.is_file() else {}
+    if not isinstance(values, dict) or values.keys() - allowed:
+        sys.exit(f"Strata 站台設定含有無法套用的參數：{path}")
+    return values
+
+
+def inkling_settings():
+    allowed = {"chunk", "vram_reserve_mib"}
+    if polystrata.is_dir() or backend == "hip":
+        allowed.add("kv")
+    elif backend == "cuda":
+        allowed.update({"vram_experts_gb", "kv_offload"})
+    values = station_settings(allowed)
+    for key in ("chunk", "vram_reserve_mib"):
+        if key in values and (type(values[key]) is not int or values[key] <= 0):
+            sys.exit(f"Strata 的 {key} 必須為正整數")
+    if "vram_experts_gb" in values:
+        amount = values["vram_experts_gb"]
+        if type(amount) not in (int, float) or not 0 <= amount < float("inf"):
+            sys.exit("Strata 的 vram_experts_gb 必須為有限且非負的數值")
+    if values.get("kv_offload", "on") not in ("auto", "on", "off"):
+        sys.exit("Strata 的 kv_offload 設定有誤")
+    formats = ("fp16", "q8_0", "q4_0") if polystrata.is_dir() else ("fp16", "fp8")
+    if "kv" in values and values["kv"] not in formats:
+        sys.exit("Strata 的 KV 快取格式不適用於目前引擎")
+    return values
+
+
 def configure(model, alias, device):
     inkling = model_id == "inkling-2-mini"
     default_ctx = 65536 if inkling and backend == "cuda" else 8192 if inkling else 16384
@@ -54,26 +89,20 @@ def configure(model, alias, device):
     config = {"exe": str(base / "run"), "cwd": str(Path.cwd()), "backend": backend,
               "context": context, "max_context": context, "parallel": 1, "drafting": "off",
               "vision": False}
-    if inkling:
-        profile_file = Path("/etc/agenticos-local-ai/strata-profiles") / f"{model_id}-{backend}.json"
-        settings = json.loads(profile_file.read_text()) if profile_file.is_file() else {}
-        allowed = {"chunk", "vram_reserve_mib"}
-        if backend == "cuda":
-            allowed.update({"vram_experts_gb", "kv_offload"})
-        if not isinstance(settings, dict) or settings.keys() - allowed:
-            sys.exit(f"Strata 站台設定含有無法套用的參數：{profile_file}")
-        for key in ("chunk", "vram_reserve_mib"):
-            if key in settings and (type(settings[key]) is not int or settings[key] <= 0):
-                sys.exit(f"Strata 的 {key} 必須為正整數")
-        if "vram_experts_gb" in settings and (type(settings["vram_experts_gb"]) not in (int, float)
-                or not 0 <= settings["vram_experts_gb"] < float("inf")):
-            sys.exit("Strata 的 vram_experts_gb 必須為有限且非負的數值")
-        if settings.get("kv_offload", "on") not in ("auto", "on", "off"):
-            sys.exit("Strata 的 kv_offload 設定有誤")
+    settings = inkling_settings() if inkling else {}
+    if polystrata.is_dir():
+        args = ["--model", model, "--max-context", str(context), "--threads", "8",
+                "--vram-pool", "--vram-reserve-mib", str(settings.get("vram_reserve_mib", 896)),
+                "--kv", settings.get("kv", "q4_0"), "--prompt-batch", str(settings.get("chunk", 256))]
+        config.update(exe=str(base / "strata-poly"), model_name=alias, tokenizer=str(base / "tokenizer"),
+                      gpu=int(gpu), small_card="off", mtp=False, reasoning_budget_tokens=256)
+    elif inkling:
         args = ["--native", model, "--max-context", str(context), "--parallel", "1",
                 "--gpu", gpu, "--draft", "off", "--vram-reserve-mib", str(settings.get("vram_reserve_mib", 1024))]
         if "chunk" in settings:
             args += ["--chunk", str(settings["chunk"])]
+        if "kv" in settings:
+            args += ["--kv", settings["kv"]]
         if backend == "cuda":
             args += ["--kv", "k8v4", "--kv-offload", settings.get("kv_offload", "on"),
                      "--vram-experts-gb", os.environ.get("AGENTICOS_STRATA_VRAM_EXPERTS_GB",
@@ -87,13 +116,25 @@ def configure(model, alias, device):
         if ple == shard or not ple.is_file():
             sys.exit("找不到 Qwen4 PLE 分片")
         trunk = str(base / "trunk.gguf")
+        tuning = station_settings({"prefill", "kv_resident", "mtp_draft_tokens"})
+        prefill = tuning.get("prefill", 4096 if backend == "hip" else 1024)
+        resident = tuning.get("kv_resident")
+        draft = tuning.get("mtp_draft_tokens", 2)
+        if type(prefill) is not int or prefill < 1:
+            sys.exit("Qwen4 預填批次必須為正整數")
+        if type(draft) is not int or draft < 1:
+            sys.exit("Qwen4 的 MTP 草稿長度必須為正整數")
+        if "kv_resident" in tuning and (type(resident) is not int or resident < 20480):
+            sys.exit("Qwen4 的顯存 KV 串流至少需要 20,480 個位置")
         args = ["--pack", str(base / "pack"), "--native", trunk, "--native-dense-gguf", trunk,
                 "--ple-gguf", str(ple), "--expert-profile", str(base / "profile.bin"),
                 "--expert-cache", "auto", "--kv", "int8", "--max-context", str(context),
-                "--prefill", "4096" if backend == "hip" else "1024", "--vram-reserve-mib", "1024"]
+                "--prefill", str(prefill), "--vram-reserve-mib", "1024"]
+        if resident is not None and resident < context:
+            args += ["--kv-resident", str(resident)]
         config.update(model_name=alias+"-UD-Q4_K_M", aliases=[alias], arch="qwen4exp_q4_lite",
                       tokenizer=str(base / "pack/tokenizer"), qwen4_mtp=str(base / "mtp"),
-                      qwen4_mtp_mode="on", qwen4_mtp_spec=2)
+                      qwen4_mtp_mode="on", qwen4_mtp_spec=draft)
     config["args"] = args
     Path("server.json").write_text(json.dumps(config), encoding="utf-8")
 

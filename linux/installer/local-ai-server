@@ -89,12 +89,19 @@ run_accelerated() {
     capacity=${capacity%% MiB*}
     case "$capacity" in ''|*[!0-9]*) capacity=0 ;; esac
     if [ "$runtime" = modern ]; then
-        while IFS='|' read -r model engine name minimum maximum b ub mtp kv; do
+        while IFS='|' read -r model engine name minimum maximum b ub mtp kv long_context long_kv; do
             [ "$model" = "$model_id" ] && [ "$engine" = "$backend" ] && [ "$name" = "$gpu" ] || continue
             [ "$capacity" -ge "$minimum" ] && { [ "$maximum" = 0 ] || [ "$capacity" -le "$maximum" ]; } || continue
             profile_batch=$b profile_ubatch=$ub
             if [ "$mtp" != 0 ] && [ "${LLAMA_ARG_SPEC_TYPE:-draft-mtp}" = draft-mtp ]; then
                 set -- "$@" --spec-type draft-mtp --spec-draft-n-max "${LLAMA_ARG_SPEC_DRAFT_N_MAX:-$mtp}"
+            fi
+            # 依明確要求的視窗選用已量測的長上下文快取，保留短視窗的原始精度。
+            requested=${LLAMA_ARG_CTX_SIZE:-$context}
+            if [ -n "$long_kv" ] && [ "$requested" -gt "$context" ] 2>/dev/null &&
+               [ "$requested" -le "$long_context" ] && [ "${LLAMA_ARG_FLASH_ATTN:-on}" != off ]; then
+                kv=$long_kv
+                set -- "$@" --flash-attn "${LLAMA_ARG_FLASH_ATTN:-on}"
             fi
             if [ "$kv" != default ]; then
                 set -- "$@" --cache-type-k "${LLAMA_ARG_CACHE_TYPE_K:-$kv}" --cache-type-v "${LLAMA_ARG_CACHE_TYPE_V:-$kv}"
@@ -102,9 +109,9 @@ run_accelerated() {
             break
         done <<'PROFILES'
 inkling-2-mini|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|512|256|0|q8_0
-qwen4-35b-a3b|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|2048|1024|2|default
+qwen4-35b-a3b|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|4096|2048|2|default
 inkling-2-mini|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|0|default
-qwen4-35b-a3b|vulkan|AMD Radeon 8060S Graphics|48000|0|1024|512|2|default
+qwen4-35b-a3b|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|2|default|526336|q8_0
 PROFILES
     fi
     set -- "$@" --batch-size "${LLAMA_ARG_BATCH:-$profile_batch}" --ubatch-size "${LLAMA_ARG_UBATCH:-$profile_ubatch}"

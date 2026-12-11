@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "font.h"
 #include "graphics/pixels.h"
+#include "host-display.h"
 #include "surface.h"
 #include "../kernel/richtext.h"
 #include <fcntl.h>
@@ -249,7 +250,10 @@ int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels,
   if (!(style & RT_ITALIC)) {
     /* 粗體先畫右移的筆畫，再疊上原遮罩，保留逐列混色的順序與捨入。 */
     bool bold = (style & RT_BOLD) != 0;
-    if (linux_try_blend_bitmap(left + bold, top, rgb, g->alpha, g->w, g->h, g->w)) {
+    bool painted = !bold && linux_host_fullscreen_supported()
+        ? linux_try_blend_single_pass_bitmap(left, top, rgb, g->alpha, g->w, g->h, g->w)
+        : linux_try_blend_bitmap(left + bold, top, rgb, g->alpha, g->w, g->h, g->w);
+    if (painted) {
       if (bold && !linux_try_blend_bitmap(left, top, rgb, g->alpha, g->w, g->h, g->w)) {
         for (int row = 0; row < g->h; row++)
           linux_blend_row(left, top + row, rgb, g->alpha + row * g->w, g->w);

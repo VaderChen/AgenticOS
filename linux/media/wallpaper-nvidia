@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+[ "$#" = 3 ] || [ "$#" = 4 ] || exit 2
+case "$2" in /dev/dri/renderD[0-9][0-9][0-9]) ;; *) exit 2;; esac
+case "$3" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-7]) ;;
+    *) exit 2 ;;
+esac
+[ "$(cat "/sys/bus/pci/devices/$3/vendor")" = 0x10de ] &&
+    [ "$(readlink -f "/sys/class/drm/${2##*/}/device")" = "$(readlink -f "/sys/bus/pci/devices/$3")" ] || exit 1
+runtime=/opt/agenticos/nvidia-vulkan
+video="$runtime/video"
+cuda=/opt/agenticos/local-ai/nvidia/lib
+IFS= read -r version < "$runtime/version"
+IFS= read -r loaded < /sys/module/nvidia/version
+[ "$version" = "$loaded" ] && [ -r "$video/libnvcuvid.so.$loaded" ] &&
+    [ -x "$video/agenticos-wallpaper-nvdec" ] || exit 1
+# 解碼器逐幀等待 Vulkan 回覆，單一 CUDA 工作佇列即可處理解碼與 NV12 複製。
+export CUDA_DEVICE_MAX_CONNECTIONS=1 CUDA_DEVICE_MAX_COPY_CONNECTIONS=1
+case "${4:-low}" in
+    low) CUDA_DISABLE_PERF_BOOST=1 ;;
+    auto) CUDA_DISABLE_PERF_BOOST=0 ;;
+    *) exit 2 ;;
+esac
+export CUDA_DISABLE_PERF_BOOST
+exec "$runtime/lib/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$video:$cuda:$runtime/lib" \
+    "$video/agenticos-wallpaper-nvdec" "$1" "$2" "$3"

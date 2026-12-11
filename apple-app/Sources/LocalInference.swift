@@ -32,7 +32,7 @@ actor LocalInference {
     private var cpuSampler: UnsafeMutablePointer<llama_sampler>?
     private var backendSampler: GreedyBackend?
     private var backendSamplingAvailable = true
-    private var conversationID: UUID?
+    private var conversationPath: String?
     private var evaluatedTokens = [llama_token]()
     private var backendReady = false
     private let contextSize = 2_048
@@ -47,8 +47,26 @@ actor LocalInference {
         if let cpuSampler { llama_sampler_free(cpuSampler) }
         backendSampler = nil
         cpuSampler = nil
-        conversationID = nil
+        conversationPath = nil
         evaluatedTokens.removeAll(keepingCapacity: false)
+    }
+
+    private static func conversationPath(for directory: URL) -> String {
+        // 環境可能已刪除，先解析仍存在的上層目錄，例如 iPad 的 /var 別名。
+        let parent = directory.deletingLastPathComponent().resolvingSymlinksInPath().path
+        return (parent as NSString).appendingPathComponent(directory.lastPathComponent)
+    }
+
+    func discardContext(for directory: URL) {
+        let path = Self.conversationPath(for: directory)
+        if conversationPath == path {
+            releaseContext()
+        }
+        #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
+        if #available(macOS 15, iOS 18, *) {
+            (neuralEngine as? NeuralEngineInference)?.discardContext(for: path)
+        }
+        #endif
     }
 
     func unload() {
@@ -94,7 +112,7 @@ actor LocalInference {
         backendSamplingAvailable = true
     }
 
-    func reply(to prompt: String, history: [TranscriptEntry], conversation: UUID, model option: LocalModel, file: URL,
+    func reply(to prompt: String, history: [TranscriptEntry], conversation directory: URL, model option: LocalModel, file: URL,
                preview: (@Sendable (String) -> Void)? = nil) async throws -> String {
         if option.usesNeuralEngine {
             try await prepareNeuralModel(option, directory: file)
@@ -128,6 +146,7 @@ actor LocalInference {
             tokens = try tokenize(formatted, vocabulary: vocabulary)
         }
         guard !tokens.isEmpty, tokens.count <= contextSize - outputTokens else { throw LocalModelError.promptTooLong }
+        let conversation = Self.conversationPath(for: directory)
 
         if option.usesNeuralEngine {
             #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
@@ -346,7 +365,7 @@ actor LocalInference {
     }
 
     private func generate(_ tokens: [llama_token], model: OpaquePointer, vocabulary: OpaquePointer,
-                          conversation: UUID, plainPreview: Bool,
+                          conversation: String, plainPreview: Bool,
                           preview: (@Sendable (String) -> Void)?) throws -> String {
         let supportsPrefixReuse = llama_model_n_swa(model) == 0
             && !llama_model_is_recurrent(model) && !llama_model_is_hybrid(model)
@@ -404,6 +423,14 @@ actor LocalInference {
 
     static func visiblePreview(_ bytes: [UInt8], plain: Bool) -> String? {
         guard var text = String(bytes: bytes, encoding: .utf8) else { return nil }
+        // 缺少「<」時，完整標記與分散在相鄰 token 的半截標記都不可能出現。
+        let hasTagStart = bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return false }
+            return memchr(base, 0x3c, buffer.count) != nil
+        }
+        if !hasTagStart {
+            return plain ? text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        }
         if let end = text.range(of: "</think>", options: .backwards) {
             text.removeSubrange(..<end.upperBound)
         } else if !plain {
@@ -429,9 +456,9 @@ actor LocalInference {
         }
     }
 
-    private func context(for model: OpaquePointer, conversation: UUID, requiredTokens: Int,
+    private func context(for model: OpaquePointer, conversation: String, requiredTokens: Int,
                          supportsPrefixReuse: Bool) throws -> OpaquePointer {
-        if let cachedContext, conversationID == conversation, Int(llama_n_ctx_seq(cachedContext)) >= requiredTokens {
+        if let cachedContext, conversationPath == conversation, Int(llama_n_ctx_seq(cachedContext)) >= requiredTokens {
             return cachedContext
         }
         releaseContext()
@@ -467,7 +494,7 @@ actor LocalInference {
             if let acceleratedContext {
                 backendSampler = sampler
                 cachedContext = acceleratedContext
-                conversationID = conversation
+                conversationPath = conversation
                 return acceleratedContext
             }
             backendSamplingAvailable = false
@@ -479,7 +506,7 @@ actor LocalInference {
         }
         cpuSampler = sampler
         cachedContext = context
-        conversationID = conversation
+        conversationPath = conversation
         return context
     }
 

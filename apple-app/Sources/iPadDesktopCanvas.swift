@@ -535,7 +535,7 @@ final class iPadDesktopCanvas: UIView {
     private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
         guard let self else { return }
         presenter.refreshPeriod = 1000 / Double(rate)
-        desktop.send(["display-refresh", rate])
+        desktop.setDisplayRefresh(rate)
     }
     private var contacts = Set<UITouch>()
     private var grab = FiveFingerGrab()
@@ -822,7 +822,7 @@ final class iPadDesktopCanvas: UIView {
         51:39, 52:40, 53:41, 54:51, 55:52, 56:53, 57:58, 68:87, 69:88, 73:110, 74:102,
         75:104, 76:111, 77:107, 78:109, 79:106, 80:105, 81:108, 82:103, 83:69, 84:98,
         85:55, 86:74, 87:78, 88:96, 89:79, 90:80, 91:81, 92:75, 93:76, 94:77,
-        95:71, 96:72, 97:73, 98:82, 99:83, 101:127,
+        95:71, 96:72, 97:73, 98:82, 99:83, 101:127, 103:117, 133:121,
     ]
 }
 #endif

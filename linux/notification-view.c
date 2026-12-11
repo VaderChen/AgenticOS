@@ -312,6 +312,14 @@ static void request_focus(enum FocusMode mode) {
   send_frame(NOTIFICATIONS_FRAME,choices[mode]);
   desktop_invalidate();
 }
+void notification_toggle_quiet(void) {
+  if (!focus_known) {
+    focus_requested=hal.millis()+LOAD_MS;
+    send_frame(NOTIFICATIONS_FRAME,"focus\tmanual");
+    desktop_invalidate();
+  } else request_focus(notification_quiet() ? FOCUS_OFF : FOCUS_MANUAL);
+}
+
 
 void notification_view_draw(int w, int h) {
   char badge[24], summary[90];

@@ -476,35 +476,39 @@ def elf_section(binary, name):
     return b""
 
 
-def match_glyph_span(binary, font):
+def match_literal_function(binary, obj, function, width):
     # 除了連結後的位址，同時比對原始指令與讀取的向量常數。
-    address, body, dump = symbol(font, "linux_blend_glyph_span")
+    address, body, dump = symbol(obj, function)
     relocations = re.findall(r"^\s*([\da-f]+):\s+(R_AARCH64_\w+)\s+(\S+)", dump, re.M)
     if not 32 <= len(body) <= 2048 or len(body) % 4 or len(relocations) != dump.count("R_AARCH64_"):
         return {}
     pattern = list(struct.unpack(f"<{len(body) // 4}I", body))
+    load_relocation = f"R_AARCH64_LDST{width * 8}_ABS_LO12_NC"
+    section = f".rodata.cst{width}"
+    load_opcode = {8: 0xfd400000, 16: 0x3dc00000}[width]
     sites = {}
     for position, op, target in relocations:
         idx = (int(position, 16) - address) // 4
-        if op not in ("R_AARCH64_ADR_PREL_PG_HI21", "R_AARCH64_LDST64_ABS_LO12_NC") or not 8 <= idx < len(pattern):
+        if op not in ("R_AARCH64_ADR_PREL_PG_HI21", load_relocation) or not 8 <= idx < len(pattern):
             return {}
         if op in sites.setdefault(target, {}):
             return {}
         sites[target][op] = idx
     if len(sites) > 2:
         return {}
-    literals = elf_section(Path(font).read_bytes(), ".rodata.cst8") if sites else b""
+    literals = elf_section(Path(obj).read_bytes(), section) if sites else b""
     pairs, masks = [], {}
     for target, entries in sites.items():
-        match = re.fullmatch(r"(\.rodata\.cst8)(?:\+0x([\da-f]+))?", target)
+        match = re.fullmatch(re.escape(section) + r"(?:\+0x([\da-f]+))?", target)
         if not match or len(entries) != 2:
             return {}
         page = entries["R_AARCH64_ADR_PREL_PG_HI21"]
-        load = entries["R_AARCH64_LDST64_ABS_LO12_NC"]
-        start = int(match[2] or "0", 16)
-        value = literals[start:start + 8]
-        if (len(value) != 8 or page >= load or pattern[page] & 0x9f000000 != 0x90000000 or
-                pattern[load] & 0xffc00000 != 0xfd400000 or pattern[page] & 31 != (pattern[load] >> 5) & 31):
+        load = entries[load_relocation]
+        start = int(match[1] or "0", 16)
+        value = literals[start:start + width]
+        if (len(value) != width or page >= load or pattern[page] & 0x9f000000 != 0x90000000 or
+                pattern[load] & 0xffc00000 != load_opcode or
+                pattern[page] & 31 != (pattern[load] >> 5) & 31):
             return {}
         pairs.append((page, load, value))
         masks[page], masks[load] = 0x9f00001f, 0xffc003ff
@@ -515,14 +519,19 @@ def match_glyph_span(binary, font):
     for entry, words, code in instruction_blocks(binary, tuple(pattern), 0, masks):
         constants = []
         for page, load, value in pairs:
-            location = referenced_address(entry, words, page, load, 8)
-            if not any(location >= start and data[location-start:location-start+8] == value
+            location = referenced_address(entry, words, page, load, width)
+            if not any(location >= start and data[location-start:location-start+width] == value
                        for start, data in read_only):
                 break
             constants.append({"entry": location, "code": value.hex()})
         else:
             matches.append({"entry": entry, "code": [{"entry": entry, "code": code}, *constants]})
-    return {"glyphSpan": matches[0]} if len(matches) == 1 else {}
+    return matches[0] if len(matches) == 1 else {}
+
+
+def match_glyph_span(binary, font):
+    record = match_literal_function(binary, font, "linux_blend_glyph_span", 8)
+    return {"glyphSpan": record} if record else {}
 
 
 def match_alpha_mask(binary, font):
@@ -574,6 +583,110 @@ def instruction_blocks(binary, pattern, prefix_at, masks):
             words = struct.unpack_from(f"<{len(pattern)}I", code, start)
             if tuple(word & masks.get(i, 0xffffffff) for i, word in enumerate(words)) == pattern:
                 yield base + start, words, code[start:start+size].hex()
+
+
+def match_image_index_row(binary, scale=None):
+    # 縮放索引的八像素向量迴圈，包含指標初始化與原始回跳。
+    words = (0xaa0503e0, 0xaa0b03e1, 0xad7f8801, 0xf1002021, 0x91008000,
+             0x4ea18401, 0x4ea28402, 0xad3f8a41, 0x91008252, 0x54ffff21)
+    matches = [{"start": pc, "entry": pc, "resume": pc + 8, "code": code}
+               for pc, _, code in instruction_blocks(binary, words, 0, {})]
+    if len(matches) == 1:
+        return {"imageIndexRow": matches[0]}
+
+    # 從內圈讀出來源、目的及計數暫存器，再核對所有寫回、步幅和回跳。
+    anchor = struct.pack("<2I", 0x4ea18401, 0x4ea28402)
+    covered = [(block["entry"], block["entry"] + len(block["code"]) // 2)
+               for block in (scale or {}).get("code", ())]
+    matches, fallback = [], []
+    for base, code in segments(binary):
+        at = code.find(anchor)
+        while at >= 0:
+            start = at - 12
+            at = code.find(anchor, at + len(anchor))
+            if start < 0 or (base + start) % 4 or start + 32 > len(code):
+                continue
+            pc = base + start
+            loop = struct.unpack_from("<8I", code, start)
+            source, count, dest = (loop[i] >> 5 & 31 for i in (0, 1, 5))
+            if 31 in (source, count, dest) or len({source, count, dest}) != 3:
+                continue
+            if loop != (
+                0xad7f8801 | source << 5,
+                0xf1002000 | count << 5 | count,
+                0x91008000 | source << 5 | source,
+                0x4ea18401, 0x4ea28402,
+                0xad3f8801 | dest << 5,
+                0x91008000 | dest << 5 | dest,
+                0x54ffff21,
+            ):
+                continue
+            # 整塊路徑拒絕請求時，同一函式也可能執行逐列索引。
+            records = fallback if any(first <= pc < end for first, end in covered) else matches
+            records.append({"start": pc, "entry": pc, "resume": pc, "code": code[start:start+32].hex()})
+    matches = matches or fallback
+    return {"imageIndexRow": matches[0]} if len(matches) == 1 else {}
+
+
+def match_pixel_rows(binary):
+    # RGB 遮罩列可接受不同的來源與長度暫存器。其餘指令與迴圈的相對回跳均須吻合。
+    # 長度也須獨立於第一條指令寫入的 X5，原生實作會同時讀兩個輸入。
+    rgb = (0xaa0003e5, 0xaa0003e6, 0xad7f84a0, 0xf10020c6, 0x910080a5,
+           0x6f0777e0, 0x6f0777e1, 0xad3f8480, 0x91008084, 0x54ffff21)
+    indices = (0xaa0c03ee, 0x4ea38401, 0xf10021ce, 0xad3f85a0, 0x4ea48400,
+               0x910081ad, 0x54ffff61, 0xeb0c015f)
+    glass_indices = (0x4ea08485, 0x8b1b001e, 0xf100239c, 0x9100837b, 0xad0017c4,
+                     0x4ea18484, 0x54ffff41, 0xeb1a033f)
+    result = {}
+    for name, words, prefix_at, masks, resume in (
+        ("rgbCopyRow", rgb, 2, {0: 0xffe0ffff, 1: 0xffe0ffff}, 8),
+        ("contiguousIndexRow", indices, 0, {}, 4),
+    ):
+        matches = [{"start": pc, "entry": pc, "resume": pc + resume, "code": code}
+                   for pc, instructions, code in instruction_blocks(binary, words, prefix_at, masks)
+                   if name != "rgbCopyRow" or (
+                       (instructions[0] >> 16 & 31) != 31 and
+                       (instructions[1] >> 16 & 31) not in (5, 31))]
+        if len(matches) == 1:
+            result[name] = matches[0]
+    if "contiguousIndexRow" not in result:
+        matches = [{"start": pc, "entry": pc, "resume": pc, "code": code}
+                   for pc, _, code in instruction_blocks(binary, glass_indices, 0, {})]
+        if len(matches) == 1:
+            result["contiguousIndexRow"] = matches[0]
+    return result
+
+
+def match_layer_color_rows(binary):
+    # 列起點、像素索引讀取、偏移加法、查表、轉色、寫回與迴圈目的地均須吻合。
+    prefix = (0x8b0a016a, 0xb840454b, 0xf1000508, 0x0b0f016b, 0xb86b5b6b)
+    variants = {"layerRGBRow": (0x12005d6b, 0xb800452b, 0x54ffff41),
+                "layerRGBARow": (0x5ac0096b, 0x53087d6b, 0xb800452b, 0x54ffff21)}
+    records = {}
+    for name, tail in variants.items():
+        matches = [{"entry": pc, "start": pc, "resume": pc + 4, "code": code}
+                   for pc, _, code in instruction_blocks(binary, prefix + tail, 0, {})]
+        if len(matches) == 1:
+            records[name] = matches[0]
+    return records
+
+
+def match_resize_loops(binary):
+    # 從第一次跳入縮放迴圈起，核對遮罩、取樣及所有分支。最終一組由客體執行。
+    scale = (0x14000007, 0x6f0777e0, 0x9100118c, 0x910041ad, 0xeb01019f, 0x3c8105c0,
+             0x54000162, 0xb85fc1af, 0x8b0f0950, 0xb94001af, 0x3dc00200, 0x71000dff,
+             0x54fffea8, 0x3cf56a01, 0x3cef7ac2, 0x6ea21c20, 0x17fffff1)
+    # mallocng 已決定配置與搬移大小。僅代替不重疊的位元組拷貝。
+    copy = (0xaa1a03e9, 0xaa1f03ea, 0x386a692b, 0x382a680b, 0x9100054a,
+            0xeb08015f, 0x54ffff83, 0x12001b28)
+    result = {}
+    for key, words, resume, length in (("scaleRGBRow", scale, 28, 68),
+                                       ("reallocCopy", copy, 8, 28)):
+        matches = [{"entry": pc, "start": pc, "resume": pc + resume, "code": code[:length*2]}
+                   for pc, _, code in instruction_blocks(binary, words, 0, {})]
+        if len(matches) == 1:
+            result[key] = matches[0]
+    return result
 
 
 def match_rectangle(binary):
@@ -837,7 +950,7 @@ def match_panel_rows(binary, memcpy):
     return {"panelRows": loops} if loops else {}
 
 
-def match_call_tree(binary, entry, objects, memory, external):
+def match_call_tree(binary, entry, objects, memory, external, verified_functions=None):
     sections = tuple(segments(binary))
     compiled = {}
     pending = [entry]
@@ -867,6 +980,8 @@ def match_call_tree(binary, entry, objects, memory, external):
         bound[name] = address
         if name in memory:
             return code_at(address, len(memory[name][1])) == memory[name][1]
+        if verified_functions and name in verified_functions:
+            return address == verified_functions[name]["entry"]
         if name in external:
             return bool(code_at(address, 4))
         if name not in compiled or address % 4:
@@ -907,9 +1022,17 @@ def match_damage(binary, obj, memory):
     # 由物件檔列舉候選函式，只比對入口能呼叫到的部分，涵蓋編譯器拆出的共用函式。
     symbols = subprocess.check_output(["xcrun", "llvm-nm", "--defined-only", "--format=posix", obj], text=True)
     names = re.findall(r"^(\w+) [tT] ", symbols, re.M)
-    # 已有緩衝區且沒有外部圖層時，不會呼叫配置函式或 layer_row。
+    # 底圖重繪時會重建列索引，同時核對 layer_row 的機器碼、呼叫目的地與向量常數。
+    row = match_literal_function(binary, obj, "layer_row", 16)
     record = match_call_tree(binary, entry, dict.fromkeys(names, obj), memory,
-                             ("memcmp", "malloc", "free", "layer_row"))
+                             ("memcmp", "malloc", "free", "layer_row"), {"layer_row": row} if row else None)
+    if record:
+        # 只有與現行物件碼相符的入口才使用現行 LayerUpdate 的間接傳參 ABI。
+        record["layerUpdate"] = True
+        if row:
+            record["layerRedraw"] = True
+            record["code"].append(row["code"][0])
+            record["constants"] = row["code"][1:]
     return {"damage": record} if record else {}
 
 
@@ -975,7 +1098,7 @@ def match_icon_stroke(binary, icons):
     return {"iconStroke": record} if record else {}
 
 
-def desktop_profile(program, orb, damage, font, icons, memory, fonts):
+def desktop_profile(program, orb, damage, font, icons, image_routines, memory, fonts):
     digest = hashlib.sha256(program).hexdigest()
     metadata = match(program, symbol(orb, "graphics_orb_blit"), symbol(orb, "stretch"), memory["memcpy"])
     metadata.update(match_bulk(program, memory))
@@ -984,6 +1107,27 @@ def desktop_profile(program, orb, damage, font, icons, memory, fonts):
     metadata.update(match_damage(program, damage, memory) or verified_damage(program, digest))
     metadata.update(match_orb_mask(program, orb, damage, memory))
     metadata.update(match_legacy_clock(program))
+    metadata.update(match_pixel_rows(program))
+    routines = {"videoBlendRow": "graphics_video_blend_row", "videoBlendBitmap": "graphics_video_blend_bitmap"}
+    for key, entry in routines.items():
+        record = match_call_tree(program, entry, {entry: image_routines}, {}, ())
+        if record:
+            metadata[key] = record
+    glass = match_literal_function(program, image_routines, "graphics_prepare_video_glass", 16)
+    if glass:
+        metadata["prepareVideoGlass"] = glass
+    scale_memory = {"memcpy": memory["memcpy"]}
+    scale = match_call_tree(program, "graphics_try_scale_bitmap",
+                            {name: image_routines for name in ("graphics_try_scale_bitmap", "graphics_scale_bitmap")},
+                            scale_memory, ())
+    if not scale:
+        scale = match_call_tree(program, "graphics_scale_bitmap", {"graphics_scale_bitmap": image_routines},
+                                scale_memory, ())
+    if scale:
+        metadata["scaleBitmap"] = scale
+    metadata.update(match_image_index_row(program, scale))
+    metadata.update(match_layer_color_rows(program))
+    metadata.update(match_resize_loops(program))
     metadata.update(match_rectangle(program))
     metadata.update(match_backdrop_row(program))
     metadata.update(match_backdrop_samples(program))
@@ -1021,14 +1165,23 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         orb, runtime, damage, font, icons = (
             str(Path(directory, name)) for name in ("orb.o", "runtime.o", "damage.o", "font.o", "icons.o"))
+        image_routines = Path(directory, "image-routines.o")
+        reference = image_routines.with_suffix(".c")
+        reference.write_text('#define GRAPHICS_IMAGE_SCALE_LINKAGE __attribute__((noinline))\n'
+                             '#include "image-scale.h"\n'
+                             '#define GRAPHICS_VIDEO_BLEND_LINKAGE __attribute__((noinline))\n'
+                             '#include "video-blend-row.h"\n'
+                             '#define GRAPHICS_VIDEO_GLASS_LINKAGE __attribute__((noinline))\n'
+                             '#include "video-glass.h"\n')
         command = [zig, "cc", "-target", "aarch64-linux-musl", "-O2", "-fno-builtin", "-c"]
         subprocess.run([*command, root / "linux/graphics/orb-raster.c", "-o", orb], check=True)
         subprocess.run([*command, root / "kernel/runtime.c", "-iquote", root / "build", "-o", runtime], check=True)
         subprocess.run([*command, root / "linux/graphics/damage.c", "-o", damage], check=True)
         subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/font.c", "-o", font], check=True)
         subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/icons.c", "-o", icons], check=True)
+        subprocess.run([*command, "-std=c11", "-iquote", root / "linux/graphics", reference, "-o", image_routines], check=True)
         memory = {name: symbol(runtime, name) for name in ("memcpy", "memset")}
-        metadata = desktop_profile(program, orb, damage, font, icons, memory, fonts)
+        metadata = desktop_profile(program, orb, damage, font, icons, image_routines, memory, fonts)
         if len(sys.argv) > 3:
             previous = {}
             for elf in sorted(Path(sys.argv[3]).glob("*.elf")):
@@ -1036,7 +1189,7 @@ def main():
                 digest = hashlib.sha256(code).hexdigest()
                 if digest != elf.stem or digest == metadata.get("desktopSHA256"):
                     continue
-                profile = desktop_profile(code, orb, damage, font, icons, memory, fonts)
+                profile = desktop_profile(code, orb, damage, font, icons, image_routines, memory, fonts)
                 if profile:
                     previous[digest] = profile
             if previous:

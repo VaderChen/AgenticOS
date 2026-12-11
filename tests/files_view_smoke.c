@@ -5872,14 +5872,23 @@ static void verify_file_icon_view(const char *home) {
   assert(files->start+(size_t)files->selection == PAGE-1);
   render(NULL);
   files_shortcut(KEY_LEFT_CTRL,KEY_2);
-  assert(!files->icon_view);
-  files_shortcut(KEY_LEFT_CTRL,KEY_1);
-  assert(files->icon_view);
+  assert(directory_has_sort_headers() && file_rows(w,h).area.y == DIRECTORY_TOP);
   struct FileColumns headers = file_columns(w);
-  struct ControlRect sort = sort_control(&headers,SORT_NAME);
-  files_tap(sort.x+sort.w/2,sort.y+sort.h/2,w,h);
+  struct ControlRect sort = sort_column(&headers,SORT_NAME);
+  int x = sort.x+4, y = sort.y+sort.h/2;
+  files_tap(x,y,w,h);
   finish();
-  assert(files->icon_view && files->order.column == SORT_NAME && files->order.descending);
+  assert(files->order.column == SORT_NAME && files->order.descending);
+  for (int i=0; i<2; ++i) {
+    assert(files_set_presentation(view_modes[i]));
+    struct FileItems items = file_items(w,h);
+    assert(!directory_has_sort_headers() && items.lines.area.y == BROWSER_HEADER_Y);
+    assert(file_item_hit(items,x,y) == 0);
+    files->selection = -1;
+    files_tap(x,y,w,h);
+    assert(files->selection == 0 && files->order.column == SORT_NAME && files->order.descending);
+  }
+  files_shortcut(KEY_LEFT_CTRL,KEY_1);
   new_tab(dir);
   finish();
   assert(files->icon_view && active_tab == 1);
@@ -7270,7 +7279,7 @@ int main(int argc, char **argv) {
   linux_font_load("/usr/share/fonts/agenticos");
   desktop_set_language(1);
   verify_preview_labels();
-  assert(desktop_input_count() == 4 && !strcmp(desktop_input_name(3), "智慧注音"));
+  assert(desktop_input_count() == 6 && !strcmp(desktop_input_name(3), "智慧注音"));
   desktop_select_input(3);
   assert(desktop_input_option() == 3);
   windows_size(WIDTH, HEIGHT - LINUX_STATUS_HEIGHT);

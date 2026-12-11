@@ -1,4 +1,4 @@
-/* 將本測試掛到三個 Vulkan 工作者路徑，讓實際程序、socket 和等待迴圈交握。 */
+/* 將本測試掛到 Vulkan 工作者路徑，驗證程序、socket 和等待迴圈。 */
 #define _GNU_SOURCE
 #undef NDEBUG
 #include "../linux/graphics/client.c"
@@ -12,11 +12,11 @@ static void mode(char value) {
   assert(fd >= 0 && write(fd, &value, 1) == 1 && !close(fd));
 }
 
-static int worker(const char *path, int sock) {
+static int worker(const char *path, int sock,const char *pci) {
   int fd = open(mode_path, O_RDONLY);
   char scenario;
   assert(fd >= 0 && read(fd, &scenario, 1) == 1 && !close(fd));
-  bool board = !strcmp(path, workers[0].path), gnu = !strcmp(path, workers[1].path);
+  bool board = !strcmp(path, workers[BOARD_WORKER].path), gnu = !strcmp(path, workers[GNU_WORKER].path);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI, .device = "Vulkan startup fixture"};
   reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND |
     (GFX_DEVICE_VIRTUAL << GFX_DEVICE_KIND_SHIFT);
@@ -28,7 +28,8 @@ static int worker(const char *path, int sock) {
   } else if (scenario == 'F' && gnu) {
     /* 此程序永不回應，讓桌面使用自己的期限切換下一個候選。 */
     for (;;) pause();
-  } else if (scenario == 'E' || (scenario == 'F' && board)) {
+  } else if (scenario == 'E' || (scenario == 'F' && board) ||
+             (scenario == 'P' && (!pci || strcmp(pci,"0000:01:00.0")))) {
     reply.status = GFX_ERROR;
   } else if (scenario == 'F') {
     reply.abi = 6;
@@ -49,7 +50,9 @@ static short wait_reply(void) {
 static void reap_all(void) {
   for (unsigned step = 0; step < 200; ++step) {
     reap_retired();
-    if (!retired[0] && !retired[1] && !retired[2]) return;
+    unsigned i = 0;
+    while (i < sizeof retired/sizeof *retired && !retired[i]) ++i;
+    if (i == sizeof retired/sizeof *retired) return;
     usleep(1000);
   }
   assert(!"仍有未回收的啟動程序");
@@ -132,8 +135,27 @@ static void check_recovery(void) {
   reap_all();
 }
 
+static void check_preference(void) {
+  mode('P');
+  graphics_gpu_preference("0000:02:00.0","0000:01:00.0");
+  graphics_test_start(32,32,64,64);
+  assert(graphics_gpu_fallback() && (next_worker-1)/WORKERS == 1);
+  graphics_stop();
+  reap_all();
+
+  graphics_gpu_preference("0000:01:00.0","0000:02:00.0");
+  graphics_test_start(32,32,64,64);
+  assert(!graphics_gpu_fallback() && (next_worker-1)/WORKERS == 0);
+  graphics_gpu_preference(NULL,"0000:01:00.0");
+  graphics_restart(graphics_test_now());
+  assert(graphics_event_poll(graphics_test_now(),wait_reply(),true) && !graphics_gpu_fallback());
+  graphics_stop();
+  reap_all();
+}
+
 int main(int argc, char **argv) {
-  if (argc == 4 && !strcmp(argv[1], "--serve")) return worker(argv[0], atoi(argv[2]));
+  if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--serve"))
+    return worker(argv[0], atoi(argv[2]), argc == 5 ? argv[4] : NULL);
   assert(!graphics_can_retry() && graphics_retry(0) == GFX_RETRY_UNAVAILABLE);
   assert(!mkfifo(gate_path, 0600));
   mode('R');
@@ -163,9 +185,10 @@ int main(int argc, char **argv) {
   mode('F');
   assert(graphics_start(32, 32, 64, 64, 1000));
   events = wait_reply();
-  assert(!graphics_event_poll(1010, events, true) && !graphics_device() && next_worker == 2);
+  assert(!graphics_event_poll(1010, events, true) && !graphics_device() &&
+         next_worker == 2*WORKERS+GNU_WORKER+1);
   assert(!graphics_event_poll(6009, 0, true) && graphics_event_wait(6009, 80, true) == 1);
-  assert(!graphics_event_poll(6010, 0, true) && next_worker == 3);
+  assert(!graphics_event_poll(6010, 0, true) && next_worker == 2*WORKERS+MUSL_WORKER+1);
   events = wait_reply();
   assert(graphics_event_poll(6020, events, true) && graphics_device() && !supports_tiles && !supports_batch);
   assert(graphics_state() == GFX_STATE_VULKAN && graphics_device_kind() == GFX_DEVICE_UNKNOWN);
@@ -182,6 +205,7 @@ int main(int argc, char **argv) {
   assert(!graphics_event_poll(100000, 0, true));
   reap_all();
   check_recovery();
+  check_preference();
   assert(!unlink(mode_path) && !unlink(gate_path));
   puts("Vulkan 非同步啟動、自動與手動復原、熄屏延後、舊協定與程序回收通過。");
   return 0;

@@ -5,6 +5,7 @@
 
 enum { CLOCK_ALARM_REPLY = 2304, CLOCK_ALARM_REQUEST = 144 };
 
+void clock_alarm_zone_changed(void);
 void clock_alarm_init(void);
 void clock_alarm_poll(bool visible);
 unsigned clock_alarm_wait(unsigned wait_ms);

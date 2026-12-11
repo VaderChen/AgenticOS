@@ -52,9 +52,19 @@ static uint sourceAt(device const uint *pixels, uint2 at, constant GraphicsConst
     return pixels[local.y * args.tile.z + local.x];
 }
 
-static uint3 surface(device const uint *pixels, uint2 at, constant GraphicsConstants &args) {
+static uint3 videoColor(uint value, device const uint *video, device const uint *effects,
+                        uint videoCount, uint effectCount) {
+    uint index = value - 0xfe000000u;
+    if (index < videoCount) return channels(video[index]);
+    index = value - 0xfc000000u;
+    return channels(index < effectCount ? effects[index] : value);
+}
+
+static uint3 surface(device const uint *pixels, uint2 at, constant GraphicsConstants &args,
+                     device const uint *video, device const uint *effects) {
     uint value = sourceAt(pixels, at, args);
     constant Frame &f = args.frame;
+    if (args.grid.y & 0x80000000u) return videoColor(value, video, effects, f.layer_pixels, args.grid.x);
     if ((value >> 24u) == 254u) {
         uint index = (value & 0xffffffu) - ((f.layer_rgba >> 24u) << 16u);
         if (index < f.layer_pixels) {
@@ -65,12 +75,13 @@ static uint3 surface(device const uint *pixels, uint2 at, constant GraphicsConst
     return channels(value);
 }
 
-static uint3 desktop(device const uint *pixels, uint2 at, constant GraphicsConstants &args) {
+static uint3 desktop(device const uint *pixels, uint2 at, constant GraphicsConstants &args,
+                     device const uint *video, device const uint *effects) {
     constant Frame &f = args.frame;
-    if (at.y >= f.bar_height) return surface(pixels, at, args);
+    if (at.y >= f.bar_height) return surface(pixels, at, args, video, effects);
     uint y = min(f.sh - 1u, f.bar_height + at.y / 4u);
-    uint3 left = surface(pixels, uint2(at.x > 5u ? at.x - 5u : 0u, y), args);
-    uint3 right = surface(pixels, uint2(min(f.sw - 1u, at.x + 5u), y), args);
+    uint3 left = surface(pixels, uint2(at.x > 5u ? at.x - 5u : 0u, y), args, video, effects);
+    uint3 right = surface(pixels, uint2(min(f.sw - 1u, at.x + 5u), y), args, video, effects);
     uint value = sourceAt(pixels, at, args);
     return min(uint3(255u), channels(value) + ((left + right) / 2u * (255u - (value >> 24u)) + 127u) / 255u);
 }
@@ -101,8 +112,95 @@ static uint3 animatedColor(float2 logical, float2 footprint, constant Frame &f) 
     return uint3(clamp(color * 255.0f + 0.5f, 0.0f, 255.0f));
 }
 
+static int glassCoordinate(int pixel, int span, bool refract) {
+    return refract ? clamp(pixel + clamp(10 - pixel, 0, 10) / 3 -
+                          clamp(pixel - span + 11, 0, 10) / 3, 0, span - 1) : pixel;
+}
+
+static uint3 glassMix(uint3 first, uint3 second, uint weight) {
+    return (first * (255u - weight) + second * weight + 127u) / 255u;
+}
+
+static void composeGlass(device const uint *input, device uint *output,
+                         device const uint *video, device const uint *effects,
+                         constant GraphicsConstants &args, uint2 pixel, uint2 group, uint lane,
+                         threadgroup uint3 *grid) {
+    constant Frame &f = args.frame;
+    const uint step = 8u;
+    bool refract = f.orb_tick != 0u;
+    uint2 extent = uint2(f.w, f.h);
+    uint2 base = group * step;
+    // 折射至多挪動 3 個像素。涵蓋區塊兩端及插值所需的相鄰格點。
+    uint padding = refract ? 3u : 0u;
+    uint2 first = (max(base, uint2(padding)) - padding) / step;
+    uint2 last = min(base + step - 1u + padding, extent - 1u) / step;
+    uint2 shape = last - first + 2u;
+    if (lane < shape.x * shape.y) {
+        uint2 point = first + uint2(lane % shape.x, lane / shape.x);
+        uint3 sum = uint3(0u);
+        for (uint y = 0; y < 3u; ++y)
+            for (uint x = 0; x < 3u; ++x) {
+                uint value = input[(point.y + y) * f.sw + point.x + x];
+                sum += videoColor(value, video, effects, args.grid.x, args.grid.y);
+            }
+        grid[lane] = themeBackdropTint(sum, channels(f.orb_left), f.orb_level);
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (any(pixel >= extent)) return;
+    uint2 sample = uint2(glassCoordinate(int(pixel.x), int(f.w), refract),
+                         glassCoordinate(int(pixel.y), int(f.h), refract));
+    uint2 weight = (sample % step) * 32u;
+    uint2 origin = sample / step - first;
+    uint index = origin.y * shape.x + origin.x;
+    uint3 top = glassMix(grid[index], grid[index + 1u], weight.x);
+    index += shape.x;
+    uint3 bottom = glassMix(grid[index], grid[index + 1u], weight.x);
+    uint3 rgb = glassMix(top, bottom, weight.y);
+    if (refract) {
+        uint seed = (pixel.x + f.orb_cx) * 0x85ebca6bu ^ (pixel.y + f.orb_cy) * 0xc2b2ae35u;
+        uint grain = (seed ^ (seed >> 16u)) & 3u;
+        if (grain != 1u) rgb = glassMix(rgb, uint3(grain ? 255u : 0u), 3u);
+    }
+    output[pixel.y * f.w + pixel.x] = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+}
+
+kernel void compose_agenticos_glass(device uint *shared [[buffer(0)]],
+                                   constant GraphicsConstants &args [[buffer(1)]],
+                                   uint2 pixel [[thread_position_in_grid]],
+                                   uint2 group [[threadgroup_position_in_grid]],
+                                   uint lane [[thread_index_in_threadgroup]]) {
+    threadgroup uint3 grid[16];
+    composeGlass(shared, shared + args.inputWords, shared, shared, args, pixel, group, lane, grid);
+}
+
+kernel void compose_agenticos_video_glass(device const uint *input [[buffer(0)]],
+                                         constant GraphicsConstants &args [[buffer(1)]],
+                                         device const uint *video [[buffer(2)]],
+                                         device uint *effects [[buffer(3)]],
+                                         uint2 pixel [[thread_position_in_grid]],
+                                         uint2 group [[threadgroup_position_in_grid]],
+                                         uint lane [[thread_index_in_threadgroup]]) {
+    threadgroup uint3 grid[16];
+    composeGlass(input + args.grid.z, effects + args.grid.w, video, effects, args, pixel, group, lane, grid);
+}
+
+kernel void compose_agenticos_video_blend(device const uint *input [[buffer(0)]],
+                                         constant GraphicsConstants &args [[buffer(1)]],
+                                         device const uint *video [[buffer(2)]],
+                                         device uint *effects [[buffer(3)]],
+                                         uint index [[thread_position_in_grid]]) {
+    if (index >= args.frame.w) return;
+    uint source = args.grid.z + index * 2u;
+    uint3 base = videoColor(input[source], video, effects, args.grid.x, args.grid.y);
+    uint tint = input[source + 1u];
+    uint3 rgb = glassMix(base, channels(tint), tint >> 24u);
+    effects[args.grid.w + index] = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+}
+
 kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant GraphicsConstants &args [[buffer(1)]],
                               device uint *fine [[buffer(2)]],
+                              device const uint *video [[buffer(3)]], device const uint *effects [[buffer(4)]],
                               uint2 local [[thread_position_in_grid]],
                               uint2 lane [[thread_position_in_threadgroup]]) {
     constant Frame &f = args.frame;
@@ -160,7 +258,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
                             ribbonLight(point.y + offset.y, columns[column][1], a, c)) * 0.5f;
             rgb = uint3(clamp(color * 255.0f + 0.5f, 0.0f, 255.0f));
         } else {
-            rgb = desktop(shared, at, args);
+            rgb = desktop(shared, at, args, video, effects);
         }
         (args.pass == 3u ? fine : out)[local.y * f.w + local.x] = panel(rgb, f);
         return;
@@ -182,13 +280,15 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
     if (f.orb_span && sourceAt(shared, at, args) == 0xfd070c19u) {
         rgb = animatedColor(logical, footprint, f);
     } else if (f.orb_span || all(footprint >= float2(0.999f))) {
-        rgb = desktop(shared, at, args);
+        rgb = desktop(shared, at, args, video, effects);
     } else {
         float2 exact = clamp(logical - 0.5f, float2(0.0f), float2(limit));
         uint2 top = uint2(exact), bottom = min(top + 1u, limit);
         float2 weight = fract(exact);
-        float3 upper = mix(float3(desktop(shared, top, args)), float3(desktop(shared, uint2(bottom.x, top.y), args)), weight.x);
-        float3 lower = mix(float3(desktop(shared, uint2(top.x, bottom.y), args)), float3(desktop(shared, bottom, args)), weight.x);
+        float3 upper = mix(float3(desktop(shared, top, args, video, effects)),
+                           float3(desktop(shared, uint2(bottom.x, top.y), args, video, effects)), weight.x);
+        float3 lower = mix(float3(desktop(shared, uint2(top.x, bottom.y), args, video, effects)),
+                           float3(desktop(shared, bottom, args, video, effects)), weight.x);
         rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
     }
     out[local.y * f.w + local.x] = panel(rgb, f);

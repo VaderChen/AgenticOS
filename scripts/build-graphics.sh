@@ -6,7 +6,7 @@ case "${1:-}" in ARM64) triple=aarch64;; X64) triple=x86_64;; *) exit 2;; esac
 out=dist/linux-$1/graphics
 gen=build/graphics-$1
 mkdir -p "$out" "$gen"
-for shader in composite.comp scene.vert scene.frag; do
+for shader in composite.comp video.comp scene.vert scene.frag; do
     symbol=$(echo "$shader" | tr . _)
     glslangValidator -V --target-env vulkan1.0 --vn "$symbol" -o "$gen/$symbol.h" "linux/graphics/shaders/$shader" >/dev/null
 done
@@ -26,6 +26,9 @@ service_sections="-ffunction-sections -fdata-sections -Wl,--gc-sections"
 for abi in musl gnu.2.17; do
     zig cc -target "$triple-linux-$abi" -dynamic -pthread -s -O2 $service_sections -Wall -Wextra -Werror -I"$gen" -I"$gen/include" linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/loader.c -ldl -o "$out/vulkan-${abi%%.*}"
 done
+if [ "$1" = X64 ]; then
+    install -m 755 linux/graphics/vulkan-nvidia "$out/vulkan-nvidia"
+fi
 if [ "$1" = ARM64 ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     host=$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64
     tmp=$(mktemp -d "$out/.tb-x705f.XXXXXX")

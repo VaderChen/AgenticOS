@@ -13,7 +13,7 @@ use std::{
 const BACKGROUND: u32 = 0x26384b;
 const LIMIT: usize = 8 * 1024 * 1024;
 const VIDEO_PATH_LIMIT: usize = 4096;
-const USAGE: &str = "用法 agenticos --wallpaper status [--json] | motion [on|off] | color '#RRGGBB' | image 路徑 [fill|fit] | video 路徑 [fill|fit] | layout fill|fit | default | show | open";
+const USAGE: &str = "用法 agenticos --wallpaper status [--json] | motion [on|off] | decode-power [low|auto] | color '#RRGGBB' | image 路徑 [fill|fit] | video 路徑 [fill|fit] | layout fill|fit | default | show | open";
 
 fn wallpaper_motion() -> Result<bool> {
     let path = layout_storage::location("wallpaper-motion")?;
@@ -29,6 +29,23 @@ fn set_wallpaper_motion(value: &OsStr) -> Result<()> {
     layout_storage::save(
         &layout_storage::location("wallpaper-motion")?,
         if value == "on" { b"on\n" } else { b"off\n" },
+    )
+}
+
+fn decode_power() -> Result<&'static str> {
+    let path = layout_storage::location("wallpaper-decode-power")?;
+    match layout_storage::load(&path, 5)?.as_deref() {
+        None | Some(b"low\n") => Ok("low"),
+        Some(b"auto\n") => Ok("auto"),
+        _ => bail!("桌布解碼功耗設定無效"),
+    }
+}
+
+fn set_decode_power(value: &OsStr) -> Result<()> {
+    ensure!(value == "low" || value == "auto", USAGE);
+    layout_storage::save(
+        &layout_storage::location("wallpaper-decode-power")?,
+        if value == "low" { b"low\n" } else { b"auto\n" },
     )
 }
 
@@ -315,6 +332,11 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             set_wallpaper_motion(value)?;
             let _ = notify(b"reload");
         }
+        [action] if action == "decode-power" => println!("{}", decode_power()?),
+        [action, value] if action == "decode-power" => {
+            set_decode_power(value)?;
+            let _ = notify(b"reload");
+        }
         [action, flags @ ..] if action == "status" && (flags.is_empty() || flags == ["--json"]) => {
             let profile = Profile::load(&path)?;
             let mode = profile.mode.name();
@@ -324,7 +346,7 @@ pub(super) fn command(args: Vec<OsString>) -> Result<()> {
             } else {
                 println!(
                     "{}",
-                    serde_json::json!({"mode": mode, "color": color, "motion": wallpaper_motion()?})
+                    serde_json::json!({"mode": mode, "color": color, "motion": wallpaper_motion()?, "decode_power": decode_power()?})
                 );
             }
         }
@@ -358,6 +380,12 @@ pub(super) fn worker(args: Vec<OsString>) -> Result<()> {
         let payload = describe(&mut Profile::load(&path)?)?;
         set_wallpaper_motion(value)?;
         payload
+    } else if let [action, value] = operation
+        && action == "decode-power"
+    {
+        let payload = describe(&mut Profile::load(&path)?)?;
+        set_decode_power(value)?;
+        payload
     } else if operation.is_empty() {
         describe(&mut Profile::load(&path)?)?
     } else {
@@ -380,9 +408,19 @@ pub(super) fn worker(args: Vec<OsString>) -> Result<()> {
         (0, 0)
     };
     let (w, h) = dimensions;
-    // 維持動態預設值的原始標頭，讓舊版桌面仍可讀取。
-    let suffix = if wallpaper_motion()? { "" } else { "\t0" };
-    writeln!(out, "W\t{}\t{color:06x}\t{w}\t{h}{suffix}", mode.name())?;
+    let motion = wallpaper_motion()?;
+    write!(out, "W\t{}\t{color:06x}\t{w}\t{h}", mode.name())?;
+    // 以新版桌面的 argv[0] 協商附加欄位。舊桌面與其他呼叫者仍讀取原始標頭。
+    if std::env::args_os().next().as_deref() == Some(OsStr::new("agenticos-wallpaper-render-v2")) {
+        writeln!(
+            out,
+            "\t{}\t{}",
+            u8::from(motion),
+            u8::from(decode_power()? == "auto")
+        )?;
+    } else {
+        writeln!(out, "{}", if motion { "" } else { "\t0" })?;
+    }
     if let Some(pixels) = pixels {
         image_preview::write_pixels(&pixels, &mut out)?;
     }

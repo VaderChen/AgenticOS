@@ -1,0 +1,51 @@
+#!/bin/sh
+# 從已校驗、已解開的 NVIDIA 發行包組裝 WebView 的唯讀 EGL／GBM 驅動目錄。
+set -eu
+[ "$#" -eq 2 ] && [ "$(id -u)" -eq 0 ] || exit 2
+source=$1
+target=$2
+[ ! -e "$target" ] && [ ! -L "$target" ] || exit 2
+IFS= read -r version < /sys/module/nvidia/version
+case "$version" in ''|*[!0-9.]*) exit 2 ;; esac
+set -- "$source"/libnvidia-egl-gbm.so.*
+[ "$#" -eq 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 2
+platform=$(basename "$1")
+case "$platform" in
+    libnvidia-egl-gbm.so.[0-9]*) ;;
+    *) exit 2 ;;
+esac
+
+put_library() {
+    name=$1
+    input=$source/$name
+    previous=/opt/agenticos/nvidia-vulkan/lib/$name
+    [ -f "$input" ] && [ ! -L "$input" ] || return 1
+    # 只重用權限合適且已核對內容的現有函式庫，例如 GPU 編譯器。
+    if [ -f "$previous" ] && [ ! -L "$previous" ] && [ "$(stat -c %u "$previous")" = 0 ] &&
+       mode=$(stat -c %a "$previous") && [ "$((0$mode & 022))" -eq 0 ] && cmp -s "$previous" "$input" &&
+       ln "$previous" "$work/lib/$name" 2>/dev/null; then
+        return 0
+    fi
+    install -m 0644 "$input" "$work/lib/$name"
+}
+
+work=$(mktemp -d "$(dirname "$target")/.nvidia-webview.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -m 0755 "$work/lib" "$work/gbm" "$work/egl" "$work/glvnd"
+for name in libEGL_nvidia libnvidia-eglcore libnvidia-glsi libnvidia-glvkspirv \
+            libnvidia-gpucomp libnvidia-allocator libnvidia-cfg; do
+    put_library "$name.so.$version"
+done
+put_library "$platform"
+ln -s "libEGL_nvidia.so.$version" "$work/lib/libEGL_nvidia.so.0"
+ln -s "$platform" "$work/lib/libnvidia-egl-gbm.so.1"
+ln -s "../lib/libnvidia-allocator.so.$version" "$work/gbm/nvidia-drm_gbm.so"
+install -m 0644 "$source/10_nvidia.json" "$work/glvnd/10_nvidia.json"
+install -m 0644 "$source/15_nvidia_gbm.json" "$work/egl/15_nvidia_gbm.json"
+install -m 0644 "$source/LICENSE" "$work/LICENSE.nvidia"
+printf '%s\n' "$version" > "$work/version"
+chmod 0644 "$work/version"
+chmod 0755 "$work"
+mv -T "$work" "$target"
+trap - EXIT HUP INT TERM

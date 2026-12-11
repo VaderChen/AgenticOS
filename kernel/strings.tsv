@@ -5,11 +5,15 @@ thread_options	Conversation Options	對話選項	会話オプション	대화 �
 thread_pin	Pin conversation	釘選對話	会話をピン留め	대화 고정
 thread_unpin	Unpin conversation	取消釘選	会話のピン留めを解除	대화 고정 해제
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
+thread_archive	Archive conversation	封存對話	会話をアーカイブ	대화 보관
+thread_restore	Restore conversation	還原對話	会話を復元	대화 복원
+thread_restore_failed	Could not confirm the restore. Refresh the list and try again.	未能確認還原。請重新整理清單後再試。	復元を確認できませんでした。一覧を更新してやり直してください。	복원을 확인하지 못했습니다. 목록을 새로 고친 후 다시 시도하세요.
 thread_title	Conversation title	對話標題	会話のタイトル	대화 제목
 chat_branch_action	Create branch	建立分支	分岐を作成	분기 만들기
 chat_branch_origin	Source message	來源訊息	元のメッセージ	원본 메시지
 chat_branch_waiting	Opening conversation…	正在開啟對話…	会話を開いています…	대화를 여는 중…
 chat_branch_missing	The source message is no longer available.	找不到來源訊息。	元のメッセージが見つかりません。	원본 메시지를 찾을 수 없습니다.
+chat_branch_archived	Restore the archived conversation to open the source message.	請先還原已封存的對話，再開啟來源訊息。	アーカイブした会話を復元してから元のメッセージを開いてください。	보관한 대화를 복원한 뒤 원본 메시지를 여세요.
 chat_branch_stale	Reopen the conversation and select a message.	請重新開啟對話，再選取訊息。	会話を開き直してメッセージを選択してください。	대화를 다시 열고 메시지를 선택하세요.
 chat_branch_failed	Could not save the branch.	無法儲存對話分支。	会話の分岐を保存できませんでした。	대화 분기를 저장할 수 없습니다.
 chat_branch_unconfirmed	Open the conversation list to check the result.	請開啟對話清單核對結果。	会話一覧を開いて結果を確認してください。	대화 목록을 열어 결과를 확인하세요.
@@ -241,6 +245,9 @@ chat_pending_title	Replies to Resume	待接續回覆	再開できる回答	이�
 chat_pending_filter	Filter replies to resume (F3)	篩選待接續回覆（F3）	再開できる回答で絞り込む（F3）	이어서 답변할 대화 필터링 (F3)
 chat_pending_placeholder	Search pending questions or titles	搜尋未完成的提問或對話標題	未完了の質問や会話名を検索	미완료 질문 또는 대화 제목 검색
 chat_pending_empty	No replies to resume.	目前沒有待接續的回覆。	再開できる回答はありません。	이어서 답변할 대화가 없습니다.
+chat_archived_title	Archived Conversations	已封存的對話	アーカイブ済みの会話	보관된 대화
+chat_archived_filter	Show archived conversations (F6)	顯示已封存的對話（F6）	アーカイブ済みの会話を表示（F6）	보관된 대화 표시 (F6)
+chat_archived_empty	No archived conversations.	目前沒有已封存的對話。	アーカイブ済みの会話はありません。	보관된 대화가 없습니다.
 recording	Listening. Press Stop when finished.	錄音中，完成時請按停止。	録音中。終わったら停止を押してください。	녹음 중입니다. 마치면 중지를 누르세요.
 decoding	Transcribing on this device...	正在本機轉寫語音…	この端末で文字起こし中…	이 기기에서 음성을 텍스트로 변환하는 중…
 no_speech	No speech detected. Try again.	未辨識到語音，請重試。	音声を検出できませんでした。もう一度お試しください。	음성이 감지되지 않았습니다. 다시 시도하세요.
@@ -519,6 +526,19 @@ notification_empty	No notifications	沒有通知	通知はありません	알림
 notification_read_all	Mark all as read	全部標為已讀	すべて既読にする	모두 읽음으로 표시
 notification_hide_banner	Hide notification banner	隱藏通知橫幅	通知バナーを隠す	알림 배너 숨기기
 notification_retry	Try again	重試	再試行	다시 시도
+notification_clear	Clear all	全部清除	すべて消去	모두 지우기
+notification_settings	Focus settings	勿擾設定	通知停止の設定	방해 금지 설정
+notification_show_all	Show all notifications	顯示全部通知	すべての通知を表示	모든 알림 표시
+notification_only_unread	Show unread only	只顯示未讀通知	未読のみ表示	읽지 않은 알림만 표시
+notification_quiet_on	Do not disturb is on	勿擾模式已開啟	通知停止はオン	방해 금지 켜짐
+notification_quiet_off	Do not disturb is off	勿擾模式已關閉	通知停止はオフ	방해 금지 꺼짐
+notification_view_plan	View plan	檢視計畫	計画を表示	계획 보기
+notification_mark	Mark as read	標記已讀	既読にする	읽음으로 표시
+notification_now	Just now	剛剛	たった今	방금
+notification_minutes	%u min ago	%u 分鐘前	%u 分前	%u분 전
+notification_hours	%u h ago	%u 小時前	%u 時間前	%u시간 전
+notification_total	%u notifications	共 %u 則通知	通知 %u 件	알림 %u개
+notification_no_unread	No unread notifications	沒有未讀通知	未読の通知はありません	읽지 않은 알림 없음
 focus_off	Normal	正常	通常	일반
 focus_manual	Do not disturb	勿擾	通知を停止	방해 금지
 focus_hour	For 1 hour	勿擾 1 小時	1 時間	1시간 동안
@@ -783,8 +803,8 @@ desktop_change_wallpaper	Change Wallpaper	更換桌布	壁紙を変更	배경 �
 desktop_open_folder	Open Desktop Folder	開啟桌面資料夾	デスクトップフォルダを開く	바탕 화면 폴더 열기
 theme_title	Themes	主題	テーマ	테마
 theme_presets	Complete themes	完整主題	テーマセット	테마 세트
-theme_drawing	Drawing & colors	繪圖配色	描画と配色	그리기 및 색상
-theme_assets	Assets	素材	素材	에셋
+theme_drawing	Theme colors	主題配色	描画と配色	그리기 및 색상
+theme_assets	Assets & icons	素材與圖示	素材	에셋
 theme_classic	Classic	經典操作	クラシック	클래식
 theme_workbench	Workbench	工作效率	ワークベンチ	워크벤치
 workbench_items	Desktop items	桌面項目	デスクトップ項目	바탕 화면 항목
@@ -836,6 +856,7 @@ display_text_example	Sample text	範例文字	サンプル文字	샘플 문장
 display_text_save_failed	Could not confirm the text size was saved.	未能確認字型大小已儲存。	文字サイズの保存を確認できませんでした。	글자 크기가 저장되었는지 확인할 수 없습니다.
 wallpaper_title	Wallpaper	桌布	壁紙	배경 화면
 wallpaper_motion	Animate wallpaper	播放動態桌布	壁紙を動かす	움직이는 배경 화면 재생
+wallpaper_decode_boost	NVDEC Auto Boost	NVDEC 自動升頻	NVDEC 自動ブースト	NVDEC 자동 부스트
 wallpaper_choose	Choose an image	選擇圖片	画像を選択	이미지 선택
 wallpaper_video	Animated wallpaper	動態桌布	動く壁紙	움직이는 배경 화면
 wallpaper_paused	Animated wallpaper paused	動態桌布已暫停	動く壁紙を一時停止しました	움직이는 배경 화면 일시 정지
@@ -863,6 +884,12 @@ display_graphics_starting	Starting Vulkan…	正在啟動 Vulkan…	Vulkan を�
 display_graphics_retry	Waiting to reconnect Vulkan	等待重新連線 Vulkan	Vulkan の再接続を待機中	Vulkan 재연결 대기 중
 display_retry_graphics	Retry Vulkan	重試 Vulkan	Vulkan を再試行	Vulkan 다시 시도
 display_graphics_retry_failed	Vulkan unavailable	Vulkan 無法啟動	Vulkan を利用できません	Vulkan을 사용할 수 없음
+display_gpu	Graphics device	繪圖顯示卡	描画デバイス	그래픽 장치
+display_gpu_auto	Automatic · Display output	自動 · 跟隨螢幕輸出	自動 · 画面出力に合わせる	자동 · 화면 출력 따르기
+display_gpu_hint	Choose a GPU for desktop hardware acceleration.	選擇用來加速桌面繪圖的顯示卡。	デスクトップ描画に使用する GPU を選択します。	데스크톱 하드웨어 가속에 사용할 GPU를 선택하세요.
+display_gpu_apply	Apply	套用	適用	적용
+display_gpu_fallback	Using a fallback GPU	已使用備用顯示卡	代替 GPU を使用中	대체 GPU 사용 중
+display_gpu_save_failed	Could not save the graphics device.	無法儲存繪圖顯示卡設定。	描画デバイスの設定を保存できませんでした。	그래픽 장치 설정을 저장하지 못했습니다.
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
 display_frame_cpu_color	CPU color adjustment	CPU 調整色彩	CPU で色を調整	CPU 색상 조정
 display_frame_cpu_magnifier	CPU magnifier	CPU 繪製放大鏡	CPU で拡大表示	CPU 확대기 렌더링
@@ -2691,19 +2718,154 @@ chat_prompt_summary	Help me summarize these notes:	請幫我整理以下筆記�
 chat_prompt_plan	Help me break this task into steps:	請幫我把這項工作拆成步驟：	次の作業を手順に分けてください：	다음 작업을 단계별로 나누어 주세요:
 net_advanced_menu	Advanced options	進階功能	詳細オプション	고급 기능
 chat_new_short	New	新增	新規	새 대화
-notification_clear	Clear all	全部清除	すべて消去	모두 지우기
-notification_settings	Focus settings	勿擾設定	通知停止の設定	방해 금지 설정
-notification_show_all	Show all notifications	顯示全部通知	すべての通知を表示	모든 알림 표시
-notification_only_unread	Show unread only	只顯示未讀通知	未読のみ表示	읽지 않은 알림만 표시
-notification_quiet_on	Do not disturb is on	勿擾模式已開啟	通知停止はオン	방해 금지 켜짐
-notification_quiet_off	Do not disturb is off	勿擾模式已關閉	通知停止はオフ	방해 금지 꺼짐
-notification_view_plan	View plan	檢視計畫	計画を表示	계획 보기
-notification_mark	Mark as read	標記已讀	既読にする	읽음으로 표시
-notification_now	Just now	剛剛	たった今	방금
-notification_minutes	%u min ago	%u 分鐘前	%u 分前	%u분 전
-notification_hours	%u h ago	%u 小時前	%u 時間前	%u시간 전
-notification_total	%u notifications	共 %u 則通知	通知 %u 件	알림 %u개
-notification_no_unread	No unread notifications	沒有未讀通知	未読の通知はありません	읽지 않은 알림 없음
+clock_zone	Time zone	時區設定	タイムゾーン	시간대 설정
+clock_zone_auto	Use device time zone	跟隨裝置時區	端末のタイムゾーンを使用	기기 시간대 사용
+clock_zone_auto_hint	The desktop uses the device’s local time.	桌面時鐘會使用裝置的當地時間。	端末の現地時刻を表示します。	데스크톱에 기기의 현지 시간을 표시합니다.
+clock_zone_manual	Manual time zone	手動設定時區	手動で設定	시간대 직접 설정
+clock_zone_choose	Choose a city	選擇城市	都市を選択	도시 선택
+clock_zone_error	Could not save time settings.	無法儲存時間設定。	時刻設定を保存できません。	시간 설정을 저장할 수 없습니다.
+clock_presets	Frequent times	常用時間	よく使う時間	자주 쓰는 시간
+clock_timers	Timers	計時器	タイマー	타이머
+clock_laps	Lap history	分圈紀錄	ラップ記録	랩 기록
+clock_alarm_hint	Add an alarm or choose a preset.	新增鬧鐘，或選擇下方的常用時間。	アラームを追加するか、下の時刻を選んでください。	알람을 추가하거나 아래 시간을 선택하세요.
+clock_workdays	Weekdays	工作日	平日	평일
+clock_weekends	Weekend	週末	週末	주말
+clock_lunch	Lunch	午休	昼休み	점심
+clock_local	Local time	當地時間	現地時間	현지 시간
+clock_difference	Local difference	與當地時差	現地との時差	현지 시차
+files_connect_disk	Connect external drive	連接外接磁碟	外部ドライブを接続	외장 드라이브 연결
+keyboard_emoji	Emoji	表情	絵文字	이모지
+calc_standard	Standard	標準	標準	표준
+calc_scientific	Scientific	工程	関数	공학
+calc_convert	Convert	換算	換算	변환
+calc_history	History	歷史	履歴	기록
+calc_empty_history	No calculations yet	尚無計算紀錄	計算履歴はありません	계산 기록이 없습니다
+theme_intro	Customize your desktop appearance	自訂桌面外觀與操作體驗	デスクトップの外観をカスタマイズ	데스크톱 모양을 맞춤 설정하세요
+theme_apply_action	Apply theme	套用主題	テーマを適用	테마 적용
+theme_wallpaper_action	Choose desktop background	選擇桌面背景與桌布	デスクトップの背景を選択	바탕 화면 배경 선택
+theme_translucency_hint	Let the background show through panels	讓背景透過視窗與面板顯現	ウィンドウやパネルを半透明にします	창과 패널을 반투명하게 표시합니다
+theme_shadow_hint	Add depth to windows and menus	為視窗與選單加上陰影	ウィンドウやメニューに影を付けます	창과 메뉴에 그림자를 표시합니다
+theme_glass_hint	Blur the background behind panels	柔化面板後方的背景	パネルの背後をぼかします	패널 뒤의 배경을 흐리게 표시합니다
+display_settings_title	Display settings	螢幕設定	画面設定	화면 설정
+display_settings_intro	Brightness, display output and graphics hardware	調整亮度，查看螢幕輸出與圖形硬體	明るさ、画面出力、グラフィックス機器	밝기, 화면 출력 및 그래픽 장치
+display_quick_controls	Brightness and shortcuts	亮度與快捷功能	明るさとショートカット	밝기 및 바로가기
+display_manual_brightness	If available, use the controls on your monitor.	若顯示器有實體按鈕，可直接調整亮度。	モニターの操作ボタンがある場合はそちらを使用してください。	모니터에 조작 버튼이 있으면 직접 조절하세요.
+display_driver	Video driver	視訊驅動	映像ドライバー	디스플레이 드라이버
+display_renderer	Renderer	繪圖核心	レンダラー	렌더러
+display_accelerator	Graphics hardware	圖形硬體	グラフィックス機器	그래픽 장치
+display_gpu_details	Graphics device details	檢視繪圖顯示卡詳細資訊	グラフィックス機器の詳細	그래픽 장치 세부 정보
+planner_title	Execution planner	執行計畫	実行計画	실행 계획
+planner_overview	Plan overview	計畫總覽	計画の概要	계획 개요
+planner_flow	Execution steps	執行步驟	実行ステップ	실행 단계
+planner_progress	Overall progress	整體進度	全体の進捗	전체 진행률
+planner_step	Step %d	步驟 %d	ステップ %d	단계 %d
+planner_history	Plan history	計畫紀錄	計画の履歴	계획 기록
+planner_pending	Pending	待執行	待機中	대기 중
+planner_caption	Automated tasks with AI agents	與 AI 助理協作的自動化任務	AI エージェントと連携する自動化タスク	AI 에이전트와 연동하는 자동화 작업
+planner_all	All	全部	すべて	전체
+planner_details	View details	進入詳情	詳細を表示	상세 보기
+planner_report	View report	檢視報告	レポートを表示	보고서 보기
+planner_resume	Resume	繼續執行	再開	계속 실행
+planner_total	%zu plans	共 %zu 個計畫	計画 %zu 件	계획 %zu개
+planner_active_count	%zu running	%zu 個計畫正在執行	%zu 件実行中	%zu개 실행 중
+widget_mute	Mute audio	音量靜音	消音	음소거
+widget_weather	Weather	天氣	天気	날씨
+widget_resources	System resources	系統資源	システム資源	시스템 리소스
+widget_media	Now playing	媒體播放	再生中	재생 중
+widget_team	Team status	團隊狀態	チームの状況	팀 상태
+widget_team_empty	No team presence source	尚未連接團隊狀態服務	チーム状態サービス未接続	팀 상태 서비스 미연결
+widget_pomodoro	Focus timer	專注番茄鐘	集中タイマー	집중 타이머
+widget_focus_minutes	Focus · 25 min	專注 · 25 分鐘	集中 · 25分	집중 · 25분
+widget_notes	Quick notes	隨手記事	クイックメモ	빠른 메모
+widget_exchange	Exchange rate	匯率換算	為替換算	환율 환산
+widget_todo	Today's checklist	今日待辦	今日のタスク	오늘의 할 일
+widget_calendar	Calendar & agenda	月曆與日程	カレンダーと予定	달력 및 일정
+widget_no_events	No events	沒有行程	予定なし	일정 없음
+widget_today	Today	今天	今日	오늘
+widget_edit_notes	Edit notes	編輯記事	メモを編集	메모 편집
+widget_edit_todo	Edit checklist	編輯待辦	タスクを編集	할 일 편집
+widget_no_plan	No active plan	目前沒有執行中的計畫	実行中の計画なし	실행 중인 계획 없음
+widget_rate_swap	Swap currencies	交換幣別	通貨を入れ替え	통화 전환
+widget_record	Record	錄製	録画	녹화
+widget_capture	Capture	截圖	撮影	캡처
+widget_show_notes	Open a note to start	開啟記事以開始編輯	メモを開いて編集	메모를 열어 편집
+widget_weather_clear	Clear	晴朗	晴れ	맑음
+widget_weather_cloudy	Cloudy	多雲	くもり	흐림
+widget_weather_fog	Fog	有霧	霧	안개
+widget_weather_rain	Rain	有雨	雨	비
+widget_weather_snow	Snow	有雪	雪	눈
+widget_weather_storm	Thunderstorms	雷雨	雷雨	뇌우
+widget_exchange_amount	Amount	金額	金額	금액
+widget_source_local	This device	本機	このデバイス	이 기기
+widget_focus_done	Focus complete	專注時間結束	集中時間が終了	집중 시간 종료
+widget_team_edit	Edit local roster	編輯本機名單	ローカル名簿を編集	로컬 명단 편집
+widget_no_media	No media playing	目前沒有媒體播放	再生中のメディアはありません	재생 중인 미디어 없음
+widget_stale	Cached	快取	キャッシュ	캐시
+widget_gallery_add	Add Widget	新增 Widget	ウィジェットを追加	위젯 추가
+widget_gallery_controls	Controls	快捷控制	クイック操作	빠른 제어
+widget_gallery_productivity	Productivity	工作與日程	仕事と予定	업무 및 일정
+widget_gallery_communication	Media & team	媒體與團隊	メディアとチーム	미디어 및 팀
+widget_gallery_information	Information	即時資訊	情報	실시간 정보
+widget_gallery_added	On desktop	已加入桌面	デスクトップに追加済み	바탕 화면에 추가됨
+widget_gallery_full	Make room on the desktop for this size.	桌面空間不足，請先移動或縮小其他 Widget。	このサイズを置くには空きが必要です。	이 크기를 놓을 공간을 확보하세요.
+about_release	Version %s (build %s)	版本 %s（組建 %s）	バージョン %s（ビルド %s）	버전 %s (빌드 %s)
+about_kernel	Kernel version	核心版本	カーネルバージョン	커널 버전
+about_arch	Architecture	處理器架構	アーキテクチャ	프로세서 아키텍처
+about_graphics	Graphics	圖形技術	グラフィックス	그래픽
+about_system_report	System Report…	系統報告…	システムレポート…	시스템 리포트…
+widget_gallery_sample	Sample data	示意資料	サンプルデータ	샘플 데이터
+widget_gallery_sample_place	Taipei	臺北市	台北市	타이베이
+monitor_card_cpu	CPU processor	CPU 處理器	CPU プロセッサ	CPU 프로세서
+monitor_card_gpu	Graphics processor	GPU 顯示核心	GPU プロセッサ	GPU 그래픽 프로세서
+monitor_card_ram	RAM memory	RAM 記憶體	RAM メモリ	RAM 메모리
+monitor_device_subtitle	Live hardware and resource usage	硬體資源即時監控摘要	ハードウェアとリソースの使用状況	하드웨어 및 리소스 실시간 사용 현황
+monitor_device_details	Hardware and resource details	系統硬體與資源詳情	ハードウェアとリソースの詳細	하드웨어 및 리소스 상세 정보
+monitor_core_count	%ld logical CPUs	%ld 個邏輯 CPU	%ld 個の論理 CPU	논리 CPU %ld개
+monitor_uptime_value	%llu d %llu h %llu min	%llu 天 %llu 小時 %llu 分鐘	%llu 日 %llu 時間 %llu 分	%llu일 %llu시간 %llu분
+monitor_add_source	Add source	新增資料來源	ソースを追加	소스 추가
+proc_filter	Filter	篩選	絞り込み	필터
+proc_filter_all	All processes	所有程序	すべてのプロセス	모든 프로세스
+proc_end	End process	結束程序	プロセスを終了	프로세스 종료
+proc_owner	User	使用者	ユーザー	사용자
+proc_list_subtitle	%d of %d processes	顯示 %d 個程序，共 %d 個	%d / %d プロセスを表示	프로세스 %d개 표시 · 전체 %d개
+proc_list_footer	%d running · %d stopped	%d 個執行中 · %d 個已停止	実行中 %d 件 · 停止 %d 件	실행 중 %d개 · 중지 %d개
+monitor_refresh	Refresh	重新整理	更新	새로 고침
+proc_overview_basic	Basic information and status	基本資訊與狀態	基本情報と状態	기본 정보 및 상태
+proc_overview_cpu	CPU usage	CPU 處理器使用率	CPU 使用率	CPU 사용률
+proc_overview_memory	Memory usage	記憶體佔用	メモリ使用量	메모리 사용량
+proc_overview_resources	Threads and resources	執行緒與關聯資源	スレッドと関連リソース	스레드 및 관련 리소스
+proc_overview_faults	Page faults	記憶體缺頁次數	ページフォールト	페이지 폴트
+proc_overview_cores	CPU cores in use	核心佔用	使用中の CPU コア	사용 중인 CPU 코어
+proc_end_short	End	結束	終了	종료
+proc_pause_short	Pause	暫停	一時停止	일시 정지
+proc_resume_short	Resume	繼續	再開	재개
+io_disks_subtitle	Mounted file systems and storage devices	已掛載的檔案系統與儲存裝置總覽	マウント済みファイルシステムとストレージ	마운트된 파일 시스템 및 저장 장치
+io_disk_details	Disk details	磁碟詳細內容	ディスクの詳細	디스크 세부 정보
+io_disk_mount_properties	Mount and file system properties	掛載與檔案系統屬性	マウントとファイルシステムの属性	마운트 및 파일 시스템 속성
+io_disk_capacity_performance	Capacity and throughput	儲存容量與讀寫效能	容量と読み書き速度	용량 및 읽기·쓰기 속도
+io_disk_footer	%d mounted file systems · %s total	共 %d 個已掛載檔案系統 · 總容量 %s	マウント済み %d 件 · 合計 %s	마운트된 파일 시스템 %d개 · 총 %s
+io_disk_used_available	%s / %s (%s used · %s available)	%s / %s（已使用 %s · %s 可用）	%s / %s（使用率 %s · 空き %s）	%s / %s (사용률 %s · 사용 가능 %s)
+io_disk_mount_options	Mount options	掛載點選項	マウントオプション	마운트 옵션
+io_disk_check	Disk health check	磁碟檢查	ディスク診断	디스크 검사
+io_disk_root	Root directory	根目錄	ルートディレクトリ	루트 디렉터리
+monitor_net_subtitle	Network interfaces and live traffic	網路介面與即時流量監控	ネットワークインターフェースとリアルタイム通信量	네트워크 인터페이스와 실시간 트래픽
+monitor_net_detail	Network interface details	網路介面詳細內容	ネットワークインターフェースの詳細	네트워크 인터페이스 세부 정보
+monitor_net_traffic	Real-time traffic	即時流量監控	リアルタイム通信量	실시간 트래픽
+monitor_net_addresses	Addresses and hardware	網路位址與硬體資訊	アドレスとハードウェア情報	네트워크 주소 및 하드웨어 정보
+monitor_net_statistics	Traffic and performance	流量統計與傳輸效能	通信統計と転送状況	트래픽 통계 및 전송 성능
+monitor_net_loopback	Local loopback	本地迴環介面	ローカルループバック	로컬 루프백
+monitor_net_enabled	Enabled	啟用中	有効	활성화됨
+monitor_net_full_duplex	Full duplex	全雙工	全二重	전이중
+monitor_net_half_duplex	Half duplex	半雙工	半二重	반이중
+monitor_net_ipv4	IPv4 address	IPv4 位址	IPv4 アドレス	IPv4 주소
+monitor_net_ipv6	IPv6 address	IPv6 位址	IPv6 アドレス	IPv6 주소
+monitor_net_mac	MAC address	MAC 位址	MAC アドレス	MAC 주소
+monitor_net_mtu	MTU	MTU	MTU	MTU
+monitor_net_dns	System DNS servers	系統 DNS 伺服器	システム DNS サーバー	시스템 DNS 서버
+monitor_net_rxdrop	Receive drops	丟棄接收封包	受信破棄パケット	수신 폐기 패킷
+monitor_net_txdrop	Transmit drops	丟棄傳送封包	送信破棄パケット	송신 폐기 패킷
+monitor_net_drop_rate	Interface drop rate	介面封包丟棄率	インターフェースの破棄率	인터페이스 패킷 폐기율
+monitor_net_footer	%d interfaces (%d connected) · ↓ %s · ↑ %s	共 %d 個網路介面（%d 個已連線） · ↓ %s · ↑ %s	%d インターフェース（%d 接続済み） · ↓ %s · ↑ %s	인터페이스 %d개(연결됨 %d개) · ↓ %s · ↑ %s
 monitor_ram_subtitle	Physical memory and swap usage	實體記憶體與交換空間使用狀態	物理メモリとスワップ使用状況	물리 메모리 및 스왑 사용 현황
 monitor_ram_overview	Memory allocation	記憶體配置總覽	メモリ割り当て	메모리 할당
 monitor_ram_breakdown	Memory composition	記憶體組成與分布	メモリ構成	메모리 구성
@@ -2723,4 +2885,3 @@ monitor_ram_swapped	Swap page-ins / page-outs	交換分頁移入／移出	スワ
 monitor_ram_file_backed	File-backed memory	檔案支援記憶體	ファイルバックのメモリ	파일 기반 메모리
 monitor_ram_wired	Wired memory	常駐記憶體	固定メモリ	고정 메모리
 monitor_ram_purgeable	Purgeable memory	可清除記憶體	消去可能なメモリ	제거 가능 메모리
-monitor_refresh	Refresh	重新整理	更新	새로 고침

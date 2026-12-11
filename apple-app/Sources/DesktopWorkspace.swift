@@ -3,6 +3,7 @@
 import AppKit
 #endif
 import Darwin
+import ImageIO
 import Observation
 import SwiftUI
 import NaturalLanguage
@@ -214,8 +215,12 @@ final class DesktopWorkspaceState {
         guard !started, !busy, let environment = environments.first(where: { $0.id == id }) else { return }
         do {
             try environment.installation.removeFromWorkspace()
+            let directory = environment.installation.directory
             notice = nil
-            Task { await reloadEnvironments() }
+            Task {
+                await LocalInference.shared.discardContext(for: directory)
+                await reloadEnvironments()
+            }
         } catch {
             notice = "無法刪除「\(environment.name)」。\(error.localizedDescription)"
         }
@@ -344,11 +349,22 @@ final class DesktopWorkspaceState {
         }
     }
 
-    func post(_ type: UInt8, _ text: String = "") {
+    @discardableResult
+    func post(_ type: UInt8, _ text: String = "") -> Bool {
         let accepted = linuxDesktop?.send(["frame", String(UnicodeScalar(type)), text])
             ?? text.withCString { aos_desktop_message(CChar(bitPattern: type), $0) }
         if !accepted {
             notice = "桌面暫時無法接收訊息。"
+        }
+        return accepted
+    }
+
+    func makeMicrophoneMeter() -> (Int) -> Void {
+        // 桌面會保留音量值到錄音結束；每次錄音各自記住最後成功送達的值。
+        var delivered: Int?
+        return { level in
+            guard level != delivered else { return }
+            if self.post(UInt8(ascii: ","), String(level)) { delivered = level }
         }
     }
 
@@ -421,8 +437,16 @@ final class DesktopWorkspaceState {
     }
 
     private static func suffix(of text: String, after previous: String) -> String? {
-        guard text.utf8.starts(with: previous.utf8) else { return nil }
-        return String(decoding: text.utf8.dropFirst(previous.utf8.count), as: UTF8.self)
+        guard !previous.isEmpty else { return text }
+        var text = text
+        var previous = previous
+        return previous.withUTF8 { prefix in
+            text.withUTF8 { bytes in
+                guard bytes.count >= prefix.count,
+                      memcmp(bytes.baseAddress!, prefix.baseAddress!, prefix.count) == 0 else { return nil }
+                return String(decoding: bytes.dropFirst(prefix.count), as: UTF8.self)
+            }
+        }
     }
 
     static func homeReplyFrames(_ text: String, after previous: String?) -> [Frame] {
@@ -498,6 +522,104 @@ final class DesktopWorkspaceState {
     }
 }
 
+private struct DesktopScreenshot: FileDocument {
+    static let readableContentTypes: [UTType] = [.png]
+    let png: Data
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        png = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: png)
+    }
+
+    init?(video: AppleMetalFrames?) async throws {
+        let width = video?.textures[0].width ?? Int(AOS_DESKTOP_WIDTH)
+        let height = video?.textures[0].height ?? Int(AOS_DESKTOP_HEIGHT)
+        let stride = width * 4
+        var pixels = Data(count: height * stride)
+        if let video {
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !pixels.withUnsafeMutableBytes({ aos_metal_copy_pixels(video.queue, $0.baseAddress, $0.count) }) {
+                guard ContinuousClock.now < deadline else { return nil }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+        } else {
+            guard pixels.withUnsafeMutableBytes({ aos_desktop_pixels($0.bindMemory(to: UInt32.self).baseAddress, 0) }) != 0
+            else { return nil }
+        }
+        let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let output = NSMutableData()
+        guard let provider = CGDataProvider(data: pixels as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: stride, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGBitmapInfo(rawValue: format), provider: provider, decode: nil,
+                                  shouldInterpolate: false, intent: .defaultIntent),
+              let writer = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer) else { throw CocoaError(.fileWriteUnknown) }
+        png = output as Data
+    }
+}
+
+private struct DesktopVolumePicker: View {
+    let desktop: LinuxDesktopProcess
+    @Environment(\.dismiss) private var dismiss
+    @State private var choosing = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("已連接") {
+                    if desktop.volumes.grants.isEmpty { Text("尚未連接外接磁碟").foregroundStyle(.secondary) }
+                    ForEach(desktop.volumes.grants) { grant in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: grant.url.lastPathComponent)
+                                if grant.mountPath.isEmpty || grant.disconnecting {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text(verbatim: grant.mountPath).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("中斷連接") { desktop.volumes.detach(grant, from: desktop, forget: true) }
+                                .disabled(grant.mountPath.isEmpty || grant.disconnecting)
+                        }
+                    }
+                }
+                Section("可連接的位置") {
+                    ForEach(desktop.volumes.available, id: \.self) { url in
+                        if !desktop.volumes.grants.contains(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) {
+                            Button { desktop.volumes.attach(url, to: desktop) } label: {
+                                Label(url.lastPathComponent, systemImage: "externaldrive")
+                            }
+                        }
+                    }
+                    Button("選取磁碟或資料夾", systemImage: "folder.badge.plus") { choosing = true }
+                }
+                if let error = desktop.volumes.error { Text(verbatim: error).foregroundStyle(.red) }
+            }
+            .navigationTitle("外接磁碟")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 340)
+        #endif
+        .onAppear { desktop.volumes.refresh() }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url): desktop.volumes.attach(url, to: desktop)
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { desktop.volumes.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
 struct DesktopWorkspace: View {
     @Bindable var state: DesktopWorkspaceState
 
@@ -518,13 +640,37 @@ struct DesktopWorkspace: View {
     @State private var voiceStatus = ""
     @State private var voicePreview = ""
     @State private var voiceLanguage = "zh-TW"
-    private enum HomeMode: String { case conversation = "simple", agent = "advanced", desktop }
+    private enum HomeMode: String {
+        case conversation = "simple", agent = "advanced", desktop
+
+        static func restore(from environment: DesktopWorkspaceState.Environment?) -> Self {
+            guard let environment,
+                  let saved = try? String(contentsOf: file(in: environment), encoding: .utf8),
+                  let mode = Self(rawValue: saved),
+                  mode != .desktop || environment.manifest?.supportsLinuxDesktop == true
+            else { return .agent }
+            return mode
+        }
+
+        func save(in environment: DesktopWorkspaceState.Environment) throws {
+            try rawValue.write(to: Self.file(in: environment), atomically: true, encoding: .utf8)
+        }
+
+        private static func file(in environment: DesktopWorkspaceState.Environment) -> URL {
+            environment.installation.directory.appending(path: "desktop-mode")
+        }
+    }
     @State private var homeMode = HomeMode.agent
     @State private var homeExpiry: ContinuousClock.Instant?
     @State private var pendingVoicePrompt: (text: String, onHome: Bool)?
     @State private var speaking = false
     @State private var pendingDeletion: DesktopWorkspaceState.Environment?
     @State private var importingApp = false
+    @State private var managingVolumes = false
+    @State private var screenshot: DesktopScreenshot?
+    @State private var capturingScreenshot = false
+    @State private var exportingScreenshot = false
+    @State private var screenshotName = ""
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
     @State private var displayPoints = CGSize.zero
@@ -635,6 +781,33 @@ struct DesktopWorkspace: View {
                                              resolution: appResolution),
                                  onAction: handleLauncher)
             }
+        }
+        .sheet(isPresented: $managingVolumes) {
+            if let desktop = state.linuxDesktop { DesktopVolumePicker(desktop: desktop) }
+        }
+        #if os(macOS)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { note in
+            guard state.ready, let desktop = state.linuxDesktop,
+                  let root = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            desktop.volumes.reconnect(to: desktop, mountedAt: root)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { note in
+            guard let desktop = state.linuxDesktop,
+                  let root = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            for grant in desktop.volumes.grants where grant.url.standardizedFileURL.pathComponents.starts(with: root.standardizedFileURL.pathComponents) {
+                desktop.volumes.detach(grant, from: desktop)
+            }
+            desktop.volumes.refresh()
+        }
+        #endif
+        .fileExporter(isPresented: $exportingScreenshot, document: screenshot, contentType: .png,
+                      defaultFilename: screenshotName) { result in
+            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
+                state.notice = error.localizedDescription
+            }
+        }
+        .onChange(of: exportingScreenshot) { _, presented in
+            if !presented { screenshot = nil }
         }
         .fileImporter(isPresented: $importingApp, allowedContentTypes: [UTType(filenameExtension: "aosapp") ?? .data]) { result in
             switch result {
@@ -799,6 +972,7 @@ struct DesktopWorkspace: View {
         }
         .onChange(of: state.started) { _, started in
             if !started {
+                managingVolumes = false
                 replyTask?.cancel()
                 homeExpiry = nil
                 pendingVoicePrompt = nil
@@ -807,6 +981,9 @@ struct DesktopWorkspace: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            #if os(iOS)
+            if phase == .active, state.ready, let desktop = state.linuxDesktop { desktop.volumes.reconnect(to: desktop) }
+            #endif
             if phase == .background {
                 stopAudio()
                 Task { await LocalInference.shared.releaseContext() }
@@ -873,6 +1050,17 @@ struct DesktopWorkspace: View {
                 .disabled(!state.ready)
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
+            if state.linuxDesktop != nil {
+                Button("外接磁碟", systemImage: "externaldrive") { managingVolumes = true }
+                    .labelStyle(.iconOnly)
+                    .help("外接磁碟")
+                    .accessibilityIdentifier("desktop-external-volumes")
+            }
+            Button("螢幕截圖", systemImage: "camera", action: captureScreenshot)
+                .labelStyle(.iconOnly)
+                .help("螢幕截圖")
+                .disabled(!state.ready || capturingScreenshot || exportingScreenshot)
+                .accessibilityIdentifier("desktop-screenshot")
             Button(LocalizedStringKey(voiceRequest == nil ? "語音對話" : "停止錄音"), systemImage: "mic") {
                 toggleVoice(language: voiceLanguage, send: true, onHome: homeMode == .conversation)
             }
@@ -894,6 +1082,29 @@ struct DesktopWorkspace: View {
                 .accessibilityIdentifier("hide-desktop-controls")
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private func captureScreenshot() {
+        guard let session = state.conversation, !capturingScreenshot else { return }
+        let video = state.linuxDesktop?.video
+        let timestamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
+        screenshotName = "AgenticOS-" + timestamp.replacingOccurrences(of: ":", with: "-")
+        capturingScreenshot = true
+        Task {
+            defer { capturingScreenshot = false }
+            do {
+                let document = try await DesktopScreenshot(video: video)
+                guard state.conversation === session else { return }
+                guard let document else {
+                    state.notice = "尚未取得桌面畫面，請再試一次。"
+                    return
+                }
+                screenshot = document
+                exportingScreenshot = true
+            } catch {
+                if state.conversation === session { state.notice = error.localizedDescription }
+            }
+        }
     }
 
     private func setDesktopFullscreen(_ fullscreen: Bool) {
@@ -944,13 +1155,23 @@ struct DesktopWorkspace: View {
             case 94: // ^ desktop-ready
                 state.post(72, "1") // H
                 state.post(71, voiceLanguage) // G
-                state.post(64, "advanced") // @
+                homeMode = HomeMode.restore(from: state.current)
+                state.post(64, homeMode.rawValue) // @
                 publishModel()
                 state.synchronizeHistory(force: true)
             case 64: // @
                 guard let mode = HomeMode(rawValue: text) else { return }
-                if homeMode != mode { stopAudio() }
-                homeMode = mode
+                if homeMode != mode {
+                    stopAudio()
+                    homeMode = mode
+                    if let environment = state.current {
+                        do {
+                            try mode.save(in: environment)
+                        } catch {
+                            state.notice = "無法儲存桌面模式。\(error.localizedDescription)"
+                        }
+                    }
+                }
                 state.post(64, mode.rawValue)
             case 59: // 清除對話頁上的問答
                 homeExpiry = nil
@@ -969,6 +1190,8 @@ struct DesktopWorkspace: View {
                 toggleVoice(language: text, send: type == 63, onHome: type == 63)
             case 7: // HOME_PLAYBACK
                 playReply(stop: text == "stop")
+            case UInt8(HOST_VOLUME_PICKER_FRAME) where state.linuxDesktop != nil && text == "open":
+                managingVolumes = true
             case UInt8(HOST_FULLSCREEN_FRAME) where state.linuxDesktop != nil && text == "exit":
                 setDesktopFullscreen(false)
             case UInt8(HOST_OTA_FRAME):
@@ -1019,7 +1242,7 @@ struct DesktopWorkspace: View {
                     guard voiceRequest == id else { return }
                     voiceModelProgress = progress
                     voiceStatus = progress == nil ? "準備錄音" : "下載語音辨識模型"
-                }, meter: { state.post(44, String($0)) }, preview: { text in
+                }, meter: state.makeMicrophoneMeter(), preview: { text in
                     if voiceRequest == id { voicePreview = text }
                 }, captureEnded: {
                     guard voiceRequest == id else { return }

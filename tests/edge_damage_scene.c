@@ -54,6 +54,7 @@ void edge_scene_init(Display *view) {
     tile_index=calloc(tile_slots,sizeof *tile_index); assert(tile_index);
 }
 void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool reverse) {
+    const uint32_t ink=theme_resolve(INK),paper=theme_resolve(PAPER);
     struct Region pointer=cursor?(struct Region){8,30,CURSOR_WIDTH,CURSOR_HEIGHT}:(struct Region){0};
     const uint32_t *baseline=linux_surface_edge_baseline();
     struct EdgeSnapshot snapshot={0};
@@ -65,7 +66,7 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
         memset(display->pixels,0,(size_t)display->stride*display->height*4);
         /* 游標各點的像素原本就與游標相同，只有第 (9,34) 點有細部輪廓。 */
         for(int dy=0;dy<CURSOR_HEIGHT;dy++)for(int dx=0;dx<=dy/2;dx++)
-            display->pixels[(30+dy)*display->stride+8+dx]=!dx || dx==dy/2 ? PAPER : INK;
+            display->pixels[(30+dy)*display->stride+8+dx]=!dx || dx==dy/2 ? paper : ink;
         bool reversed=fail==2 || reverse;
         if (reversed) linux_coverage(20,9,0x374859,0xffff);
         if(shape) {
@@ -77,14 +78,14 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
                     assert(q<4);
                     samples|=UINT64_C(2)<<((q/2)*32+(q%2)*4);
                 }
-                display->pixels[34*display->stride+9]=INK-1;
-                linux_coverage(9,34-LINUX_STATUS_HEIGHT,INK+15,samples);
+                display->pixels[34*display->stride+9]=ink-1;
+                linux_coverage(9,34-LINUX_STATUS_HEIGHT,ink+15,samples);
             } else {
-                display->pixels[34*display->stride+9]=INK-0x010101;
-                linux_coverage(9,34-LINUX_STATUS_HEIGHT,INK+0x010101,
+                display->pixels[34*display->stride+9]=ink-0x010101;
+                linux_coverage(9,34-LINUX_STATUS_HEIGHT,ink+0x010101,
                                shape==1?UINT64_C(0xffffffff):UINT64_C(0xffffffff00000000));
             }
-            assert(display->pixels[34*display->stride+9]==INK);
+            assert(display->pixels[34*display->stride+9]==ink);
         }
         if (!reversed) linux_coverage(20,9,0x374859,0xffff);
     } else if(baseline)cursor_edge_changes(last_cursor,pointer,baseline);

@@ -7,6 +7,7 @@
 #include "graphics/client.h"
 #include "input-text.h"
 #include "monitor-view.h"
+#include "network-status.h"
 #include "power.h"
 #include "process-view.h"
 #include "icons.h"
@@ -17,6 +18,7 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <math.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,7 +27,9 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,6 +44,8 @@ struct Row {
   char state[16], limits[6][32];
 };
 static struct Row *rows, *batch, detail;
+static void monitor_network_sample(void);
+static void monitor_network_reset(void);
 static int rows_capacity, batch_capacity, batch_total, total;
 static bool receiving, querying;
 static bool stream_process_rows;
@@ -166,6 +172,32 @@ static const enum Icon page_icons[LOCAL_PAGES] = {
   IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_MONITOR, IC_DISPLAY, IC_USAGE, IC_SETTINGS, IC_BATTERY,
   IC_CONSOLE, IC_MONITOR, IC_TIME, IC_CONSOLE, IC_ACCOUNT, IC_WAVEFORM, IC_TIME
 };
+// Apple 相容層只開放能從目前裝置讀到的來源。原生 Linux 沿用完整清單。
+static enum LocalPage visible_local_pages[LOCAL_PAGES];
+static bool limited_local_sources;
+static int local_page_count(void) {
+  static int count = -1;
+  static const char *const tokens[LOCAL_PAGES] = {
+    [DEVICE]=" device ", [PROCESSES]=" processes ", [DISKS]=" disks ", [NETWORK]=" network ", [MEMORY]=" memory ",
+    [CPU_CORES]=" cores ", [LOCAL_ACCOUNTS]=" accounts "
+  };
+  if (count < 0) {
+    const char *pages = getenv("AGENTICOS_MONITOR_PAGES");
+    limited_local_sources = pages != NULL;
+    count = 0;
+    for (int i=0; i<LOCAL_PAGES; ++i)
+      if (!pages || (tokens[i] && strstr(pages,tokens[i]))) visible_local_pages[count++] = (enum LocalPage)i;
+  }
+  return count;
+}
+static enum LocalPage local_page_at(int index) {
+  return index >= 0 && index < local_page_count() ? visible_local_pages[index] : LOCAL_PAGES;
+}
+static bool local_page_enabled(enum LocalPage target) {
+  for (int i=0; i<local_page_count(); ++i) if (visible_local_pages[i] == target) return true;
+  return false;
+}
+
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
 static bool remote_source(void) { return strcmp(selected,"local") != 0; }
@@ -244,6 +276,7 @@ static void close_log_view(void) {
   memset(&log_view,0,sizeof log_view);
 }
 void monitor_close(void) {
+  monitor_network_reset();
   stop_reader();
   close_log_view();
   process_view_close();
@@ -277,8 +310,26 @@ void monitor_session_locked(void) {
   dismiss_log_export();
   if (kernel_admin || log_view.live) window_close(WIN_MONITOR);
 }
-static pid_t start_helper(const char *path, char *const args[], int *output,
-                          bool merge_errors, bool system,int input) {
+static bool add_helper_group(gid_t gpu) {
+  int count = getgroups(0,NULL);
+  if (count < 0) return false;
+  gid_t *groups = malloc(((size_t)count+1)*sizeof *groups);
+  if (!groups) return false;
+  int got = getgroups(count,groups);
+  bool ok = got == count;
+  if (ok) {
+    int i = 0;
+    while (i < count && groups[i] != gpu) ++i;
+    if (i == count) {
+      groups[count] = gpu;
+      ok = !setgroups((size_t)count+1,groups);
+    }
+  }
+  free(groups);
+  return ok;
+}
+static pid_t start_helper_group(const char *path, char *const args[], int *output,
+                               bool merge_errors, bool system,int input,gid_t gpu) {
   int fds[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
@@ -293,9 +344,10 @@ static pid_t start_helper(const char *path, char *const args[], int *output,
     const struct passwd *u = system || geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
     if (!u || (!system && !u->pw_uid))
       _exit(126);
-    if (!system && !geteuid() && (initgroups(u->pw_name, u->pw_gid) || setgid(u->pw_gid) ||
-                       setuid(u->pw_uid)))
+    if (!system && !geteuid() && (initgroups(u->pw_name, u->pw_gid) ||
+          (gpu && !add_helper_group(gpu)) || setgid(u->pw_gid) || setuid(u->pw_uid)))
       _exit(126);
+    if (gpu && prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) _exit(126);
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || chdir(system ? "/" : u->pw_dir))
       _exit(126);
     char home[512];
@@ -313,8 +365,18 @@ static pid_t start_helper(const char *path, char *const args[], int *output,
   *output = fds[0];
   return child;
 }
+static pid_t start_helper(const char *path,char *const args[],int *output,
+                          bool merge_errors,bool system,int input) {
+  return start_helper_group(path,args,output,merge_errors,system,input,0);
+}
 pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors) {
   return start_helper(path,args,output,merge_errors,false,-1);
+}
+pid_t desktop_start_wallpaper_nvdec(char *const args[],int *output) {
+  struct stat device;
+  if (lstat("/dev/nvidiactl",&device) || !S_ISCHR(device.st_mode) || !device.st_gid) return -1;
+  return start_helper_group("/usr/local/libexec/agenticos-wallpaper-nvidia",args,output,
+                            false,false,-1,device.st_gid);
 }
 pid_t desktop_set_power_profile(const char *source,const char *mode,int *output) {
   char *args[] = {"agenticos-monitor","power-profile","set",(char *)source,(char *)mode,"--ui",NULL};
@@ -427,6 +489,7 @@ static bool start_reader(bool add) {
     pending = batch_total = 0;
     if (!health && !searchable_log()) nsrc = 0;
     if (strcmp(sampled_source, selected) || sampled_remote_page != remote_page || sampled_page != page) {
+      if (page==NETWORK || sampled_page==NETWORK) monitor_network_reset();
       if (sampled_page != page) {
         log_focused = false;
         if (searchable_log()) strcpy(log_filter(false),log_filter(true));
@@ -633,6 +696,7 @@ static void authorize_kernel_log(void) {
   }
 }
 void monitor_open(void) {
+  if (!remote_source() && page < LOCAL_PAGES && !local_page_enabled(page)) page = local_page_at(0);
   if (stream < 0 && !form) {
     if (remote_snapshot() && remote_done) return;
     if (health_page() && health_query.done) return;
@@ -647,6 +711,7 @@ void monitor_open(void) {
   }
 }
 void monitor_open_battery(void) {
+  if (!local_page_enabled(BATTERY)) return;
   window_open(WIN_MONITOR);
   if (form && saving) return;
   if (form) forget_form();
@@ -657,6 +722,7 @@ void monitor_open_battery(void) {
   start(false);
 }
 void monitor_open_local_accounts(void) {
+  if (!local_page_enabled(LOCAL_ACCOUNTS)) return;
   window_open(WIN_MONITOR);
   if (form && saving) return;
   if (form) forget_form();
@@ -1194,7 +1260,7 @@ static void receive_line(char *s) {
   }
   if (!strcmp(s, "END")) {
     const char *const *resource_keys = resource_chart_keys();
-    if ((remote_snapshot() || resource_keys || page == BOOT || page == SWAP || health_page()) && !receiving) return;
+    if ((remote_snapshot() || resource_keys || page == NETWORK || page == BOOT || page == SWAP || health_page()) && !receiving) return;
     if (resource_keys && (pending < 3 ||
         strcmp(batch[0].key,resource_keys[0]) || strcmp(batch[1].key,resource_keys[1]) ||
         strcmp(batch[2].key,resource_keys[2]))) {
@@ -1226,6 +1292,7 @@ static void receive_line(char *s) {
     batch_capacity = capacity;
     count = pending;
     total = batch_total;
+    if (page==NETWORK && !remote_source()) monitor_network_sample();
     if (page == BOOT) boot_runs = pending_boot_runs;
     if ((connection_page() || page == LOCAL_ACCOUNTS) && health_query.cursor >= count)
       health_query.cursor = count ? count-1 : 0;
@@ -1256,7 +1323,7 @@ static void receive_line(char *s) {
       samples++;
   } else if (*s) {
     querying = false;
-    if (remote_snapshot() || resource_chart_keys() || page == BOOT || page == SWAP || page == SERVICES || health_page())
+    if (remote_snapshot() || resource_chart_keys() || page == NETWORK || page == BOOT || page == SWAP || page == SERVICES || health_page())
       receiving = false;
     if (health_page()) health_query.done = true;
     const char *message = (page == TOP_IO || page == INTERRUPTS) ? tr(T_monitor_unavailable) :
@@ -1382,6 +1449,19 @@ static void draw_form(int w) {
   if (*error)
     wrap(18, 354, w - 15, error, 354, 430, DANGER_INK);
 }
+static int visible_charts(int indices[3]) {
+  int count = 0;
+  for (int k=0; k<3; ++k) {
+    if (page == DEVICE && k == 1 && !local_page_enabled(GPU_DEVICES)) continue;
+    if (page == DEVICE && k == 2 && !local_page_enabled(MEMORY)) continue;
+    if (page == MEMORY && k > 0 && !local_page_enabled(PRESSURE)) continue;
+    indices[count++] = k;
+  }
+  return count;
+}
+
+static int chart_width(int width,int count) { return (width - 8*(count-1))/count; }
+
 static struct ControlRect cpu_chart_shortcut(int x,int y,int w) {
   return (struct ControlRect){x+w-39,y+6,32,28};
 }
@@ -1455,7 +1535,7 @@ static const struct Row *view_rows(void) {
   return data ? data+skip_chart_rows(length) : NULL;
 }
 static int graphics_overview_index(void) {
-  if (page != DEVICE || remote_source()) return -1;
+  if (page != DEVICE || remote_source() || !local_page_enabled(GPU_DEVICES)) return -1;
   const struct Row *data = view_rows();
   int length = view_count();
   if (!length) return -1;
@@ -1472,7 +1552,7 @@ static const char *graphics_overview_value(void) {
   return name && graphics_device_kind() != GFX_DEVICE_CPU ? name : tr(T_hardware_unreported);
 }
 static struct ListView source_list(int h) {
-  return list_view((struct ControlRect){7,47,SIDE_W-31,h-96},35);
+  return list_view((struct ControlRect){8,43,SIDE_W-30,h-98},34);
 }
 static int remote_columns(int right) {
   int available = right-CONTENT_X;
@@ -1493,12 +1573,12 @@ static int boot_comparison_height(int right) {
 }
 static int list_y(int right) {
   int top = remote_source() ? remote_caption_y(right)+25 :
-            page == BOOT ? 55+boot_comparison_height(right) : page == PRESSURE ? 197 : 173;
-  return top + (*error && view_count() ? 43 : 0);
+            page == DEVICE ? 230 : page == BOOT ? 55+boot_comparison_height(right) : page == PRESSURE ? 197 : 173;
+  return top + (*error && (view_count() || (page==DEVICE && !remote_source())) ? 43 : 0);
 }
 static struct ListView reading_list(int right, int h) {
   int top = list_y(right);
-  return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-38-top},
+  return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-(page == DEVICE && !remote_source() ? 10 : 38)-top},
                     monitor_row_height());
 }
 
@@ -1607,6 +1687,158 @@ static void updated_at(int x, int y, int right, const char *stamp) {
   snprintf(text, sizeof text, "%s  %s", tr(T_monitor_updated), stamp);
   label(x, y, text, DIM, 1, right);
 }
+enum { DEVICE_SUMMARY_ROWS = 6, DEVICE_CARD_Y = 73, DEVICE_CARD_H = 121 };
+static const char *device_reading(const char *key) {
+  const struct Row *data=view_rows();
+  for (int i=0;i<view_count();++i) if (!strcmp(data[i].key,key)) return data[i].value;
+  return NULL;
+}
+static long device_cpu_count(void) {
+  static uint64_t checked;
+  static long cores;
+  uint64_t now=hal.millis()+1;
+  if (checked && now-checked<30000) return cores;
+  checked=now;
+  FILE *stat=fopen("/proc/stat","r");
+  cores=0;
+  if (stat) {
+    char line[512];
+    while (fgets(line,sizeof line,stat) && !strncmp(line,"cpu",3))
+      cores+=line[3]>='0' && line[3]<='9';
+    fclose(stat);
+  }
+  if (!cores) cores=sysconf(_SC_NPROCESSORS_ONLN);
+  return cores;
+}
+static bool device_summary_metric(const char *key) {
+  static const char *const keys[]={"cpu","gpu","memory","memory_used","memory_total"};
+  for (size_t i=0;i<sizeof keys/sizeof *keys;++i) if (!strcmp(key,keys[i])) return true;
+  return false;
+}
+static int device_row_count(void) {
+  int length=DEVICE_SUMMARY_ROWS;
+  const struct Row *data=view_rows();
+  for (int i=0;i<view_count();++i) if (!device_summary_metric(data[i].key)) ++length;
+  return length;
+}
+static void device_graph(int x,int y,int width,int metric,unsigned color) {
+  const int height=29;
+  if (width<=0) return;
+  rect(x,y+height,width,1,LINE);
+  if (metric==2) {
+    float value=samples ? charts[metric][HISTORY-1] : -1;
+    for (int i=0;i<width/5;++i) {
+      unsigned fill=(i+1)*500<=value*width ? color : LINE;
+      rounded(x+i*5,y+13,3,15,1,fill);
+    }
+    return;
+  }
+  int previous=-1;
+  for (int column=0;column<width;++column) {
+    float index=(float)column*(HISTORY-1)/(width-1>0 ? width-1 : 1);
+    int first=(int)index, second=first+1<HISTORY ? first+1 : first;
+    float a=charts[metric][first],b=charts[metric][second];
+    if (first<HISTORY-samples || a<0 || b<0 || a>100 || b>100) { previous=-1; continue; }
+    int point=y+height-2-(int)((a+(b-a)*(index-first))*(height-3)/100);
+    if (previous<0) previous=point;
+    int top=point<previous ? point : previous;
+    int bottom=point>previous ? point : previous;
+    rect(x+column,point+2,1,y+height-point-2,ROW_SURFACE);
+    rect(x+column,top,1,bottom-top+2,color);
+    previous=point;
+  }
+}
+static void device_summary(int x,int right,int h) {
+  static const unsigned titles[]={T_monitor_card_cpu,T_monitor_card_gpu,T_monitor_card_ram};
+  static const enum Icon icons[]={IC_MONITOR,IC_COLORS,IC_USAGE};
+  const unsigned colors[]={ACCENT,0x238899,CHART_ALT};
+  const char *used=device_reading("memory_used"),*total_ram=device_reading("memory_total");
+  const char *cpu=device_reading("cpu"),*gpu=graphics_overview_value();
+  char memory[80]="—",available[80]="—",cores[72]="—",load[64]="—";
+  if (used && total_ram) {
+    double used_mib=strtod(used,NULL),total_mib=strtod(total_ram,NULL);
+    char first[32],second[32];
+    if (used_mib>=0 && total_mib>=used_mib && total_mib<0x1p43) {
+      monitor_format_bytes(first,sizeof first,(uint64_t)(used_mib*1048576));
+      monitor_format_bytes(second,sizeof second,(uint64_t)(total_mib*1048576));
+      snprintf(memory,sizeof memory,"%s / %s",first,second);
+      monitor_format_bytes(available,sizeof available,(uint64_t)((total_mib-used_mib)*1048576));
+    }
+  }
+  long n=device_cpu_count();
+  if (n>0) snprintf(cores,sizeof cores,tr(T_monitor_core_count),n);
+  if (cpu) snprintf(load,sizeof load,"%.1f %%",strtod(cpu,NULL));
+  const char *notes[]={cores,gpu,memory};
+  const enum LocalPage pages[]={CPU_CORES,GPU_DEVICES,MEMORY};
+  int width=chart_width(right-x-2,3), refresh=right-34;
+  row_label_pixels(x,10,refresh-x-8,33,tr(T_monitor_local),INK,25,false);
+  row_label_pixels(x,44,right-x,19,tr(T_monitor_device_subtitle),DIM,13,false);
+  if (querying) linux_activity(right-25,16,ACCENT);
+  else control_icon_action((struct ControlRect){refresh,9,34,34},IC_RELOAD,T_hardware_refresh,false);
+  if (*last_sample && right-x>=360) {
+    char stamp[96];
+    snprintf(stamp,sizeof stamp,"%s %s",tr(T_monitor_updated),last_sample);
+    int stamp_x=refresh-text_width_pixels(stamp,12)-10;
+    row_label_pixels(stamp_x,9,refresh-stamp_x-5,34,stamp,DIM,12,false);
+  }
+  for (int i=0;i<3;++i) {
+    int left=x+i*(width+8);
+    int edge=left+width;
+    control_card(left,DEVICE_CARD_Y,width,DEVICE_CARD_H);
+    row_label_pixels(left+11,DEVICE_CARD_Y+7,width-47,24,tr(titles[i]),INK,14,false);
+    struct ControlRect action=cpu_chart_shortcut(left,DEVICE_CARD_Y,width);
+    linux_icon(icons[i],action.x+6,action.y+5,19,colors[i],0);
+    if (local_page_enabled(pages[i])) control_hint(action,page_labels[pages[i]]);
+    char value[32]="—";
+    float last=samples ? charts[i][HISTORY-1] : -1;
+    if (last>=0) snprintf(value,sizeof value,"%.1f %%",(double)last);
+    row_label_pixels(left+11,DEVICE_CARD_Y+30,width-22,29,value,INK,22,false);
+    device_graph(left+11,DEVICE_CARD_Y+62,width-22,i,colors[i]);
+    row_label_pixels(left+11,DEVICE_CARD_Y+94,edge-left-22,21,notes[i],DIM,12,false);
+  }
+  row_label_pixels(x,202,right-x,23,tr(T_monitor_device_details),INK,16,false);
+  if (*error) row_label_pixels(x,232,right-x,35,tr(view_count() ? T_monitor_stale : T_monitor_unavailable),DANGER_INK,13,false);
+  struct utsname system;
+  char platform[112]="—",uptime[64]="—";
+  if (!uname(&system)) {
+    const char *arch=strcmp(system.machine,"aarch64") ? system.machine : "ARM64";
+    snprintf(platform,sizeof platform,"%.24s · %.22s %.40s",arch,system.sysname,system.release);
+  }
+  struct timespec boot;
+  if (!clock_gettime(CLOCK_BOOTTIME,&boot)) {
+    uint64_t minutes=(uint64_t)boot.tv_sec/60;
+    snprintf(uptime,sizeof uptime,tr(T_monitor_uptime_value),(unsigned long long)(minutes/1440),
+             (unsigned long long)(minutes/60%24),(unsigned long long)(minutes%60));
+  }
+  const unsigned fields[]={T_cpu_busy,T_monitor_card_gpu,T_monitor_memory,T_monitor_ram_available,T_about_arch,T_boot_uptime};
+  const char *values[]={load,gpu,memory,available,platform,uptime};
+  struct ListView list=reading_list(right,h);
+  int displayed=device_row_count();
+  offset=(int)scroll_step((size_t)offset,scroll_last((size_t)displayed,(size_t)list.rows),0);
+  int visible=displayed<list.rows ? displayed : list.rows;
+  control_card(list.area.x,list.area.y,list.area.w,visible*ROW_H+2);
+  const struct Row *readings=view_rows();
+  int next=0;
+  for (int i=0;i<displayed && i<offset+list.rows;++i) {
+    const char *name,*value;
+    char converted[156];
+    if (i<DEVICE_SUMMARY_ROWS) { name=tr(fields[i]); value=values[i]; }
+    else {
+      while (device_summary_metric(readings[next].key)) ++next;
+      const struct Row *item=&readings[next++];
+      name=item->label;
+      snprintf(converted,sizeof converted,"%s %s",item->value,item->unit);
+      value=converted;
+    }
+    if (i<offset) continue;
+    struct ControlRect r=list_view_row(list,i-offset);
+    r.x+=1; r.w-=2;
+    list_view_row_draw(r,false,i%2!=0);
+    int split=r.w*36/100;
+    row_label_pixels(r.x+11,r.y,split-20,r.h,name,INK,13,false);
+    row_label_pixels(r.x+split,r.y,r.w-split-10,r.h,value,INK,13,false);
+  }
+}
 static const char *display_unit(const char *unit) {
   static const struct {
     const char *source, *symbol;
@@ -1669,6 +1901,14 @@ static struct ControlRect schedule_search_clear(struct ControlRect box) {
   return (struct ControlRect){box.x+box.w-34,box.y,34,box.h};
 }
 static struct ListView io_list(int right, int h, int height, bool actions) {
+  if (page==NETWORK) {
+    int top=*io_detail ? (h>=450 ? 244 : 234) : 80;
+    return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-(*io_detail ? 16 : 39)-top},height);
+  }
+  if (page==DISKS) {
+    int top=*io_detail ? 229 : 80;
+    return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-(*io_detail ? 17 : 39)-top},height);
+  }
   int top = actions || scheduled_list() ? 120 : page == INTERRUPTS && !*io_detail ? 89 : 80;
   return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-42-top},height);
 }
@@ -1693,10 +1933,10 @@ static struct ControlRect block_devices_button(int right) {
   return (struct ControlRect){right-136,40,40,36};
 }
 static struct ControlRect connections_button(int right) {
-  return control_quick_button(right-2*CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,10);
+  return (struct ControlRect){right-35,49,35,27};
 }
 static struct ControlRect neighbors_button(int right) {
-  return control_quick_button(connections_button(right).x-CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,10);
+  return (struct ControlRect){right-76,49,35,27};
 }
 static struct ControlRect monitor_refresh_button(int right) {
   return control_quick_button(right-CONTROL_QUICK_WIDTH,10);
@@ -2111,9 +2351,27 @@ static struct IoPageLayout io_layout(int h) {
     }
   }
   v.actions = page == DISKS && v.group && !strcmp(v.group->state,"mount_path");
+  if (page==DISKS) {
+    v.height=*io_detail ? 25 : 114;
+    if (v.group) v.count=11+v.disk_fields;
+  }
+  if (page==NETWORK) {
+    v.height=*io_detail ? 26 : 116;
+    if (v.group) {
+      int ipv4=0,ipv6=0,radio=0;
+      for (int i=v.begin;i<v.end;++i) {
+        const struct Row *r=&v.records[i];
+        ipv4+=!strcmp(r->key,"ipv4");
+        ipv6+=!strcmp(r->key,"ipv6");
+        if (!strcmp(r->key,"link_info") && !strcmp(r->value,"wireless")) radio=2;
+      }
+      v.count=(ipv4 ? ipv4 : 1)+(ipv6 ? ipv6 : 1)+4+radio;
+      if (v.count<9) v.count=9;
+    }
+  }
   v.visible = io_list(0,h,v.height,v.actions).rows;
   io_top = (int)scroll_step((size_t)io_top,scroll_last((size_t)v.count,(size_t)v.visible),0);
-  if (health_page() && !*io_detail && health_query.cursor >= v.count)
+  if ((health_page() || page==NETWORK) && !*io_detail && health_query.cursor >= v.count)
     health_query.cursor = v.count > 0 ? v.count-1 : 0;
   return v;
 }
@@ -2131,12 +2389,205 @@ static void draw_cpu_usage(struct ControlRect card,const struct Row *r) {
   int filled = (int)((right-left)*reading/100.0f+0.5f);
   if (filled > 0) rounded(left,card.y+39,filled,6,filled < 6 ? filled/2 : 3,ACCENT);
 }
+static struct ScrollBar monitor_bar(enum MonitorPane pane,int w,int h);
+struct DiskReading {
+  const char *device,*kind,*mode,*options,*read,*write;
+  const char *size,*used,*available;
+  uint64_t total,occupied,free;
+  bool measured;
+};
+static struct DiskReading disk_reading(const struct Row *data,int begin,int end) {
+  struct DiskReading disk={0};
+  for (int i=begin;i<end && strcmp(data[i].key,"item");++i) {
+    const struct Row *r=&data[i];
+    if (!strcmp(r->key,"device")) disk.device=r->value;
+    else if (!strcmp(r->key,"fs")) disk.kind=r->value;
+    else if (!strcmp(r->key,"access")) disk.mode=io_value(r);
+    else if (!strcmp(r->key,"mount_options")) disk.options=r->value;
+    else if (!strcmp(r->key,"read")) disk.read=r->value;
+    else if (!strcmp(r->key,"write")) disk.write=r->value;
+    else if (!strcmp(r->key,"size")) disk.size=r->value;
+    else if (!strcmp(r->key,"used")) disk.used=r->value;
+    else if (!strcmp(r->key,"avail")) disk.available=r->value;
+    else if (!strcmp(r->key,"space_bytes")) {
+      disk.total=strtoull(r->value,NULL,10);
+      disk.occupied=strtoull(r->limits[0],NULL,10);
+      disk.free=strtoull(r->limits[1],NULL,10);
+      disk.measured=disk.total && disk.occupied<=disk.total && disk.free<=disk.total-disk.occupied;
+    }
+  }
+  return disk;
+}
+static const char *disk_value(const char *value) { return value && *value ? value : "—"; }
+static struct ControlRect disk_toolbar(int right,int slot) {
+  return (struct ControlRect){right-92-(2-slot)*98,12,92,34};
+}
+static struct ControlRect disk_files_action(int right,bool analyze) {
+  return (struct ControlRect){right-(analyze ? 44 : 94),51,42,28};
+}
+static void disk_button(struct ControlRect r,enum Icon icon,unsigned caption,bool enabled) {
+  control_face(r.x,r.y,r.w,r.h,false);
+  linux_icon(icon,r.x+9,r.y+8,17,enabled ? INK : DIM,0);
+  row_label_pixels(r.x+32,r.y,r.w-34,r.h,tr(caption),enabled ? INK : DIM,13,false);
+  control_hint(r,caption);
+}
+static void disk_progress(int x,int y,int w,double ratio) {
+  rounded(x,y,w,7,3,LINE);
+  int filled=(int)(w*ratio+0.5);
+  if (filled>0) rounded(x,y,filled,7,filled<6 ? filled/2 : 3,ACCENT);
+}
+static void disk_card(struct ControlRect r,const struct Row *mount,struct DiskReading disk) {
+  control_card(r.x,r.y,r.w,r.h);
+  linux_icon(IC_DISK,r.x+13,r.y+12,24,ACCENT,0);
+  char title[255],usage[184],rates[160],percent[24];
+  if (!strcmp(mount->label,"/"))
+    snprintf(title,sizeof title,"/ (%s · %s)",tr(T_io_disk_root),disk_value(disk.kind));
+  else snprintf(title,sizeof title,"%s · %s",mount->label,disk_value(disk.kind));
+  row_label_pixels(r.x+47,r.y+8,r.w-173,25,title,INK,17,false);
+  const char *description=disk.device && disk.kind && !strcmp(disk.device,disk.kind) ? disk.mode : disk.device;
+  row_label_pixels(r.x+47,r.y+31,r.w-173,20,disk_value(description),DIM,12,false);
+  struct ControlRect action={r.x+r.w-103,r.y+12,92,28};
+  control_face(action.x,action.y,action.w,action.h,false);
+  row_label_pixels(action.x+4,action.y,action.w-20,action.h,tr(T_card_details),INK,12,true);
+  linux_icon(IC_FORWARD,action.x+action.w-20,action.y+7,14,DIM,0);
+  control_hint(action,T_card_details);
+  double ratio=disk.measured ? (double)disk.occupied/disk.total : 0;
+  disk_progress(r.x+13,r.y+54,r.w-26,ratio);
+  snprintf(percent,sizeof percent,disk.measured ? "%.1f%%" : "—",ratio*100);
+  snprintf(usage,sizeof usage,tr(T_io_disk_used_available),disk_value(disk.used),disk_value(disk.size),percent,disk_value(disk.available));
+  row_label_pixels(r.x+13,r.y+64,r.w-26,21,usage,INK,13,false);
+  snprintf(rates,sizeof rates,"%s %s · %s %s",tr(T_io_read),disk_value(disk.read),tr(T_io_write),disk_value(disk.write));
+  row_label_pixels(r.x+13,r.y+84,r.w-26,18,rates,DIM,12,false);
+}
+static void disk_ring(int cx,int cy,int radius,struct DiskReading disk) {
+  double used=disk.measured ? (double)disk.occupied/disk.total : 0;
+  double spare=disk.measured ? (double)(disk.total-disk.free)/disk.total : 0;
+  int hole=radius-9;
+  for (int y=-radius;y<=radius;++y) for (int x=-radius;x<=radius;++x) {
+    int distance=x*x+y*y;
+    if (distance>radius*radius || distance<hole*hole) continue;
+    double position=(atan2((double)x,(double)-y)+6.283185307179586)/6.283185307179586;
+    if (position>=1) position-=1;
+    rect(cx+x,cy+y,1,1,position<used ? ACCENT : position<spare ? WARNING_INK : LINE);
+  }
+}
+static void disk_metric(int x,int y,int width,int h,unsigned label,const char *value) {
+  rect(x,y+h-1,width,1,LINE);
+  int left=width*43/100;
+  row_label_pixels(x,y,left-4,h,tr(label),DIM,12,false);
+  row_label_pixels(x+left,y,width-left,h,disk_value(value),INK,13,false);
+}
+#include "monitor-network.inc"
+#include "monitor-memory.inc"
+static void draw_disks(int x,int right,int h,struct IoPageLayout v,struct ListView list) {
+  bool detail=*io_detail;
+  int title_x=x+(detail ? 46 : 0);
+  int body_right=x+list.area.w;
+  char title[230], summary[255];
+  if (detail && v.group && !strcmp(v.group->label,"/"))
+    snprintf(title,sizeof title,"%s — / (%s)",tr(T_io_disk_details),tr(T_io_disk_root));
+  else if (detail && v.group) snprintf(title,sizeof title,"%s — %s",tr(T_io_disk_details),v.group->label);
+  else snprintf(title,sizeof title,"%s",tr(detail ? T_io_disk_details : T_monitor_disks));
+  if (detail) control_icon_action(control_detail_back(x),IC_BACK,T_back,false);
+  row_label_pixels(title_x,7,disk_toolbar(right,detail ? 0 : 2).x-title_x-8,34,title,INK,23,false);
+  disk_button(disk_toolbar(right,2),IC_RELOAD,T_monitor_refresh,true);
+  if (!detail || !v.group) {
+    row_label_pixels(title_x,43,right-title_x-150,22,tr(T_io_disks_subtitle),DIM,13,false);
+    if (!limited_local_sources && !detail) {
+      control_icon_action(block_devices_button(right),IC_TREE,T_block_devices,false);
+      control_icon_action(top_io_button(right),IC_USAGE,T_top_io_title,false);
+      control_icon_action(storage_button(right),IC_MONITOR,T_storage_health,false);
+    }
+    if (!v.count || detail) {
+      label(x,91,tr(*error ? T_monitor_unavailable : querying ? T_monitor_loading : detail ? T_io_gone : T_monitor_no_reading),DIM,1,right);
+      return;
+    }
+    int item=0,displayed=0;
+    uint64_t total=0;
+    bool measured=false;
+    for (int i=0;i<v.end;++i) if (!strcmp(v.records[i].key,"item")) {
+      struct DiskReading disk=disk_reading(v.records,i+1,v.end);
+      if (disk.measured && UINT64_MAX-total>=disk.total) { total+=disk.total; measured=true; }
+      if (item++<io_top || displayed>=v.visible) continue;
+      struct ControlRect r=list_view_row(list,displayed++);
+      r.h-=8;
+      disk_card(r,&v.records[i],disk);
+    }
+    char capacity[38]="—";
+    if (measured) monitor_format_bytes(capacity,sizeof capacity,total);
+    snprintf(summary,sizeof summary,tr(T_io_disk_footer),v.count,capacity);
+    rect(x,h-38,right-x,1,LINE);
+    row_label_pixels(x,h-36,right-x-170,29,summary,DIM,12,false);
+    updated_at(right-157,h-30,right,last_sample);
+  } else {
+    struct DiskReading disk=disk_reading(v.records,v.begin,v.end);
+    snprintf(summary,sizeof summary,"%s · %s",disk_value(disk.kind),
+             disk_value(disk.device && disk.kind && !strcmp(disk.device,disk.kind) ? disk.mode : disk.device));
+    row_label_pixels(title_x,42,right-title_x-108,22,summary,DIM,13,false);
+    bool unmount=v.actions && files_can_unmount(v.group->label);
+    disk_button(disk_toolbar(right,0),IC_UP,T_files_unmount,unmount);
+    disk_button(disk_toolbar(right,1),IC_MONITOR,T_io_disk_check,!limited_local_sources);
+    if (v.actions) {
+      control_icon_action(disk_files_action(right,false),IC_FOLDER,T_io_open_mount,!io_analyze_selected);
+      control_icon_action(disk_files_action(right,true),IC_USAGE,T_files_info_largest,io_analyze_selected);
+    }
+    int split=x+(body_right-x)/2;
+    control_card(x,87,body_right-x,99);
+    disk_ring(x+56,136,38,disk);
+    char ratio[28],available[28];
+    if (disk.measured) {
+      snprintf(ratio,sizeof ratio,"%.1f%%",100.0*disk.occupied/disk.total);
+      snprintf(available,sizeof available,"%.1f%%",100.0*disk.free/disk.total);
+    } else { snprintf(ratio,sizeof ratio,"—"); snprintf(available,sizeof available,"—"); }
+    snprintf(summary,sizeof summary,"%s  ·  %s",disk_value(disk.used),ratio);
+    disk_metric(x+105,96,split-x-124,25,T_io_used,summary);
+    snprintf(summary,sizeof summary,"%s  ·  %s",disk_value(disk.available),available);
+    disk_metric(x+105,121,split-x-124,25,T_io_avail,summary);
+    disk_metric(x+105,146,split-x-124,25,T_io_size,disk.size);
+    rect(split,102,1,69,LINE);
+    row_label_pixels(split+15,98,body_right-split-28,24,tr(T_io_fs),INK,14,false);
+    snprintf(summary,sizeof summary,"%s · %s",disk_value(disk.kind),disk_value(disk.mode));
+    row_label_pixels(split+15,121,body_right-split-28,22,summary,DIM,13,false);
+    row_label_pixels(split+15,145,body_right-split-28,19,tr(T_storage_health),INK,13,false);
+    row_label_pixels(split+15,163,body_right-split-28,17,tr(T_monitor_no_reading),DIM,12,false);
+
+    int width=(body_right-x-12)/2, right_card=x+width+12;
+    const char *propagation=v.mount_mode ? disk_mount_propagation(v.mount_mode->limits[2]) : NULL;
+    const char *filesystem=v.mount_mode ? disk_access_mode(v.mount_mode->limits[1]) : NULL;
+    struct DiskField { unsigned title; const char *value; };
+    const struct DiskField properties[]={
+      {T_io_mount,v.group->label},{T_io_device,disk.device},{T_io_fs,disk.kind},
+      {T_io_access,disk.mode},{T_io_disk_mount_options,disk.options},{T_io_mount_propagation,propagation},
+    };
+    struct DiskField performance[]={
+      {T_io_size,disk.size},{T_io_used,disk.used},{T_io_avail,disk.available},
+      {T_io_read,disk.read},{T_io_write,disk.write},{T_io_filesystem_access,filesystem},
+      {T_io_bytes_free,NULL},{T_io_bytes_restricted,NULL},{T_io_inode_total,NULL},{T_io_inode_used,NULL},{T_io_inode_available,NULL},
+      {T_io_disk_busy,NULL},{T_io_read_latency,NULL},{T_io_write_latency,NULL},{T_io_queue_depth,NULL},{T_io_in_flight,NULL},{T_io_operations,NULL},
+    };
+    for (int i=0;i<5;++i) if (v.capacity) performance[6+i].value=v.capacity->limits[i];
+    for (int i=0;i<6;++i) if (v.disk_fields) performance[11+i].value=v.group->limits[i];
+    control_card(x,197,width,h-211);
+    control_card(right_card,197,width,h-211);
+    row_label_pixels(x+12,200,width-24,27,tr(T_io_disk_mount_properties),INK,15,false);
+    row_label_pixels(right_card+12,200,width-24,27,tr(T_io_disk_capacity_performance),INK,15,false);
+    for (int i=0;i<v.visible && i+io_top<v.count;++i) {
+      int index=i+io_top, y=list_view_row(list,i).y;
+      if (index<(int)(sizeof properties/sizeof *properties))
+        disk_metric(x+12,y,width-24,list.row_height,properties[index].title,properties[index].value);
+      disk_metric(right_card+12,y,width-24,list.row_height,performance[index].title,performance[index].value);
+    }
+  }
+  scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,right+15,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
+}
 static void draw_io(int x, int right, int h) {
   struct IoPageLayout v = io_layout(h);
   struct ListView list = io_list(right,h,v.height,v.actions);
+  if (page==DISKS) { draw_disks(x,right,h,v,list); return; }
+  if (page==NETWORK) { draw_network_monitor(x,right,h,v,list); return; }
   int row_right = x+list.area.w;
-  const bool health = health_page(), health_button = page == DISKS && !*io_detail;
-  const bool network_button = page == NETWORK && !*io_detail;
+  const bool health = health_page(), health_button = !limited_local_sources && page == DISKS && !*io_detail;
+  const bool network_button = !limited_local_sources && page == NETWORK && !*io_detail;
   unsigned title = page == STORAGE ? T_storage_health :
                    page == BLOCK_DEVICES ? T_block_devices : page_labels[page];
   unsigned subtitle = *io_detail ? T_card_details : page == STORAGE || page == BLOCK_DEVICES ? T_storage_devices :
@@ -2399,31 +2850,44 @@ static void tap_io(int x, int y, int right, int h) {
       return;
     }
   }
-  if (page == NETWORK && !*io_detail && control_contains(neighbors_button(right),x,y)) {
+  if (!limited_local_sources && page == NETWORK && !*io_detail && control_contains(neighbors_button(right),x,y)) {
     open_neighbors();
     return;
   }
-  if (page == NETWORK && !*io_detail && control_contains(connections_button(right),x,y)) {
+  if (!limited_local_sources && page == NETWORK && !*io_detail && control_contains(connections_button(right),x,y)) {
     open_connections();
     return;
   }
-  if (page == DISKS && !*io_detail && control_contains(top_io_button(right),x,y)) {
+  if (page==NETWORK) {
+    if (control_contains(monitor_net_toolbar(right,true),x,y)) { linux_open_network_diagnostics(); return; }
+    if (control_contains(monitor_net_toolbar(right,false),x,y)) { start(false); return; }
+  }
+  if (!limited_local_sources && page == DISKS && !*io_detail && control_contains(top_io_button(right),x,y)) {
     open_top_io();
     return;
   }
-  if (page == DISKS && !*io_detail && control_contains(storage_button(right),x,y)) {
+  if (!limited_local_sources && page == DISKS && !*io_detail && control_contains(storage_button(right),x,y)) {
     open_storage();
     return;
   }
-  if (page == DISKS && !*io_detail && control_contains(block_devices_button(right),x,y)) {
+  if (!limited_local_sources && page == DISKS && !*io_detail && control_contains(block_devices_button(right),x,y)) {
     open_block_devices();
     return;
   }
   struct IoPageLayout v = io_layout(h);
   if (control_contains(control_detail_back(CONTENT_X),x,y) && io_back()) return;
+  if (page==DISKS) {
+    if (control_contains(disk_toolbar(right,2),x,y)) { start(false); return; }
+    if (v.group && control_contains(disk_toolbar(right,1),x,y) && !limited_local_sources) {
+      open_storage(); return;
+    }
+    if (v.actions && control_contains(disk_toolbar(right,0),x,y)) {
+      files_confirm_unmount(v.group->unit,v.group->label); return;
+    }
+  }
   if (v.actions) {
     for (int action = 0; action < 2; ++action) {
-      if (!control_contains(io_mount_button(action != 0),x,y)) continue;
+      if (!control_contains(disk_files_action(right,action != 0),x,y)) continue;
       io_analyze_selected = action != 0;
       files_open_mount(v.group->unit,io_analyze_selected);
       return;
@@ -2455,7 +2919,7 @@ static void open_process_target(struct ProcessTarget target) {
   if (querying) process_target = target;
 }
 bool monitor_open_process_gpu(unsigned pid,uint64_t start_ticks) {
-  if (!pid || (form && saving)) return false;
+  if (!local_page_enabled(PROCESSES) || !pid || (form && saving)) return false;
   if (form) forget_form();
   monitor_end_search();
   snprintf(selected,sizeof selected,"local");
@@ -3255,12 +3719,11 @@ static void tap_services(int x,int y,int right,int h) {
     }
 }
 
-#include "monitor-memory.inc"
 static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   if (pane == MONITOR_SOURCES_PANE) {
     struct ListView list = source_list(h);
     return scroll_bar((struct ControlRect){SIDE_W-22,list.area.y,20,list.area.h},
-                      (size_t)(nsrc+LOCAL_PAGES),(size_t)list.rows,(size_t)top_source);
+                      (size_t)(nsrc+local_page_count()),(size_t)list.rows,(size_t)top_source);
   }
   int right = w-15;
   if (page == PROCESSES) return process_view_bar(CONTENT_X,right,h);
@@ -3287,7 +3750,7 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
     first = (size_t)offset;
   } else {
     list = reading_list(right,h);
-    count = showing_detail ? 0 : (size_t)reading_count();
+    count = showing_detail ? 0 : (size_t)(page==DEVICE && !remote_source() ? device_row_count() : reading_count());
     first = (size_t)offset;
   }
   return scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
@@ -3402,24 +3865,28 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
     irq_mode(key == KEY_F6 ? (irq_soft ? IRQ_HARD : IRQ_SOFT) : (irq_sample ? IRQ_TOTAL : IRQ_RATE));
     return true;
   }
-  if (page == DISKS && !*io_detail && key == KEY_F6) {
+  if (!limited_local_sources && page == DISKS && !*io_detail && key == KEY_F6) {
     open_storage();
     return true;
   }
-  if (page == DISKS && !*io_detail && key == KEY_F7) {
+  if (!limited_local_sources && page == DISKS && !*io_detail && key == KEY_F7) {
     open_top_io();
     return true;
   }
-  if (page == DISKS && !*io_detail && key == KEY_F8) {
+  if (!limited_local_sources && page == DISKS && !*io_detail && key == KEY_F8) {
     open_block_devices();
     return true;
   }
-  if (page == NETWORK && !*io_detail && key == KEY_F6) {
+  if (!limited_local_sources && page == NETWORK && !*io_detail && key == KEY_F6) {
     open_connections();
     return true;
   }
-  if (page == NETWORK && !*io_detail && key == KEY_F7) {
+  if (!limited_local_sources && page == NETWORK && !*io_detail && key == KEY_F7) {
     open_neighbors();
+    return true;
+  }
+  if (page==NETWORK && key==KEY_F8) {
+    linux_open_network_diagnostics();
     return true;
   }
   if (page == LOCAL_ACCOUNTS) {
@@ -3485,7 +3952,7 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
     desktop_invalidate();
     return true;
   }
-  if (health_page() && !*io_detail &&
+  if ((health_page() || page==NETWORK) && !*io_detail &&
       (key == KEY_UP || key == KEY_DOWN || key == KEY_ENTER || key == KEY_KP_ENTER)) {
     struct IoPageLayout layout = io_layout(h);
     if (!layout.count) return true;
@@ -3555,7 +4022,7 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
                 page == PROCESSES ? process_view_back() : showing_detail;
     if (back) showing_detail = false;
     else window_close(WIN_MONITOR);
-  } else if (page == MEMORY && key == KEY_F6) {
+  } else if (!limited_local_sources && page == MEMORY && key == KEY_F6) {
     page = SWAP;
     start(false);
   } else if (page == SWAP && !showing_detail && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
@@ -3592,7 +4059,7 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
 }
 
 static struct ControlRect add_source_button(int h) {
-  return (struct ControlRect){7,h-43,40,36};
+  return (struct ControlRect){11,h-45,SIDE_W-22,34};
 }
 static struct ControlRect remote_view_button(enum RemotePage view,int right) {
   int columns = remote_columns(right);
@@ -3613,27 +4080,33 @@ void monitor_draw(int w, int h) {
   }
   rect(0, 0, SIDE_W, h, NAV);
   rect(SIDE_W - 1, 0, 1, h, LINE);
-  label(14, 16, tr(T_monitor_sources), DIM, 1, SIDE_W - 8);
+  row_label_pixels(14,9,SIDE_W-26,28,tr(T_monitor_sources),DIM,13,false);
   struct ListView sources_list = source_list(h);
   int visible = sources_list.rows;
-  int source_count = nsrc + LOCAL_PAGES;
+  int locals = local_page_count(), source_count = nsrc + locals;
   top_source = (int)scroll_step((size_t)top_source,scroll_last((size_t)source_count,(size_t)visible),0);
   for (int i = top_source; i < source_count && i < top_source + visible; i++) {
     struct ControlRect row = list_view_row(sources_list,i-top_source);
     int y = row.y;
-    const char *source = i < LOCAL_PAGES ? "local" : sources[i - LOCAL_PAGES];
+    int local = (int)local_page_at(i);
+    const char *source = i < locals ? "local" : sources[i - locals];
     int active_page = disk_subpage() ? DISKS : connection_page() ? NETWORK : page == SWAP ? MEMORY : (int)page;
-    bool active = !strcmp(selected,source) && (i >= LOCAL_PAGES || active_page == i);
-    list_view_row_draw(row,active,false);
-    linux_icon(i < LOCAL_PAGES ? page_icons[i] : IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
-    label(42, y + 7,
-          i < LOCAL_PAGES ? tr(page_labels[i]) : source, INK,
-          1,row.x+row.w-4);
+    bool active = !strcmp(selected,source) && (i >= locals || active_page == local);
+    if (active) rounded(row.x,y+1,row.w,row.h-2,8,TINT);
+    linux_icon(i < locals ? page_icons[local] : IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
+    row_label_pixels(39,y,row.x+row.w-39-(active ? 19 : 3),row.h,
+                     i < locals ? tr(page_labels[local]) : source,INK,14,false);
+    if (active) linux_icon(IC_CHECK,row.x+row.w-17,y+10,13,ACCENT,0);
   }
   scroll_bar_draw(monitor_bar(MONITOR_SOURCES_PANE,w,h),
                   &monitor_scroll_input[MONITOR_SOURCES_PANE]);
-  if (page != PROCESSES || !process_view_confirming())
-    control_icon_action(add_source_button(h),IC_ADD,T_monitor_add,false);
+  rect(0,h-54,SIDE_W-1,1,LINE);
+  if (page != PROCESSES || !process_view_confirming()) {
+    struct ControlRect r=add_source_button(h);
+    control_face(r.x,r.y,r.w,r.h,false);
+    linux_icon(IC_ADD,r.x+9,r.y+8,18,INK,0);
+    row_label_pixels(r.x+32,r.y,r.w-39,r.h,tr(T_monitor_add_source),INK,13,false);
+  }
   int x = CONTENT_X, right = w-15;
   if (page == PROCESSES) {
     process_view_draw(x,right,h,querying,
@@ -3649,6 +4122,11 @@ void monitor_draw(int w, int h) {
   if (page == MEMORY && !remote_source()) { draw_memory_monitor(x,right,h); return; }
   if (page == SERVICES) { draw_services(x,right,h); return; }
   if (searchable_log()) { draw_searchable_log(x,right,h); return; }
+  if (page == DEVICE && !remote_source()) {
+    device_summary(x,right,h);
+    scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,w,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
+    return;
+  }
   if (showing_detail) {
     draw_detail(x, right, h);
     if (querying) linux_activity(w - 42, 16, ACCENT);
@@ -3656,16 +4134,15 @@ void monitor_draw(int w, int h) {
   }
   bool local = !remote_source();
   int item_y = list_y(right);
-  label(x, 14, local ? tr(page == BOOT ? T_boot_monitor : page_labels[page]) : selected, INK, 2,
-        right-45);
+  label(x, 14, local ? tr(page == BOOT ? T_boot_monitor : page_labels[page]) : selected, INK, 2,right-45);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (local && page == BOOT) draw_boot_comparison(x,right);
   else if (local) {
-    int cell = (right - x - 16) / 3;
+    int keys[3], n = visible_charts(keys), cell = chart_width(right-x,n);
     float scale = resource_chart_keys() ? pressure_scale() : 100;
-    for (int k = 0; k < 3; k++)
-      chart(x + k * (cell + 8), 54, cell, k, (k || page == PRESSURE) ? scale : 100);
+    for (int i=0; i<n; ++i)
+      chart(x+i*(cell+8),54,cell,keys[i],(keys[i] || page == PRESSURE) ? scale : 100);
     if (page == PRESSURE) label(x,168,tr(T_pressure_periods),DIM,1,right);
   } else if (!local) {
     for (enum RemotePage view = 0; view < REMOTE_PAGES; ++view)
@@ -3847,11 +4324,12 @@ bool monitor_tap(int x, int y, int w, int h) {
       error[0] = 0;
     } else {
       int row = list_view_hit(source_list(h),x,y), n = top_source+row;
-      if (row >= 0 && n < nsrc+LOCAL_PAGES) {
-        if (n == LOCAL_ACCOUNTS) { monitor_open_local_accounts(); return false; }
+      int locals = local_page_count();
+      if (row >= 0 && n < nsrc+locals) {
+        if (local_page_at(n) == LOCAL_ACCOUNTS) { monitor_open_local_accounts(); return false; }
         monitor_end_search();
-        page = n < LOCAL_PAGES ? (enum LocalPage)n : DEVICE;
-        snprintf(selected, sizeof selected, "%s", n < LOCAL_PAGES ? "local" : sources[n - LOCAL_PAGES]);
+        page = n < locals ? local_page_at(n) : DEVICE;
+        snprintf(selected, sizeof selected, "%s", n < locals ? "local" : sources[n - locals]);
         remote_page = REMOTE_SENSORS;
         showing_detail = false;
         scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
@@ -3859,7 +4337,7 @@ bool monitor_tap(int x, int y, int w, int h) {
       }
     }
   } else if (page == PROCESSES) {
-    if (y < 46 && x > w - 65) {
+    if (process_view_refresh_hit(x,y,w-15)) {
       if (!process_view_reload_resources()) start(false);
     }
     else process_view_tap(x, y, SIDE_W + 16, w - 15, h);
@@ -3879,7 +4357,7 @@ bool monitor_tap(int x, int y, int w, int h) {
     }
   } else if (page == MEMORY && !remote_source()) {
     if (control_contains(monitor_refresh_button(w-15),x,y)) start(false);
-    else if (control_contains(memory_swap_button(w-15),x,y)) {
+    else if (!limited_local_sources && control_contains(memory_swap_button(w-15),x,y)) {
       page = SWAP;
       start(false);
     }
@@ -3914,10 +4392,15 @@ bool monitor_tap(int x, int y, int w, int h) {
   } else if (y < 46 && x > w - 65) {
     if (!remote_source() || !querying) start(false);
   }
-  else if (page == DEVICE && !strcmp(selected,"local") &&
-           control_contains(cpu_chart_shortcut(CONTENT_X,54,(w-15-CONTENT_X-16)/3),x,y)) {
-    page = CPU_CORES;
-    start(false);
+  else if (page == DEVICE && !remote_source()) {
+    const enum LocalPage pages[]={CPU_CORES,GPU_DEVICES,MEMORY};
+    int cell=chart_width(w-15-CONTENT_X-2,3);
+    for (int i=0;i<3;++i)
+      if (local_page_enabled(pages[i]) && control_contains(cpu_chart_shortcut(CONTENT_X+i*(cell+8),DEVICE_CARD_Y,cell),x,y)) {
+        page=pages[i];
+        start(false);
+        break;
+      }
   }
   else if (remote_source()) {
     for (enum RemotePage view = 0; view < REMOTE_PAGES; ++view)

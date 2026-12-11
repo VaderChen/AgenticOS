@@ -10,7 +10,9 @@ import tempfile
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "control"))
+base = Path(__file__).resolve().parent
+polystrata = (base / "polystrata").is_dir()
+sys.path.insert(0, str(base / ("polystrata" if polystrata else "control")))
 from serve import lifeline, server
 
 launcher = "/usr/local/libexec/agenticos-local-ai-server"
@@ -80,7 +82,8 @@ def make_handler(service):
                 with service._turn(cancel):
                     if service.engine.alive():
                         service.engine.unload()
-                    service._clear_prompt_caches()
+                    if not polystrata:
+                        service._clear_prompt_caches()
                     with llama_socket(cancel) as path, contextlib.closing(UnixHTTP(path, 1800)) as client:
                         client.request("POST", self.path, body, {
                             "Content-Type": self.headers.get("Content-Type", "application/json"),

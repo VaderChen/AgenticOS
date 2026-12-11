@@ -1581,6 +1581,11 @@ void terminal_scroll_tick(uint64_t now) {
     }
 }
 
+bool terminal_application_keypad(void) {
+  struct Terminal *tty = terminal_current(false);
+  return tty && tty->application_keypad;
+}
+
 void terminal_key(unsigned key, bool shift, bool control, bool alt) {
   struct Terminal *tty = terminal_current(false);
   if (!tty) return;
@@ -1593,7 +1598,15 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
     return;
   }
   if (shift && key == KEY_TAB) { terminal_bytes(false,"\033[Z"); return; }
-  if (tty->application_keypad && key == KEY_KP_ENTER) { terminal_bytes(false,"\033OM"); return; }
+  char pad = keypad_character(key);
+  if (tty->application_keypad && (pad || key == KEY_KP_ENTER)) {
+    const char *keys = "0123456789.*+-/,=";
+    const char *codes = "pqrstuvwxynjkmolX";
+    char sequence[] = "\033OM";
+    if (pad) sequence[2] = codes[strchr(keys,pad)-keys];
+    terminal_bytes(false,sequence);
+    return;
+  }
   static const char *const cursor_keys[] = {
     [KEY_UP-KEY_HOME]="\033OA", [KEY_DOWN-KEY_HOME]="\033OB", [KEY_RIGHT-KEY_HOME]="\033OC",
     [KEY_LEFT-KEY_HOME]="\033OD", [KEY_HOME-KEY_HOME]="\033OH", [KEY_END-KEY_HOME]="\033OF"
@@ -1618,8 +1631,8 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
     terminal_bytes(false, sequences[key]);
     return;
   }
-  if (key < sizeof lower - 1 && lower[key]) {
-    char c = (shift ? upper : lower)[key];
+  if (pad || (key < sizeof lower - 1 && lower[key])) {
+    char c = pad ? pad : (shift ? upper : lower)[key];
     if (control) {
       if ((c >= '@' && c <= '_') || (c >= 'a' && c <= 'z')) c &= 31;
       else if (c == ' ' || c == '2') c = 0;

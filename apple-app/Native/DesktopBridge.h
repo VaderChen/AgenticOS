@@ -33,13 +33,19 @@ typedef void (*AOSMetalFrameUpdate)(void *context);
 typedef AOSMetalFrames *(*AOSMetalFrameCreate)(void *context, unsigned width, unsigned height, void **owner);
 typedef void (*AOSMetalFrameRelease)(void *owner);
 typedef void (*AOSGuestSurfaceOpen)(void *context, int descriptor, const char *video,
-                                    unsigned width, unsigned height, bool fill);
+                                    unsigned width, unsigned height, bool fill, bool delta, bool share);
+void *aos_wallpaper_mailbox_create(void);
+void aos_wallpaper_mailbox_destroy(void *mailbox);
+uint32_t aos_wallpaper_begin(void *mailbox);
+uint32_t aos_wallpaper_offer(void *mailbox, uint32_t stream, void *buffer);
+void aos_wallpaper_end(void *mailbox, uint32_t stream);
 AOSMetalFrames *aos_metal_frames_create(void *first, void *second, void *third,
                                      unsigned width, unsigned height, size_t pitch);
 void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second, void *third);
 void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context);
 void aos_metal_frames_destroy(AOSMetalFrames *frames);
 bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after);
+bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity);
 int aos_metal_frame_acquire(AOSMetalFrames *frames, uint64_t after, uint64_t *sequence);
 void aos_metal_frame_release(AOSMetalFrames *frames, int slot);
 bool aos_metal_frame_is_fifo(AOSMetalFrames *frames, int slot, uint64_t sequence);
@@ -49,6 +55,6 @@ void aos_metal_frame_presented(AOSMetalFrames *frames, int slot, uint64_t sequen
 int aos_metal_run(const char *home, const char *modules, const char *engine, const char *root,
                  const char *profile, int control, int wire, int log, AOSMetalFrames *frames,
                  void *context, AOSMetalFrameCreate create, AOSMetalFrameRelease release,
-                 void *surface_context, AOSGuestSurfaceOpen surface_open);
+                 void *surface_context, AOSGuestSurfaceOpen surface_open, void *wallpaper_mailbox);
 
 #endif

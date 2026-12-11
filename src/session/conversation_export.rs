@@ -194,6 +194,8 @@ struct Entry<'a> {
     id: &'a str,
     title: &'a str,
     message_count: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<&'a BranchOrigin>,
 }
@@ -203,6 +205,7 @@ fn summary(thread: &Thread) -> Entry<'_> {
         id: &thread.id,
         title: &thread.title,
         message_count: messages(thread).count(),
+        archived: thread.archived,
         origin: thread.origin.as_ref(),
     }
 }
@@ -233,6 +236,8 @@ fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool, include_i
             id: &'a str,
             title: &'a str,
             messages: Vec<&'a Message>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            archived: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             origin: Option<&'a BranchOrigin>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +247,7 @@ fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool, include_i
             id: &thread.id,
             title: &thread.title,
             messages: messages(thread).collect(),
+            archived: thread.archived,
             origin: thread.origin.as_ref(),
             incomplete_reply: include_incomplete.then(|| thread.incomplete_reply()).flatten(),
         };

@@ -36,6 +36,14 @@ fn remember_in(dir: &Path, path: &Path) -> io::Result<()> {
     })
 }
 
+pub(crate) fn latest_name() -> io::Result<String> {
+    let paths = favorites::load(&favorites::config_dir()?.join(DB))?;
+    Ok(paths.into_iter()
+        .filter(|path| path.is_file() && path.iter().all(|part| super::show_name(part, true)))
+        .find_map(|path| path.file_name().map(label))
+        .unwrap_or_default())
+}
+
 pub(super) fn list(out: &mut impl Write, ui: bool, hide_dotfiles: bool) -> io::Result<()> {
     for path in favorites::load(&favorites::config_dir()?.join(DB))? {
         let Some(name) = path.file_name() else {

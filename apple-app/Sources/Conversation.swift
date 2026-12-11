@@ -20,7 +20,6 @@ final class Conversation {
     var error: String?
 
     private let directory: URL
-    private let inferenceID = UUID()
     private let client = ResponsesClient()
 
     init(directory: URL) {
@@ -65,7 +64,7 @@ final class Conversation {
                 display.cancel()
                 producer.finish()
             }
-            let reply = try await LocalInference.shared.reply(to: prompt, history: entries, conversation: inferenceID,
+            let reply = try await LocalInference.shared.reply(to: prompt, history: entries, conversation: directory,
                                                               model: model, file: file) { producer.yield($0) }
             return [TranscriptEntry(kind: .user, text: prompt), TranscriptEntry(kind: .assistant, text: reply)]
         }

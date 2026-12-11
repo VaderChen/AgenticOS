@@ -1,4 +1,5 @@
 #pragma once
+#include "../kernel/input.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,5 +15,5 @@ void input_paste_line(const char *text, void (*character)(char));
 static inline char text_key(unsigned key, bool shift) {
     static const char plain[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'\x60\0\\zxcvbnm,./\0*\0 ";
     static const char upper[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
-    return key < sizeof plain-1 ? (shift ? upper : plain)[key] : 0;
+    return key < sizeof plain-1 ? (shift ? upper : plain)[key] : keypad_character(key);
 }

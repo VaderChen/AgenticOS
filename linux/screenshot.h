@@ -11,6 +11,7 @@ struct CaptureImage linux_capture_panel_region(struct Region physical, struct Re
 
 bool screenshot_selecting(void);
 bool screenshot_pending(void);
+bool screenshot_recording_active(void);
 void screenshot_cancel(void);
 void screenshot_draw_overlay(int width);
 struct ControlRect;

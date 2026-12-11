@@ -180,19 +180,38 @@ def host_dns():
         resolver.res_9_ndestroy(state)
 
 
+def routing_table(kind):
+    sysctl = ctypes.CDLL(None).sysctl
+    mib = (ctypes.c_int * 6)(4, getattr(socket, "AF_ROUTE", 17), 0, 0, kind, 0)
+    size = ctypes.c_size_t()
+    if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) or not 0 < size.value <= 1024 * 1024:
+        return b""
+    buffer = ctypes.create_string_buffer(size.value)
+    if sysctl(mib, len(mib), buffer, ctypes.byref(size), None, 0):
+        return b""
+    return buffer.raw[:size.value]
+
+
+def interface_counters():
+    # NET_RT_IFLIST2 提供 if_msghdr2 及 64 位元 if_data64，避免高流量時位元組計數繞回。
+    data = routing_table(6)
+    offset = 0
+    while offset + 4 <= len(data):
+        length, version, kind = struct.unpack_from("=HBB", data, offset)
+        if length < 4 or offset + length > len(data):
+            break
+        if version == 5 and kind == 0x12 and length >= 144:
+            index, = struct.unpack_from("=H", data, offset + 12)
+            tx_drops, = struct.unpack_from("=i", data, offset + 24)
+            yield index, tx_drops, struct.unpack_from("=11Q", data, offset + 56)
+        offset += length
+
+
 def host_gateways(index):
     if not index:
         return {}
-    sysctl = ctypes.CDLL(None).sysctl
     # Darwin NET_RT_DUMP 回傳 92-byte rt_msghdr，後面是按 4 bytes 對齊的 sockaddr。
-    mib = (ctypes.c_int * 6)(4, getattr(socket, "AF_ROUTE", 17), 0, 0, 1, 0)
-    size = ctypes.c_size_t()
-    if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) or not 0 < size.value <= 1024 * 1024:
-        return {}
-    buffer = ctypes.create_string_buffer(size.value)
-    if sysctl(mib, len(mib), buffer, ctypes.byref(size), None, 0):
-        return {}
-    data = buffer.raw[:size.value]
+    data = routing_table(1)
     result = {}
     offset = 0
     while offset + 92 <= len(data):
@@ -282,6 +301,27 @@ class LinuxNetwork:
         return ((1, "lo", 772, 0x49, loopback), (2, "eth0", 1, 0x11043 if self.wired else 0x1003, self.wired))
 
     def node(self, path):
+        if path == "/proc/net/dev":
+            self.refresh()
+            rows = []
+            try:
+                loopback = socket.if_nametoindex("lo0")
+            except OSError:
+                loopback = None
+            for index, tx_drops, values in interface_counters():
+                if index == loopback:
+                    guest_name = "lo"
+                elif index == self.host_index:
+                    guest_name = "eth0"
+                else:
+                    continue
+                rx, rx_errors, tx, tx_errors, collisions, rx_bytes, tx_bytes, multicast, _, dropped, _ = values
+                rows.append(f"{guest_name}: {rx_bytes} {rx} {rx_errors} {dropped} 0 0 0 {multicast} "
+                            f"{tx_bytes} {tx} {tx_errors} {tx_drops} 0 {collisions} 0 0")
+            if not rows:
+                return None
+            return ("Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast "
+                    "|bytes packets errs drop fifo colls carrier compressed\n" + "\n".join(rows) + "\n").encode()
         if path == "/etc/resolv.conf":
             now = time.monotonic()
             if now >= self.dns_at:
@@ -529,9 +569,9 @@ class LinuxNetwork:
             self.guest.put(pointer + 16, "<i", index if operation == 0x8933 else 1500 if index == 2 else 65536)
         return 0
 
-    def vectors(self, pointer):
+    def vectors(self, pointer, *, receiving=False):
         name, _, iov, count, control, ancillary, _ = self.guest.get(pointer, "<QI4xQQQQi4x")
-        if count > 1024 or control and ancillary:
+        if count > 1024 or (not receiving and control and ancillary):
             raise OSError(errno.ENOTSUP, "socket message ancillary data")
         vectors = []
         size = MAX_IO
@@ -554,7 +594,10 @@ class LinuxNetwork:
         endpoint = self.guest.descriptor(fd).device
         if isinstance(endpoint, VenusSocket):
             return endpoint.receive_handle(self.guest, pointer, self.file_type)
-        name, vectors = self.vectors(pointer)
+        # recvmsg 的控制區是可用容量，即使發送端沒有附描述符也可以提供。
+        # 通用 socket 的宿主描述符不屬於客體描述符表；接收時關閉並回報 MSG_CTRUNC。
+        cloexec = flags & 0x40000000  # Linux MSG_CMSG_CLOEXEC
+        name, vectors = self.vectors(pointer, receiving=True)
         file = self.guest.descriptor(fd)
         try:
             if isinstance(file.device, RouteSocket):
@@ -569,7 +612,7 @@ class LinuxNetwork:
                 # 若輸出與 msghdr 重疊，沿用先寫回標頭、再寫入資料的順序。
                 direct = not name and all(buffer + count <= pointer or buffer >= pointer + 56
                                           for buffer, count in vectors)
-                received, data, sender, message_flags = self.receive_buffers(fd, vectors, flags, direct)
+                received, data, sender, message_flags = self.receive_buffers(fd, vectors, flags & ~cloexec, direct)
                 returned_size = received
         except SocketWait:
             raise SocketWait(fd, file, select.POLLIN, lambda: self.recvmsg(fd, pointer, flags))
@@ -577,7 +620,7 @@ class LinuxNetwork:
             self.write_address(name, pointer + 8, file.device.family, sender)
         elif not name:
             self.guest.put(pointer + 8, "<I", 0)
-        self.guest.put(pointer + 40, "<Qi", 0, message_flags)
+        self.guest.put(pointer + 40, "<Qi", 0, message_flags | cloexec)
         if data is not None:
             offset = 0
             for buffer, count in vectors:
@@ -646,15 +689,25 @@ class LinuxNetwork:
         size = sum(count for _, count in vectors)
         limit = size if direct and hasattr(socket.socket, "recvmsg_into") else 0
         host_flags = socket.MSG_PEEK if flags & 2 else 0
+        # Darwin 即使控制區為空也可能配置 SCM_RIGHTS 描述符。接住本機 socket
+        # 的控制訊息才能釋放它們；IP socket 沿用原本的資料路徑。
+        control_size = 65536 if file.device.family == 1 else 0
         try:
             with borrow_guest_buffers(self.guest.uc, vectors, limit, UC_PROT_WRITE) as views, host_socket(file) as sock:
                 if views:
-                    received, _, returned, sender = sock.recvmsg_into(views, 0, host_flags)
+                    received, controls, returned, sender = sock.recvmsg_into(views, control_size, host_flags)
                     data = None
                 else:
-                    data, _, returned, sender = sock.recvmsg(size, 0, host_flags)
+                    data, controls, returned, sender = sock.recvmsg(size, control_size, host_flags)
                     received = len(data)
-            return received, data, sender, 0x20 if returned & socket.MSG_TRUNC else 0
+            for level, kind, payload in controls:
+                if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                    for (descriptor,) in struct.iter_unpack("=i", payload[:len(payload) // 4 * 4]):
+                        os.close(descriptor)
+            message_flags = 0x20 if returned & socket.MSG_TRUNC else 0
+            if controls or returned & socket.MSG_CTRUNC:
+                message_flags |= 0x08
+            return received, data, sender, message_flags
         except BlockingIOError:
             if file.device.nonblocking or flags & 0x40:
                 raise

@@ -183,10 +183,16 @@ impl RequestFailure {
     }
 }
 
+const CLIPBOARD_TEXT_LIMIT: usize = 16 * 1024;
+
 fn start_desktop_request(action: u8, bytes: &[u8]) -> Result<UnixStream, RequestFailure> {
     if action == b'P' {
         if bytes.len() > PLAN_CONTROL_REQUEST_MAX {
             return Err(RequestFailure::Before(4, "計畫要求過長".into()));
+        }
+    } else if action == b'X' {
+        if bytes.len() > CLIPBOARD_TEXT_LIMIT + 1 {
+            return Err(RequestFailure::Before(4, "剪貼簿文字上限為 16 KiB".into()));
         }
     } else if action == b'y' {
         if bytes.len() > super::terminal_layout::LIMIT {
@@ -1094,6 +1100,81 @@ pub(super) fn reply_queue(args: &[String]) -> anyhow::Result<()> {
         "s" if json => println!("{}", serde_json::json!({"thread_id":thread,"run_id":run,"state":state})),
         "s" => println!("{message}\t{run}"),
         "t" => bail!("指定回覆已完成或已有更新的嘗試"),
+        "b" => bail!("桌面正在處理其他工作"),
+        "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => bail!("{unconfirmed}"),
+    }
+    Ok(())
+}
+
+pub(super) fn clipboard_text(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --clipboard-text get\n      指令 | agenticos --clipboard-text set";
+    let [action] = args else { bail!("{USAGE}"); };
+    let mut request = Vec::new();
+    match action.as_str() {
+        "--help" | "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        "get" => request.push(b'r'),
+        "set" => {
+            request.push(b'w');
+            io::stdin().take((CLIPBOARD_TEXT_LIMIT + 1) as u64).read_to_end(&mut request)?;
+            let text = &request[1..];
+            ensure!(text.len() <= CLIPBOARD_TEXT_LIMIT, "剪貼簿文字上限為 16 KiB");
+            ensure!(!text.is_empty(), "請從標準輸入提供文字");
+            ensure!(!text.contains(&0), "剪貼簿文字不可包含 NUL 字元");
+            std::str::from_utf8(text).context("剪貼簿文字須為有效的 UTF-8")?;
+        }
+        _ => bail!("{USAGE}"),
+    }
+    let channel = desktop_channel(b'X', &request).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut result = Vec::new();
+    channel.take((CLIPBOARD_TEXT_LIMIT + 2) as u64).read_to_end(&mut result)?;
+    match result.as_slice() {
+        [0, text @ ..] if action == "get" && !text.is_empty() && text.len() <= CLIPBOARD_TEXT_LIMIT => {
+            std::str::from_utf8(text).context("桌面回傳的剪貼簿文字格式有誤")?;
+            io::stdout().lock().write_all(text)?;
+        }
+        [0] if action == "set" => {}
+        [b't'] if action == "get" => bail!("剪貼簿沒有可貼上的文字"),
+        [b't'] => bail!("無法複製提供的文字"),
+        [4] => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => bail!("未收到有效的剪貼簿回覆"),
+    }
+    Ok(())
+}
+
+pub(super) fn conversation_archive(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法 agenticos --conversation-archive archive|restore 對話識別碼 [--json]";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest, true),
+        _ => (args, false),
+    };
+    let [action, id] = args else { bail!("{USAGE}"); };
+    let archived = match action.as_str() {
+        "archive" => true,
+        "restore" => false,
+        _ => bail!("{USAGE}"),
+    };
+    ensure!(agenticos::session::valid_conversation_id(id), "對話識別碼無效");
+    let command = if archived { "archive-thread" } else { "restore-thread" };
+    let channel = desktop_channel(b'P', format!("{command}\t{id}").as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let unconfirmed = "服務尚未確認要求，請用 --conversation-search --archived 查詢";
+    let mut reply = String::new();
+    channel.take(16).read_to_string(&mut reply).context(unconfirmed)?;
+    match reply.as_str() {
+        "s" if json => println!("{}", serde_json::json!({"thread_id":id,"archived":archived})),
+        "s" => println!("{}\t{id}", if archived { "已封存對話" } else { "已還原對話" }),
+        "t" => bail!("找不到對話"),
+        "e" => bail!("無法儲存對話設定"),
         "b" => bail!("桌面正在處理其他工作"),
         "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
         _ => bail!("{unconfirmed}"),
@@ -2421,7 +2502,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     let line = text.strip_suffix('\n').context("畫面狀態回覆未完整")?;
     let fields: Vec<_> = line.split('\t').collect();
     let (metadata, work) = match fields.as_slice() {
-        ["v4", .., regions, pixels, requests, input, output] => {
+        ["v4" | "v5", .., regions, pixels, requests, input, output] => {
             let work = DisplayFrameWork {
                 updated_regions: regions.parse()?,
                 updated_pixels: pixels.parse()?,
@@ -2436,7 +2517,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     let (fields, flags, refresh, submit) = match metadata {
         ["v1", fields @ ..] => (fields, None, 0, None),
         ["v2", fields @ .., flags] => (fields, Some(flags.parse::<u8>()?), 0, None),
-        ["v3" | "v4", fields @ .., flags, refresh, submit] => {
+        ["v3" | "v4" | "v5", fields @ .., flags, refresh, submit] => {
             let submit = if *submit == "-" { None } else { Some(submit.parse::<u64>()?) };
             (fields, Some(flags.parse::<u8>()?), refresh.parse::<u64>()?, submit)
         }
@@ -2451,15 +2532,22 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
         && matches!(*frame, "vulkan" | "software" | "none") && matches!(*awake, "0" | "1")
         && !device.chars().any(char::is_control) && !driver.chars().any(char::is_control),
         "畫面狀態回覆無效");
+    let kms = flags.is_some_and(|flags| flags & 8 != 0);
     ensure!(
-        flags.is_none_or(|flags| flags <= 7 && (*frame != "none" || flags == 0)),
+        flags.is_none_or(|flags| flags <= 7 && (*frame != "none" || flags == 0)
+            || flags == 8 && *frame == "vulkan" && metadata.first() == Some(&"v5")),
         "畫面合成詳細狀態無效"
     );
     ensure!(*frame != "none" || submit.is_none(), "畫面合成送出耗時無效");
     if let Some(work) = &work {
+        let valid_transfer = if kms {
+            work.vulkan_requests > 0 && work.vulkan_output_bytes == 0
+        } else {
+            (work.vulkan_requests == 0) == (work.vulkan_output_bytes == 0)
+        };
         ensure!(
             (*frame != "none" || (work.updated_regions == 0 && work.updated_pixels == 0 && work.vulkan_requests == 0))
-                && (work.vulkan_requests == 0) == (work.vulkan_output_bytes == 0)
+                && valid_transfer
                 && (work.vulkan_requests > 0 || work.vulkan_input_bytes == 0),
             "畫面工作量無效"
         );
@@ -2476,7 +2564,8 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
         desktop_resolution,
         output: DisplayOutput {
             resolution, bits_per_pixel, rotation_degrees, awake: *awake == "1",
-            interface: "fbdev", driver: (!driver.is_empty()).then_some(*driver),
+            interface: if kms { "drm-kms" } else { "fbdev" },
+            driver: (!driver.is_empty()).then_some(*driver),
             nominal_refresh_hz: (refresh != 0).then_some(refresh as f64 / 1000.0),
         },
         composition: Composition {
@@ -2539,6 +2628,12 @@ mod display_status_tests {
         let reply = format!("v4\t{no_frame}\t0\t0\t-\t0\t0\t0\t0\t0\n");
         assert!(parse_display_status(&reply)?.composition.last_frame_work.is_none());
         assert!(parse_display_status(&format!("v4\t{fields}\t0\t60000\t231\t2\t1500\t0\t8192\t3000\n")).is_err());
+        let reply = format!("v5\t{fields}\t8\t60000\t231\t2\t1500\t1\t8192\t0\n");
+        let direct = parse_display_status(&reply)?;
+        assert_eq!(direct.output.interface, "drm-kms");
+        assert_eq!(direct.composition.last_frame_work.unwrap().vulkan_output_bytes, 0);
+        assert!(parse_display_status(&reply.replace("v5", "v4")).is_err());
+        assert!(parse_display_status(&reply.replace("\t0\n", "\t2048\n")).is_err());
         Ok(())
     }
 }
@@ -2851,7 +2946,7 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::ensure;
     // 救援 USB 可單獨更新程式，舊桌面仍接受原版查詢。
     let mut body = String::new();
-    for request in [b"v4".as_slice(), b"v3", b"v2", b""] {
+    for request in [b"v5".as_slice(), b"v4", b"v3", b"v2", b""] {
         let (reply, response) = display_info_reply(request)?;
         if reply == 4 && !request.is_empty() { continue; }
         ensure!(reply == 0, "目前的桌面未提供顯示資訊");
@@ -2878,7 +2973,7 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
         println!("輸出解析度\t{} × {}\n色彩深度\t{} bpp\n旋轉\t{}°",
             status.output.resolution.width, status.output.resolution.height, status.output.bits_per_pixel,
             status.output.rotation_degrees);
-        println!("螢幕輸出\tfbdev {}", status.output.driver.unwrap_or(""));
+        println!("螢幕輸出\t{} {}", status.output.interface, status.output.driver.unwrap_or(""));
         let refresh = status.output.nominal_refresh_hz.map_or_else(|| "—".into(), |hz| format!("{hz:.3} Hz"));
         println!("標稱更新率\t{refresh}");
         println!("桌面合成器\t{composition}");

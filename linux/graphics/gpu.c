@@ -6,12 +6,17 @@
 #include "pixels.h"
 #include "scene_frag.h"
 #include "scene_vert.h"
+#include "video_comp.h"
+#include "../media/video-frame.h"
+#include "../webview/dma-frame.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #define DEVICE_FUNCTIONS(F)                                                        \
@@ -45,8 +50,9 @@
                                                       CmdSetScissor)               \
                                                       F(CmdBindVertexBuffers) F(   \
                                                           CmdDraw)                 \
-                                                          F(CmdCopyImageToBuffer)  \
-                                                              F(DeviceWaitIdle)
+                                                  F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(GetImageSubresourceLayout) \
+                                                              F(DeviceWaitIdle) \
+  F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdWriteTimestamp) F(GetQueryPoolResults)
 
 struct Buffer {
   VkBuffer handle;
@@ -61,9 +67,14 @@ struct Image {
   VkDeviceMemory memory;
   VkImageView view;
 };
+struct ScanoutImage {
+  struct Image image;
+  unsigned width,height;
+  bool initialized;
+};
 struct ComputeSet {
   VkDescriptorSet handle;
-  VkDescriptorBufferInfo buffers[2];
+  VkDescriptorBufferInfo buffers[3];
 };
 struct ComposeConstants {
   struct FrameSpec frame;
@@ -100,7 +111,7 @@ struct Gpu {
   VkPhysicalDeviceProperties properties;
   VkDevice device;
   VkQueue queue;
-  uint32_t family;
+  uint32_t family, timestamp_bits;
   VkCommandPool pool;
   VkCommandBuffer commands;
   VkFence fence;
@@ -109,13 +120,33 @@ struct Gpu {
   DEVICE_FUNCTIONS(DECLARE)
 #undef DECLARE
   struct Buffer src, dst, tile_dst, device_dst;
+  struct Buffer dma_pixels, video_planes, cuda_planes, video_import;
+  dev_t video_import_dev;
+  ino_t video_import_ino;
+  VkQueryPool video_timestamps;
+  bool video_profile_checked, video_profile;
+  struct Buffer video_effect_inputs;
+  struct GraphicsVideoEffect video_effects[GFX_VIDEO_EFFECT_MAX];
+  struct ComputeSet video_effect_set;
+  VkDescriptorPool video_effect_pool;
+  unsigned video_effect_count, video_effect_outputs;
+  bool video_dma, video_effect_dirty, video_scanout;
+  unsigned dma_count;
+  bool dma_rgba;
+  uint32_t dma_queue;
+  int64_t render_minor;
+  PFN_vkGetMemoryFdPropertiesKHR memory_fd_properties;
+  PFN_vkGetMemoryFdKHR memory_fd;
+  PFN_vkGetPhysicalDeviceImageFormatProperties2 image_format_properties;
+  PFN_vkGetPhysicalDeviceFormatProperties2 format_properties;
+  struct ScanoutImage scanout[GFX_SCANOUT_SLOTS];
   bool tile_dst_unavailable, band_unavailable, device_dst_unavailable;
   struct ReadbackBand band;
   VkDescriptorSetLayout descriptors;
   VkDescriptorPool descriptor_pool;
   struct ComputeSet compose_set;
   VkPipelineLayout compute_layout, scene_layout;
-  VkPipeline compute_pipeline, scene_pipeline;
+  VkPipeline compute_pipeline, scene_pipeline, video_pipeline;
   struct DoublePipeline double_cache[DOUBLE_SLOTS], pending_double;
   const struct DoublePipeline *active_double;
   struct PixelFormat native_format;
@@ -167,16 +198,71 @@ static bool create_commands(struct Gpu *g, VkCommandPool *pool, VkCommandBuffer 
   return true;
 }
 
+static bool has_extension(const VkExtensionProperties *list, uint32_t count, const char *name) {
+  for (uint32_t i = 0; i < count; ++i)
+    if (!strcmp(list[i].extensionName,name)) return true;
+  return false;
+}
+
+static void dma_extensions(struct Gpu *g, VkDeviceCreateInfo *info, const char **names,
+                           PFN_vkEnumerateDeviceExtensionProperties enumerate,
+                           PFN_vkGetPhysicalDeviceProperties2 properties) {
+  const char *required[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+      VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME};
+  uint32_t count = 0;
+  if (!g->image_format_properties || !g->format_properties || !properties || !enumerate ||
+      g->properties.apiVersion < VK_API_VERSION_1_1 ||
+      enumerate(g->physical,NULL,&count,NULL) != VK_SUCCESS || !count || count > 4096) return;
+  VkExtensionProperties *list = calloc(count,sizeof *list);
+  if (!list) return;
+  if (enumerate(g->physical,NULL,&count,list) != VK_SUCCESS) goto done;
+  for (unsigned i = 0; i < sizeof required/sizeof *required; ++i) {
+    if (!has_extension(list,count,required[i])) goto done;
+    names[i] = required[i];
+  }
+  unsigned used = sizeof required/sizeof *required;
+  if (g->properties.apiVersion < VK_API_VERSION_1_2) {
+    if (!has_extension(list,count,VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) goto done;
+    names[used++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
+  }
+  g->render_minor = -1;
+  if (has_extension(list,count,VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)) {
+    VkPhysicalDeviceDrmPropertiesEXT drm = {INFO(PHYSICAL_DEVICE_DRM_PROPERTIES_EXT)};
+    VkPhysicalDeviceProperties2 device = {INFO(PHYSICAL_DEVICE_PROPERTIES_2),.pNext=&drm};
+    properties(g->physical,&device);
+    if (drm.hasRender) g->render_minor = drm.renderMinor;
+  }
+  g->dma_queue = VK_QUEUE_FAMILY_EXTERNAL;
+  if (has_extension(list,count,VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
+    names[used++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+    g->dma_queue = VK_QUEUE_FAMILY_FOREIGN_EXT;
+  }
+  info->enabledExtensionCount = used;
+  info->ppEnabledExtensionNames = names;
+done:
+  free(list);
+}
+
 static bool create_logical_device(struct Gpu *g, PFN_vkCreateDevice CreateDevice,
-                                  PFN_vkGetDeviceProcAddr GetDeviceProcAddr) {
+                                  PFN_vkGetDeviceProcAddr GetDeviceProcAddr,
+                                  PFN_vkEnumerateDeviceExtensionProperties enumerate,
+                                  PFN_vkGetPhysicalDeviceProperties2 properties) {
   float priority = 1;
   VkDeviceQueueCreateInfo qi = {INFO(DEVICE_QUEUE_CREATE_INFO),
                                 .queueFamilyIndex = g->family, .queueCount = 1,
                                 .pQueuePriorities = &priority};
   VkDeviceCreateInfo di = {INFO(DEVICE_CREATE_INFO), .queueCreateInfoCount = 1,
                            .pQueueCreateInfos = &qi};
+  const char *names[5];
+  dma_extensions(g,&di,names,enumerate,properties);
   VkDevice device;
-  CHECK(CreateDevice(g->physical, &di, NULL, &device));
+  VkResult created = CreateDevice(g->physical,&di,NULL,&device);
+  if (created != VK_SUCCESS && di.enabledExtensionCount) {
+    di.enabledExtensionCount = 0;
+    di.ppEnabledExtensionNames = NULL;
+    created = CreateDevice(g->physical,&di,NULL,&device);
+  }
+  CHECK(created);
   g->device = device;
 #define RESOLVE(n)                                                             \
   g->n = (PFN_vk##n)GetDeviceProcAddr(g->device, "vk" #n);                     \
@@ -184,18 +270,55 @@ static bool create_logical_device(struct Gpu *g, PFN_vkCreateDevice CreateDevice
     return false;
   DEVICE_FUNCTIONS(RESOLVE)
 #undef RESOLVE
+  if (di.enabledExtensionCount) {
+    g->memory_fd_properties = (PFN_vkGetMemoryFdPropertiesKHR)GetDeviceProcAddr(device,"vkGetMemoryFdPropertiesKHR");
+    g->memory_fd = (PFN_vkGetMemoryFdKHR)GetDeviceProcAddr(device,"vkGetMemoryFdKHR");
+  }
   g->GetDeviceQueue(g->device, g->family, 0, &g->queue);
   if (!create_commands(g, &g->pool, &g->commands, &g->fence)) return false;
   return compute_setup(g);
 }
-static bool device_open(struct Gpu *g, bool allow_cpu) {
+static bool device_matches_pci(VkPhysicalDevice physical, const char *pci,
+                               PFN_vkEnumerateDeviceExtensionProperties enumerate,
+                               PFN_vkGetPhysicalDeviceProperties2KHR properties) {
+  if (!enumerate || !properties) return false;
+  uint32_t count = 0;
+  if (enumerate(physical, NULL, &count, NULL) != VK_SUCCESS || !count || count > 4096)
+    return false;
+  VkExtensionProperties *extensions = calloc(count, sizeof *extensions);
+  if (!extensions) return false;
+  bool supported = false;
+  if (enumerate(physical, NULL, &count, extensions) == VK_SUCCESS)
+    for (unsigned i = 0; i < count; ++i)
+      if (!strcmp(extensions[i].extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME)) {
+        supported = true;
+        break;
+      }
+  free(extensions);
+  if (!supported) return false;
+  VkPhysicalDevicePCIBusInfoPropertiesEXT address = {INFO(PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT)};
+  VkPhysicalDeviceProperties2 device = {INFO(PHYSICAL_DEVICE_PROPERTIES_2), .pNext = &address};
+  properties(physical, &device);
+  char actual[32];
+  snprintf(actual, sizeof actual, "%04x:%02x:%02x.%x", address.pciDomain, address.pciBus,
+           address.pciDevice, address.pciFunction);
+  return !strcmp(pci, actual);
+}
+
+static bool device_open(struct Gpu *g, bool allow_cpu, const char *pci) {
   if (!driver_open(&g->driver))
     return false;
   VkApplicationInfo app = {INFO(APPLICATION_INFO),
                            .pApplicationName = "AgenticOS",
                            .apiVersion = VK_API_VERSION_1_0};
-  VkInstanceCreateInfo ci = {INFO(INSTANCE_CREATE_INFO),
-                             .pApplicationInfo = &app};
+  PFN_vkEnumerateInstanceVersion version = (PFN_vkEnumerateInstanceVersion)g->driver.resolve(NULL,"vkEnumerateInstanceVersion");
+  uint32_t supported = VK_API_VERSION_1_0;
+  if (version && version(&supported) == VK_SUCCESS && supported >= VK_API_VERSION_1_1)
+    app.apiVersion = supported >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
+  const char *extension = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
+  VkInstanceCreateInfo ci = {INFO(INSTANCE_CREATE_INFO), .pApplicationInfo = &app,
+                             .enabledExtensionCount = pci && app.apiVersion == VK_API_VERSION_1_0 ? 1 : 0,
+                             .ppEnabledExtensionNames = pci ? &extension : NULL};
   CHECK(g->driver.create(&ci, NULL, &g->instance));
 #define INSTANCE(n)                                                            \
   PFN_vk##n n = (PFN_vk##n)g->driver.resolve(g->instance, "vk" #n);            \
@@ -216,11 +339,21 @@ static bool device_open(struct Gpu *g, bool allow_cpu) {
     return false;
   VkPhysicalDevice devices[128];
   CHECK(EnumeratePhysicalDevices(g->instance, &count, devices));
+  PFN_vkEnumerateDeviceExtensionProperties enumerate_extensions = NULL;
+  PFN_vkGetPhysicalDeviceProperties2KHR get_properties = NULL;
+  if (pci || app.apiVersion >= VK_API_VERSION_1_1) {
+    enumerate_extensions = (PFN_vkEnumerateDeviceExtensionProperties)g->driver.resolve(
+        g->instance, "vkEnumerateDeviceExtensionProperties");
+    get_properties = (PFN_vkGetPhysicalDeviceProperties2KHR)g->driver.resolve(
+        g->instance, app.apiVersion >= VK_API_VERSION_1_1 ?
+                     "vkGetPhysicalDeviceProperties2" : "vkGetPhysicalDeviceProperties2KHR");
+  }
   unsigned char ranks[128];
   for (unsigned i = 0; i < count; i++) {
     VkPhysicalDeviceProperties p;
     GetPhysicalDeviceProperties(devices[i], &p);
-    ranks[i] = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 3
+    ranks[i] = pci && !device_matches_pci(devices[i], pci, enumerate_extensions, get_properties) ? 255
+             : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 3
              : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
              : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU    ? 1 : 0;
   }
@@ -257,10 +390,15 @@ static bool device_open(struct Gpu *g, bool allow_cpu) {
         continue;
       struct Gpu candidate = {.driver = g->driver, .instance = g->instance,
                               .destroy_instance = g->destroy_instance, .physical = physical,
-                              .depth_format = depth, .family = family};
+                              .depth_format = depth, .family = family,
+                              .timestamp_bits = families[family].timestampValidBits};
+      if (app.apiVersion >= VK_API_VERSION_1_1 && ranks[i] != 0) {
+        candidate.image_format_properties = (PFN_vkGetPhysicalDeviceImageFormatProperties2)g->driver.resolve(g->instance,"vkGetPhysicalDeviceImageFormatProperties2");
+        candidate.format_properties = (PFN_vkGetPhysicalDeviceFormatProperties2)g->driver.resolve(g->instance,"vkGetPhysicalDeviceFormatProperties2");
+      }
       GetPhysicalDeviceProperties(physical, &candidate.properties);
       GetPhysicalDeviceMemoryProperties(physical, &candidate.memory);
-      if (create_logical_device(&candidate, CreateDevice, GetDeviceProcAddr)) {
+      if (create_logical_device(&candidate, CreateDevice, GetDeviceProcAddr, enumerate_extensions, get_properties)) {
         *g = candidate;
         return true;
       }
@@ -298,7 +436,7 @@ static void free_buffer(struct Gpu *g, struct Buffer *b) {
     g->UnmapMemory(g->device, b->memory);
   if (b->handle) {
     // Vulkan 可以重用 handle。釋放後即使取得相同數值，也必須重新登錄該緩衝區。
-    for (unsigned i = 0; i < 2; i++) {
+    for (unsigned i = 0; i < 3; i++) {
       if (g->compose_set.buffers[i].buffer == b->handle)
         g->compose_set.buffers[i].buffer = VK_NULL_HANDLE;
       if (g->band.set.buffers[i].buffer == b->handle)
@@ -331,7 +469,7 @@ enum { STAGING_RESERVE = 1024 * 1024, STAGING_SMALL_STEP = 64 * 1024,
        STAGING_GROW_STEP = 256 * 1024, DEVICE_TARGET_BYTES = 128 * 1024,
        DOUBLE_DEVICE_TARGET_BYTES = 16 * 1024 };
 static bool buffer_underused(struct Buffer *b, size_t bytes) {
-  if (bytes > b->capacity / 4 || b->capacity - bytes < STAGING_RESERVE) {
+  if (bytes > b->capacity / 2 || b->capacity - bytes < STAGING_RESERVE) {
     b->small_requests = 0;
     return false;
   }
@@ -361,7 +499,7 @@ static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
     free_buffer(g, b);
     return false;
   }
-  /* 連續小範圍更新才縮小，短暫開關選單仍沿用原緩衝。 */
+  /* 連續使用不到一半容量才縮小。高解析度視窗縮小後也能回收，短暫更新仍沿用原緩衝。 */
   if (buffer_underused(b, bytes)) {
     b->small_requests = 0;
     struct Buffer next = {0};
@@ -474,6 +612,220 @@ static bool wait_readback(struct Gpu *g, VkFence fence, struct Buffer *dst,
                           size_t offset, size_t length) {
   CHECK(g->WaitForFences(g->device, 1, &fence, VK_TRUE, 3000000000ULL));
   return sync_range(g, dst, offset, length, false);
+}
+
+bool gpu_dma_supported(const struct Gpu *g) {
+  return g->memory_fd_properties &&
+         (g->dma_queue == VK_QUEUE_FAMILY_FOREIGN_EXT || g->render_minor >= 0);
+}
+
+bool gpu_scanout_supported(const struct Gpu *g) {
+  return gpu_dma_supported(g) && g->memory_fd;
+}
+
+static void free_scanout(struct Gpu *g,struct ScanoutImage *target) {
+  if (target->image.handle) g->DestroyImage(g->device,target->image.handle,NULL);
+  if (target->image.memory) g->FreeMemory(g->device,target->image.memory,NULL);
+  *target = (struct ScanoutImage){0};
+}
+
+void gpu_scanout_release(struct Gpu *g) {
+  for (unsigned i=0; i<GFX_SCANOUT_SLOTS; ++i) free_scanout(g,&g->scanout[i]);
+}
+
+int gpu_scanout_allocate(struct Gpu *g,unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *reply) {
+  if (!gpu_scanout_supported(g) || slot >= GFX_SCANOUT_SLOTS || !graphics_extent(width,height)) return -1;
+  const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+  const VkExternalMemoryHandleTypeFlagBits type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  const uint64_t linear = 0;
+  VkPhysicalDeviceExternalImageFormatInfo external = {INFO(PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO),.handleType=type};
+  VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier = {INFO(PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT),
+    .pNext=&external,.drmFormatModifier=linear,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+  VkPhysicalDeviceImageFormatInfo2 query = {INFO(PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2),.pNext=&modifier,
+    .format=format,.type=VK_IMAGE_TYPE_2D,.tiling=VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+    .usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+  VkExternalImageFormatProperties exported = {INFO(EXTERNAL_IMAGE_FORMAT_PROPERTIES)};
+  VkImageFormatProperties2 properties = {INFO(IMAGE_FORMAT_PROPERTIES_2),.pNext=&exported};
+  if (g->image_format_properties(g->physical,&query,&properties) != VK_SUCCESS ||
+      !(exported.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ||
+      width > properties.imageFormatProperties.maxExtent.width || height > properties.imageFormatProperties.maxExtent.height)
+    return -1;
+  struct ScanoutImage *target = &g->scanout[slot];
+  free_scanout(g,target);
+  VkImageDrmFormatModifierListCreateInfoEXT list = {INFO(IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT),
+    .drmFormatModifierCount=1,.pDrmFormatModifiers=&linear};
+  VkExternalMemoryImageCreateInfo sharing = {INFO(EXTERNAL_MEMORY_IMAGE_CREATE_INFO),.pNext=&list,.handleTypes=type};
+  VkImageCreateInfo image = {INFO(IMAGE_CREATE_INFO),.pNext=&sharing,.imageType=VK_IMAGE_TYPE_2D,
+    .format=format,.extent={width,height,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
+    .tiling=query.tiling,.usage=query.usage,.sharingMode=VK_SHARING_MODE_EXCLUSIVE,.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+  if (g->CreateImage(g->device,&image,NULL,&target->image.handle) != VK_SUCCESS) goto fail;
+  VkMemoryRequirements req;
+  g->GetImageMemoryRequirements(g->device,target->image.handle,&req);
+  if (!req.memoryTypeBits) goto fail;
+  uint32_t memory = (uint32_t)__builtin_ctz(req.memoryTypeBits);
+  for (uint32_t i=0;i<g->memory.memoryTypeCount;++i)
+    if ((req.memoryTypeBits & (1u << i)) && (g->memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      memory=i;
+      break;
+    }
+  VkMemoryDedicatedAllocateInfo dedicated = {INFO(MEMORY_DEDICATED_ALLOCATE_INFO),.image=target->image.handle};
+  VkExportMemoryAllocateInfo export = {INFO(EXPORT_MEMORY_ALLOCATE_INFO),.pNext=&dedicated,.handleTypes=type};
+  VkMemoryAllocateInfo alloc = {INFO(MEMORY_ALLOCATE_INFO),.pNext=&export,.allocationSize=req.size,.memoryTypeIndex=memory};
+  if (g->AllocateMemory(g->device,&alloc,NULL,&target->image.memory) != VK_SUCCESS ||
+      g->BindImageMemory(g->device,target->image.handle,target->image.memory,0) != VK_SUCCESS) goto fail;
+  VkImageSubresource sub = {.aspectMask=VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT};
+  VkSubresourceLayout plane;
+  g->GetImageSubresourceLayout(g->device,target->image.handle,&sub,&plane);
+  if (plane.rowPitch < width*4 || plane.rowPitch > UINT32_MAX || plane.offset > UINT32_MAX) goto fail;
+  VkMemoryGetFdInfoKHR info = {INFO(MEMORY_GET_FD_INFO_KHR),.memory=target->image.memory,.handleType=type};
+  int fd;
+  if (g->memory_fd(g->device,&info,&fd) != VK_SUCCESS) goto fail;
+  target->width = width;
+  target->height = height;
+  *reply = (struct GraphicsScanout){.modifier=linear,.status=GFX_OK,.format=GFX_SCANOUT_XRGB,
+    .pitch=(uint32_t)plane.rowPitch,.offset=(uint32_t)plane.offset};
+  return fd;
+fail:
+  free_scanout(g,target);
+  return -1;
+}
+
+void gpu_release_dma(struct Gpu *g) {
+  free_buffer(g,&g->dma_pixels);
+  free_buffer(g,&g->video_planes);
+  free_buffer(g,&g->cuda_planes);
+  free_buffer(g,&g->video_import);
+  free_buffer(g,&g->video_effect_inputs);
+  if (g->video_timestamps) g->DestroyQueryPool(g->device,g->video_timestamps,NULL);
+  g->video_timestamps = VK_NULL_HANDLE;
+  g->video_profile_checked = g->video_profile = false;
+  if (g->video_effect_pool) g->DestroyDescriptorPool(g->device,g->video_effect_pool,NULL);
+  g->video_effect_pool = VK_NULL_HANDLE;
+  g->video_effect_set = (struct ComputeSet){0};
+  g->video_effect_count = g->video_effect_outputs = 0;
+  g->video_dma = g->video_effect_dirty = g->video_scanout = false;
+  g->dma_count = 0;
+}
+
+static bool dma_image_format(struct Gpu *g,const struct DmaFrame *frame,VkFormat format) {
+  VkDrmFormatModifierPropertiesListEXT list = {INFO(DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT)};
+  VkFormatProperties2 properties = {INFO(FORMAT_PROPERTIES_2),.pNext=&list};
+  g->format_properties(g->physical,format,&properties);
+  if (!list.drmFormatModifierCount || list.drmFormatModifierCount > 1024) return false;
+  VkDrmFormatModifierPropertiesEXT modifiers[1024];
+  list.pDrmFormatModifierProperties = modifiers;
+  g->format_properties(g->physical,format,&properties);
+  bool found = false;
+  for (unsigned i = 0; i < list.drmFormatModifierCount && !found; ++i)
+    found = modifiers[i].drmFormatModifier == frame->modifier &&
+            modifiers[i].drmFormatModifierPlaneCount == 1;
+  if (!found) return false;
+  VkPhysicalDeviceExternalImageFormatInfo external = {INFO(PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO),
+    .handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier = {INFO(PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT),
+    .pNext=&external,.drmFormatModifier=frame->modifier,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+  VkPhysicalDeviceImageFormatInfo2 query = {INFO(PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2),.pNext=&modifier,
+    .format=format,.type=VK_IMAGE_TYPE_2D,.tiling=VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+    .usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+  VkExternalImageFormatProperties external_props = {INFO(EXTERNAL_IMAGE_FORMAT_PROPERTIES)};
+  VkImageFormatProperties2 image_props = {INFO(IMAGE_FORMAT_PROPERTIES_2),.pNext=&external_props};
+  return g->image_format_properties(g->physical,&query,&image_props) == VK_SUCCESS &&
+         (external_props.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
+         frame->width <= image_props.imageFormatProperties.maxExtent.width &&
+         frame->height <= image_props.imageFormatProperties.maxExtent.height;
+}
+
+static bool import_dma_image(struct Gpu *g,const struct DmaFrame *f,int fd,VkFormat format,struct Image *image) {
+  VkSubresourceLayout plane = {.offset=f->offset,.rowPitch=f->stride};
+  VkImageDrmFormatModifierExplicitCreateInfoEXT modifier = {INFO(IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT),
+    .drmFormatModifier=f->modifier,.drmFormatModifierPlaneCount=1,.pPlaneLayouts=&plane};
+  VkExternalMemoryImageCreateInfo external = {INFO(EXTERNAL_MEMORY_IMAGE_CREATE_INFO),.pNext=&modifier,
+    .handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkImageCreateInfo create = {INFO(IMAGE_CREATE_INFO),.pNext=&external,.imageType=VK_IMAGE_TYPE_2D,
+    .format=format,.extent={f->width,f->height,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
+    .tiling=VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    .sharingMode=VK_SHARING_MODE_EXCLUSIVE,.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+  if (g->CreateImage(g->device,&create,NULL,&image->handle) != VK_SUCCESS) return false;
+  VkMemoryFdPropertiesKHR fd_props = {INFO(MEMORY_FD_PROPERTIES_KHR)};
+  if (g->memory_fd_properties(g->device,VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,fd,&fd_props) != VK_SUCCESS)
+    return false;
+  VkMemoryRequirements req;
+  g->GetImageMemoryRequirements(g->device,image->handle,&req);
+  uint32_t types = req.memoryTypeBits & fd_props.memoryTypeBits;
+  if (!types) return false;
+  off_t extent = lseek(fd,0,SEEK_END);
+  if (extent <= 0 || (uint64_t)extent < req.size) return false;
+  int owned = fcntl(fd,F_DUPFD_CLOEXEC,0);
+  if (owned < 0) return false;
+  VkMemoryDedicatedAllocateInfo dedicated = {INFO(MEMORY_DEDICATED_ALLOCATE_INFO),.image=image->handle};
+  VkImportMemoryFdInfoKHR import = {INFO(IMPORT_MEMORY_FD_INFO_KHR),.pNext=&dedicated,
+    .handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,.fd=owned};
+  VkMemoryAllocateInfo allocation = {INFO(MEMORY_ALLOCATE_INFO),.pNext=&import,
+    .allocationSize=(VkDeviceSize)extent,.memoryTypeIndex=(uint32_t)__builtin_ctz(types)};
+  if (g->AllocateMemory(g->device,&allocation,NULL,&image->memory) != VK_SUCCESS) {
+    close(owned);
+    return false;
+  }
+  return g->BindImageMemory(g->device,image->handle,image->memory,0) == VK_SUCCESS;
+}
+
+uint32_t gpu_import_dma(struct Gpu *g,const struct DmaFrame *f,int fd) {
+  if (!gpu_dma_supported(g) || !dma_frame_valid(f) ||
+      (g->dma_queue == VK_QUEUE_FAMILY_EXTERNAL && f->render_minor != g->render_minor))
+    return GFX_DMA_UNSUPPORTED;
+  bool rgba = f->format == DMA_XBGR8888 || f->format == DMA_ABGR8888;
+  VkFormat format = rgba ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+  if (!dma_image_format(g,f,format)) return GFX_DMA_UNSUPPORTED;
+  if (g->video_dma) gpu_release_dma(g);
+  struct Image image = {0};
+  uint32_t status = GFX_DMA_UNSUPPORTED;
+  if (!import_dma_image(g,f,fd,format,&image)) goto done;
+  size_t bytes = (size_t)f->width*f->height*4;
+  if (g->dma_pixels.capacity != bytes) {
+    gpu_release_dma(g);
+    if (!create_buffer(g,&g->dma_pixels,bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)) {
+      gpu_release_dma(g);
+      goto done;
+    }
+  }
+  if (!begin(g,g->commands)) goto done;
+  /* WPE 已等到來源可讀。所有權在複製後歸還，瀏覽器收到 ACK 才會重用。 */
+  VkImageMemoryBarrier image_barrier = {INFO(IMAGE_MEMORY_BARRIER),.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+    .oldLayout=VK_IMAGE_LAYOUT_GENERAL,.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    .srcQueueFamilyIndex=g->dma_queue,.dstQueueFamilyIndex=g->family,.image=image.handle,
+    .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0,0,NULL,0,NULL,1,&image_barrier);
+  VkBufferImageCopy copy={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={f->width,f->height,1}};
+  g->CmdCopyImageToBuffer(g->commands,image.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,g->dma_pixels.handle,1,&copy);
+  image_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  image_barrier.dstAccessMask = 0;
+  image_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  image_barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+  image_barrier.srcQueueFamilyIndex = g->family;
+  image_barrier.dstQueueFamilyIndex = g->dma_queue;
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0,1,&ready,0,NULL,1,&image_barrier);
+  status = GFX_ERROR;
+  if (g->EndCommandBuffer(g->commands) == VK_SUCCESS && g->ResetFences(g->device,1,&g->fence) == VK_SUCCESS) {
+    VkSubmitInfo submit = {INFO(SUBMIT_INFO),.commandBufferCount=1,.pCommandBuffers=&g->commands};
+    if (g->QueueSubmit(g->queue,1,&submit,g->fence) == VK_SUCCESS) {
+      if (g->WaitForFences(g->device,1,&g->fence,VK_TRUE,3000000000ULL) == VK_SUCCESS) {
+        g->dma_count = f->width*f->height;
+        g->dma_rgba = rgba;
+        status = GFX_OK;
+      } else {
+        /* 逾時後由桌面終止此工作程序，避免在 GPU 尚持有影像時回傳 ACK。 */
+        _exit(1);
+      }
+    }
+  }
+done:
+  if (image.handle) g->DestroyImage(g->device,image.handle,NULL);
+  if (image.memory) g->FreeMemory(g->device,image.memory,NULL);
+  return status;
 }
 static bool readback(struct Gpu *g, VkFence fence, struct Buffer *dst, uint32_t *out,
                      size_t offset, size_t length, unsigned pixel_bytes) {
@@ -597,7 +949,7 @@ static void *build_generic(void *context) {
   return compute_pipeline(g, NULL, &g->compute_pipeline) ? g : NULL;
 }
 static bool create_descriptor_set(struct Gpu *g, VkDescriptorPool *pool, VkDescriptorSet *set) {
-  VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+  VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
   VkDescriptorPoolCreateInfo pi = {INFO(DESCRIPTOR_POOL_CREATE_INFO),
                                    .maxSets = 1, .poolSizeCount = 1,
                                    .pPoolSizes = &size};
@@ -610,15 +962,15 @@ static bool create_descriptor_set(struct Gpu *g, VkDescriptorPool *pool, VkDescr
 }
 static bool compute_setup(struct Gpu *g) {
   atomic_init(&g->double_ready, false);
-  VkDescriptorSetLayoutBinding binds[2];
-  for (unsigned i = 0; i < 2; i++)
+  VkDescriptorSetLayoutBinding binds[3];
+  for (unsigned i = 0; i < 3; i++)
     binds[i] = (VkDescriptorSetLayoutBinding){
         .binding = i,
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .descriptorCount = 1,
         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
   VkDescriptorSetLayoutCreateInfo di = {INFO(DESCRIPTOR_SET_LAYOUT_CREATE_INFO),
-                                        .bindingCount = 2, .pBindings = binds};
+                                        .bindingCount = 3, .pBindings = binds};
   CHECK(g->CreateDescriptorSetLayout(g->device, &di, NULL, &g->descriptors));
   if (!create_descriptor_set(g, &g->descriptor_pool, &g->compose_set.handle)) return false;
   VkPushConstantRange constants = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
@@ -666,10 +1018,10 @@ static unsigned readback_rows(struct Gpu *g, const struct FrameSpec *f, const st
   return rows;
 }
 static void update_compose_buffers(struct Gpu *g, struct ComputeSet *set,
-                                   const VkDescriptorBufferInfo infos[2]) {
-  VkWriteDescriptorSet writes[2];
+                                   const VkDescriptorBufferInfo infos[3]) {
+  VkWriteDescriptorSet writes[3];
   unsigned count = 0;
-  for (unsigned i = 0; i < 2; i++) {
+  for (unsigned i = 0; i < 3; i++) {
     VkDescriptorBufferInfo previous = set->buffers[i];
     if (previous.buffer == infos[i].buffer && previous.offset == infos[i].offset &&
         previous.range == infos[i].range)
@@ -690,17 +1042,412 @@ static void bind_compose_pipeline(struct Gpu *g, VkCommandBuffer commands, bool 
                      double_scale ? g->active_double->handle : g->compute_pipeline);
 }
 static void bind_compose_buffers(struct Gpu *g, VkCommandBuffer commands, struct ComputeSet *set,
-                                 const VkDescriptorBufferInfo infos[2]) {
+                                 const VkDescriptorBufferInfo infos[3]) {
   update_compose_buffers(g, set, infos);
   g->CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                            g->compute_layout, 0, 1, &set->handle, 0,
                            NULL);
 }
+
+static bool create_video_pipeline(struct Gpu *g) {
+  VkShaderModule module;
+  if (!shader(g,video_comp,sizeof video_comp,&module)) return false;
+  VkComputePipelineCreateInfo info = {INFO(COMPUTE_PIPELINE_CREATE_INFO),.layout=g->compute_layout,
+    .stage={INFO(PIPELINE_SHADER_STAGE_CREATE_INFO),.stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=module,.pName="main"}};
+  VkResult result = g->CreateComputePipelines(g->device,VK_NULL_HANDLE,1,&info,NULL,&g->video_pipeline);
+  g->DestroyShaderModule(g->device,module,NULL);
+  return result == VK_SUCCESS;
+}
+
+int gpu_allocate_video(struct Gpu *g,struct VideoMemory *reply) {
+  if (!gpu_dma_supported(g) || !g->memory_fd || g->properties.vendorID != 0x10de ||
+      g->cuda_planes.handle) return -1;
+  const VkExternalMemoryHandleTypeFlagBits type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+  VkExternalMemoryBufferCreateInfo external = {INFO(EXTERNAL_MEMORY_BUFFER_CREATE_INFO),.handleTypes=type};
+  VkBufferCreateInfo info = {INFO(BUFFER_CREATE_INFO),.pNext=&external,.size=VIDEO_CUDA_CAPACITY,
+    .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+  struct Buffer *buffer = &g->cuda_planes;
+  if (g->CreateBuffer(g->device,&info,NULL,&buffer->handle) != VK_SUCCESS) return -1;
+  VkMemoryRequirements req;
+  g->GetBufferMemoryRequirements(g->device,buffer->handle,&req);
+  uint32_t memory = g->memory.memoryTypeCount;
+  for (uint32_t i = 0; i < g->memory.memoryTypeCount; ++i) {
+    if ((req.memoryTypeBits & (1u<<i)) && (g->memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      memory = i;
+      break;
+    }
+  }
+  if (memory == g->memory.memoryTypeCount) goto rejected;
+  VkMemoryDedicatedAllocateInfo dedicated = {INFO(MEMORY_DEDICATED_ALLOCATE_INFO),.buffer=buffer->handle};
+  VkExportMemoryAllocateInfo out = {INFO(EXPORT_MEMORY_ALLOCATE_INFO),.pNext=&dedicated,.handleTypes=type};
+  VkMemoryAllocateInfo alloc = {INFO(MEMORY_ALLOCATE_INFO),.pNext=&out,.allocationSize=req.size,.memoryTypeIndex=memory};
+  if (g->AllocateMemory(g->device,&alloc,NULL,&buffer->memory) != VK_SUCCESS ||
+      g->BindBufferMemory(g->device,buffer->handle,buffer->memory,0) != VK_SUCCESS || !begin(g,g->commands)) goto rejected;
+  VkBufferMemoryBarrier release = {INFO(BUFFER_MEMORY_BARRIER),.srcQueueFamilyIndex=g->family,
+    .dstQueueFamilyIndex=VK_QUEUE_FAMILY_EXTERNAL,.buffer=buffer->handle,.size=VK_WHOLE_SIZE};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                        0,0,NULL,1,&release,0,NULL);
+  if (!submit(g,g->commands,g->fence,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,0)) goto rejected;
+  if (g->WaitForFences(g->device,1,&g->fence,VK_TRUE,3000000000ULL) != VK_SUCCESS) _exit(1);
+  VkMemoryGetFdInfoKHR export = {INFO(MEMORY_GET_FD_INFO_KHR),.memory=buffer->memory,.handleType=type};
+  int fd;
+  if (g->memory_fd(g->device,&export,&fd) != VK_SUCCESS) goto rejected;
+  buffer->capacity = VIDEO_CUDA_CAPACITY;
+  *reply = (struct VideoMemory){.bytes=req.size,.status=GFX_OK};
+  return fd;
+rejected:
+  free_buffer(g,buffer);
+  return -1;
+}
+
+static bool import_linear_video(struct Gpu *g,int fd,size_t size,VkBufferUsageFlags usage,
+                                struct Buffer *buffer) {
+  const VkExternalMemoryHandleTypeFlagBits handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkExternalMemoryBufferCreateInfo external = {INFO(EXTERNAL_MEMORY_BUFFER_CREATE_INFO),.handleTypes=handle};
+  VkBufferCreateInfo info = {INFO(BUFFER_CREATE_INFO),.pNext=&external,.size=size,
+    .usage=usage,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+  if (g->CreateBuffer(g->device,&info,NULL,&buffer->handle) != VK_SUCCESS) return false;
+  VkMemoryFdPropertiesKHR properties = {INFO(MEMORY_FD_PROPERTIES_KHR)};
+  if (g->memory_fd_properties(g->device,handle,fd,&properties) != VK_SUCCESS) return false;
+  VkMemoryRequirements requirements;
+  g->GetBufferMemoryRequirements(g->device,buffer->handle,&requirements);
+  uint32_t types = requirements.memoryTypeBits & properties.memoryTypeBits;
+  if (!types || requirements.size > size) return false;
+  int owned = fcntl(fd,F_DUPFD_CLOEXEC,0);
+  if (owned < 0) return false;
+  VkMemoryDedicatedAllocateInfo dedicated = {INFO(MEMORY_DEDICATED_ALLOCATE_INFO),.buffer=buffer->handle};
+  VkImportMemoryFdInfoKHR import = {INFO(IMPORT_MEMORY_FD_INFO_KHR),.pNext=&dedicated,.handleType=handle,.fd=owned};
+  VkMemoryAllocateInfo allocation = {INFO(MEMORY_ALLOCATE_INFO),.pNext=&import,.allocationSize=size,
+    .memoryTypeIndex=(uint32_t)__builtin_ctz(types)};
+  if (g->AllocateMemory(g->device,&allocation,NULL,&buffer->memory) != VK_SUCCESS) {
+    close(owned);
+    return false;
+  }
+  buffer->capacity = size;
+  return g->BindBufferMemory(g->device,buffer->handle,buffer->memory,0) == VK_SUCCESS;
+}
+
+static struct Buffer *video_linear_source(struct Gpu *g,int fd,size_t bytes,bool foreign,
+                                          struct Buffer *temporary,bool *copied) {
+  const unsigned transfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  const unsigned storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  struct stat info;
+  if (foreign && !fstat(fd,&info) && info.st_ino) {
+    /* VA-API 線性輸出沿用同一塊 DMA-BUF。每幀只重新取得內容的擁有權。 */
+    struct Buffer *cached = &g->video_import;
+    if (cached->handle && g->video_import_dev == info.st_dev &&
+        g->video_import_ino == info.st_ino && cached->capacity == bytes) {
+      *copied = true;
+      return cached;
+    }
+    free_buffer(g,cached);
+    if (import_linear_video(g,fd,bytes,transfer,cached)) {
+      g->video_import_dev = info.st_dev;
+      g->video_import_ino = info.st_ino;
+      *copied = true;
+      return cached;
+    }
+    free_buffer(g,cached);
+  }
+  return import_linear_video(g,fd,bytes,storage,temporary) ? temporary : NULL;
+}
+
+static bool video_plane_buffer(struct Gpu *g,size_t bytes,VkBufferUsageFlags usage) {
+  if (g->video_planes.capacity == bytes) return true;
+  free_buffer(g,&g->video_planes);
+  if (create_buffer(g,&g->video_planes,bytes,usage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)) return true;
+  free_buffer(g,&g->video_planes);
+  return false;
+}
+
+static uint64_t video_clock_us(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+  return (uint64_t)now.tv_sec*1000000 + (uint64_t)now.tv_nsec/1000;
+}
+
+static void video_profile_open(struct Gpu *g) {
+  if (g->video_profile_checked) return;
+  g->video_profile_checked = true;
+  g->video_profile = access("/run/agenticos-profile-frames",F_OK) == 0;
+  if (g->video_profile && g->timestamp_bits) {
+    VkQueryPoolCreateInfo info = {INFO(QUERY_POOL_CREATE_INFO),
+      .queryType=VK_QUERY_TYPE_TIMESTAMP,.queryCount=3};
+    if (g->CreateQueryPool(g->device,&info,NULL,&g->video_timestamps) != VK_SUCCESS)
+      g->video_timestamps = VK_NULL_HANDLE;
+  }
+}
+
+static void video_profile_frame(struct Gpu *g,const char *path,uint64_t start,uint64_t queued) {
+  uint64_t done = video_clock_us(), ticks[3];
+  double acquire = -1, convert = -1;
+  if (g->video_timestamps &&
+      g->GetQueryPoolResults(g->device,g->video_timestamps,0,3,sizeof ticks,ticks,sizeof *ticks,
+                              VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    const uint64_t mask = UINT64_MAX>>(64-g->timestamp_bits);
+    const double us = g->properties.limits.timestampPeriod/1000.0;
+    acquire = ((ticks[1]-ticks[0])&mask)*us;
+    convert = ((ticks[2]-ticks[1])&mask)*us;
+  }
+  fprintf(stderr,"wallpaper_gpu_profile path=%s setup_us=%llu wait_us=%llu acquire_us=%.2f convert_us=%.2f\n",
+          path,(unsigned long long)(queued-start),(unsigned long long)(done-queued),acquire,convert);
+}
+
+static void copy_video_planes(struct Gpu *g,const struct Image image[2],const struct VideoFrame *frame,
+                              const uint32_t constants[7]) {
+  VkImageMemoryBarrier barriers[2];
+  VkBufferImageCopy copies[2];
+  for (unsigned p = 0; p < 2; ++p) {
+    barriers[p] = (VkImageMemoryBarrier){INFO(IMAGE_MEMORY_BARRIER),.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT,
+      .oldLayout=VK_IMAGE_LAYOUT_GENERAL,.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      .srcQueueFamilyIndex=g->dma_queue,.dstQueueFamilyIndex=g->family,.image=image[p].handle,
+      .subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    copies[p] = (VkBufferImageCopy){.bufferOffset=p ? constants[5] : 0,
+      .bufferRowLength=constants[2]>>p,.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+      .imageExtent={frame->width>>p,frame->height>>p,1}};
+  }
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0,0,NULL,0,NULL,2,barriers);
+  for (unsigned p = 0; p < 2; ++p) {
+    g->CmdCopyImageToBuffer(g->commands,image[p].handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            g->video_planes.handle,1,&copies[p]);
+    barriers[p].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barriers[p].dstAccessMask = 0;
+    barriers[p].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barriers[p].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barriers[p].srcQueueFamilyIndex = g->family;
+    barriers[p].dstQueueFamilyIndex = g->dma_queue;
+  }
+  VkMemoryBarrier sync = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+    .dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0,1,&sync,0,NULL,2,barriers);
+}
+
+uint32_t gpu_import_video(struct Gpu *g,const struct VideoFrame *frame,int fd) {
+  if (!gpu_dma_supported(g) || !video_frame_valid(frame)) return GFX_DMA_UNSUPPORTED;
+  const bool cuda = frame->modifier == VIDEO_SHARED_CUDA;
+  if (cuda ? fd >= 0 || !g->cuda_planes.handle || frame->render_minor != g->render_minor : fd < 0)
+    return GFX_DMA_UNSUPPORTED;
+  uint64_t y_end = frame->y_offset + (uint64_t)frame->y_stride*frame->height;
+  uint64_t uv_end = frame->uv_offset + (uint64_t)frame->uv_stride*(frame->height/2);
+  off_t extent = cuda ? (off_t)g->cuda_planes.capacity : lseek(fd,0,SEEK_END);
+  if (extent < 0 || (uint64_t)extent < y_end || (uint64_t)extent < uv_end ||
+      (uint64_t)extent > g->properties.limits.maxStorageBufferRange) return GFX_DMA_UNSUPPORTED;
+
+  video_profile_open(g);
+  const uint64_t started = g->video_profile ? video_clock_us() : 0;
+  const bool linear = cuda || frame->modifier == 0;
+  struct Buffer imported = {0};
+  struct Image images[2] = {0};
+  struct Buffer *source = &imported;
+  bool copied = false;
+  uint32_t constants[] = {frame->width,frame->height,frame->y_stride,frame->uv_stride,
+                         frame->y_offset,frame->uv_offset,frame->color};
+  uint32_t status = GFX_DMA_UNSUPPORTED;
+  const unsigned buffer_flags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  const unsigned count = frame->width*frame->height;
+  if (cuda) source = &g->cuda_planes;
+  else if (linear) {
+    const bool foreign = frame->render_minor != g->render_minor;
+    source = video_linear_source(g,fd,(size_t)extent,foreign,&imported,&copied);
+    if (!source) goto done;
+  } else {
+    if (g->dma_queue == VK_QUEUE_FAMILY_EXTERNAL && frame->render_minor != g->render_minor) goto done;
+    struct DmaFrame planes[] = {
+      {.width=frame->width,.height=frame->height,.stride=frame->y_stride,.offset=frame->y_offset,.modifier=frame->modifier},
+      {.width=frame->width/2,.height=frame->height/2,.stride=frame->uv_stride,.offset=frame->uv_offset,.modifier=frame->modifier}
+    };
+    const VkFormat formats[] = {VK_FORMAT_R8_UNORM,VK_FORMAT_R8G8_UNORM};
+    for (unsigned p = 0; p < 2; ++p)
+      if (!dma_image_format(g,&planes[p],formats[p]) || !import_dma_image(g,&planes[p],fd,formats[p],&images[p]))
+        goto done;
+    constants[2] = constants[3] = (frame->width+3u)&~3u;
+    constants[4] = 0;
+    constants[5] = constants[2]*frame->height;
+    size_t bytes = constants[5]+constants[3]*(frame->height/2);
+    if (!video_plane_buffer(g,bytes,buffer_flags)) goto done;
+    source = &g->video_planes;
+  }
+  const uint64_t size = ((y_end > uv_end ? y_end : uv_end)+3u)&~UINT64_C(3);
+  if (copied && (size > source->capacity ||
+      !video_plane_buffer(g,size,buffer_flags))) {
+    free_buffer(g,&g->video_import);
+    copied = false;
+    source = video_linear_source(g,fd,(size_t)extent,false,&imported,&copied);
+    if (!source) goto done;
+  }
+  if (g->dma_pixels.capacity < count*4u) {
+    free_buffer(g,&g->dma_pixels);
+    g->dma_count = 0;
+    if (!create_buffer(g,&g->dma_pixels,count*4u,buffer_flags | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)) goto done;
+  }
+  if ((!g->video_pipeline && !create_video_pipeline(g)) || !begin(g,g->commands)) goto done;
+  if (g->video_timestamps) {
+    g->CmdResetQueryPool(g->commands,g->video_timestamps,0,3);
+    g->CmdWriteTimestamp(g->commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,g->video_timestamps,0);
+  }
+  const uint32_t queue = cuda ? VK_QUEUE_FAMILY_EXTERNAL : g->dma_queue;
+  const VkAccessFlags read = copied ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
+  const VkPipelineStageFlags read_stage = copied ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+  VkBufferMemoryBarrier ownership = {INFO(BUFFER_MEMORY_BARRIER),.dstAccessMask=read,
+    .srcQueueFamilyIndex=queue,.dstQueueFamilyIndex=g->family,.buffer=source->handle,.size=VK_WHOLE_SIZE};
+  if (linear) {
+    g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,read_stage,
+                          0,0,NULL,1,&ownership,0,NULL);
+  } else copy_video_planes(g,images,frame,constants);
+  if (copied) {
+    /* 將外卡平面搬到本卡一次，避免轉色著色器逐像素讀取外卡記憶體。 */
+    VkBufferCopy region = {.size=size};
+    g->CmdCopyBuffer(g->commands,source->handle,g->video_planes.handle,1,&region);
+    ownership.srcAccessMask = read;
+    ownership.dstAccessMask = 0;
+    ownership.srcQueueFamilyIndex = g->family;
+    ownership.dstQueueFamilyIndex = queue;
+    VkMemoryBarrier available = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+                                .dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+    g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          0,1,&available,1,&ownership,0,NULL);
+    source = &g->video_planes;
+  }
+  if (g->video_timestamps)
+    g->CmdWriteTimestamp(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,g->video_timestamps,1);
+  VkDescriptorBufferInfo descriptors[] = {{source->handle,0,source->capacity},
+    {g->dma_pixels.handle,0,g->dma_pixels.capacity},{source->handle,0,source->capacity}};
+  g->CmdBindPipeline(g->commands,VK_PIPELINE_BIND_POINT_COMPUTE,g->video_pipeline);
+  bind_compose_buffers(g,g->commands,&g->compose_set,descriptors);
+  g->CmdPushConstants(g->commands,g->compute_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof constants,constants);
+  g->CmdDispatch(g->commands,(frame->width+7)/8,(frame->height+7)/8,1);
+  const bool release = linear && !copied;
+  if (release) {
+    ownership.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    ownership.dstAccessMask = 0;
+    ownership.srcQueueFamilyIndex = g->family;
+    ownership.dstQueueFamilyIndex = queue;
+  }
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0,1,&ready,release ? 1u : 0u,release ? &ownership : NULL,0,NULL);
+  if (g->video_timestamps)
+    g->CmdWriteTimestamp(g->commands,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,g->video_timestamps,2);
+  status = GFX_ERROR;
+  if (g->EndCommandBuffer(g->commands) == VK_SUCCESS && g->ResetFences(g->device,1,&g->fence) == VK_SUCCESS) {
+    VkSubmitInfo submit_info = {INFO(SUBMIT_INFO),.commandBufferCount=1,.pCommandBuffers=&g->commands};
+    const uint64_t queued = started ? video_clock_us() : 0;
+    if (g->QueueSubmit(g->queue,1,&submit_info,g->fence) == VK_SUCCESS) {
+      if (g->WaitForFences(g->device,1,&g->fence,VK_TRUE,3000000000ULL) != VK_SUCCESS) _exit(1);
+      if (started) video_profile_frame(g,cuda ? "cuda" : copied ? "local-copy" : linear ? "linear" : "tiled",
+                                       started,queued);
+      if (!g->video_dma || g->dma_count != count) g->video_effect_count = g->video_effect_outputs = 0;
+      g->dma_count = count;
+      g->dma_rgba = false;
+      g->video_dma = g->video_effect_dirty = true;
+      status = GFX_OK;
+    }
+  }
+done:
+  free_buffer(g,&imported);
+  for (unsigned p = 0; p < 2; ++p) {
+    if (images[p].handle) g->DestroyImage(g->device,images[p].handle,NULL);
+    if (images[p].memory) g->FreeMemory(g->device,images[p].memory,NULL);
+  }
+  return status;
+}
+static bool grow_video_pixels(struct Gpu *g,size_t bytes) {
+  if (g->dma_pixels.capacity >= bytes) return true;
+  struct Buffer buffer = {0};
+  const unsigned usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (!create_buffer(g,&buffer,bytes,usage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0)) return false;
+  if (!begin(g,g->commands)) goto fail;
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
+                           .dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0,1,&ready,0,NULL,0,NULL);
+  VkBufferCopy copy = {.size=g->dma_count*sizeof(uint32_t)};
+  g->CmdCopyBuffer(g->commands,g->dma_pixels.handle,buffer.handle,1,&copy);
+  VkMemoryBarrier copied = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+                            .dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0,1,&copied,0,NULL,0,NULL);
+  if (!submit(g,g->commands,g->fence,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT)) goto fail;
+  if (g->WaitForFences(g->device,1,&g->fence,VK_TRUE,3000000000ULL) != VK_SUCCESS) _exit(1);
+  free_buffer(g,&g->dma_pixels);
+  g->dma_pixels = buffer;
+  return true;
+fail:
+  free_buffer(g,&buffer);
+  return false;
+}
+
+bool gpu_video_effects(struct Gpu *g,const struct GraphicsVideoEffect *effects,unsigned count,
+                       const uint32_t *input,unsigned words,unsigned outputs) {
+  if (!g->video_dma || !g->dma_count || !graphics_video_effects_valid(effects,count,words,outputs))
+    return false;
+  if (count) {
+    size_t bytes = (size_t)words*sizeof *input, atlas = (size_t)(g->dma_count+outputs)*sizeof *input;
+    if (atlas > g->properties.limits.maxStorageBufferRange || bytes > g->properties.limits.maxStorageBufferRange ||
+        !grow_video_pixels(g,atlas) || !buffer(g,&g->video_effect_inputs,bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+      return false;
+    if (!g->video_effect_pool &&
+        !create_descriptor_set(g,&g->video_effect_pool,&g->video_effect_set.handle)) {
+      if (g->video_effect_pool) g->DestroyDescriptorPool(g->device,g->video_effect_pool,NULL);
+      g->video_effect_pool = VK_NULL_HANDLE;
+      return false;
+    }
+    memcpy(g->video_effect_inputs.mapped,input,bytes);
+    if (!sync_memory(g,&g->video_effect_inputs,bytes,true)) return false;
+    memcpy(g->video_effects,effects,count*sizeof *effects);
+  }
+  g->video_effect_count = count;
+  g->video_effect_outputs = outputs;
+  g->video_effect_dirty = count != 0;
+  return true;
+}
+
+static void record_video_effects(struct Gpu *g) {
+  if (!g->video_effect_count || !g->video_effect_dirty) return;
+  VkDeviceSize limit = g->properties.limits.maxStorageBufferRange;
+  VkDescriptorBufferInfo atlas = compose_buffer_info(&g->dma_pixels,limit);
+  VkDescriptorBufferInfo infos[] = {compose_buffer_info(&g->video_effect_inputs,limit),atlas,atlas};
+  bind_compose_pipeline(g,g->commands,false);
+  bind_compose_buffers(g,g->commands,&g->video_effect_set,infos);
+  for (unsigned i=0; i<g->video_effect_count; ++i) {
+    const struct GraphicsVideoEffect *op = g->video_effects+i;
+    struct ComposeConstants constants = {
+      .frame={.layer_pixels=g->dma_count,.layer_rgba=GFX_THEME_GLASS_PIXELS,
+        .x=op->output,.w=op->w,.h=op->h,
+        .orb={.cx=op->x,.cy=op->y,.tick=op->refract,.level=op->opacity,.left=op->color}},
+      .raster.grid={.x=op->input,.y=0xc0000000u,.h=g->dma_count+op->output}};
+    unsigned width = op->w, height = op->h;
+    if (op->kind == GFX_VIDEO_BLEND) {
+      constants.frame.layer_rgba |= GFX_THEME_BACKDROP;
+      constants.frame.orb.span = op->w;
+      width = 1024;
+      height = (op->w+width-1)/width;
+    } else constants.frame.sw = (op->w+GFX_THEME_SAMPLE_STEP-1)/GFX_THEME_SAMPLE_STEP+3;
+    g->CmdPushConstants(g->commands,g->compute_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof constants,&constants);
+    g->CmdDispatch(g->commands,(width+7)/8,(height+7)/8,1);
+    VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
+                             .dstAccessMask=VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          0,1,&ready,0,NULL,0,NULL);
+  }
+}
+
 static void record_compose(struct Gpu *g, VkCommandBuffer commands, const struct FrameSpec *f,
                            const struct OrbRaster *raster, const struct Region *tile,
-                           bool double_scale, unsigned source_word, unsigned output_word) {
+                           bool double_scale, unsigned source_word, unsigned output_word, bool dma) {
   /* 非光球畫格的 grid.x 與 grid.w 分別是來源與輸出起點，單位為 uint32_t。 */
   struct ComposeConstants constants = {.frame = *f, .raster.grid = {.x = source_word, .h = output_word}};
+  if (dma) {
+    constants.raster.grid.y = 0x80000000u;
+    if (g->video_effect_count) {
+      constants.raster.grid.y |= 0x40000000u;
+      constants.raster.grid.y |= g->video_effect_outputs;
+    }
+  }
   if (raster) constants.raster.grid = raster->grid;
   if (tile) constants.raster.core = *tile;
   g->CmdPushConstants(commands, g->compute_layout,
@@ -727,7 +1474,7 @@ static void record_compose(struct Gpu *g, VkCommandBuffer commands, const struct
 }
 static bool prepare_double(struct Gpu *g, const struct FrameSpec *f, bool compact) {
   bool quarter_turn = f->rotation == 90 || f->rotation == 270;
-  bool double_scale = !compact && !f->orb.span &&
+  bool double_scale = !compact && !f->orb.span && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
       f->dw == 2 * (quarter_turn ? f->sh : f->sw) &&
       f->dh == 2 * (quarter_turn ? f->sw : f->sh);
   int start_slot = -1;
@@ -772,9 +1519,43 @@ static void record_edges(struct Gpu *g, VkCommandBuffer commands, unsigned begin
                       offsetof(struct ComposeConstants, raster), sizeof entries, &entries);
   dispatch_edges(g, commands, count, double_scale);
 }
+
+static bool copy_scanout(struct Gpu *g,struct ScanoutImage *target,const struct FrameSpec *f,
+                         const struct Buffer *pixels) {
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
+    .dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT};
+  VkImageMemoryBarrier image = {INFO(IMAGE_MEMORY_BARRIER),.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+    .oldLayout=target->initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+    .newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    .srcQueueFamilyIndex=target->initialized ? g->dma_queue : VK_QUEUE_FAMILY_IGNORED,
+    .dstQueueFamilyIndex=target->initialized ? g->family : VK_QUEUE_FAMILY_IGNORED,
+    .image=target->image.handle,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        0,1,&ready,0,NULL,1,&image);
+  VkBufferImageCopy copy = {.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+    .imageOffset={(int32_t)f->x,(int32_t)f->y,0},.imageExtent={f->w,f->h,1}};
+  g->CmdCopyBufferToImage(g->commands,pixels->handle,target->image.handle,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+  image.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  image.dstAccessMask = 0;
+  image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  image.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+  image.srcQueueFamilyIndex = g->family;
+  image.dstQueueFamilyIndex = g->dma_queue;
+  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                        0,0,NULL,0,NULL,1,&image);
+  CHECK(g->EndCommandBuffer(g->commands));
+  CHECK(g->ResetFences(g->device,1,&g->fence));
+  VkSubmitInfo submit = {INFO(SUBMIT_INFO),.commandBufferCount=1,.pCommandBuffers=&g->commands};
+  CHECK(g->QueueSubmit(g->queue,1,&submit,g->fence));
+  CHECK(g->WaitForFences(g->device,1,&g->fence,VK_TRUE,3000000000ULL));
+  target->initialized = true;
+  return true;
+}
+
 static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRaster *raster,
                     const struct Region *tile, const uint32_t *input, uint32_t *out,
-                    unsigned edges) {
+                    unsigned edges,bool dma,struct ScanoutImage *scanout) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh))
     return false;
   if (!graphics_region(f) || !graphics_layer_range(f) ||
@@ -786,7 +1567,7 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     return false;
   /* 光球專用的 shader 分支只讀 push constants 與霧帶取樣結果。 */
   size_t source_pixels = tile ? (size_t)tile->w * tile->h : (size_t)f->sw * f->sh;
-  size_t first_edge = source_pixels + f->layer_pixels;
+  size_t first_edge = source_pixels + (dma ? 0 : f->layer_pixels);
   size_t in = raster ? sizeof(uint32_t) : first_edge * 4 + edges * sizeof(struct GraphicsEdgePatch),
          bytes = (raster ? graphics_orb_samples(raster) : (size_t)f->w * f->h) * 4;
   unsigned pixel_bytes = raster ? sizeof(uint32_t) : graphics_output_pixel_bytes(f->layer_rgba);
@@ -799,7 +1580,10 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   if (!buffer(g, &g->src, in,
               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
     return false;
-  struct Buffer *dst = compose_output(g, bytes, tile != NULL);
+  struct Buffer *dst = &g->device_dst;
+  if (scanout) {
+    if (!buffer(g,dst,bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
+  } else dst = compose_output(g,bytes,tile != NULL);
   if (!dst) return false;
   if (input) {
     memcpy(g->src.mapped, input, in);
@@ -807,13 +1591,15 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   }
   if (!begin(g, g->commands))
     return false;
+  if (dma) record_video_effects(g);
   bool double_scale = prepare_double(g, f, raster != NULL);
-  const struct Buffer *render = compose_target(g, dst, raster ? 0 : bytes, double_scale);
+  const struct Buffer *render = scanout ? dst : compose_target(g,dst,raster ? 0 : bytes,double_scale);
   /* 著色器依畫格座標限制讀寫範圍。單區塊重用目前可用的容量，
      避免更新尺寸變動時重寫描述元。分段輸出在下方指定各自的範圍。 */
-  VkDescriptorBufferInfo infos[2] = {
-      compose_buffer_info(&g->src, range_limit), compose_buffer_info(render, range_limit)};
-  unsigned rows = double_scale ? readback_rows(g, f, dst) : 0;
+  VkDescriptorBufferInfo infos[3] = {
+      compose_buffer_info(&g->src,range_limit), compose_buffer_info(render,range_limit),
+      compose_buffer_info(dma ? &g->dma_pixels : &g->src,range_limit)};
+  unsigned rows = double_scale && !scanout ? readback_rows(g,f,dst) : 0;
   bind_compose_pipeline(g, g->commands, double_scale);
   if (rows) {
     struct FrameSpec upper = *f, lower = *f;
@@ -825,11 +1611,11 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     bind_compose_pipeline(g, g->band.commands, true);
     infos[1].range = split;
     bind_compose_buffers(g, g->commands, &g->compose_set, infos);
-    record_compose(g, g->commands, &upper, NULL, tile, true, 0, 0);
+    record_compose(g, g->commands, &upper, NULL, tile, true, 0, 0,dma);
     record_edges(g, g->commands, (unsigned)first_edge, edges, true, 0);
     infos[1] = (VkDescriptorBufferInfo){render->handle, split, bytes - split};
     bind_compose_buffers(g, g->band.commands, &g->band.set, infos);
-    record_compose(g, g->band.commands, &lower, NULL, tile, true, 0, 0);
+    record_compose(g, g->band.commands, &lower, NULL, tile, true, 0, 0,dma);
     record_edges(g, g->band.commands, (unsigned)first_edge, edges, true, 0);
     /* 兩塊先依序提交；主機讀取上方的同時，裝置可繼續合成下方。 */
     if (!submit_compose(g, g->commands, g->fence, render, dst, 0, split) ||
@@ -838,24 +1624,56 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
         !readback(g, g->band.fence, dst, out, split, bytes-split, pixel_bytes)) return false;
   } else {
     bind_compose_buffers(g, g->commands, &g->compose_set, infos);
-    record_compose(g, g->commands, f, raster, tile, double_scale, 0, 0);
+    record_compose(g, g->commands, f, raster, tile, double_scale, 0, 0,dma);
     record_edges(g, g->commands, (unsigned)first_edge, edges, double_scale, 0);
+    if (scanout) {
+      bool presented = copy_scanout(g,scanout,f,render);
+      if (presented && dma) {
+        g->video_effect_dirty = false;
+        if (g->video_dma && !g->video_scanout) {
+          /* 影片直出後，前一個桌布的讀回緩衝區不會再參與合成。 */
+          free_band(g);
+          free_buffer(g,&g->tile_dst);
+          free_buffer(g,&g->dst);
+          g->video_scanout = true;
+        }
+      }
+      return presented;
+    }
     if (!submit_compose(g, g->commands, g->fence, render, dst, 0, bytes) ||
         !readback(g, g->fence, dst, out, 0, bytes, pixel_bytes))
       return false;
   }
+  if (dma) g->video_effect_dirty = false;
   return true;
 }
 bool gpu_compose(struct Gpu *g,const struct FrameSpec *f,const uint32_t *input,uint32_t *out) {
-  return compose(g,f,NULL,NULL,input,out,0);
+  return compose(g,f,NULL,NULL,input,out,0,false,NULL);
 }
 bool gpu_compose_tile(struct Gpu *g,const struct FrameSpec *f,const struct Region *tile,
                       const uint32_t *input,uint32_t *out) {
-  return compose(g,f,NULL,tile,input,out,0);
+  return compose(g,f,NULL,tile,input,out,0,false,NULL);
 }
 bool gpu_compose_edges(struct Gpu *g, const struct FrameSpec *f, const struct Region *tile,
                        const uint32_t *input, uint32_t *out, unsigned edges) {
-  return compose(g,f,NULL,tile,input,out,edges);
+  return compose(g,f,NULL,tile,input,out,edges,false,NULL);
+}
+uint32_t gpu_compose_dma(struct Gpu *g,const struct FrameSpec *f,const struct Region *tile,
+                         const uint32_t *input,uint32_t *out,unsigned edges) {
+  if (!f->layer_pixels || f->layer_pixels != g->dma_count) return GFX_DMA_UNSUPPORTED;
+  struct FrameSpec frame = *f;
+  if (g->dma_rgba) frame.layer_rgba |= GFX_LAYER_RGBA;
+  else frame.layer_rgba &= ~GFX_LAYER_RGBA;
+  return compose(g,&frame,NULL,tile,input,out,edges,true,NULL) ? GFX_OK : GFX_ERROR;
+}
+
+uint32_t gpu_scanout_tile(struct Gpu *g,unsigned slot,const struct FrameSpec *f,const struct Region *tile,
+                          const uint32_t *input,unsigned edges,bool dma) {
+  if (slot >= GFX_SCANOUT_SLOTS || g->scanout[slot].width != f->dw || g->scanout[slot].height != f->dh ||
+      (dma && (!f->layer_pixels || g->dma_count != f->layer_pixels))) return GFX_DMA_UNSUPPORTED;
+  struct FrameSpec frame = *f;
+  if (dma) frame.layer_rgba = (frame.layer_rgba & ~GFX_LAYER_RGBA) | (g->dma_rgba ? GFX_LAYER_RGBA : 0);
+  return compose(g,&frame,NULL,tile,input,NULL,edges,dma,&g->scanout[slot]) ? GFX_OK : GFX_ERROR;
 }
 uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const struct Region *areas,
                            unsigned count, const struct BatchLayout *layout,
@@ -875,8 +1693,9 @@ uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const st
     return GFX_ERROR;
   bool double_scale = prepare_double(g, base, false);
   bind_compose_pipeline(g, g->commands, double_scale);
-  const VkDescriptorBufferInfo infos[2] = {
-      compose_buffer_info(&g->src, range_limit), compose_buffer_info(render, range_limit)};
+  const VkDescriptorBufferInfo infos[3] = {
+      compose_buffer_info(&g->src,range_limit), compose_buffer_info(render,range_limit),
+      compose_buffer_info(&g->src,range_limit)};
   bind_compose_buffers(g, g->commands, &g->compose_set, infos);
   unsigned edge_tiles = 0;
   for (unsigned i = 0; i < count; ++i)
@@ -890,7 +1709,7 @@ uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const st
     unsigned source_word = (unsigned)(tile->input_offset / sizeof(uint32_t));
     unsigned output_word = (unsigned)(tile->gpu_output_offset / sizeof(uint32_t));
     /* 來源可重疊或重用。各區塊只寫入版面配置所分配的獨立輸出範圍。 */
-    record_compose(g, g->commands, &frame, NULL, &tile->source, double_scale, source_word, output_word);
+    record_compose(g, g->commands, &frame, NULL, &tile->source, double_scale, source_word, output_word,false);
     if (!group_edges)
       record_edges(g, g->commands, source_word + tile->source.w * tile->source.h,
                    tile->edges, double_scale, output_word);
@@ -932,7 +1751,7 @@ uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const st
 }
 bool gpu_orb_raster(struct Gpu *g,const struct FrameSpec *f,uint32_t *out) {
   struct OrbRaster raster;
-  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,NULL,out,0);
+  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,NULL,out,0,false,NULL);
 }
 static bool scene_setup(struct Gpu *g) {
   VkAttachmentDescription attachments[2] = {
@@ -1188,10 +2007,13 @@ bool gpu_scene(struct Gpu *g, uint32_t w, uint32_t h, const struct Vertex *v,
   return true;
 }
 struct Gpu *gpu_open(bool allow_cpu) {
+  return gpu_open_for_pci(allow_cpu, NULL);
+}
+struct Gpu *gpu_open_for_pci(bool allow_cpu, const char *pci) {
   struct Gpu *g = calloc(1, sizeof *g);
   if (!g)
     return NULL;
-  if (!device_open(g, allow_cpu)) {
+  if (!device_open(g, allow_cpu, pci)) {
     gpu_close(g);
     return NULL;
   }
@@ -1220,6 +2042,8 @@ static void device_close(struct Gpu *g) {
     free_buffer(g, &g->dst);
     free_buffer(g, &g->tile_dst);
     free_buffer(g, &g->device_dst);
+    gpu_release_dma(g);
+    gpu_scanout_release(g);
 #define DESTROY(field, fn)                                                     \
   if (g->field)                                                                \
   g->fn(g->device, g->field, NULL)
@@ -1229,6 +2053,7 @@ static void device_close(struct Gpu *g) {
       DESTROY(double_cache[i].handle, DestroyPipeline);
     }
     DESTROY(compute_pipeline, DestroyPipeline);
+    DESTROY(video_pipeline, DestroyPipeline);
     DESTROY(render_pass, DestroyRenderPass);
     DESTROY(scene_layout, DestroyPipelineLayout);
     DESTROY(compute_layout, DestroyPipelineLayout);

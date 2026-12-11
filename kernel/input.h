@@ -62,6 +62,7 @@ enum {
     KEY_F8,
     KEY_F9,
     KEY_F10,
+    KEY_NUM_LOCK = 69,
     KEY_KP_7 = 71,
     KEY_KP_8 = 72,
     KEY_KP_9 = 73,
@@ -92,7 +93,27 @@ enum {
     KEY_PAGEDOWN = 109,
     KEY_INSERT = 110,
     KEY_DELETE = 111,
+    KEY_KP_EQUAL = 117,
+    KEY_KP_COMMA = 121,
     KEY_LEFT_SUPER = 125,
     KEY_RIGHT_SUPER = 126
 };
+static inline char keypad_character(unsigned key) {
+    if (key >= KEY_KP_7 && key <= KEY_KP_DECIMAL)
+        return "789-456+1230."[key - KEY_KP_7];
+    switch (key) {
+    case KEY_KP_MULTIPLY: return '*';
+    case KEY_KP_DIVIDE: return '/';
+    case KEY_KP_EQUAL: return '=';
+    case KEY_KP_COMMA: return ',';
+    default: return 0;
+    }
+}
+static inline unsigned keypad_navigation(unsigned key) {
+    static const unsigned navigation[] = {
+        KEY_HOME, KEY_UP, KEY_PAGEUP, KEY_KP_MINUS, KEY_LEFT, 0, KEY_RIGHT,
+        KEY_KP_PLUS, KEY_END, KEY_DOWN, KEY_PAGEDOWN, KEY_INSERT, KEY_DELETE
+    };
+    return key >= KEY_KP_7 && key <= KEY_KP_DECIMAL ? navigation[key - KEY_KP_7] : key;
+}
 void on_key(unsigned key, bool down);

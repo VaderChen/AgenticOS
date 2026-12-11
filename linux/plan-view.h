@@ -20,3 +20,5 @@ void plan_evidence_hover(int x,int y,int w,int h);
 bool plan_evidence_motion(int y,bool down,int w,int h);
 bool plan_evidence_key(unsigned key,bool down,int w,int h);
 void plan_evidence_tick(uint64_t now);
+
+const char *plan_widget_progress(int *done,int *total);

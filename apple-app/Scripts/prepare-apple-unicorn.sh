@@ -15,6 +15,12 @@ if [ ! -d "$engine/.git" ]; then
     git -C "$engine" checkout --quiet FETCH_HEAD
 fi
 test "$(git -C "$engine" rev-parse HEAD)" = "$revision"
+cp "$app/Userland/arm64-image-index-row.h" "$engine/agenticos-image-index-row.h"
+cp "$app/Userland/arm64-video-blend-row.h" "$engine/agenticos-video-blend-row.h"
+mkdir -p "$engine/agenticos-graphics"
+for header in image-scale.h video-blend-row.h video-glass.h protocol.h pixels.h; do
+    cp "$app/../linux/graphics/$header" "$engine/agenticos-graphics/$header"
+done
 cp "$app/Userland/arm64-alpha-mask.h" "$engine/agenticos-alpha-mask.h"
 cp "$app/Userland/arm64-backdrop-row.h" "$engine/agenticos-backdrop-row.h"
 cp "$app/Userland/arm64-font-raster.h" "$engine/agenticos-font-raster.h"
@@ -46,7 +52,7 @@ cp "$app/../linux/icon-stroke.h" "$engine/agenticos-linux-icon-stroke.h"
     git read-tree HEAD
     git add -u
     original=$(git write-tree)
-    series="unicorn-tci-loads unicorn-tci-call unicorn-tci-constants unicorn-arm64-registers unicorn-arm64-bulk unicorn-arm64-glyph-row unicorn-arm64-edge-clear unicorn-tci-literal-call unicorn-tci-data-pages unicorn-tci-alu unicorn-tci-pairs unicorn-arm64-draw-registers unicorn-tci-dispatch unicorn-tci-arm64-arithmetic unicorn-arm64-pair-runs unicorn-arm64-coverage-neon unicorn-apple-tci-buffer unicorn-arm64-vector-rows unicorn-arm64-bold-row unicorn-arm64-font-raster unicorn-arm64-icon-stroke unicorn-arm64-edge-slot unicorn-arm64-coverage-tail unicorn-arm64-glyph-span unicorn-tci-packed-abs unicorn-tci-linux-clocks unicorn-arm64-rectangle-register unicorn-arm64-backdrop-row unicorn-arm64-alpha-mask"
+    series="unicorn-tci-loads unicorn-tci-call unicorn-tci-constants unicorn-arm64-registers unicorn-arm64-bulk unicorn-arm64-glyph-row unicorn-arm64-edge-clear unicorn-tci-literal-call unicorn-tci-data-pages unicorn-tci-alu unicorn-tci-pairs unicorn-arm64-draw-registers unicorn-tci-dispatch unicorn-tci-arm64-arithmetic unicorn-arm64-pair-runs unicorn-arm64-coverage-neon unicorn-apple-tci-buffer unicorn-arm64-vector-rows unicorn-arm64-bold-row unicorn-arm64-font-raster unicorn-arm64-icon-stroke unicorn-arm64-edge-slot unicorn-arm64-coverage-tail unicorn-arm64-glyph-span unicorn-tci-packed-abs unicorn-tci-linux-clocks unicorn-arm64-rectangle-register unicorn-arm64-backdrop-row unicorn-arm64-alpha-mask unicorn-arm64-image-index-row"
     reverse=""
     for name in $series; do reverse="$name $reverse"; done
     for name in $reverse; do

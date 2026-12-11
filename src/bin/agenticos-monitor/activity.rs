@@ -82,7 +82,10 @@ fn parse<'a>(
         threads,
         start_ticks,
         virtual_kib: f.next()?.parse::<u64>().ok()? / 1024,
-        mem_kib: f.next()?.parse::<u64>().ok()?.saturating_mul(page_kib),
+        mem_kib: match f.next()? {
+            "-1" => u64::MAX, // 相容層可提供映射容量，但沒有實體常駐頁數。
+            pages => pages.parse::<u64>().ok()?.saturating_mul(page_kib),
+        },
     })
 }
 
@@ -169,9 +172,14 @@ fn sample(
     pids.sort_unstable();
     let mut prior = last.iter().peekable();
     let mut stat_path = String::with_capacity(16);
+    let mut status = String::with_capacity(1024);
     let mut bytes = [0; 1024];
     writeln!(out, "BEGIN")?;
     if cfg!(target_os = "linux") {
+        writeln!(out, "P\toverview\t1")?;
+    }
+    let virtual_procfs = procfs.join(".agenticos-userland").is_file();
+    if cfg!(target_os = "linux") && !virtual_procfs {
         writeln!(out, "P\tresources\t1")?;
         writeln!(out, "P\tlocations\t1")?;
         writeln!(out, "P\tthreads\t1")?;
@@ -195,7 +203,7 @@ fn sample(
         writeln!(out, "P\tcgroups\t1")?;
     }
     #[cfg(target_os = "linux")]
-    if procfs.join("self/status").is_file() {
+    if !virtual_procfs && procfs.join("self/status").is_file() {
         writeln!(out, "P\tidentity\t1")?;
     }
     if let Some(available) = actions {
@@ -246,7 +254,7 @@ fn sample(
             ticks: p.ticks,
             at,
         });
-        writeln!(
+        write!(
             out,
             "P\t{pid}\t{}\t{}\t{}\t{}\t{}\t{usage}\t{}\t{}\t{}\t{}",
             p.start_ticks,
@@ -259,6 +267,19 @@ fn sample(
             p.cpu_seconds,
             p.name
         )?;
+        status.clear();
+        if let Ok(mut file) = open_pid_field(&directory, &mut stat_path, pid, "status") {
+            if file.read_to_string(&mut status).is_ok()
+                && let Some(uid) = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Uid:"))
+                    .and_then(|line| line.split_ascii_whitespace().nth(1))
+                    .and_then(|uid| uid.parse::<u32>().ok())
+            {
+                write!(out, "\t{uid}")?;
+            }
+        }
+        writeln!(out)?;
         if index % 32 == 0 {
             out.flush()?;
         }
@@ -423,6 +444,43 @@ fn read_directory_stat<'a>(directory: &File, buf: &'a mut [u8; 1024]) -> io::Res
         Mode::empty(),
     )?;
     read_stat_file(File::from(fd), buf)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn write_overview_fields(raw_pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let pid = positive_pid(raw_pid)?;
+    let directory = open_process_directory(&Path::new("/proc").join(pid.to_string()), pid)?;
+    let mut buf = [0; 1024];
+    let stat = read_directory_stat(&directory, &mut buf)?;
+    let (_, recorded, _) = super::process_ticks(&stat).context("無法核對程序啟動時間")?;
+    ensure!(recorded == start, rustix::io::Errno::STALE);
+    let (_, fields) = split_stat(&stat).context("無法解析程序狀態")?;
+    let faults = page_faults(fields);
+    if !Path::new("/proc/.agenticos-userland").is_file()
+        && let Some(faults) = faults.minor.zip(faults.major).and_then(|(a, b)| a.checked_add(b))
+    {
+        writeln!(out, "V\tfaults\t{faults}")?;
+    }
+    if let Ok(path) = rustix::fs::readlinkat(&directory, "exe", Vec::new()) {
+        writeln!(out, "V\texe\t{}", clean(&path.to_string_lossy()))?;
+    }
+    let mut status = String::new();
+    if let Ok(fd) = openat(&directory, "status", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
+        && File::from(fd).take(65_536).read_to_string(&mut status).is_ok()
+    {
+        for (key, label) in [("RssShmem:", "shared"), ("VmSwap:", "swap")] {
+            if let Some(kib) = status.lines().find_map(|line| line.strip_prefix(key))
+                .and_then(|value| value.split_ascii_whitespace().next())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                writeln!(out, "V\t{label}\t{kib}")?;
+            }
+        }
+        if let Some(cpus) = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")) {
+            writeln!(out, "V\taffinity\t{}", clean(cpus.trim()))?;
+        }
+    }
+    Ok(())
 }
 
 fn print_detail(
@@ -678,7 +736,7 @@ mod tests {
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
         let resources = if cfg!(target_os = "linux") {
-            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\nP\tactivity_counters\t1\nP\tsocket_details\t1\nP\tfile_details\t1\n"
+            "P\toverview\t1\nP\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\nP\tactivity_counters\t1\nP\tsocket_details\t1\nP\tfile_details\t1\n"
         } else {
             ""
         };

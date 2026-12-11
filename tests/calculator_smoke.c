@@ -86,8 +86,8 @@ int main(void) {
   assert(!keyboard_visible());
   const struct Window *window = window_get(WIN_CALCULATOR);
   int w = window->w-4, h = window->h-40;
-  tap(key_box(16,w,h));
-  tap(key_box(19,w,h));
+  tap(key_box(13,w,h));
+  tap(key_box(15,w,h));
   key(KEY_KP_3);
   key(KEY_KP_MULTIPLY);
   key(KEY_4);
@@ -113,6 +113,28 @@ int main(void) {
   assert(!strcmp(calculator.answer,"11") && !calculator.notice);
   ctrl(KEY_COPY);
   assert(clipboard_paste(pasted) && !strcmp(pasted,"11"));
+  tap(cell(4,5,w,134,24,6));
+  key(KEY_ESCAPE);
+  tap(cell(1,5,w,134,24,6));
+  assert(!strcmp(calculator.expression,"11"));
+  tap(cell(SCIENTIFIC,4,w,10,28,2));
+  key(KEY_ESCAPE);
+  tap(cell(3,5,w,134,24,6));
+  assert(!strcmp(calculator.expression,"pi"));
+  tap(cell(CONVERT,4,w,10,28,2));
+  key(KEY_ESCAPE);
+  calculator_paste("68");
+  tap(cell(3,4,w,134,24,6));
+  settle();
+  assert(!strcmp(calculator.answer,"20"));
+  tap(cell(HISTORY,4,w,10,28,2));
+  tap(cell(0,1,w,50,48,0));
+  assert(page==STANDARD && !strcmp(calculator.answer,"20"));
+  key(KEY_ESCAPE);
+  calculator_paste("1248*12.5");
+  key(KEY_ENTER);
+  settle();
+  assert(!strcmp(calculator.answer,"15600"));
   occlusion_draw_scene();
   preview(getenv("AOS_CALCULATOR_PREVIEW"));
 
@@ -147,4 +169,5 @@ int main(void) {
   key(KEY_ENTER);
   assert(window_focus()==WIN_CALCULATOR && !window_get(WIN_QUICK_LAUNCH)->open);
   puts("原生計算機通過終端機開啟、快速搜尋、觸控、數字鍵盤、剪貼簿、數值錯誤與取消舊算式。");
+  return 0;
 }

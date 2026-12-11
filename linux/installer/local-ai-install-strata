@@ -20,11 +20,26 @@ case "$model_id:$backend" in
     qwen4-35b-a3b:hip) engine=strata-q4-lite-0.1.76-linux-x86_64-hip-halo; tag=v0.2.28; digest=15a72613dab8e0f1fc2f5d87419933feb55c82fe94e4f101ad9dd0f98f7d4255 ;;
     *) exit 2 ;;
 esac
+repo=Niko1221/Strata
+variant_file=/etc/agenticos-local-ai/strata-variants/$model_id-$backend
+variant=strata
+if [ -f "$variant_file" ]; then variant=$(cat "$variant_file"); fi
+case "$variant" in
+    strata) ;;
+    polystrata)
+        [ "$model_id:$backend" = inkling-2-mini:cuda ] || exit 2
+        repo=simplexai-labs/PolyStrata
+        tag=v0.2.20-poly.13
+        engine=strata-poly-linux-x64-cuda13-3a6089fcbb7c60ba
+        digest=11a4de913ee0361530b47d54a403eca5bb79a3a7d8cc5181f1d6d4151279a6f3
+        source_digest=b2fed795653dc9fbfec3d2bb0dec74c34b2a25c7ff50889757287b81909b725c ;;
+    *) echo '不支援此 Strata 引擎版本設定。' >&2; exit 2 ;;
+esac
 install -d -m 755 "$base/strata-models" "$base/strata-bundles"
 exec 9>"$base/.strata-install.lock"
 flock -x 9
 previous=$base/strata-models/$model_id
-fingerprint=$({ cat "$scripts/local-ai-strata-run" "$scripts/local-ai-strata-http.py" "$scripts/local-ai-strata-model.py"; printf '%s\n' "$digest"; stat -c '%d:%i:%s:%Y' "$model"; } | sha256sum | cut -d' ' -f1)
+fingerprint=$({ cat "$scripts/local-ai-strata-run" "$scripts/local-ai-strata-http.py" "$scripts/local-ai-strata-model.py"; printf '%s\n' "$digest"; if [ "$variant" = polystrata ]; then printf '%s\n' "$source_digest"; fi; stat -c '%d:%i:%s:%Y' "$model"; } | sha256sum | cut -d' ' -f1)
 if [ -f "$previous/ready" ] && [ "$(cat "$previous/ready")" = "$fingerprint" ]; then exit 0; fi
 work=$(mktemp -d "$base/.strata.XXXXXXXX")
 bundle=$(mktemp -d "$base/strata-bundles/$model_id-$backend.XXXXXXXX")
@@ -35,13 +50,25 @@ mkdir -p "$bundle/engine" "$bundle/control"
 archive() {
     dest=$1 name=$2 release=$3 hash=$4
     if [ -n "$cache" ]; then cp "$cache/$name" "$work/pkg"; else
-        curl -qfLsS --retry 3 -o "$work/pkg" "https://github.com/Niko1221/Strata/releases/download/$release/$name"
+        curl -qfLsS --retry 3 -o "$work/pkg" "https://github.com/${5:-Niko1221/Strata}/releases/download/$release/$name"
     fi
     printf '%s  %s\n' "$hash" "$work/pkg" | sha256sum -c -
     tar -oxzf "$work/pkg" -C "$dest"
+    rm -f "$work/pkg"
 }
 archive "$bundle/control" strata-control-0.1.78-linux-x86_64.tar.gz v0.2.29 5b240a63b304ef15f5d02eb7997ff4a3a58aaa01675b412de74243d9f169eaa8
-archive "$bundle/engine" "$engine.tar.gz" "$tag" "$digest"
+archive "$bundle/engine" "$engine.tar.gz" "$tag" "$digest" "$repo"
+if [ "$variant" = polystrata ]; then
+    if [ -n "$cache" ]; then cp "$cache/polystrata-source-$tag.tar.gz" "$work/source"; else
+        curl -qfLsS --retry 3 -o "$work/source" "https://codeload.github.com/$repo/tar.gz/refs/tags/$tag"
+    fi
+    printf '%s  %s\n' "$source_digest" "$work/source" | sha256sum -c -
+    mkdir "$bundle/polystrata"
+    root=PolyStrata-${tag#v}/terminal
+    tar -oxzf "$work/source" -C "$bundle/polystrata" --strip-components=2 \
+        "$root/serve" "$root/tools" "$root/strata_control" "$root/strata_cli" "$root/data"
+    ln -s run "$bundle/strata-poly"
+fi
 if [ "$backend" = hip ] || [ ! -f "$base/cuda/lib/libutil.so.1" ]; then
     layer=245c91b0e5fdf53496508e0512203aedfb2d8e88a84e17c78745832cfec9fa71
     if [ -n "$cache" ]; then cp "$cache/ubuntu.tgz" "$work/ubuntu"; else
@@ -61,10 +88,13 @@ install -m 644 "$scripts/local-ai-strata-http.py" "$bundle/strata_http.py"
 install -m 644 "$scripts/local-ai-strata-model.py" "$bundle/model.py"
 ln -s run "$bundle/python"
 "$bundle/python" "$bundle/model.py" prepare "$model"
-"$bundle/python" "$bundle/strata_http.py" --help > /dev/null
 printf '%s\n' "$fingerprint" > "$bundle/ready"
-chmod -R go-w "$bundle"
+# 只讓推論服務群組讀取新模型目錄，並以實際服務帳號檢查後才發布。
+chgrp -Rh llama-server "$bundle"
+chmod -R g+rX,go-w "$bundle"
 chmod 755 "$bundle"
+"$bundle/python" "$scripts/local-ai-strata-dedup.py" "$base/strata-bundles" --target "$bundle" --apply
+su -s /bin/sh llama-server -c "'$bundle/python' '$bundle/strata_http.py' --help" > /dev/null
 ln -s "$bundle" "$work/new"
 mv -Tf "$work/new" "$previous"
 published=yes

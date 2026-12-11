@@ -10,6 +10,17 @@ enum {
   GFX_UI_BATCH,
   GFX_UI_BATCH_EDGES,
   GFX_UI_BATCH_SHARED,
+  GFX_DMA_IMPORT,
+  GFX_DMA_COMPOSE,
+  GFX_DMA_RELEASE,
+  GFX_SCANOUT_ALLOCATE,
+  GFX_SCANOUT_TILE,
+  GFX_SCANOUT_RELEASE,
+  GFX_VIDEO_IMPORT,
+  GFX_VIDEO_ALLOCATE,
+  GFX_VIDEO_EFFECTS,
+  GFX_WALLPAPER_UPLOAD,
+  GFX_WALLPAPER_SHARE,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536,
@@ -38,10 +49,10 @@ enum {
   GFX_LAYER_RGBA = 1, GFX_EXACT_SOURCE = 2,
   GFX_OUTPUT_PACK_SHIFT = 2, GFX_OUTPUT_PACK_MASK = 3u << GFX_OUTPUT_PACK_SHIFT,
   GFX_THEME_BACKDROP = 1u << 4, GFX_THEME_SAMPLE_STEP = 8,
-  GFX_THEME_SHADOW = 1u << 5, GFX_THEME_WALLPAPER = 1u << 6,
-  GFX_THEME_EFFECT_MASK = GFX_THEME_BACKDROP | GFX_THEME_SHADOW | GFX_THEME_WALLPAPER,
+  GFX_THEME_SHADOW = 1u << 5, GFX_THEME_WALLPAPER = 1u << 6, GFX_THEME_GLASS_PIXELS = 1u << 7,
+  GFX_THEME_EFFECT_MASK = GFX_THEME_BACKDROP | GFX_THEME_SHADOW | GFX_THEME_WALLPAPER | GFX_THEME_GLASS_PIXELS,
   GFX_THEME_SHADOW_SPREAD = 6, GFX_THEME_SHADOW_RADIUS = 32,
-  GFX_THEME_WALLPAPER_STYLES = 4, GFX_THEME_WALLPAPER_WIDTH = 384, GFX_THEME_WALLPAPER_HEIGHT = 216,
+  GFX_THEME_WALLPAPER_STYLES = 4, GFX_THEME_WALLPAPER_WIDTH = 1920, GFX_THEME_WALLPAPER_HEIGHT = 1080,
   GFX_COLOR_FILTER_SHIFT = 8, GFX_WARMTH_SHIFT = 16,
   GFX_FILTER_MASK = 255u << GFX_COLOR_FILTER_SHIFT,
   GFX_WARMTH_MASK = 255u << GFX_WARMTH_SHIFT,
@@ -116,10 +127,36 @@ struct GraphicsReply {
   uint32_t abi, status;
   char device[256];
 };
+enum { GFX_SCANOUT_SLOTS = 2, GFX_SCANOUT_XRGB = 0x34325258u };
+struct GraphicsScanoutTile {
+  struct GraphicsRequest request;
+  uint32_t slot, dma;
+};
+struct GraphicsScanout {
+  uint64_t modifier;
+  uint32_t status, pitch, offset, format;
+};
+enum { GFX_VIDEO_BLEND, GFX_VIDEO_GLASS, GFX_VIDEO_EFFECT_MAX = 256, GFX_VIDEO_EFFECT_WORDS = 4*1024*1024 };
+/* 影片色彩保留在 GPU。輸入為一般色值、影片索引或較早產生的效果索引。 */
+struct GraphicsVideoEffect {
+  uint32_t kind, input, output, w, h;
+  uint32_t x, y, color, opacity, refract;
+};
+_Static_assert(sizeof(struct GraphicsVideoEffect) == 40, "Vulkan video effects ABI");
+#define GFX_VIDEO_EFFECT_TAG UINT32_C(0xfc000000)
+_Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsScanoutTile) == 112,
+               "Vulkan DRM scanout ABI");
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_WALLPAPER_SHARE_BYTE = 222, GFX_EXTENSION_WALLPAPER_SHARE = 0x53,
+  GFX_WALLPAPER_UPLOAD_BYTE = 224, GFX_EXTENSION_WALLPAPER_UPLOAD = 0x75,
+  GFX_VIDEO_EFFECTS_BYTE = 226, GFX_EXTENSION_VIDEO_EFFECTS = 0xd6,
+  GFX_VIDEO_BYTE = 228, GFX_EXTENSION_VIDEO = 0xf1,
+  GFX_SCANOUT_BYTE = 230, GFX_EXTENSION_SCANOUT = 0xda,
+  GFX_DMA_BYTE = 232, GFX_EXTENSION_DMA = 0xc1,
+  GFX_THEME_GLASS_BYTE = 234, GFX_EXTENSION_THEME_GLASS = 0xe2,
   GFX_THEME_ART_BYTE = 236, GFX_EXTENSION_THEME_ART = 0xb2,
-  GFX_THEME_WALLPAPER_BYTE = 238, GFX_EXTENSION_THEME_WALLPAPER = 0xd1,
+  GFX_THEME_WALLPAPER_BYTE = 238, GFX_EXTENSION_THEME_WALLPAPER = 0xd2,
   GFX_THEME_EFFECTS_BYTE = 240, GFX_EXTENSION_THEME_EFFECTS = 0x9d,
   GFX_LARGE_BATCH_BYTE = 242, GFX_EXTENSION_LARGE_BATCH = 0xb9,
   GFX_PACKED_OUTPUT_BYTE = 244, GFX_EXTENSION_PACKED_OUTPUT = 0xbd,
@@ -135,10 +172,35 @@ enum {
 enum GraphicsDeviceKind {
   GFX_DEVICE_UNKNOWN, GFX_DEVICE_INTEGRATED, GFX_DEVICE_DISCRETE, GFX_DEVICE_VIRTUAL, GFX_DEVICE_CPU,
 };
-enum { GFX_OK = 0, GFX_ERROR = 1, GFX_RETRY_TILES = 2 };
+enum { GFX_OK = 0, GFX_ERROR = 1, GFX_RETRY_TILES = 2, GFX_DMA_UNSUPPORTED = 3 };
 static inline int graphics_extent(uint32_t w, uint32_t h) {
   return w && h && w <= GFX_MAX_EDGE && h <= GFX_MAX_EDGE &&
          w * h <= GFX_MAX_PIXELS;
+}
+static inline int graphics_video_effects_valid(const struct GraphicsVideoEffect *plan,unsigned count,
+                                               unsigned words,unsigned outputs) {
+  if (count > GFX_VIDEO_EFFECT_MAX || words > GFX_VIDEO_EFFECT_WORDS || outputs > GFX_VIDEO_EFFECT_WORDS)
+    return 0;
+  unsigned consumed = 0, produced = 0;
+  for (unsigned i=0; i<count; ++i) {
+    const struct GraphicsVideoEffect *op = plan+i;
+    if (op->input != consumed || op->output != produced) return 0;
+    uint64_t in, out;
+    if (op->kind == GFX_VIDEO_BLEND) {
+      in = (uint64_t)op->w*2;
+      out = op->w;
+    } else if (op->kind == GFX_VIDEO_GLASS && graphics_extent(op->w,op->h) &&
+               op->x < GFX_MAX_EDGE && op->y < GFX_MAX_EDGE && op->color <= 0xffffff &&
+               op->opacity <= 255 && op->refract <= 1) {
+      unsigned step = GFX_THEME_SAMPLE_STEP;
+      in = ((op->w+step-1)/step+3)*((op->h+step-1)/step+3);
+      out = (uint64_t)op->w*op->h;
+    } else return 0;
+    if (!in || in > words-consumed || out > outputs-produced) return 0;
+    consumed += (unsigned)in;
+    produced += (unsigned)out;
+  }
+  return consumed == words && produced == outputs;
 }
 
 static inline int graphics_region(const struct FrameSpec *f) {
@@ -153,9 +215,15 @@ static inline int graphics_theme_effect_frame(const struct FrameSpec *f) {
   if (f->layer_rgba == GFX_THEME_BACKDROP)
     return f->sw == f->dw+2 && f->sh == f->dh+2 &&
            f->orb.level <= 255 && f->orb.left <= 0xffffff;
+  if (f->layer_rgba == GFX_THEME_GLASS_PIXELS) {
+    unsigned step = GFX_THEME_SAMPLE_STEP;
+    return f->sw == (f->w+step-1)/step+3 && f->sh == (f->h+step-1)/step+3 &&
+           f->orb.level <= 255 && f->orb.left <= 0xffffff && f->orb.tick <= 1;
+  }
   if (f->layer_rgba == GFX_THEME_WALLPAPER)
     return f->sw == 1 && f->sh == 1 &&
-           f->dw == GFX_THEME_WALLPAPER_WIDTH && f->dh == GFX_THEME_WALLPAPER_HEIGHT &&
+           f->dw >= 2 && f->dh >= 2 && f->dw <= GFX_THEME_WALLPAPER_WIDTH &&
+           f->dh <= GFX_THEME_WALLPAPER_WIDTH && f->dw*f->dh <= GFX_THEME_WALLPAPER_WIDTH*GFX_THEME_WALLPAPER_HEIGHT &&
            f->orb.level < GFX_THEME_WALLPAPER_STYLES && f->orb.tick < 24000 &&
            (f->orb.left | f->orb.middle | f->orb.right) <= 0xffffff;
   if (f->layer_rgba != GFX_THEME_SHADOW || f->orb.level > GFX_THEME_SHADOW_RADIUS) return 0;

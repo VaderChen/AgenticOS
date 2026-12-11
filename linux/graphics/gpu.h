@@ -5,9 +5,27 @@
 struct Gpu;
 struct Region;
 struct BatchLayout;
+struct DmaFrame;
+struct VideoFrame;
+struct VideoMemory;
 struct Gpu *gpu_open(bool allow_software);
+struct Gpu *gpu_open_for_pci(bool allow_software, const char *pci);
 const char *gpu_name(struct Gpu *);
 enum GraphicsDeviceKind gpu_device_kind(const struct Gpu *);
+bool gpu_dma_supported(const struct Gpu *);
+bool gpu_scanout_supported(const struct Gpu *);
+int gpu_scanout_allocate(struct Gpu *, unsigned slot, unsigned width, unsigned height, struct GraphicsScanout *);
+void gpu_scanout_release(struct Gpu *);
+uint32_t gpu_scanout_tile(struct Gpu *,unsigned slot,const struct FrameSpec *,const struct Region *,
+                          const uint32_t *,unsigned edges,bool dma);
+uint32_t gpu_import_dma(struct Gpu *, const struct DmaFrame *, int fd);
+uint32_t gpu_import_video(struct Gpu *, const struct VideoFrame *, int fd);
+int gpu_allocate_video(struct Gpu *,struct VideoMemory *);
+bool gpu_video_effects(struct Gpu *,const struct GraphicsVideoEffect *,unsigned,
+                       const uint32_t *,unsigned,unsigned);
+void gpu_release_dma(struct Gpu *);
+uint32_t gpu_compose_dma(struct Gpu *, const struct FrameSpec *, const struct Region *,
+                         const uint32_t *, uint32_t *, unsigned edge_count);
 bool gpu_compose(struct Gpu *, const struct FrameSpec *, const uint32_t *pixels,
                  uint32_t *out);
 bool gpu_compose_tile(struct Gpu *, const struct FrameSpec *, const struct Region *,

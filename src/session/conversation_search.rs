@@ -649,17 +649,35 @@ fn history_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a
     })
 }
 
-fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, pending: bool) -> Result<Page<'a>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Active,
+    Resumable,
+    Archived,
+}
+
+impl Scope {
+    pub(super) fn from_frame(mode: &str) -> Option<Self> {
+        match mode {
+            "chats" => Some(Self::Active),
+            "pending-chats" => Some(Self::Resumable),
+            "archived-chats" => Some(Self::Archived),
+            _ => None,
+        }
+    }
+}
+
+fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, scope: Scope) -> Result<Page<'a>> {
     let pattern = literal_pattern(query)?;
     let mut page = Page {
         hits: Vec::with_capacity(PAGE_SIZE),
         next_cursor: None,
     };
     for (offset, thread) in threads.iter().rev().enumerate().skip(cursor) {
-        if !valid_id(&thread.id) {
+        if thread.archived != (scope == Scope::Archived) || !valid_id(&thread.id) {
             continue;
         }
-        let Some(hit) = (if pending { pending_hit(thread, pattern.as_ref()) }
+        let Some(hit) = (if scope == Scope::Resumable { pending_hit(thread, pattern.as_ref()) }
                         else { history_hit(thread, pattern.as_ref()) }) else { continue; };
         if page.hits.len() == PAGE_SIZE {
             page.next_cursor = Some(offset);
@@ -670,7 +688,7 @@ fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, pending: bool) 
     Ok(page)
 }
 
-pub(super) fn frame(threads: &[Thread], request: &str, pending: bool) -> Result<Option<String>> {
+pub(super) fn frame(threads: &[Thread], request: &str, scope: Scope) -> Result<Option<String>> {
     let mut fields = request.splitn(3, '\t');
     let (Some(serial), Some(cursor), Some(query)) = (fields.next(), fields.next(), fields.next())
     else {
@@ -682,7 +700,7 @@ pub(super) fn frame(threads: &[Thread], request: &str, pending: bool) -> Result<
     if serial == 0 || query.len() > QUERY_BYTES {
         return Ok(None);
     }
-    let page = search(threads, query, cursor, pending)?;
+    let page = search(threads, query, cursor, scope)?;
     let mut frame = format!(
         "chat-results\t{serial}\t{}\n",
         page.next_cursor.unwrap_or_default()
@@ -702,18 +720,23 @@ pub(super) fn frame(threads: &[Thread], request: &str, pending: bool) -> Result<
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str =
-        "用法  agenticos --conversation-search 關鍵字 [--resumable] [--json] [--cursor 索引] [--data-dir 目錄]\n      agenticos --conversation-search --resumable [--json] [--cursor 索引] [--data-dir 目錄]";
+        "用法  agenticos --conversation-search 關鍵字 [--resumable | --archived] [--json] [--cursor 索引] [--data-dir 目錄]\n      agenticos --conversation-search --resumable|--archived [--json] [--cursor 索引] [--data-dir 目錄]";
     let first = args.next().context(USAGE)?;
     if matches!(first.as_str(), "--help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
-    let mut pending = first == "--resumable";
-    let query = if pending { "" } else { &first };
+    let mut scope = match first.as_str() {
+        "--resumable" => Scope::Resumable,
+        "--archived" => Scope::Archived,
+        _ => Scope::Active,
+    };
+    let query = if scope == Scope::Active { &first } else { "" };
     let (mut json, mut cursor, mut directory) = (false, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--resumable" if !pending => pending = true,
+            "--resumable" if scope == Scope::Active => scope = Scope::Resumable,
+            "--archived" if scope == Scope::Active => scope = Scope::Archived,
             "--json" if !json => json = true,
             "--cursor" if cursor.is_none() => cursor = Some(args.next().context(USAGE)?.parse()?),
             "--data-dir" if directory.is_none() => {
@@ -727,7 +750,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         None => default_data_directory()?,
     };
     let data = snapshot(&directory)?;
-    let page = search(&data.threads, query, cursor.unwrap_or_default(), pending)?;
+    let page = search(&data.threads, query, cursor.unwrap_or_default(), scope)?;
     let mut out = io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, &page)?;
@@ -777,8 +800,8 @@ mod tests {
         threads.push(thread("not-journalled", "GPU 驗收", vec![Message {
             role: "user".into(), content: "Qwen".into(),
         }]));
-        assert!(search(&threads, "較早的提問", 0, true)?.hits.is_empty());
-        let first = search(&threads, "qWEN", 0, true)?;
+        assert!(search(&threads, "較早的提問", 0, Scope::Resumable)?.hits.is_empty());
+        let first = search(&threads, "qWEN", 0, Scope::Resumable)?;
         assert_eq!(first.hits.len(), 24);
         assert_eq!(first.hits[0].id, "pending-27");
         assert_eq!(first.hits[0].resume_run_id, Some(reply.run.as_str()));
@@ -786,12 +809,12 @@ mod tests {
         assert_eq!(first.hits[0].message, None);
         assert_eq!(first.hits[0].snippet, "驗證 Qwen 與新 GPU");
         let next = first.next_cursor.unwrap();
-        let second = search(&threads, "qWEN", next, true)?;
+        let second = search(&threads, "qWEN", next, Scope::Resumable)?;
         assert_eq!(second.hits.first().unwrap().id, "pending-3");
         assert_eq!(second.hits.len(), 4);
         assert!(second.next_cursor.is_none());
-        assert_eq!(search(&threads, "GPU 驗收 27", 0, true)?.hits.len(), 1);
-        let response = frame(&threads, "25\t0\tQwen", true)?.unwrap();
+        assert_eq!(search(&threads, "GPU 驗收 27", 0, Scope::Resumable)?.hits.len(), 1);
+        let response = frame(&threads, "25\t0\tQwen", Scope::Resumable)?.unwrap();
         assert!(response.starts_with("chat-results\t25\t25\npending-27\t0\tGPU 驗收 27\t驗證 Qwen 與新 GPU\n"));
         Ok(())
     }
@@ -928,7 +951,7 @@ mod tests {
             ),
             thread("hidden", "", vec![message("system", "résumé".into())]),
         ];
-        let page = search(&threads, " Résumé ", 0, false)?;
+        let page = search(&threads, " Résumé ", 0, Scope::Active)?;
         assert_eq!(
             page.hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
             ["content", "title"]
@@ -941,7 +964,7 @@ mod tests {
         assert_eq!(index, 1);
         assert!(threads[1].messages[index].content[offset..].contains("résumé 交付"));
         assert!(page.hits[1].read_cursor.is_none());
-        assert!(search(&threads, "[.", 0, false)?.hits.is_empty());
+        assert!(search(&threads, "[.", 0, Scope::Active)?.hits.is_empty());
         Ok(())
     }
 
@@ -1069,15 +1092,15 @@ mod tests {
                 )
             })
             .collect();
-        let first = search(&threads, "定位", 0, false)?;
+        let first = search(&threads, "定位", 0, Scope::Active)?;
         let cursor = first.next_cursor.unwrap();
-        let second = search(&threads, "定位", cursor, false)?;
+        let second = search(&threads, "定位", cursor, Scope::Active)?;
         assert_eq!(first.hits.len(), 24);
         assert_eq!(first.hits[0].id, "id72");
         assert_eq!(second.hits[0].id, "id24");
         assert_eq!(second.hits.len(), 13);
         assert!(second.next_cursor.is_none());
-        let response = frame(&threads, &format!("7\t{cursor}\t定位"), false)?.unwrap();
+        let response = frame(&threads, &format!("7\t{cursor}\t定位"), Scope::Active)?.unwrap();
         assert!(response.starts_with("chat-results\t7\t0\nid24\t0\t定位\t\n"));
         Ok(())
     }

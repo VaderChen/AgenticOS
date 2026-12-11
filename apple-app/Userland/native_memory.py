@@ -12,7 +12,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
-                                UC_ARM64_REG_X6, UC_ARM64_REG_X28)
+                                UC_ARM64_REG_X6, UC_ARM64_REG_X7, UC_ARM64_REG_X28)
 from unicorn.unicorn_py3.unicorn import uclib
 
 
@@ -518,6 +518,8 @@ class NativeMemory:
     def install_damage(self, uc, metadata, compare):
         inputs = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X4,
                   UC_ARM64_REG_X5, UC_ARM64_REG_X6)
+        if metadata.get("layerUpdate"):
+            inputs += (UC_ARM64_REG_X3, UC_ARM64_REG_X7)
         self.install_graphics(uc, metadata, compare, "damage", inputs, (UC_ARM64_REG_X0, UC_ARM64_REG_X1))
 
     def install_orb_mask(self, uc, metadata, rebuild):
@@ -531,7 +533,8 @@ class NativeMemory:
         try:
             entry = metadata["entry"]
             code = tuple((segment["entry"], bytes.fromhex(segment["code"])) for segment in metadata["code"])
-            if not code or any(not data or uc.mem_read(address, len(data)) != data for address, data in code):
+            constants = tuple((segment["entry"], bytes.fromhex(segment["code"])) for segment in metadata.get("constants", ()))
+            if not code or any(not data or uc.mem_read(address, len(data)) != data for address, data in code + constants):
                 return
             resolver = ctypes.cast(view, ctypes.c_void_p).value
             registers = RegisterBatch((*inputs, UC_ARM64_REG_LR))
@@ -542,7 +545,13 @@ class NativeMemory:
                     mapped = view(guest._uch, address, len(data), UC_PROT_EXEC)
                     if not mapped or ctypes.string_at(mapped, len(data)) != data:
                         return
+                for address, data in constants:
+                    mapped = view(guest._uch, address, len(data), UC_PROT_READ)
+                    if not mapped or ctypes.string_at(mapped, len(data)) != data:
+                        return
                 *parameters, resume = registers.read(guest)
+                if metadata.get("layerRedraw"):
+                    parameters.append(True)
                 start = time.monotonic_ns()
                 result = callback(resolver, guest._uch.value, *parameters)
                 if result is not None:

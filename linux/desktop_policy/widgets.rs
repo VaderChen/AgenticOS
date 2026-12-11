@@ -109,9 +109,126 @@ pub extern "C" fn desktop_widget_grid(
     kind.grid(body, count, font)
 }
 
+const CELL: i32 = 64;
+
+fn snap(px: i32) -> i32 {
+    (px.saturating_add(CELL / 2)).div_euclid(CELL) * CELL
+}
+
+// 以工作區左上角為格線原點。縮放只移動被抓住的邊，另一側保持固定。
+#[unsafe(no_mangle)]
+pub extern "C" fn desktop_widget_snap(
+    area: Rect,
+    rect: Rect,
+    dx: i32,
+    dy: i32,
+    edges: u32,
+    min_width: i32,
+) -> Rect {
+    fn axis(
+        start: i32,
+        size: i32,
+        limit: i32,
+        delta: i32,
+        low: bool,
+        high: bool,
+        moving: bool,
+        min: i32,
+    ) -> (i32, i32) {
+        let size = snap(size).max(min).min(limit);
+        let start = snap(start).max(0).min(limit - size);
+        let end = start + size;
+        let delta = snap(delta);
+        if low {
+            let next = (start + delta).max(0).min(end - min);
+            (next, end - next)
+        } else if high {
+            (start, (size + delta).max(min).min(limit - start))
+        } else if moving {
+            ((start + delta).max(0).min(limit - size), size)
+        } else {
+            (start, size)
+        }
+    }
+    let width = area.w / CELL * CELL;
+    let height = area.h / CELL * CELL;
+    if width < min_width || height < CELL {
+        return Rect::default();
+    }
+    let (x, w) = axis(
+        rect.x - area.x,
+        rect.w,
+        width,
+        dx,
+        edges & 1 != 0,
+        edges & 2 != 0,
+        edges == 0,
+        min_width,
+    );
+    let (y, h) = axis(
+        rect.y - area.y,
+        rect.h,
+        height,
+        dy,
+        edges & 4 != 0,
+        edges & 8 != 0,
+        edges == 0,
+        CELL,
+    );
+    Rect {
+        x: area.x + x,
+        y: area.y + y,
+        w,
+        h,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_drag_keeps_the_opposite_edge_and_snaps_within_bounds() {
+        let area = Rect {
+            x: 12,
+            y: 8,
+            w: 660,
+            h: 390,
+        };
+        let tile = Rect {
+            x: 140,
+            y: 136,
+            w: 192,
+            h: 128,
+        };
+        assert_eq!(desktop_widget_snap(area, tile, 31, 0, 0, 2 * CELL), tile);
+        assert_eq!(
+            desktop_widget_snap(area, tile, 35, -70, 0, 2 * CELL),
+            Rect {
+                x: 204,
+                y: 72,
+                ..tile
+            }
+        );
+        assert_eq!(
+            desktop_widget_snap(area, tile, -65, 68, 1 | 8, 2 * CELL),
+            Rect {
+                x: 76,
+                w: 256,
+                h: 192,
+                ..tile
+            }
+        );
+        assert_eq!(
+            desktop_widget_snap(area, tile, 999, -999, 2 | 4, 2 * CELL),
+            Rect {
+                y: 8,
+                w: 512,
+                h: 256,
+                ..tile
+            }
+        );
+    }
+
     #[test]
     fn themes_keep_shortcuts_and_visible_cards_apart() {
         let body = Rect {

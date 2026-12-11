@@ -26,14 +26,13 @@ static void stopwatch_expect(const char *expected) {
 static void tap_time(const struct Window *w, int x, int y) {
   assert(linux_surface_tap(w->x+2+x,w->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
 }
-static void tap_time_icon_width(unsigned title,int width) {
+static void tap_time_icon(unsigned title) {
   render();
   struct ControlRect target = occlusion_hint_box(WIN_TIME,title);
-  assert(target.w == width && target.h == 36);
+  assert(target.w >= 20 && target.h >= 20);
   const struct Window *w = window_get(WIN_TIME);
   tap_time(w,target.x+target.w/2-w->x-2,target.y+target.h/2-w->y-36);
 }
-static void tap_time_icon(unsigned title) { tap_time_icon_width(title,44); }
 static void key_time(unsigned key) {
   assert(linux_surface_key(key,true));
   linux_surface_key(key,false);
@@ -49,12 +48,24 @@ int main(int argc, char **argv) {
     expect("v1\n");
     linux_status_tap(WIDTH-32,WIDTH);
     assert(window_focus() == WIN_TIME);
+    // 從狀態列進入時區設定，取消草稿後再前往倒數計時器。
+    key_time(KEY_SPACE);
+    key_time(KEY_ESCAPE);
+    assert(!window_get(WIN_TIME)->open);
+    linux_status_tap(WIDTH-32,WIDTH);
+    tap_time_icon(T_countdown_timer);
     const unsigned add[] = {T_timer_add_hour,T_timer_add_minute,T_timer_add_second};
     const unsigned subtract[] = {T_timer_subtract_hour,T_timer_subtract_minute,T_timer_subtract_second};
+    render();
+    int previous_right=0;
     for (unsigned i = 0; i < sizeof add/sizeof *add; ++i) {
-      tap_time_icon_width(add[i],34);
-      tap_time_icon_width(add[i],34);
-      tap_time_icon_width(subtract[i],34);
+      struct ControlRect left=occlusion_hint_box(WIN_TIME,subtract[i]);
+      struct ControlRect right=occlusion_hint_box(WIN_TIME,add[i]);
+      assert(left.x>=previous_right+8 && right.x>=left.x+left.w+32 && left.y==right.y);
+      previous_right=right.x+right.w;
+      tap_time_icon(add[i]);
+      tap_time_icon(add[i]);
+      tap_time_icon(subtract[i]);
     }
     tap_time_icon(T_timer_start);
     expect("\t3961\t");

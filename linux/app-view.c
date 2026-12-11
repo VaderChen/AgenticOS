@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "app-view.h"
+#include "wallpaper.h"
 #include "app-document.h"
 #include "../kernel/kernel.h"
 #include "files-view.h"
@@ -113,9 +114,17 @@ void app_view_poll(void) {
     clear_mail_open();
   bool visible = is_web && window_content_visible(WIN_CONTENT);
   webview_set_visible(!is_web || visible);
+  bool webview_dma = visible && window_focus() == WIN_CONTENT && graphics_supports_dma();
+  wallpaper_video_yield_dma(webview_dma);
+  webview_set_dma_import(webview_dma ?
+                         graphics_import_dma : NULL);
   unsigned w = 0, h = 0;
   const uint32_t *previous = visible ? webview_pixels(&w, &h) : NULL;
+  unsigned previous_dma_w = 0, previous_dma_h = 0, dma_w = 0, dma_h = 0;
+  bool previous_dma = webview_dma_extent(&previous_dma_w,&previous_dma_h);
+  if (previous_dma && !graphics_dma_active()) webview_fallback_dma();
   bool changed = webview_poll_frame();
+  if (previous_dma && !webview_dma_extent(&dma_w,&dma_h)) graphics_release_dma();
   app_document_poll();
   if (pending_view && !pending_close_sent && !app_document_busy() && webview_editor_supported()) {
     pending_close_sent = true;
@@ -191,6 +200,13 @@ void app_view_poll(void) {
     send_frame(APP_GAME_FRAME,move);
   if (!changed || !visible)
     return;
+  if (webview_dma_extent(&dma_w,&dma_h)) {
+    if (previous_dma_w != dma_w || previous_dma_h != dma_h || !linux_refresh_dma_layer(dma_w*dma_h)) {
+      linux_image_detach(previous);
+      desktop_invalidate();
+    }
+    return;
+  }
   unsigned next_w, next_h;
   const uint32_t *pixels = webview_pixels(&next_w, &next_h);
   struct WebPixelSpan changed_pixels = webview_frame_damage();
@@ -209,6 +225,7 @@ static void close_content(void) {
     unsigned w, h;
     linux_image_detach(webview_pixels(&w,&h));
     webview_close();
+    graphics_release_dma();
   }
   linux_image_detach(scene);
   free(scene);
@@ -227,7 +244,7 @@ void app_view_close(void) {
 bool app_view_can_close(void) {
   if (!active_editor || active_editor == APP_EDITOR_WEATHER || document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
-  if (!webview_pixels(&w,&h)) return true;
+  if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
   if (!app_document_busy()) webview_editor_check_close();
   return false;
 }
@@ -360,6 +377,10 @@ void app_view_draw(int w, int h) {
       return;
     }
     unsigned fw, fh;
+    if (webview_dma_extent(&fw,&fh)) {
+      if (!linux_image_blit_dma(0,0,w,h,fw,fh)) webview_fallback_dma();
+      return;
+    }
     const uint32_t *p = webview_pixels(&fw, &fh);
     if (p) {
       if (window_focus() == WIN_CONTENT)
@@ -415,7 +436,7 @@ void app_view_tap(int x, int y, int w, int h) {
     return;
   if (is_web) {
     unsigned fw, fh;
-    if (webview_failed() || !webview_pixels(&fw, &fh))
+    if (webview_failed() || (!webview_pixels(&fw, &fh) && !webview_dma_extent(&fw,&fh)))
       return;
     /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
     web_extent(w, h, &fw, &fh);
@@ -487,7 +508,7 @@ bool app_view_key(unsigned code, bool down, bool control) {
                               "'\x60\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:"
                               "\x22~\0|ZXCVBNM<>?\0*\0 ";
-  unsigned sym = code == KEY_ENTER       ? 0xff0d
+  unsigned sym = (code == KEY_ENTER || code == KEY_KP_ENTER) ? 0xff0d
                  : code == KEY_TAB       ? 0xff09
                  : code == KEY_ESCAPE    ? 0xff1b
                  : code == KEY_BACKSPACE ? 0xff08
@@ -502,7 +523,7 @@ bool app_view_key(unsigned code, bool down, bool control) {
                  : code == KEY_DOWN      ? 0xff54
                  : code < sizeof plain - 1
                      ? (unsigned char)(shift ? upper : plain)[code]
-                     : 0;
+                     : (unsigned char)keypad_character(code);
   if (sym)
     webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0) | (shift ? WEB_KEY_SHIFT : 0), sym, down);
   return true;

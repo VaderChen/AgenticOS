@@ -1571,6 +1571,12 @@ bool browser_key(unsigned key, bool down) {
   case KEY_RIGHT_SUPER:
     sym = 0xffec;
     break;
+  case KEY_HOME: sym=0xff50; break;
+  case KEY_END: sym=0xff57; break;
+  case KEY_PAGEUP: sym=0xff55; break;
+  case KEY_PAGEDOWN: sym=0xff56; break;
+  case KEY_INSERT: sym=0xff63; break;
+  case KEY_DELETE: sym=0xffff; break;
   case 103:
     sym = 0xff52;
     break;
@@ -1586,6 +1592,7 @@ bool browser_key(unsigned key, bool down) {
   default:
     if (key < sizeof lower - 1)
       sym = (unsigned char)(shift ? upper : lower)[key];
+    else sym = (unsigned char)keypad_character(key);
   }
   if (sym && down && sym != 0xffe3 && sym != 0xffe4 && browser_image_pasting())
     browser_image_invalidate(monotonic_ms());

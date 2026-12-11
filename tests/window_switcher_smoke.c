@@ -1204,13 +1204,12 @@ static void verify_system_menu_scroll(void) {
     struct ControlRect group = list_view_row(layout.list,index);
     tap(group.x+30,group.y+group.h/2);
     assert(menu.page == page && window_focus() == original);
-    struct ControlRect back = list_view_row(menu_layout(HEIGHT-LINUX_STATUS_HEIGHT).list,0);
-    tap(back.x+24,back.y+back.h/2);
+    struct MenuLayout child = menu_layout(HEIGHT-LINUX_STATUS_HEIGHT);
+    assert(child.box.x == layout.box.x+layout.box.w && child.box.y+child.box.h <= HEIGHT-LINUX_STATUS_HEIGHT);
+    key(KEY_LEFT);
     assert(menu.page == MENU_ROOT);
-    pointer(group.x+30,group.y+group.h/2,false,true);
-    assert(menu.selection == index);
-    key(KEY_RIGHT);
-    assert(menu.page == page && !menu.press.active);
+    pointer(group.x+31,group.y+group.h/2,false,true);
+    assert(menu.page == page && menu.parent_selection == index);
     key(KEY_LEFT);
     assert(menu.page == MENU_ROOT && menu.selection == index);
   }
@@ -1636,7 +1635,7 @@ static void verify_settings_search(void) {
   key(KEY_ESCAPE);
   draw(HEIGHT,NULL);
   occlusion_draw_scene();
-  assert(window_focus()==WIN_DISPLAY && !occlusion_hint_box(WIN_DISPLAY,T_back).w);
+  assert(window_focus()==WIN_DISPLAY && occlusion_hint_box(WIN_DISPLAY,T_screen_off).w);
   window_close(WIN_DISPLAY);
 
   on_key(KEY_LEFT_CTRL,true);

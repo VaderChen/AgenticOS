@@ -55,6 +55,9 @@ const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *w = web_w; *h = web_h;
   return web_waiting ? NULL : web_frame;
 }
+bool webview_dma_extent(unsigned *w,unsigned *h) { (void)w; (void)h; return false; }
+void webview_fallback_dma(void) { assert(false); }
+void graphics_release_dma(void) {}
 bool webview_ready(void) { return true; }
 bool webview_failed(void) { return web_broken; }
 void webview_close(void) {}

@@ -1,3 +1,71 @@
+#include "agenticos-graphics/video-glass.h"
+
+_Static_assert(sizeof(struct GraphicsVideoGlass) == 60, "ARM64 Linux glass ABI");
+
+struct aos_video_glass {
+    const uint8_t *code;
+    size_t length;
+    uint64_t calls, bytes;
+};
+
+/* 保留 GPU 的模糊、色調與折射，將讀取格點及寫入索引的工作交給宿主 CPU。 */
+static void aos_prepare_video_glass_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
+{
+    struct aos_video_glass *op = opaque;
+    const uint64_t *regs = aos_aarch64_xregs(uc->cpu->env_ptr);
+    uint64_t link = regs[30];
+    if (!link || link == address || link % 4 || !aos_direct_memory(uc)) return;
+
+    const uint8_t *code = aos_bulk_ram(uc, address, op->length, UC_PROT_EXEC);
+    const uint8_t *plan = aos_bulk_ram(uc, regs[2], sizeof(struct GraphicsVideoGlass), UC_PROT_READ);
+    if (!code || !plan || memcmp(code, op->code, op->length)) return;
+    struct GraphicsVideoGlass p;
+    memcpy(&p, plan, sizeof p);
+    if (p.width < 1 || p.width > AOS_MAX_ROW_PIXELS || p.height < 1 || p.height > AOS_MAX_ROW_PIXELS ||
+        p.stride < p.width || p.stride > AOS_MAX_ROW_PIXELS ||
+        p.w < 3 || p.w > AOS_MAX_ROW_PIXELS || p.h < 3 || p.h > AOS_MAX_ROW_PIXELS ||
+        p.title > 1 || p.radius < 0 || p.radius > p.w / 2 || p.radius > (p.title ? p.h - 1 : p.h / 2) ||
+        p.left < 0 || p.top < 0 || p.right > p.width || p.bottom > p.height ||
+        p.left >= p.right || p.top >= p.bottom || p.x > p.left || p.y > p.top ||
+        (int64_t)p.x + p.w < p.right || (int64_t)p.y + p.h < p.bottom) return;
+
+    unsigned span = p.right - p.left, lines = p.bottom - p.top;
+    if (span * lines > GFX_VIDEO_EFFECT_WORDS ||
+        p.tag - GFX_VIDEO_EFFECT_TAG > GFX_VIDEO_EFFECT_WORDS - span * lines) return;
+    size_t canvas_bytes = ((size_t)(p.height - 1) * p.stride + p.width) * sizeof(uint32_t);
+    size_t sample_bytes = graphics_glass_samples(span) * graphics_glass_samples(lines) * sizeof(uint32_t);
+    size_t inset_bytes = (size_t)p.radius * sizeof(struct GraphicsGlassInset);
+    uint32_t *canvas = (void *)aos_bulk_ram(uc, regs[0], canvas_bytes, UC_PROT_READ | UC_PROT_WRITE);
+    uint32_t *samples = (void *)aos_bulk_ram(uc, regs[1], sample_bytes, UC_PROT_WRITE);
+    const struct GraphicsGlassInset *insets = inset_bytes ? (const void *)aos_bulk_ram(
+        uc, regs[3], inset_bytes, UC_PROT_READ) : NULL;
+    if (!canvas || !samples || (inset_bytes && !insets) || ((uintptr_t)canvas | (uintptr_t)samples) % 4 ||
+        (uintptr_t)insets % _Alignof(struct GraphicsGlassInset) ||
+        aos_glyph_overlap(canvas, canvas_bytes, samples, sample_bytes)) return;
+    const struct { const void *address; size_t bytes; } inputs[] = {
+        {plan, sizeof p}, {code, op->length}, {insets, inset_bytes},
+    };
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i)
+        if (inputs[i].address &&
+            (aos_glyph_overlap(canvas, canvas_bytes, inputs[i].address, inputs[i].bytes) ||
+             aos_glyph_overlap(samples, sample_bytes, inputs[i].address, inputs[i].bytes))) return;
+    for (int edge = 0; edge < p.radius; ++edge)
+        if (insets[edge].outer > p.radius || insets[edge].inner >= p.radius) return;
+
+    graphics_prepare_video_glass(canvas, samples, &p, insets);
+    op->calls++;
+    op->bytes += sample_bytes + (uint64_t)span * lines * sizeof(uint32_t);
+    uc_reg_write(uc, UC_ARM64_REG_PC, &link);
+}
+
+UNICORN_EXPORT
+uc_err uc_aos_prepare_video_glass_install(uc_engine *uc, uc_hook *hook, uint64_t entry, struct aos_video_glass *op)
+{
+    if (uc->arch != UC_ARCH_ARM64 || !op || !op->code || entry % 4 ||
+        op->length < 32 || op->length > 4096 || op->length % 4) return UC_ERR_ARG;
+    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_prepare_video_glass_hook, op, entry, entry);
+}
+
 /* 玻璃面板的兩條取樣列已經由客體準備好。以相同的整數捨入批次混色。 */
 static uint32_t aos_backdrop_blend(uint32_t old, uint32_t fg, uint32_t alpha, bool bar)
 {

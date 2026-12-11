@@ -147,6 +147,7 @@ static const struct Shortcut {
   {DOCUMENT_KEYS,"document-undo",T_shortcuts_undo,"Ctrl+Z"},
   {DOCUMENT_KEYS,"document-redo",T_shortcuts_redo,"Ctrl+Shift+Z"},
   {CHAT_KEYS,"conversation-search",T_chat_search_title,"Ctrl+K, Super+K"},
+  {CHAT_KEYS,"conversation-archive",T_chat_archived_title,"F6"},
   {CHAT_KEYS,"tool-result-save",T_tool_log_export,"Ctrl+S"},
   {CHAT_KEYS,"tool-output-file-save",T_tool_log_file_export,"Ctrl+Shift+S"},
   {CHAT_KEYS,"conversation-outputs",T_chat_outputs,"Alt+Shift+F"},
@@ -194,6 +195,7 @@ struct AppHit { char id[49], title[161]; };
 struct FileHit { char *path; char title[769], folder[512]; bool directory; };
 struct ChatHit { char id[24], title[161], snippet[241]; size_t message; };
 enum LaunchScope { LAUNCH_ALL, LAUNCH_CHATS, LAUNCH_SETTINGS, LAUNCH_RECENTS };
+enum ChatScope { CHAT_ACTIVE, CHAT_PENDING, CHAT_ARCHIVED };
 static struct {
   char query[DESKTOP_EDIT_BYTES], saved_query[DESKTOP_EDIT_BYTES];
   struct AppHit apps[APP_RESULTS];
@@ -201,15 +203,16 @@ static struct {
   struct ChatHit *chats;
   struct SettingsMatch settings[SETTINGS_MATCH_LIMIT];
   struct ScrollBarInput scroll;
-  unsigned serial, locale;
-  uint64_t due, deadline;
+  unsigned serial, locale, restore_serial;
+  uint64_t due, deadline, restore_until;
   int systems[TOOL_COUNT], n_systems, n_apps, n_files;
   size_t top, selected;
   size_t n_chats, next_chat, requested_chat, n_settings;
   char quote_target[24];
   unsigned quote_error;
   enum LaunchScope scope;
-  bool pending_only, saved_pending_only;
+  enum ChatScope chat_scope, saved_chat_scope;
+  bool restore_failed;
   bool waiting, failed;
   bool file_pending, file_partial, file_failed;
 } search;
@@ -270,18 +273,20 @@ static void clear_chats(void) {
 }
 static bool update_query(uint64_t now) {
   unsigned locale = desktop_locale();
-  if (!desktop_pending_reply_search()) search.pending_only = false;
-  if (search.locale == locale && search.saved_pending_only == search.pending_only &&
+  if ((search.chat_scope == CHAT_PENDING && !desktop_pending_reply_search()) ||
+      (search.chat_scope == CHAT_ARCHIVED && !desktop_archived_conversation_search()))
+    search.chat_scope = CHAT_ACTIVE;
+  if (search.locale == locale && search.saved_chat_scope == search.chat_scope &&
       !strcmp(search.saved_query,search.query)) return false;
   search.locale = locale;
-  search.saved_pending_only = search.pending_only;
+  search.saved_chat_scope = search.chat_scope;
   memcpy(search.saved_query,search.query,sizeof search.saved_query);
   clear_files();
   clear_chats();
   search.n_apps = 0;
   search.top = search.selected = 0;
   search.scroll = (struct ScrollBarInput){0};
-  search.failed = search.waiting = false;
+  search.failed = search.waiting = search.restore_failed = false;
   search.quote_error = 0;
   if (search.scope == LAUNCH_SETTINGS) {
     search.n_settings = shell_settings_find(search.query,search.settings,SETTINGS_MATCH_LIMIT);
@@ -303,13 +308,14 @@ static void request(uint64_t now) {
   if (++serial == 0) ++serial;
   search.serial = serial;
   search.waiting = true;
-  search.failed = false;
+  search.failed = search.restore_failed = false;
   search.deadline = now+REPLY_MS;
   char message[sizeof search.saved_query+64];
   if (search.scope == LAUNCH_CHATS) {
+    static const char *const modes[] = {"chats","pending-chats","archived-chats"};
     search.requested_chat = search.next_chat;
     snprintf(message,sizeof message,"%s\t%u\t%zu\t%s",
-             search.pending_only ? "pending-chats" : "chats",serial,search.requested_chat,search.saved_query);
+             modes[search.chat_scope],serial,search.requested_chat,search.saved_query);
     send_frame(APP_LAUNCHER_FRAME,message);
     desktop_invalidate();
     return;
@@ -489,8 +495,22 @@ static void chat_frame(const char *text) {
 }
 
 void quick_launch_frame(const char *text) {
-  if (!window_get(WIN_QUICK_LAUNCH)->open || !search.waiting ||
-      update_query(hal.millis())) return;
+  if (!window_get(WIN_QUICK_LAUNCH)->open) return;
+  unsigned receipt;
+  int used = 0;
+  if (search.restore_serial && sscanf(text,"restore-result\t%u%n",&receipt,&used) == 1 &&
+      receipt == search.restore_serial && text[used] == '\t') {
+    search.restore_serial = 0;
+    if (!strcmp(text+used+1,"ok")) {
+      search.locale = UINT_MAX;
+      update_query(hal.millis());
+    } else {
+      search.restore_failed = true;
+    }
+    desktop_invalidate();
+    return;
+  }
+  if (!search.waiting || update_query(hal.millis())) return;
   if (search.scope == LAUNCH_CHATS) { chat_frame(text); return; }
   char prefix[16];
   int length = snprintf(prefix,sizeof prefix,"%u\n",search.serial);
@@ -530,7 +550,7 @@ void quick_launch_close(void) {
 static void open_search(enum LaunchScope scope,bool pending) {
   quick_launch_close();
   search.scope = scope;
-  search.pending_only = pending;
+  search.chat_scope = pending ? CHAT_PENDING : CHAT_ACTIVE;
   if (scope == LAUNCH_CHATS) {
     const char *target = desktop_quote_target();
     if (target) snprintf(search.quote_target,sizeof search.quote_target,"%s",target);
@@ -546,7 +566,10 @@ void quick_launch_open_recents(void) { open_search(LAUNCH_RECENTS,false); }
 bool quick_launch_conversations(void) { return search.scope == LAUNCH_CHATS; }
 unsigned quick_launch_title(void) {
   if (search.scope == LAUNCH_RECENTS) return T_files_recent;
-  if (search.scope == LAUNCH_CHATS) return search.pending_only ? T_chat_pending_title : T_chat_search_title;
+  if (search.scope == LAUNCH_CHATS) {
+    static const unsigned titles[] = {T_chat_search_title,T_chat_pending_title,T_chat_archived_title};
+    return titles[search.chat_scope];
+  }
   return search.scope == LAUNCH_SETTINGS ? T_settings_search :
          T_quick_launch_title;
 }
@@ -555,15 +578,19 @@ char *quick_launch_editor(void) { return search.query; }
 static bool pending_filter_available(void) {
   return search.scope == LAUNCH_CHATS && desktop_pending_reply_search();
 }
-static struct ControlRect pending_box(int w) {
-  return (struct ControlRect){w-12-CONTROL_QUICK_WIDTH,9,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
+static bool archive_filter_available(void) {
+  return search.scope == LAUNCH_CHATS && desktop_archived_conversation_search();
+}
+static struct ControlRect chat_filter_box(int w,enum ChatScope scope) {
+  int gap = scope == CHAT_PENDING && archive_filter_available() ? CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP : 0;
+  return (struct ControlRect){w-12-CONTROL_QUICK_WIDTH-gap,9,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
 }
 static struct ControlRect input_box(int w) {
-  int reserved = pending_filter_available() ? CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP : 0;
+  int reserved = (pending_filter_available()+archive_filter_available())*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
   return (struct ControlRect){12,8,w-24-reserved,38};
 }
-static void toggle_pending_filter(void) {
-  search.pending_only = !search.pending_only;
+static void toggle_chat_filter(enum ChatScope scope) {
+  search.chat_scope = search.chat_scope == scope ? CHAT_ACTIVE : scope;
   update_query(hal.millis());
   desktop_invalidate();
 }
@@ -752,6 +779,18 @@ static void activate(size_t index,bool reveal) {
     else { search.failed = true; desktop_invalidate(); }
   } else if (search.scope == LAUNCH_CHATS) {
     const struct ChatHit *chat = &search.chats[index];
+    if (search.chat_scope == CHAT_ARCHIVED) {
+      if (search.restore_serial || desktop_reply_busy()) return;
+      if (++serial == 0) ++serial;
+      search.restore_serial = serial;
+      search.restore_until = hal.millis()+REPLY_MS;
+      search.restore_failed = false;
+      char command[64];
+      snprintf(command,sizeof command,"restore-chat\t%u\t%s",search.restore_serial,chat->id);
+      send_frame(APP_LAUNCHER_FRAME,command);
+      desktop_invalidate();
+      return;
+    }
     if (reveal && *search.quote_target && chat->message && *chat->snippet) {
       const char *target = desktop_quote_target();
       if (!target || strcmp(target,search.quote_target)) search.quote_error = T_chat_quote_target;
@@ -788,9 +827,9 @@ static struct ControlRect footer_action_box(int w,int h) {
 }
 static unsigned footer_action_title(int h) {
   if (search.scope == LAUNCH_SETTINGS ||
-      h < SEARCH_TOP+FOOT_H || search.waiting || search.due ||
+      h < SEARCH_TOP+FOOT_H || search.waiting || search.due || search.restore_serial ||
       search.file_pending || file_worker.fd >= 0) return 0;
-  if (search.failed || search.file_failed) return T_hardware_refresh;
+  if (search.failed || search.file_failed || search.restore_failed) return T_hardware_refresh;
   if (!search.file_partial && more_chats()) return T_chat_search_more;
   return 0;
 }
@@ -802,11 +841,13 @@ void quick_launch_draw(int w,int h) {
   linux_icon(IC_SEARCH,22,17,20,ACCENT,0);
   unsigned placeholder = search.scope == LAUNCH_RECENTS ? T_recent_search :
                          search.scope == LAUNCH_SETTINGS ? T_settings_search :
-                         search.pending_only ? T_chat_pending_placeholder :
+                         search.chat_scope == CHAT_PENDING ? T_chat_pending_placeholder :
                          search.scope == LAUNCH_CHATS ? T_chat_search_placeholder : T_quick_launch_placeholder;
   input_draw_line(49,19,input.x+input.w-10,search.query,tr(placeholder),focused);
   if (pending_filter_available())
-    control_icon_action(pending_box(w),IC_RESTORE,T_chat_pending_filter,search.pending_only);
+    control_icon_action(chat_filter_box(w,CHAT_PENDING),IC_RESTORE,T_chat_pending_filter,search.chat_scope == CHAT_PENDING);
+  if (archive_filter_available())
+    control_icon_action(chat_filter_box(w,CHAT_ARCHIVED),IC_ARCHIVE,T_chat_archived_filter,search.chat_scope == CHAT_ARCHIVED);
   if (focused) {
     char composition[160] = "";
     desktop_input_preview(composition,sizeof composition);
@@ -829,19 +870,25 @@ void quick_launch_draw(int w,int h) {
     }
     if (search.scope == LAUNCH_CHATS) {
       const struct ChatHit *chat = &search.chats[n];
-      linux_icon(search.pending_only ? IC_RESTORE : IC_CHAT,row.x+8,row.y+10,19,ACCENT,0);
+      linux_icon(search.chat_scope == CHAT_ARCHIVED ? IC_ARCHIVE : search.chat_scope == CHAT_PENDING ? IC_RESTORE : IC_CHAT,
+                 row.x+8,row.y+10,19,ACCENT,0);
       const char *title = *chat->title ? chat->title : tr(T_newchat);
+      struct ControlRect action = search.chat_scope == CHAT_ARCHIVED ? file_reveal_button(row) : chat_quote_button(row);
+      int width = search.chat_scope == CHAT_ARCHIVED ? action.x-row.x-42 : row.w-64;
       if (chat->snippet[0]) {
-        int width = row.w-64;
-        if (*search.quote_target && chat->message) {
-          struct ControlRect quote = chat_quote_button(row);
-          width = quote.x-row.x-42;
-          control_icon_action(quote,IC_PASTE,T_chat_quote_excerpt,false);
+        if (search.chat_scope != CHAT_ARCHIVED && *search.quote_target && chat->message) {
+          width = action.x-row.x-42;
+          control_icon_action(action,IC_PASTE,T_chat_quote_excerpt,false);
         }
         row_label(row.x+37,row.y+3,width,18,title,INK,1,false);
         row_label(row.x+37,row.y+21,width,18,chat->snippet,DIM,1,false);
-      } else row_label(row.x+37,row.y,row.w-64,row.h,title,INK,1,false);
-      linux_icon(IC_FORWARD,row.x+row.w-19,row.y+11,16,ACCENT,0);
+      } else row_label(row.x+37,row.y,width,row.h,title,INK,1,false);
+      if (search.chat_scope == CHAT_ARCHIVED) {
+        if (!search.restore_serial && !desktop_reply_busy())
+          control_icon_action(action,IC_BACK,T_thread_restore,false);
+      } else {
+        linux_icon(IC_FORWARD,row.x+row.w-19,row.y+11,16,ACCENT,0);
+      }
       continue;
     }
     if (file_result(n)) {
@@ -872,11 +919,11 @@ void quick_launch_draw(int w,int h) {
   struct ControlRect shortcut = footer_action_box(w,h);
   if (search.quote_error) {
     row_label(18,y,w-32,34,tr(search.quote_error),DIM,1,false);
-  } else if (search.waiting || search.due || search.file_pending || file_worker.fd >= 0) {
+  } else if (search.waiting || search.due || search.file_pending || file_worker.fd >= 0 || search.restore_serial) {
     linux_activity(17,y+8,ACCENT);
-    row_label(43,y,w-60,34,tr(T_quick_launch_loading),DIM,1,false);
+    row_label(43,y,w-60,34,tr(search.restore_serial ? T_thread_saving : T_quick_launch_loading),DIM,1,false);
   } else if (action == T_hardware_refresh) {
-    row_label(18,y,shortcut.x-26,34,tr(T_quick_launch_failed),DIM,1,false);
+    row_label(18,y,shortcut.x-26,34,tr(search.restore_failed ? T_thread_restore_failed : T_quick_launch_failed),DIM,1,false);
     control_icon_action(shortcut,IC_RELOAD,action,false);
   } else if (search.file_partial) {
     row_label(18,y,w-32,34,tr(T_quick_launch_file_partial),DIM,1,false);
@@ -885,7 +932,8 @@ void quick_launch_draw(int w,int h) {
   } else if (search.scope == LAUNCH_CHATS && search.next_chat) {
     row_label(18,y,w-32,34,tr(T_chat_search_limited),DIM,1,false);
   } else if (!count_results() && list.rows) {
-    unsigned empty = search.pending_only && !*search.query ? T_chat_pending_empty :
+    unsigned empty = search.chat_scope == CHAT_PENDING && !*search.query ? T_chat_pending_empty :
+      search.chat_scope == CHAT_ARCHIVED && !*search.query ? T_chat_archived_empty :
       search.scope == LAUNCH_RECENTS && !*search.query ? T_files_recent_empty : T_quick_launch_empty;
     row_label(18,SEARCH_TOP,w-32,36,tr(empty),DIM,1,false);
   } else if (search.selected < count_results() && file_result(search.selected)) {
@@ -896,11 +944,19 @@ void quick_launch_draw(int w,int h) {
 }
 void quick_launch_tap(int x,int y,int w,int h) {
   update_query(hal.millis());
-  if (pending_filter_available() && control_contains(pending_box(w),x,y)) {
-    toggle_pending_filter();
+  if (archive_filter_available() && control_contains(chat_filter_box(w,CHAT_ARCHIVED),x,y)) {
+    toggle_chat_filter(CHAT_ARCHIVED);
+    return;
+  }
+  if (pending_filter_available() && control_contains(chat_filter_box(w,CHAT_PENDING),x,y)) {
+    toggle_chat_filter(CHAT_PENDING);
     return;
   }
   if (!search.quote_error && footer_action_title(h) && control_contains(footer_action_box(w,h),x,y)) {
+    if (search.restore_failed) {
+      search.locale = UINT_MAX;
+      update_query(hal.millis());
+    }
     request(hal.millis());
     return;
   }
@@ -913,6 +969,11 @@ void quick_launch_tap(int x,int y,int w,int h) {
   if (row >= 0) {
     size_t index = search.top+(size_t)row;
     struct ControlRect reveal = file_reveal_button(list_view_row(list,row));
+    if (search.chat_scope == CHAT_ARCHIVED) {
+      select_item(index,h);
+      if (control_contains(reveal,x,y)) activate(index,false);
+      return;
+    }
     if (search.scope == LAUNCH_CHATS && *search.quote_target && index < search.n_chats &&
         search.chats[index].message && *search.chats[index].snippet) {
       activate(index,control_contains(chat_quote_button(list_view_row(list,row)),x,y));
@@ -928,7 +989,11 @@ bool quick_launch_key(unsigned key,bool down,bool shift,int h) {
   switch (key) {
   case KEY_F3:
     if (!pending_filter_available()) return false;
-    toggle_pending_filter();
+    toggle_chat_filter(CHAT_PENDING);
+    break;
+  case KEY_F6:
+    if (!archive_filter_available()) return false;
+    toggle_chat_filter(CHAT_ARCHIVED);
     break;
   case KEY_ESCAPE: window_close(WIN_QUICK_LAUNCH); break;
   case KEY_ENTER: case KEY_KP_ENTER:
@@ -981,6 +1046,11 @@ void quick_launch_tick(uint64_t now) {
   if (search.waiting && now >= search.deadline) {
     search.waiting = false;
     search.failed = true;
+    desktop_invalidate();
+  }
+  if (search.restore_serial && now >= search.restore_until) {
+    search.restore_serial = 0;
+    search.restore_failed = true;
     desktop_invalidate();
   }
 }

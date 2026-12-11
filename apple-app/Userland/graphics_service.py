@@ -19,6 +19,8 @@ FRAME_REQUEST = struct.Struct("<26I")
 UI_BATCH_CAPABILITY = 1
 BATCH_SHARED_BYTE, BATCH_SHARED_EXTENSION = 248, 0x71
 LARGE_BATCH_BYTE, LARGE_BATCH_EXTENSION = 242, 0xB9
+WALLPAPER_UPLOAD_BYTE, WALLPAPER_UPLOAD_EXTENSION = 224, 0x75
+WALLPAPER_SHARE_BYTE, WALLPAPER_SHARE_EXTENSION = 222, 0x53
 
 
 class GraphicsTransfer:
@@ -60,10 +62,14 @@ class GraphicsTransfer:
 
 
 class GraphicsSocket:
-    def __init__(self, transfer, render, nonblocking=False):
+    def __init__(self, transfer, render, nonblocking=False, *, theme_glass=False, wallpaper_upload=False,
+                 wallpaper_share=False):
         self.transfer = transfer
         self.render = render
         self.nonblocking = nonblocking
+        self.theme_glass = theme_glass
+        self.wallpaper_upload = wallpaper_upload
+        self.wallpaper_share = wallpaper_share
         self.replies = deque()
         self.pending = None
         self.pid = 0
@@ -74,8 +80,14 @@ class GraphicsSocket:
         device = bytearray(256)
         name = b"Apple Metal"
         device[:len(name)] = name
+        if self.theme_glass and os.getenv("AGENTICOS_SOFTWARE_THEME_GLASS") != "1":
+            device[234] = 0xe2  # 全尺寸桌布磨砂合成
+        if self.wallpaper_upload:
+            device[WALLPAPER_UPLOAD_BYTE] = WALLPAPER_UPLOAD_EXTENSION
+            if self.wallpaper_share:
+                device[WALLPAPER_SHARE_BYTE] = WALLPAPER_SHARE_EXTENSION
         device[236] = 0xb2  # 四款動態桌布
-        device[238] = 0xd1  # 內建動態桌布
+        device[238] = 0xd2  # 內建動態桌布
         device[240] = 0x9d  # 主題磨砂與陰影
         device[254] = 0xac  # 色溫
         device[255] = 2 | (2 << 2) | 64 | 128  # 整合 GPU、色彩濾鏡、光帶

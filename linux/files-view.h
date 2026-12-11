@@ -36,6 +36,8 @@ bool files_open_preview(const char *path);
 void files_open_directory(const char *path);
 void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
+bool files_can_unmount(const char *path);
+void files_confirm_unmount(const char *id,const char *path);
 void files_close(void);
 int files_fd(void);
 int files_background_fd(void);

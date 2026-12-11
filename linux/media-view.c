@@ -1029,3 +1029,13 @@ bool media_view_key(unsigned key,bool down,bool control) {
   }
   return text_key(key,false) != 0 || key == KEY_BACKSPACE || key == KEY_KP_ENTER;
 }
+
+struct MediaWidget media_widget_state(void) {
+  return (struct MediaWidget){player.name,player.position,player.duration,
+    !(player.status & MEDIA_READY) || (player.status & (MEDIA_PAUSED | MEDIA_ENDED)),has_next()};
+}
+void media_widget_action(bool advance) {
+  if (advance && has_next()) next_item();
+  else if (!advance && (player.status & MEDIA_READY)) command(MEDIA_TOGGLE,0);
+  else if (!advance) media_view_open();
+}

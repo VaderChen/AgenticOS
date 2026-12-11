@@ -49,12 +49,12 @@ static void verify_strided_upload(void) {
   const uint32_t *reference = graphics_frame(&frame,packed,NULL,NULL,false);
   assert(reference);
   memcpy(expected,reference,sizeof expected);
-  const uint32_t *actual = graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,format);
+  const uint32_t *actual = graphics_scale_panel(rows+1,STRIDE,4,SW,SH,DW,DH,format);
   assert(actual && !memcmp(expected,actual,sizeof expected));
-  actual = graphics_scale_rgb32(packed,SW*4,SW,SH,DW,DH,format);
+  actual = graphics_scale_panel(packed,SW*4,4,SW,SH,DW,DH,format);
   assert(actual && !memcmp(expected,actual,sizeof expected));
-  assert(!graphics_scale_rgb32(rows+1,SW*4-1,SW,SH,DW,DH,format));
-  assert(!graphics_scale_rgb32(rows+1,SIZE_MAX,SW,SH,DW,DH,format));
+  assert(!graphics_scale_panel(rows+1,SW*4-1,4,SW,SH,DW,DH,format));
+  assert(!graphics_scale_panel(rows+1,SIZE_MAX,4,SW,SH,DW,DH,format));
   struct FrameSpec reversed = frame;
   reversed.format.red = format.blue;
   reversed.format.blue = format.red;
@@ -65,10 +65,24 @@ static void verify_strided_upload(void) {
     uint32_t bgr = (__builtin_bswap32(packed[y*SW+x]) >> 8) | 0xfe000000u;
     memcpy(rows+1+y*STRIDE+4*x,&bgr,sizeof bgr);
   }
-  actual = graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,reversed.format);
+  actual = graphics_scale_panel(rows+1,STRIDE,4,SW,SH,DW,DH,reversed.format);
   assert(actual && !memcmp(expected,actual,sizeof expected));
-  const struct PixelFormat unsupported = {(11u<<4)|5u,(5u<<4)|6u,5u,0u};
-  assert(!graphics_scale_rgb32(rows+1,STRIDE,SW,SH,DW,DH,unsupported));
+  const struct PixelFormat rgb565 = {(11u<<4)|5u,(5u<<4)|6u,5u,0u};
+  assert(!graphics_scale_panel(rows+1,STRIDE,1,SW,SH,DW,DH,rgb565));
+  struct FrameSpec packed_frame = frame;
+  packed_frame.format = rgb565;
+  for (unsigned y = 0; y < SH; ++y) for (unsigned x = 0; x < SW; ++x) {
+    unsigned index = y*SW+x;
+    uint16_t native = (uint16_t)(index*741u);
+    memcpy(rows+1+y*STRIDE+2*x,&native,sizeof native);
+    packed[index] = ((((native>>11)*255u+15)/31)<<16) |
+                    (((((native>>5)&63u)*255u+31)/63)<<8) | (((native&31u)*255u+15)/31);
+  }
+  reference = graphics_frame(&packed_frame,packed,NULL,NULL,false);
+  assert(reference);
+  memcpy(expected,reference,sizeof expected);
+  actual = graphics_scale_panel(rows+1,STRIDE,2,SW,SH,DW,DH,rgb565);
+  assert(actual && !memcmp(expected,actual,sizeof expected));
   assert(graphics_device());
 }
 
@@ -119,7 +133,7 @@ static void verify_zoom(unsigned rotation,unsigned bytes,bool swapped,bool gpu) 
       assert((magnifier_samples == NULL) == (bytes == 4));
       if (bytes == 4 && i == 0) {
         /* 模擬繪圖服務恢復前，由軟體放大留下的取樣緩衝區。 */
-        assert(capture_magnifier(source,bytes,false));
+        assert(capture_magnifier(source,bytes));
         assert(magnifier_capacity >= (size_t)source.w*source.h);
       }
       const uint32_t *scaled = scale_magnifier(&spec,view,bytes);

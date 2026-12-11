@@ -72,6 +72,8 @@ pub struct Thread {
     pub title: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     #[serde(deserialize_with = "null_default")]
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -413,8 +415,15 @@ impl Desktop {
         Ok(())
     }
     pub(crate) fn sidebar_threads(&self) -> impl Iterator<Item = &Thread> {
-        self.threads.iter().rev().filter(|thread| thread.pinned)
-            .chain(self.threads.iter().rev().filter(|thread| !thread.pinned))
+        self.threads.iter().rev().filter(|thread| !thread.archived && thread.pinned)
+            .chain(self.threads.iter().rev().filter(|thread| !thread.archived && !thread.pinned))
+    }
+    fn select_remaining_thread(&mut self) {
+        if let Some(thread) = self.threads.iter().rev().find(|thread| !thread.archived) {
+            self.current.clone_from(&thread.id);
+        } else {
+            self.new_thread();
+        }
     }
     pub fn delete_thread(&mut self, id: &str) {
         let Some(index) = self.threads.iter().position(|t| t.id == id) else {
@@ -427,11 +436,12 @@ impl Desktop {
                 plan.thread.clear();
             }
         }
-        if self.threads.is_empty() {
-            self.new_thread();
-        } else if self.current == id {
-            self.current
-                .clone_from(&self.threads[index.min(self.threads.len() - 1)].id);
+        if self.current == id {
+            if let Some(thread) = self.threads.iter().skip(index).find(|thread| !thread.archived) {
+                self.current.clone_from(&thread.id);
+            } else {
+                self.select_remaining_thread();
+            }
         }
     }
 }
@@ -871,7 +881,7 @@ impl Store {
     pub(crate) fn begin_reply(&mut self, thread: String, question: Message) -> Result<PendingReply> {
         self.recover_reply()?;
         ensure!(
-            self.desktop.threads.iter().any(|t| t.id == thread),
+            self.desktop.threads.iter().any(|t| t.id == thread && !t.archived),
             "找不到對話"
         );
         self.journal_reply(thread, question, None, None)
@@ -884,7 +894,7 @@ impl Store {
     ) -> Result<Option<PendingReply>> {
         self.recover_reply()?;
         let Some(thread) = self.desktop.threads.iter().find(|thread| {
-            thread.id == thread_id && thread.resumable_run() == Some(run)
+            thread.id == thread_id && !thread.archived && thread.resumable_run() == Some(run)
         }) else {
             return Ok(None);
         };
@@ -896,7 +906,7 @@ impl Store {
 
     pub(crate) fn set_reply_parked(&mut self, id: &str, run: &str, parked: bool) -> Result<bool> {
         let Some(index) = self.desktop.threads.iter().position(|thread| {
-            thread.id == id && thread.saved_unanswered_runs().last().is_some_and(|last| last == run)
+            thread.id == id && !thread.archived && thread.saved_unanswered_runs().last().is_some_and(|last| last == run)
         }) else {
             return Ok(false);
         };
@@ -1225,8 +1235,24 @@ impl Store {
         })
     }
     pub fn select_thread(&mut self, id: &str) -> Result<()> {
-        ensure!(self.desktop.threads.iter().any(|thread| thread.id == id), "找不到對話");
+        ensure!(self.desktop.threads.iter().any(|thread| thread.id == id && !thread.archived), "找不到對話");
         self.set_desktop_field(|desktop| &mut desktop.current, id.into())
+    }
+
+    pub(crate) fn set_thread_archived(&mut self, id: &str, archived: bool) -> Result<bool> {
+        let Some(index) = self.desktop.threads.iter().position(|thread| thread.id == id) else {
+            return Ok(false);
+        };
+        if self.desktop.threads[index].archived == archived {
+            return Ok(true);
+        }
+        self.update(|desktop| {
+            desktop.threads[index].archived = archived;
+            if archived && desktop.current == id {
+                desktop.select_remaining_thread();
+            }
+            Ok(true)
+        })
     }
 }
 

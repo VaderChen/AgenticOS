@@ -512,6 +512,41 @@ static void check_idle_scratch(void) {
   assert(!front && !back && !last_runs);
 }
 
+static bool test_import_dma(const struct DmaFrame *frame,int fd) {
+  assert(frame->width == 2 && frame->height == 2 && frame->format == DMA_XRGB8888);
+  assert(fcntl(fd,F_GETFD) == FD_CLOEXEC);
+  return frame->modifier == 0;
+}
+static void check_dma_offer(bool supported) {
+  int peer = connect_peer();
+  allow_dma = true;
+  webview_set_dma_import(test_import_dma);
+  struct WebPacket command_packet;
+  assert(read(peer,&command_packet,sizeof command_packet) == sizeof command_packet);
+  assert(command_packet.type == WEB_DMA_MODE && command_packet.x == 1);
+  const struct WebPacket frame = {WEB_FRAME_FD,2,2,sizeof(struct DmaFrame)};
+  const struct DmaFrame metadata = {.modifier=supported ? 0 : 1,.width=2,.height=2,
+      .format=DMA_XRGB8888,.stride=8,.render_minor=128};
+  int fd = open("/dev/null",O_RDONLY | O_CLOEXEC);
+  assert(fd >= 0);
+  struct iovec beginning = {(void *)&frame,1};
+  assert(dma_send_fd(peer,&beginning,1,fd,0) == 1);
+  close(fd);
+  assert(!webview_poll_frame());
+  assert(write(peer,(const uint8_t *)&frame+1,sizeof frame-1) == sizeof frame-1);
+  assert(!webview_poll_frame());
+  assert(write(peer,&metadata,sizeof metadata) == sizeof metadata);
+  assert(webview_poll_frame() == supported);
+  assert(read(peer,&command_packet,sizeof command_packet) == sizeof command_packet);
+  assert(command_packet.type == (supported ? WEB_ACK : WEB_DMA_MODE) && !command_packet.x);
+  unsigned w,h;
+  assert(webview_dma_extent(&w,&h) == supported);
+  assert(dma_fd == -1 && !webview_failed());
+  webview_close();
+  webview_set_dma_import(NULL);
+  close(peer);
+}
+
 int main(void) {
   for (unsigned split = 1; split <= 24; ++split) {
     check_fragment(split, WEB_FRAME);
@@ -551,6 +586,8 @@ int main(void) {
   reject_delta_without_base(false);
   reject_delta_without_base(true);
   check_motion_preference();
+  check_dma_offer(true);
+  check_dma_offer(false);
   puts("WebView 分段傳輸、重複幀、色段、單區段與多區段像素增量及異常封包通過");
   return 0;
 }

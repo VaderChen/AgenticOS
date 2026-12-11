@@ -45,7 +45,7 @@ static void tap_hint(unsigned title) {
 static void tap_back(void) {
     tap_hint(T_back);
     render(NULL);
-    assert(!occlusion_hint_box(WIN_DISPLAY,T_back).w);
+    assert(occlusion_hint_box(WIN_DISPLAY,T_screen_off).w);
 }
 
 static void verify_motion(void) {
@@ -156,7 +156,13 @@ static void verify_night_light_schedule(void) {
     on_key(KEY_TAB,false);
     on_key(KEY_SPACE,true);
     on_key(KEY_SPACE,false);
-    tap(window_get(WIN_DISPLAY)->w-32,305);
+    on_key(KEY_UP,true);
+    on_key(KEY_UP,false);
+    int w=window_get(WIN_DISPLAY)->w-4;
+    tap(w-62,220);
+    tap_hint(T_night_light_end);
+    tap(w-65,170);
+    tap(w-62,267);
     assert(display_color_request("night\tschedule-status",status,sizeof status) &&
            !strcmp(status,"v2\t0\t50\t1\t22:00\t07:00\n"));
     tap_hint(T_monitor_save);

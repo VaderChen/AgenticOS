@@ -10,7 +10,10 @@
 
 enum { W = 127, H = 79, GUARD = 19 };
 static uint32_t panel[(H + LINUX_STATUS_HEIGHT) * W + 2 * GUARD], original[H * W], expected[H * W];
-static unsigned random_state = 1440137;
+static unsigned random_state;
+static bool apple_host;
+bool linux_host_fullscreen_supported(void) { return apple_host; }
+
 static unsigned pick(unsigned n) {
     random_state = random_state * 1664525u + 1013904223u;
     return (random_state >> 9) % n;
@@ -106,11 +109,8 @@ static void check_sparse_edge_row(void) {
     assert(!linux_edge_visible(0));
 }
 
-int main(void) {
-    tile_columns=(W+EDGE_TILE-1)/EDGE_TILE;
-    tile_slots=tile_columns*((H+LINUX_STATUS_HEIGHT+EDGE_TILE-1)/EDGE_TILE);
-    tile_index=calloc(tile_slots,sizeof *tile_index);
-    assert(tile_index);
+static void check_scales(void) {
+    random_state = 1440137;
     for(int w=1;w<=77;++w) for(int d=-1;d<=1;++d) {
         unsigned small=(unsigned)(2*w/3+d > 0 ? 2*w/3+d : 1);
         unsigned large=(unsigned)(4*w/3+d > 0 ? 4*w/3+d : 1);
@@ -122,7 +122,17 @@ int main(void) {
         unsigned sw=i%6==0?(unsigned)w:1+pick(195);
         check(sw,1+pick(105),w,h,(int)pick(48)-16,(int)pick(19)-6,i%2==1);
     }
+}
+
+int main(void) {
+    tile_columns=(W+EDGE_TILE-1)/EDGE_TILE;
+    tile_slots=tile_columns*((H+LINUX_STATUS_HEIGHT+EDGE_TILE-1)/EDGE_TILE);
+    tile_index=calloc(tile_slots,sizeof *tile_index);
+    assert(tile_index);
+    check_scales();
+    apple_host = true;
+    check_scales();
     check_sparse_edge_row();
     free(tile_index); free(edge_tiles); free(edges);
-    puts("1262 組 RGB 視窗、裁切與來源保護頁測試均通過，另核對稀疏圖塊的反鋸齒保留。");
+    puts("2524 組一般與 Apple 繪圖路徑的 RGB 縮放、裁切與來源保護頁比對通過。");
 }

@@ -12,6 +12,8 @@ void webview_set_visible(bool visible);
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms);
 void webview_desktop_ready(void);
 void webview_set_reduced_motion(bool reduced);
+/* 新工作階段優先使用桌面選定的 GPU。 */
+void webview_set_render_node(const char *node);
 void webview_set_theme(unsigned preset);
 void webview_defer_prewarm(bool defer);
 int webview_descriptor(void);
@@ -19,6 +21,10 @@ short webview_events(void);
 bool webview_failed(void);
 bool webview_ready(void);
 const uint32_t *webview_pixels(unsigned *w, unsigned *h);
+struct DmaFrame;
+void webview_set_dma_import(bool (*import)(const struct DmaFrame *,int));
+bool webview_dma_extent(unsigned *w,unsigned *h);
+void webview_fallback_dma(void);
 struct WebPixelSpan;
 /* 上一張有效增量畫格可能修改的連續像素範圍，長度為零表示需比較整幀。 */
 struct WebPixelSpan webview_frame_damage(void);

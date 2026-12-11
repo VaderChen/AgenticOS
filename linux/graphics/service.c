@@ -1,6 +1,8 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "gpu.h"
+#include "../media/video-frame.h"
 #include "damage.h"
+#include "../webview/dma-frame.h"
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -36,6 +38,51 @@ static int orb_smoke(struct Gpu *g,struct PixelFormat format) {
   printf("orb_native_aa=%d/64 samples_at_edge=4\n",varied);
   return 0;
 }
+static uint32_t glass_mix_test(uint32_t a,uint32_t b,unsigned amount) {
+  uint32_t result = 0;
+  for (unsigned shift = 0; shift < 24; shift += 8)
+    result |= ((((a>>shift)&255)*(255-amount)+((b>>shift)&255)*amount+127)/255)<<shift;
+  return result;
+}
+static unsigned glass_coordinate_test(int n,int extent,bool refract) {
+  if (refract) {
+    int a = 10-n, b = n-extent+11;
+    n += (a>0 ? a : 0)/3-(b>0 ? b : 0)/3;
+  }
+  return n < 0 ? 0 : n >= extent ? (unsigned)extent-1 : (unsigned)n;
+}
+static bool glass_smoke(struct Gpu *g) {
+  enum { W=37, H=25, STEP=GFX_THEME_SAMPLE_STEP, SW=(W+STEP-1)/STEP+3, SH=(H+STEP-1)/STEP+3 };
+  uint32_t samples[SW*SH], grid[(SW-2)*(SH-2)], output[W*H];
+  for (unsigned i=0; i<SW*SH; ++i) samples[i] = (i*0x11ec91u) & 0xffffffu;
+  struct FrameSpec f = {.sw=SW,.sh=SH,.dw=W,.dh=H,.w=W,.h=H,.layer_rgba=GFX_THEME_BACKDROP,
+                        .orb={.cx=17,.cy=29,.level=142,.left=0x617c90}};
+  f.dw = f.w = SW-2;
+  f.dh = f.h = SH-2;
+  if (!gpu_compose(g,&f,samples,grid)) return false;
+  f.layer_rgba = GFX_THEME_GLASS_PIXELS;
+  f.dw = f.w = W;
+  f.dh = f.h = H;
+  for (unsigned refract=0; refract<2; ++refract) {
+    f.orb.tick = refract;
+    if (!graphics_theme_effect_frame(&f) || !gpu_compose(g,&f,samples,output)) return false;
+    for (unsigned y=0; y<H; ++y) for (unsigned x=0; x<W; ++x) {
+      unsigned sx = glass_coordinate_test(x,W,refract), sy = glass_coordinate_test(y,H,refract);
+      unsigned i = sy/STEP*(SW-2)+sx/STEP, xf = sx%STEP*32, yf = sy%STEP*32;
+      uint32_t above = glass_mix_test(grid[i],grid[i+1],xf);
+      i += SW-2;
+      uint32_t below = glass_mix_test(grid[i],grid[i+1],xf);
+      uint32_t value = glass_mix_test(above,below,yf);
+      if (refract) {
+        uint32_t seed = (x+f.orb.cx)*0x85ebca6bu ^ (y+f.orb.cy)*0xc2b2ae35u;
+        unsigned grain = (seed^(seed>>16))&3;
+        if (grain != 1) value = glass_mix_test(value,grain ? 0xffffffu : 0,3);
+      }
+      if (output[y*W+x] != value) return false;
+    }
+  }
+  return true;
+}
 static int theme_effects_smoke(struct Gpu *g,struct PixelFormat format) {
   uint32_t source[16], output[4];
   for (unsigned i=0; i<16; ++i) source[i] = i%4 < 2 ? 0 : 0xffffff;
@@ -67,7 +114,9 @@ static int theme_effects_smoke(struct Gpu *g,struct PixelFormat format) {
   }
   free(frames);
   if (!animated) return 22;
-  printf("theme_effects=backdrop+shadow animated_wallpapers=%d/%d\n",GFX_THEME_WALLPAPER_STYLES,GFX_THEME_WALLPAPER_STYLES);
+  if (!glass_smoke(g)) return 23;
+  printf("theme_effects=backdrop+shadow+glass animated_wallpapers=%d/%d\n",
+         GFX_THEME_WALLPAPER_STYLES,GFX_THEME_WALLPAPER_STYLES);
   return 0;
 }
 /* 同一組著色器和佇列同時驗證面板旋轉及遮蔽順序。 */
@@ -133,7 +182,14 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_THEME_ART_BYTE-1, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_VIDEO_EFFECTS_BYTE-1, "%s", gpu_name(g));
+  if (gpu_dma_supported(g)) {
+    reply.device[GFX_VIDEO_BYTE] = (char)GFX_EXTENSION_VIDEO;
+    reply.device[GFX_VIDEO_EFFECTS_BYTE] = (char)GFX_EXTENSION_VIDEO_EFFECTS;
+  }
+  if (gpu_scanout_supported(g)) reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
+  if (gpu_dma_supported(g)) reply.device[GFX_DMA_BYTE] = (char)GFX_EXTENSION_DMA;
+  reply.device[GFX_THEME_GLASS_BYTE] = (char)GFX_EXTENSION_THEME_GLASS;
   reply.device[GFX_THEME_ART_BYTE] = (char)GFX_EXTENSION_THEME_ART;
   reply.device[GFX_THEME_WALLPAPER_BYTE] = (char)GFX_EXTENSION_THEME_WALLPAPER;
   reply.device[GFX_THEME_EFFECTS_BYTE] = (char)GFX_EXTENSION_THEME_EFFECTS;
@@ -163,13 +219,79 @@ static int serve(struct Gpu *g, int sock, int memfd) {
         if (rendered) continue;
       }
     }
-    struct GraphicsRequest r;
-    ssize_t bytes = recv(sock, &r, sizeof r, 0);
+    struct {
+      struct GraphicsRequest request;
+      union { struct DmaFrame dma; struct VideoFrame video; };
+    } packet;
+    int fd = -1;
+    ssize_t bytes = dma_recv_fd(sock,&packet,sizeof packet,0,&fd);
     if (bytes < 0 && errno == EINTR)
       continue;
+    struct GraphicsRequest r = {0};
+    if (bytes >= (ssize_t)sizeof r) r = packet.request;
+    if (r.op == GFX_DMA_IMPORT || r.op == GFX_DMA_RELEASE || r.op == GFX_VIDEO_IMPORT) {
+      uint32_t status = GFX_DMA_UNSUPPORTED;
+      if (r.op == GFX_DMA_IMPORT && fd >= 0 && bytes == sizeof r + sizeof packet.dma) {
+        status = gpu_import_dma(g,&packet.dma,fd);
+      } else if (r.op == GFX_VIDEO_IMPORT && bytes == sizeof packet) {
+        status = gpu_import_video(g,&packet.video,fd);
+      } else if (r.op == GFX_DMA_RELEASE && fd < 0 && bytes == sizeof r) {
+        gpu_release_dma(g);
+        status = GFX_OK;
+      }
+      if (fd >= 0) close(fd);
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status || status == GFX_ERROR) return 1;
+      rendered = true;
+      continue;
+    }
+    if (fd >= 0) {
+      close(fd);
+      return 2;
+    }
+    if (bytes == sizeof r && r.op == GFX_VIDEO_EFFECTS) {
+      const size_t header = (size_t)r.count*sizeof(struct GraphicsVideoEffect);
+      const size_t words = r.frame.sw;
+      uint32_t status = GFX_DMA_UNSUPPORTED;
+      if (r.count <= GFX_VIDEO_EFFECT_MAX && words <= GFX_VIDEO_EFFECT_WORDS &&
+          header + words*sizeof(uint32_t) <= size &&
+          gpu_video_effects(g,(const struct GraphicsVideoEffect *)shared,r.count,
+                            (const uint32_t *)(shared+header),r.frame.sw,r.frame.sh)) status = GFX_OK;
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status) return 1;
+      rendered = true;
+      continue;
+    }
+    if (bytes == sizeof r && r.op == GFX_VIDEO_ALLOCATE) {
+      struct VideoMemory memory = {.status=GFX_DMA_UNSUPPORTED};
+      int exported = gpu_allocate_video(g,&memory);
+      struct iovec part = {&memory,sizeof memory};
+      ssize_t sent = exported < 0 ? send(sock,&memory,sizeof memory,MSG_NOSIGNAL) :
+                                    dma_send_fd(sock,&part,1,exported,0);
+      if (exported >= 0) close(exported);
+      if (sent != sizeof memory) return 1;
+      continue;
+    }
+    if (bytes == sizeof r && r.op == GFX_SCANOUT_ALLOCATE) {
+      struct GraphicsScanout target = {.status=GFX_DMA_UNSUPPORTED};
+      int exported = gpu_scanout_allocate(g,r.count,r.frame.dw,r.frame.dh,&target);
+      struct iovec part = {&target,sizeof target};
+      ssize_t sent = exported < 0 ? send(sock,&target,sizeof target,MSG_NOSIGNAL) :
+                                    dma_send_fd(sock,&part,1,exported,0);
+      if (exported >= 0) close(exported);
+      if (sent != sizeof target) return 1;
+      continue;
+    }
+    if (bytes == sizeof r && r.op == GFX_SCANOUT_RELEASE) {
+      gpu_scanout_release(g);
+      uint32_t status = GFX_OK;
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status) return 1;
+      continue;
+    }
+    struct GraphicsScanoutTile scanout = {0};
+    bool direct = r.op == GFX_SCANOUT_TILE && bytes == sizeof scanout;
+    if (direct) memcpy(&scanout,&packet,sizeof scanout);
     if (!bytes || (bytes == sizeof r && r.op == GFX_CLOSE))
       break;
-    if (bytes != sizeof r)
+    if (bytes != sizeof r && !direct)
       return 2;
     const struct FrameSpec *f = &r.frame;
     if ((f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
@@ -205,12 +327,14 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       continue;
     }
     size_t in;
-    bool raster=r.op==GFX_ORB_RASTER;
+    bool raster=r.op==GFX_ORB_RASTER, dma=r.op==GFX_DMA_COMPOSE || (direct && scanout.dma);
+    if (direct && (scanout.dma > 1 || pixel_bytes != 4 || (!dma && f->layer_pixels) ||
+                   f->format.red != 264 || f->format.green != 136 || f->format.blue != 8 || f->format.alpha)) return 2;
     struct Region tile = {0};
-    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || raster) && graphics_extent(f->sw, f->sh) &&
+    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || raster || dma || direct) && graphics_extent(f->sw, f->sh) &&
         graphics_region(f) && graphics_layer_range(f) && f->bar_height < f->sh) {
       size_t source = (size_t)f->sw * f->sh;
-      if (r.op == GFX_UI_TILE) {
+      if (r.op == GFX_UI_TILE || dma || direct) {
         tile = graphics_source_tile(f);
         source = (size_t)tile.w * tile.h;
       }
@@ -218,15 +342,27 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       if (r.count && (raster || r.count > GFX_MAX_EDGE_PATCHES ||
                       !graphics_edge_scale(f, &sx, &sy) || sx > 4 || sy > 4))
         return 2;
-      in = (source + f->layer_pixels) * 4 + r.count * sizeof(struct GraphicsEdgePatch);
+      in = (source + (dma ? 0 : f->layer_pixels)) * 4 + r.count * sizeof(struct GraphicsEdgePatch);
     }
     else if (r.op == GFX_SCENE && r.count && r.count <= GFX_MAX_VERTICES)
       in = r.count * sizeof(struct Vertex);
     else
       return 2;
-    if (in + (size_t)f->dw * f->dh * pixel_bytes > size)
+    if (in + (direct ? 0 : (size_t)f->dw * f->dh * pixel_bytes) > size)
       return 2;
     uint32_t *out = (uint32_t *)(shared + in);
+    if (direct) {
+      uint32_t status = gpu_scanout_tile(g,scanout.slot,f,&tile,(const uint32_t *)shared,r.count,dma);
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status || status == GFX_ERROR) return 1;
+      rendered = true;
+      continue;
+    }
+    if (dma) {
+      uint32_t status = gpu_compose_dma(g,f,&tile,(const uint32_t *)shared,out,r.count);
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status || status == GFX_ERROR) return 1;
+      rendered = true;
+      continue;
+    }
     bool ok;
     if (raster) ok = gpu_orb_raster(g,f,out);
     else if (r.op == GFX_SCENE) ok = gpu_scene(g,f->dw,f->dh,(struct Vertex *)shared,r.count,out);
@@ -245,10 +381,11 @@ static int serve(struct Gpu *g, int sock, int memfd) {
 }
 int main(int n, char **v) {
   bool test =
-      n == 2 && (!strcmp(v[1], "--smoke") || !strcmp(v[1], "--smoke-software"));
-  if (!test && (n != 4 || strcmp(v[1], "--serve")))
+      (n == 2 || n == 3) && (!strcmp(v[1], "--smoke") || !strcmp(v[1], "--smoke-software"));
+  if (!test && ((n != 4 && n != 5) || strcmp(v[1], "--serve")))
     return 2;
-  struct Gpu *g = gpu_open(test && !strcmp(v[1], "--smoke-software"));
+  const char *pci = n == (test ? 3 : 5) ? v[n - 1] : NULL;
+  struct Gpu *g = gpu_open_for_pci(test && !strcmp(v[1], "--smoke-software"), pci);
   if (!g) {
     fputs("Vulkan 裝置未就緒\n", stderr);
     return 1;

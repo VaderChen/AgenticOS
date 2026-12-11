@@ -75,6 +75,7 @@ static void select_sleeper(pid_t target,int right,int h) {
   assert(row >= 0 && actions_available && !detail_pid);
   process_view_scroll_to((size_t)row,right-CONTENT_X,h);
   tap(list_view_row(process_rows(CONTENT_X,right,h),row-first));
+  tap(list_view_row(process_rows(CONTENT_X,right,h),row-first));
   assert(detail_process() && detail_pid == (unsigned)target);
 }
 
@@ -125,7 +126,7 @@ int main(int argc,char **argv) {
   select_sleeper(graceful,right,h);
   occlusion_draw_scene();
   assert(occlusion_hint_box(WIN_MONITOR,T_monitor_add).w==40);
-  tap(signal_button(right));
+  key(KEY_F7);
   assert(signal_choice == SIGNAL_CANCEL);
   occlusion_draw_scene();
   assert(!occlusion_hint_box(WIN_MONITOR,T_monitor_add).w &&
@@ -146,7 +147,7 @@ int main(int argc,char **argv) {
   key(KEY_ENTER);
   expect_receipt(T_proc_signal_stop_sent);
   expect_suspend_state(graceful,true);
-  tap(signal_button(right));
+  key(KEY_F7);
   assert(signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_CONTINUE);
   draw(getenv("AOS_PROCESS_CONTINUE_SCREENSHOT"));
   tap(choice_button(CONTENT_X,right,SIGNAL_CONTINUE));

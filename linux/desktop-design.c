@@ -1,7 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 #include "desktop-design.h"
 #include "desktop_policy.h"
 #include "../kernel/messages.h"
 #include "clipboard.h"
+#include "audio-control.h"
+#include "clock-timer.h"
+#include "clock-world.h"
+#include "date-time-picker.h"
+#include "media-view.h"
+#include "monitor-view.h"
+#include "notification-view.h"
+#include "screenshot.h"
+#include "text-editor.h"
 #include "collection.h"
 #include "controls.h"
 #include "desktop-folder.h"
@@ -22,6 +32,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <pwd.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
 
 #define DS_LEN(a) ((int)(sizeof(a)/sizeof((a)[0])))
 
@@ -39,9 +60,12 @@ enum { BUILTIN_COUNT = DS_LEN(builtin_shortcuts) };
 static int selection = -1;
 static bool prompt_editing;
 static struct {
-  int source, target, x, y;
-  bool moved, remove;
-} widget_press = {.source=-1,.target=-1};
+  int source, x, y;
+  unsigned edges;
+  struct ControlRect start, preview, area;
+  bool moved, remove, slider;
+  int slider_value;
+} widget_press = {.source=-1};
 static uint64_t clicked_at;
 static unsigned seen_folder;
 
@@ -66,21 +90,28 @@ static void ds_aa_line(float x0,float y0,float x1,float y1,float width,unsigned 
   unsigned c = theme_resolve(rgb);
   float dx = x1 - x0, dy = y1 - y0;
   float len2 = dx * dx + dy * dy;
-  float half = width * 0.5f;
-  int minx = (int)floorf((x0 < x1 ? x0 : x1) - half - 1.5f);
-  int maxx = (int)ceilf((x0 > x1 ? x0 : x1) + half + 1.5f);
-  int miny = (int)floorf((y0 < y1 ? y0 : y1) - half - 1.5f);
-  int maxy = (int)ceilf((y0 > y1 ? y0 : y1) + half + 1.5f);
-  for (int y = miny; y <= maxy; ++y) {
+  float outer = width * 0.5f + 0.55f;
+  float inner = outer > 1.0f ? outer - 1.0f : 0.0f;
+  float outer2 = outer * outer, inner2 = inner * inner;
+  /* 像素中心加半格再比較。向外取整保留邊界的浮點捨入餘裕。 */
+  int minx = (int)floorf((x0 < x1 ? x0 : x1) - outer);
+  int endx = (int)ceilf((x0 > x1 ? x0 : x1) + outer);
+  int miny = (int)floorf((y0 < y1 ? y0 : y1) - outer);
+  int endy = (int)ceilf((y0 > y1 ? y0 : y1) + outer);
+  for (int y = miny; y < endy; ++y) {
     float py = (float)y + 0.5f;
-    for (int x = minx; x <= maxx; ++x) {
+    for (int x = minx; x < endx; ++x) {
       float px = (float)x + 0.5f;
-      float t = len2 > 0.001f ? ((px - x0) * dx + (py - y0) * dy) / len2 : 0.0f;
-      if (t < 0.0f) t = 0.0f;
-      if (t > 1.0f) t = 1.0f;
+      float dot = (px - x0) * dx + (py - y0) * dy;
+      float t = len2 <= 0.001f || dot <= 0.0f ? 0.0f : dot >= len2 ? 1.0f : dot / len2;
       float nx = x0 + t * dx - px, ny = y0 + t * dy - py;
-      float dist = sqrtf(nx * nx + ny * ny);
-      float cov = half + 0.55f - dist;
+      float dist2 = nx * nx + ny * ny;
+      if (dist2 > outer2) continue;
+      if (dist2 < inner2) {
+        linux_blend(x, y, c, alpha);
+        continue;
+      }
+      float cov = outer - __builtin_sqrtf(dist2);
       if (cov <= 0.0f) continue;
       if (cov > 1.0f) cov = 1.0f;
       linux_blend(x, y, c, (uint8_t)((float)alpha * cov + 0.5f));
@@ -133,17 +164,165 @@ static void shortcut_info(int index,bool more,int total,const char **caption,
 /* 佈局只安排元件。色彩與材質跟隨繪圖主題，資料與行為由小工具提供。 */
 struct Scene {
   struct ControlRect widgets[THEME_WIDGET_COUNT];
-  struct ControlRect shortcuts, prompt, send;
+  struct ControlRect shortcuts, prompt, send, workspace;
   int rows, columns, count;
   int icon_size, caption_pad, caption_height, column_width, row_pitch;
   bool list, more;
 };
+
+enum { WIDGET_CELL=64, WIDGET_INSET=4, EDGE_LEFT=1, EDGE_RIGHT=2, EDGE_TOP=4, EDGE_BOTTOM=8 };
+static const struct WidgetSpec {
+  unsigned title;
+  enum Icon icon;
+  int cols, rows;
+} widget_specs[] = {
+  [THEME_WIDGET_AGENT]={T_workbench_agent_title,IC_ASSISTANT,6,3},
+  [THEME_WIDGET_PLANS]={T_plans,IC_PLAN,5,2},
+  [THEME_WIDGET_RECENT]={T_workbench_recent_title,IC_FOLDER,4,1},
+  [THEME_WIDGET_CLIPBOARD]={T_clipboard_history,IC_PASTE,4,3},
+  [THEME_WIDGET_CLOCK]={T_workbench_clock_title,IC_TIME,4,2},
+  [THEME_WIDGET_NETWORK]={T_net_title,IC_WIFI,4,2},
+  [THEME_WIDGET_DEVICE]={T_workbench_device_title,IC_BATTERY,4,2},
+  [THEME_WIDGET_MUTE]={T_widget_mute,IC_VOLUME,1,1},
+  [THEME_WIDGET_FOCUS]={T_focus_manual,IC_NIGHT_LIGHT,2,1},
+  [THEME_WIDGET_VOLUME]={T_volume,IC_VOLUME,4,1},
+  [THEME_WIDGET_WEATHER]={T_widget_weather,IC_WEATHER,3,2},
+  [THEME_WIDGET_RESOURCES]={T_widget_resources,IC_MONITOR,2,3},
+  [THEME_WIDGET_MEDIA]={T_widget_media,IC_FILM,4,1},
+  [THEME_WIDGET_TEAM]={T_widget_team,IC_ACCOUNT,4,2},
+  [THEME_WIDGET_POMODORO]={T_widget_pomodoro,IC_COUNTDOWN,3,2},
+  [THEME_WIDGET_NOTES]={T_widget_notes,IC_PIN,3,2},
+  [THEME_WIDGET_BRIGHTNESS]={T_brightness,IC_DISPLAY,2,1},
+  [THEME_WIDGET_CAPTURE]={T_screenshot_title,IC_DISPLAY,2,1},
+  [THEME_WIDGET_EXCHANGE]={T_widget_exchange,IC_CALCULATOR,3,2},
+  [THEME_WIDGET_WORLD]={T_world_clock,IC_GLOBE,4,2},
+  [THEME_WIDGET_TODO]={T_widget_todo,IC_CHECK,5,3},
+  [THEME_WIDGET_CALENDAR]={T_widget_calendar,IC_CALENDAR,6,3},
+};
+_Static_assert(DS_LEN(widget_specs)==THEME_WIDGET_COUNT,"小工具尺寸規格");
+static int widget_min_width(int widget) { return widget==THEME_WIDGET_MUTE ? WIDGET_CELL : 2*WIDGET_CELL; }
+
+enum WidgetPosition { WIDGET_UNPLACED, WIDGET_FRACTION, WIDGET_GRID_LEFT, WIDGET_GRID_RIGHT };
+static struct { struct ControlRect rect; enum WidgetPosition kind; } positions[THEME_WIDGET_COUNT];
+static bool positions_loaded;
+static const char *const widget_ids[] = {
+#define AOS_WIDGET(symbol,id,title) id,
+#include "theme-widgets.def"
+#undef AOS_WIDGET
+};
+
+static bool position_path(char *path,size_t size,const char *suffix) {
+  const char *home=getenv("HOME");
+  return home && *home && snprintf(path,size,"%s/.agenticos-widget-positions%s",home,suffix)<(int)size;
+}
+
+static void load_positions(void) {
+  if (positions_loaded) return;
+  positions_loaded=true;
+  char line[160];
+  char path[PATH_MAX], format[16], key[64];
+  FILE *file=position_path(path,sizeof path,"") ? fopen(path,"r") : NULL;
+  if (!file) return;
+  while (fgets(line,sizeof line,file)) {
+    struct ControlRect box={0};
+    enum WidgetPosition kind=WIDGET_FRACTION;
+    if (sscanf(line,"%15s %63s %d %d %d %d",format,key,&box.x,&box.y,&box.w,&box.h)==6) {
+      if (!strcmp(format,"grid-right")) kind=WIDGET_GRID_RIGHT;
+      else if (!strcmp(format,"grid")) kind=WIDGET_GRID_LEFT;
+      else continue;
+    } else if (sscanf(line,"%63s %d %d",key,&box.x,&box.y)!=3) continue;
+    if (box.x<0 || box.y<0 || box.x>65536 || box.y>65536 ||
+        (kind==WIDGET_FRACTION && (box.x>10000 || box.y>10000)) ||
+        (kind!=WIDGET_FRACTION && (box.w<WIDGET_CELL || box.h<WIDGET_CELL || box.w>65536 || box.h>65536))) continue;
+    for (int i=0;i<THEME_WIDGET_COUNT;++i) if (!strcmp(key,widget_ids[i])) {
+      positions[i].rect=box; positions[i].kind=kind;
+      break;
+    }
+  }
+  fclose(file);
+}
+
+static void remember_position(const struct Scene *scene,int id,struct ControlRect slot) {
+  slot.x=scene->workspace.x+scene->workspace.w-slot.x-slot.w;
+  slot.y-=scene->workspace.y;
+  positions[id].rect=slot;
+  positions[id].kind=WIDGET_GRID_RIGHT;
+}
+
+static void save_positions(void) {
+  char path[PATH_MAX], tmp[PATH_MAX];
+  if (!position_path(path,sizeof path,"") || !position_path(tmp,sizeof tmp,".XXXXXX")) return;
+  int fd=mkstemp(tmp);
+  if (fd<0) return;
+  FILE *file=fdopen(fd,"w");
+  if (!file) { close(fd); unlink(tmp); return; }
+  for (int i=0;i<THEME_WIDGET_COUNT;++i) {
+    enum WidgetPosition kind=positions[i].kind;
+    if (kind==WIDGET_UNPLACED) continue;
+    struct ControlRect r=positions[i].rect;
+    if (kind==WIDGET_FRACTION) fprintf(file,"%s %d %d\n",widget_ids[i],r.x,r.y);
+    else fprintf(file,"%s %s %d %d %d %d\n",kind==WIDGET_GRID_RIGHT ? "grid-right" : "grid",widget_ids[i],r.x,r.y,r.w,r.h);
+  }
+  bool ok=!ferror(file) && fflush(file)==0 && fsync(fd)==0;
+  if (fclose(file) || !ok || rename(tmp,path)) unlink(tmp);
+}
+
+static bool widget_fits(const struct Scene *s,struct ControlRect r,int source) {
+  for (int i=0;i<THEME_WIDGET_COUNT;++i) {
+    struct ControlRect b=s->widgets[i];
+    if (i!=source && b.w && r.x<b.x+b.w && b.x<r.x+r.w && r.y<b.y+b.h && b.y<r.y+r.h) return false;
+  }
+  return r.w>0;
+}
+
+static struct ControlRect available_slot(const struct Scene *s,struct ControlRect wanted,int id) {
+  const struct ControlRect area=s->workspace;
+  const struct ControlRect target=desktop_widget_snap(area,wanted,0,0,0,widget_min_width(id));
+  if (!target.w || widget_fits(s,target,-1)) return target;
+  const int right=area.x+area.w-target.w, bottom=area.y+area.h-target.h;
+  const int max_distance=right-area.x+bottom-area.y;
+  /* 從最近的格位向外找，同距離時依序由上到下、由左到右。 */
+  for (int distance=WIDGET_CELL;distance<=max_distance;distance+=WIDGET_CELL) {
+    int top=target.y-distance, last=target.y+distance;
+    if (top<area.y) top=area.y;
+    if (last>bottom) last=bottom;
+    for (int y=top;y<=last;y+=WIDGET_CELL) {
+      int offset=distance-abs(y-target.y);
+      struct ControlRect r={target.x-offset,y,target.w,target.h};
+      if (r.x>=area.x && widget_fits(s,r,-1)) return r;
+      r.x=target.x+offset;
+      if (offset && r.x<=right && widget_fits(s,r,-1)) return r;
+    }
+  }
+  return (struct ControlRect){0};
+}
 
 static struct ControlRect grid_cell(struct ControlRect area,int cols,int pitch,int i) {
   int left = (i%cols)*area.w/cols, right = (i%cols+1)*area.w/cols;
   return (struct ControlRect){area.x+left,area.y+(i/cols)*pitch,right-left-8,pitch-8};
 }
 
+/* 格位負責吸附與儲存，卡片外緣保留相鄰格位的操作間距。 */
+static struct ControlRect widget_face(struct ControlRect slot) {
+  if (slot.w && slot.h) {
+    slot.x+=WIDGET_INSET; slot.y+=WIDGET_INSET; slot.w-=2*WIDGET_INSET; slot.h-=2*WIDGET_INSET;
+  }
+  return slot;
+}
+
+static struct ControlRect widget_workspace(struct ControlRect body,int right) {
+  // 讓不足一格的餘量留在網格左側，使最右格始終靠齊工作區邊緣。
+  body.w=(right-body.x)/WIDGET_CELL*WIDGET_CELL;
+  if (body.w<0) body.w=0;
+  body.x=right-body.w;
+  return body;
+}
+
+static void widget_prompt_boxes(struct Scene *scene,struct ControlRect agent) {
+  if (!agent.w) return;
+  scene->send=(struct ControlRect){agent.x+agent.w-37,agent.y+agent.h-34,29,27};
+  scene->prompt=(struct ControlRect){agent.x+8,scene->send.y,agent.w-49,27};
+}
 static struct Scene desktop_scene(int width,int height) {
   struct DockWorkspace a = shell_dock_workspace(width,height);
   struct Scene scene = {0};
@@ -169,14 +348,51 @@ static struct Scene desktop_scene(int width,int height) {
     scene.row_pitch = scene.icon_size+scene.caption_height+12;
     scene.column_width = (tile_width > label_room ? tile_width : label_room)+8;
   }
+  load_positions();
+  int old_grid_width=body.w/WIDGET_CELL*WIDGET_CELL;
+  scene.workspace=widget_workspace(body,a.x+a.w-WIDGET_INSET);
   body = grid.shortcuts;
-  if (grid.columns) {
-    int next = 0;
-    for (unsigned slot=0; slot<THEME_WIDGET_COUNT; ++slot) {
-      enum ThemeWidget widget = theme_widget_at(slot);
-      if (theme_widget(widget))
-        scene.widgets[widget] = grid_cell(grid.cards,grid.columns,grid.pitch,next++);
+  if (scene.workspace.w>=2*WIDGET_CELL && scene.workspace.h>=WIDGET_CELL) {
+    int columns=grid.columns ? grid.columns : 1;
+    struct ControlRect zone=grid.columns ? grid.cards : scene.workspace;
+    int next=0;
+    for (int pass=0;pass<2;++pass) for (unsigned slot=0;slot<THEME_WIDGET_COUNT;++slot) {
+      enum ThemeWidget widget=theme_widget_at(slot);
+      enum WidgetPosition kind=positions[widget].kind;
+      if (!theme_widget(widget) || (kind!=WIDGET_UNPLACED)!=(pass==0)) continue;
+      struct ControlRect r=grid_cell(zone,columns,grid.pitch,next++);
+      r.w=widget_specs[widget].cols*WIDGET_CELL;
+      r.h=widget_specs[widget].rows*WIDGET_CELL;
+      if (zone.x>scene.workspace.x) r.x=zone.x+zone.w-r.w;
+      if (kind!=WIDGET_UNPLACED) {
+        struct ControlRect saved=positions[widget].rect;
+        if (kind==WIDGET_FRACTION) {
+          r.x=scene.workspace.x+(int)((long long)saved.x*(scene.workspace.w-r.w)/10000);
+          r.y=scene.workspace.y+(int)((long long)saved.y*(scene.workspace.h-r.h)/10000);
+        } else {
+          int from_right=kind==WIDGET_GRID_RIGHT ? saved.x : old_grid_width-saved.x-saved.w;
+          r=saved;
+          r.x=scene.workspace.x+scene.workspace.w-r.w-from_right;
+          r.y+=scene.workspace.y;
+        }
+      }
+      scene.widgets[widget]=available_slot(&scene,r,widget);
+      if (!scene.widgets[widget].w) {
+        if (r.w>scene.workspace.w) r.w=scene.workspace.w/WIDGET_CELL*WIDGET_CELL;
+        if (r.h>scene.workspace.h) r.h=scene.workspace.h/WIDGET_CELL*WIDGET_CELL;
+        for (int h=r.h;h>=WIDGET_CELL && !scene.widgets[widget].w;h-=WIDGET_CELL)
+          for (int w=r.w;w>=widget_min_width(widget);w-=WIDGET_CELL) {
+            if (h==r.h && w==r.w) continue;
+            scene.widgets[widget]=available_slot(&scene,(struct ControlRect){r.x,r.y,w,h},widget);
+            if (scene.widgets[widget].w) break;
+          }
+      }
     }
+    int id=widget_press.source;
+    if (id>=0 && widget_press.moved && !widget_press.remove &&
+        !memcmp(&scene.workspace,&widget_press.area,sizeof scene.workspace) &&
+        scene.widgets[id].w && widget_fits(&scene,widget_press.preview,id))
+      scene.widgets[id]=widget_press.preview;
   }
   /* 經典桌面的捷徑沿左側往下排列；檔案增加時擴展欄位。 */
   int items = BUILTIN_COUNT+desktop_folder_count();
@@ -191,11 +407,7 @@ static struct Scene desktop_scene(int width,int height) {
   scene.count = scene.rows*scene.columns;
   scene.more = scene.count > BUILTIN_COUNT && scene.count < items;
   if (scene.count > items) scene.count = items;
-  struct ControlRect agent = scene.widgets[THEME_WIDGET_AGENT];
-  if (agent.w) {
-    scene.send = (struct ControlRect){agent.x+agent.w-37,agent.y+agent.h-34,29,27};
-    scene.prompt = (struct ControlRect){agent.x+8,scene.send.y,agent.w-49,27};
-  }
+  widget_prompt_boxes(&scene,widget_face(scene.widgets[THEME_WIDGET_AGENT]));
   return scene;
 }
 static struct ControlRect shortcut_box(const struct Scene *s,int index) {
@@ -205,74 +417,9 @@ static struct ControlRect shortcut_box(const struct Scene *s,int index) {
 static struct ControlRect widget_remove_box(struct ControlRect box) {
   return (struct ControlRect){box.x+box.w-26,box.y+2,24,24};
 }
-static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct Scene *s,
-                        struct DesktopIndicators status) {
-  unsigned title, icon;
-  const char *detail = "";
-  char value[32];
-  int icon_value = 0, level = -1;
-  switch (id) {
-  case THEME_WIDGET_CLOCK:
-    title = T_workbench_clock_title; icon = IC_TIME;
-    { const char *clock, *date;
-      linux_desktop_clock_text(&clock,&date);
-      row_label(box.x+10,box.y+6,box.w-63,30,clock,INK,text_width(clock)*2 <= box.w-63 ? 2 : 1,false);
-      detail = date;
-    }
-    break;
-  case THEME_WIDGET_NETWORK:
-    title = T_net_title; icon = status.wireless ? IC_WIFI : IC_CABLE;
-    icon_value = status.network;
-    detail = tr(status.connected ? T_connected : T_disconnected); break;
-  case THEME_WIDGET_DEVICE: {
-    bool battery = status.charge >= 0;
-    title = battery ? T_battery : T_volume; icon = battery ? IC_BATTERY : IC_VOLUME;
-    level = battery ? status.charge : status.volume;
-    icon_value = level;
-    if (level >= 0) { snprintf(value,sizeof value,"%d%%",level); detail = value; }
-    else detail = tr(T_monitor_unavailable);
-    break;
-  }
-  case THEME_WIDGET_AGENT: title = T_workbench_agent_title; icon = IC_CHAT; break;
-  case THEME_WIDGET_PLANS: title = T_plans; icon = IC_PLAN;
-    detail = tr(plan_active() ? T_plan_running : T_workbench_plans); break;
-  case THEME_WIDGET_RECENT: title = T_workbench_recent_title; icon = IC_FOLDER; detail = tr(T_workbench_recent); break;
-  case THEME_WIDGET_CLIPBOARD: title = T_clipboard_history; icon = IC_PASTE;
-    if (!clipboard_history_enabled()) detail = tr(T_clipboard_history_disabled);
-    else { snprintf(value,sizeof value,"%zu",clipboard_history_count()); detail = value; }
-    break;
-  default: return;
-  }
-  struct ControlRect remove = widget_remove_box(box);
-  linux_icon(IC_CLOSE,remove.x+6,remove.y+6,12,DIM,0);
-  control_hint(remove,T_hint_remove_item);
-  for (int row=0; row<2; ++row)
-    for (int col=0; col<3; ++col) rect(remove.x-14+col*4,remove.y+9+row*4,2,2,DIM);
-  if (id != THEME_WIDGET_CLOCK) {
-    linux_icon(icon,box.x+10,box.y+10,18,ACCENT,icon_value);
-    row_label(box.x+36,box.y+5,box.w-79,28,tr(title),INK,1,false);
-  }
-  if (id == THEME_WIDGET_AGENT) {
-    bool editing = prompt_editing && window_focus() == WIN_NONE;
-    if (selection == s->count && !editing) control_focus_outline(s->prompt);
-    control_field(s->prompt.x,s->prompt.y,s->prompt.w,s->prompt.h,editing);
-    desktop_workbench_draw_input(s->prompt.x+6,s->prompt.y+4,s->prompt.x+s->prompt.w-4,editing);
-    bool ready = *desktop_conversation_draft() != 0;
-    control_draw_icon(s->send,IC_SEND,ready,ready);
-    control_hint(s->send,T_send);
-  } else {
-    int detail_w = box.w-20;
-    int y = box.y+box.h-32;
-    if (level >= 0 && level <= 100 && box.w >= 140) {
-      int meter = box.w/3, x = box.x+box.w-meter-12;
-      rounded(x,y+11,meter,5,2,LINE);
-      int fill = meter*level/100;
-      if (fill) rounded(x,y+11,fill,5,fill < 4 ? 0 : 2,ACCENT);
-      detail_w -= meter+7;
-    }
-    row_label(box.x+10,y,detail_w,27,detail,DIM,1,false);
-  }
-}
+#include "desktop-widgets.inc"
+#include "widget-gallery.inc"
+
 void desktop_design_receive_message(uint32_t topic,uint64_t changed) {
   if (topic == DESKTOP_MODE_CHANGED || topic == DESKTOP_WINDOW_CHANGED) {
     if (desktop_mode() != HOME_DESKTOP || window_focus() != WIN_NONE) {
@@ -322,16 +469,14 @@ void desktop_design_draw(int width,int height) {
     }
   }
   struct DesktopIndicators status = linux_desktop_indicators();
-  for (int i=0; i<THEME_WIDGET_COUNT; ++i) {
-    struct ControlRect box = s.widgets[i];
+  int dragged=widget_press.moved && !widget_press.remove ? widget_press.source : -1;
+  for (int layer=0;layer<=THEME_WIDGET_COUNT;++layer) {
+    int i=layer==THEME_WIDGET_COUNT ? dragged : layer;
+    if (i<0 || (layer<THEME_WIDGET_COUNT && i==dragged)) continue;
+    struct ControlRect box = widget_face(s.widgets[i]);
     if (!box.w) continue;
-    theme_panel_surface(box.x,box.y,box.w,box.h,spec.window_radius,DOCK_BORDER,MENU_SURFACE);
-    control_panel_rim(box.x,box.y,box.w,spec.window_radius);
-    draw_widget(i,box,&s,status);
-    if (widget_press.moved && i == widget_press.target) {
-      rect(box.x+spec.window_radius,box.y+1,box.w-2*spec.window_radius,3,ACCENT);
-      rect(box.x+1,box.y+spec.window_radius,3,box.h-2*spec.window_radius,ACCENT);
-    }
+    if (i==dragged) control_focus_outline(box);
+    draw_widget_card((enum ThemeWidget)i,box,&s,status);
   }
   if (!s.prompt.w) prompt_editing = false;
   if (s.count && (desktop_folder_waiting() || desktop_folder_failed())) {
@@ -355,10 +500,24 @@ static void focus_prompt(void) {
   input_caret_reset();
   desktop_invalidate();
 }
+static int widget_at(const struct Scene *scene,int x,int y) {
+  for (int n=THEME_WIDGET_COUNT-1;n>=0;--n) {
+    int i=n;
+    if (scene->widgets[i].w && control_contains(widget_face(scene->widgets[i]),x,y)) return i;
+  }
+  return -1;
+}
+static unsigned widget_edges(struct ControlRect r,int x,int y) {
+  int left=x-r.x, right=r.x+r.w-1-x, top=y-r.y, bottom=r.y+r.h-1-y;
+  bool corner=(left<12 || right<12) && (top<12 || bottom<12);
+  int grip=corner ? 12 : 4;
+  return (left<grip ? EDGE_LEFT : right<grip ? EDGE_RIGHT : 0) |
+         (top<grip ? EDGE_TOP : bottom<grip ? EDGE_BOTTOM : 0);
+}
 bool desktop_design_focus_prompt(int x,int y,int width,int height) {
   if (desktop_mode() != HOME_DESKTOP || window_focus() != WIN_NONE) return false;
   struct Scene s = desktop_scene(width,height);
-  if (!s.prompt.w || !control_contains(s.prompt,x,y)) return false;
+  if (widget_at(&s,x,y)!=THEME_WIDGET_AGENT || widget_edges(widget_face(s.widgets[THEME_WIDGET_AGENT]),x,y) || !control_contains(s.prompt,x,y)) return false;
   focus_prompt();
   return true;
 }
@@ -371,10 +530,27 @@ void desktop_design_blur(void) { prompt_editing = false; }
 void desktop_design_tap(int x,int y,int width,int height,bool mouse) {
   sync_folder_selection();
   struct Scene s = desktop_scene(width,height);
-  if (s.prompt.w && control_contains(s.prompt,x,y)) { focus_prompt(); return; }
-  if (s.send.w && control_contains(s.send,x,y)) { desktop_workbench_send(); return; }
+  int widget=widget_at(&s,x,y);
+  unsigned edges=widget>=0 ? widget_edges(widget_face(s.widgets[widget]),x,y) : 0;
+  if (!edges && widget==THEME_WIDGET_AGENT && control_contains(s.prompt,x,y)) { focus_prompt(); return; }
+  if (!edges && widget==THEME_WIDGET_AGENT && control_contains(s.send,x,y)) { desktop_workbench_send(); return; }
   if (prompt_editing) desktop_commit_input();
   desktop_design_blur();
+  if (widget>=0) {
+    selection=-1; clicked_at=0;
+    widget_press.source=widget;
+    widget_press.x=x; widget_press.y=y;
+    widget_press.area=s.workspace;
+    widget_press.start=widget_press.preview=s.widgets[widget];
+    widget_press.edges=edges;
+    widget_press.remove=!edges && control_contains(widget_remove_box(widget_face(s.widgets[widget])),x,y);
+    struct ControlRect face=widget_face(s.widgets[widget]);
+    widget_press.slider=!edges && widget_slider_active(widget,face,x,y);
+    if (widget_press.slider) widget_press.slider_value=widget_slider_value(face,x);
+    widget_press.moved=false;
+    desktop_invalidate();
+    return;
+  }
   for (int i=0; i<s.count; ++i) {
     if (!control_contains(shortcut_box(&s,i),x,y)) continue;
     uint64_t now = hal.millis();
@@ -387,21 +563,12 @@ void desktop_design_tap(int x,int y,int width,int height,bool mouse) {
   }
   selection = -1;
   clicked_at = 0;
-  for (int i=0; i<THEME_WIDGET_COUNT; ++i) {
-    if (!s.widgets[i].w || !control_contains(s.widgets[i],x,y)) continue;
-    widget_press.source = widget_press.target = i;
-    widget_press.x = x;
-    widget_press.y = y;
-    widget_press.remove = control_contains(widget_remove_box(s.widgets[i]),x,y);
-    widget_press.moved = false;
-    return;
-  }
   desktop_invalidate();
 }
 
 void desktop_design_cancel_press(void) {
   if (widget_press.source < 0) return;
-  widget_press.source = widget_press.target = -1;
+  widget_press.source = -1;
   widget_press.moved = false;
   desktop_invalidate();
 }
@@ -409,40 +576,41 @@ bool desktop_design_pointer(int x,int y,bool pressed,int width,int height) {
   int source = widget_press.source;
   if (source < 0) return false;
   struct Scene s = desktop_scene(width,height);
-  if (!s.widgets[source].w || desktop_mode() != HOME_DESKTOP ||
+  if (!s.widgets[source].w || memcmp(&widget_press.area,&s.workspace,sizeof s.workspace) || desktop_mode() != HOME_DESKTOP ||
       screen_guard_active() || power_waiting() || window_fullscreen_id() != WIN_NONE) {
     desktop_design_cancel_press();
     return true;
   }
-  bool moved = abs(x-widget_press.x)+abs(y-widget_press.y) >= 7;
-  if (moved && !widget_press.moved) {
-    widget_press.moved = true;
-    desktop_invalidate();
+  if (widget_press.slider) {
+    widget_press.slider_value=widget_slider_value(widget_face(s.widgets[source]),x);
+    if (!pressed) {
+      widget_slider_set(source,widget_press.slider_value);
+      desktop_design_cancel_press();
+    } else desktop_invalidate();
+    return true;
   }
-  int target = -1;
-  if (window_at(x,y) == WIN_NONE)
-    for (int i=0; i<THEME_WIDGET_COUNT; ++i)
-      if (s.widgets[i].w && control_contains(s.widgets[i],x,y)) { target = i; break; }
-  if (target != widget_press.target) {
-    widget_press.target = target;
-    desktop_invalidate();
+  bool moved = abs(x-widget_press.x)+abs(y-widget_press.y) >= 7;
+  if (moved || widget_press.moved) {
+    widget_press.moved=true;
+    if (!widget_press.remove) {
+      struct ControlRect next=desktop_widget_snap(s.workspace,widget_press.start,
+        x-widget_press.x,y-widget_press.y,widget_press.edges,widget_min_width(source));
+      if (widget_fits(&s,next,source)) widget_press.preview=next;
+      desktop_invalidate();
+    }
   }
   if (pressed) return true;
-  if (widget_press.remove) {
-    if (!widget_press.moved && target == source && control_contains(widget_remove_box(s.widgets[source]),x,y))
-      theme_hide_widget(source);
-  } else if (widget_press.moved) {
-    if (target >= 0) theme_move_widget(source,target);
-  } else if (target == source) {
-    switch (source) {
-    case THEME_WIDGET_AGENT: desktop_set_mode(HOME_AGENT); break;
-    case THEME_WIDGET_PLANS: linux_open_panel(WIN_PLANS); break;
-    case THEME_WIDGET_RECENT: linux_open_recent_files(); break;
-    case THEME_WIDGET_CLIPBOARD: linux_open_panel(WIN_CLIPBOARD_HISTORY); break;
-    case THEME_WIDGET_CLOCK: linux_open_panel(WIN_TIME); break;
-    case THEME_WIDGET_NETWORK: linux_open_panel(WIN_WIFI); break;
-    case THEME_WIDGET_DEVICE: linux_open_panel(linux_desktop_indicators().charge >= 0 ? WIN_POWER : WIN_VOLUME); break;
+  if (widget_press.moved && !widget_press.remove) {
+    s=desktop_scene(width,height);
+    for (int i=0;i<THEME_WIDGET_COUNT;++i) {
+      if (s.widgets[i].w) remember_position(&s,i,s.widgets[i]);
     }
+    save_positions();
+  } else if (!widget_press.moved && window_at(x,y)==WIN_NONE && widget_at(&s,x,y)==source) {
+    if (widget_press.remove) {
+      if (control_contains(widget_remove_box(widget_face(s.widgets[source])),x,y)) theme_hide_widget(source);
+    } else if (!widget_press.edges)
+      widget_action(source,widget_face(s.widgets[source]),x,y);
   }
   desktop_design_cancel_press();
   return true;

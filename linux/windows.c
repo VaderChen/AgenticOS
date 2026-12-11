@@ -95,6 +95,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_FILE_TRANSFERS]={"file-transfers",true},
   [WIN_AUDIO_DEVICES]={"audio-devices",false},
   [WIN_MOUSE_KEYS]={"mouse-keys",false},
+  [WIN_WIDGET_GALLERY]={"widget-gallery",false},
 };
 const char *window_key(enum WinId id) {
   return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
@@ -226,6 +227,7 @@ const char *window_title(enum WinId id) {
     return tr(T_date_time);
   case WIN_DOCK:
     return tr(T_dock_settings);
+  case WIN_WIDGET_GALLERY: return tr(T_widget_gallery_add);
   case WIN_APPS:
     return tr(T_apps);
   case WIN_CONSOLE:
@@ -264,7 +266,7 @@ static uint8_t corner_alpha[4*CACHED_CORNER_RADIUS*(CACHED_CORNER_RADIUS+1)*(2*C
 
 static void blend_corner(int x,int y,unsigned color,const uint8_t *mask,int r,int pitch) {
   /* 同一個圓角框可能跨過影像圖層邊界，每個角分別選擇可用的混色路徑。 */
-  if (linux_try_blend_bitmap(x,y,color,mask,r,r,pitch)) return;
+  if (linux_try_blend_single_pass_bitmap(x,y,color,mask,r,r,pitch)) return;
   for (int row=0; row<r; ++row) linux_blend_row(x,y+row,color,mask+row*pitch,r);
 }
 
@@ -2035,6 +2037,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_NOTIFICATIONS: return IC_BELL;
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
+  case WIN_WIDGET_GALLERY: return IC_SMALL_GRID;
   case WIN_MOUSE: return IC_MOUSE;
   case WIN_INPUT: case WIN_MOUSE_KEYS: return IC_KEYBOARD;
   case WIN_STARTUP_APPS: return IC_APPS;

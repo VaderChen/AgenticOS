@@ -3,6 +3,8 @@
 #include "damage.h"
 #include "orb-raster.h"
 #include "pixels.h"
+#include "../media/video-frame.h"
+#include "../webview/dma-frame.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/magic.h>
@@ -31,18 +33,24 @@ static bool supports_tiles, supports_batch, supports_edges, supports_batch_edges
 static bool supports_large_batch;
 static bool supports_color_filters, supports_voice_ribbon;
 static bool supports_warmth, supports_exact_source, supports_packed_output;
-static bool supports_theme_effects;
+static bool supports_theme_effects, supports_theme_glass;
 static bool supports_theme_wallpaper;
+static bool supports_dma, dma_active, supports_scanout, supports_video, supports_video_effects;
+static bool supports_wallpaper_upload, supports_wallpaper_share;
 enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
+enum { BOARD_WORKER, NVIDIA_WORKER, GNU_WORKER, MUSL_WORKER };
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const struct { const char *path; unsigned startup_ms; } workers[] = {
     /* Adreno 506 首次編譯合成管線約需九秒，等候期間桌面可先以軟體繪製。 */
-    {"/opt/agenticos/graphics/board-vulkan", BOARD_STARTUP_TIMEOUT_MS},
-    {"/opt/agenticos/graphics/vulkan-gnu", STARTUP_TIMEOUT_MS},
-    {"/opt/agenticos/graphics/vulkan-musl", STARTUP_TIMEOUT_MS},
+    [BOARD_WORKER] = {"/opt/agenticos/graphics/board-vulkan", BOARD_STARTUP_TIMEOUT_MS},
+    [NVIDIA_WORKER] = {"/opt/agenticos/graphics/vulkan-nvidia", STARTUP_TIMEOUT_MS},
+    [GNU_WORKER] = {"/opt/agenticos/graphics/vulkan-gnu", STARTUP_TIMEOUT_MS},
+    [MUSL_WORKER] = {"/opt/agenticos/graphics/vulkan-musl", STARTUP_TIMEOUT_MS},
 };
-static pid_t retired[sizeof workers / sizeof *workers];
+enum { WORKERS = sizeof workers / sizeof *workers, GPU_ATTEMPTS = 3 };
+static pid_t retired[GPU_ATTEMPTS * WORKERS];
 static unsigned next_worker;
+static char preferred_pci[16], display_pci[16];
 static int startup_memory = -1;
 static uint64_t startup_deadline, recovery_at, ready_since;
 static unsigned recovery_attempts;
@@ -201,8 +209,12 @@ static void close_service(void) {
   supports_layer_range = false;
   supports_voice_ribbon = supports_warmth = supports_exact_source = false;
   supports_theme_effects = false;
+  supports_theme_glass = false;
   supports_theme_wallpaper = false;
   supports_packed_output = false;
+  supports_dma = dma_active = false;
+  supports_wallpaper_upload = supports_wallpaper_share = false;
+  supports_scanout = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -215,6 +227,9 @@ void graphics_stop(void) {
   recovery_attempts = 0;
 }
 const char *graphics_device(void) { return name[0] ? name : NULL; }
+bool graphics_gpu_fallback(void) {
+  return graphics_device() && (next_worker-1)/WORKERS > (preferred_pci[0] ? 0u : display_pci[0] ? 1u : 2u);
+}
 enum GraphicsState graphics_state(void) {
   if (graphics_device()) return GFX_STATE_VULKAN;
   if (graphics_starting()) return GFX_STATE_STARTING;
@@ -223,6 +238,15 @@ enum GraphicsState graphics_state(void) {
 }
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
+bool graphics_supports_dma(void) { return connection >= 0 && supports_dma; }
+bool graphics_supports_video(void) { return graphics_supports_dma() && supports_video; }
+bool graphics_supports_wallpaper_upload(void) { return connection >= 0 && supports_wallpaper_upload; }
+bool graphics_supports_wallpaper_share(void) { return graphics_supports_wallpaper_upload() && supports_wallpaper_share; }
+bool graphics_supports_video_effects(void) {
+  return graphics_supports_wallpaper_upload() || (graphics_supports_video() && supports_video_effects);
+}
+bool graphics_supports_scanout(void) { return connection >= 0 && supports_scanout; }
+bool graphics_dma_active(void) { return connection >= 0 && dma_active; }
 bool graphics_supports_packed_output(void) { return connection >= 0 && supports_packed_output; }
 bool graphics_supports_color_filters(void) { return connection >= 0 && supports_color_filters; }
 bool graphics_supports_warmth(void) { return connection >= 0 && supports_warmth; }
@@ -241,7 +265,7 @@ static void launch(char *const args[], int socket, int memory) {
   execve(args[0], args, env);
   _exit(127);
 }
-static bool launch_worker(const char *path, int memory) {
+static bool launch_worker(const char *path, int memory, const char *pci) {
   if (access(path, X_OK))
     return false;
   int sockets[2];
@@ -250,7 +274,7 @@ static bool launch_worker(const char *path, int memory) {
   char a[24], b[24];
   snprintf(a, sizeof a, "%d", sockets[1]);
   snprintf(b, sizeof b, "%d", memory);
-  char *args[] = {(char *)path, "--serve", a, b, NULL};
+  char *args[] = {(char *)path, "--serve", a, b, (char *)pci, NULL};
   child = fork();
   if (!child) {
     close(sockets[0]);
@@ -272,6 +296,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
       (unsigned char)reply->device[GFX_PACKED_OUTPUT_BYTE] == GFX_EXTENSION_PACKED_OUTPUT;
   supports_theme_effects = supports_tiles && !reply->device[GFX_THEME_EFFECTS_BYTE-1] &&
       (unsigned char)reply->device[GFX_THEME_EFFECTS_BYTE] == GFX_EXTENSION_THEME_EFFECTS;
+  supports_theme_glass = supports_theme_effects && !reply->device[GFX_THEME_GLASS_BYTE-1] &&
+      (unsigned char)reply->device[GFX_THEME_GLASS_BYTE] == GFX_EXTENSION_THEME_GLASS;
   supports_theme_wallpaper = !reply->device[GFX_THEME_ART_BYTE-1] &&
       (unsigned char)reply->device[GFX_THEME_ART_BYTE] == GFX_EXTENSION_THEME_ART &&
       !reply->device[GFX_THEME_WALLPAPER_BYTE-1] &&
@@ -293,6 +319,18 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   supports_warmth = supports_tiles && !reply->device[GFX_EXTENSIONS_BYTE-1] &&
                     (unsigned char)reply->device[GFX_EXTENSIONS_BYTE] == GFX_EXTENSION_WARMTH;
   supports_voice_ribbon = supports_tiles && (caps & GFX_CAP_VOICE_RIBBON);
+  supports_dma = supports_tiles && !reply->device[GFX_DMA_BYTE-1] &&
+                 (unsigned char)reply->device[GFX_DMA_BYTE] == GFX_EXTENSION_DMA;
+  supports_video = supports_dma && !reply->device[GFX_VIDEO_BYTE-1] &&
+                   (unsigned char)reply->device[GFX_VIDEO_BYTE] == GFX_EXTENSION_VIDEO;
+  supports_video_effects = supports_video && !reply->device[GFX_VIDEO_EFFECTS_BYTE-1] &&
+                           (unsigned char)reply->device[GFX_VIDEO_EFFECTS_BYTE] == GFX_EXTENSION_VIDEO_EFFECTS;
+  supports_wallpaper_upload = supports_tiles && !reply->device[GFX_WALLPAPER_UPLOAD_BYTE-1] &&
+    (unsigned char)reply->device[GFX_WALLPAPER_UPLOAD_BYTE] == GFX_EXTENSION_WALLPAPER_UPLOAD;
+  supports_wallpaper_share = !reply->device[GFX_WALLPAPER_SHARE_BYTE-1] &&
+    (unsigned char)reply->device[GFX_WALLPAPER_SHARE_BYTE] == GFX_EXTENSION_WALLPAPER_SHARE;
+  supports_scanout = supports_tiles && !reply->device[GFX_SCANOUT_BYTE-1] &&
+                     (unsigned char)reply->device[GFX_SCANOUT_BYTE] == GFX_EXTENSION_SCANOUT;
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
                 (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;
@@ -300,9 +338,13 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   return true;
 }
 static bool try_worker(uint64_t now_ms) {
-  while (next_worker < sizeof workers / sizeof *workers) {
-    unsigned index = next_worker++;
-    if (!retired[index] && launch_worker(workers[index].path, startup_memory)) {
+  while (next_worker < GPU_ATTEMPTS * WORKERS) {
+    unsigned attempt = next_worker++, index = attempt % WORKERS;
+    unsigned pass = attempt / WORKERS;
+    const char *pci = pass == 0 ? preferred_pci : pass == 1 ? display_pci : NULL;
+    if (pci && (!*pci || (pass == 1 && !strcmp(pci, preferred_pci)) || index == BOARD_WORKER)) continue;
+    if (!pci && index == NVIDIA_WORKER) continue;
+    if (!retired[attempt] && launch_worker(workers[index].path, startup_memory, pci)) {
       startup_deadline = now_ms + workers[index].startup_ms;
       return true;
     }
@@ -349,6 +391,14 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t
   frame_extent.dw = dw;
   frame_extent.dh = dh;
   return start_service(now_ms);
+}
+void graphics_gpu_preference(const char *selected, const char *display) {
+  snprintf(preferred_pci, sizeof preferred_pci, "%s", selected ? selected : "");
+  snprintf(display_pci, sizeof display_pci, "%s", display ? display : "");
+}
+void graphics_restart(uint64_t now_ms) {
+  graphics_stop();
+  if (frame_extent.sw) start_service(now_ms);
 }
 bool graphics_can_retry(void) {
   return frame_extent.sw && !graphics_device() && !graphics_starting();
@@ -405,6 +455,133 @@ static void transfer_failed(void) {
   fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
   close_service();
   worker_lost = true;
+}
+int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *reply) {
+  if (!graphics_supports_scanout() || slot >= GFX_SCANOUT_SLOTS || !graphics_extent(width,height)) return -1;
+  struct GraphicsRequest request = {.op=GFX_SCANOUT_ALLOCATE,.count=slot,.frame={.dw=width,.dh=height}};
+  struct pollfd wait = {connection,POLLIN,0};
+  int fd = -1, ready = -1;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) == sizeof request)
+    do { ready = poll(&wait,1,4000); } while (ready < 0 && errno == EINTR);
+  if (ready <= 0 || dma_recv_fd(connection,reply,sizeof *reply,MSG_DONTWAIT,&fd) != sizeof *reply) {
+    if (fd >= 0) close(fd);
+    transfer_failed();
+    return -1;
+  }
+  if (reply->status == GFX_OK && fd >= 0) return fd;
+  if (fd >= 0) close(fd);
+  return -1;
+}
+
+void graphics_scanout_release(void) {
+  if (!graphics_supports_scanout()) return;
+  struct GraphicsRequest request = {.op=GFX_SCANOUT_RELEASE};
+  uint32_t status;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status,sizeof status,4000) || status != GFX_OK) transfer_failed();
+}
+bool graphics_import_dma(const struct DmaFrame *frame,int fd) {
+  if (!graphics_supports_dma() || !dma_frame_valid(frame)) return false;
+  struct { struct GraphicsRequest request; struct DmaFrame metadata; } packet = {
+      .request={.op=GFX_DMA_IMPORT},.metadata=*frame};
+  struct iovec part = {&packet,sizeof packet};
+  uint32_t status;
+  if (dma_send_fd(connection,&part,1,fd,0) != sizeof packet ||
+      !receive(&status,sizeof status,4000) || status == GFX_ERROR) {
+    transfer_failed();
+    return false;
+  }
+  if (status != GFX_OK) return false;
+  dma_active = true;
+  return true;
+}
+int graphics_allocate_video(struct VideoMemory *memory) {
+  if (!graphics_supports_video() || graphics_dma_active()) return -1;
+  struct GraphicsRequest request = {.op=GFX_VIDEO_ALLOCATE};
+  struct pollfd wait = {connection,POLLIN,0};
+  int fd = -1, ready = -1;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) == sizeof request)
+    do { ready = poll(&wait,1,4000); } while (ready < 0 && errno == EINTR);
+  if (ready <= 0 || dma_recv_fd(connection,memory,sizeof *memory,MSG_DONTWAIT,&fd) != sizeof *memory) {
+    if (fd >= 0) close(fd);
+    transfer_failed();
+    return -1;
+  }
+  if (fd >= 0 && memory->status == GFX_OK) {
+    dma_active = true; /* 未收到第一幀時，仍須能釋放 CUDA 共用顯存。 */
+    return fd;
+  }
+  if (fd >= 0) close(fd);
+  return -1;
+}
+bool graphics_import_video(const struct VideoFrame *frame,int fd) {
+  if (!graphics_supports_video() || !video_frame_valid(frame)) return false;
+  struct { struct GraphicsRequest request; struct VideoFrame video; } packet = {
+      .request={.op=GFX_VIDEO_IMPORT},.video=*frame};
+  struct iovec part = {&packet,sizeof packet};
+  ssize_t sent = fd >= 0 ? dma_send_fd(connection,&part,1,fd,0) :
+                          send(connection,&packet,sizeof packet,MSG_NOSIGNAL);
+  uint32_t status;
+  if (sent != sizeof packet || !receive(&status,sizeof status,4000) || status == GFX_ERROR) {
+    transfer_failed();
+    return false;
+  }
+  if (status != GFX_OK) return false;
+  dma_active = true;
+  return true;
+}
+static bool submit_wallpaper(struct GraphicsRequest request) {
+  uint32_t status;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status,sizeof status,4000) || status == GFX_ERROR) {
+    transfer_failed();
+    return false;
+  }
+  if (status != GFX_OK) return false;
+  dma_active = true;
+  return true;
+}
+bool graphics_share_wallpaper(unsigned w,unsigned h,unsigned ticket) {
+  return graphics_supports_wallpaper_share() &&
+         submit_wallpaper((struct GraphicsRequest){.op=GFX_WALLPAPER_SHARE,.frame={.sw=w,.sh=h,.x=ticket}});
+}
+bool graphics_upload_wallpaper(const uint32_t *pixels,unsigned w,unsigned h,unsigned first,unsigned length) {
+  size_t bytes = (size_t)length*sizeof *pixels;
+  if (!graphics_supports_wallpaper_upload() || bytes > capacity) return false;
+  memcpy(shared,pixels,bytes);
+  if (!submit_wallpaper((struct GraphicsRequest){.op=GFX_WALLPAPER_UPLOAD,.frame={.sw=w,.sh=h,.x=first,.w=length}}))
+    return false;
+  count_transfer(bytes,0);
+  mark_transfer((struct ByteRange){0,bytes});
+  return true;
+}
+bool graphics_set_video_effects(const struct GraphicsVideoEffect *effects,unsigned count,
+                                const uint32_t *pixels,unsigned words,unsigned outputs) {
+  if (!graphics_supports_video_effects() || !graphics_dma_active() || count > GFX_VIDEO_EFFECT_MAX ||
+      words > GFX_VIDEO_EFFECT_WORDS || outputs > GFX_VIDEO_EFFECT_WORDS) return false;
+  const size_t header = count*sizeof *effects, bytes = words*sizeof *pixels;
+  if (header+bytes > capacity) return false;
+  if (header) memcpy(shared,effects,header);
+  if (bytes) memcpy(shared+header,pixels,bytes);
+  struct GraphicsRequest request = {.op=GFX_VIDEO_EFFECTS,.count=count,.frame={.sw=words,.sh=outputs}};
+  uint32_t status;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status,sizeof status,4000) || status == GFX_ERROR) {
+    transfer_failed();
+    return false;
+  }
+  if (status != GFX_OK) return false;
+  count_transfer(header+bytes,0);
+  if (header+bytes) mark_transfer((struct ByteRange){0,header+bytes});
+  return true;
+}
+void graphics_release_dma(void) {
+  if (!graphics_dma_active()) return;
+  struct GraphicsRequest request = {.op=GFX_DMA_RELEASE};
+  uint32_t status;
+  if (send(connection,&request,sizeof request,MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status,sizeof status,4000) || status != GFX_OK) transfer_failed();
+  dma_active = false;
 }
 static void schedule_recovery(uint64_t now_ms) {
   if (recovery_attempts < sizeof recovery_delays / sizeof *recovery_delays)
@@ -534,6 +711,50 @@ static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile
     }
     dest += tile->w;
   }
+}
+
+bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uint32_t *source,
+                           const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
+  if (!graphics_supports_scanout() || !source || slot >= GFX_SCANOUT_SLOTS ||
+      !graphics_extent(frame->sw,frame->sh) || !graphics_extent(frame->dw,frame->dh) ||
+      !graphics_region(frame) || !graphics_layer_range(frame)) return false;
+  bool dma = frame->layer_pixels && !layer;
+  if (dma && !graphics_dma_active()) return false;
+  struct GraphicsScanoutTile packet = {.request={.op=GFX_SCANOUT_TILE,.frame=*frame},.slot=slot,.dma=dma};
+  struct FrameSpec *f = &packet.request.frame;
+  f->format = (struct PixelFormat){264,136,8,0};
+  if (supports_exact_source) f->layer_rgba |= GFX_EXACT_SOURCE;
+  struct Region tile = graphics_source_tile(f);
+  size_t input = (size_t)tile.w * tile.h * sizeof *source;
+  if (input > capacity) return false;
+  if (dma) {
+    struct FrameSpec indices = *f;
+    indices.layer_pixels = 0;
+    copy_layer_tile(&indices,&tile,source,NULL,NULL,(uint32_t *)shared);
+  } else {
+    copy_layer_tile(f,&tile,source,layer,rows,(uint32_t *)shared);
+    f->layer_pixels = 0;
+  }
+  if (edges && supports_edges) {
+    unsigned sx,sy;
+    if (graphics_edge_scale(f,&sx,&sy) && sx <= 4 && sy <= 4) {
+      size_t available = (capacity-input)/sizeof(struct GraphicsEdgePatch);
+      unsigned limit = available > GFX_MAX_EDGE_PATCHES ? GFX_MAX_EDGE_PATCHES : (unsigned)available;
+      if (limit) packet.request.count = edges(f,(struct GraphicsEdgePatch *)(shared+input),limit);
+      if (packet.request.count > limit) return false;
+    }
+  }
+  uint32_t status;
+  if (send(connection,&packet,sizeof packet,MSG_NOSIGNAL) != sizeof packet || !receive(&status,sizeof status,4000) ||
+      (status && status != GFX_DMA_UNSUPPORTED)) {
+    transfer_failed();
+    return false;
+  }
+  if (status) return false;
+  input += packet.request.count*sizeof(struct GraphicsEdgePatch);
+  count_transfer(input,0);
+  mark_transfer((struct ByteRange){0,input});
+  return true;
 }
 /* 大型更新只在圖層佔大部分區域且適合順序讀取時才於主機轉色。
    中間列用來估計成本，每列實際複製前仍完整驗證索引。 */
@@ -761,25 +982,40 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   return batched;
 }
 enum LayerPacking { LAYER_CHECK, LAYER_REFERENCED, LAYER_RESOLVE };
-struct SourceRows { size_t stride; bool swap_red_blue; };
+struct SourceRows { size_t stride; unsigned pixel_bytes; };
 
-static void stage_rgb32(const struct FrameSpec *frame, const uint8_t *source, struct SourceRows rows) {
+static unsigned expand_channel(uint32_t native, unsigned field) {
+  const unsigned maximum = (1u << (field & 15u)) - 1;
+  return (((native >> (field >> 4)) & maximum)*255u + maximum/2)/maximum;
+}
+
+static void stage_panel(const struct FrameSpec *frame, const uint8_t *source, struct SourceRows rows) {
+  const struct PixelFormat format = frame->format;
+  const bool rgb32 = rows.pixel_bytes == 4 && format.red == 0x108 && format.green == 0x88 && format.blue == 8;
+  const bool bgr32 = rows.pixel_bytes == 4 && format.red == 8 && format.green == 0x88 && format.blue == 0x108;
   size_t row_bytes = (size_t)frame->sw * sizeof(uint32_t);
-  if (!rows.swap_red_blue && rows.stride == row_bytes) {
+  if (rgb32 && rows.stride == row_bytes) {
     memcpy(shared, source, row_bytes * frame->sh);
     return;
   }
   for (unsigned y = 0; y < frame->sh; ++y) {
     const uint8_t *row = source + y * rows.stride;
     uint32_t *dest = (uint32_t *)(shared + y * row_bytes);
-    if (rows.swap_red_blue) {
+    if (rgb32) {
+      memcpy(dest, row, row_bytes);
+    } else if (bgr32) {
       for (unsigned x = 0; x < frame->sw; ++x) {
         uint32_t color;
         __builtin_memcpy(&color, row + x * sizeof color, sizeof color);
         dest[x] = __builtin_bswap32(color) >> 8;
       }
     } else {
-      memcpy(dest, row, row_bytes);
+      for (unsigned x = 0; x < frame->sw; ++x) {
+        uint32_t pixel = 0;
+        memcpy(&pixel,row+x*rows.pixel_bytes,rows.pixel_bytes);
+        dest[x] = (expand_channel(pixel,format.red)<<16) |
+                  (expand_channel(pixel,format.green)<<8) | expand_channel(pixel,format.blue);
+      }
     }
   }
 }
@@ -792,7 +1028,8 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   if (!supports_packed_output || r.op == GFX_ORB_RASTER || r.op == GFX_SCENE)
     r.frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
   unsigned pixel_bytes = graphics_output_pixel_bytes(r.frame.layer_rgba);
-  size_t extra = (size_t)r.frame.layer_pixels * 4;
+  bool dma = r.op == GFX_DMA_COMPOSE;
+  size_t extra = dma ? 0 : (size_t)r.frame.layer_pixels * 4;
   size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
@@ -825,13 +1062,13 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
           if (y + 1 < tile->h) row += r.frame.sw;
         }
       }
-      if (!uses_layer) {
+      if (!dma && !uses_layer) {
         r.frame.layer_pixels = 0;
         extra = 0;
       }
       if (extra) memcpy(shared + size, layer + graphics_layer_start(r.frame.layer_rgba), extra);
     } else if (source_rows.stride) {
-      stage_rgb32(&r.frame, data, source_rows);
+      stage_panel(&r.frame, data, source_rows);
     } else {
       memcpy(shared, data, size);
       if (extra) memcpy(shared + size, layer, extra);
@@ -863,20 +1100,32 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
   if (sent && transfer_released) {
     size_t output = (size_t)r.frame.w * r.frame.h * pixel_bytes;
-    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE) && output >= 4 * 1024 * 1024) {
+    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || dma) && output >= 4 * 1024 * 1024) {
       /* 大型視窗與全幅合成都會完整寫回提交範圍。在 GPU 工作時先配置已回收的輸出頁。 */
       if (size + extra + output > retained.end)
         (void)fallocate(tmpfs_transfer, 0, (off_t)(size + extra), (off_t)output);
       transfer_released = false;
     }
   }
-  if (!sent || !receive(&status, sizeof status, 4000) || status) {
+  if (!sent || !receive(&status, sizeof status, 4000) || (status && status != GFX_DMA_UNSUPPORTED)) {
     transfer_failed();
     return NULL;
   }
+  if (status) return NULL;
   record_transfer(&r, size + extra, rejected_edges_end);
   if (applied) *applied = r.count != 0;
   return (const uint32_t *)(shared + size + extra);
+}
+const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
+                                   GraphicsEdgeWriter edges,bool *applied) {
+  *applied = false;
+  if (!graphics_dma_active() || !f->layer_pixels || !graphics_region(f) ||
+      !graphics_extent(f->sw,f->sh) || !graphics_extent(f->dw,f->dh)) return NULL;
+  struct GraphicsRequest request = {.op=GFX_DMA_COMPOSE,.frame=*f};
+  if (supports_exact_source) request.frame.layer_rgba |= GFX_EXACT_SOURCE;
+  struct Region tile = graphics_source_tile(&request.frame);
+  return submit(request,src,(size_t)tile.w*tile.h*4,(struct SourceRows){0},NULL,&tile,NULL,
+                LAYER_REFERENCED,edges,applied);
 }
 static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, const uint32_t *layer,
                              const struct LayerRow *rows, bool compact_orb,
@@ -928,29 +1177,30 @@ const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *
   *applied = false;
   return frame(f, src, layer, rows, false, edges, applied);
 }
-const uint32_t *graphics_scale_rgb32(const void *source, size_t stride, unsigned sw, unsigned sh,
-                                     unsigned dw, unsigned dh, struct PixelFormat format) {
-  enum { LOW_CHANNEL = 8, GREEN_CHANNEL = (8 << 4) | 8, HIGH_CHANNEL = (16 << 4) | 8 };
-  bool rgb = format.red == HIGH_CHANNEL && format.blue == LOW_CHANNEL;
-  bool bgr = format.red == LOW_CHANNEL && format.blue == HIGH_CHANNEL;
+const uint32_t *graphics_scale_panel(const void *source, size_t stride, unsigned pixel_bytes,
+                                     unsigned sw, unsigned sh, unsigned dw, unsigned dh, struct PixelFormat format) {
   if (!source || !graphics_extent(sw,sh) || !graphics_extent(dw,dh)) return NULL;
-  if (format.green != GREEN_CHANNEL || (!rgb && !bgr)) return NULL;
-  size_t row_bytes = (size_t)sw * sizeof(uint32_t);
+  if (!pixel_bytes || pixel_bytes > 4) return NULL;
+  const unsigned fields[] = {format.red,format.green,format.blue};
+  for (unsigned i = 0; i < sizeof fields/sizeof *fields; ++i) {
+    unsigned bits = fields[i] & 15u, shift = fields[i] >> 4;
+    if (!bits || bits > 8 || shift + bits > pixel_bytes*8) return NULL;
+  }
+  size_t row_bytes = (size_t)sw * pixel_bytes;
   if (stride < row_bytes || (sh > 1 && stride > (SIZE_MAX - row_bytes) / (sh - 1))) return NULL;
   struct GraphicsRequest r = {.op=GFX_COMPOSE,
     .frame={.sw=sw,.sh=sh,.dw=dw,.dh=dh,.format=format,.w=dw,.h=dh}};
-  return submit(r, source, row_bytes * sh, (struct SourceRows){stride,bgr},
+  return submit(r, source, (size_t)sw * sh * sizeof(uint32_t), (struct SourceRows){stride,pixel_bytes},
                 NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
 }
 bool graphics_supports_theme_effects(void) {
   return connection >= 0 && supports_theme_effects && device_kind != GFX_DEVICE_CPU;
 }
-const uint32_t *graphics_theme_wallpaper(unsigned style,unsigned phase,unsigned ground,
+const uint32_t *graphics_theme_wallpaper(unsigned w,unsigned h,unsigned style,unsigned phase,unsigned ground,
                                          unsigned horizon,unsigned light) {
   if (!supports_theme_wallpaper || device_kind == GFX_DEVICE_CPU) return NULL;
   struct GraphicsRequest request = {.op=GFX_COMPOSE,
-    .frame={.sw=1,.sh=1,.dw=GFX_THEME_WALLPAPER_WIDTH,.dh=GFX_THEME_WALLPAPER_HEIGHT,
-            .w=GFX_THEME_WALLPAPER_WIDTH,.h=GFX_THEME_WALLPAPER_HEIGHT,
+    .frame={.sw=1,.sh=1,.dw=w,.dh=h,.w=w,.h=h,
             .format={0x108,0x88,0x08,0x188},.layer_rgba=GFX_THEME_WALLPAPER,
             .orb={.tick=phase,.level=style,.left=ground,.middle=horizon,.right=light}}};
   const uint32_t unused = 0;
@@ -966,6 +1216,18 @@ const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,un
     .frame={.sw=cols,.sh=rows,.dw=cols-2,.dh=rows-2,.w=cols-2,.h=rows-2,
             .format={0x108,0x88,0x08,0x188},.layer_rgba=GFX_THEME_BACKDROP,
             .orb={.level=opacity,.left=tint}}};
+  return submit(request,samples,(size_t)cols*rows*sizeof *samples,(struct SourceRows){0},
+                NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
+}
+const uint32_t *graphics_theme_glass(const uint32_t *samples,unsigned cols,unsigned rows,
+                                    struct Region area,unsigned tint,uint8_t opacity,bool refract) {
+  if (!supports_theme_glass || !graphics_supports_theme_effects() || !samples ||
+      !graphics_extent(cols,rows) || !graphics_extent(area.w,area.h)) return NULL;
+  struct GraphicsRequest request = {.op=GFX_COMPOSE,
+    .frame={.sw=cols,.sh=rows,.dw=area.w,.dh=area.h,.w=area.w,.h=area.h,
+            .layer_rgba=GFX_THEME_GLASS_PIXELS,
+            .orb={.cx=area.x,.cy=area.y,.tick=refract,.level=opacity,.left=tint}}};
+  if (!graphics_theme_effect_frame(&request.frame)) return NULL;
   return submit(request,samples,(size_t)cols*rows*sizeof *samples,(struct SourceRows){0},
                 NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
 }
