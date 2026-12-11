@@ -38,7 +38,14 @@ run_disk_request() {
     set -e
     case "$result:$action" in
         0:inspect) set_status ready ;;
-        0:*) set_status done ;;
+        0:*)
+            set_status done
+            if [ "$(sed -n '7p' processing)" = yes ]; then
+                # 安裝服務獨立處理重啟，保留十秒讓使用者移除媒體。
+                sleep 10
+                reboot || printf '%s\n' '自動重啟未成功，請手動重新開機。' >> /var/log/agenticos-install.log
+            fi
+            ;;
         65:inspect|65:alongside) rm -f alongside-plan; set_status disk-space ;;
         66:inspect|66:alongside) rm -f alongside-plan; set_status disk-layout ;;
         67:inspect|67:alongside) rm -f alongside-plan; set_status disk-changed ;;

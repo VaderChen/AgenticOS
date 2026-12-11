@@ -12,8 +12,8 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 | 기기 | 설치 방법 | 크기 |
 | --- | --- | ---: |
-| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
+| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
 | Lenovo Tab P10(루트 권한 필요, 참고용) | [태블릿 설치, USB 복구 및 OTA](ota/README.md) | 보드 패키지에 따라 다름 |
 | Apple Silicon Mac(macOS 14 이상) | [Apple 앱 프로토타입(Xcode로 빌드)](#apple-app) | 빌드에 따라 다름 |
 | iPad(iPadOS 17 이상) | [Apple 앱 프로토타입(Xcode로 서명 및 실기기 설치)](#apple-app) | 빌드에 따라 다름 |

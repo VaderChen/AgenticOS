@@ -7,6 +7,21 @@ mode=$1; device=$2
 block_property() {
     blkid "$1" | sed -n 's/.*[[:space:]]'"$2"'="\([^"]*\)".*/\1/p'
 }
+seed_language() (
+    request=/run/agenticos-installer/processing
+    [ -r "$request" ] || exit 0
+    language=$(sed -n '6p' "$request")
+    case "$language" in en|zh-TW|ja|ko) ;; *) exit 0;; esac
+    directory="$root/var/lib/agenticos-dev/home/.local/share/agenticos"
+    desktop="$directory/desktop.json"
+    [ ! -e "$desktop" ] && [ ! -L "$desktop" ] || exit 0
+    umask 077
+    mkdir -p "$directory"
+    temp=$(mktemp "$directory/.desktop.XXXXXX")
+    trap 'rm -f "$temp"' EXIT
+    printf '{"Language":"%s"}\n' "$language" > "$temp"
+    ln "$temp" "$desktop"
+)
 case "$mode" in
     first-install|first-install-partition)
         seed=/run/agenticos-installer/account
@@ -60,6 +75,7 @@ if [ "$mode" = first-install ] || [ "$mode" = first-install-partition ]; then
         printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main' > "$root/etc/apk/repositories"
     fi
     /usr/local/libexec/agenticos-install-desktop "$root"
+    seed_language
     chroot "$root" /bin/sh "$inside/account" create < "$seed"
     rm -f "$seed"
 else

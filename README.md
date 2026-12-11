@@ -12,8 +12,8 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 | 裝置 | 安裝方式 | 大小 |
 | --- | --- | ---: |
-| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
+| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 | Apple 晶片 Mac（macOS 14 以上） | [Apple App 原型（Xcode 建置）](#apple-app) | 依建置內容而定 |
 | iPad（iPadOS 17 以上） | [Apple App 原型（Xcode 簽署與實機安裝）](#apple-app) | 依建置內容而定 |

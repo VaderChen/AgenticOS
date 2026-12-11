@@ -20,7 +20,7 @@
 #define STATE "/run/agenticos-installer/"
 static char status[32], edition[80], disks[24][120], models[24][64];
 static int count, chosen, page;
-static bool confirm, erase_accept_focused, tools, capacity_error, restart_sent, embedded_source;
+static bool confirm, erase_accept_focused, tools, capacity_error, restart_elapsed, embedded_source;
 static bool auto_restart=true;
 static uint64_t restart_at;
 static enum { ACCOUNT, TOOLS, DISK } step;
@@ -316,23 +316,20 @@ void install_view_poll(void) {
     desktop_invalidate();
   }
   poll_plan();
-  if (auto_restart && !restart_sent && !strcmp(status,"done")) {
+  if (auto_restart && !restart_elapsed && !strcmp(status,"done")) {
     uint64_t now=hal.millis();
     if (!restart_at) restart_at=now+10000;
-    if (now>=restart_at) {
-      restart_sent=true;
-      power_restart();
-    }
+    restart_elapsed=now>=restart_at;
     desktop_invalidate();
   }
 }
-static void command(const char *action,const char *disk,const char *proof) {
+static void command(const char *action,const char *disk,const char *proof,const char *language) {
   if (!access(STATE "request",F_OK) || !access(STATE "processing",F_OK)) return;
   FILE *f=fopen(STATE "request.tmp","w");
   if (!f) return;
   int ok=fprintf(f,"%s\n%.*s\n%s\n%s\n",action,(int)strcspn(disk,"\t"),disk,tools?"yes":"no",
                  method==ERASE_DISK?"0":capacity)>0;
-  if (proof && fprintf(f,"%s\n",proof)<0) ok=0;
+  if (language && fprintf(f,"%s\n%s\n%s\n",proof?proof:"",language,auto_restart?"yes":"no")<0) ok=0;
   if (!fclose(f) && ok) rename(STATE "request.tmp",STATE "request");
 }
 static bool disk_on_page(void) { return chosen<count && chosen/disks_per_page==page; }
@@ -370,15 +367,14 @@ static unsigned disk_primary_title(void) {
   if (!strcmp(status,"source")) return T_setup_retry_source;
   if (!strcmp(status,"checking-source")) return T_setup_checking_source;
   if (method==ALONGSIDE && !planned()) return T_setup_probe_space;
-  if (confirm) return T_setup_install_now;
-  return T_next_step;
+  return T_setup_install_now;
 }
 static void action(void) {
   if (!strcmp(status,"done")) { power_restart(); return; }
   if (step==TOOLS) { step=DISK; return; }
   if (!disk_primary_enabled()) return;
-  if (!strcmp(status,"source")) { command("refresh","",NULL); return; }
-  if (method==ALONGSIDE && !planned()) { command("inspect",disks[chosen],NULL); return; }
+  if (!strcmp(status,"source")) { command("refresh","",NULL,NULL); return; }
+  if (method==ALONGSIDE && !planned()) { command("inspect",disks[chosen],NULL,NULL); return; }
   if (method==EMPTY_DISK && !valid_capacity()) { field=NO_FIELD; capacity_error=true; return; }
   if (!confirm) {
     confirm=true;
@@ -390,7 +386,7 @@ static void action(void) {
   if (method==ERASE_DISK && !disk_name(chosen,device)) return;
   const char *operation=method==ALONGSIDE?"alongside":method==ERASE_DISK?"erase":"install";
   const char *proof=method==ALONGSIDE?plan_token:method==ERASE_DISK?device:NULL;
-  command(operation,disks[chosen],proof);
+  command(operation,disks[chosen],proof,desktop_locale_tag(desktop_locale()));
   confirm=false;
   field=NO_FIELD;
 }
@@ -493,7 +489,7 @@ void install_view_draw(int w,int h) {
     control_card(14,130,w-28,88);
     const char *message=tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed);
     char countdown[160];
-    if (restart_at && !restart_sent && !strcmp(status,"done")) {
+    if (restart_at && !restart_elapsed && !strcmp(status,"done")) {
       uint64_t now=hal.millis();
       unsigned seconds=now<restart_at ? (unsigned)((restart_at-now+999)/1000) : 0;
       snprintf(countdown,sizeof countdown,tr(T_setup_restart_countdown),seconds);
@@ -542,7 +538,7 @@ void install_view_draw(int w,int h) {
                      tr(T_setup_auto_restart),INK);
     }
   }
-  control_icon_action(disk_shortcut(h,0),IC_RELOAD,T_hardware_refresh,false);
+  if (strcmp(status,"done")) control_icon_action(disk_shortcut(h,0),IC_RELOAD,T_hardware_refresh,false);
   if (!confirm && strcmp(status,"done"))
     control_action(w-327,h-54,112,IC_BACK,tr(T_previous),false);
   if (!confirm && page>0)
@@ -553,8 +549,8 @@ void install_view_draw(int w,int h) {
   unsigned primary=disk_primary_title();
   enum Icon icon=primary==T_setup_retry_source || primary==T_setup_checking_source ? IC_RELOAD :
                  primary==T_setup_restart ? IC_POWER : IC_CHECK;
-  setup_action(disk_primary_button(w,h),icon,tr(erase_dialog()?T_next_step:primary),disk_primary_enabled() && !erase_dialog());
   if (erase_dialog()) draw_erase_dialog(w,h);
+  else setup_action(disk_primary_button(w,h),icon,tr(primary),disk_primary_enabled());
 }
 bool install_view_focus_input(int x, int y, int w) {
   if (step==DISK && ready_to_install() && control_contains(capacity_box(w),x,y)) {
@@ -633,7 +629,9 @@ void install_view_tap(int x,int y,int w,int h) {
   }
   if (y>=h-54 && y<h-18) {
     if (control_contains(disk_primary_button(w,h),x,y)) action();
-    else if (control_contains(disk_shortcut(h,0),x,y)) { confirm=false; field=NO_FIELD; command("refresh","",NULL); }
+    else if (strcmp(status,"done") && control_contains(disk_shortcut(h,0),x,y)) {
+      confirm=false; field=NO_FIELD; command("refresh","",NULL,NULL);
+    }
     else if (confirm && x>=155 && x<281) { confirm=false; field=NO_FIELD; }
     else if (!confirm && page>0 && control_contains(disk_shortcut(h,1),x,y)) { --page; field=NO_FIELD; }
     else if (!confirm && (page+1)*disks_per_page<count && control_contains(disk_shortcut(h,2),x,y)) { ++page; field=NO_FIELD; }
@@ -688,7 +686,7 @@ bool install_view_key(unsigned key,bool down) {
     desktop_invalidate(); return true;
   }
   if (key==KEY_ESCAPE) { if(confirm) confirm=false; else if(strcmp(status,"done"))step=TOOLS; }
-  if (key==KEY_F5) { confirm=false; command("refresh","",NULL); }
+  if (key==KEY_F5 && strcmp(status,"done")) { confirm=false; command("refresh","",NULL,NULL); }
   if (step==DISK && key==KEY_SPACE && disk_has_options()) auto_restart=!auto_restart;
   if (key==KEY_TAB && ready_to_install()) {
     if (!confirm && method==EMPTY_DISK) field=CAPACITY;

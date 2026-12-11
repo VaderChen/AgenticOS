@@ -12,8 +12,8 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 | デバイス | インストール方法 | サイズ |
 | --- | --- | ---: |
-| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
+| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 | Apple シリコン搭載 Mac（macOS 14 以降） | [Apple アプリのプロトタイプ（Xcode でビルド）](#apple-app) | ビルド内容による |
 | iPad（iPadOS 17 以降） | [Apple アプリのプロトタイプ（Xcode で署名して実機にインストール）](#apple-app) | ビルド内容による |

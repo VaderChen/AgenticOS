@@ -5,6 +5,28 @@ online_index() {
     IFS= read -r origin < /etc/agenticos/release-url
     printf '%sstable/repository/%s/Packages.adb\n' "$origin" "$1"
 }
+if [ "${1:-}" = --base-repositories ]; then
+    index=${2:?}
+    shift 2
+    printf '%s\n' "$index"
+    case "$index" in
+        /*)
+            # 自含基本系統的媒體可獨立安裝，避免 APK 更新時等待外部套件站。
+            if apk --no-network --repositories-file /dev/null --repository "$index" \
+                fetch --simulate --recursive --from repositories alpine-base linux-lts "$@" >/dev/null 2>&1; then
+                exit 0
+            fi
+            alpine=/media/agenticos-packages/alpine/main
+            arch=$(apk --print-arch)
+            if [ -r "$alpine/$arch/APKINDEX.tar.gz" ] || [ -r "$alpine/$arch/Packages.adb" ]; then
+                printf '%s\n' "$alpine"
+                exit 0
+            fi
+            ;;
+    esac
+    printf '%s\n' https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+    exit 0
+fi
 if [ "${1:-}" = --embedded-index ]; then
     arch=$(apk --print-arch)
     for volume in /media/* /mnt /mnt/*; do

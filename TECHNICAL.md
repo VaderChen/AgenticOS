@@ -2451,12 +2451,14 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 ARM64 與 x64 的標準 UEFI 安裝 ISO 內含已簽章的基本系統套件庫，可在離線時完成安裝及開機。其餘標準套件會在首次開機後連線時補裝。安裝精靈詢問是否加裝 GCC、G++、Rust 與 Cargo，預設略過，有勾選時也會延後補裝。可選取至少 12 GiB 的空白磁碟，預設容量 `0` 會使用整顆磁碟。輸入 13 以上的整數可指定十進位 GB 容量，其餘空間保留為未配置。確認後才開始寫入。選擇清除已有資料的磁碟時，確認對話框會顯示目標及「立即安裝」。完成後預設自動重新啟動，開關位於磁碟選項卡片左下。P10 使用板型專用的開機與救援流程。
 
+使用外接套件媒體或線上套件站時，精靈同樣只會安裝基本系統。外接套件庫若已包含基本系統及開機工具所需相依套件，安裝全程使用該套件庫。選定可安裝的磁碟後可從頁尾直接開啟「立即安裝」確認。安裝成功後，由安裝服務執行預設開啟的自動重啟，精靈負責顯示倒數。
+
 整碟與指定分割區安裝共用 Wi-Fi 執行元件和區域規範資料，並以 `0600` 權限沿用精靈中儲存的無線設定。首次開機會等候已儲存的網路連線，尚無網路時才開啟 Wi-Fi 設定。ISO 收錄常見無線韌體，安裝時由 Alpine 依已載入的核心模組選用。背景服務會透過已驗章的套件來源補裝，從 `/var/log/agenticos-deferred-packages.log` 可查看進度。[Alpine 安裝器的韌體選擇](https://github.com/alpinelinux/alpine-conf/blob/master/setup-disk.in)
 
 | 架構 | 安裝映像 |
 | --- | --- |
-| ARM64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) |
-| x64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) |
+| ARM64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) |
+| x64 | [標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) |
 
 略過開發工具後，開啟「系統設定 → 系統 → 開發工具」，按「安裝」即可補裝。系統管理員也可執行 `agenticos-dev --install`。兩種方式都會從套件媒體或正式站台取得同一份簽章套件。安裝完成後，可以直接請 Agent 用 C、C++ 或 Rust 建立 App。管理員執行 `agenticos-dev` 可進入開發環境，或用 `agenticos-dev rustc --version` 查詢編譯器版本。
 

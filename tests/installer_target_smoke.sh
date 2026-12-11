@@ -49,6 +49,39 @@ candidates erasable > "$fixture/erasable"
 grep -Fxq "$fixture/dev/disk-z  20 GiB  #25" "$fixture/erasable"
 [ "$(candidates alongside)" = "$fixture/dev/disk-efi  20 GiB  #25" ]
 
+# 安裝服務負責重啟。僅在安裝成功且開關開啟時執行，精靈可先結束。
+sed -e 's|/usr/local/libexec/agenticos-setup-disk|setup_disk_fixture|' \
+    -e 's|/var/log/agenticos-install.log|install.log|g' \
+    "$repo/linux/installer/admin/disk-request" > "$fixture/disk-request"
+mkdir "$fixture/restart"
+test_restart() (
+    cd "$fixture/restart"
+    . "$fixture/disk-request"
+    set_status() { printf '%s\n' "$1" > status; }
+    candidates() { printf '%s\n' "$selection"; }
+    setup_disk_fixture() { [ "$*" = "--check ${selection%% *}" ]; }
+    sleep() { [ "$(cat status)" = done ] && [ "$1" = 10 ] && : > waited; }
+    reboot() { [ -f waited ] && : > rebooted; }
+    action=install
+    selection="$expected"
+    tools=no
+    install_result=$2
+    install_system() { return "$install_result"; }
+    printf 'install\n%s\nno\n0\n\nzh-TW\n%s\n' "$selection" "$1" > processing
+    set_status ready
+    rm -f rebooted waited
+    run_disk_request
+)
+test_restart yes 0
+[ -f "$fixture/restart/rebooted" ]
+[ "$(cat "$fixture/restart/status")" = done ]
+test_restart no 0
+[ ! -e "$fixture/restart/rebooted" ]
+[ "$(cat "$fixture/restart/status")" = done ]
+test_restart yes 1
+[ ! -e "$fixture/restart/rebooted" ]
+[ "$(cat "$fixture/restart/status")" = failed ]
+
 # 驗證安裝精靈送出的容量和傳給 Alpine 的參數。實際磁碟仍以普通檔案模擬。
 mkdir "$fixture/state" "$fixture/bin"
 sed -e "s|/run/agenticos-installer|$fixture/state|" \
@@ -142,6 +175,37 @@ tar -tvzf "$fixture/overlay.tar.gz" | grep -E '^\-rw-------.*etc/agenticos/wifi\
     stop
     [ "$action" = stopped ]
 )
+
+# 自含基本套件庫可獨立使用。只含 AgenticOS 套件的媒體仍可搭配 Alpine 來源。
+sed 's|alpine=/media/agenticos-packages/alpine/main|alpine=$FIXTURE_ALPINE|' \
+    "$repo/linux/installer/source" > "$fixture/source"
+export FIXTURE_ALPINE="$fixture/alpine/main"
+cat > "$fixture/bin/apk" <<'APK'
+#!/bin/sh
+set -eu
+case "$1" in
+    --print-arch) echo x86_64 ;;
+    --no-network)
+        test "$*" = '--no-network --repositories-file /dev/null --repository /local/Packages.adb fetch --simulate --recursive --from repositories alpine-base linux-lts grub-efi agenticos-desktop'
+        test -f "$FIXTURE_ALPINE/self-contained" ;;
+    *) exit 2 ;;
+esac
+APK
+chmod +x "$fixture/bin/apk"
+mkdir -p "$FIXTURE_ALPINE/x86_64"
+touch "$FIXTURE_ALPINE/self-contained"
+base_repositories() {
+    sh "$fixture/source" --base-repositories "$1" grub-efi agenticos-desktop
+}
+[ "$(base_repositories /local/Packages.adb)" = /local/Packages.adb ]
+rm "$FIXTURE_ALPINE/self-contained"
+touch "$FIXTURE_ALPINE/x86_64/Packages.adb"
+[ "$(base_repositories /local/Packages.adb)" = "$(printf '/local/Packages.adb\n%s' "$FIXTURE_ALPINE")" ]
+online=https://example.invalid/Packages.adb
+mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+[ "$(base_repositories "$online")" = "$(printf '%s\n%s' "$online" "$mirror")" ]
+rm "$FIXTURE_ALPINE/x86_64/Packages.adb"
+[ "$(base_repositories /local/Packages.adb)" = "$(printf '/local/Packages.adb\n%s' "$mirror")" ]
 
 # 已有預設路由時才補裝。開發工具暫時失敗時保留工作，已補齊的標準套件不重裝。
 export FIXTURE_PENDING="$fixture/pending" FIXTURE_STATE="$fixture/state"

@@ -6,10 +6,16 @@
 static unsigned provider_opens, language_opens, wifi_opens;
 static bool restart_requested;
 static uint64_t now;
+static unsigned locale=1;
 static uint64_t test_millis(void) { return now; }
 const Hardware hal={.millis=test_millis};
 void desktop_invalidate(void) {}
-unsigned desktop_locale(void) { return 0; }
+unsigned desktop_locale(void) { return locale; }
+const char *desktop_locale_tag(unsigned index) {
+    static const char *const tags[]={"en","zh-TW","ja","ko"};
+    assert(index<sizeof tags/sizeof *tags);
+    return tags[index];
+}
 void desktop_set_language(unsigned index) { (void)index; assert(0); }
 void power_restart(void) { restart_requested = true; }
 void linux_open_panel(enum WinId id) {
@@ -108,6 +114,7 @@ int main(int argc,char **argv) {
     assert(page==1);
     install_view_tap(40,TOP+8,w,h);
     snprintf(disks[MAX_DISK_ROWS],sizeof disks[MAX_DISK_ROWS],"/dev/sdb  64 GiB  #77");
+    assert(disk_primary_enabled() && disk_primary_title()==T_setup_install_now);
     assert(!strcmp(capacity,"0"));
     struct ControlRect restart=restart_option(w);
     assert(auto_restart);
@@ -135,7 +142,7 @@ int main(int argc,char **argv) {
     char request[128]={0};
     FILE *pending=fopen(STATE "request","r");
     assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
-    assert(!strcmp(request,"install\n/dev/sdb  64 GiB  #77\nno\n32\n"));
+    assert(!strcmp(request,"install\n/dev/sdb  64 GiB  #77\nno\n32\n\nzh-TW\nyes\n"));
     assert(!unlink(STATE "request") && !confirm);
     install_view_tap(w-100,h-40,w,h);
     assert(confirm);
@@ -168,8 +175,11 @@ int main(int argc,char **argv) {
     live_status=fopen(STATE "status","w");
     assert(live_status && fputs("ready\n",live_status)>=0 && !fclose(live_status));
     install_view_poll();
-    assert(ready_to_install() && disk_primary_enabled() && method==ERASE_DISK);
+    assert(ready_to_install() && disk_primary_enabled() && method==ERASE_DISK &&
+           disk_primary_title()==T_setup_install_now);
     install_view_key(KEY_LEFT,true);
+    install_view_key(KEY_SPACE,true);
+    assert(!auto_restart);
     install_view_tap(w-100,h-40,w,h);
     memset(request,0,sizeof request);
     pending=fopen(STATE "request","r");
@@ -185,9 +195,11 @@ int main(int argc,char **argv) {
     memset(request,0,sizeof request);
     pending=fopen(STATE "request","r");
     assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
-    assert(!strcmp(request,"alongside\n/dev/nvme0n1  119 GiB  #83\nno\n0\nabcdef\n"));
+    assert(!strcmp(request,"alongside\n/dev/nvme0n1  119 GiB  #83\nno\n0\nabcdef\nzh-TW\nno\n"));
     assert(!unlink(STATE "request"));
     install_view_key(KEY_RIGHT,true);
+    install_view_key(KEY_SPACE,true);
+    assert(auto_restart);
     install_view_tap(w-100,h-40,w,h);
     assert(erase_dialog() && !erase_accept_focused && !install_view_editing());
     install_view_tap(primary.x+5,primary.y+5,w,h);
@@ -197,22 +209,28 @@ int main(int argc,char **argv) {
     install_view_tap(primary.x+5,primary.y+5,w,h);
     struct ControlRect install=erase_button(w,h,true);
     assert(erase_dialog() && disk_primary_title()==T_setup_install_now);
+    locale=2;
     install_view_tap(install.x+5,install.y+5,w,h);
     memset(request,0,sizeof request);
     pending=fopen(STATE "request","r");
     assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
-    assert(!strcmp(request,"erase\n/dev/nvme0n1  119 GiB  #83\nno\n0\nnvme0n1\n"));
+    assert(!strcmp(request,"erase\n/dev/nvme0n1  119 GiB  #83\nno\n0\nnvme0n1\nja\nyes\n"));
     assert(!unlink(STATE "request"));
     assert(!restart_requested);
     live_status=fopen(STATE "status","w");
     assert(live_status && fputs("done\n",live_status)>=0 && !fclose(live_status));
     install_view_poll();
     assert(!restart_requested);
+    install_view_key(KEY_F5,true);
+    install_view_tap(refresh.x+2,refresh.y+2,w,h);
+    assert(access(STATE "request",F_OK) && disk_primary_title()==T_setup_restart);
     now=9999;
     install_view_poll();
     assert(!restart_requested);
     now=10000;
     install_view_poll();
-    assert(restart_requested && access(STATE "request",F_OK));
+    assert(!restart_requested && restart_elapsed && access(STATE "request",F_OK));
+    install_view_tap(primary.x+5,primary.y+5,w,h);
+    assert(restart_requested);
     puts("帳密、窄視窗分頁、自動重新啟動開關、套件來源重試、容量與磁碟確認流程通過。");
 }

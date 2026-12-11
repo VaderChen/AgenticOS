@@ -12,8 +12,8 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation method | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0344/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 | Apple silicon Mac (macOS 14 or later) | [Apple app prototype (build with Xcode)](#apple-app) | Varies by build |
 | iPad (iPadOS 17 or later) | [Apple app prototype (sign and install with Xcode)](#apple-app) | Varies by build |

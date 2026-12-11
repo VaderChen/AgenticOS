@@ -1,5 +1,5 @@
 #!/bin/sh
-# 安裝環境只接受尚無分割區與已知檔案系統的整顆磁碟。
+# 標準 ISO 的磁碟安裝流程。
 set -eu
 state=/run/agenticos-installer
 mkdir -p -m 700 "$state"
@@ -46,6 +46,7 @@ register_efi_boot() (
     exit 1
 )
 refresh() {
+    if [ -r status ] && [ "$(cat status)" = done ]; then return; fi
     set_status checking-source
     rm -f alongside-plan
     candidates inventory > disks.next; mv disks.next disks
@@ -70,16 +71,12 @@ install_system() (
     selection=$1
     /usr/local/libexec/agenticos-account check < "$state/account"
     mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
-    if [ -n "$AGENTICOS_INSTALL_EMBEDDED" ]; then
-        set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
-        export AGENTICOS_INSTALL_DEFERRED=$tools
-    else
-        set -- agenticos-standard openssh openssh-server-common-openrc
-        case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
+    set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
+    export AGENTICOS_INSTALL_DEFERRED=$tools
+    if [ -z "$AGENTICOS_INSTALL_EMBEDDED" ]; then
         index=$(/usr/local/sbin/agenticos-source --index)
-        for repo in "$index" "$mirror"; do
-            grep -Fxq "$repo" /etc/apk/repositories || echo "$repo" >> /etc/apk/repositories
-        done
+        /usr/local/sbin/agenticos-source --base-repositories "$index" \
+            dosfstools e2fsprogs grub-efi efibootmgr "$@" > /etc/apk/repositories
     fi
     candidates "$candidate_mode" > fresh
     grep -Fxq "$selection" fresh

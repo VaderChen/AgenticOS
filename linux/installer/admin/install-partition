@@ -61,21 +61,18 @@ validate_target() {
 if [ "$mode" = prepared ]; then validate_target; fi
 [ -s "$state/account" ] || fail '請先透過安裝精靈準備本機帳號。'
 /usr/local/libexec/agenticos-account check < "$state/account"
-source_mirror=$mirror
+set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
+AGENTICOS_INSTALL_DEFERRED=no
+if [ -n "$development" ]; then AGENTICOS_INSTALL_DEFERRED=yes; fi
+export AGENTICOS_INSTALL_DEFERRED
 if [ -n "${AGENTICOS_INSTALL_EMBEDDED:-}" ]; then
-    set -- agenticos-desktop agenticos-admin-tools openssh openssh-server-common-openrc
-    AGENTICOS_INSTALL_DEFERRED=no
-    if [ -n "$development" ]; then AGENTICOS_INSTALL_DEFERRED=yes; fi
-    export AGENTICOS_INSTALL_DEFERRED
+    printf '%s\n' "$AGENTICOS_INSTALL_EMBEDDED" > /etc/apk/repositories
 else
     index=$(/usr/local/sbin/agenticos-source --index)
-    offline=/media/agenticos-packages/alpine/main
-    if [ -r "$offline/$(apk --print-arch)/APKINDEX.tar.gz" ]; then source_mirror=$offline; fi
-    for repo in "$index" "$source_mirror"; do
-        grep -Fxq "$repo" /etc/apk/repositories || printf '%s\n' "$repo" >> /etc/apk/repositories
-    done
-    set -- agenticos-standard openssh openssh-server-common-openrc
-    if [ -n "$development" ]; then set -- "$@" agenticos-toolchain; fi
+    (
+        if [ "$mode" != prepared ]; then set -- "$@" sfdisk blkid e2fsprogs efibootmgr grub-efi; fi
+        /usr/local/sbin/agenticos-source --base-repositories "$index" "$@"
+    ) > /etc/apk/repositories
 fi
 
 work=$(mktemp -d)
@@ -99,7 +96,7 @@ if [ "$mode" != prepared ]; then
     [ "$proof" = "$token" ] || storage_fail 67 '未配置範圍已變更，請重新檢查。'
 fi
 apk add --simulate linux-lts "$@"
-/usr/local/libexec/agenticos-install-overlay "$work/target.tar.gz" "$state/provider.json" "$source_mirror" "$@"
+/usr/local/libexec/agenticos-install-overlay "$work/target.tar.gz" "$state/provider.json" "$mirror" "$@"
 if [ "$mode" = --alongside ]; then
     prepare_alongside_boot
     plan_storage
