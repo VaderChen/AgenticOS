@@ -1,21 +1,33 @@
 #!/bin/sh
-# 安裝到已格式化的新 ext4 分割區，EFI 選單由部署端另行設定。
+# 安裝到已準備的 ext4，或從 GPT 的未配置空間建立並存安裝。
 set -eu
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    fail '用法：agenticos-install-partition 裝置 PARTUUID [--development]'
-fi
 [ "$(id -u)" = 0 ] || fail '請從 Live 系統管理主控台執行。'
 [ -d /sys/firmware/efi ] || fail '請以 UEFI 模式啟動 Live 系統。'
-device=$(readlink -f -- "$1")
-partuuid=$2
-case "$partuuid" in *[!A-Fa-f0-9-]*) fail '請指定 GPT 分割區的 PARTUUID。';; esac
-printf '%s\n' "$partuuid" | grep -Eq '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ||
-    fail '請指定 GPT 分割區的 PARTUUID。'
-case "${3:-}" in ''|--development) ;; *) fail '安裝選項無效。';; esac
-packages=${3:+agenticos-toolchain}
+mode=${1:-}
+case "$mode" in
+    --inspect|--alongside)
+        selection=${2:?}
+        disk=${selection%% *}
+        proof=${3:-}
+        development=${4:-}
+        . /usr/local/libexec/agenticos-alongside-storage
+        ;;
+    *)
+        if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+            fail '用法：agenticos-install-partition 裝置 PARTUUID [--development]'
+        fi
+        mode=prepared
+        device=$(readlink -f -- "$1")
+        partuuid=$2
+        printf '%s\n' "$partuuid" | grep -Eq '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ||
+            fail '請指定 GPT 分割區的 PARTUUID。'
+        development=${3:-}
+        ;;
+esac
+case "$development" in ''|--development) ;; *) fail '安裝選項無效。';; esac
 state=/run/agenticos-installer
 mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
 
@@ -33,8 +45,12 @@ validate_target() {
     while read -r swap _; do
         [ "$(readlink -f -- "$swap" 2>/dev/null || :)" != "$device" ] || fail '目標分割區正在交換記憶體。'
     done < /proc/swaps
-    # Alpine Live 的 BusyBox blkid 只列出檔案系統識別，不含 GPT PARTUUID。
-    grep -Fixq "PARTUUID=$partuuid" "$sys/uevent" || fail '分割區識別碼與指定值不符。'
+    actual=$(blkid -s PARTUUID -o value "$device" 2>/dev/null || :)
+    if [ -n "$actual" ]; then
+        [ "$(printf '%s' "$actual" | tr A-F a-f)" = "$(printf '%s' "$partuuid" | tr A-F a-f)" ] || fail '分割區識別碼與指定值不符。'
+    else
+        grep -Fixq "PARTUUID=$partuuid" "$sys/uevent" || fail '分割區識別碼與指定值不符。'
+    fi
     signature=$(blkid "$device")
     case "$signature" in
         *' LABEL="agenticos-root"'*' TYPE="ext4"'*|*' TYPE="ext4"'*' LABEL="agenticos-root"'*) ;;
@@ -42,7 +58,7 @@ validate_target() {
     esac
 }
 
-validate_target
+if [ "$mode" = prepared ]; then validate_target; fi
 [ -s "$state/account" ] || fail '請先透過安裝精靈準備本機帳號。'
 /usr/local/libexec/agenticos-account check < "$state/account"
 index=$(/usr/local/sbin/agenticos-source --index)
@@ -53,19 +69,37 @@ for repo in "$index" "$source_mirror"; do
     grep -Fxq "$repo" /etc/apk/repositories || printf '%s\n' "$repo" >> /etc/apk/repositories
 done
 set -- agenticos-standard openssh openssh-server-common-openrc
-if [ -n "$packages" ]; then set -- "$@" "$packages"; fi
-apk update
-apk add --simulate linux-lts "$@"
+if [ -n "$development" ]; then set -- "$@" agenticos-toolchain; fi
 
 work=$(mktemp -d)
-mkdir "$work/root"
+mkdir "$work/root" "$work/esp"
 cleanup() {
     if mountpoint -q "$work/root"; then umount "$work/root" || return; fi
-    rm -f "$work/target.tar.gz"
-    rmdir "$work/root" "$work"
+    if mountpoint -q "$work/esp"; then umount "$work/esp" || return; fi
+    rm -f "$work"/* 2>/dev/null || :
+    rmdir "$work/root" "$work/esp" "$work"
 }
 trap cleanup EXIT
+apk update >&2
+if [ "$mode" != prepared ]; then
+    apk add --no-progress sfdisk blkid e2fsprogs efibootmgr grub-efi >&2
+    plan_storage
+    prepare_partition
+    if [ "$mode" = --inspect ]; then
+        printf '%s\n%s\n%s\n' "$selection" "$((bytes / 1073741824))" "$token"
+        exit 0
+    fi
+    [ "$proof" = "$token" ] || storage_fail 67 '未配置範圍已變更，請重新檢查。'
+fi
+apk add --simulate linux-lts "$@"
 /usr/local/libexec/agenticos-install-overlay "$work/target.tar.gz" "$state/provider.json" "$source_mirror" "$@"
+if [ "$mode" = --alongside ]; then
+    prepare_alongside_boot
+    plan_storage
+    [ "$proof" = "$token" ] || storage_fail 67 '未配置範圍已變更，請重新檢查。'
+    prepare_partition
+    create_root_partition
+fi
 
 validate_target
 # 用 noload 防止檢查空目標時重播其他檔案系統的日誌。
@@ -82,5 +116,10 @@ test -s "$work/root/boot/vmlinuz-lts" && test -s "$work/root/boot/initramfs-lts"
 printf '%s\n' "$mirror" > "$work/root/etc/apk/repositories"
 umount "$work/root"
 /usr/local/libexec/agenticos-admin-target first-install-partition "$device"
-printf '%s\n' 'AgenticOS 已安裝到指定的分割區。請在驗證開機時選用此分割區的檔案系統 UUID。'
+if [ "$mode" = --alongside ]; then
+    register_alongside_boot
+    printf '%s\n' 'AgenticOS 已安裝。UEFI 選單可以啟動 AgenticOS 或 Windows。'
+else
+    printf '%s\n' 'AgenticOS 已安裝到指定的分割區。請在驗證開機時選用此分割區的檔案系統 UUID。'
+fi
 blkid "$device"

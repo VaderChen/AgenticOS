@@ -9,5 +9,6 @@ bool install_view_editing(void);
 bool install_view_focus_input(int x, int y, int width);
 const char *install_view_copy_text(void);
 void install_view_character(char c);
+void install_view_paste(const char *text);
 void install_view_accept(void);
 const char *install_view_caption(void);

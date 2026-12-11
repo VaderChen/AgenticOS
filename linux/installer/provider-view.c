@@ -1,10 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "provider-view.h"
+#include "setup-style.h"
 #include "local-ai-progress.h"
 #include "../clipboard.h"
 #include "../collection.h"
 #include "../input-text.h"
 #include "../monitor-view.h"
+#include "../shell-menu.h"
 #include "../surface.h"
 #include "strings.h"
 #include <errno.h>
@@ -477,7 +479,10 @@ static const char *kind_label(int i) {
     return "";
   }
 }
+static int body_y(int y) { return y+(live?SETUP_HEADER_END:0); }
+static int choice_height(void) { return live?45:PITCH-3; }
 static int choice_y(int i) {
+  if (live) return body_y(46+i*(choice_height()+7));
   return TOP + GROUP_TITLE_HEIGHT + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
 }
 static void enter_provider(void) {
@@ -564,6 +569,11 @@ static unsigned navigation_label(void) {
 static struct ControlRect navigation_button(int h) {
   return (struct ControlRect){12,h-46,page == CHOOSE ? 140 : 40,36};
 }
+static struct ControlRect provider_navigation(int w,int h) {
+  if (!live) return navigation_button(h);
+  return page==CHOOSE ? (struct ControlRect){w-184,h-46,164,36} :
+                       (struct ControlRect){w-283,h-46,115,36};
+}
 static bool navigation_visible(void) {
   return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
          op != STRATA_ON && op != STRATA_OFF && op != API_ON && op != API_OFF &&
@@ -600,7 +610,7 @@ static void navigate_back(void) {
   desktop_invalidate();
 }
 static struct ControlRect model_page_button(int w,bool next) {
-  return (struct ControlRect){next ? w-60 : 20,TOP+ROWS*PITCH,40,36};
+  return (struct ControlRect){next ? w-60 : 20,body_y(TOP+ROWS*PITCH),40,36};
 }
 static bool strata_visible(void) {
   if (page != LOCAL_AI || live || !local_count || op == INSTALL_LOCAL ||
@@ -736,17 +746,31 @@ static void api_draw(int w) {
 }
 void provider_draw(int w, int h) {
   int footer = h - 46;
-  control_card(8, 8, w - 16, footer - 16);
+  if (live) {
+    setup_header(w,IC_ASSISTANT,T_setup_ai_heading,T_setup_ai_intro,false);
+    setup_footer(w,h+8);
+    control_card(14,128,w-28,footer-140);
+  } else control_card(8,8,w-16,footer-16);
   if (page == CHOOSE) {
-    label(22, 20, tr(T_provider_choose), INK, 1, w - 25);
-    label(22, 42, *current ? current : tr(T_provider_unset), DIM, 1, w - 30);
+    if (!live) {
+      label(22,20,tr(T_provider_choose),INK,1,w-25);
+      label(22,42,*current?current:tr(T_provider_unset),DIM,1,w-30);
+    }
     group_title(OPENAI, w, T_provider_online);
     if (!live)
       group_title(LOCAL_LLM, w, T_provider_local);
     for (int i = 0; i < choice_count(); i++) {
       int y = choice_y(i);
-      control_row(20, y, w - 40, PITCH - 3, i == choice_focus);
-      label(32, y + 9, kind_label(i), INK, 1, w - 55);
+      if (live) {
+        static const unsigned hints[]={T_setup_openai_hint,T_setup_claude_hint,T_setup_custom_hint};
+        control_field(25,y,w-50,choice_height(),i==choice_focus);
+        linux_icon(i==CUSTOM?IC_LINK:IC_ASSISTANT,36,y+11,24,ACCENT,0);
+        label(70,y+5,kind_label(i),INK,1,w-61);
+        label(70,y+24,tr(hints[i]),DIM,1,w-61);
+      } else {
+        control_row(20,y,w-40,choice_height(),i==choice_focus);
+        label(32,y+9,kind_label(i),INK,1,w-55);
+      }
       if (retained & (1u << i)) {
         const char *saved = tr(T_provider_retained);
         label(w - 62 - text_width(saved), y + 9, saved, DIM, 1, w - 56);
@@ -754,13 +778,13 @@ void provider_draw(int w, int h) {
       linux_icon(i == active_kind ? IC_CHECK : IC_OPEN, w - 50, y + 9, 18, ACCENT, 0);
     }
   } else if (page == SWITCH_PROVIDER) {
-    label(22, 20, tr(T_provider_switch), INK, 1, w - 22);
+    label(22,body_y(20),tr(T_provider_switch),INK,1,w-22);
     char destination[240];
     snprintf(destination, sizeof destination, "%s  →  %s", kind_label(active_kind), kind_label(kind));
-    label(22, 48, destination, DIM, 1, w - 22);
-    wrap(22, 78, w - 22, tr(T_provider_switch_hint), 78, 133, DIM);
-    control_action(20, 145, 190, IC_CHECK, tr(T_provider_keep), !remove_current);
-    control_action(20, 197, 190, IC_DELETE, tr(T_provider_remove), remove_current);
+    label(22,body_y(48),destination,DIM,1,w-22);
+    wrap(22,body_y(78),w-22,tr(T_provider_switch_hint),body_y(78),body_y(133),DIM);
+    control_action(20,body_y(145),190,IC_CHECK,tr(T_provider_keep),!remove_current);
+    control_action(20,body_y(197),190,IC_DELETE,tr(T_provider_remove),remove_current);
   } else if (page == LOCAL_AI) {
     label(22, 20, kind_label(kind), INK, 1, w - 24);
     if (api_entry_visible()) {
@@ -802,26 +826,26 @@ void provider_draw(int w, int h) {
   } else if (page == LOCAL_API) {
     api_draw(w);
   } else if (page == CREDENTIALS) {
-    label(22, 20, kind_label(kind), INK, 1, w - 25);
+    label(22,body_y(20),kind_label(kind),INK,1,w-25);
     if (kind == CUSTOM)
-      entry(22, 55, w - 44, tr(T_provider_base), base, BASE);
+      entry(22,body_y(55),w-44,tr(T_provider_base),base,BASE);
     char mask[32] = {0};
     size_t len = strlen(key);
     memset(mask, '*', len < sizeof mask ? len : sizeof mask - 1);
-    entry(22, kind == CUSTOM ? 125 : 65, w - 44, tr(T_provider_key), mask,
+    entry(22,body_y(kind==CUSTOM?125:65),w-44,tr(T_provider_key),mask,
           SECRET);
     if (op == LIST) {
-      linux_activity(22, 198, ACCENT);
-      label(52, 200, tr(T_provider_loading), DIM, 1, w - 24);
+      linux_activity(22,body_y(198),ACCENT);
+      label(52,body_y(200),tr(T_provider_loading),DIM,1,w-24);
     }
   } else {
-    label(22, 20, tr(T_provider_model), INK, 1, w - 25);
+    label(22,body_y(20),tr(T_provider_model),INK,1,w-25);
     if (manual)
-      entry(22, 60, w - 44, tr(T_provider_model_id), model, MANUAL);
+      entry(22,body_y(60),w-44,tr(T_provider_model_id),model,MANUAL);
     else {
-      label(22, 42, kind_label(kind), DIM, 1, w - 20);
+      label(22,body_y(42),kind_label(kind),DIM,1,w-20);
       for (size_t i = 0; i < ROWS && offset + i < count; i++) {
-        int y = TOP + (int)i * PITCH;
+        int y=body_y(TOP+(int)i*PITCH);
         bool sel = !strcmp(model, models[offset + i]);
         control_row(20, y, w - 40, PITCH - 3, sel);
         label(31, y + 9, models[offset + i], INK, 1, w - 51);
@@ -837,7 +861,7 @@ void provider_draw(int w, int h) {
   if (error)
     label(22, footer - 34, tr(error), INK, 1, w - 24);
   if (op == SAVE || op == ACTIVATE || op == STATUS || op == CACHE_ROUTING || op == STRATA_ON || op == STRATA_OFF)
-    linux_activity(w - 55, 20, ACCENT);
+    linux_activity(w-55,body_y(20),ACCENT);
   if (strata_visible())
     control_switch_row(strata_switch(w,h), "Strata", strata_enabled(),
                        strata_focus && op == IDLE);
@@ -846,9 +870,11 @@ void provider_draw(int w, int h) {
                        choice_focus == choice_count());
   bool installed = page == LOCAL_AI && phase == T_local_ai_ready;
   if (navigation_visible()) {
-    struct ControlRect back = navigation_button(h);
+    struct ControlRect back=provider_navigation(w,h);
     if (page == CHOOSE)
       control_action(back.x,back.y,back.w,IC_CLOSE,tr(navigation_label()),false);
+    else if (live)
+      control_action(back.x,back.y,back.w,IC_BACK,tr(navigation_label()),false);
     else
       control_icon_action(back,IC_BACK,navigation_label(),false);
   }
@@ -859,6 +885,7 @@ void provider_draw(int w, int h) {
 }
 bool provider_focus_input(int x, int y, int w) {
   if (op != IDLE || x < 22 || x >= w - 22) return false;
+  if (live) y-=SETUP_HEADER_END;
   enum Field next = NO_FIELD;
   if (page == CREDENTIALS) {
     if (kind == CUSTOM && y >= 77 && y < 112) next = BASE;
@@ -873,10 +900,14 @@ bool provider_focus_input(int x, int y, int w) {
   return true;
 }
 bool provider_tap(int x, int y, int w, int h) {
+  if (live && control_contains(setup_language_button(w),x,y)) {
+    linux_open_panel(WIN_LANGUAGE);
+    return false;
+  }
   if (provider_focus_input(x, y, w)) return true;
   field = NO_FIELD;
   if (y >= h - 46 && y < h - 10) {
-    if (navigation_visible() && control_contains(navigation_button(h),x,y))
+    if (navigation_visible() && control_contains(provider_navigation(w,h),x,y))
       navigate_back();
     else if (op == IDLE && strata_visible() && control_contains(strata_switch(w,h),x,y)) {
       strata_focus = true;
@@ -892,14 +923,14 @@ bool provider_tap(int x, int y, int w, int h) {
     if (page == CHOOSE) {
       for (int i = 0; i < choice_count(); i++) {
         int row = choice_y(i);
-        if (y >= row && y < row + PITCH - 3) {
+        if (y>=row && y<row+choice_height()) {
           choose(i);
           break;
         }
       }
     } else if (page == SWITCH_PROVIDER && x < 210) {
-      if (y >= 145 && y < 181) choose_retention(false);
-      else if (y >= 197 && y < 233) choose_retention(true);
+      if (y>=body_y(145) && y<body_y(181)) choose_retention(false);
+      else if (y>=body_y(197) && y<body_y(233)) choose_retention(true);
     } else if (api_entry_visible() && control_contains(api_entry(w), x, y)) {
       api_open();
     } else if (runtime_visible() && control_contains(runtime_refresh(),x,y)) {
@@ -925,8 +956,8 @@ bool provider_tap(int x, int y, int w, int h) {
         phase = 0;
       }
     } else if (page == MODEL && !manual) {
-      if (y >= TOP && y < TOP + ROWS * PITCH) {
-        size_t i = offset + (y - TOP) / PITCH;
+      if (y>=body_y(TOP) && y<body_y(TOP+ROWS*PITCH)) {
+        size_t i=offset+(y-body_y(TOP))/PITCH;
         if (i < count)
           snprintf(model, sizeof model, "%s", models[i]);
       } else if (offset && control_contains(model_page_button(w,false),x,y))

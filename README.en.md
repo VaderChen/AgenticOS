@@ -12,8 +12,8 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation method | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-X64-standard.iso) | 380.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-ARM64-standard.iso) | 402.9 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 | Apple silicon Mac (macOS 14 or later) | [Apple app prototype (build with Xcode)](#apple-app) | Varies by build |
 | iPad (iPadOS 17 or later) | [Apple app prototype (sign and install with Xcode)](#apple-app) | Varies by build |
@@ -36,11 +36,11 @@ Once a local model is running, you can enable LAN access under Local AI → Exte
 
 ## Quick installation
 
-Connect to a network and prepare a **blank disk of at least 12 GiB**. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
+Connect to a network and prepare **at least 12 GiB of installation space**. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
 
-1. Boot the installer in UEFI mode. Under Local administrator, choose the username and password for unlocking the desktop and signing in over SSH.
+1. Boot the installer in UEFI mode. Use the language menu to choose English, Traditional Chinese, Japanese or Korean. Saved Wi-Fi settings from the live session carry over. Create the local administrator account for unlocking the desktop and signing in over SSH.
 2. After saving the account, choose OpenAI, Claude or a custom Responses API. Enter the API key, then select a default model. To skip this step, choose Set up later. You can return to System settings → Connectivity → AI provider.
-3. Choose whether to install GCC, G++, Rust and Cargo. Check the target disk before confirming the write. You can also install these tools later from System settings → System → Developer tools.
+3. Choose whether to install GCC, G++, Rust and Cargo. On a Windows GPT disk, choose Keep Windows to install in contiguous unallocated space, or choose Erase disk and type the displayed disk name to confirm. You can also install these tools later from System settings → System → Developer tools.
 4. Remove the installation media and reboot from the system disk. For future updates, open Software update in the top-left system menu, review the changes and confirm to see download and installation progress.
 
 To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)

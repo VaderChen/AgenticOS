@@ -6,23 +6,10 @@ mkdir -p -m 700 "$state"
 cd "$state"
 printf 'AgenticOS %s · %s\n' "$(cat /etc/agenticos/version)" "$(apk --print-arch)" > edition
 set_status() { echo "$1" > status.next; mv status.next status; }
-# 列舉時隔離區域狀態，避免最後一顆裝置覆蓋使用者選定的安裝目標。
-candidates() (
-    for sys in /sys/block/*; do
-        case "$(readlink -f "$sys")" in /sys/devices/virtual/*) continue;; esac
-        dev="/dev/${sys##*/}"
-        [ -b "$dev" ] && [ "$(cat "$sys/ro")" = 0 ] || continue
-        size=$(cat "$sys/size")
-        [ "$size" -ge 25165824 ] || continue
-        set -- "$sys"/*/partition "$sys"/holders/*
-        [ ! -e "$1" ] && [ ! -e "$2" ] || continue
-        if blkid "$dev" | grep -q .; then continue; fi
-        [ -r "$sys/diskseq" ] || continue
-        printf '%s  %s GiB  #%s\n' "$dev" "$((size / 2097152))" "$(cat "$sys/diskseq")"
-    done
-)
+. /usr/local/libexec/agenticos-disk-request
 refresh() {
-    candidates > disks.next; mv disks.next disks
+    rm -f alongside-plan
+    candidates inventory > disks.next; mv disks.next disks
     index=$(/usr/local/sbin/agenticos-source --index)
     echo "$index" > source-location.next; mv source-location.next source-location
     case "$index" in https:*) if wget -q -T 8 -O /dev/null "$index"; then set_status ready; else set_status source; fi ;;
@@ -34,7 +21,7 @@ install_system() (
     /usr/local/libexec/agenticos-account check < "$state/account"
     set -- agenticos-standard openssh openssh-server-common-openrc
     case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
-    candidates > fresh
+    candidates "$candidate_mode" > fresh
     grep -Fxq "$selection" fresh
     dev=${selection%% *}
     index=$(/usr/local/sbin/agenticos-source --index)
@@ -46,7 +33,7 @@ install_system() (
     apk update
     apk add --simulate linux-lts grub-efi "$@"
     /usr/local/libexec/agenticos-install-overlay "$state/target.tar.gz" "$state/provider.json" "$mirror" "$@"
-    candidates > fresh; grep -Fxq "$selection" fresh
+    candidates "$candidate_mode" > fresh; grep -Fxq "$selection" fresh
     # 保留管理員提供的核心參數，並讓 Alpine 的核心啟用資源壓力統計。
     kernel_options=${KERNELOPTS:-quiet}
     case " $kernel_options " in
@@ -67,21 +54,7 @@ while :; do
         { IFS= read -r action && IFS= read -r selection && IFS= read -r tools; } < processing || { rm -f processing; continue; }
         case "$action" in
             refresh) refresh ;;
-            install)
-                if [ "$(cat status)" = ready ] || [ "$(cat status)" = capacity ]; then
-                    if ! /usr/local/libexec/agenticos-setup-disk --check "${selection%% *}"; then
-                        set_status capacity
-                        rm -f processing
-                        continue
-                    fi
-                    set_status running
-                    # 直接執行子程序，由其退出狀態決定結果。維持子程序的 errexit 語意。
-                    set +e
-                    ( set -e; install_system "$selection" ) >> /var/log/agenticos-install.log 2>&1
-                    result=$?
-                    set -e
-                    if [ "$result" -eq 0 ]; then set_status done; else set_status failed; fi
-                fi ;;
+            install|erase|inspect|alongside) run_disk_request ;;
             restart) [ "$(cat status)" != done ] || reboot ;;
         esac
         rm -f processing

@@ -1,0 +1,47 @@
+# 標準 ISO 與離線 USB 共用安裝請求的驗證與狀態更新。
+candidates() { /usr/local/libexec/agenticos-install-disks "$@"; }
+
+run_disk_request() {
+    case "$(cat status)" in ready|capacity|disk-layout|disk-space|disk-changed) ;; *) return 0;; esac
+    proof=$(sed -n '5p' processing)
+    dev=${selection%% *}
+    case "$action" in
+        inspect|alongside) candidate_mode=alongside ;;
+        erase)
+            [ -n "$proof" ] && [ "$proof" = "${dev##*/}" ] || { set_status disk-changed; return 0; }
+            [ "$(sed -n '4p' processing)" = 0 ] || { set_status capacity; return 0; }
+            candidate_mode=erasable ;;
+        *) candidate_mode=eligible ;;
+    esac
+    candidates "$candidate_mode" > fresh
+    grep -Fxq -- "$selection" fresh || { set_status disk-changed; return 0; }
+    case "$tools" in yes) development=--development ;; no) development= ;; *) set_status failed; return 0;; esac
+    if [ "$action" = install ] || [ "$action" = erase ]; then
+        /usr/local/libexec/agenticos-setup-disk --check "$dev" || { set_status capacity; return 0; }
+    fi
+    if [ "$action" = inspect ]; then
+        rm -f alongside-plan
+        set_status checking-disk
+    else set_status running
+    fi
+    set +e
+    ( set -e
+      case "$action" in
+          inspect)
+              /usr/local/sbin/agenticos-install-partition --inspect "$selection" > alongside-plan.next
+              mv alongside-plan.next alongside-plan ;;
+          alongside) /usr/local/sbin/agenticos-install-partition --alongside "$selection" "$proof" $development ;;
+          *) install_system "$selection" ;;
+      esac
+    ) >> /var/log/agenticos-install.log 2>&1
+    result=$?
+    set -e
+    case "$result:$action" in
+        0:inspect) set_status ready ;;
+        0:*) set_status done ;;
+        65:inspect|65:alongside) rm -f alongside-plan; set_status disk-space ;;
+        66:inspect|66:alongside) rm -f alongside-plan; set_status disk-layout ;;
+        67:inspect|67:alongside) rm -f alongside-plan; set_status disk-changed ;;
+        *) set_status failed ;;
+    esac
+}

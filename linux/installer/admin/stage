@@ -1,7 +1,7 @@
 #!/bin/sh
 # 將同版安裝精靈與離線管理工具放到 Live 環境。
 set -eu
-out=$1; archive=$2
+out=$1; archive=$2; fonts=$3
 mkdir -p "$out/usr/local/share/agenticos-admin" "$out/usr/local/libexec"
 tar -xzf "$archive" --strip-components=1 -C "$out/usr/local/share/agenticos-admin"
 install -m755 linux/installer/admin/account "$out/usr/local/share/agenticos-admin/account"
@@ -10,6 +10,14 @@ install -m755 linux/installer/admin/target "$out/usr/local/libexec/agenticos-adm
 install -m755 linux/installer/admin/desktop "$out/usr/local/libexec/agenticos-install-desktop"
 install -m755 linux/installer/admin/install-overlay "$out/usr/local/libexec/agenticos-install-overlay"
 install -m755 linux/installer/admin/setup-disk "$out/usr/local/libexec/agenticos-setup-disk"
+install -m755 linux/installer/admin/disks "$out/usr/local/libexec/agenticos-install-disks"
+install -m644 linux/installer/admin/disk-request "$out/usr/local/libexec/agenticos-disk-request"
+install -m644 linux/installer/admin/alongside-storage "$out/usr/local/libexec/agenticos-alongside-storage"
 install -m755 linux/installer/admin/install-partition "$out/usr/local/sbin/agenticos-install-partition"
 install -m755 linux/installer/admin/dual-boot-menu "$out/usr/local/sbin/agenticos-dual-boot-menu"
 install -m644 VERSION "$out/usr/local/share/agenticos-admin/desktop-version"
+mkdir -p "$out/usr/share/fonts/agenticos"
+for name in NotoSans NotoSansTC NotoSansJP NotoSansKR; do
+    install -m644 "$fonts/$name-Regular.ttf" "$out/usr/share/fonts/agenticos/"
+done
+for license in "$fonts"/*-OFL.txt; do install -m644 "$license" "$out/usr/share/fonts/agenticos/"; done

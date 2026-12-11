@@ -1,0 +1,136 @@
+# 雙系統安裝只在 GPT 未配置區段新增 ext4，並在既有 ESP 加入獨立開機檔。
+esp_type=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+root_type=0fc63daf-8483-4772-8e79-3d69d8477de4
+original_loader=/EFI/Microsoft/Boot/bootmgfw.efi
+
+storage_fail() { code=$1; shift; printf '%s\n' "$*" >&2; exit "$code"; }
+
+plan_storage() {
+    [ -d /sys/firmware/efi ] || storage_fail 66 '並存安裝需要 UEFI。'
+    mountpoint -q /sys/firmware/efi/efivars || mount -t efivarfs efivarfs /sys/firmware/efi/efivars ||
+        storage_fail 66 '無法存取 UEFI 開機變數。'
+    for variable in /sys/firmware/efi/efivars/SecureBoot-*; do
+        [ -e "$variable" ] || continue
+        [ "$(od -An -j4 -N1 -tu1 "$variable" | tr -d ' ')" = 0 ] ||
+            storage_fail 66 '目前的開機元件需要關閉 Secure Boot。'
+    done
+    /usr/local/libexec/agenticos-install-disks alongside > "$work/candidates"
+    grep -Fxq -- "$selection" "$work/candidates" || storage_fail 67 '磁碟選擇已變更。'
+    LC_ALL=C sfdisk --dump "$disk" > "$work/table" || storage_fail 66 '無法讀取分割表。'
+    grep -Fxq 'label: gpt' "$work/table" || storage_fail 66 '並存安裝需要現有的 GPT 分割表。'
+    LC_ALL=C sfdisk --verify "$disk" >/dev/null || storage_fail 66 '分割表未通過一致性檢查。'
+    sector=$(cat "/sys/block/${disk##*/}/queue/logical_block_size")
+    case "$sector" in 512|4096) ;; *) storage_fail 66 '無法辨認磁碟磁區大小。';; esac
+    LC_ALL=C sfdisk --list-free "$disk" > "$work/free" || storage_fail 66 '無法檢查未配置空間。'
+    free=$(awk -v align="$((1048576 / sector))" '
+        $1 == "Start" {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "Start") first = i
+                if ($i == "Sectors") count = i
+            }
+        }
+        first && count && $first ~ /^[0-9]+$/ && $count ~ /^[0-9]+$/ {
+            aligned = int(($first + align - 1) / align) * align
+            available = int(($first + $count - aligned) / align) * align
+            if (available > best) { start=aligned; best=available }
+        }
+        END { if (best) printf "%.0f %.0f\n", start, best }
+    ' "$work/free")
+    [ -n "$free" ] || storage_fail 65 '磁碟沒有未配置空間。'
+    start=${free% *}; sectors=${free#* }
+    last=$(awk '$1 == "last-lba:" { print $2 }' "$work/table")
+    [ "$((start + sectors - 1))" -le "$last" ] || storage_fail 66 '未配置區段超出 GPT 可用範圍。'
+    bytes=$((sectors * sector))
+    [ "$bytes" -ge 12884901888 ] || storage_fail 65 '需要至少 12 GiB 連續未配置空間。'
+
+    esp=; efi_uuid=; efi_guid=; efi_number=
+    for node in "/sys/block/${disk##*/}"/*/partition; do
+        [ -f "$node" ] || continue
+        part=${node%/partition}
+        number=$(cat "$node")
+        [ "$(sfdisk --part-type "$disk" "$number" | tr A-F a-f)" = "$esp_type" ] || continue
+        device=/dev/${part##*/}
+        [ "$(blkid -s TYPE -o value "$device")" = vfat ] || continue
+        mount -t vfat -o ro,nosuid,nodev,noexec "$device" "$work/esp" || continue
+        if [ -s "$work/esp$original_loader" ] && [ "$(head -c2 "$work/esp$original_loader")" = MZ ]; then
+            esp=$device; efi_number=$number
+            efi_uuid=$(blkid -s UUID -o value "$esp")
+            efi_guid=$(sfdisk --part-uuid "$disk" "$number")
+        fi
+        umount "$work/esp"
+        [ -z "$esp" ] || break
+    done
+    [ -n "$esp" ] && [ -n "$efi_uuid" ] && [ -n "$efi_guid" ] || storage_fail 66 '找不到同一顆磁碟上的 Windows EFI 載入器。'
+    efibootmgr >/dev/null || storage_fail 66 '無法讀取 UEFI 開機變數。'
+    token=$( { printf '%s\n' "$selection" "$start" "$sectors" "$efi_guid" "$efi_uuid"; cat "$work/table"; } | sha256sum)
+    token=${token%% *}
+}
+
+prepare_partition() {
+    root_guid=${root_guid:-$(cat /proc/sys/kernel/random/uuid)}
+    printf 'start=%s, size=%s, type=%s, uuid=%s, name="AgenticOS"\n' \
+        "$start" "$sectors" "$root_type" "$root_guid" > "$work/new-partition"
+    sfdisk --lock --no-act --append --wipe=never --wipe-partitions=never "$disk" < "$work/new-partition" >&2 ||
+        storage_fail 66 '無法在未配置區段新增分割區。'
+}
+
+create_root_partition() {
+    # 完成寫入後逐筆核對原分割區，並依新 GUID 找到目標。
+    sfdisk --lock --append --wipe=never --wipe-partitions=never "$disk" < "$work/new-partition"
+    LC_ALL=C sfdisk --dump "$disk" > "$work/updated"
+    grep '^/dev/' "$work/table" > "$work/original-partitions"
+    while IFS= read -r entry; do
+        grep -Fxq -- "$entry" "$work/updated" || storage_fail 66 '既有分割區未通過驗證，已停止安裝。'
+    done < "$work/original-partitions"
+    device=$(awk -v guid="$root_guid" 'tolower($0) ~ ("uuid=" guid "(,|$)") { print $1 }' "$work/updated")
+    [ -n "$device" ] && [ -b "$device" ] || storage_fail 66 '核心未辨識新分割區。'
+    node=/sys/block/${disk##*/}/${device##*/}
+    [ -r "$node/partition" ] && [ "$(sfdisk --part-uuid "$disk" "$(cat "$node/partition")" | tr A-F a-f)" = "$root_guid" ] ||
+        storage_fail 66 '新分割區身分與預期不符。'
+    [ "$(cat "$node/start")" = "$((start * sector / 512))" ] && [ "$(cat "$node/size")" = "$((sectors * sector / 512))" ] ||
+        storage_fail 66 '新分割區的範圍與預期不符。'
+    mkfs.ext4 -F -L agenticos-root -U "$root_uuid" "$device"
+    partuuid=$root_guid
+}
+
+prepare_alongside_boot() {
+    root_uuid=$(cat /proc/sys/kernel/random/uuid)
+    case "$(uname -m)" in x86_64) platform=x86_64-efi; name=grubx64.efi ;; aarch64) platform=arm64-efi; name=grubaa64.efi ;; *) exit 1;; esac
+    /usr/local/sbin/agenticos-dual-boot-menu "$root_uuid" "$efi_uuid" "$original_loader" 'Windows Boot Manager' > "$work/grub.cfg"
+    grub-script-check "$work/grub.cfg"
+    grub-mkstandalone -O "$platform" --locales='' --fonts='' --themes='' \
+        --modules='part_gpt fat ext2 normal linux search search_fs_uuid chain' \
+        -o "$work/$name" "boot/grub/grub.cfg=$work/grub.cfg"
+    [ "$(head -c2 "$work/$name")" = MZ ]
+    mount -t vfat -o ro,nosuid,nodev,noexec "$esp" "$work/esp"
+    available_kib=$(df -Pk "$work/esp" | awk 'NR==2 { print $4 }')
+    needed=$(wc -c < "$work/$name")
+    umount "$work/esp"
+    [ "$((available_kib * 1024))" -ge "$((needed + 32768))" ] ||
+        storage_fail 66 'EFI 系統分割區沒有足夠空間。'
+}
+
+register_alongside_boot() {
+    [ "$(blkid -s UUID -o value "$device")" = "$root_uuid" ]
+    [ "$(sfdisk --part-uuid "$disk" "$efi_number")" = "$efi_guid" ]
+    [ "$(blkid -s UUID -o value "$esp")" = "$efi_uuid" ]
+    mount -t vfat -o rw,nosuid,nodev,noexec "$esp" "$work/esp"
+    vendor="$work/esp/EFI/AgenticOS/$root_uuid"
+    [ -s "$work/esp$original_loader" ]
+    mkdir -p "${vendor%/*}"
+    mkdir "$vendor"
+    cp "$work/$name" "$vendor/$name"
+    cmp "$work/$name" "$vendor/$name"
+    umount "$work/esp"
+    loader="\\EFI\\AgenticOS\\$root_uuid\\$name"
+    old_order=$(efibootmgr | awk '/^BootOrder:/ { print $2 }')
+    efibootmgr --create-only -d "$disk" -p "$efi_number" -L AgenticOS -l "$loader"
+    boot=$(efibootmgr -v | AOS_EFI_LOADER="$loader" awk -v guid="$efi_guid" '
+        /^Boot[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\*/ && index(tolower($0),tolower(guid)) &&
+        index(tolower($0),tolower(ENVIRON["AOS_EFI_LOADER"])) { print substr($1,5,4); exit }
+    ')
+    [ -n "$boot" ]
+    order="$boot${old_order:+,$old_order}"
+    efibootmgr --bootorder "$order"
+    [ "$(efibootmgr | awk '/^BootOrder:/ { print $2 }')" = "$order" ]
+}

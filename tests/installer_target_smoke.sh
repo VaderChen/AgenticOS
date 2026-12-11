@@ -1,29 +1,37 @@
 #!/bin/sh
-# 使用兩個普通檔案模擬兩顆磁碟，讓驗收能在沒有 root 的主機執行。
+# 使用普通檔案模擬磁碟，讓驗收能在沒有 root 的主機執行。
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-installer=${1:-$repo/linux/installer/live}
+inventory=${1:-$repo/linux/installer/admin/disks}
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/dev"
-for name in disk-a disk-z; do
+for name in disk-a disk-efi disk-busy disk-z; do
     sysdir="$fixture/sys/block/$name"
     mkdir -p "$sysdir/holders"
     printf '0\n' > "$sysdir/ro"
     printf '41943040\n' > "$sysdir/size"
     printf '25\n' > "$sysdir/diskseq"
+    printf '259:3\n' > "$sysdir/dev"
     touch "$fixture/dev/$name"
 done
 printf 'GPT\n' > "$fixture/dev/disk-z"
-blkid() { if [ -s "$1" ]; then echo 'PTTYPE="gpt"'; fi; }
+for name in disk-efi disk-busy; do
+    mkdir -p "$fixture/sys/block/$name/part/holders"
+    printf '1\n' > "$fixture/sys/block/$name/part/partition"
+    printf '%s\n' 259:4 > "$fixture/sys/block/$name/part/dev"
+done
+printf '23 21 259:4 / /mnt rw - vfat /dev/mock rw\n' > "$fixture/mountinfo"
+printf '259:5\n' > "$fixture/sys/block/disk-efi/part/dev"
+: > "$fixture/swaps"
 
 # 保留正式候選清單及選擇邏輯，僅替換本測試用的裝置、sysfs 路徑和型別。
-sed -n '/^candidates() [({]$/,/^[)}]$/p' "$installer" |
-    sed -e "s|/sys/block/|$fixture/sys/block/|g" \
-        -e "s|/dev/|$fixture/dev/|g" \
-        -e 's/\[ -b "\$dev" \]/[ -f "$dev" ]/' > "$fixture/candidates.sh"
-[ -s "$fixture/candidates.sh" ]
-. "$fixture/candidates.sh"
+sed -e "s|/sys/block/|$fixture/sys/block/|g" \
+    -e "s|/dev/|$fixture/dev/|g" \
+    -e "s|/proc/self/mountinfo|$fixture/mountinfo|g" \
+    -e "s|/proc/swaps|$fixture/swaps|g" \
+    -e 's/\[ -b "\$dev" \]/[ -f "$dev" ]/' "$inventory" > "$fixture/candidates.sh"
+candidates() ( blkid() { if [ -s "$1" ]; then echo 'PTTYPE="gpt"'; fi; }; . "$fixture/candidates.sh"; )
 
 expected="$fixture/dev/disk-a  20 GiB  #25"
 selection=$(candidates)
@@ -32,6 +40,14 @@ dev=${selection%% *}
 candidates > "$fixture/fresh"
 grep -Fxq "$selection" "$fixture/fresh"
 [ "$dev" = "$fixture/dev/disk-a" ]
+candidates inventory > "$fixture/inventory"
+grep -Fxq "$(printf '%s  20 GiB  #25\tin-use' "$fixture/dev/disk-busy")" "$fixture/inventory"
+grep -Fxq "$(printf '%s  20 GiB  #25\tpartitioned' "$fixture/dev/disk-efi")" "$fixture/inventory"
+grep -Fxq "$(printf '%s  20 GiB  #25\thas-signature' "$fixture/dev/disk-z")" "$fixture/inventory"
+candidates erasable > "$fixture/erasable"
+! grep -Fq disk-busy "$fixture/erasable"
+grep -Fxq "$fixture/dev/disk-z  20 GiB  #25" "$fixture/erasable"
+[ "$(candidates alongside)" = "$fixture/dev/disk-efi  20 GiB  #25" ]
 
 # 驗證安裝精靈送出的容量和傳給 Alpine 的參數。實際磁碟仍以普通檔案模擬。
 mkdir "$fixture/state" "$fixture/bin"

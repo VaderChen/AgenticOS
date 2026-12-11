@@ -12,8 +12,8 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 | デバイス | インストール方法 | サイズ |
 | --- | --- | ---: |
-| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
-| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
+| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-X64-standard.iso) | 380.3 MiB |
+| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-ARM64-standard.iso) | 402.9 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 | Apple シリコン搭載 Mac（macOS 14 以降） | [Apple アプリのプロトタイプ（Xcode でビルド）](#apple-app) | ビルド内容による |
 | iPad（iPadOS 17 以降） | [Apple アプリのプロトタイプ（Xcode で署名して実機にインストール）](#apple-app) | ビルド内容による |
@@ -36,11 +36,11 @@ x64 と ARM64 では Linux LTS カーネルを使用します。Chrome と WebVi
 
 ## インストール手順
 
-ネットワーク接続と **12 GiB 以上の空のディスク**を用意します。仮想マシンでは対応する ISO を光学ドライブに接続し、別途空の仮想ディスクを作成します。
+ネットワーク接続と **12 GiB 以上のインストール領域**を用意します。仮想マシンでは対応する ISO を光学ドライブに接続し、別途空の仮想ディスクを作成します。
 
-1. UEFI モードで起動し、ローカル管理者のユーザー名とパスワードを設定します。デスクトップのロック解除と SSH ログインに使います。
+1. UEFI モードで起動し、ローカル管理者のユーザー名とパスワードを設定します。デスクトップのロック解除と SSH ログインに使います。画面上部で日本語、英語、繁体字中国語、韓国語を選べます。ライブ環境で保存した Wi-Fi 設定はインストール後も引き継がれます。
 2. アカウントの保存後、OpenAI、Claude、カスタム Responses API から選び、API キーを入力して既定のモデルを選択します。「後で設定」を選んだ場合は、インストール後に「システム設定 → 接続 → AI プロバイダー」から設定できます。
-3. GCC、G++、Rust、Cargo をインストールするか選択します。対象ディスクを確認してから書き込みを開始します。開発ツールは後から「システム設定 → システム → 開発ツール」でも追加できます。
+3. GCC、G++、Rust、Cargo をインストールするか選択します。Windows の GPT ディスクでは、連続した未割り当て領域にインストールして Windows を残す方法と、ディスク名を入力して全消去する方法を選べます。開発ツールは後から「システム設定 → システム → 開発ツール」でも追加できます。
 4. メディアを取り外し、システムディスクから再起動します。更新時は左上のシステムメニューからソフトウェア更新を開きます。内容を確認して承認すると、ダウンロードとインストールの進捗が表示されます。
 
 Agent をローカルで実行するには、インストール時にオンラインプロバイダーの設定をスキップし、初回起動時の「ローカル AI」でモデルを選びます。「システム設定 → 接続 → AI プロバイダー → ローカル AI」からも開けます。Qwen3、Qwen4-35B-A3B、Inkling 2 Mini に対応しています。Inkling の重みには約 16.4 GiB の空き容量が必要で、推奨 RAM は 24 GiB です。セットアップ画面にダウンロードと検証の進捗が表示され、選択したモデルの準備ができると有効になります。[モデルの設定と検証結果](TECHNICAL.md#linux-安裝媒體與套件來源)

@@ -4,6 +4,10 @@ set -eu
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 mode=$1
 IFS= read -r user && IFS= read -r hash || exit 2
+display=
+IFS= read -r display || :
+[ "${#display}" -le 96 ]
+case "$display" in *[[:cntrl:]:,]*) exit 2;; esac
 case "$user" in ''|[!a-z]*|*[!a-z0-9_-]*|agenticos|agenticos-*|root|sshd|nobody) exit 2;; esac
 [ "${#user}" -le 32 ]
 printf '%s\n' "$hash" | grep -Eq '^\$6\$rounds=50000\$[./a-zA-Z0-9]{16}\$[./a-zA-Z0-9]{86}$'
@@ -12,7 +16,7 @@ case "$mode" in
     check) exit 0;;
     create)
         [ "$(id -u)" = 0 ]
-        adduser -D -s /bin/sh "$user"
+        adduser -D -s /bin/sh -g "${display:-$user}" "$user"
         printf '%s:%s\n' "$user" "$hash" | chpasswd -e
         agenticos-admin grant "$user"
         rc-update add sshd default

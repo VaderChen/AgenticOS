@@ -247,7 +247,13 @@ void screen_guard_draw(int w,int h) {
     }
     char account[128];
     if (admin) snprintf(account,sizeof account,"%s · %s",tr(T_password),owner);
-    row_label(x+12,y+40,344,27,admin ? account : owner,DIM,1,true);
+    const struct passwd *profile=admin?NULL:getpwnam(owner);
+    if (!admin) {
+        const char *display=profile && profile->pw_gecos ? profile->pw_gecos : "";
+        int length=(int)strcspn(display,",");
+        snprintf(account,sizeof account,"%.*s",length?length:(int)strlen(owner),length?display:owner);
+    }
+    row_label(x+12,y+40,344,27,account,DIM,1,true);
     bool ready = hal.millis() >= retry_at;
     control_field(x+28,y+70,312,36,ready);
     char mask[30]; size_t len=strlen(secret); if(len>=sizeof mask)len=sizeof mask-1;

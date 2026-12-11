@@ -12,8 +12,8 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 | 裝置 | 安裝方式 | 大小 |
 | --- | --- | ---: |
-| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
-| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
+| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-X64-standard.iso) | 380.3 MiB |
+| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0012/AgenticOS-ARM64-standard.iso) | 402.9 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 | Apple 晶片 Mac（macOS 14 以上） | [Apple App 原型（Xcode 建置）](#apple-app) | 依建置內容而定 |
 | iPad（iPadOS 17 以上） | [Apple App 原型（Xcode 簽署與實機安裝）](#apple-app) | 依建置內容而定 |
@@ -36,11 +36,11 @@ x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱
 
 ## 快速安裝
 
-準備可連網的環境與一顆至少 **12 GiB 的空白磁碟**。在虛擬機中，將對應架構的 ISO 掛為光碟，另建一顆空白虛擬磁碟供安裝使用。
+準備可連網的環境與至少 **12 GiB 的安裝空間**。在虛擬機中，將對應架構的 ISO 掛為光碟，並新增一顆空白虛擬磁碟。
 
-1. 以 UEFI 從安裝媒體開機。在「本機管理員」設定帳號與密碼，這組帳密供桌面解鎖及 SSH 登入使用。
+1. 以 UEFI 從安裝媒體開機。精靈頁首可切換繁體中文、英文、日文及韓文，也可開啟既有網路設定。系統會沿用 Live 環境已儲存的 Wi‑Fi。設定本機管理員名稱與密碼，這組帳密供桌面解鎖及 SSH 登入使用。
 2. 儲存帳密後，精靈會開啟「AI 供應商」。選擇 OpenAI、Claude 或自訂 Responses API，輸入金鑰後選擇預設模型。也可以按「稍後設定」，安裝後從「系統設定 → 連線 → AI 供應商」補上。
-3. 選擇是否安裝 GCC、G++、Rust 與 Cargo，再核對目標磁碟，按下確認後開始寫入。開發工具日後也可從「系統設定 → 系統 → 開發工具」安裝。
+3. 選擇是否安裝 GCC、G++、Rust 與 Cargo，再選擇目標磁碟。若磁碟已裝有 Windows，可選「保留 Windows」，使用同一顆 GPT 磁碟上至少 12 GiB 的連續未配置空間。選「清除整顆磁碟」時，請核對型號與容量，再輸入畫面指定的磁碟名稱。開發工具日後也可從「系統設定 → 系統 → 開發工具」安裝。
 4. 安裝完成後，移除安裝媒體，從系統碟重新開機。日後由左上系統選單開啟「軟體更新」，檢視更新內容，確認後可看到下載與安裝進度。
 
 想在本機執行 Agent，可在安裝時略過線上供應商，於首次開機的「本地 AI」視窗選擇模型，也可從「系統設定 → 連線 → AI 供應商 → 本地 AI」開啟。可選 Qwen3、Qwen4-35B-A3B 或 Inkling 2 Mini。Inkling 的權重約 16.4 GiB，建議配備 24 GiB RAM。安裝精靈會顯示下載與驗證進度，確認所選模型可用後才啟用。[模型安裝與實測](TECHNICAL.md#linux-安裝媒體與套件來源)

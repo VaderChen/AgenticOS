@@ -4,7 +4,7 @@ cd /opt/src
 cp -a /input/. /tmp/overlay
 o=/tmp/overlay
 install -m644 VERSION "$o/etc/agenticos/version"
-linux/installer/admin/stage "$o" dist/AgenticOS-AdminTools-X64.tar.gz
+linux/installer/admin/stage "$o" dist/AgenticOS-AdminTools-X64.tar.gz dist/linux-X64/fonts
 install -m755 dist/linux-X64/agenticos-desktop "$o/opt/agenticos/agenticos-desktop"
 grep -aqF /run/agenticos-installer/account "$o/opt/agenticos/agenticos-desktop"
 for pair in rescue:rescue register-efi:register-efi ssh-setup:ssh-setup; do
@@ -14,12 +14,26 @@ install -Dm644 linux/installer/usb/profile "$o/etc/profile.d/agenticos-rescue.sh
 printf 'AgenticOS USB  |  Console login: root  |  Recovery: agenticos-rescue\n' > "$o/etc/issue"
 install -m755 linux/installer/usb/start-installer "$o/usr/local/libexec/agenticos-installer"
 awk '
+    /^candidates\(\) \($/ {
+        print ". /usr/local/libexec/agenticos-disk-request"
+        while (getline > 0 && $0 != ")") {}
+        inventory++
+        next
+    }
+    /^    candidates > disks\.next; mv disks\.next disks$/ {
+        print "    rm -f alongside-plan"
+        print "    candidates inventory > disks.next; mv disks.next disks"
+        refreshed++
+        next
+    }
+    /^    candidates > fresh/ {sub(/candidates > fresh/,"candidates \"$candidate_mode\" > fresh")}
     /^    selection=\$1$/ {print; print "    /usr/local/libexec/agenticos-account check < \"$state/account\""; checks++; next}
     /^    verify_installed "\$dev"$/ {
         print; print "    /usr/local/sbin/agenticos-rescue --installed \"$dev\""; print "    /usr/local/libexec/agenticos-admin-target first-install \"$dev\""; seen++; next;
     }
     /tar -czf "\$state\/target.tar.gz"/ {
         print "    install -Dm755 /usr/local/sbin/agenticos-ssh-setup \"$root/usr/local/sbin/agenticos-ssh-setup\""
+        print "    if [ -s /etc/agenticos/wifi.conf ]; then install -m600 /etc/agenticos/wifi.conf \"$root/etc/agenticos/wifi.conf\"; fi"
     }
     index($0, "setup-disk -m sys -s 0 -o \"$state/target.tar.gz\" \"$dev\"") {
         legacy = "setup-disk -m sys -s 0 -o \"$state/target.tar.gz\" \"$dev\""
@@ -28,16 +42,14 @@ awk '
         sized++
         next
     }
-    /^[[:space:]]*if \[ "\$\(cat status\)" = ready \]; then$/ {
-        print "                if [ \"$(cat status)\" = ready ] || [ \"$(cat status)\" = capacity ]; then"
-        print "                    if ! /usr/local/libexec/agenticos-setup-disk --check \"${selection%% *}\"; then"
-        print "                        set_status capacity; rm -f processing; continue"
-        print "                    fi"
+    /^            install\)$/ {
+        print "            install|erase|inspect|alongside) run_disk_request ;;"
+        while (getline > 0 && $0 !~ /^                fi ;;/) {}
         checked++
         next
     }
     {print}
-    END {if (seen!=1 || checks!=1 || sized!=1 || checked!=1) exit 2}
+    END {if (seen!=1 || checks!=1 || sized!=1 || checked!=1 || inventory!=1 || refreshed!=1) exit 2}
 ' /live/agenticos-installer > "$o/usr/local/libexec/agenticos-offline-installer"
 chmod 755 "$o/usr/local/libexec/agenticos-offline-installer"
 sh -n "$o/usr/local/libexec/agenticos-offline-installer"

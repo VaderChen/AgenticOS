@@ -3,7 +3,7 @@
 #include "../linux/installer/view.c"
 #include <assert.h>
 #include <sys/stat.h>
-static unsigned provider_opens, language_opens;
+static unsigned provider_opens, language_opens, wifi_opens;
 static bool restart_requested;
 void desktop_invalidate(void) {}
 unsigned desktop_locale(void) { return 0; }
@@ -11,10 +11,17 @@ void desktop_set_language(unsigned index) { (void)index; assert(0); }
 void power_restart(void) { restart_requested = true; }
 void linux_open_panel(enum WinId id) {
     if (id==WIN_LANGUAGE) { ++language_opens; return; }
+    if (id==WIN_WIFI) { ++wifi_opens; return; }
     assert(id==WIN_PROVIDER && step!=ACCOUNT && !access(STATE "account",R_OK));
     ++provider_opens;
 }
 static void type(const char *text) { while (*text) install_view_character(*text++); }
+void input_paste_line(const char *text,void (*put)(char)) { while (*text) put(*text++); }
+static void select_field(int w,int h,int index) {
+    struct ControlRect box=account_field(w,index);
+    install_view_tap(box.x+12,box.y+12,w,h);
+    assert((int)field==index);
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     char pass[128]; assert(fgets(pass,sizeof pass,stdin)); pass[strcspn(pass,"\r\n")]=0;
@@ -23,14 +30,21 @@ int main(int argc,char **argv) {
     struct ControlRect provider=header_shortcut(w,false), language=header_shortcut(w,true);
     install_view_tap(provider.x+10,provider.y+10,w,h);
     assert(step==ACCOUNT && !show_provider_action() && !provider_opens);
-    assert(provider.x+provider.w<language.x);
+    assert(provider.y>language.y+language.h);
     install_view_tap(language.x+10,language.y+10,w,h);
     assert(language_opens==1 && step==ACCOUNT);
     field=LOGIN; type("root"); install_view_key(KEY_ENTER,true);
+    assert(field==DISPLAY_NAME);
+    install_view_paste("管理員");
+    install_view_tap(language.x+10,language.y+10,w,h);
+    struct ControlRect wifi=network_shortcut(w);
+    install_view_tap(wifi.x+5,wifi.y+5,w,h);
+    assert(wifi_opens==1 && language_opens==2 && !strcmp(display_name,"管理員") && field==DISPLAY_NAME);
+    install_view_key(KEY_ENTER,true);
     type(pass); install_view_key(KEY_ENTER,true); type(pass); install_view_key(KEY_ENTER,true);
     assert(step==ACCOUNT && account_error==T_setup_name_invalid && access(STATE "account",F_OK));
     while (*login) install_view_character('\b');
-    type(argv[1]); install_view_key(KEY_ENTER,true); install_view_key(KEY_ENTER,true);
+    type(argv[1]); install_view_key(KEY_ENTER,true); install_view_key(KEY_ENTER,true); install_view_key(KEY_ENTER,true);
     install_view_character('x'); install_view_key(KEY_ENTER,true);
     assert(step==ACCOUNT && account_error==T_setup_pass_invalid);
     install_view_character('\b');
@@ -45,20 +59,32 @@ int main(int argc,char **argv) {
     install_view_tap(provider.x+10,provider.y+10,w,h);
     assert(provider_opens==2);
     struct stat st; assert(!stat(STATE "account",&st) && (st.st_mode&0777)==0600);
-    install_view_tap(48,h-40,w,h);
+    FILE *account=fopen(STATE "account","r");
+    char saved[128];
+    assert(account && fgets(saved,sizeof saved,account) && fgets(saved,sizeof saved,account) &&
+           fgets(saved,sizeof saved,account) && !strcmp(saved,"管理員\n") && !fclose(account));
+    install_view_tap(w-273,h-40,w,h);
     assert(step==ACCOUNT && !show_provider_action());
-    install_view_tap(200,220,w,h); type(pass);
-    install_view_tap(200,260,w,h); type(pass);
+    select_field(w,h,PASSWORD); type(pass);
+    struct ControlRect eye=password_eye(account_field(w,PASSWORD));
+    install_view_tap(eye.x+3,eye.y+3,w,h);
+    assert(show_password && !install_view_copy_text());
+    select_field(w,h,REPEAT); type(pass);
     install_view_tap(w-100,h-40,w,h);
     assert(step==TOOLS && provider_opens==3);
     install_view_tap(w-100,h-40,w,h);
     assert(step==DISK && provider_opens==3);
-    struct ControlRect developer=disk_shortcut(h,3);
-    install_view_tap(developer.x+2,developer.y+2,w,h);
+    install_view_tap(w-273,h-40,w,h);
     assert(step==TOOLS);
     install_view_tap(w-100,h-40,w,h);
     assert(step==DISK);
     count=PER_PAGE+1;
+    struct ControlRect narrow_capacity=capacity_box(620,false), narrow_restart=restart_option(620);
+    struct ControlRect narrow_help=disk_help_line(620);
+    assert(narrow_capacity.x+narrow_capacity.w<narrow_restart.x);
+    assert(narrow_restart.y+narrow_restart.h<narrow_help.y);
+    assert(narrow_help.y+narrow_help.h<disk_options_top()+DISK_OPTIONS_HEIGHT);
+    assert(disk_options_top()+DISK_OPTIONS_HEIGHT<434-SETUP_FOOTER_HEIGHT-8);
     struct ControlRect next=disk_shortcut(h,2), previous=disk_shortcut(h,1);
     install_view_tap(next.x+next.w,next.y+2,w,h);
     assert(!page);
@@ -72,13 +98,14 @@ int main(int argc,char **argv) {
     install_view_tap(40,TOP+8,w,h);
     snprintf(disks[PER_PAGE],sizeof disks[PER_PAGE],"/dev/sdb  64 GiB  #77");
     assert(!strcmp(capacity,"0"));
-    assert(install_view_focus_input(210,CAPACITY_Y+8,w));
+    struct ControlRect capacity_input=capacity_box(w,false);
+    assert(install_view_focus_input(capacity_input.x+5,capacity_input.y+5,w));
     assert(install_view_editing());
     type("12x");
     assert(!strcmp(capacity,"12"));
     install_view_tap(w-100,h-40,w,h);
     assert(!confirm && capacity_error && access(STATE "request",F_OK));
-    assert(install_view_focus_input(210,CAPACITY_Y+8,w));
+    assert(install_view_focus_input(capacity_input.x+5,capacity_input.y+5,w));
     type("\b\b32");
     assert(install_view_key(KEY_ENTER,true) && !install_view_editing() && !confirm);
     capacity_limit=31;
@@ -102,9 +129,48 @@ int main(int argc,char **argv) {
     struct ControlRect refresh=disk_shortcut(h,0);
     install_view_tap(refresh.x+2,refresh.y+2,w,h);
     assert(!access(STATE "request",F_OK) && !unlink(STATE "request"));
+    const char *disk="/dev/nvme0n1  119 GiB  #83";
+    FILE *inventory=fopen(STATE "disks","w");
+    assert(inventory && fprintf(inventory,"%s\tpartitioned\n",disk)>0 && !fclose(inventory));
+    FILE *live_status=fopen(STATE "status","w");
+    assert(live_status && fputs("ready\n",live_status)>=0 && !fclose(live_status));
+    install_view_poll();
+    assert(count==1 && disk_unavailable(0)==T_setup_disk_partitioned);
+    assert(!ready_to_install());
+    install_view_key(KEY_LEFT,true);
+    install_view_tap(w-100,h-40,w,h);
+    memset(request,0,sizeof request);
+    pending=fopen(STATE "request","r");
+    assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
+    assert(!strcmp(request,"inspect\n/dev/nvme0n1  119 GiB  #83\nno\n0\n"));
+    assert(!unlink(STATE "request"));
+    FILE *plan=fopen(STATE "alongside-plan","w");
+    assert(plan && fprintf(plan,"%s\n18\nabcdef\n",disk)>0 && !fclose(plan));
+    install_view_poll();
+    install_view_tap(w-100,h-40,w,h);
+    assert(confirm && access(STATE "request",F_OK));
+    install_view_tap(w-100,h-40,w,h);
+    memset(request,0,sizeof request);
+    pending=fopen(STATE "request","r");
+    assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
+    assert(!strcmp(request,"alongside\n/dev/nvme0n1  119 GiB  #83\nno\n0\nabcdef\n"));
+    assert(!unlink(STATE "request"));
+    install_view_key(KEY_RIGHT,true);
+    install_view_tap(w-100,h-40,w,h);
+    assert(confirm && field==ERASE_NAME);
+    type("nvme0n2");
+    install_view_tap(w-100,h-40,w,h);
+    assert(confirm && access(STATE "request",F_OK));
+    type("\b1");
+    install_view_tap(w-100,h-40,w,h);
+    memset(request,0,sizeof request);
+    pending=fopen(STATE "request","r");
+    assert(pending && fread(request,1,sizeof request-1,pending)>0 && !fclose(pending));
+    assert(!strcmp(request,"erase\n/dev/nvme0n1  119 GiB  #83\nno\n0\nnvme0n1\n"));
+    assert(!unlink(STATE "request"));
     assert(!restart_requested);
     strcpy(status,"done");
     install_view_tap(w-100,h-40,w,h);
     assert(restart_requested && access(STATE "request",F_OK));
-    puts("帳密驗證、AI 供應商順序、磁碟容量選擇及重開機流程通過。");
+    puts("帳密、磁碟容量、保留 Windows、整碟清除確認與重開機流程通過。");
 }

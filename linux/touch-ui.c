@@ -2598,6 +2598,8 @@ static uint64_t host_paste_deadline;
 static void paste_text(enum WinId id,char text[CLIPBOARD_CAPACITY]) {
   if (id == WIN_SETTINGS) {
     shell_settings_port_paste(text);
+  } else if (id == WIN_INSTALL) {
+    install_view_paste(text);
   } else if (id == WIN_WIFI && net_page==NET_FIREWALL) {
     firewall_view_paste(text);
   } else if (id == WIN_CALCULATOR) {

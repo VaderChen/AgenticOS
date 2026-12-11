@@ -1,0 +1,49 @@
+#!/bin/sh
+# 列出可供整碟安裝的裝置。inventory 也回報被排除的實體磁碟。
+set -eu
+mode=${1:-eligible}
+
+busy() {
+    for node in "$1" "$1"/*; do
+        [ "$node" = "$1" ] || [ -f "$node/partition" ] || continue
+        for holder in "$node"/holders/*; do
+            [ ! -e "$holder" ] || return 0
+        done
+        devno=$(cat "$node/dev" 2>/dev/null) || return 0
+        if awk -v devno="$devno" '$3==devno { found=1 } END { exit !found }' /proc/self/mountinfo; then
+            return 0
+        fi
+        if awk -v dev="/dev/${node##*/}" 'NR>1 && $1==dev { found=1 } END { exit !found }' /proc/swaps; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+for sys in /sys/block/*; do
+    case "$(readlink -f "$sys")" in /sys/devices/virtual/*) continue;; esac
+    dev="/dev/${sys##*/}"
+    [ -b "$dev" ] || continue
+    size=$(cat "$sys/size" 2>/dev/null) || continue
+    [ "$size" -gt 0 ] || continue
+    ro=$(cat "$sys/ro" 2>/dev/null) || continue
+    [ "$(cat "$sys/device/type" 2>/dev/null || :)" != 5 ] || continue
+    sequence=$(cat "$sys/diskseq" 2>/dev/null) || sequence=
+    set -- "$sys"/*/partition
+    reason=
+    if [ "$ro" != 0 ]; then reason=read-only
+    elif [ -z "$sequence" ]; then reason=no-identity
+    elif busy "$sys"; then reason=in-use
+    elif [ "$size" -lt 25165824 ]; then reason=too-small
+    elif [ -e "$1" ]; then reason=partitioned
+    elif blkid "$dev" | grep -q .; then reason=has-signature
+    fi
+    case "$mode:$reason" in
+        inventory:*) ;;
+        erasable:|erasable:partitioned|erasable:has-signature|alongside:partitioned|eligible:) reason= ;;
+        *) continue ;;
+    esac
+    printf '%s  %s GiB  #%s' "$dev" "$((size / 2097152))" "${sequence:-0}"
+    if [ -n "$reason" ]; then printf '\t%s' "$reason"; fi
+    printf '\n'
+done

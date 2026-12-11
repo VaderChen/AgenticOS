@@ -19,6 +19,9 @@ case "$efi_loader" in *[!A-Za-z0-9_./-]*|*//*|*/../*|*/./*) usage;; esac
 printf '%s\n' "$efi_loader" | LC_ALL=C grep -Eiq '^/efi/([a-z0-9_.-]+/)+[a-z0-9_.-]+\.efi$' || usage
 if printf '%s\n' "$efi_loader" | LC_ALL=C grep -Eiq '^/efi/agenticos/'; then usage; fi
 case "$other" in ''|*[!A-Za-z0-9._\ -]*) usage;; esac
+# 經由 Intel VMD 暴露的系統碟需要在 initramfs 載入控制器。
+modules=sd-mod,usb-storage,ext4,nvme
+if [ -d /sys/module/vmd ]; then modules="$modules,vmd"; fi
 
 cat <<EOF
 set default=agenticos
@@ -27,7 +30,7 @@ set timeout_style=menu
 
 menuentry 'AgenticOS' --id agenticos {
     search --no-floppy --fs-uuid --set=root '$root_uuid'
-    linux /boot/vmlinuz-lts root=UUID=$root_uuid rootfstype=ext4 ro modules=sd-mod,usb-storage,ext4,nvme quiet psi=1
+    linux /boot/vmlinuz-lts root=UUID=$root_uuid rootfstype=ext4 ro modules=$modules quiet psi=1
     initrd /boot/initramfs-lts
 }
 

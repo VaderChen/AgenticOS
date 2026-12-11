@@ -2702,6 +2702,10 @@ apk -X "$index" del agenticos-toolchain
 
 #### UEFI 雙開機部署
 
+圖形精靈會列出可辨識的實體磁碟與限制。選取已有分割區的磁碟後，可選「保留 Windows」或「清除整顆磁碟」。保留模式使用同一顆 GPT 磁碟上至少 12 GiB 的連續未配置空間，並驗證既有 Windows EFI 載入器。寫入前會重新核對磁碟身分和配置。系統在未配置空間新增 ext4，將 AgenticOS 開機檔放入獨立 EFI 目錄，並保留 Windows 分割區、原 EFI 載入器與原有韌體開機項目。釋出未配置空間時，可用 Windows 的「磁碟管理」縮小磁碟區。Windows 啟用 BitLocker 時，先備妥復原金鑰。 [Microsoft 磁碟管理](https://support.microsoft.com/en-gb/windows/experience/storage-filemanagement/disk-management-in-windows?nochrome=true)
+
+選擇整碟清除時，精靈要求輸入指定的磁碟名稱，並在安裝前核對裝置世代、唯讀狀態、掛載與使用中分割區。安裝來源使用中的磁碟會在畫面標示「使用中」。
+
 新版 Live 媒體的管理主控台提供 `agenticos-install-partition <分割區裝置> <PARTUUID> [--development]`。先在獨立救援環境備份原系統及 GPT，再從未配置空間準備目標。目標須是空的 `agenticos-root` ext4 分割區。安裝程式會核對分割區識別、掛載狀態及檔案內容，再把核心、桌面與自訂本機管理員裝入該分割區。請先在精靈設定帳號，到磁碟選擇頁後切至主控台操作。
 
 安裝完成後，可用 `agenticos-dual-boot-menu <AgenticOS 根檔案系統 UUID> <EFI 檔案系統 UUID> <原系統 EFI 載入器路徑> [原系統名稱]` 產生 GRUB 設定。預設選項為 AgenticOS，原系統由既有的 EFI 載入器啟動。部署時將此設定做成獨立載入器，先以 UEFI 一次性開機驗證兩個選項，再將新載入器設成預設。

@@ -1838,7 +1838,7 @@ startup_apps_invalid	Toggle a switch to replace unreadable settings.	無法讀�
 startup_apps_save_failed	Could not save startup settings.	無法儲存啟動設定。	スタートアップ設定を保存できませんでした。	시작 설정을 저장하지 못했습니다.
 settings_search	Find a setting	搜尋系統設定	システム設定を検索	시스템 설정 검색
 settings_open_failed	Could not open this setting.	無法開啟這個設定頁。	この設定を開けませんでした。	이 설정을 열 수 없습니다.
-setup_title	Install AgenticOS	安裝 AgenticOS	AgenticOS をインストール	AgenticOS 설치
+setup_title	AgenticOS Setup	AgenticOS 安裝精靈	AgenticOS セットアップ	AgenticOS 설치 마법사
 setup_source	Package source	套件來源	パッケージの場所	패키지 위치
 setup_source_wait	Connect to the network or attach a package volume, then refresh.	請連上網路或接上套件磁碟，再按重新整理。	パッケージメディアを接続して更新してください。	로컬 패키지 디스크를 연결한 후 새로 고치세요.
 dev_tools	Developer tools	開發工具	開発ツール	개발 도구
@@ -1859,10 +1859,52 @@ dev_busy	Installing developer tools…	正在安裝開發工具…	開発ツー�
 dev_ready	Ask the Agent to build a C, C++ or Rust app.	可以請 Agent 用 C、C++ 或 Rust 開發 App。	Agent に C、C++、Rust アプリの作成を依頼できます。	Agent에게 C, C++, Rust 앱 개발을 요청하세요.
 dev_failed	Installation failed. Check the package source and try again.	安裝失敗，請檢查套件來源後重試。	インストール失敗。パッケージの取得先を確認して再試行してください。	설치 실패. 패키지 소스를 확인하고 다시 시도하세요.
 setup_target	Installation disk	安裝目標磁碟	インストール先	설치 디스크
+setup_account_heading	Set up your account	設定系統帳號與密碼	アカウントとパスワードを設定	시스템 계정 및 암호 설정
+setup_account_intro	Step 1 of 2 · Set up the local administrator.	步驟 1／2 · 請設定本機管理員帳號與密碼。	ステップ 1／2 · ローカル管理者を設定します。	1/2단계 · 로컬 관리자 계정을 설정하세요.
+setup_pick_disk	Choose the installation drive	選擇安裝的磁碟機	インストール先ドライブを選択	설치할 드라이브 선택
+setup_disk_intro	Step 2 of 2 · Select where to install AgenticOS.	步驟 2／2 · 請選擇安裝 AgenticOS 的儲存裝置。	ステップ 2／2 · AgenticOS のインストール先を選択します。	2/2단계 · AgenticOS를 설치할 저장 장치를 선택하세요.
+setup_step_account	1. Set up account	1. 設定帳號密碼	1. アカウント設定	1. 계정 설정
+setup_step_disk	2. Choose drive	2. 選擇安裝磁碟機	2. ドライブ選択	2. 드라이브 선택
+setup_login_name	Username	使用者名稱（帳號）	ユーザー名（アカウント）	사용자 이름(계정)
+setup_login_hint	Start with a lowercase letter.	使用小寫英文字母開頭。	英小文字で始めてください。	영문 소문자로 시작하세요.
+setup_display_name	Display name	顯示名稱	表示名	표시 이름
+setup_display_hint	Shown on the unlock screen.	顯示於解鎖畫面。	ロック解除画面に表示します。	잠금 해제 화면에 표시됩니다.
+setup_display_invalid	Remove commas, colons and line breaks from the display name.	請移除顯示名稱中的逗號、冒號與換行。	表示名からカンマ、コロン、改行を削除してください。	표시 이름에서 쉼표, 콜론, 줄 바꿈을 제거하세요.
+setup_show_password	Show password	顯示密碼	パスワードを表示	암호 표시
+setup_hide_password	Hide password	隱藏密碼	パスワードを非表示	암호 숨기기
+setup_strength_low	Password strength · Weak	密碼強度 · 低	パスワード強度 · 弱	암호 강도 · 약함
+setup_strength_medium	Password strength · Moderate	密碼強度 · 中	パスワード強度 · 中	암호 강도 · 보통
+setup_strength_high	Password strength · Strong	密碼強度 · 高	パスワード強度 · 強	암호 강도 · 강함
+setup_auto_restart	Restart after installation	安裝完成後自動重新啟動	インストール完了後に自動再起動	설치 완료 후 자동 재시작
+setup_network	Network settings	網路設定	ネットワーク設定	네트워크 설정
+setup_ai_heading	Choose an AI source	選擇 AI 來源	AI の接続先を選ぶ	AI 소스 선택
+setup_ai_intro	Connect a provider now or set it up later.	現在連接 AI 供應商，也可以稍後設定。	今すぐ AI に接続するか、後で設定できます。	지금 AI 공급자에 연결하거나 나중에 설정할 수 있습니다.
+setup_openai_hint	Use OpenAI models with your API key.	使用 API 金鑰連接 OpenAI 模型。	API キーで OpenAI モデルに接続します。	API 키로 OpenAI 모델에 연결합니다.
+setup_claude_hint	Use Anthropic Claude with your API key.	使用 API 金鑰連接 Anthropic Claude。	API キーで Anthropic Claude に接続します。	API 키로 Anthropic Claude에 연결합니다.
+setup_custom_hint	Enter a Responses API address and key.	輸入 Responses API 網址與金鑰。	Responses API の URL とキーを入力します。	Responses API 주소와 키를 입력합니다.
 setup_capacity	Use (GB)	使用容量（GB）	使用容量（GB）	사용 용량(GB)
 setup_capacity_hint	0 uses the entire disk.	0 代表使用整顆磁碟。	0 でディスク全体を使用します。	0은 디스크 전체를 사용합니다.
 setup_capacity_invalid	Enter 0 or a whole size from 13 GB up to the disk capacity.	請輸入 0，或輸入 13 GB 以上且不超過磁碟容量的整數。	0 または 13 GB 以上でディスク容量以内の整数を入力してください。	0 또는 13 GB 이상 디스크 용량 이하의 정수를 입력하세요.
 setup_empty	Attach an empty disk of at least 12 GiB.	請接上至少 12 GiB 的空白磁碟。	12 GiB 以上の空のディスクを接続してください。	12 GiB 이상의 빈 디스크를 연결하세요.
+setup_disk_partitioned	Has partitions	已有分割區	パーティションあり	파티션 있음
+setup_disk_signature	Has existing data format	已有檔案系統或分割表	既存のファイルシステムまたはパーティション表あり	기존 파일 시스템 또는 파티션 테이블 있음
+setup_disk_readonly	Read-only	唯讀	読み取り専用	읽기 전용
+setup_disk_busy	In use	使用中	使用中	사용 중
+setup_disk_small	Under 12 GiB	少於 12 GiB	12 GiB 未満	12 GiB 미만
+setup_disk_unverified	Cannot verify disk identity	無法驗證磁碟身分	ディスクを識別できません	디스크 식별 불가
+setup_keep_windows	Keep Windows	保留 Windows	Windows を残す	Windows 유지
+setup_erase_disk	Erase disk	清除整顆磁碟	ディスク全体を消去	디스크 전체 지우기
+setup_choose_method	Choose what to do with the existing partitions.	請選擇如何處理現有分割區。	既存パーティションの扱いを選択してください。	기존 파티션을 어떻게 처리할지 선택하세요.
+setup_probe_space	Check installation space	檢查安裝空間	インストール領域を確認	설치 공간 확인
+setup_checking_disk	Checking unallocated space and the package source…	正在檢查未配置空間與套件來源…	未割り当て領域とパッケージの場所を確認中…	미할당 공간과 패키지 소스를 확인하는 중…
+setup_space_required	Keep at least 12 GiB of contiguous unallocated space.	請保留至少 12 GiB 的連續未配置空間。	連続した未割り当て領域を 12 GiB 以上確保してください。	연속된 미할당 공간을 12 GiB 이상 확보하세요.
+setup_layout_required	Requires GPT, Windows EFI and compatible UEFI settings. See the install log.	需要 GPT、Windows EFI 與相容的 UEFI 設定。請查看安裝記錄。	GPT、Windows EFI、対応する UEFI 設定が必要です。ログを確認してください。	GPT, Windows EFI, 호환 UEFI 설정이 필요합니다. 설치 로그를 확인하세요.
+setup_disk_changed	Disk information changed. Refresh and check it again.	磁碟資訊已變更，請重新整理並再次核對。	ディスク情報が変わりました。更新して再確認してください。	디스크 정보가 변경되었습니다. 새로 고침한 뒤 다시 확인하세요.
+setup_plan_space	Install in %s GiB of unallocated space. Keep the existing Windows partitions.	將使用 %s GiB 未配置空間，保留現有 Windows 分割區。	未割り当て領域 %s GiB にインストールし、Windows パーティションを保持します。	미할당 공간 %s GiB에 설치하고 기존 Windows 파티션을 유지합니다.
+setup_alongside_confirm	Install AgenticOS alongside Windows?	要保留 Windows 並安裝 AgenticOS 嗎？	Windows を残して AgenticOS をインストールしますか？	Windows를 유지하고 AgenticOS를 설치할까요?
+setup_disk_name	Disk name	磁碟名稱	ディスク名	디스크 이름
+setup_erase_warning	Erasing the disk deletes its partitions and files.	清除整顆磁碟會刪除其中的分割區與檔案。	ディスクを消去すると、パーティションとファイルが削除されます。	디스크를 지우면 파티션과 파일이 삭제됩니다.
+setup_erase_prompt	Type %s to confirm erasing all data on this disk.	請輸入 %s，確認清除這顆磁碟的所有資料。	このディスクの全データを消去するには %s と入力してください。	이 디스크의 모든 데이터를 지우려면 %s을(를) 입력하세요.
 setup_confirm	Format the selected disk and install?	要格式化所選磁碟並安裝嗎？	選んだディスクを初期化してインストールしますか？	선택한 디스크를 포맷하고 설치할까요?
 setup_write	Format and install	格式化並安裝	初期化してインストール	포맷 후 설치
 setup_busy	Installing the system and packages…	正在安裝系統與套件…	システムとパッケージをインストール中…	시스템 및 패키지 설치 중…

@@ -21,7 +21,7 @@ fi
 echo "$digest  $base" | shasum -a 256 -c -
 live="$stage/root"; mkdir -p "$live/etc/apk/keys" "$live/etc/init.d" "$live/etc/runlevels/default" "$live/opt/agenticos/apps" "$live/usr/local/libexec" "$live/usr/local/sbin"
 ./scripts/package-admin-tools.sh "$1"
-linux/installer/admin/stage "$live" "$PWD/dist/AgenticOS-AdminTools-$1.tar.gz"
+linux/installer/admin/stage "$live" "$PWD/dist/AgenticOS-AdminTools-$1.tar.gz" "$PWD/dist/linux-$1/fonts"
 touch "$live/etc/.default_boot_services"
 printf 'alpine-base\nalpine-conf\nwpa_supplicant\n' > "$live/etc/apk/world"
 install -m644 build/host/installer/trust/package.rsa.pub "$live/etc/apk/keys/"

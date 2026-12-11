@@ -15,6 +15,7 @@
 
 static unsigned closed;
 static unsigned dismissed, reloaded;
+static unsigned language_opened;
 static unsigned locale;
 static int title_x, title_y, title_width, rule_end, rules;
 static bool checking_progress;
@@ -87,6 +88,7 @@ bool monitor_open_process_gpu(unsigned pid, uint64_t start) {
   return pid && start;
 }
 void desktop_invalidate(void) {}
+void linux_open_panel(enum WinId id) { assert(id==WIN_LANGUAGE); ++language_opened; }
 void control_hint(struct ControlRect box,unsigned title) { (void)box; (void)title; }
 void window_close(enum WinId id) {
   assert(id == WIN_PROVIDER);
@@ -108,8 +110,8 @@ static void inventory(const char *value) {
   result_line();
 }
 static void tap_navigation(int w,int h) {
-  struct ControlRect back = navigation_button(h);
-  assert(back.w == (page == CHOOSE ? 140 : 40));
+  struct ControlRect back=provider_navigation(w,h);
+  assert(back.w==(live?(page==CHOOSE?164:115):(page==CHOOSE?140:40)));
   provider_tap(back.x+back.w/2,back.y+back.h/2,w,h);
 }
 int main(void) {
@@ -138,7 +140,14 @@ int main(void) {
       assert(page == CHOOSE && choice_count() == 3);
       provider_key(5, true);
       assert(page == CHOOSE);
-      tap_navigation(w,h);
+      const int live_h=480;
+      provider_tap(68,choice_y(CUSTOM)+8,w,live_h);
+      assert(page==CREDENTIALS && provider_focus_input(40,body_y(84),w) && field==BASE);
+      struct ControlRect language=setup_language_button(w);
+      assert(!provider_tap(language.x+5,language.y+5,w,live_h));
+      assert(language_opened==1 && page==CREDENTIALS && field==BASE);
+      tap_navigation(w,live_h);
+      tap_navigation(w,live_h);
       continue;
     }
     assert(navigation_label() == T_provider_back);
