@@ -15,7 +15,7 @@ const [data,pairs,community] = await Promise.all(['text.csv','pairs.csv','commun
 const nv = 'Local_NVidia', amd = 'Local_AMD2-2';
 const qwen = 'Qwen4-35B-A3B', ink = 'Inkling-2-Mini';
 const platforms = [{site:nv,gpu:'NVIDIA GeForce RTX 4060 Ti'},{site:amd,gpu:'AMD Radeon 8060S'}];
-const cards = [
+const measurements = [
   [nv,qwen,2547,'doc',[
     ['CUDA · 256/128', 'qwen-nvidia','cuda-base'],
     ['CUDA · 2048/1024 · MTP 2','qwen-nvidia','cuda-2048-mtp'],
@@ -47,6 +47,8 @@ const cards = [
   });
   return {...platforms.find(p=>p.site===site),model,input,test,results};
 });
+
+const cards = platforms.flatMap(p=>measurements.filter(m=>m.site===p.site));
 
 const words = {
   'zh-Hant': ['本機 AI 效能','回答速度','閱讀速度','原生 llama.cpp','最佳化','文件','長答 · 67–71 tokens','短問答 · 29 tokens · 容量 16K → 512K','較原生','測試方法與設定','想知道 AI 讀得多快、回答得多快？在同一張卡片裡，長條越長，速度越快。','依平台和模型，分別選出回答、閱讀最快的設定。比較原生 llama.cpp、調校版 llama.cpp 和 Strata。文件題排除暖機後取三次中位數，最多生成 128 tokens，含思考過程。長答取三題中位數。短題各測一次，512K 是配置容量，並未填滿視窗。'],
@@ -126,10 +128,10 @@ function imageTotals(site,variant) {
 
 function imageCharts(lang,optimized,seconds) {
   const [title,unit,guide,stock,custom,base,saved] = {
-    'zh-Hant':['AI 生圖速度','6 張總耗時（秒）','每批兩張，共三批。比較每批重新啟動與重用同一程序的時間。長條越短越快，同一組的圖片像素完全一致。','原版','社群編碼器','逐批啟動','節省時間'],
-    en:['Image generation','Seconds for 6 images','Three batches of two images. Restarting for each batch is compared with reusing one process. Shorter bars are faster. Each pair of runs produced identical pixels.','Original','Community encoder','Restart','Time saved'],
-    ja:['画像生成速度','6 枚の合計時間（秒）','2 枚ずつ 3 回生成。毎回起動する場合と同じプロセスを使い続ける場合を比較しました。棒が短いほど高速で、各組の画像は画素単位で一致しています。','オリジナル','コミュニティ版エンコーダー','毎回起動','短縮率'],
-    ko:['이미지 생성 속도','6장 총 소요 시간(초)','두 장씩 세 번 생성했습니다. 매번 다시 시작할 때와 같은 프로세스를 재사용할 때를 비교했습니다. 막대가 짧을수록 빠르며 각 비교에서 이미지 픽셀이 일치했습니다.','원본','커뮤니티 인코더','매번 시작','시간 절약']
+    'zh-Hant':['AI 生圖速度','6 張總耗時（秒）','每批兩張，共三批。比較每批重新啟動與重用同一程序的時間。長條越短越快，同一組的圖片像素完全一致。','原版','越獄版編碼器','逐批啟動','節省時間'],
+    en:['Image generation','Seconds for 6 images','Three batches of two images. Restarting for each batch is compared with reusing one process. Shorter bars are faster. Each pair of runs produced identical pixels.','Original','Jailbroken encoder','Restart','Time saved'],
+    ja:['画像生成速度','6 枚の合計時間（秒）','2 枚ずつ 3 回生成。毎回起動する場合と同じプロセスを使い続ける場合を比較しました。棒が短いほど高速で、各組の画像は画素単位で一致しています。','オリジナル','脱獄版エンコーダー','毎回起動','短縮率'],
+    ko:['이미지 생성 속도','6장 총 소요 시간(초)','두 장씩 세 번 생성했습니다. 매번 다시 시작할 때와 같은 프로세스를 재사용할 때를 비교했습니다. 막대가 짧을수록 빠르며 각 비교에서 이미지 픽셀이 일치했습니다.','원본','탈옥판 인코더','매번 시작','시간 절약']
   }[lang];
   const format = new Intl.NumberFormat(lang,{minimumFractionDigits:2,maximumFractionDigits:2});
   const percent = new Intl.NumberFormat(lang,{style:'percent',maximumFractionDigits:1});
@@ -137,7 +139,7 @@ function imageCharts(lang,optimized,seconds) {
   return `<section id="image-speed">
     <div class="section-head"><h2>${title}</h2><span>${unit}</span></div>
     <p class="guide">${guide}</p>
-    <div class="scores">${variants.map((name,index)=>platforms.map(({site,gpu})=>{
+    <div class="scores">${platforms.map(({site,gpu})=>variants.map((name,index)=>{
       const [original,reused] = imageTotals(site,index);
       const fastest = Math.min(original,reused);
       return `<article class="score">
