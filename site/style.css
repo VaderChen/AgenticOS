@@ -109,3 +109,20 @@ details th,details td{text-align:start;border-bottom:1px solid var(--line);paddi
   .score th{padding-right:.35rem}
   .score td:last-child{padding-left:.35rem}
 }
+
+.desktop-guide{max-width:60rem;margin:clamp(2rem,5vw,4rem) auto;overflow-wrap:anywhere}
+.desktop-guide h1{margin-bottom:2rem}
+.desktop-guide h3{font-size:1.4rem;margin-top:2.5rem}
+.desktop-guide p{margin-block:1rem}
+.desktop-guide th,.desktop-guide td{vertical-align:top;text-align:start;padding:1rem;border-bottom:1px solid var(--line)}
+.desktop-guide th{background:var(--track)}
+.desktop-guide td:first-child{font-weight:650;width:26%}
+.desktop-guide code{background:var(--track);border-radius:.25rem;padding:.1em .3em}
+.desktop-guide pre{background:var(--track);padding:1rem;white-space:pre-wrap;border-radius:.6rem}
+.desktop-guide pre code{padding:0}
+@media(max-width:42rem){
+  .desktop-guide thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .desktop-guide tr,.desktop-guide td{display:block}
+  .desktop-guide td{padding:0 0 1rem}
+  .desktop-guide td:first-child{padding:1rem 0 .35rem;width:auto;border:0;color:var(--accent)}
+}

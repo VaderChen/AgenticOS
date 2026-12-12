@@ -36,35 +36,46 @@ const icons = [
 ];
 for (const page of languages) {
   const copy = home[page.lang];
-  const escape = new MarkdownIt().utils.escapeHtml;
+  const markdown = new MarkdownIt();
+  const escape = markdown.utils.escapeHtml;
+  const desktop = await readFile(new URL(`desktop/${page.lang}.md`, import.meta.url), 'utf8');
+  const heading = escape(desktop.match(/^# (.+)$/m)[1]);
   const guide = repository + page.file;
   const prefix = page.path ? '../' : './';
-  const links = languages.map(({ lang, label, path }) =>
-    `<a href="${prefix}${path}" lang="${lang}" hreflang="${lang}"${lang === page.lang ? ' aria-current="page"' : ''}>${label}</a>`
-  ).join('\n');
-  const alternates = languages.map(({ lang, path }) =>
-    `<link rel="alternate" hreflang="${lang}" href="${new URL(path, base)}">`
-  ).join('\n');
-  const html = `<!doctype html>
+  function layout(file, content) {
+    const links = languages.map(({ lang, label, path }) =>
+      `<a href="${prefix}${path}${file}" lang="${lang}" hreflang="${lang}"${lang === page.lang ? ' aria-current="page"' : ''}>${label}</a>`
+    ).join('\n');
+    const alternates = languages.map(({ lang, path }) =>
+      `<link rel="alternate" hreflang="${lang}" href="${new URL(path + file, base)}">`
+    ).join('\n');
+    return `<!doctype html>
 <html lang="${page.lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="${escape(copy.intro + " " + copy.sourceTitle)}">
-<title>AgenticOS · ${escape(copy.title.replaceAll('\n',' '))}</title>
-<link rel="canonical" href="${new URL(page.path, base)}">
+<title>AgenticOS · ${file ? heading : escape(copy.title.replaceAll('\n',' '))}</title>
+<link rel="canonical" href="${new URL(page.path + file, base)}">
 ${alternates}
 <link rel="icon" href="${prefix}mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="${prefix}style.css?v=9">
+<link rel="stylesheet" href="${prefix}style.css?v=10">
 </head>
 <body id="top">
 <header>
-<a class="brand" href="#top"><img src="${prefix}mark.svg" alt="" width="36" height="36">AgenticOS</a>
-<nav><a href="#features">${copy.nav[0]}</a><a href="#benchmarks">${copy.nav[1]}</a><a href="#download">${copy.nav[2]}</a></nav>
+<a class="brand" href="./"><img src="${prefix}mark.svg" alt="" width="36" height="36">AgenticOS</a>
+<nav><a href="./#features">${copy.nav[0]}</a><a href="./#benchmarks">${copy.nav[1]}</a><a href="./#download">${copy.nav[2]}</a><a href="desktop.html"${file ? ' aria-current="page"' : ''}>${heading}</a></nav>
 <nav class="languages" aria-label="${page.nav}">${links}</nav>
 </header>
-<main>
-<section class="hero">
+<main${file ? ' class="desktop-guide"' : ''}>
+${content}
+</main>
+<footer><a href="https://github.com/VaderChen/AgenticOS">AgenticOS · GitHub ↗</a><a href="${repository}LICENSE">${copy.license} ↗</a><a href="#top">${copy.back} ↑</a></footer>
+</body>
+</html>
+`;
+  }
+  const landing = `<section class="hero">
 <div><h1>${copy.title.split('\n').map(escape).join('<br>')}</h1>
 <p>${copy.intro}</p>
 <div class="source-info">
@@ -90,13 +101,10 @@ ${benchmarks(page.lang)}
 <a href="${guide}">${copy.nav[3]} ↗</a></div>
 <p>${copy.extra}</p><div class="sources"><a href="${repository}ota/README.md">Lenovo Tab P10 ↗</a><a href="${repository}apple-app/${page.file}">${copy.apple} ↗</a></div>
 </section>
-</main>
-<footer><a href="https://github.com/VaderChen/AgenticOS">AgenticOS · GitHub ↗</a><a href="${repository}LICENSE">${copy.license} ↗</a><a href="#top">${copy.back} ↑</a></footer>
-</body>
-</html>
 `;
   const directory = new URL(page.path, output);
   await mkdir(directory, { recursive: true });
-  await writeFile(new URL('index.html', directory), html);
+  await writeFile(new URL('index.html', directory), layout('', landing));
+  await writeFile(new URL('desktop.html', directory), layout('desktop.html', markdown.render(desktop)));
 }
 console.log(fileURLToPath(output));

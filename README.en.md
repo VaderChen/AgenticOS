@@ -8,7 +8,7 @@ Original AgenticOS code is available under the [MIT License](LICENSE). [Third-pa
 
 AgenticOS is a Linux operating system with an AI assistant on its home screen. Tap the microphone to ask a question, or switch to the desktop to continue a conversation, inspect the system or build an app with a keyboard and mouse. The x64 and ARM64 editions share a native desktop and Rust services.
 
-**[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](#desktop-and-apps) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
+**[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
 ## Choose installation media
 
@@ -66,24 +66,6 @@ Prepare **at least 12 GiB of installation space**. The ISO installs the base sys
 4. Remove the installation media when setup finishes. The wizard restarts the system automatically by default. On first boot, the desktop opens Wi-Fi setup if there is no network connection.
 
 To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)
-
-## Desktop and apps
-
-| Task | Where to start |
-| --- | --- |
-| Use the traditional desktop | Choose Traditional desktop from the top-left system menu. Open tools from the desktop icons or Dock. Right-click an empty area and choose Change Wallpaper. |
-| Resize icons | In Dock settings, set Icon size to 16–64 px. Desktop shortcuts resize with the Dock. Each label stays centered beneath its icon, with a background that fits the icon size and text width. |
-| Ask a question by voice | In conversation mode, tap the microphone in the lower-right corner. Light ribbon is the default appearance. Use the gear to change it. The microphone is off at startup. Temporary conversations are kept for 30 minutes. Assistant mode history lists saved conversations. |
-| Resume a conversation | Choose Assistant mode in the top-left system menu to open conversation history, read Markdown and mathematical formulas, or open another window. The window title identifies the assistant, and the connection status appears above the conversation. |
-| Check the device | Select the network icon for Wi-Fi and Ethernet details. Open Activity monitor in the system menu to inspect CPU, memory and I/O activity by PID. |
-| Copy or paste text | Right-click a system text field or use Ctrl+C and Ctrl+V. Toggle the on-screen keyboard from the status bar. In Clipboard History, pin frequently used text or clear unpinned entries. In VirtualBox, enable Shared Clipboard in the Devices menu. |
-| Find files or inspect Git changes | In the file list, press F3 to jump by filename prefix or F8 to select multiple items with checkboxes. Open Git Status → Commit History and select a commit to see the files it changed. |
-| Search text within selected file types | Press Ctrl+Shift+F in Files and enter text with optional criteria such as `ext:log depth:2`. Preview the matching line, save the search, or run it in the terminal with `--files search-content`. |
-| Verify downloads | In Files, open Get Info for `SHA256SUMS` or a `.sha256` file and choose Verify SHA-256 Manifest. In the terminal, run `agenticos --files verify-sha256 SHA256SUMS`. |
-| Adjust physical keyboard input | Open System Settings → Language & Input to configure Slow Keys, Bounce Keys, and Sticky Keys. |
-| Search shared agent memory | Open System Settings → System → Global Memory and select the search icon to search keys or contents. |
-| Enter credentials for the agent | The agent can prefill the entry name and connection details, then open Credential Vault so you can enter the password or key locally. |
-| Build an app | Ask the desktop assistant to make a to-do list app, then open or uninstall it from Apps. You can also import an existing `.aosapp`. [Calculator](apps/calculator.aosapp) · [3D viewer](apps/solid.aosapp) |
 
 ## Apple App
 
