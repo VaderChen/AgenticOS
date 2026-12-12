@@ -8,7 +8,7 @@ RTX 4060 Ti,Z-Image Turbo,越獄版 512×512,首張,INT8,秒,5.4046,3.6741,47.1,
 RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 1024×1024,首張,INT8,秒,17.3156,11.0256,57.049,,,,cuda-int8.csv,57.049,是
 RTX 4060 Ti,Z-Image Turbo,原版 1024×1024,首張,INT8,秒,13.6071,9.0498,50.358,,,,cuda-int8.csv,50.358,是
 Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfxvalueu2562,tokens/秒,45.815,61.4119,34.15,1.4929,1.1253,44.39,matched-asym-summary.csv,34.15,是
-Radeon 8060S,Inkling 2 Mini,medium,ipair,ds2mix5F,tokens/秒,32.302,42.6558,32.03,9.5746,7.0713,26.55,matched-microbatch-summary.csv,26.55,否
+Radeon 8060S,Inkling 2 Mini,medium,iqfive,ds2u256mix5F,tokens/秒,32.3036,43.5053,34.74,9.5842,6.9252,27.31,matched-latency-summary.csv,27.31,否
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv,42.1403,是
 Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv,36.5772,是
 Radeon 8060S,Qwen-Image 2.1 Turbo,越獄版 512×512,首張,ROCm EasyCache,秒,12.0642,7.8721,53.2526,,,,rocm-fast.csv,53.2526,是

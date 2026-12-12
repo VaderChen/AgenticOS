@@ -20,6 +20,8 @@ class Overview(unittest.TestCase):
             report = list(csv.reader(source))
             self.assertEqual(report[1:], [list(map(str, r)) for r in MODULE["joint_results"](rows)])
             self.assertEqual(len(report[1:]), 16)
+        self.assertFalse(any(r[3:5] == ["iformat", "ds2mixIF"] for r in rows))
+        self.assertTrue(any(r[3:5] == ["iqfive", "ds2u256mix5F"] for r in rows))
         self.assertFalse(any(r[3] == "qfour" and r[4].startswith("gfxvalue") for r in rows))
         self.assertTrue(any(r[3:5] == ["nrepeat", "fp16"] for r in rows))
         for gpu in MODULE["DEVICES"].values():
@@ -43,6 +45,8 @@ class Overview(unittest.TestCase):
 
     def test_reject_invalid_inputs(self):
         for filename, change in [
+            ("matched-latency.csv", lambda rows: rows[8].update(輸出上限="1024")),
+            ("matched-latency.csv", lambda rows: rows[8].update(思考模式="low")),
             ("matched-microbatch.csv", lambda rows: rows[8].update(生成token="2048")),
             ("matched-microbatch.csv", lambda rows: rows[8].update(接受token="99999")),
             ("matched-microbatch.csv", lambda rows: rows[8].update(模板SHA256="different")),

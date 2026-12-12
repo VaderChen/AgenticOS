@@ -65,9 +65,12 @@ function resultsFor(card, metric) {
   const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
   const inkCache = () => {
     const profile = winner.設定;
-    const precision = c => c === 'F' ? 'FP16' : 'Q'+c;
-    const mix = /^ds[1-9]mix([458F])([458F])$/.exec(profile);
-    if (mix) return 'K '+precision(mix[1])+' · V '+precision(mix[2]);
+    const precision = c => ({F:'FP16',A:'Q4_1',Q:'Q5_1',I:'IQ4_NL'}[c] ?? 'Q'+c);
+    const mix = /^ds[1-9](?:u\d+|pin|poll|nosdma|pinnosdma)?mix([458FAQI])([458FAQI])$/.exec(profile);
+    if (mix) {
+      const batch = profile.match(/u(\d+)/);
+      return 'K '+precision(mix[1])+' · V '+precision(mix[2])+(batch?' · μBatch '+batch[1]:'');
+    }
     const combo = /^ds[1-9](?:bs|u(\d+))?combo([KV]?)$/.exec(profile);
     if (combo) {
       const types = {K:'K Q8 · V FP16',V:'K FP16 · V Q8','':'Q8'};
