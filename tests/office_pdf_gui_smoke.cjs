@@ -36,6 +36,12 @@ async function check(browser,kind,locale) {
     await page.waitForSelector("#pdf:enabled");
     const input=sheet?"#input":"#text";
     await page.fill(input,"Draft");
+    if (!sheet) {
+      // 草稿不可繼續顯示舊的頁面內容或翻頁控制。
+      assert(await page.locator("#paper").isHidden());
+      assert(await page.locator("#prev-page").isHidden());
+      assert(await page.locator("#preview-panel .primary").isVisible());
+    }
     await page.click("#file-tab");
     await page.click("#pdf");
     await page.waitForSelector("#pdf:enabled");

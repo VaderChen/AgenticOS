@@ -1767,15 +1767,22 @@ static int device_row_count(void) {
   for (int i=0;i<view_count();++i) if (!device_summary_metric(data[i].key)) ++length;
   return length;
 }
+/* 未取得樣本時不畫零負載；讀值與圖表共用同一個百分比範圍。 */
+static bool device_percent(float value) {
+  return isfinite(value) && value>=0 && value<=100;
+}
 static void device_graph(int x,int y,int width,int metric,unsigned color) {
   const int height=29;
   if (width<=0) return;
   rect(x,y+height,width,1,LINE);
   if (metric==2) {
     float value=samples ? charts[metric][HISTORY-1] : -1;
-    for (int i=0;i<width/5;++i) {
-      unsigned fill=(i+1)*500<=value*width ? color : LINE;
-      rounded(x+i*5,y+13,3,15,1,fill);
+    if (!device_percent(value)) return;
+    int bars=(width+2)/5;
+    int lit=(int)(value*bars/100.f+.5f);
+    int start=x+(width-bars*5+2)/2;
+    for (int i=0;i<bars;++i) {
+      rounded(start+i*5,y+13,3,15,1,i<lit ? color : LINE);
     }
     return;
   }
@@ -1784,7 +1791,7 @@ static void device_graph(int x,int y,int width,int metric,unsigned color) {
     float index=(float)column*(HISTORY-1)/(width-1>0 ? width-1 : 1);
     int first=(int)index, second=first+1<HISTORY ? first+1 : first;
     float a=charts[metric][first],b=charts[metric][second];
-    if (first<HISTORY-samples || a<0 || b<0 || a>100 || b>100) { previous=-1; continue; }
+    if (first<HISTORY-samples || !device_percent(a) || !device_percent(b)) { previous=-1; continue; }
     int point=y+height-2-(int)((a+(b-a)*(index-first))*(height-3)/100);
     if (previous<0) previous=point;
     int top=point<previous ? point : previous;
@@ -1796,6 +1803,7 @@ static void device_graph(int x,int y,int width,int metric,unsigned color) {
 }
 static void device_summary(int x,int right,int h) {
   static const unsigned titles[]={T_monitor_card_cpu,T_monitor_card_gpu,T_monitor_card_ram};
+  static const char *short_titles[]={"CPU","GPU","RAM"};
   static const enum Icon icons[]={IC_MONITOR,IC_COLORS,IC_USAGE};
   const unsigned colors[]={ACCENT,0x238899,CHART_ALT};
   const char *used=device_reading("memory_used"),*total_ram=device_reading("memory_total");
@@ -1817,7 +1825,7 @@ static void device_summary(int x,int right,int h) {
   const char *notes[]={cores,gpu,memory};
   const enum LocalPage pages[]={CPU_CORES,GPU_DEVICES,MEMORY};
   int width=chart_width(right-x-2,3), refresh=right-34;
-  row_label_pixels(x,10,refresh-x-8,33,tr(T_monitor_local),INK,25,false);
+  int title_end=refresh-8;
   row_label_pixels(x,44,right-x,19,tr(T_monitor_device_subtitle),DIM,13,false);
   if (querying) linux_activity(right-25,16,ACCENT);
   else control_icon_action((struct ControlRect){refresh,9,34,34},IC_RELOAD,T_hardware_refresh,false);
@@ -1825,20 +1833,26 @@ static void device_summary(int x,int right,int h) {
     char stamp[96];
     snprintf(stamp,sizeof stamp,"%s %s",tr(T_monitor_updated),last_sample);
     int stamp_x=refresh-text_width_pixels(stamp,12)-10;
-    row_label_pixels(stamp_x,9,refresh-stamp_x-5,34,stamp,DIM,12,false);
+    if (stamp_x-x>=text_width_pixels(tr(T_monitor_local),20)+12) {
+      title_end=stamp_x-12;
+      row_label_pixels(stamp_x,9,refresh-stamp_x-5,34,stamp,DIM,12,false);
+    }
   }
+  control_fit_caption((struct ControlRect){x,10,title_end-x,33},tr(T_monitor_local),INK,25,false);
   for (int i=0;i<3;++i) {
     int left=x+i*(width+8);
     int edge=left+width;
     control_card(left,DEVICE_CARD_Y,width,DEVICE_CARD_H);
-    row_label_pixels(left+11,DEVICE_CARD_Y+7,width-47,24,tr(titles[i]),INK,14,false);
+    const char *title=tr(titles[i]);
+    if (text_width_pixels(title,12)>width-50) title=short_titles[i];
+    control_fit_caption((struct ControlRect){left+11,DEVICE_CARD_Y+7,width-50,24},title,INK,14,false);
     struct ControlRect action=cpu_chart_shortcut(left,DEVICE_CARD_Y,width);
     linux_icon(icons[i],action.x+6,action.y+5,19,colors[i],0);
     if (local_page_enabled(pages[i])) control_hint(action,page_labels[pages[i]]);
     char value[32]="—";
     float last=samples ? charts[i][HISTORY-1] : -1;
-    if (last>=0) snprintf(value,sizeof value,"%.1f %%",(double)last);
-    row_label_pixels(left+11,DEVICE_CARD_Y+30,width-22,29,value,INK,22,false);
+    if (device_percent(last)) snprintf(value,sizeof value,"%.1f %%",(double)last);
+    control_fit_caption((struct ControlRect){left+11,DEVICE_CARD_Y+30,width-22,29},value,INK,22,false);
     device_graph(left+11,DEVICE_CARD_Y+62,width-22,i,colors[i]);
     row_label_pixels(left+11,DEVICE_CARD_Y+94,edge-left-22,21,notes[i],DIM,12,false);
   }

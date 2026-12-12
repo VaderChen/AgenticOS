@@ -85,6 +85,23 @@ button.aos-icon-action[aria-pressed="true"] {
   background: var(--aos-selection);
   color: var(--aos-text);
 }
+/* 同一列的圖示動作共用底色，保留主要操作、按下及鍵盤焦點。 */
+.office-tools button.aos-icon-action:not(.primary):where(:not([aria-pressed=true],[aria-pressed=mixed])) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.office-tools button.aos-icon-action:not(.primary):enabled:is(:hover,:active) {
+  background: var(--aos-selection);
+  border-color: var(--aos-control-boundary);
+}
+@media (pointer:fine) {
+  .office-tools button.aos-icon-action { inline-size: 36px; }
+}
+@media (max-width:700px) {
+  header.office-ribbon { padding-inline: 7px; }
+  .office-ribbon .office-tools { gap: 2px; }
+}
 .aos-icon-label {
   position: absolute;
   inline-size: 1px;

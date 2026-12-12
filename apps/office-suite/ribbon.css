@@ -1,13 +1,13 @@
-.office-ribbon{background:var(--aos-surface,var(--surface,var(--panel)));border-bottom:1px solid var(--aos-border,var(--line));padding:8px 14px 0}
+.office-ribbon{background:var(--aos-surface,var(--surface,var(--panel)));border-bottom:1px solid var(--aos-border,var(--line));padding:5px 10px 0}
 .office-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;border-bottom:1px solid var(--aos-border,var(--line))}
 .office-tab{border:0;border-radius:5px 5px 0 0;background:transparent;box-shadow:none;font-weight:600;min-height:34px}
 .office-tab[aria-selected=true]{color:var(--aos-accent,var(--accent));box-shadow:inset 0 -2px currentColor;background:var(--aos-selection,transparent)}
-.office-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:47px;padding:6px 0}
-.office-tools[hidden]{display:none!important}.office-tool-group{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding-inline-end:10px;border-inline-end:1px solid var(--aos-border,var(--line));margin-inline-end:4px}
+.office-tools{display:flex;align-items:center;flex-wrap:wrap;gap:3px;min-height:44px;padding:4px 0}
+.office-tools[hidden]{display:none!important}.office-tool-group{display:flex;align-items:center;flex-wrap:wrap;gap:3px;padding-inline-end:6px;border-inline-end:1px solid var(--aos-border,var(--line));margin-inline-end:4px}
 .office-tools button{background:var(--aos-surface,var(--surface,var(--paper)));border-color:var(--aos-control-boundary,var(--line));color:var(--aos-text,var(--ink))}
 .office-tools button.primary{color:var(--aos-on-accent,white);background:var(--aos-accent,var(--accent));border-color:var(--aos-accent,var(--accent))}
 .office-ribbon button:focus-visible{outline:2px solid var(--aos-accent,var(--accent));outline-offset:1px}
-.office-title-row{display:flex;align-items:center;gap:10px;margin-block-end:5px;min-width:0}
+.office-title-row{display:flex;align-items:center;gap:10px;margin-block-end:1px;min-width:0}
 .office-title-row h1{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .office-quick-actions{display:flex;flex:none;gap:3px;align-items:center;padding-inline-end:8px;border-inline-end:1px solid var(--aos-border,var(--line))}
 .office-quick-actions button{color:var(--aos-text,var(--ink));background:transparent;border:1px solid transparent;box-shadow:none}

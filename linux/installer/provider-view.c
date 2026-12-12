@@ -480,9 +480,13 @@ static const char *kind_label(int i) {
   }
 }
 static int body_y(int y) { return y+(live?SETUP_HEADER_END:0); }
-static int choice_height(void) { return live?45:PITCH-3; }
-static int choice_y(int i) {
-  if (live) return body_y(46+i*(choice_height()+7));
+static int choice_height(int h) {
+  if (!live) return PITCH-3;
+  int height=(h-46-40-body_y(46)-14)/3;
+  return height<45 ? 45 : height>66 ? 66 : height;
+}
+static int choice_y(int i,int h) {
+  if (live) return body_y(46+i*(choice_height(h)+7));
   return TOP + GROUP_TITLE_HEIGHT + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
 }
 static void enter_provider(void) {
@@ -521,8 +525,8 @@ static struct ControlRect cache_switch_box(int w, int h) {
   if (width > 260) width = 260;
   return (struct ControlRect){w-12-width,h-46,width,36};
 }
-static void group_title(int first_choice, int w, unsigned title) {
-  int y = choice_y(first_choice) - GROUP_TITLE_HEIGHT;
+static void group_title(int first_choice, int w, int h, unsigned title) {
+  int y = choice_y(first_choice,h) - GROUP_TITLE_HEIGHT;
   const char *text = tr(title);
   label(22, y, text, DIM, 1, w - 22);
   int x = 32 + text_width(text);
@@ -747,7 +751,12 @@ static void api_draw(int w) {
 void provider_draw(int w, int h) {
   int footer = h - 46;
   if (live) {
-    setup_header(w,IC_ASSISTANT,T_setup_ai_heading,T_setup_ai_intro,false);
+    setup_header(w,IC_ASSISTANT,T_setup_ai_heading,T_setup_ai_intro);
+    bool configured = current[0] != 0;
+    rounded(83,86,18,18,9,configured ? ACCENT : TINT);
+    linux_icon(configured ? IC_CHECK : IC_LINK,86,89,12,configured ? ON_ACCENT : DIM,0);
+    setup_fit_line((struct ControlRect){108,84,w-139,22},
+                   configured ? current : tr(T_provider_unset),configured ? INK : DIM);
     setup_footer(w,h+8);
     control_card(14,128,w-28,footer-140);
   } else control_card(8,8,w-16,footer-16);
@@ -756,26 +765,28 @@ void provider_draw(int w, int h) {
       label(22,20,tr(T_provider_choose),INK,1,w-25);
       label(22,42,*current?current:tr(T_provider_unset),DIM,1,w-30);
     }
-    group_title(OPENAI, w, T_provider_online);
+    group_title(OPENAI, w, h, T_provider_online);
     if (!live)
-      group_title(LOCAL_LLM, w, T_provider_local);
+      group_title(LOCAL_LLM, w, h, T_provider_local);
     for (int i = 0; i < choice_count(); i++) {
-      int y = choice_y(i);
+      int y = choice_y(i,h);
       if (live) {
         static const unsigned hints[]={T_setup_openai_hint,T_setup_claude_hint,T_setup_custom_hint};
-        control_field(25,y,w-50,choice_height(),i==choice_focus);
-        linux_icon(i==CUSTOM?IC_LINK:IC_ASSISTANT,36,y+11,24,ACCENT,0);
-        label(70,y+5,kind_label(i),INK,1,w-61);
-        label(70,y+24,tr(hints[i]),DIM,1,w-61);
+        int height=choice_height(h), mid=y+height/2;
+        control_field(25,y,w-50,height,i==choice_focus);
+        linux_icon(i==CUSTOM?IC_LINK:IC_ASSISTANT,36,mid-12,24,ACCENT,0);
+        int reserved=(retained & (1u << i)) ? text_width(tr(T_provider_retained))+8 : 0;
+        control_fit_caption((struct ControlRect){70,mid-19,w-132-reserved,20},kind_label(i),INK,16,false);
+        control_fit_caption((struct ControlRect){70,mid+1,w-132,19},tr(hints[i]),DIM,14,false);
       } else {
-        control_row(20,y,w-40,choice_height(),i==choice_focus);
+        control_row(20,y,w-40,choice_height(h),i==choice_focus);
         label(32,y+9,kind_label(i),INK,1,w-55);
       }
       if (retained & (1u << i)) {
         const char *saved = tr(T_provider_retained);
-        label(w - 62 - text_width(saved), y + 9, saved, DIM, 1, w - 56);
+        label(w - 62 - text_width(saved), live ? y+choice_height(h)/2-17 : y+9, saved, DIM, 1, w - 56);
       }
-      linux_icon(i == active_kind ? IC_CHECK : IC_OPEN, w - 50, y + 9, 18, ACCENT, 0);
+      linux_icon(i == active_kind ? IC_CHECK : IC_OPEN, w - 50, live ? y+choice_height(h)/2-9 : y+9, 18, ACCENT, 0);
     }
   } else if (page == SWITCH_PROVIDER) {
     label(22,body_y(20),tr(T_provider_switch),INK,1,w-22);
@@ -922,8 +933,8 @@ bool provider_tap(int x, int y, int w, int h) {
   } else if (op == IDLE && x >= 20 && x < w - 20) {
     if (page == CHOOSE) {
       for (int i = 0; i < choice_count(); i++) {
-        int row = choice_y(i);
-        if (y>=row && y<row+choice_height()) {
+        int row = choice_y(i,h);
+        if (y>=row && y<row+choice_height(h)) {
           choose(i);
           break;
         }

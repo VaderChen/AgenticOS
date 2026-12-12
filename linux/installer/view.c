@@ -459,7 +459,8 @@ void install_view_draw(int w,int h) {
     if (!strcmp(status,"source")) subtitle=T_setup_source_wait;
     else if (!strcmp(status,"checking-source")) subtitle=T_setup_checking_source;
   }
-  setup_header(w,disk_step?IC_DISK:step==TOOLS?IC_CONSOLE:IC_ACCOUNT,heading,subtitle,disk_step);
+  setup_header(w,disk_step?IC_DISK:step==TOOLS?IC_CONSOLE:IC_ACCOUNT,heading,subtitle);
+  setup_steps(w,disk_step);
   setup_footer(w,h);
   if (show_provider)
     control_icon_action(header_shortcut(w,false),IC_CHAT,T_provider_title,false);

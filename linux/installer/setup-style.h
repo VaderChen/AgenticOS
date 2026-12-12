@@ -28,16 +28,18 @@ static inline void setup_action(struct ControlRect box,enum Icon icon,const char
   linux_icon(icon,box.x+inset,box.y+(box.h-20)/2,20,ink,0);
   row_label_pixels(caption.x,caption.y,caption.w,caption.h,text,ink,pixels,true);
 }
-static inline void setup_header(int w,enum Icon icon,unsigned title,unsigned subtitle,bool disk_step) {
+static inline void setup_header(int w,enum Icon icon,unsigned title,unsigned subtitle) {
   control_card(14,12,w-28,104);
   rounded(29,28,41,41,10,TINT);
   linux_icon(icon,36,35,27,ACCENT,0);
   const char *heading=tr(title);
   int right=setup_language_button(w).x-9;
-  row_label(83,19,right-83,36,heading,INK,text_width(heading)*2<=right-83?2:1,false);
+  control_fit_caption((struct ControlRect){83,19,right-83,36},heading,INK,26,false);
   control_action(right+9,23,114,IC_GLOBE,desktop_locale_name(desktop_locale()),false);
   control_hint(setup_language_button(w),T_sys_language);
   setup_fit_line((struct ControlRect){83,57,w-115,24},tr(subtitle),DIM);
+}
+static inline void setup_steps(int w,bool disk_step) {
   const char *account=tr(T_setup_step_account), *disk=tr(T_setup_step_disk);
   int x=83, y=84, right_edge=w-108;
   struct ControlRect account_step={x+25,y,(right_edge-x-88)/2,22};

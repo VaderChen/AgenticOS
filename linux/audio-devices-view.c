@@ -43,6 +43,7 @@ static bool changed;
 static enum Direction direction;
 static struct ScrollBarInput scrollbar;
 static size_t top,cursor;
+static int last_rows;
 static unsigned notice;
 
 static void snapshot_free(struct Snapshot *current) {
@@ -96,6 +97,7 @@ static bool parse(void) {
   next.reply = query.reply;
   query.reply = NULL;
   if (!snapshot.reply || strcmp(snapshot.preferred[direction],next.preferred[direction])) {
+    last_rows = 0;
     cursor = 0;
     size_t first = direction == INPUT ? next.count[OUTPUT] : 0;
     for (size_t i = 0; i < next.count[direction]; ++i) {
@@ -204,6 +206,7 @@ void audio_devices_poll(uint64_t now,short events,short hotplug) {
 void audio_devices_open(void) {
   hotplug_fd = linux_hotplug_open();
   direction = OUTPUT;
+  last_rows = 0;
   top = cursor = 0;
   scrollbar = (struct ScrollBarInput){0};
   changed = query.child > 0;
@@ -224,19 +227,25 @@ void audio_devices_close(void) {
 
 static struct ControlRect refresh_button(int w) { return control_quick_button(w-52,AUDIO_DEVICES_HEADER_HEIGHT+8); }
 static struct ControlRect spatial_button(int w) { return control_quick_button(w-94,AUDIO_DEVICES_HEADER_HEIGHT+8); }
+static struct ControlRect direction_bar(int w) {
+  return (struct ControlRect){12,AUDIO_DEVICES_HEADER_HEIGHT+8,w-114,36};
+}
 static struct ControlRect tab(enum Direction d,int w) {
-  int width = (w-114)/2;
-  return (struct ControlRect){12+d*(width+4),AUDIO_DEVICES_HEADER_HEIGHT+8,width,36};
+  return control_segment(direction_bar(w),d,DIRECTIONS);
 }
 static bool spatial_visible(void) { return direction == OUTPUT && snapshot.spatial_supported; }
+static struct ControlRect mode_bar(int w) {
+  return (struct ControlRect){12,LIST_Y+27,w-24,32};
+}
 static struct ControlRect spatial_option(enum SpatialMode mode,int w) {
-  const int width = (w-32)/SPATIAL_MODES;
-  return (struct ControlRect){12+mode*(width+4),LIST_Y+27,width,32};
+  return control_segment(mode_bar(w),mode,SPATIAL_MODES);
 }
 static size_t entries(void) { return snapshot.reply ? snapshot.count[direction]+1 : 0; }
 static struct ListView list(int w,int h) {
   const int y = LIST_Y+(spatial_visible() ? 66 : 0);
-  return list_view((struct ControlRect){12,y,w-40,h-y-36},ROW_H);
+  int available=h-y-36;
+  int height=available>=3*52 ? 52 : ROW_H;
+  return list_view((struct ControlRect){12,y,w-40,available},height);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView view = list(w,h);
@@ -249,11 +258,7 @@ static struct Device device_at(size_t row) {
 }
 
 void audio_devices_draw(int w,int h) {
-  for (enum Direction d = OUTPUT; d < DIRECTIONS; ++d) {
-    struct ControlRect button = tab(d,w);
-    control_row(button.x,button.y,button.w,button.h,d == direction);
-    row_label(button.x,button.y,button.w,button.h,tr(titles[d]),INK,1,true);
-  }
+  control_segments(direction_bar(w),titles,DIRECTIONS,direction);
   struct ControlRect reload = refresh_button(w);
   control_icon_action(spatial_button(w),IC_WAVEFORM,T_audio_spatial_lab,false);
   bool busy = query.child > 0;
@@ -266,30 +271,35 @@ void audio_devices_draw(int w,int h) {
   if (spatial_visible()) {
     unsigned title = snapshot.spatial == SPATIAL_OFF ? T_audio_spatial_modes : T_audio_spatial_default;
     row_label(12,LIST_Y,w-24,25,tr(title),DIM,1,false);
-    for (enum SpatialMode mode = SPATIAL_OFF; mode < SPATIAL_MODES; ++mode) {
-      struct ControlRect button = spatial_option(mode,w);
-      control_row(button.x,button.y,button.w,button.h,mode == snapshot.spatial);
-      row_label(button.x,button.y,button.w,button.h,tr(spatial_titles[mode]),INK,1,true);
-    }
+    control_segments(mode_bar(w),spatial_titles,SPATIAL_MODES,snapshot.spatial);
   }
   bool disconnected = strcmp(snapshot.preferred[direction],"auto") && !snapshot.connected[direction];
   const char *active = disconnected ? "auto" : snapshot.preferred[direction];
   struct ListView view = list(w,h);
+  if (view.rows!=last_rows && view.rows>0) {
+    last_rows=view.rows;
+    if (cursor<top) top=cursor;
+    else if (cursor>=top+(size_t)view.rows) top=cursor-(size_t)view.rows+1;
+  }
+  top = scroll_step(top,scroll_last(entries(),view.rows),0);
   struct ScrollBar track = bar(w,h);
-  top = scroll_step(top,track.last,0);
   for (int i = 0; i < view.rows && top+(size_t)i < entries(); ++i) {
     size_t slot = top+(size_t)i;
     struct ControlRect row = list_view_row(view,i);
     struct Device device = device_at(slot);
     list_view_row_draw(row,slot == cursor,i%2 != 0);
-    int right = row.x+row.w-36;
-    if (slot) {
-      int width = text_width(device.id)+16;
-      row_label(right-width,row.y,width,row.h,device.id,DIM,1,false);
-      right -= width;
+    int mid=row.y+row.h/2;
+    bool checked=!strcmp(active,device.id);
+    linux_icon(direction==INPUT ? IC_MIC : IC_VOLUME,row.x+10,mid-10,20,checked ? ACCENT : DIM,direction==OUTPUT ? 50 : 0);
+    int width=row.w-74;
+    if (width>0 && slot) {
+      int line=row.h>=50 ? 22 : 18;
+      control_fit_caption((struct ControlRect){row.x+38,mid-line,width,line},device.name,INK,15,false);
+      row_label_pixels(row.x+38,mid,width,line,device.id,DIM,12,false);
+    } else if (width>0) {
+      control_fit_caption((struct ControlRect){row.x+38,row.y,width,row.h},device.name,INK,linux_font_pixels(15),false);
     }
-    row_label(row.x+10,row.y,right-row.x-14,row.h,device.name,INK,1,false);
-    if (!strcmp(active,device.id))
+    if (checked)
       linux_icon(IC_CHECK,row.x+row.w-27,row.y+(row.h-18)/2,18,ACCENT,0);
   }
   scroll_bar_draw(track,&scrollbar);
@@ -303,6 +313,7 @@ void audio_devices_draw(int w,int h) {
 static void select_direction(enum Direction value) {
   if (direction == value) return;
   direction = value;
+  last_rows = 0;
   top = cursor = 0;
   if (snapshot.reply) {
     for (size_t i = 1; i < entries(); ++i) {

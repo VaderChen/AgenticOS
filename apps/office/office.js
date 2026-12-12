@@ -485,6 +485,7 @@ function historyButtons() {
   $("redo").disabled = busy || !view || draft || (undoneDraft === null && !editHistory.canRedo);
 }
 function showInputState() {
+  if (visiblePage && editor.value !== baseline) showPreview(null);
   syncDraft();
   formatButtons();
   editor.setCustomValidity("");
@@ -493,7 +494,16 @@ function showInputState() {
   historyButtons();
   status(dirty() ? t[27] : "");
 }
+const previewAction = document.createElement("button");
+previewAction.className = "primary";
+previewAction.textContent = t[17];
+previewAction.style.cssText = "display:block;margin:2em auto";
+previewAction.onclick = () => $("preview").click();
+$("preview-panel").append(previewAction);
 function enable() {
+  $("page-number").parentElement.hidden = !visiblePage;
+  previewAction.hidden = !view || !!visiblePage;
+  previewAction.disabled = busy;
   const selected = view?.blocks[Number(block.value)];
   const format = view?.format || editorFormat;
   for (const [id,kind] of [["append-paragraph","docx"],["append-slide","pptx"]]) {
@@ -547,10 +557,16 @@ function refresh(next, selectedId = null) {
 }
 function showPreview(preview) {
   visiblePage = preview;
+  $("page-number").parentElement.hidden = !preview;
+  previewAction.hidden = !view || !!preview;
   const image = $("image");
   $("paper").hidden = !preview;
   $("page-number").textContent = preview ? `${preview.page} / ${preview.pages}` : "";
-  if (!preview) { image.removeAttribute("src"); return; }
+  if (!preview) {
+    $("prev-page").disabled = $("next-page").disabled = true;
+    image.removeAttribute("src");
+    return;
+  }
   image.width = preview.width;
   image.height = preview.height;
   image.alt = `${t[29]} ${preview.page}`;

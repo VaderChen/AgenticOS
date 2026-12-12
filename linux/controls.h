@@ -88,6 +88,29 @@ static inline void control_card(int x, int y, int w, int h) {
   rounded(x+1,y+1,w-2,h-2,radius-1,PAPER);
   if (h > 3) control_panel_rim(x,y,w,radius);
 }
+/* 同一排的分段按鈕共用軌道，繪圖與點擊使用相同的區段邊界。 */
+static inline struct ControlRect control_segment(struct ControlRect bar,int index,int count) {
+  if (count<=0 || index<0 || index>=count || bar.w<count) return (struct ControlRect){0};
+  int start=bar.w*index/count;
+  return (struct ControlRect){bar.x+start,bar.y,bar.w*(index+1)/count-start,bar.h};
+}
+static inline void control_fit_caption(struct ControlRect r,const char *text,unsigned ink,int pixels,bool center) {
+  if (r.w<=0 || r.h<=0) return;
+  while (pixels>12 && text_width_pixels(text,pixels)>r.w) --pixels;
+  row_label_pixels(r.x,r.y,r.w,r.h,text,ink,pixels,center);
+}
+static inline void control_segments(struct ControlRect bar,const unsigned *titles,int count,int selected) {
+  if (count<=0 || bar.w<count*10 || bar.h<12) return;
+  rounded(bar.x,bar.y,bar.w,bar.h,bar.h/2,LINE);
+  rounded(bar.x+1,bar.y+1,bar.w-2,bar.h-2,bar.h/2-1,ROW_SURFACE);
+  for (int i=0;i<count;++i) {
+    struct ControlRect r=control_segment(bar,i,count);
+    if (i==selected) rounded(r.x+2,r.y+2,r.w-4,r.h-4,r.h/2-2,ACCENT);
+    r.x+=5;
+    r.w-=10;
+    control_fit_caption(r,tr(titles[i]),i==selected ? ON_ACCENT : INK,linux_font_pixels(15),true);
+  }
+}
 static inline void control_switch_row(struct ControlRect box,const char *title,bool on,bool focused) {
   int switch_x = box.w-10-CONTROL_SWITCH_WIDTH;
   control_card(box.x,box.y,box.w,box.h);
