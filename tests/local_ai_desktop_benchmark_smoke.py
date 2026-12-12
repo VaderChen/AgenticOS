@@ -5,6 +5,7 @@ import runpy
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +58,14 @@ class DesktopBenchmark(unittest.TestCase):
         row = bench["read_stream"](stream, time.monotonic(), 0)
         self.assertTrue(row["ok"] and row["reasoning"])
         self.assertNotIn("hidden", str(row))
+        with patch("time.monotonic", side_effect=[10, 10.25, 10.5, 11]):
+            timed = bench["read_stream"]([stream[0], *stream], 10, 0)
+        timed.update(profile="run-base", mode="medium", request="sample")
+        self.assertEqual(bench["phase_row"]("amd", timed)[5:], [0, .25, .25, .5, 1])
+        with self.assertRaises(ValueError):
+            bench["phase_row"]("amd", dict(timed, last_thought=2))
+        silent = dict(timed, begin_thought=None, last_thought=None, first=None)
+        self.assertEqual(bench["phase_row"]("amd", silent)[5:], ["", "", "", "", 1])
         for bad in (stream[1:], stream[:-1], stream[:1] + stream[2:]):
             with self.assertRaises(ValueError):
                 bench["read_stream"](bad, time.monotonic(), 0)

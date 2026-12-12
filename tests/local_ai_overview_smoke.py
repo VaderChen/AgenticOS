@@ -14,8 +14,10 @@ summarize = MODULE["summarize"]
 class Overview(unittest.TestCase):
     def test_rebuild(self):
         with (DATA / "matched-overview.csv").open(encoding="utf-8-sig") as source:
-            self.assertEqual(list(csv.reader(source)), [MODULE["HEADER"], *summarize(DATA)])
+            self.assertEqual(list(csv.reader(source)), [MODULE["HEADER"], *[list(map(str, r)) for r in summarize(DATA)]])
         rows = list(summarize(DATA))
+        self.assertFalse(any(r[3] == "qfour" and r[4].startswith("gfxvalue") for r in rows))
+        self.assertTrue(any(r[3:5] == ["nrepeat", "fp16"] for r in rows))
         for gpu in MODULE["DEVICES"].values():
             samples = [r for r in rows if r[0] == gpu]
             self.assertEqual(sum(r[3] == "首張" for r in samples), 6)
@@ -25,6 +27,7 @@ class Overview(unittest.TestCase):
 
     def test_reject_invalid_inputs(self):
         for filename, change in [
+            ("matched-phases.csv", lambda rows: rows[8].update(思考模式="off")),
             ("matched-engine-summary.csv", lambda rows: rows[0].update(基本檢查通過="4")),
             ("matched-mix-summary.csv", lambda rows: rows[0].update(生成token每秒="nan")),
             ("matched-icache-summary.csv", lambda rows: rows.append(rows[0])),

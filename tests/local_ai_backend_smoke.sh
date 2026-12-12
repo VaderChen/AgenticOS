@@ -345,6 +345,15 @@ grep '^CPU ' "$TEST_LOG" | grep -q -- '--cache-ram 128'
 if grep '^CPU .*--spec-type' "$TEST_LOG"; then exit 1; fi
 expect_sequence 'VULKAN CPU'
 test "$(cat "$TEST_LOG.queue")" = 1
+TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo TEST_CONTEXT=16384 AGENTICOS_VULKAN_KV=value-q8 TEST_VULKAN_EXIT=1 "$fixture/server"
+grep '^VULKAN ' "$TEST_LOG" | grep -q -- '--flash-attn on --cache-type-k f16 --cache-type-v q8_0'
+if grep -q '^CPU .*--cache-type-v' "$TEST_LOG"; then exit 1; fi
+expect_sequence 'VULKAN CPU'
+for opt in LLAMA_ARG_FLASH_ATTN=off LLAMA_ARG_CACHE_TYPE_V=f16 LLAMA_ARG_CACHE_TYPE_K=q8_0 AGENTICOS_VULKAN_QUEUE=engine LLAMA_ARG_CTX_SIZE=526336; do
+    env TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo TEST_CONTEXT=16384 AGENTICOS_VULKAN_KV=value-q8 "$opt" "$fixture/server"
+    if grep -q -- '--cache-type-k f16 --cache-type-v q8_0' "$TEST_LOG"; then exit 1; fi
+    expect_sequence VULKAN
+done
 for opt in AGENTICOS_VULKAN_QUEUE=engine LLAMA_ARG_UBATCH=1024 LLAMA_ARG_BATCH=512 LLAMA_ARG_CTX_SIZE=526336 LLAMA_ARG_SPEC_TYPE=none LLAMA_ARG_SPEC_DRAFT_N_MAX=3; do
     env TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$opt" "$fixture/server"
     test "$(cat "$TEST_LOG.queue")" = unset

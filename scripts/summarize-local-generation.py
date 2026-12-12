@@ -3,6 +3,7 @@
 import argparse
 import csv
 import math
+from statistics import median
 from pathlib import Path
 import sys
 
@@ -45,6 +46,31 @@ def measurements(root, device, model):
                 yield path.name, candidate["設定"], unique(data, 輪次=run, 設定="base"), candidate
 
 
+def phase_rows(root, device):
+    source = "matched-phases-summary.csv"
+    samples = read(root / "matched-phases.csv")
+    summaries = read(root / source)
+    for group in summaries:
+        label = group["設定"]
+        if group["平台"] != device or label.endswith("-base") or group["有效性"] != "有效":
+            continue
+        run, model, variant = label.split("-")
+        name, effort = MODELS[model]
+        unique(summaries, 平台=device, 設定=label)
+        rows = [unique(samples, 平台=device, 設定=label, 題號=str(i)) for i in range(7)]
+        if any(r["基本通過"] != "True" or r["思考模式"] != effort for r in rows):
+            raise ValueError(f"{label} 基本檢查或思考模式不符")
+        scored = rows[1:6]
+        for r in scored:
+            if not 0 <= float(r["首段思考秒數"]) <= float(r["末段思考秒數"]) <= float(r["整題秒數"]):
+                raise ValueError(f"{label} 思考串流計時不完整")
+        yield [DEVICES[device], name, effort, run, variant, "tokens/秒",
+               round(median(float(r["基準生成token每秒"]) for r in scored), 4),
+               group["生成token每秒"], group["生成增益百分比"],
+               round(median(float(r["基準整題秒數"]) for r in scored), 4),
+               group["整題秒數"], group["整題速度增益百分比"], source]
+
+
 def text_rows(root, device):
     for model, (name, effort) in MODELS.items():
         for source, profile, base, sample in measurements(root, device, model):
@@ -54,6 +80,7 @@ def text_rows(root, device):
             yield [DEVICES[device], name, effort, sample.get("輪次", "跨引擎"), profile, "tokens/秒",
                    base["生成token每秒"], sample["生成token每秒"], sample["生成增益百分比"],
                    base["整題秒數"], sample["整題秒數"], sample["整題速度增益百分比"], source]
+    yield from phase_rows(root, device)
 
 
 def image_rows(root, device):

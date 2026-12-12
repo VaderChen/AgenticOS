@@ -10,7 +10,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "linux/installer/local-ai-strata-
 
 
 class StrataProfile(unittest.TestCase):
-    def configure(self, backend, settings, ink=False):
+    def configure(self, backend, settings, ink=False, context=65536):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = root / "model.py"
@@ -31,7 +31,8 @@ class StrataProfile(unittest.TestCase):
                 self.assertTrue(set(settings) <= allowed)
                 return settings
 
-            with patch.dict(configure.__globals__, station_settings=station, selected=lambda _: None), \
+            with patch.dict("os.environ", AGENTICOS_STRATA_CONTEXT=str(context)), \
+                    patch.dict(configure.__globals__, station_settings=station, selected=lambda _: None), \
                     patch.object(Path, "write_text", capture):
                 configure(str(root / "model-00001-of-00002.gguf"), "Qwen4", backend.upper() + "0")
             return config if ink else config["args"]
@@ -42,6 +43,17 @@ class StrataProfile(unittest.TestCase):
         for value in (-1, "0", False, None):
             with self.assertRaises(SystemExit):
                 self.configure("cuda", {"reasoning_budget_tokens": value}, True)
+
+    def test_short_context_isolation(self):
+        settings = {"kv": "q4_0", "short_context": {"kv": "fp16", "reasoning_budget_tokens": 0}}
+        for size in (4096, 8192, 16384, 524288):
+            profile = self.configure("cuda", settings, True, size)
+            args = profile["args"]
+            self.assertEqual(args[args.index("--kv") + 1], "fp16" if size == 8192 else "q4_0")
+            self.assertEqual(profile.get("reasoning_budget_tokens"), None if size == 8192 else 256)
+        for invalid in (True, {"kv": "bad"}, {"chunk": 8}, {"reasoning_budget_tokens": False}):
+            with self.assertRaises(SystemExit):
+                self.configure("cuda", {"short_context": invalid}, True)
 
     def test_default_and_override(self):
         for backend, options, expected in [("hip", {}, "512"), ("cuda", {}, "512"), ("cuda", {"prompt_cache_root": 0}, "0"),

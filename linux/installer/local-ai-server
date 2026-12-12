@@ -135,6 +135,13 @@ run_accelerated() {
                [ "${AGENTICOS_VULKAN_QUEUE:-auto}" = auto ] &&
                [ -z "${GGML_VK_ALLOW_GRAPHICS_QUEUE+x}" ]; then
                 set -- env GGML_VK_ALLOW_GRAPHICS_QUEUE=1 "$@"
+                # 只對已測的問答視窗提供混合精度，保留手動快取與長視窗配置。
+                if [ "${AGENTICOS_VULKAN_KV:-engine}" = value-q8 ] &&
+                   [ "$model_id" = qwen4-35b-a3b ] && [ "$requested" = 16384 ] &&
+                   [ "${LLAMA_ARG_FLASH_ATTN:-on}" = on ] &&
+                   [ -z "${LLAMA_ARG_CACHE_TYPE_K:-}${LLAMA_ARG_CACHE_TYPE_V:-}" ]; then
+                    set -- "$@" --flash-attn on --cache-type-k f16 --cache-type-v q8_0
+                fi
             fi
             break
         done <<'PROFILES'

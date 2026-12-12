@@ -43,6 +43,7 @@ def check(index, text, output):
 
 def read_stream(stream, start, index):
     text, first, reasoning, timing = "", None, False, {}
+    begin_thought = last_thought = None
     result = None
     for line in stream:
         if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
@@ -50,6 +51,9 @@ def read_stream(stream, start, index):
         event = json.loads(line[5:])
         kind = event.get("type", "")
         if "reasoning" in kind and kind.endswith(".delta") and event.get("delta"):
+            last_thought = time.monotonic() - start
+            if begin_thought is None:
+                begin_thought = last_thought
             reasoning = True
         if kind == "response.output_text.delta" and event.get("delta"):
             if first is None:
@@ -67,8 +71,24 @@ def read_stream(stream, start, index):
     if index != 6 and (not reasoning or not text.strip()):
         raise ValueError(f"第 {index} 題未觀察到思考或可見文字")
     return dict(case=index, reasoning=reasoning, timings=timing, first=first, elapsed=elapsed,
+                begin_thought=begin_thought, last_thought=last_thought,
                 visible=len(text), answer_hash=digest(text), ok=check(index, text, result.get("output", [])),
                 finish="completed")
+
+
+PHASE_HEADER = "平台 設定 題號 思考模式 請求SHA256 首段思考秒數 末段思考秒數 思考串流跨度秒數 首字秒數 整題秒數".split()
+
+
+def phase_row(platform, row):
+    """記錄用戶端收到各段訊息的時間，不保留思考文字。"""
+    begin, last, first, elapsed = (row[key] for key in ("begin_thought", "last_thought", "first", "elapsed"))
+    if (begin is None) != (last is None) or (begin is not None and not 0 <= begin <= last <= elapsed):
+        raise ValueError("思考串流計時異常")
+    if first is not None and not 0 <= first <= elapsed:
+        raise ValueError("首字計時異常")
+    span = last - begin if begin is not None else None
+    return [platform, row["profile"], row["case"], row["mode"], row["request"],
+            *("" if t is None else round(t, 6) for t in (begin, last, span, first, elapsed))]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -167,11 +187,14 @@ if __name__ == "__main__":
     parser.add_argument("--draft", action="store_true", help="要求實際出現草稿計數")
     parser.add_argument("--baseline", type=Path, help="同一輪的基準 CSV，核對設定後合併輸出")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--phase-output", type=Path, help="另存串流計時，含暖機與工具檢查")
     args = parser.parse_args()
     if "-" not in args.profile or not all(x.strip() for x in args.profile.rsplit("-", 1)):
         parser.error("請指定輪次與設定名稱，例如 trial-base")
     if args.output.exists():
         parser.error("輸出檔已存在")
+    if args.phase_output and (args.phase_output.exists() or args.phase_output.resolve() == args.output.resolve()):
+        parser.error("串流計時必須使用另一個新檔案")
     baseline = load_baseline(args.baseline, args.platform, args.profile) if args.baseline else []
     records = list(measure(args))
     if not records[0]["ok"] or not records[-1]["ok"]:
@@ -179,7 +202,11 @@ if __name__ == "__main__":
     samples = pair_rows(baseline, [csv_row(args.platform, r, args.draft) for r in records[1:6]])
     if args.draft and not any(r["timings"].get("draft_n", 0) for r in records[1:6]):
         parser.error("未觀察到草稿")
+    phases = [phase_row(args.platform, r) for r in records] if args.phase_output else []
     with args.output.open("x", encoding="utf-8-sig", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(HEADER)
         writer.writerows(samples)
+    if args.phase_output:
+        with args.phase_output.open("x", encoding="utf-8-sig", newline="") as out:
+            csv.writer(out, lineterminator="\n").writerows([PHASE_HEADER, *phases])

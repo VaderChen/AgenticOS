@@ -53,15 +53,23 @@ def station_settings(allowed):
     return values
 
 
-def inkling_settings():
+def inkling_settings(context):
     allowed = {"chunk", "vram_reserve_mib"}
     if polystrata.is_dir() or backend == "hip":
         allowed.add("kv")
     elif backend == "cuda":
         allowed.update({"vram_experts_gb", "kv_offload"})
     if polystrata.is_dir():
-        allowed.add("reasoning_budget_tokens")
+        allowed.update({"reasoning_budget_tokens", "short_context"})
     values = station_settings(allowed)
+    # 短視窗的問答設定不套用到長文件，避免擴大長視窗顯存需求。
+    short = values.get("short_context", {})
+    if not isinstance(short, dict) or short.keys() - {"kv", "reasoning_budget_tokens"}:
+        sys.exit("Inkling 短視窗設定格式有誤")
+    if "kv" in short and short["kv"] not in ("fp16", "q8_0", "q4_0"):
+        sys.exit("Inkling 短視窗快取精度有誤")
+    if type(short.get("reasoning_budget_tokens", 0)) is not int or short.get("reasoning_budget_tokens", 0) < 0:
+        sys.exit("Inkling 短視窗思考預算必須為非負整數")
     budget = values.get("reasoning_budget_tokens", 256)
     if type(budget) is not int or budget < 0:
         sys.exit("Inkling 的思考預算必須為非負整數")
@@ -77,7 +85,7 @@ def inkling_settings():
     formats = ("fp16", "q8_0", "q4_0") if polystrata.is_dir() else ("fp16", "fp8")
     if "kv" in values and values["kv"] not in formats:
         sys.exit("Strata 的 KV 快取格式不適用於目前引擎")
-    return values
+    return {**values, **short} if context == 8192 else values
 
 
 def selected(name):
@@ -111,7 +119,7 @@ def configure(model, alias, device):
     config = {"exe": str(base / "run"), "cwd": str(Path.cwd()), "backend": backend,
               "context": context, "max_context": context, "parallel": 1, "drafting": "off",
               "vision": False}
-    settings = inkling_settings() if inkling else {}
+    settings = inkling_settings(context) if inkling else {}
     if polystrata.is_dir():
         args = ["--model", model, "--max-context", str(context), "--threads", "8",
                 "--vram-pool", "--vram-reserve-mib", str(settings.get("vram_reserve_mib", 896)),
