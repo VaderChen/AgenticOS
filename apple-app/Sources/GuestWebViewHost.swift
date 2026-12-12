@@ -190,7 +190,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         source.activate()
         send(WEB_READY, UInt32(WEB_DIRECT_LOAD | WEB_KEY_CONTROL_SUPPORT | WEB_EDITOR_SUPPORT |
                               WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_RAW_DELTA_SUPPORT |
-                              WEB_RAW_SPANS_SUPPORT | WEB_THEME_SUPPORT))
+                              WEB_RAW_SPANS_SUPPORT | WEB_THEME_SUPPORT | WEB_NATIVE_SIZE_SUPPORT))
     }
 
     func close() {
@@ -634,6 +634,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             guard let context else { return false }
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             context.fill(bounds)
+            context.interpolationQuality = .high
             context.draw(image, in: bounds)
             return true
         }
@@ -843,7 +844,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         let activePointer;
         globalThis.agenticosPointerEvent = (kind, x, y) => {
             const hit = document.elementFromPoint(x, y);
-            if (!hit) return;
+            if (!hit && !(kind === \(WEB_EDITOR_POINTER_UP) && activePointer)) return;
             const options = {clientX:x, clientY:y, bubbles:true, cancelable:true, pointerId:1, pointerType:'mouse', isPrimary:true};
             const location = () => document.caretRangeFromPoint(x, y);
             if (kind === \(WEB_EDITOR_WHEEL_UP) || kind === \(WEB_EDITOR_WHEEL_DOWN)) {

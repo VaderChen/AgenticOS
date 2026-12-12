@@ -476,7 +476,7 @@ class LinuxProcess:
         self.unix_pending = parent.unix_pending if parent else [0]
         self.seqpacket_budget = parent.seqpacket_budget if parent else PacketBudget()
         self.network = LinuxNetwork(self, File)
-        self.audio = parent.audio if parent else SoundCard(Path(__file__).resolve().parent)
+        self.audio = parent.audio if parent else SoundCard(Path(__file__).resolve().parent, self.profile)
         self.terminals = parent.terminals if parent else TerminalTable(File)
         self.tty_context = replace(parent.terminal_context) if parent else TerminalContext(pid, pid)
         self.pending_signals = set()
@@ -3112,6 +3112,22 @@ class LinuxProcess:
         environment, _ = self.exec_strings(env, bytes_left)
         if path == "/proc/self/exe" and self.executable_path:
             path = self.executable_path
+        if (path == "/usr/local/bin/agenticos-monitor" and self.ppid == LEADER_PID
+                and self.executable_path == "/opt/agenticos/agenticos-desktop"
+                and not self.sealed_root and not self.browser_session
+                and arguments[1:2] == ["audio-devices"] and arguments[-1] == "--ui"
+                and (len(arguments) == 3 or (len(arguments) == 6 and arguments[2] == "set"
+                     and arguments[3] in ("input", "output")))):
+            endpoint = self.descriptor(1)
+            if not isinstance(endpoint.device, SocketState) or (endpoint.device.family, endpoint.device.kind) != (1, 1):
+                return -errno.ENOTSOCK
+            try:
+                config = self.host_path("/etc/alsa/conf.d/99-agenticos-spatial.conf")
+                reply = self.audio.routes.reply(arguments[3:-1], config)
+                if reply is not None:
+                    return self.exit_group(0 if os.write(endpoint.host, reply) == len(reply) else 1)
+            except OSError:
+                return self.exit_group(1)
         if (path == "/usr/local/libexec/agenticos-chrome" and self.ppid == LEADER_PID
                 and self.executable_path == "/opt/agenticos/agenticos-desktop"
                 and not self.thread.vfork_parent and not self.sealed_root and not self.browser_session):

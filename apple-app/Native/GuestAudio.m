@@ -132,6 +132,48 @@ void aos_audio_request_input(void) {
         }];
 }
 
+// 只列出有對應串流的端點。AudioObjectID 會隨插拔改變，偏好一律使用 UID。
+bool aos_audio_routes(char *buffer, unsigned capacity) {
+#if TARGET_OS_OSX
+    @autoreleasepool {
+        AudioObjectPropertyAddress prop = {kAudioHardwarePropertyDevices,
+            kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 bytes = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &prop, 0, NULL, &bytes)) return false;
+        NSMutableData *storage = [NSMutableData dataWithLength:bytes];
+        AudioDeviceID *devices = storage.mutableBytes;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &prop, 0, NULL, &bytes, devices)) return false;
+        NSMutableArray *rows = [NSMutableArray array];
+        for (unsigned i = 0; i < bytes / sizeof(AudioDeviceID); ++i) {
+            AudioDeviceID device = devices[i];
+            prop.mScope = kAudioObjectPropertyScopeGlobal;
+            prop.mSelector = kAudioDevicePropertyDeviceUID;
+            CFStringRef uid = NULL, name = NULL;
+            UInt32 size = sizeof(uid);
+            if (AudioObjectGetPropertyData(device, &prop, 0, NULL, &size, &uid) || !uid) continue;
+            NSString *key = CFBridgingRelease(uid);
+            prop.mSelector = kAudioObjectPropertyName;
+            size = sizeof(name);
+            if (AudioObjectGetPropertyData(device, &prop, 0, NULL, &size, &name) || !name) continue;
+            NSString *label = CFBridgingRelease(name);
+            prop.mSelector = kAudioDevicePropertyStreams;
+            for (int input = 0; input <= 1; ++input) {
+                prop.mScope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
+                if (!AudioObjectGetPropertyDataSize(device, &prop, 0, NULL, &size) && size)
+                    [rows addObject:@[input ? @"input" : @"output", key, label]];
+            }
+        }
+        NSData *json = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
+        if (!json || json.length >= capacity) return false;
+        memcpy(buffer, json.bytes, json.length);
+        buffer[json.length] = 0;
+        return true;
+    }
+#else
+    return false;
+#endif
+}
+
 bool aos_audio_device_name(bool capture, char *name, unsigned size) {
     if (!size) return false;
     @autoreleasepool {
@@ -168,7 +210,7 @@ int aos_audio_set_volume(GuestAudio *audio, unsigned percent) {
 }
 
 GuestAudio *aos_audio_open(unsigned rate, unsigned channels, unsigned period, unsigned capacity,
-                           int wake, bool capture, void *ring) {
+                           int wake, bool capture, void *ring, const char *route) {
     if (rate < 8000 || rate > 96000 || channels < 1 || channels > 2 ||
         period < 64 || period > capacity || capacity > 131072) return NULL;
     GuestAudio *audio = calloc(1, sizeof(*audio));
@@ -196,6 +238,14 @@ GuestAudio *aos_audio_open(unsigned rate, unsigned channels, unsigned period, un
     };
     OSStatus result = capture ? AudioQueueNewInput(&format, queue_input, audio, NULL, NULL, 0, &audio->queue)
                               : AudioQueueNewOutput(&format, queue_output, audio, NULL, NULL, 0, &audio->queue);
+#if TARGET_OS_OSX
+    if (!result && route && *route) {
+        CFStringRef uid = CFStringCreateWithCString(NULL, route, kCFStringEncodingUTF8);
+        result = uid ? AudioQueueSetProperty(audio->queue, kAudioQueueProperty_CurrentDevice,
+                                             &uid, sizeof uid) : -1;
+        if (uid) CFRelease(uid);
+    }
+#endif
     if (!audio->ring || result ||
         AudioQueueAddPropertyListener(audio->queue, kAudioQueueProperty_IsRunning, queue_state, audio)) {
         aos_audio_close(audio);

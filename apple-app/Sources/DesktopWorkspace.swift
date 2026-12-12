@@ -1,6 +1,109 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
 #if os(macOS)
 import AppKit
+import WebKit
+import AVKit
+
+// 影音視窗直接使用宿主的播放表面，與桌面編輯器的腳本橋接及網頁資料分開。
+@MainActor
+final class DesktopMediaWindows: NSObject, WKNavigationDelegate, NSWindowDelegate {
+    private var streaming: NSWindow?
+    private var player: NSWindow?
+    private var chooser: NSOpenPanel?
+    private var file: URL?
+
+    private func window(_ title: String, _ content: NSView) -> NSWindow {
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+        panel.title = title
+        panel.isReleasedWhenClosed = false
+        panel.contentView = content
+        panel.delegate = self
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        return panel
+    }
+
+    func openNetflix(profile: UUID) {
+        if let streaming {
+            streaming.makeKeyAndOrderFront(nil)
+            return
+        }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile)
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = self
+        streaming = window("Netflix", web)
+        web.load(URLRequest(url: URL(string: "https://www.netflix.com/")!))
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let frame = action.targetFrame else { decisionHandler(.cancel); return }
+        if !frame.isMainFrame { decisionHandler(.allow); return }
+        let url = action.request.url
+        let host = url?.host?.lowercased() ?? ""
+        decisionHandler(url?.scheme == "https" && (host == "netflix.com" || host.hasSuffix(".netflix.com"))
+                        ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let streaming, (error as NSError).code != NSURLErrorCancelled else { return }
+        let alert = NSAlert(error: error)
+        alert.beginSheetModal(for: streaming)
+    }
+
+    func chooseMedia() {
+        if let chooser { chooser.makeKeyAndOrderFront(nil); return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .audio, .audiovisualContent]
+        panel.canChooseDirectories = false
+        chooser = panel
+        panel.begin { [weak self] result in
+            guard let self, self.chooser === panel else { return }
+            self.chooser = nil
+            if result == .OK, let url = panel.url { self.play(url) }
+        }
+    }
+
+    func play(_ url: URL) {
+        guard url.isFileURL else { return }
+        player?.close()
+        if url.startAccessingSecurityScopedResource() { file = url }
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = true
+        view.player = AVPlayer(url: url)
+        player = window(url.lastPathComponent, view)
+        view.player?.play()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSWindow else { return }
+        if closed === streaming {
+            let web = closed.contentView as? WKWebView
+            web?.navigationDelegate = nil
+            web?.stopLoading()
+            closed.contentView = nil
+            streaming = nil
+        } else if closed === player {
+            let view = closed.contentView as? AVPlayerView
+            view?.player?.pause()
+            view?.player = nil
+            file?.stopAccessingSecurityScopedResource()
+            file = nil
+            player = nil
+        }
+    }
+
+    func closeAll() {
+        chooser?.cancel(nil)
+        chooser = nil
+        streaming?.close()
+        player?.close()
+    }
+}
 #endif
 import Darwin
 import ImageIO
@@ -84,6 +187,9 @@ private actor DesktopEnvironmentList {
 
 @MainActor @Observable
 final class DesktopWorkspaceState {
+    #if os(macOS)
+    @ObservationIgnored private let mediaWindows = DesktopMediaWindows()
+    #endif
     typealias Frame = (UInt8, String)
     private static let historyCapacity = 24
 
@@ -262,6 +368,9 @@ final class DesktopWorkspaceState {
         otaTask = nil
         otaOffer = nil
         otaArchive = nil
+        #if os(macOS)
+        mediaWindows.closeAll()
+        #endif
         linuxDesktop = nil
         current = nil
         ready = false
@@ -514,6 +623,14 @@ final class DesktopWorkspaceState {
 
     private func dispatch(_ type: UInt8, _ text: String, receive: (UInt8, String) -> Void) {
         switch type {
+        #if os(macOS)
+        case 76 where text == "media.netflix" && linuxDesktop != nil:
+            if let current { mediaWindows.openNetflix(profile: current.id) }
+            return
+        case 76 where text == "media.player" && linuxDesktop != nil:
+            mediaWindows.chooseMedia()
+            return
+        #endif
         case 94: ready = true
         case 99: consoleOutput = text
         default: break

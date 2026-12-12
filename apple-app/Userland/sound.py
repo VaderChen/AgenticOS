@@ -2,6 +2,7 @@
 
 import ctypes as c
 import errno
+import json
 import mmap
 import os
 import select
@@ -12,6 +13,7 @@ from weakref import WeakSet
 
 from unicorn import UC_PROT_READ, UC_PROT_WRITE
 
+from audio_routes import AudioRoutes
 from native_memory import borrow_guest_buffers
 from network import SocketWait
 
@@ -119,7 +121,8 @@ class SoundControl:
 
 
 class SoundCard:
-    def __init__(self, modules):
+    def __init__(self, modules, profile=None):
+        self.routes = AudioRoutes(profile or modules, self.enumerate_devices)
         self.driver = None
         app = next((parent for parent in modules.parents if parent.suffix == ".app"), None)
         contents = app / "Contents" if app and (app / "Contents").is_dir() else app
@@ -140,9 +143,10 @@ class SoundCard:
         for method, result, arguments in (
             ("input_authorized", c.c_int, ()),
             ("request_input", None, ()),
+            ("routes", c.c_bool, (ptr, uint)),
             ("device_name", c.c_bool, (c.c_bool, ptr, uint)),
             ("set_volume", c.c_int, (ptr, uint)),
-            ("open", ptr, (uint, uint, uint, uint, c.c_int, c.c_bool, ptr)),
+            ("open", ptr, (uint, uint, uint, uint, c.c_int, c.c_bool, ptr, c.c_char_p)),
             ("start", c.c_int, (ptr,)),
             ("write", uint, (ptr, ptr, uint)),
             ("read", uint, (ptr, ptr, uint)),
@@ -154,6 +158,15 @@ class SoundCard:
             function = getattr(driver, "aos_audio_" + method)
             function.restype, function.argtypes = result, arguments
         self.driver = driver
+
+    def enumerate_devices(self):
+        if not self.library:
+            return None
+        self.connect()
+        buffer = c.create_string_buffer(256 * 1024)
+        if not self.driver.aos_audio_routes(buffer, len(buffer)):
+            return None
+        return json.loads(buffer.value)
 
     def refresh(self):
         now = time.monotonic()
@@ -491,7 +504,7 @@ class PcmStream:
             self.reset(SETUP)
             address = c.addressof(c.c_ubyte.from_buffer(self.ring)) if self.ring is not None else None
             self.native = self.driver.aos_audio_open(self.rate, self.channels, PERIOD, CAPACITY, self.writer,
-                                                      self.capture, address)
+                                                      self.capture, address, self.card.routes.selected(self.capture))
             require(self.native, errno.EIO)
             self.card.apply_volume(self)
             self.state = PREPARED
