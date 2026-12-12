@@ -48,6 +48,42 @@ struct Event {
     category: u8,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalendarQuery {
+    #[serde(rename = "op")]
+    _op: String,
+    from: Option<String>,
+    to: Option<String>,
+    category: Option<u8>,
+    #[serde(default)]
+    text: String,
+}
+
+fn valid_calendar_date(value: &str) -> bool {
+    value.len() == 10 && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+}
+
+fn query_events(events: &mut Vec<Event>, request: &Value) -> Result<()> {
+    let query: CalendarQuery = serde_json::from_value(request.clone())?;
+    for date in query.from.iter().chain(&query.to) {
+        ensure!(valid_calendar_date(date), "查詢日期無效");
+    }
+    if let (Some(from), Some(to)) = (&query.from, &query.to) {
+        ensure!(from <= to, "開始日期不得晚於結束日期");
+    }
+    ensure!(query.category.is_none_or(|id| id < 4), "行程分類無效");
+    let text = query.text.trim().to_lowercase();
+    events.retain(|event| {
+        query.from.as_ref().is_none_or(|from| &event.date >= from)
+            && query.to.as_ref().is_none_or(|to| &event.date <= to)
+            && query.category.is_none_or(|id| event.category == id)
+            && (text.is_empty() || event.title.to_lowercase().contains(&text))
+    });
+    events.sort_by(|a, b| (&a.date, &a.time, &a.title).cmp(&(&b.date, &b.time, &b.title)));
+    Ok(())
+}
+
 fn calendar(dir: &Path, request: &Value) -> Result<Value> {
     let lock = File::options()
         .write(true)
@@ -59,6 +95,7 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
     let mut events: Vec<Event> = load(&path)?;
     match request["op"].as_str() {
         Some("list") => {}
+        Some("query") => query_events(&mut events, request)?,
         Some("save") => {
             let mut event: Event = serde_json::from_value(request["event"].clone())?;
             event.title = event.title.trim().to_owned();
@@ -67,8 +104,7 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
                     && event.title.chars().count() <= 120
                     && !event.title.chars().any(char::is_control)
                     && event.category < 4
-                    && event.date.len() == 10
-                    && NaiveDate::parse_from_str(&event.date, "%Y-%m-%d").is_ok()
+                    && valid_calendar_date(&event.date)
                     && (event.time.is_empty()
                         || (event.time.len() == 5
                             && NaiveTime::parse_from_str(&event.time, "%H:%M").is_ok())),

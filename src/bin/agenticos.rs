@@ -170,7 +170,6 @@ fn launch() -> Result<()> {
             &files::recents::latest_name().unwrap_or_default(),
         ),
         Some("--widget-fx") => return agenticos::daily_workspace::widget_exchange_rate(),
-        Some("--calendar-ui") => return agenticos::daily_workspace::run(false),
         Some("--office") => return agenticos::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), false),
         Some("--office-ui") => return agenticos::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), true),
         Some("--spreadsheet" | "--spreadsheet-ui") => {
@@ -217,6 +216,10 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--calendar" | "--calendar-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供日曆 JSON");
+                return agenticos::daily_workspace::run(false);
+            }
             "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
             "--calculate" => {
                 let options: Vec<_> = args.collect();

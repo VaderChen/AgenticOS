@@ -8,9 +8,12 @@ const words={
 };
 const t=words[lang.split("-")[0]] || words.en;
 document.documentElement.lang=lang;
+const counts={zh:n=>n+" 筆行程",en:n=>n===1?"1 event":n+" events",ja:n=>n+" 件の予定",ko:n=>"일정 "+n+"개"};
+const countLabel=counts[lang.split("-")[0]] || counts.en;
 const colors=["#3373ae","#237c76","#ad544a","#8154a6"];
 const host=window.webkit?.messageHandlers?.documentEditor;
 const fmt=options=>new Intl.DateTimeFormat(lang,options);
+const monthName=fmt({month:"long"}), weekday=fmt({weekday:"narrow"});
 const monthFmt=fmt({year:"numeric",month:"long"}), dayFmt=fmt({weekday:"short",month:"short",day:"numeric"}), weekFmt=fmt({weekday:"short"});
 const today=()=>new Date(new Date().setHours(12,0,0,0));
 let selected=today(), mode=3, events=[], activeId="", busy=false, pendingDelete=false;
@@ -71,10 +74,33 @@ function entries(list,container) {
   if(!list.length){container.append(element("li",t[14],"dim"));return;}
   for(const e of list) {
     const row=element("li"), item=button("",()=>editor(e));
-    item.append(element("small",e.time || t[15]),document.createTextNode(e.title));setTag(item,e.category);row.append(item);container.append(row);
+    item.append(element("small",e.time || t[15]),element("span",e.title,"event-name"));item.title=e.title;setTag(item,e.category);row.append(item);container.append(row);
   }
 }
 function pick(d){selected=d;draw();}
+// 月、年與側欄共用週起點、日期及篩選後的標記。
+function monthRange(start){
+  const days=at(start.getFullYear(),start.getMonth()+1,0).getDate();
+  return {firstVisible:shift(start,-start.getDay()),cells:Math.ceil((start.getDay()+days)/7)*7};
+}
+function calendarDays(container,start,byDate,todayKey,selectedKey,overview){
+  const {firstVisible,cells}=monthRange(start);
+
+  for(let d=0;d<7;d++)container.append(element("span",weekday.format(shift(firstVisible,d)),"dim"));
+  for(let i=0;i<cells;i++){
+    const date=shift(firstVisible,i), id=key(date), outside=date.getMonth()!==start.getMonth();
+    if(overview && outside){container.append(element("span"));continue;}
+    const text=String(date.getDate()), list=byDate.get(id)||[];
+    const item=overview?element("span",text):button(text,()=>pick(date),outside?"outside":"");
+    if(!overview){
+      item.setAttribute("aria-label",dayFmt.format(date)+(list.length?" · "+countLabel(list.length):""));
+      item.setAttribute("aria-pressed",String(id===selectedKey));
+    }
+    if(id===todayKey)item.setAttribute("aria-current","date");
+    if(list.length){item.classList.add("marked");setTag(item,list[0].category);}
+    container.append(item);
+  }
+}
 function draw() {
   const start=first(), todayKey=key(today()), selectedKey=key(selected);
   const byDate=new Map();
@@ -86,14 +112,10 @@ function draw() {
   $("period").textContent=mode===4?String(selected.getFullYear()):mode===1?dayFmt.format(selected):monthFmt.format(start);
   Array.from($("views").children).forEach((b,i)=>b.setAttribute("aria-pressed",String(mode===i+1)));
   $("mini").replaceChildren();$("grid").replaceChildren();$("detail").replaceChildren();
-  const firstVisible=shift(start,-start.getDay());
-  const daysInMonth=at(start.getFullYear(),start.getMonth()+1,0).getDate();
-  const cells=Math.ceil((start.getDay()+daysInMonth)/7)*7;
-  for(let d=0;d<7;d++)$("mini").append(element("span",weekFmt.format(shift(firstVisible,d)),"dim"));
-  for(let i=0;i<cells;i++){
-    const d=shift(firstVisible,i), item=button(String(d.getDate()),()=>pick(d),d.getMonth()===start.getMonth()?"":"outside");
-    item.setAttribute("aria-label",dayFmt.format(d));item.setAttribute("aria-pressed",String(key(d)===selectedKey));$("mini").append(item);
-  }
+  const {firstVisible,cells}=monthRange(start);
+  calendarDays($("mini"),start,byDate,todayKey,selectedKey,false);
+  $("grid").classList.toggle("week",mode===2);
+  $("grid").classList.toggle("month",mode===3);
   $("summary-title").textContent=dayFmt.format(selected);
   entries(byDate.get(selectedKey)||[],$("summary"));
   const gridMode=mode===2 || mode===3;
@@ -106,16 +128,42 @@ function draw() {
       const dateButton=button(String(date.getDate()),()=>{if(id===selectedKey){mode=1;draw();}else pick(date);},
                               id===todayKey?"today":date.getMonth()!==start.getMonth()?"outside":"");
       dateButton.setAttribute("aria-label",dayFmt.format(date));if(id===todayKey)dateButton.setAttribute("aria-current","date");
+      dateButton.setAttribute("aria-pressed",String(id===selectedKey));
+      if(mode===2)dateButton.append(element("span"," "+weekFmt.format(date),"week-label"));
       cell.append(dateButton);
+      if(mode===3 && dayEvents.length){
+        const summary=button("",()=>{mode=1;pick(date);},"day-count");
+        summary.setAttribute("aria-label",dayFmt.format(date)+" · "+countLabel(dayEvents.length));
+        const tags=new Set(dayEvents.map(e=>e.category));
+        for(const tag of tags){const dot=element("span");setTag(dot,tag);summary.append(dot);}
+        summary.append(element("strong",String(dayEvents.length)));
+        cell.append(summary);
+      }
       for(const e of dayEvents.slice(0,mode===2?dayEvents.length:2)){
         const chip=button([e.time,e.title].filter(Boolean).join(" "),()=>editor(e),"event-chip");chip.title=chip.textContent;setTag(chip,e.category);cell.append(chip);
       }
-      if(mode===3 && dayEvents.length>2)cell.append(button("+"+(dayEvents.length-2),()=>{mode=1;pick(date);}));
+      if(mode===3 && dayEvents.length>2){
+        const more=button("+"+(dayEvents.length-2),()=>{mode=1;pick(date);},"more");
+        more.setAttribute("aria-label",dayFmt.format(date)+" · "+countLabel(dayEvents.length));
+        cell.append(more);
+      }
       $("grid").append(cell);
     }
   } else if(mode===4){
     const years=element("div",undefined,"years");
-    for(let i=0;i<12;i++){const d=at(selected.getFullYear(),i,1);years.append(button(fmt({month:"long"}).format(d),()=>{mode=3;pick(d);}));}
+    const totals=Array(12).fill(0);
+    for(const [date,list] of byDate)if(date.startsWith(selected.getFullYear()+"-"))totals[Number(date.slice(5,7))-1]+=list.length;
+    for(let i=0;i<12;i++){
+      const d=at(selected.getFullYear(),i,1), card=button("",()=>{mode=3;pick(d);},"month-card");
+      const total=totals[i];
+      card.setAttribute("aria-label",monthFmt.format(d)+" · "+countLabel(total));
+      const heading=element("strong",monthName.format(d));
+      if(total)heading.append(element("small",String(total)));
+      const days=element("span",undefined,"mini");
+      days.setAttribute("aria-hidden","true");
+      calendarDays(days,d,byDate,todayKey,selectedKey,true);
+      card.append(heading,days);years.append(card);
+    }
     $("detail").append(years);
   } else {
     const dates=mode===1?[selectedKey]:[...byDate.keys()].filter(k=>k.startsWith(selectedKey.slice(0,7)));

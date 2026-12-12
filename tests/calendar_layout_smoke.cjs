@@ -1,0 +1,64 @@
+"use strict";
+// 固定閏年日期，僅代替原生行程資料來源。
+const fs=require("node:fs"), assert=require("node:assert/strict");
+const {webkit,chromium}=require("playwright");
+const read=path=>fs.readFileSync(path,"utf8");
+async function check(browser,locale,engine){
+  const page=await browser.newPage({locale,timezoneId:"UTC",viewport:{width:375,height:700}});
+  const errors=[];
+  page.on("pageerror",err=>errors.push(err.message));
+  await page.clock.setFixedTime(new Date("2028-02-29T12:00:00Z"));
+  await page.setContent(read("apps/calendar/index.html").replace('<script defer src="/app.js"></script>',""));
+  await page.addStyleTag({content:read("linux/webview/controls.css")});
+  await page.evaluate(()=>{
+    const events=Array.from({length:6},(_,i)=>({id:String(i),title:i===0?"Review":"Meeting "+i+" 行程".repeat(20),category:i%4,date:"2028-02-29",time:i?"1"+i+":30":""}));
+    events.push({id:"7",title:"March",category:0,date:"2028-03-01",time:"07:30"});
+    window.webkit={messageHandlers:{documentEditor:{postMessage:async()=>JSON.stringify({events})}}};
+  });
+  await page.addScriptTag({content:read("apps/calendar/calendar.js")});
+  await page.addScriptTag({content:read("linux/webview/controls.js")});
+  const view=i=>page.click("#views button:nth-child("+i+")");
+  const size=async(width)=>page.setViewportSize({width,height:700});
+  async function bounds(label){
+    const overflow=await page.evaluate(()=>[...document.querySelectorAll("html,.cell,.day-count,.mini,.month-card,.agenda button,.controls,.weekdays span")].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+1).map(e=>[e.className,e.scrollWidth,e.clientWidth]));
+    assert.deepEqual(overflow,[],locale+" "+label+" "+JSON.stringify(overflow));
+  }
+  async function shot(name){
+    if(process.env.CALENDAR_SHOTS && locale==="zh-TW" && engine==="webkit")await page.screenshot({path:process.env.CALENDAR_SHOTS+"/"+name+".png"});
+  }
+  for(const w of [320,375,640,651,810,980,1280]){
+    await size(w);await bounds("月 "+w);
+    const day=page.locator(".cell.selected");
+    const compact=await day.locator(".day-count").isVisible();
+    assert.equal(compact,w<=375 || (w>650&&w<=810));
+    assert.equal(await day.locator(compact?".day-count":".more").innerText(),compact?"6":"+4");
+    if(w===375||w===980)await shot("month"+w);
+    await day.locator(compact?".day-count":".more").click();
+    assert.equal(await page.locator("#detail li").count(),6);
+    await bounds("日 "+w);
+    await view(2);await bounds("週 "+w);
+    assert.equal(await page.locator(".week .event-chip").count(),7);
+    if(w===375)await shot("week");
+    await view(4);await bounds("年 "+w);
+    assert.equal(await page.locator(".month-card").count(),12);
+    assert.equal(await page.locator(".month-card .marked").count(),2);
+    if(w===980)await shot("year");
+    await page.click(".month-card:nth-child(2)");await page.click("#today");
+  }
+  await page.fill("#search","Review");
+  assert.equal(await page.locator(".cell .event-chip").count(),1);
+  await page.click(".cell .event-chip");
+  assert.equal(await page.inputValue("#name"),"Review");
+  await page.click("#cancel");
+  await view(4);assert.equal(await page.locator(".month-card .marked").count(),1);
+  await page.locator("#filters input").first().uncheck();
+  assert.equal(await page.locator(".month-card .marked").count(),0);
+  assert.deepEqual(errors,[]);await page.close();console.log(engine,locale,"通過");
+}
+(async()=>{
+  for(const [engine,type] of Object.entries({webkit,chromium})){
+    const browser=await type.launch();
+    try{for(const locale of ["zh-TW","en","ja","ko"])await check(browser,locale,engine);}
+    finally{await browser.close();}
+  }
+})().catch(e=>{console.error(e);process.exitCode=1});
