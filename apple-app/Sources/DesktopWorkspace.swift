@@ -3,6 +3,7 @@
 import AppKit
 import WebKit
 import AVKit
+import AVFoundation
 
 import Accelerate
 import MediaToolbox
@@ -43,6 +44,8 @@ private final class MusicSpectrum: NSView {
 
     func setup(source: URL, in view: AVPlayerView) {
         mode = (UserDefaults.standard.object(forKey:preference) as? Int).flatMap { (0...3).contains($0) ? $0 : nil } ?? 3
+        modes.appearance = NSAppearance(named:.darkAqua)
+        modes.segmentStyle = .rounded
         modes.selectedSegment = mode
         modes.sizeToFit()
         modes.frame.origin = NSPoint(x:(view.bounds.width-modes.frame.width)/2,y:view.bounds.height-40)
@@ -114,34 +117,48 @@ private final class MusicSpectrum: NSView {
 // 僅處理已通過掛載與檔案類型檢查的本機檔案。每次開啟都有獨立的暫存目錄。
 @MainActor
 private final class MediaConversion {
+    enum Failure: Error { case unsupportedVideo }
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var process: Process?
     func cancel() {
         if let process, process.isRunning { process.terminate() }
         try? FileManager.default.removeItem(at:directory)
     }
+    static func music(_ source: URL) -> Bool {
+        ["flac","mp3","m4a","aac","alac","aif","aiff","wav"].contains(source.pathExtension.lowercased())
+    }
     func prepare(_ source: URL) async throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-        if source.pathExtension.lowercased() == "flac" {
-            // 先從掛載點完整讀取，再交給 AVPlayer，播放過程不再依賴外接磁碟。
-            let copy = directory.appendingPathComponent("track.flac")
+        if Self.music(source) {
+            // 分段預解碼，讓外接磁碟與壓縮音軌解碼離開即時播放路徑。
+            let copy = directory.appendingPathComponent("track.caf")
             let worker = Task.detached(priority:.userInitiated) {
-                let input = try FileHandle(forReadingFrom:source)
-                defer { try? input.close() }
-                let size = try input.seekToEnd()
-                try input.seek(toOffset:0)
-                guard size > 0, size <= 1024*1024*1024 else { return source }
-                try Data().write(to:copy,options:.withoutOverwriting)
-                let output = try FileHandle(forWritingTo:copy)
-                defer { try? output.close() }
-                var offset: UInt64 = 0
-                while offset < size {
+                let input = try AVAudioFile(forReading:source)
+                let format = input.processingFormat
+                let limit = AVAudioFramePosition(1024*1024*1024 / (4 * max(1,Int(format.channelCount))))
+                guard input.length > 0, input.length <= limit,
+                      let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:32768) else { return source }
+                var settings = format.settings
+                settings[AVLinearPCMIsNonInterleaved] = false
+                let required = input.length * Int64(format.channelCount) * 4
+                if let space = try? copy.deletingLastPathComponent().resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+                   Int64(space) < required + 64*1024*1024 { return source }
+                let output = try AVAudioFile(forWriting:copy,settings:settings)
+                var total: AVAudioFramePosition = 0
+                while true {
                     try Task.checkCancellation()
-                    guard let chunk = try input.read(upToCount:512*1024), !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-                    try output.write(contentsOf:chunk)
-                    offset += UInt64(chunk.count)
+                    do { try input.read(into:buffer) }
+                    catch let error as NSError where error.domain == NSOSStatusErrorDomain && error.code == -39 {
+                        // 壓縮檔讀完後部分解碼器回傳 eofErr，仍需核對累計幀數。
+                        break
+                    }
+                    if buffer.frameLength == 0 { break }
+                    total += AVAudioFramePosition(buffer.frameLength)
+                    guard total <= limit else { return source }
+                    try output.write(from:buffer)
                 }
+                guard total > 0, total + 4096 >= input.length else { throw CocoaError(.fileReadCorruptFile) }
                 return copy
             }
             return try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
@@ -152,14 +169,26 @@ private final class MediaConversion {
         guard let executable = paths.compactMap({ $0 }).first(where:files.isExecutableFile) else {
             throw CocoaError(.executableNotLoadable)
         }
-        for (i,video) in [["-c:v","copy"],["-c:v","copy","-tag:v","hvc1"],
-                          ["-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p"]].enumerated() {
+        let encode = ["-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p",
+                      "-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+        let stereo = ["-ac","2","-ar","48000"]
+        let attempts = [
+            ["-c:v","copy"], ["-c:v","copy","-tag:v","hvc1"], encode,
+            ["-c:v","copy"] + stereo, encode + stereo,
+            ["-c:v","h264_videotoolbox","-allow_sw","1","-b:v","6M","-pix_fmt","yuv420p"] + stereo
+        ]
+        var producedVideo = false
+        for (i,video) in attempts.enumerated() {
             try Task.checkCancellation()
             let output = directory.appendingPathComponent("media-\(i).mp4")
             let worker = Process()
             worker.executableURL = URL(fileURLWithPath:executable)
-            worker.arguments = ["-nostdin","-v","error","-protocol_whitelist","file","-f","matroska","-i",source.path,
-                                "-map","0:v:0","-map","0:a:0?","-sn","-dn"] + video +
+            // 由 App 開啟已授權的掛載檔，子程序只讀繼承的描述符。
+            let input = try FileHandle(forReadingFrom:source)
+            defer { try? input.close() }
+            worker.standardInput = input
+            worker.arguments = ["-nostdin","-v","error","-protocol_whitelist","pipe","-f","matroska","-i","pipe:0",
+                                "-map","0:V:0","-map","0:a:0?","-sn","-dn","-map_metadata","-1","-map_chapters","-1"] + video +
                                ["-c:a","aac","-b:a","256k",output.path]
             worker.standardError = FileHandle.nullDevice
             worker.standardOutput = FileHandle.nullDevice
@@ -171,12 +200,16 @@ private final class MediaConversion {
             process = nil
             try Task.checkCancellation()
             if code == 0 {
+                producedVideo = true
                 let asset = AVURLAsset(url:output)
                 if let video = try? await asset.loadTracks(withMediaType:.video).first,
                    (try? await video.load(.isPlayable)) == true { return output }
             }
+            if let available = try? directory.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+               available < 64*1024*1024 { throw CocoaError(.fileWriteOutOfSpace) }
             try? files.removeItem(at:output)
         }
+        if producedVideo { throw Failure.unsupportedVideo }
         throw CocoaError(.fileReadCorruptFile)
     }
 }
@@ -483,7 +516,13 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         viewport.frame = CGRect(x: area.minX + area.width * portion.minX,
                                y: area.minY + area.height * portion.minY,
                                width: area.width * portion.width, height: area.height * portion.height)
-        surface.frame = viewport.bounds
+        var content = viewport.bounds
+        if surface is AVPlayerView {
+            let gap = min(10,content.height / 10)
+            if !viewport.isFlipped { content.origin.y += gap }
+            content.size.height -= gap
+        }
+        if surface.frame != content { surface.frame = content }
         if surface.superview !== viewport { viewport.addSubview(surface) }
         if viewport.superview !== canvas { canvas.addSubview(viewport) }
         viewport.clip(exclusions.map {
@@ -499,7 +538,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         if let surface, let canvas, let focus = canvas.window?.firstResponder as? NSView,
            focus === surface || focus.isDescendant(of: surface) { canvas.window?.makeFirstResponder(canvas) }
         viewport.isHidden = true
-        surface?.isHidden = true
+        if !(surface is AVPlayerView) { surface?.isHidden = true }
         portion = nil
     }
 
@@ -616,7 +655,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             return
         }
         let needsConversion = ["mkv","webm"].contains(url.pathExtension.lowercased())
-        let converter = (needsConversion || url.pathExtension.lowercased() == "flac") ? MediaConversion() : nil
+        let converter = (needsConversion || MediaConversion.music(url)) ? MediaConversion() : nil
         conversion = converter
         surface = NSTextField(labelWithString:needsConversion ? "正在轉換影片…" : "正在載入…")
         let uid = Self.outputDevice(installation.directory)
@@ -634,23 +673,32 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
                 if let track {
                     item.audioMix = HeadphoneMix.make(track:track,profile:mode,samples:spectrum?.samples)
                 }
-                self.present(item,uid:uid,ticket:ticket,spectrum:spectrum)
+                self.present(item,uid:uid,ticket:ticket,spectrum:spectrum,original:url)
             } catch {
                 if !Task.isCancelled {
-                    self?.fail((error as? CocoaError)?.code == .executableNotLoadable
-                        ? "播放此格式需要 FFmpeg。" : "無法轉換影片，請確認檔案格式與可用空間。")
+                    if error is MediaConversion.Failure {
+                        self?.fail("已轉換影片，但播放器不支援輸出的影像編碼。")
+                        return
+                    }
+                    switch (error as? CocoaError)?.code {
+                    case .executableNotLoadable: self?.fail("播放此格式需要 FFmpeg。")
+                    case .fileReadNoPermission, .fileReadNoSuchFile: self?.fail("無法讀取影片，請確認磁碟仍已掛載。")
+                    case .fileWriteOutOfSpace: self?.fail("暫存空間不足，無法轉換影片。")
+                    default: self?.fail("無法轉換影片，請確認檔案完整且包含可解碼的影像軌。")
+                    }
                 }
             }
         }
     }
 
-    private func present(_ item: AVPlayerItem, uid: String?, ticket: UInt32?, spectrum: MusicSpectrum?) {
+    private func present(_ item: AVPlayerItem, uid: String?, ticket: UInt32?, spectrum: MusicSpectrum?, original: URL) {
         let view = AVPlayerView()
-        view.controlsStyle = .floating
+        view.controlsStyle = .inline
         view.showsFullScreenToggleButton = false
         item.preferredForwardBufferDuration = 5
         let player = AVPlayer(playerItem:item)
         player.allowsExternalPlayback = false
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.automaticallyWaitsToMinimizeStalling = true
         if let uid { player.audioOutputDeviceUniqueID = uid }
         view.player = player
@@ -661,7 +709,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             spectrum.frame = overlay.bounds
             spectrum.autoresizingMask = [.width,.height]
             overlay.addSubview(spectrum)
-            if let source = (item.asset as? AVURLAsset)?.url { spectrum.setup(source:source,in:view) }
+            spectrum.setup(source:original,in:view)
             clockToken = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:24),queue:.main) {
                 [weak spectrum] _ in MainActor.assumeIsolated { spectrum?.needsDisplay = true }
             }

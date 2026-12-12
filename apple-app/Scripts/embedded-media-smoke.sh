@@ -74,13 +74,26 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
         if CommandLine.arguments.count > 2 {
             var events = [String]()
             host.audioReport = { events.append($0) }
-            for (index, name) in ["music A.flac","movie.mkv"].enumerated() {
+            for (index, name) in ["music A.flac","music B.mp3","movie.mkv","轉碼.mkv"].enumerated() {
+                if index < 2 {
+                    let check = MediaConversion()
+                    defer { check.cancel() }
+                    let decoded = try await check.prepare(root.appendingPathComponent(name))
+                    precondition(decoded.pathExtension == "caf",name)
+                }
                 receive("file \(index) /\(name)")
                 receive("rect 50 80 600 360 800 600")
                 var signal = false, video = false, switched = false
-                for _ in 0..<150 {
+                for step in 0..<220 {
                     try await Task.sleep(nanoseconds:100_000_000)
                     if let view = canvas.subviews.first?.subviews.first as? AVPlayerView {
+                        precondition(view.controlsStyle == .inline)
+                        if index < 2 {
+                            precondition((view.player?.currentItem?.asset as? AVURLAsset)?.url.pathExtension == "caf")
+                            if step.isMultiple(of:3) { receive("hide") }
+                            receive("rect 50 80 \(550 + step % 40) 360 800 600 160 140 65 80")
+                            precondition(view.frame.height == 350)
+                        }
                         if let spectrum = view.contentOverlayView?.subviews.compactMap({ $0 as? MusicSpectrum }).first {
                             if !switched, let control = view.subviews.compactMap({ $0 as? NSSegmentedControl }).first {
                                 let center = control.convert(NSPoint(x:control.bounds.midX,y:control.bounds.midY),to:view.superview)
@@ -88,6 +101,7 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                                 precondition(hit === control || hit?.isDescendant(of:control) == true)
                                 switched = true
                                 precondition(control.segmentCount == 4)
+                                precondition(control.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua)
                                 for mode in 0...3 {
                                     control.selectedSegment = mode
                                     precondition(control.sendAction(control.action,to:control.target))
@@ -103,7 +117,7 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                     if events.contains("ended \(index)") { break }
                 }
                 print(name,events,signal,video)
-                precondition(events == ["ended \(index)"] && (index == 0 ? signal && switched : video))
+                precondition(events == ["ended \(index)"] && (index < 2 ? signal && switched : video))
                 events.removeAll()
                 receive("close")
             }
@@ -114,8 +128,10 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
 SWIFT
 xcrun swiftc -parse-as-library "$work/test.swift" -o "$work/test"
 if command -v ffmpeg >/dev/null; then
-    ffmpeg -loglevel error -f lavfi -i sine=duration=2 -ac 2 "$work/music A.flac"
-    ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music A.flac" -c:v libx264 -c:a aac "$work/movie.mkv"
+    ffmpeg -loglevel error -f lavfi -i sine=duration=8 -ac 2 "$work/music A.flac"
+    ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music A.flac" -c:v libx264 -c:a aac -shortest "$work/movie.mkv"
+    ffmpeg -loglevel error -i "$work/music A.flac" "$work/music B.mp3"
+    ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music B.mp3" -c:v ffv1 -c:a flac -shortest "$work/轉碼.mkv"
     "$work/test" "$work" media
 else
     "$work/test" "$work"
