@@ -240,6 +240,13 @@ static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
   return (struct LayerRow){left, right, first_index, last_index + 1, 0, 0};
 }
 
+#ifdef __APPLE__
+/* Apple 宿主只讀取單列，圖層及前一張畫面的配置仍由桌面持有。 */
+struct LayerRow aos_graphics_layer_row(const uint32_t *pixels, unsigned width) {
+  return layer_row(pixels, width);
+}
+#endif
+
 /* 來源寫入與原有圖層無交集時，只有新寫入的圖層引用會使該列失效。 */
 static bool affects_layer_row(const struct LayerRow *row, const uint32_t *pixels, struct Span written) {
   if (written.start < row->right && written.end > row->left) return true;

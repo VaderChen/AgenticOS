@@ -443,6 +443,7 @@ timer_subtract_minute	Subtract one minute	減少一分鐘	1分減らす	1분 빼
 timer_add_minute	Add one minute	增加一分鐘	1分増やす	1분 더하기
 timer_subtract_second	Subtract one second	減少一秒	1秒減らす	1초 빼기
 timer_add_second	Add one second	增加一秒	1秒増やす	1초 더하기
+timer_restart	Restart finished timer	重新開始已結束的計時器	終了したタイマーを再開	종료된 타이머 다시 시작
 timer_start	Start timer	開始計時	タイマーを開始	타이머 시작
 timer_running	Counting down	倒數中	カウントダウン中	카운트다운 중
 timer_finished	Timer finished	計時結束	タイマー終了	타이머 종료
@@ -453,6 +454,9 @@ timer_state	This timer has changed.	計時器狀態已變更。	タイマーの�
 timer_io	Could not save the timer.	無法儲存計時器。	タイマーを保存できませんでした。	타이머를 저장할 수 없습니다.
 countdown_timer	Timer	倒數計時器	タイマー	타이머
 stopwatch	Stopwatch	碼表	ストップウォッチ	스톱워치
+stopwatch_copy	Copy laps for spreadsheet	複製分圈至試算表	表計算用にラップをコピー	스프레드시트용 랩 복사
+stopwatch_copied	Laps copied	已複製分圈紀錄	ラップをコピーしました	랩 기록 복사됨
+stopwatch_current	Current lap	本圈時間	現在のラップ	현재 랩
 stopwatch_start	Start	開始	開始	시작
 stopwatch_pause	Pause	暫停	一時停止	일시 정지
 stopwatch_resume	Resume	繼續	再開	계속
@@ -2764,7 +2768,7 @@ app_review_title	Review Application Package	檢視應用程式套件	アプリ�
 app_review_id	Application ID	應用程式識別碼	アプリ ID	앱 ID
 app_review_revision	Package revision	套件版次	パッケージのリビジョン	패키지 개정 번호
 app_review_category	Category	分類	カテゴリー	분류
-app_review_limit	The package exceeds 60 KiB.	套件超過 60 KiB。	パッケージが 60 KiB を超えています。	패키지가 60 KiB를 초과합니다.
+app_review_limit	The package exceeds 63 KiB.	套件超過 63 KiB。	パッケージが 63 KiB を超えています。	패키지가 63 KiB를 초과합니다.
 app_review_changed	The package changed during inspection. Open it again.	檢查期間套件已變更，請重新開啟。	確認中にパッケージが変わりました。開き直してください。	검토 중 패키지가 변경되었습니다. 다시 여세요.
 media_title	Media Player	媒體播放	メディアプレーヤー	미디어 플레이어
 media_open_file	Open File	開啟檔案	ファイルを開く	파일 열기
@@ -2952,6 +2956,10 @@ clock_workdays	Weekdays	工作日	平日	평일
 clock_weekends	Weekend	週末	週末	주말
 clock_lunch	Lunch	午休	昼休み	점심
 clock_local	Local time	當地時間	現地時間	현지 시간
+clock_yesterday	Yesterday	昨天	昨日	어제
+clock_tomorrow	Tomorrow	明天	明日	내일
+clock_two_days_back	−2 days	前天	一昨日	그제
+clock_two_days_ahead	+2 days	後天	明後日	모레
 clock_difference	Local difference	與當地時差	現地との時差	현지 시차
 files_connect_disk	Connect external drive	連接外接磁碟	外部ドライブを接続	외장 드라이브 연결
 keyboard_emoji	Emoji	表情	絵文字	이모지
@@ -3111,3 +3119,33 @@ monitor_ram_purgeable	Purgeable memory	可清除記憶體	消去可能なメモ�
 stopwatch_fastest	Fastest	最快	最速	최단
 stopwatch_slowest	Slowest	最慢	最遅	최장
 stopwatch_mean	Average	平均	平均	평균
+audio_open_streams	Open × %u	已開啟 × %u	使用中 × %u	사용 중 × %u
+audio_stream_hint	Open hardware streams, including paused streams	已開啟的硬體串流數，包含已暫停的串流	一時停止中を含む使用中のハードウェアストリーム数	일시 정지된 스트림을 포함한 열린 하드웨어 스트림 수
+proc_memory_peak_rss	Peak resident memory	常駐記憶體峰值	常駐メモリのピーク	최대 상주 메모리
+proc_memory_peak_virtual	Peak virtual memory	虛擬記憶體峰值	仮想メモリのピーク	최대 가상 메모리
+monitor_net_rxpps	Receive rate (pps)	每秒接收封包	毎秒の受信数	초당 수신 패킷
+monitor_net_txpps	Transmit rate (pps)	每秒傳送封包	毎秒の送信数	초당 송신 패킷
+monitor_net_rxpackets	Packets received	累計接收封包	受信パケット数	누적 수신 패킷
+monitor_net_txpackets	Packets sent	累計傳送封包	送信パケット数	누적 송신 패킷
+io_restricted_short	Restricted	限制使用	利用制限	사용 제한
+alarm_daily	Daily	每天	毎日	매일
+alarm_off	Off	已關閉	オフ	꺼짐
+alarm_next	Next alarm	下次響鈴	次のアラーム	다음 알람
+world_clock_earlier	30 minutes earlier	往前 30 分鐘	30分前	30분 전
+world_clock_later	30 minutes later	往後 30 分鐘	30分後	30분 후
+world_clock_live	Now	現在	現在	현재
+world_clock_compare	Compare times	比較時間	時刻を比較	시간 비교
+git_hunk_previous	Previous change (P)	上一處變更（P）	前の変更（P）	이전 변경 사항 (P)
+git_hunk_next	Next change (N)	下一處變更（N）	次の変更（N）	다음 변경 사항 (N)
+git_hunk	Change	變更區塊	変更箇所	변경 구간
+git_diff_copy	Copy selected diff preview	複製選取的差異預覽	選択した差分プレビューをコピー	선택한 차이 미리보기 복사
+git_diff_selection	Selected lines	已選行數	選択行数	선택한 줄 수
+git_diff_copy_limit	Over 16 KiB. Select fewer lines.	超過 16 KiB，請減少選取行數。	16 KiB 超過。選択行を減らしてください。	16 KiB 초과. 선택한 줄을 줄이세요.
+git_diff_copy_failed	Copy failed	複製失敗	コピーに失敗しました	복사 실패
+git_diff_context	Context	前後行數	前後の行数	주변 줄 수
+git_diff_context_none	Show changes only	只顯示變更	変更のみ表示	변경만 표시
+git_diff_context_default	Show 3 surrounding lines	顯示前後各 3 行	前後 3 行を表示	앞뒤 3줄 표시
+git_diff_context_more	Show 10 surrounding lines	顯示前後各 10 行	前後 10 行を表示	앞뒤 10줄 표시
+git_diff_context_0	0	0	0	0
+git_diff_context_3	3	3	3	3
+git_diff_context_10	10	10	10	10

@@ -25,6 +25,7 @@ void process_view_find(void);
 bool process_view_focus_search(int x, int y, int left, int right);
 void process_view_end_search(void);
 bool process_view_confirming(void);
+bool process_view_menu_open(void);
 int process_view_action_fd(void);
 bool process_view_action_pending(void);
 void process_view_poll_action(void);

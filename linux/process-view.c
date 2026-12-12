@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "process-view.h"
+#include "control-text.h"
 #include "clipboard.h"
 #include "files-view.h"
 #include "input-text.h"
@@ -34,28 +35,62 @@ static bool committed, incomplete;
 static char process_stamp[16];
 static unsigned detail_pid;
 static uint64_t detail_start;
-enum { PROCESS_CPU_HISTORY=42 };
-static struct { int usage[PROCESS_CPU_HISTORY],count; } process_cpu;
+enum { PROCESS_HISTORY=42 };
+struct ProcessSample { uint64_t rss; int cpu; };
+static struct {
+  struct ProcessSample samples[PROCESS_HISTORY];
+  int next,count;
+} process_history;
 static const struct Process *detail_process(void);
-static void remember_cpu_sample(const struct Process *process) {
-  if (!process) return;
-  if (process_cpu.count==PROCESS_CPU_HISTORY) {
-    memmove(process_cpu.usage,process_cpu.usage+1,(PROCESS_CPU_HISTORY-1)*sizeof *process_cpu.usage);
-    --process_cpu.count;
-  }
-  process_cpu.usage[process_cpu.count++]=process->cpu;
+static void remember_process_sample(const struct Process *process) {
+  if (!process || !process->state) return;
+  process_history.samples[process_history.next]=(struct ProcessSample){process->rss,process->cpu};
+  process_history.next=(process_history.next+1)%PROCESS_HISTORY;
+  if (process_history.count<PROCESS_HISTORY) ++process_history.count;
 }
-enum Sort { BY_PID, BY_CPU, BY_RSS };
+static double process_point(int index,bool memory) {
+  int pos=(process_history.next+PROCESS_HISTORY-process_history.count+index)%PROCESS_HISTORY;
+  const struct ProcessSample *sample=&process_history.samples[pos];
+  return memory ? (double)sample->rss : (double)sample->cpu;
+}
+enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_STATE };
 static enum Sort order;
 static bool descending;
 static int first;
 enum { HEAD_Y = 74, LIST_Y = 106, STEP = 34, FOOT = 38 };
-enum ProcessStateFilter { PROCESS_ALL, PROCESS_RUNNING, PROCESS_STOPPED, PROCESS_FILTERS };
+enum ProcessStateFilter {
+  PROCESS_ALL, PROCESS_RUNNING, PROCESS_STOPPED, PROCESS_WAITING, PROCESS_ZOMBIE,
+  PROCESS_SLEEPING, PROCESS_IDLE, PROCESS_UNKNOWN, PROCESS_FILTERS
+};
+static const unsigned state_filter_labels[]={
+  T_proc_filter_all,T_proc_running,T_proc_stopped,T_proc_wait,T_proc_zombie,
+  T_proc_sleep,T_proc_idle,T_unknown,T_proc_tree
+};
+static enum ProcessStateFilter process_state_group(char code) {
+  switch (code) {
+  case 'R': return PROCESS_RUNNING;
+  case 'T': case 't': return PROCESS_STOPPED;
+  case 'D': return PROCESS_WAITING;
+  case 'Z': return PROCESS_ZOMBIE;
+  case 'S': return PROCESS_SLEEPING;
+  case 'I': return PROCESS_IDLE;
+  default: return PROCESS_UNKNOWN;
+  }
+}
+static unsigned process_state_ink(enum ProcessStateFilter group) {
+  switch (group) {
+  case PROCESS_RUNNING: return SUCCESS_INK;
+  case PROCESS_STOPPED: case PROCESS_WAITING: return WARNING_INK;
+  case PROCESS_ZOMBIE: return DANGER_INK;
+  default: return DIM;
+  }
+}
 static struct {
   char text[DESKTOP_EDIT_BYTES], applied[DESKTOP_EDIT_BYTES];
   int *indices;
   int count, capacity, examined;
   enum ProcessStateFilter state;
+  int menu_focus;
   bool focused, exhausted, menu;
 } filter;
 struct ProcessIdentity { unsigned pid; uint64_t start; };
@@ -111,9 +146,10 @@ enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CEL
        RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74, MAP_STEP = 70,
        DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65, GPU_STEP = 70, GPU_NARROW_STEP = 104 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
-enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS };
+enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS, MEMORY_PEAK_RSS=MEMORY_DETAILS, MEMORY_PEAK_VIRTUAL };
 static const struct { const char *key; unsigned label; } memory_fields[] = {
   {"mem",T_proc_memory_resident}, {"pss",T_proc_memory_pss},
+  {"peak_rss",T_proc_memory_peak_rss}, {"peak_virtual",T_proc_memory_peak_virtual},
   {"private_clean",T_proc_memory_private_clean}, {"private_dirty",T_proc_memory_private_dirty},
   {"shared_clean",T_proc_memory_shared_clean}, {"shared_dirty",T_proc_memory_shared_dirty},
   {"anonymous",T_proc_memory_anonymous}, {"pss_anon",T_proc_memory_pss_anon},
@@ -349,7 +385,7 @@ void process_view_reset(void) {
   signal_choice = -1;
   action.notice = 0;
   detail_pid = first = 0;
-  process_cpu.count=0;
+  process_history.next=process_history.count=0;
 }
 void process_view_close(void) {
   process_view_reset();
@@ -500,6 +536,12 @@ static int compare(const void *a, const void *b) {
   if (order == BY_CPU && (l->cpu < 0 || r->cpu < 0))
     by = (l->cpu < 0) - (r->cpu < 0);
   if (by) return by;
+  if (order == BY_STATE) {
+    int left=process_state_group(l->state),right=process_state_group(r->state);
+    if ((left==PROCESS_UNKNOWN)!=(right==PROCESS_UNKNOWN)) return left==PROCESS_UNKNOWN ? 1 : -1;
+    by=left-right;
+  }
+  if (order == BY_NAME) by = strcasecmp(l->name,r->name);
   if (order == BY_CPU) by = (l->cpu > r->cpu) - (l->cpu < r->cpu);
   if (order == BY_RSS) by = (l->rss > r->rss) - (l->rss < r->rss);
   if (order == BY_PID || !by) {
@@ -543,15 +585,23 @@ static bool refresh_in_same_order(void) {
     if (compare(&incoming.rows[first_index],&incoming.rows[last_index]) > 0) return false;
   }
   const struct Process *previous = NULL;
+  bool membership_changed=false;
   for (int i = 0; i < current.count; ++i) {
     const struct Process *row = &current.rows[i];
     const struct Process *next = &incoming.rows[row->sample_index];
     if (next->pid != row->pid || next->start != row->start || next->parent != row->parent ||
         (next->state == 0) != (row->state == 0) || strcmp(next->name,row->name) ||
         (previous && compare(previous,next) > 0)) return false;
+    if (filter.state!=PROCESS_ALL && next->state!=row->state &&
+        (process_state_group(next->state)==filter.state)!=(process_state_group(row->state)==filter.state))
+      membership_changed=true;
     previous = next;
   }
-  /* 同一批 PID 的排列、搜尋結果與樹狀結構均仍有效，只更新數值。 */
+  /* PID 排列與親子關係未變時，只重建受狀態變更影響的篩選結果。 */
+  if (membership_changed) {
+    reset_filter_index();
+    tree.projection_dirty=true;
+  }
   for (int i = 0; i < current.count; ++i)
     current.rows[i] = incoming.rows[current.rows[i].sample_index];
   return true;
@@ -578,7 +628,7 @@ void process_view_end(void) {
   struct tm local;
   if (localtime_r(&now,&local)) strftime(process_stamp,sizeof process_stamp,"%H:%M:%S",&local);
   if (refresh_in_same_order()) {
-    remember_cpu_sample(detail_process());
+    remember_process_sample(detail_process());
     trim_snapshots();
     return;
   }
@@ -587,7 +637,7 @@ void process_view_end(void) {
   incoming = old;
   committed = true;
   sort_snapshot();
-  remember_cpu_sample(detail_process());
+  remember_process_sample(detail_process());
   trim_snapshots();
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
@@ -600,11 +650,12 @@ static struct ProcessFilter process_filter(void) {
   return query;
 }
 
-static bool process_matches(const struct Process *p, struct ProcessFilter query) {
-  if (filter.state==PROCESS_RUNNING && p->state!='R') return false;
-  if (filter.state==PROCESS_STOPPED && p->state!='T' && p->state!='t') return false;
+static bool matches_search(const struct Process *p,struct ProcessFilter query) {
   if (!*query.text) return true;
   return query.by_pid ? p->pid == query.pid : p->state && strcasestr(p->name,query.text);
+}
+static bool process_matches(const struct Process *p,struct ProcessFilter query) {
+  return (filter.state==PROCESS_ALL || process_state_group(p->state)==filter.state) && matches_search(p,query);
 }
 static bool process_filtered(void) { return *filter.text || filter.state!=PROCESS_ALL; }
 
@@ -791,7 +842,8 @@ static void toggle_tree_view(void) {
   tree.enabled = !tree.enabled;
   if (!tree.enabled) free_tree_projection();
   else free_filter_index();
-  tree.selection = (struct ProcessIdentity){0};
+  tree.selection=list_selection=(struct ProcessIdentity){0};
+  list_click=0;
   first = 0;
   desktop_invalidate();
 }
@@ -824,6 +876,7 @@ char *process_view_search_editor(void) {
 
 void process_view_find(void) {
   if (detail_pid) return;
+  filter.menu=false;
   filter.focused = true;
   input_caret_reset();
   desktop_invalidate();
@@ -844,13 +897,16 @@ static struct ControlRect process_filter_button(int left,int right) {
 }
 static struct ControlRect process_end_button(int right) { return (struct ControlRect){right-83,23,83,31}; }
 static struct ControlRect process_refresh_button(int right) { return (struct ControlRect){right-119,23,30,31}; }
-static struct ControlRect process_filter_popup(int left,int right) {
+static struct ControlRect process_filter_popup(int left,int right,int h) {
   struct ControlRect trigger=process_filter_button(left,right);
-  return (struct ControlRect){trigger.x,trigger.y+trigger.h+4,150,4*32+8};
+  int y=trigger.y+trigger.h+4,step=(h-y-16)/(PROCESS_FILTERS+1);
+  if (step>32) step=32;
+  if (step<1) step=1;
+  return (struct ControlRect){trigger.x,y,218,(PROCESS_FILTERS+1)*step+12};
 }
-static const unsigned state_filter_labels[]={T_proc_filter_all,T_proc_running,T_proc_stopped,T_proc_tree};
 static struct ControlRect process_filter_row(struct ControlRect popup,int index) {
-  return (struct ControlRect){popup.x+4,popup.y+4+32*index,popup.w-8,32};
+  int step=(popup.h-12)/(PROCESS_FILTERS+1);
+  return (struct ControlRect){popup.x+4,popup.y+4+step*index+(index==PROCESS_FILTERS ? 4 : 0),popup.w-8,step};
 }
 
 static struct ControlRect clear_search_button(struct ControlRect field) {
@@ -858,7 +914,7 @@ static struct ControlRect clear_search_button(struct ControlRect field) {
 }
 
 bool process_view_focus_search(int x, int y, int left, int right) {
-  if (detail_pid || !control_contains(search_field(left,right),x,y)) return false;
+  if (detail_pid || filter.menu || !control_contains(search_field(left,right),x,y)) return false;
   process_view_find();
   return true;
 }
@@ -870,11 +926,16 @@ static const struct Process *detail_process(void) {
     if (s->rows[i].pid == detail_pid && s->rows[i].start == detail_start) return &s->rows[i];
   return NULL;
 }
+/* 只從畫面使用的篩選結果找回選取項目，避免操作已收合或被篩掉的程序。 */
+static int selected_row_index(int count) {
+  struct ProcessIdentity id=tree_ready() ? tree.selection : list_selection;
+  if (id.pid) for (int i=0;i<count;++i)
+    if (same_process(id,visible_process(i))) return i;
+  return -1;
+}
 static const struct Process *selected_list_process(void) {
-  if (!list_selection.pid) return NULL;
-  const struct Snapshot *s=snapshot();
-  for (int i=0;i<s->count;++i) if (same_process(list_selection,&s->rows[i])) return &s->rows[i];
-  return NULL;
+  int index=selected_row_index(visible_processes());
+  return index<0 ? NULL : visible_process(index);
 }
 static bool can_inspect(const struct Process *p) {
   return resources.available && p && p->state;
@@ -1696,15 +1757,7 @@ static void cpu_text(char *buf, size_t cap, int cpu) {
   else snprintf(buf, cap, "%d.%d%%", cpu / 10, cpu % 10);
 }
 static const char *state_text(char code) {
-  switch (code) {
-  case 'R': return tr(T_proc_running);
-  case 'S': return tr(T_proc_sleep);
-  case 'D': return tr(T_proc_wait);
-  case 'T': case 't': return tr(T_proc_stopped);
-  case 'Z': return tr(T_proc_zombie);
-  case 'I': return tr(T_proc_idle);
-  default: return tr(T_unknown);
-  }
+  return tr(state_filter_labels[process_state_group(code)]);
 }
 static struct ListView process_rows(int left, int right, int h) {
   return list_view((struct ControlRect){left,LIST_Y,right-left-24,h-LIST_Y-FOOT},STEP);
@@ -1817,7 +1870,14 @@ bool process_view_back(void) {
   }
   if (!detail_pid) {
     if (filter.menu) { filter.menu=false; return true; }
-    if (!*filter.text && !filter.focused) return false;
+    if (!*filter.text && !filter.focused) {
+      if (filter.state==PROCESS_ALL) return false;
+      filter.state=PROCESS_ALL;
+      first=0;
+      tree.projection_dirty=true;
+      free_filter_index();
+      return true;
+    }
     process_view_end_search();
     filter.text[0] = 0;
     visible_processes();
@@ -1830,10 +1890,11 @@ bool process_view_back(void) {
 
 static void select_process(const struct Process *process) {
   process_view_end_search();
-  process_cpu.count=0;
+  process_history.next=process_history.count=0;
+  filter.menu=false;
   detail_pid = process->pid;
   detail_start = process->start;
-  remember_cpu_sample(process);
+  remember_process_sample(process);
   list_click=0;
   if (resources.overview && process->state) open_resources(RESOURCE_OVERVIEW);
   desktop_invalidate();
@@ -1863,37 +1924,41 @@ enum ProcessDetailResult process_view_open_detail(unsigned pid,uint64_t start,en
   return PROCESS_DETAIL_MISSING;
 }
 
-static void select_tree_row(int index,int h) {
+static void select_process_row(int index,int h) {
   const struct Process *p = visible_process(index);
-  tree.selection = (struct ProcessIdentity){p->pid,p->start};
+  struct ProcessIdentity id={p->pid,p->start};
+  if (tree_ready()) tree.selection=id;
+  else list_selection=id;
   int rows = process_rows(0,0,h).rows;
   if (index < first) first = index;
   else if (rows > 0 && index-first >= rows) first = index-rows+1;
   desktop_invalidate();
 }
 
-static bool tree_key(unsigned key,int h) {
-  if (key != KEY_UP && key != KEY_DOWN && key != KEY_LEFT && key != KEY_RIGHT &&
-      key != KEY_ENTER && key != KEY_KP_ENTER) return false;
-  int count = visible_processes();
-  if (!count || !tree_ready()) return false;
+static bool process_list_key(unsigned key,int h) {
+  bool enter=key==KEY_ENTER || key==KEY_KP_ENTER;
+  bool branch=key==KEY_LEFT || key==KEY_RIGHT;
+  if (!enter && !branch && key!=KEY_UP && key!=KEY_DOWN && key!=KEY_HOME &&
+      key!=KEY_END && key!=KEY_PAGEUP && key!=KEY_PAGEDOWN) return false;
+  int count=visible_processes();
+  if (!count || (branch && !tree_ready())) return false;
   clamp_first(count,h);
-  int index = -1;
-  for (int i = 0; tree.selection.pid && i < count; i++)
-    if (same_process(tree.selection,visible_process(i))) { index = i; break; }
-  if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (index >= 0) select_process(visible_process(index));
-    else if (*filter.text && tree.matches == 1) select_process(&current.rows[tree.match_index]);
-    else select_process(visible_process(first));
+  int index=selected_row_index(count);
+  list_click=0;
+  if (enter) {
+    if (index>=0) select_process(visible_process(index));
+    else if (tree_ready() && process_filtered() && tree.matches==1)
+      select_process(&current.rows[tree.match_index]);
+    else if (tree_ready() || (process_filtered() && count==1)) select_process(visible_process(first));
     return true;
   }
-  if (index < 0) {
-    select_tree_row(first,h);
-    return true;
-  }
-  if (key == KEY_UP || key == KEY_DOWN) {
-    int next = index+(key == KEY_UP ? -1 : 1);
-    if (next >= 0 && next < count) select_tree_row(next,h);
+  if (!branch || index<0) {
+    int step=process_rows(0,0,h).rows;
+    if (step<1) step=1;
+    int delta=key==KEY_PAGEUP ? -step : key==KEY_PAGEDOWN ? step : key==KEY_UP ? -1 : 1;
+    int next=key==KEY_HOME ? 0 : key==KEY_END ? count-1 :
+             index<0 ? first : (int)scroll_step((size_t)index,(size_t)count-1,delta);
+    select_process_row(next,h);
     return true;
   }
   const struct ProcessTreeRow row = tree.rows[index];
@@ -1903,13 +1968,13 @@ static bool tree_key(unsigned key,int h) {
   bool collapsed = !searching && tree_collapsed(p);
   if (key == KEY_RIGHT) {
     if (node->child >= 0 && collapsed) toggle_branch(p);
-    else if (index+1 < count && tree.rows[index+1].depth > row.depth) select_tree_row(index+1,h);
+    else if (index+1 < count && tree.rows[index+1].depth > row.depth) select_process_row(index+1,h);
   } else if (!searching && node->child >= 0 && !collapsed) {
     toggle_branch(p);
   } else if (node->parent >= 0) {
     int parent = index-1;
     while (parent >= 0 && tree.rows[parent].depth >= row.depth) --parent;
-    if (parent >= 0) select_tree_row(parent,h);
+    if (parent >= 0) select_process_row(parent,h);
   }
   return true;
 }
@@ -2240,6 +2305,45 @@ static bool selectable_resource_rows(void) {
          (resources.page == RESOURCE_THREADS && resources.runtime);
 }
 
+bool process_view_menu_open(void) { return filter.menu && !detail_pid; }
+
+static void open_filter_menu(void) {
+  process_view_end_search();
+  list_click=0;
+  filter.menu=true;
+  filter.menu_focus=filter.state;
+  desktop_invalidate();
+}
+
+static void apply_filter_item(int item) {
+  filter.menu=false;
+  if (item==PROCESS_FILTERS) toggle_tree_view();
+  else if (item!=(int)filter.state) {
+    filter.state=(enum ProcessStateFilter)item;
+    first=0;
+    list_selection=tree.selection=(struct ProcessIdentity){0};
+    reset_filter_index();
+    tree.projection_dirty=true;
+  }
+  desktop_invalidate();
+}
+
+static void filter_menu_key(unsigned key,bool reverse) {
+  int count=PROCESS_FILTERS+1;
+  if (key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_SPACE) {
+    apply_filter_item(filter.menu_focus);
+    return;
+  }
+  if (key==KEY_ESCAPE || key==KEY_BACKSPACE) filter.menu=false;
+  else if (key==KEY_HOME) filter.menu_focus=0;
+  else if (key==KEY_END) filter.menu_focus=PROCESS_FILTERS;
+  else if (key==KEY_UP || key==KEY_DOWN || key==KEY_TAB) {
+    bool back=key==KEY_UP || (key==KEY_TAB && reverse);
+    filter.menu_focus=(filter.menu_focus+(back ? count-1 : 1))%count;
+  }
+  desktop_invalidate();
+}
+
 bool process_view_key(unsigned key,bool reverse,int width,int h) {
   if (signal_choice < 0) {
     if (!overview_page()) {
@@ -2251,20 +2355,19 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
       if (selectable_resource_rows()) return resource_selection_key(key,width,h);
       return resources.page == RESOURCE_LOCATIONS && location_key(key);
     }
+    if (process_view_menu_open()) {
+      filter_menu_key(key,reverse);
+      return true;
+    }
+    if (!detail_pid && !filter.focused && key==KEY_TAB) {
+      open_filter_menu();
+      return true;
+    }
     if (!detail_pid && key == KEY_F6) {
       toggle_tree_view();
       return true;
     }
-    if (!detail_pid && tree.enabled && !filter.focused && tree_key(key,h)) return true;
-    if (!detail_pid && !filter.focused && *filter.text &&
-        (key == KEY_ENTER || key == KEY_KP_ENTER) && visible_processes() == 1) {
-      select_process(visible_process(0));
-      return true;
-    }
-    if (!detail_pid && !filter.focused && (key==KEY_ENTER || key==KEY_KP_ENTER) && selected_list_process()) {
-      select_process(selected_list_process());
-      return true;
-    }
+    if (!detail_pid && !filter.focused && process_list_key(key,h)) return true;
     if (key == KEY_DELETE || key == KEY_F7) {
       const struct Process *p=selected_list_process();
       if (!detail_pid && can_signal(p)) select_process(p);
@@ -2298,39 +2401,48 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
 struct Columns { int name, cpu, rss, state, user; bool wide; };
 static struct Columns columns(int x, int right) {
   int width=right-x;
-  bool wide=width>=490;
-  int user=wide ? right-85 : right;
-  int state=wide ? user-99 : width>=295 ? right-76 : right;
-  int rss=state-77, cpu=rss-64;
-  return (struct Columns){x+56,cpu,rss,state,user,wide};
+  bool wide=width>=552;
+  int user=wide ? right-86 : right;
+  int state=width>=426 ? user-110 : right;
+  int rss=state-(width>=426 ? 98 : width>=300 ? 87 : 83);
+  int cpu=rss-(width>=426 ? 82 : width>=300 ? 68 : 65);
+  return (struct Columns){x+(width>=300 ? 68 : 62),cpu,rss,state,user,wide};
 }
 static void detail_cell(int x, int y, int right, const char *key, const char *value) {
-  label(x, y, key, DIM, 1, right);
-  label(x, y + 23, value, INK, 1, right);
+  int pixels=linux_font_pixels(15);
+  control_fit_caption((struct ControlRect){x,y-3,right-x,21},key,DIM,pixels,false);
+  control_fit_caption((struct ControlRect){x,y+19,right-x,22},value,INK,pixels,false);
+}
+static bool stacked_choices(int x,int right) {
+  return signal_suspend!=SIGNAL_CANCEL || right-x<425;
 }
 static struct ControlRect choice_button(int x,int right,enum SignalChoice choice) {
-  bool two_rows = signal_suspend != SIGNAL_CANCEL;
-  int stride = (right-x-24)/(two_rows ? 2 : 3);
-  int column, y = 154;
-  if (two_rows) {
-    column = choice != SIGNAL_CANCEL && choice != SIGNAL_TERM;
-    if (choice == SIGNAL_TERM || choice == SIGNAL_KILL) y += 44;
-  } else {
-    column = choice == SIGNAL_CANCEL ? 0 : choice == SIGNAL_TERM ? 1 : 2;
+  bool stacked=stacked_choices(x,right);
+  int stride=(right-x-18)/(stacked ? 2 : 3);
+  int column=choice==SIGNAL_CANCEL ? 0 : choice==SIGNAL_KILL ? 2 : 1;
+  int y=154;
+  if (stacked && (choice==SIGNAL_TERM || choice==SIGNAL_KILL)) {
+    --column;
+    y+=44;
   }
-  return (struct ControlRect){x+12+column*stride,y,stride-6,36};
+  int width=stacked && choice==SIGNAL_CANCEL && signal_suspend==SIGNAL_CANCEL ? right-x-24 : stride-6;
+  return (struct ControlRect){x+12+column*stride,y,width,36};
 }
 static void draw_signal_dialog(int x,int right,const struct Process *p) {
-  bool available = can_signal(p);
-  bool two_rows = signal_suspend != SIGNAL_CANCEL;
-  control_card(x,56,right-x,two_rows ? 192 : 148);
-  label(x+14,71,tr(two_rows ? T_proc_signal_manage : T_proc_signal_dialog),INK,2,right-12);
-  wrap(x+14,110,right-12,tr(available ? T_proc_signal_warning : T_proc_gone),105,147,DIM);
+  bool available=can_signal(p);
+  control_card(x,56,right-x,stacked_choices(x,right) ? 192 : 148);
+  unsigned title=signal_suspend!=SIGNAL_CANCEL ? T_proc_signal_manage : T_proc_signal_dialog;
+  control_fit_caption((struct ControlRect){x+14,63,right-x-28,30},tr(title),INK,20,false);
+  control_wrapped_hint((struct ControlRect){x+14,98,right-x-28,54},tr(available ? T_proc_signal_warning : T_proc_gone));
   for (enum SignalChoice choice = SIGNAL_CANCEL; choice < SIGNAL_CHOICES; ++choice) {
     if (!signal_enabled(choice,p)) continue;
     struct ControlRect r = choice_button(x,right,choice);
-    control_action(r.x,r.y,r.w,signal_options[choice].icon,tr(signal_options[choice].label),
-                   !available || signal_choice==(int)choice);
+    bool primary=!available || signal_choice==(int)choice;
+    const char *caption=tr(signal_options[choice].label);
+    if (text_width_pixels(caption,12)>r.w-36) {
+      control_face(r.x,r.y,r.w,r.h,primary);
+      control_fit_caption((struct ControlRect){r.x+3,r.y,r.w-6,r.h},caption,primary ? ON_ACCENT : INK,13,true);
+    } else control_action(r.x,r.y,r.w,signal_options[choice].icon,caption,primary);
   }
 }
 static void draw_signal_status(int x,int right,int h,const struct Process *p) {
@@ -2522,11 +2634,16 @@ static void draw_memory_summary(int x,int right,int top) {
     char value[48];
     memory_value(field,value,sizeof value);
     control_card(left,top,width,51);
-    detail_cell(left+10,top+7,left+width-8,tr(memory_fields[field].label),value);
+    const char *title=tr(memory_fields[field].label);
+    if (text_width_pixels(title,12)>width-18) title=field==MEMORY_RESIDENT ? "MEM" : "PSS";
+    detail_cell(left+10,top+7,left+width-8,title,value);
   }
   unsigned source = resources.breakdown.source == MEMORY_ROLLUP ?
                     T_proc_memory_rollup : T_proc_memory_maps;
-  label(x+8,top+56,tr(source),DIM,1,right);
+  char sources[128];
+  snprintf(sources,sizeof sources,"%s%s",tr(source),
+           resources.breakdown.present & ((1u<<MEMORY_PEAK_RSS)|(1u<<MEMORY_PEAK_VIRTUAL)) ? " · status" : "");
+  control_fit_caption((struct ControlRect){x+8,top+52,right-x-16,21},sources,DIM,14,false);
 }
 
 static void draw_memory_metric(struct ControlRect row,size_t index) {
@@ -2535,8 +2652,11 @@ static void draw_memory_metric(struct ControlRect row,size_t index) {
   memory_value(field,value,sizeof value);
   int left = row.x+9, values = row.x+row.w*64/100;
   list_view_row_draw(row,false,index%2 != 0);
-  row_label(left,row.y,values-left-6,row.h,tr(memory_fields[field].label),DIM,1,false);
-  row_label(values,row.y,row.x+row.w-values-8,row.h,value,INK,1,false);
+  int pixels=linux_font_pixels(15);
+  const char *name=tr(memory_fields[field].label);
+  while (pixels>12 && text_width_pixels(name,pixels)>values-left-6) --pixels;
+  control_ellipsis((struct ControlRect){left,row.y,values-left-6,row.h},name,DIM,pixels);
+  control_fit_caption((struct ControlRect){values,row.y,row.x+row.w-values-8,row.h},value,INK,linux_font_pixels(15),false);
 }
 
 static void draw_activity_counter(struct ControlRect row,unsigned field) {
@@ -2790,63 +2910,121 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
 
 static const char *process_owner(const struct Process *p);
 static const enum ResourcePage overview_links[]={RESOURCE_THREADS,RESOURCE_FILES,RESOURCE_SOCKETS};
-static struct ControlRect overview_action(int right,int slot) {
-  return (struct ControlRect){right-86-(3-slot)*91,12,86,33};
+struct OverviewLayout {
+  struct ControlRect buttons[4];
+  int base,row,metrics,related;
+  bool stacked;
+};
+static struct ControlRect overview_refresh(int right) {
+  return (struct ControlRect){right-86,12,86,33};
 }
-static struct ControlRect overview_link(int right,int y,int slot) {
-  return (struct ControlRect){right-13-(3-slot)*71,y+7,66,26};
+static struct OverviewLayout overview_layout(int x,int right,int h) {
+  struct OverviewLayout layout={0};
+  struct ControlRect back=control_detail_back(x);
+  layout.buttons[3]=overview_refresh(right);
+  int stride=(layout.buttons[3].x-back.x-back.w-6)/3;
+  if (stride>91) stride=91;
+  for (int i=0;i<3;++i)
+    layout.buttons[i]=(struct ControlRect){layout.buttons[3].x-(3-i)*stride,12,stride-5,33};
+  if (stride<72) {
+    // 將結束按鈕多出的空間讓給較長的強制結束標籤。
+    int extra=layout.buttons[1].w-36;
+    if (extra>0) {
+      layout.buttons[0].w+=extra;
+      layout.buttons[1].x+=extra;
+      layout.buttons[1].w-=extra;
+    }
+  }
+  layout.stacked=layout.buttons[0].x-x<306;
+  layout.base=layout.stacked ? 98 : 68;
+  if (h<330 && layout.stacked) layout.base=78;
+  layout.row=(h-layout.base-72)/10;
+  if (layout.row<14) layout.row=14;
+  if (layout.row>23) layout.row=23;
+  layout.metrics=layout.base+5*layout.row+12;
+  layout.related=layout.metrics+5*layout.row+14;
+  return layout;
 }
-static int overview_row(int h) { return h>=415 ? 21 : 17; }
-static int overview_resources_y(int h) { return (h>=415 ? 72 : 64)+10*overview_row(h)+26; }
-static const char *overview_value(const char *value) { return *value ? value : "—"; }
+static struct ControlRect overview_link(int x,int right,int y,int slot) {
+  int left=right-x<365 ? x+(right-x-208)/2 : right-221;
+  return (struct ControlRect){left+slot*71,y+7,66,26};
+}
 static void overview_field(int x,int y,int w,int h,unsigned title,const char *value) {
+  if (!*value) value="—";
   int split=w*42/100;
-  row_label_pixels(x,y,split-5,h,tr(title),DIM,12,false);
-  row_label_pixels(x+split,y,w-split,h,overview_value(value),INK,13,false);
+  int label=text_width_pixels(tr(title),12)+7, amount=text_width_pixels(value,12)+2;
+  if (label>split) split=label;
+  if (split>w-amount) {
+    bool number=(*value>='0' && *value<='9') || *value=='-';
+    split=number || label+amount<=w ? w-amount : label;
+  }
+  if (split<w/3) split=w/3;
+  if (split>w*2/3) split=w*2/3;
+  control_ellipsis((struct ControlRect){x,y,split-5,h},tr(title),DIM,12);
+  int pixels=13;
+  while (pixels>11 && text_width_pixels(value,pixels)>w-split) --pixels;
+  control_ellipsis((struct ControlRect){x+split,y,w-split,h},value,INK,pixels);
 }
-static void process_trend(int x,int y,int w,int h) {
-  if (w<30) return;
+static void process_trend(int x,int y,int w,int h,bool memory) {
+  int count=process_history.count;
+  if (w<30 || h<5 || count<2) return;
+  unsigned ink=memory ? SUCCESS_INK : ACCENT;
+  double maximum=memory ? 1 : 1000;
+  for (int i=0;i<count;++i) {
+    double value=process_point(i,memory);
+    if (value>maximum) maximum=value;
+  }
   rect(x,y+h,w,1,LINE);
-  if (!process_cpu.count) return;
-  int previous=-1, maximum=1000;
-  for (int i=0;i<process_cpu.count;++i) if (process_cpu.usage[i]>maximum) maximum=process_cpu.usage[i];
+  int previous=-1;
   for (int col=0;col<w;++col) {
-    double at=(double)col*(process_cpu.count-1)/(w-1);
+    double at=(double)col*(count-1)/(w-1);
     int i=(int)at;
-    if (at<0 || process_cpu.usage[i]<0) { previous=-1; continue; }
-    double point=process_cpu.usage[i];
-    if (i+1<process_cpu.count && process_cpu.usage[i+1]>=0)
-      point+=(process_cpu.usage[i+1]-point)*(at-i);
-    int py=y+h-1-(int)(point*(h-2)/maximum);
+    double point=process_point(i,memory);
+    if (point<0) { previous=-1; continue; }
+    if (at>i) {
+      double next=process_point(i+1,memory);
+      if (next<0) { previous=-1; continue; }
+      point+=(next-point)*(at-i);
+    }
+    int py=y+h-2-(int)(point*(h-3)/maximum);
     if (previous<0) previous=py;
     int top=py<previous ? py : previous;
     int bottom=py>previous ? py : previous;
-    rect(x+col,py+1,1,y+h-py-1,TINT);
-    rect(x+col,top,1,bottom-top+2,ACCENT);
+    rect(x+col,py+1,1,y+h-py-1,memory ? SUCCESS_SURFACE : TINT);
+    rect(x+col,top,1,bottom-top+2,ink);
     previous=py;
   }
 }
 static void process_action_label(struct ControlRect r,enum Icon icon,unsigned label,bool enabled,unsigned ink) {
   control_face(r.x,r.y,r.w,r.h,false);
-  linux_icon(icon,r.x+8,r.y+8,15,enabled ? ink : DIM,0);
-  row_label_pixels(r.x+27,r.y,r.w-31,r.h,tr(label),enabled ? ink : DIM,12,false);
+  int text=text_width_pixels(tr(label),12);
+  bool fits=text+26<=r.w && r.w>=67;
+  if (!fits && text_width_pixels(tr(label),10)<=r.w-4) {
+    int pixels=12;
+    while (pixels>10 && text_width_pixels(tr(label),pixels)>r.w-4) --pixels;
+    row_label_pixels(r.x,r.y,r.w,r.h,tr(label),enabled ? ink : DIM,pixels,true);
+    control_hint(r,label);
+    return;
+  }
+  int left=r.x+(r.w-(fits ? text+20 : 15))/2;
+  linux_icon(icon,left,r.y+9,15,enabled ? ink : DIM,0);
+  if (fits) row_label_pixels(left+20,r.y,text,r.h,tr(label),enabled ? ink : DIM,12,false);
   control_hint(r,label);
 }
 static void draw_process_detail(int x,int right,int h,const struct Process *p,bool waiting) {
-  if (process_view_confirming()) {
-    draw_process_title(x,right,p);
-    draw_signal_dialog(x,right,p);
-    return;
-  }
-  char title[128], subtitle[560];
+  char title[128];
   snprintf(title,sizeof title,"PID %u — %s",detail_pid,p ? p->name : "");
   struct ControlRect back=control_detail_back(x);
   control_icon_action(back,IC_BACK,T_back,false);
-  struct ControlRect refresh=overview_action(right,3);
-  int available=overview_action(right,0).x-x-54;
-  bool compact=available<175;
+  if (process_view_confirming()) {
+    control_ellipsis((struct ControlRect){x+42,4,right-x-44,42},title,INK,16);
+    draw_signal_dialog(x,right,p);
+    return;
+  }
+  struct OverviewLayout layout=overview_layout(x,right,h);
+  bool compact=layout.stacked;
   int top=compact ? 44 : 7;
-  int end=compact ? right : overview_action(right,0).x-8;
+  int end=compact ? right : layout.buttons[0].x-8;
   int start=x+(compact ? 0 : 49);
   const char *state=p ? state_text(p->state) : tr(T_proc_gone);
   int pill=text_width_pixels(state,12)+25, heading=end-start;
@@ -2861,15 +3039,15 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     row_label_pixels(start+title_width+17,top+5,pill-19,23,state,state_color,12,false);
     heading=title_width-4;
   }
-  row_label_pixels(start,top,heading,34,title,INK,title_pixels,false);
+  control_ellipsis((struct ControlRect){start,top,heading,34},title,INK,title_pixels);
   bool actions=can_signal(p);
   enum SignalChoice suspend=suspend_choice(p);
-  process_action_label(overview_action(right,0),IC_STOP,T_proc_signal_kill,actions,DANGER_INK);
-  process_action_label(overview_action(right,1),IC_CLOSE,T_proc_end_short,actions,INK);
-  process_action_label(overview_action(right,2),suspend==SIGNAL_CONTINUE ? IC_PLAY : IC_PAUSE,
+  process_action_label(layout.buttons[0],IC_STOP,T_proc_signal_kill,actions,DANGER_INK);
+  process_action_label(layout.buttons[1],IC_CLOSE,T_proc_end_short,actions,INK);
+  process_action_label(layout.buttons[2],suspend==SIGNAL_CONTINUE ? IC_PLAY : IC_PAUSE,
                        suspend==SIGNAL_CONTINUE ? T_proc_resume_short : T_proc_pause_short,
                        suspend!=SIGNAL_CANCEL,INK);
-  process_action_label(refresh,IC_RELOAD,T_monitor_refresh,(!waiting || p),INK);
+  process_action_label(layout.buttons[3],IC_RELOAD,T_monitor_refresh,(!waiting || p),INK);
   if (!p || !p->state) {
     label(x,87,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
     return;
@@ -2882,11 +3060,14 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     snprintf(duration,sizeof duration,tr(T_monitor_uptime_value),(unsigned long long)(minutes/1440),
              (unsigned long long)(minutes/60%24),(unsigned long long)(minutes%60));
   }
-  snprintf(subtitle,sizeof subtitle,"%s%s%s",resources.summary.executable,
-           *resources.summary.executable && *duration ? " · " : "",duration);
-  if (*subtitle) row_label_pixels(start,compact ? 77 : 42,end-start,19,subtitle,DIM,12,false);
-  int row=overview_row(h), pad=13, middle=x+(right-x)/2, column=middle-x-pad-9;
-  int base=(h>=415 ? 72 : 64)+(compact ? 33 : 0), metrics=base+5*row+12;
+  int base=layout.base, row=layout.row, metrics=layout.metrics;
+  int pad=right-x<480 ? 8 : 13, middle=x+(right-x)/2, column=middle-x-2*pad-5;
+  if (!compact || base>=98) {
+    int y=compact ? 76 : 42;
+    int width=text_width_pixels(duration,12);
+    if (*duration) row_label_pixels(end-width,y,width,19,duration,DIM,12,false);
+    control_ellipsis((struct ControlRect){start,y,end-start-width-10,19},resources.summary.executable,DIM,12);
+  }
   control_card(x,base,right-x,5*row+5);
   row_label_pixels(x+pad,base+3,right-x-2*pad,row,tr(T_proc_overview_basic),INK,16,false);
   char parent[108], cpu_time[64], threads[20], nice[20], rss[40], virt[40], cpu[26];
@@ -2907,40 +3088,61 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
                               {T_proc_state,T_proc_threads,T_proc_overview_faults,T_proc_time}};
   const char *values[][4]={{parent,resources.summary.executable,process_owner(p),nice},
                             {state,threads,resources.summary.faults,cpu_time}};
-  for (int lane=0;lane<2;++lane) for (int field=0;field<4;++field)
-    overview_field(lane ? middle+4 : x+pad,base+5+(field+1)*row,column,row,titles[lane][field],values[lane][field]);
+  if (right-x<410) {
+    // 窄版將路徑與狀態留在標題區，避免重複占用欄寬。
+    overview_field(x+pad,base+4+row,right-x-2*pad,row,T_proc_parent,parent);
+    overview_field(x+pad,base+4+2*row,column,row,T_proc_owner,process_owner(p));
+    overview_field(middle+4,base+4+2*row,column,row,T_proc_threads,threads);
+    overview_field(x+pad,base+4+3*row,column,row,T_proc_limit_nice,nice);
+    overview_field(middle+4,base+4+3*row,column,row,T_proc_overview_faults,resources.summary.faults);
+    overview_field(x+pad,base+4+4*row,right-x-2*pad,row,T_proc_time,cpu_time);
+  } else {
+    for (int lane=0;lane<2;++lane) for (int field=0;field<4;++field)
+      overview_field(lane ? middle+4 : x+pad,base+4+(field+1)*row,column,row,titles[lane][field],values[lane][field]);
+  }
 
   control_card(x,metrics,middle-x-5,5*row+7);
   control_card(middle+5,metrics,right-middle-5,5*row+7);
-  row_label_pixels(x+pad,metrics+4,column,row,tr(T_proc_overview_cpu),INK,15,false);
-  row_label_pixels(middle+5+pad,metrics+4,column,row,tr(T_proc_overview_memory),INK,15,false);
-  row_label_pixels(x+pad,metrics+row,column,2*row,cpu,INK,26,false);
-  row_label_pixels(middle+5+pad,metrics+row,column,2*row,rss,INK,26,false);
-  process_trend(x+pad+column/2,metrics+row+6,column/2,2*row-10);
+  int mx=middle+5+pad;
+  control_fit_caption((struct ControlRect){x+pad,metrics+3,column,row},tr(T_proc_overview_cpu),INK,15,false);
+  control_fit_caption((struct ControlRect){mx,metrics+3,column,row},tr(T_proc_overview_memory),INK,15,false);
+  int pixels=row>=20 ? 26 : 22;
+  while (pixels>12 && (text_width_pixels(cpu,pixels)>column || text_width_pixels(rss,pixels)>column)) --pixels;
+  row_label_pixels(x+pad,metrics+row,column,2*row,cpu,INK,pixels,false);
+  row_label_pixels(mx,metrics+row,column,2*row,rss,INK,pixels,false);
+  int cpu_width=text_width_pixels(cpu,pixels)+12, rss_width=text_width_pixels(rss,pixels)+12;
+  // 空間足夠時兩張圖等寬，窄視窗優先保留完整數值。
+  int widest=cpu_width>rss_width ? cpu_width : rss_width;
+  if (column-widest>=54) cpu_width=rss_width=widest;
+  process_trend(x+pad+cpu_width,metrics+row+6,column-cpu_width,2*row-10,false);
+  process_trend(mx+rss_width,metrics+row+6,column-rss_width,2*row-10,true);
   char cores[32]="—", shared[32]="—", swap[32]="—";
   if (p->cpu>=0) snprintf(cores,sizeof cores,"%.2f",p->cpu/1000.0);
   if (*resources.summary.shared) memory_text(shared,sizeof shared,strtoull(resources.summary.shared,NULL,10));
   if (*resources.summary.swap) memory_text(swap,sizeof swap,strtoull(resources.summary.swap,NULL,10));
   overview_field(x+pad,metrics+3*row,column,row,T_proc_overview_cores,cores);
   overview_field(x+pad,metrics+4*row,column,row,T_proc_sched_cpus,resources.summary.affinity);
-  int mx=middle+5+pad;
   overview_field(mx,metrics+3*row,column,row,T_proc_virtual,virt);
-  if (column>=190) {
+  if (column>=230) {
     overview_field(mx,metrics+4*row,column/2,row,T_monitor_ram_shared,shared);
     overview_field(mx+column/2,metrics+4*row,column/2,row,T_monitor_swap,swap);
   } else overview_field(mx,metrics+4*row,column,row,T_monitor_swap,swap);
 
-  int related=overview_resources_y(h)+(compact ? 33 : 0);
+  int related=layout.related;
   control_card(x,related,right-x,h-related-12);
   bool links=can_inspect(p);
-  int right_title=links ? overview_link(right,related,0).x-8 : right-pad;
-  row_label_pixels(x+pad,related+5,right_title-x-pad,27,tr(T_proc_overview_resources),INK,16,false);
+  int right_title=links ? overview_link(x,right,related,0).x-8 : right-pad;
+  if (right_title-x-pad>=110)
+    control_ellipsis((struct ControlRect){x+pad,related+5,right_title-x-pad,27},tr(T_proc_overview_resources),INK,15);
   if (links) for (int i=0;i<3;++i) {
     enum ResourcePage page=overview_links[i];
     if (!has_resource_tab(page)) continue;
-    struct ControlRect link=overview_link(right,related,i);
+    struct ControlRect link=overview_link(x,right,related,i);
     control_face(link.x,link.y,link.w,link.h,resources.choice==page);
-    row_label_pixels(link.x+4,link.y,link.w-8,link.h,tr(resource_labels[page].name),
+    unsigned caption=resource_labels[page].name;
+    if (resource_labels[page].short_name && text_width_pixels(tr(caption),12)>link.w-8)
+      caption=resource_labels[page].short_name;
+    row_label_pixels(link.x+4,link.y,link.w-8,link.h,tr(caption),
                      resources.choice==page ? ON_ACCENT : INK,12,true);
     control_hint(link,resource_labels[page].name);
   }
@@ -2949,9 +3151,9 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     const struct ResourceRow *thread=&resources.rows[i];
     char line[512];
     snprintf(line,sizeof line,"%u · %.275s",thread->id,thread->title);
-    row_label_pixels(x+pad,bottom,column,row,line,INK,13,false);
+    control_ellipsis((struct ControlRect){x+pad,bottom,column,row},line,INK,13);
     snprintf(line,sizeof line,"%s · %s s CPU",state_text(thread->thread_state),thread->cpu_seconds);
-    row_label_pixels(middle,bottom,column,row,line,DIM,12,false);
+    control_ellipsis((struct ControlRect){middle,bottom,column,row},line,DIM,12);
   }
   if (bottom+row<=h-14) {
     if (*resources.summary.file) overview_field(x+pad,bottom,right-x-2*pad,row,T_proc_resource_files,resources.summary.file);
@@ -2961,9 +3163,25 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
   draw_signal_status(x,right,h,p);
 }
 static void heading(int x, int right, const char *name, enum Sort by) {
-  label(x, HEAD_Y + 8, name, order == by ? ACCENT : DIM, 1, right - 14);
-  if (order == by) linux_icon(descending ? IC_DOWN : IC_UP, right - 19, HEAD_Y + 12, 12, ACCENT, 0);
+  bool sorted=order==by;
+  int end=right-(sorted ? 17 : 5), pixels=14;
+  while (pixels>10 && text_width_pixels(name,pixels)>end-x) --pixels;
+  if (by==BY_CPU || by==BY_RSS) x=end-text_width_pixels(name,pixels);
+  control_ellipsis((struct ControlRect){x,HEAD_Y,end-x,32},name,sorted ? ACCENT : DIM,pixels);
+  if (sorted) linux_icon(descending ? IC_DOWN : IC_UP,right-16,HEAD_Y+10,12,ACCENT,0);
 }
+
+static void process_number(int left,int right,int y,const char *text) {
+  int pixels=14, available=right-left-8;
+  while (pixels>10 && text_width_pixels(text,pixels)>available) --pixels;
+  int width=text_width_pixels(text,pixels);
+  if (width>available) {
+    text="—";
+    width=text_width_pixels(text,pixels);
+  }
+  row_label_pixels(right-8-width,y,width,STEP,text,INK,pixels,false);
+}
+
 static const char *process_owner(const struct Process *p) {
   static struct { unsigned uid; bool set; char name[32]; } cache[16];
   if (!p->has_uid) return "—";
@@ -2981,7 +3199,8 @@ static const char *process_owner(const struct Process *p) {
 }
 
 bool process_view_refresh_hit(int x,int y,int right) {
-  struct ControlRect r=detail_pid ? (!overview_page() ? (struct ControlRect){right-34,10,34,34} : overview_action(right,3)) : process_refresh_button(right);
+  if (process_view_confirming()) return false;
+  struct ControlRect r=detail_pid ? (!overview_page() ? (struct ControlRect){right-34,10,34,34} : overview_refresh(right)) : process_refresh_button(right);
   return control_contains(r,x,y);
 }
 
@@ -2996,7 +3215,12 @@ static void draw_search(struct ControlRect field) {
     control_hint(clear,T_hint_clear_search);
     right = clear.x;
   }
-  input_draw_line(field.x+33,field.y+9,right,filter.text,tr(T_proc_search),focused);
+  const char *hint=tr(T_proc_search);
+  if (text_width(hint)>field.w-41) {
+    hint=tr(T_files_search);
+    if (!*filter.text) control_hint(field,T_proc_search);
+  }
+  input_draw_line(field.x+33,field.y+9,right,filter.text,hint,focused);
 }
 
 void process_view_draw(int x, int right, int h, bool waiting, const char *error,
@@ -3014,36 +3238,45 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     struct ControlRect trigger=process_filter_button(x,right);
     int title_width=trigger.x-x-8;
     bool stacked=title_width<120;
-    row_label_pixels(x,stacked ? 0 : 7,stacked ? right-x : title_width,23,tr(T_monitor_processes),INK,23,false);
+    row_label_pixels(x,stacked ? 0 : 7,stacked ? right-x : title_width,23,tr(T_monitor_processes),INK,stacked ? 18 : 22,false);
     const struct Snapshot *data=snapshot();
     int matches=visible_processes();
     char summary[104];
     snprintf(summary,sizeof summary,tr(T_proc_list_subtitle),matches,data->count);
-    row_label_pixels(x,stacked ? 54 : 35,stacked ? right-x : title_width,18,summary,DIM,12,false);
+    control_ellipsis((struct ControlRect){x,stacked ? 54 : 35,stacked ? right-x : title_width,18},summary,DIM,12);
     bool filter_active=filter.menu || filter.state!=PROCESS_ALL || tree.enabled;
     control_face(trigger.x,trigger.y,trigger.w,trigger.h,filter_active);
     unsigned filter_ink=filter_active ? ON_ACCENT : INK;
     linux_icon(IC_SETTINGS,trigger.x+9,trigger.y+7,17,filter_ink,0);
-    if (trigger.w>40) row_label_pixels(trigger.x+31,trigger.y,trigger.w-36,trigger.h,tr(T_proc_filter),filter_ink,13,false);
-    else control_hint(trigger,T_proc_filter);
+    unsigned caption=filter.state==PROCESS_ALL ? T_proc_filter : state_filter_labels[filter.state];
+    if (trigger.w>40) {
+      unsigned title=text_width_pixels(tr(caption),13)<=trigger.w-36 ? caption : T_proc_filter;
+      control_fit_caption((struct ControlRect){trigger.x+31,trigger.y,trigger.w-36,trigger.h},tr(title),filter_ink,13,false);
+      if (title!=caption) control_hint(trigger,caption);
+    } else control_hint(trigger,caption);
     draw_search(field);
     struct ControlRect refresh=process_refresh_button(right),terminate=process_end_button(right);
     if (waiting) linux_activity(refresh.x+5,refresh.y+4,ACCENT);
     else control_icon_action(refresh,IC_RELOAD,T_hardware_refresh,false);
     bool enabled=can_signal(selected_list_process());
     control_face(terminate.x,terminate.y,terminate.w,terminate.h,false);
-    row_label_pixels(terminate.x+4,terminate.y,terminate.w-8,terminate.h,tr(T_proc_end),enabled ? DANGER_INK : DIM,13,true);
+    const char *end_title=tr(T_proc_end);
+    if (text_width_pixels(end_title,13)>terminate.w-8) {
+      end_title=tr(T_proc_end_short);
+      control_hint(terminate,T_proc_end);
+    }
+    row_label_pixels(terminate.x+4,terminate.y,terminate.w-8,terminate.h,end_title,enabled ? DANGER_INK : DIM,13,true);
     struct ListView list = process_rows(x,right,h);
     int row_right = x+list.area.w;
     struct Columns c = columns(x,row_right);
     control_card(x,HEAD_Y,list.area.w,list.rows*STEP+32);
     control_row(x+1,HEAD_Y+1,list.area.w-2,31,false);
     heading(x + 8, c.name - 3, "PID", BY_PID);
-    label(c.name, HEAD_Y + 8, tr(T_monitor_name), DIM, 1, c.cpu - 4);
+    heading(c.name,c.cpu-3,tr(T_monitor_name),BY_NAME);
     heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
     heading(c.rss, c.state - 3, tr(T_monitor_memory), BY_RSS);
-    if (c.state<c.user) label(c.state,HEAD_Y+8,tr(T_proc_state),DIM,1,c.user-4);
-    if (c.wide) label(c.user,HEAD_Y+8,tr(T_proc_owner),DIM,1,row_right-5);
+    if (c.state<c.user) heading(c.state,c.user-3,tr(T_proc_state),BY_STATE);
+    if (c.wide) control_ellipsis((struct ControlRect){c.user,HEAD_Y,row_right-c.user-5,32},tr(T_proc_owner),DIM,14);
     const int divides[]={c.name,c.cpu,c.rss,c.state,c.user};
     for (unsigned i=0;i<sizeof divides/sizeof *divides;++i)
       if (divides[i]<row_right) rect(divides[i]-5,HEAD_Y+7,1,18,LINE);
@@ -3060,7 +3293,9 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       rect(row.x,y+row.h-1,row.w,1,LINE);
       char value[42];
       snprintf(value, sizeof value, "%u", p->pid);
-      label(x + 8, y + 7, value, INK, 1, c.name - 4);
+      int pid_width=c.name-x-10, pid_pixels=14;
+      while (pid_pixels>10 && text_width_pixels(value,pid_pixels)>pid_width) --pid_pixels;
+      row_label_pixels(x+6,y,pid_width,row.h,value,INK,pid_pixels,false);
       int name = c.name;
       unsigned color = INK;
       if (branch_view) {
@@ -3076,21 +3311,28 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
         }
         if (process_filtered() && !node->match) color = DIM;
         name += 28;
+      } else if (c.state==c.user && c.cpu-name>=52) {
+        rounded(name,y+(row.h-7)/2,7,7,3,process_state_ink(process_state_group(p->state)));
+        control_hint((struct ControlRect){name,y,12,row.h},state_filter_labels[process_state_group(p->state)]);
+        name+=12;
       } else if (p->state && c.cpu-name>=118) {
         linux_icon(IC_CONSOLE,name,y+8,15,DIM,0);
         name+=22;
       }
-      label(name, y + 7, p->state ? p->name : tr(T_proc_private), color, 1, c.cpu - 4);
+      control_ellipsis((struct ControlRect){name,y,c.cpu-name-8,row.h},p->state ? p->name : tr(T_proc_private),color,14);
       cpu_text(value, sizeof value, p->cpu);
-      label(c.cpu, y + 7, value, INK, 1, c.rss - 4);
+      process_number(c.cpu,c.rss,y,p->state ? value : "—");
       memory_text(value, sizeof value, p->rss);
-      label(c.rss, y + 7, p->state ? value : "—", INK, 1, c.state - 4);
+      process_number(c.rss,c.state,y,p->state ? value : "—");
       if (c.state<c.user) {
-        unsigned state_ink=p->state=='R' ? SUCCESS_INK : p->state=='T' || p->state=='t' ? WARNING_INK : DIM;
+        unsigned state_ink=process_state_ink(process_state_group(p->state));
         rounded(c.state,y+13,7,7,3,state_ink);
-        row_label_pixels(c.state+12,y,c.user-c.state-15,row.h,state_text(p->state),INK,12,false);
+        struct ControlRect cell={c.state+12,y,c.user-c.state-18,row.h};
+        if (text_width_pixels(state_text(p->state),12)>cell.w)
+          control_hint(cell,state_filter_labels[process_state_group(p->state)]);
+        control_ellipsis(cell,state_text(p->state),INK,12);
       }
-      if (c.wide) row_label_pixels(c.user,y,row_right-c.user-6,row.h,process_owner(p),INK,12,false);
+      if (c.wide) control_ellipsis((struct ControlRect){c.user,y,row_right-c.user-6,row.h},process_owner(p),INK,12);
     }
     scroll_bar_draw(process_view_bar(x,right,h),input);
     if (!matches && !*error && !incomplete && !filter.exhausted) {
@@ -3100,30 +3342,64 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     }
     rect(x,h-FOOT,right-x,1,LINE);
     if (data->count && !*error && !incomplete && !filter.exhausted && !tree.failed) {
-      int running=0,paused=0;
-      for (int j=0;j<data->count;++j) {
-        char state=data->rows[j].state;
-        running+=state=='R';
-        paused+=state=='T' || state=='t';
+      if (filter.state!=PROCESS_ALL) {
+        snprintf(summary,sizeof summary,"%s · %d",tr(state_filter_labels[filter.state]),tree_ready() ? tree.matches : matches);
+      } else {
+        int running=0,paused=0;
+        for (int j=0;j<data->count;++j) {
+          char state=data->rows[j].state;
+          running+=state=='R';
+          paused+=state=='T' || state=='t';
+        }
+        snprintf(summary,sizeof summary,tr(T_proc_list_footer),running,paused);
       }
-      snprintf(summary,sizeof summary,tr(T_proc_list_footer),running,paused);
-      row_label_pixels(x,h-FOOT,right-x-175,FOOT,summary,DIM,12,false);
+      int footer_end=right;
       if (*process_stamp) {
-        snprintf(summary,sizeof summary,"%s %s",tr(T_monitor_updated),process_stamp);
-        int width=text_width_pixels(summary,12);
-        row_label_pixels(right-width,h-FOOT,width,FOOT,summary,DIM,12,false);
+        char updated[80];
+        snprintf(updated,sizeof updated,"%s %s",tr(T_monitor_updated),process_stamp);
+        const char *stamp=text_width_pixels(summary,12)+text_width_pixels(updated,12)+12<=right-x ?
+                          updated : process_stamp;
+        int width=text_width_pixels(stamp,12);
+        row_label_pixels(right-width,h-FOOT,width,FOOT,stamp,DIM,12,false);
+        footer_end-=width+12;
       }
+      control_ellipsis((struct ControlRect){x,h-FOOT,footer_end-x,FOOT},summary,DIM,12);
     }
     if (filter.exhausted || tree.failed)
       label(x + 166,h-30,tr(T_out_of_memory),DANGER_INK,1,right);
     if (filter.menu) {
-      struct ControlRect popup=process_filter_popup(x,right);
+      struct ControlRect popup=process_filter_popup(x,right,h);
+      int counts[PROCESS_FILTERS]={0};
+      struct ProcessFilter query=process_filter();
+      for (int j=0;j<data->count;++j) {
+        const struct Process *p=&data->rows[j];
+        if (!matches_search(p,query)) continue;
+        ++counts[PROCESS_ALL];
+        ++counts[process_state_group(p->state)];
+      }
       control_card(popup.x,popup.y,popup.w,popup.h);
       for (int i=0;i<=PROCESS_FILTERS;++i) {
         struct ControlRect row=process_filter_row(popup,i);
-        bool checked=i==PROCESS_FILTERS ? tree.enabled : (int)filter.state==i;
-        if (checked) linux_icon(IC_CHECK,row.x+6,row.y+8,15,ACCENT,0);
-        row_label_pixels(row.x+28,row.y,row.w-33,row.h,tr(state_filter_labels[i]),INK,13,false);
+        bool toggle=i==PROCESS_FILTERS;
+        bool checked=toggle ? tree.enabled : (int)filter.state==i;
+        if (toggle) rect(row.x+6,row.y-3,row.w-12,1,LINE);
+        bool focused=filter.menu_focus==i;
+        if (focused) rounded(row.x,row.y+1,row.w,row.h-2,5,ACCENT);
+        if (focused || checked) rounded(row.x+1,row.y+2,row.w-2,row.h-4,4,NAV);
+        if (checked) {
+          linux_icon(IC_CHECK,row.x+5,row.y+(row.h-14)/2,14,ACCENT,0);
+        }
+        int end=row.x+row.w-8;
+        if (!toggle) {
+          char number[16];
+          snprintf(number,sizeof number,"%d",counts[i]);
+          int width=text_width_pixels(number,12);
+          row_label_pixels(end-width,row.y,width,row.h,number,DIM,12,false);
+          end-=width+10;
+          if (i!=PROCESS_ALL) rounded(row.x+25,row.y+(row.h-7)/2,7,7,3,process_state_ink(i));
+        }
+        control_ellipsis((struct ControlRect){row.x+39,row.y,end-row.x-39,row.h},
+                         tr(state_filter_labels[i]),checked ? ACCENT : INK,13);
       }
     }
   }
@@ -3155,14 +3431,15 @@ void process_view_tap(int x, int y, int left, int right, int h) {
       return;
     } else if (overview_page()) {
       const struct Process *p=detail_process();
+      struct OverviewLayout layout=overview_layout(left,right,h);
       enum SignalChoice choices[]={SIGNAL_KILL,SIGNAL_TERM,suspend_choice(p)};
-      for (int i=0;i<3;++i) if (choices[i]!=SIGNAL_CANCEL && control_contains(overview_action(right,i),x,y)) {
+      for (int i=0;i<3;++i) if (choices[i]!=SIGNAL_CANCEL && control_contains(layout.buttons[i],x,y)) {
         if (open_signal_dialog(i==2)) signal_choice=choices[i];
         return;
       }
-      int related=overview_resources_y(h)+(overview_action(right,0).x-left-54<175 ? 33 : 0);
+      int related=layout.related;
       if (can_inspect(p)) for (int i=0;i<3;++i)
-        if (has_resource_tab(overview_links[i]) && control_contains(overview_link(right,related,i),x,y)) {
+        if (has_resource_tab(overview_links[i]) && control_contains(overview_link(left,right,related,i),x,y)) {
           open_resources(overview_links[i]);
           return;
         }
@@ -3201,22 +3478,15 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     return;
   }
   if (control_contains(process_filter_button(left,right),x,y)) {
-    process_view_end_search();
-    filter.menu=!filter.menu;
+    if (filter.menu) filter.menu=false;
+    else open_filter_menu();
     return;
   }
   if (filter.menu) {
-    struct ControlRect popup=process_filter_popup(left,right);
+    struct ControlRect popup=process_filter_popup(left,right,h);
     filter.menu=false;
     for (int i=0;i<=PROCESS_FILTERS;++i) if (control_contains(process_filter_row(popup,i),x,y)) {
-      if (i==PROCESS_FILTERS) toggle_tree_view();
-      else if ((int)filter.state!=i) {
-        filter.state=(enum ProcessStateFilter)i;
-        first=0;
-        list_selection=tree.selection=(struct ProcessIdentity){0};
-        reset_filter_index();
-        tree.projection_dirty=true;
-      }
+      apply_filter_item(i);
       break;
     }
     return;
@@ -3240,10 +3510,12 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     struct Columns c = columns(left,left+list.area.w);
     enum Sort next;
     if (x < c.name) next = BY_PID;
-    else if (x >= c.cpu && x < c.rss) next = BY_CPU;
-    else if (x >= c.rss && x < c.state) next = BY_RSS;
+    else if (x < c.cpu) next = BY_NAME;
+    else if (x < c.rss) next = BY_CPU;
+    else if (x < c.state) next = BY_RSS;
+    else if (x < c.user) next = BY_STATE;
     else return;
-    descending = order == next ? !descending : next != BY_PID;
+    descending = order == next ? !descending : (next==BY_CPU || next==BY_RSS);
     order = next;
     sort_snapshot();
     first = 0;
@@ -3257,7 +3529,7 @@ void process_view_tap(int x, int y, int left, int right, int h) {
         struct Columns c = columns(left,left+list.area.w);
         struct ProcessTreeRow branch = tree.rows[i];
         struct ControlRect name = {c.name,list_view_row(list,line).y,c.cpu-c.name,STEP};
-        select_tree_row(i,h);
+        select_process_row(i,h);
         if (!process_filtered() && tree.nodes[branch.index].child >= 0 &&
             control_contains(tree_view_disclosure_box(name,branch.depth),x,y)) {
           toggle_branch(p);

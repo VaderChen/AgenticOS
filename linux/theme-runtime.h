@@ -14,6 +14,7 @@ unsigned theme_wait(uint64_t now,unsigned base);
 void theme_poll(short events,uint64_t now);
 void theme_background(int width,int height);
 void theme_wallpaper_preview(int x,int y,int width,int height);
+bool theme_share_wallpaper(int width,int height,uint64_t now,unsigned *w,unsigned *h);
 void theme_wallpaper_active(bool active,uint64_t now);
 unsigned theme_wallpaper_wait(uint64_t now,unsigned wait);
 void theme_wallpaper_poll(uint64_t now,bool input_ready);

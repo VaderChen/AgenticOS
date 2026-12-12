@@ -42,6 +42,7 @@ const DEFAULT_STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Request {
+    pdf_pages: Option<String>,
     revision: Option<String>,
     sheet: Option<u32>,
     row: Option<i32>,
@@ -426,7 +427,7 @@ fn read_request() -> Result<Request> {
 }
 
 pub fn run(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均與極值。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。儲存既有活頁簿請帶入 revision。";
+    const USAGE: &str = "用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。匯出 PDF 可用 pdf_pages 指定單頁或連續頁碼，例如 2 或 2-5。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均與極值。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。儲存既有活頁簿請帶入 revision。";
     if matches!(args,[help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -456,6 +457,9 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         } else {
             Request::default()
         };
+        let pdf = matches!(target, Some(OfficeWrite::Pdf(_)));
+        let pages = request.pdf_pages.take();
+        ensure!(pdf || pages.is_none(), "pdf_pages 僅適用於匯出 PDF");
         if request.navigate.is_some() {
             ensure!(target.is_none() && request.go_to.is_none() && request.summary_range.is_none()
                 && request.name_search.is_none() && request.search.is_none()
@@ -509,7 +513,6 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         }
         let source = Path::new(source);
         let revision = request.revision.clone();
-        let pdf = matches!(target, Some(OfficeWrite::Pdf(_)));
         let target = if let Some(write) = target {
             ensure!(request.search.is_none(), "搜尋只能用於讀取活頁簿");
             if !pdf { xlsx_path(write.path(source))?; }
@@ -562,7 +565,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         }
         let block = paste::apply_block(&mut workbook, &mut request, &mut original_inputs)?;
         match target {
-            Some(write) if pdf => crate::office::sheet_pdf(write, |output| {
+            Some(write) if pdf => crate::office::sheet_pdf(write, pages.as_deref(), |output| {
                 write_cells(&workbook, &request.edits, None, output)?;
                 ensure!(output.metadata()?.len() <= FILE_LIMIT as u64, "活頁簿超出大小限制");
                 Ok(())

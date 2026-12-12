@@ -8,8 +8,6 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-binary = Path(sys.argv[1]).resolve()
-
 
 def check(root):
     def git(*args):
@@ -47,7 +45,7 @@ def check(root):
     initial = git("rev-parse", "HEAD").decode().strip()
     assert lines(inspect("commit", file, "--commit", initial), "addition") == ["+第一行"]
     header, body = wire("commit", file, "--commit", initial)
-    assert header[0] == "p2" and header[-1]
+    assert header[0] == "p3" and header[-1]
     assert ["+", "0", "1", "+第一行"] in body
     git("mv", "--", file, "renamed.txt")
     renamed = inspect("staged", "renamed.txt", "--from", file)
@@ -153,8 +151,93 @@ def check_merge(root):
     print("衝突標記可預覽，合併提交以第一個父提交比較。", flush=True)
 
 
-with TemporaryDirectory() as directory:
-    check(Path(directory))
+def make_hunks(root):
+    path = root / "report.py"
+    base = [f"value_{i} = {i}\n" for i in range(240)]
+    path.write_text("".join(base))
+    subprocess.run(["git", "-C", root, "add", path.name], check=True)
+    base[5] = "value_5 = 50\n"
+    base[225] = "value_225 = 2250\n"
+    base[195] = "value_195 = 1950\n"
+    base[25:105] = [f"result_{i} = {i} * 2\n" for i in range(25, 105)]
+    path.write_text("".join(base))
+    return path
 
-with TemporaryDirectory() as directory:
-    check_merge(Path(directory))
+
+def check_hunks(root):
+    subprocess.run(["git", "-C", root, "init", "-q"], check=True)
+    path = make_hunks(root)
+
+    def page(*opts):
+        return json.loads(subprocess.check_output([binary, "--git-diff", root, "unstaged", path.name, *opts]))
+    first = page()
+    assert (first["hunk_count"], first["additions"], first["deletions"]) == (4, 83, 83)
+    assert first["hunks_before"] == 0 and first["previous_hunk_start"] is None
+    assert first["context_lines"] == 3
+    compact = page("--context", "0")
+    expanded = page("--context", "10")
+    assert compact["context_lines"] == 0 and expanded["context_lines"] == 10
+    assert compact["total"] < first["total"] < expanded["total"]
+    assert not any(row["kind"] == "context" for row in compact["lines"])
+    assert (compact["additions"], compact["deletions"]) == (83, 83)
+    assert compact["lines"][6]["new_line"] == 6
+    assert expanded["hunk_count"] == 3 and compact["hunk_count"] == 4
+    for opts in (("--context", "-1"), ("--context", "101"), ("--context", "0", "--context", "3"),
+                 ("--context", "0", "--page", "64", first["anchor"])):
+        result = subprocess.run([binary, "--git-diff", root, "unstaged", path.name, *opts],
+                                capture_output=True, timeout=15)
+        assert result.returncode and not result.stdout, opts
+    third = first["next_hunk_start"]
+    assert third > 128
+    last = page("--page", str(third), first["anchor"])
+    assert last["hunks_before"] == 2 and last["next_hunk_start"] is None
+    assert last["lines"][0]["kind"] == "hunk" and last["additions"] == first["additions"]
+    second = page("--page", str(last["previous_hunk_start"]), first["anchor"])
+    assert second["lines"][0]["kind"] == "hunk" and second["hunks_before"] == 1
+    assert second["next_hunk_start"] == third
+
+
+def check_desktop(root, desktop, fonts):
+    project, other = root / "repository", root / "other"
+    project.mkdir()
+    other.mkdir()
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", project, "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *args],
+            check=True,
+        )
+
+    git("init", "-q", "-b", "main")
+    (project / "舊.txt").write_text("base\n")
+    (project / "更名來源.txt").write_text("rename\n")
+    git("add", ".")
+    git("commit", "-qm", "First commit")
+    git("mv", "更名來源.txt", "更名完成.txt")
+    git("commit", "-qm", "Rename file")
+    git("mv", "舊.txt", "新.txt")
+    with (project / "新.txt").open("a") as stream:
+        stream.writelines(f"line {i}\n" for i in range(125))
+    for i in range(260):
+        (project / f"untracked-{i:03d}").touch()
+    subprocess.run(["git", "-C", other, "init", "-q", "-b", "另外的分支"], check=True)
+    make_hunks(other)
+    subprocess.run(
+        [desktop, fonts, project, other, root],
+        env={**os.environ, "AOS_GIT_TEST_HUNKS": "1"},
+        check=True,
+        timeout=60,
+    )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 4):
+        sys.exit("用法：git_diff_smoke.py CLI [git_view_smoke 字型目錄]")
+    binary = Path(sys.argv[1]).resolve()
+    for test in (check, check_merge, check_hunks):
+        with TemporaryDirectory() as directory:
+            test(Path(directory))
+    print("四區塊跨頁導覽與整份增刪統計通過。")
+    if len(sys.argv) == 4:
+        with TemporaryDirectory() as directory:
+            check_desktop(Path(directory), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())

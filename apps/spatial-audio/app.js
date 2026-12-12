@@ -48,54 +48,57 @@ function ellipsoid(add, center, scale, color, rings=14, slices=24) {
     }
   }
 }
-mesh("lines",-1,add=>{
-  for(let i=0;i<12;i++){
-    const a = TAU*i/12;
-    arc(add,t=>[1.61*Math.sin(a)*Math.cos(t),1.46*Math.sin(t),1.61*Math.cos(a)*Math.cos(t)],colors.grid,32,Math.PI,-Math.PI/2);
-  }
-  for(const y of [-.78,-.42,0,.42,.78]){
-    const radius=1.61*Math.sqrt(1-(y/1.46)**2);
-    arc(add,t=>[radius*Math.sin(t),y,radius*Math.cos(t)],colors.grid);
-  }
-});
-const head=parts.length;
-mesh("triangles",-1,add=>{
-  for(const [center,scale,tint,rings,slices] of listener.head)
-    ellipsoid(add,center,scale,colors[tint],rings,slices);
-});
-mesh("triangles",-1,add=>{
-  for(const sign of [-1,1])
-    for(const [[x,y,z],scale,tint,rings,slices] of listener.earcups)
-      ellipsoid(add,[sign*x,y,z],scale,colors[tint],rings,slices);
-});
-mesh("lines",-1,add=>{
-  arc(add,t=>[.334*Math.cos(t),.17+.51*Math.sin(t),-.044],colors.trim,32,Math.PI);
-});
-positions.forEach((center,id)=>{
-  const toward = norm([-center[0],0,-center[2]]);
-  const right = cross([0,1,0],toward);
-  const local = (x,y,z)=>center.map((v,i)=>v+right[i]*x+toward[i]*z+(i===1?y:0));
-  const {half,drivers}=directions[id][0]==="lfe"?speakers.lfe:speakers.main;
-  const corner = i=>local(i&1?half[0]:-half[0],i&2?half[1]:-half[1],i&4?half[2]:-half[2]);
-  mesh("triangles",id,add=>{
-    for(const [face,shade] of speakers.faces){
-      const color=tone(colors.shell,shade);
-      for(const j of [0,1,2,0,2,3]) add(corner(face[j]),color);
+let head;
+function buildScene(){
+  mesh("lines",-1,add=>{
+    for(let i=0;i<12;i++){
+      const a = TAU*i/12;
+      arc(add,t=>[1.61*Math.sin(a)*Math.cos(t),1.46*Math.sin(t),1.61*Math.cos(a)*Math.cos(t)],colors.grid,32,Math.PI,-Math.PI/2);
     }
-    for(const [offset,radius] of drivers){
-      for(let j=0;j<24;j++){
-        add(local(0,offset,half[2]+.008),colors.cone);
-        for(const t of [TAU*j/24,TAU*(j+1)/24])
-          add(local(radius*Math.sin(t),offset+radius*Math.cos(t),half[2]+.009),tone(colors.cone,.86+.12*Math.cos(t)));
+    for(const y of [-.78,-.42,0,.42,.78]){
+      const radius=1.61*Math.sqrt(1-(y/1.46)**2);
+      arc(add,t=>[radius*Math.sin(t),y,radius*Math.cos(t)],colors.grid);
+    }
+  });
+  head=parts.length;
+  mesh("triangles",-1,add=>{
+    for(const [center,scale,tint,rings,slices] of listener.head)
+      ellipsoid(add,center,scale,colors[tint],rings,slices);
+  });
+  mesh("triangles",-1,add=>{
+    for(const sign of [-1,1])
+      for(const [[x,y,z],scale,tint,rings,slices] of listener.earcups)
+        ellipsoid(add,[sign*x,y,z],scale,colors[tint],rings,slices);
+  });
+  mesh("lines",-1,add=>{
+    arc(add,t=>[.334*Math.cos(t),.17+.51*Math.sin(t),-.044],colors.trim,32,Math.PI);
+  });
+  positions.forEach((center,id)=>{
+    const toward = norm([-center[0],0,-center[2]]);
+    const right = cross([0,1,0],toward);
+    const local = (x,y,z)=>center.map((v,i)=>v+right[i]*x+toward[i]*z+(i===1?y:0));
+    const {half,drivers}=directions[id][0]==="lfe"?speakers.lfe:speakers.main;
+    const corner = i=>local(i&1?half[0]:-half[0],i&2?half[1]:-half[1],i&4?half[2]:-half[2]);
+    mesh("triangles",id,add=>{
+      for(const [face,shade] of speakers.faces){
+        const color=tone(colors.shell,shade);
+        for(const j of [0,1,2,0,2,3]) add(corner(face[j]),color);
       }
-    }
+      for(const [offset,radius] of drivers){
+        for(let j=0;j<24;j++){
+          add(local(0,offset,half[2]+.008),colors.cone);
+          for(const t of [TAU*j/24,TAU*(j+1)/24])
+            add(local(radius*Math.sin(t),offset+radius*Math.cos(t),half[2]+.009),tone(colors.cone,.86+.12*Math.cos(t)));
+        }
+      }
+    });
+    mesh("lines",id,add=>{
+      for(const [a,b] of speakers.edges)line(add,corner(a),corner(b),colors.ring);
+      for(const [offset,,radius] of drivers)
+        arc(add,t=>local(radius*Math.sin(t),offset+radius*Math.cos(t),half[2]+.011),colors.ring,24);
+    });
   });
-  mesh("lines",id,add=>{
-    for(const [a,b] of speakers.edges)line(add,corner(a),corner(b),colors.ring);
-    for(const [offset,,radius] of drivers)
-      arc(add,t=>local(radius*Math.sin(t),offset+radius*Math.cos(t),half[2]+.011),colors.ring,24);
-  });
-});
+}
 
 function glRenderer(canvas) {
   const gl = canvas.getContext("webgl",{alpha:true,antialias:true});
@@ -190,6 +193,7 @@ function size(canvas) {
 }
 function drawScene(){
   dirty=false;
+  if(!renderer)return;
   const [w,h]=size(scene);
   const eye=[distance*Math.cos(pitch)*Math.sin(yaw),distance*Math.sin(pitch),distance*Math.cos(pitch)*Math.cos(yaw)];
   const forward=norm(sub([0,-.05,0],eye));
@@ -329,12 +333,14 @@ async function play(){
   catch{if(token===playback)showStatus("playError");}
   finally{if(token===playback){playing=false;update();}}
 }
-let queue=host?request("head").then(({mesh})=>{
+let queue=Promise.resolve();
+async function loadHead(){
+  const {mesh}=await request("head");
   const bytes=Uint8Array.from(atob(mesh),c=>c.charCodeAt(0));
   parts[head].vertices=Float32Array.from(new Int16Array(bytes.buffer),v=>v/16384);
   scene.dataset.head="scan";
   invalidate();
-}).catch(()=>{}):Promise.resolve();
+}
 function choose(index,autoplay=false){
   const token=++selection;
   queue=queue.then(()=>loadSelection(index,autoplay,token));
@@ -366,7 +372,12 @@ for(const [parent,collection,cls] of [[$("speakers"),list,""],[$("labels"),marke
     parent.append(b);collection.push(b);
   });
 }
-setup();bindScene();
+// 先讓控制項完成一幀，再建立模型和 WebGL，讓音訊查詢不必等待頭部掃描資料。
+requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  buildScene();
+  setup();bindScene();invalidate();
+  if(host)queue=queue.then(loadHead).catch(()=>{});
+}));
 for(const button of viewButtons)
   button.addEventListener("click",()=>setView(button.dataset.view));
 let previewProfile=profile.value;

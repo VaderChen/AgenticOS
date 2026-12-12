@@ -100,6 +100,21 @@ int main(int argc,char **argv) {
   key(KEY_ENTER);
   wait_hint(T_world_clock_remove);
   assert(saved("Asia/Tokyo"));
+  tap_hint(T_world_clock_later);
+  pump_clock();
+  assert(clock_world_pending());
+  key(KEY_RIGHT);
+  wait_hint(T_world_clock_compare);
+  assert(!clock_world_pending() && occlusion_hint_box(WIN_TIME,T_world_clock_live).w);
+  assert(!occlusion_hint_box(WIN_TIME,T_world_clock_remove).w);
+  key(KEY_PAGEDOWN);
+  key(KEY_DELETE);
+  assert(!clock_world_pending() && saved("Asia/Tokyo"));
+  key(KEY_ESCAPE);
+  wait_hint(T_world_clock_remove);
+  tap_hint(T_world_clock_earlier);
+  tap_hint(T_world_clock_live);
+  wait_hint(T_world_clock_remove);
   for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
     desktop_set_language(language);
     pump_clock();

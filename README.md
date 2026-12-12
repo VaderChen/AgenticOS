@@ -24,6 +24,14 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 從左上系統選單開啟「軟體更新」即可檢查更新。簽章索引列出最近五個 OTA 版本，以及各版的安裝媒體與套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1212 build 2113 · OTA**
+
+Agentic Office 可指定頁碼範圍匯出 PDF。世界時鐘可比較同一時刻各城市的時間，碼表可匯出分圈 CSV，倒數計時器可重新開始。
+
+在活動監視器依狀態篩選程序。Git 差異檢視可切換前後行數、跨頁跳到變更區塊及複製多行。終端機和本機 Agent 也能查詢程序狀態與差異統計。
+
+從「軟體更新」安裝後重新啟動。這次更新適用於 ARM64 和 x86‑64，標準安裝 ISO 沿用 build 0612。
+
 **0.26.1212 build 1729 · Agentic Office**
 
 從「應用程式 → 生產力 → Agentic Office」開啟 Word 文件（DOCX）、Excel 試算表（XLSX）或 PowerPoint 簡報（PPTX）。可編輯並儲存原格式，或選「檔案 → 匯出 PDF」。匯出包含尚未儲存的編輯，原檔與復原紀錄會保留。同名 PDF 不會被覆蓋。

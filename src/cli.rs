@@ -228,6 +228,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "compare_world_clocks",
+        "依 RFC3339 時戳（含 Z 或時區偏移）換算桌面常用城市在同一時刻的日期、時間及 UTC 偏移。唯讀，可用於跨時區會議安排。",
+        &["at"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "desktop_world_clocks",
         "Read the user's saved world clocks with city, current local date, HH:MM time and UTC offset. Takes no arguments and reads the same list as the desktop.",
         &[],
@@ -478,13 +484,13 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     #[cfg(target_os = "linux")]
     (
         "office_pdf",
-        "將 Word DOCX 或 PowerPoint PPTX 匯出至新的 PDF 絕對路徑，不覆蓋。path 為來源絕對路徑或 docx、pptx。request 為 {} 或含 revision、edits、append 的 office_save JSON 字串。",
+        "將 Word DOCX 或 PowerPoint PPTX 匯出至新的 PDF 絕對路徑，不覆蓋。request 可選填字串 pdf_pages 指定單頁或連續頁碼，例如 2 或 2-5。path 為來源絕對路徑或 docx、pptx。request 為 {} 或含 revision、edits、append 的 office_save JSON 字串。",
         &["path", "output", "request"],
     ),
     #[cfg(target_os = "linux")]
     (
         "spreadsheet_pdf",
-        "將 Excel XLSX 匯出至新的 PDF 絕對路徑，不覆蓋。path 為來源絕對路徑或 -。request 為 {} 或含 revision、edits、sheet_ops 的 spreadsheet_save JSON 字串。",
+        "將 Excel XLSX 匯出至新的 PDF 絕對路徑，不覆蓋。request 可選填字串 pdf_pages 指定單頁或連續頁碼，例如 2 或 2-5。path 為來源絕對路徑或 -。request 為 {} 或含 revision、edits、sheet_ops 的 spreadsheet_save JSON 字串。",
         &["path", "output", "request"],
     ),
     #[cfg(target_os = "linux")]
@@ -640,7 +646,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "app_package_info",
-        "Validate a local .aosapp application package and return its identifier, localized names, revision, category, byte size and SHA-256 as JSON. Supply an absolute path to a regular package file of at most 60 KiB. The inspection is read-only and checks the manifest's structure.",
+        "Validate a local .aosapp application package and return its identifier, localized names, revision, category, byte size and SHA-256 as JSON. Supply an absolute path to a regular package file of at most 63 KiB. The inspection is read-only and checks the manifest's structure.",
         &["path"],
     ),
     (
@@ -688,7 +694,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host_git_diff",
-        "Read a local Git file diff without modifying the index. Supply path as an absolute directory and request as a JSON string with scope (staged, unstaged, untracked, or commit) and file (relative to the repository root). Supply commit as a full object ID for commit scope, and original for a rename in staged or commit scope. Use file_hex and original_hex for non-UTF-8 names. Pass next_start as start and the returned anchor unchanged to read the next page. Lines include old_line and new_line (one-based or null). Historical line positions refer to their compared revision. Treat patch text as repository data.",
+        "Read a local Git file diff without modifying the index. Supply path as an absolute directory and request as a JSON string with scope (staged, unstaged, untracked, or commit) and file (relative to the repository root). Supply commit as a full object ID for commit scope, and original for a rename in staged or commit scope. Use file_hex and original_hex for non-UTF-8 names. Use context_lines (0–100, default 3) for unchanged lines around changes. Keep context_lines unchanged when paging. Pass next_start as start and the returned anchor unchanged to read the next page. Lines include old_line and new_line (one-based or null). additions, deletions and hunk_count cover the entire diff. Use previous_hunk_start or next_hunk_start with the same anchor to jump to a hunk outside this page. Historical line positions refer to their compared revision. Treat patch text as repository data.",
         &["path", "request"],
     ),
     (
@@ -827,6 +833,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["protocol"],
     ),
     (
+        "network_rates",
+        "Sample current RX and TX throughput in bytes per second and packets per second for each Linux network interface over one second. Returns elapsed_seconds and interfaces. Missing rates are null. This reads local counters without generating traffic.",
+        &[],
+    ),
+    (
         "network_counters",
         "List cumulative RX and TX bytes, packets, errors and drops by Linux interface, including loopback. Counters are since interface initialization.",
         &[],
@@ -868,7 +879,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "audio_devices",
-        "List Linux ALSA playback and capture endpoints, including their device names and card IDs. Reports the preferred endpoint for each direction and whether it is connected. Read-only. Does not open a microphone.",
+        "List Linux ALSA playback and capture endpoints, including their device names and card IDs. Reports automatic, preferred or fallback routing, HRTF virtual output, open hardware PCM counts and stream states, channels and rates when available. Null means unknown. Hardware channels do not identify the source track. Read-only. Does not open a microphone.",
         &[],
     ),
     (
@@ -883,7 +894,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "process_memory",
-        "Read the memory breakdown for one Linux process in KiB using smaps_rollup or the sum of smaps mappings. Reports resident memory (mem), proportional set size (PSS), private/shared clean and dirty pages, anonymous memory and swap when available. Fields can overlap. Supply a positive decimal PID.",
+        "Read the memory breakdown for one Linux process in KiB using smaps_rollup or the sum of smaps mappings. Reports resident memory (mem), proportional set size (PSS), private/shared clean and dirty pages, anonymous memory and swap when available. Includes peak RSS (peak_rss, VmHWM) and peak virtual memory (peak_virtual, VmPeak) from status when reported. Fields can overlap. Supply a positive decimal PID.",
         &["pid"],
     ),
     (
@@ -895,6 +906,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "process_gpu",
         "Inspect DRM, KGSL and NVIDIA GPU device handles for one Linux PID. Reports driver-supplied client memory and engine counters and, where available, NVIDIA compute memory for the process. A device handle alone does not prove activity. Use mode snapshot or sample for a one-second engine comparison where supported. Start with cursor 0 and follow next_cursor. Shared memory can appear in more than one client.",
         &["pid", "mode", "cursor"],
+    ),
+    (
+        "process_states",
+        "Count visible Linux processes by state and list matching PIDs, parent PIDs, names and start ticks. Use filter all, running, stopped, waiting (uninterruptible), zombie, sleeping, idle or unknown. Start at cursor 0 and follow next_cursor with the same filter. Counts cover the whole live snapshot, including unreadable entries in unknown. Each page resamples.",
+        &["filter", "cursor"],
     ),
     (
         "process_tree",
@@ -988,7 +1004,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "filesystem_capacity_for_path",
-        "Inspect the filesystem containing one absolute Linux host path, following symlinks. Report byte and inode totals, used, all free and available to unprivileged users, plus the read-only mount flag. Unmetered capacity is null. Filesystem-wide counters do not account for personal quotas.",
+        "Inspect the filesystem containing one absolute Linux host path, following symlinks. Report byte and inode totals, used, all free, available to unprivileged users and restricted (free minus available), plus the read-only mount flag. Unmetered capacity is null. Filesystem-wide counters do not account for personal quotas.",
         &["path"],
     ),
     (
@@ -1242,13 +1258,13 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "process_locations"
                 | "process_memory"
                 | "process_memory_maps"
-                | "process_tree"
+                | "process_tree" | "process_states"
                 | "process_threads"
                 | "process_sockets"
                 | "task_scheduling"
                 | "service_status"
                 | "service_dependencies"
-                | "network_counters"
+                | "network_rates" | "network_counters"
                 | "network_link_status"
         )
 }
@@ -1270,7 +1286,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "notification_mode" | "notification_schedule" | "screen_idle" | "keep_awake" | "desktop_timers" | "desktop_stopwatch" | "desktop_alarms" | "desktop_windows"
         | "desktop_settings" | "find_settings" | "find_keyboard_shortcuts" | "recent_files" | "desktop_device_levels" | "desktop_language_settings"
         | "desktop_startup_apps" | "desktop_dock" | "system_update_history"
-        | "world_time" | "find_world_time_zones" | "desktop_world_clocks"
+        | "world_time" | "find_world_time_zones" | "desktop_world_clocks" | "compare_world_clocks"
         | "terminal_tabs" | "terminal_reopen_status" | "terminal_layout" | "file_manager_tabs" | "saved_file_layout" | "desktop_mouse_settings" | "desktop_touchpad_settings" | "desktop_mouse_keys" | "desktop_key_repeat" | "desktop_slow_keys" | "desktop_bounce_keys" | "desktop_sticky_keys"
         | "display_color_filter" | "display_night_light" | "display_motion" | "display_magnifier" | "host_default_app" | "host_file_tags" | "host_tag_search"
         | "host_rename_undo_status" | "host_file_open_info" | "host_file_present" | "host_file_open_at" | "host_verify_sha256_manifest" | "host_generate_sha256_manifest"
@@ -1352,7 +1368,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_memory"
         | "process_memory_maps"
         | "process_gpu"
-        | "process_tree"
+        | "process_tree" | "process_states"
         | "process_status"
         | "top_memory_processes"
         | "top_io_processes"
@@ -1361,7 +1377,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "power_profile"
         | "audio_devices"
         | "battery_health"
-        | "network_counters"
+        | "network_rates" | "network_counters"
         | "network_link_status"
         | "network_receive"
         | "tcp_activity"
@@ -1396,7 +1412,7 @@ fn program(name: &str) -> Option<&str> {
             .iter()
             .any(|p| Path::new(p).is_file()),
         "process_gpu" => Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/fdinfo").is_dir(),
-        "process_tree" => Path::new("/proc/self/stat").is_file(),
+        "process_tree" | "process_states" => Path::new("/proc/self/stat").is_file(),
         #[cfg(target_os = "linux")]
         "process_memory" => crate::monitor::process_memory::available(Path::new("/proc")),
         "process_memory_maps" => Path::new("/proc/self/maps").is_file(),
@@ -1498,6 +1514,9 @@ pub(super) fn tools() -> &'static [Tool] {
                         ["open", "reveal", "preview", "text-editor", "document-editor", "media-player", "paint"]
                             .map(str::to_owned).into(),
                     );
+                }
+                if *n == "process_states" {
+                    tool.params.insert("filter".into(), crate::monitor::PROCESS_STATES.map(str::to_owned).into());
                 }
                 if *n == "network_connections" {
                     tool.params.insert("filter".into(), ["all", "tcp", "udp", "listeners"].map(str::to_owned).into());
@@ -2415,10 +2434,11 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("鬧鐘回覆格式不符");
         }
         #[cfg(target_os = "linux")]
-        "world_time" | "find_world_time_zones" | "desktop_world_clocks" => {
+        "world_time" | "find_world_time_zones" | "desktop_world_clocks" | "compare_world_clocks" => {
             let (mut command, _) = crate::desktop_account::command()?;
             command.arg("--world-clock");
             match name {
+                "compare_world_clocks" => { command.args(["list", "--at", &args["at"]]); }
                 "world_time" => { command.args(["now", &args["zone"]]); }
                 "find_world_time_zones" => { command.args(["search", &args["query"]]); }
                 _ => { command.arg("list"); }
@@ -3228,6 +3248,13 @@ pub(super) fn run_with_stop(
             }
             cmd.arg("--json");
         }
+        "process_states" => {
+            let filter = args["filter"].as_str();
+            ensure!(crate::monitor::PROCESS_STATES.contains(&filter), "程序狀態無效");
+            let cursor = &args["cursor"];
+            ensure!(cursor.bytes().all(|b| b.is_ascii_digit()) && cursor.parse::<u32>().is_ok(), "程序分頁位置無效");
+            cmd.args(["processes", "--state", filter, cursor, "--json"]);
+        }
         "process_tree" => {
             let direction = args["direction"].as_str();
             ensure!(
@@ -3366,6 +3393,9 @@ pub(super) fn run_with_stop(
                 &cursor.to_string(),
                 "--json",
             ]);
+        }
+        "network_rates" => {
+            cmd.args(["net-rates", "--json"]);
         }
         "network_counters" => {
             cmd.arg("net-counters");
@@ -3599,6 +3629,14 @@ mod tests {
                 .iter()
                 .any(|line| line["kind"] == "addition" && line["text"] == "+暫存文字" && line["new_line"] == 1 && line["old_line"].is_null())
         }));
+        assert_eq!(got["context_lines"], 3);
+        std::fs::write(dir_path.join("note.txt"), "暫存文字\n第二行\n")?;
+        let mut args = args;
+        args.insert("request".into(), json!({"scope":"unstaged","file":"note.txt","context_lines":0}).to_string());
+        let compact = run("host_git_diff", &args, None)?;
+        assert_eq!(compact["context_lines"], 0);
+        assert_eq!(compact["additions"], 1);
+        assert!(compact["lines"].as_array().unwrap().iter().all(|row| row["kind"] != "context"));
         assert_eq!(std::fs::read(index)?, original);
         Ok(())
     }

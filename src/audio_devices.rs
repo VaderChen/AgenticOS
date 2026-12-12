@@ -12,6 +12,7 @@ use std::{
 const SOUND: &str = "/proc/asound";
 const SOUND_CLASS: &str = "/sys/class/sound";
 const PREFS: &str = "/etc/agenticos/audio-devices";
+mod pcm;
 mod spatial;
 
 pub(crate) fn system_spatial_enabled() -> bool {
@@ -256,6 +257,7 @@ struct Endpoint {
     direction: Direction,
     card_index: u16,
     device: u16,
+    pcm: Option<pcm::Activity>,
 }
 
 fn small_text(path: &Path, limit: u64) -> Option<String> {
@@ -335,6 +337,7 @@ fn list() -> Result<Vec<Endpoint>> {
             direction,
             card_index: card,
             device,
+            pcm: None,
         });
     }
     endpoints.sort_unstable_by_key(|item| (item.direction, item.card_index, item.device));
@@ -343,6 +346,7 @@ fn list() -> Result<Vec<Endpoint>> {
 
 #[derive(Serialize)]
 struct Selection {
+    mode: &'static str,
     preferred: Option<String>,
     connected: bool,
 }
@@ -355,6 +359,11 @@ fn selection(settings: &Settings, endpoints: &[Endpoint], direction: Direction) 
             .any(|device| &device.id == id && device.direction == direction)
     });
     Selection {
+        mode: match (&preferred, connected) {
+            (None, _) => "automatic",
+            (Some(_), true) => "preferred",
+            (Some(_), false) => "fallback",
+        },
         preferred,
         connected,
     }
@@ -374,7 +383,7 @@ pub fn command(args: &[String]) -> Result<()> {
         let _lock = lock_settings(system_preference_dir(path)?)?;
         return spatial::migrate();
     }
-    let endpoints = list()?;
+    let mut endpoints = list()?;
     let settings = match options {
         [] => Settings::load(path)?,
         [set, kind, mode] if set == "set" && kind == "spatial" => {
@@ -405,6 +414,9 @@ pub fn command(args: &[String]) -> Result<()> {
         }
         _ => bail!(USAGE),
     };
+    if format != "--ui" {
+        pcm::sample(&mut endpoints);
+    }
     let output = selection(&settings, &endpoints, Direction::Output);
     let input = selection(&settings, &endpoints, Direction::Input);
     let spatial = spatial::setting()?;
@@ -447,6 +459,9 @@ pub fn command(args: &[String]) -> Result<()> {
             _ => "關閉",
         };
         writeln!(out, "耳機空間音訊\t{label}")?;
+        if spatial != "off" {
+            writeln!(out, "預設虛擬輸出\tAgenticOS HRTF 7.1（8 聲道，48000 Hz）")?;
+        }
         for (direction, selected) in [("輸出", &output), ("輸入", &input)] {
             match &selected.preferred {
                 Some(id) if !selected.connected => {
@@ -462,7 +477,27 @@ pub fn command(args: &[String]) -> Result<()> {
             } else {
                 "輸入"
             };
-            writeln!(out, "{direction}\t{}\t{}", endpoint.id, endpoint.name)?;
+            write!(out, "{direction}\t{}\t{}", endpoint.id, endpoint.name)?;
+            match endpoint.pcm.as_ref().and_then(|v| v.open_substreams) {
+                Some(0) => writeln!(out, "\t閒置")?,
+                Some(n) => writeln!(out, "\t已開啟 {n} 個硬體串流")?,
+                None => writeln!(out, "\t無法取得硬體狀態")?,
+            }
+            if let Some(streams) = endpoint.pcm.as_ref().and_then(|v| v.streams.as_ref()) {
+                for stream in streams {
+                    write!(out, "  {}", stream.state)?;
+                    if let Some(n) = stream.channels {
+                        write!(out, " · {n} 聲道")?;
+                    }
+                    if let Some(rate) = stream.sample_rate {
+                        write!(out, " · {rate} Hz")?;
+                    }
+                    if let Some(format) = &stream.format {
+                        write!(out, " · {format}")?;
+                    }
+                    writeln!(out)?;
+                }
+            }
         }
     }
     out.flush()?;

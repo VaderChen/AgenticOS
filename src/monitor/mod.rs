@@ -2,6 +2,11 @@
 #[cfg(target_os = "linux")]
 pub mod accounts;
 pub mod bmc;
+
+/// 桌面程序列表、終端機與本機工具使用相同的狀態分組。
+pub const PROCESS_STATES: [&str; 8] = [
+    "all", "running", "stopped", "waiting", "zombie", "sleeping", "idle", "unknown",
+];
 #[cfg(target_os = "linux")]
 pub mod boot;
 #[cfg(target_os = "linux")]

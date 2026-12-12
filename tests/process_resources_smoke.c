@@ -125,6 +125,94 @@ static void fixture_process(unsigned pid,unsigned parent,unsigned start,int cpu,
   assert(process_view_append(line));
 }
 
+static void verify_state_filters(void) {
+  const int left=16,right=740,h=300;
+  process_view_reset();
+  order=BY_PID;
+  descending=false;
+  process_view_begin();
+  const char states[]="RStTIDZ";
+  for (unsigned i=0;states[i];++i) {
+    char line[100];
+    snprintf(line,sizeof line,"P\t%u\t10\t0\t%c\t1\t0\t25\t512\t1024\t1\tjob%u",i+1,states[i],i);
+    assert(process_view_append(line));
+  }
+  char hidden[]="U\t8";
+  assert(process_view_append(hidden));
+  process_view_end();
+  const int width=right-left;
+  assert(process_view_key(KEY_DOWN,false,width,h) && selected_list_process()->pid==1);
+  assert(process_view_key(KEY_END,false,width,h) && selected_list_process()->pid==8 && first>0);
+  assert(process_view_key(KEY_PAGEUP,false,width,h) && selected_list_process()->pid==4);
+  assert(process_view_key(KEY_HOME,false,width,h) && !first);
+  assert(process_view_key(KEY_DOWN,false,width,h) && selected_list_process()->pid==2);
+  actions_available=true;
+  assert(process_view_key(KEY_TAB,false,width,h) && process_view_menu_open());
+  assert(process_view_key(KEY_TAB,true,width,h) && filter.menu_focus==PROCESS_FILTERS);
+  assert(process_view_key(KEY_DOWN,false,width,h) && !filter.menu_focus);
+  assert(process_view_key(KEY_DELETE,false,width,h) && !process_view_confirming() && !detail_pid);
+  assert(process_view_key(KEY_F7,false,width,h) && !process_view_confirming() && !detail_pid);
+  assert(process_view_key(KEY_ESCAPE,false,width,h) && !process_view_menu_open());
+  assert(selected_list_process()->pid==2);
+  assert(process_view_key(KEY_TAB,false,width,h));
+  assert(process_view_key(KEY_DOWN,false,width,h));
+  assert(process_view_key(KEY_ENTER,false,width,h) && !detail_pid && !filter.menu);
+  assert(filter.state==PROCESS_RUNNING && visible_processes()==1 && !selected_list_process());
+  assert(process_view_back());
+  assert(process_view_key(KEY_TAB,false,width,h));
+  assert(process_view_key(KEY_END,false,width,h));
+  assert(process_view_key(KEY_SPACE,false,width,h) && tree.enabled);
+  assert(process_view_key(KEY_DOWN,false,width,h));
+  assert(process_view_key(KEY_DOWN,false,width,h));
+  assert(selected_list_process()->pid==2);
+  assert(process_view_key(KEY_F7,false,width,h) && process_view_confirming() && detail_pid==2);
+  assert(process_view_key(KEY_ESCAPE,false,width,h) && !process_view_confirming());
+  assert(process_view_back() && !detail_pid);
+  assert(process_view_key(KEY_F6,false,width,h) && !tree.enabled && !selected_list_process());
+  actions_available=false;
+  struct Columns c=columns(left,right-24);
+  for (int i=0;i<2;++i) {
+    process_view_tap(c.state+6,HEAD_Y+10,left,right,h);
+    assert(order==BY_STATE && descending==(i!=0));
+    assert(visible_processes()==8 && visible_process(7)->pid==8);
+    assert(visible_process(0)->state==(i ? 'I' : 'R'));
+  }
+  struct ControlRect trigger=process_filter_button(left,right),popup=process_filter_popup(left,right,h);
+  assert(popup.y+popup.h<=h && popup.x+popup.w<=right);
+  for (int i=1;i<PROCESS_FILTERS;++i) {
+    process_view_tap(trigger.x+6,trigger.y+6,left,right,h);
+    assert(filter.menu);
+    struct ControlRect row=process_filter_row(popup,i);
+    process_view_tap(row.x+6,row.y+6,left,right,h);
+    assert(!filter.menu && visible_processes()==(i==PROCESS_STOPPED ? 2 : 1));
+    assert((int)process_state_group(visible_process(0)->state)==i);
+    strcpy(filter.text,"job");
+    assert(visible_processes()==(i==PROCESS_UNKNOWN ? 0 : i==PROCESS_STOPPED ? 2 : 1));
+    assert(process_view_back() && !*filter.text);
+    assert(process_view_back() && visible_processes()==8);
+  }
+  order=BY_PID;
+  descending=false;
+  filter.state=PROCESS_RUNNING;
+  for (int mode=0;mode<2;++mode) {
+    if (mode) toggle_tree_view();
+    for (int i=0;i<3;++i) {
+      process_view_begin();
+      char parent[]="P\t1\t10\t0\tS\t1\t0\t25\t512\t1024\t1\tparent";
+      char child[]="P\t2\t11\t1\tS\t1\t0\t25\t512\t1024\t1\tchild";
+      if (i==1) *strchr(child,'S')='R';
+      assert(process_view_append(parent) && process_view_append(child));
+      process_view_end();
+      assert(visible_processes()==(i==1 ? mode+1 : 0));
+      if (i==1) {
+        assert(process_view_key(KEY_END,false,width,h) && selected_list_process()->pid==2);
+      } else assert(!selected_list_process());
+    }
+  }
+  toggle_tree_view();
+  process_view_reset();
+}
+
 static void verify_tree_projection(int left,int right) {
   assert(!detail_pid && !*filter.text);
   order = BY_PID;
@@ -144,7 +232,7 @@ static void verify_tree_projection(int left,int right) {
   process_view_end();
   struct ControlRect toggle=process_filter_button(left,right);
   tap(toggle.x+8,toggle.y+12);
-  struct ControlRect item=process_filter_row(process_filter_popup(left,right),PROCESS_FILTERS);
+  struct ControlRect item=process_filter_row(process_filter_popup(left,right,window_get(WIN_MONITOR)->h-38),PROCESS_FILTERS);
   tap(item.x+8,item.y+12);
   assert(tree.enabled && visible_processes() == current.count);
   assert(tree.rows[tree_row_for(7)].depth == 2 && tree.rows[tree_row_for(9)].depth == 3);
@@ -445,6 +533,23 @@ static unsigned memory_field(const char *name) {
   return 0;
 }
 
+static void verify_process_history(void) {
+  struct Process entry={.pid=912,.start=300,.state='R'};
+  for (int i=0;i<PROCESS_HISTORY+5;++i) {
+    entry.rss=100u+(unsigned)i;
+    entry.cpu=i-5;
+    remember_process_sample(&entry);
+  }
+  assert(process_history.count==PROCESS_HISTORY);
+  assert(process_point(0,true)==105 && process_point(0,false)==0);
+  assert(process_point(PROCESS_HISTORY-1,true)==104+PROCESS_HISTORY);
+  entry.state=0;
+  remember_process_sample(&entry);
+  assert(process_point(0,true)==105);
+  process_view_reset();
+  assert(!process_history.count);
+}
+
 static void verify_memory_wire(void) {
   resources.page = RESOURCE_MEMORY;
   static const char legacy[] = "S\tsmaps\nM\tmem\t123\nM\tswap\t0\n";
@@ -455,6 +560,12 @@ static void verify_memory_wire(void) {
   assert(!strcmp(value,"—"));
   memory_value(memory_field("swap"),value,sizeof value);
   assert(!strcmp(value,"0 KiB"));
+  memory_value(memory_field("peak_rss"),value,sizeof value);
+  assert(!strcmp(value,"—"));
+  static const char peaks[]="M\tpeak_rss\t222\nM\tpeak_virtual\t4096\n";
+  assert(resource_bytes(peaks,sizeof peaks-1));
+  assert(resources.breakdown.kib[memory_field("peak_rss")]==222);
+  assert(resources.breakdown.kib[memory_field("peak_virtual")]==4096);
   assert(!resource_bytes("M\tswap\t5\n",9));
   assert(!resource_bytes("M\tpss\t-1\n",9));
   assert(resource_bytes("END\tok\n",7));
@@ -980,6 +1091,7 @@ static void verify_file_descriptor(const char *path,int left,int right) {
 
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
+  verify_process_history();
   verify_memory_wire();
   verify_activity_wire();
   struct rlimit limit;
@@ -1078,6 +1190,7 @@ int main(int argc,char **argv) {
   assert(!detail_pid && visible_processes() == 1 && *filter.text);
   key(KEY_ESCAPE);
   assert(!*filter.text && !filter.indices && window_get(WIN_MONITOR)->open);
+  verify_state_filters();
   verify_tree_projection(left,right);
   verify_top_io(handle[0],right);
   window_close(WIN_MONITOR);

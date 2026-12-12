@@ -252,6 +252,11 @@ fn communicate(
     Ok(broken)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus> {
+    wait_exit(child, &Wait { stop: None, deadline: Some(deadline) })
+}
+
 fn wait_exit(child: &mut Child, wait: &Wait<'_>) -> Result<ExitStatus> {
     wait.remaining()?;
     if let Some(status) = child.try_wait()? {

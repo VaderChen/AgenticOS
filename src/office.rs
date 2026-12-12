@@ -31,6 +31,7 @@ const ENGINE: &str = include_str!("../linux/office/engine.py");
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Request {
+    pdf_pages: Option<String>,
     revision: Option<String>,
     part: u32,
     offset: u32,
@@ -46,6 +47,7 @@ struct Request {
 impl Default for Request {
     fn default() -> Self {
         Self {
+            pdf_pages: None,
             revision: None,
             part: 1,
             offset: 0,
@@ -466,10 +468,33 @@ fn run_engine(path: &Path, kind: &str, action: &str, request: &impl Serialize, c
     Ok(response)
 }
 
-fn publish_pdf(destination: OfficeOutput<'_>, path: &Path, response: &Value, cancelled: &AtomicBool) -> Result<Value> {
+// 僅接受單頁或遞增的連續範圍，避免引擎忽略無效選項而輸出整份文件。
+fn pdf_page_count(pages: Option<&str>) -> Result<Option<u32>> {
+    let Some(spec) = pages else { return Ok(None) };
+    let page = |text: &str| -> Result<u32> {
+        ensure!(
+            (1..=5).contains(&text.len()) && !text.starts_with('0')
+                && text.bytes().all(|c| c.is_ascii_digit()),
+            "頁碼請填 1 至 99999 的整數，例如 2 或 2-5"
+        );
+        Ok(text.parse()?)
+    };
+    let (first, last) = spec.split_once('-').unwrap_or((spec, spec));
+    let (first, last) = (page(first)?, page(last)?);
+    ensure!(first <= last, "結束頁碼不可小於起始頁碼");
+    Ok(Some(last - first + 1))
+}
+
+fn publish_pdf(destination: OfficeOutput<'_>, expected_pages: Option<u32>, path: &Path, response: &Value, cancelled: &AtomicBool) -> Result<Value> {
     ensure!(response["exported"] == true, "引擎未確認 PDF 匯出");
     let mut result = destination.publish(|output| {
         let mut input = File::open(path.join("render.pdf"))?;
+        if let Some(expected) = expected_pages {
+            ensure!(input.metadata()?.len() <= FILE_LIMIT, "PDF 超過 64 MiB");
+            let actual = pdf_preview::page_count(&input, Instant::now() + Duration::from_secs(10))
+                .context("無法驗證 PDF 頁數，請檢查頁碼及 Poppler 工具")?;
+            ensure!(actual == expected, "指定的頁碼超出可匯出範圍");
+        }
         let mut header = [0; 5];
         input.read_exact(&mut header)?;
         ensure!(&header == b"%PDF-", "PDF 匯出內容無效");
@@ -486,18 +511,19 @@ fn publish_pdf(destination: OfficeOutput<'_>, path: &Path, response: &Value, can
     Ok(result)
 }
 
-pub(crate) fn sheet_pdf(destination: OfficeOutput<'_>, stage: impl FnOnce(&mut File) -> Result<()>) -> Result<Value> {
+pub(crate) fn sheet_pdf(destination: OfficeOutput<'_>, pages: Option<&str>, stage: impl FnOnce(&mut File) -> Result<()>) -> Result<Value> {
     ensure!(unsafe { libc::geteuid() } != 0, "請從一般桌面帳號匯出 PDF");
     ensure!(Path::new("/usr/lib/libreoffice/program/libsclo.so").is_file(), "試算表匯出需要 LibreOffice Calc。{INSTALL}");
     let cancelled = cancellation()?;
     let work = tempfile::tempdir_in("/tmp")?;
     let path = work.path();
+    let expected_pages = pdf_page_count(pages)?;
     let mut source = File::create(path.join("source.xlsx"))?;
     stage(&mut source)?;
     source.flush()?;
     drop(source);
-    let response = run_engine(path, "xlsx", "pdf", &json!({}), &cancelled)?;
-    publish_pdf(destination, path, &response, &cancelled)
+    let response = run_engine(path, "xlsx", "pdf", &json!({"pdf_pages": pages}), &cancelled)?;
+    publish_pdf(destination, expected_pages, path, &response, &cancelled)
 }
 
 fn execute(
@@ -520,6 +546,8 @@ fn execute(
         "搜尋與定位僅可用於讀取文件"
     );
     let pdf = matches!(destination, Some(OfficeWrite::Pdf(_)));
+    ensure!(pdf || request.pdf_pages.is_none(), "pdf_pages 僅適用於匯出 PDF");
+    let expected_pages = pdf_page_count(request.pdf_pages.as_deref())?;
     let write_revision = request.revision.clone();
     let destination = if let Some(write) = destination {
         ensure!(
@@ -597,7 +625,7 @@ fn execute(
     let mut response = run_engine(path, kind.extension(), action, &request, &cancelled)?;
     if let Some(destination) = destination {
         if pdf {
-            return publish_pdf(destination, path, &response, &cancelled);
+            return publish_pdf(destination, expected_pages, path, &response, &cancelled);
         }
         ensure!(!cancelled.load(Ordering::Acquire), "已停止 Office 儲存");
         ensure!(response["saved"] == true, "Office 引擎尚未確認儲存");
@@ -656,7 +684,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 )
             }),
         _ => {
-            let usage = "螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或連續頁碼，例如 2 或 2-5。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
             if matches!(args,[help] if help == "--help" || help == "-h") {
                 println!("{usage}");
                 return Ok(());

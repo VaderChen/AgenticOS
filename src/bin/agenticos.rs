@@ -543,7 +543,7 @@ fn launch() -> Result<()> {
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-history 路徑  以 JSON 讀取 Git 提交紀錄");
-                    println!("  --git-diff 目錄 來源 檔案  以 JSON 預覽 Git 檔案差異");
+                    println!("  --git-diff 目錄 來源 檔案 [--context 前後行數]  以 JSON 預覽 Git 檔案差異");
                     println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --mail             開啟郵件 App");
@@ -568,8 +568,8 @@ fn launch() -> Result<()> {
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --display-motion    查閱或設定減少動態效果");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
-                    println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
-                    println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈或歸零");
+                    println!("  --timer              列出、建立、暫停、繼續、重新開始或移除倒數計時器");
+                    println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈、歸零或匯出 CSV");
                     println!("  --alarm --help       開啟、查詢、排定或停止鬧鐘");
                     println!("  --windows --help     查閱與排列視窗、管理虛擬桌面");
                     println!("  --settings --help    查找、開啟或列出系統設定頁面");

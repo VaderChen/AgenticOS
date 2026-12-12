@@ -13,8 +13,8 @@ pub mod catalog;
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
 pub(crate) const CATALOG_WINDOW: usize = 40;
-pub const MANIFEST_LIMIT: usize = 60 * 1024;
-pub(crate) const WEB_SCRIPT_LIMIT: usize = 40 * 1024;
+pub const MANIFEST_LIMIT: usize = 63 * 1024;
+pub(crate) const WEB_SCRIPT_LIMIT: usize = 44 * 1024;
 
 pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
     let mut manifests: Vec<_> = crate::games::bundled()?

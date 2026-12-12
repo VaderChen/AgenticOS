@@ -154,17 +154,20 @@ struct ShadowRow {
 };
 
 /* 直邊每列取樣相同。共用同一塊遮罩，批次混色無法處理時逐列繪製。 */
-static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool mirror) {
-  enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=32 };
+static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool mirror,bool hosted) {
+  enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=128 };
+  int rows=hosted ? ROWS : 32;
   uint8_t strip[ROWS*WIDTH];
   for (int i=0; i<WIDTH; ++i) strip[i]=alpha[mirror ? WIDTH-1-i : i];
   int first=0, end=WIDTH;
   while (first<end && !strip[first]) ++first;
   while (end>first && !strip[end-1]) --end;
   if (first==end) return;
-  for (int row=1; row<ROWS && row<height; ++row) memcpy(strip+row*WIDTH,strip,WIDTH);
-  for (int row=0; row<height; row+=ROWS) {
-    int block=height-row < ROWS ? height-row : ROWS;
+  int limit=height<rows ? height : rows;
+  for (int n=1; n<limit; n*=2)
+    memcpy(strip+n*WIDTH,strip,(limit-n<n ? limit-n : n)*WIDTH);
+  for (int row=0; row<height; row+=rows) {
+    int block=height-row < rows ? height-row : rows;
     if (!linux_try_blend_single_pass_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
       for (int i=0; i<block; ++i)
         linux_blend_row(x+first,y+row+i,0x080b18,strip+first,end-first);
@@ -203,25 +206,94 @@ static void paint_shadow_row(struct ShadowRow *row,int x,int y,int w,int extent,
   }
 }
 
+enum { SHADOW_OFFSET=2 };
+
+/* 上下陰影各列的中央區段透明度固定。整段只提交一次，兩端圓角仍由原遮罩繪製。 */
+static bool paint_shadow_band(int x,int y,int width,int side,const uint8_t *mask,bool bottom) {
+  enum { SPREAD=GFX_THEME_SHADOW_SPREAD, PITCH=4096, ROWS=SPREAD+SHADOW_OFFSET };
+  if (width<32 || width>PITCH) return false;
+  static uint8_t bands[2][ROWS][PITCH];
+  uint8_t (*band)[PITCH]=bands[bottom];
+  int rows=bottom ? ROWS : SPREAD-SHADOW_OFFSET;
+  for (int i=0; i<rows; ++i) {
+    int sy=bottom ? rows-1-i : i;
+    uint8_t alpha=mask[sy*side+side-1];
+    if (band[i][0]!=alpha) memset(band[i],alpha,PITCH);
+  }
+  return linux_try_blend_single_pass_bitmap(x,y,0x080b18,&band[0][0],width,rows,PITCH);
+}
+
+/* 圓角靠近直邊的列很短，逐列混色比整塊處理昂貴。每個角只含視窗外側的像素。 */
+static void paint_shadow_corners(int x,int y,int w,int h,int radius,const uint8_t *mask) {
+  enum { SPREAD=GFX_THEME_SHADOW_SPREAD, EDGE=SPREAD+GFX_THEME_SHADOW_RADIUS, OFFSET=SHADOW_OFFSET,
+         AREA=EDGE*(GFX_THEME_SHADOW_RADIUS+OFFSET) };
+  static struct {
+    int side;
+    uint8_t source[(EDGE+1)*(EDGE+1)], corner[4][AREA];
+  } cache[4];
+  int edge=radius+SPREAD, side=edge+1;
+  unsigned key=(unsigned)radius%4;
+  uint8_t (*corners)[AREA]=cache[key].corner;
+  if (cache[key].side!=side || memcmp(cache[key].source,mask,side*side)) {
+    cache[key].side=side;
+    memcpy(cache[key].source,mask,side*side);
+    memset(corners,0,sizeof cache[key].corner);
+    for (int n=0; n<4; n+=2) {
+      int lines=n ? radius : radius+OFFSET;
+      for (int i=0; i<lines; ++i) {
+        float dy=fmaxf(0,radius-i-0.5f);
+        int inset=(int)(radius-sqrtf(radius*radius-dy*dy));
+        int sy=SPREAD+i+(n ? OFFSET : -OFFSET);
+        if (sy>edge) sy=edge;
+        int at=(n ? radius-1-i : i)*edge;
+        for (int j=0; j<SPREAD+inset; ++j)
+          corners[n][at+j]=corners[n+1][at+edge-1-j]=mask[sy*side+j];
+      }
+    }
+  }
+  for (int n=0; n<4; ++n) {
+    int left=(n&1) ? x+w-radius : x-SPREAD;
+    int top=n<2 ? y : y+h-radius;
+    int lines=n<2 ? radius+OFFSET : radius;
+    if (linux_try_blend_single_pass_bitmap(left,top,0x080b18,corners[n],edge,lines,edge)) continue;
+    for (int i=0; i<lines; ++i) {
+      const uint8_t *row=corners[n]+i*edge;
+      int first=0,end=edge;
+      while (first<end && !row[first]) ++first;
+      while (end>first && !row[end-1]) --end;
+      if (end>first) linux_blend_row(left+first,top+i,0x080b18,row+first,end-first);
+    }
+  }
+}
+
 void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
   if (!theme_effect(THEME_SHADOW) || w < 3 || h < 3) return;
-  enum { SPREAD=GFX_THEME_SHADOW_SPREAD, OFFSET=2 };
+  enum { SPREAD=GFX_THEME_SHADOW_SPREAD, OFFSET=SHADOW_OFFSET };
   if (radius > w/2) radius = w/2;
   if (radius > h/2) radius = h/2;
   if (radius > GFX_THEME_SHADOW_RADIUS) radius = GFX_THEME_SHADOW_RADIUS;
   const uint8_t *mask = shadow_mask((unsigned)radius,moving);
-  bool batch = linux_host_fullscreen_supported() ||
+  bool hosted = linux_host_fullscreen_supported();
+  bool batch = hosted ||
                (linux_layer_dma() && wallpaper_video_owns_dma() && graphics_supports_video_effects());
   int side = radius+SPREAD+1;
   struct ShadowRow cached_row = {0};
   linux_protect_retained_rect(x-SPREAD,y-SPREAD+OFFSET,w+2*SPREAD,h+2*SPREAD);
+  bool corners = hosted && radius>=2 && h>=2*(radius+OFFSET);
+  bool band=false;
   for (int row=-SPREAD+OFFSET; row<h+SPREAD+OFFSET; ++row) {
+    if (corners && (row==-SPREAD+OFFSET || row==h))
+      band=paint_shadow_band(x+radius,y+row,w-2*radius,side,mask,row==h);
+    if (corners && row==0) {
+      paint_shadow_corners(x,y,w,h,radius,mask);
+      row=radius+OFFSET;
+    }
     if (batch && row==radius+OFFSET && row<h-radius) {
       int straight=h-radius-row;
       const uint8_t *alpha=mask+(side-1)*side;
-      paint_shadow_side(x-SPREAD,y+row,straight,alpha,false);
-      paint_shadow_side(x+w,y+row,straight,alpha,true);
-      row+=straight-1;
+      paint_shadow_side(x-SPREAD,y+row,straight,alpha,false,hosted);
+      paint_shadow_side(x+w,y+row,straight,alpha,true,hosted);
+      row=corners ? h-1 : row+straight-1;
       continue;
     }
     bool inside = row >= 0 && row < h;
@@ -234,7 +306,7 @@ void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
     int sy = SPREAD+(vy < h-1-vy ? vy : h-1-vy);
     if (sy >= side) sy = side-1;
     if (batch) {
-      paint_shadow_row(&cached_row,x,y+row,w,inside ? inset : radius,mask+sy*side,!inside);
+      paint_shadow_row(&cached_row,x,y+row,w,inside ? inset : radius,mask+sy*side,!inside && !band);
       continue;
     }
     for (int col=-SPREAD; col<w+SPREAD; ++col) {
@@ -750,10 +822,10 @@ void theme_wallpaper_preview(int x,int y,int width,int height) {
   }
   draw_wallpaper(x,y,width,height,width,height);
 }
-void theme_background(int width,int height) {
+static void wallpaper_size(int width,int height,bool animated,int *out_w,int *out_h) {
   int max_w = width >= height ? ART_WIDTH : ART_HEIGHT;
   int max_h = width >= height ? ART_HEIGHT : ART_WIDTH;
-  if (wallpaper_due) {
+  if (animated) {
     /* 程序桌布的色帶變化較慢。動畫取樣使用較小的畫格，桌面仍以面板尺寸合成。 */
     max_w /= 2;
     max_h /= 2;
@@ -761,6 +833,25 @@ void theme_background(int width,int height) {
   int w = width, h = height;
   if (w > max_w) { h = (int)((int64_t)h*max_w/w); w = max_w; }
   if (h > max_h) { w = (int)((int64_t)w*max_h/h); h = max_h; }
+  *out_w = w;
+  *out_h = h;
+}
+bool theme_share_wallpaper(int width,int height,uint64_t now,unsigned *out_w,unsigned *out_h) {
+  int w,h;
+  wallpaper_size(width,height,true,&w,&h);
+  const enum ThemePreset id = theme_assets();
+  const struct ThemeAssets art = theme_assets_spec(id);
+  if (wallpaper_previous && now >= wallpaper_previous)
+    wallpaper_phase = (unsigned)((wallpaper_phase+now-wallpaper_previous)%THEME_WALLPAPER_PERIOD);
+  wallpaper_previous = now;
+  if (w < 2 || h < 2 || !graphics_share_theme(w,h,id,wallpaper_phase,art.ground,art.horizon,art.light)) return false;
+  *out_w = w;
+  *out_h = h;
+  return true;
+}
+void theme_background(int width,int height) {
+  int w,h;
+  wallpaper_size(width,height,wallpaper_due != 0,&w,&h);
   draw_wallpaper(0,0,width,height,w,h);
 }
 

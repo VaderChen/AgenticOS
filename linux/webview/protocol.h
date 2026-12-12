@@ -61,7 +61,7 @@ enum {
   WEB_RAW_MAX_SPANS = 128,
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 16000,
-  WEB_MAX_SCRIPT = 40 * 1024,
+  WEB_MAX_SCRIPT = 44 * 1024,
   WEB_MAX_PIXELS = 1024 * 768
 };
 static inline unsigned web_command_limit(uint32_t kind) {

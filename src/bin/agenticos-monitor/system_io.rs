@@ -28,7 +28,7 @@ pub(super) fn size(bytes: u64) -> String {
         format!("{n:.1} {unit}")
     }
 }
-type Counts = HashMap<String, (u64, u64)>;
+
 fn raw_rates(
     previous: Option<&(u64, u64)>,
     now: Option<&(u64, u64)>,
@@ -284,6 +284,7 @@ struct CapacityCounts {
     used: Option<u64>,
     free: Option<u64>,
     available: Option<u64>,
+    restricted: Option<u64>,
 }
 
 impl CapacityCounts {
@@ -299,6 +300,7 @@ impl CapacityCounts {
             used: free.and_then(|n| (total - n).checked_mul(unit)),
             free: free.and_then(|n| n.checked_mul(unit)),
             available: available.and_then(|n| n.checked_mul(unit)),
+            restricted: free.zip(available).and_then(|(f, a)| (f - a).checked_mul(unit)),
         })
     }
 }
@@ -330,16 +332,17 @@ pub(super) fn print_filesystem_capacity(path: &Path, json: bool) -> Result<()> {
         );
     } else {
         println!("掛載模式\t{}", if read_only { "唯讀" } else { "讀寫" });
-        println!("單位\t總量\t已用\t全部剩餘\t一般使用者可用");
+        println!("單位\t總量\t已用\t全部剩餘\t一般使用者可用\t一般使用者不可用");
         for (label, counts) in [("B", bytes), ("inode", inodes)] {
             if let Some(n) = counts {
                 let show = |v: Option<u64>| v.map_or_else(|| "—".into(), |v| v.to_string());
                 println!(
-                    "{label}\t{}\t{}\t{}\t{}",
+                    "{label}\t{}\t{}\t{}\t{}\t{}",
                     show(n.total),
                     show(n.used),
                     show(n.free),
-                    show(n.available)
+                    show(n.available),
+                    show(n.restricted)
                 );
             } else {
                 println!("{label}\t未提供計量");
@@ -831,9 +834,7 @@ fn write_disk_capacity(out: &mut impl Write, data: &FilesystemCapacity) -> io::R
     let bytes = data.bytes.as_ref();
     let free = bytes.and_then(|n| n.free);
     let available = bytes.and_then(|n| n.available);
-    let restricted = free
-        .zip(available)
-        .and_then(|(free, available)| free.checked_sub(available));
+    let restricted = bytes.and_then(|n| n.restricted);
     let inodes = data.inodes.as_ref();
     let space = |n: Option<u64>| n.map_or_else(|| "—".into(), size);
     let count = |n: Option<u64>| n.map_or_else(|| "—".into(), |value| value.to_string());
@@ -1054,6 +1055,92 @@ fn net_counters(input: &str) -> Vec<NetCounters<'_>> {
         .collect()
 }
 
+type Counts = HashMap<String, TrafficSample>;
+
+struct TrafficSample {
+    index: Option<u32>,
+    mac: Option<String>,
+    bytes: (u64, u64),
+    packets: (u64, u64),
+}
+
+#[derive(serde::Serialize, Default, Debug, PartialEq)]
+struct TrafficRates {
+    rx_bytes_per_second: Option<u64>,
+    tx_bytes_per_second: Option<u64>,
+    rx_packets_per_second: Option<u64>,
+    tx_packets_per_second: Option<u64>,
+}
+
+impl TrafficSample {
+    fn new(row: &NetCounters<'_>, link: &Link) -> Self {
+        Self {
+            index: link.index,
+            mac: link.mac.clone(),
+            bytes: (row.rx_bytes, row.tx_bytes),
+            packets: (row.rx_packets, row.tx_packets),
+        }
+    }
+
+    fn rates(&self, previous: Option<&Self>, elapsed: f64) -> TrafficRates {
+        // 同名的替換介面不可沿用舊計數。各方向獨立判斷計數是否倒退。
+        let Some(old) = previous.filter(|old| {
+            self.index.is_some() && self.index == old.index && self.mac == old.mac
+        }) else {
+            return TrafficRates::default();
+        };
+        let (rx_bytes_per_second, tx_bytes_per_second) =
+            raw_rates(Some(&old.bytes), Some(&self.bytes), elapsed);
+        let (rx_packets_per_second, tx_packets_per_second) =
+            raw_rates(Some(&old.packets), Some(&self.packets), elapsed);
+        TrafficRates {
+            rx_bytes_per_second,
+            tx_bytes_per_second,
+            rx_packets_per_second,
+            tx_packets_per_second,
+        }
+    }
+}
+
+pub(super) fn print_net_rates(json: bool) -> Result<()> {
+    let mut network = Network::default();
+    let mut prev = Counts::new();
+    let table = proc_table(Path::new("/proc/net/dev"))?;
+    let start = Instant::now();
+    for row in network.read_links(&table, true)? {
+        prev.insert(row.interface.to_owned(), TrafficSample::new(&row, &network.links[row.interface]));
+    }
+    std::thread::sleep(Duration::from_secs(1).saturating_sub(start.elapsed()));
+    let table = proc_table(Path::new("/proc/net/dev"))?;
+    let elapsed = start.elapsed().as_secs_f64();
+    let mut interfaces = Vec::new();
+    for row in network.read_links(&table, true)? {
+        let sample = TrafficSample::new(&row, &network.links[row.interface]);
+        let rates = sample.rates(prev.get(row.interface), elapsed);
+        interfaces.push((row.interface, rates));
+    }
+    if json {
+        #[derive(serde::Serialize)]
+        struct Reading<'a> {
+            interface: &'a str,
+            #[serde(flatten)]
+            rates: TrafficRates,
+        }
+        let readings: Vec<_> = interfaces.into_iter()
+            .map(|(interface, rates)| Reading { interface, rates }).collect();
+        println!("{}", serde_json::json!({"elapsed_seconds":elapsed,"interfaces":readings}));
+    } else {
+        println!("IFACE\tRX_BYTES/s\tTX_BYTES/s\tRX_PACKETS/s\tTX_PACKETS/s");
+        let number = |v: Option<u64>| v.map_or_else(|| "—".to_owned(), |n| n.to_string());
+        for (name, r) in interfaces {
+            println!("{}\t{}\t{}\t{}\t{}", clean(name), number(r.rx_bytes_per_second),
+                number(r.tx_bytes_per_second), number(r.rx_packets_per_second),
+                number(r.tx_packets_per_second));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn print_net_counters(json: bool) -> Result<()> {
     let table = proc_table(Path::new("/proc/net/dev"))?;
     let rows = net_counters(std::str::from_utf8(&table)?);
@@ -1116,6 +1203,7 @@ struct Network {
     dns: String,
 }
 struct Link {
+    index: Option<u32>,
     physical: bool,
     id: String,
     state: String,
@@ -1194,10 +1282,8 @@ impl Network {
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     }
 
-    fn read(&mut self, out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
-        let changed = self.changed();
-        let table = proc_table(Path::new("/proc/net/dev"))?;
-        let mut rows = net_counters(std::str::from_utf8(&table)?);
+    fn read_links<'a>(&mut self, table: &'a [u8], changed: bool) -> Result<Vec<NetCounters<'a>>> {
+        let mut rows = net_counters(std::str::from_utf8(table)?);
         let now = Instant::now();
         if changed
             || self.refresh_at.is_none_or(|deadline| now >= deadline)
@@ -1240,6 +1326,7 @@ impl Network {
                     name.to_owned(),
                     Link {
                         physical: dir.join("device").exists() || wireless,
+                        index: id.as_deref().and_then(|v| v.parse().ok()).filter(|&v| v > 0),
                         id: id.unwrap_or_else(|| name.to_owned()),
                         state: state.unwrap_or_else(|| "unknown".into()),
                         mac,
@@ -1266,11 +1353,19 @@ impl Network {
                 r.interface,
             )
         });
+        Ok(rows)
+    }
+
+    fn read(&mut self, out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
+        let changed = self.changed();
+        let table = proc_table(Path::new("/proc/net/dev"))?;
+        let rows = self.read_links(&table, changed)?;
         let mut next = Counts::with_capacity(rows.len());
         for row in rows {
             let link = &self.links[row.interface];
-            let bytes = (row.rx_bytes, row.tx_bytes);
-            let (rx_rate, tx_rate) = raw_rates(prev.get(&link.id), Some(&bytes), elapsed);
+            let sample = TrafficSample::new(&row, link);
+            let rates = sample.rates(prev.get(row.interface), elapsed);
+            let (rx_rate, tx_rate) = (rates.rx_bytes_per_second, rates.tx_bytes_per_second);
             let (r, t) = (shown_rate(rx_rate), shown_rate(tx_rate));
             group(
                 out,
@@ -1301,11 +1396,12 @@ impl Network {
             let rate = |value: Option<u64>| value.map(|v| v.to_string()).unwrap_or_default();
             writeln!(out, "M\tnet_sample\t\t{}\t{}\t\t{}\t{}\t{}\t{}", row.rx_bytes, row.tx_bytes,
                 rate(rx_rate), rate(tx_rate), row.rx_dropped, row.tx_dropped)?;
-            writeln!(out, "M\tnet_packets\t\t{}\t{}", row.rx_packets, row.tx_packets)?;
+            writeln!(out, "M\tnet_packets\t\t{}\t{}\t\t{}\t{}", row.rx_packets, row.tx_packets,
+                rate(rates.rx_packets_per_second), rate(rates.tx_packets_per_second))?;
             if !self.dns.is_empty() {
                 field(out, "net_dns", &self.dns)?;
             }
-            next.insert(link.id.clone(), bytes);
+            next.insert(row.interface.to_owned(), sample);
         }
         Ok(next)
     }
@@ -1359,10 +1455,15 @@ mod tests {
                 total: Some(200),
                 used: Some(72),
                 free: Some(128),
-                available: Some(48)
+                available: Some(48),
+                restricted: Some(80),
             }),
         );
         assert_eq!(counts(100, 0, 0, 1).unwrap().available, Some(0));
+        assert_eq!(counts(100, 10, 10, 1).unwrap().restricted, Some(0));
+        assert_eq!(counts(100, 10, 11, 1).unwrap().restricted, None);
+        assert_eq!(counts(100, u64::MAX, 10, 1).unwrap().restricted, None);
+        assert_eq!(counts(100, 10, 0, u64::MAX).unwrap().restricted, None);
         assert_eq!(counts(0, 0, 0, 1), None);
         assert_eq!(counts(u64::MAX, u64::MAX, 0, 1), None);
         assert_eq!(counts(5, 2, 1, 0), None);
@@ -1414,6 +1515,28 @@ mod tests {
         write_disk_capacity(&mut out, &FilesystemCapacity::default())?;
         assert!(String::from_utf8(out)?.starts_with("M\tsize\t\t—\t\tcapacity\t—\t—\t—\t—\t—\n"));
         Ok(())
+    }
+
+    #[test]
+    fn traffic_rates_require_matching_interfaces_and_valid_deltas() {
+        let mut sample = TrafficSample {
+            index: Some(3), mac: None, bytes: (101, 99), packets: (24, 20),
+        };
+        let old = TrafficSample {
+            index: Some(3), mac: None, bytes: (1, 100), packets: (24, 12),
+        };
+        let r = sample.rates(Some(&old), 0.5);
+        assert_eq!(r.rx_bytes_per_second, Some(200));
+        assert_eq!(r.tx_bytes_per_second, None);
+        assert_eq!(r.rx_packets_per_second, Some(0));
+        assert_eq!(r.tx_packets_per_second, Some(16));
+        assert_eq!(sample.rates(None, 1.), TrafficRates::default());
+        assert_eq!(sample.rates(Some(&old), 0.), TrafficRates::default());
+        sample.index = Some(4);
+        assert_eq!(sample.rates(Some(&old), 1.), TrafficRates::default());
+        sample.index = old.index;
+        sample.mac = Some("02:00:00:00:00:01".into());
+        assert_eq!(sample.rates(Some(&old), 1.), TrafficRates::default());
     }
 
     #[test]

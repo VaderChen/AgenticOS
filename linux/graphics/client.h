@@ -32,7 +32,9 @@ bool graphics_supports_dma_panel(void);
 bool graphics_supports_video(void);
 bool graphics_supports_video_effects(void);
 bool graphics_supports_wallpaper_upload(void);
+bool graphics_supports_theme_share(void);
 bool graphics_supports_wallpaper_share(void);
+bool graphics_share_theme(unsigned w,unsigned h,unsigned style,unsigned phase,unsigned ground,unsigned horizon,unsigned light);
 bool graphics_share_wallpaper(unsigned w,unsigned h,unsigned ticket);
 bool graphics_upload_wallpaper(const uint32_t *pixels,unsigned w,unsigned h,unsigned first,unsigned length);
 bool graphics_set_video_effects(const struct GraphicsVideoEffect *,unsigned,const uint32_t *,unsigned,unsigned);
@@ -82,7 +84,7 @@ bool graphics_scanout_patches(unsigned slot,const struct FrameSpec *,const struc
                               const uint32_t *source,const uint32_t *layer,const struct LayerRow *,GraphicsEdgeWriter,
                               bool reuse_previous);
 const uint32_t *graphics_frame_dma(const struct FrameSpec *,const uint32_t *,GraphicsEdgeWriter,bool *);
-bool graphics_frame_dma_panel(const struct FrameSpec *,const uint32_t *);
+bool graphics_frame_dma_panel(const struct FrameSpec *,const uint32_t *,bool unchanged);
 const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
                                      const uint32_t *layer, const struct LayerRow *,
                                      GraphicsEdgeWriter, bool *applied);

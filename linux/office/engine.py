@@ -557,13 +557,15 @@ def process_document(desktop, stage, kind, command, request):
     factory, filter_name, pdf_filter, service = FILTERS[kind]
     source = stage / ("source." + kind)
     result = stage / ("result." + kind)
+    pages = request.get("pdf_pages")
+    pdf_options = properties(PageRange=pages) if pages else ()
     if kind == "xlsx":
         # 活頁簿草稿已由試算表引擎套用，保留原檔列印區域及分頁。
         options = properties(Hidden=True, Silent=True, ReadOnly=True,
                              MacroExecutionMode=ABORT_MACROS, UpdateDocMode=IGNORE_UPDATES)
         with opened(desktop, source.as_uri(), service, options) as doc:
             doc.calculateAll()
-            return export_pdf(doc, stage, pdf_filter)
+            return export_pdf(doc, stage, pdf_filter, pdf_options)
     additions = request.get("append", [])
     select_last = request.get("select_last", False)
     saving = command == "save"
@@ -616,7 +618,7 @@ def process_document(desktop, stage, kind, command, request):
         elif not existing:
             apply(doc, kind, edits, parts)
         if command == "pdf":
-            return export_pdf(doc, stage, pdf_filter)
+            return export_pdf(doc, stage, pdf_filter, pdf_options)
         if saving:
             if not existing:
                 doc.storeToURL(result.as_uri(), properties(FilterName=filter_name))

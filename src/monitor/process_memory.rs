@@ -26,6 +26,12 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("Shared_Hugetlb", "shared_hugetlb", "共享 HugeTLB 頁"),
 ];
 
+// status 是整個程序的計數，不能隨 smaps 中的每筆映射加總。
+const PEAKS: &[(&str, &str, &str)] = &[
+    ("VmHWM", "peak_rss", "常駐記憶體峰值"),
+    ("VmPeak", "peak_virtual", "虛擬記憶體峰值"),
+];
+
 #[derive(Serialize)]
 pub struct Breakdown {
     pub pid: u32,
@@ -38,12 +44,14 @@ impl Breakdown {
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         FIELDS
             .iter()
+            .chain(PEAKS)
             .filter_map(|&(_, key, label)| self.kib.get(key).map(|&n| (label, n)))
     }
 
     pub fn metrics(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         FIELDS
             .iter()
+            .chain(PEAKS)
             .filter_map(|&(_, key, _)| self.kib.get(key).map(|&n| (key, n)))
     }
 }
@@ -90,6 +98,37 @@ fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
     Ok(values)
 }
 
+fn read_peaks(dir: &File, kib: &mut BTreeMap<&'static str, u64>) -> std::io::Result<()> {
+    let file = openat(
+        dir,
+        c"status",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut bytes = Vec::new();
+    File::from(file).take(65536).read_to_end(&mut bytes)?;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let Some((name, value)) = line
+            .strip_suffix(b"\n")
+            .and_then(|line| std::str::from_utf8(line).ok())
+            .and_then(|line| line.split_once(':'))
+        else {
+            continue;
+        };
+        let Some(&(_, key, _)) = PEAKS.iter().find(|&&(field, _, _)| field == name) else {
+            continue;
+        };
+        let mut parts = value.split_ascii_whitespace();
+        if let Some(n) = parts.next().and_then(|v| v.parse::<u64>().ok())
+            && parts.next() == Some("kB")
+            && parts.next().is_none()
+        {
+            kib.insert(key, n);
+        }
+    }
+    Ok(())
+}
+
 fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let (source, file) = match openat(dir, c"smaps_rollup", flags, Mode::empty()) {
@@ -97,11 +136,14 @@ fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
         Err(rustix::io::Errno::NOENT) => ("smaps", openat(dir, c"smaps", flags, Mode::empty())?),
         Err(e) => return Err(e.into()),
     };
+    let mut kib = totals(BufReader::new(File::from(file)))?;
+    // 缺少額外計數時仍保留可用的映射統計。
+    let _ = read_peaks(dir, &mut kib);
     Ok(Breakdown {
         pid,
         start_ticks,
         source,
-        kib: totals(BufReader::new(File::from(file)))?,
+        kib,
     })
 }
 
@@ -162,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn peaks_are_optional_and_separate_from_mapping_totals() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = File::open(temp.path())?;
+        fs::write(
+            temp.path().join("smaps"),
+            b"Rss: 12 kB\nVmHWM: 100 kB\nRss: 18 kB\n",
+        )?;
+        fs::write(
+            temp.path().join("status"),
+            b"Name: \xff\nVmPeak: 900 kB\nVmHWM:\t40 kB\n",
+        )?;
+        let report = read_directory(1, 2, &dir)?;
+        assert_eq!(report.kib["mem"], 30);
+        assert!(report.metrics().any(|row| row == ("peak_rss", 40)));
+        assert!(report.rows().any(|row| row == ("虛擬記憶體峰值", 900)));
+        fs::write(temp.path().join("status"), b"VmHWM: 9 pages\nVmPeak: 99 kB")?;
+        assert_eq!(read_directory(1, 2, &dir)?.kib.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn live_process_includes_touched_private_pages() -> Result<()> {
         let mut pages = vec![0u8; 4 * 1024 * 1024];
         for at in (0..pages.len()).step_by(4096) {
@@ -183,12 +246,18 @@ mod tests {
         for pid in ["0", "../1", "-1", "+1", "2147483648"] {
             assert!(read_for(pid, None).is_err());
         }
-        assert_eq!(read_for(&pid, Some(mem.start_ticks))?.start_ticks, mem.start_ticks);
-        let stale = match read_for(&pid, Some(mem.start_ticks+1)) {
+        assert_eq!(
+            read_for(&pid, Some(mem.start_ticks))?.start_ticks,
+            mem.start_ticks
+        );
+        let stale = match read_for(&pid, Some(mem.start_ticks + 1)) {
             Ok(_) => panic!("接受了舊的程序啟動時間"),
             Err(error) => error,
         };
-        assert_eq!(stale.downcast_ref::<rustix::io::Errno>(), Some(&rustix::io::Errno::STALE));
+        assert_eq!(
+            stale.downcast_ref::<rustix::io::Errno>(),
+            Some(&rustix::io::Errno::STALE)
+        );
         Ok(())
     }
 }

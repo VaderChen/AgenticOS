@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "clock-world.h"
+#include "clock-comparison.h"
 #include "clock-zone.h"
 #include <stdlib.h>
 #include "collection.h"
@@ -21,7 +22,7 @@
 #include <unistd.h>
 
 enum { MAX_RESULTS = 24, ROW_Y = 139, ROW_HEIGHT = 49, QUERY_DELAY = 180, JOB_TIMEOUT = 4000 };
-enum Action { LIST_CLOCKS, FIND_CLOCKS, ADD_CLOCK, REMOVE_CLOCK };
+enum Action { LIST_CLOCKS, FIND_CLOCKS, ADD_CLOCK, REMOVE_CLOCK, PREVIEW_CLOCKS };
 enum Focus { TOOLBAR, SEARCH_FIELD, CLOCK_ROWS };
 
 struct ClockRow {
@@ -54,6 +55,15 @@ static struct {
   char data[6144];
 } job = {.fd = -1};
 
+/* 比較用的時間與城市快照獨立保存，桌面小工具只讀取即時資料。 */
+static struct {
+  time_t minute;
+  struct ClockRows rows;
+  bool dirty;
+} preview;
+static const struct ClockRows *display_rows(void) {
+  return preview.minute ? &preview.rows : &view.rows;
+}
 static void close_reader(void) {
   if (job.fd >= 0) close(job.fd);
   job.fd = -1;
@@ -109,6 +119,8 @@ static void focus(enum Focus next) {
 
 static void mode(bool finding) {
   if (clock_world_editor()) desktop_discard_input();
+  preview.minute=0;
+  preview.dirty=false;
   view.finding = finding;
   view.focus = finding ? SEARCH_FIELD : TOOLBAR;
   view.query[0] = view.observed[0] = 0;
@@ -127,19 +139,30 @@ void clock_world_leave(void) {
 }
 
 static void start(enum Action action, char *value) {
-  static char *const verbs[] = {"list","search","add","remove"};
+  static char *const verbs[] = {"list","search","add","remove","list"};
   char locale[12];
   unsigned language = desktop_locale();
   snprintf(locale,sizeof locale,"%u",language);
-  char *args[] = {"agenticos","--world-clock","--ui",locale,verbs[action],value,NULL};
+  char *args[] = {"agenticos","--world-clock","--ui",locale,verbs[action],value,NULL,NULL};
   job.generation = view.generation;
   job.action = action;
   job.locale = language;
-  job.minute = time(NULL)/60;
+  job.minute = action==PREVIEW_CLOCKS ? preview.minute : time(NULL)/60;
+  char stamp[32];
+  if (action==PREVIEW_CLOCKS || action==LIST_CLOCKS) {
+    time_t sampled=job.minute*60;
+    struct tm utc;
+    if (!gmtime_r(&sampled,&utc) || !strftime(stamp,sizeof stamp,"%Y-%m-%dT%H:%M:00Z",&utc)) {
+      view.error=T_world_clock_error;
+      return;
+    }
+    args[5]="--at";
+    args[6]=stamp;
+  }
   job.deadline = linux_retention_ms()+JOB_TIMEOUT;
   job.used = 0;
   job.failed = false;
-  view.error = 0;
+  if (!preview.minute || action==PREVIEW_CLOCKS) view.error = 0;
   job.pid = desktop_start_helper("/opt/agenticos/agenticos",args,&job.fd,false);
   if (job.pid > 0 && job.fd >= 0) {
     shutdown(job.fd,SHUT_WR);
@@ -155,13 +178,21 @@ static void start(enum Action action, char *value) {
 static void finish(bool succeeded) {
   if (job.generation != view.generation) return;
   struct ClockRows rows = {0};
-  if (!succeeded || !decode(&rows,job.action == FIND_CLOCKS)) {
+  bool valid=succeeded && decode(&rows,job.action == FIND_CLOCKS);
+  if (job.action==PREVIEW_CLOCKS) {
+    if (job.minute!=preview.minute) return;
+    if (valid) preview.rows=rows;
+    else view.error=T_world_clock_error;
+    if (view.visible) desktop_invalidate();
+    return;
+  }
+  if (!valid) {
     view.error = succeeded && job.used == sizeof "E\tfull\n"-1 &&
                  !memcmp(job.data,"E\tfull\n",job.used) ? T_world_clock_full : T_world_clock_error;
   } else {
     if (job.action == ADD_CLOCK) mode(false);
     view.rows = rows;
-    view.error = 0;
+    if (!preview.minute) view.error = 0;
     if (view.selected >= rows.count) view.selected = rows.count ? rows.count-1 : 0;
   }
   view.loaded = true;
@@ -216,8 +247,12 @@ void clock_world_tick(bool visible) {
       start(FIND_CLOCKS,view.observed);
       if (!job.pid) { view.loaded = true; view.locale = desktop_locale(); }
     }
+  } else if (!clock_world_pending() && preview.dirty) {
+    preview.dirty=false;
+    start(PREVIEW_CLOCKS,NULL);
   } else if (!clock_world_pending() &&
              (!view.loaded || view.minute != time(NULL)/60 || view.locale != desktop_locale())) {
+    if (preview.minute && view.locale!=desktop_locale()) preview.dirty=true;
     start(LIST_CLOCKS,NULL);
     if (!job.pid) { view.loaded = true; view.minute = job.minute; view.locale = job.locale; }
   }
@@ -225,34 +260,138 @@ void clock_world_tick(bool visible) {
 }
 
 static struct ListView list(int w,int h) {
-  int y=view.finding ? ROW_Y : 101;
-  int row_height=(h-y-10)/4;
+  int y=ROW_Y;
+  int available=h-y-(view.error ? 30 : 10);
+  int fit=available/54;
+  int row_height=available/(fit>=4 ? 4 : fit>0 ? fit : 1);
   if (row_height<54) row_height=54;
   if (row_height>78) row_height=78;
-  struct ListView rows=list_view((struct ControlRect){12,y,w-28,h-y-10},view.finding ? ROW_HEIGHT : row_height);
-  size_t last = scroll_last(view.rows.count,(size_t)rows.rows);
+  struct ListView rows=list_view((struct ControlRect){12,y,w-28,available},view.finding ? ROW_HEIGHT : row_height);
+  size_t last = scroll_last(display_rows()->count,(size_t)rows.rows);
   if (view.top > last) view.top = last;
   return rows;
 }
 static struct ScrollBar bar(int w,struct ListView rows) {
   return scroll_bar((struct ControlRect){w-17,rows.area.y,15,rows.area.h},
-                    view.rows.count,(size_t)rows.rows,view.top);
+                    display_rows()->count,(size_t)rows.rows,view.top);
 }
-static struct ControlRect action_box(int w) { return view.finding ? control_quick_button(w-52,96) : clock_add_box(w,T_world_clock_add); }
+static bool retry_list(void) { return !view.finding && view.error == T_world_clock_error; }
+static struct ControlRect action_box(int w) {
+  if (view.finding) return control_quick_button(w-52,96);
+  if (preview.minute) return clock_add_box(w,T_world_clock_live);
+  return retry_list() ? control_quick_button(w-52,54) : clock_add_box(w,T_world_clock_add);
+}
 static struct ControlRect back_box(void) { return control_quick_button(12,96); }
 static struct ControlRect search_box(int w) { return (struct ControlRect){58,96,w-116,36}; }
 static struct ControlRect row_button(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-48,row.y+(row.h-36)/2,34,36};
 }
+static void compare_time(int minutes) {
+  if (view.finding || (job.pid && (job.action==ADD_CLOCK || job.action==REMOVE_CLOCK))) return;
+  if (!minutes) {
+    preview.minute=0;
+    preview.dirty=false;
+  } else {
+    time_t base=preview.minute ? preview.minute : time(NULL)/60;
+    preview.minute=base+minutes;
+    preview.rows.count=0;
+    preview.dirty=true;
+  }
+  view.error=0;
+  desktop_invalidate();
+}
+static struct ControlRect step_box(int w,int direction) {
+  return (struct ControlRect){direction<0 ? 12 : w-66,98,54,32};
+}
+static void draw_comparison(int w) {
+  for (int step=-1;step<=1;step+=2) {
+    struct ControlRect b=step_box(w,step);
+    clock_caption(b,step<0 ? "−30" : "+30",true,false);
+    control_hint(b,step<0 ? T_world_clock_earlier : T_world_clock_later);
+  }
+  char stamp[48],title[128];
+  time_t sample=preview.minute ? preview.minute*60 : time(NULL);
+  struct tm local;
+  if (!localtime_r(&sample,&local)) return;
+  strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M",&local);
+  struct ControlRect bar={72,98,w-144,32};
+  snprintf(title,sizeof title,"%s  %s",tr(preview.minute ? T_clock_local : T_world_clock_compare),stamp);
+  if (text_width_pixels(title,13)>bar.w-10)
+    snprintf(title,sizeof title,"%s  %s",tr(preview.minute ? T_clock_local : T_world_clock_compare),stamp+5);
+  if (text_width_pixels(title,12)>bar.w-8) snprintf(title,sizeof title,"%s",stamp);
+  if (preview.minute && preview.rows.count) control_hint(bar,T_world_clock_compare);
+  rounded(bar.x,bar.y,bar.w,bar.h,9,preview.minute ? TINT : ROW_SURFACE);
+  control_fit_caption(bar,title,preview.minute ? ACCENT : INK,15,true);
+}
 static bool busy(void) {
+  if (preview.minute) return preview.dirty || (job.pid && job.action==PREVIEW_CLOCKS);
+
   return view.dirty || (view.finding && strcmp(view.query,view.observed)) ||
          (job.pid > 0 && job.generation == view.generation);
 }
-static bool retry_list(void) { return !view.finding && view.error == T_world_clock_error; }
+
+static void draw_city(struct ControlRect row,struct ControlRect button,const struct ClockRow *clock,
+                      const struct tm *local,const char *zone,bool inline_badge) {
+  int x=row.x+12, right=button.x-10, top=row.y+(row.h-46)/2-1;
+  char badge[20],difference[20]="",detail[112];
+  snprintf(badge,sizeof badge,"UTC%s",clock->offset);
+  int badge_width=text_width_pixels(badge,12)+12;
+  int column=badge_width>76 ? badge_width : 76;
+  int width=right-column-x-8;
+  int day=0;
+  bool here=!strcmp(clock->zone,zone);
+  struct ClockComparison comparison;
+  if (!here && local && clock_compare(clock->time,clock->offset,(int)(local->tm_gmtoff/60),&comparison)) {
+    int delta=comparison.difference;
+    day=comparison.days;
+    snprintf(difference,sizeof difference,"%c%02d:%02d",delta<0 ? '-' : '+',abs(delta)/60,abs(delta)%60);
+  }
+  const char *tag=here ? tr(T_clock_local) :
+                  day==-2 ? tr(T_clock_two_days_back) : day==-1 ? tr(T_clock_yesterday) :
+                  day==1 ? tr(T_clock_tomorrow) : day==2 ? tr(T_clock_two_days_ahead) : NULL;
+  int name_width=width;
+  if (tag) {
+    int tw=text_width_pixels(tag,12)+12;
+    if (tw+40<=width) {
+      name_width-=tw+6;
+      int tx=x+text_width_pixels(clock->name,18)+6;
+      if (tx>x+width-tw) tx=x+width-tw;
+      rounded(tx,top+3,tw,19,6,TINT);
+      row_label_pixels(tx,top+3,tw,19,tag,ACCENT,12,true);
+    }
+  }
+  control_ellipsis((struct ControlRect){x,top,name_width,24},clock->name,INK,18);
+  snprintf(detail,sizeof detail,"%s",clock->date);
+  if (*difference) {
+    snprintf(detail,sizeof detail,"%s · %s %s",clock->date,tr(T_clock_difference),difference);
+    if (text_width_pixels(detail,13)>width)
+      snprintf(detail,sizeof detail,"%s · %s",clock->date,difference);
+  }
+  int pixels=text_width_pixels(detail,13)>width ? 12 : 13;
+  if (*difference && text_width_pixels(detail,pixels)>width)
+    snprintf(detail,sizeof detail,"%s · %s",strlen(clock->date)==10 ? clock->date+5 : clock->date,difference);
+  control_ellipsis((struct ControlRect){x,top+25,width,20},detail,DIM,pixels);
+  if (inline_badge && text_width_pixels(detail,pixels)+badge_width+10>width) inline_badge=false;
+  int bx=inline_badge ? x+text_width_pixels(detail,pixels)+9 : right-badge_width;
+  rounded(bx,top+25,badge_width,19,5,NAV);
+  row_label_pixels(bx,top+25,badge_width,19,badge,DIM,12,true);
+  int size=inline_badge ? 23 : 20;
+  int tw=text_width_pixels(clock->time,size);
+  row_label_pixels(right-tw,inline_badge ? row.y : top,tw,inline_badge ? row.h-4 : 24,clock->time,INK,size,false);
+}
 
 void clock_world_draw(int w,int h) {
   struct ControlRect action = action_box(w);
-  if (!view.finding && !retry_list()) clock_add_action(action,T_world_clock_add,view.focus==TOOLBAR);
+  if (!view.finding) draw_comparison(w);
+  if (preview.minute) {
+    if (view.focus==TOOLBAR) control_focus_outline(action);
+    control_action(action.x,action.y,action.w,IC_TIME,tr(T_world_clock_live),true);
+    control_hint(action,T_world_clock_live);
+  }
+  else if (busy() && !view.finding && display_rows()->count) {
+    control_face(action.x,action.y,action.w,action.h,false);
+    linux_activity(action.x+action.w/2-12,action.y+6,ACCENT);
+  } else if (!view.finding && !retry_list()) clock_add_action(action,T_world_clock_add,view.focus==TOOLBAR);
   else {
     if (view.focus==TOOLBAR && window_focus()==WIN_TIME) control_focus_outline(action);
     control_icon_action(action,view.finding ? IC_SEARCH : IC_RELOAD,
@@ -265,50 +404,37 @@ void clock_world_draw(int w,int h) {
     control_field(box.x,box.y,box.w,box.h,focused);
     input_draw_line(box.x+8,box.y+10,box.x+box.w-8,view.query,tr(T_world_clock_search),focused);
   }
-  if (busy() && (view.finding || !view.rows.count)) {
+  if (busy() && (view.finding || !display_rows()->count)) {
     linux_activity(view.finding ? 20 : 16,ROW_Y+10,ACCENT);
     row_label(42,ROW_Y,w-56,38,tr(view.finding ? T_quick_launch_loading : T_monitor_loading),DIM,1,false);
     return;
-  } else if (busy()) linux_activity(w-78,107,ACCENT);
-  if (!view.rows.count && view.loaded && !view.error)
+  }
+  if (!display_rows()->count && view.loaded && !view.error)
     row_label(20,ROW_Y,w-36,36,tr(view.finding ? T_world_clock_no_results : T_world_clock_empty),DIM,1,false);
+  time_t sampled=(preview.minute ? preview.minute : view.minute)*60;
+  struct tm local;
+  const struct tm *reference=view.finding ? NULL : localtime_r(&sampled,&local);
+  const char *zone=clock_zone_local_id();
+  // 整欄一起換行，避免本機與其他城市的時間基線不同。
+  int full_width=text_width_pixels("0000-00-00 ·  -00:00",13)+text_width_pixels(tr(T_clock_difference),13);
+  bool inline_badge=w>=full_width+text_width_pixels("UTC+00:00",12)+204;
   struct ListView rows = list(w,h);
-  for (int i = 0; i < rows.rows && view.top+(size_t)i < view.rows.count; ++i) {
+  for (int i = 0; i < rows.rows && view.top+(size_t)i < display_rows()->count; ++i) {
     size_t index = view.top+(size_t)i;
     struct ControlRect row = list_view_row(rows,i);
-    const struct ClockRow *clock = &view.rows.items[index];
+    const struct ClockRow *clock = &display_rows()->items[index];
     struct ControlRect button = row_button(row);
     bool selected=view.focus==CLOCK_ROWS && view.selected==index;
     if (view.finding) {
       list_view_row_draw(row,selected,true);
-      label(row.x+9,row.y+7,clock->name,INK,1,button.x-8);
-      label(row.x+9,row.y+27,clock->zone,DIM,1,button.x-8);
+      int width=button.x-row.x-17;
+      control_ellipsis((struct ControlRect){row.x+9,row.y+3,width,22},clock->name,INK,16);
+      control_ellipsis((struct ControlRect){row.x+9,row.y+25,width,20},clock->zone,DIM,13);
     } else {
-      if (selected) rounded(row.x-2,row.y,row.w+4,row.h-3,13,ACCENT);
-      clock_card(row.x,row.y+2,row.w,row.h-7);
-      int x=row.x+14, width=button.x-x-68;
-      row_label_pixels(x,row.y+(row.h-50)/2,width,25,clock->name,INK,19,false);
-      char badge[20], detail[120];
-      snprintf(badge,sizeof badge,"UTC%s",clock->offset);
-      snprintf(detail,sizeof detail,"%s",clock->date);
-      time_t now=time(NULL);
-      struct tm local;
-      int hour,minute;
-      if (!strcmp(clock->zone,clock_zone_local_id())) {
-        snprintf(detail,sizeof detail,"%s · %s",clock->date,tr(T_clock_local));
-      } else if (localtime_r(&now,&local) && sscanf(clock->offset+1,"%2d:%2d",&hour,&minute)==2) {
-        int delta=(clock->offset[0]=='-' ? -1 : 1)*(hour*60+minute)-(int)(local.tm_gmtoff/60);
-        snprintf(detail,sizeof detail,"%s · %s %c%02d:%02d",clock->date,tr(T_clock_difference),
-                 delta<0 ? '-' : '+',abs(delta)/60,abs(delta)%60);
-      }
-      int bw=text_width_pixels(badge,12)+12, dw=text_width_pixels(detail,13);
-      if (dw+bw+9>width) { snprintf(detail,sizeof detail,"%s",clock->date); dw=text_width_pixels(detail,13); }
-      row_label_pixels(x,row.y+(row.h-50)/2+28,width,21,detail,DIM,13,false);
-      if (dw+bw+7<=width) {
-        rounded(x+dw+7,row.y+(row.h-50)/2+29,bw,19,5,NAV);
-        row_label_pixels(x+dw+7,row.y+(row.h-50)/2+29,bw,19,badge,DIM,12,true);
-      }
-      row_label_pixels(button.x-72,row.y,68,row.h-4,clock->time,INK,23,true);
+      clock_card_selected(row.x,row.y+2,row.w,row.h-7,selected);
+      if (preview.minute) button.x=row.x+row.w-4;
+      draw_city(row,button,clock,reference,zone,inline_badge);
+      if (preview.minute) continue;
       control_face(button.x,button.y,button.w,button.h,false);
     }
     if (!busy()) {
@@ -321,7 +447,7 @@ void clock_world_draw(int w,int h) {
 }
 
 static void use_row(void) {
-  if (view.selected >= view.rows.count || busy() || clock_world_pending()) return;
+  if (preview.minute || view.selected >= view.rows.count || busy() || clock_world_pending()) return;
   start(view.finding ? ADD_CLOCK : REMOVE_CLOCK,view.rows.items[view.selected].zone);
 }
 static void submit_search(void) {
@@ -330,19 +456,22 @@ static void submit_search(void) {
   schedule_search(0);
 }
 static void use_toolbar(void) {
-  if (view.finding) submit_search();
+  if (preview.minute) compare_time(0);
+  else if (view.finding) submit_search();
   else if (retry_list()) { view.loaded = false; view.error = 0; }
   else if (!clock_world_pending()) mode(true);
 }
 void clock_world_tap(int x,int y,int w,int h) {
-  if (view.finding && control_contains(back_box(),x,y)) mode(false);
+  if (!view.finding && control_contains(step_box(w,-1),x,y)) compare_time(-30);
+  else if (!view.finding && control_contains(step_box(w,1),x,y)) compare_time(30);
+  else if (view.finding && control_contains(back_box(),x,y)) mode(false);
   else if (control_contains(action_box(w),x,y)) use_toolbar();
   else if (view.finding && control_contains(search_box(w),x,y)) focus(SEARCH_FIELD);
   else {
     struct ListView rows = list(w,h);
     if (!scroll_bar_press(bar(w,rows),&view.scroll,x,y,hal.millis(),&view.top)) {
       int hit = list_view_hit(rows,x,y);
-      if (hit < 0 || busy() || view.top+(size_t)hit >= view.rows.count) return;
+      if (hit < 0 || busy() || view.top+(size_t)hit >= display_rows()->count) return;
       view.selected = view.top+(size_t)hit;
       focus(CLOCK_ROWS);
       if (view.finding || control_contains(row_button(list_view_row(rows,hit)),x,y)) use_row();
@@ -353,25 +482,33 @@ void clock_world_tap(int x,int y,int w,int h) {
 
 bool clock_world_key(unsigned key,bool down,bool reverse,int h) {
   switch (key) {
+  case KEY_LEFT: case KEY_RIGHT:
+    if (view.finding) return false;
+    if (down) compare_time((key==KEY_LEFT ? -1 : 1)*(reverse ? 1440 : 30));
+    break;
   case KEY_ESCAPE:
+    if (preview.minute) {
+      if (down) compare_time(0);
+      break;
+    }
     if (!view.finding) return false;
     if (down) mode(false);
     break;
   case KEY_TAB:
     if (down) {
       if (view.finding) {
-        if (view.focus == SEARCH_FIELD) focus(!reverse && view.rows.count ? CLOCK_ROWS : TOOLBAR);
+        if (view.focus == SEARCH_FIELD) focus(!reverse && display_rows()->count ? CLOCK_ROWS : TOOLBAR);
         else if (view.focus == CLOCK_ROWS) focus(reverse ? SEARCH_FIELD : TOOLBAR);
-        else focus(reverse && view.rows.count ? CLOCK_ROWS : SEARCH_FIELD);
-      } else if (view.rows.count) focus(view.focus == TOOLBAR ? CLOCK_ROWS : TOOLBAR);
+        else focus(reverse && display_rows()->count ? CLOCK_ROWS : SEARCH_FIELD);
+      } else if (display_rows()->count) focus(view.focus == TOOLBAR ? CLOCK_ROWS : TOOLBAR);
     }
     break;
   case KEY_UP: case KEY_DOWN: case KEY_PAGEUP: case KEY_PAGEDOWN:
-    if (down && view.rows.count && !busy()) {
+    if (down && display_rows()->count && !busy()) {
       int rows = list(0,h).rows;
       int step = key == KEY_PAGEUP || key == KEY_PAGEDOWN ? rows : 1;
       if (view.focus == CLOCK_ROWS)
-        view.selected = scroll_step(view.selected,view.rows.count-1,key == KEY_UP || key == KEY_PAGEUP ? -step : step);
+        view.selected = scroll_step(view.selected,display_rows()->count-1,key == KEY_UP || key == KEY_PAGEUP ? -step : step);
       focus(CLOCK_ROWS);
       if (view.selected < view.top) view.top = view.selected;
       else if (rows > 0 && view.selected >= view.top+(size_t)rows) view.top = view.selected-(size_t)rows+1;
@@ -387,7 +524,10 @@ bool clock_world_key(unsigned key,bool down,bool reverse,int h) {
     break;
   case KEY_DELETE:
     if (clock_world_editor()) return false;
-    if (down && !view.finding && view.focus == CLOCK_ROWS) use_row();
+    if (down && !view.finding && view.focus == CLOCK_ROWS) {
+      struct ListView rows=list(0,h);
+      if (view.selected>=view.top && view.selected-view.top<(size_t)rows.rows) use_row();
+    }
     break;
   default: return false;
   }
@@ -396,7 +536,7 @@ bool clock_world_key(unsigned key,bool down,bool reverse,int h) {
 }
 
 void clock_world_scroll(int lines,int h) {
-  size_t next = scroll_step(view.top,scroll_last(view.rows.count,(size_t)list(0,h).rows),lines);
+  size_t next = scroll_step(view.top,scroll_last(display_rows()->count,(size_t)list(0,h).rows),lines);
   if (next == view.top) return;
   view.top = next;
   scroll_bar_show(&view.scroll,hal.millis());

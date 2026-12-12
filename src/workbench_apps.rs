@@ -49,14 +49,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.js"),
         ),
         SPREADSHEET => (
-            27,
+            28,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            22,
+            23,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
@@ -104,6 +104,32 @@ pub(crate) fn trusted(package: &Package) -> bool {
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn office_pdf_range_upgrade_restores_editor_bridge() -> anyhow::Result<()> {
+        use super::{OFFICE, PRESENTATIONS, SPREADSHEET, trusted};
+        let root = tempfile::tempdir()?;
+        let mut store = crate::store::Store::open(root.path())?;
+        let source = std::path::Path::new(".");
+        store.seed(source)?;
+        for (id, revision) in [(OFFICE, 22), (PRESENTATIONS, 22), (SPREADSHEET, 27)] {
+            let package = store.desktop.apps.get_mut(id).unwrap();
+            package.manifest.revision = revision;
+            let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {
+                panic!("缺少 Office 編輯器");
+            };
+            *script = "void 0".to_owned();
+            assert!(!trusted(package));
+        }
+        store.seed(source)?;
+        for id in [OFFICE, PRESENTATIONS, SPREADSHEET] {
+            let package = &store.desktop.apps[id];
+            assert!(trusted(package));
+            assert!(matches!(&package.manifest.view,
+                Some(crate::apps::AppView::Web { script, .. }) if script.contains("pdf_pages")));
+        }
+        Ok(())
+    }
 
     #[test]
     fn office_bundles_match_editable_sources() {

@@ -39,6 +39,67 @@ fn start_stream(
     }
 }
 
+// 每次寫入不超過 PIPE_BUF，避免部分樣本落入下一批。暫時塞滿時，
+// 播放器初始化期間共用同一個期限，之後依批次長度等待，最多 10 ms。
+fn send_batch(
+    pipe: &mut (impl Write + AsRawFd),
+    samples: &[u8],
+    unit: usize,
+    startup: &mut Option<Instant>,
+) -> io::Result<bool> {
+    debug_assert!(samples.len() <= PIPE_BATCH && samples.len() % unit == 0);
+    let write = |pipe: &mut dyn Write| match pipe.write(samples) {
+        Ok(n) if n == samples.len() => Ok(true),
+        Ok(_) => Err(io::ErrorKind::WriteZero.into()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    };
+    if write(pipe)? {
+        return Ok(true);
+    }
+    let mut waiter = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let ms = (samples.len() / unit).div_ceil(48).min(10) as i32;
+    // 第一次管線寫滿可能是 ALSA 尚在載入 HRTF。只給一次啟動寬限，
+    // 等待時讓上游管線自然限流，不另外配置整秒的音訊緩衝區。
+    let ms = startup.take().map_or(ms, |deadline| {
+        ms.max(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as i32,
+        )
+    });
+    // SAFETY: waiter 在整個呼叫期間有效，且只傳入一個描述元。
+    let ready = unsafe { libc::poll(&mut waiter, 1, ms) };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    if ready <= 0 {
+        return Ok(false);
+    }
+    write(pipe)
+}
+
+fn alsa_order(samples: &mut [u8]) {
+    // 客體傳 FC、LFE、BL、BR，ALSA 的同一段依序為 RL、RR、FC、LFE。
+    for frame in samples.chunks_exact_mut(SURROUND_FRAME) {
+        frame[4..12].rotate_left(4);
+    }
+}
+
 pub fn run(requested: Option<&str>) -> Result<()> {
     ensure!(
         matches!(requested, None | Some("standard" | "large")),
@@ -58,6 +119,7 @@ pub fn run(requested: Option<&str>) -> Result<()> {
     let mut packet = [0u8; PIPE_BATCH];
     let mut audible = Instant::now();
     let mut retry = audible;
+    let mut startup = None;
     let result = (|| -> io::Result<()> {
         let (surround, mut carry) = start_stream(&mut input, &mut packet, requested.is_some())?;
         let unit = if surround {
@@ -100,21 +162,17 @@ pub fn run(requested: Option<&str>) -> Result<()> {
                     if speaker.is_none() && audible >= retry {
                         speaker = open_browser_speaker(surround).ok();
                         retry = audible + Duration::from_secs(1);
+                        startup = Some(retry);
                     }
                 } else if audible.elapsed() >= IDLE {
                     close_browser_speaker(&mut speaker);
                 }
                 if let Some(pipe) = speaker.as_mut().and_then(|child| child.stdin.as_mut()) {
                     if surround {
-                        // 客體傳 FC、LFE、BL、BR，ALSA 的同一段依序為 RL、RR、FC、LFE。
-                        for frame in samples.chunks_exact_mut(SURROUND_FRAME) {
-                            frame[4..12].rotate_left(4);
-                        }
+                        alsa_order(samples);
                     }
-                    match pipe.write(samples) {
-                        Ok(count) if count == samples.len() => {}
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                        _ => close_browser_speaker(&mut speaker),
+                    if send_batch(pipe, samples, unit, &mut startup).is_err() {
+                        close_browser_speaker(&mut speaker);
                     }
                 }
             }
@@ -122,13 +180,25 @@ pub fn run(requested: Option<&str>) -> Result<()> {
             carry = used - complete;
         }
     })();
+    // 正常 EOF 先關閉寫端，讓播放器送完剩餘樣本。故障與長時間閒置直接釋放。
+    if result.is_ok()
+        && let Some(child) = speaker.as_mut()
+    {
+        drop(child.stdin.take());
+        if process::wait_until(child, Instant::now() + Duration::from_secs(1)).is_ok() {
+            speaker = None;
+        }
+    }
     close_browser_speaker(&mut speaker);
     result.context("瀏覽器音訊傳輸中斷")
 }
 
 fn open_browser_speaker(surround: bool) -> std::io::Result<Child> {
     let mut player = if surround || crate::audio_devices::system_spatial_enabled() {
-        crate::audio_devices::alsa_player("default", if surround { 8 } else { 2 })
+        let mut cmd = crate::audio_devices::alsa_player("default", if surround { 8 } else { 2 });
+        // 八聲道每 5 ms 為 3840 位元組，單一週期可放進一個管線頁面。
+        cmd.args(["--period-time=5000", "--buffer-time=100000"]);
+        cmd
     } else {
         let mut player = Command::new("/opt/agenticos/voice/play");
         crate::audio_devices::configure_voice(&mut player, crate::audio_devices::Direction::Output);
@@ -160,6 +230,50 @@ fn close_browser_speaker(speaker: &mut Option<Child>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surround_frames_preserve_channel_identity() {
+        let mut samples = [0u8; 32];
+        for (i, byte) in samples.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        alsa_order(&mut samples);
+        for (index, frame) in samples.chunks_exact(16).enumerate() {
+            for (sample, channel) in frame.chunks_exact(2).zip([0, 1, 4, 5, 2, 3, 6, 7]) {
+                let start = (16 * index + 2 * channel) as u8;
+                assert_eq!(sample, [start, start + 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn full_pipe_drops_only_complete_batches_and_recovers() {
+        let (mut reader, mut sink) = io::pipe().unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(sink.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+            0
+        );
+        let data = [42; PIPE_BATCH];
+        let mut used = 0;
+        while let Ok(n) = sink.write(&data) {
+            used += n;
+        }
+        assert!(!send_batch(&mut sink, &data, SURROUND_FRAME, &mut None).unwrap());
+        // 延遲讀取超過一般批次的等待時間，驗證啟動寬限只使用一次。
+        let consumer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let mut received = Vec::new();
+            reader.read_to_end(&mut received).unwrap();
+            received
+        });
+        let mut startup = Some(Instant::now() + Duration::from_secs(1));
+        assert!(send_batch(&mut sink, &[17; PIPE_BATCH], STEREO_FRAME, &mut startup).unwrap());
+        drop(sink);
+        let received = consumer.join().unwrap();
+        assert_eq!(received.len(), used + PIPE_BATCH);
+        assert!(received[..used].iter().all(|v| *v == 42));
+        assert_eq!(received[used..], [17; PIPE_BATCH]);
+    }
 
     #[test]
     fn surround_is_explicit_and_legacy_pcm_is_unchanged() {

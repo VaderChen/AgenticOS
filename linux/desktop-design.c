@@ -87,8 +87,13 @@ void ds_aa_circle(float cx,float cy,float r,unsigned rgb,uint8_t alpha) {
   }
 }
 
-static void ds_aa_line(float x0,float y0,float x1,float y1,float width,unsigned rgb,uint8_t alpha) {
-  unsigned c = theme_resolve(rgb);
+/* 遮罩只快取覆蓋率。色彩由當前主題決定，重疊線段仍依序繪製。 */
+struct AaMask {
+  int x, y, w, h;
+  uint8_t pixels[2048];
+};
+static bool raster_line(float x0,float y0,float x1,float y1,float width,unsigned c,uint8_t alpha,
+                        struct AaMask *mask) {
   float dx = x1 - x0, dy = y1 - y0;
   float len2 = dx * dx + dy * dy;
   float outer = width * 0.5f + 0.55f;
@@ -99,6 +104,8 @@ static void ds_aa_line(float x0,float y0,float x1,float y1,float width,unsigned 
   int endx = (int)ceilf((x0 > x1 ? x0 : x1) + outer);
   int miny = (int)floorf((y0 < y1 ? y0 : y1) - outer);
   int endy = (int)ceilf((y0 > y1 ? y0 : y1) + outer);
+  if (mask && (minx < mask->x || miny < mask->y ||
+               endx > mask->x+mask->w || endy > mask->y+mask->h)) return false;
   for (int y = miny; y < endy; ++y) {
     float py = (float)y + 0.5f;
     for (int x = minx; x < endx; ++x) {
@@ -108,16 +115,71 @@ static void ds_aa_line(float x0,float y0,float x1,float y1,float width,unsigned 
       float nx = x0 + t * dx - px, ny = y0 + t * dy - py;
       float dist2 = nx * nx + ny * ny;
       if (dist2 > outer2) continue;
-      if (dist2 < inner2) {
-        linux_blend(x, y, c, alpha);
-        continue;
-      }
-      float cov = outer - __builtin_sqrtf(dist2);
+      float cov = dist2 < inner2 ? 1.0f : outer - __builtin_sqrtf(dist2);
       if (cov <= 0.0f) continue;
       if (cov > 1.0f) cov = 1.0f;
-      linux_blend(x, y, c, (uint8_t)((float)alpha * cov + 0.5f));
+      uint8_t opacity = (uint8_t)((float)alpha * cov + 0.5f);
+      if (mask) {
+        uint8_t *pixel = mask->pixels + (y-mask->y)*mask->w + (x-mask->x);
+        if (*pixel) return false;
+        *pixel = opacity;
+      } else linux_blend(x, y, c, opacity);
     }
   }
+  return true;
+}
+
+static void ds_aa_line(float x0,float y0,float x1,float y1,float width,unsigned rgb,uint8_t alpha) {
+  raster_line(x0,y0,x1,y1,width,theme_resolve(rgb),alpha,NULL);
+}
+
+static bool paint_line_mask(const struct AaMask *mask,int x,int y,unsigned rgb) {
+  return linux_try_blend_single_pass_bitmap(x,y,theme_resolve(rgb),mask->pixels,mask->w,mask->h,mask->w);
+}
+
+/* 折線圖逐段快取，端點共用的像素仍在各段各混合一次。 */
+struct LineCache {
+  struct AaMask mask;
+  float x0, y0, x1, y1, width;
+  uint8_t alpha;
+};
+static void cached_line(struct LineCache *cache,float x0,float y0,float x1,float y1,
+                        float width,unsigned rgb,uint8_t alpha) {
+  struct AaMask *mask = &cache->mask;
+  if (mask->w == 0 || cache->x0 != x0 || cache->y0 != y0 || cache->x1 != x1 ||
+      cache->y1 != y1 || cache->width != width || cache->alpha != alpha) {
+    float outer = width*0.5f + 0.55f;
+    mask->x = (int)floorf((x0 < x1 ? x0 : x1)-outer);
+    mask->y = (int)floorf((y0 < y1 ? y0 : y1)-outer);
+    int w = (int)ceilf((x0 > x1 ? x0 : x1)+outer)-mask->x;
+    int h = (int)ceilf((y0 > y1 ? y0 : y1)+outer)-mask->y;
+    mask->w = 0;
+    if (w > 0 && h > 0 && (size_t)w*h <= sizeof mask->pixels) {
+      mask->w = w;
+      mask->h = h;
+      memset(mask->pixels,0,(size_t)w*h);
+      if (raster_line(x0,y0,x1,y1,width,0,alpha,mask)) {
+        cache->x0=x0; cache->y0=y0; cache->x1=x1; cache->y1=y1;
+        cache->width=width; cache->alpha=alpha;
+      } else mask->w = 0;
+    }
+  }
+  if (!mask->w || !paint_line_mask(mask,mask->x,mask->y,rgb))
+    ds_aa_line(x0,y0,x1,y1,width,rgb,alpha);
+}
+
+static void draw_resize_grip(int right,int bottom,unsigned rgb) {
+  if (linux_host_fullscreen_supported()) {
+    static struct AaMask grip = {.w=13,.h=13};
+    static bool initialized;
+    if (!initialized) {
+      for (int n=0;n<3;++n)
+        if (!raster_line(8-3*n,11,11,8-3*n,1.3f,0,180,&grip)) { grip.w=0; break; }
+      initialized=true;
+    }
+    if (grip.w && paint_line_mask(&grip,right-11,bottom-11,rgb)) return;
+  }
+  for (int n=0;n<3;++n) ds_aa_line(right-3-3*n,bottom,right,bottom-3-3*n,1.3f,rgb,180);
 }
 
 void ds_hud_corners(int x,int y,int w,int h,int len,unsigned color) {

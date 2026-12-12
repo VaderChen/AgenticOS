@@ -10,12 +10,17 @@ static inline uint32_t clock_tone(uint32_t a,uint32_t b,unsigned weight) {
   return ((((a&0xff00ff)*other+(b&0xff00ff)*weight)>>8)&0xff00ff) |
          ((((a&0x00ff00)*other+(b&0x00ff00)*weight)>>8)&0x00ff00);
 }
-static inline void clock_card(int x,int y,int w,int h) {
+static inline void clock_card_selected(int x,int y,int w,int h,bool selected) {
   if (w<4 || h<4) return;
   if (theme_effect(THEME_SHADOW))
     rounded(x-1,y+3,w+2,h,12,clock_tone(NAV,CONTROL_EDGE,96));
-  rounded(x,y,w,h,11,clock_tone(PANEL_RIM,LINE,80));
-  rounded(x+1,y+1,w-2,h-2,10,clock_tone(PAPER,NAV,78));
+  if (selected) rounded(x-2,y-2,w+4,h+4,13,ACCENT);
+  else rounded(x,y,w,h,11,clock_tone(PANEL_RIM,LINE,80));
+  int inset=selected ? 0 : 1;
+  rounded(x+inset,y+inset,w-2*inset,h-2*inset,11-inset,clock_tone(PAPER,NAV,78));
+}
+static inline void clock_card(int x,int y,int w,int h) {
+  clock_card_selected(x,y,w,h,false);
 }
 static inline void clock_caption(struct ControlRect b,const char *title,bool enabled,bool focused) {
   if (focused) control_focus_outline(b);

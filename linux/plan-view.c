@@ -7,7 +7,7 @@
 #include "input-text.h"
 #include "plan-view.h"
 #include "../kernel/messages.h"
-#include "../kernel/richtext.h"
+#include "control-text.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
@@ -1515,26 +1515,6 @@ static struct ControlRect legacy_page_button(int w,bool next) {
   return (struct ControlRect){add_plan_button(w).x-(next ? 48 : 96),12,40,36};
 }
 
-/* 保留完整標題供詳情與報告使用，只在畫面上省略過長的尾端。 */
-static void plan_title(struct ControlRect r,const char *text,int pixels) {
-  if (r.w<=0) return;
-  char shortened[sizeof current.goal+64];
-  const char *p=text, *end=text;
-  int used=0, dots=text_width_pixels("…",pixels);
-  while (*p) {
-    used+=rich_advance(next_unicode(&p),pixels);
-    if (used>r.w) {
-      size_t length=(size_t)(end-text);
-      memcpy(shortened,text,length);
-      memcpy(shortened+length,"…",sizeof "…");
-      text=shortened;
-      break;
-    }
-    if (used+dots<=r.w && (size_t)(p-text)<=sizeof shortened-sizeof "…") end=p;
-  }
-  row_label_pixels(r.x,r.y,r.w,r.h,text,INK,pixels,false);
-}
-
 static struct ControlRect plan_card_action(struct ControlRect card) {
   if (card.w<600) return (struct ControlRect){0};
   return (struct ControlRect){card.x+card.w-104,card.y+card.h/2-15,92,30};
@@ -1572,7 +1552,7 @@ static void draw_plan_card(struct ControlRect card,const struct Row *row,bool se
   int progress=action.x-130;
   int text_end=wide ? progress-9 : end;
   int title_x=wide ? left : x;
-  plan_title((struct ControlRect){title_x,mid-21,text_end-title_x,21},row->goal,15);
+  control_ellipsis((struct ControlRect){title_x,mid-21,text_end-title_x,21},row->goal,INK,15);
   char line[96];
   snprintf(line,sizeof line,"ID  %.8s",row->id);
   const char *origin=*row->copied_at ? row->copied_at : line;
@@ -1713,31 +1693,6 @@ static struct ControlRect planner_action(int w,int h,enum PlanControl action) {
 static struct ControlRect planner_new(void) { return (struct ControlRect){202,7,112,36}; }
 static struct ControlRect planner_history(void) { return (struct ControlRect){322,7,112,36}; }
 
-static void plan_hint(struct ControlRect r,const char *text) {
-  while (*text && r.h>=20) {
-    const char *p=text,*space=NULL;
-    int width=0;
-    char line[256];
-    while (*p) {
-      const char *next=p;
-      int advance=rich_advance(next_unicode(&next),14);
-      if (*p==' ') space=p;
-      if (width+advance>r.w || (size_t)(next-text)>=sizeof line) break;
-      width+=advance;
-      p=next;
-    }
-    if (*p && space) p=space;
-    if (p==text) break;
-    memcpy(line,text,p-text);
-    line[p-text]=0;
-    row_label_pixels(r.x,r.y,r.w,20,line,DIM,14,false);
-    text=p;
-    while (*text==' ') ++text;
-    r.y+=20;
-    r.h-=20;
-  }
-}
-
 static void planner_dashboard(int w,int h,const char *state) {
   int split=planner_split(w), left=14, right=split-12, x=split+8;
   char line[240];
@@ -1769,7 +1724,7 @@ static void planner_dashboard(int w,int h,const char *state) {
     if (card_h>=55) row_label(left+12,271,right-left-24,23,line,DIM,1,false);
     if (card_h>=131) {
       if (plan_usage.valid) linux_prompt_usage_rows(&plan_usage,297,right-10,T_plan_no_usage);
-      else plan_hint((struct ControlRect){left+12,297,right-left-24,card_h-61},tr(T_plan_no_usage));
+      else control_wrapped_hint((struct ControlRect){left+12,297,right-left-24,card_h-61},tr(T_plan_no_usage));
     }
   }
   int banner_end=budget_editable() ? budget_button(w).x-8 : w-16;
@@ -1778,7 +1733,7 @@ static void planner_dashboard(int w,int h,const char *state) {
   if (active>=0) {
     snprintf(line,sizeof line,tr(T_planner_step),active+1);
     row_label(x+12,92,banner_end-x-18,23,line,ACCENT,1,false);
-    plan_title((struct ControlRect){x+12,117,banner_end-x-18,22},titles[active],15);
+    control_ellipsis((struct ControlRect){x+12,117,banner_end-x-18,22},titles[active],INK,15);
   } else row_label(x+12,92,banner_end-x-18,45,state,INK,1,false);
   if (budget_editable()) control_icon_action(budget_button(w),IC_TIME,T_plan_round_budget,false);
 
@@ -1800,7 +1755,7 @@ static void planner_dashboard(int w,int h,const char *state) {
     char step[64];
     snprintf(step,sizeof step,tr(T_planner_step),i+1);
     snprintf(line,sizeof line,"%s · %s",step,titles[i]);
-    plan_title((struct ControlRect){r.x+30,r.y+2,r.w-40,23},line,15);
+    control_ellipsis((struct ControlRect){r.x+30,r.y+2,r.w-40,23},line,INK,15);
     const char *detail=tr(done ? T_plan_done : i==active ? status(current.state) : T_planner_pending);
     if (markers[i]=='v' || markers[i]=='e') detail=tr(markers[i]=='v' ? T_plan_verifying : T_plan_evidence_used);
     if (batch_total && i==active) {
@@ -1923,7 +1878,7 @@ void plan_view_draw(int w, int h) {
         control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
       }
     }
-    if (!wide) plan_title((struct ControlRect){52,7,title_end-52,36},current.goal,15);
+    if (!wide) control_ellipsis((struct ControlRect){52,7,title_end-52,36},current.goal,INK,15);
   }
   char caption[160];
   const char *state = tr(*current.retry_at ? T_plan_retry_wait : status(current.state));
@@ -1972,7 +1927,7 @@ void plan_view_draw(int w, int h) {
     int label_width=detail ? text_width_pixels(detail,13) : 0;
     bool stack=detail && right-50-label_width<175;
     if (detail && !stack) right-=label_width+10;
-    plan_title((struct ControlRect){50,row.y,right-50,stack ? 18 : row.h},titles[i],stack ? 14 : 15);
+    control_ellipsis((struct ControlRect){50,row.y,right-50,stack ? 18 : row.h},titles[i],INK,stack ? 14 : 15);
     if (detail) {
       struct ControlRect meta=stack ? (struct ControlRect){50,row.y+18,right-50,row.h-18}
                                     : (struct ControlRect){right+10,row.y,label_width,row.h};

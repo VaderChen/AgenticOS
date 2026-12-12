@@ -158,9 +158,10 @@ static void net_badge(int x,int y,unsigned state) {
   row_label_pixels(x+20,y,w-23,24,tr(state),color,12,false);
 }
 static struct ControlRect monitor_net_toolbar(int right,bool diagnostic) {
-  return (struct ControlRect){right-(diagnostic ? 214 : 103),12,103,34};
+  int width=right-CONTENT_X<525 ? 36 : 132;
+  return (struct ControlRect){right-width-(diagnostic ? width+8 : 0),6,width,32};
 }
-static void net_card(struct ControlRect r,const struct Row *group,struct NetMonitorReading view) {
+static void net_card(struct ControlRect r,const struct Row *group,struct NetMonitorReading view,bool selected) {
   const struct NetMonitorHistory *history=net_history_for(group,&view,false);
   bool wireless=net_kind(&view,"wireless"), loopback=net_kind(&view,"loopback");
   enum Icon icon=wireless ? IC_WIFI : loopback ? IC_LINK : IC_CABLE;
@@ -169,11 +170,12 @@ static void net_card(struct ControlRect r,const struct Row *group,struct NetMoni
   int start=r.x+50, end=r.x+r.w-14;
   char medium[128],sub[230],extra[72];
   net_medium(group,&view,medium,sizeof medium);
-  row_label_pixels(start,r.y+7,end-start,26,group->label,INK,19,false);
+  struct ControlRect open={end-96,r.y+7,96,28};
+  io_caption(start,r.y+7,open.x-start-6,26,group->label,INK,19);
   unsigned state=net_state(&view);
   int badge=net_badge_width(state), meta_width=text_width_pixels(medium,12)+10;
   if (meta_width>end-start-badge-8) meta_width=end-start-badge-8;
-  row_label_pixels(start,r.y+32,meta_width-3,24,medium,DIM,12,false);
+  io_caption(start,r.y+32,meta_width-3,24,medium,DIM,12);
   net_badge(start+meta_width,r.y+32,state);
   net_speed(&view,extra,sizeof extra);
   if (wireless && history && history->radio.signal<0)
@@ -193,21 +195,14 @@ static void net_card(struct ControlRect r,const struct Row *group,struct NetMoni
     if (*sub) append(sub,sizeof sub," · ");
     append(sub,sizeof sub,extra);
   }
-  struct ControlRect open={end-96,r.y+56,96,30};
-  row_label_pixels(start,r.y+55,open.x-start-9,21,sub,DIM,12,false);
-  control_face(open.x,open.y,open.w,open.h,false);
-  row_label_pixels(open.x+5,open.y,open.w-23,open.h,tr(T_card_details),INK,12,true);
-  linux_icon(IC_FORWARD,open.x+open.w-19,open.y+7,15,DIM,0);
-  control_hint(open,T_card_details);
-  char rate[72];
-  int rate_w=(end-start)/2;
-  if (rate_w>143) rate_w=143;
-  snprintf(rate,sizeof rate,"%s ↓ %s",tr(T_io_rxrate),net_text(view.rate[0]));
-  row_label_pixels(start,r.y+81,rate_w,22,rate,ACCENT,12,false);
-  snprintf(rate,sizeof rate,"%s ↑ %s",tr(T_io_txrate),net_text(view.rate[1]));
-  row_label_pixels(start+rate_w,r.y+81,rate_w,22,rate,SUCCESS_INK,12,false);
-  int graph_x=start+2*rate_w+4;
-  net_graph((struct ControlRect){graph_x,r.y+77,open.x-8-graph_x,22},history,false);
+  io_caption(start,r.y+56,end-start,21,sub,DIM,12);
+  io_details_action(open,selected);
+  int rate_x=r.w<410 ? r.x+13 : start;
+  int rate_width=end-rate_x;
+  if (history && rate_width>440) rate_width=360;
+  io_rate_pair(rate_x,r.y+81,rate_width,net_text(view.rate[0]),net_text(view.rate[1]),true);
+  int graph_x=rate_x+rate_width+4;
+  net_graph((struct ControlRect){graph_x,r.y+78,end-graph_x,22},history,false);
 }
 
 static void net_detail_traffic(struct ControlRect card,const struct NetMonitorReading *view,
@@ -220,8 +215,8 @@ static void net_detail_traffic(struct ControlRect card,const struct NetMonitorRe
   const unsigned title[]={T_io_rxrate,T_io_txrate}, colors[]={ACCENT,SUCCESS_INK};
   for (int i=0;i<2;++i) {
     int left=x+i*meters/2;
-    row_label_pixels(left,y+30,meters/2-8,20,tr(title[i]),DIM,12,false);
-    row_label_pixels(left,y+48,meters/2-8,25,net_text(view->rate[i]),colors[i],19,false);
+    io_caption(left,y+30,meters/2-8,20,tr(title[i]),DIM,12);
+    io_caption(left,y+48,meters/2-8,25,net_text(view->rate[i]),colors[i],19);
   }
   char totals[130];
   snprintf(totals,sizeof totals,"%s %s · %s %s",tr(T_io_rx),net_text(view->total[0]),tr(T_io_tx),net_text(view->total[1]));
@@ -232,7 +227,7 @@ static void net_detail_traffic(struct ControlRect card,const struct NetMonitorRe
     int width=text_width_pixels(totals,12)+16;
     if (width>meters-8) width=meters-8;
     rounded(x,card.y+card.h-32,width,21,6,ROW_SURFACE);
-    row_label_pixels(x+7,card.y+card.h-32,width-12,21,totals,DIM,12,false);
+    io_caption(x+7,card.y+card.h-32,width-12,21,totals,DIM,12);
   }
 }
 struct NetDetailRows {
@@ -255,15 +250,28 @@ static void net_drop_rate(const struct NetMonitorReading *view,char *text,size_t
   double total=(double)received+(double)transmitted+dropped;
   if (total>0) snprintf(text,size,"%.2f%%",100*dropped/total);
 }
+static void net_packet_rate(const struct Row *packets,int channel,char *text,size_t size) {
+  uint64_t value;
+  if (packets && row_u64(packets->limits[channel],&value))
+    snprintf(text,size,"%llu pps",(unsigned long long)value);
+  else snprintf(text,size,"—");
+}
 static void net_detail_tables(int x,int right,int h,struct ListView list,const struct IoPageLayout *v,
                               struct NetMonitorReading view,const struct NetMonitorHistory *history) {
-  int width=(right-x-12)/2, split=x+width+12, top=list.area.y-32;
+  int width=v->stacked ? right-x : (right-x-12)/2, split=v->stacked ? x : x+width+12;
+  int top=list.area.y-32;
   control_card(x,top,width,h-12-top);
-  control_card(split,top,right-split,h-12-top);
-  row_label_pixels(x+12,top+5,width-24,25,tr(T_monitor_net_addresses),INK,16,false);
-  row_label_pixels(split+12,top+5,width-24,25,tr(T_monitor_net_statistics),INK,16,false);
+  if (!v->stacked) control_card(split,top,right-split,h-12-top);
+  if (!v->stacked || io_top<v->count-NET_STATISTICS) {
+    bool mixed=v->stacked && io_top+list.rows>v->count-NET_STATISTICS;
+    io_caption(x+12,top+5,width-24,25,tr(mixed ? T_monitor_net_detail : T_monitor_net_addresses),INK,16);
+  }
+  if (!v->stacked || io_top>=v->count-NET_STATISTICS)
+    io_caption(split+12,top+5,right-split-24,25,tr(T_monitor_net_statistics),INK,16);
   struct NetDetailRows layout={{x+12,list.area.y,width-24,list.area.h},
                                 {split+12,list.area.y,right-split-24,list.area.h},0,io_top,io_top+list.rows,v->height};
+  layout.first=io_table_first(v->stacked,io_top,v->address_rows,list.rows);
+  layout.last=layout.first+list.rows;
   char speed[72], link[112];
   net_speed(&view,speed,sizeof speed);
   snprintf(link,sizeof link,"%s%s%s",tr(net_state(&view)),*speed ? " · " : "",speed);
@@ -293,15 +301,26 @@ static void net_detail_tables(int x,int right,int h,struct ListView list,const s
   }
   char dropped[24];
   net_drop_rate(&view,dropped,sizeof dropped);
-  const unsigned titles[]={T_io_rxrate,T_io_txrate,T_io_rx,T_io_tx,T_io_rxerr,T_io_txerr,
+  char rx_pps[32],tx_pps[32];
+  net_packet_rate(view.packets,0,rx_pps,sizeof rx_pps);
+  net_packet_rate(view.packets,1,tx_pps,sizeof tx_pps);
+  const unsigned titles[]={T_io_rxrate,T_io_txrate,T_monitor_net_rxpps,T_monitor_net_txpps,
+    T_io_rx,T_io_tx,T_monitor_net_rxpackets,T_monitor_net_txpackets,T_io_rxerr,T_io_txerr,
     T_monitor_net_rxdrop,T_monitor_net_txdrop,T_monitor_net_drop_rate};
-  const char *values[]={net_text(view.rate[0]),net_text(view.rate[1]),net_text(view.total[0]),net_text(view.total[1]),
-    net_text(view.errors[0]),net_text(view.errors[1]),view.counters ? disk_value(view.counters->limits[2]) : "—",
+  const char *values[]={net_text(view.rate[0]),net_text(view.rate[1]),rx_pps,tx_pps,
+    net_text(view.total[0]),net_text(view.total[1]),net_text(view.packets),
+    view.packets ? disk_value(view.packets->unit) : "—",net_text(view.errors[0]),net_text(view.errors[1]),
+    view.counters ? disk_value(view.counters->limits[2]) : "—",
     view.counters ? disk_value(view.counters->limits[3]) : "—",dropped};
-  for (int i=io_top;i<io_top+list.rows && i<(int)(sizeof titles/sizeof *titles);++i) {
-    int y=layout.right.y+(i-io_top)*v->height;
-    disk_metric(layout.right.x,y,layout.right.w,v->height,titles[i],values[i]);
+  _Static_assert(sizeof titles/sizeof *titles==NET_STATISTICS,"流量欄位數");
+  _Static_assert(sizeof values/sizeof *values==NET_STATISTICS,"流量數值數");
+  layout.left=layout.right;
+  if (!v->stacked) {
+    layout.index=0;
+    layout.first=io_table_first(false,io_top,NET_STATISTICS,list.rows);
+    layout.last=layout.first+list.rows;
   }
+  for (int i=0;i<NET_STATISTICS;++i) net_address_row(&layout,titles[i],values[i]);
 }
 
 static void draw_network_monitor(int x,int right,int h,struct IoPageLayout v,struct ListView list) {
@@ -317,13 +336,17 @@ static void draw_network_monitor(int x,int right,int h,struct IoPageLayout v,str
     char title[216], medium[128];
     unsigned state=net_state(&view);
     snprintf(title,sizeof title,"%s — %s",tr(T_monitor_net_detail),v.group->label);
+    if (text_width_pixels(title,14)>diagnostics.x-start-9)
+      snprintf(title,sizeof title,"%s",v.group->label);
     net_medium(v.group,&view,medium,sizeof medium);
+    if (*error) snprintf(medium,sizeof medium,"%s",tr(T_monitor_stale));
     int available=diagnostics.x-start-9, width=text_width_pixels(title,21)+9;
     if (width+net_badge_width(state)>available) {
-      row_label_pixels(start,7,available,31,title,INK,19,false);
+      io_caption(start,7,available,31,title,INK,19);
+      available=right-start;
       width=text_width_pixels(medium,12)+10;
       if (width+net_badge_width(state)>available) width=available-net_badge_width(state);
-      row_label_pixels(start,39,width-4,26,medium,DIM,12,false);
+      io_caption(start,39,width-4,26,medium,DIM,12);
       if (width>0) net_badge(start+width,40,state);
     } else {
       row_label_pixels(start,7,width-4,31,title,INK,21,false);
@@ -333,8 +356,8 @@ static void draw_network_monitor(int x,int right,int h,struct IoPageLayout v,str
     net_detail_traffic((struct ControlRect){x,81,body_right-x,list.area.y-125},&view,history);
     net_detail_tables(x,body_right,h,list,&v,view,history);
   } else {
-    row_label_pixels(start,7,diagnostics.x-start-9,34,tr(detailed ? T_monitor_net_detail : T_net_status),INK,23,false);
-    row_label_pixels(start,43,diagnostics.x-start-9,22,tr(T_monitor_net_subtitle),DIM,13,false);
+    io_caption(start,5,diagnostics.x-start-9,34,tr(detailed ? T_monitor_net_detail : T_net_status),INK,23);
+    io_caption(start,43,right-start-(!detailed && !limited_local_sources ? 85 : 0),22,tr(T_monitor_net_subtitle),DIM,13);
     if (!detailed && !limited_local_sources) {
       control_icon_action(neighbors_button(right),IC_CABLE,T_neighbors_title,false);
       control_icon_action(connections_button(right),IC_LINK,T_connections_title,false);
@@ -362,7 +385,7 @@ static void draw_network_monitor(int x,int right,int h,struct IoPageLayout v,str
       if (item++<io_top || visible>=v.visible) continue;
       struct ControlRect r=list_view_row(list,visible++);
       r.h-=8;
-      net_card(r,group,view);
+      net_card(r,group,view,item-1==health_query.cursor);
     }
     char rx[36]="—",tx[36]="—",summary[170];
     if (totals) {
@@ -370,10 +393,7 @@ static void draw_network_monitor(int x,int right,int h,struct IoPageLayout v,str
       monitor_format_bytes(tx,sizeof tx,total[1]);
     }
     snprintf(summary,sizeof summary,tr(T_monitor_net_footer),v.count,active,rx,tx);
-    rect(x,h-38,right-x,1,LINE);
-    row_label_pixels(x,h-36,right-x-165,29,summary,DIM,12,false);
-    updated_at(right-157,h-30,right,last_sample);
+    io_footer(x,right,h,*error ? tr(T_monitor_stale) : summary);
   }
-  if (*error) row_label_pixels(x,h-17,right-x,16,tr(T_monitor_stale),DANGER_INK,11,false);
   scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,right+15,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
 }

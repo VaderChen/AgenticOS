@@ -4,6 +4,9 @@
 #include "windows.h"
 #include "../kernel/ui.h"
 
+#include "../kernel/richtext.h"
+#include <string.h>
+
 static inline void control_face(int x, int y, int w, int h, bool primary) {
   int radius = (int)theme_drawing_spec(theme_drawing()).radius;
   rounded(x,y,w,h,radius,primary ? ACCENT : CONTROL_BOUNDARY);
@@ -133,6 +136,26 @@ static inline void control_details(struct ControlRect card, const char *text) {
 static inline struct ControlRect control_detail_back(int x) {
   return (struct ControlRect){x-4,4,36,42};
 }
+/* 保留完整標題供詳情與報告使用，只在畫面上省略過長的尾端。 */
+static inline void control_ellipsis(struct ControlRect r,const char *text,unsigned ink,int pixels) {
+  if (r.w<=0) return;
+  char shortened[576];
+  const char *p=text, *end=text;
+  int used=0, dots=text_width_pixels("…",pixels);
+  while (*p) {
+    used+=rich_advance(next_unicode(&p),pixels);
+    if (used>r.w) {
+      size_t length=(size_t)(end-text);
+      memcpy(shortened,text,length);
+      memcpy(shortened+length,"…",sizeof "…");
+      text=shortened;
+      break;
+    }
+    if (used+dots<=r.w && (size_t)(p-text)<=sizeof shortened-sizeof "…") end=p;
+  }
+  row_label_pixels(r.x,r.y,r.w,r.h,text,ink,pixels,false);
+}
+
 static inline void control_detail_title(int x, int right, const char *text, unsigned back_hint) {
   if (back_hint) {
     linux_icon(IC_BACK, x, 14, 24, ACCENT, 0);
@@ -140,6 +163,11 @@ static inline void control_detail_title(int x, int right, const char *text, unsi
   }
   int start = x + (back_hint ? 36 : 0);
   int width = right-start;
-  int scale = text_width(text) <= width/2 ? 2 : 1;
+  int measured = text_width(text);
+  if (measured>width) {
+    control_ellipsis((struct ControlRect){start,4,width,44},text,INK,linux_font_pixels(15));
+    return;
+  }
+  int scale = measured <= width/2 ? 2 : 1;
   row_label(start, 4, width, 44, text, INK, scale, false);
 }

@@ -1,3 +1,5 @@
+#[path = "process_states.rs"]
+pub(super) mod states;
 use super::clean;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};

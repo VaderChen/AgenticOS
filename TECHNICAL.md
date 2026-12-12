@@ -161,6 +161,23 @@ Rust 以 48 kHz、64 幀分段 FFT 處理七個方向的實測響應。低頻聲
 
 `agenticos-monitor audio-devices --json` 會列出裝置、偏好和連接狀態。可用 `sudo agenticos-monitor audio-devices set output CARD:DEV` 儲存輸出偏好，將 `output` 換為 `input` 可設定輸入，將 `CARD:DEV` 換為 `auto` 則恢復自動選擇。Agent 可透過唯讀工具 `cli.audio_devices` 查詢。查詢與儲存設定都不會開啟麥克風。
 
+在音訊裝置視窗中，按 M 切換靜音，按加減鍵調整音量，按 Page Up 或 Page Down 翻頁。拖曳音量滑桿時預覽百分比，放開後套用。
+
+音訊裝置列表中的勾號表示路由選項，右側標記顯示硬體端點已開啟的串流數，包含暫停中的串流。使用自動選擇時，可觀察哪個端點出現綠色標記。「未知」表示無法讀取狀態。視窗可見時約每秒查詢一次畫面中的端點，短暫的播放可能落在兩次取樣之間。
+
+播放或錄音時可重複執行 `agenticos-monitor audio-devices --json`，或讓 Agent 呼叫 `cli.audio_devices`。兩者都回報下列欄位。
+
+| 欄位 | 判讀方式 |
+| --- | --- |
+| `output.mode`、`input.mode` | `automatic` 表示自動選擇，`preferred` 表示偏好裝置在列，`fallback` 表示偏好裝置已斷開，新串流改用自動選擇。 |
+| `devices[].pcm.open_substreams` | 硬體端目前開啟的串流數，0 表示閒置，`null` 表示無法查詢。開啟的串流也可能暫停或等待資料。 |
+| `devices[].pcm.streams` | 核心提供詳細 PCM 資訊時列出狀態、聲道數、取樣率（Hz）和格式。缺少權限、核心未提供資訊或兩次取樣不一致時為 `null`。 |
+| `virtual_output.channels` | HRTF 虛擬裝置的輸入聲道數。雙耳處理後的實體輸出可為雙聲道，無法單憑這兩個數字判定影片音軌。 |
+
+CLI 與 Agent 每次查詢會共用同一張聲卡的控制節點。若熱插拔期間偵測到同一索引的聲卡 ID 已變更，該次串流數與明細均顯示為 `null`。
+
+[Linux ALSA 控制介面](https://codebrowser.dev/linux/linux/sound/core/pcm_native.c.html#236)提供開啟數量，[PCM 狀態與硬體參數](https://codebrowser.dev/linux/linux/sound/core/pcm.c.html#372)則取決於核心是否啟用 `CONFIG_SND_VERBOSE_PROCFS`。
+
 「音訊裝置 → 輸出裝置」的耳機空間音訊可選擇關閉、標準耳廓或大耳廓，F7 可依序切換。啟用時系統註冊 `AgenticOS HRTF 7.1`，並自動將它設為 ALSA 預設播放裝置。輸出裝置清單用來選擇最後收到雙耳音訊的實體裝置。使用預設 ALSA 裝置的程式會在下次開啟播放串流時套用變更。關閉後恢復原本的預設路由。CLI 使用 `sudo agenticos-monitor audio-devices set spatial <off|standard|large>`，`audio-devices --json` 顯示目前模式和虛擬裝置。也可用 `aplay -L` 查看 `agenticos_spatial_7_1`。 [ALSA PCM 設定](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm_plugins.html)
 
 系統虛擬裝置將 48 kHz 的多聲道 PCM 送入同一套 Rust HRTF，再把雙耳輸出送往實體裝置。原生媒體播放器沿用預設 ALSA 播放裝置並依音軌聲道配置輸出。喇叭測試介面可獨立比較兩種耳廓模型，將已處理的測試音直接送到所選的實體裝置。 [mpv 聲道選項](https://mpv.io/manual/stable/#options-audio-channels)
@@ -383,15 +400,16 @@ Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與�
 
 「應用程式 → 生產力 → Agentic Office」集中新增與開啟 Word 文件（.docx）、Excel 活頁簿（.xlsx）與 PowerPoint 簡報（.pptx）。也可以從應用程式庫或 Dock 分別啟動文件、試算表、簡報編輯器，或在檔案管理員直接開檔。三款編輯器採用「檔案、常用、檢視」頁籤。Ctrl+N 新增同類型檔案，Ctrl+O 開啟。Ctrl+S 儲存原檔，首次儲存時選擇位置。Ctrl+Shift+S 另存新檔。若其他程式已變更原檔，儲存時會提示版本衝突，並保留畫面上的編輯內容。
 
-三款編輯器都能從「檔案 → 匯出 PDF」選擇新檔名。系統會先在暫存資料夾套用目前的編輯，再以本機 LibreOffice Writer、Impress 或 Calc 產生 PDF。簡報預設略過隱藏投影片，試算表會重算公式。匯出不會改變原始文件、已開啟的路徑或復原紀錄。PDF 限 64 MiB，目的地已存在時會拒絕寫入。若缺少元件，請依 README 的安裝指令補齊。
+三款編輯器都能從「檔案 → 匯出 PDF」選擇新檔名。按匯出按鈕右側的箭頭，可輸入單頁或連續頁碼，例如 `2` 或 `2-5`。頁碼從 1 起算，最大為 99999。試算表依列印分頁計算。指定範圍時會先以 Poppler 核對輸出頁數，頁數不符便取消寫入。系統會先在暫存資料夾套用目前的編輯，再以本機 LibreOffice Writer、Impress 或 Calc 產生 PDF。簡報預設略過隱藏投影片，試算表會重算公式。匯出不會改變原始文件、已開啟的路徑或復原紀錄。PDF 限 64 MiB，目的地已存在時會拒絕寫入。若缺少元件，請依 README 的安裝指令補齊。
 
 ```sh
 agenticos --office pdf "$HOME/report.docx" "$HOME/report.pdf"
 agenticos --office pdf "$HOME/slides.pptx" "$HOME/slides.pdf"
+printf '%s' '{"pdf_pages":"2-5"}' | agenticos --office pdf "$HOME/slides.pptx" "$HOME/selection.pdf" --stdin
 agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 ```
 
-本機 Agent 可使用 `office_pdf` 或 `spreadsheet_pdf`。輸入 `path`、`output` 皆為絕對路徑。直接匯出時 `request` 填 JSON 字串 `{}`，含修改時傳入讀取所得的 `revision` 及與另存相同的編輯內容。CLI 在目的地後加 `--stdin` 可讀取同一份請求。成功回傳 `exported` 與 PDF 的版本。下次儲存原檔時仍須使用原檔的版本。
+本機 Agent 可使用 `office_pdf` 或 `spreadsheet_pdf`。輸入 `path`、`output` 皆為絕對路徑。直接匯出時 `request` 填 JSON 字串 `{}`，指定頁碼時填 `{"pdf_pages":"2-5"}`，含修改時傳入讀取所得的 `revision` 及與另存相同的編輯內容。CLI 在目的地後加 `--stdin` 可讀取同一份請求。成功回傳 `exported` 與 PDF 的版本。下次儲存原檔時仍須使用原檔的版本。
 
 在「常用」頁籤可於文件末端新增段落，或於簡報末端新增投影片。簡報也可按 Ctrl+M，新增後可直接輸入文字。儲存前可復原或重做新增操作。成功儲存後，仍可復原最後一次新增之後所做的文字編輯。
 
@@ -542,6 +560,8 @@ CLI 的 `--spreadsheet read` 和 Agent 的 `spreadsheet_read` 可指定 `{"copy_
 「應用程式 → Netflix」及 `agenticos --netflix` 會開啟專用影音 WebView。Rust 驗證影音套件、建立權限為 `0700` 的獨立設定目錄，並鎖定同一份設定檔直到工作階段結束。切換 Chrome 與 Netflix 時，桌面會先結束目前使用同一畫面通道的工作階段，再掛載另一份設定檔。Castlabs Electron 的 `WebContentsView` 直接開啟 Netflix 官網，Chromium 沙箱、HTTPS 和服務本身的 DRM 授權流程在同一視窗中運作。影音引擎來自已核對 SHA-256 的 Castlabs 發行檔。 [netflix-linux 的視窗設計](https://github.com/u61d/netflix-linux/blob/v2.3.0/src/main/managers/WindowManager.js) · [Castlabs DRM 文件](https://github.com/castlabs/electron-releases) · [Electron 沙箱](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 
 瀏覽器套件為 Chrome 與 Netflix 提供播放用的私有 PulseAudio 混音器。音訊預設以 48 kHz、雙聲道 S16_LE 從隔離環境傳至 Rust 播放程序，原生沙箱使用 FIFO，QEMU 使用專用 VirtIO 埠。新版套件依實際時間推進 FIFO。播放端沿用系統音訊裝置偏好，持續無聲時會釋放裝置，並以有界批次處理音訊。沙箱只接觸播放資料通道，主機的麥克風與音訊服務仍位於隔離範圍外。 [PulseAudio 模組](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/Modules/)
+
+瀏覽器音訊橋接器以完整聲道畫格寫入，每批最多 4096 位元組。啟動播放器後第一次寫入受阻，最多等到啟動後一秒。之後遇到壅塞，每批最多等待 10 毫秒，逾時捨棄該批，避免聲音持續落後。正常讀到串流結尾時會先關閉寫端，留給播放器最多一秒播完尾音。這項等待不適用於強制關閉瀏覽器。直接使用 ALSA 的瀏覽器播放路徑會要求 5 毫秒週期與 100 毫秒緩衝，實際值由裝置協商。
 
 開啟系統耳機空間音訊時，新版瀏覽器套件會送出 48 kHz、S16_LE 的 FL、FR、FC、LFE、BL、BR、SL、SR。PulseAudio 依實際時間推進 FIFO 並保留聲道位置。收到 `AOSPCM2` 檔頭後，主機橋接器改成 ALSA 的聲道順序，交給系統的 HRTF 裝置播放。關閉時及較舊的瀏覽器套件沿用雙聲道傳輸。此版 WebView 的 Media Source Extensions 能力查詢接受 AAC-LC，回報不支援 AC-3 與 E-AC-3。 [PulseAudio 聲道混音](https://wiki.freedesktop.org/www/Software/PulseAudio/Notes/11.0/) · [FIFO 計時](https://github.com/pulseaudio/pulseaudio/blob/v17.0/src/modules/module-pipe-sink.c)
 
@@ -867,7 +887,7 @@ P10 專用 WebView 客體沒有虛擬 GPU。啟動時直接告知 WPE 使用線�
 
 關閉 WebView 時，桌面先關閉通道，由引擎收尾，讓原生啟動器有機會移除暫存目錄。桌面在後續事件迴圈回收程序。超過 750 毫秒仍未退出時，會終止卡住的程序群組。開啟其他視窗可立即繼續。
 
-WebView 的載入、觸控、鍵盤、尺寸與畫格確認使用非阻塞傳送。通道暫時滿載時才分配佇列，一般指令可容納 16,000 位元組的文件、40 KiB 的腳本及 1 KiB 的封包與後續操作，依原順序補送，關閉時釋放。測試先填滿通道再提交觸控，P10 原版需約 300 毫秒才回報傳送失敗，新版 11 微秒即完成排隊。Local_NVidia 為約 304 毫秒與 2 微秒，兩台各取三次中位數。另以 12,000 位元組的文件及腳本驗證部分寫入、畫格接收與指令順序。上述計時範圍為桌面提交指令，頁面處理及繪圖時間另計。
+WebView 的載入、觸控、鍵盤、尺寸與畫格確認使用非阻塞傳送。通道暫時滿載時才分配佇列，一般指令可容納 16,000 位元組的文件、44 KiB 的腳本及 1 KiB 的封包與後續操作，依原順序補送，關閉時釋放。測試先填滿通道再提交觸控，P10 原版需約 300 毫秒才回報傳送失敗，新版 11 微秒即完成排隊。Local_NVidia 為約 304 毫秒與 2 微秒，兩台各取三次中位數。另以 12,000 位元組的文件及腳本驗證部分寫入、畫格接收與指令順序。上述計時範圍為桌面提交指令，頁面處理及繪圖時間另計。
 
 WebView 引擎會分段接收指令並送出畫格。畫格通道滿載時，引擎保留一個正在傳送的封包，通道可寫時繼續傳送。若畫素來自 WPE 借出的共享記憶體，只複製尚未送出的部分。測試先塞滿 960 × 520 畫格的輸出通道，再分段送入能力設定及腳本。ARM64 與 x64 的 Linux 測試環境均在通道尚未排空時處理完指令，之後收到的畫格逐位元組吻合。量測範圍是引擎接收與處理指令的回呼。
 
@@ -1130,6 +1150,14 @@ AgenticOS 防火牆開啟時會依實際監聽狀態加入或移除 TCP 17866 �
 在檔案管理員的目錄樹、資料夾或檔案列表空白處按右鍵，即可開啟「Git 狀態」。視窗查詢時會顯示等待動畫，完成後以卡片顯示已暫存、未暫存、未追蹤與衝突數量，並可捲動查看最多 256 筆路徑。頂端圖示提供重新整理及開啟工作樹根目錄，查詢以唯讀方式執行。
 
 在「Git 狀態」或「提交紀錄 → 變更檔案」選取一列，按 Enter 或點「檔案差異」圖示可逐行檢視。若同一檔案有已暫存與未暫存改動，先顯示工作樹內容，按 Tab 可切換。長差異可用左右方向鍵或箭頭圖示翻頁，按 Esc 回到原檔案列。行號欄顯示變更前後的位置。用滑鼠或方向鍵選取一行，可按 Enter 或定位圖示在原生文字編輯器開啟工作樹檔案。已暫存與歷史差異須核對工作樹內容是否與所比較的目標版本相符。開啟時會再檢查檔案版本，避免載入後續改動造成的錯誤位置。尚未追蹤的單一檔案也能預覽。以目錄彙整的項目可在 CLI 指定該目錄內的檔名。
+
+差異工具列可選擇每處變更前後各顯示 0、3 或 10 行。預設為 3 行。選 0 可略過未變更的行，選 10 方便核對附近的程式碼。切換時會從首頁重讀，Git 可能將鄰近的變更合併為同一區塊。終端機可附加 `--context 0`，Agent 在 `cli.host_git_diff` 的請求中設定 `context_lines`。兩者都接受 0 到 100 的整數，回傳的 JSON 包含實際使用的 `context_lines`。續讀時須沿用相同行數與 `anchor`。
+
+檔名右側顯示整份差異的新增與刪除行數。行號旁顯示目前區塊與區塊總數。按 `P`、`N` 或點上下箭頭，會跳到選取行之前、之後最近的變更區塊標頭，也能跨頁。若跨頁時檔案已變更，按 F5 從首頁重新讀取。
+
+在差異頁按住 Shift 點選另一行，或搭配上下方向鍵、Home、End、Page Up、Page Down，可向前或向後選取連續行。`Ctrl+A` 選取當頁，按 `Ctrl+C` 或點複製圖示可複製選取的預覽文字。Mac 也能用 Command 代替 Ctrl。預覽保留差異前綴，Tab 會展開為空格，過長的行會以省略號結尾。選取內容超過 16 KiB 時會提示縮小範圍並保留原剪貼簿。翻頁或跳到其他區塊會重新選取單行。提交紀錄與變更檔案清單仍複製完整提交識別碼。
+
+CLI 與 Agent 的 JSON 包含整份差異的 `additions`、`deletions`、`hunk_count`。`hunks_before` 是本頁之前的區塊標頭數。本頁內可搜尋 `kind` 為 `hunk` 的行。頁外最近的標頭位置由 `previous_hunk_start`、`next_hunk_start` 提供，從 0 起算，沒有時為 `null`。跨頁可用該位置取代 `next_start`，並沿用同一個 `anchor`。
 
 終端機執行 `agenticos --git-diff /絕對/目錄 staged 檔案`，或將來源換成 `unstaged`、`untracked`、`commit`。檔名相對於工作樹根目錄，提交差異附加 `--commit 完整提交識別碼`，更名時可用 `--from 舊檔名`。Agent 可使用 `cli.host_git_diff`，以 JSON 指定 `scope`、`file`，以及需要的 `commit` 或 `original`，非 UTF-8 檔名可以 `file_hex` 或 `original_hex` 傳入。命令列以 `--page next_start anchor` 續讀。Agent 則在請求加入 `start` 和 `anchor`。如果內容已變更，要從第一頁重新讀取。每行回傳 `old_line` 和 `new_line`，行號從 1 起算，無對應位置時為 `null`。Agent 可用 `cli.host_file_open_at` 開啟已核對的工作樹檔案與行號。差異查詢使用本機 Git，停用外部差異驅動、文字轉換及工作樹的自訂過濾指令，並保留 Git 索引。預覽上限為 4 MiB，超長的行會截短並在 JSON 標記。[Git diff 手冊](https://git-scm.com/docs/git-diff)
 
@@ -1443,19 +1471,23 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 ### 倒數計時器
 
-點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，按「開始計時」。每筆可暫停、繼續或移除。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到移除已結束的項目。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
+點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，按「開始計時」。每筆可暫停、繼續或移除。點選常用時間後，按 Enter 即可啟動。倒數結束後，點選該列的循環箭頭即可沿用名稱、編號與原始時長重新開始。用 Home、End、Page Up 或 Page Down 移動選取列，空白鍵依狀態暫停、繼續或重新開始。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到所有已結束的項目都已移除或重新開始。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
 
-終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID` 或 `cancel ID`。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID` 或 `cancel ID`。`agenticos --timer restart ID --json` 僅適用於已結束的倒數，重複送出不會重設進行中或已暫停的計時器。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
 
 ### 碼表
 
 在「日期與時間」點「碼表」，或按 F6 切換頁籤。碼表可開始、暫停、繼續與歸零。計時中可記錄最多 64 圈，每圈顯示單圈與累計時間，最新一圈置頂。可用滑鼠滾輪、捲軸或 Page Up、Page Down 瀏覽。碼表在關閉視窗、鎖定螢幕及系統休眠時持續計時，重新啟動桌面服務會清除。計時採 Linux 開機時鐘，避免手動校時改變經過時間。[macOS 時鐘的碼表](https://support.apple.com/guide/clock-mac/use-a-stopwatch-apdwf3f9543b/mac)
 
+按 Home 跳到最新一圈，End 跳到最早一圈。記錄分圈後，點右上角的複製圖示或按 Ctrl+C、Command+C，即可將全部已完成的圈次貼到試算表。視窗高度足夠時，主讀數下方另顯示本圈時間。
+
+使用 `agenticos --stopwatch status --csv > laps.csv` 匯出。剪貼簿以定位字元分欄，CSV 以逗號分欄，兩者都從第一圈開始，依序列出圈次 `lap`、單圈毫秒數 `split_ms` 和累計毫秒數 `total_ms`。尚未記錄分圈時，CSV 只含標題列，介面不會覆蓋剪貼簿。
+
 `agenticos --stopwatch status --json` 回傳狀態、經過毫秒數和依紀錄順序排列的分圈。桌面帳號也可執行 `start`、`pause`、`resume`、`lap` 或 `reset`。Agent 可透過 `cli.desktop_stopwatch` 查詢同一份狀態。
 
 ### 鬧鐘
 
-點狀態列時鐘後選「鬧鐘」，也可在日期與時間視窗按 F7。點加號設定時間，並可填寫名稱。未選星期時只響一次，選取星期則每週重複。點清單中的鬧鐘可編輯或移除，右側開關可暫停及恢復。鍵盤可用 Tab 選控制項，在清單以方向鍵選鬧鐘、Enter 編輯、空白鍵切換。[macOS 鬧鐘](https://support.apple.com/en-ca/guide/clock-mac/apdwe31bfcbc/mac) · [Windows 鬧鐘與計時器](https://support.microsoft.com/en-us/windows/apps/how-to-use-alarms-and-timers-in-the-clock-app-in-windows)
+點狀態列時鐘後選「鬧鐘」，也可在日期與時間視窗按 F7。點加號設定時間與名稱，可選單次、每天、工作日、週末，或逐日調整。未選星期時只響一次。編輯時可預覽下次響鈴日期與時間。已關閉的鬧鐘會保留排程，修改後仍需開啟右側開關。點清單中的鬧鐘可編輯或移除，右側開關可暫停及恢復。鍵盤可用 Tab 選控制項，在清單以方向鍵選鬧鐘、Enter 編輯、空白鍵切換。[macOS 鬧鐘](https://support.apple.com/en-ca/guide/clock-mac/apdwe31bfcbc/mac) · [Windows 鬧鐘與計時器](https://support.microsoft.com/en-us/windows/apps/how-to-use-alarms-and-timers-in-the-clock-app-in-windows)
 
 到點時，時鐘會顯示提示點，音效沿用系統音量，最多播放一分鐘。可從橫幅回到鬧鐘，選「9 分鐘後再次提醒」或「停止鬧鐘提醒」。每週排程會保留下一次響鈴時間。勿擾或鎖定時會隱藏帶名稱的橫幅，鬧鐘仍可發出提示音。
 
@@ -1464,6 +1496,7 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 ```sh
 agenticos --alarm open
 agenticos --alarm add 07:10 weekdays '平日'
+agenticos --alarm add 08:30 weekends '週末'
 agenticos --alarm add 09:30 mon,wed '例會'
 agenticos --alarm list --json
 agenticos --alarm disable 1
@@ -1473,9 +1506,13 @@ agenticos --alarm disable 1
 
 ### 世界時鐘
 
-點狀態列時鐘後選「世界時鐘」，也可在日期與時間視窗按 F12。每張卡片顯示城市、當地日期、24 小時制時間及 UTC 偏移，畫面開啟期間每分鐘更新。點加號可按城市名稱或 IANA 時區搜尋，選取結果即可加入。每個桌面帳號可保留最多 12 個城市，初次使用會顯示 UTC、台北、倫敦和紐約。
+點狀態列時鐘後選「世界時鐘」，也可在日期與時間視窗按 F12。每張卡片顯示城市、當地日期、24 小時制時間及 UTC 偏移，畫面開啟期間每分鐘更新。與本機日期不同時，城市名稱旁會標示昨天、明天、前天或後天。時差以本機為基準，正號表示比本機快，負號表示比本機慢。窄視窗會將 UTC 偏移移到時間下方，保留分鐘精度。點加號可按城市名稱或 IANA 時區搜尋，選取結果即可加入。每個桌面帳號可保留最多 12 個城市，初次使用會顯示 UTC、台北、倫敦和紐約。
 
-搜尋結果會隨輸入更新。Tab 可在控制項間移動，方向鍵及 Page Up／Page Down 可瀏覽，Enter 可確認搜尋或加入所選城市，Delete 可從常用清單移除所選項目。常見城市支援繁體中文、英文、日文和韓文名稱。日期、UTC 偏移與夏令時間依本機的 IANA 時區資料計算，系統缺少時區資料時使用內建資料庫。[IANA 時區資料庫](https://www.iana.org/time-zones)
+搜尋結果會隨輸入更新。Tab 可在控制項間移動，方向鍵及 Page Up／Page Down 可瀏覽，Enter 可確認搜尋或加入所選城市，Delete 可從常用清單移除目前畫面內反白的城市。常見城市支援繁體中文、英文、日文和韓文名稱。日期、UTC 偏移與夏令時間依本機的 IANA 時區資料計算，系統缺少時區資料時使用內建資料庫。[IANA 時區資料庫](https://www.iana.org/time-zones)
+
+安排跨時區會議時，點「−30」或「+30」或按左右方向鍵，每次調整 30 分鐘。按住 Shift 再按左右鍵，每次移動 24 小時。換算以同一個絕對時刻為準，跨越夏令時間時，當地鐘面時間可能跳過或重複一小時。比較期間清單為唯讀，桌面小工具仍使用即時資料。按 Esc 或點「現在」返回即時清單。
+
+用 `agenticos --world-clock list --at 2026-12-31T23:30:00+08:00 --json` 換算所有常用城市的時間。Agent 可呼叫 `cli.compare_world_clocks`，參數 `at` 為含時區偏移或 Z 的 RFC3339 時戳。
 
 終端機可用 `agenticos --world-clock open` 開啟頁籤，或用 `--world-clock search 臺北 --json` 搜尋。`now Asia/Taipei --json` 查詢當地時間，可加 `--at` 以 RFC3339 時戳指定查詢時刻。`list`、`add` 和 `remove` 共用同一份常用清單。Agent 可透過 `cli.world_time` 查時間、`cli.find_world_time_zones` 查時區，並用 `cli.desktop_world_clocks` 讀取常用清單。
 
@@ -1547,7 +1584,7 @@ agenticos --alarm disable 1
 
 資料來源與資料清單各自捲動。右側可用滑鼠滾輪、捲軸、Page Up／Page Down 或 Home／End 瀏覽，詳細頁可按 Esc 返回原清單。
 
-- 程序列表顯示目前可見的 PID，可點 PID、CPU 或 MEM 欄名排序。MEM 是該程序的常駐記憶體。點選一列可查看父程序、執行狀態、執行緒數、虛擬記憶體、累計 CPU 時間和 nice 值。 在約 360 個可讀程序的 P10 上，每次刷新耗用的 CPU 時間中位數由 13.90 降到 12.66 毫秒。
+- 程序列表顯示目前可見的 PID，可點 PID、名稱、CPU、記憶體或狀態欄名排序。記憶體欄顯示該程序的常駐記憶體。點選一列可查看父程序、執行狀態、執行緒數、虛擬記憶體、累計 CPU 時間和 nice 值。 在約 360 個可讀程序的 P10 上，每次刷新耗用的 CPU 時間中位數由 13.90 降到 12.66 毫秒。
 - 首次讀取會隨資料抵達顯示程序，後續取樣則在整批收齊後更新清單。排序、搜尋結果和程序階層仍有效時，只更新各列數值。程序數從大量尖峰回落時，桌面會縮減存放前後兩份快照的緩衝區。
   以 360 筆合成程序、MEM 排序與篩選中的程序樹測試，P10 ARM64 的快照更新 CPU 時間中位數由 1.121 降至 0.048 毫秒，Local_NVidia x64 由 77.6 降至 2.6 微秒。4,096 筆反覆換排名時，兩台的耗時差在 2% 以內。測量從快照提交到列表索引就緒，`/proc` 資料讀取與畫面繪製另計。程序從 4,096 筆降至 64 筆後，兩份快照的配置容量由 1,152 降至 27 KiB。
 - 磁碟狀態按掛載位置列出檔案系統。卡片顯示已使用容量與總容量，詳細內容包含裝置、存取模式、可用空間，以及核心提供的區塊裝置讀寫速率。掛載點為目錄時，可點「開啟掛載位置」在檔案管理員新增分頁，或點「用量排行」在新分頁開始掃描。也可用 Tab、← 或 → 選擇動作，再按 Enter。終端機可用 `agenticos-monitor mount-path MOUNT_ID` 查詢目前的掛載路徑，輸出會跳脫控制字元。開啟時會比對掛載表與目錄描述元的掛載 ID，找不到原項目時會提示使用者。[Linux procfs 掛載資訊](https://docs.kernel.org/filesystems/proc.html)
@@ -1559,7 +1596,7 @@ agenticos --alarm disable 1
 
 在「網路狀態」點「鄰居快取」圖示或按 F7，可查看 Linux 已記錄的 IPv4 ARP 與 IPv6 鄰居。可依位址版本篩選。列表逐筆顯示 IP、介面、鏈路層位址和可達狀態。選一筆後可用複製圖示或 Ctrl+C 複製四個欄位，按 F5 重讀。桌面最多顯示 256 筆。終端機可用 `agenticos-monitor neighbors [all|ipv4|ipv6] --json` 讀取結構化資料，或使用標準 `ip neigh show`。Agent 沿用 `cli.ip_neigh`。查詢讀取本機既有的快取，適合核對閘道或介面上的鄰居紀錄。[Windows Get-NetNeighbor](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-netneighbor) · [Linux RTM_GETNEIGH](https://kernel.org/doc/html/latest/netlink/specs/rt-neigh.html)
 
-掛載點詳情也會列出全部剩餘空間、一般帳號不可用的空間，以及 inode 的總數、已用和可用數量。一般帳號不可用的空間是全部剩餘量與一般帳號可用量的差額。可用 inode 為零時以警示色顯示，核心未提供計量時顯示「—」。讀值沿用磁碟頁的同一次取樣，終端機的 `agenticos-monitor filesystem-capacity 路徑 --json` 與 Agent 的 `cli.filesystem_capacity_for_path` 共用計算。[Linux statvfs 欄位](https://man7.org/linux/man-pages/man3/statvfs.3.html)
+掛載點詳情也會列出全部剩餘空間、一般帳號不可用的空間，以及 inode 的總數、已用和可用數量。一般帳號不可用的空間是全部剩餘量與一般帳號可用量的差額。清單的容量條與詳情圓環以藍色表示已用量，橘色表示一般帳號不可用的剩餘量。詳情雙欄捲動時，較短的一欄會停在末列。可用容量或可用 inode 為零時以警示色顯示，核心未提供計量時顯示「—」。讀值沿用磁碟頁的同一次取樣，終端機的 `agenticos-monitor filesystem-capacity 路徑 --json` 與 Agent 的 `cli.filesystem_capacity_for_path` 共用計算。[Linux statvfs 欄位](https://man7.org/linux/man-pages/man3/statvfs.3.html)
 
 掛載點詳情分開顯示生效的存取模式、掛載點模式與底層檔案系統模式。任一層為唯讀時，生效模式就是唯讀。掛載傳播狀態會顯示是否與其他掛載共享變更、接收上游變更或禁止繫結掛載。桌面與 `agenticos-monitor mount-policy 絕對路徑 --json`、Agent 的 `cli.mount_policy` 共用掛載資訊解析。資料沿用磁碟頁的同一份快照。[Linux 掛載資訊](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
 
@@ -1585,7 +1622,15 @@ agenticos --alarm disable 1
 
 在程序列表點搜尋欄，或按 Ctrl+F、Command+F、Alt+F，可依程序名稱或完整 PID 即時篩選。名稱可輸入部分文字，支援系統輸入法和貼上，英文字母不區分大小寫。按 Enter 結束輸入，若只剩一筆結果，再按 Enter 可開啟詳情。排序、取樣更新和從詳情返回都保留篩選條件。按 Esc 或點搜尋欄的清除圖示可恢復完整列表。[macOS 活動監視器](https://support.apple.com/en-lamr/guide/activity-monitor/-actmntr1001/mac) · [Windows 工作管理員](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/)
 
-點「程序樹」或按 F6 可在一般清單與階層檢視之間切換。點程序前的箭頭可展開或收合子程序，同層程序沿用 PID、CPU 或 MEM 排序。也可用 ↑／↓ 選取程序、←／→ 收合、展開或移到相鄰層級，按 Enter 開啟詳情。搜尋時會顯示命中項目及其上層程序。收合狀態依 PID 與啟動時間更新，PID 被重用時會重新展開。終端機可用 `agenticos-monitor process-tree PID ancestors` 或 `descendants` 查詢對應的程序關係。[macOS 階層式程序列表](https://support.apple.com/guide/activity-monitor/view-information-about-processes-actmntr1001/mac)
+在程序列表或程序樹使用 ↑／↓ 移動反白列，Page Up／Page Down 翻頁，Home／End 跳到第一筆或最後一筆，Enter 開啟詳情。當搜尋欄未在編輯時，按 Tab 可開啟篩選選單。勾號表示已套用的條件，藍框表示鍵盤焦點。以 ↑／↓、Tab 或 Shift+Tab 移動，Enter 或空白鍵套用，Esc 取消。選單開啟時，滾輪與程序操作鍵不會作用於下方的程序。若更新後選取的程序已離開、被篩掉或 PID 已由其他程序重用，原選取項目不能用來結束該程序。
+
+「篩選」選單列出執行中、已停止、不可中斷等待、殭屍程序、睡眠中、閒置和未知七種狀態。各列數字依目前搜尋條件計算。選取狀態後，頁尾顯示符合的程序數，程序樹為保留階層而額外顯示的上層程序不計入。程序狀態改變時，清單和程序樹會隨取樣更新。窄視窗以名稱前的色點提示狀態，滑鼠移到色點上可查看狀態名稱。
+
+終端機執行 `agenticos-monitor processes --state all --json` 可查看各狀態總數和第一頁程序。以 `--state zombie` 查殭屍程序，以 `--state waiting` 查不可中斷等待。Agent 可呼叫 `cli.process_states`，將 `filter` 設為 `all`、`running`、`stopped`、`waiting`、`zombie`、`sleeping`、`idle` 或 `unknown`，首次使用 `cursor=0`。
+
+每頁依 PID 遞增列出最多 32 筆。若有 `next_cursor`，把該數字接在同一狀態名稱後，例如 `agenticos-monitor processes --state zombie 123 --json`。續頁會重新取樣，`counts` 是當次所有可見程序的統計，請勿跨頁相加。無法讀取或解析的程序計入 `unknown` 與 `unreadable`，已離開的程序另列於 `vanished`。比較兩次取樣時，請同時核對 PID 和 `start_ticks`，避免混淆重複使用的 PID。
+
+點「程序樹」或按 F6 可在一般清單與階層檢視之間切換。點程序前的箭頭可展開或收合子程序，同層程序沿用目前的欄位排序。也可用 ↑／↓ 選取程序、←／→ 收合、展開或移到相鄰層級，按 Enter 開啟詳情。搜尋時會顯示命中項目及其上層程序。收合狀態依 PID 與啟動時間更新，PID 被重用時會重新展開。終端機可用 `agenticos-monitor process-tree PID ancestors` 或 `descendants` 查詢對應的程序關係。[macOS 階層式程序列表](https://support.apple.com/guide/activity-monitor/view-information-about-processes-actmntr1001/mac)
 
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
@@ -1601,7 +1646,9 @@ agenticos --alarm disable 1
 
 程序詳情的「身分與隔離」顯示 UID／GID、補充群組、NoNewPrivs、Seccomp 模式和過濾器數、Linux 能力遮罩及命名空間編號。空間較窄時，分頁顯示為「身分」。進入分頁或按 F5 時會在背景查詢，可用 Ctrl+C 或工具列圖示複製資料。查詢核對程序啟動時間，並從同一程序目錄讀取資料。命名空間權限不足時會標示原因。大量補充群組可用 `agenticos-monitor process-identity PID --json` 查閱完整清單，命名空間可用 `agenticos-monitor namespaces PID --json` 查詢。[Linux 程序狀態](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [Linux 命名空間](https://man7.org/linux/man-pages/man5/proc_pid_ns.5.html)
 
-程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
+程序概覽的 CPU 與常駐記憶體曲線共用最近 42 筆有效的程序快照，切換程序即清空。兩張圖各自從零起算，常駐記憶體圖以這段期間的最高值為上緣。視窗過窄時優先顯示數值。
+
+程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出常駐及虛擬記憶體峰值、私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。終端機執行 `agenticos-monitor process-memory PID --json` 或由 Agent 呼叫 `cli.process_memory`，可讀取 `kib.peak_rss` 與 `kib.peak_virtual`。兩者取自同一程序的 `status` 中的 `VmHWM` 與 `VmPeak`，與概覽取樣期間無關。缺少時 JSON 省略對應欄位。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
 
 程序詳情的「映射」顯示虛擬位址範圍、映射大小、讀寫執行權限、共享或私有模式，以及來源路徑、裝置與 inode。選取一列可用 Ctrl+C 或工具列圖示複製，按 F5 重新讀取。桌面查詢最多顯示 256 筆，背景讀取期間有等待動畫。終端機可用 `agenticos-monitor process-maps PID 0 --json`，Agent 可呼叫 `cli.process_memory_maps`。以回傳的 `next_cursor` 續讀時會核對程序啟動時間，每頁仍取自當下的映射。容量描述虛擬位址空間，實際常駐量可在「記憶體」查看。三個入口都沿用 Linux 的程序存取權限。[Linux 程序映射](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html) · [Windows VMMap](https://learn.microsoft.com/en-us/sysinternals/downloads/vmmap)
 
@@ -2252,7 +2299,7 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 活動監視器的「程序列表 → 選擇程序 → 控制群組」、`agenticos-monitor cgroups PID --limits --json` 與 Agent 工具 `cli.process_cgroup_limits` 共用查詢。可問 Agent「查 PID 42 的 CPU 額度與記憶體上限」，工具會回傳群組路徑、可見 CPU 額度、本群組額度造成的 CPU 節流週期數、群組記憶體用量與上限。CPU 額度以一個邏輯核心為 100%。記憶體用量涵蓋整個群組。畫面上的「—」表示沒有可顯示的數值，JSON 使用 `null`。桌面會核對程序啟動計數，查詢也會確認群組隸屬未變更，並標示無法讀取的限制。
 
-要知道某個目錄還能存多少資料或建立多少檔案，可問 Agent「這個路徑的可用空間和 inode」，或執行 `agenticos-monitor filesystem-capacity /var/lib/agenticos-dev --json`。輸出會分列位元組與 inode 的總量、已用、全部剩餘，以及一般使用者可用量，並列出是否唯讀。核心未提供計量時，該項顯示為 `null`。
+要知道某個目錄還能存多少資料或建立多少檔案，可問 Agent「這個路徑的可用空間和 inode」，或執行 `agenticos-monitor filesystem-capacity /var/lib/agenticos-dev --json`。輸出會分列位元組與 inode 的總量、已用、全部剩餘，以及一般使用者可用量，並列出是否唯讀。`bytes.restricted` 與 `inodes.restricted` 分別表示一般帳號不能使用的剩餘位元組與 inode 數，均為 `free - available`。核心未提供計量時，該項顯示為 `null`。
 
 可問 Agent「哪個程序正在監聽本機 443 埠？」或「列出本機所有監聽埠」。工具會列出 TCP 監聽埠、未連線的 UDP 通訊端及本機位址，並依目前帳號權限顯示程序名稱與 PID。需要通訊端總數時仍可查詢 `ss -s`。
 
@@ -2516,6 +2563,10 @@ Agent 可用 `find_tool_results` 在目前對話的工具輸出找片段，取�
 
 要確認記憶體不足是否拖慢正在配置記憶體的程序，可問 Agent「配置停滯和直接回收的速率」，或執行 `agenticos-monitor memory-reclaim --json`。工具取樣約一秒，分別列出核心背景執行緒 `kswapd` 與配置記憶體的程序各掃描、回收多少頁，並列出配置停滯的次數。取樣涵蓋整個 Linux 核心，無法比較的計數會顯示 `null`。
 
+在活動監視器開啟網路介面的詳細資料，可查看每秒接收及傳送封包數（pps）與累計封包數。位址和流量統計並排時，較短的一欄會停在最後一列。首筆取樣尚無速率時顯示「—」，閒置時顯示 0。
+
+終端機執行 `agenticos-monitor net-rates --json`，或讓 Agent 呼叫 `cli.network_rates`，會間隔約一秒讀取兩次本機計數，不主動傳送測速資料。結果的 `elapsed_seconds` 是實際間隔，`interfaces` 逐一列出 `rx_bytes_per_second`、`tx_bytes_per_second`、`rx_packets_per_second`、`tx_packets_per_second`，均四捨五入為整數。介面名稱、索引或硬體位址改變時，速率顯示為 `null`。若只有某項計數倒退，僅該項顯示為 `null`。桌面沿用現有更新週期，因此取樣區間可能不同。
+
 想知道哪個網路介面出現錯誤或丟棄封包，可問 Agent「檢查網卡錯誤和封包丟棄」，或執行 `agenticos-monitor net-counters`。加上 `--json` 可取得每個介面的累計收發位元組、封包、錯誤與丟棄數量，計數來源是 `/proc/net/dev`。[Linux 介面統計說明](https://docs.kernel.org/networking/statistics.html)
 
 要查核心網路接收壓力，可問 Agent「各 CPU 的網路接收佇列有沒有積壓」，或執行 `agenticos-monitor net-rx --sample --json`。工具讀取 `/proc/net/softnet_stat`，列出各 CPU 累計處理和丟棄的封包，以及接收軟中斷達到工作量或時間上限的次數。支援的核心另提供目前佇列長度。帶 `--sample` 時會比較間隔約一秒的兩份資料。計數下降時，該欄增量會標為 `null`。每頁至多 16 個 CPU，可在 `--sample` 前傳入 `next_cursor` 查下一頁。計數涵蓋整個執行中的核心，包括其他網路命名空間使用的同一組接收佇列。[Linux 6.18.66 接收統計原始碼](https://github.com/gregkh/linux/blob/v6.18.66/net/core/net-procfs.c#L115) · [接收軟中斷的取樣限制](https://github.com/gregkh/linux/blob/v6.18.66/net/core/dev.c#L7428)
@@ -2715,7 +2766,7 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 下載 `.aosapp` 後，可在檔案管理員直接開啟，或在應用程式庫按「匯入」或 Ctrl+O 選取。兩個入口共用套件檢視視窗，可核對名稱、識別碼、版次、分類及 SHA-256。確認時匯入畫面上已核對的檔案內容。匯入後可在對應分類按「安裝」，再按「開啟」。在檔案管理員按空白鍵仍可預覽套件文字。
 
-終端機可用 `agenticos --files app-info 套件.aosapp` 輸出套件資訊與 SHA-256 的 JSON。也可以問 Agent「檢查這份 .aosapp 的套件版次與分類」，並提供本機檔案的絕對路徑。前景對話透過工具查找使用 `cli.app_package_info`，背景計畫也可使用同一個唯讀診斷。桌面、終端機和 Agent 共用同一套格式檢查與摘要計算。套件上限為 60 KiB，讀取期間檔案被修改或替換時會回報錯誤。桌面匯入仍需使用者確認。
+終端機可用 `agenticos --files app-info 套件.aosapp` 輸出套件資訊與 SHA-256 的 JSON。也可以問 Agent「檢查這份 .aosapp 的套件版次與分類」，並提供本機檔案的絕對路徑。前景對話透過工具查找使用 `cli.app_package_info`，背景計畫也可使用同一個唯讀診斷。桌面、終端機和 Agent 共用同一套格式檢查與摘要計算。套件上限為 63 KiB，讀取期間檔案被修改或替換時會回報錯誤。桌面匯入仍需使用者確認。
 
 可以用 `node scripts/package-app-downloads.cjs 輸出目錄` 檢查四語下載頁及各檔案的 SHA-256。正式發行將這些資產寫進已簽章的 `versions.json`。上傳時用 `node scripts/package-app-downloads.cjs --release-files versions.json` 列出同版全部資產，並同步上傳下載頁、套件和原始碼。缺少原始碼時封裝會停止。
 

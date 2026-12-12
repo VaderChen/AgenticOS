@@ -23,6 +23,11 @@
 static int connection = -1;
 static pid_t child = -1;
 static uint8_t *shared;
+/* 只保留最近一次成功提交的完整面板輸入。共享區另作他用前一律失效。 */
+static struct {
+  const uint32_t *pixels;
+  unsigned width, height;
+} panel_input;
 static size_t capacity;
 static bool transfer_used, transfer_released;
 static int tmpfs_transfer = -1;
@@ -34,7 +39,7 @@ static bool supports_large_batch;
 static bool supports_color_filters, supports_voice_ribbon;
 static bool supports_warmth, supports_exact_source, supports_packed_output;
 static bool supports_theme_effects, supports_theme_glass;
-static bool supports_theme_wallpaper;
+static bool supports_theme_wallpaper, supports_theme_share;
 static bool supports_dma, dma_active, supports_scanout, supports_scanout_batch, supports_scanout_patches;
 static bool supports_video, supports_video_effects;
 static bool supports_wallpaper_upload, supports_wallpaper_share, supports_dma_panel;
@@ -125,6 +130,7 @@ static void trim_transfer_window(void) {
     recent_requests = 0;
   }
   if (!keep.end) return;
+  panel_input.pixels = NULL;
   /* 每次主迴圈最多回收 1 MiB，保留這段期間新提交的區域。 */
   size_t page = (size_t)getpagesize();
   size_t end = (retained.end + page - 1) / page * page;
@@ -160,6 +166,7 @@ static void release_glass_cache(void) {
 
 /* 呼叫端已複製最後一次提交的結果。下一次提交會完整寫入它需要的資料。 */
 void graphics_release_transfer(void) {
+  panel_input.pixels = NULL;
   release_glass_cache();
   if (!transfer_used) return;
   if (madvise(shared, capacity, MADV_REMOVE) == 0)
@@ -216,6 +223,7 @@ static void stop_worker(void) {
   }
 }
 static void close_service(void) {
+  panel_input.pixels = NULL;
   stop_worker();
   reap_retired();
   release_glass_cache();
@@ -238,7 +246,7 @@ static void close_service(void) {
   supports_voice_ribbon = supports_warmth = supports_exact_source = false;
   supports_theme_effects = false;
   supports_theme_glass = false;
-  supports_theme_wallpaper = false;
+  supports_theme_wallpaper = supports_theme_share = false;
   supports_packed_output = false;
   supports_dma = dma_active = false;
   supports_wallpaper_upload = supports_wallpaper_share = false;
@@ -270,6 +278,9 @@ bool graphics_supports_dma(void) { return connection >= 0 && supports_dma; }
 bool graphics_supports_dma_panel(void) { return connection >= 0 && supports_dma_panel; }
 bool graphics_supports_video(void) { return graphics_supports_dma() && supports_video; }
 bool graphics_supports_wallpaper_upload(void) { return connection >= 0 && supports_wallpaper_upload; }
+bool graphics_supports_theme_share(void) {
+  return supports_theme_share && supports_theme_wallpaper && graphics_supports_wallpaper_share();
+}
 bool graphics_supports_wallpaper_share(void) { return graphics_supports_wallpaper_upload() && supports_wallpaper_share; }
 bool graphics_supports_video_effects(void) {
   return graphics_supports_wallpaper_upload() || (graphics_supports_video() && supports_video_effects);
@@ -358,6 +369,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
     (unsigned char)reply->device[GFX_WALLPAPER_UPLOAD_BYTE] == GFX_EXTENSION_WALLPAPER_UPLOAD;
   supports_wallpaper_share = !reply->device[GFX_WALLPAPER_SHARE_BYTE-1] &&
     (unsigned char)reply->device[GFX_WALLPAPER_SHARE_BYTE] == GFX_EXTENSION_WALLPAPER_SHARE;
+  supports_theme_share = !reply->device[GFX_THEME_SHARE_BYTE-1] &&
+    (unsigned char)reply->device[GFX_THEME_SHARE_BYTE] == GFX_EXTENSION_THEME_SHARE;
   supports_dma_panel = supports_wallpaper_upload && !reply->device[GFX_DMA_PANEL_BYTE-1] &&
     (unsigned char)reply->device[GFX_DMA_PANEL_BYTE] == GFX_EXTENSION_DMA_PANEL;
   supports_scanout = supports_tiles && !reply->device[GFX_SCANOUT_BYTE-1] &&
@@ -585,6 +598,7 @@ bool graphics_share_wallpaper(unsigned w,unsigned h,unsigned ticket) {
 bool graphics_upload_wallpaper(const uint32_t *pixels,unsigned w,unsigned h,unsigned first,unsigned length) {
   size_t bytes = (size_t)length*sizeof *pixels;
   if (!graphics_supports_wallpaper_upload() || bytes > capacity) return false;
+  panel_input.pixels = NULL;
   memcpy(shared,pixels,bytes);
   if (!submit_wallpaper((struct GraphicsRequest){.op=GFX_WALLPAPER_UPLOAD,.frame={.sw=w,.sh=h,.x=first,.w=length}}))
     return false;
@@ -598,6 +612,7 @@ bool graphics_set_video_effects(const struct GraphicsVideoEffect *effects,unsign
       words > GFX_VIDEO_EFFECT_WORDS || outputs > GFX_VIDEO_EFFECT_WORDS) return false;
   const size_t header = count*sizeof *effects, bytes = words*sizeof *pixels;
   if (header+bytes > capacity) return false;
+  panel_input.pixels = NULL;
   if (header) memcpy(shared,effects,header);
   if (bytes) memcpy(shared+header,pixels,bytes);
   struct GraphicsRequest request = {.op=GFX_VIDEO_EFFECTS,.count=count,.frame={.sw=words,.sh=outputs}};
@@ -613,6 +628,7 @@ bool graphics_set_video_effects(const struct GraphicsVideoEffect *effects,unsign
   return true;
 }
 void graphics_release_dma(void) {
+  panel_input.pixels = NULL;
   if (!graphics_dma_active()) return;
   struct GraphicsRequest request = {.op=GFX_DMA_RELEASE};
   uint32_t status;
@@ -759,6 +775,7 @@ static unsigned scanout_edge_limit(const struct FrameSpec *f,size_t input,Graphi
 
 bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uint32_t *source,
                            const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
+  panel_input.pixels = NULL;
   if (!graphics_supports_scanout() || !source || slot >= GFX_SCANOUT_SLOTS ||
       !graphics_extent(frame->sw,frame->sh) || !graphics_extent(frame->dw,frame->dh) ||
       !graphics_region(frame) || !graphics_layer_range(frame)) return false;
@@ -799,6 +816,7 @@ bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uin
 static bool scanout_batch(unsigned slot,const struct FrameSpec *frame,const struct Region *areas,unsigned count,
                           const uint32_t *source,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges,
                           unsigned operation,bool reuse_previous) {
+  panel_input.pixels = NULL;
   bool patches = operation == GFX_SCANOUT_PATCHES;
   if (!graphics_supports_scanout() || !supports_scanout_batch || !source || slot >= GFX_SCANOUT_SLOTS ||
       (patches ? !supports_scanout_patches : count < 2) ||
@@ -1002,6 +1020,7 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
                               const uint32_t *src, const uint32_t *layer,
                               const struct LayerRow *rows, const uint32_t *pixels[],
                               GraphicsEdgeWriter edges, bool applied[]) {
+  panel_input.pixels = NULL;
   struct BatchLayout layout;
   struct Region selected[GFX_DAMAGE_MAX_REGIONS];
   if (connection < 0 || !supports_batch || !src || count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
@@ -1090,7 +1109,7 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   }
   return batched;
 }
-enum LayerPacking { LAYER_CHECK, LAYER_REFERENCED, LAYER_RESOLVE };
+enum LayerPacking { LAYER_CHECK, LAYER_REFERENCED, LAYER_RESOLVE, LAYER_REUSE_PANEL };
 struct SourceRows { size_t stride; unsigned pixel_bytes; };
 
 static unsigned expand_channel(uint32_t native, unsigned field) {
@@ -1134,10 +1153,15 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               const struct Region *tile,
                               const struct LayerRow *rows, enum LayerPacking packing,
                               GraphicsEdgeWriter edges, bool *applied) {
+  bool reuse = packing == LAYER_REUSE_PANEL && panel_input.pixels && panel_input.pixels == data &&
+               panel_input.width == r.frame.sw && panel_input.height == r.frame.sh;
+  panel_input.pixels = NULL;
   if (!supports_packed_output || r.op == GFX_ORB_RASTER || r.op == GFX_SCENE)
     r.frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
   unsigned pixel_bytes = graphics_output_pixel_bytes(r.frame.layer_rgba);
   bool panel = r.op == GFX_DMA_PANEL;
+  bool full_panel = panel && tile && !tile->x && !tile->y &&
+                    tile->w == r.frame.sw && tile->h == r.frame.sh;
   bool dma = panel || r.op == GFX_DMA_COMPOSE;
   size_t extra = dma ? 0 : (size_t)r.frame.layer_pixels * 4;
   size_t panel_bytes = panel ? 0 : (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
@@ -1157,7 +1181,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
       bool uses_layer = packing == LAYER_REFERENCED;
       unsigned first_body_row = r.frame.bar_height > tile->y ? r.frame.bar_height - tile->y : 0;
       if (tile->w == r.frame.sw) {
-        memcpy(dest, row, size);
+        if (!full_panel || !reuse) memcpy(dest, row, size);
         if (extra && !uses_layer && first_body_row < tile->h) {
           unsigned body_pixels = (tile->h - first_body_row) * tile->w;
           uses_layer = layer_prefix(dest + (size_t)first_body_row * tile->w, body_pixels,
@@ -1223,26 +1247,34 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   }
   if (status) return NULL;
   record_transfer(&r, size + extra, rejected_edges_end);
+  if (full_panel) {
+    panel_input.pixels = data;
+    panel_input.width = r.frame.sw;
+    panel_input.height = r.frame.sh;
+  }
   if (applied) *applied = r.count != 0;
   return (const uint32_t *)(shared + size + extra);
 }
 static const uint32_t *frame_dma(const struct FrameSpec *f,const uint32_t *src, unsigned op,
-                                 GraphicsEdgeWriter edges,bool *applied) {
+                                 GraphicsEdgeWriter edges,bool *applied,bool unchanged) {
   if (!graphics_dma_active() || !f->layer_pixels || !graphics_region(f) ||
-      !graphics_extent(f->sw,f->sh) || !graphics_extent(f->dw,f->dh)) return NULL;
+      !graphics_extent(f->sw,f->sh) || !graphics_extent(f->dw,f->dh)) {
+    panel_input.pixels = NULL;
+    return NULL;
+  }
   struct GraphicsRequest request = {.op=op,.frame=*f};
   if (supports_exact_source) request.frame.layer_rgba |= GFX_EXACT_SOURCE;
   struct Region tile = graphics_source_tile(&request.frame);
   return submit(request,src,(size_t)tile.w*tile.h*4,(struct SourceRows){0},NULL,&tile,NULL,
-                LAYER_REFERENCED,edges,applied);
+                unchanged ? LAYER_REUSE_PANEL : LAYER_REFERENCED,edges,applied);
 }
 const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
                                    GraphicsEdgeWriter edges,bool *applied) {
   *applied = false;
-  return frame_dma(f,src,GFX_DMA_COMPOSE,edges,applied);
+  return frame_dma(f,src,GFX_DMA_COMPOSE,edges,applied,false);
 }
-bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *src) {
-  return frame_dma(f,src,GFX_DMA_PANEL,NULL,NULL) != NULL;
+bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *src,bool unchanged) {
+  return frame_dma(f,src,GFX_DMA_PANEL,NULL,NULL,unchanged) != NULL;
 }
 static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, const uint32_t *layer,
                              const struct LayerRow *rows, bool compact_orb,
@@ -1312,6 +1344,12 @@ const uint32_t *graphics_scale_panel(const void *source, size_t stride, unsigned
 }
 bool graphics_supports_theme_effects(void) {
   return connection >= 0 && supports_theme_effects && device_kind != GFX_DEVICE_CPU;
+}
+bool graphics_share_theme(unsigned w,unsigned h,unsigned style,unsigned phase,unsigned ground,unsigned horizon,unsigned light) {
+  if (!graphics_supports_theme_share()) return false;
+  return submit_wallpaper((struct GraphicsRequest){.op=GFX_WALLPAPER_SHARE,
+    .frame={.sw=1,.sh=1,.dw=w,.dh=h,.w=w,.h=h,.layer_rgba=GFX_THEME_WALLPAPER,
+            .orb={.tick=phase,.level=style,.left=ground,.middle=horizon,.right=light}}});
 }
 const uint32_t *graphics_theme_wallpaper(unsigned w,unsigned h,unsigned style,unsigned phase,unsigned ground,
                                          unsigned horizon,unsigned light) {

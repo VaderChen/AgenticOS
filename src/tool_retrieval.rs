@@ -286,6 +286,7 @@ fn aliases(name: &str) -> &'static str {
         "desktop_alarms" => {
             "鬧鐘 清單 已設定鬧鐘 下次響鈴 何時響鈴 喚醒提醒 稍後提醒 每週鬧鐘 定時提醒 アラームの一覧 다음 알람|clock alarms|list alarms|next alarm|snoozed alarms"
         }
+        "compare_world_clocks" => "世界時鐘換算 跨時區會議 指定時刻 時差比較 世界時計の時差 비교 세계 시계|compare world clocks|time zone meeting planner|convert meeting time",
         "desktop_world_clocks" => "世界時鐘清單 已儲存的世界時鐘 常用時區 世界時計の一覧 세계 시계 목록|list world clocks|saved time zones|my world clocks",
         "world_time" => "當地時間 城市現在時間 當地日期 另一個城市幾點 世界時間 都市の現在時刻 현지 시간|current time in a city|local time in another city|time by time zone",
         "find_world_time_zones" => "搜尋時區 查找城市時區 IANA 時區名 タイムゾーン検索 시간대 검색|search time zones|find a city time zone|IANA zone identifier",
@@ -316,6 +317,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "network_link_status" => {
             "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 無線頻道 無線頻段 無線雜訊 wi-fi頻道 wi-fi頻段 wi-fi協商速率 wi-fi雜訊 wi-fi噪音 無線鏈路速率 wi-fi射頻 平均訊號 平均訊號強度 平均RSSI 訊雜比 中心頻率 carrier carrier_changes ethtool duplex ethernet link speed link flaps wi-fi channel band wifi radio noise transmit link rate signal-to-noise SNR average RSSI center frequency 무선 채널 チャネル"
+        }
+        "network_rates" => {
+            "即時網路流量 即時網卡流量 收發速率 網路吞吐量 每秒收發封包 每秒封包數 網路流量取樣 network throughput bytes per second packets per second pps 毎秒パケット数 초당 패킷"
         }
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
@@ -372,7 +376,7 @@ fn aliases(name: &str) -> &'static str {
             "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
         }
         "filesystem_capacity_for_path" => {
-            "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
+            "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 保留空間 一般帳號不可用空間 可用檔案節點 restricted space statvfs unprivileged reserved blocks available inodes for path"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
         "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time timing first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간|比較重啟桌面耗時|首次桌面啟動|desktop startup|system startup|startup time|compare desktop restart times|first desktop startup",
@@ -390,7 +394,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "power_profile" => "電源模式 電源方案 省電模式 效能模式 平衡模式 韌體電源策略 CPU 調頻策略 power profile power mode energy mode CPU frequency governor platform profile|查詢當前電源模式|目前 CPU 調頻策略是什麼|which power profile is active|電源モード|省電力モード|전원 모드|절전 모드",
-        "audio_devices" => "音訊裝置 音效裝置 輸入裝置 輸出裝置 收音裝置 聲卡 麥克風 喇叭 ALSA sound card audio input output playback capture endpoint|列出目前可用的音訊裝置|list audio inputs and outputs|オーディオ入出力機器|오디오 입출력 장치",
+        "audio_devices" => "音訊裝置 音效裝置 輸入裝置 輸出裝置 收音裝置 聲卡 麥克風 喇叭 ALSA sound card audio input output playback capture endpoint HRTF 7.1 PCM 空間音訊 聲道 取樣率 音訊串流|查詢 HRTF 空間音訊與硬體聲道數|show HRTF audio channels and sample rate|列出目前可用的音訊裝置|list audio inputs and outputs|オーディオ入出力機器|오디오 입출력 장치",
         "battery_health" => "電池健康 電池壽命 最大容量 充滿時容量 設計容量 循環次數 剩餘續航 還能用多久 充滿時間 バッテリー 残り使用時間 満充電 배터리 남은 사용 시간 완전 충전 battery health wear maximum capacity cycle count runtime left time to empty time to full charging time",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",
@@ -466,6 +470,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "gpu_status" => {
             "整機 GPU 主機 GPU 顯示卡清單 GPU 裝置 顯示卡型號 顯卡使用率 VRAM 顯存用量 GPU 溫度 顯示卡時脈 host GPU adapters system graphics cards device utilization dedicated memory VRAM GTT GPU temperature graphics driver GPU全体 그래픽 카드 목록"
+        }
+        "process_states" => {
+            "依狀態篩選程序 程序狀態統計 殭屍程序 僵屍行程 不可中斷等待 已停止的程序 睡眠中的程序|process state counts|list zombie processes|uninterruptible sleep|ゾンビプロセス一覧|좀비 프로세스 목록"
         }
         "process_tree" => {
             "程序樹 行程樹 祖先程序 祖先行程 子孫程序 子孫行程 子程序樹 子行程樹 所有子程序 所有子行程 子程序 子行程 父程序鏈 父行程鏈 子孫 祖先 descendants descendant ancestors ancestor children grandchildren ancestry lineage pstree tree"

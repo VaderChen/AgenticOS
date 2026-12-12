@@ -139,6 +139,16 @@ fn raster(mut data: Vec<u8>, max: u32) -> io::Result<RgbImage> {
     RgbImage::from_raw(width, height, data).ok_or_else(|| Failure::Invalid.into())
 }
 
+pub(crate) fn page_count(file: &File, deadline: Instant) -> io::Result<u32> {
+    let info = command("pdfinfo", &[INPUT], file, 128 * 1024, deadline)?;
+    String::from_utf8_lossy(&info)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
+        .filter(|&count| count > 0)
+        .ok_or_else(|| Failure::Invalid.into())
+}
+
 pub fn render(
     path: &Path,
     number: u32,
@@ -162,13 +172,7 @@ pub fn render(
             return Err(Failure::Invalid.into());
         }
         // 描述元提供相同的檔案，但 Poppler 重新開啟後會從檔案開頭讀取。
-        let info = command("pdfinfo", &[INPUT], file, 128 * 1024, deadline)?;
-        let count = String::from_utf8_lossy(&info)
-            .lines()
-            .rev()
-            .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
-            .filter(|&count| count > 0)
-            .ok_or(Failure::Invalid)?;
+        let count = page_count(file, deadline)?;
         if number > count {
             return Err(ErrorKind::InvalidInput.into());
         }

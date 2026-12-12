@@ -14,6 +14,7 @@ size_t clock_alarm_request(const char *request,char *out,size_t capacity);
 
 char *clock_alarm_editor(void);
 void clock_alarm_leave(void);
+int clock_alarm_header_end(int width);
 void clock_alarm_draw(int width,int height);
 void clock_alarm_tap(int x,int y,int width,int height);
 bool clock_alarm_key(unsigned key,bool down,bool reverse,int height);

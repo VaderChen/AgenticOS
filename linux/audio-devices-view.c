@@ -1,7 +1,10 @@
 #define _GNU_SOURCE
 #include "audio-devices-view.h"
 #include "audio-control.h"
+#include "audio-pcm.h"
+#include "power.h"
 #include "collection.h"
+#include "control-text.h"
 #include "hotplug.h"
 #include "keyboard.h"
 #include "monitor-view.h"
@@ -23,7 +26,7 @@ static const char *const spatial_ids[] = {"off","standard","large"};
 static const unsigned spatial_titles[] = {T_audio_spatial_off,T_audio_spatial_standard,T_audio_spatial_large};
 static struct Snapshot {
   char *reply;
-  struct Device { const char *id,*name; } *items;
+  struct Device { const char *id,*name; int streams; } *items;
   size_t count[DIRECTIONS];
   const char *preferred[DIRECTIONS];
   bool connected[DIRECTIONS];
@@ -45,6 +48,28 @@ static struct ScrollBarInput scrollbar;
 static size_t top,cursor;
 static int last_rows;
 static unsigned notice;
+static uint64_t next_sample;
+static size_t sampled_top;
+static int sampled_rows;
+
+static bool sample_devices_visible(void) {
+  size_t first=direction==INPUT ? snapshot.count[OUTPUT] : 0;
+  size_t end=top+(size_t)last_rows;
+  if (end>snapshot.count[direction]+1) end=snapshot.count[direction]+1;
+  struct AudioProbe probe={.fd=-1};
+  bool redraw=false;
+  for (size_t row=top ? top : 1;row<end;++row) {
+    struct Device *device=&snapshot.items[first+row-1];
+    int streams=audio_open_streams(&probe,device->id,direction==INPUT);
+    if (device->streams!=streams) {
+      device->streams=streams;
+      redraw=true;
+    }
+  }
+  if (probe.fd>=0) close(probe.fd);
+  return redraw;
+}
+
 
 static void snapshot_free(struct Snapshot *current) {
   free(current->reply);
@@ -52,12 +77,13 @@ static void snapshot_free(struct Snapshot *current) {
   *current = (struct Snapshot){0};
 }
 
-static bool device_id(const char *id) {
-  size_t length = strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
-  if (!length || length > 15 || id[length] != ':') return false;
-  const char *number = id+length+1;
-  size_t digits = strspn(number,"0123456789");
-  return digits && digits <= 5 && !number[digits];
+/* 重掃時以裝置識別碼保留鍵盤焦點，避免插拔後選到另一台裝置。 */
+static size_t device_index(const struct Snapshot *data,enum Direction d,const char *id) {
+  if (!strcmp(id,"auto")) return 0;
+  size_t first=d==INPUT ? data->count[OUTPUT] : 0;
+  for (size_t i=0;i<data->count[d];++i)
+    if (!strcmp(data->items[first+i].id,id)) return i+1;
+  return 0;
 }
 
 static bool parse(void) {
@@ -70,8 +96,8 @@ static bool parse(void) {
   const bool spatial_supported = !strcmp(version,"v2");
   char *input = strsep(&read,spatial_supported ? "\t" : "\n");
   if (!output || !input ||
-      (strcmp(output,"auto") && !device_id(output)) ||
-      (strcmp(input,"auto") && !device_id(input))) return false;
+      (strcmp(output,"auto") && !audio_endpoint_parse(output,NULL)) ||
+      (strcmp(input,"auto") && !audio_endpoint_parse(input,NULL))) return false;
   struct Snapshot next = {.preferred={output,input},.spatial_supported=spatial_supported};
   if (spatial_supported) {
     const char *mode = strsep(&read,"\n");
@@ -88,25 +114,27 @@ static bool parse(void) {
     if (!strcmp(kind,"output") && !next.count[INPUT]) d = OUTPUT;
     else if (!strcmp(kind,"input")) d = INPUT;
     else goto invalid;
-    if (!id || !device_id(id) || !line || strlen(line)>120 || strchr(line,'\t') || count>=lines-1)
+    if (!id || !audio_endpoint_parse(id,NULL) || !line || strlen(line)>120 || strchr(line,'\t') || count>=lines-1)
       goto invalid;
-    next.items[count++] = (struct Device){id,line};
+    next.items[count++] = (struct Device){id,line,-1};
     next.count[d]++;
     if (!strcmp(id,next.preferred[d])) next.connected[d] = true;
   }
   next.reply = query.reply;
   query.reply = NULL;
-  if (!snapshot.reply || strcmp(snapshot.preferred[direction],next.preferred[direction])) {
-    last_rows = 0;
-    cursor = 0;
-    size_t first = direction == INPUT ? next.count[OUTPUT] : 0;
-    for (size_t i = 0; i < next.count[direction]; ++i) {
-      if (!strcmp(next.preferred[direction],next.items[first+i].id)) { cursor = i+1; break; }
-    }
-  }
+  size_t selected=device_index(&next,direction,next.preferred[direction]);
+  bool follow=!snapshot.reply || strcmp(snapshot.preferred[direction],next.preferred[direction]) ||
+              snapshot.connected[direction]!=next.connected[direction];
+  if (!follow && cursor && cursor<=snapshot.count[direction]) {
+    size_t first=direction==INPUT ? snapshot.count[OUTPUT] : 0;
+    size_t moved=device_index(&next,direction,snapshot.items[first+cursor-1].id);
+    if (moved) selected=moved;
+  } else if (!follow && !cursor) selected=0;
+  if (follow || cursor!=selected) last_rows=0;
+  cursor=selected;
   snapshot_free(&snapshot);
-  snapshot = next;
-  if (cursor > snapshot.count[direction]) cursor = snapshot.count[direction];
+  snapshot=next;
+  next_sample=0;
   return true;
 invalid:
   free(next.items);
@@ -152,12 +180,9 @@ static bool sound_event(const char *message,size_t bytes) {
   return false;
 }
 
-void audio_devices_poll(uint64_t now,short events,short hotplug) {
-  if (query.child <= 0 && !hotplug && !changed && !scrollbar.expires) return;
-  bool visible = window_content_visible(WIN_AUDIO_DEVICES);
-  if (scroll_bar_tick(&scrollbar,now) && visible) desktop_invalidate();
-  if (hotplug && hotplug_fd >= 0 && linux_hotplug_changed(hotplug_fd,sound_event)) changed = true;
-  if (query.child > 0 && query.fd >= 0 && events) {
+/* 桌面繪圖可能延遲輪詢。判定逾時前先取完已到達的資料及 EOF，總量受 MAX_REPLY 限制。 */
+static void drain_audio_reply(void) {
+  while (query.fd >= 0) {
     char bytes[4096];
     ssize_t size = read(query.fd,bytes,sizeof bytes);
     if (size > 0) {
@@ -173,11 +198,28 @@ void audio_devices_poll(uint64_t now,short events,short hotplug) {
         query.used += (size_t)size;
         query.reply[query.used] = 0;
       }
-    } else if (!size || (errno != EAGAIN && errno != EINTR)) {
+    } else if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      break;
+    } else if (!size || errno != EINTR) {
       query.failed |= size < 0;
       close_output();
     }
   }
+}
+
+void audio_devices_poll(uint64_t now,short events,short hotplug) {
+  bool due=snapshot.reply && last_rows>0 && now>=next_sample;
+  if (query.child <= 0 && !hotplug && !changed && !scrollbar.expires && !due) return;
+  bool visible = window_content_visible(WIN_AUDIO_DEVICES);
+  if (due && query.child<=0 && !hotplug && !changed) {
+    next_sample=now+1000;
+    if (visible && linux_screen_awake() && !screen_guard_active() && !power_waiting() &&
+        sample_devices_visible()) desktop_invalidate();
+  }
+  if (scroll_bar_tick(&scrollbar,now) && visible) desktop_invalidate();
+  if (hotplug && hotplug_fd >= 0 && linux_hotplug_changed(hotplug_fd,sound_event)) changed = true;
+  if (query.child > 0 && query.fd >= 0 && (events || now >= query.deadline))
+    drain_audio_reply();
   if (query.child > 0 && !query.applying && now >= query.deadline && query.fd >= 0) {
     kill(query.child,SIGKILL);
     query.failed = true;
@@ -243,8 +285,11 @@ static struct ControlRect spatial_option(enum SpatialMode mode,int w) {
 static size_t entries(void) { return snapshot.reply ? snapshot.count[direction]+1 : 0; }
 static struct ListView list(int w,int h) {
   const int y = LIST_Y+(spatial_visible() ? 66 : 0);
-  int available=h-y-36;
-  int height=available>=3*52 ? 52 : ROW_H;
+  int available=h-y-40;
+  int rows=available/ROW_H;
+  if (rows>4) rows=4;
+  int height=rows>0 ? available/rows : ROW_H;
+  if (height>52) height=52;
   return list_view((struct ControlRect){12,y,w-40,available},height);
 }
 static struct ScrollBar bar(int w,int h) {
@@ -252,9 +297,29 @@ static struct ScrollBar bar(int w,int h) {
   return scroll_bar((struct ControlRect){w-25,view.area.y,20,view.area.h},entries(),view.rows,top);
 }
 static struct Device device_at(size_t row) {
-  if (!row) return (struct Device){"auto",tr(T_audio_auto)};
+  if (!row) return (struct Device){"auto",tr(T_audio_auto),-1};
   size_t first = direction == INPUT ? snapshot.count[OUTPUT] : 0;
   return snapshot.items[first+row-1];
+}
+
+/* 勾號表示路由偏好，標記表示硬體端點實際開啟數。 */
+static int stream_badge(struct ControlRect row,int streams,int available) {
+  char count[48];
+  const char *text=tr(streams<0 ? T_unknown : T_proc_idle);
+  if (streams>0) {
+    snprintf(count,sizeof count,tr(T_audio_open_streams),(unsigned)streams);
+    text=count;
+  }
+  int width=text_width_pixels(text,12)+24;
+  if (width+74>available) return 0;
+  int x=row.x+row.w-34-width, y=row.y+(row.h-22)/2;
+  unsigned ink=streams>0 ? SUCCESS_INK : DIM;
+  rounded(x,y,width,22,11,streams>0 ? SUCCESS_SURFACE : ROW_SURFACE);
+  rounded(x+6,y+8,6,6,3,ink);
+  if (streams<0) rounded(x+7,y+9,4,4,2,ROW_SURFACE);
+  row_label_pixels(x+16,y,width-20,22,text,ink,12,false);
+  control_hint((struct ControlRect){x,y,width,22},T_audio_stream_hint);
+  return width+8;
 }
 
 void audio_devices_draw(int w,int h) {
@@ -282,44 +347,62 @@ void audio_devices_draw(int w,int h) {
     else if (cursor>=top+(size_t)view.rows) top=cursor-(size_t)view.rows+1;
   }
   top = scroll_step(top,scroll_last(entries(),view.rows),0);
+  if (top!=sampled_top || view.rows!=sampled_rows) {
+    sampled_top=top;
+    sampled_rows=view.rows;
+    next_sample=0;
+  }
   struct ScrollBar track = bar(w,h);
   for (int i = 0; i < view.rows && top+(size_t)i < entries(); ++i) {
     size_t slot = top+(size_t)i;
     struct ControlRect row = list_view_row(view,i);
     struct Device device = device_at(slot);
-    list_view_row_draw(row,slot == cursor,i%2 != 0);
     int mid=row.y+row.h/2;
-    bool checked=!strcmp(active,device.id);
-    linux_icon(direction==INPUT ? IC_MIC : IC_VOLUME,row.x+10,mid-10,20,checked ? ACCENT : DIM,direction==OUTPUT ? 50 : 0);
-    int width=row.w-74;
-    if (width>0 && slot) {
-      int line=row.h>=50 ? 22 : 18;
-      control_fit_caption((struct ControlRect){row.x+38,mid-line,width,line},device.name,INK,15,false);
-      row_label_pixels(row.x+38,mid,width,line,device.id,DIM,12,false);
-    } else if (width>0) {
-      control_fit_caption((struct ControlRect){row.x+38,row.y,width,row.h},device.name,INK,linux_font_pixels(15),false);
+    bool checked=!strcmp(active,device.id), focused=slot==cursor;
+    if (checked || focused) {
+      rounded(row.x,row.y+2,row.w,row.h-4,8,focused ? ACCENT : LINE);
+      rounded(row.x+1,row.y+3,row.w-2,row.h-6,7,checked ? TINT : PAPER);
+    } else if (i && slot-1!=cursor && strcmp(active,device_at(slot-1).id)) {
+      rect(row.x+38,row.y,row.w-48,1,LINE);
     }
-    if (checked)
-      linux_icon(IC_CHECK,row.x+row.w-27,row.y+(row.h-18)/2,18,ACCENT,0);
+    enum Icon icon=!slot ? IC_VOICE : direction==INPUT ? IC_MIC : IC_VOLUME;
+    linux_icon(icon,row.x+10,mid-10,20,checked ? ACCENT : DIM,icon==IC_VOLUME ? 50 : 0);
+    int width=row.w-74;
+    if (slot) width-=stream_badge(row,device.streams,width);
+    if (width>0) {
+      int line=row.h>=50 ? 21 : 17;
+      const char *name=*device.name ? device.name : device.id;
+      const char *subtitle=slot ? device.id : tr(T_files_default_inherited);
+      if (slot && !*device.name) subtitle=tr(titles[direction]);
+      control_ellipsis((struct ControlRect){row.x+38,mid-line,width,line},name,INK,row.h>=50 ? 15 : 14);
+      control_ellipsis((struct ControlRect){row.x+38,mid,width,line},subtitle,DIM,12);
+    }
+    if (checked) linux_icon(IC_CHECK,row.x+row.w-27,mid-9,18,ACCENT,0);
   }
-  scroll_bar_draw(track,&scrollbar);
+  if (track.last && !scroll_bar_visible(&scrollbar)) {
+    int center=track.track.x+track.track.w/2;
+    rounded(center-2,track.track.y,4,track.track.h,2,LINE);
+    rounded(center-2,track.thumb.y,4,track.thumb.h,2,DIM);
+  } else scroll_bar_draw(track,&scrollbar);
   unsigned message = busy ? (query.applying ? T_audio_applying : T_monitor_loading) : notice;
   if (!message && disconnected) message = T_audio_disconnected;
   if (!message && !snapshot.count[direction]) message = T_audio_no_devices;
   if (!message && spatial_visible()) message = T_audio_spatial_restart;
-  if (message) row_label(16,h-34,w-32,32,tr(message),notice && !busy ? DANGER_INK : DIM,1,false);
+  if (message) {
+    const char *label=tr(message);
+    if (text_width_pixels(label,13)>w-32)
+      control_wrapped_hint((struct ControlRect){16,h-40,w-32,40},label);
+    else row_label_pixels(16,h-36,w-32,32,label,notice && !busy ? DANGER_INK : DIM,13,false);
+  }
 }
 
 static void select_direction(enum Direction value) {
   if (direction == value) return;
   direction = value;
+  next_sample=0;
   last_rows = 0;
   top = cursor = 0;
-  if (snapshot.reply) {
-    for (size_t i = 1; i < entries(); ++i) {
-      if (!strcmp(snapshot.preferred[direction],device_at(i).id)) { cursor = i; break; }
-    }
-  }
+  if (snapshot.reply) cursor=device_index(&snapshot,direction,snapshot.preferred[direction]);
   scrollbar = (struct ScrollBarInput){0};
   desktop_invalidate();
 }
@@ -364,12 +447,15 @@ bool audio_devices_key(unsigned key,bool down,int h) {
   case KEY_RIGHT: if (down) select_direction(INPUT); return true;
   case KEY_TAB: if (down) select_direction(direction == INPUT ? OUTPUT : INPUT); return true;
   case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE: if (down) apply_selected(); return true;
-  case KEY_HOME: case KEY_END: case KEY_UP: case KEY_DOWN:
+  case KEY_HOME: case KEY_END: case KEY_UP: case KEY_DOWN: case KEY_PAGEUP: case KEY_PAGEDOWN:
     if (down && entries()) {
       size_t visible = (size_t)list(0,h).rows;
       if (key == KEY_HOME) cursor = 0;
       else if (key == KEY_END) cursor = entries()-1;
-      else cursor = scroll_step(cursor,entries()-1,key == KEY_UP ? -1 : 1);
+      else {
+        int step=(key==KEY_PAGEUP || key==KEY_PAGEDOWN) && visible ? (int)visible : 1;
+        cursor=scroll_step(cursor,entries()-1,key==KEY_UP || key==KEY_PAGEUP ? -step : step);
+      }
       if (cursor < top) top = cursor;
       else if (visible && cursor >= top+visible) top = cursor-visible+1;
       if (entries() > visible) scroll_bar_show(&scrollbar,hal.millis());

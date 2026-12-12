@@ -15,7 +15,7 @@ use std::{
 const MAX_CLOCKS: usize = 12;
 const MAX_SEARCH: usize = 24;
 const LIMIT: usize = 2048;
-const USAGE: &str = "用法  agenticos --world-clock open\n      agenticos --world-clock list [--json]\n      agenticos --world-clock add|remove 時區 [--json]\n      agenticos --world-clock now 時區 [--at RFC3339] [--json]\n      agenticos --world-clock search 城市或時區 [--json]";
+const USAGE: &str = "用法  agenticos --world-clock open\n      agenticos --world-clock list [--at RFC3339] [--json]\n      agenticos --world-clock add|remove 時區 [--json]\n      agenticos --world-clock now 時區 [--at RFC3339] [--json]\n      agenticos --world-clock search 城市或時區 [--json]";
 const FULL: &str = "請先移除一個時鐘";
 
 fn cities() -> impl Iterator<Item = (&'static str, [&'static str; 4])> {
@@ -185,7 +185,15 @@ enum Report {
 }
 
 fn report(args: &[String], locale: usize) -> Result<Report> {
-    let now = Timestamp::now();
+    let (args, now) = match args {
+        [verb, at, text] if verb == "list" && at == "--at" => {
+            (&args[..1], text.parse().context("請輸入 RFC3339 格式的時間")?)
+        }
+        [verb, _, at, text] if verb == "now" && at == "--at" => {
+            (&args[..2], text.parse().context("請輸入 RFC3339 格式的時間")?)
+        }
+        _ => (args, Timestamp::now()),
+    };
     let list = |ids: Vec<String>| -> Result<Report> {
         let rows = ids
             .into_iter()
@@ -195,12 +203,7 @@ fn report(args: &[String], locale: usize) -> Result<Report> {
     };
     match args {
         [verb, query] if verb == "search" => Ok(Report::Places(search(query, locale)?)),
-        [verb, zone, options @ ..] if verb == "now" => {
-            let now = match options {
-                [] => now,
-                [at, text] if at == "--at" => text.parse().context("請輸入 RFC3339 格式的時間")?,
-                _ => bail!("{USAGE}"),
-            };
+        [verb, zone] if verb == "now" => {
             Ok(Report::Clocks(vec![reading(resolve(zone)?, now, locale)]))
         }
         [] => list(load(&layout_storage::location("world-clocks.json")?)?),

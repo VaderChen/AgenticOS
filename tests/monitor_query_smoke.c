@@ -108,11 +108,89 @@ void files_open_mount(const char *id, bool analyze) {
   mount_analyze = analyze;
 }
 
+static struct IoPageLayout io_layout(int h) {
+  return io_layout_for(885,h);
+}
+
 static void deliver(const char *record) {
   char line[160];
   assert(strlen(record) < sizeof line);
   strcpy(line, record);
   receive_line(line);
+}
+
+static void verify_io_overview_layout(void) {
+  struct Row sample={.key="space_bytes",.value="100",.limits={"65","30"}};
+  struct DiskReading disk=disk_reading(&sample,0,1);
+  assert(disk.measured && disk.total==100 && disk.occupied==65 && disk.free==30);
+  assert(disk_restricted(disk)==5);
+  assert(io_metric_ink(T_io_inode_available,"0")==DANGER_INK);
+  assert(io_metric_ink(T_io_inode_available,"—")==INK);
+  assert(io_metric_ink(T_io_avail,"0 B")==DANGER_INK);
+  assert(io_metric_ink(T_io_read,"0 B/s")==INK);
+  strcpy(sample.limits[1],"35");
+  assert(!disk_restricted(disk_reading(&sample,0,1)));
+  strcpy(sample.limits[1],"36");
+  assert(!disk_reading(&sample,0,1).measured);
+  strcpy(sample.limits[1],"3x");
+  assert(!disk_reading(&sample,0,1).measured);
+  strcpy(sample.limits[1],"");
+  assert(!disk_reading(&sample,0,1).measured);
+  strcpy(io_detail,"21");
+  for (int width=470;width<=1152;++width) {
+    int right=width-15;
+    struct ControlRect back=control_detail_back(CONTENT_X);
+    struct ControlRect unmount=disk_toolbar(right,0);
+    struct ControlRect check=disk_toolbar(right,1);
+    struct ControlRect refresh=disk_toolbar(right,2);
+    assert(unmount.x>=back.x+back.w && unmount.x+unmount.w<check.x);
+    assert(check.x+check.w<refresh.x && refresh.x+refresh.w<=right);
+    assert(refresh.y+refresh.h<=storage_button(right).y);
+    assert(monitor_net_toolbar(right,true).x>=back.x+back.w);
+  }
+  io_detail[0]=0;
+  page=NETWORK;
+  deliver("BEGIN");
+  deliver("M\titem\ten0\t\t21");
+  deliver("M\tlink_info\t\twireless\t");
+  deliver("M\tipv4\t\t192.168.1.50\t");
+  deliver("M\tipv6\t\tfe80::1\t");
+  deliver("M\tipv6\t\tfe80::2\t");
+  deliver("M\tnet_packets\t\t12345\t555\t\t0\t73");
+  deliver("END");
+  tap_io(275,105,485,410);
+  struct IoPageLayout narrow=io_layout_for(485,410);
+  assert(narrow.group && narrow.stacked && narrow.count==9+NET_STATISTICS);
+  struct NetMonitorReading net=net_reading(narrow.records,narrow.begin,narrow.end);
+  char pps[32];
+  net_packet_rate(net.packets,0,pps,sizeof pps);
+  assert(!strcmp(pps,"0 pps"));
+  net_packet_rate(net.packets,1,pps,sizeof pps);
+  assert(!strcmp(pps,"73 pps"));
+  net_packet_rate(&(struct Row){.value="100"},0,pps,sizeof pps);
+  assert(!strcmp(pps,"—"));
+  assert(monitor_key(KEY_END,true,false,500,410));
+  assert(io_top==narrow.count-narrow.visible);
+  struct IoPageLayout wide=io_layout_for(945,410);
+  assert(!wide.stacked && wide.count==NET_STATISTICS && io_top==wide.count-wide.visible);
+  assert(wide.address_rows==9);
+  assert(io_table_first(false,io_top,wide.address_rows,wide.visible)==wide.address_rows-wide.visible);
+  assert(io_table_first(false,io_top,4,wide.visible)==0);
+  assert(io_table_first(true,io_top,4,wide.visible)==io_top);
+  assert(monitor_key(KEY_HOME,true,false,960,410) && !io_top);
+  assert(io_back());
+  monitor_close();
+  page=DISKS;
+  deliver("BEGIN");
+  deliver("M\titem\t/\t\t32\tmount_path");
+  deliver("M\titem\t/mnt\t\t44\tmount_path");
+  deliver("END");
+  assert(monitor_key(KEY_DOWN,true,false,500,410) && health_query.cursor==1);
+  assert(monitor_key(KEY_ENTER,true,false,500,410) && !strcmp(io_detail,"44"));
+  assert(monitor_key(KEY_ESCAPE,true,false,500,410) && !*io_detail && health_query.cursor==1);
+  assert(monitor_key(KEY_UP,true,false,500,410) && health_query.cursor==0);
+  assert(monitor_key(KEY_KP_ENTER,true,false,500,410) && !strcmp(io_detail,"32"));
+  monitor_close();
 }
 
 static void verify_resource_stream(void) {
@@ -151,6 +229,75 @@ static void verify_location_stream(void) {
   assert(location_enabled(LOC_COPY) && !location_enabled(LOC_OPEN));
   assert(!location_enabled(LOC_ACTIONS+LOC_COPY));
   stop_resources();
+}
+
+static void verify_process_overview(void) {
+  const int left=186;
+  for (int w=268;w<=1040;++w) {
+    int right=left+w;
+    for (int h=300;h<=520;h+=5) {
+      struct OverviewLayout layout=overview_layout(left,right,h);
+      struct ControlRect previous=control_detail_back(left);
+      for (int i=0;i<4;++i) {
+        struct ControlRect r=layout.buttons[i];
+        assert(r.x>=previous.x+previous.w+5 && r.w>=36 && r.x+r.w<=right);
+        assert(process_view_refresh_hit(r.x,r.y,right)==(i==3));
+        previous=r;
+      }
+      assert(layout.metrics+5*layout.row+7<=layout.related);
+      previous=overview_link(left,right,layout.related,0);
+      assert(previous.x>=left && previous.y+previous.h<=h-12);
+      for (int i=1;i<3;++i) {
+        struct ControlRect link=overview_link(left,right,layout.related,i);
+        assert(link.x>previous.x+previous.w && link.x+link.w<=right);
+        previous=link;
+      }
+    }
+  }
+  const enum SignalChoice choices[]={SIGNAL_KILL,SIGNAL_TERM,SIGNAL_STOP};
+  for (int w=268;w<=800;w+=133) {
+    int right=left+w;
+    struct OverviewLayout layout=overview_layout(left,right,342);
+    for (int i=0;i<3;++i) {
+      struct ControlRect r=layout.buttons[i];
+      process_view_tap(r.x+r.w/2,r.y+r.h/2,left,right,342);
+      assert(signal_choice==(int)choices[i] && !process_view_action_pending());
+      assert(!process_view_refresh_hit(right-20,20,right));
+      struct ControlRect cancel=choice_button(left,right,SIGNAL_CANCEL);
+      process_view_tap(cancel.x+4,cancel.y+4,left,right,342);
+      assert(!process_view_confirming() && detail_pid==3 && !process_view_action_pending());
+    }
+  }
+}
+
+static void verify_process_columns(void) {
+  page=PROCESSES;
+  order=BY_PID;
+  descending=false;
+  deliver("BEGIN");
+  deliver("P\t30\t10\t1\tS\t1\t0\t0\t0\t0\t0\talpha");
+  deliver("P\t10\t11\t1\tR\t1\t0\t0\t0\t0\t0\tBeta");
+  deliver("P\t20\t12\t1\tS\t1\t0\t0\t0\t0\t0\tALPHA");
+  deliver("U\t5");
+  deliver("END");
+  for (int width=268;width<=1040;++width) {
+    struct Columns c=columns(186,186+width);
+    assert(c.name-186>=62 && c.cpu-c.name>=58 && c.rss-c.cpu>=65);
+    assert(c.state-c.rss>=83 && c.user>=c.state && c.user<=186+width);
+  }
+  struct Columns c=columns(186,856);
+  process_view_tap(c.name,HEAD_Y+10,186,880,620);
+  assert(order==BY_NAME && !descending && current.rows[0].pid==20 &&
+         current.rows[1].pid==30 && current.rows[2].pid==10 && current.rows[3].pid==5);
+  process_view_tap(c.cpu-1,HEAD_Y+10,186,880,620);
+  assert(descending && current.rows[0].pid==10 && current.rows[1].pid==20 &&
+         current.rows[2].pid==30 && current.rows[3].pid==5);
+  deliver("BEGIN");
+  deliver("P\t30\t10\t1\tS\t1\t0\t0\t0\t0\t0\tzeta");
+  deliver("P\t10\t11\t1\tR\t1\t0\t0\t0\t0\t0\tBeta");
+  deliver("END");
+  assert(current.rows[0].pid==30 && current.rows[1].pid==10);
+  monitor_close();
 }
 
 static void verify_process_search(void) {
@@ -1221,6 +1368,51 @@ static void verify_gpu_devices(void) {
   page = DEVICE;
 }
 
+static void verify_device_summary(void) {
+  for (int w=470;w<=1280;++w) {
+    int right=w-15, next=CONTENT_X;
+    for (int i=0;i<3;++i) {
+      struct ControlRect card=device_card(right,i);
+      assert(card.x==next && card.w>=80 && card.y+card.h<=202);
+      assert(control_contains(card,card.x+1,card.y+50));
+      assert(!control_contains(card,card.x+card.w+3,card.y+50));
+      next=card.x+card.w+8;
+    }
+    assert(next-8==right);
+  }
+  uint64_t used,total_bytes;
+  assert(device_memory("0","2048",&used,&total_bytes) && !used && total_bytes==2147483648ULL);
+  assert(device_memory("0.5","1",&used,&total_bytes) && used==524288 && total_bytes==1048576);
+  assert(!device_memory("invalid","1",&used,&total_bytes));
+  assert(!device_memory("1","12 MiB",&used,&total_bytes));
+  assert(!device_memory("2","1",&used,&total_bytes));
+  assert(!device_memory("0","0",&used,&total_bytes));
+  assert(!device_memory(NULL,"1",&used,&total_bytes));
+  assert(!device_memory("1","1e999",&used,&total_bytes));
+  assert(chart_percent("")<0 && chart_percent("nan")<0 && chart_percent("100.01")<0);
+  assert(chart_percent("0")==0 && chart_percent("100")==100);
+  page=DEVICE;
+  samples=0;
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\t32\t%");
+  assert(device_value(0)==32 && device_value(1)<0);
+  deliver("M\tmemory_used\tRAM\t200\tMiB");
+  deliver("END");
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\t12\t%");
+  assert(device_value(0)==32 && !strcmp(device_reading("memory_used"),"200"));
+  deliver("ERR\tinterrupted");
+  deliver("M\tcpu\tCPU\t50\t%");
+  deliver("END");
+  assert(!receiving && *error && samples==1 && device_value(0)==32 && view_count()==2);
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\toffline\t%");
+  deliver("END");
+  assert(!*error && device_value(0)<0 && samples==2 && view_count()==1);
+  monitor_close();
+  samples=0;
+}
+
 static void verify_graphics_overview(void) {
   page = DEVICE;
   snprintf(selected,sizeof selected,"local");
@@ -1232,6 +1424,15 @@ static void verify_graphics_overview(void) {
   test_graphics_name = "Radeon 8060S";
   test_graphics_kind = GFX_DEVICE_INTEGRATED;
   assert(!strcmp(graphics_overview_value(),"Radeon 8060S"));
+  deliver("BEGIN");
+  deliver("M\tgpu\tamdgpu\t24.5\t%");
+  assert(!strcmp(graphics_overview_value(),"Radeon 8060S"));
+  deliver("END");
+  assert(!strcmp(graphics_overview_value(),"amdgpu") && device_value(1)==24.5f);
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\t18\t%");
+  deliver("M\tmemory\tRAM\t33\t%");
+  deliver("END");
   test_graphics_name = "llvmpipe";
   test_graphics_kind = GFX_DEVICE_CPU;
   assert(!strcmp(graphics_overview_value(),"Unreported"));
@@ -1532,6 +1733,7 @@ int main(void) {
   verify_location_stream();
   verify_gpu_devices();
   verify_graphics_overview();
+  verify_device_summary();
   verify_cpu_cores();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
@@ -1584,6 +1786,7 @@ int main(void) {
   assert(open_signal_dialog(true) && signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_STOP);
   assert(process_view_back());
   assert(!process_view_confirming() && detail_pid == 3);
+  verify_process_overview();
   for (int i = 1; i <= 5000; ++i) {
     char line[150];
     snprintf(line, sizeof line, "P\t%d\t444\t1\tS\t1\t0\t%d\t512\t1024\t1\ttest", i, i);
@@ -1602,6 +1805,21 @@ int main(void) {
   process_view_tap(c.cpu, HEAD_Y + 10, 186, 880, 620);
   assert(!detail_pid && current.rows[0].pid == 5000);
   process_view_tap(850,600,186,880,620);
+  assert(!first);
+  // 選單獨占操作。點擊背景只關閉選單，不能選取底下的程序。
+  assert(monitor_key(KEY_TAB,true,false,895,620) && process_view_menu_open());
+  monitor_scroll(250,150,895,620,3);
+  assert(!first && !selected_list_process());
+  assert(monitor_key(KEY_DOWN,true,false,895,620) && filter.menu_focus==PROCESS_RUNNING);
+  assert(monitor_key(KEY_DELETE,true,false,895,620) && !detail_pid && !process_view_confirming());
+  monitor_tap(250,LIST_Y+5,895,620);
+  assert(!process_view_menu_open() && !selected_list_process() && filter.state==PROCESS_ALL);
+  assert(monitor_key(KEY_TAB,true,false,895,620));
+  assert(monitor_key(KEY_DOWN,true,false,895,620));
+  assert(monitor_key(KEY_ENTER,true,false,895,620) && !visible_processes());
+  assert(monitor_key(KEY_ESCAPE,true,false,895,620) && visible_processes()==5000);
+  assert(monitor_key(KEY_END,true,false,895,620) && selected_list_process()->pid==1);
+  assert(monitor_key(KEY_HOME,true,false,895,620) && selected_list_process()->pid==5000);
   assert(!first);
   monitor_scroll(250,150,895,620,3);
   assert(first == 3 && scroll_bar_visible(&monitor_scroll_input[MONITOR_DATA_PANE]));
@@ -1659,7 +1877,10 @@ int main(void) {
   assert(!strcmp(disk.group->limits[0],"75.00%") && !strcmp(disk.group->limits[3],"2.50"));
   assert(!strcmp(disk.group->limits[5],"3.00"));
   monitor_scroll(250,150,590,360,50);
-  assert(io_top == disk.count-disk.visible);
+  struct IoPageLayout narrow_disk=io_layout_for(575,360);
+  assert(narrow_disk.stacked && narrow_disk.count==disk.count+DISK_PROPERTIES);
+  assert(io_top==narrow_disk.count-narrow_disk.visible);
+  assert(!io_layout(360).stacked && io_top==disk.count-disk.visible);
   struct ControlRect open = disk_files_action(900,false), analyze = disk_files_action(900,true);
   tap_io(open.x+10,open.y+10,900,600);
   assert(!strcmp(mount_request,"44") && !mount_analyze);
@@ -1667,6 +1888,8 @@ int main(void) {
   assert(!strcmp(mount_request,"44") && mount_analyze);
   monitor_close();
   assert(!current.rows && !incoming.rows);
+  verify_io_overview_layout();
+  verify_process_columns();
   verify_process_search();
   verify_process_refresh();
   verify_services();

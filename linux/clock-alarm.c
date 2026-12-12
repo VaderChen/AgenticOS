@@ -29,7 +29,7 @@
 #define ALARM_FILE CLOCK_TIMER_DIR "/alarms.state"
 
 enum {
-  MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 102, ROW_HEIGHT = 52,
+  MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 102, ROW_HEIGHT = 64,
   SNOOZE_SECONDS = 9*60, RING_MS = 60000, CUE_INTERVAL_MS = 8000,
 };
 enum AlarmError { ALARM_OK, ALARM_INVALID, ALARM_FULL, ALARM_STALE, ALARM_IO };
@@ -385,13 +385,28 @@ size_t clock_alarm_request(const char *request,char *out,size_t capacity) {
 
 enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM, FIRST_ALARM_PRESET };
 enum {
-  EDIT_TIME, FIRST_DAY,
+  EDIT_TIME, FIRST_REPEAT, FIRST_DAY=FIRST_REPEAT+4,
   EDIT_TITLE = FIRST_DAY+7, SAVE_ALARM, CANCEL_ALARM, REMOVE_ALARM,
 };
 static const unsigned day_text[] = {
   T_alarm_mon,T_alarm_tue,T_alarm_wed,T_alarm_thu,T_alarm_fri,T_alarm_sat,T_alarm_sun,
 };
 static unsigned day_bit(int i) { return 1u<<((i+1)%7); }
+
+static const unsigned repeat_masks[]={0,127,62,65};
+static const unsigned repeat_titles[]={T_alarm_once,T_alarm_daily,T_clock_workdays,T_clock_weekends};
+static int repeat_index(unsigned mask) {
+  for (int i=0;i<FIRST_DAY-FIRST_REPEAT;++i)
+    if (mask==repeat_masks[i]) return i;
+  return -1;
+}
+static int edit_gap(int h) {
+  int gap=(h-300)/6;
+  return gap<0 ? 0 : gap>14 ? 14 : gap;
+}
+static struct ControlRect repeat_bar(int w,int h) {
+  return (struct ControlRect){18,143+2*edit_gap(h),w-36,29};
+}
 
 char *clock_alarm_editor(void) {
   return view.editing && view.focus == EDIT_TITLE ? view.title : NULL;
@@ -417,43 +432,69 @@ static void begin_edit(const struct Alarm *alarm) {
   snprintf(view.title,sizeof view.title,"%s",alarm ? alarm->title : "");
 }
 
-static struct ControlRect edit_control(int i,int w) {
-  if (i==EDIT_TIME) return (struct ControlRect){w-150,101,126,36};
+static struct ControlRect edit_control(int i,int w,int h) {
+  int gap=edit_gap(h);
+  if (i==EDIT_TIME) return (struct ControlRect){w-150,101+gap,126,36};
+  if (i < FIRST_DAY) return control_segment(repeat_bar(w,h),i-FIRST_REPEAT,FIRST_DAY-FIRST_REPEAT);
   if (i < EDIT_TITLE) {
-    int col = (w-36)/7;
-    return (struct ControlRect){18+(i-FIRST_DAY)*col,165,col-4,32};
+    struct ControlRect b=control_segment((struct ControlRect){16,178+3*gap,w-32,30},i-FIRST_DAY,7);
+    b.x+=2;
+    b.w-=4;
+    return b;
   }
-  if (i == EDIT_TITLE) return (struct ControlRect){18,208,w-36,34};
-  if (i == SAVE_ALARM) return (struct ControlRect){w-58,254,40,36};
-  if (i == CANCEL_ALARM) return (struct ControlRect){w-106,254,40,36};
-  return (struct ControlRect){18,254,40,36};
+  if (i == EDIT_TITLE) return (struct ControlRect){18,214+4*gap,w-36,34};
+  int width=w>=420 ? 118 : 40;
+  int y=254+5*gap;
+  if (i == SAVE_ALARM) return (struct ControlRect){w-18-width,y,width,36};
+  if (i == CANCEL_ALARM) return (struct ControlRect){w-26-2*width,y,width,36};
+  return (struct ControlRect){18,y,w>=510 ? 182 : 40,36};
 }
 
 static void draw_action(struct ControlRect box,enum Icon icon,unsigned hint,bool focus,bool primary) {
   if (focus) control_focus_outline(box);
-  control_icon_action(box,icon,hint,primary);
+  if (box.w<=48) control_icon_action(box,icon,hint,primary);
+  else {
+    control_action(box.x,box.y,box.w,icon,tr(hint),primary);
+    control_hint(box,hint);
+  }
 }
 
-static void draw_edit(int w) {
-  control_card(12,94,w-24,207);
-  row_label(24,101,w-186,36,tr(T_alarm),INK,1,false);
-  picker_time_field(edit_control(EDIT_TIME,w),view.minute,view.focus==EDIT_TIME,view.picking);
-  row_label(18,141,w-36,24,tr(T_alarm_repeat),DIM,1,false);
+static void draw_edit(int w,int h) {
+  int gap=edit_gap(h);
+  clock_card(12,97,w-24,198+6*gap);
+  const struct Alarm *original=lookup(view.id);
+  bool disabled=original && !original->next;
+  time_t next=disabled ? 0 : next_occurrence(time(NULL),view.minute,view.weekdays);
+  char schedule[48];
+  struct tm local;
+  if (next && localtime_r(&next,&local))
+    strftime(schedule,sizeof schedule,"%Y-%m-%d  %H:%M",&local);
+  else snprintf(schedule,sizeof schedule,"%s",disabled ? tr(T_alarm_off) : "—");
+  control_fit_caption((struct ControlRect){23,100+gap,w-180,20},tr(T_alarm_next),INK,15,false);
+  control_fit_caption((struct ControlRect){23,120+gap,w-180,19},schedule,DIM,13,false);
+  picker_time_field(edit_control(EDIT_TIME,w,h),view.minute,view.focus==EDIT_TIME,view.picking);
+  control_segments(repeat_bar(w,h),repeat_titles,FIRST_DAY-FIRST_REPEAT,repeat_index(view.weekdays));
+  for (int i=FIRST_REPEAT;i<FIRST_DAY;++i)
+    control_hint(edit_control(i,w,h),repeat_titles[i-FIRST_REPEAT]);
+  if (view.focus>=FIRST_REPEAT && view.focus<FIRST_DAY)
+    control_focus_outline(edit_control(view.focus,w,h));
   for (int i = 0; i < 7; ++i) {
-    struct ControlRect box = edit_control(FIRST_DAY+i,w);
+    struct ControlRect box = edit_control(FIRST_DAY+i,w,h);
+    control_hint(box,day_text[i]);
     bool active = (view.weekdays & day_bit(i)) != 0;
     if (view.focus == FIRST_DAY+i) control_focus_outline(box);
     control_face(box.x,box.y,box.w,box.h,active);
-    row_label(box.x,box.y,box.w,box.h,tr(day_text[i]),active ? PAPER : INK,1,true);
+    control_fit_caption(box,tr(day_text[i]),active ? ON_ACCENT : INK,14,true);
   }
-  struct ControlRect box = edit_control(EDIT_TITLE,w);
+  struct ControlRect box = edit_control(EDIT_TITLE,w,h);
   bool focused = view.focus == EDIT_TITLE && window_focus() == WIN_TIME;
   control_field(box.x,box.y,box.w,box.h,focused);
+  control_hint(box,T_alarm_title_hint);
   input_draw_line(box.x+8,box.y+9,box.x+box.w-8,view.title,tr(T_alarm_title_hint),focused);
-  draw_action(edit_control(SAVE_ALARM,w),IC_CHECK,T_monitor_save,view.focus == SAVE_ALARM,true);
-  draw_action(edit_control(CANCEL_ALARM,w),IC_CLOSE,T_cancel_action,view.focus == CANCEL_ALARM,false);
+  draw_action(edit_control(SAVE_ALARM,w,h),IC_CHECK,T_monitor_save,view.focus == SAVE_ALARM,true);
+  draw_action(edit_control(CANCEL_ALARM,w,h),IC_CLOSE,T_cancel_action,view.focus == CANCEL_ALARM,false);
   if (view.id)
-    draw_action(edit_control(REMOVE_ALARM,w),IC_DELETE,T_alarm_remove,view.focus == REMOVE_ALARM,false);
+    draw_action(edit_control(REMOVE_ALARM,w,h),IC_DELETE,T_alarm_remove,view.focus == REMOVE_ALARM,false);
 }
 
 static struct ListView list(int w,int h) {
@@ -468,6 +509,9 @@ static struct ScrollBar bar(int w,int h) {
 }
 static struct ControlRect list_action(int i,int w) {
   struct ControlRect add=clock_add_box(w,T_alarm_add);
+  const struct Alarm *selected=lookup(view.selected);
+  if (selected && selected->ringing && add.x<270)
+    add=(struct ControlRect){w-50,54,36,36};
   return i==ADD_ALARM ? add : control_quick_button(add.x-48*(i-1),54);
 }
 static struct ControlRect toggle_box(struct ControlRect row) {
@@ -476,19 +520,39 @@ static struct ControlRect toggle_box(struct ControlRect row) {
 
 static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
   bool selected = alarm->id == view.selected;
-  list_view_row_draw(row,selected,true);
-  char time[8], detail[96];
+  clock_card_selected(row.x,row.y+3,row.w,row.h-7,selected);
+  bool enabled=alarm->next || alarm->snooze || alarm->ringing;
+  char time[8], detail[96]="";
   snprintf(time,sizeof time,"%02u:%02u",alarm->minute/60,alarm->minute%60);
-  label(row.x+8,row.y+7,time,alarm->ringing ? ACCENT : INK,1,row.x+74);
-  label(row.x+76,row.y+7,*alarm->title ? alarm->title : tr(T_alarm),INK,1,row.x+row.w-53);
-  const char *status = alarm->ringing ? tr(T_alarm_ringing) : alarm->snooze ? tr(T_alarm_snoozed) :
-      alarm->weekdays ? tr(T_alarm_weekly) : tr(T_alarm_once);
+  control_fit_caption((struct ControlRect){row.x+10,row.y,76,row.h},time,
+                      alarm->ringing ? ACCENT : enabled ? INK : DIM,26,false);
+  int left=row.x+94, width=row.w-150;
+  const char *title=*alarm->title ? alarm->title : tr(T_alarm);
+  control_ellipsis((struct ControlRect){left,row.y+8,width,24},title,enabled ? INK : DIM,16);
+  int index=repeat_index(alarm->weekdays);
+  if (alarm->ringing || alarm->snooze) {
+    unsigned status=alarm->ringing ? T_alarm_ringing : T_alarm_snoozed;
+    snprintf(detail,sizeof detail,"%s",tr(status));
+  } else if (index>=0) snprintf(detail,sizeof detail,"%s",tr(repeat_titles[index]));
+  else for (int i=0;i<7;++i) {
+    if (!(alarm->weekdays & day_bit(i))) continue;
+    size_t n=strlen(detail);
+    snprintf(detail+n,sizeof detail-n,"%s%s",n ? " " : "",tr(day_text[i]));
+  }
+  if (!enabled) {
+    char repeat[96];
+    memcpy(repeat,detail,sizeof repeat);
+    snprintf(detail,sizeof detail,"%s  ·  %.72s",tr(T_alarm_off),repeat);
+  }
   struct tm local;
-  time_t next = alarm->snooze && (!alarm->next || alarm->snooze < alarm->next) ? alarm->snooze : alarm->next;
-  char date[24] = "";
-  if (next && localtime_r(&next,&local)) strftime(date,sizeof date,"  %m/%d %H:%M",&local);
-  snprintf(detail,sizeof detail,"%s%s",status,date);
-  label(row.x+8,row.y+29,detail,DIM,1,row.x+row.w-53);
+  time_t next=alarm->snooze && (!alarm->next || alarm->snooze<alarm->next) ? alarm->snooze : alarm->next;
+  if (!alarm->ringing && next && localtime_r(&next,&local)) {
+    size_t n=strlen(detail);
+    strftime(detail+n,sizeof detail-n,"  ·  %m/%d %H:%M",&local);
+    if (text_width_pixels(detail,13)>width) detail[n]=0;
+  }
+  control_fit_caption((struct ControlRect){left,row.y+32,width,21},detail,
+                      alarm->ringing || alarm->snooze ? ACCENT : DIM,13,false);
   struct ControlRect toggle = toggle_box(row);
   if (alarm->ringing)
     linux_icon(IC_BELL,toggle.x+8,toggle.y+(toggle.h-20)/2,20,ACCENT,0);
@@ -516,7 +580,7 @@ static void empty_alarms(int w,int h) {
   int mid=(ROW_Y+h)/2;
   linux_icon(IC_ALARM_CLOCK,w/2-24,mid-74,48,0xd99158,0);
   row_label_pixels(22,mid-17,w-44,30,tr(T_alarm_empty),INK,23,true);
-  row_label(22,mid+15,w-44,26,tr(T_clock_alarm_hint),DIM,1,true);
+  control_fit_caption((struct ControlRect){22,mid+15,w-44,26},tr(T_clock_alarm_hint),DIM,15,true);
   for (int i=0;i<3;++i) {
     char text[64];
     snprintf(text,sizeof text,"%02u:%02u %s",presets[i].minute/60,presets[i].minute%60,tr(presets[i].title));
@@ -524,13 +588,20 @@ static void empty_alarms(int w,int h) {
   }
 }
 
+int clock_alarm_header_end(int w) {
+  if (view.editing) return view.error ? 0 : w-16;
+  return list_action(selection_is_ringing() ? DISMISS_ALARM : ADD_ALARM,w).x-8;
+}
+
 void clock_alarm_draw(int w,int h) {
   if (view.editing) {
-    draw_edit(w);
+    draw_edit(w,h);
     if (view.picking) picker_draw(&view.picker,picker_box(PICK_TIME,w,298));
   }
   else {
-    clock_add_action(list_action(ADD_ALARM,w),T_alarm_add,view.focus==ADD_ALARM);
+    struct ControlRect add=list_action(ADD_ALARM,w);
+    if (add.w==36) draw_action(add,IC_ADD,T_alarm_add,view.focus==ADD_ALARM,true);
+    else clock_add_action(add,T_alarm_add,view.focus==ADD_ALARM);
     if (selection_is_ringing()) {
       draw_action(list_action(SNOOZE_ALARM,w),IC_TIME,T_alarm_snooze,view.focus == SNOOZE_ALARM,false);
       draw_action(list_action(DISMISS_ALARM,w),IC_CHECK,T_alarm_dismiss,view.focus == DISMISS_ALARM,false);
@@ -541,8 +612,12 @@ void clock_alarm_draw(int w,int h) {
       draw_alarm_row(&alarms.rows[view.top+(size_t)i],list_view_row(rows,i));
     scroll_bar_draw(bar(w,h),&view.scroll);
   }
-  static const unsigned errors[] = {0,T_alarm_invalid,T_alarm_full,T_alarm_stale,T_alarm_io};
-  if (view.error) label(16,h-24,tr(errors[view.error]),INK,1,w-14);
+  if (view.error && !view.picking) {
+    static const unsigned errors[] = {0,T_alarm_invalid,T_alarm_full,T_alarm_stale,T_alarm_io};
+    struct ControlRect message={16,h-24,w-32,22};
+    if (view.editing) message=(struct ControlRect){16,52,w-32,40};
+    control_fit_caption(message,tr(errors[view.error]),INK,15,false);
+  }
 }
 
 static void edit_focus(int i) {
@@ -557,8 +632,9 @@ static void edit_use(int i) {
   if (i==EDIT_TIME) {
     picker_open(&view.picker,PICK_TIME,(struct PickerValue){.hour=view.minute/60,.minute=view.minute%60});
     view.picking=true;
-  } else if (i < EDIT_TITLE) view.weekdays ^= day_bit(i-FIRST_DAY);
-  else if (i == CANCEL_ALARM) clock_alarm_leave();
+  } else if (i < FIRST_DAY) view.weekdays=repeat_masks[i-FIRST_REPEAT];
+  else if (i < EDIT_TITLE) view.weekdays ^= day_bit(i-FIRST_DAY);
+  else if (i == CANCEL_ALARM) { view.error=ALARM_OK; clock_alarm_leave(); }
   else if (i == SAVE_ALARM)
     view.error = configure(view.id,view.minute,view.weekdays,view.title);
   else if (i == REMOVE_ALARM) view.error = change(view.id,"remove");
@@ -601,7 +677,7 @@ void clock_alarm_tap(int x,int y,int w,int h) {
   if (view.editing) {
     int end = view.id ? REMOVE_ALARM : CANCEL_ALARM;
     for (int i = EDIT_TIME;i <= end;++i) {
-      if (!control_contains(edit_control(i,w),x,y)) continue;
+      if (!control_contains(edit_control(i,w,h),x,y)) continue;
       edit_focus(i);
       edit_use(i);
       desktop_invalidate();

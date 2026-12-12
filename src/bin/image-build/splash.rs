@@ -185,6 +185,9 @@ pub fn build() -> Result<()> {
         writeln!(header, "0x{rgb:06x},")?;
     }
     header.push_str("};\n#endif\n");
+    // 同時核對壓縮資料摘要、色盤、範圍、偏移及播放時序。
+    let render_hash = Sha256::digest(header.as_bytes());
+    writeln!(header, "#define BOOT_RENDER_SHA256 \"{render_hash:x}\"")?;
     publish("build/boot-art.bin", &pixels)?;
     publish("build/boot-art.h", header.as_bytes())
 }

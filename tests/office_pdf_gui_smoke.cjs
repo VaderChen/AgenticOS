@@ -46,11 +46,26 @@ async function check(browser,kind,locale) {
     await page.click("#pdf");
     await page.waitForSelector("#pdf:enabled");
     assert.equal(await page.inputValue(input),"Draft");
-    await page.click("#pdf");
+    await page.click("#pdf-range");
+    for (const invalid of ["3-1","12345-123456","0","1,2"]) {
+      await page.fill("#pdf-pages",invalid);
+      await page.press("#pdf-pages","Enter");
+      assert.equal(await page.getAttribute("#pdf-pages","aria-invalid"),"true");
+    }
+    await page.press("#pdf-pages","Escape");
+    assert.equal(requests.length,1);
+    await page.click("#pdf-range");
+    assert.equal(await page.inputValue("#pdf-pages"),"");
+    await page.fill("#pdf-pages","1");
+    if(process.env.OFFICE_CAPTURE && locale==="zh-TW")
+      await page.screenshot({path:path.join(root,kind+".png")});
+    await page.press("#pdf-pages","Enter");
     const status=page.locator(sheet?"#file-state":"#state");
     await page.waitForSelector("#pdf:enabled");
     assert.match(await status.textContent(),/PDF ✓/);
     assert.equal(requests.length,2);
+    assert.equal(requests[0].pdf_pages,undefined);
+    assert.equal(requests[1].pdf_pages,"1");
     assert.deepEqual(requests[0].edits,requests[1].edits);
     assert.equal(requests[1].edits[0][sheet?"input":"text"],"Draft");
     assert.equal((await fs.readFile(output)).subarray(0,5).toString(),"%PDF-");

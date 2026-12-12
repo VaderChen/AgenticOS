@@ -2771,7 +2771,7 @@ struct TimerReading<'a> {
 
 pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|cancel ID [--json]";
+    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|restart|cancel ID [--json]";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -2793,7 +2793,7 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
             );
             format!("start\t{seconds}\t{title}")
         }
-        [verb, id] if matches!(verb.as_str(), "pause" | "resume" | "cancel") => {
+        [verb, id] if matches!(verb.as_str(), "pause" | "resume" | "restart" | "cancel") => {
             let id: u64 = id.parse().context(USAGE)?;
             ensure!(id > 0, "{USAGE}");
             format!("{verb}\t{id}")
@@ -2889,13 +2889,14 @@ fn alarm_schedule(time: &str, repeat: &str) -> anyhow::Result<(u16, u8)> {
         "once" => 0,
         "daily" => 127,
         "weekdays" => 62,
+        "weekends" => 65,
         list => {
             let mut mask = 0;
             for day in list.split(',') {
                 let index = ALARM_DAYS
                     .iter()
                     .position(|value| *value == day)
-                    .context("請指定 once、daily、weekdays 或以逗號分隔的星期")?;
+                    .context("請指定 once、daily、weekdays、weekends 或以逗號分隔的星期")?;
                 mask |= 1 << index;
             }
             mask
@@ -2907,8 +2908,8 @@ fn alarm_schedule(time: &str, repeat: &str) -> anyhow::Result<(u16, u8)> {
 pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法  agenticos --alarm [list|open] [--json]\n\
-          agenticos --alarm add HH:MM once|daily|weekdays|mon,wed [名稱] [--json]\n\
-          agenticos --alarm edit ID HH:MM once|daily|weekdays|mon,wed [名稱] [--json]\n\
+          agenticos --alarm add HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
+          agenticos --alarm edit ID HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
           agenticos --alarm enable|disable|remove|snooze|dismiss ID [--json]";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         writeln!(io::stdout().lock(), "{USAGE}")?;
@@ -3108,19 +3109,21 @@ fn stopwatch_completed_laps_only() {
 
 pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --stopwatch [status|start|pause|resume|lap|reset] [--json]";
+    const USAGE: &str = "用法  agenticos --stopwatch [status|start|pause|resume|lap|reset] [--json]\n      agenticos --stopwatch [status] --csv";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
     let json = args.last().is_some_and(|option| option == "--json");
-    let action = match &args[..args.len() - usize::from(json)] {
+    let csv = args.last().is_some_and(|option| option == "--csv");
+    let action = match &args[..args.len() - usize::from(json || csv)] {
         [] => "status",
         [verb] if matches!(verb.as_str(), "status" | "start" | "pause" | "resume" | "lap" | "reset") => {
             verb.as_str()
         }
         _ => bail!("{USAGE}"),
     };
+    ensure!(!csv || action == "status", "{USAGE}");
     let mut channel = desktop_channel(b'Z', action.as_bytes())
         .map_err(|(_, message)| anyhow::Error::msg(message))?;
     let mut status = [0];
@@ -3166,7 +3169,14 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
         });
         previous = total_ms;
     }
-    if json {
+    if csv {
+        let mut output = io::BufWriter::new(io::stdout().lock());
+        writeln!(output, "lap,split_ms,total_ms")?;
+        for lap in reading.laps {
+            writeln!(output, "{},{},{}", lap.lap, lap.split_ms, lap.total_ms)?;
+        }
+        output.flush()?;
+    } else if json {
         reading.summary = lap_summary(&reading.laps);
         println!("{}", serde_json::to_string(&reading)?);
     } else {

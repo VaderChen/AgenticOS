@@ -70,7 +70,7 @@ static struct {
   char render[DISPLAY_GPU_RENDER_PATH],pci[DISPLAY_GPU_PCI_SIZE];
   enum VideoPath backend;
   bool wanted,failed,header_read,owns_dma,webview,preview,requires_pixels,graphics_ready;
-  bool patch_protocol,keyframe_received,holds_frames;
+  bool patch_protocol,keyframe_received,holds_frames,procedural;
 } video = {.fd=-1,.gpu_fd=-1};
 
 static bool video_mode(enum Mode mode) { return mode == VIDEO_FILL || mode == VIDEO_FIT; }
@@ -103,6 +103,7 @@ static void stop_video(bool keep_frame) {
   video.header_read = false;
   video.keyframe_received = false;
   video.deadline = 0;
+  video.procedural = false;
   video.packet = (struct MediaPacket){0};
   if (video.gpu_fd >= 0) close(video.gpu_fd);
   video.gpu_fd = -1;
@@ -245,8 +246,23 @@ static bool update_apple_wallpaper(unsigned pixels,bool patch) {
   ++video.frames;
   return linux_refresh_dma_layer(pixels);
 }
+static bool refresh_theme(uint64_t now) {
+  if (!theme_share_wallpaper(video.w,video.h,now,&video.gpu_w,&video.gpu_h)) {
+    stop_video(false);
+    video.requires_pixels = true;
+    theme_wallpaper_active(true,now);
+    return false;
+  }
+  video.owns_dma = true;
+  ++video.frames;
+  video.deadline = linux_ui_next_frame(now);
+  return true;
+}
 void wallpaper_video_poll(short events,uint64_t now,bool input_ready) {
   theme_wallpaper_poll(now,input_ready);
+  if (video.procedural && now >= video.deadline) {
+    if (!refresh_theme(now) || !linux_refresh_dma_layer(video.gpu_w*video.gpu_h)) desktop_invalidate();
+  }
   if (video.fd < 0) {
     if (video.child > 0) {
       pid_t result = waitpid(video.child,NULL,WNOHANG);
@@ -362,7 +378,8 @@ failed:
   desktop_invalidate();
 }
 void wallpaper_set_active(bool active,int width,int height) {
-  theme_wallpaper_active(active && current.mode == DEFAULT,hal.millis());
+  uint64_t now = hal.millis();
+  bool animate = active && current.mode == DEFAULT;
   int w = width, h = height;
   if (w > MEDIA_WIDTH) { h = h*MEDIA_WIDTH/w; w = MEDIA_WIDTH; }
   if (h > MEDIA_HEIGHT) { w = w*MEDIA_HEIGHT/h; h = MEDIA_HEIGHT; }
@@ -382,7 +399,22 @@ void wallpaper_set_active(bool active,int width,int height) {
         (!video.preview || graphics_supports_video_effects()) &&
         graphics && (*video.render || apple)) stop_video(true);
   }
-  if (video.w != w || video.h != h) stop_video(false);
+  bool procedural = animate && graphics_supports_theme_share() && !video.webview &&
+                    !video.requires_pixels && (video.procedural || !graphics_dma_active());
+  theme_wallpaper_active(animate && !procedural,now);
+  if (procedural) {
+    if (!video.procedural || video.w != width || video.h != height) {
+      stop_video(false);
+      video.wanted = false;
+      video.procedural = true;
+      video.backend = VIDEO_APPLE;
+      video.w = width;
+      video.h = height;
+      refresh_theme(now);
+    }
+    return;
+  }
+  if (video.procedural || video.w != w || video.h != h) stop_video(false);
   if (!active && video.wanted) video.requires_pixels = false;
   video.wanted = active && wallpaper_has_video();
   if (video.wanted) start_video(w,h);
@@ -579,7 +611,7 @@ void wallpaper_poll(void) {
 }
 
 void wallpaper_draw(int width,int height) {
-  if (wallpaper_has_video() && video.gpu_w && video.gpu_h && graphics_dma_active()) {
+  if ((video.procedural || wallpaper_has_video()) && video.gpu_w && video.gpu_h && graphics_dma_active()) {
     int w = width, h = height;
     /* Apple 播放器已依客體尺寸完成符合或填滿。Linux 解碼端保留來源的比例。 */
     if (video.backend != VIDEO_CPU && video.backend != VIDEO_APPLE) {

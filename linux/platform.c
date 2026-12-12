@@ -1986,6 +1986,9 @@ static bool commit_panel(bool overlap) {
   if(pan_panel(&var)<0 && errno!=ENOTTY && errno!=EINVAL)die("FBIOPAN_DISPLAY");
   return false;
 }
+static bool draw_host_splash(const struct BootFrameRequest *request) {
+  return ioctl(fb, _IOW('F', 0xe6, struct BootFrameRequest), request) == 0;
+}
 static void present_splash(void) {
   /* 有些線性 framebuffer 在寫入後立即顯示，沒有平移 ioctl。 */
   if (pan_panel(&splash_mode) < 0 && errno != ENOTTY && errno != EINVAL)
@@ -2596,7 +2599,10 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
       /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
       uint64_t before_gpu = profile_frames ? now() : 0;
       if (dma_count) {
-        if (dma_panel) panel_written = graphics_frame_dma_panel(&job,screen.pixels);
+        if (dma_panel) {
+          bool unchanged = host_fullscreen && video_frame && !refresh && source && !source->count;
+          panel_written = graphics_frame_dma_panel(&job,screen.pixels,unchanged);
+        }
         if (!panel_written) pixels = graphics_frame_dma(&job,screen.pixels,collect_gpu_edges,&gpu_edges);
       } else if (animation_only) pixels = graphics_frame(&job, screen.pixels, layer, rows, compact);
       else pixels = graphics_frame_edges(&job, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
@@ -2879,6 +2885,11 @@ int main(int argc, char **argv) {
       {var.red.offset, var.red.length}, {var.green.offset, var.green.length},
       {var.blue.offset, var.blue.length}, {var.transp.offset, var.transp.length}, present_splash};
   splash_mode = var;
+  if (host_fullscreen && !angle && bytes == 4 && !var.xoffset && !var.yoffset &&
+      fix.line_length == 4 * var.xres && var.red.offset == 16 && var.green.offset == 8 &&
+      !var.blue.offset && var.red.length == 8 && var.green.length == 8 && var.blue.length == 8 &&
+      !var.transp.length)
+    boot_splash_set_renderer(draw_host_splash);
   boot_splash_start(&target, now());
   pthread_t player;
   atomic_store(&preparing, true);

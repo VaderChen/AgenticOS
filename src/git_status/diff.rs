@@ -20,8 +20,11 @@ mod lines;
 const VIEW_LINES: usize = 64;
 const PATCH_LIMIT: u64 = 4 * 1024 * 1024;
 
+const DEFAULT_CONTEXT: u8 = 3;
+
 struct Request<'a> {
     scope: &'a str,
+    context_lines: u8,
     file: &'a Path,
     original: Option<&'a Path>,
     commit: Option<&'a str>,
@@ -41,11 +44,18 @@ struct Line<'a> {
 #[derive(Serialize)]
 struct Diff<'a> {
     scope: &'a str,
+    context_lines: u8,
     file: FileName,
     filters_disabled: bool,
     start: usize,
     total: usize,
     next_start: Option<usize>,
+    additions: usize,
+    deletions: usize,
+    hunk_count: usize,
+    hunks_before: usize,
+    previous_hunk_start: Option<usize>,
+    next_hunk_start: Option<usize>,
     anchor: String,
     lines: Vec<Line<'a>>,
 }
@@ -110,7 +120,8 @@ fn patch_config(command: &mut Command, root: &Path) {
     ]);
 }
 
-fn patch_options(command: &mut Command) {
+fn patch_options(command: &mut Command, context_lines: u8) {
+    command.arg(format!("--unified={context_lines}"));
     command.args([
         "--patch",
         "--full-index",
@@ -120,7 +131,6 @@ fn patch_options(command: &mut Command) {
         "--no-relative",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        "--unified=3",
         "--inter-hunk-context=0",
         "--diff-algorithm=myers",
         "--submodule=short",
@@ -131,11 +141,11 @@ fn patch_options(command: &mut Command) {
 }
 
 // Git 的合併衝突在 --patch-with-raw 模式只傳回路徑；核對單一路徑後再取合併差異。
-fn combined_patch(repo: &Repository<'_>, root: &Path, file: &Path) -> Result<Vec<u8>> {
+fn combined_patch(repo: &Repository<'_>, root: &Path, file: &Path, context_lines: u8) -> Result<Vec<u8>> {
     let (mut command, _) = repo.command_without_filters()?;
     patch_config(&mut command, root);
     command.args(["diff", "--cc", "--ignore-submodules=dirty"]);
-    patch_options(&mut command);
+    patch_options(&mut command, context_lines);
     let (status, bytes) = repo.run(command.arg("--").arg(file), PATCH_LIMIT)?;
     let mut headers = bytes
         .split(|&b| b == b'\n')
@@ -182,8 +192,10 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
         file,
         original,
         commit: id,
+        context_lines,
         ..
     } = *request;
+    ensure!(context_lines <= 100, "Git 差異前後行數須介於 0 與 100 之間");
     ensure!(
         valid_file(file) && original.is_none_or(valid_file),
         "請指定工作樹根目錄下的檔案相對路徑"
@@ -249,7 +261,7 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
             _ => {}
         }
     }
-    patch_options(&mut command);
+    patch_options(&mut command, context_lines);
     if scope != "untracked" {
         command.args([
             "--patch-with-raw",
@@ -283,7 +295,7 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
             Some(offset) => {
                 bytes.drain(..offset);
             }
-            None if scope == "unstaged" => bytes = combined_patch(repo, root, file)?,
+            None if scope == "unstaged" => bytes = combined_patch(repo, root, file, context_lines)?,
             None => bytes.clear(),
         }
     }
@@ -366,9 +378,28 @@ fn preview<'a>(
     let mut reader = lines::Rows::default();
     let mut lines = Vec::new();
     let mut total = 0;
+    let (mut additions, mut deletions) = (0, 0);
+    let (mut hunk_count, mut hunks_before) = (0, 0);
+    let (mut previous_hunk_start, mut next_hunk_start) = (None, None);
+    let end = request.start.saturating_add(limit);
     for (index, raw) in patch.split_inclusive(|&byte| byte == b'\n').enumerate() {
         let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
         let (kind, position) = reader.read(raw);
+        // 與行號共用一次解析，僅記住本頁兩側最近的區塊。
+        match kind {
+            "addition" => additions += 1,
+            "deletion" => deletions += 1,
+            "hunk" => {
+                hunk_count += 1;
+                if index < request.start {
+                    hunks_before += 1;
+                    previous_hunk_start = Some(index);
+                } else if index >= end && next_hunk_start.is_none() {
+                    next_hunk_start = Some(index);
+                }
+            }
+            _ => {}
+        }
         total += 1;
         if index >= request.start && lines.len() < limit {
             let text = String::from_utf8_lossy(raw);
@@ -394,10 +425,17 @@ fn preview<'a>(
     ensure!(request.start <= total, "Git 差異的起始索引超出範圍");
     Ok(Diff {
         scope: request.scope,
+        context_lines: request.context_lines,
         file: FileName::new(request.file.as_os_str().as_bytes()),
         filters_disabled,
         start: request.start,
         total,
+        additions,
+        deletions,
+        hunk_count,
+        hunks_before,
+        previous_hunk_start,
+        next_hunk_start,
         next_start: (request.start + lines.len() < total).then_some(request.start + lines.len()),
         anchor,
         lines,
@@ -420,6 +458,7 @@ fn path_from_hex(value: &str) -> Result<PathBuf> {
 #[serde(deny_unknown_fields)]
 struct ToolRequest {
     scope: String,
+    context_lines: Option<u8>,
     file: Option<PathBuf>,
     file_hex: Option<String>,
     original: Option<PathBuf>,
@@ -454,6 +493,7 @@ pub(crate) fn diff_as_desktop(
         .transpose()?);
     let request = Request {
         scope: &args.scope,
+        context_lines: args.context_lines.unwrap_or(DEFAULT_CONTEXT),
         file: &file,
         original: original.as_deref(),
         commit: args.commit.as_deref(),
@@ -473,11 +513,18 @@ pub(crate) fn diff_as_desktop(
 fn write_view(out: &mut impl Write, report: &Diff<'_>, version: Option<&str>) -> Result<()> {
     writeln!(
         out,
-        "p2\t{}\t{}\t{}\t{}\t{}",
+        "p3\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         report.anchor,
         report.start,
         report.total,
         u8::from(report.filters_disabled),
+        report.additions,
+        report.deletions,
+        report.hunk_count,
+        report.hunks_before,
+        // 傳輸時以零表示沒有區塊，其他位置加一。
+        report.previous_hunk_start.map_or(0, |n| n + 1),
+        report.next_hunk_start.map_or(0, |n| n + 1),
         version.unwrap_or("")
     )?;
     for line in &report.lines {
@@ -514,7 +561,7 @@ fn write_view(out: &mut impl Write, report: &Diff<'_>, version: Option<&str>) ->
 }
 
 pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--page 起始索引 anchor]";
+    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--context 行數] [--page 起始索引 anchor]";
     let [directory, scope, file, options @ ..] = args else {
         bail!("{USAGE}");
     };
@@ -522,6 +569,7 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
     let mut commit = None;
     let mut anchor = None;
     let mut start = 0;
+    let mut context_lines = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
@@ -530,6 +578,10 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
             }
             Some("--from") if original.is_none() => {
                 original = Some(Path::new(options.next().context(USAGE)?));
+            }
+            Some("--context") if context_lines.is_none() => {
+                let value = options.next().and_then(|s| s.to_str()).context(USAGE)?;
+                context_lines = Some(value.parse::<u8>().context(USAGE)?);
             }
             Some("--page") if anchor.is_none() => {
                 start = options
@@ -555,6 +607,7 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
         .transpose()?;
     let request = Request {
         scope: scope.to_str().context(USAGE)?,
+        context_lines: context_lines.unwrap_or(DEFAULT_CONTEXT),
         file: &file,
         original: original.as_deref(),
         commit,

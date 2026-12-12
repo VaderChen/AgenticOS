@@ -12,7 +12,7 @@
 enum { W=640, H=90 };
 static uint8_t pixels[H][W], reference[H][W];
 static bool hosted, hardware, video;
-static unsigned strips, declined;
+static unsigned strips, declined, corners, corner_fallbacks, bands, band_fallbacks, tall_sides;
 
 bool linux_host_fullscreen_supported(void) { return hosted; }
 bool graphics_supports_theme_effects(void) { return hardware; }
@@ -113,19 +113,51 @@ void linux_blend_row(int x,int y,unsigned rgb,const uint8_t *alpha,int count) {
 
 bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch) {
   assert((hosted || video) && w>0 && h>0 && pitch>=w);
-  if ((x+y)&1) { ++declined; return false; }
+  bool band=w>GFX_THEME_SHADOW_SPREAD+GFX_THEME_SHADOW_RADIUS;
+  if (band) assert(hosted);
+  if ((x+y)&1) {
+    if (band) ++band_fallbacks;
+    ++declined;
+    if (w>GFX_THEME_SHADOW_SPREAD) ++corner_fallbacks;
+    return false;
+  }
   ++strips;
-  for (int row=0; row<h; ++row) linux_blend_row(x,y+row,rgb,alpha+row*pitch,w);
+  if (band) ++bands;
+  if (h>32) { assert(hosted); ++tall_sides; }
+  if (w>GFX_THEME_SHADOW_SPREAD) {
+    assert(hosted);
+    ++corners;
+    for (int row=0; row<h; ++row)
+      for (int col=0; col<w; ++col)
+        if (alpha[row*pitch+col]) linux_blend(x+col,y+row,rgb,alpha[row*pitch+col]);
+  } else {
+    for (int row=0; row<h; ++row) linux_blend_row(x,y+row,rgb,alpha+row*pitch,w);
+  }
   return true;
 }
 
 int main(void) {
   const struct { int x,y,w,h,r; } frames[] = {
     {0,0,3,3,0}, {1,-3,7,9,32}, {2,4,46,23,11}, {-3,7,594,69,32}, {637,80,8,8,4},
-    {25,-11,71,113,8}, {7,3,65,35,1}, {18,19,47,14,6}
+    {8,10,4112,43,8}, {9,10,4112,43,8}, {9,10,4113,43,8},
+    {12,-105,565,257,13}, {13,-105,565,257,13}, {25,-11,71,113,8}, {7,3,65,35,1}, {18,19,47,14,6}
   };
   for (int phase=0; phase<3; ++phase) {
     hardware = phase == 1;
+    /* 每個圓角半徑都涵蓋直邊開始批次處理的前後兩種高度與混色回退。 */
+    for (int r=2; r<=GFX_THEME_SHADOW_RADIUS; ++r) {
+      for (int i=0; i<4; ++i) {
+        int x=9+(i&1), y=7, w=2*r+(i&1), h=2*r+3+(i>>1);
+        hosted = video = false;
+        memset(pixels,0,sizeof pixels);
+        theme_shadow(x,y,w,h,r);
+        memcpy(reference,pixels,sizeof reference);
+        hosted = true;
+        memset(pixels,0,sizeof pixels);
+        theme_window_shadow(x,y,w,h,r,false);
+        assert(!memcmp(pixels,reference,sizeof pixels));
+      }
+    }
     for (size_t i=0; i<sizeof frames / sizeof *frames; ++i) {
       int x=frames[i].x, y=frames[i].y, w=frames[i].w, h=frames[i].h, r=frames[i].r;
       hosted = video = false;
@@ -148,7 +180,8 @@ int main(void) {
       }
     }
   }
-  assert(strips && declined);
+  assert(strips && declined && corners && corner_fallbacks);
+  assert(bands && band_fallbacks && tall_sides);
   check_panel_backdrop();
   puts("陰影、拖曳還原、面板背景取樣、GPU 緩衝區重用與回退均已通過。");
   return 0;

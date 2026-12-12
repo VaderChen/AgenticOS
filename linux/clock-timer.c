@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "clock-timer.h"
+#include "clipboard.h"
 #include "clock-zone.h"
 #include "clock-alarm.h"
 #include "clock-world.h"
@@ -24,11 +25,11 @@
 #endif
 #define TIMER_FILE CLOCK_TIMER_DIR "/timers.state"
 enum {
-  MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_Y = 302, ROW_HEIGHT = 51,
+  MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_HEIGHT = 51,
   TAB_Y = 9, TAB_HEIGHT = 31, MAX_LAPS = 64, LAP_Y = 263, LAP_HEIGHT = 34,
   STOPWATCH_REFRESH_MS = 50
 };
-enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_REMOVE };
+enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_RESTART, TIMER_REMOVE };
 enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO };
 enum StopwatchState { STOPWATCH_IDLE, STOPWATCH_RUNNING, STOPWATCH_PAUSED };
 enum StopwatchAction { STOPWATCH_STATUS, STOPWATCH_START, STOPWATCH_PAUSE,
@@ -61,7 +62,7 @@ static struct {
 } stopwatch;
 static size_t lap_top;
 static bool lap_focus;
-static uint64_t last_stopwatch_draw;
+static uint64_t last_stopwatch_draw, lap_copied_until;
 static struct ScrollBarInput lap_scroll;
 
 static uint64_t stopwatch_elapsed(uint64_t now) {
@@ -98,6 +99,7 @@ static enum TimerError stopwatch_change(enum StopwatchAction action, uint64_t no
     lap_scroll = (struct ScrollBarInput){0};
     break;
   }
+  if (action == STOPWATCH_LAP || action == STOPWATCH_RESET) lap_copied_until = 0;
   if (page == STOPWATCH_PAGE && window_content_visible(WIN_TIME)) desktop_invalidate();
   return TIMER_OK;
 }
@@ -247,6 +249,10 @@ static enum TimerError change(enum TimerAction action, uint64_t value, const cha
     if (action == TIMER_REMOVE) {
       --state.count;
       memmove(t,t+1,(state.count-index)*sizeof *t);
+    } else if (action == TIMER_RESTART && !remaining(t,now)) {
+      t->ends=now+t->duration*1000;
+      t->wall_end=wall_ms()+t->duration*1000;
+      t->signaled=false;
     } else if (action == TIMER_PAUSE && !t->paused && t->ends > now) {
       t->paused = t->ends-now;
       t->ends = t->wall_end = 0;
@@ -257,6 +263,7 @@ static enum TimerError change(enum TimerAction action, uint64_t value, const cha
     } else return TIMER_STATE;
   }
   if (!save()) { state = before; return TIMER_IO; }
+  if (action==TIMER_REMOVE && selected<before.count && before.timers[selected].id>value) --selected;
   if (selected >= state.count) selected = state.count ? state.count-1 : 0;
   desktop_invalidate();
   return TIMER_OK;
@@ -334,6 +341,7 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
     else if (values) return 0;
     else if (!strcmp(verb,"pause")) result = change(TIMER_PAUSE,value,"");
     else if (!strcmp(verb,"resume")) result = change(TIMER_RESUME,value,"");
+    else if (!strcmp(verb,"restart")) result = change(TIMER_RESTART,value,"");
     else if (!strcmp(verb,"cancel")) result = change(TIMER_REMOVE,value,"");
     else return 0;
   }
@@ -357,20 +365,48 @@ static int clock_spacing(int h) {
   int extra=(h-376)/2;
   return extra < -12 ? -12 : extra > 64 ? 64 : extra;
 }
+/* 卡片、操作列和清單共用同一組座標，縮小視窗時先讓出標題空間。 */
+static bool show_presets=true;
+static const unsigned preset_minutes[]={1,3,5,10,15};
+struct TimerLayout {
+  int dial_height, play_y, panel_y, presets_y, rows_y, step;
+  bool heading;
+};
+static struct TimerLayout timer_layout(int h) {
+  int height=h<330 ? 61 : 81+clock_spacing(h);
+  if (height>100) height=100;
+  int play=101+height+(h<330 ? 5 : 8);
+  int panel=play+(h<330 ? 41 : 52);
+  int step=43;
+  int available=h-panel-12;
+  bool heading=available>=step+64 || (!show_presets && !error);
+  int y=panel+5+(heading ? 24 : 0);
+  int rows_y=y+(show_presets || error ? 31 : 0);
+  int space=h-rows_y-12;
+  if (space>=step) {
+    step=space/(space/step);
+    if (step>ROW_HEIGHT) step=ROW_HEIGHT;
+  }
+  return (struct TimerLayout){height,play,panel,y,rows_y,step,heading};
+}
 struct TimerDial {
   struct ControlRect card,ring,step[2];
 };
 static struct TimerDial timer_dial(int unit,int w,int h) {
-  int extra=clock_spacing(h), gap=w<420 ? 8 : 14;
+  int gap=w<420 ? 8 : 14;
   int span=w-24-2*gap;
   int x=12+unit*span/3+unit*gap;
   int width=(unit+1)*span/3-unit*span/3;
-  int height=81+(extra<0 ? extra/2 : extra);
+  int height=timer_layout(h).dial_height;
   int button=width<124 ? 22 : 30;
-  int diameter=width<124 ? 32 : 48+extra/3;
+  int diameter=width-2*button-16;
+  if (diameter>height-29) diameter=height-29;
+  if (diameter>68) diameter=68;
+  if (diameter<32) diameter=32;
   int spacing=(width-diameter-2*button-8)/2;
   if (spacing>12) spacing=12;
-  int cx=x+width/2,cy=151+(extra<0 ? extra/4 : extra/2);
+  if (spacing<1) spacing=1;
+  int cx=x+width/2,cy=101+(height+20)/2;
   return (struct TimerDial){
     .card={x,101,width,height},
     .ring={cx-diameter/2,cy-diameter/2,diameter,diameter},
@@ -379,25 +415,26 @@ static struct TimerDial timer_dial(int unit,int w,int h) {
   };
 }
 static struct ControlRect control(int i, int w, int h) {
-  int extra=clock_spacing(h);
-  if (i==START_BUTTON) return (struct ControlRect){w/2-21,190+(extra<0 ? extra/2 : extra),42,42};
+  if (i==START_BUTTON) {
+    int size=h<330 ? 36 : 42;
+    return (struct ControlRect){(w-size)/2,timer_layout(h).play_y,size,size};
+  }
   return timer_dial(i/2,w,h).step[i%2];
 }
-static const unsigned preset_minutes[]={1,3,5,10,15};
-static bool show_presets=true,compact_presets;
 static struct ControlRect timer_side(int w,int h,bool presets) {
-  int width=w<400 ? 80 : 96, extra=clock_spacing(h);
-  return (struct ControlRect){presets ? w/2+32 : w/2-32-width,196+(extra<0 ? extra/2 : extra),width,30};
+  int width=w<400 ? 96 : 116;
+  if (width>w/2-42) width=w/2-42;
+  return (struct ControlRect){presets ? w/2+32 : w/2-32-width,timer_layout(h).play_y+(h<330 ? 3 : 6),width,30};
 }
 static struct ControlRect preset_box(int i,int w,int h) {
-  int col=(w-52)/5;
+  int col=(w-44)/5;
   if (col>88) col=88;
-  return (struct ControlRect){24+i*col,(state.count ? 271 : 301)+clock_spacing(h),col-4,27};
+  return (struct ControlRect){24+i*col,timer_layout(h).presets_y,col-4,27};
 }
-static bool presets_visible(int h) { return state.count && h<365 ? compact_presets : show_presets; }
-static int timer_rows_y(int h) { return (presets_visible(h) && state.count ? ROW_Y : ROW_Y-29)+clock_spacing(h); }
+static bool presets_visible(void) { return show_presets && !error; }
 static struct ListView list(int w, int h) {
-  struct ListView result = list_view((struct ControlRect){12,timer_rows_y(h),w-36,h-timer_rows_y(h)-(h<365 ? 6 : 16)},h<365 ? 45 : ROW_HEIGHT);
+  struct TimerLayout layout=timer_layout(h);
+  struct ListView result=list_view((struct ControlRect){18,layout.rows_y,w-44,h-layout.rows_y-12},layout.step);
   size_t last = scroll_last(state.count,(size_t)result.rows);
   if (top > last) top = last;
   return result;
@@ -518,6 +555,29 @@ static uint64_t lap_split(size_t lap) {
   return stopwatch.laps[lap]-(lap ? stopwatch.laps[lap-1] : 0);
 }
 
+bool clock_timer_copy_laps(bool down) {
+  if (page!=STOPWATCH_PAGE || !stopwatch.count) return false;
+  if (!down) return true;
+  char table[STOPWATCH_REPLY]="lap\tsplit_ms\ttotal_ms";
+  size_t used=strlen(table);
+  for (size_t i=0;i<stopwatch.count;++i) {
+    int n=snprintf(table+used,sizeof table-used,"\n%zu\t%" PRIu64 "\t%" PRIu64,
+                   i+1,lap_split(i),stopwatch.laps[i]);
+    if (n<0 || (size_t)n>=sizeof table-used) return true;
+    used+=(size_t)n;
+  }
+  lap_copied_until=clipboard_copy(table) ? linux_retention_ms()+1800 : 0;
+  desktop_invalidate();
+  return true;
+}
+
+static struct ControlRect lap_copy_box(int w) {
+  int width=text_width(tr(T_stopwatch_copied))+48;
+  if (width<108) width=108;
+  if (width>w-310) width=36;
+  return (struct ControlRect){w-14-width,54,width,36};
+}
+
 static void stopwatch_history(int w,int h) {
   struct ListView rows=lap_list(w,h);
   int y=rows.area.y-43;
@@ -584,7 +644,24 @@ static void stopwatch_draw(int w, int h) {
   int extra=clock_spacing(h);
   clock_card(12,100,w-24,116+extra);
   char text[32];
-  format_stopwatch(text,stopwatch_elapsed(linux_retention_ms()),false);
+  uint64_t now=linux_retention_ms(), elapsed=stopwatch_elapsed(now);
+  int readout=56+extra;
+  if (stopwatch.count) {
+    struct ControlRect box=lap_copy_box(w);
+    bool copied=now<lap_copied_until;
+    enum Icon icon=copied ? IC_CHECK : IC_COPY;
+    if (box.w==36) control_icon_face(box,icon,copied);
+    else control_action(box.x,box.y,box.w,icon,tr(copied ? T_stopwatch_copied : T_clipboard_copy),false);
+    control_hint(box,T_stopwatch_copy);
+    if (extra>=20 && stopwatch.count<MAX_LAPS) {
+      char current[96];
+      format_stopwatch(text,elapsed-stopwatch.laps[stopwatch.count-1],false);
+      snprintf(current,sizeof current,"%s  %s",tr(T_stopwatch_current),text);
+      readout-=20;
+      control_fit_caption((struct ControlRect){22,102+readout,w-44,20},current,DIM,14,true);
+    }
+  }
+  format_stopwatch(text,elapsed,false);
   char *fraction=strchr(text,'.');
   char tail[4];
   memcpy(tail,fraction,sizeof tail);
@@ -593,8 +670,8 @@ static void stopwatch_draw(int w, int h) {
   while (px>16 && text_width_pixels(text,px)+text_width_pixels(tail,px)>w-48) --px;
   int whole=text_width_pixels(text,px), part=text_width_pixels(tail,px);
   int left=(w-whole-part)/2;
-  row_label_pixels(left,102,whole+1,56+extra,text,INK,px,false);
-  row_label_pixels(left+whole,102,part+1,56+extra,tail,ACCENT,px,false);
+  row_label_pixels(left,102,whole+1,readout,text,INK,px,false);
+  row_label_pixels(left+whole,102,part+1,readout,tail,ACCENT,px,false);
   bool running=stopwatch.state==STOPWATCH_RUNNING, paused=stopwatch.state==STOPWATCH_PAUSED;
   struct ControlRect lap={w/2-112,169+extra,78,30}, reset={w/2+34,169+extra,78,30};
   clock_caption(lap,tr(T_stopwatch_lap_number),running && lap_button_enabled(),lap_focus && running);
@@ -625,22 +702,29 @@ void clock_timer_draw(int w, int h) {
     if (fits) row_label_pixels(x+23,box.y,width+1,box.h,title,active ? ON_ACCENT : INK,layout.pixels,false);
     control_hint(box,tabs[i]);
   }
-  if (page!=ZONE_PAGE && localtime_r(&now,&local)) {
+  int header_end=page==ALARM_PAGE ? clock_alarm_header_end(w) : page==WORLD_PAGE ? w/2 : w-16;
+  if (page!=ZONE_PAGE && header_end>16 && localtime_r(&now,&local)) {
     char text[96];
-    int end=(page==ALARM_PAGE || page==WORLD_PAGE) ? w/2 : w-16;
+    int end=header_end;
+    if (page==STOPWATCH_PAGE && stopwatch.count) end=lap_copy_box(w).x-8;
     row_label_pixels(15,48,end-15,28,tr(tabs[page]),INK,22,false);
     char stamp[48];
     strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M:%S",&local);
     long offset=local.tm_gmtoff/60;
     snprintf(text,sizeof text,"%s   %s  UTC%c%02ld:%02ld",stamp,local.tm_zone,
              offset<0 ? '-' : '+',labs(offset)/60,labs(offset)%60);
-    row_label_pixels(16,78,end-16,18,text,DIM,13,false);
+    if (text_width_pixels(text,13)>end-16)
+      snprintf(text,sizeof text,"%s  UTC%c%02ld:%02ld",stamp,offset<0 ? '-' : '+',labs(offset)/60,labs(offset)%60);
+    if (text_width_pixels(text,13)>end-16) snprintf(text,sizeof text,"%s",stamp);
+    int pixels=13;
+    while (pixels>10 && text_width_pixels(text,pixels)>end-16) --pixels;
+    control_ellipsis((struct ControlRect){16,78,end-16,18},text,DIM,pixels);
   }
   if (page == ZONE_PAGE) { clock_zone_draw(w,h); return; }
   if (page == STOPWATCH_PAGE) { stopwatch_draw(w,h); return; }
   if (page == ALARM_PAGE) { clock_alarm_draw(w,h); return; }
   if (page == WORLD_PAGE) { clock_world_draw(w,h); return; }
-  int extra=clock_spacing(h);
+  struct TimerLayout layout_timer=timer_layout(h);
   static const unsigned captions[] = {T_timer_hours,T_timer_minutes,T_timer_seconds};
   static const unsigned step_hints[][2] = {
     {T_timer_subtract_hour,T_timer_add_hour},
@@ -652,7 +736,7 @@ void clock_timer_draw(int w, int h) {
     struct TimerDial dial=timer_dial(i,w,h);
     struct ControlRect card=dial.card;
     clock_card(card.x,card.y,card.w,card.h);
-    row_label(card.x,card.y+4,card.w,21,tr(captions[i]),INK,1,true);
+    row_label_pixels(card.x,card.y+2,card.w,20,tr(captions[i]),INK,15,true);
     char digits[4];
     snprintf(digits,sizeof digits,"%02u",values[i]);
     int diameter=dial.ring.w,r=diameter/2;
@@ -677,16 +761,27 @@ void clock_timer_draw(int w, int h) {
   clock_round_action(start,IC_PLAY,T_timer_start,focus==START_BUTTON);
   clock_caption(timer_side(w,h,false),tr(T_stopwatch_reset),true,focus==RESET_DURATION);
   clock_caption(timer_side(w,h,true),tr(T_clock_presets),true,focus==PRESET_TOGGLE);
-  clock_card(12,246+extra,w-24,h-258-extra);
-  row_label_pixels(24,247+extra,w-48,23,tr(T_clock_timers),INK,17,false);
-  if (presets_visible(h)) for (int i=0;i<5;++i) {
+  clock_card(12,layout_timer.panel_y,w-24,h-layout_timer.panel_y-6);
+  if (layout_timer.heading)
+    row_label_pixels(24,layout_timer.panel_y+3,w-48,23,tr(T_clock_timers),INK,17,false);
+  if (presets_visible()) for (int i=0;i<5;++i) {
+    struct ControlRect box=preset_box(i,w,h);
     char title[48];
     snprintf(title,sizeof title,"%u %s",preset_minutes[i],tr(T_timer_minutes));
-    clock_caption(preset_box(i,w,h),title,true,focus==FIRST_PRESET+i);
+    if (text_width_pixels(title,12)>box.w-8)
+      snprintf(title,sizeof title,"%u min",preset_minutes[i]);
+    bool active=duration==preset_minutes[i]*60;
+    if (focus==FIRST_PRESET+i) rounded(box.x-2,box.y-2,box.w+4,box.h+4,15,ACCENT);
+    rounded(box.x,box.y,box.w,box.h,13,active ? ACCENT : LINE);
+    rounded(box.x+1,box.y+1,box.w-2,box.h-2,12,active ? TINT : PAPER);
+    row_label_pixels(box.x,box.y,box.w,box.h,title,active ? ACCENT : INK,12,true);
   }
   struct ListView rows = list(w,h);
   uint64_t sample = linux_retention_ms();
-  if (!state.count) row_label(24,timer_rows_y(h),w-48,22,tr(T_timer_empty),DIM,1,false);
+  if (!state.count) {
+    linux_icon(IC_COUNTDOWN,24,layout_timer.rows_y+4,18,DIM,0);
+    control_ellipsis((struct ControlRect){49,layout_timer.rows_y,w-70,26},tr(T_timer_empty),DIM,14);
+  }
   for (int i = 0; i < rows.rows && top+(size_t)i < state.count; ++i) {
     size_t index = top+(size_t)i;
     const struct Timer *timer = &state.timers[index];
@@ -695,10 +790,10 @@ void clock_timer_draw(int w, int h) {
     list_view_row_draw(row,focus == TIMER_LIST && selected == index,true);
     char digits[16];
     format_time(digits,(unsigned)((left+999)/1000));
-    label(row.x+9,row.y+8,digits,left ? INK : ACCENT,1,row.x+99);
+    row_label_pixels(row.x+9,row.y+3,85,26,digits,left ? INK : ACCENT,17,false);
     const char *detail = *timer->title ? timer->title :
         tr(timer->paused ? T_plan_paused : left ? T_timer_running : T_timer_finished);
-    label(row.x+101,row.y+8,detail,INK,1,row.x+row.w-83);
+    control_ellipsis((struct ControlRect){row.x+98,row.y+3,row.w-181,26},detail,INK,14);
     int track = row.w-93;
     rounded(row.x+9,row.y+34,track,4,2,LINE);
     int elapsed = (int)((uint64_t)track*(timer->duration*1000-left)/(timer->duration*1000));
@@ -706,25 +801,33 @@ void clock_timer_draw(int w, int h) {
     struct ControlRect remove = row_action(row,true);
     linux_icon(IC_CLOSE,remove.x+7,remove.y+8,20,DIM,0);
     control_hint(remove,T_hint_remove_item);
-    if (left) {
-      struct ControlRect toggle = row_action(row,false);
-      linux_icon(timer->paused ? IC_PLAY : IC_PAUSE,toggle.x+7,toggle.y+8,20,ACCENT,0);
-      control_hint(toggle,timer->paused ? T_stopwatch_resume : T_plan_pause);
-    }
+    struct ControlRect toggle = row_action(row,false);
+    linux_icon(!left ? IC_RELOAD : timer->paused ? IC_PLAY : IC_PAUSE,toggle.x+7,toggle.y+8,20,ACCENT,0);
+    control_hint(toggle,!left ? T_timer_restart : timer->paused ? T_stopwatch_resume : T_plan_pause);
   }
   scroll_bar_draw(bar(w,rows),&scroll);
   static const unsigned errors[] = {0,T_timer_invalid,T_timer_full,T_timer_state,T_timer_io};
-  if (error) label(18,h-24,tr(errors[error]),INK,1,w-14);
+  if (error) {
+    const char *message=tr(errors[error]);
+    int pixels=14;
+    while (pixels>10 && text_width_pixels(message,pixels)>w-48) --pixels;
+    control_ellipsis((struct ControlRect){24,layout_timer.presets_y,w-48,27},message,DANGER_INK,pixels);
+  }
 }
 static void use_control(int index,int h) {
-  if (index == START_BUTTON) error = change(TIMER_START,duration,"");
-  else if (index==PRESET_TOGGLE) {
-    if (state.count && h<365) compact_presets=!compact_presets;
-    else show_presets=!show_presets;
+  if (index == START_BUTTON) {
+    error=change(TIMER_START,duration,"");
+    if (!error) {
+      selected=state.count-1;
+      top=scroll_last(state.count,(size_t)list(0,h).rows);
+    }
+  } else if (index==PRESET_TOGGLE) {
+    show_presets=error || !show_presets;
+    error=TIMER_OK;
   }
   else if (index==RESET_DURATION || (index>=FIRST_PRESET && index<TIMER_LIST)) {
     duration=index==RESET_DURATION ? 0 : preset_minutes[index-FIRST_PRESET]*60;
-    compact_presets=false;
+    focus=START_BUTTON;
     error=TIMER_OK;
   } else {
     static const int steps[] = {3600,60,1};
@@ -737,8 +840,9 @@ static void use_control(int index,int h) {
 static void use_timer(size_t index, bool remove) {
   if (index >= state.count) return;
   const struct Timer *t = &state.timers[index];
-  if (!remove && !remaining(t,linux_retention_ms())) return;
-  error = change(remove ? TIMER_REMOVE : t->paused ? TIMER_RESUME : TIMER_PAUSE,t->id,"");
+  enum TimerAction action=remove ? TIMER_REMOVE : t->paused ? TIMER_RESUME :
+                          remaining(t,linux_retention_ms()) ? TIMER_PAUSE : TIMER_RESTART;
+  error=change(action,t->id,"");
   if (!state.count) focus = START_BUTTON;
   desktop_invalidate();
 }
@@ -751,7 +855,9 @@ void clock_timer_tap(int x, int y, int w, int h) {
   if (page == ALARM_PAGE) { clock_alarm_tap(x,y,w,h); return; }
   if (page == WORLD_PAGE) { clock_world_tap(x,y,w,h); return; }
   if (page == STOPWATCH_PAGE) {
-    if (control_contains(stopwatch_button(false,w,h),x,y)) {
+    if (stopwatch.count && control_contains(lap_copy_box(w),x,y)) {
+      clock_timer_copy_laps(true);
+    } else if (control_contains(stopwatch_button(false,w,h),x,y)) {
       lap_focus = false;
       stopwatch_use(false);
     } else if (lap_button_enabled() && control_contains(stopwatch_button(true,w,h),x,y)) {
@@ -766,7 +872,7 @@ void clock_timer_tap(int x, int y, int w, int h) {
     struct ControlRect box;
     if (i<=START_BUTTON) box=control(i,w,h);
     else if (i<FIRST_PRESET) box=timer_side(w,h,i==PRESET_TOGGLE);
-    else if (presets_visible(h)) box=preset_box(i-FIRST_PRESET,w,h);
+    else if (presets_visible()) box=preset_box(i-FIRST_PRESET,w,h);
     else break;
     if (control_contains(box,x,y)) { focus=i; use_control(i,h); return; }
   }
@@ -786,6 +892,9 @@ void clock_timer_tap(int x, int y, int w, int h) {
 }
 static bool stopwatch_key(unsigned key, bool down, int h) {
   switch (key) {
+  case KEY_HOME: case KEY_END:
+    if (down) clock_timer_scroll(key==KEY_HOME ? -MAX_LAPS : MAX_LAPS,h);
+    return true;
   case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
     if (down && lap_button_enabled()) lap_focus = !lap_focus;
     break;
@@ -802,6 +911,10 @@ static bool stopwatch_key(unsigned key, bool down, int h) {
   }
   if (down) desktop_invalidate();
   return true;
+}
+static bool timer_selected_visible(int h) {
+  struct ListView rows=list(0,h);
+  return selected>=top && selected-top<(size_t)rows.rows;
 }
 bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
   if (key == KEY_F12) {
@@ -826,25 +939,29 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
     if (down) {
       int count=state.count ? TIMER_FOCUS_COUNT : TIMER_LIST;
       int step=key==KEY_LEFT || (key==KEY_TAB && reverse) ? -1 : 1;
-      bool presets_enabled=presets_visible(h);
+      bool presets_enabled=presets_visible();
       do { focus=(focus+count+step)%count; }
       while (!presets_enabled && focus>=FIRST_PRESET && focus<TIMER_LIST);
     }
     break;
-  case KEY_UP: case KEY_DOWN:
+  case KEY_UP: case KEY_DOWN: case KEY_HOME: case KEY_END: case KEY_PAGEUP: case KEY_PAGEDOWN:
     if (down && state.count) {
-      if (focus == TIMER_LIST) selected = scroll_step(selected,state.count-1,key == KEY_UP ? -1 : 1);
+      int step=key==KEY_PAGEUP || key==KEY_PAGEDOWN ? list(0,h).rows : 1;
+      if (key==KEY_HOME) selected=0;
+      else if (key==KEY_END) selected=state.count-1;
+      else if (focus==TIMER_LIST)
+        selected=scroll_step(selected,state.count-1,key==KEY_UP || key==KEY_PAGEUP ? -step : step);
       focus = TIMER_LIST;
     }
     break;
   case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:
     if (down) {
-      if (focus == TIMER_LIST) use_timer(selected,false);
+      if (focus == TIMER_LIST) { if (timer_selected_visible(h)) use_timer(selected,false); }
       else use_control(focus,h);
     }
     break;
   case KEY_DELETE:
-    if (down && focus == TIMER_LIST) use_timer(selected,true);
+    if (down && focus == TIMER_LIST && timer_selected_visible(h)) use_timer(selected,true);
     break;
   default: return false;
   }

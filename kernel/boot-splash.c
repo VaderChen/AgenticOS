@@ -1,6 +1,7 @@
 #include "boot-splash.h"
 #ifdef __APPLE__
 #include <stdlib.h>
+#include <string.h>
 #endif
 
 struct Patch {
@@ -60,7 +61,24 @@ static void span(const struct BootSplash *s, unsigned x, unsigned until, unsigne
 static unsigned read_u16(const uint8_t *data) {
   return data[0] | ((unsigned)data[1] << 8);
 }
+#ifdef AGENTICOS_LINUX
+static bool (*host_draw)(const struct BootFrameRequest *);
+void boot_splash_set_renderer(bool (*renderer)(const struct BootFrameRequest *)) {
+  host_draw = renderer;
+}
+#endif
 static bool draw(const struct BootSplash *s, unsigned frame) {
+#if defined(AGENTICOS_LINUX) && defined(BOOT_RENDER_SHA256)
+  if (host_draw) {
+    struct BootFrameRequest request = {s->panel.width, s->panel.height, frame, {0}};
+    __builtin_memcpy(request.digest, BOOT_RENDER_SHA256, sizeof request.digest);
+    if (host_draw(&request))
+      return true;
+    host_draw = NULL;
+  }
+#endif
+  if (!frame)
+    fill(&s->panel, 0, 0, s->panel.width, s->panel.height, s->native_colors[0]);
   struct Patch area = frame ? motion : base;
   size_t cursor = offsets[frame];
   size_t limit = frame + 1 < BOOT_FRAMES ? offsets[frame + 1] : BOOT_ART_BYTES;
@@ -102,7 +120,6 @@ static bool start(struct BootSplash *s, const struct BootPanel *target, uint64_t
     s->native_colors[i] = component(c >> 16, target->red) | component((c >> 8) & 255, target->green) |
                           component(c & 255, target->blue) | component(255, target->alpha);
   }
-  fill(target, 0, 0, target->width, target->height, s->native_colors[0]);
   if (!draw(s, 0))
     return false;
   if (target->present)
@@ -161,5 +178,28 @@ bool boot_splash_update(struct BootSplash *s, uint64_t now) {
 }
 void boot_splash_destroy(struct BootSplash *s) {
   free(s);
+}
+bool boot_splash_render_frame(struct BootSplash **player, const struct BootPanel *panel,
+                              const struct BootFrameRequest *request) {
+#ifdef BOOT_RENDER_SHA256
+  if (request->width != panel->width || request->height != panel->height ||
+      request->frame >= BOOT_FRAMES || memcmp(request->digest, BOOT_RENDER_SHA256, sizeof request->digest))
+    return false;
+  if (!request->frame) {
+    boot_splash_destroy(*player);
+    *player = boot_splash_create(panel, 0);
+    return *player != NULL;
+  }
+  if (!*player || (*player)->panel.pixels != panel->pixels || (*player)->panel.stride != panel->stride ||
+      (*player)->panel.width != panel->width || (*player)->panel.height != panel->height ||
+      request->frame <= (*player)->current)
+    return false;
+  return boot_splash_update(*player, (uint64_t)request->frame * BOOT_FRAME_MS);
+#else
+  (void)player;
+  (void)panel;
+  (void)request;
+  return false;
+#endif
 }
 #endif

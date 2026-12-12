@@ -1,6 +1,7 @@
 /* 操作原生日期與時間面板，並透過正式桌面 socket 驗證 CLI。 */
 #include "window_occlusion_raster.c"
 #include "../linux/clock-timer.h"
+#include "../linux/clipboard.h"
 #include "../linux/desktop-open.h"
 #include <inttypes.h>
 #include <poll.h>
@@ -127,6 +128,23 @@ int main(int argc, char **argv) {
     assert(stopwatch_request("lap",after,sizeof after) && !strcmp(after,"E\tfull\n"));
     render();
     assert(!occlusion_hint_box(WIN_TIME,T_stopwatch_lap).w);
+    key_time(KEY_END);
+    tap_time_icon(T_stopwatch_copy);
+    char table[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(table));
+    assert(strstr(table,"lap\tsplit_ms\ttotal_ms\n1\t")==table);
+    const char *last = strrchr(table,'\n');
+    assert(last && !strncmp(last,"\n64\t",4));
+    const unsigned modifiers[] = {KEY_LEFT_CTRL,KEY_LEFT_SUPER};
+    for (size_t i=0;i<sizeof modifiers/sizeof *modifiers;++i) {
+      char copied[CLIPBOARD_CAPACITY];
+      assert(clipboard_copy("test"));
+      linux_surface_key(modifiers[i],true);
+      key_time(KEY_COPY);
+      linux_surface_key(modifiers[i],false);
+      assert(clipboard_paste(copied) && !strcmp(copied,table));
+    }
+    key_time(KEY_HOME);
     tap_time_icon(T_stopwatch_pause);
     tap_time_icon(T_stopwatch_resume);
     stopwatch_expect("v1\trunning\t");

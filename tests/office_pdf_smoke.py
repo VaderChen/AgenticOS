@@ -45,6 +45,18 @@ def check(folder, ext):
     assert ("42" if sheet else "Draft") in text and "Original" not in text, text
     if ext == "pptx":
         assert int(info.split("Pages:")[1].split()[0]) == 2 and "Another" in text
+    selected = folder / (ext + "-selected.pdf")
+    page = "2" if ext == "pptx" else "1"
+    invoke(cli, "pdf", source, selected, body=dict(body, pdf_pages=page))
+    content = subprocess.check_output(["pdftotext", selected, "-"], text=True)
+    assert ("42" if sheet else "Another" if ext == "pptx" else "Draft") in content, content
+    if ext == "pptx":
+        assert "Draft" not in content
+    for spec in ("0", "5-3", "1,2", "1-9", "999"):
+        invalid = folder / (ext + "-invalid.pdf")
+        invoke(cli, "pdf", source, invalid, body=dict(body, pdf_pages=spec), reject=True)
+        assert not invalid.exists()
+    invoke(cli, "read", source, body={"pdf_pages": "1"}, reject=True)
     invoke(cli, "pdf", source, output, reject=True)
     assert output.read_bytes() == pdf and source.read_bytes() == original
     print(ext, "匯出與原檔保護通過", flush=True)

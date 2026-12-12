@@ -20,7 +20,11 @@ for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js"]) {
   const bytes = Buffer.byteLength(html);
   if (bytes > 16000) throw Error(editor + " 組裝後的 HTML 超過 WebView 上限 " + bytes + " / 16000");
   const source = [history, editor, ribbon, "apps/office-suite/find.js"].map(read).join("\n");
-  const built = spawnSync("npm", ["exec", "--yes", "--package=esbuild@0.25.12", "--", "esbuild",
+  const local = process.env.ESBUILD_BINARY_PATH;
+  if (local && spawnSync(local, ["--version"], {encoding:"utf8"}).stdout?.trim() !== "0.25.12")
+    throw Error("離線封裝需要 esbuild 0.25.12");
+  const args = local ? [] : ["exec", "--yes", "--package=esbuild@0.25.12", "--", "esbuild"];
+  const built = spawnSync(local || "npm", [...args,
     "--format=iife", "--target=es2022", "--minify", "--charset=utf8", "--legal-comments=none"], {
     cwd: root, input: source, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
   });
@@ -28,7 +32,7 @@ for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js"]) {
   if (built.status !== 0) throw Error("無法封裝 " + editor);
   const hash = createHash("sha256").update(source).digest("hex");
   const result = "// source-sha256 " + hash + "\n" + built.stdout;
-  if (Buffer.byteLength(result) > 40 * 1024) throw Error("編輯器超出 WebView 腳本容量：" + editor);
+  if (Buffer.byteLength(result) > 44 * 1024) throw Error("編輯器超出 WebView 腳本容量：" + editor);
   const target = path.join(root, editor.replace(/\.js$/, ".bundle.js"));
   if (checkOnly) {
     if (fs.readFileSync(target, "utf8") !== result) throw Error("編輯器封裝需要更新：" + editor);

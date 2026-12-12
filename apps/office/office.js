@@ -510,10 +510,10 @@ function enable() {
     $(id).hidden = format !== kind;
     $(id).disabled = busy || view?.format !== kind;
   }
-  for (const id of ["office-home","word","slides","open","update","save","pdf","preview","prev-slide","next-slide","slide-target","slide-jump","prev-page","next-page","prev-block","next-block","apply","block","refresh-runtime","copy-install","cut","copy","paste"]) {
+  for (const id of ["office-home","word","slides","open","update","save","pdf","pdf-range","preview","prev-slide","next-slide","slide-target","slide-jump","prev-page","next-page","prev-block","next-block","apply","block","refresh-runtime","copy-install","cut","copy","paste"]) {
     $(id).disabled = busy || !!({
       word: !available.docx, slides: !available.pptx, open: !available.docx && !available.pptx,
-      save: !view, pdf: !view, update: !view, preview: !view, "prev-slide": !view || view.part <= 1,
+      save: !view, pdf: !view, "pdf-range": !view, update: !view, preview: !view, "prev-slide": !view || view.part <= 1,
       "next-slide": !view || view.part >= view.parts, "prev-page": !visiblePage || visiblePage.page <= 1,
       "next-page": !visiblePage || visiblePage.page >= visiblePage.pages, "prev-block": !view?.offset,
       "next-block": view?.next_offset == null, apply: !selected?.editable, block: !view?.blocks.length,

@@ -506,6 +506,7 @@ static struct {
     uint64_t used[(MEDIA_WIDTH*MEDIA_HEIGHT+63)/64];
 } wallpaper_samples;
 static struct DamageRegions retained_damage;
+static bool wallpaper_frame_pending;
 static const uint32_t dma_layer_key;
 static struct DamageRegions dma_layer_areas;
 static bool dma_needs_pixels;
@@ -544,6 +545,12 @@ struct DamageRegions linux_dma_frame_regions(void) {
 }
 bool linux_refresh_dma_layer(unsigned pixels) {
     if (dirty || !linux_layer_dma() || dma_needs_pixels || layer_count != pixels) return false;
+    /* Apple 共享桌布只改變 GPU 圖層。surface_frame 會依影片幀號重繪圖層區域，
+       不必把未改寫的桌面索引列為 CPU 畫布的變動。 */
+    if (linux_host_fullscreen_supported() && wallpaper_video_owns_dma() && wallpaper_video_frame()) {
+        wallpaper_frame_pending = true;
+        return true;
+    }
     struct DamageRegions regions = linux_dma_frame_regions();
     for (unsigned i=0; i<regions.count; ++i)
         graphics_add_region(&retained_damage,regions.areas[i]);
@@ -2394,7 +2401,8 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     if (!desktop_observed || linux_surface_busy()) return idle_ms;
     unsigned paint_ms = activity_wait(now, idle_ms);
     paint_ms = input_caret_wait(now, paint_ms);
-    if (dirty || moved || status_dirty || layer_refresh_pending || retained_damage.count || windows_locker_animating() ||
+    if (dirty || moved || status_dirty || layer_refresh_pending || wallpaper_frame_pending ||
+        retained_damage.count || windows_locker_animating() ||
         terminal_repaint_pending()) paint_ms = 0;
     else if (home_animating()) {
         uint64_t orb_ms = orb_at > now ? orb_at - now : 0;
@@ -3812,7 +3820,9 @@ static void draw(void) {
     bool show_desktop = desktop_available && (home_mode == HOME_DESKTOP || windows_desktop_showing());
     bool preview_wallpaper = desktop_available && linux_wallpaper_settings_visible();
     wallpaper_prepare(width,height,show_desktop,preview_wallpaper);
-    bool live_glass = wallpaper_has_video() && theme_effect(THEME_GLASS) && graphics_supports_video_effects();
+    /* 共享的動態桌布仍會透過玻璃顯示，跨越半屏時保留同一個合成圖層。 */
+    bool live_glass = (wallpaper_has_video() || graphics_supports_theme_share()) &&
+                      theme_effect(THEME_GLASS) && graphics_supports_video_effects();
     bool visible_wallpaper = (show_desktop && (live_glass || !windows_cover_half(width,height))) ||
                              (preview_wallpaper && wallpaper_has_video());
     wallpaper_set_active(visible_wallpaper && wallpaper_motion_requested(),width,height);
@@ -6744,7 +6754,7 @@ static void present_screen(void) {
     bool redraw_bar = bar_areas.count != 0;
     uint32_t *activity_surface = desktop_bar_height ? desktop_pixels : display->pixels;
     bool activity_changed = !dirty && activity_animate(activity_surface, display->stride, now);
-    bool image_changed = layer_refresh_pending || retained_damage.count;
+    bool image_changed = layer_refresh_pending || wallpaper_frame_pending || retained_damage.count;
     bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
     bool draw_pointer=pointer_visible && !capture && !color_meter_selecting() &&
         (window_fullscreen_id() != WIN_MEDIA || windows_switcher_active() || screenshot_selecting() ||
@@ -6807,6 +6817,7 @@ static void present_screen(void) {
         last_pointer = pointer;
         moved = cursor_output == CURSOR_PREPARED || (capture && pointer_visible);
         layer_refresh_pending = false;
+        wallpaper_frame_pending = false;
         retained_damage.count = 0;
         if (capture) screenshot_presented(width,height+LINUX_STATUS_HEIGHT);
         color_meter_presented();

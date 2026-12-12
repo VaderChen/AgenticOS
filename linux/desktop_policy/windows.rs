@@ -115,7 +115,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"input" => inset(680, 426).minimum(410, 385).anchor(Center, Some(12)),
         b"startup-apps" => panel(446, 434),
         b"power-profile" => panel(460, 470),
-        b"audio-devices" => panel(484, 390).minimum(320, 316),
+        b"audio-devices" => panel(552, 496).minimum(320, 316),
         b"clock" => panel(684, 390)
             .minimum(342, 354)
             .anchor(Right(12), Some(12)),
@@ -179,7 +179,12 @@ mod tests {
             );
             let files = rule(b"files", area).fit(area);
             assert_eq!(files.frame.x, area.x + (area.w - files.frame.w) / 2);
-            for g in [wifi, files, rule(b"unknown", area).fit(area)] {
+            let audio = rule(b"audio-devices", area).fit(area);
+            // 扣掉視窗邊框、音量、空間音訊與狀態列後，預設可見四列。
+            if area.h >= 496 {
+                assert!(audio.frame.h - 40 - 196 - 40 >= 4 * 52);
+            }
+            for g in [wifi, files, audio, rule(b"unknown", area).fit(area)] {
                 assert!(g.min_w <= g.frame.w && g.min_h <= g.frame.h);
                 assert!(g.frame.y >= area.y && g.frame.y + g.frame.h <= area.y + area.h);
             }

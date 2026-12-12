@@ -40,7 +40,7 @@ for (const [i,id] of fillIds.entries()) {
 }
 $("values").textContent = ({zh:"只貼上值",ja:"値のみ貼り付け",ko:"값만 붙여넣기"})[locale] || "Paste values";
 $("values").onclick = () => clipboard("v",false,true);
-const controls = ["manage-names","values",...fillIds,"office-home","new","open","update","save","pdf","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
+const controls = ["manage-names","values",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
 let savedFormats = new Map();

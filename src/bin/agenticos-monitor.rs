@@ -1711,6 +1711,11 @@ fn main_result() -> Result<()> {
         );
         return activity::print_process(&args[1], json);
     }
+    if op == "net-rates" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(args.len() == 1 + usize::from(json), "用法：agenticos-monitor net-rates [--json]");
+        return system_io::print_net_rates(json);
+    }
     if op == "net-counters" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -1952,12 +1957,15 @@ fn main_result() -> Result<()> {
         return power_profile::print(&args[1..]);
     }
     if op == "processes" {
+        if args.get(1).is_some_and(|s| s == "--state") {
+            return activity::states::print(&args[2..]);
+        }
         let options = &args[1..];
         let cpu = options.iter().any(|s| s == "--cpu");
         let json = options.iter().any(|s| s == "--json");
         ensure!(
             options.len() == usize::from(cpu) + usize::from(json),
-            "用法：agenticos-monitor processes [--cpu] [--json]"
+            "用法：agenticos-monitor processes [--cpu | --state GROUP [CURSOR]] [--json]"
         );
         if cpu {
             let top = cpu_leaders(Path::new("/proc"), || {
@@ -2124,7 +2132,7 @@ fn main_result() -> Result<()> {
                 "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--limits] [--json]\nagenticos-monitor scheduling PID或TID [START_TICKS] [--json]\nagenticos-monitor process-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
-                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure [--json]\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--filter 文字] [--json]\nagenticos-monitor hardware --markdown|--save-report [語言]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network|--pressure --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-rates [--json]\nagenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure [--json]\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu | --state GROUP [CURSOR]] [--json]\nagenticos-monitor hardware [--filter 文字] [--json]\nagenticos-monitor hardware --markdown|--save-report [語言]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network|--pressure --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             println!("{}", bmc::USAGE);
             #[cfg(target_os = "linux")]

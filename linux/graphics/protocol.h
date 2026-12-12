@@ -152,6 +152,7 @@ _Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsSca
                "Vulkan DRM scanout ABI");
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_THEME_SHARE_BYTE = 214, GFX_EXTENSION_THEME_SHARE = 0x74,
   GFX_SCANOUT_PATCH_BYTE = 216, GFX_EXTENSION_SCANOUT_PATCH = 0x95,
   GFX_SCANOUT_BATCH_BYTE = 218, GFX_EXTENSION_SCANOUT_BATCH = 0x9b,
   GFX_DMA_PANEL_BYTE = 220, GFX_EXTENSION_DMA_PANEL = 0x94,

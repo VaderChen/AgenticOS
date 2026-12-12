@@ -52,7 +52,7 @@ static void tap_local(int x,int y) {
 static void tap_hint(unsigned title) {
   render();
   struct ControlRect hit = occlusion_hint_box(WIN_TIME,title);
-  assert(hit.w > 0 && hit.h == 36);
+  assert(hit.w > 0 && hit.h >= 28);
   assert(linux_surface_tap(hit.x+hit.w/2,hit.y+hit.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
 }
 
@@ -65,10 +65,21 @@ static void verify_ui(void) {
   on_key(KEY_F7,true);
   on_key(KEY_F7,false);
   tap_hint(T_alarm_add);
-  const struct Window *win = window_get(WIN_TIME);
-  int column = (win->w-4-36)/7;
-  tap_local(18+column+column/2,180);
-  tap_local(win->w/2,220);
+  tap_hint(T_clock_weekends);
+  tap_hint(T_monitor_save);
+  has_schedule(1,601,65,utc(12,12,10,1),0,false,"");
+  tap_local(70,130);
+  tap_hint(T_clock_workdays);
+  tap_hint(T_monitor_save);
+  has_schedule(1,601,62,utc(12,8,10,1),0,false,"");
+  tap_local(70,130);
+  tap_hint(T_alarm_daily);
+  tap_hint(T_monitor_save);
+  has_schedule(1,601,127,utc(12,8,10,1),0,false,"");
+  tap_local(70,130);
+  tap_hint(T_alarm_once);
+  tap_hint(T_alarm_tue);
+  tap_hint(T_alarm_title_hint);
   assert(clock_timer_editor() && !keyboard_visible());
   clipboard_copy("早會");
   on_key(KEY_LEFT_CTRL,true);

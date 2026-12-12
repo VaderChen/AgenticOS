@@ -488,12 +488,16 @@ static void widget_draw_network(struct ControlRect box,struct DesktopIndicators 
       double max=0.01;
       unsigned count=widget_metrics.used;
       for (unsigned i=0;i<count;++i) if (widget_metrics.samples[i]>max) max=widget_metrics.samples[i];
+      static struct LineCache segments[WIDGET_SAMPLES-1];
+      bool hosted=linux_host_fullscreen_supported();
       for (unsigned i=1;i<count;++i) {
         float x=box.x+10+(box.w-22)*(i-1)/(count-1);
         float next=box.x+10+(box.w-22)*i/(count-1);
         float y=box.y+box.h-23;
-        ds_aa_line(x,y-(float)(widget_metrics.samples[i-1]*30/max),
-                   next,y-(float)(widget_metrics.samples[i]*30/max),1.7f,ACCENT,255);
+        float y0=y-(float)(widget_metrics.samples[i-1]*30/max);
+        float y1=y-(float)(widget_metrics.samples[i]*30/max);
+        if (hosted) cached_line(&segments[i-1],x,y0,next,y1,1.7f,ACCENT,255);
+        else ds_aa_line(x,y0,next,y1,1.7f,ACCENT,255);
       }
     }
   } else widget_text(box,0,tr(status.connected ? T_monitor_loading : T_disconnected),DIM);
@@ -753,7 +757,7 @@ static void draw_widget_card(enum ThemeWidget widget,struct ControlRect box,cons
   control_panel_rim(box.x,box.y,box.w,radius);
   draw_widget(widget,box,scene,status);
   int right=box.x+box.w-5,bottom=box.y+box.h-5;
-  for (int n=0;n<3;++n) ds_aa_line(right-3-3*n,bottom,right,bottom-3-3*n,1.3f,DIM,180);
+  draw_resize_grip(right,bottom,DIM);
 }
 
 static int widget_slider_value(struct ControlRect box,int x) {

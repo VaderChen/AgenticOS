@@ -24,6 +24,14 @@ Both ISOs were tested in matching UEFI virtual machines through the graphical in
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1212 build 2113 · OTA**
+
+Agentic Office can export a page range to PDF. Compare cities at a specific time in World Clock, export stopwatch laps as CSV, and restart countdowns.
+
+Filter processes by state in Activity Monitor. In Git diffs, adjust context lines, jump between changes across pages, and copy multiple lines. The CLI and local agents can also query process states and diff statistics.
+
+Install through Software Update and restart. This OTA supports ARM64 and x86‑64. The standard ISO remains at build 0612.
+
 **0.26.1212 build 1729 · Agentic Office**
 
 Open Word documents (DOCX), Excel workbooks (XLSX) and PowerPoint presentations (PPTX) in **Applications → Productivity → Agentic Office**. Save in the original format or choose **File → Export PDF**. Export includes unsaved edits and preserves the source and undo history. Choose a new filename for each PDF.

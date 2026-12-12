@@ -1605,6 +1605,19 @@ fn discover_ext4_copy_help() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
+fn discover_network_rates() -> Result<()> {
+    let result = discover_result("即時網路流量與每秒收發封包", "network_rates", json!({}), "rx_packets_per_second")?;
+    let report: Value = serde_json::from_str(result["stdout"].as_str().unwrap())?;
+    assert!(report["elapsed_seconds"].as_f64().unwrap() >= 1.);
+    let lo = report["interfaces"].as_array().unwrap().iter()
+        .find(|r| r["interface"] == "lo").unwrap();
+    assert!(lo["rx_packets_per_second"].is_u64() && lo["tx_bytes_per_second"].is_u64());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
 fn discover_network_counters() -> Result<()> {
     discover(
         "檢查網卡錯誤和封包丟棄",
@@ -2652,11 +2665,38 @@ fn discovers_audio_devices_with_the_same_report_as_the_cli() -> Result<()> {
         .args(["audio-devices", "--json"])
         .output()?;
     assert!(expected.status.success());
-    let expected: Value = serde_json::from_slice(&expected.stdout)?;
-    assert!(expected["devices"].is_array());
-    for query in ["列出目前可用的音訊裝置", "list audio inputs and outputs"] {
+    // 兩次查詢之間播放狀態可能已變化，只比對設定和端點，並各自驗證即時欄位。
+    let check = |mut report: Value| -> Value {
+        for direction in ["output", "input"] {
+            let selected = &report[direction];
+            let mode = if selected["preferred"].is_null() {
+                "automatic"
+            } else if selected["connected"] == true {
+                "preferred"
+            } else {
+                "fallback"
+            };
+            assert_eq!(selected["mode"], mode);
+        }
+        for item in report["devices"].as_array_mut().unwrap() {
+            let pcm = item.as_object_mut().unwrap().remove("pcm").unwrap();
+            assert!(pcm["open_substreams"].is_null() || pcm["open_substreams"].is_u64());
+            assert!(pcm["streams"].is_null() || pcm["streams"].is_array());
+            if let Some(streams) = pcm["streams"].as_array() {
+                assert_eq!(pcm["open_substreams"], streams.len());
+            }
+        }
+        report
+    };
+    let expected = check(serde_json::from_slice(&expected.stdout)?);
+    for query in [
+        "列出目前可用的音訊裝置",
+        "list audio inputs and outputs",
+        "查詢 HRTF 空間音訊與硬體聲道數",
+        "show HRTF audio channels and sample rate",
+    ] {
         let reply = discover_result(query, "audio_devices", json!({}), "\"devices\"")?;
-        let actual: Value = serde_json::from_str(reply["stdout"].as_str().unwrap())?;
+        let actual = check(serde_json::from_str(reply["stdout"].as_str().unwrap())?);
         assert_eq!(actual, expected);
     }
     Ok(())
@@ -2756,7 +2796,48 @@ fn discover_filesystem_inodes() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "需要已安裝 agenticos-monitor 的 Linux"]
+fn discover_process_states() -> Result<()> {
+    for (question, group) in [
+        ("依狀態篩選程序", "all"),
+        ("list zombie processes", "zombie"),
+        ("ゾンビプロセス一覧", "zombie"),
+        ("좀비 프로세스 목록", "zombie"),
+    ] {
+        let result = discover_result(question, "process_states",
+            json!({"filter":group,"cursor":"0"}), "next_cursor")?;
+        let page: Value = serde_json::from_str(result["stdout"].as_str().unwrap())?;
+        assert_eq!(page["filter"],group);
+        let counts = page["counts"].as_object().unwrap();
+        let total = counts.values().map(|n| n.as_u64().unwrap()).sum::<u64>();
+        assert!(total > 0);
+        assert_eq!(total, page["total"]);
+        let rows = page["entries"].as_array().unwrap();
+        if group=="zombie" {
+            assert!(rows.iter().all(|row| row["state"]=="Z"));
+        } else {
+            assert!(!rows.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已安裝 agenticos-monitor 的 Linux"]
 fn discover_filesystem_capacity_for_path() -> Result<()> {
+    let result = discover_result(
+        "查詢路徑可用空間與保留空間",
+        "filesystem_capacity_for_path",
+        json!({"path":"/"}),
+        "\"restricted\"",
+    )?;
+    let report: Value = serde_json::from_str(result["stdout"].as_str().unwrap())?;
+    for key in ["bytes", "inodes"] {
+        let n = &report[key];
+        if let (Some(free), Some(available)) = (n["free"].as_u64(), n["available"].as_u64()) {
+            assert_eq!(n["restricted"].as_u64(), Some(free - available));
+        }
+    }
     for query in [
         "查這個路徑剩餘空間和一般使用者可用空間",
         "check reserved blocks and available inodes for a path",
@@ -3183,6 +3264,10 @@ fn discover_process_locations() -> Result<()> {
 #[test]
 #[ignore = "需要本版 agenticos-monitor 與可讀的 Linux procfs 記憶體統計"]
 fn discover_process_memory() -> Result<()> {
+    let peak = discover_result("process memory breakdown peak RSS VmHWM", "process_memory",
+        json!({"pid":std::process::id().to_string()}), "\"peak_rss\"")?;
+    let report: Value = serde_json::from_str(peak["stdout"].as_str().unwrap())?;
+    assert!(report["kib"]["peak_rss"].is_u64() && report["kib"]["peak_virtual"].is_u64());
     for query in [
         "查詢程序記憶體分類：私有髒頁與 PSS",
         "memory breakdown including PSS and private dirty pages",
