@@ -220,6 +220,12 @@ test_hip_draft
 grep -q -- '--device ROCm0 .*--spec-type draft-dspark .*--batch-size 2048 --ubatch-size 512' "$TEST_LOG"
 grep -q -- '--spec-draft-n-max 3 ' "$TEST_LOG"
 expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=latency
+grep -q -- '--threads 1 --flash-attn on --cache-type-k q8_0 --cache-type-v f16 .*--spec-draft-n-max 2 ' "$TEST_LOG"
+expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=throughput
+grep -q -- '--threads 1 --flash-attn on --cache-type-k f16 --cache-type-v q8_0 .*--spec-draft-n-max 2 ' "$TEST_LOG"
+expect_sequence HIP
 test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=chat
 grep -q -- '--threads 1 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 .*--spec-draft-n-max 2 ' "$TEST_LOG"
 expect_sequence HIP

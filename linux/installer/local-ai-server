@@ -335,13 +335,21 @@ fi
 run_rocm_draft() {
     # 問答配置只套用於本次 ROCm 呼叫，回退 Vulkan 時保留原參數。
     draft_max=3
-    if [ "${AGENTICOS_ROCM_DRAFT_PROFILE:-code}" = chat ]; then
+    case "${AGENTICOS_ROCM_DRAFT_PROFILE:-code}" in
+      chat|throughput|latency)
         draft_max=2
         if [ -z "${LLAMA_ARG_CACHE_TYPE_K:-}${LLAMA_ARG_CACHE_TYPE_V:-}" ] &&
            [ "${LLAMA_ARG_FLASH_ATTN:-on}" = on ]; then
-            set -- "$@" --threads "${LLAMA_ARG_THREADS:-1}" --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0
+            # 分開設定 K、V 精度，以兼顧問答、整題等待或吞吐量。
+            key_type=q8_0 value_type=q8_0
+            case "$AGENTICOS_ROCM_DRAFT_PROFILE" in
+                latency) value_type=f16 ;;
+                throughput) key_type=f16 ;;
+            esac
+            set -- "$@" --threads "${LLAMA_ARG_THREADS:-1}" --flash-attn on --cache-type-k "$key_type" --cache-type-v "$value_type"
         fi
-    fi
+        ;;
+    esac
     run_accelerated hip HIP0 "$rocm_tool" run "$@" --device ROCm0 \
         --fit on --fit-target 1024 --n-gpu-layers auto \
         --spec-type draft-dspark --spec-draft-n-max "${LLAMA_ARG_SPEC_DRAFT_N_MAX:-$draft_max}" -md "$draft_path" -ngld 99

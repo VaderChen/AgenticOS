@@ -63,7 +63,11 @@ function resultsFor(card, metric) {
   const {gpu,model,vendor} = card;
   const rows = samples(gpu,model.replaceAll('-',' '),model===qwen?'low':'medium','tokens/秒');
   const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
-  const engine = vendor==='nvidia'?'Strata':model===qwen?'Vulkan · MTP 2':'ROCm · DSpark 2 · Q8';
+  const inkCache = {ds2combo:'Q8',ds2comboK:'K Q8 · V FP16',ds2comboV:'K FP16 · V Q8',
+                    ds2main8flashon:'Q8',ds2main4flashon:'Q4',ds2single:'FP16'};
+  const engine = vendor==='nvidia'?'Strata':model===qwen?'Vulkan · MTP 2':
+    'ROCm · DSpark 2 · '+inkCache[winner.設定];
+  if (engine.includes('undefined')) throw Error('缺少快取設定 '+winner.設定);
   return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值},
           {label:engine,decode:+winner.實測值,gain:+winner.生成速度增益百分比/100}];
 }

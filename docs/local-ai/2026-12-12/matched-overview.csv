@@ -27,6 +27,10 @@ Radeon 8060S,Inkling 2 Mini,medium,ifast-ink,ds2main8flashon,tokens/秒,32.26,43
 Radeon 8060S,Inkling 2 Mini,medium,ifast-ink,ds2combo,tokens/秒,32.26,44.22,38.18,9.596,8.845,0.43,matched-icache-summary.csv
 Radeon 8060S,Inkling 2 Mini,medium,irecheck-ink,ds2combo,tokens/秒,32.26,43.5,35.89,9.591,8.833,2.59,matched-icache-summary.csv
 Radeon 8060S,Inkling 2 Mini,medium,irecheck-ink,ds2main8flashon,tokens/秒,32.26,43.7,36.49,9.591,8.921,-0.66,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,imix-ink,ds2comboK,tokens/秒,32.34,43.32,33.95,9.569,7.587,22.65,matched-mix-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,imix-ink,ds2comboV,tokens/秒,32.34,43.89,35.7,9.569,7.697,-2.96,matched-mix-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,imrev-ink,ds2comboV,tokens/秒,32.29,45.19,39.93,9.587,7.643,-2.8,matched-mix-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,imrev-ink,ds2comboK,tokens/秒,32.29,41.72,29.19,9.587,7.887,18.41,matched-mix-summary.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,第二張,ROCm EasyCache,秒,11.261,6.6088,70.394,,,,rocm-fast.csv
 Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv
