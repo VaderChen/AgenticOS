@@ -1,5 +1,6 @@
 """把 Linux 網路描述元接到 Darwin socket，並以 rtnetlink 提供 eth0。"""
 
+import descriptor_rights as rights
 import ctypes
 import errno
 import ipaddress
@@ -9,8 +10,8 @@ import socket
 import stat
 import struct
 import time
-
-from venus import VenusSocket
+import posixpath
+from venus import VenusSocket, SOCKET as VENUS_SOCKET
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -49,6 +50,241 @@ class SocketState:
     nonblocking: bool
     receive_timeout: float = 0
     send_timeout: float = 0
+
+
+@dataclass
+class PacketBudget:
+    """同一套客體內的所有程序共用，避免大量空封包或 socketpair 累積記憶體。"""
+    used: int = 0
+    limit: int = 32 * 1024 * 1024
+    inflight: int = 0
+
+
+class PairStream(SocketState):
+    """資料由 Darwin socketpair 搬運，描述符依實際送達的位元組位置交付。"""
+
+    def __init__(self, nonblocking):
+        super().__init__(1, 1, 0, nonblocking)
+        self.references = 1
+        self.peer = None
+        self.sent = self.consumed = 0
+        self.pending = deque()
+
+    def queued_rights(self):
+        return (batch for _, _, batch in self.pending)
+
+    def release(self, guest):
+        self.references -= 1
+        if not self.references:
+            while self.pending:
+                rights.discard(guest, self.pending.popleft()[2])
+
+
+
+class SeqPacket:
+    """客體內的具連線封包。封包與傳送者身分均由同一客體排程器持有。"""
+
+    RECORD_OVERHEAD = 32
+    PYTHON_OVERHEAD = 160
+
+    def __init__(self, nonblocking, creator, budget):
+        self.budget = budget
+        self.nonblocking = nonblocking
+        self.creator = creator
+        self.peer = None
+        self.references = 1
+        self.records = deque()
+        self.used = 0
+        self.send_limit = self.receive_limit = 212992
+        self.read_closed = self.write_closed = self.passcred = False
+        self.error = 0
+
+    @staticmethod
+    def credentials(guest):
+        return (guest.getpid(), guest.getuid(), guest.getgid())
+
+    @staticmethod
+    def peer_credentials(guest, identity):
+        # 同一底層帳號跨命名空間傳遞時，收件端只看見自身對應的身分。
+        namespace, pid = identity
+        return (guest.pid_ns.translate(namespace, pid), guest.getuid(), guest.getgid())
+
+    @staticmethod
+    def changed(guest):
+        for process in guest.processes.values():
+            process.poll_generation += 1
+
+    def shutdown(self, guest, how):
+        if how not in (0, 1, 2):
+            return -22
+        if how != 1:
+            self.read_closed = self.peer.write_closed = True
+        if how != 0:
+            self.write_closed = self.peer.read_closed = True
+        self.changed(guest)
+        return 0
+
+    def queued_rights(self):
+        return (batch for _, _, batch in self.records)
+
+    def release(self, guest):
+        self.references -= 1
+        if not self.references:
+            for batch in self.queued_rights():
+                rights.discard(guest, batch)
+            if self.records:
+                self.peer.error = 104  # 對端還沒讀取先前送達的資料。
+            self.budget.used -= self.used + self.PYTHON_OVERHEAD * len(self.records)
+            self.records.clear()
+            self.used = 0
+            self.shutdown(guest, 2)
+
+    def poll(self, events):
+        result = 8 if self.error else 0
+        if self.read_closed:
+            result |= events & 0x2000  # POLLRDHUP
+            if self.write_closed:
+                result |= 16
+        if self.read_closed or self.records:
+            result |= events & (1 | 0x40)
+        if self.write_closed or self.room(self.RECORD_OVERHEAD):
+            result |= events & (4 | 0x100)
+        return result
+
+    def room(self, amount):
+        return (self.peer.used + amount <= self.send_limit
+                and len(self.peer.records) < 1024
+                and self.budget.used + amount + self.PYTHON_OVERHEAD <= self.budget.limit)
+
+    def send(self, network, fd, vectors, flags, retry, explicit_credentials=False, files=()):
+        if flags & ~(0x40 | 0x80 | 0x4000):  # DONTWAIT、EOR、NOSIGNAL
+            return -95
+        g, file = network.guest, network.guest.descriptor(fd)
+        if self.error:
+            value, self.error = self.error, 0
+            return -value
+        if self.write_closed:
+            return -32
+        size = sum(length for _, length in vectors)
+        cost = size + self.RECORD_OVERHEAD  # 空封包也須保留有界的佇列空間。
+        if cost > self.send_limit:
+            return -90
+        if not self.room(cost):
+            if self.nonblocking or flags & 0x40:
+                return -11
+            raise SocketWait(fd, file, 0, retry,
+                             condition=lambda: self.write_closed or self.error or self.room(cost))
+        if any(length and not g.mapped_with_permission(ptr, ptr + length, UC_PROT_READ)
+               for ptr, length in vectors):
+            return -14
+        identity = (g.pid_ns, g.internal_pid()) if self.passcred or self.peer.passcred or explicit_credentials else None
+        self.peer.records.append((network.read_payload(vectors), identity, rights.retain(g, self.peer, files)))
+        self.budget.used += cost + self.PYTHON_OVERHEAD
+        self.peer.used += cost
+        self.changed(g)
+        return size
+
+    def receive(self, network, fd, vectors, flags, retry, header=None, address=0, addrlen=0):
+        if flags & ~(0x02 | 0x20 | 0x40 | 0x100 | 0x40000000):  # PEEK、TRUNC、DONTWAIT、WAITALL、CMSG_CLOEXEC
+            return -95
+        g, file = network.guest, network.guest.descriptor(fd)
+        if self.error:
+            value, self.error = self.error, 0
+            return -value
+        if not self.records and not self.read_closed:
+            if self.nonblocking or flags & 0x40:
+                return -11
+            raise SocketWait(fd, file, 0, retry, condition=lambda: self.records or self.read_closed or self.error)
+        data, identity, held = self.records[0] if self.records else (b'', None, ())
+        control, cap = (g.get(header + 32, "<QQ") if header is not None else (0, 0))
+        # 在覆寫任何客體記憶體前核對輸出，避免重疊 msghdr 改變目的位址。
+        outputs = []
+        if header is not None:
+            outputs += [(header + 8, 4), (header + 40, 12)]
+            if self.passcred and identity and control and cap >= 16:
+                outputs.append((control, min(cap, 28)))
+        if address and addrlen:
+            outputs.append((addrlen, 4))
+        remaining = len(data)
+        for ptr, length in vectors:
+            take = min(length, remaining)
+            if take:
+                outputs.append((ptr, take))
+            remaining -= take
+        if any(not g.mapped_with_permission(ptr, ptr + length, UC_PROT_WRITE) for ptr, length in outputs):
+            return -14
+        taken = 0
+        for ptr, length in vectors:
+            if taken == len(data):
+                break
+            chunk = data[taken:taken + length]
+            if chunk:
+                g.uc.mem_write(ptr, chunk)
+                taken += len(chunk)
+        message_flags = (flags & 0x40000000) | (0x20 if taken < len(data) else 0)
+        if header is not None:
+            used = 0
+            if self.passcred and identity:
+                if control and cap >= 16:
+                    # cmsg_len 不含尾端對齊。Linux 允許部分資料，並以 CTRUNC 回報。
+                    included = min(cap, 28)
+                    message = struct.pack("<QiiiII", included, 1, 2, *self.peer_credentials(g, identity))
+                    g.uc.mem_write(control, message[:included])
+                    used = min(cap, 32)
+                if not control or cap < 28:
+                    message_flags |= 8
+            if held:
+                extra, truncated = rights.deliver(g, held, control + used if control else 0, cap - used,
+                                                  bool(flags & 0x40000000))
+                used += extra
+                message_flags |= truncated
+            g.put(header + 8, '<I', 0)
+            g.put(header + 40, '<Qi', used, message_flags)
+        if address and addrlen:
+            g.put(addrlen, '<I', 0)
+        if self.records and not flags & 2:
+            self.records.popleft()
+            rights.discard(g, held)
+            self.used -= len(data) + self.RECORD_OVERHEAD
+            self.budget.used -= len(data) + self.RECORD_OVERHEAD + self.PYTHON_OVERHEAD
+            self.changed(g)
+        return len(data) if flags & 0x20 else taken
+
+    def option(self, guest, level, option, ptr, size, get):
+        if level != 1:
+            return -92
+        if get:
+            capacity, = guest.get(size, '<I')
+            if option == 17:
+                value = struct.pack('<iII', *self.peer_credentials(guest, self.creator))
+            else:
+                values = {3: 5, 4: self.error, 7: self.send_limit, 8: self.receive_limit,
+                          16: int(self.passcred), 38: 0, 39: 1}
+                if option not in values:
+                    return -92
+                value = struct.pack('<i', values[option])
+            if capacity:
+                guest.uc.mem_write(ptr, value[:capacity])
+            guest.put(size, '<I', min(capacity, len(value)))
+            if option == 4:
+                self.error = 0
+            return 0
+        if option not in (7, 8, 16):
+            return -92
+        if size < 4:
+            return -22
+        value, = guest.get(ptr, '<i')
+        if option == 16:
+            self.passcred = bool(value)
+        else:
+            # Linux 以加倍後的值回報緩衝區。上限限制每個客體 IPC 通道佔用。
+            limit = min(1 << 20, max(4096, value * 2))
+            if option == 7:
+                self.send_limit = limit
+            else:
+                self.receive_limit = limit
+            self.changed(guest)
+        return 0
 
 
 class SocketWait(Exception):
@@ -259,6 +495,181 @@ class InterfaceSocket:
     pass
 
 
+@dataclass
+class UnixName:
+    raw: bytes
+    key: object
+    inode: int
+    listener: object
+    mode: int = 0o700
+
+
+class UnixStream(SocketState):
+    """名稱只存在於客體；Darwin 以匿名 socketpair 搬運資料，不連接宿主路徑。"""
+
+    def __init__(self, nonblocking, other=None):
+        super().__init__(1, 1, 0, nonblocking)
+        self.other = other
+        self.local = self.remote = self.bound = None
+        self.creator = self.credentials = None
+        self.limit = None
+        self.pending = deque()
+        self.references = 1
+
+    def release(self, guest):
+        self.references -= 1
+        if self.references:
+            return
+        if self.bound is not None:
+            self.bound.listener = None
+            if isinstance(self.bound.key, bytes):
+                guest.unix_names.pop(self.bound.key, None)
+        if self.other is not None:
+            self.other.close()
+        while self.pending:
+            self.pending.popleft()[0].close()
+            guest.unix_pending[0] -= 1
+        SeqPacket.changed(guest)
+
+    def listen(self, guest, backlog):
+        if self.bound is None or self.remote is not None:
+            return -22
+        self.creator = (guest.pid_ns, guest.internal_pid())
+        self.limit = max(1, min(backlog + 1, 256))
+        return 0
+
+    def enqueue(self, guest, fd, file, node):
+        listener = node.listener
+        if listener is None or listener.limit is None:
+            return -111
+        if self.limit is not None or listener is self:
+            return -22
+        if self.remote is not None:
+            return -106
+        # 客體各層 UID 僅映射到同一非特權帳號，不能因內層 UID 為零而跳過權限。
+        if isinstance(node.key, str) and not node.mode & 0o200:
+            return -13
+
+        def ready():
+            return (node.listener is None or self.remote is not None or
+                    (len(listener.pending) < listener.limit and guest.unix_pending[0] < 1024))
+
+        if not ready():
+            if self.nonblocking:
+                return -11
+            # 保留原本解析的節點，不在等待後重讀客體可變的位址或被重綁的路徑。
+            raise SocketWait(fd, file, 0, lambda: self.enqueue(guest, fd, file, node),
+                             host=-1, condition=ready)
+        # 佇列由空轉為非空才通知 poll。最後一筆 accept 才取走通知。
+        if not listener.pending:
+            listener.other.send(b'\1')
+        listener.pending.append((self.other, self.local or b'', (guest.pid_ns, guest.internal_pid())))
+        guest.unix_pending[0] += 1
+        self.other = None
+        self.remote, self.credentials = node.raw, listener.creator
+        SeqPacket.changed(guest)
+        return 0
+
+    def accept(self, network, fd, pointer, length, flags):
+        guest = network.guest
+        file = guest.descriptor(fd)
+        if self.limit is None or flags & ~(NONBLOCK | 0x80000):
+            return -22
+        if not self.pending:
+            if self.nonblocking:
+                return -11
+            raise SocketWait(fd, file, select.POLLIN, lambda: self.accept(network, fd, pointer, length, flags))
+        sock, peer, pid = self.pending[0]
+        unix_output(guest, pointer, length, peer)
+        state = UnixStream(bool(flags & NONBLOCK))
+        state.local, state.remote, state.credentials = self.local, peer, pid
+        result = network.register(sock, state, bool(flags & 0x80000))
+        self.pending.popleft()
+        guest.unix_pending[0] -= 1
+        if not self.pending:
+            os.read(file.host, 1)
+        SeqPacket.changed(guest)
+        return result
+
+
+def unix_name_for_path(guest, path, *, follow=True):
+    if not guest.unix_names or guest.volumes.lookup(path) or path == "/":
+        return None
+    host = guest.host_path(path) if follow else guest.host_entry(path)
+    return guest.unix_names.get(str(host.relative_to(guest.root)))
+
+
+def unix_output(guest, pointer, length, raw):
+    if pointer:
+        capacity, = guest.get(length, "<I")
+        name = b"\1\0" + (raw or b"")
+        if capacity:
+            guest.uc.mem_write(pointer, name[:capacity])
+        guest.put(length, "<I", len(name))
+
+
+def unix_start(network, fd, pointer, size, bind):
+    guest = network.guest
+    file = guest.descriptor(fd)
+    state = file.device
+    if state.remote is not None:
+        return -22 if bind else -106
+    if not 3 <= size <= 110 or guest.get(pointer, "<H") != (1,):
+        return -22
+    raw = bytes(guest.uc.mem_read(pointer + 2, size - 2))
+    if raw[0] == 0:
+        key = raw  # 抽象名稱中間的 NUL 也屬於名稱。
+    else:
+        if guest.sealed_root:
+            return -13
+        raw = raw.split(b"\0", 1)[0] + b"\0"
+        path = "/" + posixpath.normpath(posixpath.join(guest.working_directory, os.fsdecode(raw[:-1]))).lstrip("/")
+        if path == VENUS_SOCKET and guest.mesa.library:
+            if bind:
+                return -98
+            if state.bound is not None:
+                return -22
+            venus = VenusSocket()
+            venus.connect(guest.mesa, VENUS_SOCKET)
+            # dup、fork 保留同一條圖形服務連線，清掉原本的匿名端點。
+            for process in guest.processes.values():
+                for table in process.descriptor_tables():
+                    for alias in table.values():
+                        if alias.device is state:
+                            os.close(alias.host)
+                            alias.host, alias.device, alias.path = -1, venus, "venus-socket"
+                            state.release(guest)
+            return 0
+        if guest.volumes.lookup(path):
+            return -13
+        if path == "/":
+            return -98 if bind else -111
+        host = guest.host_entry(path) if bind else guest.host_path(path)
+        key = str(host.relative_to(guest.root))
+    node = guest.unix_names.get(key)
+    if bind:
+        if state.bound is not None:
+            return -22
+        if node is not None:
+            return -98
+        if isinstance(key, str):
+            if os.path.lexists(host):
+                return -98
+            if not host.parent.is_dir():
+                return -2
+            if not os.access(host.parent, os.W_OK | os.X_OK):
+                return -13
+        if len(guest.unix_names) >= 2048:
+            return -28
+        state.bound = UnixName(raw, key, file.proc_inode, state)
+        state.local = raw
+        guest.unix_names[key] = state.bound
+        return 0
+    if node is None:
+        return -111 if isinstance(key, bytes) or os.path.lexists(host) else -2
+    return state.enqueue(guest, fd, file, node)
+
+
 class LinuxNetwork:
     def __init__(self, guest, file_type):
         self.guest = guest
@@ -367,9 +778,15 @@ class LinuxNetwork:
             self.next_port += 1
             return self.guest.new_fd(self.file_type("netlink-route", -1, device=RouteSocket(self.next_port),
                                                     cloexec=cloexec))
-        if family == 1 and kind == 1 and protocol == 0 and self.guest.mesa.library:
-            endpoint = VenusSocket()
-            return self.guest.new_fd(self.file_type("venus-socket", -1, device=endpoint, cloexec=cloexec))
+        if family == 1 and kind == 1 and protocol == 0:
+            client, server = socket.socketpair()
+            server.setblocking(False)
+            with client:
+                try:
+                    return self.register(client, UnixStream(bool(flags & NONBLOCK), server), cloexec)
+                except BaseException:
+                    server.close()
+                    raise
         if family == 1 and kind == 2 and protocol == 0:
             return self.guest.new_fd(self.file_type("interface-query", -1, device=InterfaceSocket(), cloexec=cloexec))
         if family not in FAMILIES:
@@ -385,6 +802,24 @@ class LinuxNetwork:
         fd = self.guest.new_fd(self.file_type("network-socket", sock.fileno(), device=state, cloexec=cloexec))
         sock.detach()
         return fd
+
+    def seqpair(self, flags, output):
+        g = self.guest
+        if len(g.files) > 1022:
+            return -24
+        creator = (g.pid_ns, g.internal_pid())
+        pair = [SeqPacket(bool(flags & NONBLOCK), creator, g.seqpacket_budget) for _ in range(2)]
+        pair[0].peer, pair[1].peer = pair[1], pair[0]
+        fds = []
+        try:
+            for end in pair:
+                fds.append(g.new_fd(self.file_type("unix-seqpacket", -1, device=end, cloexec=bool(flags & 0x80000))))
+            g.put(output, "<ii", *fds)
+        except BaseException:
+            for fd in fds:
+                g.close(fd)
+            raise
+        return 0
 
     def socket_file(self, fd):
         file = self.guest.descriptor(fd)
@@ -411,6 +846,8 @@ class LinuxNetwork:
     def write_address(self, pointer, length, family, address):
         if not pointer:
             return
+        if family == 1:
+            return unix_output(self.guest, pointer, length, b"")
         if family == 16:
             packed = struct.pack("<HHII", 16, 0, *address)
         else:
@@ -428,6 +865,8 @@ class LinuxNetwork:
 
     def bind(self, fd, pointer, length, *_):
         file = self.guest.descriptor(fd)
+        if isinstance(file.device, UnixStream):
+            return unix_start(self, fd, pointer, length, True)
         if isinstance(file.device, RouteSocket):
             if length != 12 or self.guest.get(pointer, "<H")[0] != 16:
                 return -22
@@ -442,6 +881,8 @@ class LinuxNetwork:
 
     def connect(self, fd, pointer, length, *_):
         endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, UnixStream):
+            return unix_start(self, fd, pointer, length, False)
         if isinstance(endpoint, VenusSocket):
             if not 3 <= length <= 110 or self.guest.get(pointer, "<H") != (1,):
                 return -22
@@ -458,6 +899,9 @@ class LinuxNetwork:
         return -linux_errno(error)
 
     def listen(self, fd, backlog, *_):
+        state = self.socket_file(fd).device
+        if isinstance(state, UnixStream):
+            return state.listen(self.guest, backlog)
         with host_socket(self.socket_file(fd)) as sock:
             sock.listen(min(backlog, socket.SOMAXCONN))
         return 0
@@ -466,6 +910,9 @@ class LinuxNetwork:
         return self.accept4(fd, pointer, length, 0)
 
     def accept4(self, fd, pointer, length, flags, *_):
+        state = self.socket_file(fd).device
+        if isinstance(state, UnixStream):
+            return state.accept(self, fd, pointer, length, flags)
         file = self.socket_file(fd)
         if flags & ~(NONBLOCK | 0x80000):
             return -22
@@ -484,6 +931,18 @@ class LinuxNetwork:
 
     def name(self, fd, pointer, length, peer=False):
         file = self.guest.descriptor(fd)
+        if isinstance(file.device, UnixStream):
+            state = file.device
+            if peer and state.remote is None:
+                return -107
+            unix_output(self.guest, pointer, length, state.remote if peer else state.local)
+            return 0
+        if isinstance(file.device, SeqPacket):
+            count, = self.guest.get(length, "<I")
+            if count:
+                self.guest.uc.mem_write(pointer, b"\x01\x00"[:count])
+            self.guest.put(length, "<I", 2)
+            return 0
         if isinstance(file.device, RouteSocket) and not peer:
             self.write_address(pointer, length, 16, (file.device.port, file.device.groups))
         else:
@@ -492,6 +951,21 @@ class LinuxNetwork:
         return 0
 
     def options(self, fd, level, option, pointer, size, get):
+        endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, UnixStream) and get and level == 1 and option in (17, 30, 38, 39):
+            if option == 17:
+                identity = (SeqPacket.peer_credentials(self.guest, endpoint.credentials)
+                            if endpoint.credentials is not None else (0, 0xffffffff, 0xffffffff))
+                value = struct.pack("<iII", *identity)
+            else:
+                value = struct.pack("<i", {30: int(endpoint.limit is not None), 38: 0, 39: 1}[option])
+            capacity, = self.guest.get(size, "<I")
+            if capacity:
+                self.guest.uc.mem_write(pointer, value[:capacity])
+            self.guest.put(size, "<I", min(len(value), capacity))
+            return 0
+        if isinstance(endpoint, SeqPacket):
+            return endpoint.option(self.guest, level, option, pointer, size, get)
         file = self.socket_file(fd)
         # AArch64 Linux 的新舊 timeval 都是兩個 64 位元欄位。
         if level == 1 and option in (20, 21, 66, 67):
@@ -514,25 +988,35 @@ class LinuxNetwork:
                        7: "SO_SNDBUF", 8: "SO_RCVBUF", 9: "SO_KEEPALIVE", 15: "SO_REUSEPORT"},
                    0: {2: "IP_TTL"}, 6: {1: "TCP_NODELAY"}, 41: {26: "IPV6_V6ONLY"}}
         name = options.get(level, {}).get(option, "")
-        if not name or not hasattr(socket, name):
+        code = getattr(socket, name, None)
+        # Linux 的 TCP_KEEPIDLE 在 Darwin 叫 TCP_KEEPALIVE，兩者皆以秒為單位。
+        if level == 6 and option in (4, 5, 6):
+            code = {4: getattr(socket, "TCP_KEEPALIVE", 0x10),
+                    5: getattr(socket, "TCP_KEEPINTVL", 0x101),
+                    6: getattr(socket, "TCP_KEEPCNT", 0x102)}[option]
+        if code is None:
             return -92
         host_level = {1: socket.SOL_SOCKET, 0: socket.IPPROTO_IP, 6: socket.IPPROTO_TCP, 41: socket.IPPROTO_IPV6}[level]
         with host_socket(file) as sock:
             if get:
                 length, = self.guest.get(size, "<I")
-                value = sock.getsockopt(host_level, getattr(socket, name))
+                value = sock.getsockopt(host_level, code)
                 packed = struct.pack("<i", linux_errno(value) if option == 4 and level == 1 else value)
                 self.guest.uc.mem_write(pointer, packed[:length])
                 self.guest.put(size, "<I", min(4, length))
             elif size >= 4:
                 value, = self.guest.get(pointer, "<i")
-                sock.setsockopt(host_level, getattr(socket, name), value)
+                sock.setsockopt(host_level, code, value)
             else:
                 return -22
         return 0
 
     def shutdown(self, fd, how, *_):
         endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, UnixStream) and endpoint.remote is None:
+            return -107
+        if isinstance(endpoint, SeqPacket):
+            return endpoint.shutdown(self.guest, how)
         if isinstance(endpoint, VenusSocket) and how == 2:
             endpoint.close()
             return 0
@@ -586,17 +1070,43 @@ class LinuxNetwork:
         return name, vectors
 
     def sendmsg(self, fd, pointer, flags, *_):
-        name, vectors = self.vectors(pointer)
+        endpoint = self.guest.descriptor(fd).device
+        files = ()
+        if isinstance(endpoint, (SeqPacket, PairStream)):
+            control, length = self.guest.get(pointer + 32, "<QQ")
+            credentials = endpoint.credentials(self.guest) if isinstance(endpoint, SeqPacket) else None
+            parsed = rights.parse_control(self.guest, control, length, credentials)
+            if isinstance(parsed, int):
+                return parsed
+            files, explicit = parsed
+            name, vectors = self.vectors(pointer, receiving=True)
+            if isinstance(endpoint, SeqPacket):
+                return endpoint.send(self, fd, vectors, flags, lambda: self.sendmsg(fd, pointer, flags),
+                                     explicit_credentials=explicit, files=files)
+        else:
+            name, vectors = self.vectors(pointer)
         size, = self.guest.get(pointer + 8, "<I")
-        return self.send_buffers(fd, vectors, flags, name, size, self.sendmsg, (fd, pointer, flags))
+        return self.send_buffers(fd, vectors, flags, name, size, self.sendmsg, (fd, pointer, flags), files)
 
     def recvmsg(self, fd, pointer, flags, *_):
         endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, SeqPacket):
+            _, vectors = self.vectors(pointer, receiving=True)
+            return endpoint.receive(self, fd, vectors, flags, lambda: self.recvmsg(fd, pointer, flags), header=pointer)
         if isinstance(endpoint, VenusSocket):
             return endpoint.receive_handle(self.guest, pointer, self.file_type)
         # recvmsg 的控制區是可用容量，即使發送端沒有附描述符也可以提供。
         # 通用 socket 的宿主描述符不屬於客體描述符表；接收時關閉並回報 MSG_CTRUNC。
         cloexec = flags & 0x40000000  # Linux MSG_CMSG_CLOEXEC
+        ancillary = [0, 0, 0, bool(cloexec)]
+        if isinstance(endpoint, PairStream) and endpoint.pending:
+            ancillary[:2] = self.guest.get(pointer + 32, "<QQ")
+            ptr, cap = ancillary[:2]
+            needed = min(cap, 16 + 4 * len(endpoint.pending[0][2]))
+            if ptr and needed and not self.guest.mapped_with_permission(ptr, ptr + needed, UC_PROT_WRITE):
+                return -14
+            if not self.guest.mapped_with_permission(pointer, pointer + 52, UC_PROT_WRITE):
+                return -14
         name, vectors = self.vectors(pointer, receiving=True)
         file = self.guest.descriptor(fd)
         try:
@@ -612,7 +1122,7 @@ class LinuxNetwork:
                 # 若輸出與 msghdr 重疊，沿用先寫回標頭、再寫入資料的順序。
                 direct = not name and all(buffer + count <= pointer or buffer >= pointer + 56
                                           for buffer, count in vectors)
-                received, data, sender, message_flags = self.receive_buffers(fd, vectors, flags & ~cloexec, direct)
+                received, data, sender, message_flags = self.receive_buffers(fd, vectors, flags & ~cloexec, direct, ancillary)
                 returned_size = received
         except SocketWait:
             raise SocketWait(fd, file, select.POLLIN, lambda: self.recvmsg(fd, pointer, flags))
@@ -620,7 +1130,7 @@ class LinuxNetwork:
             self.write_address(name, pointer + 8, file.device.family, sender)
         elif not name:
             self.guest.put(pointer + 8, "<I", 0)
-        self.guest.put(pointer + 40, "<Qi", 0, message_flags | cloexec)
+        self.guest.put(pointer + 40, "<Qi", ancillary[2], message_flags | cloexec)
         if data is not None:
             offset = 0
             for buffer, count in vectors:
@@ -639,10 +1149,17 @@ class LinuxNetwork:
     def read_payload(self, vectors):
         return b"".join(self.guest.uc.mem_read(buffer, count) for buffer, count in vectors)
 
-    def send_buffers(self, fd, vectors, flags, address, length, resume, arguments):
+    def send_buffers(self, fd, vectors, flags, address, length, resume, arguments, files=()):
         file = self.guest.descriptor(fd)
+        if isinstance(file.device, SeqPacket):
+            return file.device.send(self, fd, vectors, flags, lambda:resume(*arguments))
         if isinstance(file.device, RouteSocket):
             return self.route_request(file.device, self.read_payload(vectors))
+        if isinstance(file.device, UnixStream):
+            if file.device.remote is None:
+                return -107
+            if address:
+                return -106
         if not isinstance(file.device, SocketState):
             raise OSError(errno.ENOTSOCK, "socket")
         if flags & ~(0x40 | 0x4000):  # MSG_DONTWAIT | MSG_NOSIGNAL
@@ -650,19 +1167,37 @@ class LinuxNetwork:
         size = sum(count for _, count in vectors)
         if len(vectors) > 1 and not hasattr(socket.socket, "sendmsg"):
             size = 0
+        stream = file.device if isinstance(file.device, PairStream) else None
+        if stream and address:
+            return -106
+        held = rights.retain(self.guest, stream.peer, files) if files else ()
         try:
             with borrow_guest_buffers(self.guest.uc, vectors, size, UC_PROT_READ) as views, host_socket(file) as sock:
                 if views is not None and len(views) > 1:
-                    return sock.sendmsg(views, (), 0, self.address(address, length)) if address else sock.sendmsg(views)
-                data = views[0] if views else self.read_payload(vectors)
-                return sock.sendto(data, self.address(address, length)) if address else sock.send(data)
+                    sent = sock.sendmsg(views, (), 0, self.address(address, length)) if address else sock.sendmsg(views)
+                else:
+                    data = views[0] if views else self.read_payload(vectors)
+                    sent = sock.sendto(data, self.address(address, length)) if address else sock.send(data)
+            if stream and sent:
+                if held:
+                    stream.peer.pending.append((stream.sent, stream.sent + sent, held))
+                    held = ()
+                stream.sent += sent
+            return sent
         except BlockingIOError:
             if file.device.nonblocking or flags & 0x40:
                 raise
             raise SocketWait(fd, file, select.POLLOUT, lambda: resume(*arguments))
+        finally:
+            if held:
+                rights.discard(self.guest, held)
 
     def receive(self, fd, pointer, count, flags=0, address=0, length=0):
         file = self.guest.descriptor(fd)
+        if isinstance(file.device, SeqPacket):
+            return file.device.receive(self, fd, [(pointer, count)], flags,
+                                       lambda: self.receive(fd, pointer, count, flags, address, length),
+                                       address=address, addrlen=length)
         if isinstance(file.device, RouteSocket):
             data = self.route_packet(file.device, flags)
             if data is None:
@@ -682,16 +1217,24 @@ class LinuxNetwork:
             self.guest.uc.mem_write(pointer, data)
         return received
 
-    def receive_buffers(self, fd, vectors, flags, direct):
+    def receive_buffers(self, fd, vectors, flags, direct, ancillary=None):
         file = self.socket_file(fd)
+        if isinstance(file.device, UnixStream) and file.device.remote is None:
+            raise OSError(errno.ENOTCONN, "socket")
         if flags & ~(2 | 0x40):  # MSG_PEEK | MSG_DONTWAIT
             raise OSError(errno.ENOTSUP, "socket message flags")
         size = sum(count for _, count in vectors)
+        stream = file.device if isinstance(file.device, PairStream) else None
+        if stream and stream.pending:
+            start, end, held = stream.pending[0]
+            # 最多取到本批資料末端，避免一次讀取跨過兩批控制訊息。
+            size = min(size, end - stream.consumed)
+            direct = False
         limit = size if direct and hasattr(socket.socket, "recvmsg_into") else 0
         host_flags = socket.MSG_PEEK if flags & 2 else 0
         # Darwin 即使控制區為空也可能配置 SCM_RIGHTS 描述符。接住本機 socket
         # 的控制訊息才能釋放它們；IP socket 沿用原本的資料路徑。
-        control_size = 65536 if file.device.family == 1 else 0
+        control_size = 65536 if file.device.family == 1 and not isinstance(file.device, UnixStream) else 0
         try:
             with borrow_guest_buffers(self.guest.uc, vectors, limit, UC_PROT_WRITE) as views, host_socket(file) as sock:
                 if views:
@@ -707,6 +1250,18 @@ class LinuxNetwork:
             message_flags = 0x20 if returned & socket.MSG_TRUNC else 0
             if controls or returned & socket.MSG_CTRUNC:
                 message_flags |= 0x08
+            if stream and received:
+                position = stream.consumed + received
+                if stream.pending and position > start:
+                    if ancillary is not None:
+                        ptr, cap, _, cloexec = ancillary
+                        ancillary[2], truncated = rights.deliver(self.guest, held, ptr, cap, cloexec)
+                        message_flags |= truncated
+                    if not flags & 2:
+                        stream.pending.popleft()
+                        rights.discard(self.guest, held)
+                if not flags & 2:
+                    stream.consumed = position
             return received, data, sender, message_flags
         except BlockingIOError:
             if file.device.nonblocking or flags & 0x40:

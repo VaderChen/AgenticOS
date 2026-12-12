@@ -292,6 +292,72 @@ uc_err uc_aos_layer_color_row_install(uc_engine *uc, uc_hook *hook, uint64_t ent
     return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_layer_color_row_hook, op, entry, entry);
 }
 
+/* 桌面色值與圖層索引共用一列。核對完整迴圈並預讀索引，整列能安全處理才寫入。
+ * 留最後一個像素給客體，讓它自己決定退出位置、旗標及暫存器。 */
+static void aos_mixed_layer_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
+{
+    struct aos_glyph_row *op = opaque;
+    uint64_t *r = aos_aarch64_xregs(uc->cpu->env_ptr);
+    if (r[8] || !aos_direct_memory(uc) || r[22] > UINT64_MAX - 8 || r[24] > UINT64_MAX - 40) return;
+    const uint8_t *code = aos_bulk_ram(uc, address, op->length, UC_PROT_EXEC);
+    const uint8_t *width = aos_bulk_ram(uc, r[22] + 8, 4, UC_PROT_READ);
+    const uint8_t *fields = aos_bulk_ram(uc, r[24] + 40, 5, UC_PROT_READ);
+    if (!code || !width || !fields || memcmp(code, op->code, op->length)) return;
+    uint32_t count, limit;
+    memcpy(&count, width, 4);
+    memcpy(&limit, fields, 4);
+    if (count < 16 || count > AOS_MAX_ROW_PIXELS || limit > GFX_LAYER_INDEX_COUNT) return;
+    const size_t bytes = count * sizeof(uint32_t);
+    const uint8_t *row = aos_bulk_ram(uc, r[9], bytes, UC_PROT_READ);
+    uint8_t *out = aos_bulk_ram(uc, r[19], bytes, UC_PROT_WRITE);
+    if (!row || !out || aos_glyph_overlap(out, bytes, row, bytes) ||
+        aos_glyph_overlap(out, bytes, width, 4) || aos_glyph_overlap(out, bytes, fields, 5) ||
+        aos_glyph_overlap(out, bytes, code, op->length)) return;
+
+    uint32_t pixels[AOS_MAX_ROW_PIXELS];
+    const uint32_t bias = (uint32_t)r[15];
+    uint32_t low = UINT32_MAX, high = 0;
+    memcpy(pixels, row, bytes);
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t index = pixels[i] + bias;
+        if (index >= limit) continue;
+        if (index < low) low = index;
+        if (index > high) high = index;
+    }
+    if (low <= high) {
+        if (r[27] > UINT64_MAX - ((uint64_t)high * 4 + 3)) return;
+        size_t extent = ((size_t)high - low + 1) * 4;
+        const uint8_t *colors = aos_bulk_ram(uc, r[27] + (uint64_t)low * 4, extent, UC_PROT_READ);
+        if (!colors || aos_glyph_overlap(out, bytes, colors, extent)) return;
+        bool rgba = fields[4] & 1;
+        for (unsigned i = 0; i + 1 < count; ++i) {
+            uint32_t index = pixels[i] + bias, value;
+            if (index >= limit) continue;
+            memcpy(&value, colors + (index - low) * 4, 4);
+            pixels[i] = rgba ? __builtin_bswap32(value) >> 8 : value & 0xffffffu;
+        }
+    }
+    memcpy(out, pixels, bytes - 4);
+    r[8] = count - 1;
+    op->calls++;
+    op->bytes += bytes - 4;
+    uc_reg_write(uc, UC_ARM64_REG_PC, &op->resume);
+}
+
+UNICORN_EXPORT
+uc_err uc_aos_mixed_layer_install(uc_engine *uc, uc_hook *hook, uint64_t entry, struct aos_glyph_row *op)
+{
+    const uint32_t loop[] = {
+        0x14000006, 0xb8287a6a, 0x91000508, 0xb9400aca, 0xeb0a011f, 0x54fffa22,
+        0xb868792a, 0xb9402b0c, 0x0b0f014b, 0x6b0c017f, 0x54fffee2, 0xb86b5b6a,
+        0x3940b30c, 0x5ac0094b, 0x12005d4a, 0x7200019f, 0x53087d6b, 0x1a8b014a, 0x17ffffef,
+    };
+    if (uc->arch != UC_ARCH_ARM64 || !op || !op->code || op->length != sizeof loop ||
+        entry % 4 || entry != op->start || op->resume - entry != 24 ||
+        memcmp(loop, op->code, sizeof loop)) return UC_ERR_ARG;
+    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_mixed_layer_hook, op, entry, entry);
+}
+
 /* 逐四像素縮放接近平移比例的 RGB 影像。與客體共用已裁切的取樣位置。 */
 typedef uint32_t AOSScalePixels __attribute__((vector_size(16)));
 

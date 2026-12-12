@@ -1,0 +1,53 @@
+--- a/qemu/target/arm/helper-a64.c
++++ b/qemu/target/arm/helper-a64.c
+@@ -126,13 +126,50 @@
+     return float_rel_to_flags(float16_compare(x, y, fp_status));
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__) && defined(CONFIG_TCG_INTERPRETER)
++static inline bool vfp_host_comparable(uint32_t bits)
++{
++    uint32_t magnitude = bits & UINT32_C(0x7fffffff);
++    return !magnitude || magnitude - UINT32_C(0x00800000) <= UINT32_C(0x7f000000);
++}
++
++static inline bool vfp_host_compare_f32(float32 x, float32 y, uint64_t *flags)
++{
++    uint32_t xbits = float32_val(x), ybits = float32_val(y);
++    float a, b;
++
++    /* 正常值、零與無限值的比較會直接產生 NZCV。非正規值與 NaN
++     * 需沿用客體對例外旗標和輸入歸零的規則。 */
++    if (!vfp_host_comparable(xbits) || !vfp_host_comparable(ybits)) {
++        return false;
++    }
++    memcpy(&a, &xbits, sizeof a);
++    memcpy(&b, &ybits, sizeof b);
++    __asm__ volatile("fcmp %s1, %s2\n\tmrs %0, nzcv"
++                     : "=r"(*flags) : "w"(a), "w"(b) : "cc");
++    return true;
++}
++#endif
++
+ uint64_t HELPER(vfp_cmps_a64)(float32 x, float32 y, void *fp_status)
+ {
++#if defined(__APPLE__) && defined(__aarch64__) && defined(CONFIG_TCG_INTERPRETER)
++    uint64_t flags;
++    if (vfp_host_compare_f32(x, y, &flags)) {
++        return flags;
++    }
++#endif
+     return float_rel_to_flags(float32_compare_quiet(x, y, fp_status));
+ }
+ 
+ uint64_t HELPER(vfp_cmpes_a64)(float32 x, float32 y, void *fp_status)
+ {
++#if defined(__APPLE__) && defined(__aarch64__) && defined(CONFIG_TCG_INTERPRETER)
++    uint64_t flags;
++    if (vfp_host_compare_f32(x, y, &flags)) {
++        return flags;
++    }
++#endif
+     return float_rel_to_flags(float32_compare(x, y, fp_status));
+ }
+ 

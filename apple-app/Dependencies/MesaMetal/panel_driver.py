@@ -20,6 +20,43 @@ DEBIAN_MESA_URL = "pool/main/m/mesa/mesa_25.0.7-2+deb13u1.debian.tar.xz"
 DEBIAN_MESA_SHA256 = "7ea51db6f4c6a39d28269975b7f652e37333a283819557c5901cbd3eccee446a"
 DRM_URL = "pool/main/libd/libdrm/libdrm-dev_2.4.124-2_arm64.deb"
 DRM_SHA256 = "7871c74757d8d000c900dbbdb0e81a2665893fcab1704b6019953529bb4c0f4a"
+# Venus 同時提供桌面面板及 X11 視窗介面，標頭版本與執行階段套件一致。
+X11_HEADERS = (
+    ("pool/main/libx/libx11/libx11-dev_1.8.12-1_arm64.deb",
+     "147ce590c806ed92d26fa8eaf74f2021043afcb2a828bfc72c4bca2d15df4131"),
+    ("pool/main/libx/libx11/libx11-xcb-dev_1.8.12-1_arm64.deb",
+     "ae9d34e7847144e395047478a7397ab7725172c8fd271a125cb08d59b61ee7c6"),
+    ("pool/main/libx/libxau/libxau-dev_1.0.11-1_arm64.deb",
+     "23888468fec6be4391ea25e2029dfa977582e3923c3d7c9e4296ca622a78995e"),
+    ("pool/main/libx/libxcb/libxcb-dri2-0-dev_1.17.0-2+b1_arm64.deb",
+     "c9981764bf535c553512c78832cbae8bfb4253450d7d4d440474c1123280197b"),
+    ("pool/main/libx/libxcb/libxcb-dri3-dev_1.17.0-2+b1_arm64.deb",
+     "82757f3c302554195e68ba6d0ec637b6990d2e7e9fa814958d8f7587692e09d8"),
+    ("pool/main/libx/libxcb/libxcb-present-dev_1.17.0-2+b1_arm64.deb",
+     "fcff4f06b53014f5634f6494684d010b59734a43104f04ffeff31764638367d3"),
+    ("pool/main/libx/libxcb/libxcb-randr0-dev_1.17.0-2+b1_arm64.deb",
+     "7917e26c770740c1d867aff58c8871664e6967e5f6a3b8bd6dafbc4470ed12a8"),
+    ("pool/main/libx/libxcb/libxcb-render0-dev_1.17.0-2+b1_arm64.deb",
+     "6b6851e5ab3faea76e00aadba44735b3130c2aeed832048561f504e3f0742255"),
+    ("pool/main/libx/libxcb/libxcb-shape0-dev_1.17.0-2+b1_arm64.deb",
+     "4674f29c965bda147c3ced4f58a82245f19294c036402c2313b764bdd99c8179"),
+    ("pool/main/libx/libxcb/libxcb-shm0-dev_1.17.0-2+b1_arm64.deb",
+     "dd6a8c531714063b0f9ec5c231d3dd9d4f7444f9e4ad6124abc56291ee4493d8"),
+    ("pool/main/libx/libxcb/libxcb-sync-dev_1.17.0-2+b1_arm64.deb",
+     "1bb0a6f71f329ed31ecaf76d4eacd603185a151b5e92597faaabbb3104572168"),
+    ("pool/main/libx/libxcb/libxcb-xfixes0-dev_1.17.0-2+b1_arm64.deb",
+     "f243e452de25088b159b96970a8501d0cffd016dacaf59bce49957575317196c"),
+    ("pool/main/libx/libxcb/libxcb1-dev_1.17.0-2+b1_arm64.deb",
+     "0a9a765046310884153ccf124c9dde25766274d6ce3edb1cb908a156d9613488"),
+    ("pool/main/libx/libxdmcp/libxdmcp-dev_1.1.5-1_arm64.deb",
+     "77962fd08ba0f4aca39060b9e19a4cfb726f678a45c9ba6cf33079a006bcad1e"),
+    ("pool/main/libx/libxshmfence/libxshmfence-dev_1.3.3-1_arm64.deb",
+     "a341b9c9b2f2ec0d6fcca9ed634b47e5bc2e8ff46a48b7576a3add4d8aa1e0df"),
+    ("pool/main/x/xorgproto/x11proto-dev_2024.1-1_all.deb",
+     "6a6764500eb8171d3cd6d793c09902974f8ea87bd20c68d9eac5f1eeaf3fc407"),
+    ("pool/main/x/xtrans/xtrans-dev_1.4.0-1_all.deb",
+     "9ce1af9464faee0c679348dd11cdf63934c12e734a64e0903692b0cb5af38e06"),
+)
 ZINK_HEADERS = (
     ("pool/main/libg/libglvnd/libglvnd-core-dev_1.7.0-1+b2_arm64.deb",
      "68452567d4c72c538b53b0092a1bd955dd4c5e6949b883e3024b3e65dbe88553"),
@@ -58,6 +95,9 @@ def build(kit, libraries, *, zink=False):
     dependencies = ["libdrm.so.2"]
     if zink:
         dependencies.append("libzstd.so.1")
+    else:
+        dependencies += ["libX11-xcb.so.1", "libX11.so.6", "libxcb.so.1", "libxshmfence.so.1", "libxcb-sync.so.1"] + [
+            f"libxcb-{lib}.so.0" for lib in ("randr", "shm", "dri3", "present", "xfixes")]
     for name in dependencies:
         key.update((libraries / name).read_bytes())
     work = cache / key.hexdigest()
@@ -94,13 +134,17 @@ def build(kit, libraries, *, zink=False):
 
     sysroot = work / "sysroot"
     sysroot.mkdir(exist_ok=True)
-    for url, expected in [(DRM_URL, DRM_SHA256), *(ZINK_HEADERS if zink else ())]:
+    for url, expected in [(DRM_URL, DRM_SHA256), *(ZINK_HEADERS if zink else X11_HEADERS)]:
         package = verified_download(cache, url, expected)
         data = subprocess.check_output(["ar", "p", package, "data.tar.xz"])
         subprocess.run(["bsdtar", "-xf", "-", "-C", sysroot], input=data, check=True)
     libdir = sysroot / "usr/lib/aarch64-linux-gnu"
     for name in dependencies:
         shutil.copyfile(libraries / name, libdir / name)
+        if not zink and name != "libdrm.so.2":
+            link = libdir / (name.split(".so.")[0] + ".so")
+            link.unlink(missing_ok=True)
+            link.symlink_to(name)
     if zink:
         # 開發套件的連結指向完整版本檔名，執行階段套件則以 SONAME 儲存。
         (libdir / "libzstd.so").unlink(missing_ok=True)
@@ -131,7 +175,7 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 sys_root = {str(sysroot)!r}
-pkg_config_libdir = [{str(sysroot / 'usr/lib/aarch64-linux-gnu/pkgconfig')!r}]
+pkg_config_libdir = [{str(sysroot / 'usr/lib/aarch64-linux-gnu/pkgconfig')!r}, {str(sysroot / 'usr/share/pkgconfig')!r}]
 """)
     environment = dict(os.environ, PATH=str(venv / "bin") + os.pathsep + os.environ["PATH"])
     intermediate = work / "build"
@@ -148,7 +192,7 @@ pkg_config_libdir = [{str(sysroot / 'usr/lib/aarch64-linux-gnu/pkgconfig')!r}]
     if not (intermediate / "build.ninja").is_file():
         subprocess.run([venv / "bin/meson", "setup", intermediate, source, "--cross-file", cross_file,
                         "--buildtype=release", "--wrap-mode=nofallback", "--prefix=/usr", "--libdir=lib",
-                        "-Dplatforms=[]", "-Dglx=disabled", "-Dllvm=disabled", "-Dvalgrind=disabled",
+                        "-Dplatforms=[]" if zink else "-Dplatforms=x11", "-Dxlib-lease=disabled", "-Dglx=disabled", "-Dllvm=disabled", "-Dvalgrind=disabled",
                         "-Dlibunwind=disabled", "-Dzlib=disabled", "-Dxmlconfig=disabled",
                         "-Dbuild-tests=false", "-Dvideo-codecs=[]", *options], env=environment, check=True)
     ninja = ["ninja", "-C", intermediate, "-j", str(min(10, os.cpu_count() or 1))]

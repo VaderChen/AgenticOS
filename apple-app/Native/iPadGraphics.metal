@@ -13,7 +13,7 @@ struct Frame {
 struct GraphicsConstants {
     Frame frame;
     uint4 tile, grid, core;
-    uint inputWords, pass, outputWord;
+    uint inputWords, pass, outputWord, outputStride;
 };
 
 static uint3 channels(uint value) {
@@ -118,7 +118,9 @@ static int glassCoordinate(int pixel, int span, bool refract) {
 }
 
 static uint3 glassMix(uint3 first, uint3 second, uint weight) {
-    return (first * (255u - weight) + second * weight + 127u) / 255u;
+    ushort w = ushort(weight);
+    ushort3 sum = ushort3(first) * (ushort(255) - w) + ushort3(second) * w + ushort(127);
+    return uint3((sum + (sum >> 8u) + ushort(1)) >> 8u);
 }
 
 static void composeGlass(device const uint *input, device uint *output,
@@ -198,13 +200,54 @@ kernel void compose_agenticos_video_blend(device const uint *input [[buffer(0)]]
     effects[args.grid.w + index] = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
 }
 
+// 每組放大 16 × 16 個面板像素。來源步幅至多 0.9，含雙線性濾波的
+// 右、下鄰點也能放進 16 × 16。先解析桌布、玻璃與狀態列，再共用結果。
+kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
+                                    constant GraphicsConstants &args [[buffer(1)]],
+                                    device uint *out [[buffer(2)]],
+                                    device const uint *video [[buffer(3)]],
+                                    device const uint *effects [[buffer(4)]],
+                                    uint2 local [[thread_position_in_grid]],
+                                    uint2 lane [[thread_position_in_threadgroup]]) {
+    constant Frame &f = args.frame;
+    uint2 position = local + uint2(f.x, f.y);
+    float2 scale = float2(f.sw, f.sh) / float2(f.dw, f.dh);
+    uint2 limit = uint2(f.sw, f.sh) - 1u;
+    float2 first = (float2(position - lane) + 0.5f) * scale - 0.5f;
+    uint2 origin = uint2(clamp(first, float2(0.0f), float2(limit)));
+    threadgroup uchar4 colors[16][16];
+    // 放大倍率較高時，略過這一組不會使用的來源列、欄。
+    float2 last = (float2(position - lane) + 15.5f) * scale - 0.5f;
+    uint2 extent = min(uint2(16), uint2(clamp(last, float2(0.0f), float2(limit))) - origin + 2u);
+    if (all(lane < extent)) {
+        uint2 sampleAt = min(origin + lane, limit);
+        colors[lane.y][lane.x] = uchar4(uchar3(desktop(shared, sampleAt, args, video, effects)), 0);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (any(local >= uint2(f.w, f.h))) return;
+
+    float2 exact = clamp((float2(position) + 0.5f) * scale - 0.5f, float2(0.0f), float2(limit));
+    // 座標落在整數邊界時，限制索引和權重，讓四個鄰點都在已寫入的範圍內。
+    uint2 top = clamp(uint2(exact), origin, origin + extent - 2u);
+    uint2 at = top - origin;
+    float2 weight = saturate(exact - float2(top));
+    float3 upper = mix(float3(colors[at.y][at.x].xyz), float3(colors[at.y][at.x+1u].xyz), weight.x);
+    float3 lower = mix(float3(colors[at.y+1u][at.x].xyz), float3(colors[at.y+1u][at.x+1u].xyz), weight.x);
+    uint3 rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
+    // 直接面板已驗證是 XRGB8888，未啟用濾鏡時可直接組合輸出。
+    out[position.y * args.outputStride + position.x] = (f.layer_rgba & 0x00ffff00u)
+        ? panel(rgb, f) : (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+}
+
 kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant GraphicsConstants &args [[buffer(1)]],
                               device uint *fine [[buffer(2)]],
                               device const uint *video [[buffer(3)]], device const uint *effects [[buffer(4)]],
                               uint2 local [[thread_position_in_grid]],
                               uint2 lane [[thread_position_in_threadgroup]]) {
     constant Frame &f = args.frame;
-    device uint *out = args.outputWord ? fine + args.outputWord : shared + args.inputWords;
+    uint stride = args.outputStride ? args.outputStride : f.w;
+    device uint *out = args.outputStride ? fine + f.y * stride + f.x :
+                      args.outputWord ? fine + args.outputWord : shared + args.inputWords;
     if ((f.layer_rgba & THEME_WALLPAPER_FLAG) != 0u) {
         if (any(local >= uint2(f.w,f.h))) return;
         float2 uv = float2(local)/float2(f.w-1u,f.h-1u);
@@ -260,7 +303,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
         } else {
             rgb = desktop(shared, at, args, video, effects);
         }
-        (args.pass == 3u ? fine : out)[local.y * f.w + local.x] = panel(rgb, f);
+        (args.pass == 3u ? fine : out)[local.y * stride + local.x] = panel(rgb, f);
         return;
     }
     if (args.pass) {
@@ -291,7 +334,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
                            float3(desktop(shared, bottom, args, video, effects)), weight.x);
         rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
     }
-    out[local.y * f.w + local.x] = panel(rgb, f);
+    out[local.y * stride + local.x] = panel(rgb, f);
 }
 
 struct SceneVertex {

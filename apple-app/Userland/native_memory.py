@@ -5,15 +5,42 @@ import hashlib
 import json
 import mmap
 import os
+import struct
 import time
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                 UC_ARM64_REG_X6, UC_ARM64_REG_X7, UC_ARM64_REG_X28)
-from unicorn.unicorn_py3.unicorn import uclib
+from unicorn.unicorn_py3.unicorn import uclib, uc_mem_region
+
+
+# 一次解碼整批區段，避免逐一建立 ctypes 物件。結構不同時沿用套件提供的迭代器。
+_REGION = struct.Struct("@QQI4x")
+_REGION_LAYOUT = (ctypes.sizeof(uc_mem_region) == _REGION.size and
+                  [(name, kind, getattr(uc_mem_region, name).offset) for name, kind in uc_mem_region._fields_] ==
+                  [("begin", ctypes.c_uint64, 0), ("end", ctypes.c_uint64, 8), ("perms", ctypes.c_uint32, 16)])
+
+
+def memory_regions(uc):
+    """傳回當下的 (起點、含尾端位址、權限)，不跨系統呼叫快取。"""
+    if not _REGION_LAYOUT or not hasattr(uc, "_uch"):
+        return list(uc.mem_regions())
+    regions = ctypes.POINTER(uc_mem_region)()
+    count = ctypes.c_uint32()
+    status = uclib.uc_mem_regions(uc._uch, ctypes.byref(regions), ctypes.byref(count))
+    if status:
+        raise UcError(status)
+    try:
+        if not count.value:
+            return []
+        data = ctypes.string_at(regions, count.value * _REGION.size)
+        return list(_REGION.iter_unpack(data))
+    finally:
+        uclib.uc_free(regions)
 
 
 DIRECT_IO_MIN = 4096
@@ -72,6 +99,17 @@ def borrow_guest_buffers(uc, vectors, length, permission):
             view.release()
 
 
+def copy_image_segment(uc, address, image, offset, size):
+    """直接將已核對映像的區段交給 Unicorn，避免再建立一份 Python 切片。"""
+    if not isinstance(image, bytes) or offset < 0 or size < 0 or offset + size > len(image):
+        raise ValueError("ELF 區段超出映像")
+    base = ctypes.cast(ctypes.c_char_p(image), ctypes.c_void_p).value
+    source = ctypes.cast(base + offset, ctypes.POINTER(ctypes.c_char))
+    status = uclib.uc_mem_write(uc._uch, address, source, size)
+    if status:
+        raise UcError(status, address, size)
+
+
 class RegisterBatch:
     """重複讀取同一組 64 位元 ARM64 一般暫存器。每個工作階段各自持有緩衝區。"""
 
@@ -123,18 +161,44 @@ def copy_panel_prefix(guest, copy, dest, source, width, height, stride_address):
     return copy(ctypes.byref(src), ctypes.byref(dst), 1, 0) == 0
 
 
-def apple_acceleration(executable):
+@lru_cache(maxsize=1)
+def _acceleration_index(path, _revision):
+    metadata = json.loads(path.read_text())
+    former = metadata.pop("previous", {})
+    profiles = [metadata, *former.values()]
+    sizes = [profile.get("desktopBytes") for profile in profiles if "desktopSHA256" in profile]
+    lengths = frozenset(size for size in sizes if isinstance(size, int) and size > 0)
+    return metadata, frozenset(former), lengths, None in sizes
+
+
+@lru_cache(maxsize=8)
+def _previous_acceleration(path, _revision, digest):
+    return json.loads(path.read_text()).get("previous", {}).get(digest, {})
+
+
+def accelerated_executable(stream):
+    """只有可能符合原生加速索引的程式才保留一份完整映像，讓校驗與載入使用相同內容。"""
+    path = Path(__file__).with_name("OrbBlitter.json")
+    executable = None
     try:
-        metadata = json.loads(Path(__file__).with_name("OrbBlitter.json").read_text())
+        info = path.stat()
+        revision = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        current, previous, lengths, legacy = _acceleration_index(path, revision)
+        size = os.fstat(stream.fileno()).st_size
+        # 未記錄檔案大小的舊版來自僅支援 128 MiB 以下 ELF 的載入器。
+        if size not in lengths and not (legacy and size <= 128 * 1024 * 1024):
+            return None, {}
+        executable = stream.read(size)
         digest = hashlib.sha256(executable).hexdigest()
-        if digest != metadata.get("desktopSHA256"):
-            metadata = metadata.get("previous", {}).get(digest, {})
-        if digest == metadata.get("desktopSHA256"):
-            return metadata
+        if digest == current.get("desktopSHA256"):
+            return executable, current
+        if digest in previous:
+            metadata = _previous_acceleration(path, revision, digest)
+            if digest == metadata.get("desktopSHA256"):
+                return executable, metadata
     except (OSError, ValueError):
         pass
-    return {}
-
+    return executable, {}
 
 class BulkOperation(ctypes.Structure):
     _fields_ = [("code", ctypes.c_char_p), ("length", ctypes.c_size_t),
@@ -201,9 +265,20 @@ class FontBitmap(NativeSubroutine):
     _fields_ = [("sources", FontSource * 8)]
 
 
+# AArch64 glibc 的 SIMD 複製與 ZVA 填值實作。以入口特徵搜尋，完整函式摘要
+# 符合才註冊。原生引擎每次執行前仍會核對實際指令及來源、目的頁權限。
+_LIBC_BULK = (
+    ("memcpy", bytes.fromhex("1f2003d52400028b0500028b5f0002f1"), 316,
+     "d53db6732487d09270dcd3f3095c410f4d2719ee5237ce4122cc9e69d9c6032b"),
+    ("memset", bytes.fromhex("1f2003d5200c014e5f4000f1a3010054"), 272,
+     "0e5981a339bf885442ec0082a88f7fd9685de987547070cd1b5623d7698527e3"),
+)
+
+
 class NativeMemory:
     def __init__(self):
         self.operations = {}
+        self.library_bulk = {}
         self.graphics_hooks = {}
         self.approved_fonts = {}
         self.coverage_tail = None
@@ -286,7 +361,28 @@ class NativeMemory:
         except (KeyError, StopIteration, ValueError, UcError):
             return
 
-    def install(self, uc, metadata):
+    def map_library(self, uc, address, data):
+        if os.getenv("AGENTICOS_INTERPRETED_MEMORY") == "1":
+            return
+        found = {}
+        for name, prefix, size, digest in _LIBC_BULK:
+            if name in self.operations:
+                continue
+            offset = 0
+            # 多種實作可共用入口指令，限制候選數量以免異常映射耗盡搜尋時間。
+            for _ in range(64):
+                offset = data.find(prefix, offset)
+                if offset < 0:
+                    break
+                body = data[offset:offset + size]
+                if not offset % 4 and len(body) == size and hashlib.sha256(body).hexdigest() == digest:
+                    found[name] = {"entry": address + offset, "code": body.hex()}
+                    break
+                offset += len(prefix)
+        if found:
+            self.install(uc, found, library=True)
+
+    def install(self, uc, metadata, *, library=False):
         install = getattr(uclib, "uc_aos_bulk_install", None)
         if not install or os.getenv("AGENTICOS_INTERPRETED_MEMORY") == "1":
             return
@@ -295,6 +391,8 @@ class NativeMemory:
         install.restype = ctypes.c_int
         for name in ("memcpy", "memset"):
             try:
+                if name in self.operations:
+                    continue
                 candidate = metadata[name]
                 address = candidate["entry"]
                 code = bytes.fromhex(candidate["code"])
@@ -304,6 +402,8 @@ class NativeMemory:
                 handle = ctypes.c_size_t()
                 if not install(uc._uch, ctypes.byref(handle), address, ctypes.byref(operation)):
                     self.operations[name] = (handle.value, operation)
+                    if library:
+                        self.library_bulk[name] = candidate
             except (KeyError, ValueError, UcError):
                 continue
 
@@ -522,6 +622,18 @@ class NativeMemory:
             inputs += (UC_ARM64_REG_X3, UC_ARM64_REG_X7)
         self.install_graphics(uc, metadata, compare, "damage", inputs, (UC_ARM64_REG_X0, UC_ARM64_REG_X1))
 
+    def install_layer_row(self, uc, damage, callback):
+        # 只接受已核對圖層重繪函式及其向量常數的版本。舊版由桌面自行建立索引。
+        entry = damage.get("layerRowEntry")
+        if not entry or not damage.get("layerRedraw"):
+            return
+        rows = [part for part in damage.get("code", ()) if part.get("entry") == entry]
+        if len(rows) != 1:
+            return
+        metadata = {"entry": entry, "code": rows, "constants": damage.get("constants", ())}
+        pair = (UC_ARM64_REG_X0, UC_ARM64_REG_X1)
+        self.install_graphics(uc, metadata, callback, "layer_row", pair, pair)
+
     def install_orb_mask(self, uc, metadata, rebuild):
         inputs = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4)
         self.install_graphics(uc, metadata, rebuild, "orb_mask", inputs, (UC_ARM64_REG_X0,))
@@ -581,6 +693,7 @@ class NativeMemory:
                   file=diagnostics, flush=True)
         self.approved_fonts.clear()
         self.operations.clear()
+        self.library_bulk.clear()
         if self.coverage_tail is not None:
             print(f"native_bulk_memory operation=coverage_tail calls={self.coverage_tail.calls} bytes={self.coverage_tail.bytes}",
                   file=diagnostics, flush=True)

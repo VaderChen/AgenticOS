@@ -1,5 +1,6 @@
 #define PY_SSIZE_T_CLEAN
 #include "DesktopBridge.h"
+#include "PresentationTiming.h"
 #include <TargetConditionals.h>
 
 #if TARGET_OS_OSX || (TARGET_OS_IOS && !TARGET_OS_SIMULATOR)
@@ -33,6 +34,7 @@ int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool
 bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool first,
                          void (*complete)(void *, int), void *transfer);
 void aos_snapshot_destroy(void *context);
+void *aos_snapshot_source(void *context);
 
 struct AOSMetalFrames {
     pthread_mutex_t lock;
@@ -43,14 +45,17 @@ struct AOSMetalFrames {
     size_t row_bytes, pitch;
     unsigned latest;
     uint64_t sequence;
-    uint64_t last_presented;
+    uint64_t last_presented, last_vblank_ns;
     uint64_t presentations;
+    AOSPresentationTiming timing;
     uint64_t copied_bytes, snapshots, async_snapshots, transfers, transfer_ns, transfer_cpu_ns;
     uint64_t shared_snapshots, shared_published;
     uint64_t fifo_sequence[3], fifo_attempt[3], fifo_queued, fifo_presented, fifo_waits, fifo_retries;
     double fifo_displayed[3], fifo_last_time;
     unsigned fifo_count, fifo_peak;
     void *snapshot, *surface;
+    struct BootSplash *splash;
+    unsigned splash_frames;
     int writing;
     bool retry_acquire, use_gpu, allow_overlap;
     dispatch_group_t pending_snapshots;
@@ -129,6 +134,7 @@ void aos_metal_frames_destroy(AOSMetalFrames *frames) {
         close(frames->fifo_event[1]);
     }
     if (frames->pending_snapshots) dispatch_release(frames->pending_snapshots);
+    boot_splash_destroy(frames->splash);
     aos_snapshot_destroy(frames->snapshot);
     pthread_mutex_destroy(&frames->lock);
     free(frames);
@@ -218,6 +224,11 @@ void aos_metal_frame_submit_fifo(AOSMetalFrames *frames, int slot, uint64_t atte
 static void record_presentation(AOSMetalFrames *frames, uint64_t sequence, double time) {
     if (sequence > frames->last_presented) {
         frames->last_presented = sequence;
+        if (time < (double)UINT64_MAX / 1000000000.0) {
+            uint64_t stamp = (uint64_t)(time * 1000000000.0 + 0.5);
+            aos_presentation_sample(&frames->timing, stamp);
+            frames->last_vblank_ns = frames->timing.last_ns;
+        }
         frames->presentations++;
         if (frames->pacing_log >= 0)
             dprintf(frames->pacing_log, AOS_DISPLAY_LOG "_drawable_presented sequence=%llu at_s=%.6f\n", (unsigned long long)sequence, time);
@@ -422,6 +433,32 @@ static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
 static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
     AOSMetalFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
     if (!frames) return NULL;
+    // fbdev 查詢最近一次上屏時間時，沿用現行畫面緩衝區的擁有權。
+    if (!PyTuple_GET_SIZE(arguments)) {
+        pthread_mutex_lock(&frames->lock);
+        uint64_t stamp = frames->last_vblank_ns;
+        pthread_mutex_unlock(&frames->lock);
+        return PyLong_FromUnsignedLongLong(stamp);
+    }
+    if (PyTuple_GET_SIZE(arguments) == 1) {
+        PyObject *payload = PyTuple_GET_ITEM(arguments, 0);
+        struct BootFrameRequest request;
+        _Static_assert(sizeof request == 76, "fbdev boot frame");
+        if (!PyBytes_Check(payload) || PyBytes_GET_SIZE(payload) != sizeof request) Py_RETURN_FALSE;
+        memcpy(&request, PyBytes_AS_STRING(payload), sizeof request);
+        // 僅寫入目前的共享畫面，仍由桌面透過 FBIOPAN_DISPLAY 發布。
+        pthread_mutex_lock(&frames->lock);
+        const struct BootPanel panel = {
+            .pixels = frames->surface, .stride = frames->row_bytes,
+            .width = frames->width, .height = frames->height, .bytes = 4,
+            .red = {16, 8}, .green = {8, 8}, .blue = {0, 8}
+        };
+        bool drawn = frames->surface && frames->writing < 0 &&
+                     boot_splash_render_frame(&frames->splash, &panel, &request);
+        if (drawn) frames->splash_frames++;
+        pthread_mutex_unlock(&frames->lock);
+        return PyBool_FromLong(drawn);
+    }
     unsigned long long address, length = 0, offset = 0;
     unsigned pitch = 0;
     int overlap, fifo = 0;
@@ -462,6 +499,17 @@ static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
 }
 
 static PyMethodDef frame_callback = {"publish_frame", publish_frame, METH_VARARGS, NULL};
+
+void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height) {
+    if (!PyCFunction_Check(present) || PyCFunction_GetFunction(present) != publish_frame) return NULL;
+    AOSMetalFrames *frames = PyCapsule_GetPointer(PyCFunction_GetSelf(present), "AgenticOS.Frames");
+    if (!frames) return NULL;
+    pthread_mutex_lock(&frames->lock);
+    void *target = frames->use_gpu && frames->writing < 0 && width == frames->width && height == frames->height
+        ? aos_snapshot_source(frames->snapshot) : NULL;
+    pthread_mutex_unlock(&frames->lock);
+    return target;
+}
 
 struct FrameFactory {
     void *context;
@@ -662,10 +710,13 @@ int aos_metal_run(const char *home, const char *modules, const char *engine, con
     if (graphics) aos_metal_graphics_report(graphics);
     Py_XDECREF(graphics);
     pthread_mutex_lock(&frames->lock);
+    AOSPresentationTiming timing = frames->timing;
     uint64_t sequence = frames->sequence, presentations = frames->presentations, copied = frames->copied_bytes;
     uint64_t fifo_presented = frames->fifo_presented, fifo_waits = frames->fifo_waits, fifo_retries = frames->fifo_retries;
     frames->pacing_log = -1;
     pthread_mutex_unlock(&frames->lock);
+    if (frames->splash_frames)
+        dprintf(log, AOS_DISPLAY_LOG "_boot_splash native_frames=%u\n", frames->splash_frames);
     dprintf(log, AOS_DISPLAY_LOG "_frame_snapshot gpu_calls=%llu profiled_calls=%llu transfer_ms=%.3f cpu_ms=%.3f async_calls=%llu\n",
             (unsigned long long)frames->snapshots, (unsigned long long)frames->transfers,
             frames->transfer_ns / 1000000.0, frames->transfer_cpu_ns / 1000000.0,
@@ -677,6 +728,10 @@ int aos_metal_run(const char *home, const char *modules, const char *engine, con
         dprintf(log, AOS_DISPLAY_LOG "_venus_fifo queued=%llu presented=%llu peak=%u waits=%llu retries=%llu\n",
                 (unsigned long long)frames->fifo_queued, (unsigned long long)fifo_presented,
                 frames->fifo_peak, (unsigned long long)fifo_waits, (unsigned long long)fifo_retries);
+    if (timing.samples > 1)
+        dprintf(log, AOS_DISPLAY_LOG "_frame_timing samples=%llu span_ms=%.3f fps=%.2f p95_upper_ms=%.1f longest_ms=%.3f\n",
+                (unsigned long long)timing.samples, (timing.last_ns - timing.first_ns) / 1e6,
+                aos_presentation_fps(&timing), aos_presentation_p95_ms(&timing), timing.longest_ns / 1e6);
     dprintf(log, AOS_DISPLAY_LOG "_frame_transfer frames=%llu presented=%llu bytes=%llu full_bytes=%llu\n",
             (unsigned long long)sequence, (unsigned long long)presentations, (unsigned long long)copied,
             (unsigned long long)(sequence * frames->row_bytes * frames->height));

@@ -1,5 +1,6 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
 import Darwin
+import Accelerate
 import WebKit
 import os
 #if os(macOS)
@@ -142,7 +143,9 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     private var snapshotActive = false
     private var awaitingAck = false
     private var previousFrame = Data()
-    private var snapshotBuffers = [SnapshotBitmap]()
+    private var snapshotRenderer = SnapshotRenderer()
+    private var resizingStillPage = false
+    private var snapshotRevision: UInt64 = 0
     private var unchangedSince: TimeInterval?
     private var refreshPeriod = 1.0 / 60
     private var visible = true
@@ -156,18 +159,28 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     private var pendingEditor: (UInt32, (Any?, String?) -> Void)?
     private var gameTimeout: Task<Void, Never>?
 
+    private static func configureSendBuffer(_ fd: Int32) {
+        // 尺寸變動會使差分基準失效。讓一張完整畫格可一次排入，避免客體反覆喚醒。
+        // 仍由 WEB_ACK 限制在途畫格數。系統限制較低時逐級縮小並沿用部分寫入。
+        var capacity: Int32 = 0
+        var length = socklen_t(MemoryLayout.size(ofValue: capacity))
+        if getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, &length) == 0 {
+            let header = MemoryLayout<WebPacket>.size
+            var pixels = Int(WEB_MAX_PIXELS) * MemoryLayout<UInt32>.size
+            while pixels + header > capacity {
+                var requested = Int32(pixels + header)
+                if setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &requested, length) == 0 { break }
+                if pixels <= WEB_RAW_DELTA_MAX { break }
+                pixels = max(Int(WEB_RAW_DELTA_MAX), pixels / 2)
+            }
+        }
+    }
+
     init(fd: Int32, container: GuestWebViewContainer?) {
         self.fd = fd
         self.container = container
         super.init()
-        // 一個增量畫格連同表頭可一次排入 socket，縮短 ARM64 客體等待下一段的時間。
-        var capacity: Int32 = 0
-        var length = socklen_t(MemoryLayout.size(ofValue: capacity))
-        let patchSize = Int32(WEB_RAW_DELTA_MAX + MemoryLayout<WebPacket>.size)
-        if getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, &length) == 0, capacity < patchSize {
-            var requested = patchSize
-            _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &requested, length)
-        }
+        Self.configureSendBuffer(fd)
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.readPackets() }
@@ -191,10 +204,11 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     }
 
     private func discardPage() {
-        snapshotBuffers.removeAll()
+        snapshotRenderer = SnapshotRenderer()
         finished = false
         snapshotActive = false
         unchangedSince = nil
+        resizingStillPage = false
         lastSnapshot = 0
         timer?.invalidate()
         timer = nil
@@ -259,7 +273,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                 input.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
             }
             let kind = Int(word(0)), x = word(4), y = word(8), size = Int(word(12))
-            guard size <= (kind == WEB_EDITOR_REPLY ? Int(WEB_EDITOR_REPLY_LIMIT) : Int(WEB_MAX_DOCUMENT)) else {
+            guard size <= Int(web_command_limit(UInt32(kind))) else {
                 close()
                 return
             }
@@ -305,7 +319,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         case WEB_TAP, WEB_POINTER_HOVER, WEB_EDITOR_POINTER_DOWN, WEB_EDITOR_POINTER_MOVE,
              WEB_EDITOR_POINTER_UP, WEB_EDITOR_WHEEL_UP, WEB_EDITOR_WHEEL_DOWN:
             if x < width && y < height {
-                evaluate(Self.pointerScript, arguments: ["kind": kind, "x": x, "y": y])
+                evaluate("globalThis.agenticosPointerEvent(kind, x, y)",
+                         arguments: ["kind": kind, "x": x, "y": y], in: .defaultClient)
             }
         case WEB_KEY_DOWN, WEB_KEY_UP:
             if kind == WEB_KEY_DOWN, x & UInt32(WEB_KEY_CONTROL) != 0, y == 99 || y == 67 || y == 120 || y == 88 {
@@ -340,8 +355,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     private func resize(_ x: UInt32, _ y: UInt32) {
         if width != x || height != y {
             previousFrame = Data()
-            snapshotBuffers.removeAll()
-            wakeSnapshots()
+            snapshotRevision &+= 1
+            wakeSnapshots(resizing: width > 0 && height > 0 && finished)
         }
         width = Int(x)
         height = Int(y)
@@ -355,6 +370,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(self, forURLScheme: "agentic-app")
         let controller = configuration.userContentController
+        controller.addUserScript(.init(source: Self.pointerScript, injectionTime: .atDocumentStart,
+                                       forMainFrameOnly: true, in: .defaultClient))
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "gameAI")
         if supportsEditor {
             controller.addScriptMessageHandler(self, contentWorld: .page, name: "documentEditor")
@@ -393,6 +410,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             close()
             return
         }
+        // 客體視窗已排好標題列和內容區，網頁原點必須與客體指標座標一致。
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.isUserInteractionEnabled = false
         web.accessibilityElementsHidden = true
         container.insertSubview(web, at: 0)
@@ -438,18 +457,20 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         evaluate(Self.themeScript, arguments: ["css": themeCSS(), "scheme": colorScheme])
     }
 
-    private func evaluate(_ code: String, arguments: [String: Any] = [:]) {
+    private func evaluate(_ code: String, arguments: [String: Any] = [:], in world: WKContentWorld = .page) {
         guard finished else { return }
-        view?.callAsyncJavaScript(code, arguments: arguments, in: nil, in: .page) { [weak self] _ in
+        view?.callAsyncJavaScript(code, arguments: arguments, in: nil, in: world) { [weak self] _ in
             self?.wakeSnapshots()
         }
     }
 
-    private func wakeSnapshots() {
-        if unchangedSince != nil {
+    private func wakeSnapshots(resizing: Bool = false) {
+        let keepStill = resizing && (resizingStillPage || unchangedSince != nil)
+        if unchangedSince != nil || resizingStillPage {
             timer?.invalidate()
             timer = nil
         }
+        resizingStillPage = keepStill
         unchangedSince = nil
         scheduleSnapshot()
     }
@@ -457,7 +478,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     func configureDisplay(period: TimeInterval, visible: Bool) {
         guard refreshPeriod != period || self.visible != visible else { return }
         refreshPeriod = period
-        if self.visible != visible { unchangedSince = nil }
+        if self.visible != visible { unchangedSince = nil; resizingStillPage = false }
         self.visible = visible
         timer?.invalidate()
         timer = nil
@@ -468,16 +489,21 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         unchangedSince.map { lastSnapshot - $0 } ?? 0
     }
 
+    private static func snapshotInterval(period: TimeInterval, still: TimeInterval,
+                                         resizingStillPage: Bool, hasFrame: Bool) -> TimeInterval {
+        // 尺寸變更仍按螢幕節拍取第一張。原本靜止的頁面只延後同尺寸的後續探測。
+        if !hasFrame { return period }
+        if still >= 0.5 { return max(period, 0.25) }
+        if resizingStillPage { return max(period, 0.08) }
+        if still >= 0.08 { return max(period, 1.0 / 30) }
+        return period
+    }
+
     private func scheduleSnapshot() {
         guard visible, finished, !awaitingAck, !snapshotActive, timer == nil else { return }
-        // 依實際靜止時間降頻，避免高更新率螢幕將低速動畫過早判為閒置。
-        let interval: TimeInterval
-        switch unchangedDuration {
-        case 0.5...: interval = max(refreshPeriod, 0.25)
-        case 0.08...: interval = max(refreshPeriod, 1.0 / 30)
-        default: interval = refreshPeriod
-        }
         let now = ProcessInfo.processInfo.systemUptime
+        let interval = Self.snapshotInterval(period: refreshPeriod, still: unchangedDuration,
+                                             resizingStillPage: resizingStillPage, hasFrame: !previousFrame.isEmpty)
         let deadline = max(now, lastSnapshot + interval)
         let delay = deadline - now
         let next = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { [weak self] _ in
@@ -495,7 +521,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         // 小幅延遲仍沿用原有節拍；錯過整個畫格時，從現在開始排下一張。
         let now = ProcessInfo.processInfo.systemUptime
         lastSnapshot = now - deadline < refreshPeriod ? deadline : now
-        let x = width, y = height, expected = generation
+        let x = width, y = height, expected = generation, renderer = snapshotRenderer
+        let revision = snapshotRevision
         snapshotActive = true
         let request = WKSnapshotConfiguration()
         #if os(iOS)
@@ -509,53 +536,144 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         #endif
         web.takeSnapshot(with: request) { [weak self] image, error in
             guard let self, self.reader != nil, self.generation == expected else { return }
-            self.snapshotActive = false
-            defer { self.scheduleSnapshot() }
-            guard self.visible, self.width == x, self.height == y else { return }
+            guard self.visible, self.snapshotRevision == revision else {
+                self.finishSnapshot()
+                return
+            }
             guard let image else {
                 if let error { NSLog("AgenticOS WebView 無法取得畫面 (%@)", error.localizedDescription) }
                 self.close()
                 return
             }
             #if os(macOS)
-            guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
             #else
-            guard let bitmap = image.cgImage else { return }
+            let bitmap = image.cgImage
             #endif
-            if let frame = self.renderSnapshot(bitmap) { self.publish(frame, width: x, height: y) }
+            guard let bitmap else {
+                self.finishSnapshot()
+                return
+            }
+            // WebKit 只在主執行緒取圖。讀取像素時保持單張在途，避免排隊或覆寫尚未送完的畫面。
+            let previous = self.unchangedSince == nil ? nil : self.previousFrame
+            Task { @MainActor [weak self] in
+                let frame = await renderer.render(bitmap, width: x, height: y, previous: previous)
+                guard let self, self.reader != nil, self.generation == expected else { return }
+                defer { self.finishSnapshot() }
+                // 尺寸來回變化時，即使寬高又相同，也要丟棄先前的快照。
+                guard self.visible, self.snapshotRevision == revision, let frame else { return }
+                self.publish(frame, width: x, height: y)
+            }
         }
     }
 
+    private func finishSnapshot() {
+        snapshotActive = false
+        scheduleSnapshot()
+    }
+
     private final class SnapshotBitmap {
-        let context: CGContext
+        private let storage: UnsafeMutableRawPointer
+        let capacity: Int
+        private var context: CGContext?
 
         init?(width: Int, height: Int) {
-            let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
-            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: format) else { return nil }
-            self.context = context
-            context.setFillColor(gray: 1, alpha: 1)
+            // 依區塊擴充，避免連續放大時每個尺寸都配置新記憶體。
+            let block = 256 * 1024
+            capacity = (width * height * 4 + block - 1) / block * block
+            guard let pixels = calloc(1, capacity) else { return nil }
+            storage = pixels
         }
 
-        func render(_ image: CGImage) -> Data? {
-            guard let pixels = context.data else { return nil }
-            let bounds = CGRect(x: 0, y: 0, width: context.width, height: context.height)
+        deinit {
+            context = nil
+            free(storage)
+        }
+
+        private func draw(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Bool {
+            let stride = width * 4
+            #if arch(arm64) && !targetEnvironment(simulator)
+            // 只處理確認過色彩空間與位元組順序的預乘像素，其他格式交由 Core Graphics。
+            let format = image.bitmapInfo.rawValue
+            let bgra = format == (CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            let rgba = format == CGImageAlphaInfo.premultipliedLast.rawValue ||
+                format == (CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+            if image.width == width, image.height == height,
+               !image.isMask, image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+               bgra || rgba,
+               image.decode == nil, image.colorSpace?.name == CGColorSpace.sRGB,
+               var source = vImage_CGImageFormat(cgImage: image) {
+                // 直接讀入可重用的輸出緩衝區，避免另外配置整張來源圖。
+                var buffer = vImage_Buffer(data: storage, height: vImagePixelCount(height),
+                                           width: vImagePixelCount(width), rowBytes: stride)
+                if vImageBuffer_InitWithCGImage(&buffer, &source, nil, image,
+                                                vImage_Flags(kvImageNoAllocate)) == kvImageNoError {
+                    let pixels = storage.assumingMemoryBound(to: UInt8.self)
+                    let count = stride * height
+                    if let previous, previous.count == stride * height {
+                        let same = previous.withUnsafeBytes { (prior: UnsafeRawBufferPointer) in
+                            aos_web_matches_white(pixels, count, stride,
+                                                  prior.bindMemory(to: UInt8.self).baseAddress, prior.count,
+                                                  stride, width, height, bgra)
+                        }
+                        if same { return false }
+                    }
+                    let copied = aos_web_pixels_on_white(pixels, count, stride, pixels, count, stride,
+                                                         width, height, bgra)
+                    if copied { return true }
+                }
+            }
+            #endif
+            // 只有不符合原生像素轉換條件的圖片需要 Core Graphics。
+            if context?.width != width || context?.height != height {
+                let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+                context = CGContext(data: storage, width: width, height: height, bitsPerComponent: 8,
+                                    bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo)
+                context?.setFillColor(gray: 1, alpha: 1)
+            }
+            guard let context else { return false }
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             context.fill(bounds)
             context.draw(image, in: bounds)
-            return Data(bytesNoCopy: pixels, count: context.bytesPerRow * context.height,
+            return true
+        }
+
+        func render(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Data? {
+            let count = width * height * 4
+            guard count <= capacity else { return nil }
+            // 直接呼叫時也保護仍作為比對基準的畫格。
+            if let previous, previous.withUnsafeBytes({ $0.baseAddress == UnsafeRawPointer(storage) }) {
+                return SnapshotBitmap(width: width, height: height)?.render(image, width: width, height: height,
+                                                                          previous: previous)
+            }
+            guard draw(image, width: width, height: height, previous: previous) else { return nil }
+            return Data(bytesNoCopy: storage, count: count,
                         deallocator: .custom { [self] _, _ in withExtendedLifetime(self) {} })
         }
     }
 
-    private func renderSnapshot(_ image: CGImage) -> Data? {
-        // 差分基準或尚未送完的封包會持有畫格。只重用目前無人讀取的點陣圖。
-        for index in snapshotBuffers.indices where isKnownUniquelyReferenced(&snapshotBuffers[index]) {
-            return snapshotBuffers[index].render(image)
+    private actor SnapshotRenderer {
+        private var snapshotBuffers = [SnapshotBitmap]()
+
+        func render(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Data? {
+            guard width > 0, height > 0, width <= WEB_MAX_EDGE, height <= WEB_MAX_EDGE,
+                  width * height <= WEB_MAX_PIXELS else { return nil }
+            // 差分基準或尚未送完的封包會持有畫格。只重用無人讀取的點陣圖。
+            var replace: Int?
+            for index in snapshotBuffers.indices where isKnownUniquelyReferenced(&snapshotBuffers[index]) {
+                if snapshotBuffers[index].capacity >= width * height * 4 {
+                    return snapshotBuffers[index].render(image, width: width, height: height, previous: previous)
+                }
+                replace = index
+            }
+            guard let buffer = SnapshotBitmap(width: width, height: height) else { return nil }
+            if let replace {
+                snapshotBuffers[replace] = buffer
+            } else if snapshotBuffers.count < 2 {
+                snapshotBuffers.append(buffer)
+            }
+            return buffer.render(image, width: width, height: height, previous: previous)
         }
-        guard let buffer = SnapshotBitmap(width: width, height: height) else { return nil }
-        if snapshotBuffers.count < 2 { snapshotBuffers.append(buffer) }
-        return buffer.render(image)
     }
 
     private func publish(_ frame: Data, width: Int, height: Int) {
@@ -576,22 +694,23 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             if unchangedSince == nil { unchangedSince = lastSnapshot }
             return
         }
+        if !prior.isEmpty { resizingStillPage = false }
         unchangedSince = nil
         previousFrame = frame
         awaitingAck = true
         if let span = change {
             let bytes = Int(span.count) * 4
+            // 單段能送出時，只有可省下一半以上資料的分段才值得額外處理。
+            if supportsSpans, let patch = sparsePatch(from: prior, to: frame, span: span) {
+                send(WEB_FRAME | WEB_RAW_SPANS_FLAG, UInt32(width), UInt32(height), data: patch)
+                return
+            }
             if bytes + 4 <= min(WEB_RAW_DELTA_MAX, frame.count / 2) {
                 var start = span.start.littleEndian
                 var delta = withUnsafeBytes(of: &start) { Data($0) }
                 let offset = Int(span.start) * 4
                 delta.append(frame[offset..<offset + bytes])
                 send(WEB_FRAME | WEB_RAW_DELTA_FLAG, UInt32(width), UInt32(height), data: delta)
-                return
-            }
-            // 相隔很遠的變更可能跨過大半個畫面。單區段放不下時才掃描內部空白。
-            if supportsSpans, let patch = sparsePatch(from: prior, to: frame, span: span) {
-                send(WEB_FRAME | WEB_RAW_SPANS_FLAG, UInt32(width), UInt32(height), data: patch)
                 return
             }
         }
@@ -604,17 +723,20 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             frame.withUnsafeBytes { pixels in
                 var words: UInt32 = 0
                 let count = prior.withUnsafeBytes {
-                    web_split_pixels($0.baseAddress, pixels.baseAddress, span, maxWords, spans.baseAddress, &words)
+                    aos_web_sparse_pixels($0.baseAddress, pixels.baseAddress, span, maxWords, spans.baseAddress, &words)
                 }
                 guard count > 0 else { return nil }
-                var patch = Data(capacity: Int(words) * 4)
-                for part in spans.prefix(Int(count)) {
-                    var start = part.start.littleEndian
-                    var length = part.count.littleEndian
-                    withUnsafeBytes(of: &start) { patch.append(contentsOf: $0) }
-                    withUnsafeBytes(of: &length) { patch.append(contentsOf: $0) }
-                    let offset = Int(part.start) * 4
-                    patch.append(contentsOf: pixels[offset..<(offset + Int(part.count) * 4)])
+                var patch = Data(count: Int(words) * 4)
+                patch.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+                    var cursor = 0
+                    for part in spans.prefix(Int(count)) {
+                        output.storeBytes(of: part.start.littleEndian, toByteOffset: cursor, as: UInt32.self)
+                        output.storeBytes(of: part.count.littleEndian, toByteOffset: cursor + 4, as: UInt32.self)
+                        let bytes = Int(part.count) * 4
+                        output.baseAddress!.advanced(by: cursor + 8).copyMemory(
+                            from: pixels.baseAddress!.advanced(by: Int(part.start) * 4), byteCount: bytes)
+                        cursor += 8 + bytes
+                    }
                 }
                 return patch
             }
@@ -718,59 +840,70 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         """
 
     private static let pointerScript = """
-        const hit = document.elementFromPoint(x, y);
-        if (!hit) return;
-        const options = {clientX:x, clientY:y, bubbles:true, cancelable:true, pointerId:1, pointerType:'mouse', isPrimary:true};
-        const location = () => document.caretRangeFromPoint(x, y);
-        if (kind === 29 || kind === 30) {
-            let target = hit;
-            while (target.parentElement && target.scrollHeight <= target.clientHeight) target = target.parentElement;
-            target.scrollBy(0, kind === 29 ? -80 : 80);
-        } else if (kind === 4 || kind === 26) {
-            hit.closest('button,input,textarea,select,a,[contenteditable],[tabindex]')?.focus();
-            if (kind === 26) {
-                const range = location();
-                window.aosPointer = {target:hit, range, x, y, dragged:false};
-                if (range && !hit.closest('canvas,button,input,textarea,select,a')) {
-                    window.getSelection()?.collapse(range.startContainer, range.startOffset);
+        let activePointer;
+        globalThis.agenticosPointerEvent = (kind, x, y) => {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit) return;
+            const options = {clientX:x, clientY:y, bubbles:true, cancelable:true, pointerId:1, pointerType:'mouse', isPrimary:true};
+            const location = () => document.caretRangeFromPoint(x, y);
+            if (kind === \(WEB_EDITOR_WHEEL_UP) || kind === \(WEB_EDITOR_WHEEL_DOWN)) {
+                const deltaY = kind === \(WEB_EDITOR_WHEEL_UP) ? -80 : 80;
+                if (!hit.dispatchEvent(new WheelEvent('wheel', {...options, composed:true, deltaY}))) return;
+                for (let target = hit; target; target = target.parentElement) {
+                    const style = getComputedStyle(target);
+                    const scrollable = ['auto','scroll','overlay'].includes(style.overflowY);
+                    if (!scrollable && !(target === document.scrollingElement && style.overflowY === 'visible')) continue;
+                    const before = target.scrollTop;
+                    target.scrollTop += deltaY;
+                    if (target.scrollTop !== before || style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') break;
+                }
+            } else if (kind === \(WEB_TAP) || kind === \(WEB_EDITOR_POINTER_DOWN)) {
+                hit.closest('button,input,textarea,select,a,[contenteditable],[tabindex]')?.focus();
+                if (kind === \(WEB_EDITOR_POINTER_DOWN)) {
+                    const range = location();
+                    activePointer = {target:hit, range, x, y, dragged:false};
+                    if (range && !hit.closest('canvas,button,input,textarea,select,a')) {
+                        window.getSelection()?.collapse(range.startContainer, range.startOffset);
+                    }
+                }
+                hit.dispatchEvent(new PointerEvent('pointerdown', {...options, buttons:1}));
+                hit.dispatchEvent(new MouseEvent('mousedown', {...options, buttons:1}));
+                if (kind === \(WEB_TAP)) {
+                    hit.dispatchEvent(new PointerEvent('pointerup', options));
+                    hit.dispatchEvent(new MouseEvent('mouseup', options));
+                    hit.click();
+                }
+            } else if (kind === \(WEB_EDITOR_POINTER_UP)) {
+                const pointer = activePointer;
+                const target = pointer?.target || hit;
+                target.dispatchEvent(new PointerEvent('pointerup', options));
+                target.dispatchEvent(new MouseEvent('mouseup', options));
+                if (pointer && !pointer.dragged && target === hit) hit.click();
+                activePointer = undefined;
+            } else {
+                const move = {...options, buttons:kind === \(WEB_EDITOR_POINTER_MOVE) ? 1 : 0};
+                const pointer = kind === \(WEB_EDITOR_POINTER_MOVE) ? activePointer : null;
+                const target = pointer?.target || hit;
+                target.dispatchEvent(new PointerEvent('pointermove', move));
+                target.dispatchEvent(new MouseEvent('mousemove', move));
+                if (pointer && Math.hypot(x-pointer.x, y-pointer.y) >= 3) {
+                    pointer.dragged = true;
+                    const end = location();
+                    if (pointer.range && end && !target.closest('canvas,button,input,textarea,select,a')) {
+                        window.getSelection()?.setBaseAndExtent(pointer.range.startContainer, pointer.range.startOffset,
+                            end.startContainer, end.startOffset);
+                    }
                 }
             }
-            hit.dispatchEvent(new PointerEvent('pointerdown', {...options, buttons:1}));
-            hit.dispatchEvent(new MouseEvent('mousedown', {...options, buttons:1}));
-            if (kind === 4) {
-                hit.dispatchEvent(new PointerEvent('pointerup', options));
-                hit.dispatchEvent(new MouseEvent('mouseup', options));
-                hit.click();
-            }
-        } else if (kind === 28) {
-            const pointer = window.aosPointer;
-            const target = pointer?.target || hit;
-            target.dispatchEvent(new PointerEvent('pointerup', options));
-            target.dispatchEvent(new MouseEvent('mouseup', options));
-            if (!pointer?.dragged && target === hit) hit.click();
-            delete window.aosPointer;
-        } else {
-            const move = {...options, buttons:kind === 27 ? 1 : 0};
-            const pointer = kind === 27 ? window.aosPointer : null;
-            const target = pointer?.target || hit;
-            target.dispatchEvent(new PointerEvent('pointermove', move));
-            target.dispatchEvent(new MouseEvent('mousemove', move));
-            if (pointer && Math.hypot(x-pointer.x, y-pointer.y) >= 3) {
-                pointer.dragged = true;
-                const end = location();
-                if (pointer.range && end && !target.closest('canvas,button,input,textarea,select,a')) {
-                    window.getSelection()?.setBaseAndExtent(pointer.range.startContainer, pointer.range.startOffset,
-                        end.startContainer, end.startOffset);
-                }
-            }
-        }
+        };
         """
 
     private static let keyboardScript = """
         const special = {65288:'Backspace',65289:'Tab',65293:'Enter',65307:'Escape',
                          65360:'Home',65361:'ArrowLeft',65362:'ArrowUp',65363:'ArrowRight',
                          65364:'ArrowDown',65365:'PageUp',65366:'PageDown',65367:'End',65535:'Delete'};
-        const key = special[symbol] || String.fromCodePoint(symbol);
+        const key = symbol >= 0xffbe && symbol <= 0xffc9
+          ? 'F' + (symbol - 0xffbe + 1) : special[symbol] || String.fromCodePoint(symbol);
         const ctrlKey = !!(flags & 65536), shiftKey = !!(flags & 131072);
         const active = document.activeElement || document.body;
         const allowed = active.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup',

@@ -11,6 +11,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
 from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer
 
 
+def check_theme_share():
+    # 舊版圖形服務和未提供共享圖層的裝置必須保留原有的桌布路徑。
+    for upload in (False, True):
+        for share in (False, True):
+            service = GraphicsSocket(GraphicsTransfer(None), None, wallpaper_upload=upload, wallpaper_share=share)
+            service.start(1)
+            device = service.replies.popleft()[8:]
+            assert device[213] == 0 and device[214] == (0x74 if upload and share else 0)
+            assert device[222] == (0x53 if upload and share else 0)
+            assert device[224] == (0x75 if upload else 0)
+
+
 def exercise(allocate):
     transfer = GraphicsTransfer(allocate)
     assert transfer.resize(8192) == 0
@@ -54,6 +66,7 @@ if __name__ == "__main__":
         storage = ctypes.create_string_buffer(size)
         return storage, ctypes.addressof(storage)
 
+    check_theme_share()
     exercise(allocate)
     exercise(lambda _size: None)
     exercise(None)

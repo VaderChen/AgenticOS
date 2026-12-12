@@ -36,6 +36,7 @@ class Framebuffer:
     fifo_present = 0x401846E1
     pending_info = 0x800846E2
     finish_mode = 0x400446E3
+    vblank_info = 0x801046E5
     pending_offset = 4096
 
     def __init__(self, path, width, height, present=None, surface=0, create_surface=None):
@@ -93,6 +94,12 @@ class Framebuffer:
         return 0
 
     def ioctl(self, request, _argument):
+        if request == self.vblank_info and self.active.present is not None:
+            if not self.refresh:
+                return bytes(16)
+            # 提前四分之一個更新週期，讓繪圖與合成在上屏前完成。
+            lead = max(1, 250_000 // self.refresh)
+            return struct.pack("<QII", self.active.present(), self.refresh, lead)
         if request == 0x46E4 and self.active.present is not None:
             return b""  # App 支援離開全螢幕。
         if request == self.variable_info:

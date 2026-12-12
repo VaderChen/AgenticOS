@@ -1,0 +1,77 @@
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -814,6 +814,65 @@
+     return NULL;
+ }
+ 
++static int aos_compare_regions(const void *a, const void *b)
++{
++    const MemoryRegion *left = *(MemoryRegion *const *)a;
++    const MemoryRegion *right = *(MemoryRegion *const *)b;
++    return (left->addr > right->addr) - (left->addr < right->addr);
++}
++
++/* Linux 的一般映射是互不重疊的葉節點。只排序暫存指標，保留容器的優先順序。
++ * 任何需要裁切、覆蓋或遞迴的配置仍交給原本的區段合成流程。 */
++static bool aos_flatten_disjoint(FlatView *view, MemoryRegion *root)
++{
++    MemoryRegion *child, **ordered;
++    unsigned count = 0, i = 0;
++    Int128 previous = int128_zero();
++
++    if (!root->enabled || root->terminates || root->addr ||
++        !int128_eq(root->size, int128_2_64())) {
++        return false;
++    }
++    QTAILQ_FOREACH(child, &root->subregions, subregions_link) {
++        if (!child->enabled || !child->terminates ||
++            !QTAILQ_EMPTY(&child->subregions) || !int128_nz(child->size)) {
++            return false;
++        }
++        ++count;
++    }
++    if (count < 32) {
++        return false;
++    }
++
++    ordered = g_new(MemoryRegion *, count);
++    QTAILQ_FOREACH(child, &root->subregions, subregions_link) {
++        ordered[i++] = child;
++    }
++    qsort(ordered, count, sizeof(*ordered), aos_compare_regions);
++    for (i = 0; i < count; ++i) {
++        Int128 start = int128_make64(ordered[i]->addr);
++        Int128 end = int128_add(start, ordered[i]->size);
++        if (int128_lt(start, previous) || int128_lt(root->size, end)) {
++            g_free(ordered);
++            return false;
++        }
++        previous = end;
++    }
++
++    view->ranges = g_new(FlatRange, count);
++    view->nr = view->nr_allocated = count;
++    for (i = 0; i < count; ++i) {
++        FlatRange *range = &view->ranges[i];
++        child = ordered[i];
++        range->mr = child;
++        range->readonly = root->readonly || child->readonly;
++        range->offset_in_region = 0;
++        range->addr = addrrange_make(int128_make64(child->addr), child->size);
++    }
++    g_free(ordered);
++    return true;
++}
++
+ /* Render a memory topology into a list of disjoint absolute ranges. */
+ static FlatView *generate_memory_topology(struct uc_struct *uc, MemoryRegion *mr)
+ {
+@@ -822,7 +881,7 @@
+ 
+     view = flatview_new(mr);
+ 
+-    if (mr) {
++    if (mr && !aos_flatten_disjoint(view, mr)) {
+         render_memory_region(view, mr, int128_zero(),
+                              addrrange_make(int128_zero(), int128_2_64()),
+                              false);

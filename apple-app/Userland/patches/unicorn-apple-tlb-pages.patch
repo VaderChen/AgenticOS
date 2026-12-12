@@ -1,0 +1,29 @@
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -764,9 +764,23 @@
+         unsigned int i;
+         unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+ 
+-        for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
+-                                                  start1, length);
++#if defined(__APPLE__) && defined(TARGET_AARCH64) && defined(CONFIG_TCG_INTERPRETER)
++        /* 一段指令通常僅涵蓋一到兩頁。主表依虛擬頁號直接索引，
++         * 仍逐項核對標籤，並保留下方受害快取的完整掃描。 */
++        if (!(start1 & ~TARGET_PAGE_MASK) && length && length <= 2 * TARGET_PAGE_SIZE) {
++            tlb_reset_dirty_range_by_vaddr_locked(uc, tlb_entry(env, mmu_idx, start1),
++                                                   start1, length);
++            if (length > TARGET_PAGE_SIZE) {
++                tlb_reset_dirty_range_by_vaddr_locked(
++                    uc, tlb_entry(env, mmu_idx, start1 + TARGET_PAGE_SIZE), start1, length);
++            }
++        } else
++#endif
++        {
++            for (i = 0; i < n; i++) {
++                tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
++                                                       start1, length);
++            }
+         }
+ 
+         for (i = 0; i < CPU_VTLB_SIZE; i++) {

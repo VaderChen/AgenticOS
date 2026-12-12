@@ -57,7 +57,7 @@ def main():
             # 恢復權限後仍可能保留多個區段，同一畫格和跨頁時間值都應可存取。
             resume = enqueue()
             assert resume() == 0
-            guest.put_clock(pixels + 4092, "<QQ", 7, 11)
+            guest.put_checked(pixels + 4092, "<QQ", 7, 11)
             assert guest.get(pixels + 4092, "<QQ") == (7, 11)
 
             resume = enqueue()

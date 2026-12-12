@@ -81,6 +81,13 @@ void *aos_snapshot_create(void *first, void *second, void *third, unsigned width
     }
 }
 
+void *aos_snapshot_source(void *context) {
+    AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+    return (__bridge void *)snapshot.source;
+}
+
+void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height);
+
 void aos_snapshot_destroy(void *context) {
     if (context) CFRelease(context);
 }
@@ -187,8 +194,9 @@ struct GraphicsConstants {
     struct FrameSpec frame;
     struct Region tile;
     struct OrbRaster raster;
-    uint32_t inputWords, pass, outputWord;
+    uint32_t inputWords, pass, outputWord, outputStride;
 };
+_Static_assert(sizeof(struct GraphicsConstants) == 160, "Metal graphics constants ABI");
 
 @class AOSCompositionResult;
 
@@ -243,13 +251,13 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLComputePipelineState> pipeline, glassPipeline;
-@property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend;
+@property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend, panelScale;
 @property(nonatomic, strong) id<MTLBuffer> wallpaperPixels, effectInputs, effectPixels;
 @property(nonatomic, strong) AOSWallpaperMailbox *wallpaperMailbox;
 @property(nonatomic, copy) NSData *effectPlan;
 @property(nonatomic) unsigned wallpaperWidth, wallpaperHeight, effectOutputs;
 @property(nonatomic) bool effectsDirty;
-@property(nonatomic) uint64_t wallpaperUploads, wallpaperUploadPixels, wallpaperEffects, wallpaperCompositions;
+@property(nonatomic) uint64_t wallpaperUploads, wallpaperUploadPixels, wallpaperEffects, wallpaperCompositions, panelCompositions, scaledPanels;
 @property(nonatomic) uint64_t wallpaperGlass;
 @property(nonatomic) uint64_t wallpaperSharedFrames;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
@@ -569,8 +577,41 @@ static bool upload_wallpaper(AOSGraphics *graphics,const struct GraphicsRequest 
     return true;
 }
 
+// 與後續磨砂和合成共用同一條 Metal 佇列，不必讓 CPU 讀回桌布。
+static bool share_theme(AOSGraphics *graphics, const struct GraphicsRequest *request) {
+    const struct FrameSpec *f = &request->frame;
+    if (request->count || !supports_wallpaper(graphics) || !graphics_theme_effect_frame(f)) return false;
+    id<MTLBuffer> pixels = graphics.wallpaperPixels;
+    if (!pixels || pixels.storageMode != MTLStorageModePrivate ||
+        graphics.wallpaperWidth != f->w || graphics.wallpaperHeight != f->h) {
+        pixels = [graphics.device newBufferWithLength:(size_t)f->w*f->h*sizeof(uint32_t)
+                                            options:MTLResourceStorageModePrivate];
+        if (!pixels) return false;
+        release_wallpaper(graphics);
+    }
+    id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return false;
+    struct GraphicsConstants args = {.frame = *f};
+    [encoder setComputePipelineState:graphics.pipeline];
+    [encoder setBytes:&args length:sizeof args atIndex:1];
+    for (unsigned i = 0; i <= 4; ++i)
+        if (i != 1) [encoder setBuffer:pixels offset:0 atIndex:i];
+    [encoder dispatchThreads:MTLSizeMake(f->w,f->h,1) threadsPerThreadgroup:compositionGroup(graphics,f)];
+    [encoder endEncoding];
+    [command commit];
+    graphics.wallpaperPixels = pixels;
+    graphics.wallpaperWidth = f->w;
+    graphics.wallpaperHeight = f->h;
+    graphics.effectsDirty = graphics.effectPlan.length != 0;
+    ++graphics.themeWallpapers;
+    ++graphics.wallpaperSharedFrames;
+    return true;
+}
+
 static bool share_wallpaper(AOSGraphics *graphics, const struct GraphicsRequest *request) {
     const struct FrameSpec *f = &request->frame;
+    if (f->layer_rgba == GFX_THEME_WALLPAPER) return share_theme(graphics,request);
     AOSWallpaperMailbox *box = graphics.wallpaperMailbox;
     if (!box || !supports_wallpaper(graphics) || request->count || !f->x || !f->sw || !f->sh ||
         f->sw > MEDIA_WIDTH || f->sh > MEDIA_HEIGHT) return false;
@@ -650,13 +691,15 @@ static bool encode_video_effects(AOSGraphics *graphics,id<MTLCommandBuffer> comm
 }
 
 static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
-                   id<MTLBuffer> storage, size_t size, id<MTLCommandBuffer> __strong *pending) {
+                   id<MTLBuffer> storage, size_t size, id<MTLBuffer> panel,
+                   id<MTLCommandBuffer> __strong *pending) {
     graphics.ribbonReady = false;
     if (!storage || size > storage.length) return false;
     if (request->op == GFX_SCENE) return render_scene(graphics, request, storage, size);
     const struct FrameSpec *f = &request->frame;
     bool raster = request->op == GFX_ORB_RASTER;
-    bool video = request->op == GFX_DMA_COMPOSE;
+    bool direct = request->op == GFX_DMA_PANEL;
+    bool video = direct || request->op == GFX_DMA_COMPOSE;
     bool tile = request->op == GFX_UI_TILE || video;
     if ((request->op != GFX_COMPOSE && !raster && !tile) || request->count ||
         !valid_frame(f) || !graphics_region(f) || (graphics_layer_start(f->layer_rgba) && !tile)) return false;
@@ -670,7 +713,12 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     if (video && (!graphics.wallpaperPixels || f->layer_pixels != graphics.wallpaperWidth*graphics.wallpaperHeight ||
                   graphics_layer_start(f->layer_rgba))) return false;
 
-    struct GraphicsConstants args = {.frame = *f};
+    if (direct && (!panel || panel.device != graphics.device ||
+                   panel.length < (size_t)f->dw * f->dh * sizeof(uint32_t) ||
+                   f->format.red != ((16u << 4) | 8u) || f->format.green != ((8u << 4) | 8u) ||
+                   f->format.blue != 8u || f->format.alpha ||
+                   graphics_output_pixel_bytes(f->layer_rgba) != sizeof(uint32_t))) return false;
+    struct GraphicsConstants args = {.frame = *f, .outputStride = direct ? f->dw : 0};
     size_t source = (size_t)f->sw * f->sh;
     size_t pixels = (size_t)f->w * f->h;
     if (tile) {
@@ -687,7 +735,7 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         args.raster.grid.x = graphics.effectOutputs;
         args.raster.grid.y = UINT32_C(0x80000000);
     }
-    if ((args.inputWords + pixels) * sizeof(uint32_t) > size) return false;
+    if ((args.inputWords + (direct ? 0 : pixels)) * sizeof(uint32_t) > size) return false;
 
     if (glass) {
         id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
@@ -728,16 +776,24 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     if (video && !encode_video_effects(graphics, command)) return false;
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return false;
-    [encoder setComputePipelineState:graphics.pipeline];
+    bool scaledPanel = direct && graphics.panelScale && !f->orb.span && !f->rotation &&
+                       (uint64_t)f->sw*10 <= (uint64_t)f->dw*9 &&
+                       (uint64_t)f->sh*10 <= (uint64_t)f->dh*9;
+    [encoder setComputePipelineState:scaledPanel ? graphics.panelScale : graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
-    [encoder setBuffer:fineRibbon ? graphics.ribbonPixels : storage offset:0 atIndex:2];
+    [encoder setBuffer:direct ? panel : fineRibbon ? graphics.ribbonPixels : storage offset:0 atIndex:2];
     [encoder setBuffer:video ? graphics.wallpaperPixels : storage offset:0 atIndex:3];
     [encoder setBuffer:video && graphics.effectOutputs ? graphics.effectPixels : storage offset:0 atIndex:4];
     MTLSize group = raster ? MTLSizeMake(8, 8, 1) : compositionGroup(graphics, f);
     args.pass = raster ? 1 : 0;
     [encoder setBytes:&args length:sizeof args atIndex:1];
-    [encoder dispatchThreads:MTLSizeMake(raster ? args.raster.grid.w : f->w,
-                                         raster ? args.raster.grid.h : f->h, 1) threadsPerThreadgroup:group];
+    if (scaledPanel) {
+        [encoder dispatchThreadgroups:MTLSizeMake((f->w+15)/16, (f->h+15)/16, 1)
+                threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+    } else {
+        [encoder dispatchThreads:MTLSizeMake(raster ? args.raster.grid.w : f->w,
+                                             raster ? args.raster.grid.h : f->h, 1) threadsPerThreadgroup:group];
+    }
     if (raster && args.raster.core.w && args.raster.core.h) {
         // 兩道運算具有同一份輸出緩衝區，等待格點寫入後再補畫核心區域。
         [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
@@ -760,6 +816,8 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     if (video) {
         graphics.effectsDirty = false;
         ++graphics.wallpaperCompositions;
+        if (direct) ++graphics.panelCompositions;
+        if (scaledPanel) ++graphics.scaledPanels;
     }
     if (backdrop) graphics.themeBackdrops++;
     if (shadow) graphics.themeShadows++;
@@ -808,9 +866,9 @@ static PyObject *compose(PyObject *capsule, PyObject *arguments) {
     if (!graphics) return NULL;
     const char *packet;
     Py_ssize_t length;
-    PyObject *handle;
+    PyObject *handle, *present = NULL;
     unsigned long long size, allocation;
-    if (!PyArg_ParseTuple(arguments, "y#OKK", &packet, &length, &handle, &size, &allocation)) return NULL;
+    if (!PyArg_ParseTuple(arguments, "y#OKK|O", &packet, &length, &handle, &size, &allocation, &present)) return NULL;
     if (length != sizeof(struct GraphicsRequest) || size > allocation) Py_RETURN_FALSE;
     struct GraphicsRequest request;
     memcpy(&request, packet, sizeof request);
@@ -843,8 +901,12 @@ static PyObject *compose(PyObject *capsule, PyObject *arguments) {
         } else {
             id<MTLCommandBuffer> pending = nil;
             bool mayDefer = graphics.allowAsync && PyCapsule_CheckExact(handle);
-            status = render(graphics, &request, storage, (size_t)size, mayDefer ? &pending : NULL) ? GFX_OK :
-                     request.op == GFX_DMA_COMPOSE ? GFX_DMA_UNSUPPORTED : GFX_ERROR;
+            bool direct = request.op == GFX_DMA_PANEL;
+            id<MTLBuffer> panel = direct && present
+                ? (__bridge id<MTLBuffer>)aos_metal_framebuffer_target(present, request.frame.dw, request.frame.dh) : nil;
+            if (PyErr_Occurred()) return NULL;
+            status = render(graphics, &request, storage, (size_t)size, panel, mayDefer ? &pending : NULL) ? GFX_OK :
+                     direct || request.op == GFX_DMA_COMPOSE ? GFX_DMA_UNSUPPORTED : GFX_ERROR;
             if (pending) {
                 bool ribbon = (request.frame.orb.level & ORB_RIBBON) != 0;
                 PyObject *wait = submit_composition(graphics, pending, ribbon);
@@ -1032,6 +1094,24 @@ static PyObject *compare_damage(PyObject *unused, PyObject *arguments) {
     return Py_BuildValue("(KK)", (unsigned long long)result[0], (unsigned long long)result[1]);
 }
 
+extern struct LayerRow aos_graphics_layer_row(const uint32_t *, unsigned);
+
+static PyObject *index_layer_row(PyObject *unused, PyObject *arguments) {
+    unsigned long long resolver, engine, address, width;
+    if (!PyArg_ParseTuple(arguments, "KKKK", &resolver, &engine, &address, &width)) return NULL;
+    if (!width || width > AOS_PANEL_MAX_EDGE || address % _Alignof(uint32_t)) Py_RETURN_NONE;
+    GuestRAMView resolve = (GuestRAMView)(uintptr_t)resolver;
+    const uint32_t *pixels = resolve((struct uc_struct *)(uintptr_t)engine, address,
+                                     width * sizeof(uint32_t), GuestRead);
+    if (!pixels || (uintptr_t)pixels % _Alignof(uint32_t)) Py_RETURN_NONE;
+    struct LayerRow row = aos_graphics_layer_row(pixels, (unsigned)width);
+    uint64_t words[2];
+    _Static_assert(sizeof row == sizeof words, "Linux AArch64 LayerRow return ABI");
+    memcpy(words, &row, sizeof row);
+    return Py_BuildValue("(KK)", (unsigned long long)words[0], (unsigned long long)words[1]);
+}
+
+static PyMethodDef layer_row_method = {"index_layer_row", index_layer_row, METH_VARARGS, NULL};
 static PyMethodDef damage_method = {"compare_damage", compare_damage, METH_VARARGS, NULL};
 
 static PyObject *rebuild_orb_mask(PyObject *capsule, PyObject *arguments) {
@@ -1138,6 +1218,8 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         if (!graphics.pipeline || !graphics.queue) Py_RETURN_NONE;
         graphics.glassPipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos_glass");
         if (graphics.glassPipeline.maxTotalThreadsPerThreadgroup < 64) graphics.glassPipeline = nil;
+        graphics.panelScale = desktop_compute_pipeline(graphics.device, @"compose_agenticos_panel");
+        if (graphics.panelScale.maxTotalThreadsPerThreadgroup < 256) graphics.panelScale = nil;
         graphics.videoGlass = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_glass");
         if (graphics.videoGlass.maxTotalThreadsPerThreadgroup < 64) graphics.videoGlass = nil;
         graphics.videoBlend = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_blend");
@@ -1154,11 +1236,14 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         PyObject *mask = PyCFunction_NewEx(&orb_mask_method, capsule, NULL);
         PyObject *allocator = PyCFunction_NewEx(&allocate_method, capsule, NULL);
         PyObject *stage = PyCFunction_NewEx(&stage_method, NULL, NULL);
-        PyObject *callbacks = callable && blitter && damage && mask && allocator && stage
-            ? PyTuple_Pack(9, callable, blitter, damage, mask, allocator, stage,
+        PyObject *indexRow = PyCFunction_NewEx(&layer_row_method, NULL, NULL);
+        PyObject *callbacks = callable && blitter && damage && mask && allocator && stage && indexRow
+            ? PyTuple_Pack(10, callable, blitter, damage, mask, allocator, stage,
                            graphics.glassPipeline ? Py_True : Py_False,
                            supports_wallpaper(graphics) ? Py_True : Py_False,
-                           graphics.wallpaperMailbox && supports_wallpaper(graphics) ? Py_True : Py_False) : NULL;
+                           graphics.wallpaperMailbox && supports_wallpaper(graphics) ? Py_True : Py_False,
+                           indexRow) : NULL;
+        Py_XDECREF(indexRow);
         Py_XDECREF(stage);
         Py_XDECREF(allocator);
         Py_XDECREF(callable);
@@ -1177,14 +1262,17 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     AOSGraphics *graphics = capsule
         ? (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition") : nil;
     if (!graphics) return;
+    if (graphics.scaledPanels)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_scaled frames=%llu\n",
+                (unsigned long long)graphics.scaledPanels);
     if (graphics.wallpaperSharedFrames)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_shared frames=%llu\n",
                 (unsigned long long)graphics.wallpaperSharedFrames);
     if (graphics.wallpaperUploads || graphics.wallpaperSharedFrames)
-        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper uploads=%llu pixels=%llu effects=%llu glass=%llu compositions=%llu\n",
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper uploads=%llu pixels=%llu effects=%llu glass=%llu compositions=%llu direct=%llu\n",
                 (unsigned long long)graphics.wallpaperUploads, (unsigned long long)graphics.wallpaperUploadPixels,
                 (unsigned long long)graphics.wallpaperEffects, (unsigned long long)graphics.wallpaperGlass,
-                (unsigned long long)graphics.wallpaperCompositions);
+                (unsigned long long)graphics.wallpaperCompositions, (unsigned long long)graphics.panelCompositions);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f ribbon_compositions=%llu\n",
             (unsigned long long)graphics.frames, (unsigned long long)graphics.animationFrames,
             (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000,

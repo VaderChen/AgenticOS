@@ -1,0 +1,12 @@
+--- a/qemu/util/cacheinfo.c
++++ b/qemu/util/cacheinfo.c
+@@ -108,7 +108,8 @@
+  * Architecture (+ OS) specific detection mechanisms.
+  */
+ 
+-#if defined(__aarch64__)
++/* Apple 沙箱可能不允許查詢 hw.cachelinesize。沿用通用備援值，避免直接讀取受限的 ARM 暫存器。 */
++#if defined(__aarch64__) && !defined(__APPLE__)
+ 
+ static void arch_cache_info(int *isize, int *dsize)
+ {

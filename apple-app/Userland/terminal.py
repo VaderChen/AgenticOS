@@ -381,7 +381,7 @@ class PtyEnd:
             require(not tty.locked, errno.EIO)
             return tty.table.endpoint(guest, tty, 1, pointer, tty.path)
         elif request == TIOCSCTTY:
-            require(self.side and context.sid == guest.getpid() and tty.sid in (0, context.sid)
+            require(self.side and context.sid == guest.internal_pid() and tty.sid in (0, context.sid)
                     and context.terminal in (None, tty), errno.EPERM)
             tty.sid, tty.group, context.terminal = context.sid, context.group, tty
         elif request == TIOCNOTTY:
@@ -389,9 +389,12 @@ class PtyEnd:
             context.terminal = None
         elif request in (TIOCGPGRP, TIOCGSID):
             require(tty.sid, errno.ENOTTY)
-            guest.put(pointer, "<i", tty.group if request == TIOCGPGRP else tty.sid)
+            guest.put(pointer, "<i", guest.visible_pid(tty.group if request == TIOCGPGRP else tty.sid))
         elif request == TIOCSPGRP:
             group, = guest.get(pointer, "<i")
+            if guest.pid_ns.parent:
+                require(group != guest.pid_ns.init, errno.EPERM)
+                group = guest.pid_ns.init if group == 1 else group
             require(tty.sid == context.sid and context.terminal is tty, errno.ENOTTY)
             require(guest.group_exists(group, tty.sid), errno.EPERM)
             tty.group = group

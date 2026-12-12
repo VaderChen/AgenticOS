@@ -1,4 +1,5 @@
 /* 從 Linux 客體驗證驅動身分及 GPU 寫入，再讀回所有測試像素。
+ * AGENTICOS_MESA_GLES_SMOKE 設為 2 或 3 時改連 libGLESv2，驗證對應的 EGL 設定和著色器。
  * AGENTICOS_MESA_FIXED_FUNCTION_SMOKE 驗證舊式 OpenGL 紋理座標與深度裁切。
  * AGENTICOS_MESA_CAPABILITY_SMOKE 同時核對像素 XOR 與自訂邊框色。
  * 單獨開啟後者會使用 GLSL，兩者都開啟則以固定功能管線驗證相同結果。
@@ -163,6 +164,12 @@ static int vulkan_readback(void) {
                              .apiVersion = VK_API_VERSION_1_1};
     VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                  .pApplicationInfo = &app};
+#ifdef AGENTICOS_MESA_XCB_SMOKE
+    /* 只驗證建立實例與裝置，不需連線到 X 伺服器。 */
+    const char *surfaces[] = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_xcb_surface"};
+    info.enabledExtensionCount = 2;
+    info.ppEnabledExtensionNames = surfaces;
+#endif
     VkInstance instance;
     VkResult r = vkCreateInstance(&info, NULL, &instance);
     printf("vkCreateInstance %d\n", r);
@@ -177,6 +184,16 @@ static int vulkan_readback(void) {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
     printf("Vulkan device %s\n", props.deviceName);
+#ifdef AGENTICOS_MESA_XCB_SMOKE
+    VkPhysicalDeviceFeatures features;
+    vkGetPhysicalDeviceFeatures(gpu, &features);
+    printf("GPU_XCB standardSampleLocations=%u independentBlend=%u vertexPipelineStoresAndAtomics=%u "
+           "maxPerStageDescriptorUniformBuffers=%u maxVertexOutputComponents=%u\n",
+           props.limits.standardSampleLocations, features.independentBlend, features.vertexPipelineStoresAndAtomics,
+           props.limits.maxPerStageDescriptorUniformBuffers, props.limits.maxVertexOutputComponents);
+    if (!vkGetInstanceProcAddr(instance, "vkCreateXcbSurfaceKHR"))
+        return 4;
+#endif
     if (device_capabilities(gpu, "guest", stdout))
         return 4;
     if (!strstr(props.deviceName, "Venus") || !strstr(props.deviceName, "Apple"))
@@ -208,7 +225,17 @@ static int vulkan_readback(void) {
                              .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi};
     VkDevice dev;
+#ifdef AGENTICOS_MESA_XCB_SMOKE
+    const char *swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    di.enabledExtensionCount = 1;
+    di.ppEnabledExtensionNames = &swapchain;
+#endif
     CHECK(vkCreateDevice(gpu, &di, NULL, &dev));
+#ifdef AGENTICOS_MESA_XCB_SMOKE
+    if (!vkGetDeviceProcAddr(dev, "vkCreateSwapchainKHR"))
+        return 5;
+    puts("GPU_XCB_DEVICE_PASS");
+#endif
     VkQueue queue;
     vkGetDeviceQueue(dev, family, 0, &queue);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -318,8 +345,20 @@ static GLuint triangle_program(const char *vertex, const char *fragment) {
 
 static int shader_readback(void) {
     GLuint program = triangle_program(
+#if AGENTICOS_MESA_GLES_SMOKE == 3
+        "#version 300 es\nin vec2 position;void main(){gl_Position=vec4(position,0.0,1.0);}",
+        "#version 300 es\nprecision mediump float;out vec4 color;"
+        "void main(){color=gl_FragCoord.x<2.0?vec4(1,0,0,1):vec4(0,0,1,1);}");
+#elif AGENTICOS_MESA_GLES_SMOKE == 2
+        "#version 100\nattribute vec2 position;void main(){gl_Position=vec4(position,0.0,1.0);}",
+        "#version 100\nprecision mediump float;"
+        "void main(){gl_FragColor=gl_FragCoord.x<2.0?vec4(1,0,0,1):vec4(0,0,1,1);}");
+#elif defined(AGENTICOS_MESA_GLES_SMOKE)
+#error "AGENTICOS_MESA_GLES_SMOKE 必須是 2 或 3"
+#else
         "#version 120\nattribute vec2 position;void main(){gl_Position=vec4(position,0.0,1.0);}",
         "#version 120\nvoid main(){gl_FragColor=gl_FragCoord.x<2.0?vec4(1,0,0,1):vec4(0,0,1,1);}");
+#endif
     if (!program)
         return 8;
     GLuint buffer;
@@ -348,7 +387,11 @@ static int shader_readback(void) {
     }
     if (glGetError() != GL_NO_ERROR)
         return 11;
+#ifdef AGENTICOS_MESA_GLES_SMOKE
+    puts("GLSL ES GPU readback 16/16");
+#else
     puts("GLSL GPU readback 16/16");
+#endif
     return 0;
 }
 
@@ -579,12 +622,21 @@ static int opengl_readback(void) {
         printf("eglInitialize %04x\n", eglGetError());
         return 1;
     }
-    if (!eglBindAPI(EGL_OPENGL_API))
+#ifdef AGENTICOS_MESA_GLES_SMOKE
+    const EGLenum api = EGL_OPENGL_ES_API;
+    const EGLint renderable = AGENTICOS_MESA_GLES_SMOKE == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT;
+    const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, AGENTICOS_MESA_GLES_SMOKE, EGL_NONE};
+#else
+    const EGLenum api = EGL_OPENGL_API;
+    const EGLint renderable = EGL_OPENGL_BIT;
+    const EGLint *context_attrs = NULL;
+#endif
+    if (!eglBindAPI(api))
         return 2;
     EGLint attrs[] = {EGL_SURFACE_TYPE,
                       EGL_PBUFFER_BIT,
                       EGL_RENDERABLE_TYPE,
-                      EGL_OPENGL_BIT,
+                      renderable,
                       EGL_RED_SIZE,
                       8,
                       EGL_GREEN_SIZE,
@@ -596,13 +648,26 @@ static int opengl_readback(void) {
                       EGL_NONE};
     EGLConfig cfg;
     EGLint n;
-    if (!eglChooseConfig(d, attrs, &cfg, 1, &n) || !n)
+#ifdef AGENTICOS_MESA_GLES_SMOKE
+    for (int version = 2; version <= 3; ++version) {
+        EGLint matches = 0;
+        attrs[3] = version == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT;
+        if (!eglChooseConfig(d, attrs, NULL, 0, &matches))
+            return 3;
+        printf("ES_CONFIG version=%d rgba8_pbuffer=%d\n", version, matches);
+    }
+    attrs[3] = renderable;
+#endif
+    if (!eglChooseConfig(d, attrs, &cfg, 1, &n) || !n) {
+        eglTerminate(d);
         return 3;
+    }
     EGLint size[] = {EGL_WIDTH, 4, EGL_HEIGHT, 4, EGL_NONE};
     EGLSurface surf = eglCreatePbufferSurface(d, cfg, size);
-    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, NULL);
-    if (!eglMakeCurrent(d, surf, surf, ctx)) {
-        printf("eglMakeCurrent %04x\n", eglGetError());
+    EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, context_attrs);
+    if (surf == EGL_NO_SURFACE || ctx == EGL_NO_CONTEXT || !eglMakeCurrent(d, surf, surf, ctx)) {
+        printf("EGL context %04x\n", eglGetError());
+        eglTerminate(d);
         return 4;
     }
     const char *renderer = (const char *)glGetString(GL_RENDERER);
@@ -620,7 +685,11 @@ static int opengl_readback(void) {
             return 6;
     if (glGetError() != GL_NO_ERROR)
         return 7;
+#ifdef AGENTICOS_MESA_GLES_SMOKE
+    puts("OpenGL ES GPU readback 16/16");
+#else
     puts("OpenGL GPU readback 16/16");
+#endif
     int status = shader_readback();
 #ifdef AGENTICOS_MESA_BORDER_FILTER_SMOKE
     if (!status) status = border_filter_readback();

@@ -1,0 +1,149 @@
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -675,6 +675,13 @@
+ 
+     TCGTempSet free_temps[TCG_TYPE_COUNT * 2];
+     TCGTemp temps[TCG_MAX_TEMPS]; /* globals first, temps after */
++#if defined(__APPLE__) && defined(CONFIG_TCG_INTERPRETER) && defined(TARGET_AARCH64)
++#define AOS_TCG_ACTIVE_GLOBALS 1
++    /* 整個轉譯區塊的全域運算元聯集，不隨基本區塊邊界清空。 */
++    TCGTempSet aos_global_seen;
++    unsigned aos_global_count;
++    uint16_t aos_globals[TCG_MAX_TEMPS];
++#endif
+ 
+     QTAILQ_HEAD(, TCGOp) ops, free_ops;
+     QSIMPLEQ_HEAD(, TCGLabel) labels;
+--- a/qemu/tcg/optimize.c
++++ b/qemu/tcg/optimize.c
+@@ -102,6 +102,12 @@
+         ti->is_const = false;
+         ti->mask = -1;
+         set_bit(idx, temps_used->l);
++#ifdef AOS_TCG_ACTIVE_GLOBALS
++        if (idx < tcg_ctx->nb_globals && !test_bit(idx, tcg_ctx->aos_global_seen.l)) {
++            set_bit(idx, tcg_ctx->aos_global_seen.l);
++            tcg_ctx->aos_globals[tcg_ctx->aos_global_count++] = idx;
++        }
++#endif
+     }
+ }
+ 
+@@ -613,6 +619,10 @@
+ 
+     nb_temps = s->nb_temps;
+     nb_globals = s->nb_globals;
++#ifdef AOS_TCG_ACTIVE_GLOBALS
++    s->aos_global_count = 0;
++    bitmap_zero(s->aos_global_seen.l, nb_globals);
++#endif
+     bitmap_zero(temps_used.l, nb_temps);
+     infos = tcg_malloc(s, sizeof(struct tcg_temp_info) * nb_temps);
+ 
+@@ -1472,11 +1482,26 @@
+         case INDEX_op_call:
+             if (!(op->args[nb_oargs + nb_iargs + 1]
+                   & (TCG_CALL_NO_READ_GLOBALS | TCG_CALL_NO_WRITE_GLOBALS))) {
++#ifdef AOS_TCG_ACTIVE_GLOBALS
++                /* 按原索引順序清除本基本區塊仍在使用的全域暫存器。 */
++                for (i = 0; i < nb_globals; i += BITS_PER_LONG) {
++                    unsigned long bits = temps_used.l[i / BITS_PER_LONG];
++                    while (bits) {
++                        int idx = i + __builtin_ctzl(bits);
++                        if (idx >= nb_globals) {
++                            break;
++                        }
++                        reset_ts(&s->temps[idx]);
++                        bits &= bits - 1;
++                    }
++                }
++#else
+                 for (i = 0; i < nb_globals; i++) {
+                     if (test_bit(i, temps_used.l)) {
+                         reset_ts(&s->temps[i]);
+                     }
+                 }
++#endif
+             }
+             goto do_reset_output;
+ 
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -2312,13 +2312,35 @@
+ }
+ 
+ 
++/* 間接暫存器可能在第二輪產生新的運算元，仍需使用完整清單。 */
++static inline int la_global_count(TCGContext *s, int ng)
++{
++#if defined(AOS_TCG_ACTIVE_GLOBALS) && defined(USE_TCG_OPTIMIZATIONS)
++    if (!s->nb_indirects) {
++        return s->aos_global_count;
++    }
++#endif
++    return ng;
++}
++
++static inline int la_global_index(TCGContext *s, int pos)
++{
++#if defined(AOS_TCG_ACTIVE_GLOBALS) && defined(USE_TCG_OPTIMIZATIONS)
++    if (!s->nb_indirects) {
++        return s->aos_globals[pos];
++    }
++#endif
++    return pos;
++}
++
+ /* liveness analysis: end of function: all temps are dead, and globals
+    should be in memory. */
+ static void la_func_end(TCGContext *s, int ng, int nt)
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; ++i) {
++    for (int pos = 0, count = la_global_count(s, ng); pos < count; ++pos) {
++        i = la_global_index(s, pos);
+         s->temps[i].state = TS_DEAD | TS_MEM;
+         la_reset_pref(s, &s->temps[i]);
+     }
+@@ -2334,7 +2356,8 @@
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; ++i) {
++    for (int pos = 0, count = la_global_count(s, ng); pos < count; ++pos) {
++        i = la_global_index(s, pos);
+         s->temps[i].state = TS_DEAD | TS_MEM;
+         la_reset_pref(s, &s->temps[i]);
+     }
+@@ -2351,7 +2374,8 @@
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; ++i) {
++    for (int pos = 0, count = la_global_count(s, ng); pos < count; ++pos) {
++        i = la_global_index(s, pos);
+         int state = s->temps[i].state;
+         s->temps[i].state = state | TS_MEM;
+         if (state == TS_DEAD) {
+@@ -2366,7 +2390,8 @@
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; i++) {
++    for (int pos = 0, count = la_global_count(s, ng); pos < count; ++pos) {
++        i = la_global_index(s, pos);
+         s->temps[i].state = TS_DEAD | TS_MEM;
+         la_reset_pref(s, &s->temps[i]);
+     }
+@@ -2408,6 +2433,10 @@
+     prefs = tcg_malloc(s, sizeof(TCGRegSet) * nb_temps);
+     for (i = 0; i < nb_temps; ++i) {
+         s->temps[i].state_ptr = prefs + i;
++#if defined(AOS_TCG_ACTIVE_GLOBALS) && defined(USE_TCG_OPTIMIZATIONS)
++        /* la_cross_call 仍掃描全部項目，不可沿用上一個區塊的活躍狀態。 */
++        s->temps[i].state = TS_DEAD;
++#endif
+     }
+ 
+     /* ??? Should be redundant with the exit_tb that ends the TB.  */

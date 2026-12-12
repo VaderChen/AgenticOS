@@ -657,6 +657,18 @@ def match_pixel_rows(binary):
     return result
 
 
+def match_mixed_layer_row(binary):
+    # 只有入口、完整轉色流程、兩條回跳與結束條件均符合時才安裝。
+    words = (
+        0x14000006, 0xb8287a6a, 0x91000508, 0xb9400aca, 0xeb0a011f, 0x54fffa22,
+        0xb868792a, 0xb9402b0c, 0x0b0f014b, 0x6b0c017f, 0x54fffee2, 0xb86b5b6a,
+        0x3940b30c, 0x5ac0094b, 0x12005d4a, 0x7200019f, 0x53087d6b, 0x1a8b014a, 0x17ffffef,
+    )
+    matches = [{"entry": pc, "start": pc, "resume": pc + 24, "code": code}
+               for pc, _, code in instruction_blocks(binary, words, 0, {})]
+    return matches[0] if len(matches) == 1 else None
+
+
 def match_layer_color_rows(binary):
     # 列起點、像素索引讀取、偏移加法、查表、轉色、寫回與迴圈目的地均須吻合。
     prefix = (0x8b0a016a, 0xb840454b, 0xf1000508, 0x0b0f016b, 0xb86b5b6b)
@@ -1031,6 +1043,7 @@ def match_damage(binary, obj, memory):
         record["layerUpdate"] = True
         if row:
             record["layerRedraw"] = True
+            record["layerRowEntry"] = row["code"][0]["entry"]
             record["code"].append(row["code"][0])
             record["constants"] = row["code"][1:]
     return {"damage": record} if record else {}
@@ -1127,6 +1140,9 @@ def desktop_profile(program, orb, damage, font, icons, image_routines, memory, f
         metadata["scaleBitmap"] = scale
     metadata.update(match_image_index_row(program, scale))
     metadata.update(match_layer_color_rows(program))
+    mixed = match_mixed_layer_row(program)
+    if mixed:
+        metadata["mixedLayerRow"] = mixed
     metadata.update(match_resize_loops(program))
     metadata.update(match_rectangle(program))
     metadata.update(match_backdrop_row(program))
@@ -1150,6 +1166,7 @@ def desktop_profile(program, orb, damage, font, icons, image_routines, memory, f
                                            metadata.get("coverageTail"), metadata.get("glyphSpan")))
     if metadata:
         metadata["desktopSHA256"] = digest
+        metadata["desktopBytes"] = len(program)
     return metadata
 
 

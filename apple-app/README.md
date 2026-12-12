@@ -58,7 +58,117 @@ iPad 首次使用語音時，先允許 AgenticOS 使用麥克風並等待語音�
 
 「主控台」會送出 Linux `F9`，「鍵盤」讓使用者以 iPad 鍵盤輸入桌面文字。Xcode 的 `AgenticOSUITests/iPadDesktopUITests/testInstallTouchAndRestoreDesktop` 實機測試會寫入 `/ipad-resume.txt`，從客體電源選單關機，確認回到 OS 選單，再重開 App 並讀回檔案。
 
+## ARM64 開機動畫
+
+Apple App 與 Linux 桌面使用相同的開機素材時，桌面透過 fbdev 傳送畫格編號與素材摘要，Apple 端直接在 Metal 共享緩衝區繪製。桌面仍負責計時與翻頁。摘要包含色盤、畫格範圍、時序及壓縮資料的 SHA-256。舊版 App、不同素材、旋轉面板或無法使用共享緩衝區時，桌面會自行繪製。一般 Linux PC 不會發出此請求。
+
+更新素材後先重新產生資源，再建置兩端。可在 Mac 從專案根目錄執行以下像素比對，涵蓋拒絕加速時的回退、完整播放與跳幀。
+
+```sh
+cargo run --quiet --release --locked --bin image-build -- --resources
+cc -std=c11 -Wall -Wextra -Werror -O2 -DAGENTICOS_LINUX -iquote build \
+  apple-app/Scripts/boot-frame-smoke.c kernel/boot-splash.c -o build/boot-frame-smoke
+build/boot-frame-smoke
+```
+
+## ARM64 桌面圖層轉換
+
+Apple 相容層在封裝時比對桌面 ELF 的混合圖層迴圈，執行時核對程式碼和記憶體範圍。符合條件時，Apple CPU 可批次處理同一列的一般色值與圖層索引，最後一個像素交回客體處理。遇到指令變更、記憶體重疊、存取範圍不足或啟用記憶體觀測時，沿用客體原有流程。
+
+在已準備好相容層的 Apple Silicon Mac 上，可從 `apple-app` 目錄執行以下測試。將 `$desktop` 設為該版本解包後的 ARM64 `agenticos-desktop` 路徑。設定 `AGENTICOS_INTERPRETED_MIXED_LAYER=1` 可在啟動 App 時停用這項最佳化，供效能對照。
+
+```sh
+export LIBUNICORN_PATH="$PWD/.build/unicorn-tci-mac"
+.build/linux-arm64-python/bin/python -B Scripts/mixed-layer-row-smoke.py "$desktop"
+.build/linux-arm64-python/bin/python -B Scripts/layer-color-row-smoke.py "$desktop"
+```
+
+## 視窗陰影混色
+
+支援宿主全螢幕協定的桌面會將圓角附近的短陰影列合併為四塊透明度遮罩。快取只保留形狀與透明度。移動、縮放或切換底圖時，混色器使用當前背景，拖曳結束時也會重新核對原始遮罩。若混色器無法一次處理整塊，桌面會逐列繪製。未啟用宿主協定的 Linux 桌面沿用原本的陰影路徑。
+
+左右直邊每批最多處理 128 列。上下陰影中央寬度介於 32 至 4096 像素且能分開繪製圓角時，各以一塊遮罩提交。快取依每列實際透明度更新，涵蓋拖曳開始、放開及硬體遮罩切換。超出範圍或無法批次混色時，沿用逐列繪製。測試時要分別記錄桌面呈現率與視窗實際移動的位置數，因為動態桌布也會產生畫格。
+
+更新時須一併重建 ARM64 桌面及其加速資訊。可在專案根目錄使用 `tests/theme_shadow_smoke.c` 比對逐點、逐列和整塊繪製。量測拖曳時，請對照 `desktop.log` 中的 `video_blend_row`、`video_blend_bitmap`、實際呈現時間與 App CPU 用量。
+
+## 桌面小工具的線段混色
+
+在 Apple App 內拖曳視窗時，桌面會重畫被遮住或重新露出的小工具。支援此功能的 ARM64 桌面會把縮放握把的三條斜線合成一張遮罩，並逐段快取網路流量圖的覆蓋率。折線端點仍依原順序混色，換主題時重新取得色彩。遇到過大的線段或無法批次混色的區域，桌面會逐點繪製。一般 Linux PC 沿用逐點繪製。
+
+從 `apple-app` 執行 `sh Scripts/widget-line-smoke.sh` 可比對兩條繪圖路徑。更新此功能需重新封裝 ARM64 桌面，已安裝的舊桌面仍使用原本的繪圖程式。
+
+## 內建動態桌布的 Metal 合成
+
+Apple 面板更新動態桌布時，桌面會分開記錄 GPU 圖層更新和 CPU 畫布變動。若只有桌布換幀，仍會重新合成桌布區域，但可略過未變動的畫布掃描。上次完整面板提交成功、來源與尺寸相同，且共享緩衝區仍保留該次輸入時，也能省去整張索引畫面的複製。游標、視窗或狀態列變更仍依畫布變動區域處理。
+
+在 Mac 上從 `apple-app` 執行 `sh Scripts/panel-input-smoke.sh`，可檢查面板輸入重用、共享區覆寫、部分畫面提交、變更尺寸與錯誤回退。這項測試替換了 Linux 的傳輸介面，實際顯示仍需在裝置上驗證。
+
+直接輸出至面板時，若桌面寬高各自不超過面板的 90%，且畫面沒有旋轉或光帶，Metal 可讓同一組 16 × 16 個像素共用桌布、磨砂及狀態列的取樣結果。這條路徑保留雙線性插值，浮點捨入可能造成一個色階的差異。裝置不支援此核心或不符合上述條件時沿用原有合成方式。
+
+可在 `desktop.log` 對照 `metal_wallpaper_scaled` 的畫格數與 `metal_wallpaper` 的 `direct` 次數。`metal_composition` 內的 `gpu_ms` 除以 `frames` 是該次執行中每次合成平均占用 GPU 的毫秒數，包含其他類型的合成。這個數字無法單獨推算螢幕更新率。
+
+桌面和 Apple 圖形服務都支援 `GFX_THEME_SHARE_BYTE` 時，內建動態桌布依顯示器的垂直同步時間排程。桌面只傳送尺寸、主題、色彩和動畫相位。Metal 將圖案畫入私有緩衝區，磨砂與桌面合成直接讀取同一份像素。開啟玻璃效果時，即使視窗遮住半個桌面，背景仍會更新。若圖形服務沒有宣告支援、共享圖層已讓給 WebView，或需要 CPU 讀取像素，桌面會沿用原本的繪製流程。
+
+在 `desktop.log` 核對 `metal_wallpaper_shared`、`metal_wallpaper` 的上傳像素與直接合成次數。這些計數包含影片桌布。測試內建主題時應單獨啟用該主題。離屏畫格通知只能量測產出速率，確認螢幕 FPS 需在前景檢查 Metal 的 `presentedTime`。
+
+### 核對 Metal 實際呈現率
+
+結束桌面後，可在該環境的 `desktop.log` 查看 `ipad_frame_timing` 或 `mac_frame_timing`。一般執行時只在記憶體累計，無須開啟逐幀追蹤。相同畫格序號、時間為零、重複或倒序的呈現時間都不會增加樣本數。少於兩筆有效樣本時不輸出這一行，可先查 `frame_transfer` 的 `presented`。
+
+`samples` 是有效時間戳數量，`span_ms` 是第一筆至最後一筆的時間。`fps` 以樣本數減一除以這段秒數，包含靜止與暫停期間，範圍限於同一個畫格佇列。`longest_ms` 是最長間隔，`p95_upper_ms` 以 0.1 毫秒為單位向上取整，超過 100 毫秒以 -1 表示。動態桌布也會產生新畫格。評估視窗拖曳時，還需要比對視窗位置與輸入事件。
+
+## MP4 桌布的 Metal 轉換
+
+macOS 和 iPadOS 共用三個輪替的輸出緩衝區。當 BGRA 每列位元組數符合裝置的 Metal 對齊要求，且三個緩衝區都能建立紋理時，Core Image 會直接寫入輸出緩衝區，省下一次逐幀複製。其他尺寸沿用中間紋理與複製流程，保持原本的畫面比例和像素排列。
+
+在 Mac 的 `apple-app` 目錄執行 `sh Scripts/wallpaper-metal-smoke.sh`，可用實體 GPU 驗證五種尺寸的像素、方向及緩衝區輪替。這是離屏測試。桌面 FPS 需另在 App 進入前景後量測實際呈現時間。
+
+## 內嵌 WebView 快照
+
+macOS 和 iPadOS 在主執行緒向 WKWebView 取得快照，再由背景工作讀取像素、轉換色彩及比對靜止畫面。每個頁面同時只處理一張快照。尺寸改變或重新載入時，App 會忽略尚未完成的舊快照。
+
+拖曳改變視窗大小時，App 會用尺寸變更序號識別過期快照。即使視窗又回到原來的尺寸，也會丟棄變更前尚未完成的畫格。每個頁面最多快取兩個點陣圖緩衝區，容量以 256 KiB 為單位成長。差分比對或傳輸仍在使用的緩衝區不會被覆寫。不同尺寸可以重用同一塊記憶體，傳送時只包含目前畫格的像素。
+
+Apple Silicon 上，符合尺寸、預乘透明度與 sRGB 格式的快照經由 Accelerate 的 vImage 讀入可重用緩衝區，接著用 NEON 原地完成通道重排與白底合成。其他格式或讀取失敗時交由 Core Graphics 繪製。
+
+若縮放前最近兩次快照相同，App 會在拖曳期間保留這個判斷。每個新尺寸的第一張快照仍按螢幕更新節拍取得，後續同尺寸的探測間隔至少為 80 毫秒。新的尺寸或輸入會取消等待。偵測到同尺寸的內容變動後，取圖會恢復螢幕更新節拍。
+
+視窗改變尺寸時，WebView 必須傳送完整畫格才能重新建立差分基準。App 依 `WEB_MAX_PIXELS` 與封包表頭設定傳送緩衝區，目前上限約 3 MiB。若系統拒絕，App 會逐級降低要求並保留分段續傳功能。下一張畫格仍須等客體確認接收。
+
+在 Apple Silicon Mac 的 `apple-app` 目錄執行 `sh Scripts/web-snapshot-smoke.sh`，可核對完整畫格與分段傳輸的內容、寫入次數、像素、靜止判斷及傳送期間的緩衝區保留。客體測試須用 `linux/webview/protocol.h` 的 `web_size` 驗證尺寸。目前每邊最多 2,048 像素，總像素最多 786,432。這個上限只適用於內嵌網頁畫格，桌面解析度另行設定。
+
+## 本機選配的 Linux ARM64 Chrome
+
+Apple 版的桌面可在開啟 Chrome 時啟動同一環境專用的 X11 顯示服務。只使用客體內部的 Unix 通訊端，不對外開放 X11 或 RFB 的 TCP 連接埠。桌面直接連到顯示服務。每個環境都有獨立的 `Browser/home/browser/Profile`，瀏覽器不會自動繼承桌面的外接磁碟授權。這條路徑和內嵌網頁使用的 WKWebView 分開運作。
+
+瀏覽器執行檔和相依庫須自行提供，請僅使用有權使用且已核對來源的精簡 ARM64 根目錄。需包含 `opt/google/chrome`、`usr/bin` 下的 Xtigervnc、xkbcomp、dash、sh、glibc 載入器及相依庫、XKB 資料、字型和精簡的系統帳號設定。連結請使用根目錄內的相對路徑。請勿使用含個人帳號或敏感資料的根目錄。
+
+在 `apple-app` 下執行以下命令，再建置實機版。封裝工具拒絕覆蓋現有檔案。
+
+```sh
+mkdir -p .build
+python3 Scripts/package-browser-runtime.py "$BROWSER_ROOT" .build/BrowserRuntime.tar.gz
+```
+
+每個環境首次啟動 Chrome 時會解開對應版本，需預留額外儲存空間。Chrome 會在完整視窗中開啟 `Browser/home/browser/index.html`。沒有這個檔案時會開啟空白頁。兩種情況都保留分頁列和網址列。為了讓第一個網頁先取得渲染程序，啟動時會停用工具列 WebUI 預載與網址列建議的 WebUI 版本。同時停用帶有背景頁的內建擴充功能，依賴這些元件的功能可能無法使用。Chrome 主程序沿用引擎預設的 64 MiB 位元碼快取，配置失敗時逐次減半重試。顯示服務與一般子程序各使用 16 MiB。Chrome 的 zygote 衍生程序各使用 32 MiB，以減少重複排版與繪圖時重新轉譯指令的次數。
+
+Chrome 使用既有的 Linux 使用者空間相容層和沙箱。大型唯讀程式區段可由同一次工作階段的子程序共用。桌面仍由 Metal 呈現，Chrome 自身的 GPU 繪圖目前停用。外部網站、下載及長時間瀏覽仍需另行驗證。
+
+在 Mac 建置後可用以下命令測試。請將 `APP` 指向建置完成的 macOS App，並確定 Zig 已安裝。`--tabs` 會在獨立暫存環境執行 ARM64 Chrome，透過桌面使用的顯示連線驗證點擊、按鍵、開啟第二個分頁及切回第一頁後的畫面。省略此選項可只測試啟動、隔離及資料保留。
+
+使用 `--tabs --rounds 6` 可連續執行六輪點擊與按鍵，再測試分頁切換。每筆 `AOS_COST` 以毫秒記錄兩次畫面標記之間的經過時間、宿主 CPU 時間，以及各程序在相容層內累計的 CPU 時間。macOS 另記錄整個測試程序至今的常駐記憶體峰值（MiB），首次顯示網頁時會列出各程序的位元碼快取容量（MiB）。這些容量是預留的空間，實際常駐量可能較小。宿主 CPU 數值已包含各程序的成本，請勿相加。比較時請分開看首次操作及後五輪的中位數、最大值。Mac 測試端點每次讀取畫面後等待 250 毫秒才繼續輪詢，等待時間計入結果。此測試透過本機頁面顏色變化判定回應，無法量測實體螢幕的更新率或外部網站的網路延遲。
+
+```sh
+runtime="$APP/Contents/Resources/Arm64Userland"
+LIBUNICORN_PATH="$runtime/unicorn/lib" PYTHONPATH="$runtime" \
+  python3 -B Scripts/browser-session-smoke.py .build/BrowserRuntime.tar.gz --tabs
+```
+
 ## 顯示與效能診斷
+
+Apple 晶片和 Linux ARM64 使用相同的指令集。目前 Apple 版透過 Unicorn TCI 把客體指令區塊轉成位元碼並直譯執行。已接到 Apple 原生函式或 Metal 的工作才走對應的加速路徑。例如，桌面由 Metal 呈現，並不表示 Chrome 內部的排版、JavaScript 和繪圖能直接交給 GPU。
+
+產生指令區塊時，若範圍從頁首起算且只涵蓋一至兩頁，Apple 版依虛擬頁號查找位址轉譯快取（TLB）主表，再核對標籤。其他範圍仍沿用完整搜尋。兩條路徑都會檢查備用表。執行 `python3 -B Scripts/tlb-pages-smoke.py` 前應設定和上方 Chrome 測試相同的 `LIBUNICORN_PATH` 與 `PYTHONPATH`，並使用已套用補丁的新建置。測試會讓客體重寫指令，核對跨頁、頁尾與相同索引的快取一致性。
 
 「設定 → 環境 → 解析度」預設為「自動」。macOS 和 iPadOS 會依桌面可用區域的實體像素設定 framebuffer，並在視窗尺寸變更後請支援的 AgenticOS 桌面重新配置 framebuffer、版面和輸入座標。較舊的桌面沿用啟動時的解析度。選取 4K、1440p、1080p 或 720p 後，下一次啟動的 Linux 桌面會維持所選的固定解析度，App 依視窗等比例縮放畫面。ARM64 與 X64 PC 使用 Linux framebuffer 回報的面板模式。iPad 的開機動畫及 Metal 輸出使用視窗所在螢幕的 `nativeScale`。
 
@@ -94,6 +204,8 @@ ARM64 上的 NEON 會平行計算四個象限的覆蓋率與各色彩通道，�
 
 清除已配置的反鋸齒邊緣資料時，Apple CPU 可批次處理通過記憶體權限與範圍檢查的區塊。可在 `desktop.log` 查看 `operation=edge_clear`，並用 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1` 比對解譯路徑。
 
+初次切換傳統桌面或變更解析度時，Linux 會配置畫面歷史資料，並建立每列像素所引用的圖層索引。若 ARM64 套件包含 `layerRowEntry`，且函式指令、向量常數與可讀範圍通過檢查，Apple CPU 就能直接執行同一份索引計算。舊版套件或無法驗證的列沿用原有執行路徑。`desktop.log` 的 `native_layer_row` 會列出成功次數與回呼內耗時，這個數字不含進出相容層的成本。
+
 指令與記憶體配置通過比對時，未使用外部圖層的桌面可在 Apple CPU 上執行畫面變更比對。尺寸、格式或圖層改變時，由 Linux 管理畫格記憶體。`native_damage` 記錄原生比對次數和處理時間。`testDesktopWindowDragging` 在實機拖動桌面視窗並擷取畫面，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` 切換至解譯路徑做對照。拖曳樣本的畫格間隔包含 Linux 重繪、變更比對及觸控事件處理，可搭配 `present_ms` 和 `ipad_drawable_presented` 分辨每幀處理時間和實際上螢幕時間。 設定 `TEST_RUNNER_AGENTICOS_DRAG_REPETITIONS=10` 可在同一次實機測試連續來回拖曳十次。
 
 `testConversationFramePacing` 會切到對話模式並擷取光帶畫面。關機後可從該環境的 `desktop.log` 讀取 `ipad_drawable_presented` 的實際上螢幕時間與 Metal 合成統計。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` 可延長動畫量測至 65 秒。可用 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` 重跑軟體合成基準。Linux 的既有圖形診斷仍用 `renderer=vulkan` 標示工作程序，實際後端由 `Apple Metal` 裝置名稱和 `ipad_metal_composition` 確認。
@@ -114,7 +226,68 @@ iPad 繪圖回呼直接讀取目前的 ARM64 一般暫存器。原生記憶體�
 
 一般記憶體同一頁內對齊的 ARM64 成對讀寫可由 Apple CPU 一次處理。裝置記憶體、跨頁存取與快照沿用原有處理流程。 相鄰的成對指令若沿同一頁連續遞增或遞減，可共用一次記憶體檢查，每組最多八對。 [成對讀寫測試](Scripts/tci-pair-smoke.py)
 
+Apple ARM64 版在轉譯時記錄每個指令區塊引用的全域暫存器。分析哪些值仍需保留時，直接定址的區塊只同步這份清單。間接定址可能在後續分析中引入其他暫存器，仍會掃描完整清單。這項調整影響首次轉譯及快取失效後的重建成本。
+
+[暫存器測試](Scripts/tci-globals-smoke.py) 每輪比較 8,192 個短區塊與 2,048 個長區塊，分別計時首次執行及兩次快取重用。每次執行後都以獨立計算的結果核對 X0 到 X30。執行前請按下方離散記憶體映射測試設定 `PYTHONPATH` 與 `LIBUNICORN_PATH`，再執行 `python3 -B Scripts/tci-globals-smoke.py`。輸出的時間單位為 CPU 奈秒。
+
 每個 Apple TCI 解譯器預設預留 64 MiB 的位元碼空間。位址空間不足時會縮小預設配置，若仍然失敗則回傳記憶體不足，App 可繼續執行。 [多執行個體測試](Scripts/tci-buffer-smoke.py)
+
+### 事件查詢效能測試
+
+以 `python3 Scripts/event-poll-smoke.py` 檢查事件通知、跨頁存取、權限變動和訊號遮罩。若要比較兩版 App 的查詢成本，先在 `apple-app` 編譯一次測試程式，再用相同的 ELF 交錯測試兩版。測試使用暫存客體目錄，不會開啟既有環境。
+
+```sh
+zig cc -target aarch64-linux-musl -O2 -static Scripts/pselect-bench.c -o .build/pselect-bench.elf
+python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app .build/pselect-bench.elf
+```
+
+`PSELECT_BENCH` 的 `ns_per_call` 是建立 192 段映射後，連續 4,000 次查詢已就緒描述符的平均經過時間。這項測試不包含網頁渲染或螢幕呈現。
+
+### 離散記憶體映射測試
+
+Apple 版執行層會先檢查記憶體區段是否各自獨立。符合條件時批次排序，遇到重疊、巢狀或需要裁切的區段時，依原有優先順序處理。Linux 程式在同一段保留空間內呼叫 `mprotect` 時，相容層只切分該保留區。跨區要求仍會核對整個範圍和權限。
+
+Apple ARM64 相容層在程序結束時，先將所有子區段移出位址空間，再一次更新映射表，最後依原本的順序釋放各區段。程序執行期間的單次解除映射仍立即生效。`memory-regions-smoke.py` 會以 0、1、128、512、1,024 個區段各測五次，列出關閉引擎的 CPU 奈秒數，並核對另一個引擎仍可讀取共用頁面。這段時間不含建立映射、瀏覽器繪圖或分頁切換。
+
+在 `apple-app` 執行以下指令時，請將 `app` 設為要測量的 Mac App 路徑。比較不同版本時，分別指定各自的動態函式庫，避免載入同一個本機引擎。
+
+```sh
+app=/path/to/AgenticOS.app
+export PYTHONPATH="$app/Contents/Resources/Arm64Userland"
+export LIBUNICORN_PATH="$PYTHONPATH/unicorn/lib"
+python3 Scripts/memory-regions-smoke.py
+python3 Scripts/file-views-smoke.py
+zig cc -target aarch64-linux-musl -O2 -static Scripts/region-map-bench.c -o .build/region-map-bench.elf
+python3 Scripts/mesa-smoke.py "$app" .build/region-map-bench.elf
+```
+
+測試用 ARM64 指令驗證讀寫、唯讀保護、映射空洞及重新配置後的初始值。`AOS_MAP` 的 `ns` 是在已保留的空間內啟用並首次存取 1,024 頁的總經過時間。三輪共用同一程序，每輪結束後解除映射。比較時應保留各輪數據和中位數，並另外量測應用程式的互動延遲。
+
+### ARM64 動態函式庫的記憶體操作
+
+相容層會在私有、可讀且可執行的 `libc.so.6` 映射中搜尋已核對的 AArch64 複製與填值函式。入口特徵只用於搜尋，完整指令的 SHA-256 必須相符才會註冊。子程序繼承映射時會重新比對指令。原生引擎在每次呼叫前再檢查程式碼、範圍和權限。小於 256 位元組、跨映射、重疊複製或不支援的函式仍由原路徑處理。
+
+在 `apple-app` 使用前節的 Mac App 和 `LIBUNICORN_PATH`，將 `libc` 設為待驗證的 ARM64 glibc 檔案路徑，再執行下列測試。此測試要求兩種函式都符合已核對的實作。
+
+```sh
+PYTHONPATH="$app/Contents/Resources/Arm64Userland" python3 -B Scripts/libc-bulk-smoke.py "$libc"
+```
+
+測試會比對原始指令及加速結果，涵蓋未對齊、區段邊界、重疊、指令變更及唯讀頁。可設定 `AGENTICOS_INTERPRETED_MEMORY=1` 停用批次記憶體加速，以便診斷。
+
+### ARM64 子程序的系統呼叫過濾
+
+Apple 相容層只快取由架構與系統呼叫編號即可確定的 seccomp 結果。執行緒切換到不同的過濾鏈時會清空快取。涉及參數或指令位址的規則仍逐次判定。每個程序最多快取 512 個編號。
+
+使用含有相同相容層的 Mac App，沿用上節的 `app` 和 `LIBUNICORN_PATH`，在 `apple-app` 執行下列測試。
+
+```sh
+PYTHONPATH="$app/Contents/Resources/Arm64Userland" python3 -B Scripts/seccomp-smoke.py
+zig cc -target aarch64-linux-musl -O2 -static -Wall -Wextra -Werror Scripts/seccomp-clock-bench.c -o .build/seccomp-clock-bench.elf
+python3 -B Scripts/mesa-smoke.py "$app" .build/seccomp-clock-bench.elf
+```
+
+`AOS_RULE` 依序列出模式、輪次、呼叫次數和總經過奈秒。模式 0 測固定規則，模式 1 新增依時鐘參數拒絕的規則，驗證先前的允許結果不會沿用。測試只涵蓋子程序的系統呼叫，Chrome 互動延遲需另外量測。
 
 ## Linux 圖形 API 與 Metal
 
@@ -125,6 +298,8 @@ Venus 的 GPU 完成通知會透過原生管線喚醒 Linux 排程器。等待 G
 準備腳本需要 CMake、Ninja、Zig、`pkg-config` 及可建立虛擬環境的 Python 3。已有執行層的開發環境可在 `apple-app` 執行 `sh Scripts/prepare-mesa-metal.sh macosx` 或 `sh Scripts/prepare-mesa-metal.sh iphoneos`。腳本核對鎖定的相依套件及 Mesa 原始碼雜湊，再交叉編譯並打包 Linux ARM64 Venus 驅動。Linux 環境首次使用新版時會把函式庫解開到該環境。
 
 使用 ARM64 Linux glibc 工具鏈及 EGL、GL、Vulkan 開發套件編譯 `Guest/mesa-smoke.c`，連結 `-lEGL -lGL -lvulkan`。在 Mac 使用 `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke` 測試。iPad 實機測試先將 ELF 複製到 App 容器的 `tmp/agenticos-mesa-smoke.elf`，再以 `TEST_RUNNER_AGENTICOS_MESA_SMOKE=1` 執行 `testDesktopWindowDragging`。檢查 `desktop.log` 的 GPU 名稱、讀回結果及 `mesa_smoke status=0`。
+
+若要測試 OpenGL ES，編譯同一檔案時加上 `-DAGENTICOS_MESA_GLES_SMOKE=2` 或 `=3`，改連結 `-lEGL -lGLESv2 -lvulkan`。測試會列出兩個版本符合 RGBA8 離屏需求的 EGL 設定數。所選版本沒有相符設定時會回傳 3。成功時應同時看到 Apple GPU 名稱、`OpenGL ES GPU readback 16/16` 和 `GLSL ES GPU readback 16/16`。Chrome 的 ANGLE 還須另外驗證瀏覽器繪圖環境和網頁內容。
 
 EGL pbuffer、OpenGL 與 Vulkan 的離屏繪圖均已驗證。ARM64 Vulkan 程式可用標準 `VK_KHR_display` 列舉 AgenticOS 面板，再透過 `VK_KHR_swapchain` 全螢幕呈現。Mesa 等待 Vulkan 佇列完成後，將 GPU 複製到 Venus 共享緩衝區的畫格交給既有 fbdev 呈現路徑。使用 ARM64 glibc 工具鏈編譯 [Vulkan 顯示測試](Guest/vulkan-display-smoke.c) 並連結 `-lvulkan`，可將四色畫格呈現到面板。X11、Wayland 與 musl 版 Mesa 的呈現仍待整合。Zink 在這組後端回報缺少邏輯運算、自訂邊框色及深度裁切控制，使用這些功能的程式可能有繪圖差異。
 

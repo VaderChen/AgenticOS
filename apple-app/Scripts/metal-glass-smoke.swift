@@ -116,3 +116,154 @@ for (width, height) in extents {
     }
 }
 print("\(extents.count * 6) 組 Metal 與整數參考結果逐像素一致。")
+
+// 同一個著色器分別寫入傳統讀回區及 Metal 私有桌布，逐像素檢查位移與相位。
+guard let theme = library.makeFunction(name: "compose_agenticos") else {
+    throw GlassTestError(message: "找不到 Metal 桌布著色器")
+}
+let themePipeline = try device.makeComputePipelineState(function: theme)
+func checkTheme(_ width: Int, _ height: Int, _ style: UInt32) throws {
+    let bytes = width * height * 4
+    guard let old = device.makeBuffer(length: bytes + 4, options: .storageModeShared),
+          let texture = device.makeBuffer(length: bytes, options: .storageModePrivate),
+          let result = device.makeBuffer(length: bytes, options: .storageModeShared),
+          let command = queue.makeCommandBuffer() else { throw GlassTestError(message: "桌布配置失敗") }
+    var args = [UInt32](repeating: 0, count: 40)
+    args[0] = 1
+    args[1] = 1
+    args[2] = UInt32(width)
+    args[3] = UInt32(height)
+    args[11] = 1 << 6
+    args[14] = UInt32(width)
+    args[15] = UInt32(height)
+    args[19] = 23999
+    args[20] = style
+    args[21] = 0x224466
+    args[22] = 0xff9988
+    args[23] = 0xeeddcc
+    for (buffer, offset) in [(old, UInt32(1)), (texture, UInt32(0))] {
+        args[36] = offset
+        guard let encoder = command.makeComputeCommandEncoder() else { throw GlassTestError(message: "無法建立計算編碼器") }
+        encoder.setComputePipelineState(themePipeline)
+        for index in [0, 2, 3, 4] { encoder.setBuffer(buffer, offset: 0, index: index) }
+        args.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+        encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        encoder.endEncoding()
+    }
+    guard let copy = command.makeBlitCommandEncoder() else { throw GlassTestError(message: "無法讀回桌布") }
+    copy.copy(from: texture, sourceOffset: 0, to: result, destinationOffset: 0, size: bytes)
+    copy.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    let pixels = UnsafeBufferPointer(start: result.contents().assumingMemoryBound(to: UInt32.self), count: bytes / 4)
+    guard command.status == .completed, memcmp(old.contents() + 4, result.contents(), bytes) == 0,
+          pixels.contains(where: { $0 != pixels[0] })
+    else { throw GlassTestError(message: "主題 \(style) 的 \(width)×\(height) 桌布像素不符或未繪製") }
+}
+do {
+    for style: UInt32 in 0..<4 {
+        try checkTheme(777, 540, style)
+        try checkTheme(540, 777, style)
+    }
+} catch {
+    print(error)
+    exit(1)
+}
+print("四種主題的橫向與直向共享桌布均與讀回版本逐像素一致。")
+
+// 比較一般合成與共用取樣的面板路徑，包含局部重繪以外不應變動的像素。
+func checkPanelScale() throws {
+    guard let base = library.makeFunction(name: "compose_agenticos"),
+          let tiled = library.makeFunction(name: "compose_agenticos_panel") else {
+        throw GlassTestError(message: "缺少面板合成著色器")
+    }
+    let pipelines = try [base, tiled].map { try device.makeComputePipelineState(function: $0) }
+    let sentinel: UInt32 = 0xabcdef01
+    for (sw,sh,dw,dh,x,y,w,h) in [(1726,1200,2360,1640,0,0,2360,1640),
+                                 (180,90,200,100,7,5,193,95), (89,123,131,171,17,1,77,103),
+                                 (2,2,17,23,16,22,1,1)] {
+        let size = dw * dh
+        var args = [UInt32](repeating: 0, count: 40)
+        // GraphicsConstants 的 40 個 UInt32 依序為 Frame(24)、tile(4)、
+        // grid(4)、core(4) 和輸出設定(4)。grid.y 的最高位指定影片與桌布圖層。
+        let fields = [sw,sh,dw,dh,0,0x108,0x88,8,0,min(28,sh-1),256,0,x,y,w,h]
+        for (i,v) in fields.enumerated() { args[i] = UInt32(v) }
+        // 局部更新時，傳輸區可能只含來源的一部分。
+        let tileX = x == 0 ? 0 : min(sw-1, x/2)
+        let tileY = y == 0 ? 0 : min(sh-1, y/2)
+        args[24] = UInt32(tileX)
+        args[25] = UInt32(tileY)
+        args[26] = UInt32(sw-tileX)
+        args[27] = UInt32(sh-tileY)
+        args[28] = 256
+        args[29] = 0x80000000
+        args[36] = UInt32(sw*sh)
+        args[39] = UInt32(dw)
+        func buffer(_ count: Int) throws -> MTLBuffer {
+            guard let b = device.makeBuffer(length: count*4, options: .storageModeShared) else {
+                throw GlassTestError(message: "面板緩衝區配置失敗")
+            }
+            return b
+        }
+        let src = try buffer(sw*sh), video = try buffer(256), effects = try buffer(256)
+        let outputs = try [buffer(size),buffer(size)]
+        for i in 0..<256 {
+            video.contents().assumingMemoryBound(to: UInt32.self)[i] = UInt32(i * 65537)
+            effects.contents().assumingMemoryBound(to: UInt32.self)[i] = UInt32(i * 256)
+        }
+        for i in 0..<(sw*sh) {
+            let index = UInt32(i % 256)
+            let tag: UInt32 = i % 3 == 0 ? 0xfe000000 : 0xfc000000
+            src.contents().assumingMemoryBound(to: UInt32.self)[i] =
+                i % 3 == 2 ? UInt32(truncatingIfNeeded: i * 7919) & 0xffffff : tag | index
+        }
+        for filter: UInt32 in [0, 0x4b0300] {
+            args[11] = filter
+            guard let command = queue.makeCommandBuffer() else { throw GlassTestError(message: "面板命令配置失敗") }
+            for i in 0...1 {
+                outputs[i].contents().assumingMemoryBound(to: UInt32.self).initialize(repeating: sentinel, count: size)
+                guard let enc = command.makeComputeCommandEncoder() else { throw GlassTestError(message: "面板編碼失敗") }
+                enc.setComputePipelineState(pipelines[i])
+                enc.setBuffer(src, offset: 0, index: 0)
+                args.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+                enc.setBuffer(outputs[i], offset: 0, index: 2)
+                enc.setBuffer(video, offset: 0, index: 3)
+                enc.setBuffer(effects, offset: 0, index: 4)
+                let step = i == 0 ? 8 : 16
+                enc.dispatchThreadgroups(MTLSize(width: (w+step-1)/step, height: (h+step-1)/step, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: step, height: step, depth: 1))
+                enc.endEncoding()
+            }
+            command.commit()
+            command.waitUntilCompleted()
+            let a = outputs[0].contents().assumingMemoryBound(to: UInt32.self)
+            let b = outputs[1].contents().assumingMemoryBound(to: UInt32.self)
+            guard command.status == .completed else { throw GlassTestError(message: "面板合成失敗") }
+            var rounded = 0
+            for i in 0..<size {
+                let inside = (x..<x+w).contains(i % dw) && (y..<y+h).contains(i / dw)
+                guard inside ? (a[i] | b[i]) >> 24 == 0 : a[i] == sentinel && b[i] == sentinel else {
+                    throw GlassTestError(message: "面板 \(dw)×\(dh) 寫入邊界錯誤，位置 \(i)")
+                }
+                if a[i] == b[i] { continue }
+                // 兩個核心的浮點插值可因乘加捨入次序而落在相鄰色階。
+                for shift in [0,8,16] {
+                    let difference = Int((a[i] >> shift) & 255) - Int((b[i] >> shift) & 255)
+                    if abs(difference) > 1 {
+                        throw GlassTestError(message: "面板 \(dw)×\(dh) 像素 \(i) 差 \(difference) 色階")
+                    }
+                }
+                rounded += 1
+            }
+            print("面板", dw, dh, "濾鏡", filter, "相差一個色階的像素", rounded, "/", w*h)
+        }
+    }
+}
+do {
+    try checkPanelScale()
+    print("八組面板合成每色差距不超過一階，重繪邊界正確。")
+} catch {
+    print(error)
+    exit(1)
+}

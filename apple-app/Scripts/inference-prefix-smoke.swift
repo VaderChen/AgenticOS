@@ -63,6 +63,12 @@ struct InferencePrefixSmoke {
             _ = try await reply([], session, prompt: String(repeating: "a", count: 70_000))
             throw failure("超長提問未被拒絕。")
         } catch LocalModelError.promptTooLong {}
+        // 位元組數仍可接受，但分詞後超過上下文。必須分辨可刪的歷史與不可刪的最新問題。
+        let overTokenBudget = (0..<2_500).map(String.init).joined(separator: ",")
+        do {
+            _ = try await reply([], session, prompt: overTokenBudget)
+            throw failure("分詞後超出上下文的單一提問未被拒絕。")
+        } catch LocalModelError.promptTooLong {}
         do {
             _ = try await Task {
                 withUnsafeCurrentTask { $0?.cancel() }
@@ -75,6 +81,11 @@ struct InferencePrefixSmoke {
         let branched = try await reply(black, session)
         let independent = try await reply(black, temporaryConversation())
         guard branched == independent, branched != first else { throw failure("改寫歷史或切換對話後的回覆有誤。") }
+        let oldTurn = [TranscriptEntry(kind: .user, text: overTokenBudget),
+                       TranscriptEntry(kind: .assistant, text: "好的。")]
+        guard try await reply(oldTurn + black, temporaryConversation()) == independent else {
+            throw failure("裁切超出 token 預算的歷史後，回覆未保留最新一輪的內容。")
+        }
         await LocalInference.shared.releaseContext()
         guard try await reply(blue, session) == first else { throw failure("釋放快取後的回覆不一致。") }
         if let neuralDirectory, let beforeSwitch {

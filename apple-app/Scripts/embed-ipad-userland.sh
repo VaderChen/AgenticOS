@@ -21,6 +21,10 @@ else
 fi
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
+# 只在本機明確準備了瀏覽器套件時加入。
+if [ -f "$SRCROOT/.build/BrowserRuntime.tar.gz" ]; then
+    cp "$SRCROOT/.build/BrowserRuntime.tar.gz" "$app/LinuxUserland/"
+fi
 /usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$app/Arm64Userland/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
 rsync -a --delete "$kit/Unicorn.framework/" "$app/Frameworks/Unicorn.framework/"

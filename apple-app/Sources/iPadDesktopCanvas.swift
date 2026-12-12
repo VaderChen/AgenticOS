@@ -424,9 +424,7 @@ final class AppleDesktopPresenter {
             }
         }
         let source = video.textures[Int(slot)]
-        var extent = SIMD2<Float>(repeating: 1)
         encoder.setRenderPipelineState(pipeline)
-        encoder.setVertexBytes(&extent, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(source, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()

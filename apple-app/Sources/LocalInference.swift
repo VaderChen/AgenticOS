@@ -138,14 +138,14 @@ actor LocalInference {
         var messages = history.filter { $0.kind != .tool }.suffix(8).map { ($0.kind.rawValue, $0.text) }
         messages.append(("user", prompt))
         var formatted = try chat([system] + messages, model: model, option: option)
-        var tokens = try tokenize(formatted, vocabulary: vocabulary)
-        while tokens.count > contextSize - outputTokens && messages.count > 1 {
+        var tokens = try tokenizePrompt(formatted, vocabulary: vocabulary)
+        while tokens == nil && messages.count > 1 {
             // 對話歷史成對移除，保留最新的問題。
             messages.removeFirst(min(2, messages.count - 1))
             formatted = try chat([system] + messages, model: model, option: option)
-            tokens = try tokenize(formatted, vocabulary: vocabulary)
+            tokens = try tokenizePrompt(formatted, vocabulary: vocabulary)
         }
-        guard !tokens.isEmpty, tokens.count <= contextSize - outputTokens else { throw LocalModelError.promptTooLong }
+        guard let tokens else { throw LocalModelError.promptTooLong }
         let conversation = Self.conversationPath(for: directory)
 
         if option.usesNeuralEngine {
@@ -583,15 +583,17 @@ actor LocalInference {
         return 0
     }
 
-    private func tokenize(_ text: String, vocabulary: OpaquePointer) throws -> [llama_token] {
+    private func tokenizePrompt(_ text: String, vocabulary: OpaquePointer) throws -> [llama_token]? {
         guard let count = Int32(exactly: text.utf8.count), count <= 65_536 else {
             throw LocalModelError.promptTooLong
         }
-        let needed = llama_tokenize(vocabulary, text, count, nil, 0, false, true)
-        guard needed < 0, needed >= -65_536 else { throw LocalModelError.inference }
-        var tokens = [llama_token](repeating: 0, count: Int(-needed))
-        let length = llama_tokenize(vocabulary, text, count, &tokens, -needed, false, true)
-        guard length == tokens.count else { throw LocalModelError.inference }
+        // 直接將提示寫入可用的上下文。llama_tokenize 以負值回報超出容量時所需的 token 數。
+        let capacity = Int32(contextSize - outputTokens)
+        var tokens = [llama_token](repeating: 0, count: Int(capacity))
+        let length = llama_tokenize(vocabulary, text, count, &tokens, capacity, false, true)
+        if length < -capacity && length >= -65_536 { return nil }
+        guard length > 0 && length <= capacity else { throw LocalModelError.inference }
+        tokens.removeLast(Int(capacity - length))
         return tokens
     }
 

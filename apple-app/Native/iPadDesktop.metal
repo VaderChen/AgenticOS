@@ -6,9 +6,9 @@ struct DesktopVertex {
     float2 uv;
 };
 
-vertex DesktopVertex desktop_vertex(uint id [[vertex_id]], constant float2 &extent [[buffer(0)]]) {
+vertex DesktopVertex desktop_vertex(uint id [[vertex_id]]) {
     const float2 uv = float2(float(id & 1), float(id >> 1));
-    const float2 position = float2(uv.x * 2 - 1, 1 - uv.y * 2) * extent;
+    const float2 position = float2(uv.x * 2 - 1, 1 - uv.y * 2);
     return {float4(position, 0, 1), uv};
 }
 

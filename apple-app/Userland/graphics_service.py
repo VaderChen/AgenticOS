@@ -20,7 +20,9 @@ UI_BATCH_CAPABILITY = 1
 BATCH_SHARED_BYTE, BATCH_SHARED_EXTENSION = 248, 0x71
 LARGE_BATCH_BYTE, LARGE_BATCH_EXTENSION = 242, 0xB9
 WALLPAPER_UPLOAD_BYTE, WALLPAPER_UPLOAD_EXTENSION = 224, 0x75
+THEME_SHARE_BYTE, THEME_SHARE_EXTENSION = 214, 0x74
 WALLPAPER_SHARE_BYTE, WALLPAPER_SHARE_EXTENSION = 222, 0x53
+DMA_PANEL, DMA_PANEL_BYTE, DMA_PANEL_EXTENSION = 20, 220, 0x94
 
 
 class GraphicsTransfer:
@@ -63,13 +65,14 @@ class GraphicsTransfer:
 
 class GraphicsSocket:
     def __init__(self, transfer, render, nonblocking=False, *, theme_glass=False, wallpaper_upload=False,
-                 wallpaper_share=False):
+                 wallpaper_share=False, framebuffer=None):
         self.transfer = transfer
         self.render = render
         self.nonblocking = nonblocking
         self.theme_glass = theme_glass
         self.wallpaper_upload = wallpaper_upload
         self.wallpaper_share = wallpaper_share
+        self.framebuffer = framebuffer
         self.replies = deque()
         self.pending = None
         self.pid = 0
@@ -82,10 +85,13 @@ class GraphicsSocket:
         device[:len(name)] = name
         if self.theme_glass and os.getenv("AGENTICOS_SOFTWARE_THEME_GLASS") != "1":
             device[234] = 0xe2  # 全尺寸桌布磨砂合成
+        if self.framebuffer is not None:
+            device[DMA_PANEL_BYTE] = DMA_PANEL_EXTENSION
         if self.wallpaper_upload:
             device[WALLPAPER_UPLOAD_BYTE] = WALLPAPER_UPLOAD_EXTENSION
             if self.wallpaper_share:
                 device[WALLPAPER_SHARE_BYTE] = WALLPAPER_SHARE_EXTENSION
+                device[THEME_SHARE_BYTE] = THEME_SHARE_EXTENSION
         device[236] = 0xb2  # 四款動態桌布
         device[238] = 0xd2  # 內建動態桌布
         device[240] = 0x9d  # 主題磨砂與陰影
@@ -108,7 +114,11 @@ class GraphicsSocket:
         else:
             transfer = self.transfer
             storage = transfer.address if transfer.buffer is None else transfer.buffer
-            status = self.render(request, storage, transfer.size, transfer.capacity)
+            if op == DMA_PANEL:
+                status = 3 if self.framebuffer is None else self.render(
+                    request, storage, transfer.size, transfer.capacity, self.framebuffer.active.present)
+            else:
+                status = self.render(request, storage, transfer.size, transfer.capacity)
             if isinstance(status, tuple):
                 self.pending = status
             else:
@@ -127,6 +137,9 @@ class GraphicsSocket:
             if status is not None:
                 self.pending = None
                 self.replies.append(struct.pack("<I", status))
+
+    def poll_events(self, events):
+        return (events & 1 if self.replies else 0) | (16 if self.closed else 0)
 
     def receive(self, count, flags):
         self.collect()

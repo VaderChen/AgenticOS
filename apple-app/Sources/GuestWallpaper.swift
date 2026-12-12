@@ -42,8 +42,9 @@ final class AppleWallpaperStream: @unchecked Sendable {
 private final class MetalWallpaperFrames {
     private let queue: any MTLCommandQueue
     private let context: CIContext
-    private let texture: any MTLTexture
     private let slots: [any MTLBuffer]
+    private let targets: [any MTLTexture]
+    private let needsCopy: Bool
     private var next = 0
 
     init?(width: Int, height: Int) {
@@ -52,14 +53,29 @@ private final class MetalWallpaperFrames {
                                                                   width: width, height: height, mipmapped: false)
         descriptor.storageMode = .private
         descriptor.usage = [.shaderWrite, .renderTarget]
-        let bytes = width*height*4
-        guard let texture = device.makeTexture(descriptor: descriptor),
-              let first = device.makeBuffer(length: bytes, options: .storageModePrivate),
-              let second = device.makeBuffer(length: bytes, options: .storageModePrivate) else { return nil }
+        let row = width * 4
+        var buffers: [any MTLBuffer] = []
+        for _ in 0..<3 {
+            guard let buffer = device.makeBuffer(length: row * height, options: .storageModePrivate) else { return nil }
+            buffers.append(buffer)
+        }
+        // 客體按緊密排列的 BGRA 讀取。列寬符合裝置對齊時，讓 Core Image
+        // 直接寫入對應的 Metal 緩衝區，保留目前、上一張和準備中的三個畫格。
+        let alignment = device.minimumLinearTextureAlignment(for: descriptor.pixelFormat)
+        let views = alignment > 0 && row.isMultiple(of: alignment) ? buffers.compactMap {
+            $0.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: row)
+        } : []
+        if views.count == buffers.count {
+            targets = views
+            needsCopy = false
+        } else {
+            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+            targets = [texture]
+            needsCopy = true
+        }
         self.queue = queue
         self.context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
-        self.texture = texture
-        self.slots = [first, second]
+        slots = buffers
     }
 
     func render(_ image: CIImage, bounds: CGRect, colorSpace: CGColorSpace) -> (any MTLBuffer)? {
@@ -67,19 +83,22 @@ private final class MetalWallpaperFrames {
         // 對齊原本點陣輸出的列順序。Metal 紋理和 Core Image 點陣的第一列位於相反方向。
         let oriented = image.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1,
                                                               tx: 0, ty: bounds.minY+bounds.maxY))
-        context.render(oriented, to: texture, commandBuffer: command, bounds: bounds, colorSpace: colorSpace)
-        guard let blit = command.makeBlitCommandEncoder() else { return nil }
         let pixels = slots[next]
-        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                  sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
-                  to: pixels, destinationOffset: 0, destinationBytesPerRow: texture.width*4,
-                  destinationBytesPerImage: 0)
-        blit.endEncoding()
+        let texture = targets[needsCopy ? 0 : next]
+        context.render(oriented, to: texture, commandBuffer: command, bounds: bounds, colorSpace: colorSpace)
+        if needsCopy {
+            guard let blit = command.makeBlitCommandEncoder() else { return nil }
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
+                      to: pixels, destinationOffset: 0, destinationBytesPerRow: texture.width*4,
+                      destinationBytesPerImage: 0)
+            blit.endEncoding()
+        }
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else { return nil }
-        // 收到客體確認後才會產生下一幀。合成器仍持有目前畫格，所以交替使用兩份顯存。
-        next ^= 1
+        // 收到客體確認後才準備下一幀。預先轉換的畫格另用一份顯存，供客體繼續讀取目前與上一幀。
+        next = (next + 1) % slots.count
         return pixels
     }
 }
@@ -98,7 +117,8 @@ enum GuestWallpaper {
         }
         if url.pathExtension.lowercased() == "gif" {
             DispatchQueue.global(qos: .utility).async {
-                let display = WallpaperFrames(fd, width: width, height: height, fill: fill, delta: delta)
+                let display = WallpaperFrames(fd, width: width, height: height, fill: fill, delta: delta, stream: stream,
+                                                  displayPeriod: displayPeriod)
                 display.playGIF(url)
             }
             return
@@ -111,10 +131,11 @@ enum GuestWallpaper {
                     return
                 }
                 let orientation = try await track.load(.preferredTransform)
+                let loopRange = stream == nil ? nil : try? await track.load(.timeRange)
                 DispatchQueue.global(qos: .utility).async {
                     let display = WallpaperFrames(fd, width: width, height: height, fill: fill, delta: delta,
                                                   stream: stream, displayPeriod: stream == nil ? nil : displayPeriod)
-                    display.play(asset, track: track, orientation: orientation)
+                    display.play(asset, track: track, orientation: orientation, loopRange: loopRange)
                 }
             } catch {
                 Darwin.close(fd)
@@ -247,7 +268,7 @@ private final class WallpaperFrames: @unchecked Sendable {
         }
     }
 
-    private func draw(_ image: CIImage, orientation: CGAffineTransform) -> Bool {
+    private func draw(_ image: CIImage, orientation: CGAffineTransform, deadline: Double) -> Bool {
         let decoded = image.extent
         let source = decoded.applying(orientation)
         guard source.width > 0, source.height > 0, !source.isInfinite else { return false }
@@ -260,11 +281,10 @@ private final class WallpaperFrames: @unchecked Sendable {
         let output = image.transformed(by: input.concatenating(orientation).concatenating(placement))
             .composited(over: background).cropped(to: area)
         if let stream {
-            guard let pixels = shared?.render(output, bounds: area, colorSpace: colorSpace) else { return false }
-            let ticket = stream.offer(pixels)
-            guard ticket != 0 else { return false }
-            let packet = [UInt32(MEDIA_WALLPAPER_SHARE), UInt32(area.width), UInt32(area.height), ticket]
-            return packet.withUnsafeBytes(send) && awaitFrameAcknowledgment()
+            // 在顯示時間前完成轉換，畫格仍按影片時間戳交給客體。
+            guard let pixels = shared?.render(output, bounds: area, colorSpace: colorSpace),
+                  alive(until: deadline) else { return false }
+            return publishShared(pixels, to: stream)
         }
         bytes.withUnsafeMutableBytes { data in
             if let destination = data.baseAddress {
@@ -275,25 +295,28 @@ private final class WallpaperFrames: @unchecked Sendable {
         return publish(bytes) != .closed
     }
 
-    private func drawGIF(_ image: CGImage) -> Bool {
-        let size = CGSize(width: image.width, height: image.height)
-        return renderBitmap(image, in: placement(size)) && publish(bytes) != .closed
+    private func publishShared(_ pixels: any MTLBuffer, to stream: AppleWallpaperStream) -> Bool {
+        let ticket = stream.offer(pixels)
+        guard ticket != 0 else { return false }
+        let packet = [UInt32(MEDIA_WALLPAPER_SHARE), UInt32(area.width), UInt32(area.height), ticket]
+        return packet.withUnsafeBytes(send) && awaitFrameAcknowledgment()
     }
 
     private func renderBitmap(_ image: CGImage, in fitted: CGRect) -> Bool {
+        bytes.withUnsafeMutableBytes { renderBitmap(image, in: fitted, at: $0.baseAddress) }
+    }
+
+    private func renderBitmap(_ image: CGImage, in fitted: CGRect, at destination: UnsafeMutableRawPointer?) -> Bool {
         let width = Int(area.width)
         let height = Int(area.height)
         let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        return bytes.withUnsafeMutableBytes { data in
-            guard let bitmap = CGContext(data: data.baseAddress, width: width, height: height,
-                                         bitsPerComponent: 8, bytesPerRow: width*4,
-                                         space: colorSpace, bitmapInfo: format) else { return false }
-            bitmap.setFillColor(CGColor(gray: 0, alpha: 1))
-            bitmap.fill(area)
-            bitmap.interpolationQuality = .high
-            bitmap.draw(image, in: fitted)
-            return true
-        }
+        guard let destination, let bitmap = CGContext(data: destination, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width*4, space: colorSpace, bitmapInfo: format) else { return false }
+        bitmap.setFillColor(CGColor(gray: 0, alpha: 1))
+        bitmap.fill(area)
+        bitmap.interpolationQuality = .high
+        bitmap.draw(image, in: fitted)
+        return true
     }
 
     // SVG 已由 WebKit 依指定的填滿或符合方式排版。
@@ -304,27 +327,61 @@ private final class WallpaperFrames: @unchecked Sendable {
         return publish(bytes, deduplicate: true)
     }
 
-    func play(_ asset: AVURLAsset, track: AVAssetTrack, orientation: CGAffineTransform) {
+    private func videoReader(_ asset: AVURLAsset, track: AVAssetTrack, rewind: Bool)
+        -> (reader: AVAssetReader, output: AVAssetReaderTrackOutput)? {
+        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        var settings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String:
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        if stream != nil { settings[kCVPixelBufferMetalCompatibilityKey as String] = true }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        output.supportsRandomAccess = rewind
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        return (reader, output)
+    }
+
+    func play(_ asset: AVURLAsset, track: AVAssetTrack, orientation: CGAffineTransform, loopRange: CMTimeRange?) {
+        let range = loopRange.flatMap { range -> CMTimeRange? in
+            guard range.isValid, range.start.isNumeric, range.duration.isNumeric, range.duration > .zero else { return nil }
+            return range
+        }
+        // 精確的軌道範圍保留原來的首尾畫格，也讓解碼器在讀到末幀後能重用。
+        var wholeTrack = range.map { [NSValue(timeRange: $0)] }
+        var active: (reader: AVAssetReader, output: AVAssetReaderTrackOutput)?
+        defer { active?.reader.cancelReading() }
         while alive() {
-            guard let reader = try? AVAssetReader(asset: asset) else { return }
-            var settings: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String:
-                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-            ]
-            if stream != nil { settings[kCVPixelBufferMetalCompatibilityKey as String] = true }
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { return }
-            reader.add(output)
-            guard reader.startReading() else { return }
+            let rewind = wholeTrack != nil
+            let reading: (reader: AVAssetReader, output: AVAssetReaderTrackOutput)
+            if let active, let wholeTrack {
+                active.output.reset(forReadingTimeRanges: wholeTrack)
+                reading = active
+            } else {
+                guard let started = videoReader(asset, track: track, rewind: rewind) else {
+                    guard rewind else { return }
+                    wholeTrack = nil
+                    continue
+                }
+                reading = started
+                if rewind { active = reading }
+            }
+            let reader = reading.reader
+            let output = reading.output
             let start = ProcessInfo.processInfo.systemUptime
+            var reachedEnd = false
             var first: Double?
             var next = 0.0
             var duration = interval
             while reader.status == .reading && alive() {
                 let more = autoreleasepool {
-                    guard let sample = output.copyNextSampleBuffer() else { return false }
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        reachedEnd = true
+                        return false
+                    }
                     let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
                     guard timestamp.isFinite else { return true }
                     if first == nil { first = timestamp }
@@ -336,51 +393,144 @@ private final class WallpaperFrames: @unchecked Sendable {
                     let eligibleTime = time + min(0.002, period * 0.12)
                     guard eligibleTime >= next else { return true }
                     next += (floor((eligibleTime - next) / period) + 1) * period
-                    guard let buffer = CMSampleBufferGetImageBuffer(sample), alive(until: start + time) else {
-                        return false
-                    }
-                    return draw(CIImage(cvPixelBuffer: buffer), orientation: orientation)
+                    let deadline = start + time
+                    guard let buffer = CMSampleBufferGetImageBuffer(sample),
+                          stream != nil || alive(until: deadline) else { return false }
+                    return draw(CIImage(cvPixelBuffer: buffer), orientation: orientation, deadline: deadline)
                 }
                 if !more { break }
             }
-            if first == nil || reader.status != .completed { reader.cancelReading(); return }
-            if !alive(until: start + duration) { return }
+            let finished = rewind ? reachedEnd && reader.status == .reading : reader.status == .completed
+            guard first != nil, finished else {
+                let retry = rewind && (reader.status == .failed || (reachedEnd && first == nil))
+                reader.cancelReading()
+                guard retry else { return }
+                active = nil
+                wholeTrack = nil
+                continue
+            }
+            guard alive(until: start + duration) else { return }
+        }
+    }
+
+    private struct GIFTimeline {
+        let source: CGImageSource
+        let count: Int
+        private var ends = [Double]()
+
+        init(_ source: CGImageSource, count: Int) {
+            self.source = source
+            self.count = count
+        }
+
+        mutating func sample(at elapsed: Double, alive: () -> Bool) -> (frame: Int, end: Double)? {
+            // 只展開播放時間已到達的畫格。長動畫可立即交付首格，循環後沿用已建好的索引。
+            while ends.count < count && (ends.last ?? 0) <= elapsed {
+                let frame = ends.count
+                if frame.isMultiple(of: 64) && !alive() { return nil }
+                let delay = autoreleasepool {
+                    let properties = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any]
+                    let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Double]
+                    return gif?[kCGImagePropertyGIFUnclampedDelayTime] ?? gif?[kCGImagePropertyGIFDelayTime] ?? 0.1
+                }
+                // GIF 以百分之一秒為單位。無延遲資料時採用十分之一秒。
+                let duration = delay.isFinite && delay > 0 ? max(0.01, delay) : 0.1
+                ends.append((ends.last ?? 0) + duration)
+            }
+            guard let duration = ends.last else { return nil }
+            let start = floor(elapsed / duration) * duration
+            let offset = elapsed - start
+            var first = 0, end = ends.count
+            while first < end {
+                let mid = first + (end - first) / 2
+                if offset < ends[mid] { end = mid }
+                else { first = mid + 1 }
+            }
+            if first == ends.count { return (0, start + duration + ends[0]) }
+            return (first, start + ends[first])
         }
     }
 
     func playGIF(_ url: URL) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
         let count = CGImageSourceGetCount(source)
-        if count < 2 { return }
-        // 短動畫保留已縮放的畫格。超出預算時逐張解碼，記憶體用量不隨長動畫累積。
-        let cacheLoop = count <= (8 * 1024 * 1024) / (bytes.count + 64)
-        var cached = [(pixels: [UInt8], delay: Double)]()
-        if cacheLoop { cached.reserveCapacity(count) }
+        guard count >= 2 else { return }
+        var timeline = GIFTimeline(source, count: count)
+        let byteCount = Int(area.width) * Int(area.height) * 4
+        var buffers = [any MTLBuffer]()
+        let allocation: Int
+        if stream != nil {
+            guard let device = MTLCreateSystemDefaultDevice(),
+                  let first = device.makeBuffer(length: byteCount, options: .storageModeShared) else { return }
+            allocation = max(first.allocatedSize, byteCount)
+            buffers.append(first)
+        } else {
+            allocation = byteCount
+        }
+        let cacheLoop = count <= (8 * 1024 * 1024) / (allocation + 64)
+        var cachedPixels = [[UInt8]?](repeating: nil, count: cacheLoop && stream == nil ? count : 0)
+        var cachedMetal = [(buffer: any MTLBuffer, differentFrom: Int)?](
+            repeating: nil, count: cacheLoop && stream != nil ? count : 0)
+        var lastMetal: (any MTLBuffer)?
+        var nextBuffer = 0, previousFrame = -1
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: Int(max(area.width, area.height) * 2),
             kCGImageSourceShouldCache: false
         ] as CFDictionary
+        var origin: Double?
         while alive() {
-            for frame in 0..<count {
-                let start = ProcessInfo.processInfo.systemUptime
-                if frame < cached.count {
-                    let saved = cached[frame]
-                    guard publish(saved.pixels) != .closed, alive(until: start + saved.delay) else { return }
-                    continue
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = origin.map { max(0, now - $0) } ?? 0
+            guard let (frame, end) = timeline.sample(at: elapsed, alive: { self.alive() }) else { return }
+            if frame != previousFrame {
+                let sent = autoreleasepool { () -> Bool in
+                    let cached = cachedMetal.isEmpty ? nil : cachedMetal[frame]
+                    if let stream {
+                        let pixels: any MTLBuffer
+                        if let cached { pixels = cached.buffer }
+                        else {
+                            let slot = cacheLoop ? 0 : nextBuffer
+                            if buffers.count <= slot || (cacheLoop && lastMetal != nil) {
+                                guard let buffer = buffers[0].device.makeBuffer(length: byteCount, options: .storageModeShared)
+                                else { return false }
+                                if cacheLoop { buffers[0] = buffer } else { buffers.append(buffer) }
+                            }
+                            pixels = buffers[slot]
+                            guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return false }
+                            let fitted = placement(CGSize(width: image.width, height: image.height))
+                            guard renderBitmap(image, in: fitted, at: pixels.contents()) else { return false }
+                        }
+                        if origin == nil { origin = ProcessInfo.processInfo.systemUptime }
+                        let changed = lastMetal.map {
+                            $0 !== pixels && (cached?.differentFrom == previousFrame ||
+                                memcmp($0.contents(), pixels.contents(), byteCount) != 0)
+                        } ?? true
+                        if changed {
+                            guard publishShared(pixels, to: stream) else { return false }
+                            lastMetal = pixels
+                            if !cacheLoop { nextBuffer = (nextBuffer + 1) % 3 }
+                        }
+                        // 跳格後仍和最近交付的內容比較；短動畫記住已比過的畫格，並共用相同像素。
+                        if cacheLoop { cachedMetal[frame] = (lastMetal ?? pixels, changed ? previousFrame : -1) }
+                        return true
+                    }
+                    if cacheLoop, let saved = cachedPixels[frame] { return publish(saved) != .closed }
+                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return false }
+                    let fitted = placement(CGSize(width: image.width, height: image.height))
+                    guard renderBitmap(image, in: fitted) else { return false }
+                    if origin == nil { origin = ProcessInfo.processInfo.systemUptime }
+                    if cacheLoop { cachedPixels[frame] = bytes }
+                    return publish(bytes) != .closed
                 }
-                let delay = autoreleasepool { () -> Double? in
-                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options),
-                          drawGIF(image) else { return nil }
-                    let properties = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any]
-                    let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Double]
-                    return gif?[kCGImagePropertyGIFUnclampedDelayTime] ?? gif?[kCGImagePropertyGIFDelayTime] ?? 0.1
-                }
-                guard let delay else { return }
-                let duration = max(interval, delay)
-                if cacheLoop { cached.append((bytes, duration)) }
-                guard alive(until: start + duration) else { return }
+                guard sent else { return }
+                previousFrame = frame
             }
+            guard let origin else { return }
+            let period = displayPeriod?.withLock { $0 } ?? interval
+            // 在來源變更或下一個可用刷新時刻再取樣；解碼或回覆耗時會自然略過過期畫格。
+            let nextRefresh = (floor(elapsed / period) + 1) * period
+            guard alive(until: origin + max(end, nextRefresh)) else { return }
         }
     }
 }

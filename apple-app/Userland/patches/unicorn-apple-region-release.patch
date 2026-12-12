@@ -1,0 +1,34 @@
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -310,9 +310,31 @@
+     MemoryRegion *subregion, *subregion_next;
+     MemoryRegion *mr = uc->system_memory;
+ 
++#if defined(__APPLE__) && defined(CONFIG_TCG_INTERPRETER) && defined(TARGET_AARCH64)
++    /* 僅在引擎結束時一次移除所有子區域。更新位址空間前保留全部舊區域，
++     * 讓監聽器和舊 FlatView 仍能存取它們，最後依原有順序執行解構。 */
++    QTAILQ_HEAD(, MemoryRegion) retired;
++    QTAILQ_INIT(&retired);
++    if (QTAILQ_EMPTY(&mr->subregions)) {
++        return 0;
++    }
++    memory_region_transaction_begin();
++    QTAILQ_FOREACH_SAFE(subregion, &mr->subregions, subregions_link, subregion_next) {
++        assert(subregion->container == mr);
++        subregion->enabled = false;
++        subregion->container = NULL;
++        QTAILQ_REMOVE(&mr->subregions, subregion, subregions_link);
++        QTAILQ_INSERT_TAIL(&retired, subregion, subregions_link);
++    }
++    uc->memory_region_update_pending = true;
++    memory_region_transaction_commit(mr);
++    QTAILQ_FOREACH_SAFE(subregion, &retired, subregions_link, subregion_next) {
++        QTAILQ_REMOVE(&retired, subregion, subregions_link);
++#else
+     QTAILQ_FOREACH_SAFE(subregion, &mr->subregions, subregions_link, subregion_next) {
+         subregion->enabled = false;
+         memory_region_del_subregion(uc->system_memory, subregion);
++#endif
+         subregion->destructor(subregion);
+         /* destroy subregion */
+         g_free(subregion);

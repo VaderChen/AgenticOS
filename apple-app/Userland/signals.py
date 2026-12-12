@@ -76,7 +76,7 @@ class SignalState:
             thread.signal_stack = (0, 2, 0) if updated[1] == 2 else updated
         return 0
 
-    def deliver(self, number, code, address=0):
+    def deliver(self, number, code, address=0, *, syscall=None, error=0, restore_mask=None):
         guest = self.guest
         thread = guest.thread
         actions = self.dispositions()
@@ -93,9 +93,12 @@ class SignalState:
             stack = base + length
         frame = (stack - FRAME_SIZE) & -16
         data = bytearray(FRAME_SIZE)
-        struct.pack_into("<iii4xQ", data, 0, number, 0, code, address)
+        struct.pack_into("<iii4xQ", data, 0, number, error, code, address)
+        if syscall is not None:
+            # SIGSYS 的 siginfo_t 在 si_call_addr 後存放系統呼叫編號及架構。
+            struct.pack_into("<II", data, 24, syscall & 0xffffffff, 0xc00000b7)
         struct.pack_into("<QI4xQ", data, STACK_OFFSET, base, stack_flags | on_stack, length)
-        struct.pack_into("<Q", data, MASK_OFFSET, thread.signal_mask)
+        struct.pack_into("<Q", data, MASK_OFFSET, thread.signal_mask if restore_mask is None else restore_mask)
         struct.pack_into("<35Q", data, CONTEXT_OFFSET, address, *registers)
         struct.pack_into("<4I", data, SIMD_OFFSET, FPSIMD, 528, cpu.reg_read(UC_ARM64_REG_FPSR),
                          cpu.reg_read(UC_ARM64_REG_FPCR))
