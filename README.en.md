@@ -4,6 +4,8 @@
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
+Original AgenticOS code is available under the [MIT License](LICENSE). [Third-party components](assets/NOTICE.txt) retain their own licenses.
+
 AgenticOS is a Linux operating system with an AI assistant on its home screen. Tap the microphone to ask a question, or switch to the desktop to continue a conversation, inspect the system or build an app with a keyboard and mouse. The x64 and ARM64 editions share a native desktop and Rust services.
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](#desktop-and-apps) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)

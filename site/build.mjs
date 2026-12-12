@@ -91,7 +91,7 @@ ${benchmarks(page.lang)}
 <p>${copy.extra}</p><div class="sources"><a href="${repository}ota/README.md">Lenovo Tab P10 ↗</a><a href="${repository}apple-app/${page.file}">${copy.apple} ↗</a></div>
 </section>
 </main>
-<footer><a href="https://github.com/VaderChen/AgenticOS">AgenticOS · GitHub ↗</a><a href="#top">${copy.back} ↑</a></footer>
+<footer><a href="https://github.com/VaderChen/AgenticOS">AgenticOS · GitHub ↗</a><a href="${repository}LICENSE">${copy.license} ↗</a><a href="#top">${copy.back} ↑</a></footer>
 </body>
 </html>
 `;

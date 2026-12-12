@@ -1,6 +1,6 @@
 export const home = {
   'zh-Hant': {
-    sourceTitle:'原始碼公開，歡迎自行修改',sourceText:'從桌面配色到應用功能，都能依照自己的習慣調整。',sourceLink:'查看原始碼',
+    license:'MIT 授權',sourceTitle:'原始碼公開，歡迎自行修改',sourceText:'從桌面配色到應用功能，都能依照自己的習慣調整。',sourceLink:'查看原始碼',
     film:'AgenticOS 介紹 · 31.5 秒 · 系統畫面剪輯 · 中英字幕',
     nav:['功能特色','效能比較','下載','使用指南'],
     title:'智慧型 OS 自己做\n要什麼來什麼',
@@ -15,7 +15,7 @@ export const home = {
     extra:'開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
   },
   en: {
-    sourceTitle:'Public source code, yours to modify',sourceText:'Change desktop colors, add app features and build a version that works for you.',sourceLink:'View source',
+    license:'MIT License',sourceTitle:'Public source code, yours to modify',sourceText:'Change desktop colors, add app features and build a version that works for you.',sourceLink:'View source',
     film:'AgenticOS in 31.5 seconds · System screenshots · Chinese and English captions',
     nav:['Features','Performance','Download','User guide'],
     title:'Ask out loud. Work on your desktop.',
@@ -30,7 +30,7 @@ export const home = {
     extra:'Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
   },
   ja: {
-    sourceTitle:'ソースコードを公開。自分で改造できます',sourceText:'デスクトップの配色からアプリの機能まで、使い方に合わせて変更できます。',sourceLink:'ソースコードを見る',
+    license:'MIT ライセンス',sourceTitle:'ソースコードを公開。自分で改造できます',sourceText:'デスクトップの配色からアプリの機能まで、使い方に合わせて変更できます。',sourceLink:'ソースコードを見る',
     film:'31.5 秒で見る AgenticOS · 実際の画面を編集 · 中国語・英語字幕',
     nav:['主な機能','性能比較','ダウンロード','使い方'],
     title:'声で質問。デスクトップで作業。',
@@ -45,7 +45,7 @@ export const home = {
     extra:'開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
   },
   ko: {
-    sourceTitle:'공개된 소스 코드를 직접 수정하세요',sourceText:'데스크톱 색상부터 앱 기능까지 원하는 대로 바꿀 수 있습니다.',sourceLink:'소스 코드 보기',
+    license:'MIT 라이선스',sourceTitle:'공개된 소스 코드를 직접 수정하세요',sourceText:'데스크톱 색상부터 앱 기능까지 원하는 대로 바꿀 수 있습니다.',sourceLink:'소스 코드 보기',
     film:'31.5초로 보는 AgenticOS · 실제 화면 편집본 · 중국어 및 영어 자막',
     nav:['주요 기능','성능 비교','다운로드','사용 안내'],
     title:'말로 묻고 데스크톱에서 작업하세요.',

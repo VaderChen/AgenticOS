@@ -4,6 +4,8 @@
 
 [繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
+AgenticOS 原創程式碼採用 [MIT 授權](LICENSE)。[第三方元件](assets/NOTICE.txt) 各自適用原授權條款。
+
 AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下麥克風說出問題，也可以切到桌面，用鍵盤和滑鼠處理對話、查詢系統或開發 App。x64 與 ARM64 共用一套原生桌面和 Rust 服務。
 
 **[下載安裝 ISO](#選擇安裝媒體)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](#桌面與應用程式) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
