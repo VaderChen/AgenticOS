@@ -16,7 +16,7 @@ body{max-width:76rem;margin:auto;padding-inline:clamp(1rem,4vw,3rem)}
 h1,h2,h3,p,fieldset,figure{margin:0}
 h1,h2,h3{line-height:1.25;text-wrap:balance}
 h1{font-size:clamp(2.35rem,4vw,3.65rem);letter-spacing:-.04em}
-h1 span{display:inline-block}
+:lang(zh-Hant) h1{font-size:min(10vw,clamp(2.35rem,4vw,3.65rem))}
 h2{font-size:clamp(1.65rem,3vw,2.25rem);letter-spacing:-.025em}
 a,summary{color:var(--accent);text-underline-offset:.25em;cursor:pointer}
 a:hover{text-decoration-thickness:2px}

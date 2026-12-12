@@ -3,7 +3,7 @@ export const home = {
     sourceTitle:'原始碼公開，歡迎自行修改',sourceText:'從桌面配色到應用功能，都能依照自己的習慣調整。',sourceLink:'查看原始碼',
     film:'AgenticOS 介紹 · 31.5 秒 · 系統畫面剪輯 · 中英字幕',
     nav:['功能特色','效能比較','下載','使用指南'],
-    title:'說出問題，接著動手做。',
+    title:'智慧型 OS 自己做\n要什麼來什麼',
     intro:'AgenticOS 是輕巧、省資源的 Linux 作業系統，開機快，主畫面就能問 AI。用開發版 App，也能在 iPad 和 Apple 晶片 Mac 上開啟 AgenticOS 桌面。',
     alt:'AgenticOS 語音模式，畫面中央顯示隨聲音變化的光球',
     features:[

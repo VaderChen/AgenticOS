@@ -51,11 +51,11 @@ for (const page of languages) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="${escape(copy.intro + " " + copy.sourceTitle)}">
-<title>AgenticOS · ${copy.title}</title>
+<title>AgenticOS · ${escape(copy.title.replaceAll('\n',' '))}</title>
 <link rel="canonical" href="${new URL(page.path, base)}">
 ${alternates}
 <link rel="icon" href="${prefix}mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="${prefix}style.css?v=4">
+<link rel="stylesheet" href="${prefix}style.css?v=5">
 </head>
 <body id="top">
 <header>
@@ -65,7 +65,7 @@ ${alternates}
 </header>
 <main>
 <section class="hero">
-<div><h1>${page.lang==='zh-Hant'?copy.title.replace('，','，<wbr><span>')+'</span>':copy.title}</h1>
+<div><h1>${copy.title.split('\n').map(escape).join('<br>')}</h1>
 <p>${copy.intro}</p>
 <div class="source-info">
 <strong>${copy.sourceTitle}</strong>
