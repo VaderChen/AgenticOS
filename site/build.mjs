@@ -22,7 +22,6 @@ await copyFile(new URL('style.css', import.meta.url), new URL('style.css', outpu
 for (const file of ['voice.png','agenticos.mp4','agenticos.vtt']) {
   await copyFile(new URL(file, import.meta.url), new URL(file, output));
 }
-await copyFile(new URL('docs/local-ai/2026-12-12/text.csv', root), new URL('benchmarks.csv', output));
 
 const source = await readFile(new URL('README.md', root), 'utf8');
 const downloads = ['X64','ARM64'].map(arch => {
@@ -85,7 +84,7 @@ ${copy.sourceText}
 <section id="features" aria-label="${copy.nav[0]}">
 ${copy.features.map(([title,text],i)=>`<article><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="${icons[i]}"/></svg><h2>${title}</h2><p>${text}</p></article>`).join('')}
 </section>
-${benchmarks(page.lang,prefix,repository)}
+${benchmarks(page.lang)}
 <section id="download"><h2>${copy.get}</h2>
 <div class="actions">${downloads.map((url,i)=>`<a class="button" href="${url}">${copy.devices[i]} · ${i?'ISO':'x64 ISO'} ↓</a>`).join('')}
 <a href="${guide}">${copy.nav[3]} ↗</a></div>
