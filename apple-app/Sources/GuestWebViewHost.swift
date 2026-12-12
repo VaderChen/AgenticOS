@@ -385,6 +385,12 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                                        forMainFrameOnly: true, in: .defaultClient))
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "gameAI")
         if supportsEditor {
+            // 客體轉送的滑鼠事件不帶 WebKit 原生手勢。僅在本機試聽頁允許啟動音訊。
+            if document.range(of: Data("data-spatial-lab".utf8)) != nil {
+                configuration.mediaTypesRequiringUserActionForPlayback = []
+                controller.addUserScript(.init(source: "window.aosWebAudition = true",
+                    injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
             controller.addScriptMessageHandler(self, contentWorld: .page, name: "documentEditor")
         }
         let language = "Object.defineProperty(Navigator.prototype, 'language', {get: () => '\(locale)'});"
