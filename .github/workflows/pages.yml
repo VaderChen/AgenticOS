@@ -6,6 +6,7 @@ on:
     paths:
       - 'README*.md'
       - 'site/**'
+      - 'docs/local-ai/2026-12-12/text.csv'
       - 'assets/agenticos-mark.svg'
       - '.github/workflows/pages.yml'
 
