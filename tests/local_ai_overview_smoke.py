@@ -45,6 +45,7 @@ class Overview(unittest.TestCase):
 
     def test_reject_invalid_inputs(self):
         for filename, change in [
+            ("matched-draft-size.csv", lambda rows: rows[8].update(草稿token="0")),
             ("matched-latency.csv", lambda rows: rows[8].update(輸出上限="1024")),
             ("matched-latency.csv", lambda rows: rows[8].update(思考模式="low")),
             ("matched-microbatch.csv", lambda rows: rows[8].update(生成token="2048")),

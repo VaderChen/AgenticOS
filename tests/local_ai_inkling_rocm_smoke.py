@@ -23,7 +23,13 @@ class RocmDraftTest(unittest.TestCase):
             script = re.sub(r"[a-f0-9]{64}  ", hashlib.sha256(archive.read_bytes()).hexdigest() + "  ", script)
             script = script.replace("$(id -u)", "0").replace("flock -x 9", ":")
             script = script.replace("-c /dev/kfd", "-c /dev/null").replace("bsdtar ", "tar ")
-            script = script.replace("/usr/local/sbin/agenticos-inkling-draft active", 'test -f "$dir/inkling-code"')
+            script = script.replace("/usr/local/sbin/agenticos-inkling-draft active",
+                                    'test -f "$dir/inkling-code" && echo "$dir/dspark-Inkling-2-Mini-Q8_0.gguf"')
+            script = script.replace("54fc691ee5e371fdf1db885e3f05cca3be141385f7c6984b982f86b5dc6de404",
+                                    hashlib.sha256(b"compact").hexdigest())
+            script = script.replace('chown llama-server "$work/output.gguf"', ':')
+            script = re.sub(r'^    su -s .*llama-quantize.*$', '    printf compact > "$work/output.gguf"',
+                            script, flags=re.M)
             script = re.sub(r"su -s .*?--list-devices'", 'echo "  ROCm0: $GPU (32768 MiB, 32000 MiB free)"', script)
             if os.uname().sysname == "Darwin":
                 script = script.replace("sha256sum", "shasum -a 256")
@@ -56,6 +62,15 @@ class RocmDraftTest(unittest.TestCase):
             self.assertEqual(check("status"), "off")
             check("on")
             self.assertEqual(check("status"), "on")
+            check("compact-path", ok=False)
+            check("compact")
+            compact = Path(check("compact-path"))
+            self.assertEqual(compact.read_bytes(), b"compact")
+            compact.write_bytes(b"invalid")
+            check("compact-path", ok=False)
+            check("compact")
+            self.assertEqual(Path(check("compact-path")), compact)
+            self.assertFalse(list(store.glob(".compact.*")))
             check("off")
             self.assertEqual(check("status"), "off")
             self.assertTrue((store / "inkling-code").exists())

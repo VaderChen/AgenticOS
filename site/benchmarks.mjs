@@ -66,10 +66,11 @@ function resultsFor(card, metric) {
   const inkCache = () => {
     const profile = winner.設定;
     const precision = c => ({F:'FP16',A:'Q4_1',Q:'Q5_1',I:'IQ4_NL'}[c] ?? 'Q'+c);
-    const mix = /^ds[1-9](?:u\d+|pin|poll|nosdma|pinnosdma)?mix([458FAQI])([458FAQI])$/.exec(profile);
+    const small = {q40:'Q4_0',q50:'Q5_0',q4k:'Q4_K_M',q6k:'Q6_K'}[profile.slice(3,6)];
+    const mix = /^ds[1-9](?:q40|q50|q4k|q6k|bs|ops)?(?:u\d+|pin|poll|nosdma|pinnosdma)?mix([458FAQI])([458FAQI])$/.exec(profile);
     if (mix) {
       const batch = profile.match(/u(\d+)/);
-      return 'K '+precision(mix[1])+' · V '+precision(mix[2])+(batch?' · μBatch '+batch[1]:'');
+      return (small?small+' · ':'')+'K '+precision(mix[1])+' · V '+precision(mix[2])+(batch?' · μBatch '+batch[1]:'');
     }
     const combo = /^ds[1-9](?:bs|u(\d+))?combo([KV]?)$/.exec(profile);
     if (combo) {

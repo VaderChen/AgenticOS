@@ -9,7 +9,16 @@ lib=$base/strata-models/inkling-2-mini/lib
 driver=$base/image/current/radeon/usr/lib/x86_64-linux-gnu
 sdk=$base/image/rocm-571e42f-10.1.0/sdk
 math=$sdk/_rocm_sdk_libraries/lib
+compact=$dir/dspark-Inkling-2-Mini-Q5_0.gguf
+verify_compact() {
+    [ -f "$1" ] && printf '%s  %s\n' 54fc691ee5e371fdf1db885e3f05cca3be141385f7c6984b982f86b5dc6de404 "$1" |
+        sha256sum -c - >/dev/null
+}
 case "${1:-status}" in
+    compact-path)
+        verify_compact "$compact" || exit 1
+        echo "$compact"
+        exit 0 ;;
     run)
         shift
         engine=$release/llama-b12977
@@ -25,8 +34,8 @@ case "${1:-status}" in
         elif [ -f "$flag" ]; then echo on
         else echo off; fi
         exit 0 ;;
-    install|on|off) ;;
-    *) echo '用法  agenticos-inkling-rocm install [本機壓縮檔] | on | off | status' >&2;exit 2 ;;
+    install|compact|on|off) ;;
+    *) echo '用法  agenticos-inkling-rocm install [本機壓縮檔] | compact | on | off | status' >&2;exit 2 ;;
 esac
 [ "$(id -u)" = 0 ] || exit 1
 install -d -m755 "$dir"
@@ -53,7 +62,22 @@ if [ "$1" = install ] && [ ! -d "$release" ]; then
 fi
 su -s /bin/sh llama-server -c '/usr/local/sbin/agenticos-inkling-rocm run --list-devices' |
     grep -q '^[[:space:]]*ROCm0: AMD Radeon 8060S Graphics (' || exit 1
-if [ "$1" = on ]; then
+if [ "$1" = compact ]; then
+    verify_compact "$compact" && exit 0
+    original=$(/usr/local/sbin/agenticos-inkling-draft active)
+    test "$original" = "$dir/dspark-Inkling-2-Mini-Q8_0.gguf"
+    engine=$release/llama-b12977
+    work=$(mktemp -d "$dir/.compact.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    chmod 711 "$work"
+    touch "$work/output.gguf"
+    chown llama-server "$work/output.gguf"
+    su -s /bin/sh llama-server -c "cd '$engine' && '$lib/ld-linux-x86-64.so.2' --inhibit-cache --library-path '$engine:$driver:$lib' '$engine/llama-quantize' --allow-requantize '$original' '$work/output.gguf' Q5_0 4"
+    cp "$work/output.gguf" "$work/verified.gguf"
+    verify_compact "$work/verified.gguf" || exit 1
+    chmod 644 "$work/verified.gguf"
+    mv -f "$work/verified.gguf" "$compact"
+elif [ "$1" = on ]; then
     /usr/local/sbin/agenticos-inkling-draft active >/dev/null ||
         { echo '請先啟用 Inkling 程式草稿。' >&2;exit 1; }
     touch "$flag"

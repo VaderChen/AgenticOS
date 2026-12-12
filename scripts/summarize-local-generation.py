@@ -118,7 +118,7 @@ def text_rows(root, device):
             yield [DEVICES[device], name, effort, sample.get("輪次", "跨引擎"), profile, "tokens/秒",
                    base["生成token每秒"], sample["生成token每秒"], sample["生成增益百分比"],
                    base["整題秒數"], sample["整題秒數"], sample["整題速度增益百分比"], source]
-    for dataset in ("matched-phases", "matched-asym", "matched-microbatch", "matched-latency"):
+    for dataset in ("matched-phases", "matched-asym", "matched-microbatch", "matched-latency", "matched-draft-size"):
         yield from phase_rows(root, device, dataset)
 
 

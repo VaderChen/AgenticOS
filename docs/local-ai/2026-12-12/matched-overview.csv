@@ -99,6 +99,15 @@ Radeon 8060S,Inkling 2 Mini,medium,iaff,ds2pinnosdmamix5F,tokens/秒,32.2732,42.
 Radeon 8060S,Inkling 2 Mini,medium,iformat,ds2mixQF,tokens/秒,32.2899,42.8634,32.75,9.5776,6.8236,19.5,matched-latency-summary.csv
 Radeon 8060S,Inkling 2 Mini,medium,iformat,ds2mixFQ,tokens/秒,32.2899,41.4876,28.48,9.5776,8.271,17.59,matched-latency-summary.csv
 Radeon 8060S,Inkling 2 Mini,medium,iformat,ds2mixAF,tokens/秒,32.2899,42.7685,33.18,9.5776,9.7343,4.28,matched-latency-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iverify,ds3u256mix5F,tokens/秒,32.3265,43.1337,33.43,9.5836,7.1303,25.16,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iverify,ds4u256mix5F,tokens/秒,32.3265,37.6737,16.49,9.5836,8.7358,-7.2,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iverify,ds2bsu256mix5F,tokens/秒,32.3265,42.6119,31.82,9.5836,6.8361,24.63,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iverify,ds2opsu256mix5F,tokens/秒,32.3265,42.8329,32.44,9.5836,6.8692,27.06,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icompact,ds2q40u256mix5F,tokens/秒,32.2926,44.3809,37.19,9.585,7.0418,29.53,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icompact,ds2q50u256mix5F,tokens/秒,32.2926,44.5701,38.37,9.585,6.7544,30.58,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icompact,ds2q4ku256mix5F,tokens/秒,32.2926,45.1431,40.05,9.585,6.8609,29.55,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icompact,ds2q6ku256mix5F,tokens/秒,32.2926,42.7576,32.76,9.585,6.9861,28.48,matched-draft-size-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iconfirm,ds2q50u256mix5F,tokens/秒,32.2709,44.8907,39.03,9.5691,6.6045,31.21,matched-draft-size-summary.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,第二張,ROCm EasyCache,秒,11.261,6.6088,70.394,,,,rocm-fast.csv
 Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv

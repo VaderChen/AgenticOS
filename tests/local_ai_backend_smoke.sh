@@ -203,6 +203,11 @@ mkdir -p "$runtime/drafts"
 touch "$runtime/drafts/inkling-rocm"
 cat > "$fixture/rocm" <<'EOF'
 #!/bin/sh
+if [ "$1" = compact-path ]; then
+    [ "${TEST_COMPACT:-1}" = 1 ] || exit 1
+    echo /models/compact.gguf
+    exit 0
+fi
 [ "$1" = run ] || exit 2
 if [ "$2" = --list-devices ]; then
     echo 'Available devices:'
@@ -220,6 +225,15 @@ test_hip_draft
 grep -q -- '--device ROCm0 .*--spec-type draft-dspark .*--batch-size 2048 --ubatch-size 512' "$TEST_LOG"
 grep -q -- '--spec-draft-n-max 3 ' "$TEST_LOG"
 expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=compact-q5
+grep -q -- '--cache-type-k q5_0 --cache-type-v f16 .*--spec-draft-n-max 2 -md /models/compact.gguf .*--ubatch-size 256' "$TEST_LOG"
+expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=compact-q5 TEST_COMPACT=0
+grep -q -- '-md /models/dspark.gguf .*--ubatch-size 512' "$TEST_LOG"
+expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=compact-q5 TEST_HIP_EXIT=1
+if grep -q '^VULKAN .*compact.gguf' "$TEST_LOG"; then exit 1; fi
+expect_sequence 'HIP VULKAN'
 test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=latency
 grep -q -- '--threads 1 --flash-attn on --cache-type-k q8_0 --cache-type-v f16 .*--spec-draft-n-max 2 ' "$TEST_LOG"
 expect_sequence HIP
