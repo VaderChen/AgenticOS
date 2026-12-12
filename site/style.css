@@ -61,7 +61,8 @@ table{width:100%;border-collapse:collapse;text-align:start}
 .score table{margin:.75rem 0;font-variant-numeric:tabular-nums;font-size:1.08rem}
 .score th,.score td{padding:.34rem 0;text-align:left;font-weight:500}
 .score th{width:1%;white-space:nowrap;padding-right:1rem}
-.score td:last-child{width:5.3rem;text-align:right}
+.score td:last-child{width:1%;white-space:nowrap;padding-left:.7rem;text-align:right}
+.score small{font-size:.78em;color:var(--soft)}
 .track{background:var(--track);height:.88rem}
 .track div{height:100%;background:var(--native)}
 tr:nth-child(2) .track div{background:var(--optimized)}
@@ -70,7 +71,7 @@ tr:nth-child(2) .track div{background:var(--optimized)}
 @container (width < 23rem){
   .score table{font-size:.95rem}
   .score th{padding-right:.55rem}
-  .score td:last-child{width:4.35rem}
+  .score td:last-child{padding-left:.45rem}
   .gain{font-size:.82rem;gap:.25rem .6rem}
 }
 details{margin:1.25rem 0}
@@ -94,4 +95,10 @@ details th,details td{text-align:start;border-bottom:1px solid var(--line);paddi
   .languages{width:100%;justify-content:space-between;gap:.35rem}
   .actions{gap:1rem}
   details table{font-size:.8rem}
+}
+
+@container (width < 18rem){
+  .score table{font-size:.84rem}
+  .score th{padding-right:.35rem}
+  .score td:last-child{padding-left:.35rem}
 }

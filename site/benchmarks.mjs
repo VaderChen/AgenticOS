@@ -55,7 +55,15 @@ const words = {
   ko: ['로컬 AI 성능','답변 속도','읽기 속도','기본 llama.cpp','최적화','문서','긴 답변 · 67–71 tokens','단문 · 29 tokens · 용량 16K → 512K','기본 대비','측정 방법 및 설정','초당 토큰 수가 높을수록 빠릅니다. 과제와 눈금이 다르므로 각 카드 안에서 비교하세요.','GPU와 모델별로 기본 llama.cpp, 튜닝한 llama.cpp, Strata 중 답변과 읽기 각각에서 가장 빠른 설정을 선택했습니다. 문서는 예열 후 3회 중앙값이며 추론을 포함해 최대 128개 토큰을 생성했습니다. 긴 답변은 3문항 중앙값, 단문은 설정별 1회입니다. 512K는 설정 용량입니다.','측정 자료 다운로드','측정 기록']
 };
 
+const units = {
+  'zh-Hant': ['tokens/秒','秒'],
+  en: ['tokens/s','s'],
+  ja: ['トークン/秒','秒'],
+  ko: ['토큰/초','초']
+};
+
 export function benchmarks(lang,prefix,repository) {
+  const [rate,seconds] = units[lang];
   const [title,decode,prefill,native,optimized,doc,long,short,vs,methods,help,note,download,log] = words[lang];
   const stages = [native,optimized];
   const number = new Intl.NumberFormat(lang,{minimumFractionDigits:1,maximumFractionDigits:1});
@@ -70,16 +78,16 @@ export function benchmarks(lang,prefix,repository) {
     return `<article class="score">
       <p class="device">${gpu}</p>
       <h3>${model.replaceAll('-',' ')}</h3><p class="task">${task}</p>
-      <table aria-label="${gpu} · ${model} · ${metric==='decode'?decode:prefill} (token/s)"><tbody>
+      <table aria-label="${gpu} · ${model} · ${metric==='decode'?decode:prefill} (${rate})"><tbody>
       ${results.map((row,i)=>`<tr><th scope="row">${stages[i]}</th>
         <td><div class="track" aria-hidden="true"><div style="width:${(100*row[metric]/maximum).toFixed(3)}%"></div></div></td>
-        <td>${number.format(row[metric])}</td></tr>`).join('')}
+        <td>${number.format(row[metric])} <small>${rate}</small></td></tr>`).join('')}
       </tbody></table>
       <p class="gain">${vs} <b>${results[0]===results[1]?kept:optimized} ${diff(1)}</b></p>
     </article>`;
   }).join('');
   return `<section id="benchmarks" aria-labelledby="performance">
-    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.12 · token/s</span></div>
+    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.12 · ${rate}</span></div>
     <p class="guide">${help}</p>
     <fieldset><legend>${title}</legend>
       <input type="radio" name="metric" id="decode" checked><label for="decode">${decode}</label>
@@ -97,7 +105,7 @@ export function benchmarks(lang,prefix,repository) {
       }).join('')}</tbody></table>`).join('')}
     </details>
     <div class="sources"><a href="${prefix}benchmarks.csv" download>${download} (CSV)</a><a href="${repository}docs/local-ai/2026-12-12/README.md">${log} ↗</a></div>
-  </section>${imageCharts(lang,optimized,repository)}`;
+  </section>${imageCharts(lang,optimized,repository,seconds)}`;
 }
 
 // 每批以第二張完成時計算，不能把兩個累計時間相加。
@@ -117,7 +125,7 @@ function imageTotals(site,variant) {
   return groups.map(group=>group.reduce((sum,b)=>sum+b.seconds,0));
 }
 
-function imageCharts(lang,optimized,repository) {
+function imageCharts(lang,optimized,repository,seconds) {
   const [title,unit,guide,stock,custom,base,saved] = {
     'zh-Hant':['AI 生圖速度','6 張總耗時（秒）','每批兩張，共三批。比較每批重新啟動與重用同一程序的時間。長條越短越快，同一組的圖片像素完全一致。','原版','社群編碼器','逐批啟動','節省時間'],
     en:['Image generation','Seconds for 6 images','Three batches of two images. Restarting for each batch is compared with reusing one process. Shorter bars are faster. Each pair of runs produced identical pixels.','Original','Community encoder','Restart','Time saved'],
@@ -139,7 +147,7 @@ function imageCharts(lang,optimized,repository) {
         <table aria-label="${gpu} · ${name} · ${unit}"><tbody>
         ${[original,fastest].map((value,i)=>`<tr><th scope="row">${i?optimized:base}</th>
           <td><div class="track" aria-hidden="true"><div style="width:${(value/original*100).toFixed(3)}%"></div></div></td>
-          <td>${format.format(value)}</td></tr>`).join('')}
+          <td>${format.format(value)} <small>${seconds}</small></td></tr>`).join('')}
         </tbody></table><p class="gain">${saved} <b>${percent.format(1-fastest/original)}</b></p>
       </article>`;
     }).join('')).join('')}</div>

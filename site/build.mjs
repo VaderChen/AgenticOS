@@ -56,7 +56,7 @@ for (const page of languages) {
 <link rel="canonical" href="${new URL(page.path, base)}">
 ${alternates}
 <link rel="icon" href="${prefix}mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="${prefix}style.css?v=3">
+<link rel="stylesheet" href="${prefix}style.css?v=4">
 </head>
 <body id="top">
 <header>
