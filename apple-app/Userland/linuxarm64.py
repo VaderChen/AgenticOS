@@ -42,6 +42,7 @@ from native_memory import (DIRECT_IO_MIN, HOST_PAGE_SIZE, NativeMemory, Register
                            borrow_guest_buffers, copy_image_segment, enable_linux_clocks, linux_clock_calls, ram_view,
                            memory_regions, snapshot_private_pages)
 from network import PairStream, UnixStream, unix_name_for_path, InterfaceSocket, LinuxNetwork, RouteSocket, PacketBudget, SeqPacket, SocketState, SocketWait, host_poller, linux_errno, poll_host
+from audio_routes import SPATIAL_CONFIG, SpatialSnapshot
 from sound import CONTROL, PcmStream, SoundCard, SoundControl
 from signals import SIGILL, UNCATCHABLE, SignalState
 from terminal import FIONBIO, PTS, PtyEnd, TerminalContext, TerminalTable
@@ -1137,6 +1138,11 @@ class LinuxProcess:
             return -30 if mode & 2 else 0
         return 0 if path in self.devices or os.access(self.host_path(path), mode) else -2
 
+    def audio_node(self, path):
+        if path == SPATIAL_CONFIG:
+            return self.audio.routes.spatial_snapshot(self.host_entry(path))
+        return self.audio.node(path)
+
     def openat(self, fd, address, flags, mode, *_):
         if self.sealed_root:
             if flags & (3 | 0x40 | 0x200):
@@ -1177,7 +1183,7 @@ class LinuxProcess:
                 device.close()
                 os.close(device.reader)
                 raise
-        node = self.audio.node(path)
+        node = self.audio_node(path)
         if isinstance(node, SoundControl) and flags & 0x10000:
             return -errno.ENOTDIR
         if isinstance(node, SoundControl):
@@ -1920,7 +1926,7 @@ class LinuxProcess:
             return terminal
         if path == PTS[:-1]:
             return self.file_stat(File(path, -1, entries=self.terminals.entries()))
-        node = self.audio.node(path)
+        node = self.audio_node(path)
         sound_info = self.audio.stat(path)
         if sound_info is not None:
             return sound_info
@@ -1963,6 +1969,8 @@ class LinuxProcess:
             return os.stat_result((stat.S_IFSOCK | 0o600, file.proc_inode, 0, 1, 1000, 1000, 0, 0, 0, 0))
         if file.host >= 0:
             return os.fstat(file.host)
+        if isinstance(file.device, SpatialSnapshot):
+            return os.stat_result((stat.S_IFREG | 0o444, 0x9002, 0, 1, 0, 0, len(file.device), 0, 0, 0))
         if isinstance(file.device, bytes):
             return os.stat_result((stat.S_IFREG | 0o444, 0x9000, 0, 1, 1000, 1000, len(file.device), 0, 0, 0))
         if isinstance(file.entries, tuple):
@@ -3122,7 +3130,7 @@ class LinuxProcess:
             if not isinstance(endpoint.device, SocketState) or (endpoint.device.family, endpoint.device.kind) != (1, 1):
                 return -errno.ENOTSOCK
             try:
-                config = self.host_entry("/etc/alsa/conf.d/99-agenticos-spatial.conf")
+                config = self.host_entry(SPATIAL_CONFIG)
                 reply = self.audio.routes.reply(arguments[3:-1], config, self.host_path("/opt/agenticos/audio"))
                 if reply is not None:
                     return self.exit_group(0 if os.write(endpoint.host, reply) == len(reply) else 1)

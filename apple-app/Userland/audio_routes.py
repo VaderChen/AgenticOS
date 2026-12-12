@@ -6,7 +6,15 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
+
+
+SPATIAL_CONFIG = "/etc/alsa/conf.d/99-agenticos-spatial.conf"
+
+
+class SpatialSnapshot(bytes):
+    """只供客體讀取的固定模板快照，不變更宿主檔案權限。"""
 
 
 class AudioRoutes:
@@ -52,20 +60,42 @@ class AudioRoutes:
                 temp.unlink(missing_ok=True)
 
     @staticmethod
-    def set_spatial(config, modules, mode):
+    def spatial_content(mode):
         if mode not in ("off", "standard", "large"):
             raise OSError(errno.EINVAL, "未知的空間音訊設定")
         content = f"# AgenticOS HRTF {mode}\n"
         if mode != "off":
-            if modules is None or not all((modules / name).is_file() for name in ("hrtf.so", "output.so")):
-                raise OSError(errno.ENOENT, "缺少空間音訊元件")
             # 與原生桌面共用同一份 ALSA 模板，客體仍使用原有的 7.1 濾波器。
             template = Path(__file__).with_name("spatial-alsa.conf")
             if not template.exists():
                 template = Path(__file__).resolve().parents[2] / "linux/voice/spatial-alsa.conf"
             content += template.read_text(encoding="utf-8").replace("@PROFILE@", mode)
+        return content.encode()
+
+    @staticmethod
+    def spatial_snapshot(config):
+        # 僅完全符合內建模板的資料可作為系統設定。禁止跟隨連結或讀取裝置。
+        try:
+            fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "空間音訊設定須為一般檔案")
+            data = source.read(4097)
+        for mode in ("off", "standard", "large"):
+            if data.startswith(f"# AgenticOS HRTF {mode}\n".encode()) and data == AudioRoutes.spatial_content(mode):
+                return SpatialSnapshot(data)
+        return None
+
+    @staticmethod
+    def set_spatial(config, modules, mode):
+        content = AudioRoutes.spatial_content(mode)
+        if mode != "off" and (modules is None or not all(
+                (modules / name).is_file() for name in ("hrtf.so", "output.so"))):
+            raise OSError(errno.ENOENT, "缺少空間音訊元件")
         config.parent.mkdir(parents=True, exist_ok=True)
-        AudioRoutes.write_atomic(config, content.encode())
+        AudioRoutes.write_atomic(config, content)
 
     def reply(self, args, config, modules=None):
         routes = self.devices()
@@ -73,15 +103,11 @@ class AudioRoutes:
             return None
         prefs = self.preferences()
         mode = "off"
-        if config.is_symlink():
-            raise OSError(errno.ELOOP, "空間音訊設定不可為連結")
-        if config.is_file():
-            with config.open("rb") as source:
-                header = source.readline(128).strip()
-            if header in (b"# AgenticOS HRTF standard", b"# AgenticOS HRTF large"):
-                mode = header.split()[-1].decode()
-            elif header != b"# AgenticOS HRTF off" and args[:1] == ["spatial"]:
-                raise OSError(errno.EINVAL, "無法辨識既有空間音訊設定")
+        snapshot = self.spatial_snapshot(config)
+        if snapshot is not None:
+            mode = snapshot.split(b"\n", 1)[0].split()[-1].decode()
+        elif config.exists() and args[:1] == ["spatial"]:
+            raise OSError(errno.EINVAL, "無法辨識既有空間音訊設定")
         if args[:1] == ["spatial"]:
             mode = args[1]
             self.set_spatial(config, modules, mode)

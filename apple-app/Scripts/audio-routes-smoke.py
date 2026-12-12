@@ -10,7 +10,7 @@ from audio_routes import AudioRoutes
 
 def check(profile):
     config = profile / "spatial.conf"
-    config.write_text("# AgenticOS HRTF standard\n")
+    config.write_bytes(AudioRoutes.spatial_content("standard"))
     devices = [("input", "mic", "麥克風"), ("output", "one", "喇叭"),
                ("output", "two", "喇叭"), ("output", "three", "\t" + "裝置" * 60)]
     backend = AudioRoutes(profile, lambda: devices)
@@ -47,6 +47,15 @@ def check(profile):
         else:
             raise AssertionError("應拒絕無效模式或缺少元件")
         assert config.read_text() == content
+    config.write_text(content + "pcm.extra {}\n")
+    assert backend.spatial_snapshot(config) is None
+    try:
+        backend.reply(["spatial", "off"], config, modules)
+    except OSError as error:
+        assert error.errno == errno.EINVAL
+    else:
+        raise AssertionError("不可覆寫非系統設定")
+    config.write_text(content)
     removed = devices.pop(2)
     assert backend.selected(False) is None and backend.selected(True) == b"mic"
     try:
