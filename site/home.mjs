@@ -1,9 +1,10 @@
 export const home = {
   'zh-Hant': {
-    film:'14 秒看 AgenticOS · 系統畫面剪輯 · 中英字幕',
+    sourceTitle:'原始碼公開，歡迎自行修改',sourceText:'從桌面配色到應用功能，都能依照自己的習慣調整。',sourceLink:'查看原始碼',
+    film:'AgenticOS 介紹 · 31.5 秒 · 系統畫面剪輯 · 中英字幕',
     nav:['功能特色','效能比較','下載','使用指南'],
     title:'說出問題，接著動手做。',
-    intro:'AgenticOS 是一套把 AI 助理放在主畫面的 Linux 作業系統。按下麥克風就能提問，切換到桌面就能接著工作。',
+    intro:'AgenticOS 是輕巧、省資源的 Linux 作業系統，開機快，主畫面就能問 AI。用開發版 App，也能在 iPad 和 Apple 晶片 Mac 上開啟 AgenticOS 桌面。',
     alt:'AgenticOS 語音模式，畫面中央顯示隨聲音變化的光球',
     features:[
       ['用說的，也能用打的','查天氣、看行程，可以直接開口問。在安靜的地方，改用鍵盤接著聊。'],
@@ -11,13 +12,14 @@ export const home = {
       ['自由選擇 AI','可以連接雲端服務，也能在配備足夠的電腦下載模型，直接在本機執行。']
     ],
     get:'下載 AgenticOS',devices:['Intel 或 AMD 電腦','ARM64 虛擬機器'],
-    extra:'另有平板安裝指南與 Apple 裝置開發原型。',apple:'Mac 與 iPad',back:'回到頁首'
+    extra:'開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
   },
   en: {
-    film:'AgenticOS in 14 seconds · System screenshots · Chinese and English captions',
+    sourceTitle:'Public source code, yours to modify',sourceText:'Change desktop colors, add app features and build a version that works for you.',sourceLink:'View source',
+    film:'AgenticOS in 31.5 seconds · System screenshots · Chinese and English captions',
     nav:['Features','Performance','Download','User guide'],
     title:'Ask out loud. Work on your desktop.',
-    intro:'AgenticOS is a Linux operating system with an AI assistant on the home screen. Tap the microphone to ask a question, then switch to the desktop to get to work.',
+    intro:'AgenticOS is a lightweight Linux system that starts fast, uses little memory and puts AI on your home screen. The prototype app also brings the desktop to iPad and Macs with Apple silicon.',
     alt:'The glowing orb in AgenticOS voice mode responds to sound',
     features:[
       ['Speak or type','Ask about the weather or your schedule by voice. Switch to typing when you need to keep things quiet.'],
@@ -25,13 +27,14 @@ export const home = {
       ['Choose your AI','Connect a cloud service or download a model and run it locally on a computer with enough memory.']
     ],
     get:'Download AgenticOS',devices:['Intel or AMD PC','ARM64 virtual machine'],
-    extra:'A tablet installation guide and an Apple developer prototype are also available.',apple:'Mac and iPad',back:'Back to top'
+    extra:'Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
   },
   ja: {
-    film:'14 秒で見る AgenticOS · 実際の画面を編集 · 中国語・英語字幕',
+    sourceTitle:'ソースコードを公開。自分で改造できます',sourceText:'デスクトップの配色からアプリの機能まで、使い方に合わせて変更できます。',sourceLink:'ソースコードを見る',
+    film:'31.5 秒で見る AgenticOS · 実際の画面を編集 · 中国語・英語字幕',
     nav:['主な機能','性能比較','ダウンロード','使い方'],
     title:'声で質問。デスクトップで作業。',
-    intro:'AgenticOS はホーム画面に AI アシスタントがいる Linux OS です。マイクをタップして質問し、デスクトップに切り替えて作業を続けられます。',
+    intro:'AgenticOS は少ないメモリで軽快に動き、起動も速い Linux OS です。ホーム画面から AI に質問でき、開発版アプリを使えば iPad や Apple シリコン搭載 Mac でもデスクトップを開けます。',
     alt:'AgenticOS の音声モードで音に合わせて変化する光の球',
     features:[
       ['声でも文字でも','手が離せないときは声で質問し、静かな場所ではキーボードで会話を続けられます。'],
@@ -39,13 +42,14 @@ export const home = {
       ['AI を選べる','クラウドサービスに接続するほか、十分なメモリのあるパソコンならモデルをダウンロードして手元で実行できます。']
     ],
     get:'AgenticOS をダウンロード',devices:['Intel または AMD 搭載のパソコン','ARM64 仮想マシン'],
-    extra:'タブレットの導入手順と Apple 製品向けの開発版もあります。',apple:'Mac と iPad',back:'ページ上部へ'
+    extra:'開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
   },
   ko: {
-    film:'14초로 보는 AgenticOS · 실제 화면 편집본 · 중국어 및 영어 자막',
+    sourceTitle:'공개된 소스 코드를 직접 수정하세요',sourceText:'데스크톱 색상부터 앱 기능까지 원하는 대로 바꿀 수 있습니다.',sourceLink:'소스 코드 보기',
+    film:'31.5초로 보는 AgenticOS · 실제 화면 편집본 · 중국어 및 영어 자막',
     nav:['주요 기능','성능 비교','다운로드','사용 안내'],
     title:'말로 묻고 데스크톱에서 작업하세요.',
-    intro:'AgenticOS는 홈 화면에 AI 비서가 있는 Linux 운영체제입니다. 마이크를 눌러 질문하고 데스크톱으로 전환해 작업을 이어 가세요.',
+    intro:'AgenticOS는 메모리를 적게 쓰고 빠르게 부팅되는 가벼운 Linux 운영체제입니다. 홈 화면에서 AI에게 질문하고, 개발용 앱으로 iPad와 Apple Silicon 탑재 Mac에서도 데스크톱을 열 수 있습니다.',
     alt:'AgenticOS 음성 모드에서 소리에 따라 변하는 빛나는 구체',
     features:[
       ['음성과 키보드로 대화','손이 바쁠 때는 음성으로 질문하고, 조용한 곳에서는 키보드로 대화를 이어 가세요.'],
@@ -53,6 +57,6 @@ export const home = {
       ['원하는 AI 선택','클라우드 서비스에 연결하거나 메모리가 충분한 컴퓨터에서 모델을 내려받아 직접 실행하세요.']
     ],
     get:'AgenticOS 다운로드',devices:['Intel 또는 AMD PC','ARM64 가상 머신'],
-    extra:'태블릿 설치 안내와 Apple 기기용 개발 시제품도 제공됩니다.',apple:'Mac 및 iPad',back:'맨 위로'
+    extra:'개발용 앱은 iPadOS 17 이상과 macOS 14 이상을 실행하는 Apple Silicon 탑재 Mac을 지원합니다. Xcode로 빌드해야 합니다.',apple:'Mac 및 iPad',back:'맨 위로'
   }
 };

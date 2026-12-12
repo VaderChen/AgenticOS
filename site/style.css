@@ -35,6 +35,8 @@ nav a:hover,[aria-current]{text-decoration:underline;text-decoration-color:var(-
 figure{min-width:0}
 figcaption{margin-top:.8rem;font-size:.88rem;text-align:center;color:var(--soft)}
 .hero video{display:block;width:100%;height:auto;background:#080e1a;border-radius:1rem;box-shadow:0 12px 30px #17392b20}
+.source-info{margin:0 0 1.6rem;border-inline-start:4px solid var(--accent);padding-inline-start:1rem;color:var(--soft)}
+.source-info strong{display:block;color:var(--accent);font-size:1.16rem;line-height:1.45;margin-bottom:.25rem}
 .actions{font-weight:650}
 .button{padding:.75rem 1.15rem;border-radius:.6rem;background:var(--accent);color:var(--paper);text-decoration:none}
 .button:hover{filter:brightness(1.12)}
@@ -87,7 +89,7 @@ details th,details td{text-align:start;border-bottom:1px solid var(--line);paddi
   .scores{grid-template-columns:1fr}
 }
 @media(max-width:32rem){
-  header nav:first-of-type{display:none}
+  header nav:first-of-type{font-size:.94rem;gap:1rem}
   .languages{width:100%;justify-content:space-between;gap:.35rem}
   .actions{gap:1rem}
   details table{font-size:.8rem}

@@ -51,7 +51,7 @@ for (const page of languages) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="${escape(copy.intro)}">
+<meta name="description" content="${escape(copy.intro + " " + copy.sourceTitle)}">
 <title>AgenticOS · ${copy.title}</title>
 <link rel="canonical" href="${new URL(page.path, base)}">
 ${alternates}
@@ -68,14 +68,18 @@ ${alternates}
 <section class="hero">
 <div><h1>${page.lang==='zh-Hant'?copy.title.replace('，','，<wbr><span>')+'</span>':copy.title}</h1>
 <p>${copy.intro}</p>
-<div class="actions"><a class="button" href="#download">${copy.get} ↓</a><a href="#benchmarks">${copy.nav[1]} →</a></div></div>
+<div class="source-info">
+<strong>${copy.sourceTitle}</strong>
+${copy.sourceText}
+</div>
+<div class="actions"><a class="button" href="#download">${copy.get} ↓</a><a href="https://github.com/VaderChen/AgenticOS">${copy.sourceLink} ↗</a></div></div>
 <figure>
 <video controls playsinline preload="none" poster="${prefix}voice.png" width="1920" height="1080" aria-label="${copy.film}">
-  <source src="${prefix}agenticos.mp4" type="video/mp4">
-  <track kind="captions" srclang="zh-Hant" label="繁體中文 / English" src="${prefix}agenticos.vtt">
+  <source src="${prefix}agenticos.mp4?v=2" type="video/mp4">
+  <track kind="captions" srclang="zh-Hant" label="繁體中文 / English" src="${prefix}agenticos.vtt?v=2">
   ${copy.alt}
 </video>
-<figcaption>${copy.film} · <a href="${prefix}agenticos.mp4" download>MP4 ↓</a></figcaption>
+<figcaption>${copy.film} · <a href="${prefix}agenticos.mp4?v=2" download>MP4 ↓</a></figcaption>
 </figure>
 </section>
 <section id="features" aria-label="${copy.nav[0]}">
@@ -85,7 +89,7 @@ ${benchmarks(page.lang,prefix,repository)}
 <section id="download"><h2>${copy.get}</h2>
 <div class="actions">${downloads.map((url,i)=>`<a class="button" href="${url}">${copy.devices[i]} · ${i?'ISO':'x64 ISO'} ↓</a>`).join('')}
 <a href="${guide}">${copy.nav[3]} ↗</a></div>
-<p>${copy.extra}</p><div class="sources"><a href="${repository}ota/README.md">Lenovo Tab P10 ↗</a><a href="${repository}apple-app/README.md">${copy.apple} ↗</a></div>
+<p>${copy.extra}</p><div class="sources"><a href="${repository}ota/README.md">Lenovo Tab P10 ↗</a><a href="${repository}apple-app/${page.file}">${copy.apple} ↗</a></div>
 </section>
 </main>
 <footer><a href="https://github.com/VaderChen/AgenticOS">AgenticOS · GitHub ↗</a><a href="#top">${copy.back} ↑</a></footer>
