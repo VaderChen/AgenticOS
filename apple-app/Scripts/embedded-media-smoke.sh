@@ -30,6 +30,24 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                 installation:DesktopInstallation(guestRoot:URL(fileURLWithPath:CommandLine.arguments[1])),
                 volumes:DesktopVolumes(grants:[]))
         }
+        let root = URL(fileURLWithPath:CommandLine.arguments[1])
+        let session = StreamingSession(root:root)
+        await session.ready()
+        let cookie = HTTPCookie(properties:[.name:"Test",.value:"test-only",.domain:".netflix.com",
+            .secure:"TRUE",.path:"/",.expires:Date().addingTimeInterval(3600),HTTPCookiePropertyKey("HttpOnly"):"TRUE"])!
+        await session.store.httpCookieStore.setCookie(cookie)
+        await session.save()
+        let restored = StreamingSession(root:root)
+        await restored.ready()
+        let saved = await restored.store.httpCookieStore.allCookies()
+        precondition(saved.count == 1 && saved[0].value == "test-only" && saved[0].isHTTPOnly)
+        await withCheckedContinuation { done in restored.store.httpCookieStore.delete(saved[0]) { done.resume() } }
+        await restored.save()
+        let logout = StreamingSession(root:root)
+        await logout.ready()
+        let empty = await logout.store.httpCookieStore.allCookies()
+        precondition(empty.isEmpty)
+        print("登入狀態還原與登出清除通過")
         receive("netflix")
         receive("rect 50 80 600 360 800 600")
         guard let web = canvas.subviews.first?.subviews.first as? WKWebView else { fatalError("缺少內嵌網頁") }
@@ -59,11 +77,25 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
             for (index, name) in ["music A.flac","movie.mkv"].enumerated() {
                 receive("file \(index) /\(name)")
                 receive("rect 50 80 600 360 800 600")
-                var signal = false, video = false
+                var signal = false, video = false, switched = false
                 for _ in 0..<150 {
                     try await Task.sleep(nanoseconds:100_000_000)
                     if let view = canvas.subviews.first?.subviews.first as? AVPlayerView {
                         if let spectrum = view.contentOverlayView?.subviews.compactMap({ $0 as? MusicSpectrum }).first {
+                            if !switched, let control = view.subviews.compactMap({ $0 as? NSSegmentedControl }).first {
+                                let center = control.convert(NSPoint(x:control.bounds.midX,y:control.bounds.midY),to:view.superview)
+                                let hit = view.hitTest(center)
+                                precondition(hit === control || hit?.isDescendant(of:control) == true)
+                                switched = true
+                                precondition(control.segmentCount == 4)
+                                for mode in 0...3 {
+                                    control.selectedSegment = mode
+                                    precondition(control.sendAction(control.action,to:control.target))
+                                    precondition(UserDefaults.standard.integer(forKey:"AgenticOS.MusicVisual") == mode)
+                                }
+                                let original = root.appendingPathComponent(name)
+                                if FileManager.default.fileExists(atPath:original.path) { try FileManager.default.removeItem(at:original) }
+                            }
                             signal = signal || spectrum.samples.snapshot().contains { abs($0) > 0.001 }
                         }
                         video = video || view.isReadyForDisplay
@@ -71,7 +103,7 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                     if events.contains("ended \(index)") { break }
                 }
                 print(name,events,signal,video)
-                precondition(events == ["ended \(index)"] && (index == 0 ? signal : video))
+                precondition(events == ["ended \(index)"] && (index == 0 ? signal && switched : video))
                 events.removeAll()
                 receive("close")
             }

@@ -20,6 +20,14 @@ macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空�
 - 模型設定接受 OpenAI 相容的 `/v1/responses` API。一般連線使用 HTTPS，Mac 本機模型可用 `http://127.0.0.1`。API 金鑰只保留在目前程序的記憶體中。
 - 模型可呼叫 `linux_uname`，由 Swift 執行層載入安裝內的靜態 ARM64 ELF。執行層提供該工具所需的 A64 指令與 Linux ABI `uname`、`write`、`exit`，並將結果回送模型。 [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 系統呼叫慣例](https://man7.org/linux/man-pages/man2/syscall.2.html)
 
+## macOS 影音播放
+
+建置前請安裝 FFmpeg，或將 Xcode 的 `AGENTICOS_FFMPEG` 設成適用於目標架構的靜態執行檔絕對路徑。建置步驟會複製 FFmpeg 及非系統相依庫到 App 內，重新簽章並測試能否執行。發行二進位檔前請確認所用 FFmpeg 組態和各相依庫的授權條件。
+
+播放音樂時可在上方切換封面、頻譜柱狀圖、聲線及兩者合併的顯示方式。播放不超過 1 GiB 的 FLAC 時，播放器會先暫存完整檔案。若暫存失敗，會直接讀取來源檔。
+
+Netflix 使用暫存 WebView。各 AgenticOS 安裝環境在自己的 `Streaming` 目錄中保存加密的 HTTPS 持久 Cookie 和本機金鑰。此目錄使用擁有者專屬權限，與 Linux 憑證金庫分開。能讀取整個目錄的使用者也能取得金鑰，請勿分享該目錄。播放器不記錄登入密碼。網站登出、Cookie 到期或伺服器撤銷授權後，需要重新登入。
+
 ## 建置與使用
 
 在已建置的 macOS App 執行 `python3 Scripts/fork-memory-smoke.py <AgenticOS.app>`，可核對多層子程序的私有頁、共用頁、頁面權限及 4 KiB 頁尾。

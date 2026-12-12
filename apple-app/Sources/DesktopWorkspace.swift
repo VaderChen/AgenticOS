@@ -35,6 +35,35 @@ private final class SpectrumSamples {
 }
 
 private final class MusicSpectrum: NSView {
+    private let preference = "AgenticOS.MusicVisual"
+    private var artwork: NSImage?
+    private var mode = 3
+    private lazy var modes = NSSegmentedControl(labels:["封面","頻譜柱狀圖","聲線","柱狀圖＋聲線"],
+        trackingMode:.selectOne,target:self,action:#selector(selectMode(_:)))
+
+    func setup(source: URL, in view: AVPlayerView) {
+        mode = (UserDefaults.standard.object(forKey:preference) as? Int).flatMap { (0...3).contains($0) ? $0 : nil } ?? 3
+        modes.selectedSegment = mode
+        modes.sizeToFit()
+        modes.frame.origin = NSPoint(x:(view.bounds.width-modes.frame.width)/2,y:view.bounds.height-40)
+        modes.autoresizingMask = [.minXMargin,.maxXMargin,.minYMargin]
+        view.addSubview(modes, positioned:.above,relativeTo:nil)
+        Task { [weak self] in
+            let asset = AVURLAsset(url:source)
+            guard let metadata = try? await asset.load(.commonMetadata),
+                  let art = AVMetadataItem.metadataItems(from:metadata,filteredByIdentifier:.commonIdentifierArtwork).first,
+                  let bytes = try? await art.load(.dataValue), bytes.count < 16*1024*1024 else { return }
+            self?.artwork = NSImage(data:bytes)
+            self?.needsDisplay = true
+        }
+    }
+
+    @objc private func selectMode(_ control: NSSegmentedControl) {
+        guard (0...3).contains(control.selectedSegment) else { return }
+        mode = control.selectedSegment
+        UserDefaults.standard.set(mode,forKey:preference)
+        needsDisplay = true
+    }
     let samples = SpectrumSamples()
     private let transform = try? vDSP.DiscreteFourierTransform(count:1024,direction:.forward,transformType:.complexComplex,ofType:Float.self)
     private let taper = vDSP.window(ofType:Float.self, usingSequence:.hanningDenormalized,count:1024,isHalfWindow:false)
@@ -43,27 +72,38 @@ private final class MusicSpectrum: NSView {
     override func draw(_ dirtyRect:NSRect) {
         NSGradient(starting:NSColor(red:0.04,green:0.09,blue:0.16,alpha:1),
                    ending:NSColor(red:0.09,green:0.20,blue:0.29,alpha:1))?.draw(in:bounds,angle:90)
-        let wave = samples.snapshot()
-        guard let fft = transform?.transform(real:vDSP.multiply(wave,taper),
-                                             imaginary:[Float](repeating:0,count:1024)) else { return }
-        let pitch = bounds.width * 0.86 / 48
-        let base = bounds.height * 0.32
-        for i in levels.indices {
-            let lo = Int(pow(480.0,Double(i)/48)), hi = Int(pow(480.0,Double(i+1)/48))
-            var strength:Float = 0
-            for k in lo..<max(lo+1,hi) { strength = max(strength,hypot(fft.real[k],fft.imaginary[k])) }
-            let target = CGFloat(min(1,max(0,(log10(max(0.0001,strength))+2)/4)))
-            levels[i] = max(target,levels[i]*0.84)
-            let rect = CGRect(x:bounds.width*0.07+CGFloat(i)*pitch,y:base,width:pitch*0.69,
-                              height:max(3,levels[i]*bounds.height*0.45))
-            NSColor(calibratedHue:0.47+CGFloat(i)/350,saturation:0.7,brightness:0.98,alpha:1).setFill()
-            NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).fill()
+        if mode == 0 {
+            let image = artwork ?? NSImage(systemSymbolName:"music.note",accessibilityDescription:"無封面")
+            guard let image, image.size.width > 0, image.size.height > 0 else { return }
+            let scale = min(bounds.width*0.8/image.size.width,bounds.height*0.6/image.size.height)
+            let size = NSSize(width:image.size.width*scale,height:image.size.height*scale)
+            image.draw(in:NSRect(x:bounds.midX-size.width/2,y:bounds.midY-size.height/2,width:size.width,height:size.height))
+            return
         }
+        let wave = samples.snapshot()
+        if mode != 2 {
+            guard let fft = transform?.transform(real:vDSP.multiply(wave,taper),
+                                                 imaginary:[Float](repeating:0,count:1024)) else { return }
+            let pitch = bounds.width * 0.86 / 48
+            let base = bounds.height * 0.32
+            for i in levels.indices {
+                let lo = Int(pow(480.0,Double(i)/48)), hi = Int(pow(480.0,Double(i+1)/48))
+                var strength:Float = 0
+                for k in lo..<max(lo+1,hi) { strength = max(strength,hypot(fft.real[k],fft.imaginary[k])) }
+                let target = CGFloat(min(1,max(0,(log10(max(0.0001,strength))+2)/4)))
+                levels[i] = max(target,levels[i]*0.84)
+                let rect = CGRect(x:bounds.width*0.07+CGFloat(i)*pitch,y:base,width:pitch*0.69,
+                                  height:max(3,levels[i]*bounds.height*0.45))
+                NSColor(calibratedHue:0.47+CGFloat(i)/350,saturation:0.7,brightness:0.98,alpha:1).setFill()
+                NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).fill()
+            }
+        }
+        if mode == 1 { return }
         let line = NSBezierPath()
         for i in wave.indices {
             let sample = wave[i].isFinite ? CGFloat(wave[i]) : 0
             let pt = NSPoint(x:bounds.width*(0.07+0.86*CGFloat(i)/1023),
-                             y:bounds.height*(0.83+min(1,max(-1,sample))*0.1))
+                             y:bounds.height*((mode == 2 ? 0.5 : 0.76)+min(1,max(-1,sample))*(mode == 2 ? 0.32 : 0.09)))
             if i == 0 { line.move(to:pt) } else { line.line(to:pt) }
         }
         NSColor.white.withAlphaComponent(0.8).setStroke()
@@ -82,12 +122,36 @@ private final class MediaConversion {
     }
     func prepare(_ source: URL) async throws -> URL {
         let files = FileManager.default
-        let paths = [Bundle.main.url(forAuxiliaryExecutable:"ffmpeg")?.path,
-                     "/opt/homebrew/bin/ffmpeg","/usr/local/bin/ffmpeg"]
+        try files.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        if source.pathExtension.lowercased() == "flac" {
+            // 先從掛載點完整讀取，再交給 AVPlayer，播放過程不再依賴外接磁碟。
+            let copy = directory.appendingPathComponent("track.flac")
+            let worker = Task.detached(priority:.userInitiated) {
+                let input = try FileHandle(forReadingFrom:source)
+                defer { try? input.close() }
+                let size = try input.seekToEnd()
+                try input.seek(toOffset:0)
+                guard size > 0, size <= 1024*1024*1024 else { return source }
+                try Data().write(to:copy,options:.withoutOverwriting)
+                let output = try FileHandle(forWritingTo:copy)
+                defer { try? output.close() }
+                var offset: UInt64 = 0
+                while offset < size {
+                    try Task.checkCancellation()
+                    guard let chunk = try input.read(upToCount:512*1024), !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                    try output.write(contentsOf:chunk)
+                    offset += UInt64(chunk.count)
+                }
+                return copy
+            }
+            return try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
+        }
+        let paths = [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg").path,
+                     Bundle.main.url(forAuxiliaryExecutable:"ffmpeg")?.path,
+                     "/opt/homebrew/bin/ffmpeg","/usr/local/bin/ffmpeg","/opt/local/bin/ffmpeg"]
         guard let executable = paths.compactMap({ $0 }).first(where:files.isExecutableFile) else {
             throw CocoaError(.executableNotLoadable)
         }
-        try files.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         for (i,video) in [["-c:v","copy"],["-c:v","copy","-tag:v","hvc1"],
                           ["-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p"]].enumerated() {
             try Task.checkCancellation()
@@ -271,6 +335,87 @@ private final class MediaViewport: NSView {
     }
 }
 
+// WebKit 僅使用記憶體。每個安裝目錄各自保存網站明確設定期限的 HTTPS Cookie。
+@MainActor
+private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
+    let store = WKWebsiteDataStore.nonPersistent()
+    let root: URL
+    private let file: URL
+    private var key: SymmetricKey?
+    private var revision = 0
+    private var restore: Task<Void,Never>?
+
+    init(root: URL) {
+        self.root = root
+        let folder = root.appendingPathComponent("Streaming",isDirectory:true)
+        file = folder.appendingPathComponent("netflix.sealed")
+        super.init()
+        let secret = folder.appendingPathComponent("session.key")
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,
+                                                    attributes:[.posixPermissions:0o700])
+            if !FileManager.default.fileExists(atPath:secret.path) {
+                let bytes = SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) }
+                try bytes.write(to:secret,options:.withoutOverwriting)
+                try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:secret.path)
+            }
+            let bytes = try Data(contentsOf:secret)
+            guard bytes.count == 32 else { return }
+            key = SymmetricKey(data:bytes)
+        } catch { return }
+        restore = Task { [weak self] in
+            guard let self, let key = self.key else { return }
+            if let data = try? Data(contentsOf:file), data.count <= 524288,
+               let box = try? AES.GCM.SealedBox(combined:data),
+               let plain = try? AES.GCM.open(box,using:key),
+               let rows = try? PropertyListSerialization.propertyList(from:plain,format:nil) as? [[String:Any]] {
+                for row in rows {
+                    let properties = Dictionary(uniqueKeysWithValues:row.map { (HTTPCookiePropertyKey($0.key),$0.value) })
+                    if let cookie = HTTPCookie(properties:properties), Self.allowed(cookie) {
+                        await store.httpCookieStore.setCookie(cookie)
+                    }
+                }
+            }
+            store.httpCookieStore.add(self)
+        }
+    }
+
+    func ready() async { await restore?.value }
+
+    private static func allowed(_ cookie: HTTPCookie) -> Bool {
+        let host = cookie.domain.lowercased()
+        return (host == "netflix.com" || host.hasSuffix(".netflix.com")) && cookie.isSecure &&
+            !cookie.isSessionOnly && (cookie.expiresDate ?? .distantPast) > Date()
+    }
+
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        Task { await save() }
+    }
+
+    func save() async {
+        await ready()
+        revision += 1
+        let stamp = revision
+        let cookies = await store.httpCookieStore.allCookies()
+        guard stamp == revision, let key else { return }
+        let rows = cookies.filter(Self.allowed).compactMap { cookie -> [String:Any]? in
+            guard let properties = cookie.properties else { return nil }
+            var row = [String:Any]()
+            for (name,value) in properties where name != .maximumAge && name != .originURL {
+                if PropertyListSerialization.propertyList([value],isValidFor:.binary) { row[name.rawValue] = value }
+            }
+            row[HTTPCookiePropertyKey.expires.rawValue] = cookie.expiresDate
+            return row
+        }
+        do {
+            if rows.isEmpty { try? FileManager.default.removeItem(at:file); return }
+            let plain = try PropertyListSerialization.data(fromPropertyList:rows,format:.binary,options:0)
+            let box = try AES.GCM.seal(plain,using:key)
+            try box.combined?.write(to:file,options:.atomic)
+        } catch { try? FileManager.default.removeItem(at:file) }
+    }
+}
+
 private final class StreamWebView: WKWebView {
     let sessionKey = SymmetricKey(size:.bits128)
 }
@@ -323,6 +468,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         guard let stream = web as? StreamWebView else { return nil }
         return stream.sessionKey.withUnsafeBytes { Data($0) }
     }
+    private var streaming: StreamingSession?
     private var conversion: MediaConversion?
     private var clockToken: Any?
     private var endToken: NSObjectProtocol?
@@ -371,6 +517,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         clockToken = nil
         observation = nil
         if let web = surface as? WKWebView {
+            if let streaming { Task { await streaming.save() } }
             web.navigationDelegate = nil
             web.stopLoading()
             web.pauseAllMediaPlayback()
@@ -439,8 +586,9 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         let mode = spatialMode(root)
         if text == "netflix" {
             let configuration = WKWebViewConfiguration()
-            // 串流登入狀態只存在此視窗的記憶體，不使用主機的持久化網站資料。
-            configuration.websiteDataStore = .nonPersistent()
+            if streaming?.root != installation.directory { streaming = StreamingSession(root:installation.directory) }
+            guard let streaming else { return }
+            configuration.websiteDataStore = streaming.store
             configuration.preferences.isElementFullscreenEnabled = false
             if let mode { HeadphoneMix.install(in:configuration,profile:mode) }
             let receiver = AudioReport()
@@ -455,7 +603,11 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             let web = StreamWebView(frame:.zero,configuration:configuration)
             web.navigationDelegate = self
             surface = web
-            web.load(URLRequest(url: URL(string:"https://www.netflix.com/")!))
+            playback = Task { [weak web] in
+                await streaming.ready()
+                guard !Task.isCancelled, let web else { return }
+                web.load(URLRequest(url: URL(string:"https://www.netflix.com/")!))
+            }
             return
         }
         let mounts = volumes.grants.filter { !$0.disconnecting }.map { ($0.mountPath,$0.url) }
@@ -464,13 +616,15 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             return
         }
         let needsConversion = ["mkv","webm"].contains(url.pathExtension.lowercased())
-        let converter = needsConversion ? MediaConversion() : nil
+        let converter = (needsConversion || url.pathExtension.lowercased() == "flac") ? MediaConversion() : nil
         conversion = converter
         surface = NSTextField(labelWithString:needsConversion ? "正在轉換影片…" : "正在載入…")
         let uid = Self.outputDevice(installation.directory)
         playback = Task { [weak self] in
             do {
-                let source = try await converter?.prepare(url) ?? url
+                let source: URL
+                do { source = try await converter?.prepare(url) ?? url }
+                catch where !needsConversion { source = url }
                 try Task.checkCancellation()
                 let item = AVPlayerItem(url:source)
                 let track = try? await item.asset.loadTracks(withMediaType:.audio).first
@@ -507,6 +661,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             spectrum.frame = overlay.bounds
             spectrum.autoresizingMask = [.width,.height]
             overlay.addSubview(spectrum)
+            if let source = (item.asset as? AVURLAsset)?.url { spectrum.setup(source:source,in:view) }
             clockToken = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:24),queue:.main) {
                 [weak spectrum] _ in MainActor.assumeIsolated { spectrum?.needsDisplay = true }
             }

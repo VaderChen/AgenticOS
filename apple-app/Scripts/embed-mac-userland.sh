@@ -31,3 +31,5 @@ COPYFILE_DISABLE=1 bsdtar --format ustar -czf "$work/rootfs.tar.gz" -C "$work/ro
     "$destination/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 sh "$SRCROOT/Scripts/embed-mesa-metal.sh" "$destination"
 sh "$SRCROOT/Scripts/embed-guest-shell.sh" "$destination"
+
+/usr/bin/python3 "$SRCROOT/Scripts/embed-ffmpeg.py" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
