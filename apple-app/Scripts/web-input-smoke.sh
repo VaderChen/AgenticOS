@@ -24,6 +24,8 @@ import WebKit'
         web.loadHTMLString("""
           <style>button {position:absolute;left:320px;top:120px;width:80px;height:50px}
           button:hover {background-color:rgb(1,2,3)}</style>
+          <select style="position:absolute;left:40px;top:40px;width:150px" onchange="this.dataset.changed=this.value">
+          <option>A</option><option disabled>B</option><option>C</option></select>
           <button onclick="this.textContent=event.clientX+','+event.clientY">x</button>
           """,baseURL:nil)
         for _ in 0..<300 {
@@ -38,6 +40,17 @@ import WebKit'
         _ = try await web.callAsyncJavaScript("agenticosPointerEvent(k,-1,-1)",arguments:["k":WEB_POINTER_HOVER],in:nil,in:.defaultClient)
         let left = try await web.evaluateJavaScript("document.querySelectorAll('[data-aos-hover]').length")
         precondition(left as? Int == 0)
+        for event in [[WEB_EDITOR_POINTER_DOWN,WEB_EDITOR_POINTER_UP],[WEB_TAP]] {
+            for kind in event {
+                _ = try await web.callAsyncJavaScript("agenticosPointerEvent(k,70,50)",arguments:["k":kind],in:nil,in:.defaultClient)
+            }
+            for kind in event {
+                _ = try await web.callAsyncJavaScript("const r=document.querySelectorAll('[role=option]')[2].getBoundingClientRect(); agenticosPointerEvent(k,r.left+10,r.top+10)",arguments:["k":kind],in:nil,in:.defaultClient)
+            }
+            let changed = try await web.evaluateJavaScript("document.querySelector('select').dataset.changed")
+            precondition(changed as? String == "C")
+            _ = try await web.evaluateJavaScript("document.querySelector('select').selectedIndex=0;delete document.querySelector('select').dataset.changed")
+        }
         print("快照不攔截滑鼠，懸停、點擊與離開座標測試通過")
     }
 }

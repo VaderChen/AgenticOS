@@ -854,6 +854,90 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
 
     private static let pointerScript = """
         let activePointer, hovered;
+        // 快照無法繪製宿主的原生選單，在文件內呈現單選清單。
+        let picker;
+        function dismissPicker() {
+            picker?.box.remove();
+            picker = null;
+        }
+        function chooseOption(index) {
+            const select = picker.select, option = select.options[index];
+            if (!option || option.matches(':disabled')) return;
+            dismissPicker();
+            select.focus({preventScroll:true});
+            if (select.selectedIndex === index) return;
+            select.selectedIndex = index;
+            select.dispatchEvent(new Event('input',{bubbles:true}));
+            select.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+        function openPicker(select) {
+            dismissPicker();
+            const r = select.getBoundingClientRect(), box = document.createElement('div');
+            box.setAttribute('role','listbox');
+            const below = innerHeight-r.bottom-8, above = r.top-8;
+            const upwards = below < Math.min(240,select.length*34+10) && above > below;
+            const width = Math.min(innerWidth-12,Math.max(132,r.width));
+            box.style.cssText = 'position:fixed;z-index:2147483647;overflow:auto;overscroll-behavior:contain;padding:4px;box-sizing:border-box;border:1px solid #a6b6c9;border-radius:9px;background:#f8fafc;color:#202735;box-shadow:0 4px 14px #16263b33;';
+            box.style.font = getComputedStyle(select).font;
+            box.style.width = width+'px';
+            box.style.left = Math.max(6,Math.min(r.left,innerWidth-width-6))+'px';
+            box.style.maxHeight = Math.min(320,upwards ? above : below)+'px';
+            box.style[upwards?'bottom':'top'] = (upwards ? innerHeight-r.top+3 : r.bottom+3)+'px';
+            const rows = [];
+            for (const option of select.options) {
+                if (option.hidden || option.closest('optgroup[hidden]')) continue;
+                const row = document.createElement('div');
+                row.setAttribute('role','option');
+                row.setAttribute('aria-selected',String(option.selected));
+                row.textContent = (option.selected ? '✓  ' : '　 ')+option.label;
+                row.style.cssText = 'padding:7px 9px;border-radius:6px;line-height:1.4;white-space:normal;overflow-wrap:anywhere';
+                if (option.matches(':disabled')) row.style.opacity = '.45';
+                else {
+                    row.addEventListener('click',()=>chooseOption(option.index));
+                    rows.push({row,index:option.index});
+                }
+                box.append(row);
+            }
+            if (!rows.length) return;
+            document.body.append(box);
+            picker = {select,box,rows};
+            highlight(Math.max(0,rows.findIndex(r=>r.index===select.selectedIndex)));
+        }
+        function highlight(i) {
+            const p=picker;
+            p.current=Math.max(0,Math.min(i,p.rows.length-1));
+            p.rows.forEach(({row},n)=>row.style.background=n===p.current?'#dcecff':'transparent');
+            const row=p.rows[p.current].row;
+            if (row.offsetTop < p.box.scrollTop) p.box.scrollTop=row.offsetTop;
+            if (row.offsetTop+row.offsetHeight > p.box.scrollTop+p.box.clientHeight)
+                p.box.scrollTop=row.offsetTop+row.offsetHeight-p.box.clientHeight;
+        }
+        document.addEventListener('click',e=>{
+            const select=e.target.closest?.('select');
+            if (!select || select.multiple || select.size>1 || select.matches(':disabled')) return;
+            e.preventDefault();
+            if (picker?.select===select) dismissPicker(); else openPicker(select);
+        },true);
+        document.addEventListener('pointerdown',e=>{
+            if (picker && !picker.box.contains(e.target) && picker.select!==e.target) dismissPicker();
+        },true);
+        document.addEventListener('keydown',e=>{
+            if (!picker) {
+                if (e.target.matches?.('select:not(:disabled):not([multiple])') && e.target.size<=1 &&
+                    ['Enter',' ','ArrowDown','ArrowUp'].includes(e.key)) {
+                    e.preventDefault(); openPicker(e.target);
+                }
+                return;
+            }
+            if (e.key==='Tab') { dismissPicker(); return; }
+            e.preventDefault();
+            if (e.key==='Escape') dismissPicker();
+            else if (e.key==='Enter' || e.key===' ') chooseOption(picker.rows[picker.current].index);
+            else if (e.key==='ArrowDown' || e.key==='ArrowUp') highlight(picker.current+(e.key==='ArrowDown'?1:-1));
+        },true);
+        window.addEventListener('resize',dismissPicker);
+        window.addEventListener('blur',dismissPicker);
+
         // 合成事件不會更新 WebKit 的 :hover，讓偽類跟隨客體座標。
         function mapHover(rules) {
             for (const rule of rules) {

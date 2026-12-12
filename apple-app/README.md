@@ -83,6 +83,12 @@ export LIBUNICORN_PATH="$PWD/.build/unicorn-tci-mac"
 .build/linux-arm64-python/bin/python -B Scripts/layer-color-row-smoke.py "$desktop"
 ```
 
+## 連續拖曳與換幀
+
+支援宿主全螢幕協定時，桌面會觀察按住指標期間的輸入間隔。若連續兩段間隔接近螢幕更新週期、上一筆已提交，而且下一筆預計落在換幀附近，桌面會短暫等候輸入。額外等待不超過四分之一幀，最長 3 毫秒。到達原定換幀時間後，有新輸入就可以繪製。放開、取消或更新率改變都會清除預測。原生 Linux 沿用原來的換幀時間。
+
+可執行 `tests/pointer_frame_smoke.c` 核對不同更新率的等待上限。實機測量時，請讓每次縮放輸入至少跨越一個邏輯像素，並分別記錄 Metal 呈現時間、視窗邊角位置和 WebView 快照送出次數。動態桌布即使在視窗沒有移動時也會更新。
+
 ## 視窗陰影混色
 
 支援宿主全螢幕協定的桌面會將圓角附近的短陰影列合併為四塊透明度遮罩。快取只保留形狀與透明度。移動、縮放或切換底圖時，混色器使用當前背景，拖曳結束時也會重新核對原始遮罩。若混色器無法一次處理整塊，桌面會逐列繪製。未啟用宿主協定的 Linux 桌面沿用原本的陰影路徑。
@@ -183,6 +189,8 @@ Mac 和 iPad App 都會將目前螢幕的更新率轉交給 `fbdev`，並由 Met
 發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Linux 直接寫入 Metal 的共享記憶體。每次 fbdev 翻頁時，GPU 比對像素並更新可用的顯示緩衝區，重複的畫面不會送交呈現。Metal 快照無法使用時，CPU 會接手。啟用桌面效能診斷後，`ipad_frame_snapshot` 記錄 GPU 快照次數、處理總耗時與提交及完成處理的 CPU 時間，`ipad_frame_transfer` 的 `bytes` 只計算 CPU 複製的位元組。 Linux 圖形工作程序的共享映射直接使用 Metal 緩衝區。客體可重複送件，直到最後一段映射解除。 `ipad_metal_transfer` 記錄配置數、共用次數及暫時綁定次數。
 
 在已核對發行檔的 ARM64 桌面上，翻頁執行緒等待 Metal 完成快照期間，桌面的其他執行緒可以繼續工作。GPU 完成後透過可重複使用的通知描述符喚醒翻頁執行緒，並發布對應畫格。`ipad_frame_snapshot` 的 `async_calls` 記錄非同步快照數。設定 `AGENTICOS_SYNC_FRAME_SNAPSHOT=1` 可對照同步路徑。[Metal 的 CPU 與 GPU 同步](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work)
+
+Apple 相容層在查詢客體根目錄內的路徑時，使用 Darwin 的 `O_NOFOLLOW_ANY` 檢查父目錄，再透過目錄描述符檢查最後一層。遇到符號連結、上層目錄參照或無法完成檢查時，沿用完整路徑解析和根目錄範圍驗證。每次查詢都重新檢查，外接磁碟仍由授權的目錄描述符處理。可從 `apple-app` 執行 `LIBUNICORN_PATH="$PWD/.build/unicorn-tci-mac" .build/linux-arm64-python/bin/python -B Scripts/guest-path-smoke.py` 核對連結替換、隔離及描述符釋放。
 
 一般檔案的私有 `mmap` 會由 Darwin 直接讀入客體使用的匿名記憶體，供動態載入器映射共享函式庫。關閉檔案描述符後映射仍然有效，`fork()` 後保留父子程序的寫入隔離。相容層會對通過雜湊驗證的內建字型沿用原有載入流程。設定 `AGENTICOS_PROFILE_FILE_MAPPING=1` 可在 `desktop.log` 查看映射次數及讀取位元組數。加上 `AGENTICOS_COPIED_FILE_MAPPING=1` 可對照原有的緩衝區複製路徑。[映射測試](Guest/private-mmap-smoke.c)
 

@@ -10,6 +10,7 @@ import WebKit
 import Accelerate
 import MediaToolbox
 import UniformTypeIdentifiers'
+    sed -n '/^private final class SpectrumSamples {/,/^}$/p' Sources/DesktopWorkspace.swift
     sed -n '/^private final class HeadphoneMix {/,/^}$/p' Sources/DesktopWorkspace.swift
     echo 'struct Paths {'
     sed -n '/^    static func resolve(/,/^    }$/p' Sources/DesktopWorkspace.swift

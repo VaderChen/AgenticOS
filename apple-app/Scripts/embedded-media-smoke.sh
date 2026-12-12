@@ -4,7 +4,9 @@ set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-embedded.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-sed -n '3,/^#endif$/p' Sources/DesktopWorkspace.swift | sed '/^#endif$/d; /web.load(URLRequest(url: URL(string:"https:\/\/www.netflix.com/d' >"$work/test.swift"
+sed -n '3,/^#endif$/p' Sources/DesktopWorkspace.swift | sed '/^#endif$/d; /let player = AVPlayer(playerItem:item)/a\
+        player.isMuted = true
+ /web.load(URLRequest(url: URL(string:"https:\/\/www.netflix.com/d' >"$work/test.swift"
 if grep -q 'web.load(' "$work/test.swift"; then exit 1; fi
 cat >>"$work/test.swift" <<'SWIFT'
 import UniformTypeIdentifiers
@@ -16,33 +18,73 @@ struct DesktopInstallation { let guestRoot: URL; var directory: URL { guestRoot 
 }
 struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Bool)] }
 @main struct Probe {
-    @MainActor static func main() {
+    @MainActor static func main() async throws {
         _ = NSApplication.shared
         let canvas = DesktopCanvas(frame:CGRect(x:0,y:0,width:800,height:600))
         let window = NSWindow(contentRect:canvas.bounds, styleMask:.borderless, backing:.buffered, defer:false)
         window.contentView = canvas
         let host = DesktopMediaSurface()
         host.canvas = canvas
-        let profile = UUID()
         func receive(_ text:String) {
-            host.receive(text, profile:profile,
+            host.receive(text,
                 installation:DesktopInstallation(guestRoot:URL(fileURLWithPath:CommandLine.arguments[1])),
                 volumes:DesktopVolumes(grants:[]))
         }
         receive("netflix")
         receive("rect 50 80 600 360 800 600")
-        guard let web = canvas.subviews.first as? WKWebView else { fatalError("缺少內嵌網頁") }
-        precondition(web.window === window && web.frame == CGRect(x:50,y:80,width:600,height:360))
+        guard let web = canvas.subviews.first?.subviews.first as? WKWebView else { fatalError("缺少內嵌網頁") }
+        precondition(web.window === window && web.superview?.frame == CGRect(x:50,y:80,width:600,height:360))
         precondition(canvas.hitTest(NSPoint(x:60,y:550)) === canvas)
+        precondition(!web.configuration.websiteDataStore.isPersistent)
+        let key = host.webCryptoKey(web)
+        precondition(key?.count == 16 && key == host.webCryptoKey(web))
+        receive("rect 50 80 600 360 800 600 400 100 250 160 500 140 120 90")
+        precondition(canvas.hitTest(NSPoint(x:540,y:420)) === canvas)
+        precondition(canvas.hitTest(NSPoint(x:140,y:420)) !== canvas)
+        precondition(web.superview?.layer?.mask != nil && !web.isHidden)
         receive("hide")
         precondition(web.isHidden)
         receive("rect 80 100 400 300 800 600")
-        precondition(!web.isHidden && web.frame == CGRect(x:80,y:100,width:400,height:300))
+        precondition(!web.isHidden && web.superview?.frame == CGRect(x:80,y:100,width:400,height:300))
         receive("close")
         precondition(canvas.subviews.isEmpty && web.window == nil)
+        receive("netflix")
+        receive("rect 50 80 600 360 800 600")
+        let next = canvas.subviews.first!.subviews.first as! WKWebView
+        precondition(host.webCryptoKey(next) != key && next.superview?.layer?.mask == nil)
+        host.closeAll()
+        if CommandLine.arguments.count > 2 {
+            var events = [String]()
+            host.audioReport = { events.append($0) }
+            for (index, name) in ["music A.flac","movie.mkv"].enumerated() {
+                receive("file \(index) /\(name)")
+                receive("rect 50 80 600 360 800 600")
+                var signal = false, video = false
+                for _ in 0..<150 {
+                    try await Task.sleep(nanoseconds:100_000_000)
+                    if let view = canvas.subviews.first?.subviews.first as? AVPlayerView {
+                        if let spectrum = view.contentOverlayView?.subviews.compactMap({ $0 as? MusicSpectrum }).first {
+                            signal = signal || spectrum.samples.snapshot().contains { abs($0) > 0.001 }
+                        }
+                        video = video || view.isReadyForDisplay
+                    }
+                    if events.contains("ended \(index)") { break }
+                }
+                print(name,events,signal,video)
+                precondition(events == ["ended \(index)"] && (index == 0 ? signal : video))
+                events.removeAll()
+                receive("close")
+            }
+        }
         print("Netflix 內嵌、標題列命中、隱藏、移動與關閉通過")
     }
 }
 SWIFT
 xcrun swiftc -parse-as-library "$work/test.swift" -o "$work/test"
-"$work/test" "$work"
+if command -v ffmpeg >/dev/null; then
+    ffmpeg -loglevel error -f lavfi -i sine=duration=2 -ac 2 "$work/music A.flac"
+    ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music A.flac" -c:v libx264 -c:a aac "$work/movie.mkv"
+    "$work/test" "$work" media
+else
+    "$work/test" "$work"
+fi

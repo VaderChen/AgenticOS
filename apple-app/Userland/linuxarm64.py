@@ -66,6 +66,28 @@ GRAPHICS_WORKERS = frozenset(f"/opt/agenticos/graphics/{name}" for name in ("boa
 BOOT_CLOCK = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_MONOTONIC_RAW", time.CLOCK_MONOTONIC))
 
 
+# Darwin 的 sys/fcntl.h 定義。部分內嵌 Python 沒有匯出此旗標。
+_NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0x20000000) if sys.platform in ("darwin", "ios") else 0
+
+
+def _plain_guest_path(candidate):
+    """由核心逐層拒絕符號連結，只檢查本次查詢，不快取檔案系統狀態。"""
+    if not _NOFOLLOW_ANY or ".." in candidate.parts:
+        return False
+    try:
+        parent = os.open(candidate.parent, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW_ANY)
+        try:
+            info = os.stat(candidate.name, dir_fd=parent, follow_symlinks=False)
+        finally:
+            os.close(parent)
+    except FileNotFoundError:
+        # 沒有連結且目錄或葉節點尚未建立，與 resolve(strict=False) 一致。
+        return True
+    except (OSError, NotImplementedError):
+        return False
+    return not stat.S_ISLNK(info.st_mode)
+
+
 def device_time_zone(path=Path("/etc/localtime")):
     # 客體可使用 TZif 的延伸規則，不需複製主機的時區資料庫。
     try:
@@ -838,7 +860,8 @@ class LinuxProcess:
             raise OSError(errno.EACCES, "客體檔案系統已隔離")
         if self.volumes.lookup(path):
             raise OSError(errno.EACCES, "external volume requires directory descriptor")
-        host = (self.root / path.lstrip("/")).resolve()
+        candidate = self.root / path.lstrip("/")
+        host = candidate if _plain_guest_path(candidate) else candidate.resolve()
         if not host.is_relative_to(self.root):
             raise OSError(errno.EACCES, "guest root")
         return host

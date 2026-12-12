@@ -2,7 +2,7 @@
 // 受保護內容保留原生播放，避免建立輸出靜音的媒體來源。
 ((encoded) => {
     const samples = new Float32Array(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)).buffer);
-    const sources = new WeakMap();
+    const sources = globalThis.aosSpatial = new WeakMap();
     const encrypted = new WeakSet();
     let context;
     function connect(media) {
@@ -19,13 +19,17 @@
             }).catch(() => {});
             return;
         }
-        // 由 Web Audio 依實際聲道配置混成立體聲，再套用前方左右耳脈衝。
-        const stereo = context.createGain();
-        stereo.channelCountMode = 'explicit';
-        stereo.channelCount = 2;
-        const splitter = context.createChannelSplitter(2);
-        stereo.connect(splitter);
-        for (let speaker = 0; speaker < 2; speaker++) {
+        // 對應 KEMAR 的前左、前右、中央、後左、後右、側左及側右。缺少的聲道保持靜音。
+        const splitter = context.createChannelSplitter(8);
+        const bass = context.createBiquadFilter();
+        bass.type = 'lowpass';
+        bass.frequency.value = 120;
+        const gain = context.createGain();
+        gain.gain.value = 0.5;
+        splitter.connect(bass,3);
+        bass.connect(gain);
+        gain.connect(context.destination);
+        for (let speaker = 0; speaker < 7; speaker++) {
             const filter = context.createConvolver();
             filter.normalize = false;
             const impulse = context.createBuffer(2,576,48000);
@@ -34,12 +38,12 @@
                 impulse.copyToChannel(samples.subarray(offset,offset+576),ear);
             }
             filter.buffer = impulse;
-            splitter.connect(filter,speaker);
+            splitter.connect(filter,speaker < 3 ? speaker : speaker+1);
             filter.connect(context.destination);
         }
         const input = context.createMediaElementSource(media);
-        sources.set(media,input);
-        input.connect(stereo);
+        input.connect(splitter);
+        sources.set(media,context);
     }
     document.addEventListener('encrypted', e => encrypted.add(e.target), true);
     document.addEventListener('playing', e => {
