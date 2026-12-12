@@ -2,6 +2,12 @@
 
 [跨平台繪圖資料](matched-overview.csv)的每一列包含測量單位、基準值、實測值、增益和來源。生文用 tokens/秒，生圖用秒。兩種增益都以正值表示較快。試驗包含選配功能，實機沿用使用者的開關狀態。
 
+## 同一設定能否達到三成
+
+[同一設定的對照表](matched-joint.csv)以同一平台、模型和思考強度為一組。對每個設定取生成與整題速度增益中較低的一項，再選出該項最高的測試輪次。兩項都達到 30% 才標示「是」。生圖只比較首張速度。這是單輪觀察結果，未保證每題或複測均有相同增益。
+
+首頁依生成速度選擇設定，另列出該輪原生與最佳化的整題時間中位數。若重視整題完成時間，可參考[微批次與快取精度測試](matched-microbatch.md)和同一設定的對照表。
+
 ## 文字問答
 
 兩台都開啟思考。Qwen4 35B A3B 使用 low，Inkling 2 Mini 使用 medium。Qwen4 模板拒絕 medium，不跨模型比較思考效率。各題獨立送出，固定題本與工具，暖機後計分。報表先逐題計算速度比再取中位數，直接用顯示的兩個中位數相除可能不同。
@@ -22,5 +28,7 @@
 
 ```sh
 python3 scripts/summarize-local-generation.py docs/local-ai/2026-12-12 > docs/local-ai/2026-12-12/matched-overview.csv
+python3 scripts/summarize-local-generation.py docs/local-ai/2026-12-12 --joint > docs/local-ai/2026-12-12/matched-joint.csv
 python3 tests/local_ai_overview_smoke.py
+node tests/local_ai_site_smoke.mjs
 ```

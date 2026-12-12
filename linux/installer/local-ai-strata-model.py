@@ -45,8 +45,9 @@ def prepare(model, target=base):
     write_uniform_profile(target / "profile.bin")
 
 
-def station_settings(allowed):
-    path = Path("/etc/agenticos-local-ai/strata-profiles") / f"{model_id}-{backend}.json"
+def station_settings(allowed, context=None):
+    suffix = "" if context is None else f"-{context}"
+    path = Path("/etc/agenticos-local-ai/strata-profiles") / f"{model_id}-{backend}{suffix}.json"
     values = json.loads(path.read_text()) if path.is_file() else {}
     if not isinstance(values, dict) or values.keys() - allowed:
         sys.exit(f"Strata 站台設定含有無法套用的參數：{path}")
@@ -153,7 +154,9 @@ def configure(model, alias, device):
         tuning = station_settings({"prefill", "kv_resident", "mtp_draft_tokens", "prompt_cache_root"})
         prefill = tuning.get("prefill", 4096 if backend == "hip" else 1024)
         resident = tuning.get("kv_resident")
-        draft = tuning.get("mtp_draft_tokens", 2)
+        # 僅套用符合實測視窗的草稿長度，其他視窗沿用站台設定。
+        window = station_settings({"mtp_draft_tokens"}, context)
+        draft = window.get("mtp_draft_tokens", tuning.get("mtp_draft_tokens", 2))
         if type(prefill) is not int or prefill < 1:
             sys.exit("Qwen4 預填批次必須為正整數")
         # Strata 0.2.29 的 --spec 使用 kVerifyNarrowT，與 llama.cpp 的草稿上限不同。

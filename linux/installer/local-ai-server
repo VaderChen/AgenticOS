@@ -347,7 +347,7 @@ run_rocm_draft() {
     # 問答配置只套用於本次 ROCm 呼叫，回退 Vulkan 時保留原參數。
     draft_max=3
     case "${AGENTICOS_ROCM_DRAFT_PROFILE:-code}" in
-      chat|throughput|latency)
+      chat|throughput|latency|latency-q5)
         draft_max=2
         if [ -z "${LLAMA_ARG_CACHE_TYPE_K:-}${LLAMA_ARG_CACHE_TYPE_V:-}" ] &&
            [ "${LLAMA_ARG_FLASH_ATTN:-on}" = on ]; then
@@ -355,6 +355,7 @@ run_rocm_draft() {
             key_type=q8_0 value_type=q8_0
             case "$AGENTICOS_ROCM_DRAFT_PROFILE" in
                 latency) value_type=f16 ;;
+                latency-q5) key_type=q5_0 value_type=f16 ;;
                 throughput) key_type=f16 ;;
             esac
             set -- "$@" --threads "${LLAMA_ARG_THREADS:-1}" --flash-attn on --cache-type-k "$key_type" --cache-type-v "$value_type"

@@ -27,6 +27,8 @@ def summarize(path, *, require_matched=False):
             case = int(row["題號"])
             if case == 0:
                 continue
+            if "基本檢查通過" in headers and row["基本檢查通過"] != "True":
+                raise ValueError(f"{series} 第 {case} 題未通過基本檢查")
             if matched:
                 # 同一輪跨平台也要使用同一份題目、模板及思考設定。
                 paired = reference.setdefault((series, case), row)

@@ -63,10 +63,18 @@ function resultsFor(card, metric) {
   const {gpu,model,vendor} = card;
   const rows = samples(gpu,model.replaceAll('-',' '),model===qwen?'low':'medium','tokens/秒');
   const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
-  const inkCache = {ds3comboK:'K Q8 · V FP16',ds4comboK:'K Q8 · V FP16',ds2bscomboK:'K Q8 · V FP16',
-                    ds2mix84:'K Q8 · V Q4',ds2mix48:'K Q4 · V Q8',ds2mix4F:'K Q4 · V FP16',
-                    ds2combo:'Q8',ds2comboK:'K Q8 · V FP16',ds2comboV:'K FP16 · V Q8',
-                    ds2main8flashon:'Q8',ds2main4flashon:'Q4',ds2single:'FP16'};
+  const inkCache = () => {
+    const profile = winner.設定;
+    const precision = c => c === 'F' ? 'FP16' : 'Q'+c;
+    const mix = /^ds[1-9]mix([458F])([458F])$/.exec(profile);
+    if (mix) return 'K '+precision(mix[1])+' · V '+precision(mix[2]);
+    const combo = /^ds[1-9](?:bs|u(\d+))?combo([KV]?)$/.exec(profile);
+    if (combo) {
+      const types = {K:'K Q8 · V FP16',V:'K FP16 · V Q8','':'Q8'};
+      return types[combo[2]]+(combo[1]?' · μBatch '+combo[1]:'');
+    }
+    return {ds2main8flashon:'Q8',ds2main4flashon:'Q4',ds2single:'FP16'}[profile];
+  };
   const strataKV = {q4_0:'Q4',q8_0:'Q8',fp16:'FP16'};
   const cache = winner.輪次==='qfour'?'Q4':'Q8';
   const vkKV = winner.設定.startsWith('gfx84')?' · K Q8 · V Q4':winner.設定.startsWith('gfx48')?' · K Q4 · V Q8':
@@ -75,10 +83,12 @@ function resultsFor(card, metric) {
   const draft = /^int8d([2-8])$/.exec(winner.設定);
   const engine = vendor==='nvidia'?'Strata'+(draft?' · INT8 · MTP '+draft[1]:strataKV[winner.設定]?' · '+strataKV[winner.設定]:''):
     model===qwen?'Vulkan · MTP '+winner.設定.slice(-1)+vkKV:
-    'ROCm · DSpark '+winner.設定[2]+' · '+inkCache[winner.設定];
+    'ROCm · DSpark '+winner.設定[2]+' · '+inkCache();
   if (engine.includes('undefined')) throw Error('缺少快取設定 '+winner.設定);
-  return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值},
-          {label:engine,decode:+winner.實測值,gain:+winner.生成速度增益百分比/100}];
+  if (![+winner.基準整題秒數,+winner.實測整題秒數].every(v=>Number.isFinite(v) && v>0))
+    throw Error('缺少同輪問答時間 '+winner.設定);
+  return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值,elapsed:+winner.基準整題秒數},
+          {label:engine,decode:+winner.實測值,elapsed:+winner.實測整題秒數,gain:+winner.生成速度增益百分比/100}];
 }
 
 const words = {
@@ -99,6 +109,8 @@ export function benchmarks(lang) {
   const [rate,seconds] = units[lang];
   const [title,decode,prefill,native,optimized,doc,long,short,vs,methods,help,note,questions] = words[lang];
   const stages = [native,optimized];
+  const waitLabel = {'zh-Hant':'整題時間中位數',en:'Median time to complete',ja:'回答時間の中央値',ko:'답변 시간 중앙값'}[lang];
+  const duration = new Intl.NumberFormat(lang,{minimumFractionDigits:2,maximumFractionDigits:2});
   const number = new Intl.NumberFormat(lang,{minimumFractionDigits:1,maximumFractionDigits:1});
   const percent = new Intl.NumberFormat(lang,{style:'percent',signDisplay:'exceptZero',maximumFractionDigits:1});
   const best = (rows,metric) => rows.reduce((a,b)=>b[metric]>a[metric]?b:a);
@@ -119,6 +131,7 @@ export function benchmarks(lang) {
         <td>${number.format(row[metric])} <small>${rate}</small></td></tr>`).join('')}
       </tbody></table>
       <p class="gain">${vs} <b>${results[0]===results[1]?kept:optimized} ${diff(1)}</b></p>
+      ${metric==='decode'?`<p class="task duration">${waitLabel} · ${results.map(r=>duration.format(r.elapsed)+' '+seconds).join(' → ')}</p>`:''}
     </article>`;
   }).join('');
   return `<section id="benchmarks" aria-labelledby="performance">

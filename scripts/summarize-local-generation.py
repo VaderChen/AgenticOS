@@ -84,10 +84,21 @@ def phase_rows(root, device, dataset="matched-phases"):
             base = unique(references, 平台=device, 設定=row["基準設定"], 題號=row["題號"])
             if (not base["設定"].endswith("-base") or base["基本通過"] != "True"
                     or any(row[k] != base[k] for k in ("請求SHA256", "輸入token", "思考模式"))
+                    or any(row[k] != base[k] for k in ("模板SHA256", "暖機提示SHA256", "輸出上限", "模型檔") if k in row)
                     or any(row["基準" + k] != base[k] for k in ("生成token每秒", "整題秒數"))):
                 raise ValueError(f"{label} 第{row['題號']}題基準不符")
         scored = rows[1:6]
         check_phase_summary(group, scored)
+        if "草稿token" in group:
+            if (any(int(r["生成token"]) >= int(r["輸出上限"]) or int(r["可見字數"]) <= 0 for r in scored)
+                    or sum(int(r["生成token"]) for r in scored) != int(group["總生成token"])):
+                raise ValueError(f"{label} 生成記錄異常")
+            counts = [(int(r["草稿token"]), int(r["接受token"])) for r in scored]
+            proposed, accepted = map(sum, zip(*counts))
+            if (any(not 0 <= a <= n for n, a in counts) or not proposed
+                    or proposed != int(group["草稿token"]) or accepted != int(group["接受token"])
+                    or not math.isclose(100 * accepted / proposed, float(group["接受百分比"]), abs_tol=.0051)):
+                raise ValueError(f"{label} 草稿資料異常")
         for r in scored:
             if not 0 <= float(r["首段思考秒數"]) <= float(r["末段思考秒數"]) <= float(r["整題秒數"]):
                 raise ValueError(f"{label} 思考串流計時不完整")
@@ -109,6 +120,7 @@ def text_rows(root, device):
                    base["整題秒數"], sample["整題秒數"], sample["整題速度增益百分比"], source]
     yield from phase_rows(root, device)
     yield from phase_rows(root, device, "matched-asym")
+    yield from phase_rows(root, device, "matched-microbatch")
 
 
 def image_rows(root, device):
@@ -137,9 +149,31 @@ def summarize(root):
             yield row
 
 
+def joint_results(rows):
+    """每個模型保留同一設定。兩項增益較低的一項決定是否達標。"""
+    groups = {}
+    for row in rows:
+        gpu, model, mode, stage, _, unit = row[:6]
+        if unit == "秒" and stage != "首張":
+            continue
+        gain = float(row[8])
+        score = min(gain, float(row[11])) if unit == "tokens/秒" else gain
+        key = gpu, model, mode, unit
+        if key not in groups or score > groups[key][0]:
+            groups[key] = score, row
+    for score, row in groups.values():
+        yield [*row, score, "是" if score >= 30 else "否"]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="存放各輪測試 CSV 的資料夾")
-    rows = list(summarize(parser.parse_args().directory))
+    parser.add_argument("--joint", action="store_true", help="以同一設定核對生成與整題增益，生圖只算首張")
+    args = parser.parse_args()
+    rows = list(summarize(args.directory))
+    header = HEADER
+    if args.joint:
+        rows = list(joint_results(rows))
+        header = [*HEADER, "判定增益百分比", "達三成"]
     sys.stdout.write("\ufeff")
-    csv.writer(sys.stdout, lineterminator="\n").writerows([HEADER, *rows])
+    csv.writer(sys.stdout, lineterminator="\n").writerows([header, *rows])

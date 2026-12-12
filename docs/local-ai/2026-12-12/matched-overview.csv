@@ -76,6 +76,18 @@ Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu1282,tokens/秒,46.4485,57.1904,23
 Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu2562,tokens/秒,46.4485,62.21,33.21,1.4732,2.118,-30.44,matched-asym-summary.csv
 Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu642,tokens/秒,46.4485,58.1685,24.56,1.4732,2.3422,-17.49,matched-asym-summary.csv
 Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyt42,tokens/秒,46.4485,55.3845,19.18,1.4732,1.0972,34.28,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ibatch,ds2u256comboK,tokens/秒,32.3323,42.8015,32.29,9.5789,7.6741,19.42,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ibatch,ds2u128comboK,tokens/秒,32.3323,42.0934,30.1,9.5789,7.8188,18.79,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ibatch,ds2u64comboK,tokens/秒,32.3323,41.4264,28.04,9.5789,7.9218,15.49,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ibatch,ds2u1024comboK,tokens/秒,32.3323,41.9084,29.53,9.5789,7.8342,18.35,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifive,ds2mixF4,tokens/秒,32.3127,41.7516,29.26,9.5744,7.7865,14.46,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifive,ds2mix5F,tokens/秒,32.3127,42.5647,31.78,9.5744,7.0613,24.59,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifive,ds2mixF5,tokens/秒,32.3127,40.1837,24.41,9.5744,8.0796,24.58,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifive,ds2mix58,tokens/秒,32.3127,41.0056,26.95,9.5744,7.2706,11.2,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ipair,ds2mix55,tokens/秒,32.302,39.8072,23.13,9.5746,9.1394,10.39,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ipair,ds2mix85,tokens/秒,32.302,40.6692,25.88,9.5746,8.1305,16.84,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ipair,ds2mix54,tokens/秒,32.302,39.9496,23.68,9.5746,8.0093,9.91,matched-microbatch-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ipair,ds2mix5F,tokens/秒,32.302,42.6558,32.03,9.5746,7.0713,26.55,matched-microbatch-summary.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,第二張,ROCm EasyCache,秒,11.261,6.6088,70.394,,,,rocm-fast.csv
 Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv

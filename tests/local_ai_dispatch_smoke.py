@@ -53,6 +53,21 @@ class DispatchTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "缺少"):
                 list(summarize(path, require_matched=True))
 
+    def test_failed_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "failed.csv"
+            source = Path(__file__).resolve().parents[1] / "docs/local-ai/2026-12-12/matched-desktop.csv"
+            with source.open(encoding="utf-8-sig") as stream:
+                rows = list(csv.DictReader(stream))[:10]
+            for field in ("False", ""):
+                rows[6]["基本檢查通過"] = field
+                with path.open("w", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                    writer.writeheader()
+                    writer.writerows(rows)
+                with self.assertRaisesRegex(ValueError, "未通過基本檢查"):
+                    list(summarize(path, require_matched=True))
+
     def test_draft(self):
         row = ["amd", "a-draft", 1, 20, 13, 10, "stop", "y", "是"]
         for counts in [[], [0, 0], [2, 3], [-1, 0]]:

@@ -223,6 +223,12 @@ expect_sequence HIP
 test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=latency
 grep -q -- '--threads 1 --flash-attn on --cache-type-k q8_0 --cache-type-v f16 .*--spec-draft-n-max 2 ' "$TEST_LOG"
 expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=latency-q5
+grep -q -- '--threads 1 --flash-attn on --cache-type-k q5_0 --cache-type-v f16 .*--spec-draft-n-max 2 ' "$TEST_LOG"
+expect_sequence HIP
+test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=latency-q5 TEST_HIP_EXIT=1
+if grep -q '^VULKAN .*--cache-type-k q5_0' "$TEST_LOG"; then exit 1; fi
+expect_sequence 'HIP VULKAN'
 test_hip_draft AGENTICOS_ROCM_DRAFT_PROFILE=throughput
 grep -q -- '--threads 1 --flash-attn on --cache-type-k f16 --cache-type-v q8_0 .*--spec-draft-n-max 2 ' "$TEST_LOG"
 expect_sequence HIP

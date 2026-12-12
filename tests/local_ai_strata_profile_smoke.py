@@ -10,7 +10,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "linux/installer/local-ai-strata-
 
 
 class StrataProfile(unittest.TestCase):
-    def configure(self, backend, settings, ink=False, context=65536, full=False):
+    def configure(self, backend, settings, ink=False, context=65536, full=False, windows=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = root / "model.py"
@@ -27,7 +27,10 @@ class StrataProfile(unittest.TestCase):
                 self.assertEqual(str(path), "server.json")
                 config.update(json.loads(text))
 
-            def station(allowed):
+            def station(allowed, context=None):
+                if context is not None:
+                    self.assertEqual(allowed, {"mtp_draft_tokens"})
+                    return (windows or {}).get(context, {})
                 self.assertTrue(set(settings) <= allowed)
                 return settings
 
@@ -45,6 +48,15 @@ class StrataProfile(unittest.TestCase):
             for value in (1, 0, -1, 9, "2", True, 2.5, None):
                 with self.subTest(backend=backend, value=value), self.assertRaisesRegex(SystemExit, "2 到 8"):
                     self.configure(backend, {"mtp_draft_tokens": value})
+
+    def test_context_draft(self):
+        for backend in ("cuda", "hip"):
+            for size, expected in [(8192, 4), (16384, 3), (65536, 4)]:
+                config = self.configure(backend, {"mtp_draft_tokens": 4}, context=size, full=True,
+                                        windows={16384: {"mtp_draft_tokens": 3}})
+                self.assertEqual(config["qwen4_mtp_spec"], expected)
+            with self.assertRaisesRegex(SystemExit, "2 到 8"):
+                self.configure(backend, {}, context=16384, windows={16384: {"mtp_draft_tokens": 1}})
 
     def test_inkling_budget(self):
         self.assertEqual(self.configure("cuda", {}, True)["reasoning_budget_tokens"], 256)

@@ -16,6 +16,10 @@ class Overview(unittest.TestCase):
         with (DATA / "matched-overview.csv").open(encoding="utf-8-sig") as source:
             self.assertEqual(list(csv.reader(source)), [MODULE["HEADER"], *[list(map(str, r)) for r in summarize(DATA)]])
         rows = list(summarize(DATA))
+        with (DATA / "matched-joint.csv").open(encoding="utf-8-sig") as source:
+            report = list(csv.reader(source))
+            self.assertEqual(report[1:], [list(map(str, r)) for r in MODULE["joint_results"](rows)])
+            self.assertEqual(len(report[1:]), 16)
         self.assertFalse(any(r[3] == "qfour" and r[4].startswith("gfxvalue") for r in rows))
         self.assertTrue(any(r[3:5] == ["nrepeat", "fp16"] for r in rows))
         for gpu in MODULE["DEVICES"].values():
@@ -25,8 +29,24 @@ class Overview(unittest.TestCase):
             self.assertEqual({(r[1], r[2]) for r in samples if r[5] == "tokens/秒"},
                              set(MODULE["MODELS"].values()))
 
+    def test_joint(self):
+        def sample(name, speed, elapsed, unit="tokens/秒", stage="test"):
+            return ["GPU", "模型", "模式", stage, name, unit, 10, 20, speed, 2, 1, elapsed, "來源"]
+
+        rows = [sample("生成最快", 85, 12), sample("整題最快", 17, 67),
+                sample("兼顧", 30, 36), sample("首張", 29.9, "", "秒", "首張"),
+                sample("暖機", 90, "", "秒", "第二張")]
+        text, image = MODULE["joint_results"](rows)
+        self.assertEqual(text, [*rows[2], 30, "是"])
+        self.assertEqual(image, [*rows[3], 29.9, "否"])
+        self.assertEqual(list(MODULE["joint_results"](rows[:2]))[0][-1], "否")
+
     def test_reject_invalid_inputs(self):
         for filename, change in [
+            ("matched-microbatch.csv", lambda rows: rows[8].update(生成token="2048")),
+            ("matched-microbatch.csv", lambda rows: rows[8].update(接受token="99999")),
+            ("matched-microbatch.csv", lambda rows: rows[8].update(模板SHA256="different")),
+            ("matched-microbatch-summary.csv", lambda rows: rows[1].update(接受百分比="0")),
             ("matched-asym-summary.csv", lambda rows: rows[1].update(整題速度增益百分比="nan")),
             ("matched-asym.csv", lambda rows: rows[8].update(請求SHA256="different")),
             ("matched-asym.csv", lambda rows: rows[8].update(生成token每秒="0")),
