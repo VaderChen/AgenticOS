@@ -1153,7 +1153,7 @@ fn main_result() -> Result<()> {
             return agenticos::audio_devices::command(&args);
         }
         if command == Some("mount-volume") {
-            let usage = "用法：agenticos-monitor mount-volume /dev/裝置 掛載識別碼";
+            let usage = external_volumes::MOUNT_USAGE;
             let path = args
                 .next()
                 .and_then(|s| s.into_string().ok())
@@ -1162,10 +1162,15 @@ fn main_result() -> Result<()> {
                 .next()
                 .and_then(|s| s.into_string().ok())
                 .context(usage)?;
-            let flag = args.next();
-            let ui = flag.as_deref() == Some(std::ffi::OsStr::new("--ui"));
-            ensure!((flag.is_none() || ui) && args.next().is_none(), usage);
-            return external_volumes::print_mount(&path, &token, ui);
+            let (mut ui, mut read_only) = (false, false);
+            for flag in args {
+                match flag.to_str() {
+                    Some("--ui") if !ui => ui = true,
+                    Some("--read-only") if !read_only => read_only = true,
+                    _ => bail!("{usage}"),
+                }
+            }
+            return external_volumes::print_mount(&path, &token, ui, read_only);
         }
         if let Some(name @ ("mount-path" | "unmount-volume")) = command {
             let usage = if name == "mount-path" {
@@ -1312,6 +1317,10 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "block-devices" {
         return block_devices::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "block-layout" {
+        return block_devices::print_layout(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "thermal-status" {
@@ -2093,6 +2102,8 @@ fn main_result() -> Result<()> {
             #[cfg(target_os = "linux")]
             println!("{}", block_devices::USAGE.trim_start_matches("用法  "));
             #[cfg(target_os = "linux")]
+            println!("{}", block_devices::LAYOUT_USAGE);
+            #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-locations PID [START_TICKS] [--json]\nagenticos-monitor process-limits PID [START_TICKS] [--json]\nagenticos-monitor file-descriptor PID FD [START_TICKS] [--json]\nagenticos-monitor process-maps PID [CURSOR] [--json]");
@@ -2102,11 +2113,11 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor external-volumes [--json]\nagenticos-monitor mount-volume /dev/DEVICE TOKEN"
+                "agenticos-monitor external-volumes [--json]\nagenticos-monitor mount-volume /dev/DEVICE TOKEN [--read-only]"
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--types] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(
@@ -2124,7 +2135,7 @@ fn main_result() -> Result<()> {
             println!("agenticos-monitor network-location SMB_OR_NFS_ADDRESS [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor power-profile [--json]\nagenticos-monitor power-profile set <platform|cpu> MODE [--json]");
-            println!("agenticos-monitor audio-devices [--json]\nagenticos-monitor audio-devices set <output|input> <auto|CARD:DEV>");
+            println!("agenticos-monitor audio-devices [--json]\nagenticos-monitor audio-devices set <output|input> <auto|CARD:DEV>\nagenticos-monitor audio-devices set spatial <off|standard|large>");
             println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor trace-route HOST [--json]\nagenticos-monitor tcp-connect HOST:PORT [--json]\nagenticos-monitor tls-check HOST[:PORT] [--json]\nagenticos-monitor route-get IP [--json]\nagenticos-monitor routes ipv4|ipv6 [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-dependencies SERVICE [--json]\nagenticos-monitor service-log SERVICE [LINES | --follow] [--json]\nagenticos-monitor system-log [--filter TEXT] [LINES | --follow] [--json]\nagenticos-monitor read|watch local --services --ui-events");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor service-control start|stop|restart|enable|disable SERVICE");

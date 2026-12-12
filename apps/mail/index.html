@@ -23,6 +23,9 @@ h2{font-size:1.12rem;margin:0 0 8px}
 p{margin:0 0 8px;overflow-wrap:anywhere}
 #grid{display:grid;grid-template-columns:minmax(160px,35%) 1fr;gap:10px;height:100%}
 #grid .card{margin:0;overflow:auto;width:100%;min-width:0}
+#folder-toolbar{display:grid;gap:7px;margin-bottom:9px}
+#folder,#search-query{width:100%;min-width:0}
+#search-form{display:flex;gap:5px}
 #list{list-style:none;margin:0;padding:0}
 #list button{width:100%;margin:2px 0;text-align:start}
 #list button[aria-current=true]{background:var(--aos-selection,#e1ebf9);border-color:var(--aos-accent,#5a8acc)}
@@ -34,6 +37,9 @@ form label{display:grid;gap:4px;margin-bottom:10px}
 form input,form select,form textarea{width:100%;min-width:0}
 textarea{min-height:7rem;resize:vertical}
 #reader-body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+#attachment-list,#draft-attachments{padding-inline-start:20px;overflow-wrap:anywhere}
+#attachment-list li{margin-block:4px}
+#attachment-list button{text-align:start;max-width:100%;overflow-wrap:anywhere}
 #accounts-list{display:grid;gap:9px;padding:0;margin:0;list-style:none}
 #accounts-list li{border-block-end:1px solid #d5dbe5;padding-bottom:8px}
 #account-choice{position:relative;max-width:min(48vw,320px)}
@@ -61,16 +67,27 @@ fieldset input[type=radio]{width:auto;min-height:0}
 <button id="unlock" class="primary" type="submit"></button>
 </form></section>
 <section id="grid" hidden>
-<section class="card"><h2 id="inbox-title"></h2><p id="empty"></p><ul id="list"></ul><button id="more" type="button" hidden></button></section>
-<article class="card" id="reader"><h2 id="subject-value"></h2><p id="from-value" class="sub"></p><p id="date-value" class="sub"></p><div id="reader-body"></div><p id="attachment-value" class="sub"></p><button id="reply" type="button" hidden></button></article>
+<section class="card">
+<div id="folder-toolbar">
+<select id="folder"></select>
+<form id="search-form" role="search"><input id="search-query" type="search" maxlength="128"><button id="search" type="submit"></button></form>
+</div>
+<p id="empty" hidden></p><ul id="list"></ul><button id="more" type="button" hidden></button>
+</section>
+<article class="card" id="reader">
+<h2 id="subject-value"></h2><p id="from-value" class="sub"></p><p id="date-value" class="sub"></p>
+<div class="actions"><button id="reply" type="button" hidden></button><button id="seen" type="button" hidden></button></div>
+<div id="reader-body"></div><p id="attachment-value" class="sub"></p><ul id="attachment-list" hidden></ul>
+</article>
 </section>
 <section id="compose-pane" class="card" hidden>
 <h2 id="compose-title"></h2>
 <form id="compose-form" method="post" aria-labelledby="compose-title">
-<label><span id="to-label"></span><input id="to" name="to" type="email" autocomplete="off" required maxlength="254"></label>
+<label><span id="to-label"></span><input id="to" name="to" type="email" multiple autocomplete="off" required maxlength="2048"></label>
 <label><span id="subject-label"></span><input id="subject" name="subject" maxlength="240"></label>
-<label><span id="body-label"></span><textarea id="body" name="body" required maxlength="16000"></textarea></label>
-<button id="send" class="primary" type="submit"></button>
+<label><span id="body-label"></span><textarea id="body" name="body" maxlength="16000"></textarea></label>
+<ul id="draft-attachments" hidden></ul>
+<div class="actions"><button id="attach" type="button"></button><button id="forget" type="button" hidden></button><button id="send" class="primary" type="submit"></button></div>
 </form></section>
 <section id="accounts-pane" class="card" hidden>
 <h2 id="accounts-title"></h2><ul id="accounts-list"></ul>
@@ -99,10 +116,10 @@ fieldset input[type=radio]{width:auto;min-height:0}
 </dialog>
 <template id="translations">
 {
-  "en": ["Inbox","Compose","Refresh","Accounts","Lock","Unlock mail accounts","Mail passphrase","For first use, choose a passphrase of at least 12 characters.","Unlock","To","Subject","Message","Send","Add account","Provider","Email address","IMAP port","SMTP port","App password","Use an app-specific password for Gmail or iCloud. SMTP requires TLS.","Save account","Disable","Enable","Delete","Default","Set as default","No messages.","Select a message.","Reply","Load earlier","No mail account. Add one in Accounts.","Working…","Sent","Cancel","Confirm","Delete this mail account?","Send this message to ","Draft has unsaved text. Discard it?","Unable to complete the operation.","Unlock the mail accounts.","At least 12 characters are required.","The provider rejected the credentials.","The delivery result is unknown. Check Sent before retrying.","This account is disabled.","Attachments","Mail account","A newer WebView is required."],
-  "zh": ["收件匣","撰寫","重新整理","帳號","鎖定","解鎖郵件帳號","郵件密語","首次使用請設定至少 12 字元的密語。","解鎖","收件者","主旨","內文","寄出","新增帳號","供應商","電子郵件地址","IMAP 連接埠","SMTP 連接埠","應用程式密碼","Gmail 或 iCloud 請使用應用程式專用密碼。SMTP 連線需要 TLS。","儲存帳號","停用","恢復使用","刪除","預設","設為預設","收件匣沒有郵件。","請選取郵件。","回覆","載入更早郵件","請從「帳號」新增郵件帳號。","處理中…","已寄出","取消","確認","要刪除這個郵件帳號嗎？","確定寄送這封郵件給 ","要捨棄尚未寄出的草稿嗎？","無法完成操作。","請解鎖郵件帳號。","請使用至少 12 字元的密語。","供應商拒絕郵件憑證。","無法確認是否已寄出。再次寄送前請先查看寄件備份。","此帳號已停用。","附件","郵件帳號","此功能需要新版 WebView。"],
-  "ja": ["受信トレイ","作成","更新","アカウント","ロック","メールアカウントのロック解除","メールのパスフレーズ","初回は 12 文字以上のパスフレーズを設定します。","ロック解除","宛先","件名","本文","送信","アカウントを追加","プロバイダー","メールアドレス","IMAP ポート","SMTP ポート","アプリパスワード","Gmail と iCloud はアプリ用パスワードを使用します。SMTP は TLS が必要です。","保存","無効化","有効化","削除","既定","既定に設定","メールはありません。","メールを選択してください。","返信","以前のメールを読み込む","アカウントを追加してください。","処理中…","送信済み","キャンセル","確認","このメールアカウントを削除しますか？","送信先 ","未送信の下書きを破棄しますか？","操作を完了できません。","メールアカウントのロックを解除してください。","12 文字以上を入力してください。","認証が拒否されました。","送信結果を確認できません。再送前に送信済みを確認してください。","アカウントが無効です。","添付ファイル","メールアカウント","新しい WebView が必要です。"],
-  "ko": ["받은 편지함","작성","새로 고침","계정","잠금","메일 계정 잠금 해제","메일 암호 문구","처음에는 12자 이상의 암호 문구를 설정하세요.","잠금 해제","받는 사람","제목","본문","보내기","계정 추가","제공업체","이메일 주소","IMAP 포트","SMTP 포트","앱 비밀번호","Gmail과 iCloud는 앱 전용 비밀번호를 사용하세요. SMTP에는 TLS가 필요합니다.","계정 저장","비활성화","다시 활성화","삭제","기본","기본으로 설정","메일이 없습니다.","메일을 선택하세요.","답장","이전 메일 불러오기","계정에서 메일 계정을 추가하세요.","처리 중…","보냄","취소","확인","이 메일 계정을 삭제할까요?","메일을 보낼 주소 ","보내지 않은 초안을 버릴까요?","작업을 완료할 수 없습니다.","메일 계정 잠금을 해제하세요.","12자 이상을 입력하세요.","제공업체가 인증을 거부했습니다.","전송 결과를 확인할 수 없습니다. 다시 보내기 전에 보낸 편지함을 확인하세요.","비활성화된 계정입니다.","첨부 파일","메일 계정","새 WebView가 필요합니다."]
+  "en": ["Inbox","Compose","Refresh","Accounts","Lock","Unlock mail accounts","Mail passphrase","For first use, choose a passphrase of at least 12 characters.","Unlock","To","Subject","Message","Send","Add account","Provider","Email address","IMAP port","SMTP port","App password","Use an app-specific password for Gmail or iCloud. SMTP requires TLS.","Save account","Disable","Enable","Delete","Default","Set as default","No messages.","Select a message.","Reply","Load earlier","","Working…","Sent","Cancel","Confirm","Delete this mail account?","Send this message to ","Draft has unsaved text. Discard it?","Unable to complete the operation.","Unlock the mail accounts.","At least 12 characters are required.","The provider rejected the credentials.","The delivery result is unknown. Check Sent before retrying.","This account is disabled.","Attachments","Mail account","A newer WebView is required.","Mailbox","Search","Search this mailbox","No matching messages.","Mark read","Mark unread","Attach files","Remove attachments","Saved","Search language unsupported by this server.","Message too large to download.","Unable to read the selected attachment.","Attachments may total up to 8 MiB.","Unable to save. Choose a new filename.","The mailbox changed. Refresh and try again.","This mailbox does not allow changing read status.","Additional attachments are unavailable.","Showing 256 mailboxes."],
+  "zh": ["收件匣","撰寫","重新整理","帳號","鎖定","解鎖郵件帳號","郵件密語","首次使用請設定至少 12 字元的密語。","解鎖","收件者","主旨","內文","寄出","新增帳號","供應商","電子郵件地址","IMAP 連接埠","SMTP 連接埠","應用程式密碼","Gmail 或 iCloud 請使用應用程式專用密碼。SMTP 連線需要 TLS。","儲存帳號","停用","恢復使用","刪除","預設","設為預設","沒有郵件。","請選取郵件。","回覆","載入更早郵件","","處理中…","已寄出","取消","確認","要刪除這個郵件帳號嗎？","確定寄送這封郵件給 ","要捨棄尚未寄出的草稿嗎？","無法完成操作。","請解鎖郵件帳號。","請使用至少 12 字元的密語。","供應商拒絕郵件憑證。","無法確認是否已寄出。再次寄送前請先查看寄件備份。","此帳號已停用。","附件","郵件帳號","此功能需要新版 WebView。","郵件夾","搜尋","搜尋此郵件夾","找不到符合的郵件。","標為已讀","標為未讀","附加檔案","移除附件","已儲存","伺服器不支援此搜尋語言。","郵件超過下載上限。","無法讀取選取的附件。","附件合計最多 8 MiB。","無法儲存。請另選檔名。","郵件夾已變更，請重新整理。","此郵件夾無法變更已讀狀態。","其餘附件無法在此顯示。","已顯示 256 個郵件夾。"],
+  "ja": ["受信トレイ","作成","更新","アカウント","ロック","メールアカウントのロック解除","メールのパスフレーズ","初回は 12 文字以上のパスフレーズを設定します。","ロック解除","宛先","件名","本文","送信","アカウントを追加","プロバイダー","メールアドレス","IMAP ポート","SMTP ポート","アプリパスワード","Gmail と iCloud はアプリ用パスワードを使用します。SMTP は TLS が必要です。","保存","無効化","有効化","削除","既定","既定に設定","メールはありません。","メールを選択してください。","返信","以前のメールを読み込む","","処理中…","送信済み","キャンセル","確認","このメールアカウントを削除しますか？","送信先 ","未送信の下書きを破棄しますか？","操作を完了できません。","メールアカウントのロックを解除してください。","12 文字以上を入力してください。","認証が拒否されました。","送信結果を確認できません。再送前に送信済みを確認してください。","アカウントが無効です。","添付ファイル","メールアカウント","新しい WebView が必要です。","メールボックス","検索","このメールボックスを検索","一致するメールはありません。","既読にする","未読にする","ファイルを添付","添付を削除","保存しました","サーバーはこの検索言語に未対応です。","メールが大きすぎて受信できません。","添付ファイルを読み込めません。","添付ファイルの合計は 8 MiB までです。","保存できません。別のファイル名を選んでください。","メールボックスを更新してやり直してください。","このメールボックスの既読状態は変更できません。","他の添付ファイルを表示できません。","256 個のメールボックスを表示中。"],
+  "ko": ["받은 편지함","작성","새로 고침","계정","잠금","메일 계정 잠금 해제","메일 암호 문구","처음에는 12자 이상의 암호 문구를 설정하세요.","잠금 해제","받는 사람","제목","본문","보내기","계정 추가","제공업체","이메일 주소","IMAP 포트","SMTP 포트","앱 비밀번호","Gmail과 iCloud는 앱 전용 비밀번호를 사용하세요. SMTP에는 TLS가 필요합니다.","계정 저장","비활성화","다시 활성화","삭제","기본","기본으로 설정","메일이 없습니다.","메일을 선택하세요.","답장","이전 메일 불러오기","","처리 중…","보냄","취소","확인","이 메일 계정을 삭제할까요?","메일을 보낼 주소 ","보내지 않은 초안을 버릴까요?","작업을 완료할 수 없습니다.","메일 계정 잠금을 해제하세요.","12자 이상을 입력하세요.","제공업체가 인증을 거부했습니다.","전송 결과를 확인할 수 없습니다. 다시 보내기 전에 보낸 편지함을 확인하세요.","비활성화된 계정입니다.","첨부 파일","메일 계정","새 WebView가 필요합니다.","편지함","검색","이 편지함에서 검색","일치하는 메일이 없습니다.","읽음으로 표시","읽지 않음으로 표시","파일 첨부","첨부 제거","저장됨","서버가 이 검색 언어를 지원하지 않습니다.","메일이 다운로드 한도를 초과합니다.","선택한 첨부 파일을 읽을 수 없습니다.","첨부 파일은 총 8 MiB까지 가능합니다.","저장할 수 없습니다. 다른 파일 이름을 선택하세요.","편지함을 새로 고친 후 다시 시도하세요.","이 편지함의 읽음 상태를 변경할 수 없습니다.","나머지 첨부 파일을 표시할 수 없습니다.","편지함 256개를 표시합니다."]
 }
 </template>
 </body>

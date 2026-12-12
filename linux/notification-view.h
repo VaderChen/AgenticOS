@@ -6,10 +6,14 @@
 enum { NOTIFICATIONS_FRAME = 0x24 };
 void notification_view_open(void);
 void notification_view_close(void);
-void notification_view_frame(const char *text);
+void notification_view_frame(const char *text,const char *visible_thread);
 bool notification_unread(void);
 bool notification_quiet(void);
 size_t notification_focus_line(char *output,size_t capacity);
+size_t notification_schedule_line(char *output,size_t capacity);
+unsigned notification_request_schedule(unsigned start,unsigned end,unsigned days);
+bool notification_schedule_busy(void);
+void notification_clock_zone_changed(void);
 void notification_banner_clear(void);
 void notification_timer_banner(const char *title);
 void notification_alarm_banner(const char *title);

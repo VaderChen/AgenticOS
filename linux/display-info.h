@@ -10,9 +10,10 @@ enum DisplayFrameFlags {
 };
 struct DisplayFrameWork {
   unsigned regions;
-  uint64_t pixels;
+  uint64_t pixels, reused_pixels;
   struct GraphicsTransfer vulkan;
 };
+struct DisplayScanoutStats { uint64_t presented_frames, reused_frames, reused_pixels; };
 struct DisplayInfo {
   unsigned width, height, output_width, output_height, bits, rotation;
   enum GraphicsState state;
@@ -21,6 +22,7 @@ struct DisplayInfo {
   unsigned frame_flags;
   uint64_t refresh_millihertz, last_submit_us; /* 0 and UINT64_MAX respectively denote unavailable. */
   struct DisplayFrameWork last_work;
+  struct DisplayScanoutStats scanout;
   bool awake;
   const char *device;
   char output[17];

@@ -15,6 +15,7 @@ void shell_draw_locked_bar(int width);
 void shell_draw_menu(int height);
 bool shell_menu_active(void);
 void shell_menu_close(void);
+void shell_menu_open_desktops(void);
 bool shell_menu_tap(int x, int y, int height);
 bool shell_menu_motion(int x,int y,bool down,int height);
 bool shell_menu_hover(int x,int y,int height);

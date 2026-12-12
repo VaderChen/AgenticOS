@@ -44,8 +44,10 @@ case "${1:-}" in
         [ -n "$STRATA_API_KEY" ] || exit 1
         export STRATA_API_KEY
         "$launcher" --register-runtime "$$" "$backend" "$AGENTICOS_STRATA_DEVICE" "$model_id"
-        exec "$base/run" --python "$base/strata_http.py" --engine strata --config "$HOME/server.json" \
-            --offline --host 127.0.0.1 --port 17865 --idle-unload 180 ;;
+        set -- --engine strata --config "$HOME/server.json" --offline --host 127.0.0.1 --port 17865 --idle-unload 180
+        # 共用 GPU 時，依第一個請求決定先載入文字模型或圖像模型。
+        if jq -e '.images.exe' "$HOME/server.json" >/dev/null; then set -- "$@" --lazy; fi
+        exec "$base/run" --python "$base/strata_http.py" "$@" ;;
     --serve)
         # 前端以管線傳遞 token。保留子程序的標準輸入，並在閒置卸載後恢復前端 PID。
         if [ -n "${AGENTICOS_STRATA_FRONT_PID:-}" ]; then

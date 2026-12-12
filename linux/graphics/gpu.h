@@ -18,6 +18,10 @@ int gpu_scanout_allocate(struct Gpu *, unsigned slot, unsigned width, unsigned h
 void gpu_scanout_release(struct Gpu *);
 uint32_t gpu_scanout_tile(struct Gpu *,unsigned slot,const struct FrameSpec *,const struct Region *,
                           const uint32_t *,unsigned edges,bool dma);
+uint32_t gpu_scanout_batch(struct Gpu *,unsigned slot,const struct FrameSpec *,const struct Region *,
+                           unsigned count,const struct BatchLayout *,const uint8_t *input,bool dma);
+uint32_t gpu_scanout_patches(struct Gpu *,unsigned slot,const struct FrameSpec *,const struct Region *,
+                             unsigned count,const struct BatchLayout *,const uint8_t *input,bool dma,bool reuse_previous);
 uint32_t gpu_import_dma(struct Gpu *, const struct DmaFrame *, int fd);
 uint32_t gpu_import_video(struct Gpu *, const struct VideoFrame *, int fd);
 int gpu_allocate_video(struct Gpu *,struct VideoMemory *);

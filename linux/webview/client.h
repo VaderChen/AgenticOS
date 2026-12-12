@@ -29,6 +29,7 @@ struct WebPixelSpan;
 /* 上一張有效增量畫格可能修改的連續像素範圍，長度為零表示需比較整幀。 */
 struct WebPixelSpan webview_frame_damage(void);
 void webview_resize(unsigned w, unsigned h);
+void webview_resize_after_frame(unsigned w, unsigned h);
 void webview_tap(unsigned x, unsigned y);
 void webview_hover(int x,int y);
 void webview_key(unsigned code, unsigned symbol, bool down);

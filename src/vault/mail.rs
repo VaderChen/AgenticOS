@@ -2,16 +2,24 @@
 use super::{LOCK_MARK, Vault};
 use crate::mailto::{email, hostname};
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use imap::{Client, Session, types::Flag};
-use mail_parser::MessageParser;
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+};
+use imap::{
+    Client, Session,
+    types::{Flag, NameAttribute},
+};
+use mail_parser::{Message, MessageParser, MimeHeaders};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
+    fs::OpenOptions,
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    os::unix::process::CommandExt,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
     sync::Arc,
@@ -24,6 +32,9 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const PAGE: u32 = 24;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+const MAX_MESSAGE: usize = 12 * 1024 * 1024;
+const MAX_OUTGOING_ATTACHMENTS: usize = 4;
+const MAX_OUTGOING_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,22 +151,54 @@ enum Request {
     Remove {
         id: String,
     },
+    Folders {
+        id: String,
+    },
     Inbox {
         id: String,
+        #[serde(default = "inbox_folder")]
+        folder: String,
+        #[serde(default)]
+        query: String,
         before: Option<u32>,
         validity: Option<u32>,
     },
     Read {
         id: String,
-        uid: u32,
-        validity: u32,
+        #[serde(flatten)]
+        message: MessageKey,
+    },
+    SetSeen {
+        id: String,
+        #[serde(flatten)]
+        message: MessageKey,
+        seen: bool,
+    },
+    SaveAttachment {
+        id: String,
+        #[serde(flatten)]
+        message: MessageKey,
+        index: u32,
     },
     Send {
         id: String,
         to: String,
         subject: String,
         body: String,
+        reply_id: Option<String>,
     },
+}
+
+#[derive(Deserialize)]
+struct MessageKey {
+    #[serde(default = "inbox_folder")]
+    folder: String,
+    uid: u32,
+    validity: u32,
+}
+
+fn inbox_folder() -> String {
+    "INBOX".into()
 }
 
 fn inventory(accounts: &Accounts) -> Value {
@@ -188,7 +231,7 @@ impl Write for BoundedStream {
     }
 }
 
-fn inbox_session(account: &Account) -> Result<Session<BoundedStream>> {
+fn connect(account: &Account, limit: usize) -> Result<Session<BoundedStream>> {
     let tcp = (account.imap.as_str(), account.imap_port)
         .to_socket_addrs()
         .context("network")?
@@ -208,7 +251,7 @@ fn inbox_session(account: &Account) -> Result<Session<BoundedStream>> {
     )?;
     let mut client = Client::new(BoundedStream {
         stream: StreamOwned::new(connection, tcp),
-        remaining: MAX_RESPONSE,
+        remaining: limit,
     });
     client.read_greeting().context("network")?;
     client
@@ -235,9 +278,113 @@ fn sender(parsed: &mail_parser::Message<'_>) -> (String, String) {
         })
 }
 
-fn inbox(account: &Account, before: Option<u32>, expected: Option<u32>) -> Result<Value> {
-    let mut session = inbox_session(account)?;
-    let mailbox = session.examine("INBOX").context("network")?;
+fn valid_folder(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+}
+
+fn folder_label(name: &str) -> String {
+    let mut decoded = String::new();
+    let mut rest = name;
+    while let Some((prefix, tail)) = rest.split_once('&') {
+        decoded.push_str(prefix);
+        let Some((encoded, next)) = tail.split_once('-') else {
+            return name.into();
+        };
+        if encoded.is_empty() {
+            decoded.push('&');
+        } else {
+            let Ok(bytes) = STANDARD_NO_PAD.decode(encoded.replace(',', "/")) else {
+                return name.into();
+            };
+            if bytes.len() % 2 != 0 {
+                return name.into();
+            }
+            let chars = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+            let Ok(label) = char::decode_utf16(chars).collect::<Result<String, _>>() else {
+                return name.into();
+            };
+            decoded.push_str(&label);
+        }
+        rest = next;
+    }
+    decoded.push_str(rest);
+    if valid_folder(&decoded) {
+        decoded
+    } else {
+        name.into()
+    }
+}
+
+fn folders(session: &mut Session<impl Read + Write>) -> Result<Value> {
+    let records = session.list(Some(""), Some("*")).context("network")?;
+    let mut folders = Vec::new();
+    for record in records.iter() {
+        let name = record.name();
+        if !valid_folder(name) || name.eq_ignore_ascii_case("INBOX") {
+            continue;
+        }
+        let mut kind = "";
+        let mut selectable = true;
+        for attribute in record.attributes() {
+            let NameAttribute::Custom(flag) = attribute else {
+                selectable &= *attribute != NameAttribute::NoSelect;
+                continue;
+            };
+            match flag.to_ascii_lowercase().as_str() {
+                "\\noselect" | "\\nonexistent" => selectable = false,
+                "\\sent" => kind = "sent",
+                "\\drafts" => kind = "drafts",
+                "\\trash" => kind = "trash",
+                "\\junk" => kind = "junk",
+                "\\archive" => kind = "archive",
+                _ => {}
+            }
+        }
+        if selectable {
+            folders.push((name, folder_label(name), kind));
+        }
+    }
+    folders.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+    folders.dedup_by_key(|folder| folder.0);
+    let more = folders.len() > 256;
+    let items: Vec<_> = std::iter::once(("INBOX", "INBOX".into(), "inbox"))
+        .chain(folders.into_iter().take(256))
+        .map(|(id, name, kind)| json!({"id":id,"name":name,"kind":kind}))
+        .collect();
+    Ok(json!({"folders":items,"truncated":more}))
+}
+
+fn search_criteria(query: &str, before: Option<u32>, literals: bool) -> Result<String> {
+    ensure!(
+        query.len() <= 512 && !query.chars().any(char::is_control),
+        "invalid"
+    );
+    let range = before.map_or_else(|| "ALL".into(), |uid| format!("UID 1:{}", uid - 1));
+    if query.is_empty() {
+        Ok(range)
+    } else if query.is_ascii() {
+        let quoted = query.replace('\\', "\\\\").replace('"', "\\\"");
+        Ok(format!("{range} TEXT \"{quoted}\""))
+    } else {
+        ensure!(literals, "search_charset");
+        Ok(format!(
+            "CHARSET UTF-8 {range} TEXT {{{}+}}\r\n{query}",
+            query.len()
+        ))
+    }
+}
+
+fn inbox(
+    session: &mut Session<impl Read + Write>,
+    folder: &str,
+    query: &str,
+    before: Option<u32>,
+    expected: Option<u32>,
+) -> Result<Value> {
+    ensure!(valid_folder(folder) && before != Some(0), "invalid");
+    let mailbox = session.examine(folder).context("network")?;
     let validity = mailbox.uid_validity.context("invalid_mailbox")?;
     ensure!(
         expected.is_none_or(|expected| expected == validity),
@@ -246,10 +393,15 @@ fn inbox(account: &Account, before: Option<u32>, expected: Option<u32>) -> Resul
     if mailbox.exists == 0 || before == Some(1) {
         return Ok(json!({"messages":[],"validity":validity}));
     }
-    let search = before.map_or_else(
-        || "ALL".to_string(),
-        |n| format!("UID 1:{}", n.saturating_sub(1)),
-    );
+    let literals = if query.is_ascii() {
+        false
+    } else {
+        let caps = session.capabilities().context("network")?;
+        ["LITERAL+", "LITERAL-", "IMAP4rev2", "IMAP4REV2"]
+            .into_iter()
+            .any(|cap| caps.has_str(cap))
+    };
+    let search = search_criteria(query, before, literals)?;
     let mut ids: Vec<_> = session
         .uid_search(search)
         .context("network")?
@@ -292,24 +444,55 @@ fn inbox(account: &Account, before: Option<u32>, expected: Option<u32>) -> Resul
     Ok(json!({"messages":messages,"validity":validity,"before":(start > 0).then_some(ids[start])}))
 }
 
-fn read(account: &Account, uid: u32, validity: u32) -> Result<Value> {
-    ensure!(uid > 0 && validity > 0, "invalid");
-    let mut session = inbox_session(account)?;
-    let folder = session.examine("INBOX").context("network")?;
-    ensure!(folder.uid_validity == Some(validity), "changed");
+fn validate_key(key: &MessageKey, mailbox: imap::types::Mailbox) -> Result<()> {
+    ensure!(mailbox.uid_validity == Some(key.validity), "changed");
+    Ok(())
+}
+
+fn with_message(
+    session: &mut Session<impl Read + Write>,
+    key: &MessageKey,
+    action: impl FnOnce(&Message<'_>, bool) -> Result<Value>,
+) -> Result<Value> {
+    ensure!(
+        valid_folder(&key.folder) && key.uid > 0 && key.validity > 0,
+        "invalid"
+    );
+    validate_key(key, session.examine(&key.folder).context("network")?)?;
+    let fetch = format!("(UID FLAGS BODY.PEEK[]<0.{}>)", MAX_MESSAGE + 1);
     let messages = session
-        .uid_fetch(uid.to_string(), "(UID RFC822.SIZE BODY.PEEK[])")
+        .uid_fetch(key.uid.to_string(), fetch)
         .context("network")?;
     let record = messages
         .iter()
-        .find(|item| item.uid == Some(uid))
+        .find(|item| item.uid == Some(key.uid))
         .context("changed")?;
+    let bytes = record.body().context("invalid_mailbox")?;
+    ensure!(bytes.len() <= MAX_MESSAGE, "message_limit");
     let parser = MessageParser::default();
-    let message = record
-        .body()
-        .and_then(|bytes| parser.parse(bytes))
-        .context("invalid_mailbox")?;
-    let (from, address) = sender(&message);
+    let message = parser.parse(bytes).context("invalid_mailbox")?;
+    action(&message, record.flags().contains(&Flag::Seen))
+}
+
+fn attachment_label(part: &mail_parser::MessagePart<'_>, index: u32) -> String {
+    let name: String = part
+        .attachment_name()
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .map(|ch| if matches!(ch, '/' | '\\') { '_' } else { ch })
+        .take(60)
+        .collect();
+    let name = name.trim_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    if name.is_empty() {
+        format!("attachment-{}", index + 1)
+    } else {
+        name.into()
+    }
+}
+
+fn read_message(message: &Message<'_>, seen: bool) -> Result<Value> {
+    let (from, address) = sender(message);
     let text = message.body_text(0).unwrap_or_default();
     let reply_address = message
         .reply_to()
@@ -317,13 +500,64 @@ fn read(account: &Account, uid: u32, validity: u32) -> Result<Value> {
         .and_then(|from| from.address())
         .filter(|value| email(value))
         .unwrap_or(&address);
+    let attachments: Vec<_> = message
+        .attachments()
+        .enumerate()
+        .take(128)
+        .map(|(index, part)| {
+            let index = index as u32;
+            json!({"index":index,"name":attachment_label(part,index),"size":part.contents().len()})
+        })
+        .collect();
     Ok(json!({
         "from":from,"address":address,"reply_to":reply_address,
+        "reply_id":message.message_id().filter(|id| email(id)),
         "subject":bounded_text(message.subject().unwrap_or_default(),300),
         "date":message.date().map(|date|date.to_timestamp()),
-        "body":bounded_text(&text,MAX_BODY),
-        "attachments":message.attachment_count()
+        "body":bounded_text(&text,MAX_BODY),"seen":seen,
+        "attachments":attachments,"attachment_count":message.attachment_count()
     }))
+}
+
+fn set_seen(
+    session: &mut Session<impl Read + Write>,
+    key: &MessageKey,
+    seen: bool,
+) -> Result<Value> {
+    ensure!(
+        valid_folder(&key.folder) && key.uid > 0 && key.validity > 0,
+        "invalid"
+    );
+    validate_key(key, session.select(&key.folder).context("network")?)?;
+    let mode = if seen {
+        "+FLAGS (\\Seen)"
+    } else {
+        "-FLAGS (\\Seen)"
+    };
+    let records = session
+        .uid_store(key.uid.to_string(), mode)
+        .context("network")?;
+    let record = records
+        .iter()
+        .find(|item| item.uid == Some(key.uid))
+        .context("changed")?;
+    let actual = record.flags().contains(&Flag::Seen);
+    ensure!(actual == seen, "flag_read_only");
+    Ok(json!({"seen":actual}))
+}
+
+fn save_attachment(message: &Message<'_>, index: u32, path: &Path) -> Result<Value> {
+    let part = message.attachment(index).context("changed")?;
+    let directory = path.parent().context("invalid")?;
+    let mut temporary = NamedTempFile::new_in(directory).context("attachment_save")?;
+    temporary
+        .write_all(part.contents())
+        .context("attachment_save")?;
+    temporary.as_file().sync_all().context("attachment_save")?;
+    temporary
+        .persist_noclobber(path)
+        .context("attachment_save")?;
+    Ok(json!({"saved":true}))
 }
 
 fn encoded_subject(subject: &str) -> String {
@@ -342,34 +576,125 @@ fn encoded_subject(subject: &str) -> String {
     words.join("\r\n ")
 }
 
-fn message(account: &Account, to: &str, subject: &str, body: &str) -> Result<Vec<u8>> {
+fn recipients(to: &str) -> Result<Vec<&str>> {
+    let addresses: Vec<_> = to.split(',').map(str::trim).collect();
     ensure!(
-        email(to)
-            && subject.len() <= 998
-            && !subject.chars().any(char::is_control)
-            && !body.trim().is_empty()
-            && body.len() <= MAX_BODY,
+        addresses.len() <= 20 && addresses.iter().all(|address| email(address)),
         "invalid"
     );
-    let mut out = Vec::new();
+    Ok(addresses)
+}
+
+fn write_base64(out: &mut impl Write, bytes: &[u8]) -> Result<()> {
+    let mut encoded = [0; 76];
+    for line in bytes.chunks(57) {
+        let len = STANDARD.encode_slice(line, &mut encoded)?;
+        out.write_all(&encoded[..len])?;
+        out.write_all(b"\r\n")?;
+    }
+    Ok(())
+}
+
+fn write_attachment(out: &mut impl Write, path: &Path, remaining: &mut usize) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .context("attachment_input")?;
+    let metadata = file.metadata().context("attachment_input")?;
+    ensure!(metadata.is_file(), "attachment_input");
+    ensure!(metadata.len() <= *remaining as u64, "attachment_limit");
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(*remaining as u64 + 1)
+        .read_to_end(&mut bytes)
+        .context("attachment_input")?;
+    ensure!(bytes.len() <= *remaining, "attachment_limit");
+    *remaining -= bytes.len();
+    let name = path
+        .file_name()
+        .context("attachment_input")?
+        .to_string_lossy();
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    for ch in name.chars() {
+        if field.len() >= 48 {
+            fields.push(std::mem::take(&mut field));
+        }
+        for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
+            field.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    fields.push(field);
+    write!(
+        out,
+        "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment"
+    )?;
+    for (index, field) in fields.iter().enumerate() {
+        let charset = if index == 0 { "UTF-8''" } else { "" };
+        write!(out, ";\r\n filename*{index}*={charset}{field}")?;
+    }
+    out.write_all(b"\r\n\r\n")?;
+    write_base64(out, &bytes)
+}
+
+fn message(
+    out: &mut impl Write,
+    account: &Account,
+    to: &[&str],
+    subject: &str,
+    body: &str,
+    reply_id: Option<&str>,
+    attachments: &[OsString],
+) -> Result<()> {
+    ensure!(
+        subject.len() <= 998
+            && !subject.chars().any(char::is_control)
+            && (!body.trim().is_empty() || !attachments.is_empty())
+            && body.len() <= MAX_BODY
+            && reply_id.is_none_or(email),
+        "invalid"
+    );
     let date = chrono::Utc::now().to_rfc2822();
     let id = uuid::Uuid::new_v4().simple();
     let domain = account.email.rsplit_once('@').context("invalid")?.1;
+    let addresses = to
+        .iter()
+        .map(|address| format!("<{address}>"))
+        .collect::<Vec<_>>()
+        .join(",\r\n ");
     write!(
         out,
-        "Date: {date}\r\nMessage-ID: <{id}@{domain}>\r\nFrom: <{}>\r\nTo: <{to}>\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+        "Date: {date}\r\nMessage-ID: <{id}@{domain}>\r\nFrom: <{}>\r\nTo: {addresses}\r\nSubject: {}\r\nMIME-Version: 1.0\r\n",
         account.email,
         encoded_subject(subject)
+    )?;
+    if let Some(parent) = reply_id {
+        write!(out, "In-Reply-To: <{parent}>\r\nReferences: <{parent}>\r\n")?;
+    }
+    let boundary = format!("agenticos-{id}");
+    if !attachments.is_empty() {
+        write!(
+            out,
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n"
+        )?;
+    }
+    out.write_all(
+        b"Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
     )?;
     let normalized = body
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "\r\n");
-    for line in STANDARD.encode(normalized.as_bytes()).as_bytes().chunks(76) {
-        out.write_all(line)?;
-        out.write_all(b"\r\n")?;
+    write_base64(out, normalized.as_bytes())?;
+    if !attachments.is_empty() {
+        let mut remaining = MAX_OUTGOING_BYTES;
+        for path in attachments {
+            write!(out, "\r\n--{boundary}\r\n")?;
+            write_attachment(out, Path::new(path), &mut remaining)?;
+        }
+        write!(out, "\r\n--{boundary}--\r\n")?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn config(writer: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
@@ -377,10 +702,29 @@ fn config(writer: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(writer, "{key} = \"{}\"", escaped.as_str())
 }
 
-fn send(account: &Account, to: &str, subject: &str, body: &str) -> Result<Value> {
-    let content = Zeroizing::new(message(account, to, subject, body)?);
+fn send(
+    account: &Account,
+    to: &str,
+    subject: &str,
+    body: &str,
+    reply_id: Option<&str>,
+    attachments: &[OsString],
+) -> Result<Value> {
+    let to = recipients(to)?;
     let mut file = NamedTempFile::new()?;
-    file.write_all(&content)?;
+    {
+        let mut output = io::BufWriter::new(file.as_file_mut());
+        message(
+            &mut output,
+            account,
+            &to,
+            subject,
+            body,
+            reply_id,
+            attachments,
+        )?;
+        output.flush()?;
+    }
     let curl = ["/usr/local/bin/curl", "/usr/bin/curl"]
         .into_iter()
         .find(|name| Path::new(name).is_file())
@@ -435,7 +779,9 @@ fn send(account: &Account, to: &str, subject: &str, body: &str) -> Result<Value>
         let user = Zeroizing::new(format!("{}:{}", account.email, account.secret));
         config(&mut pipe, "user", &user)?;
         config(&mut pipe, "mail-from", &account.email)?;
-        config(&mut pipe, "mail-rcpt", to)?;
+        for recipient in &to {
+            config(&mut pipe, "mail-rcpt", recipient)?;
+        }
         config(
             &mut pipe,
             "upload-file",
@@ -456,7 +802,43 @@ fn send(account: &Account, to: &str, subject: &str, body: &str) -> Result<Value>
     }
 }
 
-fn dispatch(vault: &Vault, phrase: &[u8], request: Request) -> Result<Value> {
+enum LocalFiles<'a> {
+    None,
+    Attach(&'a [OsString]),
+    Save(&'a Path),
+}
+
+impl<'a> LocalFiles<'a> {
+    fn parse(arguments: &'a [OsString], request: &Request) -> Result<Self> {
+        match arguments {
+            [flag, path]
+                if flag == "--save-attachment"
+                    && matches!(request, Request::SaveAttachment { .. }) =>
+            {
+                let path = Path::new(path);
+                ensure!(path.is_absolute() && path.file_name().is_some(), "invalid");
+                Ok(Self::Save(path))
+            }
+            [flag, paths @ ..] if flag == "--attach" && matches!(request, Request::Send { .. }) => {
+                ensure!(
+                    (1..=MAX_OUTGOING_ATTACHMENTS).contains(&paths.len())
+                        && paths.iter().all(|path| Path::new(path).is_absolute()),
+                    "invalid"
+                );
+                Ok(Self::Attach(paths))
+            }
+            [] if !matches!(request, Request::SaveAttachment { .. }) => Ok(Self::None),
+            _ => bail!("invalid"),
+        }
+    }
+}
+
+fn dispatch(
+    vault: &Vault,
+    phrase: &[u8],
+    request: Request,
+    files: LocalFiles<'_>,
+) -> Result<Value> {
     ensure!(!Path::new(LOCK_MARK).exists(), "locked");
     let persistent = matches!(
         request,
@@ -542,18 +924,62 @@ fn dispatch(vault: &Vault, phrase: &[u8], request: Request) -> Result<Value> {
             }
             save = true;
         }
+        Request::Folders { id } => return folders(&mut connect(resolve(&id)?, MAX_RESPONSE)?),
         Request::Inbox {
             id,
+            folder,
+            query,
             before,
             validity,
-        } => return inbox(resolve(&id)?, before, validity),
-        Request::Read { id, uid, validity } => return read(resolve(&id)?, uid, validity),
+        } => {
+            return inbox(
+                &mut connect(resolve(&id)?, MAX_RESPONSE)?,
+                &folder,
+                query.trim(),
+                before,
+                validity,
+            );
+        }
+        Request::Read { id, message } => {
+            return with_message(
+                &mut connect(resolve(&id)?, MAX_MESSAGE + MAX_RESPONSE)?,
+                &message,
+                read_message,
+            );
+        }
+        Request::SetSeen { id, message, seen } => {
+            return set_seen(&mut connect(resolve(&id)?, MAX_RESPONSE)?, &message, seen);
+        }
+        Request::SaveAttachment { id, message, index } => {
+            let LocalFiles::Save(path) = files else {
+                bail!("invalid")
+            };
+            return with_message(
+                &mut connect(resolve(&id)?, MAX_MESSAGE + MAX_RESPONSE)?,
+                &message,
+                |mail, _| save_attachment(mail, index, path),
+            );
+        }
         Request::Send {
             id,
             to,
             subject,
             body,
-        } => return send(resolve(&id)?, &to, &subject, &body),
+            reply_id,
+        } => {
+            let attachments = match files {
+                LocalFiles::Attach(paths) => paths,
+                _ => &[],
+            };
+            return send(
+                resolve(&id)?,
+                &to,
+                &subject,
+                &body,
+                reply_id.as_deref(),
+                attachments,
+            );
+        }
     }
     if save {
         ensure!(!Path::new(LOCK_MARK).exists(), "locked");
@@ -562,7 +988,7 @@ fn dispatch(vault: &Vault, phrase: &[u8], request: Request) -> Result<Value> {
     Ok(inventory(&accounts))
 }
 
-pub fn run() -> Result<()> {
+pub fn run(arguments: &[OsString]) -> Result<()> {
     let mut input = BufReader::new(io::stdin().lock()).take((512 * 1024 + 1024) as u64);
     let mut phrase = Zeroizing::new(String::new());
     input.read_line(&mut phrase)?;
@@ -574,11 +1000,14 @@ pub fn run() -> Result<()> {
             "locked"
         );
         ensure!(request.len() <= 512 * 1024, "invalid");
+        let request = serde_json::from_slice(&request).context("invalid")?;
+        let files = LocalFiles::parse(arguments, &request)?;
         let vault = Vault::local_store("mail-accounts")?;
         dispatch(
             &vault,
             phrase.trim_end_matches('\n').as_bytes(),
-            serde_json::from_slice(&request)?,
+            request,
+            files,
         )
     })();
     match result {
@@ -594,6 +1023,12 @@ pub fn run() -> Result<()> {
                 "authentication",
                 "network",
                 "invalid_mailbox",
+                "search_charset",
+                "flag_read_only",
+                "message_limit",
+                "attachment_input",
+                "attachment_limit",
+                "attachment_save",
                 "exists",
                 "account_limit",
                 "delivery_unknown",
@@ -609,4 +1044,177 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, io::Cursor, rc::Rc};
+
+    struct ImapFixture {
+        replies: Cursor<Vec<u8>>,
+        commands: Rc<RefCell<Vec<u8>>>,
+    }
+
+    impl Read for ImapFixture {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            self.replies.read(output)
+        }
+    }
+
+    impl Write for ImapFixture {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            self.commands.borrow_mut().write(input)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fixture(replies: &str) -> (Session<ImapFixture>, Rc<RefCell<Vec<u8>>>) {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let mut client = Client::new(ImapFixture {
+            replies: Cursor::new(
+                format!("* OK IMAP fixture\r\na1 OK login\r\n{replies}").into_bytes(),
+            ),
+            commands: commands.clone(),
+        });
+        client.read_greeting().unwrap();
+        (
+            client
+                .login("test", "fixture")
+                .map_err(|(error, _)| error)
+                .unwrap(),
+            commands,
+        )
+    }
+
+    #[test]
+    fn imap_mailboxes_search_and_seen_state_keep_folder_and_uid_validity() -> Result<()> {
+        let header = "From: Tester <test@example.test>\r\nSubject: Found\r\n\r\n";
+        let replies = format!(
+            "* LIST (\\Noselect) \"/\" \"Parent\"\r\n* LIST (\\Sent) \"/\" \"Parent/&ZeVnLIqe-\"\r\na2 OK listed\r\n\
+             * 1 EXISTS\r\n* OK [UIDVALIDITY 42]\r\na3 OK [READ-ONLY] selected\r\n\
+             * CAPABILITY IMAP4rev1 LITERAL+\r\na4 OK capabilities\r\n* SEARCH 7\r\na5 OK matched\r\n\
+             * 1 FETCH (UID 7 FLAGS () BODY[HEADER] {{{}}}\r\n{header})\r\na6 OK fetched\r\n\
+             * 1 EXISTS\r\n* OK [UIDVALIDITY 42]\r\na7 OK [READ-WRITE] selected\r\n\
+             * 1 FETCH (UID 7 FLAGS (\\Seen))\r\na8 OK updated\r\n\
+             * 1 EXISTS\r\n* OK [UIDVALIDITY 43]\r\na9 OK selected\r\n",
+            header.len()
+        );
+        let (mut session, commands) = fixture(&replies);
+        let listed = folders(&mut session)?;
+        assert_eq!(
+            listed["folders"],
+            json!([
+                {"id":"INBOX","name":"INBOX","kind":"inbox"},
+                {"id":"Parent/&ZeVnLIqe-","name":"Parent/日本語","kind":"sent"}
+            ])
+        );
+        let mut key = MessageKey {
+            folder: "Parent/&ZeVnLIqe-".into(),
+            uid: 7,
+            validity: 42,
+        };
+        let page = inbox(&mut session, &key.folder, "搜尋", Some(8), Some(42))?;
+        assert_eq!(page["messages"][0]["subject"], "Found");
+        assert_eq!(page["messages"][0]["seen"], false);
+        assert_eq!(set_seen(&mut session, &key, true)?["seen"], true);
+        key.validity = 41;
+        assert_eq!(
+            set_seen(&mut session, &key, false).unwrap_err().to_string(),
+            "changed"
+        );
+        let recorded = String::from_utf8(commands.borrow().clone())?;
+        assert!(recorded.contains("EXAMINE \"Parent/&ZeVnLIqe-\"\r\n"));
+        assert!(recorded.contains("UID SEARCH CHARSET UTF-8 UID 1:7 TEXT {6+}\r\n搜尋\r\n"));
+        assert_eq!(recorded.matches("UID STORE").count(), 1);
+        assert!(search_criteria("text\r\n", None, false).is_err());
+        assert_eq!(
+            search_criteria("a\\\"b", None, false)?,
+            "ALL TEXT \"a\\\\\\\"b\""
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mail_mime_roundtrip_preserves_attachment_name_bytes_and_recipients() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let name = "照片和長檔名安全傳輸測試✨2026.txt";
+        let file = dir.path().join(name);
+        std::fs::write(&file, [0u8, 255, 127, 13, 10])?;
+        let account = NewAccount {
+            provider: Provider::Gmail,
+            email: "tester@example.test".into(),
+            imap: String::new(),
+            smtp: String::new(),
+            imap_port: 993,
+            smtp_port: 587,
+            secret: "fixture".into(),
+        }
+        .validate()?;
+        let to = recipients("first@example.test, second@example.test")?;
+        let mut bytes = Vec::new();
+        message(
+            &mut bytes,
+            &account,
+            &to,
+            "郵件測試",
+            "<img>純文字",
+            Some("parent@example.test"),
+            &[file.into_os_string()],
+        )?;
+        let parser = MessageParser::default();
+        let parsed = parser.parse(&bytes).context("MIME 解析失敗")?;
+        assert_eq!(
+            parsed
+                .to()
+                .and_then(|addresses| addresses.as_list())
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            parsed.attachment(0).and_then(MimeHeaders::attachment_name),
+            Some(name)
+        );
+        assert_eq!(
+            parsed.attachment(0).unwrap().contents(),
+            &[0u8, 255, 127, 13, 10]
+        );
+        assert!(
+            bytes
+                .windows(b"In-Reply-To: <parent@example.test>".len())
+                .any(|line| line == b"In-Reply-To: <parent@example.test>")
+        );
+        let mail = read_message(&parsed, false)?;
+        assert_eq!(mail["subject"], "郵件測試");
+        assert!(mail["body"].as_str().unwrap().contains("<img>純文字"));
+        assert_eq!(mail["attachments"][0]["name"], name);
+        let raw = std::str::from_utf8(&bytes)?;
+        let (mut session, commands) = fixture(&format!(
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 7]\r\na2 OK selected\r\n\
+             * 1 FETCH (UID 5 FLAGS () BODY[]<0> {{{}}}\r\n{raw})\r\na3 OK fetched\r\n",
+            bytes.len()
+        ));
+        let key = MessageKey {
+            folder: "INBOX".into(),
+            uid: 5,
+            validity: 7,
+        };
+        assert_eq!(
+            with_message(&mut session, &key, read_message)?["subject"],
+            "郵件測試"
+        );
+        assert!(String::from_utf8_lossy(&commands.borrow()).contains("BODY.PEEK[]<0."));
+        let saved = dir.path().join("saved");
+        assert_eq!(save_attachment(&parsed, 0, &saved)?["saved"], true);
+        assert_eq!(std::fs::read(&saved)?, &[0u8, 255, 127, 13, 10]);
+        assert_eq!(
+            save_attachment(&parsed, 0, &saved).unwrap_err().to_string(),
+            "attachment_save"
+        );
+        Ok(())
+    }
 }

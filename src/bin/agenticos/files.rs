@@ -64,7 +64,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files restore-to 目的資料夾 項目識別碼…\n  agenticos --files trash-list-json [起始項目]\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files restore-to 目的資料夾 項目識別碼…\n  agenticos --files trash-list-json [起始項目]\n  agenticos --files trash-search 關鍵字 [起始項目] [--json]\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -660,21 +660,21 @@ fn batch_files(
             Batch::Trash => trash::put(&path),
         }
     });
-    write_batch(out, names.len(), &failures)
+    write_batch_codes(out, names.len(), failures.iter().map(|(index, error)| (*index, operation_error(error))))
 }
 
 fn batch_failures(
     names: &[OsString],
     progress: &mut transfer_progress::Progress<'_>,
     mut action: impl FnMut(&OsStr, Option<&mut dyn transfer::Observer>) -> io::Result<()>,
-) -> Vec<(usize, ErrorKind)> {
+) -> Vec<(usize, io::Error)> {
     let mut failures = Vec::new();
     for (index, name) in names.iter().enumerate() {
         if let Err(err) = action(name, progress.observer()) {
-            failures.push((index, err.kind()));
+            failures.push((index, err));
         }
         if progress.cancelled {
-            failures.extend((index+1..names.len()).map(|number| (number,ErrorKind::Interrupted)));
+            failures.extend((index+1..names.len()).map(|number| (number, ErrorKind::Interrupted.into())));
             break;
         }
         progress.completed += 1;
@@ -703,12 +703,12 @@ fn group_selection(
         transfer::move_group_item(&parent, item, &folder, observer)
     });
     if ui {
-        return write_batch(out, names.len(), &failures);
+        return write_batch_codes(out, names.len(), failures.iter().map(|(index, error)| (*index, operation_error(error))));
     }
     writeln!(out, "{}", directory.join(name).display())?;
     writeln!(out, "已移入 {} 項，失敗 {} 項。", names.len() - failures.len(), failures.len())?;
-    for &(index, kind) in &failures {
-        writeln!(out, "{}\t{}", label(&names[index]), io::Error::from(kind))?;
+    for (index, error) in &failures {
+        writeln!(out, "{}\t{}", label(&names[*index]), error)?;
     }
     if !failures.is_empty() {
         out.flush()?;
@@ -718,14 +718,22 @@ fn group_selection(
 }
 
 fn write_batch(out: &mut impl Write, count: usize, failures: &[(usize, ErrorKind)]) -> io::Result<()> {
+    write_batch_codes(out, count, failures.iter().map(|&(index, kind)| (index, file_error(kind))))
+}
+
+fn write_batch_codes(
+    out: &mut impl Write,
+    count: usize,
+    failures: impl ExactSizeIterator<Item = (usize, &'static str)>,
+) -> io::Result<()> {
     writeln!(
         out,
         "B\t{}\t{}",
         count - failures.len(),
         failures.len()
     )?;
-    for &(index, kind) in failures {
-        writeln!(out, "{index}\t{}", file_error(kind))?;
+    for (index, code) in failures {
+        writeln!(out, "{index}\t{code}")?;
     }
     Ok(())
 }
@@ -758,10 +766,8 @@ fn batch_to_mounted_folder(
         Err(error) => {
             validate_batch_names(directory, names)?;
             transfer_progress::Progress::start(out, true, names.len())?;
-            let failures: Vec<_> = (0..names.len())
-                .map(|index| (index, error.kind()))
-                .collect();
-            write_batch(out, names.len(), &failures)
+            let code = operation_error(&error);
+            write_batch_codes(out, names.len(), (0..names.len()).map(|index| (index, code)))
         }
     }
 }
@@ -857,6 +863,8 @@ pub(super) fn associated_app(path: &Path) -> Option<char> {
 
 fn associated_extension(extension: &str) -> Option<FileHandler> {
     match extension {
+        "xlsx" => Some(FileHandler::Spreadsheet),
+        "docx" | "pptx" => Some(FileHandler::Office),
         "aac" | "aif" | "aiff" | "alac" | "flac" | "m4a" | "mp3" | "oga" | "ogg" | "opus"
         | "wav" | "wma" | "avi" | "flv" | "m2ts" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg"
         | "mpg" | "ogv" | "webm" | "wmv" => Some(FileHandler::Media),
@@ -869,7 +877,7 @@ fn associated_extension(extension: &str) -> Option<FileHandler> {
 }
 
 fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
-    use FileHandler::{Document, Media, Paint, Preview, Text};
+    use FileHandler::{Document, Media, Office, Paint, Preview, Spreadsheet, Text};
     let Some(extension) = extension.to_str() else {
         return &[];
     };
@@ -884,6 +892,8 @@ fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
         _ => match associated_extension(extension) {
             Some(Document) => &[Preview, Text, Document],
             Some(Media) => &[Media],
+            Some(Spreadsheet) => &[Spreadsheet],
+            Some(Office) => &[Office],
             _ => &[],
         },
     }
@@ -896,6 +906,8 @@ pub(super) enum FileHandler {
     Document,
     Media,
     Paint,
+    Spreadsheet,
+    Office,
 }
 
 impl FileHandler {
@@ -906,10 +918,12 @@ impl FileHandler {
             Self::Document => b'd',
             Self::Media => b'm',
             Self::Paint => b'a',
+            Self::Spreadsheet => b'L',
+            Self::Office => b'E',
         }
     }
 
-    const ALL: [Self; 5] = [Self::Preview, Self::Text, Self::Document, Self::Media, Self::Paint];
+    const ALL: [Self; 7] = [Self::Preview, Self::Text, Self::Document, Self::Media, Self::Paint, Self::Spreadsheet, Self::Office];
 
     pub(super) fn from_wire(code: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|handler| handler.wire() == code)
@@ -926,6 +940,8 @@ impl FileHandler {
             Self::Document => "document-editor",
             Self::Media => "media-player",
             Self::Paint => "paint",
+            Self::Spreadsheet => "spreadsheet",
+            Self::Office => "office",
         }
     }
 }
@@ -982,6 +998,7 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
     let pdf = false;
     let text = !pdf && preview_text(sample, (sample.len() as u64) < meta.len()).is_ok();
     let image = image_preview::format(sample).is_some();
+    let office = sample.starts_with(b"PK\x03\x04").then(|| associated_app(&path)).flatten();
     let mut choices = Vec::with_capacity(FileHandler::ALL.len());
     if text || pdf || image || font_preview::matches(sample) {
         choices.push(FileHandler::Preview);
@@ -1003,6 +1020,9 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
     }
     if image {
         choices.push(FileHandler::Paint);
+    }
+    if let Some(action @ ('L' | 'E')) = office {
+        if let Some(handler) = FileHandler::from_wire(action as u8) { choices.push(handler); }
     }
     Ok((path, choices))
 }
@@ -1293,8 +1313,8 @@ fn rename(path: &Path, name: &OsStr) -> io::Result<Option<(PathBuf, rustix::fs::
     }))
 }
 
-fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
-    let items = trash::list()?;
+fn list_trash(query: &str, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
+    let items = trash::search(query)?;
     let total = items.len();
     let last = total.saturating_sub(1);
     let start = if ui && start <= last {
@@ -1303,7 +1323,8 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
         start.min(last / PAGE * PAGE)
     };
     if ui {
-        writeln!(out, "T\t{start}\t{total}\ttrash_empty")?;
+        let empty = if query.is_empty() { "\ttrash_empty" } else { "" };
+        writeln!(out, "T\t{start}\t{total}{empty}")?;
     }
     for item in items.into_iter().skip(start).take(PAGE) {
         let name = label(&item.name);
@@ -1340,9 +1361,9 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn trash_json(start: usize, out: &mut impl Write) -> io::Result<()> {
+fn trash_json(query: &str, start: usize, out: &mut impl Write) -> io::Result<()> {
     const JSON_PAGE: usize = 8;
-    let items = trash::list()?;
+    let items = trash::search(query)?;
     let total = items.len();
     let start = start.min(total);
     let end = (start + JSON_PAGE).min(total);
@@ -1373,6 +1394,11 @@ fn trash_json(start: usize, out: &mut impl Write) -> io::Result<()> {
         }),
     )?;
     writeln!(out)
+}
+
+fn trash_query(query: &OsStr) -> io::Result<&str> {
+    query.to_str().filter(|text| text.len() < 4096 && !text.chars().any(char::is_control))
+        .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))
 }
 
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Option<PathBuf>) -> io::Result<()> {
@@ -1440,6 +1466,24 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 _ => return Err(invalid()),
             };
             tags::change(Path::new(path), tags::Tag::parse(color)?, add, Some(token.to_str().ok_or_else(invalid)?), out)
+        }
+        [cmd, directory, names @ ..] if cmd == "tags-batch" => {
+            tags::batch(Path::new(directory), names, None, ui, out)
+        }
+        [cmd, directory, mode, color, items @ ..] if cmd == "tag-batch" => {
+            let add = match mode.to_str() {
+                Some("add") => true,
+                Some("remove") => false,
+                _ => return Err(invalid()),
+            };
+            let tag = tags::Tag::parse(color)?;
+            let (token, names) = if ui {
+                let (token, names) = items.split_first().ok_or_else(invalid)?;
+                (Some(token.to_str().ok_or_else(invalid)?), names)
+            } else {
+                (None, items)
+            };
+            tags::batch(Path::new(directory), names, Some(tags::BatchChange { tag, add, token }), ui, out)
         }
         [cmd, path, color] if matches!(cmd.to_str(), Some("search-tag" | "search-tag-json")) => {
             let output = if cmd == "search-tag-json" {
@@ -1511,21 +1555,29 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, selected @ ..] if ui && cmd == "select-inverse" => {
             select_inverse(Path::new(dir), selected, out, view)
         }
-        [cmd, selected @ ..] if ui && cmd == "trash-inverse" => {
+        [cmd, args @ ..] if ui && (cmd == "trash-inverse" || cmd == "trash-search-inverse") => {
+            let (query, selected) = if cmd == "trash-search-inverse" {
+                let (query, selected) = args.split_first().ok_or_else(invalid)?;
+                (trash_query(query)?, selected)
+            } else { ("", args) };
             if !selected.is_empty() { validate_file_names(selected)?; }
             let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
-            let items = trash::list()?;
+            let items = trash::search(query)?;
             let names: Vec<_> = items.iter().map(|item| OsStr::new(&item.key))
                 .filter(|key| !excluded.contains(key)).take(SELECTION_LIMIT + 1).collect();
             write_selection(names.into_iter(), None, out)
         }
-        [cmd, edges @ ..] if ui && cmd == "trash-select" => {
+        [cmd, args @ ..] if ui && (cmd == "trash-select" || cmd == "trash-search-select") => {
+            let (query, edges) = if cmd == "trash-search-select" {
+                let (query, edges) = args.split_first().ok_or_else(invalid)?;
+                (trash_query(query)?, edges)
+            } else { ("", args) };
             let range = match edges {
                 [] => None,
                 [anchor, target] => Some((anchor.as_os_str(), target.as_os_str())),
                 _ => return Err(invalid()),
             };
-            let items = trash::list()?;
+            let items = trash::search(query)?;
             write_selection(items.iter().map(|item| OsStr::new(&item.key)), range, out)
         }
         [cmd, keys @ ..]
@@ -2025,10 +2077,28 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             }
             Ok(())
         }
-        [cmd] if cmd == "trash-list" => list_trash(0, out, ui),
-        [cmd] if !ui && cmd == "trash-list-json" => trash_json(0, out),
+        [cmd] if cmd == "trash-list" => list_trash("", 0, out, ui),
+        [cmd] if !ui && cmd == "trash-list-json" => trash_json("", 0, out),
         [cmd, start] if !ui && cmd == "trash-list-json" => {
-            trash_json(start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?, out)
+            trash_json("", start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?, out)
+        }
+        [cmd, query, options @ ..] if !ui && cmd == "trash-search" => {
+            let (offset, json) = match options {
+                [options @ .., last] if last == "--json" => (options, true),
+                _ => (options, false),
+            };
+            let offset = match offset {
+                [] => 0,
+                [start] => start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?,
+                _ => return Err(invalid()),
+            };
+            let query = trash_query(query)?;
+            if json { trash_json(query, offset, out) }
+            else { list_trash(query, offset, out, false) }
+        }
+        [cmd, start, query] if ui && cmd == "trash-search-v1" => {
+            let start = start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?;
+            list_trash(trash_query(query)?, start, out, true)
         }
         [cmd, confirm] if cmd == "trash-empty" && confirm == "--yes" => {
             let result = trash::empty()?;
@@ -2048,7 +2118,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(invalid)?;
-            list_trash(start, out, ui)
+            list_trash("", start, out, ui)
         }
         _ => Err(invalid()),
     }
@@ -2196,11 +2266,20 @@ fn file_error(kind: ErrorKind) -> &'static str {
         ErrorKind::NotFound => "missing",
         ErrorKind::NotADirectory => "not_directory",
         ErrorKind::CrossesDevices => "cross_device",
+        ErrorKind::StorageFull => "storage_full",
         ErrorKind::Interrupted => "cancelled",
         ErrorKind::StaleNetworkFileHandle => "changed",
         ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
         ErrorKind::InvalidInput => "invalid",
         _ => "io",
+    }
+}
+
+fn operation_error(error: &io::Error) -> &'static str {
+    if transfer::source_retained(error) {
+        "move_incomplete"
+    } else {
+        file_error(error.kind())
     }
 }
 
@@ -2212,7 +2291,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort natural:asc list 目錄 [起始索引]\n  可依 name、natural、kind、size、modified 排序，方向為 asc 或 desc。\n  natural 依檔名中的數值排序，例如第2集排在第10集前。")?;
         writeln!(out, "\nAgenticOS 檔名定位\n  agenticos --files prefix-json 目錄 檔名開頭 [--show-hidden]\n  可在命令前加上 --sort。找不到項目時輸出 null。")?;
         writeln!(out, "\nAgenticOS 圖片縮圖\n  agenticos --files thumbnail-png 圖片 [最大邊長] > 縮圖.png\n  預設 128 像素，可指定 1 至 512。")?;
-        writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
+        writeln!(out, "\nAgenticOS 檔案移動與同名項目\n  agenticos --files move 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄\n  agenticos --files copy --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 選取摘要\n  agenticos --files selection-info [--] 路徑…\n  agenticos --files selection-info-json [--] 路徑…\n  列出項目類型，以及所選檔案的大小與配置空間。")?;
         writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  依參數順序編號。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
@@ -2231,9 +2310,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 桌面資料夾\n  agenticos --files desktop-directory [--create]\n  顯示桌面資料夾的路徑。加入 --create 時才會建立缺少的資料夾。")?;
-        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint。")?;
+        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
-        writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。tags-json 和 search-tag-json 輸出 JSON。")?;
+        writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
         writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex] [--filter 條件]")?;
@@ -2316,7 +2395,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::FileTooLarge if favorite => "favorites_full",
                 ErrorKind::FileTooLarge if saved_search => "saved_search_full",
                 ErrorKind::FileTooLarge => "preview_limits",
-                kind => file_error(kind),
+                _ => operation_error(&err),
             };
             writeln!(out, "E\t{status}")?;
         }

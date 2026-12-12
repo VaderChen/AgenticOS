@@ -8,10 +8,13 @@ export PATH="/usr/local/bin:$PATH"
 display=$((100 + $$ % 20000))
 export DISPLAY=:$display
 profile=${AGENTICOS_BROWSER_PROFILE:-"$HOME/.config/agenticos-chrome"}
+if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ]; then
+    profile="$HOME/.config/agenticos-streaming"
+fi
 mkdir -p "$profile"
 touch "$XAUTHORITY"
 xauth -q add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-server='' wm='' chrome='' relay='' uri_reader='' downloads='' image_clipboard='' mail_relay=''
+server='' wm='' chrome='' relay='' uri_reader='' downloads='' image_clipboard='' mail_relay='' pulse='' audio=''
 cleanup() {
     trap '' HUP INT TERM
     if [ -n "$uri_reader" ]; then
@@ -35,12 +38,44 @@ cleanup() {
         kill -TERM "$chrome" 2>/dev/null || :
         wait "$chrome" 2>/dev/null || :
     fi
-    for pid in "$relay" "$wm" "$server"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
+    for pid in "$audio" "$pulse" "$relay" "$wm" "$server"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
     wait || :
     rm -rf "$runtime"
 }
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
+if [ -p /run/agenticos-browser/audio ]; then
+    exec 8>/run/agenticos-browser/audio
+elif [ "${AGENTICOS_CHROME_AUDIO_FD:-}" != 8 ]; then
+    exec 8>&-
+fi
+if [ -e /proc/self/fd/8 ] && command -v pulseaudio >/dev/null; then
+    # 這是私有混音器，只有本次工作階段的播放管線。
+    channels='channels=2'
+    if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then
+        channels='channels=8 channel_map=front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right'
+        printf '%s\n' 'remixing-use-all-sink-channels = no' 'remixing-produce-lfe = no' > "$runtime/daemon.conf"
+        export PULSE_CONFIG="$runtime/daemon.conf"
+    fi
+    pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 --disable-shm=yes \
+        --disallow-module-loading --disallow-exit --log-target=stderr \
+        -L "module-native-protocol-unix socket=$runtime/pulse.sock auth-anonymous=1 auth-cookie-enabled=0" \
+        -L "module-pipe-sink sink_name=agenticos file=$runtime/pcm rate=48000 $channels format=s16le use_system_clock_for_timing=yes" \
+        -L "module-suspend-on-idle timeout=1" </dev/null >&2 5<&- 6<&- 7<&- 8<&- & pulse=$!
+    for ((i=0;i<40;i++)); do
+        if [ -S "$runtime/pulse.sock" ] && [ -p "$runtime/pcm" ]; then
+            export PULSE_SERVER="unix:$runtime/pulse.sock"
+            (
+                if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then printf 'AOSPCM2\n'; fi
+                exec cat "$runtime/pcm"
+            ) </dev/null >&8 5<&- 6<&- 7<&- 8<&- & audio=$!
+            break
+        fi
+        kill -0 "$pulse" 2>/dev/null || break
+        sleep 0.05
+    done
+fi
+exec 8>&-
 if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ]; then
     downloader=/usr/local/bin/agenticos-chrome-downloads
     if [ ! -x "$downloader" ]; then downloader=/usr/local/libexec/agenticos-chrome-downloads; fi
@@ -114,7 +149,13 @@ if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
     (exec 3<>"$AGENTICOS_CHROME_MAILTO_PIPE"; exec cat <&3 >&5 3<&- 5<&-) & mail_relay=$!
 fi
 matchbox-window-manager -use_titlebar no 5<&- >&2 & wm=$!
-google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank 5<&- >&2 & chrome=$!
+if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ]; then
+    /opt/agenticos-streaming/electron "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage \
+        /opt/agenticos-streaming/app 5<&- >&2 & chrome=$!
+else
+    google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run \
+        --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank 5<&- >&2 & chrome=$!
+fi
 if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then
     read_urls </run/agenticos-browser/open & uri_reader=$!
 elif [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then

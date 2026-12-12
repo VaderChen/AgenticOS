@@ -24,7 +24,7 @@ static int channel = -1;
 static pid_t child = -1;
 static pid_t retiring = -1;
 static uint64_t retire_after;
-enum { OUTPUT_LIMIT = 32 * 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
+enum { OUTPUT_LIMIT = WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static uint8_t *output;
 static size_t output_start, output_end, output_capacity;
 static uint32_t *front, *back;
@@ -60,7 +60,7 @@ static bool prewarm_enabled, defer_prewarm;
 void webview_desktop_ready(void) {
   prewarm_enabled = access("/etc/agenticos/webview-prewarm", F_OK) == 0;
 }
-static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_DOCUMENT + 1],
+static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_SCRIPT + 1],
     language[16];
 static uint64_t opened;
 
@@ -192,7 +192,7 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
   if (channel < 0 || !ready)
     return false;
   size_t bytes = data ? strlen(data) : 0;
-  if (bytes > (kind == WEB_EDITOR_REPLY ? WEB_EDITOR_REPLY_LIMIT : WEB_MAX_DOCUMENT))
+  if (bytes > web_command_limit(kind))
     return false;
   struct WebPacket packet = {kind, x, y, (unsigned)bytes};
   size_t total = sizeof packet + bytes, sent = 0;
@@ -356,7 +356,7 @@ void webview_set_theme(unsigned preset) {
 }
 bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h) {
-  if (!web_size(w, h))
+  if (!web_size(w, h) || strlen(html) > WEB_MAX_DOCUMENT || strlen(script) > WEB_MAX_SCRIPT)
     return false;
   if (attached)
     webview_close();
@@ -378,6 +378,11 @@ void webview_resize(unsigned w, unsigned h) {
     desired_height = h;
     command(WEB_RESIZE, w, h, NULL);
   }
+}
+/* 調整視窗時，等前一次要求的尺寸完成畫格再送下一次。 */
+void webview_resize_after_frame(unsigned w, unsigned h) {
+  if (frame_width == desired_width && frame_height == desired_height)
+    webview_resize(w, h);
 }
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_hover(int x,int y) {

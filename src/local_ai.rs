@@ -41,6 +41,7 @@ pub const DEFAULT_ALIAS: &str = "Qwen3-0.6B";
 pub struct LocalModel {
     pub id: String,
     pub alias: String,
+    direct_answer_reasoning_effort: Option<String>,
     runtime: String,
     repo: String,
     revision: String,
@@ -68,6 +69,22 @@ pub fn catalog() -> &'static [LocalModel] {
         serde_json::from_str(include_str!("../linux/installer/local-models.json"))
             .expect("內建本地模型目錄必須有效")
     })
+}
+
+pub(crate) fn direct_answer_fields(alias: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    let mut kwargs = serde_json::json!({"enable_thinking": false});
+    if let Some(effort) = catalog()
+        .iter()
+        .find(|model| model.alias == alias)
+        .and_then(|model| model.direct_answer_reasoning_effort.as_deref())
+    {
+        // llama.cpp 的嵌入模板與 Strata 的 Responses 入口各讀取一種欄位。
+        kwargs["reasoning_effort"] = serde_json::json!(effort);
+        fields.insert("reasoning".into(), serde_json::json!({"effort": effort}));
+    }
+    fields.insert("chat_template_kwargs".into(), kwargs);
+    fields
 }
 
 impl LocalModel {
@@ -110,6 +127,23 @@ impl LocalModel {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn direct_answer_uses_the_registered_model_template() {
+        assert_eq!(
+            serde_json::Value::Object(direct_answer_fields("Inkling-2-Mini")),
+            serde_json::json!({
+                "reasoning": {"effort": "none"},
+                "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "none"}
+            })
+        );
+        for alias in ["Qwen4-35B-A3B", "Other-Inkling-2-Mini"] {
+            assert_eq!(
+                serde_json::Value::Object(direct_answer_fields(alias)),
+                serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}})
+            );
+        }
+    }
 
     #[test]
     fn local_model_catalog_has_pinned_complete_manifests() {

@@ -33,6 +33,12 @@ static void tap(struct ControlRect box) {
   linux_pointer(x,y,false,false);
 }
 
+static void tap_mode(enum CalcPage mode,int w) {
+  struct ControlRect modes[CALC_PAGES];
+  mode_boxes(modes,w);
+  tap(modes[mode]);
+}
+
 static void settle(void) {
   uint64_t until = hal.millis()+5000;
   while (worker.child > 0 || calculator.queued) {
@@ -117,17 +123,17 @@ int main(void) {
   key(KEY_ESCAPE);
   tap(cell(1,5,w,134,24,6));
   assert(!strcmp(calculator.expression,"11"));
-  tap(cell(SCIENTIFIC,4,w,10,28,2));
+  tap_mode(SCIENTIFIC,w);
   key(KEY_ESCAPE);
   tap(cell(3,5,w,134,24,6));
   assert(!strcmp(calculator.expression,"pi"));
-  tap(cell(CONVERT,4,w,10,28,2));
+  tap_mode(CONVERT,w);
   key(KEY_ESCAPE);
   calculator_paste("68");
   tap(cell(3,4,w,134,24,6));
   settle();
   assert(!strcmp(calculator.answer,"20"));
-  tap(cell(HISTORY,4,w,10,28,2));
+  tap_mode(HISTORY,w);
   tap(cell(0,1,w,50,48,0));
   assert(page==STANDARD && !strcmp(calculator.answer,"20"));
   key(KEY_ESCAPE);
@@ -160,6 +166,71 @@ int main(void) {
   key(KEY_3);
   settle();
   assert(!strcmp(calculator.expression,"3") && !*calculator.answer && !calculator.notice);
+
+  tap_mode(PROGRAMMER,w);
+  assert(page==PROGRAMMER && !*calculator.expression);
+  tap(word_option(0,w));
+  key(KEY_F3);
+  calculator_paste("~0");
+  key(KEY_ENTER);
+  settle();
+  assert(!strcmp(calculator.answer,"-1") && !strcmp(representations[1],"FF"));
+  assert(!strcmp(representations[2],"377") && !strcmp(representations[3],"11111111"));
+  tap(radix_copy(1,w));
+  assert(clipboard_paste(pasted) && !strcmp(pasted,"0xFF"));
+  struct ControlRect hex=radix_row(1,w);
+  tap(hex);
+  assert(radix==1 && !strcmp(calculator.answer,"0xFF") && !strcmp(calculator.expression,"0xFF"));
+  key(KEY_F8);
+  assert(radix==3 && !strcmp(calculator.answer,"0b11111111"));
+  key(KEY_F6);
+  assert(radix==1 && !strcmp(calculator.answer,"0xFF"));
+  tap(bit_box(21,w,h));
+  tap(bit_box(18,w,h));
+  key(KEY_ENTER);
+  settle();
+  assert(!calculator.notice && !strcmp(calculator.answer,"0xFE"));
+  tap(word_option(PROGRAMMER_WIDTHS,w));
+  settle();
+  assert(!strcmp(representations[0],"254"));
+  tap(programmer_clear(w));
+  assert(!*calculator.expression && !*calculator.answer);
+  key(KEY_F2);
+  key(KEY_F2);
+  key(KEY_F2);
+  assert(word_size==PROGRAMMER_WIDTHS-1);
+  clipboard_copy("0xFFFFFFFFFFFFFFFE + 1");
+  ctrl(KEY_PASTE);
+  key(KEY_ENTER);
+  settle();
+  assert(!strcmp(calculator.answer,"0xFFFFFFFFFFFFFFFF"));
+  assert(!strcmp(representations[0],"18446744073709551615") && strlen(representations[3])==64);
+  for (unsigned i=0;i<UI_LANGUAGE_COUNT;++i) {
+    desktop_set_language(i);
+    occlusion_draw_scene();
+    int min_w=window->min_w-4, min_h=window->min_h-40;
+    struct ControlRect last=bit_box(29,min_w,min_h);
+    assert(last.y+last.h <= min_h && last.h>=24);
+    struct ControlRect modes[CALC_PAGES];
+    mode_boxes(modes,min_w);
+    for (unsigned j=0;j<CALC_PAGES;++j) assert(text_width_pixels(tr(tabs[j]),10)<=modes[j].w-4);
+    assert(modes[CALC_PAGES-1].x+modes[CALC_PAGES-1].w==min_w-12);
+  }
+  desktop_set_language(1);
+  occlusion_draw_scene();
+  preview(getenv("AOS_PROGRAMMER_CALCULATOR_PREVIEW"));
+  key(KEY_TAB);
+  assert(!strcmp(calculator.expression,"3") && !*calculator.answer);
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(!strcmp(calculator.answer,"0xFFFFFFFFFFFFFFFF"));
+  key(KEY_ESCAPE);
+  calculator_paste("1/0");
+  key(KEY_ENTER);
+  settle();
+  assert(calculator.notice==T_calculator_zero && !*calculator.answer);
+
   window_close(WIN_CALCULATOR);
   assert(!window_get(WIN_CALCULATOR)->open && !keyboard_visible());
 
@@ -169,5 +240,6 @@ int main(void) {
   key(KEY_ENTER);
   assert(window_focus()==WIN_CALCULATOR && !window_get(WIN_QUICK_LAUNCH)->open);
   puts("原生計算機通過終端機開啟、快速搜尋、觸控、數字鍵盤、剪貼簿、數值錯誤與取消舊算式。");
+  puts("程式設計模式通過四種進位、有號與無號切換、64 位元精確度、位移、剪貼簿及保留標準算式。");
   return 0;
 }

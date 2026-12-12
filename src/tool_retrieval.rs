@@ -92,7 +92,7 @@ fn aliases(name: &str) -> &'static str {
         "memory_reclaim" => {
             "記憶體回收 記憶體頁面回收 頁面回收 背景回收 直接回收 掃描頁面 配置停滯 記憶體配置停頓 回收速率 kswapd reclaim reclamation pgscan_direct pgscan_kswapd pgsteal_direct pgsteal_kswapd allocstall memory-reclaim"
         }
-        "iostat" => "磁碟吞吐量 磁碟讀寫 磁碟效能 throughput iops",
+        "iostat" => "磁碟吞吐量 磁碟讀寫 磁碟效能 throughput iops|disk throughput",
         "disk_latency" => {
             "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
         }
@@ -191,6 +191,7 @@ fn aliases(name: &str) -> &'static str {
             "git status git worktree repository status staged unstaged untracked ahead behind merge conflicts 工作樹狀態 儲存庫狀態 目前分支 追蹤分支 已暫存 未暫存 未追蹤 合併衝突 是否有未提交的修改 作業ツリーステータス 작업 트리 상태"
         }
         "host_git_history" => "Git 提交紀錄 Git 提交歷史 最近提交 作者 雜湊 提交時間 repository commit history git log|查 Git 提交紀錄|最近有哪些提交|Git commit history|git log|Git コミット履歴|Git 커밋 기록",
+        "host_git_diff" => "Git 檔案差異 逐行比較 檢視暫存差異 查看未暫存差異 變更行 git diff patch diff hunks|查看 Git 檔案差異|查看暫存差異|show staged diff|git diff|Git のファイル差分|Git 파일 변경 내용",
         "host_git_commit_changes" => "Git 提交變更 變更檔案 更名路徑 提交詳情 git commit changed files git diff-tree|這筆 Git 提交改了哪些檔案|Git commit changed files|コミットの変更ファイル|커밋 변경 파일",
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
@@ -199,6 +200,14 @@ fn aliases(name: &str) -> &'static str {
             "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
         }
         "host_table_preview" => "CSV 表格預覽 TSV 表格預覽 讀取 CSV 表頭 表格欄位|preview csv table|preview tsv rows|read csv cells|CSV テーブルのプレビュー|CSV 표 미리 보기",
+        "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
+        "spreadsheet_save" => "Excel XLSX 試算表 活頁簿 公式 編輯 儲存 另存|spreadsheet Excel workbook edit save create XLSX",
+        "spreadsheet_update" => "Excel XLSX 試算表 儲存原檔 原活頁簿|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|向右填滿|向上填滿|向左填滿|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
+        "office_update" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
+        "office_pdf" => "Word PowerPoint DOCX PPTX PDF|文件匯出 PDF|簡報匯出 PDF|export Word to PDF|export PowerPoint to PDF|文書をPDFに変換|문서 PDF로 내보내기",
+        "spreadsheet_pdf" => "Excel XLSX PDF|試算表匯出 PDF|export Excel to PDF|表をPDFに変換|엑셀 PDF로 내보내기",
+        "office_read" => "Word PowerPoint DOCX PPTX 開啟 段落 投影片 讀取文件 全部取代 すべて置換 모두바꾸기|read Word PowerPoint document paragraphs slides|全部取代文件文字|全部取代簡報文字|replace all in Word|replace all in PowerPoint|文書をすべて置換|문서 모두 바꾸기|搜尋文件文字|搜尋簡報文字|尋找投影片|find text in Word|search PowerPoint slides|文書内を検索|スライドを検索|문서 본문 검색|슬라이드 검색",
+        "office_save" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 編輯段落 投影片 儲存 另存|edit create save Word PowerPoint document slides|另存含新增投影片的簡報|append slides and save as copy",
         "host_archive_verify" => {
             "驗證封存檔 驗證壓縮檔完整性 檢查壓縮檔損毀 測試壓縮檔 CRC 校驗 ZIP TAR TGZ unzip -t gzip -t verify archive integrity test damaged archive archive checksum アーカイブの検証 압축 파일 무결성 검사"
         }
@@ -349,6 +358,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "directory_file_types" => {
             "檔案類型占用空間 檔案類型用量 依副檔名分類 磁碟空間分類 依檔案類型統計 ファイルの種類別使用量 파일 유형별 사용량|disk usage by file type|storage breakdown by file type|allocated bytes by category"
+        }
+        "directory_file_ages" => {
+            "檔案修改時間用量 舊檔案佔用空間 超過一年未修改的檔案 修改日期分組 更新日時別の使用量 수정 날짜별 저장 공간|disk usage by modification date|storage by file age|disk space occupied by old files"
         }
         "directory_duplicate_files" => {
             "重複檔案 相同內容的副本 搜尋重複文件 重複副本 同內容檔案 重複ファイル 중복 파일|find duplicate files|find identical files|duplicate content in a folder"
@@ -606,6 +618,7 @@ pub(super) fn search<'a>(
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
         .filter_map(|part| self::qualified(part.trim_matches('.')))
         .collect();
+    let words_as_id = q.split_whitespace().collect::<Vec<_>>().join("_");
     let exact = q.trim();
     let keywords: BTreeSet<_> = words
         .iter()
@@ -615,6 +628,7 @@ pub(super) fn search<'a>(
     let mut scores = Vec::new();
     let mut spans = Vec::new();
     let mut matched_ascii = Vec::new();
+    let mut alias_buffer = String::new();
     for t in tools {
         if scope.is_some_and(|ns| t.namespace != ns) {
             continue;
@@ -627,6 +641,9 @@ pub(super) fn search<'a>(
         }
         if names.contains(t.name.as_str()) {
             score += 50;
+        } else if t.name.contains('_') && contains_phrase(&words_as_id, &t.name) {
+            // 連續輸入完整工具名稱的各詞時，優先於分散命中的一般用途詞。
+            score += 10 * t.name.split('_').count();
         }
         spans.clear();
         matched_ascii.clear();
@@ -659,7 +676,16 @@ pub(super) fn search<'a>(
             }
         }
         if let Some(phrase) = entries
-            .filter(|phrase| contains_phrase(&q, phrase))
+            .filter(|phrase| {
+                if phrase.bytes().any(|b| b.is_ascii_uppercase()) {
+                    alias_buffer.clear();
+                    alias_buffer.push_str(phrase);
+                    alias_buffer.make_ascii_lowercase();
+                    contains_phrase(&q, &alias_buffer)
+                } else {
+                    contains_phrase(&q, phrase)
+                }
+            })
             .max_by_key(|phrase| phrase.len())
         {
             score += 10 * phrase.split_ascii_whitespace().count();
@@ -1092,11 +1118,15 @@ mod tests {
     fn git_worktree_queries_find_the_repository_status() {
         let catalog = [
             Tool::new("cli", "host_git_status", "", &["path"]),
+            Tool::new("cli", "host_git_diff", "", &["path", "request"]),
             Tool::new("cli", "host_text_diff", "", &["left", "right"]),
             Tool::new("cli", "host_directory_compare", "", &["left", "right"]),
         ];
         for query in ["Git 工作樹狀態", "查目前分支和未暫存的檔案", "git status", "합병 작업 트리 상태"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_git_status");
+        }
+        for query in ["查看 Git 檔案差異", "show staged diff", "git diff", "Git のファイル差分", "Git 파일 변경 내용"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_git_diff", "{query}");
         }
     }
 
@@ -1251,6 +1281,66 @@ mod tests {
             ("파일 태그 조회", "host_file_tags"),
         ] {
             assert_eq!(search(catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn office_queries_find_the_requested_operation() {
+        let catalog = cli::tools();
+        for (query, expected) in [
+            ("在文件末端新增段落", "office_update"),
+            ("append slides to presentation", "office_update"),
+            ("螢光筆標示文字", "office_update"),
+            ("highlight PowerPoint text", "office_update"),
+            ("文字に蛍光ペン", "office_update"),
+            ("텍스트 강조 색", "office_update"),
+            ("設定文件文字顏色", "office_update"),
+            ("change Word font color", "office_update"),
+            ("文字色を変更", "office_update"),
+            ("글자 색 변경", "office_update"),
+            ("設定文件字級", "office_update"),
+            ("change PowerPoint font size", "office_update"),
+            ("文書のフォントサイズを変更", "office_update"),
+            ("슬라이드 글꼴 크기 변경", "office_update"),
+            ("設定文件粗體", "office_update"),
+            ("italicize slide text", "office_update"),
+            ("underline Word text", "office_update"),
+            ("strikethrough Word text", "office_update"),
+            ("取代文件文字", "office_update"),
+            ("replace PowerPoint text", "office_update"),
+            ("設定文件上標", "office_update"),
+            ("subscript PowerPoint text", "office_update"),
+            ("簡報匯出 PDF", "office_pdf"),
+            ("export Excel to PDF", "spreadsheet_pdf"),
+            ("全部取代文件文字", "office_read"),
+            ("replace all in PowerPoint", "office_read"),
+            ("搜尋簡報文字", "office_read"),
+            ("search PowerPoint slides", "office_read"),
+            ("試算表全部取代", "spreadsheet_read"),
+            ("replace all in Excel", "spreadsheet_read"),
+            ("SEARCH EXCEL FORMULAS", "spreadsheet_read"),
+            ("搜尋工作表公式", "spreadsheet_read"),
+            ("命名範圍", "spreadsheet_read"),
+            ("Excel named ranges", "spreadsheet_read"),
+            ("移至儲存格", "spreadsheet_read"),
+            ("go to Excel cell", "spreadsheet_read"),
+            ("copy Excel range", "spreadsheet_read"),
+            ("重新命名工作表", "spreadsheet_update"),
+            ("add worksheet to workbook", "spreadsheet_update"),
+            ("paste TSV into Excel", "spreadsheet_update"),
+            ("建立命名範圍", "spreadsheet_update"),
+            ("delete Excel named range", "spreadsheet_update"),
+            ("向下填滿公式", "spreadsheet_update"),
+            ("Excel fill right", "spreadsheet_update"),
+            ("向上填滿", "spreadsheet_update"),
+            ("Excel fill left", "spreadsheet_update"),
+            ("上方向へコピー", "spreadsheet_update"),
+            ("왼쪽 채우기", "spreadsheet_update"),
+            ("paste formulas with relative references", "spreadsheet_update"),
+        ] {
+            let found = search(catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some(expected), "{query}");
         }
     }
 
@@ -1530,11 +1620,15 @@ mod tests {
 
     #[test]
     fn storage_type_queries_find_the_breakdown() {
-        let catalog = ["directory_disk_usage", "directory_largest_files", "directory_file_types"]
+        let catalog = ["directory_disk_usage", "directory_largest_files", "directory_file_types", "directory_file_ages"]
             .map(|name| Tool::new("cli", name, "", &[]));
         for query in ["檔案類型用量", "disk usage by file type", "ファイルの種類別使用量", "파일 유형별 사용량"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("directory_file_types"), "{query}");
+        }
+        for query in ["舊檔案佔用空間", "disk usage by modification date", "更新日時別の使用量", "수정 날짜별 저장 공간"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("directory_file_ages"), "{query}");
         }
     }
 

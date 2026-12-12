@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "media.netflix",
+  "category": "media",
+  "name": {"en":"Netflix","zh-TW":"Netflix","ja":"Netflix","ko":"Netflix"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"netflix"}
+}

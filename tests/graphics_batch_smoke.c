@@ -78,7 +78,7 @@ static void open_worker(const char *path) {
   struct GraphicsReply reply;
   /* 正式啟動流程在派送工作程序前會先預留回收槽。 */
   next_worker = 1;
-  assert(shared != MAP_FAILED && launch_worker(path, memory) &&
+  assert(shared != MAP_FAILED && launch_worker(path, memory, NULL) &&
          receive(&reply, sizeof reply, STARTUP_TIMEOUT_MS) && accept_worker(&reply));
   tmpfs_transfer = memory;
   printf("Vulkan %s，批次支援 %u，擴充批次 %u\n", graphics_device(), supports_batch,supports_large_batch);
@@ -523,6 +523,85 @@ static unsigned fill_test_edges(const struct FrameSpec *f, struct GraphicsEdgePa
   return used;
 }
 
+static void check_scanout_packet(void) {
+  struct GraphicsReply reply = {.abi=GRAPHICS_ABI,.device="scanout"};
+  reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
+  reply.device[GFX_EXACT_SOURCE_BYTE] = (char)GFX_EXTENSION_EXACT_SOURCE;
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_EDGE_PATCHES;
+  int sockets[2];
+  assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,sockets));
+  connection = sockets[0];
+  capacity = 1024 * 1024;
+  shared = mmap(NULL,capacity,PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS,-1,0);
+  assert(shared != MAP_FAILED && accept_worker(&reply) && !supports_scanout_batch);
+  const struct FrameSpec frame = {.sw=64,.sh=48,.dw=128,.dh=96};
+  const struct Region areas[] = {{6,4,27,20},{75,57,19,17}};
+  const unsigned count = sizeof areas / sizeof areas[0];
+  uint32_t source_pixels[64*48];
+  for (unsigned i=0; i<64*48; ++i) source_pixels[i] = i ^ 0x91837u;
+  assert(!graphics_scanout_batch(0,&frame,areas,count,source_pixels,NULL,NULL,fill_test_edges));
+
+  reply.device[GFX_SCANOUT_BATCH_BYTE] = (char)GFX_EXTENSION_SCANOUT_BATCH;
+  assert(accept_worker(&reply) && supports_scanout_batch);
+  struct GraphicsTransfer previous = graphics_transfer_totals();
+  uint32_t status = GFX_OK;
+  assert(send(sockets[1],&status,sizeof status,0) == sizeof status);
+  assert(graphics_scanout_batch(0,&frame,areas,count,source_pixels,NULL,NULL,fill_test_edges));
+  struct GraphicsScanoutRequest packet;
+  assert(recv(sockets[1],&packet,sizeof packet,0) == sizeof packet);
+  assert(packet.request.op == GFX_SCANOUT_BATCH && packet.request.count == count && !packet.slot && !packet.flags);
+  const struct FrameSpec *sent = &packet.request.frame;
+  assert(sent->format.red == 264 && sent->format.green == 136 && sent->format.blue == 8 &&
+         !sent->format.alpha && sent->layer_rgba == GFX_EXACT_SOURCE);
+  assert(!memcmp(shared,areas,sizeof areas));
+  uint32_t counts[2];
+  memcpy(counts,shared+sizeof areas,sizeof counts);
+  assert(counts[0] && counts[1]);
+  struct BatchLayout layout;
+  assert(graphics_scanout_batch_layout(sent,areas,count,counts,capacity,&layout));
+  for (unsigned i=0; i<count; ++i) {
+    const struct BatchTile *tile = &layout.tiles[i];
+    const uint8_t *input = shared+tile->input_offset;
+    for (unsigned y=0; y<tile->source.h; ++y)
+      assert(!memcmp(input+(size_t)y*tile->source.w*sizeof(uint32_t),
+                     source_pixels+(tile->source.y+y)*frame.sw+tile->source.x,tile->source.w*sizeof(uint32_t)));
+    struct FrameSpec region = *sent;
+    region.x=areas[i].x; region.y=areas[i].y; region.w=areas[i].w; region.h=areas[i].h;
+    struct GraphicsEdgePatch edges[256];
+    unsigned expected = fill_test_edges(&region,edges,256);
+    assert(expected == counts[i]);
+    assert(!memcmp(input+(size_t)tile->source.w*tile->source.h*sizeof(uint32_t),edges,expected*sizeof *edges));
+  }
+  struct GraphicsTransfer current = graphics_transfer_totals();
+  assert(current.requests == previous.requests+1 && current.input_bytes == previous.input_bytes+layout.input_bytes &&
+         current.output_bytes == previous.output_bytes);
+  status = GFX_RETRY_TILES;
+  assert(send(sockets[1],&status,sizeof status,0) == sizeof status);
+  assert(!graphics_scanout_batch(0,&frame,areas,count,source_pixels,NULL,NULL,fill_test_edges));
+  assert(recv(sockets[1],&packet,sizeof packet,0) == sizeof packet && connection == sockets[0]);
+  assert(graphics_transfer_totals().requests == current.requests);
+  assert(!graphics_scanout_patches(1,&frame,&areas[1],1,source_pixels,NULL,NULL,fill_test_edges,true));
+  reply.device[GFX_SCANOUT_PATCH_BYTE] = (char)GFX_EXTENSION_SCANOUT_PATCH;
+  assert(accept_worker(&reply) && supports_scanout_patches);
+  status = GFX_OK;
+  assert(send(sockets[1],&status,sizeof status,0) == sizeof status);
+  assert(graphics_scanout_patches(1,&frame,&areas[1],1,source_pixels,NULL,NULL,fill_test_edges,true));
+  assert(recv(sockets[1],&packet,sizeof packet,0) == sizeof packet);
+  assert(packet.request.op == GFX_SCANOUT_PATCHES && packet.request.count == 1 &&
+         packet.slot == 1 && packet.flags == GFX_SCANOUT_REUSE);
+  assert(!memcmp(shared,&areas[1],sizeof areas[1]));
+  struct GraphicsTransfer patched = graphics_transfer_totals();
+  assert(patched.input_bytes-current.input_bytes < layout.input_bytes && patched.output_bytes == current.output_bytes);
+  status = GFX_RETRY_TILES;
+  assert(send(sockets[1],&status,sizeof status,0) == sizeof status);
+  assert(!graphics_scanout_patches(0,&frame,areas,count,source_pixels,NULL,NULL,fill_test_edges,true));
+  assert(recv(sockets[1],&packet,sizeof packet,0) == sizeof packet && connection == sockets[0]);
+  assert(graphics_transfer_totals().requests == patched.requests);
+  close(sockets[1]);
+  graphics_stop();
+  puts("掃描批次及保留像素的功能協商、來源與輪廓位址，以及逐區重試均通過。");
+}
+
 static unsigned batch_test_edges(const struct FrameSpec *f, struct GraphicsEdgePatch *patches,
                                  unsigned limit) {
   /* 中間的區域無輪廓，確認桌面知道哪些區塊仍須補畫。 */
@@ -849,7 +928,9 @@ int main(int argc, char **argv) {
   assert(argc == 2 || (argc == 3 && (!strcmp(argv[2], "--legacy") || !strcmp(argv[2], "--packed-only") ||
                                     !strcmp(argv[2], "--large-only"))));
   check_layer_copy();
+  check_scanout_packet();
   check_large_batch_declined();
+  if (argc == 2 && !strcmp(argv[1],"--protocol-only")) return 0;
   bool batch = argc == 2 || strcmp(argv[2], "--legacy");
   open_worker(argv[1]);
   assert(graphics_supports_tiles() && supports_batch == batch);

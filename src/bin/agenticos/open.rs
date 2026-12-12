@@ -19,8 +19,8 @@ use std::{
 use url::Url;
 
 const USAGE: &str = "用法  xdg-open 檔案、資料夾或 HTTP／HTTPS／file／mailto 網址\n      xdg-open --help | --manual | --version";
-const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player|paint 檔案";
-const RESULT_USAGE: &str = "用法  agenticos --open-result open|reveal|preview|text-editor|document-editor|media-player|paint 絕對路徑\n      agenticos --open-result text-editor 絕對路徑 --at 行號[:欄號]";
+const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player|paint|spreadsheet|office 檔案";
+const RESULT_USAGE: &str = "用法  agenticos --open-result open|reveal|preview|text-editor|document-editor|media-player|paint|spreadsheet|office 絕對路徑\n      agenticos --open-result text-editor 絕對路徑 --at 行號[:欄號]";
 // 文字上限外另留操作、識別碼及欄位分隔字元。
 const PLAN_CONTROL_REQUEST_MAX: usize = agenticos::plans::PLAN_TEXT_LIMIT + 104;
 
@@ -401,6 +401,38 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn terminal_panes(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+
+    const USAGE: &str = "用法  agenticos --terminal-panes zoom|restore|swap\n      agenticos --terminal-panes move new|分頁識別碼\n  使用 --terminal-tabs --json 查詢分頁識別碼。";
+    let request = match args {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [action] if action == "zoom" => "z".into(),
+        [action] if action == "restore" => "u".into(),
+        [action] if action == "swap" => "s".into(),
+        [action, target] if action == "move" && target == "new" => "m".into(),
+        [action, target] if action == "move" => {
+            let id: u32 = target.parse().context("分頁識別碼無效")?;
+            ensure!(id > 0, "分頁識別碼無效");
+            format!("m{id}")
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut socket = desktop_channel(b'T', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0];
+    socket.read_exact(&mut status).context("終端機未回報窗格操作結果")?;
+    match status[0] {
+        0 => Ok(()),
+        5 => bail!("終端機分頁已滿"),
+        6 => bail!("目的地須是另一個只有一個 Shell 的分頁"),
+        _ => bail!("請從已解鎖的桌面帳號操作目前的分割窗格"),
+    }
+}
+
 const FILE_TAB_LIMIT: usize = 8;
 const FILE_TAB_RESPONSE_LIMIT: u64 = (FILE_TAB_LIMIT * (2 * libc::PATH_MAX as usize + 72) + 32) as u64;
 
@@ -682,6 +714,118 @@ pub(super) fn dock(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn file_transfers(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法 agenticos --file-transfers [--offset 起點] [--json]\n     agenticos --file-transfers pause|resume|cancel 作業識別碼 [--json]";
+    const INVALID: &str = "檔案傳輸狀態格式無效";
+    const UNAVAILABLE: &str = "請從支援檔案傳輸控制的已解鎖桌面帳號執行";
+    const LIMIT: u64 = 16 * 1024;
+    if matches!(args,[help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest,true),
+        _ => (args,false),
+    };
+    let ordinal = |value: &str| value.parse::<u64>().ok().filter(|number| number.to_string() == value);
+    let (code, number) = match args {
+        [] => ('l',0),
+        [flag, offset] if flag == "--offset" => ('l',ordinal(offset).context("起點無效")?),
+        [action, id] => {
+            let code = match action.as_str() {
+                "pause" => 'h',
+                "resume" => 'r',
+                "cancel" => 'c',
+                _ => bail!("{USAGE}"),
+            };
+            (code,ordinal(id).filter(|&id| id != 0).context("作業識別碼無效")?)
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let channel = desktop_channel(b'g',format!("{code}\t{number}").as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    if code != 'l' {
+        let mut reply = [0];
+        channel.take(1).read_exact(&mut reply).context("桌面未確認檔案傳輸要求")?;
+        let (state, label) = match (reply[0],code) {
+            (b'q','h') => ("pause_requested","已送出暫停要求"),
+            (b'q','r') => ("resume_requested","已送出繼續要求"),
+            (b'q','c') => ("cancel_requested","已送出取消要求"),
+            (b's','h') => ("paused","傳輸已暫停"),
+            (b's','r') => ("running","傳輸進行中"),
+            (b's','c') => ("stopping","正在取消傳輸"),
+            (b't',_) => bail!("指定作業已結束或不存在，請重新查詢"),
+            (b'b',_) => bail!("傳輸狀態正在切換，請重新查詢"),
+            (b'n',_) => bail!("此傳輸尚未提供暫停與繼續控制"),
+            (4,_) => bail!("{UNAVAILABLE}"),
+            _ => bail!("桌面目前無法送出傳輸要求"),
+        };
+        if json { println!("{}",serde_json::json!({"id":number.to_string(),"state":state})); }
+        else { println!("{number}\t{label}"); }
+        return Ok(());
+    }
+    let mut bytes = Vec::new();
+    channel.take(LIMIT+1).read_to_end(&mut bytes)?;
+    ensure!(bytes != [4], "{UNAVAILABLE}");
+    ensure!(bytes.len() as u64 <= LIMIT && bytes.ends_with(b"\n"), "{INVALID}");
+    let payload = String::from_utf8_lossy(&bytes);
+    let mut lines = payload.lines();
+    let next = lines.next().and_then(|line| line.strip_prefix("v1\t")).and_then(ordinal).context(INVALID)?;
+    #[derive(Serialize)]
+    struct Transfer<'a> {
+        id: &'a str,
+        kind: &'a str,
+        state: &'a str,
+        pause_supported: bool,
+        items_done: u64,
+        items_total: u64,
+        items_failed: u64,
+        bytes_copied: u64,
+        bytes_total: Option<u64>,
+        folders: String,
+    }
+    let mut transfers = Vec::new();
+    for line in lines {
+        let fields: Vec<_> = line.splitn(10,'\t').collect();
+        let [id, kind @ ("copy" | "move" | "drop"), state, pause @ ("0" | "1"),
+             done, total, failed, copied, size, folders] = fields.as_slice()
+        else { bail!("{INVALID}"); };
+        ensure!(ordinal(id).is_some_and(|id| id != 0)
+            && matches!(*state,"preparing" | "running" | "pausing" | "paused" | "resuming" |
+                        "stopping" | "cancelled" | "failed" | "completed"), "{INVALID}");
+        let value = |part: &str| ordinal(part).context(INVALID);
+        transfers.push(Transfer {
+            id, kind, state, pause_supported: *pause == "1",
+            folders: folders.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect(),
+            items_done: value(done)?, items_total: value(total)?, items_failed: value(failed)?,
+            bytes_copied: value(copied)?, bytes_total: Some(value(size)?).filter(|&bytes| bytes != 0),
+        });
+    }
+    ensure!(transfers.len() <= 16 && (next == 0 || number.checked_add(transfers.len() as u64) == Some(next)),
+        "{INVALID}");
+    if json {
+        println!("{}",serde_json::json!({"transfers":transfers,"next_offset":(next != 0).then_some(next)}));
+    } else {
+        for transfer in transfers {
+            let state = match transfer.state {
+                "preparing" => "準備中",
+                "pausing" => "正在暫停",
+                "paused" => "已暫停",
+                "resuming" => "正在繼續",
+                "stopping" => "正在取消",
+                "cancelled" => "已取消",
+                "completed" => "已完成",
+                "failed" => "有項目未完成",
+                _ => "傳輸中",
+            };
+            println!("{}\t{state}\t{}/{}\t{}",transfer.id,transfer.items_done,transfer.items_total,transfer.folders);
+        }
+        if next != 0 { println!("後續項目可用 --offset {next} 查詢"); }
+    }
+    Ok(())
+}
+
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法  agenticos --file-selection [status | on | off] [--json]";
@@ -755,6 +899,26 @@ pub(super) fn character_view() -> anyhow::Result<()> {
 }
 pub(super) fn calculator() -> anyhow::Result<()> {
     desktop_request(b'C', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
+}
+pub(super) fn mail(args: &[OsString]) -> anyhow::Result<()> {
+    const USAGE: &str = "用法  agenticos --mail";
+    if matches!(args, [arg] if arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    anyhow::ensure!(args.is_empty(), "{USAGE}");
+    desktop_request(b'l', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
+}
+pub(super) fn netflix(args: &[OsString]) -> anyhow::Result<()> {
+    const USAGE: &str = "用法  agenticos --netflix";
+    if matches!(args, [arg] if arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    anyhow::ensure!(args.is_empty(), "{USAGE}");
+    desktop_request(b'o', &[]).map_err(|(status, error)| {
+        anyhow::Error::msg(if status == 3 { "影音 WebView 套件未安裝或圖形桌面未就緒".into() } else { error })
+    })
 }
 
 pub(super) fn color_meter(args: &[String]) -> anyhow::Result<()> {
@@ -1013,6 +1177,228 @@ pub(super) fn reply_activity(args: &[String], stop: bool) -> anyhow::Result<()> 
     Ok(())
 }
 
+pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::wire::{REPLY_TEXT_LIMIT, valid_reply_instruction};
+    use anyhow::{Context, bail, ensure};
+    use zeroize::Zeroizing;
+
+    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (destination, fork, options) = match args {
+        [flag, source, at, index, input, options @ ..] if flag == "--fork" && at == "--at" && input == "--stdin" => {
+            ensure!(agenticos::session::valid_conversation_id(source), "來源對話識別碼無效");
+            let index = index.parse::<usize>().ok().filter(|index| *index != 0).context("訊息序號須為正整數")?;
+            (flag, Some((source, index)), options)
+        }
+        [destination, input, options @ ..] if input == "--stdin" => (destination, None, options),
+        _ => bail!("{USAGE}"),
+    };
+    let mut json = false;
+    let mut wait = None;
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--json" if !json => json = true,
+            "--wait" if wait.is_none() => {
+                let seconds = options.next().and_then(|value| value.parse().ok())
+                    .filter(|seconds| (1..=600).contains(seconds)).context("等待時間須在 1 至 600 秒之間")?;
+                wait = Some(Duration::from_secs(seconds));
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let new = destination == "--new" || fork.is_some();
+    let thread = if new {
+        agenticos::store::Desktop::new_thread_id()
+    } else {
+        ensure!(agenticos::session::valid_conversation_id(destination), "對話識別碼無效");
+        destination.to_owned()
+    };
+    let mut bytes = Zeroizing::new(Vec::new());
+    io::stdin().take((REPLY_TEXT_LIMIT + 1) as u64).read_to_end(&mut bytes)
+        .context("無法讀取提問")?;
+    ensure!(bytes.len() <= REPLY_TEXT_LIMIT, "提問最多 {REPLY_TEXT_LIMIT} 個 UTF-8 位元組");
+    let prompt = std::str::from_utf8(&bytes).context("提問須使用 UTF-8 編碼")?;
+    ensure!(valid_reply_instruction(prompt), "提問須含非空白文字，並使用可顯示的字元");
+
+    let request = Zeroizing::new(if let Some((source, index)) = fork {
+        format!("start-fork-reply\t{thread}\t{source}\t{index}\t{prompt}")
+    } else {
+        let action = if new { "start-new-reply" } else { "start-reply" };
+        format!("{action}\t{thread}\t{prompt}")
+    });
+    let unconfirmed = || format!("尚未確認已保存提問，請用 --reply-history --thread {thread} 查詢");
+    let channel = start_desktop_request(b'P', request.as_bytes()).map_err(|failure| match failure {
+        RequestFailure::Unconfirmed(error) => anyhow::anyhow!("{error}。{}", unconfirmed()),
+        _ => anyhow::Error::msg(failure.legacy().1),
+    })?;
+    channel.set_read_timeout(Some(Duration::from_secs(4))).with_context(unconfirmed)?;
+    let mut reply = String::new();
+    channel.take(128).read_to_string(&mut reply).with_context(unconfirmed)?;
+    if let Some((target, run)) = reply.strip_prefix("s\t").and_then(|value| value.split_once('\t')) {
+        ensure!(target == thread && uuid::Uuid::parse_str(run).is_ok_and(|id| id.to_string() == run), "{}", unconfirmed());
+        if let Some(timeout) = wait {
+            return agenticos::session::follow_accepted_reply(target, run, timeout, json, reply_follow_channel);
+        }
+        if json {
+            println!("{}", serde_json::json!({"thread_id": target, "run_id": run, "state": "accepted"}));
+        } else if fork.is_some() {
+            println!("已建立分支並保存修改後的提問\t{thread}\t{run}");
+        } else if new {
+            println!("已建立對話並保存提問\t{thread}\t{run}");
+        } else {
+            println!("已保存提問\t{run}");
+        }
+        return Ok(());
+    }
+    let message = match reply.as_str() {
+        "m" => "找不到指定序號的使用者提問，請用 --conversation-search 查詢",
+        "t" if fork.is_some() => "找不到可建立分支的來源對話",
+        "t" if new => "無法使用這個新對話識別碼",
+        "t" => "找不到可送出新提問的對話，請用 --conversation-search 查詢",
+        "l" => "請先在桌面登入或設定 AI 供應商",
+        "b" => "桌面正在處理其他工作，請用 --reply-live 確認狀態",
+        "i" => "服務拒絕提問格式",
+        "x" => "提問要求已到期",
+        "\x04" => "請從已解鎖的桌面帳號執行，並確認桌面支援從終端送出提問",
+        _ => bail!("{}", unconfirmed()),
+    };
+    bail!("{message}")
+}
+
+pub(super) fn reply_followup(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::wire::{REPLY_TEXT_LIMIT, valid_reply_instruction};
+    use anyhow::{Context, bail, ensure};
+    use zeroize::Zeroizing;
+
+    const USAGE: &str = "用法 agenticos --reply-followup enqueue 對話識別碼 目前執行識別碼 --stdin [--json]\n\
+                         \x20    agenticos --reply-followup list [--thread 對話識別碼] [--json] [--data-dir 目錄]\n\
+                         \x20    agenticos --reply-followup edit 排入的執行識別碼 版本碼 --stdin [--json]\n\
+                         \x20    agenticos --reply-followup move 排入的執行識別碼 before|after 參照執行識別碼 [--json]\n\
+                         \x20    agenticos --reply-followup cancel 排入的執行識別碼 [--json]";
+    match args {
+        [help] if help == "--help" || help == "-h" => { println!("{USAGE}"); return Ok(()); }
+        [list, options @ ..] if list == "list" => return agenticos::session::reply_followup_list_cli(options),
+        _ => {}
+    }
+    let valid_run = |run: &str| uuid::Uuid::parse_str(run).is_ok_and(|id| id.to_string() == run);
+    let (args, json) = args.split_last().filter(|(last, _)| *last == "--json")
+        .map_or((args, false), |(_, args)| (args, true));
+    let prompt = || -> anyhow::Result<Zeroizing<String>> {
+        let mut bytes = Zeroizing::new(Vec::new());
+        io::stdin().take((REPLY_TEXT_LIMIT + 1) as u64).read_to_end(&mut bytes).context("無法讀取提問")?;
+        let text = std::str::from_utf8(&bytes).context("提問須使用 UTF-8 編碼")?;
+        ensure!(valid_reply_instruction(text), "提問須含非空白文字，且最多 {REPLY_TEXT_LIMIT} 個 UTF-8 位元組");
+        Ok(Zeroizing::new(text.to_owned()))
+    };
+    let (request, success, target) = match args {
+        [operation, thread, run, input] if operation == "enqueue" && input == "--stdin" => {
+            ensure!(agenticos::session::valid_conversation_id(thread) && valid_run(run),
+                "請使用 --reply-live 取得有效的對話及執行識別碼");
+            (Zeroizing::new(format!("followup-add\t{thread}\t{run}\t{}", &*prompt()?)), "queued", None)
+        }
+        [operation, id, revision, input] if operation == "edit" && input == "--stdin" && valid_run(id) => {
+            ensure!(revision.len() == 64 && revision.bytes().all(|ch| ch.is_ascii_hexdigit()),
+                "請使用 --reply-followup list --json 取得提問版本碼");
+            let revision = revision.to_ascii_lowercase();
+            (Zeroizing::new(format!("followup-edit\t{id}\t{revision}\t{}", &*prompt()?)), "edited", Some(id.as_str()))
+        }
+        [operation, id, order, anchor] if operation == "move" && valid_run(id) && valid_run(anchor)
+            && id != anchor && matches!(order.as_str(), "before" | "after") => {
+            (Zeroizing::new(format!("followup-move\t{id}\t{order}\t{anchor}")), "moved", Some(id.as_str()))
+        }
+        [operation, id] if operation == "cancel" && valid_run(id) => {
+            (Zeroizing::new(format!("followup-cancel\t{id}")), "cancelled", Some(id.as_str()))
+        }
+        _ => bail!("{USAGE}"),
+    };
+    const UNCONFIRMED: &str = "尚未確認佇列是否已更新，請用 --reply-followup list 查詢";
+    let channel = start_desktop_request(b'P', request.as_bytes()).map_err(|failure| match failure {
+        RequestFailure::Unconfirmed(error) => anyhow::anyhow!("{error}。{UNCONFIRMED}"),
+        _ => anyhow::Error::msg(failure.legacy().1),
+    })?;
+    channel.set_read_timeout(Some(Duration::from_secs(4))).context(UNCONFIRMED)?;
+    let mut reply = String::new();
+    channel.take(128).read_to_string(&mut reply).context(UNCONFIRMED)?;
+    let id = match (reply.as_str(), target) {
+        ("s", Some(id)) => id,
+        (receipt, None) if receipt.strip_prefix("s\t").is_some_and(valid_run) => &receipt[2..],
+        ("f", _) => bail!("後續提問佇列已滿"),
+        ("r", _) => bail!("提問內容已變更，請重新讀取佇列與版本碼"),
+        ("t", Some(_)) => bail!("指定提問已變更或不在同一對話，請重新讀取佇列"),
+        ("t", None) => bail!("指定回覆已結束或已切換，請用 --reply-live 查詢"),
+        ("x", _) => bail!("佇列要求已到期"),
+        ("i", _) => bail!("服務拒絕後續提問格式"),
+        ("b", _) => bail!("桌面正在處理另一個控制要求"),
+        ("\x04", _) => bail!("請從已解鎖的桌面帳號執行"),
+        _ => bail!("{UNCONFIRMED}"),
+    };
+    if json {
+        println!("{}", serde_json::json!({"state": success, "run_id": id}));
+    } else {
+        let message = match success {
+            "queued" => "已排入後續提問",
+            "edited" => "已更新後續提問",
+            "moved" => "已調整後續提問順序",
+            _ => "已移除後續提問",
+        };
+        println!("{message}\t{id}");
+    }
+    Ok(())
+}
+
+pub(super) fn reply_follow_channel(run: &str, thread: Option<&str>, timeout: Duration) -> anyhow::Result<UnixStream> {
+    let request = format!("follow\t{run}\t{}\t{}", thread.unwrap_or(""), timeout.as_secs());
+    let stream = desktop_channel(b'Y', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    stream.set_read_timeout(Some(timeout + Duration::from_secs(3)))?;
+    Ok(stream)
+}
+
+pub(super) fn reply_steer(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::wire::{REPLY_TEXT_LIMIT, valid_reply_instruction};
+    use anyhow::{Context, bail, ensure};
+    use zeroize::Zeroizing;
+
+    const USAGE: &str = "用法 agenticos --reply-steer 執行識別碼 --stdin [--json]";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (run, json) = match args {
+        [run, input] if input == "--stdin" => (run, false),
+        [run, input, json] if input == "--stdin" && json == "--json" => (run, true),
+        _ => bail!("{USAGE}"),
+    };
+    ensure!(uuid::Uuid::parse_str(run).is_ok_and(|id| id.to_string() == *run),
+        "執行識別碼無效，請用 --reply-live 查詢");
+    let mut input = Zeroizing::new(String::new());
+    io::stdin().take((REPLY_TEXT_LIMIT+3) as u64)
+        .read_to_string(&mut input).context("無法讀取 UTF-8 補充指示")?;
+    let text = input.trim();
+    ensure!(input.len() <= REPLY_TEXT_LIMIT+2 && valid_reply_instruction(text),
+        "補充指示須為非空白文字，最多 {REPLY_TEXT_LIMIT} 個 UTF-8 位元組");
+    let request = Zeroizing::new(format!("{run}\t{text}"));
+    let channel = desktop_channel(b'Y', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let unconfirmed = "尚未確認已保存補充指示，請用 --reply-history --run 查詢這次執行";
+    channel.set_read_timeout(Some(Duration::from_secs(17))).context(unconfirmed)?;
+    let mut status = [0];
+    channel.take(1).read_exact(&mut status).context(unconfirmed)?;
+    match status[0] {
+        b's' if json => println!("{}", serde_json::json!({"run_id":run,"state":"saved"})),
+        b's' => println!("已保存補充指示\t{run}"),
+        b't' => bail!("指定回覆已結束或已切換，請用 --reply-live 查詢"),
+        b'n' => bail!("臨時對話無法補充前景回覆"),
+        b'b' => bail!("目前無法提交補充指示，請用 --reply-live 確認執行狀態"),
+        b'a' => bail!("補充指示格式無效"),
+        4 => bail!("請從已解鎖的桌面帳號執行，並確認桌面支援補充指示"),
+        _ => bail!("{unconfirmed}"),
+    }
+    Ok(())
+}
+
 pub(super) fn reply_resume(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法 agenticos --reply-resume [對話識別碼 上次執行識別碼] [--json]\n     agenticos --reply-resume --open 對話識別碼 上次執行識別碼 [--json]\n  --open 會開啟指定對話並接續回覆。用 --conversation-search --resumable --json 查詢各對話的待接續回覆。";
@@ -1178,6 +1564,164 @@ pub(super) fn conversation_archive(args: &[String]) -> anyhow::Result<()> {
         "b" => bail!("桌面正在處理其他工作"),
         "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
         _ => bail!("{unconfirmed}"),
+    }
+    Ok(())
+}
+
+pub(super) fn conversation_open(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::session::{conversation_message_reference, valid_conversation_id};
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --conversation-open 對話識別碼 [--at 訊息索引] [--json]\n\
+          agenticos --conversation-open --reference 訊息參照 [--json]";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest, true),
+        _ => (args, false),
+    };
+    let (id, message) = match args {
+        [id] if !id.starts_with("--") => (id.as_str(), None),
+        [id, flag, index] if flag == "--at" && !id.starts_with("--") => {
+            let index = index.parse::<usize>().context("訊息索引從 1 開始")?;
+            ensure!(index > 0, "訊息索引從 1 開始");
+            (id.as_str(), Some(index))
+        }
+        [flag, reference] if flag == "--reference" => {
+            let (id, index) = conversation_message_reference(reference).context("訊息參照格式有誤")?;
+            (id, Some(index))
+        }
+        _ => bail!("{USAGE}"),
+    };
+    ensure!(valid_conversation_id(id), "對話識別碼無效");
+    let position = message.map_or_else(|| "latest".into(), |index| index.to_string());
+    let request = format!("open-thread\t{id}\t{position}");
+    let channel = desktop_channel(b'P', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    const UNCONFIRMED: &str = "尚未確認對話已開啟，請先查看桌面";
+    let mut response = String::new();
+    channel.take(64).read_to_string(&mut response).context(UNCONFIRMED)?;
+    match response.as_str() {
+        "t" => bail!("找不到對話"),
+        "a" => bail!("請先還原已封存的對話"),
+        "m" => bail!("找不到可顯示的指定訊息"),
+        "b" => bail!("目前有工作進行中，請稍後再試"),
+        "x" => bail!("開啟對話的要求已逾期"),
+        "e" => bail!("無法開啟對話"),
+        "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => {}
+    }
+    ensure!(response == format!("s\t{id}\t{}",message.unwrap_or_default()), "{UNCONFIRMED}");
+    if json {
+        println!("{}", serde_json::json!({"thread_id":id,"message_index":message,"opened":true}));
+    } else if let Some(index) = message {
+        println!("已開啟對話 {id} 的第 {index} 則訊息");
+    } else {
+        println!("已開啟對話 {id}");
+    }
+    Ok(())
+}
+
+pub(super) fn conversation_read_state(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    let Some(action) = args.first().filter(|action| matches!(action.as_str(), "read" | "unread")) else {
+        return agenticos::session::conversation_read_state_cli(args.iter().cloned());
+    };
+    const USAGE: &str = "用法  agenticos --conversation-read-state read|unread 對話識別碼 版本 [--json]";
+    let (id, revision, json) = match args {
+        [_, id, revision] => (id, revision, false),
+        [_, id, revision, flag] if flag == "--json" => (id, revision, true),
+        _ => bail!("{USAGE}"),
+    };
+    ensure!(agenticos::session::valid_conversation_id(id), "對話識別碼無效");
+    let revision = revision.parse::<u32>().context(USAGE)?;
+    let request = format!("thread-read-state\t{id}\t{revision}\t{action}");
+    let channel = desktop_channel(b'P', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    const UNCONFIRMED: &str = "服務尚未確認變更，請先查閱對話的已讀狀態";
+    let mut response = String::new();
+    channel.take(64).read_to_string(&mut response).context(UNCONFIRMED)?;
+    match response.as_str() {
+        "t" => bail!("找不到可更新的對話"),
+        "e" => bail!("無法儲存對話的已讀狀態"),
+        "x" => bail!("更新要求已逾期"),
+        "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => {}
+    }
+    let mut fields = response.split('\t');
+    let (Some(status @ ("s" | "c")), Some(revision), Some(position), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next()) else { bail!("{UNCONFIRMED}"); };
+    let revision = revision.parse::<u32>().context(UNCONFIRMED)?;
+    let first_unread = if position == "-" { None } else { Some(position.parse::<usize>().context(UNCONFIRMED)?) };
+    if json {
+        println!("{}", serde_json::json!({"thread_id":id,"updated":status=="s",
+            "read_state":{"revision":revision,"first_unread":first_unread}}));
+    } else if status == "s" {
+        println!("{id}\t{revision}\t{position}");
+    }
+    ensure!(status == "s", "對話的已讀狀態已變更，請先重新查詢");
+    Ok(())
+}
+
+pub(super) fn conversation_fork(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --conversation-fork 對話識別碼 [--at 訊息索引] [--title 標題] [--open] [--json]";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut args = args.iter().map(String::as_str);
+    let source = args.next().context(USAGE)?;
+    ensure!(agenticos::session::valid_conversation_id(source), "對話識別碼無效");
+    let (mut at, mut title, mut open, mut json) = (None, None, false, false);
+    while let Some(option) = args.next() {
+        match option {
+            "--at" if at.is_none() => {
+                let index = args.next().context(USAGE)?.parse::<usize>().context("訊息索引從 1 開始")?;
+                ensure!(index > 0, "訊息索引從 1 開始");
+                at = Some(index);
+            }
+            "--title" if title.is_none() => {
+                let name = args.next().context(USAGE)?.trim();
+                ensure!(!name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control),
+                        "分支標題需為 1 至 128 個 UTF-8 位元組，且不得含控制字元");
+                title = Some(name);
+            }
+            "--open" if !open => open = true,
+            "--json" if !json => json = true,
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let position = at.map_or_else(|| "latest".into(), |index| index.to_string());
+    let request = format!("fork-thread\t{source}\t{position}\t{}\t{}", u8::from(open), title.unwrap_or(""));
+    let channel = desktop_channel(b'P', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    const UNCONFIRMED: &str = "尚未確認分支是否已建立，請先查閱對話清單";
+    let mut response = String::new();
+    channel.take(96).read_to_string(&mut response).context(UNCONFIRMED)?;
+    match response.as_str() {
+        "t" => bail!("找不到來源對話"),
+        "m" => bail!("找不到可分支的來源訊息"),
+        "a" => bail!("請先還原已封存的來源對話"),
+        "i" => bail!("分支要求的參數不符"),
+        "b" => bail!("目前有工作進行中，請稍後再試"),
+        "x" => bail!("分支要求已逾期"),
+        "e" => bail!("無法儲存對話分支"),
+        "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => {}
+    }
+    let (status, rest) = response.split_once('\t').context(UNCONFIRMED)?;
+    let (id, message) = rest.split_once('\t').context(UNCONFIRMED)?;
+    let message = message.parse::<usize>().context(UNCONFIRMED)?;
+    ensure!(
+        matches!(status,"s" | "u") && message != 0 && at.is_none_or(|at| at == message) &&
+        id != source && agenticos::session::valid_conversation_id(id), "{UNCONFIRMED}"
+    );
+    ensure!(status == "s", "未能確認分支已儲存，請用新對話識別碼 {id} 查閱");
+    if json {
+        println!("{}", serde_json::json!({
+            "thread_id": id, "origin": {"thread_id": source, "message_index": message}, "opened": open,
+        }));
+    } else {
+        println!("已建立分支 {id}（來源 {source}，訊息 {message}）");
     }
     Ok(())
 }
@@ -1629,6 +2173,79 @@ pub(super) fn mouse(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn touchpad(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --touchpad [--json | reset]\n      agenticos --touchpad tap|secondary|typing-guard|workspace-swipe on|off [--json]";
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest,true),
+        _ => (args,false),
+    };
+    let command = match args {
+        [] => "status".into(),
+        [flag] if flag == "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [action] if action == "reset" => action.clone(),
+        [action, value] if matches!(action.as_str(), "tap" | "secondary" | "typing-guard" | "workspace-swipe")
+            && matches!(value.as_str(), "on" | "off") => format!("{action}\t{value}"),
+        _ => bail!("{USAGE}"),
+    };
+    let query = |request: &str| -> anyhow::Result<String> {
+        let mut socket = desktop_channel(b'M', request.as_bytes())
+            .map_err(|(_, error)| anyhow::Error::msg(error))?;
+        let mut status = [0];
+        socket.read_exact(&mut status).context("桌面未回報觸控板設定")?;
+        ensure!(status[0] == 0, "桌面已鎖定或未提供觸控板設定");
+        let mut reply = String::new();
+        socket.take(32).read_to_string(&mut reply)?;
+        Ok(reply)
+    };
+    let mut reply = query(&format!("touchpad\tv2\t{command}"))?;
+    if reply == "E\tinvalid\n" {
+        ensure!(!command.starts_with("workspace-swipe\t"), "目前的桌面尚未提供多指桌面手勢設定");
+        reply = query(&format!("touchpad\t{command}"))?;
+    }
+    let body = reply.strip_suffix('\n').context("觸控板設定回覆未完整")?;
+    match body {
+        "E\tinvalid" => bail!("桌面拒絕觸控板設定參數"),
+        "E\tsave" => bail!("未能確認觸控板設定已儲存"),
+        _ => {}
+    }
+    let enabled = |value| match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => bail!("觸控板開關回覆無效"),
+    };
+    let count = |value: &str| value.parse::<u8>().context("觸控板數量回覆無效");
+    let fields: Vec<_> = body.split('\t').collect();
+    let (tap, secondary, typing, devices, swipe, swipe_devices) = match fields.as_slice() {
+        ["v1", tap, secondary, typing, devices] => (*tap,*secondary,*typing,count(devices)?,None,None),
+        ["v2", tap, secondary, typing, swipe, devices, compatible] => {
+            let (devices, compatible) = (count(devices)?,count(compatible)?);
+            ensure!(compatible <= devices, "支援手勢的觸控板數量回覆無效");
+            (*tap,*secondary,*typing,devices,Some(enabled(*swipe)?),Some(compatible))
+        }
+        _ => bail!("觸控板設定回覆格式不符"),
+    };
+    let (tap, secondary, typing) = (enabled(tap)?, enabled(secondary)?, enabled(typing)?);
+    if json {
+        println!("{}", serde_json::json!({
+            "tap_to_click": tap, "two_finger_secondary": secondary,
+            "typing_guard": typing, "detected_devices": devices,
+            "workspace_swipe": swipe, "workspace_swipe_devices": swipe_devices,
+        }));
+    } else {
+        let state = |enabled| if enabled { "開啟" } else { "關閉" };
+        println!("已偵測的觸控板\t{devices}\n輕點即點按\t{}\n兩指按右鍵\t{}\n打字時防止誤觸\t{}",
+                 state(tap), state(secondary), state(typing));
+        if let (Some(swipe), Some(compatible)) = (swipe, swipe_devices) {
+            println!("三指或四指滑動管理桌面\t{}\n支援多指桌面手勢的觸控板\t{compatible}", state(swipe));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn mouse_keys(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法  agenticos --mouse-keys [--json | on | off | layout keypad|compact]";
@@ -1811,12 +2428,20 @@ pub(super) fn sticky_keys(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --language-settings [--json]";
+    const USAGE: &str = "用法  agenticos --language-settings [--json | set en|zh-TW|ja|ko]";
     let json = match args {
         [] => false,
         [flag] if flag == "--json" => true,
         [flag] if flag == "--help" => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        [action, language] if action == "set" => {
+            ensure!(agenticos::LANGUAGES.contains(&language.as_str()), "不支援的系統語言 {language}");
+            let request = format!("\t{language}");
+            desktop_request(b'L', request.as_bytes())
+                .map_err(|(_, error)| anyhow::Error::msg(error))?;
+            println!("系統語言\t{language}");
             return Ok(());
         }
         _ => bail!("{USAGE}"),
@@ -1868,16 +2493,149 @@ pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn window_response(request: &str) -> anyhow::Result<String> {
+    use anyhow::{Context, ensure};
+    const REPLY_LIMIT: usize = 2048;
+    let mut channel = desktop_channel(b'W', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0u8; 1];
+    channel
+        .read_exact(&mut status)
+        .context("桌面未回報視窗狀態")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供視窗管理服務");
+    let mut body = String::new();
+    channel
+        .take((REPLY_LIMIT + 1) as u64)
+        .read_to_string(&mut body)?;
+    ensure!(
+        body.len() <= REPLY_LIMIT && body.ends_with('\n'),
+        "視窗回覆未完整"
+    );
+    Ok(body)
+}
+
+fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --windows desktop list|new [--json]\n      agenticos --windows desktop switch|close 桌面編號 [--json]\n      agenticos --windows desktop move 視窗ID|focused 桌面編號 [--json]";
+    const LIMIT: u8 = 8;
+    if matches!(command, [help] if help == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let number = |value: &str| -> anyhow::Result<u8> {
+        let number: u8 = value.parse().context("桌面編號須為 1 至 8")?;
+        ensure!((1..=LIMIT).contains(&number), "桌面編號須為 1 至 8");
+        Ok(number)
+    };
+    let request = match command {
+        [] => "desktop\tlist".to_owned(),
+        [op] if matches!(op.as_str(), "list" | "new") => format!("desktop\t{op}"),
+        [op, value] if matches!(op.as_str(), "switch" | "close") => {
+            format!("desktop\t{op}\t{}", number(value)?)
+        }
+        [op, id, value] if op == "move" => {
+            ensure!(desktop_id(id), "視窗 ID 格式不符");
+            format!("desktop\tmove\t{id}\t{}", number(value)?)
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let body = window_response(&request)?;
+    let mut rows = body.lines();
+    let header = rows.next().context("桌面回覆未完整")?;
+    match header {
+        "E\tdesktop-limit" => bail!("已建立最多 8 個虛擬桌面"),
+        "E\tdesktop-number" => bail!("找不到指定的桌面"),
+        "E\tlast-desktop" => bail!("至少需要保留一個桌面"),
+        "E\tunknown" => bail!("找不到指定的視窗"),
+        "E\tclosed" => bail!("指定的視窗目前已關閉"),
+        "E\tunavailable" => bail!("目前無法執行這項桌面操作"),
+        _ => {}
+    }
+    let fields: Vec<_> = header.split('\t').collect();
+    let ["d1", current, count] = fields.as_slice() else {
+        bail!("虛擬桌面回覆格式不符");
+    };
+    let (current, count) = (number(current)?, number(count)?);
+    ensure!(current <= count, "目前的桌面編號超出範圍");
+    #[derive(Serialize)]
+    struct DesktopWindow<'a> {
+        id: &'a str,
+        minimized: bool,
+    }
+    #[derive(Serialize)]
+    struct Desktop<'a> {
+        number: u8,
+        windows: Vec<DesktopWindow<'a>>,
+    }
+    let mut desktops: Vec<_> = (1..=count)
+        .map(|number| Desktop {
+            number,
+            windows: Vec::new(),
+        })
+        .collect();
+    for row in rows {
+        let mut fields = row.split('\t');
+        let (Some(index), Some(id), Some(minimized), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            bail!("桌面視窗欄位不符");
+        };
+        let index = number(index)?;
+        ensure!(
+            index <= count && desktop_id(id) && matches!(minimized, "0" | "1"),
+            "桌面視窗欄位不符"
+        );
+        desktops[usize::from(index - 1)]
+            .windows
+            .push(DesktopWindow {
+                id,
+                minimized: minimized == "1",
+            });
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"current":current,"desktops":desktops})
+        );
+    } else {
+        for desktop in desktops {
+            println!(
+                "桌面 {}{}",
+                desktop.number,
+                if desktop.number == current {
+                    "（目前）"
+                } else {
+                    ""
+                }
+            );
+            for window in desktop.windows {
+                println!(
+                    "  {}{}",
+                    window.id,
+                    if window.minimized {
+                        "（已最小化）"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
-    const REPLY_LIMIT: usize = 2048;
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、maximized、floating。\n  並排時，第一個視窗位於左側或上方。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
     let json = args.last().is_some_and(|flag| flag == "--json");
     let command = &args[..args.len() - usize::from(json)];
+    if let [mode, rest @ ..] = command && mode == "desktop" {
+        return virtual_desktops(rest,json);
+    }
     let valid = desktop_id;
     let request = match command {
         [] if !json => "list".into(),
@@ -1893,6 +2651,10 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             ensure!(valid(placement), "視窗位置格式不符");
             format!("tile\t{id}\t{placement}")
         }
+        [op, axis, first, second] if op == "pair" && matches!(axis.as_str(), "columns" | "rows") => {
+            ensure!(valid(first) && valid(second) && first != second, "請指定兩個不同的視窗 ID");
+            format!("pair\t{axis}\t{first}\t{second}")
+        }
         [op, axis, percent] if op == "split" && matches!(axis.as_str(), "columns" | "rows") => {
             let percent: u8 = percent.parse().context(USAGE)?;
             ensure!(percent <= 100, "比例須在 0% 至 100% 之間");
@@ -1900,17 +2662,7 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
         }
         _ => bail!("{USAGE}"),
     };
-    let mut channel = desktop_channel(b'W', request.as_bytes())
-        .map_err(|(_, message)| anyhow::Error::msg(message))?;
-    let mut status = [0u8; 1];
-    channel.read_exact(&mut status).context("桌面未回報視窗狀態")?;
-    ensure!(status[0] == 0, "桌面已鎖定或未提供視窗管理服務");
-    let mut body = String::new();
-    channel.take((REPLY_LIMIT + 1) as u64).read_to_string(&mut body)?;
-    ensure!(
-        body.len() <= REPLY_LIMIT && body.ends_with('\n'),
-        "視窗回覆未完整"
-    );
+    let body = window_response(&request)?;
     let mut lines = body.lines();
     match lines.next() {
         Some(line) if line.starts_with("g\t") => {
@@ -1942,10 +2694,26 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        Some(line) if line.starts_with("a\t") => {
+            let fields: Vec<_> = line[2..].split('\t').collect();
+            let [axis, first, second, position] = fields.as_slice() else {
+                bail!("視窗並排回覆格式不符");
+            };
+            ensure!(matches!(*axis,"columns" | "rows") && valid(first) && valid(second)
+                && first != second && lines.next().is_none(), "視窗並排回覆格式不符");
+            let position: u32 = position.parse()?;
+            if json {
+                println!("{}", serde_json::json!({"axis":axis,"first":first,"second":second,"position":position}));
+            } else {
+                println!("{axis}\t{first}\t{second}\t{position}");
+            }
+            return Ok(());
+        }
         Some("v1") => {}
         Some("E\tunknown") => bail!("無法識別這個視窗 ID"),
         Some("E\tclosed") => bail!("指定的視窗目前已關閉"),
         Some("E\tplacement") => bail!("無法識別指定的排列位置"),
+        Some("E\tpair") => bail!("請選擇有效的並排方向與兩個不同的視窗 ID"),
         Some("E\tsplit") => bail!("分隔線方向或比例不符"),
         Some("E\tadjacent") => bail!("目前沒有可調整分隔線的相鄰貼齊視窗"),
         Some("E\tsize") => bail!("目前的工作區無法容納這個視窗的最小尺寸"),
@@ -2422,6 +3190,7 @@ pub(super) fn notification_mode(json: bool) -> anyhow::Result<()> {
     let (mode, until) = match (fields.next(), fields.next(), fields.next(), fields.next()) {
         (Some("v1"), Some("0"), Some("0"), None) => ("off", None),
         (Some("v1"), Some("1"), Some("0"), None) => ("manual", None),
+        (Some("v1"), Some("3"), Some("0"), None) => ("scheduled", None),
         (Some("v1"), Some("2"), Some(stamp), None) => {
             let time = stamp.parse::<i64>()?;
             ensure!(time > 0, "通知模式的時間不符");
@@ -2439,7 +3208,101 @@ pub(super) fn notification_mode(json: bool) -> anyhow::Result<()> {
     } else if let Some(until) = until {
         println!("勿擾至 {}", until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
     } else {
-        println!("{}", if mode == "manual" { "勿擾" } else { "正常" });
+        println!("{}", match mode {
+            "manual" => "勿擾",
+            "scheduled" => "按排程勿擾",
+            _ => "正常",
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn notification_schedule(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+
+    const USAGE: &str = "用法  agenticos --notification-schedule [--json]\n\
+          agenticos --notification-schedule set HH:MM HH:MM [daily|weekdays|weekends|mon,wed] [--json]\n\
+          agenticos --notification-schedule clear [--json]";
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let (json, args) = match args.split_last() {
+        Some((option, rest)) if option == "--json" => (true, rest),
+        _ => (false, args),
+    };
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let change = match args.as_slice() {
+        ["--help"] if !json => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [] => None,
+        ["clear"] => Some("s\t0\t0\t0".into()),
+        ["set", start, end] | ["set", start, end, _] => {
+            let (start, end) = (clock_minutes(start)?, clock_minutes(end)?);
+            ensure!(start != end, "開始與結束時間必須不同");
+            let days = match args.get(3).copied().unwrap_or("daily") {
+                "daily" => 127,
+                "weekdays" => 31,
+                "weekends" => 96,
+                list => {
+                    let mut mask = 0;
+                    for day in list.split(',') {
+                        let index = DAYS.iter().position(|value| *value == day)
+                            .context("請指定 daily、weekdays、weekends 或以逗號分隔的星期")?;
+                        mask |= 1 << index;
+                    }
+                    mask
+                }
+            };
+            Some(format!("s\t{start}\t{end}\t{days}"))
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let request = |value: &[u8]| desktop_channel(b'n', value).map_err(|(_, error)| anyhow::Error::msg(error));
+    if let Some(change) = change {
+        let mut result = [0];
+        request(change.as_bytes())?.read_exact(&mut result)
+            .context("尚未確認排程是否儲存，請稍後查詢")?;
+        match result[0] {
+            b's' => {}
+            b'b' => bail!("有另一筆勿擾排程正在儲存"),
+            b'r' => bail!("未能儲存勿擾排程"),
+            b'u' => bail!("尚未確認排程是否儲存，請稍後查詢"),
+            _ => bail!("目前無法修改桌面的勿擾排程"),
+        }
+    }
+    let mut socket = request(b"s")?;
+    let mut status = [0];
+    socket.read_exact(&mut status).context("桌面未回報勿擾排程")?;
+    ensure!(status[0] == 0, "目前無法取得桌面的勿擾排程");
+    let mut body = String::new();
+    socket.take(81).read_to_string(&mut body)?;
+    ensure!(body.len() <= 80, "勿擾排程回覆過長");
+    let line = body.strip_suffix('\n').context("勿擾排程回覆未完整")?;
+    let fields = line.split('\t').collect::<Vec<_>>();
+    let ["v1", start, end, days, active @ ("0" | "1")] = fields.as_slice() else {
+        bail!("勿擾排程回覆格式不符");
+    };
+    let (start, end, days, active) = (start.parse::<u16>()?, end.parse::<u16>()?, days.parse::<u8>()?, *active == "1");
+    ensure!(
+        (days == 0 && start == 0 && end == 0 && !active) ||
+        ((1..=127).contains(&days) && start < 1440 && end < 1440 && start != end),
+        "勿擾排程回覆格式不符"
+    );
+    let weekdays = DAYS.iter().enumerate().filter_map(|(i, day)| (days & (1 << i) != 0).then_some(day)).collect::<Vec<_>>();
+    let format_time = |value| format!("{:02}:{:02}", value / 60, value % 60);
+    if json {
+        println!("{}", serde_json::json!({
+            "enabled": days != 0,
+            "active": active,
+            "start": (days != 0).then(|| format_time(start)),
+            "end": (days != 0).then(|| format_time(end)),
+            "weekdays": weekdays,
+        }));
+    } else if days == 0 {
+        println!("勿擾排程未設定");
+    } else {
+        println!("{}–{}  {}  {}", format_time(start), format_time(end), weekdays.into_iter().copied().collect::<Vec<_>>().join(","),
+                 if active { "按排程勿擾" } else { "排程待命" });
     }
     Ok(())
 }
@@ -2475,6 +3338,15 @@ struct DisplayFrameWork {
     vulkan_requests: u64,
     vulkan_input_bytes: u64,
     vulkan_output_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vulkan_reused_pixels: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct DisplayScanoutStats {
+    presented_frames: u64,
+    reused_frames: u64,
+    reused_pixels: u64,
 }
 
 #[derive(Serialize)]
@@ -2488,6 +3360,8 @@ struct Composition<'a> {
     last_frame_details: Option<CompositionDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_frame_work: Option<DisplayFrameWork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scanout_stats: Option<DisplayScanoutStats>,
 }
 
 #[derive(Serialize)]
@@ -2501,23 +3375,41 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     use anyhow::{Context, ensure};
     let line = text.strip_suffix('\n').context("畫面狀態回覆未完整")?;
     let fields: Vec<_> = line.split('\t').collect();
-    let (metadata, work) = match fields.as_slice() {
-        ["v4" | "v5", .., regions, pixels, requests, input, output] => {
+    let (frame_fields, reused, scanout_stats) = match fields.as_slice() {
+        ["v6", .., reused, frames, reused_frames, reused_pixels] => {
+            let stats = DisplayScanoutStats {
+                presented_frames: frames.parse()?,
+                reused_frames: reused_frames.parse()?,
+                reused_pixels: reused_pixels.parse()?,
+            };
+            ensure!(
+                stats.reused_frames <= stats.presented_frames
+                    && stats.reused_pixels >= stats.reused_frames
+                    && (stats.reused_frames == 0) == (stats.reused_pixels == 0),
+                "掃描輸出累計無效"
+            );
+            (&fields[..fields.len() - 4], Some(reused.parse::<u64>()?), Some(stats))
+        }
+        other => (other, None, None),
+    };
+    let (metadata, work) = match frame_fields {
+        ["v4" | "v5" | "v6", .., regions, pixels, requests, input, output] => {
             let work = DisplayFrameWork {
                 updated_regions: regions.parse()?,
                 updated_pixels: pixels.parse()?,
                 vulkan_requests: requests.parse()?,
                 vulkan_input_bytes: input.parse()?,
                 vulkan_output_bytes: output.parse()?,
+                vulkan_reused_pixels: reused,
             };
-            (&fields[..fields.len() - 5], Some(work))
+            (&frame_fields[..frame_fields.len() - 5], Some(work))
         }
         other => (other, None),
     };
     let (fields, flags, refresh, submit) = match metadata {
         ["v1", fields @ ..] => (fields, None, 0, None),
         ["v2", fields @ .., flags] => (fields, Some(flags.parse::<u8>()?), 0, None),
-        ["v3" | "v4" | "v5", fields @ .., flags, refresh, submit] => {
+        ["v3" | "v4" | "v5" | "v6", fields @ .., flags, refresh, submit] => {
             let submit = if *submit == "-" { None } else { Some(submit.parse::<u64>()?) };
             (fields, Some(flags.parse::<u8>()?), refresh.parse::<u64>()?, submit)
         }
@@ -2535,7 +3427,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     let kms = flags.is_some_and(|flags| flags & 8 != 0);
     ensure!(
         flags.is_none_or(|flags| flags <= 7 && (*frame != "none" || flags == 0)
-            || flags == 8 && *frame == "vulkan" && metadata.first() == Some(&"v5")),
+            || flags == 8 && *frame == "vulkan" && matches!(metadata.first(), Some(&"v5") | Some(&"v6"))),
         "畫面合成詳細狀態無效"
     );
     ensure!(*frame != "none" || submit.is_none(), "畫面合成送出耗時無效");
@@ -2548,6 +3440,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
         ensure!(
             (*frame != "none" || (work.updated_regions == 0 && work.updated_pixels == 0 && work.vulkan_requests == 0))
                 && valid_transfer
+                && work.vulkan_reused_pixels.is_none_or(|pixels| pixels == 0 || (kms && pixels <= work.updated_pixels))
                 && (work.vulkan_requests > 0 || work.vulkan_input_bytes == 0),
             "畫面工作量無效"
         );
@@ -2575,6 +3468,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
             last_frame: (*frame != "none").then_some(*frame),
             last_submit_us: submit,
             last_frame_work: work.filter(|_| *frame != "none"),
+            scanout_stats,
             last_frame_details: flags.filter(|_| *frame != "none").map(|flags| CompositionDetails {
                 cpu_color_adjustment: flags & 1 != 0,
                 vulkan_fallback: flags & 2 != 0,
@@ -2631,11 +3525,108 @@ mod display_status_tests {
         let reply = format!("v5\t{fields}\t8\t60000\t231\t2\t1500\t1\t8192\t0\n");
         let direct = parse_display_status(&reply)?;
         assert_eq!(direct.output.interface, "drm-kms");
-        assert_eq!(direct.composition.last_frame_work.unwrap().vulkan_output_bytes, 0);
+        let work = direct.composition.last_frame_work.unwrap();
+        assert_eq!(work.vulkan_output_bytes, 0);
+        assert!(work.vulkan_reused_pixels.is_none() && direct.composition.scanout_stats.is_none());
         assert!(parse_display_status(&reply.replace("v5", "v4")).is_err());
         assert!(parse_display_status(&reply.replace("\t0\n", "\t2048\n")).is_err());
+        let reply = format!("v6\t{fields}\t8\t60000\t231\t2\t18432\t1\t36864\t0\t9216\t25\t3\t27648\n");
+        let status = serde_json::to_value(parse_display_status(&reply)?)?;
+        assert_eq!(status["output"]["interface"], "drm-kms");
+        assert_eq!(status["composition"]["last_frame_work"]["vulkan_reused_pixels"], 9216);
+        assert_eq!(status["composition"]["scanout_stats"], serde_json::json!({
+            "presented_frames": 25, "reused_frames": 3, "reused_pixels": 27648
+        }));
+        assert!(parse_display_status(&reply.replace("\t9216\t", "\t18433\t")).is_err());
+        assert!(parse_display_status(&reply.replace("\t25\t3\t", "\t2\t3\t")).is_err());
+        assert!(parse_display_status(&reply.replace("\t25\t3\t", "\t25\t0\t")).is_err());
+        let reply = format!("v6\t{fields}\t0\t60000\t231\t2\t1500\t1\t8192\t3000\t0\t25\t3\t27648\n");
+        let status = serde_json::to_value(parse_display_status(&reply)?)?;
+        assert_eq!(status["output"]["interface"], "fbdev");
+        assert_eq!(status["composition"]["scanout_stats"]["presented_frames"], 25);
+        assert!(parse_display_status(&reply.replace("\t3000\t0\t", "\t3000\t1\t")).is_err());
         Ok(())
     }
+}
+
+#[derive(Serialize)]
+struct KeepAwakeStatus<'a> {
+    mode: &'a str,
+    remaining_seconds: Option<u32>,
+    command_requests: u8,
+    active: bool,
+}
+
+pub(super) fn keep_awake(args: &[OsString]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    use std::os::unix::process::ExitStatusExt;
+    const USAGE: &str = "用法  agenticos --keep-awake [--json]\n\
+          agenticos --keep-awake on|off [--json]\n\
+          agenticos --keep-awake for 分鐘 [--json]\n\
+          agenticos --keep-awake run -- 命令 [參數…]";
+    let open = |request: &[u8]| -> anyhow::Result<UnixStream> {
+        let mut socket = desktop_channel(b'e', request)
+            .map_err(|(_, error)| anyhow::Error::msg(error))?;
+        let mut code = [0u8];
+        socket.read_exact(&mut code).context("桌面未確認保持螢幕開啟的要求")?;
+        ensure!(code[0] == 0, "桌面已鎖定、目前無法接受要求，或此版本尚未支援保持螢幕開啟");
+        Ok(socket)
+    };
+    if let [run, separator, command, rest @ ..] = args {
+        if run == "run" && separator == "--" {
+            let hold = open(b"awake\thold")?;
+            let status = Command::new(command).args(rest).status().context("無法執行指定命令")?;
+            drop(hold);
+            std::process::exit(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
+        }
+    }
+    let (json, args) = match args.split_last() {
+        Some((flag, tail)) if flag == "--json" => (true, tail),
+        _ => (false, args),
+    };
+    let request = match args {
+        [flag] if flag == "--help" && !json => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [] => "awake\tstatus".into(),
+        [flag] if flag == "off" => "awake\toff".into(),
+        [flag] if flag == "on" => "awake\tsession".into(),
+        [flag, minutes] if flag == "for" => {
+            let minutes = minutes.to_str().and_then(|value| value.parse::<u32>().ok())
+                .filter(|value| (1..=1440).contains(value)).context("保持開啟時間為 1 至 1440 分鐘")?;
+            format!("awake\tfor\t{}", minutes * 60)
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut text = String::new();
+    open(request.as_bytes())?.take(81).read_to_string(&mut text)?;
+    ensure!(text.len() <= 80, "保持螢幕開啟的回覆過長");
+    let row = text.strip_suffix('\n').context("保持螢幕開啟的回覆未完整")?;
+    let fields = row.split('\t').collect::<Vec<_>>();
+    let ["v1", mode @ ("off" | "session" | "timed"), remaining, commands, active @ ("0" | "1")] = fields.as_slice() else {
+        bail!("保持螢幕開啟的回覆格式不符");
+    };
+    let (remaining, command_requests) = (remaining.parse::<u32>()?, commands.parse::<u8>()?);
+    ensure!(
+        (*mode == "timed" && (1..=86400).contains(&remaining) || *mode != "timed" && remaining == 0) &&
+        (*active == "0" || *mode != "off" || command_requests != 0),
+        "保持螢幕開啟的回覆無效"
+    );
+    let status = KeepAwakeStatus {
+        mode,
+        remaining_seconds: (*mode == "timed").then_some(remaining),
+        command_requests,
+        active: *active == "1",
+    };
+    if json {
+        println!("{}", serde_json::to_string(&status)?);
+    } else {
+        println!("{}", if status.active { "正在保持螢幕開啟" } else { "保持螢幕開啟目前未生效" });
+        if let Some(seconds) = status.remaining_seconds { println!("剩餘 {seconds} 秒"); }
+        if status.command_requests != 0 { println!("執行中的命令要求 {}", status.command_requests); }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -2946,7 +3937,7 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::ensure;
     // 救援 USB 可單獨更新程式，舊桌面仍接受原版查詢。
     let mut body = String::new();
-    for request in [b"v5".as_slice(), b"v4", b"v3", b"v2", b""] {
+    for request in [b"v6".as_slice(), b"v5", b"v4", b"v3", b"v2", b""] {
         let (reply, response) = display_info_reply(request)?;
         if reply == 4 && !request.is_empty() { continue; }
         ensure!(reply == 0, "目前的桌面未提供顯示資訊");
@@ -2990,6 +3981,13 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
             println!("上次畫面更新\t{} 區，{} 像素", work.updated_regions, work.updated_pixels);
             println!("Vulkan 工作程序\t{} 次，送出 {} B，回傳 {} B",
                      work.vulkan_requests, work.vulkan_input_bytes, work.vulkan_output_bytes);
+            if let Some(pixels) = work.vulkan_reused_pixels {
+                println!("上次 Vulkan 重用\t{pixels} 像素");
+            }
+        }
+        if let Some(stats) = status.composition.scanout_stats {
+            println!("DRM/KMS 累計\t{} 幀已顯示，{} 幀重用 {} 像素",
+                     stats.presented_frames, stats.reused_frames, stats.reused_pixels);
         }
         if let Some(details) = status.composition.last_frame_details {
             if details.cpu_color_adjustment { println!("上次調色\tCPU"); }
@@ -3200,5 +4198,42 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
     else if busy { println!("文字編輯器正在處理檔案"); }
     else if line != 0 { println!("{}  第 {line} 行，第 {column} 欄", path.map(Path::to_string_lossy).unwrap_or("未命名".into())); }
     else { println!("目前沒有開啟的文件"); }
+    Ok(())
+}
+
+pub(super) fn conversation_compact(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法 agenticos --conversation-compact start|reset 對話識別碼 [--json]";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest, true),
+        _ => (args, false),
+    };
+    let [action, id] = args else { bail!("{USAGE}"); };
+    let (command, state, message) = match action.as_str() {
+        "start" => ("compact-thread", "accepted", "已接受上下文壓縮要求"),
+        "reset" => ("reset-thread-context", "reset", "已清除上下文摘要"),
+        _ => bail!("{USAGE}"),
+    };
+    ensure!(agenticos::session::valid_conversation_id(id), "對話識別碼無效");
+    let channel = desktop_channel(b'P', format!("{command}\t{id}").as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let unconfirmed = "尚未收到桌面確認，可用 --conversation-context --thread 查閱摘要";
+    let mut response = String::new();
+    channel.take(16).read_to_string(&mut response).context(unconfirmed)?;
+    match response.as_str() {
+        "s" if json => println!("{}", serde_json::json!({"thread_id":id,"state":state})),
+        "s" => println!("{message}\t{id}"),
+        "n" => bail!("沒有更早的完整回覆可壓縮"),
+        "b" => bail!("桌面正在處理其他工作"),
+        "l" => bail!("請先在桌面設定 AI 供應商"),
+        "t" => bail!("找不到一般對話"),
+        "e" => bail!("無法處理上下文摘要"),
+        "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
+        _ => bail!("{unconfirmed}"),
+    }
     Ok(())
 }

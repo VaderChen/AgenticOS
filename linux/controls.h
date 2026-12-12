@@ -1,4 +1,5 @@
 #pragma once
+#include "font.h"
 #include "icons.h"
 #include "windows.h"
 #include "../kernel/ui.h"
@@ -11,10 +12,19 @@ static inline void control_face(int x, int y, int w, int h, bool primary) {
 static inline void control_action(int x, int y, int w, enum Icon icon, const char *text, bool primary) {
   control_face(x, y, w, 36, primary);
   unsigned ink = primary ? ON_ACCENT : INK;
-  int inset = (w - 26 - text_width(text)) / 2;
+  int measured = text_width(text), pixels = 0;
+  int available = w-36;
+  if (available > 0 && measured > available) {
+    pixels = linux_font_pixels(15);
+    if (pixels > 32) pixels = 32;
+    while (pixels > 10 && text_width_pixels(text,pixels) > available) --pixels;
+    measured = text_width_pixels(text,pixels);
+  }
+  int inset = (w - 26 - measured) / 2;
   if (inset < 5) inset = 5;
   linux_icon(icon, x + inset, y + 8, 20, ink, 0);
-  row_label(x + inset + 26, y, w - inset - 31, 36, text, ink, 1, false);
+  if (pixels) row_label_pixels(x+inset+26,y,w-inset-31,36,text,ink,pixels,false);
+  else row_label(x+inset+26,y,w-inset-31,36,text,ink,1,false);
 }
 static inline void control_field(int x, int y, int w, int h, bool focus) {
   int edge = focus ? 2 : 1;

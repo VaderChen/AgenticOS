@@ -1,12 +1,18 @@
-use super::{Store, load, replace_snapshot};
+use super::{Store, replace_snapshot};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    fs::OpenOptions,
+    io::{BufReader, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(crate) const REPLY_PREVIEW_LIMIT: usize = 12 * 1024;
-const PREVIEW_FILE: &str = "pending-reply-preview.json";
+pub(crate) const PREVIEW_FILE: &str = "pending-reply-preview.json";
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReplyPreview {
     pub(crate) text: String,
     #[serde(default)]
@@ -71,17 +77,27 @@ impl ReplyPreviewWriter {
     }
 }
 
-impl Store {
-    pub(super) fn saved_reply_preview(&self, run: &str) -> Option<ReplyPreview> {
-        let checkpoint = load::<Option<Checkpoint>>(&self.dir.join(PREVIEW_FILE))
-            .ok()
-            .flatten()?;
-        (checkpoint.run == run
-            && checkpoint.preview.text.len() <= REPLY_PREVIEW_LIMIT
-            && !checkpoint.preview.text.trim().is_empty())
-        .then_some(checkpoint.preview)
+pub(crate) fn saved_preview(directory: &Path, run: &str) -> Option<ReplyPreview> {
+    // JSON 跳脫後每個輸入位元組最多佔六個位元組。
+    const CHECKPOINT_LIMIT: u64 = (6 * REPLY_PREVIEW_LIMIT + 512) as u64;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(directory.join(PREVIEW_FILE))
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > CHECKPOINT_LIMIT {
+        return None;
     }
+    let checkpoint: Checkpoint =
+        serde_json::from_reader(BufReader::new(file.take(CHECKPOINT_LIMIT))).ok()?;
+    (checkpoint.run == run
+        && checkpoint.preview.text.len() <= REPLY_PREVIEW_LIMIT
+        && !checkpoint.preview.text.trim().is_empty())
+    .then_some(checkpoint.preview)
+}
 
+impl Store {
     pub(super) fn clear_reply_preview(&self) -> anyhow::Result<()> {
         self.remove_reply_file(PREVIEW_FILE)
     }

@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    arm64) arch=arm64; hash=118186a3f28912bcc73f49a869f35a029af570cfd06c8bc4930baef470e8b897;;
+    amd64) arch=x64; hash=e935b347a661ad4f12714fae91bdc63d3be650bc2742d20485114f13a600914f;;
+    *) exit 2;;
+esac
+apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends unzip
+version='v45.5.0%2Bwvcus'
+prefix='https://github.com/castlabs/electron-releases/releases/download'
+curl -fsSL --retry 3 "$prefix/$version/electron-$version-linux-$arch.zip" -o /tmp/ecs.zip
+printf '%s  /tmp/ecs.zip\n' "$hash" | sha256sum -c -
+mkdir -p /opt/agenticos-streaming
+unzip -q /tmp/ecs.zip -d /opt/agenticos-streaming
+rm /tmp/ecs.zip

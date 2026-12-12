@@ -1,13 +1,19 @@
 //! 標籤存放於檔案系統的擴充屬性。各色獨立寫入，保留同時進行的其他標籤變更。
-use super::transfer::fd_path;
+use super::{
+    file_error,
+    transfer::{fd_path, open_dir},
+    validate_file_names,
+};
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, CWD, FileType, Mode, OFlags, XattrFlags},
+    fs::{self, AtFlags, CWD, FileType, Mode, OFlags, StatxFlags, XattrFlags},
     io::Errno,
 };
+use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, ErrorKind, Write},
+    os::unix::ffi::OsStrExt,
     path::Path,
 };
 
@@ -153,6 +159,177 @@ pub(super) fn change(
         write_snapshot(out, &file, &stat)?;
     }
     Ok(())
+}
+
+pub(super) struct BatchChange<'a> {
+    pub tag: Tag,
+    pub add: bool,
+    pub token: Option<&'a str>,
+}
+
+#[derive(PartialEq, Eq)]
+struct EntryIdentity {
+    device: u64,
+    inode: u64,
+    birth: Option<(i64, u32)>,
+}
+
+impl EntryIdentity {
+    fn read(file: &OwnedFd, stat: &fs::Stat) -> Self {
+        let birth = fs::statx(file, c"", AtFlags::EMPTY_PATH, StatxFlags::BTIME)
+            .ok()
+            .filter(|stat| stat.stx_mask & StatxFlags::BTIME.bits() != 0)
+            .map(|stat| (stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec));
+        Self {
+            device: stat.st_dev.into(),
+            inode: stat.st_ino.into(),
+            birth,
+        }
+    }
+
+    fn hash_into(&self, hash: &mut Sha256) {
+        hash.update(self.device.to_le_bytes());
+        hash.update(self.inode.to_le_bytes());
+        hash.update([u8::from(self.birth.is_some())]);
+        if let Some((seconds, nanos)) = self.birth {
+            hash.update(seconds.to_le_bytes());
+            hash.update(nanos.to_le_bytes());
+        }
+    }
+}
+
+fn writable_entry_error(error: io::Error, bound: bool) -> io::Error {
+    if bound
+        && matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::Unsupported
+        )
+    {
+        ErrorKind::StaleNetworkFileHandle.into()
+    } else {
+        error
+    }
+}
+
+fn change_one(file: &OwnedFd, change: &BatchChange<'_>) -> io::Result<bool> {
+    let tagged = mask(file)? & (1u8 << change.tag.0) != 0;
+    if tagged == change.add {
+        return Ok(false);
+    }
+    let path = fd_path(file);
+    let key = change.tag.key();
+    let result = if change.add {
+        fs::setxattr(path, key, &[], XattrFlags::CREATE)
+    } else {
+        fs::removexattr(path, key)
+    };
+    match result {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) if change.add => Ok(false),
+        Err(Errno::NODATA) if !change.add => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn batch(
+    directory: &Path,
+    names: &[OsString],
+    change: Option<BatchChange<'_>>,
+    ui: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    validate_file_names(names)?;
+    let expected = change.as_ref().and_then(|change| change.token);
+    let parent =
+        open_dir(directory).map_err(|error| writable_entry_error(error, expected.is_some()))?;
+    let mut hash = Sha256::new();
+    EntryIdentity::read(&parent, &fs::fstat(&parent)?).hash_into(&mut hash);
+    let mut identities = Vec::with_capacity(names.len());
+    let mut masks = Vec::with_capacity(names.len());
+    for name in names {
+        let (file, stat) =
+            open(&parent, name).map_err(|error| writable_entry_error(error, expected.is_some()))?;
+        let identity = EntryIdentity::read(&file, &stat);
+        hash.update((name.len() as u16).to_le_bytes());
+        hash.update(name.as_bytes());
+        identity.hash_into(&mut hash);
+        identities.push(identity);
+        if change.is_none() {
+            masks.push(Some(mask(&file)?));
+        }
+    }
+    let token = format!("{:x}", hash.finalize());
+    if expected.is_some_and(|expected| expected != token) {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+
+    let mut changed = 0;
+    let mut unchanged = 0;
+    let mut failures = Vec::new();
+    if let Some(change) = change {
+        for (index, (name, identity)) in names.iter().zip(identities).enumerate() {
+            // 預檢與套用之間也可能改名。再次核對後只經由已開啟的描述符寫入。
+            let entry = open(&parent, name)
+                .map_err(|error| writable_entry_error(error, true))
+                .and_then(|(file, stat)| {
+                    if identity != EntryIdentity::read(&file, &stat) {
+                        return Err(ErrorKind::StaleNetworkFileHandle.into());
+                    }
+                    Ok(file)
+                });
+            let (result, current) = match entry {
+                Ok(file) => (change_one(&file, &change), mask(&file).ok()),
+                Err(error) => (Err(error), None),
+            };
+            match result {
+                Ok(true) => changed += 1,
+                Ok(false) => unchanged += 1,
+                Err(error) => failures
+                    .push(serde_json::json!({"item":index+1,"code":file_error(error.kind())})),
+            }
+            masks.push(current);
+        }
+    }
+
+    let known = masks.iter().flatten().count();
+    if ui {
+        let token = if known == names.len() { &token } else { "-" };
+        writeln!(
+            out,
+            "J\t{token}\t{changed}\t{unchanged}\t{}",
+            failures.len()
+        )?;
+        for mask in masks {
+            write!(out, "{:02x}", mask.unwrap_or(0xff))?;
+        }
+        return writeln!(out);
+    }
+    let counts = COLORS
+        .iter()
+        .enumerate()
+        .map(|(index, &color)| {
+            let count = masks
+                .iter()
+                .flatten()
+                .filter(|&&mask| mask & (1u8 << index) != 0)
+                .count();
+            (color, count)
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    serde_json::to_writer(
+        &mut *out,
+        &serde_json::json!({
+            "total":names.len(), "known":known, "changed":changed, "unchanged":unchanged,
+            "failed":failures.len(), "failures":failures, "color_counts":counts,
+        }),
+    )?;
+    writeln!(out)?;
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        out.flush()?;
+        Err(io::Error::other("部分項目無法變更標籤"))
+    }
 }
 
 pub(super) fn copy(source: &OwnedFd, target: &Path) -> io::Result<()> {

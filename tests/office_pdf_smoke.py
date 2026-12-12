@@ -1,0 +1,56 @@
+"""用實際桌面引擎輸出三種文件，另以 Poppler 檢查結果。"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def invoke(*args, body=None, reject=False):
+    cmd = [sys.argv[1], *args]
+    if body is not None:
+        cmd.append("--stdin")
+    p = subprocess.run(cmd, input=json.dumps(body), capture_output=True, text=True, timeout=90)
+    if reject:
+        assert p.returncode != 0, p.stdout
+        return
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+
+
+def check(folder, ext):
+    sheet = ext == "xlsx"
+    cli = "--spreadsheet" if sheet else "--office"
+    source = folder / ("原始." + ext)
+    output = folder / (ext + ".pdf")
+    def edit(value):
+        if sheet:
+            return {"sheet": 0, "row": 1, "column": 1, "input": value}
+        return {"part": 1, "id": "body/1" if ext == "docx" else "slide/1/1/1", "before": "", "text": value}
+    result = invoke(cli, "save", "-" if sheet else ext, source, body={"edits": [edit("Original")]})
+    original = source.read_bytes()
+    change = edit("=6*7" if sheet else "Draft")
+    if not sheet:
+        change["before"] = "Original"
+    body = {"revision": result["revision"], "edits": [change]}
+    if ext == "pptx":
+        body["append"] = ["Another"]
+    invoke(cli, "pdf", source, output, body=dict(body, revision="stale"), reject=True)
+    assert not output.exists()
+    result = invoke(cli, "pdf", source, output, body=body)
+    assert result["exported"] and result["format"] == "pdf" and not result.get("saved")
+    pdf = output.read_bytes()
+    info = subprocess.check_output(["pdfinfo", output], text=True)
+    text = subprocess.check_output(["pdftotext", output, "-"], text=True)
+    assert ("42" if sheet else "Draft") in text and "Original" not in text, text
+    if ext == "pptx":
+        assert int(info.split("Pages:")[1].split()[0]) == 2 and "Another" in text
+    invoke(cli, "pdf", source, output, reject=True)
+    assert output.read_bytes() == pdf and source.read_bytes() == original
+    print(ext, "匯出與原檔保護通過", flush=True)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for kind in ("docx", "pptx", "xlsx"):
+            check(Path(tmp), kind)

@@ -18,28 +18,37 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { EXPRESSION_BYTES = 512, RESULT_BYTES = 48, GRID_TOP = 165,
+enum { EXPRESSION_BYTES = 512, RESULT_BYTES = 67, GRID_TOP = 165,
        COLUMNS = 4, ROWS = 5, TIMEOUT_MS = 3000 };
-enum CalcPage { STANDARD, SCIENTIFIC, CONVERT, HISTORY };
+enum CalcPage { STANDARD, SCIENTIFIC, CONVERT, HISTORY, PROGRAMMER, CALC_PAGES };
 enum { HISTORY_ROWS = 5 };
 static enum CalcPage page;
+enum { PROGRAMMER_BASES = 4, PROGRAMMER_WIDTHS = 4, PROGRAMMER_COLUMNS = 6, PROGRAMMER_GRID = 256 };
+static const char *const programmer_bits[PROGRAMMER_WIDTHS] = {"8","16","32","64"};
+static const struct { const char *title, *radix, *prefix, *digits; } bases[PROGRAMMER_BASES] = {
+  {"DEC","10","","-0123456789"}, {"HEX","16","0x","0123456789ABCDEF"},
+  {"OCT","8","0o","01234567"}, {"BIN","2","0b","01"},
+};
+static unsigned radix, word_size = PROGRAMMER_WIDTHS-1;
+static bool signed_words;
+static char representations[PROGRAMMER_BASES][RESULT_BYTES];
 static double memory;
 static int pending_memory;
 static unsigned history_count;
 static struct HistoryEntry { char formula[EXPRESSION_BYTES+1], result[RESULT_BYTES]; } history[HISTORY_ROWS];
 
-static struct {
+static struct CalcState {
   char expression[EXPRESSION_BYTES+1], answer[RESULT_BYTES];
   size_t cursor;
   unsigned notice;
   bool queued;
-} calculator;
+} calculator, other_mode;
 static struct {
   pid_t child;
   int fd;
   uint64_t deadline;
   size_t used;
-  char reply[96];
+  char reply[160];
   bool discard;
 } worker = {.fd=-1};
 
@@ -74,7 +83,7 @@ static void edit(void) {
 static void insert(const char *text) {
   char *expression = calculator.expression;
   bool answered = *calculator.answer;
-  bool chain = answered && strchr("+-*/^%",*text);
+  bool chain = answered && strchr(page==PROGRAMMER ? "+-*/%^&|<>" : "+-*/^%",*text);
   size_t length = answered ? chain ? strlen(calculator.answer) : 0 : strlen(expression);
   size_t add = strlen(text);
   if (!add) return;
@@ -106,6 +115,10 @@ static void erase(bool before) {
   memmove(at,at+1,strlen(at));
 }
 
+static void select_page(enum CalcPage next);
+static void programmer_option(unsigned option);
+static void programmer_radix(unsigned base);
+
 void calculator_submit(void) {
   if (calculating() || !calculator.expression[strspn(calculator.expression," ")]) return;
   calculator.queued = true;
@@ -118,7 +131,9 @@ const char *calculator_copy_text(void) {
 }
 
 static bool formula_letter(unsigned c) {
-  return c != 0 && c < 128 && strchr("0123456789 .+-*/%^()piseEqrt",(int)c);
+  const char *allowed = page==PROGRAMMER ? "0123456789ABCDEFabcdefXxOo +-*/%^()&|~<>" :
+                                           "0123456789 .+-*/%^()piseEqrt";
+  return c != 0 && c < 128 && strchr(allowed,(int)c);
 }
 
 void calculator_character(char c) {
@@ -138,8 +153,8 @@ void calculator_paste(const char *text) {
     case 0x2212: term = "-"; break;
     case 0xd7: term = "*"; break;
     case 0xf7: term = "/"; break;
-    case 0x221a: term = "sqrt"; break;
-    case 0x3c0: term = "pi"; break;
+    case 0x221a: term = "sqrt"; if (page==PROGRAMMER) problem=T_calculator_syntax; break;
+    case 0x3c0: term = "pi"; if (page==PROGRAMMER) problem=T_calculator_syntax; break;
     case '\r': case '\n': case '\t': term = " "; break;
     default:
       if (!formula_letter(cp)) problem = T_calculator_syntax;
@@ -164,7 +179,13 @@ void calculator_paste(const char *text) {
 
 bool calculator_key(unsigned key,bool down,bool shift) {
   if (!down) return true;
+  if (page==PROGRAMMER) {
+    if (key==KEY_F2) { programmer_option((word_size+1)%PROGRAMMER_WIDTHS); return true; }
+    if (key==KEY_F3) { programmer_option(PROGRAMMER_WIDTHS); return true; }
+    if (key>=KEY_F5 && key<=KEY_F8) { programmer_radix(key-KEY_F5); return true; }
+  }
   switch (key) {
+  case KEY_TAB: select_page((enum CalcPage)((page+(shift ? CALC_PAGES-1 : 1))%CALC_PAGES)); break;
   case KEY_ESCAPE:
     edit();
     calculator.expression[0] = 0;
@@ -194,12 +215,33 @@ static void store_memory(int operation,double value) {
   else calculator.notice = T_calculator_range;
 }
 
+static void copy_radix(char out[RESULT_BYTES],unsigned which) {
+  snprintf(out,RESULT_BYTES,"%s%s",bases[which].prefix,representations[which]);
+}
+
+static bool programmer_reply(const char *data) {
+  unsigned bits = 8u<<word_size;
+  const size_t widths[PROGRAMMER_BASES] = {0,bits/4,(bits+2)/3,bits};
+  for (unsigned i=0;i<PROGRAMMER_BASES;++i) {
+    size_t len = strspn(data,bases[i].digits);
+    if (!len || (i ? len != widths[i] : len > 20 || (data[0]=='-' && (len==1 || !signed_words)))) return false;
+    if (data[len] != (i+1<PROGRAMMER_BASES ? '\t' : 0)) return false;
+    memcpy(representations[i],data,len);
+    representations[i][len]=0;
+    if (i+1<PROGRAMMER_BASES) data+=len+1;
+  }
+  copy_radix(calculator.answer,radix);
+  return true;
+}
+
 static void apply_reply(void) {
   const char *reply = worker.reply;
   if (worker.used < 4 || reply[worker.used-1] != '\n' || memchr(reply,0,worker.used)) return;
   worker.reply[worker.used-1] = 0;
   const char *value = reply+2;
-  if (!strncmp(reply,"R\t",2) && *value && strlen(value) < RESULT_BYTES &&
+  if (page==PROGRAMMER && !strncmp(reply,"P\t",2) && programmer_reply(value)) {
+    calculator.notice = 0;
+  } else if (page!=PROGRAMMER && !strncmp(reply,"R\t",2) && *value && strlen(value) < RESULT_BYTES &&
       strspn(value,"0123456789e+.-") == strlen(value)) {
     strcpy(calculator.answer,value);
     calculator.notice = 0;
@@ -250,8 +292,14 @@ void calculator_tick(uint64_t now) {
   }
   if (!calculator.queued) return;
   calculator.queued = false;
-  char *args[] = {"agenticos","--calculate","--ui","--",calculator.expression,NULL};
-  worker.child = desktop_start_helper("/opt/agenticos/agenticos",args,&worker.fd,false);
+  char *floating[] = {"agenticos","--calculate","--ui","--",calculator.expression,NULL};
+  char *integer[] = {"agenticos","--calculate","--programmer","--bits",(char *)programmer_bits[word_size],
+                    "--base",(char *)bases[radix].radix,"--ui",NULL,NULL,NULL,NULL};
+  unsigned option = 8;
+  if (signed_words) integer[option++] = "--signed";
+  integer[option++] = "--";
+  integer[option] = calculator.expression;
+  worker.child = desktop_start_helper("/opt/agenticos/agenticos",page==PROGRAMMER ? integer : floating,&worker.fd,false);
   worker.deadline = now+TIMEOUT_MS;
   worker.used = 0;
   worker.discard = false;
@@ -273,7 +321,11 @@ static const char *const labels[] = {
 static const char *const tokens[] = {
   NULL,"(",")","/","7","8","9","*","4","5","6","-","1","2","3","+",NULL,"0",".",NULL
 };
-static const unsigned tabs[] = {T_calc_standard,T_calc_scientific,T_calc_convert,T_calc_history};
+static const unsigned tabs[CALC_PAGES] = {T_calc_standard,T_calc_scientific,T_calc_convert,T_calc_history,T_calc_programmer};
+static const char *const bit_keys[] = {
+  "A","B","C","D","E","F","7","8","9","(",")","~","4","5","6","&","^","|",
+  "1","2","3","<<",">>","%","0","+","−","×","÷","="
+};
 static const char *const memory_keys[] = {"MC","MR","M+","M−","MS"};
 static const char *const science_keys[] = {"√","xʸ","%","π","e"};
 static const char *const science_terms[] = {"sqrt(","^","%","pi","e"};
@@ -286,14 +338,45 @@ static struct ControlRect cell(int index,int count,int w,int y,int height,int ga
   int start = span*index/count, end = span*(index+1)/count;
   return (struct ControlRect){12+start,y,end-start-gap,height};
 }
+static void mode_boxes(struct ControlRect boxes[CALC_PAGES],int w) {
+  enum { GAP = 2 };
+  int minimum[CALC_PAGES], total=0;
+  for (int i=0;i<CALC_PAGES;++i) {
+    minimum[i]=text_width_pixels(tr(tabs[i]),10)+6;
+    total+=minimum[i];
+  }
+  int extra=w-24-GAP*(CALC_PAGES-1)-total, x=12;
+  for (int i=0;i<CALC_PAGES;++i) {
+    if (extra<0) boxes[i]=cell(i,CALC_PAGES,w,10,28,GAP);
+    else {
+      int width=minimum[i]+extra*(i+1)/CALC_PAGES-extra*i/CALC_PAGES;
+      boxes[i]=(struct ControlRect){x,10,width,28};
+      x+=width+GAP;
+    }
+  }
+}
 static struct ControlRect key_box(unsigned key,int w,int h) {
   int row = key/COLUMNS, span = h-GRID_TOP-6;
   return cell(key%COLUMNS,COLUMNS,w,GRID_TOP+row*span/ROWS,
               (row+1)*span/ROWS-row*span/ROWS-6,6);
 }
-static struct ControlRect calculator_field(int w) { return (struct ControlRect){19,54,w-65,24}; }
+static struct ControlRect calculator_field(int w) { return (struct ControlRect){19,54,w-(page==PROGRAMMER ? 106 : 65),24}; }
 static struct ControlRect copy_button(int w) { return (struct ControlRect){w-46,86,29,30}; }
 static struct ControlRect back_button(int w) { return (struct ControlRect){w-46,50,29,30}; }
+static struct ControlRect programmer_clear(int w) { return (struct ControlRect){w-80,51,29,28}; }
+static struct ControlRect word_option(unsigned i,int w) { return cell((int)i,5,w,87,27,4); }
+static struct ControlRect radix_row(unsigned i,int w) {
+  return cell(0,1,w,120+22*(int)i,i==PROGRAMMER_BASES-1 ? 40 : 21,0);
+}
+static struct ControlRect radix_copy(unsigned i,int w) {
+  struct ControlRect r=radix_row(i,w);
+  return (struct ControlRect){r.x+r.w-27,r.y+(r.h-20)/2,24,20};
+}
+static struct ControlRect bit_box(unsigned i,int w,int h) {
+  int row=i/PROGRAMMER_COLUMNS, span=h-PROGRAMMER_GRID-6;
+  return cell(i%PROGRAMMER_COLUMNS,PROGRAMMER_COLUMNS,w,PROGRAMMER_GRID+row*span/ROWS,
+              (row+1)*span/ROWS-row*span/ROWS-4,4);
+}
 static void cap(struct ControlRect r,int radius,unsigned fill) {
   rounded(r.x,r.y+1,r.w,r.h,radius,CONTROL_EDGE);
   rounded(r.x,r.y,r.w,r.h-1,radius,fill);
@@ -334,10 +417,68 @@ static const char *current_value(void) {
   return *end ? "" : s;
 }
 
+static void draw_representation(struct ControlRect r,const char *text) {
+  int px=14;
+  while (px>8 && text_width_pixels(text,px)>r.w) --px;
+  row_label_pixels(r.x,r.y,r.w,r.h,text,INK,px,false);
+}
+
+static void draw_binary(struct ControlRect row,const char *value) {
+  const unsigned length=(unsigned)strlen(value);
+  if (length>32) row.h/=2;
+  for (unsigned first=0;first<length;first+=32,row.y+=row.h) {
+    char groups[40];
+    unsigned count=length-first>32 ? 32 : length-first, used=0;
+    for (unsigned i=0;i<count;++i) {
+      if (i && i%4==0) groups[used++]=' ';
+      groups[used++]=value[first+i];
+    }
+    groups[used]=0;
+    draw_representation(row,groups);
+  }
+}
+
+static void draw_programmer(int w,int h) {
+  struct ControlRect clear=programmer_clear(w);
+  cap(clear,8,NAV);
+  caption(clear,"AC",DANGER_INK,13);
+  control_hint(clear,T_calculator_clear);
+  for (unsigned i=0;i<=PROGRAMMER_WIDTHS;++i) {
+    const bool selected=i==PROGRAMMER_WIDTHS ? signed_words : i==word_size;
+    struct ControlRect box=word_option(i,w);
+    cap(box,9,selected ? ACCENT : NAV);
+    char width[20];
+    if (i<PROGRAMMER_WIDTHS) snprintf(width,sizeof width,tr(T_calc_bits),programmer_bits[i]);
+    caption(box,i==PROGRAMMER_WIDTHS ? tr(T_calc_signed) : width,selected ? ON_ACCENT : INK,14);
+  }
+  for (unsigned i=0;i<PROGRAMMER_BASES;++i) {
+    struct ControlRect row=radix_row(i,w), copy=radix_copy(i,w);
+    cap(row,7,radix==i ? TINT : PAPER);
+    row_label_pixels(row.x+8,row.y,34,row.h,bases[i].title,radix==i ? ACCENT : DIM,12,false);
+    const bool have_result=*calculator.answer;
+    const char *value=have_result ? representations[i] : "—";
+    struct ControlRect value_box={row.x+49,row.y,copy.x-row.x-55,row.h};
+    if (i==PROGRAMMER_BASES-1 && have_result) draw_binary(value_box,value);
+    else draw_representation(value_box,value);
+    if (have_result) control_icon_action(copy,IC_COPY,T_clipboard_copy,false);
+  }
+  unsigned notice=calculator.notice ? calculator.notice : calculating() ? T_calculator_working : 0;
+  if (notice) row_label(14,229,w-28,22,tr(notice),calculator.notice ? DANGER_INK : DIM,1,false);
+  for (unsigned i=0;i<sizeof bit_keys/sizeof *bit_keys;++i) {
+    struct ControlRect r=bit_box(i,w,h);
+    bool equals=i+1==sizeof bit_keys/sizeof *bit_keys;
+    bool operation=i>=PROGRAMMER_COLUMNS && strspn(bit_keys[i],"0123456789")==0;
+    cap(r,8,equals ? ACCENT : operation ? TINT : PAPER);
+    caption(r,bit_keys[i],equals ? ON_ACCENT : operation ? ACCENT : INK,r.h<30 ? 15 : 19);
+  }
+}
+
 void calculator_draw(int w,int h) {
   rounded(12,8,w-24,32,16,NAV);
-  for (int i=0;i<4;++i) {
-    struct ControlRect r=cell(i,4,w,10,28,2);
+  struct ControlRect modes[CALC_PAGES];
+  mode_boxes(modes,w);
+  for (int i=0;i<CALC_PAGES;++i) {
+    struct ControlRect r=modes[i];
     if ((int)page==i) cap(r,14,ACCENT);
     caption(r,tr(tabs[i]),(int)page==i ? ON_ACCENT : INK,14);
   }
@@ -351,7 +492,7 @@ void calculator_draw(int w,int h) {
     }
     return;
   }
-  cap((struct ControlRect){12,48,w-24,76},12,PAPER);
+  cap((struct ControlRect){12,48,w-24,page==PROGRAMMER ? 34 : 76},12,PAPER);
   struct ControlRect field=calculator_field(w);
   int cursor,left;
   size_t first=field_start(field.w,&cursor,&left);
@@ -359,6 +500,7 @@ void calculator_draw(int w,int h) {
   if (window_focus()==WIN_CALCULATOR && !*calculator.answer)
     input_caret(field.x+left+cursor-1,field.y+3,1,18,ACCENT,calculator.expression);
   control_icon_action(back_button(w),IC_BACK,T_backspace,false);
+  if (page==PROGRAMMER) { draw_programmer(w,h); return; }
   if (*calculator_copy_text()) control_icon_action(copy_button(w),IC_COPY,T_clipboard_copy,false);
   char number[EXPRESSION_BYTES+190];
   display_number(current_value(),number,sizeof number);
@@ -387,6 +529,62 @@ static void replace_expression(const char *text) {
   strcpy(calculator.expression,text);
   calculator.cursor=strlen(text);
 }
+static void select_page(enum CalcPage next) {
+  if ((next==PROGRAMMER)!=(page==PROGRAMMER)) {
+    cancel_calculation();
+    struct CalcState previous=calculator;
+    calculator=other_mode;
+    other_mode=previous;
+  }
+  page=next;
+  desktop_invalidate();
+}
+
+static void programmer_option(unsigned option) {
+  if (option==word_size) return;
+  bool refresh=*calculator.answer || calculating();
+  edit();
+  if (option==PROGRAMMER_WIDTHS) signed_words=!signed_words;
+  else word_size=option;
+  if (refresh) calculator_submit();
+}
+
+static void programmer_radix(unsigned base) {
+  if (radix==base) return;
+  radix=base;
+  if (*calculator.answer) {
+    copy_radix(calculator.answer,radix);
+    strcpy(calculator.expression,calculator.answer);
+    calculator.cursor=strlen(calculator.expression);
+  } else edit();
+  desktop_invalidate();
+}
+
+static void tap_programmer(int x,int y,int w,int h) {
+  if (control_contains(programmer_clear(w),x,y)) { calculator_key(KEY_ESCAPE,true,false); return; }
+  for (unsigned i=0;i<=PROGRAMMER_WIDTHS;++i) if (control_contains(word_option(i,w),x,y)) {
+    programmer_option(i);
+    return;
+  }
+  for (unsigned i=0;i<PROGRAMMER_BASES;++i) if (control_contains(radix_row(i,w),x,y)) {
+    if (*calculator.answer && control_contains(radix_copy(i,w),x,y)) {
+      char text[RESULT_BYTES];
+      copy_radix(text,i);
+      clipboard_copy(text);
+    } else programmer_radix(i);
+    return;
+  }
+  for (unsigned i=0;i<sizeof bit_keys/sizeof *bit_keys;++i) if (control_contains(bit_box(i,w,h),x,y)) {
+    const char *token=bit_keys[i];
+    if (*token=='=') calculator_submit();
+    else if (!strcmp(token,"−")) insert("-");
+    else if (!strcmp(token,"×")) insert("*");
+    else if (!strcmp(token,"÷")) insert("/");
+    else insert(token);
+    return;
+  }
+}
+
 static void auxiliary(int i) {
   if (page==SCIENTIFIC) { insert(science_terms[i]); return; }
   if (page==CONVERT) {
@@ -407,9 +605,10 @@ static void auxiliary(int i) {
   desktop_invalidate();
 }
 void calculator_tap(int x,int y,int w,int h) {
-  for (int i=0;i<4;++i) if (control_contains(cell(i,4,w,10,28,2),x,y)) {
-    page=(enum CalcPage)i;
-    desktop_invalidate();
+  struct ControlRect modes[CALC_PAGES];
+  mode_boxes(modes,w);
+  for (int i=0;i<CALC_PAGES;++i) if (control_contains(modes[i],x,y)) {
+    select_page((enum CalcPage)i);
     return;
   }
   if (page==HISTORY) {
@@ -438,6 +637,7 @@ void calculator_tap(int x,int y,int w,int h) {
     return;
   }
   if (control_contains(back_button(w),x,y)) { erase(true); return; }
+  if (page==PROGRAMMER) { tap_programmer(x,y,w,h); return; }
   if (control_contains(copy_button(w),x,y)) {
     if (*calculator_copy_text()) clipboard_copy(calculator_copy_text());
     return;

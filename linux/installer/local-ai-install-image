@@ -1,0 +1,116 @@
+#!/bin/sh
+# 為目前站台安裝 Strata 的 Qwen-Image-2.1-Turbo。可指定已下載的檔案目錄。
+set -eu
+[ "$(id -u)" = 0 ] && [ "$(uname -m)" = x86_64 ] || exit 1
+[ "$#" -le 1 ] || { echo '用法  agenticos-install-image [下載快取目錄]' >&2; exit 2; }
+cache=${1:-}
+scripts=/usr/local/libexec
+base=/opt/agenticos/local-ai
+root=$base/image
+if [ -c /dev/nvidia-uvm ] && [ -x "$base/cuda/loader" ] && [ -r "$base/nvidia/lib/libcuda.so.1" ]; then
+    card=cuda
+elif [ -c /dev/nvidiactl ] && [ -r /opt/agenticos/nvidia-vulkan/nvidia_icd.json ] && [ -x "$base/cuda/loader" ]; then
+    card=nvidia
+elif [ -c /dev/kfd ] && [ -d "$base/strata-models" ]; then
+    card=radeon
+else
+    echo '此站台需要可用的 NVIDIA 或 Radeon Strata 執行環境。' >&2
+    exit 1
+fi
+model=$(cat /var/lib/agenticos-local-ai/model-id)
+case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) echo '請先選用支援 Strata 的本地模型。' >&2; exit 1 ;; esac
+test -x "$base/strata-models/$model/python" || { echo '請先為目前模型安裝 Strata。' >&2; exit 1; }
+install -d -m 755 "$root"
+exec 9>"$root/install.lock"
+flock -x 9
+signature=$({
+    cat "$0" "$scripts/local-ai-image-run"
+    if [ "$card" = cuda ]; then cat "$scripts/local-ai-image-cuda"; fi
+    if [ "$card" = radeon ]; then cat "$scripts/local-ai-image-radeon-packages"; fi
+    printf '%s\n' "$card"
+} | sha256sum | cut -d' ' -f1)
+if [ -f "$root/current/ready" ] && [ "$(cat "$root/current/ready")" = "$signature" ]; then
+    echo '生圖模型與後端已就緒。'; exit 0
+fi
+work=$(mktemp -d "$root/.install.XXXXXXXX")
+bundle=$(mktemp -d "$root/bundle.XXXXXXXX")
+published=no
+trap 'rm -rf "$work"; if [ "$published" = no ]; then rm -rf "$bundle"; fi' EXIT
+# 先複製至 root 管理的路徑，再核對官方摘要並使用檔案。
+fetch() {
+    url=$1 expected=$2 output=$3
+    name=${url##*/}
+    if [ -n "$cache" ] && [ -f "$cache/$name" ]; then
+        cp "$cache/$name" "$output"
+    else
+        curl -qfLsS --retry 3 -o "$output" "$url"
+    fi
+    printf '%s  %s\n' "$expected" "$output" | sha256sum -c -
+}
+fetch https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/resolve/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE \
+    8dc973f024ff95966bea25866efa443fd16776dcb1001e681e3d467ea572b28d "$bundle/Qwen-Image-LICENSE"
+if [ "$card" = cuda ]; then
+    "$scripts/local-ai-image-cuda" "$bundle" "$cache"
+else
+    release=master-1226-8dfbec8
+    zip=sd-master-8dfbec8-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip
+    fetch "https://github.com/leejet/stable-diffusion.cpp/releases/download/$release/$zip" \
+        12f601284a97664ddfc38832f49e7e49eb490eaead08eb4234b27148137baa19 "$work/engine.zip"
+    mkdir "$bundle/engine"
+    unzip -q "$work/engine.zip" 'sd-cli' 'sd-server' '*.so*' '*.txt' -d "$bundle/engine"
+fi
+test -x "$bundle/engine/sd-server"
+if [ "$card" = radeon ]; then
+    command -v bsdtar >/dev/null || apk add --no-cache libarchive-tools
+    mkdir -p "$bundle/radeon"
+    while read -r sha url; do
+        fetch "$url" "$sha" "$work/pkg.deb"
+        member=$(bsdtar tf "$work/pkg.deb" | awk '/^data\.tar(\.|$)/ {print; exit}')
+        [ -n "$member" ]
+        bsdtar xOf "$work/pkg.deb" "$member" > "$work/data.tar"
+        bsdtar xf "$work/data.tar" --no-same-owner -C "$bundle/radeon"
+    done < "$scripts/local-ai-image-radeon-packages"
+    driver=$bundle/radeon/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so
+    test -f "$driver"
+    jq -n --arg file "$driver" '{file_format_version:"1.0.0",ICD:{library_path:$file,api_version:"1.4.0"}}' > "$bundle/radeon_icd.json"
+fi
+printf '%s\n' "$card" > "$bundle/backend"
+install -m 755 "$scripts/local-ai-image-run" "$bundle/run"
+chmod 755 "$bundle"
+su -s /bin/sh llama-server -c "'$bundle/run' --list-devices" > "$work/devices"
+case "$card" in
+    cuda) api=CUDA; vendor=NVIDIA ;;
+    nvidia) api=Vulkan; vendor=NVIDIA ;;
+    radeon) api=Vulkan; vendor=Radeon ;;
+esac
+device=$(awk -F '\t' -v v="$vendor" -v family="$api" '$1 ~ ("^"family"[0-9]+$") && index($2,v) {print $1; exit}' "$work/devices")
+test -n "$device" || { echo '生圖引擎未取得指定 GPU。' >&2; exit 1; }
+# 以 SHA-256 作為權重檔名的目錄，升級後端時可直接共用完整檔案。
+install -d -m 755 "$root/weights"
+weights=https://huggingface.co
+weight() {
+    uri=$1 hash=$2
+    name=${uri##*/}
+    target=$root/weights/$hash/$name
+    if [ ! -f "$target" ]; then
+        fetch "$weights/$uri" "$hash" "$work/weight" >&2
+        install -d -m 755 "$root/weights/$hash"
+        chmod 644 "$work/weight"
+        mv -f "$work/weight" "$target"
+    fi
+    printf '%s\n' "$target"
+}
+dit=$(weight unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/bd53e520a64472adaff780da0b2f2d7eb1605e30/qwen-image-2.1-turbo-Q4_K_M.gguf 8940e8b522af886e0c0f5afddf720e82dd223cb9a43580b5f61c4d740452ac20)
+llm=$(weight unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf e3d1a6e87c5cb31e054f2c3bc0dd82ffde052f613de5eef3665b7bd33c9b703e)
+vae=$(weight Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9)
+jq -n --arg exe "$bundle/run" --arg dit "$dit" --arg vae "$vae" --arg llm "$llm" --arg dev "$device" --arg api "$api" \
+    '{exe:$exe, backend:($api|ascii_downcase), diffusion_model:$dit, vae:$vae, llm:$llm,
+      quant:"Q4_K_M", gpu_policy:"unload", reload:"lazy",
+      args:(["--backend",($dev|ascii_downcase),"--diffusion-fa"] +
+            (if $api=="CUDA" then ["--mmap","--rng","cuda","--sampler-rng","cuda"] else [] end))}' > "$bundle/images.json"
+echo "$signature" > "$bundle/ready"
+ln -s "$bundle" "$work/new"
+mv -Tf "$work/new" "$root/current"
+published=yes
+echo '生圖已安裝。請開啟 Strata；已開啟的站台可在目前工作結束後執行 sudo rc-service agenticos-local-ai restart 載入生圖設定。'
+echo '使用 agenticos-generate-image --help 查看如何將結果存為 PNG。'

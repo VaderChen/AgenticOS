@@ -13,7 +13,8 @@ pub mod catalog;
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
 pub(crate) const CATALOG_WINDOW: usize = 40;
-pub const MANIFEST_LIMIT: usize = 32768;
+pub const MANIFEST_LIMIT: usize = 60 * 1024;
+pub(crate) const WEB_SCRIPT_LIMIT: usize = 40 * 1024;
 
 pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
     let mut manifests: Vec<_> = crate::games::bundled()?
@@ -21,7 +22,10 @@ pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
         .map(|manifest| (manifest, None))
         .collect();
     manifests.push((crate::document_editor::manifest()?, None));
-    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR, crate::workbench_apps::WEATHER] {
+    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR,
+               crate::workbench_apps::WEATHER, crate::workbench_apps::SPATIAL_AUDIO,
+               crate::workbench_apps::SPREADSHEET, crate::workbench_apps::OFFICE,
+               crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::OFFICE_SUITE] {
         manifests.push((crate::workbench_apps::manifest(id)?, None));
     }
     for entry in fs::read_dir(root.join("apps"))? {
@@ -164,6 +168,7 @@ pub enum AppView {
 pub enum SystemPanel {
     Video,
     Player,
+    Netflix,
     Yourdesk,
     #[serde(rename = "vnc-share")]
     VncShare,
@@ -173,6 +178,7 @@ pub enum SystemPanel {
 
 pub(crate) const H3_VIDEO_ID: &str = "media.h3-video";
 pub(crate) const MEDIA_PLAYER_ID: &str = "media.player";
+pub(crate) const NETFLIX_ID: &str = "media.netflix";
 pub(crate) const YOURDESK_ID: &str = "utilities.yourdesk";
 pub(crate) const VNC_SHARE_ID: &str = "utilities.vnc-share";
 pub(crate) const VNC_VIEWER_ID: &str = "utilities.vnc-viewer";
@@ -182,6 +188,7 @@ impl SystemPanel {
         match self {
             Self::Video => H3_VIDEO_ID,
             Self::Player => MEDIA_PLAYER_ID,
+            Self::Netflix => NETFLIX_ID,
             Self::Yourdesk => YOURDESK_ID,
             Self::VncShare => VNC_SHARE_ID,
             Self::VncViewer => VNC_VIEWER_ID,
@@ -194,9 +201,10 @@ impl AppView {
         match self {
             Self::Web { html, script } => ensure!(
                 !html.trim().is_empty()
-                    && [html, script]
-                        .iter()
-                        .all(|s| s.len() <= 12000 && !s.contains('\0')),
+                    && html.len() <= 16000
+                    && script.len() <= WEB_SCRIPT_LIMIT
+                    && !html.contains('\0')
+                    && !script.contains('\0'),
                 "invalid_webview"
             ),
             Self::Vulkan { vertices } => {

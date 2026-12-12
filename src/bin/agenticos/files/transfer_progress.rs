@@ -1,4 +1,4 @@
-//! 檔案視窗用雙向 socket 接收傳輸進度，並在提交前要求停止。
+//! 檔案視窗用雙向 socket 查閱進度，並在傳輸檢查點暫停或取消。
 use super::transfer::{Event, Observer};
 use std::{
     io::{self, ErrorKind, Write},
@@ -15,7 +15,7 @@ fn receive(flags: libc::c_int) -> io::Result<Option<u8>> {
                 libc::STDIN_FILENO,
                 (&mut byte as *mut u8).cast(),
                 1,
-                libc::MSG_DONTWAIT | flags,
+                flags,
             )
         };
         if got >= 0 {
@@ -29,7 +29,7 @@ fn receive(flags: libc::c_int) -> io::Result<Option<u8>> {
 }
 
 fn requested() -> bool {
-    match receive(0) {
+    match receive(libc::MSG_DONTWAIT) {
         Ok(byte) => byte == Some(b'p'),
         Err(err) if err.kind() == ErrorKind::WouldBlock => {
             let mut fd = libc::pollfd {
@@ -38,19 +38,20 @@ fn requested() -> bool {
                 revents: 0,
             };
             (unsafe { libc::poll(&mut fd, 1, 250) } > 0)
-                && receive(0).is_ok_and(|byte| byte == Some(b'p'))
+                && receive(libc::MSG_DONTWAIT).is_ok_and(|byte| byte == Some(b'p'))
         }
         Err(_) => false,
     }
 }
 
 pub(super) fn cancel_pending() -> bool {
-    matches!(receive(libc::MSG_PEEK), Ok(Some(b'c') | None))
+    matches!(receive(libc::MSG_PEEK | libc::MSG_DONTWAIT), Ok(Some(b'c') | None))
 }
 
 pub(super) struct Progress<'a> {
     out: &'a mut dyn Write,
     active: bool,
+    pausable: bool,
     pub cancelled: bool,
     pub completed: usize,
     total: usize,
@@ -61,9 +62,14 @@ pub(super) struct Progress<'a> {
 
 impl<'a> Progress<'a> {
     pub fn start(out: &'a mut dyn Write, opt_in: bool, total: usize) -> io::Result<Self> {
+        let active = opt_in && requested();
+        let pausable = active
+            && matches!(receive(libc::MSG_PEEK | libc::MSG_DONTWAIT), Ok(Some(b'V')))
+            && receive(libc::MSG_DONTWAIT)? == Some(b'V');
         let mut progress = Self {
             out,
-            active: opt_in && requested(),
+            active,
+            pausable,
             cancelled: false,
             completed: 0,
             total,
@@ -73,6 +79,9 @@ impl<'a> Progress<'a> {
         };
         if progress.active {
             progress.publish()?;
+        }
+        if progress.pausable {
+            progress.publish_state("running")?;
         }
         Ok(progress)
     }
@@ -109,24 +118,48 @@ impl<'a> Progress<'a> {
         self.next = Instant::now() + REPLY_INTERVAL;
         Ok(())
     }
+
+    fn publish_state(&mut self, state: &str) -> io::Result<()> {
+        writeln!(self.out, "S\t{state}")?;
+        self.out.flush()
+    }
+
+    fn control(&mut self) -> io::Result<()> {
+        if self.cancelled {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let mut paused = false;
+        loop {
+            match receive(if paused { 0 } else { libc::MSG_DONTWAIT }) {
+                Ok(Some(b'c') | None) => {
+                    self.cancelled = true;
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                Ok(Some(b'h')) if self.pausable && !paused => {
+                    self.publish()?;
+                    self.publish_state("paused")?;
+                    paused = true;
+                }
+                Ok(Some(b'r')) if paused => {
+                    self.publish_state("running")?;
+                    paused = false;
+                }
+                Ok(_) => (),
+                Err(err) if !paused && err.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(err) => return Err(err),
+            }
+        }
+    }
 }
 
 impl Observer for Progress<'_> {
     fn update(&mut self, event: Event) -> io::Result<()> {
-        match receive(0) {
-            Ok(Some(b'c') | None) => self.cancelled = true,
-            Ok(_) => (),
-            Err(err) if err.kind() == ErrorKind::WouldBlock => (),
-            Err(err) => return Err(err),
-        }
-        if self.cancelled {
-            return Err(ErrorKind::Interrupted.into());
-        }
         match event {
             Event::RootSize(size) if self.total == 1 => self.size = size,
             Event::Copied(bytes) => self.copied = self.copied.saturating_add(bytes),
             _ => (),
         }
+        self.control()?;
         if Instant::now() >= self.next {
             self.publish()?;
         }

@@ -152,30 +152,6 @@ cmp "$fixture/live/etc/agenticos/wifi.conf" "$fixture/installed/etc/agenticos/wi
 [ ! -x "$fixture/installed/etc/agenticos/wifi.conf" ]
 tar -tvzf "$fixture/overlay.tar.gz" | grep -E '^\-rw-------.*etc/agenticos/wifi\.conf$' >/dev/null
 
-# 沒有 Wi-Fi 裝置時，OpenRC 服務不啟動背景程序；有裝置則傳入同一個介面名稱。
-(
-    . "$repo/linux/installer/agenticos-wifi.openrc"
-    wifi_fixture() {
-        [ "$1" = --interface ]
-        [ -n "$adapter" ] && printf '%s\n' "$adapter"
-    }
-    default_start() { action="start $command_args"; }
-    mark_service_inactive() { action=inactive; }
-    service_wasinactive() { [ "$action" = inactive ]; }
-    default_stop() { action=stopped; }
-    command=wifi_fixture
-    adapter=
-    start
-    [ "$action" = inactive ]
-    stop
-    [ "$action" = inactive ]
-    adapter=wlan-test
-    start
-    [ "$action" = 'start wlan-test' ]
-    stop
-    [ "$action" = stopped ]
-)
-
 # 自含基本套件庫可獨立使用。只含 AgenticOS 套件的媒體仍可搭配 Alpine 來源。
 sed 's|alpine=/media/agenticos-packages/alpine/main|alpine=$FIXTURE_ALPINE|' \
     "$repo/linux/installer/source" > "$fixture/source"
@@ -226,14 +202,21 @@ cat > "$fixture/bin/apk" <<'APK'
 set -eu
 test -e "$FIXTURE_STATE/online"
 if [ "$1" = info ]; then
-    [ "$2" = --exists ] && [ -e "$FIXTURE_STATE/$3" ] && exit 0
-    exit 1
+    test "$2" = --exists
+    shift 2
+    for package in "$@"; do [ -e "$FIXTURE_STATE/$package" ] || exit 1; done
+    exit 0
 fi
 package=${10}
-test "$*" = "--no-cache --timeout 15 --repository https://example.invalid/Packages.adb --wait 30 --cache-predownload add $package"
+test "$1 $2 $3 $4 $5 $6 $7 $8 $9" = '--no-cache --timeout 15 --repository https://example.invalid/Packages.adb --wait 30 --cache-predownload add'
+shift 9
+case "$package" in
+    libreoffice-writer) test "$*" = 'libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils' ;;
+    *) test "$#" -eq 1 ;;
+esac
 echo "$package" >> "$FIXTURE_STATE/attempts"
 if [ "$package" = agenticos-toolchain ] && [ ! -e "$FIXTURE_STATE/retry" ]; then exit 1; fi
-touch "$FIXTURE_STATE/$package"
+for component in "$@"; do touch "$FIXTURE_STATE/$component"; done
 APK
 cat > "$fixture/bin/sleep" <<'SLEEP'
 #!/bin/sh
@@ -253,10 +236,34 @@ RC_UPDATE
 chmod +x "$fixture/bin/agenticos-source" "$fixture/bin/ip" "$fixture/bin/apk" "$fixture/bin/sleep" "$fixture/bin/rc-update"
 printf 'yes\n' > "$FIXTURE_PENDING"
 sh "$fixture/deferred-packages"
-printf '%s\n' agenticos-standard agenticos-toolchain agenticos-toolchain > "$fixture/expected-attempts"
+printf '%s\n' agenticos-standard agenticos-toolchain agenticos-toolchain libreoffice-writer > "$fixture/expected-attempts"
 cmp "$fixture/expected-attempts" "$FIXTURE_STATE/attempts"
-[ -e "$FIXTURE_STATE/agenticos-toolchain" ] && [ -e "$FIXTURE_STATE/service-disabled" ] && [ ! -e "$FIXTURE_PENDING" ]
+[ -e "$FIXTURE_STATE/agenticos-toolchain" ] && [ -e "$FIXTURE_STATE/libreoffice-impress" ] && [ -e "$FIXTURE_STATE/libreoffice-calc" ] && [ -e "$FIXTURE_STATE/service-disabled" ] && [ ! -e "$FIXTURE_PENDING" ]
 rm "$FIXTURE_STATE/attempts" "$FIXTURE_STATE/agenticos-standard" "$FIXTURE_STATE/agenticos-toolchain"
 printf 'no\n' > "$FIXTURE_PENDING"
 sh "$fixture/deferred-packages"
 [ "$(cat "$FIXTURE_STATE/attempts")" = agenticos-standard ] && [ ! -e "$FIXTURE_PENDING" ]
+
+# 沒有 Wi-Fi 裝置時，OpenRC 服務不啟動背景程序；有裝置則傳入同一個介面名稱。
+(
+    . "$repo/linux/installer/agenticos-wifi.openrc"
+    wifi_fixture() {
+        [ "$1" = --interface ]
+        [ -n "$adapter" ] && printf '%s\n' "$adapter"
+    }
+    default_start() { action="start $command_args"; }
+    mark_service_inactive() { action=inactive; }
+    service_wasinactive() { [ "$action" = inactive ]; }
+    default_stop() { action=stopped; }
+    command=wifi_fixture
+    adapter=
+    start
+    [ "$action" = inactive ]
+    stop
+    [ "$action" = inactive ]
+    adapter=wlan-test
+    start
+    [ "$action" = 'start wlan-test' ]
+    stop
+    [ "$action" = stopped ]
+)

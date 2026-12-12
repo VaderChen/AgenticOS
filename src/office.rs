@@ -1,0 +1,679 @@
+//! 以 LibreOffice 的本機文件引擎提供 Word、PowerPoint 預覽與文字修改。
+use crate::{
+    file_checksum::{read_unchanged, revision_token},
+    office_output::{OfficeOutput, OfficeWrite},
+    pdf_preview, process,
+};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::ImageEncoder;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+pub const REQUEST_LIMIT: usize = 512 * 1024;
+const FILE_LIMIT: u64 = 64 * 1024 * 1024;
+const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024 - 2048;
+const INSTALL: &str = "sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils";
+const ENGINE: &str = include_str!("../linux/office/engine.py");
+
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Request {
+    revision: Option<String>,
+    part: u32,
+    offset: u32,
+    page: u32,
+    preview: bool,
+    search: Option<Search>,
+    focus: Option<Focus>,
+    edits: Vec<Edit>,
+    append: Vec<String>,
+    select_last: bool,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Self {
+            revision: None,
+            part: 1,
+            offset: 0,
+            page: 1,
+            preview: false,
+            search: None,
+            focus: None,
+            edits: Vec::new(),
+            append: Vec::new(),
+            select_last: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    whole_word: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replace_all: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Focus {
+    id: String,
+    start: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    start: usize,
+    end: usize,
+    matched: String,
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Alignment {
+    Inherit,
+    Start,
+    End,
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditInput {
+    part: u32,
+    id: String,
+    before: String,
+    text: Option<String>,
+    replace: Option<Replacement>,
+    #[serde(rename = "runLengths")]
+    run_lengths: Option<Vec<u16>>,
+    #[serde(default)]
+    marks: Vec<CharacterMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alignment: Option<Alignment>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "EditInput")]
+struct Edit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement_span: Option<(usize, usize)>,
+    part: u32,
+    id: String,
+    before: String,
+    text: String,
+    #[serde(rename = "runLengths", skip_serializing_if = "Option::is_none")]
+    run_lengths: Option<Vec<u16>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    marks: Vec<CharacterMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alignment: Option<Alignment>,
+}
+
+impl TryFrom<EditInput> for Edit {
+    type Error = &'static str;
+
+    fn try_from(input: EditInput) -> Result<Self, Self::Error> {
+        let EditInput {
+            part,
+            id,
+            before,
+            text,
+            replace,
+            run_lengths,
+            marks,
+            alignment,
+        } = input;
+        let (text, replacement_span) = match (text, replace) {
+            (Some(text), None) => (text, None),
+            (None, Some(change)) if run_lengths.is_none() => {
+                // 搜尋結果採 UTF-16，寫入 OOXML 時使用 Unicode 碼點。拒絕切開代理對的索引。
+                let mut units = 0;
+                let mut first = None;
+                let mut last = None;
+                for (index, (byte, c)) in before
+                    .char_indices()
+                    .chain([(before.len(), '\0')])
+                    .enumerate()
+                {
+                    if units == change.start {
+                        first = Some((byte, index));
+                    }
+                    if units == change.end {
+                        last = Some((byte, index));
+                        break;
+                    }
+                    units += c.len_utf16();
+                }
+                let (Some((a, start)), Some((b, end))) = (first, last) else {
+                    return Err("取代位置無效");
+                };
+                if a >= b || before[a..b] != change.matched {
+                    return Err("取代範圍與搜尋文字不符");
+                }
+                let mut result = before.clone();
+                result.replace_range(a..b, &change.text);
+                (result, Some((start, end)))
+            }
+            _ => return Err("請指定 text 或 replace，取代時不需傳入 runLengths"),
+        };
+        Ok(Self {
+            part,
+            id,
+            before,
+            text,
+            run_lengths,
+            marks,
+            alignment,
+            replacement_span,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterMark {
+    start: usize,
+    end: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strike: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<Baseline>,
+    #[serde(rename = "fontSize", skip_serializing_if = "Option::is_none")]
+    font_size: Option<f64>,
+    #[serde(rename = "fontColor", skip_serializing_if = "Option::is_none")]
+    font_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    highlight: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Baseline {
+    Normal,
+    Superscript,
+    Subscript,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Document {
+    Word,
+    Slides,
+}
+
+impl Document {
+    fn kind(kind: &str) -> Result<Self> {
+        match kind.to_ascii_lowercase().as_str() {
+            "docx" => Ok(Self::Word),
+            "pptx" => Ok(Self::Slides),
+            _ => bail!("僅支援 DOCX 或 PPTX"),
+        }
+    }
+    fn path(path: &Path) -> Result<Self> {
+        ensure!(path.is_absolute(), "請指定文件的絕對路徑");
+        Self::kind(path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
+    }
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Word => "docx",
+            Self::Slides => "pptx",
+        }
+    }
+    fn available(self) -> bool {
+        let module = match self {
+            Self::Word => "libswlo.so",
+            Self::Slides => "libsdlo.so",
+        };
+        Path::new("/usr/bin/libreoffice").is_file()
+            && Path::new("/usr/bin/python3").is_file()
+            && Path::new("/usr/lib/libreoffice/program")
+                .join(module)
+                .is_file()
+    }
+}
+
+fn read_request() -> Result<Request> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(REQUEST_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= REQUEST_LIMIT, "Office 操作超出大小限制");
+    let request: Request = if bytes.is_empty() {
+        Request::default()
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    ensure!(
+        request.part > 0 && request.page > 0 && request.offset <= 100_000,
+        "頁碼或段落位置無效"
+    );
+    ensure!(
+        request.edits.len() <= 256
+            && request.edits.iter().all(|edit| edit.part != 0
+                && !edit.id.is_empty()
+                && edit.id.len() <= 96
+                && [&edit.before, &edit.text]
+                    .into_iter()
+                    .all(|text| text.len() <= 8192 && !text.contains(['\0', '\r', '\n']))),
+        "文字修改的範圍或大小無效"
+    );
+    ensure!(
+        request.append.len() <= 256
+            && request.append.iter().all(|text| text.len() <= 8192
+                && text
+                    .chars()
+                    .all(|c| c == '\t' || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}'))),
+        "新增段落或投影片的數量、文字或大小無效"
+    );
+    ensure!(
+        !request.select_last || (request.focus.is_none() && request.search.is_none()),
+        "請選擇單一定位方式"
+    );
+    ensure!(
+        request.edits.iter().all(|edit| edit
+            .run_lengths
+            .as_ref()
+            .is_none_or(|lengths| (2..=8192).contains(&lengths.len())
+                && lengths.iter().map(|&n| usize::from(n)).sum::<usize>()
+                    == edit.text.chars().count())),
+        "文字樣式長度與內容不符"
+    );
+    ensure!(
+        request.edits.iter().all(|edit| {
+            let length = edit.text.chars().count();
+            edit.marks.iter().all(|mark| {
+                mark.start < mark.end
+                    && mark.end <= length
+                    && mark.font_color.as_deref().is_none_or(|color| {
+                        color == "inherit" || color.strip_prefix('#').is_some_and(|rgb| {
+                            rgb.len() == 6 && rgb.bytes().all(|v| v.is_ascii_hexdigit())
+                        })
+                    })
+                    && mark.highlight.as_deref().is_none_or(|color| {
+                        color == "inherit" || (color.len() == 7 && matches!(
+                            color.to_ascii_uppercase().as_str(),
+                            "#FFFF00" | "#00FF00" | "#00FFFF" | "#FF00FF" | "#0000FF" | "#FF0000"
+                            | "#000080" | "#008080" | "#008000" | "#800080" | "#800000" | "#808000"
+                            | "#808080" | "#C0C0C0" | "#000000" | "#FFFFFF"
+                        ))
+                    })
+                    && mark.font_size.is_none_or(|pt| {
+                        pt == 0.0 || ((1.0..=400.0).contains(&pt) && (pt * 100.0).round() / 100.0 == pt)
+                    })
+                    && (mark.bold.is_some()
+                        || mark.italic.is_some()
+                        || mark.underline.is_some()
+                        || mark.strike.is_some()
+                        || mark.baseline.is_some()
+                        || mark.font_size.is_some()
+                        || mark.font_color.is_some()
+                        || mark.highlight.is_some())
+            })
+        }),
+        "字元格式須指定有效的文字範圍及粗體、斜體、底線、刪除線、上下標、字級、文字顏色或螢光筆設定"
+    );
+    if let Some(search) = &request.search {
+        if let Some(text) = &search.replace_all {
+            ensure!(
+                search.limit.is_none()
+                    && search.cursor.is_none()
+                    && text.len() <= 8192
+                    && text
+                        .chars()
+                        .all(|c| c == '\t' || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')),
+                "全部取代須使用單行文字，且不可指定分頁條件"
+            );
+        }
+        ensure!(
+            (1..=256).contains(&search.query.chars().count())
+                && !search.query.contains(['\0', '\r', '\n'])
+                && (1..=100).contains(&search.limit.unwrap_or(32))
+                && search
+                    .cursor
+                    .as_ref()
+                    .is_none_or(|s| !s.is_empty() && s.len() <= 160)
+                && request.focus.is_none()
+                && !request.preview,
+            "搜尋條件或分頁游標無效"
+        );
+    }
+    if let Some(focus) = &request.focus {
+        ensure!(!focus.id.is_empty() && focus.id.len() <= 96, "搜尋位置無效");
+    }
+    Ok(request)
+}
+
+fn snapshot(source: &Path, copy: &Path, revision: Option<&str>) -> Result<String> {
+    Ok(read_unchanged(source, None, |file, metadata| {
+        if metadata.len() > FILE_LIMIT {
+            return Err(io::Error::other("Office 文件超出 64 MiB"));
+        }
+        let old = revision_token(metadata);
+        if revision.is_some_and(|expected| expected != old) {
+            return Err(io::Error::other("檔案版本已變更，請重新開啟"));
+        }
+        let mut target = File::create(copy)?;
+        let size = io::copy(&mut file.take(FILE_LIMIT + 1), &mut target)?;
+        if size != metadata.len() {
+            return Err(crate::file_checksum::changed());
+        }
+        Ok(old)
+    })?)
+}
+
+fn render(path: &Path, page: u32) -> Result<Value> {
+    let output = pdf_preview::render(path, page, (920, 740), None)?;
+    let (width, height) = output.pixels.dimensions();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(
+        output.pixels.as_raw(),
+        width,
+        height,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(
+        json!({"page":page,"pages":output.count,"width":width,"height":height,"png":STANDARD.encode(png)}),
+    )
+}
+
+fn cancellation() -> Result<Arc<AtomicBool>> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&cancelled))?;
+    }
+    Ok(cancelled)
+}
+
+fn run_engine(path: &Path, kind: &str, action: &str, request: &impl Serialize, cancelled: &AtomicBool) -> Result<Value> {
+    std::fs::write(path.join("engine.py"), ENGINE)?;
+    std::fs::write(
+        path.join("batch.py"),
+        include_bytes!("../linux/office/batch.py"),
+    )?;
+    let mut command = Command::new("/usr/bin/python3");
+    command
+        .arg("-I")
+        .arg(path.join("engine.py"))
+        .arg(path)
+        .arg(kind)
+        .arg(action)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
+        .env("HOME", path)
+        .env("TMPDIR", path)
+        .stderr(Stdio::null());
+    process::stop_with_parent(&mut command);
+    let (status, reply) = process::bounded_output(
+        &mut command,
+        &serde_json::to_vec(&request)?,
+        Some(cancelled),
+        RESPONSE_LIMIT,
+        Some(Instant::now() + Duration::from_secs(28)),
+    )?;
+    ensure!(status.success(), "Office 文件程序無法完成");
+    let response: Value = serde_json::from_slice(&reply)?;
+    if let Some(error) = response["error"].as_str() {
+        bail!(
+            "{}",
+            match error {
+                "unsupported_document" => "無法讀取文件，請確認格式及加密設定",
+                "office_start_failed" => "無法啟動 LibreOffice 文件引擎",
+                "paragraph_changed" => "文字已變更，請重新讀取核對",
+                "invalid_edit" | "invalid_part" => "找不到指定的段落或投影片",
+                "invalid_cursor" => "搜尋條件或文件內容已變更，請重新搜尋",
+                "replace_limit" => "全部取代超出編輯容量，請縮小搜尋範圍",
+                "replace_readonly" => "搜尋結果含唯讀文字，未套用任何取代",
+                "document_limit" => "文件段落數超出限制",
+                "package_limit" => "Office 封裝大小或項目數超出限制",
+                "text_style_boundary" => "無法在目前的文字格式邊界安全套用修改",
+                _ => "無法處理 Office 文件",
+            }
+        );
+    }
+    Ok(response)
+}
+
+fn publish_pdf(destination: OfficeOutput<'_>, path: &Path, response: &Value, cancelled: &AtomicBool) -> Result<Value> {
+    ensure!(response["exported"] == true, "引擎未確認 PDF 匯出");
+    let mut result = destination.publish(|output| {
+        let mut input = File::open(path.join("render.pdf"))?;
+        let mut header = [0; 5];
+        input.read_exact(&mut header)?;
+        ensure!(&header == b"%PDF-", "PDF 匯出內容無效");
+        output.write_all(&header)?;
+        let bytes = io::copy(&mut input.take(FILE_LIMIT), output)?;
+        ensure!(bytes > 0 && bytes + 5 <= FILE_LIMIT, "PDF 空白或超過 64 MiB");
+        ensure!(!cancelled.load(Ordering::Acquire), "已停止 PDF 匯出");
+        Ok(())
+    })?;
+    // 匯出不切換目前文件，避免將 PDF 的版本當成編輯來源。
+    result.as_object_mut().unwrap().remove("saved");
+    result["exported"] = json!(true);
+    result["format"] = json!("pdf");
+    Ok(result)
+}
+
+pub(crate) fn sheet_pdf(destination: OfficeOutput<'_>, stage: impl FnOnce(&mut File) -> Result<()>) -> Result<Value> {
+    ensure!(unsafe { libc::geteuid() } != 0, "請從一般桌面帳號匯出 PDF");
+    ensure!(Path::new("/usr/lib/libreoffice/program/libsclo.so").is_file(), "試算表匯出需要 LibreOffice Calc。{INSTALL}");
+    let cancelled = cancellation()?;
+    let work = tempfile::tempdir_in("/tmp")?;
+    let path = work.path();
+    let mut source = File::create(path.join("source.xlsx"))?;
+    stage(&mut source)?;
+    source.flush()?;
+    drop(source);
+    let response = run_engine(path, "xlsx", "pdf", &json!({}), &cancelled)?;
+    publish_pdf(destination, path, &response, &cancelled)
+}
+
+fn execute(
+    source: &Path,
+    destination: Option<OfficeWrite<'_>>,
+    mut request: Request,
+) -> Result<Value> {
+    ensure!(
+        unsafe { libc::geteuid() } != 0,
+        "請從一般桌面帳號開啟 Office 文件"
+    );
+    let (kind, existing) = if source.is_absolute() {
+        (Document::path(source)?, true)
+    } else {
+        (Document::kind(source.to_str().unwrap_or_default())?, false)
+    };
+    ensure!(
+        destination.is_none()
+            || (request.search.is_none() && request.focus.is_none() && !request.select_last),
+        "搜尋與定位僅可用於讀取文件"
+    );
+    let pdf = matches!(destination, Some(OfficeWrite::Pdf(_)));
+    let write_revision = request.revision.clone();
+    let destination = if let Some(write) = destination {
+        ensure!(
+            pdf || Document::path(write.path(source))? == kind,
+            "輸出格式必須和原本文件相同"
+        );
+        let output = write.prepare(source, write_revision.as_deref())?;
+        if request.edits.is_empty()
+            && request.append.is_empty()
+            && let Some(value) = output.unchanged()?
+        {
+            return Ok(value);
+        }
+        Some(output)
+    } else {
+        None
+    };
+    ensure!(kind.available(), "尚未安裝此 Office 元件。{INSTALL}");
+    ensure!(
+        !existing
+            || (request.edits.is_empty() && request.append.is_empty())
+            || request.revision.is_some(),
+        "修改既有文件時請提供讀取的版本"
+    );
+    ensure!(existing || request.revision.is_none(), "新文件沒有來源版本");
+    ensure!(
+        existing || request.edits.iter().all(|edit| edit.run_lengths.is_none()),
+        "新文件沒有可供指定的既存文字樣式"
+    );
+    let cancelled = cancellation()?;
+    let work = tempfile::tempdir_in("/tmp")?;
+    let path = work.path();
+    std::fs::write(
+        path.join("preserve.py"),
+        include_bytes!("../linux/office/preserve.py"),
+    )?;
+    std::fs::write(
+        path.join("slide_append.py"),
+        include_bytes!("../linux/office/slide_append.py"),
+    )?;
+    let revision = if existing {
+        let input = path.join(format!("source.{}", kind.extension()));
+        let revision = snapshot(source, &input, request.revision.as_deref())?;
+        let mut archive = zip::ZipArchive::new(File::open(input)?)?;
+        ensure!(archive.len() <= 4096, "Office 文件含有過多封裝項目");
+        let main = if kind == Document::Word {
+            "word/document.xml"
+        } else {
+            "ppt/presentation.xml"
+        };
+        ensure!(
+            archive.index_for_name(main).is_some(),
+            "Office 封裝的內容與副檔名不符"
+        );
+        let mut expanded = 0u64;
+        for index in 0..archive.len() {
+            expanded = expanded.saturating_add(archive.by_index_raw(index)?.size());
+            ensure!(
+                expanded <= 256 * 1024 * 1024,
+                "Office 文件解壓後超出 256 MiB"
+            );
+        }
+        Some(revision)
+    } else {
+        None
+    };
+    if let Some(search) = &request.search {
+        ensure!(
+            !existing || search.cursor.is_none() || request.revision.is_some(),
+            "繼續搜尋時請提供先前讀取的檔案版本"
+        );
+        request.revision.clone_from(&revision);
+    }
+    let action = if pdf { "pdf" } else if destination.is_some() { "save" } else { "read" };
+    let mut response = run_engine(path, kind.extension(), action, &request, &cancelled)?;
+    if let Some(destination) = destination {
+        if pdf {
+            return publish_pdf(destination, path, &response, &cancelled);
+        }
+        ensure!(!cancelled.load(Ordering::Acquire), "已停止 Office 儲存");
+        ensure!(response["saved"] == true, "Office 引擎尚未確認儲存");
+        return destination.publish(|output| {
+            let input = File::open(path.join(format!("result.{}", kind.extension())))?;
+            let size = io::copy(&mut input.take(FILE_LIMIT + 1), output)?;
+            ensure!(
+                size != 0 && size <= FILE_LIMIT,
+                "Office 輸出檔案空白或超出 64 MiB"
+            );
+            ensure!(!cancelled.load(Ordering::Acquire), "已停止 Office 儲存");
+            Ok(())
+        });
+    }
+    response["format"] = json!(kind.extension());
+    response["name"] = if existing {
+        json!(source.file_name().unwrap_or_default().to_string_lossy())
+    } else {
+        json!("")
+    };
+    response["revision"] = json!(revision);
+    if request.preview {
+        let page = if request.select_last && kind == Document::Slides {
+            u32::try_from(response["part"].as_u64().context("找不到最後一張投影片")?)?
+        } else {
+            request.page
+        };
+        response["preview"] = render(&path.join("render.pdf"), page)?;
+    }
+    Ok(response)
+}
+
+pub fn run(args: &[OsString], ui: bool) -> Result<()> {
+    let result = match args {
+        [action] if action == "status" => Ok(
+            json!({"docx":Document::Word.available(), "pptx":Document::Slides.available(),"install":INSTALL}),
+        ),
+        [action, source] if action == "read" => {
+            execute(Path::new(source), None, Request::default())
+        }
+        [action, source, flag] if action == "read" && flag == "--stdin" => {
+            read_request().and_then(|request| execute(Path::new(source), None, request))
+        }
+        [action, source, flag] if action == "update" && flag == "--stdin" => read_request()
+            .and_then(|request| execute(Path::new(source), Some(OfficeWrite::Update), request)),
+        [action, source, target] if action == "pdf" =>
+            execute(Path::new(source), Some(OfficeWrite::Pdf(Path::new(target))), Request::default()),
+        [action, source, target, flag] if action == "pdf" && flag == "--stdin" => read_request()
+            .and_then(|request| execute(Path::new(source), Some(OfficeWrite::Pdf(Path::new(target))), request)),
+        [action, source, target, flag] if action == "save" && flag == "--stdin" => read_request()
+            .and_then(|request| {
+                execute(
+                    Path::new(source),
+                    Some(OfficeWrite::SaveAs(Path::new(target))),
+                    request,
+                )
+            }),
+        _ => {
+            let usage = "螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            if matches!(args,[help] if help == "--help" || help == "-h") {
+                println!("{usage}");
+                return Ok(());
+            }
+            bail!("{usage}");
+        }
+    };
+    let response = match result {
+        Ok(value) => value,
+        Err(error) if ui => json!({"error":format!("{error:#}")}),
+        Err(error) => return Err(error),
+    };
+    let bytes = serde_json::to_vec(&response)?;
+    ensure!(
+        bytes.len() as u64 <= RESPONSE_LIMIT,
+        "Office 回覆超出大小限制"
+    );
+    io::stdout().lock().write_all(&bytes)?;
+    Ok(())
+}

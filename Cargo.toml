@@ -7,7 +7,7 @@ publish = false
 default-run = "agenticos"
 
 [workspace]
-members = ["ota"]
+members = ["ota", "spatial-dsp", "linux/media/hrtf"]
 resolver = "3"
 
 [dependencies]
@@ -41,13 +41,14 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode_names2 = "4.0.0"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+agenticos-spatial-dsp = { path = "spatial-dsp" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["event", "net", "process"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 der = "0.7"
 argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
-linux-raw-sys = { version = "0.12", features = ["ioctl"] }
+linux-raw-sys = { version = "0.12", features = ["ioctl", "loop_device"] }
 dbus = { version = "0.9", features = ["vendored"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 imap = { version = "2.4.1", default-features = false }
@@ -68,6 +69,8 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 des = { version = "0.8.1", features = ["zeroize"] }
 csv = "1.4.0"
+ironcalc = "=0.9.1"
+quick-xml = "0.42"
 
 [dev-dependencies]
 rsa = "0.9"

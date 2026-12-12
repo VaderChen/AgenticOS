@@ -153,6 +153,19 @@ void linux_font_set_percent(unsigned percent) {
 int linux_font_pixels(int nominal) { return (nominal * (int)font_percent + 50) / 100; }
 int linux_font_size(unsigned cp, int pixels) { return lookup(cp, (unsigned)pixels)->advance; }
 int linux_font_advance(unsigned cp) { return linux_font_size(cp, linux_font_pixels(15)); }
+void linux_font_vertical_ink(int pixels,int baseline,int *top,int *bottom) {
+  for (unsigned i=0;i<sizeof loaded/sizeof *loaded;++i) {
+    if (!loaded[i]) continue;
+    int left, low, right, high;
+    const stbtt_fontinfo *face=&faces[i];
+    stbtt_GetFontBoundingBox(face,&left,&low,&right,&high);
+    float scale=stbtt_ScaleForMappingEmToPixels(face,(float)pixels);
+    int ink_top=baseline+(int)floorf(-high*scale);
+    int ink_bottom=baseline+(int)ceilf(-low*scale);
+    if (ink_top<*top) *top=ink_top;
+    if (ink_bottom>*bottom) *bottom=ink_bottom;
+  }
+}
 static void measure_ink(Glyph *g) {
   if (g->state == MEASURED) {
     int right, bottom;

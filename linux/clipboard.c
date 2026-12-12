@@ -19,6 +19,14 @@ enum {
 };
 typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
+// 私有格式只隨目前剪貼簿存在。宿主、歷史紀錄和其他編輯器只取得純文字。
+static char *formatted;
+static void clear_formatted(void) {
+  if (!formatted) return;
+  explicit_bzero(formatted,strlen(formatted));
+  free(formatted);
+  formatted = NULL;
+}
 struct ClipboardFiles clipboard_files;
 static char *image;
 static size_t image_bytes;
@@ -207,6 +215,7 @@ static void poll_guest(void) {
     Param data[] = {number(message), number(0)};
     if (call(GET, data, 2) < 0) break;
     if (message == HOST_FORMATS) {
+      clear_formatted();
       host_formats = data[1].u.value32 & (FORMAT_TEXT | FORMAT_BITMAP);
       recalled = false;
     }
@@ -217,6 +226,7 @@ void clipboard_poll(void) {
   if (guest_formats || (guest >= 0 && (image || *clipboard_files.path))) poll_guest();
 }
 void clipboard_clear_files(void) {
+  clear_formatted();
   uint64_t revision = clipboard_files.revision+1;
   for (int i = 0; i < clipboard_files.group.count; ++i)
     discard_history(clipboard_files.group.names[i]);
@@ -341,6 +351,30 @@ bool clipboard_copy(const char *text) {
   guest_formats = call(REPORT_FORMATS, &format, 1) >= 0 ? FORMAT_TEXT : 0;
   return true;
 }
+bool clipboard_copy_formatted(enum ClipboardFormat format,const char *packet) {
+  if (format != CLIP_GRID && format != CLIP_OFFICE) return false;
+  // 首行為編輯器的 JSON，換行後為可分享的純文字。
+  const char *end = packet ? strchr(packet,'\n') : NULL;
+  if (!end || end-packet < 2 || end-packet > 512*1024 || packet[0]!='{' ||
+      end[-1]!='}' || !end[1] || strlen(end+1)>=CLIPBOARD_CAPACITY) return false;
+  size_t n = (size_t)(end-packet);
+  char *data = malloc(n+3);
+  if (!data) return false;
+  data[0] = (char)format;
+  data[1] = '\n';
+  memcpy(data+2,packet,n);
+  data[n+2] = 0;
+  if (!clipboard_copy(end+1)) {
+    explicit_bzero(data,n+2);
+    free(data);
+    return false;
+  }
+  formatted = data;
+  return true;
+}
+const char *clipboard_formatted(enum ClipboardFormat format,uint64_t revision) {
+  return revision && revision == clipboard_files.revision && formatted && formatted[0] == (char)format ? formatted : NULL;
+}
 bool clipboard_history_restore(size_t index) {
   const char *text = clipboard_history_text(index);
   if (!text) return false;
@@ -360,6 +394,11 @@ static bool paste_host(char text[CLIPBOARD_CAPACITY]) {
   return n && *text;
 }
 bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
+  return clipboard_paste_versioned(text,NULL);
+}
+bool clipboard_paste_versioned(char text[CLIPBOARD_CAPACITY],uint64_t *revision) {
+  // 共用剪貼簿回傳的文字沒有本機來源，即使內容相同也不沿用本機複製座標。
+  if (revision) *revision = 0;
   bool media = image || *clipboard_files.path;
   bool first = guest < 0;
   if (connect_guest()) {
@@ -376,6 +415,7 @@ bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
   }
   if (!local || !*local) return false;
   memcpy(text, local, strlen(local) + 1);
+  if (revision) *revision = clipboard_files.revision;
   return true;
 }
 void clipboard_clear(void) {

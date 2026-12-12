@@ -16,6 +16,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/xattr.h>
 #include <time.h>
@@ -577,6 +578,11 @@ static void verify_properties(const char *home) {
   assert(fd >= 0);
   for (int i = 0; i < 16; ++i) assert(write(fd,chunk,sizeof chunk) == (ssize_t)sizeof chunk);
   assert(!fsync(fd) && !close(fd));
+  time_t now = time(NULL);
+  struct timespec timestamps[2] = {{.tv_nsec=UTIME_OMIT},{.tv_sec=now-500*86400}};
+  assert(!utimensat(AT_FDCWD,payload,timestamps,0));
+  timestamps[1].tv_sec = now-12*86400;
+  assert(!utimensat(AT_FDCWD,path,timestamps,0));
   for (int i = 0; i < 15; ++i) {
     char empty[PATH_MAX];
     assert(snprintf(empty,sizeof empty,"%s/空白-%02d",original,i)>0);
@@ -642,10 +648,16 @@ static void verify_properties(const char *home) {
   files_tap(button.x+8,button.y+8,w,h);
   assert(files->request==INFO_USAGE && files->child>0);
   finish();
+  if (files->notice || !files->info->measured || files->info->usage[USAGE_BYTES]!=expected)
+    fprintf(stderr,"目錄掃描 %s · %s · 讀取 %" PRIu64 " 位元組 · 預期 %" PRIu64 "\n",
+            files->info->path,files->notice ? tr(files->notice) : "",
+            files->info->usage[USAGE_BYTES],expected);
   assert(!files->notice && files->info->measured && files->info->usage[USAGE_BYTES]==expected);
   assert(files->info->usage[USAGE_ITEMS]==19 && !files->info->usage[USAGE_ERRORS]);
   if (getenv("AOS_FILES_USAGE_CATEGORIES"))
     assert(files->info->scan.protocol == USAGE_CATEGORIES && files->info->types);
+  if (getenv("AOS_FILES_USAGE_AGES"))
+    assert(files->info->scan.protocol == USAGE_AGE_REPORT && files->info->ages);
   if (getenv("AOS_FILES_USAGE_LEGACY_RANKINGS"))
     assert(files->info->scan.protocol == USAGE_RANKINGS && !files->info->types);
   bool summary_only = getenv("AOS_FILES_USAGE_SUMMARY_ONLY") != NULL;
@@ -672,7 +684,7 @@ static void verify_properties(const char *home) {
              !strcmp(top_files->items[0].parent,"最大的�資料夾"));
       assert(!read_usage(invalid_header,"R\nd\t12\t61\ta\nF\t1\nf\t12\t612f2e2e2f62\ta/../b\n"));
       assert(files->info->rank == rank && files->info->files_rank == top_files);
-      struct ControlRect choice = usage_choice(w,USAGE_FILES);
+      struct ControlRect choice = usage_tab_layout(files->info,w).choices[USAGE_FILES];
       files_tap(choice.x+choice.w/2,choice.y+choice.h/2,w,h);
       assert(file_info_rank(files->info) == top_files && files->child == 0);
       render(NULL);
@@ -685,7 +697,7 @@ static void verify_properties(const char *home) {
       files_tab_key(KEY_W,true,false);
       assert(files->info->usage_tab == USAGE_FILES && files->info->files_rank == top_files);
       files_key(KEY_TAB,true);
-      if (files->info->scan.protocol == USAGE_CATEGORIES) {
+      if (files->info->scan.protocol >= USAGE_CATEGORIES) {
         const struct UsageTypes *types = files->info->types;
         assert(types && types->count == 4 && files->info->usage_tab == USAGE_TYPES);
         assert(types->rows[0].title == T_files_usage_models &&
@@ -706,10 +718,49 @@ static void verify_properties(const char *home) {
         for (unsigned i = 0; i < UI_LANGUAGE_COUNT; ++i) {
           desktop_set_language(i);
           render(NULL);
-          assert(text_width(tr(T_files_usage_types)) <= usage_choice(540,USAGE_TYPES).w-8);
+          assert(text_width(tr(T_files_usage_types)) <= usage_tab_layout(files->info,540).choices[USAGE_TYPES].w-8);
         }
         desktop_set_language(locale);
         files_key(KEY_TAB,true);
+        if (files->info->scan.protocol == USAGE_AGE_REPORT) {
+          struct UsageAges *ages = files->info->ages;
+          assert(files->info->usage_tab == USAGE_AGES && ages && !ages->open && ages->buckets.count==3);
+          assert(ages->buckets.rows[0].title == T_files_usage_age_week && ages->buckets.rows[0].items==15);
+          assert(ages->buckets.rows[1].title == T_files_usage_age_month && ages->buckets.rows[1].items==1);
+          assert(ages->buckets.rows[2].title == T_files_usage_age_older && ages->buckets.rows[2].items==1);
+          assert(ages->total == ((uint64_t)sparse.st_blocks+(uint64_t)large_file.st_blocks)*512);
+          assert(!read_usage(invalid_header,"R\nf\t12\t61\ta\nF\t0\nA\t12\nB\tolder\t12\t1\t0\nB\tolder\t0\t1\t0\n"));
+          assert(files->info->ages == ages && file_info_count(files->info)==3);
+          for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+            desktop_set_language(language);
+            render(NULL);
+            for (int width = 420; width <= 540; width += 120) {
+              struct UsageTabLayout tabs = usage_tab_layout(files->info,width);
+              for (int tab = 0; tab < usage_tabs(files->info); ++tab) {
+                struct ControlRect choice = tabs.choices[tab];
+                assert(text_width(tr(usage_tab_titles[usage_tab_at(files->info,tab)])) <= choice.w-8);
+              }
+            }
+          }
+          desktop_set_language(locale);
+          render(getenv("AOS_FILES_USAGE_AGE_SCREENSHOT"));
+          struct ControlRect older = list_view_row(info_list(w,h),2);
+          files_tap(older.x+8,older.y+8,w,h);
+          assert(ages->open && ages->selected==2 && !files->child && file_info_rank(files->info)==ages->files[2]);
+          assert(!strcmp(ages->files[2]->items[0].label,"內容.GGUF"));
+          render(NULL);
+          files_key(KEY_DOWN,true);
+          files_key(KEY_ENTER,true);
+          assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,payload));
+          files_key(KEY_ESCAPE,true);
+          assert(!ages->open && files->info->usage_tab == USAGE_AGES && !files->child);
+          files_key(KEY_UP,true);
+          files_key(KEY_RIGHT,true);
+          assert(ages->open && ages->selected==1 && ages->files[1]->count==1);
+          files_key(KEY_ESCAPE,true);
+          files_key(KEY_TAB,true);
+          puts("修改時間分組、硬連結配置空間、滑鼠與鍵盤開啟大型檔案通過。");
+        }
         assert(files->info->usage_tab == USAGE_DUPLICATES && files->request == INFO_DUPLICATES);
         finish();
         assert(files->info->duplicates_ready && !files->info->duplicates->count);
@@ -3169,7 +3220,7 @@ static void verify_external_volume(const char *device,const char *home) {
   int sidebar = shortcut_rows()+1+index;
   struct ControlRect row = list_view_row(folder_rows(h),sidebar-workspace.tree_top);
   files_tap(row.x+22,row.y+12,w,h);
-  assert(files->confirmation == CONFIRM_MOUNT && !files->confirm_accept);
+  assert(files->confirmation == CONFIRM_MOUNT && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   render(getenv("AOS_FILES_EXTERNAL_SCREENSHOT"));
   menu_key(KEY_ENTER);
   assert(!files->confirmation && !files->child && !strcmp(files->dir,home));
@@ -3178,23 +3229,54 @@ static void verify_external_volume(const char *device,const char *home) {
   files->mount_token[0] = files->mount_token[0] == 'a' ? 'b' : 'a';
   finish_confirmation(true);
   assert(files->notice == T_io_gone && !files->child);
-  files_tap(row.x+22,row.y+12,w,h);
-  finish_confirmation(true);
-  assert(files->child > 0 && files->request == MOUNT_VOLUME);
-  finish();
-  assert(!files->notice && within_location(files->dir,"/run/media/agenticos-volumes"));
-  bool found = false;
-  for (int i = 0; i < files->count; ++i)
-    if (!strcmp(files->entries[i].name,"marker.txt")) found = true;
-  assert(found);
-  wait_for_volume(device,false);
-  index = wait_for_volume(files->dir,true);
-  ask_unmount(&volumes.items[index]);
-  finish_confirmation(true);
-  finish();
-  wait_for_volume(device,true);
-  assert(!strcmp(files->dir,home));
-  puts("外接磁碟區確認、取消、過期識別保護、掛載、讀取、卸載與側欄更新通過。");
+  for (unsigned pass=0; pass<2; ++pass) {
+    bool read_only = pass == 0;
+    index = wait_for_volume(device,true);
+    finish();
+    sidebar = shortcut_rows()+1+index;
+    struct ListView rows = folder_rows(h);
+    if (sidebar < workspace.tree_top || sidebar >= workspace.tree_top+rows.rows)
+      workspace.tree_top = sidebar >= rows.rows ? sidebar-rows.rows+1 : 0;
+    row = list_view_row(rows,sidebar-workspace.tree_top);
+    files_tap(row.x+22,row.y+12,w,h);
+    assert(files->confirmation == CONFIRM_MOUNT && !files->mount_read_only);
+    if (read_only) {
+      menu_key(KEY_TAB);
+      assert(files->confirm_focus == CONFIRM_READ_ONLY);
+      menu_key(KEY_SPACE);
+      assert(files->mount_read_only);
+      struct ControlRect option = mount_read_only_switch(w,h);
+      files_tap(option.x+12,option.y+12,w,h);
+      assert(!files->mount_read_only);
+      menu_key(KEY_ENTER);
+      assert(files->mount_read_only && files->confirmation == CONFIRM_MOUNT && !files->child);
+      render(getenv("AOS_FILES_READ_ONLY_SCREENSHOT"));
+    }
+    menu_key(KEY_RIGHT);
+    menu_key(KEY_ENTER);
+    assert(files->child > 0 && files->request == MOUNT_VOLUME);
+    finish();
+    assert(!files->notice && within_location(files->dir,"/run/media/agenticos-volumes"));
+    bool found = false;
+    for (int i = 0; i < files->count; ++i)
+      if (!strcmp(files->entries[i].name,"marker.txt")) found = true;
+    assert(found);
+    if (read_only) {
+      struct statvfs status;
+      char marker[PATH_MAX];
+      assert(!statvfs(files->dir,&status) && (status.f_flag & ST_RDONLY));
+      assert(path_in(files->dir,"marker.txt",marker,sizeof marker));
+      assert(open(marker,O_WRONLY|O_CLOEXEC) < 0 && errno == EROFS);
+    }
+    wait_for_volume(device,false);
+    index = wait_for_volume(files->dir,true);
+    ask_unmount(&volumes.items[index]);
+    finish_confirmation(true);
+    finish();
+    wait_for_volume(device,true);
+    assert(!strcmp(files->dir,home));
+  }
+  puts("外接磁碟區確認、過期識別保護、唯讀與一般掛載、卸載與側欄更新通過。");
 }
 
 static void verify_sidebar_volumes(const char *home) {
@@ -3280,7 +3362,7 @@ static void verify_sidebar_volumes(const char *home) {
   open_sidebar_menu(sidebar,h);
   assert(files_folder_can(FOLDER_UNMOUNT));
   choose_tree_action(FOLDER_UNMOUNT);
-  assert(files->confirmation == CONFIRM_UNMOUNT && !files->confirm_accept);
+  assert(files->confirmation == CONFIRM_UNMOUNT && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   render(getenv("AOS_FILES_UNMOUNT_SCREENSHOT"));
   menu_key(KEY_ENTER);
   assert(!files->confirmation && !files->child && !access(payload,F_OK));
@@ -3296,7 +3378,7 @@ static void verify_sidebar_volumes(const char *home) {
 
   struct ControlRect eject = volume_eject(list_view_row(folder_rows(h),sidebar-workspace.tree_top));
   files_tap(eject.x+12,eject.y+12,w,h);
-  assert(files->confirmation == CONFIRM_UNMOUNT && !files->confirm_accept);
+  assert(files->confirmation == CONFIRM_UNMOUNT && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   menu_key(KEY_RIGHT);
   menu_key(KEY_ENTER);
   finish();
@@ -3356,7 +3438,8 @@ static void verify_empty_trash(const char *home) {
   assert(files->child > 0 && files->request == TRASH_LIST_FOR_EMPTY && !files->confirmation);
   finish();
   size_t total = files->total;
-  assert(total > 0 && can_empty_trash() && files->confirmation == CONFIRM_TRASH && !files->confirm_accept);
+  assert(total > 0 && can_empty_trash() && files->confirmation == CONFIRM_TRASH &&
+         files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   menu_key(KEY_ENTER);
   assert(!files->confirmation && !files->child && files->total == total);
   open_trash_menu();
@@ -3377,7 +3460,7 @@ static void verify_empty_trash(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   struct ControlRect button = empty_trash_button(window->w-4);
   tap_browser(button);
-  assert(files->confirmation == CONFIRM_TRASH && !files->confirm_accept && !files->child);
+  assert(files->confirmation == CONFIRM_TRASH && files->confirm_focus == CONFIRM_CANCEL_BUTTON && !files->child);
   render(getenv("AOS_EMPTY_TRASH_CONFIRM_SCREENSHOT"));
   menu_key(KEY_ENTER);
   assert(!files->confirmation && !files->child && files->total == total);
@@ -3386,7 +3469,7 @@ static void verify_empty_trash(const char *home) {
   assert(!files->confirmation && !files->child && files->total == total);
   tap_browser(button);
   menu_key(KEY_RIGHT);
-  assert(files->confirm_accept && !files->child);
+  assert(files->confirm_focus == CONFIRM_ACCEPT_BUTTON && !files->child);
   menu_key(KEY_ENTER);
   assert(!files->confirmation && files->request == TRASH_EMPTY && files->child > 0);
   finish();
@@ -3454,6 +3537,120 @@ static void pick_transfer_destination(const char *directory) {
   assert(file_picker_key(KEY_ENTER,true,false,false));
   finish_export_picker();
   assert(!file_picker_belongs_to(WIN_FILES) && !files->folder_transfer);
+}
+
+static void verify_cross_volume_move(const char *home) {
+  char source[PATH_MAX], target[PATH_MAX], original[PATH_MAX], moved[PATH_MAX];
+  char first[PATH_MAX], second[PATH_MAX], link[PATH_MAX], link_text[64];
+  assert(path_in(home,"跨碟來源",source,sizeof source) && path_in(home,"跨碟目的地",target,sizeof target));
+  struct stat owner, destination;
+  assert(!stat(source,&owner) && !stat(target,&destination) && owner.st_dev != destination.st_dev);
+  assert(path_in(source,"工作資料",original,sizeof original) && !mkdir(original,0755));
+  assert(!chown(original,owner.st_uid,owner.st_gid));
+  group_fixture(original,"計畫.txt","完整內容",&owner);
+  assert(path_in(original,"計畫.txt",first,sizeof first) && path_in(original,"副本.txt",second,sizeof second));
+  assert(!linkat(AT_FDCWD,first,AT_FDCWD,second,0));
+  assert(path_in(original,"連結",link,sizeof link) && !symlink("計畫.txt",link));
+  const struct timespec date[2] = {{1760000000,0},{1760000000,123000000}};
+  assert(!utimensat(AT_FDCWD,first,date,0));
+  group_fixture(source,"同名.txt","source",&owner);
+  group_fixture(target,"同名.txt","destination",&owner);
+  list(source,0);
+  finish();
+  render(NULL);
+  int folder_index = -1, collision_index = -1;
+  for (int i = 0; i < files->count; ++i) {
+    if (!strcmp(files->entries[i].name,"工作資料")) folder_index = i;
+    if (!strcmp(files->entries[i].name,"同名.txt")) collision_index = i;
+  }
+  assert(files->view == BROWSER && folder_index >= 0 && collision_index >= 0);
+  pick_row(folder_index,false);
+  pick_row(collision_index,true);
+  assert(files->picked.count == 2);
+  files_transfer(FILE_MOVE_TO);
+  assert(!strcmp(file_picker_title(),tr(T_files_move_to)));
+  pick_transfer_destination(target);
+  assert(files->request == BATCH_MOVE);
+  finish();
+  assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_exists);
+  assert(access(original,F_OK) && errno == ENOENT);
+  assert(path_in(target,"工作資料",moved,sizeof moved));
+  assert(path_in(moved,"計畫.txt",first,sizeof first) && path_in(moved,"副本.txt",second,sizeof second));
+  struct stat a, b;
+  assert(!stat(first,&a) && !stat(second,&b) && a.st_ino == b.st_ino &&
+         a.st_mtim.tv_sec == date[1].tv_sec && a.st_mtim.tv_nsec == date[1].tv_nsec);
+  FILE *reader = fopen(first,"r");
+  char content[64];
+  assert(reader && fgets(content,sizeof content,reader) && !strcmp(content,"完整內容") && !fclose(reader));
+  assert(path_in(moved,"連結",link,sizeof link));
+  assert(readlink(link,link_text,sizeof link_text) == (ssize_t)strlen("計畫.txt") &&
+         !memcmp(link_text,"計畫.txt",strlen("計畫.txt")));
+  assert(path_in(source,"同名.txt",original,sizeof original) && path_in(target,"同名.txt",moved,sizeof moved));
+  reader = fopen(original,"r");
+  assert(reader && fgets(content,sizeof content,reader) && !strcmp(content,"source") && !fclose(reader));
+  reader = fopen(moved,"r");
+  assert(reader && fgets(content,sizeof content,reader) && !strcmp(content,"destination") && !fclose(reader));
+  group_fixture(source,"一般拖放.txt","copy",&owner);
+  char *names[] = {"一般拖放.txt"};
+  struct Picked items = {.names=names,.count=1};
+  start_batch(BATCH_DROP,source,target,&items);
+  finish();
+  assert(files->batch_done == 1 && !files->batch_failed);
+  assert(path_in(source,names[0],original,sizeof original) && !access(original,F_OK));
+  assert(path_in(target,names[0],moved,sizeof moved) && !access(moved,F_OK));
+
+  group_fixture(source,"剪下貼上.txt","move",&owner);
+  list(source,0);
+  finish();
+  pick_named_row("剪下貼上.txt");
+  files_transfer(FILE_CUT);
+  assert(clipboard_files.cut && clipboard_files_ready());
+  list(target,0);
+  finish();
+  files_transfer(FILE_PASTE);
+  assert(files->request == MOVE_ITEM);
+  finish();
+  assert(!files->notice && !clipboard_files_ready());
+  assert(path_in(source,"剪下貼上.txt",original,sizeof original) && access(original,F_OK) && errno == ENOENT);
+  assert(path_in(target,"剪下貼上.txt",moved,sizeof moved) && !access(moved,F_OK));
+  puts("檔案管理員跨磁碟批次移動、剪下貼上、同名保護、時間、硬連結與符號連結通過。");
+}
+
+static void verify_interrupted_cross_move(const char *home, bool cancel) {
+  char source[PATH_MAX], target[PATH_MAX], published[PATH_MAX];
+  const char *name = cancel ? "cancel.bin" : "active.bin";
+  char mounted[PATH_MAX];
+  assert(path_in(home,"slow-source",mounted,sizeof mounted) &&
+         path_in(mounted,name,source,sizeof source) &&
+         path_in(home,"跨碟目的地",target,sizeof target) &&
+         path_in(target,name,published,sizeof published));
+  assert(start(MOVE_ITEM,"move",source,target));
+  uint64_t until = milliseconds()+12000;
+  while (files->child > 0 && !files->progress.copied && milliseconds() < until) {
+    struct pollfd event = {files_fd(),POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(transfer_active() && files->progress.copied > 0 && access(published,F_OK));
+  if (cancel) {
+    struct ControlRect button = transfer_cancel_button(850,520);
+    files_tap(button.x+8,button.y+8,850,520);
+    assert(files->progress.stopping);
+  } else {
+    FILE *input = fopen(source,"ab");
+    assert(input && fputc('x',input) != EOF && !fclose(input));
+  }
+  until = milliseconds()+16000;
+  while (files->child > 0 && milliseconds() < until) {
+    struct pollfd event = {files_fd(),POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(files->child == 0 && transfer_view.count > 0);
+  assert(transfer_view.history[0].error ==
+         (cancel ? T_files_transfer_cancelled : T_files_info_changed));
+  assert(!access(source,F_OK) && access(published,F_OK));
+  puts(cancel ? "跨磁碟移動取消時保留來源，未公開目的檔案。" : "跨磁碟移動期間來源改寫時保留來源，未公開目的檔案。");
 }
 
 static void verify_transfer_destination(const char *home) {
@@ -4790,7 +4987,7 @@ static void verify_batch_rename(const char *home) {
 
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO && !files->confirm_accept);
+  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   menu_key(KEY_ESCAPE);
   assert(!files->confirmation && !access(target,F_OK));
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
@@ -4982,6 +5179,82 @@ static void verify_trash_batch_restore(const char *home) {
   assert(replacement && fgets(contents,sizeof contents,replacement) && !fclose(replacement));
   assert(!strcmp(contents,"原始內容"));
   puts("垃圾桶跨頁多選、右鍵批次還原、同名保護及重試通過。");
+}
+
+static void verify_trash_search(const char *home) {
+  char archive[PATH_MAX], other[PATH_MAX], unrelated[PATH_MAX];
+  assert(path_in(home,"舊檔 Áudio Archive",archive,sizeof archive) && !mkdir(archive,0700));
+  assert(path_in(home,"其他位置",other,sizeof other) && !mkdir(other,0700));
+  assert(path_in(other,"其他.txt",unrelated,sizeof unrelated));
+  FILE *file = fopen(unrelated,"wx");
+  assert(file && !fclose(file));
+  for (int index = 0; index < PAGE+2; ++index) {
+    char name[32], path[PATH_MAX];
+    snprintf(name,sizeof name,"音訊-%02d.wav",index);
+    assert(path_in(archive,name,path,sizeof path));
+    file = fopen(path,"wx");
+    assert(file && !fclose(file));
+  }
+  const char *folders[] = {archive,other};
+  for (size_t i = 0; i < sizeof folders/sizeof folders[0]; ++i) {
+    list(folders[i],0);
+    finish();
+    files_transfer(FILE_SELECT_ALL);
+    finish();
+    files_transfer(FILE_TRASH);
+    finish();
+    assert(!files->notice && !files->total);
+  }
+  trash_page(0);
+  finish();
+  assert(files->total == PAGE+3 && can_empty_trash());
+  on_key(KEY_LEFT_CTRL,true);
+  menu_key(KEY_F);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(files->view == TRASH_SEARCH_FORM && files_editor() == files->input);
+  snprintf(files->input,sizeof files->input,"ÁUDIO ARCHIVE");
+  files_accept();
+  finish();
+  assert(files_in_trash() && !files->notice && files->total == PAGE+2 && !can_empty_trash());
+  render(getenv("AOS_TRASH_SEARCH_SCREENSHOT"));
+
+  char first[NAME];
+  snprintf(first,sizeof first,"%s",files->entries[0].name);
+  trash_page(PAGE);
+  finish();
+  assert(files->start == PAGE && files->count == 2 && files->total == PAGE+2);
+  select_names(first,files->entries[1].name);
+  finish();
+  assert(files->picked.count == PAGE+2);
+  invert_selection();
+  finish();
+  assert(!files->picked.count);
+  select_name(files->entries[0].label);
+  invert_selection();
+  finish();
+  assert(files->picked.count == PAGE+1);
+  files_transfer(FILE_SELECT_ALL);
+  finish();
+  assert(files->picked.count == PAGE+2);
+  files_transfer(FILE_RESTORE);
+  finish();
+  assert(!files->notice && !files->total && files->batch_done == PAGE+2 && access(unrelated,F_OK));
+
+  const struct Window *window = window_get(WIN_FILES);
+  tap_browser(trash_clear_search_button(window->w-4));
+  finish();
+  assert(!*files->trash_query && files->total == 1 && can_empty_trash());
+  tap_browser(trash_search_button(window->w-4));
+  assert(files->view == TRASH_SEARCH_FORM);
+  snprintf(files->input,sizeof files->input,"其他.TXT");
+  files_accept();
+  finish();
+  assert(files->total == 1 && !strcmp(files->entries[0].label,"其他.txt"));
+  files_find();
+  snprintf(files->input,sizeof files->input,"尚未套用");
+  files_key(KEY_ESCAPE,true);
+  assert(files_in_trash() && !strcmp(files->trash_query,"其他.TXT") && files->total == 1);
+  puts("垃圾桶依名稱及原始路徑搜尋、跨頁範圍、反向選取、批次還原及清除搜尋通過。");
 }
 
 static void verify_trash_restore_destination(const char *home) {
@@ -6918,13 +7191,14 @@ static void verify_transfer_progress(void) {
   files->child = getpid();
   files->stream = ends[0];
   assert(begin_request(BATCH_COPY));
+  char handshake[2];
+  assert(recv(ends[1],handshake,sizeof handshake,MSG_WAITALL) == sizeof handshake && !memcmp(handshake,"pV",2));
   char request;
-  assert(read(ends[1],&request,1) == 1 && request == 'p');
   snprintf(files->output,sizeof files->output,"P\t0\t2\t0\t0\nP\t1\t2\t1048576");
   files->bytes = strlen(files->output);
   read_transfer_progress();
   assert(files->progress.total == 2 && !files->progress.done && transfer_active());
-  const char rest[] = "\t0\nP\t0\t2\t0\t0\nB\t1\t1\n1\tcancelled\n";
+  const char rest[] = "\t0\nP\t0\t2\t0\t0\nS\trunning\nB\t1\t1\n1\tcancelled\n";
   memcpy(files->output+files->bytes,rest,sizeof rest);
   files->bytes += sizeof rest-1;
   read_transfer_progress();
@@ -6932,12 +7206,78 @@ static void verify_transfer_progress(void) {
   files->output[files->bytes] = 0;
   assert(!strcmp(files->output,"B\t1\t1\n1\tcancelled\n"));
   struct ControlRect cancel = transfer_cancel_button(850,520);
+  struct ControlRect pause = transfer_pause_button(cancel);
+  files_tap(pause.x+8,pause.y+8,850,520);
+  assert(read(ends[1],&request,1) == 1 && request == 'h' && files->progress.pending=='h' && !files->progress.paused);
+  files->bytes = (size_t)snprintf(files->output,sizeof files->output,"S\tpaused\n");
+  read_transfer_progress();
+  assert(files->progress.paused && !files->progress.pending);
+  assert(linux_surface_key(KEY_F6,true) && linux_surface_key(KEY_F6,false));
+  assert(read(ends[1],&request,1) == 1 && request == 'r' && files->progress.pending=='r');
+  files->bytes = (size_t)snprintf(files->output,sizeof files->output,"S\trunning\n");
+  read_transfer_progress();
+  assert(!files->progress.paused && !files->progress.pending);
   files_tap(cancel.x+8,cancel.y+8,850,520);
   assert(read(ends[1],&request,1) == 1 && request == 'c' && files->progress.stopping);
   end_stream();
   close(ends[1]);
   files->child = 0;
-  puts("檔案視窗辨識逐段進度、捨棄倒退的數值、保留批次結果並送出取消。");
+  puts("檔案視窗辨識逐段進度、保留批次結果，並循確認流程暫停、繼續和取消。");
+}
+
+static void wait_transfer_paused(uint64_t id) {
+  uint64_t until = milliseconds()+6000;
+  struct Files *tab;
+  while ((tab=live_transfer(id)) && !tab->progress.paused && milliseconds()<until) {
+    struct pollfd event = {tab->stream,POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(tab && tab->progress.paused && tab->progress.pausable && !tab->progress.pending);
+}
+
+static void verify_transfer_pause_cli(const char *home) {
+  char source[PATH_MAX], target[PATH_MAX], published[PATH_MAX];
+  assert(path_in(home,"paused-copy.txt",source,sizeof source));
+  assert(path_in(home,"resume-target",target,sizeof target));
+  assert(path_in(target,"paused-copy.txt",published,sizeof published));
+  const char sample[] = "從傳輸檢查點繼續\n";
+  FILE *input = fopen(source,"w");
+  assert(input && fputs(sample,input)>=0 && !fclose(input) && !mkdir(target,0777));
+  assert(!chmod(target,0777));
+  char *worker[] = {"agenticos","--files","--ui","copy",source,target,NULL};
+  files->child = desktop_start_helper("/opt/agenticos/agenticos",worker,&files->stream,false);
+  assert(files->child>0 && send(files->stream,"pVh",3,MSG_NOSIGNAL)==3);
+  assert(!fcntl(files->stream,F_SETFL,O_NONBLOCK));
+  files->request = COPY_ITEM;
+  files->finished = false;
+  files->bytes = 0;
+  files->progress = (struct FileTransferProgress){0};
+  const uint64_t id = 16289227762667153411ULL;
+  files->transfer = (struct TransferRecord){.id=id,.title=T_clipboard_copy,.folders="測試來源 → 測試目的地"};
+  wait_transfer_paused(id);
+  assert(access(published,F_OK) && errno==ENOENT);
+  char number[24], reply[1024];
+  snprintf(number,sizeof number,"%" PRIu64,id);
+  char *list[] = {"agenticos","--file-transfers","--json",NULL};
+  char *pause[] = {"agenticos","--file-transfers","pause",number,"--json",NULL};
+  char *resume[] = {"agenticos","--file-transfers","resume",number,"--json",NULL};
+  const char *program = "/opt/agenticos/agenticos";
+  desktop_open_start();
+  assert(launch_desktop_command(program,resume,false,NULL,0)!=0);
+  assert(launch_desktop_command(program,list,true,reply,sizeof reply)==0 &&
+         strstr(reply,number) && strstr(reply,"\"state\":\"paused\"") && strstr(reply,"測試來源"));
+  assert(launch_desktop_command(program,pause,true,reply,sizeof reply)==0 && strstr(reply,"\"state\":\"paused\""));
+  assert(access(published,F_OK) && errno==ENOENT);
+  assert(launch_desktop_command(program,resume,true,reply,sizeof reply)==0 && strstr(reply,"\"state\":\"resume_requested\""));
+  finish();
+  assert(transfer_view.history[0].id==id && transfer_view.history[0].done==1);
+  assert(launch_desktop_command(program,list,true,reply,sizeof reply)==0 && strstr(reply,"\"state\":\"completed\""));
+  assert(launch_desktop_command(program,resume,true,NULL,0)!=0);
+  char data[80];
+  input = fopen(published,"r");
+  assert(input && fgets(data,sizeof data,input) && !strcmp(sample,data) && !fclose(input));
+  puts("檔案傳輸 CLI 可查狀態、拒絕鎖定及完成作業，並從暫停檢查點繼續實際複製。");
 }
 
 static void verify_live_transfer(const char *home,bool background) {
@@ -6958,7 +7298,7 @@ static void verify_live_transfer(const char *home,bool background) {
   start_batch(BATCH_COPY,source,target,&items);
   uint64_t deadline = milliseconds()+6000;
   while (files->child > 0 && milliseconds() < deadline) {
-    if (transfer_active() && (background ? !access(published,F_OK)
+    if (transfer_active() && (background ? files->progress.pausable && !access(published,F_OK)
                                         : files->progress.done == 1 && files->progress.copied > 4)) break;
     struct pollfd event = {files_fd(),POLLIN,0};
     poll(&event,1,background ? 2 : 20);
@@ -6986,8 +7326,23 @@ static void verify_live_transfer(const char *home,bool background) {
     window = window_get(WIN_FILE_TRANSFERS);
     struct ListView list = transfer_rows(window->w-4,window->h-40);
     struct ControlRect cancel = transfer_row_cancel(list_view_row(list,0));
-    assert(linux_surface_tap(window->x+2+cancel.x+12,window->y+36+cancel.y+12,
+    struct ControlRect pause = transfer_pause_button(cancel);
+    assert(linux_surface_tap(window->x+2+pause.x+12,window->y+36+pause.y+12,
                              WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+    wait_transfer_paused(id);
+    const uint64_t copied = live_transfer(id)->progress.copied;
+    struct pollfd paused = {live_transfer(id)->stream,POLLIN,0};
+    assert(poll(&paused,1,150)==0);
+    assert(live_transfer(id)->progress.copied==copied && access(aborted,F_OK));
+    occlusion_begin(screen,WIDTH,HEIGHT);
+    linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    save_frame(getenv("AOS_TRANSFER_PAUSED_SCREENSHOT"));
+    char number[24], reply[256];
+    snprintf(number,sizeof number,"%" PRIu64,id);
+    char *cancel_cli[] = {"agenticos","--file-transfers","cancel",number,"--json",NULL};
+    desktop_open_start();
+    assert(launch_desktop_command("/opt/agenticos/agenticos",cancel_cli,true,reply,sizeof reply)==0 &&
+           strstr(reply,"\"state\":\"cancel_requested\""));
     assert(live_transfer(id)->progress.stopping);
     deadline = milliseconds()+6000;
     while (live_transfer(id) && milliseconds() < deadline) {
@@ -7009,6 +7364,7 @@ static void verify_live_transfer(const char *home,bool background) {
     assert(transfer_view.count == 2 && transfer_view.history[1].id == id &&
            transfer_view.history[0].error == T_files_exists && transfer_view.history[0].failed == 1);
     puts("傳輸視窗跨分頁及檔案視窗關閉仍可操作，並保留取消與衝突結果。");
+    puts("關閉原視窗後可暫停傳輸，CLI 可取消同一筆作業且不公開未完成項目。");
     return;
   }
   render(getenv("AOS_TRANSFER_PROGRESS_SCREENSHOT"));
@@ -7116,6 +7472,75 @@ static void verify_tags(const char *home) {
   finish();
   assert(files->notice == T_files_tags_changed && !*files->tag_token);
   puts("彩色標籤視窗、同時保留多色、移除單色、圓點、搜尋和過期項目保護通過。");
+}
+
+static void verify_batch_tags(const char *home) {
+  struct stat owner;
+  char scope[PATH_MAX], folder[PATH_MAX], first[PATH_MAX], last[PATH_MAX], held[PATH_MAX];
+  assert(!stat(home,&owner) && path_in(home,"批次標籤",scope,sizeof scope));
+  assert(path_in(scope,"00-子資料夾",folder,sizeof folder) && path_in(scope,"01-tag.txt",first,sizeof first) &&
+         path_in(scope,"25-tag.txt",last,sizeof last) && path_in(scope,"原始檔案.txt",held,sizeof held));
+  assert(!mkdir(scope,0755) && !chown(scope,owner.st_uid,owner.st_gid) &&
+         !mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid));
+  for (int i = 1; i <= 40; ++i) {
+    char name[32];
+    snprintf(name,sizeof name,"%02d-tag.txt",i);
+    group_fixture(scope,name,"標籤測試",&owner);
+  }
+  assert(!setxattr(first,"user.agenticos.tag.blue","",0,0) && !chmod(first,0444));
+  assert(!setxattr(last,"user.agenticos.tag.green","",0,0));
+  list(scope,0);
+  finish();
+  assert(files_set_presentation(FILE_LIST_VIEW));
+  render(NULL);
+  pick_name("00-子資料夾",true);
+  pick_name("01-tag.txt",true);
+  assert(files->picked.count == 2);
+  page(PAGE);
+  finish();
+  render(NULL);
+  assert(files->start == PAGE && files->picked.count == 2);
+  pick_name("25-tag.txt",true);
+  assert(files->picked.count == 3 && files_can_transfer(FILE_TAGS));
+  group_click("25-tag.txt",0,true);
+  assert(files->picked.count == 3);
+  const enum FileAction before_tags[] = {FILE_COPY,FILE_CUT,FILE_PASTE,FILE_RENAME,FILE_DUPLICATE,FILE_MOVE_TO};
+  for (size_t i = 0; i < sizeof before_tags/sizeof *before_tags; ++i)
+    if (files_can_transfer(before_tags[i])) menu_key(KEY_DOWN);
+  menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  finish();
+  struct BatchTags *tags = &files->batch_tags;
+  assert(files->view == TAG_EDITOR && tags->active && *tags->token && !tags->reported &&
+         tags->counts[3] == 1 && tags->counts[4] == 1 && !tags->removing);
+  render(getenv("AOS_FILE_BATCH_TAGS_SCREENSHOT"));
+
+  const struct Window *window = window_get(WIN_FILES);
+  int width = window->w-4, height = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect blue = tag_button(width,4), red = tag_button(width,0);
+  files_tap(blue.x+10,blue.y+10,width,height);
+  finish();
+  assert(tags->reported && tags->changed == 2 && tags->unchanged == 1 && !tags->failed &&
+         tags->counts[4] == 3 && tags->counts[3] == 1 && files->entries[files->selection].tags == (8|16));
+  for (int i = 0; i < TAG_COUNT+2; ++i) assert(files_key(KEY_TAB,true));
+  assert(files_key(KEY_SPACE,true) && tags->removing);
+  files_tap(blue.x+10,blue.y+10,width,height);
+  finish();
+  assert(tags->reported && tags->changed == 2 && !tags->unchanged && tags->failed == 1 &&
+         tags->counts[4] == 1 && tags->counts[3] == 1 && files->entries[files->selection].tags == 8);
+  assert(getxattr(first,"user.agenticos.tag.blue",NULL,0) == 0);
+
+  struct ControlRect apply = tag_mode_button(width,0);
+  files_tap(apply.x+5,apply.y+5,width,height);
+  assert(!tags->removing && !rename(last,held));
+  group_fixture(scope,"25-tag.txt","已換成新檔案",&owner);
+  files_tap(red.x+10,red.y+10,width,height);
+  finish();
+  assert(!*tags->token && files->notice == T_files_tags_batch_changed);
+  assert(getxattr(last,"user.agenticos.tag.red",NULL,0) < 0 && errno == ENODATA);
+  assert(getxattr(folder,"user.agenticos.tag.red",NULL,0) < 0 && errno == ENODATA);
+  assert(files_key(KEY_ESCAPE,true) && files->view == BROWSER && files->picked.count == 3 && files->start == PAGE);
+  puts("批次標籤跨頁選取、混合狀態、套用與移除、部分失敗、欄位更新及過期保護通過。");
 }
 
 static void verify_sidebar_keyboard(const char *home) {
@@ -7237,7 +7662,7 @@ static void verify_duplicates(const char *home) {
   assert(files->info->show_rank);
   const struct Window *window = window_get(WIN_FILES);
   int width = window->w-4, height = window->h-40-FILES_TAB_STRIP;
-  struct ControlRect tab = usage_choice(width,usage_tabs(files->info)-1);
+  struct ControlRect tab = usage_tab_layout(files->info,width).choices[usage_tabs(files->info)-1];
   files_tap(tab.x+tab.w/2,tab.y+tab.h/2,width,height);
   assert(files->request == INFO_DUPLICATES && files->child > 0);
   finish();
@@ -7254,7 +7679,7 @@ static void verify_duplicates(const char *home) {
   for (unsigned i = 0; i < UI_LANGUAGE_COUNT; ++i) {
     desktop_set_language(i);
     render(NULL);
-    assert(text_width(tr(T_files_duplicates_title)) <= usage_choice(540,usage_tabs(info)-1).w-8);
+    assert(text_width(tr(T_files_duplicates_title)) <= usage_tab_layout(info,540).choices[usage_tabs(info)-1].w-8);
   }
   desktop_set_language(locale);
   render(NULL);
@@ -7301,6 +7726,14 @@ int main(int argc, char **argv) {
   finish();
   if (getenv("AOS_FILES_TRANSFER_DESTINATION_SMOKE")) {
     verify_transfer_destination(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_CROSS_MOVE_SMOKE")) {
+    verify_cross_volume_move(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_CROSS_MOVE_CANCEL_SMOKE") || getenv("AOS_FILES_CROSS_MOVE_CHANGED_SMOKE")) {
+    verify_interrupted_cross_move(home,getenv("AOS_FILES_CROSS_MOVE_CANCEL_SMOKE") != NULL);
     return 0;
   }
   if (getenv("AOS_FILE_THUMBNAIL_SMOKE")) {
@@ -7362,12 +7795,16 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (getenv("AOS_FILES_USAGE_SMOKE")) {
+    assert(files_set_presentation(FILE_LIST_VIEW));
+    finish();
     verify_properties(home);
     if (!getenv("AOS_FILES_USAGE_SUMMARY_ONLY") && !getenv("AOS_FILES_USAGE_LEGACY_PROGRESS"))
       verify_usage_long_paths(home);
     return 0;
   }
   if (getenv("AOS_FILES_DUPLICATES_SMOKE")) {
+    assert(files_set_presentation(FILE_LIST_VIEW));
+    finish();
     verify_duplicates(home);
     return 0;
   }
@@ -7442,6 +7879,10 @@ int main(int argc, char **argv) {
     verify_tags(home);
     return 0;
   }
+  if (getenv("AOS_FILE_BATCH_TAGS_SMOKE")) {
+    verify_batch_tags(home);
+    return 0;
+  }
   if (getenv("AOS_FILE_UNDO_RENAME_SMOKE")) {
     verify_batch_rename(home);
     return 0;
@@ -7479,6 +7920,10 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_TRANSFER_BACKGROUND_SMOKE")) {
     verify_live_transfer(home,true);
+    return 0;
+  }
+  if (getenv("AOS_TRANSFER_PAUSE_CLI_SMOKE")) {
+    verify_transfer_pause_cli(home);
     return 0;
   }
   if (getenv("AOS_FILES_BACKGROUND_WAKE_SMOKE")) {
@@ -7558,6 +8003,10 @@ int main(int argc, char **argv) {
   if (getenv("AOS_TRASH_RESTORE_SMOKE")) {
     assert(!files->notice && !strcmp(files->dir,home));
     verify_trash_batch_restore(home);
+    return 0;
+  }
+  if (getenv("AOS_TRASH_SEARCH_SMOKE")) {
+    verify_trash_search(home);
     return 0;
   }
   if (getenv("AOS_TRASH_DESTINATION_SMOKE")) {

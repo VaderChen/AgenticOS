@@ -39,8 +39,8 @@ struct UsageRank {
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
 };
-enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES };
-enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_DUPLICATES };
+enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT };
+enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_DUPLICATES };
 enum DuplicateSummary { DUP_GROUPS, DUP_BYTES, DUP_ERRORS, DUP_MOUNTS, DUP_LIMITED, DUP_SHOWN, DUP_FIELDS };
 static const struct { const char *key; unsigned title; } usage_types[] = {
   {"images",T_files_usage_images}, {"audio",T_files_usage_audio}, {"video",T_files_usage_video},
@@ -54,6 +54,18 @@ enum { USAGE_TYPE_LIMIT = sizeof usage_types / sizeof usage_types[0],
 struct UsageTypes {
   int count, top;
   struct { uint64_t bytes, items; unsigned title; } rows[USAGE_TYPE_LIMIT];
+};
+static const struct { const char *key; unsigned title; } usage_ages[] = {
+  {"week",T_files_usage_age_week}, {"month",T_files_usage_age_month}, {"year",T_files_usage_age_year},
+  {"older",T_files_usage_age_older}, {"future",T_files_usage_age_future}, {"unknown",T_files_usage_age_unknown},
+};
+enum { USAGE_AGE_LIMIT = sizeof usage_ages / sizeof usage_ages[0], USAGE_AGE_RANK_LIMIT = 8 };
+struct UsageAges {
+  struct UsageTypes buckets;
+  uint64_t total;
+  struct UsageRank *files[USAGE_AGE_LIMIT];
+  int selected;
+  bool open;
 };
 enum { FILE_USERS_LIMIT = 64, FILE_USER_CWD = 1, FILE_USER_EXE = 2, FILE_USER_MAP = 4 };
 struct FileUser {
@@ -117,6 +129,7 @@ struct FileInfo {
   struct UsageRank *rank, *files_rank;
   struct UsageRank *duplicates;
   struct UsageTypes *types;
+  struct UsageAges *ages;
   enum UsageTab usage_tab;
   struct FileUsers *users;
   uint64_t users_mount;
@@ -172,6 +185,12 @@ static inline void usage_rank_free(struct UsageRank *rank) {
   if (!rank) return;
   free(rank->data);
   free(rank);
+}
+
+static inline void usage_ages_free(struct UsageAges *ages) {
+  if (!ages) return;
+  for (int i = 0; i < ages->buckets.count; ++i) usage_rank_free(ages->files[i]);
+  free(ages);
 }
 
 static inline void file_info_clear_acl(struct FileInfo *info) {
@@ -292,6 +311,7 @@ static inline void file_info_free(struct FileInfo *info) {
   usage_rank_free(info->files_rank);
   usage_rank_free(info->duplicates);
   free(info->types);
+  usage_ages_free(info->ages);
   free(info->users);
   free(info->scan.output);
   free(info);
@@ -382,14 +402,26 @@ static inline bool file_info_has_field(const struct FileInfo *info, enum InfoFie
 
 static inline struct UsageRank *file_info_rank(const struct FileInfo *info) {
   if (info->usage_tab == USAGE_DUPLICATES) return info->duplicates;
+  if (info->usage_tab == USAGE_AGES)
+    return info->ages->open ? info->ages->files[info->ages->selected] : NULL;
+  if (info->usage_tab == USAGE_TYPES) return NULL;
   return info->usage_tab == USAGE_FILES ? info->files_rank : info->rank;
+}
+
+static inline struct UsageTypes *file_info_breakdown(const struct FileInfo *info) {
+  if (info->usage_tab == USAGE_TYPES) return info->types;
+  if (info->usage_tab == USAGE_AGES && !info->ages->open) return &info->ages->buckets;
+  return NULL;
 }
 
 static inline int file_info_count(const struct FileInfo *info) {
   if (info->choosing_group) return info->groups ? info->groups->count : 0;
   if (info->selected_total) return info->selected_ready ? SELECTED_FIELDS : 0;
   if (info->users_open) return info->users ? info->users->count : 0;
-  if (info->show_rank) return info->usage_tab == USAGE_TYPES ? info->types->count : file_info_rank(info)->count;
+  if (info->show_rank) {
+    const struct UsageTypes *breakdown = file_info_breakdown(info);
+    return breakdown ? breakdown->count : file_info_rank(info)->count;
+  }
   if (!info->data) return 0;
   int rows = 1;
   for (int field = 0; field < INFO_FIELDS; ++field)
@@ -417,6 +449,9 @@ static inline bool file_info_read_selection(struct FileInfo *info,char *header) 
 static inline int *file_info_top(struct FileInfo *info) {
   if (info->choosing_group && info->groups) return &info->groups->top;
   if (info->users_open && info->users) return &info->users->top;
-  if (info->show_rank && info->usage_tab == USAGE_TYPES) return &info->types->top;
-  return info->show_rank ? &file_info_rank(info)->top : &info->top;
+  if (info->show_rank) {
+    struct UsageTypes *breakdown = file_info_breakdown(info);
+    return breakdown ? &breakdown->top : &file_info_rank(info)->top;
+  }
+  return &info->top;
 }

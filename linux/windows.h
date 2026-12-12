@@ -23,11 +23,13 @@ enum WinId {
   WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_DOCK, WIN_REPLY_QUESTION,
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
   WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_STARTUP_APPS,
-  WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_WIDGET_GALLERY, WIN_COUNT,
+  WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_WIDGET_GALLERY, WIN_TOUCHPAD,
+  WIN_FOLLOWUPS, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
                        WINDOW_TOP_LEFT, WINDOW_TOP_RIGHT, WINDOW_BOTTOM_LEFT, WINDOW_BOTTOM_RIGHT,
+                       WINDOW_TOP, WINDOW_BOTTOM,
                        WINDOW_PLACEMENTS };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
@@ -42,6 +44,16 @@ struct Window {
 };
 struct ControlRect;
 enum { WINDOWS_REPLY_LIMIT = 2048 };
+enum { VIRTUAL_DESKTOP_LIMIT = 8 };
+unsigned windows_desktop_count(void);
+unsigned windows_desktop_current(void);
+unsigned window_desktop(enum WinId id);
+bool windows_desktop_switch_available(void);
+bool windows_desktop_switch(unsigned number);
+bool windows_desktop_create(void);
+bool windows_desktop_close(unsigned number);
+bool window_move_to_desktop(enum WinId id,unsigned number);
+bool window_can_move_to_desktop(enum WinId id,unsigned number);
 void windows_receive_message(uint32_t topic,uint64_t changed);
 void windows_size(int width, int height);
 int windows_width(void);
@@ -58,6 +70,8 @@ enum WinId windows_minimized_at(int x,int y,struct ControlRect *target);
 size_t windows_request(const char *request,char *reply,size_t capacity);
 bool window_can_place(enum WinId id,enum WindowPlacement placement);
 bool window_place(enum WinId id,enum WindowPlacement placement);
+bool windows_pair_available(enum WinId first,bool vertical);
+bool windows_pair_pick(enum WinId first,bool vertical);
 bool window_content_visible(enum WinId id);
 enum WinId window_fullscreen_id(void);
 bool window_fullscreen_set(enum WinId id,bool enabled);

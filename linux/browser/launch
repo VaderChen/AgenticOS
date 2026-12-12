@@ -1,7 +1,14 @@
 #!/bin/sh
 set -eu
 directory="$HOME/browser-profile"
-if [ ! -d "$directory" ] && [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
+lock="$HOME/.profile-lock"
+engine=agenticos-chrome
+streaming=${AGENTICOS_STREAMING_APP:-}
+if [ "$streaming" = netflix ]; then
+    directory=${AGENTICOS_STREAMING_PROFILE:?}
+    engine=agenticos-streaming
+fi
+if [ -z "$streaming" ] && [ ! -d "$directory" ] && [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
     exec /usr/local/libexec/agenticos-chrome-session
 fi
 # 安裝器以連結切換版本。整個工作階段使用啟動時解析出的套件目錄。
@@ -25,21 +32,23 @@ profile="$HOME/profile.ext4"
 shared=''
 clear_singleton() {
     config="$directory/.config"
-    [ ! -L "$config" ] && [ ! -L "$config/agenticos-chrome" ] || return 1
+    [ ! -L "$config" ] && [ ! -L "$config/$engine" ] || return 1
     # 兩種環境的主機名稱與 PID 可不同。持有共用設定檔鎖時即可回收前次暫留的連結。
     for name in SingletonLock SingletonCookie SingletonSocket; do
-        entry="$config/agenticos-chrome/$name"
+        entry="$config/$engine/$name"
         if [ -L "$entry" ]; then rm -f "$entry"; fi
     done
 }
 if grep -qx '9p2000.L' "$base/profile-9p" 2>/dev/null; then
     # 原生與客體共用前，確保移轉及兩種工作階段只能依序使用設定檔。
     umask 077
-    [ ! -L "$HOME/.profile-lock" ] || exit 1
-    exec 9>>"$HOME/.profile-lock"
-    if ! flock -n 9; then
-        echo 'Chrome 設定檔正在使用。' >&2
-        exit 1
+    if [ "$streaming" != netflix ]; then
+        [ ! -L "$lock" ] || exit 1
+        exec 9>>"$lock"
+        if ! flock -n 9; then
+            echo 'Chrome 設定檔正在使用。' >&2
+            exit 1
+        fi
     fi
     [ ! -L "$directory" ] || { echo 'Chrome 共用設定檔路徑無效。' >&2; exit 1; }
     # 只有首次移轉需要在寫入設定檔前探測原生沙箱。
@@ -92,6 +101,10 @@ else
     set -- "$@" -drive "if=none,id=profile,format=raw,discard=unmap,file=$profile" \
         -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user"
 fi
+if [ "$streaming" = netflix ]; then
+    [ -n "$shared" ] || exit 1
+    boot="$boot agenticos.stream=netflix"
+fi
 # 使用者網路的 DNS 轉送只採用主機第一個伺服器。把其他已設定的 IPv4
 # 伺服器傳給客體，主機回送位址則繼續由 QEMU 的 DHCP 轉送。
 fallback=$(awk '$1=="nameserver" && ++seen>1 {
@@ -100,6 +113,7 @@ fallback=$(awk '$1=="nameserver" && ++seen>1 {
     if (!known[$2]++) { printf "%s%s", n?",":"",$2; if (++n==2) exit }
 }' /etc/resolv.conf 2>/dev/null) || fallback=''
 [ -z "$fallback" ] || boot="$boot agenticos.dns_fallback=$fallback"
+if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then boot="$boot agenticos.audio=surround"; fi
 set -- "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
     "$vm/host/usr/bin/qemu-system-$arch" -L "$vm/host/usr/share/qemu" \
     -nodefaults -no-user-config -machine "$machine" "$@" -smp "$cores" -m 1024 \
@@ -119,6 +133,10 @@ fi
 if [ "${AGENTICOS_CHROME_IMAGE_FD:-}" = 7 ] && [ -e /proc/self/fd/7 ] &&
    [ -f "$base/clipboard-image-v1" ]; then
     set -- "$@" -chardev socket,id=clipimage,fd=7 -device virtserialport,chardev=clipimage,name=agenticos.browser.clipboard
+fi
+if [ "${AGENTICOS_CHROME_AUDIO_FD:-}" = 8 ] && [ -e /proc/self/fd/8 ] &&
+   [ -f "$base/audio-pcm-v1" ]; then
+    set -- "$@" -chardev socket,id=audio,fd=8 -device virtserialport,chardev=audio,name=agenticos.browser.audio
 fi
 if [ -z "$shared" ]; then exec "$@"; fi
 # 即使 QEMU 關閉額外的檔案描述符，啟動器也保留共用設定檔鎖直到客體退出。

@@ -54,6 +54,8 @@ bool graphics_batch_edge_layout(const struct FrameSpec *, const struct Region *,
                                 const uint32_t *edge_counts, size_t limit, struct BatchLayout *);
 bool graphics_batch_shared_layout(const struct FrameSpec *, const struct Region *, unsigned count,
                                   size_t limit, struct BatchLayout *);
+bool graphics_scanout_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
+                                   const uint32_t *edge_counts, size_t input_limit, struct BatchLayout *);
 /* 對已驗證且無輪廓資料的批次共用來源。沒有可用的合併時保留原配置。 */
 bool graphics_batch_share_sources(struct BatchLayout *, unsigned count, size_t limit);
 struct Region graphics_bounds(struct Region a, struct Region b);

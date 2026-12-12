@@ -14,6 +14,7 @@
 #include "../linux/shell-menu.h"
 #include "strings.h"
 #include <assert.h>
+#include <linux/uinput.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
@@ -106,6 +107,21 @@ static void render(void) {
   occlusion_finish(pixels);
 }
 
+static void capture_touchpad(const char *destination) {
+  desktop_set_language(1);
+  assert(shell_settings_open_page("touchpad"));
+  render();
+  FILE *file = fopen(destination,"wb");
+  assert(file && fprintf(file,"P6\n%d %d\n255\n",WIDTH,HEIGHT)>0);
+  for (size_t i=0;i<sizeof pixels/sizeof *pixels;++i) {
+    fputc((pixels[i]>>16)&255,file);
+    fputc((pixels[i]>>8)&255,file);
+    fputc(pixels[i]&255,file);
+  }
+  assert(!fclose(file));
+  window_close(WIN_TOUCHPAD);
+}
+
 static void key(unsigned code) {
   assert(linux_surface_key(code,true));
   linux_surface_key(code,false);
@@ -138,6 +154,176 @@ static void check_panel(void) {
   request("status","v1\t100\tnormal\n");
   key(KEY_ESCAPE);
   assert(!window_get(WIN_MOUSE)->open);
+}
+
+static void touchpad_request(const char *command,const char *expected) {
+  char result[32];
+  assert(touchpad_settings_request(command,result,sizeof result));
+  assert(!strcmp(result,expected));
+}
+
+static void check_touchpad_panel(void) {
+  touchpad_request("status","v1\t1\t1\t0\t0\n");
+  touchpad_request("v2\tstatus","v2\t1\t1\t0\t1\t0\t0\n");
+  assert(shell_settings_open_page("touchpad") && window_focus() == WIN_TOUCHPAD);
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    render();
+    assert(occlusion_hint_box(WIN_TOUCHPAD,T_touchpad_typing_guard).w > 300);
+    assert(text_width(tr(T_touchpad_typing_guard))+56 < window_get(WIN_TOUCHPAD)->w-44);
+    assert(occlusion_hint_box(WIN_TOUCHPAD,T_touchpad_workspace_swipe).w > 300);
+    assert(text_width(tr(T_touchpad_workspace_swipe))+56 < window_get(WIN_TOUCHPAD)->w-44);
+    assert(text_width(tr(T_touchpad_swipe_horizontal)) < window_get(WIN_TOUCHPAD)->min_w-44);
+    assert(text_width(tr(T_touchpad_swipe_vertical)) < window_get(WIN_TOUCHPAD)->min_w-44);
+  }
+  struct ControlRect tap = occlusion_hint_box(WIN_TOUCHPAD,T_touchpad_tap);
+  assert(linux_surface_tap(tap.x+tap.w-5,tap.y+tap.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  key(KEY_TAB);
+  key(KEY_SPACE);
+  key(KEY_TAB);
+  key(KEY_ENTER);
+  touchpad_request("status","v1\t0\t0\t1\t0\n");
+  touchpad_request("typing-guard\ton\tinvalid","E\tinvalid\n");
+  touchpad_settings_load();
+  touchpad_settings_devices(2,1);
+  touchpad_request("status","v1\t0\t0\t1\t2\n");
+  touchpad_request("v2\tstatus","v2\t0\t0\t1\t1\t2\t1\n");
+  touchpad_typing_until = 0;
+  note_touchpad_typing(KEY_F5);
+  assert(!touchpad_typing_until);
+  note_touchpad_typing(KEY_A);
+  assert(touchpad_typing_until > now());
+  key(KEY_TAB);
+  key(KEY_SPACE);
+  touchpad_settings_load();
+  touchpad_request("v2\tstatus","v2\t0\t0\t1\t0\t2\t1\n");
+  key(KEY_TAB);
+  key(KEY_ENTER);
+  touchpad_request("status","v1\t1\t1\t0\t2\n");
+  touchpad_request("v2\tstatus","v2\t1\t1\t0\t1\t2\t1\n");
+  touchpad_settings_devices(0,0);
+  key(KEY_ESCAPE);
+}
+
+static int workspace_uinput = -1;
+static unsigned workspace_input;
+
+static void workspace_event(unsigned type,unsigned code,int value,uint64_t at) {
+  const struct input_event event = {.type=(uint16_t)type,.code=(uint16_t)code,.value=value};
+  if (workspace_uinput < 0) {
+    dispatch_touchpad(&inputs[0],&event,at);
+  } else {
+    assert(write(workspace_uinput,&event,sizeof event)==sizeof event);
+    if (type != EV_SYN) return;
+    struct pollfd ready = {inputs[workspace_input].fd,POLLIN,0};
+    assert(poll(&ready,1,1000)==1 && (ready.revents & POLLIN));
+    inputs[workspace_input].readable = true;
+    poll_inputs();
+  }
+}
+
+static void attach_workspace_touchpad(void) {
+  const char name[] = "AgenticOS Gesture Smoke";
+  workspace_uinput = open("/dev/uinput",O_WRONLY|O_CLOEXEC);
+  assert(workspace_uinput>=0);
+  const int fd = workspace_uinput;
+  assert(!ioctl(fd,UI_SET_EVBIT,EV_ABS) && !ioctl(fd,UI_SET_EVBIT,EV_KEY));
+  assert(!ioctl(fd,UI_SET_PROPBIT,INPUT_PROP_POINTER) && !ioctl(fd,UI_SET_PROPBIT,INPUT_PROP_BUTTONPAD));
+  const unsigned keys[] = {BTN_TOUCH,BTN_TOOL_FINGER,BTN_LEFT};
+  for (unsigned i=0;i<sizeof keys/sizeof *keys;++i) assert(!ioctl(fd,UI_SET_KEYBIT,keys[i]));
+  struct uinput_abs_setup axes[] = {
+    {.code=ABS_MT_SLOT,.absinfo={.maximum=4}},
+    {.code=ABS_MT_TRACKING_ID,.absinfo={.maximum=65535}},
+    {.code=ABS_MT_POSITION_X,.absinfo={.maximum=1000,.resolution=10}},
+    {.code=ABS_MT_POSITION_Y,.absinfo={.maximum=1000,.resolution=10}},
+  };
+  for (unsigned i=0;i<sizeof axes/sizeof *axes;++i)
+    assert(!ioctl(fd,UI_SET_ABSBIT,axes[i].code) && !ioctl(fd,UI_ABS_SETUP,&axes[i]));
+  struct uinput_setup device = {.id={.bustype=BUS_VIRTUAL,.vendor=1,.product=1}};
+  memcpy(device.name,name,sizeof name);
+  assert(!ioctl(fd,UI_DEV_SETUP,&device) && !ioctl(fd,UI_DEV_CREATE));
+  enumerate_inputs();
+  for (workspace_input=0;workspace_input<input_count;++workspace_input) {
+    char actual[80] = "";
+    if (ioctl(inputs[workspace_input].fd,EVIOCGNAME(sizeof actual),actual)>=0 && !strcmp(actual,name)) break;
+  }
+  assert(workspace_input<input_count && inputs[workspace_input].touchpad &&
+         inputs[workspace_input].touchpad->slots==5);
+}
+
+static void workspace_gesture(unsigned count,int x,int y) {
+  uint64_t at = now();
+  for (unsigned slot=0; slot<count; ++slot) {
+    workspace_event(EV_ABS,ABS_MT_SLOT,(int)slot,at);
+    workspace_event(EV_ABS,ABS_MT_TRACKING_ID,20+(int)slot,at);
+    workspace_event(EV_ABS,ABS_MT_POSITION_X,260+100*(int)slot,at);
+    workspace_event(EV_ABS,ABS_MT_POSITION_Y,400,at);
+  }
+  workspace_event(EV_SYN,SYN_REPORT,0,at);
+  for (unsigned slot=0; slot<count; ++slot) {
+    workspace_event(EV_ABS,ABS_MT_SLOT,(int)slot,at+30);
+    workspace_event(EV_ABS,ABS_MT_POSITION_X,260+100*(int)slot+x,at+30);
+    workspace_event(EV_ABS,ABS_MT_POSITION_Y,400+y,at+30);
+  }
+  workspace_event(EV_SYN,SYN_REPORT,0,at+30);
+  for (unsigned slot=0; slot<count; ++slot) {
+    workspace_event(EV_ABS,ABS_MT_SLOT,(int)slot,at+60);
+    workspace_event(EV_ABS,ABS_MT_TRACKING_ID,-1,at+60);
+  }
+  workspace_event(EV_SYN,SYN_REPORT,0,at+60);
+}
+
+static void check_touchpad_workspaces(void) {
+  struct Touchpad pad;
+  const bool kernel_events = getenv("AOS_TOUCHPAD_UINPUT_SMOKE") != NULL;
+  if (kernel_events) {
+    attach_workspace_touchpad();
+    touchpad_request("v2\tstatus","v2\t1\t1\t0\t1\t1\t1\n");
+  } else {
+    struct input_absinfo axis = {.minimum=0,.maximum=1000,.resolution=10};
+    touchpad_init(&pad,axis,axis,5,true);
+    input_count = 1;
+    inputs[0] = (struct DesktopInput){.fd=-1,.touchpad=&pad};
+  }
+  screen_awake = true;
+  const char *capture = getenv("AOS_TOUCHPAD_SCREENSHOT");
+  if (capture) capture_touchpad(capture);
+  dx = dy = wheel = 0;
+  assert(windows_desktop_count()==1);
+  window_open(WIN_CALCULATOR);
+  assert(windows_desktop_create() && windows_desktop_switch(1));
+  workspace_gesture(3,-220,0);
+  assert(windows_desktop_current()==2 && !dx && !dy && !wheel);
+  workspace_gesture(4,-220,0);
+  assert(windows_desktop_current()==2);
+  workspace_gesture(4,220,0);
+  assert(windows_desktop_current()==1 && window_focus()==WIN_CALCULATOR);
+  workspace_gesture(3,0,-220);
+  assert(shell_menu_active());
+  workspace_gesture(4,0,220);
+  assert(windows_desktop_showing() && !shell_menu_active());
+  workspace_gesture(3,0,220);
+  assert(!windows_desktop_showing() && window_focus()==WIN_CALCULATOR);
+  window_open(WIN_FILE_PICKER);
+  workspace_gesture(3,-220,0);
+  assert(windows_desktop_current()==1 && window_get(WIN_FILE_PICKER)->open);
+  window_close(WIN_FILE_PICKER);
+  screen_awake = false;
+  assert(!linux_workspace_swipe(TOUCHPAD_SWIPE_UP));
+  assert(!shell_menu_active());
+  screen_awake = true;
+  touchpad_request("v2\tworkspace-swipe\toff",kernel_events ? "v2\t1\t1\t0\t0\t1\t1\n" : "v2\t1\t1\t0\t0\t0\t0\n");
+  workspace_gesture(4,-220,0);
+  assert(windows_desktop_current()==1 && !dx && !dy && !wheel);
+  if (kernel_events) {
+    assert(!ioctl(workspace_uinput,UI_DEV_DESTROY) && !close(workspace_uinput));
+    workspace_uinput = -1;
+    enumerate_inputs();
+  } else input_count = 0;
+  touchpad_request("v2\tworkspace-swipe\ton","v2\t1\t1\t0\t1\t0\t0\n");
+  assert(windows_desktop_close(2));
+  window_close(WIN_CALCULATOR);
+  puts("evdev 三指與四指可切換桌面、開啟選單和顯示桌面，選檔及熄屏期間保留當前畫面。");
 }
 
 static void repeat_request(const char *command,const char *expected) {
@@ -534,11 +720,13 @@ static void check_sticky_keys(void) {
 
 int main(int argc,char **argv) {
   mouse_settings_load();
+  touchpad_settings_load();
   key_repeat_load();
   keyboard_filters_load();
   sticky_keys_load();
   if (argc == 2) {
     const bool available = strcmp(argv[1],"--locked") != 0;
+    if (!strcmp(argv[1],"--touchpad")) touchpad_settings_devices(2,1);
     desktop_open_start();
     struct pollfd ready[DESKTOP_OPEN_FDS];
     desktop_open_waiters(ready);
@@ -554,6 +742,8 @@ int main(int argc,char **argv) {
   request("status","v1\t100\tnormal\n");
   check_inputs();
   check_panel();
+  check_touchpad_panel();
+  check_touchpad_workspaces();
   check_repeat();
   check_slow_keys();
   check_bounce_keys();

@@ -40,6 +40,9 @@ pub(crate) const PLAN_BUDGET: u8 = 0x1a;
 pub(crate) const TOOL_ACTIVITY: u8 = 0x1c;
 pub(crate) const APP_DOCUMENT: u8 = b'y';
 pub(crate) const APP_MEDIA: u8 = b'Y';
+pub(crate) const APP_STREAMING: u8 = 0x2e;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const REPLY_FOLLOWUP: u8 = 0x2f;
 pub(crate) const VNC_VIEWER: u8 = 0x02;
 pub(crate) const YOURDESK: u8 = 0x03;
 pub(crate) const VNC_SHARE: u8 = 0x04;
@@ -65,10 +68,10 @@ impl std::error::Error for KernelRejected {}
 #[derive(Clone, Debug)]
 pub struct Frame(pub u8, pub String);
 fn payload_limit(kind: u8) -> usize {
-    if kind == APP_IMPORT {
-        crate::apps::MANIFEST_LIMIT
-    } else {
-        LIMIT
+    match kind {
+        APP_IMPORT => crate::apps::MANIFEST_LIMIT,
+        b'h' => crate::apps::WEB_SCRIPT_LIMIT,
+        _ => LIMIT,
     }
 }
 
@@ -97,7 +100,11 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     ))
 }
 pub fn write_frame(w: &mut impl Write, kind: u8, text: &str) -> io::Result<()> {
-    let mut end = text.len().min(payload_limit(kind));
+    let limit = payload_limit(kind);
+    if kind == b'h' && text.len() > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "WebView 腳本過大"));
+    }
+    let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -149,20 +156,26 @@ impl Drop for PlanWake {
 
 pub struct Wire {
     writer: UnixStream,
+    #[cfg(any(target_os = "linux", test))]
+    send_lock: Arc<Mutex<()>>,
     inbox: Receiver<io::Result<Input>>,
     inbox_sender: Weak<InboxSender>,
     pending: VecDeque<Input>,
     sequence: u64,
     background: Option<BackgroundReply>,
     answers: Arc<Mutex<Answers>>,
+    #[cfg(any(target_os = "linux", test))]
+    followups: Arc<Mutex<Option<crate::store::followups::FollowUps>>>,
 }
 
 struct ActiveAnswer {
     id: String,
     live_run: Option<String>,
+    #[cfg(any(target_os = "linux", test))]
+    saved_thread: Option<String>,
     temporary: bool,
     stop: Arc<AtomicBool>,
-    instruction: Option<String>,
+    instruction: Option<ReplyInstruction>,
     accepts_instruction: bool,
     question: Option<PendingQuestion>,
 }
@@ -211,7 +224,46 @@ impl PendingQuestion {
 
 pub(crate) struct ReplyInstruction {
     pub(crate) answer_id: String,
+    pub(crate) cli_ticket: Option<u32>,
     pub(crate) text: String,
+}
+
+impl ActiveAnswer {
+    fn receive_instruction(&mut self, value: &str) -> Option<String> {
+        if !self.accepts_instruction || self.stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let (payload, cli_ticket) = if let Some(cli) = value.strip_prefix("cli\t") {
+            let (ticket, payload) = cli.split_once('\t')?;
+            let ticket = ticket.parse::<u32>().ok().filter(|&ticket| ticket != 0)?;
+            (payload, Some(ticket))
+        } else {
+            (value, None)
+        };
+        let (id, text) = payload.split_once('\t')?;
+        if id != self.id {
+            return None;
+        }
+        let text = if cli_ticket.is_some() {
+            let (run, text) = text.split_once('\t')?;
+            if self.live_run.as_deref() != Some(run) {
+                return None;
+            }
+            text
+        } else {
+            text
+        };
+        if !valid_reply_instruction(text) {
+            return None;
+        }
+        self.instruction = Some(ReplyInstruction {
+            answer_id: self.id.clone(),
+            cli_ticket,
+            text: text.to_owned(),
+        });
+        self.stop.store(true, Ordering::Release);
+        Some(self.id.clone())
+    }
 }
 
 pub(crate) struct AnswerEnd {
@@ -236,20 +288,117 @@ struct Answers {
     live_reply_enabled: bool,
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn receive_followup<'a>(
+    value: &'a str,
+    answers: &Mutex<Answers>,
+    queue: &Mutex<Option<crate::store::followups::FollowUps>>,
+) -> Option<(&'a str, u32, String, Option<String>)> {
+    use crate::{session::{valid_conversation_id, valid_desktop_request_deadline}, store::followups::valid_run};
+    let mut fields = value.splitn(5, '\t');
+    let source = fields.next()?;
+    let nonce = fields.next()?.parse::<u32>().ok().filter(|&nonce| nonce != 0)?;
+    let deadline = fields.next()?;
+    let action = fields.next()?;
+    let detail = fields.next()?;
+    let reject = |code: &str| Ok((code.to_owned(), None));
+    let save = || -> Result<(String, Option<String>)> {
+        let queue = queue.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(queue) = queue.as_ref() else { return reject("e"); };
+        if !valid_desktop_request_deadline(deadline) {
+            return reject("x");
+        }
+        match action {
+            "followup-add" => {
+                let mut detail = detail.splitn(3, '\t');
+                let (Some(thread), Some(after), Some(prompt)) = (detail.next(), detail.next(), detail.next()) else {
+                    return reject("i");
+                };
+                if !valid_conversation_id(thread) || !valid_run(after) || !valid_reply_instruction(prompt) {
+                    return reject("i");
+                }
+                let matches = answers.lock().unwrap_or_else(|error| error.into_inner()).active.as_ref()
+                    .is_some_and(|active| active.saved_thread.as_deref() == Some(thread)
+                        && active.live_run.as_deref() == Some(after) && !active.stop.load(Ordering::Acquire));
+                if matches { queue.enqueue(thread, after, prompt) } else { reject("t") }
+            }
+            "followup-cancel" if valid_run(detail) => queue.cancel(detail),
+            "followup-list" if source == "gui" && valid_conversation_id(detail) => {
+                Ok((queue.listing(detail)?, None))
+            }
+            "followup-item" if source == "gui" => {
+                match detail.split_once('\t') {
+                    Some((thread, run)) if valid_conversation_id(thread) && valid_run(run) => {
+                        Ok((queue.detail(thread, run)?, None))
+                    }
+                    _ => reject("i"),
+                }
+            }
+            "followup-edit" => {
+                let mut fields = detail.splitn(3, '\t');
+                match (fields.next(), fields.next(), fields.next()) {
+                    (Some(run), Some(revision), Some(prompt)) if valid_run(run)
+                        && revision.len() == 64 && revision.bytes().all(|ch| ch.is_ascii_hexdigit())
+                        && valid_reply_instruction(prompt) => queue.edit(run, revision, prompt),
+                    _ => reject("i"),
+                }
+            }
+            "followup-move" => {
+                let mut fields = detail.splitn(3, '\t');
+                match (fields.next(), fields.next(), fields.next()) {
+                    (Some(run), Some(order @ ("before" | "after")), Some(anchor))
+                        if valid_run(run) && valid_run(anchor) => queue.move_item(run, anchor, order == "after"),
+                    _ => reject("i"),
+                }
+            }
+            _ => reject("i"),
+        }
+    };
+    let (receipt, summary) = save().unwrap_or_else(|_| ("e".into(), None));
+    Some((source, nonce, receipt, summary))
+}
+
 impl Wire {
     pub fn new(writer: UnixStream) -> io::Result<Self> {
         let mut reader = BufReader::new(writer.try_clone()?);
+        #[cfg(any(target_os = "linux", test))]
+        let send_lock = Arc::new(Mutex::new(()));
         let (sender, inbox) = mpsc::sync_channel(QUEUE_CAPACITY);
         let sender = Arc::new(sender);
         let inbox_sender = Arc::downgrade(&sender);
         let answers = Arc::new(Mutex::new(Answers::default()));
         let reader_answers = answers.clone();
+        #[cfg(any(target_os = "linux", test))]
+        let followups = Arc::new(Mutex::new(None));
+        #[cfg(any(target_os = "linux", test))]
+        let (reader_followups, reader_send_lock) = (followups.clone(), send_lock.clone());
         thread::Builder::new()
             .name("guest-uart".into())
             .spawn(move || {
                 loop {
                     let frame = read_frame(&mut reader);
                     match &frame {
+                        #[cfg(any(target_os = "linux", test))]
+                        Ok(Frame(REPLY_FOLLOWUP, value)) if value.starts_with("cli\t") || value.starts_with("gui\t") => {
+                            if let Some((origin, nonce, result, summary)) = receive_followup(value, &reader_answers, &reader_followups) {
+                                let (kind, receipt) = if origin == "cli" {
+                                    (DESKTOP_PLAN_CONTROL, format!("{nonce}\t{result}"))
+                                } else {
+                                    (REPLY_FOLLOWUP, format!("receipt\t{nonce}\t{result}"))
+                                };
+                                {
+                                    let _guard = reader_send_lock.lock().unwrap_or_else(|error| error.into_inner());
+                                    if write_frame(&mut reader.get_ref(), kind, &receipt).is_err() { break; }
+                                    if let Some(summary) = &summary
+                                        && write_frame(&mut reader.get_ref(), REPLY_FOLLOWUP, summary).is_err() { break; }
+                                }
+                                if summary.is_some() {
+                                    let wake = Frame(REPLY_FOLLOWUP, "refresh".into());
+                                    if sender.send(Ok(Input::Guest(wake))).is_err() { break; }
+                                }
+                            }
+                            continue;
+                        }
                         Ok(Frame(TOOL_ACTIVITY, value)) if value == "enable" => {
                             reader_answers.lock().unwrap_or_else(|e| e.into_inner())
                                 .tool_activity_details = true;
@@ -279,19 +428,10 @@ impl Wire {
                             continue;
                         }
                         Ok(Frame(REPLY_INSTRUCTION, value)) => {
-                            if let Some((id, text)) = value.split_once('\t')
-                                && valid_reply_instruction(text)
-                            {
-                                let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Some(active) = &mut state.active
-                                    && active.accepts_instruction && active.id == id
-                                    && !active.stop.load(Ordering::Acquire)
-                                {
-                                    active.instruction = Some(text.to_owned());
-                                    active.stop.store(true, Ordering::Release);
-                                    let wake = Frame(ANSWER_CONTROL, id.to_owned());
-                                    let _ = sender.try_send(Ok(Input::Guest(wake)));
-                                }
+                            let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(id) = state.active.as_mut().and_then(|active| active.receive_instruction(value)) {
+                                let wake = Frame(ANSWER_CONTROL, id);
+                                let _ = sender.try_send(Ok(Input::Guest(wake)));
                             }
                             continue;
                         }
@@ -334,12 +474,16 @@ impl Wire {
             })?;
         Ok(Self {
             writer,
+            #[cfg(any(target_os = "linux", test))]
+            send_lock,
             inbox,
             inbox_sender,
             pending: VecDeque::new(),
             sequence: 0,
             background: None,
             answers,
+            #[cfg(any(target_os = "linux", test))]
+            followups,
         })
     }
     pub(crate) fn clear_requested(&self) -> bool {
@@ -373,6 +517,8 @@ impl Wire {
             state.active = Some(ActiveAnswer {
                 id,
                 live_run,
+                #[cfg(any(target_os = "linux", test))]
+                saved_thread: saved.map(|(thread, _)| thread.to_owned()),
                 temporary,
                 stop: stop.clone(),
                 instruction: None,
@@ -481,11 +627,26 @@ impl Wire {
         self.send(ANSWER_CONTROL, "")?;
         Ok(AnswerEnd {
             stopped: active.stop.load(Ordering::Acquire),
-            instruction: active.instruction.map(|text| ReplyInstruction { answer_id: active.id,text }),
+            instruction: active.instruction,
         })
     }
     pub fn send(&mut self, kind: u8, text: &str) -> Result<()> {
+        #[cfg(any(target_os = "linux", test))]
+        let _guard = self.send_lock.lock().unwrap_or_else(|error| error.into_inner());
         Ok(write_frame(&mut self.writer, kind, text)?)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn bind_followups(&mut self, directory: &std::path::Path) {
+        *self.followups.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(crate::store::followups::FollowUps::new(directory));
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn with_followups<T>(
+        &self, read: impl FnOnce(&crate::store::followups::FollowUps) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.followups.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(read).transpose()
     }
     pub fn send_text(&mut self, first: u8, continuation: u8, mut text: &str) -> Result<()> {
         let mut kind = first;
@@ -687,6 +848,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn web_script_frame_preserves_the_entire_program() -> io::Result<()> {
+        let limit = crate::apps::WEB_SCRIPT_LIMIT;
+        let text = "頁".repeat(limit / 3) + &"x".repeat(limit % 3);
+        assert_eq!(text.len(), limit);
+        let mut data = Vec::new();
+        write_frame(&mut data, b'h', &text)?;
+        assert_eq!(read_frame(&mut data.as_slice())?.1, text);
+        data.clear();
+        assert!(write_frame(&mut data, b'h', &(text + "!")).is_err());
+        assert!(data.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn live_stop_checks_the_attempt_and_keeps_the_legacy_control_path() -> Result<()> {
         let (host, mut peer) = UnixStream::pair()?;
         let mut wire = Wire::new(host)?;
@@ -716,6 +891,60 @@ mod tests {
         write_frame(&mut peer, ANSWER_CONTROL, id)?;
         assert_eq!(wire.next_frame(deadline())?.0, ANSWER_CONTROL);
         assert!(stop.load(Ordering::Acquire) && wire.finish_answer()?.stopped);
+        Ok(())
+    }
+
+    #[test]
+    fn followups_commit_while_the_active_answer_is_still_running() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (host, mut guest) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        wire.bind_followups(directory.path());
+        guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write_frame(&mut guest, ANSWER_CONTROL, "enable-live")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
+        let thread = "target-thread";
+        let after = uuid::Uuid::new_v4().to_string();
+        let stop = wire.begin_answer(false, Some((thread, &after)))?;
+        assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
+
+        let deadline = || crate::session::retention_clock().as_millis() + 2000;
+        for (id, end, target, code) in [(1, 0, thread, "x"), (2, deadline(), "other", "t")] {
+            write_frame(&mut guest, REPLY_FOLLOWUP, &format!("cli\t{id}\t{end}\tfollowup-add\t{target}\t{after}\t後續問題"))?;
+            let Frame(kind, value) = read_frame(&mut guest)?;
+            assert_eq!((kind, value), (DESKTOP_PLAN_CONTROL, format!("{id}\t{code}")));
+        }
+        write_frame(&mut guest, REPLY_FOLLOWUP,
+            &format!("gui\t3\t{}\tfollowup-add\t{thread}\t{after}\t後續問題\n\t第二行", deadline()))?;
+        let Frame(kind, receipt) = read_frame(&mut guest)?;
+        let run = receipt.strip_prefix("receipt\t3\ts\t").unwrap();
+        assert_eq!(kind, REPLY_FOLLOWUP);
+        assert_eq!(read_frame(&mut guest)?.1, format!("state\t{thread}\t1\t{run}\t0\t後續問題"));
+        let pending = serde_json::to_value(crate::store::followups::read(directory.path())?)?;
+        assert_eq!(pending[0]["prompt"], "後續問題\n\t第二行");
+        assert!(!stop.load(Ordering::Acquire));
+
+        write_frame(&mut guest, REPLY_FOLLOWUP, &format!("gui\t4\t{}\tfollowup-list\t{thread}", deadline()))?;
+        assert_eq!(read_frame(&mut guest)?.1, format!("receipt\t4\ts\t{thread}\n{run}\t後續問題"));
+        write_frame(&mut guest, REPLY_FOLLOWUP, &format!("gui\t5\t{}\tfollowup-item\t{thread}\t{run}", deadline()))?;
+        let detail = read_frame(&mut guest)?.1;
+        let (revision, original) = detail.strip_prefix(&format!("receipt\t5\ts\t{run}\t"))
+            .unwrap().split_once('\t').unwrap();
+        assert_eq!(original, "後續問題\n\t第二行");
+        write_frame(&mut guest, REPLY_FOLLOWUP,
+            &format!("cli\t6\t{}\tfollowup-edit\t{run}\t{revision}\t修訂\n\t第二行", deadline()))?;
+        assert_eq!(read_frame(&mut guest)?.1, "6\ts");
+        assert_eq!(read_frame(&mut guest)?.1, format!("state\t{thread}\t1\t{run}\t0\t修訂"));
+        write_frame(&mut guest, REPLY_FOLLOWUP,
+            &format!("gui\t7\t{}\tfollowup-edit\t{run}\t{revision}\t衝突", deadline()))?;
+        assert_eq!(read_frame(&mut guest)?.1, "receipt\t7\tr");
+
+        write_frame(&mut guest, REPLY_FOLLOWUP, &format!("cli\t8\t{}\tfollowup-cancel\t{run}", deadline()))?;
+        assert_eq!(read_frame(&mut guest)?.1, "8\ts");
+        assert_eq!(read_frame(&mut guest)?.1, format!("state\t{thread}\t0\t\t0\t"));
+        assert!(crate::store::followups::read(directory.path())?.is_empty());
+        assert!(!stop.load(Ordering::Acquire));
         Ok(())
     }
 

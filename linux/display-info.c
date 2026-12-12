@@ -30,7 +30,7 @@ size_t display_info_line(char *out,size_t capacity,unsigned version) {
     [DISPLAY_NO_FRAME]="none", [DISPLAY_SOFTWARE_FRAME]="software", [DISPLAY_VULKAN_FRAME]="vulkan"
   };
   struct DisplayInfo info = linux_display_info();
-  char device[256], output[sizeof info.output], suffix[192] = "\n";
+  char device[256], output[sizeof info.output], suffix[256] = "\n";
   visible_name(device,sizeof device,info.device);
   visible_name(output,sizeof output,info.output);
   unsigned flags = info.frame_flags;
@@ -43,9 +43,13 @@ size_t display_info_line(char *out,size_t capacity,unsigned version) {
       /* v4 的讀取端要求 Vulkan 工作一定回傳像素。 */
       struct GraphicsTransfer transfer = (info.frame_flags != flags) ?
         (struct GraphicsTransfer){0} : work->vulkan;
+      char reused[96] = "";
+      if (version >= 6)
+        snprintf(reused,sizeof reused,"\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64,
+                 work->reused_pixels,info.scanout.presented_frames,info.scanout.reused_frames,info.scanout.reused_pixels);
       snprintf(suffix,sizeof suffix,"\t%u\t%" PRIu64 "\t%s\t%u\t%" PRIu64
-               "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",flags,info.refresh_millihertz,submit,
-               work->regions,work->pixels,transfer.requests,transfer.input_bytes,transfer.output_bytes);
+               "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "%s\n",flags,info.refresh_millihertz,submit,
+               work->regions,work->pixels,transfer.requests,transfer.input_bytes,transfer.output_bytes,reused);
     } else snprintf(suffix,sizeof suffix,"\t%u\t%" PRIu64 "\t%s\n",flags,info.refresh_millihertz,submit);
   } else if (version == 2) snprintf(suffix,sizeof suffix,"\t%u\n",flags);
   int used = snprintf(out,capacity,"v%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s%s",
@@ -160,6 +164,10 @@ void display_info_draw(int w,int y,bool retry_focused,bool gpu_focused) {
   display_row(right,y+103,width,T_display_previous_frame,frame);
   unsigned detail = frame_detail_label(info.frame_flags);
   if (detail) row_label(right+11,y+133,frame_width,18,tr(detail),DIM,1,false);
+  else if (info.frame_flags & DISPLAY_FRAME_DRM_KMS) {
+    snprintf(value,sizeof value,"%" PRIu64 " / %" PRIu64,info.scanout.reused_frames,info.scanout.presented_frames);
+    display_row(right,y+129,frame_width+22,T_display_scanout_reuse,value);
+  }
   struct ControlRect choice = display_info_gpu_button(w,top);
   if (gpu_focused) control_focus_outline(choice);
   control_face(choice.x,choice.y,choice.w,choice.h,false);

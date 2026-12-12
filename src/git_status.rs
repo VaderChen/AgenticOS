@@ -15,9 +15,12 @@ use std::{
 };
 
 mod commit;
+mod diff;
 mod history;
 pub(crate) use commit::commit_as_desktop;
 pub use commit::{inspect_commit, write_commit_view};
+pub use diff::diff_command;
+pub(crate) use diff::diff_as_desktop;
 pub(crate) use history::history_as_desktop;
 pub use history::{inspect_history, write_history_view};
 
@@ -33,6 +36,12 @@ struct FileName {
 }
 
 impl FileName {
+    fn hex(&self) -> String {
+        self.path_hex.clone().unwrap_or_else(|| {
+            crate::monitor::process_location::hex_path(Path::new(&self.path))
+        })
+    }
+
     fn new(bytes: &[u8]) -> Self {
         let path = Path::new(OsStr::from_bytes(bytes));
         Self {
@@ -233,7 +242,7 @@ pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
         });
     writeln!(
         out,
-        "v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "v2\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         counts.staged,
         counts.unstaged,
         counts.untracked_paths,
@@ -243,9 +252,7 @@ pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
         status.ahead.unwrap_or(0),
         status.behind.unwrap_or(0)
     )?;
-    let root = status.repository.path_hex.unwrap_or_else(|| {
-        crate::monitor::process_location::hex_path(Path::new(&status.repository.path))
-    });
+    let root = status.repository.hex();
     writeln!(out, "{}\t{}", root, view_label(&status.repository.path))?;
     writeln!(
         out,
@@ -272,7 +279,9 @@ pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
         let conflict = if change.kind == "conflict" { '!' } else { '.' };
         writeln!(
             out,
-            "{index}{worktree}{conflict}\t{}\t{}",
+            "{index}{worktree}{conflict}\t{}\t{}\t{}\t{}",
+            change.name.hex(),
+            change.original.as_ref().map_or_else(String::new, FileName::hex),
             view_label(&change.name.path),
             change
                 .original
@@ -371,6 +380,42 @@ impl<'a> Repository<'a> {
         Ok(command)
     }
 
+    fn command_without_filters(&self) -> Result<(Command, bool)> {
+        // 比對工作樹內容時，停用該儲存庫可設定的外部轉換指令。
+        let (code, filters) = self.run(
+            self.command()?.args([
+                "config",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(clean|process|required)$",
+            ]),
+            64 * 1024,
+        )?;
+        ensure!(
+            code.success() || (code.code() == Some(1) && filters.is_empty()),
+            "無法讀取 Git 轉換設定"
+        );
+        let mut drivers = BTreeSet::new();
+        for key in filters.split(|b| *b == 0).filter(|key| !key.is_empty()) {
+            let (driver, _) = std::str::from_utf8(key)?
+                .rsplit_once('.')
+                .context("Git 轉換設定格式錯誤")?;
+            ensure!(
+                driver.starts_with("filter.") && !driver.contains('='),
+                "Git 轉換設定名稱無法停用"
+            );
+            drivers.insert(driver);
+        }
+        let mut command = self.command()?;
+        for driver in &drivers {
+            for setting in ["clean=", "process=", "required=false"] {
+                command.arg("-c").arg(format!("{driver}.{setting}"));
+            }
+        }
+        Ok((command, !drivers.is_empty()))
+    }
+
     fn run(
         &self,
         command: &mut Command,
@@ -389,38 +434,7 @@ fn read(
 ) -> Result<Status> {
     let repo = Repository::open(path, desktop, until, stop)?;
 
-    // Git 有時須比對實際檔案內容。停用工作樹可設定的外部轉換指令。
-    let (code, filters) = repo.run(
-        repo.command()?.args([
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            r"^filter\..*\.(clean|process|required)$",
-        ]),
-        64 * 1024,
-    )?;
-    ensure!(
-        code.success() || code.code() == Some(1) && filters.is_empty(),
-        "無法讀取 Git 轉換設定"
-    );
-    let mut drivers = BTreeSet::new();
-    for key in filters.split(|b| *b == 0).filter(|key| !key.is_empty()) {
-        let (driver, _) = std::str::from_utf8(key)?
-            .rsplit_once('.')
-            .context("Git 轉換設定格式錯誤")?;
-        ensure!(
-            driver.starts_with("filter.") && !driver.contains('='),
-            "Git 轉換設定名稱無法停用"
-        );
-        drivers.insert(driver);
-    }
-    let mut status = repo.command()?;
-    for driver in &drivers {
-        for setting in ["clean=", "process=", "required=false"] {
-            status.arg("-c").arg(format!("{driver}.{setting}"));
-        }
-    }
+    let (mut status, filters_disabled) = repo.command_without_filters()?;
     status.args([
         "status",
         "--porcelain=v2",
@@ -433,7 +447,7 @@ fn read(
     ]);
     let (code, output) = repo.run(&mut status, 8 * 1024 * 1024)?;
     ensure!(code.success(), "無法取得 Git 工作樹狀態");
-    parse(&repo.root, &output, !drivers.is_empty(), limit)
+    parse(&repo.root, &output, filters_disabled, limit)
 }
 
 #[cfg(test)]

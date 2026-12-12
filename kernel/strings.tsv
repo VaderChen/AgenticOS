@@ -6,10 +6,21 @@ thread_pin	Pin conversation	釘選對話	会話をピン留め	대화 고정
 thread_unpin	Unpin conversation	取消釘選	会話のピン留めを解除	대화 고정 해제
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
 thread_archive	Archive conversation	封存對話	会話をアーカイブ	대화 보관
+context_compact	Compact context	壓縮上下文	コンテキストを圧縮	컨텍스트 압축
+context_compact_clear	Clear context summary	清除上下文摘要	コンテキストの要約を消去	컨텍스트 요약 지우기
+context_compacting	Summarizing earlier messages…	正在摘要較早的訊息…	以前のメッセージを要約中…	이전 메시지를 요약하는 중…
+context_compacted	Context summary saved.	已儲存上下文摘要。	コンテキストの要約を保存しました。	컨텍스트 요약을 저장했습니다.
+context_compact_empty	No earlier completed replies to compact.	沒有更早的完整回覆可壓縮。	圧縮できる以前の応答がありません。	압축할 이전 완료 응답이 없습니다.
+context_compact_busy	Finish the current operation first.	請先完成目前的操作。	現在の操作を先に完了してください。	현재 작업을 먼저 완료하세요.
+context_compact_failed	Could not save a context summary.	無法儲存上下文摘要。	コンテキストの要約を保存できませんでした。	컨텍스트 요약을 저장할 수 없습니다.
+context_compact_reset	Context summary cleared.	已清除上下文摘要。	コンテキストの要約を消去しました。	컨텍스트 요약을 지웠습니다.
 thread_restore	Restore conversation	還原對話	会話を復元	대화 복원
 thread_restore_failed	Could not confirm the restore. Refresh the list and try again.	未能確認還原。請重新整理清單後再試。	復元を確認できませんでした。一覧を更新してやり直してください。	복원을 확인하지 못했습니다. 목록을 새로 고친 후 다시 시도하세요.
 thread_title	Conversation title	對話標題	会話のタイトル	대화 제목
 chat_branch_action	Create branch	建立分支	分岐を作成	분기 만들기
+chat_branch_message	Branch from this message	從這則訊息建立分支	このメッセージから分岐	이 메시지에서 분기
+chat_branch_edit_prompt	Edit prompt in a new branch	在新分支編輯提問	新しい分岐で質問を編集	새 분기에서 질문 편집
+chat_branch_edit_unavailable	This prompt cannot fit in the editor.	這則提問超出編輯器可輸入的範圍。	この質問は入力欄の上限を超えています。	이 질문은 편집기 입력 한도를 초과합니다.
 chat_branch_origin	Source message	來源訊息	元のメッセージ	원본 메시지
 chat_branch_waiting	Opening conversation…	正在開啟對話…	会話を開いています…	대화를 여는 중…
 chat_branch_missing	The source message is no longer available.	找不到來源訊息。	元のメッセージが見つかりません。	원본 메시지를 찾을 수 없습니다.
@@ -41,11 +52,31 @@ reply_tool_history	View tools for this reply	查看此提問的工具紀錄	こ�
 reply_queue_park	Remove from replies to resume	移出待接續清單	再開リストから外す	이어서 답변할 목록에서 빼기
 reply_queue_restore	Add back to replies to resume	加回待接續清單	再開リストに戻す	이어서 답변할 목록에 다시 추가
 reply_queue_parked	Removed from replies to resume	已移出待接續	再開リストから除外済み	이어서 답변할 목록에서 제외됨
+reply_outcome_interrupted	Previous response stopped	上次回覆已停止	前回の応答を停止しました	이전 응답이 중지됨
+reply_outcome_failed	Previous response failed	上次回覆失敗	前回の応答が失敗しました	이전 응답에 실패함
+reply_outcome_recovered	Response recovered after interruption	已復原中斷的回覆	中断された応答を復元しました	중단된 응답을 복구함
+reply_outcome_steered	Follow-up instructions saved	已儲存補充指示	追加指示を保存しました	추가 지시를 저장함
 reply_preview	Incomplete response	未完成的回覆	未完了の応答	완료되지 않은 응답
 reply_preview_limit	Only the beginning of this response was saved.	只保留這則回覆的開頭。	この応答の冒頭のみ保存されました。	이 응답의 앞부분만 저장되었습니다.
 reply_instruction_draft	Add instructions for this response…	輸入這次回覆的補充指示…	この応答への追加指示を入力…	이 응답에 추가 지시 입력…
 reply_instruction_send	Add note	補充指示	指示を追加	지시 추가
 reply_instruction_wait	Sending…	送出中…	送信中…	전송 중…
+reply_followup_add	Queue next message (Ctrl+Shift+Enter)	排入下一則提問（Ctrl+Shift+Enter）	次の質問を予約（Ctrl+Shift+Enter）	다음 질문 예약 (Ctrl+Shift+Enter)
+reply_followup_remove	Remove the earliest queued message	移除佇列最前面的提問	待ち行列の先頭の質問を取り消す	대기열의 첫 질문 제거
+reply_followup_next	Next message	下一則提問	次の質問	다음 질문
+reply_followup_saved	Next message queued	後續提問已排入	次の質問を予約しました	후속 질문을 예약했습니다
+reply_followup_removed	Queued message removed	已移除後續提問	予約した質問を取り消しました	예약한 질문을 제거했습니다
+reply_followup_full	Message queue is full	後續提問佇列已滿	質問の待ち行列がいっぱいです	질문 대기열이 가득 찼습니다
+reply_followup_changed	The reply or queue has changed	回覆或佇列已變更	応答または待ち行列が変わりました	응답 또는 대기열이 변경되었습니다
+reply_followup_unconfirmed	Could not confirm the message queue	無法確認後續提問佇列	質問の待ち行列を確認できません	질문 대기열을 확인할 수 없습니다
+reply_followup_manage	Queued messages	待送提問	送信待ちの質問	전송 대기 질문
+reply_followup_empty	No queued messages	沒有待送提問	送信待ちの質問はありません	전송 대기 질문 없음
+reply_followup_paused	Sending resumes when this window closes	關閉視窗後繼續送出	ウィンドウを閉じると送信を再開します	창을 닫으면 전송을 재개합니다
+reply_followup_edit	Edit queued message	編輯待送提問	送信待ちの質問を編集	대기 질문 편집
+reply_followup_earlier	Move earlier	往前移	前に移動	앞으로 이동
+reply_followup_later	Move later	往後移	後ろに移動	뒤로 이동
+reply_followup_cancel_item	Remove selected message	移除選取的提問	選択した質問を取り消す	선택한 질문 제거
+reply_followup_conflict	Message changed. Copy your edits before closing.	提問已變更，關閉前可複製編輯內容。	質問が変更されました。閉じる前に編集内容をコピーできます。	질문이 변경되었습니다. 닫기 전에 수정한 내용을 복사할 수 있습니다.
 voice_en	Voice: English	語音：英文	音声：英語	음성: 영어
 voice_zh	Voice: Chinese	語音：中文	音声：中国語	음성: 중국어
 ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문
@@ -162,6 +193,11 @@ hint_split_columns	Split side by side	左右分割	左右に分割	좌우 분할
 hint_split_rows	Split top and bottom	上下分割	上下に分割	상하 분할
 hint_focus_pane	Switch pane	切換窗格	ペインを切り替え	창 영역 전환
 hint_close_pane	Close pane	關閉窗格	ペインを閉じる	창 영역 닫기
+terminal_pane_actions	Pane actions	窗格操作	ペイン操作	창 영역 작업
+terminal_pane_zoom	Expand focused pane	放大目前窗格	現在のペインを拡大	현재 창 영역 확대
+terminal_pane_restore	Restore split panes	還原分割窗格	分割表示に戻す	분할 창 영역 복원
+terminal_pane_swap	Swap panes	交換窗格位置	ペインを入れ替える	창 영역 위치 바꾸기
+terminal_pane_move_new	Move pane to new tab	將窗格移到新分頁	ペインを新しいタブに移動	창 영역을 새 탭으로 이동
 hint_reset_field	Clear field	清除欄位	入力欄をクリア	입력란 지우기
 hint_cancel_command	Interrupt command	中斷指令	コマンドを中断	명령 중단
 volume_mute	Mute	靜音	消音	음소거
@@ -240,6 +276,9 @@ chat_search_placeholder	Search a title or message	輸入標題或訊息中的關
 chat_search_more	More results	載入更多	さらに表示	더 보기
 chat_search_limited	Refine the search to see other matches.	請縮小搜尋範圍以查找其他結果。	条件を絞って他の結果を検索してください。	다른 결과를 찾으려면 검색 범위를 좁혀 주세요.
 chat_search_latest	Back to latest	回到最新訊息	最新のメッセージへ	최신 메시지로
+chat_history_older	Older messages	較早的訊息	以前のメッセージ	이전 메시지
+chat_history_newer	Newer messages	較新的訊息	次のメッセージ	다음 메시지
+chat_history_failed	Could not load the page. Try again.	無法載入這一頁，請再試一次。	ページを読み込めません。もう一度お試しください。	페이지를 불러오지 못했습니다. 다시 시도하세요.
 chat_search_missing	This conversation is no longer available.	已找不到這則對話。	この会話は見つかりません。	이 대화를 찾을 수 없습니다.
 chat_pending_title	Replies to Resume	待接續回覆	再開できる回答	이어서 답변하기
 chat_pending_filter	Filter replies to resume (F3)	篩選待接續回覆（F3）	再開できる回答で絞り込む（F3）	이어서 답변할 대화 필터링 (F3)
@@ -481,6 +520,12 @@ local_accounts_limited	Additional entries omitted	部分項目已省略	一部�
 account_service_access	Service access	服務授權	サービスへのアクセス	서비스 접근 권한
 account_provider_pending	Provider sign-in is pending	供應商登入尚待串接	プロバイダーへのログインは準備中です	공급자 로그인 연동 준비 중
 mail_account_settings	Mail accounts	郵件帳號	メールアカウント	메일 계정
+mail_app	Mail	郵件	メール	메일
+netflix_app	Netflix	Netflix	Netflix	Netflix
+netflix_runtime_missing	The streaming WebView package is required.	請安裝含影音 WebView 的瀏覽器套件。	動画用 WebView パッケージをインストールしてください。	동영상 WebView 패키지를 설치하세요.
+netflix_starting	Starting Netflix…	正在啟動 Netflix…	Netflix を起動中…	Netflix 시작 중…
+netflix_unavailable	Netflix could not start	無法啟動 Netflix	Netflix を起動できません	Netflix 시작 실패
+picker_save_attachment	Save attachment	儲存附件	添付ファイルを保存	첨부 파일 저장
 usage_title	Usage	使用量	使用状況	사용량
 usage_current_model	Current AI model	目前的 AI 模型	現在の AI モデル	현재 AI 모델
 charging	Charging	充電中	充電中	충전 중
@@ -520,6 +565,9 @@ notifications	Notification Center	通知中心	通知センター	알림 센터
 notification_ready	Plan ready for review	計畫待審閱	計画の確認待ち	계획 검토 대기
 notification_paused	Plan needs attention	計畫需要處理	計画に対応が必要	계획에 조치 필요
 notification_done	Plan completed	計畫已完成	計画が完了	계획 완료
+notification_reply_completed	Response ready	回覆已完成	応答が完了しました	응답 완료
+notification_reply_failed	Response failed	回覆失敗	応答に失敗しました	응답 실패
+notification_reply_recovered	Interrupted response recovered	已復原中斷的回覆	中断された応答を復元しました	중단된 응답을 복구함
 notification_loading	Loading notifications	正在載入通知	通知を読み込み中	알림 불러오는 중
 notification_unavailable	Could not load notifications	無法載入通知	通知を読み込めません	알림을 불러올 수 없습니다
 notification_empty	No notifications	沒有通知	通知はありません	알림 없음
@@ -533,6 +581,7 @@ notification_only_unread	Show unread only	只顯示未讀通知	未読のみ表�
 notification_quiet_on	Do not disturb is on	勿擾模式已開啟	通知停止はオン	방해 금지 켜짐
 notification_quiet_off	Do not disturb is off	勿擾模式已關閉	通知停止はオフ	방해 금지 꺼짐
 notification_view_plan	View plan	檢視計畫	計画を表示	계획 보기
+notification_view_reply	View conversation	檢視對話	会話を表示	대화 보기
 notification_mark	Mark as read	標記已讀	既読にする	읽음으로 표시
 notification_now	Just now	剛剛	たった今	방금
 notification_minutes	%u min ago	%u 分鐘前	%u 分前	%u분 전
@@ -544,6 +593,15 @@ focus_manual	Do not disturb	勿擾	通知を停止	방해 금지
 focus_hour	For 1 hour	勿擾 1 小時	1 時間	1시간 동안
 focus_until	Until %s	直到 %s	%s まで	%s까지
 focus_save_error	Could not save	儲存失敗	保存できません	저장 실패
+focus_schedule	Do not disturb schedule	勿擾排程	通知停止スケジュール	방해 금지 일정
+focus_schedule_active	Scheduled do not disturb	按排程勿擾	スケジュールで通知停止中	일정에 따라 방해 금지
+focus_schedule_disabled	Not set	未設定	未設定	설정 안 됨
+focus_schedule_start	Start time	開始時間	開始時刻	시작 시간
+focus_schedule_end	End time	結束時間	終了時刻	종료 시간
+focus_schedule_remove	Remove	移除	削除	삭제
+focus_schedule_save	Save	儲存	保存	저장
+focus_schedule_overnight	Ends the next day	於隔天結束	翌日に終了	다음 날 종료
+focus_schedule_pending	Save status unknown	尚未確認是否儲存	保存結果を確認できません	저장 상태를 확인할 수 없음
 terminal	Terminal	終端機	ターミナル	터미널
 browser	Google Chrome	Google Chrome	Google Chrome	Google Chrome
 terminal_ended	Shell closed · tap to reopen	Shell 已結束，點一下重新開啟	シェルが終了しました。タップして再開	셸 종료 · 탭하여 다시 열기
@@ -630,6 +688,8 @@ conversation_export	Export conversation	匯出對話	会話をエクスポート
 chat_copy_reply	Copy latest reply	複製最近回覆	最新の回答をコピー	최근 답변 복사
 chat_copy_done	Reply copied	已複製回覆	回答をコピーしました	답변을 복사했습니다
 chat_copy_unavailable	No complete reply to copy	沒有可複製的完整回覆	コピーできる完全な回答がありません	복사할 수 있는 완전한 답변이 없습니다
+chat_copy_reference	Copy message reference	複製訊息參照	メッセージの参照をコピー	메시지 참조 복사
+chat_reference_copied	Message reference copied	已複製訊息參照	メッセージの参照をコピーしました	메시지 참조를 복사했습니다
 chat_copy_too_long	Reply exceeds the clipboard limit. Export the conversation to keep it in full.	回覆超過剪貼簿上限，請匯出對話以保留完整文字。	回答がクリップボードの上限を超えています。全文は会話をエクスポートしてください。	답변이 클립보드 한도를 넘었습니다. 전체 내용을 보려면 대화를 내보내세요.
 conversation_export_saved	Markdown saved	已儲存 Markdown	Markdown を保存しました	Markdown 저장 완료
 conversation_export_failed	Export failed. Try again.	匯出失敗，請重試。	エクスポートできませんでした。	내보내지 못했습니다. 다시 시도하세요.
@@ -891,6 +951,7 @@ display_gpu_apply	Apply	套用	適用	적용
 display_gpu_fallback	Using a fallback GPU	已使用備用顯示卡	代替 GPU を使用中	대체 GPU 사용 중
 display_gpu_save_failed	Could not save the graphics device.	無法儲存繪圖顯示卡設定。	描画デバイスの設定を保存できませんでした。	그래픽 장치 설정을 저장하지 못했습니다.
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
+display_scanout_reuse	Reused frames	GPU 重用幀數	再利用フレーム	재사용 프레임
 display_frame_cpu_color	CPU color adjustment	CPU 調整色彩	CPU で色を調整	CPU 색상 조정
 display_frame_cpu_magnifier	CPU magnifier	CPU 繪製放大鏡	CPU で拡大表示	CPU 확대기 렌더링
 display_frame_cpu_both	CPU color adjustment and magnifier	CPU 調色與放大鏡	CPU で色調整と拡大表示	CPU 색상 조정 및 확대
@@ -916,6 +977,16 @@ display_color_invert	Inverted	色彩反相	色を反転	색 반전
 display_color_grayscale_invert	Grayscale inverted	灰階反相	グレイスケール反転	회색조 반전
 display_color_save_failed	Could not confirm the color filter was saved.	未能確認色彩濾鏡已儲存。	カラーフィルタの保存を確認できませんでした。	색상 필터가 저장되었는지 확인할 수 없습니다.
 mouse_settings	Mouse	滑鼠	マウス	마우스
+touchpad_settings	Touchpad	觸控板	トラックパッド	터치패드
+touchpad_tap	Tap to click	輕點即點按	タップでクリック	탭하여 클릭
+touchpad_secondary	Two-finger secondary click	兩指按右鍵	2本指で副ボタンをクリック	두 손가락 보조 클릭
+touchpad_typing_guard	Ignore gestures while typing	打字時防止誤觸	入力中のジェスチャを無効にする	입력 중 제스처 무시
+touchpad_workspace_swipe	Desktop swipes with 3 or 4 fingers	三指或四指滑動管理桌面	3本指・4本指の操作	세 손가락 또는 네 손가락으로 데스크톱 제어
+touchpad_swipe_requires_contacts	Requires independent three-finger tracking.	需要能個別追蹤三指的觸控板。	3本指を個別に追跡できる機種が必要です。	세 손가락을 개별 추적할 수 있어야 합니다.
+touchpad_swipe_horizontal	Swipe left or right to switch desktops.	左右滑動切換虛擬桌面。	左右でデスクトップを切り替え。	좌우로 밀어 데스크톱을 전환합니다.
+touchpad_swipe_vertical	Up for desktop list, down to show desktop.	上滑開啟桌面選單，下滑顯示桌面。	上で一覧、下でデスクトップ表示。	위로 밀면 목록, 아래로 밀면 데스크톱을 표시합니다.
+touchpad_not_detected	No touchpad detected.	未偵測到觸控板。	トラックパッドが見つかりません。	터치패드가 감지되지 않았습니다.
+touchpad_save_failed	Could not confirm touchpad settings were saved.	未能確認觸控板設定已儲存。	トラックパッド設定の保存を確認できませんでした。	터치패드 설정이 저장되었는지 확인할 수 없습니다.
 mouse_tracking_speed	Pointer speed	指標速度	ポインタの速さ	포인터 속도
 mouse_slower	Decrease pointer speed	降低指標速度	ポインタを遅くする	포인터 속도 줄이기
 mouse_faster	Increase pointer speed	提高指標速度	ポインタを速くする	포인터 속도 높이기
@@ -970,6 +1041,16 @@ screen_idle_wait	The idle timer is paused.	閒置計時已暫停。	アイドル
 screen_idle_lock_failed	Screen lock failed. The display stayed on.	無法鎖定螢幕，畫面保持開啟。	画面をロックできませんでした。画面は点灯したままです。	화면을 잠글 수 없어 켜진 상태를 유지했습니다.
 screen_idle_blank_failed	Could not turn off the display.	無法關閉螢幕。	画面を消せませんでした。	화면을 끌 수 없습니다.
 screen_idle_save_failed	Could not confirm the idle settings were saved.	未能確認閒置設定已儲存。	アイドル設定の保存を確認できませんでした。	유휴 설정이 저장되었는지 확인할 수 없습니다.
+keep_awake	Keep display on	保持螢幕開啟	画面を点灯したままにする	화면 켜짐 유지
+keep_awake_duration	How long to keep the display on	保持螢幕開啟的時間	画面を点灯したままにする時間	화면을 켜 둘 시간
+keep_awake_off	Resume idle timer	恢復閒置計時	アイドルタイマーを再開	유휴 타이머 다시 시작
+keep_awake_session	Until turned off	直到手動關閉	手動でオフにするまで	직접 끌 때까지
+keep_awake_hour	1 hour	1 小時	1 時間	1시간
+keep_awake_on	Keeping the display on	正在保持螢幕開啟	画面を点灯したままにしています	화면 켜짐 유지 중
+keep_awake_left	Remaining time: %u min	剩餘 %u 分鐘	残り %u 分	%u분 남음
+keep_awake_commands	Active command requests: %u	目前有 %u 個命令要求保持開啟	実行中のコマンドからの要求: %u	실행 중인 명령의 요청 %u개
+keep_awake_no_timeout	The idle display timeout is disabled.	目前的閒置熄屏設定為「永不」。	自動消灯は無効です。	자동 화면 끄기가 꺼져 있습니다.
+keep_awake_lock	Locking or turning off the display ends this mode.	鎖定或關閉螢幕時會結束此模式。	ロックまたは消灯すると終了します。	화면을 잠그거나 끄면 종료됩니다.
 screen_off	Turn display off	關閉螢幕	画面を消す	화면 끄기
 wake_key	Press the power button to wake.	短按電源鍵即可喚醒。	電源ボタンで復帰します。	전원 버튼을 눌러 깨우세요.
 wake_input	Tap the screen or press a key to wake.	輕觸螢幕或按鍵即可喚醒。	画面をタップするかキーを押すと復帰します。	화면을 터치하거나 키를 눌러 깨우세요.
@@ -984,6 +1065,13 @@ audio_no_devices	No hardware devices detected.	未偵測到硬體裝置。	ハ�
 audio_applying	Saving audio device…	正在儲存音訊裝置…	オーディオ機器を保存中…	오디오 장치를 저장하는 중…
 audio_apply_failed	Could not save the audio device.	無法儲存音訊裝置。	オーディオ機器を保存できませんでした。	오디오 장치를 저장할 수 없습니다.
 audio_read_failed	Could not read audio devices.	無法讀取音訊裝置。	オーディオ機器を読み込めませんでした。	오디오 장치를 읽을 수 없습니다.
+audio_spatial_lab	Open 3D Spatial Audio Lab	開啟 3D 空間音訊測試台	3D 空間オーディオテストを開く	3D 공간 오디오 테스트 열기
+audio_spatial_modes	Headphone spatial audio	耳機空間音訊	ヘッドホン空間オーディオ	헤드폰 공간 오디오
+audio_spatial_default	Default output is HRTF 7.1	預設輸出為 HRTF 7.1	既定の出力は HRTF 7.1	기본 출력은 HRTF 7.1
+audio_spatial_off	Off	關閉	オフ	끔
+audio_spatial_standard	Standard ears	標準耳廓	標準の耳介	표준 귓바퀴
+audio_spatial_large	Large ears	大耳廓	大きい耳介	큰 귓바퀴
+audio_spatial_restart	Applies to new playback sessions.	重新開啟播放視窗後套用。	再生ウィンドウを開き直すと適用されます。	재생 창을 다시 열면 적용됩니다.
 brightness	Brightness	亮度	明るさ	밝기
 brightness_unavailable	Brightness control unavailable	無法調整螢幕亮度	明るさを調整できません	밝기를 조절할 수 없습니다
 delete_thread	Delete this conversation?	刪除這段對話？	この会話を削除しますか？	이 대화를 삭제할까요?
@@ -993,6 +1081,12 @@ window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 �
 window_switcher_close	Close window switcher	關閉視窗切換器	ウィンドウ切り替えを閉じる	창 전환 닫기
 window_locker	Window Locker	儲物櫃	ウィンドウ収納庫	창 보관함
 window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
+virtual_desktops	Virtual Desktops	虛擬桌面	仮想デスクトップ	가상 데스크톱
+virtual_desktop	Desktop	桌面	デスクトップ	데스크톱
+virtual_desktop_new	New Desktop	新增桌面	デスクトップを追加	데스크톱 추가
+virtual_desktop_switch	Switch Desktops	切換虛擬桌面	仮想デスクトップを切り替え	가상 데스크톱 전환
+virtual_desktop_close	Close Current Desktop	關閉目前桌面	現在のデスクトップを閉じる	현재 데스크톱 닫기
+virtual_desktop_move	Move to Desktop	移至虛擬桌面	別のデスクトップに移動	데스크톱으로 이동
 window_resize	Resize Window	調整視窗大小	ウィンドウのサイズを変更	창 크기 조정
 window_maximize	Maximize	最大化	最大化	최대화
 window_restore	Restore	還原	元に戻す	복원
@@ -1003,6 +1097,12 @@ window_tile_top_left	Top Left	左上角	左上	왼쪽 위
 window_tile_top_right	Top Right	右上角	右上	오른쪽 위
 window_tile_bottom_left	Bottom Left	左下角	左下	왼쪽 아래
 window_tile_bottom_right	Bottom Right	右下角	右下	오른쪽 아래
+window_tile_top	Top Half	上半部	上半分	위쪽 절반
+window_tile_bottom	Bottom Half	下半部	下半分	아래쪽 절반
+window_pair_columns	Tile Two Windows Side by Side…	兩個視窗左右並排…	2 つのウィンドウを左右に並べる…	두 창을 좌우로 배치…
+window_pair_rows	Tile Two Windows Vertically…	兩個視窗上下並排…	2 つのウィンドウを上下に並べる…	두 창을 상하로 배치…
+window_pair_pick_right	Choose the Right Window	選擇右側視窗	右側のウィンドウを選択	오른쪽 창 선택
+window_pair_pick_bottom	Choose the Bottom Window	選擇下方視窗	下側のウィンドウを選択	아래쪽 창 선택
 window_minimize	Minimize	最小化	最小化	최소화
 window_pin	Always on Top	永遠置頂	常に手前に表示	항상 위에 표시
 window_unpin	Stop Keeping on Top	取消置頂	常に手前に表示を解除	항상 위에 표시 해제
@@ -1063,6 +1163,17 @@ git_commit_changes	Show changed files	查看變更檔案	変更ファイルを�
 git_commit_loading	Reading changed files…	正在讀取變更檔案…	変更ファイルを読み取り中…	변경 파일 읽는 중…
 git_commit_failed	Could not read files changed by this commit.	無法讀取這筆提交的變更檔案。	コミットの変更ファイルを読み取れませんでした。	커밋의 변경 파일을 읽지 못했습니다.
 git_commit_empty	This commit has no file changes.	這筆提交沒有檔案變更。	このコミットにファイルの変更はありません。	이 커밋에 파일 변경 사항이 없습니다.
+git_diff	File Diff	檔案差異	ファイルの差分	파일 변경 내용
+git_diff_loading	Reading file diff…	正在讀取檔案差異…	ファイルの差分を読み取り中…	파일 변경 내용 읽는 중…
+git_diff_failed	Could not read the diff. Refresh to try again.	無法讀取差異。請重新整理後再試。	差分を読み取れませんでした。更新して再試行してください。	변경 내용을 읽지 못했습니다. 새로 고침 후 다시 시도하세요.
+git_diff_empty	This file has no changes in this comparison.	這筆比較沒有檔案差異。	この比較にファイルの変更はありません。	이 비교에서 파일 변경 사항이 없습니다.
+git_diff_previous	Previous diff page	上一頁差異	前の差分ページ	이전 변경 내용 페이지
+git_diff_next	Next diff page	下一頁差異	次の差分ページ	다음 변경 내용 페이지
+git_diff_switch	Switch staged and unstaged diff (Tab)	切換已暫存與未暫存差異（Tab）	ステージ済みと未ステージの差分を切り替え (Tab)	스테이징 여부에 따라 변경 내용 전환 (Tab)
+git_diff_old_line	Old	原行	変更前	이전 줄
+git_diff_new_line	New	新行	変更後	변경된 줄
+git_diff_open_line	Open working file at selected line (Enter)	在編輯器開啟選取行（Enter）	選択した行をエディターで開く (Enter)	선택한 줄을 편집기에서 열기 (Enter)
+git_diff_commit	Commit diff	提交差異	コミットの差分	커밋 변경 내용
 git_change	Change	變更	変更	변경
 print_center	Print Center	列印中心	プリントセンター	인쇄 센터
 print_printers	Printers	印表機	プリンター	프린터
@@ -1152,6 +1263,8 @@ files_open_with_loading	Finding compatible apps…	正在查找可用的應用�
 files_open_with_none	No compatible app found	找不到可開啟這個檔案的應用程式	このファイルを開けるアプリケーションがありません	이 파일을 열 수 있는 앱이 없습니다
 files_open_with_preview	File Preview	檔案預覽	ファイルプレビュー	파일 미리보기
 files_open_with_document	Document Editor	文件編輯器	ドキュメントエディタ	문서 편집기
+files_open_with_spreadsheet	Spreadsheet	試算表	スプレッドシート	스프레드시트
+files_open_with_office	Office Documents	Office 文件與簡報	Office 文書とプレゼン	Office 문서 및 프레젠테이션
 files_default_app	Default App	預設開啟程式	デフォルトのアプリ	기본 앱
 files_default_app_scope	Applies to files ending in .%s	套用至副檔名為 .%s 的檔案	拡張子が .%s のファイルに適用	확장자가 .%s인 파일에 적용
 files_default_app_system	Use System Default	使用系統預設	システムのデフォルトを使用	시스템 기본값 사용
@@ -1176,6 +1289,7 @@ files_network_unmounted	This network folder is not mounted.	這個網路資料�
 files_more_volumes	More volumes in Terminal	另有其他磁碟區	続きはターミナルで表示	나머지 볼륨은 터미널에서 확인
 files_mount	Mount Volume	掛載磁碟區	ボリュームをマウント	볼륨 마운트
 files_mount_prompt	Mount this volume and open it in Files?	要掛載並在檔案管理員開啟此磁碟區嗎？	このボリュームをマウントしてファイルで開きますか？	이 볼륨을 마운트하고 파일에서 열겠습니까?
+files_mount_read_only	Mount read-only	以唯讀方式掛載	読み取り専用でマウント	읽기 전용으로 마운트
 files_mounting	Mounting volume…	正在掛載磁碟區…	ボリュームをマウント中…	볼륨 마운트 중…
 files_image_pasted	Clipboard image saved as PNG.	已將剪貼簿圖片儲存為 PNG。	クリップボード画像を PNG として保存しました。	클립보드 이미지를 PNG로 저장했습니다.
 files_invalid_image	Could not read the clipboard image.	無法讀取剪貼簿圖片。	クリップボード画像を読み取れませんでした。	클립보드 이미지를 읽을 수 없습니다.
@@ -1347,6 +1461,15 @@ files_info_largest	Largest items	用量排行	容量の大きい項目	사용량
 files_info_direct_items	Direct items	直屬項目	直下の項目	바로 아래 항목
 files_info_largest_files	Large files	大型檔案	大きいファイル	대용량 파일
 files_usage_types	File types	檔案類型	ファイルの種類	파일 유형
+files_usage_ages	Modified	修改時間	更新日時	수정 날짜
+files_usage_ages_total	File space	檔案佔用	ファイル使用量	파일 사용량
+files_usage_age_week	Past 7 days	最近 7 天	過去 7 日	최근 7일
+files_usage_age_month	More than 7 to 30 days	超過 7 天至 30 天	7 日超〜30 日	7일 초과~30일
+files_usage_age_year	More than 30 to 365 days	超過 30 天至 365 天	30 日超〜365 日	30일 초과~365일
+files_usage_age_older	More than 365 days	超過 365 天	365 日超	365일 초과
+files_usage_age_future	Future date	未來日期	未来の日付	미래 날짜
+files_usage_age_unknown	Date unavailable	日期無法取得	日時を取得できません	날짜 확인 불가
+files_usage_age_open	Show large files in this period	查看這段期間的大型檔案	この期間の大きいファイルを表示	이 기간의 대용량 파일 보기
 files_duplicates_title	Duplicates	重複檔案	重複ファイル	중복 파일
 files_duplicates_scan	Scan for duplicate files	掃描重複檔案	重複ファイルを検索	중복 파일 검색
 files_duplicates_empty	No duplicate files found	未找到重複檔案	重複ファイルは見つかりませんでした	중복 파일을 찾지 못했습니다
@@ -1476,7 +1599,8 @@ files_exists	That name is already in use.	這個名稱已有人使用。	この�
 files_paste_keep_both	Paste and keep both	貼上並保留兩份	両方を残して貼り付け	둘 다 유지하며 붙여넣기
 files_paste_link	Paste as Symbolic Link	貼上為符號連結	シンボリックリンクとして貼り付け	심볼릭 링크로 붙여넣기
 files_not_directory	This location is not a folder.	這個位置不是資料夾。	この場所はフォルダではありません。	이 위치는 폴더가 아닙니다.
-files_cross_device	Use Copy to transfer between disks.	跨磁碟請使用複製。	別のディスクへはコピーしてください。	다른 디스크로는 복사하세요.
+files_cross_device	This operation crossed an unsupported mount boundary.	此操作無法跨越目前的掛載邊界。	この操作は現在のマウント境界を越えられません。	이 작업은 현재 마운트 경계를 넘을 수 없습니다.
+files_move_incomplete	Destination saved. Check the source or its temporary folder.	目的地已儲存。請檢查來源或暫存資料夾。	移動先に保存しました。元の場所か一時フォルダを確認してください。	대상에 저장했습니다. 원본 위치 또는 임시 폴더를 확인하세요.
 files_pending_move	Ready to move	待移動	移動待ち	이동 대기
 files_pending_copy	Ready to copy	待複製	コピー待ち	복사 대기
 files_transfer_copying	Copying files	正在複製檔案	ファイルをコピー中	파일 복사 중
@@ -1486,6 +1610,11 @@ files_transfer_move	Move	移動	移動	이동
 files_transfer_moving	Moving files	正在移動檔案	ファイルを移動中	파일 이동 중
 files_transfer_working	Transferring files	正在傳輸檔案	ファイルを転送中	파일 전송 중
 files_transfer_stopping	Stopping transfer…	正在停止傳輸…	転送を停止中…	전송 중지 중…
+files_transfer_pause	Pause transfer	暫停傳輸	転送を一時停止	전송 일시 정지
+files_transfer_resume	Resume transfer	繼續傳輸	転送を再開	전송 계속
+files_transfer_pausing	Pausing transfer…	正在暫停傳輸…	転送を一時停止中…	전송 일시 정지 중…
+files_transfer_resuming	Resuming transfer…	正在繼續傳輸…	転送を再開中…	전송 다시 시작 중…
+files_transfer_paused	Transfer paused	傳輸已暫停	転送を一時停止しました	전송이 일시 정지되었습니다
 files_transfer_cancelled	Transfer cancelled	已取消傳輸	転送をキャンセルしました	전송이 취소되었습니다
 files_trash	Trash	垃圾桶	ゴミ箱	휴지통
 files_send_to_trash	Move to Trash	移入垃圾桶	ゴミ箱に移動	휴지통으로 이동
@@ -1500,6 +1629,11 @@ files_trash_warning	Items in accessible Trash locations will be deleted permanen
 files_trash_removed	Items removed	已移除項目	削除済み項目	삭제한 항목
 files_trash_errors	Errors	錯誤	エラー	오류
 files_trash_unknown	Original location unknown	原始位置不明	元の場所が不明	원래 위치를 알 수 없음
+files_trash_search	Search Trash	搜尋垃圾桶	ゴミ箱を検索	휴지통 검색
+files_trash_search_hint	Name or original path	檔名或原始路徑	名前または元のパス	이름 또는 원래 경로
+files_trash_search_empty	No matching items in Trash.	垃圾桶中沒有符合的項目。	ゴミ箱に一致する項目がありません。	휴지통에 일치하는 항목이 없습니다.
+files_trash_clear_search	Clear Trash search	清除垃圾桶搜尋	ゴミ箱の検索を解除	휴지통 검색 지우기
+files_trash_search_unavailable	Update the file service to search Trash.	請更新檔案服務以搜尋垃圾桶。	ゴミ箱の検索にはファイルサービスの更新が必要です。	휴지통을 검색하려면 파일 서비스를 업데이트하세요.
 files_trash_date	Moved to Trash	移入時間	移動日時	이동 날짜
 files_search	Search	搜尋	検索	검색
 files_saved_searches	Saved Searches	已儲存的搜尋	保存済みの検索	저장된 검색
@@ -1542,6 +1676,11 @@ files_tags	Color Tags	彩色標籤	カラータグ	색상 태그
 files_tag_search	Find by Tag	依標籤搜尋	タグで検索	태그로 검색
 files_tags_unsupported	Tags are unavailable on this item or file system.	此項目或檔案系統無法使用標籤。	この項目またはファイルシステムではタグを使用できません。	이 항목이나 파일 시스템에서는 태그를 사용할 수 없습니다.
 files_tags_changed	The item changed. Reopen its tags.	項目已變更，請重新開啟標籤。	項目が変更されました。タグを開き直してください。	항목이 변경되었습니다. 태그를 다시 여세요.
+files_tags_batch_changed	A selected item changed. Reopen Color Tags.	選取的項目已變更，請重新開啟彩色標籤。	選択した項目が変更されました。カラータグを開き直してください。	선택한 항목이 변경되었습니다. 색상 태그를 다시 여세요.
+files_tags_batch_incomplete	Some tags could not be read. Reopen Color Tags.	部分標籤無法讀取，請重新開啟彩色標籤。	取得できないタグがあります。カラータグを開き直してください。	일부 태그를 읽을 수 없습니다. 색상 태그를 다시 여세요.
+files_tags_batch_result	%u changed · %u unchanged · %u failed	已變更 %u 項・未變更 %u 項・失敗 %u 項	変更 %u 件・未変更 %u 件・失敗 %u 件	변경 %u개 · 변경 없음 %u개 · 실패 %u개
+files_tag_apply	Apply	套用	適用	적용
+files_tag_remove	Remove	移除	削除	삭제
 files_tag_red	Red	紅色	赤	빨강
 files_tag_orange	Orange	橘色	オレンジ	주황
 files_tag_yellow	Yellow	黃色	黄	노랑
@@ -1840,7 +1979,7 @@ settings_search	Find a setting	搜尋系統設定	システム設定を検索	�
 settings_open_failed	Could not open this setting.	無法開啟這個設定頁。	この設定を開けませんでした。	이 설정을 열 수 없습니다.
 setup_title	AgenticOS Setup	AgenticOS 安裝精靈	AgenticOS セットアップ	AgenticOS 설치 마법사
 setup_source	Package source	套件來源	パッケージの場所	패키지 위치
-setup_source_wait	Package source unavailable. Connect to a network or attach a package volume.	套件來源未就緒。請連上網路或接上套件磁碟。	パッケージの場所を確認できません。ネットワークかパッケージメディアに接続してください。	패키지 소스를 찾을 수 없습니다. 네트워크나 패키지 디스크를 연결하세요.
+setup_source_wait	Base system packages are unavailable. Check the installer media or package server.	無法讀取基本系統套件。請檢查安裝媒體或套件站。	基本システムのパッケージを取得できません。インストールメディアか配信サーバーを確認してください。	기본 시스템 패키지를 가져올 수 없습니다. 설치 미디어 또는 패키지 서버를 확인하세요.
 setup_retry_source	Retry package source	重新檢查套件來源	パッケージの場所を再確認	패키지 소스 다시 확인
 setup_checking_source	Checking package source…	正在檢查套件來源…	パッケージの場所を確認中…	패키지 소스 확인 중…
 dev_tools	Developer tools	開發工具	開発ツール	개발 도구
@@ -2339,6 +2478,13 @@ block_virtual	Virtual device	虛擬裝置	仮想デバイス	가상 장치
 block_yes	Yes	是	はい	예
 block_no	No	否	いいえ	아니요
 block_limited	Some devices are omitted. Use the terminal for more.	部分裝置未列出，可從終端機查詢。	一部のデバイスは省略されています。端末で確認できます。	일부 장치가 생략되었습니다. 터미널에서 더 확인할 수 있습니다.
+block_layout	Partition layout	分割區配置	パーティション構成	파티션 배치
+block_layout_outside	Gray areas may include reserved sectors.	灰色區段可能包含保留磁區。	灰色の領域には予約済みセクターが含まれる場合があります。	회색 영역에는 예약된 섹터가 포함될 수 있습니다.
+block_layout_overlap	Some partition ranges overlap.	部分分割區範圍重疊。	一部のパーティション範囲が重複しています。	일부 파티션 범위가 겹칩니다.
+block_layout_empty	No partitions detected	未偵測到分割區	パーティションが検出されませんでした	감지된 파티션 없음
+block_layout_no_media	No capacity reported	裝置未回報容量	デバイスから容量情報がありません	장치 용량 정보 없음
+block_layout_length	Length	長度	長さ	길이
+block_layout_copy	Copy byte range	複製位元組範圍	バイト範囲をコピー	바이트 범위 복사
 storage_devices	Storage devices	儲存裝置	ストレージデバイス	저장장치
 storage_empty	No storage devices detected.	未偵測到儲存裝置。	ストレージデバイスが見つかりません。	저장장치가 없습니다.
 storage_limited	First 256 devices shown	已顯示前 256 個裝置	先頭 256 台を表示	처음 256개 장치 표시
@@ -2618,7 +2764,7 @@ app_review_title	Review Application Package	檢視應用程式套件	アプリ�
 app_review_id	Application ID	應用程式識別碼	アプリ ID	앱 ID
 app_review_revision	Package revision	套件版次	パッケージのリビジョン	패키지 개정 번호
 app_review_category	Category	分類	カテゴリー	분류
-app_review_limit	The package exceeds 32 KiB.	套件超過 32 KiB。	パッケージが 32 KiB を超えています。	패키지가 32 KiB를 초과합니다.
+app_review_limit	The package exceeds 60 KiB.	套件超過 60 KiB。	パッケージが 60 KiB を超えています。	패키지가 60 KiB를 초과합니다.
 app_review_changed	The package changed during inspection. Open it again.	檢查期間套件已變更，請重新開啟。	確認中にパッケージが変わりました。開き直してください。	검토 중 패키지가 변경되었습니다. 다시 여세요.
 media_title	Media Player	媒體播放	メディアプレーヤー	미디어 플레이어
 media_open_file	Open File	開啟檔案	ファイルを開く	파일 열기
@@ -2676,7 +2822,33 @@ shortcuts_file_location	Open a folder by path	輸入路徑開啟資料夾	パス
 shortcuts_file_columns_fit	Fit file list columns	依可見項目調整檔案欄寬	表示項目に合わせてファイル一覧の列幅を調整	표시 항목에 맞게 파일 목록 열 너비 조절
 shortcuts_file_columns_reset	Reset file list column widths	重設檔案欄寬	ファイル一覧の列幅をリセット	파일 목록 열 너비 재설정
 shortcuts_save	Save document	儲存文件	文書を保存	문서 저장
+shortcuts_office	Agentic Office	Agentic Office	Agentic Office	Agentic Office
 shortcuts_undo	Undo last edit	復原上次編輯	前の編集を取り消す	마지막 편집 실행 취소
+shortcuts_office_bold	Toggle bold text	切換粗體	太字の切り替え	굵게 전환
+shortcuts_office_italic	Toggle italic text	切換斜體	斜体の切り替え	기울임꼴 전환
+shortcuts_office_underline	Toggle underline text	切換底線	下線の切り替え	밑줄 전환
+shortcuts_office_left	Align paragraph left	段落靠左對齊	段落を左揃え	단락 왼쪽 맞춤
+shortcuts_office_center	Center paragraph	段落置中	段落を中央揃え	단락 가운데 맞춤
+shortcuts_office_right	Align paragraph right	段落靠右對齊	段落を右揃え	단락 오른쪽 맞춤
+shortcuts_office_justify	Justify paragraph	段落左右對齊	段落を両端揃え	단락 양쪽 맞춤
+shortcuts_office_strike	Toggle strikethrough	切換刪除線	取り消し線の切り替え	취소선 전환
+shortcuts_office_subscript	Toggle subscript	切換下標	下付き文字の切り替え	아래 첨자 전환
+shortcuts_office_superscript	Toggle superscript	切換上標	上付き文字の切り替え	위 첨자 전환
+shortcuts_sheet_edge	Jump to data edge	跳至資料邊界	データの端に移動	데이터 경계로 이동
+shortcuts_sheet_extend	Select to data edge	選取至資料邊界	データの端まで選択	데이터 경계까지 선택
+shortcuts_sheet_bounds	First cell or last used corner	第一格或資料區右下角	先頭または使用範囲の右下へ	첫 셀 또는 사용 범위 끝으로 이동
+shortcuts_sheet_row	Select entire row	選取整列	行全体を選択	전체 행 선택
+shortcuts_sheet_column	Select entire column	選取整欄	列全体を選択	전체 열 선택
+shortcuts_sheet_all	Select entire sheet	選取整張工作表	シート全体を選択	전체 시트 선택
+shortcuts_insert_name	Insert name in formula	在公式插入名稱	数式に名前を挿入	수식에 이름 삽입
+shortcuts_manage_names	Name Manager	名稱管理員	名前の管理	이름 관리자
+shortcuts_go_to_cell	Go to cell or range	移至儲存格或範圍	セルまたは範囲に移動	셀 또는 범위로 이동
+shortcuts_fill_down	Fill down	向下填滿	下方向へコピー	아래쪽 채우기
+shortcuts_fill_right	Fill right	向右填滿	右方向へコピー	오른쪽 채우기
+shortcuts_paste_values	Paste values	只貼上值	値のみ貼り付け	값만 붙여넣기
+shortcuts_add_sheet	Add worksheet	新增工作表	ワークシートを追加	워크시트 추가
+shortcuts_rename_sheet	Rename focused sheet tab	重新命名焦點所在的工作表分頁	フォーカス中のシートタブの名前を変更	포커스된 시트 탭 이름 바꾸기
+shortcuts_new_slide	Add slide at end of presentation	在簡報末端新增投影片	プレゼンテーションの末尾にスライドを追加	프레젠테이션 끝에 슬라이드 추가
 shortcuts_redo	Redo last edit	重做上次編輯	前の編集をやり直す	마지막 편집 다시 실행
 recent_search	Search recently opened files	搜尋最近開啟的檔案	最近開いたファイルを検索	최근에 연 파일 검색
 tool_log_export	Save full tool result	儲存完整工具結果	ツール結果全体を保存	전체 도구 결과 저장
@@ -2756,6 +2928,10 @@ wifi_open_network	Open network	開放網路	オープンネットワーク	개�
 wifi_testing	Testing…	測試中…	テスト中…	테스트 중…
 assistant_name	AgenticOS Assistant	AgenticOS 助理	AgenticOS アシスタント	AgenticOS 도우미
 chat_current	Current conversation	目前的對話	現在の会話	현재 대화
+chat_unread	Unread	未讀	未読	읽지 않음
+chat_mark_read	Mark as Read	標記為已讀	既読にする	읽음으로 표시
+chat_mark_unread	Mark as Unread	標記為未讀	未読にする	읽지 않음으로 표시
+chat_read_conflict	Read status changed. Reopen the conversation menu.	已讀狀態已變更，請重新開啟對話選單。	既読状態が変わりました。会話メニューを開き直してください。	읽음 상태가 변경되었습니다. 대화 메뉴를 다시 여세요.
 chat_start_summary	Summarize notes	摘要筆記	メモを要約	메모 요약
 chat_start_plan	Plan a task	規劃工作	タスクを計画	작업 계획
 chat_prompt_summary	Help me summarize these notes:	請幫我整理以下筆記的重點：	次のメモの要点をまとめてください：	다음 메모의 핵심을 요약해 주세요:
@@ -2783,6 +2959,9 @@ calc_standard	Standard	標準	標準	표준
 calc_scientific	Scientific	工程	関数	공학
 calc_convert	Convert	換算	換算	변환
 calc_history	History	歷史	履歴	기록
+calc_programmer	Programmer	程式設計	プログラム	프로그래머
+calc_bits	%s-bit	%s 位元	%s ビット	%s비트
+calc_signed	Signed	有號	符号付き	부호 있음
 calc_empty_history	No calculations yet	尚無計算紀錄	計算履歴はありません	계산 기록이 없습니다
 theme_intro	Customize your desktop appearance	自訂桌面外觀與操作體驗	デスクトップの外観をカスタマイズ	데스크톱 모양을 맞춤 설정하세요
 theme_apply_action	Apply theme	套用主題	テーマを適用	테마 적용

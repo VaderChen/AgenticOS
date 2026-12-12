@@ -22,6 +22,13 @@ mkdir -p /opt/agenticos/apps /opt/agenticos/licenses /usr/share/fonts/agenticos 
 mkdir -p /opt/agenticos/graphics /opt/agenticos/sdk
 for f in graphics/vulkan-*; do put "$f" "/opt/agenticos/$f" 755; done
 mkdir -p /usr/local/libexec
+if [ -f agenticos-spatial-hrtf.so ]; then
+    mkdir -p /opt/agenticos/audio
+    put agenticos-spatial-hrtf.so /opt/agenticos/audio/hrtf.so 644
+fi
+if [ -f agenticos-spatial-output.so ]; then
+    put agenticos-spatial-output.so /opt/agenticos/audio/output.so 644
+fi
 put agenticos-bluetooth /usr/local/libexec/agenticos-bluetooth 755
 put graphics/webview-launch /usr/local/libexec/agenticos-webview-launch 755
 put sandbox /usr/local/libexec/agenticos-browser-sandbox 755
@@ -70,6 +77,9 @@ put package.rsa.pub /etc/apk/keys/package.rsa.pub 644
 if command -v apk >/dev/null && [ -x admin-tools/install ]; then ./admin-tools/install; fi
 if [ -x board-update ]; then put board-update /opt/agenticos/board-update 755; fi
 ./install-utilities
+if [ -f agenticos-spatial-output.so ]; then
+    /usr/local/bin/agenticos-monitor audio-devices migrate-spatial
+fi
 if [ -n "$board" ]; then
     put "$board/agenticos-bluetooth-gateway" /usr/local/libexec/agenticos-bluetooth-gateway 755
     put "$board/install-p10" /opt/agenticos/install-bluetooth-p10 755

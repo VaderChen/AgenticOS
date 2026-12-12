@@ -66,7 +66,7 @@ static const struct {
 };
 enum { TOOL_COUNT = sizeof tools/sizeof *tools };
 enum ShortcutGroup {
-  SYSTEM_KEYS, WINDOW_KEYS, EDIT_KEYS, SETTINGS_KEYS, FILE_KEYS, TERMINAL_KEYS, DOCUMENT_KEYS, CHAT_KEYS
+  SYSTEM_KEYS, WINDOW_KEYS, EDIT_KEYS, SETTINGS_KEYS, FILE_KEYS, TERMINAL_KEYS, DOCUMENT_KEYS, OFFICE_KEYS, CHAT_KEYS
 };
 static const struct {
   const char *id;
@@ -80,6 +80,7 @@ static const struct {
   [FILE_KEYS] = {"files",T_files_title,IC_FOLDER},
   [TERMINAL_KEYS] = {"terminal",T_terminal,IC_CONSOLE},
   [DOCUMENT_KEYS] = {"text-editor",T_text_title,IC_FILE},
+  [OFFICE_KEYS] = {"office",T_shortcuts_office,IC_APPS},
   [CHAT_KEYS] = {"conversation",T_conversation,IC_CHAT},
 };
 static const struct Shortcut {
@@ -105,6 +106,9 @@ static const struct Shortcut {
   {WINDOW_KEYS,"switch-window",T_window_switcher,"Alt+Tab, Alt+Shift+Tab"},
   {WINDOW_KEYS,"window-list",T_shortcuts_window_list,"Ctrl+Alt+Tab"},
   {WINDOW_KEYS,"show-desktop",T_show_desktop,"Ctrl+Super+D"},
+  {WINDOW_KEYS,"virtual-desktops",T_virtual_desktops,"Super+Tab"},
+  {WINDOW_KEYS,"switch-desktop",T_virtual_desktop_switch,"Ctrl+Super+PgUp/PgDn"},
+  {WINDOW_KEYS,"move-to-desktop",T_virtual_desktop_move,"Ctrl+Super+Shift+PgUp/PgDn"},
   {WINDOW_KEYS,"close-window",T_window_close,"Alt+F4"},
   {WINDOW_KEYS,"window-menu",T_shortcuts_window_menu,"Shift+F10"},
   {WINDOW_KEYS,"move-window",T_window_move,"Alt+F7"},
@@ -146,8 +150,44 @@ static const struct Shortcut {
   {DOCUMENT_KEYS,"document-print",T_print_send,"Ctrl+P"},
   {DOCUMENT_KEYS,"document-undo",T_shortcuts_undo,"Ctrl+Z"},
   {DOCUMENT_KEYS,"document-redo",T_shortcuts_redo,"Ctrl+Shift+Z"},
+  {OFFICE_KEYS,"office-new",T_text_new,"Ctrl+N"},
+  {OFFICE_KEYS,"office-bold",T_shortcuts_office_bold,"Ctrl+B"},
+  {OFFICE_KEYS,"office-italic",T_shortcuts_office_italic,"Ctrl+I"},
+  {OFFICE_KEYS,"office-underline",T_shortcuts_office_underline,"Ctrl+U"},
+  {OFFICE_KEYS,"office-align-left",T_shortcuts_office_left,"Ctrl+L"},
+  {OFFICE_KEYS,"office-align-center",T_shortcuts_office_center,"Ctrl+E"},
+  {OFFICE_KEYS,"office-align-right",T_shortcuts_office_right,"Ctrl+R"},
+  {OFFICE_KEYS,"office-align-justify",T_shortcuts_office_justify,"Ctrl+J"},
+  {OFFICE_KEYS,"office-strike",T_shortcuts_office_strike,"Ctrl+5"},
+  {OFFICE_KEYS,"office-subscript",T_shortcuts_office_subscript,"Ctrl+="},
+  {OFFICE_KEYS,"office-superscript",T_shortcuts_office_superscript,"Ctrl+Shift+="},
+  {OFFICE_KEYS,"office-data-edge",T_shortcuts_sheet_edge,"Ctrl+Arrow"},
+  {OFFICE_KEYS,"office-extend-edge",T_shortcuts_sheet_extend,"Ctrl+Shift+Arrow"},
+  {OFFICE_KEYS,"office-sheet-bounds",T_shortcuts_sheet_bounds,"Ctrl+Home, Ctrl+End"},
+  {OFFICE_KEYS,"office-select-row",T_shortcuts_sheet_row,"Shift+Space"},
+  {OFFICE_KEYS,"office-select-column",T_shortcuts_sheet_column,"Ctrl+Space"},
+  {OFFICE_KEYS,"office-select-sheet",T_shortcuts_sheet_all,"Ctrl+A"},
+  {OFFICE_KEYS,"office-insert-name",T_shortcuts_insert_name,"F3"},
+  {OFFICE_KEYS,"office-name-manager",T_shortcuts_manage_names,"Ctrl+F3"},
+  {OFFICE_KEYS,"office-go-to-cell",T_shortcuts_go_to_cell,"Ctrl+G, F5"},
+  {OFFICE_KEYS,"office-fill-down",T_shortcuts_fill_down,"Ctrl+D"},
+  {OFFICE_KEYS,"office-fill-right",T_shortcuts_fill_right,"Ctrl+R"},
+  {OFFICE_KEYS,"office-paste-values",T_shortcuts_paste_values,"Ctrl+Shift+V"},
+  {OFFICE_KEYS,"office-add-sheet",T_shortcuts_add_sheet,"Shift+F11"},
+  {OFFICE_KEYS,"office-rename-sheet",T_shortcuts_rename_sheet,"F2"},
+  {OFFICE_KEYS,"office-new-slide",T_shortcuts_new_slide,"Ctrl+M"},
+  {OFFICE_KEYS,"office-find",T_text_find,"Ctrl+F"},
+  {OFFICE_KEYS,"office-replace",T_text_find_replace,"Ctrl+H"},
+  {OFFICE_KEYS,"office-open",T_open,"Ctrl+O"},
+  {OFFICE_KEYS,"office-save",T_shortcuts_save,"Ctrl+S"},
+  {OFFICE_KEYS,"office-save-copy",T_picker_save_title,"Ctrl+Shift+S"},
+  {OFFICE_KEYS,"office-undo",T_shortcuts_undo,"Ctrl+Z"},
+  {OFFICE_KEYS,"office-redo",T_shortcuts_redo,"Ctrl+Y, Ctrl+Shift+Z"},
   {CHAT_KEYS,"conversation-search",T_chat_search_title,"Ctrl+K, Super+K"},
   {CHAT_KEYS,"conversation-archive",T_chat_archived_title,"F6"},
+  {CHAT_KEYS,"conversation-history-older",T_chat_history_older,"Alt+Shift+Page Up"},
+  {CHAT_KEYS,"conversation-history-newer",T_chat_history_newer,"Alt+Shift+Page Down"},
+  {CHAT_KEYS,"conversation-history-latest",T_chat_search_latest,"Alt+Shift+End"},
   {CHAT_KEYS,"tool-result-save",T_tool_log_export,"Ctrl+S"},
   {CHAT_KEYS,"tool-output-file-save",T_tool_log_file_export,"Ctrl+Shift+S"},
   {CHAT_KEYS,"conversation-outputs",T_chat_outputs,"Alt+Shift+F"},

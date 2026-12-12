@@ -42,7 +42,7 @@ struct Region graphics_source_tile(const struct FrameSpec *f) {
 }
 static bool batch_layout(const struct FrameSpec *base, const struct Region *areas,
                          unsigned count, const uint32_t *edge_counts, struct BatchLayout *out) {
-  if (count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
+  if (!count || count > GFX_DAMAGE_MAX_REGIONS ||
       !graphics_extent(base->sw, base->sh) || !graphics_extent(base->dw, base->dh) ||
       base->bar_height >= base->sh)
     return false;
@@ -75,12 +75,32 @@ static bool batch_layout(const struct FrameSpec *base, const struct Region *area
 bool graphics_batch_edge_layout(const struct FrameSpec *base, const struct Region *areas,
                                 unsigned count, const uint32_t *edge_counts, size_t limit,
                                 struct BatchLayout *out) {
-  return batch_layout(base,areas,count,edge_counts,out) &&
+  return count >= 2 && batch_layout(base,areas,count,edge_counts,out) &&
          out->input_bytes + out->output_bytes <= limit;
 }
 bool graphics_batch_layout(const struct FrameSpec *base, const struct Region *areas,
                            unsigned count, size_t limit, struct BatchLayout *out) {
   return graphics_batch_edge_layout(base,areas,count,NULL,limit,out);
+}
+
+bool graphics_scanout_batch_layout(const struct FrameSpec *base,const struct Region *areas,unsigned count,
+                                   const uint32_t *edge_counts,size_t input_limit,struct BatchLayout *out) {
+  if (!count || count > GFX_DAMAGE_MAX_REGIONS || graphics_output_pixel_bytes(base->layer_rgba) != 4)
+    return false;
+  bool any_edges = false;
+  if (edge_counts)
+    for (unsigned i = 0; i < count; ++i) any_edges |= edge_counts[i] != 0;
+  if (!batch_layout(base,areas,count,any_edges ? edge_counts : NULL,out) || out->input_bytes > input_limit)
+    return false;
+  /* 若目的區域重疊，就交由逐區路徑維持原本的覆寫順序。 */
+  for (unsigned i = 0; i < count; ++i) {
+    const struct Region a = areas[i];
+    for (unsigned j = 0; j < i; ++j) {
+      const struct Region b = areas[j];
+      if (a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h) return false;
+    }
+  }
+  return true;
 }
 
 static size_t tile_bytes(struct Region source) {

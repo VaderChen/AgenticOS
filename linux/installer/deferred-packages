@@ -1,5 +1,5 @@
 #!/bin/sh
-# 只在已安裝系統補齊標準套件，以及安裝時有勾選的開發工具。
+# 首次連線後補齊標準桌面、選用的開發工具，以及 Office 的本機讀寫引擎。
 set -eu
 pending=/etc/agenticos/deferred-packages
 [ -r "$pending" ] || exit 0
@@ -7,12 +7,13 @@ development=$(cat "$pending")
 case "$development" in yes|no) ;; *) exit 2 ;; esac
 index=$(/usr/local/sbin/agenticos-source --online-index)
 install_package() {
-    apk info --exists "$1" || apk --no-cache --timeout 15 --repository "$index" --wait 30 --cache-predownload add "$1"
+    apk info --exists "$@" >/dev/null || apk --no-cache --timeout 15 --repository "$index" --wait 30 --cache-predownload add "$@"
 }
 while [ -r "$pending" ]; do
     if [ -n "$(ip -4 route show default)$(ip -6 route show default)" ]; then
         if install_package agenticos-standard &&
-           { [ "$development" = no ] || install_package agenticos-toolchain; }; then
+           { [ "$development" = no ] || install_package agenticos-toolchain; } &&
+           install_package libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils; then
             rm -f "$pending"
             rc-update del agenticos-deferred-packages default || :
             exit 0

@@ -3,9 +3,12 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 use std::fmt;
 
+mod programmer;
+
 const MAX_BYTES: usize = 512;
 const MAX_DEPTH: usize = 32;
 const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
+  agenticos --calculate --programmer [--bits 8|16|32|64] [--base 2|8|10|16] [--signed] [--json] -- '算式'\n\
   支援括號、四則、次方、百分比、平方根與科學記號。\n\
   在 Linux 可用 --open 開啟原生計算機。";
 
@@ -206,14 +209,18 @@ fn display(value: f64) -> String {
     )
 }
 
-pub fn evaluate(expression: &str) -> std::result::Result<Calculation, Error> {
+fn normalize(expression: &str) -> std::result::Result<String, Error> {
     if expression.len() > MAX_BYTES {
         return Err(Error::Limit);
     }
-    let normalized = expression
+    Ok(expression
         .replace('−', "-")
         .replace('×', "*")
-        .replace('÷', "/");
+        .replace('÷', "/"))
+}
+
+pub fn evaluate(expression: &str) -> std::result::Result<Calculation, Error> {
+    let normalized = normalize(expression)?;
     let mut parser = Parser(&normalized);
     let value = parser.sum(0)?;
     if !parser.0.trim().is_empty() {
@@ -226,6 +233,9 @@ pub fn evaluate(expression: &str) -> std::result::Result<Calculation, Error> {
 }
 
 pub fn cli(args: &[String]) -> Result<()> {
+    if let [first, rest @ ..] = args && first == "--programmer" {
+        return programmer::cli(rest);
+    }
     let mut args = args.iter().map(String::as_str);
     let mut mode = args.next();
     if matches!(mode, Some("--help" | "-h")) && args.next().is_none() {

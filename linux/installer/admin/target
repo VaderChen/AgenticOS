@@ -72,7 +72,8 @@ fi
 chroot "$root" /bin/sh "$inside/install"
 if [ "$mode" = first-install ] || [ "$mode" = first-install-partition ]; then
     if [ -f "$root/etc/agenticos/deferred-packages" ]; then
-        printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main' > "$root/etc/apk/repositories"
+        printf '%s\n' 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main' \
+            'https://dl-cdn.alpinelinux.org/alpine/v3.24/community' > "$root/etc/apk/repositories"
     fi
     /usr/local/libexec/agenticos-install-desktop "$root"
     seed_language

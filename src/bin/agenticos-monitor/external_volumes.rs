@@ -11,6 +11,9 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
+use linux_raw_sys::loop_device::{
+    LO_FLAGS_AUTOCLEAR, LO_FLAGS_READ_ONLY, LOOP_CONFIGURE, LOOP_CTL_GET_FREE, loop_config,
+};
 use rustix::{
     fs::{Mode, OFlags, mkdirat, open, openat},
     io::Errno,
@@ -133,7 +136,12 @@ fn probe(file: &File) -> Option<(String, String, String)> {
     Some((filesystem.to_owned(), label.to_owned(), uuid.to_owned()))
 }
 
-fn candidate(name: &str, mounts: &[u8]) -> Result<(Volume, File)> {
+fn device_number(metadata: &fs::Metadata) -> String {
+    let number = metadata.rdev();
+    format!("{}:{}", libc::major(number), libc::minor(number))
+}
+
+fn candidate(name: &str, mounts: &[u8], exclusive: bool) -> Result<(Volume, File)> {
     let path = device_path(name).ok_or(Errno::INVAL)?;
     let node = fs::canonicalize(Path::new("/sys/class/block").join(name))?;
     ensure!(node.starts_with("/sys/devices"), "無法辨識磁碟裝置");
@@ -153,21 +161,18 @@ fn candidate(name: &str, mounts: &[u8]) -> Result<(Volume, File)> {
         return Err(Errno::NOTSUP.into());
     }
     let device_id = attribute(&node, "dev");
-    if system_io::block_in_use(mounts, &device_id, &attribute(disk, "dev")) {
+    let managed_path = format!("{MOUNT_ROOT}/{name}");
+    if system_io::block_in_use(mounts, &device_id, &attribute(disk, "dev"))
+        || system_io::mount_entries(mounts).any(|entry| entry.path == managed_path.as_bytes())
+    {
         return Err(Errno::BUSY.into());
     }
     let stamp = identity(&node, disk)?;
-    let file = File::from(open(
-        &path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
+    let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    flags.set(OFlags::EXCL, exclusive);
+    let file = File::from(open(&path, flags, Mode::empty())?);
     let descriptor = file.metadata()?;
-    let device = format!(
-        "{}:{}",
-        libc::major(descriptor.rdev()),
-        libc::minor(descriptor.rdev())
-    );
+    let device = device_number(&descriptor);
     if !descriptor.file_type().is_block_device() || device != device_id {
         return Err(Errno::STALE.into());
     }
@@ -201,7 +206,7 @@ pub(super) fn scan(mounts: &[u8]) -> io::Result<Vec<Volume>> {
     let mut list = fs::read_dir("/sys/class/block")?
         .flatten()
         .filter_map(|entry| {
-            candidate(entry.file_name().to_str()?, mounts)
+            candidate(entry.file_name().to_str()?, mounts, false)
                 .ok()
                 .map(|(volume, _)| volume)
         })
@@ -223,7 +228,73 @@ fn ensure_root_folder(parent: &File, name: &str) -> Result<File> {
     Ok(dir)
 }
 
-fn mount_volume(name: &str, token: &str) -> Result<String> {
+fn read_only_loop(device: &File) -> Result<File> {
+    let control = || {
+        open(
+            "/dev/loop-control",
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+    };
+    let control = match control() {
+        Err(Errno::NOENT | Errno::NODEV) => {
+            if !Command::new("/sbin/modprobe")
+                .arg("loop")
+                .output()
+                .is_ok_and(|output| output.status.success())
+            {
+                return Err(Errno::NOTSUP.into());
+            }
+            control()?
+        }
+        result => result?,
+    };
+    let mut block_size: libc::c_int = 0;
+    if unsafe { libc::ioctl(device.as_raw_fd(), libc::BLKSSZGET, &mut block_size) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut config: loop_config = unsafe { std::mem::zeroed() };
+    config.fd = device.as_raw_fd() as u32;
+    config.block_size = block_size as u32;
+    // 核心保留以唯讀與獨占模式開啟的來源，直到卸載後最後一個 loop 描述元關閉。
+    config.info.lo_flags = LO_FLAGS_READ_ONLY as u32 | LO_FLAGS_AUTOCLEAR as u32;
+    for _ in 0..8 {
+        let number = unsafe {
+            libc::ioctl(
+                control.as_raw_fd(),
+                LOOP_CTL_GET_FREE as _,
+                std::ptr::null_mut::<libc::c_void>(),
+            )
+        };
+        if number < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let name = format!("loop{number}");
+        let path = Path::new("/dev").join(&name);
+        let handle = File::from(open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?);
+        let metadata = handle.metadata()?;
+        let node = Path::new("/sys/class/block").join(&name);
+        if !metadata.file_type().is_block_device()
+            || device_number(&metadata) != attribute(&node, "dev")
+        {
+            return Err(Errno::STALE.into());
+        }
+        if unsafe { libc::ioctl(handle.as_raw_fd(), LOOP_CONFIGURE as _, &config) } == 0 {
+            return Ok(handle);
+        }
+        let error = io::Error::last_os_error();
+        if Errno::from_io_error(&error) != Some(Errno::BUSY) {
+            return Err(error.into());
+        }
+    }
+    Err(Errno::BUSY.into())
+}
+
+fn mount_volume(name: &str, token: &str, requested_read_only: bool) -> Result<String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err(Errno::PERM.into());
     }
@@ -235,7 +306,7 @@ fn mount_volume(name: &str, token: &str) -> Result<String> {
         return Err(io::Error::last_os_error().into());
     }
     let mounts = fs::read("/proc/self/mountinfo")?;
-    let (volume, device) = candidate(name, &mounts)?;
+    let (volume, device) = candidate(name, &mounts, requested_read_only)?;
     if volume.token != token {
         return Err(Errno::STALE.into());
     }
@@ -247,11 +318,18 @@ fn mount_volume(name: &str, token: &str) -> Result<String> {
     {
         return Err(Errno::BUSY.into());
     }
-    let source = CString::new(format!("/proc/self/fd/{}", device.as_raw_fd()))?;
+    let read_only = requested_read_only || volume.read_only;
+    let protected = requested_read_only
+        .then(|| read_only_loop(&device))
+        .transpose()?;
+    let source = CString::new(format!(
+        "/proc/self/fd/{}",
+        protected.as_ref().unwrap_or(&device).as_raw_fd()
+    ))?;
     let target = CString::new(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
     let kind = CString::new(volume.filesystem)?;
     let options = if kind.as_c_str() == c"ext4" {
-        (volume.read_only).then(|| c"noload".to_owned())
+        read_only.then(|| c"noload".to_owned())
     } else {
         // Files 的 I/O 一直使用 agenticos 系統帳號。FAT 類磁碟無法保存 Unix 權限。
         let user = unsafe { libc::getpwnam(c"agenticos".as_ptr()) };
@@ -264,8 +342,7 @@ fn mount_volume(name: &str, token: &str) -> Result<String> {
             "uid={uid},gid={gid},dmask=022,fmask=133"
         ))?)
     };
-    let flags =
-        libc::MS_NODEV | libc::MS_NOSUID | if volume.read_only { libc::MS_RDONLY } else { 0 };
+    let flags = libc::MS_NODEV | libc::MS_NOSUID | if read_only { libc::MS_RDONLY } else { 0 };
     if unsafe {
         libc::mount(
             source.as_ptr(),
@@ -311,18 +388,21 @@ pub(super) fn print_list(json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn print_mount(path: &str, token: &str, ui: bool) -> Result<()> {
+pub(super) const MOUNT_USAGE: &str =
+    "用法：agenticos-monitor mount-volume /dev/裝置 掛載識別碼 [--read-only]";
+
+pub(super) fn print_mount(path: &str, token: &str, ui: bool, read_only: bool) -> Result<()> {
     let Some(name) = path
         .strip_prefix("/dev/")
         .filter(|name| device_path(name).is_some())
     else {
-        bail!("用法：agenticos-monitor mount-volume /dev/裝置 掛載識別碼");
+        bail!("{MOUNT_USAGE}");
     };
     ensure!(
         token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),
         "掛載識別碼無效"
     );
-    let result = mount_volume(name, token);
+    let result = mount_volume(name, token, read_only);
     if ui {
         let mut out = io::stdout().lock();
         match result {

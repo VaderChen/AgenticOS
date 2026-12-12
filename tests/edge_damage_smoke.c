@@ -46,7 +46,7 @@ void shell_menu_close(void){}
 void shell_settings_cancel_scroll(void){}
 void color_meter_cancel(bool reopen){(void)reopen;}
 bool screenshot_selecting(void){return false;}
-bool screenshot_recording_active(void){return false;}
+bool screenshot_recording_capturing(void){return false;}
 void screenshot_cancel(void){}
 bool window_content_visible(enum WinId id){(void)id;return false;}
 bool linux_window_motion(int x,int y,bool down,int w,int h){
@@ -70,6 +70,10 @@ int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struc
 bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *f,const uint32_t *source,
                            const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges){
     (void)slot;(void)f;(void)source;(void)layer;(void)rows;(void)edges;assert(false);return false;
+}
+bool graphics_scanout_batch(unsigned slot,const struct FrameSpec *f,const struct Region *areas,unsigned count,
+                            const uint32_t *source,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges){
+    (void)slot;(void)f;(void)areas;(void)count;(void)source;(void)layer;(void)rows;(void)edges;assert(false);return false;
 }
 const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
                                    GraphicsEdgeWriter edges,bool *applied){

@@ -415,6 +415,21 @@ static void check_recording(const char *home) {
   assert(screenshot_pending());
   occlusion_present();
   assert(screenshot_saving());
+  uint64_t first_frame_deadline = now()+3000;
+  while (screenshot_events() & POLLOUT) {
+    struct pollfd events = {screenshot_fd(),screenshot_events(),0};
+    poll(&events,1,10);
+    screenshot_poll(events.revents);
+    assert(now() < first_frame_deadline);
+  }
+  uint64_t sample_at = now()+100;
+  force_present = true;
+  screenshot_record_frame(sample_at,W,H,true);
+  assert(!(screenshot_events() & POLLOUT) && screenshot_wait(sample_at,2000) == 2000);
+  force_present = false;
+  assert(screenshot_wait(sample_at,2000) == 0);
+  screenshot_record_frame(sample_at,W,H,false);
+  assert(screenshot_events() & POLLOUT);
   struct ControlRect stop;
   assert(screenshot_overlay_hit(W-42,34,W,&stop));
   poll(NULL,0,150);
@@ -767,6 +782,11 @@ int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/usr/share/fonts/agenticos") >= 2);
   check_pixels();
   setup_panel();
+  if (getenv("AOS_SCREEN_RECORD_SMOKE")) {
+    desktop_open_start();
+    check_recording(argv[1]);
+    return 0;
+  }
   window_open(WIN_ABOUT);
   linux_pointer(850,315,false,true);
   occlusion_present();

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "desktop-design.h"
 #include "desktop_policy.h"
+#include "host-display.h"
 #include "../kernel/messages.h"
 #include "clipboard.h"
 #include "audio-control.h"
@@ -128,9 +129,63 @@ void ds_hud_corners(int x,int y,int w,int h,int len,unsigned color) {
   rect(x + w - len, y + h - 2, len, 2, c); rect(x + w - 2, y + h - len, 2, len, c);
 }
 
+enum { HUD_SLASH_HEIGHT = 64, HUD_SLASH_WIDTH = 8, HUD_SLASH_CACHE = 8 };
+struct HudSlashPixel { uint8_t x, y, alpha; };
+struct HudSlashMask {
+  struct HudSlashPixel pixels[(HUD_SLASH_HEIGHT + 4) * HUD_SLASH_WIDTH];
+  int height;
+  uint8_t alpha;
+  unsigned count;
+};
+
+/* 視窗移動時直接平移像素遮罩，沿用原有混色順序。 */
+static const struct HudSlashMask *hud_slash_mask(int height, uint8_t alpha) {
+  static struct HudSlashMask cache[HUD_SLASH_CACHE];
+  struct HudSlashMask *mask = &cache[((unsigned)height * 33 + alpha) % HUD_SLASH_CACHE];
+  if (mask->height == height && mask->alpha == alpha) return mask;
+  mask->height = height;
+  mask->alpha = alpha;
+  mask->count = 0;
+
+  const float dx = -4.0f, dy = (float)height;
+  const float len2 = dx * dx + dy * dy;
+  const float outer = 1.4f * 0.5f + 0.55f;
+  const float outer2 = outer * outer, inner2 = (outer - 1.0f) * (outer - 1.0f);
+  for (int y = -2; y < height + 2; ++y) {
+    float py = (float)y + 0.5f;
+    for (int x = -2; x < HUD_SLASH_WIDTH - 2; ++x) {
+      float px = (float)x + 0.5f;
+      float dot = (px - 4.0f) * dx + py * dy;
+      float t = dot <= 0.0f ? 0.0f : dot >= len2 ? 1.0f : dot / len2;
+      float nx = 4.0f + t * dx - px, ny = t * dy - py;
+      float dist2 = nx * nx + ny * ny;
+      if (dist2 > outer2) continue;
+      float coverage = dist2 < inner2 ? 1.0f : outer - __builtin_sqrtf(dist2);
+      if (coverage <= 0.0f) continue;
+      if (coverage > 1.0f) coverage = 1.0f;
+      mask->pixels[mask->count++] = (struct HudSlashPixel){
+        (uint8_t)(x + 2), (uint8_t)(y + 2), (uint8_t)((float)alpha * coverage + 0.5f)
+      };
+    }
+  }
+  return mask;
+}
+
 void ds_hud_slashes(int x,int y,int count,int h,unsigned color,uint8_t alpha) {
-  for (int i = 0; i < count; ++i)
-    ds_aa_line((float)(x + i * 6 + 4), (float)y, (float)(x + i * 6), (float)(y + h), 1.4f, color, alpha);
+  if (!linux_host_fullscreen_supported() || h < 1 || h > HUD_SLASH_HEIGHT) {
+    for (int i = 0; i < count; ++i)
+      ds_aa_line((float)(x + i * 6 + 4), (float)y, (float)(x + i * 6), (float)(y + h), 1.4f, color, alpha);
+    return;
+  }
+  const struct HudSlashMask *mask = hud_slash_mask(h, alpha);
+  unsigned resolved = theme_resolve(color);
+  for (int i = 0; i < count; ++i) {
+    int left = x + i * 6 - 2, top = y - 2;
+    for (unsigned n = 0; n < mask->count; ++n) {
+      const struct HudSlashPixel pixel = mask->pixels[n];
+      linux_blend(left + pixel.x, top + pixel.y, resolved, pixel.alpha);
+    }
+  }
 }
 
 

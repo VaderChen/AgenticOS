@@ -31,7 +31,7 @@ static struct {
 } host = {.stream={.channel=-1}};
 
 bool yourdesk_host_sharing(void) { return host.stream.channel>=0; }
-bool yourdesk_host_capturing(void) { return yourdesk_host_sharing() && host.stream.width!=0; }
+bool yourdesk_host_capturing(void) { return yourdesk_host_sharing() && (host.stream.width || host.stream.requested); }
 bool yourdesk_host_reaping(void) { return host.child>0 && !yourdesk_host_sharing(); }
 struct pollfd yourdesk_host_waiter(void) { return screen_share_waiter(&host.stream); }
 void yourdesk_host_presented(const struct DamageRegions *updates) { screen_share_presented(&host.stream,updates); }

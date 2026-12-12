@@ -1,12 +1,13 @@
-//! 將背景計畫的可操作狀態保存為桌面通知。
+//! 保存計畫與一般回覆的桌面通知。
 use super::Session;
 use crate::{
     agent::utf8_prefix_len,
     plans::{Plan, State},
+    store::AttemptState,
     wire::NOTIFICATIONS,
 };
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -26,6 +27,9 @@ enum Kind {
     Ready,
     Paused,
     Done,
+    ReplyCompleted,
+    ReplyFailed,
+    ReplyRecovered,
 }
 
 impl Kind {
@@ -34,8 +38,18 @@ impl Kind {
             Self::Ready => "ready",
             Self::Paused => "paused",
             Self::Done => "done",
+            Self::ReplyCompleted => "reply_completed",
+            Self::ReplyFailed => "reply_failed",
+            Self::ReplyRecovered => "reply_recovered",
         }
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Target {
+    Plan { plan_id: String },
+    Reply { thread_id: String, run_id: String },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -44,11 +58,16 @@ struct Notice {
     time: String,
     kind: Kind,
     title: String,
-    plan_id: String,
+    #[serde(flatten)]
+    target: Target,
     read: bool,
 }
 
 impl Notice {
+    fn visible(&self, replies: bool) -> bool {
+        replies || matches!(self.target, Target::Plan { .. })
+    }
+
     fn write_wire(&self, out: &mut String) {
         let local_time = DateTime::parse_from_rfc3339(&self.time).ok().map(|time| {
             time.with_timezone(&Local)
@@ -64,6 +83,9 @@ impl Notice {
             local_time.as_deref().unwrap_or("—"),
             self.title
         );
+        if let Target::Reply { thread_id, .. } = &self.target {
+            let _ = write!(out, "\t{thread_id}");
+        }
     }
 }
 
@@ -106,17 +128,48 @@ impl Focus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct QuietSchedule {
+    start: u16,
+    end: u16,
+    days: u8,
+}
+
+impl QuietSchedule {
+    fn valid(self) -> bool {
+        self.start < 1440
+            && self.end < 1440
+            && self.start != self.end
+            && (1..=127).contains(&self.days)
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct History {
     last_id: u64,
     items: Vec<Notice>,
+    // 讓舊版桌面仍能讀取原本的計畫通知。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reply_items: Vec<Notice>,
     #[serde(default, skip_serializing_if = "Focus::is_off")]
     focus: Focus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiet_schedule: Option<QuietSchedule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiet_skipped: Option<i32>,
 }
 
 impl History {
     pub(crate) fn is_empty(&self) -> bool {
-        self.last_id == 0 && self.items.is_empty() && self.focus.is_off()
+        self.last_id == 0
+            && self.items.is_empty()
+            && self.reply_items.is_empty()
+            && self.focus.is_off()
+            && self.quiet_schedule.is_none()
+    }
+
+    pub(crate) fn last_id(&self) -> u64 {
+        self.last_id
     }
 
     pub(crate) fn record_plan(&mut self, before: Option<State>, plan: &Plan) -> bool {
@@ -129,34 +182,113 @@ impl History {
             State::Done => Kind::Done,
             _ => return false,
         };
+        self.record(
+            kind,
+            &plan.goal,
+            Target::Plan {
+                plan_id: plan.id.clone(),
+            },
+        )
+    }
+
+    pub(crate) fn record_reply(
+        &mut self,
+        state: AttemptState,
+        title: &str,
+        thread: &str,
+        run: &str,
+    ) -> Option<Self> {
+        let kind = match state {
+            AttemptState::Completed => Kind::ReplyCompleted,
+            AttemptState::Failed => Kind::ReplyFailed,
+            AttemptState::Recovered => Kind::ReplyRecovered,
+            AttemptState::Interrupted | AttemptState::Steered => return None,
+        };
+        let previous = self.clone();
+        self.record(
+            kind,
+            title,
+            Target::Reply {
+                thread_id: thread.into(),
+                run_id: run.into(),
+            },
+        )
+        .then_some(previous)
+    }
+
+    fn record(&mut self, kind: Kind, title: &str, target: Target) -> bool {
         let Some(id) = self.last_id.checked_add(1) else {
             return false;
         };
         self.last_id = id;
-        let line = plan.goal.replace(char::is_control, " ");
-        self.items.push(Notice {
+        let line = title.replace(char::is_control, " ");
+        let destination = if matches!(target, Target::Reply { .. }) {
+            &mut self.reply_items
+        } else {
+            &mut self.items
+        };
+        destination.push(Notice {
             id,
             time: Utc::now().to_rfc3339(),
             kind,
             title: line[..utf8_prefix_len(&line, TITLE_BYTES)].to_owned(),
-            plan_id: plan.id.clone(),
+            target,
             read: false,
         });
-        let excess = self.items.len().saturating_sub(HISTORY_LIMIT);
-        self.items.drain(..excess);
+        while self.items.len() + self.reply_items.len() > HISTORY_LIMIT {
+            if self.reply_items.is_empty()
+                || self
+                    .items
+                    .first()
+                    .zip(self.reply_items.first())
+                    .is_some_and(|(plan, reply)| plan.id < reply.id)
+            {
+                self.items.remove(0);
+            } else {
+                self.reply_items.remove(0);
+            }
+        }
         true
     }
 
-    fn snapshot(&self) -> String {
+    fn entries(&self, replies: bool) -> impl Iterator<Item = &Notice> {
+        self.items
+            .iter()
+            .chain(self.reply_items.iter().filter(move |_| replies))
+    }
+
+    fn recent(&self, replies: bool) -> Vec<&Notice> {
+        let mut entries: Vec<_> = self.entries(replies).collect();
+        entries.sort_unstable_by_key(|notice| std::cmp::Reverse(notice.id));
+        entries
+    }
+
+    fn snapshot(&self, replies: bool) -> String {
         let mut out = String::from("list");
-        for item in self.items.iter().rev() {
+        for item in self.recent(replies) {
             item.write_wire(&mut out);
         }
         out
     }
 
-    fn banner(&self, now: i64) -> Option<String> {
-        let notice = self.items.last().filter(|notice| !notice.read)?;
+    fn schedule_frame(&self) -> String {
+        let Some(schedule) = self.quiet_schedule.filter(|value| value.valid()) else {
+            return "schedule\t0\t0\t0\t0".into();
+        };
+        format!(
+            "schedule\t{}\t{}\t{}\t{}",
+            schedule.start,
+            schedule.end,
+            schedule.days,
+            self.quiet_skipped.unwrap_or(0)
+        )
+    }
+
+    fn banner(&self, now: i64, replies: bool) -> Option<String> {
+        let notice = self
+            .entries(true)
+            .max_by_key(|notice| notice.id)
+            .filter(|notice| !notice.read && notice.visible(replies))?;
         if !self.focus.current(now).is_off() {
             return None;
         }
@@ -166,13 +298,23 @@ impl History {
     }
 
     fn mark_read(&mut self, id: u64) {
-        if let Some(notice) = self.items.iter_mut().find(|notice| notice.id == id) {
+        if let Some(notice) = self
+            .items
+            .iter_mut()
+            .chain(&mut self.reply_items)
+            .find(|notice| notice.id == id)
+        {
             notice.read = true;
         }
     }
 
-    fn read_through(&mut self, id: u64) {
-        for notice in self.items.iter_mut().filter(|notice| notice.id <= id) {
+    fn read_through(&mut self, id: u64, replies: bool) {
+        for notice in self
+            .items
+            .iter_mut()
+            .chain(&mut self.reply_items)
+            .filter(|notice| notice.id <= id && notice.visible(replies))
+        {
             notice.read = true;
         }
     }
@@ -181,14 +323,16 @@ impl History {
 impl Session {
     pub(super) fn notifications_view(&mut self) -> Result<()> {
         let history = &self.store.desktop.notifications;
-        let unread = history.items.iter().filter(|item| !item.read).count();
+        let replies = self.reply_notices;
+        let unread = history.entries(replies).filter(|item| !item.read).count();
         self.wire.send(NOTIFICATIONS, &format!("badge\t{unread}"))?;
         self.wire.send(
             NOTIFICATIONS,
             &history.focus.current(Utc::now().timestamp()).frame(),
         )?;
+        self.wire.send(NOTIFICATIONS, &history.schedule_frame())?;
         if self.notifications_open {
-            self.wire.send(NOTIFICATIONS, &history.snapshot())?;
+            self.wire.send(NOTIFICATIONS, &history.snapshot(replies))?;
         }
         Ok(())
     }
@@ -199,7 +343,7 @@ impl Session {
             .store
             .desktop
             .notifications
-            .banner(Utc::now().timestamp())
+            .banner(Utc::now().timestamp(), self.reply_notices)
         {
             self.wire.send(NOTIFICATIONS, &banner)?;
         }
@@ -208,6 +352,10 @@ impl Session {
 
     pub(super) fn notification_command(&mut self, value: &str) -> Result<()> {
         match value {
+            "reply-notices-v1" => {
+                self.reply_notices = true;
+                return self.notifications_view();
+            }
             "list" => {
                 self.notifications_open = true;
                 return self.notifications_view();
@@ -222,14 +370,40 @@ impl Session {
             return Ok(());
         };
         if action == "focus" {
-            let Some(mode) = Focus::requested(id, Utc::now().timestamp()) else {
+            let (choice, date) = id
+                .split_once('\t')
+                .map_or((id, None), |(choice, date)| (choice, Some(date)));
+            let Some(mode) = Focus::requested(choice, Utc::now().timestamp()) else {
                 return Ok(());
             };
-            if self.store.desktop.notifications.focus != mode
+            let current = &self.store.desktop.notifications;
+            // 依桌面時區判定這次排程的開始日期。
+            let skip = if let Some(date) = date {
+                let valid_date = date.parse::<i32>().ok().filter(|key| {
+                    date.len() == 8
+                        && date.bytes().all(|byte| byte.is_ascii_digit())
+                        && NaiveDate::from_ymd_opt(
+                            key / 10_000,
+                            (key / 100 % 100) as u32,
+                            (key % 100) as u32,
+                        )
+                        .is_some()
+                });
+                if !mode.is_off() || valid_date.is_none() || current.quiet_schedule.is_none() {
+                    return self.wire.send(NOTIFICATIONS, "focus-error");
+                }
+                valid_date
+            } else {
+                None
+            };
+            if (current.focus != mode || skip.is_some())
                 && self
                     .store
                     .update(|desktop| {
                         desktop.notifications.focus = mode;
+                        if skip.is_some() {
+                            desktop.notifications.quiet_skipped = skip;
+                        }
                         Ok(())
                     })
                     .is_err()
@@ -238,48 +412,128 @@ impl Session {
             }
             return self.notifications_view();
         }
+        if action == "schedule" {
+            return self.notification_schedule_request(id);
+        }
         let Ok(id) = id.parse::<u64>() else {
             return Ok(());
         };
-        let items = &self.store.desktop.notifications.items;
-        let Some(selected) = items.iter().find(|notice| notice.id == id) else {
+        let history = &self.store.desktop.notifications;
+        let replies = self.reply_notices;
+        let Some(selected) = history.entries(replies).find(|notice| notice.id == id) else {
             return self.notifications_view();
         };
         let changed = match action {
             "open" | "read" => !selected.read,
             "dismiss" | "dismiss-through" => true,
-            "read-through" => items.iter().any(|item| item.id <= id && !item.read),
+            "read-through" => history
+                .entries(replies)
+                .any(|item| item.id <= id && !item.read),
             _ => return self.notifications_view(),
         };
-        let plan = if action == "open" {
-            self.store
-                .desktop
-                .plans
-                .iter()
-                .find(|plan| plan.id == selected.plan_id)
-                .map(|plan| plan.id.clone())
-        } else {
-            None
-        };
+        let target = (action == "open").then(|| selected.target.clone());
         if changed {
             self.store.update(|desktop| {
                 let history = &mut desktop.notifications;
                 match action {
                     "open" | "read" => history.mark_read(id),
-                    "dismiss" => history.items.retain(|item| item.id != id),
-                    "dismiss-through" => history.items.retain(|item| item.id > id),
-                    _ => history.read_through(id),
+                    "dismiss" => {
+                        history.items.retain(|item| item.id != id);
+                        history.reply_items.retain(|item| item.id != id);
+                    }
+                    "dismiss-through" => {
+                        history.items.retain(|item| item.id > id);
+                        if replies {
+                            history.reply_items.retain(|item| item.id > id);
+                        }
+                    }
+                    _ => history.read_through(id, replies),
                 }
                 Ok(())
             })?;
         }
         self.notifications_view()?;
-        if let Some(plan) = plan {
-            self.plan_selected = plan;
-            self.wire.send(b'{', "open")?;
-            self.plan_view()?;
+        match target {
+            Some(Target::Plan { plan_id })
+                if self
+                    .store
+                    .desktop
+                    .plans
+                    .iter()
+                    .any(|plan| plan.id == plan_id) =>
+            {
+                self.plan_selected = plan_id;
+                self.wire.send(b'{', "open")?;
+                self.plan_view()?;
+            }
+            Some(Target::Reply { thread_id, run_id }) => {
+                let Some(thread) = self
+                    .store
+                    .desktop
+                    .sidebar_threads()
+                    .find(|thread| thread.id == thread_id)
+                    .filter(|thread| super::conversation_search::valid_id(&thread.id))
+                else {
+                    return self.wire.send(b'S', "chat_search_missing");
+                };
+                let message = thread.reply_notification_position(&run_id);
+                self.open_conversation_hit(&format!("{thread_id}\t{message}"), true)?;
+                self.wire.send(NOTIFICATIONS, "reveal-reply")?;
+            }
+            _ => (),
         }
         Ok(())
+    }
+
+    fn notification_schedule_request(&mut self, text: &str) -> Result<()> {
+        let Some((ticket, fields)) = text.split_once('\t') else {
+            return Ok(());
+        };
+        let Ok(ticket) = ticket.parse::<u32>() else {
+            return Ok(());
+        };
+        if ticket == 0 {
+            return Ok(());
+        }
+        let mut fields = fields.split('\t');
+        let parsed = (|| {
+            let start = fields.next()?.parse().ok()?;
+            let end = fields.next()?.parse().ok()?;
+            let days = fields.next()?.parse().ok()?;
+            if fields.next().is_some() {
+                return None;
+            }
+            let value = QuietSchedule { start, end, days };
+            match (start, end, days) {
+                (0, 0, 0) => Some(None),
+                _ => value.valid().then_some(Some(value)),
+            }
+        })();
+        let ok = match parsed {
+            Some(schedule) => {
+                let current = &self.store.desktop.notifications;
+                (current.quiet_schedule == schedule && current.quiet_skipped.is_none())
+                    || self
+                        .store
+                        .update(|desktop| {
+                            desktop.notifications.quiet_schedule = schedule;
+                            desktop.notifications.quiet_skipped = None;
+                            Ok(())
+                        })
+                        .is_ok()
+            }
+            None => false,
+        };
+        if ok {
+            self.wire.send(
+                NOTIFICATIONS,
+                &self.store.desktop.notifications.schedule_frame(),
+            )?;
+        }
+        self.wire.send(
+            NOTIFICATIONS,
+            &format!("schedule-result\t{ticket}\t{}", u8::from(ok)),
+        )
     }
 }
 
@@ -329,9 +583,8 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     };
     let items = snapshot
         .notifications
-        .items
-        .iter()
-        .rev()
+        .recent(true)
+        .into_iter()
         .filter(|item| !unread || !item.read);
     let mut out = io::stdout().lock();
     if json {
@@ -339,6 +592,10 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         writeln!(out)?;
     } else {
         for item in items {
+            let destination = match &item.target {
+                Target::Plan { plan_id } => plan_id,
+                Target::Reply { thread_id, .. } => thread_id,
+            };
             writeln!(
                 out,
                 "{}\t{}\t{}\t{}\t{}\t{}",
@@ -346,7 +603,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                 item.time,
                 item.kind.key(),
                 u8::from(item.read),
-                item.plan_id,
+                destination,
                 item.title
             )?;
         }
@@ -372,11 +629,11 @@ mod tests {
         let restored: History = serde_json::from_value(serde_json::to_value(history)?)?;
         assert_eq!(restored.focus.current(now + 3599), Focus::Until(now + 3600));
         assert_eq!(restored.focus.current(now + 3600), Focus::Off);
-        assert!(restored.banner(now + 3599).is_none());
-        assert!(restored.snapshot().contains("\n1\t0\tdone\t"));
+        assert!(restored.banner(now + 3599, true).is_none());
+        assert!(restored.snapshot(true).contains("\n1\t0\tdone\t"));
         assert!(
             restored
-                .banner(now + 3600)
+                .banner(now + 3600, true)
                 .unwrap()
                 .starts_with("banner\n1\t0\tdone\t")
         );
@@ -395,7 +652,7 @@ mod tests {
         assert_eq!(history.items.len(), HISTORY_LIMIT);
         assert_eq!(history.items[0].id, 3);
         assert!(!history.items[0].title.contains(['\n', '\t']));
-        let text = history.snapshot();
+        let text = history.snapshot(true);
         let mut wire = Vec::new();
         crate::wire::write_frame(&mut wire, NOTIFICATIONS, &text)?;
         assert_eq!(crate::wire::read_frame(&mut wire.as_slice())?.1, text);

@@ -525,6 +525,11 @@ mod tests {
             assert_eq!(request.url(), "/v1/responses");
             let request_body: Value = serde_json::from_reader(request.as_reader()).unwrap();
             assert_eq!(request_body["tools"][0]["name"], "desktop__local_time");
+            assert_eq!(
+                request_body["chat_template_kwargs"],
+                json!({"enable_thinking": false, "reasoning_effort": "none"})
+            );
+            assert_eq!(request_body["reasoning"], json!({"effort": "none"}));
             assert_eq!(request_body["input"][0]["type"], "message");
             assert_eq!(request_body["input"][1]["name"], "desktop__local_time");
             assert_eq!(request_body["input"][2]["call_id"], "previous");
@@ -548,7 +553,7 @@ mod tests {
                 )))
                 .unwrap();
         });
-        let mut model = Responses::local(client, &base, "key".into(), "fixture".into());
+        let mut model = Responses::local(client, &base, "key".into(), "Inkling-2-Mini".into());
         model.set_cache_scope(Some("local-thread"));
         assert_eq!(model.dialogue_byte_budget(), Some(12 * 1024));
         let tools = [
@@ -755,8 +760,8 @@ struct ResponsesRequest<'a> {
     store: bool,
     #[serde(skip_serializing_if = "<[&str]>::is_empty")]
     include: &'static [&'static str],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    chat_template_kwargs: Option<Value>,
+    #[serde(flatten)]
+    direct_answer: Option<serde_json::Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<&'a str>,
     instructions: String,
@@ -949,7 +954,9 @@ impl Model for Responses {
             } else {
                 &["reasoning.encrypted_content"]
             },
-            chat_template_kwargs: self.local.then(|| json!({"enable_thinking":false})),
+            direct_answer: self
+                .local
+                .then(|| crate::local_ai::direct_answer_fields(&self.model)),
             prompt_cache_key: self.prompt_cache_key.as_deref(),
             instructions,
         };

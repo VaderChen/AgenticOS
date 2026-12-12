@@ -19,6 +19,7 @@ mkdir -p "$runtime/cuda/lib" "$runtime/runtime" "$fixture/usr/bin" "$fixture/bin
     "$fixture/dev" "$fixture/proc" "$card/device" "$fixture/usr/share/vulkan/icd.d" "$status"
 sed -e "s|/opt/agenticos|$fixture/opt/agenticos|g" \
     -e "s|/var/lib/agenticos-local-ai|$fixture/data|g" \
+    -e "s|/usr/local/libexec/local-ai-inkling-direct.jinja|$fixture/inkling.jinja|g" \
     -e "s|/usr/bin/llama-server|$fixture/usr/bin/llama-server|g" \
     -e "s|/usr/share/vulkan/icd.d|$fixture/usr/share/vulkan/icd.d|g" \
     -e "s|/sys/class/drm|$fixture/sys/class/drm|g" \
@@ -117,9 +118,24 @@ grep -q -- '--load-mode mmap --lazy-mode on --no-op-offload' "$TEST_LOG"
 expect_sequence 'CUDA'
 mkdir -p "$fixture/data"
 echo inkling-2-mini > "$fixture/data/model-id"
+cp linux/installer/local-ai-inkling-direct.jinja "$fixture/inkling.jinja"
 "$fixture/server"
+grep -Fq -- "--chat-template-file $fixture/inkling.jinja" "$TEST_LOG"
 grep -q -- '--batch-size 512 --ubatch-size 256' "$TEST_LOG"
 grep -q -- '--cache-type-k q8_0 --cache-type-v q8_0' "$TEST_LOG"
+grep -q -- '--cache-ram 128' "$TEST_LOG"
+expect_sequence 'CUDA'
+printf '%s\n' 'MemAvailable: 29934224 kB' >> "$fixture/proc/meminfo"
+"$fixture/server"
+grep -q -- '--cache-ram 1536' "$TEST_LOG"
+grep -q -- '--batch-size 512 --ubatch-size 128' "$TEST_LOG"
+expect_sequence 'CUDA'
+LLAMA_ARG_CACHE_RAM=0 "$fixture/server"
+grep -q -- '--cache-ram 0' "$TEST_LOG"
+grep -q -- '--batch-size 512 --ubatch-size 256' "$TEST_LOG"
+expect_sequence 'CUDA'
+LLAMA_ARG_CHAT_TEMPLATE_FILE=/custom.jinja "$fixture/server"
+if grep -q -- '--chat-template-file' "$TEST_LOG"; then exit 1; fi
 expect_sequence 'CUDA'
 mkdir -p "$runtime/strata-models/inkling-2-mini" "$fixture/settings"
 printf 'inkling-2-mini cuda\n' > "$runtime/strata-models/inkling-2-mini/profile"
@@ -138,27 +154,46 @@ expect_sequence 'STRATA CUDA'
 rm "$fixture/settings/inkling-2-mini"
 LLAMA_ARG_CTX_SIZE=524288 LLAMA_ARG_CACHE_TYPE_K=f16 LLAMA_ARG_CACHE_TYPE_V=f16 "$fixture/server"
 grep -q -- '--ctx-size 524288' "$TEST_LOG"
+grep -q -- '--cache-ram 128' "$TEST_LOG"
 grep -q -- '--cache-type-k f16 --cache-type-v f16' "$TEST_LOG"
 expect_sequence 'CUDA'
 TEST_CUDA_CAPACITY=16384 "$fixture/server"
 grep -q -- '--batch-size 192 --ubatch-size 96' "$TEST_LOG"
+grep -q -- '--cache-ram 128' "$TEST_LOG"
 if grep -q -- '--cache-type-' "$TEST_LOG"; then exit 1; fi
 expect_sequence 'CUDA'
 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
-grep -q -- '--batch-size 2048 --ubatch-size 1024' "$TEST_LOG"
+grep -q -- '--batch-size 2048 --ubatch-size 512' "$TEST_LOG"
 expect_sequence 'VULKAN'
 echo qwen4-35b-a3b > "$fixture/data/model-id"
 "$fixture/server"
-grep '^CUDA ' "$TEST_LOG" | grep -q -- '--spec-type draft-mtp --spec-draft-n-max 2 --batch-size 2048 --ubatch-size 1024'
+grep '^CUDA ' "$TEST_LOG" | grep -q -- '--spec-type draft-mtp --spec-draft-n-max 2 --batch-size 4096 --ubatch-size 1280'
 expect_sequence 'CUDA'
 echo 0x1002 > "$card/device/vendor"
 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo TEST_VULKAN_EXIT=1 "$fixture/server"
-grep '^VULKAN ' "$TEST_LOG" | grep -q -- '--spec-type draft-mtp --spec-draft-n-max 2 --batch-size 1024 --ubatch-size 512'
+grep '^VULKAN ' "$TEST_LOG" | grep -q -- '--spec-type draft-mtp --spec-draft-n-max 4 --batch-size 2048 --ubatch-size 512'
 grep '^CPU ' "$TEST_LOG" | grep -q -- '--batch-size 192 --ubatch-size 96'
+grep '^VULKAN ' "$TEST_LOG" | grep -q -- '--cache-ram 1536'
+grep '^CPU ' "$TEST_LOG" | grep -q -- '--cache-ram 128'
 if grep '^CPU .*--spec-type' "$TEST_LOG"; then exit 1; fi
 expect_sequence 'VULKAN CPU'
+LLAMA_ARG_CACHE_RAM=128 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
+grep -q -- '--batch-size 2048 --ubatch-size 1024' "$TEST_LOG"
+expect_sequence 'VULKAN'
+LLAMA_ARG_UBATCH=768 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
+grep -q -- '--batch-size 2048 --ubatch-size 768' "$TEST_LOG"
+expect_sequence 'VULKAN'
+LLAMA_ARG_CTX_SIZE=526336 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
+grep -q -- '--batch-size 2048 --ubatch-size 1024' "$TEST_LOG"
+grep -q -- '--spec-type draft-mtp --spec-draft-n-max 2' "$TEST_LOG"
+grep -q -- '--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0' "$TEST_LOG"
+expect_sequence 'VULKAN'
+LLAMA_ARG_CTX_SIZE=526336 LLAMA_ARG_SPEC_DRAFT_N_MAX=3 LLAMA_ARG_FLASH_ATTN=off TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
+grep -q -- '--spec-type draft-mtp --spec-draft-n-max 3' "$TEST_LOG"
+if grep -q -- '--cache-type-' "$TEST_LOG"; then exit 1; fi
+expect_sequence 'VULKAN'
 LLAMA_ARG_SPEC_TYPE=none LLAMA_ARG_BATCH=640 TEST_CUDA_LIST=empty TEST_VULKAN_LIST=halo "$fixture/server"
-grep -q -- '--batch-size 640 --ubatch-size 512' "$TEST_LOG"
+grep -q -- '--batch-size 640 --ubatch-size 1024' "$TEST_LOG"
 if grep -q -- '--spec-type' "$TEST_LOG"; then exit 1; fi
 expect_sequence 'VULKAN'
 echo 0x10de > "$card/device/vendor"

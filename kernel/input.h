@@ -21,6 +21,7 @@ enum {
     KEY_E = 18,
     KEY_R = 19,
     KEY_T = 20,
+    KEY_Y = 21,
     KEY_U = 22,
     KEY_I = 23,
     KEY_O = 24,

@@ -96,6 +96,7 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
     share->requested=true;
     share->patches=packet[1]==1;
     share->force=reset_peer && packet[2]==1;
+    if (!share->width) desktop_invalidate();
     return true;
   }
   if (!share->connected) return false;
@@ -121,59 +122,81 @@ static void receive_events(struct ScreenShare *share,bool reset_peer) {
   }
 }
 
-static bool capture_patches(struct ScreenShare *share) {
+struct SharedCapture {
+  const struct ScreenShare *share;
+  struct CaptureImage image;
+  size_t bytes;
+  unsigned patches;
+};
+
+static bool capture_patches(const struct BootPanel *panel,struct SharedCapture *capture) {
+  const struct ScreenShare *share = capture->share;
   size_t bytes = 0;
   for (unsigned i = 0; i < share->damage.count; ++i) {
     const struct Region area = share->damage.areas[i];
+    if (!area.w || !area.h || area.x>=panel->width || area.y>=panel->height ||
+        area.w>panel->width-area.x || area.h>panel->height-area.y) return false;
     bytes += SCREEN_SHARE_PACKET_BYTES+(size_t)area.w*area.h*3;
   }
-  /* 大範圍更新直接擷取整張，避免同時配置完整的補丁及轉色暫存。 */
+  /* 大範圍更新直接擷取整張。局部更新直接寫入送出的 RGB 緩衝區。 */
   if (bytes > (size_t)share->width*share->height*3/2) return false;
   uint8_t *payload = malloc(bytes);
   if (!payload) return false;
   uint8_t *part = payload;
   for (unsigned i = 0; i < share->damage.count; ++i) {
-    struct Region rect;
-    struct CaptureImage image = linux_capture_panel_region(share->damage.areas[i],&rect);
-    if (!image.rgb || rect.x+rect.w > share->width || rect.y+rect.h > share->height) {
-      free(image.rgb);
+    const struct Region area = share->damage.areas[i];
+    const struct Region rect = screenshot_orient_region(area,panel->width,panel->height,panel->rotation);
+    const size_t length = (size_t)rect.w*rect.h*3;
+    if (!screenshot_copy_pixels(panel,area,part+SCREEN_SHARE_PACKET_BYTES,length)) {
       free(payload);
       return false;
     }
-    const size_t length = (size_t)image.width*image.height*3;
     write_word(part,rect.x);
     write_word(part+2,rect.y);
     write_word(part+4,rect.w);
     write_word(part+6,rect.h);
-    memcpy(part+SCREEN_SHARE_PACKET_BYTES,image.rgb,length);
-    free(image.rgb);
     part += SCREEN_SHARE_PACKET_BYTES+length;
   }
-  share->pixels = payload;
-  share->pixel_bytes = bytes;
-  /* D 與完整影格共用尺寸欄位。每塊依序記錄 x、y、寬、高與 RGB 像素。 */
-  share->output[0] = 'D';
-  share->output[1] = (unsigned char)share->damage.count;
+  capture->image = (struct CaptureImage){payload,share->width,share->height};
+  capture->bytes = bytes;
+  capture->patches = share->damage.count;
   return true;
+}
+
+static void capture_shared(const struct BootPanel *panel,void *context) {
+  struct SharedCapture *capture = context;
+  const struct ScreenShare *share = capture->share;
+  /* 若 DMA-BUF 同步結束未成功，回退時可能以 framebuffer 重新呼叫。 */
+  free(capture->image.rgb);
+  capture->image = (struct CaptureImage){0};
+  capture->patches = 0;
+  const struct Region full = {0,0,panel->width,panel->height};
+  const struct Region size = screenshot_orient_region(full,panel->width,panel->height,panel->rotation);
+  if (share->width==size.w && share->height==size.h && !share->force && share->patches &&
+      share->damage.count && capture_patches(panel,capture)) return;
+  capture->image = screenshot_pixels(panel,full);
+  capture->bytes = (size_t)capture->image.width*capture->image.height*3;
 }
 
 static void prepare_frame(struct ScreenShare *share) {
   if (!share->requested || share->replying) return;
-  share->requested=false;
-  share->output[0]='N';
-  share->output[1]=0;
-  const bool changed = share->damage.count != 0;
-  const bool partial = changed && share->patches && !share->force && capture_patches(share);
-  if (!share->width || share->force || (changed && !partial)) {
-    struct CaptureImage image = linux_capture_panel((struct Region){0,0,(unsigned)windows_width(),
-                                                    (unsigned)(windows_height()+LINUX_STATUS_HEIGHT)});
-    if (!image.rgb) { screen_share_close(share); return; }
-    share->width=image.width;
-    share->height=image.height;
-    share->pixels=image.rgb;
-    share->pixel_bytes=(size_t)image.width*image.height*3;
-    share->output[0]='F';
+  unsigned width,height;
+  if (!linux_shared_frame_size(&width,&height)) return;
+  if (!width || !height || width>UINT16_MAX || height>UINT16_MAX) { screen_share_close(share); return; }
+  struct SharedCapture capture = {.share=share};
+  bool update = share->width!=width || share->height!=height || share->force || share->damage.count;
+  if (update) {
+    if (!linux_read_shared_panel(capture_shared,&capture)) { free(capture.image.rgb); return; }
+    if (!capture.image.rgb) { screen_share_close(share); return; }
+    share->width = capture.image.width;
+    share->height = capture.image.height;
+    share->pixels = capture.image.rgb;
+    share->pixel_bytes = capture.bytes;
   }
+  share->requested=false;
+  /* D 與完整影格共用尺寸欄位。每塊依序記錄 x、y、寬、高與 RGB 像素。 */
+  share->output[0] = capture.patches ? 'D' : update ? 'F' : 'N';
+  share->output[1] = (unsigned char)capture.patches;
   share->damage.count=0;
   share->force=false;
   write_word(share->output+2,share->width);

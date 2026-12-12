@@ -5,6 +5,7 @@ RUN apk add --no-cache gcc musl-dev && mkdir /mpv && cd /mpv && \
     tar -xzf mpv-libs-*.apk usr/lib
 WORKDIR /src
 COPY linux/media/engine.c linux/media/protocol.h linux/media/audio-route.h linux/media/video-decode.c linux/media/video-frame.h ./media/
+COPY linux/audio-spatial.h ./
 COPY linux/webview/dma-frame.h ./webview/
 RUN apk add --no-cache ffmpeg-dev libva-dev && \
     cc -std=c11 -O2 -Wall -Wextra -Werror -I/mpv/usr/include media/engine.c \

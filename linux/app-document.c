@@ -17,26 +17,34 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN,
-                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP, MAIL, CALENDAR, WEATHER };
+                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
+                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, WEATHER, SPATIAL,
+                 PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS };
+enum { MAIL_ATTACHMENTS = 4 };
 static struct {
-  char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format;
+  char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format, office_kind, next_kind;
   char *input, *output;
   size_t length, sent, received, capacity;
   int fd;
   pid_t worker, retiring;
   uint64_t deadline;
   uint64_t clipboard_revision;
-  unsigned request;
+  unsigned request, spatial_stop;
   enum Operation operation;
-  bool eof;
+  bool eof, office;
 } doc = {.fd=-1,.format='0'};
 static struct { char *data; size_t size, used; } image_input;
 static char mail_phrase[513];
+static struct {
+  char paths[MAIL_ATTACHMENTS][PATH_MAX];
+  size_t count;
+} mail_files;
 static uint64_t mirror_revision;
 
 static void clear_image_input(void) {
@@ -64,14 +72,21 @@ static void close_fd(void) {
 }
 static void reply(const char *message) {
   if (doc.request) webview_editor_reply(doc.request,message);
+  if (doc.spatial_stop) webview_editor_reply(doc.spatial_stop,"{\"ok\":true}");
   close_fd();
   release_buffers();
   doc.operation = IDLE;
   doc.request = 0;
+  doc.spatial_stop = 0;
 }
 static void forget_file(void) {
   doc.path[0] = doc.name[0] = doc.version[0] = 0;
   doc.format = '0';
+  doc.office_kind = 'd';
+}
+static void clear_mail(void) {
+  explicit_bzero(mail_phrase,sizeof mail_phrase);
+  explicit_bzero(&mail_files,sizeof mail_files);
 }
 void app_document_reset(void) {
   if (doc.worker > 0) {
@@ -82,9 +97,10 @@ void app_document_reset(void) {
   close_fd();
   release_buffers();
   clear_image_input();
-  explicit_bzero(mail_phrase,sizeof mail_phrase);
+  clear_mail();
   doc.operation = IDLE;
   doc.request = 0;
+  doc.spatial_stop = 0;
   forget_file();
 }
 void app_document_mirror_clipboard(void) {
@@ -93,7 +109,7 @@ void app_document_mirror_clipboard(void) {
 static void begin(enum Operation operation) {
   char length[24], format[] = {doc.format,0};
   snprintf(length,sizeof length,"%zu",doc.length);
-  char *args[] = {"agenticos","--files","--ui",NULL,doc.target,NULL,length,NULL};
+  char *args[4+MAIL_ATTACHMENTS] = {"agenticos","--files","--ui",NULL,doc.target,NULL,length,NULL};
   switch (operation) {
   case READ_TEXT: args[3] = "document-read"; break;
   case WRITE_TEXT: args[3] = "document-save"; args[5] = doc.version; break;
@@ -112,15 +128,44 @@ static void begin(enum Operation operation) {
     args[3] = length;
     args[4] = NULL;
     break;
-  case CALENDAR: case WEATHER: case MAIL:
+  case CALENDAR: case WEATHER: case MAIL: case MAIL_SEND: case MAIL_SAVE:
     args[1] = operation == CALENDAR ? "--calendar-ui" : operation == WEATHER ? "--weather-ui" : "--mail-ui";
     args[2] = NULL;
+    if (operation == MAIL_SAVE) {
+      args[2] = "--save-attachment";
+      args[3] = doc.target;
+      args[4] = NULL;
+    } else if (operation == MAIL_SEND && mail_files.count) {
+      args[2] = "--attach";
+      for (size_t i=0; i<mail_files.count; ++i) args[3+i] = mail_files.paths[i];
+      args[3+mail_files.count] = NULL;
+    }
+    break;
+  case SPATIAL:
+    args[1] = "--audio-spatial";
+    args[2] = "--ui";
+    args[3] = NULL;
+    break;
+  case SHEET_OPEN: case SHEET_NEW: case SHEET_PAGE: case SHEET_PDF: case SHEET_SAVE: case SHEET_UPDATE:
+    args[1] = doc.office ? "--office-ui" : "--spreadsheet-ui";
+    args[2] = operation == SHEET_PDF ? "pdf" : operation == SHEET_SAVE ? "save" : operation == SHEET_UPDATE ? "update" : "read";
+    char kind = operation == SHEET_NEW ? doc.next_kind : doc.office_kind;
+    char *empty = !doc.office ? "-" : kind == 'p' ? "pptx" : "docx";
+    args[3] = operation == SHEET_OPEN ? doc.target : operation == SHEET_NEW || !*doc.path ? empty : doc.path;
+    args[4] = operation == SHEET_SAVE || operation == SHEET_PDF ? doc.target : "--stdin";
+    args[5] = operation == SHEET_SAVE || operation == SHEET_PDF ? "--stdin" : NULL;
+    args[6] = NULL;
+    break;
+  case OFFICE_STATUS:
+    args[1] = "--office-ui";
+    args[2] = "status";
+    args[3] = NULL;
     break;
   default: return;
   }
   doc.operation = operation;
   doc.eof = false;
-  if (operation == MAIL || operation==WEATHER || operation==CALENDAR) doc.deadline = hal.millis()+45000;
+  if (operation >= MAIL) doc.deadline = hal.millis()+45000;
   const char *failure = operation == EXPORT_BITMAP ? "OK" : "E\tio";
   doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&doc.fd,false);
   if (doc.worker <= 0) reply(failure);
@@ -140,7 +185,10 @@ static void chosen(const char *path,void *unused) {
   strcpy(doc.target,path);
   enum Operation operation = doc.operation == PICK_OPEN ? READ_TEXT :
                              doc.operation == PICK_IMAGE ? READ_IMAGE :
-                             doc.operation == PICK_IMAGE_SAVE ? SAVE_IMAGE : COPY_TEXT;
+                             doc.operation == PICK_IMAGE_SAVE ? SAVE_IMAGE :
+                             doc.operation == PICK_SHEET ? SHEET_OPEN :
+                             doc.operation == PICK_SHEET_PDF ? SHEET_PDF :
+                             doc.operation == PICK_SHEET_COPY ? SHEET_SAVE : COPY_TEXT;
   begin(operation);
 }
 void app_document_open_path(unsigned id,const char *path,bool image) {
@@ -212,8 +260,7 @@ void app_document_request(unsigned id,const char *request) {
   } else if (!strncmp(request,"markdown\n",9)) {
     if (take_input(request+9)) begin(MARKDOWN);
   } else if (!strncmp(request,"clip\n",5) && request[5] && strlen(request+5) < CLIPBOARD_CAPACITY) {
-    clipboard_copy(request+5);
-    reply("OK");
+    reply(clipboard_copy(request+5) ? "OK" : "E\tclipboard");
   } else if (!strcmp(request,"paste")) {
     char text[CLIPBOARD_CAPACITY+2] = "P\n";
     if (clipboard_paste(text+2)) reply(text);
@@ -221,6 +268,103 @@ void app_document_request(unsigned id,const char *request) {
     explicit_bzero(text,sizeof text);
   } else reply("E\tinvalid");
 }
+
+static void table_request(unsigned id,const char *request,bool office) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  if (!strcmp(request,"paste") || !strncmp(request,"clip\n",5)) {
+    app_document_request(id,request);
+    return;
+  }
+  doc.request = id;
+  doc.office = office;
+  bool pdf = !strncmp(request,"pdf\n",4);
+  const char *open_extensions = !strcmp(request,"open") ? (office ? "docx,pptx" : "xlsx") :
+      office && (!strcmp(request,"open-docx") || !strcmp(request,"open-pptx")) ? request+5 : NULL;
+  enum ClipboardFormat format = office ? CLIP_OFFICE : CLIP_GRID;
+  if (!strncmp(request,office ? "rich-store\n" : "grid-store\n",11)) {
+    reply(clipboard_copy_formatted(format,request+11) ? "OK" : "E\tclipboard");
+  } else if (!strcmp(request,office ? "rich-read" : "grid-read")) {
+    char result[CLIPBOARD_CAPACITY+2] = "P\n";
+    uint64_t revision;
+    if (clipboard_paste_versioned(result+2,&revision)) {
+      const char *formatted = clipboard_formatted(format,revision);
+      reply(formatted ? formatted : result);
+    } else reply("C");
+    explicit_bzero(result,sizeof result);
+  } else if (!office && !strncmp(request,"grid-copy\n",10)) {
+    const char *value = request+10;
+    if (!*value || strlen(value) >= CLIPBOARD_CAPACITY || !clipboard_copy(value)) {
+      reply("E\tclipboard");
+      return;
+    }
+    char result[32];
+    snprintf(result,sizeof result,"OK\n%llu",(unsigned long long)clipboard_files.revision);
+    reply(result);
+  } else if (!office && !strcmp(request,"grid-paste")) {
+    char result[CLIPBOARD_CAPACITY+32];
+    uint64_t revision;
+    if (clipboard_paste_versioned(result+32,&revision)) {
+      char prefix[32];
+      size_t length = (size_t)snprintf(prefix,sizeof prefix,"P%llu\n",(unsigned long long)revision);
+      memcpy(result+32-length,prefix,length);
+      reply(result+32-length);
+    } else reply("C");
+    explicit_bzero(result,sizeof result);
+  } else if (office && !strcmp(request,"status")) {
+    begin(OFFICE_STATUS);
+  } else if ((!office && !strcmp(request,"new")) ||
+             (office && (!strcmp(request,"new-docx") || !strcmp(request,"new-pptx")))) {
+    doc.next_kind = office ? request[4] : 'd';
+    begin(SHEET_NEW);
+  } else if (open_extensions || pdf || !strncmp(request,"save\n",5)) {
+    char directory[PATH_MAX];
+    snprintf(directory,sizeof directory,"%s",*doc.path ? doc.path : ".");
+    char *slash = strrchr(directory,'/');
+    if (slash) slash[slash == directory ? 1 : 0] = 0;
+    if (open_extensions) {
+      doc.operation = PICK_SHEET;
+      file_picker_open(WIN_CONTENT,directory,open_extensions,chosen,NULL);
+    } else if (take_input(request+(pdf ? 4 : 5))) {
+      char suggestion[256];
+      const char *name = *doc.path ? strrchr(doc.path,'/')+1 : tr(T_text_untitled);
+      const char *dot = strrchr(name,'.');
+      size_t end = dot ? (size_t)(dot-name) : strlen(name);
+      if (end > 200) end = 200;
+      while (end && ((unsigned char)name[end] & 0xc0) == 0x80) --end;
+      const char *extension = pdf ? "pdf" : !office ? "xlsx" : doc.office_kind == 'p' ? "pptx" : "docx";
+      snprintf(suggestion,sizeof suggestion,"%.*s%s.%s",(int)end,name,*doc.path && !pdf ? " (copy)" : "",extension);
+      doc.operation = pdf ? PICK_SHEET_PDF : PICK_SHEET_COPY;
+      file_picker_save(WIN_CONTENT,directory,suggestion,T_picker_save_document,chosen,NULL);
+    }
+  } else if (!strncmp(request,"update\n",7) && *doc.path) {
+    if (take_input(request+7)) begin(SHEET_UPDATE);
+  } else if (!strncmp(request,"page\n",5)) {
+    if (take_input(request+5)) begin(SHEET_PAGE);
+  } else reply("E\tinvalid");
+}
+void app_document_spreadsheet_request(unsigned id,const char *request) {
+  if (!strncmp(request,"sheet-",6)) table_request(id,request+6,false);
+  else if (!strcmp(request,"paste") || !strncmp(request,"clip\n",5)) table_request(id,request,false);
+  else webview_editor_reply(id,"E\tinvalid");
+}
+void app_document_office_request(unsigned id,const char *request) {
+  table_request(id,request,true);
+}
+static void open_table_path(unsigned id,const char *path,bool office) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  doc.request = id;
+  doc.office = office;
+  doc.operation = PICK_SHEET;
+  chosen(path,NULL);
+}
+void app_document_spreadsheet_open_path(unsigned id,const char *path) { open_table_path(id,path,false); }
+void app_document_office_open_path(unsigned id,const char *path) { open_table_path(id,path,true); }
 
 void app_document_image_request(unsigned id,const char *request) {
   if (app_document_busy() || screen_guard_active() || power_waiting()) {
@@ -309,17 +453,97 @@ void app_document_daily_request(unsigned id,const char *request,bool weather) {
   doc.request=id;
   if (take_input(request)) begin(weather ? WEATHER : CALENDAR);
 }
+
+void app_document_spatial_request(unsigned id,const char *request) {
+  if (!strcmp(request,"stop")) {
+    if (doc.operation == SPATIAL && doc.worker > 0) {
+      if (doc.spatial_stop) {
+        webview_editor_reply(id,"E\tunavailable");
+        return;
+      }
+      doc.spatial_stop = id;
+      kill(doc.worker,SIGTERM);
+      close_fd();
+      return;
+    }
+    webview_editor_reply(id,"{\"ok\":true}");
+    return;
+  }
+  if (app_document_busy() || doc.retiring > 0 || screen_guard_active() ||
+      power_waiting() || strlen(request)>512) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  doc.request = id;
+  if (take_input(request)) begin(SPATIAL);
+}
+static void mail_attachments_chosen(const char *directory,const char *const *names,size_t count,void *unused) {
+  (void)unused;
+  if (doc.operation != PICK_MAIL_ATTACH) return;
+  if (!*mail_phrase || screen_guard_active() || power_waiting() || directory[0] != '/' ||
+      !count || count > MAIL_ATTACHMENTS) {
+    reply("E\tunavailable");
+    return;
+  }
+  static const char hex[] = "0123456789abcdef";
+  char response[3+MAIL_ATTACHMENTS*(2*NAME_MAX+1)] = "A\t", *out = response + 2;
+  for (size_t i=0; i<count; ++i) {
+    const char *name = names[i];
+    size_t size = strnlen(name,NAME_MAX+1);
+    if (!size || size > NAME_MAX || strchr(name,'/') || !strcmp(name,".") || !strcmp(name,"..") ||
+        strlen(directory) + size + 1 >= PATH_MAX) {
+      reply("E\tattachment_input");
+      return;
+    }
+    for (size_t j=0; j<size; ++j) {
+      unsigned char byte = name[j];
+      *out++ = hex[byte >> 4];
+      *out++ = hex[byte & 15];
+    }
+    *out++ = '\n';
+  }
+  *out = 0;
+  explicit_bzero(&mail_files,sizeof mail_files);
+  for (size_t i=0; i<count; ++i)
+    snprintf(mail_files.paths[i],PATH_MAX,"%s/%s",directory,names[i]);
+  mail_files.count = count;
+  reply(response);
+}
+static void mail_save_chosen(const char *path,void *unused) {
+  (void)unused;
+  if (doc.operation != PICK_MAIL_SAVE) return;
+  if (!*mail_phrase || screen_guard_active() || power_waiting() || path[0] != '/' ||
+      strnlen(path,sizeof doc.target) >= sizeof doc.target) {
+    reply("E\tunavailable");
+    return;
+  }
+  strcpy(doc.target,path);
+  begin(MAIL_SAVE);
+}
 void app_document_mail_request(unsigned id,const char *request) {
   if (app_document_busy() || screen_guard_active() || power_waiting()) {
     webview_editor_reply(id,"E\tunavailable");
     return;
   }
   if (!strcmp(request,"mail-lock")) {
-    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    clear_mail();
     webview_editor_reply(id,"{\"ok\":true}");
     return;
   }
+  if (*mail_phrase && !strcmp(request,"mail-forget")) {
+    explicit_bzero(&mail_files,sizeof mail_files);
+    webview_editor_reply(id,"{\"ok\":true,\"value\":true}");
+    return;
+  }
+  if (*mail_phrase && !strcmp(request,"mail-attach")) {
+    doc.request = id;
+    doc.operation = PICK_MAIL_ATTACH;
+    file_picker_open_many(WIN_CONTENT,".","*",MAIL_ATTACHMENTS,mail_attachments_chosen,NULL);
+    return;
+  }
   const char *command;
+  char suggestion[NAME_MAX+1] = "";
+  enum Operation operation = MAIL;
   if (!strncmp(request,"mail-unlock\n",12)) {
     const char *phrase = request+12;
     size_t length = strlen(phrase);
@@ -327,10 +551,27 @@ void app_document_mail_request(unsigned id,const char *request) {
       webview_editor_reply(id,"E\tlocked");
       return;
     }
-    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    clear_mail();
     memcpy(mail_phrase,phrase,length);
     command = "{\"op\":\"unlock\"}";
   } else if (*mail_phrase && !strncmp(request,"mail\n",5)) command = request+5;
+  else if (*mail_phrase && !strncmp(request,"mail-send\n",10)) {
+    operation = MAIL_SEND;
+    command = request+10;
+  } else if (*mail_phrase && !strncmp(request,"mail-save\n",10)) {
+    const char *name = request+10, *separator = strchr(name,'\n');
+    if (!separator || separator == name || separator-name >= (ptrdiff_t)sizeof suggestion) {
+      webview_editor_reply(id,"E\tinvalid");
+      return;
+    }
+    memcpy(suggestion,name,(size_t)(separator-name));
+    if (suggestion[0] == '.' || strpbrk(suggestion,"/\\\r\t")) {
+      webview_editor_reply(id,"E\tinvalid");
+      return;
+    }
+    operation = PICK_MAIL_SAVE;
+    command = separator+1;
+  }
   else {
     webview_editor_reply(id,"E\tlocked");
     return;
@@ -343,17 +584,46 @@ void app_document_mail_request(unsigned id,const char *request) {
     return;
   }
   doc.length = (size_t)length;
-  begin(MAIL);
+  if (operation == PICK_MAIL_SAVE) {
+    doc.operation = operation;
+    file_picker_save(WIN_CONTENT,".",suggestion,T_picker_save_attachment,mail_save_chosen,NULL);
+  } else begin(operation);
 }
 static bool valid_version(const char *value) {
   return value && *value && strlen(value) < sizeof doc.version &&
          value[strspn(value,"0123456789abcdef:")] == 0;
 }
 static void result(void) {
+  if (doc.operation == SHEET_PDF) {
+    if (strncmp(doc.output,"{\"error\":",9) && strstr(doc.output,"\"exported\":true")) files_text_created(doc.target);
+    reply(doc.output);
+    return;
+  }
+  if (doc.operation == SHEET_UPDATE) {
+    if (strncmp(doc.output,"{\"error\":",9) && strstr(doc.output,"\"saved\":true")) files_text_saved(doc.path);
+    reply(doc.output);
+    return;
+  }
+  if (doc.operation == SHEET_OPEN || doc.operation == SHEET_NEW || doc.operation == SHEET_SAVE) {
+    if (strncmp(doc.output,"{\"error\":",9) == 0) { reply(doc.output); return; }
+    if (doc.operation == SHEET_NEW) {
+      forget_file();
+      doc.office_kind = doc.next_kind;
+    } else {
+      strcpy(doc.path,doc.target);
+      const char *ext = strrchr(doc.path,'.');
+      if (doc.office) doc.office_kind = ext && !strcasecmp(ext,".pptx") ? 'p' : 'd';
+    }
+    if (doc.operation == SHEET_SAVE) files_text_created(doc.path);
+    reply(doc.output);
+    return;
+  }
   if (doc.operation == READ_IMAGE || doc.operation == SAVE_IMAGE ||
-      doc.operation == IMPORT_BITMAP || doc.operation == MAIL || doc.operation == CALENDAR || doc.operation == WEATHER) {
-    if (doc.operation == MAIL && strstr(doc.output,"\"code\":\"locked\""))
-      explicit_bzero(mail_phrase,sizeof mail_phrase);
+      doc.operation == IMPORT_BITMAP || doc.operation >= MAIL) {
+    if (doc.operation >= MAIL && doc.operation <= MAIL_SAVE && strstr(doc.output,"\"code\":\"locked\""))
+      clear_mail();
+    if (doc.operation == MAIL_SEND && strstr(doc.output,"\"sent\":true"))
+      explicit_bzero(&mail_files,sizeof mail_files);
     reply(doc.output);
     return;
   }
@@ -420,7 +690,7 @@ void app_document_poll(void) {
   bool guarded = screen_guard_active() || power_waiting();
   if (guarded) {
     mirror_revision = 0;
-    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    clear_mail();
     clear_image_input();
   }
   if (doc.retiring > 0) {
@@ -428,7 +698,9 @@ void app_document_poll(void) {
     if (waited > 0 || (waited < 0 && errno == ECHILD)) doc.retiring = 0;
   }
   if ((doc.operation == PICK_OPEN || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
-       doc.operation == PICK_IMAGE_SAVE) && !file_picker_belongs_to(WIN_CONTENT)) {
+       doc.operation == PICK_IMAGE_SAVE || doc.operation == PICK_MAIL_ATTACH ||
+       doc.operation == PICK_MAIL_SAVE || doc.operation == PICK_SHEET ||
+       doc.operation == PICK_SHEET_COPY || doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(WIN_CONTENT)) {
     reply("C");
     return;
   }
@@ -446,14 +718,16 @@ void app_document_poll(void) {
     mirror_revision = 0;
   }
   if (doc.worker <= 0) return;
-  if (((doc.operation == WEATHER || doc.operation == CALENDAR) && (guarded || hal.millis() >= doc.deadline)) ||
-      (doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) ||
+  if (((doc.operation == WEATHER || doc.operation == CALENDAR || doc.operation == SPATIAL) &&
+       (guarded || hal.millis() >= doc.deadline)) ||
+      (doc.operation >= SHEET_OPEN && (guarded || hal.millis() >= doc.deadline)) ||
+      (doc.operation >= MAIL && doc.operation <= MAIL_SAVE && (!*mail_phrase || hal.millis() >= doc.deadline)) ||
       (guarded && (doc.operation == READ_IMAGE || doc.operation == IMPORT_BITMAP ||
                    doc.operation == EXPORT_BITMAP))) {
     kill(doc.worker,SIGTERM);
     doc.retiring = doc.worker;
     doc.worker = 0;
-    reply("E\tunavailable");
+    reply(doc.operation == MAIL_SEND && !guarded ? "E\tdelivery_unknown" : "E\tunavailable");
     return;
   }
   if (doc.fd >= 0 && doc.sent < doc.length) {

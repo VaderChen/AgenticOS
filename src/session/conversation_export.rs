@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, BufReader, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -71,7 +71,7 @@ pub(super) struct Snapshot {
     pub(super) threads: Vec<Thread>,
 }
 
-pub(super) fn snapshot(directory: &Path) -> Result<Snapshot> {
+pub(super) fn open_snapshot(directory: &Path) -> Result<File> {
     // 服務以原子更名提交對話，直接讀取目前檔案可與正在執行的服務並用。
     let file = OpenOptions::new()
         .read(true)
@@ -79,23 +79,31 @@ pub(super) fn snapshot(directory: &Path) -> Result<Snapshot> {
         .open(directory.join("desktop.json"))
         .context("無法開啟對話存檔")?;
     ensure!(file.metadata()?.is_file(), "對話存檔須為一般檔案");
-    Ok(serde_json::from_reader(BufReader::new(file))?)
+    Ok(file)
+}
+
+pub(super) fn snapshot(directory: &Path) -> Result<Snapshot> {
+    Ok(serde_json::from_reader(BufReader::new(open_snapshot(directory)?))?)
 }
 
 pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     use crate::agent::{DIALOGUE_WINDOW_BYTES, LOCAL_DIALOGUE_WINDOW_BYTES, conversation_context};
 
-    const USAGE: &str = "用法  agenticos --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]";
+    const USAGE: &str = "用法  agenticos --conversation-context [--thread 對話識別碼] [--summary] [--json] [--local] [--stdin-draft] [--data-dir 目錄]";
     let mut json = false;
     let mut local = false;
     let mut draft_input = false;
     let mut directory = None;
+    let mut thread_id = None;
+    let mut show_summary = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" if !json => json = true,
             "--local" if !local => local = true,
             "--stdin-draft" if !draft_input => draft_input = true,
             "--data-dir" if directory.is_none() => directory = Some(PathBuf::from(args.next().context(USAGE)?)),
+            "--thread" if thread_id.is_none() => thread_id = Some(args.next().context(USAGE)?),
+            "--summary" if !show_summary => show_summary = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -108,7 +116,8 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         None => default_data_directory()?,
     };
     let data = snapshot(&directory)?;
-    let thread = data.threads.iter().find(|thread| thread.id == data.current).context("找不到目前對話")?;
+    let id = thread_id.as_deref().unwrap_or(&data.current);
+    let thread = data.threads.iter().find(|thread| thread.id == id).context("找不到指定對話")?;
     let mut draft = String::new();
     if draft_input {
         io::stdin().lock().take(16 * 1024 + 1).read_to_string(&mut draft)?;
@@ -116,7 +125,8 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     let budget = if local { LOCAL_DIALOGUE_WINDOW_BYTES } else { DIALOGUE_WINDOW_BYTES };
     let memory = crate::store::load_global_memory_prompt(&directory)?;
-    let context = conversation_context(&thread.messages, &draft, budget, memory.as_ref())?;
+    let context = conversation_context(&thread.messages, &draft, budget, memory.as_ref(), thread.checkpoint())?;
+    let summary = show_summary.then(|| thread.checkpoint().map(|point| point.summary.as_str())).flatten();
     let mut out = io::stdout().lock();
     if json {
         #[derive(Serialize)]
@@ -127,15 +137,21 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             conversation_usage: Option<crate::prompt_usage::ReplyUsage>,
             #[serde(skip_serializing_if = "Option::is_none")]
             local_inference: Option<serde_json::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            summary: Option<&'a str>,
         }
         let last_reply_usage = thread.last_reply_usage.as_ref();
         serde_json::to_writer(&mut out, &Report {
-            context, last_reply_usage, conversation_usage: thread.conversation_usage(),
+            context, last_reply_usage, conversation_usage: thread.conversation_usage(), summary,
             local_inference: last_reply_usage.and_then(|usage| usage.inference.as_ref()).map(|sample| sample.report()),
         })?;
         writeln!(out)?;
     } else {
         writeln!(out, "歷史訊息  {} / {}", context.retained_history_messages, context.history_messages)?;
+        if let Some(through) = context.compacted_through {
+            writeln!(out, "已摘要至原始訊息第 {through} 則")?;
+            if let Some(summary) = summary { writeln!(out, "{summary}")?; }
+        }
         if context.recalled_history_messages > 0 {
             writeln!(out, "另附原文片段  {} 則（{}）",
                 context.recalled_history_messages, context.recalled_read_cursors.join("、"))?;

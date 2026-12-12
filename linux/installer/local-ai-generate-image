@@ -1,0 +1,34 @@
+#!/bin/sh
+# 從標準輸入讀取提示，將完整 PNG 寫到標準輸出。
+set -eu
+set -o pipefail
+umask 077
+if [ "$#" -gt 3 ] || [ "${1:-}" = --help ]; then
+    echo '用法  printf "%s" "圖片描述" | sudo agenticos-generate-image [寬x高] [種子] > 輸出.png' >&2
+    echo '同一提示可指定第三個參數 2 至 4，將多張 PNG 寫入 tar。例如 512x512 42 2 > 輸出.tar。' >&2
+    [ "${1:-}" = --help ] && exit 0
+    exit 2
+fi
+key=${AGENTICOS_IMAGE_KEY_FILE:-/var/lib/agenticos-local-ai/api-key}
+[ -r "$key" ] || { echo '請指定可讀的本地 API 金鑰檔，或以 sudo 執行。' >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+size=${1:-1024x1024}
+seed=${2:-}
+count=${3:-1}
+case "$count" in 1|2|3|4) ;; *) echo '一次可產生 1 至 4 張。' >&2; exit 2 ;; esac
+case "$seed" in *[!0-9]*) echo '種子必須是非負整數。' >&2; exit 2 ;; esac
+jq -Rs --arg size "$size" --arg seed "$seed" --argjson count "$count" \
+    '{model:"qwen-image-2.1-turbo",prompt:.,size:$size,n:$count,response_format:"b64_json"} +
+     (if $seed=="" then {} else {seed:($seed|tonumber)} end)' > "$work/request"
+{ printf 'Authorization: Bearer '; cat "$key"; printf '\n'; } |
+    curl -qfsS --noproxy '*' --header @- --header 'Content-Type: application/json' --data-binary "@$work/request" \
+        --max-time 3600 http://127.0.0.1:17865/v1/images/generations -o "$work/response"
+mkdir "$work/images"
+jq -e --argjson n "$count" '(.data | type=="array" and length==$n)' "$work/response" >/dev/null
+for n in $(seq 1 "$count"); do
+    image=$work/images/image-$n.png
+    jq -er --argjson i "$n" '.data[$i-1].b64_json | select(type=="string" and length>0)' "$work/response" | base64 -d > "$image"
+    [ "$(od -An -tx1 -N 8 "$image" | tr -d ' \n')" = 89504e470d0a1a0a ]
+done
+if [ "$count" = 1 ]; then cat "$image"; else (cd "$work/images" && tar -cf - ./*.png); fi

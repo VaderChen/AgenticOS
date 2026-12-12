@@ -3,15 +3,29 @@
 #include "graphics/damage.h"
 
 struct CaptureImage { uint8_t *rgb; unsigned width, height; };
+static inline struct Region screenshot_orient_region(struct Region area,unsigned width,unsigned height,unsigned rotation) {
+  switch (rotation) {
+  case 90: return (struct Region){area.y,width-area.x-area.w,area.h,area.w};
+  case 180: return (struct Region){width-area.x-area.w,height-area.y-area.h,area.w,area.h};
+  case 270: return (struct Region){height-area.y-area.h,area.x,area.h,area.w};
+  default: return area;
+  }
+}
 struct CaptureImage screenshot_pixels(const struct BootPanel *, struct Region);
+bool screenshot_copy_pixels(const struct BootPanel *,struct Region,uint8_t *rgb,size_t bytes);
 struct CaptureImage screenshot_record_pixels(const struct BootPanel *, struct Region);
 struct CaptureImage linux_capture_panel(struct Region);
 struct CaptureImage linux_capture_recording(struct Region);
+void linux_recording_prepare(void);
+bool linux_recording_frame_ready(void);
 struct CaptureImage linux_capture_panel_region(struct Region physical, struct Region *oriented);
+bool linux_shared_frame_size(unsigned *width,unsigned *height);
+bool linux_read_shared_panel(void (*read_panel)(const struct BootPanel *,void *),void *context);
 
 bool screenshot_selecting(void);
 bool screenshot_pending(void);
 bool screenshot_recording_active(void);
+bool screenshot_recording_capturing(void);
 void screenshot_cancel(void);
 void screenshot_draw_overlay(int width);
 struct ControlRect;

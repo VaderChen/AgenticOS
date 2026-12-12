@@ -28,6 +28,7 @@ struct DmaFrame;
 struct VideoFrame;
 struct VideoMemory;
 bool graphics_supports_dma(void);
+bool graphics_supports_dma_panel(void);
 bool graphics_supports_video(void);
 bool graphics_supports_video_effects(void);
 bool graphics_supports_wallpaper_upload(void);
@@ -53,6 +54,7 @@ const uint32_t *graphics_theme_wallpaper(unsigned w,unsigned h,unsigned style,un
                                          unsigned horizon,unsigned light);
 const uint32_t *graphics_theme_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
                                         unsigned tint,uint8_t opacity);
+/* 呼叫端在下次提交或釋放轉移記憶體前讀取傳回的像素。 */
 const uint32_t *graphics_theme_glass(const uint32_t *samples,unsigned cols,unsigned rows,
                                     struct Region area,unsigned tint,uint8_t opacity,bool refract);
 const uint32_t *graphics_theme_shadow(unsigned radius);
@@ -73,11 +75,17 @@ const uint32_t *graphics_scale_panel(const void *source, size_t stride, unsigned
 typedef unsigned (*GraphicsEdgeWriter)(const struct FrameSpec *, struct GraphicsEdgePatch *, unsigned);
 bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uint32_t *source,
                            const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges);
+struct Region;
+bool graphics_scanout_batch(unsigned slot,const struct FrameSpec *,const struct Region *areas,unsigned count,
+                            const uint32_t *source,const uint32_t *layer,const struct LayerRow *,GraphicsEdgeWriter);
+bool graphics_scanout_patches(unsigned slot,const struct FrameSpec *,const struct Region *areas,unsigned count,
+                              const uint32_t *source,const uint32_t *layer,const struct LayerRow *,GraphicsEdgeWriter,
+                              bool reuse_previous);
 const uint32_t *graphics_frame_dma(const struct FrameSpec *,const uint32_t *,GraphicsEdgeWriter,bool *);
+bool graphics_frame_dma_panel(const struct FrameSpec *,const uint32_t *);
 const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
                                      const uint32_t *layer, const struct LayerRow *,
                                      GraphicsEdgeWriter, bool *applied);
-struct Region;
 /* 傳回本批完成的區域數，將這些區域移到陣列開頭。回傳零時保留原順序。
    呼叫端必須在下次繪圖提交前使用 pixels 中的像素。
    edges 可為 NULL。applied 記錄完成區域是否已合成反鋸齒輪廓。 */

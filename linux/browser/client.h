@@ -1,6 +1,10 @@
 #pragma once
 #include <stdbool.h>
+enum { APP_STREAMING_FRAME = 0x2e };
+#define NETFLIX_APP_ID "media.netflix"
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
+bool browser_streaming(void);
+unsigned char browser_open_streaming(void);
 void browser_press(int x,int y,int w,int h);
 bool browser_key(unsigned key,bool down);
 void browser_release_sticky_modifier(unsigned key);

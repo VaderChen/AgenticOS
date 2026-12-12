@@ -1,6 +1,7 @@
 /* 在記憶體面板執行桌面的提交入口，以測試替身隔離設備。 */
 #undef NDEBUG
 #define _GNU_SOURCE
+#include <inttypes.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 #define pthread_cond_wait test_cond_wait
 #define pthread_cond_signal test_cond_signal
 #define sched_getaffinity test_affinity
+#define screenshot_recording_capturing mock_recording_capturing
 #define main linux_desktop_main
 #include "../linux/platform.c"
 #undef main
@@ -28,6 +30,7 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 #undef pthread_cond_wait
 #undef pthread_cond_signal
 #undef sched_getaffinity
+#undef screenshot_recording_capturing
 #include <assert.h>
 
 enum { W = 960, H = 600 };
@@ -62,10 +65,17 @@ static int available_cpus = 2;
 static unsigned copies_submitted;
 static struct DamageRegions shared_damage;
 static bool sharing;
-static bool scanout_enabled;
-static unsigned scanout_flips,scanout_releases;
+static bool scanout_enabled, scanout_batch_enabled;
+static bool scanout_patches_enabled, scanout_patches_lost, scanout_patches_reused;
+static bool scanout_readable, scanout_sync_fails;
+static bool recording_capturing;
+bool mock_recording_capturing(void) { return recording_capturing; }
+static unsigned scanout_reads;
+static unsigned scanout_flips,scanout_releases,scanout_waits;
+static unsigned cursor_requests;
+static struct DesktopCursor cursor_for_output;
 static struct DamageRegions scanout_tiles;
-static struct DisplayKms { bool open; } scanout;
+static struct DisplayKms { uint64_t deadline; unsigned next_slot; bool open,pending,cursor; } scanout;
 
 void display_gpu_output(int fd,char pci[DISPLAY_GPU_PCI_SIZE]) {
   (void)fd;
@@ -78,22 +88,68 @@ void display_gpu_primary_node(const char *pci,char path[DISPLAY_GPU_RENDER_PATH]
 struct DisplayKms *display_kms_open(const char *card,unsigned width,unsigned height) {
   assert(scanout_enabled && !scanout.open && !strcmp(card,"/dev/dri/card0"));
   assert(width == var.xres && height == var.yres);
-  scanout.open = true;
+  scanout = (struct DisplayKms){.open=true};
   return &scanout;
 }
 bool display_kms_buffer(struct DisplayKms *output,unsigned slot,int fd,const struct GraphicsScanout *image) {
   assert(output == &scanout && scanout.open && slot < GFX_SCANOUT_SLOTS && fd >= 0);
   return image->format == GFX_SCANOUT_XRGB && image->pitch == var.xres*4;
 }
-bool display_kms_flip(struct DisplayKms *output,unsigned slot,struct KmsVblank *event) {
-  assert(output == &scanout && scanout.open && slot == scanout_flips%GFX_SCANOUT_SLOTS);
+bool display_kms_queue(struct DisplayKms *output,unsigned slot) {
+  assert(output == &scanout && scanout.open && !scanout.pending && slot == scanout.next_slot);
   ++scanout_flips;
-  *event = (struct KmsVblank){(uint64_t)scanout_flips*16666667,scanout_flips};
+  scanout.pending = true;
+  scanout.deadline = now()+150;
   return true;
+}
+int display_kms_pending_fd(const struct DisplayKms *output) {
+  return output && output->pending ? 42 : -1;
+}
+unsigned display_kms_wait_ms(const struct DisplayKms *output,uint64_t current,unsigned wait_ms) {
+  if (display_kms_pending_fd(output) < 0) return wait_ms;
+  uint64_t left = current < output->deadline ? output->deadline-current : 0;
+  return left < wait_ms ? (unsigned)left : wait_ms;
+}
+enum KmsFlipStatus display_kms_process(struct DisplayKms *output,short events,uint64_t current,struct KmsVblank *event) {
+  assert(output == &scanout && scanout.open && scanout.pending);
+  if (!(events & POLLIN)) return current < scanout.deadline ? KMS_FLIP_WAITING : KMS_FLIP_ERROR;
+  scanout.pending = false;
+  scanout.next_slot = (scanout.next_slot+1)%GFX_SCANOUT_SLOTS;
+  *event = (struct KmsVblank){(uint64_t)scanout_flips*16666667,scanout_flips};
+  return KMS_FLIP_DONE;
+}
+bool display_kms_finish(struct DisplayKms *output,struct KmsVblank *event) {
+  ++scanout_waits;
+  return display_kms_process(output,POLLIN,now(),event) == KMS_FLIP_DONE;
+}
+bool display_kms_read(struct DisplayKms *output,unsigned rotation,
+                      void (*read_panel)(const struct BootPanel *,void *),void *context) {
+  assert(output == &scanout && scanout.open && !scanout.pending);
+  ++scanout_reads;
+  if (!scanout_readable) return false;
+  struct BootPanel target = {(uint8_t *)result,(size_t)var.xres*4,var.xres,var.yres,4,rotation,
+    {16,8},{8,8},{0,8},{0,0},NULL};
+  read_panel(&target,context);
+  return !scanout_sync_fails;
+}
+bool display_kms_cursor_visible(const struct DisplayKms *output) {
+  return output && output->cursor;
+}
+enum CursorOutput display_kms_cursor(struct DisplayKms *output,const struct DesktopCursor *cursor,bool defer) {
+  assert(output == &scanout && scanout.open && !scanout.pending);
+  if (!cursor) {
+    output->cursor = false;
+    return CURSOR_SOFTWARE;
+  }
+  cursor_for_output = *cursor;
+  ++cursor_requests;
+  if (defer && !output->cursor) return CURSOR_PREPARED;
+  output->cursor = true;
+  return CURSOR_HARDWARE;
 }
 void display_kms_close(struct DisplayKms *output) {
   assert(output == &scanout && scanout.open);
-  scanout.open = false;
+  scanout = (struct DisplayKms){0};
 }
 bool graphics_supports_scanout(void) { return scanout_enabled; }
 int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *image) {
@@ -108,11 +164,33 @@ void graphics_scanout_release(void) {
 bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *f,const uint32_t *input,
                            const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
   (void)layer; (void)rows; (void)edges;
-  assert(input == source && slot == scanout_flips%GFX_SCANOUT_SLOTS);
+  assert(input == source && scanout.open && !scanout.pending && slot == scanout.next_slot);
   graphics_add_region(&scanout_tiles,(struct Region){f->x,f->y,f->w,f->h});
   ++mock_transfer.requests;
   mock_transfer.input_bytes += (uint64_t)f->w*f->h*4;
   return true;
+}
+bool graphics_scanout_batch(unsigned slot,const struct FrameSpec *f,const struct Region *areas,unsigned count,
+                            const uint32_t *input,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
+  if (!scanout_batch_enabled || count < 2) return false;
+  assert(input == source && scanout.open && !scanout.pending && slot == scanout.next_slot);
+  (void)f; (void)layer; (void)rows; (void)edges;
+  for (unsigned i=0; i<count; ++i) {
+    graphics_add_region(&scanout_tiles,areas[i]);
+    mock_transfer.input_bytes += (uint64_t)areas[i].w*areas[i].h*4;
+  }
+  ++mock_transfer.requests;
+  return true;
+}
+bool graphics_scanout_patches(unsigned slot,const struct FrameSpec *f,const struct Region *areas,unsigned count,
+                              const uint32_t *input,const uint32_t *layer,const struct LayerRow *rows,
+                              GraphicsEdgeWriter edges,bool reuse_previous) {
+  if (!scanout_patches_enabled || (reuse_previous && scanout_patches_lost)) return false;
+  scanout_patches_reused = reuse_previous;
+  if (count > 1) return graphics_scanout_batch(slot,f,areas,count,input,layer,rows,edges);
+  struct FrameSpec one = *f;
+  one.x=areas[0].x; one.y=areas[0].y; one.w=areas[0].w; one.h=areas[0].h;
+  return graphics_scanout_tile(slot,&one,input,layer,rows,edges);
 }
 
 static int test_affinity(pid_t pid, size_t size, cpu_set_t *set) {
@@ -592,27 +670,276 @@ static void check_refresh(void) {
 static void check_scanout(void) {
   sharing = false;
   scanout_enabled = true;
+  scanout_batch_enabled = true;
   force_present = true;
   const uint64_t output_bytes = mock_transfer.output_bytes;
   unsigned before = atomic_load(&pans);
   linux_surface_frame(false);
   assert(scanout_flips == 1 && scanout_tiles.count == 1 && scanout_tiles.areas[0].w == W);
+  assert(scanout_waits == 1 && !linux_surface_busy() && kms_vblank_ns == 16666667);
   scanout_tiles.count = 0;
   source[40*W+50] ^= 0xffffff;
   linux_surface_frame(false);
   assert(scanout_flips == 2 && scanout_tiles.count == 1 && scanout_tiles.areas[0].w == W);
+  assert(scanout_waits == 1 && linux_surface_busy() && kms_vblank_ns == 16666667);
   scanout_tiles.count = 0;
   source[(H-40)*W+(W-50)] ^= 0xffffff;
+  struct DamageRegions retained = {.count=1,.areas={{W-50,H-40,1,1}}};
+  linux_surface_changed(&retained,false);
+  assert(scanout_flips == 2 && scanout_tiles.count == 0);
+  assert(previous.screen[(H-40)*W+(W-50)] != source[(H-40)*W+(W-50)]);
+  poll_kms(0,scanout.deadline-1);
+  assert(linux_surface_busy());
+  poll_kms(POLLIN,scanout.deadline);
+  assert(!linux_surface_busy() && kms_vblank_ns == 33333334);
   linux_surface_frame(false);
   assert(scanout_flips == 3 && scanout_tiles.count == 2);
   assert(mock_transfer.output_bytes == output_bytes && atomic_load(&pans) == before);
   assert(linux_display_info().frame_flags == DISPLAY_FRAME_DRM_KMS);
   assert(linux_display_info().last_work.vulkan.output_bytes == 0);
-  sharing = true;
+  assert(linux_display_info().last_work.vulkan.requests == 1);
+  assert(linux_surface_busy() && scanout_waits == 1);
+  scanout_readable = true;
+  result[45*W+91] = 0x784512;
+  struct Region rect;
+  struct CaptureImage shot = linux_capture_panel_region((struct Region){91,45,14,12},&rect);
+  assert(shot.rgb && shot.width == 14 && shot.height == 12 && rect.x == 91 && rect.y == 45);
+  assert(shot.rgb[0] == 0x78 && shot.rgb[1] == 0x45 && shot.rgb[2] == 0x12);
+  free(shot.rgb);
+  struct ColorSample sample={0};
+  assert(linux_color_meter_sample(91,45,&sample) && sample.valid &&
+         sample.colors[COLOR_GRID*COLOR_GRID/2] == 0x784512);
+  assert(scanout_reads == 2 && !scanout_releases && atomic_load(&pans) == before);
+  assert(!linux_surface_busy() && scanout_waits == 2 && kms_vblank_ns == 50000001);
+  scanout_batch_enabled = false;
+  scanout_tiles.count = 0;
+  source[41*W+51] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(scanout_flips == 4 && scanout_tiles.count == 2);
+  assert(linux_display_info().last_work.vulkan.requests == 2);
+  linux_surface_sync();
+  source[41*W+51] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(linux_surface_busy());
+  poll_kms(0,scanout.deadline);
+  assert(!linux_surface_busy() && !scanout.open && scanout_releases == 1 &&
+         kms_retry_at == UINT64_MAX && force_present);
   linux_surface_frame(false);
   wait_for_panel();
-  assert(scanout_releases == 1 && !scanout.open && atomic_load(&pans) == before+1);
-  assert(linux_display_info().last_work.vulkan.output_bytes > 0);
+  assert(atomic_load(&pans) == before+1 && !(linux_display_info().frame_flags & DISPLAY_FRAME_DRM_KMS));
+  kms_retry_at = 0;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(scanout.open && !linux_surface_busy());
+  scanout_readable = false;
+  shot = linux_capture_panel_region((struct Region){91,45,14,12},NULL);
+  assert(shot.rgb && scanout_releases == 2 && !scanout.open && scanout_reads == 3);
+  free(shot.rgb);
+  puts("DRM/KMS 截圖及取色保留掃描輸出，無法映射時可切回 framebuffer。");
+}
+
+struct SharedPixels { unsigned calls; uint8_t left[3], right[3]; };
+static void read_two_shared_regions(const struct BootPanel *front,void *context) {
+  struct SharedPixels *pixels = context;
+  assert(screenshot_copy_pixels(front,(struct Region){91,45,1,1},pixels->left,sizeof pixels->left));
+  assert(screenshot_copy_pixels(front,(struct Region){181,121,1,1},pixels->right,sizeof pixels->right));
+  ++pixels->calls;
+}
+
+static void check_retained_scanout(void) {
+  struct FrameSpec frame = {.sw=W,.sh=H,.dw=W,.dh=H};
+  struct DamageRegions left = {.count=1,.areas={{32,40,128,72}}};
+  struct DamageRegions right = {.count=1,.areas={{600,320,128,72}}};
+  struct DisplayScanoutStats baseline = linux_display_info().scanout;
+  assert(!kms && open_kms(&frame));
+  scanout_batch_enabled = scanout_patches_enabled = true;
+  for (unsigned i=0; i<3; ++i) {
+    scanout_tiles.count = 0;
+    assert(present_kms(frame,&left,NULL,NULL,0));
+    if (linux_surface_busy()) poll_kms(POLLIN,scanout.deadline);
+  }
+  assert(kms_cached_patches.count == 1 && !scanout_patches_reused);
+  assert(kms_stats.presented_frames == baseline.presented_frames + 3);
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&right,NULL,NULL,0));
+  assert(scanout_patches_reused && scanout_tiles.count == 1 && scanout_tiles.areas[0].x == 600);
+  assert(last_display_work.pixels == 18432 && last_display_work.vulkan.requests == 1 && last_display_work.vulkan.input_bytes == 36864);
+  assert(last_display_work.reused_pixels == 9216 && kms_stats.presented_frames == baseline.presented_frames + 3 &&
+         kms_stats.reused_frames == baseline.reused_frames && kms_stats.reused_pixels == baseline.reused_pixels);
+  poll_kms(POLLIN,scanout.deadline);
+  assert(kms_stats.presented_frames == baseline.presented_frames + 4 &&
+         kms_stats.reused_frames == baseline.reused_frames + 1 && kms_stats.reused_pixels == baseline.reused_pixels + 9216);
+  char line[640], previous[640], suffix[96];
+  snprintf(suffix,sizeof suffix,"\t9216\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\n",
+           kms_stats.presented_frames,kms_stats.reused_frames,kms_stats.reused_pixels);
+  size_t size = display_info_line(line,sizeof line,6);
+  size_t prior = display_info_line(previous,sizeof previous,5);
+  assert(prior > 2 && size == prior + strlen(suffix) - 1 && !strncmp(line,"v6\t",3) && !strncmp(previous,"v5\t",3));
+  assert(!strncmp(line+2,previous+2,prior-3) && !strcmp(line+prior-1,suffix));
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&right,NULL,NULL,0));
+  assert(!scanout_patches_reused && last_display_work.pixels == 9216 && !last_display_work.reused_pixels);
+  poll_kms(POLLIN,scanout.deadline);
+  scanout_patches_lost = true;
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&left,NULL,NULL,0));
+  assert(scanout_tiles.count == 2 && last_display_work.vulkan.input_bytes == 73728 && !kms_cached_patches.count);
+  poll_kms(POLLIN,scanout.deadline);
+  scanout_patches_lost = false;
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&left,NULL,NULL,0));
+  poll_kms(POLLIN,scanout.deadline);
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&right,NULL,NULL,0) && last_display_work.reused_pixels == 9216);
+  poll_kms(0,scanout.deadline);
+  assert(!scanout.open && !kms_pending_reused_pixels);
+  assert(kms_stats.presented_frames == baseline.presented_frames + 7 &&
+         kms_stats.reused_frames == baseline.reused_frames + 1 && kms_stats.reused_pixels == baseline.reused_pixels + 9216);
+  scanout_batch_enabled = scanout_patches_enabled = scanout_patches_lost = false;
+  kms_retry_at = 0;
+  puts("DRM/KMS 重用上一幀、直接覆寫全包覆區域及快取失效回到批次合成通過。");
+  puts("DRM/KMS 重用計數只納入已完成翻轉，逾時回退後保留累計。");
+}
+
+static void check_shared_scanout(void) {
+  unsigned reads = scanout_reads, releases = scanout_releases, pans_before = atomic_load(&pans);
+  uint64_t before = mock_transfer.output_bytes;
+  scanout_readable = true;
+  sharing = true;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(kms && !linux_surface_busy() && scanout_releases==releases);
+  shared_damage = (struct DamageRegions){0};
+  source[45*W+91] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(kms && linux_surface_busy() && !shared_damage.count && mock_transfer.output_bytes==before);
+  unsigned waits = scanout_waits, width,height;
+  struct SharedPixels pixels = {0};
+  assert(!linux_shared_frame_size(&width,&height) && !linux_read_shared_panel(read_two_shared_regions,&pixels));
+  assert(scanout_reads==reads && scanout_waits==waits && pixels.calls==0);
+  poll_kms(POLLIN,scanout.deadline);
+  assert(linux_shared_frame_size(&width,&height) && width==W && height==H && shared_damage.count);
+  result[45*W+91] = 0x784512;
+  result[121*W+181] = 0x113355;
+  assert(linux_read_shared_panel(read_two_shared_regions,&pixels));
+  assert(pixels.calls==1 && scanout_reads==reads+1 && scanout_releases==releases && atomic_load(&pans)==pans_before);
+  assert(!memcmp(pixels.left,(uint8_t[]){0x78,0x45,0x12},3) && !memcmp(pixels.right,(uint8_t[]){0x11,0x33,0x55},3));
+
+  scanout_sync_fails = true;
+  assert(linux_read_shared_panel(read_two_shared_regions,&pixels));
+  assert(!kms && sharing_framebuffer && pixels.calls==3 && scanout_reads==reads+2 && scanout_releases==releases+1);
+  struct CaptureImage fallback = linux_capture_panel_region((struct Region){91,45,1,1},NULL);
+  assert(fallback.rgb && !memcmp(fallback.rgb,pixels.left,3));
+  free(fallback.rgb);
+  scanout_sync_fails = false;
+  force_present = true;
+  linux_surface_frame(false);
+  wait_for_panel();
+  assert(!kms && sharing_framebuffer && scanout_releases==releases+1);
+  sharing = false;
+  linux_surface_frame(false);
+  assert(kms && !sharing_framebuffer && scanout_releases==releases+1);
+  close_kms();
+  puts("共享等待翻轉通知，同一幀只讀取一次掃描緩衝區。同步錯誤回退至 framebuffer，結束共享後恢復直出。");
+}
+
+static void check_recording_scanout(void) {
+  const struct Region area = {91,45,14,12};
+  unsigned prior_releases = scanout_releases, prior_reads = scanout_reads;
+  scanout_readable = true;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(scanout.open && linux_recording_frame_ready());
+  linux_recording_prepare();
+  recording_capturing = true;
+
+  result[45*W+91] = 0x123456;
+  struct CaptureImage frame = linux_capture_recording(area);
+  assert(frame.rgb && frame.width == area.w && frame.height == area.h);
+  assert(frame.rgb[0] == 0x12 && frame.rgb[1] == 0x34 && frame.rgb[2] == 0x56);
+  free(frame.rgb);
+  assert(scanout.open && scanout_reads == prior_reads+1 && scanout_releases == prior_releases);
+
+  source[38*W+61] ^= 0xffffff;
+  linux_surface_frame(false);
+  assert(!linux_recording_frame_ready() && linux_surface_busy());
+  poll_kms(POLLIN,scanout.deadline);
+  assert(linux_recording_frame_ready());
+  result[45*W+91] = 0xabcdef;
+  frame = linux_capture_recording(area);
+  assert(frame.rgb && frame.rgb[0] == 0xab && frame.rgb[1] == 0xcd && frame.rgb[2] == 0xef);
+  free(frame.rgb);
+  assert(scanout.open && scanout_reads == prior_reads+2 && scanout_releases == prior_releases);
+
+  scanout_readable = false;
+  frame = linux_capture_recording(area);
+  assert(frame.rgb && frame.width == area.w && frame.height == area.h);
+  free(frame.rgb);
+  assert(!scanout.open && recording_framebuffer && scanout_releases == prior_releases+1);
+  scanout_readable = true;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(!scanout.open && linux_recording_frame_ready());
+  frame = linux_capture_recording(area);
+  assert(frame.rgb && scanout_reads == prior_reads+3);
+  free(frame.rgb);
+
+  recording_capturing = false;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(scanout.open && linux_recording_frame_ready());
+  linux_recording_prepare();
+  recording_capturing = true;
+  frame = linux_capture_recording(area);
+  assert(frame.rgb && scanout.open && !recording_framebuffer);
+  free(frame.rgb);
+  recording_capturing = false;
+  close_kms();
+  puts("錄影沿用 DRM/KMS，翻轉期間延後取樣，回退後同次錄影不重新啟用掃描輸出。");
+}
+
+static void check_cursor_scanout(void) {
+  assert(!kms && angle == 0 && !recording_capturing && magnifier_zoom() == 1);
+  kms_retry_at = 0;
+  force_present = true;
+  linux_surface_frame(false);
+  assert(kms && !linux_surface_busy() && linux_recording_frame_ready());
+  struct DesktopCursor pointer = {15,19,0xfaf0e5,0x112233};
+  unsigned flips = scanout_flips;
+  uint64_t requests = mock_transfer.requests;
+  assert(linux_surface_cursor(&pointer,true) == CURSOR_PREPARED && !scanout.cursor);
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  pointer.x += 48;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  assert(scanout.cursor && cursor_requests == 3 && cursor_for_output.x == pointer.x &&
+         scanout_flips == flips && mock_transfer.requests == requests);
+  assert(cursor_for_output.outline == graphics_adjust_rgb(pointer.outline,display_output_colors()) &&
+         cursor_for_output.fill == graphics_adjust_rgb(pointer.fill,display_output_colors()));
+  assert(linux_capture_recording((struct Region){15,19,10,10}).rgb == NULL && !linux_recording_frame_ready());
+
+  recording_capturing = true;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_SOFTWARE);
+  assert(!scanout.cursor && kms && linux_recording_frame_ready());
+  recording_capturing = false;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  sharing = true;
+  unsigned w,h;
+  assert(!linux_shared_frame_size(&w,&h));
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_SOFTWARE && !scanout.cursor && kms);
+  sharing = false;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  magnifier_toggle();
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_SOFTWARE && !scanout.cursor);
+  magnifier_toggle();
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  angle = 90;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_SOFTWARE && !scanout.cursor);
+  angle = 0;
+  assert(linux_surface_cursor(&pointer,false) == CURSOR_HARDWARE);
+  assert(linux_surface_cursor(NULL,false) == CURSOR_SOFTWARE && !scanout.cursor);
+  assert(scanout_flips == flips && mock_transfer.requests == requests);
+  close_kms();
+  puts("原生解析度的硬體游標只更新獨立圖層，錄影、放大鏡及旋轉會使用桌面繪製。");
 }
 
 int main(int argc, char **argv) {
@@ -865,7 +1192,13 @@ int main(int argc, char **argv) {
   assert(atomic_load(&pans)==before+1 && previous.orb.tick==shown_orb.tick);
   assert(calls==2 && shared_damage.count==2);
   assert_shared_pixels();
-  if (var.bits_per_pixel == 32 && angle == 0) check_scanout();
+  if (var.bits_per_pixel == 32 && angle == 0) {
+    check_scanout();
+    check_retained_scanout();
+    check_recording_scanout();
+    check_shared_scanout();
+    check_cursor_scanout();
+  }
   free(previous.screen); free(map_x); free(map_y); free(panel);
   assert(munmap(source, desktop_frame_bytes()) == 0);
   printf("面板 %u 位元、旋轉 %d 度，局部繪圖、夜間暖色、相容服務、失敗回復與喚醒通過。\n",

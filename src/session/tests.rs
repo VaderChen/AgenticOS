@@ -214,6 +214,119 @@ fn archived_conversation_survives_reopen_and_returns_to_reply_queue_on_restore()
 }
 
 #[test]
+fn editing_an_old_user_message_opens_a_branch_with_a_durable_draft() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    let source = store.desktop.current.clone();
+    let message = |role: &str, content: &str| Message { role: role.into(), content: content.into() };
+    let prompt = "  要修改的提問\n\t第二行\n";
+    store.update(|desktop| {
+        desktop.threads[0].messages = vec![message("user", "第一個問題"), message("assistant", "前一個回答"),
+                                          message("tool", "工具記錄"), message("user", prompt),
+                                          message("assistant", "原回答")];
+        Ok(())
+    })?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.open_thread()?;
+    let revision = session.conversation_revision;
+    for (nonce, selection, result) in [(1, format!("{revision}:2"), "missing"), (2, "0:4".into(), "stale")] {
+        session.edit_thread(&format!("{nonce}\t{source}\tedit-branch\t{selection}"))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("done\t"))?.1,
+                   format!("done\t{nonce}\t{result}"));
+        assert_eq!(session.store.desktop.threads.len(), 1);
+    }
+    session.edit_thread(&format!("3\t{source}\tedit-branch\t{revision}:4"))?;
+    let id = session.store.desktop.current.clone();
+    let expected = format!("fork-draft\t{id}\t{prompt}");
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("fork-draft\t"))?.1, expected);
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("done\t"))?.1, "done\t3\tok");
+    let branch = session.store.desktop.active()?;
+    assert_eq!(branch.messages.len(), 2);
+    assert_eq!(branch.messages[1].content, "前一個回答");
+    assert_eq!(branch.origin.as_ref().unwrap().message_index, 4);
+    assert_eq!(session.store.desktop.threads[0].messages.len(), 5);
+    drop(session);
+    let store = Store::open(directory.path())?;
+    assert_eq!(store.desktop.active()?.fork_draft.as_deref(), Some(prompt));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.open_thread()?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("fork-draft\t"))?.1, expected);
+    session.edit_thread(&format!("fork-draft-saved\t{source}"))?;
+    assert!(session.store.desktop.active()?.fork_draft.is_some());
+    session.edit_thread(&format!("fork-draft-saved\t{id}"))?;
+    assert!(session.store.desktop.active()?.fork_draft.is_none());
+    Ok(())
+}
+
+#[test]
+fn desktop_fork_control_returns_the_saved_branch_without_switching_unless_requested() -> Result<()> {
+    use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    let source = store.desktop.current.clone();
+    let message = |role: &str, content: &str| Message { role: role.into(), content: content.into() };
+    store.update(|desktop| {
+        let thread = &mut desktop.threads[0];
+        thread.title = "案源".into();
+        thread.pinned = true;
+        thread.messages = vec![message("user","最初需求"),message("tool","只留在來源"),
+                               message("assistant","保留的回答"),message("user","之後的討論")];
+        desktop.new_thread();
+        desktop.set_home_mode(HomeMode::Desktop);
+        Ok(())
+    })?;
+    let before = store.desktop.current.clone();
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    let call = |session: &mut Session, peer: &mut UnixStream, nonce: u32, request: &str| -> Result<String> {
+        let deadline = retention_clock().as_millis()+2000;
+        session.handle(&Frame(CONTROL,format!("{nonce}\t{deadline}\tfork-thread\t{request}")))?;
+        let prefix = format!("{nonce}\t");
+        let frame = wait_frame(peer, |f| f.0 == CONTROL && f.1.starts_with(&prefix))?;
+        Ok(frame.1[prefix.len()..].into())
+    };
+    let result = call(&mut session,&mut peer,1,&format!("{source}\t3\t0\t歷史分支"))?;
+    let fields = result.split('\t').collect::<Vec<_>>();
+    let ["s", branch_id, "3"] = fields.as_slice() else { anyhow::bail!("分支回執格式不符"); };
+    assert_eq!(session.store.desktop.current, before);
+    assert_eq!(session.store.desktop.home_mode(), HomeMode::Desktop);
+    let branch = session.store.desktop.threads.last().unwrap();
+    assert_eq!(branch.id, *branch_id);
+    assert_eq!(branch.title, "歷史分支");
+    assert_eq!(branch.messages.len(), 2);
+    assert_eq!(branch.messages[1].content, "保留的回答");
+    assert_eq!(branch.origin.as_ref().unwrap().message_index, 3);
+    assert_eq!(session.store.desktop.threads[0].messages.len(), 4);
+    assert!(!branch.pinned && !branch.archived);
+    assert_eq!(call(&mut session,&mut peer,2,&format!("{source}\t2\t0\t"))?, "m");
+    assert_eq!(call(&mut session,&mut peer,3,&format!("{source}\t90\t0\t"))?, "m");
+    let expired = retention_clock().as_millis();
+    session.handle(&Frame(CONTROL,format!("4\t{expired}\tfork-thread\t{source}\tlatest\t0\t")))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL && f.1.starts_with("4\t"))?.1, "4\tx");
+    let reply = call(&mut session,&mut peer,5,&format!("{source}\tlatest\t1\t"))?;
+    let window_id = reply.strip_prefix("s\t").and_then(|part| part.strip_suffix("\t4")).unwrap();
+    assert_eq!(session.store.desktop.current, window_id);
+    assert_eq!(session.store.desktop.home_mode(), HomeMode::Agent);
+    wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1 == "reveal-branch")?;
+    session.store.set_thread_archived(&source,true)?;
+    assert_eq!(call(&mut session,&mut peer,6,&format!("{source}\tlatest\t0\t"))?, "a");
+    assert_eq!(session.store.desktop.threads.len(), 4);
+    drop(session);
+    let disk = Store::open(directory.path())?;
+    assert_eq!(disk.desktop.current, window_id);
+    assert_eq!(disk.desktop.active()?.origin.as_ref().unwrap().thread_id, source);
+    assert!(disk.desktop.threads.iter().any(|thread| thread.id == *branch_id && thread.messages.len() == 2));
+    Ok(())
+}
+
+#[test]
 fn parked_replies_keep_preview_and_history_without_remaining_in_the_resume_queue() -> Result<()> {
     use crate::wire::{APP_LAUNCHER, DESKTOP_PLAN_CONTROL as CONTROL};
     let dir = tempfile::tempdir()?;
@@ -373,6 +486,211 @@ fn cli_opens_and_resumes_only_the_matching_saved_attempt() -> Result<()> {
 }
 
 #[test]
+fn followups_start_as_independent_replies_in_the_original_thread() -> Result<()> {
+    use crate::store::followups::{FollowUps, read};
+
+    struct FollowupModel;
+    impl Model for FollowupModel {
+        fn round(&mut self, input: &[Value], _: &[Value], _: &str,
+                 _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let transcript = serde_json::to_string(input)?;
+            assert!(transcript.contains("第一則提問") && transcript.contains("第一則回覆"));
+            assert!(transcript.contains("獨立的後續提問") && !transcript.contains("不同對話的歷史"));
+            Ok(Round { text: "第二則回覆".into(), items: vec![] })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let thread = store.desktop.current.clone();
+    let pending = store.begin_reply(thread.clone(), Message { role: "user".into(), content: "第一則提問".into() })?;
+    let (receipt, _) = FollowUps::new(dir.path()).enqueue(&thread, &pending.run, "獨立的後續提問")?;
+    let run = receipt.strip_prefix("s\t").unwrap();
+    store.finish_reply(pending, "第一則回覆".into())?;
+    store.update(|desktop| {
+        desktop.new_thread();
+        desktop.set_home_mode(HomeMode::Agent);
+        desktop.active()?;
+        desktop.threads.last_mut().unwrap().messages.push(Message {
+            role: "user".into(), content: "不同對話的歷史".into(),
+        });
+        Ok(())
+    })?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.provider = Some(("測試".into(), Box::new(FollowupModel)));
+    let frame = || Frame(crate::wire::REPLY_FOLLOWUP, format!("dispatch\t{}\t{thread}\t{run}",
+        retention_clock().as_millis() + 2300));
+    session.handle(&Frame(crate::wire::REPLY_FOLLOWUP, "enable".into()))?;
+    session.handle(&frame())?;
+    assert_eq!(read(dir.path())?.len(), 1);
+    session.store.select_thread(&thread)?;
+    session.handle(&frame())?;
+    assert_eq!(session.store.desktop.active()?.messages.len(), 4);
+    assert!(read(dir.path())?.is_empty());
+    session.handle(&frame())?;
+    assert_eq!(session.store.desktop.active()?.messages.len(), 4);
+    assert_eq!(session.store.desktop.active()?.messages[3].content, "第二則回覆");
+    assert!(session.store.desktop.active()?.reply_attempts.iter().any(|attempt| attempt.run_id == run));
+    let Frame(_, start) = wait_frame(&mut peer, |frame| frame.0 == b'&' && frame.1 == "Q")?;
+    assert_eq!(start, "Q");
+    let Frame(kind, state) = crate::wire::read_frame(&mut peer)?;
+    assert_eq!((kind, state), (crate::wire::REPLY_FOLLOWUP, format!("state\t{thread}\t0\t\t0\t")));
+    loop {
+        let frame = crate::wire::read_frame(&mut peer)?;
+        assert_ne!(frame.0, b'K');
+        if frame.0 == b'&' && frame.1.is_empty() { break; }
+    }
+    Ok(())
+}
+
+#[test]
+fn cli_starts_a_saved_prompt_in_the_requested_conversation() -> Result<()> {
+    use crate::wire::{DESKTOP_PLAN_CONTROL as CONTROL, read_frame};
+
+    struct SendModel {
+        peer: UnixStream,
+        journal: PathBuf,
+        thread: String,
+        prompt: &'static str,
+        nonce: u32,
+        fail: bool,
+        existing: bool,
+        forked: bool,
+    }
+    impl Model for SendModel {
+        fn round(&mut self, input: &[Value], _: &[Value], _: &str,
+                 _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let pending: PendingReply = serde_json::from_slice(&fs::read(&self.journal)?)?;
+            let receipt = wait_frame(&mut self.peer, |frame| frame.0 == CONTROL || frame.0 == b'K')?;
+            assert_eq!(receipt.0, CONTROL);
+            assert_eq!(receipt.1, format!("{}\ts\t{}\t{}", self.nonce, self.thread, pending.run));
+            assert_eq!(pending.identity().0, self.thread);
+            assert_eq!(pending.question.content, self.prompt);
+            assert!(!pending.is_resume());
+            let payload = serde_json::to_string(input)?;
+            assert_eq!(payload.contains("目標對話的歷史"), self.existing);
+            assert!(payload.contains("請盤點磁碟"));
+            assert!(!payload.contains("別的對話內容"));
+            if self.forked { assert!(!payload.contains("已完成盤點")); }
+            let desktop: crate::store::Desktop = serde_json::from_slice(&fs::read(self.journal.with_file_name("desktop.json"))?)?;
+            assert_eq!(desktop.current, self.thread);
+            if self.fail { return Err(fault("api_error")); }
+            Ok(Round { text: "已完成盤點".into(), items: vec![] })
+        }
+    }
+
+    const PROMPT: &str = "請盤點磁碟\n\t保留縮排\n";
+    let dir = tempfile::tempdir()?;
+    let journal = dir.path().join("pending-reply.json");
+    let mut store = Store::open(dir.path())?;
+    let target = store.desktop.current.clone();
+    store.update(|desktop| {
+        desktop.threads[0].messages.push(Message { role: "user".into(), content: "目標對話的歷史".into() });
+        desktop.new_thread();
+        desktop.threads.last_mut().unwrap().archived = true;
+        desktop.new_thread();
+        desktop.threads.last_mut().unwrap().messages.push(Message { role: "user".into(), content: "別的對話內容".into() });
+        Ok(())
+    })?;
+    let archived = store.desktop.threads[1].id.clone();
+    let other = store.desktop.current.clone();
+    let fresh = crate::store::Desktop::new_thread_id();
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    let request = |nonce: u32, id: &str, text: &str, expired: bool, new: bool| {
+        let deadline = if expired { 0 } else { retention_clock().as_millis()+2400 };
+        let action = if new { "start-new-reply" } else { "start-reply" };
+        Frame(CONTROL, format!("{nonce}\t{deadline}\t{action}\t{id}\t{text}"))
+    };
+    for (nonce, id, text, expired, new, rejection) in [
+        (1, target.as_str(), PROMPT, true, false, "x"),
+        (2, target.as_str(), " \n", false, false, "i"),
+        (3, target.as_str(), "\0", false, false, "i"),
+        (4, archived.as_str(), PROMPT, false, false, "t"),
+        (5, "missing", PROMPT, false, false, "t"),
+        (6, target.as_str(), PROMPT, false, false, "l"),
+        (9, "bad", PROMPT, false, true, "t"),
+        (10, fresh.as_str(), PROMPT, false, true, "l"),
+    ] {
+        session.handle(&request(nonce, id, text, expired, new))?;
+        let Frame(kind, data) = read_frame(&mut peer)?;
+        assert_eq!((kind, data), (CONTROL, format!("{nonce}\t{rejection}")));
+        assert_eq!(session.store.desktop.current, other);
+        assert_eq!(session.store.desktop.threads.len(), 3);
+        assert!(!journal.exists());
+    }
+    for (nonce, fail) in [(7, false), (8, true)] {
+        session.provider = Some(("測試".into(), Box::new(SendModel {
+            peer: peer.try_clone()?, journal: journal.clone(), thread: target.clone(), prompt: PROMPT, nonce, fail, existing: true, forked: false,
+        })));
+        session.handle(&request(nonce, &target, PROMPT, false, false))?;
+        loop {
+            let Frame(kind, data) = read_frame(&mut peer)?;
+            assert_ne!(kind, b'K', "CLI 提問造成清除桌面草稿");
+            if kind == REPLY_INSTRUCTION { assert!(data.ends_with("\t0")); }
+            if kind == b'&' && data.is_empty() { break; }
+        }
+        let active = session.store.desktop.active()?;
+        assert_eq!(active.id, target);
+        assert_eq!(active.messages[1].content, PROMPT);
+        assert_eq!(active.messages[2].content, "已完成盤點");
+        assert_eq!(active.messages.len(), if fail { 4 } else { 3 });
+        assert_eq!(active.resumable_run().is_some(), fail);
+        assert!(!journal.exists());
+    }
+    session.provider = Some(("測試".into(), Box::new(SendModel {
+        peer: peer.try_clone()?, journal: journal.clone(), thread: fresh.clone(), prompt: PROMPT,
+        nonce: 11, fail: false, existing: false, forked: false,
+    })));
+    session.handle(&request(11, &fresh, PROMPT, false, true))?;
+    loop {
+        let Frame(kind, data) = read_frame(&mut peer)?;
+        assert_ne!(kind, b'K', "建立新對話造成清除桌面草稿");
+        if kind == b'&' && data.is_empty() { break; }
+    }
+    let active = session.store.desktop.active()?;
+    assert_eq!(active.id, fresh);
+    assert_eq!(active.messages.len(), 2);
+    assert_eq!(active.messages[0].content, PROMPT);
+    assert_eq!(active.messages[1].content, "已完成盤點");
+    session.handle(&request(12, &fresh, PROMPT, false, true))?;
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == CONTROL)?.1, "12\tt");
+    assert_eq!(session.store.desktop.threads.len(), 4);
+    assert!(!journal.exists());
+    let fork = crate::store::Desktop::new_thread_id();
+    let replacement = "請盤點磁碟（唯讀）\n\t列出結果";
+    let fork_request = |nonce, source: &str, index| Frame(CONTROL,
+        format!("{nonce}\t{}\tstart-fork-reply\t{fork}\t{source}\t{index}\t{replacement}", retention_clock().as_millis()+2400));
+    for (nonce, source, index, status) in [(13, &target, 3, "m"), (14, &archived, 1, "t"), (15, &target, 500, "m")] {
+        session.handle(&fork_request(nonce, source, index))?;
+        assert_eq!(wait_frame(&mut peer, |frame| frame.0 == CONTROL)?.1, format!("{nonce}\t{status}"));
+        assert_eq!(session.store.desktop.threads.len(), 4);
+        assert!(!journal.exists());
+    }
+    session.provider = Some(("測試".into(), Box::new(SendModel {
+        peer: peer.try_clone()?, journal: journal.clone(), thread: fork.clone(), prompt: replacement,
+        nonce: 16, fail: false, existing: true, forked: true,
+    })));
+    session.handle(&fork_request(16, &target, 2))?;
+    wait_frame(&mut peer, |f| f.0 == b'&' && f.1.is_empty())?;
+    let branch = session.store.desktop.active()?;
+    assert_eq!(branch.id, fork);
+    assert_eq!(branch.messages.len(), 3);
+    assert_eq!(branch.messages[1].content, replacement);
+    assert_eq!(branch.origin.as_ref().unwrap().thread_id, target);
+    assert_eq!(branch.origin.as_ref().unwrap().message_index, 2);
+    drop(session);
+    let saved = Store::open(dir.path())?;
+    assert_eq!(saved.desktop.current, fork);
+    assert!(saved.desktop.threads.iter().find(|t| t.id == target).unwrap().resumable_run().is_some());
+    assert_eq!(saved.desktop.threads.iter().find(|t| t.id == other).unwrap().messages.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn searching_an_old_message_opens_its_page_and_can_return_to_latest() -> Result<()> {
     use crate::wire::APP_LAUNCHER;
     let dir = tempfile::tempdir()?;
@@ -395,6 +713,12 @@ fn searching_an_old_message_opens_its_page_and_can_return_to_latest() -> Result<
     session.handle(&Frame(APP_LAUNCHER,"chats\t11\t0\t驗收記號".into()))?;
     let found = wait_frame(&mut peer, |frame| frame.0 == APP_LAUNCHER)?;
     assert!(found.1.contains(&format!("\n{thread}\t9\t")) && found.1.contains("驗收記號"));
+    let reference = format!("agenticos:conversation/{thread}#9");
+    session.handle(&Frame(APP_LAUNCHER,format!("chats\t12\t0\t{reference}")))?;
+    let found = wait_frame(&mut peer, |frame| frame.0 == APP_LAUNCHER)?;
+    assert_eq!(found.1.lines().count(), 2);
+    assert!(found.1.starts_with(&format!("chat-results\t12\t0\n{thread}\t9\t")));
+    assert!(found.1.contains("驗收記號"));
     session.handle(&Frame(APP_LAUNCHER,format!("open-chat\t{thread}\t9")))?;
     let mut notes = Vec::new();
     loop {
@@ -415,6 +739,107 @@ fn searching_an_old_message_opens_its_page_and_can_return_to_latest() -> Result<
     let latest = wait_frame(&mut peer, |frame| frame.0 == b'a' && frame.1 == "原始訊息 40")?;
     assert_eq!(latest.1,"原始訊息 40");
     assert!(session.store.desktop.advanced_home);
+    Ok(())
+}
+
+#[test]
+fn conversation_open_validates_the_anchor_and_keeps_navigation_out_of_reply_history() -> Result<()> {
+    use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let thread = store.desktop.current.clone();
+    store.update(|desktop| {
+        desktop.threads[0].messages = (1..=32).map(|index| Message {
+            role: if index == 2 { "tool" } else { "user" }.into(),
+            content: format!("保存訊息 {index}"),
+        }).collect();
+        desktop.new_thread();
+        desktop.set_home_mode(HomeMode::Desktop);
+        Ok(())
+    })?;
+    let initial = store.desktop.current.clone();
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    let call = |session: &mut Session, peer: &mut UnixStream, ticket: u32, id: &str, at: &str| -> Result<String> {
+        let deadline = retention_clock().as_millis()+2000;
+        session.handle(&Frame(CONTROL,format!("{ticket}\t{deadline}\topen-thread\t{id}\t{at}")))?;
+        let prefix = format!("{ticket}\t");
+        let response = wait_frame(peer, |f| f.0 == CONTROL && f.1.starts_with(&prefix))?;
+        Ok(response.1[prefix.len()..].into())
+    };
+    assert_eq!(call(&mut session,&mut peer,1,"不存在","latest")?, "t");
+    assert_eq!(call(&mut session,&mut peer,2,&thread,"0")?, "i");
+    assert_eq!(call(&mut session,&mut peer,3,&thread,"2")?, "m");
+    assert_eq!(call(&mut session,&mut peer,4,&thread,"99")?, "m");
+    assert_eq!(session.store.desktop.current,initial);
+    assert_eq!(session.store.desktop.home_mode(),HomeMode::Desktop);
+    assert_eq!(call(&mut session,&mut peer,5,&thread,"7")?, format!("s\t{thread}\t7"));
+    assert_eq!(session.store.desktop.current,thread);
+    assert_eq!(session.store.desktop.home_mode(),HomeMode::Agent);
+    assert_eq!(session.conversation_messages,[1,3,4,5,6,7]);
+    assert!(session.conversation_bounds.unwrap().newer);
+    assert_eq!(call(&mut session,&mut peer,6,&thread,"latest")?, format!("s\t{thread}\t0"));
+    assert_eq!(session.conversation_messages.last(),Some(&32));
+    assert!(!session.conversation_bounds.unwrap().newer);
+    assert_eq!(session.store.desktop.active()?.messages.len(),32);
+    assert!(session.store.desktop.active()?.reply_attempts.is_empty());
+    assert!(session.store.set_thread_archived(&thread,true)?);
+    assert_eq!(call(&mut session,&mut peer,7,&thread,"7")?, "a");
+    assert_eq!(session.store.desktop.current,initial);
+    assert!(session.store.desktop.active()?.messages.is_empty());
+    Ok(())
+}
+
+#[test]
+fn conversation_history_pages_use_visible_message_anchors_and_reject_stale_requests() -> Result<()> {
+    use crate::wire::APP_LAUNCHER;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let id = store.desktop.current.clone();
+    store.update(|desktop| {
+        desktop.set_home_mode(HomeMode::Agent);
+        desktop.threads[0].messages = (1..=80).map(|index| Message {
+            role: if index % 10 == 0 { "tool" } else { "user" }.into(),
+            content: index.to_string(),
+        }).collect();
+        Ok(())
+    })?;
+    let saved = std::fs::read(dir.path().join("desktop.json"))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.native_provider = true;
+
+    fn receive(peer: &mut UnixStream, metadata: &str, range: std::ops::RangeInclusive<usize>) -> Result<()> {
+        let mut visible = Vec::new();
+        loop {
+            let Frame(kind, payload) = crate::wire::read_frame(peer)?;
+            if kind == b'u' { visible.push(payload.parse::<usize>()?); }
+            if kind == CONVERSATION_EDIT && payload.starts_with("history-page\t") {
+                assert_eq!(payload, metadata);
+                break;
+            }
+        }
+        assert_eq!(visible, range.filter(|index| index % 10 != 0).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    session.open_thread()?;
+    receive(&mut peer,&format!("history-page\t{id}\t1\t1\t0\t0"),54..=79)?;
+    session.handle(&Frame(APP_LAUNCHER,format!("chat-page\t{id}\t1\tolder")))?;
+    receive(&mut peer,&format!("history-page\t{id}\t2\t1\t1\t0"),27..=53)?;
+    session.handle(&Frame(APP_LAUNCHER,format!("chat-page\t{id}\t1\tolder")))?;
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1.starts_with("history-rejected"))?.1,
+               format!("history-rejected\t{id}\t1"));
+    session.handle(&Frame(APP_LAUNCHER,format!("chat-page\t{id}\t2\tolder")))?;
+    receive(&mut peer,&format!("history-page\t{id}\t3\t0\t1\t0"),1..=26)?;
+    session.handle(&Frame(APP_LAUNCHER,format!("chat-page\t{id}\t3\tnewer")))?;
+    receive(&mut peer,&format!("history-page\t{id}\t4\t1\t1\t1"),27..=53)?;
+    session.handle(&Frame(APP_LAUNCHER,format!("chat-page\t{id}\t4\tlatest")))?;
+    receive(&mut peer,&format!("history-page\t{id}\t5\t1\t0\t0"),54..=79)?;
+    assert_eq!(std::fs::read(dir.path().join("desktop.json"))?, saved);
     Ok(())
 }
 
@@ -692,6 +1117,8 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
         Ok(())
     })?;
     let legacy_pages = store.desktop.apps.len().div_ceil(5);
+    let media_count = store.desktop.apps.values()
+        .filter(|app| app.manifest.category() == apps::Category::Media).count();
     let (socket, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(
@@ -702,7 +1129,9 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     );
     session.handle(&Frame(b'F', "C\t1\t4\t80\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t1\t4\t52\t35\t58\n"));
+    let offset = media_count - 6;
+    let start = offset - (apps::CATALOG_WINDOW - 6) / 2;
+    assert!(response.starts_with(&format!("C\t1\t4\t{offset}\t{start}\t{media_count}\n")));
     assert!(response.contains("studio.paint\t1\t"));
     assert!(response.contains("studio.media-54\t0\t") && !response.contains("games."));
     session.handle(&Frame(b'F', "C\t2\t5\t0\t6".into()))?;
@@ -735,6 +1164,8 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
 
 #[test]
 fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
+    let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
+    apps::parse(&format!("{}\n", serde_json::to_string_pretty(&mail)?))?;
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
     store.seed(std::path::Path::new("."))?;
@@ -747,7 +1178,7 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
     session.native_provider = true;
     std::thread::scope(|scope| -> Result<()> {
         let desktop = scope.spawn(move || -> Result<()> {
-            for role in ["paint", "mail", "mail-settings", "mail-draft", "mail-draft\t8", "paint", "!"] {
+            for role in ["paint", "mail", "mail", "mail-settings", "mail-draft", "mail-draft\t8", "paint", "!"] {
                 let panel = wait_frame(&mut peer, |frame| {
                     frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t")
                 })?;
@@ -776,6 +1207,7 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
             session.handle(&Frame(b'L', id.into()))?;
         }
         session.store.update(|desktop| desktop.install(crate::workbench_apps::MAIL, false))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-open".into()))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-settings".into()))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT,
             "mailto\t7\tmailto:test+tag@example.test?subject=%E4%B8%AD%E6%96%87&body=A%0D%0AB".into()))?;
@@ -785,6 +1217,119 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
         session.store.update(|desktop| desktop.install(crate::workbench_apps::PAINT, false))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "paint-open".into()))?;
         desktop.join().expect("桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn spatial_audio_lab_opens_the_trusted_interactive_view() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let id = crate::workbench_apps::SPATIAL_AUDIO;
+    let mut previous = crate::workbench_apps::manifest(id)?;
+    previous.revision -= 1;
+    store.update(|desktop| {
+        desktop.design(previous)?;
+        desktop.install(id, true)
+    })?;
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    store.seed(std::path::Path::new("."))?;
+    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(
+        store, Api::new()?, Wire::new(socket)?, Box::new(Speech(Default::default())),
+    );
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        let desktop = scope.spawn(move || -> Result<()> {
+            let command = wait_frame(&mut peer, |frame| {
+                frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t")
+            })?;
+            assert_eq!(command.1, "spatial-audio");
+            let script = wait_frame(&mut peer, |frame| frame.0 == b'h')?;
+            assert!(script.1.contains("setPointerCapture") && script.1.len() <= 16000);
+            let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
+            assert!(html.1.contains("vertex-shader") && html.1.contains("雙耳聲場"));
+            Ok(())
+        });
+        session.handle(&Frame(b'L', id.into()))?;
+        desktop.join().expect("空間音訊桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn installed_spreadsheet_opens_xlsx_using_the_trusted_editor_bridge() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let id = crate::workbench_apps::SPREADSHEET;
+    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        let desktop = scope.spawn(move || -> Result<()> {
+            let is_role = |frame: &Frame| frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t");
+            assert_eq!(wait_frame(&mut peer,is_role)?.1,"spreadsheet");
+            let script = wait_frame(&mut peer,|frame| frame.0 == b'h')?.1;
+            let html = wait_frame(&mut peer,|frame| frame.0 == b'b')?.1;
+            assert_eq!(script, include_str!("../../apps/spreadsheet/sheet.bundle.js"));
+            assert!(script.contains("agenticos-editor-open") && script.len() <= apps::WEB_SCRIPT_LIMIT);
+            assert!(html.contains("role=\"grid\"") && html.len() <= 16_000);
+            let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
+            assert_eq!(dock.1, format!("view\tc\t{id}"));
+            Ok(())
+        });
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,"spreadsheet-open".into()))?;
+        desktop.join().expect("試算表桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn bundled_office_documents_get_the_private_editor_bridge() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    assert!(crate::workbench_apps::trusted(&store.desktop.apps[crate::workbench_apps::OFFICE]));
+    assert!(crate::workbench_apps::trusted(&store.desktop.apps[crate::workbench_apps::OFFICE_SUITE]));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        let desktop = scope.spawn(move || -> Result<()> {
+            for (expected, app, action, control) in [
+                ("office", crate::workbench_apps::OFFICE, "agenticos-editor-open", "data-office-format=\"docx\""),
+                ("slides", crate::workbench_apps::PRESENTATIONS, "agenticos-editor-open", "data-office-format=\"pptx\""),
+                ("office-suite", crate::workbench_apps::OFFICE_SUITE, "agenticos-editor-close", "new-xlsx"),
+            ] {
+                let role = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t"))?;
+                assert_eq!(role.1, expected);
+                let script = wait_frame(&mut peer, |frame| frame.0 == b'h')?;
+                let markup = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
+                let source = if app == crate::workbench_apps::OFFICE_SUITE {
+                    include_str!("../../apps/office-suite/suite.js")
+                } else {
+                    include_str!("../../apps/office/office.bundle.js")
+                };
+                assert_eq!(script.1, source);
+                assert!(script.1.contains(action) && script.1.len() <= apps::WEB_SCRIPT_LIMIT);
+                assert!(markup.1.contains(control) && markup.1.len() <= 16_000);
+                if app != crate::workbench_apps::OFFICE_SUITE {
+                    assert!(script.1.contains("select_last") && markup.1.contains("append-slide"));
+                }
+                let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
+                assert_eq!(dock.1, format!("view\tc\t{app}"));
+            }
+            Ok(())
+        });
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,"office-open".into()))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,"slides-open".into()))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,"office-home".into()))?;
+        desktop.join().expect("Office 桌面測試執行緒異常")
     })
 }
 
@@ -809,6 +1354,7 @@ fn system_apps_open_their_native_linux_panels_and_report_dock_targets() -> Resul
     for (id, panel) in [
         (apps::H3_VIDEO_ID, crate::wire::APP_VIDEO),
         (apps::MEDIA_PLAYER_ID, crate::wire::APP_MEDIA),
+        (apps::NETFLIX_ID, crate::wire::APP_STREAMING),
         (apps::YOURDESK_ID, crate::wire::YOURDESK),
         (apps::VNC_SHARE_ID, crate::wire::VNC_SHARE),
         (apps::VNC_VIEWER_ID, crate::wire::VNC_VIEWER),
@@ -1468,7 +2014,7 @@ fn tool_activity_scopes_the_latest_question_and_its_saved_attempts() -> Result<(
     guest.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(SpeechLog::default())));
     session.native_provider = true;
-    session.open_thread_through(Some(3))?;
+    session.open_history_page(conversation_history::Position::Through(3))?;
     let mut traced = false;
     for _ in 0..8 {
         let Frame(kind, text) = crate::wire::read_frame(&mut guest)?;
@@ -1479,6 +2025,71 @@ fn tool_activity_scopes_the_latest_question_and_its_saved_attempts() -> Result<(
         }
     }
     assert!(traced);
+    Ok(())
+}
+
+#[test]
+fn thread_read_state_preserves_earliest_reply_and_rejects_stale_receipts() -> Result<()> {
+    use crate::store::ThreadReadState;
+
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    let id = store.desktop.current.clone();
+    let question = |text: &str| Message { role: "user".into(), content: text.into() };
+    assert_eq!(store.desktop.active()?.read_state(), ThreadReadState::default());
+    let first = store.begin_reply(id.clone(), question("第一個問題"))?;
+    store.finish_reply(first, "第一則回答".into())?;
+    let first = store.desktop.active()?.read_state();
+    assert_eq!(first, ThreadReadState { revision: 1, first_unread: Some(2) });
+    let second = store.begin_reply(id.clone(), question("第二個問題"))?;
+    store.finish_reply(second, "第二則回答".into())?;
+    let second = store.desktop.active()?.read_state();
+    assert_eq!(second, ThreadReadState { revision: 2, first_unread: Some(2) });
+    assert!(matches!(store.set_thread_read(&id, first.revision, ReadEdit::Read)?, ReadUpdate::Conflict(state) if state == second));
+
+    let (host,mut guest) = UnixStream::pair()?;
+    guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(SpeechLog::default())));
+    session.native_provider = true;
+    session.open_unread_thread(&format!("{id}\t{}",second.revision))?;
+    assert_eq!(session.conversation_bounds.context("缺少未讀頁面")?.last, 2);
+    session.acknowledge_reply_read(&format!("{id}\t{}\t2", second.revision))?;
+    assert_eq!(session.store.desktop.active()?.read_state(), second);
+    let state = match session.mark_thread_read(&id, second.revision, ReadEdit::Read)? {
+        ReadUpdate::Saved(state) => state,
+        _ => panic!("未儲存對話的已讀狀態"),
+    };
+    assert_eq!(state, ThreadReadState { revision: 3, first_unread: None });
+
+    let third = session.store.begin_reply(id.clone(), question("第三個問題"))?;
+    session.store.finish_reply(third, "當前顯示的回答".into())?;
+    let third = session.store.desktop.active()?.read_state();
+    assert_eq!(third.first_unread, Some(6));
+    session.acknowledge_reply_read(&format!("{id}\t{}\t6", third.revision))?;
+    assert_eq!(session.store.desktop.active()?.read_state(), ThreadReadState { revision: 5, first_unread: None });
+    assert!(matches!(session.mark_thread_read(&id, 5, ReadEdit::Unread)?, ReadUpdate::Saved(state) if state.first_unread == Some(0)));
+    let interrupted = session.store.begin_reply(id.clone(), question("中斷的問題"))?;
+    session.store.recover_reply_with_end(Some((&interrupted.run, AttemptEnd::now(AttemptState::Interrupted, Duration::ZERO,None))))?;
+    assert_eq!(session.store.desktop.active()?.read_state(), ThreadReadState { revision: 6, first_unread: Some(0) });
+
+    let deadline = super::retention_clock().as_millis()+1500;
+    session.desktop_control(&format!("91\t{deadline}\tthread-read-state\t{id}\t5\tread"))?;
+    loop {
+        let Frame(kind, text) = crate::wire::read_frame(&mut guest)?;
+        if kind == crate::wire::DESKTOP_PLAN_CONTROL {
+            assert_eq!(text,"91\tc\t6\t0");
+            break;
+        }
+    }
+
+    session.store.update(|desktop| desktop.branch_thread(&id, 4, "新分支".into(), true))?;
+    assert_eq!(session.store.desktop.active()?.read_state(), ThreadReadState::default());
+    session.store.set_thread_archived(&id,true)?;
+    drop(session);
+    let saved = Store::open(directory.path())?;
+    let archived = saved.desktop.threads.iter().find(|thread| thread.id == id).context("缺少封存對話")?;
+    assert!(archived.archived);
+    assert_eq!(archived.read_state(), ThreadReadState { revision: 6, first_unread: Some(0) });
     Ok(())
 }
 
@@ -1580,7 +2191,7 @@ fn launcher_searches_installed_apps_in_each_language_without_changing_the_open_a
         "49\ngames.gomoku\t五子棋\n"
     );
     assert_eq!(search(&mut session, "50\tMedia Player")?, "50\n");
-    assert_eq!(search(&mut session, "51\tmedia")?, "51\n");
+    assert_eq!(search(&mut session, "51\tmedia")?, "51\nmedia.netflix\tNetflix\n");
     session.store.update(|d| {
         d.language = "ko".into();
         d.install("media.player", true)
@@ -2951,6 +3562,15 @@ fn execution_receipts(input: &[Value]) -> Result<Vec<Value>> {
 
 #[test]
 fn steering_an_active_reply_appends_to_the_question_and_reuses_tool_results() -> Result<()> {
+    check_active_reply_steering(false)
+}
+
+#[test]
+fn cli_steering_checks_the_run_and_acknowledges_the_saved_instruction() -> Result<()> {
+    check_active_reply_steering(true)
+}
+
+fn check_active_reply_steering(cli: bool) -> Result<()> {
     use crate::wire::{ANSWER_CONTROL, write_frame};
     use serde_json::json;
     const QUESTION: &str = "查詢系統資訊並整理報告";
@@ -3017,17 +3637,39 @@ fn steering_an_active_reply_appends_to_the_question_and_reuses_tool_results() ->
     session.device = json!({"fixture":RESULT});
     session.provider = Some(("測試".into(),Box::new(GuidanceModel::default())));
     let worker = std::thread::spawn(move || session.serve());
+    write_frame(&mut peer,NOTIFICATIONS,"reply-notices-v1")?;
     write_frame(&mut peer,REPLY_INSTRUCTION,"enable")?;
+    if cli { write_frame(&mut peer,ANSWER_CONTROL,"enable-live")?; }
     write_frame(&mut peer,b'Q',QUESTION)?;
-    let id = wait_frame(&mut peer,|f| f.0 == ANSWER_CONTROL)?.1;
+    let announcement = wait_frame(&mut peer,|f| f.0 == ANSWER_CONTROL)?.1;
+    let (id, live) = announcement.split_once('\t').map_or((announcement.as_str(),None),|(id, live)| {
+        (id,Some(live.split_once('\t').unwrap()))
+    });
     assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("ready\t{id}\t1"));
     assert_eq!(wait_frame(&mut peer,|f| f.0 == b'D')?.1,"改寫前的串流");
-    write_frame(&mut peer,REPLY_INSTRUCTION,"stale\t過期內容")?;
-    write_frame(&mut peer,REPLY_INSTRUCTION,&format!("{id}\t{INSTRUCTION}"))?;
-    assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("saved\t{id}"));
+    if cli {
+        let (run, thread) = live.unwrap();
+        assert!(!thread.is_empty());
+        write_frame(&mut peer,REPLY_INSTRUCTION,&format!("cli\t8\t{id}\t{}\t過期執行",uuid::Uuid::nil()))?;
+        write_frame(&mut peer,REPLY_INSTRUCTION,&format!("cli\t9\t0\t{run}\t過期識別碼"))?;
+        write_frame(&mut peer,REPLY_INSTRUCTION,&format!("cli\t10\t{id}\t{run}\t{INSTRUCTION}"))?;
+        assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,"saved-cli\t10");
+        let snapshot = super::conversation_export::snapshot(dir.path())?;
+        let saved = snapshot.threads.iter().find(|saved| saved.id == thread).unwrap();
+        let attempt = saved.reply_attempts.iter().find(|attempt| attempt.run_id == run).unwrap();
+        assert_eq!(attempt.end.state, AttemptState::Steered);
+        assert_eq!(saved.messages[1].content,INSTRUCTION);
+    } else {
+        write_frame(&mut peer,REPLY_INSTRUCTION,"stale\t過期內容")?;
+        write_frame(&mut peer,REPLY_INSTRUCTION,&format!("{id}\t{INSTRUCTION}"))?;
+        assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("saved\t{id}"));
+    }
     let next = wait_frame(&mut peer,|f| f.0 == ANSWER_CONTROL && !f.1.is_empty())?.1;
+    let next = next.split_once('\t').map_or(next.as_str(),|(id,_)| id);
     assert_ne!(next,id);
     assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("ready\t{next}\t0"));
+    let completion = wait_frame(&mut peer, |frame| frame.0 == NOTIFICATIONS && frame.1.starts_with("banner\n"))?;
+    assert!(completion.1.starts_with("banner\n1\t0\treply_completed\t"));
     wait_frame(&mut peer,|f| f.0 == b'P' && f.1 == "0")?;
     drop(peer);
     worker.join().unwrap()?;
@@ -3037,6 +3679,12 @@ fn steering_an_active_reply_appends_to_the_question_and_reuses_tool_results() ->
     assert_eq!(thread.messages.iter().map(|item| (item.role.as_str(),item.content.as_str())).collect::<Vec<_>>(),
                [("user",QUESTION),("user",INSTRUCTION),("assistant","已依補充指示整理。")]);
     assert!(thread.resumable_run().is_none());
+    let [first_attempt, next_attempt] = &thread.reply_attempts[..] else { panic!("缺少兩次回覆嘗試"); };
+    assert_eq!(first_attempt.end.state, AttemptState::Steered);
+    assert_eq!(next_attempt.end.state, AttemptState::Completed);
+    assert_eq!(next_attempt.previous_run_id.as_deref(), Some(first_attempt.run_id.as_str()));
+    assert_eq!(first_attempt.question_index, Some(1));
+    assert_eq!(next_attempt.question_index, Some(1));
     let tools = &store.desktop.observations;
     let first: Vec<_> = tools.iter().filter(|item| item.name == "system_info").collect();
     assert_eq!(first.len(),1);
@@ -3114,6 +3762,10 @@ fn stopping_a_foreground_question_offers_resume_and_reopens_the_prompt() -> Resu
         ["整理報告", "已選擇 PDF。"]);
     assert!(thread.resumable_run().is_none());
     assert_eq!(store.desktop.observations.len(), 1);
+    let [stopped, completed] = &thread.reply_attempts[..] else { panic!("缺少停止及接續的回覆嘗試"); };
+    assert_eq!(stopped.end.state, AttemptState::Interrupted);
+    assert_eq!(completed.end.state, AttemptState::Completed);
+    assert_eq!(completed.previous_run_id.as_deref(), Some(stopped.run_id.as_str()));
     Ok(())
 }
 
@@ -3181,6 +3833,10 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     assert_eq!(store.desktop.observations.len(), 1);
     let evidence = &store.desktop.observations[0];
     assert_eq!(journal["run"], evidence.run);
+    let attempt = &store.desktop.active()?.reply_attempts[0];
+    assert_eq!(attempt.end.state, AttemptState::Recovered);
+    assert_eq!(attempt.run_id, evidence.run);
+    assert!(attempt.end.duration_ms.is_none());
     assert!(evidence.result.find(EVIDENCE).unwrap() > 40_000);
     let selection = format!("{}\t{}", evidence.thread, evidence.run);
 
@@ -4096,6 +4752,92 @@ fn notification_mode_is_saved_and_quiet_history_can_be_opened() -> Result<()> {
 }
 
 #[test]
+fn notification_schedule_is_acknowledged_and_reloaded() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let open = || -> Result<(Session, UnixStream)> {
+        let (host, peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let session = Session::new(
+            Store::open(directory.path())?,
+            Api::new()?,
+            Wire::new(host)?,
+            Box::new(Speech(Default::default())),
+        );
+        Ok((session, peer))
+    };
+    let frame = |peer: &mut UnixStream, expected: &str| -> Result<()> {
+        let received = wait_frame(peer, |item| item.0 == NOTIFICATIONS && item.1 == expected)?;
+        assert_eq!(received.1, expected);
+        Ok(())
+    };
+    let (mut session, mut peer) = open()?;
+    session.handle(&Frame(NOTIFICATIONS, "schedule\t8\t1320\t420\t31".into()))?;
+    frame(&mut peer, "schedule\t1320\t420\t31\t0")?;
+    frame(&mut peer, "schedule-result\t8\t1")?;
+    session.handle(&Frame(NOTIFICATIONS, "schedule\t9\t420\t420\t31".into()))?;
+    frame(&mut peer, "schedule-result\t9\t0")?;
+    drop(session);
+
+    let (mut session, mut peer) = open()?;
+    session.notifications_view()?;
+    frame(&mut peer, "schedule\t1320\t420\t31\t0")?;
+    session.handle(&Frame(NOTIFICATIONS, "focus\toff\t20261211".into()))?;
+    frame(&mut peer, "schedule\t1320\t420\t31\t20261211")?;
+    session.handle(&Frame(NOTIFICATIONS, "schedule\t10\t0\t0\t0".into()))?;
+    frame(&mut peer, "schedule\t0\t0\t0\t0")?;
+    frame(&mut peer, "schedule-result\t10\t1")?;
+    Ok(())
+}
+
+#[test]
+fn reply_notices_survive_restart_and_open_the_matching_answer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let source = store.desktop.current.clone();
+    let question = |text: &str| Message { role: "user".into(), content: text.into() };
+    let first = store.begin_reply(source.clone(), question("第一則提問"))?;
+    let first_run = first.run.clone();
+    store.finish_reply(first, "第一則回覆".into())?;
+    let second = store.begin_reply(source.clone(), question("第二則提問"))?;
+    let failed = AttemptEnd::now(AttemptState::Failed, Duration::ZERO, Some("provider_timeout"));
+    store.recover_reply_with_end(Some((&second.run, failed)))?;
+    let third = store.begin_reply(source.clone(), question("第三則提問"))?;
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    store.recover_reply()?;
+    store.recover_reply()?;
+    store.update(|desktop| { desktop.new_thread(); Ok(()) })?;
+
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("desktop.json"))?)?;
+    let notices = saved["Notifications"]["reply_items"].as_array().unwrap();
+    assert_eq!(notices.iter().map(|notice| notice["kind"].as_str().unwrap()).collect::<Vec<_>>(),
+               ["reply_completed", "reply_failed", "reply_recovered"]);
+    assert_eq!(notices[0]["run_id"], first_run);
+    assert_eq!(notices[1]["run_id"], second.run);
+    assert_eq!(notices[2]["run_id"], third.run);
+    assert!(notices.iter().all(|notice| notice["thread_id"] == source && notice.get("plan_id").is_none()));
+    assert_eq!(saved["Notifications"]["items"], serde_json::json!([]));
+
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.notification_command("list")?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == NOTIFICATIONS && f.1.starts_with("badge\t"))?.1, "badge\t0");
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == NOTIFICATIONS && f.1.starts_with("list"))?.1, "list");
+    session.notification_command("reply-notices-v1")?;
+    let list = wait_frame(&mut peer, |f| f.0 == NOTIFICATIONS && f.1.starts_with("list\n"))?.1;
+    assert!(list.contains("\n3\t0\treply_recovered\t") && list.ends_with(&format!("\t{source}")));
+    session.notification_command("open\t1")?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == b'a')?.1, "第一則回覆");
+    wait_frame(&mut peer, |f| f.0 == NOTIFICATIONS && f.1 == "reveal-reply")?;
+    assert_eq!(session.store.desktop.current, source);
+    assert!(session.conversation_bounds.unwrap().newer);
+    assert_eq!(session.conversation_messages, [1, 2]);
+    Ok(())
+}
+
+#[test]
 fn spoken_replies_use_live_interface_language() -> Result<()> {
     struct Reply;
     impl Model for Reply {
@@ -4377,5 +5119,129 @@ fn conversation_appearance_persists_and_replay_respects_temporary_retention() ->
     assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("這是暫存回答"));
     drop(session);
     assert_eq!(Store::open(dir.path())?.desktop.conversation_appearance, ConversationAppearance::LargeText);
+    Ok(())
+}
+
+#[test]
+fn manual_context_compaction_preserves_sources_and_applies_to_later_replies() -> Result<()> {
+    #[derive(Default)]
+    struct Probe {
+        batches: Vec<Vec<Value>>,
+        reject: bool,
+        cancel_next: bool,
+        stop: Option<Arc<AtomicBool>>,
+    }
+    struct CompactModel(Arc<std::sync::Mutex<Probe>>);
+    impl Model for CompactModel {
+        fn dialogue_byte_budget(&self) -> Option<usize> { Some(12 * 1024) }
+        fn set_cancel(&mut self, stop: Arc<AtomicBool>) { self.0.lock().unwrap().stop = Some(stop); }
+        fn clear_cancel(&mut self) { self.0.lock().unwrap().stop = None; }
+        fn round(
+            &mut self, history: &[Value], tools: &[Value], _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let request = serde_json::to_string(history)?;
+            assert!(request.len() <= 12 * 1024);
+            let mut log = self.0.lock().unwrap();
+            if request.contains("Create a compact reference") {
+                assert!(tools.is_empty());
+                assert!(!request.contains("private observation"), "{request}");
+                if !log.reject && !log.cancel_next { assert!(!request.contains("最近提問"), "{request}"); }
+                log.batches.push(history.to_vec());
+                if log.cancel_next { log.stop.as_ref().unwrap().store(true, Ordering::Release); }
+                let items = if log.reject {
+                    vec![serde_json::json!({"type":"function_call","name":"unexpected"})]
+                } else {
+                    Vec::new()
+                };
+                return Ok(Round { text: "較早的目標是驗證模型上下文。".into(), items });
+            }
+            assert!(request.contains("較早的目標是驗證模型上下文。"));
+            assert!(request.contains("最近提問三") && request.contains("最近提問四"));
+            assert!(!request.contains("當時的原始句子"));
+            assert!(request.contains("接下來要做什麼"));
+            Ok(Round { text: "繼續驗證。".into(), items: vec![] })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.update(|desktop| {
+        let thread = desktop.threads.first_mut().unwrap();
+        for (i, query) in ["歷史開頭", "接著追蹤", "最近提問三", "最近提問四"].into_iter().enumerate() {
+            thread.messages.push(Message { role: "user".into(), content: query.into() });
+            if i == 0 {
+                thread.messages.push(Message {
+                    role: "tool".into(), content: "private observation".into()
+                });
+            }
+            thread.messages.push(Message {
+                role: "assistant".into(),
+                content: if i == 0 {
+                    format!("當時的原始句子{}{}", "原文".repeat(2800), "原始結尾")
+                } else { format!("完成第 {} 輪", i + 1) },
+            });
+        }
+        Ok(())
+    })?;
+    let thread = store.desktop.active()?.clone();
+    let id = &thread.id;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    let probe = Arc::new(std::sync::Mutex::new(Probe::default()));
+    session.provider = Some(("fixture".into(), Box::new(CompactModel(probe.clone()))));
+    session.handle(&Frame(CONVERSATION_EDIT, format!("31\t{id}\tcompact\t")))?;
+    wait_frame(&mut peer, |frame| frame.0 == CONVERSATION_EDIT && frame.1 == "done\t31\tok")?;
+    wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "context_compacted")?;
+    let compacted = session.store.desktop.active()?;
+    assert!(compacted.messages == thread.messages);
+    let checkpoint = compacted.checkpoint().unwrap().clone();
+    assert_eq!(checkpoint.through, 5);
+    let mut earlier_branch = session.store.desktop.clone();
+    earlier_branch.branch_thread(id, 3, "較早的分支".into(), true)?;
+    assert!(earlier_branch.active()?.checkpoint().is_none());
+    let mut compacted_branch = session.store.desktop.clone();
+    compacted_branch.branch_thread(id, checkpoint.through, "保留摘要的分支".into(), true)?;
+    assert_eq!(compacted_branch.active()?.checkpoint().unwrap().through, 4);
+    assert_eq!(compacted_branch.active()?.checkpoint().unwrap().summary, checkpoint.summary);
+    {
+        let probe = probe.lock().unwrap();
+        let joined = serde_json::to_string(&probe.batches)?;
+        assert!(probe.batches.len() >= 2);
+        assert!(joined.contains("當時的原始句子") && joined.contains("原始結尾"));
+        assert!(joined.contains("Previous summary for reference:"));
+    }
+    let persisted = conversation_export::snapshot(dir.path())?;
+    assert_eq!(persisted.threads[0].checkpoint(), Some(&checkpoint));
+
+    std::thread::scope(|scope| -> Result<()> {
+        let read = scope.spawn(|| wait_frame(&mut peer, |frame| frame.0 == b'K'));
+        session.query("接下來要做什麼")?;
+        read.join().expect("讀取完整回覆的執行緒")?;
+        Ok(())
+    })?;
+    assert_eq!(session.store.desktop.active()?.messages.len(), thread.messages.len() + 2);
+    probe.lock().unwrap().reject = true;
+    session.handle(&Frame(CONVERSATION_EDIT, format!("32\t{id}\tcompact\t")))?;
+    wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "context_compact_failed")?;
+    assert_eq!(session.store.desktop.active()?.checkpoint(), Some(&checkpoint));
+    {
+        let mut probe = probe.lock().unwrap();
+        probe.reject = false;
+        probe.cancel_next = true;
+    }
+    session.handle(&Frame(CONVERSATION_EDIT, format!("33\t{id}\tcompact\t")))?;
+    wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "reply_stopped")?;
+    assert_eq!(session.store.desktop.active()?.checkpoint(), Some(&checkpoint));
+
+    session.handle(&Frame(
+        crate::wire::DESKTOP_PLAN_CONTROL,
+        format!("34\t{}\treset-thread-context\t{id}", retention_clock().as_millis() + 1500),
+    ))?;
+    wait_frame(&mut peer, |frame| frame.0 == crate::wire::DESKTOP_PLAN_CONTROL && frame.1 == "34\ts")?;
+    let reset = conversation_export::snapshot(dir.path())?;
+    assert!(reset.threads[0].checkpoint().is_none());
+    assert!(reset.threads[0].messages.starts_with(&thread.messages));
     Ok(())
 }

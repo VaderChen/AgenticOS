@@ -14,7 +14,7 @@ struct AudioOutput {
   unsigned card, device;
 };
 
-static inline bool audio_output_selected(struct AudioOutput *output) {
+static inline bool audio_output_preferred(struct AudioOutput *output) {
   int fd = open("/etc/agenticos/audio-devices",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
   if (fd < 0) return false;
   struct stat metadata;
@@ -37,18 +37,23 @@ static inline bool audio_output_selected(struct AudioOutput *output) {
   if (device > 65535) return false;
   memcpy(output->id,id,length);
   output->id[length] = 0;
+  output->device = device;
+  return true;
+}
+
+static inline bool audio_output_selected(struct AudioOutput *output) {
+  if (!audio_output_preferred(output)) return false;
   char index[24], path[64];
   snprintf(path,sizeof path,"/proc/asound/%s",output->id);
-  size = readlink(path,index,sizeof index-1);
+  ssize_t size = readlink(path,index,sizeof index-1);
   if (size <= 4 || size == (ssize_t)sizeof index-1) return false;
   index[size] = 0;
   if (strncmp(index,"card",4) || strspn(index+4,"0123456789") != (size_t)size-4) return false;
   unsigned long card = strtoul(index+4,NULL,10);
   if (card > 65535) return false;
-  snprintf(path,sizeof path,"/sys/class/sound/pcmC%luD%up",card,device);
+  snprintf(path,sizeof path,"/sys/class/sound/pcmC%luD%up",card,output->device);
   if (access(path,F_OK)) return false;
   output->card = (unsigned)card;
-  output->device = device;
   return true;
 }
 

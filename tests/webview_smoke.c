@@ -65,20 +65,20 @@ static int negotiate(int fd, uint64_t start, int clipboard, int motion) {
 enum Scene { SIMPLE, CLIPBOARD, SYSTEM_THEME, MOTION, MOTION_NORMAL, GRAPHICS,
              TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
 /* --graphics tests/webview_graphics/controls.html tests/webview_graphics/controls.js 啟動器 [參數...] */
-static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_DOCUMENT + 1];
+static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_SCRIPT + 1];
 
-static int read_document(const char *path, char *document) {
+static int read_document(const char *path, char *document, size_t limit) {
   FILE *file = fopen(path, "rb");
   if (!file) {
     perror(path);
     return 0;
   }
-  size_t bytes = fread(document, 1, WEB_MAX_DOCUMENT, file);
+  size_t bytes = fread(document, 1, limit, file);
   int ok = bytes && !memchr(document, 0, bytes) && fgetc(file) == EOF && !ferror(file);
   document[bytes] = 0;
   fclose(file);
   if (!ok)
-    fprintf(stderr, "無法讀取測試文件 %s，須提供 1 至 %u 位元組的文字。\n", path, (unsigned)WEB_MAX_DOCUMENT);
+    fprintf(stderr, "無法讀取測試文件 %s，須提供 1 至 %u 位元組的文字。\n", path, (unsigned)limit);
   return ok;
 }
 
@@ -121,6 +121,13 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       "100%;padding:0;margin:0;border:0}button{background:#676767}"
       "</style><button></button><script src='/app.js'></script>";
   const char *script = theme ? theme_script : tap_script;
+  if (scene == SIMPLE) {
+    /* 在傳輸上限的最後一個位元組執行指令，可從畫素與點擊結果偵測截斷。 */
+    const size_t prefix = WEB_MAX_SCRIPT - strlen(tap_script);
+    memset(graphics_script, ' ', prefix);
+    memcpy(graphics_script + prefix, tap_script, strlen(tap_script) + 1);
+    script = graphics_script;
+  }
   unsigned ready_color = 0x339966, clicked_color = 0x174ca2;
   int clipboard = scene == CLIPBOARD;
   char training_page[sizeof shader_style + sizeof shader_controls + sizeof shader_card];
@@ -284,7 +291,7 @@ int main(int argc, char **argv) {
   if (motion || motion_normal) { argc--; argv++; }
   int graphics = argc > 1 && !strcmp(argv[1], "--graphics");
   if (graphics) {
-    if (argc < 5 || !read_document(argv[2], graphics_page) || !read_document(argv[3], graphics_script))
+    if (argc < 5 || !read_document(argv[2], graphics_page, WEB_MAX_DOCUMENT) || !read_document(argv[3], graphics_script, WEB_MAX_SCRIPT))
       return 2;
     argc -= 3;
     argv += 3;

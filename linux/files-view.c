@@ -36,6 +36,7 @@
 #include <sys/epoll.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -43,6 +44,7 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { USAGE_OUTPUT_BYTES = USAGE_RANK_LIMIT*(5*(PATH_MAX+NAME)+96)+256+USAGE_TYPE_OUTPUT_BYTES };
+enum { USAGE_AGE_OUTPUT_BYTES = USAGE_OUTPUT_BYTES+USAGE_AGE_LIMIT*(96+USAGE_AGE_RANK_LIMIT*(5*PATH_MAX+80)) };
 enum {
   BROWSER_TOOLBAR_Y = 8, BROWSER_TOOLBAR_PITCH = CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,
   BROWSER_PATH_Y = BROWSER_TOOLBAR_Y, BROWSER_PATH_HEIGHT = 34,
@@ -54,8 +56,8 @@ enum {
 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
-enum Request { LIST, REVEAL_ITEM, PREFIX_ITEM, RESOLVE_LINK_TARGET, TAG_READ, TAG_CHANGE, MOUNT_LOCATION, NETWORK_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_SELECTION, INFO_ACL, INFO_XATTRS, INFO_MODE_CHANGE, INFO_GROUP_CHOICES, INFO_GROUP_CHANGE, INFO_USAGE, INFO_DUPLICATES, INFO_CHECKSUM, INFO_COMPARE, INFO_TEXT_DIFF, INFO_USERS, INFO_VOLUME_USERS, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER, ZIP_VERIFY,
+enum Request { LIST, REVEAL_ITEM, PREFIX_ITEM, RESOLVE_LINK_TARGET, TAG_READ, TAG_CHANGE, TAG_BATCH_READ, TAG_BATCH_CHANGE, MOUNT_LOCATION, NETWORK_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+               TRASH_LIST_FOR_EMPTY, TRASH_FILTER, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_SELECTION, INFO_ACL, INFO_XATTRS, INFO_MODE_CHANGE, INFO_GROUP_CHOICES, INFO_GROUP_CHANGE, INFO_USAGE, INFO_DUPLICATES, INFO_CHECKSUM, INFO_COMPARE, INFO_TEXT_DIFF, INFO_USERS, INFO_VOLUME_USERS, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER, ZIP_VERIFY,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK, BATCH_GROUP,
                RENAME_PLAN, BATCH_RENAME, RENAME_UNDO_STATUS, RENAME_UNDO, HEX_PAGE, EXPORT_IMAGE,
@@ -72,6 +74,10 @@ static bool transfer_request(enum Request request) {
          request == ZIP_PACK || request == ZIP_MEMBER || request == ZIP_VERIFY || request == EXPORT_IMAGE ||
          request == CREATE_MANIFEST;
 }
+static bool tracked_transfer(enum Request request) {
+  return request == COPY_ITEM || request == MOVE_ITEM || request == BATCH_COPY ||
+         request == BATCH_MOVE || request == BATCH_DROP;
+}
 static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
          request == BATCH_RESTORE || request == BATCH_DROP || request == BATCH_GROUP ||
@@ -80,7 +86,7 @@ static bool batch_request(enum Request request) {
 static bool background_request(enum Request request) {
   return transfer_request(request) || batch_request(request) || request == ZIP_UNPACK;
 }
-enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, GROUP_FOLDER, RENAME, LOCATION_FORM, PREFIX_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
+enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, GROUP_FOLDER, RENAME, LOCATION_FORM, PREFIX_FORM, TRASH, TRASH_SEARCH_FORM, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
             PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW, TAG_EDITOR, TAG_SEARCH, PATH_LEVELS,
             IMAGE_EXPORT, DEFAULT_APPS, TABLE_VIEW };
 enum ImageExportChoice { EXPORT_BACK, EXPORT_PNG, EXPORT_JPEG, EXPORT_WEBP, EXPORT_ORIGINAL, EXPORT_1920, EXPORT_1024,
@@ -90,6 +96,7 @@ struct ImageExportView {
   uint64_t width, height;
 };
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO };
+enum ConfirmationFocus { CONFIRM_CANCEL_BUTTON, CONFIRM_READ_ONLY, CONFIRM_ACCEPT_BUTTON };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO, SEARCH_LINK_TARGET };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum { DROP_SCROLL_EDGE = ROW/3, DROP_SCROLL_DELAY_MS = 280, DROP_SCROLL_STEP_MS = 100 };
@@ -242,13 +249,16 @@ struct RenameDraft {
   enum RenameMode mode;
   bool ready, accept_focused, number_before;
 };
-enum FileHandler { HANDLER_PREVIEW, HANDLER_TEXT, HANDLER_DOCUMENT, HANDLER_MEDIA, HANDLER_PAINT, HANDLER_SYSTEM, FILE_HANDLERS };
+enum FileHandler { HANDLER_PREVIEW, HANDLER_TEXT, HANDLER_DOCUMENT, HANDLER_MEDIA, HANDLER_PAINT,
+                   HANDLER_SPREADSHEET, HANDLER_OFFICE, HANDLER_SYSTEM, FILE_HANDLERS };
 static const struct { char code; const char *id; unsigned title; enum Icon icon; } file_handlers[FILE_HANDLERS] = {
   [HANDLER_PREVIEW] = {'p',"preview",T_files_open_with_preview,IC_VISIBILITY},
   [HANDLER_TEXT] = {'t',"text-editor",T_text_title,IC_NEW},
   [HANDLER_DOCUMENT] = {'d',"document-editor",T_files_open_with_document,IC_FILE},
   [HANDLER_MEDIA] = {'m',"media-player",T_media_title,IC_PLAY},
   [HANDLER_PAINT] = {'a',"paint",T_paint_title,IC_IMAGE},
+  [HANDLER_SPREADSHEET] = {'L',"spreadsheet",T_files_open_with_spreadsheet,IC_GRID_VIEW},
+  [HANDLER_OFFICE] = {'E',"office",T_files_open_with_office,IC_FILE},
   [HANDLER_SYSTEM] = {'s',"system",T_files_default_app_system,IC_SETTINGS},
 };
 struct FileChooser {
@@ -270,7 +280,8 @@ struct DefaultAppSettings {
 };
 struct FileTransferProgress {
   uint64_t done, total, copied, size;
-  bool stopping;
+  bool stopping, pausable, paused;
+  char pending;
 };
 enum { TRANSFER_HISTORY = 8, TRANSFER_VISIBLE = 16 };
 struct TransferRecord {
@@ -310,6 +321,7 @@ struct Files {
   bool wake_registered;
   char dir[PATH_MAX], path_label[PATH_MAX * 3], input[PATH_MAX], selected_path[PATH_MAX];
   char search_query[PATH_MAX], search_folder[NAME * 3];
+  char trash_query[DESKTOP_EDIT_BYTES];
   char *search_filter, *search_filter_input;
   bool search_filter_focused;
   char saved_search_name[SAVED_SEARCH_NAME];
@@ -352,6 +364,11 @@ struct Files {
   enum View tag_return;
   uint8_t tag_mask;
   int tag_focus;
+  struct BatchTags {
+    char token[65];
+    unsigned counts[TAG_COUNT], changed, unchanged, failed;
+    bool active, removing, reported;
+  } batch_tags;
   bool finished, truncated, request_cancelled, home_request, auto_measure;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   enum FileSearchMode search_mode, result_mode;
@@ -360,7 +377,8 @@ struct Files {
   bool tag_search_results, search_timed_out;
   bool search_show_hidden, saved_search_wait;
   bool search_from_trash, tree_refresh, show_hidden;
-  bool trash_empty_supported, picked_from_trash, confirm_accept, trash_report;
+  bool trash_empty_supported, picked_from_trash, mount_read_only, trash_report;
+  enum ConfirmationFocus confirm_focus;
   enum TrashAPI trash_request;
   uint64_t unmount_id;
   bool unmount_from_monitor;
@@ -855,7 +873,8 @@ static bool begin_request(enum Request request) {
   files->request = request;
   files->batch_clipboard_cut = false;
   files->progress = (struct FileTransferProgress){0};
-  if (!transfer_request(request) || send(files->stream,"p",1,MSG_NOSIGNAL) != 1)
+  const size_t handshake = tracked_transfer(request) ? 2 : 1;
+  if (!transfer_request(request) || send(files->stream,"pV",handshake,MSG_NOSIGNAL) < 1)
     shutdown(files->stream, SHUT_WR);
   if (fcntl(files->stream, F_SETFL, O_NONBLOCK) != 0) {
     end_stream();
@@ -875,11 +894,14 @@ static bool run_request(enum Request request, const char *path, char *const args
   if (files->child > 0) return false;
   files->child = desktop_start_helper(path,args,&files->stream,false);
   if (!begin_request(request)) return false;
-  if (request == COPY_ITEM || request == MOVE_ITEM || request == BATCH_COPY ||
-      request == BATCH_MOVE || request == BATCH_DROP) {
+  if (tracked_transfer(request)) {
     unsigned title = request == BATCH_DROP ? T_files_transfers_title :
       request == MOVE_ITEM || request == BATCH_MOVE ? T_files_transfer_move : T_clipboard_copy;
-    files->transfer = (struct TransferRecord){.id=++transfer_view.serial,.title=title};
+    if (!transfer_view.serial &&
+        getrandom(&transfer_view.serial,sizeof transfer_view.serial,GRND_NONBLOCK) != (ssize_t)sizeof transfer_view.serial)
+      transfer_view.serial = (uint64_t)time(NULL)<<32 ^ (uint64_t)getpid()<<16 ^ linux_retention_ms();
+    if (!++transfer_view.serial) ++transfer_view.serial;
+    files->transfer = (struct TransferRecord){.id=transfer_view.serial,.title=title};
     const char *source = strrchr(args[4],'/'), *target = strrchr(args[5],'/');
     snprintf(files->transfer.folders,sizeof files->transfer.folders,"%.*s → %.*s",
              NAME-1,source && source[1] ? source+1 : args[4],
@@ -995,8 +1017,12 @@ static void prepare_selection_request(void) {
 }
 
 static void select_names(const char *anchor, const char *target) {
-  bool started = files->view == TRASH ? start(SELECT_NAMES,"trash-select",anchor,target) :
-                 start_ordered(SELECT_NAMES,"select-entries",files->dir,anchor,target,listing_options(files->order));
+  bool started;
+  if (files->view == TRASH && *files->trash_query) {
+    char *args[] = {"agenticos","--files","--ui","trash-search-select",files->trash_query,(char *)anchor,(char *)target,NULL};
+    started = run_request(SELECT_NAMES,"/opt/agenticos/agenticos",args);
+  } else if (files->view == TRASH) started = start(SELECT_NAMES,"trash-select",anchor,target);
+  else started = start_ordered(SELECT_NAMES,"select-entries",files->dir,anchor,target,listing_options(files->order));
   if (started) prepare_selection_request();
 }
 
@@ -1004,7 +1030,10 @@ static void invert_selection(void) {
   char *args[SELECTION_LIMIT+9] = {"agenticos","--files","--ui"};
   char order[24];
   size_t n = 3;
-  if (files->view == TRASH) args[n++] = "trash-inverse";
+  if (files->view == TRASH) {
+    args[n++] = *files->trash_query ? "trash-search-inverse" : "trash-inverse";
+    if (*files->trash_query) args[n++] = files->trash_query;
+  }
   else {
     struct ListingOptions view = listing_options(files->order);
     if (view.api >= LISTING_VISIBILITY && !view.show_hidden) args[n++] = "--hide-dotfiles";
@@ -1117,19 +1146,30 @@ static void visit_history(int step) {
 
 static void ask_empty_trash(void);
 
+static const char *trash_filter_query(void) {
+  return files->view == TRASH_SEARCH_FORM ? files->input : files->view == TRASH ? files->trash_query : "";
+}
+
 static void load_trash(size_t start_at, bool confirm_empty) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
+  bool editing = files->view == TRASH_SEARCH_FORM;
+  const char *query = trash_filter_query();
   enum TrashAPI api = workspace.trash_api == TRASH_UNCHECKED ? TRASH_DESTINATION : workspace.trash_api;
-  if (start(confirm_empty ? TRASH_LIST_FOR_EMPTY : TRASH_LIST,
-            api == TRASH_DESTINATION ? "trash-list-v3" : api == TRASH_MULTIPLE ? "trash-list-v2" : "trash-list",position,NULL)) {
+  if (*query) api = TRASH_DESTINATION;
+  const char *operation = *query ? "trash-search-v1" : api == TRASH_DESTINATION ? "trash-list-v3" :
+                          api == TRASH_MULTIPLE ? "trash-list-v2" : "trash-list";
+  if (start(editing ? TRASH_FILTER : confirm_empty ? TRASH_LIST_FOR_EMPTY : TRASH_LIST,
+            operation,position,*query ? query : NULL)) {
     files->trash_revision = workspace.trash_revision;
     files->trash_request = api;
     files->list_offset = start_at;
     files->trash_report = false;
     files->list_notice = 0;
     if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
+    if (editing) return;
     if (files->view != TRASH) {
+      files->trash_query[0] = 0;
       clear_selection();
       files->picked_from_trash = true;
       files->batch_report = false;
@@ -1342,7 +1382,7 @@ static void dispose_tab(void) {
   if (files->child > 0) {
     switch (files->request) {
     case LIST: case REVEAL_ITEM: case PREFIX_ITEM: case RESOLVE_LINK_TARGET:
-    case MOUNT_LOCATION: case NETWORK_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY:
+    case MOUNT_LOCATION: case NETWORK_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case TRASH_FILTER:
     case SEARCH_FILES: case SELECT_NAMES:
     case PREVIEW: case OPEN_ITEM: case OPEN_HANDLERS: case RENAME_PLAN:
     case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_SELECTION: case INFO_ACL: case INFO_USAGE: case INFO_DUPLICATES: case INFO_CHECKSUM: case INFO_COMPARE:
@@ -1395,6 +1435,7 @@ static bool tab_location_is_trash(const struct Files *tab) {
 }
 
 static size_t tab_location_top(const struct Files *tab,bool trash) {
+  if (trash && *tab->trash_query) return 0;
   if (!trash && tab->view != BROWSER && tab->history_count)
     return tab->history[tab->history_index].top;
   return tab->start+(size_t)tab->top;
@@ -2077,6 +2118,10 @@ static unsigned error_message(const char *code) {
     if (!strcmp(code,"unsupported") || !strcmp(code,"invalid")) return T_files_tags_unsupported;
     if (!strcmp(code,"changed")) return T_files_tags_changed;
   }
+  if (files->request == TAG_BATCH_READ || files->request == TAG_BATCH_CHANGE) {
+    if (!strcmp(code,"unsupported") || !strcmp(code,"invalid")) return T_files_tags_unsupported;
+    if (!strcmp(code,"changed") || !strcmp(code,"missing")) return T_files_tags_batch_changed;
+  }
   if (files->request == OPEN_HANDLERS && !strcmp(code,"unsupported"))
     return files->chooser.setting_default ? T_files_default_app_unsupported : T_files_open_with_none;
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"unsupported")) return T_files_open_with_none;
@@ -2115,6 +2160,8 @@ static unsigned error_message(const char *code) {
     {"network_address", T_files_network_address}, {"network_unmounted", T_files_network_unmounted},
     {"table_invalid", T_files_table_invalid},
     {"cross_device", T_files_cross_device},
+    {"storage_full", T_files_zip_full},
+    {"move_incomplete", T_files_move_incomplete},
     {"cancelled", T_files_transfer_cancelled},
     {"preview_limits", T_files_preview_limits},
     {"pdf_engine", T_files_pdf_engine}, {"pdf_password", T_files_pdf_password},
@@ -2292,6 +2339,7 @@ static bool finish_batch(char *header, char *body) {
       totals[1] != (uint64_t)files->batch_count-totals[0]) return false;
   bool failed[SELECTION_LIMIT] = {0};
   unsigned first_error = 0;
+  bool published = false;
   for (uint64_t i = 0; i < totals[1]; ++i) {
     char *line = strsep(&body,"\n");
     char *index = strsep(&line,"\t");
@@ -2299,7 +2347,10 @@ static bool finish_batch(char *header, char *body) {
     if (!body || !line || !*line || !file_wire_numbers(index,&number,1) ||
         number >= (uint64_t)files->batch_count || failed[number]) return false;
     failed[number] = true;
-    if (!first_error || !strcmp(line,"cancelled")) first_error = error_message(line);
+    bool incomplete = !strcmp(line,"move_incomplete");
+    if (!first_error || incomplete || (!published && !strcmp(line,"cancelled")))
+      first_error = error_message(line);
+    published |= incomplete;
   }
   if (*body) return false;
   if (files->request == BATCH_MOVE && files->batch_clipboard_cut &&
@@ -2348,7 +2399,7 @@ static bool finish_batch(char *header, char *body) {
   }
   const char *modified = files->batch_target ? files->batch_target : files->batch_source;
   bool reload = !batch_creates_sibling(files->request) || (modified && !strcmp(files->dir,modified));
-  invalidate_batch_paths(totals[0] > 0 || files->request == BATCH_GROUP);
+  invalidate_batch_paths(totals[0] > 0 || published || files->request == BATCH_GROUP);
   if (files->request != BATCH_SYMLINK && files->request != BATCH_RESTORE) tree_changed();
   if (files->request == BATCH_RESTORE && !files->disposed) trash_page(files->start);
   else if (reload && !files->disposed && files->view != TRASH) list(files->dir,files->start);
@@ -2493,9 +2544,9 @@ static bool usable_rank_path(const char *path) {
   }
 }
 
-static bool read_usage_rank(struct UsageRank *rank,uint64_t total,bool nested) {
+static bool read_usage_rank(struct UsageRank *rank,uint64_t total,bool nested,int limit) {
   char *cursor = rank->data;
-  while (cursor && *cursor && rank->count < USAGE_RANK_LIMIT) {
+  while (cursor && *cursor && rank->count < limit) {
     char *line = strsep(&cursor,"\n");
     char *kind = strsep(&line,"\t"), *size = strsep(&line,"\t"), *name = strsep(&line,"\t");
     uint64_t bytes;
@@ -2511,25 +2562,25 @@ static bool read_usage_rank(struct UsageRank *rank,uint64_t total,bool nested) {
     rank->items[rank->count++] = (struct UsageRankItem){.bytes=bytes,.name=name,.label=line,.parent=parent,.kind=*kind};
   }
   return (!cursor || !*cursor) && (uint64_t)rank->count ==
-         (rank->total < USAGE_RANK_LIMIT ? rank->total : USAGE_RANK_LIMIT);
+         (rank->total < (uint64_t)limit ? rank->total : (uint64_t)limit);
 }
 
-static struct UsageRank *load_usage_rank(const char *data,size_t length,uint64_t count,uint64_t total,bool nested) {
+static struct UsageRank *load_usage_rank(const char *data,size_t length,uint64_t count,uint64_t total,bool nested,int limit) {
   struct UsageRank *rank = calloc(1,sizeof *rank);
   if (!rank) return NULL;
   rank->data = strndup(data,length);
   rank->selected = -1;
   rank->total = count;
-  if (rank->data && read_usage_rank(rank,total,nested)) return rank;
+  if (rank->data && read_usage_rank(rank,total,nested,limit)) return rank;
   usage_rank_free(rank);
   return NULL;
 }
 
-static bool read_usage_types(struct UsageTypes *types,const char *body,uint64_t total) {
+static bool read_usage_types(struct UsageTypes *types,const char *body,const char *limit,uint64_t total) {
   uint64_t sum = 0, previous = total;
   unsigned seen = 0;
-  while (*body) {
-    const char *end = strchr(body,'\n');
+  while (body < limit) {
+    const char *end = memchr(body,'\n',(size_t)(limit-body));
     char row[72];
     if (!end || end == body || (size_t)(end-body) >= sizeof row || types->count == USAGE_TYPE_LIMIT)
       return false;
@@ -2554,17 +2605,59 @@ static bool read_usage_types(struct UsageTypes *types,const char *body,uint64_t 
   return types->count && sum == total;
 }
 
+static bool read_usage_ages(struct UsageAges *ages,const char *body,uint64_t total) {
+  const char *end = strchr(body,'\n');
+  char header[96];
+  if (!end || (size_t)(end-body) >= sizeof header) return false;
+  memcpy(header,body,(size_t)(end-body));
+  header[end-body] = 0;
+  if (!file_wire_numbers(header,&ages->total,1) || ages->total > total) return false;
+  ages->selected = -1;
+  body = end+1;
+  int previous = -1;
+  uint64_t remaining = ages->total;
+  while (*body) {
+    end = strchr(body,'\n');
+    if (strncmp(body,"B\t",2) || !end || (size_t)(end-body) >= sizeof header) return false;
+    memcpy(header,body+2,(size_t)(end-body-2));
+    header[end-body-2] = 0;
+    char *fields = header, *key = strsep(&fields,"\t");
+    int bucket = previous+1;
+    while (bucket < USAGE_AGE_LIMIT && strcmp(usage_ages[bucket].key,key)) ++bucket;
+    uint64_t values[3];
+    if (bucket == USAGE_AGE_LIMIT || !file_wire_numbers(fields,values,3) ||
+        values[0] > remaining || !values[1] || values[2] > values[1]) return false;
+    const char *next = strstr(end,"\nB\t");
+    next = next ? next+1 : end+strlen(end);
+    int index = ages->buckets.count;
+    ages->files[index] = load_usage_rank(end+1,(size_t)(next-end-1),values[2],values[0],true,USAGE_AGE_RANK_LIMIT);
+    if (!ages->files[index]) return false;
+    ages->buckets.rows[index].bytes = values[0];
+    ages->buckets.rows[index].items = values[1];
+    ages->buckets.rows[index].title = usage_ages[bucket].title;
+    ++ages->buckets.count;
+    remaining -= values[0];
+    previous = bucket;
+    body = next;
+  }
+  return !remaining;
+}
+
 static bool read_usage(char *header, const char *body) {
   uint64_t usage[USAGE_FIELDS];
   if (strncmp(header,"U\t",2) || !file_wire_numbers(header+2,usage,USAGE_FIELDS)) return false;
   struct UsageRank *rank = NULL;
   struct UsageRank *large = NULL;
   struct UsageTypes *types = NULL;
+  struct UsageAges *ages = NULL;
   if (body && *body) {
     if (strncmp(body,"R\n",2)) return false;
     const char *section = strstr(body+1,"\nF\t");
     const char *categories = strstr(body+1,"\nC\n");
-    const char *end_rows = categories ? categories+1 : body+strlen(body);
+    const char *age_section = strstr(body+1,"\nA\t");
+    const char *end_types = age_section ? age_section+1 : body+strlen(body);
+    const char *end_rows = categories ? categories+1 : end_types;
+    if (categories && categories >= end_types) return false;
     const char *direct = body+2;
     if (section) {
       if (section >= end_rows) return false;
@@ -2573,39 +2666,44 @@ static bool read_usage(char *header, const char *body) {
       errno = 0;
       uint64_t file_count = strtoull(count,&end,10);
       if (*count < '0' || *count > '9' || end >= end_rows || *end != '\n' || errno == ERANGE) return false;
-      large = load_usage_rank(end+1,(size_t)(end_rows-end-1),file_count,usage[USAGE_BYTES],true);
+      large = load_usage_rank(end+1,(size_t)(end_rows-end-1),file_count,usage[USAGE_BYTES],true,USAGE_RANK_LIMIT);
       if (!large) return false;
     }
     size_t length = (size_t)((section ? section+1 : end_rows)-direct);
-    rank = load_usage_rank(direct,length,usage[USAGE_ITEMS],usage[USAGE_BYTES],false);
-    if (!rank) {
-      usage_rank_free(large);
-      return false;
-    }
+    rank = load_usage_rank(direct,length,usage[USAGE_ITEMS],usage[USAGE_BYTES],false,USAGE_RANK_LIMIT);
+    if (!rank) goto invalid;
     if (categories) {
       types = calloc(1,sizeof *types);
-      if (!large || !types || !read_usage_types(types,categories+3,usage[USAGE_BYTES])) {
-        usage_rank_free(rank);
-        usage_rank_free(large);
-        free(types);
-        return false;
-      }
+      if (!large || !types || !read_usage_types(types,categories+3,end_types,usage[USAGE_BYTES])) goto invalid;
+    }
+    if (age_section) {
+      ages = calloc(1,sizeof *ages);
+      if (!large || !ages || !read_usage_ages(ages,age_section+3,usage[USAGE_BYTES])) goto invalid;
     }
   }
   struct FileInfo *info = files->info;
   usage_rank_free(info->rank);
   usage_rank_free(info->files_rank);
   free(info->types);
+  usage_ages_free(info->ages);
   info->rank = rank;
   info->files_rank = large;
   info->types = types;
-  if ((info->usage_tab == USAGE_TYPES && !types) || (info->usage_tab == USAGE_FILES && !large))
+  info->ages = ages;
+  if ((info->usage_tab == USAGE_TYPES && !types) || (info->usage_tab == USAGE_FILES && !large) ||
+      (info->usage_tab == USAGE_AGES && !ages))
     info->usage_tab = USAGE_DIRECT;
   info->show_rank = rank != NULL;
   memcpy(info->usage,usage,sizeof usage);
   info->measured = true;
   scroll_bar_show(&files->main_scroll,hal.millis());
   return true;
+invalid:
+  usage_rank_free(rank);
+  usage_rank_free(large);
+  free(types);
+  usage_ages_free(ages);
+  return false;
 }
 
 static bool read_duplicate_rows(struct UsageRank *rank,uint64_t shown) {
@@ -2872,6 +2970,49 @@ static void tag_response(char *header) {
   notify(0);
 }
 
+static bool batch_tag_response(char *header,const char *body) {
+  struct BatchTags *tags = &files->batch_tags;
+  const int count = files->picked.count;
+  const bool applied = files->request == TAG_BATCH_CHANGE;
+  if (strncmp(header,"J\t",2) || !body || count < 2 || count > SELECTION_LIMIT ||
+      strlen(body) != (size_t)(2*count+1) || body[2*count] != '\n') return false;
+  char *fields = header+2, *token = strsep(&fields,"\t");
+  bool bound = strlen(token) == 64 && strspn(token,"0123456789abcdef") == 64;
+  uint64_t totals[3];
+  if ((!bound && strcmp(token,"-")) || !fields || !file_wire_numbers(fields,totals,3) ||
+      totals[0] > (uint64_t)count || totals[1] > (uint64_t)count || totals[2] > (uint64_t)count ||
+      totals[0]+totals[1]+totals[2] != (applied ? (uint64_t)count : 0)) return false;
+  unsigned counts[TAG_COUNT] = {0};
+  uint8_t badges[SELECTION_LIMIT];
+  bool complete = true;
+  for (int i = 0; i < count; ++i) {
+    unsigned high = file_wire_nibble(body[2*i]), low = file_wire_nibble(body[2*i+1]);
+    unsigned mask = high*16+low;
+    if (high > 15 || low > 15 || (mask >= (1u<<TAG_COUNT) && mask != UINT8_MAX)) return false;
+    badges[i] = (uint8_t)mask;
+    if (mask == UINT8_MAX) { complete = false; continue; }
+    for (int color = 0; color < TAG_COUNT; ++color) counts[color] += (mask>>color)&1u;
+  }
+  if (bound != complete || (!applied && !complete)) return false;
+  strcpy(tags->token,bound ? token : "");
+  memcpy(tags->counts,counts,sizeof counts);
+  tags->changed = (unsigned)totals[0];
+  tags->unchanged = (unsigned)totals[1];
+  tags->failed = (unsigned)totals[2];
+  tags->reported = applied;
+  for (int i = 0; i < tab_count; ++i) {
+    struct Files *tab = tabs[i];
+    if (tab->view == TRASH || tab->picked_from_trash || strcmp(tab->dir,files->dir)) continue;
+    for (int row = 0; row < tab->count; ++row) {
+      struct Entry *entry = &tab->entries[row];
+      if (entry->kind != 'd' && entry->kind != 'f') continue;
+      int item = pick_index(&files->picked,entry->name);
+      if (item >= 0 && badges[item] != UINT8_MAX) entry->tags = badges[item];
+    }
+  }
+  return true;
+}
+
 static void rename_undo_status(char *header) {
   if (!strncmp(header,"E\t",2)) { notify(error_message(header+2)); return; }
   if (strncmp(header,"G\t",2)) { notify(T_files_io); return; }
@@ -2890,7 +3031,7 @@ static void rename_undo_status(char *header) {
     strcpy(files->undo_rename_id,id);
     files->undo_rename_count = (unsigned)counts[0];
     files->confirmation = CONFIRM_RENAME_UNDO;
-    files->confirm_accept = false;
+    files->confirm_focus = CONFIRM_CANCEL_BUTTON;
     notify(0);
   }
 }
@@ -3085,6 +3226,16 @@ static void response(void) {
     tag_response(header);
     return;
   }
+  if (files->request == TAG_BATCH_READ || files->request == TAG_BATCH_CHANGE) {
+    if (batch_tag_response(header,body)) {
+      notify(*files->batch_tags.token ? 0 : T_files_tags_batch_incomplete);
+    } else {
+      files->batch_tags.token[0] = 0;
+      files->batch_tags.reported = false;
+      notify(!strncmp(header,"E\t",2) ? error_message(header+2) : T_files_io);
+    }
+    return;
+  }
   if (files->request == RENAME_UNDO_STATUS) { rename_undo_status(header); return; }
   if (files->request == RENAME_UNDO) { rename_undo_result(header); return; }
   if (files->request == TRASH_EMPTY) {
@@ -3141,8 +3292,9 @@ static void response(void) {
     }
     free(path);
   }
-  if ((files->request == TRASH_LIST || files->request == TRASH_LIST_FOR_EMPTY) &&
+  if ((files->request == TRASH_LIST || files->request == TRASH_LIST_FOR_EMPTY || files->request == TRASH_FILTER) &&
       files->trash_request > TRASH_SINGLE && !strcmp(header,"E\tinvalid")) {
+    if (*trash_filter_query()) { notify(T_files_trash_search_unavailable); return; }
     workspace.trash_api = files->trash_request-1;
     load_trash(files->list_offset,files->request == TRASH_LIST_FOR_EMPTY);
     return;
@@ -3429,9 +3581,15 @@ static void response(void) {
       open_properties(files->dir,files->path_label,false);
       files->auto_measure = files->child > 0 && !files->request_cancelled;
     }
-  } else if ((files->request == TRASH_LIST || files->request == TRASH_LIST_FOR_EMPTY) &&
+  } else if ((files->request == TRASH_LIST || files->request == TRASH_LIST_FOR_EMPTY || files->request == TRASH_FILTER) &&
              !strncmp(header,"T\t",2) && listing(header+2,body,LIST_TRASH)) {
     workspace.trash_api = files->trash_request;
+    if (files->request == TRASH_FILTER) {
+      snprintf(files->trash_query,sizeof files->trash_query,"%.*s",(int)sizeof files->trash_query-1,files->input);
+      clear_selection();
+      files->batch_report = false;
+      files->view = TRASH;
+    }
     unsigned notice = files->list_notice;
     files->list_notice = 0;
     notify(notice);
@@ -3858,7 +4016,8 @@ static bool image_header(void) {
 }
 
 static void read_transfer_progress(void) {
-  while (files->bytes >= 2 && !memcmp(files->output,"P\t",2)) {
+  while (files->bytes >= 2 && (!memcmp(files->output,"P\t",2) ||
+      (tracked_transfer(files->request) && !memcmp(files->output,"S\t",2)))) {
     char *end = memchr(files->output,'\n',files->bytes);
     if (!end) return;
     *end++ = 0;
@@ -3866,7 +4025,15 @@ static void read_transfer_progress(void) {
     struct FileTransferProgress *progress = &files->progress;
     uint64_t limit = files->request == ZIP_VERIFY ? progress->total :
                      files->request == CREATE_MANIFEST ? 4096 : SELECTION_LIMIT;
-    if (file_wire_numbers(files->output+2,parts,4) && parts[1] &&
+    if (files->output[0] == 'S') {
+      bool paused = !strcmp(files->output+2,"paused");
+      if (paused || !strcmp(files->output+2,"running")) {
+        progress->pausable = true;
+        progress->paused = paused;
+        if (progress->pending == (paused ? 'h' : 'r')) progress->pending = 0;
+        if (!files->disposed || window_content_visible(WIN_FILE_TRANSFERS)) desktop_invalidate();
+      }
+    } else if (file_wire_numbers(files->output+2,parts,4) && parts[1] &&
         parts[1] <= limit && parts[0] <= parts[1] &&
         (!progress->total || progress->total == parts[1]) &&
         parts[0] >= progress->done && parts[2] >= progress->copied &&
@@ -3926,16 +4093,18 @@ static void poll_tab(void) {
     bool duplicate_scan = files->request == INFO_DUPLICATES;
     struct FileInfo *usage = folder_scan_request(files->request) ? files->info : NULL;
     char *output = usage && usage->scan.output ? usage->scan.output : files->output;
-    size_t cap = output == files->output ? sizeof files->output-1 : USAGE_OUTPUT_BYTES-1;
+    size_t report_cap = usage && !duplicate_scan && usage->scan.protocol == USAGE_AGE_REPORT ?
+                        USAGE_AGE_OUTPUT_BYTES : USAGE_OUTPUT_BYTES;
+    size_t cap = output == files->output ? sizeof files->output-1 : report_cap-1;
     for (;;) {
       if (files->bytes == cap) {
         if (!usage || (!duplicate_scan && usage->scan.protocol < USAGE_RANKINGS) || usage->scan.output ||
             memcmp(output,duplicate_scan ? "D\t" : "U\t",2)) break;
-        usage->scan.output = malloc(USAGE_OUTPUT_BYTES);
+        usage->scan.output = malloc(report_cap);
         if (!usage->scan.output) break;
         memcpy(usage->scan.output,output,files->bytes);
         output = usage->scan.output;
-        cap = USAGE_OUTPUT_BYTES-1;
+        cap = report_cap-1;
       }
       ssize_t count = read(files->stream,output+files->bytes,cap-files->bytes);
       if (count > 0) {
@@ -4484,6 +4653,11 @@ static void back_from_properties(void) {
   }
   if (!files->info->show_rank) { close_properties(); return; }
   cancel_properties_request();
+  if (files->info->usage_tab == USAGE_AGES && files->info->ages->open) {
+    files->info->ages->open = false;
+    show_usage_rank(true);
+    return;
+  }
   if (files->info->usage_tab == USAGE_DUPLICATES) {
     files->info->usage_tab = USAGE_DIRECT;
     show_usage_rank(true);
@@ -4674,7 +4848,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
   struct FileInfo *info = files->info;
   char identity[48];
   snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
-  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories"};
+  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories","--ui-ages"};
   char *args[] = {"agenticos-monitor","disk-usage",info->path,(char *)flags[protocol],identity,NULL};
   if (run_request(INFO_USAGE,MONITOR_CLI_PATH,args)) {
     free(info->scan.output);
@@ -4683,7 +4857,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
     info->scan.streaming = protocol != USAGE_SUMMARY;
   }
 }
-static void measure_folder(void) { start_folder_measurement(USAGE_CATEGORIES); }
+static void measure_folder(void) { start_folder_measurement(USAGE_AGE_REPORT); }
 
 static void scan_duplicates(void) {
   if (files->child > 0 || !can_measure_folder()) return;
@@ -5213,6 +5387,7 @@ static void show_matches(bool recent) {
 
 static void open_tag_editor(const char *path, const char *title) {
   if (!start(TAG_READ,"tags",path,NULL)) return;
+  files->batch_tags.active = false;
   snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
   snprintf(files->preview_label,sizeof files->preview_label,"%s",title);
   files->tag_token[0] = 0;
@@ -5224,9 +5399,43 @@ static void open_tag_editor(const char *path, const char *title) {
   notify(0);
 }
 
+static bool request_batch_tags(int color) {
+  bool updating = color >= 0;
+  char *args[SELECTION_LIMIT+9] = {"agenticos","--files","--ui",
+    updating ? "tag-batch" : "tags-batch",files->dir};
+  int arg = 5;
+  if (updating) {
+    args[arg++] = files->batch_tags.removing ? "remove" : "add";
+    args[arg++] = (char *)tag_colors[color].key;
+    args[arg++] = files->batch_tags.token;
+  }
+  for (int i = 0; i < files->picked.count; ++i) args[arg++] = files->picked.names[i];
+  args[arg] = NULL;
+  return run_request(updating ? TAG_BATCH_CHANGE : TAG_BATCH_READ,"/opt/agenticos/agenticos",args);
+}
+
+static void open_batch_tags(void) {
+  if (!request_batch_tags(-1)) return;
+  files->batch_tags = (struct BatchTags){.active=true};
+  files->tag_focus = -1;
+  files->tag_return = BROWSER;
+  files->view = TAG_EDITOR;
+  desktop_discard_input();
+}
+
 static void choose_tag(int color) {
   if (files->child > 0) return;
   if (files->view == TAG_EDITOR) {
+    if (files->batch_tags.active) {
+      struct BatchTags *tags = &files->batch_tags;
+      if (color >= TAG_COUNT) {
+        tags->removing = color == TAG_COUNT+1;
+        desktop_invalidate();
+      } else if (*tags->token && request_batch_tags(color)) {
+        tags->reported = false;
+      }
+      return;
+    }
     if (!*files->tag_token) return;
     char *args[] = {"agenticos","--files","--ui","tag-change",files->selected_path,
       (char *)tag_colors[color].key,files->tag_mask & (1u<<color) ? "remove" : "add",
@@ -5249,6 +5458,7 @@ static void choose_tag(int color) {
 static void close_tags(void) {
   if (files->child > 0) return;
   files->view = files->view == TAG_EDITOR ? files->tag_return : SEARCH_FORM;
+  files->batch_tags.active = false;
   notify(0);
 }
 
@@ -5388,6 +5598,14 @@ static void search_action(enum SearchAction action) {
 }
 
 void files_find(void) {
+  if (files_in_trash()) {
+    if (files->confirmation || files->child > 0) return;
+    snprintf(files->input,sizeof files->input,"%s",files->trash_query);
+    files->view = TRASH_SEARCH_FORM;
+    desktop_discard_input();
+    notify(0);
+    return;
+  }
   if (files && *files->dir && (files->view == BROWSER || files->view == SEARCH_RESULTS))
     search_action(SEARCH_EDIT);
 }
@@ -5691,7 +5909,7 @@ char *files_editor(void) {
     return files->search_filter_input;
   return files && files->child <= 0 && (files->view == NEW_FOLDER || files->view == NEW_FILE ||
                                  files->view == GROUP_FOLDER || files->view == RENAME ||
-                                 files->view == SEARCH_FORM || files->view == SAVE_SEARCH_FORM ||
+                                 files->view == SEARCH_FORM || files->view == TRASH_SEARCH_FORM || files->view == SAVE_SEARCH_FORM ||
                                  files->view == LOCATION_FORM || files->view == PREFIX_FORM) ? files->input : NULL;
 }
 
@@ -5838,6 +6056,11 @@ void files_accept(void) {
     return;
   }
   if (files->view == SAVE_SEARCH_FORM) { save_search(name); return; }
+  if (files->view == TRASH_SEARCH_FORM) {
+    if (strlen(name) >= sizeof files->trash_query || strpbrk(name,"\r\n\t")) { notify(T_files_invalid); return; }
+    trash_page(0);
+    return;
+  }
   if (files->view == PREFIX_FORM) {
     if (!*name || strlen(name)>=NAME || strpbrk(name,"/\r\n\t")) {
       notify(T_files_prefix_invalid);
@@ -5947,6 +6170,11 @@ static struct ControlRect search_option_button(unsigned option) {
 static struct ControlRect tag_button(int w, int color) {
   int width = (w-44)/2;
   return (struct ControlRect){18+(width+8)*(color%2),78+color/2*42,width,36};
+}
+
+static struct ControlRect tag_mode_button(int w, int mode) {
+  int width = w < 420 ? 74 : 94;
+  return (struct ControlRect){w-22-2*width+(width+4)*mode,46,width,26};
 }
 
 static struct ControlRect save_search_button(int w) {
@@ -6180,6 +6408,12 @@ static struct ControlRect search_shortcut(int w,int h) {
 }
 static struct ControlRect trash_back_shortcut(int w) {
   return (struct ControlRect){content_left(w),8,40,36};
+}
+static struct ControlRect trash_search_button(int w) {
+  return (struct ControlRect){content_left(w)+48,8,40,36};
+}
+static struct ControlRect trash_clear_search_button(int w) {
+  return (struct ControlRect){w-152,8,36,36};
 }
 static struct ControlRect recent_clear_button(int w) {
   return (struct ControlRect){w-52,8,40,36};
@@ -6451,7 +6685,7 @@ static void ask_unmount(const struct Volume *volume) {
   files->unmount_from_monitor=false;
   snprintf(files->selected_path,sizeof files->selected_path,"%s",volume->path);
   files->confirmation = CONFIRM_UNMOUNT;
-  files->confirm_accept = false;
+  files->confirm_focus = CONFIRM_CANCEL_BUTTON;
   desktop_invalidate();
 }
 bool files_can_unmount(const char *path) { return removable_location(path); }
@@ -6472,16 +6706,69 @@ static void ask_mount(const struct Volume *volume) {
   snprintf(files->selected_path,sizeof files->selected_path,"%s",volume->path);
   snprintf(files->mount_token,sizeof files->mount_token,"%s",volume->token);
   files->confirmation = CONFIRM_MOUNT;
-  files->confirm_accept = false;
-  desktop_invalidate();
+  files->confirm_focus = CONFIRM_CANCEL_BUTTON;
+  files->mount_read_only = false;
+  notify(0);
 }
+static int usage_tabs(const struct FileInfo *info) {
+  return 2 + (info->files_rank != NULL) + (info->types != NULL) + (info->ages != NULL);
+}
+
+static enum UsageTab usage_tab_at(const struct FileInfo *info,int index) {
+  if (index-- == 0) return USAGE_DIRECT;
+  if (info->files_rank && index-- == 0) return USAGE_FILES;
+  if (info->types && index-- == 0) return USAGE_TYPES;
+  if (info->ages && index == 0) return USAGE_AGES;
+  return USAGE_DUPLICATES;
+}
+
+static const unsigned usage_tab_titles[] = {
+  T_files_info_direct_items,T_files_info_largest_files,T_files_usage_types,
+  T_files_usage_ages,T_files_duplicates_title,
+};
+enum { USAGE_TAB_EDGE = 12, USAGE_TAB_GAP = 6, USAGE_TAB_HEIGHT = 26, USAGE_TAB_PITCH = 32 };
+struct UsageTabLayout {
+  struct ControlRect choices[sizeof usage_tab_titles / sizeof usage_tab_titles[0]];
+  int rows;
+};
+
+static struct UsageTabLayout usage_tab_layout(const struct FileInfo *info,int width) {
+  struct UsageTabLayout layout = {0};
+  int tabs = usage_tabs(info), available = width-2*USAGE_TAB_EDGE;
+  if (available <= 0) return layout;
+  int sizes[sizeof usage_tab_titles / sizeof usage_tab_titles[0]];
+  for (int tab = 0; tab < tabs; ++tab) {
+    int pixels = text_width(tr(usage_tab_titles[usage_tab_at(info,tab)]))+16;
+    sizes[tab] = pixels < available ? pixels : available;
+  }
+  for (int first = 0; first < tabs;) {
+    int end = first+1, used = sizes[first];
+    while (end < tabs && used+USAGE_TAB_GAP+sizes[end] <= available) {
+      used += USAGE_TAB_GAP+sizes[end];
+      ++end;
+    }
+    int extra = (available-used)/(end-first), x = USAGE_TAB_EDGE;
+    int y = 75+layout.rows++*USAGE_TAB_PITCH;
+    for (int tab = first; tab < end; ++tab) {
+      int cell = tab == end-1 ? width-USAGE_TAB_EDGE-x : sizes[tab]+extra;
+      layout.choices[tab] = (struct ControlRect){x,y,cell,USAGE_TAB_HEIGHT};
+      x += cell+USAGE_TAB_GAP;
+    }
+    first = end;
+  }
+  return layout;
+}
+
 static struct ListView info_list(int w, int h) {
   if (files->info->choosing_group)
     return list_view((struct ControlRect){12,74,w-48,h-150},34);
   if (files->info->users_open)
     return list_view((struct ControlRect){12,78,w-48,h-160},34);
-  if (files->info->show_rank)
-    return list_view((struct ControlRect){12,105,w-48,h-178},44);
+  if (files->info->show_rank) {
+    const struct UsageTabLayout layout = usage_tab_layout(files->info,w);
+    int extra = layout.rows > 1 ? (layout.rows-1)*USAGE_TAB_PITCH : 0;
+    return list_view((struct ControlRect){12,105+extra,w-48,h-178-extra},44);
+  }
   return list_view((struct ControlRect){12,52,w-48,h-134},34);
 }
 enum { MODE_COLUMNS = 3, MODE_CELLS = 9 };
@@ -6802,7 +7089,7 @@ static bool can_restore(void) {
 }
 
 static bool can_empty_trash(void) {
-  if (!files || files->view != TRASH || files->child > 0 || !files->total || !files->trash_empty_supported)
+  if (!files || files->view != TRASH || *files->trash_query || files->child > 0 || !files->total || !files->trash_empty_supported)
     return false;
   for (int i = 0; i < tab_count; ++i)
     if (tabs[i]->child > 0 && tabs[i]->request == TRASH_EMPTY) return false;
@@ -6814,7 +7101,7 @@ static bool can_empty_trash(void) {
 static void ask_empty_trash(void) {
   if (!can_empty_trash()) return;
   files->confirmation = CONFIRM_TRASH;
-  files->confirm_accept = false;
+  files->confirm_focus = CONFIRM_CANCEL_BUTTON;
   desktop_invalidate();
 }
 
@@ -6836,7 +7123,7 @@ static void finish_confirmation(bool accept) {
     if (!volume || !volume->token || strcmp(volume->token,files->mount_token)) {
       notify(T_io_gone);
     } else {
-      files->child = desktop_mount_volume(volume->path,volume->token,&files->stream);
+      files->child = desktop_mount_volume(volume->path,volume->token,files->mount_read_only,&files->stream);
       begin_request(MOUNT_VOLUME);
     }
   } else if (accept && pending == CONFIRM_TRASH && can_empty_trash()) {
@@ -7534,6 +7821,8 @@ bool files_can_transfer(enum FileAction action) {
            (files->view == BROWSER || files->view == TRASH);
   }
   if (action == FILE_TAGS) {
+    if (files->view == BROWSER && files->picked.count > 1)
+      return files->child <= 0 && *files->dir;
     if (!one_selected()) return false;
     int row = files->selection;
     if (files->view == SEARCH_RESULTS)
@@ -7701,7 +7990,9 @@ void files_transfer(enum FileAction action) {
   }
   if (action == FILE_INFO) { files_show_info(); return; }
   if (action == FILE_TAGS) {
-    if (files->view == SEARCH_RESULTS) {
+    if (files->view == BROWSER && files->picked.count > 1) {
+      open_batch_tags();
+    } else if (files->view == SEARCH_RESULTS) {
       const struct Found *item = &files->matches[files->selection];
       open_tag_editor(item->path,item->name);
     } else {
@@ -7985,7 +8276,7 @@ static void scroll_to(size_t goal) {
   } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
     *file_info_top(files->info) = (int)(goal < last ? goal : last);
-    if (files->info->show_rank && files->info->usage_tab != USAGE_TYPES) {
+    if (files->info->show_rank && file_info_rank(files->info)) {
       struct UsageRank *rank = file_info_rank(files->info);
       if (rank->selected < rank->top || rank->selected-rank->top >= files->info->visible) rank->selected = -1;
     }
@@ -8126,9 +8417,12 @@ void files_sidebar_action(enum FolderAction action,int width,int height) {
   if (action == FOLDER_PASTE_KEEP_BOTH && !files_folder_can(action)) action = FOLDER_PASTE;
   files_folder_action(action);
 }
+static bool transfer_active(void);
+
 bool files_sidebar_key(unsigned key,bool down,int width,int height) {
   if (!files || files->confirmation || !tree_pane(width) || !folder_rows(height).rows) return false;
   if (key == KEY_F6) {
+    if (transfer_active() && files->progress.pausable) return false;
     if (down) {
       if (files_sidebar_focused(width)) {
         workspace.sidebar.kind = SIDEBAR_NONE;
@@ -8417,21 +8711,12 @@ static struct ControlRect rank_measure_action(struct ControlRect row) {
   return action;
 }
 
-static int usage_tabs(const struct FileInfo *info) {
-  return 2 + (info->files_rank != NULL) + (info->types != NULL);
-}
-
-static enum UsageTab usage_tab_at(const struct FileInfo *info,int index) {
-  if (index-- == 0) return USAGE_DIRECT;
-  if (info->files_rank && index-- == 0) return USAGE_FILES;
-  if (info->types && index == 0) return USAGE_TYPES;
-  return USAGE_DUPLICATES;
-}
-
-static struct ControlRect usage_choice(int width,int index) {
-  int tabs = usage_tabs(files->info);
-  int cell = (width-24-6*(tabs-1))/tabs;
-  return (struct ControlRect){12+index*(cell+6),75,cell,26};
+static void open_usage_age(int index) {
+  struct UsageAges *ages = files->info->ages;
+  if (index < 0 || index >= ages->buckets.count) return;
+  ages->selected = index;
+  ages->open = true;
+  show_usage_rank(true);
 }
 
 static void choose_usage_rank(enum UsageTab tab) {
@@ -8454,26 +8739,31 @@ static void activate_usage_item(const struct UsageRankItem *item,bool measure) {
   if (measure) {
     if (item->kind == 'd') {
       if (files_open_target(path,true)) files->auto_measure = true;
-    } else if (files->info->usage_tab == USAGE_FILES || files->info->usage_tab == USAGE_DUPLICATES) files_reveal(path);
+    } else if (files->info->usage_tab != USAGE_DIRECT) files_reveal(path);
   } else if (item->kind == 'd') new_tab(path);
   else clipboard_copy(path);
 }
 
 static void tap_usage_rank(int x,int y,int w,int h) {
   int tabs = usage_tabs(files->info);
+  const struct UsageTabLayout layout = usage_tab_layout(files->info,w);
   if (tabs > 1) {
     for (int tab = 0; tab < tabs; ++tab) {
-      if (control_contains(usage_choice(w,tab),x,y)) {
+      if (control_contains(layout.choices[tab],x,y)) {
         choose_usage_rank(usage_tab_at(files->info,tab));
         return;
       }
     }
   }
-  if (files->info->usage_tab == USAGE_TYPES) return;
-  struct UsageRank *rank = file_info_rank(files->info);
   struct ListView list = info_list(w,h);
   int row = list_view_hit(list,x,y);
-  if (row < 0 || rank->top+row >= rank->count) return;
+  if (row < 0) return;
+  struct UsageRank *rank = file_info_rank(files->info);
+  if (!rank) {
+    if (files->info->usage_tab == USAGE_AGES) open_usage_age(files->info->ages->buckets.top+row);
+    return;
+  }
+  if (rank->top+row >= rank->count) return;
   const struct UsageRankItem *item = &rank->items[rank->top+row];
   struct ControlRect bounds = list_view_row(list,row);
   bool secondary = control_contains(rank_measure_action(bounds),x,y);
@@ -8487,11 +8777,13 @@ static void tap_usage_rank(int x,int y,int w,int h) {
 static void select_usage_item(int step) {
   struct FileInfo *info = files->info;
   struct UsageRank *rank = file_info_rank(info);
-  int row = rank->selected < 0 ? rank->top : rank->selected+step;
-  if (row < 0 || row >= rank->count) return;
-  rank->selected = row;
-  if (row < rank->top) scroll_to((size_t)row);
-  else if (info->visible && row-rank->top >= info->visible) scroll_to((size_t)(row-info->visible+1));
+  int *selected = rank ? &rank->selected : &info->ages->selected;
+  int top = *file_info_top(info);
+  int row = *selected < 0 ? top : *selected+step;
+  if (row < 0 || row >= file_info_count(info)) return;
+  *selected = row;
+  if (row < top) scroll_to((size_t)row);
+  else if (info->visible && row-top >= info->visible) scroll_to((size_t)(row-info->visible+1));
   desktop_invalidate();
 }
 
@@ -8551,7 +8843,19 @@ static struct ControlRect empty_trash_button(int w) {
 
 static struct ControlRect confirmation_box(int w,int h) {
   int width = w-36 < 484 ? w-36 : 484;
-  return (struct ControlRect){(w-width)/2,(h-174)/2,width,174};
+  int height = files->confirmation == CONFIRM_MOUNT ? 218 : 174;
+  return (struct ControlRect){(w-width)/2,(h-height)/2,width,height};
+}
+
+static struct ControlRect mount_read_only_switch(int w,int h) {
+  struct ControlRect box = confirmation_box(w,h);
+  return (struct ControlRect){box.x+16,box.y+110,box.w-32,38};
+}
+
+static void toggle_mount_read_only(void) {
+  files->confirm_focus = CONFIRM_READ_ONLY;
+  files->mount_read_only = !files->mount_read_only;
+  desktop_invalidate();
 }
 
 static struct ControlRect confirmation_choice(int w,int h,bool accept) {
@@ -8561,7 +8865,7 @@ static struct ControlRect confirmation_choice(int w,int h,bool accept) {
                      files->confirmation == CONFIRM_RENAME_UNDO ? label_button_width(tr(T_files_undo_rename),140) : empty_trash_width();
   int width = accept ? action_width : 106;
   int right = box.x+box.w-16;
-  return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+120,width,36};
+  return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+box.h-54,width,36};
 }
 
 static void toggle_mode_cell(int index) {
@@ -8612,14 +8916,34 @@ static struct ControlRect transfer_cancel_button(int w,int h) {
   return (struct ControlRect){w-120,h-44,104,34};
 }
 
-static void stop_transfer(struct Files *tab) {
-  if (!tab || tab->stream < 0 || tab->progress.stopping) return;
+static struct ControlRect transfer_pause_button(struct ControlRect cancel) {
+  return (struct ControlRect){cancel.x-CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,cancel.y,
+                              CONTROL_QUICK_WIDTH,cancel.h};
+}
+
+static bool transfer_send(struct Files *tab,char command) {
+  if (!tab || tab->stream < 0 || tab->progress.stopping) return false;
   ssize_t sent;
-  do sent = send(tab->stream,"c",1,MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
-  if (sent == 1) {
-    tab->progress.stopping = true;
-    desktop_invalidate();
-  }
+  do sent = send(tab->stream,&command,1,MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+  if (sent != 1) return false;
+  if (command == 'c') tab->progress.stopping = true;
+  else tab->progress.pending = command;
+  desktop_invalidate();
+  return true;
+}
+
+static void stop_transfer(struct Files *tab) { transfer_send(tab,'c'); }
+
+static void toggle_transfer_pause(struct Files *tab) {
+  if (tab && tab->progress.pausable && !tab->progress.pending)
+    transfer_send(tab,tab->progress.paused ? 'r' : 'h');
+}
+
+static void draw_transfer_pause(struct ControlRect button,const struct FileTransferProgress *p) {
+  if (p->stopping || !p->pausable) return;
+  if (p->pending) linux_activity(button.x+10,button.y+7,ACCENT);
+  else control_icon_action(button,p->paused ? IC_PLAY : IC_PAUSE,
+                           p->paused ? T_files_transfer_resume : T_files_transfer_pause,false);
 }
 
 void files_tap(int x, int y, int w, int h) {
@@ -8642,6 +8966,8 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (files->view == TAG_EDITOR || files->view == TAG_SEARCH) {
     if (control_contains(control_detail_back(12),x,y)) close_tags();
+    else if (files->batch_tags.active && control_contains(tag_mode_button(w,0),x,y)) choose_tag(TAG_COUNT);
+    else if (files->batch_tags.active && control_contains(tag_mode_button(w,1),x,y)) choose_tag(TAG_COUNT+1);
     else for (int color = 0; color < TAG_COUNT; ++color) {
       if (control_contains(tag_button(w,color),x,y)) { choose_tag(color); break; }
     }
@@ -8649,6 +8975,11 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (transfer_active() && control_contains(transfer_cancel_button(w,h),x,y)) {
     stop_transfer(files);
+    return;
+  }
+  if (transfer_active() && files->progress.pausable &&
+      control_contains(transfer_pause_button(transfer_cancel_button(w,h)),x,y)) {
+    toggle_transfer_pause(files);
     return;
   }
   if (files->view == IMAGE_EXPORT) {
@@ -8664,7 +8995,9 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (files->view == DEFAULT_APPS) { tap_default_apps(x,y,w); return; }
   if (files->confirmation) {
-    if (control_contains(confirmation_choice(w,h,false),x,y)) finish_confirmation(false);
+    if (files->confirmation == CONFIRM_MOUNT && control_contains(mount_read_only_switch(w,h),x,y))
+      toggle_mount_read_only();
+    else if (control_contains(confirmation_choice(w,h,false),x,y)) finish_confirmation(false);
     else if (control_contains(confirmation_choice(w,h,true),x,y)) finish_confirmation(true);
     return;
   }
@@ -8882,6 +9215,13 @@ void files_tap(int x, int y, int w, int h) {
   }
   struct ControlRect trash_target = trash_navigation(w,h);
   struct ControlRect move_to_trash = selection_button(left,2);
+  if (trash && control_contains(trash_search_button(w),x,y)) { files_find(); return; }
+  if (trash && *files->trash_query && control_contains(trash_clear_search_button(w),x,y)) {
+    files_find();
+    files->input[0] = 0;
+    files_accept();
+    return;
+  }
   if (can_empty_trash() && control_contains(empty_trash_button(w),x,y)) {
     ask_empty_trash();
     return;
@@ -9070,6 +9410,10 @@ static void table_key(unsigned key) {
 }
 
 bool files_key(unsigned key, bool down) {
+  if (key == KEY_F6 && transfer_active() && files->progress.pausable) {
+    if (down) toggle_transfer_pause(files);
+    return true;
+  }
   if (key == KEY_ESCAPE && transfer_active()) {
     if (down) stop_transfer(files);
     return true;
@@ -9108,11 +9452,12 @@ bool files_key(unsigned key, bool down) {
   if (files && (files->view == TAG_EDITOR || files->view == TAG_SEARCH)) {
     if (!down) return true;
     if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_tags();
-    else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+    else if (key == KEY_ENTER || key == KEY_KP_ENTER || (files->batch_tags.active && key == KEY_SPACE)) {
       if (files->tag_focus >= 0) choose_tag(files->tag_focus);
     } else if (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_TAB) {
       int delta = key == KEY_UP ? -2 : key == KEY_DOWN ? 2 : key == KEY_LEFT ? -1 : 1;
-      files->tag_focus = files->tag_focus < 0 ? 0 : (files->tag_focus+delta+TAG_COUNT)%TAG_COUNT;
+      int actions = TAG_COUNT+(files->batch_tags.active ? 2 : 0);
+      files->tag_focus = files->tag_focus < 0 ? 0 : (files->tag_focus+delta+actions)%actions;
       desktop_invalidate();
     }
     return true;
@@ -9157,10 +9502,19 @@ bool files_key(unsigned key, bool down) {
   }
   if (files && files->confirmation) {
     if (down) {
+      bool mount = files->confirmation == CONFIRM_MOUNT;
       if (key == KEY_ESCAPE) finish_confirmation(false);
-      else if (key == KEY_ENTER || key == KEY_KP_ENTER) finish_confirmation(files->confirm_accept);
+      else if (files->confirm_focus == CONFIRM_READ_ONLY &&
+               (key == KEY_SPACE || key == KEY_ENTER || key == KEY_KP_ENTER))
+        toggle_mount_read_only();
+      else if (key == KEY_ENTER || key == KEY_KP_ENTER)
+        finish_confirmation(files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
       else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
-        files->confirm_accept = key == KEY_TAB ? !files->confirm_accept : key == KEY_RIGHT;
+        if (key == KEY_TAB && mount && files->confirm_focus == CONFIRM_CANCEL_BUTTON)
+          files->confirm_focus = CONFIRM_READ_ONLY;
+        else if (key == KEY_RIGHT || (key == KEY_TAB && files->confirm_focus != CONFIRM_ACCEPT_BUTTON))
+          files->confirm_focus = CONFIRM_ACCEPT_BUTTON;
+        else files->confirm_focus = CONFIRM_CANCEL_BUTTON;
         desktop_invalidate();
       }
     }
@@ -9267,8 +9621,10 @@ bool files_key(unsigned key, bool down) {
     } else if (files->info->show_rank && files->info->usage_tab != USAGE_TYPES &&
                (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_RIGHT)) {
       const struct UsageRank *rank = file_info_rank(files->info);
-      if (rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
+      if (rank && rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
         activate_usage_item(&rank->items[rank->selected],key == KEY_RIGHT);
+      else if (!rank && files->info->usage_tab == USAGE_AGES)
+        open_usage_age(files->info->ages->selected);
     } else if (files->info->show_rank && files->info->usage_tab != USAGE_TYPES &&
                (key == KEY_UP || key == KEY_DOWN)) {
       select_usage_item(key == KEY_UP ? -1 : 1);
@@ -9344,14 +9700,14 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (key == KEY_ESCAPE) {
-    if (files->view == LOCATION_FORM || files->view == PREFIX_FORM) {
+    if (files->view == LOCATION_FORM || files->view == PREFIX_FORM || files->view == TRASH_SEARCH_FORM) {
       if (files->child > 0) {
         end_stream();
         kill(files->child,SIGTERM);
         files->request_cancelled = true;
       }
       desktop_discard_input();
-      files->view = BROWSER;
+      files->view = files->view == TRASH_SEARCH_FORM ? TRASH : BROWSER;
       notify(0);
     } else if (supports_selection_mode() && files->selection_mode && files->child <= 0) {
       set_selection_mode(false);
@@ -9833,6 +10189,48 @@ static struct Files *live_transfer(uint64_t id) {
   return NULL;
 }
 
+size_t files_transfers_status(uint64_t offset,char *out,size_t capacity) {
+  enum { TRANSFER_PAGE = 16 };
+  size_t count = transfer_rows_count(), first = offset < count ? (size_t)offset : count;
+  size_t end = count-first > TRANSFER_PAGE ? first+TRANSFER_PAGE : count;
+  int bytes = snprintf(out,capacity,"v1\t%zu\n",end < count ? end : 0);
+  if (bytes < 0 || (size_t)bytes >= capacity) return 0;
+  size_t used = (size_t)bytes;
+  for (size_t index = first; index < end; ++index) {
+    struct TransferRow row = transfer_row(index);
+    const struct TransferRecord *job = row.record;
+    const struct FileTransferProgress *p = row.tab ? &row.tab->progress : NULL;
+    const char *kind = job->title == T_files_transfer_move ? "move" :
+                       job->title == T_files_transfers_title ? "drop" : "copy";
+    const char *state = p ? (p->stopping ? "stopping" : p->pending == 'h' ? "pausing" :
+                             p->pending == 'r' ? "resuming" : p->paused ? "paused" :
+                             p->total ? "running" : "preparing") :
+                       job->error == T_files_transfer_cancelled ? "cancelled" :
+                       job->error || job->failed ? "failed" : "completed";
+    bytes = snprintf(out+used,capacity-used,"%" PRIu64 "\t%s\t%s\t%d\t%" PRIu64 "\t%" PRIu64
+                     "\t%u\t%" PRIu64 "\t%" PRIu64 "\t%s\n",
+                     job->id,kind,state,p && p->pausable,p ? p->done : job->done,
+                     p ? p->total : (uint64_t)job->done+job->failed,job->failed,
+                     p ? p->copied : 0,p ? p->size : 0,job->folders);
+    if (bytes < 0 || (size_t)bytes >= capacity-used) return 0;
+    used += (size_t)bytes;
+  }
+  return used;
+}
+
+unsigned char files_transfers_control(uint64_t id,char action) {
+  struct Files *tab = live_transfer(id);
+  if (!tab || tab->child <= 0 || tab->stream < 0) return 't';
+  struct FileTransferProgress *p = &tab->progress;
+  if (action == 'c') return p->stopping ? 's' : transfer_send(tab,action) ? 'q' : 'e';
+  if (action != 'h' && action != 'r') return 'e';
+  if (p->stopping) return 'b';
+  if (p->pending) return p->pending == action ? 'q' : 'b';
+  if (!p->pausable) return 'n';
+  if (p->paused == (action == 'h')) return 's';
+  return transfer_send(tab,action) ? 'q' : 'e';
+}
+
 static struct ListView transfer_rows(int w,int h) {
   enum { HEIGHT = 83 };
   int height = h-24;
@@ -9850,6 +10248,13 @@ static struct ControlRect transfer_row_cancel(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-CONTROL_QUICK_WIDTH-7,row.y+8,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
 }
 
+static unsigned transfer_status_title(const struct FileTransferProgress *p) {
+  if (p->stopping) return T_files_transfer_stopping;
+  if (p->pending == 'h') return T_files_transfer_pausing;
+  if (p->pending == 'r') return T_files_transfer_resuming;
+  return p->paused ? T_files_transfer_paused : 0;
+}
+
 void files_transfers_draw(int w,int h) {
   struct ListView list = transfer_rows(w,h);
   size_t count = transfer_rows_count(), last = scroll_last(count,(size_t)list.rows);
@@ -9864,26 +10269,31 @@ void files_transfers_draw(int w,int h) {
     struct TransferRow item = transfer_row(transfer_view.first+(size_t)i);
     const struct TransferRecord *job = item.record;
     struct ControlRect row = list_view_row(list,i), cancel = transfer_row_cancel(row);
+    struct ControlRect pause = transfer_pause_button(cancel);
+    bool pausable = item.tab && item.tab->progress.pausable && !item.tab->progress.stopping;
+    int text_width = (pausable ? pause.x : cancel.x)-row.x-18;
     transfer_view.rendered[transfer_view.shown++] = job->id;
     control_card(row.x,row.y+2,row.w,row.h-6);
     list_view_row_draw(row,job->id == transfer_view.selected,false);
-    row_label(row.x+10,row.y+7,cancel.x-row.x-18,20,tr(job->title),INK,1,false);
-    row_label(row.x+10,row.y+28,cancel.x-row.x-18,20,job->folders,DIM,1,false);
+    row_label(row.x+10,row.y+7,text_width,20,tr(job->title),INK,1,false);
+    row_label(row.x+10,row.y+28,text_width,20,job->folders,DIM,1,false);
     char status[220];
     if (item.tab) {
       const struct FileTransferProgress *p = &item.tab->progress;
       double fraction = transfer_fraction(p);
-      if (p->stopping) snprintf(status,sizeof status,"%s",tr(T_files_transfer_stopping));
-      else if (!p->total) snprintf(status,sizeof status,"%s",tr(T_files_transfer_working));
+      unsigned title = transfer_status_title(p);
+      const char *caption = title ? tr(title) : "", *separator = title ? " · " : "";
+      if (!p->total) snprintf(status,sizeof status,"%s",title ? caption : tr(T_files_transfer_working));
       else if (p->size) {
         char sent[48], total[48];
         format_compact_size(sent,sizeof sent,p->copied);
         format_compact_size(total,sizeof total,p->size);
-        snprintf(status,sizeof status,"%s / %s  ·  %u%%",sent,total,(unsigned)(fraction*100));
-      } else snprintf(status,sizeof status,"%" PRIu64 " / %" PRIu64,p->done,p->total);
+        snprintf(status,sizeof status,"%s%s%s / %s  ·  %u%%",caption,separator,sent,total,(unsigned)(fraction*100));
+      } else snprintf(status,sizeof status,"%s%s%" PRIu64 " / %" PRIu64,caption,separator,p->done,p->total);
       if (p->total) transfer_meter(row.x+10,row.y+70,row.w-20,fraction);
       if (p->stopping || !p->total) linux_activity(cancel.x+10,cancel.y+7,ACCENT);
       else if (item.tab->stream >= 0) control_icon_action(cancel,IC_CLOSE,T_cancel_action,false);
+      if (pausable && item.tab->stream >= 0) draw_transfer_pause(pause,p);
     } else if (job->done || job->failed) {
       unsigned caption = job->error == T_files_transfer_cancelled ? T_files_batch_stopped : T_files_batch_result;
       int used = snprintf(status,sizeof status,tr(caption),job->done,job->failed);
@@ -9905,8 +10315,11 @@ void files_transfers_tap(int x,int y,int w,int h) {
   if (row < 0 || (size_t)row >= transfer_view.shown) return;
   transfer_view.selected = transfer_view.rendered[row];
   struct Files *tab = live_transfer(transfer_view.selected);
-  if (tab && tab->progress.total && control_contains(transfer_row_cancel(list_view_row(list,row)),x,y))
-    stop_transfer(tab);
+  if (tab && tab->progress.total) {
+    struct ControlRect cancel = transfer_row_cancel(list_view_row(list,row));
+    if (control_contains(cancel,x,y)) stop_transfer(tab);
+    else if (control_contains(transfer_pause_button(cancel),x,y)) toggle_transfer_pause(tab);
+  }
   desktop_invalidate();
 }
 
@@ -9942,7 +10355,8 @@ bool files_transfers_key(unsigned key,bool down,int w,int h) {
   if (key == KEY_ESCAPE) { window_close(WIN_FILE_TRANSFERS); return true; }
   if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE) {
     struct Files *tab = live_transfer(transfer_view.selected);
-    if (tab && tab->progress.total) stop_transfer(tab);
+    if (key == KEY_SPACE) toggle_transfer_pause(tab);
+    else if (tab && tab->progress.total) stop_transfer(tab);
     return true;
   }
   if (key != KEY_UP && key != KEY_DOWN && key != KEY_PAGEUP && key != KEY_PAGEDOWN &&
@@ -9969,9 +10383,10 @@ bool files_transfers_key(unsigned key,bool down,int w,int h) {
 static void draw_transfer_progress(int w,int h) {
   const struct FileTransferProgress *transfer = &files->progress;
   const struct ControlRect cancel = transfer_cancel_button(w,h);
+  const struct ControlRect pause = transfer_pause_button(cancel);
   int x = (files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT ||
            files->view == IMAGE_EXPORT ? 12 : content_left(w))+4;
-  int right = cancel.x-16, width = right-x;
+  int right = (transfer->pausable && !transfer->stopping ? pause.x : cancel.x)-16, width = right-x;
   unsigned title = files->request == ZIP_PACK ?
     (transfer->stopping ? T_files_zip_stopping : T_files_zip_compressing) :
     files->request == ZIP_MEMBER ?
@@ -9984,6 +10399,8 @@ static void draw_transfer_progress(int w,int h) {
     files->request == BATCH_DROP ? T_files_transfer_working :
     files->request == MOVE_ITEM || files->request == BATCH_MOVE || files->request == BATCH_GROUP ?
     T_files_transfer_moving : T_files_transfer_copying;
+  unsigned state_title = transfer_status_title(transfer);
+  if (state_title && !transfer->stopping) title = state_title;
   double fraction = transfer_fraction(transfer);
   if (width > 0) {
     label(x,h-63,tr(title),INK,1,right);
@@ -10007,6 +10424,7 @@ static void draw_transfer_progress(int w,int h) {
   }
   if (!transfer->stopping) control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
   else linux_activity(cancel.x+cancel.w/2-10,cancel.y+7,ACCENT);
+  if (files->stream >= 0) draw_transfer_pause(pause,transfer);
 }
 
 static void draw_image_export(int w,int h) {
@@ -10326,13 +10744,14 @@ static void draw_usage_bar(int x,int y,int width,uint64_t bytes,uint64_t total) 
   if (bytes) rounded(x,y,filled ? filled : 1,6,3,ACCENT);
 }
 
-static void draw_usage_types(struct ListView list,const struct UsageTypes *types,uint64_t total) {
+static void draw_usage_types(struct ListView list,const struct UsageTypes *types,uint64_t total,const struct UsageAges *ages) {
   for (int row = 0; row < list.rows && types->top+row < types->count; ++row) {
     struct ControlRect r = list_view_row(list,row);
     int index = types->top+row;
     uint64_t bytes = types->rows[index].bytes;
-    int bar = r.x+r.w/2-20, size_x = r.x+r.w-151, percent_x = r.x+r.w-58;
-    list_view_row_draw(r,false,index%2!=0);
+    int bar = r.x+r.w/2-20, edge = r.x+r.w-(ages ? 38 : 0);
+    int size_x = edge-151, percent_x = edge-58;
+    list_view_row_draw(r,ages && ages->selected == index,index%2!=0);
     row_label(r.x+12,r.y+2,bar-r.x-22,22,tr(types->rows[index].title),INK,1,false);
     char items[72], size[60], percent[24];
     snprintf(items,sizeof items,tr(T_files_usage_type_count),(unsigned long long)types->rows[index].items);
@@ -10342,13 +10761,15 @@ static void draw_usage_types(struct ListView list,const struct UsageTypes *types
     row_label(size_x,r.y,percent_x-size_x-5,r.h,size,INK,1,false);
     snprintf(percent,sizeof percent,"%.1f%%",total ? (double)bytes/(double)total*100 : 0.0);
     row_label(percent_x,r.y,52,r.h,percent,DIM,1,true);
+    if (ages) control_icon_action(rank_action(r),IC_FORWARD,T_files_usage_age_open,false);
   }
 }
 
 static void draw_usage_rank(struct ListView list,int w) {
   const struct FileInfo *info = files->info;
   bool duplicates = info->usage_tab == USAGE_DUPLICATES;
-  uint64_t total = info->usage[USAGE_BYTES];
+  const struct UsageAges *ages = info->usage_tab == USAGE_AGES ? info->ages : NULL;
+  uint64_t total = ages ? (ages->open ? ages->buckets.rows[ages->selected].bytes : ages->total) : info->usage[USAGE_BYTES];
   char size[60], summary[224];
   const struct UsageRank *rank = file_info_rank(info);
   if (duplicates) {
@@ -10358,20 +10779,22 @@ static void draw_usage_rank(struct ListView list,int w) {
              (unsigned long long)stats[DUP_SHOWN],(unsigned long long)stats[DUP_GROUPS],size);
   } else {
     format_compact_size(size,sizeof size,total);
-    snprintf(summary,sizeof summary,"%s  %s",tr(T_files_info_total),size);
+    unsigned caption = ages ? (ages->open ? ages->buckets.rows[ages->selected].title : T_files_usage_ages_total) : T_files_info_total;
+    snprintf(summary,sizeof summary,"%s  %s",tr(caption),size);
   }
   if (!duplicates || info->duplicates_ready) label(12,55,summary,INK,1,w-(duplicates ? 12 : 148));
   int tabs = usage_tabs(info);
-  static const unsigned titles[] = {T_files_info_direct_items,T_files_info_largest_files,
-                                    T_files_usage_types,T_files_duplicates_title};
+  const struct UsageTabLayout layout = usage_tab_layout(info,w);
   for (int i = 0; i < tabs; ++i) {
     enum UsageTab tab = usage_tab_at(info,i);
-    struct ControlRect choice = usage_choice(w,i);
+    struct ControlRect choice = layout.choices[i];
     control_row(choice.x,choice.y,choice.w,choice.h,info->usage_tab == tab);
-    row_label(choice.x+4,choice.y,choice.w-8,choice.h,tr(titles[tab]),INK,1,true);
+    row_label(choice.x+4,choice.y,choice.w-8,choice.h,tr(usage_tab_titles[tab]),INK,1,true);
   }
-  if (info->usage_tab == USAGE_TYPES) {
-    draw_usage_types(list,info->types,total);
+  const struct UsageTypes *breakdown = file_info_breakdown(info);
+  if (breakdown) {
+    if (!breakdown->count) label(16,list.area.y+8,tr(T_files_empty),DIM,1,w-38);
+    else draw_usage_types(list,breakdown,total,ages);
     return;
   }
   if (!duplicates && rank->count) {
@@ -11112,23 +11535,55 @@ static void draw_saved_searches(int w,int h) {
 
 static void draw_tags(int w) {
   bool editing = files->view == TAG_EDITOR;
+  const struct BatchTags *batch = &files->batch_tags;
+  bool multiple = editing && batch->active;
   bool busy = files->child > 0;
-  bool ready = !busy && (!editing || *files->tag_token);
+  bool ready = !busy && (!editing || *(multiple ? batch->token : files->tag_token));
   control_detail_title(12,w-(busy ? 48 : 12),tr(editing ? T_files_tags : T_files_tag_search), T_back);
-  const char *item = editing ? files->preview_label : files->search_path ? files->search_folder : files->path_label;
-  row_label(18,46,w-36,26,item,DIM,1,false);
+  if (multiple) {
+    char count_label[96];
+    snprintf(count_label,sizeof count_label,tr(T_files_selected_count),(unsigned)files->picked.count);
+    row_label(18,46,tag_mode_button(w,0).x-26,26,count_label,DIM,1,false);
+    for (int mode = 0; mode < 2; ++mode) {
+      struct ControlRect r = tag_mode_button(w,mode);
+      if (files->tag_focus == TAG_COUNT+mode) control_focus_outline(r);
+      bool selected = batch->removing == (mode != 0);
+      control_face(r.x,r.y,r.w,r.h,selected);
+      row_label(r.x+4,r.y,r.w-8,r.h,tr(mode ? T_files_tag_remove : T_files_tag_apply),
+                selected ? ON_ACCENT : INK,1,true);
+    }
+  } else {
+    const char *item = editing ? files->preview_label : files->search_path ? files->search_folder : files->path_label;
+    row_label(18,46,w-36,26,item,DIM,1,false);
+  }
   if (busy) linux_activity(w-36,17,ACCENT);
   for (int color = 0; color < TAG_COUNT; ++color) {
     struct ControlRect r = tag_button(w,color);
-    bool selected = editing && (files->tag_mask & (1u<<color));
+    bool selected = multiple ? *batch->token && batch->counts[color] == (unsigned)files->picked.count :
+                    editing && (files->tag_mask & (1u<<color));
     if (files->tag_focus == color) rounded(r.x-2,r.y-2,r.w+4,r.h+4,9,ACCENT);
     control_row(r.x,r.y,r.w,r.h,selected);
     rounded(r.x+12,r.y+12,12,12,6,tag_colors[color].color);
-    row_label(r.x+34,r.y,r.w-66,r.h,tr(tag_colors[color].title),ready ? INK : DIM,1,false);
-    if (selected) linux_icon(IC_CHECK,r.x+r.w-27,r.y+9,18,ACCENT,0);
+    int space = 66;
+    if (multiple) {
+      char coverage[32] = "—";
+      if (*batch->token) snprintf(coverage,sizeof coverage,"%u/%d",batch->counts[color],files->picked.count);
+      int width = text_width(coverage);
+      space = 52+width;
+      row_label(r.x+r.w-12-width,r.y,width,r.h,coverage,selected ? ACCENT : DIM,1,false);
+    }
+    row_label(r.x+34,r.y,r.w-space,r.h,tr(tag_colors[color].title),ready ? INK : DIM,1,false);
+    if (selected && !multiple) linux_icon(IC_CHECK,r.x+r.w-27,r.y+9,18,ACCENT,0);
     else if (!editing) linux_icon(IC_FORWARD,r.x+r.w-26,r.y+10,16,DIM,0);
   }
-  if (files->notice) label(18,252,tr(files->notice),INK,1,w-18);
+  int note_y = 248;
+  if (multiple && batch->reported) {
+    char report[160];
+    snprintf(report,sizeof report,tr(T_files_tags_batch_result),batch->changed,batch->unchanged,batch->failed);
+    row_label(18,note_y,w-36,24,report,INK,1,false);
+    note_y += 24;
+  }
+  if (files->notice) row_label(18,note_y,w-36,24,tr(files->notice),INK,1,false);
 }
 
 static void files_draw_body(int w, int h, bool folder_menu) {
@@ -11235,14 +11690,15 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   }
   if (files->view != BROWSER && files->view != TRASH) {
     bool search = files->view == SEARCH_FORM;
+    bool trash_search = files->view == TRASH_SEARCH_FORM;
     bool save_search = files->view == SAVE_SEARCH_FORM;
     bool location = files->view == LOCATION_FORM;
     bool prefix = files->view == PREFIX_FORM;
-    unsigned caption = save_search ? T_files_save_search : prefix ? T_files_locate_name :
+    unsigned caption = trash_search ? T_files_trash_search : save_search ? T_files_save_search : prefix ? T_files_locate_name :
                        location ? T_files_go_to_folder : files->view == NEW_FOLDER ? T_files_new :
                        files->view == NEW_FILE ? T_files_new_file :
                        files->view == GROUP_FOLDER ? T_files_group_selection : T_files_rename;
-    unsigned placeholder = save_search ? T_files_saved_search_name : prefix ? T_files_name_prefix : location ? T_files_folder_path :
+    unsigned placeholder = trash_search ? T_files_trash_search_hint : save_search ? T_files_saved_search_name : prefix ? T_files_name_prefix : location ? T_files_folder_path :
                            search ? search_modes[files->search_mode].placeholder : T_files_name;
     const char *title = search ? (files->search_path ? files->search_folder : files->path_label) : tr(caption);
     row_label(18,16,w-36,34,title,INK,1,false);
@@ -11252,8 +11708,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if (!busy || prefix)
       control_action(18,114,112,IC_CLOSE,tr(T_cancel_action),false);
     if (!busy) {
-      control_action(138,114,112,search ? IC_SEARCH : IC_CHECK,
-                     tr(search || prefix ? T_files_search : save_search ? T_monitor_save : location ? T_open : T_files_confirm),true);
+      control_action(138,114,112,search || trash_search ? IC_SEARCH : IC_CHECK,
+                     tr(search || trash_search || prefix ? T_files_search : save_search ? T_monitor_save : location ? T_open : T_files_confirm),true);
       if (search) {
         for (enum FileSearchMode mode = SEARCH_NAMES; mode < SEARCH_MODES; ++mode) {
           struct ControlRect box = search_mode_button(w,mode);
@@ -11333,7 +11789,17 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     }
     if (files_can_transfer(FILE_TRASH))
       control_icon_action(selection_button(left,2),IC_DELETE,T_files_send_to_trash,false);
-    if (trash && !busy) control_icon_action(trash_back_shortcut(w),IC_BACK,T_back,false);
+    if (trash && !busy) {
+      control_icon_action(trash_back_shortcut(w),IC_BACK,T_back,false);
+      struct ControlRect search = trash_search_button(w);
+      control_icon_action(search,IC_SEARCH,T_files_trash_search,*files->trash_query);
+      if (*files->trash_query) {
+        struct ControlRect clear = trash_clear_search_button(w);
+        int x = search.x+search.w+8;
+        row_label(x,search.y,clear.x-x-6,search.h,files->trash_query,INK,1,false);
+        control_icon_action(clear,IC_CLOSE,T_files_trash_clear_search,false);
+      }
+    }
     if (!busy) toolbar_glyph(refresh_button(w),IC_TOOL_RELOAD,T_hardware_refresh,false);
     if (!busy && supports_selection_mode()) {
       struct ControlRect button = selection_mode_button(w);
@@ -11383,6 +11849,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if (trash) {
       label(left+38+gutter,TRASH_HEADER_Y+7,tr(T_files_name),DIM,1,w-194);
       row_label(w-198,TRASH_HEADER_Y,154,26,tr(T_files_trash_date),DIM,1,true);
+      if (!busy && *files->trash_query && !files->total)
+        label(left+12,TRASH_HEADER_Y+42,tr(T_files_trash_search_empty),DIM,1,w-18);
     } else {
       bool pin = favorite_current();
       const enum Icon icons[] = {IC_PATH_BACK,IC_PATH_FORWARD,IC_PATH_UP};
@@ -11505,6 +11973,10 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   } else if (can_restore() && files->selection >= 0) {
     int x = content_left(w) + 2;
     label(x,h-FILE_LIST_FOOT+6,files->entries[files->selection].original,DIM,1,w-18);
+  } else if (files->view == TRASH && *files->trash_query && files->total) {
+    char count[80];
+    snprintf(count,sizeof count,tr(T_files_items_count),files->total);
+    label(content_left(w)+2,h-FILE_LIST_FOOT+6,count,DIM,1,w-18);
   } else if (files->view == BROWSER) {
     int x = content_left(w)+2, y = h-FILE_LIST_FOOT+6;
     char count[80];
@@ -11547,9 +12019,11 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     } else {
       wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
     }
-    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->confirm_accept);
+    if (mount) control_switch_row(mount_read_only_switch(w,h),tr(T_files_mount_read_only),
+                                  files->mount_read_only,files->confirm_focus == CONFIRM_READ_ONLY);
+    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),files->confirm_focus == CONFIRM_CANCEL_BUTTON);
     control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT :
-                   undo_rename ? IC_RESTORE : IC_DELETE,title,files->confirm_accept);
+                   undo_rename ? IC_RESTORE : IC_DELETE,title,files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
   }
 }
 
@@ -11942,7 +12416,8 @@ static const char *tab_label(const struct Files *tab) {
   if (tab->view == ZIP_CONTENT) return tab->zip->name;
   if (tab->view == SEARCH_RESULTS && tab->recent_results) return tr(T_files_recent);
   if (tab->view == SEARCH_RESULTS && *tab->saved_search_name) return tab->saved_search_name;
-  if (tab->view == TRASH || (tab->view == PROPERTIES && tab->info_return == TRASH)) return tr(T_files_trash);
+  if (tab->view == TRASH || tab->view == TRASH_SEARCH_FORM ||
+      (tab->view == PROPERTIES && tab->info_return == TRASH)) return tr(T_files_trash);
   if (!*tab->path_label) return tr(T_files_new_tab);
   if (!strcmp(tab->path_label,"/")) return tr(T_files_root);
   const char *end = strrchr(tab->path_label,'/');
@@ -11950,7 +12425,7 @@ static const char *tab_label(const struct Files *tab) {
 }
 static const char *tab_view_name(const struct Files *tab) {
   switch (tab->view) {
-  case TRASH: return "trash";
+  case TRASH: case TRASH_SEARCH_FORM: return "trash";
   case SEARCH_FORM: case SEARCH_RESULTS: case SAVED_SEARCHES: case SAVE_SEARCH_FORM: case TAG_SEARCH:
     return tab->recent_results && tab->view == SEARCH_RESULTS ? "recent" : "search";
   case IMAGE: case TEXT: case PREVIEW_ITEM: case HEX_PREVIEW: case IMAGE_EXPORT: case TABLE_VIEW: return "preview";

@@ -7,6 +7,11 @@ pub(crate) const PAINT: &str = "studio.paint";
 pub(crate) const CALENDAR: &str = "office.calendar";
 pub(crate) const WEATHER: &str = "utilities.weather";
 pub(crate) const MAIL: &str = "office.mail";
+pub(crate) const SPATIAL_AUDIO: &str = "utilities.spatial-audio";
+pub(crate) const SPREADSHEET: &str = "office.spreadsheet";
+pub(crate) const OFFICE: &str = "office.documents";
+pub(crate) const PRESENTATIONS: &str = "office.presentations";
+pub(crate) const OFFICE_SUITE: &str = "office.suite";
 
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     let (revision, category, names, html, script) = match id {
@@ -30,14 +35,56 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/weather/weather.js"),
         ),
         MAIL => (
-            4,
+            5,
             "productivity",
             json!({"en":"Mail","zh-TW":"郵件","ja":"メール","ko":"메일"}),
             include_str!("../apps/mail/index.html"),
             include_str!("../apps/mail/mail.js"),
         ),
+        SPATIAL_AUDIO => (
+            2,
+            "utilities",
+            json!({"en":"Spatial Audio Lab","zh-TW":"3D 空間音訊與 HRTF 測試","ja":"空間オーディオテスト","ko":"공간 오디오 테스트"}),
+            include_str!("../apps/spatial-audio/index.html"),
+            include_str!("../apps/spatial-audio/app.js"),
+        ),
+        SPREADSHEET => (
+            27,
+            "productivity",
+            json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
+            include_str!("../apps/spreadsheet/index.html"),
+            include_str!("../apps/spreadsheet/sheet.bundle.js"),
+        ),
+        OFFICE | PRESENTATIONS => (
+            22,
+            "productivity",
+            if id == OFFICE {
+                json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
+            } else {
+                json!({"en":"Agentic Office Slides","zh-TW":"Agentic Office 簡報","ja":"Agentic Office プレゼン","ko":"Agentic Office 프레젠테이션"})
+            },
+            include_str!("../apps/office/index.html"),
+            include_str!("../apps/office/office.bundle.js"),
+        ),
+        OFFICE_SUITE => (
+            1,
+            "productivity",
+            json!({"en":"Agentic Office","zh-TW":"Agentic Office","ja":"Agentic Office","ko":"Agentic Office"}),
+            include_str!("../apps/office-suite/index.html"),
+            include_str!("../apps/office-suite/suite.js"),
+        ),
         _ => anyhow::bail!("未知的內建應用程式"),
     };
+    let mut html = if matches!(id, OFFICE | SPREADSHEET | PRESENTATIONS) {
+        html.replace("/* AGENTIC_OFFICE_CHROME */", include_str!("../apps/office-suite/ribbon.css"))
+            .replace("<!-- AGENTIC_OFFICE_FIND -->", include_str!("../apps/office-suite/find.html"))
+    } else {
+        html.to_owned()
+    };
+    if matches!(id, OFFICE | PRESENTATIONS) {
+        let kind = if id == PRESENTATIONS { "pptx" } else { "docx" };
+        html = html.replace("<body>", &format!("<body data-office-format=\"{kind}\">"));
+    }
     apps::parse(
         &json!({
             "format":1,"revision":revision,"id":id,"category":category,"name":names,"fields":[],"actions":[],
@@ -52,4 +99,24 @@ pub(crate) fn trusted(package: &Package) -> bool {
         && package.native.is_none()
         && package.rendered_view.is_none()
         && manifest(&package.manifest.id).is_ok_and(|built_in| built_in == package.manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn office_bundles_match_editable_sources() {
+        let history = include_str!("../apps/office-suite/edit-history.js");
+        let ribbon = include_str!("../apps/office-suite/ribbon.js");
+        let find = include_str!("../apps/office-suite/find.js");
+        for (editor, bundle) in [
+            (include_str!("../apps/office/office.js"), include_str!("../apps/office/office.bundle.js")),
+            (include_str!("../apps/spreadsheet/sheet.js"), include_str!("../apps/spreadsheet/sheet.bundle.js")),
+        ] {
+            let digest = Sha256::digest([history, editor, ribbon, find].join("\n").as_bytes());
+            assert_eq!(bundle.lines().next().unwrap(), format!("// source-sha256 {digest:x}"),
+                       "請以 node scripts/bundle-office-editors.cjs 更新編輯器封裝");
+        }
+    }
 }

@@ -4,6 +4,7 @@
 #include "image-clipboard.h"
 #include "../activity.h"
 #include "../app-view.h"
+#include "../audio-spatial.h"
 #include "../file-picker.h"
 #include "../files-view.h"
 #include "../graphics/damage.h"
@@ -41,7 +42,7 @@ static pthread_t reader, writer;
 static int linkfd = -1;
 static int url_fd = -1;
 enum { BROWSER_URL_LIMIT = 4095, BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
-enum { BROWSER_DOWNLOAD_FD = 6, BROWSER_IMAGE_FD = 7 };
+enum { BROWSER_DOWNLOAD_FD = 6, BROWSER_IMAGE_FD = 7, BROWSER_AUDIO_FD = 8 };
 static const char download_helper[] = "/usr/local/libexec/agenticos-chrome-downloads";
 static int download_fd = -1;
 static struct {
@@ -61,8 +62,10 @@ static struct {
 static int update_fd = -1;
 static int outgoing[2] = {-1, -1};
 static pid_t child;
+static pid_t audio_worker;
 static uint64_t close_time, opened;
 static bool closing, reopen;
+static bool streaming, reopen_streaming;
 static bool joined = true, writer_running, failed, changed, shift, control_down;
 static unsigned key_modifiers;
 static bool first_content;
@@ -1003,6 +1006,7 @@ void browser_close(void) {
   reopen = false;
   clear_urls();
   browser_image_close();
+  if (audio_worker > 0) kill(audio_worker,SIGTERM);
   if (closing)
     return;
   if (child <= 0) {
@@ -1031,15 +1035,19 @@ void browser_close(void) {
   key_event(0xffe1, false);
   key_event(0xffe3, false);
 }
-void browser_open(void) {
+static void start_browser(bool media) {
   webview_defer_prewarm(true);
+  if (!closing && linkfd >= 0 && streaming != media)
+    browser_close();
   if (closing) {
     reopen = true;
+    reopen_streaming = media;
     opened = hal.millis();
     return;
   }
   if (linkfd >= 0)
     return;
+  streaming = media;
   opened = hal.millis();
   int s[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) {
@@ -1047,29 +1055,37 @@ void browser_open(void) {
     return;
   }
   int urls[2] = {-1,-1};
-  if (url_control_available() &&
+  if (!media && url_control_available() &&
       socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,urls))
     urls[0] = urls[1] = -1;
   int files[2] = {-1,-1};
-  if (download_control_available() &&
+  if (!media && download_control_available() &&
       socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,files))
     files[0] = files[1] = -1;
   int images[2] = {-1,-1};
-  if (access("/var/lib/agenticos-dev/browser/clipboard-image-v1",R_OK) == 0 &&
+  if (!media && access("/var/lib/agenticos-dev/browser/clipboard-image-v1",R_OK) == 0 &&
       socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,images))
     images[0] = images[1] = -1;
+  int audio[2] = {-1,-1};
+  char *spatial = !access("/usr/bin/aplay",X_OK) ? audio_spatial_profile() : NULL;
+  if (audio_worker <= 0 && (spatial || !access("/opt/agenticos/voice/play",X_OK)) &&
+      !access("/var/lib/agenticos-dev/browser/audio-pcm-v1",R_OK) &&
+      socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,audio))
+    audio[0] = audio[1] = -1;
+  if (audio[0] < 0) spatial = NULL;
   child = fork();
   if (!child) {
     close(s[0]);
     if (urls[0] >= 0) close(urls[0]);
     if (files[0] >= 0) close(files[0]);
     if (images[0] >= 0) close(images[0]);
+    if (audio[0] >= 0) close(audio[0]);
     if (setsid() < 0 || dup2(s[1], 0) < 0 || dup2(s[1], 1) < 0)
       _exit(126);
     if (s[1] > 2)
       close(s[1]);
     if (!inherit_endpoint(urls[1],BROWSER_URL_FD) || !inherit_endpoint(files[1],BROWSER_DOWNLOAD_FD) ||
-        !inherit_endpoint(images[1],BROWSER_IMAGE_FD))
+        !inherit_endpoint(images[1],BROWSER_IMAGE_FD) || !inherit_endpoint(audio[1],BROWSER_AUDIO_FD))
       _exit(126);
     const struct passwd *u =
         geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos-browser");
@@ -1082,19 +1098,32 @@ void browser_open(void) {
       _exit(126);
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
-    char *env[7] = {home,"LANG=C.UTF-8","PATH=/usr/local/bin:/usr/bin:/bin"};
+    char *env[9] = {home,"LANG=C.UTF-8","PATH=/usr/local/bin:/usr/bin:/bin"};
     unsigned next = 3;
     if (urls[1] >= 0) env[next++] = "AGENTICOS_CHROME_OPEN_FD=5";
     if (files[1] >= 0) env[next++] = "AGENTICOS_CHROME_DOWNLOAD_FD=6";
-    if (images[1] >= 0) env[next] = "AGENTICOS_CHROME_IMAGE_FD=7";
-    execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome",
-           (char *)NULL, env);
+    if (images[1] >= 0) env[next++] = "AGENTICOS_CHROME_IMAGE_FD=7";
+    if (audio[1] >= 0) env[next++] = "AGENTICOS_CHROME_AUDIO_FD=8";
+    if (spatial) env[next] = "AGENTICOS_CHROME_SURROUND=1";
+    if (media)
+      execle("/opt/agenticos/agenticos","agenticos","--streaming-webview","netflix",(char *)NULL,env);
+    else execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome", (char *)NULL, env);
     _exit(127);
   }
   close(s[1]);
   if (urls[1] >= 0) close(urls[1]);
   if (files[1] >= 0) close(files[1]);
   if (images[1] >= 0) close(images[1]);
+  if (audio[1] >= 0) close(audio[1]);
+  if (audio[0] >= 0) {
+    if (child > 0) {
+      char *args[] = {"agenticos","--browser-audio-pcm",spatial,NULL};
+      int output = -1;
+      audio_worker = desktop_start_file_input("/opt/agenticos/agenticos",args,audio[0],&output);
+      if (output >= 0) close(output);
+    }
+    close(audio[0]);
+  }
   url_fd = urls[0];
   download_fd = files[0];
   browser_image_attach(images[0]);
@@ -1110,6 +1139,23 @@ void browser_open(void) {
     return;
   }
 }
+void browser_open(void) { start_browser(false); }
+bool browser_streaming(void) { return (closing && reopen) ? reopen_streaming : streaming; }
+unsigned char browser_open_streaming(void) {
+  if (screen_guard_active() || power_waiting()) return 4;
+  if (access("/var/lib/agenticos-dev/browser/streaming-webview-v1",R_OK) != 0) return 3;
+  pthread_mutex_lock(&lock);
+  bool broken = failed;
+  pthread_mutex_unlock(&lock);
+  if (broken && !closing) browser_close();
+  window_open(WIN_BROWSER);
+  start_browser(true);
+  desktop_invalidate();
+  pthread_mutex_lock(&lock);
+  broken = failed;
+  pthread_mutex_unlock(&lock);
+  return broken && !closing ? 4 : 0;
+}
 unsigned char browser_open_url(const char *url) {
   size_t length = strnlen(url,BROWSER_URL_LIMIT+1);
   size_t prefix = !strncmp(url,"https://",8) ? 8 : !strncmp(url,"http://",7) ? 7 : 0;
@@ -1122,7 +1168,7 @@ unsigned char browser_open_url(const char *url) {
   bool broken = failed;
   pthread_mutex_unlock(&lock);
   if (broken && !closing) browser_close();
-  if (linkfd >= 0 && url_fd < 0 && !closing) return 3;
+  if (linkfd >= 0 && url_fd < 0 && !closing && !streaming) return 3;
   if (length+1 > sizeof url_queue-(url_end-url_start)) return 4;
   window_open(WIN_BROWSER);
   browser_open();
@@ -1268,6 +1314,10 @@ static void poll_file_transfer(bool active) {
   desktop_invalidate();
 }
 void browser_poll(void) {
+  if (audio_worker > 0) {
+    pid_t reaped = waitpid(audio_worker,NULL,WNOHANG);
+    if (reaped == audio_worker || (reaped < 0 && errno == ECHILD)) audio_worker = 0;
+  }
   if (closing) {
     if (waitpid(child, NULL, WNOHANG) == child) {
       disconnect_display();
@@ -1275,7 +1325,7 @@ void browser_poll(void) {
       closing = false;
       if (reopen) {
         reopen = false;
-        browser_open();
+        start_browser(reopen_streaming);
       }
     } else {
       uint64_t age = hal.millis() - close_time;
@@ -1359,6 +1409,7 @@ unsigned browser_action_caption(enum BrowserAction action) {
 }
 bool browser_action_can(enum BrowserAction action) {
   if (closing || !linux_screen_awake() || screen_guard_active() || power_waiting()) return false;
+  if (streaming && action != BROWSER_COPY && action != BROWSER_PASTE) return false;
   pthread_mutex_lock(&lock);
   bool ready = width && first_content && !failed;
   pthread_mutex_unlock(&lock);
@@ -1397,10 +1448,11 @@ void browser_draw(int w, int h) {
   } else {
     rect(0,0,w,h,BG);
     if (!closing && failed)
-      label(20, 30, tr(T_browser_unavailable), DIM, 1, w - 15);
+      label(20, 30, tr(streaming ? T_netflix_unavailable : T_browser_unavailable), DIM, 1, w - 15);
     else
       window_draw_loading(WIN_BROWSER,
-                          tr(width && !closing ? T_wait_first_frame : T_browser_starting),
+                          tr(width && !closing ? T_wait_first_frame :
+                             browser_streaming() ? T_netflix_starting : T_browser_starting),
                           opened, w);
   }
   pthread_mutex_unlock(&lock);
@@ -1495,7 +1547,7 @@ void browser_press(int x,int y,int w,int h) {
   pthread_mutex_unlock(&lock);
   if (broken) {
     browser_close();
-    browser_open();
+    start_browser(streaming);
     return;
   }
   if (browser_image_pasting()) browser_image_invalidate(monotonic_ms());

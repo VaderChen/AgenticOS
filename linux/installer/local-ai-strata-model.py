@@ -136,6 +136,9 @@ def configure(model, alias, device):
                       tokenizer=str(base / "pack/tokenizer"), qwen4_mtp=str(base / "mtp"),
                       qwen4_mtp_mode="on", qwen4_mtp_spec=draft)
     config["args"] = args
+    images = Path("/opt/agenticos/local-ai/image/current/images.json")
+    if images.is_file():
+        config["images"] = json.loads(images.read_text())
     Path("server.json").write_text(json.dumps(config), encoding="utf-8")
 
 

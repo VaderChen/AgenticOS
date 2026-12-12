@@ -1,19 +1,25 @@
-"""將舊版純文字補全交給系統的 llama.cpp，與 Strata 共用單一推論時段。"""
+"""Strata、純文字補全與生圖共用單一推論時段。"""
+import atexit
+import base64
 import contextlib
 import http.client
+import io
+import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 base = Path(__file__).resolve().parent
 polystrata = (base / "polystrata").is_dir()
 sys.path.insert(0, str(base / ("polystrata" if polystrata else "control")))
-from serve import lifeline, server
+from serve import images as images_api, lifeline, server
 
 launcher = "/usr/local/libexec/agenticos-local-ai-server"
 upstream_handler = server.make_handler
@@ -28,6 +34,229 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.path)
+
+
+def flatten_picture(gen, png):
+    """直接做 8 位元白底合成，沿用原始 PNG 的附加區塊與壓縮等級。"""
+    if png[24:29] != b"\x08\x06\0\0\0":
+        return gen._flatten(png)
+    try:
+        from PIL import Image
+
+        chunks = images_api._png_chunks(png)
+        with Image.open(io.BytesIO(png)) as im:
+            width, height = im.size
+            bg = Image.new("RGB", im.size, "white")
+            bg.paste(im, mask=im.getchannel("A"))
+            pixels = bg.tobytes()
+        stride = width * 3
+        # 每一列前置一個 0，沿用 Strata 的 PNG 無濾鏡格式。
+        raw = b"\0" + b"\0".join(pixels[i:i+stride] for i in range(0, len(pixels), stride))
+
+        def chunk(tag, data):
+            body = tag + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+        output = [png[:8]]
+        written = False
+        for tag, original in chunks:
+            if tag == b"IHDR":
+                output.append(chunk(tag, original[8:17] + b"\x02" + original[18:21]))
+            elif tag != b"IDAT":
+                output.append(original)
+            elif not written:
+                output.append(chunk(tag, zlib.compress(raw, images_api.FLATTEN_ZLIB_LEVEL)))
+                written = True
+        return b"".join(output), False
+    except (ImportError, OSError, ValueError, AttributeError, SyntaxError):
+        return gen._flatten(png)
+
+
+class ImageWorker:
+    """在 Strata 已取得 GPU 時段後重用權重。逾時、取消或切回文字時回收顯存。"""
+
+    def __init__(self, gen):
+        self.gen = gen
+        self.original = gen.run
+        self.proc = self.directory = self.timer = None
+        self.lock = threading.RLock()
+
+    def close(self):
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if self.proc:
+                proc = self.proc
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                lifeline.release(proc)
+                self.proc = None
+            if self.directory:
+                self.directory.cleanup()
+                self.directory = None
+
+    def expire(self):
+        with self.lock:
+            if threading.current_thread() is self.timer:
+                self.close()
+
+    def start(self):
+        self.close()
+        cfg = self.gen.cfg
+        self.directory = tempfile.TemporaryDirectory(dir=os.environ["HOME"])
+        self.path = self.directory.name + "/sd.sock"
+        args = [cfg["exe"], "--private-server", "--listen-ip", self.path,
+                "--diffusion-model", cfg["diffusion_model"], "--llm", cfg["llm"], "--vae", cfg["vae"],
+                "--steps", str(images_api.TURBO_STEPS), "--cfg-scale", "1.0", "--sampling-method", "euler",
+                "--sigmas", cfg.get("sigmas") or images_api.TURBO_SIGMAS, *cfg["args"]]
+        env = images_api.image_env(cfg)
+        env.pop("STRATA_API_KEY", None)
+        self.proc = lifeline.popen(args, "image", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", env=env,
+                                   cwd=self.directory.name)
+
+        def progress(proc):
+            with proc.stdout:
+                for line in proc.stdout:
+                    step = images_api.STEP_LINE.search(line)
+                    if step and self.proc is proc and self.gen.progress:
+                        self.gen.progress = tuple(map(int, step.group(1, 2)))
+        threading.Thread(target=progress, args=(self.proc,), daemon=True).start()
+
+    def generate(self, job, cancel, deadline):
+        # 在背景等候 HTTP，讓主執行緒可以及時中止已斷線的工作。
+        done = threading.Event()
+        data = []
+        path, proc = self.path, self.proc
+
+        def request():
+            try:
+                with contextlib.closing(UnixHTTP(path, max(1, deadline - time.monotonic()))) as client:
+                    while not done.is_set() and proc.poll() is None:
+                        try:
+                            client.connect()
+                            break
+                        except (FileNotFoundError, ConnectionRefusedError):
+                            client.close()
+                            done.wait(0.05)
+                    else:
+                        return
+                    body = {k: job[k] for k in ("prompt", "width", "height", "seed", "steps")}
+                    body.update(batch_size=job["n"], cfg_scale=1, sampler_name="Euler")
+                    client.request("POST", "/sdapi/v1/txt2img", json.dumps(body), {"Content-Type": "application/json"})
+                    with client.getresponse() as response:
+                        if response.status == 200:
+                            data.append(response.read())
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                done.set()
+
+        threading.Thread(target=request, daemon=True).start()
+        while True:
+            if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                done.set()
+                raise images_api.ImageJobFailed("生圖取消或逾時")
+            if done.wait(0.1):
+                break
+        if not data:
+            raise OSError("生圖程序未回應")
+        encoded = json.loads(data[0])["images"]
+        if not isinstance(encoded, list) or len(encoded) != job["n"]:
+            raise ValueError("生圖張數不符")
+        size = struct.pack(">II", job["width"], job["height"])
+        pictures = [base64.b64decode(item, validate=True) for item in encoded]
+        for png in pictures:
+            if (not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(b"IEND\xaeB\x60\x82")
+                    or png[16:24] != size):
+                raise ValueError("生圖輸出無效")
+        return pictures
+
+    def run(self, job, cancel=None):
+        # sd-server 會解讀提示中的特殊標記。此類請求、較大的批次及自訂取樣沿用 sd-cli。
+        if (job["steps"] != images_api.TURBO_STEPS or job["n"] > 2 or "<" in job["prompt"]
+                or max(job["width"], job["height"]) > (1024 if job["n"] == 1 else 512)):
+            self.close()
+            return self.original(job, cancel)
+        gen = self.gen
+        started = time.monotonic()
+        deadline = started + float(gen.cfg.get("timeout_s") or 3600)
+        with self.lock:
+            warm = self.proc is not None and self.proc.poll() is None
+            gen.progress = (0, job["steps"])
+            try:
+                if not warm:
+                    self.start()
+                pictures = self.generate(job, cancel, deadline)
+            except images_api.ImageJobFailed:
+                self.close()
+                gen.totals["failed"] += 1
+                raise
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                self.close()
+                gen._say("生圖程序未就緒，改用 sd-cli")
+                return self.original(job, cancel)
+            finally:
+                gen.progress = None
+            if self.timer:
+                self.timer.cancel()
+            self.timer = threading.Timer(60, self.expire)
+            self.timer.daemon = True
+            self.timer.start()
+        elapsed = time.monotonic() - started
+        stats = dict(seconds=round(elapsed, 2), steps=job["steps"], n=job["n"], seed=job["seed"],
+                     size=f"{job['width']}x{job['height']}", backend=gen.cfg["backend"],
+                     quant=gen.cfg["quant"], warm=warm)
+        if job.get("background") != "transparent":
+            start = time.monotonic()
+            flat = [flatten_picture(gen, png) for png in pictures]
+            pictures = [png for png, _ in flat]
+            job["alpha_kept"] = any(kept for _, kept in flat)
+            stats["flatten_s"] = round(time.monotonic() - start, 3)
+        gen.totals["jobs"] += 1
+        gen.totals["images"] += len(pictures)
+        gen.totals["seconds"] += elapsed
+        gen.last = stats
+        return pictures, stats
+
+
+def configure_images(service):
+    gen = service.images
+    if gen is None:
+        return None
+    cfg = gen.cfg
+    exe = Path(cfg["exe"])
+    if (cfg.get("gpu_policy") != "unload" or cfg.get("reload") != "lazy"
+            or cfg.get("native") or gen.noise_problem() or gen.vae_problem()
+            or cfg.get("noise") == "strata" or cfg.get("vae_decoder") == "strata"
+            or not cfg.get("args") or cfg.get("quant") != "Q4_K_M"
+            or not os.access(exe.parent / "engine/sd-server", os.X_OK)):
+        return None
+    worker = ImageWorker(gen)
+    ensure_loaded, unload = service.ensure_loaded, service.unload
+
+    def load_text(*args, **kwargs):
+        # ensure_loaded 已持有推論佇列的鎖，因此下一張圖不會在此間隙啟動。
+        worker.close()
+        return ensure_loaded(*args, **kwargs)
+
+    def release(idle_for=None):
+        result = unload(idle_for)
+        if idle_for is None and result != "busy":
+            worker.close()
+        return result
+
+    service.ensure_loaded = load_text
+    service.unload = release
+    gen.run = worker.run
+    atexit.register(worker.close)
+    return worker
 
 
 @contextlib.contextmanager
@@ -64,6 +293,8 @@ def llama_socket(cancel):
 
 
 def make_handler(service):
+    worker = configure_images(service)
+
     class Handler(upstream_handler(service)):
         def _post(self):
             route = self.path.partition("?")[0].rstrip("/")
@@ -80,6 +311,8 @@ def make_handler(service):
                 cancel = threading.Event()
                 self._watch_client(cancel)
                 with service._turn(cancel):
+                    if worker:
+                        worker.close()
                     if service.engine.alive():
                         service.engine.unload()
                     if not polystrata:

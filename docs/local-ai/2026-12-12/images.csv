@@ -1,0 +1,78 @@
+﻿日期,站台,來源,試次,配置,後端,正方形邊長_px,張數,步數,起始種子,重用程序,總耗時_s,RGB_SHA256,PSNR_dB,峰值顯存_MiB,峰值GPU百分比,通過,引擎參數
+2026-12-12,Local_AMD2-2,quality/amd-image,0,server,vulkan,512,1,8,42,,15.039,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,1,server,vulkan,512,1,8,271,,9.593,50c0610a42664ee241e3d3bae5586b3e52238ccddc56df57ace514b92636689a,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,2,server,vulkan,512,1,8,42,,9.432,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,3,server,vulkan,1024,1,8,42,,46.632,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,0,cli,vulkan,512,1,8,42,,12.771,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,1,cli,vulkan,512,1,8,271,,11.125,50c0610a42664ee241e3d3bae5586b3e52238ccddc56df57ace514b92636689a,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,2,cli,vulkan,512,1,8,42,,11.242,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-image,3,cli,vulkan,1024,1,8,42,,59.323,f20c41a84cb5782898ad9f06f740fbaab6baba2ef4a33628ffd53df9ef3b7ab2,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-large,0,cli,vulkan,1024,1,8,42,,48.333,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-large,0,server,vulkan,1024,1,8,42,,47.974,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,0,cli,vulkan,512,1,8,42,,11.113,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,1,cli,vulkan,512,1,8,271,,11.16,50c0610a42664ee241e3d3bae5586b3e52238ccddc56df57ace514b92636689a,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,2,cli,vulkan,512,1,8,42,,11.244,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,0,server,vulkan,512,1,8,42,,11.136,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,1,server,vulkan,512,1,8,271,,9.47,50c0610a42664ee241e3d3bae5586b3e52238ccddc56df57ace514b92636689a,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-repeat,2,server,vulkan,512,1,8,42,,9.476,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,,
+2026-12-12,Local_AMD2-2,quality/amd-service,0,,vulkan,512,1,8,42,False,10.969,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,
+2026-12-12,Local_AMD2-2,quality/amd-service,1,,vulkan,512,1,8,271,True,9.611,50c0610a42664ee241e3d3bae5586b3e52238ccddc56df57ace514b92636689a,,,,True,
+2026-12-12,Local_AMD2-2,quality/amd-service,2,,vulkan,512,1,8,42,True,9.417,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,
+2026-12-12,Local_AMD2-2,quality/amd-service,3,,vulkan,512,1,8,42,False,13.052,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,
+2026-12-12,Local_NVidia,quality/nv-image,0,server,cuda,512,1,8,42,,11.864,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,1,server,cuda,512,1,8,271,,5.058,35174b6a44e59663208279fde8c9f3b8466002b914479d7cc6f59a0597905a55,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,2,server,cuda,512,1,8,42,,3.172,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,3,server,cuda,1024,1,8,42,,16.015,d797a1a0d612e64f3708c70be131ebc3df6d00bfbe5dbee11c8e8ce9aeadd40e,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,0,cli,cuda,512,1,8,42,,5.999,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,1,cli,cuda,512,1,8,271,,5.882,35174b6a44e59663208279fde8c9f3b8466002b914479d7cc6f59a0597905a55,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,2,cli,cuda,512,1,8,42,,5.884,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-image,3,cli,cuda,1024,1,8,42,,17.266,d797a1a0d612e64f3708c70be131ebc3df6d00bfbe5dbee11c8e8ce9aeadd40e,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,0,cli,cuda,512,1,8,42,,5.969,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,1,cli,cuda,512,1,8,271,,5.888,35174b6a44e59663208279fde8c9f3b8466002b914479d7cc6f59a0597905a55,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,2,cli,cuda,512,1,8,42,,5.879,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,0,server,cuda,512,1,8,42,,5.805,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,1,server,cuda,512,1,8,271,,5.036,35174b6a44e59663208279fde8c9f3b8466002b914479d7cc6f59a0597905a55,,,,,
+2026-12-12,Local_NVidia,quality/nv-repeat,2,server,cuda,512,1,8,42,,3.152,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,,
+2026-12-12,Local_NVidia,quality/nv-service,0,,cuda,512,1,8,42,False,6.081,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,True,
+2026-12-12,Local_NVidia,quality/nv-service,1,,cuda,512,1,8,271,True,4.69,35174b6a44e59663208279fde8c9f3b8466002b914479d7cc6f59a0597905a55,,,,True,
+2026-12-12,Local_NVidia,quality/nv-service,2,,cuda,512,1,8,42,True,3.181,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,True,
+2026-12-12,Local_NVidia,quality/nv-service,3,,cuda,512,1,8,42,False,6.364,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,,,,True,
+2026-12-12,Local_AMD2-2,round2-images/extended,base1024r,base,vulkan,1024,1,8,42,,49.558,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,True,"['--backend', 'vulkan0', '--diffusion-fa']"
+2026-12-12,Local_AMD2-2,round2-images/extended,tile1024,tile512,vulkan,1024,1,8,42,,52.331,f9c3b6092bad8184bf1ba9bda56e3977bafeaaa686401c4449f99ca612ded81d,54.18,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--vae-tiling', '--vae-tile-size', '512x512']"
+2026-12-12,Local_AMD2-2,round2-images/extended,direct1024,tile512-direct,vulkan,1024,1,8,42,,52.325,f9c3b6092bad8184bf1ba9bda56e3977bafeaaa686401c4449f99ca612ded81d,54.18,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--vae-tiling', '--vae-tile-size', '512x512', '--conv-direct', 'auto,vae=on']"
+2026-12-12,Local_AMD2-2,round2-images/extended,quartet512,batch4,vulkan,512,4,8,42,,39.87,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/extended,single44,mmap,vulkan,512,1,8,44,,11.284,5af40b14091e2db6852de5de096f3170823ffba9555a34bcbce0a8be42cf40ee,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/extended,single45,mmap,vulkan,512,1,8,45,,11.489,85f58e09219c42ce993d364a0650413bbf27e33f27fa373636e7bda2933b374b,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/results,warm,base,vulkan,512,1,8,42,,15.264,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa']"
+2026-12-12,Local_AMD2-2,round2-images/results,a1,base,vulkan,512,1,8,42,,11.711,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa']"
+2026-12-12,Local_AMD2-2,round2-images/results,b1,full,vulkan,512,1,8,42,,11.625,ab079f27d75ab9d42038da31a9e8812da7a53975f9e58125139ceca44933f31f,44.42,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--attn-type', 'flash', '--auto-fit', 'off']"
+2026-12-12,Local_AMD2-2,round2-images/results,b2,full,vulkan,512,1,8,271,,11.471,d56affcc4fc2ea0dcfe3cbebf842a5bdcce4dd3c4e1b4bbefb65205a70a2c5cf,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--attn-type', 'flash', '--auto-fit', 'off']"
+2026-12-12,Local_AMD2-2,round2-images/results,a2,base,vulkan,512,1,8,271,,11.472,9d51aab17dfe90db6f08973f0521d2617c1af9c3a4efa79d37e8324bec09b300,47.87,,,True,"['--backend', 'vulkan0', '--diffusion-fa']"
+2026-12-12,Local_AMD2-2,round2-images/results,m1,mmap,vulkan,512,1,8,42,,11.279,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/results,e1,eager,vulkan,512,1,8,42,,11.483,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--eager-load']"
+2026-12-12,Local_AMD2-2,round2-images/results,i1,i8,vulkan,512,1,8,42,,11.473,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--linear-type', 'i8']"
+2026-12-12,Local_AMD2-2,round2-images/results,aa,base,vulkan,1024,1,8,42,,48.317,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,True,"['--backend', 'vulkan0', '--diffusion-fa']"
+2026-12-12,Local_AMD2-2,round2-images/results,mm,mmap,vulkan,1024,1,8,42,,48.765,047cc90eb9959063956c3d7e81bffcb3737dbe3237ebce5af1c3640c1e31773c,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/results,single42,mmap,vulkan,512,1,8,42,,11.466,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/results,single43,mmap,vulkan,512,1,8,43,,11.473,9c04f80014d4ec5dc6b3353ff2a87f70794151e0658fd816c2a6ecc3dbee1cab,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_AMD2-2,round2-images/results,pair42,batch2,vulkan,512,2,8,42,,20.932,86183daa4e8dd3ddf9a5ab0b657922c8254c97851e881159f620180b11292add,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap']"
+2026-12-12,Local_NVidia,round2-images/gpu,warm512,,,,,,,,,,,4680,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,v1,,,,,,,,,,,4679,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,c1,,,,,,,,,,,7050,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,c2,,,,,,,,,,,7050,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,v2,,,,,,,,,,,4679,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,v1024,,,,,,,,,,,5747,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,c1024,,,,,,,,,,,7054,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,tex1024,,,,,,,,,,,7054,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,tile1024,,,,,,,,,,,6670,100,,
+2026-12-12,Local_NVidia,round2-images/gpu,cuda1024r,,,,,,,,,,,7054,100,,
+2026-12-12,Local_NVidia,round2-images/results,warm512,base,vulkan,512,1,8,42,,10.594,bbd61f76443ebe32a6b3f8e5fccad8213b33670833f7dec92ebc36a0b8090326,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,v1,mmap,vulkan,512,1,8,42,,10.565,bbd61f76443ebe32a6b3f8e5fccad8213b33670833f7dec92ebc36a0b8090326,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,c1,cuda,cuda,512,1,8,42,,6.57,aa3984804af3c63223acea50c2375a566fc91eb308a03185deddb9265bcf1311,38.65,,,True,"['--backend', 'cuda0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,c2,cuda,cuda,512,1,8,271,,6.161,ef37ed5d1f7425ae55c1b26184a0f7a3aab0019b4666b5fd26a6e353f65dfcfa,,,,True,"['--backend', 'cuda0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,v2,mmap,vulkan,512,1,8,271,,10.367,75531b08baab06d8984491ac3844d20f250db4dff0230d3bf569e131fa00d523,38.64,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,v1024,mmap,vulkan,1024,1,8,42,,27.71,f6ea1f6fca92d9d5855de7a48ffd67223f462755c9ee976cadc093e9ec08ed57,,,,True,"['--backend', 'vulkan0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,c1024,cuda,cuda,1024,1,8,42,,17.478,d797a1a0d612e64f3708c70be131ebc3df6d00bfbe5dbee11c8e8ce9aeadd40e,27.94,,,True,"['--backend', 'cuda0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,tex1024,cuda-cpu-te,cuda,1024,1,8,42,,16.883,31058d7cd049d592ed3f2e155497091bed0a30e2eb4e38c2bcced4d200f85f3a,19.77,,,True,"['--backend', 'all=cuda0,te=cpu', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,tile1024,cuda-vae-tile,cuda,1024,1,8,42,,19.877,aeb65ee1d9d400178e7eeb3950fac5c01e1c0fe720c3fc20e7ff39fb275d1a56,27.93,,,True,"['--backend', 'cuda0', '--diffusion-fa', '--mmap', '--vae-tiling', '--vae-tile-size', '512x512', '--rng', 'cuda', '--sampler-rng', 'cuda']"
+2026-12-12,Local_NVidia,round2-images/results,cuda1024r,cuda,cuda,1024,1,8,42,,17.479,d797a1a0d612e64f3708c70be131ebc3df6d00bfbe5dbee11c8e8ce9aeadd40e,27.94,,,True,"['--backend', 'cuda0', '--diffusion-fa', '--mmap', '--rng', 'cuda', '--sampler-rng', 'cuda']"

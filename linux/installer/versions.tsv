@@ -4,8 +4,8 @@ desktop	@build
 network	0.1.0-r7
 voice	0.1.0-r1
 media	@build
-webview	0.1.0-r14
-chrome	0.1.0-r6
+webview	0.1.0-r15
+chrome	0.1.0-r7
 local-runtime	1.1.1-r0
 local-runtime-avx2	1.1.1-r0	x86_64
 toolchain	0.1.0-r2

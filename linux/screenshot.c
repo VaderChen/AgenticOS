@@ -67,31 +67,46 @@ static uint64_t video_time, video_stop_at;
 static const uint64_t video_end_bit = UINT64_C(1) << 63;
 enum { VIDEO_INTERVAL_MS = 67 }; // 最高約 15 FPS
 
-struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r) {
-  const struct CaptureImage empty = {0};
-  if (!panel_pixels_readable(p) ||
-      !r.w || !r.h || r.x >= p->width || r.y >= p->height || r.w > p->width-r.x || r.h > p->height-r.y ||
-      (uint64_t)r.w*r.h > 4096u*4096u) return empty;
-  bool quarter = p->rotation == 90 || p->rotation == 270;
-  struct CaptureImage out = {malloc((size_t)r.w*r.h*3),quarter ? r.h : r.w,quarter ? r.w : r.h};
-  if (!out.rgb) return empty;
+static bool screenshot_region_valid(const struct BootPanel *p,struct Region r) {
+  return panel_pixels_readable(p) && r.w && r.h && r.x<p->width && r.y<p->height &&
+         r.w<=p->width-r.x && r.h<=p->height-r.y && (uint64_t)r.w*r.h<=4096u*4096u;
+}
+
+static void copy_region_rgb(const struct BootPanel *p,struct Region r,uint8_t *out) {
+  const unsigned width = p->rotation==90 || p->rotation==270 ? r.h : r.w;
+  const bool xrgb = p->bytes==4 && p->red.offset==16 && p->green.offset==8 && p->blue.offset==0 &&
+                    p->red.bits==8 && p->green.bits==8 && p->blue.bits==8;
   for (unsigned y = 0; y < r.h; ++y) {
     const uint8_t *in = p->pixels+(size_t)(r.y+y)*p->stride+(size_t)r.x*p->bytes;
     for (unsigned x = 0; x < r.w; ++x, in += p->bytes) {
-      uint32_t pixel = panel_pixel_rgb(p,in);
       unsigned dx = x, dy = y;
       switch (p->rotation) {
       case 90:  dx = y; dy = r.w-1-x; break;
       case 180: dx = r.w-1-x; dy = r.h-1-y; break;
       case 270: dx = r.h-1-y; dy = x; break;
       }
-      uint8_t *rgb = out.rgb+((size_t)dy*out.width+dx)*3;
+      uint8_t *rgb = out+((size_t)dy*width+dx)*3;
+      const uint32_t pixel = xrgb ? (uint32_t)in[2]<<16 | (uint32_t)in[1]<<8 | in[0] : panel_pixel_rgb(p,in);
       rgb[0] = (uint8_t)(pixel>>16);
       rgb[1] = (uint8_t)(pixel>>8);
       rgb[2] = (uint8_t)pixel;
     }
   }
-  return out;
+}
+
+bool screenshot_copy_pixels(const struct BootPanel *p,struct Region r,uint8_t *rgb,size_t bytes) {
+  if (!rgb || !screenshot_region_valid(p,r) || (size_t)r.w*r.h*3>bytes) return false;
+  copy_region_rgb(p,r,rgb);
+  return true;
+}
+
+struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r) {
+  if (!screenshot_region_valid(p,r)) return (struct CaptureImage){0};
+  struct Region oriented = screenshot_orient_region(r,p->width,p->height,p->rotation);
+  uint8_t *rgb = malloc((size_t)r.w*r.h*3);
+  if (!rgb) return (struct CaptureImage){0};
+  copy_region_rgb(p,r,rgb);
+  return (struct CaptureImage){rgb,oriented.w,oriented.h};
 }
 
 struct CaptureImage screenshot_record_pixels(const struct BootPanel *p, struct Region r) {
@@ -139,6 +154,7 @@ struct CaptureImage screenshot_record_pixels(const struct BootPanel *p, struct R
 bool screenshot_selecting(void) { return state == SELECTING; }
 bool screenshot_pending(void) { return state == PENDING; }
 bool screenshot_recording_active(void) { return state == RECORDING; }
+bool screenshot_recording_capturing(void) { return state == RECORDING || (state == PENDING && video_capture); }
 bool screenshot_saving(void) { return state == SAVING || state == RECORDING || state == FINISHING; }
 int screenshot_fd(void) { return channel; }
 short screenshot_events(void) {
@@ -241,6 +257,7 @@ static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboa
   full_screen = mode == FULL;
   capture_to_clipboard = to_clipboard;
   video_capture = video;
+  if (video) linux_recording_prepare();
   clipboard_aborted = false;
   requested_output[0] = 0;
   armed_delay = delay;
@@ -307,7 +324,7 @@ static void cancel_countdown(void) {
 }
 
 unsigned screenshot_wait(uint64_t now, unsigned wait_ms) {
-  if (state == RECORDING && video_dirty && !payload) {
+  if (state == RECORDING && video_dirty && !payload && linux_recording_frame_ready()) {
     uint64_t next = started+video_time+VIDEO_INTERVAL_MS;
     if (now >= next) return 0;
     return next-now < wait_ms ? (unsigned)(next-now) : wait_ms;
@@ -522,6 +539,7 @@ void screenshot_presented(int w, int h) {
     return;
   }
   struct CaptureImage image = video_capture ? linux_capture_recording(r) : linux_capture_panel(r);
+  if (video_capture && !image.rgb && !linux_recording_frame_ready()) return;
   if (!image.rgb) { capture_result(FAILED); return; }
   char columns[16], rows[16];
   snprintf(columns,sizeof columns,"%u",image.width);
@@ -566,8 +584,9 @@ void screenshot_record_frame(uint64_t now,int w,int h,bool changed) {
     return;
   }
   video_dirty |= changed;
-  if (!video_dirty || payload || now < started+video_time+VIDEO_INTERVAL_MS) return;
+  if (!video_dirty || payload || now < started+video_time+VIDEO_INTERVAL_MS || !linux_recording_frame_ready()) return;
   struct CaptureImage image = linux_capture_recording(target);
+  if (!image.rgb && !linux_recording_frame_ready()) return;
   if (!image.rgb || image.width != video_width || image.height != video_height) {
     free(image.rgb);
     screenshot_stop_recording();

@@ -1,0 +1,18 @@
+<dialog id="office-find" aria-labelledby="find-title">
+<header><h2 id="find-title">Find</h2><button id="find-close" aria-label="Close">×</button></header>
+<form id="find-form" role="search">
+<input type="search" id="find-query" aria-labelledby="find-title" autocomplete="off" required>
+<button id="find-submit" class="primary">Find</button>
+</form>
+<details id="replace-tools"><summary></summary><input id="replacement" autocomplete="off"><button id="replace-all" class="primary"></button></details>
+<div><label><input type=checkbox></label> <label><input type=checkbox></label></div>
+<output id="find-status" role="status"></output>
+<ol id="find-results" aria-labelledby="find-title"></ol>
+<button id="find-more" hidden>More results</button>
+</dialog>
+<template id="find-labels">{
+"en":["Find","Close","More results","Searching…","No results","Results shown: ","Paragraph","Slide","Enter up to 256 characters."],
+"zh":["尋找","關閉","更多結果","搜尋中…","找不到符合的結果","已顯示筆數　","段落","投影片","最多可搜尋 256 個字元。"],
+"ja":["検索","閉じる","さらに表示","検索中…","検索結果はありません","表示件数　","段落","スライド","256 文字以内で入力してください。"],
+"ko":["찾기","닫기","결과 더 보기","검색 중…","검색 결과가 없습니다","표시된 결과 수　","단락","슬라이드","256자 이내로 입력하세요."]
+}</template>

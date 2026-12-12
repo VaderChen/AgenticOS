@@ -2,6 +2,8 @@
 set -eu
 base=/var/lib/agenticos-dev
 mkdir -p "$base/home" "$base/users" /etc/agenticos
+/usr/local/bin/agenticos-monitor audio-devices migrate-spatial ||
+    echo '既有耳機空間音訊設定未能遷移，可從音訊裝置重新套用。' >&2
 for user in agenticos agenticos-browser; do
     home="$base/users/$user"
     id "$user" >/dev/null 2>&1 || adduser -D -h "$home" -s /bin/sh "$user"

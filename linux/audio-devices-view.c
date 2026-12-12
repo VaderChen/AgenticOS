@@ -5,6 +5,7 @@
 #include "hotplug.h"
 #include "keyboard.h"
 #include "monitor-view.h"
+#include "shell-menu.h"
 #include "strings.h"
 #include "surface.h"
 #include <fcntl.h>
@@ -17,12 +18,17 @@ enum Direction { OUTPUT, INPUT, DIRECTIONS };
 enum { MAX_REPLY = 256*1024, LIST_Y = AUDIO_DEVICES_HEADER_HEIGHT+52, ROW_H = 40 };
 static const char *const directions[] = {"output","input"};
 static const unsigned titles[] = {T_audio_output,T_audio_input};
+enum SpatialMode { SPATIAL_OFF, SPATIAL_STANDARD, SPATIAL_LARGE, SPATIAL_MODES };
+static const char *const spatial_ids[] = {"off","standard","large"};
+static const unsigned spatial_titles[] = {T_audio_spatial_off,T_audio_spatial_standard,T_audio_spatial_large};
 static struct Snapshot {
   char *reply;
   struct Device { const char *id,*name; } *items;
   size_t count[DIRECTIONS];
   const char *preferred[DIRECTIONS];
   bool connected[DIRECTIONS];
+  bool spatial_supported;
+  enum SpatialMode spatial;
 } snapshot;
 static struct {
   char *reply;
@@ -30,7 +36,7 @@ static struct {
   uint64_t deadline;
   pid_t child;
   int fd;
-  bool applying,failed;
+  bool applying,routing,failed;
 } query = {.fd=-1};
 static int hotplug_fd = -1;
 static bool changed;
@@ -58,11 +64,20 @@ static bool parse(void) {
   size_t lines = 0;
   for (size_t i = 0; i < query.used; ++i) lines += query.reply[i] == '\n';
   char *read = query.reply;
-  char *version = strsep(&read,"\t"), *output = strsep(&read,"\t"), *input = strsep(&read,"\n");
-  if (!version || strcmp(version,"v1") || !output || !input ||
+  char *version = strsep(&read,"\t"), *output = strsep(&read,"\t");
+  if (!version || (strcmp(version,"v1") && strcmp(version,"v2"))) return false;
+  const bool spatial_supported = !strcmp(version,"v2");
+  char *input = strsep(&read,spatial_supported ? "\t" : "\n");
+  if (!output || !input ||
       (strcmp(output,"auto") && !device_id(output)) ||
       (strcmp(input,"auto") && !device_id(input))) return false;
-  struct Snapshot next = {.preferred={output,input}};
+  struct Snapshot next = {.preferred={output,input},.spatial_supported=spatial_supported};
+  if (spatial_supported) {
+    const char *mode = strsep(&read,"\n");
+    if (!mode) return false;
+    while (next.spatial < SPATIAL_MODES && strcmp(mode,spatial_ids[next.spatial])) ++next.spatial;
+    if (next.spatial == SPATIAL_MODES) return false;
+  }
   if (lines > 1 && !(next.items = calloc(lines-1,sizeof *next.items))) return false;
   size_t count = 0;
   while (read && *read) {
@@ -105,15 +120,16 @@ static void close_output(void) {
   query.fd = -1;
 }
 
-static void start(const char *id) {
+static void start(const char *kind,const char *id) {
   if (query.child > 0) return;
   query.applying = id != NULL;
+  query.routing = query.applying && strcmp(kind,"spatial");
   query.failed = false;
   query.used = query.capacity = 0;
   query.deadline = hal.millis()+4000;
   notice = 0;
   char *args[] = {"agenticos-monitor","audio-devices","--ui",NULL};
-  query.child = id ? desktop_set_audio_device(directions[direction],id,&query.fd) :
+  query.child = id ? desktop_set_audio_device(kind,id,&query.fd) :
                   desktop_start_helper(MONITOR_CLI_PATH,args,&query.fd,false);
   if (query.child > 0 && fcntl(query.fd,F_SETFL,O_NONBLOCK) == 0) shutdown(query.fd,SHUT_WR);
   else {
@@ -171,7 +187,7 @@ void audio_devices_poll(uint64_t now,short events,short hotplug) {
     if (!child || (child < 0 && errno == EINTR)) return;
     query.child = 0;
     bool success = child > 0 && !query.failed && WIFEXITED(status) && !WEXITSTATUS(status);
-    if (query.applying) linux_volume_refresh_route();
+    if (query.routing) linux_volume_refresh_route();
     if (window_get(WIN_AUDIO_DEVICES)->open) {
       if (!success || !parse()) notice = query.applying ? T_audio_apply_failed : T_audio_read_failed;
       if (visible) desktop_invalidate();
@@ -181,7 +197,7 @@ void audio_devices_poll(uint64_t now,short events,short hotplug) {
   }
   if (changed && window_get(WIN_AUDIO_DEVICES)->open && query.child <= 0) {
     changed = false;
-    start(NULL);
+    start(NULL,NULL);
   }
 }
 
@@ -191,7 +207,7 @@ void audio_devices_open(void) {
   top = cursor = 0;
   scrollbar = (struct ScrollBarInput){0};
   changed = query.child > 0;
-  if (!changed) start(NULL);
+  if (!changed) start(NULL,NULL);
 }
 
 void audio_devices_close(void) {
@@ -207,13 +223,20 @@ void audio_devices_close(void) {
 }
 
 static struct ControlRect refresh_button(int w) { return control_quick_button(w-52,AUDIO_DEVICES_HEADER_HEIGHT+8); }
+static struct ControlRect spatial_button(int w) { return control_quick_button(w-94,AUDIO_DEVICES_HEADER_HEIGHT+8); }
 static struct ControlRect tab(enum Direction d,int w) {
-  int width = (w-74)/2;
+  int width = (w-114)/2;
   return (struct ControlRect){12+d*(width+4),AUDIO_DEVICES_HEADER_HEIGHT+8,width,36};
+}
+static bool spatial_visible(void) { return direction == OUTPUT && snapshot.spatial_supported; }
+static struct ControlRect spatial_option(enum SpatialMode mode,int w) {
+  const int width = (w-32)/SPATIAL_MODES;
+  return (struct ControlRect){12+mode*(width+4),LIST_Y+27,width,32};
 }
 static size_t entries(void) { return snapshot.reply ? snapshot.count[direction]+1 : 0; }
 static struct ListView list(int w,int h) {
-  return list_view((struct ControlRect){12,LIST_Y,w-40,h-LIST_Y-36},ROW_H);
+  const int y = LIST_Y+(spatial_visible() ? 66 : 0);
+  return list_view((struct ControlRect){12,y,w-40,h-y-36},ROW_H);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView view = list(w,h);
@@ -232,12 +255,22 @@ void audio_devices_draw(int w,int h) {
     row_label(button.x,button.y,button.w,button.h,tr(titles[d]),INK,1,true);
   }
   struct ControlRect reload = refresh_button(w);
+  control_icon_action(spatial_button(w),IC_WAVEFORM,T_audio_spatial_lab,false);
   bool busy = query.child > 0;
   if (busy) linux_activity(reload.x+8,reload.y+7,ACCENT);
   else control_icon_action(reload,IC_RELOAD,T_hardware_refresh,false);
   if (!snapshot.reply) {
     row_label(16,LIST_Y,w-32,36,tr(busy ? T_monitor_loading : T_audio_read_failed),DIM,1,false);
     return;
+  }
+  if (spatial_visible()) {
+    unsigned title = snapshot.spatial == SPATIAL_OFF ? T_audio_spatial_modes : T_audio_spatial_default;
+    row_label(12,LIST_Y,w-24,25,tr(title),DIM,1,false);
+    for (enum SpatialMode mode = SPATIAL_OFF; mode < SPATIAL_MODES; ++mode) {
+      struct ControlRect button = spatial_option(mode,w);
+      control_row(button.x,button.y,button.w,button.h,mode == snapshot.spatial);
+      row_label(button.x,button.y,button.w,button.h,tr(spatial_titles[mode]),INK,1,true);
+    }
   }
   bool disconnected = strcmp(snapshot.preferred[direction],"auto") && !snapshot.connected[direction];
   const char *active = disconnected ? "auto" : snapshot.preferred[direction];
@@ -263,6 +296,7 @@ void audio_devices_draw(int w,int h) {
   unsigned message = busy ? (query.applying ? T_audio_applying : T_monitor_loading) : notice;
   if (!message && disconnected) message = T_audio_disconnected;
   if (!message && !snapshot.count[direction]) message = T_audio_no_devices;
+  if (!message && spatial_visible()) message = T_audio_spatial_restart;
   if (message) row_label(16,h-34,w-32,32,tr(message),notice && !busy ? DANGER_INK : DIM,1,false);
 }
 
@@ -282,11 +316,21 @@ static void select_direction(enum Direction value) {
 static void apply_selected(void) {
   if (!entries() || cursor >= entries() || query.child > 0) return;
   const char *id = device_at(cursor).id;
-  if (strcmp(id,snapshot.preferred[direction])) start(id);
+  if (strcmp(id,snapshot.preferred[direction])) start(directions[direction],id);
+}
+
+static void apply_spatial(enum SpatialMode mode) {
+  if (spatial_visible() && mode != snapshot.spatial) start("spatial",spatial_ids[mode]);
 }
 
 void audio_devices_tap(int x,int y,int w,int h) {
-  if (control_contains(refresh_button(w),x,y)) start(NULL);
+  if (spatial_visible()) {
+    for (enum SpatialMode mode = SPATIAL_OFF; mode < SPATIAL_MODES; ++mode) {
+      if (control_contains(spatial_option(mode,w),x,y)) { apply_spatial(mode); return; }
+    }
+  }
+  if (control_contains(refresh_button(w),x,y)) start(NULL,NULL);
+  else if (control_contains(spatial_button(w),x,y)) shell_launch_app("utilities.spatial-audio");
   else if (control_contains(tab(OUTPUT,w),x,y)) select_direction(OUTPUT);
   else if (control_contains(tab(INPUT,w),x,y)) select_direction(INPUT);
   else if (scroll_bar_press(bar(w,h),&scrollbar,x,y,hal.millis(),&top)) desktop_invalidate();
@@ -302,7 +346,9 @@ void audio_devices_tap(int x,int y,int w,int h) {
 bool audio_devices_key(unsigned key,bool down,int h) {
   switch (key) {
   case KEY_ESCAPE: if (down) window_close(WIN_AUDIO_DEVICES); return true;
-  case KEY_F5: if (down) start(NULL); return true;
+  case KEY_F5: if (down) start(NULL,NULL); return true;
+  case KEY_F6: if (down) shell_launch_app("utilities.spatial-audio"); return true;
+  case KEY_F7: if (down) apply_spatial((snapshot.spatial+1)%SPATIAL_MODES); return true;
   case KEY_LEFT: if (down) select_direction(OUTPUT); return true;
   case KEY_RIGHT: if (down) select_direction(INPUT); return true;
   case KEY_TAB: if (down) select_direction(direction == INPUT ? OUTPUT : INPUT); return true;

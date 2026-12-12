@@ -1,0 +1,74 @@
+#!/bin/sh
+# 在安裝程式的暫存 bundle 組裝 stable-diffusion.cpp 官方 Linux x86_64 CUDA 引擎。
+set -eu
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo '用法  local-ai-image-cuda 目標目錄 [下載快取目錄]' >&2; exit 2; }
+bundle=$(cd "$1" && pwd -P)
+cache=
+if [ -n "${2:-}" ]; then cache=$(cd "$2" && pwd -P); fi
+for dir in engine lib licenses; do
+    [ ! -e "$bundle/$dir" ] && [ ! -L "$bundle/$dir" ] || { echo "目標目錄已有 $dir" >&2; exit 1; }
+done
+work=$(mktemp -d "$bundle/.cuda.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+mkdir engine lib licenses
+repo=leejet/stable-diffusion.cpp
+# 上游 Linux amd64 OCI manifest sha256:543ed0c25646962c2a5a1f00ee5cc9b5b164e26a119f88ac70da03d1877ca7f7
+# 對應 revision 8dfbec8200d34ec3e2641155bc1d20944ffda62f、CUDA 12.6.3、Ubuntu 24.04。
+fetch() {
+    name=$1 digest=$2 url=$3
+    if [ -n "$cache" ] && [ -f "$cache/$name" ]; then
+        cp "$cache/$name" "$name"
+    else
+        case "$url" in
+            https://ghcr.io/*)
+                token=$(curl -qfsS --retry 3 "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -er .token)
+                printf 'header = "Authorization: Bearer %s"\n' "$token" |
+                    curl -qfsSL --proto '=https' --proto-redir '=https' --config - --retry 3 -o "$name" "$url"
+                ;;
+            *) curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$name" "$url" ;;
+        esac
+    fi
+    printf '%s  %s\n' "$digest" "$name" | sha256sum -c -
+}
+oci=https://ghcr.io/v2/$repo/blobs/sha256:
+layer=d9c53784217660b55a2e90144927e91be9478f9a730b7ac9b30d67eae8f0ff38
+fetch bin-layer.tar.gz "$layer" "$oci$layer"
+tar -xzf bin-layer.tar.gz --strip-components=2 -C engine sd.cpp/bin
+[ -x engine/sd-cli ] && [ -f engine/libggml-cuda.so ]
+
+pypi=https://files.pythonhosted.org/packages
+# 四個 SONAME 均為此映像的直接相依。主機現有的 libcuda.so.1 由 NVIDIA 驅動提供。
+while read -r pkg version platform location digest subdir files; do
+    wheel="$pkg-$version-py3-none-$platform.whl"
+    fetch "$wheel" "$digest" "$pypi/$location/$wheel"
+    for file in $files; do
+        unzip -p "$wheel" "nvidia/$subdir/lib/$file" > "lib/$file"
+        test -s "lib/$file"
+    done
+    unzip -p "$wheel" "$pkg-$version.dist-info/License.txt" > "licenses/$pkg.txt"
+    test -s "licenses/$pkg.txt"
+done <<'WHEELS'
+nvidia_cuda_runtime_cu12 12.6.77 manylinux2014_x86_64.manylinux_2_17_x86_64 e1/23/e717c5ac26d26cf39a27fbc076240fad2e3b817e5889d671b67f4f9f49c5 ba3b56a4f896141e25e19ab287cd71e52a6a0f4b29d0d31609f60e3b4d5219b7 cuda_runtime libcudart.so.12
+nvidia_cublas_cu12 12.6.4.1 manylinux2014_x86_64.manylinux_2_17_x86_64 af/eb/ff4b8c503fa1f1796679dce648854d58751982426e4e4b37d6fce49d259c 08ed2686e9875d01b58e3cb379c6896df8e76c75e0d4a7f7dace3d7b6d9ef8eb cublas libcublas.so.12 libcublasLt.so.12
+nvidia_nccl_cu12 2.23.4 manylinux2014_x86_64 ed/1f/6482380ec8dcec4894e7503490fc536d846b0d59694acad9cf99f27d0e7d b097258d9aab2fa9f686e33c6fe40ae57b27df60cedbd15d139701bb5509e0c1 nccl libnccl.so.2
+WHEELS
+
+raw=https://raw.githubusercontent.com
+while read -r name digest path; do
+    fetch "$name" "$digest" "$raw/$path"
+    mv "$name" licenses/
+done <<'LICENSES'
+stable-diffusion.cpp.txt b53fa08f515cb5a6fff7b9fd8fcd0961a4b80df29d74372d25e1f9171aa042ee leejet/stable-diffusion.cpp/8dfbec8200d34ec3e2641155bc1d20944ffda62f/LICENSE
+ggml.txt 94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d leejet/ggml/5db9ef67837ac4595b7d1470ef8070bf6c69b0f3/LICENSE
+libwebm.txt 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf webmproject/libwebm/5bf12267eea773a32fcf4949de52b0add158a8d5/LICENSE.TXT
+libwebp.txt 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf webmproject/libwebp/0c9546f7efc61eac7f79ae115c3f99c91c21c443/COPYING
+cutlass.txt 42fec630f410aa308f70a51a89fadcd19586fa620f9831a32bee528a9a10000e NVIDIA/cutlass/ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e/LICENSE.txt
+LICENSES
+layer=d750966cefbafafa25ca349c3309e2f33805a53af942859af625c8542a97d3b5
+fetch sd-cuda-openssl.tar.gz "$layer" "$oci$layer"
+tar -xzOf sd-cuda-openssl.tar.gz usr/share/licenses/sd.cpp/openssl.txt > licenses/openssl.txt
+test -s licenses/openssl.txt
+chmod 755 engine lib licenses
+chmod 644 lib/*.so.* licenses/*.txt
+mv engine lib licenses "$bundle/"

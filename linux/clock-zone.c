@@ -3,6 +3,7 @@
 #include "clock-alarm.h"
 #include "collection.h"
 #include "clock-ui.h"
+#include "notification-view.h"
 #include "strings.h"
 #include "surface.h"
 #include "../kernel/input.h"
@@ -88,7 +89,10 @@ static bool store(void) {
   }
   bool changed=draft.automatic!=saved.automatic || (!draft.automatic && draft.city!=saved.city);
   saved=draft;
-  if (changed) clock_alarm_zone_changed();
+  if (changed) {
+    clock_alarm_zone_changed();
+    notification_clock_zone_changed();
+  }
   return true;
 }
 // 只有預覽其他城市時才暫借桌面執行緒的時區，並在回到事件迴圈前還原。

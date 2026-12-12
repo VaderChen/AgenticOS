@@ -35,8 +35,10 @@ static bool supports_color_filters, supports_voice_ribbon;
 static bool supports_warmth, supports_exact_source, supports_packed_output;
 static bool supports_theme_effects, supports_theme_glass;
 static bool supports_theme_wallpaper;
-static bool supports_dma, dma_active, supports_scanout, supports_video, supports_video_effects;
-static bool supports_wallpaper_upload, supports_wallpaper_share;
+static bool supports_dma, dma_active, supports_scanout, supports_scanout_batch, supports_scanout_patches;
+static bool supports_video, supports_video_effects;
+static bool supports_wallpaper_upload, supports_wallpaper_share, supports_dma_panel;
+static bool prefer_immediate_reply;
 enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
 enum { BOARD_WORKER, NVIDIA_WORKER, GNU_WORKER, MUSL_WORKER };
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
@@ -64,6 +66,16 @@ static struct ByteRange retained, recent, keep;
 static unsigned recent_requests;
 static struct GraphicsTransfer transfer_totals;
 enum { TRANSFER_WINDOW = 60 };
+enum { GLASS_CACHE_ENTRY_BYTES = 512 * 1024 };
+static struct GlassCacheEntry {
+  uint32_t *pixels;
+  size_t allocation;
+  struct Region area;
+  unsigned tint;
+  uint8_t opacity;
+  bool refract, ready;
+} glass_cache[2];
+static unsigned glass_recent;
 
 struct GraphicsTransfer graphics_transfer_totals(void) { return transfer_totals; }
 
@@ -98,7 +110,7 @@ static void record_transfer(const struct GraphicsRequest *r, size_t input, size_
     pixels = graphics_orb_layout(f, &raster) ? graphics_orb_samples(&raster) : (size_t)f->dw * f->dh;
     start = input;
   }
-  size_t output = pixels * graphics_output_pixel_bytes(f->layer_rgba);
+  size_t output = r->op == GFX_DMA_PANEL ? 0 : pixels * graphics_output_pixel_bytes(f->layer_rgba);
   size_t end = input + output;
   count_transfer(input, output);
   mark_transfer((struct ByteRange){start, end > rejected_edges_end ? end : rejected_edges_end});
@@ -138,8 +150,17 @@ static void trim_transfer_window(void) {
   keep = (struct ByteRange){0};
 }
 
+static void release_glass_cache(void) {
+  for (unsigned i = 0; i < sizeof glass_cache / sizeof *glass_cache; ++i) {
+    free(glass_cache[i].pixels);
+    glass_cache[i] = (struct GlassCacheEntry){0};
+  }
+  glass_recent = 0;
+}
+
 /* 呼叫端已複製最後一次提交的結果。下一次提交會完整寫入它需要的資料。 */
 void graphics_release_transfer(void) {
+  release_glass_cache();
   if (!transfer_used) return;
   if (madvise(shared, capacity, MADV_REMOVE) == 0)
     transfer_released = tmpfs_transfer >= 0;
@@ -169,6 +190,12 @@ void graphics_idle(uint64_t now_ms) {
   if (recent_requests == TRANSFER_WINDOW || keep.end) trim_transfer_window();
 }
 static bool receive(void *dest, size_t size, int ms) {
+  /* 內嵌服務常在 send 返回前就已回覆，非同步 GPU 工作仍須等候。 */
+  if (prefer_immediate_reply) {
+    ssize_t bytes = recv(connection, dest, size, MSG_DONTWAIT);
+    if (bytes >= 0) return bytes == (ssize_t)size;
+    if (errno != EAGAIN && errno != EINTR) return false;
+  }
   struct pollfd p = {connection, POLLIN, 0};
   int ready;
   do {
@@ -191,6 +218,7 @@ static void stop_worker(void) {
 static void close_service(void) {
   stop_worker();
   reap_retired();
+  release_glass_cache();
   if (startup_memory >= 0) close(startup_memory);
   startup_memory = -1;
   if (shared) {
@@ -214,7 +242,7 @@ static void close_service(void) {
   supports_packed_output = false;
   supports_dma = dma_active = false;
   supports_wallpaper_upload = supports_wallpaper_share = false;
-  supports_scanout = false;
+  supports_scanout = supports_scanout_batch = supports_scanout_patches = supports_dma_panel = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -239,6 +267,7 @@ enum GraphicsState graphics_state(void) {
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 bool graphics_supports_dma(void) { return connection >= 0 && supports_dma; }
+bool graphics_supports_dma_panel(void) { return connection >= 0 && supports_dma_panel; }
 bool graphics_supports_video(void) { return graphics_supports_dma() && supports_video; }
 bool graphics_supports_wallpaper_upload(void) { return connection >= 0 && supports_wallpaper_upload; }
 bool graphics_supports_wallpaper_share(void) { return graphics_supports_wallpaper_upload() && supports_wallpaper_share; }
@@ -329,8 +358,14 @@ static bool accept_worker(const struct GraphicsReply *reply) {
     (unsigned char)reply->device[GFX_WALLPAPER_UPLOAD_BYTE] == GFX_EXTENSION_WALLPAPER_UPLOAD;
   supports_wallpaper_share = !reply->device[GFX_WALLPAPER_SHARE_BYTE-1] &&
     (unsigned char)reply->device[GFX_WALLPAPER_SHARE_BYTE] == GFX_EXTENSION_WALLPAPER_SHARE;
+  supports_dma_panel = supports_wallpaper_upload && !reply->device[GFX_DMA_PANEL_BYTE-1] &&
+    (unsigned char)reply->device[GFX_DMA_PANEL_BYTE] == GFX_EXTENSION_DMA_PANEL;
   supports_scanout = supports_tiles && !reply->device[GFX_SCANOUT_BYTE-1] &&
                      (unsigned char)reply->device[GFX_SCANOUT_BYTE] == GFX_EXTENSION_SCANOUT;
+  supports_scanout_batch = supports_scanout && !reply->device[GFX_SCANOUT_BATCH_BYTE-1] &&
+                     (unsigned char)reply->device[GFX_SCANOUT_BATCH_BYTE] == GFX_EXTENSION_SCANOUT_BATCH;
+  supports_scanout_patches = supports_scanout_batch && !reply->device[GFX_SCANOUT_PATCH_BYTE-1] &&
+                     (unsigned char)reply->device[GFX_SCANOUT_PATCH_BYTE] == GFX_EXTENSION_SCANOUT_PATCH;
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
                 (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;
@@ -386,6 +421,8 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t
   if (shared || !graphics_extent(sw, sh) || !graphics_extent(dw, dh))
     return false;
   graphics_stop();
+  const char *immediate = getenv("AGENTICOS_GRAPHICS_TRY_RECEIVE");
+  prefer_immediate_reply = immediate && !strcmp(immediate, "1");
   frame_extent.sw = sw;
   frame_extent.sh = sh;
   frame_extent.dw = dw;
@@ -713,6 +750,13 @@ static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile
   }
 }
 
+static unsigned scanout_edge_limit(const struct FrameSpec *f,size_t input,GraphicsEdgeWriter edges) {
+  unsigned sx,sy;
+  if (!edges || !supports_edges || !graphics_edge_scale(f,&sx,&sy) || sx > 4 || sy > 4) return 0;
+  size_t available = (capacity-input)/sizeof(struct GraphicsEdgePatch);
+  return available > GFX_MAX_EDGE_PATCHES ? GFX_MAX_EDGE_PATCHES : (unsigned)available;
+}
+
 bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uint32_t *source,
                            const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
   if (!graphics_supports_scanout() || !source || slot >= GFX_SCANOUT_SLOTS ||
@@ -720,7 +764,8 @@ bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uin
       !graphics_region(frame) || !graphics_layer_range(frame)) return false;
   bool dma = frame->layer_pixels && !layer;
   if (dma && !graphics_dma_active()) return false;
-  struct GraphicsScanoutTile packet = {.request={.op=GFX_SCANOUT_TILE,.frame=*frame},.slot=slot,.dma=dma};
+  struct GraphicsScanoutRequest packet = {.request={.op=GFX_SCANOUT_TILE,.frame=*frame},.slot=slot,
+    .flags=dma ? GFX_SCANOUT_DMA : 0};
   struct FrameSpec *f = &packet.request.frame;
   f->format = (struct PixelFormat){264,136,8,0};
   if (supports_exact_source) f->layer_rgba |= GFX_EXACT_SOURCE;
@@ -735,15 +780,9 @@ bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uin
     copy_layer_tile(f,&tile,source,layer,rows,(uint32_t *)shared);
     f->layer_pixels = 0;
   }
-  if (edges && supports_edges) {
-    unsigned sx,sy;
-    if (graphics_edge_scale(f,&sx,&sy) && sx <= 4 && sy <= 4) {
-      size_t available = (capacity-input)/sizeof(struct GraphicsEdgePatch);
-      unsigned limit = available > GFX_MAX_EDGE_PATCHES ? GFX_MAX_EDGE_PATCHES : (unsigned)available;
-      if (limit) packet.request.count = edges(f,(struct GraphicsEdgePatch *)(shared+input),limit);
-      if (packet.request.count > limit) return false;
-    }
-  }
+  unsigned limit = scanout_edge_limit(f,input,edges);
+  if (limit) packet.request.count = edges(f,(struct GraphicsEdgePatch *)(shared+input),limit);
+  if (packet.request.count > limit) return false;
   uint32_t status;
   if (send(connection,&packet,sizeof packet,MSG_NOSIGNAL) != sizeof packet || !receive(&status,sizeof status,4000) ||
       (status && status != GFX_DMA_UNSUPPORTED)) {
@@ -755,6 +794,76 @@ bool graphics_scanout_tile(unsigned slot,const struct FrameSpec *frame,const uin
   count_transfer(input,0);
   mark_transfer((struct ByteRange){0,input});
   return true;
+}
+
+static bool scanout_batch(unsigned slot,const struct FrameSpec *frame,const struct Region *areas,unsigned count,
+                          const uint32_t *source,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges,
+                          unsigned operation,bool reuse_previous) {
+  bool patches = operation == GFX_SCANOUT_PATCHES;
+  if (!graphics_supports_scanout() || !supports_scanout_batch || !source || slot >= GFX_SCANOUT_SLOTS ||
+      (patches ? !supports_scanout_patches : count < 2) ||
+      !graphics_extent(frame->sw,frame->sh) || !graphics_layer_range(frame) ||
+      graphics_layer_start(frame->layer_rgba)) return false;
+  bool dma = frame->layer_pixels && !layer;
+  if (dma && !graphics_dma_active()) return false;
+  struct FrameSpec base = *frame;
+  base.format = (struct PixelFormat){264,136,8,0};
+  if (supports_exact_source) base.layer_rgba |= GFX_EXACT_SOURCE;
+  struct BatchLayout layout;
+  if (!graphics_scanout_batch_layout(&base,areas,count,NULL,capacity,&layout) ||
+      (patches && layout.gpu_output_bytes > GFX_SCANOUT_PATCH_BYTES)) return false;
+  uint32_t edge_counts[GFX_DAMAGE_MAX_REGIONS] = {0};
+  size_t inserted = 0, touched = 0;
+  struct FrameSpec source_frame = base;
+  if (dma) source_frame.layer_pixels = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    const struct BatchTile *tile = &layout.tiles[i];
+    struct Region area = areas[i];
+    struct FrameSpec region = base;
+    region.x = area.x; region.y = area.y; region.w = area.w; region.h = area.h;
+    size_t input = (size_t)tile->source.w*tile->source.h*sizeof(uint32_t);
+    size_t offset = tile->input_offset+inserted;
+    unsigned limit = scanout_edge_limit(&region,input,edges);
+    size_t end = offset+input+limit*sizeof(struct GraphicsEdgePatch);
+    /* 使用與逐區提交相同的輪廓容量，維持小區域和容量不足時的畫面。 */
+    if (end > capacity) goto retry;
+    if (end > touched) touched = end;
+    copy_layer_tile(&source_frame,&tile->source,source,layer,rows,(uint32_t *)(shared+offset));
+    if (limit) edge_counts[i] = edges(&region,(struct GraphicsEdgePatch *)(shared+offset+input),limit);
+    if (edge_counts[i] > limit) goto retry;
+    inserted += graphics_batch_align(input+edge_counts[i]*sizeof(struct GraphicsEdgePatch))-graphics_batch_align(input);
+  }
+  size_t input_bytes = layout.input_bytes+inserted;
+  if (input_bytes > capacity) goto retry;
+  memcpy(shared,areas,count*sizeof *areas);
+  memcpy(shared+count*sizeof *areas,edge_counts,count*sizeof *edge_counts);
+  if (!dma) base.layer_pixels = 0;
+  struct GraphicsScanoutRequest packet = {.request={.op=operation,.count=count,.frame=base},
+    .slot=slot,.flags=(dma ? GFX_SCANOUT_DMA : 0) | (reuse_previous ? GFX_SCANOUT_REUSE : 0)};
+  uint32_t status;
+  if (send(connection,&packet,sizeof packet,MSG_NOSIGNAL) != sizeof packet || !receive(&status,sizeof status,4000) ||
+      (status != GFX_OK && status != GFX_RETRY_TILES && status != GFX_DMA_UNSUPPORTED)) {
+    transfer_failed();
+    return false;
+  }
+  if (status != GFX_OK) goto retry;
+  count_transfer(input_bytes,0);
+  mark_transfer((struct ByteRange){0,input_bytes > touched ? input_bytes : touched});
+  return true;
+retry:
+  if (touched) mark_transfer((struct ByteRange){0,touched});
+  return false;
+}
+
+bool graphics_scanout_batch(unsigned slot,const struct FrameSpec *frame,const struct Region *areas,unsigned count,
+                            const uint32_t *source,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges) {
+  return scanout_batch(slot,frame,areas,count,source,layer,rows,edges,GFX_SCANOUT_BATCH,false);
+}
+
+bool graphics_scanout_patches(unsigned slot,const struct FrameSpec *frame,const struct Region *areas,unsigned count,
+                              const uint32_t *source,const uint32_t *layer,const struct LayerRow *rows,GraphicsEdgeWriter edges,
+                              bool reuse_previous) {
+  return scanout_batch(slot,frame,areas,count,source,layer,rows,edges,GFX_SCANOUT_PATCHES,reuse_previous);
 }
 /* 大型更新只在圖層佔大部分區域且適合順序讀取時才於主機轉色。
    中間列用來估計成本，每列實際複製前仍完整驗證索引。 */
@@ -1028,9 +1137,10 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   if (!supports_packed_output || r.op == GFX_ORB_RASTER || r.op == GFX_SCENE)
     r.frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
   unsigned pixel_bytes = graphics_output_pixel_bytes(r.frame.layer_rgba);
-  bool dma = r.op == GFX_DMA_COMPOSE;
+  bool panel = r.op == GFX_DMA_PANEL;
+  bool dma = panel || r.op == GFX_DMA_COMPOSE;
   size_t extra = dma ? 0 : (size_t)r.frame.layer_pixels * 4;
-  size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
+  size_t panel_bytes = panel ? 0 : (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
       size + extra + panel_bytes > capacity)
@@ -1098,7 +1208,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   uint32_t status = 1;
   r.frame.layer_rgba = graphics_worker_color_flags(r.frame.layer_rgba,supports_color_filters,supports_warmth);
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
-  if (sent && transfer_released) {
+  if (sent && transfer_released && !panel) {
     size_t output = (size_t)r.frame.w * r.frame.h * pixel_bytes;
     if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || dma) && output >= 4 * 1024 * 1024) {
       /* 大型視窗與全幅合成都會完整寫回提交範圍。在 GPU 工作時先配置已回收的輸出頁。 */
@@ -1116,16 +1226,23 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   if (applied) *applied = r.count != 0;
   return (const uint32_t *)(shared + size + extra);
 }
-const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
-                                   GraphicsEdgeWriter edges,bool *applied) {
-  *applied = false;
+static const uint32_t *frame_dma(const struct FrameSpec *f,const uint32_t *src, unsigned op,
+                                 GraphicsEdgeWriter edges,bool *applied) {
   if (!graphics_dma_active() || !f->layer_pixels || !graphics_region(f) ||
       !graphics_extent(f->sw,f->sh) || !graphics_extent(f->dw,f->dh)) return NULL;
-  struct GraphicsRequest request = {.op=GFX_DMA_COMPOSE,.frame=*f};
+  struct GraphicsRequest request = {.op=op,.frame=*f};
   if (supports_exact_source) request.frame.layer_rgba |= GFX_EXACT_SOURCE;
   struct Region tile = graphics_source_tile(&request.frame);
   return submit(request,src,(size_t)tile.w*tile.h*4,(struct SourceRows){0},NULL,&tile,NULL,
                 LAYER_REFERENCED,edges,applied);
+}
+const uint32_t *graphics_frame_dma(const struct FrameSpec *f,const uint32_t *src,
+                                   GraphicsEdgeWriter edges,bool *applied) {
+  *applied = false;
+  return frame_dma(f,src,GFX_DMA_COMPOSE,edges,applied);
+}
+bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *src) {
+  return frame_dma(f,src,GFX_DMA_PANEL,NULL,NULL) != NULL;
 }
 static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, const uint32_t *layer,
                              const struct LayerRow *rows, bool compact_orb,
@@ -1228,8 +1345,55 @@ const uint32_t *graphics_theme_glass(const uint32_t *samples,unsigned cols,unsig
             .layer_rgba=GFX_THEME_GLASS_PIXELS,
             .orb={.cx=area.x,.cy=area.y,.tick=refract,.level=opacity,.left=tint}}};
   if (!graphics_theme_effect_frame(&request.frame)) return NULL;
-  return submit(request,samples,(size_t)cols*rows*sizeof *samples,(struct SourceRows){0},
-                NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
+  size_t input_words = (size_t)cols * rows;
+  size_t input_bytes = input_words * sizeof *samples;
+  size_t output_bytes = (size_t)area.w * area.h * sizeof *samples;
+  size_t total_bytes = input_bytes + output_bytes;
+  unsigned index = 1 - glass_recent;
+  bool repeated = false;
+  /* 只有折射顆粒使用畫面座標，其餘效果可以在相同背景的不同位置重用。 */
+  struct Region key = area;
+  if (!refract) key.x = key.y = 0;
+  if (total_bytes <= GLASS_CACHE_ENTRY_BYTES) {
+    for (unsigned i = 0; i < sizeof glass_cache / sizeof *glass_cache; ++i) {
+      const struct GlassCacheEntry *entry = &glass_cache[i];
+      if (!entry->pixels || entry->area.w != key.w || entry->area.h != key.h ||
+          entry->area.x != key.x || entry->area.y != key.y || entry->tint != tint ||
+          entry->opacity != opacity || entry->refract != refract ||
+          memcmp(entry->pixels, samples, input_bytes)) continue;
+      if (entry->ready) {
+        glass_recent = i;
+        return entry->pixels + input_words;
+      }
+      index = i;
+      repeated = true;
+      break;
+    }
+  }
+  const uint32_t *result = submit(request,samples,input_bytes,(struct SourceRows){0},
+                                  NULL,NULL,NULL,LAYER_CHECK,NULL,NULL);
+  if (!result || total_bytes > GLASS_CACHE_ENTRY_BYTES) return result;
+  /* 相同背景再次出現時才複製 GPU 輸出，動態背景只留下下一次比對所需的樣本。 */
+  struct GlassCacheEntry *entry = &glass_cache[index];
+  size_t stored_bytes = repeated ? total_bytes : input_bytes;
+  if (stored_bytes > entry->allocation) {
+    uint32_t *pixels = realloc(entry->pixels, stored_bytes);
+    if (!pixels) return result;
+    entry->pixels = pixels;
+    entry->allocation = stored_bytes;
+  }
+  if (repeated) {
+    memcpy(entry->pixels + input_words, result, output_bytes);
+  } else {
+    memcpy(entry->pixels, shared, input_bytes);
+    entry->area = key;
+    entry->tint = tint;
+    entry->opacity = opacity;
+    entry->refract = refract;
+  }
+  entry->ready = repeated;
+  glass_recent = index;
+  return result;
 }
 const uint32_t *graphics_theme_shadow(unsigned radius) {
   if (!graphics_supports_theme_effects() || radius > GFX_THEME_SHADOW_RADIUS) return NULL;

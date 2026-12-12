@@ -35,3 +35,15 @@ COPY --chmod=755 xdg-email /usr/local/bin/xdg-email
 COPY guest-init /sbin/agenticos-web-init
 COPY dhcp /usr/local/bin/chrome-dhcp
 RUN rm -f /etc/resolv.conf.agenticos && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+
+FROM dependencies AS streaming
+ARG TARGETARCH
+COPY streaming/install-runtime /tmp/install-runtime
+RUN sh /tmp/install-runtime "$TARGETARCH"
+
+FROM runtime AS bundled
+RUN apt-get -o APT::Update::Error-Mode=any update && \
+    apt-get install -y --no-install-recommends pulseaudio && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY --from=streaming /opt/agenticos-streaming /opt/agenticos-streaming
+COPY streaming/main.js streaming/package.json /opt/agenticos-streaming/app/

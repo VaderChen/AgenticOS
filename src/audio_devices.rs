@@ -12,8 +12,87 @@ use std::{
 const SOUND: &str = "/proc/asound";
 const SOUND_CLASS: &str = "/sys/class/sound";
 const PREFS: &str = "/etc/agenticos/audio-devices";
+mod spatial;
+
+pub(crate) fn system_spatial_enabled() -> bool {
+    system_spatial_profile().is_ok_and(|mode| mode != "off")
+}
+
+pub(crate) fn system_spatial_profile() -> Result<&'static str> {
+    spatial::setting()
+}
+
+pub(crate) fn alsa_player(pcm: &str, channels: usize) -> std::process::Command {
+    let mut player = std::process::Command::new("/usr/bin/aplay");
+    player
+        .args([
+            "-q", "-D", pcm, "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c",
+        ])
+        .arg(channels.to_string());
+    player
+}
 const LIMIT: usize = 192;
-const USAGE: &str = "用法 agenticos-monitor audio-devices [--json] 或 audio-devices set <output|input> <auto|聲卡ID:裝置號碼>";
+const USAGE: &str = "用法 agenticos-monitor audio-devices [--json]\n      agenticos-monitor audio-devices set <output|input> <auto|聲卡ID:裝置號碼>\n      agenticos-monitor audio-devices set spatial <off|standard|large>";
+
+fn read_preference(path: &Path, limit: usize) -> Result<Option<String>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
+        "音訊設定權限無效"
+    );
+    let mut contents = String::new();
+    file.take((limit + 1) as u64)
+        .read_to_string(&mut contents)?;
+    ensure!(contents.len() <= limit, "音訊設定過大");
+    Ok(Some(contents))
+}
+
+fn system_preference_dir(path: &Path) -> Result<&Path> {
+    ensure!(
+        rustix::process::geteuid().is_root(),
+        "修改系統音訊設定需要管理員權限"
+    );
+    let dir = path.parent().context("缺少系統音訊設定目錄")?;
+    fs::create_dir_all(dir)?;
+    Ok(dir)
+}
+
+fn write_preference(path: &Path, dir: &Path, value: &str) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(value.as_bytes())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn lock_settings(dir: &Path) -> Result<std::os::fd::OwnedFd> {
+    let lock = rustix::fs::open(
+        dir.join(".audio-devices.lock"),
+        OFlags::CREATE | OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let meta = rustix::fs::fstat(&lock)?;
+    ensure!(
+        rustix::fs::FileType::from_raw_mode(meta.st_mode) == rustix::fs::FileType::RegularFile
+            && meta.st_uid == 0
+            && meta.st_mode & 0o077 == 0,
+        "音訊設定鎖定檔權限無效"
+    );
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).context("正在更新音訊設定，請重試")?;
+    Ok(lock)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,24 +186,9 @@ impl Settings {
     }
 
     fn load(path: &Path) -> Result<Self> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error.into()),
+        let Some(contents) = read_preference(path, LIMIT)? else {
+            return Ok(Self::default());
         };
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
-            "音訊設定權限無效"
-        );
-        let mut contents = String::new();
-        file.take((LIMIT + 1) as u64)
-            .read_to_string(&mut contents)?;
-        ensure!(contents.len() <= LIMIT, "音訊設定過大");
         let mut lines = contents.lines();
         let option = |line: Option<&str>, prefix: &str| -> Result<Option<Choice>> {
             let value = line
@@ -138,45 +202,21 @@ impl Settings {
         Ok(Self { output, input })
     }
 
+    fn save(&self, path: &Path, dir: &Path) -> Result<()> {
+        let id = |value: &Option<Choice>| value.as_ref().map_or("auto".to_owned(), Choice::id);
+        let value = format!("output {}\ninput {}\n", id(&self.output), id(&self.input));
+        write_preference(path, dir, &value)
+    }
+
     fn set(path: &Path, direction: Direction, choice: Option<Choice>) -> Result<Self> {
-        ensure!(
-            rustix::process::geteuid().is_root(),
-            "修改系統音訊裝置需要管理員權限"
-        );
-        let dir = path.parent().context("缺少系統音訊設定目錄")?;
-        fs::create_dir_all(dir)?;
-        let lock = rustix::fs::open(
-            dir.join(".audio-devices.lock"),
-            OFlags::CREATE | OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?;
-        let meta = rustix::fs::fstat(&lock)?;
-        ensure!(
-            rustix::fs::FileType::from_raw_mode(meta.st_mode) == rustix::fs::FileType::RegularFile
-                && meta.st_uid == 0
-                && meta.st_mode & 0o077 == 0,
-            "音訊設定鎖定檔權限無效"
-        );
-        flock(&lock, FlockOperation::NonBlockingLockExclusive)
-            .context("正在更新音訊設定，請重試")?;
+        let dir = system_preference_dir(path)?;
+        let _lock = lock_settings(dir)?;
         let mut settings = Self::load(path)?;
         match direction {
             Direction::Output => settings.output = choice,
             Direction::Input => settings.input = choice,
         }
-        let id = |value: &Option<Choice>| value.as_ref().map_or("auto".to_owned(), Choice::id);
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        writeln!(
-            file,
-            "output {}\ninput {}",
-            id(&settings.output),
-            id(&settings.input)
-        )?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        File::open(dir)?.sync_all()?;
+        settings.save(path, dir)?;
         Ok(settings)
     }
 }
@@ -330,9 +370,19 @@ pub fn command(args: &[String]) -> Result<()> {
         _ => (args, ""),
     };
     let path = Path::new(PREFS);
+    if options == ["migrate-spatial"] {
+        let _lock = lock_settings(system_preference_dir(path)?)?;
+        return spatial::migrate();
+    }
     let endpoints = list()?;
     let settings = match options {
         [] => Settings::load(path)?,
+        [set, kind, mode] if set == "set" && kind == "spatial" => {
+            let _lock = lock_settings(system_preference_dir(path)?)?;
+            let current = Settings::load(path)?;
+            spatial::apply(mode)?;
+            current
+        }
         [set, direction, choice] if set == "set" => {
             let direction = match direction.as_str() {
                 "output" => Direction::Output,
@@ -357,19 +407,27 @@ pub fn command(args: &[String]) -> Result<()> {
     };
     let output = selection(&settings, &endpoints, Direction::Output);
     let input = selection(&settings, &endpoints, Direction::Input);
+    let spatial = spatial::setting()?;
+    let virtual_output = (spatial != "off").then(|| {
+        serde_json::json!({
+            "id": "agenticos_spatial_7_1", "name": "AgenticOS HRTF 7.1",
+            "default": true, "channels": 8, "sample_rate": 48000,
+        })
+    });
     let mut out = io::BufWriter::new(io::stdout().lock());
     if format == "--json" {
         serde_json::to_writer(
             &mut out,
             &serde_json::json!({
-                "output": output, "input": input, "devices": endpoints
+                "output": output, "input": input, "devices": endpoints, "spatial": spatial,
+                "virtual_output": virtual_output,
             }),
         )?;
         writeln!(out)?;
     } else if format == "--ui" {
         writeln!(
             out,
-            "v1\t{}\t{}",
+            "v2\t{}\t{}\t{spatial}",
             output.preferred.as_deref().unwrap_or("auto"),
             input.preferred.as_deref().unwrap_or("auto")
         )?;
@@ -383,6 +441,12 @@ pub fn command(args: &[String]) -> Result<()> {
             )?;
         }
     } else {
+        let label = match spatial {
+            "standard" => "標準耳廓",
+            "large" => "大耳廓",
+            _ => "關閉",
+        };
+        writeln!(out, "耳機空間音訊\t{label}")?;
         for (direction, selected) in [("輸出", &output), ("輸入", &input)] {
             match &selected.preferred {
                 Some(id) if !selected.connected => {

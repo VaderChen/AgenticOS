@@ -76,6 +76,22 @@
       "src/bin/agenticos/vnc_viewer.rs"
     ]
   },
+  "media.netflix": {
+    "source_files": [
+      "linux/browser/streaming/main.js",
+      "linux/browser/streaming/package.json",
+      "linux/browser/streaming/install-runtime",
+      "linux/browser/Containerfile",
+      "linux/browser/client.c",
+      "linux/browser/session",
+      "linux/browser/launch",
+      "linux/browser/sandbox",
+      "linux/browser/guest-init",
+      "src/bin/agenticos/streaming.rs",
+      "src/voice.rs",
+      "scripts/package-linux-browser.sh"
+    ]
+  },
   "media.player": {
     "source_files": [
       "linux/media-view.c",
@@ -139,6 +155,104 @@
       "src/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
+    ]
+  },
+  "office.documents": {
+    "source_files": [
+      "apps/office/index.html",
+      "apps/office/office.js",
+      "apps/office-suite/edit-history.js",
+      "apps/office-suite/find.html",
+      "apps/office-suite/find.js",
+      "apps/office-suite/ribbon.css",
+      "apps/office-suite/ribbon.js",
+      "scripts/bundle-office-editors.cjs",
+      "linux/app-document.c",
+      "src/office_output.rs",
+      "src/document_write.rs",
+      "src/office.rs",
+      "linux/office/batch.py",
+      "linux/office/engine.py",
+      "linux/office/preserve.py",
+      "linux/office/slide_append.py"
+    ]
+  },
+  "office.presentations": {
+    "source_files": [
+      "apps/office/index.html",
+      "apps/office/office.js",
+      "apps/office-suite/edit-history.js",
+      "apps/office-suite/find.html",
+      "apps/office-suite/find.js",
+      "apps/office-suite/ribbon.css",
+      "apps/office-suite/ribbon.js",
+      "scripts/bundle-office-editors.cjs",
+      "linux/app-document.c",
+      "src/office_output.rs",
+      "src/document_write.rs",
+      "src/office.rs",
+      "linux/office/batch.py",
+      "linux/office/engine.py",
+      "linux/office/preserve.py",
+      "linux/office/slide_append.py"
+    ]
+  },
+  "office.spreadsheet": {
+    "source_files": [
+      "apps/spreadsheet/index.html",
+      "apps/spreadsheet/sheet.js",
+      "apps/office-suite/edit-history.js",
+      "apps/office-suite/find.html",
+      "apps/office-suite/find.js",
+      "apps/office-suite/ribbon.css",
+      "apps/office-suite/ribbon.js",
+      "scripts/bundle-office-editors.cjs",
+      "linux/app-document.c",
+      "src/office_output.rs",
+      "src/document_write.rs",
+      "src/office.rs",
+      "linux/office/batch.py",
+      "linux/office/engine.py",
+      "linux/office/preserve.py",
+      "linux/office/slide_append.py",
+      "src/spreadsheet.rs",
+      "src/spreadsheet_find.rs",
+      "src/spreadsheet_name_parts.rs",
+      "src/spreadsheet_ooxml.rs",
+      "src/spreadsheet_paste.rs",
+      "src/spreadsheet_range.rs",
+      "src/spreadsheet_rich.rs",
+      "src/spreadsheet_sheet_parts.rs",
+      "src/spreadsheet_sheet_refs.rs",
+      "assets/IronCalc-MIT.txt",
+      "assets/IronCalc-THIRD-PARTY-NOTICES.md"
+    ]
+  },
+  "office.suite": {
+    "source_files": [
+      "apps/office-suite/index.html",
+      "apps/office-suite/suite.js",
+      "apps/office-suite/ribbon.css",
+      "src/workbench_apps.rs"
+    ]
+  },
+  "utilities.spatial-audio": {
+    "source_files": [
+      "apps/spatial-audio/index.html",
+      "apps/spatial-audio/app.js",
+      "src/spatial_audio.rs",
+      "src/spatial_audio/command.rs",
+      "src/audio_devices/spatial.rs",
+      "spatial-dsp/src/lib.rs",
+      "spatial-dsp/Cargo.toml",
+      "linux/media/hrtf/src/lib.rs",
+      "linux/media/hrtf/Cargo.toml",
+      "linux/voice/spatial-output.c",
+      "linux/voice/spatial-alsa.conf",
+      "assets/audio/README.md",
+      "scripts/build-spatial-hrir.py",
+      "scripts/pack-spatial-head.py",
+      "scripts/pack-spatial-test-audio.py"
     ]
   },
   "office.mail": {

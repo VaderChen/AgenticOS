@@ -1,19 +1,27 @@
 /* 透過正式桌面繪圖、實體按鍵與指標事件核對訊息分支。 */
+#define _GNU_SOURCE
 #include "window_occlusion_raster.c"
 #include "../linux/app-document.h"
+#include "../linux/desktop-open.h"
 #include "../linux/quick-launch.h"
 #include <stdio.h>
+#include <unistd.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 static char selection[128], trace_request[128], export_request[128], submitted_text[128];
 static char memory_panel_request[1024];
 static char launcher_request[256];
-static unsigned requests, submitted, traces, exports, mail_settings_requests, memory_requests, usage_serial;
+static char branch_control_request[256];
+static unsigned requests, submitted, traces, exports, mail_settings_requests, memory_requests, usage_serial, launcher_requests;
 
 void send_frame(char kind,const char *text) {
+    if (kind == DESKTOP_PLAN_CONTROL_FRAME) copy(branch_control_request,sizeof branch_control_request,text);
     if (kind == MEMORY_PANEL_FRAME) copy(memory_panel_request,sizeof memory_panel_request,text);
-    if (kind == APP_LAUNCHER_FRAME) copy(launcher_request,sizeof launcher_request,text);
+    if (kind == APP_LAUNCHER_FRAME) {
+        ++launcher_requests;
+        copy(launcher_request,sizeof launcher_request,text);
+    }
     if (kind == 'g') assert(sscanf(text,"v1\t%u\t",&usage_serial) == 1);
     if (kind == CONVERSATION_EDIT_FRAME) {
         ++requests;
@@ -72,6 +80,201 @@ static void shortcut(unsigned key) {
 static void press(unsigned key) {
     on_key(key,true);
     on_key(key,false);
+}
+static bool ends_with(const char *text,const char *suffix) {
+    size_t length = strlen(text), ending = strlen(suffix);
+    return length >= ending && same(text+length-ending,suffix);
+}
+static void message_context(unsigned row) {
+    const struct DockWorkspace area = desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    struct ControlRect card = chat_branch.message_region[row];
+    assert(card.w && card.h);
+    linux_pointer(area.x+card.x+card.w/2,LINUX_STATUS_HEIGHT+area.y+card.y+card.h/2,false,true);
+    linux_pointer_context();
+    assert(linux_context_menu_active());
+}
+
+static void historical_branch_smoke(const char *screenshot) {
+    on_frame('C',"source");
+    on_frame('u',"原始需求");
+    on_frame('a',"這則回覆可作為另一條路徑的起點。");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tsource\t9\t0\t5\t7");
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\tsource\t9\t1\t1\t0");
+    copy(draft,sizeof draft,"原對話尚未送出的草稿");
+    for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+        desktop_set_language(locale);
+        render(NULL);
+        message_context(0);
+        render(NULL);
+        press(KEY_ESCAPE);
+        assert(!linux_context_menu_active());
+    }
+    desktop_set_language(1);
+    render(NULL);
+    message_context(1);
+    render(screenshot);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(requests == 1 && chat_branch.pending && ends_with(selection,"\tsource\tbranch\t9:7"));
+    assert(same(draft,"原對話尚未送出的草稿"));
+    on_frame(CONVERSATION_EDIT_FRAME,"done\t1\tstale");
+    render(NULL);
+    message_context(1);
+    press(KEY_UP);
+    press(KEY_ENTER);
+    char clipboard[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(clipboard) && same(clipboard,"agenticos:conversation/source#7"));
+    assert(requests == 1);
+    linux_open_conversation_search();
+    desktop_clipboard_paste(clipboard);
+    uint64_t search_time=hal.millis();
+    quick_launch_tick(search_time);
+    quick_launch_tick(search_time+500);
+    unsigned serial;
+    assert(sscanf(launcher_request,"chats\t%u\t0\t",&serial)==1 && ends_with(launcher_request,clipboard));
+    char result_frame[160];
+    snprintf(result_frame,sizeof result_frame,"chat-results\t%u\t0\nsource\t7\t原始對話\t定位回覆\n",serial);
+    on_frame(APP_LAUNCHER_FRAME,result_frame);
+    press(KEY_ENTER);
+    assert(same(launcher_request,"open-chat\tsource\t7") && !submitted);
+    render(NULL);
+    message_context(0);
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tsource\t10\t0\t5\t7");
+    assert(!chat_branch.message_region[0].w);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(requests == 1);
+    press(KEY_ESCAPE);
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\tsource\t10\t1\t1\t0");
+    shortcut(KEY_ENTER);
+    assert(requests == 2 && ends_with(selection,"\tsource\tbranch\t10:7"));
+    on_frame(CONVERSATION_EDIT_FRAME,"done\t2\tstale");
+
+    char drafts[] = "/tmp/aos-fork-draft.XXXXXX";
+    assert(mkdtemp(drafts) && !setenv("AGENTICOS_CONVERSATION_DRAFT_DIR",drafts,1));
+    render(NULL);
+    message_context(0);
+    render(screenshot);
+    press(KEY_DOWN);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(requests == 3 && ends_with(selection,"\tsource\tedit-branch\t10:5"));
+    on_frame('C',"edit-branch");
+    assert(!*draft);
+    on_frame(CONVERSATION_EDIT_FRAME,"fork-draft\tsource\t過期的草稿");
+    assert(!*draft && requests == 3);
+    on_frame(CONVERSATION_EDIT_FRAME,"fork-draft\tedit-branch\t原始需求\n\t第二行\n");
+    assert(same(draft,"原始需求\n\t第二行\n"));
+    assert(requests == 4 && same(selection,"fork-draft-saved\tedit-branch"));
+    on_frame(CONVERSATION_EDIT_FRAME,"done\t3\tok");
+    copy(draft,sizeof draft,"修改後的需求");
+    on_frame(CONVERSATION_EDIT_FRAME,"fork-draft\tedit-branch\t原始需求");
+    assert(same(draft,"修改後的需求"));
+    on_frame('C',"source");
+    assert(same(draft,"原對話尚未送出的草稿"));
+    on_frame('C',"edit-branch");
+    assert(same(draft,"修改後的需求"));
+    on_frame(CONVERSATION_EDIT_FRAME,"draft-deleted\tedit-branch");
+    on_frame(CONVERSATION_EDIT_FRAME,"draft-deleted\tsource");
+    assert(!rmdir(drafts) && !unsetenv("AGENTICOS_CONVERSATION_DRAFT_DIR"));
+
+    desktop_open_start();
+    FILE *ready = fopen("/tmp/fork-ready","w");
+    assert(ready && !fclose(ready));
+    uint64_t end = hal.millis()+10000;
+    while (hal.millis() < end && access("/tmp/fork-done",F_OK)) {
+        struct pollfd events[DESKTOP_OPEN_FDS];
+        desktop_open_waiters(events);
+        poll(events,DESKTOP_OPEN_FDS,15);
+        desktop_open_poll(events,hal.millis(),true);
+        if (*branch_control_request) {
+            unsigned ticket;
+            unsigned long long deadline;
+            int consumed = 0;
+            assert(sscanf(branch_control_request,"%u\t%llu\t%n",&ticket,&deadline,&consumed) == 2 &&
+                   deadline && consumed > 0);
+            const char *request = branch_control_request+consumed;
+            char result[96];
+            if (same(request,"fork-thread\tsource\t7\t0\t歷史分支"))
+                snprintf(result,sizeof result,"%u\ts\tnew-branch\t7",ticket);
+            else if (same(request,"fork-thread\tsource\tlatest\t1\t"))
+                snprintf(result,sizeof result,"%u\ts\topened-branch\t11",ticket);
+            else if (same(request,"thread-read-state\tsource\t3\tunread"))
+                snprintf(result,sizeof result,"%u\ts\t4\t0",ticket);
+            else if (same(request,"thread-read-state\tsource\t3\tread"))
+                snprintf(result,sizeof result,"%u\tc\t4\t0",ticket);
+            else if (same(request,"open-thread\tsource\t7"))
+                snprintf(result,sizeof result,"%u\ts\tsource\t7",ticket);
+            else if (same(request,"open-thread\tsource\tlatest"))
+                snprintf(result,sizeof result,"%u\ts\tsource\t0",ticket);
+            else if (same(request,"open-thread\tsource\t999"))
+                snprintf(result,sizeof result,"%u\tm",ticket);
+            else if (!strncmp(request,"start-fork-reply\t",17)) {
+                const char *id = request+17;
+                assert(strspn(id,"0123456789abcdef") == 22 && same(id+22,"\tsource\t5\t第二版\n\t保留縮排"));
+                assert(desktop_open_reply_start_pending());
+                snprintf(result,sizeof result,"%u\ts\t%.22s\t66ada373-c229-46e6-8afb-6bece757c797",ticket,id);
+            } else {
+                assert(same(request,"fork-thread\tsource\t999\t0\t"));
+                snprintf(result,sizeof result,"%u\tm",ticket);
+            }
+            branch_control_request[0] = 0;
+            on_frame(DESKTOP_PLAN_CONTROL_FRAME,result);
+        }
+    }
+    assert(!access("/tmp/fork-done",F_OK));
+    puts("歷史訊息選單、四語、失效選單、分支草稿與 CLI 回執通過。");
+}
+static void history_paging_smoke(void) {
+    on_frame('C',"history");
+    on_frame('u',"最新訊息");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\thistory\t6\t0\t25");
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\thistory\t5\t1\t1\t1");
+    assert(!chat_paging.older && !chat_history_page);
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\thistory\t6\t1\t0\t0");
+    copy(draft,sizeof draft,"尚未送出的草稿");
+    render(NULL);
+    struct DockWorkspace area = shell_dock_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    struct ReplyControls buttons = chat_reply_controls(agent_sidebar_width(area.w)+26,area.w-24,
+                                                        chat_status_y(area.w,area.h));
+    struct ControlRect older = buttons.history[CHAT_PAGE_OLDER];
+    assert(older.w && !buttons.history[CHAT_PAGE_NEWER].w && !buttons.history[CHAT_PAGE_LATEST].w);
+    tap(older);
+    assert(same(launcher_request,"chat-page\thistory\t6\tolder") && chat_paging.pending == 6);
+    unsigned sent = launcher_requests;
+    shortcut(KEY_PAGEUP);
+    assert(launcher_requests == sent);
+    on_frame(CONVERSATION_EDIT_FRAME,"history-rejected\thistory\t5");
+    assert(chat_paging.pending == 6);
+    on_frame(CONVERSATION_EDIT_FRAME,"history-rejected\thistory\t6");
+    assert(!chat_paging.pending);
+    tap(older);
+    assert(launcher_requests == sent+1);
+
+    on_frame('C',"history");
+    on_frame('u',"較早訊息");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\thistory\t7\t0\t1");
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\thistory\t7\t0\t1\t0");
+    assert(!chat_paging.pending && chat_history_page && same(draft,"尚未送出的草稿"));
+    render(NULL);
+    assert(occlusion_hint_box(WIN_NONE,T_chat_history_newer).w);
+    shortcut(KEY_PAGEDOWN);
+    assert(same(launcher_request,"chat-page\thistory\t7\tnewer"));
+
+    on_frame('C',"history");
+    char frame[256] = "branch-page\thistory\t8\t0";
+    for (int i=2; i<=25; ++i) {
+        on_frame('u',"較新頁面由第一則訊息開始閱讀");
+        snprintf(frame+strlen(frame),sizeof frame-strlen(frame),"\t%d",i);
+    }
+    on_frame(CONVERSATION_EDIT_FRAME,frame);
+    on_frame(CONVERSATION_EDIT_FRAME,"history-page\thistory\t8\t1\t1\t1");
+    assert(chat_paging.top && !scroll);
+    render(NULL);
+    assert(!chat_paging.top && scroll > 0 && same(draft,"尚未送出的草稿"));
+    shortcut(KEY_END);
+    assert(same(launcher_request,"chat-page\thistory\t8\tlatest"));
+    puts("對話翻頁按鈕、快捷鍵、舊回覆丟棄、捲動起點及草稿保存通過。");
 }
 static void pending_reply_search_smoke(void) {
     render(NULL);
@@ -312,11 +515,6 @@ static void memory_panel_smoke(const char *preview) {
     press(KEY_ESCAPE);
     assert(!window_get(WIN_MEMORY)->open);
 }
-static bool ends_with(const char *text,const char *suffix) {
-    size_t length = strlen(text), ending = strlen(suffix);
-    return length >= ending && same(text+length-ending,suffix);
-}
-
 static uint64_t usage_region_pixels(int offset,int height) {
     const struct Window *window = window_get(WIN_USAGE);
     int top = LINUX_STATUS_HEIGHT+window->y+36+offset;
@@ -373,6 +571,104 @@ static void archived_conversation_smoke(void) {
     puts("原生對話選單的封存、F6 搜尋、還原確認及清單刷新通過。");
 }
 
+static void context_compaction_smoke(void) {
+    on_frame(CONVERSATION_EDIT_FRAME,"ready");
+    on_frame(CONVERSATION_EDIT_FRAME,"archive-search");
+    on_frame(CONVERSATION_EDIT_FRAME,"context-compaction");
+    on_frame('T',"");
+    on_frame('I',"source\t原始對話");
+    copy(draft,sizeof draft,"尚未送出的草稿");
+    assert(open_thread_options(0));
+    render(NULL);
+    for (unsigned i=0;i<3;++i) press(KEY_DOWN);
+    press(KEY_ENTER);
+    unsigned nonce;
+    assert(sscanf(selection,"%u",&nonce) == 1 && ends_with(selection,"\tsource\tcompact\t"));
+    char reply[64];
+    snprintf(reply,sizeof reply,"done\t%u\tcontext_compact_empty",nonce);
+    on_frame(CONVERSATION_EDIT_FRAME,reply);
+    assert(thread_options.notice == T_context_compact_empty && window_get(WIN_THREAD_OPTIONS)->open);
+    press(KEY_ENTER);
+    assert(sscanf(selection,"%u",&nonce) == 1);
+    snprintf(reply,sizeof reply,"done\t%u\tok",nonce);
+    on_frame(CONVERSATION_EDIT_FRAME,reply);
+    on_frame('S',"context_compacting");
+    on_frame(ANSWER_CONTROL,"8");
+    assert(desktop_reply_busy() && status_id == T_context_compacting);
+    on_frame(ANSWER_CONTROL,"");
+    on_frame('S',"context_compacted");
+    on_frame('P',"0");
+    assert(!desktop_reply_busy() && !window_get(WIN_THREAD_OPTIONS)->open);
+
+    assert(open_thread_options(0));
+    for (unsigned i=0;i<4;++i) press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(sscanf(selection,"%u",&nonce) == 1 && ends_with(selection,"\tsource\treset-context\t"));
+    snprintf(reply,sizeof reply,"done\t%u\tok",nonce);
+    on_frame(CONVERSATION_EDIT_FRAME,reply);
+    assert(!window_get(WIN_THREAD_OPTIONS)->open && same(draft,"尚未送出的草稿"));
+    puts("壓縮與清除上下文的選單、錯誤狀態及草稿保存通過。");
+}
+
+static void conversation_read_smoke(const char *screenshot) {
+    on_frame(CONVERSATION_EDIT_FRAME,"ready");
+    on_frame(CONVERSATION_EDIT_FRAME,"archive-search");
+    on_frame(CONVERSATION_EDIT_FRAME,"context-compaction");
+    on_frame('T',"");
+    on_frame('I',"source\t原始對話");
+    on_frame('I',"side\t等待閱讀的另一則對話");
+    on_frame('C',"source");
+    on_frame('u',"原始提問");
+    on_frame('a',"保存的回覆");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tsource\t3\t0\t1\t2");
+    on_frame(CONVERSATION_EDIT_FRAME,"read-state\tsource\t4\t2");
+    on_frame(CONVERSATION_EDIT_FRAME,"read-state\tside\t9\t0");
+    assert(chat_read.unread && chat_read.first == 2 && threads[1].read.unread && threads[1].read.first == 0);
+    render(NULL);
+    unsigned initial = requests;
+    acknowledge_drawn_reply();
+    assert(requests == initial);
+
+    tap((struct ControlRect){46,THREAD_LIST_Y+THREAD_PITCH+2,81,32});
+    assert(same(selection,"open-unread\tside\t9"));
+    assert(open_thread_options(0));
+    render(screenshot);
+    press(KEY_DOWN);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    unsigned nonce;
+    assert(sscanf(selection,"%u",&nonce) == 1 && ends_with(selection,"\tsource\tmark-read\t4"));
+    on_frame(CONVERSATION_EDIT_FRAME,"read-state\tsource\t5\t2");
+    char reply[96];
+    snprintf(reply,sizeof reply,"done\t%u\tchat_read_conflict",nonce);
+    on_frame(CONVERSATION_EDIT_FRAME,reply);
+    assert(thread_options.notice == T_chat_read_conflict && chat_read.revision == 5);
+    press(KEY_ESCAPE);
+
+    unsigned before = requests;
+    on_frame(CONVERSATION_EDIT_FRAME,"read-delivered\tsource\t4\t2");
+    render(NULL);
+    acknowledge_drawn_reply();
+    assert(requests == before);
+    on_frame(CONVERSATION_EDIT_FRAME,"read-delivered\tsource\t5\t2");
+    render(NULL);
+    host_display_visible = false;
+    acknowledge_drawn_reply();
+    assert(requests == before);
+    host_display_visible = true;
+    acknowledge_drawn_reply();
+    assert(requests == before+1 && same(selection,"seen-reply\tsource\t5\t2"));
+    acknowledge_drawn_reply();
+    assert(requests == before+1);
+    on_frame(CONVERSATION_EDIT_FRAME,"read-state\tsource\t6\t-");
+    assert(open_thread_options(0));
+    press(KEY_DOWN);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(ends_with(selection,"\tsource\tmark-unread\t6"));
+    puts("未讀標記、前景收據、歷史跳轉、版本衝突與手動標記通過。");
+}
+
 int main(int argc,char **argv) {
     assert(argc >= 2 && argc <= 4 && linux_font_load(argv[1]) >= 2);
     render(NULL);
@@ -395,6 +691,22 @@ int main(int argc,char **argv) {
     }
     if (getenv("AOS_ARCHIVED_CONVERSATION_SMOKE")) {
         archived_conversation_smoke();
+        return 0;
+    }
+    if (getenv("AOS_CONVERSATION_READ_SMOKE")) {
+        conversation_read_smoke(argc >= 3 ? argv[2] : NULL);
+        return 0;
+    }
+    if (getenv("AOS_HISTORY_PAGING_SMOKE")) {
+        history_paging_smoke();
+        return 0;
+    }
+    if (getenv("AOS_CONTEXT_COMPACTION_SMOKE")) {
+        context_compaction_smoke();
+        return 0;
+    }
+    if (getenv("AOS_MESSAGE_FORK_SMOKE")) {
+        historical_branch_smoke(argc >= 3 ? argv[2] : NULL);
         return 0;
     }
     on_frame('C',"source");
@@ -435,17 +747,17 @@ int main(int argc,char **argv) {
     copy(draft,sizeof draft,"未送出的草稿");
     on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t5\t110");
     render(NULL);
-    assert(!chat_branch.trace_region[1].w);
+    assert(!chat_branch.trace[1] && chat_branch.message_region[1].w);
     on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t6\t110");
     for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
         desktop_set_language(locale);
         render(NULL);
-        assert(chat_branch.trace_region[1].w && !chat_branch.trace_region[2].w);
+        assert(chat_branch.trace[1] && !chat_branch.trace[2] && chat_branch.message_region[2].w);
         assert(!occlusion_hint_box(WIN_NONE,T_tool_log_message_action).w);
     }
     desktop_set_language(1);
     render(NULL);
-    struct ControlRect traced_message = chat_branch.trace_region[1];
+    struct ControlRect traced_message = chat_branch.message_region[1];
     tap(traced_message);
     assert(!traces);
     linux_pointer(area.x+traced_message.x+traced_message.w/2,

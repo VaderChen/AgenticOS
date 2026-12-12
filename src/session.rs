@@ -8,7 +8,7 @@ use crate::{
     prompt_usage::ReplyUsage,
     responses::Model,
     status_code,
-    store::{ConversationAppearance, HomeMode, Message, PendingReply, Store},
+    store::{AttemptEnd, AttemptState, ConversationAppearance, HomeMode, Message, PendingReply, ReadEdit, ReadUpdate, Store},
     valid_language,
     voice::Microphone,
     wire::{
@@ -37,15 +37,27 @@ use std::{
 mod quick_launch;
 mod tool_log;
 mod conversation_export;
+mod conversation_history;
+mod thread_read;
+mod context_compaction;
 pub(crate) use conversation_export::default_data_directory;
 pub(crate) mod conversation_search;
 mod reply_status;
+mod reply_history;
+mod reply_follow;
 pub(crate) mod notifications;
 pub use conversation_export::cli as export_conversation_cli;
 pub use conversation_export::context_cli as conversation_context_cli;
+pub use conversation_history::cli as conversation_history_cli;
+pub use thread_read::cli as conversation_read_state_cli;
 pub use conversation_search::cli as conversation_search_cli;
 pub use conversation_search::valid_id as valid_conversation_id;
+pub use conversation_search::message_reference as conversation_message_reference;
 pub use reply_status::cli as reply_status_cli;
+pub use reply_history::cli as reply_history_cli;
+pub use reply_follow::{accepted as follow_accepted_reply, cli as reply_follow_cli};
+#[cfg(target_os = "linux")]
+pub use crate::store::followups::list_cli as reply_followup_list_cli;
 pub use tool_log::cli as tool_log_cli;
 pub use notifications::cli as notifications_cli;
 
@@ -108,7 +120,7 @@ struct TemporaryChat {
     _lifetime: std::sync::mpsc::Sender<()>,
 }
 // Linux 的開機計時包含平板休眠，系統校時也不會延長保留期限。
-fn retention_clock() -> Duration {
+pub(crate) fn retention_clock() -> Duration {
     #[cfg(target_os = "linux")]
     {
         let mut ts = libc::timespec {
@@ -122,6 +134,12 @@ fn retention_clock() -> Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn valid_desktop_request_deadline(value: &str) -> bool {
+    let now = retention_clock().as_millis();
+    value.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500)
 }
 impl TemporaryChat {
     fn new(lifetime: Duration) -> Result<Self> {
@@ -162,6 +180,13 @@ impl TemporaryChat {
             .min(self.elapsed_limit.saturating_sub(retention_clock()))
     }
 }
+struct BranchReceipt {
+    id: String,
+    #[cfg(any(target_os = "linux", test))]
+    message: usize,
+    durable: bool,
+}
+
 pub struct Session {
     plan_worker: Option<PlanWorker>,
     plan_guest_read: Option<PlanGuestRead>,
@@ -181,12 +206,16 @@ pub struct Session {
     thread_rows: usize,
     conversation_revision: u32,
     conversation_messages: Vec<usize>,
+    conversation_bounds: Option<conversation_history::Bounds>,
     pub api: Api,
     wire: Wire,
     mic: Box<dyn Microphone>,
     pub provider: Option<(String, Box<dyn Model>)>,
     native_provider: bool,
     notifications_open: bool,
+    reply_notices: bool,
+    #[cfg(any(target_os = "linux", test))]
+    followups_enabled: bool,
     provider_model: String,
     pub observer: Option<Sender<Frame>>,
     device: Value,
@@ -205,6 +234,12 @@ pub struct Session {
 }
 impl Session {
     pub fn new(store: Store, api: Api, wire: Wire, mic: Box<dyn Microphone>) -> Self {
+        #[cfg(any(target_os = "linux", test))]
+        let wire = {
+            let mut wire = wire;
+            wire.bind_followups(store.followup_directory());
+            wire
+        };
         Self {
             plan_worker: None,
             plan_guest_read: None,
@@ -224,12 +259,16 @@ impl Session {
             thread_rows: 10,
             conversation_revision: 0,
             conversation_messages: Vec::new(),
+            conversation_bounds: None,
             api,
             wire,
             mic,
             provider: None,
             native_provider: false,
             notifications_open: false,
+            reply_notices: false,
+            #[cfg(any(target_os = "linux", test))]
+            followups_enabled: false,
             provider_model: String::new(),
             observer: None,
             device: Value::Null,
@@ -283,6 +322,9 @@ impl Session {
         {
             let title = conversation_search::display(&t.title, 128);
             self.wire.send(b'I', &format!("{}\t{title}", t.id))?;
+            if self.native_provider {
+                self.wire.send(CONVERSATION_EDIT, &format!("read-state\t{}\t{}", t.id, thread_read::fields(t.read_state())))?;
+            }
             if t.pinned {
                 pinned.push('\t');
                 pinned.push_str(&t.id);
@@ -294,18 +336,67 @@ impl Session {
         Ok(())
     }
     fn edit_thread(&mut self, request: &str) -> Result<()> {
+        if let Some(input) = request.strip_prefix("seen-reply\t") {
+            return self.acknowledge_reply_read(input);
+        }
+        if let Some(input) = request.strip_prefix("open-unread\t") {
+            return self.open_unread_thread(input);
+        }
+        if let Some(id) = request.strip_prefix("fork-draft-saved\t") {
+            if self.native_provider && self.store.desktop.current == id && self.store.desktop.active()?.fork_draft.is_some() {
+                self.store.update(|desktop| {
+                    if let Some(thread) = desktop.threads.iter_mut().find(|thread| thread.id == id) {
+                        thread.fork_draft = None;
+                    }
+                    Ok(())
+                })?;
+            }
+            return Ok(());
+        }
         let mut fields = request.splitn(4, '\t');
         let (Some(nonce), Some(id), Some(action), Some(value)) =
             (fields.next(), fields.next(), fields.next(), fields.next()) else { return Ok(()); };
         let Ok(nonce @ 1..) = nonce.parse::<u32>() else { return Ok(()); };
         let value = value.trim();
-        if matches!(action, "branch" | "branch-latest" | "origin") {
+        if let Some(edit) = action.strip_prefix("mark-").and_then(ReadEdit::parse) {
+            let status = if let Ok(revision) = value.parse::<u32>() {
+                match self.mark_thread_read(id, revision, edit) {
+                    Ok(ReadUpdate::Saved(_)) => "ok",
+                    Ok(ReadUpdate::Conflict(_)) => "chat_read_conflict",
+                    Ok(ReadUpdate::Missing) => "missing",
+                    Err(_) => "error",
+                }
+            } else { "invalid" };
+            return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
+        }
+        if matches!(action, "branch" | "edit-branch" | "branch-latest" | "origin") {
             let status = self.branch_command(id, action, value)?;
             return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
         }
         if action == "archive" && value.is_empty() {
             let status = self.set_thread_archived(id, true)?;
             return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
+        }
+        if value.is_empty() && matches!(action, "compact" | "reset-context") {
+            let complete = |wire: &mut Wire, status: &str| {
+                wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"))
+            };
+            if action == "reset-context" {
+                return match self.reset_compaction(id) {
+                    Ok(()) => {
+                        complete(&mut self.wire, "ok")?;
+                        self.wire.send(b'S', "context_compact_reset")
+                    }
+                    Err(error) => complete(&mut self.wire, status_code(&error)),
+                };
+            }
+            return match self.prepare_compaction(id) {
+                Ok(source) => {
+                    complete(&mut self.wire, "ok")?;
+                    self.compact_conversation(id, source)
+                }
+                Err(error) => complete(&mut self.wire, status_code(&error)),
+            };
         }
         let status = if !conversation_search::valid_id(id) {
             "missing"
@@ -367,11 +458,12 @@ impl Session {
         Ok("ok")
     }
     fn open_thread(&mut self) -> Result<()> {
-        self.open_thread_through(None)
+        self.open_history_page(conversation_history::Position::Latest)
     }
 
     fn branch_command(&mut self, id: &str, action: &str, value: &str) -> Result<&'static str> {
-        let (revision, message) = if action == "branch" && let Some((revision, message)) = value.split_once(':') {
+        let selected = matches!(action, "branch" | "edit-branch");
+        let (revision, message) = if selected && let Some((revision, message)) = value.split_once(':') {
             (revision, message.parse::<usize>().ok())
         } else {
             (value, None)
@@ -395,60 +487,118 @@ impl Session {
             self.open_conversation_hit(&format!("{}\t{}",origin.thread_id,origin.message_index), true)?;
             return Ok("ok");
         }
-        let thread = self.store.desktop.active()?;
-        let message = if action == "branch-latest" {
-            let Some(latest) = thread.messages.iter().rposition(Message::visible) else {
-                return Ok("missing");
-            };
-            latest + 1
-        } else {
-            let Some(displayed) = message.filter(|message| self.conversation_messages.contains(message)) else {
-                return Ok("stale");
-            };
-            displayed
+        if selected && !message.is_some_and(|message| self.conversation_messages.contains(&message)) {
+            return Ok("stale");
+        }
+        match self.create_branch(id, message, None, true, action == "edit-branch") {
+            Ok(receipt) => {
+                self.refresh_branch(Some(&receipt.id))?;
+                Ok(if receipt.durable { "ok" } else { "error" })
+            }
+            Err("missing-message") => Ok("missing"),
+            Err(status) => Ok(status),
+        }
+    }
+
+    fn create_branch(
+        &mut self,
+        id: &str,
+        message: Option<usize>,
+        name: Option<&str>,
+        open: bool,
+        edit_prompt: bool,
+    ) -> Result<BranchReceipt, &'static str> {
+        if self.record_until.is_some() || (open && self.temporary.is_some()) {
+            return Err("busy");
+        }
+        let thread = self.store.desktop.threads.iter().find(|thread| thread.id == id)
+            .ok_or("missing")?;
+        if thread.archived {
+            return Err("archived");
+        }
+        let message = match message {
+            Some(index) if index.checked_sub(1).and_then(|i| thread.messages.get(i))
+                .is_some_and(Message::visible) => index,
+            Some(_) => return Err("missing-message"),
+            None => thread.messages.iter().rposition(Message::visible).ok_or("missing-message")? + 1,
         };
+        let title = match name.map(str::trim) {
+            Some(name) if !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control) => name.into(),
+            Some(_) => return Err("invalid"),
+            None => self.branch_title(&thread.title),
+        };
+        let draft_branch = if edit_prompt {
+            let question = &thread.messages[message-1];
+            if question.role != "user" { return Err("missing-message"); }
+            if !crate::wire::valid_reply_instruction(&question.content) { return Err("chat_branch_edit_unavailable"); }
+            let mut branch = thread.fork(crate::store::Desktop::new_thread_id(), message, title.clone(), true)
+                .map_err(|_| "error")?;
+            branch.fork_draft = Some(question.content.clone());
+            Some(branch)
+        } else { None };
+        let index = self.store.desktop.threads.len();
+        let durable = self.store.update(|desktop| {
+            if let Some(branch) = draft_branch {
+                desktop.current.clone_from(&branch.id);
+                desktop.threads.push(branch);
+            } else {
+                desktop.branch_thread(id, message, title, open)?;
+            }
+            if open { desktop.set_home_mode(HomeMode::Agent); }
+            Ok(())
+        }).is_ok();
+        // 若替換存檔已提交但同步失敗，仍可用實際建立的識別碼核對。
+        let branch = self.store.desktop.threads.get(index).ok_or("error")?;
+        Ok(BranchReceipt {
+            id: branch.id.clone(),
+            #[cfg(any(target_os = "linux", test))]
+            message,
+            durable,
+        })
+    }
+
+    fn branch_title(&self, source: &str) -> String {
         let prefix = match self.store.desktop.language.as_str() {
             "zh-TW" => "分支",
             "ja" => "分岐",
             "ko" => "분기",
             _ => "Branch",
         };
+        let source = source.trim();
+        if source.is_empty() { return prefix.into(); }
         let separator = " · ";
-        let source = thread.title.trim();
-        let title = if source.is_empty() {
-            prefix.to_owned()
-        } else {
-            format!("{prefix}{separator}{}",conversation_search::display(source,128-prefix.len()-separator.len()))
-        };
-        let saved = self.store.update(|desktop| desktop.branch_thread(id, message, title)).is_ok();
-        // 若更名已提交但同步失敗，仍重新同步目前視圖，避免重送同一操作建立第二份。
-        if saved || self.store.desktop.current != id {
-            self.thread_page = self.store.desktop.sidebar_threads()
-                .position(|thread| thread.id == self.store.desktop.current).unwrap_or_default() / self.thread_rows;
-            self.open_thread()?;
-            self.threads()?;
-        }
-        Ok(if saved { "ok" } else { "error" })
+        format!("{prefix}{separator}{}", conversation_search::display(source, 128-prefix.len()-separator.len()))
     }
 
-    fn open_thread_through(&mut self, message: Option<usize>) -> Result<()> {
+    fn refresh_branch(&mut self, opened: Option<&str>) -> Result<()> {
+        if let Some(id) = opened {
+            self.thread_page = self.store.desktop.sidebar_threads()
+                .position(|thread| thread.id == id).unwrap_or_default() / self.thread_rows;
+            self.wire.send(b'@',HomeMode::Agent.wire())?;
+            self.open_thread()?;
+        }
+        self.threads()
+    }
+
+    fn open_history_page(&mut self, position: conversation_history::Position) -> Result<()> {
         let t = self.store.desktop.active()?;
-        let total = t.messages.len();
-        let end = message.unwrap_or(total).min(total);
+        let page = conversation_history::page(&t.messages, position, conversation_history::PAGE_SIZE);
+        let bounds = conversation_history::bounds(&t.messages, &page);
+        self.conversation_bounds = bounds;
         self.wire.send(b'C', &t.id)?;
-        let visible: Vec<_> = t.messages[..end].iter().enumerate().rev()
-            .filter(|(_, message)| message.visible()).take(24).collect();
         self.conversation_messages.clear();
-        for &(index, msg) in visible.iter().rev() {
+        for item in page {
+            let msg = item.message;
             self.wire.send_text(
                 if msg.role == "user" { b'u' } else { b'a' },
                 0x1e,
                 &msg.content,
             )?;
-            self.conversation_messages.push(index + 1);
+            self.conversation_messages.push(item.index);
         }
         if self.native_provider {
             use std::fmt::Write as _;
+            self.wire.send(CONVERSATION_EDIT, &format!("read-state\t{}\t{}", t.id, thread_read::fields(t.read_state())))?;
             self.conversation_revision = self.conversation_revision.wrapping_add(1).max(1);
             let mut page = format!("branch-page\t{}\t{}\t{}",t.id,self.conversation_revision,u8::from(t.origin.is_some()));
             for index in &self.conversation_messages { write!(page, "\t{index}")?; }
@@ -464,10 +614,22 @@ impl Session {
             if let Some(files) = tool_log::file_summary(&self.store.desktop, t, &self.conversation_messages, self.conversation_revision) {
                 self.wire.send(CONVERSATION_EDIT, &files)?;
             }
+            if let Some(b) = bounds.filter(|b| b.older || b.newer) {
+                self.wire.send(CONVERSATION_EDIT, &format!(
+                    "history-page\t{}\t{}\t{}\t{}\t{}",
+                    t.id, self.conversation_revision, u8::from(b.older), u8::from(b.newer),
+                    u8::from(matches!(position, conversation_history::Position::After(_))),
+                ))?;
+            }
+            if !bounds.is_some_and(|page| page.newer)
+                && let Some(draft) = t.fork_draft.as_deref().filter(|text| crate::wire::valid_reply_instruction(text))
+            {
+                self.wire.send(CONVERSATION_EDIT, &format!("fork-draft\t{}\t{draft}", t.id))?;
+            }
         }
-        if end < total {
+        if let Some(b) = bounds.filter(|b| b.newer) {
             self.wire.send(REPLY_RESUME, "")?;
-            self.wire.send(crate::wire::APP_LAUNCHER, &format!("chat-history\t{end}\t{total}"))
+            self.wire.send(crate::wire::APP_LAUNCHER, &format!("chat-history\t{}\t{}", b.last, t.messages.len()))?;
         } else {
             self.publish_reply_resume()?;
             let t = self.store.desktop.active()?;
@@ -477,20 +639,43 @@ impl Session {
                     "{run}\t{}\t{}", u8::from(preview.truncated), preview.text
                 ))?;
             }
-            Ok(())
         }
+        #[cfg(any(target_os = "linux", test))]
+        self.publish_followups(true)?;
+        Ok(())
+    }
+
+    fn history_command(&mut self, request: &str) -> Result<()> {
+        let Some((id, rest)) = request.split_once('\t') else { return Ok(()); };
+        let Some((revision, direction)) = rest.split_once('\t') else { return Ok(()); };
+        let Ok(revision @ 1..) = revision.parse::<u32>() else { return Ok(()); };
+        if !conversation_search::valid_id(id) { return Ok(()); }
+        if self.native_provider && self.record_until.is_none() && self.store.desktop.home_mode() == HomeMode::Agent
+            && self.store.desktop.current == id && self.conversation_revision == revision
+            && let Some(position) = self.conversation_bounds.and_then(|b| conversation_history::next_position(b, direction))
+        {
+            return self.open_history_page(position);
+        }
+        self.wire.send(CONVERSATION_EDIT, &format!("history-rejected\t{id}\t{revision}"))
     }
 
     fn open_conversation_hit(&mut self, request: &str, preserve_draft: bool) -> Result<()> {
         let Some((id, message)) = request.split_once('\t') else { return Ok(()); };
         let Ok(message) = message.parse::<usize>() else { return Ok(()); };
-        if !conversation_search::valid_id(id) { return Ok(()); }
-        let Some(position) = self.store.desktop.sidebar_threads().position(|thread| {
-            thread.id == id && (message == 0 || thread.messages.get(message-1)
-                .is_some_and(Message::visible))
-        }) else {
+        if conversation_search::valid_id(id) && self.open_saved_conversation(id, message, preserve_draft)? != "s" {
             return self.wire.send(b'S', "chat_search_missing");
-        };
+        }
+        Ok(())
+    }
+
+    fn open_saved_conversation(&mut self, id: &str, message: usize, preserve_draft: bool) -> Result<&'static str> {
+        let Some(thread) = self.store.desktop.threads.iter().find(|thread| thread.id == id) else { return Ok("t"); };
+        if thread.archived { return Ok("a"); }
+        if message != 0 && !thread.messages.get(message-1).is_some_and(Message::visible) {
+            return Ok("m");
+        }
+        let position = self.store.desktop.sidebar_threads().position(|thread| thread.id == id)
+            .context("對話不在一般清單")?;
         let switched = self.store.desktop.current != id;
         self.cancel_recording()?;
         if self.store.desktop.home_mode() != HomeMode::Agent {
@@ -504,10 +689,14 @@ impl Session {
         }
         self.wire.send(b'@', HomeMode::Agent.wire())?;
         self.thread_page = position / self.thread_rows;
-        self.open_thread_through((message > 0).then_some(message))?;
+        if message == 0 {
+            self.open_thread()?;
+        } else {
+            self.open_history_page(conversation_history::Position::Through(message))?;
+        }
         self.threads()?;
         if switched && !preserve_draft { self.wire.send(b'K', "navigation")?; }
-        Ok(())
+        Ok("s")
     }
     fn publish_reply_resume(&mut self) -> Result<()> {
         let thread = self.store.desktop.active()?;
@@ -516,7 +705,16 @@ impl Session {
             .map(|run| format!("{}\t{run}", thread.id))
             .or_else(|| thread.parked_reply_run().map(|run| format!("{}\t{run}\tparked", thread.id)))
             .unwrap_or_default();
-        self.wire.send(REPLY_RESUME, &payload)
+        self.wire.send(REPLY_RESUME, &payload)?;
+        if self.native_provider
+            && let Some(run) = thread.resumable_run()
+            && let Some(attempt) = thread.reply_attempts.iter().rev().find(|attempt| attempt.run_id == run)
+        {
+            self.wire.send(CONVERSATION_EDIT, &format!(
+                "reply-outcome\t{}\t{run}\t{}", thread.id, attempt.end.state.token()
+            ))?;
+        }
+        Ok(())
     }
     fn refresh(&mut self) -> Result<()> {
         let id = &self.store.identity;
@@ -560,6 +758,7 @@ impl Session {
         self.wire.send(CONVERSATION_EDIT, "resume-search")?;
         self.wire.send(CONVERSATION_EDIT, "reply-queue")?;
         self.wire.send(CONVERSATION_EDIT, "archive-search")?;
+        self.wire.send(CONVERSATION_EDIT, "context-compaction")?;
         self.threads()
     }
     fn sync_dock(&mut self) -> Result<()> {
@@ -708,6 +907,7 @@ impl Session {
                 let frame = match panel {
                     apps::SystemPanel::Video => crate::wire::APP_VIDEO,
                     apps::SystemPanel::Player => crate::wire::APP_MEDIA,
+                    apps::SystemPanel::Netflix => crate::wire::APP_STREAMING,
                     apps::SystemPanel::Yourdesk => crate::wire::YOURDESK,
                     apps::SystemPanel::VncShare => crate::wire::VNC_SHARE,
                     apps::SystemPanel::VncViewer => crate::wire::VNC_VIEWER,
@@ -733,7 +933,12 @@ impl Session {
         if crate::workbench_apps::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT,
                 match id { crate::workbench_apps::PAINT => "paint", crate::workbench_apps::CALENDAR => "calendar",
-                    crate::workbench_apps::WEATHER => "weather", _ => "mail" })?;
+                    crate::workbench_apps::WEATHER => "weather",
+                    crate::workbench_apps::SPREADSHEET => "spreadsheet",
+                    crate::workbench_apps::OFFICE => "office",
+                    crate::workbench_apps::PRESENTATIONS => "slides",
+                    crate::workbench_apps::OFFICE_SUITE => "office-suite",
+                    crate::workbench_apps::SPATIAL_AUDIO => "spatial-audio", _ => "mail" })?;
         }
         if let Some(view) = view {
             view.validate()?;
@@ -1079,9 +1284,37 @@ impl Session {
             return reply(&mut self.wire, "e");
         };
         // 本機桌面的開機時鐘包含休眠。逾期要求可能滯留在前景回覆的佇列中。
-        let now = retention_clock().as_millis();
-        if !deadline.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500) {
+        if !valid_desktop_request_deadline(deadline) {
             return reply(&mut self.wire, "x");
+        }
+        if matches!(action, "start-reply" | "start-new-reply" | "start-fork-reply") {
+            let (prompt, fork) = if action == "start-fork-reply" {
+                let Some((source, detail)) = detail.and_then(|value| value.split_once('\t')) else {
+                    return reply(&mut self.wire, "i");
+                };
+                let Some((index, prompt)) = detail.split_once('\t') else { return reply(&mut self.wire, "i"); };
+                let Ok(index @ 1..) = index.parse::<usize>() else { return reply(&mut self.wire, "i"); };
+                (Some(prompt), Some((source, index)))
+            } else {
+                (detail, None)
+            };
+            let Some(prompt) = prompt.filter(|text| crate::wire::valid_reply_instruction(text)) else {
+                return reply(&mut self.wire, "i");
+            };
+            let pending = match self.prepare_desktop_reply(id, prompt, action != "start-reply", fork) {
+                Ok(pending) => pending,
+                Err(error) => return reply(&mut self.wire, match status_code(&error) {
+                    "reply_thread_changed" => "t",
+                    "reply_fork_message" => "m",
+                    "reply_busy" => "b",
+                    "needs_login" => "l",
+                    _ => "e",
+                }),
+            };
+            self.wire.send(b'&', "Q")?;
+            let (thread, run) = pending.identity();
+            reply(&mut self.wire, &format!("s\t{thread}\t{run}"))?;
+            return self.run_desktop_reply(pending);
         }
         if action == "resume-reply" {
             if !conversation_search::valid_id(id) {
@@ -1107,13 +1340,7 @@ impl Session {
             // 待回覆提問已同步。先回傳新嘗試的識別碼，再開始模型串流。
             reply(&mut self.wire, &format!("s\t{id}\t{run}\t{}", pending.run))?;
             self.wire.send(b'&', &char::from(REPLY_RESUME).to_string())?;
-            let result = self.reply(pending);
-            self.sync_dock()?;
-            if !self.api.stop.load(Ordering::Acquire) {
-                self.report_operation(&result, true, "ready")?;
-                self.wire.send(b'&', "")?;
-            }
-            return Ok(());
+            return self.run_desktop_reply(pending);
         }
         if matches!(action, "park-reply" | "restore-reply") {
             let Some(run) = detail else { return reply(&mut self.wire, "e") };
@@ -1136,6 +1363,100 @@ impl Session {
                 "busy" => "b",
                 _ => "e",
             });
+        }
+        if action == "thread-read-state" {
+            let Some((revision, edit)) = detail.and_then(|value| value.split_once('\t')) else { return reply(&mut self.wire,"e"); };
+            let (Ok(revision), Some(edit)) = (revision.parse::<u32>(), ReadEdit::parse(edit)) else { return reply(&mut self.wire,"e"); };
+            let status = match self.mark_thread_read(id,revision,edit) {
+                Ok(ReadUpdate::Saved(state)) => format!("s\t{}",thread_read::fields(state)),
+                Ok(ReadUpdate::Conflict(state)) => format!("c\t{}",thread_read::fields(state)),
+                Ok(ReadUpdate::Missing) => "t".into(),
+                Err(_) => "e".into(),
+            };
+            return reply(&mut self.wire,&status);
+        }
+        if action == "open-thread" {
+            let message = match detail {
+                Some("latest") => 0,
+                Some(index) => match index.parse::<usize>() {
+                    Ok(index @ 1..) => index,
+                    _ => return reply(&mut self.wire, "i"),
+                },
+                None => return reply(&mut self.wire, "i"),
+            };
+            if !conversation_search::valid_id(id) { return reply(&mut self.wire, "i"); }
+            if !self.native_provider || self.record_until.is_some() || self.temporary.is_some() {
+                return reply(&mut self.wire, "b");
+            }
+            match self.open_saved_conversation(id,message,true) {
+                Ok("s") => {
+                    self.wire.send(CONVERSATION_EDIT,"reveal-conversation")?;
+                    return reply(&mut self.wire,&format!("s\t{id}\t{message}"));
+                }
+                Ok(status) => return reply(&mut self.wire,status),
+                Err(_) => return reply(&mut self.wire,"e"),
+            }
+        }
+        if action == "fork-thread" {
+            let Some((position, open, title)) = detail.and_then(|value| {
+                let mut fields = value.splitn(3, '\t');
+                Some((fields.next()?, fields.next()?, fields.next()?))
+            }) else { return reply(&mut self.wire,"i"); };
+            let message = if position == "latest" {
+                None
+            } else {
+                let Ok(index @ 1..) = position.parse::<usize>() else {
+                    return reply(&mut self.wire,"i");
+                };
+                Some(index)
+            };
+            if !conversation_search::valid_id(id) || !matches!(open, "0" | "1") {
+                return reply(&mut self.wire,"i");
+            }
+            let open = open == "1";
+            let receipt = match self.create_branch(id,message,(!title.is_empty()).then_some(title),open,false) {
+                Ok(receipt) => receipt,
+                Err(status) => return reply(&mut self.wire, match status {
+                    "missing" => "t",
+                    "missing-message" => "m",
+                    "archived" => "a",
+                    "invalid" => "i",
+                    "busy" => "b",
+                    _ => "e",
+                }),
+            };
+            let status = if receipt.durable { 's' } else { 'u' };
+            reply(&mut self.wire,&format!("{status}\t{}\t{}",receipt.id,receipt.message))?;
+            self.refresh_branch(open.then_some(receipt.id.as_str()))?;
+            if open {
+                self.wire.send(CONVERSATION_EDIT,"reveal-branch")?;
+            }
+            return Ok(());
+        }
+        if matches!(action, "compact-thread" | "reset-thread-context") && detail.is_none() {
+            let compact_error = |error: &anyhow::Error| match status_code(error) {
+                "context_compact_empty" => "n",
+                "context_compact_busy" => "b",
+                "chat_search_missing" => "t",
+                "needs_login" => "l",
+                _ => "e",
+            };
+            if action == "reset-thread-context" {
+                return match self.reset_compaction(id) {
+                    Ok(()) => {
+                        reply(&mut self.wire, "s")?;
+                        self.wire.send(b'S', "context_compact_reset")
+                    }
+                    Err(error) => reply(&mut self.wire, compact_error(&error)),
+                };
+            }
+            return match self.prepare_compaction(id) {
+                Ok(source) => {
+                    reply(&mut self.wire, "s")?;
+                    self.compact_conversation(id, source)
+                }
+                Err(error) => reply(&mut self.wire, compact_error(&error)),
+            };
         }
         let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
             return reply(&mut self.wire, "e");
@@ -1804,17 +2125,127 @@ impl Session {
                 return self.wire.send(b'K', "");
             }
         }
-        let t = self.store.desktop.active()?;
-        let thread = t.id.clone();
-        let pending = self.store.begin_reply(
+        let thread = self.store.desktop.active()?.id.clone();
+        let pending = self.journal_prompt(thread, q)?;
+        self.reply(pending, true)
+    }
+
+    fn journal_prompt(&mut self, thread: String, prompt: &str) -> Result<PendingReply> {
+        self.store.begin_reply(
             thread,
             Message {
                 role: "user".into(),
-                content: q.into(),
+                content: prompt.into(),
             },
-        )?;
-        self.reply(pending)
+        )
     }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn prepare_desktop_reply(
+        &mut self, thread: &str, prompt: &str, new: bool, fork: Option<(&str, usize)>,
+    ) -> Result<PendingReply> {
+        ensure!(self.record_until.is_none(), fault("reply_busy"));
+        if new {
+            ensure!(thread.len() == 22 && thread.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
+                fault("reply_thread_changed"));
+            ensure!(self.store.desktop.threads.iter().all(|candidate| candidate.id != thread), fault("reply_thread_changed"));
+            let branch = if let Some((id, message)) = fork {
+                let source = self.store.desktop.sidebar_threads().find(|source| source.id == id)
+                    .filter(|_| conversation_search::valid_id(id)).ok_or_else(|| fault("reply_thread_changed"))?;
+                Some(source.fork(thread.into(), message, self.branch_title(&source.title), true)
+                    .map_err(|_| fault("reply_fork_message"))?)
+            } else { None };
+            self.require_reply_provider()?;
+            let question = Message { role: "user".into(), content: prompt.into() };
+            let pending = match branch {
+                Some(branch) => self.store.begin_thread_reply(branch, question)?,
+                None => self.store.begin_new_thread_reply(thread, question)?,
+            };
+            self.open_conversation_hit(&format!("{thread}\t0"), true)?;
+            return Ok(pending);
+        }
+        ensure!(conversation_search::valid_id(thread) &&
+            self.store.desktop.sidebar_threads().any(|candidate| candidate.id == thread),
+            fault("reply_thread_changed"));
+        self.require_reply_provider()?;
+        let pending = self.journal_prompt(thread.to_owned(), prompt)?;
+        if (self.store.desktop.current != thread || self.store.desktop.home_mode() != HomeMode::Agent)
+            && let Err(error) = self.open_conversation_hit(&format!("{thread}\t0"), true)
+        {
+            self.store.discard_reply()?;
+            return Err(error);
+        }
+        Ok(pending)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn run_desktop_reply(&mut self, pending: PendingReply) -> Result<()> {
+        let result = self.reply(pending, false);
+        self.sync_dock()?;
+        if !self.api.stop.load(Ordering::Acquire) {
+            self.report_operation(&result, true, "ready")?;
+            self.wire.send(b'&', "")?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn can_dispatch_followup(&self) -> bool {
+        self.followups_enabled && self.record_until.is_none() && self.store.desktop.home_mode() == HomeMode::Agent
+            && !self.conversation_bounds.is_some_and(|bounds| bounds.newer)
+            && !self.api.stop.load(Ordering::Acquire) && self.require_reply_provider().is_ok()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn publish_followups(&mut self, allow_dispatch: bool) -> Result<()> {
+        use crate::wire::REPLY_FOLLOWUP;
+        if self.followups_enabled {
+            let ready = allow_dispatch && self.can_dispatch_followup();
+            let summary = self.wire.with_followups(|queue| queue.summary(&self.store, ready));
+            if let Ok(Some(state)) = summary {
+                self.wire.send(REPLY_FOLLOWUP, &state)?;
+            } else if summary.is_err() {
+                self.wire.send(REPLY_FOLLOWUP, "unavailable")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn handle_followup(&mut self, value: &str) -> Result<()> {
+        if value == "enable" {
+            self.followups_enabled = true;
+            self.wire.send(crate::wire::REPLY_FOLLOWUP, "v1")?;
+            self.wire.send(crate::wire::REPLY_FOLLOWUP, "manage-v1")?;
+            return self.publish_followups(true);
+        }
+        if value == "refresh" {
+            return self.publish_followups(true);
+        }
+        let mut fields = value.split('\t');
+        let (Some("dispatch"), Some(deadline), Some(thread), Some(run), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next(), fields.next()) else { return Ok(()); };
+        if !self.can_dispatch_followup() || self.store.desktop.current != thread || !valid_desktop_request_deadline(deadline)
+            || !crate::store::followups::valid_run(run)
+        {
+            return self.publish_followups(true);
+        }
+        let pending = self.wire.with_followups(|queue| queue.start(&mut self.store, run));
+        match pending {
+            Ok(Some(Some(pending))) => {
+                self.wire.send(b'&', "Q")?;
+                self.publish_followups(false)?;
+                self.run_desktop_reply(pending)
+            }
+            Ok(_) => self.publish_followups(true),
+            Err(error) => {
+                self.store.recover_reply()?;
+                self.open_thread()?;
+                Err(error)
+            }
+        }
+    }
+
     fn require_reply_provider(&self) -> Result<()> {
         if self.provider.is_none() && self.store.identity.tokens.access_token.is_empty() {
             return Err(fault("needs_login"));
@@ -1852,7 +2283,7 @@ impl Session {
             return self.publish_reply_resume();
         };
         match self.prepare_reply_resume(thread, run, false) {
-            Ok(pending) => self.reply(pending),
+            Ok(pending) => self.reply(pending, false),
             Err(error) if matches!(status_code(&error), "reply_thread_changed" | "reply_resume_stale" | "reply_busy") => {
                 self.publish_reply_resume()
             }
@@ -1866,25 +2297,36 @@ impl Session {
         let run = uuid::Uuid::parse_str(run).context("執行識別碼無效")?;
         self.store.set_reply_parked(thread, &run.to_string(), parked)
     }
-    fn reply(&mut self, mut pending: PendingReply) -> Result<()> {
+    fn reply(&mut self, mut pending: PendingReply, clear_draft: bool) -> Result<()> {
+        let notices_before = self.store.desktop.notifications.last_id();
         let resumed = pending.is_resume();
+        if self.conversation_bounds.is_some_and(|bounds| bounds.newer) {
+            self.open_thread()?;
+        }
+        self.conversation_bounds = None;
         self.wire.send(b'S', "working")?;
         if !resumed {
             self.wire.send(b'u', &pending.question.content)?;
         }
         let plans_before = self.store.desktop.plans.len();
-        let (answer, usage) = loop {
-            let (answer, instruction, usage) = self.answer(&pending.question, None, Some(&pending));
-            let Some(instruction) = instruction else { break (answer, usage); };
+        let (answer, usage, elapsed) = loop {
+            let started = Instant::now();
+            let (answer, instruction, usage) = self.answer(&pending.question, None, Some(&pending), clear_draft);
+            let elapsed = started.elapsed();
+            let Some(instruction) = instruction else { break (answer, usage, elapsed); };
             self.wire.send(b'E', "")?;
-            let (thread, run) = match self.store.steer_reply(pending,instruction.text) {
+            let (thread, run) = match self.store.steer_reply(pending,instruction.text,elapsed) {
                 Ok(saved) => saved,
                 Err(error) => {
                     self.open_thread()?;
                     return Err(error);
                 }
             };
-            self.wire.send(REPLY_INSTRUCTION,&format!("saved\t{}",instruction.answer_id))?;
+            let receipt = match instruction.cli_ticket {
+                Some(ticket) => format!("saved-cli\t{ticket}"),
+                None => format!("saved\t{}",instruction.answer_id),
+            };
+            self.wire.send(REPLY_INSTRUCTION,&receipt)?;
             self.open_thread()?;
             pending = self.store.begin_reply_resume(&thread,&run)?.context("找不到待接續的回覆")?;
         };
@@ -1898,33 +2340,57 @@ impl Session {
         } else {
             Ok(false)
         };
+        let disconnected = answer.as_ref().err().and_then(|error| error.downcast_ref::<io::Error>())
+            .is_some_and(|error| matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected));
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
         let preserve = recovered_tools.is_ok() && (waiting.as_ref().is_ok_and(|&found| found) ||
-            (failed && (resumed || self.wire.reply_instructions_enabled() ||
+            (failed && (!clear_draft || self.wire.reply_instructions_enabled() ||
                 self.store.desktop.observations.iter().rev()
                     .take_while(|record| record.run == pending.run)
                     .any(|record| !record.not_dispatched))));
+        let ended = |error: &anyhow::Error| {
+            let code = status_code(error);
+            if code == "reply_stopped" {
+                AttemptEnd::now(AttemptState::Interrupted, elapsed, None)
+            } else {
+                AttemptEnd::now(AttemptState::Failed, elapsed, Some(code))
+            }
+        };
+        let mut retired = None;
         let saved = match answer {
-            Ok(out) => self.store.finish_reply_with_usage(pending, out, usage).map(|()| None),
+            Ok(out) => self.store.finish_reply_with_usage(pending, out, usage, elapsed).map(|()| None),
             // 保存這次嘗試，初次提問才需要補入訊息。
-            Err(error) if preserve => self.store.recover_reply().map(|()| Some(error)),
-            Err(error) => Err(error),
+            Err(error) if preserve => self.store.recover_reply_with_end(
+                (failed && !disconnected).then(|| (pending.run.as_str(), ended(&error)))
+            ).map(|()| Some(error)),
+            Err(error) => {
+                if failed && !disconnected && recovered_tools.is_ok() && waiting.is_ok() {
+                    retired = Some((pending, ended(&error)));
+                }
+                Err(error)
+            }
         };
         self.wire.send(b'E', "")?;
         self.open_thread()?;
-        if failed && !preserve && recovered_tools.is_ok() && waiting.is_ok() {
-            self.store.discard_reply()?;
+        if let Some((pending, end)) = retired {
+            self.store.retire_reply(&pending, end)?;
         }
         recovered_tools?;
         waiting?;
+        if self.reply_notices && self.store.desktop.notifications.last_id() != notices_before {
+            self.notification_added()?;
+        }
         let failure = saved?;
+        if failure.is_none() {
+            self.publish_delivered_read_state()?;
+        }
         if failure.is_none() && self.store.desktop.plans.len() > plans_before {
             self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();
             self.plan_page = 0;
             self.wire.send(b'{', "open")?;
             self.plan_view()?;
         }
-        if !resumed {
+        if clear_draft {
             self.wire.send(b'K', "")?;
         }
         self.threads()?;
@@ -1935,6 +2401,7 @@ impl Session {
         question: &Message,
         until: Option<Instant>,
         pending: Option<&PendingReply>,
+        clear_draft: bool,
     ) -> (Result<String>, Option<ReplyInstruction>, Option<ReplyUsage>) {
         let saved = pending.map(PendingReply::identity);
         let stop = match self.wire.begin_answer(until.is_some(), saved) {
@@ -1944,7 +2411,7 @@ impl Session {
         let mut usage = None;
         let result = (|| {
             if let Some(pending) = pending {
-                self.wire.offer_reply_instruction(!pending.is_resume())?;
+                self.wire.offer_reply_instruction(clear_draft && !pending.is_resume())?;
             }
             if stop.load(Ordering::Acquire) {
                 return Err(fault("reply_stopped"));
@@ -2031,7 +2498,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let (answer, _, _) = self.answer(&question, Some(until), None);
+        let (answer, _, _) = self.answer(&question, Some(until), None, false);
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;
@@ -2156,6 +2623,8 @@ impl Session {
             MEMORY_PANEL => self.memory_panel(v)?,
             #[cfg(any(target_os = "linux", test))]
             crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_control(v)?,
+            #[cfg(any(target_os = "linux", test))]
+            crate::wire::REPLY_FOLLOWUP => self.handle_followup(v)?,
             HOME_APPEARANCE => {
                 let saved = match ConversationAppearance::parse(v) {
                     Some(choice) => self.store.set_desktop_field(
@@ -2202,6 +2671,8 @@ impl Session {
             b'H' if self.native_provider && v == "provider-reload" => {
                 self.load_linux_provider()?;
                 self.wire.send(b'm', &self.provider_model)?;
+                #[cfg(any(target_os = "linux", test))]
+                self.publish_followups(true)?;
             }
             b'H' => {
                 self.cancel_recording()?;
@@ -2212,6 +2683,8 @@ impl Session {
                     self.cancel_recording()?;
                     self.store.set_home_mode(mode)?;
                     self.wire.send(b'@', mode.wire())?;
+                    #[cfg(any(target_os = "linux", test))]
+                    self.publish_followups(true)?;
                 }
             }
             b'M' => self.device = serde_json::from_str(v)?,
@@ -2314,7 +2787,8 @@ impl Session {
                     let budget = self.provider.as_ref().and_then(|(_, model)| model.dialogue_byte_budget())
                         .unwrap_or(crate::agent::DIALOGUE_WINDOW_BYTES);
                     let memory = self.store.global_memory_prompt().context(crate::Fault("memory_io"))?;
-                    let context = crate::agent::conversation_context(&thread.messages, draft, budget, memory.as_ref())?;
+                    let context = crate::agent::conversation_context(&thread.messages, draft, budget,
+                        memory.as_ref(), thread.checkpoint())?;
                     write!(report, "\tv1\t{serial}\t{}\t{}\t{}\t{}\t{}",
                            context.history_messages, context.retained_history_messages,
                            context.dialogue_bytes, context.budget_bytes, u8::from(context.draft_included))?;
@@ -2396,6 +2870,8 @@ impl Session {
             crate::wire::APP_LAUNCHER => {
                 if let Some(selection) = v.strip_prefix("open-chat\t") {
                     self.open_conversation_hit(selection, false)?;
+                } else if let Some(request) = v.strip_prefix("chat-page\t") {
+                    self.history_command(request)?;
                 } else if let Some((serial, id)) = v.strip_prefix("restore-chat\t").and_then(|value| value.split_once('\t')) {
                     if let Ok(serial @ 1..) = serial.parse::<u32>() {
                         let status = self.set_thread_archived(id, false)?;
@@ -2415,7 +2891,7 @@ impl Session {
                 }
             }
             crate::wire::APP_DOCUMENT if self.native_provider
-                && (v == "mail-settings" || v.starts_with("mailto\t")) =>
+                && (matches!(v.as_str(), "mail-open" | "mail-settings") || v.starts_with("mailto\t")) =>
             {
                 let role = if let Some(request) = v.strip_prefix("mailto\t") {
                     let Some((serial, uri)) = request.split_once('\t') else {
@@ -2429,8 +2905,10 @@ impl Session {
                         return Ok(());
                     };
                     format!("mail-draft\t{serial}\t{}", serde_json::to_string(&draft)?)
-                } else {
+                } else if v == "mail-settings" {
                     "mail-settings".into()
+                } else {
+                    "mail".into()
                 };
                 let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
                 if let Some(apps::AppView::Web { html, script }) = mail.view {
@@ -2442,11 +2920,14 @@ impl Session {
                     self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open") => {
-                let (id, trusted): (&str, fn(&apps::Package) -> bool) = if v == "paint-open" {
-                    (crate::workbench_apps::PAINT, crate::workbench_apps::trusted)
-                } else {
-                    (crate::document_editor::ID, crate::document_editor::trusted)
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
+                let (id, trusted): (&str, fn(&apps::Package) -> bool) = match v.as_str() {
+                    "paint-open" => (crate::workbench_apps::PAINT, crate::workbench_apps::trusted),
+                    "spreadsheet-open" => (crate::workbench_apps::SPREADSHEET, crate::workbench_apps::trusted),
+                    "office-open" => (crate::workbench_apps::OFFICE, crate::workbench_apps::trusted),
+                    "slides-open" => (crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::trusted),
+                    "office-home" => (crate::workbench_apps::OFFICE_SUITE, crate::workbench_apps::trusted),
+                    _ => (crate::document_editor::ID, crate::document_editor::trusted),
                 };
                 if self.native_provider && self.store.desktop.apps.get(id)
                     .is_some_and(trusted)

@@ -1026,8 +1026,7 @@ static gboolean input(gint fd, GIOCondition condition, gpointer unused) {
       enum WebIo result = web_read_part(fd, &input_packet, sizeof input_packet, &input_header_used);
       if (result == WEB_IO_WAIT)
         return G_SOURCE_CONTINUE;
-      if (result == WEB_IO_ERROR || input_packet.bytes >
-          (input_packet.type == WEB_EDITOR_REPLY ? WEB_EDITOR_REPLY_LIMIT : WEB_MAX_DOCUMENT))
+      if (result == WEB_IO_ERROR || input_packet.bytes > web_command_limit(input_packet.type))
         goto end;
       if (input_packet.bytes)
         input_body = g_malloc0(input_packet.bytes + 1);

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "protocol.h"
 #include "audio-route.h"
+#include "../audio-spatial.h"
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <errno.h>
@@ -50,6 +51,7 @@ static int64_t audio_track(mpv_handle *mpv) {
   if (mpv_get_property(mpv,"aid",MPV_FORMAT_INT64,&id) < 0) return 0;
   return id;
 }
+
 enum {
   /* BGR0 每列須對齊 64 位元組。在頻譜右側放波形，維持同一畫格的時間基準。 */
   DETAIL_WIDTH = (MEDIA_BARS+MEDIA_DETAIL_POINTS+15)&~15
@@ -226,6 +228,12 @@ int main(int argc,char **argv) {
     mpv_set_option_string(mpv,"panscan",!strcmp(argv[5],"fill") ? "1" : "0");
     mpv_set_option_string(mpv,"demuxer-lavf-o","protocol_whitelist=file");
   } else if (output && !strcmp(output,"null")) mpv_set_option_string(mpv,"ao","null");
+  else if (audio_spatial_profile()) {
+    mpv_set_option_string(mpv,"audio-device","alsa/default");
+    /* 以虛擬裝置的配置輸出，保留僅使用側喇叭的 5.1 音軌。 */
+    mpv_set_option_string(mpv,"audio-channels","7.1");
+    mpv_set_option_string(mpv,"ad-lavc-downmix","no");
+  }
   else if (audio_output_selected(&preferred) && (preferred.card || preferred.device ||
             access("/run/agenticos-audio-route",X_OK))) {
     char device[64];

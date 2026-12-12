@@ -131,7 +131,7 @@ static void accept_viewer(void) {
   close(viewer);
 }
 
-bool vnc_share_capturing(void) { return session.stream.channel>=0 && session.stream.width; }
+bool vnc_share_capturing(void) { return session.stream.channel>=0 && (session.stream.width || session.stream.requested); }
 void vnc_share_presented(const struct DamageRegions *updates) { screen_share_presented(&session.stream,updates); }
 void vnc_share_waiters(struct pollfd *waiters) {
   waiters[0]=(struct pollfd){session.listener,POLLIN,0};

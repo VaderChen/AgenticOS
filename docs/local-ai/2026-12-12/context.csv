@@ -1,0 +1,64 @@
+﻿日期,站台,模型,配置,輸入_token,輸出_token,預填_token_s,生成_token_s,耗時_s,通過,來源
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,512,126,409.3,44.7,4.07,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,1024,290,446.1,45.7,8.29,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,2048,289,582.3,43.7,9.77,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,4096,291,804.1,42,11.66,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,16384,264,1125.2,40.4,21.11,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,65536,215,1044.2,33.6,69.19,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,131072,289,906.8,26.7,154.86,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,262144,235,680.8,18.4,397.92,True,inkling-context-verified
+2026-12-10~11,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B256,524288,291,204.8,11.4,2584.57,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,512,290,638.5,28,10.7,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,1024,165,1061.5,26.7,7.17,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,2048,210,1169.4,26.5,9.71,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,4096,148,1145.1,26.2,9.27,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,16384,185,1031,24.2,23.6,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,65536,178,729.1,17.6,100.06,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,131072,167,522.6,12.6,264.18,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,262144,173,331.4,7.6,813.96,True,inkling-context-verified
+2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,Strata HIP FP16 B2048,524288,290,188.9,4.3,2840.26,True,inkling-context-verified
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,512,56,629.7,74,1.59,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,1024,65,651.2,60.1,2.67,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,2048,70,621.5,69.9,4.31,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,4096,63,570.6,64.5,8.18,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,16384,60,486.7,58.6,34.71,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,65536,67,474.6,51.9,139.42,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,131072,69,452.5,47.9,291.17,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,262144,43,419.8,43.9,625.74,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,Strata HIP MTP3,524288,51,301.8,35.9,1738.85,True,qwen4/amd-long
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,512,73,678.757026195779,67.86466654413324,1.82,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,1024,33,1000.3165063946013,69.80772335199235,1.49,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,2048,52,1058.6983076852296,67.23380357446538,2.7,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,4096,41,1031.8495373933354,66.12193214897933,4.58,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,16384,65,925.0345434118361,66.8214697382269,18.68,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,65536,49,749.7307113853764,63.0805380769898,88.2,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,131072,51,637.1570568568708,57.47133042681658,206.61,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,262144,49,493.15316454730583,54.14942533922358,532.52,True,qwen4/amd-vulkan-context
+2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,llama.cpp Vulkan MTP2,524288,42,360.53859672446015,40.528611717118196,1455.31,True,qwen4/amd-vulkan-context
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,512,62,808.1,70.6,1.53,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,1024,32,1238.1,71.4,1.29,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,2048,67,1316.6,68.6,2.55,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,4096,59,1397.8,71.5,3.77,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,16384,65,1472.8,71.8,12.05,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,65536,53,1518.1,75.5,43.9,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,131072,46,1438.2,68.1,91.86,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,262144,62,1275.5,64.9,206.55,True,qwen4/nv-long
+2026-12-11,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP3,524288,47,1054.1,61.8,498.28,True,qwen4/nv-long
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,512,157,489.8,45.6,4.49,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,1024,287,556.1,45.8,7.76,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,2048,288,621.3,43,9.62,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,4096,291,899.3,42,11.12,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,16384,288,1304,40.7,19.28,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,65536,171,1224.4,33.4,58.67,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,131072,183,1024.7,26.6,134.86,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,262144,265,749,18.4,364.5,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Inkling-2-Mini,PolyStrata CUDA B512,524288,291,291.4,11.4,1823.41,True,round2-nv/inkling-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,512,32,802.6,72.6,1.09,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,1024,57,1236.7,87.2,1.49,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,2048,77,1331.3,76.2,2.56,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,4096,62,1401.1,91.3,3.61,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,16384,70,1466.4,74.4,12.13,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,65536,67,1504.2,82.3,44.41,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,131072,47,1425.7,61.2,92.75,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,262144,43,1277.8,61,205.95,True,round2-nv/qwen-512k-ladder
+2026-12-12,Local_NVidia,Qwen4-35B-A3B,Strata CUDA MTP4,524288,67,1054.3,69.8,498.41,True,round2-nv/qwen-512k-ladder

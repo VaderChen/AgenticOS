@@ -1,5 +1,6 @@
 #pragma once
 #include "../kernel/ui.h"
+#include "display-cursor.h"
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
 struct DockWorkspace desktop_chat_workspace(int width,int height);
@@ -19,6 +20,8 @@ void linux_fullscreen_draw(int width,int height);
 void linux_fullscreen_tap(int x,int y,int width,int height);
 bool linux_surface_key(unsigned key, bool down);
 void linux_surface_frame(bool animation_only);
+bool linux_surface_busy(void);
+enum CursorOutput linux_surface_cursor(const struct DesktopCursor *,bool defer);
 void linux_surface_sync(void);
 struct DamageRegions;
 bool linux_surface_uses_edge_patches(void);
@@ -71,8 +74,8 @@ void linux_protect_retained_rect(int x,int y,int w,int h);
 typedef void (*LinuxRegionPaint)(int x,int y,int w,int h);
 void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint);
 bool linux_refresh_opaque_region(LinuxRegionPaint paint);
-/* 重畫輸入游標的回呼必須覆蓋游標的舊位置和新位置。 */
-bool linux_refresh_opaque_region_caret(LinuxRegionPaint paint);
+/* 座標相對於已保留區域。重畫範圍須包含游標的舊位置和新位置。 */
+bool linux_refresh_opaque_rows_caret(LinuxRegionPaint paint,int first,int end);
 bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh,
                                  const struct DamageRegions *changed);
 /* 同一個非零版本表示圖層內容未變。沒有圖層時回傳版本零。 */
@@ -117,6 +120,7 @@ bool desktop_reply_can_stop(void);
 bool desktop_reply_is_stopping(void);
 bool desktop_request_reply_stop(void);
 bool desktop_reply_stop_run(const char *run);
+unsigned char desktop_reply_steer_run(const char *run,const char *text,unsigned ticket);
 size_t desktop_reply_live_status(char *out,size_t capacity,bool detailed);
 bool desktop_reply_selection(char *out,size_t capacity);
 void linux_usage_resync(void);
@@ -133,19 +137,24 @@ bool linux_open_shortcuts(void);
 char *linux_keyboard_editor(void);
 bool linux_open_recent_files(void);
 bool linux_open_display_idle(void);
+bool linux_open_keep_awake(void);
 bool linux_open_display_colors(void);
 bool linux_open_display_magnifier(void);
 bool linux_open_display_motion(void);
 bool linux_open_display_text(void);
 bool linux_open_night_light(void);
 bool desktop_conversation_search_allowed(void);
-struct ChatTraceTarget {
+struct ChatMessageTarget {
   size_t message;
   unsigned revision;
   char thread[24];
+  bool has_trace;
+  bool editable_prompt;
 };
-bool desktop_chat_trace_at(int x,int y,struct ChatTraceTarget *target);
-bool desktop_chat_trace_available(const struct ChatTraceTarget *target);
+bool desktop_chat_message_at(int x,int y,struct ChatMessageTarget *target);
+bool desktop_chat_message_available(const struct ChatMessageTarget *target,bool trace);
+void desktop_chat_fork(const struct ChatMessageTarget *target,bool edit_prompt);
+void desktop_chat_copy_reference(const struct ChatMessageTarget *target);
 char *thread_options_editor(void);
 void thread_options_draw(int width, int height);
 void thread_options_tap(int x,int y,int width);
@@ -231,3 +240,8 @@ void linux_relative_pointer(int dx, int dy, bool down);
 bool linux_pointer_pressed(void);
 
 const char *desktop_widget_latest_reply(void);
+char *desktop_followup_editor(void);
+void desktop_followup_close(void);
+void desktop_followup_draw(int w,int h);
+void desktop_followup_tap(int x,int y,int w,int h);
+bool desktop_followup_key(unsigned key,bool down,bool modified,bool save);

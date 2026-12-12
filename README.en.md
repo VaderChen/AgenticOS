@@ -24,6 +24,18 @@ Both ISOs were tested in matching UEFI virtual machines through the graphical in
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1212 build 1729 · Agentic Office**
+
+Open Word documents (DOCX), Excel workbooks (XLSX) and PowerPoint presentations (PPTX) in **Applications → Productivity → Agentic Office**. Save in the original format or choose **File → Export PDF**. Export includes unsaved edits and preserves the source and undo history. Choose a new filename for each PDF.
+
+Documents and slides support 16 highlight colors. Workbooks support formulas, named ranges and multiple sheets. Complex layouts or missing fonts can change how a PDF looks compared with Microsoft Office.
+
+This is a Linux desktop OTA update. The installation ISOs remain at build 0612. After installation, run Software Update and restart. If the document engine or Calc is missing, connect to the internet and run the following command in Terminal.
+
+```sh
+sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+```
+
 **0.26.1211 build 1846** · The Linux desktop samples MP4 frames directly in Vulkan for wallpaper previews and blur. RTX decoding defaults to low power, with auto boost available in Wallpaper settings.
 
 **0.26.1211 build 1807** · The desktop remembers each app’s window position, size and tile placement. The volume slider has a mute button. Notification Center groups alerts by time and supports unread filtering, clearing and Do Not Disturb. Activity Monitor shows live memory usage, allocation and swap.

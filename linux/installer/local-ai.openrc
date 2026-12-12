@@ -11,6 +11,16 @@ output_log=/var/log/agenticos-local-ai-server.log
 error_log=/var/log/agenticos-local-ai-server.log
 depend() { need localmount; after modules; }
 start_pre() {
+    # Strata 會讀取目前 cgroup 的記憶體上限。OpenRC 可能以 0700 建立該服務目錄。
+    if command -v cgroup2_find_path >/dev/null 2>&1 && grep -Fxq "0::/openrc.$RC_SVCNAME" /proc/self/cgroup; then
+        local ai_cgroup_mount ai_cgroup
+        ai_cgroup_mount=$(cgroup2_find_path)
+        ai_cgroup=$ai_cgroup_mount/openrc.$RC_SVCNAME
+        if [ -n "$ai_cgroup_mount" ] && [ -f "$ai_cgroup/memory.max" ] &&
+           ! su -s /bin/sh llama-server -c 'test -r "$1"' sh "$ai_cgroup/memory.max"; then
+            chgrp llama-server "$ai_cgroup" && chmod g=x "$ai_cgroup" || return 1
+        fi
+    fi
     if [ -x /usr/local/sbin/agenticos-strata ] && [ -c /dev/kfd ] && [ -d /etc/agenticos-local-ai/engines ]; then
         case "$(cat /var/lib/agenticos-local-ai/model-id 2>/dev/null)" in
             inkling-2-mini|qwen4-35b-a3b) /usr/local/sbin/agenticos-strata device || return 1 ;;

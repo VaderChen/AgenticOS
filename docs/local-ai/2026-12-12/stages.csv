@@ -1,0 +1,68 @@
+﻿階段,日期,站台,模型,測項,單位,原設定,新設定,原值,新值,改善百分比,來源
+01,2026-12-10,Local_NVidia,Inkling-2-Mini,故事預填,token/s,前測_NVK_128_64,CUDA_128_64,70.2311,98.8705,40.78,measurements
+01,2026-12-10,Local_NVidia,Inkling-2-Mini,故事生成,token/s,前測_NVK_128_64,CUDA_128_64,15.9351,24.5228,53.89,measurements
+01,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事預填,token/s,前測_CPU_256_128,Vulkan_256_128,164.0834,793.0388,383.31,measurements
+01,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事生成,token/s,前測_CPU_256_128,Vulkan_256_128,25.0714,48.0493,91.65,measurements
+01–02,2026-12-10,Local_NVidia,Inkling-2-Mini,故事預填,token/s,前測_NVK_128_64,部署後重開機_CUDA_512_256,70.2311,103.9867,48.06,measurements
+01–02,2026-12-10,Local_NVidia,Inkling-2-Mini,故事生成,token/s,前測_NVK_128_64,部署後重開機_CUDA_512_256,15.9351,24.2214,52.0,measurements
+01–02,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事預填,token/s,前測_CPU_256_128,部署後_Vulkan_1024_512_MTP1,164.0834,1010.9885,516.14,measurements
+01–02,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事生成,token/s,前測_CPU_256_128,部署後_Vulkan_1024_512_MTP1,25.0714,59.516,137.39,measurements
+02,2026-12-10,Local_NVidia,Inkling-2-Mini,故事預填,token/s,CUDA_128_64,部署後重開機_CUDA_512_256,98.8705,103.9867,5.17,measurements
+02,2026-12-10,Local_NVidia,Inkling-2-Mini,故事生成,token/s,CUDA_128_64,部署後重開機_CUDA_512_256,24.5228,24.2214,-1.23,measurements
+02,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事預填,token/s,Vulkan_256_128,部署後_Vulkan_1024_512_MTP1,793.0388,1010.9885,27.48,measurements
+02,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,故事生成,token/s,Vulkan_256_128,部署後_Vulkan_1024_512_MTP1,48.0493,59.516,23.86,measurements
+03,2026-12-10,Local_NVidia,Inkling-2-Mini,KV 對照預填,token/s,部署前,Q8_0對照,106.4819,109.2797,2.63,kv-profile-measurements
+03,2026-12-10,Local_NVidia,Inkling-2-Mini,KV 對照生成,token/s,部署前,Q8_0對照,23.6787,23.9183,1.01,kv-profile-measurements
+03,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,KV 對照預填,token/s,部署前,Q8_0對照,1280.85,1276.712,-0.32,kv-profile-measurements
+03,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,KV 對照生成,token/s,部署前,Q8_0對照,56.8076,55.9428,-1.52,kv-profile-measurements
+04,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,程式生成,token/s,12/04 MTP1,12/07 MTP2,61.2,73.5,20.1,qwen-mtp
+04,2026-12-10,Local_AMD2-2,Qwen4-35B-A3B,解說生成,token/s,12/04 MTP1,12/07 MTP2,62.4,64.3,3.04,qwen-mtp
+05,2026-12-10,Local_NVidia,Qwen4-35B-A3B,2547 文件生成,token/s,CUDA 256/128 MTP0,CUDA 2048/1024 MTP2,40.1,48.6,21.2,qwen-nvidia
+05,2026-12-10,Local_NVidia,Qwen4-35B-A3B,2547 文件生成,token/s,CUDA 256/128 MTP0,Strata CUDA MTP2,40.1,66,64.59,qwen-nvidia
+06,2026-12-10~11,Local_AMD2-2,Inkling-2-Mini,63796 預填,token/s,HIP B512,HIP B2048,554.2,736.4,32.88,inkling-ladder-amd
+07,2026-12-11,Local_NVidia,Qwen4-35B-A3B,4K 整次,秒,B2048,B4096,7.26,5.17,28.79,qwen4/summary
+07,2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,4K 整次,秒,B1024,B2048,4.78,4.35,9.0,qwen4/summary
+08,2026-12-11,Local_NVidia,Qwen4-35B-A3B,16K Strata 生成,token/s,MTP2,MTP3,71.8,81.5,13.51,qwen4/summary
+08,2026-12-11,Local_AMD2-2,Qwen4-35B-A3B,16K Strata 生成,token/s,MTP2,MTP3,56.6,67.4,19.08,qwen4/summary
+09,2026-12-12,Local_NVidia,Inkling-2-Mini,512K 整次,秒,PolyStrata B256,PolyStrata B512,2584.57,1823.41,29.45,context.csv
+09,2026-12-12,Local_AMD2-2,Inkling-2-Mini,64K 整次,秒,HIP B2048,HIP B4096,105.83,103.68,2.03,round2-amd/hip-pilot-pilot2、4
+10,2026-12-12,Local_NVidia,Qwen4-35B-A3B,短輸入長答 Strata 生成,token/s,MTP3,MTP4,96.7,104,7.55,round2-nv/qwen-generation
+10,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,長答 Vulkan 生成,token/s,MTP2,MTP4,83.93,101.78,21.27,round2-amd/decode-q2、q4
+10,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,長答 HIP 生成,token/s,MTP3,MTP4,84.3,81.7,-3.08,round2-amd/decode-strata3、4
+10,2026-12-12,Local_NVidia,Qwen4-35B-A3B,128K 整次,秒,MTP3,MTP4,92.13,92.75,-0.67,round2-nv/qwen-long-mtp3-control、qwen-512k-ladder
+10,2026-12-12,Local_NVidia,Qwen4-35B-A3B,512K 整次,秒,MTP3,MTP4,498.37,498.41,-0.01,round2-nv/qwen-long-mtp3-control、qwen-512k-ladder
+10,2026-12-12,Local_AMD2-2,Inkling-2-Mini,512 直答驗證,秒,原模板未答對,直答正確,16.96,1.79,89.45,round2-amd/ink-ui-current、ink-opener-base
+11,2026-12-12,Local_NVidia,Qwen-Image,512² 兩張,秒,Vulkan,CUDA,20.932,12.731,39.18,round2-images/results
+11,2026-12-12,Local_NVidia,Qwen-Image,1024² 一張,秒,Vulkan,CUDA,27.71,17.478,36.93,round2-images/results
+12,2026-12-12,Local_AMD2-2,Qwen-Image,512² 2張,秒,逐張,同批,22.939,20.932,8.75,round2-images/results、extended
+12,2026-12-12,Local_AMD2-2,Qwen-Image,512² 4張,秒,逐張,同批,45.712,39.87,12.78,round2-images/results、extended
+13,2026-12-12,Local_NVidia,Inkling-2-Mini,六題交替,題/分,128 MiB,1536 MiB,3.51154,7.63328,117.38,quality/nv-qa
+13,2026-12-12,Local_NVidia,Inkling-2-Mini,回訪中位,秒,128 MiB,1536 MiB,17.0967,3.20415,81.26,quality/nv-qa
+13,2026-12-12,Local_NVidia,Qwen4-35B-A3B,六題交替,題/分,128 MiB,1536 MiB,15.97855,18.86664,18.07,quality/nv-qa
+13,2026-12-12,Local_NVidia,Qwen4-35B-A3B,回訪中位,秒,128 MiB,1536 MiB,3.75315,2.85885,23.83,quality/nv-qa
+13,2026-12-12,Local_AMD2-2,Inkling-2-Mini,六題交替,題/分,128 MiB,1536 MiB,19.86404,25.40668,27.9,quality/amd-qa
+13,2026-12-12,Local_AMD2-2,Inkling-2-Mini,回訪中位,秒,128 MiB,1536 MiB,3.04735,2.05465,32.58,quality/amd-qa
+13,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,六題交替,題/分,128 MiB,1536 MiB,21.73414,29.34703,35.03,quality/amd-qa
+13,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,回訪中位,秒,128 MiB,1536 MiB,2.8228,1.73975,38.37,quality/amd-qa
+14,2026-12-12,Local_NVidia,Qwen-Image,512² 三張首輪,秒,sd-cli,sd-server,17.765,20.094,-13.11,quality/nv-image
+14,2026-12-12,Local_NVidia,Qwen-Image,512² 三張反序複測,秒,sd-cli,sd-server,17.736,13.993,21.1,quality/nv-repeat
+14,2026-12-12,Local_AMD2-2,Qwen-Image,512² 三張首輪,秒,sd-cli,sd-server,35.138,34.064,3.06,quality/amd-image
+14,2026-12-12,Local_AMD2-2,Qwen-Image,512² 三張反序複測,秒,sd-cli,sd-server,33.517,30.082,10.25,quality/amd-repeat
+14,2026-12-12,Local_NVidia,Qwen-Image,1024² 單張,秒,sd-cli,sd-server,17.266,16.015,7.25,quality/nv-image
+14,2026-12-12,Local_AMD2-2,Qwen-Image,1024² 單張重測,秒,sd-cli,sd-server,48.333,47.974,0.74,quality/amd-large
+15,2026-12-12,Local_NVidia,Inkling-2-Mini,正式服務六題,題/分,隔離基準,部署後,3.51154,7.86638,124.02,quality/nv-live、quality/nv-qa
+15,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,正式服務六題,題/分,隔離基準,部署後,21.73414,28.73082,32.19,quality/amd-live、quality/amd-qa
+16,2026-12-12,Local_NVidia,Inkling-2-Mini,交替六題,題/分,微批次 256,微批次 128,7.65488,8.29604,8.38,microbatch.csv
+16,2026-12-12,Local_NVidia,Inkling-2-Mini,初讀平均,秒,微批次 256,微批次 128,17.12645,17.65935,-3.11,microbatch.csv
+16,2026-12-12,Local_NVidia,Inkling-2-Mini,回訪中位,秒,微批次 256,微批次 128,3.18565,2.0132,36.8,microbatch.csv
+16,2026-12-12,Local_NVidia,Qwen4-35B-A3B,交替六題,題/分,微批次 2048,微批次 1280,18.97673,20.14662,6.16,microbatch.csv
+16,2026-12-12,Local_NVidia,Qwen4-35B-A3B,初讀平均,秒,微批次 2048,微批次 1280,3.7781,3.8914,-3.0,microbatch.csv
+16,2026-12-12,Local_NVidia,Qwen4-35B-A3B,回訪中位,秒,微批次 2048,微批次 1280,2.8441,2.48475,12.63,microbatch.csv
+17,2026-12-12,Local_NVidia,Qwen-Image,512² 三批各兩張,秒,sd-cli,sd-server,27.161,23.442,13.69,pairs.csv
+16,2026-12-12,Local_AMD2-2,Inkling-2-Mini,交替六題,題/分,微批次 1024,微批次 512,24.72731,29.44063,19.06,microbatch.csv
+16,2026-12-12,Local_AMD2-2,Inkling-2-Mini,初讀平均,秒,微批次 1024,微批次 512,3.07925,3.25555,-5.73,microbatch.csv
+16,2026-12-12,Local_AMD2-2,Inkling-2-Mini,回訪中位,秒,微批次 1024,微批次 512,2.1001,1.4238,32.2,microbatch.csv
+16,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,交替六題,題/分,微批次 1024,微批次 512,29.15381,34.15981,17.17,microbatch.csv
+16,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,初讀平均,秒,微批次 1024,微批次 512,2.77,2.7697,0.01,microbatch.csv
+16,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,回訪中位,秒,微批次 1024,微批次 512,1.72155,1.24325,27.78,microbatch.csv
+17,2026-12-12,Local_AMD2-2,Qwen-Image,512² 三批各兩張,秒,sd-cli,sd-server,67.879,59.105,12.93,pairs.csv

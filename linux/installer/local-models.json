@@ -26,6 +26,7 @@
   },
   {
     "id": "inkling-2-mini", "alias": "Inkling-2-Mini", "runtime": "modern",
+    "direct_answer_reasoning_effort": "none",
     "repo": "ggml-org/Inkling-2-Mini-GGUF", "revision": "e8a2cecf0e78914f07cc27b9be711a9b2c7561d9",
     "ram_mib": 24576, "context": 8192, "batch": 128, "ubatch": 64, "host_ops_cpu": true,
     "files": [

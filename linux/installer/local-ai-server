@@ -67,9 +67,14 @@ fi
 set -- --model "$data/$directory/$file" --alias "$alias" \
     --host "$bind" --port 17865 --api-key-file "$data/api-key" \
     --ctx-size "${LLAMA_ARG_CTX_SIZE:-$context}" \
-    --parallel 1 --jinja --no-ui --cache-ram 128 --sleep-idle-seconds 180
+    --parallel 1 --jinja --no-ui --sleep-idle-seconds 180
 if [ "$runtime" = modern ]; then
     set -- "$@" --load-mode mmap
+    template=/usr/local/libexec/local-ai-inkling-direct.jinja
+    if [ "$model_id" = inkling-2-mini ] && [ -r "$template" ] &&
+       [ -z "${LLAMA_ARG_CHAT_TEMPLATE_FILE:-}" ] && [ -z "${LLAMA_ARG_CHAT_TEMPLATE:-}" ]; then
+        set -- "$@" --chat-template-file "$template"
+    fi
     if [ "$lazy_tensors" = 1 ]; then
         # 由引擎按需讀取模型詞嵌入資料，同時保留顯示記憶體的自動配置。
         set -- "$@" --lazy-mode on
@@ -81,7 +86,7 @@ fi
 run_accelerated() {
     backend=$1 device=$2
     shift 2
-    profile_batch=$batch profile_ubatch=$ubatch
+    profile_batch=$batch profile_ubatch=$ubatch cache_ram=128
     # 依模型、後端、裝置與引擎回報的總容量選取已量測的組合。
     description=${device_line#*: }
     gpu=${description%% (*}
@@ -89,15 +94,28 @@ run_accelerated() {
     capacity=${capacity%% MiB*}
     case "$capacity" in ''|*[!0-9]*) capacity=0 ;; esac
     if [ "$runtime" = modern ]; then
-        while IFS='|' read -r model engine name minimum maximum b ub mtp kv long_context long_kv; do
+        while IFS='|' read -r model engine name minimum maximum b ub reuse_ub mtp kv long_context long_kv long_mtp; do
             [ "$model" = "$model_id" ] && [ "$engine" = "$backend" ] && [ "$name" = "$gpu" ] || continue
             [ "$capacity" -ge "$minimum" ] && { [ "$maximum" = 0 ] || [ "$capacity" -le "$maximum" ]; } || continue
             profile_batch=$b profile_ubatch=$ub
+            requested=${LLAMA_ARG_CTX_SIZE:-$context}
+            # 交替閱讀多份文件時讓引擎重用前綴。長視窗與記憶體吃緊時保留原上限。
+            if [ "$requested" -le "$context" ] 2>/dev/null &&
+               awk '/^MemAvailable:/ {ok=($2 >= 25165824)} END {exit !ok}' /proc/meminfo; then
+                cache_ram=1536
+                # 較小的微批次能保留更接近文件末端的檢查點，減少追問時的重算。
+                if [ "${LLAMA_ARG_CACHE_RAM:-$cache_ram}" -ge 1536 ] 2>/dev/null &&
+                   [ -z "${LLAMA_ARG_BATCH:-}" ] && [ -n "$reuse_ub" ]; then
+                    profile_ubatch=$reuse_ub
+                fi
+            fi
+            if [ -n "$long_mtp" ] && [ "$requested" -gt "$context" ] 2>/dev/null; then
+                mtp=$long_mtp
+            fi
             if [ "$mtp" != 0 ] && [ "${LLAMA_ARG_SPEC_TYPE:-draft-mtp}" = draft-mtp ]; then
                 set -- "$@" --spec-type draft-mtp --spec-draft-n-max "${LLAMA_ARG_SPEC_DRAFT_N_MAX:-$mtp}"
             fi
             # 依明確要求的視窗選用已量測的長上下文快取，保留短視窗的原始精度。
-            requested=${LLAMA_ARG_CTX_SIZE:-$context}
             if [ -n "$long_kv" ] && [ "$requested" -gt "$context" ] 2>/dev/null &&
                [ "$requested" -le "$long_context" ] && [ "${LLAMA_ARG_FLASH_ATTN:-on}" != off ]; then
                 kv=$long_kv
@@ -108,13 +126,14 @@ run_accelerated() {
             fi
             break
         done <<'PROFILES'
-inkling-2-mini|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|512|256|0|q8_0
-qwen4-35b-a3b|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|4096|2048|2|default
-inkling-2-mini|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|0|default
-qwen4-35b-a3b|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|2|default|526336|q8_0
+inkling-2-mini|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|512|256|128|0|q8_0
+qwen4-35b-a3b|cuda|NVIDIA GeForce RTX 4060 Ti|7168|8192|4096|2048|1280|2|default
+inkling-2-mini|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|512|0|default
+qwen4-35b-a3b|vulkan|AMD Radeon 8060S Graphics|48000|0|2048|1024|512|4|default|526336|q8_0|2
 PROFILES
     fi
     set -- "$@" --batch-size "${LLAMA_ARG_BATCH:-$profile_batch}" --ubatch-size "${LLAMA_ARG_UBATCH:-$profile_ubatch}"
+    set -- "$@" --cache-ram "${LLAMA_ARG_CACHE_RAM:-$cache_ram}"
     if [ "$bind" != 127.0.0.1 ]; then
         register_backend "$$" "$backend" "$device"
         exec "$@"
@@ -214,5 +233,5 @@ if [ "$render_available" = yes ] && [ "$vulkan_attempted" = no ] &&
     printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
 fi
 register_backend "$$" cpu none
-exec "$binary" "$@" --device none --n-gpu-layers 0 \
+exec "$binary" "$@" --device none --n-gpu-layers 0 --cache-ram "${LLAMA_ARG_CACHE_RAM:-128}" \
     --batch-size "${LLAMA_ARG_BATCH:-$batch}" --ubatch-size "${LLAMA_ARG_UBATCH:-$ubatch}"

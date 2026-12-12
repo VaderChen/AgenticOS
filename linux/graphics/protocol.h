@@ -21,6 +21,9 @@ enum {
   GFX_VIDEO_EFFECTS,
   GFX_WALLPAPER_UPLOAD,
   GFX_WALLPAPER_SHARE,
+  GFX_DMA_PANEL,
+  GFX_SCANOUT_BATCH,
+  GFX_SCANOUT_PATCHES,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536,
@@ -128,9 +131,10 @@ struct GraphicsReply {
   char device[256];
 };
 enum { GFX_SCANOUT_SLOTS = 2, GFX_SCANOUT_XRGB = 0x34325258u };
-struct GraphicsScanoutTile {
+enum { GFX_SCANOUT_DMA = 1u, GFX_SCANOUT_REUSE = 2u, GFX_SCANOUT_PATCH_BYTES = 1024*1024 };
+struct GraphicsScanoutRequest {
   struct GraphicsRequest request;
-  uint32_t slot, dma;
+  uint32_t slot, flags;
 };
 struct GraphicsScanout {
   uint64_t modifier;
@@ -144,10 +148,13 @@ struct GraphicsVideoEffect {
 };
 _Static_assert(sizeof(struct GraphicsVideoEffect) == 40, "Vulkan video effects ABI");
 #define GFX_VIDEO_EFFECT_TAG UINT32_C(0xfc000000)
-_Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsScanoutTile) == 112,
+_Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsScanoutRequest) == 112,
                "Vulkan DRM scanout ABI");
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_SCANOUT_PATCH_BYTE = 216, GFX_EXTENSION_SCANOUT_PATCH = 0x95,
+  GFX_SCANOUT_BATCH_BYTE = 218, GFX_EXTENSION_SCANOUT_BATCH = 0x9b,
+  GFX_DMA_PANEL_BYTE = 220, GFX_EXTENSION_DMA_PANEL = 0x94,
   GFX_WALLPAPER_SHARE_BYTE = 222, GFX_EXTENSION_WALLPAPER_SHARE = 0x53,
   GFX_WALLPAPER_UPLOAD_BYTE = 224, GFX_EXTENSION_WALLPAPER_UPLOAD = 0x75,
   GFX_VIDEO_EFFECTS_BYTE = 226, GFX_EXTENSION_VIDEO_EFFECTS = 0xd6,

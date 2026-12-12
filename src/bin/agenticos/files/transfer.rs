@@ -1,4 +1,7 @@
 //! Linux 檔案複製、移動與連結，供檔案視窗和命令列共用。
+#[path = "cross_move.rs"]
+mod cross_move;
+use cross_move::{MoveCopy, MoveEntry};
 use rustix::{
     fs::{
         CWD, Dir, FileType, Mode, OFlags, RenameFlags, SeekFrom, Stat, fstat, fstatfs,
@@ -235,23 +238,37 @@ fn copy_entry(
     target: &Path,
     ancestors: &mut Vec<FileId>,
     watch: &mut Watch<'_>,
-) -> io::Result<()> {
+    mut movement: Option<&mut MoveCopy>,
+) -> io::Result<Option<MoveEntry>> {
     emit(watch, Event::Checkpoint)?;
     let stat = fstat(source)?;
+    let mut children = Vec::new();
     match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => {
-            let mut input = File::open(fd_path(source))?;
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(stat.st_mode & 0o777)
-                .open(target)?;
-            copy_regular(&mut input, &mut output, &stat, watch)?;
-            super::tags::copy(source, target)?;
+            let linked = movement
+                .as_mut()
+                .map_or(Ok(false), |record| record.link(&stat, target))?;
+            if !linked {
+                let mut input = File::open(fd_path(source))?;
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(if movement.is_some() { 0o600 } else { stat.st_mode & 0o777 })
+                    .open(target)?;
+                copy_regular(&mut input, &mut output, &stat, watch)?;
+                if movement.is_some() {
+                    cross_move::finish_file(&input, &output, &stat)?;
+                } else {
+                    super::tags::copy(source, target)?;
+                }
+            }
         }
         FileType::Symlink => {
             let link = readlinkat(source, "", Vec::new())?;
             symlink(OsStr::from_bytes(link.as_bytes()), target)?;
+            if movement.is_some() {
+                cross_move::finish_symlink(target, &stat)?;
+            }
         }
         FileType::Directory => {
             let id = file_id(&stat);
@@ -261,33 +278,46 @@ fn copy_entry(
             DirBuilder::new()
                 .mode(0o700 | (stat.st_mode & 0o077))
                 .create(target)?;
-            super::tags::copy(source, target)?;
+            if movement.is_none() {
+                super::tags::copy(source, target)?;
+            }
             ancestors.push(id);
-            let listing = openat(
+            let mut listing = Dir::new(openat(
                 source,
                 ".",
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
-            )?;
-            for entry in Dir::new(listing)? {
+            )?)?;
+            for entry in listing.by_ref() {
                 let entry = entry?;
                 let name = entry.file_name();
                 if matches!(name.to_bytes(), b"." | b"..") {
                     continue;
                 }
-                let child = openat(source, name, ITEM_FLAGS, Mode::empty())?;
-                copy_entry(
+                let child = match &movement {
+                    Some(record) => record.open(source, name)?,
+                    None => openat(source, name, ITEM_FLAGS, Mode::empty())?,
+                };
+                let filename = OsStr::from_bytes(name.to_bytes());
+                let recorded = copy_entry(
                     &child,
-                    &target.join(OsStr::from_bytes(name.to_bytes())),
+                    &target.join(filename),
                     ancestors,
                     watch,
+                    movement.as_deref_mut(),
                 )?;
+                if let Some(recorded) = recorded {
+                    children.push((filename.to_owned(), recorded));
+                }
             }
             ancestors.pop();
+            if movement.is_some() {
+                cross_move::finish_metadata(listing.fd()?, &File::open(target)?, &stat)?;
+            }
         }
         _ => return Err(ErrorKind::Unsupported.into()),
     }
-    Ok(())
+    movement.map(|_| MoveEntry::record(source, &stat, children)).transpose()
 }
 
 fn stage_copy(
@@ -304,18 +334,38 @@ fn stage_copy(
         )?,
         _ => (),
     }
+    let (staged, staging_dir) = copy_stage(target)?;
+    let mut ancestors = vec![file_id(&fstat(&staging_dir)?)];
+    copy_entry(entry, &staged.path().join("item"), &mut ancestors, watch, None)?;
+    Ok((staged, staging_dir))
+}
+
+fn copy_stage(target: &OwnedFd) -> io::Result<(tempfile::TempDir, OwnedFd)> {
     // 暫存目錄與目的地在同一掛載點，複製完成後以更名一次公開。
     let staged = tempfile::Builder::new()
         .prefix(".agenticos-copy-")
         .tempdir_in(fd_path(target))?;
     let staging_dir = open_dir(staged.path())?;
-    let mut ancestors = vec![file_id(&fstat(&staging_dir)?)];
-    copy_entry(entry, &staged.path().join("item"), &mut ancestors, watch)?;
     Ok((staged, staging_dir))
 }
 
 pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Result<()> {
     transfer_observed(source, folder, is_move, false, &mut None)
+}
+
+pub(super) fn source_retained(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|source| source.is::<cross_move::PublishedMove>())
+}
+
+fn require_unused_name(target: &OwnedFd, name: &OsStr, keep_both: bool) -> io::Result<()> {
+    if keep_both {
+        return Ok(());
+    }
+    match openat(target, name, ITEM_FLAGS, Mode::empty()) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn transfer_observed(
@@ -329,25 +379,26 @@ pub(super) fn transfer_observed(
     let name = source.file_name().ok_or(ErrorKind::InvalidInput)?;
     let target = open_dir(folder)?;
     if is_move {
-        if keep_both {
+        let result = if keep_both {
             let (parent, name) = open_parent(source)?;
             if file_id(&fstat(&parent)?) == file_id(&fstat(&target)?) {
                 openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
                 return Ok(());
             }
-            return publish(&parent, name, &target, name, true, watch);
-        }
-        return publish(&CWD, source.as_os_str(), &target, name, keep_both, watch);
+            publish(&parent, name, &target, name, true, watch)
+        } else {
+            publish(&CWD, source.as_os_str(), &target, name, false, watch)
+        };
+        return match result {
+            Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+                cross_move::move_item(source, &target, keep_both, watch)
+            }
+            result => result,
+        };
     }
 
     let entry = openat(CWD, source, ITEM_FLAGS, Mode::empty())?;
-    if !keep_both {
-        match openat(&target, name, ITEM_FLAGS, Mode::empty()) {
-            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
-            Err(Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
-        }
-    }
+    require_unused_name(&target, name, keep_both)?;
     let (_staged, staging_dir) = stage_copy(&entry, &fstat(&entry)?, &target, watch)?;
     publish(&staging_dir, OsStr::new("item"), &target, name, keep_both, watch)
 }
@@ -486,7 +537,10 @@ pub(super) fn drop_into_folder(
     folder: &Path,
     watch: &mut Watch<'_>,
 ) -> io::Result<()> {
-    match transfer_observed(source, folder, true, false, watch) {
+    let name = source.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let target = open_dir(folder)?;
+    // 一般拖放跨掛載點時沿用複製。剪下貼上和「移動到資料夾」走明確的移動流程。
+    match publish(&CWD, source.as_os_str(), &target, name, false, watch) {
         Err(err) if err.kind() == ErrorKind::CrossesDevices => {
             transfer_observed(source, folder, false, false, watch)
         }

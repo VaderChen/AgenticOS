@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(super) const USAGE: &str = "用法  agenticos-monitor block-devices [all|裝置 [CURSOR]] [--json]";
+pub(super) const LAYOUT_USAGE: &str = "agenticos-monitor block-layout 裝置 [--json]";
 const SCAN_LIMIT: usize = 4096;
 const UI_LIMIT: usize = 128;
 const PAGE: usize = 4;
@@ -76,6 +77,11 @@ fn attribute(path: &Path, key: &str) -> Option<String> {
     let text = fs::read_to_string(path.join(key)).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn sector_bytes(path: &Path, key: &str) -> Option<u64> {
+    // 這兩個核心屬性以 512 位元組為單位，與裝置的邏輯磁區大小分開。
+    attribute(path, key)?.parse::<u64>().ok()?.checked_mul(512)
 }
 
 fn flag(path: &Path, key: &str) -> Option<bool> {
@@ -152,8 +158,6 @@ fn read_device(
         path
     };
     let sector = |key| attribute(disk, key).and_then(|value| value.parse().ok());
-    // sysfs 的長度及分割區起點使用 512 位元組單位，與實際邏輯磁區大小無關。
-    let bytes = |key| attribute(path, key)?.parse::<u64>().ok()?.checked_mul(512);
     let (backing_devices, backing_truncated) = backing_devices(path);
     let kind = if partition.is_some() {
         "partition"
@@ -171,8 +175,8 @@ fn read_device(
         kind,
         parent_disk: partition.and_then(|_| disk.file_name()?.to_str().map(str::to_owned)),
         partition_number: partition,
-        partition_start_bytes: partition.and_then(|_| bytes("start")),
-        capacity_bytes: bytes("size"),
+        partition_start_bytes: partition.and_then(|_| sector_bytes(path, "start")),
+        capacity_bytes: sector_bytes(path, "size"),
         model: attribute(disk, "device/model").or_else(|| attribute(disk, "device/name")),
         read_only: flag(path, "ro"),
         removable: flag(disk, "removable"),
@@ -328,6 +332,215 @@ fn ui_device(out: &mut impl Write, d: &Device) -> io::Result<()> {
     out.flush()
 }
 
+const PARTITION_LIMIT: usize = 512;
+
+#[derive(PartialEq, Eq, Serialize)]
+struct PartitionRange {
+    name: String,
+    major_minor: String,
+    number: u32,
+    start_bytes: u64,
+    length_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct ByteRange {
+    start_bytes: u64,
+    length_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct Layout {
+    disk: String,
+    major_minor: String,
+    capacity_bytes: u64,
+    overlapping_partitions: bool,
+    partitions: Vec<PartitionRange>,
+    outside_partition_ranges: Vec<ByteRange>,
+}
+
+fn partition_ranges(sys: &Path, disk: &Path, capacity: u64) -> Result<Vec<PartitionRange>> {
+    let mut partitions = Vec::new();
+    for (index, entry) in fs::read_dir(disk)?.enumerate() {
+        ensure!(index < SCAN_LIMIT, "磁碟裝置項目過多，無法核對完整配置");
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let number = match fs::read_to_string(path.join("partition")) {
+            Ok(number) => number.trim().parse::<u32>().context("分割區編號無效")?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            number > 0 && partitions.len() < PARTITION_LIMIT,
+            "分割區編號或數量超出限制"
+        );
+        let device = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("分割區名稱無效"))?;
+        ensure!(
+            name(&device) && fs::canonicalize(sys.join("class/block").join(&device))? == path,
+            "分割區裝置已變更"
+        );
+        let major_minor = attribute(&path, "dev")
+            .filter(|value| device_number(value))
+            .context("無法讀取分割區的主次編號")?;
+        let start_bytes = sector_bytes(&path, "start").context("無法讀取分割區起點")?;
+        let length_bytes = sector_bytes(&path, "size").context("無法讀取分割區容量")?;
+        ensure!(
+            length_bytes > 0 && start_bytes <= capacity && length_bytes <= capacity - start_bytes,
+            "分割區範圍超出磁碟容量"
+        );
+        partitions.push(PartitionRange {
+            name: device,
+            major_minor,
+            number,
+            start_bytes,
+            length_bytes,
+        });
+    }
+    partitions.sort_by_key(|row| (row.start_bytes, row.number));
+    Ok(partitions)
+}
+
+fn block_layout(sys: &Path, selector: &str) -> Result<Layout> {
+    let reference = if device_number(selector) {
+        sys.join("dev/block").join(selector)
+    } else {
+        ensure!(name(selector), "裝置名稱無效");
+        sys.join("class/block").join(selector)
+    };
+    let selected = fs::canonicalize(&reference).context("找不到磁碟裝置")?;
+    ensure!(selected.starts_with(sys.join("devices")), "裝置路徑無效");
+    let disk = if selected.join("partition").is_file() {
+        selected.parent().context("找不到上層磁碟")?
+    } else {
+        selected.as_path()
+    };
+    let disk_name = disk
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|part| name(part))
+        .context("磁碟名稱無效")?;
+    let major_minor = attribute(disk, "dev")
+        .filter(|value| device_number(value))
+        .context("無法讀取磁碟的主次編號")?;
+    let sequence = attribute(disk, "diskseq");
+    let capacity = sector_bytes(disk, "size").context("無法讀取磁碟容量")?;
+    let partitions = partition_ranges(sys, disk, capacity)?;
+    // 重讀配置與裝置識別，分割表或裝置在讀取途中變動時捨棄結果。
+    ensure!(
+        partitions == partition_ranges(sys, disk, capacity)?
+            && fs::canonicalize(reference)? == selected
+            && fs::canonicalize(sys.join("class/block").join(disk_name))? == disk
+            && attribute(disk, "dev").as_deref() == Some(major_minor.as_str())
+            && attribute(disk, "diskseq") == sequence
+            && sector_bytes(disk, "size") == Some(capacity),
+        "磁碟配置已變更，請重新查詢"
+    );
+
+    let mut outside_partition_ranges = Vec::new();
+    let mut end = 0;
+    let mut overlapping_partitions = false;
+    for partition in &partitions {
+        let start = partition.start_bytes;
+        if start > end {
+            outside_partition_ranges.push(ByteRange {
+                start_bytes: end,
+                length_bytes: start - end,
+            });
+        }
+        overlapping_partitions |= start < end;
+        end = end.max(start + partition.length_bytes);
+    }
+    if end < capacity {
+        outside_partition_ranges.push(ByteRange {
+            start_bytes: end,
+            length_bytes: capacity - end,
+        });
+    }
+    Ok(Layout {
+        disk: disk_name.into(),
+        major_minor,
+        capacity_bytes: capacity,
+        overlapping_partitions,
+        partitions,
+        outside_partition_ranges,
+    })
+}
+
+pub(super) fn print_layout(args: &[String]) -> Result<()> {
+    if args == ["--help"] {
+        println!("{LAYOUT_USAGE}");
+        return Ok(());
+    }
+    let (selector, output) = match args {
+        [device] => (device, ""),
+        [device, output] if matches!(output.as_str(), "--json" | "--ui-events") => {
+            (device, output.as_str())
+        }
+        _ => bail!("{LAYOUT_USAGE}"),
+    };
+    let layout = block_layout(Path::new("/sys"), selector)?;
+    let mut out = io::stdout().lock();
+    match output {
+        "--json" => {
+            serde_json::to_writer(&mut out, &layout)?;
+            writeln!(out)?;
+        }
+        "--ui-events" => {
+            writeln!(
+                out,
+                "BEGIN\tblock-layout\nM\tlayout\t{}\t{}\t{}\t{}",
+                layout.disk,
+                layout.capacity_bytes,
+                layout.major_minor,
+                u8::from(layout.overlapping_partitions)
+            )?;
+            for part in layout.partitions {
+                writeln!(
+                    out,
+                    "M\tpartition_range\t{}\t{}\t{}\t{}",
+                    part.name, part.start_bytes, part.length_bytes, part.major_minor
+                )?;
+            }
+            writeln!(out, "END")?;
+        }
+        _ => {
+            writeln!(
+                out,
+                "{} ({}) · {} B",
+                layout.disk, layout.major_minor, layout.capacity_bytes
+            )?;
+            writeln!(out, "分割區\t主:次編號\t起點（B）\t長度（B）")?;
+            for part in layout.partitions {
+                writeln!(
+                    out,
+                    "{}\t{}\t{}\t{}",
+                    part.name, part.major_minor, part.start_bytes, part.length_bytes
+                )?;
+            }
+            if layout.overlapping_partitions {
+                writeln!(out, "部分分割區的範圍重疊。")?;
+            }
+            if !layout.outside_partition_ranges.is_empty() {
+                writeln!(
+                    out,
+                    "分割區外範圍（可能包含保留磁區）\t起點（B）\t長度（B）"
+                )?;
+                for range in layout.outside_partition_ranges {
+                    writeln!(out, "\t{}\t{}", range.start_bytes, range.length_bytes)?;
+                }
+            }
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
     let mode = args.last().map(String::as_str);
     let json = mode == Some("--json");
@@ -413,6 +626,65 @@ pub(super) fn print(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn block_layout_maps_offsets_and_merges_overlaps_before_finding_gaps() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let sys = root.path().join("sys");
+        let disk = sys.join("devices/pci/block/vda");
+        let class = sys.join("class/block");
+        fs::create_dir_all(&class)?;
+        fs::create_dir_all(sys.join("dev/block"))?;
+        fs::create_dir_all(disk.join("queue"))?;
+        symlink(&disk, class.join("vda"))?;
+        fs::write(disk.join("dev"), "252:0")?;
+        fs::write(disk.join("diskseq"), "3")?;
+        fs::write(disk.join("size"), "32768")?;
+        fs::write(disk.join("queue/logical_block_size"), "4096")?;
+        for (name, number, start, size) in [
+            ("vda2", 2, 2048, 4096),
+            ("vda5", 5, 4096, 512),
+            ("vda1", 1, 16384, 8192),
+        ] {
+            let partition = disk.join(name);
+            let devno = format!("252:{number}");
+            fs::create_dir(&partition)?;
+            symlink(&partition, class.join(name))?;
+            symlink(&partition, sys.join("dev/block").join(&devno))?;
+            fs::write(partition.join("partition"), number.to_string())?;
+            fs::write(partition.join("dev"), devno)?;
+            fs::write(partition.join("start"), start.to_string())?;
+            fs::write(partition.join("size"), size.to_string())?;
+        }
+        let layout = block_layout(&sys, "252:5")?;
+        assert_eq!(layout.disk, "vda");
+        assert_eq!(layout.capacity_bytes, 16_777_216);
+        assert!(layout.overlapping_partitions);
+        assert_eq!(
+            layout
+                .partitions
+                .iter()
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>(),
+            ["vda2", "vda5", "vda1"]
+        );
+        assert_eq!(
+            layout
+                .outside_partition_ranges
+                .iter()
+                .map(|gap| (gap.start_bytes, gap.length_bytes))
+                .collect::<Vec<_>>(),
+            [
+                (0, 1_048_576),
+                (3_145_728, 5_242_880),
+                (12_582_912, 4_194_304)
+            ]
+        );
+        fs::write(disk.join("vda1/size"), "999999")?;
+        assert!(block_layout(&sys, "vda").is_err());
+        assert!(block_layout(&sys, "../vda").is_err());
+        Ok(())
+    }
 
     #[test]
     fn block_device_inventory_keeps_partition_links_and_direct_mounts() -> Result<()> {

@@ -15,10 +15,17 @@ static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static unsigned game_requests;
 static unsigned document_requests, document_launches, native_documents;
+static unsigned spreadsheet_requests, spreadsheet_launches, office_requests, office_launches, slide_launches;
+static unsigned office_home_launches, office_presets;
+static FilePickerChoice office_choice;
+static void *office_choice_context;
 static unsigned image_requests, mail_requests, image_launches, native_images, mail_launches;
+static unsigned mailbox_launches;
 static unsigned mailed_serial;
 static bool locked_screen;
 static char opened_document[PATH_MAX];
+static char opened_spreadsheet[PATH_MAX];
+static char opened_office[PATH_MAX];
 static char opened_image[PATH_MAX];
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
@@ -33,11 +40,19 @@ void wallpaper_video_yield_dma(bool webview) { (void)webview; }
 void app_document_poll(void) {}
 void app_document_reset(void) {}
 bool app_document_busy(void) { return false; }
+bool file_picker_belongs_to(enum WinId owner) { assert(owner == WIN_CONTENT); return office_choice != NULL; }
+void file_picker_open(enum WinId owner,const char *directory,const char *extensions,FilePickerChoice choice,void *context) {
+  assert(owner == WIN_CONTENT && !strcmp(directory,".") && !strcmp(extensions,"docx,xlsx,pptx"));
+  assert(!office_choice && choice);
+  office_choice = choice;
+  office_choice_context = context;
+}
 void app_document_daily_request(unsigned id,const char *request,bool weather) {
   (void)id; (void)request; (void)weather;
   assert(false);
 }
 bool linux_host_fullscreen_supported(void) { return false; }
+bool window_resizing(enum WinId id) { (void)id; return false; }
 bool screen_guard_active(void) { return locked_screen; }
 bool power_waiting(void) { return false; }
 void app_document_request(unsigned id,const char *request) {
@@ -54,6 +69,31 @@ void app_document_mail_request(unsigned id,const char *request) {
   assert(id == 7 && !strcmp(request,"mail-lock"));
   ++mail_requests;
   webview_editor_reply(id,"{\"ok\":true}");
+}
+void app_document_spatial_request(unsigned id,const char *request) {
+  (void)id; (void)request;
+  assert(false);
+}
+void app_document_spreadsheet_request(unsigned id,const char *request) {
+  assert(id == 7 && !strcmp(request,"sheet-page\n{}"));
+  ++spreadsheet_requests;
+  webview_editor_reply(id,"{}");
+}
+void app_document_spreadsheet_open_path(unsigned id,const char *path) {
+  assert(id == 7);
+  snprintf(opened_spreadsheet,sizeof opened_spreadsheet,"%s",path);
+  webview_editor_reply(id,"{}");
+}
+void app_document_office_request(unsigned id,const char *request) {
+  assert(id == 7);
+  if (!strcmp(request,"new-pptx")) ++office_presets;
+  else { assert(!strcmp(request,"page\n{\"part\":2}")); ++office_requests; }
+  webview_editor_reply(id,"{}");
+}
+void app_document_office_open_path(unsigned id,const char *path) {
+  assert(id == 7);
+  snprintf(opened_office,sizeof opened_office,"%s",path);
+  webview_editor_reply(id,"{}");
 }
 void app_document_open_path(unsigned id,const char *path,bool image) {
   assert(id == 7);
@@ -77,7 +117,12 @@ void files_open_image(const char *path) {
 void send_frame(char kind, const char *text) {
   if (kind == APP_DOCUMENT_FRAME) {
     if (!strcmp(text,"paint-open")) ++image_launches;
+    else if (!strcmp(text,"spreadsheet-open")) ++spreadsheet_launches;
+    else if (!strcmp(text,"office-open")) ++office_launches;
+    else if (!strcmp(text,"slides-open")) ++slide_launches;
+    else if (!strcmp(text,"office-home")) ++office_home_launches;
     else if (!strcmp(text,"mail-settings")) ++mail_launches;
+    else if (!strcmp(text,"mail-open")) ++mailbox_launches;
     else if (!strncmp(text,"mailto\t",7)) {
       int consumed = 0;
       assert(sscanf(text+7,"%u\t%n",&mailed_serial,&consumed)==1 && consumed>0);
@@ -95,6 +140,7 @@ void send_frame(char kind, const char *text) {
 unsigned desktop_locale(void) { return 0; }
 enum WinId window_focus(void) { return focused; }
 void window_open(enum WinId id) { assert(id == WIN_CONTENT); }
+void window_open_content(const char *id) { (void)id; window_open(WIN_CONTENT); }
 const struct Window *window_get(enum WinId id) { assert(id == WIN_CONTENT); return &content; }
 bool window_content_visible(enum WinId id) { assert(id == WIN_CONTENT); return visible; }
 void window_close(enum WinId id) { assert(id == WIN_CONTENT); closed++; app_view_close(); }
@@ -325,6 +371,74 @@ static void check_image_editor(void) {
   close(peer);
 }
 
+static void check_spreadsheet_editor(void) {
+  assert(app_view_open_spreadsheet("/first.xlsx") && spreadsheet_launches == 1);
+  app_view_message('o',"Spreadsheet");
+  app_view_message(APP_DOCUMENT_FRAME,"spreadsheet");
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  struct WebPacket editor = {WEB_EDITOR_REQUEST,7,0,8};
+  deliver(peer,&editor,sizeof editor);
+  deliver(peer,"selected",8);
+  assert(!strcmp(opened_spreadsheet,"/first.xlsx"));
+  expect(peer,WEB_EDITOR_REPLY);
+  const char page[] = "sheet-page\n{}";
+  editor.bytes = sizeof page-1;
+  deliver(peer,&editor,sizeof editor);
+  deliver(peer,page,editor.bytes);
+  assert(spreadsheet_requests == 1 && expect(peer,WEB_EDITOR_REPLY).x == 7);
+  assert(app_view_key(KEY_F2,true,false));
+  assert(expect(peer,WEB_KEY_DOWN).y == 0xffbf);
+  assert(app_view_key(KEY_F2,false,false));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_G,true,true));
+  struct WebPacket go_to = expect(peer,WEB_KEY_DOWN);
+  assert(go_to.y == 'g' && (go_to.x & WEB_KEY_CONTROL));
+  assert(app_view_key(KEY_G,false,true));
+  expect(peer,WEB_KEY_UP);
+  const unsigned moves[][2] = {{KEY_LEFT,0xff51},{KEY_UP,0xff52},{KEY_RIGHT,0xff53},
+                               {KEY_DOWN,0xff54},{KEY_HOME,0xff50},{KEY_END,0xff57}};
+  for (unsigned i=0; i<sizeof moves/sizeof *moves; ++i) {
+    assert(app_view_key(KEY_LEFT_SHIFT,true,true));
+    assert(app_view_key(moves[i][0],true,true));
+    struct WebPacket move = expect(peer,WEB_KEY_DOWN);
+    assert(move.y == moves[i][1] && (move.x & WEB_KEY_CONTROL) && (move.x & WEB_KEY_SHIFT));
+    assert(app_view_key(moves[i][0],false,true) && app_view_key(KEY_LEFT_SHIFT,false,true));
+    expect(peer,WEB_KEY_UP);
+  }
+  assert(app_view_key(KEY_SPACE,true,true));
+  struct WebPacket column_key = expect(peer,WEB_KEY_DOWN);
+  assert(column_key.y == ' ' && (column_key.x & WEB_KEY_CONTROL));
+  assert(app_view_key(KEY_SPACE,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,false) && app_view_key(KEY_SPACE,true,false));
+  struct WebPacket row_key = expect(peer,WEB_KEY_DOWN);
+  assert(row_key.y == ' ' && (row_key.x & WEB_KEY_SHIFT));
+  assert(app_view_key(KEY_SPACE,false,false) && app_view_key(KEY_LEFT_SHIFT,false,false));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_F3,true,false));
+  struct WebPacket insert_name = expect(peer,WEB_KEY_DOWN);
+  assert(insert_name.y == 0xffc0 && !(insert_name.x & WEB_KEY_CONTROL));
+  assert(app_view_key(KEY_F3,false,false));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_F3,true,true));
+  struct WebPacket manage_names = expect(peer,WEB_KEY_DOWN);
+  assert(manage_names.y == 0xffc0 && (manage_names.x & WEB_KEY_CONTROL));
+  assert(app_view_key(KEY_F3,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_F5,true,false));
+  assert(expect(peer,WEB_KEY_DOWN).y == 0xffc2);
+  assert(app_view_key(KEY_F5,false,false));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,false) && app_view_key(KEY_F11,true,false));
+  struct WebPacket add_sheet = expect(peer,WEB_KEY_DOWN);
+  assert(add_sheet.y == 0xffc8 && (add_sheet.x & WEB_KEY_SHIFT));
+  assert(app_view_key(KEY_F11,false,false) && app_view_key(KEY_LEFT_SHIFT,false,false));
+  expect(peer,WEB_KEY_UP);
+  app_view_close();
+  close(peer);
+}
+
 static void check_app_permissions(void) {
   struct { const char *role, *request; } pages[] = {
     {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
@@ -343,7 +457,122 @@ static void check_app_permissions(void) {
   }
 }
 
+static void check_office_editor(void) {
+  assert(app_view_open_office("/first.pptx") && slide_launches == 1);
+  app_view_message('o',"Office Documents");
+  app_view_message(APP_DOCUMENT_FRAME,"slides");
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  struct WebPacket packet = {WEB_EDITOR_REQUEST,7,0,8};
+  deliver(peer,&packet,sizeof packet);
+  deliver(peer,"selected",8);
+  assert(!strcmp(opened_office,"/first.pptx"));
+  expect(peer,WEB_EDITOR_REPLY);
+  const struct { unsigned code, letter; } formats[] = {{KEY_B,'b'}, {KEY_I,'i'}, {KEY_U,'u'}, {KEY_5,'5'}, {KEY_EQUAL,'='}, {KEY_D,'d'}, {KEY_R,'r'}, {KEY_L,'l'}, {KEY_E,'e'}, {KEY_J,'j'}};
+  for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+    assert(app_view_key(formats[i].code,true,true));
+    struct WebPacket key = expect(peer,WEB_KEY_DOWN);
+    assert(key.x == ((formats[i].code+8)|WEB_KEY_CONTROL) && key.y == formats[i].letter);
+    assert(app_view_key(formats[i].code,false,true));
+    expect(peer,WEB_KEY_UP);
+  }
+  const char page[] = "page\n{\"part\":2}";
+  packet.bytes = sizeof page-1;
+  deliver(peer,&packet,sizeof packet);
+  deliver(peer,page,packet.bytes);
+  assert(office_requests == 1 && expect(peer,WEB_EDITOR_REPLY).x == 7);
+  assert(app_view_key(KEY_Z,true,true));
+  struct WebPacket shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_Z+8)|WEB_KEY_CONTROL) && shortcut.y == 'z');
+  assert(app_view_key(KEY_Z,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,true) && app_view_key(KEY_EQUAL,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_EQUAL+8)|WEB_KEY_CONTROL|WEB_KEY_SHIFT) && shortcut.y == '+');
+  assert(app_view_key(KEY_EQUAL,false,true) && app_view_key(KEY_LEFT_SHIFT,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,true) && app_view_key(KEY_PASTE,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_PASTE+8)|WEB_KEY_CONTROL|WEB_KEY_SHIFT) && shortcut.y == 'V');
+  assert(app_view_key(KEY_PASTE,false,true) && app_view_key(KEY_LEFT_SHIFT,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,true) && app_view_key(KEY_Z,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_Z+8)|WEB_KEY_CONTROL|WEB_KEY_SHIFT) && shortcut.y == 'Z');
+  assert(app_view_key(KEY_Z,false,true) && app_view_key(KEY_LEFT_SHIFT,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_Y,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_Y+8)|WEB_KEY_CONTROL) && shortcut.y == 'y');
+  assert(app_view_key(KEY_Y,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_F,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_F+8)|WEB_KEY_CONTROL) && shortcut.y == 'f');
+  assert(app_view_key(KEY_F,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_H,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_H+8)|WEB_KEY_CONTROL) && shortcut.y == 'h');
+  assert(app_view_key(KEY_H,false,true));
+  expect(peer,WEB_KEY_UP);
+  assert(app_view_key(KEY_M,true,true));
+  shortcut = expect(peer,WEB_KEY_DOWN);
+  assert(shortcut.x == ((KEY_M+8)|WEB_KEY_CONTROL) && shortcut.y == 'm');
+  assert(app_view_key(KEY_M,false,true));
+  expect(peer,WEB_KEY_UP);
+  app_view_close();
+  close(peer);
+}
+
+static void office_web_request(int peer,const char *request) {
+  const struct WebPacket packet = {WEB_EDITOR_REQUEST,7,0,strlen(request)};
+  deliver(peer,&packet,sizeof packet);
+  deliver(peer,request,packet.bytes);
+}
+static void check_office_suite(void) {
+  app_view_message('o',"Agentic Office");
+  app_view_message(APP_DOCUMENT_FRAME,"office-suite");
+  int peer = open_app(WEB_EDITOR_SUPPORT);
+  office_web_request(peer,"page\n{}");
+  assert(expect(peer,WEB_EDITOR_REPLY).bytes == strlen("E\tinvalid"));
+  office_web_request(peer,"open");
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(office_choice);
+  FilePickerChoice picked = office_choice;
+  office_choice = NULL;
+  picked("/suite.XLSX",office_choice_context);
+  assert(spreadsheet_launches == 2 && document_open.editor == APP_EDITOR_SPREADSHEET);
+  app_view_close();
+  close(peer);
+
+  app_view_message('o',"Agentic Office");
+  app_view_message(APP_DOCUMENT_FRAME,"office-suite");
+  peer = open_app(WEB_EDITOR_SUPPORT);
+  office_web_request(peer,"new-pptx");
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(slide_launches == 2 && document_open.editor == APP_EDITOR_SLIDES);
+  close_content();
+  close(peer);
+  app_view_message('o',"Office Documents");
+  app_view_message(APP_DOCUMENT_FRAME,"slides");
+  peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  office_web_request(peer,"selected");
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(office_presets == 1);
+  office_web_request(peer,"office-home");
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(office_home_launches == 1);
+  app_view_close();
+  close(peer);
+}
+
 static void check_mail_settings(void) {
+  locked_screen = true;
+  assert(!app_view_open_mail() && !mailbox_launches);
+  locked_screen = false;
+  assert(app_view_open_mail() && mailbox_launches == 1);
   app_view_open_mail_settings();
   assert(mail_launches == 1);
   app_view_message('o',"Mail");
@@ -371,6 +600,7 @@ static void check_mail_settings(void) {
   app_view_message('o',"Mail");
   app_view_message(APP_DOCUMENT_FRAME,"mail");
   peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  assert(app_view_open_mail() && mailbox_launches == 1);
   expect_quiet(peer);
   app_view_close();
   close(peer);
@@ -549,10 +779,10 @@ static void check_stalled_guest(void) {
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
   assert(!setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small));
   channel = pair[0];
-  char markup[WEB_MAX_DOCUMENT + 1], code[WEB_MAX_DOCUMENT + 1];
+  char markup[WEB_MAX_DOCUMENT + 1], code[WEB_MAX_SCRIPT + 1];
   memset(markup, 'm', WEB_MAX_DOCUMENT);
-  memset(code, 's', WEB_MAX_DOCUMENT);
-  markup[WEB_MAX_DOCUMENT] = code[WEB_MAX_DOCUMENT] = 0;
+  memset(code, 's', WEB_MAX_SCRIPT);
+  markup[WEB_MAX_DOCUMENT] = code[WEB_MAX_SCRIPT] = 0;
   assert(webview_open(markup, code, "zh-TW", 4, 4));
   assert(webview_events() == POLLIN);
   const struct WebPacket hello = {WEB_READY, WEB_DIRECT_LOAD | WEB_RLE_SUPPORT, 0, 0};
@@ -572,10 +802,10 @@ static void check_stalled_guest(void) {
   const uint32_t *pixels = webview_pixels(&w, &h);
   assert(pixels && w == 8 && h == 4 && pixels[31] == run[1]);
 
-  uint8_t expected[2 * WEB_MAX_DOCUMENT + 256], actual[sizeof expected];
+  uint8_t expected[WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 256], actual[sizeof expected];
   uint8_t *end = append_packet(expected, (struct WebPacket){WEB_FEATURES, hello.x, 0, 0}, NULL);
   end = append_packet(end, (struct WebPacket){WEB_LANG, 0, 0, 5}, "zh-TW");
-  end = append_packet(end, (struct WebPacket){WEB_SCRIPT, 0, 0, WEB_MAX_DOCUMENT}, code);
+  end = append_packet(end, (struct WebPacket){WEB_SCRIPT, 0, 0, WEB_MAX_SCRIPT}, code);
   end = append_packet(end, (struct WebPacket){WEB_LOAD, 4, 4, WEB_MAX_DOCUMENT}, markup);
   end = append_packet(end, (struct WebPacket){WEB_RESIZE, 8, 4, 0}, NULL);
   end = append_packet(end, (struct WebPacket){WEB_TAP, 7, 1, 0}, NULL);
@@ -740,6 +970,9 @@ int main(void) {
   check_layer_refresh();
   check_editor();
   check_image_editor();
+  check_spreadsheet_editor();
+  check_office_editor();
+  check_office_suite();
   check_app_permissions();
   check_mail_settings();
   check_mailto();

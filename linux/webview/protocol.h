@@ -33,7 +33,7 @@ enum {
   WEB_FRAME_FD,
   WEB_DMA_MODE,
   WEB_EDITOR_FILE_LIMIT = 512 * 1024,
-  WEB_EDITOR_REPLY_LIMIT = 4 * 1024 * 1024,
+  WEB_EDITOR_REPLY_LIMIT = 4 * 1030 * 1024,
   WEB_GAME_LIMIT = 512,
   WEB_GAME_MAX_INDEX = 19 * 19 - 1,
   WEB_RLE_FLAG = 256,
@@ -60,9 +60,15 @@ enum {
   WEB_RAW_DELTA_MAX = 128 * 1024,
   WEB_RAW_MAX_SPANS = 128,
   WEB_MAX_EDGE = 2048,
-  WEB_MAX_DOCUMENT = 12000,
+  WEB_MAX_DOCUMENT = 16000,
+  WEB_MAX_SCRIPT = 40 * 1024,
   WEB_MAX_PIXELS = 1024 * 768
 };
+static inline unsigned web_command_limit(uint32_t kind) {
+  if (kind == WEB_SCRIPT) return WEB_MAX_SCRIPT;
+  if (kind == WEB_EDITOR_REPLY) return WEB_EDITOR_REPLY_LIMIT;
+  return WEB_MAX_DOCUMENT;
+}
 struct WebPacket {
   uint32_t type, x, y, bytes;
 };

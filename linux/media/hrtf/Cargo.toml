@@ -1,0 +1,12 @@
+[package]
+name = "agenticos-media-hrtf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+agenticos-spatial-dsp = { path = "../../../spatial-dsp" }

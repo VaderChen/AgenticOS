@@ -844,10 +844,47 @@ static void verify_live_block_devices(void) {
     if (!strcmp(layout.records[i].key,"block_mount_count") && !strcmp(layout.records[i].value,"0"))
       found = true;
   assert(found);
+  struct ControlRect map = block_layout_button(885);
+  monitor_tap(map.x+8,map.y+8,900,600);
+  assert(page==BLOCK_LAYOUT && !strcmp(block_layout.device,"vda2"));
+  for (int i=0; i<300 && querying; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(!querying && !*error && block_layout_count()==2 && block_layout_capacity()==67108864);
+  assert(health_query.cursor==1 && !strcmp(rows[0].label,"vda"));
+  assert(strstr(monitor_copy_text(),"vda2") && strstr(monitor_copy_text(),"10485760 B") &&
+         strstr(monitor_copy_text(),"16777216 B"));
+  struct ControlRect track = block_layout_track(885);
+  struct ControlRect first = block_layout_span(track,67108864,1048576,8388608);
+  monitor_tap(first.x+first.w/2,first.y+4,900,600);
+  assert(health_query.cursor==0 && strstr(monitor_copy_text(),"vda1"));
+  assert(monitor_key(KEY_END,true,false,900,600) && health_query.cursor==1);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && page==BLOCK_DEVICES && *io_detail);
   assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*io_detail);
   assert(monitor_key(KEY_ESCAPE,true,false,900,600) && page == DISKS);
   monitor_close();
-  puts("磁碟裝置入口、未掛載分割區詳情與返回磁碟狀態通過。");
+  puts("磁碟裝置入口、未掛載分割區詳情、配置圖比例、滑鼠與鍵盤選取、精確位元組及返回通過。");
+}
+
+static void verify_block_layout_stream(void) {
+  page = BLOCK_LAYOUT;
+  count = 0;
+  deliver("BEGIN\tblock-layout");
+  deliver("M\tlayout\tnvme0n1\t4096\t259:0\t0");
+  deliver("M\tpartition_range\tnvme0n1p1\t3072\t2048\t259:1");
+  deliver("END");
+  assert(!querying && *error && !block_layout_copy());
+  deliver("BEGIN\tblock-layout");
+  deliver("M\tlayout\tnvme0n1\t9007199254740992\t259:0\t0");
+  deliver("M\tpartition_range\tnvme0n1p1\t4503599627370496\t2251799813685248\t259:1");
+  deliver("END");
+  assert(!querying && !*error && block_layout_count()==1);
+  struct ControlRect range = block_layout_span((struct ControlRect){8,8,700,26},block_layout_capacity(),
+                                               UINT64_C(4503599627370496),UINT64_C(2251799813685248));
+  assert(range.x==358 && range.w==175);
+  monitor_close();
 }
 
 static void verify_kernel_logs(void) {
@@ -1639,6 +1676,7 @@ int main(void) {
   if (service_log_id) verify_live_service_log(service_log_id);
   verify_log_export();
   verify_storage_health();
+  verify_block_layout_stream();
   verify_battery_health();
   verify_thermal_page();
   verify_memory_metrics();

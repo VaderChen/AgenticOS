@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D 空間音訊與 HRTF 測試</title>
+<script id="layout" type="application/json">
+{
+  "directions":[["fl","FL","左前",-30],["fr","FR","右前",30],["fc","C","中置",0],["lfe","LFE","重低音",null],
+    ["bl","BL","左後",-150],["br","BR","右後",150],["sl","SL","左側",-90],["sr","SR","右側",90]],
+  "colors":{"grid":[0.77,0.88,0.93],"head":[0.69,0.76,0.81],"trim":[0.27,0.38,0.46],
+    "shell":[0.77,0.72,0.60],"cone":[0.30,0.43,0.50],"ring":[0.89,0.83,0.67]},
+  "views":{"orbit":[0.18,0.33,4.05],"top":[0,1.545,4.55],"front":[0,0.06,4.05],"listener":[3.14159265359,0.11,3.45]},
+  "arrowKeys":{"ArrowLeft":[-10,0],"ArrowRight":[10,0],"ArrowUp":[0,-10],"ArrowDown":[0,10]},
+  "zoomKeys":{"+":0.89,"=":0.89,"-":1.12},
+  "listener":{"head":[
+      [[0,-0.57,0],[0.66,0.22,0.32],"head",10],
+      [[0,-0.25,0.015],[0.19,0.31,0.17],"head",10],
+      [[0,0.17,0.024],[0.27,0.36,0.25],"head"],
+      [[0,0.107,0.256],[0.049,0.073,0.078],"head",9,12]
+    ],"earcups":[
+      [[0.292,0.17,-0.04],[0.053,0.130,0.089],"trim",10,16],
+      [[0.327,0.17,-0.04],[0.048,0.113,0.084],"head",10,16]
+    ]},
+  "speakers":{
+    "faces":[[[0,1,3,2],0.76],[[4,6,7,5],1],[[0,4,5,1],0.63],
+      [[2,3,7,6],1.07],[[0,2,6,4],0.83],[[1,5,7,3],0.73]],
+    "edges":[[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],[6,7]],
+    "main":{"half":[0.115,0.18,0.105],"drivers":[[0.083,0.035,0.036],[-0.043,0.080,0.081]]},
+    "lfe":{"half":[0.19,0.14,0.14],"drivers":[[0,0.09,0.092]]}
+  },
+  "responseAxis":{"levels":[18,0,-20,-40],"frequencies":[[0,"20"],[31.8,"200"],[63.4,"2k"],[95,"20k"]],
+    "ears":{"left":"#2872ad","right":"#bf6654"}},
+  "statusText":{
+    "off":"請先在音訊裝置開啟系統 HRTF 7.1","unsupported":"系統 HRTF 7.1 需要 AgenticOS Linux",
+    "playing":"播放中","done":"測試完成","stopped":"已停止","stopError":"無法停止測試音",
+    "playError":"無法播放測試音","measureError":"無法讀取量測","waiting":"等待音訊後端"
+  }
+}
+</script>
+<script id="vertex-shader" type="text/x-glsl">
+attribute vec3 position,color;
+uniform vec3 eye,right,up,forward;
+uniform vec2 scale;
+uniform float highlight;
+varying vec3 tint;
+void main(){
+  vec3 v=position-eye;
+  float d=dot(v,forward);
+  gl_Position=vec4(dot(v,right)*scale.x,dot(v,up)*scale.y,d-1.0,d);
+  tint=mix(color,vec3(.55,.91,1.),highlight);
+}
+</script>
+<script id="fragment-shader" type="text/x-glsl">
+precision mediump float;
+varying vec3 tint;
+void main(){gl_FragColor=vec4(tint,1.0);}
+</script>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:13px/1.45 system-ui,sans-serif;color:var(--aos-text,#1d2d38);background:var(--aos-canvas,#eef3f6);--panel:var(--aos-surface,#f7fafb);--line:var(--aos-border,#cfdce3);--dim:var(--aos-secondary,#516673);--accent:var(--aos-accent,#235f9a);--tone:var(--aos-selection,#deedf7)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:15px}h2{font-size:13px;margin-bottom:10px}
+header{background:var(--aos-title-surface,#eff4f8);border-bottom:1px solid var(--line);padding:10px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+main{display:grid;grid-template-columns:minmax(167px,22%) minmax(0,1fr) minmax(175px,22%);gap:10px;padding:10px;max-width:1800px;margin:auto}
+aside{min-width:0;display:grid;align-content:start;gap:9px}
+.panel{border:1px solid var(--line);border-radius:10px;padding:11px;background:var(--panel);box-shadow:0 1px 3px #17344815}
+.cap{font-size:11px;font-weight:650;color:var(--dim);padding:3px 5px}
+.field{display:grid;gap:4px;margin:8px 0;color:var(--dim)}
+button,select{border:1px solid var(--line);border-radius:6px;background:var(--panel);color:inherit;font:inherit;min-height:29px;padding:4px 6px}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+button:focus-visible,select:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button[aria-pressed=true]{background:var(--tone);border-color:var(--accent);color:var(--accent)}
+.actions{display:flex;gap:5px;margin-top:8px}.actions button{flex:1}
+.play{background:var(--accent);border-color:var(--accent);color:white}
+.speaker-list{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.speaker-list button{font:600 11px/1.15 system-ui,sans-serif;padding:2px;min-width:0}
+.note,output,dt{color:var(--dim);font-size:11px}
+dl{display:grid;grid-template-columns:1fr auto;gap:5px 8px;margin:9px 0 0}
+.stage{min-width:0;min-height:495px;display:flex;flex-direction:column;border:1px solid #7e99a8;border-radius:10px;overflow:hidden;background:linear-gradient(132deg,#a5bcc8,#7e99ad 56%,#bacbd1);color:#102737}
+.stage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:7px 8px;background:#dbe7edcc;border-bottom:1px solid #738d9f78}
+.stage-bar h2{margin:0}
+.stage-bar nav{display:flex;gap:4px;flex-wrap:wrap}
+.stage-bar button{min-height:24px;font-size:11px;background:#f3f8fb;color:#203e4e;border-color:#96aab6}
+.stage-bar button[aria-pressed=true]{border-color:#2c6891;background:#e2f4ff;color:#0c466b}
+.space{position:relative;flex:1;min-height:380px;isolation:isolate}
+#scene{display:block;position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}
+#scene:active{cursor:grabbing}
+.insight{position:absolute;z-index:2;top:8px;left:8px;padding:7px 9px;border:1px solid #a6bcc7;background:#eff7fae9;border-radius:8px;box-shadow:0 3px 10px #0b263323;pointer-events:none;font-size:11px}
+.insight b{display:block;font-size:12px}.insight span{display:block}
+.labels{position:absolute;inset:0;pointer-events:none}
+.label{position:absolute;transform:translate(-50%,4px);pointer-events:auto;min-height:19px;padding:0px 4px;font:650 10px/1.2 system-ui,sans-serif;background:#e5eef3e6;border-color:#839ba8;color:#122e3e}
+.label[aria-pressed=true]{background:#f2fbff;color:#244f70;border-color:#5a9ac2;box-shadow:0 0 16px #b9efff}
+.stage footer{font-size:11px;padding:6px 8px;background:#dae6ed9e}
+.graph{width:100%;height:128px;display:block}
+#polar{position:relative;display:grid;place-items:center;height:112px;font-size:10px;color:#536b78}
+#polar .dial{position:relative;width:min(86px,calc(100% - 26px));aspect-ratio:1}
+#polar .ring{position:absolute;inset:var(--inset,0%);border:1px solid #9eb2bf;border-radius:50%}
+#polar .ring:nth-child(2){--inset:17%}
+#polar .ring:nth-child(3){--inset:33.5%}
+#polar .dial::after{content:"";position:absolute;left:calc(50% - 1px);bottom:50%;width:2px;height:50%;background:#236393;transform-origin:50% 100%;transform:rotate(var(--bearing,0deg))}
+#polar .dial[data-lfe]::after{width:10px;height:10px;left:calc(50% - 5px);bottom:calc(50% - 5px);border-radius:50%;transform:none}
+#polar .front,#polar .rear{position:absolute;line-height:1}
+#polar .front{top:0}#polar .rear{bottom:0}
+.legend{display:flex;gap:10px;margin-bottom:4px;font-size:10px;justify-content:flex-end}
+.legend span:first-child{color:#22608d}.legend span:last-child{color:#ad483d}
+.metric{font-weight:650;display:flex;justify-content:space-between;gap:4px;margin:7px 0 2px}
+meter{width:100%;height:11px;accent-color:#4f91bd}
+meter::-webkit-meter-optimum-value{background:#4f91bd}#ild-meter::-webkit-meter-optimum-value{background:#bc795f}
+#status{min-height:16px;display:block;margin-top:5px}
+@media(max-width:850px){main{grid-template-columns:minmax(155px,24%) minmax(0,1fr) minmax(155px,24%)}.panel{padding:8px}.stage{min-height:445px}}
+@media(max-width:700px){main{grid-template-columns:minmax(160px,30%) minmax(0,1fr)}aside[aria-label="量測結果"]{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))}.cap.results{grid-column:1/-1}.stage{min-height:400px}.space{min-height:310px}}
+@media(max-width:500px){main{display:flex;flex-direction:column}.stage{order:-1}.space{min-height:300px}aside[aria-label="量測結果"]{display:grid;grid-template-columns:1fr 1fr}.cap.results{grid-column:1/-1}}
+</style>
+<header><h1>3D 空間音訊與 HRTF 測試</h1><span class="note">耳機 · 虛擬 7.1</span></header>
+<main>
+  <aside aria-label="測試設定">
+    <p class="cap">測試配置</p>
+    <section class="panel">
+      <h2>HRTF 設定檔</h2>
+      <label class="field">播放路徑
+        <select id="route"><option value="preview">耳廓比較</option><option value="system">系統 HRTF 7.1</option></select>
+      </label>
+      <label class="field">量測耳廓
+        <select id="profile"><option value="standard">KEMAR 標準耳廓</option><option value="large">KEMAR 大耳廓</option></select>
+      </label>
+      <dl><dt>處理取樣率</dt><dd>48 kHz</dd><dt>分段大小</dt><dd>64 幀</dd></dl>
+    </section>
+    <section class="panel">
+      <h2>音訊來源與測試訊號</h2>
+      <label class="field">訊號型態
+        <select id="signal">
+          <optgroup label="逐喇叭測試"><option value="noise">定位噪訊</option><option value="sweep">對數掃頻</option><option value="impulse">脈衝</option></optgroup>
+          <optgroup label="多聲道樣品"><option value="sample-tone">7.1 純音識別 · 16 秒</option><option value="sample-voice">7.1 口述識別 · 24 秒</option><option value="sample-bass">5.1 低頻分流 · 8 秒</option></optgroup>
+        </select>
+      </label>
+      <div class="actions"><button class="play" id="play" type="button">▶ 試聽</button><button id="stop" type="button" disabled>停止</button></div>
+      <output id="status" role="status"></output>
+      <p class="note">多聲道樣品由 SpeakerEject 提供 · CC BY 4.0</p>
+    </section>
+    <section class="panel">
+      <h2>喇叭通道配置</h2>
+      <p class="note">7 個方向 + 1 個低頻聲道</p>
+      <div class="speaker-list" id="speakers" aria-label="選擇喇叭"></div>
+    </section>
+  </aside>
+  <section class="stage" aria-labelledby="stage-title">
+    <div class="stage-bar"><h2 id="stage-title">雙耳聲場</h2>
+      <nav aria-label="聲場視角">
+        <button type="button" data-view="orbit" aria-pressed="true">自由旋轉</button><button type="button" data-view="top" aria-pressed="false">頂視角</button>
+        <button type="button" data-view="front" aria-pressed="false">正視角</button><button type="button" data-view="listener" aria-pressed="false">聆聽視角</button>
+      </nav>
+    </div>
+    <div class="space">
+      <canvas id="scene" tabindex="0" aria-label="3D 喇叭圖。滑鼠拖曳或方向鍵旋轉，滾輪或正負鍵縮放"></canvas>
+      <div class="labels" id="labels"></div>
+      <div class="insight"><b id="selected"></b><span id="bearing"></span><span id="playing" hidden>播放中</span></div>
+    </div>
+    <footer>拖曳旋轉 · 滾輪縮放 · 點喇叭試聽</footer>
+  </section>
+  <aside aria-label="量測結果">
+    <p class="cap results">量測分析</p>
+    <section class="panel">
+      <h2>雙耳頻率響應</h2>
+      <div class="legend"><span>左耳</span><span>右耳</span></div>
+      <canvas class="graph" id="response" role="img" aria-label="左耳與右耳的 20 Hz 至 20 kHz 響應曲線"></canvas>
+    </section>
+    <section class="panel">
+      <h2>雙耳時間與音量差</h2>
+      <div class="metric"><span>ITD</span><span id="itd">—</span></div><meter id="itd-meter" min="0" max="750" value="0" aria-label="雙耳時間差絕對值"></meter>
+      <div class="metric"><span>ILD</span><span id="ild">—</span></div><meter id="ild-meter" min="0" max="24" value="0" aria-label="雙耳音量差絕對值"></meter>
+    </section>
+    <section class="panel">
+      <h2>選定喇叭方向</h2>
+      <div id="polar" role="img" aria-label="選定喇叭在 7.1 佈局中的方位">
+        <span class="front">前</span><span class="rear">後</span>
+        <span id="bearing-dial" class="dial"><span class="ring"></span><span class="ring"></span><span class="ring"></span></span>
+      </div>
+      <p class="note">曲線與數值取自選定的 HRIR。</p>
+    </section>
+  </aside>
+</main>
+</html>

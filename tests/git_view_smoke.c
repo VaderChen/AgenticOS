@@ -31,6 +31,24 @@ static void wait_for_git(void) {
   }
 }
 
+static void expect_editor(const char *path,unsigned line) {
+  assert(window_focus()==WIN_TEXT_EDITOR);
+  uint64_t deadline=hal.millis()+6000;
+  while (text_editor_pending()) {
+    struct pollfd wake={.fd=text_editor_fd(),.events=POLLIN};
+    assert(hal.millis()<deadline && poll(&wake,1,10)>=0);
+    text_editor_poll();
+  }
+  char state[2*PATH_MAX+80], prefix[64], decoded[PATH_MAX];
+  assert(text_editor_position(state,sizeof state));
+  int start=snprintf(prefix,sizeof prefix,"v1\t1\t0\t0\t0\t%u\t1\t",line);
+  assert(start>0 && !strncmp(state,prefix,(size_t)start));
+  char *end=strchr(state+start,'\n');
+  assert(end && !end[1]);
+  *end=0;
+  assert(file_wire_decode_path(state+start,decoded,sizeof decoded) && !strcmp(path,decoded));
+}
+
 int main(int argc,char **argv) {
   assert(argc == 5 && linux_font_load(argv[1]) >= 2);
   const char *project = argv[2], *other = argv[3], *outside = argv[4];
@@ -79,6 +97,52 @@ int main(int argc,char **argv) {
   assert(git_view_key(KEY_HOME,true) && git.first == 0);
   assert(git_view_key(KEY_F5,true) && git.state == LOADING);
   wait_for_git();
+  assert(git_view_key(KEY_ENTER,true) && git.page==DIFF && git.diff_scope==DIFF_UNSTAGED);
+  wait_for_git();
+  assert(git.state==READY && git.diff && git.diff->count==DIFF_LINES && git.diff->total>DIFF_LINES);
+  assert(git.diff->lines[0].style=='=' && git.diff->lines[6].style=='+');
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_diff_switch).w);
+  assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_diff_next).w);
+  const struct ControlRect open_line=occlusion_hint_box(WIN_GIT_STATUS,T_git_diff_open_line);
+  assert(open_line.w && git.diff->lines[5].old_line==1 && git.diff->lines[5].new_line==1);
+  assert(!git.diff->lines[6].old_line && git.diff->lines[6].new_line==2);
+  assert(git_view_key(KEY_DOWN,true) && git_view_key(KEY_DOWN,true) && git.diff->selected==8);
+  const struct ControlRect action=root_button(w);
+  git_view_tap(action.x+10,action.y+10,w,h);
+  char source[PATH_MAX];
+  snprintf(source,sizeof source,"%s/新.txt",project);
+  expect_editor(source,4);
+  window_open(WIN_GIT_STATUS);
+  assert(git_view_key(KEY_DOWN,true) && git_view_key(KEY_DOWN,true));
+  struct ControlRect row=list_view_row(rows(w,h),(int)(10-git.first));
+  assert(control_contains(rows(w,h).area,row.x+15,row.y+8));
+  git_view_tap(row.x+15,row.y+8,w,h);
+  assert(git.diff->selected==10 && git.diff->lines[10].new_line==6);
+  assert(git_view_key(KEY_ENTER,true));
+  expect_editor(source,6);
+  window_open(WIN_GIT_STATUS);
+  FILE *edit=fopen(source,"a");
+  assert(edit && fputs("changed after diff\n",edit)>=0 && !fclose(edit));
+  assert(git_view_key(KEY_DOWN,true) && git.diff->lines[git.diff->selected].new_line==7);
+  assert(git_view_key(KEY_ENTER,true));
+  expect_editor(source,6);
+  window_close(WIN_TEXT_EDITOR);
+  window_open(WIN_GIT_STATUS);
+  assert(git_view_key(KEY_F5,true));
+  wait_for_git();
+  assert(git.state==READY && git.diff->start==0);
+  assert(git_view_key(KEY_RIGHT,true) && git.state==LOADING);
+  wait_for_git();
+  assert(git.state==READY && git.diff->start==DIFF_LINES && git.diff->lines[0].style=='+');
+  assert(git_view_key(KEY_LEFT,true));
+  wait_for_git();
+  assert(git.state==READY && git.diff->start==0);
+  assert(git_view_key(KEY_TAB,true) && git.diff_scope==DIFF_STAGED);
+  wait_for_git();
+  assert(git.state==READY && git.diff->count==4 && !strncmp(git.diff->lines[2].text,"rename from",11));
+  assert(git_view_key(KEY_ESCAPE,true) && git.page==WORKTREE && git.state==READY);
+  assert(git.file_selected==0 && !git.diff && !git.list_wire);
   const struct ControlRect toggle=history_button(w);
   git_view_tap(toggle.x+10,toggle.y+10,w,h);
   assert(git.state==LOADING && git.page==HISTORY);
@@ -101,6 +165,12 @@ int main(int argc,char **argv) {
          !strcmp(git.detail->rows[0].original,"更名來源.txt"));
   occlusion_draw_scene();
   assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_history).w);
+  const struct ControlRect view_diff=commit_button(w);
+  git_view_tap(view_diff.x+10,view_diff.y+10,w,h);
+  assert(git.page==DIFF && git.state==LOADING && git.diff_scope==DIFF_COMMIT);
+  wait_for_git();
+  assert(git.state==READY && git.diff->count==4 && !strncmp(git.diff->lines[3].text,"rename to",9));
+  assert(git_view_key(KEY_ESCAPE,true) && git.page==COMMIT && git.state==READY);
   assert(git_view_key(KEY_ESCAPE,true) && git.page==HISTORY && git.state==READY && git.selected==0);
   const struct ControlRect details=commit_button(w), back=back_button();
   git_view_tap(details.x+10,details.y+10,w,h);
@@ -132,5 +202,5 @@ int main(int argc,char **argv) {
   window_close(WIN_GIT_STATUS);
   wait_for_git();
   assert(git.state == IDLE && !git.snapshot && !git.history && !git.detail && git_view_fd() < 0);
-  puts("Git 工作樹、提交紀錄與變更檔案的背景載入、切換、捲動與複製均通過。");
+  puts("Git 工作樹、提交紀錄、逐行差異、分頁及跳到編輯器並拒絕舊版位置均通過。");
 }

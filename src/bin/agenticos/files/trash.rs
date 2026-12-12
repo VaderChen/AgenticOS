@@ -377,6 +377,7 @@ fn collect(trash: &[Trash], only: Option<&OsStr>) -> io::Result<Vec<Item>> {
         trash,
         |key| only.is_none_or(|wanted| key == wanted),
         if only.is_some() { 1 } else { usize::MAX },
+        "",
     )
 }
 
@@ -384,6 +385,7 @@ fn collect_matching(
     trash: &[Trash],
     matches: impl Fn(&OsStr) -> bool,
     limit: usize,
+    query: &str,
 ) -> io::Result<Vec<Item>> {
     let mut items = Vec::new();
     for (index, directory) in trash.iter().enumerate() {
@@ -413,8 +415,12 @@ fn collect_matching(
                 let name = original
                     .as_ref()
                     .and_then(|path| path.file_name())
-                    .unwrap_or(&stored_name)
-                    .to_os_string();
+                    .unwrap_or(&stored_name);
+                if !query.is_empty() && !name.to_string_lossy().to_lowercase().contains(query)
+                    && !original.as_ref().is_some_and(|path| path.to_string_lossy().to_lowercase().contains(query))
+                {
+                    continue;
+                }
                 let kind = match entry.file_type() {
                     FileType::Directory => 'd',
                     FileType::RegularFile => 'f',
@@ -422,7 +428,7 @@ fn collect_matching(
                     _ => 'o',
                 };
                 items.push(Item {
-                    name,
+                    name: name.to_os_string(),
                     key,
                     original,
                     date,
@@ -440,8 +446,8 @@ fn collect_matching(
     Ok(items)
 }
 
-pub(super) fn list() -> io::Result<Vec<Item>> {
-    let mut items = collect(&locations()?, None)?;
+pub(super) fn search(query: &str) -> io::Result<Vec<Item>> {
+    let mut items = collect_matching(&locations()?, |_| true, usize::MAX, &query.to_lowercase())?;
     items.sort_unstable_by(|a, b| {
         b.date
             .cmp(&a.date)
@@ -466,7 +472,7 @@ pub(super) fn selected_metadata(
 ) -> io::Result<impl Iterator<Item = io::Result<fs::Metadata>>> {
     let trash = locations()?;
     let keys: HashSet<_> = keys.iter().map(OsString::as_os_str).collect();
-    let items = collect_matching(&trash, |key| keys.contains(key), keys.len())?;
+    let items = collect_matching(&trash, |key| keys.contains(key), keys.len(), "")?;
     Ok(items
         .into_iter()
         .map(move |item| open_stored_item(&trash, &item)?.metadata()))
@@ -510,7 +516,7 @@ pub(super) fn restore_batch(
     let destination = destination.map(|path| open_restore_folder(&trash, path));
     let wanted: HashSet<_> = keys.iter().map(OsString::as_os_str).collect();
     let mut items: HashMap<_, _> =
-        collect_matching(&trash, |key| wanted.contains(key), keys.len())?
+        collect_matching(&trash, |key| wanted.contains(key), keys.len(), "")?
             .into_iter()
             .map(|item| (OsString::from(&item.key), item))
             .collect();

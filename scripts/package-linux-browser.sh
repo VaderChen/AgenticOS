@@ -23,6 +23,8 @@ printf '%s\n' http-v1 > "$stage/out/url-open-v1"
 printf '%s\n' aosd1 > "$stage/out/download-export-v1"
 printf '%s\n' aosu1 > "$stage/out/upload-stage-v1"
 printf '%s\n' aosi1 > "$stage/out/clipboard-image-v1"
-(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 profile-9p url-open-v1 download-export-v1 upload-stage-v1 clipboard-image-v1 > SHA256SUMS)
+printf '%s\n' s16le-48000-2 > "$stage/out/audio-pcm-v1"
+printf '%s\n' ecs-v1 > "$stage/out/streaming-webview-v1"
+(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 profile-9p url-open-v1 download-export-v1 upload-stage-v1 clipboard-image-v1 audio-pcm-v1 streaming-webview-v1 > SHA256SUMS)
 COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "$output/AgenticOS-Chrome-$1.tar.gz.new"
 mv "$output/AgenticOS-Chrome-$1.tar.gz.new" "$output/AgenticOS-Chrome-$1.tar.gz"

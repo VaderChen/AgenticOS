@@ -98,15 +98,17 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
     let provider = load_local()?;
     let runtime = backend_identity(&provider.model).context("無法核對正在運作的本地模型")?;
     let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
-    let body = json!({
+    let mut body = json!({
         "model": provider.model,
         "input": PROMPT,
         "stream": true,
         "store": false,
         "temperature": 0,
         "max_output_tokens": OUTPUT_TOKENS,
-        "chat_template_kwargs": {"enable_thinking": false},
     });
+    body.as_object_mut()
+        .expect("測試請求為 JSON 物件")
+        .extend(super::direct_answer_fields(&provider.model));
     let mut samples = Vec::with_capacity(usize::from(count));
     for run in 1..=count {
         if !json_output {

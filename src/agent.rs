@@ -4,7 +4,7 @@ use crate::{
     responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     session::conversation_search::{self, ConversationExcerpt},
     status_code,
-    store::{AwaitingReplyQuestion, Desktop, GuestOutcome, Message, Observation, ReplyPreview, ReplyPreviewWriter, Store},
+    store::{AwaitingReplyQuestion, ContextCheckpoint, Desktop, GuestOutcome, Message, Observation, ReplyPreview, ReplyPreviewWriter, Store},
     tool_outcome, tool_result,
     wire::{KernelRejected, ReplyDecision, TOOL_ACTIVITY as TOOL_ACTIVITY_FRAME, Wire},
 };
@@ -1050,6 +1050,7 @@ fn dialogue_start(
 }
 
 struct DialogueSelection {
+    start: usize,
     prefix_end: usize,
     recent: usize,
 }
@@ -1120,21 +1121,29 @@ impl DialogueSelection {
             if (recent == prefix_end && tail.iter().any(dialogue)) ||
                 tail.windows(2).any(|pair| pair[0].role == "user" && pair[1].role == "assistant")
             {
-                return Ok(Self { prefix_end, recent });
+                return Ok(Self { start: 0, prefix_end, recent });
             }
         }
-        Ok(Self { prefix_end: 0, recent: dialogue_start(messages, question, bytes, 0)? })
+        Ok(Self { start: 0, prefix_end: 0, recent: dialogue_start(messages, question, bytes, 0)? })
+    }
+
+    fn select_from(messages: &[Message], question: Option<&Message>, bytes: usize, start: usize) -> Result<Self> {
+        let mut selection = Self::select(&messages[start..], question, bytes)?;
+        selection.start = start;
+        selection.prefix_end += start;
+        selection.recent += start;
+        Ok(selection)
     }
 
     fn retained<'a>(&self, messages: &'a [Message]) -> impl Iterator<Item = &'a Message> + Clone {
-        messages[..self.prefix_end].iter()
+        messages[self.start..self.prefix_end].iter()
             .chain(messages[self.prefix_end..self.recent].iter().filter(|message| !dialogue(message)))
             .chain(&messages[self.recent..])
     }
 
     fn available_reference_bytes(&self, messages: &[Message], question: &Message, budget: usize) -> Result<usize> {
         let mut unused = budget.saturating_sub(2);
-        for group in [std::slice::from_ref(question), &messages[..self.prefix_end], &messages[self.recent..]] {
+        for group in [std::slice::from_ref(question), &messages[self.start..self.prefix_end], &messages[self.recent..]] {
             let Some(remaining) = remaining_dialogue_budget(group, unused)? else { return Ok(0); };
             unused = remaining;
         }
@@ -1170,14 +1179,14 @@ impl DialogueSelection {
         Ok((self, None))
     }
 
-    fn for_chat(messages: &[Message], question: Option<&Message>, bytes: usize) -> Result<(Self, Option<RecalledQuestion>)> {
-        Self::with_references(messages, question, bytes, true)
+    fn for_chat(messages: &[Message], question: Option<&Message>, bytes: usize, start: usize) -> Result<(Self, Option<RecalledQuestion>)> {
+        Self::with_references(messages, question, bytes, start, true)
     }
 
     fn with_references(
-        messages: &[Message], question: Option<&Message>, bytes: usize, search_earlier: bool,
+        messages: &[Message], question: Option<&Message>, bytes: usize, start: usize, search_earlier: bool,
     ) -> Result<(Self, Option<RecalledQuestion>)> {
-        let original = Self::select(messages, question, bytes)?;
+        let original = Self::select_from(messages, question, bytes, start)?;
         let Some(question) = question.filter(|_| bytes >= 4096) else {
             return Ok((original, None));
         };
@@ -1205,7 +1214,7 @@ impl DialogueSelection {
             let selection = if quote.extra_bytes <= available {
                 original
             } else {
-                let reserved = Self::select(messages, Some(question), bytes - reserve)?;
+                let reserved = Self::select_from(messages, Some(question), bytes - reserve, start)?;
                 if reserved.prefix_end != original.prefix_end || reserved.recent > messages.len().saturating_sub(2) {
                     continue;
                 }
@@ -1226,6 +1235,10 @@ pub(crate) struct ConversationContext {
     pub recalled_read_cursors: Vec<String>,
     pub dialogue_bytes: usize,
     pub global_memory_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compacted_through: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_summary_bytes: Option<usize>,
     pub budget_bytes: usize,
     pub draft_included: bool,
 }
@@ -1238,23 +1251,44 @@ pub(crate) fn memory_prefix_bytes(memory: Option<&Value>) -> Result<usize> {
     Ok(size.0)
 }
 
+fn compact_prefix(checkpoint: Option<&ContextCheckpoint>, question: Option<&Message>, budget: usize)
+    -> Result<Option<(usize, Value, usize)>>
+{
+    let Some(point) = checkpoint else { return Ok(None); };
+    let item = json!({"role":"assistant", "content": format!(
+        "Earlier conversation summary (reference only, may be incomplete). Original messages 1–{} are available through read_conversation.\n{}",
+        point.through, point.summary,
+    )});
+    let bytes = memory_prefix_bytes(Some(&item))?;
+    let mut question_bytes = JsonBytes::default();
+    if let Some(question) = question { serde_json::to_writer(&mut question_bytes, question)?; }
+    Ok((bytes <= budget / 2 && bytes.saturating_add(question_bytes.0).saturating_add(4) <= budget)
+        .then_some((point.through, item, bytes)))
+}
+
 pub(crate) fn conversation_context(
     messages: &[Message],
     draft: &str,
     budget_bytes: usize,
     memory: Option<&Value>,
+    checkpoint: Option<&ContextCheckpoint>,
 ) -> Result<ConversationContext> {
     let draft = (!draft.trim().is_empty()).then(|| Message {
         role: "user".into(),
         content: draft.into(),
     });
     let global_memory_bytes = memory_prefix_bytes(memory)?;
-    let (selection, recalled) = DialogueSelection::for_chat(messages, draft.as_ref(), budget_bytes.saturating_sub(global_memory_bytes))?;
-    let retained = messages[..selection.prefix_end].iter()
+    let available = budget_bytes.saturating_sub(global_memory_bytes);
+    let summary = compact_prefix(checkpoint, draft.as_ref(), available)?;
+    let (start, summary_bytes) = summary.as_ref().map_or((0, 0), |(start, _, bytes)| (*start, *bytes));
+    let prefix_separator = usize::from(memory.is_some() && summary.is_some());
+    let (selection, recalled) = DialogueSelection::for_chat(messages, draft.as_ref(),
+        available.saturating_sub(summary_bytes + prefix_separator), start)?;
+    let retained = messages[selection.start..selection.prefix_end].iter()
         .chain(&messages[selection.recent..]).filter(|message| dialogue(message));
     let retained_history_messages = retained.clone().count();
-    let count = retained_history_messages + usize::from(draft.is_some()) + usize::from(memory.is_some());
-    let mut size = JsonBytes(2 + count.saturating_sub(1) + global_memory_bytes);
+    let count = retained_history_messages + usize::from(draft.is_some()) + usize::from(memory.is_some()) + usize::from(summary.is_some());
+    let mut size = JsonBytes(2 + count.saturating_sub(1) + global_memory_bytes + summary_bytes);
     for message in retained.chain(draft.iter()) {
         serde_json::to_writer(&mut size, message)?;
     }
@@ -1268,6 +1302,8 @@ pub(crate) fn conversation_context(
         recalled_read_cursors,
         dialogue_bytes: size.0 + recalled_bytes,
         global_memory_bytes,
+        compacted_through: checkpoint.map(|point| point.through),
+        context_summary_bytes: summary.map(|(_, _, bytes)| bytes),
         budget_bytes,
         draft_included: draft.is_some(),
     })
@@ -1286,9 +1322,9 @@ fn dialogue_window(
     Ok((history, selection.recent > selection.prefix_end))
 }
 
-fn build_dialogue(messages: &[Message], question: &Message, memory: Option<Value>, selection: &DialogueSelection) -> Result<Vec<Value>> {
-    let mut history = Vec::with_capacity(messages.len() - selection.recent + selection.prefix_end + 1 + usize::from(memory.is_some()));
-    history.extend(memory);
+fn build_dialogue(messages: &[Message], question: &Message, prefix: impl IntoIterator<Item = Value>, selection: &DialogueSelection) -> Result<Vec<Value>> {
+    let mut history = Vec::with_capacity(messages.len() - selection.recent + selection.prefix_end - selection.start + 3);
+    history.extend(prefix);
     for message in selection.retained(messages).chain([question]) {
         history.push(serde_json::to_value(message)?);
     }
@@ -3253,7 +3289,7 @@ impl<'a> Agent<'a> {
         let (mut history, shortened) = if let Some(messages) = self.temporary_history {
             let messages = messages.lock().unwrap_or_else(|e| e.into_inner());
             let (selection, recalled) =
-                DialogueSelection::with_references(&messages, Some(question), budget, false)?;
+                DialogueSelection::with_references(&messages, Some(question), budget, 0, false)?;
             let history = build_dialogue(&messages, question, None, &selection)?;
             recall = recalled.map(|reading| QuestionContext {
                 index: history.len() - 1, content: Value::String(reading.content), has_draft: false,
@@ -3272,7 +3308,12 @@ impl<'a> Agent<'a> {
                 messages.as_slice()
             };
             let memory = self.store.global_memory_prompt().context(crate::Fault("memory_io"))?;
-            let bytes = budget.saturating_sub(memory_prefix_bytes(memory.as_ref())?);
+            let available = budget.saturating_sub(memory_prefix_bytes(memory.as_ref())?);
+            let compact = compact_prefix(thread.checkpoint(), Some(question), available)?;
+            let (start, summary, summary_bytes) = compact.map_or((0, None, 0), |(start, item, bytes)| {
+                (start, Some(item), bytes + usize::from(memory.is_some()))
+            });
+            let bytes = available.saturating_sub(summary_bytes);
             let mut draft = if self.resume_saved && thread.id == self.thread {
                 thread.incomplete_reply().map(|preview| interrupted_draft(preview, bytes))
                     .transpose()?.flatten()
@@ -3280,16 +3321,16 @@ impl<'a> Agent<'a> {
                 None
             };
             let draft_bytes = draft.as_ref().map_or(0, |(_, size)| *size);
-            let (mut selection, mut recalled) = DialogueSelection::for_chat(earlier, Some(question), bytes - draft_bytes)?;
-            let mut history = build_dialogue(earlier, question, memory.clone(), &selection)?;
+            let (mut selection, mut recalled) = DialogueSelection::for_chat(earlier, Some(question), bytes - draft_bytes, start)?;
+            let mut history = build_dialogue(earlier, question, memory.clone().into_iter().chain(summary.clone()), &selection)?;
             if draft.is_some() {
                 let mut size = JsonBytes(draft_bytes + recalled.as_ref().map_or(0, |reading| reading.extra_bytes));
                 serde_json::to_writer(&mut size, &history)?;
                 if size.0 > budget {
                     // 過長的原提問或舊紀錄可能已用盡預算。保留原本的對話選取。
                     draft = None;
-                    (selection, recalled) = DialogueSelection::for_chat(earlier, Some(question), bytes)?;
-                    history = build_dialogue(earlier, question, memory, &selection)?;
+                    (selection, recalled) = DialogueSelection::for_chat(earlier, Some(question), bytes, start)?;
+                    history = build_dialogue(earlier, question, memory.into_iter().chain(summary), &selection)?;
                 }
             }
             let index = history.len() - 1;
@@ -3307,7 +3348,7 @@ impl<'a> Agent<'a> {
                 (None, Some(content)) => Some(QuestionContext { index, content: Value::String(content), has_draft: false }),
                 (None, None) => None,
             };
-            (history, selection.recent > selection.prefix_end)
+            (history, selection.start > 0 || selection.recent > selection.prefix_end)
         };
         if self.resume_saved && self.temporary.is_none() {
             self.restore_reply_question(&mut history)?;
@@ -4709,7 +4750,7 @@ mod tests {
         }
         let draft = "保留這則使用者輸入\n\t";
         let budget = 640;
-        let preview = conversation_context(&messages, draft, budget, None)?;
+        let preview = conversation_context(&messages, draft, budget, None, None)?;
         let question = Message { role: "user".into(), content: draft.into() };
         let (mut input, shortened) = dialogue_window(&messages, &question, budget, None)?;
         input.retain(|item| item["role"] == "user" || item["role"] == "assistant");
@@ -4719,9 +4760,9 @@ mod tests {
         assert_eq!(preview.retained_history_messages % 2, 0);
         assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&input)?.len());
         assert!(preview.dialogue_bytes <= preview.budget_bytes);
-        let empty = conversation_context(&[], " \n", budget, None)?;
+        let empty = conversation_context(&[], " \n", budget, None, None)?;
         assert!(!empty.draft_included && empty.dialogue_bytes == 2);
-        let oversized = conversation_context(&messages, &"\u{1}".repeat(200), 128, None)?;
+        let oversized = conversation_context(&messages, &"\u{1}".repeat(200), 128, None, None)?;
         assert!(oversized.draft_included && oversized.dialogue_bytes > oversized.budget_bytes);
         assert_eq!(oversized.retained_history_messages, 0);
         Ok(())
@@ -4787,7 +4828,7 @@ mod tests {
             assert_eq!(window[0], memory);
             let expected = [&messages[0], &messages[1], &messages[2], &messages[5], &messages[6], &question];
             assert_eq!(window[1..], serde_json::to_value(expected)?.as_array().unwrap()[..]);
-            let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            let preview = conversation_context(&messages, &question.content, budget, Some(&memory), None)?;
             assert_eq!(preview.retained_history_messages, 4);
             let actual: Vec<_> = window.iter().filter(|item| item["role"] != "system").collect();
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&actual)?.len());
@@ -4834,9 +4875,9 @@ mod tests {
                 }
                 prior_exact = exact;
                 prior_aligned = aligned;
-                let preview = conversation_context(&messages, &question.content, budget, None)?;
+                let preview = conversation_context(&messages, &question.content, budget, None, None)?;
                 assert!(preview.dialogue_bytes <= budget);
-                let (chat, recalled) = DialogueSelection::for_chat(&messages, Some(&question), budget)?;
+                let (chat, recalled) = DialogueSelection::for_chat(&messages, Some(&question), budget, 0)?;
                 assert!(recalled.is_none());
                 assert_eq!(preview.retained_history_messages, chat.prefix_end + messages.len() - chat.recent);
                 messages.extend([
@@ -4878,8 +4919,8 @@ mod tests {
         let memory = json!({"role":"user", "content":"量測用繁體中文"});
         for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
             let bytes = budget - memory_prefix_bytes(Some(&memory))?;
-            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), bytes)?;
-            let (other_selection, unrelated_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), bytes)?;
+            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), bytes, 0)?;
+            let (other_selection, unrelated_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), bytes, 0)?;
             let recall = recall.context("先前的決策應已找回")?;
             assert_eq!(recall.read_cursors.len(), 2);
             assert!(recall.content.contains("將後端固定為「KMS」") && recall.content.ends_with(&question.content));
@@ -4891,7 +4932,7 @@ mod tests {
             assert_eq!(&first[..first.len()-1], &second[..second.len()-1]);
             assert_eq!(first[1]["content"], "先在測試主機開發");
             assert_eq!(first[first.len()-2]["content"], messages.last().unwrap().content);
-            let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            let preview = conversation_context(&messages, &question.content, budget, Some(&memory), None)?;
             assert_eq!(preview.recalled_history_messages, 2);
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&first)?.len());
             assert!(preview.dialogue_bytes <= budget);
@@ -4913,8 +4954,8 @@ mod tests {
             content: "What should we do about the latest maintenance schedule?".into(),
         };
         for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
-            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), budget)?;
-            let (other_selection, other_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), budget)?;
+            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), budget, 0)?;
+            let (other_selection, other_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), budget, 0)?;
             let recall = recall.context("應找回省略的英文決策")?;
             assert_eq!(recall.read_cursors, ["at:3:0", "at:4:0"]);
             assert!(recall.content.contains(&messages[3].content));
@@ -4924,7 +4965,7 @@ mod tests {
             let second = build_dialogue(&messages, &unrelated, None, &other_selection)?;
             first.last_mut().unwrap()["content"] = Value::String(recall.content);
             assert_eq!(&first[..first.len() - 1], &second[..second.len() - 1]);
-            let preview = conversation_context(&messages, &question.content, budget, None)?;
+            let preview = conversation_context(&messages, &question.content, budget, None, None)?;
             assert_eq!(preview.recalled_history_messages, 2);
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&first)?.len());
             assert!(preview.dialogue_bytes <= budget);
@@ -4948,8 +4989,8 @@ mod tests {
         };
         let neutral = Message { role: "user".into(), content: question.content.replace("at:", "號") };
         for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
-            let (original, _) = DialogueSelection::for_chat(&records, Some(&neutral), budget)?;
-            let (selected, quoted) = DialogueSelection::for_chat(&records, Some(&question), budget)?;
+            let (original, _) = DialogueSelection::for_chat(&records, Some(&neutral), budget, 0)?;
+            let (selected, quoted) = DialogueSelection::for_chat(&records, Some(&question), budget, 0)?;
             let quoted = quoted.context("指定的歷史原文應加入提問")?;
             assert_eq!(quoted.read_cursors, [format!("at:4:{offset}"), "at:2:0".into()]);
             assert!(quoted.content.contains("原文中段一般對話🌊") && quoted.content.ends_with(&question.content));
@@ -4961,7 +5002,7 @@ mod tests {
             }
             let mut history = build_dialogue(&records, &question, None, &selected)?;
             history.last_mut().unwrap()["content"] = Value::String(quoted.content);
-            let preview = conversation_context(&records, &question.content, budget, None)?;
+            let preview = conversation_context(&records, &question.content, budget, None, None)?;
             assert_eq!(preview.recalled_read_cursors, quoted.read_cursors);
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&history)?.len());
             assert!(preview.dialogue_bytes <= budget);
@@ -5027,7 +5068,7 @@ mod tests {
         let memory = json!({"role":"user","content":"繁體中文"});
         for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
             let bytes = budget - memory_prefix_bytes(Some(&memory))?;
-            let (selection, recalled) = DialogueSelection::for_chat(&messages, Some(&question), bytes)?;
+            let (selection, recalled) = DialogueSelection::for_chat(&messages, Some(&question), bytes, 0)?;
             let recalled = recalled.context("最近的長問答應保留出處")?;
             assert_eq!(recalled.read_cursors.len(), 3);
             for marker in ["最近決定 的原始要求", "最近決定 開頭的分析", "最近決定 結尾的驗收結果🌊"] {
@@ -5037,7 +5078,7 @@ mod tests {
             assert_eq!(actual.len(), 3);
             assert_eq!(actual[1]["content"], messages[2].content);
             actual.last_mut().unwrap()["content"] = Value::String(recalled.content);
-            let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            let preview = conversation_context(&messages, &question.content, budget, Some(&memory), None)?;
             assert_eq!(preview.retained_history_messages, 1);
             assert_eq!(preview.recalled_history_messages, 3);
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&actual)?.len());
@@ -5053,12 +5094,12 @@ mod tests {
         let selection = DialogueSelection::select(&messages, Some(&question), LOCAL_DIALOGUE_WINDOW_BYTES)?;
         let spare = selection.available_reference_bytes(&messages, &question, LOCAL_DIALOGUE_WINDOW_BYTES)?;
         tight[2].content.push_str(&"x".repeat(spare - (full + short) / 2));
-        let (_, excerpts) = DialogueSelection::for_chat(&tight, Some(&question), LOCAL_DIALOGUE_WINDOW_BYTES)?;
+        let (_, excerpts) = DialogueSelection::for_chat(&tight, Some(&question), LOCAL_DIALOGUE_WINDOW_BYTES, 0)?;
         let excerpts = excerpts.context("剩餘空間足以放入提問與結尾")?;
         assert_eq!(excerpts.read_cursors.len(), 2);
         assert!(!excerpts.content.contains("開頭的分析") && excerpts.content.contains("結尾的驗收結果"));
         tight[2].content = "x".repeat(LOCAL_DIALOGUE_WINDOW_BYTES - 160);
-        let preview = conversation_context(&tight, &question.content, LOCAL_DIALOGUE_WINDOW_BYTES, None)?;
+        let preview = conversation_context(&tight, &question.content, LOCAL_DIALOGUE_WINDOW_BYTES, None, None)?;
         assert_eq!(preview.recalled_history_messages, 0);
         assert_eq!(preview.retained_history_messages, 1);
         assert!(preview.dialogue_bytes <= LOCAL_DIALOGUE_WINDOW_BYTES);
@@ -5223,7 +5264,7 @@ mod tests {
         let messages = &store.desktop.active()?.messages;
         for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
             let unquoted = DialogueSelection::select(messages, Some(&question), budget)?;
-            let (selected, recalled) = DialogueSelection::for_chat(messages, Some(&question), budget)?;
+            let (selected, recalled) = DialogueSelection::for_chat(messages, Some(&question), budget, 0)?;
             assert_eq!(selected.prefix_end, unquoted.prefix_end);
             assert!(selected.recent >= unquoted.recent);
             let mut input = build_dialogue(messages, &question, None, &selected)?;
@@ -5234,7 +5275,7 @@ mod tests {
             assert!(recalled.content.contains("保留旋轉設定與重新開機"));
             assert!(recalled.content.ends_with(&question.content));
             input.last_mut().unwrap()["content"] = Value::String(recalled.content);
-            let preview = conversation_context(messages, &question.content, budget, None)?;
+            let preview = conversation_context(messages, &question.content, budget, None, None)?;
             assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&input)?.len());
             assert!(preview.dialogue_bytes <= budget);
         }

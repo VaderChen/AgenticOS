@@ -27,7 +27,7 @@ pub struct CommitChanges {
     changes: Vec<ChangedPath>,
 }
 
-fn read(repo: &Repository<'_>, id: &str, start: usize, limit: usize) -> Result<CommitChanges> {
+pub(super) fn resolve(repo: &Repository<'_>, id: &str) -> Result<(String, Option<String>)> {
     ensure!(valid_id(id), "請使用完整的 Git 提交識別碼");
     let commit = id.to_ascii_lowercase();
     let (code, resolved) = repo.run(
@@ -53,6 +53,11 @@ fn read(repo: &Repository<'_>, id: &str, start: usize, limit: usize) -> Result<C
         .map(std::str::from_utf8)
         .transpose()?;
     ensure!(first_parent.is_none_or(valid_id), "Git 父提交識別碼無效");
+    Ok((commit, first_parent.map(str::to_owned)))
+}
+
+fn read(repo: &Repository<'_>, id: &str, start: usize, limit: usize) -> Result<CommitChanges> {
+    let (commit, first_parent) = resolve(repo, id)?;
     let mut command = repo.command()?;
     command.args([
         "--no-replace-objects",
@@ -70,14 +75,14 @@ fn read(repo: &Repository<'_>, id: &str, start: usize, limit: usize) -> Result<C
         "--find-renames=50%",
         "-l1000",
     ]);
-    if let Some(parent) = first_parent {
+    if let Some(parent) = &first_parent {
         command.arg(parent);
     }
     let (code, output) = repo.run(command.args([&commit, "--"]), 4 * 1024 * 1024)?;
     ensure!(code.success(), "無法比較 Git 提交與它的第一個父提交");
     let mut report = CommitChanges {
         commit,
-        first_parent: first_parent.map(str::to_owned),
+        first_parent,
         start,
         total: 0,
         next_start: None,
@@ -155,7 +160,7 @@ pub fn write_commit_view(path: &Path, id: &str, mut output: impl Write) -> Resul
         0,
         VIEW_LIMIT,
     )?;
-    writeln!(output, "d1\t{}\t{}", report.commit, report.total)?;
+    writeln!(output, "d2\t{}\t{}", report.commit, report.total)?;
     for row in report.changes {
         let original = row
             .original
@@ -164,8 +169,10 @@ pub fn write_commit_view(path: &Path, id: &str, mut output: impl Write) -> Resul
             .unwrap_or_default();
         writeln!(
             output,
-            "{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}",
             row.status,
+            row.name.hex(),
+            row.original.as_ref().map_or_else(String::new, FileName::hex),
             view_label(&row.name.path),
             original
         )?;

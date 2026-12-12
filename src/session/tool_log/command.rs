@@ -1364,7 +1364,7 @@ mod tests {
         let next = store.begin_reply_resume(&thread,&retry.run)?.unwrap();
         store.finish_reply(next,"完成".into())?;
         let branch = store.update(|d| {
-            d.branch_thread(&thread,2,"分支".into())?;
+            d.branch_thread(&thread,2,"分支".into(),true)?;
             Ok(d.current.clone())
         })?;
         let snapshot = ToolLogSnapshot::read(dir.path())?;

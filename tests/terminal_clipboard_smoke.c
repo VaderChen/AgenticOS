@@ -4,6 +4,7 @@
 #include "../linux/clipboard.h"
 #include "../linux/desktop-open.h"
 #include "../linux/font.h"
+#include "../linux/graphics/damage.h"
 #include <assert.h>
 #include <poll.h>
 
@@ -11,6 +12,8 @@ enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t screen[WIDTH * HEIGHT], resolved[WIDTH * HEIGHT];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct DamageRegions occlusion_take_retained_damage(void);
 
 static void feed_text(struct Terminal *tty, const char *text) {
   for (const unsigned char *p = (const unsigned char *)text; *p; ++p) feed(tty, *p);
@@ -21,6 +24,106 @@ static void wait_io(void) {
   size_t count = terminal_waiters(events);
   int ready = poll(events,count,20);
   terminal_poll(ready >= 0 ? events : NULL,count,hal.millis());
+}
+
+static void write_terminal_frame(int fd,const char *text) {
+  assert(write(fd,text,strlen(text))==(ssize_t)strlen(text));
+  struct pollfd events[TERMINAL_POLL_FDS];
+  size_t count=terminal_waiters(events);
+  assert(poll(events,count,1000)>0);
+  terminal_poll(events,count,hal.millis());
+  assert(terminal_repaint_pending());
+}
+
+static struct Region check_terminal_frame(int fd,const char *text,bool retained) {
+  static uint32_t partial[WIDTH*HEIGHT];
+  write_terminal_frame(fd,text);
+  terminal_flush_repaint();
+  struct DamageRegions damage=occlusion_take_retained_damage();
+  assert(damage.count==(unsigned)retained);
+  if (retained) occlusion_finish(partial);
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  if (retained) {
+    const struct Window *window=window_get(WIN_TERMINAL);
+    for (int y=window->y+LINUX_STATUS_HEIGHT+36; y<window->y+LINUX_STATUS_HEIGHT+window->h-4; ++y) {
+      size_t at=(size_t)y*WIDTH+window->x+2;
+      assert(!memcmp(partial+at,resolved+at,(size_t)(window->w-4)*sizeof *partial));
+    }
+  }
+  return damage.areas[0];
+}
+
+static int terminal_frame_pty(struct Terminal *tty) {
+  int slave;
+  assert(!openpty(&tty->master,&slave,NULL,NULL,NULL));
+  struct termios settings;
+  assert(!tcgetattr(slave,&settings));
+  cfmakeraw(&settings);
+  assert(!tcsetattr(slave,TCSANOW,&settings));
+  assert(!fcntl(tty->master,F_SETFL,O_NONBLOCK));
+  tty->screen.cells=calloc(ROWS,sizeof tty->screen.cells[0]);
+  assert(tty->screen.cells);
+  tty->ended=false;
+  return slave;
+}
+
+static void check_terminal_row_damage(void) {
+  struct Terminal *tty=append_tab();
+  assert(tty);
+  int slave=terminal_frame_pty(tty);
+  window_open(WIN_TERMINAL);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  assert(retained_body.height && tty->rows>=8);
+  check_terminal_frame(slave,"\033[4;1H\033[1;44mA輸出\033[0m\033[5;1H底線yj\033[4;5H",true);
+  struct Region single=check_terminal_frame(slave,"\033[4mZ\033[0m",true);
+  assert(single.h>0 && single.h<(unsigned)retained_body.height/2);
+  check_terminal_frame(slave,"\033[D\033[?25l",true);
+  check_terminal_frame(slave,"\033[?25h\033[6;3H",true);
+  check_terminal_frame(slave,"\033[4;1H\033[K",true);
+  check_terminal_frame(slave,"\033[?1049h\033[H\033[48;2;46;63;70m替代畫面\033[0m",true);
+  check_terminal_frame(slave,"\033[?1049l",true);
+  check_terminal_frame(slave,"\033[2J\033[H",true);
+  check_terminal_frame(slave,"\033[8;1H\033]133;A\a標記",true);
+  struct Region scrolled=check_terminal_frame(slave,"\033[999;1H\n\n",true);
+  assert(scrolled.h>single.h);
+  tty->history_scroll.expires=hal.millis()+SCROLLBAR_IDLE_MS;
+  desktop_invalidate();
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  check_terminal_frame(slave,"捲軸",false);
+  tty->history_scroll=(struct ScrollBarInput){0};
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  check_terminal_frame(slave,"\033[3J",true);
+  tty->font_step=3;
+  linux_font_set_percent(150);
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  check_terminal_frame(slave,"\033[2;1H \033[1mＷ测试ú\033[0m\033[3;1H",true);
+  linux_font_set_percent(100);
+
+  struct Terminal *right=new_pane();
+  assert(right);
+  struct TerminalTab *tab=&tabs[active_tab];
+  tab->panes[1]=right;
+  tab->split_at=DIVIDER_SCALE/2;
+  int other=terminal_frame_pty(right);
+  desktop_invalidate();
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  check_terminal_frame(other,"\033[3;1H另一窗格",true);
+  tab->below=true;
+  desktop_invalidate();
+  occlusion_draw_scene();
+  occlusion_finish(resolved);
+  check_terminal_frame(other,"\033[H另一行",true);
+  close(other);
+  close(slave);
+  window_close(WIN_TERMINAL);
+  printf("逐像素檢查通過，單列更新掃描 %u × %u 像素。\n",single.w,single.h);
 }
 
 static void check_pty_events(void) {
@@ -1413,6 +1516,80 @@ static void check_split_panes(void) {
   puts("終端機窗格通過獨立 PTY、同目錄、觸控焦點、搜尋、剪貼簿、分隔線調整、方向切換及程序回收。");
 }
 
+static void pane_menu_choose(unsigned row) {
+  const struct Window *window = window_get(WIN_TERMINAL);
+  struct ControlRect more = pane_tools(window->w-4).actions;
+  assert(more.w && linux_surface_tap(window->x+2+more.x+8,window->y+36+more.y+8,WIDTH,HEIGHT));
+  assert(linux_context_menu_active());
+  for (unsigned i=0; i<=row; ++i) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!linux_context_menu_active());
+}
+
+static void check_pane_actions(void) {
+  desktop_open_start();
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *left = terminal_current(false);
+  wait_cell(left,0,0,'$');
+  alt_key(KEY_EQUAL,true);
+  struct Terminal *right = terminal_current(false);
+  wait_cell(right,0,0,'$');
+  pid_t left_pid = left->child, right_pid = right->child;
+  int left_master = left->master, right_master = right->master;
+  terminal_bytes(false,"mkdir -p pane-actions; cd pane-actions; pane_state=original; echo ready > ../pane-action-ready\r");
+  wait_file("/home/agenticos/pane-action-ready","ready\n");
+  tabs[0].split_at = 613;
+  render(NULL);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int width = window->w-4, height = window->h-40, cols = right->cols;
+  pane_menu_choose(0);
+  render(NULL);
+  struct PaneLayout enlarged = pane_layout(&tabs[0],width,height);
+  assert(terminal_pane_zoomed() && enlarged.area[1].w == width && !enlarged.area[0].w && !enlarged.divider.w);
+  assert(right->cols > cols && right->child == right_pid && right->master == right_master);
+  check_terminal_cli_args("--terminal-panes","swap",NULL,false,1,NULL);
+  assert(tabs[0].panes[1] == right);
+  check_terminal_cli_args("--terminal-panes","swap",NULL,true,0,NULL);
+  assert(tabs[0].panes[0] == right && terminal_current(false) == right && terminal_pane_zoomed());
+  alt_key(KEY_Z,true);
+  assert(!terminal_pane_zoomed() && tabs[0].split_at == 613 && terminal_current(false) == right);
+  render(NULL);
+  assert(pane_layout(&tabs[0],width,height).divider.w == DIVIDER_WIDTH);
+
+  open_tab();
+  struct Terminal *destination = terminal_current(false);
+  wait_cell(destination,0,0,'$');
+  const pid_t destination_pid = destination->child;
+  char first[16], second[16];
+  snprintf(first,sizeof first,"%u",tabs[0].serial);
+  snprintf(second,sizeof second,"%u",tabs[1].serial);
+  select_tab(0);
+  check_terminal_cli_args("--terminal-panes","move",first,true,1,NULL);
+  assert(active_tab == 0 && terminal_current(false) == right);
+  while (tab_count < TERMINAL_TABS) assert(append_tab());
+  select_tab(0);
+  check_terminal_cli_args("--terminal-panes","move","new",true,1,NULL);
+  assert(tab_count == TERMINAL_TABS && terminal_current(false) == right && right->child == right_pid);
+  while (tab_count > 2) close_tab(tab_count-1);
+  check_terminal_cli_args("--terminal-panes","move",second,true,0,NULL);
+  assert(tab_count == 2 && active_tab == 1 && terminal_current(false) == right && terminal_pane_split());
+  assert(tabs[0].panes[0] == left && !tabs[0].panes[1] && left->child == left_pid && left->master == left_master);
+  assert(tabs[1].panes[0] == destination && destination->child == destination_pid);
+  render(NULL);
+  pane_menu_choose(2);
+  assert(tab_count == 3 && active_tab == 2 && terminal_current(false) == right && !terminal_pane_split());
+  assert(!tabs[1].panes[1] && tabs[1].panes[0] == destination && tabs[2].serial != tabs[0].serial && tabs[2].serial != tabs[1].serial);
+  assert(right->child == right_pid && right->master == right_master);
+  terminal_bytes(false,"printf '%s:%s\\n' \"$pane_state\" \"$PWD\" > ../pane-action-result\r");
+  wait_file("/home/agenticos/pane-action-result","original:/home/agenticos/pane-actions\n");
+  window_close(WIN_TERMINAL);
+  uint64_t until = hal.millis()+4000;
+  while (terminal_reap_pending() && hal.millis() < until) wait_io();
+  assert(!terminal_reap_pending());
+  puts("終端機窗格放大、還原、交換及跨分頁移動通過，Shell、PTY 與工作目錄均保留。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   for (unsigned locale = 0; locale < 4; ++locale) {
@@ -1424,6 +1601,10 @@ int main(int argc, char **argv) {
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
   check_pty_events();
+  if (getenv("AOS_TERMINAL_ROW_DAMAGE")) {
+    check_terminal_row_damage();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_PROMPT_PROFILE")) {
     check_shell_prompt_marks();
     return 0;
@@ -1450,6 +1631,10 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_TERMINAL_PANES")) {
     check_split_panes();
+    return 0;
+  }
+  if (getenv("AOS_TERMINAL_PANE_ACTIONS")) {
+    check_pane_actions();
     return 0;
   }
   check_transcript();

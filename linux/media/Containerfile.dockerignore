@@ -1,5 +1,6 @@
 **
 !linux/
+!linux/audio-spatial.h
 !linux/media/
 !linux/media/engine.c
 !linux/media/audio-route.h

@@ -48,6 +48,66 @@ static void tap_back(void) {
     assert(occlusion_hint_box(WIN_DISPLAY,T_screen_off).w);
 }
 
+static void verify_awake(const char *screenshot) {
+    tap_hint(T_keep_awake);
+    const struct Window *window = window_get(WIN_DISPLAY);
+    int x = window->x+window->w-3, y = window->y+window->h-3;
+    assert(windows_press(x,y,NULL));
+    assert(window_resizing(WIN_DISPLAY));
+    assert(windows_move(x-WIDTH/2,y-HEIGHT/2,true) && windows_move(x-WIDTH/2,y-HEIGHT/2,false));
+    assert(window->w == window->min_w && window->h == window->min_h);
+    tap(window->w-75,116);
+    char status[80];
+    assert(screen_awake_request("status",status,sizeof status) &&
+           !strcmp(status,"v1\ttimed\t1800\t0\t1\n"));
+    for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+        desktop_set_language(lang);
+        render(NULL);
+        int option = (window->w-4-50)/2-8;
+        assert(text_width(tr(T_keep_awake_off)) < option);
+        assert(text_width(tr(T_keep_awake_session)) < option);
+        assert(occlusion_hint_box(WIN_DISPLAY,T_back).h == 36);
+    }
+    desktop_set_language(1);
+    render(screenshot);
+    on_key(KEY_RIGHT,true); on_key(KEY_RIGHT,false);
+    on_key(KEY_SPACE,true); on_key(KEY_SPACE,false);
+    assert(screen_awake_request("status",status,sizeof status) &&
+           !strcmp(status,"v1\ttimed\t3600\t0\t1\n"));
+    tap(window->w-75,160);
+    assert(screen_awake_request("status",status,sizeof status) &&
+           !strcmp(status,"v1\tsession\t0\t0\t1\n"));
+    uint64_t now = hal.millis();
+    screen_idle_activity(now);
+    screen_idle_poll(now+600001,false);
+    assert(screen_idle_line(status,sizeof status) && !strcmp(status,"v1\t10\t1\t1\tnone\n"));
+    tap(65,116);
+    assert(screen_awake_request("status",status,sizeof status) && !strcmp(status,"v1\toff\t0\t0\t0\n"));
+    assert(!screen_awake_request("for\t86401",status,sizeof status));
+    assert(screen_awake_request("for\t1",status,sizeof status));
+    assert(screen_idle_wait(hal.millis(),600001) <= 1000);
+    sleep(1);
+    now = hal.millis();
+    screen_idle_poll(now,false);
+    assert(screen_idle_wait(now,600001) == 600000);
+    assert(screen_awake_request("status",status,sizeof status) && !strcmp(status,"v1\toff\t0\t0\t0\n"));
+    assert(screen_awake_request("session",status,sizeof status));
+    FILE *mark = fopen("/etc/agenticos/screen-locked","w");
+    assert(mark && fputs("user=operator\n",mark) >= 0 && !fclose(mark));
+    screen_guard_restore();
+    assert(screen_guard_active());
+    screen_idle_poll(hal.millis(),false);
+    assert(screen_awake_request("status",status,sizeof status) && !strcmp(status,"v1\toff\t0\t0\t0\n"));
+    assert(!unlink("/etc/agenticos/screen-locked"));
+    screen_guard_restore();
+    assert(!screen_guard_active());
+    assert(screen_awake_request("session",status,sizeof status));
+    screen_idle_start(hal.millis());
+    assert(screen_awake_request("status",status,sizeof status) && !strcmp(status,"v1\toff\t0\t0\t0\n"));
+    assert(screen_idle_line(status,sizeof status) && !strcmp(status,"v1\t10\t1\t0\tnone\n"));
+    puts("保持螢幕開啟的四語 GUI、定時到期、恢復計時、鎖定與服務重啟測試通過。");
+}
+
 static void verify_motion(void) {
     char status[80];
     display_motion_load();
@@ -383,7 +443,8 @@ int main(int argc,char **argv) {
         verify_night_light();
         verify_night_light_schedule();
     }
-    render(argv[1]);
+    if (getenv("AOS_KEEP_AWAKE_SMOKE")) verify_awake(argv[1]);
+    else render(argv[1]);
     desktop_open_start();
     FILE *ready = fopen("/tmp/idle-ready","w");
     assert(ready && !fclose(ready));
@@ -393,7 +454,8 @@ int main(int argc,char **argv) {
         struct pollfd waiters[DESKTOP_OPEN_FDS];
         desktop_open_waiters(waiters);
         poll(waiters,DESKTOP_OPEN_FDS,20);
-        desktop_open_poll(waiters,hal.millis(),true);
+        if (getenv("AOS_KEEP_AWAKE_SMOKE")) screen_idle_poll(hal.millis(),false);
+        desktop_open_poll(waiters,hal.millis(),!screen_guard_active());
     }
     assert(!access("/tmp/idle-done",F_OK));
     puts("Screen idle settings panel and desktop socket passed.");

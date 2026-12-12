@@ -6,6 +6,14 @@ mod workbench_apps;
 pub mod daily_workspace;
 pub mod auth;
 pub mod calculator;
+#[cfg(target_os = "linux")]
+pub mod spreadsheet;
+#[cfg(target_os = "linux")]
+pub mod office;
+#[cfg(target_os = "linux")]
+pub mod document_write;
+#[cfg(target_os = "linux")]
+mod office_output;
 pub mod characters;
 mod claude;
 #[cfg(target_os = "linux")]
@@ -44,6 +52,7 @@ pub mod http;
 pub mod machine;
 #[cfg(target_os = "linux")]
 pub mod audio_devices;
+pub mod spatial_audio;
 pub mod mailto;
 pub mod native_apps;
 #[cfg(target_os = "linux")]

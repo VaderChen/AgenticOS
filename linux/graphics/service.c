@@ -182,12 +182,16 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_VIDEO_EFFECTS_BYTE-1, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_SCANOUT_PATCH_BYTE-1, "%s", gpu_name(g));
   if (gpu_dma_supported(g)) {
     reply.device[GFX_VIDEO_BYTE] = (char)GFX_EXTENSION_VIDEO;
     reply.device[GFX_VIDEO_EFFECTS_BYTE] = (char)GFX_EXTENSION_VIDEO_EFFECTS;
   }
-  if (gpu_scanout_supported(g)) reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
+  if (gpu_scanout_supported(g)) {
+    reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
+    reply.device[GFX_SCANOUT_BATCH_BYTE] = (char)GFX_EXTENSION_SCANOUT_BATCH;
+    reply.device[GFX_SCANOUT_PATCH_BYTE] = (char)GFX_EXTENSION_SCANOUT_PATCH;
+  }
   if (gpu_dma_supported(g)) reply.device[GFX_DMA_BYTE] = (char)GFX_EXTENSION_DMA;
   reply.device[GFX_THEME_GLASS_BYTE] = (char)GFX_EXTENSION_THEME_GLASS;
   reply.device[GFX_THEME_ART_BYTE] = (char)GFX_EXTENSION_THEME_ART;
@@ -286,8 +290,9 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status) return 1;
       continue;
     }
-    struct GraphicsScanoutTile scanout = {0};
-    bool direct = r.op == GFX_SCANOUT_TILE && bytes == sizeof scanout;
+    struct GraphicsScanoutRequest scanout = {0};
+    bool patches = r.op == GFX_SCANOUT_PATCHES;
+    bool direct = (r.op == GFX_SCANOUT_TILE || r.op == GFX_SCANOUT_BATCH || patches) && bytes == sizeof scanout;
     if (direct) memcpy(&scanout,&packet,sizeof scanout);
     if (!bytes || (bytes == sizeof r && r.op == GFX_CLOSE))
       break;
@@ -326,10 +331,28 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       rendered = true;
       continue;
     }
-    size_t in;
-    bool raster=r.op==GFX_ORB_RASTER, dma=r.op==GFX_DMA_COMPOSE || (direct && scanout.dma);
-    if (direct && (scanout.dma > 1 || pixel_bytes != 4 || (!dma && f->layer_pixels) ||
+    bool dma = r.op == GFX_DMA_COMPOSE || (direct && (scanout.flags & GFX_SCANOUT_DMA));
+    unsigned flags = GFX_SCANOUT_DMA | (patches ? GFX_SCANOUT_REUSE : 0);
+    if (direct && ((scanout.flags & ~flags) || pixel_bytes != 4 || (!dma && f->layer_pixels) ||
                    f->format.red != 264 || f->format.green != 136 || f->format.blue != 8 || f->format.alpha)) return 2;
+    if (direct && (r.op == GFX_SCANOUT_BATCH || patches)) {
+      struct Region areas[GFX_DAMAGE_MAX_REGIONS];
+      uint32_t counts[GFX_DAMAGE_MAX_REGIONS];
+      struct BatchLayout layout;
+      if (r.count < (patches ? 1u : 2u) || r.count > GFX_DAMAGE_MAX_REGIONS ||
+          r.count*(sizeof *areas+sizeof *counts) > size || !graphics_layer_range(f)) return 2;
+      memcpy(areas,shared,r.count*sizeof *areas);
+      memcpy(counts,shared+r.count*sizeof *areas,r.count*sizeof *counts);
+      if (!graphics_scanout_batch_layout(f,areas,r.count,counts,size,&layout)) return 2;
+      uint32_t status = patches ? gpu_scanout_patches(g,scanout.slot,f,areas,r.count,&layout,shared,dma,
+                                                       (scanout.flags & GFX_SCANOUT_REUSE) != 0) :
+        gpu_scanout_batch(g,scanout.slot,f,areas,r.count,&layout,shared,dma);
+      if (send(sock,&status,sizeof status,MSG_NOSIGNAL) != sizeof status || status == GFX_ERROR) return 1;
+      rendered = true;
+      continue;
+    }
+    size_t in;
+    bool raster = r.op == GFX_ORB_RASTER;
     struct Region tile = {0};
     if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || raster || dma || direct) && graphics_extent(f->sw, f->sh) &&
         graphics_region(f) && graphics_layer_range(f) && f->bar_height < f->sh) {

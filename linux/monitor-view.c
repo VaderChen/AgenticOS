@@ -67,7 +67,7 @@ static int remote_row = -1;
 static bool remote_done;
 enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, CPU_CORES, GPU_DEVICES, PRESSURE, SERVICES, BATTERY,
                  KERNEL_LOGS, THERMALS, BOOT, SYSTEM_LOGS, LOCAL_ACCOUNTS, INTERRUPTS, SCHEDULED_TASKS, LOCAL_PAGES, STORAGE = LOCAL_PAGES, TOP_IO, CONNECTIONS,
-                 NEIGHBORS, BLOCK_DEVICES, SWAP };
+                 NEIGHBORS, BLOCK_DEVICES, SWAP, BLOCK_LAYOUT };
 static enum LocalPage page, sampled_page;
 struct BootRun {
   uint64_t first, vulkan;
@@ -87,6 +87,10 @@ static const struct Row *selected_account(void);
 static bool page_paused, io_analyze_selected;
 static char io_detail[sizeof detail.unit];
 static int io_top;
+static struct {
+  char device[65], partition[65], return_detail[sizeof io_detail];
+  int return_scroll;
+} block_layout;
 static bool irq_soft, irq_sample = true;
 static struct {
   pid_t retired;
@@ -154,14 +158,14 @@ static bool live_device_page(void) {
   return page == GPU_DEVICES || page == CPU_CORES || (page == INTERRUPTS && irq_sample);
 }
 static bool connection_page(void) { return page == CONNECTIONS || page == NEIGHBORS; }
-static bool disk_subpage(void) { return page == STORAGE || page == TOP_IO || page == BLOCK_DEVICES; }
+static bool disk_subpage(void) { return page == STORAGE || page == TOP_IO || page == BLOCK_DEVICES || page == BLOCK_LAYOUT; }
 static bool health_page(void) {
   return disk_subpage() || connection_page() || page == BATTERY ||
          page == THERMALS || page == LOCAL_ACCOUNTS || page == INTERRUPTS || page == SCHEDULED_TASKS || live_device_page();
 }
 static bool io_page(void) {
   return page == DISKS || page == NETWORK ||
-         (health_page() && page != TOP_IO && page != LOCAL_ACCOUNTS && !connection_page());
+         (health_page() && page != TOP_IO && page != BLOCK_LAYOUT && page != LOCAL_ACCOUNTS && !connection_page());
 }
 static const unsigned page_labels[LOCAL_PAGES] = {
   T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_cpu_cores, T_gpu_devices,
@@ -329,13 +333,13 @@ static bool add_helper_group(gid_t gpu) {
   return ok;
 }
 static pid_t start_helper_group(const char *path, char *const args[], int *output,
-                               bool merge_errors, bool system,int input,gid_t gpu) {
-  int fds[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
+                               bool merge_errors, bool system,int input,gid_t gpu,int channel) {
+  int fds[2] = {-1,channel};
+  if (channel < 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
   pid_t child = fork();
   if (child == 0) {
-    close(fds[0]);
+    if (fds[0] >= 0) close(fds[0]);
     if (setsid() < 0 || dup2(input < 0 ? fds[1] : input, 0) < 0 || dup2(fds[1], 1) < 0 ||
         (merge_errors && dup2(fds[1], 2) < 0))
       _exit(126);
@@ -357,6 +361,7 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
     execve(path, args, env);
     _exit(127);
   }
+  if (channel >= 0) return child;
   close(fds[1]);
   if (child < 0) {
     close(fds[0]);
@@ -367,16 +372,19 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
 }
 static pid_t start_helper(const char *path,char *const args[],int *output,
                           bool merge_errors,bool system,int input) {
-  return start_helper_group(path,args,output,merge_errors,system,input,0);
+  return start_helper_group(path,args,output,merge_errors,system,input,0,-1);
 }
 pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors) {
   return start_helper(path,args,output,merge_errors,false,-1);
+}
+pid_t desktop_start_reply_follower(char *const args[],int channel) {
+  return start_helper_group("/opt/agenticos/agenticos",args,NULL,false,true,-1,0,channel);
 }
 pid_t desktop_start_wallpaper_nvdec(char *const args[],int *output) {
   struct stat device;
   if (lstat("/dev/nvidiactl",&device) || !S_ISCHR(device.st_mode) || !device.st_gid) return -1;
   return start_helper_group("/usr/local/libexec/agenticos-wallpaper-nvidia",args,output,
-                            false,false,-1,device.st_gid);
+                            false,false,-1,device.st_gid,-1);
 }
 pid_t desktop_set_power_profile(const char *source,const char *mode,int *output) {
   char *args[] = {"agenticos-monitor","power-profile","set",(char *)source,(char *)mode,"--ui",NULL};
@@ -440,8 +448,9 @@ pid_t desktop_list_volumes(int *output, bool external) {
   char *args[] = {"agenticos-monitor","volumes",external ? "--ui-external" : "--ui",NULL};
   return start_helper(MONITOR_CLI_PATH,args,output,false,external,-1);
 }
-pid_t desktop_mount_volume(const char *path, const char *token, int *output) {
-  char *args[] = {"agenticos-monitor","mount-volume",(char *)path,(char *)token,"--ui",NULL};
+pid_t desktop_mount_volume(const char *path, const char *token, bool read_only, int *output) {
+  char *args[] = {"agenticos-monitor","mount-volume",(char *)path,(char *)token,"--ui",
+                  read_only ? "--read-only" : NULL,NULL};
   return start_helper(MONITOR_CLI_PATH,args,output,false,true,-1);
 }
 pid_t monitor_start_cli(char *const args[], int *output) {
@@ -540,6 +549,7 @@ static bool start_reader(bool add) {
   }
   char *health_args[] = {"agenticos-monitor","storage-health","--ui-events",NULL};
   char *block_args[] = {"agenticos-monitor","block-devices","--ui-events",NULL};
+  char *layout_args[] = {"agenticos-monitor","block-layout",block_layout.device,"--ui-events",NULL};
   char *battery_args[] = {"agenticos-monitor","power","--health","--ui-events",NULL};
   char *thermal_args[] = {"agenticos-monitor","thermal-status","--ui-events",NULL};
   char *gpu_args[] = {"agenticos-monitor","gpu-status","--ui-events",NULL};
@@ -566,6 +576,7 @@ static bool start_reader(bool add) {
                                !add && page == TOP_IO ? top_io_args :
                                !add && page == SCHEDULED_TASKS ? schedule_args :
                                !add && page == BLOCK_DEVICES ? block_args :
+                               !add && page == BLOCK_LAYOUT ? layout_args :
                                !add && connection_page() ? connection_args :
                                !add && page == LOCAL_ACCOUNTS ? account_args :
                                !add && remote_snapshot() ? remote :
@@ -799,8 +810,19 @@ void monitor_accept_search(void) {
 static bool log_has_text(void) {
   return !form && log_view.open && (log_view.done || log_view.live) && log_view.used;
 }
+static int block_layout_count(void) { return count > 0 ? count-1 : 0; }
+static const char *block_layout_copy(void) {
+  const int index = health_query.cursor;
+  if (*error || index < 0 || index >= block_layout_count()) return NULL;
+  const struct Row *part = &rows[index+1];
+  static char text[256];
+  snprintf(text,sizeof text,"%.64s (%s)\n%s: %s B\n%s: %s B",part->label,part->state,
+           tr(T_block_start),part->value,tr(T_block_layout_length),part->unit);
+  return text;
+}
 const char *monitor_copy_text(void) {
   if (monitor_editing()) return field != 3 ? fields[field] : NULL;
+  if (!form && page == BLOCK_LAYOUT) return block_layout_copy();
   if (page == LOCAL_ACCOUNTS && !form) {
     const struct Row *row = selected_account();
     return row ? (*account_name ? row->value : row->label) : NULL;
@@ -1133,6 +1155,22 @@ static bool swap_batch_valid(void) {
   return true;
 }
 
+static bool block_layout_batch_valid(void) {
+  uint64_t capacity, previous_start = 0;
+  if (pending < 1 || pending > 513 || strcmp(batch[0].key,"layout") || !*batch[0].label ||
+      strlen(batch[0].label)>64 || !row_u64(batch[0].value,&capacity) ||
+      (strcmp(batch[0].state,"0") && strcmp(batch[0].state,"1"))) return false;
+  for (int i=1; i<pending; ++i) {
+    uint64_t start,length;
+    const struct Row *range = &batch[i];
+    if (strcmp(range->key,"partition_range") || !*range->label || strlen(range->label)>64 ||
+        !row_u64(range->value,&start) || !row_u64(range->unit,&length) || !length ||
+        start < previous_start || start > capacity || length > capacity-start) return false;
+    previous_start = start;
+  }
+  return true;
+}
+
 static void receive_line(char *s) {
   if (log_view.open) { log_view_line(s); return; }
   if (saving) {
@@ -1158,6 +1196,7 @@ static void receive_line(char *s) {
                       page == INTERRUPTS ? "BEGIN\tirq-load" :
                       page == SCHEDULED_TASKS ? "BEGIN\tscheduled-tasks" :
                       page == BLOCK_DEVICES ? "BEGIN\tblock-devices" :
+                      page == BLOCK_LAYOUT ? "BEGIN\tblock-layout" :
                       page == LOCAL_ACCOUNTS ? "BEGIN\taccounts" : "BEGIN";
   if (strcmp(begin,"BEGIN") && !strcmp(s,"BEGIN")) {
     stop_reader();
@@ -1276,8 +1315,9 @@ static void receive_line(char *s) {
       desktop_invalidate();
       return;
     }
-    if (page == SWAP && !swap_batch_valid()) {
+    if ((page == SWAP && !swap_batch_valid()) || (page == BLOCK_LAYOUT && !block_layout_batch_valid())) {
       receiving = querying = false;
+      if (page == BLOCK_LAYOUT) health_query.done = true;
       snprintf(error,sizeof error,"%s",tr(T_monitor_unavailable));
       desktop_invalidate();
       return;
@@ -1292,6 +1332,12 @@ static void receive_line(char *s) {
     batch_capacity = capacity;
     count = pending;
     total = batch_total;
+    if (page == BLOCK_LAYOUT) {
+      health_query.cursor = count > 1 ? 0 : -1;
+      for (int i=1; i<count; ++i)
+        if (!strcmp(block_layout.partition,rows[i].label)) { health_query.cursor = i-1; break; }
+      if (offset > health_query.cursor) offset = health_query.cursor < 0 ? 0 : health_query.cursor;
+    }
     if (page==NETWORK && !remote_source()) monitor_network_sample();
     if (page == BOOT) boot_runs = pending_boot_runs;
     if ((connection_page() || page == LOCAL_ACCOUNTS) && health_query.cursor >= count)
@@ -1940,6 +1986,148 @@ static struct ControlRect neighbors_button(int right) {
 }
 static struct ControlRect monitor_refresh_button(int right) {
   return control_quick_button(right-CONTROL_QUICK_WIDTH,10);
+}
+
+static struct ControlRect block_layout_button(int right) { return control_quick_button(right-88,10); }
+static struct ControlRect block_layout_track(int right) {
+  return (struct ControlRect){CONTENT_X,80,right-CONTENT_X-3,26};
+}
+static struct ListView block_layout_list(int right,int h) {
+  return list_view((struct ControlRect){CONTENT_X,143,right-CONTENT_X-SCROLL_ZONE,h-154},46);
+}
+static struct ScrollBar block_layout_bar(int right,int h) {
+  struct ListView list = block_layout_list(right,h);
+  return scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
+                    (size_t)block_layout_count(),(size_t)list.rows,(size_t)offset);
+}
+static uint64_t block_layout_capacity(void) {
+  uint64_t capacity=0;
+  if (count && !*error) row_u64(rows[0].value,&capacity);
+  return capacity;
+}
+static struct ControlRect block_layout_span(struct ControlRect track, uint64_t capacity, uint64_t start,uint64_t length) {
+  int left = (int)((__uint128_t)start*(unsigned)track.w/capacity);
+  int end = (int)((__uint128_t)(start+length)*(unsigned)track.w/capacity);
+  return (struct ControlRect){track.x+left,track.y+3,end>left ? end-left : 1,track.h-6};
+}
+static void draw_block_layout(int right,int h) {
+  int x = CONTENT_X;
+  control_detail_title(x,block_layout_button(right).x-4,tr(T_block_layout),T_back);
+  if (querying) linux_activity(right-27,18,ACCENT);
+  else control_icon_action(monitor_refresh_button(right),IC_RELOAD,T_hardware_refresh,false);
+  if (!count || *error) {
+    label(x,60,tr(querying ? T_monitor_loading : T_monitor_unavailable),DIM,1,right);
+    return;
+  }
+  uint64_t capacity = block_layout_capacity();
+  char amount[40], text[260];
+  monitor_format_bytes(amount,sizeof amount,capacity);
+  snprintf(text,sizeof text,"%.64s (%s) · %s",rows[0].label,rows[0].unit,amount);
+  row_label(x,49,right-x,26,text,INK,1,false);
+  if (!capacity) { label(x,90,tr(T_block_layout_no_media),DIM,1,right); return; }
+  struct ControlRect track = block_layout_track(right);
+  if (track.w<=0) return;
+  rounded(track.x,track.y,track.w,track.h,5,CONTROL_BOUNDARY);
+  for (int i=0; i<block_layout_count(); ++i) {
+    uint64_t start=0,length=0;
+    row_u64(rows[i+1].value,&start);
+    row_u64(rows[i+1].unit,&length);
+    struct ControlRect part = block_layout_span(track,capacity,start,length);
+    rect(part.x,part.y,part.w,part.h,TINT);
+    if (part.w>1) rect(part.x+part.w-1,part.y,1,part.h,LINE);
+  }
+  if (block_layout_copy()) {
+    const struct Row *selected_part = &rows[health_query.cursor+1];
+    uint64_t start=0,length=0;
+    row_u64(selected_part->value,&start);
+    row_u64(selected_part->unit,&length);
+    struct ControlRect part = block_layout_span(track,capacity,start,length);
+    rect(part.x,part.y,part.w,part.h,ACCENT);
+    control_icon_action(block_layout_button(right),IC_COPY,T_block_layout_copy,false);
+  }
+  unsigned note = !strcmp(rows[0].state,"1") ? T_block_layout_overlap : T_block_layout_outside;
+  row_label(x,109,right-x,26,tr(note),DIM,1,false);
+  if (!block_layout_count()) { label(x,152,tr(T_block_layout_empty),DIM,1,right); return; }
+  struct ListView list = block_layout_list(right,h);
+  offset = (int)scroll_step((size_t)offset,block_layout_bar(right,h).last,0);
+  for (int i=0; i<list.rows && offset+i<block_layout_count(); ++i) {
+    int index = offset+i;
+    const struct Row *part = &rows[index+1];
+    struct ControlRect row = list_view_row(list,i);
+    list_view_row_draw(row,index==health_query.cursor,index%2!=0);
+    snprintf(text,sizeof text,"%.64s · %s",part->label,part->state);
+    row_label(row.x+8,row.y,row.w-16,23,text,INK,1,false);
+    uint64_t start=0,length=0;
+    row_u64(part->value,&start);
+    row_u64(part->unit,&length);
+    char start_label[40];
+    monitor_format_bytes(start_label,sizeof start_label,start);
+    monitor_format_bytes(amount,sizeof amount,length);
+    snprintf(text,sizeof text,"%s %s   ·   %s %s",tr(T_block_start),start_label,tr(T_block_layout_length),amount);
+    row_label(row.x+8,row.y+23,row.w-16,22,text,DIM,1,false);
+  }
+  scroll_bar_draw(block_layout_bar(right,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
+}
+
+static void block_layout_select(int index,int right,int h) {
+  if (*error || index<0 || index>=block_layout_count()) return;
+  health_query.cursor = index;
+  snprintf(block_layout.partition,sizeof block_layout.partition,"%.64s",rows[index+1].label);
+  int visible = block_layout_list(right,h).rows;
+  if (index<offset) offset = index;
+  else if (visible && index>=offset+visible) offset = index-visible+1;
+  scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
+  desktop_invalidate();
+}
+
+static void block_layout_back(void) {
+  page = BLOCK_DEVICES;
+  start(false);
+  snprintf(io_detail,sizeof io_detail,"%s",block_layout.return_detail);
+  offset = block_layout.return_scroll;
+}
+
+static void tap_block_layout(int x,int y,int right,int h) {
+  if (control_contains(control_detail_back(CONTENT_X),x,y)) { block_layout_back(); return; }
+  if (control_contains(monitor_refresh_button(right),x,y)) { start(false); return; }
+  if (control_contains(block_layout_button(right),x,y)) {
+    const char *range = block_layout_copy();
+    if (range) clipboard_copy(range);
+    return;
+  }
+  struct ControlRect track = block_layout_track(right);
+  uint64_t capacity = block_layout_capacity();
+  if (capacity && control_contains(track,x,y)) {
+    int picked = -1;
+    uint64_t shortest = UINT64_MAX;
+    for (int i=0; i<block_layout_count(); ++i) {
+      uint64_t start=0,length=0;
+      row_u64(rows[i+1].value,&start);
+      row_u64(rows[i+1].unit,&length);
+      struct ControlRect range = block_layout_span(track,capacity,start,length);
+      if (x>=range.x && x<range.x+range.w && length<=shortest) { picked = i; shortest = length; }
+    }
+    block_layout_select(picked,right,h);
+  } else {
+    int hit = list_view_hit(block_layout_list(right,h),x,y);
+    if (hit>=0) block_layout_select(offset+hit,right,h);
+  }
+}
+
+static void key_block_layout(unsigned key,int right,int h) {
+  if (key==KEY_ESCAPE || key==KEY_BACKSPACE) { block_layout_back(); return; }
+  if (key==KEY_F5) { start(false); return; }
+  int last = block_layout_count()-1;
+  if (last<0) return;
+  int index = health_query.cursor, visible = block_layout_list(right,h).rows;
+  if (key==KEY_HOME) index = 0;
+  else if (key==KEY_END) index = last;
+  else if (key==KEY_LEFT || key==KEY_UP) index--;
+  else if (key==KEY_RIGHT || key==KEY_DOWN) index++;
+  else if (key==KEY_PAGEUP) index -= visible;
+  else if (key==KEY_PAGEDOWN) index += visible;
+  else return;
+  block_layout_select(index<0 ? 0 : index>last ? last : index,right,h);
 }
 
 static struct ControlRect memory_swap_button(int right) {
@@ -2597,8 +2785,11 @@ static void draw_io(int x, int right, int h) {
                       page == CPU_CORES ? T_cpu_busy :
                       page == SCHEDULED_TASKS ? T_scheduled_sources :
                       page == DISKS ? T_io_mounts : T_io_interfaces;
-  control_detail_title(x,network_button ? neighbors_button(right).x-8 : right-38,v.group ? v.group->label : tr(title),
+  bool layout_action = page == BLOCK_DEVICES && v.group && !limited_local_sources;
+  int title_right = layout_action ? block_layout_button(right).x-6 : right-38;
+  control_detail_title(x,network_button ? neighbors_button(right).x-8 : title_right,v.group ? v.group->label : tr(title),
                        *io_detail || disk_subpage() ? T_back : 0);
+  if (layout_action) control_icon_action(block_layout_button(right),IC_USAGE,T_block_layout,false);
   struct ControlRect health_action = storage_button(right);
   struct ControlRect ranking = top_io_button(right);
   if (page == INTERRUPTS && !*io_detail) {
@@ -2832,6 +3023,16 @@ static void open_block_devices(void) {
   page = BLOCK_DEVICES;
   start(false);
 }
+static void open_block_layout(int h) {
+  struct IoPageLayout view = io_layout(h);
+  if (limited_local_sources || !view.group || page!=BLOCK_DEVICES) return;
+  snprintf(block_layout.device,sizeof block_layout.device,"%.64s",view.group->label);
+  snprintf(block_layout.partition,sizeof block_layout.partition,"%s",block_layout.device);
+  snprintf(block_layout.return_detail,sizeof block_layout.return_detail,"%s",io_detail);
+  block_layout.return_scroll = offset;
+  page = BLOCK_LAYOUT;
+  start(false);
+}
 static void open_connections(void) {
   connection_filter = 0;
   page = CONNECTIONS;
@@ -2876,6 +3077,9 @@ static void tap_io(int x, int y, int right, int h) {
   }
   struct IoPageLayout v = io_layout(h);
   if (control_contains(control_detail_back(CONTENT_X),x,y) && io_back()) return;
+  if (page==BLOCK_DEVICES && v.group && control_contains(block_layout_button(right),x,y)) {
+    open_block_layout(h); return;
+  }
   if (page==DISKS) {
     if (control_contains(disk_toolbar(right,2),x,y)) { start(false); return; }
     if (v.group && control_contains(disk_toolbar(right,1),x,y) && !limited_local_sources) {
@@ -3728,6 +3932,7 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   int right = w-15;
   if (page == PROCESSES) return process_view_bar(CONTENT_X,right,h);
   if (page == TOP_IO) return top_io_bar(right,h);
+  if (page == BLOCK_LAYOUT) return block_layout_bar(right,h);
   if (connection_page()) return connection_bar(right,h);
   if (page == SWAP) return swap_bar(right,h);
   if (page == LOCAL_ACCOUNTS) return account_bar(right,h);
@@ -3833,6 +4038,8 @@ static void open_remote_detail(int index) {
 }
 bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
+  if (page==BLOCK_LAYOUT) { key_block_layout(key,w-15,h); return true; }
+  if (page==BLOCK_DEVICES && *io_detail && key==KEY_F6) { open_block_layout(h); return true; }
   if (remote_source() && !showing_detail) {
     if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_TAB) {
       int back = key == KEY_LEFT || (key == KEY_TAB && reverse);
@@ -4115,6 +4322,7 @@ void monitor_draw(int w, int h) {
     return;
   }
   if (page == TOP_IO) { draw_top_io(x,right,h); return; }
+  if (page == BLOCK_LAYOUT) { draw_block_layout(right,h); return; }
   if (connection_page()) { draw_connections(x,right,h); return; }
   if (page == SWAP) { draw_swap(right,h); return; }
   if (page == LOCAL_ACCOUNTS) { draw_accounts(x,right,h); return; }
@@ -4343,6 +4551,8 @@ bool monitor_tap(int x, int y, int w, int h) {
     else process_view_tap(x, y, SIDE_W + 16, w - 15, h);
   } else if (page == TOP_IO) {
     tap_top_io(x,y,w-15,h);
+  } else if (page == BLOCK_LAYOUT) {
+    tap_block_layout(x,y,w-15,h);
   } else if (connection_page()) {
     tap_connections(x,y,w-15,h);
   } else if (page == SWAP) {

@@ -3,6 +3,7 @@
 #include "wallpaper.h"
 #include "app-document.h"
 #include "../kernel/kernel.h"
+#include "file-picker.h"
 #include "files-view.h"
 #include "graphics/client.h"
 #include "power.h"
@@ -19,13 +20,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-static char title[180], next_title[180], script[12001];
+static char title[180], next_title[180], script[WEB_MAX_SCRIPT + 1];
 static char next_layout_id[49];
 static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
-enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR, APP_EDITOR_WEATHER };
+enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
+                 APP_EDITOR_WEATHER, APP_EDITOR_SPATIAL, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+                 APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 static enum AppEditor next_editor, active_editor;
 static bool document_closing, mail_settings, next_mail_settings, skip_view;
 static bool editor_drag;
@@ -34,6 +37,7 @@ static char pending_kind;
 static bool pending_close_sent;
 static struct DocumentOpen {
   char path[PATH_MAX];
+  const char *command;
   enum AppEditor editor;
   bool launching, notified;
 } document_open;
@@ -46,27 +50,70 @@ static struct {
 static unsigned turn;
 static uint64_t opened;
 static void close_content(void);
+static bool office_editor(enum AppEditor editor) { return editor == APP_EDITOR_OFFICE || editor == APP_EDITOR_SLIDES; }
 
 static void open_native_fallback(void) {
   if (document_open.editor == APP_EDITOR_TEXT) text_editor_open(document_open.path);
   else if (document_open.editor == APP_EDITOR_IMAGE) files_open_image(document_open.path);
   document_open = (struct DocumentOpen){0};
 }
-static bool open_editor_file(const char *path,enum AppEditor editor) {
+static bool launch_editor(const char *path,enum AppEditor editor,const char *command) {
   size_t length = strnlen(path,sizeof document_open.path);
-  if (path[0] != '/' || length >= sizeof document_open.path || document_open.notified ||
+  if ((!command && path[0] != '/') || length >= sizeof document_open.path || document_open.notified ||
       (document_open.editor && document_open.editor != editor)) return false;
   memcpy(document_open.path,path,length+1);
+  document_open.command = command;
   document_open.editor = editor;
   if (active_editor == editor) window_open(WIN_CONTENT);
   else if (!document_open.launching) {
     document_open.launching = true;
-    send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_IMAGE ? "paint-open" : "open");
+    send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_IMAGE ? "paint-open" :
+               editor == APP_EDITOR_SPREADSHEET ? "spreadsheet-open" :
+               editor == APP_EDITOR_SLIDES ? "slides-open" :
+               editor == APP_EDITOR_OFFICE ? "office-open" : "open");
   }
   return true;
 }
+static bool open_editor_file(const char *path,enum AppEditor editor) { return launch_editor(path,editor,NULL); }
 bool app_view_open_document(const char *path) { return open_editor_file(path,APP_EDITOR_TEXT); }
+bool app_view_open_spreadsheet(const char *path) { return open_editor_file(path,APP_EDITOR_SPREADSHEET); }
+bool app_view_open_office(const char *path) {
+  const char *ext = strrchr(path,'.');
+  if (ext && !strcasecmp(ext,".pptx")) return open_editor_file(path,APP_EDITOR_SLIDES);
+  return ext && !strcasecmp(ext,".docx") && open_editor_file(path,APP_EDITOR_OFFICE);
+}
 bool app_view_open_image(const char *path) { return open_editor_file(path,APP_EDITOR_IMAGE); }
+static void office_file_chosen(const char *path,void *unused) {
+  (void)unused;
+  if (active_editor != APP_EDITOR_OFFICE_SUITE || screen_guard_active() || power_waiting() || pending_view) return;
+  const char *ext = strrchr(path,'.');
+  if (ext && !strcasecmp(ext,".xlsx")) app_view_open_spreadsheet(path);
+  else if (ext && (!strcasecmp(ext,".docx") || !strcasecmp(ext,".pptx"))) app_view_open_office(path);
+}
+static void office_suite_request(unsigned id,const char *request) {
+  if (screen_guard_active() || power_waiting() || pending_view || app_document_busy() ||
+      document_open.editor || file_picker_belongs_to(WIN_CONTENT)) {
+    webview_editor_reply(id,"E\tunavailable");
+  } else if (!strcmp(request,"status") || !strncmp(request,"clip\n",5)) {
+    app_document_office_request(id,request);
+  } else if (!strcmp(request,"open")) {
+    file_picker_open(WIN_CONTENT,".","docx,xlsx,pptx",office_file_chosen,NULL);
+    webview_editor_reply(id,"OK");
+  } else if (!strcmp(request,"new-xlsx")) {
+    send_frame(APP_DOCUMENT_FRAME,"spreadsheet-open");
+    webview_editor_reply(id,"OK");
+  } else if (!strcmp(request,"new-docx") || !strcmp(request,"new-pptx")) {
+    const char *command = request[4] == 'p' ? "new-pptx" : "new-docx";
+    const bool launched = launch_editor("",request[4] == 'p' ? APP_EDITOR_SLIDES : APP_EDITOR_OFFICE,command);
+    webview_editor_reply(id,launched ? "OK" : "E\tunavailable");
+  } else webview_editor_reply(id,"E\tinvalid");
+}
+bool app_view_open_mail(void) {
+  if (screen_guard_active() || power_waiting() || pending_view) return false;
+  if (active_editor == APP_EDITOR_MAIL && !webview_failed()) window_open(WIN_CONTENT);
+  else send_frame(APP_DOCUMENT_FRAME,"mail-open");
+  return true;
+}
 void app_view_open_mail_settings(void) {
   if (active_editor == APP_EDITOR_MAIL) {
     mail_settings = true;
@@ -160,7 +207,13 @@ void app_view_poll(void) {
       webview_editor_reply(editor_id,"E\tunavailable");
     } else if (selected || skipped) {
       if (document_open.notified && document_open.editor == active_editor) {
-        if (selected) app_document_open_path(editor_id,document_open.path,active_editor == APP_EDITOR_IMAGE);
+        if (selected && active_editor == APP_EDITOR_SPREADSHEET)
+          app_document_spreadsheet_open_path(editor_id,document_open.path);
+        else if (selected && office_editor(active_editor)) {
+          if (document_open.command) app_document_office_request(editor_id,document_open.command);
+          else app_document_office_open_path(editor_id,document_open.path);
+        }
+        else if (selected) app_document_open_path(editor_id,document_open.path,active_editor == APP_EDITOR_IMAGE);
         else webview_editor_reply(editor_id,"C");
         document_open = (struct DocumentOpen){0};
       } else webview_editor_reply(editor_id,"C");
@@ -187,10 +240,23 @@ void app_view_poll(void) {
         free(pending);
       } else window_close(WIN_CONTENT);
       document_closing = false;
-    } else if (active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
+    } else if (!strcmp(request,"office-home") && (office_editor(active_editor) || active_editor == APP_EDITOR_SPREADSHEET)) {
+      if (locked || pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
+      else {
+        send_frame(APP_DOCUMENT_FRAME,"office-home");
+        webview_editor_reply(editor_id,"OK");
+      }
+    } else if (active_editor == APP_EDITOR_OFFICE_SUITE) office_suite_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
     else if (active_editor == APP_EDITOR_CALENDAR || active_editor == APP_EDITOR_WEATHER)
       app_document_daily_request(editor_id,request,active_editor == APP_EDITOR_WEATHER);
     else if (active_editor == APP_EDITOR_MAIL) app_document_mail_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_SPATIAL) app_document_spatial_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_SPREADSHEET) app_document_spreadsheet_request(editor_id,request);
+    else if (office_editor(active_editor)) {
+      if (!strcmp(request,"open")) app_document_office_request(editor_id,active_editor == APP_EDITOR_SLIDES ? "open-pptx" : "open-docx");
+      else app_document_office_request(editor_id,request);
+    }
     else app_document_request(editor_id,request);
     explicit_bzero(request,strlen(request));
     free(request);
@@ -295,7 +361,12 @@ void app_view_message(char kind, const char *text) {
       next_editor = APP_EDITOR_MAIL;
     } else next_editor = !strcmp(text,"+") ? APP_EDITOR_TEXT : !strcmp(text,"paint") ? APP_EDITOR_IMAGE :
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
-                         !strcmp(text,"weather") ? APP_EDITOR_WEATHER : APP_EDITOR_NONE;
+                         !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
+                         !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
+                         !strcmp(text,"spreadsheet") ? APP_EDITOR_SPREADSHEET :
+                         !strcmp(text,"office-suite") ? APP_EDITOR_OFFICE_SUITE :
+                         !strcmp(text,"slides") ? APP_EDITOR_SLIDES :
+                         !strcmp(text,"office") ? APP_EDITOR_OFFICE : APP_EDITOR_NONE;
     return;
   }
   if (kind == 'h') {
@@ -310,6 +381,10 @@ void app_view_message(char kind, const char *text) {
     mail_settings |= next_mail_settings;
     window_open(WIN_CONTENT);
     return;
+  }
+  if (kind == 'b' && office_editor(next_editor) && !document_open.editor) {
+    document_open.editor = next_editor;
+    document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
   if (active_editor && active_editor != APP_EDITOR_WEATHER && webview_editor_supported()) {
     char *pending = strdup(text);
@@ -363,7 +438,10 @@ bool app_view_prepare_web(int w, int h) {
   if (w > 0 && h > 0) {
     unsigned fw, fh;
     web_extent(w, h, &fw, &fh);
-    webview_resize(fw, fh);
+    if (linux_host_fullscreen_supported() && window_resizing(WIN_CONTENT))
+      webview_resize_after_frame(fw, fh);
+    else
+      webview_resize(fw, fh);
   }
   return true;
 }
@@ -513,6 +591,9 @@ bool app_view_key(unsigned code, bool down, bool control) {
                  : code == KEY_ESCAPE    ? 0xff1b
                  : code == KEY_BACKSPACE ? 0xff08
                  : code == KEY_DELETE    ? 0xffff
+                 : code >= KEY_F1 && code <= KEY_F10 ? 0xffbe + (code - KEY_F1)
+                 : code == KEY_F11       ? 0xffc8
+                 : code == KEY_F12       ? 0xffc9
                  : code == KEY_HOME      ? 0xff50
                  : code == KEY_END       ? 0xff57
                  : code == KEY_PAGEUP    ? 0xff55

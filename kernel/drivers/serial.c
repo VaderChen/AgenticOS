@@ -1,5 +1,11 @@
 #include "../kernel.h"
 enum { LIMIT = 16384 };
+#ifdef AGENTICOS_LINUX
+#include "../../linux/webview/protocol.h"
+enum { RECEIVE_LIMIT = WEB_MAX_SCRIPT };
+#else
+enum { RECEIVE_LIMIT = LIMIT };
+#endif
 void send_frame(char type, const char *text) {
     size_t n = length(text);
     size_t max = LIMIT;
@@ -20,7 +26,7 @@ void send_frame(char type, const char *text) {
 void serial_poll(void) {
     static uint8_t stage, type;
     static unsigned size, used;
-    static char payload[LIMIT + 1];
+    static char payload[RECEIVE_LIMIT + 1];
     for (unsigned i = 0; i < 2048; i++) {
         int value = hal.read_byte();
         if (value < 0)
@@ -45,7 +51,7 @@ void serial_poll(void) {
         case 4:
             size |= (unsigned)b << 8;
             used = 0;
-            if (size > LIMIT)
+            if (size > (type == 'h' ? RECEIVE_LIMIT : LIMIT))
                 stage = 0;
             else if (!size) {
                 on_frame(type, "");

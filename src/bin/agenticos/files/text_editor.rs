@@ -1,16 +1,11 @@
 //! 一般帳號的純文字讀寫、格式辨識與原子換檔。
 use super::{hex, label, picker::validate_destination_name, search};
+use agenticos::document_write::{lock_original, persist_update};
 use agenticos::file_checksum::revision_token as version;
-use rustix::fs::{self as fd, FlockOperation, XattrFlags};
 use std::{
-    ffi::OsStr,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
-    },
+    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
     path::Path,
 };
 
@@ -39,10 +34,9 @@ impl TextFormat {
     }
 }
 
-fn open_file(path: &Path, write: bool) -> io::Result<File> {
+fn open_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
-        .write(write)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)?;
     if !file.metadata()?.is_file() {
@@ -108,7 +102,7 @@ pub(super) fn read(
     if query.is_some() && resolved != path {
         return Err(ErrorKind::Unsupported.into());
     }
-    let file = open_file(&resolved, false)?;
+    let file = open_file(&resolved)?;
     let snapshot = version(&file.metadata()?);
     let (format, text) = original(&bounded(&file, limit)?)?;
     if version(&file.metadata()?) != snapshot {
@@ -136,35 +130,6 @@ pub(super) fn read(
         label(resolved.file_name().unwrap_or_default())
     )?;
     out.write_all(text.as_bytes())
-}
-
-fn preserve_attributes(source: &File, target: &File, meta: &Metadata) -> io::Result<()> {
-    if target.metadata()?.gid() != meta.gid() {
-        let changed = unsafe { libc::fchown(target.as_raw_fd(), u32::MAX, meta.gid()) };
-        if changed != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    target.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))?;
-    let capacity = match fd::flistxattr_query(source) {
-        Ok(capacity) => capacity,
-        Err(rustix::io::Errno::NOTSUP) => 0,
-        Err(error) => return Err(error.into()),
-    };
-    if capacity > 0 {
-        let mut names = vec![0; capacity];
-        let count = fd::flistxattr(source, names.as_mut_slice())?;
-        for name in names[..count]
-            .split(|&byte| byte == 0)
-            .filter(|name| !name.is_empty())
-        {
-            let name = OsStr::from_bytes(name);
-            let mut value = vec![0; fd::fgetxattr_query(source, name)?];
-            let length = fd::fgetxattr(source, name, value.as_mut_slice())?;
-            fd::fsetxattr(target, name, &value[..length], XattrFlags::empty())?;
-        }
-    }
-    Ok(())
 }
 
 fn input(length: usize, limit: usize) -> io::Result<Vec<u8>> {
@@ -213,28 +178,12 @@ pub(super) fn save(
         return Err(ErrorKind::InvalidInput.into());
     }
     let supplied = input(length, limit)?;
-    let file = open_file(path, true)?;
-    fd::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
-    let meta = file.metadata()?;
-    if version(&meta) != expected {
-        return Err(stale());
-    }
-    if meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o7000 != 0 {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
+    let file = lock_original(path, expected)?;
     let (format, _) = original(&bounded(&file, limit)?)?;
     let parent = File::open(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
     let directory = format!("/proc/self/fd/{}", parent.as_raw_fd());
-    let anchored = Path::new(&directory).join(path.file_name().ok_or(ErrorKind::InvalidInput)?);
     let pending = stage(&directory, &supplied, format, limit)?;
-    preserve_attributes(&file, pending.as_file(), &meta)?;
-    pending.as_file().sync_all()?;
-    if version(&fs::symlink_metadata(&anchored)?) != expected
-        || version(&fs::symlink_metadata(path)?) != expected
-    {
-        return Err(stale());
-    }
-    let saved = pending.persist(&anchored).map_err(|error| error.error)?;
+    let saved = persist_update(path, &parent, &file, expected, pending)?;
     let result = if parent.sync_all().is_ok() { 'S' } else { 'U' };
     writeln!(out, "{result}\t{}", version(&saved.metadata()?))
 }

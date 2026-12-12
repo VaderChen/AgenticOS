@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Office Documents</title>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light dark);--bg:var(--aos-canvas,#e9eff7);--surface:var(--aos-surface,#fbfdff);--ink:var(--aos-text,#16263e);--muted:var(--aos-secondary,#496178);--line:var(--aos-border,#c4d1e0);--accent:var(--aos-accent,#175fab);--focus:var(--aos-accent,#1773d2)}
+@media(prefers-color-scheme:dark){:root{--bg:var(--aos-canvas,#172434);--surface:var(--aos-surface,#223347);--ink:var(--aos-text,#ecf5ff);--muted:var(--aos-secondary,#bad0e5);--line:var(--aos-border,#4c637d)}}
+*{box-sizing:border-box}body{margin:0;height:100vh;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;display:flex;flex-direction:column}
+header,footer{padding:10px 14px;background:var(--surface)}header{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+h1{margin:0 0 7px;font-size:17px;overflow-wrap:anywhere}h2{font-size:15px;margin:0 0 10px}.actions,.pagination{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+button,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 9px;min-height:33px}button{cursor:pointer}
+button:disabled{opacity:.5;cursor:default}button.primary{background:var(--accent);border-color:var(--accent);color:white;font-weight:600}button:hover:not(.primary):not(:disabled){background:var(--bg)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}output,small{color:var(--muted)}
+main{flex:1;min-height:0;overflow:auto;padding:14px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(260px,2fr);gap:12px;align-content:start}
+section{border:1px solid var(--line);border-radius:9px;padding:13px;background:var(--surface);min-width:0}.fields{display:grid;gap:6px;margin:9px 0}select{width:100%;max-width:100%}
+textarea{min-height:110px;width:100%;resize:vertical}figure{margin:8px 0 0;display:grid;justify-items:center}img{object-fit:contain;display:block;width:auto;max-width:100%;height:auto;border:1px solid var(--line);background:white;box-shadow:0 2px 8px #001e3926}input[type=number]{font:inherit;color:inherit;width:5em;min-height:33px;padding:5px;border:1px solid var(--line);background:var(--surface);border-radius:6px}#preview-panel{background:color-mix(in srgb,var(--bg) 65%,var(--surface));min-height:180px}
+dialog{max-width:min(390px,92vw);border:1px solid var(--line);background:var(--surface);padding:18px;color:var(--ink);border-radius:9px}dialog::backdrop{background:#081c3a82}
+code{display:block;overflow-wrap:anywhere;font-size:12px;margin:5px 0}#setup{grid-column:1/-1}#state{overflow-wrap:anywhere}
+#styled-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:.4em .7em;border-inline-start:3px solid var(--accent)}
+.office-tools button[aria-pressed=true]{background:var(--aos-selection,var(--bg));box-shadow:inset 0 -2px var(--accent)}
+.office-tools button[aria-pressed=mixed]{border-bottom:2px dashed var(--accent)}
+[hidden]{display:none!important}
+@media(max-width:550px){main{display:flex;flex-direction:column}.actions{gap:5px}}
+@media(pointer:coarse){button,select{min-height:48px}}
+/* AGENTIC_OFFICE_CHROME */
+</style>
+</head>
+<body>
+<header class="office-ribbon">
+<div class="office-title-row">
+<div class="office-quick-actions" role="group">
+<button id="quick-save" data-aos-icon="save" disabled></button>
+<button id="undo" data-aos-icon="undo" aria-keyshortcuts="Control+Z Meta+Z" disabled></button>
+<button id="redo" data-aos-icon="redo" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z Meta+Y" disabled></button>
+</div>
+<h1 id="title"></h1>
+</div>
+<div class="office-tabs" role="tablist" aria-label="Agentic Office">
+<button id="file-tab" class="office-tab" role="tab" aria-selected="true" aria-controls="file-tools"></button>
+<button id="home-tab" class="office-tab" role="tab" aria-selected="false" aria-controls="home-tools" tabindex="-1"></button>
+<button id="view-tab" class="office-tab" role="tab" aria-selected="false" aria-controls="view-tools" tabindex="-1"></button>
+</div>
+<div id="file-tools" class="office-tools" role="tabpanel" aria-labelledby="file-tab">
+<div class="office-tool-group"><button id="office-home"></button>
+<button id="word" data-aos-icon="new-document"></button><button id="slides" data-aos-icon="new-presentation"></button></div>
+<button id="open" data-aos-icon="open"></button><button id="update" class="primary" data-aos-icon="save" aria-keyshortcuts="Control+S Meta+S"></button>
+<button id="save" data-aos-icon="save-as" aria-keyshortcuts="Control+Shift+S Meta+Shift+S"></button>
+</div>
+<div id="home-tools" class="office-tools" role="tabpanel" aria-labelledby="home-tab" hidden>
+<button id="append-paragraph" data-aos-icon="append-paragraph" hidden></button>
+<button id="append-slide" data-aos-icon="append-slide" aria-keyshortcuts="Control+M Meta+M" hidden></button>
+<button id="bold" data-aos-icon="bold" aria-pressed="false" aria-keyshortcuts="Control+B Meta+B"></button><button id="italic" data-aos-icon="italic" aria-pressed="false" aria-keyshortcuts="Control+I Meta+I"></button><button id="underline" data-aos-icon="underline" aria-pressed="false" aria-keyshortcuts="Control+U Meta+U"></button>
+<button id="subscript" data-aos-icon="subscript" aria-pressed="false" aria-keyshortcuts="Control+= Meta+="></button>
+<button id="superscript" data-aos-icon="superscript" aria-pressed="false" aria-keyshortcuts="Control+Shift+= Meta+Shift+="></button>
+<button id="strike" data-aos-icon="strike" aria-pressed="false" aria-keyshortcuts="Control+5 Meta+5"></button>
+<button id="cut" data-aos-icon="cut"></button><button id="copy" data-aos-icon="copy"></button>
+<button id="paste" data-aos-icon="paste"></button>
+<button id="find" data-aos-icon="find" aria-keyshortcuts="Control+F Meta+F" disabled></button>
+</div>
+<div id="view-tools" class="office-tools" role="tabpanel" aria-labelledby="view-tab" hidden>
+<button id="preview" data-aos-icon="preview"></button>
+</div>
+</header>
+<main>
+<section id="setup" hidden>
+<h2 id="setup-heading"></h2>
+<code id="install"></code>
+<div class="actions"><button id="copy-install"></button><button id="refresh-runtime"></button></div>
+</section>
+<section id="edit-panel" aria-labelledby="edit-heading">
+<h2 id="edit-heading"></h2>
+<div id="slide-navigation" class="pagination" hidden>
+<button id="prev-slide"></button><output id="slide-number"></output><button id="next-slide"></button>
+<form id="slide-go" class="pagination"><label id="slide-label" for="slide-target"></label><input id="slide-target" type="number" min="1" value="1" required><button id="slide-jump" type="submit"></button></form>
+</div>
+<form id="edit-form" method="post">
+<div class="fields"><label id="block-label" for="block"></label><select id="block" name="block"></select>
+<label id="text-label" for="text"></label><textarea id="text" name="text" rows="5"></textarea><div id="styled-text" role="group" hidden></div></div>
+<button id="apply" type="submit"></button>
+</form>
+<div class="pagination"><button id="prev-block"></button><button id="next-block"></button></div>
+</section>
+<section id="preview-panel" aria-labelledby="preview-heading">
+<h2 id="preview-heading"></h2>
+<div class="pagination">
+<button id="prev-page"></button><output id="page-number"></output><button id="next-page"></button>
+</div>
+<figure id="paper" hidden><img id="image" width="920" height="740" alt="Document page"></figure>
+</section>
+</main>
+<footer><output id="state" role="status"></output></footer>
+<dialog id="discard-modal" aria-labelledby="discard-heading">
+<h2 id="discard-heading"></h2>
+<form class="actions" method="dialog"><button id="cancel" value="cancel" autofocus></button><button id="discard" value="discard"></button></form>
+</dialog>
+<template id="office-translations">
+{
+"en":["Office Documents","New DOCX","New PPTX","Open","Save as","LibreOffice is required","Copy installation command","Check again","Edit text","Previous slide","Next slide","Text block","Text","Apply","Previous blocks","More blocks","Page preview","Render page","Previous page","Next page","Discard unsaved changes?","Cancel","Discard","Untitled","Working…","Saved","Cannot complete the Office operation.","Unsaved changes","Use one line of up to 8192 UTF-8 bytes.","Document page","Saved. Disk sync was not confirmed.","File","Home","View","Office Home","Cut","Copy","Paste","Slide","Go","Save","Append paragraph","Append slide","Bold","Italic","Underline","Formatted text"],
+"zh":["Office 文件與簡報","新增 DOCX","新增 PPTX","開啟","另存新檔","請先安裝 LibreOffice 元件","複製安裝指令","重新檢查","編輯文字","上一張投影片","下一張投影片","文字區塊","文字","套用","上一組文字","下一組文字","頁面預覽","產生預覽","上一頁","下一頁","要捨棄未儲存的修改嗎？","取消","捨棄","未命名","處理中…","已儲存","無法完成 Office 文件操作。","尚未儲存","請輸入不超過 8192 個 UTF-8 位元組的單行文字。","文件預覽","已儲存，磁碟同步待確認。","檔案","常用","檢視","Office 首頁","剪下","複製","貼上","投影片","前往","儲存","在末尾新增段落","在末尾新增投影片","粗體","斜體","底線","套用格式的文字"],
+"ja":["Office 文書とプレゼン","新規 DOCX","新規 PPTX","開く","名前を付けて保存","LibreOffice が必要です","インストールコマンドをコピー","再確認","テキストを編集","前のスライド","次のスライド","テキストブロック","テキスト","適用","前のブロック","次のブロック","ページプレビュー","プレビューを作成","前のページ","次のページ","未保存の変更を破棄しますか？","キャンセル","破棄","名称未設定","処理中…","保存済み","Office の操作を完了できません。","未保存の変更","1 行、最大 8192 UTF-8 バイトのテキストを入力してください。","文書ページ","保存しました。ディスク同期は未確認です。","ファイル","ホーム","表示","Office ホーム","切り取り","コピー","貼り付け","スライド","移動","保存","末尾に段落を追加","末尾にスライドを追加","太字","斜体","下線","書式付きテキスト"],
+"ko":["Office 문서 및 프레젠테이션","새 DOCX","새 PPTX","열기","다른 이름으로 저장","LibreOffice가 필요합니다","설치 명령 복사","다시 확인","텍스트 편집","이전 슬라이드","다음 슬라이드","텍스트 블록","텍스트","적용","이전 블록","다음 블록","페이지 미리 보기","미리 보기 만들기","이전 페이지","다음 페이지","저장하지 않은 변경 사항을 버릴까요?","취소","버리기","제목 없음","처리 중…","저장됨","Office 작업을 완료할 수 없습니다.","저장하지 않은 변경 사항","UTF-8 8192바이트 이하인 한 줄을 입력하세요.","문서 페이지","저장했습니다. 디스크 동기화는 확인되지 않았습니다.","파일","홈","보기","Office 홈","잘라내기","복사","붙여넣기","슬라이드","이동","저장","끝에 단락 추가","끝에 슬라이드 추가","굵게","기울임꼴","밑줄","서식이 적용된 텍스트"]
+}
+</template>
+<!-- AGENTIC_OFFICE_FIND -->
+</body>
+</html>

@@ -28,7 +28,7 @@ struct Reply<'a> {
     question_index: Option<usize>,
 }
 
-fn journal(directory: &Path) -> Result<Option<PendingReply>> {
+pub(super) fn journal(directory: &Path) -> Result<Option<PendingReply>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)

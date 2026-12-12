@@ -1,0 +1,46 @@
+#!/bin/sh
+# 生圖引擎與驅動共用 glibc，桌面繼續使用原本的 Vulkan 函式庫。
+set -eu
+bundle=$(cd "$(dirname "$0")" && pwd -P)
+engine=$bundle/engine
+base=/opt/agenticos/local-ai
+card=$(cat "$bundle/backend")
+case "$card" in
+    cuda)
+        loader=$base/cuda/loader
+        libs=$engine:$bundle/lib:$base/cuda/lib:$base/nvidia/lib
+        plugin=$engine/libggml-cuda.so
+        ;;
+    nvidia)
+        driver=/opt/agenticos/nvidia-vulkan
+        [ "$(cat "$driver/version")" = "$(cat /sys/module/nvidia/version)" ]
+        loader=$base/cuda/loader
+        libs=$engine:$base/cuda/lib:$driver/lib
+        plugin=$engine/libggml-vulkan.so
+        export VK_DRIVER_FILES="$driver/nvidia_icd.json"
+        ;;
+    radeon)
+        # 由目前 Strata 套件提供與其控制程序相同的 glibc。
+        case "${AGENTICOS_STRATA_MODEL_ID:-}" in
+            inkling-2-mini|qwen4-35b-a3b) model=$AGENTICOS_STRATA_MODEL_ID ;;
+            *) model=$(cat /var/lib/agenticos-local-ai/model-id) ;;
+        esac
+        case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) exit 2 ;; esac
+        libc=$base/strata-models/$model/lib
+        loader=$libc/ld-linux-x86-64.so.2
+        libs=$engine:$bundle/radeon/usr/lib/x86_64-linux-gnu:$libc
+        plugin=$engine/libggml-vulkan.so
+        export VK_DRIVER_FILES="$bundle/radeon_icd.json"
+        ;;
+    *) exit 2 ;;
+esac
+export VK_LOADER_LAYERS_DISABLE='~implicit~'
+# 以 glibc 載入器啟動時，ggml 會從工作目錄尋找各 GPU 與 CPU 外掛。
+cd "$engine"
+export GGML_BACKEND_PATH="$plugin"
+program=sd-cli
+if [ "${1:-}" = --private-server ]; then
+    shift
+    program=sd-server
+fi
+exec "$loader" --inhibit-cache --library-path "$libs" "$engine/$program" "$@"

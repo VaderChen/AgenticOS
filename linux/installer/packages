@@ -37,7 +37,7 @@ while read -r component version package_arch; do
       for f in "$a"/fonts/*; do put "$f" "usr/share/fonts/agenticos/${f##*/}" 644; done
       put linux/60-agenticos.conf etc/fonts/conf.d/60-agenticos.conf 644 ;;
     desktop)
-      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts $wifi_apk_dependencies $firewall_apk_dependencies"
+      deps="busybox-binsh busybox alpine-baselayout alsa-utils agenticos-fonts $wifi_apk_dependencies $firewall_apk_dependencies"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       link /opt/agenticos/agenticos usr/local/bin/agenticos
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
@@ -47,6 +47,8 @@ while read -r component version package_arch; do
       put linux/xdg-open usr/local/bin/xdg-open 755
       put linux/agenticos-kernel usr/local/sbin/agenticos-kernel 755
       put "$a/agenticos-monitor" usr/local/bin/agenticos-monitor 755
+      put "$a/agenticos-spatial-hrtf.so" opt/agenticos/audio/hrtf.so 644
+      put "$a/agenticos-spatial-output.so" opt/agenticos/audio/output.so 644
       put "$a/agenticos-bluetooth" usr/local/libexec/agenticos-bluetooth 755
       put linux/webview/launch usr/local/libexec/agenticos-webview-launch 755
       put linux/browser/sandbox usr/local/libexec/agenticos-browser-sandbox 755
@@ -67,7 +69,7 @@ while read -r component version package_arch; do
       done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
-      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
+      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt assets/IronCalc-MIT.txt assets/IronCalc-THIRD-PARTY-NOTICES.md linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
       put linux/installer/agenticos-wifi.openrc etc/init.d/agenticos-wifi 755
       put linux/installer/bmc.openrc etc/init.d/agenticos-bmc 755
@@ -75,8 +77,14 @@ while read -r component version package_arch; do
       put linux/installer/agenticos-time.openrc etc/init.d/agenticos-time 755
       put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
+      put linux/installer/local-ai-inkling-direct.jinja usr/local/libexec/local-ai-inkling-direct.jinja 644
       if [ "$arch" = x86_64 ]; then
         put linux/installer/local-ai-strata usr/local/sbin/agenticos-strata 755
+        put linux/installer/local-ai-install-image usr/local/sbin/agenticos-install-image 755
+        put linux/installer/local-ai-image-run usr/local/libexec/local-ai-image-run 755
+        put linux/installer/local-ai-image-cuda usr/local/libexec/local-ai-image-cuda 755
+        put linux/installer/local-ai-generate-image usr/local/bin/agenticos-generate-image 755
+        put linux/installer/local-ai-image-radeon-packages usr/local/libexec/local-ai-image-radeon-packages 644
         put linux/installer/local-ai-strata-model.py usr/local/libexec/local-ai-strata-model.py 644
         put linux/installer/local-ai-strata-dedup.py usr/local/libexec/local-ai-strata-dedup.py 644
         put linux/installer/local-ai-install-strata usr/local/libexec/local-ai-install-strata 755
@@ -124,6 +132,7 @@ while read -r component version package_arch; do
     media)
       deps="$media_apk_dependencies"
       put "$a/agenticos-media" usr/local/libexec/agenticos-media 755
+      put "$a/agenticos-media-hrtf.so" usr/local/libexec/agenticos-media-hrtf.so 644
       put "$a/agenticos-wallpaper-vaapi" usr/local/libexec/agenticos-wallpaper-vaapi 755
       if [ "$arch" = x86_64 ]; then
         put linux/media/wallpaper-nvidia usr/local/libexec/agenticos-wallpaper-nvidia 755

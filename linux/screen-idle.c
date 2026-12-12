@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "screen-idle.h"
 #include "collection.h"
+#include "desktop-open.h"
 #include "power.h"
 #include "strings.h"
 #include "surface.h"
@@ -25,15 +26,44 @@ static const struct {
   {5,"5",T_screen_idle_5}, {10,"10",T_screen_idle_10},
   {15,"15",T_screen_idle_15}, {30,"30",T_screen_idle_30}
 };
-enum { DELAY_COUNT = sizeof delays/sizeof *delays, LOCK_CHOICE = DELAY_COUNT, BACK_CHOICE, CHOICES };
+enum { DELAY_COUNT = sizeof delays/sizeof *delays, LOCK_CHOICE = DELAY_COUNT, AWAKE_CHOICE, BACK_CHOICE, CHOICES };
 enum IdleError { IDLE_OK, IDLE_ACCOUNT, IDLE_LOCK_FAILED, IDLE_SCREEN_FAILED };
+enum AwakeMode { AWAKE_OFF, AWAKE_SESSION, AWAKE_TIMED };
+enum { AWAKE_MAX_SECONDS = 24*60*60 };
 
 static struct {
-  uint64_t last_activity;
-  unsigned delay, focus;
+  uint64_t last_activity, awake_until;
+  unsigned delay, focus, holds, awake_duration, awake_minutes;
   enum IdleError error;
-  bool armed, lock, inhibited, automatic_off, save_failed;
+  enum AwakeMode awake;
+  bool armed, lock, inhibited, automatic_off, save_failed, awake_panel;
 } idle;
+
+static uint64_t awake_remaining(void) {
+  if (idle.awake != AWAKE_TIMED) return 0;
+  uint64_t now = linux_retention_ms();
+  return idle.awake_until > now ? idle.awake_until-now : 0;
+}
+static enum AwakeMode awake_mode(uint64_t left) {
+  return idle.awake == AWAKE_TIMED && !left ? AWAKE_OFF : idle.awake;
+}
+static void awake_changed(void) {
+  screen_idle_activity(hal.millis());
+  if (window_content_visible(WIN_DISPLAY)) desktop_invalidate();
+}
+void screen_awake_holds(unsigned count) {
+  if (count == idle.holds) return;
+  idle.holds = count;
+  awake_changed();
+}
+static void set_awake(enum AwakeMode mode,unsigned seconds) {
+  idle.awake = mode;
+  idle.awake_until = mode == AWAKE_TIMED ? linux_retention_ms()+(uint64_t)seconds*1000 : 0;
+  idle.awake_duration = seconds;
+  idle.awake_minutes = (seconds+59)/60;
+  if (mode == AWAKE_OFF) desktop_open_awake_clear();
+  awake_changed();
+}
 
 static bool parse_setting(const char *text,unsigned *delay,bool *lock) {
   const char *tab = strchr(text,'\t');
@@ -53,6 +83,7 @@ void screen_idle_activity(uint64_t now) {
   idle.armed = true;
 }
 void screen_idle_start(uint64_t now) {
+  desktop_open_awake_clear();
   memset(&idle,0,sizeof idle);
   screen_idle_activity(now);
   int fd = open(IDLE_CONFIG,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
@@ -112,7 +143,22 @@ static uint64_t remaining(uint64_t now) {
   return elapsed >= duration ? 0 : duration-elapsed;
 }
 void screen_idle_poll(uint64_t now,bool inhibit) {
-  inhibit = idle.delay && inhibit;
+  uint64_t left = awake_remaining();
+  if ((idle.awake != AWAKE_OFF || idle.holds) && (screen_guard_active() || !linux_screen_awake())) {
+    set_awake(AWAKE_OFF,0);
+    left = 0;
+  } else if (idle.awake == AWAKE_TIMED && !left) {
+    idle.awake = AWAKE_OFF;
+    idle.awake_until = 0;
+    idle.awake_duration = 0;
+    screen_idle_activity(now);
+  }
+  unsigned minutes = (unsigned)((left+59999)/60000);
+  if (idle.awake_minutes != minutes) {
+    idle.awake_minutes = minutes;
+    if (idle.awake_panel && window_content_visible(WIN_DISPLAY)) desktop_invalidate();
+  }
+  inhibit = idle.delay && (inhibit || idle.awake != AWAKE_OFF || idle.holds);
   if (inhibit || idle.inhibited) screen_idle_activity(now);
   if (idle.inhibited != inhibit) {
     idle.inhibited = inhibit;
@@ -133,6 +179,12 @@ void screen_idle_poll(uint64_t now,bool inhibit) {
   if (idle.error) desktop_invalidate();
 }
 unsigned screen_idle_wait(uint64_t now,unsigned idle_ms) {
+  if (idle.awake == AWAKE_TIMED && !power_waiting()) {
+    uint64_t left = awake_remaining();
+    uint64_t refresh = left && idle.awake_panel && window_content_visible(WIN_DISPLAY) ?
+                       (left-1)%60000+1 : left;
+    if (refresh < idle_ms) idle_ms = (unsigned)refresh;
+  }
   if (!idle.delay || !idle.armed || idle.inhibited || power_waiting()) return idle_ms;
   uint64_t left = remaining(now);
   return left < idle_ms ? (unsigned)left : idle_ms;
@@ -144,21 +196,100 @@ size_t screen_idle_line(char *out,size_t cap) {
   return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
+size_t screen_awake_request(const char *request,char *out,size_t cap) {
+  if (!strcmp(request,"off")) set_awake(AWAKE_OFF,0);
+  else if (!strcmp(request,"session")) set_awake(AWAKE_SESSION,0);
+  else if (strncmp(request,"for\t",4) == 0) {
+    unsigned seconds = 0;
+    for (const char *p = request+4; *p; ++p) {
+      if (*p < '0' || *p > '9' || seconds > AWAKE_MAX_SECONDS/10) return 0;
+      seconds = seconds*10+(unsigned)(*p-'0');
+    }
+    if (!seconds || seconds > AWAKE_MAX_SECONDS) return 0;
+    set_awake(AWAKE_TIMED,seconds);
+  } else if (strcmp(request,"status")) return 0;
+  uint64_t left = awake_remaining();
+  enum AwakeMode mode = awake_mode(left);
+  static const char *const names[] = {"off","session","timed"};
+  int used = snprintf(out,cap,"v1\t%s\t%llu\t%u\t%u\n",names[mode],
+                      (unsigned long long)((left+999)/1000),idle.holds,
+                      idle.delay && (mode != AWAKE_OFF || idle.holds) ? 1u : 0u);
+  return used > 0 && (size_t)used < cap ? (size_t)used : 0;
+}
+
 static struct ControlRect box(unsigned choice,int w) {
   if (choice == BACK_CHOICE) return (struct ControlRect){14,8,40,36};
   if (choice == LOCK_CHOICE) return (struct ControlRect){22,207,w-44,36};
+  if (choice == AWAKE_CHOICE) return (struct ControlRect){14,247,w-28,39};
   int step = (w-44+8)/3;
   return (struct ControlRect){22+(int)(choice%3)*step,111+(int)(choice/3)*43,step-8,35};
 }
 static void choose(unsigned choice) {
   if (choice < DELAY_COUNT) change_setting(choice,idle.lock);
   else if (choice == LOCK_CHOICE) change_setting(idle.delay,!idle.lock);
+  else if (choice == AWAKE_CHOICE) screen_awake_panel_open();
 }
 void screen_idle_panel_open(void) {
+  idle.awake_panel = false;
   idle.focus = idle.delay;
   idle.save_failed = false;
 }
+
+enum { AWAKE_NORMAL, AWAKE_HALF_HOUR, AWAKE_HOUR, AWAKE_UNTIL_OFF, AWAKE_BACK, AWAKE_CHOICES };
+static const unsigned awake_labels[] = {T_keep_awake_off,T_screen_idle_30,T_keep_awake_hour,T_keep_awake_session};
+static const unsigned awake_seconds[] = {0,1800,3600,0};
+void screen_awake_panel_open(void) {
+  idle.awake_panel = true;
+  idle.focus = AWAKE_BACK;
+  desktop_invalidate();
+}
+static struct ControlRect awake_box(unsigned choice,int w) {
+  if (choice == AWAKE_BACK) return box(BACK_CHOICE,w);
+  int half = (w-50)/2;
+  return (struct ControlRect){20+(int)(choice%2)*(half+10),101+(int)(choice/2)*43,half,36};
+}
+static void awake_panel_draw(int w) {
+  struct ControlRect back = awake_box(AWAKE_BACK,w);
+  if (idle.focus == AWAKE_BACK) control_focus_outline(back);
+  control_icon_action(back,IC_BACK,T_back,false);
+  row_label(66,back.y,w-80,back.h,tr(T_keep_awake),INK,1,false);
+  control_card(14,54,w-28,135);
+  row_label(24,60,w-48,33,tr(T_keep_awake_duration),INK,1,false);
+  uint64_t left = awake_remaining();
+  enum AwakeMode mode = awake_mode(left);
+  for (unsigned choice = 0; choice < AWAKE_BACK; ++choice) {
+    struct ControlRect r = awake_box(choice,w);
+    bool active = (mode == AWAKE_OFF && !idle.holds && choice == AWAKE_NORMAL) ||
+                  (mode == AWAKE_SESSION && choice == AWAKE_UNTIL_OFF) ||
+                  (mode == AWAKE_TIMED && awake_seconds[choice] == idle.awake_duration);
+    if (idle.focus == choice) control_focus_outline(r);
+    control_face(r.x,r.y,r.w,r.h,active);
+    row_label(r.x+4,r.y,r.w-8,r.h,tr(awake_labels[choice]),active ? ON_ACCENT : INK,1,true);
+  }
+  char message[120] = "";
+  if (!idle.delay) snprintf(message,sizeof message,"%s",tr(T_keep_awake_no_timeout));
+  else if (mode == AWAKE_TIMED)
+    snprintf(message,sizeof message,tr(T_keep_awake_left),(unsigned)((left+59999)/60000));
+  else if (mode == AWAKE_SESSION) snprintf(message,sizeof message,"%s",tr(T_keep_awake_on));
+  if (*message) row_label_pixels(22,200,w-44,25,message,INK,14,false);
+  if (idle.holds) {
+    snprintf(message,sizeof message,tr(T_keep_awake_commands),idle.holds);
+    row_label_pixels(22,229,w-44,25,message,INK,14,false);
+  }
+  row_label_pixels(22,263,w-44,25,tr(T_keep_awake_lock),DIM,13,false);
+}
+static void awake_panel_choose(unsigned choice) {
+  if (choice == AWAKE_BACK) {
+    idle.awake_panel = false;
+    idle.focus = AWAKE_CHOICE;
+  } else if (choice == AWAKE_NORMAL) set_awake(AWAKE_OFF,0);
+  else if (choice == AWAKE_UNTIL_OFF) set_awake(AWAKE_SESSION,0);
+  else set_awake(AWAKE_TIMED,awake_seconds[choice]);
+  desktop_invalidate();
+}
+
 void screen_idle_panel_draw(int w) {
+  if (idle.awake_panel) { awake_panel_draw(w); return; }
   struct ControlRect back = box(BACK_CHOICE,w);
   if (idle.focus == BACK_CHOICE) rounded(back.x-2,back.y-2,back.w+4,back.h+4,CONTROL_RADIUS,ACCENT);
   control_icon_action(back,IC_BACK,T_back,false);
@@ -172,12 +303,28 @@ void screen_idle_panel_draw(int w) {
   }
   struct ControlRect lock = box(LOCK_CHOICE,w);
   control_switch_row(lock,tr(T_screen_idle_lock),idle.lock,LOCK_CHOICE == idle.focus);
+  struct ControlRect awake = box(AWAKE_CHOICE,w);
+  if (idle.focus == AWAKE_CHOICE) control_focus_outline(awake);
+  control_face(awake.x,awake.y,awake.w,awake.h,false);
+  linux_icon(IC_DISPLAY,awake.x+10,awake.y+10,18,ACCENT,0);
+  row_label(awake.x+39,awake.y,awake.w-70,awake.h,tr(T_keep_awake),INK,1,false);
+  linux_icon(IC_FORWARD,awake.x+awake.w-26,awake.y+10,18,DIM,0);
+  control_hint(awake,T_keep_awake);
   static const unsigned errors[] = {0,T_lock_need_account,T_screen_idle_lock_failed,T_screen_idle_blank_failed};
   unsigned status = idle.save_failed ? T_screen_idle_save_failed : idle.error ? errors[idle.error] :
                     idle.inhibited ? T_screen_idle_wait : 0;
-  if (status) label(22,261,tr(status),DIM,1,w-22);
+  if (status) row_label_pixels(22,292,w-44,24,tr(status),DIM,13,false);
 }
 bool screen_idle_panel_tap(int x,int y,int w) {
+  if (idle.awake_panel) {
+    for (unsigned choice = 0; choice < AWAKE_CHOICES; ++choice) {
+      if (!control_contains(awake_box(choice,w),x,y)) continue;
+      idle.focus = choice;
+      awake_panel_choose(choice);
+      break;
+    }
+    return true;
+  }
   for (unsigned choice = 0; choice < CHOICES; ++choice) {
     if (!control_contains(box(choice,w),x,y)) continue;
     if (choice == BACK_CHOICE) return false;
@@ -189,12 +336,17 @@ bool screen_idle_panel_tap(int x,int y,int w) {
 }
 bool screen_idle_panel_key(unsigned key,bool reverse) {
   bool activate = key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE;
+  if (idle.awake_panel && (activate || key == KEY_ESCAPE)) {
+    awake_panel_choose(key == KEY_ESCAPE ? AWAKE_BACK : idle.focus);
+    return true;
+  }
   if (key == KEY_ESCAPE || (activate && idle.focus == BACK_CHOICE))
     return false;
   if (activate) choose(idle.focus);
   else if (key == KEY_LEFT || key == KEY_UP || key == KEY_RIGHT || key == KEY_DOWN || key == KEY_TAB) {
     bool back = key == KEY_LEFT || key == KEY_UP || (key == KEY_TAB && reverse);
-    idle.focus = (idle.focus+(back ? CHOICES-1 : 1))%CHOICES;
+    unsigned count = idle.awake_panel ? AWAKE_CHOICES : CHOICES;
+    idle.focus = (idle.focus+(back ? count-1 : 1))%count;
   }
   desktop_invalidate();
   return true;

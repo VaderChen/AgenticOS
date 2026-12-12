@@ -591,6 +591,12 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() < 24 && !id.chars().any(char::is_control)
 }
 
+pub fn message_reference(text: &str) -> Option<(&str, usize)> {
+    let (id, index) = text.strip_prefix("agenticos:conversation/")?.rsplit_once('#')?;
+    let index = index.parse::<usize>().ok().filter(|index| *index > 0)?;
+    valid_id(id).then_some((id,index))
+}
+
 fn case_insensitive_literal(text: &str) -> Result<Regex, regex::Error> {
     RegexBuilder::new(&escape(text)).case_insensitive(true).build()
 }
@@ -668,11 +674,28 @@ impl Scope {
 }
 
 fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, scope: Scope) -> Result<Page<'a>> {
-    let pattern = literal_pattern(query)?;
     let mut page = Page {
         hits: Vec::with_capacity(PAGE_SIZE),
         next_cursor: None,
     };
+    if scope != Scope::Resumable && let Some((id, index)) = message_reference(query) {
+        if cursor == 0
+            && let Some(thread) = threads.iter().find(|thread| thread.id == id && thread.archived == (scope == Scope::Archived))
+            && let Some(message) = thread.messages.get(index-1).filter(|message| message.visible())
+        {
+            page.hits.push(Hit {
+                id: &thread.id,
+                title: display(&thread.title, 160),
+                pinned: thread.pinned,
+                message: Some(index),
+                read_cursor: Some(format!("at:{index}:0")),
+                resume_run_id: None,
+                snippet: excerpt_at(&message.content, 0),
+            });
+        }
+        return Ok(page);
+    }
+    let pattern = literal_pattern(query)?;
     for (offset, thread) in threads.iter().rev().enumerate().skip(cursor) {
         if thread.archived != (scope == Scope::Archived) || !valid_id(&thread.id) {
             continue;

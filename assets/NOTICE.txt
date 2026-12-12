@@ -1,5 +1,8 @@
 AgenticOS 第三方資料
 
+試算表以 IronCalc 0.9.1 讀寫 XLSX 並計算公式。採用上游提供的 MIT 授權。授權文字及其 Unicode CLDR 資料聲明隨安裝套件提供。
+https://github.com/ironcalc/IronCalc/releases/tag/v0.9.1
+
 字型資料來自 GNU Unifont 16.0.04。作者包括 Roman Czyborra、Paul Hardy 及 GNU Unifont 貢獻者。此發行版採用 SIL Open Font License 1.1。原始字型檔保存在 assets/unifont.hex.gz。
 https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/
 

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "controls.h"
+#include "app-view.h"
+#include "browser/client.h"
 #include "collection.h"
 #include "clock-timer.h"
 #include "strings.h"
@@ -60,8 +62,9 @@ enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, M
        MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
-       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN };
-static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
+       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN, MENU_MAIL, MENU_NETFLIX,
+       MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
+static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_VOICE},
                                             [MENU_AGENT] = {WIN_NONE, IC_CHAT},
@@ -81,14 +84,16 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_PRINT, IC_PRINTER},
                                             {WIN_FILE_TRANSFERS, IC_COPY},
                                             {WIN_POWER_ACTIONS, IC_POWER},
-                                            {WIN_NONE, IC_EXIT_FULLSCREEN}};
-enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
-enum { MENU_GROUP_BASE = MENU_EXIT_FULLSCREEN+1 };
+                                            {WIN_NONE, IC_EXIT_FULLSCREEN}, {WIN_NONE, IC_MAIL},
+                                            {WIN_NONE, IC_FILM},
+                                            [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
+enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT, MENU_VIRTUAL_DESKTOPS };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
-  MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_APPLICATIONS,MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
+  MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_VIRTUAL_DESKTOPS,MENU_GROUP_BASE+MENU_APPLICATIONS,
+  MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
 static const int menu_workspace[] = {MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
   MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
-static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_PLANS,MENU_CHROME,
+static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_MAIL,MENU_PLANS,MENU_CHROME,MENU_NETFLIX,
   MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
 static const int menu_management[] = {MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
 struct SettingsEntry {
@@ -116,8 +121,9 @@ static const struct {
     SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
     {{WIN_INPUT,IC_KEYBOARD},0,"keyboard",NULL,"keyboard 鍵盤 キーボード 키보드"},
     SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
-    SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel touchpad trackpad 滑鼠 觸控板 指標速度 自然捲動 滾輪 マウス トラックパッド 마우스 터치패드"),
-    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키")}, 5},
+    SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
+    SETTING(WIN_TOUCHPAD,IC_MOUSE,"trackpad tap click typing palm gesture 觸控板 輕點 手勢 防誤觸 トラックパッド タップ 터치패드 탭"),
+    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키")}, 6},
   [SETTINGS_DEVICE] = {"device", T_settings_device, {
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
     {{WIN_DISPLAY,IC_SETTINGS},T_theme_title,"theme",linux_open_theme,
@@ -144,6 +150,8 @@ static const struct {
 static const struct SettingsEntry display_subpages[] = {
   {{WIN_DISPLAY,IC_TIME},T_screen_idle_settings,"screen-idle",linux_open_display_idle,
     "idle automatic lock display timeout 自動鎖定 鎖定螢幕 螢幕逾時 閒置熄屏 自動ロック 자동 잠금"},
+  {{WIN_DISPLAY,IC_DISPLAY},T_keep_awake,"keep-awake",linux_open_keep_awake,
+    "keep awake caffeinate prevent display sleep 保持螢幕開啟 簡報 暫停熄屏 画面点灯 화면 켜기"},
   {{WIN_DISPLAY,IC_COLOR_METER},T_display_color_filters,"display-colors",linux_open_display_colors,
     "color colour filter grayscale invert 灰階 反相 顏色 色反転 그레이스케일 색상 반전"},
   {{WIN_DISPLAY,IC_SEARCH},T_display_magnifier,"magnifier",linux_open_display_magnifier,
@@ -182,6 +190,7 @@ static const struct {
   [MENU_WORKSPACE]={menu_workspace,LENGTH(menu_workspace),T_system_menu_workspace,IC_RESTORE},
   [MENU_APPLICATIONS]={menu_applications,LENGTH(menu_applications),T_system_menu_apps,IC_APPS},
   [MENU_MANAGEMENT]={menu_management,LENGTH(menu_management),T_system_menu_management,IC_SETTINGS},
+  [MENU_VIRTUAL_DESKTOPS]={NULL,0,T_virtual_desktops,IC_RESTORE},
 };
 enum {
   SYSTEM_BUTTON = 48,
@@ -216,10 +225,16 @@ struct MenuLayout {
 };
 
 static int page_count(enum MenuPage page) {
+  if (page == MENU_VIRTUAL_DESKTOPS) return (int)windows_desktop_count()+2;
   return menu_pages[page].count + (page == MENU_ROOT && linux_host_fullscreen_supported());
 }
 
 static int page_item(enum MenuPage page,int row) {
+  if (page == MENU_VIRTUAL_DESKTOPS) {
+    int count = (int)windows_desktop_count();
+    if (row < count) return MENU_FIRST_DESKTOP+row;
+    return row == count ? MENU_NEW_DESKTOP : MENU_CLOSE_DESKTOP;
+  }
   if (page == MENU_ROOT && linux_host_fullscreen_supported() && row >= LENGTH(menu_root)-1)
     return row == LENGTH(menu_root)-1 ? MENU_EXIT_FULLSCREEN : MENU_POWER;
   return menu_pages[page].items[row];
@@ -537,6 +552,9 @@ void shell_menu_close(void) {
 static bool menu_item_enabled(int index) {
   if (index == MENU_SWITCHER) return windows_switcher_available();
   if (index == MENU_SHOW_DESKTOP) return windows_desktop_available();
+  if (index == MENU_NEW_DESKTOP) return windows_desktop_switch_available() && windows_desktop_count() < VIRTUAL_DESKTOP_LIMIT;
+  if (index == MENU_CLOSE_DESKTOP) return windows_desktop_switch_available() && windows_desktop_count() > 1;
+  if (index >= MENU_FIRST_DESKTOP && index < MENU_GROUP_BASE) return windows_desktop_switch_available();
   return true;
 }
 static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t first,int selection,const struct ScrollBarInput *scroll) {
@@ -556,15 +574,26 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
     unsigned color = enabled ? (selected ? ON_ACCENT : INK) : DIM;
     int icon = 20;
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
-    enum Icon glyph = i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
+    bool desktop = i >= MENU_FIRST_DESKTOP && i < MENU_GROUP_BASE;
+    enum Icon glyph = desktop ? IC_DISPLAY : i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
     linux_icon(glyph,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
     int label_width = row.w-49;
+    char desktop_label[72];
     const char *title;
     if (i >= MENU_GROUP_BASE) {
       title = tr(menu_pages[i-MENU_GROUP_BASE].title);
       label_width -= 24;
       linux_icon(IC_FORWARD,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
-    } else if (i >= MENU_DESKTOP && i <= MENU_AGENT) {
+    } else if (desktop) {
+      unsigned number = (unsigned)(i-MENU_FIRST_DESKTOP+1);
+      snprintf(desktop_label,sizeof desktop_label,"%s %u",tr(T_virtual_desktop),number);
+      title = desktop_label;
+      label_width -= 24;
+      if (number == windows_desktop_current())
+        linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
+    } else if (i == MENU_NEW_DESKTOP) title = tr(T_virtual_desktop_new);
+    else if (i == MENU_CLOSE_DESKTOP) title = tr(T_virtual_desktop_close);
+    else if (i >= MENU_DESKTOP && i <= MENU_AGENT) {
       enum HomeMode mode = desktop_menu_mode(i-MENU_DESKTOP);
       title = tr(desktop_mode_label(mode));
       label_width -= 24;
@@ -575,6 +604,9 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
     else if (i == MENU_SHORTCUTS) title = tr(T_shortcuts_title);
     else if (i == MENU_RECENT_FILES) title = tr(T_files_recent);
     else if (i == MENU_EXIT_FULLSCREEN) title = tr(T_exit_fullscreen);
+    else if (i == MENU_MAIL) title = tr(T_mail_app);
+    else if (i == MENU_NETFLIX) title = tr(T_netflix_app);
+    else if (i == MENU_CHROME) title = tr(T_browser);
     else title = window_title(system_items[i].id);
     row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
     if (i == MENU_SETTINGS || i == MENU_AGENT || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
@@ -623,7 +655,27 @@ static void select_menu(int index) {
     else if (index == MENU_SHORTCUTS) linux_open_shortcuts();
     else if (index == MENU_RECENT_FILES) linux_open_recent_files();
     else if (index == MENU_EXIT_FULLSCREEN) send_frame((char)HOST_FULLSCREEN_FRAME,"exit");
+    else if (index == MENU_MAIL) app_view_open_mail();
+    else if (index == MENU_NETFLIX) send_frame('L',NETFLIX_APP_ID);
+    else if (index == MENU_NEW_DESKTOP) windows_desktop_create();
+    else if (index == MENU_CLOSE_DESKTOP) windows_desktop_close(windows_desktop_current());
+    else if (index >= MENU_FIRST_DESKTOP) windows_desktop_switch((unsigned)(index-MENU_FIRST_DESKTOP+1));
     else linux_open_panel(system_items[index].id);
+  }
+}
+
+void shell_menu_open_desktops(void) {
+  if (screen_guard_active() || power_waiting()) return;
+  if (menu.open && menu.page == MENU_VIRTUAL_DESKTOPS) { shell_menu_close(); return; }
+  shell_menu_close();
+  menu.open = true;
+  for (int row=0;row<page_count(MENU_ROOT);++row) {
+    if (page_item(MENU_ROOT,row) != MENU_GROUP_BASE+MENU_VIRTUAL_DESKTOPS) continue;
+    menu.selection = row;
+    root_layout(windows_height());
+    select_menu(row);
+    menu.selection = (int)windows_desktop_current()-1;
+    break;
   }
 }
 
@@ -1966,6 +2018,8 @@ bool shell_dock_drag_motion(int x,int y,bool down,int w,int h) {
   return true;
 }
 static enum WinId dock_window(const char *id) {
+  if (!strcmp(id,NETFLIX_APP_ID) && browser_streaming() && window_get(WIN_BROWSER)->open)
+    return WIN_BROWSER;
   if (!strcmp(id,H3_VIDEO_APP_ID) && window_get(WIN_VIDEO)->open) return WIN_VIDEO;
   if (!strcmp(id,MEDIA_APP_ID) && window_get(WIN_MEDIA)->open) return WIN_MEDIA;
   if (!strcmp(id,VNC_SHARE_APP_ID) && window_get(WIN_VNC_SHARE)->open) return WIN_VNC_SHARE;
@@ -1978,6 +2032,7 @@ static enum WinId dock_window(const char *id) {
 }
 const char *shell_window_app_id(enum WinId id) {
   switch (id) {
+  case WIN_BROWSER: return browser_streaming() ? NETFLIX_APP_ID : "";
   case WIN_VIDEO: return H3_VIDEO_APP_ID;
   case WIN_MEDIA: return MEDIA_APP_ID;
   case WIN_VNC_SHARE: return VNC_SHARE_APP_ID;
@@ -1989,6 +2044,7 @@ const char *shell_window_app_id(enum WinId id) {
   }
 }
 bool shell_dock_restores(enum WinId id) {
+  if (id == WIN_BROWSER && browser_streaming()) return shell_dock_pinned(NETFLIX_APP_ID);
   for (int i = 0; i < LENGTH(dock); ++i)
     if (id != WIN_APPS && id == dock[i].id) return true;
   if (id == WIN_VIDEO) return shell_dock_pinned(H3_VIDEO_APP_ID);
@@ -2014,7 +2070,8 @@ static const char *dock_title(int item,struct DockLayout layout) {
   if (item == DOCK_NEXT && dock_first+layout.visible < LENGTH(dock)+dock_count)
     return tr(layout.vertical ? T_hint_scroll_down : T_next);
   if (item < 0) return NULL;
-  return item < LENGTH(dock) ? window_title(dock[item].id) : dock_apps[item-LENGTH(dock)].title;
+  if (item >= LENGTH(dock)) return dock_apps[item-LENGTH(dock)].title;
+  return dock[item].id == WIN_BROWSER ? tr(T_browser) : window_title(dock[item].id);
 }
 static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,const char *title,int w,int h) {
   int width = text_width(title)+22;
@@ -2098,6 +2155,7 @@ void shell_draw_dock(int w,int h,bool show_hint) {
     if (builtin) {
       theme_symbol_icon(x,y,size,dock[i].icon,colors[i]);
       id = dock[i].id;
+      if (id == WIN_BROWSER && browser_streaming()) id = WIN_NONE;
     } else {
       const struct DockApp *app = &dock_apps[i-LENGTH(dock)];
       theme_app_icon(x,y,size,app->id,app->title);
@@ -2105,7 +2163,8 @@ void shell_draw_dock(int w,int h,bool show_hint) {
       if (size >= 24 && !strcmp(dock_launch,app->id) && desktop_waiting("L"))
         linux_activity(x+(size-22)/2,y+(size-22)/2,ACCENT);
     }
-    if (id != WIN_NONE && window_get(id)->open) {
+    unsigned desktop = window_desktop(id);
+    if (id != WIN_NONE && window_get(id)->open && (!desktop || desktop == windows_desktop_current())) {
       if (layout.vertical)
         rounded(cell.x+(layout.position == DOCK_LEFT ? 1 : pitch-4),cell.y+(pitch-7)/2,3,7,1,ACCENT);
       else
@@ -2159,7 +2218,8 @@ bool shell_dock_tap(int x,int y,int w,int h) {
   else if (item >= LENGTH(dock)) shell_launch_app(dock_apps[item-LENGTH(dock)].id);
   else if (item >= 0) {
     enum WinId id = dock[item].id;
-    if (id != WIN_APPS && window_get(id)->open) window_open(id);
+    if (id != WIN_APPS && !(id == WIN_BROWSER && browser_streaming()) && window_get(id)->open)
+      window_open(id);
     else linux_open_panel(id);
   }
   return true;

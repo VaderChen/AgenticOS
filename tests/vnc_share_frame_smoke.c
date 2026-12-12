@@ -6,6 +6,8 @@
 
 enum { WIDTH = 1280, HEIGHT = 720, FULL_BYTES = WIDTH*HEIGHT*3, PACKET_BYTES = SCREEN_SHARE_PACKET_BYTES };
 static unsigned full_captures, patch_captures;
+static unsigned panel_reads, rotation;
+static bool frame_ready=true, fail_read;
 static uint8_t received[PACKET_BYTES+FULL_BYTES];
 static struct ScreenShare session={.channel=-1};
 
@@ -20,24 +22,33 @@ void linux_pointer(int x,int y,bool down,bool visible) { (void)x; (void)y; (void
 void linux_pointer_context(void) {}
 void linux_pointer_wheel(int lines) { (void)lines; }
 
-struct CaptureImage linux_capture_panel(struct Region area) {
+bool linux_shared_frame_size(unsigned *width,unsigned *height) {
+  *width = rotation==90 ? HEIGHT : WIDTH;
+  *height = rotation==90 ? WIDTH : HEIGHT;
+  return frame_ready;
+}
+bool linux_read_shared_panel(void (*capture)(const struct BootPanel *,void *),void *context) {
+  assert(frame_ready);
+  ++panel_reads;
+  const struct BootPanel panel = {.width=WIDTH,.height=HEIGHT,.rotation=rotation};
+  capture(&panel,context);
+  return !fail_read;
+}
+struct CaptureImage screenshot_pixels(const struct BootPanel *panel,struct Region area) {
   assert(!area.x && !area.y && area.w == WIDTH && area.h == HEIGHT);
   uint8_t *rgb = calloc(FULL_BYTES,1);
   assert(rgb);
   ++full_captures;
-  return (struct CaptureImage){rgb,area.w,area.h};
+  struct Region dimensions=screenshot_orient_region(area,panel->width,panel->height,panel->rotation);
+  return (struct CaptureImage){rgb,dimensions.w,dimensions.h};
 }
-struct CaptureImage linux_capture_panel_region(struct Region area,struct Region *oriented) {
-  size_t bytes = (size_t)area.w*area.h*3;
-  uint8_t *rgb = malloc(bytes);
-  assert(rgb && bytes);
+bool screenshot_copy_pixels(const struct BootPanel *panel,struct Region area,uint8_t *rgb,size_t bytes) {
+  assert(panel->width==WIDTH && panel->height==HEIGHT && rgb && bytes==(size_t)area.w*area.h*3);
   memset(rgb,(int)++patch_captures,bytes);
-  *oriented = area;
-  return (struct CaptureImage){rgb,area.w,area.h};
+  return true;
 }
 
-static size_t request_frame(int viewer,bool patches,bool force) {
-  assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'F',patches ? 1 : 0,force ? 1 : 0},force));
+static size_t take_frame(int viewer) {
   prepare_frame(&session);
   size_t size = 0;
   for (unsigned round = 0; session.replying && round < 128; ++round) {
@@ -50,8 +61,13 @@ static size_t request_frame(int viewer,bool patches,bool force) {
     }
   }
   assert(!session.replying && size >= PACKET_BYTES);
-  assert(word(received+2) == WIDTH && word(received+4) == HEIGHT);
+  assert(word(received+2) == (rotation==90 ? HEIGHT : WIDTH) &&
+         word(received+4) == (rotation==90 ? WIDTH : HEIGHT));
   return size;
+}
+static size_t request_frame(int viewer,bool patches,bool force) {
+  assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'F',patches ? 1 : 0,force ? 1 : 0},force));
+  return take_frame(viewer);
 }
 static size_t request(int viewer,bool patches) { return request_frame(viewer,patches,false); }
 
@@ -60,18 +76,27 @@ int main(void) {
   assert(socketpair(AF_UNIX,SOCK_STREAM,0,channel) == 0);
   session.channel = channel[0];
   const size_t full = request(channel[1],true);
-  assert(received[0] == 'F' && full == PACKET_BYTES+FULL_BYTES && full_captures == 1);
+  assert(received[0] == 'F' && full == PACKET_BYTES+FULL_BYTES && full_captures == 1 && panel_reads==1);
   const struct DamageRegions before = {.count=1,.areas={{10,30,16,24}}};
   const struct DamageRegions after = {.count=1,.areas={{800,600,16,24}}};
+  assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'F',1},false));
+  frame_ready = false;
   screen_share_presented(&session,&before);
+  prepare_frame(&session);
+  assert(session.requested && !session.replying && session.damage.count==1 && panel_reads==1);
   screen_share_presented(&session,&after);
-  const size_t partial = request(channel[1],true);
-  assert(received[0] == 'D' && received[1] == 2 && full_captures == 1 && patch_captures == 2);
+  frame_ready = true;
+  fail_read = true;
+  prepare_frame(&session);
+  assert(session.requested && !session.replying && !session.pixels && session.damage.count==2 && panel_reads==2);
+  fail_read = false;
+  const size_t partial = take_frame(channel[1]);
+  assert(received[0] == 'D' && received[1] == 2 && full_captures == 1 && patch_captures == 4 && panel_reads==3);
   const size_t block = PACKET_BYTES+16*24*3;
   assert(partial == PACKET_BYTES+2*block);
-  assert(word(received+PACKET_BYTES) == 10 && received[2*PACKET_BYTES] == 1);
-  assert(word(received+PACKET_BYTES+block) == 800 && received[2*PACKET_BYTES+block] == 2);
-  assert(request(channel[1],true) == PACKET_BYTES && received[0] == 'N');
+  assert(word(received+PACKET_BYTES) == 10 && received[2*PACKET_BYTES] == 3);
+  assert(word(received+PACKET_BYTES+block) == 800 && received[2*PACKET_BYTES+block] == 4);
+  assert(request(channel[1],true) == PACKET_BYTES && received[0] == 'N' && panel_reads==3);
   screen_share_presented(&session,&after);
   assert(request(channel[1],false) == full && received[0] == 'F');
   screen_share_presented(&session,&(struct DamageRegions){.count=1,.areas={{0,0,WIDTH,HEIGHT}}});
@@ -89,6 +114,13 @@ int main(void) {
   assert(screen_share_key_held(KEY_A));
   assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'E'},true));
   assert(!screen_share_key_held(KEY_A) && !session.connected && session.channel==channel[0]);
+  assert(request(channel[1],true)==full && received[0]=='F');
+  rotation = 90;
+  assert(request(channel[1],true)==full && received[0]=='F');
+  screen_share_presented(&session,&before);
+  assert(request(channel[1],true)==PACKET_BYTES+block && received[0]=='D');
+  assert(word(received+PACKET_BYTES)==30 && word(received+PACKET_BYTES+2)==WIDTH-10-16);
+  assert(word(received+PACKET_BYTES+4)==24 && word(received+PACKET_BYTES+6)==16);
   screen_share_close(&session);
   close(channel[1]);
   printf("桌面擷取從 %zu 降至 %zu 位元組（兩個 16×24 區塊），並通過授權與鍵盤釋放測試。\n",full,partial);

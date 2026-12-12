@@ -24,6 +24,18 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열어 업데이트를 확인할 수 있습니다. 서명된 목록에는 최근 OTA 버전 5개와 각 버전의 설치 미디어 및 패키지가 표시됩니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1212 build 1729 · Agentic Office**
+
+‘응용 프로그램 → 생산성 → Agentic Office’에서 Word 문서(DOCX), Excel 통합 문서(XLSX), PowerPoint 프레젠테이션(PPTX)을 열 수 있습니다. 원래 형식으로 저장하거나 ‘파일 → PDF로 내보내기’를 선택하세요. 저장하지 않은 편집 내용도 PDF에 반영되며 원본과 실행 취소 기록이 유지됩니다. 기존 PDF는 덮어쓰지 않습니다.
+
+문서와 슬라이드에서 16가지 형광펜 색상을 사용할 수 있습니다. 스프레드시트는 수식, 이름이 지정된 범위와 여러 시트를 지원합니다. 레이아웃이 복잡하거나 글꼴이 없으면 PDF가 Microsoft Office와 다르게 보일 수 있습니다.
+
+Linux 데스크톱용 OTA 업데이트입니다. 설치 ISO는 빌드 0612를 유지합니다. 설치 후 소프트웨어 업데이트를 실행하고 다시 시작하세요. 문서 엔진이나 Calc가 없으면 인터넷에 연결한 뒤 터미널에서 다음 명령을 실행하세요.
+
+```sh
+sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+```
+
 **0.26.1211 build 1846** · Linux 데스크톱은 Vulkan에서 MP4 프레임을 직접 사용해 배경 화면 미리 보기와 흐림 효과를 그립니다. RTX 디코딩은 저전력이 기본이며 자동 부스트도 선택할 수 있습니다.
 
 **0.26.1211 build 1807** · 앱별로 창의 위치, 크기 및 타일 배치를 저장합니다. 볼륨 슬라이더 옆에서 음소거할 수 있습니다. 알림 센터는 알림을 시간별로 묶고 읽지 않은 알림 필터, 지우기 및 방해 금지를 지원합니다. 활동 모니터에서 메모리 사용량, 구성 및 스왑을 확인할 수 있습니다.
