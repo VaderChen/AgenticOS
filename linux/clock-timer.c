@@ -416,9 +416,38 @@ static void frame_for(struct ControlRect box, bool selected_control) {
     rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS,ACCENT);
 }
 
-static struct ControlRect tab_box(int index, int w) {
-  int span=w-28, left=14+index*span/CLOCK_PAGE_COUNT;
-  return (struct ControlRect){left,TAB_Y,14+(index+1)*span/CLOCK_PAGE_COUNT-left,TAB_HEIGHT};
+static const unsigned tabs[CLOCK_PAGE_COUNT]={T_clock_zone,T_countdown_timer,T_stopwatch,T_alarm,T_world_clock};
+struct ClockTabs {
+  struct ControlRect boxes[CLOCK_PAGE_COUNT];
+  int widths[CLOCK_PAGE_COUNT], pixels;
+};
+
+static struct ClockTabs clock_tabs(int w) {
+  struct ClockTabs layout={0};
+  int span=w-28, left=14, required=0;
+  // 優先保留等寬分頁，長譯名可借用其他分頁的留白。
+  for (int px=15;px>=12;--px) {
+    int total=0, widest=0;
+    for (int i=0;i<CLOCK_PAGE_COUNT;++i) {
+      int width=text_width_pixels(tr(tabs[i]),px);
+      layout.widths[i]=width;
+      total+=width+32;
+      if (width>widest) widest=width;
+    }
+    if (total<=span) {
+      layout.pixels=px;
+      if ((widest+32)*CLOCK_PAGE_COUNT>span) required=total;
+      break;
+    }
+  }
+  for (int i=0;i<CLOCK_PAGE_COUNT;++i) {
+    int space=span-required;
+    int width=(i+1)*space/CLOCK_PAGE_COUNT-i*space/CLOCK_PAGE_COUNT;
+    if (required) width+=layout.widths[i]+32;
+    layout.boxes[i]=(struct ControlRect){left,TAB_Y,width,TAB_HEIGHT};
+    left+=width;
+  }
+  return layout;
 }
 static void switch_tab(enum ClockPage next) {
   if (page == next) return;
@@ -453,7 +482,10 @@ static struct ControlRect stopwatch_button(bool secondary, int w,int h) {
   return (struct ControlRect){w/2+(stopwatch.state == STOPWATCH_PAUSED ? 34 : -112),169+clock_spacing(h),78,30};
 }
 static struct ListView lap_list(int w, int h) {
-  struct ListView rows = list_view((struct ControlRect){12,LAP_Y+clock_spacing(h),w-36,h-LAP_Y-clock_spacing(h)-12},LAP_HEIGHT);
+  int y=LAP_Y+clock_spacing(h), available=h-y-12;
+  int height=LAP_HEIGHT;
+  if (available>=30 && available/30>available/LAP_HEIGHT) height=available/(available/30);
+  struct ListView rows=list_view((struct ControlRect){12,y,w-36,available},height);
   size_t last = scroll_last(stopwatch.count,(size_t)rows.rows);
   if (lap_top > last) lap_top = last;
   return rows;
@@ -482,6 +514,72 @@ static void stopwatch_use(bool secondary) {
   }
   stopwatch_change(action,linux_retention_ms());
 }
+static uint64_t lap_split(size_t lap) {
+  return stopwatch.laps[lap]-(lap ? stopwatch.laps[lap-1] : 0);
+}
+
+static void stopwatch_history(int w,int h) {
+  struct ListView rows=lap_list(w,h);
+  int y=rows.area.y-43;
+  int first=rows.area.w/3;
+  if (first>144) first=144;
+  int col=(rows.area.w-first)/2, split_x=rows.area.x+first;
+  char text[64];
+  snprintf(text,sizeof text,"%s  %zu / %d",tr(T_clock_laps),stopwatch.count,MAX_LAPS);
+  int title_width=text_width_pixels(text,16)+2;
+  row_label_pixels(16,y,title_width,23,text,INK,16,false);
+  if (stopwatch.count) {
+    char average[32];
+    format_stopwatch(average,stopwatch.laps[stopwatch.count-1]/stopwatch.count,true);
+    snprintf(text,sizeof text,"%s  %s",tr(T_stopwatch_mean),average);
+    int width=text_width_pixels(text,13)+2;
+    if (title_width+width+40<=w)
+      row_label_pixels(w-16-width,y,width,23,text,DIM,13,false);
+  }
+  control_fit_caption((struct ControlRect){21,y+22,first-10,20},tr(T_stopwatch_lap_number),DIM,14,false);
+  control_fit_caption((struct ControlRect){split_x,y+22,col,20},tr(T_stopwatch_split),DIM,14,true);
+  control_fit_caption((struct ControlRect){split_x+col,y+22,col,20},tr(T_stopwatch_total),DIM,14,true);
+  if (!stopwatch.count) {
+    int height=h-rows.area.y-14;
+    if (height>128) height=128;
+    clock_card(12,rows.area.y,w-24,height);
+    control_fit_caption((struct ControlRect){26,rows.area.y,w-100,height},tr(T_stopwatch_empty),DIM,15,false);
+    if (height>=38) linux_icon(IC_STOPWATCH,w-65,rows.area.y+(height-30)/2,30,LINE,0);
+    return;
+  }
+  uint64_t fastest=lap_split(0), slowest=fastest;
+  for (size_t i=1;i<stopwatch.count;++i) {
+    uint64_t split=lap_split(i);
+    if (split<fastest) fastest=split;
+    if (split>slowest) slowest=split;
+  }
+  char longest[32];
+  format_stopwatch(longest,stopwatch.laps[stopwatch.count-1],true);
+  int pixels=15;
+  while (pixels>10 && text_width_pixels(longest,pixels)>col-10) --pixels;
+  for (int i=0;i<rows.rows && lap_top+(size_t)i<stopwatch.count;++i) {
+    size_t lap=stopwatch.count-1-lap_top-(size_t)i;
+    uint64_t split=lap_split(lap);
+    struct ControlRect row=list_view_row(rows,i);
+    list_view_row_draw(row,false,lap%2==0);
+    snprintf(text,sizeof text,"%02zu",lap+1);
+    row_label_pixels(21,row.y,24,row.h,text,INK,14,false);
+    if (fastest!=slowest && (split==fastest || split==slowest)) {
+      const char *label=tr(split==fastest ? T_stopwatch_fastest : T_stopwatch_slowest);
+      int width=text_width_pixels(label,12)+12;
+      if (width>split_x-48) width=split_x-48;
+      unsigned ink=split==fastest ? ACCENT : DIM;
+      rounded(44,row.y+(row.h-20)/2,width,20,10,clock_tone(PAPER,ink,32));
+      row_label_pixels(44,row.y,width,row.h,label,ink,12,true);
+    }
+    format_stopwatch(text,split,true);
+    row_label_pixels(split_x,row.y,col,row.h,text,INK,pixels,true);
+    format_stopwatch(text,stopwatch.laps[lap],true);
+    row_label_pixels(split_x+col,row.y,col,row.h,text,DIM,pixels,true);
+  }
+  scroll_bar_draw(lap_bar(w,rows),&lap_scroll);
+}
+
 static void stopwatch_draw(int w, int h) {
   int extra=clock_spacing(h);
   clock_card(12,100,w-24,116+extra);
@@ -491,7 +589,8 @@ static void stopwatch_draw(int w, int h) {
   char tail[4];
   memcpy(tail,fraction,sizeof tail);
   *fraction=0;
-  int px=w<410 ? 32 : extra<0 ? 42 : 56;
+  int px=extra<0 ? 42 : 56;
+  while (px>16 && text_width_pixels(text,px)+text_width_pixels(tail,px)>w-48) --px;
   int whole=text_width_pixels(text,px), part=text_width_pixels(tail,px);
   int left=(w-whole-part)/2;
   row_label_pixels(left,102,whole+1,56+extra,text,INK,px,false);
@@ -504,50 +603,26 @@ static void stopwatch_draw(int w, int h) {
   if (paused) control_hint(reset,T_stopwatch_reset);
   clock_round_action(stopwatch_button(false,w,h),running ? IC_PAUSE : IC_PLAY,
                      running ? T_stopwatch_pause : paused ? T_stopwatch_resume : T_stopwatch_start,!lap_focus);
-  row_label_pixels(16,220+extra,w-32,24,tr(T_clock_laps),INK,18,false);
-  struct ListView rows = lap_list(w,h);
-  int col = (rows.area.w-60)/2;
-  row_label(21,240+extra,44,22,tr(T_stopwatch_lap_number),DIM,1,false);
-  row_label(64,240+extra,col,22,tr(T_stopwatch_split),DIM,1,true);
-  row_label(64+col,240+extra,col,22,tr(T_stopwatch_total),DIM,1,true);
-  if (!stopwatch.count) {
-    int height=h-rows.area.y-14;
-    if (height>128) height=128;
-    clock_card(12,rows.area.y,w-24,height);
-    row_label(26,rows.area.y,w-100,height,tr(T_stopwatch_empty),DIM,1,false);
-    linux_icon(IC_STOPWATCH,w-65,rows.area.y+(height-30)/2,30,LINE,0);
-  }
-  for (int i = 0; i < rows.rows && lap_top+(size_t)i < stopwatch.count; ++i) {
-    size_t lap = stopwatch.count-1-lap_top-(size_t)i;
-    struct ControlRect row = list_view_row(rows,i);
-    list_view_row_draw(row,false,true);
-    snprintf(text,sizeof text,"%zu",lap+1);
-    row_label(21,row.y,42,row.h,text,INK,1,false);
-    format_stopwatch(text,stopwatch.laps[lap]-(lap ? stopwatch.laps[lap-1] : 0),true);
-    row_label(64,row.y,col,row.h,text,INK,1,true);
-    format_stopwatch(text,stopwatch.laps[lap],true);
-    row_label(64+col,row.y,col,row.h,text,INK,1,true);
-  }
-  scroll_bar_draw(lap_bar(w,rows),&lap_scroll);
+  stopwatch_history(w,h);
 }
 
 void clock_timer_draw(int w, int h) {
   time_t now = time(NULL);
   struct tm local;
-  static const unsigned tabs[] = {T_clock_zone,T_countdown_timer,T_stopwatch,T_alarm,T_world_clock};
   static const enum Icon icons[] = {IC_TIME,IC_COUNTDOWN,IC_STOPWATCH,IC_ALARM_CLOCK,IC_GLOBE};
   rect(0,0,w,h,clock_tone(NAV,LINE,28));
   rounded(11,TAB_Y-3,w-22,TAB_HEIGHT+6,18,clock_tone(NAV,LINE,114));
+  struct ClockTabs layout=clock_tabs(w);
   for (int i=0;i<CLOCK_PAGE_COUNT;++i) {
-    struct ControlRect box=tab_box(i,w);
+    struct ControlRect box=layout.boxes[i];
     bool active=(enum ClockPage)i==page;
     if (active) rounded(box.x,box.y,box.w,box.h,box.h/2,ACCENT);
     const char *title=tr(tabs[i]);
-    int width=text_width(title);
-    bool fits=width+24<=box.w;
+    bool fits=layout.pixels!=0;
+    int width=layout.widths[i];
     int x=box.x+(box.w-(fits ? width+23 : 18))/2;
     linux_icon(icons[i],x,box.y+6,18,active ? ON_ACCENT : DIM,0);
-    if (fits) row_label(x+23,box.y,width+1,box.h,title,active ? ON_ACCENT : INK,1,false);
+    if (fits) row_label_pixels(x+23,box.y,width+1,box.h,title,active ? ON_ACCENT : INK,layout.pixels,false);
     control_hint(box,tabs[i]);
   }
   if (page!=ZONE_PAGE && localtime_r(&now,&local)) {
@@ -668,8 +743,9 @@ static void use_timer(size_t index, bool remove) {
   desktop_invalidate();
 }
 void clock_timer_tap(int x, int y, int w, int h) {
+  struct ClockTabs layout=clock_tabs(w);
   for (int i = 0; i < CLOCK_PAGE_COUNT; ++i) {
-    if (control_contains(tab_box(i,w),x,y)) { switch_tab((enum ClockPage)i); return; }
+    if (control_contains(layout.boxes[i],x,y)) { switch_tab((enum ClockPage)i); return; }
   }
   if (page == ZONE_PAGE) { clock_zone_tap(x,y,w,h); return; }
   if (page == ALARM_PAGE) { clock_alarm_tap(x,y,w,h); return; }

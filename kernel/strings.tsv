@@ -3108,3 +3108,6 @@ monitor_ram_swapped	Swap page-ins / page-outs	交換分頁移入／移出	スワ
 monitor_ram_file_backed	File-backed memory	檔案支援記憶體	ファイルバックのメモリ	파일 기반 메모리
 monitor_ram_wired	Wired memory	常駐記憶體	固定メモリ	고정 메모리
 monitor_ram_purgeable	Purgeable memory	可清除記憶體	消去可能なメモリ	제거 가능 메모리
+stopwatch_fastest	Fastest	最快	最速	최단
+stopwatch_slowest	Slowest	最慢	最遅	최장
+stopwatch_mean	Average	平均	平均	평균

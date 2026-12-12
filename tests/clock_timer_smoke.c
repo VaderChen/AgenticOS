@@ -77,6 +77,21 @@ int main(int argc, char **argv) {
       desktop_set_language(language);
       render();
     }
+    const unsigned tabs[]={T_clock_zone,T_countdown_timer,T_stopwatch,T_alarm,T_world_clock};
+    for (unsigned language=0;language<UI_LANGUAGE_COUNT;++language) {
+      desktop_set_language(language);
+      render();
+      int right=0;
+      for (size_t i=0;i<sizeof tabs/sizeof *tabs;++i) {
+        struct ControlRect tab=occlusion_hint_box(WIN_TIME,tabs[i]);
+        assert(tab.w>=20 && (!i || tab.x==right));
+        right=tab.x+tab.w;
+      }
+      tap_time_icon(T_stopwatch);
+      render();
+      assert(occlusion_hint_box(WIN_TIME,T_stopwatch_start).w);
+      tap_time_icon(T_countdown_timer);
+    }
     key_time(KEY_F6);
     stopwatch_expect("v1\tidle\t0\n");
     tap_time_icon(T_stopwatch_start);

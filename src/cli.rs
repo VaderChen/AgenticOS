@@ -205,7 +205,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "desktop_stopwatch",
-        "Read the AgenticOS desktop stopwatch. Returns idle, running or paused state, elapsed milliseconds, and each lap's split and total milliseconds. Requires an unlocked Linux desktop. Takes no arguments.",
+        "Read the AgenticOS desktop stopwatch. Returns idle, running or paused state, elapsed milliseconds, and each lap's split and total milliseconds. The summary gives fastest and slowest lap numbers including ties and average milliseconds, or null before the first lap. Requires an unlocked Linux desktop. Takes no arguments.",
         &[],
     ),
     #[cfg(target_os = "linux")]

@@ -3058,6 +3058,52 @@ struct StopwatchReading<'a> {
     state: &'a str,
     elapsed_ms: u64,
     laps: Vec<StopwatchLap>,
+    summary: Option<LapSummary>,
+}
+
+#[derive(serde::Serialize)]
+struct LapSummary {
+    fastest_laps: Vec<usize>,
+    slowest_laps: Vec<usize>,
+    average_ms: u64,
+}
+
+fn lap_summary(laps: &[StopwatchLap]) -> Option<LapSummary> {
+    let fastest = laps.iter().map(|lap| lap.split_ms).min()?;
+    let slowest = laps.iter().map(|lap| lap.split_ms).max()?;
+    let matching = |time| {
+        laps.iter()
+            .filter(|lap| lap.split_ms == time)
+            .map(|lap| lap.lap)
+            .collect()
+    };
+    Some(LapSummary {
+        fastest_laps: matching(fastest),
+        slowest_laps: matching(slowest),
+        average_ms: laps.last()?.total_ms / laps.len() as u64,
+    })
+}
+
+#[test]
+fn stopwatch_completed_laps_only() {
+    assert!(lap_summary(&[]).is_none());
+    let mut laps = Vec::new();
+    let mut total_ms = 0;
+    for split_ms in [500, 0, 501, 0, 501] {
+        total_ms += split_ms;
+        laps.push(StopwatchLap {
+            lap: laps.len() + 1,
+            split_ms,
+            total_ms,
+        });
+    }
+    let summary = lap_summary(&laps).unwrap();
+    assert_eq!(summary.fastest_laps, [2, 4]);
+    assert_eq!(summary.slowest_laps, [3, 5]);
+    assert_eq!(summary.average_ms, 300);
+    let single = lap_summary(&laps[..1]).unwrap();
+    assert_eq!(single.fastest_laps, single.slowest_laps);
+    assert_eq!(single.average_ms, 500);
 }
 
 pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
@@ -3104,6 +3150,7 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
         state,
         elapsed_ms,
         laps: Vec::new(),
+        summary: None,
     };
     let mut previous = 0;
     for (index, line) in lines.enumerate() {
@@ -3120,6 +3167,7 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
         previous = total_ms;
     }
     if json {
+        reading.summary = lap_summary(&reading.laps);
         println!("{}", serde_json::to_string(&reading)?);
     } else {
         println!("STATE\tELAPSED_MS\n{state}\t{elapsed_ms}");

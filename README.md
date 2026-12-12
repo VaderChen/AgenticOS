@@ -88,6 +88,12 @@ x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱
 | 輸入 Agent 所需的憑證 | Agent 可預填項目名稱與連線資訊，並開啟「憑證金庫」讓你在本機輸入帳密或金鑰。 |
 | 建立自己的 App | 在桌面對話輸入「做一個待辦清單 App」，再從「應用程式」開啟或卸載。也可以匯入既有的 `.aosapp`。[計算機範例](apps/calculator.aosapp) · [3D 檢視器範例](apps/solid.aosapp) |
 
+### 碼表與分圈
+
+在「日期與時間」的碼表頁開始計時並記錄分圈。單圈時間有差異時，清單會標示最快與最慢圈，並列的圈次都會標示。暫停後可以繼續或歸零，歸零會清除分圈紀錄。
+
+在已解鎖的 Linux 桌面執行 `agenticos --stopwatch status --json`，或由 Agent 呼叫唯讀工具 `cli.desktop_stopwatch`。尚無分圈時 `summary` 為 `null`。記錄後，`fastest_laps` 和 `slowest_laps` 列出從 1 起算的圈次，`average_ms` 是已完成各圈的平均毫秒數，捨去小數。尚在計時的這一圈不計入摘要。
+
 ### 本機日曆查詢
 
 Agent 與終端機可透過標準輸入查詢本機日曆，結果為 JSON 的 `events` 陣列，按日期與時間排列，全天行程排在同日最前面。
