@@ -4,38 +4,292 @@ import AppKit
 import WebKit
 import AVKit
 
-// 影音視窗直接使用宿主的播放表面，與桌面編輯器的腳本橋接及網頁資料分開。
-@MainActor
-final class DesktopMediaWindows: NSObject, WKNavigationDelegate, NSWindowDelegate {
-    private var streaming: NSWindow?
-    private var player: NSWindow?
-    private var chooser: NSOpenPanel?
-    private var file: URL?
+import Accelerate
+import MediaToolbox
+import CoreAudio
+import CryptoKit
+// 使用與 Linux 相同的 KEMAR 前置左右聲道脈衝。準備時完成重採樣，音訊回呼不配置緩衝區。
+private final class HeadphoneMix {
+    private let response: [[Float]]
+    private var filters = [[Float]]()
+    private var inputs = [[Float]]()
+    private var scratch = [Float]()
+    private var capacity = 0
 
-    private func window(_ title: String, _ content: NSView) -> NSWindow {
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                             backing: .buffered, defer: false)
-        panel.title = title
-        panel.isReleasedWhenClosed = false
-        panel.contentView = content
-        panel.delegate = self
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-        return panel
+    init?(profile: Int, data: Data) {
+        guard (0...1).contains(profile), data.count == 64532 else { return nil }
+        response = data.withUnsafeBytes { bytes in
+            (0..<4).map { channel in
+                let offset = 20 + (profile * 14 + channel) * 576 * 4
+                return Array(UnsafeBufferPointer(start:bytes.baseAddress!.advanced(by:offset)
+                    .assumingMemoryBound(to:Float.self),count:576))
+            }
+        }
     }
 
-    func openNetflix(profile: UUID) {
-        if let streaming {
-            streaming.makeKeyAndOrderFront(nil)
+    func prepare(_ format: AudioStreamBasicDescription, frames: Int) {
+        capacity = 0
+        guard format.mFormatID == kAudioFormatLinearPCM, format.mChannelsPerFrame == 2,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32,
+              (8000...192000).contains(format.mSampleRate), (1...262144).contains(frames) else { return }
+        let ratio = 48000 / format.mSampleRate
+        let taps = Int(ceil(576 / ratio))
+        filters = response.map { ir in
+            (0..<taps).reversed().map { index in
+                let t = Double(index) * ratio
+                let i = min(575, Int(t))
+                let next = i == 575 ? 0 : ir[i+1]
+                return (ir[i] + (next-ir[i]) * Float(t-Double(i))) * Float(ratio)
+            }
+        }
+        inputs = (0..<2).map { _ in [Float](repeating:0,count:frames+taps-1) }
+        scratch = [Float](repeating:0,count:frames)
+        capacity = frames
+    }
+
+    func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, reset: Bool) {
+        guard frames > 0, frames <= capacity else { return }
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        let stride = buffers.count == 1 ? 2 : 1
+        guard buffers.count == 2 / stride else { return }
+        for buffer in buffers {
+            guard buffer.mData != nil, buffer.mNumberChannels == stride,
+                  buffer.mDataByteSize >= frames * stride * 4 else { return }
+        }
+        let taps = filters[0].count
+        for channel in 0..<2 {
+            let src = buffers[channel/stride].mData!.assumingMemoryBound(to:Float.self) + channel%stride
+            inputs[channel].withUnsafeMutableBufferPointer { input in
+                if reset { memset(input.baseAddress!,0,(taps-1)*4) }
+                for i in 0..<frames { input[taps-1+i] = src[i*stride] }
+            }
+        }
+        for ear in 0..<2 {
+            let dst = buffers[ear/stride].mData!.assumingMemoryBound(to:Float.self) + ear%stride
+            for source in 0..<2 {
+                vDSP_desamp(inputs[source],1,filters[source*2+ear],&scratch,vDSP_Length(frames),vDSP_Length(taps))
+                for i in 0..<frames {
+                    let sample = scratch[i] + (source == 0 ? 0 : dst[i*stride])
+                    dst[i*stride] = source == 0 ? sample : max(-1,min(1,sample))
+                }
+            }
+        }
+        for channel in 0..<2 {
+            inputs[channel].withUnsafeMutableBufferPointer { input in
+                _ = memmove(input.baseAddress!,input.baseAddress!+frames,(taps-1)*4)
+            }
+        }
+    }
+
+    private static var resources: URL? {
+        Bundle.main.privateFrameworksURL?.appendingPathComponent("GuestAudio.framework/Resources")
+    }
+
+    static func install(in configuration: WKWebViewConfiguration, profile: Int) {
+        guard let resources, let data = try? Data(contentsOf:resources.appendingPathComponent("kemar-7.1-v1.bin")),
+              data.count == 64532, (0...1).contains(profile),
+              let script = try? String(contentsOf:resources.appendingPathComponent("MediaSpatial.js"),encoding:.utf8)
+        else { return }
+        let start = 20 + profile * 14 * 576 * 4
+        let encoded = data[start..<(start + 4 * 576 * 4)].base64EncodedString()
+        configuration.userContentController.addUserScript(.init(
+            source:script.replacingOccurrences(of:"__AGENTICOS_HRIR__",with:encoded),
+            injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.defaultClient))
+    }
+
+    static func make(track: AVAssetTrack, profile: Int) -> AVAudioMix? {
+        guard let file = resources?.appendingPathComponent("kemar-7.1-v1.bin"),
+              let data = try? Data(contentsOf:file), let mix = HeadphoneMix(profile:profile,data:data) else { return nil }
+        let state = Unmanaged.passRetained(mix)
+        var callbacks = MTAudioProcessingTapCallbacks(version:kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo:state.toOpaque(), init:{ _,info,storage in storage.pointee = info },
+            finalize:{ tap in Unmanaged<HeadphoneMix>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release() },
+            prepare:{ tap,count,format in
+                Unmanaged<HeadphoneMix>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                    .prepare(format.pointee,frames:count)
+            }, unprepare:nil, process:{ tap,count,_,list,actual,flags in
+                guard MTAudioProcessingTapGetSourceAudio(tap,count,list,flags,nil,actual) == noErr else {
+                    actual.pointee = 0
+                    return
+                }
+                Unmanaged<HeadphoneMix>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                    .process(list,frames:actual.pointee,reset:flags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0)
+            })
+        var tap: MTAudioProcessingTap?
+        guard MTAudioProcessingTapCreate(nil,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,&tap) == noErr else {
+            state.release()
+            return nil
+        }
+        let parameters = AVMutableAudioMixInputParameters(track:track)
+        parameters.audioTapProcessor = tap
+        let result = AVMutableAudioMix()
+        result.inputParameters = [parameters]
+        return result
+    }
+}
+
+// 視窗和選檔器由 AgenticOS 管理。宿主只在指定的內容區呈現影音。
+@MainActor
+final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
+    weak var canvas: DesktopCanvas?
+    private var surface: NSView?
+    private var portion: CGRect?
+    private var playback: Task<Void,Never>?
+    private var observation: NSKeyValueObservation?
+
+    func layout() {
+        guard let canvas, let portion, let surface else { return }
+        let area = canvas.panelRect
+        surface.frame = CGRect(x: area.minX + area.width * portion.minX,
+                               y: area.minY + area.height * portion.minY,
+                               width: area.width * portion.width, height: area.height * portion.height)
+        if surface.superview !== canvas { canvas.addSubview(surface) }
+        surface.isHidden = false
+    }
+
+    private func hide() {
+        if let surface, let canvas, let focus = canvas.window?.firstResponder as? NSView,
+           focus === surface || focus.isDescendant(of: surface) { canvas.window?.makeFirstResponder(canvas) }
+        surface?.isHidden = true
+        portion = nil
+    }
+
+    func closeAll() {
+        hide()
+        playback?.cancel()
+        playback = nil
+        observation = nil
+        if let web = surface as? WKWebView {
+            web.navigationDelegate = nil
+            web.stopLoading()
+            web.pauseAllMediaPlayback()
+        }
+        if let view = surface as? AVPlayerView {
+            view.player?.pause()
+            view.player = nil
+        }
+        surface?.removeFromSuperview()
+        surface = nil
+    }
+
+    private func fail(_ message: String) {
+        let area = portion
+        closeAll()
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.alignment = .center
+        surface = label
+        portion = area
+        layout()
+    }
+
+    // 只接受客體一般檔案及本次工作階段已掛載的目錄，拒絕父目錄與符號連結逸出。
+    static func resolve(_ path: String, root: URL, mounts: [(String,URL)]) -> URL? {
+        guard path.hasPrefix("/"), !path.contains("\0") else { return nil }
+        let mount = mounts.first { !$0.0.isEmpty && path.hasPrefix($0.0 + "/") }
+        if path.hasPrefix("/media/") && mount == nil { return nil }
+        let base = (mount?.1 ?? root).resolvingSymlinksInPath().standardizedFileURL
+        let parts = path.dropFirst(mount?.0.count ?? 0).split(separator: "/")
+        guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
+        let url = parts.reduce(base) { $0.appendingPathComponent(String($1), isDirectory:false) }
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard url.pathComponents.starts(with: base.pathComponents),
+              (try? url.resourceValues(forKeys:[.isRegularFileKey]))?.isRegularFile == true,
+              let type = UTType(filenameExtension:url.pathExtension),
+              type.conforms(to:.audio) || type.conforms(to:.movie) || ["flac","mkv","opus"].contains(url.pathExtension.lowercased())
+        else { return nil }
+        return url
+    }
+
+    func receive(_ text: String, profile: UUID, installation: DesktopInstallation, volumes: DesktopVolumes) {
+        if text == "close" { closeAll(); return }
+        if text == "hide" { hide(); return }
+        if text.hasPrefix("rect ") {
+            let n = text.split(separator:" ").dropFirst().compactMap { Int32($0).map { CGFloat($0) } }
+            guard n.count == 6, n[2...5].allSatisfy({ $0 > 0 }) else { hide(); return }
+            portion = CGRect(x:n[0]/n[4], y:n[1]/n[5], width:n[2]/n[4], height:n[3]/n[5])
+            layout()
             return
         }
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile)
-        let web = WKWebView(frame: .zero, configuration: configuration)
-        web.navigationDelegate = self
-        streaming = window("Netflix", web)
-        web.load(URLRequest(url: URL(string: "https://www.netflix.com/")!))
+        closeAll()
+        let root = installation.guestRoot
+        let mode = spatialMode(root)
+        if text == "netflix" {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile)
+            configuration.preferences.isElementFullscreenEnabled = false
+            if let mode { HeadphoneMix.install(in:configuration,profile:mode) }
+            let web = WKWebView(frame:.zero,configuration:configuration)
+            web.navigationDelegate = self
+            surface = web
+            web.load(URLRequest(url: URL(string:"https://www.netflix.com/")!))
+            return
+        }
+        let mounts = volumes.grants.filter { !$0.disconnecting }.map { ($0.mountPath,$0.url) }
+        guard let url = Self.resolve(text, root:root, mounts:mounts) else {
+            fail("無法讀取媒體，請確認檔案與掛載位置。")
+            return
+        }
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = false
+        let item = AVPlayerItem(url:url)
+        let player = AVPlayer(playerItem:item)
+        player.allowsExternalPlayback = false
+        if let uid = Self.outputDevice(installation.directory) { player.audioOutputDeviceUniqueID = uid }
+        view.player = player
+        surface = view
+        observation = item.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
+            if item.status == .failed {
+                Task { @MainActor in
+                    guard let self, (self.surface as? AVPlayerView)?.player?.currentItem === item else { return }
+                    self.fail("無法播放這個檔案。請確認格式與解碼器是否支援。")
+                }
+            }
+        }
+        playback = Task {
+            if let mode, let track = try? await item.asset.loadTracks(withMediaType:.audio).first {
+                item.audioMix = HeadphoneMix.make(track:track, profile:mode)
+            }
+            if !Task.isCancelled { player.play() }
+        }
+    }
+
+    // 與 AudioRoutes.devices 共用相同的雜湊識別碼，裝置離線時沿用系統預設。
+    private static func outputDevice(_ directory: URL) -> String? {
+        let settings = directory.appendingPathComponent("audio-routes.json")
+        guard let data = try? Data(contentsOf:settings),
+              let prefs = try? JSONDecoder().decode([String:String].self,from:data),
+              let output = prefs["output"], output != "auto" else { return nil }
+        var address = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDevices,
+            mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system,&address,0,nil,&size) == noErr, size > 0 else { return nil }
+        var devices = [AudioDeviceID](repeating:0,count:Int(size)/MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(system,&address,0,nil,&size,&devices) == noErr else { return nil }
+        for device in devices {
+            address.mSelector = kAudioDevicePropertyStreams
+            address.mScope = kAudioDevicePropertyScopeOutput
+            guard AudioObjectGetPropertyDataSize(device,&address,0,nil,&size) == noErr, size > 0 else { continue }
+            address.mSelector = kAudioDevicePropertyDeviceUID
+            address.mScope = kAudioObjectPropertyScopeGlobal
+            var uid: Unmanaged<CFString>?
+            size = UInt32(MemoryLayout.size(ofValue:uid))
+            guard AudioObjectGetPropertyData(device,&address,0,nil,&size,&uid) == noErr,
+                  let value = uid?.takeRetainedValue() as String? else { continue }
+            let digest = SHA256.hash(data:Data(value.utf8)).map { String(format:"%02x",$0) }.joined()
+            if output == "Host" + digest.prefix(11) + ":0" { return value }
+        }
+        return nil
+    }
+
+    private func spatialMode(_ root: URL) -> Int? {
+        let config = root.appendingPathComponent("etc/alsa/conf.d/99-agenticos-spatial.conf").resolvingSymlinksInPath()
+        guard config.pathComponents.starts(with:root.resolvingSymlinksInPath().pathComponents),
+              let values = try? config.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? 4097) <= 4096,
+              let line = try? String(contentsOf:config, encoding:.utf8).split(separator:"\n").first else { return nil }
+        return ["# AgenticOS HRTF standard","# AgenticOS HRTF large"].firstIndex(of:String(line))
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -47,61 +301,8 @@ final class DesktopMediaWindows: NSObject, WKNavigationDelegate, NSWindowDelegat
         decisionHandler(url?.scheme == "https" && (host == "netflix.com" || host.hasSuffix(".netflix.com"))
                         ? .allow : .cancel)
     }
-
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard let streaming, (error as NSError).code != NSURLErrorCancelled else { return }
-        let alert = NSAlert(error: error)
-        alert.beginSheetModal(for: streaming)
-    }
-
-    func chooseMedia() {
-        if let chooser { chooser.makeKeyAndOrderFront(nil); return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .audio, .audiovisualContent]
-        panel.canChooseDirectories = false
-        chooser = panel
-        panel.begin { [weak self] result in
-            guard let self, self.chooser === panel else { return }
-            self.chooser = nil
-            if result == .OK, let url = panel.url { self.play(url) }
-        }
-    }
-
-    func play(_ url: URL) {
-        guard url.isFileURL else { return }
-        player?.close()
-        if url.startAccessingSecurityScopedResource() { file = url }
-        let view = AVPlayerView()
-        view.controlsStyle = .floating
-        view.showsFullScreenToggleButton = true
-        view.player = AVPlayer(url: url)
-        player = window(url.lastPathComponent, view)
-        view.player?.play()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let closed = notification.object as? NSWindow else { return }
-        if closed === streaming {
-            let web = closed.contentView as? WKWebView
-            web?.navigationDelegate = nil
-            web?.stopLoading()
-            closed.contentView = nil
-            streaming = nil
-        } else if closed === player {
-            let view = closed.contentView as? AVPlayerView
-            view?.player?.pause()
-            view?.player = nil
-            file?.stopAccessingSecurityScopedResource()
-            file = nil
-            player = nil
-        }
-    }
-
-    func closeAll() {
-        chooser?.cancel(nil)
-        chooser = nil
-        streaming?.close()
-        player?.close()
+        if webView === surface && (error as NSError).code != NSURLErrorCancelled { fail(error.localizedDescription) }
     }
 }
 #endif
@@ -188,7 +389,7 @@ private actor DesktopEnvironmentList {
 @MainActor @Observable
 final class DesktopWorkspaceState {
     #if os(macOS)
-    @ObservationIgnored private let mediaWindows = DesktopMediaWindows()
+    @ObservationIgnored fileprivate let mediaWindows = DesktopMediaSurface()
     #endif
     typealias Frame = (UInt8, String)
     private static let historyCapacity = 24
@@ -624,11 +825,16 @@ final class DesktopWorkspaceState {
     private func dispatch(_ type: UInt8, _ text: String, receive: (UInt8, String) -> Void) {
         switch type {
         #if os(macOS)
-        case 76 where text == "media.netflix" && linuxDesktop != nil:
-            if let current { mediaWindows.openNetflix(profile: current.id) }
+        case 94 where linuxDesktop != nil:
+            ready = true
+            _ = post(UInt8(HOST_MEDIA_FRAME), "ready")
+        case 76 where linuxDesktop != nil && (text == "media.netflix" || text == "media.player"):
+            _ = post(UInt8(HOST_MEDIA_FRAME), text == "media.netflix" ? "netflix" : "player")
             return
-        case 76 where text == "media.player" && linuxDesktop != nil:
-            mediaWindows.chooseMedia()
+        case UInt8(HOST_MEDIA_FRAME):
+            if let current, let linuxDesktop {
+                mediaWindows.receive(text, profile:current.id, installation:current.installation, volumes:linuxDesktop.volumes)
+            }
             return
         #endif
         case 94: ready = true
@@ -1236,6 +1442,9 @@ struct DesktopWorkspace: View {
 
     #if os(macOS)
     private func attached(_ canvas: DesktopCanvas) {
+        state.mediaWindows.canvas = canvas
+        canvas.mediaSurface = state.mediaWindows
+        state.mediaWindows.layout()
         Task { @MainActor [weak canvas] in
             guard let window = canvas?.window else { return }
             desktopWindowNumber = window.windowNumber

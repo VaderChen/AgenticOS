@@ -6,9 +6,19 @@ import os
 #if os(macOS)
 import AppKit
 typealias GuestWebViewContainer = NSView
+
+// 快照只提供像素。所有互動都由桌面依照視窗位置與縮放後的內容區轉送。
+@MainActor
+final class SnapshotWebView: WKWebView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+    override func becomeFirstResponder() -> Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
+}
 #else
 import UIKit
 typealias GuestWebViewContainer = UIView
+typealias SnapshotWebView = WKWebView
 #endif
 
 @MainActor
@@ -318,9 +328,10 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         case WEB_CLOSE: close()
         case WEB_TAP, WEB_POINTER_HOVER, WEB_EDITOR_POINTER_DOWN, WEB_EDITOR_POINTER_MOVE,
              WEB_EDITOR_POINTER_UP, WEB_EDITOR_WHEEL_UP, WEB_EDITOR_WHEEL_DOWN:
-            if x < width && y < height {
+            let leave = kind == WEB_POINTER_HOVER && x == UInt32.max && y == UInt32.max
+            if leave || (x < width && y < height) || kind == WEB_EDITOR_POINTER_UP {
                 evaluate("globalThis.agenticosPointerEvent(kind, x, y)",
-                         arguments: ["kind": kind, "x": x, "y": y], in: .defaultClient)
+                         arguments: ["kind": kind, "x": leave ? -1 : Int(x), "y": leave ? -1 : Int(y)], in: .defaultClient)
             }
         case WEB_KEY_DOWN, WEB_KEY_UP:
             if kind == WEB_KEY_DOWN, x & UInt32(WEB_KEY_CONTROL) != 0, y == 99 || y == 67 || y == 120 || y == 88 {
@@ -394,7 +405,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             """
             controller.addUserScript(.init(source: initialTheme, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
+        let web = SnapshotWebView(frame: CGRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
         web.navigationDelegate = self
         #if os(macOS)
         guard let container = container ?? NSApp.windows.first(where: \.isVisible)?.contentView else {
@@ -402,6 +413,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             close()
             return
         }
+        web.setAccessibilityElement(false)
         container.addSubview(web, positioned: .below, relativeTo: nil)
         #else
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
@@ -457,9 +469,9 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         evaluate(Self.themeScript, arguments: ["css": themeCSS(), "scheme": colorScheme])
     }
 
-    private func evaluate(_ code: String, arguments: [String: Any] = [:], in world: WKContentWorld = .page) {
+    private func evaluate(_ code: String, arguments: [String: Any] = [:], in world: WKContentWorld? = nil) {
         guard finished else { return }
-        view?.callAsyncJavaScript(code, arguments: arguments, in: nil, in: world) { [weak self] _ in
+        view?.callAsyncJavaScript(code, arguments: arguments, in: nil, in: world ?? .page) { [weak self] _ in
             self?.wakeSnapshots()
         }
     }
@@ -841,9 +853,29 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         """
 
     private static let pointerScript = """
-        let activePointer;
+        let activePointer, hovered;
+        // 合成事件不會更新 WebKit 的 :hover，讓偽類跟隨客體座標。
+        function mapHover(rules) {
+            for (const rule of rules) {
+                if (rule.selectorText?.includes(':hover'))
+                    rule.selectorText = rule.selectorText.replaceAll(':hover', '[data-aos-hover]');
+                if (rule.cssRules) mapHover(rule.cssRules);
+            }
+        }
+        document.addEventListener('DOMContentLoaded', () => {
+            for (const sheet of document.styleSheets) {
+                try { mapHover(sheet.cssRules); } catch {}
+            }
+        });
+        function setHover(hit) {
+            if (hovered === hit) return;
+            for (let el = hovered; el; el = el.parentElement) el.removeAttribute('data-aos-hover');
+            hovered = hit;
+            for (let el = hit; el; el = el.parentElement) el.setAttribute('data-aos-hover', '');
+        }
         globalThis.agenticosPointerEvent = (kind, x, y) => {
             const hit = document.elementFromPoint(x, y);
+            setHover(hit);
             if (!hit && !(kind === \(WEB_EDITOR_POINTER_UP) && activePointer)) return;
             const options = {clientX:x, clientY:y, bubbles:true, cancelable:true, pointerId:1, pointerType:'mouse', isPrimary:true};
             const location = () => document.caretRangeFromPoint(x, y);
@@ -872,14 +904,15 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                 if (kind === \(WEB_TAP)) {
                     hit.dispatchEvent(new PointerEvent('pointerup', options));
                     hit.dispatchEvent(new MouseEvent('mouseup', options));
-                    hit.click();
+                    hit.dispatchEvent(new MouseEvent('click', {...options, detail:1}));
                 }
             } else if (kind === \(WEB_EDITOR_POINTER_UP)) {
                 const pointer = activePointer;
                 const target = pointer?.target || hit;
                 target.dispatchEvent(new PointerEvent('pointerup', options));
                 target.dispatchEvent(new MouseEvent('mouseup', options));
-                if (pointer && !pointer.dragged && target === hit) hit.click();
+                if (pointer && !pointer.dragged && target === hit)
+                    hit.dispatchEvent(new MouseEvent('click', {...options, detail:1}));
                 activePointer = undefined;
             } else {
                 const move = {...options, buttons:kind === \(WEB_EDITOR_POINTER_MOVE) ? 1 : 0};

@@ -28,6 +28,7 @@ final class DesktopCanvas: NSView {
     var linuxDesktop: LinuxDesktopProcess?
     var onTick: (() -> Void)?
     var onAttach: ((DesktopCanvas) -> Void)?
+    weak var mediaSurface: DesktopMediaSurface?
     var panelSize: CGSize { (linuxDesktop?.displayMode ?? .fallback).size }
     private lazy var pixels = [UInt32](repeating: 0, count: Int(AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT))
     private var revision: UInt64 = 0
@@ -158,6 +159,7 @@ final class DesktopCanvas: NSView {
 
     override func layout() {
         super.layout()
+        mediaSurface?.layout()
         reportViewport()
         if linuxDesktop == nil { needsDisplay = true }
     }

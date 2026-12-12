@@ -564,7 +564,7 @@ final class GuestSVGWallpaper: NSObject, WKNavigationDelegate {
         #else
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         #endif
-        view = WKWebView(frame: bounds, configuration: config)
+        view = SnapshotWebView(frame: bounds, configuration: config)
         super.init()
         view.navigationDelegate = self
         // 此協定只向客體送圖，收到資料或 EOF 表示本次播放應結束。

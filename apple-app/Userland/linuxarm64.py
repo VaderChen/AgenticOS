@@ -3587,8 +3587,10 @@ class LinuxProcess:
             if reply:
                 self.app_library_output.extend(reply)
                 while len(self.app_library_output) >= 5:
-                    magic, _, length = struct.unpack_from("<2sBH", self.app_library_output)
-                    if magic != b"\xa5\x5a" or length > 16384:
+                    magic, kind, length = struct.unpack_from("<2sBH", self.app_library_output)
+                    # 與 src/wire.rs 一致，只有網頁腳本可以超過一般訊框限制。
+                    limit = 44 * 1024 if kind == ord("h") else 16384
+                    if magic != b"\xa5\x5a" or length > limit:
                         raise OSError("invalid application library frame")
                     end = 5 + length
                     if len(self.app_library_output) < end:

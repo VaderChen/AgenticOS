@@ -13,6 +13,7 @@ if [ "$PLATFORM_NAME" = macosx ]; then
     binary_dir="$framework/Versions/A"
     resources="$binary_dir/Resources"
     mkdir -p "$resources"
+    cp "$SRCROOT/../assets/audio/kemar-7.1-v1.bin" "$SRCROOT/Native/MediaSpatial.js" "$resources/"
     ln -sfn A "$framework/Versions/Current"
     ln -sfn Versions/Current/GuestAudio "$framework/GuestAudio"
     ln -sfn Versions/Current/Resources "$framework/Resources"

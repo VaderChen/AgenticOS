@@ -197,10 +197,65 @@ struct DesktopDisplayMode: Equatable {
     }
 }
 
+// 客體處理大張快照時可能暫停讀取。主執行緒不可等候管線空間，
+// 且部分寫入後必須先完成該筆 JSON，才可傳送下一筆事件。
+@MainActor
+final class DesktopControlPipe {
+    let pipe = Pipe()
+    private var pending = Data()
+    private var retry: Task<Void, Never>?
+    private var closed = false
+
+    init() throws {
+        let fd = pipe.fileHandleForWriting.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0,
+              fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        retry?.cancel()
+        retry = nil
+        pending = Data()
+        try? pipe.fileHandleForWriting.close()
+    }
+
+    func send(_ data: Data) -> Bool {
+        guard !closed, pending.count + data.count <= 4 * 1024 * 1024 else { return false }
+        if pending.isEmpty { pending = data } else { pending.append(data) }
+        return retry != nil || flush()
+    }
+
+    private func flush() -> Bool {
+        let fd = pipe.fileHandleForWriting.fileDescriptor
+        while !pending.isEmpty {
+            let n = pending.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if n > 0 { pending.removeFirst(n); continue }
+            if n < 0 && errno == EINTR { continue }
+            guard n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) else {
+                close()
+                return false
+            }
+            retry = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+                guard let self, !closed else { return }
+                retry = nil
+                _ = flush()
+            }
+            break
+        }
+        return true
+    }
+}
+
 @MainActor
 final class LinuxDesktopProcess {
     let volumes: DesktopVolumes
-    private let control = Pipe()
+    private let control: DesktopControlPipe
     private let output = Pipe()
     private let videoSwitch = AppleFrameSwitch()
     private let webViewHost = GuestWebViewHost()
@@ -221,6 +276,7 @@ final class LinuxDesktopProcess {
     var onExit: ((Int32) -> Void)?
 
     init(installation: DesktopInstallation, resources: URL, displayMode: DesktopDisplayMode, tracksWindow: Bool = false) throws {
+        control = try DesktopControlPipe()
         volumes = DesktopVolumes(directory: installation.directory)
         self.displayMode = displayMode
         self.tracksWindow = tracksWindow
@@ -233,7 +289,6 @@ final class LinuxDesktopProcess {
         self.video = video
         let diagnostics = try FileHandle(forWritingTo: log)
         try diagnostics.truncate(atOffset: 0)
-        _ = fcntl(control.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let bytes = handle.availableData
             if bytes.isEmpty { handle.readabilityHandler = nil }
@@ -243,7 +298,7 @@ final class LinuxDesktopProcess {
             }
         }
         let embedded = EmbeddedLinuxResources(resources)
-        let source = control.fileHandleForReading
+        let source = control.pipe.fileHandleForReading
         let sink = output.fileHandleForWriting
         let root = installation.guestRoot.path
         let profile = installation.directory.path
@@ -287,7 +342,7 @@ final class LinuxDesktopProcess {
     func close() {
         resizeTask?.cancel()
         webViewHost.close()
-        try? control.fileHandleForWriting.close()
+        control.close()
     }
 
     func setWebViewContainer(_ container: GuestWebViewContainer?) {
@@ -310,7 +365,7 @@ final class LinuxDesktopProcess {
     func send(_ values: [Any]) -> Bool {
         guard exitStatus == nil, var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
         data.append(10)
-        return writeControl(data)
+        return control.send(data)
     }
 
     func setDisplayVisible(_ visible: Bool) {
@@ -325,13 +380,7 @@ final class LinuxDesktopProcess {
         guard exitStatus == nil, x.isFinite, y.isFinite else { return }
         // 拖曳時每個取樣都會走這條路。直接編碼固定欄位並保留座標精度與事件順序。
         let line = "[\"pointer-unit\",\(Double(x)),\(Double(y)),\(down),\(secondary)]\n"
-        _ = writeControl(Data(line.utf8))
-    }
-
-    private func writeControl(_ data: Data) -> Bool {
-        do { try control.fileHandleForWriting.write(contentsOf: data) }
-        catch { return false }
-        return true
+        _ = control.send(Data(line.utf8))
     }
 
     func viewportChanged(points: CGSize, scale: CGFloat) {
