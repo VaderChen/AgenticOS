@@ -1,7 +1,7 @@
 :root {
   color-scheme:light dark;
-  --paper:#fffff0; --card:#fff; --ink:#30271f; --soft:#695b4b; --line:#d9cbb6;
-  --track:#ece1cd; --accent:#80502b;
+  --paper:#fcfcfa; --card:#fff; --ink:#30271f; --soft:#695b4b; --line:#deded9;
+  --track:#eeeee9; --accent:#80502b;
   font:100%/1.6 system-ui,sans-serif;
   color:var(--ink);background:var(--paper);
 }
@@ -61,7 +61,7 @@ input:checked+label{background:var(--accent);border-color:var(--accent);color:va
   .score[data-vendor="nvidia"]{--native:#699951;--optimized:#afe687;--track:#293928}
   .score[data-vendor="amd"]{--native:#bc655d;--optimized:#ffaaa1;--track:#412c2e}
 }
-.score{background:color-mix(in srgb,var(--optimized) 3%,var(--card));border-color:color-mix(in srgb,var(--optimized) 24%,var(--line))}
+.score{background:color-mix(in srgb,var(--optimized) 1.5%,var(--card));border-color:color-mix(in srgb,var(--optimized) 24%,var(--line))}
 .device{color:var(--optimized);font-weight:650}
 .score h3{font-size:1.35rem;margin:.25rem 0}
 table{width:100%;border-collapse:collapse;text-align:start}
