@@ -67,6 +67,8 @@ Prepare **at least 12 GiB of installation space**. The ISO installs the base sys
 
 To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)
 
+Qwen4 and Inkling can reason and answer locally. Generate images with Qwen-Image or Z-Image Turbo. Strata and fast image generation are optional. Fast mode may change image details. See [generation speed and wait times by platform](docs/local-ai/2026-12-12/matched-overview.md).
+
 ## Apple App
 
 The AgenticOS Apple app is a development prototype for Apple silicon Macs running macOS 14 or later and iPads running iPadOS 17 or later. Install and launch separate ARM64 Linux desktop environments inside the app, then use a keyboard and mouse, touch, or voice. The app can connect to an OpenAI-compatible Responses API or run GGUF models locally with llama.cpp. [Build instructions, iPad setup and supported features](apple-app/README.en.md)

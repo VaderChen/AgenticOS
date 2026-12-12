@@ -66,3 +66,21 @@
 16,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,初讀平均,秒,微批次 1024,微批次 512,2.77,2.7697,0.01,microbatch.csv
 16,2026-12-12,Local_AMD2-2,Qwen4-35B-A3B,回訪中位,秒,微批次 1024,微批次 512,1.72155,1.24325,27.78,microbatch.csv
 17,2026-12-12,Local_AMD2-2,Qwen-Image,512² 三批各兩張,秒,sd-cli,sd-server,67.879,59.105,12.93,pairs.csv
+18,2026-12-12,Local_NVidia,Qwen-Image 社群,512² 三批各兩張,秒,逐次啟動,常駐,27.204,23.394,14.01,community-images.csv
+19,2026-12-12,Local_NVidia,Qwen-Image 社群,原生 CUDA 單張平均,秒,8 執行緒,4 執行緒,5.305,5.315,-0.19,community-native.csv
+20,2026-12-12,Local_NVidia,Inkling,24 整數端到端,token/s,原版 批次 512,社群 批次 512,39.56292,38.96001,-1.52,community-text.csv
+20,2026-12-12,Local_NVidia,Inkling 社群,24 整數端到端,token/s,批次 512,批次 256,38.96001,40.76765,4.64,community-text.csv
+20,2026-12-12,Local_NVidia,Qwen4,24 整數端到端,token/s,原版 MTP4,社群 MTP4,88.3255,90.6801,2.67,community-text.csv
+20,2026-12-12,Local_NVidia,Qwen4 社群,24 整數端到端,token/s,MTP4,MTP2,90.6801,72.845,-19.67,community-text.csv
+21,2026-12-12,Local_NVidia,Inkling 社群,代碼查找,token/s,批次 512,批次 256,10.67124,9.79863,-8.18,community-text.csv
+22,2026-12-12,Local_NVidia,Qwen4 社群,48 整數,token/s,MTP3,MTP4,100.0,111.78214,11.78,community-text.csv
+22,2026-12-12,Local_NVidia,Qwen4 社群,代碼查找,token/s,MTP3,MTP4,26.18708,26.71368,2.01,community-text.csv
+22,2026-12-12,Local_NVidia,Qwen4 社群,解說程式故事,token/s,MTP3,MTP4,69.19386,67.57247,-2.34,community-prose.csv
+18,2026-12-12,Local_AMD2-2,Qwen-Image 社群,512² 三批各兩張,秒,逐次啟動,常駐,62.618,56.195,10.26,community-images.csv
+20,2026-12-12,Local_AMD2-2,Inkling,24 整數端到端,token/s,原版 批次 2048,社群 批次 2048,25.79083,25.75333,-0.15,community-text.csv
+20,2026-12-12,Local_AMD2-2,Inkling 社群,24 整數端到端,token/s,批次 2048,批次 1024,25.75333,25.76777,0.06,community-text.csv
+20,2026-12-12,Local_AMD2-2,Qwen4,24 整數端到端,token/s,原版 MTP3,社群 MTP3,37.95,41.35713,8.98,community-text.csv
+20,2026-12-12,Local_AMD2-2,Qwen4 社群,24 整數端到端,token/s,MTP3,MTP2,41.35713,35.45343,-14.27,community-text.csv
+22,2026-12-12,Local_AMD2-2,Qwen4 社群,48 整數,token/s,MTP3,MTP4,49.49288,74.85448,51.24,community-text.csv
+22,2026-12-12,Local_AMD2-2,Qwen4 社群,代碼查找,token/s,MTP3,MTP4,9.55055,9.3605,-1.99,community-text.csv
+22,2026-12-12,Local_AMD2-2,Qwen4 社群,解說程式故事,token/s,MTP3,MTP4,46.57022,43.27303,-7.08,community-prose.csv

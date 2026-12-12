@@ -18,15 +18,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, LOCAL_API, SWITCH_PROVIDER };
+enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, GENERATION, LOCAL_API, SWITCH_PROVIDER };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
-                 RUNTIME_STATUS, STRATA_ON, STRATA_OFF, API_STATUS, API_ON, API_OFF, API_KEY };
+                 RUNTIME_STATUS, STRATA_ON, STRATA_OFF, GENERATE_MODEL, API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
        LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
 struct LocalChoice {
@@ -56,6 +57,9 @@ static unsigned retained;
 static char cache_endpoint[65];
 static bool cache_routing;
 static bool strata_focus;
+static int gen_index;
+static const char *gen_action;
+static const char *generation_key(int row);
 static bool local_api_focus, api_ready, api_enabled, api_listening;
 static enum ApiControl api_control;
 static char api_url[64], api_key[65];
@@ -123,7 +127,7 @@ static void reset(void) {
 }
 bool provider_close(void) {
   if (op == INSTALL_LOCAL || op == SAVE || op == ACTIVATE || op == CACHE_ROUTING ||
-      op == STRATA_ON || op == STRATA_OFF || op == API_ON || op == API_OFF)
+      op == STRATA_ON || op == STRATA_OFF || op == GENERATE_MODEL || op == API_ON || op == API_OFF)
     return false;
   if (first_boot)
     unlink(LOCAL_AI_OFFER);
@@ -163,9 +167,14 @@ static void start(enum Operation task) {
     if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0)
       _exit(127);
     close(pair[1]);
-    if (task == STRATA_ON || task == STRATA_OFF) {
+    if (task == STRATA_ON || task == STRATA_OFF || task == GENERATE_MODEL) {
       int sink = open("/dev/null", O_WRONLY);
       if (sink >= 0) { dup2(sink, STDOUT_FILENO); close(sink); }
+      if (task == GENERATE_MODEL) {
+        execl("/usr/local/sbin/agenticos-strata-community","agenticos-strata-community",
+              generation_key(gen_index/2),gen_action,(char *)NULL);
+        _exit(127);
+      }
       execl("/usr/local/sbin/agenticos-strata", "agenticos-strata",
             task == STRATA_ON ? "on" : "off", (char *)NULL);
       _exit(127);
@@ -221,7 +230,7 @@ static void start(enum Operation task) {
   fcntl(channel, F_SETFL, O_NONBLOCK);
 }
 void provider_open(bool installer) {
-  if (op == INSTALL_LOCAL)
+  if (op == INSTALL_LOCAL || op == GENERATE_MODEL)
     return;
   reset();
   live = installer;
@@ -580,10 +589,11 @@ static struct ControlRect provider_navigation(int w,int h) {
 }
 static bool navigation_visible(void) {
   return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
-         op != STRATA_ON && op != STRATA_OFF && op != API_ON && op != API_OFF &&
+         op != STRATA_ON && op != STRATA_OFF && op != GENERATE_MODEL && op != API_ON && op != API_OFF &&
          !(page == LOCAL_AI && phase == T_local_ai_ready);
 }
 static void navigate_back(void) {
+  if (op==GENERATE_MODEL) return;
   if (op == SAVE || op == ACTIVATE || op == INSTALL_LOCAL || op == CACHE_ROUTING ||
       op == API_ON || op == API_OFF)
     return;
@@ -591,7 +601,7 @@ static void navigate_back(void) {
     window_close(WIN_PROVIDER);
     return;
   }
-  if (page == LOCAL_API) {
+  if (page == LOCAL_API || page == GENERATION) {
     stop_worker();
     wipe(line, sizeof line);
     wipe(api_key, sizeof api_key);
@@ -748,6 +758,87 @@ static void api_draw(int w) {
     }
   }
 }
+// 原版文字模型沿用本地 AI 安裝清單，生圖與越獄版分開下載及啟用。
+static const char *generation_key(int row) {
+  if (row) return row == 1 ? "image" : "z-image";
+  return !strcmp(local_models[local_index].id,"inkling-2-mini") ? "inkling" : "qwen4";
+}
+static bool generation_visible(void) {
+  return strata_visible() && !access("/usr/local/sbin/agenticos-strata-community",X_OK);
+}
+static struct ControlRect generation_entry(int w) {
+  int width = api_entry(w).x - 30;
+  return (struct ControlRect){20,13,width < 225 ? width : 225,36};
+}
+static struct ControlRect generation_button(int w,int index) {
+  int width = (w-44)/3;
+  return (struct ControlRect){w-20-(2-index%2)*width,78+index/2*53,width-4,36};
+}
+static unsigned generation_state(int index) {
+  int row = index/2;
+  const char *key = generation_key(row);
+  char path[256], name[32], digest[65];
+  bool ready = !row, active = !row;
+  if (row) {
+    struct stat slot,current;
+    snprintf(path,sizeof path,"/opt/agenticos/local-ai/image/%s/ready",key);
+    ready = !stat(path,&slot);
+    if (!stat("/opt/agenticos/local-ai/image/current/ready",&current)) {
+      active = ready && slot.st_dev==current.st_dev && slot.st_ino==current.st_ino;
+      // 舊版安裝只有 current，尚未建立具名的 Qwen 連結。
+      if (!ready && row==1 && access("/opt/agenticos/local-ai/image/z-image/ready",F_OK))
+        ready=active=true;
+    }
+  }
+  snprintf(path,sizeof path,"/etc/agenticos-local-ai/strata-community/%s",key);
+  bool alt = !access(path,F_OK);
+  if (index%2) {
+    bool found = false;
+    FILE *f=fopen("/usr/local/libexec/local-ai-strata-models.txt","r");
+    if (f) {
+      char record[768];
+      while (fgets(record,sizeof record,f)) {
+        if (sscanf(record,"%31s %*s %*s %*s %*s %64[0-9a-f]",name,digest)==2 &&
+            !strcmp(name,key) && strlen(digest)==64) {
+          snprintf(path,sizeof path,"/opt/agenticos/local-ai/community/%s/%s/ready",key,digest);
+          found = !access(path,F_OK);
+          break;
+        }
+      }
+      fclose(f);
+    }
+    ready = ready && found;
+  }
+  if (!ready) return T_gen_download;
+  return active && alt==(index%2!=0) ? T_gen_active : T_gen_select;
+}
+static void generation_activate(void) {
+  if (op!=IDLE || !strata_enabled()) return;
+  unsigned state=generation_state(gen_index);
+  if (state==T_gen_active) return;
+  gen_action = state==T_gen_download ?
+      (gen_index<2 ? "install" : gen_index%2 ? "prepare-alt" : "prepare") :
+      (gen_index%2 ? "on" : "off");
+  start(GENERATE_MODEL);
+}
+static void generation_draw(int w) {
+  label(22,20,tr(T_gen_models),INK,1,w-24);
+  if (!strata_enabled()) { label(22,69,tr(T_gen_off),DIM,1,w-24); return; }
+  for (int i=0;i<6;i++) {
+    struct ControlRect r=generation_button(w,i);
+    if (i<2) label(r.x,51,tr(i ? T_gen_alt : T_gen_stock),DIM,1,r.x+r.w);
+    if (!(i%2)) {
+      const char *name=i==4 ? "Z-Image Turbo" : i==2 ? "Qwen-Image 2.1" :
+          !strcmp(generation_key(0),"inkling") ? "Inkling 2 Mini" : "Qwen4 35B";
+      label(22,r.y+9,name,INK,1,r.x-4);
+    }
+    unsigned state=generation_state(i);
+    control_action(r.x,r.y,r.w,state==T_gen_active?IC_CHECK:IC_OPEN,tr(state),i==gen_index);
+  }
+  label(22,239,tr(op==GENERATE_MODEL?T_gen_busy:T_gen_hint),DIM,1,w-22);
+  if (op==GENERATE_MODEL) linux_activity(w-56,20,ACCENT);
+}
+
 void provider_draw(int w, int h) {
   int footer = h - 46;
   if (live) {
@@ -796,8 +887,13 @@ void provider_draw(int w, int h) {
     wrap(22,body_y(78),w-22,tr(T_provider_switch_hint),body_y(78),body_y(133),DIM);
     control_action(20,body_y(145),190,IC_CHECK,tr(T_provider_keep),!remove_current);
     control_action(20,body_y(197),190,IC_DELETE,tr(T_provider_remove),remove_current);
+  } else if (page == GENERATION) {
+    generation_draw(w);
   } else if (page == LOCAL_AI) {
-    label(22, 20, kind_label(kind), INK, 1, w - 24);
+    if (generation_visible()) {
+      struct ControlRect r=generation_entry(w);
+      control_action(r.x,r.y,r.w,IC_OPEN,tr(T_gen_models),false);
+    } else label(22, 20, kind_label(kind), INK, 1, w - 24);
     if (api_entry_visible()) {
       struct ControlRect box = api_entry(w);
       control_action(box.x, box.y, box.w, IC_LINK, tr(T_local_ai_api_title),
@@ -942,6 +1038,12 @@ bool provider_tap(int x, int y, int w, int h) {
     } else if (page == SWITCH_PROVIDER && x < 210) {
       if (y>=body_y(145) && y<body_y(181)) choose_retention(false);
       else if (y>=body_y(197) && y<body_y(233)) choose_retention(true);
+    } else if (generation_visible() && control_contains(generation_entry(w),x,y)) {
+      gen_index=0; error=0; page=GENERATION;
+    } else if (page==GENERATION) {
+      for (int i=0;i<6;i++) if (control_contains(generation_button(w,i),x,y)) {
+        gen_index=i; generation_activate(); break;
+      }
     } else if (api_entry_visible() && control_contains(api_entry(w), x, y)) {
       api_open();
     } else if (runtime_visible() && control_contains(runtime_refresh(),x,y)) {
@@ -1032,6 +1134,14 @@ bool provider_key(unsigned keycode, bool down) {
     } else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE) {
       api_activate_control();
     }
+  } else if (generation_visible() && keycode==KEY_F4) {
+    gen_index=0; error=0; page=GENERATION;
+  } else if (page==GENERATION) {
+    if (keycode==KEY_TAB) gen_index=(gen_index+1)%6;
+    else if (keycode==KEY_DOWN) gen_index=(gen_index+2)%6;
+    else if (keycode==KEY_UP) gen_index=(gen_index+4)%6;
+    else if (keycode==KEY_LEFT || keycode==KEY_RIGHT) gen_index^=1;
+    else if (keycode==KEY_ENTER || keycode==KEY_SPACE || keycode==KEY_KP_ENTER) generation_activate();
   } else if (runtime_visible() && keycode == KEY_F5) {
     start(RUNTIME_STATUS);
   } else if (runtime_visible() && runtime_pid && keycode == KEY_F6) {

@@ -1,0 +1,27 @@
+#!/bin/sh
+# 僅調整常駐生圖引擎的擴散運算，保留原始模型與文字編碼器。
+set -eu
+root=/opt/agenticos/local-ai/image
+flag=$root/dit-int8
+case "${1:-status}" in
+    status)
+        if [ -f "$flag" ]; then echo on; else echo off; fi
+        exit 0 ;;
+    on|off) ;;
+    *) echo '用法  agenticos-image-int8 on|off|status' >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] && [ -d "$root" ] || exit 1
+exec 9>"$root/install.lock"
+flock -x 9
+case "$1" in
+    on)
+        if [ ! -c /dev/nvidia-uvm ] || [ "$(cat "$root/current/backend")" != cuda ]; then
+            echo '目前的生圖引擎未使用 CUDA。' >&2
+            exit 1
+        fi
+        touch "$flag"
+        echo '下一次使用 Strata 常駐生圖時採用 INT8，固定種子的構圖與細節可能改變。' ;;
+    off)
+        rm -f "$flag"
+        echo '下一次使用 Strata 常駐生圖時恢復原精度。' ;;
+esac

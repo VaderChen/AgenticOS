@@ -1,0 +1,67 @@
+#!/bin/sh
+# 選配生圖後端。僅解開已核對的資料與函式庫，不安裝 Python 套件或變更核心。
+set -eu
+root=/opt/agenticos/local-ai/image
+release=$root/rocm-571e42f-10.1.0
+flag=$root/rocm-enabled
+fast=$root/rocm-fast
+if [ "${1:-status}" = status ]; then
+    if [ -x "$flag/run" ]; then
+        if [ -f "$fast" ]; then echo fast; else echo on; fi
+    elif [ -x "$release/run" ]; then echo off; else echo '尚未安裝'; fi
+    exit 0
+fi
+[ "$(id -u)" = 0 ] && [ -d "$root" ] || exit 1
+exec 9>"$root/install.lock"
+flock -x 9
+case "$1" in
+    off) rm -f "$flag" "$fast"; exit ;;
+    on|fast|install) ;;
+    *) echo '用法  agenticos-image-rocm install [快取目錄] | on | fast | off | status' >&2; exit 2 ;;
+esac
+[ -c /dev/kfd ] && [ "$(cat "$root/current/backend")" = radeon ] || exit 1
+work=$(mktemp -d "$root/.rocm.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cache=${2:-}
+fetch() {
+    if [ -n "$cache" ] && [ -f "$cache/${1##*/}" ]; then
+        cp "$cache/${1##*/}" "$work/file"
+    else
+        curl -qfLsS --proto '=https' --proto-redir '=https' --retry 3 -o "$work/file" "$1"
+    fi
+    printf '%s  %s\n' "$2" "$work/file" | sha256sum -c -
+}
+probe() {
+    su -s /bin/sh llama-server -c "'$1/run' --list-devices" > "$work/devices"
+    awk -F '\t' '$1=="ROCm0" && $2 ~ /Radeon 8060S/ {ok=1} END {exit !ok}' "$work/devices"
+}
+if [ "$1" = on ] || [ "$1" = fast ]; then
+    probe "$release"
+    ln -s "$release" "$work/enable"
+    if [ "$1" = fast ]; then
+        touch "$fast"
+        echo '快速模式會重用部分擴散運算，圖片細節可能改變。'
+    else
+        rm -f "$fast"
+    fi
+    mv -Tf "$work/enable" "$flag"
+    exit
+fi
+if [ -d "$release" ]; then probe "$release"; exit; fi
+stage=$work/stage
+mkdir -p "$stage/engine" "$stage/sdk"
+fetch https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1233-571e42f/sd-master-571e42f-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip f89345fdce4868b374abd68b16f1fa2bf127de56fe0eb3c4befd76369b47088d
+bsdtar xf "$work/file" --no-same-owner -C "$stage/engine" --strip-components=2
+fetch https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.1.0-py3-none-linux_x86_64.whl ffb36d5e1d97e96c191052a10c39a1a7a4ddb4da4a88d3166ab4bf7bfdb94cf6
+bsdtar xf "$work/file" --no-same-owner -C "$stage/sdk" '_rocm_sdk_libraries/lib/*.so*'
+fetch https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.1.0-py3-none-linux_x86_64.whl e4e4d9b9a5020d0b971aec956f024514ced3ba80857aad7c42ef57bee9ebba5f
+bsdtar xf "$work/file" --no-same-owner -C "$stage/sdk" '_rocm_sdk_libraries/.kpack/*' '_rocm_sdk_libraries/lib/rocblas/*' '_rocm_sdk_libraries/lib/hipblaslt/*'
+fetch https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-core/rocm_sdk_core-10.1.0-py3-none-linux_x86_64.whl a1a2433334ac61a526c6bae2f58f6bbc9b525f5a9e008e76a1a48d07f64f0703
+bsdtar xf "$work/file" --no-same-owner -C "$stage/sdk" '_rocm_sdk_core/lib/*.so*'
+install -m 755 /usr/local/libexec/local-ai-image-rocm-run "$stage/run"
+chmod 711 "$work"
+chmod 755 "$stage/engine/sd-cli" "$stage/engine/sd-server"
+chmod -R a+rX "$stage"
+probe "$stage"
+mv -T "$stage" "$release"
+echo '安裝完成。執行 agenticos-image-rocm on 可啟用，固定種子仍可能產生不同像素。'

@@ -18,8 +18,9 @@ seed=${2:-}
 count=${3:-1}
 case "$count" in 1|2|3|4) ;; *) echo '一次可產生 1 至 4 張。' >&2; exit 2 ;; esac
 case "$seed" in *[!0-9]*) echo '種子必須是非負整數。' >&2; exit 2 ;; esac
-jq -Rs --arg size "$size" --arg seed "$seed" --argjson count "$count" \
-    '{model:"qwen-image-2.1-turbo",prompt:.,size:$size,n:$count,response_format:"b64_json"} +
+model=$(jq -er '.model_name // "qwen-image-2.1-turbo"' /opt/agenticos/local-ai/image/current/images.json)
+jq -Rs --arg model "$model" --arg size "$size" --arg seed "$seed" --argjson count "$count" \
+    '{model:$model,prompt:.,size:$size,n:$count,response_format:"b64_json"} +
      (if $seed=="" then {} else {seed:($seed|tonumber)} end)' > "$work/request"
 { printf 'Authorization: Bearer '; cat "$key"; printf '\n'; } |
     curl -qfsS --noproxy '*' --header @- --header 'Content-Type: application/json' --data-binary "@$work/request" \

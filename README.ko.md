@@ -67,6 +67,8 @@ x64와 ARM64는 Linux LTS 커널을 사용합니다. Chrome과 WebView는 샌드
 
 Agent를 로컬에서 실행하려면 설치 중 온라인 공급자 설정을 건너뛰고 첫 부팅 시 ‘로컬 AI’ 창에서 모델을 선택하세요. ‘시스템 설정 → 연결 → AI 공급자 → 로컬 AI’에서도 열 수 있습니다. Qwen3, Qwen4-35B-A3B, Inkling 2 Mini를 지원합니다. Inkling 모델 가중치에는 약 16.4 GiB의 저장 공간이 필요하며 권장 RAM은 24 GiB입니다. 설정 창에서 다운로드와 검증 진행률을 확인할 수 있으며, 모델이 준비되면 활성화됩니다. [모델 설정 및 테스트 결과](TECHNICAL.md#linux-安裝媒體與套件來源)
 
+Qwen4와 Inkling은 기기에서 추론하고 답변합니다. Qwen-Image 또는 Z-Image Turbo로 이미지를 만들 수 있습니다. Strata와 고속 이미지 생성은 선택 사항이며 고속 모드에서는 이미지 세부 묘사가 달라질 수 있습니다. [플랫폼별 생성 속도와 대기 시간](docs/local-ai/2026-12-12/matched-overview.md)을 확인하세요.
+
 ## Apple App
 
 AgenticOS Apple 앱은 macOS 14 이상이 설치된 Apple Silicon Mac과 iPadOS 17 이상이 설치된 iPad용 개발 프로토타입입니다. 앱 안에서 독립적인 ARM64 Linux 데스크톱 환경을 설치하고 실행한 뒤 키보드와 마우스, 터치 또는 음성으로 조작할 수 있습니다. OpenAI 호환 Responses API에 연결하거나 llama.cpp로 GGUF 모델을 기기에서 직접 실행할 수 있습니다. [빌드 방법, 실제 iPad 설치 및 지원 기능](apple-app/README.ko.md)

@@ -1,0 +1,49 @@
+#!/bin/sh
+# 只有明確選用後，短視窗 CUDA 啟動器才會讀取這份權重。
+set -eu
+dir=/opt/agenticos/local-ai/precision
+model=$dir/Inkling-2-Mini-UD-IQ3_XXS.gguf
+flag=$dir/inkling-iq3
+bytes=11663310784
+digest=fd9ccedae17c1bb89744612fbb46730b5275f2a342133d0419776bd1ae311657
+url='https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/Inkling-2-Mini-UD-IQ3_XXS.gguf?download=true'
+verify() {
+    [ -f "$1" ] && [ "$(stat -c %s "$1")" -eq "$bytes" ] &&
+        printf '%s  %s\n' "$digest" "$1" | sha256sum -c - >/dev/null
+}
+case "${1:-status}" in
+    status)
+        if [ ! -f "$model" ]; then echo '尚未安裝'
+        elif [ -f "$flag" ]; then echo '已選用 IQ3，僅適用於支援的 CUDA 短視窗'
+        else echo '已安裝，未啟用'; fi
+        exit 0 ;;
+    install|on|off) ;;
+    *) echo '用法  agenticos-inkling-iq3 install [本機權重檔] | on | off | status' >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+install -d -m 755 "$dir"
+exec 9>"$dir/install.lock"
+flock -x 9
+case "$1" in
+    install)
+        if verify "$model"; then exit 0; fi
+        tmp=$(mktemp "$dir/.iq3.XXXXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        if [ -n "${2:-}" ]; then
+            [ -f "$2" ] && [ "$(stat -c %s "$2")" -eq "$bytes" ] || exit 1
+            cp "$2" "$tmp"
+        else
+            curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --max-filesize "$bytes" -o "$tmp" "$url"
+        fi
+        verify "$tmp" || { echo 'IQ3 權重驗證失敗。' >&2; exit 1; }
+        chmod 644 "$tmp"
+        mv -f "$tmp" "$model"
+        echo 'IQ3 權重已驗證並安裝。'
+        exit 0 ;;
+    on)
+        verify "$model" || { echo '請先安裝完整的 IQ3 權重。' >&2; exit 1; }
+        touch "$flag"
+        echo 'IQ3 會降低權重精度，可能影響答案。' ;;
+    off) rm -f "$flag" ;;
+esac
+echo '下次啟動 Inkling 時生效。程式草稿、自訂配置與 Strata 優先。'

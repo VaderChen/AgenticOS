@@ -1,0 +1,4 @@
+image AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF 881a778e306c44920e42536def3e52c3a3ecc7cd Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf 5287517120 8123f36d2b3e562deef164dffdae33bdb1d152797ad10bb630827eaa7bce795d
+inkling huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF 6d8e0e402357e249dca44ff401f6aac1a0bda256 ggml-org/Huihui-Inkling-2-Mini-abliterated-IQ4_NL.gguf 17627940896 a4a64857b9e4ae2519de6c8349b162894b9b623c35453399f729818602b13ec3
+qwen4 SC117/Qwen4-35B-A3B-abliterated-UD-GGUF 4506910f25535c114bb2139213518677e6c1335e UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf 23664328800 93808e18f16e4b34ed3a40d016f1eaa4464e520ccc4b247cba1d842d71137f4a
+z-image mradermacher/Qwen3-4b-Z-Image-Turbo-AbliteratedV1-GGUF 7d29f9c0d13febbe484c247f716fe989d52ca6cb Qwen3-4b-Z-Image-Turbo-AbliteratedV1.Q4_K_M.gguf 2497281376 51f66726310b2153b56b96f206bc9c547ff76ae06597c3e6aa7eae4f4b5c57fe

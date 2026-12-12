@@ -1,0 +1,41 @@
+﻿顯示卡,模型,思考模式或生圖版本,輪次,設定,單位,基準值,實測值,生成速度增益百分比,基準整題秒數,實測整題秒數,整題速度增益百分比,來源
+RTX 4060 Ti,Qwen4 35B A3B,low,跨引擎,Strata-root,tokens/秒,39.98,68.8,73.56,3.996,1.348,62.0,matched-engine-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,跨引擎,Strata-base,tokens/秒,39.98,66.7,69.65,3.996,1.915,-3.21,matched-engine-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,跨引擎,Reverse-root,tokens/秒,39.98,75.2,88.42,3.996,1.289,18.5,matched-engine-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,跨引擎,Reverse-base,tokens/秒,39.98,69.7,74.32,3.996,1.897,18.35,matched-engine-summary.csv
+RTX 4060 Ti,Inkling 2 Mini,medium,跨引擎,Strata,tokens/秒,23.68,42.6,79.61,13.863,9.591,28.43,matched-engine-summary.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 512×512,首張,INT8,秒,6.1393,4.3106,42.4233,,,,cuda-int8.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 512×512,第二張,INT8,秒,6.0294,3.4241,76.0871,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,原版 512×512,首張,INT8,秒,5.4043,3.7055,45.8454,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,原版 512×512,第二張,INT8,秒,5.4041,2.8075,92.488,,,,cuda-int8.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,越獄版 512×512,首張,INT8,秒,6.0304,4.3232,39.4893,,,,cuda-int8.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,越獄版 512×512,第二張,INT8,秒,6.029,3.4422,75.1496,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,越獄版 512×512,首張,INT8,秒,5.4046,3.6741,47.1,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,越獄版 512×512,第二張,INT8,秒,5.4042,2.8042,92.7181,,,,cuda-int8.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 1024×1024,首張,INT8,秒,17.3156,11.0256,57.049,,,,cuda-int8.csv
+RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 1024×1024,第二張,INT8,秒,17.5172,10.1353,72.8336,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,原版 1024×1024,首張,INT8,秒,13.6071,9.0498,50.358,,,,cuda-int8.csv
+RTX 4060 Ti,Z-Image Turbo,原版 1024×1024,第二張,INT8,秒,13.6078,8.1916,66.119,,,,cuda-int8.csv
+Radeon 8060S,Qwen4 35B A3B,low,qverify-qwen,gfx2,tokens/秒,46.21,61.87,31.71,1.48,1.186,12.56,matched-qverify-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qverify-qwen,mtp2,tokens/秒,46.21,61.08,30.04,1.48,1.194,12.05,matched-qverify-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icache-ink,ds2single,tokens/秒,32.31,42.32,30.97,9.578,7.659,3.94,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icache-ink,ds2main8flashon,tokens/秒,32.31,43.52,34.79,9.578,8.943,-1.01,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,icache-ink,ds2main4flashon,tokens/秒,32.31,40.86,26.43,9.578,9.054,5.79,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,irev-ink,ds2single,tokens/秒,32.31,41.14,28.38,9.578,7.772,0.38,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,irep-ink,ds2single,tokens/秒,32.3,41.49,28.38,9.579,7.706,0.64,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifast-ink,ds2main8flashon,tokens/秒,32.26,43.51,35.81,9.596,8.911,-0.39,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,ifast-ink,ds2combo,tokens/秒,32.26,44.22,38.18,9.596,8.845,0.43,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,irecheck-ink,ds2combo,tokens/秒,32.26,43.5,35.89,9.591,8.833,2.59,matched-icache-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,irecheck-ink,ds2main8flashon,tokens/秒,32.26,43.7,36.49,9.591,8.921,-0.66,matched-icache-summary.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,第二張,ROCm EasyCache,秒,11.261,6.6088,70.394,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,原版 512×512,第二張,ROCm EasyCache,秒,9.0177,5.2952,70.2995,,,,rocm-fast.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,越獄版 512×512,首張,ROCm EasyCache,秒,12.0642,7.8721,53.2526,,,,rocm-fast.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,越獄版 512×512,第二張,ROCm EasyCache,秒,11.4619,6.5737,74.3599,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,越獄版 512×512,首張,ROCm EasyCache,秒,9.4186,6.362,48.0446,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,越獄版 512×512,第二張,ROCm EasyCache,秒,9.4177,5.3002,77.6857,,,,rocm-fast.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,原版 1024×1024,首張,ROCm EasyCache,秒,48.2394,32.2892,49.3979,,,,rocm-fast.csv
+Radeon 8060S,Qwen-Image 2.1 Turbo,原版 1024×1024,第二張,ROCm EasyCache,秒,48.038,31.0205,54.8589,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,原版 1024×1024,首張,ROCm EasyCache,秒,38.6618,23.1819,66.7758,,,,rocm-fast.csv
+Radeon 8060S,Z-Image Turbo,原版 1024×1024,第二張,ROCm EasyCache,秒,38.6629,22.1118,74.8519,,,,rocm-fast.csv

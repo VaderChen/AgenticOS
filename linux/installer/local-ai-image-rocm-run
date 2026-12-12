@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+base=/opt/agenticos/local-ai
+dir=$(cd "$(dirname "$0")" && pwd -P)
+model=${AGENTICOS_STRATA_MODEL_ID:-$(cat /var/lib/agenticos-local-ai/model-id)}
+case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) exit 2 ;; esac
+lib=$base/strata-models/$model/lib
+driver=$base/image/current/radeon/usr/lib/x86_64-linux-gnu
+sdk=$dir/sdk
+engine=$dir/engine
+math=$sdk/_rocm_sdk_libraries/lib
+export ROCM_PATH=$sdk/_rocm_sdk_core
+export ROCBLAS_TENSILE_LIBPATH=$math/rocblas/library/gfx1151
+export HIPBLASLT_TENSILE_LIBPATH=$math/hipblaslt/library/gfx1151
+export GGML_BACKEND_PATH=$engine/libggml-hip.so
+cd "$engine"
+program=sd-cli
+if [ "${1:-}" = --private-server ]; then shift; program=sd-server; fi
+exec "$lib/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$engine:$math:$ROCM_PATH/lib:$driver:$lib" "$engine/$program" "$@"

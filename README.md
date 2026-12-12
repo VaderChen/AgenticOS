@@ -69,6 +69,8 @@ x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱
 
 想在本機執行 Agent，可在安裝時略過線上供應商，於首次開機的「本地 AI」視窗選擇模型，也可從「系統設定 → 連線 → AI 供應商 → 本地 AI」開啟。可選 Qwen3、Qwen4-35B-A3B 或 Inkling 2 Mini。Inkling 的權重約 16.4 GiB，建議配備 24 GiB RAM。安裝精靈會顯示下載與驗證進度，確認所選模型可用後才啟用。[模型安裝與實測](TECHNICAL.md#linux-安裝媒體與套件來源)
 
+Qwen4 和 Inkling 可在本機思考與回答，也可用 Qwen-Image 或 Z-Image Turbo 生圖。Strata 與快速生圖由你選擇。快速模式可能改變圖片細節。查看[各平台的生成速度與等待時間](docs/local-ai/2026-12-12/matched-overview.md)。
+
 ## Apple App
 
 AgenticOS Apple App 是供 Apple 晶片 Mac（macOS 14 以上）與 iPad（iPadOS 17 以上）使用的開發原型。可在 App 內安裝和啟動獨立的 ARM64 Linux 桌面環境，以鍵鼠、觸控或語音操作。AI 可連接 OpenAI 相容的 Responses API，也可用 llama.cpp 執行本機 GGUF 模型。 [建置方式、iPad 實機安裝與支援範圍](apple-app/README.md)

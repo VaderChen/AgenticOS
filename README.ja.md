@@ -67,6 +67,8 @@ x64 と ARM64 では Linux LTS カーネルを使用します。Chrome と WebVi
 
 Agent をローカルで実行するには、インストール時にオンラインプロバイダーの設定をスキップし、初回起動時の「ローカル AI」でモデルを選びます。「システム設定 → 接続 → AI プロバイダー → ローカル AI」からも開けます。Qwen3、Qwen4-35B-A3B、Inkling 2 Mini に対応しています。Inkling の重みには約 16.4 GiB の空き容量が必要で、推奨 RAM は 24 GiB です。セットアップ画面にダウンロードと検証の進捗が表示され、選択したモデルの準備ができると有効になります。[モデルの設定と検証結果](TECHNICAL.md#linux-安裝媒體與套件來源)
 
+Qwen4 と Inkling は端末内で推論し、回答します。画像生成には Qwen-Image または Z-Image Turbo を使えます。Strata と高速画像生成は任意で、高速モードでは画像の細部が変わる場合があります。[環境別の生成速度と待ち時間](docs/local-ai/2026-12-12/matched-overview.md)をご覧ください。
+
 ## Apple App
 
 AgenticOS の Apple アプリは、macOS 14 以降を搭載した Apple シリコン Mac と、iPadOS 17 以降を搭載した iPad 向けの開発用プロトタイプです。アプリ内で独立した ARM64 Linux デスクトップ環境をインストールして起動し、キーボードとマウス、タッチ、音声で操作できます。OpenAI 互換の Responses API に接続したり、llama.cpp で GGUF モデルをローカル実行したりできます。 [ビルド手順、iPad 実機へのインストール、対応機能](apple-app/README.ja.md)

@@ -11,7 +11,7 @@ async function readRows(file) {
     return Object.fromEntries(keys.map((key,i) => [key, fields[i]]));
   });
 }
-const [data,pairs,community] = await Promise.all(['text.csv','pairs.csv','community-images.csv'].map(readRows));
+const [data,overview] = await Promise.all(['text.csv','matched-overview.csv'].map(readRows));
 const nv = 'Local_NVidia', amd = 'Local_AMD2-2';
 const qwen = 'Qwen4-35B-A3B', ink = 'Inkling-2-Mini';
 const platforms = [{site:nv,vendor:'nvidia',gpu:'NVIDIA GeForce RTX 4060 Ti'},{site:amd,vendor:'amd',gpu:'AMD Radeon 8060S'}];
@@ -43,18 +43,36 @@ const measurements = [
       if (!values.every(v=>Number.isFinite(v) && v>0)) throw Error('缺少測量值 '+key);
       return values[Math.floor(values.length/2)];
     };
-    return {label, decode:median('生成_token_s'), prefill:median('預填_token_s')};
+    return {label, prefill:median('預填_token_s')};
   });
   return {...platforms.find(p=>p.site===site),model,input,test,results};
 });
 
 const cards = platforms.flatMap(p=>measurements.filter(m=>m.site===p.site));
 
+function samples(gpu, model, mode, unit) {
+  const rows = overview.filter(r => gpu.endsWith(r.顯示卡) && r.模型===model &&
+    r.思考模式或生圖版本===mode && r.單位===unit);
+  if (!rows.length || rows.some(r => ![+r.基準值,+r.實測值].every(v=>Number.isFinite(v) && v>0) ||
+      !r.生成速度增益百分比 || !Number.isFinite(+r.生成速度增益百分比))) throw Error('生成實測資料不完整 '+gpu+' '+model);
+  return rows;
+}
+
+function resultsFor(card, metric) {
+  if (metric==='prefill') return card.results;
+  const {gpu,model,vendor} = card;
+  const rows = samples(gpu,model.replaceAll('-',' '),model===qwen?'low':'medium','tokens/秒');
+  const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
+  const engine = vendor==='nvidia'?'Strata':model===qwen?'Vulkan · MTP 2':'ROCm · DSpark 2 · Q8';
+  return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值},
+          {label:engine,decode:+winner.實測值,gain:+winner.生成速度增益百分比/100}];
+}
+
 const words = {
-  'zh-Hant': ['本機 AI 效能','回答速度','閱讀速度','原生 llama.cpp','最佳化','文件','長答 · 67–71 tokens','短問答 · 29 tokens · 容量 16K → 512K','較原生','測試方法與設定','想知道 AI 讀得多快、回答得多快？在同一張卡片裡，長條越長，速度越快。','依平台和模型，分別選出回答、閱讀最快的設定。比較原生 llama.cpp、調校版 llama.cpp 和 Strata。文件題排除暖機後取三次中位數，最多生成 128 tokens，含思考過程。長答取三題中位數。短題各測一次，512K 是配置容量，並未填滿視窗。'],
-  en: ['Local AI performance','Writing speed','Reading speed','Native llama.cpp','Optimized','Document','Long answers · 67–71 tokens','Short prompt · 29 tokens · 16K → 512K window','vs native','Methods and settings','Higher tokens per second is faster. Compare within each card. Tasks and scales vary.','For each GPU and model, we select the fastest of native llama.cpp, tuned llama.cpp and Strata separately for writing and reading. Documents show the median of three runs after warm-up, capped at 128 generated tokens including reasoning. Long answers use the median of three prompts. Short prompts ran once per setting. 512K is capacity, not input length.'],
-  ja: ['ローカル AI 性能','回答速度','読み取り速度','標準 llama.cpp','最適化','文書','長文回答 · 67–71 tokens','短文 · 29 tokens · 容量 16K → 512K','標準比','測定方法と設定','毎秒のトークン数が多いほど高速です。課題と目盛りが異なるため、各カード内で比較してください。','GPU とモデルごとに、標準の llama.cpp、チューニング版、Strata から回答と読み取りでそれぞれ最速の設定を選びました。文書は予備実行後 3 回の中央値で、思考を含め生成は最大 128 トークンです。長文回答は 3 問の中央値、短文は各 1 回です。512K は設定容量です。'],
-  ko: ['로컬 AI 성능','답변 속도','읽기 속도','기본 llama.cpp','최적화','문서','긴 답변 · 67–71 tokens','단문 · 29 tokens · 용량 16K → 512K','기본 대비','측정 방법 및 설정','초당 토큰 수가 높을수록 빠릅니다. 과제와 눈금이 다르므로 각 카드 안에서 비교하세요.','GPU와 모델별로 기본 llama.cpp, 튜닝한 llama.cpp, Strata 중 답변과 읽기 각각에서 가장 빠른 설정을 선택했습니다. 문서는 예열 후 3회 중앙값이며 추론을 포함해 최대 128개 토큰을 생성했습니다. 긴 답변은 3문항 중앙값, 단문은 설정별 1회입니다. 512K는 설정 용량입니다.']
+  'zh-Hant': ["本機 AI 效能", "回答速度", "閱讀速度", "原生 llama.cpp", "最佳化", "文件", "長答 · 67–71 tokens", "短問答 · 29 tokens · 容量 16K → 512K", "較原生", "測試方法與設定", "長條越長，AI 每秒處理的文字越多。回答包含思考，實際等待還取決於回答長度。", "每種模型都用相同的五道問題，比較原生與最快一輪的速度中位數。提升幅度先逐題比較，再取中位數。閱讀另用文件或短題測量，512K 指可用容量。", "五題 · 思考"],
+  en: ["Local AI performance", "Writing speed", "Reading speed", "Native llama.cpp", "Optimized", "Document", "Long answers · 67–71 tokens", "Short prompt · 29 tokens · 16K → 512K window", "vs native", "Methods and settings", "Longer bars mean more tokens per second. Writing includes reasoning. Longer answers can still take more time.", "Each model uses the same five questions. Bars show the native median and the fastest tested median. Gains use the median of per-question ratios. Reading uses separate prompts. 512K is window capacity.", "5 questions · Reasoning"],
+  ja: ["ローカル AI 性能", "回答速度", "読み取り速度", "標準 llama.cpp", "最適化", "文書", "長文回答 · 67–71 tokens", "短文 · 29 tokens · 容量 16K → 512K", "標準比", "測定方法と設定", "棒が長いほど毎秒の処理量が多くなります。回答には思考も含まれ、回答の長さで待ち時間が変わります。", "同じ5問で標準と最速の測定回の中央値を比較しました。向上率は各問の速度比の中央値です。読み取りは別の課題で測定し、512K は設定容量です。", "5問 · 思考"],
+  ko: ["로컬 AI 성능", "답변 속도", "읽기 속도", "기본 llama.cpp", "최적화", "문서", "긴 답변 · 67–71 tokens", "단문 · 29 tokens · 용량 16K → 512K", "기본 대비", "측정 방법 및 설정", "막대가 길수록 초당 더 많은 토큰을 처리합니다. 답변 속도에는 추론이 포함되며 답변 길이에 따라 대기 시간이 달라집니다.", "같은 다섯 문항으로 기본 설정과 가장 빠른 회차의 중앙값을 비교합니다. 향상률은 문항별 속도 비율의 중앙값입니다. 읽기는 별도로 측정하며 512K는 설정 용량입니다.", "5문항 · 추론"],
 };
 
 const units = {
@@ -66,17 +84,19 @@ const units = {
 
 export function benchmarks(lang) {
   const [rate,seconds] = units[lang];
-  const [title,decode,prefill,native,optimized,doc,long,short,vs,methods,help,note] = words[lang];
+  const [title,decode,prefill,native,optimized,doc,long,short,vs,methods,help,note,questions] = words[lang];
   const stages = [native,optimized];
   const number = new Intl.NumberFormat(lang,{minimumFractionDigits:1,maximumFractionDigits:1});
   const percent = new Intl.NumberFormat(lang,{style:'percent',signDisplay:'exceptZero',maximumFractionDigits:1});
   const best = (rows,metric) => rows.reduce((a,b)=>b[metric]>a[metric]?b:a);
   const kept = {'zh-Hant':'保留原生',en:'Native retained',ja:'標準を維持',ko:'기본 유지'}[lang];
-  const grid = metric => cards.map(({gpu,vendor,model,input,test,results:all})=>{
+  const grid = metric => cards.map(card=>{
+    const {gpu,vendor,model,input,test} = card;
+    const all = resultsFor(card,metric);
     const results = [all[0],best(all,metric)];
-    const task = {doc:doc+' · '+input.toLocaleString(lang)+' tokens',long,short}[test].replace('16K → 512K',results[0]===results[1]?'16K':'16K → 512K');
+    const task = metric==='decode'?questions+' · '+(model===qwen?'low':'medium'):{doc:doc+' · '+input.toLocaleString(lang)+' tokens',long,short}[test].replace('16K → 512K',results[0]===results[1]?'16K':'16K → 512K');
     const maximum = Math.max(...results.map(row=>row[metric]));
-    const diff = i => percent.format(results[i][metric]/results[0][metric]-1);
+    const diff = i => percent.format(results[i].gain ?? (results[i][metric]/results[0][metric]-1));
     return `<article class="score" data-vendor="${vendor}">
       <p class="device">${gpu}</p>
       <h3>${model.replaceAll('-',' ')}</h3><p class="task">${task}</p>
@@ -89,7 +109,7 @@ export function benchmarks(lang) {
     </article>`;
   }).join('');
   return `<section id="benchmarks" aria-labelledby="performance">
-    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.12 · ${rate}</span></div>
+    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.13 · ${rate}</span></div>
     <p class="guide">${help}</p>
     <fieldset><legend>${title}</legend>
       <input type="radio" name="metric" id="decode" checked><label for="decode">${decode}</label>
@@ -101,37 +121,21 @@ export function benchmarks(lang) {
       ${[['decode',decode],['prefill',prefill]].map(([metric,name])=>`<table>
       <caption>${name}</caption><thead><tr><th>GPU / LLM</th>${stages.map(s=>`<th scope="col">${s}</th>`).join('')}</tr></thead>
       <tbody>${cards.map(c=>{
-        const winner = best(c.results,metric);
-        const engine = winner===c.results[2]?'Strata':'llama.cpp';
-        return `<tr><th scope="row">${c.gpu} · ${c.model}</th><td>${c.results[0].label}</td><td>${engine} · ${winner.label}</td></tr>`;
+        const all = resultsFor(c,metric);
+        const winner = best(all,metric);
+        const engine = metric==='decode'?'':(winner===all[2]?'Strata · ':'llama.cpp · ');
+        return `<tr><th scope="row">${c.gpu} · ${c.model}</th><td>${all[0].label}</td><td>${engine}${winner.label}</td></tr>`;
       }).join('')}</tbody></table>`).join('')}
     </details>
   </section>${imageCharts(lang,optimized,seconds)}`;
 }
 
-// 每批以第二張完成時計算，不能把兩個累計時間相加。
-function imageTotals(site,variant) {
-  const rows = variant ? community : pairs;
-  const groups = ['cli','server'].map(mode=>[42,271,42].map((seed,index)=>{
-    const batch = rows.filter(r=>r.站台===site && (r.模式??r.引擎)===mode && +(r.批次??r.批號)===index);
-    const seeds = variant ? batch.map(r=>+r.種子) : batch.flatMap(r=>[+r.首張種子,+r.次張種子]);
-    const hashes = variant ? batch.map(r=>r.RGB_SHA256) : batch.flatMap(r=>[r.首張_RGB_SHA256,r.次張_RGB_SHA256]);
-    const seconds = +(variant?batch[1]?.累計秒:batch[0]?.整批耗時_s);
-    if(seeds.join()!==[seed,seed+1].join() || (!variant && batch[0].邊長_px!=='512') ||
-       !hashes.every(h=>/^[a-f0-9]{64}$/.test(h)) || !Number.isFinite(seconds) || seconds<=0)
-      throw Error('生圖批次資料異常 '+site+' '+index);
-    return {seconds,hashes:hashes.join()};
-  }));
-  if(groups[0].some((b,i)=>b.hashes!==groups[1][i].hashes)) throw Error('生圖像素不一致 '+site);
-  return groups.map(group=>group.reduce((sum,b)=>sum+b.seconds,0));
-}
-
 function imageCharts(lang,optimized,seconds) {
   const [title,unit,guide,stock,custom,base,saved] = {
-    'zh-Hant':['AI 生圖速度','6 張總耗時（秒）','每批兩張，共三批。比較每批重新啟動與重用同一程序的時間。長條越短越快，同一組的圖片像素完全一致。','原版','越獄版編碼器','逐批啟動','節省時間'],
-    en:['Image generation','Seconds for 6 images','Three batches of two images. Restarting for each batch is compared with reusing one process. Shorter bars are faster. Each pair of runs produced identical pixels.','Original','Jailbroken encoder','Restart','Time saved'],
-    ja:['画像生成速度','6 枚の合計時間（秒）','2 枚ずつ 3 回生成。毎回起動する場合と同じプロセスを使い続ける場合を比較しました。棒が短いほど高速で、各組の画像は画素単位で一致しています。','オリジナル','脱獄版エンコーダー','毎回起動','短縮率'],
-    ko:['이미지 생성 속도','6장 총 소요 시간(초)','두 장씩 세 번 생성했습니다. 매번 다시 시작할 때와 같은 프로세스를 재사용할 때를 비교했습니다. 막대가 짧을수록 빠르며 각 비교에서 이미지 픽셀이 일치했습니다.','원본','탈옥판 인코더','매번 시작','시간 절약']
+    'zh-Hant':["AI 生圖速度", "首張耗時（秒）", "長條越短，第一張圖越快完成。快速模式可能改變畫面細節。", "原版", "越獄版", "標準", "節省時間"],
+    en:["Image generation", "First image (seconds)", "Shorter bars mean less waiting for the first image. Fast mode may change image details.", "Original", "Jailbroken", "Standard", "Time saved"],
+    ja:["画像生成速度", "最初の1枚（秒）", "棒が短いほど最初の1枚が早く完成します。高速モードでは細部が変わる場合があります。", "オリジナル", "脱獄版", "標準", "短縮率"],
+    ko:["이미지 생성 속도", "첫 이미지 생성 시간(초)", "막대가 짧을수록 첫 이미지가 빨리 완성됩니다. 고속 모드에서는 세부 묘사가 달라질 수 있습니다.", "원본", "탈옥판", "기본", "시간 절약"],
   }[lang];
   const format = new Intl.NumberFormat(lang,{minimumFractionDigits:2,maximumFractionDigits:2});
   const percent = new Intl.NumberFormat(lang,{style:'percent',maximumFractionDigits:1});
@@ -139,18 +143,20 @@ function imageCharts(lang,optimized,seconds) {
   return `<section id="image-speed">
     <div class="section-head"><h2>${title}</h2><span>${unit}</span></div>
     <p class="guide">${guide}</p>
-    <div class="scores">${platforms.map(({site,gpu,vendor})=>variants.map((name,index)=>{
-      const [original,reused] = imageTotals(site,index);
+    <div class="scores">${platforms.map(({site,gpu,vendor})=>variants.flatMap((name,index)=>['Qwen-Image 2.1 Turbo','Z-Image Turbo'].map(model=>{
+      const first = samples(gpu,model,(index?'越獄版':'原版')+' 512×512','秒').filter(r=>r.輪次==='首張');
+      if (first.length!==1) throw Error('首張資料重複或缺漏');
+      const original = +first[0].基準值, reused = +first[0].實測值;
       const fastest = Math.min(original,reused);
       return `<article class="score" data-vendor="${vendor}">
-        <p class="device">${gpu}</p><h3>Qwen-Image 2.1 Turbo</h3>
+        <p class="device">${gpu}</p><h3>${model}</h3>
         <p class="task">${name} · 512 × 512 · 8 ${{'zh-Hant':'步',en:'steps',ja:'ステップ',ko:'단계'}[lang]}</p>
-        <table aria-label="${gpu} · ${name} · ${unit}"><tbody>
+        <table aria-label="${gpu} · ${model} · ${name} · ${unit}"><tbody>
         ${[original,fastest].map((value,i)=>`<tr><th scope="row">${i?optimized:base}</th>
           <td><div class="track" aria-hidden="true"><div style="width:${(value/original*100).toFixed(3)}%"></div></div></td>
           <td>${format.format(value)} <small>${seconds}</small></td></tr>`).join('')}
         </tbody></table><p class="gain">${saved} <b>${percent.format(1-fastest/original)}</b></p>
       </article>`;
-    }).join('')).join('')}</div>
+    })).join('')).join('')}</div>
   </section>`;
 }

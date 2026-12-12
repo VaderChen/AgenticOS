@@ -1,0 +1,44 @@
+#!/bin/sh
+# Inkling 的程式生成加速。權重與開關分開保存，不變更正在使用的引擎。
+set -eu
+dir=/opt/agenticos/local-ai/drafts
+target=$dir/dspark-Inkling-2-Mini-Q8_0.gguf
+digest=3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0
+url='https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/dspark-Inkling-2-Mini-Q8_0.gguf?download=true'
+verified() {
+    [ -f "$1" ] && [ "$(stat -c %s "$1")" -eq 503889952 ] &&
+        printf '%s  %s\n' "$digest" "$1" | sha256sum -c - >/dev/null
+}
+case "${1:-status}" in
+    status)
+        if [ ! -s "$target" ]; then echo '尚未安裝'
+        elif [ -f "$dir/inkling-code" ]; then echo '已選用程式加速'
+        else echo '已安裝，未啟用'; fi
+        exit 0 ;;
+    active)
+        [ -f "$dir/inkling-code" ] && verified "$target" || exit 1
+        echo "$target"
+        exit 0 ;;
+    install|on|off) ;;
+    *) echo '用法  agenticos-inkling-draft install|on|off|status' >&2; exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+install -d -m 755 "$dir"
+exec 9>"$dir/lock"
+flock -x 9
+case "$1" in
+    install)
+        if verified "$target"; then exit 0; fi
+        tmp=$(mktemp "$dir/weight.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --max-filesize 503889952 -o "$tmp" "$url"
+        verified "$tmp" || { echo '草稿權重檢查失敗。' >&2; exit 1; }
+        chmod 644 "$tmp"
+        mv -f "$tmp" "$target"
+        exit 0 ;;
+    on)
+        verified "$target" || { echo '請先安裝並驗證草稿權重。' >&2; exit 1; }
+        touch "$dir/inkling-code" ;;
+    off) rm -f "$dir/inkling-code" ;;
+esac
+echo '下次啟動 Inkling 的 llama.cpp 服務時套用。一般問答可能變慢。'

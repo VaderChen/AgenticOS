@@ -1,0 +1,60 @@
+"""驗證 Strata 的 Qwen4 快取配置，不啟動推論服務。"""
+import json
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SOURCE = Path(__file__).resolve().parents[1] / "linux/installer/local-ai-strata-model.py"
+
+
+class StrataProfile(unittest.TestCase):
+    def configure(self, backend, settings, ink=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "model.py"
+            script.write_bytes(SOURCE.read_bytes())
+            model_id = "inkling-2-mini" if ink else "qwen4-35b-a3b"
+            if ink:
+                (root / "polystrata").mkdir()
+            (root / "profile").write_text(f"{model_id} {backend}\n")
+            (root / "model-00002-of-00002.gguf").touch()
+            configure = runpy.run_path(str(script))["configure"]
+            config = {}
+
+            def capture(path, text, **kwargs):
+                self.assertEqual(str(path), "server.json")
+                config.update(json.loads(text))
+
+            def station(allowed):
+                self.assertTrue(set(settings) <= allowed)
+                return settings
+
+            with patch.dict(configure.__globals__, station_settings=station, selected=lambda _: None), \
+                    patch.object(Path, "write_text", capture):
+                configure(str(root / "model-00001-of-00002.gguf"), "Qwen4", backend.upper() + "0")
+            return config if ink else config["args"]
+
+    def test_inkling_budget(self):
+        self.assertEqual(self.configure("cuda", {}, True)["reasoning_budget_tokens"], 256)
+        self.assertNotIn("reasoning_budget_tokens", self.configure("cuda", {"reasoning_budget_tokens": 0}, True))
+        for value in (-1, "0", False, None):
+            with self.assertRaises(SystemExit):
+                self.configure("cuda", {"reasoning_budget_tokens": value}, True)
+
+    def test_default_and_override(self):
+        for backend, options, expected in [("hip", {}, "512"), ("cuda", {}, "512"), ("cuda", {"prompt_cache_root": 0}, "0"),
+                                           ("hip", {"prompt_cache_root": 2048}, "2048")]:
+            args = self.configure(backend, options)
+            self.assertEqual(args.count("--prompt-cache-root"), 1)
+            self.assertEqual(args[args.index("--prompt-cache-root") + 1], expected)
+
+    def test_invalid(self):
+        for value in (False, -1, "512", 0.1, None):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.configure("cuda", {"prompt_cache_root": value})
+
+
+if __name__ == "__main__":
+    unittest.main()

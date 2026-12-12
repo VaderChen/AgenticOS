@@ -1,0 +1,60 @@
+#!/bin/sh
+# 程式草稿選配。沿用已驗證的 Radeon 生圖函式庫，生圖與文字開關彼此獨立。
+set -eu
+base=/opt/agenticos/local-ai
+dir=$base/drafts
+release=$dir/rocm-b12977
+flag=$dir/inkling-rocm
+lib=$base/strata-models/inkling-2-mini/lib
+driver=$base/image/current/radeon/usr/lib/x86_64-linux-gnu
+sdk=$base/image/rocm-571e42f-10.1.0/sdk
+math=$sdk/_rocm_sdk_libraries/lib
+case "${1:-status}" in
+    run)
+        shift
+        engine=$release/llama-b12977
+        export ROCM_PATH=$sdk/_rocm_sdk_core
+        export ROCBLAS_TENSILE_LIBPATH=$math/rocblas/library/gfx1151
+        export HIPBLASLT_TENSILE_LIBPATH=$math/hipblaslt/library/gfx1151
+        export GGML_BACKEND_PATH=$engine/libggml-hip.so
+        export LD_LIBRARY_PATH="$engine:$math:$ROCM_PATH/lib:$driver:$lib"
+        cd "$engine"
+        exec "$lib/ld-linux-x86-64.so.2" --inhibit-cache --library-path "$LD_LIBRARY_PATH" "$engine/llama-server" "$@" ;;
+    status)
+        if [ ! -x "$release/llama-b12977/llama-server" ]; then echo '尚未安裝'
+        elif [ -f "$flag" ]; then echo on
+        else echo off; fi
+        exit 0 ;;
+    install|on|off) ;;
+    *) echo '用法  agenticos-inkling-rocm install [本機壓縮檔] | on | off | status' >&2;exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+install -d -m755 "$dir"
+exec 9>"$dir/lock"
+flock -x 9
+if [ "$1" = off ]; then rm -f "$flag";exit 0;fi
+[ -c /dev/kfd ] && [ -d "$math" ] && [ -d "$driver" ] && [ -x "$lib/ld-linux-x86-64.so.2" ] ||
+    { echo '請先安裝 Inkling 的 Strata 函式庫與 Radeon 生圖 ROCm 套件，無須啟用。' >&2;exit 1; }
+if [ "$1" = install ] && [ ! -d "$release" ]; then
+    work=$(mktemp -d "$dir/.install.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    if [ -n "${2:-}" ]; then
+        cp "$2" "$work/archive"
+    else
+        curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --max-filesize 305991898 \
+            -o "$work/archive" https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-rocm-10.0-x64.tar.gz
+    fi
+    echo "5ceb725790715a57e3dce0f4098bb46e8794fcc7cebb1d8af828d033d6a5f911  $work/archive" | sha256sum -c -
+    mkdir "$work/bin"
+    bsdtar --no-same-owner -xf "$work/archive" -C "$work/bin"
+    test -x "$work/bin/llama-b12977/llama-server"
+    chmod -R a+rX,go-w "$work/bin"
+    mv "$work/bin" "$release"
+fi
+su -s /bin/sh llama-server -c '/usr/local/sbin/agenticos-inkling-rocm run --list-devices' |
+    grep -q '^[[:space:]]*ROCm0: AMD Radeon 8060S Graphics (' || exit 1
+if [ "$1" = on ]; then
+    /usr/local/sbin/agenticos-inkling-draft active >/dev/null ||
+        { echo '請先啟用 Inkling 程式草稿。' >&2;exit 1; }
+    touch "$flag"
+fi

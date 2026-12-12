@@ -2,7 +2,9 @@
 import atexit
 import base64
 import contextlib
+import hashlib
 import http.client
+from collections import OrderedDict
 import io
 import json
 import os
@@ -72,6 +74,52 @@ def flatten_picture(gen, png):
         return gen._flatten(png)
 
 
+ROCM_RUN = Path("/opt/agenticos/local-ai/image/rocm-enabled/run")
+INT8_FLAG = Path("/opt/agenticos/local-ai/image/dit-int8")
+
+
+def stream_weights(cfg):
+    """權重加上運算空間超出顯存時，優先降低單張載入成本。"""
+    if (cfg["backend"] != "cuda" or cfg["args"] != [
+            "--backend", "cuda0", "--diffusion-fa", "--mmap", "--rng", "cuda", "--sampler-rng", "cuda"]
+            or os.environ.get("AGENTICOS_STRATA_DEVICE") != "CUDA0"
+            or os.environ.get("AGENTICOS_IMAGE_PLACEMENT", "auto") != "auto"):
+        return False
+    try:
+        capacity = int(os.environ["AGENTICOS_STRATA_VRAM_MIB"])
+        if not 7168 <= capacity <= 8192:
+            return False
+        weights = sum(Path(cfg[k]).stat().st_size for k in ("diffusion_model", "llm", "vae"))
+        if weights + (2 << 30) <= capacity << 20:
+            return False
+        with open("/proc/meminfo") as memory:
+            for line in memory:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024 >= 2 * weights
+    except (KeyError, OSError, TypeError, ValueError, IndexError):
+        return False
+    return False
+
+
+def image_command(cfg):
+    # 每次請求讀取開關。逐次啟動及失敗回退仍用原設定。
+    args = list(cfg["args"])
+    if (cfg["backend"] == "cuda" and args[:2] == ["--backend", "cuda0"]
+            and "--linear-type" not in args and INT8_FLAG.is_file()):
+        args.extend(["--linear-type", "dit=i8"])
+    if (cfg["backend"] == "vulkan" and args[:2] == ["--backend", "vulkan0"]
+            and Path(cfg["exe"]).parent.parent == ROCM_RUN.parent.parent
+            and (cfg.get("model_name") in ("z-image-turbo", "qwen-image-2.1-turbo")
+                 or (not cfg.get("model_name") and cfg.get("quant") == "Q4_K_M"))
+            and os.access(ROCM_RUN, os.X_OK)):
+        args[1] = "rocm0"
+        args.extend(["--mmap", "--conv-direct", "auto,vae=on"])
+        if "--cache-mode" not in args and (ROCM_RUN.parent.parent / "rocm-fast").is_file():
+            args.extend(["--cache-mode", "easycache", "--cache-option", "threshold=0.35,start=0.2,end=0.85"])
+        return str(ROCM_RUN), args, "rocm"
+    return cfg["exe"], args, cfg["backend"]
+
+
 class ImageWorker:
     """在 Strata 已取得 GPU 時段後重用權重。逾時、取消或切回文字時回收顯存。"""
 
@@ -80,9 +128,13 @@ class ImageWorker:
         self.original = gen.run
         self.proc = self.directory = self.timer = None
         self.lock = threading.RLock()
+        self.recent = OrderedDict()
+        self.recent_bytes = 0
 
     def close(self):
         with self.lock:
+            self.recent.clear()
+            self.recent_bytes = 0
             if self.timer:
                 self.timer.cancel()
                 self.timer = None
@@ -106,15 +158,18 @@ class ImageWorker:
             if threading.current_thread() is self.timer:
                 self.close()
 
-    def start(self):
+    def start(self, command):
         self.close()
         cfg = self.gen.cfg
+        exe, options, _ = command
+        if stream_weights(cfg):
+            options = [*options, "--offload-to-cpu"]
         self.directory = tempfile.TemporaryDirectory(dir=os.environ["HOME"])
         self.path = self.directory.name + "/sd.sock"
-        args = [cfg["exe"], "--private-server", "--listen-ip", self.path,
+        args = [exe, "--private-server", "--listen-ip", self.path,
                 "--diffusion-model", cfg["diffusion_model"], "--llm", cfg["llm"], "--vae", cfg["vae"],
                 "--steps", str(images_api.TURBO_STEPS), "--cfg-scale", "1.0", "--sampling-method", "euler",
-                "--sigmas", cfg.get("sigmas") or images_api.TURBO_SIGMAS, *cfg["args"]]
+                *schedule(cfg), *options]
         env = images_api.image_env(cfg)
         env.pop("STRATA_API_KEY", None)
         self.proc = lifeline.popen(args, "image", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -188,11 +243,30 @@ class ImageWorker:
         started = time.monotonic()
         deadline = started + float(gen.cfg.get("timeout_s") or 3600)
         with self.lock:
+            command = image_command(gen.cfg)
+            backend = command[2]
+            if self.proc is not None and self.command != command:
+                self.close()
             warm = self.proc is not None and self.proc.poll() is None
+            # 僅同一常駐引擎、相同提示與生成參數可重用。隨機種子在解析請求時已產生。
+            key = (hashlib.sha256(job["prompt"].encode()).digest(), job["seed"], job["width"],
+                   job["height"], job["steps"], job["n"], job.get("background", "auto"))
+            if warm and key in self.recent and not (cancel and cancel.is_set()):
+                pictures, alpha = self.recent[key]
+                self.recent.move_to_end(key)
+                job["alpha_kept"] = alpha
+                stats = dict(seconds=0.0, steps=job["steps"], n=job["n"], seed=job["seed"],
+                             size=f"{job['width']}x{job['height']}", backend=backend,
+                             quant=gen.cfg["quant"], warm=True, cache_hit=True)
+                gen.totals["jobs"] += 1
+                gen.totals["images"] += len(pictures)
+                gen.last = stats
+                return list(pictures), stats
             gen.progress = (0, job["steps"])
             try:
                 if not warm:
-                    self.start()
+                    self.command = command
+                    self.start(command)
                 pictures = self.generate(job, cancel, deadline)
             except images_api.ImageJobFailed:
                 self.close()
@@ -211,14 +285,23 @@ class ImageWorker:
             self.timer.start()
         elapsed = time.monotonic() - started
         stats = dict(seconds=round(elapsed, 2), steps=job["steps"], n=job["n"], seed=job["seed"],
-                     size=f"{job['width']}x{job['height']}", backend=gen.cfg["backend"],
-                     quant=gen.cfg["quant"], warm=warm)
+                     size=f"{job['width']}x{job['height']}", backend=backend,
+                     quant=gen.cfg["quant"], warm=warm, cache_hit=False)
         if job.get("background") != "transparent":
             start = time.monotonic()
             flat = [flatten_picture(gen, png) for png in pictures]
             pictures = [png for png, _ in flat]
             job["alpha_kept"] = any(kept for _, kept in flat)
             stats["flatten_s"] = round(time.monotonic() - start, 3)
+        # 最多保存 16 MiB，隨閒置、切換文字或模型時一併釋放，不寫入磁碟。
+        with self.lock:
+            size = sum(map(len, pictures))
+            if self.proc is not None and size <= 16 << 20 and key not in self.recent:
+                while self.recent and (len(self.recent) >= 8 or self.recent_bytes + size > 16 << 20):
+                    old, _ = self.recent.popitem(last=False)[1]
+                    self.recent_bytes -= sum(map(len, old))
+                self.recent[key] = (tuple(pictures), job.get("alpha_kept", False))
+                self.recent_bytes += size
         gen.totals["jobs"] += 1
         gen.totals["images"] += len(pictures)
         gen.totals["seconds"] += elapsed
@@ -226,16 +309,34 @@ class ImageWorker:
         return pictures, stats
 
 
+def schedule(cfg):
+    # Z-Image 使用引擎內建的取樣排程，不能套用 Qwen-Image 的時間點。
+    if cfg.get("model_name") == "z-image-turbo":
+        return []
+    return ["--sigmas", cfg.get("sigmas") or images_api.TURBO_SIGMAS]
+
+
 def configure_images(service):
     gen = service.images
     if gen is None:
         return None
     cfg = gen.cfg
+    if cfg.get("model_name") == "z-image-turbo":
+        original = images_api.sd_cli_args
+        if not getattr(original, "_agenticos", False):
+            def cli_args(cfg, *args, **kwargs):
+                command = original(cfg, *args, **kwargs)
+                if not schedule(cfg) and "--sigmas" in command:
+                    index = command.index("--sigmas")
+                    del command[index:index + 2]
+                return command
+            cli_args._agenticos = True
+            images_api.sd_cli_args = cli_args
     exe = Path(cfg["exe"])
     if (cfg.get("gpu_policy") != "unload" or cfg.get("reload") != "lazy"
             or cfg.get("native") or gen.noise_problem() or gen.vae_problem()
             or cfg.get("noise") == "strata" or cfg.get("vae_decoder") == "strata"
-            or not cfg.get("args") or cfg.get("quant") != "Q4_K_M"
+            or not cfg.get("args") or cfg.get("quant") not in ("Q4_K_M", "Q4_K")
             or not os.access(exe.parent / "engine/sd-server", os.X_OK)):
         return None
     worker = ImageWorker(gen)

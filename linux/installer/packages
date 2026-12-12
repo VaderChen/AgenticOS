@@ -79,10 +79,20 @@ while read -r component version package_arch; do
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
       put linux/installer/local-ai-inkling-direct.jinja usr/local/libexec/local-ai-inkling-direct.jinja 644
       if [ "$arch" = x86_64 ]; then
+        put linux/installer/local-ai-inkling-draft usr/local/sbin/agenticos-inkling-draft 755
+        put linux/installer/local-ai-inkling-rocm usr/local/sbin/agenticos-inkling-rocm 755
+        put linux/installer/local-ai-inkling-iq3 usr/local/sbin/agenticos-inkling-iq3 755
+        put linux/installer/local-ai-z-image.txt usr/local/libexec/local-ai-z-image.txt 644
+        put linux/installer/local-ai-strata-community usr/local/sbin/agenticos-strata-community 755
+        put linux/installer/local-ai-strata-check.py usr/local/libexec/local-ai-strata-check.py 644
+        put linux/installer/local-ai-strata-models.txt usr/local/libexec/local-ai-strata-models.txt 644
         put linux/installer/local-ai-strata usr/local/sbin/agenticos-strata 755
         put linux/installer/local-ai-install-image usr/local/sbin/agenticos-install-image 755
         put linux/installer/local-ai-image-run usr/local/libexec/local-ai-image-run 755
         put linux/installer/local-ai-image-cuda usr/local/libexec/local-ai-image-cuda 755
+        put linux/installer/local-ai-image-rocm usr/local/sbin/agenticos-image-rocm 755
+        put linux/installer/local-ai-image-rocm-run usr/local/libexec/local-ai-image-rocm-run 755
+        put linux/installer/local-ai-image-int8 usr/local/sbin/agenticos-image-int8 755
         put linux/installer/local-ai-generate-image usr/local/bin/agenticos-generate-image 755
         put linux/installer/local-ai-image-radeon-packages usr/local/libexec/local-ai-image-radeon-packages 644
         put linux/installer/local-ai-strata-model.py usr/local/libexec/local-ai-strata-model.py 644

@@ -1,0 +1,12 @@
+站台,版本,執行方式,執行緒,種子,實測秒,結果
+Local_NVidia,原版,原生,8,42,19.14,缺少post_quant_conv
+Local_NVidia,原版,原生,8,42,1.16,缺少norm2
+Local_NVidia,原版,原生,8,42,5.45,轉換VAE標頭通過
+Local_NVidia,社群,原生,8,42,5.99,含提示尾端換行
+Local_NVidia,社群,原生,8,42,5.33,通過
+Local_NVidia,社群,原生,4,42,5.34,通過
+Local_NVidia,社群,原生,4,42,5.29,通過
+Local_NVidia,社群,原生,8,42,5.28,通過
+Local_NVidia,社群,常駐,自動,42,5.797,冷啟動
+Local_NVidia,社群,常駐,自動,271,5.012,更換提示
+Local_NVidia,社群,常駐,自動,42,3.146,重複提示

@@ -1,0 +1,129 @@
+#!/bin/sh
+# 固定來源及版本，安裝與啟用為不同操作。模型檔不提供可執行程式。
+set -eu
+b=/opt/agenticos/local-ai
+data=/var/lib/agenticos-local-ai
+lib=/usr/local/libexec
+flags=/etc/agenticos-local-ai/strata-community
+name=${1:-status}
+case "$name" in
+    status)
+        for item in inkling qwen4 image z-image; do
+            printf '%s %s\n' "$item" "$(cat "$flags/$item" 2>/dev/null || echo off)"
+        done
+        exit 0 ;;
+    inkling) model=inkling-2-mini; original=$data/$model/Inkling-2-Mini-IQ4_NL.gguf ;;
+    qwen4) model=qwen4-35b-a3b; original=$data/$model/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf ;;
+    image|z-image)
+        model=$(cat "$data/model-id")
+        case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) exit 2 ;; esac
+        if [ "${2:-}" = prepare ] || [ "${2:-}" = prepare-alt ]; then
+            /usr/local/sbin/agenticos-install-image --prepare "$name"
+            [ "$2" = prepare-alt ] || exit 0
+            set -- "$name" install
+        fi
+        slot=$b/image/$name
+        if [ "$name" = image ] && [ ! -e "$slot" ] && [ -f "$b/image/current/images.json" ] &&
+            jq -e '.model_name != "z-image-turbo"' "$b/image/current/images.json" >/dev/null; then
+            ln -s "$(readlink -f "$b/image/current")" "$slot"
+        fi
+        original=$(jq -er .llm "$slot/images.json") ;;
+    *) exit 2 ;;
+esac
+[ "$(id -u)" = 0 ] || exit 1
+read -r label repo revision file size digest <<EOF
+$(awk -v n="$name" '$1==n' "$lib/local-ai-strata-models.txt")
+EOF
+[ "$label" = "$name" ] && [ "${file##*.}" = gguf ] || exit 1
+base=$b/strata-models/$model
+dir=$b/community/$name
+target=$dir/$digest
+exec 9>"$data/install.lock"
+flock -x 9
+install -d -m 755 "$flags" "$dir"
+case "${2:-}" in
+    install)
+        [ -x "$base/python" ] && [ -r "$original" ] || { echo '先安裝原版模型及 Strata。' >&2; exit 1; }
+        if [ -f "$target/ready" ] && [ "$(cat "$target/ready")" = "$digest" ]; then exit 0; fi
+        tmp=$(mktemp -d "$dir/.prepare.XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        chmod 755 "$tmp"
+        if [ "$#" = 3 ]; then
+            [ -f "$3" ] && [ "$(stat -Lc %s "$3")" = "$size" ] || exit 1
+            cp "$3" "$tmp/source"
+        else
+            curl -qfsSL --retry 3 --proto '=https' --proto-redir '=https' --max-filesize "$size" \
+                "https://huggingface.co/$repo/resolve/$revision/$file?download=true" -o "$tmp/source"
+        fi
+        printf '%s  %s\n' "$digest" "$tmp/source" | sha256sum -c -
+        chmod 444 "$tmp/source"
+        if [ "$name" = qwen4 ]; then
+            ple=$data/$model/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+            echo "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  $ple" | sha256sum -c -
+        fi
+        mkdir "$tmp/out"
+        chown llama-server "$tmp/out"
+        isolated() {
+            unshare -n su -s /bin/sh llama-server -c "cd '$tmp/out' && export HOME=\$PWD && '$base/python' -P $1"
+        }
+        isolated "'$lib/local-ai-strata-check.py' '$original' ../source model.gguf"
+        if [ "$name" = qwen4 ]; then
+            isolated "'$base/model.py' prepare-qwen4 '$tmp/out/model.gguf' '$tmp/out'"
+            rm "$tmp/out/model.gguf"
+        fi
+        chown -Rh root:llama-server "$tmp/out"
+        chmod -R u=rwX,g=rX,o= "$tmp/out"
+        echo "$digest" > "$tmp/ready"
+        mv "$tmp/ready" "$tmp/out/ready"
+        mv -T "$tmp/out" "$target" ;;
+    on|off)
+        old=$(cat "$flags/$name" 2>/dev/null || :)
+        store() {
+            if [ -z "$1" ]; then rm -f "$flags/$name"; return; fi
+            tmp=$(mktemp "$flags/.tmp.XXXXXXXX")
+            echo "$1" > "$tmp"
+            chmod 644 "$tmp"
+            mv -f "$tmp" "$flags/$name"
+        }
+        next=
+        if [ "$2" = on ]; then
+            [ "$(cat "$target/ready")" = "$digest" ] || exit 1
+            next=$digest
+        fi
+        previous=
+        changed=no
+        link_image() {
+            if [ -z "$1" ]; then rm -f "$b/image/current"; return; fi
+            local stage
+            stage=$(mktemp -d "$b/image/.select.XXXXXXXX")
+            ln -s "$1" "$stage/current"
+            mv -Tf "$stage/current" "$b/image/current"
+            rmdir "$stage"
+        }
+        if [ -n "${slot:-}" ]; then
+            [ -f "$slot/ready" ] && [ -x "$slot/run" ] || exit 1
+            previous=$(readlink -f "$b/image/current" 2>/dev/null || :)
+            [ -L "$b/image/current" ] || previous=
+            selected=$(readlink -f "$slot")
+            [ "$selected" = "$previous" ] || changed=yes
+        fi
+        [ "$next" != "$old" ] || [ "$changed" = yes ] || exit 0
+        store "$next"
+        if [ "$changed" = yes ]; then link_image "$selected" || { store "$old"; exit 1; }; fi
+        if [ "$model" = "$(cat "$data/model-id")" ] &&
+            [ "$(cat /etc/agenticos-local-ai/engines/"$model" 2>/dev/null || :)" = strata ] &&
+            rc-service agenticos-local-ai status >/dev/null 2>&1; then
+            if rc-service agenticos-local-ai restart 9>&-; then
+                for i in $(seq 1 60); do
+                    if curl -qfsS --max-time 2 http://127.0.0.1:17865/health 2>/dev/null |
+                        jq -e '.service=="strata" and .status=="ok"' >/dev/null; then exit 0; fi
+                    sleep 1
+                done
+            fi
+            store "$old"
+            if [ "$changed" = yes ]; then link_image "$previous"; fi
+            rc-service agenticos-local-ai restart 9>&-
+            exit 1
+        fi ;;
+    *) echo '用法  agenticos-strata-community [status | (image|z-image|inkling|qwen4) (install [檔案]|on|off)]' >&2; exit 2 ;;
+esac
