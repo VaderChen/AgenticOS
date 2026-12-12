@@ -3,6 +3,17 @@
 #include "../../linux/webview/theme-style.h"
 #include "../../linux/media/protocol.h"
 
+// 宿主與客體可分開更新。此位元表示 WKWebView 能接收的尺寸，舊客體會忽略它。
+enum {
+    AOS_WEB_NATIVE_SIZE_SUPPORT = 1 << 12,
+    AOS_WEB_MAX_PIXELS = 1920 * 1200
+};
+
+static inline bool aos_web_size(uint32_t width, uint32_t height) {
+    return width && height && width <= WEB_MAX_EDGE && height <= WEB_MAX_EDGE &&
+           (uint64_t)width * height <= AOS_WEB_MAX_PIXELS;
+}
+
 #if !TARGET_OS_SIMULATOR && defined(__aarch64__)
 #include <arm_neon.h>
 

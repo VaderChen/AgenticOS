@@ -166,7 +166,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         var length = socklen_t(MemoryLayout.size(ofValue: capacity))
         if getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, &length) == 0 {
             let header = MemoryLayout<WebPacket>.size
-            var pixels = Int(WEB_MAX_PIXELS) * MemoryLayout<UInt32>.size
+            var pixels = Int(AOS_WEB_MAX_PIXELS) * MemoryLayout<UInt32>.size
             while pixels + header > capacity {
                 var requested = Int32(pixels + header)
                 if setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &requested, length) == 0 { break }
@@ -190,7 +190,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         source.activate()
         send(WEB_READY, UInt32(WEB_DIRECT_LOAD | WEB_KEY_CONTROL_SUPPORT | WEB_EDITOR_SUPPORT |
                               WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_RAW_DELTA_SUPPORT |
-                              WEB_RAW_SPANS_SUPPORT | WEB_THEME_SUPPORT | WEB_NATIVE_SIZE_SUPPORT))
+                              WEB_RAW_SPANS_SUPPORT | WEB_THEME_SUPPORT | AOS_WEB_NATIVE_SIZE_SUPPORT))
     }
 
     func close() {
@@ -301,7 +301,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             themePreset = x
             synchronizeTheme()
         case WEB_LOAD:
-            guard !payload.isEmpty, web_size(x, y) != 0 else { close(); return }
+            guard !payload.isEmpty, aos_web_size(x, y) else { close(); return }
             generation += 1
             discardPage()
             editorOpen = false
@@ -311,7 +311,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             resize(x, y)
             load()
         case WEB_RESIZE:
-            if web_size(x, y) != 0 { resize(x, y) }
+            if aos_web_size(x, y) { resize(x, y) }
         case WEB_ACK:
             awaitingAck = false
             scheduleSnapshot()
@@ -658,7 +658,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
 
         func render(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Data? {
             guard width > 0, height > 0, width <= WEB_MAX_EDGE, height <= WEB_MAX_EDGE,
-                  width * height <= WEB_MAX_PIXELS else { return nil }
+                  width * height <= AOS_WEB_MAX_PIXELS else { return nil }
             // 差分基準或尚未送完的封包會持有畫格。只重用無人讀取的點陣圖。
             var replace: Int?
             for index in snapshotBuffers.indices where isKnownUniquelyReferenced(&snapshotBuffers[index]) {

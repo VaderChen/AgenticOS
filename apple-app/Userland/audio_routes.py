@@ -39,34 +39,58 @@ class AudioRoutes:
                     prefs[direction] = key
         return prefs
 
-    def save(self, prefs):
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as tmp:
+    @staticmethod
+    def write_atomic(path, content):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             temp = Path(tmp.name)
             try:
-                tmp.write(json.dumps(prefs).encode())
+                tmp.write(content)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                os.replace(temp, self.path)
+                os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
 
-    def reply(self, args, config):
+    @staticmethod
+    def set_spatial(config, modules, mode):
+        if mode not in ("off", "standard", "large"):
+            raise OSError(errno.EINVAL, "未知的空間音訊設定")
+        content = f"# AgenticOS HRTF {mode}\n"
+        if mode != "off":
+            if modules is None or not all((modules / name).is_file() for name in ("hrtf.so", "output.so")):
+                raise OSError(errno.ENOENT, "缺少空間音訊元件")
+            # 與原生桌面共用同一份 ALSA 模板，客體仍使用原有的 7.1 濾波器。
+            template = Path(__file__).with_name("spatial-alsa.conf")
+            if not template.exists():
+                template = Path(__file__).resolve().parents[2] / "linux/voice/spatial-alsa.conf"
+            content += template.read_text(encoding="utf-8").replace("@PROFILE@", mode)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        AudioRoutes.write_atomic(config, content.encode())
+
+    def reply(self, args, config, modules=None):
         routes = self.devices()
         if routes is None:
             return None
         prefs = self.preferences()
         mode = "off"
+        if config.is_symlink():
+            raise OSError(errno.ELOOP, "空間音訊設定不可為連結")
         if config.is_file():
             with config.open("rb") as source:
                 header = source.readline(128).strip()
             if header in (b"# AgenticOS HRTF standard", b"# AgenticOS HRTF large"):
                 mode = header.split()[-1].decode()
-        if args:
+            elif header != b"# AgenticOS HRTF off" and args[:1] == ["spatial"]:
+                raise OSError(errno.EINVAL, "無法辨識既有空間音訊設定")
+        if args[:1] == ["spatial"]:
+            mode = args[1]
+            self.set_spatial(config, modules, mode)
+        elif args:
             direction, key = args
             if direction not in routes or (key != "auto" and key not in routes[direction]):
                 raise OSError(errno.ENODEV, "音訊裝置已離線")
             prefs[direction] = key
-            self.save(prefs)
+            self.write_atomic(self.path, json.dumps(prefs).encode())
         lines = ["v2\t{output}\t{input}\t".format(**prefs) + mode]
         for direction, devices in routes.items():
             lines.extend(f"{direction}\t{key}\t{name}" for key, (_, name) in devices.items())

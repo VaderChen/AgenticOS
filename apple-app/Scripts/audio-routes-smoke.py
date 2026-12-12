@@ -23,6 +23,30 @@ def check(profile):
     backend.reply(["output", key], config)
     backend.reply(["input", rows[-1].split("\t")[1]], config)
     backend = AudioRoutes(profile, lambda: devices)
+    modules = profile / "audio"
+    modules.mkdir()
+    config.unlink()
+    for name in ("hrtf.so", "output.so"):
+        (modules / name).touch()
+    for mode in ("standard", "large", "off"):
+        response = backend.reply(["spatial", mode], config, modules)
+        assert response.splitlines()[0].split(b"\t")[1::2] == [key.encode(), mode.encode()]
+        content = config.read_text()
+        assert content.startswith(f"# AgenticOS HRTF {mode}\n")
+        assert ('playback.pcm "agenticos_spatial_7_1"' in content) == (mode != "off")
+        assert mode == "off" or f'label "{mode}"' in content
+        backend = AudioRoutes(profile, lambda: devices)
+        assert backend.reply([], config) == response
+        assert backend.selected(False) == b"two" and backend.selected(True) == b"mic"
+    (modules / "output.so").unlink()
+    for mode in ("invalid", "standard"):
+        try:
+            backend.reply(["spatial", mode], config, modules)
+        except OSError as error:
+            assert error.errno in (errno.EINVAL, errno.ENOENT)
+        else:
+            raise AssertionError("應拒絕無效模式或缺少元件")
+        assert config.read_text() == content
     removed = devices.pop(2)
     assert backend.selected(False) is None and backend.selected(True) == b"mic"
     try:

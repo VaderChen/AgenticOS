@@ -3117,13 +3117,13 @@ class LinuxProcess:
                 and not self.sealed_root and not self.browser_session
                 and arguments[1:2] == ["audio-devices"] and arguments[-1] == "--ui"
                 and (len(arguments) == 3 or (len(arguments) == 6 and arguments[2] == "set"
-                     and arguments[3] in ("input", "output")))):
+                     and arguments[3] in ("input", "output", "spatial")))):
             endpoint = self.descriptor(1)
             if not isinstance(endpoint.device, SocketState) or (endpoint.device.family, endpoint.device.kind) != (1, 1):
                 return -errno.ENOTSOCK
             try:
-                config = self.host_path("/etc/alsa/conf.d/99-agenticos-spatial.conf")
-                reply = self.audio.routes.reply(arguments[3:-1], config)
+                config = self.host_entry("/etc/alsa/conf.d/99-agenticos-spatial.conf")
+                reply = self.audio.routes.reply(arguments[3:-1], config, self.host_path("/opt/agenticos/audio"))
                 if reply is not None:
                     return self.exit_group(0 if os.write(endpoint.host, reply) == len(reply) else 1)
             except OSError:

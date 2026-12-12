@@ -68,7 +68,10 @@ func checkTransmission(tune: Bool) {
     var initial = Int32(WEB_RAW_DELTA_MAX + MemoryLayout<WebPacket>.size)
     precondition(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &initial, socklen_t(MemoryLayout<Int32>.size)) == 0)
     if tune { configureSendBuffer(pair[0]) }
-    let size = Int(WEB_MAX_PIXELS) * 4
+    precondition(AOS_WEB_NATIVE_SIZE_SUPPORT == 4096)
+    precondition(aos_web_size(1920, 1200) && !aos_web_size(1920, 1201))
+    precondition(!aos_web_size(0, 10) && !aos_web_size(2049, 1))
+    let size = Int(AOS_WEB_MAX_PIXELS) * 4
     let packet = Outgoing(header: WebPacket(type: UInt32(WEB_FRAME), x: 1920, y: 1200, bytes: UInt32(size)),
                           payload: Data((0..<size).map { UInt8(truncatingIfNeeded: $0) }))
     var expected = withUnsafeBytes(of: packet.header) { Data($0) }

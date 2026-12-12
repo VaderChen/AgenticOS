@@ -7,6 +7,7 @@ if [ -d "$destination" ]; then rm -r "$destination"; fi
 ditto "$source" "$destination"
 openssl rsa -pubin -in "$destination/keys/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$destination/ota-public.der"
 cp "$SRCROOT/Userland/"*.py "$destination/"
+cp "$SRCROOT/../linux/voice/spatial-alsa.conf" "$destination/"
 # 只在本機明確準備了瀏覽器套件時加入。
 if [ -f "$SRCROOT/.build/BrowserRuntime.tar.gz" ]; then
     cp "$SRCROOT/.build/BrowserRuntime.tar.gz" "$destination/"
