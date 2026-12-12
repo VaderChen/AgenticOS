@@ -106,8 +106,12 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       "const box=card.getBoundingClientRect(),r=summary.getBoundingClientRect();"
       "const inset=box.right-r.right;summary.click();const expanded=d.open;summary.click();"
       "const cardOK=getComputedStyle(card).borderRadius==='8px'&&inset>=12&&inset<=14&&expanded&&!d.open;"
-      "const ok=cardOK&&s.animationName==='aos-wait'&&s.width==='20px'&&"
-      "button.borderRadius==='8px'&&button.backgroundColor==='rgb(9, 101, 206)';"
+      /* 以主題色票做獨立比對，避免改版時殘留舊的色彩常數。 */
+      "const accent=getComputedStyle(document.documentElement).getPropertyValue('--aos-accent').trim();"
+      "const swatch=document.createElement('span');swatch.style.color=accent;document.body.append(swatch);"
+      "const expected=getComputedStyle(swatch).color;swatch.remove();"
+      "const ok=CSS.supports('color',accent)&&cardOK&&s.animationName==='aos-wait'&&s.width==='20px'&&"
+      "button.borderRadius==='8px'&&button.backgroundColor===expected;"
       "p.value=.5;const complete=getComputedStyle(p).animationName!=='aos-wait';"
       "b.onclick=()=>{b.style.background='#174ca2'};"
       "b.style.background=ok&&complete?'#339966':'#ff0000';";
