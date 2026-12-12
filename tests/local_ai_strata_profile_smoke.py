@@ -10,7 +10,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "linux/installer/local-ai-strata-
 
 
 class StrataProfile(unittest.TestCase):
-    def configure(self, backend, settings, ink=False, context=65536):
+    def configure(self, backend, settings, ink=False, context=65536, full=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = root / "model.py"
@@ -35,7 +35,16 @@ class StrataProfile(unittest.TestCase):
                     patch.dict(configure.__globals__, station_settings=station, selected=lambda _: None), \
                     patch.object(Path, "write_text", capture):
                 configure(str(root / "model-00001-of-00002.gguf"), "Qwen4", backend.upper() + "0")
-            return config if ink else config["args"]
+            return config if ink or full else config["args"]
+
+    def test_qwen_spec_window(self):
+        for backend in ("cuda", "hip"):
+            for value in (2, 3, 8):
+                config = self.configure(backend, {"mtp_draft_tokens": value}, full=True)
+                self.assertEqual(config["qwen4_mtp_spec"], value)
+            for value in (1, 0, -1, 9, "2", True, 2.5, None):
+                with self.subTest(backend=backend, value=value), self.assertRaisesRegex(SystemExit, "2 到 8"):
+                    self.configure(backend, {"mtp_draft_tokens": value})
 
     def test_inkling_budget(self):
         self.assertEqual(self.configure("cuda", {}, True)["reasoning_budget_tokens"], 256)

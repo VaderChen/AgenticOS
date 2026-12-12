@@ -63,15 +63,19 @@ function resultsFor(card, metric) {
   const {gpu,model,vendor} = card;
   const rows = samples(gpu,model.replaceAll('-',' '),model===qwen?'low':'medium','tokens/秒');
   const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
-  const inkCache = {ds2combo:'Q8',ds2comboK:'K Q8 · V FP16',ds2comboV:'K FP16 · V Q8',
+  const inkCache = {ds3comboK:'K Q8 · V FP16',ds4comboK:'K Q8 · V FP16',ds2bscomboK:'K Q8 · V FP16',
+                    ds2mix84:'K Q8 · V Q4',ds2mix48:'K Q4 · V Q8',ds2mix4F:'K Q4 · V FP16',
+                    ds2combo:'Q8',ds2comboK:'K Q8 · V FP16',ds2comboV:'K FP16 · V Q8',
                     ds2main8flashon:'Q8',ds2main4flashon:'Q4',ds2single:'FP16'};
   const strataKV = {q4_0:'Q4',q8_0:'Q8',fp16:'FP16'};
   const cache = winner.輪次==='qfour'?'Q4':'Q8';
-  const vkKV = winner.設定.includes('value')?' · V '+cache:winner.設定.includes('key')?' · K '+cache:
+  const vkKV = winner.設定.startsWith('gfx84')?' · K Q8 · V Q4':winner.設定.startsWith('gfx48')?' · K Q4 · V Q8':
+    winner.設定.includes('value')?' · V '+cache:winner.設定.includes('key')?' · K '+cache:
     winner.設定.includes('both')?' · KV '+cache:'';
-  const engine = vendor==='nvidia'?'Strata'+(strataKV[winner.設定]?' · '+strataKV[winner.設定]:''):
+  const draft = /^int8d([2-8])$/.exec(winner.設定);
+  const engine = vendor==='nvidia'?'Strata'+(draft?' · INT8 · MTP '+draft[1]:strataKV[winner.設定]?' · '+strataKV[winner.設定]:''):
     model===qwen?'Vulkan · MTP '+winner.設定.slice(-1)+vkKV:
-    'ROCm · DSpark 2 · '+inkCache[winner.設定];
+    'ROCm · DSpark '+winner.設定[2]+' · '+inkCache[winner.設定];
   if (engine.includes('undefined')) throw Error('缺少快取設定 '+winner.設定);
   return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值},
           {label:engine,decode:+winner.實測值,gain:+winner.生成速度增益百分比/100}];

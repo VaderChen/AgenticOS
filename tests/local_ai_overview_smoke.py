@@ -27,7 +27,13 @@ class Overview(unittest.TestCase):
 
     def test_reject_invalid_inputs(self):
         for filename, change in [
+            ("matched-asym-summary.csv", lambda rows: rows[1].update(整題速度增益百分比="nan")),
+            ("matched-asym.csv", lambda rows: rows[8].update(請求SHA256="different")),
+            ("matched-asym.csv", lambda rows: rows[8].update(生成token每秒="0")),
             ("matched-phases.csv", lambda rows: rows[8].update(思考模式="off")),
+            ("matched-phases.csv", lambda rows: rows[8].update(基準整題秒數="0")),
+            ("matched-phases-summary.csv", lambda rows: rows[1].update(生成增益百分比="999")),
+            ("matched-phases-summary.csv", lambda rows: rows[1].update(整題秒數="999")),
             ("matched-engine-summary.csv", lambda rows: rows[0].update(基本檢查通過="4")),
             ("matched-mix-summary.csv", lambda rows: rows[0].update(生成token每秒="nan")),
             ("matched-icache-summary.csv", lambda rows: rows.append(rows[0])),

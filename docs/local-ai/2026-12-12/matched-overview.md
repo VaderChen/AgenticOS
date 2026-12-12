@@ -10,7 +10,7 @@
 - [AMD Qwen4](matched-optimization.md)用同輪 Vulkan 無草稿和開啟 MTP 的結果配對。
 - [AMD Inkling](matched-icache.md)比較 Vulkan 無草稿和不同 ROCm 草稿配置。
 
-[分段計時與精度複測](matched-phases.md)記錄從送出請求到首段思考、首字及整題結束的時間，排除未觀察到思考的整組結果。
+[分段計時與精度複測](matched-phases.md)記錄從送出請求到首段思考、首字及整題結束的時間，排除未觀察到思考的整組結果。[快取精度、微批次和草稿長度](matched-asym.md)記錄後續複測與可選設定。
 
 ## 生圖
 
@@ -18,7 +18,7 @@
 
 ## 重建彙整表
 
-[AMD 混合精度測試](matched-mix.md)說明最高生成速度和最短等待時間的差別。從專案根目錄執行下列命令，可從各輪統計重建 61 列繪圖資料。工具會檢查同輪基準、測試題數、首張與第二張的種子配對，以及生圖秒數和速度增益是否一致。
+[AMD 混合精度測試](matched-mix.md)說明最高生成速度和最短等待時間的差別。從專案根目錄執行下列命令，可從各輪統計重建繪圖資料。工具會檢查同輪基準、測試題數、首張與第二張的種子配對，以及生圖秒數和速度增益是否一致。
 
 ```sh
 python3 scripts/summarize-local-generation.py docs/local-ai/2026-12-12 > docs/local-ai/2026-12-12/matched-overview.csv

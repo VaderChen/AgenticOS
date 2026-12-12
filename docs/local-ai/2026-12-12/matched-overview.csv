@@ -9,6 +9,11 @@ RTX 4060 Ti,Inkling 2 Mini,medium,nkv,q8_0,tokens/秒,23.6781,42.2,77.95,13.8629
 RTX 4060 Ti,Inkling 2 Mini,medium,nkv,fp16,tokens/秒,23.6781,41.5,74.97,13.8629,7.9129,75.19,matched-phases-summary.csv
 RTX 4060 Ti,Inkling 2 Mini,medium,nrepeat,fp16,tokens/秒,23.7806,41.5,74.33,13.8128,7.9145,74.52,matched-phases-summary.csv
 RTX 4060 Ti,Inkling 2 Mini,medium,nrepeat,q8_0,tokens/秒,23.7806,42.3,77.63,13.8128,7.9262,59.75,matched-phases-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,nqkv,int8d2,tokens/秒,39.965,68.4,70.83,3.9978,1.5142,24.93,matched-asym-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,nqkv,int8d3,tokens/秒,39.965,70.5,79.08,3.9978,1.3061,52.74,matched-asym-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,nqrep,int8d3,tokens/秒,39.965,70.6,76.33,3.9978,1.2428,223.19,matched-asym-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,nqrep,int8d2,tokens/秒,39.965,68.2,71.27,3.9978,1.2708,52.89,matched-asym-summary.csv
+RTX 4060 Ti,Qwen4 35B A3B,low,nqrep,int8d4,tokens/秒,39.965,70.6,81.55,3.9978,2.5879,14.57,matched-asym-summary.csv
 RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 512×512,首張,INT8,秒,6.1393,4.3106,42.4233,,,,cuda-int8.csv
 RTX 4060 Ti,Qwen-Image 2.1 Turbo,原版 512×512,第二張,INT8,秒,6.0294,3.4241,76.0871,,,,cuda-int8.csv
 RTX 4060 Ti,Z-Image Turbo,原版 512×512,首張,INT8,秒,5.4043,3.7055,45.8454,,,,cuda-int8.csv
@@ -48,6 +53,29 @@ Radeon 8060S,Qwen4 35B A3B,low,qboth,gfxboth2,tokens/秒,46.3429,60.8705,29.69,1
 Radeon 8060S,Qwen4 35B A3B,low,qboth,gfxvalueone3,tokens/秒,46.3429,58.1934,25.57,1.4749,1.2405,25.0,matched-phases-summary.csv
 Radeon 8060S,Qwen4 35B A3B,low,qfour,gfxboth2,tokens/秒,47.0546,65.213,37.64,1.4555,1.157,24.99,matched-phases-summary.csv
 Radeon 8060S,Qwen4 35B A3B,low,qfour,gfxkey2,tokens/秒,47.0546,60.6311,28.58,1.4555,1.2002,25.38,matched-phases-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,idraft,ds3comboK,tokens/秒,32.2902,40.9059,26.71,9.5877,8.202,13.65,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,idraft,ds4comboK,tokens/秒,32.2902,40.0083,23.81,9.5877,7.6305,18.35,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,idraft,ds2bscomboK,tokens/秒,32.2902,41.9805,30.0,9.5877,7.8384,18.6,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfx842,tokens/秒,46.3334,60.5678,30.43,1.4781,1.2953,29.01,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfx482,tokens/秒,46.3334,59.9779,27.68,1.4781,1.1613,29.04,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfxkeyone2,tokens/秒,46.3334,60.6888,29.2,1.4781,1.0882,35.83,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfxboth1,tokens/秒,46.3334,59.8333,28.85,1.4781,1.2966,14.0,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfxvaluebs2,tokens/秒,46.3334,65.5129,42.36,1.4781,1.1374,27.0,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qasym,gfxvalueone1,tokens/秒,46.3334,58.7761,26.85,1.4781,1.2768,16.22,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iasym,ds2mix84,tokens/秒,32.3263,42.1869,30.45,9.5759,8.8174,15.86,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iasym,ds2mix48,tokens/秒,32.3263,41.0346,27.03,9.5759,7.8589,2.59,matched-asym-summary.csv
+Radeon 8060S,Inkling 2 Mini,medium,iasym,ds2mix4F,tokens/秒,32.3263,40.5116,25.41,9.5759,6.7967,12.99,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfx84one2,tokens/秒,45.815,62.345,35.59,1.4929,1.2539,33.79,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfx84t42,tokens/秒,45.815,61.6255,33.61,1.4929,1.2524,34.23,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfxvalueu1282,tokens/秒,45.815,57.9626,26.61,1.4929,1.2689,9.69,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfxvalueu2562,tokens/秒,45.815,61.4119,34.15,1.4929,1.1253,44.39,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfxvalueu642,tokens/秒,45.815,55.9875,22.2,1.4929,1.3836,7.9,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qbatch,gfxvalueu5122,tokens/秒,45.815,65.2931,41.56,1.4929,1.1276,29.4,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyone2,tokens/秒,46.4485,58.6247,25.54,1.4732,1.1223,31.26,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu1282,tokens/秒,46.4485,57.1904,23.07,1.4732,1.2241,23.41,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu2562,tokens/秒,46.4485,62.21,33.21,1.4732,2.118,-30.44,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyoneu642,tokens/秒,46.4485,58.1685,24.56,1.4732,2.3422,-17.49,matched-asym-summary.csv
+Radeon 8060S,Qwen4 35B A3B,low,qkey,gfxkeyt42,tokens/秒,46.4485,55.3845,19.18,1.4732,1.0972,34.28,matched-asym-summary.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,首張,ROCm EasyCache,秒,11.2234,7.896,42.1403,,,,rocm-fast.csv
 Radeon 8060S,Qwen-Image 2.1 Turbo,原版 512×512,第二張,ROCm EasyCache,秒,11.261,6.6088,70.394,,,,rocm-fast.csv
 Radeon 8060S,Z-Image Turbo,原版 512×512,首張,ROCm EasyCache,秒,9.2191,6.7501,36.5772,,,,rocm-fast.csv

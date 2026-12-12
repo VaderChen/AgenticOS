@@ -46,10 +46,30 @@ def measurements(root, device, model):
                 yield path.name, candidate["設定"], unique(data, 輪次=run, 設定="base"), candidate
 
 
-def phase_rows(root, device):
-    source = "matched-phases-summary.csv"
-    samples = read(root / "matched-phases.csv")
+def check_phase_summary(group, scored):
+    """逐題重算速度比，允許原始輸出四捨五入的誤差。"""
+    fields = ("生成token每秒", "基準生成token每秒", "整題秒數", "基準整題秒數")
+    for row in scored:
+        if not all(math.isfinite(float(row[k])) and float(row[k]) > 0 for k in fields):
+            raise ValueError(f"{group['設定']} 的速度或耗時無效")
+    for metric, ref, key in [(fields[0], fields[1], "生成增益百分比"), (fields[2], fields[3], "整題速度增益百分比")]:
+        numerator, denominator = (ref, metric) if metric == "整題秒數" else (metric, ref)
+        value = median(float(row[metric]) for row in scored)
+        gain = (median(float(row[numerator]) / float(row[denominator]) for row in scored) - 1) * 100
+        if not (abs(value - float(group[metric])) <= .00006 and abs(gain - float(group[key])) <= .0055):
+            raise ValueError(f"{group['設定']} 的{metric}或{key}與逐題紀錄不符")
+
+
+def phase_rows(root, device, dataset="matched-phases"):
+    source = dataset + "-summary.csv"
+    samples = read(root / (dataset + ".csv"))
     summaries = read(root / source)
+    # 早期跨引擎試驗與前輪共用基準，暖機和工具檢查另存。
+    references = [r for r in samples if r["設定"].endswith("-base")]
+    if dataset == "matched-phases":
+        for filename in ("matched-tune.csv", "matched-tune-checks.csv"):
+            references.extend(dict(r, 基本通過=r["基本檢查通過"]) for r in read(root / filename)
+                              if r["設定"].endswith("-base"))
     for group in summaries:
         label = group["設定"]
         if group["平台"] != device or label.endswith("-base") or group["有效性"] != "有效":
@@ -60,7 +80,14 @@ def phase_rows(root, device):
         rows = [unique(samples, 平台=device, 設定=label, 題號=str(i)) for i in range(7)]
         if any(r["基本通過"] != "True" or r["思考模式"] != effort for r in rows):
             raise ValueError(f"{label} 基本檢查或思考模式不符")
+        for row in rows:
+            base = unique(references, 平台=device, 設定=row["基準設定"], 題號=row["題號"])
+            if (not base["設定"].endswith("-base") or base["基本通過"] != "True"
+                    or any(row[k] != base[k] for k in ("請求SHA256", "輸入token", "思考模式"))
+                    or any(row["基準" + k] != base[k] for k in ("生成token每秒", "整題秒數"))):
+                raise ValueError(f"{label} 第{row['題號']}題基準不符")
         scored = rows[1:6]
+        check_phase_summary(group, scored)
         for r in scored:
             if not 0 <= float(r["首段思考秒數"]) <= float(r["末段思考秒數"]) <= float(r["整題秒數"]):
                 raise ValueError(f"{label} 思考串流計時不完整")
@@ -81,6 +108,7 @@ def text_rows(root, device):
                    base["生成token每秒"], sample["生成token每秒"], sample["生成增益百分比"],
                    base["整題秒數"], sample["整題秒數"], sample["整題速度增益百分比"], source]
     yield from phase_rows(root, device)
+    yield from phase_rows(root, device, "matched-asym")
 
 
 def image_rows(root, device):

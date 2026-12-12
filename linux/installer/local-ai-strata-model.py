@@ -156,8 +156,9 @@ def configure(model, alias, device):
         draft = tuning.get("mtp_draft_tokens", 2)
         if type(prefill) is not int or prefill < 1:
             sys.exit("Qwen4 預填批次必須為正整數")
-        if type(draft) is not int or draft < 1:
-            sys.exit("Qwen4 的 MTP 草稿長度必須為正整數")
+        # Strata 0.2.29 的 --spec 使用 kVerifyNarrowT，與 llama.cpp 的草稿上限不同。
+        if type(draft) is not int or not 2 <= draft <= 8:
+            sys.exit("Strata Qwen4 的 MTP 視窗長度必須為 2 到 8 的整數")
         if "kv_resident" in tuning and (type(resident) is not int or resident < 20480):
             sys.exit("Qwen4 的顯存 KV 串流至少需要 20,480 個位置")
         args = ["--pack", str(target / "pack"), "--native", trunk, "--native-dense-gguf", trunk,
