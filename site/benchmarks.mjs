@@ -14,7 +14,7 @@ async function readRows(file) {
 const [data,pairs,community] = await Promise.all(['text.csv','pairs.csv','community-images.csv'].map(readRows));
 const nv = 'Local_NVidia', amd = 'Local_AMD2-2';
 const qwen = 'Qwen4-35B-A3B', ink = 'Inkling-2-Mini';
-const platforms = [{site:nv,gpu:'NVIDIA GeForce RTX 4060 Ti'},{site:amd,gpu:'AMD Radeon 8060S'}];
+const platforms = [{site:nv,vendor:'nvidia',gpu:'NVIDIA GeForce RTX 4060 Ti'},{site:amd,vendor:'amd',gpu:'AMD Radeon 8060S'}];
 const measurements = [
   [nv,qwen,2547,'doc',[
     ['CUDA · 256/128', 'qwen-nvidia','cuda-base'],
@@ -72,12 +72,12 @@ export function benchmarks(lang) {
   const percent = new Intl.NumberFormat(lang,{style:'percent',signDisplay:'exceptZero',maximumFractionDigits:1});
   const best = (rows,metric) => rows.reduce((a,b)=>b[metric]>a[metric]?b:a);
   const kept = {'zh-Hant':'保留原生',en:'Native retained',ja:'標準を維持',ko:'기본 유지'}[lang];
-  const grid = metric => cards.map(({gpu,model,input,test,results:all})=>{
+  const grid = metric => cards.map(({gpu,vendor,model,input,test,results:all})=>{
     const results = [all[0],best(all,metric)];
     const task = {doc:doc+' · '+input.toLocaleString(lang)+' tokens',long,short}[test].replace('16K → 512K',results[0]===results[1]?'16K':'16K → 512K');
     const maximum = Math.max(...results.map(row=>row[metric]));
     const diff = i => percent.format(results[i][metric]/results[0][metric]-1);
-    return `<article class="score">
+    return `<article class="score" data-vendor="${vendor}">
       <p class="device">${gpu}</p>
       <h3>${model.replaceAll('-',' ')}</h3><p class="task">${task}</p>
       <table aria-label="${gpu} · ${model} · ${metric==='decode'?decode:prefill} (${rate})"><tbody>
@@ -139,10 +139,10 @@ function imageCharts(lang,optimized,seconds) {
   return `<section id="image-speed">
     <div class="section-head"><h2>${title}</h2><span>${unit}</span></div>
     <p class="guide">${guide}</p>
-    <div class="scores">${platforms.map(({site,gpu})=>variants.map((name,index)=>{
+    <div class="scores">${platforms.map(({site,gpu,vendor})=>variants.map((name,index)=>{
       const [original,reused] = imageTotals(site,index);
       const fastest = Math.min(original,reused);
-      return `<article class="score">
+      return `<article class="score" data-vendor="${vendor}">
         <p class="device">${gpu}</p><h3>Qwen-Image 2.1 Turbo</h3>
         <p class="task">${name} · 512 × 512 · 8 ${{'zh-Hant':'步',en:'steps',ja:'ステップ',ko:'단계'}[lang]}</p>
         <table aria-label="${gpu} · ${name} · ${unit}"><tbody>

@@ -1,14 +1,14 @@
 :root {
   color-scheme:light dark;
   --paper:#f9fcf8; --card:#fff; --ink:#18261f; --soft:#51635a; --line:#c6d4c8;
-  --track:#ebf3eb; --accent:#126c64; --native:#b85024; --optimized:#536783;
+  --track:#ebf3eb; --accent:#126c64;
   font:100%/1.6 system-ui,sans-serif;
   color:var(--ink);background:var(--paper);
 }
 @media(prefers-color-scheme:dark){
   :root{
     --paper:#101a19; --card:#172422; --ink:#eef7f0; --soft:#b2c8be; --line:#364f47;
-    --track:#2b403a; --accent:#87e2c9; --native:#ee9462; --optimized:#9fb8e2;
+    --track:#2b403a; --accent:#87e2c9;
   }
 }
 *{box-sizing:border-box}
@@ -55,7 +55,14 @@ input:checked+label{background:var(--accent);border-color:var(--accent);color:va
 .scores{margin-top:1.25rem;grid-template-columns:repeat(2,minmax(0,1fr))}
 #decode:checked~.prompt,#prefill:checked~.generation{display:none}
 .score{background:var(--card);border:1px solid var(--line);border-radius:1rem;padding:clamp(1rem,2vw,1.5rem);container-type:inline-size}
-.device{color:var(--accent);font-weight:650}
+.score[data-vendor="nvidia"]{--native:#83a766;--optimized:#367124;--track:#eaf2e4}
+.score[data-vendor="amd"]{--native:#d88076;--optimized:#af352f;--track:#f9eae8}
+@media(prefers-color-scheme:dark){
+  .score[data-vendor="nvidia"]{--native:#699951;--optimized:#afe687;--track:#293928}
+  .score[data-vendor="amd"]{--native:#bc655d;--optimized:#ffaaa1;--track:#412c2e}
+}
+.score{background:color-mix(in srgb,var(--optimized) 3%,var(--card));border-color:color-mix(in srgb,var(--optimized) 24%,var(--line))}
+.device{color:var(--optimized);font-weight:650}
 .score h3{font-size:1.35rem;margin:.25rem 0}
 table{width:100%;border-collapse:collapse;text-align:start}
 .score table{margin:.75rem 0;font-variant-numeric:tabular-nums;font-size:1.08rem}
