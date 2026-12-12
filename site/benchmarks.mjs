@@ -14,19 +14,15 @@ const qwen = 'Qwen4-35B-A3B', ink = 'Inkling-2-Mini';
 const cards = [
   [nv,qwen,2547,'doc',[
     ['CUDA · 256/128', 'qwen-nvidia','cuda-base'],
-    ['CUDA · 2048/1024 · MTP 2','qwen-nvidia','cuda-2048-mtp'],
     ['CUDA · MTP 2','qwen-nvidia','strata-mtp']]],
   [amd,qwen,0,'long',[
     ['Vulkan · MTP 2','round2-amd/decode-q2','q2'],
-    ['Vulkan · MTP 4','round2-amd/decode-q4','q4'],
     ['HIP · MTP 3','round2-amd/decode-strata3','strata3']]],
   [nv,ink,29,'short',[
     ['CUDA · 16K','inkling-allocation','',16384],
-    ['CUDA · 512K','inkling-allocation','',524288],
     ['CUDA · 512K','inkling-strata','',524288]]],
   [amd,ink,2502,'doc',[
     ['Vulkan · 128/64','inkling-radeon','vk-base'],
-    ['Vulkan · 2048/1024','inkling-radeon','vk-large'],
     ['HIP · Auto','inkling-radeon','hip-auto']]]
 ].map(([site,model,input,test,settings]) => {
   const results = settings.map(([label,run,config,window]) => {
@@ -45,15 +41,15 @@ const cards = [
 });
 
 const words = {
-  'zh-Hant': ['本機 AI 效能','回答速度','閱讀速度','原生','調整後','文件','長答 · 67–71 tokens','短問答 · 29 tokens · 容量 16K → 512K','較原生','測試方法與設定','想知道 AI 讀得多快、回答得多快？在同一張卡片裡，長條越長，速度越快。','原生與調整後均使用 llama.cpp，第三組改用 Strata。文件題排除暖機後取三次中位數，最多生成 128 tokens，含思考過程。長答取三題中位數。短題各測一次，512K 是配置容量，並未填滿視窗。','下載實測資料','測試紀錄'],
-  en: ['Local AI performance','Writing speed','Reading speed','Native','Tuned','Document','Long answers · 67–71 tokens','Short prompt · 29 tokens · 16K → 512K window','vs native','Methods and settings','Higher tokens per second is faster. Compare within each card. Tasks and scales vary.','Native and tuned runs use llama.cpp. The third run uses Strata. Documents show the median of three runs after warm-up, capped at 128 generated tokens including reasoning. Long answers use the median of three prompts. Short prompts ran once per setting. 512K is capacity, not input length.','Download raw data','Test log'],
-  ja: ['ローカル AI 性能','回答速度','読み取り速度','標準','調整後','文書','長文回答 · 67–71 tokens','短文 · 29 tokens · 容量 16K → 512K','標準比','測定方法と設定','毎秒のトークン数が多いほど高速です。課題と目盛りが異なるため、各カード内で比較してください。','標準と調整後は llama.cpp、3 番目は Strata です。文書は予備実行後 3 回の中央値で、思考を含め生成は最大 128 トークンです。長文回答は 3 問の中央値、短文は各 1 回です。512K は設定容量です。','測定データ','測定記録'],
-  ko: ['로컬 AI 성능','답변 속도','읽기 속도','기본','조정 후','문서','긴 답변 · 67–71 tokens','단문 · 29 tokens · 용량 16K → 512K','기본 대비','측정 방법 및 설정','초당 토큰 수가 높을수록 빠릅니다. 과제와 눈금이 다르므로 각 카드 안에서 비교하세요.','기본 및 조정 후에는 llama.cpp를, 세 번째에는 Strata를 사용했습니다. 문서는 예열 후 3회 중앙값이며 추론을 포함해 최대 128개 토큰을 생성했습니다. 긴 답변은 3문항 중앙값, 단문은 설정별 1회입니다. 512K는 설정 용량입니다.','측정 자료 다운로드','측정 기록']
+  'zh-Hant': ['本機 AI 效能','回答速度','閱讀速度','原生 llama.CPP','最佳化','文件','長答 · 67–71 tokens','短問答 · 29 tokens · 容量 16K → 512K','較原生','測試方法與設定','想知道 AI 讀得多快、回答得多快？在同一張卡片裡，長條越長，速度越快。','最佳化組使用 Strata，與原生 llama.CPP 比較。文件題排除暖機後取三次中位數，最多生成 128 tokens，含思考過程。長答取三題中位數。短題各測一次，512K 是配置容量，並未填滿視窗。','下載實測資料','測試紀錄'],
+  en: ['Local AI performance','Writing speed','Reading speed','Native llama.CPP','Optimized','Document','Long answers · 67–71 tokens','Short prompt · 29 tokens · 16K → 512K window','vs native','Methods and settings','Higher tokens per second is faster. Compare within each card. Tasks and scales vary.','The optimized setup uses Strata. The baseline uses llama.CPP. Documents show the median of three runs after warm-up, capped at 128 generated tokens including reasoning. Long answers use the median of three prompts. Short prompts ran once per setting. 512K is capacity, not input length.','Download raw data','Test log'],
+  ja: ['ローカル AI 性能','回答速度','読み取り速度','標準 llama.CPP','最適化','文書','長文回答 · 67–71 tokens','短文 · 29 tokens · 容量 16K → 512K','標準比','測定方法と設定','毎秒のトークン数が多いほど高速です。課題と目盛りが異なるため、各カード内で比較してください。','標準の llama.CPP と Strata による最適化を比較しました。文書は予備実行後 3 回の中央値で、思考を含め生成は最大 128 トークンです。長文回答は 3 問の中央値、短文は各 1 回です。512K は設定容量です。','測定データ','測定記録'],
+  ko: ['로컬 AI 성능','답변 속도','읽기 속도','기본 llama.CPP','최적화','문서','긴 답변 · 67–71 tokens','단문 · 29 tokens · 용량 16K → 512K','기본 대비','측정 방법 및 설정','초당 토큰 수가 높을수록 빠릅니다. 과제와 눈금이 다르므로 각 카드 안에서 비교하세요.','기본 llama.CPP와 Strata를 사용한 최적화 구성을 비교했습니다. 문서는 예열 후 3회 중앙값이며 추론을 포함해 최대 128개 토큰을 생성했습니다. 긴 답변은 3문항 중앙값, 단문은 설정별 1회입니다. 512K는 설정 용량입니다.','측정 자료 다운로드','측정 기록']
 };
 
 export function benchmarks(lang,prefix,repository) {
-  const [title,decode,prefill,native,tuned,doc,long,short,vs,methods,help,note,download,log] = words[lang];
-  const stages = [native,tuned,'Strata'];
+  const [title,decode,prefill,native,optimized,doc,long,short,vs,methods,help,note,download,log] = words[lang];
+  const stages = [native,optimized];
   const number = new Intl.NumberFormat(lang,{minimumFractionDigits:1,maximumFractionDigits:1});
   const percent = new Intl.NumberFormat(lang,{style:'percent',signDisplay:'exceptZero',maximumFractionDigits:1});
   const grid = metric => cards.map(({gpu,model,input,test,results})=>{
@@ -68,7 +64,7 @@ export function benchmarks(lang,prefix,repository) {
         <td><div class="track" aria-hidden="true"><div style="width:${(100*row[metric]/maximum).toFixed(3)}%"></div></div></td>
         <td>${number.format(row[metric])}</td></tr>`).join('')}
       </tbody></table>
-      <p class="gain">${vs} <b>${tuned} ${diff(1)}</b> <b>Strata ${diff(2)}</b></p>
+      <p class="gain">${vs} <b>${optimized} ${diff(1)}</b></p>
     </article>`;
   }).join('');
   return `<section id="benchmarks" aria-labelledby="performance">
