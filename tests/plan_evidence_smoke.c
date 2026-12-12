@@ -117,12 +117,39 @@ static void verify_plan_list(void) {
   puts("計畫清單通過長列表、即時狀態、滑鼠捲輪、捲軸、鍵盤、返回位置與讀取重試。");
 }
 
+static void verify_plan_toolbar(void) {
+  assert(plan_list.search_supported && plan_list.waiting);
+  for (int w=320;w<=1280;++w) {
+    struct ControlRect retry=plan_list_retry(w), search=plan_search_button(w), add=add_plan_button(w);
+    assert(retry.x>14 && retry.x+retry.w<=search.x && search.x+search.w<=add.x && add.x+add.w<=w);
+    struct ListView list=plan_list_rows(w,520);
+    struct ControlRect card=list_view_row(list,0);
+    card.h-=3;
+    struct ControlRect action=plan_card_action(card);
+    if (action.w) {
+      assert(action.x>=card.x && action.x+action.w<=card.x+card.w);
+      assert(action.y>=card.y && action.y+action.h<=card.y+card.h);
+      assert(list_view_hit(list,action.x+action.w-1,action.y+action.h-1)==0);
+    }
+  }
+  for (int w=375;w<=815;w+=440) {
+    plan_evidence_tick(plan_list.sent+EVIDENCE_WAIT_MS);
+    assert(plan_list.failed && !plan_list.waiting);
+    struct ControlRect retry=plan_list_retry(w);
+    plan_view_tap(retry.x+retry.w/2,retry.y+retry.h/2,w,520);
+    assert(view==LIST && !plan_filter.open && !plan_list.failed && plan_list.dirty);
+    draw(NULL);
+    assert(plan_list.waiting);
+  }
+}
+
 static void verify_plan_search(void) {
   window_open(WIN_PLANS);
   plan_view_open();
   on_frame('[',"1\t22\t1\t127\t1");
   draw(NULL);
   assert(plan_list.search_supported && plan_list.waiting);
+  verify_plan_toolbar();
   unsigned original = plan_list.nonce;
   const struct Window *window = window_get(WIN_PLANS);
   int w = window->w-4, h = window->h-40;

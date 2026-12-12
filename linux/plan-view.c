@@ -7,6 +7,7 @@
 #include "input-text.h"
 #include "plan-view.h"
 #include "../kernel/messages.h"
+#include "../kernel/richtext.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
@@ -136,8 +137,9 @@ static void clear_plan_list(void) {
 static struct ListView plan_list_rows(int w,int h) {
   int top = PLAN_LIST_TOP+(list_tabs() ? 43 : 0)+(plan_filter.open ? PLAN_FILTER_HEIGHT : 0);
   int available = h-top-PLAN_LIST_FOOT;
-  if (available > PLAN_LIST_ROWS*PLAN_LIST_ROW) available = PLAN_LIST_ROWS*PLAN_LIST_ROW;
-  return list_view((struct ControlRect){14,top,w-42,available},w>=700 ? 58 : PLAN_LIST_ROW);
+  int height=available>=6*58 ? 58 : PLAN_LIST_ROW;
+  if (available > PLAN_LIST_ROWS*height) available = PLAN_LIST_ROWS*height;
+  return list_view((struct ControlRect){14,top,w-42,available},height);
 }
 
 static bool plan_is_filtered(void) { return *plan_filter.query || plan_filter.state; }
@@ -1513,33 +1515,92 @@ static struct ControlRect legacy_page_button(int w,bool next) {
   return (struct ControlRect){add_plan_button(w).x-(next ? 48 : 96),12,40,36};
 }
 
+/* 保留完整標題供詳情與報告使用，只在畫面上省略過長的尾端。 */
+static void plan_title(struct ControlRect r,const char *text,int pixels) {
+  if (r.w<=0) return;
+  char shortened[sizeof current.goal+64];
+  const char *p=text, *end=text;
+  int used=0, dots=text_width_pixels("…",pixels);
+  while (*p) {
+    used+=rich_advance(next_unicode(&p),pixels);
+    if (used>r.w) {
+      size_t length=(size_t)(end-text);
+      memcpy(shortened,text,length);
+      memcpy(shortened+length,"…",sizeof "…");
+      text=shortened;
+      break;
+    }
+    if (used+dots<=r.w && (size_t)(p-text)<=sizeof shortened-sizeof "…") end=p;
+  }
+  row_label_pixels(r.x,r.y,r.w,r.h,text,INK,pixels,false);
+}
+
+static struct ControlRect plan_card_action(struct ControlRect card) {
+  if (card.w<600) return (struct ControlRect){0};
+  return (struct ControlRect){card.x+card.w-104,card.y+card.h/2-15,92,30};
+}
+
+static void plan_progress(int x,int y,int width,int done,int total) {
+  if (width<=0 || total<=0) return;
+  rounded(x,y,width,5,2,LINE);
+  int filled=(int)((long long)width*(done<total ? done : total)/total);
+  if (filled>0) rounded(x,y,filled,5,2,ACCENT);
+}
+
 static void draw_plan_card(struct ControlRect card,const struct Row *row,bool selected) {
   control_card(card.x,card.y,card.w,card.h);
   if (selected) control_row(card.x+1,card.y+1,card.w-2,card.h-2,true);
   bool done=!strcmp(row->state,"done"), paused=!strcmp(row->state,"paused");
-  bool wide=card.w>=600;
   const char *caption=tr(*row->retry_at ? T_plan_retry_wait : status(row->state));
-  int badge=wide ? 90 : 72;
-  unsigned tint=paused ? 0xffe8c5 : done ? ROW_SURFACE : TINT;
-  int mid=card.y+card.h/2;
-  rounded(card.x+10,mid-12,badge,24,12,tint);
-  rounded(card.x+17,mid-3,7,7,3,paused ? 0xb5772d : done ? DIM : ACCENT);
-  row_label(card.x+28,mid-12,badge-21,24,caption,INK,1,false);
-  int end=card.x+card.w-12,action=end-92,progress=action-142;
-  int left=card.x+badge+20;
-  int text_end=wide ? progress-12 : end;
-  row_label(left,card.y+3,text_end-left,24,row->goal,INK,1,false);
+  struct ControlRect action=plan_card_action(card);
+  bool wide=action.w>0;
+  int mid=card.y+card.h/2, badge_y=wide ? mid : mid+10;
+  int badge=text_width_pixels(caption,12)+27;
+  int column=text_width_pixels(tr(T_plan_question_waiting),12)+28;
+  if (wide) {
+    if (column<88) column=88;
+    if (badge<column) badge=column;
+  }
+  if (badge>card.w-102) badge=card.w-102;
+  if (badge<60) badge=60;
+  int x=card.x+10,end=card.x+card.w-10;
+  unsigned dot=paused ? 0xb5772d : done ? 0x288561 : ACCENT;
+  rounded(x,badge_y-10,badge,20,10,selected ? PAPER : ROW_SURFACE);
+  rounded(x+7,badge_y-3,6,6,3,dot);
+  control_fit_caption((struct ControlRect){x+18,badge_y-10,badge-23,20},caption,INK,13,false);
+  int left=x+badge+9;
+  int progress=action.x-130;
+  int text_end=wide ? progress-9 : end;
+  int title_x=wide ? left : x;
+  plan_title((struct ControlRect){title_x,mid-21,text_end-title_x,21},row->goal,15);
   char line[96];
   snprintf(line,sizeof line,"ID  %.8s",row->id);
-  row_label(left,card.y+25,text_end-left,21,*row->copied_at ? row->copied_at : line,DIM,1,false);
+  const char *origin=*row->copied_at ? row->copied_at : line;
+  int origin_width=text_width_pixels(origin,12);
+  bool has_progress=row->total>0 && row->done>=0 && row->done<=row->total;
+  int label_width=text_width_pixels("12 / 12  (100%)",12);
+  int bar_x=end-label_width-8-(end-x)/5;
+  if (bar_x<x+column+9) bar_x=x+column+9;
+  if (wide || !has_progress || left+origin_width+8<=bar_x) {
+    row_label_pixels(left,mid+1,text_end-left,18,origin,DIM,12,false);
+  }
+  if (has_progress) {
+    snprintf(line,sizeof line,"%d / %d  (%d%%)",row->done,row->total,(int)(row->done*100LL/row->total));
+    if (wide) {
+      control_fit_caption((struct ControlRect){progress,mid-17,118,20},line,INK,14,false);
+      plan_progress(progress,mid+8,116,row->done,row->total);
+    } else {
+      if (bar_x<left) bar_x=left;
+      plan_progress(bar_x,badge_y-2,end-label_width-8-bar_x,row->done,row->total);
+      control_fit_caption((struct ControlRect){end-label_width,badge_y-10,label_width,20},line,DIM,12,true);
+    }
+  }
   if (wide) {
-    int percent=row->total ? row->done*100/row->total : 0;
-    snprintf(line,sizeof line,"%d / %d  (%d%%)",row->done,row->total,percent);
-    row_label(progress,mid-18,132,24,line,INK,1,false);
-    rounded(progress,mid+10,120,5,2,LINE);
-    if (percent>0) rounded(progress,mid+10,120*percent/100,5,2,ACCENT);
-    control_face(action,mid-15,92,30,false);
-    row_label(action+4,mid-15,84,30,tr(done && plan_list.supported ? T_planner_report : paused && plan_list.supported ? T_planner_resume : T_planner_details),INK,1,true);
+    control_face(action.x,action.y,action.w,action.h,false);
+    action.x+=4; action.w-=8;
+    unsigned title=done && plan_list.supported ? T_planner_report :
+                   paused && plan_list.supported ? T_planner_resume : T_planner_details;
+    control_fit_caption(action,tr(title),INK,14,true);
   }
 }
 
@@ -1557,11 +1618,15 @@ static void draw_tabs(int w) {
     char text[96];
     if (counts_known || i==0) snprintf(text,sizeof text,"%s (%zu)",tr(plan_filters[i].label),state_counts[i]);
     else snprintf(text,sizeof text,"%s",tr(plan_filters[i].label));
-    row_label(r.x+3,r.y,r.w-6,r.h,text,selected ? ON_ACCENT : INK,1,true);
+    const char *caption=text_width_pixels(text,12)<=r.w-8 ? text : tr(plan_filters[i].label);
+    control_fit_caption((struct ControlRect){r.x+4,r.y,r.w-8,r.h},caption,selected ? ON_ACCENT : INK,15,true);
   }
 }
 
-static struct ControlRect plan_list_retry(int w) { return (struct ControlRect){w-88,12,40,36}; }
+static struct ControlRect plan_list_retry(int w) {
+  int right=plan_list.search_supported ? plan_search_button(w).x : add_plan_button(w).x;
+  return control_quick_button(right-48,12);
+}
 
 static void draw_plan_filter(int w) {
   struct ControlRect field = plan_search_field(w), state = plan_state_button(w);
@@ -1584,7 +1649,7 @@ static void draw_plan_list(int w,int h,bool waiting) {
   size_t end = plan_list.top+(size_t)list.rows;
   if (end > plan_list.total) end = plan_list.total;
   plan_list_fetch(list.rows);
-  if (waiting || activity || plan_list.waiting) linux_activity(w-40,16,ACCENT);
+  if (!plan_list.failed && (waiting || activity || plan_list.waiting)) linux_activity(plan_list_retry(w).x+8,18,ACCENT);
   if (plan_list.failed) {
     control_icon_action(plan_list_retry(w),IC_RELOAD,T_hardware_refresh,false);
   }
@@ -1607,10 +1672,12 @@ static void draw_plan_list(int w,int h,bool waiting) {
   if (!plan_filter.too_long && plan_list.loaded) {
     char text[96];
     snprintf(text,sizeof text,tr(T_planner_total),plan_list.total);
-    row_label(w-190,h-36,174,30,text,DIM,1,true);
+    int total_width=text_width_pixels(text,13)+12;
+    int split=w-14-total_width;
+    row_label_pixels(split,h-36,total_width,30,text,DIM,13,true);
     if (counts_known) {
       snprintf(text,sizeof text,tr(T_planner_active_count),state_counts[1]);
-      row_label(16,h-36,w-220,30,text,DIM,1,false);
+      control_fit_caption((struct ControlRect){16,h-36,split-24,30},text,DIM,13,false);
     }
   }
   if (plan_filter.too_long)
@@ -1622,8 +1689,8 @@ static void plan_list_header(int w) {
   struct ControlRect r=add_plan_button(w);
   if (w>=700) {
     control_action(r.x,r.y,r.w,IC_ADD,tr(T_plan_add),true);
-    row_label(18,4,w-294,26,tr(T_planner_title),INK,1,false);
-    row_label(18,30,w-294,20,tr(T_planner_caption),DIM,1,false);
+    control_fit_caption((struct ControlRect){18,3,w-294,28},tr(T_planner_title),INK,20,false);
+    row_label_pixels(18,30,w-294,20,tr(T_planner_caption),DIM,13,false);
     rect(14,55,w-28,1,LINE);
   } else control_icon_action(r,IC_NEW,T_plan_add,true);
 }
@@ -1646,6 +1713,31 @@ static struct ControlRect planner_action(int w,int h,enum PlanControl action) {
 static struct ControlRect planner_new(void) { return (struct ControlRect){202,7,112,36}; }
 static struct ControlRect planner_history(void) { return (struct ControlRect){322,7,112,36}; }
 
+static void plan_hint(struct ControlRect r,const char *text) {
+  while (*text && r.h>=20) {
+    const char *p=text,*space=NULL;
+    int width=0;
+    char line[256];
+    while (*p) {
+      const char *next=p;
+      int advance=rich_advance(next_unicode(&next),14);
+      if (*p==' ') space=p;
+      if (width+advance>r.w || (size_t)(next-text)>=sizeof line) break;
+      width+=advance;
+      p=next;
+    }
+    if (*p && space) p=space;
+    if (p==text) break;
+    memcpy(line,text,p-text);
+    line[p-text]=0;
+    row_label_pixels(r.x,r.y,r.w,20,line,DIM,14,false);
+    text=p;
+    while (*text==' ') ++text;
+    r.y+=20;
+    r.h-=20;
+  }
+}
+
 static void planner_dashboard(int w,int h,const char *state) {
   int split=planner_split(w), left=14, right=split-12, x=split+8;
   char line[240];
@@ -1659,12 +1751,11 @@ static void planner_dashboard(int w,int h,const char *state) {
   control_card(left,89,right-left,143);
   row_label(left+12,95,right-left-24,23,state,ACCENT,1,false);
   wrap(left+12,122,right-12,current.goal,120,163,INK);
-  snprintf(line,sizeof line,"%s   %d / %d",tr(T_planner_progress),current.done,steps);
-  row_label(left+12,164,right-left-24,24,line,INK,1,false);
-  int bar=right-left-24;
-  rounded(left+12,194,bar,5,2,LINE);
-  int filled=steps ? bar*(current.done<steps ? current.done : steps)/steps : 0;
-  if (filled>0) rounded(left+12,194,filled,5,2,ACCENT);
+  if (steps) {
+    snprintf(line,sizeof line,"%s   %d / %d",tr(T_planner_progress),current.done,steps);
+    control_fit_caption((struct ControlRect){left+12,164,right-left-24,24},line,INK,15,false);
+    plan_progress(left+12,194,right-left-24,current.done,steps);
+  }
   snprintf(line,sizeof line,"ID  %.8s",current.id);
   row_label(left+12,202,right-left-24,25,line,DIM,1,false);
 
@@ -1676,7 +1767,10 @@ static void planner_dashboard(int w,int h,const char *state) {
     snprintf(line,sizeof line,"%s   %d",tr(T_plan_round),round_num);
     if (budget.limit) snprintf(line,sizeof line,"%s   %d / %d",tr(T_plan_round),round_num,budget.limit);
     if (card_h>=55) row_label(left+12,271,right-left-24,23,line,DIM,1,false);
-    if (card_h>=131) linux_prompt_usage_rows(&plan_usage,297,right-10,T_plan_no_usage);
+    if (card_h>=131) {
+      if (plan_usage.valid) linux_prompt_usage_rows(&plan_usage,297,right-10,T_plan_no_usage);
+      else plan_hint((struct ControlRect){left+12,297,right-left-24,card_h-61},tr(T_plan_no_usage));
+    }
   }
   int banner_end=budget_editable() ? budget_button(w).x-8 : w-16;
   control_card(x,89,w-x-12,54);
@@ -1684,7 +1778,7 @@ static void planner_dashboard(int w,int h,const char *state) {
   if (active>=0) {
     snprintf(line,sizeof line,tr(T_planner_step),active+1);
     row_label(x+12,92,banner_end-x-18,23,line,ACCENT,1,false);
-    row_label(x+12,117,banner_end-x-18,22,titles[active],INK,1,false);
+    plan_title((struct ControlRect){x+12,117,banner_end-x-18,22},titles[active],15);
   } else row_label(x+12,92,banner_end-x-18,45,state,INK,1,false);
   if (budget_editable()) control_icon_action(budget_button(w),IC_TIME,T_plan_round_budget,false);
 
@@ -1706,7 +1800,7 @@ static void planner_dashboard(int w,int h,const char *state) {
     char step[64];
     snprintf(step,sizeof step,tr(T_planner_step),i+1);
     snprintf(line,sizeof line,"%s · %s",step,titles[i]);
-    row_label(r.x+30,r.y+2,r.w-40,23,line,INK,1,false);
+    plan_title((struct ControlRect){r.x+30,r.y+2,r.w-40,23},line,15);
     const char *detail=tr(done ? T_plan_done : i==active ? status(current.state) : T_planner_pending);
     if (markers[i]=='v' || markers[i]=='e') detail=tr(markers[i]=='v' ? T_plan_verifying : T_plan_evidence_used);
     if (batch_total && i==active) {
@@ -1734,7 +1828,7 @@ void plan_view_draw(int w, int h) {
     if (plan_list.search_supported)
       control_icon_action(plan_search_button(w),plan_filter.open ? IC_CLOSE : IC_SEARCH,
                           plan_filter.open ? T_plan_clear_search : T_plan_find,plan_filter.open);
-    if (w>=530 && w<700) row_label(18,12,plan_search_button(w).x-26,36,tr(T_planner_history),INK,1,false);
+    if (w<700) control_fit_caption((struct ControlRect){16,12,plan_list_retry(w).x-24,36},tr(T_planner_title),INK,18,false);
     draw_plan_list(w,h,waiting);
     return;
   }
@@ -1829,13 +1923,14 @@ void plan_view_draw(int w, int h) {
         control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
       }
     }
-    if (!wide) row_label(52,7,title_end-52,36,current.goal,INK,1,false);
+    if (!wide) plan_title((struct ControlRect){52,7,title_end-52,36},current.goal,15);
   }
   char caption[160];
   const char *state = tr(*current.retry_at ? T_plan_retry_wait : status(current.state));
   if (wide) planner_dashboard(w,h,state);
   else {
-  if (budget.limit)
+  if (!steps) snprintf(caption,sizeof caption,"%s",state);
+  else if (budget.limit)
     snprintf(caption,sizeof caption,"%s   %d / %d     %s %d / %d",state,current.done,steps,tr(T_plan_round),round_num,budget.limit);
   else
     snprintf(caption,sizeof caption,"%s   %d / %d     %s %d",state,current.done,steps,tr(T_plan_round),round_num);
@@ -1846,19 +1941,21 @@ void plan_view_draw(int w, int h) {
     progress_end = edit.x-10;
   }
   int progress_x = progress_end/2;
-  label(18,99,caption,DIM,1,batch_total ? progress_x-10 : progress_end);
+  struct ControlRect summary={18,94,(batch_total ? progress_x-10 : progress_end)-18,23};
+  if (text_width_pixels(caption,12)>summary.w) {
+    if (steps) snprintf(caption,sizeof caption,"%s  %d / %d",state,current.done,steps);
+    if (text_width_pixels(caption,12)>summary.w) snprintf(caption,sizeof caption,"%s",state);
+  }
+  control_fit_caption(summary,caption,DIM,15,false);
   if (batch_total) {
     char sampled[112];
     snprintf(sampled,sizeof sampled,"%s  %d / %d",tr(T_plan_batch_progress),batch_done,batch_total);
-    label(progress_x,99,sampled,DIM,1,progress_end);
+    control_fit_caption((struct ControlRect){progress_x,94,progress_end-progress_x,23},sampled,DIM,15,false);
     int width = progress_end-progress_x;
     rounded(progress_x,117,width,4,2,LINE);
     if (batch_done) rounded(progress_x,117,width*batch_done/batch_total,4,2,ACCENT);
   }
-  int bar = w - 40;
-  rounded(19,126,bar,6,3,LINE);
-  if (steps && current.done)
-    rounded(19,126,bar*current.done/steps,6,3,ACCENT);
+  plan_progress(19,126,w-40,current.done,steps);
   struct ListView list = plan_step_rows(w,h);
   struct ScrollBar step_bar = plan_body_bar(w,h);
   step_top = scroll_step(step_top,step_bar.last,0);
@@ -1870,10 +1967,17 @@ void plan_view_draw(int w, int h) {
     list_view_row_draw(row,false,(i&1) != 0);
     linux_icon(done ? IC_CHECK : checking ? IC_SEARCH : IC_PLAN,19,row.y+8,20,
                done ? 0x288561 : checking ? ACCENT : DIM,0);
-    int right = row.x+row.w-(checking || cited ? 157 : 7);
-    row_label(50,row.y,right-50,row.h,titles[i],INK,1,false);
-    if (checking || cited)
-      row_label(right+8,row.y,141,row.h,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
+    int right=row.x+row.w-7;
+    const char *detail=checking || cited ? tr(checking ? T_plan_verifying : T_plan_evidence_used) : NULL;
+    int label_width=detail ? text_width_pixels(detail,13) : 0;
+    bool stack=detail && right-50-label_width<175;
+    if (detail && !stack) right-=label_width+10;
+    plan_title((struct ControlRect){50,row.y,right-50,stack ? 18 : row.h},titles[i],stack ? 14 : 15);
+    if (detail) {
+      struct ControlRect meta=stack ? (struct ControlRect){50,row.y+18,right-50,row.h-18}
+                                    : (struct ControlRect){right+10,row.y,label_width,row.h};
+      control_fit_caption(meta,detail,ACCENT,13,false);
+    }
   }
   scroll_bar_draw(step_bar,&body_scroll);
   }
@@ -1985,8 +2089,8 @@ bool plan_view_tap(int x, int y, int w, int h) {
         if (row) {
           plan_list.cursor = plan_list.top+(size_t)i;
           struct ControlRect card=list_view_row(plan_list_rows(w,h),i);
-          bool action=card.w>=600 &&
-              control_contains((struct ControlRect){card.x+card.w-104,card.y+(card.h-3)/2-15,92,30},x,y);
+          card.h-=3;
+          bool action=control_contains(plan_card_action(card),x,y);
           select_plan(row->id);
           if (action && !strcmp(row->state,"paused")) request("run",row->id);
           if (action && !strcmp(row->state,"done")) start_report_for(row->id,true);
