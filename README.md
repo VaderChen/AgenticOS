@@ -22,6 +22,27 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 兩份 ISO 均已在對應架構的 UEFI 虛擬機開啟圖形化安裝精靈。P10 使用專用核心與開機映像，從內部 eMMC 啟動。
 
+## 快速安裝
+
+準備至少 **12 GiB 的安裝空間**。ISO 可離線安裝基本系統，其餘套件在開機後連線補裝。在虛擬機中，將對應架構的 ISO 掛為光碟，並新增一顆空白虛擬磁碟。
+
+1. 以 UEFI 從安裝媒體開機。精靈頁首可切換繁體中文、英文、日文及韓文，也可開啟既有網路設定。系統會沿用 Live 環境已儲存的 Wi‑Fi。設定本機管理員名稱與密碼，這組帳密供桌面解鎖及 SSH 登入使用。
+2. 儲存帳密後，精靈會開啟「AI 供應商」。選擇 OpenAI、Claude 或自訂 Responses API，輸入金鑰後選擇預設模型。也可以按「稍後設定」，安裝後從「系統設定 → 連線 → AI 供應商」補上。
+3. 選擇是否安裝 GCC、G++、Rust 與 Cargo，再選擇目標磁碟。若磁碟已裝有 Windows，可選「保留 Windows」，使用同一顆 GPT 磁碟上至少 12 GiB 的連續未配置空間。選「清除整顆磁碟」時，請在對話框核對目標，再按「立即安裝」。開發工具日後也可從「系統設定 → 系統 → 開發工具」安裝。
+4. 安裝完成後移除安裝媒體，讓系統自動重新開機。也可事先關閉自動重啟開關。首次開機若尚未連網，桌面會引導設定 Wi-Fi。日後可從左上系統選單開啟「軟體更新」。
+
+想在本機執行 Agent，可在安裝時略過線上供應商，於首次開機的「本地 AI」視窗選擇模型，也可從「系統設定 → 連線 → AI 供應商 → 本地 AI」開啟。可選 Qwen3、Qwen4-35B-A3B 或 Inkling 2 Mini。Inkling 的權重約 16.4 GiB，建議配備 24 GiB RAM。安裝精靈會顯示下載與驗證進度，確認所選模型可用後才啟用。[模型安裝與實測](TECHNICAL.md#linux-安裝媒體與套件來源)
+
+Qwen4 和 Inkling 可在本機思考與回答，也可用 Qwen-Image 或 Z-Image Turbo 生圖。Strata 與快速生圖由你選擇。快速模式可能改變圖片細節。Radeon 8060S 也可選用[縮小版 Inkling 草稿](docs/local-ai/2026-12-12/matched-draft-size.md)，兩輪測試的整題速度均提升約 31%，實際效果因題目而異。查看[各平台的生成速度與等待時間](docs/local-ai/2026-12-12/matched-overview.md)。
+
+## Apple App
+
+AgenticOS Apple App 是供 Apple 晶片 Mac（macOS 14 以上）與 iPad（iPadOS 17 以上）使用的開發原型。可在 App 內安裝和啟動獨立的 ARM64 Linux 桌面環境，以鍵鼠、觸控或語音操作。AI 可連接 OpenAI 相容的 Responses API，也可用 llama.cpp 執行本機 GGUF 模型。 [建置方式、iPad 實機安裝與支援範圍](apple-app/README.md)
+
+## 系統架構
+
+Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控與繪圖，Rust 服務管理對話、AI 供應商、App 與系統工具。App 可以使用原生控制項、WebView 或 Vulkan 視圖。桌面與工具透過簽章 APK 更新，系統會依架構與板型選擇套件。[架構、建置與驗證](TECHNICAL.md) · [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [第三方授權](assets/NOTICE.txt)
+
 ## 線上更新
 
 從左上系統選單開啟「軟體更新」即可檢查更新。簽章索引列出最近五個 OTA 版本，以及各版的安裝媒體與套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
@@ -65,24 +86,3 @@ sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add 
 x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱條件時可原生執行。調整 Chrome 視窗大小時，網站依內容區重新排版。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 本地模型啟動後，可從「本地 AI → 對外 API」選擇開放區網連線。開關預設關閉。啟用後，支援 OpenAI API 格式的用戶端可使用畫面顯示的網址與獨立金鑰。[本地 AI 對外 API](TECHNICAL.md#本地-ai-對外-api)
-
-## 快速安裝
-
-準備至少 **12 GiB 的安裝空間**。ISO 可離線安裝基本系統，其餘套件在開機後連線補裝。在虛擬機中，將對應架構的 ISO 掛為光碟，並新增一顆空白虛擬磁碟。
-
-1. 以 UEFI 從安裝媒體開機。精靈頁首可切換繁體中文、英文、日文及韓文，也可開啟既有網路設定。系統會沿用 Live 環境已儲存的 Wi‑Fi。設定本機管理員名稱與密碼，這組帳密供桌面解鎖及 SSH 登入使用。
-2. 儲存帳密後，精靈會開啟「AI 供應商」。選擇 OpenAI、Claude 或自訂 Responses API，輸入金鑰後選擇預設模型。也可以按「稍後設定」，安裝後從「系統設定 → 連線 → AI 供應商」補上。
-3. 選擇是否安裝 GCC、G++、Rust 與 Cargo，再選擇目標磁碟。若磁碟已裝有 Windows，可選「保留 Windows」，使用同一顆 GPT 磁碟上至少 12 GiB 的連續未配置空間。選「清除整顆磁碟」時，請在對話框核對目標，再按「立即安裝」。開發工具日後也可從「系統設定 → 系統 → 開發工具」安裝。
-4. 安裝完成後移除安裝媒體，讓系統自動重新開機。也可事先關閉自動重啟開關。首次開機若尚未連網，桌面會引導設定 Wi-Fi。日後可從左上系統選單開啟「軟體更新」。
-
-想在本機執行 Agent，可在安裝時略過線上供應商，於首次開機的「本地 AI」視窗選擇模型，也可從「系統設定 → 連線 → AI 供應商 → 本地 AI」開啟。可選 Qwen3、Qwen4-35B-A3B 或 Inkling 2 Mini。Inkling 的權重約 16.4 GiB，建議配備 24 GiB RAM。安裝精靈會顯示下載與驗證進度，確認所選模型可用後才啟用。[模型安裝與實測](TECHNICAL.md#linux-安裝媒體與套件來源)
-
-Qwen4 和 Inkling 可在本機思考與回答，也可用 Qwen-Image 或 Z-Image Turbo 生圖。Strata 與快速生圖由你選擇。快速模式可能改變圖片細節。Radeon 8060S 也可選用[縮小版 Inkling 草稿](docs/local-ai/2026-12-12/matched-draft-size.md)，兩輪測試的整題速度均提升約 31%，實際效果因題目而異。查看[各平台的生成速度與等待時間](docs/local-ai/2026-12-12/matched-overview.md)。
-
-## Apple App
-
-AgenticOS Apple App 是供 Apple 晶片 Mac（macOS 14 以上）與 iPad（iPadOS 17 以上）使用的開發原型。可在 App 內安裝和啟動獨立的 ARM64 Linux 桌面環境，以鍵鼠、觸控或語音操作。AI 可連接 OpenAI 相容的 Responses API，也可用 llama.cpp 執行本機 GGUF 模型。 [建置方式、iPad 實機安裝與支援範圍](apple-app/README.md)
-
-## 系統架構
-
-Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控與繪圖，Rust 服務管理對話、AI 供應商、App 與系統工具。App 可以使用原生控制項、WebView 或 Vulkan 視圖。桌面與工具透過簽章 APK 更新，系統會依架構與板型選擇套件。[架構、建置與驗證](TECHNICAL.md) · [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [第三方授權](assets/NOTICE.txt)

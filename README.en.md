@@ -22,6 +22,27 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 Both ISOs were tested in matching UEFI virtual machines through the graphical installer. The P10 boots from internal eMMC with a board-specific kernel and boot image.
 
+## Quick installation
+
+Prepare **at least 12 GiB of installation space**. The ISO installs the base system offline. Additional packages install after startup when a network is available. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
+
+1. Boot the installer in UEFI mode. Under Local administrator, choose the username and password for unlocking the desktop and signing in over SSH.
+2. After saving the account, choose OpenAI, Claude or a custom Responses API. Enter the API key, then select a default model. To skip this step, choose Set up later. You can return to System settings → Connectivity → AI provider.
+3. Choose whether to install GCC, G++, Rust and Cargo. If you choose to erase a disk, check the target in the confirmation dialog and select Install now. You can also install developer tools later from System settings → System → Developer tools.
+4. Remove the installation media when setup finishes. The wizard restarts the system automatically by default. On first boot, the desktop opens Wi-Fi setup if there is no network connection.
+
+To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)
+
+Qwen4 and Inkling can reason and answer locally. Generate images with Qwen-Image or Z-Image Turbo. Strata and fast image generation are optional. Fast mode may change image details. See [generation speed and wait times by platform](docs/local-ai/2026-12-12/matched-overview.md).
+
+## Apple App
+
+The AgenticOS Apple app is a development prototype for Apple silicon Macs running macOS 14 or later and iPads running iPadOS 17 or later. Install and launch separate ARM64 Linux desktop environments inside the app, then use a keyboard and mouse, touch, or voice. The app can connect to an OpenAI-compatible Responses API or run GGUF models locally with llama.cpp. [Build instructions, iPad setup and supported features](apple-app/README.en.md)
+
+## System architecture
+
+Linux manages hardware and processes. The native C desktop handles windows, touch and graphics. Rust services manage conversations, AI providers, apps and system tools. Apps can use native controls, WebView or a Vulkan view. The updater selects signed APK packages for the desktop and tools according to the architecture and board. [Architecture, build and verification](TECHNICAL.md) · [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [Third-party notices](assets/NOTICE.txt)
+
 ## Online updates
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
@@ -63,24 +84,3 @@ The desktop and Rust services show agent tool progress, restore context in long 
 x64 and ARM64 use a Linux LTS kernel. Chrome and WebView can run natively on systems that meet the sandbox requirements. Websites reflow when you resize the Chrome window. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 Once a local model is running, you can enable LAN access under Local AI → External API. Access is off by default. OpenAI-compatible clients can use the address and separate API key shown there. [Local AI external API](TECHNICAL.md#本地-ai-對外-api)
-
-## Quick installation
-
-Prepare **at least 12 GiB of installation space**. The ISO installs the base system offline. Additional packages install after startup when a network is available. For a virtual machine, attach the matching ISO as an optical disc and create a separate blank virtual disk.
-
-1. Boot the installer in UEFI mode. Under Local administrator, choose the username and password for unlocking the desktop and signing in over SSH.
-2. After saving the account, choose OpenAI, Claude or a custom Responses API. Enter the API key, then select a default model. To skip this step, choose Set up later. You can return to System settings → Connectivity → AI provider.
-3. Choose whether to install GCC, G++, Rust and Cargo. If you choose to erase a disk, check the target in the confirmation dialog and select Install now. You can also install developer tools later from System settings → System → Developer tools.
-4. Remove the installation media when setup finishes. The wizard restarts the system automatically by default. On first boot, the desktop opens Wi-Fi setup if there is no network connection.
-
-To run the Agent locally, skip online provider setup during installation and choose a model from the Local AI dialog on first boot. You can also open System settings → Connectivity → AI provider → Local AI. Choose from Qwen3, Qwen4-35B-A3B and Inkling 2 Mini. Inkling needs about 16.4 GiB of storage for its weights and has a recommended 24 GiB of RAM. The setup dialog shows download and verification progress and activates the model once it is ready. [Model setup and test results](TECHNICAL.md#linux-安裝媒體與套件來源)
-
-Qwen4 and Inkling can reason and answer locally. Generate images with Qwen-Image or Z-Image Turbo. Strata and fast image generation are optional. Fast mode may change image details. See [generation speed and wait times by platform](docs/local-ai/2026-12-12/matched-overview.md).
-
-## Apple App
-
-The AgenticOS Apple app is a development prototype for Apple silicon Macs running macOS 14 or later and iPads running iPadOS 17 or later. Install and launch separate ARM64 Linux desktop environments inside the app, then use a keyboard and mouse, touch, or voice. The app can connect to an OpenAI-compatible Responses API or run GGUF models locally with llama.cpp. [Build instructions, iPad setup and supported features](apple-app/README.en.md)
-
-## System architecture
-
-Linux manages hardware and processes. The native C desktop handles windows, touch and graphics. Rust services manage conversations, AI providers, apps and system tools. Apps can use native controls, WebView or a Vulkan view. The updater selects signed APK packages for the desktop and tools according to the architecture and board. [Architecture, build and verification](TECHNICAL.md) · [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [Third-party notices](assets/NOTICE.txt)
