@@ -54,11 +54,11 @@ function installPdf() {
   button.id = "pdf";
   button.textContent = ({zh:"匯出 PDF",ja:"PDF に書き出す",ko:"PDF로 내보내기"})[locale] || "Export PDF";
   button.onclick = () => operation("pdf");
-  const [title, label, hint, error, cancel] = ({
-    zh:["匯出指定頁面","頁碼","輸入單頁或連續頁碼，例如 2 或 2-5。","請輸入 1 至 99999 的頁碼，結束頁不可小於起始頁。","取消"],
-    ja:["ページを指定して出力","ページ番号","例：2 または 2-5","1～99999 の範囲で開始ページから順に入力してください。","キャンセル"],
-    ko:["선택한 페이지 내보내기","페이지 번호","예시 2 또는 2-5","1~99999 사이의 페이지 번호를 오름차순으로 입력하세요.","취소"]
-  })[locale] || ["Export selected pages","Pages","Enter a page or range, such as 2 or 2-5.","Use page numbers from 1 to 99999 in ascending order.","Cancel"];
+  const [title, label, hint, error, cancel, total] = ({
+    zh:["匯出指定頁面","頁碼","以逗號分隔頁碼或範圍，例如 1, 3-5, 8。","請輸入 1 至 99999 的頁碼，依序排列且不可重複。","取消","選取頁數"],
+    ja:["ページを指定して出力","ページ番号","カンマで区切って入力します。例 1, 3-5, 8","1～99999 の範囲で重複せずに昇順で入力してください。","キャンセル","選択ページ数"],
+    ko:["선택한 페이지 내보내기","페이지 번호","쉼표로 구분하세요. 예시 1, 3-5, 8","1~99999 사이의 페이지 번호를 중복 없이 오름차순으로 입력하세요.","취소","선택한 페이지 수"]
+  })[locale] || ["Export selected pages","Pages","Separate pages or ranges with commas, e.g. 1, 3-5, 8.","Use pages 1 to 99999 in ascending order without overlaps.","Cancel","Selected pages"];
   const range = document.createElement("button");
   range.id = "pdf-range";
   range.textContent = "▾";
@@ -76,26 +76,49 @@ function installPdf() {
   modal.setAttribute("aria-labelledby","pdf-heading");
   modal.innerHTML = `<form style="display:grid;gap:10px;width:min(300px,72vw)">
     <strong id="pdf-heading" style="font-size:1.15em">${title}</strong>
-    <label for="pdf-pages">${label}</label>
-    <input id="pdf-pages" aria-describedby="pdf-hint" placeholder="2-5" autocomplete="off" autofocus style="min-width:0;padding:8px;font:inherit">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <label for="pdf-pages">${label}</label>
+      <output id="pdf-count" for="pdf-pages" style="font-variant-numeric:tabular-nums"></output>
+    </div>
+    <input id="pdf-pages" aria-describedby="pdf-hint" placeholder="1, 3-5, 8" autocomplete="off" autofocus style="min-width:0;padding:8px;font:inherit;color:inherit;background:var(--surface,var(--paper));border:1px solid var(--line);border-radius:6px">
     <small id="pdf-hint" aria-live="polite">${hint}</small>
     <div class="actions" style="justify-content:flex-end;margin-top:6px">
       <button type="button">${cancel}</button><button type="submit" class="primary">${button.textContent}</button>
     </div></form>`;
   document.body.append(modal);
   const field = $("pdf-pages"), help = $("pdf-hint");
-  range.onclick = () => {
-    field.value = "";
+  const count = $("pdf-count");
+  function selection() {
+    let previous = 0, pages = 0;
+    const ranges = [];
+    for (const item of field.value.split(/[,，、]/)) {
+      const match = /^([1-9]\d{0,4})(?:\s*-\s*([1-9]\d{0,4}))?$/.exec(item.trim());
+      if (!match) return;
+      const start = Number(match[1]), end = Number(match[2] || match[1]);
+      if (start <= previous || end < start) return;
+      pages += end - start + 1;
+      previous = end;
+      ranges.push(start === end ? start : start + "-" + end);
+    }
+    count.textContent = total + " · " + pages;
+    return ranges.join(",");
+  }
+  field.oninput = () => {
     field.removeAttribute("aria-invalid");
     help.textContent = hint;
+    count.textContent = "";
+    selection();
+  };
+  range.onclick = () => {
+    field.value = "";
+    field.oninput();
     modal.showModal();
   };
   modal.querySelector("button").onclick = () => modal.close();
   modal.onsubmit = event => {
     event.preventDefault();
-    const pages = field.value.trim();
-    const match = /^([1-9][0-9]{0,4})(?:-([1-9][0-9]{0,4}))?$/.exec(pages);
-    if (!match || (match[2] && Number(match[2]) < Number(match[1]))) {
+    const pages = selection();
+    if (!pages) {
       field.setAttribute("aria-invalid","true");
       help.textContent = error;
       field.select();

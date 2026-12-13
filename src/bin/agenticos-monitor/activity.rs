@@ -159,6 +159,41 @@ pub(super) fn open_pid_field(
     .map_err(io::Error::from)
 }
 
+fn effective_uid(directory: &File) -> Option<u32> {
+    let fd = openat(directory, "status", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let mut file = File::from(fd);
+    // UID 在 status 前段。略過可能含非 UTF-8 的程序名稱，僅解析完整欄位。
+    let mut bytes = [0u8; 1024];
+    let mut used = 0;
+    while used < bytes.len() {
+        let n = match file.read(&mut bytes[used..]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        used += n;
+        for line in bytes[..used].split_inclusive(|&b| b == b'\n') {
+            if line.ends_with(b"\n") && let Some(ids) = line.strip_prefix(b"Uid:") {
+                return std::str::from_utf8(ids).ok()?.split_ascii_whitespace().nth(1)?.parse().ok();
+            }
+        }
+    }
+    None
+}
+
+fn sample_identity<'a>(
+    directory: &File,
+    path: &mut String,
+    pid: u32,
+    bytes: &'a mut [u8; 1024],
+) -> io::Result<(Cow<'a, str>, Option<u32>)> {
+    path.clear();
+    write!(path, "{pid}").expect("String 可接受格式化寫入");
+    let process = File::from(openat(directory, path.as_str(), process_directory_flags(), Mode::empty())?);
+    let stat = read_directory_stat(&process, bytes)?;
+    Ok((stat, effective_uid(&process)))
+}
+
 fn sample(
     procfs: &Path,
     hz: u64,
@@ -174,7 +209,6 @@ fn sample(
     pids.sort_unstable();
     let mut prior = last.iter().peekable();
     let mut stat_path = String::with_capacity(16);
-    let mut status = String::with_capacity(1024);
     let mut bytes = [0; 1024];
     writeln!(out, "BEGIN")?;
     if cfg!(target_os = "linux") {
@@ -216,9 +250,7 @@ fn sample(
     }
     out.flush()?;
     for (index, pid) in pids.into_iter().enumerate() {
-        let text = match open_pid_field(&directory, &mut stat_path, pid, "stat")
-            .and_then(|file| read_stat_file(file, &mut bytes))
-        {
+        let (text, uid) = match sample_identity(&directory, &mut stat_path, pid, &mut bytes) {
             Err(e)
                 if matches!(e.kind(), io::ErrorKind::NotFound)
                     || e.raw_os_error() == Some(libc::ESRCH) =>
@@ -269,17 +301,8 @@ fn sample(
             p.cpu_seconds,
             p.name
         )?;
-        status.clear();
-        if let Ok(mut file) = open_pid_field(&directory, &mut stat_path, pid, "status") {
-            if file.read_to_string(&mut status).is_ok()
-                && let Some(uid) = status
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Uid:"))
-                    .and_then(|line| line.split_ascii_whitespace().nth(1))
-                    .and_then(|uid| uid.parse::<u32>().ok())
-            {
-                write!(out, "\t{uid}")?;
-            }
+        if let Some(uid) = uid {
+            write!(out, "\t{uid}")?;
         }
         writeln!(out)?;
         if index % 32 == 0 {
@@ -422,18 +445,18 @@ struct ProcessDetail<'a> {
     page_faults: PageFaults,
 }
 
-fn open_process_directory(path: &Path, pid: u32) -> Result<File> {
+fn process_directory_flags() -> OFlags {
     // 固定同一個 procfs 程序目錄。程序離開之後，第二次開檔不會跟到重用 PID 的新程序。
     #[cfg(target_os = "linux")]
     let access = OFlags::PATH;
     #[cfg(not(target_os = "linux"))]
     let access = OFlags::RDONLY;
+    access | OFlags::DIRECTORY | OFlags::CLOEXEC
+}
+
+fn open_process_directory(path: &Path, pid: u32) -> Result<File> {
     Ok(File::from(
-        rustix::fs::open(
-            path,
-            access | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
+        rustix::fs::open(path, process_directory_flags(), Mode::empty())
         .with_context(|| format!("無法讀取 PID {pid}"))?,
     ))
 }
@@ -690,10 +713,14 @@ mod tests {
         let path = temp.path().join("431");
         fs::create_dir(&path)?;
         fs::write(path.join("io"), "rchar: 12\n")?;
+        fs::write(path.join("status"), b"Name:\t\xff\nUid:\t42 1000 0 0\n")?;
         let original = File::open(&path)?;
         fs::rename(&path, temp.path().join("departed"))?;
         fs::create_dir(&path)?;
         fs::write(path.join("io"), "rchar: 999\n")?;
+        fs::write(path.join("status"), "Uid:\t42 0 0 0\n")?;
+        assert_eq!(effective_uid(&original), Some(1000));
+        assert_eq!(effective_uid(&File::open(&path)?), Some(0));
         assert_eq!(process_io(&original).counters["rchar"], 12);
         assert_eq!(process_io(&File::open(path)?).counters["rchar"], 999);
         Ok(())

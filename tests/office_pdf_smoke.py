@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 def invoke(*args, body=None, reject=False):
@@ -52,7 +53,32 @@ def check(folder, ext):
     assert ("42" if sheet else "Another" if ext == "pptx" else "Draft") in content, content
     if ext == "pptx":
         assert "Draft" not in content
-    for spec in ("0", "5-3", "1,2", "1-9", "999"):
+    multi = folder / (ext + "-multiple.pdf")
+    labels = ["Draft", "Omitted", "Third", "Fourth", "Skipped", "Sixth"]
+    multi_source = source
+    request = {"pdf_pages": "1， 3 - 4、6"}
+    if sheet:
+        request.update(revision=body["revision"],
+                       sheet_ops=[dict(op="add", name=f"Page{i}") for i in range(2, 7)],
+                       edits=[dict(edit(label), sheet=i) for i, label in enumerate(labels)])
+    elif ext == "docx":
+        multi_source = folder / "six.docx"
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(multi_source, "w") as dst:
+            for member in src.infolist():
+                data = src.read(member)
+                if member.filename == "word/document.xml":
+                    assert data.count(b"Original") == 1
+                    pages = '</w:t><w:br w:type="page"/><w:t>'.join(labels)
+                    data = data.replace(b"Original", pages.encode())
+                dst.writestr(member, data)
+    else:
+        request.update(body, append=labels[1:])
+    invoke(cli, "pdf", multi_source, multi, body=request)
+    content = subprocess.check_output(["pdftotext", multi, "-"], text=True)
+    pages = [p.strip() for p in content.split("\f") if p.strip()]
+    assert len(pages) == 4 and all(labels[index] in page for index, page in zip((0, 2, 3, 5), pages)), content
+    assert "Omitted" not in content and "Skipped" not in content
+    for spec in ("0", "5-3", "1,1", "1-2,2", "2,1", ",1", "1,", "1,,2", "1,999", "1-9", "999"):
         invalid = folder / (ext + "-invalid.pdf")
         invoke(cli, "pdf", source, invalid, body=dict(body, pdf_pages=spec), reject=True)
         assert not invalid.exists()

@@ -24,7 +24,7 @@ const host={async postMessage(message){
   calls.push(op);
   return JSON.stringify(op==="head"?{mesh:"A".repeat(48)}:{system_profile:"off"});
 }};
-vm.runInNewContext(fs.readFileSync(root+"app.js","utf8"),{
+const test = vm.runInNewContext(fs.readFileSync(root+(process.argv[2]||"app.js"),"utf8")+";({setView,hits,directions})",{
   document:{getElementById:get,createElement:element,querySelectorAll:()=>[]},
   window:{webkit:{messageHandlers:{documentEditor:host}},addEventListener(){}},
   requestAnimationFrame:fn=>frames.push(fn),devicePixelRatio:1,atob,
@@ -43,5 +43,10 @@ async function tick(){
   assert.deepEqual(calls,["measure","webgl","head"]);
   assert.equal(get("scene").dataset.renderer,"canvas");
   assert.equal(get("scene").dataset.head,"scan");
+  test.setView("top");
+  await tick();
+  const pos = key=>test.hits[test.directions.findIndex(item=>item[0]===key)];
+  assert.ok(pos("fl")[1]<150 && pos("fr")[1]<150 && pos("bl")[1]>150 && pos("br")[1]>150);
+  assert.ok(pos("fl")[0]>200 && pos("fr")[0]<200);
   console.log("首幀、音訊查詢、3D 場景與 Canvas 回退測試通過");
 })().catch(error=>{console.error(error);process.exitCode=1;});

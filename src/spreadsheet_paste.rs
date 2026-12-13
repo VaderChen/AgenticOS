@@ -22,17 +22,30 @@ pub(super) struct Paste {
     origin: Option<Origin>,
     #[serde(default)]
     values_only: bool,
+    #[serde(default)]
+    transpose: bool,
 }
 
 impl Paste {
+    // 同一個轉換雙向使用。文字索引保持剪貼簿順序，只有目的座標交換行列。
+    fn offsets(&self, row: i32, column: i32) -> (i32, i32) {
+        if self.transpose {
+            (column, row)
+        } else {
+            (row, column)
+        }
+    }
+
     // 保留空列、空欄與引號內的換行。最後一個列結束符不會多清除下一列。
     fn parse(&self) -> Result<Vec<Edit>> {
         ensure!(coordinate(self.row, self.column), "貼上位置超出工作表範圍");
         let mut chars = self.tsv.chars().peekable();
         let mut result = Vec::new();
         let mut width = None;
-        let (mut row, mut column) = (self.row, self.column);
+        let (mut r, mut c) = (0, 0);
         loop {
+            let (dr, dc) = self.offsets(r, c);
+            let (row, column) = (self.row + dr, self.column + dc);
             ensure!(coordinate(row, column), "貼上範圍超出工作表邊界");
             ensure!(result.len() < 2048, "一次最多可貼上 2048 格");
             let mut input = String::new();
@@ -72,20 +85,17 @@ impl Paste {
                 rich_runs: None,
             });
             match chars.next() {
-                Some('\t') => column += 1,
+                Some('\t') => c += 1,
                 separator => {
-                    ensure!(
-                        *width.get_or_insert(column) == column,
-                        "貼上資料每列的欄數必須相同"
-                    );
+                    ensure!(*width.get_or_insert(c) == c, "貼上資料每列的欄數必須相同");
                     if separator == Some('\r') {
                         chars.next_if_eq(&'\n');
                     }
                     if chars.peek().is_none() {
                         return Ok(result);
                     }
-                    row += 1;
-                    column = self.column;
+                    r += 1;
+                    c = 0;
                 }
             }
         }
@@ -274,12 +284,10 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
             external_value(&mut edit.input)?;
         }
     } else if let Some(origin) = &paste.origin {
+        let (dr, dc) = paste.offsets(bottom - paste.row, right - paste.column);
         ensure!(
             coordinate(origin.row, origin.column)
-                && coordinate(
-                    origin.row + (bottom - paste.row),
-                    origin.column + (right - paste.column)
-                ),
+                && coordinate(origin.row + dr, origin.column + dc),
             "複製來源超出工作表範圍"
         );
         workbook
@@ -301,10 +309,11 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
             if !edit.input.starts_with('=') {
                 continue;
             }
+            let (dr, dc) = paste.offsets(edit.row - paste.row, edit.column - paste.column);
             let from = CellReferenceIndex {
                 sheet: origin.sheet,
-                row: origin.row + (edit.row - paste.row),
-                column: origin.column + (edit.column - paste.column),
+                row: origin.row + dr,
+                column: origin.column + dc,
             };
             let to = CellReferenceIndex {
                 sheet: edit.sheet,
@@ -399,6 +408,7 @@ mod tests {
             column: 12,
             tsv: tsv.into(),
             values_only: false,
+            transpose: false,
             origin: None,
         }
         .parse()
@@ -430,6 +440,7 @@ mod tests {
                 column: COLUMN_LIMIT,
                 tsv: "1\t2".into(),
                 values_only: false,
+                transpose: false,
                 origin: None
             }
             .parse()

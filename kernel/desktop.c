@@ -24,6 +24,7 @@
 #include "../linux/startup-apps.h"
 #include "../linux/activity.h"
 #include "../linux/font.h"
+#include "../linux/pointer-frame.h"
 #include "../linux/coverage.h"
 #include <inttypes.h>
 #include <math.h>
@@ -160,7 +161,8 @@ static char reply_instruction_pending[sizeof answer_id];
 static bool reply_instruction_ready, preserve_reply_draft;
 static unsigned ime;
 #ifdef AGENTICOS_LINUX
-static unsigned preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
+enum { INPUT_METHOD_FRAME = 0x01 };
+static unsigned selected_ime[UI_LANGUAGE_COUNT], preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
 static bool shift_tap, use_katakana;
 static char smart_zhuyin_preview[IME_CANDIDATE_BYTES];
 static void reset_ime(unsigned index);
@@ -410,6 +412,7 @@ static uint64_t orb_at, orb_sample, temp_until;
 #ifdef AGENTICOS_LINUX
 static uint64_t desktop_frame_at, orb_level_at;
 static unsigned desktop_refresh;
+static struct PointerFrame pointer_frame;
 static bool host_display_visible = true, desktop_observed = true;
 static bool quick_ask_pending;
 #endif
@@ -2408,7 +2411,8 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
         uint64_t orb_ms = orb_at > now ? orb_at - now : 0;
         if (orb_ms < paint_ms) paint_ms = (unsigned)orb_ms;
     }
-    uint64_t gate_ms = desktop_frame_at > now ? desktop_frame_at - now : 0;
+    uint64_t gate=pointer_frame_gate(&pointer_frame,desktop_frame_at,desktop_refresh);
+    uint64_t gate_ms = gate > now ? gate - now : 0;
     if (gate_ms > paint_ms) return gate_ms < idle_ms ? (unsigned)gate_ms : idle_ms;
     return paint_ms;
 }
@@ -4913,7 +4917,7 @@ void desktop_set_language(unsigned index) {
     if (index >= UI_LANGUAGE_COUNT)
         return;
 #ifdef AGENTICOS_LINUX
-    if (lang != index) reset_ime(IME_ABC);
+    if (lang != index) reset_ime(selected_ime[index]);
 #endif
     lang = index;
     if (online) {
@@ -5181,13 +5185,30 @@ const char *desktop_keyboard_method(unsigned index) {
     };
     return index < desktop_input_count() ? names[locale_ime[lang][index]] : "";
 }
-const char *desktop_input_id(unsigned index) {
+static const char *ime_id(unsigned method) {
     static const char *const ids[] = {
         [IME_ABC] = "abc", [IME_CANGJIE] = "cangjie", [IME_ZHUYIN] = "zhuyin",
         [IME_JAPANESE] = "japanese-romaji", [IME_KOREAN] = "korean-romaja",
         [IME_SMART_ZHUYIN] = "smart-zhuyin",
     };
-    return index < desktop_input_count() ? ids[locale_ime[lang][index]] : "";
+    return method < sizeof ids / sizeof ids[0] ? ids[method] : "";
+}
+const char *desktop_input_id(unsigned index) {
+    return index < desktop_input_count() ? ime_id(locale_ime[lang][index]) : "";
+}
+static void restore_input_method(const char *text) {
+    for (unsigned l=0;l<UI_LANGUAGE_COUNT;l++) {
+        const char *method=skip_prefix(text,locale_tags[l]);
+        if (!method || *method!='\t') continue;
+        for (unsigned i=0;i<desktop_input_count();i++) {
+            unsigned value=locale_ime[l][i];
+            if (!same(method+1,ime_id(value))) continue;
+            selected_ime[l]=value;
+            if (i) preferred_ime[l]=i;
+            if (lang==l && ime!=value) reset_ime(value);
+            return;
+        }
+    }
 }
 unsigned desktop_input_option(void) {
     for (unsigned i = 0; i < desktop_input_count(); i++)
@@ -5197,7 +5218,16 @@ unsigned desktop_input_option(void) {
 void desktop_select_input(unsigned index) {
     if (index >= desktop_input_count()) return;
     if (index) preferred_ime[lang] = index;
-    if (ime != locale_ime[lang][index]) reset_ime(locale_ime[lang][index]);
+    unsigned method=locale_ime[lang][index];
+    if (ime != method) reset_ime(method);
+    if (selected_ime[lang]!=method) {
+        selected_ime[lang]=method;
+        if (online) {
+            char preference[64];
+            snprintf(preference,sizeof preference,"%s\t%s",locale_tags[lang],ime_id(method));
+            send_frame(INPUT_METHOD_FRAME,preference);
+        }
+    }
     input_caret_reset();
     dirty = true;
 }
@@ -5445,6 +5475,7 @@ static void pointer_event(int x, int y, bool pressed) {
     on_mouse(x - mx, y - LINUX_STATUS_HEIGHT - my, pressed);
 }
 void desktop_release_pointer(void){
+    pointer_frame=(struct PointerFrame){0};
     keyboard_drag_cancel();
     desktop_design_cancel_press();
     held=false;
@@ -5467,11 +5498,17 @@ void linux_pointer(int x, int y, bool down, bool show_cursor) {
                       hal.millis()-touch_title_started >= TOUCH_TITLE_HOLD_MS &&
                       windows_title_hold_at(x,y-LINUX_STATUS_HEIGHT);
     if (show_cursor || !down) touch_title_armed = false;
-    if (hover || down) screen_idle_activity(hal.millis());
+    if (hover || down || pointer_frame.last) {
+        uint64_t now=hal.millis();
+        if ((down || pointer_frame.last) && linux_host_fullscreen_supported())
+            pointer_frame_input(&pointer_frame,now,down,desktop_refresh);
+        if (hover || down) screen_idle_activity(now);
+    }
     if (magnifier_follow(x,y) || pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
+    if (released) app_view_release_pointer();
     if (touch_start && windows_title_hold_at(x,y-LINUX_STATUS_HEIGHT)) {
         touch_title_armed = true;
         touch_title_started = hal.millis();
@@ -5529,6 +5566,8 @@ void on_mouse(int dx, int dy, bool pressed) {
         dirty=true;return;
     }
 #ifdef AGENTICOS_LINUX
+    // 前一次放開事件可能由覆蓋層接收，不能讓殘留拖曳吃掉下一次標題列按下。
+    if (click) app_view_release_pointer();
     if (linux_window_motion(mx, my, pressed, width, height) ||
         (click && linux_dock_drag_press(mx,my,width,height))) {
         held = pressed;
@@ -6219,6 +6258,7 @@ void on_frame(char type, const char *text) {
     if(type!=',')dirty=true;
     switch (type) {
 #ifdef AGENTICOS_LINUX
+    case INPUT_METHOD_FRAME: restore_input_method(text); break;
     case (char)HOST_CLIPBOARD_FRAME:
         if (linux_host_fullscreen_supported()) linux_host_clipboard_paste(text);
         break;
@@ -6312,6 +6352,7 @@ void on_frame(char type, const char *text) {
     case DESKTOP_REPLY_FOLLOWUP_FRAME: followup_frame(text); break;
     case APP_DOCK_FRAME: shell_dock_frame(text); break;
     case APP_VIDEO_FRAME: video_view_open(); break;
+    case (char)HOST_MEDIA_FRAME: media_host_command(text); break;
     case APP_MEDIA_FRAME: media_view_open(); break;
     case APP_STREAMING_FRAME:
         if (browser_open_streaming() == 3) set_status("netflix_runtime_missing");
@@ -6390,7 +6431,7 @@ void on_frame(char type, const char *text) {
         {
             unsigned index = locale_index(text);
 #ifdef AGENTICOS_LINUX
-            if (lang != index) reset_ime(IME_ABC);
+            if (lang != index) reset_ime(selected_ime[index]);
 #endif
             lang = index;
         }
@@ -6654,6 +6695,14 @@ static void present_screen(void) {
         clear_temporary();dirty=true;
     }
 #ifdef AGENTICOS_LINUX
+    /* 關機派送與子程序回收不能依賴螢幕仍喚醒或 WebView 仍能呈現。 */
+    if (power_waiting()) { screenshot_cancel(); color_meter_cancel(false); }
+    power_poll();
+    media_host_present(host_display_visible && linux_screen_awake() && !screen_guard_active() &&
+        !power_waiting() && !windows_desktop_showing() && !windows_switcher_active() &&
+        !shell_menu_active() && !linux_context_menu_active() && !screenshot_selecting() &&
+        !color_meter_selecting() && !windows_adjusting() && window_fullscreen_id()==WIN_NONE,
+        display->width,display->height,LINUX_STATUS_HEIGHT);
     conversation_draft_tick(now);
     screenshot_tick(now);
     if (chat_export.waiting && now-chat_export.sent >= CONVERSATION_EXPORT_WAIT) {
@@ -6679,8 +6728,7 @@ static void present_screen(void) {
         wallpaper_set_active(false,width,height);
         release_browser_layer(); color_meter_cancel(false); return;
     }
-    if (power_waiting()) { screenshot_cancel(); color_meter_cancel(false); power_poll(); }
-    else {
+    if (!power_waiting()) {
         screen_guard_poll(now);
         linux_status_poll();
         screen_idle_poll(now,recording || screen_guard_authorizing() || screenshot_pending() ||
@@ -6710,6 +6758,7 @@ static void present_screen(void) {
     }
     unsigned refresh = linux_ui_refresh_millihertz();
     if (desktop_refresh != refresh) {
+        pointer_frame=(struct PointerFrame){0};
         desktop_refresh = refresh;
         desktop_frame_at = 0;
         orb_at = 0;
@@ -6717,7 +6766,7 @@ static void present_screen(void) {
     /* 有錄影畫格等待擷取時，先讀取已完成的畫面，再提交下一次翻轉。 */
     screenshot_record_frame(now,width,height+LINUX_STATUS_HEIGHT,false);
     /* 翻轉完成前保留輸入與繪圖損傷，兩塊掃描緩衝區此時都不能寫入。 */
-    if (now < desktop_frame_at || linux_surface_busy()) {
+    if (now < pointer_frame_gate(&pointer_frame,desktop_frame_at,desktop_refresh) || linux_surface_busy()) {
         startup_apps_poll();
         return;
     }
@@ -6784,7 +6833,10 @@ static void present_screen(void) {
         refresh_status_bar(bar_parts,&bar_areas,first_edge);
         for (unsigned i=0; i<bar_areas.count; ++i) graphics_add_region(&retained_damage,bar_areas.areas[i]);
     }
-    if (changed || moved) desktop_frame_at = linux_ui_next_frame(now);
+    if (changed || moved) {
+        desktop_frame_at = linux_ui_next_frame(now);
+        pointer_frame.pending=false;
+    }
     if (changed) {
         uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH];
         if (baseline && !drawing && cursor_damage) cursor_edge_changes(last_pointer,pointer,baseline);

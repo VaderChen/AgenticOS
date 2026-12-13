@@ -29,14 +29,14 @@ enum Decision { CANCEL, DISCARD, SAVE, DECISIONS };
 enum NextDocument { STAY, CLOSE_DOCUMENT, NEW_DOCUMENT, OPEN_DOCUMENT };
 enum { FIND_BYTES = 256, FIND_ROW = 42, EDIT_LIMIT = 32, HISTORY_BYTES = 136*1024 };
 enum EditorField { DOCUMENT, FIND_TEXT, REPLACE_TEXT, LOCATION_TEXT };
-struct TextLocation { size_t line, column; };
+struct TextLocation { size_t line, column, last_line; };
 struct FindInput {
   char text[FIND_BYTES];
   size_t cursor, anchor;
 };
 struct EditChange {
   uint64_t before, after;
-  size_t start, removed, added, cursor, anchor;
+  size_t start, removed, added, cursor, anchor, next_cursor, next_anchor;
   char contents[];
 };
 static struct {
@@ -51,6 +51,10 @@ static struct {
   size_t count, applied, bytes;
   uint64_t revision, saved, next;
 } history;
+struct EditorStats {
+  uint64_t revision;
+  size_t anchor, cursor, row, column, lines, chars;
+};
 static struct {
   char *text, *wire;
   char path[PATH_MAX], origin[PATH_MAX], pending[PATH_MAX], name[768];
@@ -58,6 +62,7 @@ static struct {
   char destination[PATH_MAX], loading[PATH_MAX], match_query[PATH_MAX];
   unsigned match_options;
   size_t length, cursor, anchor, top, left, lines, received, sent;
+  struct EditorStats stats;
   int last_width, last_rows;
   pid_t child;
   int stream;
@@ -88,13 +93,17 @@ static bool parse_location(const char *text,struct TextLocation *position) {
   if (strlen(text) > 11) return false;
   size_t line = location_number(&text);
   if (!line) return false;
-  size_t column = 1;
+  size_t column = 1, last_line = 0;
   if (*text == ':') {
     ++text;
     column = location_number(&text);
+  } else if (*text == '-') {
+    ++text;
+    last_line = location_number(&text);
+    if (last_line < line) return false;
   }
   if (!column || *text) return false;
-  *position = (struct TextLocation){line,column};
+  *position = (struct TextLocation){line,column,last_line};
   return true;
 }
 
@@ -124,6 +133,7 @@ static void close_stream(void) {
 static void discard_buffer(void) {
   while (history.count) history_drop(history.count-1);
   history.revision = history.saved = history.next = 0;
+  edit.stats = (struct EditorStats){0};
   explicit_bzero(&search,sizeof search);
   if (edit.text) explicit_bzero(edit.text,edit.length);
   free(edit.text);
@@ -461,17 +471,19 @@ static void move_to(size_t index,bool extend) {
   desktop_invalidate();
 }
 static bool locate(struct TextLocation position) {
-  if (position.line > edit.lines) {
+  if (position.line > edit.lines || position.last_line > edit.lines) {
     search.notice = T_text_location_range;
   } else {
     size_t at = row_start(position.line-1);
-    size_t end = seek_column(at,position.column-1);
-    if (column_at(end)+1 == position.column) {
+    size_t end = position.last_line ? line_end(row_start(position.last_line-1)) :
+                                     seek_column(at,position.column-1);
+    if (position.last_line || column_at(end)+1 == position.column) {
       if (search.locating) keyboard_hide();
       search.locating = search.open = search.replacing = false;
       search.focus = DOCUMENT;
       search.notice = 0;
-      move_to(end,false);
+      if (position.last_line) edit.anchor = at;
+      move_to(end,position.last_line != 0);
       return true;
     }
     search.notice = T_text_location_range;
@@ -480,15 +492,45 @@ static bool locate(struct TextLocation position) {
   return false;
 }
 
-size_t text_editor_position(char *out,size_t capacity) {
+// 游標閃爍或視窗重繪時，重用同一版文件與選取範圍的統計。
+static struct EditorStats editor_stats(void) {
+  if (edit.stats.row && edit.stats.revision == history.revision &&
+      edit.stats.cursor == edit.cursor && edit.stats.anchor == edit.anchor) return edit.stats;
+  struct EditorStats stats = {.revision=history.revision,.cursor=edit.cursor,.anchor=edit.anchor,
+    .row=row_at(edit.cursor)+1,.column=column_at(edit.cursor)+1};
+  size_t start = selection_begin(), end = selection_end();
+  for (size_t i = start; i < end; i = next(i)) {
+    ++stats.chars;
+    if (edit.text[i] == '\n') ++stats.lines;
+  }
+  if (end > start && edit.text[end-1] != '\n') ++stats.lines;
+  edit.stats = stats;
+  return stats;
+}
+
+size_t text_editor_position_reply(char *out,size_t capacity,unsigned protocol) {
   static const char hex[] = "0123456789abcdef";
   bool active = window_get(WIN_TEXT_EDITOR)->open;
   const unsigned char *path = (const unsigned char *)(active ? edit.origin : "");
   size_t bytes = strlen((const char *)path);
-  int prefix = snprintf(out,capacity,"v1\t%d\t%d\t%d\t%d\t%zu\t%zu\t",active,active && edit.dirty,
+  bool loaded = active && edit.text;
+  struct EditorStats stats = loaded ? editor_stats() : (struct EditorStats){0};
+  int version;
+  if (protocol == 3) {
+    size_t start = loaded ? selection_begin() : 0, end = loaded ? selection_end() : 0;
+    version = snprintf(out,capacity,"v3\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu",
+                       loaded ? row_at(edit.anchor)+1 : 0,loaded ? column_at(edit.anchor)+1 : 0,
+                       loaded ? edit.lines : 0,loaded ? edit.length : 0,end-start,stats.chars);
+  } else if (protocol == 2) {
+    version = snprintf(out,capacity,"v2\t%zu\t%zu",loaded ? row_at(edit.anchor)+1 : 0,
+                       loaded ? column_at(edit.anchor)+1 : 0);
+  } else version = snprintf(out,capacity,"v1");
+  if (version < 0 || (size_t)version >= capacity) return 0;
+  out += version;
+  capacity -= (size_t)version;
+  int prefix = snprintf(out,capacity,"\t%d\t%d\t%d\t%d\t%zu\t%zu\t",active,active && edit.dirty,
                         active && edit.operation,active && edit.prompt,
-                        active && edit.text ? row_at(edit.cursor)+1 : 0,
-                        active && edit.text ? column_at(edit.cursor)+1 : 0);
+                        stats.row,stats.column);
   if (prefix < 0 || (size_t)prefix >= capacity || bytes*2+2 > capacity-(size_t)prefix) return 0;
   char *field = out+prefix;
   for (size_t i = 0; i < bytes; ++i) {
@@ -497,9 +539,13 @@ size_t text_editor_position(char *out,size_t capacity) {
   }
   *field++ = '\n';
   *field = 0;
-  return (size_t)(field-out);
+  return (size_t)version+(size_t)(field-out);
 }
-static void history_record(const char *text,size_t length,size_t begin,size_t end) {
+size_t text_editor_position(char *out,size_t capacity) {
+  return text_editor_position_reply(out,capacity,1);
+}
+static void history_record(const char *text,size_t length,size_t begin,size_t end,
+                           size_t cursor,size_t anchor) {
   while (history.count > history.applied) history_drop(history.count-1);
   size_t removed = end-begin, bytes = sizeof(struct EditChange)+removed+length;
   while (history.count == EDIT_LIMIT || history.bytes > HISTORY_BYTES-bytes) history_drop(0);
@@ -511,7 +557,8 @@ static void history_record(const char *text,size_t length,size_t begin,size_t en
     return;
   }
   *change = (struct EditChange){.before=before,.after=history.revision,.start=begin,
-    .removed=removed,.added=length,.cursor=edit.cursor,.anchor=edit.anchor};
+    .removed=removed,.added=length,.cursor=edit.cursor,.anchor=edit.anchor,
+    .next_cursor=cursor,.next_anchor=anchor};
   memcpy(change->contents,edit.text+begin,removed);
   memcpy(change->contents+removed,text,length);
   history.items[history.count++] = change;
@@ -527,7 +574,8 @@ static void apply_edit(const char *text,size_t length,size_t begin,size_t end) {
   edit.status = edit.conflict ? T_text_changed : 0;
   search.notice = 0;
 }
-static bool replace(const char *text,size_t length,size_t begin,size_t end) {
+static bool replace_selected(const char *text,size_t length,size_t begin,size_t end,
+                           size_t cursor,size_t anchor) {
   size_t remain = edit.length-(end-begin);
   if (length > LIMIT-remain) {
     edit.status = T_text_limit;
@@ -535,13 +583,66 @@ static bool replace(const char *text,size_t length,size_t begin,size_t end) {
     return false;
   }
   if (length == end-begin && !memcmp(text,edit.text+begin,length)) {
-    if (length) move_to(begin+length,false);
+    if (length) {
+      edit.anchor = anchor;
+      move_to(cursor,true);
+    }
     return false;
   }
-  history_record(text,length,begin,end);
+  history_record(text,length,begin,end,cursor,anchor);
   apply_edit(text,length,begin,end);
-  move_to(begin+length,false);
+  edit.anchor = anchor;
+  move_to(cursor,true);
   return true;
+}
+static bool replace(const char *text,size_t length,size_t begin,size_t end) {
+  return replace_selected(text,length,begin,end,begin+length,begin+length);
+}
+
+// 以原始位移計算兩端，保留反向選取。游標落在移除的空白中時退到行首。
+static size_t indent_offset(size_t pos,size_t start,size_t drop,size_t add) {
+  if (pos < start || (pos == start && edit.cursor != edit.anchor)) return 0;
+  return add ? add : (pos-start < drop ? pos-start : drop);
+}
+static size_t selected_line_end(void) {
+  size_t hi = selection_end();
+  // 若選取剛好結束在下一行開頭，不更動該行。
+  return line_end(hi > selection_begin() ? hi-1 : hi);
+}
+static void indent_lines(bool outdent) {
+  size_t begin = line_start(selection_begin()), end = selected_line_end();
+  if (begin == end) return;
+  size_t capacity = LIMIT-(edit.length-(end-begin));
+  if (capacity > 2*(end-begin)) capacity = 2*(end-begin);
+  char *buf = malloc(capacity);
+  if (!buf) { edit.status = T_out_of_memory; desktop_invalidate(); return; }
+  size_t used = 0, cursor = edit.cursor, anchor = edit.anchor;
+  for (size_t at = begin; at < end;) {
+    size_t stop = line_end(at), next = stop < end ? stop+1 : stop;
+    size_t drop = 0, add = !outdent && stop > at;
+    if (outdent) {
+      if (edit.text[at] == '\t') drop = 1;
+      else while (drop < 4 && edit.text[at+drop] == ' ') ++drop;
+    }
+    size_t copy = next-at-drop;
+    if (add+copy > capacity-used) {
+      edit.status = T_text_limit;
+      desktop_invalidate();
+      goto cleanup;
+    }
+    if (add) buf[used++] = '\t';
+    memcpy(buf+used,edit.text+at+drop,copy);
+    used += copy;
+    size_t dc = indent_offset(edit.cursor,at,drop,add);
+    size_t da = indent_offset(edit.anchor,at,drop,add);
+    cursor = outdent ? cursor-dc : cursor+dc;
+    anchor = outdent ? anchor-da : anchor+da;
+    at = next;
+  }
+  if (used != end-begin) replace_selected(buf,used,begin,end,cursor,anchor);
+cleanup:
+  explicit_bzero(buf,used);
+  free(buf);
 }
 static void history_apply(bool redo) {
   if (redo ? history.applied == history.count : !history.applied) return;
@@ -550,7 +651,8 @@ static void history_apply(bool redo) {
   if (redo) {
     history.revision = change->after;
     apply_edit(change->contents+change->removed,change->added,start,start+change->removed);
-    move_to(start+change->added,false);
+    edit.anchor = change->next_anchor;
+    move_to(change->next_cursor,true);
   } else {
     history.revision = change->before;
     apply_edit(change->contents,change->removed,start,start+change->added);
@@ -779,7 +881,7 @@ static bool location_field_key(unsigned key,bool shift) {
   if (find_field_key(key,shift)) return true;
   if (key == KEY_BACKSPACE) { text_editor_delete(true); return true; }
   const char value = text_key(key,shift);
-  if ((value >= '0' && value <= '9') || value == ':') field_replace(&search.location,&value,1);
+  if ((value >= '0' && value <= '9') || value == ':' || value == '-') field_replace(&search.location,&value,1);
   return value >= 32;
 }
 
@@ -858,6 +960,48 @@ static void print_document(void) {
   }
 }
 
+// 搬移時只交換相鄰行的內容，保留行間分隔符。複製時只插入新增的部分。
+void text_editor_move_lines(bool downward,bool duplicate) {
+  if (edit.prompt || !text_editor_editing() || find_field() || desktop_commit_input()) return;
+  size_t begin = line_start(selection_begin()), end = selected_line_end();
+  size_t from = begin, to = end, dest = begin, length = end-begin;
+  if (duplicate) {
+    if (length+1 > LIMIT-edit.length) {
+      edit.status = T_text_limit;
+      desktop_invalidate();
+      return;
+    }
+    from = to = downward ? end : begin;
+    if (downward) dest = end+1;
+  } else if (downward) {
+    if (end == edit.length) return;
+    to = line_end(end+1);
+    dest = begin+(to-end);
+  } else {
+    if (!begin) return;
+    from = dest = line_start(begin-1);
+  }
+  size_t size = duplicate ? length+1 : to-from;
+  char *buf = malloc(size);
+  if (!buf) { edit.status = T_out_of_memory; desktop_invalidate(); return; }
+  size_t other = size-length-1;
+  if (downward) {
+    if (other) memcpy(buf,edit.text+end+1,other);
+    buf[other] = '\n';
+    memcpy(buf+other+1,edit.text+begin,length);
+  } else {
+    memcpy(buf,edit.text+begin,length);
+    buf[length] = '\n';
+    if (other) memcpy(buf+length+1,edit.text+from,other);
+  }
+  size_t cursor = dest+(edit.cursor-begin), anchor = dest+(edit.anchor-begin);
+  // 搬到檔尾時，原本選取的換行可能已不存在。
+  size_t limit = edit.length-(to-from)+size;
+  replace_selected(buf,size,from,to,cursor > limit ? limit : cursor,anchor > limit ? limit : anchor);
+  explicit_bzero(buf,size);
+  free(buf);
+}
+
 bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
   if (!down) return true;
   if (edit.prompt) {
@@ -894,6 +1038,8 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
           desktop_invalidate();
         } else { edit.anchor = 0; move_to(edit.length,true); }
       }
+      else if ((key == KEY_LEFTBRACE || key == KEY_RIGHTBRACE) && !find_field() && !desktop_commit_input())
+        indent_lines(key == KEY_LEFTBRACE);
       else if (key == KEY_Z && !find_field() && !desktop_commit_input()) history_apply(shift);
       else if (key == KEY_CUT) text_editor_copy(true);
     }
@@ -933,6 +1079,13 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       if (find_field_key(key,shift)) return true;
     }
   }
+  if (key == KEY_TAB) {
+    if (!desktop_commit_input()) {
+      if (shift || edit.anchor != edit.cursor) indent_lines(shift);
+      else text_editor_insert("\t");
+    }
+    return true;
+  }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
     if (!desktop_commit_input()) text_editor_insert("\n");
     return true;
@@ -955,7 +1108,7 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
     move_to(at,shift);
     return true;
   }
-  return !(key == KEY_BACKSPACE || key == KEY_TAB || text_key(key,shift) >= 32);
+  return !(key == KEY_BACKSPACE || text_key(key,shift) >= 32);
 }
 
 static int document_top(void) {
@@ -1231,6 +1384,39 @@ void text_editor_hover(int x,int y,int w,int h) {
 void text_editor_tick(uint64_t now) {
   if (scroll_bar_tick(&edit.scroll,now) && window_content_visible(WIN_TEXT_EDITOR)) desktop_invalidate();
 }
+struct EditorFooter {
+  struct ControlRect box;
+  unsigned notice;
+  char value[192];
+};
+static struct EditorFooter editor_footer(int w,int h) {
+  struct EditorFooter footer = {0};
+  if (search.notice == T_text_location_range || (search.locating && search.notice) ||
+      (search.open && search.notice && (!edit.status || edit.status == T_text_saved)))
+    footer.notice = search.notice;
+  else if (edit.status || edit.dirty) footer.notice = edit.status ? edit.status : T_text_unsaved;
+  if (!text_editor_editing()) return footer;
+  int left = 16 + (footer.notice ? text_width(tr(footer.notice))+16 : 0);
+  int available = w-16-left;
+  if (available <= 0) return footer;
+  struct EditorStats stats = editor_stats();
+  char caret[80];
+  snprintf(caret,sizeof caret,"%s %zu  %s %zu",tr(T_text_caret_line),stats.row,
+           tr(T_text_caret_column),stats.column);
+  if (stats.chars) {
+    snprintf(footer.value,sizeof footer.value,"%s %zu  %s %zu  ·  %s",
+             tr(T_text_selection_lines),stats.lines,tr(T_text_selection_chars),stats.chars,caret);
+    if (text_width(footer.value) > available)
+      snprintf(footer.value,sizeof footer.value,"%s %zu  ·  %zu:%zu",
+               tr(T_text_selection_chars),stats.chars,stats.row,stats.column);
+  } else snprintf(footer.value,sizeof footer.value,"%s",caret);
+  if (text_width(footer.value) > available)
+    snprintf(footer.value,sizeof footer.value,"%zu:%zu",stats.row,stats.column);
+  int width = text_width(footer.value);
+  if (width <= available) footer.box = (struct ControlRect){w-16-width,h-33,width,30};
+  return footer;
+}
+
 void text_editor_tap(int x,int y,int w,int h,bool extend) {
   if (edit.prompt) {
     for (enum Decision choice = CANCEL; choice < DECISIONS; ++choice) {
@@ -1243,6 +1429,12 @@ void text_editor_tap(int x,int y,int w,int h,bool extend) {
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     if (!action_visible(action) || !control_contains(toolbar_box(action,w),x,y)) continue;
     toolbar_action(action);
+    return;
+  }
+  if (y >= h-33 && control_contains(editor_footer(w,h).box,x,y)) {
+    char composing[192] = "";
+    if (!find_field() && !keyboard_visible()) desktop_input_preview(composing,sizeof composing);
+    if (!*composing) toolbar_action(TOOL_LOCATION);
     return;
   }
   if (text_editor_editing() && search.open && find_tap(x,y,w,extend)) return;
@@ -1276,6 +1468,7 @@ void text_editor_draw(int w,int h) {
   }
   int top = document_top();
   control_card(12,top-4,w-24,h-top-33);
+  char composing[192] = "";
   if (edit.text) {
     int shown = visible_rows(h);
     size_t rows = (size_t)shown;
@@ -1287,7 +1480,8 @@ void text_editor_draw(int w,int h) {
       edit.reveal = true;
     }
     if (edit.reveal) {
-      size_t row = row_at(edit.cursor), col = column_at(edit.cursor);
+      struct EditorStats stats = editor_stats();
+      size_t row = stats.row-1, col = stats.column-1;
       if (row < edit.top) edit.top = row;
       if (row >= edit.top+rows) edit.top = row-rows+1;
       if (col < edit.left) edit.left = col;
@@ -1325,11 +1519,8 @@ void text_editor_draw(int w,int h) {
         at = next(at);
       }
       if (caret >= 0) {
-        char composing[192] = "";
         desktop_input_preview(composing,sizeof composing);
         input_caret(caret,y+3,2,16,ACCENT,composing);
-        if (*composing && !keyboard_visible())
-          label(w/2,h-27,composing,ACCENT,1,w-15);
       }
       if (end == edit.length) break;
       start = end+1;
@@ -1339,11 +1530,15 @@ void text_editor_draw(int w,int h) {
   if (edit.operation) {
     linux_activity(16,h-32,ACCENT);
     label(44,h-27,tr(edit.operation == LOADING ? T_monitor_loading : T_text_saving),DIM,1,w-15);
-  } else if (search.notice == T_text_location_range || (search.locating && search.notice) ||
-             (search.open && search.notice && (!edit.status || edit.status == T_text_saved))) {
-    label(16,h-27,tr(search.notice),DIM,1,w-15);
-  } else if (edit.status || edit.dirty) {
-    label(16,h-27,tr(edit.status ? edit.status : T_text_unsaved),DIM,1,w-15);
+  } else {
+    struct EditorFooter footer = editor_footer(w,h);
+    bool preview = *composing && !keyboard_visible();
+    if (footer.notice) label(16,h-27,tr(footer.notice),DIM,1,preview ? w/2-8 : w-15);
+    if (preview) label(w/2,h-27,composing,ACCENT,1,w-15);
+    else if (footer.box.w) {
+      control_hint(footer.box,T_text_caret_jump);
+      label(footer.box.x,h-27,footer.value,ACCENT,1,w-15);
+    }
   }
   if (edit.prompt) {
     control_hint_block((struct ControlRect){0,0,w,h});

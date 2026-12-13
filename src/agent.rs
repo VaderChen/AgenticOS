@@ -28,6 +28,8 @@ use std::{
 use uuid::Uuid;
 #[path = "cli.rs"]
 mod cli;
+#[path = "local_tools.rs"]
+pub mod local_tools;
 #[path = "tool_retrieval.rs"]
 mod retrieval;
 pub use retrieval::find_tools_cli;
@@ -256,12 +258,17 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "search_tool_result",
-            "Find a case-sensitive literal fragment in a tool's original JSON output. Pass the same call ID or result_ref used with read_tool_result, a query of 1–256 UTF-8 bytes, and offset 0 to start. Matches include their byte positions and a short excerpt. Use next_offset for more matches or pass an excerpt_offset to read_tool_result for surrounding evidence. Searches are limited to this conversation and exclude credential vault results.",
+            "Find a case-sensitive literal fragment in a tool's original JSON output. Pass the same call ID or result_ref used with read_tool_result, a query of 1–256 UTF-8 bytes, and offset 0 to start or end to search backward from the last match. Pass next_offset unchanged, including a before: prefix. Matches include their byte positions and a short excerpt. Use next_offset for more matches or pass an excerpt_offset to read_tool_result for surrounding evidence. Searches are limited to this conversation and exclude credential vault results.",
             &["call_id", "query", "offset"],
         ),
         field,
         field_search,
         compare,
+        make(
+            "transform_tool_result",
+            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。table_query 用 from、to、query 物件（header、filter、sort、columns，欄號從 1 開始）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose 或 unique。codec 以 from 和 to 指定 utf8、hex、base64、base64url、url、form（單一表單欄位）或 json-string（含雙引號的 JSON 字串）。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
+            &["call_id", "steps"],
+        ),
         make(
             "list_tool_results",
             "List tool results in this conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Use turn:0 for this question across the current and any resumed attempts, current:0 for only this answer, interrupted:0 for the preceding unanswered requests, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or 0 for all saved results. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state. Use next_cursor unchanged to continue below the last result, or restart from the first page to see newer results. Use result_ref with read_tool_result. requested_target identifies a file or app specified when the tool was called. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
@@ -567,7 +574,7 @@ impl Call {
                 self.name.as_str(),
                 "read_conversation" | "list_tool_results" | "read_tool_result" | "read_tool_result_field"
                     | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field"
-                    | "compare_tool_results" | "plan_evidence"
+                    | "compare_tool_results" | "transform_tool_result" | "plan_evidence"
             )
     }
 
@@ -2013,7 +2020,7 @@ impl<'a> Agent<'a> {
 
     fn result_matches(&self, call_id: &str, query: &str, offset: &str) -> Result<Value> {
         let result = &self.result_observation(call_id)?.result;
-        let page = tool_result::search(result, query, offset.parse::<usize>()?)?;
+        let page = tool_result::search(result, query, offset.parse()?)?;
         let mut response = serde_json::to_value(page)?;
         response["call_id"] = json!(call_id);
         Ok(response)
@@ -2097,6 +2104,7 @@ impl<'a> Agent<'a> {
             ("desktop", "search_tool_result"),
             ("desktop", "read_tool_result_field"),
             ("desktop", "compare_tool_results"),
+            ("desktop", "transform_tool_result"),
         ]);
     }
 
@@ -2698,11 +2706,29 @@ impl<'a> Agent<'a> {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    fn present_desktop_file(
+    fn dispatch_desktop_request(
         &mut self, call: &Call, signature: String, invoke: impl FnOnce() -> Result<Value>,
     ) -> Result<(Value, bool)> {
         use tool_outcome::ToolOutcome;
-        let hint = if call.name == "host_file_open_at" {
+        let placing = call.name == "terminal_place_tab";
+        let visual = call.name == "media_set_visual";
+        let speed = call.name == "media_set_speed";
+        let playback = call.name == "media_set_playback";
+        let fullscreen = call.name == "media_set_fullscreen";
+        let modes = call.name == "media_set_modes";
+        let hint = if modes {
+            "請用 desktop_media_shuffle 與 desktop_media_repeat 核對播放清單模式，未確認前勿重送。"
+        } else if fullscreen {
+            "請用 desktop_media_fullscreen 核對目前全螢幕狀態，未確認前勿重送。"
+        } else if playback {
+            "請用 desktop_media_status 核對播放狀態，未確認前勿重送。"
+        } else if speed {
+            "請用 desktop_media_speed 核對目前倍速，未確認前勿重送。"
+        } else if visual {
+            "請先用 desktop_media_visual 核對視覺模式及色彩循環，再回報結果。"
+        } else if placing {
+            "Use terminal_tabs to verify the tab ID at the requested one-based position before reporting success."
+        } else if call.name == "host_file_open_at" {
             "Use desktop_text_position to verify the file and caret. Loading or an unsaved-document prompt may still be pending."
         } else {
             "Use desktop_windows or file_manager_tabs to inspect current state before reporting success. An open window alone may not prove that this item loaded."
@@ -2721,7 +2747,7 @@ impl<'a> Agent<'a> {
                 tool_outcome::safe_saved_ref(record)
             };
             return Ok(self.reused_mutation(call, signature, json!({
-                "error":"previous_desktop_file_request_unconfirmed", "execution_state":"not_dispatched",
+                "error":if modes { "previous_media_modes_request_unconfirmed" } else if fullscreen { "previous_media_fullscreen_request_unconfirmed" } else if playback { "previous_media_playback_request_unconfirmed" } else if speed { "previous_media_speed_request_unconfirmed" } else if visual { "previous_media_visual_request_unconfirmed" } else if placing { "previous_terminal_tab_request_unconfirmed" } else { "previous_desktop_file_request_unconfirmed" }, "execution_state":"not_dispatched",
                 "dispatched":false, "previous_result_ref":reference, "hint":hint,
             })));
         }
@@ -2729,7 +2755,37 @@ impl<'a> Agent<'a> {
             "error":"desktop_file_request_unconfirmed", "execution_state":"outcome_unknown",
             "action":call.arguments.get("action"), "path":call.arguments.get("path"), "hint":hint,
         });
-        if let Some(location) = call.arguments.get("location") {
+        if fullscreen {
+            pending = json!({
+                "error":"media_fullscreen_request_unconfirmed", "execution_state":"outcome_unknown",
+                "fullscreen":call.arguments.get("fullscreen"), "hint":hint,
+            });
+        } else if playback {
+            pending = json!({
+                "error":"media_playback_request_unconfirmed", "execution_state":"outcome_unknown",
+                "action":call.arguments.get("action"), "hint":hint,
+            });
+        } else if speed {
+            pending = json!({
+                "error":"media_speed_request_unconfirmed", "execution_state":"outcome_unknown",
+                "speed":call.arguments.get("speed"), "hint":hint,
+            });
+        } else if modes {
+            pending = json!({
+                "error":"media_modes_request_unconfirmed", "execution_state":"outcome_unknown",
+                "shuffle":call.arguments.get("shuffle"), "repeat":call.arguments.get("repeat"), "hint":hint,
+            });
+        } else if visual {
+            pending = json!({
+                "error":"media_visual_request_unconfirmed", "execution_state":"outcome_unknown",
+                "visual":call.arguments.get("visual"), "colors":call.arguments.get("colors"), "hint":hint,
+            });
+        } else if placing {
+            pending = json!({
+                "error":"terminal_tab_request_unconfirmed", "execution_state":"outcome_unknown",
+                "tab_id":call.arguments.get("tab_id"), "position":call.arguments.get("position"), "hint":hint,
+            });
+        } else if let Some(location) = call.arguments.get("location") {
             pending["action"] = json!("text-editor");
             pending["location"] = json!(location);
         }
@@ -2999,9 +3055,11 @@ impl<'a> Agent<'a> {
             let definition = registered.filter(|tool| cli::available(tool));
             let tool = definition.filter(|tool| tool.accepts(args)).map(Tool::id);
             let desktop_change = tool.and_then(DesktopChange::for_tool);
-            if desktop_change.is_none()
-                && !matches!(tool, Some(("cli", name)) if !matches!(name, "host_file_present" | "host_file_open_at"))
-            {
+            let desktop_request = matches!(tool, Some(("cli",
+                "host_file_present" | "host_file_open_at" | "terminal_place_tab" |
+                "media_set_modes" | "media_set_visual" | "media_set_speed" | "media_set_playback" | "media_set_fullscreen"
+            )));
+            if desktop_change.is_none() && (desktop_request || !matches!(tool, Some(("cli", _)))) {
                 self.leave_tool_queue(call)?;
             }
             if tool == Some(("desktop", "ask_user")) {
@@ -3018,10 +3076,10 @@ impl<'a> Agent<'a> {
                 return Ok(self.reveal_result_pager(output));
             }
             #[cfg(target_os = "linux")]
-            if matches!(tool, Some(("cli", "host_file_present" | "host_file_open_at"))) {
+            if desktop_request {
                 let stop = self.stop.cloned();
                 let until = self.temporary;
-                let output = self.present_desktop_file(call, signature, || {
+                let output = self.dispatch_desktop_request(call, signature, || {
                     cli::run_with_stop(&call.name, args, until, stop.as_deref())
                 })?;
                 return Ok(self.reveal_result_pager(output));
@@ -3088,6 +3146,12 @@ impl<'a> Agent<'a> {
                     let reference = &args["call_id"];
                     Some(self.result_observation(reference).and_then(|record| {
                         tool_result::field(record, reference, args["source"].parse()?, &args["pointer"])
+                    }))
+                }
+                Some(("desktop", "transform_tool_result")) => {
+                    let reference = &args["call_id"];
+                    Some(self.result_observation(reference).and_then(|record| {
+                        crate::transform::observation(record, reference, &args["steps"])
                     }))
                 }
                 Some(("desktop", "compare_tool_results")) => Some((|| {
@@ -3481,7 +3545,7 @@ impl<'a> Agent<'a> {
             }
             if (previews || retried_context) && !final_only && self.revealed.contains(&("desktop", "read_tool_result")) {
                 directive.get_or_insert_with(String::new).push_str(
-                    " A tool output marked truncated is a preview. Use read_tool_result_field for a known JSON field, search_tool_result for a text fragment, or read_tool_result to continue reading.",
+                    " A tool output marked truncated is a preview. Use read_tool_result_field for a known JSON field, search_tool_result for a text fragment, or read_tool_result to continue reading. For repeated JSON records, use transform_tool_result with project to extract just the needed fields. For line context in successful command output, use transform_tool_result with select /stdout followed by lines with contains, before, after and numbered.",
                 );
             } else if previews && final_only {
                 directive.get_or_insert_with(String::new).push_str(
@@ -3853,6 +3917,111 @@ mod tests {
     }
 
     #[test]
+    fn media_visual_unknown_delivery_is_not_repeated() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let request = store.begin_reply(thread, Message {
+            role: "user".into(), content: "改成波形".into(),
+        })?;
+        let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&request.run);
+        let mut call = Call {
+            namespace: "cli".into(), name: "media_set_visual".into(), call_id: "initial".into(),
+            arguments: BTreeMap::from([("visual".into(),"waveform".into()),("colors".into(),"keep".into())]),
+        };
+        agent.dispatch_desktop_request(&call,call.signature()?, || Err(fault("interrupted")))?;
+        call.call_id = "retry".into();
+        let (result, _) = agent.dispatch_desktop_request(&call,call.signature()?, || panic!("重複設定視覺模式"))?;
+        let result: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
+        assert_eq!(result["previous_result_ref"],"initial");
+        assert_eq!(result["error"],"previous_media_visual_request_unconfirmed");
+        assert!(result["hint"].as_str().unwrap().contains("desktop_media_visual"));
+        call.name = "media_set_speed".into();
+        call.call_id = "speed".into();
+        call.arguments = BTreeMap::from([("speed".into(),"1.25".into())]);
+        agent.dispatch_desktop_request(&call,call.signature()?, || Err(fault("interrupted")))?;
+        call.call_id = "speed-retry".into();
+        let (out, _) = agent.dispatch_desktop_request(&call,call.signature()?, || panic!("重複變速"))?;
+        let result: Value = serde_json::from_str(out["output"].as_str().unwrap())?;
+        assert_eq!(result["previous_result_ref"],"speed");
+        assert_eq!(result["error"],"previous_media_speed_request_unconfirmed");
+        assert!(result["hint"].as_str().unwrap().contains("desktop_media_speed"));
+        call.name = "media_set_playback".into();
+        call.call_id = "pause".into();
+        call.arguments = BTreeMap::from([("action".into(),"pause".into())]);
+        agent.dispatch_desktop_request(&call,call.signature()?, || Err(fault("interrupted")))?;
+        call.call_id = "pause-retry".into();
+        let (out, _) = agent.dispatch_desktop_request(&call,call.signature()?, || panic!("重複暫停"))?;
+        let result: Value = serde_json::from_str(out["output"].as_str().unwrap())?;
+        assert_eq!(result["previous_result_ref"],"pause");
+        assert_eq!(result["error"],"previous_media_playback_request_unconfirmed");
+        assert!(result["hint"].as_str().unwrap().contains("desktop_media_status"));
+        call.name = "media_set_fullscreen".into();
+        call.call_id = "fullscreen".into();
+        call.arguments = BTreeMap::from([("fullscreen".into(),"on".into())]);
+        agent.dispatch_desktop_request(&call,call.signature()?, || Err(fault("interrupted")))?;
+        call.call_id = "fullscreen-retry".into();
+        let (out, _) = agent.dispatch_desktop_request(&call,call.signature()?, || panic!("重複切換全螢幕"))?;
+        let result: Value = serde_json::from_str(out["output"].as_str().unwrap())?;
+        assert_eq!(result["previous_result_ref"],"fullscreen");
+        assert_eq!(result["error"],"previous_media_fullscreen_request_unconfirmed");
+        assert!(result["hint"].as_str().unwrap().contains("desktop_media_fullscreen"));
+        call.name = "media_set_modes".into();
+        call.call_id = "modes".into();
+        call.arguments = BTreeMap::from([("shuffle".into(),"on".into()),("repeat".into(),"keep".into())]);
+        agent.dispatch_desktop_request(&call,call.signature()?, || Err(fault("interrupted")))?;
+        call.call_id = "modes-retry".into();
+        let (out, _) = agent.dispatch_desktop_request(&call,call.signature()?, || panic!("重複設定清單模式"))?;
+        let result: Value = serde_json::from_str(out["output"].as_str().unwrap())?;
+        assert_eq!(result["previous_result_ref"],"modes");
+        assert_eq!(result["error"],"previous_media_modes_request_unconfirmed");
+        assert!(result["hint"].as_str().unwrap().contains("desktop_media_repeat"));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_place_tab_checks_unknown_delivery_before_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let request = store.begin_reply(thread, Message {
+            role: "user".into(), content: "把終端機分頁 7 移到第 2 位".into(),
+        })?;
+        let call = |id: &str, position: &str| Call {
+            namespace: "cli".into(), name: "terminal_place_tab".into(), call_id: id.into(),
+            arguments: BTreeMap::from([("tab_id".into(), "7".into()), ("position".into(), position.into())]),
+        };
+        let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&request.run);
+        let first = call("initial","2");
+        agent.dispatch_desktop_request(&first,first.signature()?, || Err(fault("interrupted")))?;
+        let retry = call("retry","2");
+        let (skipped, _) = agent.dispatch_desktop_request(&retry,retry.signature()?, || panic!("重複移動分頁"))?;
+        let skipped: Value = serde_json::from_str(skipped["output"].as_str().unwrap())?;
+        assert_eq!(skipped["previous_result_ref"], "initial");
+        assert_eq!(skipped["error"], "previous_terminal_tab_request_unconfirmed");
+        assert!(skipped["hint"].as_str().unwrap().contains("terminal_tabs"));
+        let refused = call("refused","3");
+        agent.dispatch_desktop_request(&refused,refused.signature()?, || Ok(
+            crate::terminal_tabs::PlacementReceipt::checked_result(
+                br#"{"tab_id":7,"position":3,"outcome":"position_out_of_range"}"#,"7","3",
+            )
+        ))?;
+        let corrected = call("after_new_tab","3");
+        let (result, _) = agent.dispatch_desktop_request(&corrected,corrected.signature()?, || {
+            Ok(json!({"desktop_acknowledged":true}))
+        })?;
+        let result: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
+        assert_eq!(result["desktop_acknowledged"],true);
+        let other = call("different","1");
+        agent.dispatch_desktop_request(&other,other.signature()?, || Ok(json!({"desktop_acknowledged":true})))?;
+        Ok(())
+    }
+
+    #[test]
     fn equivalent_editor_positions_share_unconfirmed_request_history() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (socket, _peer) = UnixStream::pair()?;
@@ -3868,14 +4037,14 @@ mod tests {
         };
         let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&request.run);
         let before = call("initial","12");
-        agent.present_desktop_file(&before,before.signature()?, || Err(fault("interrupted")))?;
+        agent.dispatch_desktop_request(&before,before.signature()?, || Err(fault("interrupted")))?;
         let retry = call("retry","12:01");
-        let (skipped, _) = agent.present_desktop_file(&retry,retry.signature()?, || panic!("重複要求定位"))?;
+        let (skipped, _) = agent.dispatch_desktop_request(&retry,retry.signature()?, || panic!("重複要求定位"))?;
         let skipped: Value = serde_json::from_str(skipped["output"].as_str().unwrap())?;
         assert_eq!(skipped["previous_result_ref"],"initial");
         assert!(skipped["hint"].as_str().unwrap().contains("desktop_text_position"));
         let different = call("different","12:2");
-        let (accepted, _) = agent.present_desktop_file(&different,different.signature()?, || Ok(json!({"desktop_acknowledged":true})))?;
+        let (accepted, _) = agent.dispatch_desktop_request(&different,different.signature()?, || Ok(json!({"desktop_acknowledged":true})))?;
         let accepted: Value = serde_json::from_str(accepted["output"].as_str().unwrap())?;
         assert_eq!(accepted["desktop_acknowledged"],true);
         Ok(())
@@ -3900,7 +4069,7 @@ mod tests {
         {
             let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&request.run);
             let attempt = call("opened","/sample.md");
-            let output = agent.present_desktop_file(&attempt, attempt.signature()?, || {
+            let output = agent.dispatch_desktop_request(&attempt, attempt.signature()?, || {
                 let (desktop, _) = crate::store::load_desktop(dir.path())?;
                 let record = desktop.observations.last().unwrap();
                 assert_eq!(record.call,"opened");
@@ -3909,7 +4078,7 @@ mod tests {
             })?;
             assert_eq!(result(output)["execution_state"],"outcome_unknown");
             let retry = call("repeat","/sample.md");
-            let skipped = agent.present_desktop_file(&retry,retry.signature()?, || panic!("重複派送"))?;
+            let skipped = agent.dispatch_desktop_request(&retry,retry.signature()?, || panic!("重複派送"))?;
             assert_eq!(result(skipped)["previous_result_ref"],"opened");
             assert_eq!(agent.store.desktop.observations.len(),1);
         }
@@ -3921,13 +4090,13 @@ mod tests {
             let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[])
                 .with_run(&resumed.run).resume_saved_question();
             let retry = call("after-restart","/sample.md");
-            let skipped = result(agent.present_desktop_file(&retry,retry.signature()?, || panic!("重啟後重複派送"))?);
+            let skipped = result(agent.dispatch_desktop_request(&retry,retry.signature()?, || panic!("重啟後重複派送"))?);
             assert_eq!(skipped["execution_state"],"not_dispatched");
             assert_eq!(skipped["previous_result_ref"],format!("history:{}:opened",request.run));
             let missing = call("missing","/another.md");
-            agent.present_desktop_file(&missing,missing.signature()?, || Ok(undispatched("reply_stopped")))?;
+            agent.dispatch_desktop_request(&missing,missing.signature()?, || Ok(undispatched("reply_stopped")))?;
             let fixed = call("fixed","/another.md");
-            let confirmed = result(agent.present_desktop_file(&fixed,fixed.signature()?, || Ok(json!({"desktop_acknowledged":true})))?);
+            let confirmed = result(agent.dispatch_desktop_request(&fixed,fixed.signature()?, || Ok(json!({"desktop_acknowledged":true})))?);
             assert_eq!(confirmed["desktop_acknowledged"],true);
             assert_eq!(agent.store.desktop.observations.len(),3);
             assert!(ToolOutcome::of(&agent.store.desktop.observations[1]) == ToolOutcome::NotDispatched);
@@ -3938,7 +4107,7 @@ mod tests {
         let latest = store.begin_reply(thread,Message {role:"user".into(),content:"請再開啟一次".into()})?;
         let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&latest.run);
         let again = call("new-request","/sample.md");
-        let opened = agent.present_desktop_file(&again,again.signature()?, || Ok(json!({"desktop_acknowledged":true})))?;
+        let opened = agent.dispatch_desktop_request(&again,again.signature()?, || Ok(json!({"desktop_acknowledged":true})))?;
         assert_eq!(result(opened)["desktop_acknowledged"],true);
         drop(agent);
 
@@ -3946,10 +4115,10 @@ mod tests {
         let mut temporary = Agent::new(&mut store,&mut wire,&Value::Null,&[])
             .with_run(&request.run).temporary(Instant::now()+Duration::from_secs(5));
         let private = call("private","/sample.md");
-        let unknown = temporary.present_desktop_file(&private,private.signature()?, || Err(fault("interrupted")))?;
+        let unknown = temporary.dispatch_desktop_request(&private,private.signature()?, || Err(fault("interrupted")))?;
         assert_eq!(result(unknown)["execution_state"],"outcome_unknown");
         let private_retry = call("private-retry","/sample.md");
-        let skipped = temporary.present_desktop_file(&private_retry,private_retry.signature()?, || panic!("臨時回答重複派送"))?;
+        let skipped = temporary.dispatch_desktop_request(&private_retry,private_retry.signature()?, || panic!("臨時回答重複派送"))?;
         assert_eq!(result(skipped)["previous_result_ref"],"private");
         let (saved, _) = crate::store::load_desktop(dir.path())?;
         assert_eq!(saved.observations.len(),saved_count);
@@ -7083,6 +7252,8 @@ mod tests {
             assert!(page["matches"][0]["excerpt"].as_str().unwrap().contains("後續內容"));
             assert!(page["next_offset"].is_null());
             assert!(output.to_string().len() < 512);
+            let tail = agent.result_matches("large", "臺", "end")?;
+            assert_eq!(tail["matches"][0]["offset"], original.rfind('臺').unwrap());
             let stopped = Call { call_id: "unsearched".into(), ..search };
             agent.record_not_dispatched(&[stopped], "batch_interrupted")?;
             assert!(agent.prior_observation("unsearched").unwrap().not_dispatched);
@@ -7217,6 +7388,76 @@ mod tests {
         assert!(report["next_cursor"].is_null());
         agent.flush_observations()?;
         assert_eq!(agent.store.desktop.observations.len(), count + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn transform_tool_result_uses_full_output_in_current_conversation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let thread = store.desktop.current.clone();
+        let payload = format!(r#"{{ "data": "{}", "payload": "6ZaL6aCtCuS4reaWhw==", "rows":[{{"id":9007199254740993,"other":"discard"}}] }}"#, "x".repeat(48000));
+        store.append_observations(["valid", "other", "private", "failed"].map(|call| Observation {
+            thread: if call == "other" { "unrelated".into() } else { thread.clone() },
+            run: "snapshots".into(),
+            call: call.into(),
+            name: if call == "private" { "vault_read" } else { "sample" }.into(),
+            arguments: "cli {}".into(),
+            result: json!({"stdout":payload, "exit_code":if call=="failed" {1} else {0}}).to_string(),
+            duration_ms: None, recorded_at_ms: None, guest_outcome: None, not_dispatched: false,
+        }))?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let tool = "transform_tool_result";
+        assert_eq!(agent.reveal("串接工具結果", 1)[0].name(), tool);
+        let steps = json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"json","mode":"compact"},
+            {"op":"select","pointer":"/payload"},
+            {"op":"codec","from":"base64","to":"utf8"},
+            {"op":"lines","start":2,"end":2}
+        ]).to_string();
+        let mut hardware = crate::hardware::Pages::default();
+        for call in ["valid", "other", "private", "failed"] {
+            let result = agent.execute(&Call {
+                namespace: "desktop".into(), name: tool.into(), call_id: format!("convert-{call}"),
+                arguments: BTreeMap::from([
+                    ("call_id".into(), format!("history:snapshots:{call}")),
+                    ("steps".into(), steps.clone()),
+                ]),
+            }, &mut hardware)?;
+            let value: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
+            if call == "valid" {
+                assert_eq!(value["text"], "中文");
+                assert_eq!(value["bytes"], 6);
+            } else {
+                assert!(value.get("error").is_some() && value.get("text").is_none(), "{call}");
+            }
+        }
+        let next = agent.execute(&Call {
+            namespace:"desktop".into(), name:tool.into(), call_id:"reverse".into(),
+            arguments:BTreeMap::from([
+                ("call_id".into(),"convert-valid".into()),
+                ("steps".into(),json!([{"op":"select","pointer":"/text"},{"op":"codec","from":"utf8","to":"base64"}]).to_string()),
+            ]),
+        }, &mut hardware)?;
+        let output:Value=serde_json::from_str(next["output"].as_str().unwrap())?;
+        assert_eq!(output["text"],"5Lit5paH");
+        let projected = agent.execute(&Call {
+            namespace:"desktop".into(), name:tool.into(), call_id:"projection".into(),
+            arguments:BTreeMap::from([
+                ("call_id".into(),"history:snapshots:valid".into()),
+                ("steps".into(),json!([
+                    {"op":"select","pointer":"/stdout"},
+                    {"op":"project","rows_pointer":"/rows","fields":[{"name":"key","pointer":"/id"}]}
+                ]).to_string()),
+            ]),
+        }, &mut hardware)?;
+        let output:Value=serde_json::from_str(projected["output"].as_str().unwrap())?;
+        assert_eq!(output["text"],r#"[{"key":9007199254740993}]"#);
+        agent.flush_observations()?;
+        assert_eq!(agent.store.desktop.observations.len(),4);
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use std::{fmt, str::FromStr};
 pub struct EditorLocation {
     pub line: usize,
     pub column: usize,
+    pub last_line: Option<usize>,
 }
 
 impl FromStr for EditorLocation {
@@ -16,7 +17,7 @@ impl FromStr for EditorLocation {
         let number = |part: &str| -> Result<usize> {
             ensure!(
                 !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()),
-                "請輸入行號或行號:欄號"
+                "請輸入行號、行號:欄號或起始行-結束行"
             );
             let value = part.parse()?;
             ensure!(
@@ -26,8 +27,19 @@ impl FromStr for EditorLocation {
             Ok(value)
         };
         ensure!(value.len() <= 11, "行欄格式過長");
+        if let Some((first, last)) = value.split_once('-') {
+            let line = number(first)?;
+            let end = number(last)?;
+            ensure!(end >= line, "結束行不可小於起始行");
+            return Ok(Self {
+                line,
+                column: 1,
+                last_line: Some(end),
+            });
+        }
         Ok(Self {
             line: number(line)?,
+            last_line: None,
             column: number(column)?,
         })
     }
@@ -35,6 +47,40 @@ impl FromStr for EditorLocation {
 
 impl fmt::Display for EditorLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.line, self.column)
+        match self.last_line {
+            Some(end) => write!(f, "{}-{}", self.line, end),
+            None => write!(f, "{}:{}", self.line, self.column),
+        }
+    }
+}
+
+#[test]
+fn editor_location_supports_inclusive_lines() {
+    for (input, expected) in [
+        ("12", "12:1"),
+        ("12:9", "12:9"),
+        ("008-10", "8-10"),
+        ("9-9", "9-9"),
+        ("1-65537", "1-65537"),
+    ] {
+        assert_eq!(
+            input.parse::<EditorLocation>().unwrap().to_string(),
+            expected
+        );
+    }
+    for bad in [
+        "0-1",
+        "2-1",
+        "2-0",
+        "-2",
+        "1-",
+        "1:2-3",
+        "1-2:3",
+        "1-2-3",
+        "1-65538",
+        "1 -2",
+        "0000000000-2",
+    ] {
+        assert!(bad.parse::<EditorLocation>().is_err(), "{bad}");
     }
 }

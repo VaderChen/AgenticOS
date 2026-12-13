@@ -202,6 +202,30 @@ fn evaluate(expression: &str, format: Format) -> std::result::Result<IntegerResu
     })
 }
 
+// Agent 的參數皆為字串。沿用同一個整數解析器，避免先轉成浮點數。
+pub(crate) fn evaluate_word(
+    expression: &str,
+    bits: &str,
+    base: &str,
+    signed: &str,
+) -> Result<impl Serialize> {
+    let bits: u32 = bits
+        .parse()
+        .map_err(|_| anyhow!("位寬必須是 8、16、32 或 64"))?;
+    let base: u32 = base
+        .parse()
+        .map_err(|_| anyhow!("進位必須是 2、8、10 或 16"))?;
+    let signed = signed
+        .parse()
+        .map_err(|_| anyhow!("signed 必須是 true 或 false"))?;
+    ensure!(
+        matches!(bits, 8 | 16 | 32 | 64),
+        "位寬必須是 8、16、32 或 64"
+    );
+    ensure!(matches!(base, 2 | 8 | 10 | 16), "進位必須是 2、8、10 或 16");
+    Ok(evaluate(expression, Format { bits, base, signed })?)
+}
+
 pub(super) fn cli(args: &[String]) -> Result<()> {
     let mut format = Format {
         bits: 64,

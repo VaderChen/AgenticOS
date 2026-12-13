@@ -13,6 +13,7 @@
 static uint64_t clock_ms;
 static char command[32];
 static int command_exit;
+static int gate[2] = {-1,-1};
 static bool closed, blank_ok, vault_closed;
 static unsigned redraws, blank_calls, stopped_shares, stopped_yourdesk_shares;
 static char *administrator;
@@ -48,7 +49,14 @@ int smoke_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
     snprintf(command,sizeof command,"%s",path);
     *pid = fork();
     assert(*pid >= 0);
-    if (!*pid) _exit(command_exit);
+    if (!*pid) {
+        if (gate[0]>=0) {
+            char byte;
+            close(gate[1]);
+            assert(read(gate[0],&byte,1)==0);
+        }
+        _exit(command_exit);
+    }
     return 0;
 }
 static void wait_command(void) {
@@ -120,13 +128,39 @@ int main(int argc,char **argv) {
     power_panel_tap(20,ROW_Y+ROW_H,340);
     assert(!closed && power_request==SHUT_DOWN);
     power_frame_presented();
+    assert(power_idle_wait(30000) == 0);
     assert(power_waiting() && !power_needs_frame() && !*command);
     power_poll();
     wait_command();
     assert(!strcmp(command,"/sbin/poweroff") && !closed && !failed && power_waiting());
     power_restart();
     assert(power_waiting() && power_request==SHUT_DOWN && !power_child);
-    power_state=POWER_IDLE; /* 模擬 init 已完成關機，重新開始下一個測試。 */
+    assert(power_idle_wait(60000)==30000);
+    clock_ms += 29999;
+    power_poll();
+    assert(power_waiting() && power_idle_wait(60000)==1);
+    ++clock_ms;
+    power_poll();
+    assert(!power_waiting() && failed && hint==T_power_timeout && selection==-1);
+    power_panel_key(KEY_ESCAPE,true);
+    assert(closed);
+    assert(!pipe(gate));
+    power_restart();
+    power_frame_presented();
+    power_poll();
+    assert(power_child>0);
+    clock_ms += 30000;
+    power_poll();
+    assert(!power_waiting() && failed && hint==T_power_timeout);
+    pid_t pending = power_child;
+    assert(pending>0);
+    power_panel_tap(20,ROW_Y,340);
+    assert(power_child==pending && !power_waiting() && power_request==RESTART);
+    close(gate[0]);
+    close(gate[1]);
+    gate[0]=gate[1]=-1;
+    wait_command();
+    assert(failed && !power_waiting());
     command_exit=1;
     power_panel_open();
     power_panel_tap(20,ROW_Y+ROW_H,340);
@@ -137,10 +171,18 @@ int main(int argc,char **argv) {
     assert(!strcmp(command,"/sbin/reboot") && failed && !power_waiting());
     power_restart();
     assert(!closed && !failed && power_waiting() && power_request==RESTART);
-    power_frame_presented();
+    assert(power_idle_wait(30000) == 1500 && power_idle_wait(25) == 25);
+    clock_ms += 1499;
+    assert(power_idle_wait(30000) == 1);
     power_poll();
+    assert(power_needs_frame() && !power_child);
+    ++clock_ms;
+    assert(power_idle_wait(30000) == 0);
+    power_poll();
+    assert(!power_needs_frame() && !strcmp(command,"/sbin/reboot"));
     wait_command();
     assert(failed && !power_waiting());
+    assert(power_idle_wait(30000) == 30000);
     power_panel_tap(20,ROW_Y+3*ROW_H,340);
     assert(failed);
     blank_ok=true;
@@ -213,3 +255,7 @@ int main(int argc,char **argv) {
     assert(!chdir("/") && !rmdir(dir));
     puts("電源、密碼解鎖、管理員授權、閒置熄屏及鎖定失敗保護通過");
 }
+
+void desktop_open_awake_clear(void) {}
+uint64_t linux_retention_ms(void) { return clock_ms; }
+bool linux_screen_awake(void) { return true; }

@@ -26,10 +26,11 @@ static bool strata_available, strata_preference;
 int mock_access(const char *path, int mode) {
   (void)mode;
   if (!strata_available) return -1;
-  if (!strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
+  if (!strcmp(path, "/usr/local/sbin/agenticos-strata-community") || !strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
   return strata_preference && !strcmp(path, "/etc/agenticos-local-ai/engines/inkling-2-mini") ? 0 : -1;
 }
 FILE *mock_fopen(const char *path, const char *mode) {
+  if (!strcmp(path,"/usr/local/libexec/local-ai-strata-models.txt")) return NULL;
   assert(!strcmp(mode, "r") && !strcmp(path, "/var/lib/agenticos-local-ai/model-id"));
   FILE *file = tmpfile();
   assert(file && fputs("inkling-2-mini\n", file) >= 0);
@@ -118,11 +119,11 @@ int main(void) {
   const int w = 556, h = 360;
   for (locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     rules = 0;
-    group_title(OPENAI, w, T_provider_online);
+    group_title(OPENAI, w, h, T_provider_online);
     assert(rules == 1 && rule_end == w - 22);
-    int gap = choice_y(OPENAI) - title_y;
-    group_title(LOCAL_LLM, w, T_provider_local);
-    assert(rules == 2 && rule_end == w - 22 && choice_y(LOCAL_LLM) - title_y == gap);
+    int gap = choice_y(OPENAI,h) - title_y;
+    group_title(LOCAL_LLM, w, h, T_provider_local);
+    assert(rules == 2 && rule_end == w - 22 && choice_y(LOCAL_LLM,h) - title_y == gap);
     assert(!strcmp(kind_label(LOCAL_LLM), tr(T_provider_local_llm)));
     assert(*kind_label(LOCAL_LLM));
   }
@@ -132,16 +133,16 @@ int main(void) {
     live = install;
     assert(navigation_label() ==
            (install ? T_provider_later : T_cancel_action));
-    assert(choice_y(LOCAL_LLM) > choice_y(CUSTOM) + PITCH);
-    provider_tap(60, choice_y(LOCAL_LLM) - 6, w, h);
+    assert(choice_y(LOCAL_LLM,h) > choice_y(CUSTOM,h) + PITCH);
+    provider_tap(60, choice_y(LOCAL_LLM,h) - 6, w, h);
     assert(page == CHOOSE);
-    provider_tap(60, choice_y(LOCAL_LLM) + 12, w, h);
+    provider_tap(60, choice_y(LOCAL_LLM,h) + 12, w, h);
     if (install) {
       assert(page == CHOOSE && choice_count() == 3);
       provider_key(5, true);
       assert(page == CHOOSE);
       const int live_h=480;
-      provider_tap(68,choice_y(CUSTOM)+8,w,live_h);
+      provider_tap(68,choice_y(CUSTOM,live_h)+8,w,live_h);
       assert(page==CREDENTIALS && provider_focus_input(40,body_y(84),w) && field==BASE);
       struct ControlRect language=setup_language_button(w);
       assert(!provider_tap(language.x+5,language.y+5,w,live_h));
@@ -200,14 +201,14 @@ int main(void) {
     assert(page == LOCAL_AI);
     provider_key(KEY_ESCAPE, true);
     assert(page == CHOOSE);
-    provider_tap(60, choice_y(CUSTOM) + 8, w, h);
+    provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
     assert(page == CREDENTIALS && kind == CUSTOM);
     assert(provider_key(KEY_TAB, true) && field == BASE);
     assert(provider_key(KEY_TAB, false) && field == BASE);
     assert(provider_key(KEY_TAB, true) && field == SECRET);
     assert(provider_key(KEY_TAB, true) && field == BASE);
     tap_navigation(w,h);
-    provider_tap(60, choice_y(LOCAL_LLM) + 8, w, h);
+    provider_tap(60, choice_y(LOCAL_LLM,h) + 8, w, h);
     tap_navigation(w,h);
     assert(page == CHOOSE && !key[0] && !model[0] &&
            closed == (unsigned)install);
@@ -258,18 +259,18 @@ int main(void) {
   op = IDLE;
   assert(active_kind == OPENAI && retained == (1u << CLAUDE));
   assert(!strcmp(current, "OpenAI · fixture-model"));
-  provider_tap(60, choice_y(CLAUDE) + 8, w, h);
+  provider_tap(60, choice_y(CLAUDE,h) + 8, w, h);
   assert(page == SWITCH_PROVIDER && kind == CLAUDE && !remove_current);
   provider_key(KEY_DOWN, true);
   assert(remove_current);
   provider_key(KEY_ESCAPE, true);
   assert(page == CHOOSE && active_kind == OPENAI);
-  provider_tap(60, choice_y(CUSTOM) + 8, w, h);
+  provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
   assert(page == SWITCH_PROVIDER && !remove_current);
   provider_tap(60, 209, w, h);
   assert(page == CREDENTIALS && remove_current && !*key);
   provider_key(KEY_ESCAPE, true);
-  provider_tap(60, choice_y(CUSTOM) + 8, w, h);
+  provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
   provider_tap(60, 156, w, h);
   assert(page == CREDENTIALS && !remove_current && !*key);
   provider_close();
@@ -402,5 +403,17 @@ int main(void) {
   provider_key(KEY_SPACE,true);
   assert(op == STRATA_OFF && !provider_close());
   stop_worker();
+  provider_key(KEY_F4,true);
+  assert(page==GENERATION && generation_state(0)==T_gen_active);
+  assert(generation_state(1)==T_gen_download);
+  provider_key(KEY_UP,true);
+  assert(gen_index==4 && !strcmp(generation_key(2),"z-image"));
+  provider_key(KEY_RIGHT,true);
+  assert(gen_index==5 && generation_state(5)==T_gen_download);
+  provider_key(KEY_ENTER,true);
+  assert(op==GENERATE_MODEL && !strcmp(gen_action,"prepare-alt") && !provider_close());
+  stop_worker();
+  tap_navigation(w,h);
+  assert(page==LOCAL_AI);
   puts("供應商分類、模型翻頁、本地 AI 安裝、Strata 開關、對外 API 與自訂快取路由測試通過");
 }

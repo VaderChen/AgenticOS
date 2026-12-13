@@ -113,14 +113,38 @@ fn run_ui() -> Result<()> {
     let selected = profile(system_profile.or_else(|| request["profile"].as_str()))?;
     let mut result = match request["op"].as_str() {
         Some("measure") => measure(selected, speaker),
-        Some("play") => {
+        Some("play" | "audition" | "web-audition") => {
             let signal = request["signal"].as_str().unwrap_or("noise");
             let source = if let Some(sample) = signal.strip_prefix("sample-") {
                 Source::recording(sample)?
             } else {
                 Source::test(speaker, signal)?
             };
-            if system {
+            if request["op"] != "play" {
+                let web = request["op"] == "web-audition" || std::fs::read_to_string("/proc/asound/cards")
+                    .is_ok_and(|cards| cards.contains("]: AppleAudio - "));
+                let mut info = source.analysis(selected, web)?;
+                info["system_profile"] = serde_json::json!(system_profile);
+                if web {
+                    serde_json::to_writer(output, &info)?;
+                    return Ok(());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let pcm = if system { source.alsa_pcm()? } else { source.stereo_wave(selected)? };
+                    // 先完成濾波才開始計時。桌面將第一行轉交給圖表，結束狀態另行回報。
+                    writeln!(output, "AOS-AUDIO {}", info)?;
+                    output.flush()?;
+                    if system {
+                        play_buffer(crate::audio_devices::alsa_player("agenticos_spatial_7_1", CHANNELS),
+                                    &pcm, source.frames())?;
+                    } else {
+                        play_test(&pcm)?;
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                bail!("需要音訊輸出裝置");
+            } else if system {
                 play_system(source)?;
             } else {
                 play_test(&source.stereo_wave(selected)?)?;
@@ -156,13 +180,11 @@ fn measure(profile: Profile, channel: usize) -> serde_json::Value {
             .iter()
             .map(|hz| {
                 let step = -std::f64::consts::TAU * hz / RATE as f64;
-                let (x, y) = samples
-                    .iter()
-                    .enumerate()
-                    .fold((0., 0.), |(x, y), (i, sample)| {
-                        let (sine, cosine) = (i as f64 * step).sin_cos();
-                        (x + *sample as f64 * cosine, y + *sample as f64 * sine)
-                    });
+                let (sin,cos) = step.sin_cos();
+                let (mut x,mut y) = (0.,0.);
+                for &v in samples.iter().rev() {
+                    (x,y) = (v as f64+x*cos-y*sin, x*sin+y*cos);
+                }
                 (20. * x.hypot(y).max(0.00001).log10() * 100.).round() / 100.
             })
             .collect::<Vec<_>>()
@@ -268,8 +290,13 @@ fn append_pcm(wav: &mut Vec<u8>, output: &super::StereoBlock) {
     }
 }
 
-const TEST_ACTIVE_FRAMES: usize = RATE as usize * 3 / 4;
-const TEST_BLOCKS: usize = TEST_ACTIVE_FRAMES.div_ceil(BLOCK) + TAIL_BLOCKS;
+fn active_frames(signal: &str) -> usize {
+    if signal == "noise" { RATE as usize * 5 } else { RATE as usize * 3 / 4 }
+}
+
+fn test_block_count(signal: &str) -> usize {
+    active_frames(signal).div_ceil(BLOCK) + TAIL_BLOCKS
+}
 
 enum Source<'a> {
     Speaker {
@@ -316,7 +343,7 @@ impl<'a> Source<'a> {
     fn frames(&self) -> usize {
         BLOCK
             * match self {
-                Self::Speaker { .. } => TEST_BLOCKS,
+                Self::Speaker { signal, .. } => test_block_count(signal),
                 Self::Recording { blocks, .. } => blocks + TAIL_BLOCKS,
             }
     }
@@ -343,6 +370,47 @@ impl<'a> Source<'a> {
             }
         }
         Ok(())
+    }
+
+    fn analysis(&self, profile: Profile, web: bool) -> Result<serde_json::Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut report = serde_json::json!({"rate":RATE,"frames":self.frames()});
+        if matches!(self,Self::Recording{..}) {
+            report["responses"] = (0..CHANNELS).map(|i| measure(profile,i)).collect();
+        }
+        if web {
+            let mut filters=Vec::new();
+            let mut sizes=Vec::new();
+            for i in 0..CHANNELS {
+                let pair=super::channel_response(profile,i).context("缺少雙耳響應")?;
+                sizes.push(pair[0].len());
+                for sample in pair.iter().flatten() { filters.extend(sample.to_le_bytes()); }
+            }
+            report["filters"]=serde_json::json!(STANDARD.encode(filters));
+            report["sizes"]=serde_json::json!(sizes);
+            match self {
+                Self::Recording{compressed,..} => report["deflate"]=serde_json::json!(STANDARD.encode(compressed)),
+                Self::Speaker{channel,..} => {
+                    let mut mono=Vec::with_capacity(self.frames()*2);
+                    self.write_blocks(|block| for frame in block {
+                        mono.extend(((frame[*channel]*32768.).round() as i16).to_le_bytes());
+                    })?;
+                    report["mono"]=serde_json::json!(STANDARD.encode(mono));
+                    report["channel"]=serde_json::json!(channel);
+                }
+            }
+        } else {
+            // 每 50 毫秒保留八個輸入聲道各自的峰值，短脈衝也能顯示。
+            let mut peaks=vec![[0u16;CHANNELS];self.frames().div_ceil(RATE as usize/20)];
+            let mut n=0;
+            self.write_blocks(|block| for frame in block {
+                let row=&mut peaks[n/(RATE as usize/20)];
+                for (peak,v) in row.iter_mut().zip(frame) { *peak=(*peak).max((v.abs()*32768.) as u16); }
+                n+=1;
+            })?;
+            report["peaks"]=serde_json::json!(peaks);
+        }
+        Ok(report)
     }
 
     fn stereo_wave(&self, profile: Profile) -> Result<Vec<u8>> {
@@ -375,17 +443,17 @@ impl<'a> Source<'a> {
 }
 
 fn test_blocks(speaker: usize, kind: &str, mut write: impl FnMut(&SurroundBlock)) {
-    const ACTIVE: usize = TEST_ACTIVE_FRAMES;
+    let active = active_frames(kind);
     const FADE: usize = RATE as usize / 32;
     let mut noise = 0x992f_7d91u32;
     let mut upper = 0.;
     let mut lower = 0.;
-    for first in (0..TEST_BLOCKS * BLOCK).step_by(BLOCK) {
+    for first in (0..test_block_count(kind) * BLOCK).step_by(BLOCK) {
         let input = std::array::from_fn(|offset| {
             let mut frame = [0.; CHANNELS];
             let n = first + offset;
-            if n < ACTIVE {
-                let fade = n.min(ACTIVE - 1 - n).min(FADE) as f32 / FADE as f32;
+            if n < active {
+                let fade = n.min(active - 1 - n).min(FADE) as f32 / FADE as f32;
                 if kind == "impulse" {
                     if n % (RATE as usize / 4) == RATE as usize / 20 {
                         frame[speaker] = 0.32;
@@ -393,7 +461,7 @@ fn test_blocks(speaker: usize, kind: &str, mut write: impl FnMut(&SurroundBlock)
                     return frame;
                 }
                 let signal = if kind == "sweep" {
-                    let length = ACTIVE as f32 / RATE as f32;
+                    let length = active as f32 / RATE as f32;
                     let time = n as f32 / RATE as f32;
                     let ratio = if speaker == LFE { 5f32 } else { 1000f32 };
                     let phase =
@@ -436,6 +504,9 @@ fn play_system(_: Source<'_>) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn play_test(wav: &[u8]) -> Result<()> {
+    if !std::path::Path::new("/opt/agenticos/voice/play").is_file() {
+        return play_buffer(crate::audio_devices::alsa_player("default", 2), &wav[44..], (wav.len() - 44) / 4);
+    }
     let mut player = std::process::Command::new("/opt/agenticos/voice/play");
     crate::audio_devices::configure_voice(&mut player, crate::audio_devices::Direction::Output);
     play_buffer(player, wav, (wav.len() - 44) / 4)
@@ -459,4 +530,22 @@ fn play_buffer(mut player: std::process::Command, bytes: &[u8], frames: usize) -
 #[cfg(not(target_os = "linux"))]
 fn play_test(_: &[u8]) -> Result<()> {
     bail!("此平台請使用 test 輸出 WAV")
+}
+
+#[test]
+fn positioning_noise_has_five_seconds_of_signal_before_tail() -> Result<()> {
+    for channel in [0, LFE] {
+        let source = Source::test(channel, "noise")?;
+        let mut frames = Vec::new();
+        source.write_blocks(|block| frames.extend(block.iter().map(|f| f[channel])))?;
+        assert_eq!(frames.len(), source.frames());
+        let end = 5 * RATE as usize;
+        assert!(frames[..end].chunks(RATE as usize / 10).all(|chunk| {
+            chunk.iter().any(|x| x.abs() > 0.001)
+        }));
+        assert!(frames[end..].iter().all(|x| *x == 0.0));
+    }
+    assert_eq!(active_frames("sweep"), RATE as usize * 3 / 4);
+    assert_eq!(active_frames("impulse"), RATE as usize * 3 / 4);
+    Ok(())
 }

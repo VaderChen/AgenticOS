@@ -3,6 +3,7 @@
 #include "app-view.h"
 #include "browser/client.h"
 #include "clipboard.h"
+#include "clipboard-view.h"
 #include "clock-alarm.h"
 #include "clock-timer.h"
 #include "color-meter.h"
@@ -18,6 +19,8 @@
 #include "files-view.h"
 #include "files-wire.h"
 #include "media-view.h"
+#include "media/protocol.h"
+#include "file-picker.h"
 #include "monitor-view.h"
 #include "notification-view.h"
 #include "print-view.h"
@@ -55,7 +58,7 @@ static uid_t owner;
 static uint64_t deadline;
 static size_t received;
 static bool can_dispatch;
-enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200, CONTROL_RESPONSE_MAX = 128 };
+enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200, CONTROL_RESPONSE_MAX = 8192 };
 enum { REPLY_STEER_WAIT_MS = 15000, REPLY_STEER_PREFIX = 38 }; // Y、36 字元識別碼及定位字元。
 enum { FILE_TABS_RESPONSE_LIMIT = FILE_TABS*(2*PATH_MAX+72)+32 };
 static char request[TERMINAL_LAYOUT_LIMIT+2];
@@ -289,7 +292,7 @@ static void request_desktop_control(uint64_t now) {
   const bool start=!strncmp(command,"start-reply\t",sizeof "start-reply\t"-1) ||
       !strncmp(command,"start-new-reply\t",sizeof "start-new-reply\t"-1) ||
       !strncmp(command,"start-fork-reply\t",sizeof "start-fork-reply\t"-1);
-  const bool reply_control=current || start || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1) ||
+  const bool reply_control=!strncmp(command,"mcp\t",4) || current || start || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1) ||
       !strncmp(command,"park-reply\t",sizeof "park-reply\t"-1) ||
       !strncmp(command,"restore-reply\t",sizeof "restore-reply\t"-1) ||
       !strncmp(command,"archive-thread\t",sizeof "archive-thread\t"-1) ||
@@ -351,6 +354,10 @@ static void request_terminal_pane(void) {
   case 'z': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_ZOOM,0)); return; } break;
   case 'u': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_RESTORE,0)); return; } break;
   case 's': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_SWAP,0)); return; } break;
+  case '1': case '2': case '3': case '4':
+  case '5': case '6': case '7': case '8':
+  case '<':
+  case '>':
   case 'm': {
     if (received > 12) break;
     uint64_t id = 0;
@@ -358,7 +365,16 @@ static void request_terminal_pane(void) {
       if (request[i] < '0' || request[i] > '9') { reply(6); return; }
       id = id*10+(unsigned)(request[i]-'0');
     }
-    if (id <= UINT32_MAX && (id || received == 2)) { reply(terminal_pane_action(TERMINAL_PANE_MOVE,(unsigned)id)); return; }
+    if (id <= UINT32_MAX && request[1] != 'm' && id) {
+      if (request[1] >= '1' && request[1] <= '8')
+        reply(terminal_place_tab((unsigned)id,(unsigned)(request[1]-'0')));
+      else reply(terminal_move_tab((unsigned)id,request[1] == '>'));
+      return;
+    }
+    if (id <= UINT32_MAX && request[1] == 'm' && (id || received == 2)) {
+      reply(terminal_pane_action(TERMINAL_PANE_MOVE,(unsigned)id));
+      return;
+    }
     reply(6);
     return;
   }
@@ -375,11 +391,12 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
   case 'H': return print_view_open_path(path) ? 0 : 4;
   case 't': return text_editor_open(path) ? 0 : 4;
   case 'd': return app_view_open_document(path) ? 0 : 4;
+  case '1': return app_view_open_table(path) ? 0 : 4;
   case 'L': return app_view_open_spreadsheet(path) ? 0 : 4;
   case 'E': return app_view_open_office(path) ? 0 : 4;
   case 'a': return app_view_open_image(path) ? 0 : 4;
   case 'm':
-    if (!media_view_available() && !media_view_can_install()) return 3;
+    if (!media_view_can_open()) return 3;
     return media_view_open_file(path) ? 0 : 4;
   default: return 4;
   }
@@ -393,7 +410,12 @@ static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'l') return app_view_open_mail() ? 0 : 4;
   if (received == 1 && request[0] == 'o') return browser_open_streaming();
   if (received && request[0] == 'c') {
-    if (received == 1) { linux_open_panel(WIN_CLIPBOARD_HISTORY); return 0; }
+    if (received==1 || (received==7 && !memcmp(request,"cpinned",7)) ||
+        (received==4 && !memcmp(request,"call",4))) {
+      linux_open_panel(WIN_CLIPBOARD_HISTORY);
+      if (received>1) clipboard_view_filter(received==7);
+      return 0;
+    }
     if (received == sizeof "cclear"-1 && !memcmp(request,"cclear",received))
       clipboard_history_clear();
     else if (received == sizeof "cclear-unpinned"-1 && !memcmp(request,"cclear-unpinned",received))
@@ -461,6 +483,78 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
     if (count < 0 && errno == EINTR) continue;
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     if (count <= 0) {
+      if (count==0 && can_dispatch && received>=3 && received<=PATH_MAX+2 &&
+          request[0]=='m' && request[1]=='@') {
+        if (received==3 && request[2]=='l') {
+          unsigned char payload[4+FILE_PICKER_CHOICE_LIMIT*(NAME_MAX+1)]={0};
+          size_t bytes=media_queue_snapshot(payload+1,sizeof payload-1);
+          if (bytes) send_reply(payload,bytes+1);
+          else reply(4);
+        } else if (received==3 && (request[2]=='k' || request[2]=='z')) {
+          unsigned char payload[4+17*MEDIA_TRACK_LIMIT]={0};
+          size_t bytes=media_tracks_snapshot(payload+1,sizeof payload-1,request[2]=='z');
+          if (bytes) send_reply(payload,bytes+1);
+          else reply(4);
+        } else if ((received==3 && request[2]=='V') || (received==5 && request[2]=='W')) {
+          if (request[2]=='W' && media_queue_control(request+2,received-2)) {
+            reply(4);
+            return;
+          }
+          unsigned char payload[4]={0};
+          media_visual_snapshot(payload+1);
+          send_reply(payload,sizeof payload);
+        } else if (received==5 && request[2]=='M') {
+          unsigned char payload[4]={0,1};
+          unsigned char error=media_queue_set_modes(request[3],request[4],payload+2);
+          if (error) reply(error);
+          else send_reply(payload,sizeof payload);
+        } else if (received==3 && request[2]=='f') {
+          unsigned char payload[4+FILE_PICKER_CHOICE_LIMIT]={0};
+          size_t bytes=media_shuffle_snapshot(payload+1,sizeof payload-1);
+          if (bytes) send_reply(payload,bytes+1);
+          else reply(4);
+        } else if (received==3 && request[2]=='d') {
+          unsigned char payload[]={0,1,media_queue_repeat()};
+          send_reply(payload,sizeof payload);
+        } else if ((received==4 || received==5) && request[2]=='T') {
+          unsigned char payload[10]={0,1};
+          unsigned char error=media_playback_request(request+3,received-3,payload+2);
+          if (error) reply(error);
+          else send_reply(payload,sizeof payload);
+        } else if (received==11 && request[2]=='I') {
+          unsigned char payload[4]={0,1};
+          if (media_playback_observe(request+3,payload+2)) send_reply(payload,sizeof payload);
+          else reply(8);
+        } else if (request[2]=='F') {
+          /* 在同一輪桌面事件中核對與切換，重送相同目標不會反向切換。 */
+          if (received==4 && (request[3]=='0' || request[3]=='1')) {
+            bool enabled=window_fullscreen_id()==WIN_MEDIA;
+            if (enabled!=(request[3]=='1') && !media_view_toggle_fullscreen()) {
+              reply(12);
+              return;
+            }
+          } else if (received!=3) {
+            reply(4);
+            return;
+          }
+          unsigned char payload[]={0,1,window_fullscreen_id()==WIN_MEDIA};
+          send_reply(payload,sizeof payload);
+        } else if (received==3 && request[2]=='Q') {
+          unsigned char payload[]={0,1,media_playback_speed()};
+          send_reply(payload,sizeof payload);
+        } else if (received==3 && request[2]=='q') {
+          unsigned char payload[13]={0};
+          media_playback_snapshot(payload+1);
+          send_reply(payload,sizeof payload);
+        } else if (received==3 && request[2]=='i') {
+          struct MediaAudioInfo info=media_audio_info();
+          /* 狀態、版本、來源、路徑、聲道、取樣率（小端序）。 */
+          unsigned char payload[]={0,1,media_host_streaming()?2:media_audio_visible()?1:0,
+                                   info.route,info.channels,info.rate,info.rate>>8,info.rate>>16,info.rate>>24};
+          send_reply(payload,sizeof payload);
+        } else reply(media_queue_control(request+2,received-2));
+        return;
+      }
       if (received > PATH_MAX && request[0] != 'P' && request[0] != 'y' &&
           request[0] != 'x' && request[0] != 'X') {
         reply(4);
@@ -480,6 +574,11 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         };
         const char *payload = retry_status[linux_retry_graphics()];
         send_reply(payload,1+strlen(payload+1));
+      } else if (count==0 && can_dispatch && received==7 && !memcmp(request,"cstatus",7)) {
+        /* 僅傳送彙總筆數。查詢不會啟用記錄或觸發主機剪貼簿讀取。 */
+        const unsigned char summary[]={0,1,clipboard_history_enabled(),clipboard_history_count(),
+                                       clipboard_history_pinned_count(),CLIPBOARD_HISTORY_LIMIT};
+        send_reply(summary,sizeof summary);
       } else if (count == 0 && can_dispatch && received >= 2 && request[0] == 'X') {
         request_clipboard_text();
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'Q') {
@@ -524,14 +623,18 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         } else reply(files_layout_restore((const unsigned char *)request+1,received-1));
       } else if (count == 0 && can_dispatch &&
                  ((received == 1 && request[0] == 'B') ||
-                  (received == 2 && !memcmp(request,"Bg",2)))) {
+                  (received == 2 && request[0]=='B' && (request[1]=='g' || request[1]=='p')))) {
         char *payload = malloc(1+FILE_TABS_RESPONSE_LIMIT);
         if (!payload) { reply(4); return; }
         payload[0] = 0;
-        size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT,received == 2);
+        size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT,
+                                          received==1 ? 1 : request[1]=='g' ? 2 : 3);
         if (length) send_reply(payload,length+1);
         else reply(4);
         free(payload);
+      } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bw",2)) {
+        int width=(unsigned char)request[2]*256+(unsigned char)request[3];
+        reply(files_set_sidebar_width(width) ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bm",2)) {
         reply(files_reorder_tab(request[2]-'1',request[3]-'1') ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 3 && !memcmp(request,"Bv",2) &&
@@ -564,6 +667,16 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = linux_language_settings_line(payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received > 8 && !memcmp(request,"L\tinput\t",8)) {
+        for (unsigned index=0;index<desktop_input_count();++index) {
+          const char *id=desktop_input_id(index);
+          if (strlen(id)==received-8 && !memcmp(request+8,id,received-8)) {
+            desktop_select_input(index);
+            reply(0);
+            return;
+          }
+        }
+        reply(4);
       } else if (count == 0 && can_dispatch && received > 2 && !memcmp(request,"L\t",2)) {
         unsigned index;
         for (index=0;index<UI_LANGUAGE_COUNT;++index) {
@@ -603,9 +716,10 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
-      } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"t?",2)) {
+      } else if (count == 0 && can_dispatch && ((received == 2 && !memcmp(request,"t?",2)) ||
+                                               (received == 3 && (!memcmp(request,"t?2",3) || !memcmp(request,"t?3",3))))) {
         char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
-        size_t length = text_editor_position(payload+1,sizeof payload-1);
+        size_t length = text_editor_position_reply(payload+1,sizeof payload-1,received == 3 ? request[2]-'0' : 1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received == 7 && !memcmp(request,"hreload",7)) {

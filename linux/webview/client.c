@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -22,8 +23,10 @@
 #include <unistd.h>
 static int channel = -1;
 static pid_t child = -1;
-static pid_t retiring = -1;
-static uint64_t retire_after;
+/* 每次啟動前預留回收位置，快速切換時也不必在桌面執行緒等待子程序。 */
+enum { RETIRE_LIMIT = 8, RETIRE_GRACE_MS = 750 };
+static struct RetiringWorker { pid_t pid; uint64_t deadline; } retiring[RETIRE_LIMIT];
+static unsigned retiring_count;
 enum { OUTPUT_LIMIT = WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static uint8_t *output;
 static size_t output_start, output_end, output_capacity;
@@ -36,7 +39,7 @@ static unsigned last_run_words, last_run_capacity;
 static struct WebPacket header;
 static struct DmaFrame dma_frame;
 static int dma_fd = -1;
-static bool allow_dma, dma_requested, dma_refused, dma_active;
+static bool native_size, allow_dma, dma_requested, dma_refused, dma_active;
 static bool (*dma_import)(const struct DmaFrame *,int);
 static size_t offset;
 static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
@@ -71,6 +74,11 @@ static void release_back(void) {
 }
 
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms) {
+  for (unsigned i = 0; i < retiring_count; ++i) {
+    uint64_t deadline = retiring[i].deadline;
+    uint64_t delay = deadline == UINT64_MAX ? 80 : deadline > now ? deadline - now : 0;
+    if (delay < wait_ms) wait_ms = (unsigned)delay;
+  }
   /* 完整表頭之後，暫存正在接收或解碼該畫格。 */
   if (back_bytes <= WEB_RETAIN_BYTES || offset >= sizeof header)
     return wait_ms;
@@ -81,27 +89,29 @@ unsigned webview_idle_wait(uint64_t now, unsigned wait_ms) {
   uint64_t remaining = back_deadline - now;
   return remaining < wait_ms ? (unsigned)remaining : wait_ms;
 }
-static void reap_retiring(bool force) {
-  if (retiring <= 0)
-    return;
-  pid_t reaped = waitpid(retiring, NULL, WNOHANG);
-  if (!reaped || (reaped < 0 && errno == EINTR)) {
-    if (!force && hal.millis() < retire_after)
-      return;
-    kill(-retiring, SIGKILL);
-    kill(retiring, SIGKILL);
-    if (!force) {
-      retire_after = UINT64_MAX;
-      return;
+static void reap_retiring(void) {
+  if (!retiring_count) return;
+  uint64_t now = hal.millis();
+  for (unsigned i = 0; i < retiring_count;) {
+    struct RetiringWorker *worker = &retiring[i];
+    pid_t result = waitpid(worker->pid, NULL, WNOHANG);
+    if (result > 0 || (result < 0 && errno == ECHILD)) {
+      *worker = retiring[--retiring_count];
+      continue;
     }
-    while (waitpid(retiring, NULL, 0) < 0 && errno == EINTR) {}
+    if (!result && now >= worker->deadline) {
+      kill(-worker->pid, SIGKILL);
+      kill(worker->pid, SIGKILL);
+      worker->deadline = UINT64_MAX;
+    }
+    ++i;
   }
-  retiring = -1;
 }
 static void disconnect(void) {
   frame_damage = (struct WebPixelSpan){0};
   if (dma_fd >= 0) close(dma_fd);
   dma_fd = -1;
+  native_size = false;
   allow_dma = dma_requested = dma_refused = dma_active = false;
   if (channel >= 0) {
     close(channel);
@@ -109,11 +119,9 @@ static void disconnect(void) {
   }
   if (child > 0) {
     // 通道關閉會通知引擎結束，讓啟動器先回收原生 WebView 的暫存目錄。
-    reap_retiring(true);
-    retiring = child;
-    retire_after = hal.millis() + 750;
+    retiring[retiring_count++] = (struct RetiringWorker){child, hal.millis() + RETIRE_GRACE_MS};
     child = -1;
-    reap_retiring(false);
+    reap_retiring();
   }
   release_back();
   free(last_runs);
@@ -319,6 +327,11 @@ static void run(int socket) {
   _exit(127);
 }
 static bool launch(void) {
+  reap_retiring();
+  if (retiring_count == RETIRE_LIMIT) {
+    failed = true;
+    return false;
+  }
   int s[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) {
     failed = true;
@@ -339,7 +352,22 @@ static bool launch(void) {
   failed = false;
   return true;
 }
+// 握手前保留視窗尺寸，舊引擎在首次載入前才套用較小的畫格上限。
+void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh) {
+  unsigned budget = !ready || native_size ? WEB_MAX_PIXELS : WEB_LEGACY_PIXELS;
+  if (web_size(w,h) && w*h <= budget) {
+    *fw=w;
+    *fh=h;
+    return;
+  }
+  if (!w || !h) { *fw=*fh=0; return; }
+  double scale = fmin((double)WEB_MAX_EDGE / w, (double)WEB_MAX_EDGE / h);
+  scale = fmin(scale, sqrt((double)budget / ((double)w * h)));
+  *fw = (unsigned)fmax(1., w * scale);
+  *fh = (unsigned)fmax(1., h * scale);
+}
 static bool load_page(void) {
+  webview_extent(desired_width,desired_height,&desired_width,&desired_height);
   return command(WEB_LANG, 0, 0, language) &&
          command(WEB_SCRIPT, 0, 0, javascript) &&
          command(WEB_LOAD, desired_width, desired_height, document);
@@ -608,7 +636,7 @@ static bool apply_raw_delta(bool *changed) {
 
 bool webview_poll_frame(void) {
   frame_damage = (struct WebPixelSpan){0};
-  reap_retiring(false);
+  reap_retiring();
   if (channel < 0) {
     if (!prewarm_enabled || defer_prewarm || attached)
       return false;
@@ -684,6 +712,7 @@ bool webview_poll_frame(void) {
         allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
         allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
         allow_theme = (header.x & WEB_THEME_SUPPORT) != 0;
+        native_size = (header.x & WEB_NATIVE_SIZE_SUPPORT) != 0;
         allow_dma = (header.x & WEB_DMA_SUPPORT) != 0;
         if (allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
           return false;

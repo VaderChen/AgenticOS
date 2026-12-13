@@ -12,6 +12,9 @@
 enum { W=640, H=90 };
 static uint8_t pixels[H][W], reference[H][W];
 static bool hosted, hardware, video;
+enum { BAND_Y=10, BAND_HEIGHT=60 };
+static unsigned outer_rows, long_strips, short_retries;
+static bool decline_long;
 static unsigned strips, declined, corners, corner_fallbacks, bands, band_fallbacks, tall_sides;
 
 bool linux_host_fullscreen_supported(void) { return hosted; }
@@ -106,6 +109,7 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha) {
 }
 
 void linux_blend_row(int x,int y,unsigned rgb,const uint8_t *alpha,int count) {
+  if (y<BAND_Y || y>=BAND_Y+BAND_HEIGHT) ++outer_rows;
   assert(count > 0 && alpha[0] && alpha[count-1]);
   for (int i=0; i<count; ++i)
     if (alpha[i]) linux_blend(x+i,y,rgb,alpha[i]);
@@ -115,6 +119,11 @@ bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const uint8_t *
   assert((hosted || video) && w>0 && h>0 && pitch>=w);
   bool band=w>GFX_THEME_SHADOW_SPREAD+GFX_THEME_SHADOW_RADIUS;
   if (band) assert(hosted);
+  if (w<=GFX_THEME_SHADOW_SPREAD && h>128) {
+    assert(hosted);
+    ++long_strips;
+    if (decline_long) return false;
+  } else if (decline_long && h==128) ++short_retries;
   if ((x+y)&1) {
     if (band) ++band_fallbacks;
     ++declined;
@@ -180,6 +189,42 @@ int main(void) {
       }
     }
   }
+  /* 高度為奇數時，測試後端只接受其中一條色帶，兩端的回退要各自生效。 */
+  for (int x=8; x<=9; ++x) {
+    hosted=video=false;
+    memset(pixels,0,sizeof pixels);
+    theme_shadow(x,BAND_Y,170,BAND_HEIGHT+1,8);
+    memcpy(reference,pixels,sizeof reference);
+    hosted=true;
+    memset(pixels,0,sizeof pixels);
+    unsigned accepted=bands, rejected=band_fallbacks;
+    theme_shadow(x,BAND_Y,170,BAND_HEIGHT+1,8);
+    assert(bands==accepted+1 && band_fallbacks==rejected+1);
+    assert(!memcmp(pixels,reference,sizeof pixels));
+  }
+  /* 整批成功時，色帶兩端也應由圓角遮罩完成，不能再逐列補畫。 */
+  hosted=true;
+  video=false;
+  memset(pixels,0,sizeof pixels);
+  outer_rows=0;
+  unsigned before=bands;
+  theme_shadow(10,BAND_Y,170,BAND_HEIGHT,8);
+  assert(bands==before+2 && outer_rows==0);
+  /* 同時涵蓋超過快取長度的直邊、最後一列與長條混色被拒絕的情況。 */
+  for (int pass=0; pass<2; ++pass) {
+    hosted=false;
+    memset(pixels,0,sizeof pixels);
+    theme_shadow(10,-2048,170,2067,8);
+    memcpy(reference,pixels,sizeof reference);
+    hosted=true;
+    decline_long=pass!=0;
+    long_strips=short_retries=0;
+    memset(pixels,0,sizeof pixels);
+    theme_shadow(10,-2048,170,2067,8);
+    assert(!memcmp(pixels,reference,sizeof pixels));
+    assert(long_strips==2 && short_retries==(decline_long ? 32u : 0u));
+  }
+  decline_long=false;
   assert(strips && declined && corners && corner_fallbacks);
   assert(bands && band_fallbacks && tall_sides);
   check_panel_backdrop();

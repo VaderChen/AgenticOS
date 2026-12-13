@@ -4,6 +4,7 @@
 #include "browser/client.h"
 #include "collection.h"
 #include "clock-timer.h"
+#include "svn-view.h"
 #include "strings.h"
 #include "shell-menu.h"
 #include "video-view.h"
@@ -63,7 +64,7 @@ enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, M
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
        MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN, MENU_MAIL, MENU_NETFLIX,
-       MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
+       MENU_SVN, MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOPMENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
 static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_VOICE},
@@ -86,7 +87,7 @@ static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_POWER_ACTIONS, IC_POWER},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}, {WIN_NONE, IC_MAIL},
                                             {WIN_NONE, IC_FILM},
-                                            [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
+                                            [MENU_SVN]={WIN_SVN,IC_BRANCH}, [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT, MENU_VIRTUAL_DESKTOPS };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
   MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_VIRTUAL_DESKTOPS,MENU_GROUP_BASE+MENU_APPLICATIONS,
@@ -94,7 +95,7 @@ static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVE
 static const int menu_workspace[] = {MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
   MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
 static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_MAIL,MENU_PLANS,MENU_CHROME,MENU_NETFLIX,
-  MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
+  MENU_SVN,MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
 static const int menu_management[] = {MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
 struct SettingsEntry {
   struct Panel panel;
@@ -128,8 +129,7 @@ static const struct {
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
     {{WIN_DISPLAY,IC_SETTINGS},T_theme_title,"theme",linux_open_theme,
       "theme palette appearance assets 主題 配色 素材 外觀 テーマ 色 테마 색상"},
-    SETTING(WIN_VOLUME,IC_VOLUME,"volume audio sound mute 靜音 喇叭 音量 ミュート 음소거 스피커"),
-    SETTING(WIN_AUDIO_DEVICES,IC_VOICE,"audio devices input output ALSA microphone speaker 聲卡 喇叭 收音裝置 麥克風 オーディオ マイク 오디오 마이크"),
+    SETTING(WIN_AUDIO_DEVICES,IC_VOLUME,"volume sound mute 靜音 音量 ミュート 음소거 스피커 audio devices input output ALSA microphone speaker 聲卡 喇叭 收音裝置 麥克風 オーディオ マイク 오디오 마이크"),
     SETTING(WIN_POWER,IC_BATTERY,"battery charge 電量 充電 バッテリー 충전"),
     SETTING(WIN_POWER_PROFILE,IC_POWER,"power profile energy mode cpu governor 電源模式 省電模式 效能模式 調頻策略 電源モード 전원 모드"),
     SETTING(WIN_POWER_ACTIONS,IC_POWER,"power shutdown restart reboot sleep 關機 重新啟動 シャットダウン 재시작"),
@@ -473,7 +473,7 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
     if (left < SYSTEM_BUTTON || (!full && !(parts & indicator_status_part(p.id)))) continue;
     if (!full) linux_status_background(left,left+pitch,background,opacity);
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
-    if (p.id == WIN_INPUT ? keyboard_visible() : window_focus() == p.id)
+    if (i == KEYBOARD_INDICATOR ? keyboard_visible() : window_focus() == (p.id == WIN_VOLUME ? WIN_AUDIO_DEVICES : p.id))
       rounded(left + 3, 2, pitch - 6, LINUX_STATUS_HEIGHT - 4, 8,
               STATUS_ACTIVE);
     int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
@@ -492,7 +492,7 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
       color = night ? 0xffc489 : warning;
     if (p.id == WIN_NOTIFICATIONS && notification_quiet()) value = -1;
     linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (pitch - 22) / 2, 3, 22, color, value);
-    if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_input_option()) ||
+    if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_LANGUAGE && desktop_input_option()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
       rounded(left+pitch-8,19,4,4,2,connected);
     if (p.id == WIN_INPUT) {
@@ -534,11 +534,8 @@ void shell_bar_tap(int x, int w) {
       }
       return;
     }
-    enum WinId id = indicators[index].panel.id;
-    if (id == WIN_INPUT)
-      keyboard_toggle();
-    else
-      linux_open_panel(id);
+    if (index == KEYBOARD_INDICATOR) keyboard_toggle();
+    else linux_open_panel(indicators[index].panel.id);
   }
   desktop_invalidate();
 }
@@ -656,6 +653,7 @@ static void select_menu(int index) {
     else if (index == MENU_RECENT_FILES) linux_open_recent_files();
     else if (index == MENU_EXIT_FULLSCREEN) send_frame((char)HOST_FULLSCREEN_FRAME,"exit");
     else if (index == MENU_MAIL) app_view_open_mail();
+    else if (index == MENU_SVN) svn_open(NULL);
     else if (index == MENU_NETFLIX) send_frame('L',NETFLIX_APP_ID);
     else if (index == MENU_NEW_DESKTOP) windows_desktop_create();
     else if (index == MENU_CLOSE_DESKTOP) windows_desktop_close(windows_desktop_current());
@@ -1859,6 +1857,7 @@ void shell_dock_frame(const char *text) {
     char target = text[5];
     if ((target != 'a' && target != 'c' && target != 's') || text[6] != '\t' || !text[7] ||
         strlen(text+7) >= sizeof dock_library) return;
+    app_library_view(target == 'a');
     if (target == 's') {
       if (!strcmp(dock_launch,text+7)) dock_launch[0] = 0;
       return;

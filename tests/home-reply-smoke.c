@@ -179,6 +179,7 @@ static void check_status_hints(void) {
         linux_pointer(x,12,false,true);
         draw();
         assert(visible_hint.title==(i ? T_show_keyboard : T_hint_hide_keyboard));
+        assert(keyboard_visible()==!i && window_focus()!=WIN_INPUT && !linux_context_menu_active());
     }
     linux_pointer(x,12,false,false);
     draw();
@@ -552,6 +553,14 @@ static void check_secondary_shortcuts(void) {
     window_open(WIN_CLIPBOARD_HISTORY);
     draw();
     check_visible_window_hints(WIN_CLIPBOARD_HISTORY);
+    size_t before_clear=clipboard_history_count();
+    strcpy(clipboard_view_editor(),"no matching clipboard row");
+    draw();
+    struct ControlRect clear_query=find_hint(WIN_CLIPBOARD_HISTORY,T_hint_clear_search);
+    hover_at(clear_query,true,true);
+    hover_at(clear_query,false,true);
+    assert(!*clipboard_view_editor() && clipboard_history_count()==before_clear);
+    draw();
     struct ControlRect restore=find_hint(WIN_CLIPBOARD_HISTORY,T_clipboard_copy);
     find_hint(WIN_CLIPBOARD_HISTORY,T_hint_remove_item);
     hover_at(restore,true,true);

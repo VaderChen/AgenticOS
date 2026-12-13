@@ -733,6 +733,11 @@ impl Session {
         ] {
             self.wire.send(k, v)?;
         }
+        for (locale, method) in &self.store.desktop.input_methods {
+            if valid_language(locale) && valid_input_method(method) {
+                self.wire.send(crate::wire::INPUT_METHOD, &format!("{locale}\t{method}"))?;
+            }
+        }
         self.wire.send(
             b'>',
             &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
@@ -926,6 +931,15 @@ impl Session {
         }
         if crate::games::Game::trusted(p).is_some() {
             self.wire.send(crate::wire::APP_GAME, "+")?;
+        }
+        if crate::agent::local_tools::APPS.contains(&id)
+            && p.installed && p.native.is_none() && p.rendered_view.is_none()
+            && crate::agent::local_tools::manifest(id)? == p.manifest
+        {
+            self.wire.send(crate::wire::APP_DOCUMENT, "copy-only")?;
+        }
+        if crate::table_tools::trusted(p) {
+            self.wire.send(crate::wire::APP_DOCUMENT, "table")?;
         }
         if crate::document_editor::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "+")?;
@@ -1286,6 +1300,16 @@ impl Session {
         // 本機桌面的開機時鐘包含休眠。逾期要求可能滯留在前景回覆的佇列中。
         if !valid_desktop_request_deadline(deadline) {
             return reply(&mut self.wire, "x");
+        }
+        if action == "mcp" {
+            if self.temporary.is_some() || self.record_until.is_some() || self.plan_guest_read.is_some() {
+                return reply(&mut self.wire, "b");
+            }
+            if detail.is_some() || id.len() > 4196 { return reply(&mut self.wire, "e"); }
+            let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel);
+            let result = crate::agent::local_tools::desktop(&mut agent, id)
+                .unwrap_or_else(|error| serde_json::json!({"error":error.to_string()}));
+            return reply(&mut self.wire, &format!("m\t{result}"));
         }
         if matches!(action, "start-reply" | "start-new-reply" | "start-fork-reply") {
             let (prompt, fork) = if action == "start-fork-reply" {
@@ -2625,6 +2649,13 @@ impl Session {
             crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_control(v)?,
             #[cfg(any(target_os = "linux", test))]
             crate::wire::REPLY_FOLLOWUP => self.handle_followup(v)?,
+            crate::wire::INPUT_METHOD => {
+                let (locale, method) = v.split_once('\t').context("輸入法設定格式錯誤")?;
+                ensure!(valid_language(locale) && valid_input_method(method), "無效的語言或輸入法");
+                let mut methods = self.store.desktop.input_methods.clone();
+                methods.insert(locale.to_owned(), method.to_owned());
+                self.store.set_desktop_field(|desktop| &mut desktop.input_methods, methods)?;
+            }
             HOME_APPEARANCE => {
                 let saved = match ConversationAppearance::parse(v) {
                     Some(choice) => self.store.set_desktop_field(
@@ -2920,9 +2951,10 @@ impl Session {
                     self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
                 let (id, trusted): (&str, fn(&apps::Package) -> bool) = match v.as_str() {
                     "paint-open" => (crate::workbench_apps::PAINT, crate::workbench_apps::trusted),
+                    "table-open" => (crate::table_tools::ID, crate::table_tools::trusted),
                     "spreadsheet-open" => (crate::workbench_apps::SPREADSHEET, crate::workbench_apps::trusted),
                     "office-open" => (crate::workbench_apps::OFFICE, crate::workbench_apps::trusted),
                     "slides-open" => (crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::trusted),
@@ -3199,3 +3231,8 @@ fn pick_app(stop: &AtomicBool) -> Result<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests;
+
+
+fn valid_input_method(method: &str) -> bool {
+    crate::INPUT_METHODS.contains(&method)
+}

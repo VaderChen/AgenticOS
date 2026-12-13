@@ -100,6 +100,15 @@ impl Outcome {
         outcome
     }
 
+    fn group(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Warnings | Self::Errors | Self::Aborted => "attention",
+            Self::Cancelled => "cancelled",
+            Self::QueuedInDevice | Self::Unknown => "other",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Unknown => "結果未知",
@@ -130,7 +139,43 @@ struct History {
     more_jobs: bool,
 }
 
+pub(crate) const HISTORY_FILTERS: [&str; 5] =
+    ["all", "completed", "attention", "cancelled", "other"];
+
+#[derive(Serialize)]
+struct FilteredHistory<'a> {
+    filter: &'a str,
+    counts: std::collections::BTreeMap<&'static str, usize>,
+    #[serde(flatten)]
+    history: History,
+}
+
+fn validate_filter(filter: &str) -> Result<()> {
+    ensure!(
+        HISTORY_FILTERS.contains(&filter),
+        "列印紀錄篩選條件應為 {}",
+        HISTORY_FILTERS.join(", ")
+    );
+    Ok(())
+}
+
 impl History {
+    fn filtered(mut self, filter: &str) -> FilteredHistory<'_> {
+        let mut counts: std::collections::BTreeMap<_, _> =
+            HISTORY_FILTERS.into_iter().map(|key| (key, 0)).collect();
+        counts.insert("all", self.jobs.len());
+        self.jobs.retain(|job| {
+            let group = job.outcome.group();
+            *counts.entry(group).or_default() += 1;
+            filter == "all" || filter == group
+        });
+        FilteredHistory {
+            filter,
+            counts,
+            history: self,
+        }
+    }
+
     fn write_ui(&self, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
@@ -480,7 +525,7 @@ fn cancel_job(client: &Client, id: &str) -> Result<()> {
 }
 
 pub fn command(args: &[OsString]) -> Result<()> {
-    const USAGE: &str = "用法 agenticos --print [open [路徑] | list [--json] | history [--json] | submit 印表機 絕對路徑 | cancel 工作編號]";
+    const USAGE: &str = "用法 agenticos --print [open [路徑] | list [--json] | history [--filter all|completed|attention|cancelled|other] [--json] | submit 印表機 絕對路徑 | cancel 工作編號]";
     let args = args.iter().map(OsString::as_os_str).collect::<Vec<_>>();
     let client = Client {
         desktop_account: false,
@@ -492,6 +537,26 @@ pub fn command(args: &[OsString]) -> Result<()> {
         [mode] if *mode == "--list-ui" => snapshot(&client)?.write_ui(&mut io::stdout().lock())?,
         [mode] if *mode == "--history-ui" => {
             history_snapshot(&client)?.write_ui(&mut io::stdout().lock())?
+        }
+        [mode, flag, raw, rest @ ..] if *mode == "history" && *flag == "--filter" => {
+            let filter = raw.to_str().context("列印篩選條件無效")?;
+            validate_filter(filter)?;
+            ensure!(
+                rest.is_empty() || (rest.len() == 1 && rest[0] == "--json"),
+                "{USAGE}"
+            );
+            let report = history_snapshot(&client)?.filtered(filter);
+            if rest.is_empty() {
+                require_ready(report.history.state)?;
+                println!(
+                    "符合 {} 筆，共查詢 {} 筆",
+                    report.history.jobs.len(),
+                    report.counts["all"]
+                );
+                write_history(&report.history)?;
+            } else {
+                println!("{}", serde_json::to_string(&report)?);
+            }
         }
         [mode] if *mode == "history" => write_history(&history_snapshot(&client)?)?,
         [mode, format] if *mode == "history" && *format == "--json" => {
@@ -530,7 +595,7 @@ fn write_history(history: &History) -> Result<()> {
     require_ready(history.state)?;
     let mut output = io::stdout().lock();
     if history.jobs.is_empty() {
-        writeln!(output, "目前沒有列印紀錄")?;
+        writeln!(output, "目前沒有符合條件的列印紀錄")?;
     }
     for row in &history.jobs {
         writeln!(
@@ -543,7 +608,7 @@ fn write_history(history: &History) -> Result<()> {
         )?;
     }
     if history.more_jobs {
-        writeln!(output, "只顯示最近的 {ROW_LIMIT} 筆列印紀錄")?;
+        writeln!(output, "僅查詢最近的 {ROW_LIMIT} 筆列印紀錄")?;
     }
     Ok(())
 }
@@ -582,6 +647,7 @@ fn write_text(queue: &Queue) -> Result<()> {
 
 pub(crate) fn inspect_as_desktop(
     history: bool,
+    filter: Option<&str>,
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<serde_json::Value> {
@@ -592,6 +658,9 @@ pub(crate) fn inspect_as_desktop(
         stop,
     };
     if history {
+        if let Some(key) = filter {
+            validate_filter(key)?;
+        }
         // 直接查詢本機 IPP socket 時，子程序必須持有實際桌面帳號的身分。
         let program = std::env::current_exe()
             .ok()
@@ -600,8 +669,12 @@ pub(crate) fn inspect_as_desktop(
         if let Some(program) = program {
             let mut command = crate::desktop_account::command_for(&program)?.0;
             process::stop_with_parent(&mut command);
+            command.args(["--print", "history"]);
+            if let Some(key) = filter {
+                command.args(["--filter", key]);
+            }
             let (status, output, _) = process::bounded_output_with_stderr(
-                command.args(["--print", "history", "--json"]),
+                command.arg("--json"),
                 stop,
                 HISTORY_OUTPUT_LIMIT,
                 client.deadline,
@@ -609,7 +682,11 @@ pub(crate) fn inspect_as_desktop(
             ensure!(status.success(), "無法讀取列印紀錄");
             return Ok(serde_json::from_slice(&output)?);
         }
-        Ok(serde_json::to_value(history_snapshot(&client)?)?)
+        let snapshot = history_snapshot(&client)?;
+        if let Some(key) = filter {
+            return Ok(serde_json::to_value(snapshot.filtered(key))?);
+        }
+        Ok(serde_json::to_value(snapshot)?)
     } else {
         Ok(serde_json::to_value(snapshot(&client)?)?)
     }

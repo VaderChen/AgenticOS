@@ -22,12 +22,13 @@ const USAGE: &str = "用法
     [--contains 片段] [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
     [--offset 筆數 | --watch] [--limit 1–250] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 [--thread 識別碼] [--page 頁碼] [--json] [--data-dir 目錄]
+  agenticos --tool-log --result 參照 --transform 步驟 [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-json [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-file [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --audit-json [--thread 識別碼] [--latest-question | --question 訊息索引]
     [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
     [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
-  agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
+  agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組|end|before:位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --pointer JSON位置 [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--source result|stdout]
     [--offset 差異筆數] [--thread 識別碼] [--json] [--data-dir 目錄]
@@ -36,6 +37,7 @@ const USAGE: &str = "用法
   --watch 先列出最近的紀錄，再持續輸出工具的派送與結果。--limit 只限制初次列出的筆數。
   --watch --json 使用逐行 JSON。按 Ctrl+C 結束追蹤。
   --contains 搜尋結果原文，區分大小寫。清單的 --offset 是筆數，搭配 --result 時是位元組位置。
+  指定 --offset end 從最後一筆往前搜尋。續查請將 next_offset 原樣傳給 --offset。
   --pointer 查工具結果中的 JSON 值。預設查原始結果，--source stdout 查標準輸出中的 JSON。
   清單使用 --pointer 時會篩選含該欄位的結果。--equals 比對 JSON 原有型別及值。
   --export-file 將已確認的 AgenticFS 寫入內容原樣輸出至標準輸出。
@@ -67,9 +69,11 @@ struct Options {
     name: Option<String>,
     state: Option<LogStatus>,
     offset: Option<usize>,
+    reverse: Option<tool_result::SearchOffset>,
     limit: Option<usize>,
     result: Option<String>,
     compare: Option<String>,
+    transform: Option<String>,
     contains: Option<String>,
     pointer: Option<String>,
     equals: Option<String>,
@@ -114,8 +118,11 @@ impl Options {
                         LogStatus::Outcome(ToolOutcome::from_status(&state).context("工具狀態無效")?)
                     });
                 }
-                "--offset" if options.offset.is_none() => {
-                    options.offset = Some(value()?.parse().context("起始位置須為非負整數")?);
+                "--offset" if options.offset.is_none() && options.reverse.is_none() => {
+                    match value()?.parse()? {
+                        tool_result::SearchOffset::Forward(n) => options.offset = Some(n),
+                        cursor => options.reverse = Some(cursor),
+                    }
                 }
                 "--limit" if options.limit.is_none() => {
                     let limit = value()?.parse().context("筆數須為整數")?;
@@ -123,6 +130,7 @@ impl Options {
                     options.limit = Some(limit);
                 }
                 "--result" if options.result.is_none() => options.result = Some(value()?),
+                "--transform" if options.transform.is_none() => options.transform = Some(value()?),
                 "--compare" if options.compare.is_none() => options.compare = Some(value()?),
                 "--contains" if options.contains.is_none() => options.contains = Some(value()?),
                 "--pointer" if options.pointer.is_none() => {
@@ -155,6 +163,10 @@ impl Options {
             }
         }
         ensure!(
+            options.reverse.is_none() || (options.result.is_some() && options.contains.is_some()),
+            "反向搜尋須搭配 --result 和 --contains"
+        );
+        ensure!(
             options.equals.is_none() || (options.pointer.is_some() && options.result.is_none()),
             "--equals 須搭配工具清單的 --pointer"
         );
@@ -162,6 +174,10 @@ impl Options {
             options.source.is_none() || options.pointer.is_some() || options.compare.is_some(),
             "--source 須搭配 --pointer 或 --compare"
         );
+        ensure!(options.transform.is_none() || (options.result.is_some()
+            && options.compare.is_none() && options.contains.is_none() && options.page.is_none()
+            && options.pointer.is_none() && !options.export && !options.export_file),
+            "--transform 須搭配 --result 單獨使用");
         ensure!(options.compare.is_none() || (options.result.is_some() && options.contains.is_none()
             && options.page.is_none() && !options.export && !options.export_file),
             "--compare 須搭配 --result，可選擇 JSON 路徑與差異起始位置");
@@ -609,6 +625,15 @@ fn write_result(
         !record.result_is_private(),
         "憑證金庫紀錄只顯示工具狀態與耗時"
     );
+    if let Some(steps) = &options.transform {
+        let value = crate::transform::observation(record, id, steps)?;
+        if options.json {
+            writeln!(out, "{value}")?;
+        } else {
+            out.write_all(value["text"].as_str().context("缺少轉換結果")?.as_bytes())?;
+        }
+        return Ok(());
+    }
     if let Some(base) = &options.compare {
         let before = lookup(snapshot, thread, base).context("找不到比較基準的工具結果")?;
         let comparison = tool_result::compare(
@@ -645,7 +670,8 @@ fn write_result(
         return Ok(());
     }
     if let Some(query) = &options.contains {
-        let matches = tool_result::search(&record.result, query, options.offset.unwrap_or(0))?;
+        let cursor = options.reverse.unwrap_or(tool_result::SearchOffset::Forward(options.offset.unwrap_or(0)));
+        let matches = tool_result::search(&record.result, query, cursor)?;
         return write_search(out, id, matches, options.json);
     }
     if let Some(pointer) = &options.pointer {
@@ -737,7 +763,8 @@ fn write_search(
             )?;
         }
         if let Some(next) = page.next_offset {
-            writeln!(out, "下一個位元組位置\t{next}")?;
+            let label = if next.starts_with("before:") { "續查 --offset" } else { "下一個位元組位置" };
+            writeln!(out, "{label}\t{next}")?;
         }
     }
     Ok(())
@@ -1148,6 +1175,41 @@ mod tests {
         assert_eq!(event["field_match"]["value"], false);
         assert!(query(&["--equals", "invalid JSON"]).is_err());
         assert!(Options::parse(["--equals", "null"].into_iter().map(str::to_owned)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_log_transform_limits_access_and_preserves_bytes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let data = json!({"stdout":"5Lit5paH"}).to_string();
+        store.append_observations([
+            record(&thread, "ok", "devices", data.clone()),
+            record(&thread, "private", "vault_check", data.clone()),
+            record("other", "ok", "devices", data),
+        ])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let steps = r#"[{"op":"select","pointer":"/stdout"},{"op":"codec","from":"base64","to":"utf8"}]"#;
+        for (index, row) in snapshot.observations.iter().enumerate() {
+            let id = reference(index, row);
+            let mut args = vec!["--result", id.as_str(), "--transform", steps];
+            let mut opts = Options::parse(args.iter().copied().map(str::to_owned))?.unwrap();
+            let mut out = Vec::new();
+            let result = write_result(&mut out, &snapshot, &thread, &id, &opts);
+            if index == 0 {
+                result?;
+                assert_eq!(out, "中文".as_bytes());
+                out.clear();
+                opts.json = true;
+                write_result(&mut out, &snapshot, &thread, &id, &opts)?;
+                assert_eq!(serde_json::from_slice::<Value>(&out)?, json!({"result_ref":id,"bytes":6,"text":"中文"}));
+            } else {
+                assert!(result.is_err() && out.is_empty());
+            }
+            args.push("--export-json");
+            assert!(Options::parse(args.into_iter().map(str::to_owned)).is_err());
+        }
         Ok(())
     }
 

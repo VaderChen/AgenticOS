@@ -1,7 +1,8 @@
 //! 以 Git 的穩定格式讀取本機工作樹狀態。
 use crate::process::{bounded_output, executable, stop_with_parent};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     env,
@@ -14,15 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod blame;
 mod commit;
 mod diff;
 mod history;
+pub(crate) use blame::blame_as_desktop;
+pub use blame::blame_command;
 pub(crate) use commit::commit_as_desktop;
 pub use commit::{inspect_commit, write_commit_view};
-pub use diff::diff_command;
 pub(crate) use diff::diff_as_desktop;
-pub(crate) use history::history_as_desktop;
-pub use history::{inspect_history, write_history_view};
+pub use diff::diff_command;
+pub(crate) use history::{filtered_history_as_desktop, history_as_desktop};
+pub use history::{HistoryFilter, inspect_history, write_history_view};
 
 const MAX_ENTRIES: usize = 24;
 const MAX_VIEW_ENTRIES: usize = 256;
@@ -37,9 +41,9 @@ struct FileName {
 
 impl FileName {
     fn hex(&self) -> String {
-        self.path_hex.clone().unwrap_or_else(|| {
-            crate::monitor::process_location::hex_path(Path::new(&self.path))
-        })
+        self.path_hex
+            .clone()
+            .unwrap_or_else(|| crate::monitor::process_location::hex_path(Path::new(&self.path)))
     }
 
     fn new(bytes: &[u8]) -> Self {
@@ -75,8 +79,50 @@ struct Counts {
     conflicts: usize,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusFilter {
+    #[default]
+    All,
+    Staged,
+    Unstaged,
+    Untracked,
+    Conflicts,
+}
+
+impl std::str::FromStr for StatusFilter {
+    type Err = anyhow::Error;
+    fn from_str(value: &str) -> Result<Self> {
+        Self::deserialize(serde_json::Value::String(value.into()))
+            .context("Git 分類須為 all、staged、unstaged、untracked 或 conflicts")
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusQuery {
+    pub filter: StatusFilter,
+    #[serde(default)]
+    pub start: usize,
+    pub anchor: Option<String>,
+}
+
+impl Counts {
+    fn matching(&self, filter: StatusFilter) -> usize {
+        match filter {
+            StatusFilter::All => self.changed_paths,
+            StatusFilter::Staged => self.staged,
+            StatusFilter::Unstaged => self.unstaged,
+            StatusFilter::Untracked => self.untracked_paths,
+            StatusFilter::Conflicts => self.conflicts,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Status {
+    filter: StatusFilter,
+    matched_paths: usize,
     repository: FileName,
     branch: Option<String>,
     head: Option<String>,
@@ -87,12 +133,44 @@ pub struct Status {
     unborn: bool,
     filters_disabled: bool,
     counts: Counts,
+    start: usize,
+    next_start: Option<usize>,
+    anchor: String,
     omitted: usize,
     changes: Vec<Change>,
 }
 
+#[cfg(test)]
 fn parse(root: &[u8], data: &[u8], filters_disabled: bool, limit: usize) -> Result<Status> {
+    parse_page(root, data, filters_disabled, limit, &StatusQuery::default())
+}
+
+fn parse_page(
+    root: &[u8],
+    data: &[u8],
+    filters_disabled: bool,
+    limit: usize,
+    query: &StatusQuery,
+) -> Result<Status> {
+    let start = query.start;
+    let filter = query.filter;
+    // 同一個 HEAD 下，暫存區、未追蹤路徑與排序仍可能改變。
+    let mut digest = Sha256::new();
+    digest.update(root);
+    digest.update([0, u8::from(filters_disabled)]);
+    if filter != StatusFilter::All {
+        digest.update(serde_json::to_vec(&filter)?);
+        digest.update([0]);
+    }
+    digest.update(data);
+    let anchor = format!("{:x}", digest.finalize());
+    ensure!(
+        query.anchor.as_deref().is_none_or(|value| value == anchor),
+        "Git 工作樹狀態已變更，請從第一頁重新讀取"
+    );
     let mut status = Status {
+        filter,
+        matched_paths: 0,
         repository: FileName::new(root),
         branch: None,
         head: None,
@@ -103,6 +181,9 @@ fn parse(root: &[u8], data: &[u8], filters_disabled: bool, limit: usize) -> Resu
         unborn: false,
         filters_disabled,
         counts: Counts::default(),
+        start,
+        next_start: None,
+        anchor,
         omitted: 0,
         changes: Vec::new(),
     };
@@ -140,14 +221,25 @@ fn parse(root: &[u8], data: &[u8], filters_disabled: bool, limit: usize) -> Resu
             }
             continue;
         }
+        // 先更新整棵工作樹的統計，只有分類計數增加時才佔用該分類的頁面位置。
+        let before = status.counts.matching(filter);
         let change = parse_change(record, &mut records, &mut status.counts)?;
         status.counts.changed_paths += 1;
-        if status.changes.len() < limit {
-            status.changes.push(change);
-        } else {
-            status.omitted += 1;
+        if before >= start
+            && status.changes.len() < limit
+            && status.counts.matching(filter) > before
+        {
+            status.changes.push(change.into_owned());
         }
     }
+    status.matched_paths = status.counts.matching(filter);
+    ensure!(
+        start == 0 || start < status.matched_paths,
+        "Git 工作樹起始索引超出範圍"
+    );
+    let end = start + status.changes.len();
+    status.omitted = status.matched_paths - end;
+    status.next_start = (status.omitted > 0).then_some(end);
     ensure!(
         status.branch.is_some() || status.detached,
         "Git 未回傳分支狀態"
@@ -155,15 +247,37 @@ fn parse(root: &[u8], data: &[u8], filters_disabled: bool, limit: usize) -> Resu
     Ok(status)
 }
 
+struct RawChange<'a> {
+    path: &'a [u8],
+    original: Option<&'a [u8]>,
+    kind: &'static str,
+    index_status: Option<char>,
+    worktree_status: Option<char>,
+    submodule: bool,
+}
+
+impl RawChange<'_> {
+    fn into_owned(self) -> Change {
+        Change {
+            name: FileName::new(self.path),
+            original: self.original.map(FileName::new),
+            kind: self.kind,
+            index_status: self.index_status,
+            worktree_status: self.worktree_status,
+            submodule: self.submodule,
+        }
+    }
+}
+
 fn parse_change<'a>(
     record: &'a [u8],
     records: &mut impl Iterator<Item = &'a [u8]>,
     counts: &mut Counts,
-) -> Result<Change> {
+) -> Result<RawChange<'a>> {
     if let Some(path) = record.strip_prefix(b"? ") {
         counts.untracked_paths += 1;
-        return Ok(Change {
-            name: FileName::new(path),
+        return Ok(RawChange {
+            path,
             original: None,
             kind: "untracked",
             index_status: None,
@@ -200,7 +314,7 @@ fn parse_change<'a>(
             } else {
                 "renamed"
             };
-            (kind, Some(FileName::new(from)))
+            (kind, Some(from))
         }
         b"u" => ("conflict", None),
         _ => anyhow::bail!("Git 記錄類型格式錯誤"),
@@ -211,8 +325,8 @@ fn parse_change<'a>(
         counts.staged += usize::from(index != b'.');
         counts.unstaged += usize::from(worktree != b'.');
     }
-    Ok(Change {
-        name: FileName::new(path),
+    Ok(RawChange {
+        path,
         original,
         kind,
         index_status: (index != b'.').then_some(char::from(index)),
@@ -222,11 +336,47 @@ fn parse_change<'a>(
 }
 
 pub fn inspect(path: &Path) -> Result<Status> {
-    read(path, false, None, None, MAX_ENTRIES)
+    inspect_page(path, 0, None)
+}
+
+pub fn inspect_page(path: &Path, start: usize, anchor: Option<&str>) -> Result<Status> {
+    inspect_query(
+        path,
+        &StatusQuery {
+            start,
+            anchor: anchor.map(str::to_owned),
+            ..Default::default()
+        },
+    )
+}
+
+pub fn inspect_query(path: &Path, query: &StatusQuery) -> Result<Status> {
+    read(path, false, None, None, MAX_ENTRIES, query)
 }
 
 pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
-    let status = read(path, false, None, None, MAX_VIEW_ENTRIES)?;
+    write_view_page(path, 0, None, out)
+}
+
+pub fn write_view_page(
+    path: &Path,
+    start: usize,
+    anchor: Option<&str>,
+    out: &mut impl Write,
+) -> Result<()> {
+    write_view_query(
+        path,
+        &StatusQuery {
+            start,
+            anchor: anchor.map(str::to_owned),
+            ..Default::default()
+        },
+        out,
+    )
+}
+
+pub fn write_view_query(path: &Path, query: &StatusQuery, out: &mut impl Write) -> Result<()> {
+    let status = read(path, false, None, None, MAX_VIEW_ENTRIES, query)?;
     let counts = &status.counts;
     let flags = (if status.detached {
         1
@@ -242,7 +392,9 @@ pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
         });
     writeln!(
         out,
-        "v2\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "v3\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        status.anchor,
+        status.start,
         counts.staged,
         counts.unstaged,
         counts.untracked_paths,
@@ -281,7 +433,10 @@ pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
             out,
             "{index}{worktree}{conflict}\t{}\t{}\t{}\t{}",
             change.name.hex(),
-            change.original.as_ref().map_or_else(String::new, FileName::hex),
+            change
+                .original
+                .as_ref()
+                .map_or_else(String::new, FileName::hex),
             view_label(&change.name.path),
             change
                 .original
@@ -307,10 +462,11 @@ fn view_label(text: &str) -> String {
 
 pub(crate) fn inspect_as_desktop(
     path: &Path,
+    query: &StatusQuery,
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<Status> {
-    read(path, true, until, stop, MAX_ENTRIES)
+    read(path, true, until, stop, MAX_ENTRIES, query)
 }
 
 struct Repository<'a> {
@@ -431,7 +587,18 @@ fn read(
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
     limit: usize,
+    query: &StatusQuery,
 ) -> Result<Status> {
+    let start = query.start;
+    let anchor = query.anchor.as_deref();
+    ensure!(
+        start == 0 || anchor.is_some(),
+        "續讀 Git 工作樹需要清單識別碼"
+    );
+    ensure!(
+        anchor.is_none_or(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+        "Git 工作樹清單識別碼無效"
+    );
     let repo = Repository::open(path, desktop, until, stop)?;
 
     let (mut status, filters_disabled) = repo.command_without_filters()?;
@@ -447,7 +614,7 @@ fn read(
     ]);
     let (code, output) = repo.run(&mut status, 8 * 1024 * 1024)?;
     ensure!(code.success(), "無法取得 Git 工作樹狀態");
-    parse(&repo.root, &output, filters_disabled, limit)
+    parse_page(&repo.root, &output, filters_disabled, limit, query)
 }
 
 #[cfg(test)]

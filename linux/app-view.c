@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "app-view.h"
+#include "control-text.h"
+#include "collection.h"
 #include "wallpaper.h"
 #include "app-document.h"
 #include "../kernel/kernel.h"
@@ -27,14 +29,30 @@ static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
-                 APP_EDITOR_WEATHER, APP_EDITOR_SPATIAL, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 static enum AppEditor next_editor, active_editor;
 static bool document_closing, mail_settings, next_mail_settings, skip_view;
 static bool editor_drag;
+static unsigned drag_x, drag_y;
+void app_view_release_pointer(void) {
+  if (!editor_drag) return;
+  editor_drag=false;
+  webview_editor_pointer(WEB_EDITOR_POINTER_UP,drag_x,drag_y);
+}
 static char *pending_view;
 static char pending_kind;
-static bool pending_close_sent;
+static bool close_requested, pending_close_sent;
+static uint64_t close_sent_at;
+enum CloseChoice { CLOSE_CANCEL, CLOSE_RETRY, CLOSE_FORCE, CLOSE_CHOICES };
+static bool close_dialog;
+static enum CloseChoice close_choice;
+
+static void dismiss_close_dialog(void) {
+  if (!close_dialog) return;
+  close_dialog = false;
+  desktop_invalidate();
+}
 static struct DocumentOpen {
   char path[PATH_MAX];
   const char *command;
@@ -53,7 +71,7 @@ static void close_content(void);
 static bool office_editor(enum AppEditor editor) { return editor == APP_EDITOR_OFFICE || editor == APP_EDITOR_SLIDES; }
 
 static void open_native_fallback(void) {
-  if (document_open.editor == APP_EDITOR_TEXT) text_editor_open(document_open.path);
+  if (document_open.editor == APP_EDITOR_TABLE || document_open.editor == APP_EDITOR_TEXT) text_editor_open(document_open.path);
   else if (document_open.editor == APP_EDITOR_IMAGE) files_open_image(document_open.path);
   document_open = (struct DocumentOpen){0};
 }
@@ -68,6 +86,7 @@ static bool launch_editor(const char *path,enum AppEditor editor,const char *com
   else if (!document_open.launching) {
     document_open.launching = true;
     send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_IMAGE ? "paint-open" :
+               editor == APP_EDITOR_TABLE ? "table-open" :
                editor == APP_EDITOR_SPREADSHEET ? "spreadsheet-open" :
                editor == APP_EDITOR_SLIDES ? "slides-open" :
                editor == APP_EDITOR_OFFICE ? "office-open" : "open");
@@ -76,6 +95,11 @@ static bool launch_editor(const char *path,enum AppEditor editor,const char *com
 }
 static bool open_editor_file(const char *path,enum AppEditor editor) { return launch_editor(path,editor,NULL); }
 bool app_view_open_document(const char *path) { return open_editor_file(path,APP_EDITOR_TEXT); }
+bool app_view_open_table(const char *path) {
+  const char *ext = strrchr(path,'.');
+  return ext && (!strcasecmp(ext,".csv") || !strcasecmp(ext,".tsv") || !strcasecmp(ext,".json")) &&
+         open_editor_file(path,APP_EDITOR_TABLE);
+}
 bool app_view_open_spreadsheet(const char *path) { return open_editor_file(path,APP_EDITOR_SPREADSHEET); }
 bool app_view_open_office(const char *path) {
   const char *ext = strrchr(path,'.');
@@ -145,14 +169,15 @@ bool app_view_open_mailto(const char *uri) {
   explicit_bzero(request,strlen(request));
   return true;
 }
-/* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
-static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
-  double scale = fmin(1., fmin((double)WEB_MAX_EDGE / w, (double)WEB_MAX_EDGE / h));
-  scale = fmin(scale, sqrt((double)WEB_MAX_PIXELS / ((double)w * h)));
-  *fw = (unsigned)fmax(1., w * scale);
-  *fh = (unsigned)fmax(1., h * scale);
-}
 const char *app_view_title(void) { return title; }
+/* 文件仍在讀寫時保留關閉意圖，交由原編輯器詢問未儲存的變更。 */
+static void request_editor_close(void) {
+  if (pending_close_sent || app_document_busy() || !webview_editor_supported() ||
+      screen_guard_active() || power_waiting() || window_focus() != WIN_CONTENT) return;
+  pending_close_sent = true;
+  close_sent_at = hal.millis();
+  webview_editor_check_close();
+}
 void app_view_poll(void) {
   bool locked = screen_guard_active() || power_waiting();
   if (locked && mail_open.staged) skip_view = true;
@@ -160,6 +185,7 @@ void app_view_poll(void) {
       (mail_open.draft && !mail_open.staged && active_editor == APP_EDITOR_MAIL && webview_failed()))
     clear_mail_open();
   bool visible = is_web && window_content_visible(WIN_CONTENT);
+  if (locked || !visible || window_focus()!=WIN_CONTENT) app_view_release_pointer();
   webview_set_visible(!is_web || visible);
   bool webview_dma = visible && window_focus() == WIN_CONTENT && graphics_supports_dma();
   wallpaper_video_yield_dma(webview_dma);
@@ -173,10 +199,8 @@ void app_view_poll(void) {
   bool changed = webview_poll_frame();
   if (previous_dma && !webview_dma_extent(&dma_w,&dma_h)) graphics_release_dma();
   app_document_poll();
-  if (pending_view && !pending_close_sent && !app_document_busy() && webview_editor_supported()) {
-    pending_close_sent = true;
-    webview_editor_check_close();
-  }
+  if (webview_failed() || locked || app_document_busy()) dismiss_close_dialog();
+  if (pending_view || close_requested) request_editor_close();
   if (document_open.editor && document_open.editor == active_editor && !document_open.launching &&
       !app_document_busy() && window_focus() == WIN_CONTENT) {
     if (webview_failed()) open_native_fallback();
@@ -200,11 +224,24 @@ void app_view_poll(void) {
   char *request = webview_editor_request(&editor_id);
   if (request) {
     bool selected = !strcmp(request,"selected"), skipped = !strcmp(request,"skip-selected");
-    if (!active_editor || window_focus() != WIN_CONTENT) {
+    /* 只接受本視窗已要求的關閉回覆，切換焦點不應遺失這筆回覆。 */
+    bool cancelled = pending_close_sent && !strcmp(request,"stay");
+    bool accepted = pending_close_sent && !strcmp(request,"close");
+    if (cancelled || accepted) {
+      pending_close_sent = false;
+      dismiss_close_dialog();
+    }
+    bool in_background = window_focus() != WIN_CONTENT;
+    if (!active_editor || (in_background && !cancelled && !(accepted && !pending_view)) ||
+        (accepted && (locked || app_document_busy()))) {
       if (document_open.notified && (selected || skipped))
         document_open = (struct DocumentOpen){0};
       if (mail_open.notified && !strcmp(request,"mail-draft")) clear_mail_open();
       webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (active_editor == APP_EDITOR_COPY) {
+      if (!locked && !pending_view && !app_document_busy() && !strncmp(request,"clip\n",5))
+        app_document_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
     } else if (selected || skipped) {
       if (document_open.notified && document_open.editor == active_editor) {
         if (selected && active_editor == APP_EDITOR_SPREADSHEET)
@@ -213,7 +250,9 @@ void app_view_poll(void) {
           if (document_open.command) app_document_office_request(editor_id,document_open.command);
           else app_document_office_open_path(editor_id,document_open.path);
         }
-        else if (selected) app_document_open_path(editor_id,document_open.path,active_editor == APP_EDITOR_IMAGE);
+        else if (selected) app_document_open_path(editor_id,document_open.path,
+            active_editor == APP_EDITOR_IMAGE ? DOCUMENT_IMAGE :
+            active_editor == APP_EDITOR_TABLE ? DOCUMENT_TABLE : DOCUMENT_TEXT);
         else webview_editor_reply(editor_id,"C");
         document_open = (struct DocumentOpen){0};
       } else webview_editor_reply(editor_id,"C");
@@ -223,6 +262,7 @@ void app_view_poll(void) {
         clear_mail_open();
       } else webview_editor_reply(editor_id,locked ? "E\tunavailable" : "C");
     } else if (!strcmp(request,"stay")) {
+      close_requested = false;
       if (pending_view && !document_open.launching && document_open.editor != active_editor)
         document_open = (struct DocumentOpen){0};
       free(pending_view);
@@ -251,6 +291,13 @@ void app_view_poll(void) {
     else if (active_editor == APP_EDITOR_CALENDAR || active_editor == APP_EDITOR_WEATHER)
       app_document_daily_request(editor_id,request,active_editor == APP_EDITOR_WEATHER);
     else if (active_editor == APP_EDITOR_MAIL) app_document_mail_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_TABLE) {
+      if (locked || pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
+      else if (!strcmp(request,"open")) app_document_request(editor_id,"table-open");
+      else if (!strncmp(request,"clip\n",5) || !strncmp(request,"table-copy\n",11))
+        app_document_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tinvalid");
+    }
     else if (active_editor == APP_EDITOR_SPATIAL) app_document_spatial_request(editor_id,request);
     else if (active_editor == APP_EDITOR_SPREADSHEET) app_document_spreadsheet_request(editor_id,request);
     else if (office_editor(active_editor)) {
@@ -286,7 +333,7 @@ static void close_content(void) {
   app_document_reset();
   free(pending_view);
   pending_view = NULL;
-  pending_close_sent = false;
+  close_dialog = close_requested = pending_close_sent = false;
   if (is_web) {
     unsigned w, h;
     linux_image_detach(webview_pixels(&w,&h));
@@ -308,10 +355,20 @@ void app_view_close(void) {
   close_content();
 }
 bool app_view_can_close(void) {
-  if (!active_editor || active_editor == APP_EDITOR_WEATHER || document_closing || !webview_editor_supported()) return true;
+  app_view_release_pointer();
+  if (!active_editor || active_editor == APP_EDITOR_WEATHER || active_editor == APP_EDITOR_COPY || active_editor == APP_EDITOR_OFFICE_SUITE || document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
-  if (!app_document_busy()) webview_editor_check_close();
+  close_requested = true;
+  /* 逾時可能是使用者還在決定是否存檔，只有再次要求關閉才顯示原生選項。 */
+  if (pending_close_sent && hal.millis() - close_sent_at >= 3000 &&
+      !app_document_busy() && !power_waiting() && !screen_guard_active()) {
+    close_choice = CLOSE_CANCEL;
+    close_dialog = true;
+    desktop_invalidate();
+    return false;
+  }
+  request_editor_close();
   return false;
 }
 void app_view_message(char kind, const char *text) {
@@ -363,6 +420,8 @@ void app_view_message(char kind, const char *text) {
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
                          !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
                          !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
+                         !strcmp(text,"copy-only") ? APP_EDITOR_COPY :
+                         !strcmp(text,"table") ? APP_EDITOR_TABLE :
                          !strcmp(text,"spreadsheet") ? APP_EDITOR_SPREADSHEET :
                          !strcmp(text,"office-suite") ? APP_EDITOR_OFFICE_SUITE :
                          !strcmp(text,"slides") ? APP_EDITOR_SLIDES :
@@ -386,15 +445,14 @@ void app_view_message(char kind, const char *text) {
     document_open.editor = next_editor;
     document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
-  if (active_editor && active_editor != APP_EDITOR_WEATHER && webview_editor_supported()) {
+  if (active_editor && active_editor != APP_EDITOR_WEATHER && active_editor != APP_EDITOR_COPY && active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(pending_view);
     pending_view = pending;
     pending_kind = kind;
-    pending_close_sent = !app_document_busy();
     window_open(WIN_CONTENT);
-    if (pending_close_sent) webview_editor_check_close();
+    request_editor_close();
     return;
   }
   close_content();
@@ -411,7 +469,7 @@ void app_view_message(char kind, const char *text) {
     active_editor = next_editor;
     mail_settings = next_mail_settings;
     unsigned fw, fh;
-    web_extent(win->w - 4, win->h - 40, &fw, &fh);
+    webview_extent(win->w - 4, win->h - 40, &fw, &fh);
     webview_open(text, script, locales[desktop_locale()], fw, fh);
   } else
     while (*text && count < 384) {
@@ -437,7 +495,7 @@ bool app_view_prepare_web(int w, int h) {
     return false;
   if (w > 0 && h > 0) {
     unsigned fw, fh;
-    web_extent(w, h, &fw, &fh);
+    webview_extent(w, h, &fw, &fh);
     if (linux_host_fullscreen_supported() && window_resizing(WIN_CONTENT))
       webview_resize_after_frame(fw, fh);
     else
@@ -445,9 +503,52 @@ bool app_view_prepare_web(int w, int h) {
   }
   return true;
 }
+static struct ControlRect close_card(int w,int h) {
+  int width = w < 500 ? w-12 : 488;
+  int height = h < 160 ? h-8 : 152;
+  return (struct ControlRect){(w-width)/2,(h-height)/2,width,height};
+}
+static struct ControlRect close_button(struct ControlRect card,enum CloseChoice choice) {
+  struct ControlRect bar = {card.x+8,card.y+card.h-48,card.w-16,36};
+  struct ControlRect r = control_segment(bar,choice,CLOSE_CHOICES);
+  r.x += 3;
+  r.w -= 6;
+  return r;
+}
+static void draw_close_dialog(int w,int h) {
+  static const unsigned labels[] = {T_cancel_action,T_notification_retry,T_proc_signal_kill};
+  struct ControlRect card = close_card(w,h);
+  rect(0,0,w,h,BG);
+  if (card.w < 100 || card.h < 96) return;
+  control_card(card.x,card.y,card.w,card.h);
+  control_fit_caption((struct ControlRect){card.x+12,card.y+6,card.w-24,32},title,INK,19,true);
+  struct ControlRect hint = {card.x+12,card.y+38,card.w-24,card.h-88};
+  if (text_width_pixels(tr(T_proc_signal_warning),14) > hint.w && hint.h >= 40)
+    control_hint_lines(hint,tr(T_proc_signal_warning),true);
+  else control_fit_caption(hint,tr(T_proc_signal_warning),DIM,16,true);
+  for (enum CloseChoice i=CLOSE_CANCEL;i<CLOSE_CHOICES;++i) {
+    struct ControlRect r = close_button(card,i);
+    control_face(r.x,r.y,r.w,r.h,i==close_choice);
+    control_fit_caption(r,tr(labels[i]),i==close_choice ? ON_ACCENT : INK,15,true);
+  }
+}
+static void choose_close(enum CloseChoice choice) {
+  dismiss_close_dialog();
+  if (choice == CLOSE_CANCEL || app_document_busy() || screen_guard_active() ||
+      power_waiting() || window_focus() != WIN_CONTENT) return;
+  if (choice == CLOSE_RETRY) {
+    pending_close_sent = false;
+    request_editor_close();
+  } else if (choice == CLOSE_FORCE) {
+    document_closing = true;
+    window_close(WIN_CONTENT);
+    document_closing = false;
+  }
+}
 void app_view_draw(int w, int h) {
   if (w <= 0 || h <= 0)
     return;
+  if (close_dialog) { draw_close_dialog(w,h); return; }
   if (app_view_prepare_web(w, h)) {
     if (webview_failed()) {
       rect(0, 0, w, h, BG);
@@ -512,16 +613,25 @@ void app_view_draw(int w, int h) {
 void app_view_tap(int x, int y, int w, int h) {
   if (x < 0 || y < 0 || x >= w || y >= h)
     return;
+  if (close_dialog) {
+    struct ControlRect card = close_card(w,h);
+    if (card.w >= 100 && card.h >= 96)
+      for (enum CloseChoice i=CLOSE_CANCEL;i<CLOSE_CHOICES;++i)
+        if (control_contains(close_button(card,i),x,y)) { choose_close(i); break; }
+    return;
+  }
   if (is_web) {
     unsigned fw, fh;
     if (webview_failed() || (!webview_pixels(&fw, &fh) && !webview_dma_extent(&fw,&fh)))
       return;
     /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
-    web_extent(w, h, &fw, &fh);
+    webview_extent(w, h, &fw, &fh);
     webview_resize(fw, fh);
     if ((active_editor || linux_host_fullscreen_supported()) && webview_editor_supported()) {
       editor_drag = true;
-      webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,(unsigned)x*fw/w,(unsigned)y*fh/h);
+      drag_x=(unsigned)x*fw/w;
+      drag_y=(unsigned)y*fh/h;
+      webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,drag_x,drag_y);
     } else webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
   } else {
     turn = (turn + (x < w / 2 ? 23 : 1)) % 24;
@@ -530,7 +640,7 @@ void app_view_tap(int x, int y, int w, int h) {
   }
 }
 void app_view_hover(int x,int y,bool active) {
-  if (!is_web || editor_drag) return;
+  if (!is_web || editor_drag || close_dialog) return;
   const struct Window *p = window_get(WIN_CONTENT);
   x -= p->x+2;
   y -= p->y+36;
@@ -540,27 +650,29 @@ void app_view_hover(int x,int y,bool active) {
     return;
   }
   unsigned fw, fh;
-  web_extent(w,h,&fw,&fh);
+  webview_extent(w,h,&fw,&fh);
   webview_hover((unsigned)x*fw/w,(unsigned)y*fh/h);
 }
 bool app_view_motion(int x,int y,int w,int h,bool down) {
   if (!editor_drag) return false;
-  editor_drag = down && window_focus() == WIN_CONTENT;
+  down = down && window_focus() == WIN_CONTENT;
   if (w > 0 && h > 0) {
     unsigned fw, fh;
-    web_extent(w,h,&fw,&fh);
+    webview_extent(w,h,&fw,&fh);
     x = x < 0 ? 0 : x < w ? x : w-1;
     y = y < 0 ? 0 : y < h ? y : h-1;
-    webview_editor_pointer(editor_drag ? WEB_EDITOR_POINTER_MOVE : WEB_EDITOR_POINTER_UP,
-                           (unsigned)x*fw/w,(unsigned)y*fh/h);
+    drag_x=(unsigned)x*fw/w;
+    drag_y=(unsigned)y*fh/h;
+    if (down) webview_editor_pointer(WEB_EDITOR_POINTER_MOVE,drag_x,drag_y);
   }
+  if (!down || w<=0 || h<=0) app_view_release_pointer();
   return true;
 }
 void app_view_scroll(int x,int y,int w,int h,int lines) {
-  if ((!active_editor && !(is_web && linux_host_fullscreen_supported())) ||
+  if (close_dialog || (!active_editor && !(is_web && linux_host_fullscreen_supported())) ||
       x < 0 || y < 0 || x >= w || y >= h) return;
   unsigned fw, fh;
-  web_extent(w,h,&fw,&fh);
+  webview_extent(w,h,&fw,&fh);
   for (int i = 0, count = lines < 0 ? -lines : lines; i < count && i < 8; ++i)
     webview_editor_pointer(lines < 0 ? WEB_EDITOR_WHEEL_UP : WEB_EDITOR_WHEEL_DOWN,
                            (unsigned)x*fw/w,(unsigned)y*fh/h);
@@ -568,6 +680,16 @@ void app_view_scroll(int x,int y,int w,int h,int lines) {
 bool app_view_key(unsigned code, bool down, bool control) {
   if (window_focus() != WIN_CONTENT)
     return false;
+  if (close_dialog) {
+    if (!down) return true;
+    if (code == KEY_ESCAPE) choose_close(CLOSE_CANCEL);
+    else if (code == KEY_ENTER || code == KEY_KP_ENTER || code == KEY_SPACE) choose_close(close_choice);
+    else if (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_TAB) {
+      close_choice = (close_choice + (code == KEY_LEFT ? CLOSE_CHOICES-1 : 1)) % CLOSE_CHOICES;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (!is_web || webview_failed()) {
     if (!is_web && down && (code == KEY_LEFT || code == KEY_RIGHT)) {
       turn = (turn + (code == KEY_LEFT ? 23 : 1)) % 24;

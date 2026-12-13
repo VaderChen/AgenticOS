@@ -123,6 +123,18 @@ int main(void) {
   snprintf(character_view_query(),DESKTOP_EDIT_BYTES,"U+D800");
   settle();
   assert(!view.count);
+  tap(control_search_clear_box(input_box(w->w-4)));
+  settle();
+  assert(!*view.query && view.group==1 && view.count>35 && view.field==SEARCH);
+  view.count=0;
+  view.failed=true;
+  occlusion_draw_scene();
+  tap(copy_box(w->w-4));
+  settle();
+  assert(view.count>35 && !view.failed);
+  key(KEY_F5);
+  settle();
+  assert(view.count>35 && !view.failed);
 
   shortcut();
   assert(!window_get(WIN_CHARACTERS)->open);

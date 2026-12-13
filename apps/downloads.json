@@ -1,4 +1,55 @@
 {
+  "office.text-stats": {
+    "source_files": [
+      "apps/local-tools/README.md",
+      "apps/local-tools/index.html",
+      "apps/local-tools/tools.js",
+      "src/local_tools.rs",
+      "src/calculator/units.rs"
+    ]
+  },
+  "development.timestamp": {
+    "source_files": [
+      "apps/local-tools/README.md",
+      "apps/local-tools/index.html",
+      "apps/local-tools/tools.js",
+      "src/local_tools.rs",
+      "src/calculator/units.rs"
+    ]
+  },
+  "utilities.units": {
+    "source_files": [
+      "apps/local-tools/README.md",
+      "apps/local-tools/index.html",
+      "apps/local-tools/tools.js",
+      "src/local_tools.rs",
+      "src/calculator/units.rs"
+    ]
+  },
+  "development.table": {
+    "source_files": [
+      "apps/table-tools/README.md",
+      "apps/table-tools/index.html",
+      "apps/table-tools/table.js",
+      "src/table_tools.rs"
+    ]
+  },
+  "development.codec": {
+    "source_files": [
+      "apps/codec/README.md",
+      "apps/codec/index.html",
+      "apps/codec/codec.js",
+      "src/codec.rs"
+    ]
+  },
+  "development.json": {
+    "source_files": [
+      "apps/json-tools/README.md",
+      "apps/json-tools/index.html",
+      "apps/json-tools/tools.js",
+      "src/json_tools.rs"
+    ]
+  },
   "games.gomoku": {
     "source_files": [
       "apps/games/game.html",
@@ -240,6 +291,7 @@
     "source_files": [
       "apps/spatial-audio/index.html",
       "apps/spatial-audio/app.js",
+      "apps/spatial-audio/app.bundle.js",
       "src/spatial_audio.rs",
       "src/spatial_audio/command.rs",
       "src/audio_devices/spatial.rs",

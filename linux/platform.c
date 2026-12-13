@@ -35,6 +35,7 @@
 #include "notification-view.h"
 #include "process-view.h"
 #include "files-view.h"
+#include "svn-view.h"
 #include "git-view.h"
 #include "print-view.h"
 #include "desktop-open.h"
@@ -576,7 +577,7 @@ static void idle(void) {
          WALLPAPER = FILE_BACKGROUND + 1, AUDIO_DEVICES = WALLPAPER + 1,
          AUDIO_HOTPLUG = AUDIO_DEVICES + 1, PANEL_MODE = AUDIO_HOTPLUG + 1,
          DESKTOP_FOLDER = PANEL_MODE + 1, THEME = DESKTOP_FOLDER + DESKTOP_FOLDER_WAITERS,
-         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, BASE_WAITERS = KMS_FLIP + 1 };
+         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, BASE_WAITERS = SVN + 1 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -592,6 +593,7 @@ static void idle(void) {
       {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0},
       {git_view_fd(), POLLIN, 0}, {clock_visible ? files_watch_fd() : -1, POLLIN, 0},
       {print_view_fd(), POLLIN, 0}, {monitor_log_export_fd(), POLLIN, 0}};
+  waiters[SVN]=(struct pollfd){svn_fd(),POLLIN,0};
   desktop_open_waiters(waiters+OPENER);
   vnc_share_waiters(waiters+VNC_SHARE);
   waiters[VNC_VIEWER]=(struct pollfd){remote_viewer_fd(vnc),POLLIN,0};
@@ -628,11 +630,12 @@ static void idle(void) {
   if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
                        process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
-                       monitor_health_reap_pending() || git_view_reaping() || print_view_reaping() ||
+                       monitor_health_reap_pending() || svn_reaping() || git_view_reaping() || print_view_reaping() ||
                        remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
                        yourdesk_host_reaping() || files_layout_pending() || files_thumbnail_pending() || clock_world_pending() ||
                        linux_battery_estimate_pending() || power_profile_pending() || files_need_poll ||
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
+  wait_ms = power_idle_wait(wait_ms);
   wait_ms = webview_idle_wait(current, wait_ms);
   wait_ms = media_view_idle_wait(current, wait_ms);
   wait_ms = wallpaper_video_wait(current,wait_ms);
@@ -708,6 +711,7 @@ static void idle(void) {
   audio_devices_poll(awakened,ready > 0 ? waiters[AUDIO_DEVICES].revents : 0,
                     ready > 0 ? waiters[AUDIO_HOTPLUG].revents : 0);
   text_editor_poll();
+  svn_poll();
   git_view_poll();
   print_view_poll();
 }
@@ -2275,22 +2279,6 @@ static bool open_kms(const struct FrameSpec *frame) {
   return true;
 }
 
-static bool covers_patches(const struct DamageRegions *updates,const struct DamageRegions *patches) {
-  for (unsigned i=0; i<patches->count; ++i) {
-    struct Region old = patches->areas[i];
-    bool covered = false;
-    for (unsigned j=0; j<updates->count; ++j) {
-      struct Region area = updates->areas[j];
-      if (area.x <= old.x && area.y <= old.y && area.x+area.w >= old.x+old.w && area.y+area.h >= old.y+old.h) {
-        covered = true;
-        break;
-      }
-    }
-    if (!covered) return false;
-  }
-  return true;
-}
-
 static uint64_t scanout_pixels(const struct DamageRegions *updates) {
   uint64_t pixels = 0;
   for (unsigned i=0; i<updates->count; ++i)
@@ -2298,12 +2286,12 @@ static uint64_t scanout_pixels(const struct DamageRegions *updates) {
   return pixels;
 }
 
-static bool present_kms(struct FrameSpec frame,const struct DamageRegions *updates,
-                        const uint32_t *layer,const struct LayerRow *rows,uint64_t started_us) {
+static struct DamageRegions scanout_redraw_tiles(const struct FrameSpec *frame,
+                                                   const struct DamageRegions *updates) {
   struct DamageRegions tiles = *updates;
   /* 翻轉採雙緩衝，寫入前補上此緩衝區未顯示的上一幀變更。 */
   if (kms_frames < GFX_SCANOUT_SLOTS)
-    tiles = (struct DamageRegions){.count=1,.areas={{0,0,frame.dw,frame.dh}}};
+    tiles = (struct DamageRegions){.count=1,.areas={{0,0,frame->dw,frame->dh}}};
   else
     for (unsigned i=0; i<kms_previous_damage.count; ++i)
       graphics_add_region(&tiles,kms_previous_damage.areas[i]);
@@ -2316,22 +2304,31 @@ static bool present_kms(struct FrameSpec frame,const struct DamageRegions *updat
       bounds = graphics_bounds(bounds,tile);
     }
     /* 大面積且相鄰的更新共用一次 Vulkan 送件。分散的小區域保留原本裁切。 */
-    if (pixels >= (uint64_t)frame.dw*frame.dh/4 &&
+    if (pixels >= (uint64_t)frame->dw*frame->dh/4 &&
         (uint64_t)bounds.w*bounds.h <= pixels+pixels/4)
       tiles = (struct DamageRegions){.count=1,.areas={bounds}};
   }
+  return tiles;
+}
+
+static bool present_kms(struct FrameSpec frame,const struct DamageRegions *updates,
+                        const uint32_t *layer,const struct LayerRow *rows,uint64_t started_us) {
   struct GraphicsTransfer prior = graphics_transfer_totals();
   /* 極小區域沿用既有批次。較大的舊區塊才值得多送一次 GPU 內複製。 */
   enum { SCANOUT_REUSE_MIN_PIXELS = 4096 };
   uint64_t cached_pixels = scanout_pixels(&kms_cached_patches);
   bool cached = cached_pixels >= SCANOUT_REUSE_MIN_PIXELS;
-  bool reuse = cached && !covers_patches(updates,&kms_cached_patches);
+  bool reuse = cached && !graphics_regions_cover(updates,&kms_cached_patches);
+  /* 已保留上一幀的區塊時，只有送件失敗才需要計算雙緩衝的補畫範圍。 */
+  struct DamageRegions tiles;
+  if (!cached) tiles = scanout_redraw_tiles(&frame,updates);
   const struct DamageRegions *painted = cached ? updates : &tiles;
   bool retained = kms_frames >= GFX_SCANOUT_SLOTS &&
     (reuse || scanout_pixels(painted) >= SCANOUT_REUSE_MIN_PIXELS) &&
     graphics_scanout_patches(kms_next_slot,&frame,painted->areas,painted->count,screen.pixels,
                               layer,rows,collect_gpu_edges,reuse);
   if (!retained) {
+    if (cached) tiles = scanout_redraw_tiles(&frame,updates);
     painted = &tiles;
     bool batched = tiles.count > 1 && graphics_scanout_batch(kms_next_slot,&frame,tiles.areas,tiles.count,
                                                              screen.pixels,layer,rows,collect_gpu_edges);

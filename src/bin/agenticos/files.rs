@@ -877,7 +877,7 @@ fn associated_extension(extension: &str) -> Option<FileHandler> {
 }
 
 fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
-    use FileHandler::{Document, Media, Office, Paint, Preview, Spreadsheet, Text};
+    use FileHandler::{Document, Media, Office, Paint, Preview, Spreadsheet, Table, Text};
     let Some(extension) = extension.to_str() else {
         return &[];
     };
@@ -886,7 +886,8 @@ fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
         "otf" | "ttf" | "ttc" | "otc" => &[Preview],
         #[cfg(target_os = "linux")]
         "pdf" => &[Preview],
-        "txt" | "text" | "csv" | "tsv" | "ini" | "conf" | "log" | "properties" | "desktop" => {
+        "csv" | "tsv" | "json" => &[Preview, Text, Document, Table],
+        "txt" | "text" | "ini" | "conf" | "log" | "properties" | "desktop" => {
             &[Preview, Text, Document]
         }
         _ => match associated_extension(extension) {
@@ -899,52 +900,7 @@ fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FileHandler {
-    Preview,
-    Text,
-    Document,
-    Media,
-    Paint,
-    Spreadsheet,
-    Office,
-}
-
-impl FileHandler {
-    pub(super) const fn wire(self) -> u8 {
-        match self {
-            Self::Preview => b'p',
-            Self::Text => b't',
-            Self::Document => b'd',
-            Self::Media => b'm',
-            Self::Paint => b'a',
-            Self::Spreadsheet => b'L',
-            Self::Office => b'E',
-        }
-    }
-
-    const ALL: [Self; 7] = [Self::Preview, Self::Text, Self::Document, Self::Media, Self::Paint, Self::Spreadsheet, Self::Office];
-
-    pub(super) fn from_wire(code: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|handler| handler.wire() == code)
-    }
-
-    pub(super) fn from_name(name: &OsStr) -> Option<Self> {
-        Self::ALL.into_iter().find(|handler| name == handler.name())
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Preview => "preview",
-            Self::Text => "text-editor",
-            Self::Document => "document-editor",
-            Self::Media => "media-player",
-            Self::Paint => "paint",
-            Self::Spreadsheet => "spreadsheet",
-            Self::Office => "office",
-        }
-    }
-}
+pub(super) use agenticos::file_handler::FileHandler;
 
 pub(super) fn preferred_app(path: &Path) -> Option<FileHandler> {
     let handler = association::configured(path).ok().flatten()?;
@@ -975,6 +931,12 @@ fn write_open_handlers(path: &Path, ui: bool, out: &mut impl Write) -> io::Resul
         "default_dispatch": automatic.map_or("file-manager", FileHandler::name),
     }))?;
     writeln!(out)
+}
+
+fn table_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        extension_handlers(&ext.to_ascii_lowercase()).contains(&FileHandler::Table)
+    })
 }
 
 pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler>)> {
@@ -1013,6 +975,11 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
                 choices.push(FileHandler::Text);
             }
             choices.push(FileHandler::Document);
+        }
+        if !bytes.is_empty() && bytes.len() <= agenticos::table_tools::MAX_BYTES
+            && table_extension(&path) && preview_text(&bytes, false).is_ok()
+        {
+            choices.push(FileHandler::Table);
         }
     }
     if associated_app(&path) == Some('m') {
@@ -1516,6 +1483,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let query = search::TextQuery::compile(query, search::TextMode::from_flags(flags)?)?;
             text_editor::read(Path::new(path), true, Some(&query), text_editor::LIMIT, out)
         }
+        [cmd, path] if ui && cmd == "table-read" => text_editor::read_table(Path::new(path), out),
         [cmd, path] if ui && cmd == "document-read" => {
             text_editor::read(Path::new(path), true, None, text_editor::DOCUMENT_LIMIT, out)
         }
@@ -1527,14 +1495,14 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             picker::destination(Path::new(dir), name, out)
         }
         [cmd, path, parameter, length]
-            if ui && matches!(cmd.to_str(), Some("editor-save" | "editor-copy" | "document-save" | "document-copy")) =>
+            if ui && matches!(cmd.to_str(), Some("editor-save" | "editor-copy" | "document-save" | "document-copy" | "table-copy")) =>
         {
             let length = length
                 .to_str()
                 .and_then(|size| size.parse().ok())
                 .ok_or_else(invalid)?;
             let parameter = parameter.to_str().ok_or_else(invalid)?;
-            let limit = if cmd == "document-save" || cmd == "document-copy" {
+            let limit = if cmd == "document-save" || cmd == "document-copy" || cmd == "table-copy" {
                 text_editor::DOCUMENT_LIMIT
             } else {
                 text_editor::LIMIT
@@ -1542,7 +1510,11 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             if cmd == "editor-save" || cmd == "document-save" {
                 text_editor::save(Path::new(path), parameter, length, limit, out)
             } else {
-                let format = parameter.parse().map_err(|_| invalid())?;
+                let format = if cmd == "table-copy" {
+                    text_editor::CopyFormat::Table(parameter)
+                } else {
+                    text_editor::CopyFormat::Text(parameter.parse().map_err(|_| invalid())?)
+                };
                 text_editor::save_copy(Path::new(path), format, length, limit, out)
             }
         }
@@ -2310,13 +2282,13 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 桌面資料夾\n  agenticos --files desktop-directory [--create]\n  顯示桌面資料夾的路徑。加入 --create 時才會建立缺少的資料夾。")?;
-        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office。")?;
+        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office、table。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
         writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
-        writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex] [--filter 條件]")?;
-        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex 或 content-regex-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
+        writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 條件]")?;
+        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex、content-regex-case、content-word 或 content-word-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
         out.flush()?;
         return Ok(());
     }

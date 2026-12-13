@@ -106,7 +106,21 @@ async function packageAppDownloads(stage,version,id,add) {
     }
 }
 
-module.exports = {packageAppDownloads, releaseAssets};
+// 內建套件以識別碼和版次辨認內容，同版換檔會使升級後的程式庫拒絕載入。
+function validateAppRevisions(applications, previousReleases) {
+    const latest = new Map();
+    for (const release of previousReleases.toSorted((a,b)=>a.sequence-b.sequence))
+        for (const app of release.applications?.apps ?? []) latest.set(app.id,app);
+    const digest = app => app.packages.find(item=>item.format==='aosapp')?.sha256;
+    for (const app of applications.apps) {
+        const prior = latest.get(app.id);
+        if (prior && (app.revision < prior.revision ||
+            (app.revision === prior.revision && digest(app) !== digest(prior))))
+            throw Error('應用程式內容變更須提高版次 '+app.id+' (前版 '+prior.revision+')');
+    }
+}
+
+module.exports = {packageAppDownloads, releaseAssets, validateAppRevisions};
 if (require.main === module) {
     (async () => {
         if (process.argv[2] === '--release-files' && [4,5].includes(process.argv.length)) {

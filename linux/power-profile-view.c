@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "power-profile-view.h"
 #include "collection.h"
+#include "control-text.h"
 #include "keyboard.h"
 #include "monitor-view.h"
 #include "power.h"
@@ -175,7 +176,7 @@ static const char *mode_label(const char *mode) {
 static struct ControlRect refresh_button(int w) { return control_quick_button(w-50,8); }
 static struct ControlRect apply_button(int w,int h) { return (struct ControlRect){w-123,h-45,111,36}; }
 static struct ListView list(int w,int h) {
-  return list_view((struct ControlRect){12,LIST_Y,w-48,h-LIST_Y-54},ROW_H);
+  return list_view((struct ControlRect){12,LIST_Y,w-48,h-LIST_Y-46},ROW_H);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView view = list(w,h);
@@ -210,17 +211,19 @@ void power_profile_draw(int w,int h) {
   else control_icon_action(reload,IC_RELOAD,T_hardware_refresh,false);
   if (!loaded || status.source == UNSUPPORTED) {
     unsigned message = busy ? T_monitor_loading : notice ? notice : T_power_profile_unsupported;
-    label(15,63,tr(message),DIM,1,w-15);
+    control_status_card((struct ControlRect){12,54,w-24,h-66},notice ? IC_INFO : IC_POWER,
+                        T_power_profile_title,message,notice!=0);
     return;
   }
   unsigned source = status.source == PLATFORM ? T_power_profile_platform : T_power_profile_cpu;
-  label(15,19,tr(source),INK,1,reload.x-9);
+  linux_icon(IC_POWER,16,16,20,ACCENT,0);
+  control_fit_caption((struct ControlRect){44,8,reload.x-52,36},tr(source),INK,linux_font_pixels(16),false);
   control_card(12,55,w-24,57);
-  label(23,76,tr(T_power_profile_current),DIM,1,w/2-7);
+  control_fit_caption((struct ControlRect){24,61,w-48,20},tr(T_power_profile_current),DIM,14,false);
   const char *current = !strcmp(status.active,"-") ? tr(T_power_profile_mixed) :
                         status.source == PLATFORM ? mode_label(status.active) : status.active;
-  label(w/2,76,current,INK,1,w-23);
-  label(15,122,tr(T_power_profile_choices),DIM,1,w-16);
+  control_fit_caption((struct ControlRect){24,81,w-48,26},current,ACCENT,linux_font_pixels(17),false);
+  if (status.count) label(15,122,tr(T_power_profile_choices),DIM,1,w-16);
   struct ListView view = list(w,h);
   struct ScrollBar track = bar(w,h);
   top = scroll_step(top,track.last,0);
@@ -229,11 +232,15 @@ void power_profile_draw(int w,int h) {
     struct ControlRect row = list_view_row(view,i);
     list_view_row_draw(row,(int)idx == selected,i%2 != 0);
     const char *label = status.source == PLATFORM ? mode_label(status.mode[idx]) : status.mode[idx];
-    row_label(row.x+10,row.y,row.w-50,row.h,label,INK,1,false);
+    control_fit_caption((struct ControlRect){row.x+10,row.y,row.w-50,row.h},label,INK,linux_font_pixels(15),false);
     if (!strcmp(status.mode[idx],status.active))
       linux_icon(IC_CHECK,row.x+row.w-30,row.y+(row.h-18)/2,18,ACCENT,0);
   }
-  if (!status.count) label(15,155,tr(T_power_profile_no_common),DIM,1,w-15);
+  if (!status.count) {
+    struct ControlRect empty={12,122,w-24,h-132-(notice ? 46 : 0)};
+    control_status_card(empty,IC_INFO,empty.h<60 ? T_power_profile_no_common : T_power_profile_choices,
+                        T_power_profile_no_common,false);
+  }
   scroll_bar_draw(track,&scrollbar);
   bool apply = can_apply();
   if (notice) row_label(15,h-46,apply ? w-145 : w-30,36,tr(notice),DANGER_INK,1,false);
@@ -241,8 +248,7 @@ void power_profile_draw(int w,int h) {
     row_label(15,h-46,w-30,36,tr(T_power_profile_applying),DIM,1,false);
   if (apply) {
     struct ControlRect button = apply_button(w,h);
-    control_row(button.x,button.y,button.w,button.h,true);
-    row_label(button.x,button.y,button.w,button.h,tr(T_power_profile_apply),ACCENT,1,true);
+    control_action(button.x,button.y,button.w,IC_CHECK,tr(T_power_profile_apply),true);
   }
 }
 

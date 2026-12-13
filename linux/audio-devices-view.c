@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "audio-devices-view.h"
 #include "audio-control.h"
+#include "media-view.h"
+#include "media/protocol.h"
 #include "audio-pcm.h"
 #include "power.h"
 #include "collection.h"
@@ -285,9 +287,9 @@ static struct ControlRect spatial_option(enum SpatialMode mode,int w) {
 static size_t entries(void) { return snapshot.reply ? snapshot.count[direction]+1 : 0; }
 static struct ListView list(int w,int h) {
   const int y = LIST_Y+(spatial_visible() ? 66 : 0);
-  int available=h-y-40;
+  int available=h-y-40-(direction==OUTPUT && media_audio_visible() ? 28 : 0);
   int rows=available/ROW_H;
-  if (rows>4) rows=4;
+  if (available>=104) rows=available/52;
   int height=rows>0 ? available/rows : ROW_H;
   if (height>52) height=52;
   return list_view((struct ControlRect){12,y,w-40,available},height);
@@ -323,7 +325,8 @@ static int stream_badge(struct ControlRect row,int streams,int available) {
 }
 
 void audio_devices_draw(int w,int h) {
-  control_segments(direction_bar(w),titles,DIRECTIONS,direction);
+  struct ControlRect tabs=direction_bar(w);
+  control_segments(tabs,titles,DIRECTIONS,direction);
   struct ControlRect reload = refresh_button(w);
   control_icon_action(spatial_button(w),IC_WAVEFORM,T_audio_spatial_lab,false);
   bool busy = query.child > 0;
@@ -335,8 +338,17 @@ void audio_devices_draw(int w,int h) {
   }
   if (spatial_visible()) {
     unsigned title = snapshot.spatial == SPATIAL_OFF ? T_audio_spatial_modes : T_audio_spatial_default;
-    row_label(12,LIST_Y,w-24,25,tr(title),DIM,1,false);
-    control_segments(mode_bar(w),spatial_titles,SPATIAL_MODES,snapshot.spatial);
+    row_label_pixels(14,LIST_Y,w-28,25,tr(title),DIM,14,false);
+    struct ControlRect modes=mode_bar(w);
+    control_card(modes.x,modes.y,modes.w,modes.h);
+    for (int i=0;i<SPATIAL_MODES;i++) {
+      struct ControlRect r=spatial_option(i,w);
+      bool selected=(enum SpatialMode)i==snapshot.spatial;
+      if (selected) rounded(r.x+3,r.y+3,r.w-6,r.h-6,7,TINT);
+      r.x+=5;
+      r.w-=10;
+      control_fit_caption(r,tr(spatial_titles[i]),selected ? ACCENT : INK,14,true);
+    }
   }
   bool disconnected = strcmp(snapshot.preferred[direction],"auto") && !snapshot.connected[direction];
   const char *active = disconnected ? "auto" : snapshot.preferred[direction];
@@ -384,11 +396,28 @@ void audio_devices_draw(int w,int h) {
     rounded(center-2,track.track.y,4,track.track.h,2,LINE);
     rounded(center-2,track.thumb.y,4,track.thumb.h,2,DIM);
   } else scroll_bar_draw(track,&scrollbar);
+  if (direction==OUTPUT && media_audio_visible()) {
+    struct MediaAudioInfo info=media_audio_info();
+    char channels[48],rate[32]="",label[256];
+    snprintf(channels,sizeof channels,"%s",tr(T_audio_source_unknown));
+    if (info.channels) snprintf(channels,sizeof channels,"%u ch",info.channels);
+    if (info.rate) snprintf(rate,sizeof rate," · %u Hz",info.rate);
+    unsigned route=info.route==MEDIA_ROUTE_DIRECT ? T_audio_source_direct :
+                   info.route==MEDIA_ROUTE_PROTECTED ? T_audio_source_protected :
+                   info.route==MEDIA_ROUTE_HRTF ? T_audio_source_hrtf :
+                   info.route==MEDIA_ROUTE_SPATIAL_DEVICE ? T_audio_source_spatial_device :
+                   media_host_streaming() ? T_audio_source_idle : T_audio_source_unconfirmed;
+    snprintf(label,sizeof label,"%s · %s%s · %s",tr(media_host_streaming()?T_netflix_app:T_media_title),
+             channels,rate,tr(route));
+    rounded(12,h-68,w-24,26,6,TINT);
+    control_fit_caption((struct ControlRect){16,h-68,w-32,26},label,ACCENT,13,true);
+  }
   unsigned message = busy ? (query.applying ? T_audio_applying : T_monitor_loading) : notice;
   if (!message && disconnected) message = T_audio_disconnected;
   if (!message && !snapshot.count[direction]) message = T_audio_no_devices;
   if (!message && spatial_visible()) message = T_audio_spatial_restart;
   if (message) {
+    rect(12,h-40,w-24,1,LINE);
     const char *label=tr(message);
     if (text_width_pixels(label,13)>w-32)
       control_wrapped_hint((struct ControlRect){16,h-40,w-32,40},label);

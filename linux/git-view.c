@@ -2,6 +2,7 @@
 #include "git-view.h"
 #include "clipboard.h"
 #include "collection.h"
+#include "control-text.h"
 #include "file-wire.h"
 #include "files-wire.h"
 #include "files-view.h"
@@ -19,6 +20,7 @@
 #include <unistd.h>
 
 enum { MAX_ROWS = 256, MAX_RESPONSE = 5 * 1024 * 1024, ROW = 40, LIST_Y = 196, HISTORY_Y = 102, STATUS_WIDTH = 104, DIFF_LINES = 64, DIFF_Y = 112, DIFF_ROW = 25 };
+enum HistoryFilter { ALL_COMMITS, FIRST_PARENT, MERGES_ONLY, LOCAL_BRANCHES, VERSION_TAGS, HISTORY_FILTERS };
 enum Count { STAGED, UNSTAGED, UNTRACKED, CONFLICTS, COUNTS };
 enum Flag { DETACHED = 1, UNBORN = 2, FILTERS = 4, SYNC = 8 };
 enum GitState { IDLE, LOADING, READY, ERROR };
@@ -35,6 +37,9 @@ struct DiffPage {
   uint64_t previous,next;  // 區塊位置加一，零為無。
   bool filters;
   unsigned notice;
+  bool tracing;
+  size_t origin_size;
+  char origin[2370], *source, *origin_id;
   size_t count, selected, mark;
   const char *version;
   struct DiffLine lines[DIFF_LINES];
@@ -48,7 +53,7 @@ struct GitSnapshot {
 struct CommitRow { char *id, *date, *author, *subject; };
 struct GitHistory {
   char root[PATH_MAX], *label;
-  bool more;
+  bool more, capped;
   size_t count;
   struct CommitRow rows[MAX_ROWS];
 };
@@ -57,8 +62,9 @@ struct CommitChanges {
   size_t count;
   struct GitRow rows[MAX_ROWS];
 };
-static struct {
-  char query[PATH_MAX], *wire, *history_wire, *list_wire;
+static struct GitView {
+  struct GitView *previous;
+  char history_file[PATH_MAX], query[PATH_MAX], *wire, *history_wire, *list_wire;
   struct GitSnapshot *snapshot;
   struct GitHistory *history;
   struct CommitChanges *detail;
@@ -67,14 +73,17 @@ static struct {
   pid_t worker;
   size_t used, capacity, first, selected, history_first;
   enum GitState state;
+  enum Count status_filter;
+  enum HistoryFilter history_filter;
   enum GitPage page, diff_origin;
   enum DiffScope diff_scope;
   size_t file_selected, diff_list_first;
   int context_index;
   uint64_t diff_start,diff_jump;
-  char diff_anchor[65];
+  char diff_anchor[65], history_anchor[65], status_anchor[65];
+  size_t history_start, commit_start, status_start;
   bool queued, complete;
-} git;
+} git={.status_filter=COUNTS};
 static int channel = -1;
 static const char *const context_values[]={"0","3","10"};
 
@@ -140,10 +149,38 @@ static void cancel(void) {
 static void launch(void) {
   const struct CommitRow *commit = (git.page==COMMIT || (git.page==DIFF && git.diff_scope==DIFF_COMMIT))
       ? selected_commit() : NULL;
-  char number[32];
-  char *args[15] = {"agenticos",
+  char number[32],index[24];
+  char *args[18] = {"agenticos",
                    commit ? "--git-commit-ui" : git.page==HISTORY ? "--git-history-ui" : "--git-status-ui",
                    commit ? git.history->root : git.query,commit ? commit->id : NULL};
+  if (git.page==COMMIT && git.commit_start) {
+    snprintf(number,sizeof number,"%zu",git.commit_start);
+    args[4]=number;
+  }
+  if (git.page==WORKTREE || git.page==HISTORY) {
+    static const char *const filters[COUNTS]={"staged","unstaged","untracked","conflicts"};
+    size_t n=3;
+    if (git.page==WORKTREE && git.status_filter!=COUNTS) {
+      args[n++]="--filter";
+      args[n++]=(char *)filters[git.status_filter];
+    }
+    if (git.page==HISTORY && git.history_filter!=ALL_COMMITS) {
+      args[n++]="--filter";
+      static const char *const kinds[HISTORY_FILTERS]={"all","first-parent","merges","branches","tags"};
+      args[n++]=(char *)kinds[git.history_filter];
+    }
+    if (git.page==HISTORY && *git.history_file) {
+      args[n++]="--file";
+      args[n++]=git.history_file;
+    }
+    char *anchor=git.page==HISTORY ? git.history_anchor : git.status_anchor;
+    if (*anchor) {
+      snprintf(number,sizeof number,"%zu",git.page==HISTORY ? git.history_start : git.status_start);
+      args[n++]=number;
+      args[n++]=anchor;
+    }
+    args[n]=NULL;
+  }
   if (git.page==DIFF) {
     static const char *const scopes[] = {"staged","unstaged","untracked","commit"};
     const struct GitRow *file = selected_file();
@@ -165,6 +202,11 @@ static void launch(void) {
       args[n++]=number;
       args[n++]=git.diff_anchor;
     }
+    if (git.diff && git.diff->tracing) {
+      snprintf(index,sizeof index,"%zu",git.diff->selected);
+      args[n++]="--origin";
+      args[n++]=index;
+    }
     args[n]=NULL;
   }
   git.queued = false;
@@ -174,9 +216,12 @@ static void launch(void) {
     if (fcntl(channel,F_SETFL,O_NONBLOCK) == 0) return;
     cancel();
   }
-  git.state = ERROR;
+  if (git.diff && git.diff->tracing) {
+    git.diff->tracing=false;
+    git.diff->notice=T_git_origin_failed;
+  } else git.state = ERROR;
 }
-static void refresh(void) {
+static void reload_page(void) {
   if (!*git.query) return;
   cancel();
   if (git.page==DIFF) release_diff();
@@ -189,17 +234,82 @@ static void refresh(void) {
   if (!git.queued) launch();
   desktop_invalidate();
 }
+static void refresh(void) {
+  if (git.page==HISTORY || git.page==WORKTREE) {
+    git.status_start=0;
+    git.status_anchor[0]=0;
+    git.history_start=0;
+    git.history_anchor[0]=0;
+  }
+  reload_page();
+}
+static void page_history(int direction) {
+  if (git.state!=READY || git.page!=HISTORY || !git.history) return;
+  if (direction<0) {
+    if (git.history_start<MAX_ROWS) return;
+    git.history_start-=MAX_ROWS;
+  } else {
+    if (!git.history->more || git.history->count!=MAX_ROWS) return;
+    if (!*git.history_anchor) strcpy(git.history_anchor,git.history->rows[0].id);
+    git.history_start+=MAX_ROWS;
+  }
+  reload_page();
+}
+// 只有已完成查詢的差異頁能留在上一層，背景工作始終由目前頁面負責回收。
+static void restore_diff(void) {
+  struct GitView *saved=git.previous;
+  cancel();
+  pid_t worker=git.worker;
+  release_response();
+  release_history();
+  git=*saved;
+  git.worker=worker;
+  free(saved);
+}
+static bool can_open_origin(void) {
+  if (git.page!=DIFF || !git.diff || !git.diff->origin_id || git.worker>0) return false;
+  // 限制保留的差異頁數，避免在相同提交間不斷堆疊。
+  unsigned depth=0;
+  for (struct GitView *v=git.previous;v;v=v->previous)
+    if (++depth>=4 || !strcmp(v->diff->origin_id,git.diff->origin_id)) return false;
+  return true;
+}
+static void open_origin(void) {
+  if (!can_open_origin()) return;
+  struct GitView *saved=malloc(sizeof *saved);
+  struct GitHistory *history=calloc(1,sizeof *history);
+  if (!saved || !history) {
+    free(saved);
+    free(history);
+    git.diff->notice=T_git_origin_failed;
+    desktop_invalidate();
+    return;
+  }
+  *saved=git;
+  // 此提交可能不在目前的歷史分頁。摘要、原始路徑與識別碼由上一頁持有。
+  strcpy(history->root,git.history ? git.history->root : git.snapshot->root);
+  history->count=1;
+  history->rows[0]=(struct CommitRow){.id=git.diff->origin_id,.subject=git.diff->origin};
+  git=(struct GitView){.previous=saved,.history=history,.page=COMMIT,.status_filter=COUNTS};
+  strcpy(git.query,saved->query);
+  refresh();
+}
 void git_view_open(const char *path) {
   if (path[0] != '/' || strlen(path) >= sizeof git.query) return;
   bool same = window_get(WIN_GIT_STATUS)->open && !strcmp(path,git.query);
   window_open(WIN_GIT_STATUS);
   if (same && git.state == LOADING && git.page==WORKTREE) return;
+  while (git.previous) restore_diff();
   git.page = WORKTREE;
+  git.history_file[0]=0;
+  git.history_filter=ALL_COMMITS;
+  git.status_filter=COUNTS;
   strcpy(git.query,path);
   refresh();
 }
 void git_view_close(void) {
   git.queued = false;
+  while (git.previous) restore_diff();
   git.state = IDLE;
   git.page = WORKTREE;
   git.query[0] = 0;
@@ -222,8 +332,12 @@ static bool parse_file_row(char *row,struct GitRow *out) {
 static bool parse_status(char *lines) {
   char *header = strsep(&lines,"\n");
   uint64_t info[COUNTS+4];
-  if (strncmp(header,"v2\t",3) || !file_wire_numbers(header+3,info,COUNTS+4) || info[COUNTS+1] > 15)
-    return false;
+  char *version=strsep(&header,"\t"), *anchor=strsep(&header,"\t"), *offset=strsep(&header,"\t");
+  uint64_t start;
+  if (strcmp(version,"v3") || !anchor || strlen(anchor)!=64 ||
+      strspn(anchor,"0123456789abcdef")!=64 || (*git.status_anchor && strcmp(anchor,git.status_anchor)) ||
+      !offset || !file_wire_numbers(offset,&start,1) || start!=git.status_start ||
+      !header || !file_wire_numbers(header,info,COUNTS+4) || info[COUNTS+1] > 15) return false;
   char *root = strsep(&lines,"\n"), *refs = strsep(&lines,"\n");
   char *hex = strsep(&root,"\t"), *branch = strsep(&refs,"\t"), *commit = strsep(&refs,"\t");
   if (!hex || !root || strchr(root,'\t') || !branch || !commit || !refs || strchr(refs,'\t'))
@@ -248,12 +362,27 @@ static bool parse_status(char *lines) {
         !strchr(".MADRCUT",row.status[0]) || !strchr(".MADRCUT?",row.status[1])) return false;
     s->rows[s->count++] = row;
   }
+  if ((s->omitted && s->count!=MAX_ROWS) || (start && !s->count) ||
+      s->omitted>SIZE_MAX-start-s->count) return false;
+  if (git.status_filter!=COUNTS &&
+      start+s->count+s->omitted!=s->counts[git.status_filter]) return false;
+  memcpy(git.status_anchor,anchor,sizeof git.status_anchor);
   return true;
 }
 
 static bool parse_history(char *lines) {
   char *header=strsep(&lines,"\n");
-  if (strcmp(header,"g1\t0") && strcmp(header,"g1\t1")) return false;
+  if (*git.history_file || git.history_filter!=ALL_COMMITS) {
+    if (strncmp(header,"g2\t",3) || !header[3] || header[4]!='\t') return false;
+    char *id=header+5;
+    size_t n=strlen(id);
+    if ((n && n!=40 && n!=64) || strspn(id,"0123456789abcdef")!=n ||
+        (*git.history_anchor && strcmp(id,git.history_anchor))) return false;
+    strcpy(git.history_anchor,id);
+    header[4]=0;
+    header[1]='1';
+  }
+  if (strcmp(header,"g1\t0") && strcmp(header,"g1\t1") && strcmp(header,"g1\t2")) return false;
   char *label=strsep(&lines,"\n"), *hex=strsep(&label,"\t");
   if (!hex || !label || strchr(label,'\t')) return false;
   struct GitHistory *history=calloc(1,sizeof *history);
@@ -262,6 +391,7 @@ static bool parse_history(char *lines) {
   if (!file_wire_decode_path(hex,history->root,sizeof history->root) || history->root[0]!='/') return false;
   history->label=label;
   history->more=header[3]=='1';
+  history->capped=header[3]=='2';
   while (lines && *lines) {
     char *subject=strsep(&lines,"\n");
     char *id=strsep(&subject,"\t"), *date=strsep(&subject,"\t"), *author=strsep(&subject,"\t");
@@ -270,6 +400,8 @@ static bool parse_history(char *lines) {
         !date || !author || !subject || strchr(subject,'\t')) return false;
     history->rows[history->count++]=(struct CommitRow){id,date,author,subject};
   }
+  if ((history->more || history->capped) && history->count!=MAX_ROWS) return false;
+  if (git.history_start && !history->count) return false;
   return true;
 }
 
@@ -277,9 +409,12 @@ static bool parse_commit(char *lines) {
   const struct CommitRow *commit = selected_commit();
   char *header = strsep(&lines,"\n");
   char *version = strsep(&header,"\t"), *id = strsep(&header,"\t");
-  uint64_t total;
-  if (!commit || strcmp(version,"d2") || !id || strcasecmp(id,commit->id) ||
-      !header || !file_wire_numbers(header,&total,1)) return false;
+  uint64_t bounds[2]={0};
+  bool paged=git.commit_start!=0;
+  if (!commit || strcmp(version,paged ? "d3" : "d2") || !id || strcasecmp(id,commit->id) ||
+      !header || !file_wire_numbers(header,bounds,paged ? 2 : 1) ||
+      bounds[1]!=git.commit_start || (paged && bounds[1]>=bounds[0])) return false;
+  uint64_t total=bounds[0], remaining=total-bounds[1];
   struct CommitChanges *detail = calloc(1,sizeof *detail);
   if (!detail) return false;
   git.detail = detail;
@@ -291,7 +426,7 @@ static bool parse_commit(char *lines) {
         (!!*row.original != (*row.status=='R' || *row.status=='C'))) return false;
     detail->rows[detail->count++] = row;
   }
-  return detail->count == (total < MAX_ROWS ? total : MAX_ROWS);
+  return detail->count == (remaining < MAX_ROWS ? remaining : MAX_ROWS);
 }
 
 static bool parse_diff(char *lines) {
@@ -369,6 +504,13 @@ static void receive(void) {
   for (unsigned part = 0; part < 4 && channel >= 0; ++part) {
     ssize_t n = read(channel,chunk,sizeof chunk);
     if (n > 0) {
+      if (git.diff && git.diff->tracing) {
+        struct DiffPage *page=git.diff;
+        if (page->origin_size+(size_t)n>=sizeof page->origin) { cancel(); return; }
+        memcpy(page->origin+page->origin_size,chunk,(size_t)n);
+        page->origin_size+=(size_t)n;
+        continue;
+      }
       size_t end = git.used+(size_t)n;
       if (end > MAX_RESPONSE) { cancel(); return; }
       if (end+1 > git.capacity) {
@@ -398,6 +540,32 @@ void git_view_poll(void) {
   if (!ended || (ended < 0 && errno == EINTR)) return;
   git.worker = 0;
   if (git.queued) launch();
+  else if (git.diff && git.diff->tracing) {
+    struct DiffPage *page=git.diff;
+    page->tracing=false;
+    size_t size=page->origin_size;
+    if (ended>0 && WIFEXITED(status) && !WEXITSTATUS(status) && git.complete && size>1 &&
+        page->origin[size-1]=='\n' && !memchr(page->origin,0,size) && !memchr(page->origin,'\n',size-1)) {
+      page->origin[size-1]=0;
+      char *tab=strchr(page->origin,'\t');
+      if (tab && tab[1] && strspn(page->origin,"0123456789abcdef")==12) {
+        *tab=0;
+        char *id=strchr(tab+1,'\t');
+        // 舊版只傳摘要和檔名，仍可顯示，但沒有完整編號可複製。
+        if (!id) page->source=tab+1;
+        else {
+          *id++=0;
+          size_t n=strlen(id);
+          if (tab[1] && (n==40 || n==64) && strspn(id,"0123456789abcdef")==n &&
+              !strncmp(id,page->origin,12)) {
+            page->source=tab+1;
+            page->origin_id=id;
+          }
+        }
+      }
+    }
+    if (!page->source) page->notice=T_git_origin_failed;
+  }
   else if (git.state == LOADING) {
     if (ended > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && git.complete && take_snapshot())
       git.state = READY;
@@ -411,17 +579,20 @@ void git_view_poll(void) {
   if (window_content_visible(WIN_GIT_STATUS)) desktop_invalidate();
 }
 
-static struct ControlRect refresh_button(int w) { return (struct ControlRect){w-56,14,36,30}; }
-static struct ControlRect root_button(int w) { return (struct ControlRect){w-98,14,36,30}; }
-static struct ControlRect history_button(int w) { return (struct ControlRect){w-140,14,36,30}; }
-static struct ControlRect copy_button(int w) { return (struct ControlRect){w-182,14,36,30}; }
-static struct ControlRect commit_button(int w) { return (struct ControlRect){w-224,14,36,30}; }
+static struct ControlRect toolbar_action(int w,int slot) {
+  return (struct ControlRect){w-56-42*slot,14,36,30};
+}
+static struct ControlRect refresh_button(int w) { return toolbar_action(w,0); }
+static struct ControlRect root_button(int w) { return toolbar_action(w,1); }
+static struct ControlRect history_button(int w) { return toolbar_action(w,2); }
+static struct ControlRect copy_button(int w) { return toolbar_action(w,git.page==COMMIT ? 1 : 3); }
+static struct ControlRect commit_button(int w) { return toolbar_action(w,git.page==COMMIT ? 2 : 4); }
 static struct ControlRect back_button(void) { return (struct ControlRect){20,14,36,30}; }
 static struct ListView rows(int w,int h) {
   if (git.page==DIFF) return list_view((struct ControlRect){12,DIFF_Y,w-44,h-DIFF_Y-40},DIFF_ROW);
   if (git.page!=WORKTREE) return list_view((struct ControlRect){12,HISTORY_Y,w-44,h-HISTORY_Y-36},ROW);
   const struct GitSnapshot *s = git.snapshot;
-  int footer = s && s->omitted && (s->flags & FILTERS) ? 60 : 36;
+  int footer = s && s->count && (s->flags & FILTERS) ? 60 : 36;
   return list_view((struct ControlRect){12,LIST_Y,w-44,h-LIST_Y-footer},ROW);
 }
 static struct ScrollBar bar(int w,int h) {
@@ -430,16 +601,34 @@ static struct ScrollBar bar(int w,int h) {
       git.page==HISTORY ? (git.history ? git.history->count : 0) : file_count();
   return scroll_bar((struct ControlRect){w-32,list.area.y,20,list.area.h},count,(size_t)list.rows,git.first);
 }
+static struct ControlRect filter_card(int w,int i) {
+  struct ControlRect card=control_segment((struct ControlRect){12,100,w-18,54},i,COUNTS);
+  card.w-=6;
+  return card;
+}
+static void select_filter(enum Count filter) {
+  if (git.page!=WORKTREE || git.status_filter==filter) return;
+  git.status_filter=filter;
+  refresh();
+}
 static void summary(const struct GitSnapshot *s,int w) {
   const unsigned captions[] = {T_git_staged,T_git_unstaged,T_git_untracked,T_git_conflicts};
-  int pitch = (w-18)/COUNTS;
-  for (unsigned i = 0; i < COUNTS; ++i) {
-    int x = 12+(int)i*pitch;
-    control_card(x,100,pitch-6,54);
-    row_label(x+4,104,pitch-14,20,tr(captions[i]),DIM,1,true);
+  int pixels=linux_font_pixels(15);
+  for (unsigned i=0;i<COUNTS;++i) {
+    int width=filter_card(w,i).w-8;
+    while (pixels>12 && text_width_pixels(tr(captions[i]),pixels)>width) --pixels;
+  }
+  for (unsigned i=0;i<COUNTS;++i) {
+    struct ControlRect r=filter_card(w,i);
+    bool active=git.status_filter==i;
+    if (active) control_face(r.x,r.y,r.w,r.h,true);
+    else control_card(r.x,r.y,r.w,r.h);
+    control_hint(r,active ? T_git_filter_clear : T_git_filter_show);
+    row_label_pixels(r.x+4,r.y+4,r.w-8,20,tr(captions[i]),active ? ON_ACCENT : DIM,pixels,true);
     char number[32];
     snprintf(number,sizeof number,"%" PRIu64,s->counts[i]);
-    row_label(x+4,125,pitch-14,24,number,INK,1,true);
+    control_fit_caption((struct ControlRect){r.x+4,r.y+25,r.w-8,24},number,
+                        active ? ON_ACCENT : INK,linux_font_pixels(16),true);
   }
 }
 static const char *change_status(char code) {
@@ -455,6 +644,30 @@ static const char *change_status(char code) {
   default: return "—";
   }
 }
+static struct ControlRect page_button(int w,int h,int direction) {
+  return (struct ControlRect){w-(direction<0 ? 98 : 56),h-34,36,28};
+}
+static void page_actions(int w,int h,bool previous,bool next,unsigned previous_hint,unsigned next_hint) {
+  if (previous) control_icon_action(page_button(w,h,-1),IC_BACK,previous_hint,false);
+  if (next) control_icon_action(page_button(w,h,1),IC_FORWARD,next_hint,false);
+}
+static void commit_metadata(char *out,size_t size,const struct CommitRow *row,bool compact) {
+  const char *date=row->date;
+  if (strlen(date)==25 && date[10]=='T') {
+    snprintf(out,size,"%.12s  ·  %.10s %.*s  ·  %s",row->id,date,compact ? 5 : 14,date+11,row->author);
+  } else {
+    snprintf(out,size,"%.12s  ·  %s  ·  %s",row->id,date,row->author);
+  }
+}
+static struct ControlRect history_filters(int w) {
+  int width=w-48<500 ? w-48 : 500;
+  return (struct ControlRect){w-24-width,49,width,30};
+}
+static void filter_history(enum HistoryFilter filter) {
+  if (git.page!=HISTORY || *git.history_file || git.history_filter==filter) return;
+  git.history_filter=filter;
+  refresh();
+}
 static void draw_history(int w,int h) {
   const struct GitHistory *history=git.history;
   control_icon_action(root_button(w),IC_FOLDER,T_git_open_root,false);
@@ -462,8 +675,10 @@ static void draw_history(int w,int h) {
     control_icon_action(copy_button(w),IC_COPY,T_git_copy_commit,false);
     control_icon_action(commit_button(w),IC_FORWARD,T_git_commit_changes,false);
   }
-  row_label(24,15,w-255,26,tr(T_git_history),INK,1,false);
-  row_label(24,44,w-48,24,history->label,DIM,1,false);
+  control_ellipsis((struct ControlRect){24,15,w-255,26},tr(*git.history_file ? T_git_file_history : T_git_history),INK,16);
+  int label_width=*git.history_file ? w-48 : history_filters(w).x-34;
+  if (label_width>32)
+    control_ellipsis((struct ControlRect){24,49,label_width,30},history->label,DIM,15);
   struct ListView list=rows(w,h);
   struct ScrollBar scroll=bar(w,h);
   if (git.first>scroll.last) git.first=scroll.last;
@@ -472,17 +687,30 @@ static void draw_history(int w,int h) {
     const struct CommitRow *row=&history->rows[index];
     struct ControlRect r=list_view_row(list,i);
     list_view_row_draw(r,index==git.selected,(i&1)!=0);
-    row_label(r.x+8,r.y+1,r.w-16,21,*row->subject ? row->subject : tr(T_git_history_no_subject),INK,1,false);
+    control_ellipsis((struct ControlRect){r.x+10,r.y+1,r.w-20,21},*row->subject ? row->subject : tr(T_git_history_no_subject),INK,15);
     char details[768];
-    snprintf(details,sizeof details,"%.12s  ·  %s  ·  %s",row->id,row->date,row->author);
-    row_label(r.x+8,r.y+21,r.w-16,18,details,DIM,1,false);
+    commit_metadata(details,sizeof details,row,true);
+    control_ellipsis((struct ControlRect){r.x+10,r.y+21,r.w-20,18},details,DIM,13);
   }
   scroll_bar_draw(scroll,&git.scroll);
-  if (!history->count) row_label(20,HISTORY_Y,w-40,36,tr(T_git_unborn),DIM,1,false);
-  if (history->more) {
+  unsigned empty=T_git_unborn, range=T_git_history_range;
+  unsigned previous=T_git_history_previous, next=T_git_history_next;
+  if (*git.history_file) empty=T_git_file_no_history;
+  else if (git.history_filter==MERGES_ONLY) empty=T_git_no_merges;
+  else if (git.history_filter==LOCAL_BRANCHES) {
+    empty=T_git_no_branches; range=T_git_branch_range;
+    previous=T_git_branch_previous; next=T_git_branch_next;
+  } else if (git.history_filter==VERSION_TAGS) {
+    empty=T_git_no_tags; range=T_git_tag_range;
+    previous=T_git_tag_previous; next=T_git_tag_next;
+  }
+  if (!history->count) row_label(20,HISTORY_Y,w-40,36,tr(empty),DIM,1,false);
+  else {
     char message[128];
-    snprintf(message,sizeof message,tr(T_git_history_more),(unsigned long long)history->count);
-    row_label(18,h-32,w-36,24,message,DIM,1,false);
+    snprintf(message,sizeof message,tr(history->capped ? T_git_history_cap : range),
+             (unsigned long long)git.history_start+1,(unsigned long long)(git.history_start+history->count));
+    control_ellipsis((struct ControlRect){20,h-34,w-130,28},message,DIM,14);
+    page_actions(w,h,git.history_start,history->more,previous,next);
   }
 }
 static bool diff_has_target(void) {
@@ -507,7 +735,33 @@ static void diff_open_line(void) {
 static struct ControlRect diff_copy_button(int w) {
   return diff_switchable() ? copy_button(w) : history_button(w);
 }
+static void clear_origin(void) {
+  if (git.diff->tracing) cancel();
+  git.diff->tracing=false;
+  git.diff->source=NULL;
+  git.diff->origin_id=NULL;
+  git.diff->origin_size=0;
+}
+static void trace_line(void) {
+  struct DiffPage *page=git.diff;
+  if (!page || page->selected>=page->count || git.worker>0) return;
+  const struct DiffLine *line=&page->lines[page->selected];
+  bool close=page->source!=NULL;
+  clear_origin();
+  page->notice=0;
+  if (!close) {
+    if (git.diff_scope==DIFF_UNTRACKED || (!line->old_line && !(git.diff_scope==DIFF_COMMIT && line->new_line)))
+      page->notice=T_git_origin_new;
+    else {
+      page->tracing=true;
+      git.complete=false;
+      launch();
+    }
+  }
+  desktop_invalidate();
+}
 static void select_diff_line(size_t line,bool extend) {
+  clear_origin();
   git.diff->selected=line;
   if (!extend) git.diff->mark=line;
   git.diff->notice=0;
@@ -516,6 +770,15 @@ static void diff_range(size_t *first,size_t *last) {
   size_t a=git.diff->mark, b=git.diff->selected;
   *first=a<b ? a : b;
   *last=a<b ? b : a;
+}
+static struct ControlRect origin_open_button(int w) {
+  return (struct ControlRect){w-224,77,36,30};
+}
+static struct ControlRect origin_copy_button(int w) {
+  return (struct ControlRect){w-182,77,36,30};
+}
+static struct ControlRect origin_button(int w) {
+  return (struct ControlRect){w-140,77,36,30};
 }
 static struct ControlRect hunk_button(int w,int direction) {
   return (struct ControlRect){w-(direction<0 ? 98 : 56),77,36,30};
@@ -552,11 +815,24 @@ static void diff_summary(int w,int x) {
   uint64_t current=page->before;
   for (size_t i=0;i<=page->selected;++i) current+=page->lines[i].style=='h';
   if (page->hunks) {
-    int width=w-106-x;
-    snprintf(text,sizeof text,"%s  %" PRIu64 " / %" PRIu64,tr(T_git_hunk),current,page->hunks);
-    if (text_width_pixels(text,14)>width)
-      snprintf(text,sizeof text,"%" PRIu64 "/%" PRIu64,current,page->hunks);
-    control_fit_caption((struct ControlRect){x,77,width,30},text,DIM,14,false);
+    int width=w-148-x;
+    if (can_open_origin()) {
+      width-=42;
+      control_icon_action(origin_open_button(w),IC_FORWARD,T_git_open_origin,false);
+    }
+    if (page->origin_id) {
+      width-=42;
+      control_icon_action(origin_copy_button(w),IC_COPY,T_git_copy_commit,false);
+    }
+    control_icon_action(origin_button(w),IC_TIME,T_git_origin,page->tracing || page->source);
+    if (page->source || page->tracing)
+      control_ellipsis((struct ControlRect){x,77,width,30},page->tracing ? tr(T_git_origin_loading) : page->origin,ACCENT,14);
+    else {
+      snprintf(text,sizeof text,"%s  %" PRIu64 " / %" PRIu64,tr(T_git_hunk),current,page->hunks);
+      if (text_width_pixels(text,14)>width)
+        snprintf(text,sizeof text,"%" PRIu64 "/%" PRIu64,current,page->hunks);
+      control_fit_caption((struct ControlRect){x,77,width,30},text,DIM,14,false);
+    }
     for (int step=-1;step<=1;step+=2) {
       struct ControlRect b=hunk_button(w,step);
       enum Icon icon=step<0 ? IC_UP : IC_DOWN;
@@ -641,14 +917,15 @@ static void draw_diff(int w,int h) {
               style=='h' ? ACCENT : style=='=' ? DIM : INK,1,false);
   }
   scroll_bar_draw(scroll,&git.scroll);
-  const struct ControlRect prev = {w-98,h-34,36,28}, next = {w-56,h-34,36,28};
-  if (git.diff->start) control_icon_action(prev,IC_BACK,T_git_diff_previous,false);
-  if (git.diff->start+git.diff->count<git.diff->total) control_icon_action(next,IC_FORWARD,T_git_diff_next,false);
+  page_actions(w,h,git.diff->start,git.diff->start+git.diff->count<git.diff->total,
+               T_git_diff_previous,T_git_diff_next);
   char footer[96];
   snprintf(footer,sizeof footer,"%" PRIu64 "–%" PRIu64 " / %" PRIu64,git.diff->start+1,
            git.diff->start+git.diff->count,git.diff->total);
   row_label(24,h-34,151,28,footer,DIM,1,false);
-  if (git.diff->notice || git.diff->filters) {
+  if (git.diff->source && !git.diff->notice)
+    control_ellipsis((struct ControlRect){178,h-34,w-290,28},git.diff->source,ACCENT,14);
+  else if (git.diff->notice || git.diff->filters) {
     unsigned msg=git.diff->notice ? git.diff->notice : T_git_filters;
     control_ellipsis((struct ControlRect){178,h-34,w-290,28},tr(msg),
                      (msg==T_git_diff_copy_limit || msg==T_git_diff_copy_failed) ? DANGER_INK : DIM,14);
@@ -665,16 +942,30 @@ static void draw_path(const struct GitRow *row,struct ControlRect rect,int statu
     row_label(20,rect.y+20,status_x-28,18,row->original,DIM,1,false);
   } else row_label(20,rect.y,status_x-28,rect.h,row->path,INK,1,false);
 }
+static void file_page_footer(int w,int h,size_t start,size_t count,uint64_t total) {
+  size_t end=start+count;
+  char range[128];
+  snprintf(range,sizeof range,tr(T_git_commit_range),(unsigned long long)start+1,
+           (unsigned long long)end,(unsigned long long)total);
+  control_ellipsis((struct ControlRect){20,h-34,w-130,28},range,DIM,14);
+  page_actions(w,h,start,end<total,T_git_commit_previous,T_git_commit_next);
+}
 static void draw_commit(int w,int h) {
   const struct CommitRow *commit = selected_commit();
   if (!commit) return;
-  control_icon_action(back_button(),IC_BACK,T_git_history,false);
+  control_icon_action(back_button(),IC_BACK,git.previous ? T_git_diff : T_git_history,false);
   control_icon_action(copy_button(w),IC_COPY,T_git_copy_commit,false);
   if (diff_selectable()) control_icon_action(commit_button(w),IC_CODE,T_git_diff,false);
-  row_label(64,15,w-254,26,*commit->subject ? commit->subject : tr(T_git_history_no_subject),INK,1,false);
+  int right=diff_selectable() ? commit_button(w).x : copy_button(w).x;
+  control_ellipsis((struct ControlRect){64,15,right-72,26},
+                   *commit->subject ? commit->subject : tr(T_git_history_no_subject),INK,16);
   char metadata[768];
-  snprintf(metadata,sizeof metadata,"%.12s  ·  %s  ·  %s",commit->id,commit->date,commit->author);
-  row_label(24,44,w-48,24,metadata,DIM,1,false);
+  if (git.previous) snprintf(metadata,sizeof metadata,"%s",git.previous->diff->source);
+  else {
+    commit_metadata(metadata,sizeof metadata,commit,false);
+    if (text_width_pixels(metadata,14)>w-48) commit_metadata(metadata,sizeof metadata,commit,true);
+  }
+  control_ellipsis((struct ControlRect){24,44,w-48,24},metadata,DIM,14);
   const struct CommitChanges *detail = git.detail;
   if (!detail) {
     bool loading = git.state==LOADING;
@@ -702,15 +993,12 @@ static void draw_commit(int w,int h) {
     row_label(status_x,r.y,STATUS_WIDTH,r.h,change_status(*row->status),ACCENT,1,true);
   }
   scroll_bar_draw(scroll,&git.scroll);
-  if (detail->total>detail->count) {
-    snprintf(metadata,sizeof metadata,tr(T_git_omitted),(unsigned long long)(detail->total-detail->count));
-    row_label(18,h-32,w-36,24,metadata,DIM,1,false);
-  }
+  file_page_footer(w,h,git.commit_start,detail->count,detail->total);
 }
 void git_view_draw(int w,int h) {
   if (git.state == IDLE) return;
   struct GitSnapshot *s = git.snapshot;
-  control_card(12,10,w-24,git.page==DIFF ? 64 : 78);
+  control_card(12,10,w-24,git.page==DIFF || git.page==COMMIT ? 64 : 78);
   if (git.state != LOADING && *git.query)
     control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
   if (git.page==DIFF) { draw_diff(w,h); return; }
@@ -718,28 +1006,37 @@ void git_view_draw(int w,int h) {
   if (*git.query)
     control_icon_action(history_button(w),git.page==HISTORY ? IC_BRANCH : IC_TIME,
                         git.page==HISTORY ? T_git_status : T_git_history,git.page==HISTORY);
+  if (git.page==HISTORY && !*git.history_file) {
+    static const unsigned labels[]={T_git_all_commits,T_git_first_parent,T_git_merges,T_git_branches,T_git_tags};
+    control_segments(history_filters(w),labels,HISTORY_FILTERS,git.history_filter);
+  }
   if (git.history) { draw_history(w,h); return; }
   if (!s) {
     bool loading = git.state == LOADING;
     if (loading) linux_activity(24,19,ACCENT);
     unsigned message=git.page==HISTORY ? (loading ? T_git_history_loading : T_git_history_failed) :
                                        (loading ? T_git_loading : T_git_failed);
-    row_label(loading ? 54 : 24,16,w-210,30,tr(message),INK,1,false);
+    control_ellipsis((struct ControlRect){loading ? 54 : 24,16,w-210,30},tr(message),INK,15);
+    if (!loading && git.page==WORKTREE && *git.status_anchor)
+      control_ellipsis((struct ControlRect){24,48,w-48,24},tr(T_git_status_retry),DIM,14);
     return;
   }
   control_icon_action(root_button(w),IC_FOLDER,T_git_open_root,false);
-  if (diff_selectable()) control_icon_action(copy_button(w),IC_CODE,T_git_diff,false);
+  if (diff_selectable()) {
+    control_icon_action(copy_button(w),IC_CODE,T_git_diff,false);
+    control_icon_action(commit_button(w),IC_FILE,T_git_file_history,false);
+  }
   const char *branch = s->flags & DETACHED ? tr(T_git_detached) : s->branch;
   char headline[704];
   const char *detail = *s->commit ? s->commit : s->flags & UNBORN ? tr(T_git_unborn) : "";
   snprintf(headline,sizeof headline,"%s%s%s",branch,*detail ? "  ·  " : "",detail);
-  row_label(24,15,w-214,26,headline,INK,1,false);
-  row_label(24,44,w-48,19,s->label,DIM,1,false);
+  control_ellipsis((struct ControlRect){24,15,w-255,26},headline,INK,15);
+  control_ellipsis((struct ControlRect){24,44,w-48,19},s->label,DIM,14);
   if (*s->upstream) {
     if (s->flags & SYNC)
       snprintf(headline,sizeof headline,"%s  ↑%" PRIu64 "  ↓%" PRIu64,s->upstream,s->ahead,s->behind);
     else snprintf(headline,sizeof headline,"%s",s->upstream);
-    row_label(24,63,w-48,19,headline,DIM,1,false);
+    control_ellipsis((struct ControlRect){24,63,w-48,19},headline,DIM,14);
   }
   summary(s,w);
   int index = w-2*STATUS_WIDTH-32, worktree = index+STATUS_WIDTH;
@@ -760,11 +1057,14 @@ void git_view_draw(int w,int h) {
     row_label(worktree,r.y,STATUS_WIDTH,r.h,change_status(wt),wt=='.' ? DIM : ACCENT,1,true);
   }
   scroll_bar_draw(scroll,&git.scroll);
-  if (!s->count) row_label(20,LIST_Y,w-40,36,tr(T_git_clean),DIM,1,false);
+  if (!s->count) {
+    bool filtered=git.status_filter!=COUNTS;
+    control_status_card((struct ControlRect){12,LIST_Y+4,w-24,h-LIST_Y-44},IC_BRANCH,
+                        filtered ? T_git_filter_empty : T_git_clean,filtered ? T_git_filter_clear : 0,false);
+  }
   int foot = h-32;
-  if (s->omitted) {
-    snprintf(headline,sizeof headline,tr(T_git_omitted),(unsigned long long)s->omitted);
-    row_label(18,foot,w-36,24,headline,DIM,1,false);
+  if (s->count) {
+    file_page_footer(w,h,git.status_start,s->count,git.status_start+s->count+s->omitted);
     foot -= 24;
   }
   if (s->flags & FILTERS)
@@ -782,7 +1082,7 @@ static void enter_diff(bool staged) {
   if (git.page==COMMIT) git.diff_scope=DIFF_COMMIT;
   else if (row->status[1]=='?') git.diff_scope=DIFF_UNTRACKED;
   else if (row->status[2]=='!' || row->status[0]=='.') git.diff_scope=DIFF_UNSTAGED;
-  else git.diff_scope=staged || row->status[1]=='.' ? DIFF_STAGED : DIFF_UNSTAGED;
+  else git.diff_scope=staged || git.status_filter==STAGED || row->status[1]=='.' ? DIFF_STAGED : DIFF_UNSTAGED;
   git.diff_list_first=git.first;
   git.list_wire=git.wire;
   git.wire=NULL;
@@ -815,13 +1115,32 @@ static void next_diff(int direction) {
   else return;
   refresh();
 }
+static void change_page(int direction) {
+  if (git.state!=READY) return;
+  if (git.page==HISTORY) page_history(direction);
+  else if (git.page==DIFF) next_diff(direction);
+  else if (git.detail || git.snapshot) {
+    size_t *start=git.detail ? &git.commit_start : &git.status_start;
+    bool more=git.detail ? *start+git.detail->count<git.detail->total : git.snapshot->omitted!=0;
+    if (direction<0 && *start>=MAX_ROWS) *start-=MAX_ROWS;
+    else if (direction>0 && more) *start+=file_count();
+    else return;
+    reload_page();
+  }
+}
 static void enter_commit(void) {
   if (git.page!=HISTORY || !selected_commit()) return;
+  git.commit_start = 0;
   git.history_first = git.first;
   git.page = COMMIT;
   refresh();
 }
 static void back_to_history(void) {
+  if (git.previous) {
+    restore_diff();
+    desktop_invalidate();
+    return;
+  }
   git.queued = false;
   cancel();
   release_response();
@@ -830,9 +1149,19 @@ static void back_to_history(void) {
   git.state = READY;
   desktop_invalidate();
 }
+static void file_history(void) {
+  if (git.page!=WORKTREE || !diff_selectable()) return;
+  const struct GitRow *row=selected_file();
+  const char *hex=*row->original_hex ? row->original_hex : row->path_hex;
+  if (!file_wire_decode_path(hex,git.history_file,sizeof git.history_file)) return;
+  git.page=HISTORY;
+  refresh();
+}
 static void toggle_history(void) {
   if (git.page==DIFF) { back_from_diff(); return; }
   if (git.page==COMMIT) { back_to_history(); return; }
+  git.history_file[0]=0;
+  git.history_filter=ALL_COMMITS;
   git.page=git.page==HISTORY ? WORKTREE : HISTORY;
   refresh();
 }
@@ -869,8 +1198,21 @@ bool git_view_copy(void) {
   return true;
 }
 void git_view_tap(int x,int y,int w,int h,bool extend) {
+  if (git.page==WORKTREE && git.snapshot) {
+    for (unsigned i=0;i<COUNTS;++i) {
+      if (control_contains(filter_card(w,i),x,y)) {
+        select_filter(git.status_filter==i ? COUNTS : i);
+        return;
+      }
+    }
+  }
+  for (int direction=-1;direction<=1;direction+=2) {
+    if (control_contains(page_button(w,h,direction),x,y)) {
+      change_page(direction);
+      return;
+    }
+  }
   if (git.page==DIFF) {
-    const struct ControlRect prev={w-98,h-34,36,28}, next={w-56,h-34,36,28};
     if (control_contains(back_button(),x,y)) back_from_diff();
     else if (control_contains(context_bar(w),x,y)) {
       for (int i=0;i<3;++i) {
@@ -885,10 +1227,14 @@ void git_view_tap(int x,int y,int w,int h,bool extend) {
     else if (control_contains(history_button(w),x,y)) switch_diff();
     else if (control_contains(root_button(w),x,y)) diff_open_line();
     else if (git.state!=LOADING && control_contains(refresh_button(w),x,y)) { reset_diff_position(); refresh(); }
+    else if (can_open_origin() && control_contains(origin_open_button(w),x,y)) open_origin();
+    else if (git.diff && git.diff->origin_id && control_contains(origin_copy_button(w),x,y)) {
+      git.diff->notice=clipboard_copy(git.diff->origin_id) ? T_git_origin_copied : T_git_diff_copy_failed;
+      desktop_invalidate();
+    }
+    else if (git.diff && git.diff->hunks && control_contains(origin_button(w),x,y)) trace_line();
     else if (control_contains(hunk_button(w,-1),x,y)) jump_hunk(-1,w,h);
     else if (control_contains(hunk_button(w,1),x,y)) jump_hunk(1,w,h);
-    else if (control_contains(prev,x,y)) next_diff(-1);
-    else if (control_contains(next,x,y)) next_diff(1);
     else if (scroll_bar_press(bar(w,h),&git.scroll,x,y,hal.millis(),&git.first)) desktop_invalidate();
     else if (git.diff) {
       int row=list_view_hit(rows(w,h),x,y);
@@ -899,6 +1245,13 @@ void git_view_tap(int x,int y,int w,int h,bool extend) {
     }
     return;
   }
+  if (git.page==HISTORY && !*git.history_file) {
+    for (int i=0;i<HISTORY_FILTERS;++i)
+      if (control_contains(control_segment(history_filters(w),i,HISTORY_FILTERS),x,y)) {
+        filter_history((enum HistoryFilter)i);
+        return;
+      }
+  }
   if (git.page==COMMIT && control_contains(back_button(),x,y)) back_to_history();
   else if (git.page!=COMMIT && control_contains(history_button(w),x,y)) toggle_history();
   else if (git.state!=LOADING && control_contains(refresh_button(w),x,y)) refresh();
@@ -908,6 +1261,7 @@ void git_view_tap(int x,int y,int w,int h,bool extend) {
   else if (git.history && control_contains(copy_button(w),x,y)) git_view_copy();
   else if (git.page==HISTORY && control_contains(commit_button(w),x,y)) enter_commit();
   else if (git.page==COMMIT && control_contains(commit_button(w),x,y)) enter_diff(true);
+  else if (git.page==WORKTREE && control_contains(commit_button(w),x,y)) file_history();
   else if (git.page==WORKTREE && control_contains(copy_button(w),x,y)) enter_diff(false);
   else if (scroll_bar_press(bar(w,h),&git.scroll,x,y,hal.millis(),&git.first)) desktop_invalidate();
   else {
@@ -944,6 +1298,8 @@ bool git_view_key(unsigned key,bool down,bool extend) {
     if (down) {
       if (git.page==DIFF) back_from_diff();
       else if (git.page==COMMIT) back_to_history();
+      else if (git.page==HISTORY && *git.history_file) toggle_history();
+      else if (git.page==WORKTREE && git.status_filter!=COUNTS) select_filter(COUNTS);
       else window_close(WIN_GIT_STATUS);
     }
     return true;
@@ -954,18 +1310,37 @@ bool git_view_key(unsigned key,bool down,bool extend) {
       else enter_diff(false);
     }
     return true;
+  case KEY_G:
+    if (git.page!=DIFF && git.page!=COMMIT) return false;
+    if (down) open_origin();
+    return true;
+  case KEY_B:
+    if (git.page!=DIFF) return false;
+    if (down) trace_line();
+    return true;
   case KEY_N: case KEY_P:
     if (git.page!=DIFF) return false;
     if (down) jump_hunk(key==KEY_N ? 1 : -1,w,h);
     return true;
-  case KEY_TAB: if (git.page!=DIFF) return false; if (down) switch_diff(); return true;
-  case KEY_LEFT: case KEY_RIGHT:
+  case KEY_TAB:
+    if (git.page==HISTORY && !*git.history_file) {
+      if (down) filter_history((git.history_filter+(extend ? HISTORY_FILTERS-1 : 1))%HISTORY_FILTERS);
+      return true;
+    }
+    if (git.page==WORKTREE) {
+      if (down) select_filter((git.status_filter+(extend ? COUNTS : 1))%(COUNTS+1));
+      return true;
+    }
     if (git.page!=DIFF) return false;
-    if (down) next_diff(key==KEY_LEFT ? -1 : 1);
+    if (down) switch_diff();
+    return true;
+  case KEY_LEFT: case KEY_RIGHT:
+    if (down) change_page(key==KEY_LEFT ? -1 : 1);
     return true;
   case KEY_F5:
     if (down && git.state!=LOADING) { if (git.page==DIFF) reset_diff_position(); refresh(); }
     return true;
+  case KEY_F7: if (down) file_history(); return true;
   case KEY_F6: if (down) toggle_history(); return true;
   default: return false;
   }

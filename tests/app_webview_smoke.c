@@ -14,6 +14,7 @@ static unsigned layer_refreshes;
 static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static unsigned game_requests;
+static unsigned table_launches, table_requests;
 static unsigned document_requests, document_launches, native_documents;
 static unsigned spreadsheet_requests, spreadsheet_launches, office_requests, office_launches, slide_launches;
 static unsigned office_home_launches, office_presets;
@@ -39,7 +40,8 @@ void desktop_invalidate(void) { invalidations++; }
 void wallpaper_video_yield_dma(bool webview) { (void)webview; }
 void app_document_poll(void) {}
 void app_document_reset(void) {}
-bool app_document_busy(void) { return false; }
+static bool document_busy;
+bool app_document_busy(void) { return document_busy; }
 bool file_picker_belongs_to(enum WinId owner) { assert(owner == WIN_CONTENT); return office_choice != NULL; }
 void file_picker_open(enum WinId owner,const char *directory,const char *extensions,FilePickerChoice choice,void *context) {
   assert(owner == WIN_CONTENT && !strcmp(directory,".") && !strcmp(extensions,"docx,xlsx,pptx"));
@@ -54,8 +56,15 @@ void app_document_daily_request(unsigned id,const char *request,bool weather) {
 bool linux_host_fullscreen_supported(void) { return false; }
 bool window_resizing(enum WinId id) { (void)id; return false; }
 bool screen_guard_active(void) { return locked_screen; }
-bool power_waiting(void) { return false; }
+static bool shutting_down;
+bool power_waiting(void) { return shutting_down; }
 void app_document_request(unsigned id,const char *request) {
+  if (active_editor == APP_EDITOR_TABLE) {
+    assert(id == 7 && (!strcmp(request,"table-open") || !strcmp(request,"table-copy\ncsv\na,b")));
+    table_requests++;
+    webview_editor_reply(id,"C");
+    return;
+  }
   assert(id == 7 && !strcmp(request,"open"));
   document_requests++;
   webview_editor_reply(id,"D\tExample.md\n# Markdown");
@@ -95,9 +104,10 @@ void app_document_office_open_path(unsigned id,const char *path) {
   snprintf(opened_office,sizeof opened_office,"%s",path);
   webview_editor_reply(id,"{}");
 }
-void app_document_open_path(unsigned id,const char *path,bool image) {
+void app_document_open_path(unsigned id,const char *path,enum DocumentKind kind) {
   assert(id == 7);
-  if (image) {
+  assert((kind == DOCUMENT_TABLE) == (active_editor == APP_EDITOR_TABLE));
+  if (kind == DOCUMENT_IMAGE) {
     snprintf(opened_image,sizeof opened_image,"%s",path);
     webview_editor_reply(id,"D\tExample.png\npng");
   } else {
@@ -117,6 +127,7 @@ void files_open_image(const char *path) {
 void send_frame(char kind, const char *text) {
   if (kind == APP_DOCUMENT_FRAME) {
     if (!strcmp(text,"paint-open")) ++image_launches;
+    else if (!strcmp(text,"table-open")) ++table_launches;
     else if (!strcmp(text,"spreadsheet-open")) ++spreadsheet_launches;
     else if (!strcmp(text,"office-open")) ++office_launches;
     else if (!strcmp(text,"slides-open")) ++slide_launches;
@@ -145,11 +156,31 @@ const struct Window *window_get(enum WinId id) { assert(id == WIN_CONTENT); retu
 bool window_content_visible(enum WinId id) { assert(id == WIN_CONTENT); return visible; }
 void window_close(enum WinId id) { assert(id == WIN_CONTENT); closed++; app_view_close(); }
 const char *tr(unsigned id) {
+  if (id == T_proc_signal_warning) return "Force quitting may discard unsaved work.";
   if (id == T_web_unavailable) return unavailable;
   if (id == T_graphics_unavailable) return graphics_unavailable;
   return "";
 }
+static unsigned close_captions;
+enum ThemePreset theme_drawing(void) { return 0; }
+struct ThemeDrawing theme_drawing_spec(enum ThemePreset preset) {
+  (void)preset;
+  return (struct ThemeDrawing){.radius=6};
+}
+void rounded(int x,int y,int w,int h,int radius,unsigned color) {
+  (void)radius; (void)color;
+  assert(close_dialog && x>=0 && y>=0 && w>0 && h>0);
+}
+int text_width_pixels(const char *s,int pixels) { return strlen(s)*pixels/2; }
+unsigned next_unicode(const char **s) { return (unsigned char)*(*s)++; }
+int rich_advance(unsigned cp,int size) { (void)cp; return size/2; }
+void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool center) {
+  (void)s; (void)color;
+  assert(close_dialog && center && pixels>=12 && x>=0 && y>=0 && w>0 && h>0);
+  ++close_captions;
+}
 void rect(int x, int y, int w, int h, uint32_t color) {
+  if (close_dialog && color==PANEL_RIM) return;
   assert(x == 0 && y == 0 && w > 0 && h > 0 && color == BG);
 }
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
@@ -329,9 +360,83 @@ static void check_editor(void) {
   app_view_message(APP_DOCUMENT_FRAME,"+");
   app_view_message('b',"<button>OK</button>");
   expect_quiet(peer);
+  app_view_tap(1,2,4,4);
+  expect(peer,WEB_EDITOR_POINTER_DOWN);
+  document_busy = true;
+  assert(!app_view_can_close());
+  assert(expect(peer,WEB_EDITOR_POINTER_UP).y==2);
+  app_view_poll();
+  expect_quiet(peer);
+  document_busy = false;
+  focused = WIN_MEDIA;
+  app_view_poll();
+  expect_quiet(peer);
+  focused = WIN_CONTENT;
+  app_view_poll();
+  assert(!app_view_motion(2,2,4,4,true));
+  expect(peer,WEB_EDITOR_CHECK_CLOSE);
+  assert(!app_view_can_close());
+  expect_quiet(peer);
+  timestamp += 3000;
+  app_view_poll();
+  expect_quiet(peer);
+  assert(!close_dialog);
+  assert(!app_view_can_close() && close_dialog && close_choice == CLOSE_CANCEL);
+  app_view_draw(460,300);
+  assert(close_captions == 5);
+  app_view_draw(260,180);
+  assert(close_captions == 11);
+  app_view_scroll(1,1,4,4,1);
+  app_view_hover(3,37,true);
+  app_view_tap(0,0,460,300);
+  expect_quiet(peer);
+  assert(app_view_key(KEY_ENTER,true,false) && !close_dialog);
+  assert(!app_view_can_close() && close_dialog);
+  assert(app_view_key(KEY_TAB,true,false) && close_choice == CLOSE_RETRY);
+  assert(app_view_key(KEY_ENTER,true,false) && !close_dialog);
+  expect(peer,WEB_EDITOR_CHECK_CLOSE);
+  unsigned previous = closed;
+  focused = WIN_MEDIA;
+  deliver(peer,&request,sizeof request);
+  deliver(peer,"stay",4);
+  expect(peer,WEB_EDITOR_REPLY);
+  focused = WIN_CONTENT;
+  app_view_poll();
+  assert(closed == previous && !close_requested);
+  expect_quiet(peer);
   assert(!app_view_can_close());
   expect(peer,WEB_EDITOR_CHECK_CLOSE);
-  app_view_close();
+  focused = WIN_MEDIA;
+  const struct WebPacket accept = {WEB_EDITOR_REQUEST,7,0,5};
+  deliver(peer,&accept,sizeof accept);
+  deliver(peer,"close",5);
+  assert(closed == previous + 1 && webview_descriptor() < 0);
+  focused = WIN_CONTENT;
+  close(peer);
+}
+
+static void check_stalled_editor(void) {
+  app_view_message('o',"Document Editor");
+  app_view_message(APP_DOCUMENT_FRAME,"+");
+  int peer = open_app(WEB_EDITOR_SUPPORT);
+  const uint32_t pixels[16] = {0};
+  const struct WebPacket frame = {WEB_FRAME,4,4,sizeof pixels};
+  deliver(peer,&frame,sizeof frame);
+  deliver(peer,pixels,sizeof pixels);
+  expect(peer,WEB_ACK);
+  unsigned previous = closed;
+  assert(!app_view_can_close());
+  expect(peer,WEB_EDITOR_CHECK_CLOSE);
+  timestamp += 3000;
+  assert(!app_view_can_close() && close_dialog);
+  struct ControlRect force = close_button(close_card(460,300),CLOSE_FORCE);
+  document_busy = true;
+  app_view_tap(force.x+1,force.y+1,460,300);
+  assert(closed == previous && !close_dialog);
+  document_busy = false;
+  assert(!app_view_can_close() && close_dialog);
+  app_view_tap(force.x+1,force.y+1,460,300);
+  assert(closed == previous+1 && !close_dialog && webview_descriptor() < 0);
   close(peer);
 }
 
@@ -530,10 +635,47 @@ static void office_web_request(int peer,const char *request) {
   deliver(peer,&packet,sizeof packet);
   deliver(peer,request,packet.bytes);
 }
+static void check_table_editor(void) {
+  assert(!app_view_open_table("relative.csv") && !app_view_open_table("/bad.pdf"));
+  assert(app_view_open_table("/list.TSV") && table_launches == 1);
+  app_view_message('o',"Table Tools");
+  app_view_message(APP_DOCUMENT_FRAME,"table");
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  office_web_request(peer,"selected");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && !strcmp(opened_document,"/list.TSV"));
+  opened_document[0] = 0;
+  office_web_request(peer,"selected");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && !opened_document[0]);
+  office_web_request(peer,"open");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && table_requests == 1);
+  office_web_request(peer,"save\n不允許寫入");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && table_requests == 1);
+  office_web_request(peer,"copy\nhtml\n不可用一般副本");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && table_requests == 1);
+  office_web_request(peer,"table-copy\ncsv\na,b");
+  assert(expect(peer,WEB_EDITOR_REPLY).x == 7 && table_requests == 2);
+  app_view_close();
+  close(peer);
+}
 static void check_office_suite(void) {
   app_view_message('o',"Agentic Office");
   app_view_message(APP_DOCUMENT_FRAME,"office-suite");
   int peer = open_app(WEB_EDITOR_SUPPORT);
+  /* 啟動頁沒有未存文件，關機時不再開新文件，也不等待網頁回覆才可關閉。 */
+  shutting_down = true;
+  unsigned launches_before = slide_launches;
+  office_web_request(peer,"new-pptx");
+  assert(expect(peer,WEB_EDITOR_REPLY).bytes == strlen("E\tunavailable"));
+  assert(slide_launches == launches_before && app_view_can_close());
+  app_view_close();
+  assert(webview_descriptor() < 0);
+  close(peer);
+  shutting_down = false;
+  app_view_message('o',"Agentic Office");
+  app_view_message(APP_DOCUMENT_FRAME,"office-suite");
+  peer = open_app(WEB_EDITOR_SUPPORT);
+  assert(app_view_can_close());
   office_web_request(peer,"page\n{}");
   assert(expect(peer,WEB_EDITOR_REPLY).bytes == strlen("E\tinvalid"));
   office_web_request(peer,"open");
@@ -832,11 +974,37 @@ static void check_stalled_guest(void) {
 }
 
 static void wait_for_reap(void) {
-  for (unsigned i = 0; i < 100 && retiring > 0; i++) {
+  for (unsigned i = 0; i < 300 && retiring_count; i++) {
     usleep(10000);
     webview_poll_frame();
   }
-  assert(retiring < 0);
+  assert(!retiring_count);
+}
+
+/* 連續關閉多個失去回應的客體，各自保留清理期，父程序不應等待。 */
+static void check_overlapping_cleanup(void) {
+  for (unsigned i = 0; i < RETIRE_LIMIT; ++i) {
+    pid_t worker = fork();
+    assert(worker >= 0);
+    if (!worker) {
+      if (setsid() < 0) _exit(1);
+      for (;;) pause();
+    }
+    child = worker;
+    webview_close();
+    assert(retiring_count == i + 1 && retiring[i].pid == worker);
+    assert(webview_idle_wait(timestamp,30000) == RETIRE_GRACE_MS - i);
+    ++timestamp;
+  }
+  assert(!launch() && failed && child < 0);
+  timestamp += RETIRE_GRACE_MS - RETIRE_LIMIT;
+  webview_poll_frame();
+  assert(retiring[0].deadline == UINT64_MAX && retiring[1].deadline > timestamp);
+  assert(webview_idle_wait(timestamp,30000) == 1);
+  timestamp += RETIRE_LIMIT;
+  wait_for_reap();
+  assert(webview_idle_wait(timestamp,30000) == 30000);
+  webview_close();
 }
 
 static void check_worker_cleanup(void) {
@@ -866,11 +1034,11 @@ static void check_worker_cleanup(void) {
     channel = pair[0];
     child = worker;
     webview_close();
-    assert(child < 0 && channel < 0 && retiring == worker);
+    assert(child < 0 && channel < 0 && retiring_count == 1 && retiring[0].pid == worker);
     if (unresponsive) {
       timestamp += 749;
       webview_poll_frame();
-      assert(retiring == worker && !kill(worker, 0));
+      assert(retiring_count == 1 && retiring[0].pid == worker && !kill(worker, 0));
       timestamp++;
       webview_poll_frame();
     } else {
@@ -966,13 +1134,34 @@ int main(void) {
   check_prewarmed_preview();
   check_stalled_guest();
   check_worker_cleanup();
+  check_overlapping_cleanup();
   check_3d_startup();
   check_layer_refresh();
   check_editor();
+  check_stalled_editor();
+  for (unsigned hd=0;hd<=1;hd++) {
+    int pair[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    channel=pair[0];
+    content.w=1924; content.h=1240;
+    app_view_message('b',"<p>HD</p>");
+    struct WebPacket hello={WEB_READY,hd ? WEB_NATIVE_SIZE_SUPPORT : 0,0,0};
+    deliver(pair[1],&hello,sizeof hello);
+    expect(pair[1],WEB_LANG);
+    expect(pair[1],WEB_SCRIPT);
+    struct WebPacket load=expect(pair[1],WEB_LOAD);
+    assert(hd ? (load.x==1920 && load.y==1200) : load.x*load.y<=WEB_LEGACY_PIXELS);
+    app_view_prepare_web(1408,739);
+    struct WebPacket resize=expect(pair[1],WEB_RESIZE);
+    assert(hd ? (resize.x==1408 && resize.y==739) : resize.x*resize.y<=WEB_LEGACY_PIXELS);
+    app_view_close();
+    close(pair[1]);
+  }
   check_image_editor();
   check_spreadsheet_editor();
   check_office_editor();
   check_office_suite();
+  check_table_editor();
   check_app_permissions();
   check_mail_settings();
   check_mailto();

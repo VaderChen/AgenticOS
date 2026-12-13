@@ -12,6 +12,9 @@ mod paint_file;
 #[path = "agenticos/open.rs"]
 mod open;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/media_cover.rs"]
+mod media_cover;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/streaming.rs"]
 mod streaming;
 #[cfg(target_os = "linux")]
@@ -70,6 +73,31 @@ impl Drop for NotifyOnExit {
     }
 }
 
+fn local_bridge() -> agenticos::agent::local_tools::Bridge {
+    use agenticos::agent::local_tools::Bridge;
+    #[cfg(not(target_os = "linux"))]
+    return Bridge { manifest: || None, dispatch: |_| anyhow::bail!("需要 Linux 桌面") };
+    #[cfg(target_os = "linux")]
+    Bridge {
+        manifest: open::system_tool_manifest,
+        dispatch: |raw| {
+            use std::io::Read;
+            let request = format!("mcp\t{raw}");
+            let socket = open::desktop_channel(b'P', request.as_bytes())
+                .map_err(|(_, message)| anyhow::Error::msg(message))?;
+            let mut data = String::new();
+            socket.take(8193).read_to_string(&mut data)?;
+            match data.as_str() {
+                "b" => anyhow::bail!("桌面忙碌"),
+                "x" => anyhow::bail!("桌面請求已逾期"),
+                "\x04" => anyhow::bail!("需要已解鎖的桌面"),
+                _ => Ok(serde_json::from_str(data.strip_prefix("m\t")
+                    .context("未確認工具執行狀態，請先查閱工具紀錄")?)?),
+            }
+        }
+    }
+}
+
 fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -94,47 +122,65 @@ fn launch() -> Result<()> {
                 _ => agenticos::printing::command(&args),
             };
         }
+        Some(mode @ ("--svn" | "--svn-ui")) => return agenticos::version_tools::svn_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--svn-ui"),
+        Some(mode @ ("--file-diff" | "--file-merge")) => return agenticos::version_tools::documents(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--file-merge"),
+        Some("--git-blame") => return agenticos::git_status::blame_command(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some(mode @ ("--git-diff" | "--git-diff-ui")) => {
             return agenticos::git_status::diff_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode == "--git-diff-ui");
         }
         Some(mode @ ("--git-status" | "--git-status-ui")) => {
             let mut args = env::args_os().skip(2);
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
-            ensure!(
-                args.next().is_none(),
-                "用法 agenticos --git-status 絕對目錄路徑"
-            );
+            let mut args = args.peekable();
+            let mut query = agenticos::git_status::StatusQuery::default();
+            if args.peek().is_some_and(|arg| arg == "--filter") {
+                args.next();
+                query.filter = args.next().and_then(|arg| arg.into_string().ok())
+                    .context("請指定 Git 工作樹分類")?.parse()?;
+            }
+            if let Some(value) = args.next() {
+                query.start = value.to_str().and_then(|value| value.parse().ok())
+                    .context("Git 工作樹起始索引無效")?;
+                query.anchor = args.next().map(|arg| arg.into_string()
+                    .map_err(|_| anyhow::anyhow!("Git 工作樹清單識別碼無效"))).transpose()?;
+            }
+            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--filter 分類] [起始索引 清單識別碼]");
             let directory = std::path::Path::new(&directory);
             if mode == "--git-status-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_view(directory, &mut output)?;
+                agenticos::git_status::write_view_query(directory, &query, &mut output)?;
                 output.flush()?;
             } else {
-                let report = agenticos::git_status::inspect(directory)?;
+                let report = agenticos::git_status::inspect_query(directory, &query)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
         }
         Some(mode @ ("--git-history" | "--git-history-ui")) => {
-            let mut args = env::args_os().skip(2);
+            let mut args = env::args_os().skip(2).peekable();
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
             let directory = std::path::Path::new(&directory);
+            let filter = if args.next_if(|arg| arg == "--filter").is_some() {
+                args.next().and_then(|s| s.into_string().ok()).context("請指定提交篩選")?.parse()?
+            } else { agenticos::git_status::HistoryFilter::All };
+            let file = if args.next_if(|arg| arg == "--file").is_some() {
+                Some(std::path::PathBuf::from(args.next().context("請指定相對檔名")?))
+            } else { None };
+            let start = args.next().map(|value| {
+                value.to_str().and_then(|value| value.parse::<usize>().ok())
+                    .context("Git 提交紀錄起始索引無效")
+            }).transpose()?.unwrap_or(0);
+            let anchor = args.next();
+            let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
+            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|branches|tags|all] [起始索引 版本識別碼]");
             if mode == "--git-history-ui" {
-                ensure!(args.next().is_none(), "用法 agenticos --git-history-ui 絕對目錄路徑");
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_history_view(directory, &mut output)?;
+                agenticos::git_status::write_history_view(file.as_deref(), directory, start, anchor, filter, &mut output)?;
                 output.flush()?;
             } else {
-                let start = args.next().map(|value| {
-                    value.to_str().and_then(|value| value.parse::<usize>().ok())
-                        .context("Git 提交紀錄起始索引無效")
-                }).transpose()?.unwrap_or(0);
-                let anchor = args.next();
-                let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
-                ensure!(args.next().is_none(), "用法 agenticos --git-history 絕對目錄路徑 [起始索引 版本識別碼]");
-                let report = agenticos::git_status::inspect_history(directory, start, anchor)?;
+                let report = agenticos::git_status::inspect_history(directory, file.as_deref(), start, anchor, filter)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
@@ -147,17 +193,16 @@ fn launch() -> Result<()> {
             let directory = std::path::Path::new(&directory);
             let id = args.next().context(USAGE)?;
             let id = id.to_str().context("Git 提交識別碼無效")?;
+            let start = args.next().map(|value| {
+                value.to_str().and_then(|value| value.parse::<usize>().ok())
+                    .context("Git 變更路徑起始索引無效")
+            }).transpose()?.unwrap_or(0);
+            ensure!(args.next().is_none(), "{USAGE}");
             if mode == "--git-commit-ui" {
-                ensure!(args.next().is_none(), "{USAGE}");
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_commit_view(directory, id, &mut output)?;
+                agenticos::git_status::write_commit_view(directory, id, start, &mut output)?;
                 output.flush()?;
             } else {
-                let start = args.next().map(|value| {
-                    value.to_str().and_then(|value| value.parse::<usize>().ok())
-                        .context("Git 變更路徑起始索引無效")
-                }).transpose()?.unwrap_or(0);
-                ensure!(args.next().is_none(), "{USAGE}");
                 let report = agenticos::git_status::inspect_commit(directory, id, start)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
@@ -207,6 +252,8 @@ fn launch() -> Result<()> {
         Some("--wallpaper-render") => return wallpaper::worker(env::args_os().skip(2).collect()),
         Some("--theme") => return theme_profile::command(&env::args_os().skip(2).collect::<Vec<_>>()),
         #[cfg(target_os = "linux")]
+        Some("--media-cover") => return media_cover::run(),
+        #[cfg(target_os = "linux")]
         Some("--keep-awake") => return open::keep_awake(&env::args_os().skip(2).collect::<Vec<_>>()),
         _ => {}
     }
@@ -221,6 +268,11 @@ fn launch() -> Result<()> {
                 return agenticos::daily_workspace::run(false);
             }
             "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
+            "--transform" => return agenticos::transform::cli(&args.collect::<Vec<_>>()),
+            "--mcp" | "--local-tool" => return agenticos::agent::local_tools::cli(local_bridge(), &arg, &args.collect::<Vec<_>>()),
+            "--table" => return agenticos::table_tools::cli(&args.collect::<Vec<_>>()),
+            "--codec" => return agenticos::codec::cli(&args.collect::<Vec<_>>()),
+            "--json-tools" => return agenticos::json_tools::cli(&args.collect::<Vec<_>>()),
             "--calculate" => {
                 let options: Vec<_> = args.collect();
                 #[cfg(target_os = "linux")]
@@ -325,6 +377,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--terminal-panes" => return open::terminal_panes(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--media-queue" => return open::media_queue::run(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--dock" => return open::dock(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-layout" => return terminal_layout::run(&args.collect::<Vec<_>>()),
@@ -355,20 +409,7 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--clipboard-text" => return open::clipboard_text(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
-            "--clipboard-history" => {
-                const USAGE: &str = "用法  agenticos --clipboard-history [clear | clear-unpinned | --help]";
-                let option = args.next();
-                ensure!(args.next().is_none(), "{USAGE}");
-                return match option.as_deref() {
-                    None => open::clipboard_history(b""),
-                    Some(action @ ("clear" | "clear-unpinned")) => open::clipboard_history(action.as_bytes()),
-                    Some("--help") => {
-                        println!("{USAGE}");
-                        Ok(())
-                    }
-                    _ => bail!("{USAGE}"),
-                };
-            }
+            "--clipboard-history" => return open::clipboard_history(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--video" => return video::run(args.map(Into::into).collect()),
             "--plan-report" => return agenticos::plans::report::cli(args),
@@ -528,6 +569,12 @@ fn launch() -> Result<()> {
                 println!("  --local-ai-status       查看本地模型與推論後端");
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-benchmark    量測本地模型的首段文字延遲與生成速度");
+                println!("  --transform --help   串接 JSON 與 JSONL 批次取欄、排版、編解碼與 SHA-256");
+                println!("  --mcp                啟動本機全系統 MCP 標準輸入輸出服務");
+                println!("  --local-tool --help  列出或呼叫本機工具");
+                println!("  --table --help       轉換、轉置或去重 CSV、TSV 和 JSON 表格");
+                println!("  --codec --help       轉換文字、Base64、十六進位、URL 元件及原始位元組");
+                println!("  --json-tools --help  驗證與轉換 JSON／JSONL、排版、依 JSON Pointer 取值或列出鍵名");
                 println!("  --calculate --help   計算算式或開啟原生計算機");
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 println!("  --audio-spatial --help  虛擬 7.1 雙耳處理與逐喇叭測試");
@@ -541,9 +588,13 @@ fn launch() -> Result<()> {
                     println!("  --screen-record --help 錄製全螢幕或區域為 MKV");
                     println!("  --wallpaper --help 設定桌布與顯示桌面");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
-                    println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
-                    println!("  --git-history 路徑  以 JSON 讀取 Git 提交紀錄");
-                    println!("  --git-diff 目錄 來源 檔案 [--context 前後行數]  以 JSON 預覽 Git 檔案差異");
+                    println!("  --svn status|info|diff 絕對目錄  以 JSON 讀取本機 SVN 工作副本");
+                    println!("  --file-diff 左檔 右檔  輸出統一差異格式");
+                    println!("  --file-merge 本機檔 共同基底 傳入檔  輸出三方合併結果，衝突時回傳 1");
+                    println!("  --git-status 路徑 [--filter 分類] [起始索引 清單識別碼]  以 JSON 讀取 Git 分支與工作樹狀態");
+                    println!("  --git-blame 絕對目錄 相對檔名 起始行 行數 [提交編號]  追查已提交行的作者及來源，每次至多 32 行");
+                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|branches|tags|all]  以 JSON 讀取 Git 提交紀錄");
+                    println!("  --git-diff 目錄 來源 檔案 [--context 前後行數] [--page 起始索引 anchor [--origin 頁內索引]]  預覽 Git 差異或追查行來源");
                     println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --mail             開啟郵件 App");
@@ -554,7 +605,7 @@ fn launch() -> Result<()> {
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
-                    println!("  --clipboard-history [clear | clear-unpinned]  開啟或清除剪貼簿記錄");
+                    println!("  --clipboard-history --help  開啟、篩選、查詢或清除剪貼簿記錄");
                     println!("  --clipboard-text --help    從終端機讀寫桌面剪貼簿文字");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --graphics-drivers  列出相容的圖形設定，可加 --packages 列出套件");
@@ -583,9 +634,10 @@ fn launch() -> Result<()> {
                     println!("  --bounce-keys --help  查詢或調整防連按及重按間隔");
                     println!("  --sticky-keys --help  查詢或調整暫留按鍵");
                     println!("  --mouse-keys --help  查詢或調整鍵盤指標控制");
-                    println!("  --language-settings  切換桌面語言或查閱語言、輸入法與語音設定");
-                    println!("  --terminal-tabs [--json | --status-json | reopen]  查閱或重新開啟終端機分頁");
+                    println!("  --language-settings  切換桌面語言、輸入法或查閱語音設定");
+                    println!("  --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]  查閱、排序或重新開啟終端機分頁");
                     println!("  --terminal-panes zoom|restore|swap|move new|分頁識別碼  調整目前的分割窗格");
+                    println!("  --media-queue --help  查閱、加入、切換、重排與移除播放項目");
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、排列、複製、關閉或重開檔案分頁");

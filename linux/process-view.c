@@ -53,7 +53,7 @@ static double process_point(int index,bool memory) {
   const struct ProcessSample *sample=&process_history.samples[pos];
   return memory ? (double)sample->rss : (double)sample->cpu;
 }
-enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_STATE };
+enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_STATE, BY_UID };
 static enum Sort order;
 static bool descending;
 static int first;
@@ -536,6 +536,10 @@ static int compare(const void *a, const void *b) {
   if (order == BY_CPU && (l->cpu < 0 || r->cpu < 0))
     by = (l->cpu < 0) - (r->cpu < 0);
   if (by) return by;
+  if (order == BY_UID) {
+    if (l->has_uid!=r->has_uid) return l->has_uid ? -1 : 1;
+    if (l->has_uid) by=(l->uid>r->uid)-(l->uid<r->uid);
+  }
   if (order == BY_STATE) {
     int left=process_state_group(l->state),right=process_state_group(r->state);
     if ((left==PROCESS_UNKNOWN)!=(right==PROCESS_UNKNOWN)) return left==PROCESS_UNKNOWN ? 1 : -1;
@@ -586,6 +590,7 @@ static bool refresh_in_same_order(void) {
   }
   const struct Process *previous = NULL;
   bool membership_changed=false;
+  bool by_uid=!strncasecmp(filter.text,"uid:",4);
   for (int i = 0; i < current.count; ++i) {
     const struct Process *row = &current.rows[i];
     const struct Process *next = &incoming.rows[row->sample_index];
@@ -595,9 +600,11 @@ static bool refresh_in_same_order(void) {
     if (filter.state!=PROCESS_ALL && next->state!=row->state &&
         (process_state_group(next->state)==filter.state)!=(process_state_group(row->state)==filter.state))
       membership_changed=true;
+    if (by_uid && (next->has_uid!=row->has_uid || next->uid!=row->uid))
+      membership_changed=true;
     previous = next;
   }
-  /* PID 排列與親子關係未變時，只重建受狀態變更影響的篩選結果。 */
+  /* PID 排列與親子關係未變時，只重建受狀態或使用者變更影響的篩選結果。 */
   if (membership_changed) {
     reset_filter_index();
     tree.projection_dirty=true;
@@ -642,17 +649,43 @@ void process_view_end(void) {
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
 
-struct ProcessFilter { const char *text; unsigned pid; bool by_pid; };
+struct ProcessFilter {
+  const char *text, *suffix;
+  unsigned uid, number;
+  bool by_uid, numeric, parent, invalid;
+};
 static struct ProcessFilter process_filter(void) {
   struct ProcessFilter query = {.text=filter.text};
   const char *text = query.text;
-  query.by_pid = unsigned_field(&text,'\0',&query.pid);
+  if (!strncasecmp(text,"uid:",4)) {
+    query.by_uid=true;
+    text+=4;
+    if (!unsigned_field(&text,' ',&query.uid) && !unsigned_field(&text,'\0',&query.uid)) {
+      query.invalid=true;
+      return query;
+    }
+    while (*text==' ') ++text;
+    query.text=text;
+  }
+  query.suffix=text;
+  if (!strncasecmp(text,"name:",5)) {
+    query.text=text+5;
+    query.invalid=!*query.text;
+    return query;
+  }
+  query.parent=!strncasecmp(text,"ppid:",5);
+  bool explicit_id=query.parent || !strncasecmp(text,"pid:",4);
+  if (explicit_id) text+=query.parent ? 5 : 4;
+  query.numeric=unsigned_field(&text,'\0',&query.number);
+  query.invalid=!query.numeric && (explicit_id || (*text && !text[strspn(text,"0123456789")]));
   return query;
 }
 
 static bool matches_search(const struct Process *p,struct ProcessFilter query) {
+  if (query.invalid || (query.by_uid && (!p->has_uid || p->uid!=query.uid))) return false;
   if (!*query.text) return true;
-  return query.by_pid ? p->pid == query.pid : p->state && strcasestr(p->name,query.text);
+  if (query.parent) return p->state && p->parent==query.number;
+  return query.numeric ? p->pid==query.number : p->state && strcasestr(p->name,query.text);
 }
 static bool process_matches(const struct Process *p,struct ProcessFilter query) {
   return (filter.state==PROCESS_ALL || process_state_group(p->state)==filter.state) && matches_search(p,query);
@@ -910,7 +943,7 @@ static struct ControlRect process_filter_row(struct ControlRect popup,int index)
 }
 
 static struct ControlRect clear_search_button(struct ControlRect field) {
-  return (struct ControlRect){field.x+field.w-30,field.y,30,field.h};
+  return control_search_clear_box(field);
 }
 
 bool process_view_focus_search(int x, int y, int left, int right) {
@@ -3208,13 +3241,7 @@ static void draw_search(struct ControlRect field) {
   bool focused = filter.focused && window_focus() == WIN_MONITOR;
   control_field(field.x,field.y,field.w,field.h,focused);
   linux_icon(IC_SEARCH,field.x+9,field.y+9,16,DIM,0);
-  int right = field.x+field.w-8;
-  if (*filter.text) {
-    struct ControlRect clear = clear_search_button(field);
-    linux_icon(IC_CLOSE,clear.x+7,clear.y+9,16,DIM,0);
-    control_hint(clear,T_hint_clear_search);
-    right = clear.x;
-  }
+  int right=control_search_end(field,*filter.text,T_hint_clear_search);
   const char *hint=tr(T_proc_search);
   if (text_width(hint)>field.w-41) {
     hint=tr(T_files_search);
@@ -3242,7 +3269,8 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     const struct Snapshot *data=snapshot();
     int matches=visible_processes();
     char summary[104];
-    snprintf(summary,sizeof summary,tr(T_proc_list_subtitle),matches,data->count);
+    int hits=tree_ready() && process_filtered() ? tree.matches : matches;
+    snprintf(summary,sizeof summary,tr(T_proc_list_subtitle),hits,data->count);
     control_ellipsis((struct ControlRect){x,stacked ? 54 : 35,stacked ? right-x : title_width,18},summary,DIM,12);
     bool filter_active=filter.menu || filter.state!=PROCESS_ALL || tree.enabled;
     control_face(trigger.x,trigger.y,trigger.w,trigger.h,filter_active);
@@ -3276,7 +3304,7 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
     heading(c.rss, c.state - 3, tr(T_monitor_memory), BY_RSS);
     if (c.state<c.user) heading(c.state,c.user-3,tr(T_proc_state),BY_STATE);
-    if (c.wide) control_ellipsis((struct ControlRect){c.user,HEAD_Y,row_right-c.user-5,32},tr(T_proc_owner),DIM,14);
+    if (c.wide) heading(c.user,row_right,tr(T_proc_owner),BY_UID);
     const int divides[]={c.name,c.cpu,c.rss,c.state,c.user};
     for (unsigned i=0;i<sizeof divides/sizeof *divides;++i)
       if (divides[i]<row_right) rect(divides[i]-5,HEAD_Y+7,1,18,LINE);
@@ -3332,7 +3360,11 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
           control_hint(cell,state_filter_labels[process_state_group(p->state)]);
         control_ellipsis(cell,state_text(p->state),INK,12);
       }
-      if (c.wide) control_ellipsis((struct ControlRect){c.user,y,row_right-c.user-6,row.h},process_owner(p),INK,12);
+      if (c.wide) {
+        struct ControlRect owner={c.user,y,row_right-c.user-6,row.h};
+        if (p->has_uid) control_hint(owner,T_proc_owner_filter);
+        control_ellipsis(owner,process_owner(p),p->has_uid ? ACCENT : DIM,12);
+      }
     }
     scroll_bar_draw(process_view_bar(x,right,h),input);
     if (!matches && !*error && !incomplete && !filter.exhausted) {
@@ -3343,11 +3375,14 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     rect(x,h-FOOT,right-x,1,LINE);
     if (data->count && !*error && !incomplete && !filter.exhausted && !tree.failed) {
       if (filter.state!=PROCESS_ALL) {
-        snprintf(summary,sizeof summary,"%s · %d",tr(state_filter_labels[filter.state]),tree_ready() ? tree.matches : matches);
+        snprintf(summary,sizeof summary,"%s · %d",tr(state_filter_labels[filter.state]),hits);
       } else {
         int running=0,paused=0;
-        for (int j=0;j<data->count;++j) {
-          char state=data->rows[j].state;
+        bool filtered=process_filtered();
+        int count=filtered ? matches : data->count;
+        for (int j=0;j<count;++j) {
+          if (filtered && tree_ready() && !tree.nodes[tree.rows[j].index].match) continue;
+          char state=filtered ? visible_process(j)->state : data->rows[j].state;
           running+=state=='R';
           paused+=state=='T' || state=='t';
         }
@@ -3514,6 +3549,7 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     else if (x < c.rss) next = BY_CPU;
     else if (x < c.state) next = BY_RSS;
     else if (x < c.user) next = BY_STATE;
+    else if (c.wide) next = BY_UID;
     else return;
     descending = order == next ? !descending : (next==BY_CPU || next==BY_RSS);
     order = next;
@@ -3525,8 +3561,20 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     int line = list_view_hit(list,x,y), i = first+line;
     if (line >= 0 && i < matches) {
       const struct Process *p = visible_process(i);
+      struct Columns c = columns(left,left+list.area.w);
+      if (c.wide && p->has_uid && x>=c.user && x<left+list.area.w-6) {
+        struct ProcessFilter query=process_filter();
+        const char *suffix=query.invalid ? "" : query.suffix;
+        char prefix[24];
+        int n=snprintf(prefix,sizeof prefix,"uid:%u%s",p->uid,*suffix ? " " : "");
+        if ((size_t)n+strlen(suffix)>=sizeof filter.text) return;
+        memmove(filter.text+n,suffix,strlen(suffix)+1);
+        memcpy(filter.text,prefix,(size_t)n);
+        list_click=0;
+        visible_processes();
+        return;
+      }
       if (tree_ready()) {
-        struct Columns c = columns(left,left+list.area.w);
         struct ProcessTreeRow branch = tree.rows[i];
         struct ControlRect name = {c.name,list_view_row(list,line).y,c.cpu-c.name,STEP};
         select_process_row(i,h);

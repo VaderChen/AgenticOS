@@ -771,7 +771,8 @@ static void verify_live_disk_capacity(void) {
   assert(!strcmp(root.capacity->limits[2],total));
   const char *mode = stats.f_flag & ST_RDONLY ? "ro" : "rw";
   assert(!strcmp(root.mount_mode->value,mode));
-  assert(root.count == root.end-root.begin+root.disk_fields+5+DISK_MOUNT_FIELDS);
+  assert(root.count == 11+root.disk_fields+(root.stacked ? DISK_PROPERTIES : 0)+
+         (root.disk_fields && root.read_request && root.write_request ? 2 : 0));
   monitor_close();
   puts("磁碟詳情已由實際掛載點載入 inode 與空間讀值。");
 }
@@ -1513,6 +1514,29 @@ static void verify_memory_metrics(void) {
   deliver("R\t0\tcpu\t\t10.00\t%");
   deliver("END");
   assert(samples == 1 && !querying && view_count() == 2 && *error);
+  assert(memory_detail_count() == 9);
+  struct ListView list = memory_details_list(805,490);
+  assert(list.rows > 0 && list.rows < 9);
+  monitor_scroll(500,420,820,490,100);
+  assert(offset == 9-list.rows);
+  monitor_scroll(500,420,820,490,-100);
+  assert(offset == 0);
+  memory_amount("memory_dirty",size,sizeof size);
+  assert(!strcmp(size,"—"));
+  deliver("BEGIN\tmemory");
+  deliver("R\t0\tmemory\t\t18.00\t%");
+  deliver("R\t1\tmemory_some\t\t2.05\t%");
+  deliver("R\t2\tmemory_full\t\t0.00\t%");
+  deliver("R\t3\tmemory_total\t\t4294967296\tB");
+  deliver("R\t4\tmemory_dirty\t\t1048576\tB");
+  deliver("R\t5\tmemory_writeback\t\t0\tB");
+  deliver("R\t6\tmemory_swap_cached\t\t1024\tB");
+  deliver("END");
+  memory_amount("memory_dirty",size,sizeof size);
+  assert(!strcmp(size,"1.00 MiB"));
+  assert(memory_reading("memory_writeback") && memory_reading("memory_swap_cached"));
+  strcpy(rows[0].key,"memory_wired");
+  assert(memory_detail_count() == 4);
   monitor_close();
 }
 
@@ -1876,6 +1900,16 @@ int main(void) {
          !strcmp(disk.capacity->limits[1],"1 GiB") && !strcmp(disk.capacity->limits[4],"0"));
   assert(!strcmp(disk.group->limits[0],"75.00%") && !strcmp(disk.group->limits[3],"2.50"));
   assert(!strcmp(disk.group->limits[5],"3.00"));
+  assert(!disk.read_request && !disk.write_request);
+  deliver("BEGIN");
+  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00");
+  deliver("M\tread\t\t5 KiB/s\t\trequest_size\t2.50 KiB");
+  deliver("M\twrite\t\t10 KiB/s\t\trequest_size\t10.00 KiB");
+  deliver("END");
+  disk=io_layout(360);
+  assert(disk.count==19 && !strcmp(disk.read_request,"2.50 KiB") && !strcmp(disk.write_request,"10.00 KiB"));
+  struct DiskReading rates=disk_reading(disk.records,disk.begin,disk.end);
+  assert(!strcmp(rates.read,"5 KiB/s") && !strcmp(rates.write,"10 KiB/s"));
   monitor_scroll(250,150,590,360,50);
   struct IoPageLayout narrow_disk=io_layout_for(575,360);
   assert(narrow_disk.stacked && narrow_disk.count==disk.count+DISK_PROPERTIES);

@@ -35,6 +35,8 @@ static bool failed, locked, left_shift, right_shift, caps;
 static enum { POWER_IDLE, POWER_WAIT_FRAME, POWER_DISPATCH, POWER_REQUESTED } power_state;
 static enum Action power_request;
 static pid_t power_child;
+static uint64_t power_frame_start, power_sent_at;
+enum { POWER_TIMEOUT_MS = 30000 };
 static char owner[33], secret[256];
 static unsigned hint, failures;
 static uint64_t retry_at;
@@ -300,9 +302,16 @@ void power_panel_draw(int width) {
     if (failed) row_label(12,ROW_Y+ROW_H*ACTION_COUNT,width-24,32,tr(hint ? hint : T_power_failed),DIM,1,true);
 }
 static void request_power(enum Action action) {
+    if (power_child > 0) {
+        failed = true;
+        hint = T_power_timeout;
+        desktop_invalidate();
+        return;
+    }
     vnc_share_close();
     yourdesk_host_close();
     power_request = action;
+    power_frame_start = hal.millis();
     power_state = POWER_WAIT_FRAME;
     window_open(WIN_POWER_ACTIONS);
 }
@@ -343,15 +352,49 @@ static void dispatch_power(void) {
         posix_spawn_file_actions_destroy(&io);
     }
     power_state = err ? POWER_IDLE : POWER_REQUESTED;
+    if (!err) power_sent_at = hal.millis();
     if (err) { failed = true; desktop_invalidate(); }
 }
+static unsigned frame_wait_ms(void) {
+    uint64_t elapsed = hal.millis() - power_frame_start;
+    return elapsed >= 1500 ? 0 : 1500 - (unsigned)elapsed;
+}
+static unsigned power_remaining(void) {
+    uint64_t elapsed = hal.millis() - power_sent_at;
+    return elapsed >= POWER_TIMEOUT_MS ? 0 : POWER_TIMEOUT_MS - (unsigned)elapsed;
+}
+unsigned power_idle_wait(unsigned wait_ms) {
+    /* 熄屏時也要準時派送，不讓桌面進入長時間等待。 */
+    if (power_state == POWER_DISPATCH) return 0;
+    if (power_state == POWER_WAIT_FRAME) {
+        unsigned remaining = frame_wait_ms();
+        if (remaining < wait_ms) return remaining;
+    }
+    if (power_state == POWER_REQUESTED) {
+        unsigned remaining = power_remaining();
+        if (remaining < wait_ms) wait_ms = remaining;
+    }
+    return power_child > 0 && wait_ms > 80 ? 80 : wait_ms;
+}
 void power_poll(void) {
+    /* WebView 或顯示裝置未送出最後畫面時，仍交由 init 正常關機。 */
+    if (power_state == POWER_WAIT_FRAME && !frame_wait_ms())
+        power_state = POWER_DISPATCH;
     if (power_state == POWER_DISPATCH) dispatch_power();
+    /* 指令成功只表示已送出要求。系統仍在執行時，恢復操作且不自動重送。 */
+    if (power_state == POWER_REQUESTED && !power_remaining()) {
+        power_state = POWER_IDLE;
+        failed = true;
+        hint = T_power_timeout;
+        selection = -1;
+        desktop_invalidate();
+    }
     if (power_child <= 0) return;
     int status;
     pid_t result = waitpid(power_child,&status,WNOHANG);
     if (result == 0 || (result < 0 && errno == EINTR)) return;
     power_child = 0;
+    if (power_state != POWER_REQUESTED) return;
     failed = result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
     if (failed) {
         power_state = POWER_IDLE;

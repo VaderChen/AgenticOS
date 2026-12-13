@@ -26,6 +26,12 @@ pub struct MemoryStatus {
     pub compressed_bytes: Option<u64>,
     pub commit_limit_bytes: Option<u64>,
     pub committed_bytes: Option<u64>,
+    pub kernel_stack_bytes: Option<u64>,
+    pub page_tables_bytes: Option<u64>,
+    pub locked_bytes: Option<u64>,
+    pub dirty_bytes: Option<u64>,
+    pub writeback_bytes: Option<u64>,
+    pub swap_cached_bytes: Option<u64>,
     pub swap_in_bytes: Option<u64>,
     pub swap_out_bytes: Option<u64>,
     pub swap: Option<Swap>,
@@ -75,6 +81,12 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
         compressed_bytes: bytes("Zswap").or_else(|| bytes("AgenticOSCompressed")),
         commit_limit_bytes: bytes("CommitLimit"),
         committed_bytes: bytes("Committed_AS"),
+        kernel_stack_bytes: bytes("KernelStack"),
+        page_tables_bytes: bytes("PageTables"),
+        locked_bytes: bytes("Mlocked"),
+        dirty_bytes: bytes("Dirty"),
+        writeback_bytes: bytes("Writeback"),
+        swap_cached_bytes: bytes("SwapCached"),
         swap_in_bytes: bytes("AgenticOSSwapIn"),
         swap_out_bytes: bytes("AgenticOSSwapOut"),
         swap: bytes("SwapTotal")
@@ -183,6 +195,12 @@ impl MemoryStatus {
             ("memory_compressed", "壓縮交換記憶體", self.compressed_bytes),
             ("memory_commit_limit", "記憶體承諾上限", self.commit_limit_bytes),
             ("memory_committed", "已承諾虛擬記憶體", self.committed_bytes),
+            ("memory_kernel_stack", "核心堆疊", self.kernel_stack_bytes),
+            ("memory_page_tables", "頁表", self.page_tables_bytes),
+            ("memory_locked", "鎖定記憶體", self.locked_bytes),
+            ("memory_dirty", "待寫回", self.dirty_bytes),
+            ("memory_writeback", "寫回中", self.writeback_bytes),
+            ("memory_swap_cached", "交換快取", self.swap_cached_bytes),
             ("memory_swap_in", "累計換入", self.swap_in_bytes),
             ("memory_swap_out", "累計換出", self.swap_out_bytes),
         ] {
@@ -197,6 +215,37 @@ impl MemoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_and_writeback_metrics_keep_zero_and_skip_invalid_values() -> Result<()> {
+        let report = parse(
+            "MemTotal: 1000 kB\nMemAvailable: 600 kB\nKernelStack: 3 kB\nPageTables: 5 kB\nMlocked: 7 kB\nDirty: 9 kB\nWriteback: 0 kB\nSwapCached: 11 kB\n",
+            None,
+        )?;
+        let rows = report.metrics();
+        for (key, kib) in [
+            ("memory_kernel_stack", 3),
+            ("memory_page_tables", 5),
+            ("memory_locked", 7),
+            ("memory_dirty", 9),
+            ("memory_writeback", 0),
+            ("memory_swap_cached", 11),
+        ] {
+            let row = rows.iter().find(|row| row.key == key).unwrap();
+            assert_eq!(row.value, (kib * 1024).to_string());
+            assert_eq!(row.unit, "B");
+        }
+        assert_eq!(report.used_bytes, 400 * 1024);
+        let invalid = parse(
+            "MemTotal: 1000 kB\nMemAvailable: 600 kB\nDirty: 5 MB\nMlocked: 18446744073709551615 kB\n",
+            None,
+        )?;
+        assert_eq!(invalid.locked_bytes, None);
+        assert_eq!(invalid.dirty_bytes, None);
+        assert_eq!(invalid.writeback_bytes, None);
+        assert!(!invalid.metrics().iter().any(|row| row.key == "memory_dirty"));
+        Ok(())
+    }
 
     #[test]
     fn pressure_and_memory_preserve_zero_and_the_kernels_available_estimate() -> Result<()> {

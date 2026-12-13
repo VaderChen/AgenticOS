@@ -23,7 +23,7 @@ static inline int dma_rgb_format(uint32_t format) {
 
 static inline int dma_frame_valid(const struct DmaFrame *f) {
   return f->width && f->width <= 2048 && f->height && f->height <= 2048 &&
-         f->width*f->height <= 1024*768 && dma_rgb_format(f->format) &&
+         f->width*f->height <= 1920*1200 && dma_rgb_format(f->format) &&
          f->stride >= f->width*4 && f->stride <= 1024*1024 &&
          f->modifier != 0x00ffffffffffffffULL && f->render_minor < 256;
 }

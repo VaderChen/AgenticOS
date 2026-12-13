@@ -102,6 +102,9 @@ static inline void control_fit_caption(struct ControlRect r,const char *text,uns
   while (pixels>12 && text_width_pixels(text,pixels)>r.w) --pixels;
   row_label_pixels(r.x,r.y,r.w,r.h,text,ink,pixels,center);
 }
+static inline void control_segment_focus(struct ControlRect bar) {
+  rounded(bar.x-2,bar.y-2,bar.w+4,bar.h+4,bar.h/2+2,ACCENT);
+}
 static inline void control_segments(struct ControlRect bar,const unsigned *titles,int count,int selected) {
   if (count<=0 || bar.w<count*10 || bar.h<12) return;
   rounded(bar.x,bar.y,bar.w,bar.h,bar.h/2,LINE);

@@ -1,5 +1,35 @@
 /* 活動監視器的記憶體摘要與配置卡片。 */
-enum { MEMORY_METRIC_HEIGHT = 24, MEMORY_DETAIL_ROWS = 6 };
+enum { MEMORY_METRIC_HEIGHT = 24 };
+struct MemoryDetail { const char *key; unsigned label; };
+static const struct MemoryDetail memory_left[] = {
+  {"memory_anonymous",T_monitor_ram_anonymous},
+  {"memory_cache",T_monitor_ram_cache},
+  {"memory_buffers",T_monitor_ram_buffers},
+  {"memory_shared",T_monitor_ram_shared},
+  {"memory_slab_reclaimable",T_monitor_ram_reclaimable},
+  {"memory_slab_unreclaimable",T_monitor_ram_unreclaimable},
+  {"memory_kernel_stack",T_monitor_ram_kernel_stack},
+  {"memory_page_tables",T_monitor_ram_page_tables},
+  {"memory_locked",T_monitor_ram_locked},
+};
+static const struct MemoryDetail memory_host_left[] = {
+  {"memory_anonymous",T_monitor_ram_anonymous},
+  {"memory_file_backed",T_monitor_ram_file_backed},
+  {"memory_wired",T_monitor_ram_wired},
+  {"memory_purgeable",T_monitor_ram_purgeable},
+};
+static const struct MemoryDetail memory_right[] = {
+  {"memory_commit_limit",T_monitor_ram_commit_limit},
+  {"memory_committed",T_monitor_ram_committed},
+  {"memory_swap_used",T_monitor_swap},
+  {"memory_compressed",T_monitor_ram_compressed},
+  {"memory_swap_in",T_monitor_ram_swapped},
+  {"memory_full",T_monitor_ram_full},
+  {"memory_dirty",T_monitor_ram_dirty},
+  {"memory_writeback",T_monitor_ram_writeback},
+  {"memory_swap_cached",T_monitor_ram_swap_cached},
+};
+_Static_assert(sizeof memory_left == sizeof memory_right, "記憶體明細兩欄列數須相同");
 static int memory_summary_height(int h) { return h < 420 ? 79 : 98; }
 static int memory_configuration_top(int h) { return 67+memory_summary_height(h)+12; }
 static struct ListView memory_details_list(int right,int h) {
@@ -14,7 +44,8 @@ static const struct Row *memory_reading(const char *key) {
   return NULL;
 }
 static unsigned memory_detail_count(void) {
-  return memory_reading("memory_wired") ? 4 : MEMORY_DETAIL_ROWS;
+  return memory_reading("memory_wired") ? sizeof memory_host_left/sizeof *memory_host_left
+                                         : sizeof memory_left/sizeof *memory_left;
 }
 static void memory_amount(const char *key,char *text,size_t length) {
   const struct Row *row = memory_reading(key);
@@ -122,33 +153,23 @@ static void draw_memory_monitor(int x,int right,int h) {
     row_label_pixels(second+12,panel_top+3,edge-second-24,24,tr(T_monitor_ram_virtual),INK,15,false);
     int detailed_rows = (int)memory_detail_count();
     offset = (int)scroll_step((size_t)offset,scroll_last((size_t)detailed_rows,(size_t)list.rows),0);
-    static const char *const left_keys[] = {"memory_anonymous","memory_cache","memory_buffers","memory_shared",
-      "memory_slab_reclaimable","memory_slab_unreclaimable"};
-    static const unsigned left_labels[] = {T_monitor_ram_anonymous,T_monitor_ram_cache,T_monitor_ram_buffers,
-      T_monitor_ram_shared,T_monitor_ram_reclaimable,T_monitor_ram_unreclaimable};
-    static const char *const host_keys[] = {"memory_anonymous","memory_file_backed","memory_wired","memory_purgeable"};
-    static const unsigned host_labels[] = {T_monitor_ram_anonymous,T_monitor_ram_file_backed,T_monitor_ram_wired,
-      T_monitor_ram_purgeable};
-    static const unsigned right_labels[] = {T_monitor_ram_commit_limit,T_monitor_ram_committed,T_monitor_swap,
-      T_monitor_ram_compressed,T_monitor_ram_swapped,T_monitor_ram_full};
     bool host = memory_reading("memory_wired") != NULL;
     for (int i = offset; i < detailed_rows && i < offset+list.rows; ++i) {
       char left[36], value[78], first[36], next[36];
       int y = list.area.y+(i-offset)*MEMORY_METRIC_HEIGHT;
-      if (!host || i < (int)(sizeof host_keys/sizeof *host_keys)) {
-        memory_amount(host ? host_keys[i] : left_keys[i],left,sizeof left);
-        disk_metric(x+12,y,left_w-24,MEMORY_METRIC_HEIGHT,host ? host_labels[i] : left_labels[i],left);
-      }
+      const struct MemoryDetail *item = host ? &memory_host_left[i] : &memory_left[i];
+      memory_amount(item->key,left,sizeof left);
+      disk_metric(x+12,y,left_w-24,MEMORY_METRIC_HEIGHT,item->label,left);
       if (host && i >= 3) continue;
-      int metric = host ? i+2 : i;
-      if (metric == 2 || metric == 4) {
-        memory_amount(metric == 2 ? "memory_swap_used" : "memory_swap_in",first,sizeof first);
-        memory_amount(metric == 2 ? "memory_swap_total" : "memory_swap_out",next,sizeof next);
+      item = &memory_right[host ? i+2 : i];
+      if (item->label == T_monitor_swap || item->label == T_monitor_ram_swapped) {
+        memory_amount(item->key,first,sizeof first);
+        memory_amount(item->label == T_monitor_swap ? "memory_swap_total" : "memory_swap_out",next,sizeof next);
         snprintf(value,sizeof value,"%s / %s",first,next);
-      } else if (metric == 5) snprintf(value,sizeof value,"%s%s",full ? full : "—",full ? "%" : "");
-      else memory_amount(metric == 0 ? "memory_commit_limit" : metric == 1 ? "memory_committed" : "memory_compressed",
-                         value,sizeof value);
-      disk_metric(second+12,y,edge-second-24,MEMORY_METRIC_HEIGHT,right_labels[metric],value);
+      } else if (item->label == T_monitor_ram_full)
+        snprintf(value,sizeof value,"%s%s",full ? full : "—",full ? "%" : "");
+      else memory_amount(item->key,value,sizeof value);
+      disk_metric(second+12,y,edge-second-24,MEMORY_METRIC_HEIGHT,item->label,value);
     }
   }
   rect(x,h-31,right-x,1,LINE);

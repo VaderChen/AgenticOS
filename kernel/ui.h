@@ -64,6 +64,9 @@ void app_move_dock_selected(int direction);
 void app_pick_import(void);
 void app_language_changed(void);
 bool app_opened(void);
+#ifdef AGENTICOS_LINUX
+void app_library_view(bool inline_view);
+#endif
 char *app_input(void);
 char *console_input(void);
 void console_submit(void), console_scroll(int delta);

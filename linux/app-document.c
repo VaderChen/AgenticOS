@@ -22,7 +22,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+enum Operation { IDLE, PICK_OPEN, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
                  PICK_MAIL_ATTACH, PICK_MAIL_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, WEATHER, SPATIAL,
                  PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS };
@@ -30,6 +30,7 @@ enum { MAIL_ATTACHMENTS = 4 };
 static struct {
   char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format, office_kind, next_kind;
   char *input, *output;
+  char table_extension[5];
   size_t length, sent, received, capacity;
   int fd;
   pid_t worker, retiring;
@@ -46,6 +47,7 @@ static struct {
   size_t count;
 } mail_files;
 static uint64_t mirror_revision;
+static bool spatial_live, spatial_ok;
 
 static void clear_image_input(void) {
   if (image_input.data) explicit_bzero(image_input.data,image_input.used);
@@ -71,6 +73,10 @@ static void close_fd(void) {
   doc.fd = -1;
 }
 static void reply(const char *message) {
+  if (spatial_live && doc.operation == SPATIAL) {
+    spatial_live = false;
+    spatial_ok = !strncmp(message,"{",1) && !doc.spatial_stop;
+  }
   if (doc.request) webview_editor_reply(doc.request,message);
   if (doc.spatial_stop) webview_editor_reply(doc.spatial_stop,"{\"ok\":true}");
   close_fd();
@@ -89,6 +95,7 @@ static void clear_mail(void) {
   explicit_bzero(&mail_files,sizeof mail_files);
 }
 void app_document_reset(void) {
+  spatial_live = spatial_ok = false;
   if (doc.worker > 0) {
     kill(doc.worker,SIGTERM);
     doc.retiring = doc.worker;
@@ -111,8 +118,10 @@ static void begin(enum Operation operation) {
   snprintf(length,sizeof length,"%zu",doc.length);
   char *args[4+MAIL_ATTACHMENTS] = {"agenticos","--files","--ui",NULL,doc.target,NULL,length,NULL};
   switch (operation) {
+  case READ_TABLE: args[3] = "table-read"; break;
   case READ_TEXT: args[3] = "document-read"; break;
   case WRITE_TEXT: args[3] = "document-save"; args[5] = doc.version; break;
+  case COPY_TABLE: args[3] = "table-copy"; args[5] = doc.table_extension; break;
   case COPY_TEXT: args[3] = "document-copy"; args[5] = format; break;
   case MARKDOWN: args[3] = "document-markdown"; args[4] = length; break;
   case READ_IMAGE: case SAVE_IMAGE:
@@ -184,6 +193,8 @@ static void chosen(const char *path,void *unused) {
   }
   strcpy(doc.target,path);
   enum Operation operation = doc.operation == PICK_OPEN ? READ_TEXT :
+                             doc.operation == PICK_TABLE ? READ_TABLE :
+                             doc.operation == PICK_TABLE_COPY ? COPY_TABLE :
                              doc.operation == PICK_IMAGE ? READ_IMAGE :
                              doc.operation == PICK_IMAGE_SAVE ? SAVE_IMAGE :
                              doc.operation == PICK_SHEET ? SHEET_OPEN :
@@ -191,14 +202,14 @@ static void chosen(const char *path,void *unused) {
                              doc.operation == PICK_SHEET_COPY ? SHEET_SAVE : COPY_TEXT;
   begin(operation);
 }
-void app_document_open_path(unsigned id,const char *path,bool image) {
+void app_document_open_path(unsigned id,const char *path,enum DocumentKind kind) {
   if (app_document_busy() || screen_guard_active() || power_waiting()) {
     webview_editor_reply(id,"E\tunavailable");
     return;
   }
   doc.request = id;
-  if (image) clear_image_input();
-  doc.operation = image ? PICK_IMAGE : PICK_OPEN;
+  if (kind == DOCUMENT_IMAGE) clear_image_input();
+  doc.operation = kind == DOCUMENT_IMAGE ? PICK_IMAGE : kind == DOCUMENT_TABLE ? PICK_TABLE : PICK_OPEN;
   chosen(path,NULL);
 }
 static bool take_input(const char *text) {
@@ -209,13 +220,19 @@ static bool take_input(const char *text) {
   doc.length = length;
   return true;
 }
-static void choose_copy(const char *value) {
+static void choose_copy(const char *value,bool table) {
   const char *text = strchr(value,'\n');
   if (!text) { reply("E\tinvalid"); return; }
   size_t mode = (size_t)(text-value);
   const char *extension = mode == 4 && !memcmp(value,"html",4) ? "html" :
                           mode == 4 && !memcmp(value,"json",4) ? "json" :
                           mode == 2 && !memcmp(value,"md",2) ? "md" : "txt";
+  if (table) {
+    if (mode == 3 && !memcmp(value,"csv",3)) extension = "csv";
+    else if (mode == 3 && !memcmp(value,"tsv",3)) extension = "tsv";
+    else if (strcmp(extension,"json")) { reply("E\tinvalid"); return; }
+    strcpy(doc.table_extension,extension);
+  }
   if (!take_input(text+1)) return;
   char suggestion[256];
   if (*doc.name) {
@@ -223,13 +240,13 @@ static void choose_copy(const char *value) {
     size_t source = dot && dot != doc.name ? (size_t)(dot-doc.name) : strlen(doc.name);
     size_t end = source < 200 ? source : 200;
     while (end && ((unsigned char)doc.name[end] & 0xc0) == 0x80) --end;
-    snprintf(suggestion,sizeof suggestion,"%.*s (copy).%s",(int)end,doc.name,dot && dot[1] && strlen(dot+1)<24 ? dot+1 : extension);
+    snprintf(suggestion,sizeof suggestion,"%.*s (copy).%s",(int)end,doc.name,!table && dot && dot[1] && strlen(dot+1)<24 ? dot+1 : extension);
   } else snprintf(suggestion,sizeof suggestion,"%s.%s",tr(T_text_untitled),extension);
   char directory[PATH_MAX];
   snprintf(directory,sizeof directory,"%s",*doc.path ? doc.path : ".");
   char *slash = strrchr(directory,'/');
   if (slash) slash[slash == directory ? 1 : 0] = 0;
-  doc.operation = PICK_COPY;
+  doc.operation = table ? PICK_TABLE_COPY : PICK_COPY;
   file_picker_save(WIN_CONTENT,directory,suggestion,T_picker_save_document,chosen,NULL);
 }
 void app_document_request(unsigned id,const char *request) {
@@ -240,18 +257,21 @@ void app_document_request(unsigned id,const char *request) {
   }
   if (app_document_busy()) { webview_editor_reply(id,"E\tio"); return; }
   doc.request = id;
-  if (!strcmp(request,"open")) {
+  bool table = !strcmp(request,"table-open");
+  if (table || !strcmp(request,"open")) {
     char directory[PATH_MAX];
     snprintf(directory,sizeof directory,"%s",*doc.path ? doc.path : ".");
     char *slash = strrchr(directory,'/');
     if (slash) slash[slash == directory ? 1 : 0] = 0;
-    doc.operation = PICK_OPEN;
-    file_picker_open(WIN_CONTENT,directory,"*",chosen,NULL);
+    doc.operation = table ? PICK_TABLE : PICK_OPEN;
+    file_picker_open(WIN_CONTENT,directory,table ? "csv,tsv,json" : "*",chosen,NULL);
   } else if (!strcmp(request,"new")) {
     forget_file();
     reply("D\t\n");
   } else if (!strncmp(request,"copy\n",5)) {
-    choose_copy(request+5);
+    choose_copy(request+5,false);
+  } else if (!strncmp(request,"table-copy\n",11)) {
+    choose_copy(request+11,true);
   } else if (!strncmp(request,"save\n",5) && *doc.path) {
     if (take_input(request+5)) {
       strcpy(doc.target,doc.path);
@@ -455,6 +475,11 @@ void app_document_daily_request(unsigned id,const char *request,bool weather) {
 }
 
 void app_document_spatial_request(unsigned id,const char *request) {
+  if (!strcmp(request,"progress")) {
+    webview_editor_reply(id,spatial_live ? "{\"active\":true}" :
+                         spatial_ok ? "{\"ok\":true}" : "E\tio");
+    return;
+  }
   if (!strcmp(request,"stop")) {
     if (doc.operation == SPATIAL && doc.worker > 0) {
       if (doc.spatial_stop) {
@@ -635,7 +660,7 @@ static void result(void) {
   char *message = NULL;
   if (doc.operation == MARKDOWN && !strcmp(header,"M") && body)
     asprintf(&message,"M\n%s",body);
-  else if (doc.operation == READ_TEXT && !strncmp(header,"T\t",2)) {
+  else if ((doc.operation == READ_TEXT || doc.operation == READ_TABLE) && !strncmp(header,"T\t",2)) {
     char *fields = header+2, *version = strsep(&fields,"\t");
     char *hex = strsep(&body,"\n"), *name = strsep(&body,"\n");
     char resolved[PATH_MAX];
@@ -648,6 +673,11 @@ static void result(void) {
       strcpy(doc.version,version);
       doc.format = *fields;
     }
+  } else if (doc.operation == COPY_TABLE && (*header == 'S' || *header == 'U') &&
+             header[1] == '\t' && valid_version(header+2) && body && *body) {
+    /* 匯出副本不改變目前開啟的來源與版本。 */
+    files_text_created(doc.target);
+    asprintf(&message,"%c\t%s",*header,body);
   } else if ((doc.operation == WRITE_TEXT || doc.operation == COPY_TEXT) &&
              (*header == 'S' || *header == 'U') && header[1] == '\t' && valid_version(header+2)) {
     char *name = doc.operation == COPY_TEXT ? strsep(&body,"\n") : doc.name;
@@ -684,6 +714,19 @@ static void receive(void) {
     }
     memcpy(doc.output+doc.received,chunk,(size_t)n);
     doc.received += (size_t)n;
+    if (doc.operation == SPATIAL && doc.request && doc.received >= 10 &&
+        !memcmp(doc.output,"AOS-AUDIO ",10)) {
+      char *line = memchr(doc.output,'\n',doc.received);
+      if (!line) continue;
+      *line = 0;
+      spatial_live = true;
+      spatial_ok = false;
+      webview_editor_reply(doc.request,doc.output+10);
+      doc.request = 0;
+      size_t used = (size_t)(line+1-doc.output);
+      doc.received -= used;
+      memmove(doc.output,line+1,doc.received);
+    }
   }
 }
 void app_document_poll(void) {
@@ -697,7 +740,7 @@ void app_document_poll(void) {
     pid_t waited = waitpid(doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) doc.retiring = 0;
   }
-  if ((doc.operation == PICK_OPEN || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
+  if ((doc.operation == PICK_OPEN || doc.operation == PICK_TABLE || doc.operation == PICK_TABLE_COPY || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
        doc.operation == PICK_IMAGE_SAVE || doc.operation == PICK_MAIL_ATTACH ||
        doc.operation == PICK_MAIL_SAVE || doc.operation == PICK_SHEET ||
        doc.operation == PICK_SHEET_COPY || doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(WIN_CONTENT)) {

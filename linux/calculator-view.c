@@ -132,7 +132,7 @@ const char *calculator_copy_text(void) {
 
 static bool formula_letter(unsigned c) {
   const char *allowed = page==PROGRAMMER ? "0123456789ABCDEFabcdefXxOo +-*/%^()&|~<>" :
-                                           "0123456789 .+-*/%^()piseEqrt";
+                                           "0123456789 .+-*/%^(),abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   return c != 0 && c < 128 && strchr(allowed,(int)c);
 }
 
@@ -177,8 +177,43 @@ void calculator_paste(const char *text) {
   }
 }
 
+// 每頁兩組雙向換算。只組裝算式，與終端機和 Agent 共用比例及單位驗證。
+#define UNIT_PAIR(a,b) {a "→" b,a,b},{b "→" a,b,a}
+static const struct Conversion { const char *label,*from,*to; } conversions[][4] = {
+  {UNIT_PAIR("km","mi"),{"°C→°F","C","F"},{"°F→°C","F","C"}},
+  {UNIT_PAIR("cm","in"),UNIT_PAIR("m","ft")},
+  {UNIT_PAIR("kg","lb"),UNIT_PAIR("g","oz")},
+  {UNIT_PAIR("L","mL"),UNIT_PAIR("m3","L")},
+  {UNIT_PAIR("h","min"),UNIT_PAIR("min","s")},
+  {UNIT_PAIR("GB","MB"),UNIT_PAIR("GiB","MiB")},
+  {UNIT_PAIR("GB","GiB"),UNIT_PAIR("MB","MiB")},
+  {UNIT_PAIR("ha","m2"),UNIT_PAIR("m2","ft2")},
+  {UNIT_PAIR("kmh","mph"),UNIT_PAIR("kmh","mps")}
+};
+#undef UNIT_PAIR
+enum ScienceGroup { BASIC_FUNCTIONS, TRIG, INVERSE_TRIG, LOGARITHMS, SCIENCE_GROUPS };
+static unsigned conversion_page, science_page;
+static bool use_degrees = true;
+static bool paged_keys(void) { return page==CONVERT || page==SCIENTIFIC; }
+static int auxiliary_count(void) {
+  return page==CONVERT || (page==SCIENTIFIC && science_page!=BASIC_FUNCTIONS) ? 4 : 5;
+}
+static bool angle_key(int i) {
+  return page==SCIENTIFIC && (science_page==TRIG || science_page==INVERSE_TRIG) && i==3;
+}
+static void change_auxiliary_page(bool next) {
+  unsigned count=page==CONVERT ? sizeof conversions/sizeof conversions[0] : SCIENCE_GROUPS;
+  unsigned *index=page==CONVERT ? &conversion_page : &science_page;
+  *index=(*index+(next ? 1 : count-1))%count;
+  desktop_invalidate();
+}
+
 bool calculator_key(unsigned key,bool down,bool shift) {
   if (!down) return true;
+  if (paged_keys() && (key==KEY_PAGEUP || key==KEY_PAGEDOWN)) {
+    change_auxiliary_page(key==KEY_PAGEDOWN);
+    return true;
+  }
   if (page==PROGRAMMER) {
     if (key==KEY_F2) { programmer_option((word_size+1)%PROGRAMMER_WIDTHS); return true; }
     if (key==KEY_F3) { programmer_option(PROGRAMMER_WIDTHS); return true; }
@@ -327,16 +362,30 @@ static const char *const bit_keys[] = {
   "1","2","3","<<",">>","%","0","+","−","×","÷","="
 };
 static const char *const memory_keys[] = {"MC","MR","M+","M−","MS"};
-static const char *const science_keys[] = {"√","xʸ","%","π","e"};
-static const char *const science_terms[] = {"sqrt(","^","%","pi","e"};
-static const struct { const char *label,*formula; } conversions[] = {
-  {"km→mi","(%s)/1.609344"},{"mi→km","(%s)*1.609344"},{"°C→°F","(%s)*9/5+32"},{"°F→°C","((%s)-32)*5/9"}
+static const struct ScienceKey { const char *label,*term,*degrees; } science_keys[SCIENCE_GROUPS][5] = {
+  [BASIC_FUNCTIONS]={{"√","sqrt(",NULL},{"xʸ","^",NULL},{"%","%",NULL},{"π","pi",NULL},{"e","e",NULL}},
+  [TRIG]={{"sin","sin(","sind("},{"cos","cos(","cosd("},{"tan","tan(","tand("}},
+  [INVERSE_TRIG]={{"asin","asin(","asind("},{"acos","acos(","acosd("},{"atan","atan(","atand("}},
+  [LOGARITHMS]={{"ln","ln(",NULL},{"log","log(",NULL},{"log2","log2(",NULL},{"exp","exp(",NULL}},
 };
-
+static const char *auxiliary_label(int i) {
+  if (page==CONVERT) return conversions[conversion_page][i].label;
+  if (angle_key(i)) return use_degrees ? "DEG" : "RAD";
+  return page==SCIENTIFIC ? science_keys[science_page][i].label : memory_keys[i];
+}
 static struct ControlRect cell(int index,int count,int w,int y,int height,int gap) {
   int span = w-24+gap;
   int start = span*index/count, end = span*(index+1)/count;
   return (struct ControlRect){12+start,y,end-start-gap,height};
+}
+static struct ControlRect auxiliary_arrow(int w,bool next) {
+  return (struct ControlRect){next ? w-36 : 12,134,24,24};
+}
+static struct ControlRect auxiliary_box(int i,int w) {
+  if (!paged_keys()) return cell(i,5,w,134,24,6);
+  struct ControlRect box=cell(i,auxiliary_count(),w-56,134,24,4);
+  box.x+=28;
+  return box;
 }
 static void mode_boxes(struct ControlRect boxes[CALC_PAGES],int w) {
   enum { GAP = 2 };
@@ -360,7 +409,7 @@ static struct ControlRect key_box(unsigned key,int w,int h) {
   return cell(key%COLUMNS,COLUMNS,w,GRID_TOP+row*span/ROWS,
               (row+1)*span/ROWS-row*span/ROWS-6,6);
 }
-static struct ControlRect calculator_field(int w) { return (struct ControlRect){19,54,w-(page==PROGRAMMER ? 106 : 65),24}; }
+static struct ControlRect calculator_field(int w) { return (struct ControlRect){19,54,w-(page==PROGRAMMER ? 106 : 73),24}; }
 static struct ControlRect copy_button(int w) { return (struct ControlRect){w-46,86,29,30}; }
 static struct ControlRect back_button(int w) { return (struct ControlRect){w-46,50,29,30}; }
 static struct ControlRect programmer_clear(int w) { return (struct ControlRect){w-80,51,29,28}; }
@@ -510,11 +559,15 @@ void calculator_draw(int w,int h) {
   int offset=field.w-text_width_pixels(result,px);
   if (offset<0) offset=0;
   row_label_pixels(field.x+offset,79,field.w-offset+1,42,result,calculator.notice ? DANGER_INK : INK,px,false);
-  int count=page==CONVERT ? 4 : 5;
+  int count=auxiliary_count();
+  if (paged_keys()) {
+    control_icon_action(auxiliary_arrow(w,false),IC_BACK,T_previous,false);
+    control_icon_action(auxiliary_arrow(w,true),IC_FORWARD,T_next,false);
+  }
   for (int i=0;i<count;++i) {
-    struct ControlRect r=cell(i,count,w,134,24,6);
-    cap(r,12,ROW_SURFACE);
-    caption(r,page==CONVERT ? conversions[i].label : page==SCIENTIFIC ? science_keys[i] : memory_keys[i],INK,14);
+    struct ControlRect r=auxiliary_box(i,w);
+    cap(r,12,angle_key(i) ? TINT : ROW_SURFACE);
+    caption(r,auxiliary_label(i),angle_key(i) ? ACCENT : INK,14);
   }
   for (unsigned i=0;i<20;++i) {
     struct ControlRect r=key_box(i,w,h);
@@ -586,12 +639,28 @@ static void tap_programmer(int x,int y,int w,int h) {
 }
 
 static void auxiliary(int i) {
-  if (page==SCIENTIFIC) { insert(science_terms[i]); return; }
+  if (page==SCIENTIFIC) {
+    if (angle_key(i)) {
+      use_degrees=!use_degrees;
+      desktop_invalidate();
+      return;
+    }
+    const struct ScienceKey *key=&science_keys[science_page][i];
+    const char *term=use_degrees && key->degrees ? key->degrees : key->term;
+    if (*calculator.answer && strchr(term,'(')) {
+      char formula[EXPRESSION_BYTES+1];
+      snprintf(formula,sizeof formula,"%s%s)",term,calculator.answer);
+      replace_expression(formula);
+      calculator_submit();
+    } else insert(term);
+    return;
+  }
   if (page==CONVERT) {
     const char *value=calculator_copy_text();
     if (!*value) return;
     char formula[EXPRESSION_BYTES+1];
-    int length=snprintf(formula,sizeof formula,conversions[i].formula,value);
+    const struct Conversion *unit=&conversions[conversion_page][i];
+    int length=snprintf(formula,sizeof formula,"convert(%s,%s,%s)",value,unit->from,unit->to);
     if (length>EXPRESSION_BYTES) calculator.notice=T_calculator_limit;
     else { replace_expression(formula); calculator_submit(); }
   } else if (i==0) { memory=0; pending_memory=0; }
@@ -642,9 +711,15 @@ void calculator_tap(int x,int y,int w,int h) {
     if (*calculator_copy_text()) clipboard_copy(calculator_copy_text());
     return;
   }
-  int count=page==CONVERT ? 4 : 5;
+  int count=auxiliary_count();
+  if (paged_keys()) {
+    for (int i=0;i<2;++i) if (control_contains(auxiliary_arrow(w,i),x,y)) {
+      change_auxiliary_page(i);
+      return;
+    }
+  }
   for (int i=0;i<count;++i)
-    if (control_contains(cell(i,count,w,134,24,6),x,y)) { auxiliary(i); return; }
+    if (control_contains(auxiliary_box(i,w),x,y)) { auxiliary(i); return; }
   for (unsigned i=0;i<20;++i) if (control_contains(key_box(i,w,h),x,y)) {
     if (!i) calculator_key(KEY_ESCAPE,true,false);
     else if (i==KEY_EQUALS) calculator_submit();

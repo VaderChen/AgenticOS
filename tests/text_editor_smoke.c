@@ -101,6 +101,8 @@ static void position_cli(char *const command[],const char *expected) {
   FILE *reader = fdopen(output[0],"r");
   assert(reader && fgets(reply,sizeof reply,reader) && !fclose(reader));
   assert(strstr(reply,expected));
+  if (!strcmp(command[1],"--editor-position"))
+    assert(!strstr(reply,"尚未儲存") && !strstr(reply,"Line 37") && !strstr(reply,"😀"));
 }
 static void expect_position(size_t line,size_t column) {
   assert(edit.cursor == edit.anchor && row_at(edit.cursor)+1 == line && column_at(edit.cursor)+1 == column);
@@ -148,18 +150,78 @@ static void verify_location(char *original) {
   press(KEY_ESCAPE);
   assert(!search.locating);
 
+  ctrl(KEY_L);
+  press(KEY_3); press(KEY_7); press(KEY_MINUS); press(KEY_3); press(KEY_8);
+  press(KEY_ENTER);
+  assert(!search.locating && edit.anchor == row_start(36) && edit.cursor == line_end(row_start(37)));
+  const char *expected = "Line 37\n欄\t😀字";
+  assert(selection_end()-selection_begin() == strlen(expected));
+  assert(!memcmp(edit.text+selection_begin(),expected,strlen(expected)));
+  assert(!edit.dirty && !history.count);
+  struct EditorStats stats = editor_stats();
+  assert(stats.lines == 2 && stats.chars == 12 && stats.row == 38 && stats.column == 5);
+  for (int language = 0; language < 4; ++language) {
+    desktop_set_language(language);
+    struct EditorFooter wide = editor_footer(1024,600);
+    assert(wide.box.w && strstr(wide.value,tr(T_text_selection_lines)) &&
+           strstr(wide.value,tr(T_text_selection_chars)) && strstr(wide.value,"12"));
+    for (int width = 190; width <= 900; width += 20) {
+      struct EditorFooter f = editor_footer(width,400);
+      if (f.box.w) assert(f.box.x >= 16 && f.box.x+text_width(f.value) <= width-16);
+    }
+  }
+  desktop_set_language(1);
+  assert(!strcmp(editor_footer(1024,600).value,"選取行數 2  字元數 12  ·  行 38  欄 5"));
+  size_t anchor = edit.anchor, cursor = edit.cursor;
+  assert(!text_editor_open_at(path,"38-37") && !text_editor_open_at(path,"1-50"));
+  assert(edit.anchor == anchor && edit.cursor == cursor);
+  assert(text_editor_open_at(path,"38-38"));
+  assert(edit.anchor == row_start(37) && edit.cursor == line_end(edit.anchor));
+  assert(text_editor_open_at(path,"49-49"));
+  expect_position(49,1);
+  assert(text_editor_open_at(path,"38:4"));
+  expect_position(38,4);
+
   occlusion_begin(frame,WIDTH,HEIGHT);
   occlusion_draw_scene();
   struct ControlRect go = occlusion_hint_box(WIN_TEXT_EDITOR,T_text_location);
   const struct Window *w = window_get(WIN_TEXT_EDITOR);
+  struct ControlRect jump = occlusion_hint_box(WIN_TEXT_EDITOR,T_text_caret_jump);
+  assert(jump.w && jump.h && jump.y > go.y);
+  tap(WIN_TEXT_EDITOR,jump.x-w->x-2+jump.w/2,jump.y-w->y-36+jump.h/2);
+  assert(search.locating);
+  press(KEY_ESCAPE);
   assert(go.w && go.h);
   tap(WIN_TEXT_EDITOR,go.x-w->x-2+go.w/2,go.y-w->y-36+go.h/2);
   assert(search.locating);
   press(KEY_ESCAPE);
   text_editor_insert("尚未儲存");
+  struct EditorFooter dirty = editor_footer(320,400);
+  assert(dirty.notice == T_text_unsaved && dirty.box.x >= 32+text_width(tr(dirty.notice)));
+  assert(!editor_footer(32+text_width(tr(dirty.notice)),400).box.w);
+  assert(editor_stats().chars == 0 && editor_stats().column == 8);
   assert(edit.dirty && history.count == 1);
 
   desktop_open_start();
+  position_cli((char *const[]){"agenticos","--open-result","text-editor",path,"--at","0037-38",NULL},
+               "\"location\":\"37-38\"");
+  assert(edit.anchor == row_start(36) && edit.cursor == line_end(row_start(37)));
+  assert(edit.dirty && history.count == 1);
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"anchor_line\":37");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected\":true");
+  position_cli((char *const[]){"agenticos","--editor-position",NULL},"37:1 → 38:9");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"document_lines\":49");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected_lines\":2");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected_characters\":16");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected_bytes\":31");
+  edit.anchor = row_start(37);
+  move_to(row_start(36),true);
+  assert(editor_stats().lines == 1 && editor_stats().chars == 8);
+  position_cli((char *const[]){"agenticos","--editor-position",NULL},"已選取 1 行，8 個字元，8 位元組");
+  char legacy[TEXT_EDITOR_POSITION_REPLY];
+  assert(text_editor_position_reply(legacy,sizeof legacy,2) && !strncmp(legacy,"v2\t38\t1\t",8));
+  assert(!text_editor_position_reply(legacy,8,3));
+  assert(text_editor_position(legacy,sizeof legacy) && !strncmp(legacy,"v1\t",3));
   position_cli((char *const[]){"agenticos","--open-result","text-editor",path,"--at","38:2",NULL},
                "\"desktop_acknowledged\":true");
   expect_position(38,2);
@@ -179,6 +241,20 @@ static void verify_location(char *original) {
   settle();
   expect_position(2,2);
   assert(!strcmp(edit.origin,original) && !edit.dirty && !history.count);
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected_lines\":0");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected_characters\":0");
+  position_cli((char *const[]){"agenticos","--editor-position","--json",NULL},"\"selected\":false");
+  position_cli((char *const[]){"agenticos","--open-result","text-editor",path,"--at","37-38",NULL},
+               "\"desktop_acknowledged\":true");
+  settle();
+  assert(edit.anchor == row_start(36) && edit.cursor == line_end(row_start(37)));
+  text_editor_insert("替換");
+  assert(strstr(edit.text,"Line 36\n替換\nLine 39\n"));
+  ctrl(KEY_Z);
+  assert(!edit.dirty && edit.anchor == row_start(36) && edit.cursor == line_end(row_start(37)));
+  assert(text_editor_open_at(original,"2:2"));
+  settle();
+  expect_position(2,2);
   assert(!unlink(path) && !rmdir(folder));
   puts("文字編輯器行欄定位通過原生鍵鼠、UTF-8、CLI、未儲存提示與位置查閱驗證。");
   if (!getenv("AOS_POSITION_AGENT_FIXTURE")) return;
@@ -474,6 +550,122 @@ static void verify_search_position(const char *path) {
   puts("搜尋結果的原生編輯定位、讀取前重新比對與未儲存內容保護通過。");
 }
 
+static void outdent_selection(void) {
+  on_key(KEY_LEFT_SHIFT,true);
+  press(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+}
+static void line_key(unsigned key,bool duplicate) {
+  on_key(KEY_LEFT_ALT,true);
+  if (duplicate) on_key(KEY_LEFT_SHIFT,true);
+  press(key);
+  if (duplicate) on_key(KEY_LEFT_SHIFT,false);
+  on_key(KEY_LEFT_ALT,false);
+}
+static void verify_move_lines(void) {
+  text_editor_show();
+  clipboard_copy("剪貼簿保留");
+  const char original[] = "甲\n乙二\n丙\n尾";
+  text_editor_insert(original);
+  edit.anchor = row_start(3);
+  move_to(strlen("甲\n乙"),true);
+  line_key(KEY_UP,false);
+  assert(!strcmp(edit.text,"乙二\n丙\n甲\n尾") && edit.cursor == strlen("乙") && edit.anchor == row_start(2));
+  line_key(KEY_UP,false);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original) && edit.anchor == row_start(3));
+  ctrl_shift(KEY_Z);
+  assert(edit.cursor == strlen("乙") && edit.anchor == row_start(2));
+  line_key(KEY_DOWN,false);
+  line_key(KEY_DOWN,false);
+  assert(!strcmp(edit.text,"甲\n尾\n乙二\n丙") && edit.anchor == edit.length);
+  line_key(KEY_DOWN,true);
+  assert(!strcmp(edit.text,"甲\n尾\n乙二\n丙\n乙二\n丙") && edit.anchor == edit.length);
+  assert(edit.cursor == row_start(4)+strlen("乙"));
+  ctrl(KEY_Z);
+  line_key(KEY_UP,true);
+  assert(edit.cursor == row_start(2)+strlen("乙") && edit.anchor == row_start(3)+strlen("丙"));
+  assert(!strcmp(edit.text,"甲\n尾\n乙二\n丙\n乙二\n丙"));
+  ctrl(KEY_A);
+  text_editor_insert("a\na\n");
+  move_to(0,false);
+  line_key(KEY_DOWN,false);
+  assert(edit.cursor == 2 && edit.anchor == 2);
+  line_key(KEY_DOWN,false);
+  assert(!strcmp(edit.text,"a\n\na") && edit.cursor == 3);
+  move_to(2,false);
+  line_key(KEY_UP,true);
+  assert(!strcmp(edit.text,"a\n\n\na") && edit.cursor == 2);
+  ctrl(KEY_F);
+  line_key(KEY_DOWN,true);
+  assert(!strcmp(edit.text,"a\n\n\na"));
+  press(KEY_ESCAPE);
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,"剪貼簿保留"));
+  ctrl(KEY_W);
+  press(KEY_RIGHT);
+  press(KEY_ENTER);
+  assert(!window_get(WIN_TEXT_EDITOR)->open);
+  puts("多行搬移與複製、檔尾、空行、反向選取和剪貼簿保護通過。");
+}
+
+static void verify_indent(void) {
+  text_editor_show();
+  const char original[] = "甲\n\n  乙\n丙";
+  text_editor_insert(original);
+  edit.anchor = row_start(3);
+  move_to(0,true);
+  press(KEY_TAB);
+  assert(!strcmp(edit.text,"\t甲\n\n\t  乙\n丙") && !edit.cursor && edit.anchor == row_start(3));
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original) && !edit.cursor && edit.anchor == row_start(3));
+  ctrl_shift(KEY_Z);
+  assert(!strcmp(edit.text,"\t甲\n\n\t  乙\n丙") && !edit.cursor && edit.anchor == row_start(3));
+  outdent_selection();
+  assert(!strcmp(edit.text,original));
+  outdent_selection();
+  assert(!strcmp(edit.text,"甲\n\n乙\n丙") && !edit.cursor && edit.anchor == row_start(3));
+  ctrl(KEY_A);
+  text_editor_insert("     甲乙");
+  move_to(2,false);
+  ctrl(KEY_LEFTBRACE);
+  assert(!strcmp(edit.text," 甲乙") && !edit.cursor && !edit.anchor);
+  ctrl(KEY_RIGHTBRACE);
+  assert(!strcmp(edit.text,"\t 甲乙") && edit.cursor == 1 && edit.anchor == 1);
+  move_to(strlen("\t 甲"),false);
+  press(KEY_TAB);
+  assert(!strcmp(edit.text,"\t 甲\t乙"));
+  ctrl(KEY_A);
+  text_editor_insert("甲乙\n丙丁");
+  edit.anchor = strlen("甲");
+  move_to(strlen("甲乙\n丙"),true);
+  press(KEY_TAB);
+  assert(edit.anchor == strlen("\t甲") && edit.cursor == strlen("\t甲乙\n\t丙"));
+  ctrl(KEY_Z);
+  outdent_selection();
+  ctrl_shift(KEY_Z);
+  assert(!strcmp(edit.text,"\t甲乙\n\t丙丁"));
+  char *full = malloc(LIMIT+1);
+  assert(full);
+  memset(full,'x',LIMIT);
+  full[LIMIT] = 0;
+  ctrl(KEY_A);
+  text_editor_insert(full);
+  ctrl(KEY_A);
+  press(KEY_TAB);
+  assert(edit.status == T_text_limit && edit.cursor == LIMIT && !edit.anchor && !strcmp(full,edit.text));
+  line_key(KEY_DOWN,true);
+  assert(edit.status == T_text_limit && !strcmp(full,edit.text));
+  free(full);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,"\t甲乙\n\t丙丁"));
+  ctrl(KEY_W);
+  press(KEY_RIGHT);
+  press(KEY_ENTER);
+  assert(!window_get(WIN_TEXT_EDITOR)->open);
+  puts("多行縮排、反向選取、復原重做及超限保護通過。");
+}
+
 static void verify_find_replace(void) {
   text_editor_show();
   const char original[] = "臺北\n臺北 101\nTAIPEI\n臺北車站\n台北\n日\n";
@@ -592,6 +784,8 @@ int main(int argc,char **argv) {
     verify_location(path);
     window_close(WIN_TEXT_EDITOR);
     verify_find_replace();
+    verify_indent();
+    verify_move_lines();
     return 0;
   }
   if (getenv("AOS_TEXT_PRINT_SMOKE")) {
@@ -757,5 +951,7 @@ int main(int argc,char **argv) {
   verify_picker_keyboard();
   verify_independent_editor(path,folder);
   verify_find_replace();
+  verify_indent();
+  verify_move_lines();
   puts("系統選單、新建與開啟、首次儲存、無效檔案草稿保護及另存副本均通過。");
 }

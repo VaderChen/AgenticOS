@@ -153,14 +153,24 @@ pub(crate) fn commit_as_desktop(
     )
 }
 
-pub fn write_commit_view(path: &Path, id: &str, mut output: impl Write) -> Result<()> {
+pub fn write_commit_view(
+    path: &Path,
+    id: &str,
+    start: usize,
+    mut output: impl Write,
+) -> Result<()> {
     let report = read(
         &Repository::open(path, false, None, None)?,
         id,
-        0,
+        start,
         VIEW_LIMIT,
     )?;
-    writeln!(output, "d2\t{}\t{}", report.commit, report.total)?;
+    if start == 0 {
+        writeln!(output, "d2\t{}\t{}", report.commit, report.total)?;
+    } else {
+        ensure!(start < report.total, "Git 變更路徑起始索引超出範圍");
+        writeln!(output, "d3\t{}\t{}\t{}", report.commit, report.total, start)?;
+    }
     for row in report.changes {
         let original = row
             .original
@@ -172,7 +182,9 @@ pub fn write_commit_view(path: &Path, id: &str, mut output: impl Write) -> Resul
             "{}\t{}\t{}\t{}\t{}",
             row.status,
             row.name.hex(),
-            row.original.as_ref().map_or_else(String::new, FileName::hex),
+            row.original
+                .as_ref()
+                .map_or_else(String::new, FileName::hex),
             view_label(&row.name.path),
             original
         )?;

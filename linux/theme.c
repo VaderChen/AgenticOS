@@ -155,22 +155,35 @@ struct ShadowRow {
 
 /* 直邊每列取樣相同。共用同一塊遮罩，批次混色無法處理時逐列繪製。 */
 static void paint_shadow_side(int x,int y,int height,const uint8_t *alpha,bool mirror,bool hosted) {
-  enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=128 };
-  int rows=hosted ? ROWS : 32;
-  uint8_t strip[ROWS*WIDTH];
-  for (int i=0; i<WIDTH; ++i) strip[i]=alpha[mirror ? WIDTH-1-i : i];
+  enum { WIDTH=GFX_THEME_SHADOW_SPREAD, ROWS=2048, FALLBACK=128, LOCAL_ROWS=32 };
+  /* 宿主可直接混合長條遮罩。比對實際透明度，涵蓋拖曳及硬體遮罩切換。 */
+  static uint8_t cached[2][ROWS*WIDTH];
+  uint8_t local[LOCAL_ROWS*WIDTH], sample[WIDTH];
+  uint8_t *strip=hosted ? cached[mirror] : local;
+  for (int i=0; i<WIDTH; ++i) sample[i]=alpha[mirror ? WIDTH-1-i : i];
   int first=0, end=WIDTH;
-  while (first<end && !strip[first]) ++first;
-  while (end>first && !strip[end-1]) --end;
+  while (first<end && !sample[first]) ++first;
+  while (end>first && !sample[end-1]) --end;
   if (first==end) return;
-  int limit=height<rows ? height : rows;
-  for (int n=1; n<limit; n*=2)
-    memcpy(strip+n*WIDTH,strip,(limit-n<n ? limit-n : n)*WIDTH);
+  int rows=hosted ? ROWS : LOCAL_ROWS;
+  if (!hosted || memcmp(strip,sample,WIDTH)) {
+    int limit=hosted || height>rows ? rows : height;
+    memcpy(strip,sample,WIDTH);
+    for (int n=1; n<limit; n*=2)
+      memcpy(strip+n*WIDTH,strip,(limit-n<n ? limit-n : n)*WIDTH);
+  }
   for (int row=0; row<height; row+=rows) {
     int block=height-row < rows ? height-row : rows;
-    if (!linux_try_blend_single_pass_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
-      for (int i=0; i<block; ++i)
-        linux_blend_row(x+first,y+row+i,0x080b18,strip+first,end-first);
+    if (linux_try_blend_single_pass_bitmap(x+first,y+row,0x080b18,strip+first,end-first,block,WIDTH))
+      continue;
+    /* 遇到輪廓圖磚時，縮小到原批次，只有無法混色的區段才逐列繪製。 */
+    for (int offset=0; offset<block; offset+=FALLBACK) {
+      int part=block-offset<FALLBACK ? block-offset : FALLBACK;
+      if (block>FALLBACK && linux_try_blend_single_pass_bitmap(
+            x+first,y+row+offset,0x080b18,strip+first,end-first,part,WIDTH)) continue;
+      for (int i=0; i<part; ++i)
+        linux_blend_row(x+first,y+row+offset+i,0x080b18,strip+first,end-first);
+    }
   }
 }
 
@@ -224,9 +237,10 @@ static bool paint_shadow_band(int x,int y,int width,int side,const uint8_t *mask
 }
 
 /* 圓角靠近直邊的列很短，逐列混色比整塊處理昂貴。每個角只含視窗外側的像素。 */
-static void paint_shadow_corners(int x,int y,int w,int h,int radius,const uint8_t *mask) {
+static void paint_shadow_corners(int x,int y,int w,int h,int radius,const uint8_t *mask,
+                                 bool top_band,bool bottom_band) {
   enum { SPREAD=GFX_THEME_SHADOW_SPREAD, EDGE=SPREAD+GFX_THEME_SHADOW_RADIUS, OFFSET=SHADOW_OFFSET,
-         AREA=EDGE*(GFX_THEME_SHADOW_RADIUS+OFFSET) };
+         AREA=EDGE*(EDGE+OFFSET) };
   static struct {
     int side;
     uint8_t source[(EDGE+1)*(EDGE+1)], corner[4][AREA];
@@ -239,13 +253,17 @@ static void paint_shadow_corners(int x,int y,int w,int h,int radius,const uint8_
     memcpy(cache[key].source,mask,side*side);
     memset(corners,0,sizeof cache[key].corner);
     for (int n=0; n<4; n+=2) {
-      int lines=n ? radius : radius+OFFSET;
+      int lines=n ? edge+OFFSET : edge;
       for (int i=0; i<lines; ++i) {
-        float dy=fmaxf(0,radius-i-0.5f);
-        int inset=(int)(radius-sqrtf(radius*radius-dy*dy));
-        int sy=SPREAD+i+(n ? OFFSET : -OFFSET);
-        if (sy>edge) sy=edge;
-        int at=(n ? radius-1-i : i)*edge;
+        /* 從陰影最外列向內取樣，視窗外的列延伸至中央色帶。 */
+        int inside=i-SPREAD+(n ? -OFFSET : OFFSET);
+        int inset=radius;
+        if (inside>=0) {
+          float dy=fmaxf(0,radius-inside-0.5f);
+          inset=(int)(radius-sqrtf(radius*radius-dy*dy));
+        }
+        int sy=i<edge ? i : edge;
+        int at=(n ? lines-1-i : i)*edge;
         for (int j=0; j<SPREAD+inset; ++j)
           corners[n][at+j]=corners[n+1][at+edge-1-j]=mask[sy*side+j];
       }
@@ -253,11 +271,14 @@ static void paint_shadow_corners(int x,int y,int w,int h,int radius,const uint8_
   }
   for (int n=0; n<4; ++n) {
     int left=(n&1) ? x+w-radius : x-SPREAD;
-    int top=n<2 ? y : y+h-radius;
-    int lines=n<2 ? radius+OFFSET : radius;
-    if (linux_try_blend_single_pass_bitmap(left,top,0x080b18,corners[n],edge,lines,edge)) continue;
+    /* 色帶未能整批提交時，外側列交由原本的逐列繪製處理。 */
+    int extra=n<2 ? (top_band ? SPREAD-OFFSET : 0) : (bottom_band ? SPREAD+OFFSET : 0);
+    int top=n<2 ? y-extra : y+h-radius;
+    int lines=(n<2 ? radius+OFFSET : radius)+extra;
+    const uint8_t *corner=corners[n]+(n<2 && !top_band ? (SPREAD-OFFSET)*edge : 0);
+    if (linux_try_blend_single_pass_bitmap(left,top,0x080b18,corner,edge,lines,edge)) continue;
     for (int i=0; i<lines; ++i) {
-      const uint8_t *row=corners[n]+i*edge;
+      const uint8_t *row=corner+i*edge;
       int first=0,end=edge;
       while (first<end && !row[first]) ++first;
       while (end>first && !row[end-1]) --end;
@@ -280,14 +301,13 @@ void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
   struct ShadowRow cached_row = {0};
   linux_protect_retained_rect(x-SPREAD,y-SPREAD+OFFSET,w+2*SPREAD,h+2*SPREAD);
   bool corners = hosted && radius>=2 && h>=2*(radius+OFFSET);
-  bool band=false;
-  for (int row=-SPREAD+OFFSET; row<h+SPREAD+OFFSET; ++row) {
-    if (corners && (row==-SPREAD+OFFSET || row==h))
-      band=paint_shadow_band(x+radius,y+row,w-2*radius,side,mask,row==h);
-    if (corners && row==0) {
-      paint_shadow_corners(x,y,w,h,radius,mask);
-      row=radius+OFFSET;
-    }
+  bool top_band=corners && paint_shadow_band(x+radius,y-SPREAD+OFFSET,w-2*radius,side,mask,false);
+  bool bottom_band=corners && paint_shadow_band(x+radius,y+h,w-2*radius,side,mask,true);
+  if (corners) paint_shadow_corners(x,y,w,h,radius,mask,top_band,bottom_band);
+  int first=top_band ? 0 : -SPREAD+OFFSET;
+  int end=bottom_band ? h : h+SPREAD+OFFSET;
+  for (int row=first; row<end; ++row) {
+    if (corners && row==0) row=radius+OFFSET;
     if (batch && row==radius+OFFSET && row<h-radius) {
       int straight=h-radius-row;
       const uint8_t *alpha=mask+(side-1)*side;
@@ -306,7 +326,7 @@ void theme_window_shadow(int x,int y,int w,int h,int radius,bool moving) {
     int sy = SPREAD+(vy < h-1-vy ? vy : h-1-vy);
     if (sy >= side) sy = side-1;
     if (batch) {
-      paint_shadow_row(&cached_row,x,y+row,w,inside ? inset : radius,mask+sy*side,!inside && !band);
+      paint_shadow_row(&cached_row,x,y+row,w,inside ? inset : radius,mask+sy*side,!inside);
       continue;
     }
     for (int col=-SPREAD; col<w+SPREAD; ++col) {
@@ -685,6 +705,12 @@ void theme_symbol_icon(int x,int y,int size,enum Icon glyph,unsigned color) {
 }
 void theme_app_icon(int x,int y,int size,const char *id,const char *title) {
   static const struct { const char *id; enum Icon icon; unsigned color; } apps[] = {
+    {"office.text-stats",IC_FILE,0x227664},
+    {"development.timestamp",IC_APPS,0x59569c},
+    {"utilities.units",IC_CALCULATOR,0x306f94},
+    {"development.table",IC_GRID_VIEW,0x227664},
+    {"development.codec",IC_CODE,0x405da2},
+    {"development.json",IC_CODE,0x227473},
     {"games.go",IC_BOARD,0x347a63}, {"games.gomoku",IC_GOMOKU,0x355f91},
     {"games.minesweeper",IC_MINE,0x9b4f3c}, {"media.h3-video",IC_FILM,0x7756a6},
     {"media.player",IC_PLAY,0x2e686d}, {"office.mail",IC_MAIL,0x315fa0},

@@ -16,7 +16,7 @@ pub(crate) const OFFICE_SUITE: &str = "office.suite";
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     let (revision, category, names, html, script) = match id {
         PAINT => (
-            4,
+            5,
             "media",
             json!({"en":"Paint","zh-TW":"小畫家","ja":"ペイント","ko":"그림판"}),
             include_str!("../apps/paint/index.html"),
@@ -42,21 +42,21 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/mail/mail.js"),
         ),
         SPATIAL_AUDIO => (
-            2,
+            6,
             "utilities",
             json!({"en":"Spatial Audio Lab","zh-TW":"3D 空間音訊與 HRTF 測試","ja":"空間オーディオテスト","ko":"공간 오디오 테스트"}),
             include_str!("../apps/spatial-audio/index.html"),
-            include_str!("../apps/spatial-audio/app.js"),
+            include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            28,
+            32,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            23,
+            25,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
@@ -67,7 +67,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/office/office.bundle.js"),
         ),
         OFFICE_SUITE => (
-            1,
+            2,
             "productivity",
             json!({"en":"Agentic Office","zh-TW":"Agentic Office","ja":"Agentic Office","ko":"Agentic Office"}),
             include_str!("../apps/office-suite/index.html"),
@@ -84,6 +84,11 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     if matches!(id, OFFICE | PRESENTATIONS) {
         let kind = if id == PRESENTATIONS { "pptx" } else { "docx" };
         html = html.replace("<body>", &format!("<body data-office-format=\"{kind}\">"));
+    }
+    // 本機 WebView 只提供 /app.js，頁面必須自行載入。
+    if !script.is_empty() && !html.contains("/app.js") {
+        html = html.replace(">\n<", "><");
+        html = html.replacen("</head>", r#"<script defer src="/app.js"></script></head>"#, 1);
     }
     apps::parse(
         &json!({
@@ -129,6 +134,15 @@ mod tests {
                 Some(crate::apps::AppView::Web { script, .. }) if script.contains("pdf_pages")));
         }
         Ok(())
+    }
+
+    #[test]
+    fn office_pages_load_script_once() {
+        for id in [super::OFFICE_SUITE, super::OFFICE, super::PRESENTATIONS, super::SPREADSHEET] {
+            let manifest = super::manifest(id).unwrap();
+            let Some(crate::apps::AppView::Web { html, .. }) = manifest.view else { panic!() };
+            assert_eq!(html.matches("/app.js").count(), 1);
+        }
     }
 
     #[test]

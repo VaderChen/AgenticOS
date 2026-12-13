@@ -26,6 +26,14 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 從左上系統選單開啟「軟體更新」即可檢查更新。簽章索引列出最近五個 OTA 版本，以及各版的安裝媒體與套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1213 build 0958 · OTA · 桌面工具與本機 MCP**
+
+新增文字統計、時間戳轉換與單位換算。表格工具可篩選、分組和加總 CSV，JSON 工具可排序鍵名與轉換 JSONL。開發工具新增 SVN、diff 和 patch。
+
+執行 `agenticos --local-tool --list` 可查看目前可用的工具。用 `agenticos --mcp` 啟動本機服務，讓受信任的 Agent 呼叫 CLI、已解鎖桌面與核心提供的工具。 [本機工具說明](apps/local-tools/README.md)
+
+Apple App 原始碼同步更新 Metal 桌面繪圖。ARM64 和 x64 請從「軟體更新」安裝後重新啟動，標準 ISO 沿用 build 0612。
+
 **0.26.1212 build 2113 · OTA**
 
 Agentic Office 可指定頁碼範圍匯出 PDF。世界時鐘可比較同一時刻各城市的時間，碼表可匯出分圈 CSV，倒數計時器可重新開始。

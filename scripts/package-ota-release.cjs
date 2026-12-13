@@ -6,7 +6,7 @@ const {execFileSync} = require('node:child_process');
 const path = require('node:path');
 
 const {current, parse} = require('./release-version.cjs');
-const {packageAppDownloads, releaseAssets} = require('./package-app-downloads.cjs');
+const {packageAppDownloads, releaseAssets, validateAppRevisions} = require('./package-app-downloads.cjs');
 const [kernels, boards, target, previous] = process.argv.slice(2);
 const {display: version, id, apk, sequence} = current();
 const safe = /^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$/;
@@ -63,6 +63,7 @@ async function run() {
     }
     try {
         release.applications = await packageAppDownloads(work,version,id,add);
+        validateAppRevisions(release.applications,previousCatalog.releases);
         const versions=(await fs.readFile('linux/installer/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         const admin=(await fs.readFile('linux/installer/admin/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         const graphics=(await fs.readFile('linux/installer/graphics-apk.tsv','utf8'))

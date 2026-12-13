@@ -59,6 +59,11 @@ bool webview_dma_extent(unsigned *w,unsigned *h) { (void)w; (void)h; return fals
 void webview_fallback_dma(void) { assert(false); }
 void graphics_release_dma(void) {}
 bool webview_ready(void) { return true; }
+void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh) {
+  assert(web_size(w,h));
+  *fw=w;
+  *fh=h;
+}
 bool webview_failed(void) { return web_broken; }
 void webview_close(void) {}
 void webview_defer_prewarm(bool defer) { (void)defer; }

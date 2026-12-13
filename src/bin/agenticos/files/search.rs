@@ -471,6 +471,8 @@ pub(super) enum TextMode {
     Exact,
     Regex,
     RegexExact,
+    Word,
+    WordExact,
 }
 
 impl TextMode {
@@ -480,24 +482,28 @@ impl TextMode {
             Self::Exact => "content-case",
             Self::Regex => "content-regex",
             Self::RegexExact => "content-regex-case",
+            Self::Word => "content-word",
+            Self::WordExact => "content-word-case",
         }
     }
 
     pub(super) fn from_key(key: &OsStr) -> Option<Self> {
-        [Self::Folded, Self::Exact, Self::Regex, Self::RegexExact]
+        [Self::Folded, Self::Exact, Self::Regex, Self::RegexExact, Self::Word, Self::WordExact]
             .into_iter()
             .find(|mode| key == mode.key())
     }
 
     pub(super) fn from_flags<'a>(flags: impl IntoIterator<Item = &'a OsString>) -> io::Result<Self> {
-        let (mut exact, mut regex) = (false, false);
+        let (mut exact, mut regex, mut word) = (false, false, false);
         for flag in flags {
             match flag.to_str() {
                 Some("--case-sensitive") if !exact => exact = true,
-                Some("--regex") if !regex => regex = true,
+                Some("--regex") if !regex && !word => regex = true,
+                Some("--whole-word") if !word && !regex => word = true,
                 _ => return Err(ErrorKind::InvalidInput.into()),
             }
         }
+        if word { return Ok(if exact { Self::WordExact } else { Self::Word }); }
         Ok(match (exact, regex) {
             (false, false) => Self::Folded,
             (true, false) => Self::Exact,
@@ -538,12 +544,20 @@ impl TextQuery {
         Ok(match mode {
             TextMode::Folded => Self::Folded(text.trim().to_lowercase()),
             TextMode::Exact => Self::Exact(text.trim().to_owned()),
-            TextMode::Regex | TextMode::RegexExact => {
+            TextMode::Regex | TextMode::RegexExact | TextMode::Word | TextMode::WordExact => {
                 if text.len() > 4096 {
                     return Err(ErrorKind::InvalidInput.into());
                 }
-                let pattern = regex::RegexBuilder::new(text)
-                    .case_insensitive(mode == TextMode::Regex)
+                // 僅限制左右鄰字，讓 C++ 等含標點的字面詞也能命中。
+                let literal;
+                let source = if matches!(mode, TextMode::Word | TextMode::WordExact) {
+                    literal = format!(r"\b{{start-half}}{}\b{{end-half}}", regex::escape(text.trim()));
+                    &literal
+                } else {
+                    text
+                };
+                let pattern = regex::RegexBuilder::new(source)
+                    .case_insensitive(matches!(mode, TextMode::Regex | TextMode::Word))
                     .size_limit(1024 * 1024)
                     .build()
                     .map_err(|err| io::Error::new(ErrorKind::InvalidInput, err))?;
@@ -1626,6 +1640,8 @@ mod tests {
         for (pattern, mode, expected) in [
             ("café", TextMode::Folded, 1),
             ("café", TextMode::Exact, 2),
+            ("café", TextMode::Word, 1),
+            ("café", TextMode::WordExact, 2),
             ("^café [0-9]{3}$", TextMode::Regex, 1),
             ("^café [0-9]{3}$", TextMode::RegexExact, 2),
         ] {
@@ -1650,6 +1666,22 @@ mod tests {
         assert_eq!(multiline.line("CAFÉ 123\r\ncafé"),None);
         let Err(error) = TextQuery::compile(OsStr::new("["),TextMode::Regex) else { panic!("應拒絕無效的正規表示式"); };
         assert_eq!(error.kind(),ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    #[test]
+    fn whole_word_boundaries_and_options() -> io::Result<()> {
+        let mode = TextMode::from_flags(&["--whole-word".into()])?;
+        let term = TextQuery::compile(OsStr::new("error"), mode)?;
+        assert_eq!(term.line("error_count errors 錯error error2 error\u{301}\r\n(ERROR)"),Some(2));
+        let literal = TextQuery::compile(OsStr::new("C++"), TextMode::WordExact)?;
+        assert_eq!(literal.line("c++ C++17 XC++\nC++!"), Some(2));
+        for key in ["content-word", "content-word-case"] {
+            assert_eq!(TextMode::from_key(OsStr::new(key)).unwrap().key(),key);
+        }
+        for other in ["--regex", "--whole-word"] {
+            assert!(TextMode::from_flags(&[other.into(),"--whole-word".into()]).is_err());
+        }
         Ok(())
     }
 

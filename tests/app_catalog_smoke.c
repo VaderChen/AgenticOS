@@ -124,6 +124,14 @@ int main(void) {
     assert(sent_kind == 'Z' && !strcmp(payload,"games.gomoku"));
     tap(open.x+open.w/2,open.y+open.h/2);
     assert(sent_kind == 'L' && !strcmp(payload,"games.gomoku"));
+    int saved_top = catalog.top, saved_selected = selected, saved_serial = catalog.serial;
+    on_frame('o',"五子棋");
+    assert(!app_opened());
+    on_frame(APP_DOCK_FRAME,"view\tc\tgames.gomoku");
+    assert(!app_opened() && catalog.category == 5 && catalog.top == saved_top);
+    assert(selected == saved_selected && catalog.serial == saved_serial && catalog_window_ready());
+    on_frame(APP_DOCK_FRAME,"view\ts\tmedia.player");
+    assert(!app_opened() && selected == saved_selected && catalog.serial == saved_serial);
     app_catalog();
     app_key(KEY_RIGHT);
     assert(catalog.category == 6 && catalog.pending);

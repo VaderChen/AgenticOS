@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "print-view.h"
 #include "collection.h"
+#include "control-text.h"
 #include "file-picker.h"
 #include "files-wire.h"
 #include "keyboard.h"
@@ -25,9 +26,9 @@
 
 enum Page { PRINTERS, JOBS, HISTORY, PAGES };
 enum Work { READ, READ_HISTORY, SEND, CANCEL };
-enum Focus { TABS, LIST, FILE_PICK, REFRESH, ACTION, FOCUSES };
+enum Focus { TABS, FILTER, LIST, FILE_PICK, REFRESH, ACTION, FOCUSES };
 enum { ROWS=96, WIRE_LIMIT=32768, PRINT_TOOLS_Y=96, LIST_Y=146, LIST_FOOT=15,
-       ROW_HEIGHT=38, DRAFT_LIMIT=64*1024 };
+       ROW_HEIGHT=44, HISTORY_HEIGHT=54, DRAFT_LIMIT=64*1024 };
 static const char print_extensions[]="pdf,txt,png,jpg,jpeg,ps";
 struct Row { const char *name; uint64_t value; bool preferred; };
 struct Snapshot {
@@ -38,12 +39,18 @@ struct Snapshot {
   struct Row rows[HISTORY][ROWS];
 };
 struct HistoryRow { const char *name, *completed_at; uint64_t bytes; unsigned outcome; };
+enum HistoryGroup { ALL_JOBS, DONE_JOBS, ALERT_JOBS, CANCELLED_JOBS, OTHER_JOBS, GROUP_COUNT };
+static const unsigned group_titles[GROUP_COUNT]={
+  T_print_group_all,T_print_group_done,T_print_group_alert,T_print_group_cancel,T_print_group_other
+};
 struct History {
   char *wire;
   unsigned state;
   bool more;
   size_t count;
   struct HistoryRow rows[ROWS];
+  unsigned char indices[ROWS];
+  size_t visible,counts[GROUP_COUNT];
 };
 static const unsigned outcomes[]={
   T_print_unknown, T_print_history_completed, T_print_history_warned, T_print_history_failed,
@@ -58,6 +65,7 @@ static struct {
   enum Work work;
   enum Page page;
   enum Focus focus;
+  enum HistoryGroup group;
   bool complete, discard, confirm, confirm_ok;
   unsigned status, history_status, result;
   int draft;
@@ -201,6 +209,7 @@ void print_view_close(void) {
   view.page=PRINTERS;
   view.focus=TABS;
   view.confirm=false;
+  view.group=ALL_JOBS;
   view.scroll=(struct ScrollBarInput){0};
   for (int i=0;i<PAGES;i++) view.first[i]=view.selected[i]=0;
 }
@@ -315,14 +324,35 @@ static void install_snapshot(struct Snapshot *next) {
   view.status=next->state;
 }
 
+static const struct HistoryRow *history_row(size_t index) {
+  const struct History *history=view.history;
+  return history && index<history->visible ? &history->rows[history->indices[index]] : NULL;
+}
+
+static void filter_history(struct History *next,enum HistoryGroup group) {
+  static const enum HistoryGroup groups[]={OTHER_JOBS,DONE_JOBS,ALERT_JOBS,ALERT_JOBS,
+                                          CANCELLED_JOBS,ALERT_JOBS,OTHER_JOBS};
+  _Static_assert(sizeof groups/sizeof *groups==sizeof outcomes/sizeof *outcomes,"列印狀態不一致");
+  const struct HistoryRow *prior=history_row(view.selected[HISTORY]);
+  view.group=group;
+  view.selected[HISTORY]=view.first[HISTORY]=0;
+  view.scroll=(struct ScrollBarInput){0};
+  if (!next) return;
+  next->visible=0;
+  memset(next->counts,0,sizeof next->counts);
+  next->counts[ALL_JOBS]=next->count;
+  for (size_t i=0;i<next->count;++i) {
+    const struct HistoryRow *row=&next->rows[i];
+    enum HistoryGroup category=groups[row->outcome];
+    ++next->counts[category];
+    if (group!=ALL_JOBS && group!=category) continue;
+    if (prior && !strcmp(prior->name,row->name)) view.selected[HISTORY]=next->visible;
+    next->indices[next->visible++]=(unsigned char)i;
+  }
+  reveal_selected(HISTORY,(window_get(WIN_PRINT)->h-40-LIST_Y-LIST_FOOT)/HISTORY_HEIGHT);
+}
 static void install_history(struct History *next) {
-  size_t index=view.selected[HISTORY];
-  const char *name=view.history && index<view.history->count ? view.history->rows[index].name : NULL;
-  view.selected[HISTORY]=0;
-  for (size_t i=0;name && i<next->count;i++)
-    if (!strcmp(next->rows[i].name,name)) { view.selected[HISTORY]=i; break; }
-  const int visible=(window_get(WIN_PRINT)->h-40-LIST_Y-LIST_FOOT)/ROW_HEIGHT;
-  reveal_selected(HISTORY,visible);
+  filter_history(next,view.group);
   free_history(view.history);
   view.history=next;
   view.reply=NULL;
@@ -391,22 +421,29 @@ void print_view_poll(void) {
 }
 
 static size_t total(void) {
-  if (view.page==HISTORY) return view.history ? view.history->count : 0;
+  if (view.page==HISTORY) return view.history ? view.history->visible : 0;
   return view.snapshot ? view.snapshot->count[view.page] : 0;
 }
 static struct ControlRect refresh_icon(int w) { return (struct ControlRect){w-54,12,34,32}; }
 static struct ControlRect choose_icon(void) { return control_quick_button(16,PRINT_TOOLS_Y); }
 static struct ControlRect action_button(int w) { return (struct ControlRect){w-151,PRINT_TOOLS_Y,131,36}; }
 static struct ListView list(int w,int h) {
-  return list_view((struct ControlRect){16,LIST_Y,w-48,h-LIST_Y-LIST_FOOT},ROW_HEIGHT);
+  return list_view((struct ControlRect){16,LIST_Y,w-48,h-LIST_Y-LIST_FOOT},view.page==HISTORY ? HISTORY_HEIGHT : ROW_HEIGHT);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView rows=list(w,h);
   return scroll_bar((struct ControlRect){w-30,LIST_Y,16,rows.area.h},total(),(size_t)rows.rows,view.first[view.page]);
 }
 static struct ControlRect tab(enum Page page,int w) {
-  int step=(w-78)/PAGES;
-  return (struct ControlRect){16+(int)page*step,12,step-6,34};
+  return control_segment((struct ControlRect){16,10,w-78,36},page,PAGES);
+}
+static struct ControlRect filter_bar(int w) {
+  return (struct ControlRect){16,102,w-36,36};
+}
+static void draw_groups(int w) {
+  struct ControlRect bar=filter_bar(w);
+  if (view.focus==FILTER) control_segment_focus(bar);
+  control_segments(bar,group_titles,GROUP_COUNT,view.group);
 }
 static bool ready(void) { return view.snapshot && !view.status && view.child<=0; }
 static bool action_enabled(void) {
@@ -426,11 +463,9 @@ static void focus_ring(struct ControlRect rect,bool active) {
 
 void print_view_draw(int w,int h) {
   const unsigned tabs[]={T_print_printers,T_print_jobs,T_print_history};
-  for (int i=0;i<PAGES;i++) {
-    struct ControlRect r=tab((enum Page)i,w);
-    focus_ring(r,view.focus==TABS && i==(int)view.page);
-    button(r.x,r.y,r.w,tr(tabs[i]),i==(int)view.page);
-  }
+  struct ControlRect tabs_box={16,10,w-78,36};
+  if (view.focus==TABS) control_segment_focus(tabs_box);
+  control_segments(tabs_box,tabs,PAGES,view.page);
   if (view.child<=0) {
     struct ControlRect refresh=refresh_icon(w);
     focus_ring(refresh,view.focus==REFRESH);
@@ -440,8 +475,11 @@ void print_view_draw(int w,int h) {
   const bool history=view.page==HISTORY;
   unsigned status=view.child>0 ? (reading(view.work) ? T_print_loading : T_print_working) :
       history ? view.history_status : view.status ? view.status : view.result;
-  if (!status && !total())
-    status=history ? T_print_history_empty : view.page==PRINTERS ? T_print_no_printers : T_print_no_jobs;
+  bool empty=!total() && view.child<=0 && h>LIST_Y+48;
+  unsigned empty_hint=history ? T_print_history_empty : view.page==PRINTERS ? T_print_no_printers : T_print_no_jobs;
+  unsigned error=history ? view.history_status : view.status;
+  if (!status && !total() && !empty) status=empty_hint;
+  if (empty && (error || (!status && view.page==PRINTERS))) status=T_print_center;
   bool more=history ? view.history && view.history->more : view.snapshot && view.snapshot->more[view.page];
   if (!status && more) status=T_print_limited;
   if (!status) status=history ? T_print_history_account : view.page==PRINTERS ? T_print_choose_printer : T_print_current_account;
@@ -450,8 +488,28 @@ void print_view_draw(int w,int h) {
   if (status==T_print_sent) {
     char message[228];
     snprintf(message,sizeof message,"%s · %s",tr(status),view.job);
-    row_label(x,56,w-x-29,38,message,INK,1,false);
-  } else row_label(x,56,w-x-29,38,tr(status),INK,1,false);
+    control_ellipsis((struct ControlRect){x,56,w-x-29,38},message,INK,14);
+  } else {
+    int end=w-28;
+    if (history && view.history && !view.history_status && !view.child) {
+      char count[32];
+      snprintf(count,sizeof count,"%zu / %zu",total(),view.history->counts[ALL_JOBS]);
+      int width=text_width_pixels(count,13)+18;
+      end-=width;
+      rounded(end,63,width,24,12,TINT);
+      row_label_pixels(end,63,width,24,count,ACCENT,13,true);
+      end-=8;
+    }
+    control_fit_caption((struct ControlRect){x,56,end-x,38},tr(status),INK,15,false);
+  }
+  if (history) draw_groups(w);
+  if (empty) {
+    bool empty_filter=history && view.history && view.history->count && !view.history_status;
+    unsigned title=empty_filter ? T_print_group_empty : tabs[view.page];
+    unsigned hint=error ? error : empty_filter ? T_print_group_hint : empty_hint;
+    control_status_card((struct ControlRect){16,LIST_Y,w-36,h-LIST_Y-12},IC_PRINTER,title,hint,
+                        error!=0);
+  }
 
   struct ListView rows=list(w,h);
   struct ScrollBar scrollbar=bar(w,h);
@@ -462,24 +520,34 @@ void print_view_draw(int w,int h) {
     if (index>=total()) break;
     struct ControlRect r=list_view_row(rows,line);
     bool active=index==view.selected[view.page];
-    if (active && view.focus==LIST) control_focus_outline((struct ControlRect){r.x+3,r.y+4,r.w-6,r.h-8});
-    list_view_row_draw(r,active,(line&1)!=0);
+    if (active && view.focus==LIST) {
+      rounded(r.x,r.y+2,r.w,r.h-4,8,ACCENT);
+      rounded(r.x+1,r.y+3,r.w-2,r.h-6,7,TINT);
+    } else list_view_row_draw(r,active,(line&1)!=0);
     if (history) {
-      const struct HistoryRow *record=&view.history->rows[index];
+      const struct HistoryRow *record=history_row(index);
       char details[112];
       snprintf(details,sizeof details,"%s · %" PRIu64 " B",record->completed_at ? record->completed_at : "—",record->bytes);
-      row_label(r.x+8,r.y+1,r.w-174,19,record->name,INK,1,false);
-      row_label(r.x+8,r.y+19,r.w-174,17,details,DIM,1,false);
-      row_label(r.x+r.w-160,r.y+1,154,r.h-4,tr(outcomes[record->outcome]),DIM,1,true);
+      int badge=r.w>410 ? 146 : r.w/3;
+      int edge=r.x+r.w-badge-8;
+      unsigned ink=record->outcome==1 ? SUCCESS_INK :
+                   record->outcome==2 ? WARNING_INK :
+                   record->outcome==3 || record->outcome==5 ? DANGER_INK : DIM;
+      control_ellipsis((struct ControlRect){r.x+10,r.y+4,r.w-badge-24,22},record->name,INK,15);
+      control_ellipsis((struct ControlRect){r.x+10,r.y+26,r.w-20,22},details,DIM,13);
+      rounded(edge,r.y+12,7,7,3,ink);
+      control_fit_caption((struct ControlRect){edge+12,r.y+4,badge-12,22},tr(outcomes[record->outcome]),ink,14,false);
       continue;
     }
     const struct Row *row=&view.snapshot->rows[view.page][index];
-    row_label(r.x+8,r.y+1,r.w-160,r.h-4,row->name,INK,1,false);
+    int right_width=r.w>=410 ? 166 : r.w*2/5;
+    linux_icon(view.page==PRINTERS ? IC_PRINTER : IC_FILE,r.x+9,r.y+(r.h-18)/2,18,active ? ACCENT : DIM,0);
+    control_ellipsis((struct ControlRect){r.x+34,r.y,r.w-right_width-43,r.h},row->name,INK,15);
     char detail[96];
     if (view.page==PRINTERS) snprintf(detail,sizeof detail,"%s%s%s",tr(printer_status[row->value]),
         row->preferred ? " · " : "",row->preferred ? tr(T_print_default) : "");
     else snprintf(detail,sizeof detail,"%" PRIu64 " B",row->value);
-    row_label(r.x+r.w-146,r.y+1,140,r.h-4,detail,DIM,1,true);
+    control_fit_caption((struct ControlRect){r.x+r.w-right_width,r.y,right_width-6,r.h},detail,DIM,14,true);
   }
   scroll_bar_draw(scrollbar,&view.scroll);
   if (view.page==PRINTERS) {
@@ -487,9 +555,9 @@ void print_view_draw(int w,int h) {
     focus_ring(choose,view.focus==FILE_PICK);
     control_icon_action(choose,IC_FOLDER,T_print_choose_file,false);
     const char *document=document_label();
-    row_label(choose.x+choose.w+8,choose.y,w-226,choose.h,*document ? document : tr(T_print_no_file),DIM,1,false);
+    control_ellipsis((struct ControlRect){choose.x+choose.w+8,choose.y,w-226,choose.h},*document ? document : tr(T_print_no_file),DIM,14);
   }
-  if (!history) {
+  if (!history && (view.page==PRINTERS || total())) {
     struct ControlRect action=action_button(w);
     focus_ring(action,view.focus==ACTION && action_enabled());
     if (action_enabled()) button(action.x,action.y,action.w,tr(action_title()),true);
@@ -558,6 +626,13 @@ void print_view_tap(int x,int y,int w,int h) {
     else if (control_contains(confirm(w,h),x,y)) end_confirm(true);
   } else if (control_contains(refresh_icon(w),x,y)) { view.result=0; refresh(); }
   else if (view.page==PRINTERS && control_contains(choose_icon(),x,y)) choose_file();
+  else if (view.page==HISTORY && control_contains(filter_bar(w),x,y)) {
+    for (int i=0;i<GROUP_COUNT;++i) if (control_contains(control_segment(filter_bar(w),i,GROUP_COUNT),x,y)) {
+      filter_history(view.history,(enum HistoryGroup)i);
+      view.focus=FILTER;
+      break;
+    }
+  }
   else if (control_contains(action_button(w),x,y)) open_confirm();
   else if (!scroll_bar_press(bar(w,h),&view.scroll,x,y,hal.millis(),&view.first[view.page])) {
     const int row=list_view_hit(list(w,h),x,y);
@@ -578,13 +653,17 @@ bool print_view_key(unsigned key,bool down,bool reverse) {
     else if (enter) end_confirm(view.confirm_ok);
   } else if (key==KEY_ESCAPE) window_close(WIN_PRINT);
   else if (key==KEY_F5) { view.result=0; refresh(); }
+  else if (view.page==HISTORY && view.focus==FILTER && (key==KEY_LEFT || key==KEY_RIGHT)) {
+    int step=key==KEY_LEFT ? GROUP_COUNT-1 : 1;
+    filter_history(view.history,(enum HistoryGroup)((view.group+step)%GROUP_COUNT));
+  }
   else if (key==KEY_F6 || (view.focus==TABS && (key==KEY_LEFT || key==KEY_RIGHT))) {
     int step=key==KEY_LEFT || (key==KEY_F6 && reverse) ? PAGES-1 : 1;
     switch_page((enum Page)((view.page+step)%PAGES));
   }
   else if (key==KEY_TAB) {
     do view.focus=(enum Focus)((view.focus+(reverse ? FOCUSES-1 : 1))%FOCUSES);
-    while ((view.focus==FILE_PICK && view.page!=PRINTERS) || (view.focus==ACTION && !action_enabled()));
+    while ((view.focus==FILTER && view.page!=HISTORY) || (view.focus==FILE_PICK && view.page!=PRINTERS) || (view.focus==ACTION && !action_enabled()));
   } else if (enter) {
     if (view.focus==FILE_PICK) choose_file();
     else if (view.focus==REFRESH) { view.result=0; refresh(); }

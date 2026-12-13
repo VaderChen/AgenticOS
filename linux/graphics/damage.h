@@ -6,6 +6,7 @@ struct DamageHistory {
   uint32_t *screen, *layer;
   uint64_t layer_revision;
   unsigned width, height, count, rgba, dw, dh, rotation, bar;
+  unsigned layer_capacity; /* 配置的像素數；只有前 count 個可供比對。 */
   struct PixelFormat format;
   struct OrbSpec orb;
 };
@@ -60,6 +61,8 @@ bool graphics_scanout_batch_layout(const struct FrameSpec *, const struct Region
 bool graphics_batch_share_sources(struct BatchLayout *, unsigned count, size_t limit);
 struct Region graphics_bounds(struct Region a, struct Region b);
 /* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
+/* 更新區域合起來是否覆蓋全部舊區塊。 */
+bool graphics_regions_cover(const struct DamageRegions *updates, const struct DamageRegions *patches);
 void graphics_add_region(struct DamageRegions *, struct Region);
 struct Region graphics_project(const struct FrameSpec *, unsigned x, unsigned y, unsigned right, unsigned bottom);
 /* 與面板矩形相交的邏輯像素，包含邊緣的部分像素。 */

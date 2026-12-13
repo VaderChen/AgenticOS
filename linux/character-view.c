@@ -2,6 +2,7 @@
 #include "character-view.h"
 #include "clipboard.h"
 #include "collection.h"
+#include "control-text.h"
 #include "input-text.h"
 #include "monitor-view.h"
 #include "strings.h"
@@ -184,7 +185,10 @@ static struct ControlRect copy_box(int w) { return control_quick_button(w-52,11)
 static struct ControlRect input_box(int w) {
   return (struct ControlRect){12,10,copy_box(w).x-20,38};
 }
-bool character_view_input_hit(int x,int y,int w) { return control_contains(input_box(w),x,y); }
+bool character_view_input_hit(int x,int y,int w) {
+  struct ControlRect field=input_box(w);
+  return control_contains(field,x,y) && (!*view.query || !control_contains(control_search_clear_box(field),x,y));
+}
 static void group_boxes(int w,struct ControlRect boxes[GROUPS]) {
   int widths[GROUPS], needed = 0;
   for (unsigned i=0;i<GROUPS;++i) {
@@ -192,9 +196,16 @@ static void group_boxes(int w,struct ControlRect boxes[GROUPS]) {
     needed += widths[i];
   }
   int room = w-24, cumulative = 0, x = 12;
+  if (room<needed) {
+    for (unsigned i=0;i<GROUPS;++i) {
+      boxes[i]=control_segment((struct ControlRect){12,56,room+4,34},i,GROUPS);
+      boxes[i].w-=4;
+    }
+    return;
+  }
   for (int i=0;i<GROUPS;++i) {
     cumulative += widths[i];
-    int right = 12+(room >= needed ? cumulative+(room-needed)*(i+1)/GROUPS : cumulative*room/needed);
+    int right = 12+cumulative+(room-needed)*(i+1)/GROUPS;
     boxes[i] = (struct ControlRect){x,56,right-x-4,34};
     x = right;
   }
@@ -242,17 +253,24 @@ void character_view_draw(int w,int h) {
   bool focused = window_focus() == WIN_CHARACTERS && view.field == SEARCH;
   control_field(input.x,input.y,input.w,input.h,focused);
   linux_icon(IC_SEARCH,input.x+8,input.y+8,21,DIM,0);
-  input_draw_line(input.x+37,input.y+10,input.x+input.w-8,view.query,tr(T_characters_search),focused);
+  input_draw_line(input.x+37,input.y+10,control_search_end(input,*view.query,T_hint_clear_search),view.query,tr(T_characters_search),focused);
   if (h < GRID_TOP) return;
   struct ControlRect boxes[GROUPS];
   group_boxes(w,boxes);
+  static const char *const symbols[GROUPS]={"★","±","→","$","!?","◆","Aa"};
+  bool compact=false;
+  for (unsigned i=0;i<GROUPS;++i)
+    if (text_width_pixels(tr(groups[i].title),12)>boxes[i].w-6) compact=true;
   for (unsigned i=0;i<GROUPS;++i) {
     struct ControlRect box = boxes[i];
     bool active = i==view.group && !*view.query;
     bool cursor = i==view.group && view.field==GROUP && window_focus()==WIN_CHARACTERS;
     if (cursor) rounded(box.x-1,box.y-1,box.w+2,box.h+2,CONTROL_RADIUS,ACCENT);
     control_row(box.x,box.y,box.w,box.h,active);
-    row_label(box.x+3,box.y,box.w-6,box.h,tr(groups[i].title),active ? ACCENT : INK,1,true);
+    if (compact) control_hint(box,groups[i].title);
+    control_fit_caption((struct ControlRect){box.x+3,box.y,box.w-6,box.h},
+                        compact ? symbols[i] : tr(groups[i].title),active ? ACCENT : INK,
+                        linux_font_pixels(compact ? 17 : 15),true);
   }
   if (view.due || (worker.child && !worker.discard)) {
     linux_activity(16,GRID_TOP,ACCENT);
@@ -260,7 +278,10 @@ void character_view_draw(int w,int h) {
     return;
   }
   if (!view.count) {
-    label(16,GRID_TOP,tr(view.failed ? T_characters_failed : T_characters_empty),DIM,1,w-12);
+    if (view.failed) control_icon_action(copy_box(w),IC_RELOAD,T_hardware_refresh,false);
+    control_status_card((struct ControlRect){12,GRID_TOP,w-24,h-GRID_TOP-12},
+                        view.failed ? IC_INFO : IC_SEARCH,view.failed ? T_characters_failed : T_characters_empty,
+                        view.failed ? T_characters_retry_hint : T_characters_search,view.failed);
     return;
   }
   struct Grid g = grid(w,h);
@@ -285,6 +306,12 @@ void character_view_draw(int w,int h) {
 }
 
 void character_view_tap(int x,int y,int w,int h) {
+  if (*view.query && control_contains(control_search_clear_box(input_box(w)),x,y)) {
+    select_group(view.group);
+    view.field=SEARCH;
+    input_caret_reset();
+    return;
+  }
   if (character_view_input_hit(x,y,w)) { view.field = SEARCH; input_caret_reset(); return; }
   struct ControlRect boxes[GROUPS];
   group_boxes(w,boxes);
@@ -293,7 +320,10 @@ void character_view_tap(int x,int y,int w,int h) {
     select_group(i);
     return;
   }
-  if (!view.count) return;
+  if (!view.count) {
+    if (view.failed && control_contains(copy_box(w),x,y)) schedule(hal.millis(),0);
+    return;
+  }
   if (control_contains(copy_box(w),x,y)) { copy_selected(); return; }
   if (scroll_bar_press(grid_bar(w,h),&view.scroll,x,y,hal.millis(),&view.top)) { desktop_invalidate(); return; }
   struct Grid g = grid(w,h);
@@ -303,6 +333,10 @@ void character_view_tap(int x,int y,int w,int h) {
     select_character((view.top+(size_t)row)*(size_t)g.cols+(size_t)col,g);
 }
 bool character_view_key(unsigned key,bool down,bool shift,int w,int h) {
+  if (key==KEY_F5) {
+    if (down) schedule(hal.millis(),0);
+    return true;
+  }
   if (key == KEY_ESCAPE) {
     if (down) window_close(WIN_CHARACTERS);
     return true;

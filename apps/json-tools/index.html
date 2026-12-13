@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JSON</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;color:var(--aos-text,#1e2935);
+ --line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+body{background:var(--aos-canvas,#f6f9fc);margin:0;padding:1em;min-height:100vh;height:100dvh;display:flex;flex-direction:column;gap:.85em}
+header,section,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+h1{font-size:1.32em;margin:0 auto 0 0}
+button,select{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.35em .85em}
+button:disabled{opacity:.55;cursor:default}
+button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#pretty,#project{background:var(--accent);color:white;border-color:transparent}
+#jsonl[aria-expanded=true],#batch[aria-expanded=true]{color:var(--accent);border-color:currentColor}
+#lines[hidden],#projection[hidden],#extract[hidden]{display:none}
+#projection{padding:.6em;border:1px solid var(--line);border-radius:.7em;background:var(--paper)}
+#fields{width:100%;max-height:23vh;overflow:auto;display:grid;gap:.35em}
+#headings{width:100%;font-size:.88em;font-weight:600;padding-left:6px}
+.field,#headings{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) 2rem;gap:.4em;align-items:center}
+.field button{padding:.25em .65em}
+.field input{font:inherit;min-width:0;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.4em;padding:.36em .5em}
+#project{margin-inline-start:auto}
+form{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+#pointer,#rows-pointer{flex:1;min-width:6em;width:100%;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;padding:.45em .7em;font:1em/1.4 ui-monospace,monospace}
+main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
+article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
+section{padding:.65em .9em;border-bottom:1px solid var(--line)}
+label{font-weight:600}
+small,#copy{margin-inline-start:auto}
+small{opacity:.76;font-variant-numeric:tabular-nums}
+textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transparent;color:inherit;resize:none;font:1em/1.55 ui-monospace,monospace;tab-size:2;border-radius:0 0 .65em .65em}
+#status{overflow-wrap:anywhere;flex:1;min-width:10em}
+#status.invalid{color:var(--aos-danger,#b33c31)}
+@media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+</style></head>
+<body>
+<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button></header>
+<section id="lines" hidden>
+<button id="validate-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
+</section>
+<form id="extract"><label for="pointer">JSON Pointer</label>
+<input id="pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/items/0/id">
+<button id="select" type="submit"></button><button id="keys" type="button"></button></form>
+<form id="projection" hidden autocomplete="off">
+<select id="format"><option value="array"></option><option value="jsonl">JSONL</option></select>
+<button id="add" type="button"></button>
+<small id="field-count"></small>
+<section style="width:100%"><label id="rows-label" for="rows-pointer"></label>
+<input id="rows-pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/data/items"></section>
+<div id="headings" aria-hidden="true"><span id="field-name"></span><span>JSON Pointer</span></div>
+<div id="fields"></div>
+<button id="steps" type="button"></button><button id="project" type="submit"></button>
+</form>
+<main>
+<article><section><label for="source" id="input"></label><small id="count"></small></section>
+<textarea id="source" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" wrap="off" placeholder='{"items":[1,2,3]}'></textarea></article>
+<article><section><label for="result" id="output"></label><small id="size"></small></section>
+<textarea id="result" readonly spellcheck="false" wrap="off"></textarea></article>
+</main>
+<footer><span id="status" role="status"></span><button id="copy" disabled></button></footer>
+</body></html>

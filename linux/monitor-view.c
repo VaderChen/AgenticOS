@@ -2568,6 +2568,7 @@ enum { DISK_MOUNT_FIELDS = sizeof disk_mount_labels/sizeof *disk_mount_labels };
 struct IoPageLayout {
   const struct Row *records, *group, *policy, *capacity, *mount_mode, *irq_summary;
   int begin, end, count, height, visible, disk_fields, address_rows;
+  const char *read_request, *write_request;
   bool actions,stacked;
 };
 enum { DISK_PROPERTIES=6, NET_STATISTICS=13 };
@@ -2602,6 +2603,10 @@ static struct IoPageLayout io_layout_for(int right,int h) {
         }
         for (int i = v.begin; i < v.end; ++i) {
           const struct Row *r = &v.records[i];
+          if (!strcmp(r->state,"request_size")) {
+            if (!strcmp(r->key,"read")) v.read_request=r->limits[0];
+            if (!strcmp(r->key,"write")) v.write_request=r->limits[0];
+          }
           if (!v.capacity && !strcmp(r->key,"size") && !strcmp(r->state,"capacity")) {
             v.capacity = r;
             v.count += sizeof disk_capacity_labels/sizeof *disk_capacity_labels;
@@ -2617,7 +2622,10 @@ static struct IoPageLayout io_layout_for(int right,int h) {
   v.actions = page == DISKS && v.group && !strcmp(v.group->state,"mount_path");
   if (page==DISKS) {
     v.height=*io_detail ? 25 : 114;
-    if (v.group) v.count=11+v.disk_fields+(v.stacked ? DISK_PROPERTIES : 0);
+    if (v.group) {
+      v.count=11+v.disk_fields+(v.stacked ? DISK_PROPERTIES : 0);
+      if (v.disk_fields && v.read_request && v.write_request) v.count+=2;
+    }
   }
   if (page==NETWORK) {
     v.height=*io_detail ? 26 : 116;
@@ -2931,6 +2939,7 @@ static void draw_disks(int x,int right,int h,struct IoPageLayout v,struct ListVi
       {T_io_read,disk.read},{T_io_write,disk.write},{T_io_filesystem_access,filesystem},
       {T_io_bytes_free,NULL},{T_io_bytes_restricted,NULL},{T_io_inode_total,NULL},{T_io_inode_used,NULL},{T_io_inode_available,NULL},
       {T_io_disk_busy,NULL},{T_io_read_latency,NULL},{T_io_write_latency,NULL},{T_io_queue_depth,NULL},{T_io_in_flight,NULL},{T_io_operations,NULL},
+      {T_io_read_request,v.read_request},{T_io_write_request,v.write_request},
     };
     for (int i=0;i<5;++i) if (v.capacity) performance[6+i].value=v.capacity->limits[i];
     for (int i=0;i<6;++i) if (v.disk_fields) performance[11+i].value=v.group->limits[i];

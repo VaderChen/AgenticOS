@@ -2,10 +2,25 @@
 #include "strings.h"
 #ifdef AGENTICOS_LINUX
 #include "../linux/file-picker.h"
+#include "../linux/font.h"
 #include "../linux/input-text.h"
 #include <string.h>
 #endif
-enum { CATALOG_WINDOW = 40, CATALOG_TOP = 130, CATALOG_ROW = 54 };
+enum { CATALOG_WINDOW = 40 };
+static int catalog_extra(void) {
+#ifdef AGENTICOS_LINUX
+    int extra = linux_font_pixels(15)-15;
+    return extra > 0 ? extra : 0;
+#else
+    return 0;
+#endif
+}
+#define CATALOG_TOP (130 + 2*catalog_extra())
+#define CATALOG_ROW (54 + 2*catalog_extra())
+#define LEGACY_TOP (173 + 3*catalog_extra())
+#define LEGACY_ROW (CATALOG_ROW + 6)
+#define CATEGORY_ROW (30 + catalog_extra())
+#define CATEGORY_WIDTH (128 + 6*catalog_extra())
 enum { CATALOG_ALL = 0, CATALOG_INSTALLED = 7 };
 static const struct { unsigned title; int id; } categories[] = {
     {T_app_category_installed,CATALOG_INSTALLED},
@@ -43,6 +58,9 @@ static struct {
 static void request_catalog(void);
 static void ensure_catalog_window(void);
 bool app_opened(void) { return running; }
+#ifdef AGENTICOS_LINUX
+void app_library_view(bool inline_view) { running = inline_view; }
+#endif
 char *app_input(void) { return input; }
 static void read_field(char *dest, size_t cap, const char **src) {
     size_t n = 0;
@@ -153,7 +171,10 @@ void app_frame(char kind, const char *s) {
         }
         break;
     case 'o':
+        // Linux 的標題封包也用於獨立視窗，等主機確認顯示目標再切換程式庫。
+#ifndef AGENTICOS_LINUX
         running = true;
+#endif
         n_fields = n_actions = 0;
         set_text(title, sizeof title, s);
         break;
@@ -275,7 +296,7 @@ static void invoke(int i) {
 static struct ControlRect package_launch_button(int right,int y,bool installed) {
     int width = installed ? 40 : text_width(tr(T_install))+20;
     if (!installed && width < 80) width = 80;
-    return (struct ControlRect){right-8-width,y+7,width,36};
+    return (struct ControlRect){right-8-width,y+7+catalog_extra(),width,36};
 }
 static struct ControlRect package_uninstall_button(int right,int y) {
     struct ControlRect launch = package_launch_button(right,y,true);
@@ -320,8 +341,8 @@ static void draw_package(int i,int index,int x,int end,int y) {
     bool installed = packages[i].installed;
     struct ControlRect launch = package_launch_button(end,y,installed);
     text_right = launch.x-10;
-    if (index == selected) control_row(x,y,end-x,50,true);
-    else control_card(x,y,end-x,50);
+    if (index == selected) control_row(x,y,end-x,CATALOG_ROW-4,true);
+    else control_card(x,y,end-x,CATALOG_ROW-4);
     if (installed) {
         struct ControlRect uninstall = package_uninstall_button(end,y);
         control_action(uninstall.x,uninstall.y,uninstall.w,IC_DELETE,tr(T_uninstall),false);
@@ -343,19 +364,19 @@ static void draw_package(int i,int index,int x,int end,int y) {
         row_label(launch.x,launch.y,launch.w,launch.h,tr(T_install),PAPER,1,true);
     }
     if (text_right-x >= 92) {
-        theme_app_icon(x+7,y+8,34,packages[i].id,packages[i].title);
+        theme_app_icon(x+7,y+8+catalog_extra(),34,packages[i].id,packages[i].title);
         text_left = x+49;
     }
 #else
-    rect(x,y,end-x,50,index == selected ? TINT : PAPER);
+    rect(x,y,end-x,CATALOG_ROW-4,index == selected ? TINT : PAPER);
     if (packages[i].installed) button(end-182,y+9,90,tr(T_uninstall),false);
     button(end-86,y+9,80,tr(packages[i].installed ? T_open : T_install),true);
 #endif
     label(text_left,y+5,packages[i].title,INK,1,text_right);
-    label(text_left,y+26,packages[i].id,DIM,1,text_right);
+    label(text_left,y+26+catalog_extra(),packages[i].id,DIM,1,text_right);
 }
 
-enum { CATEGORY_WIDTH = 128, CATEGORY_ROW = 30 };
+
 static int catalog_list_x(void) { return SIDE+26+CATEGORY_WIDTH+12; }
 static int catalog_last(void) { return catalog.total > catalog.visible ? catalog.total-catalog.visible : 0; }
 
@@ -550,8 +571,8 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
             draw_catalog(w,h,x,end,status);
             return;
         }
-        label(x, 132, tr(T_app_hint), DIM, 1, end);
-        for (int i = 0; i < n_packages; i++) draw_package(i,i,x,end,173+i*60);
+        label(x, CATALOG_TOP+2, tr(T_app_hint), DIM, 1, end);
+        for (int i = 0; i < n_packages; i++) draw_package(i,i,x,end,LEGACY_TOP+i*LEGACY_ROW);
 #ifdef AGENTICOS_LINUX
         if (page > 0) control_icon_action(app_page_box(x,h,false),IC_BACK,T_previous,false);
         if (page+1 < pages) control_icon_action(app_page_box(x,h,true),IC_FORWARD,T_next,false);
@@ -631,7 +652,7 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
 }
 static void click_package(int index,int mx,int my,int right,int y) {
     int i = package_index(index);
-    if (i < 0 || i >= n_packages || my-y >= 50) return;
+    if (i < 0 || i >= n_packages || my-y >= CATALOG_ROW-4) return;
     selected = index;
 #ifdef AGENTICOS_LINUX
     bool installed = packages[i].installed;
@@ -696,9 +717,9 @@ bool app_click(int mx, int my, int w, int h) {
                 if (row < catalog.visible && row < catalog.total-catalog.top)
                     click_package(catalog.top+row,mx,my,right,CATALOG_TOP+row*CATALOG_ROW);
             }
-        } else if (my >= 173 && my < 173 + 60 * n_packages) {
-            int i = (my - 173) / 60;
-            click_package(i,mx,my,end,173+60*i);
+        } else if (my >= LEGACY_TOP && my < LEGACY_TOP + LEGACY_ROW * n_packages) {
+            int i = (my - LEGACY_TOP) / LEGACY_ROW;
+            click_package(i,mx,my,end,LEGACY_TOP+LEGACY_ROW*i);
         }
 #ifdef AGENTICOS_LINUX
         else if (page > 0 && control_contains(app_page_box(x,h,false),mx,my)) request_page(page-1);

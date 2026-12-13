@@ -1,4 +1,4 @@
-use super::{collect_pids, open_pid_field, parse, read_stat_file, split_stat, units};
+use super::{collect_pids, parse, sample_identity, split_stat, units};
 use agenticos::monitor::PROCESS_STATES;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -10,6 +10,69 @@ use std::{
 };
 
 const PAGE: usize = 32;
+
+enum Search<'a> {
+    All,
+    Pid(u32),
+    Parent(u32),
+    Name(&'a str),
+}
+
+fn number(raw: &str) -> Result<u32> {
+    ensure!(
+        raw.bytes().all(|b| b.is_ascii_digit()),
+        "程序識別碼必須是整數"
+    );
+    raw.parse().context("程序識別碼無效")
+}
+
+fn parse_query<'a>(mut raw: &'a str, uid: &mut Option<u32>) -> Result<Search<'a>> {
+    ensure!(
+        raw.len() <= 2048 && !raw.chars().any(char::is_control),
+        "搜尋條件過長或包含控制字元"
+    );
+    if raw.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("uid:")) {
+        ensure!(uid.is_none(), "請只指定一次 UID");
+        let (id, rest) = raw[4..].split_once(' ').unwrap_or((&raw[4..], ""));
+        *uid = Some(number(id)?);
+        raw = rest.trim_start_matches(' ');
+    }
+    if raw.is_empty() {
+        return Ok(Search::All);
+    }
+    if let Some((key, value)) = raw.split_once(':') {
+        if key.eq_ignore_ascii_case("pid") {
+            return Ok(Search::Pid(number(value)?));
+        }
+        if key.eq_ignore_ascii_case("ppid") {
+            return Ok(Search::Parent(number(value)?));
+        }
+        if key.eq_ignore_ascii_case("name") {
+            ensure!(!value.is_empty(), "請指定程序名稱");
+            return Ok(Search::Name(value));
+        }
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(Search::Pid(number(raw)?));
+    }
+    Ok(Search::Name(raw))
+}
+
+impl Search<'_> {
+    fn matches(&self, pid: u32, info: Option<&super::Activity<'_>>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Pid(id) => pid == *id,
+            Self::Parent(id) => info.is_some_and(|p| p.ppid == *id),
+            Self::Name(name) => info.is_some_and(|p| {
+                p.name
+                    .as_bytes()
+                    .windows(name.len())
+                    .any(|w| w.eq_ignore_ascii_case(name.as_bytes()))
+            }),
+        }
+    }
+}
 
 fn group(code: &str) -> &'static str {
     match code {
@@ -26,6 +89,7 @@ fn group(code: &str) -> &'static str {
 #[derive(Serialize)]
 struct Row {
     pid: u32,
+    effective_uid: Option<u32>,
     group: &'static str,
     state: Option<String>,
     name: Option<String>,
@@ -36,6 +100,9 @@ struct Row {
 #[derive(Serialize)]
 struct Report<'a> {
     filter: &'a str,
+    uid_filter: Option<u32>,
+    query: &'a str,
+    unknown_uid: usize,
     total: usize,
     counts: BTreeMap<&'static str, usize>,
     unreadable: usize,
@@ -44,12 +111,24 @@ struct Report<'a> {
     entries: Vec<Row>,
 }
 
-fn read<'a>(root: &Path, filter: &'a str, cursor: u32) -> Result<Report<'a>> {
+#[cfg(test)]
+fn read<'a>(root: &Path, filter: &'a str, cursor: u32, uid: Option<u32>) -> Result<Report<'a>> {
+    search(root, filter, cursor, uid, "")
+}
+
+fn search<'a>(
+    root: &Path,
+    filter: &'a str,
+    cursor: u32,
+    mut uid_filter: Option<u32>,
+    query: &'a str,
+) -> Result<Report<'a>> {
     ensure!(
         PROCESS_STATES.contains(&filter),
         "程序狀態應為 {}",
         PROCESS_STATES.join(", ")
     );
+    let matcher = parse_query(query, &mut uid_filter)?;
     let (hz, page) = units()?;
     let directory = File::open(root)?;
     let mut pids = Vec::new();
@@ -57,6 +136,9 @@ fn read<'a>(root: &Path, filter: &'a str, cursor: u32) -> Result<Report<'a>> {
     pids.sort_unstable();
     let mut result = Report {
         filter,
+        uid_filter,
+        query,
+        unknown_uid: 0,
         total: 0,
         counts: PROCESS_STATES[1..].iter().map(|&k| (k, 0)).collect(),
         unreadable: 0,
@@ -67,22 +149,24 @@ fn read<'a>(root: &Path, filter: &'a str, cursor: u32) -> Result<Report<'a>> {
     let mut path = String::with_capacity(16);
     let mut buf = [0; 1024];
     for pid in pids {
-        let text = match open_pid_field(&directory, &mut path, pid, "stat")
-            .and_then(|f| read_stat_file(f, &mut buf))
-        {
-            Ok(s) => Some(s),
+        let (text, uid) = match sample_identity(&directory, &mut path, pid, &mut buf) {
+            Ok((s, uid)) => (Some(s), uid),
             Err(e)
                 if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) =>
             {
                 result.vanished += 1;
                 continue;
             }
-            Err(_) => None,
+            Err(_) => (None, None),
         };
         let info = text
             .as_deref()
             .and_then(split_stat)
             .and_then(|fields| parse(pid, fields, hz, page));
+        result.unknown_uid += usize::from(uid.is_none());
+        if (uid_filter.is_some() && uid != uid_filter) || !matcher.matches(pid, info.as_ref()) {
+            continue;
+        }
         let key = info.as_ref().map_or("unknown", |p| group(p.state));
         result.unreadable += usize::from(info.is_none());
         result.total += 1;
@@ -97,6 +181,7 @@ fn read<'a>(root: &Path, filter: &'a str, cursor: u32) -> Result<Report<'a>> {
         }
         result.entries.push(Row {
             pid,
+            effective_uid: uid,
             group: key,
             state: info.as_ref().map(|p| p.state.to_owned()),
             ppid: info.as_ref().map(|p| p.ppid),
@@ -110,16 +195,33 @@ fn read<'a>(root: &Path, filter: &'a str, cursor: u32) -> Result<Report<'a>> {
 pub(crate) fn print(args: &[String]) -> Result<()> {
     let json = args.last().is_some_and(|s| s == "--json");
     let args = &args[..args.len() - usize::from(json)];
+    let mut uid = None;
+    let mut query = None;
+    let mut positional = args;
+    while let [rest @ .., flag, value] = positional {
+        match flag.as_str() {
+            "--uid" if uid.is_none() => uid = Some(number(value)?),
+            "--search" if query.is_none() => {
+                ensure!(!value.trim().is_empty(), "請指定搜尋條件");
+                query = Some(value.as_str());
+            }
+            _ => break,
+        }
+        positional = rest;
+    }
+    let args = positional;
     ensure!(
         matches!(args.len(), 1 | 2),
-        "用法：agenticos-monitor processes --state GROUP [CURSOR] [--json]"
+        "用法：agenticos-monitor processes --state GROUP [CURSOR] [--uid UID] [--search QUERY] [--json]"
     );
     let raw = args.get(1).map_or("0", String::as_str);
     ensure!(raw.bytes().all(|b| b.is_ascii_digit()), "程序分頁位置無效");
-    let report = read(
+    let report = search(
         Path::new("/proc"),
         &args[0],
         raw.parse().context("程序分頁位置無效")?,
+        uid,
+        query.unwrap_or(""),
     )?;
     let mut out = io::stdout().lock();
     if json {
@@ -128,27 +230,39 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
     } else {
         writeln!(
             out,
-            "總數 {}　無法讀取 {}　已離開 {}",
-            report.total, report.unreadable, report.vanished
+            "總數 {}　無法讀取 {}　已離開 {}　UID 未知 {}",
+            report.total, report.unreadable, report.vanished, report.unknown_uid
         )?;
         for key in &PROCESS_STATES[1..] {
             write!(out, "{key}={} ", report.counts[key])?;
         }
-        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tCOMMAND")?;
+        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\tCOMMAND")?;
         for row in report.entries {
+            let owner = row
+                .effective_uid
+                .map_or_else(|| "—".to_owned(), |id| id.to_string());
             if let (Some(parent), Some(state), Some(start), Some(name)) =
                 (row.ppid, row.state, row.start_ticks, row.name)
             {
-                writeln!(out, "{}\t{parent}\t{state}\t{start}\t{name}", row.pid)?;
+                writeln!(
+                    out,
+                    "{}\t{parent}\t{state}\t{start}\t{owner}\t{name}",
+                    row.pid
+                )?;
             } else {
-                writeln!(out, "{}\t—\t—\t—\t—", row.pid)?;
+                writeln!(out, "{}\t—\t—\t—\t{owner}\t—", row.pid)?;
             }
         }
         if let Some(cursor) = report.next_cursor {
             writeln!(
                 out,
-                "下一頁  agenticos-monitor processes --state {} {cursor}",
-                report.filter
+                "下一頁  agenticos-monitor processes --state {} {cursor}{}{}",
+                report.filter,
+                uid.map_or_else(String::new, |id| format!(" --uid {id}")),
+                query.map_or_else(String::new, |text| format!(
+                    " --search '{}' ",
+                    text.replace('\'', "'\\''")
+                ))
             )?;
         }
     }
@@ -172,6 +286,8 @@ mod tests {
             let pid = i + 1;
             let dir = root.join(pid.to_string());
             fs::create_dir(&dir)?;
+            let uid = if code == 'Z' { 1000 } else { 0 };
+            fs::write(dir.join("status"), format!("Uid:\t42\t{uid}\t0\t0\n"))?;
             fs::write(
                 dir.join("stat"),
                 format!(
@@ -182,7 +298,37 @@ mod tests {
         fs::create_dir(root.join("90"))?;
         fs::write(root.join("90/stat"), "bad")?;
         fs::create_dir(root.join("91"))?;
-        let first = read(root, "zombie", 0)?;
+        let mixed = search(root, "zombie", 0, None, "UID:1000 TaSk) NaMe")?;
+        assert_eq!(mixed.total, PAGE + 1);
+        let next = search(
+            root,
+            "zombie",
+            mixed.next_cursor.unwrap(),
+            None,
+            mixed.query,
+        )?;
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.counts, mixed.counts);
+        assert_eq!(search(root, "all", 0, Some(0), "ppid:2")?.total, 7);
+        assert_eq!(search(root, "all", 0, None, "uid:1000 pid:5")?.total, 1);
+        assert_eq!(search(root, "all", 0, None, "uid:0 5")?.total, 0);
+        assert_eq!(search(root, "unknown", 0, None, "90")?.total, 1);
+        assert_eq!(search(root, "all", 0, None, "name:5")?.total, 0);
+        for bad in ["uid:", "ppid:-1", "pid:4294967296", "name:", "a\nb"] {
+            assert!(search(root, "all", 0, None, bad).is_err());
+        }
+        assert!(search(root, "all", 0, Some(0), "uid:1").is_err());
+        let scoped = read(root, "all", 0, Some(1000))?;
+        assert_eq!(scoped.total, PAGE + 1);
+        assert_eq!(scoped.counts["zombie"], scoped.total);
+        assert_eq!(scoped.unknown_uid, 1);
+        assert!(scoped.entries.iter().all(|p| p.effective_uid == Some(1000)));
+        let end = read(root, "zombie", scoped.next_cursor.unwrap(), Some(1000))?;
+        assert_eq!(end.entries.len(), 1);
+        assert_eq!(end.counts, scoped.counts);
+        assert_eq!(read(root, "all", 0, Some(0))?.total, 7);
+        assert_eq!(read(root, "all", 0, Some(42))?.total, 0);
+        let first = read(root, "zombie", 0, None)?;
         assert_eq!(first.entries.len(), PAGE);
         assert_eq!(first.total, PAGE + 9);
         assert_eq!((first.unreadable, first.vanished), (1, 1));
@@ -192,15 +338,15 @@ mod tests {
         for (state, expected) in PROCESS_STATES[1..].iter().zip([1, 2, 1, PAGE + 1, 1, 1, 2]) {
             assert_eq!(first.counts[state], expected);
         }
-        let last = read(root, "zombie", first.next_cursor.unwrap())?;
+        let last = read(root, "zombie", first.next_cursor.unwrap(), None)?;
         assert_eq!(last.counts, first.counts);
         assert_eq!(last.entries.len(), 1);
         assert_eq!(last.entries[0].pid, PAGE as u32 + 8);
         assert!(last.next_cursor.is_none());
-        let unknown = read(root, "unknown", 0)?;
+        let unknown = read(root, "unknown", 0, None)?;
         assert_eq!(unknown.entries[0].state.as_deref(), Some("?"));
         assert!(unknown.entries[1].state.is_none());
-        assert!(read(root, "invalid", 0).is_err());
+        assert!(read(root, "invalid", 0, None).is_err());
         Ok(())
     }
 
@@ -213,7 +359,7 @@ mod tests {
         let pid = child.id();
         let found = (0..50).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            read(Path::new("/proc"), "zombie", pid - 1).is_ok_and(|page| {
+            read(Path::new("/proc"), "zombie", pid - 1, None).is_ok_and(|page| {
                 page.entries.first().is_some_and(|p| {
                     p.pid == pid
                         && p.ppid == Some(std::process::id())

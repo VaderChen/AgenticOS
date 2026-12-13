@@ -469,20 +469,30 @@ fn run_engine(path: &Path, kind: &str, action: &str, request: &impl Serialize, c
 }
 
 // 僅接受單頁或遞增的連續範圍，避免引擎忽略無效選項而輸出整份文件。
-fn pdf_page_count(pages: Option<&str>) -> Result<Option<u32>> {
-    let Some(spec) = pages else { return Ok(None) };
+fn pdf_selection(pages: Option<&str>) -> Result<(Option<String>, Option<u32>)> {
+    let Some(spec) = pages else { return Ok((None, None)) };
     let page = |text: &str| -> Result<u32> {
+        let text = text.trim();
         ensure!(
             (1..=5).contains(&text.len()) && !text.starts_with('0')
                 && text.bytes().all(|c| c.is_ascii_digit()),
-            "頁碼請填 1 至 99999 的整數，例如 2 或 2-5"
+            "頁碼請填 1 至 99999 的整數，例如 1,3-5,8"
         );
         Ok(text.parse()?)
     };
-    let (first, last) = spec.split_once('-').unwrap_or((spec, spec));
-    let (first, last) = (page(first)?, page(last)?);
-    ensure!(first <= last, "結束頁碼不可小於起始頁碼");
-    Ok(Some(last - first + 1))
+    let mut ranges = Vec::new();
+    let mut previous = 0;
+    let mut count = 0;
+    for item in spec.split([',', '，', '、']) {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let (first, last) = (page(first)?, page(last)?);
+        ensure!(first <= last, "結束頁碼不可小於起始頁碼");
+        ensure!(first > previous, "頁碼須由小到大排列且不可重複");
+        previous = last;
+        count += last - first + 1;
+        ranges.push(if first == last { first.to_string() } else { format!("{first}-{last}") });
+    }
+    Ok((Some(ranges.join(",")), Some(count)))
 }
 
 fn publish_pdf(destination: OfficeOutput<'_>, expected_pages: Option<u32>, path: &Path, response: &Value, cancelled: &AtomicBool) -> Result<Value> {
@@ -517,7 +527,7 @@ pub(crate) fn sheet_pdf(destination: OfficeOutput<'_>, pages: Option<&str>, stag
     let cancelled = cancellation()?;
     let work = tempfile::tempdir_in("/tmp")?;
     let path = work.path();
-    let expected_pages = pdf_page_count(pages)?;
+    let (pages, expected_pages) = pdf_selection(pages)?;
     let mut source = File::create(path.join("source.xlsx"))?;
     stage(&mut source)?;
     source.flush()?;
@@ -547,7 +557,8 @@ fn execute(
     );
     let pdf = matches!(destination, Some(OfficeWrite::Pdf(_)));
     ensure!(pdf || request.pdf_pages.is_none(), "pdf_pages 僅適用於匯出 PDF");
-    let expected_pages = pdf_page_count(request.pdf_pages.as_deref())?;
+    let (pages, expected_pages) = pdf_selection(request.pdf_pages.as_deref())?;
+    request.pdf_pages = pages;
     let write_revision = request.revision.clone();
     let destination = if let Some(write) = destination {
         ensure!(
@@ -684,7 +695,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 )
             }),
         _ => {
-            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或連續頁碼，例如 2 或 2-5。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
             if matches!(args,[help] if help == "--help" || help == "-h") {
                 println!("{usage}");
                 return Ok(());

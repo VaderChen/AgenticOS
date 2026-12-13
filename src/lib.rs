@@ -6,6 +6,9 @@ mod workbench_apps;
 pub mod daily_workspace;
 pub mod auth;
 pub mod calculator;
+pub mod table_tools;
+pub mod codec;
+pub mod json_tools;
 #[cfg(target_os = "linux")]
 pub mod spreadsheet;
 #[cfg(target_os = "linux")]
@@ -20,6 +23,17 @@ mod claude;
 mod desktop_account;
 mod directory_watch;
 pub mod editor_location;
+#[cfg(any(target_os = "linux", test))]
+pub mod terminal_tabs;
+#[cfg(any(target_os = "linux", test))]
+pub mod media_speed;
+#[cfg(any(target_os = "linux", test))]
+pub mod media_fullscreen;
+#[cfg(any(target_os = "linux", test))]
+pub mod media_visual;
+#[cfg(any(target_os = "linux", test))]
+pub mod media_modes;
+pub mod file_handler;
 #[cfg(target_os = "linux")]
 pub mod directory_compare;
 #[cfg(target_os = "linux")]
@@ -31,6 +45,8 @@ pub mod checksum_manifest;
 pub mod firewall;
 pub mod file_bytes;
 pub mod file_compare;
+#[cfg(target_os = "linux")]
+pub mod version_tools;
 #[cfg(target_os = "linux")]
 pub mod git_status;
 mod games;
@@ -69,6 +85,7 @@ pub mod session;
 pub mod store;
 mod tool_outcome;
 mod tool_result;
+pub mod transform;
 pub mod update_history;
 #[cfg(target_os = "linux")]
 pub mod vault;
@@ -91,6 +108,9 @@ fn status_code(e: &anyhow::Error) -> &'static str {
     e.downcast_ref::<Fault>().map_or("api_error", |f| f.0)
 }
 pub const LANGUAGES: [&str; 4] = ["en", "zh-TW", "ja", "ko"];
+pub const INPUT_METHODS: [&str; 6] = [
+    "abc", "cangjie", "zhuyin", "smart-zhuyin", "japanese-romaji", "korean-romaja",
+];
 fn valid_language(lang: &str) -> bool {
     LANGUAGES.contains(&lang)
 }

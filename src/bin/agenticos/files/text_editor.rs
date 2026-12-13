@@ -98,16 +98,37 @@ pub(super) fn read(
     limit: usize,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    read_content(path, include_format, query, limit, false, out)
+}
+
+pub(super) fn read_table(path: &Path, out: &mut impl Write) -> io::Result<()> {
+    read_content(path, true, None, agenticos::table_tools::MAX_BYTES, true, out)
+}
+
+fn read_content(
+    path: &Path,
+    include_format: bool,
+    query: Option<&search::TextQuery>,
+    limit: usize,
+    table: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let resolved = fs::canonicalize(path)?;
-    if query.is_some() && resolved != path {
+    if (query.is_some() && resolved != path) || (table && !super::table_extension(&resolved)) {
         return Err(ErrorKind::Unsupported.into());
     }
     let file = open_file(&resolved)?;
     let snapshot = version(&file.metadata()?);
-    let (format, text) = original(&bounded(&file, limit)?)?;
+    let bytes = bounded(&file, limit)?;
     if version(&file.metadata()?) != snapshot {
         return Err(stale());
     }
+    // 引號內的 CR 與 LF 是欄位資料。唯讀表格保留原始位元組。
+    let (format, text) = if table {
+        (TextFormat { bom: false, crlf: false }, plain(&bytes)?.to_owned())
+    } else {
+        original(&bytes)?
+    };
     let line = if let Some(query) = query {
         let Some(line) = query.line(&text) else {
             return writeln!(out, "E\tmatch_gone");
@@ -133,12 +154,16 @@ pub(super) fn read(
 }
 
 fn input(length: usize, limit: usize) -> io::Result<Vec<u8>> {
+    read_input(length, limit, false)
+}
+
+fn read_input(length: usize, limit: usize, preserve_cr: bool) -> io::Result<Vec<u8>> {
     let supplied = bounded(io::stdin().lock(), limit)?;
     if supplied.len() != length {
         return Err(ErrorKind::UnexpectedEof.into());
     }
     let text = plain(&supplied)?;
-    if text.contains('\r') {
+    if !preserve_cr && text.contains('\r') {
         return Err(ErrorKind::InvalidInput.into());
     }
     Ok(supplied)
@@ -188,9 +213,14 @@ pub(super) fn save(
     writeln!(out, "{result}\t{}", version(&saved.metadata()?))
 }
 
+pub(super) enum CopyFormat<'a> {
+    Text(u8),
+    Table(&'a str),
+}
+
 pub(super) fn save_copy(
     path: &Path,
-    format: u8,
+    format: CopyFormat<'_>,
     length: usize,
     limit: usize,
     out: &mut impl Write,
@@ -200,8 +230,18 @@ pub(super) fn save_copy(
     if !path.is_absolute() {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let supplied = input(length, limit)?;
-    let format = TextFormat::parse(format)?;
+    let (format, preserve_cr) = match format {
+        CopyFormat::Text(code) => (TextFormat::parse(code)?, false),
+        CopyFormat::Table(extension) => {
+            if !super::table_extension(path)
+                || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            (TextFormat::parse(0)?, true)
+        }
+    };
+    let supplied = read_input(length, limit, preserve_cr)?;
     let parent_path = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let parent = OpenOptions::new()
         .read(true)

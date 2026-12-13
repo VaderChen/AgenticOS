@@ -2289,6 +2289,53 @@ void terminal_export(bool selection) {
   file_picker_save(WIN_TERMINAL,".",name,selection ? T_terminal_export_selection : T_terminal_export,
                    export_picked,NULL);
 }
+static unsigned char tab_destination(unsigned id,int step,unsigned position,int *source,int *destination) {
+  if (!window_get(WIN_TERMINAL)->open || rename_tab.open) return 4;
+  int index = 0;
+  while (index < tab_count && tabs[index].serial != id) ++index;
+  if (index == tab_count) return 6;
+  int other = step ? index+step : (int)position-1;
+  if (other < 0 || other >= tab_count) return 7;
+  *source = index;
+  *destination = other;
+  return 0;
+}
+bool terminal_can_move_tab(unsigned id,bool right) {
+  int source, destination;
+  return !tab_destination(id,right ? 1 : -1,0,&source,&destination);
+}
+static unsigned char reorder_tab(unsigned id,int step,unsigned position) {
+  int index, other;
+  unsigned char status = tab_destination(id,step,position,&index,&other);
+  if (status) return status;
+  if (index == other) return 0;
+  // 每次只搬動受影響的區間，保留原本聚焦的 PTY 與所有窗格狀態。
+  bool focused = active_tab == index;
+  struct TerminalTab moved = tabs[index];
+  if (index < other) {
+    memmove(tabs+index,tabs+index+1,(size_t)(other-index)*sizeof moved);
+    if (active_tab > index && active_tab <= other) --active_tab;
+  } else {
+    memmove(tabs+other+1,tabs+other,(size_t)(index-other)*sizeof moved);
+    if (active_tab >= other && active_tab < index) ++active_tab;
+  }
+  tabs[other] = moved;
+  if (focused) active_tab = other;
+  desktop_invalidate();
+  return 0;
+}
+unsigned char terminal_place_tab(unsigned id,unsigned position) {
+  if (!position || position > TERMINAL_TABS) return 7;
+  return reorder_tab(id,0,position);
+}
+unsigned char terminal_move_tab(unsigned id,bool right) {
+  return reorder_tab(id,right ? 1 : -1,0);
+}
+bool terminal_move_tab_key(unsigned key) {
+  if (key != KEY_PAGEUP && key != KEY_PAGEDOWN) return false;
+  if (tab_count) terminal_move_tab(tabs[active_tab].serial,key == KEY_PAGEDOWN);
+  return true;
+}
 bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab) {
   if (open_close && key == KEY_T) { open_tab(); return true; }
   if (open_close && key == KEY_W) {
@@ -2386,15 +2433,15 @@ bool terminal_tab_tap(int x, int y, int w) {
   }
   return true;
 }
-bool terminal_tab_context(int x, int y, int w) {
-  if (y < 0 || y >= TERMINAL_TAB_STRIP) return false;
+unsigned terminal_tab_context(int x, int y, int w) {
+  if (y < 0 || y >= TERMINAL_TAB_STRIP) return 0;
   struct TabStrip strip = terminal_tabs_layout(w);
   for (int i = 0; i < strip.shown; ++i)
     if (control_contains(tab_rect(strip,i),x,y)) {
       select_tab(strip.first+i);
-      return true;
+      return tabs[active_tab].serial;
     }
-  return false;
+  return 0;
 }
 size_t terminal_tabs_status(char *reply,size_t capacity,bool include_recently_closed) {
   bool open = window_get(WIN_TERMINAL)->open;

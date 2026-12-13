@@ -40,7 +40,12 @@ for (const [i,id] of fillIds.entries()) {
 }
 $("values").textContent = ({zh:"只貼上值",ja:"値のみ貼り付け",ko:"값만 붙여넣기"})[locale] || "Paste values";
 $("values").onclick = () => clipboard("v",false,true);
-const controls = ["manage-names","values",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
+const transposeButton = createElement("button");
+transposeButton.id = transposeButton.dataset.aosIcon = "transpose";
+$("values").after(transposeButton);
+transposeButton.textContent = ({zh:"轉置貼上",ja:"行列を入れ替えて貼り付け",ko:"행과 열을 바꿔 붙여넣기"})[locale] || "Paste transposed";
+transposeButton.onclick = () => clipboard("v",false,false,true);
+const controls = ["manage-names","values","transpose",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
 let savedFormats = new Map();
@@ -136,13 +141,13 @@ async function jump(reference,suggest_name=false) {
 // 同一次拖曳只統計停留的選區。先清除舊數字，晚到的回應不覆蓋新位置。
 const totals=createElement("output");
 totals.id="range-summary";
-totals.style.cssText="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px;font-variant-numeric:tabular-nums;font-size:13px;overflow-wrap:anywhere";
+totals.style.cssText="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:3px 6px;font-variant-numeric:tabular-nums;font-size:13px;overflow-wrap:anywhere";
 $("file-state").before(totals);
 const summaryLabels=({
-  zh:["平均","計數","加總","無法取得統計"],
-  ja:["平均","データの個数","合計","集計できません"],
-  ko:["평균","개수","합계","통계를 가져올 수 없습니다"]
-})[locale] || ["Average","Count","Sum","Statistics unavailable"];
+  zh:["平均","計數","加總","數值筆數","最小值","最大值","無法取得統計"],
+  ja:["平均","データの個数","合計","数値の個数","最小値","最大値","集計できません"],
+  ko:["평균","개수","합계","숫자 개수","최솟값","최댓값","통계를 가져올 수 없습니다"]
+})[locale] || ["Average","Count","Sum","Numbers","Min","Max","Statistics unavailable"];
 const numberFormat=new Intl.NumberFormat(document.documentElement.lang,{maximumSignificantDigits:15});
 let summaryTimer;
 function updateSummary(){
@@ -157,16 +162,37 @@ function updateSummary(){
     try {
       const raw=await host.postMessage("sheet-page\n"+request({summary_range:area,row:undefined,column:undefined}),current);
       if (!current()) return;
-      const {summary}=JSON.parse(raw);
-      for (const [i,value] of [summary.average,summary.count,summary.numbers?summary.sum:null].entries()){
-        if (value===null) continue;
-        const label=createElement("span");
-        label.textContent=summaryLabels[i]+" "+numberFormat.format(value);
+      const {summary,deviation,quartiles:q}=JSON.parse(raw);
+      for (const [i,value] of [summary.average,summary.count,summary.numbers?summary.sum:null,summary.numbers,summary.min,summary.max,deviation?.population,deviation?.sample,q?.q1,q?.median,q?.q3].entries()){
+        if (value==null) continue;
+        const label=createElement("button");
+        const caption=(i<6?summaryLabels[i]:["STDEV.P","STDEV.S","Q1","MEDIAN","Q3"][i-6])+" "+numberFormat.format(value);
+        label.textContent=caption;
+        label.title=t[25];
+        label.setAttribute("aria-label",t[25]+" "+caption);
+        let reset;
+        label.style.cssText="min-height:24px;padding:2px 6px;max-width:100%";
+        label.onmousedown=e=>e.preventDefault();
+        label.onclick=async()=>{
+          if (busy || !current()) return;
+          try {
+            if (await clipboardMessage("clip\n"+value)!=="OK") throw Error();
+            if (current()) {
+              if ($("file-state").textContent===t[37]) status(dirty()?t[18]:"");
+              clearTimeout(reset);
+              label.textContent="✓ "+caption;
+              reset=setTimeout(()=>label.textContent=caption,1200);
+            }
+          } catch {
+            label.textContent=caption;
+            if (current()) status(t[37]);
+          }
+        };
         totals.append(label);
       }
     } catch {
       if (!current()) return;
-      totals.textContent=summaryLabels[3];
+      totals.textContent=summaryLabels[6];
     }
     totals.style.display="flex";
   },180);
@@ -321,6 +347,7 @@ function enable() {
   $("cut").disabled ||= input.readOnly;
   $("paste").disabled ||= input.readOnly;
   $("values").disabled ||= input.readOnly;
+  $("transpose").disabled ||= input.readOnly;
   updateInsertName();
   enableFill();
 }
@@ -1008,11 +1035,11 @@ async function moveCell(row,column,extend) {
     await findSheetPage({row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns},point);
   } catch (error) { status(error.message); }
 }
-function pasteAt(range,tsv,origin,values_only) {
+function pasteAt(range,tsv,origin,values_only,transpose) {
   const {sheet,row,column}=range;
   const page = view.cells[row-view.row]?.[column-view.column] ? {} :
     {row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns};
-  return operation("page",{...page,paste:{sheet,row,column,tsv,origin,values_only}});
+  return operation("page",{...page,paste:{sheet,row,column,tsv,origin,values_only,transpose}});
 }
 function clearRange(range) {
   const height=range.bottom-range.row+1, width=range.right-range.column+1;
@@ -1088,7 +1115,7 @@ async function copyGrid(tsv,origin,cut,values) {
   if (size(plain)>16384 || size(packet)>524288 || /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/.test(plain)) throw Error();
   if (await clipboardMessage("sheet-grid-store\n"+packet)!=="OK") throw Error();
 }
-async function clipboard(key,editing,valuesOnly=false) {
+async function clipboard(key,editing,valuesOnly=false,transpose) {
   if (!host || !view || busy || (input.readOnly && key !== "c")) return;
   const range = !editing && selection;
   if (range && anchor.axis) { status(t[35]); return; }
@@ -1116,19 +1143,23 @@ async function clipboard(key,editing,valuesOnly=false) {
     const target=range || sheetLocation();
     if (key==="v" && !editing && response.startsWith("G\n")) {
       const grid=JSON.parse(response.slice(2));
+      if (transpose && grid.cut) {
+        status(({zh:"轉置貼上請使用複製，不能使用剪下。",ja:"転置にはコピーを使用してください。",ko:"행과 열을 바꾸려면 복사하세요."})[locale] || "Copy instead of cutting to transpose.");
+        return;
+      }
       const table=valuesOnly ? grid.values : grid;
       if (!table) throw Error();
       // 跨檔時來源分頁可能不存在，依目的分頁解析未限定的參照。
       const origin={...table.origin,sheet:target.sheet};
       if (grid.cut || valuesOnly) Object.assign(origin,{row:target.row,column:target.column});
-      await pasteAt(target,table.tsv,origin);
+      await pasteAt(target,table.tsv,origin,undefined,transpose);
       return;
     }
     if (key==="v" && response.startsWith("P\n")) {
       const text = response.slice(2);
-      if (valuesOnly) {
+      if (valuesOnly || transpose) {
         const tsv=/[\t\r\n]/.test(text) ? text : '"'+text.replaceAll('"','""')+'"';
-        await pasteAt(target,tsv,undefined,true);
+        await pasteAt(target,tsv,undefined,valuesOnly,transpose);
         return;
       }
       if (!editing && /[\t\r\n]/.test(text)) {

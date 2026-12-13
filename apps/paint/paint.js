@@ -111,7 +111,11 @@ canvas.onpointerdown = event => {
   if (tool === "fill") { if (flood(p,color)) changed(before); return; }
   gesture = {id:event.pointerId,tool,before,origin:p,last:p,color:tool === "eraser" ? "#ffffff" : color,
              width:Number($("width").value),free:tool === "brush" || tool === "eraser"};
-  canvas.setPointerCapture(event.pointerId);
+  // Apple 宿主轉送的合成事件沒有瀏覽器原生指標，宿主會持續傳給起始元素。
+  if (event.isTrusted) {
+    try { canvas.setPointerCapture(event.pointerId); }
+    catch { gesture = null; return; }
+  }
   if (gesture.free) stroke(ctx,gesture,p,p);
 };
 canvas.onpointermove = event => {
@@ -122,16 +126,23 @@ canvas.onpointermove = event => {
   else { preview.clearRect(0,0,overlay.width,overlay.height); stroke(preview,g,g.origin,p); }
   g.last = p;
 };
-function end(event,commit) {
+function end(event,commit,point) {
   const g = gesture;
   if (!g || event.pointerId !== g.id) return;
   gesture = null; preview.clearRect(0,0,overlay.width,overlay.height);
   if (commit) {
-    stroke(ctx,g,g.free ? g.last : g.origin,coordinates(event)); changed(g.before);
+    stroke(ctx,g,g.free ? g.last : g.origin,point || coordinates(event)); changed(g.before);
   } else restore(g.before);
 }
 canvas.onpointerup = event => end(event,true);
 canvas.onpointercancel = canvas.onlostpointercapture = end;
+function finishGesture() {
+  const g = gesture;
+  if (!g) return;
+  end({pointerId:g.id},true,g.last);
+  if (canvas.hasPointerCapture(g.id)) canvas.releasePointerCapture(g.id);
+}
+window.addEventListener("blur",finishGesture);
 
 async function discard() {
   if (mark === saved) return true;
@@ -206,7 +217,8 @@ async function run(command) {
   $(id).onclick = () => run(id);
 });
 window.addEventListener("agenticos-editor-close",async () => {
-  if (host) await call(!busy && !gesture && (await discard()) ? "close" : "stay").catch(() => {});
+  finishGesture();
+  if (host) await call(!busy && (await discard()) ? "close" : "stay").catch(() => {});
 });
 window.addEventListener("agenticos-editor-open",() => run("selected"));
 const shortcuts = {s:"save",o:"open",c:"copy-image",v:"paste-image"};

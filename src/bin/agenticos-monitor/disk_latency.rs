@@ -170,6 +170,8 @@ pub(super) fn print(device: &str, json: bool) -> Result<()> {
             a.read_iops, a.write_iops, a.read_bytes_per_sec, a.write_bytes_per_sec
         );
         for (label, value, unit) in [
+            ("每次讀取平均大小", a.avg_read_bytes, " B"),
+            ("每次寫入平均大小", a.avg_write_bytes, " B"),
             ("讀取平均等待", a.read_await_ms, " ms"),
             ("寫入平均等待", a.write_await_ms, " ms"),
             ("平均佇列深度", a.avg_queue_depth, ""),
@@ -216,6 +218,8 @@ mod tests {
         let json = serde_json::to_value(&r)?;
         assert_eq!(json["read_await_ms"], 5.);
         assert_eq!(json["write_iops"], 1.);
+        assert_eq!(json["avg_read_bytes"], 2560.);
+        assert_eq!(json["avg_write_bytes"], 10240.);
         assert_eq!((r.activity.read_iops, r.activity.write_iops), (2., 1.));
         assert_eq!(
             (
@@ -239,6 +243,7 @@ mod tests {
         assert!(r.activity.timing_available);
         let idle = || row(id, "0 0 0 0 0 0 0 0 0 0 0", "179:0");
         let r = interval(idle()?, idle()?, Duration::from_secs(1))?;
+        assert_eq!((r.activity.avg_read_bytes, r.activity.avg_write_bytes), (None, None));
         assert!(r.activity.read_await_ms.is_none() && r.activity.write_await_ms.is_none());
         assert_eq!(
             (r.activity.avg_queue_depth, r.activity.busy_percent),
@@ -252,6 +257,7 @@ mod tests {
         let old = || row(id, "10 40 50 70", "179:3");
         let b = row(id, "12 42 54 76", "mmcblk0p3")?;
         let r = interval(old()?, b, Duration::from_secs(2))?;
+        assert_eq!((r.activity.avg_read_bytes, r.activity.avg_write_bytes), (Some(512.), Some(768.)));
         assert_eq!(
             (
                 r.activity.read_iops,

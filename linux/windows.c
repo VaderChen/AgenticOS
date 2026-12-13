@@ -23,6 +23,7 @@
 #include "screenshot.h"
 #include "text-editor.h"
 #include "files-view.h"
+#include "svn-view.h"
 #include "git-view.h"
 #include "plan-view.h"
 #include "reply-question.h"
@@ -99,7 +100,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_MOUSE_KEYS]={"mouse-keys",false},
   [WIN_TOUCHPAD]={"touchpad",false},
   [WIN_WIDGET_GALLERY]={"widget-gallery",false},
-  [WIN_FOLLOWUPS]={"reply-followups",false},
+  [WIN_SVN]={"svn",true}, [WIN_FOLLOWUPS]={"reply-followups",false},
 };
 const char *window_key(enum WinId id) {
   return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
@@ -210,10 +211,11 @@ const char *window_title(enum WinId id) {
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
   case WIN_FILE_TRANSFERS: return tr(T_files_transfers_title);
+  case WIN_SVN: return tr(T_svn_title);
   case WIN_GIT_STATUS: return tr(T_git_status);
   case WIN_PRINT: return tr(T_print_center);
   case WIN_VIDEO: return tr(T_video_title);
-  case WIN_MEDIA: return tr(T_media_title);
+  case WIN_MEDIA: return tr(media_host_streaming() ? T_netflix_app : T_media_title);
   case WIN_VNC_SHARE: return tr(T_vnc_share_title);
   case WIN_YOURDESK: return tr(T_yourdesk_title);
   case WIN_YOURDESK_HOST: return tr(T_yourdesk_host_title);
@@ -605,7 +607,7 @@ static void save_window_layout(enum WinId id) {
 static void reset_window_layout(enum WinId id) {
   struct Window *p = &windows[id];
   struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
-  struct DesktopWindowGeometry g = desktop_window_geometry(window_key(id),area);
+  struct DesktopWindowGeometry g = desktop_window_geometry(layout_key(id),area);
   p->x = g.frame.x; p->y = g.frame.y;
   p->w = g.frame.w; p->h = g.frame.h;
   p->min_w = g.min_w; p->min_h = g.min_h;
@@ -1210,6 +1212,7 @@ void window_close(enum WinId id) {
   if (id == WIN_MONITOR) monitor_close();
   if (id == WIN_PLANS) plan_view_close();
   if (id == WIN_HARDWARE) hardware_close();
+  if (id == WIN_SVN) svn_close();
   if (id == WIN_GIT_STATUS) git_view_close();
   if (id == WIN_PRINT) print_view_close();
   if (id == WIN_POWER_PROFILE) power_profile_close();
@@ -1509,6 +1512,14 @@ static bool content_covered(const enum WinId *layers,int index) {
   }
   return false;
 }
+size_t windows_above(enum WinId id,const struct Window **front) {
+  const enum WinId *layers = window_layers();
+  size_t n = 0;
+  for (int i = WIN_COUNT-1; i >= 0 && layers[i] != id; --i)
+    if (window_visible(layers[i])) front[n++] = &windows[layers[i]];
+  return n;
+}
+
 bool window_content_visible(enum WinId id) {
   if ((unsigned)id >= WIN_COUNT || !window_visible(id))
     return false;
@@ -2379,7 +2390,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_CHARACTERS: return IC_CHARACTERS;
   case WIN_CALCULATOR: return IC_CALCULATOR;
   case WIN_COLOR_METER: return IC_COLOR_METER;
-  case WIN_GIT_STATUS: return IC_BRANCH;
+  case WIN_SVN: case WIN_GIT_STATUS: return IC_BRANCH;
   case WIN_PRINT: return IC_PRINTER;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;

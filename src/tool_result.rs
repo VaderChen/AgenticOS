@@ -339,6 +339,49 @@ fn validate(result: &str, query: &str, offset: usize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SearchOffset {
+    Forward(usize),
+    End,
+    Before(usize),
+}
+
+impl FromStr for SearchOffset {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == "end" {
+            return Ok(Self::End);
+        }
+        if let Some(index) = value.strip_prefix("before:") {
+            return Ok(Self::Before(index.parse().context("反向搜尋位置須為非負整數")?));
+        }
+        Ok(Self::Forward(value.parse().context("起始位置須為非負整數、end 或 before:位元組")?))
+    }
+}
+
+// 桌面上一筆與 Agent 反向分頁共用正向搜尋的非重疊切法。
+// 有相同前後綴時（如在 aaaaa 中搜尋 aa），直接反向比對會改變命中位置。
+fn last_matches(text: &str, query: &str, limit: usize) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(limit);
+    if (1..query.len()).any(|i| query.as_bytes()[i..] == query.as_bytes()[..query.len()-i]) {
+        let mut next = 0;
+        for (i, _) in text.match_indices(query) {
+            if starts.len() < limit {
+                starts.push(i);
+            } else {
+                starts[next] = i;
+                next = (next + 1) % limit;
+            }
+        }
+        starts.rotate_left(next);
+        starts.reverse();
+    } else {
+        starts.extend(text.rmatch_indices(query).take(limit).map(|(i, _)| i));
+    }
+    starts
+}
+
 pub(crate) fn locate(
     result: &str,
     query: &str,
@@ -347,15 +390,28 @@ pub(crate) fn locate(
 ) -> Result<Option<Range<usize>>> {
     validate(result, query, offset)?;
     let start = if reverse {
-        result[..offset].match_indices(query).last().map(|(i, _)| i)
+        last_matches(&result[..offset], query, 1).pop()
     } else {
         result[offset..].find(query).map(|i| offset + i)
     };
     Ok(start.map(|i| i..i + query.len()))
 }
 
-pub(crate) fn search<'a>(result: &'a str, query: &str, offset: usize) -> Result<MatchPage<'a>> {
+pub(crate) fn search<'a>(result: &'a str, query: &str, cursor: SearchOffset) -> Result<MatchPage<'a>> {
+    let offset = match cursor {
+        SearchOffset::Forward(n) | SearchOffset::Before(n) => n,
+        SearchOffset::End => result.len(),
+    };
     validate(result, query, offset)?;
+    if !matches!(cursor, SearchOffset::Forward(_)) {
+        let starts = last_matches(&result[..offset], query, MATCHES_PER_PAGE + 1);
+        let next_offset = (starts.len() > MATCHES_PER_PAGE)
+            .then(|| format!("before:{}", starts[MATCHES_PER_PAGE - 1]));
+        let matches = starts.into_iter().take(MATCHES_PER_PAGE)
+            .map(|start| excerpt(result, start, start + query.len()))
+            .collect();
+        return Ok(MatchPage { total_bytes: result.len(), matches, next_offset });
+    }
     let mut occurrences = result[offset..].match_indices(query);
     let matches = occurrences
         .by_ref()
@@ -383,6 +439,41 @@ fn excerpt(result: &str, offset: usize, end_offset: usize) -> Match<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_result_search_preserves_forward_boundaries() -> Result<()> {
+        for (text, query) in [
+            ("前言錯誤｜錯誤｜錯誤｜錯誤｜錯誤｜錯誤｜錯誤｜錯誤｜錯誤", "錯誤"),
+            ("aaaaaaaaaaaaaaaaaaaaaaaaaaa", "aa"),
+            ("あいあいあいあいあいあいあいあいあいあいあ", "あいあ"),
+            ("🙂🙂🙂🙂", "🙂"),
+            ("", "無"),
+        ] {
+            let mut expected = text.match_indices(query).map(|(i, _)| i).collect::<Vec<_>>();
+            expected.reverse();
+            let mut cursor = SearchOffset::End;
+            let mut found = Vec::new();
+            loop {
+                let page = search(text, query, cursor)?;
+                assert!(page.matches.len() <= MATCHES_PER_PAGE);
+                for hit in page.matches {
+                    assert_eq!(&text[hit.offset..hit.end_offset], query);
+                    assert_eq!(locate(text, query, hit.end_offset, true)?, Some(hit.offset..hit.end_offset));
+                    found.push(hit.offset);
+                }
+                assert!(found.len() <= expected.len());
+                let Some(next) = page.next_offset else { break };
+                assert!(next.starts_with("before:"));
+                cursor = next.parse()?;
+            }
+            assert_eq!(found, expected);
+        }
+        assert!(search("中文", "文", "before:1".parse()?).is_err());
+        assert!(search("中文", "文", "before:7".parse()?).is_err());
+        assert!(search("中文", "文", "before:0".parse()?)?.matches.is_empty());
+        assert!("before:".parse::<SearchOffset>().is_err());
+        Ok(())
+    }
 
     #[test]
     fn requested_targets_keep_only_valid_identifiers_from_known_tools() {

@@ -32,6 +32,21 @@ void linux_icon(enum Icon icon,int x,int y,int size,uint32_t color,int value) {
 void row_label(int x,int y,int w,int h,const char *s,uint32_t color,int scale,bool centered) {
   (void)s; (void)scale; (void)centered; rounded(x,y,w,h,0,color);
 }
+enum ThemePreset theme_drawing(void) { return THEME_CLASSIC; }
+struct ThemeDrawing theme_drawing_spec(enum ThemePreset id) {
+  (void)id; return (struct ThemeDrawing){.radius=8};
+}
+int linux_font_pixels(int size) { return size; }
+int rich_advance(unsigned cp,int size) { return cp<128 ? size/2 : size; }
+int text_width_pixels(const char *text,int size) {
+  int width=0;
+  while (*text) width+=rich_advance(next_unicode(&text),size);
+  return width;
+}
+void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t ink,int size,bool centered) {
+  row_label(x,y,w,h,s,ink,size,centered);
+}
+void rect(int x,int y,int w,int h,uint32_t ink) { rounded(x,y,w,h,0,ink); }
 void button(int x,int y,int w,const char *label,bool primary) {
   (void)label; (void)primary; rounded(x,y,w,36,0,0);
 }
@@ -124,6 +139,16 @@ int main(int argc,char **argv) {
   assert(view.history->count==1 && !strcmp(view.history->rows[0].name,cancelled));
   assert(view.history->rows[0].outcome==4 && view.history->rows[0].completed_at);
   assert(!action_enabled());
+  assert(view.history->counts[CANCELLED_JOBS]==1);
+  assert(print_view_key(KEY_TAB,true,false) && view.focus==FILTER);
+  assert(print_view_key(KEY_RIGHT,true,false) && !total());
+  print_view_draw(W,H);
+  struct ControlRect slot=control_segment(filter_bar(W),CANCELLED_JOBS,GROUP_COUNT);
+  print_view_tap(slot.x+5,slot.y+5,W,H);
+  assert(total()==1 && !strcmp(history_row(0)->name,cancelled));
+  assert(print_view_key(KEY_F5,true,false));
+  finish();
+  assert(view.group==CANCELLED_JOBS && total()==1 && !strcmp(history_row(0)->name,cancelled));
   print_view_tap(action_button(W).x+20,PRINT_TOOLS_Y+12,W,H);
   assert(!view.confirm && !view.child);
   assert(print_view_key(KEY_F6,true,true) && view.page==JOBS);

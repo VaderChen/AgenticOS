@@ -93,7 +93,73 @@ fn bundled_web_style_upgrade_preserves_installed_apps() -> Result<()> {
         }
         Ok(())
     })?;
-    assert!(store.seed(Path::new(".")).is_err());
+    let custom = store.desktop.apps[&id].manifest.clone();
+    store.seed(Path::new("."))?;
+    assert!(store.desktop.apps[&id].manifest == custom);
+    let bundled = apps::parse(include_str!("../apps/calculator.aosapp"))?;
+    assert_eq!(
+        store.update(|d| d.design(bundled)).unwrap_err().to_string(),
+        "package_id_in_use"
+    );
+    Ok(())
+}
+
+#[test]
+fn bundled_conflicts_preserve_data_and_allow_desktop_startup() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempdir()?;
+    let root = tempdir()?;
+    let bundles = root.path().join("apps");
+    fs::create_dir(&bundles)?;
+    let mut store = Store::open(dir.path())?;
+    store.seed(Path::new("."))?;
+    let counter = "studio.counter";
+    let notes = "studio.notebook";
+    let calc = "system.calculator";
+    store.update(|d| {
+        d.install(counter, true)?;
+        d.apps.get_mut(counter).unwrap().invoke("up", "")?;
+        d.install(notes, true)?;
+        d.apps.get_mut(notes).unwrap().invoke("save", "保留記事")?;
+        d.apps.get_mut(calc).unwrap().native = Some("local".into());
+        d.apps.remove("studio.paint");
+        Ok(())
+    })?;
+    let mut incompatible = store.desktop.apps[notes].manifest.clone();
+    incompatible.revision += 1;
+    incompatible.fields[0].id = "newentries".into();
+    for action in &mut incompatible.actions {
+        action.target = "newentries".into();
+    }
+    for id in [counter, notes, calc] {
+        let mut next = store.desktop.apps[id].manifest.clone();
+        if id == notes {
+            next = incompatible.clone();
+        } else if id == calc {
+            next.revision += 1;
+        } else {
+            next.name.insert("en".into(), "Changed".into());
+        }
+        fs::write(bundles.join(format!("{id}.aosapp")), serde_json::to_vec(&next)?)?;
+    }
+    assert_eq!(
+        store.update(|d| d.design(incompatible)).unwrap_err().to_string(),
+        "incompatible_app_fields"
+    );
+    let before = serde_json::to_value(&store.desktop.apps)?;
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    store.seed(root.path())?;
+    assert!(store.desktop.apps["studio.paint"].installed);
+    let path = dir.path().join("desktop.json");
+    let snapshot = fs::metadata(&path)?.ino();
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    store.seed(root.path())?;
+    assert_eq!(snapshot, fs::metadata(&path)?.ino());
+    for id in [counter, notes, calc] {
+        assert_eq!(before[id], serde_json::to_value(&store.desktop.apps[id])?);
+    }
     Ok(())
 }
 

@@ -688,7 +688,66 @@ static void check_corner_bands(void) {
     free(pixels);
 }
 
+/* 模擬拖曳圖層下緣。每次只配置剛好的來源，讓消毒器檢查縮小時的尾端讀取。 */
+static void check_layer_resize(void) {
+    enum { W=256, H=128 };
+    struct DamageHistory d={0};
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H};
+    uint32_t *screen=malloc(W*H*sizeof *screen);
+    assert(screen);
+    for(unsigned i=0;i<W*H;i++)screen[i]=GFX_LAYER_TAG+i;
+    const unsigned heights[]={96,97,99,94,98,101,40,0,48};
+    for(unsigned step=0;step<sizeof heights/sizeof *heights;step++){
+        unsigned old=d.count, count=W*heights[step];
+        uint32_t *layer=count ? malloc(count*sizeof *layer) : NULL;
+        assert(!count || layer);
+        for(unsigned i=0;i<count;i++)layer[i]=i+1;
+        if(step==3)layer[W*80]^=1;
+        uint32_t *prior=d.layer;
+        f.layer_pixels=count;
+        struct Region area=graphics_damage(&d,&f,screen,layer);
+        assert(d.count==count && d.layer_capacity>=count);
+        assert(!count || !memcmp(d.layer,layer,count*sizeof *layer));
+        if(step>=2 && step<=5)assert(prior==d.layer);
+        if(step==6 || !count)assert(d.layer_capacity==count);
+        if(!count)assert(!d.layer);
+        for(unsigned i=old<count?old:count;i<(old>count?old:count);i++)
+            assert(contains(area,i%W,i/W));
+        assert(!graphics_damage(&d,&f,screen,layer).w);
+        free(layer);
+    }
+    free(screen);
+    free(d.screen);
+    free(d.layer);
+}
+
+static void check_combined_coverage(void) {
+    struct DamageRegions old = {.count=1,.areas={{1,1,4,4}}};
+    struct DamageRegions split = {.count=2,.areas={{0,0,3,5},{3,1,2,5}}};
+    assert(graphics_regions_cover(&split,&old));
+    split.areas[1].x++;
+    assert(!graphics_regions_cover(&split,&old));
+    /* 重疊不能重複計入覆蓋面積。以逐像素比對驗證任意切割與缺口。 */
+    uint32_t seed=17;
+    for (unsigned n=0;n<10000;n++) {
+        struct DamageRegions updates={.count=n%(GFX_DAMAGE_MAX_REGIONS+1)};
+        for (unsigned i=0;i<updates.count;i++) {
+            seed=seed*1664525u+1013904223u;
+            updates.areas[i]=(struct Region){seed%5,(seed>>8)%5,1+(seed>>16)%6,1+(seed>>24)%6};
+        }
+        bool full=true;
+        for (unsigned y=1;y<5;y++) for (unsigned x=1;x<5;x++) {
+            bool hit=false;
+            for (unsigned j=0;j<updates.count;j++) hit |= contains(updates.areas[j],x,y);
+            full &= hit;
+        }
+        assert(graphics_regions_cover(&updates,&old)==full);
+    }
+}
+
 int main(void){
+    check_combined_coverage();
+    check_layer_resize();
     check_full_refresh();
     check_two_region_merge();
     check_corner_bands();

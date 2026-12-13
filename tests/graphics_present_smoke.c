@@ -780,10 +780,17 @@ static void check_retained_scanout(void) {
   assert(present_kms(frame,&right,NULL,NULL,0));
   assert(!scanout_patches_reused && last_display_work.pixels == 9216 && !last_display_work.reused_pixels);
   poll_kms(POLLIN,scanout.deadline);
+  /* 兩塊相鄰的新區域共同蓋住舊區域，不必先複製舊的 9216 像素。 */
+  struct DamageRegions split = {.count=2,.areas={{600,240,64,152},{664,320,64,152}}};
+  scanout_tiles.count = 0;
+  assert(present_kms(frame,&split,NULL,NULL,0));
+  assert(!scanout_patches_reused && !last_display_work.reused_pixels);
+  assert(last_display_work.pixels == 2*64*152 && kms_cached_patches.count == 2);
+  poll_kms(POLLIN,scanout.deadline);
   scanout_patches_lost = true;
   scanout_tiles.count = 0;
   assert(present_kms(frame,&left,NULL,NULL,0));
-  assert(scanout_tiles.count == 2 && last_display_work.vulkan.input_bytes == 73728 && !kms_cached_patches.count);
+  assert(scanout_tiles.count == 3 && last_display_work.vulkan.input_bytes == (9216+2*64*152)*4 && !kms_cached_patches.count);
   poll_kms(POLLIN,scanout.deadline);
   scanout_patches_lost = false;
   scanout_tiles.count = 0;
@@ -793,7 +800,7 @@ static void check_retained_scanout(void) {
   assert(present_kms(frame,&right,NULL,NULL,0) && last_display_work.reused_pixels == 9216);
   poll_kms(0,scanout.deadline);
   assert(!scanout.open && !kms_pending_reused_pixels);
-  assert(kms_stats.presented_frames == baseline.presented_frames + 7 &&
+  assert(kms_stats.presented_frames == baseline.presented_frames + 8 &&
          kms_stats.reused_frames == baseline.reused_frames + 1 && kms_stats.reused_pixels == baseline.reused_pixels + 9216);
   scanout_batch_enabled = scanout_patches_enabled = scanout_patches_lost = false;
   kms_retry_at = 0;

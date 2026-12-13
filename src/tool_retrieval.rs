@@ -53,7 +53,16 @@ fn aliases(name: &str) -> &'static str {
         "bmc_query" => "bmc ipmi redfish 遠端感測器 伺服器溫度 伺服器電源狀態 機箱電源 bmc事件日誌 sel fru sdr 韌體 伺服器開機設定 remote sensor management firmware event log chassis power state サーバー管理 서버 관리",
         "bmc_listener_status" => "本機ipmi監聽 本機redfish監聽 本機bmc服務 管理服務監聽 監聽連接埠 無法監聽 管理介面是否啟動 ipmi redfish own host inbound listener health requested bound port address in use",
         "firewall_status" => "防火牆 防火牆狀態 入站防護 是否啟用防火牆 攔截封包 封鎖封包 被擋封包 暫停規則 服務放行 手動規則 放行規則 nftables iptables inbound firewall enabled rule exceptions dropped packets blocked traffic ファイアウォール 방화벽",
-        "calculate" => "計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기",
+        "table_query" => "篩選表格 表格篩選 分組計數 分組加總 表格加總 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터",
+        "text_stats" => "字數統計|文字統計|字元數|行數統計|word count|character count|文字数|글자 수",
+        "timestamp_convert" => "Unix 時間戳|時間戳轉換|epoch converter|Unix timestamp|タイムスタンプ|타임스탬프",
+        "table_tools" => "csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
+        "data_codec" => "表單欄位編碼|表單解碼|JSON 字串跳脫|JSON 字串反跳脫|JSON string escape|form urlencoded|JSON 文字列エスケープ|폼 디코딩|Base64 編碼|解碼 Base64|網址編碼|URL 解碼|十六進位轉文字|Base64URL|base64 encode|decode base64|URL percent encoding|hex to UTF-8|Base64 デコード|URL エンコード|Base64 디코딩|URL 인코딩",
+        "json_keys" => "列出 JSON 鍵名|JSON 欄位清單|JSON 陣列索引|list JSON keys|JSON array indices|JSON キー一覧|JSON 키 목록",
+        "json_pointer" => "JSON Pointer|JSON 取值|擷取 JSON 欄位|extract JSON field|JSON 値の抽出|JSON 값 추출",
+        "json_tools" => "JSON 格式化|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
+        "calculate_integer" => "程式設計計算機 整數運算 位元運算 二補數 位移 十六進位 二進位 進位轉換 programmer calculator bitwise shift hexadecimal binary ビット演算 비트 연산",
+        "calculate" => "單位換算 長度換算 溫度換算 公里英里 攝氏華氏 容量換算 unit conversion convert units 単位変換 단위 변환 計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기 科學計算機 三角函數 正弦 餘弦 正切 反三角函數 弧度 對數 指數函數 trigonometry logarithm 関数電卓 三角関数 対数 삼각함수|scientific calculator|공학용 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
         "plan_status" => "計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress",
         "search_plans" => "搜尋計畫|找背景任務|哪些計畫等待回覆|找待處理的計畫|search plans|find background tasks|plans waiting for an answer|計画を探す|계획 검색",
@@ -94,7 +103,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "iostat" => "磁碟吞吐量 磁碟讀寫 磁碟效能 throughput iops|disk throughput",
         "disk_latency" => {
-            "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
+            "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight|磁碟平均請求大小|每次讀寫大小|average disk request size|areq-sz|rareq-sz|wareq-sz|ディスク平均リクエストサイズ|디스크 평균 요청 크기"
         }
         "block_device_topology" => {
             "磁碟分割區 未掛載分割區 上層磁碟 邏輯磁區 實體磁區 底層裝置 區塊裝置拓樸 磁碟拓樸 disk partition topology block device parent backing devices unmounted partition sector size パーティション 파티션"
@@ -132,7 +141,7 @@ fn aliases(name: &str) -> &'static str {
             "工作區檔案搜尋 搜尋工作區檔案內容 搜尋檔案內容 在檔案中搜尋 目錄關鍵字搜尋 查找檔案內容 檔案命中行號 find text in files search files grep files file content agenticfs"
         }
         "host_text_search" => "本機檔案 主機檔案 檔案內容搜尋 文字內容 搜尋文件 行號 host text search local file content grep",
-        "host_pattern_search" => "正規表示式 區分大小寫 擴充文字搜尋 檔案內容 regular expression regex case sensitive content grep|本機檔案正規表示式搜尋|區分大小寫找檔案內容|regex search files|正規表現でファイル検索|정규 표현식 파일 검색",
+        "host_pattern_search" => "正規表示式 區分大小寫 擴充文字搜尋 檔案內容 regular expression regex case sensitive content grep|全字比對搜尋檔案內容|whole word file search|単語単位でファイル検索|파일 전체 단어 검색|本機檔案正規表示式搜尋|區分大小寫找檔案內容|regex search files|正規表現でファイル検索|정규 표현식 파일 검색",
         "host_filtered_text_search" => "檔案內容副檔名 篩選檔案後搜尋內容 限定檔案類型搜尋文字 限定深度文字搜尋 文字內容加檔案條件 search text by file extension filtered text search text with file filters grep with criteria|限定副檔名搜尋檔案內容|篩選檔案後搜尋內容|find text only in log files|search text with file filters|拡張子で絞り込みテキスト検索|확장자로 필터링하여 내용 검색",
         "host_name_search" => "搜尋檔名 尋找檔名 按檔名找檔案 本機檔案名稱 本機資料夾名稱 本機目錄 快速搜尋 個人資料夾 find local filename search file names find directories quick launch home folder",
         "host_filtered_search" => "副檔名 檔案類型 條件搜尋 檔名篩選 搜尋深度 檔案大小 修改日期 filename extension file type size modified date xdev maxdepth|按副檔名搜尋|依副檔名找檔案|只在同一掛載搜尋|按檔案大小搜尋|依修改日期找檔案|search files by size|search by modification date|limit file search depth|filter files by extension|拡張子で検索|확장자로 파일 검색",
@@ -140,6 +149,7 @@ fn aliases(name: &str) -> &'static str {
         "lsmod" => "核心模組 已載入模組 核心模組清單 核心模組列表 模組使用次數 loaded modules",
         "lsusb" => "USB裝置 USB周邊 USB裝置清單 USB主機周邊 usb peripherals",
         "print_queue" => "印表機 列印中心 列印佇列 列印工作 印表機狀態 送印狀態 CUPS lpstat printer print queue print jobs|查列印佇列|還有幾份文件在排隊列印|show print jobs|プリントキュー|印刷ジョブ|인쇄 대기열|프린터 상태",
+        "print_history_filter" => "篩選列印結果 列印失敗 列印異常 取消紀錄 列印警告 列印筆數|查列印失敗|filter print history|failed print jobs|印刷エラーの履歴|인쇄 오류 기록",
         "print_history" => "列印紀錄 印表機歷史 送印結果 已完成列印 已取消列印 列印完成時間 print history previous print jobs completed cancelled|查列印紀錄|剛才送印結果|show print history|印刷履歴|인쇄 기록",
         "lspci" => "PCI裝置 PCI裝置清單 PCI驅動 PCIe裝置 PCI控制器 pcie pci",
         "nproc" => "可用處理器數 程序可用核心數 平行工作數 available parallelism",
@@ -187,11 +197,19 @@ fn aliases(name: &str) -> &'static str {
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
+        "host_svn" => "SVN 狀態|Subversion 工作副本|svn status|svn diff|svn info|SVN の状態|SVN 상태",
+        "host_file_merge" => "三方合併|文件合併|merge files|three way merge|diff3|ファイルのマージ|파일 병합",
+        "host_git_status_filter" => "Git 只列出已暫存 未暫存 未追蹤 衝突檔案 staged unstaged untracked conflicts|篩選 Git 工作樹變更|只列出 Git 衝突檔案|filter git status|list only staged git files|Git 変更の絞り込み|Git 변경 필터",
+        "host_git_status_page" => "Git 工作樹狀態續頁 變更路徑 下一頁 next_start anchor|續讀 Git 工作樹變更|Git 工作樹狀態下一頁|next page of git status|Git 作業ツリーの次のページ|Git 작업 트리 다음 페이지",
         "host_git_status" => {
             "git status git worktree repository status staged unstaged untracked ahead behind merge conflicts 工作樹狀態 儲存庫狀態 目前分支 追蹤分支 已暫存 未暫存 未追蹤 合併衝突 是否有未提交的修改 作業ツリーステータス 작업 트리 상태"
         }
+        "host_git_blame" => "Git 逐行追溯|查 Git 行號作者|這行程式碼是誰改的|git blame|who changed this line|Git 行の変更者|Git 줄별 작성자",
+        "host_git_file_history" => "Git 單一檔案版本紀錄 更名歷程|查 Git 檔案歷史|git file history|git log --follow|Git ファイル履歴|Git 파일 기록",
+        "host_git_history_filter" => "Git 主線歷史 第一父提交 僅合併提交 merge commits first-parent history|篩選 Git 合併提交|查看 Git 主線歷史|git log --first-parent|git log --merges|列出 Git 本機分支|目前分支 上游分支|git branch -vv|list local git branches|ローカルブランチ一覧|로컬 브랜치 목록|列出 Git 版本標籤|git tag --list|list git tags|Git タグ一覧|Git 태그 목록",
+        "host_git_history_page" => "Git 續讀提交紀錄 下一頁 較早提交 anchor next_start|續讀 Git 提交紀錄|Git 提交紀錄下一頁|next page of git commits|Git コミット履歴の次のページ|Git 커밋 기록 다음 페이지",
         "host_git_history" => "Git 提交紀錄 Git 提交歷史 最近提交 作者 雜湊 提交時間 repository commit history git log|查 Git 提交紀錄|最近有哪些提交|Git commit history|git log|Git コミット履歴|Git 커밋 기록",
-        "host_git_diff" => "Git 檔案差異 逐行比較 檢視暫存差異 查看未暫存差異 變更行 git diff patch diff hunks|查看 Git 檔案差異|查看暫存差異|show staged diff|git diff|Git のファイル差分|Git 파일 변경 내용",
+        "host_git_diff" => "Git 檔案差異 逐行比較 檢視暫存差異 查看未暫存差異 變更行 git diff patch diff hunks|查看 Git 檔案差異|查看暫存差異|show staged diff|git diff|Git のファイル差分|Git 파일 변경 내용|查差異行來源|git diff line origin|差分行の出所|차이 줄 출처",
         "host_git_commit_changes" => "Git 提交變更 變更檔案 更名路徑 提交詳情 git commit changed files git diff-tree|這筆 Git 提交改了哪些檔案|Git commit changed files|コミットの変更ファイル|커밋 변경 파일",
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
@@ -200,7 +218,7 @@ fn aliases(name: &str) -> &'static str {
             "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
         }
         "host_table_preview" => "CSV 表格預覽 TSV 表格預覽 讀取 CSV 表頭 表格欄位|preview csv table|preview tsv rows|read csv cells|CSV テーブルのプレビュー|CSV 표 미리 보기",
-        "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
+        "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|試算表中位數|試算表四分位數|Excel median|Excel quartiles|Excel 中央値|Excel 四分位数|Excel 중앙값|Excel 사분위수|試算表標準差|Excel standard deviation|Excel 標準偏差|Excel 표준편차|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
         "spreadsheet_save" => "Excel XLSX 試算表 活頁簿 公式 編輯 儲存 另存|spreadsheet Excel workbook edit save create XLSX",
         "spreadsheet_update" => "Excel XLSX 試算表 儲存原檔 原活頁簿|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|向右填滿|向上填滿|向左填滿|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
         "office_update" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
@@ -225,8 +243,8 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
         "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
-        "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|go to line in file|open file at line|show this line in editor",
-        "desktop_text_position" => "文字編輯器游標位置 目前行號與欄號 編集カーソル位置 편집기 커서 위치|editor cursor position|current line and column|verify editor location",
+        "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|選取檔案指定行範圍|select line range in file|行範囲を選択|파일 줄 범위 선택|go to line in file|open file at line|show this line in editor",
+        "desktop_text_position" => "文字編輯器游標位置 目前行號與欄號 編集カーソル位置 편집기 커서 위치|editor cursor position|current line and column|verify editor location|編輯器選取字數|editor selection character count|選択文字数|선택한 문자 수",
         "host_tag_search" => {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
@@ -246,6 +264,54 @@ fn aliases(name: &str) -> &'static str {
             "滑鼠設定 滑鼠靈敏度 指標速度 游標速度 自然捲動 滾輪方向 マウス設定 ポインタ速度 마우스 설정 포인터 속도|mouse settings|pointer speed|mouse sensitivity|natural scrolling|scroll wheel direction"
         }
         "desktop_mouse_keys" => "滑鼠鍵 鍵盤指標 鍵盤控制游標 輔助使用指標 數字鍵盤移動滑鼠 マウスキー 마우스 키|mouse keys|move the mouse with the keyboard|keyboard pointer control|is Mouse Keys enabled|查詢滑鼠鍵是否開啟",
+        "desktop_media_subtitles" => {
+            "影片字幕清單|字幕語言|目前字幕|有哪些字幕|available subtitles|subtitle languages|字幕一覧|자막 목록"
+        }
+        "desktop_media_tracks" => {
+            "影片音軌清單|有哪些配音|可選音軌|音軌語言|available audio tracks|audio languages|音声トラック一覧|오디오 트랙 목록"
+        }
+        "media_set_playback" => {
+            "暫停播放|繼續播放|暫停音樂|繼續影片|pause playback|resume playback|再生を一時停止|再生を再開|재생 일시 정지|재생 재개"
+        }
+        "media_set_fullscreen" => {
+            "進入全螢幕播放|退出全螢幕播放|切換成全螢幕播放|enter fullscreen playback|exit fullscreen playback|全画面再生を開始|全画面再生を終了|전체 화면 재생 시작|전체 화면 재생 종료"
+        }
+        "media_set_speed" => {
+            "設定播放倍速|調整影片速度|恢復原速|set playback speed|change playback rate|再生速度を変更|재생 속도 변경"
+        }
+        "media_set_modes" => {
+            "開啟隨機播放|關閉隨機播放|啟用單曲重複|設定全部重複|關閉重複播放|enable shuffle|disable shuffle|repeat this song|turn off repeat|enable repeat mode|シャッフル再生を有効にする|リピート再生を変更|무작위 재생 켜기|반복 재생 설정"
+        }
+        "media_set_visual" => {
+            "切換音樂視覺模式|切換到頻譜|改成波形|顯示專輯封面|開啟色彩循環|set music visualizer|switch to waveform|音楽表示を変更|음악 시각화 변경"
+        }
+        "desktop_media_visual" => {
+            "音訊視覺設定|音樂視覺化|播放器頻譜|播放波形|色彩循環|audio visualization|music visualizer|音楽ビジュアライザー|음악 시각화"
+        }
+        "desktop_media_shuffle" => {
+            "隨機播放|歌曲播放順序|shuffle mode|shuffle order|シャッフル再生|무작위 재생"
+        }
+        "desktop_media_repeat" => {
+            "重複播放|播放循環|單曲重複|全部重複|repeat mode|loop playlist|リピート再生|반복 재생"
+        }
+        "desktop_media_fullscreen" => {
+            "播放器全螢幕|影片全螢幕|media fullscreen|fullscreen playback|全画面再生|전체 화면 재생"
+        }
+        "desktop_media_speed" => {
+            "播放倍速|影片播放速度|playback speed|再生速度|재생 속도"
+        }
+        "desktop_media_status" => {
+            "播放進度|播放器狀態|播放到哪裡|是否暫停|media playback status|playback position|再生位置|재생 진행률"
+        }
+        "desktop_media_audio" => {
+            "播放音訊資訊|音訊來源|音軌聲道|目前播放的取樣率|多聲道播放|HRTF 播放路徑|audio channels|media sample rate|audio source|再生音声のチャンネル|오디오 채널"
+        }
+        "desktop_media_queue" => {
+            "播放列表|播放佇列|正在播放哪一首|下一首歌|播放器清單|media queue|music playlist|now playing|再生キュー|再生リスト|재생 목록"
+        }
+        "desktop_clipboard_history_status" => {
+            "剪貼簿記錄狀態|剪貼簿歷史筆數|已釘選的剪貼簿筆數|clipboard history status|pinned clipboard count|クリップボード履歴の件数|클립보드 기록 상태"
+        }
         "desktop_dock" => {
             "Dock 釘選|Dock 捷徑順序|Dock 固定的程式|Dock 程式排列|pinned dock apps|dock app order|list dock shortcuts|Dock の固定アプリ|Dock に追加したアプリ|Dock 고정 앱|Dock 앱 순서"
         }
@@ -299,6 +365,7 @@ fn aliases(name: &str) -> &'static str {
         "find_settings" => "搜尋系統設定 查找設定頁面 尋找設定 設定在哪裡 システム設定を検索 시스템설정검색|find a setting|search system settings|where is the setting|settings search",
         "find_keyboard_shortcuts" => "鍵盤快捷鍵 鍵盤快速鍵 按鍵組合 ショートカット 단축키|keyboard shortcuts|key combinations|hotkeys|what key opens",
         "recent_files" => "最近開啟的檔案 最近使用的文件 最近打開的文件 剛開過的檔案 最近開いたファイル 최근에 연 파일|recent files|recently opened documents|recently opened files|what file did I open",
+        "terminal_place_tab" => "移動終端機分頁 reorder|排列終端機分頁|調整終端機分頁順序|move terminal tab|reorder terminal tabs|ターミナルのタブを移動|터미널 탭 순서 변경",
         "terminal_tabs" => "終端機分頁 分頁名稱 終端機標籤 終端機窗格 終端機頁籤 터미널탭 ターミナルのタブ|terminal tabs|terminal panes",
         "terminal_reopen_status" => "能否重新開啟終端機分頁 最近關閉的終端機分頁 終端機分頁復原 終端機分頁還原 최근 닫은 터미널 탭 閉じたターミナルのタブ|recently closed terminal tabs|can reopen terminal tabs",
         "terminal_layout" => "已儲存的終端機配置 終端機版面配置 保存的終端機分頁窗格 終端機窗格排列 ターミナルの保存済みレイアウト 터미널 저장 레이아웃|saved terminal layout|terminal pane arrangement|terminal window group",
@@ -390,7 +457,7 @@ fn aliases(name: &str) -> &'static str {
             "psi stall stalls pressure runnable blocked scheduler runqueue procs_running procs_blocked 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待 可執行工作 等待io的工作 阻塞工作 排程負載"
         }
         "memory_status" => {
-            "記憶體狀態 記憶體用量 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
+            "記憶體狀態 記憶體用量 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 核心堆疊 頁表 鎖定記憶體 待寫回 寫回中 交換快取 kernel stacks page tables locked memory dirty pages writeback swap cache ページテーブル 書き戻し待ち 페이지 테이블 쓰기 대기 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
         }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "power_profile" => "電源模式 電源方案 省電模式 效能模式 平衡模式 韌體電源策略 CPU 調頻策略 power profile power mode energy mode CPU frequency governor platform profile|查詢當前電源模式|目前 CPU 調頻策略是什麼|which power profile is active|電源モード|省電力モード|전원 모드|절전 모드",
@@ -471,6 +538,12 @@ fn aliases(name: &str) -> &'static str {
         "gpu_status" => {
             "整機 GPU 主機 GPU 顯示卡清單 GPU 裝置 顯示卡型號 顯卡使用率 VRAM 顯存用量 GPU 溫度 顯示卡時脈 host GPU adapters system graphics cards device utilization dedicated memory VRAM GTT GPU temperature graphics driver GPU全体 그래픽 카드 목록"
         }
+        "process_search" => {
+            "依名稱搜尋程序 搜尋行程名稱 查詢直接子程序 父程序編號|find process by name|search processes by PID|ppid|プロセス名で検索|프로세스 이름 검색"
+        }
+        "process_by_uid" => {
+            "依使用者篩選程序 有效UID 程序擁有者|processes by user|processes by effective uid|ユーザー別プロセス|사용자별 프로세스"
+        }
         "process_states" => {
             "依狀態篩選程序 程序狀態統計 殭屍程序 僵屍行程 不可中斷等待 已停止的程序 睡眠中的程序|process state counts|list zombie processes|uninterruptible sleep|ゾンビプロセス一覧|좀비 프로세스 목록"
         }
@@ -521,8 +594,9 @@ fn aliases(name: &str) -> &'static str {
         "local_ai_status" => "本地AI 本地模型 推論服務 推論後端 顯示卡加速 CUDA Vulkan CPU 로컬 추론 ローカル推論",
         "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
         "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
-        "search_tool_result" => "工具輸出搜尋 搜尋工具輸出 搜尋工具結果 工具結果內找字 工具結果關鍵字 search within tool output find text in tool result",
+        "search_tool_result" => "工具輸出搜尋 搜尋工具輸出 搜尋工具結果 工具結果內找字 工具結果關鍵字|從尾端搜尋工具結果|工具輸出最後一次出現|search tool output backwards|last occurrence in tool output|search within tool output find text in tool result",
         "read_tool_result_field" => "讀取工具結果JSON欄位 工具結果欄位 工具輸出欄位 讀取JSON欄位 JSON指標 已存工具欄位 extract JSON field from tool result inspect result JSON pointer",
+        "transform_tool_result" => "工具結果批次取欄|擷取巢狀 JSON 陣列|extract nested JSON arrays|JSONL 展開陣列|擷取 JSON 陣列欄位|JSONL 取欄|project JSON array fields|extract JSONL fields|JSON 配列の列抽出|JSON 배열 필드 추출|轉換工具結果|擷取工具輸出指定行|工具結果關鍵字前後文|extract lines from tool output|tool result matching lines with context|ツール出力から行を抽出|도구 출력 줄 추출|串接工具結果|處理上一步輸出|工具結果雜湊|transform tool result|pipe previous tool output|ツール結果を変換|도구 결과 변환",
         "compare_tool_results" => "比對工具結果|比較兩次工具執行的差異|比對診斷讀值|compare tool results|diff previous tool outputs|ツール結果を比較|도구 결과 비교",
         "find_tool_results" => "跨工具結果搜尋 從所有工具輸出找字 找哪個工具回傳 歷史工具輸出內容 對話的工具輸出搜尋|search across tool outputs|find which tool returned|search saved tool outputs",
         "find_tool_results_by_field" => "依 JSON 欄位搜尋工具歷史|以欄位值篩選工具紀錄|查工具結果欄位是否存在|search tool history by json field|filter saved tool results by field value|JSON フィールドでツール履歴を検索|JSON 필드로 도구 기록 검색",
@@ -695,7 +769,12 @@ pub(super) fn search<'a>(
             })
             .max_by_key(|phrase| phrase.len())
         {
-            score += 10 * phrase.split_ascii_whitespace().count();
+            // 完整多詞用途比其中單一指令名稱更明確，仍保留完整工具識別碼的優先權。
+            let terms = phrase.split_ascii_whitespace().count();
+            if terms > 1 && exact.eq_ignore_ascii_case(phrase) {
+                score += 50;
+            }
+            score += 10 * terms;
             longest_alias = longest_alias.max(phrase.len());
         }
         score += 10 * spans.len();
@@ -1168,7 +1247,7 @@ mod tests {
             Tool::new("cli","host_name_search","",&["path","query"]),
             Tool::new("cli","host_pattern_search","",&["path","query","mode"]),
         ];
-        for prompt in ["本機檔案正規表示式搜尋","區分大小寫找檔案內容","regex search files","정규 표현식 파일 검색"] {
+        for prompt in ["全字比對搜尋檔案內容","whole word file search","本機檔案正規表示式搜尋","區分大小寫找檔案內容","regex search files","정규 표현식 파일 검색"] {
             assert_eq!(search(&catalog,prompt,1,|_| true)[0].name,"host_pattern_search", "{prompt}");
         }
     }
@@ -1324,6 +1403,12 @@ mod tests {
             ("replace all in PowerPoint", "office_read"),
             ("搜尋簡報文字", "office_read"),
             ("search PowerPoint slides", "office_read"),
+            ("試算表中位數", "spreadsheet_read"),
+            ("Excel quartiles", "spreadsheet_read"),
+            ("Excel 中央値", "spreadsheet_read"),
+            ("Excel 사분위수", "spreadsheet_read"),
+            ("試算表標準差", "spreadsheet_read"),
+            ("Excel standard deviation", "spreadsheet_read"),
             ("試算表全部取代", "spreadsheet_read"),
             ("replace all in Excel", "spreadsheet_read"),
             ("SEARCH EXCEL FORMULAS", "spreadsheet_read"),
@@ -1417,6 +1502,46 @@ mod tests {
         ] {
             let results = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(results.first().map(|tool| tool.name()), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
+    fn table_tools_discovery() {
+        for query in ["CSV 轉 JSON", "TSV轉CSV", "convert CSV to JSON", "表の転置", "중복 행 제거"] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("table_tools"), "{query}");
+        }
+    }
+
+    #[test]
+    fn data_codec_discovery() {
+        for query in ["表單解碼", "JSON 字串跳脫", "form urlencoded", "解碼 Base64", "URL percent encoding", "Base64 デコード", "Base64 디코딩"] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("data_codec"), "{query}");
+        }
+    }
+
+    #[test]
+    fn json_tools_discovery_by_task() {
+        for query in ["驗證 JSON", "pretty print JSON", "JSON 整形", "JSON 검증", "JSON 鍵名排序", "sort JSON keys", "JSON キーを並べ替え", "JSON 키 정렬"] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("json_tools"), "{query}");
+        }
+    }
+
+    #[test]
+    fn calculator_discovery_by_task() {
+        for (query, expected) in [
+            ("計算機單位換算", "calculate"),
+            ("三角函數 正弦", "calculate"),
+            ("scientific calculator logarithm", "calculate"),
+            ("関数電卓 三角関数", "calculate"),
+            ("공학용 계산기 삼각함수", "calculate"),
+            ("bitwise shift hexadecimal", "calculate_integer"),
+            ("二補數 位元運算", "calculate_integer"),
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some(expected), "{query}");
         }
     }
 
@@ -1564,6 +1689,8 @@ mod tests {
             .map(|name| Tool::new("cli", name, "", &[]));
         for (query, expected) in [
             ("查看本機記憶體用量、檔案快取與交換空間", "memory_status"),
+            ("核心堆疊與頁表、待寫回記憶體", "memory_status"),
+            ("dirty pages writeback swap cache", "memory_status"),
             ("memory pressure and available RAM", "memory_status"),
             ("查 CPU、記憶體和磁碟的資源壓力", "system_pressure"),
         ] {
@@ -1699,6 +1826,10 @@ mod tests {
     #[test]
     fn desktop_tab_and_directory_queries_find_their_respective_tools() {
         for (query, expected) in [
+            ("調整終端機分頁順序", "terminal_place_tab"),
+            ("reorder terminal tabs", "terminal_place_tab"),
+            ("ターミナルのタブを移動", "terminal_place_tab"),
+            ("터미널 탭 순서 변경", "terminal_place_tab"),
             ("列出終端機分頁的名稱", "terminal_tabs"),
             ("which terminal panes are open", "terminal_tabs"),
             ("最近關閉的終端機分頁可以重新開啟嗎", "terminal_reopen_status"),

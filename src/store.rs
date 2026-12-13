@@ -364,7 +364,7 @@ impl Observation {
         matches!(
             self.name.as_str(),
             "list_tool_results" | "read_tool_result" | "read_tool_result_field"
-                | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results"
+                | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results" | "transform_tool_result"
         )
     }
 }
@@ -433,6 +433,8 @@ pub struct Desktop {
     desktop_home: bool,
     pub(crate) conversation_appearance: ConversationAppearance,
     pub language: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) input_methods: BTreeMap<String, String>,
     pub voice: String,
     pub speech_rate: u16,
     pub current: String,
@@ -458,6 +460,7 @@ impl Default for Desktop {
             desktop_home: false,
             conversation_appearance: Default::default(),
             language: "en".into(),
+            input_methods: BTreeMap::new(),
             voice: "system".into(),
             speech_rate: 100,
             current: String::new(),
@@ -1387,34 +1390,45 @@ impl Store {
         Ok(())
     }
     pub fn seed(&mut self, root: &Path) -> Result<()> {
-        let apps = crate::apps::bundled_apps(root)?;
-        if apps.iter().all(|(m, _)| {
-            self.desktop
-                .apps
-                .get(&m.id)
-                .is_some_and(|p| p.manifest == *m || p.manifest.revision > m.revision)
-        }) {
+        // 個別套件的版本或資料衝突不能阻止桌面啟動，也不應在每次啟動重寫設定。
+        let mut updates = Vec::new();
+        for (m, _) in crate::apps::bundled_apps(root)? {
+            let mut refresh = false;
+            if let Some(old) = self.desktop.apps.get(&m.id) {
+                if old.manifest == m || old.manifest.revision > m.revision {
+                    continue;
+                }
+                refresh = old.native.is_none()
+                    && old.manifest.revision == m.revision
+                    && (m.extends_translations(&old.manifest)
+                        || m.updates_bundled_view(&old.manifest)?);
+                if !refresh && let Some(reason) = old.upgrade_conflict(&m) {
+                    eprintln!(
+                        "保留既有套件 {}（現有版本 {}，內建版本 {}）：{reason}",
+                        m.id, old.manifest.revision, m.revision
+                    );
+                    continue;
+                }
+            }
+            updates.push((m, refresh));
+        }
+        if updates.is_empty() {
             return Ok(());
         }
         self.update(|d| {
-            for (m, _) in apps {
-                if d.apps
-                    .get(&m.id)
-                    .is_some_and(|p| p.manifest.revision > m.revision)
-                {
-                    continue;
-                }
-                if let Some(old) = d.apps.get_mut(&m.id)
-                    && (m.extends_translations(&old.manifest)
-                        || (old.native.is_none() && m.updates_bundled_view(&old.manifest)?))
-                {
+            for (m, refresh) in updates {
+                if refresh {
+                    let old = d.apps.get_mut(&m.id).context("unknown_package")?;
                     old.manifest = m;
                 } else {
-                    let install = matches!(
+                    let install = (crate::agent::local_tools::APPS.contains(&m.id.as_str()) || matches!(
                         m.id.as_str(),
                         crate::workbench_apps::PAINT
                             | crate::workbench_apps::MAIL
                             | crate::workbench_apps::CALENDAR
+                            | crate::table_tools::ID
+                            | crate::codec::ID
+                            | crate::json_tools::ID
                             | crate::workbench_apps::WEATHER
                             | crate::workbench_apps::SPATIAL_AUDIO
                             | crate::workbench_apps::SPREADSHEET
@@ -1425,7 +1439,7 @@ impl Store {
                             | crate::apps::YOURDESK_ID
                             | crate::apps::VNC_SHARE_ID
                             | crate::apps::VNC_VIEWER_ID
-                    )
+                    ))
                         && !d.apps.contains_key(&m.id);
                     let id = m.id.clone();
                     d.design(m)?;

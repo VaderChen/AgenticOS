@@ -1,4 +1,6 @@
 //! 圖形桌面的 xdg-open 檔案入口。
+#[path = "media_queue.rs"]
+pub(super) mod media_queue;
 use super::files::{FileHandler, file_handlers, recents};
 use agenticos::editor_location::EditorLocation;
 use serde::Serialize;
@@ -19,8 +21,8 @@ use std::{
 use url::Url;
 
 const USAGE: &str = "用法  xdg-open 檔案、資料夾或 HTTP／HTTPS／file／mailto 網址\n      xdg-open --help | --manual | --version";
-const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player|paint|spreadsheet|office 檔案";
-const RESULT_USAGE: &str = "用法  agenticos --open-result open|reveal|preview|text-editor|document-editor|media-player|paint|spreadsheet|office 絕對路徑\n      agenticos --open-result text-editor 絕對路徑 --at 行號[:欄號]";
+const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player|paint|spreadsheet|office|table 檔案";
+const RESULT_USAGE: &str = "用法  agenticos --open-result open|reveal|preview|text-editor|document-editor|media-player|paint|spreadsheet|office|table 絕對路徑\n      agenticos --open-result text-editor 絕對路徑 --at 行號[:欄號] 或 起始行-結束行";
 // 文字上限外另留操作、識別碼及欄位分隔字元。
 const PLAN_CONTROL_REQUEST_MAX: usize = agenticos::plans::PLAN_TEXT_LIMIT + 104;
 
@@ -296,12 +298,68 @@ pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
 
 pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen]";
+    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]";
     const LIMIT: u64 = 1280;
     let (json, status_json) = match args {
         [] => (false, false),
         [flag] if flag == "--json" => (true, false),
         [flag] if flag == "--status-json" => (true, true),
+        [action, id, slot, rest @ ..] if action == "move-to" => {
+            use agenticos::terminal_tabs::{PlacementOutcome as Outcome, PlacementReceipt};
+            let json = match rest {
+                [] => false,
+                [flag] if flag == "--json" => true,
+                _ => bail!("{USAGE}"),
+            };
+            ensure!(id.bytes().all(|c| c.is_ascii_digit()), "{USAGE}");
+            let id = id.parse::<u32>().context("終端機分頁編號無效")?;
+            ensure!(id > 0, "終端機分頁編號須大於零");
+            ensure!(matches!(slot.as_bytes(), [b'1'..=b'8']), "分頁位置須為 1 到 8");
+            let result = start_desktop_request(b'T', format!("{slot}{id}").as_bytes())
+                .and_then(|mut socket| {
+                    let mut status = [0];
+                    socket.read_exact(&mut status).map_err(|_| RequestFailure::Unconfirmed(
+                        "請查詢分頁順序以確認移動結果".into(),
+                    ))?;
+                    match status[0] {
+                        0 => Ok(()),
+                        6 => Err(RequestFailure::Rejected(6, "找不到指定的終端機分頁".into())),
+                        7 => Err(RequestFailure::Rejected(7, "指定位置超過已開啟的分頁數".into())),
+                        code => Err(RequestFailure::Rejected(code,
+                            "無法排列終端機分頁，請確認桌面已解鎖並支援指定位置".into())),
+                    }
+                });
+            if !json {
+                return result.map_err(|failure| anyhow::Error::msg(failure.legacy().1));
+            }
+            let outcome = match result {
+                Ok(()) => Outcome::Acknowledged,
+                Err(RequestFailure::Before(..)) => Outcome::NotDispatched,
+                Err(RequestFailure::Rejected(6, _)) => Outcome::TabNotFound,
+                Err(RequestFailure::Rejected(7, _)) => Outcome::PositionOutOfRange,
+                Err(RequestFailure::Rejected(..)) => Outcome::Rejected,
+                Err(RequestFailure::Unconfirmed(_)) => Outcome::OutcomeUnknown,
+            };
+            let receipt = PlacementReceipt { tab_id: id, position: slot.parse()?, outcome };
+            println!("{}", serde_json::to_string(&receipt)?);
+            return Ok(());
+        }
+        [action, id] if matches!(action.as_str(), "move-left" | "move-right") => {
+            ensure!(id.bytes().all(|c| c.is_ascii_digit()), "{USAGE}");
+            let id = id.parse::<u32>().context("終端機分頁編號無效")?;
+            ensure!(id > 0, "終端機分頁編號須大於零");
+            let direction = if action == "move-left" { '<' } else { '>' };
+            let mut socket = desktop_channel(b'T', format!("{direction}{id}").as_bytes())
+                .map_err(|(_, message)| anyhow::Error::msg(message))?;
+            let mut status = [0];
+            socket.read_exact(&mut status).context("終端機未回報分頁移動結果")?;
+            return match status[0] {
+                0 => Ok(()),
+                6 => bail!("找不到指定的終端機分頁"),
+                7 => bail!("分頁已在該側邊界"),
+                _ => bail!("無法移動分頁，請確認桌面已解鎖且終端機未在重新命名"),
+            };
+        }
         [flag] if flag == "reopen" => {
             let mut socket = desktop_channel(b'T', b"r")
                 .map_err(|(_, message)| anyhow::Error::msg(message))?;
@@ -440,6 +498,12 @@ const FILE_TAB_RESPONSE_LIMIT: u64 = (FILE_TAB_LIMIT * (2 * libc::PATH_MAX as us
 struct FileTabs<'a> {
     window_open: bool,
     recently_closed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferred_presentation: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sidebar_width: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_sidebar_width: Option<u16>,
     tabs: Vec<FileTab<'a>>,
 }
 
@@ -469,8 +533,16 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     };
     let mut lines = body.lines();
     let header: Vec<_> = lines.next().context(FORMAT)?.split('\t').collect();
-    let [version @ ("v1" | "v2"), open, closed] = header.as_slice() else {
-        bail!(FORMAT)
+    let (version,open,closed,preferences) = match header.as_slice() {
+        [version @ ("v1" | "v2"), open, closed] => (*version,*open,*closed,None),
+        ["v3", open, closed, mode, width, visible] => {
+            ensure!(matches!(*mode,"list" | "icons" | "small-icons"),FORMAT);
+            let width = width.parse::<u16>().context(FORMAT)?;
+            let visible = visible.parse::<u16>().context(FORMAT)?;
+            ensure!((160..=460).contains(&width) && (visible == 0 || (160..=460).contains(&visible)),FORMAT);
+            ("v3",*open,*closed,Some((*mode,width,visible)))
+        }
+        _ => bail!(FORMAT),
     };
     let window_open = bit(open)?;
     let recently_closed: usize = closed.parse().context(FORMAT)?;
@@ -478,7 +550,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     let mut tabs = Vec::new();
     for line in lines {
         let mut fields: Vec<_> = line.split('\t').collect();
-        let presentation = if *version == "v2" {
+        let presentation = if version != "v1" {
             let mode = fields.pop().context(FORMAT)?;
             ensure!(matches!(mode, "list" | "icons" | "small-icons"), FORMAT);
             mode
@@ -528,6 +600,9 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     ensure!(window_open || recently_closed == 0, FORMAT);
     ensure!(tabs.is_empty() || tabs.iter().filter(|tab| tab.active).count() == 1, FORMAT);
     Ok(FileTabs {
+        preferred_presentation: preferences.map(|p| p.0),
+        sidebar_width: preferences.map(|p| p.1),
+        visible_sidebar_width: preferences.map(|p| p.2),
         window_open,
         recently_closed,
         tabs,
@@ -536,7 +611,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
 
 pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
+    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs sidebar 160..460|default\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
     let position = |value: &str| -> anyhow::Result<u8> {
         let index = value.parse::<usize>().context("分頁編號必須是整數")?;
         ensure!((1..=FILE_TAB_LIMIT).contains(&index), "分頁編號須介於 1 至 {FILE_TAB_LIMIT}");
@@ -561,6 +636,19 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
             let mut status = [0];
             channel.read_exact(&mut status).context("桌面未確認分頁移動結果")?;
             ensure!(status[0] == 0, "無法移動分頁，請確認桌面已解鎖、檔案視窗和指定分頁已開啟");
+            return Ok(());
+        }
+        [action, width] if action == "sidebar" => {
+            let width = if width == "default" {
+                0
+            } else {
+                let pixels = width.parse::<u16>().context("側欄寬度必須是整數")?;
+                ensure!((160..=460).contains(&pixels), "側欄寬度須介於 160 至 460 像素");
+                pixels
+            };
+            let [hi,lo] = width.to_be_bytes();
+            let (status, _) = file_tabs_channel(&[b'w',hi,lo])?;
+            ensure!(status == 0, "無法儲存側欄寬度，請確認桌面已解鎖且未拖曳側欄");
             return Ok(());
         }
         [action, mode] if action == "view" => {
@@ -589,7 +677,8 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         }
         _ => bail!(USAGE),
     };
-    let (status, socket) = file_tabs_channel(b"g")?;
+    let (status, socket) = file_tabs_channel(b"p")?;
+    let (status, socket) = if status == 4 { file_tabs_channel(b"g")? } else { (status, socket) };
     let (status, socket) = if status == 4 { file_tabs_channel(b"")? } else { (status, socket) };
     ensure!(status == 0, "桌面已鎖定或未提供檔案管理員分頁查詢");
     let mut body = String::new();
@@ -601,6 +690,10 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         "檔案管理員分頁回覆過長"
     );
     let report = parse_file_tabs(&body)?;
+    if !json && let (Some(mode),Some(width),Some(visible)) =
+        (report.preferred_presentation,report.sidebar_width,report.visible_sidebar_width) {
+        println!("預設檢視 {mode}，側欄寬度 {width} 像素，目前顯示 {visible} 像素");
+    }
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else if report.tabs.is_empty() {
@@ -864,8 +957,39 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn clipboard_history(action: &[u8]) -> anyhow::Result<()> {
-    desktop_request(b'c', action).map_err(|(_, error)| anyhow::Error::msg(error))
+pub(super) fn clipboard_history(args: &[String]) -> anyhow::Result<()> {
+    const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | clear | clear-unpinned]
+      agenticos --clipboard-history status [--json]
+查詢只顯示記錄開關、總筆數、釘選筆數與容量上限。開啟清單不會自動啟用記錄。";
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let action = match args.as_slice() {
+        ["--help"] => { println!("{USAGE}"); return Ok(()); }
+        [] => "",
+        [action @ ("all" | "pinned" | "clear" | "clear-unpinned")] => *action,
+        ["status"] | ["status", "--json"] => {
+            let socket = desktop_channel(b'c', b"status")
+                .map_err(|(_, error)| anyhow::Error::msg(error))?;
+            let mut data = Vec::new();
+            socket.take(7).read_to_end(&mut data)?;
+            let [0, 1, enabled, count, pinned, limit] = data.as_slice() else {
+                anyhow::bail!("無法取得剪貼簿記錄狀態，請確認桌面已解鎖並支援此功能");
+            };
+            anyhow::ensure!(*enabled <= 1 && *limit > 0 && pinned <= count && count <= limit
+                && (*enabled == 1 || *count == 0), "剪貼簿記錄狀態無效");
+            let enabled = *enabled == 1;
+            if args.len() == 2 {
+                println!("{}", serde_json::json!({
+                    "enabled": enabled, "count": count, "pinned": pinned, "limit": limit
+                }));
+            } else {
+                let state = if enabled { "已啟用" } else { "已關閉" };
+                println!("剪貼簿記錄{state} · {count} / {limit} 筆 · 已釘選 {pinned} 筆");
+            }
+            return Ok(());
+        }
+        _ => anyhow::bail!("{USAGE}"),
+    };
+    desktop_request(b'c', action.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 pub(super) fn show_recent_files() -> anyhow::Result<()> {
     desktop_request(b'R', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
@@ -2428,12 +2552,15 @@ pub(super) fn sticky_keys(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --language-settings [--json | set en|zh-TW|ja|ko]";
+    let usage = format!(
+        "用法  agenticos --language-settings [--json | set {} | set-input {}]",
+        agenticos::LANGUAGES.join("|"), agenticos::INPUT_METHODS.join("|")
+    );
     let json = match args {
         [] => false,
         [flag] if flag == "--json" => true,
         [flag] if flag == "--help" => {
-            println!("{USAGE}");
+            println!("{usage}");
             return Ok(());
         }
         [action, language] if action == "set" => {
@@ -2444,7 +2571,14 @@ pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
             println!("系統語言\t{language}");
             return Ok(());
         }
-        _ => bail!("{USAGE}"),
+        [action, method] if action == "set-input" => {
+            ensure!(agenticos::INPUT_METHODS.contains(&method.as_str()), "不支援的輸入法 {method}");
+            desktop_request(b'L', format!("\tinput\t{method}").as_bytes())
+                .map_err(|(_, error)| anyhow::Error::msg(error))?;
+            println!("輸入法\t{method}");
+            return Ok(());
+        }
+        _ => bail!("{usage}"),
     };
     let mut socket = desktop_channel(b'L', &[])
         .map_err(|(_, message)| anyhow::Error::msg(message))?;
@@ -2478,6 +2612,7 @@ pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
         println!("{}", serde_json::json!({
             "system_language": language,
             "input_method": {"id":input,"name":name},
+            "available_input_methods": agenticos::INPUT_METHODS,
             "speech_recognition_language": recognition,
             "speech_recognition_follows_system": follows,
             "speech_output_language": language,
@@ -4222,15 +4357,33 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
         [flag] if flag == "--help" => { println!("{USAGE}"); return Ok(()); }
         _ => bail!("{USAGE}"),
     };
-    let mut channel = desktop_channel(b't', b"?").map_err(|(_, detail)| anyhow::Error::msg(detail))?;
+    // 僅在桌面明確回報不認得請求時降版，保留舊版可用的行欄資訊。
+    let mut queries = [b"?3".as_slice(), b"?2", b"?"].into_iter();
     let mut status = [0];
-    channel.read_exact(&mut status)?;
+    let channel = loop {
+        let query = queries.next().context("桌面不支援編輯器位置查詢")?;
+        let mut channel = desktop_channel(b't', query).map_err(|(_, detail)| anyhow::Error::msg(detail))?;
+        channel.read_exact(&mut status)?;
+        if status[0] != 4 { break channel; }
+    };
     ensure!(status[0] == 0, "目前無法查閱文字編輯器的位置");
     let mut body = String::new();
     channel.take(8321).read_to_string(&mut body)?;
     ensure!(body.len() < 8320, "文字編輯器位置回覆過長");
     let fields: Vec<_> = body.strip_suffix('\n').context("文字編輯器位置回覆不完整")?.split('\t').collect();
-    let ["v1", open, dirty, busy, confirming, line, column, encoded] = fields.as_slice() else {
+    let mut stats = None;
+    let (base, anchor) = match fields.as_slice() {
+        ["v3", row, col, lines, bytes, selected, chars, rest @ ..] => {
+            let counts = [lines, bytes, selected, chars].map(|v| v.parse::<usize>());
+            let [lines, bytes, selected, chars] = counts;
+            stats = Some((lines?, bytes?, selected?, chars?));
+            (rest, Some((row.parse::<usize>()?, col.parse::<usize>()?)))
+        }
+        ["v1", rest @ ..] => (rest, None),
+        ["v2", row, col, rest @ ..] => (rest, Some((row.parse::<usize>()?, col.parse::<usize>()?))),
+        _ => bail!("文字編輯器位置回覆版本不符"),
+    };
+    let [open, dirty, busy, confirming, line, column, encoded] = base else {
         bail!("文字編輯器位置回覆格式不符");
     };
     let flag = |value: &str| match value {
@@ -4240,6 +4393,24 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
     let (line, column): (usize, usize) = (line.parse()?, column.parse()?);
     ensure!((line == 0) == (column == 0) && line <= 65_537 && column <= 65_537,
         "文字編輯器行欄格式不符");
+    if let Some((row,col)) = anchor {
+        ensure!((row == 0) == (line == 0) && (col == 0) == (line == 0) && row <= 65_537 && col <= 65_537,
+            "文字編輯器選取位置格式不符");
+    }
+    let anchor = anchor.filter(|_| line != 0);
+    let selected_lines = anchor.map(|a| {
+        let cursor = (line, column);
+        let (start, end) = (a.min(cursor), a.max(cursor));
+        if start == end { 0 } else { end.0 - start.0 + usize::from(end.1 != 1) }
+    });
+    if let Some((lines, bytes, selected, chars)) = stats {
+        ensure!(bytes <= 65_536 && lines <= bytes+1 && lines >= line
+            && lines >= anchor.map_or(0, |a| a.0) && (lines == 0) == (line == 0)
+            && chars <= selected && selected <= bytes && selected <= chars*4
+            && (chars != 0) == (selected_lines.unwrap_or(0) != 0),
+            "文字編輯器統計數值不符");
+    }
+    let stats = stats.filter(|_| line != 0);
     ensure!(encoded.len() % 2 == 0 && encoded.bytes().all(|byte| byte.is_ascii_hexdigit()), "文字編輯器路徑格式不符");
     let bytes = (0..encoded.len()).step_by(2)
         .map(|i| u8::from_str_radix(&encoded[i..i+2], 16)).collect::<Result<Vec<_>, _>>()?;
@@ -4249,11 +4420,23 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
     if json {
         println!("{}", json!({"open":open, "dirty":dirty, "busy":busy, "awaiting_confirmation":confirming,
             "line":(line != 0).then_some(line), "column":(column != 0).then_some(column),
+            "anchor_line":anchor.map(|a| a.0), "anchor_column":anchor.map(|a| a.1),
+            "selected":anchor.map(|a| a != (line,column)),
+            "selected_lines":selected_lines, "selected_characters":stats.map(|s| s.3),
+            "selected_bytes":stats.map(|s| s.2), "document_lines":stats.map(|s| s.0),
+            "document_bytes":stats.map(|s| s.1),
             "path":path.map(Path::to_string_lossy),
             "path_hex":path.filter(|path| path.to_str().is_none()).map(agenticos::monitor::process_location::hex_path)}));
     } else if !open { println!("文字編輯器已關閉"); }
     else if confirming { println!("文字編輯器正在等待確認"); }
     else if busy { println!("文字編輯器正在處理檔案"); }
+    else if let Some((row,col)) = anchor.filter(|&a| a != (line,column)) {
+        print!("{}  選取範圍 {row}:{col} → {line}:{column}",path.map(Path::to_string_lossy).unwrap_or("未命名".into()));
+        if let Some((_, _, bytes, chars)) = stats {
+            print!("  已選取 {} 行，{chars} 個字元，{bytes} 位元組", selected_lines.unwrap_or(0));
+        }
+        println!();
+    }
     else if line != 0 { println!("{}  第 {line} 行，第 {column} 欄", path.map(Path::to_string_lossy).unwrap_or("未命名".into())); }
     else { println!("目前沒有開啟的文件"); }
     Ok(())

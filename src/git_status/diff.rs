@@ -60,7 +60,7 @@ struct Diff<'a> {
     lines: Vec<Line<'a>>,
 }
 
-fn valid_file(path: &Path) -> bool {
+pub(super) fn valid_file(path: &Path) -> bool {
     let raw = path.as_os_str().as_bytes();
     raw.len() < 4096
         && raw
@@ -141,7 +141,12 @@ fn patch_options(command: &mut Command, context_lines: u8) {
 }
 
 // Git 的合併衝突在 --patch-with-raw 模式只傳回路徑；核對單一路徑後再取合併差異。
-fn combined_patch(repo: &Repository<'_>, root: &Path, file: &Path, context_lines: u8) -> Result<Vec<u8>> {
+fn combined_patch(
+    repo: &Repository<'_>,
+    root: &Path,
+    file: &Path,
+    context_lines: u8,
+) -> Result<Vec<u8>> {
     let (mut command, _) = repo.command_without_filters()?;
     patch_config(&mut command, root);
     command.args(["diff", "--cc", "--ignore-submodules=dirty"]);
@@ -442,7 +447,7 @@ fn preview<'a>(
     })
 }
 
-fn path_from_hex(value: &str) -> Result<PathBuf> {
+pub(super) fn path_from_hex(value: &str) -> Result<PathBuf> {
     ensure!(
         value.len() % 2 == 0 && value.len() < 8192 && value.bytes().all(|b| b.is_ascii_hexdigit()),
         "Git 檔名的十六進位格式錯誤"
@@ -467,6 +472,7 @@ struct ToolRequest {
     #[serde(default)]
     start: usize,
     anchor: Option<String>,
+    origin: Option<usize>,
 }
 
 pub(crate) fn diff_as_desktop(
@@ -500,14 +506,13 @@ pub(crate) fn diff_as_desktop(
         start: args.start,
         anchor: args.anchor.as_deref(),
     };
-    let patch = patch(&Repository::open(path, true, until, stop)?, &request, false)?;
-    Ok(serde_json::to_value(preview(
-        &request,
-        &patch.bytes,
-        patch.filters_disabled,
-        32,
-        512,
-    )?)?)
+    let repo = Repository::open(path, true, until, stop)?;
+    let patch = patch(&repo, &request, false)?;
+    let report = preview(&request, &patch.bytes, patch.filters_disabled, 32, 512)?;
+    if let Some(index) = args.origin {
+        return line_origin(repo, &request, &patch.bytes, &report, index);
+    }
+    Ok(serde_json::to_value(report)?)
 }
 
 fn write_view(out: &mut impl Write, report: &Diff<'_>, version: Option<&str>) -> Result<()> {
@@ -560,8 +565,101 @@ fn write_view(out: &mut impl Write, report: &Diff<'_>, version: Option<&str>) ->
     Ok(())
 }
 
+// 以同一份差異的行號追溯，避免工作樹更新後仍使用畫面上的舊座標。
+fn line_origin(
+    repo: Repository<'_>,
+    request: &Request<'_>,
+    bytes: &[u8],
+    report: &Diff<'_>,
+    index: usize,
+) -> Result<serde_json::Value> {
+    ensure!(request.anchor.is_some(), "追查來源需要差異識別碼");
+    let line = report.lines.get(index).context("行號不在此頁")?;
+    let old = request.original.unwrap_or(request.file);
+    let (file, number, revision) = if let Some(id) = request.commit {
+        if let Some(number) = line.new_line {
+            (request.file, number, id.to_owned())
+        } else {
+            let (_, parent) = commit::resolve(&repo, id)?;
+            (
+                old,
+                line.old_line.context("缺少原始行號")?,
+                parent.context("缺少父提交")?,
+            )
+        }
+    } else {
+        let number = line.old_line.context("尚未提交的新增行")?;
+        // 未暫存差異的舊側可能已含暫存修改，只有內容與 HEAD 相同才可沿用行號。
+        let base = bytes
+            .split(|b| *b == b'\n')
+            .take_while(|row| !row.starts_with(b"@@"))
+            .find_map(|row| row.strip_prefix(b"index "))
+            .and_then(|row| row.split(|b| *b == b'.').next())
+            .filter(|id| matches!(id.len(), 40 | 64))
+            .context("無法確認舊版內容")?;
+        let (code, value) = repo.run(
+            repo.command()?.args([
+                "--no-replace-objects",
+                "rev-parse",
+                "--verify",
+                "HEAD^{commit}",
+            ]),
+            256,
+        )?;
+        let id = std::str::from_utf8(&value)?.trim_end();
+        ensure!(code.success() && valid_id(id), "無法確認目前提交");
+        let mut spec = OsString::from(format!("{id}:"));
+        spec.push(old);
+        let (code, blob) = repo.run(
+            repo.command()?
+                .args(["--no-replace-objects", "rev-parse", "--verify"])
+                .arg(spec),
+            256,
+        )?;
+        ensure!(
+            code.success() && blob.strip_suffix(b"\n") == Some(base),
+            "舊版內容與 HEAD 不同"
+        );
+        (old, number, id.to_owned())
+    };
+    let result = super::blame::inspect(repo, file, number.try_into()?, 1, Some(&revision))?;
+    Ok(serde_json::json!({
+        "anchor": report.anchor, "start": report.start, "origin": index,
+        "old_line": line.old_line, "new_line": line.new_line,
+        "kind": line.kind, "attribution": result,
+    }))
+}
+
+fn write_origin(result: &serde_json::Value) -> Result<()> {
+    let span = &result["attribution"]["ranges"][0];
+    let id = span["id"].as_str().context("無來源提交")?;
+    let author = span["author"].as_str().context("無作者")?;
+    let subject = span["subject"].as_str().context("無主旨")?;
+    let path = super::view_label(
+        span["original_file"]["path"]
+            .as_str()
+            .context("無來源檔名")?,
+    );
+    let label = format!(
+        "{} · {author} · {subject}\t{path}:{}\t{id}",
+        &id[..12],
+        span["original_first"]
+    );
+    println!(
+        "{}",
+        label.replace(
+            [
+                '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
+                '\u{2068}', '\u{2069}'
+            ],
+            "�"
+        )
+    );
+    Ok(())
+}
+
 pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--context 行數] [--page 起始索引 anchor]";
+    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--context 行數] [--page 起始索引 anchor [--origin 頁內索引]]";
     let [directory, scope, file, options @ ..] = args else {
         bail!("{USAGE}");
     };
@@ -569,10 +667,20 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
     let mut commit = None;
     let mut anchor = None;
     let mut start = 0;
+    let mut origin = None;
     let mut context_lines = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
+            Some("--origin") if origin.is_none() => {
+                origin = Some(
+                    options
+                        .next()
+                        .and_then(|v| v.to_str())
+                        .context(USAGE)?
+                        .parse::<usize>()?,
+                );
+            }
             Some("--commit") if commit.is_none() => {
                 commit = Some(options.next().and_then(|s| s.to_str()).context(USAGE)?);
             }
@@ -614,11 +722,8 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
         start,
         anchor,
     };
-    let patch = patch(
-        &Repository::open(Path::new(directory), false, None, None)?,
-        &request,
-        ui,
-    )?;
+    let repo = Repository::open(Path::new(directory), false, None, None)?;
+    let patch = patch(&repo, &request, ui && origin.is_none())?;
     let report = preview(
         &request,
         &patch.bytes,
@@ -626,6 +731,15 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
         VIEW_LINES,
         1024,
     )?;
+    if let Some(index) = origin {
+        let result = line_origin(repo, &request, &patch.bytes, &report, index)?;
+        if ui {
+            return write_origin(&result);
+        }
+        serde_json::to_writer(std::io::stdout().lock(), &result)?;
+        println!();
+        return Ok(());
+    }
     let mut out = BufWriter::new(std::io::stdout().lock());
     if ui {
         write_view(&mut out, &report, patch.editor_version.as_deref())?;

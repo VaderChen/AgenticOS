@@ -26,6 +26,14 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열어 업데이트를 확인할 수 있습니다. 서명된 목록에는 최근 OTA 버전 5개와 각 버전의 설치 미디어 및 패키지가 표시됩니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1213 build 0958 · OTA · 데스크톱 도구와 로컬 MCP**
+
+글자 수, 타임스탬프 변환, 단위 변환 앱을 추가했습니다. 표 도구에서 CSV 데이터를 필터링하고 그룹별 합계를 구할 수 있습니다. JSON 도구는 키 정렬과 JSONL 변환을 지원합니다. SVN, diff, patch도 추가했습니다.
+
+`agenticos --local-tool --list`로 사용 가능한 도구를 확인하세요. `agenticos --mcp`를 실행하면 신뢰하는 에이전트가 CLI, 잠금 해제된 데스크톱 및 커널 도구를 호출할 수 있습니다. [로컬 도구 안내](apps/local-tools/README.md)
+
+Apple 앱의 Metal 렌더링 소스도 업데이트했습니다. ARM64 및 x64에서는 소프트웨어 업데이트를 설치한 후 다시 시작하세요. 표준 ISO는 build 0612를 유지합니다.
+
 **0.26.1212 build 2113 · OTA**
 
 Agentic Office에서 페이지 범위를 지정해 PDF로 내보낼 수 있습니다. 세계 시계에서 특정 시각의 도시별 시간을 비교하고, 스톱워치 구간 기록을 CSV로 내보내거나 타이머를 처음부터 다시 시작할 수 있습니다.

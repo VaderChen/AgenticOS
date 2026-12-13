@@ -636,7 +636,7 @@ static gboolean announce(unsigned features) {
 #ifdef WPE_SETTING_REDUCED_MOTION
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
-  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
                                    WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;

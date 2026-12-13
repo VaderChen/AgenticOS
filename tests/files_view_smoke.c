@@ -1,5 +1,6 @@
 /* 用正式畫布和非特權子程序測試檔案視窗。測試容器需有自己的 agenticos 帳號及示範目錄。 */
 #undef NDEBUG
+#define FILES_VIEW_PATH "/tmp/files-view-smoke.conf"
 #include "../linux/files-view.c"
 #include "../linux/app-view.h"
 #include "../linux/app-document.h"
@@ -3217,7 +3218,7 @@ static void verify_external_volume(const char *device,const char *home) {
   assert(!volumes.items[index].id && strlen(volumes.items[index].token) == 64);
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
-  int sidebar = shortcut_rows()+1+index;
+  int sidebar = volume_start()+1+index;
   struct ControlRect row = list_view_row(folder_rows(h),sidebar-workspace.tree_top);
   files_tap(row.x+22,row.y+12,w,h);
   assert(files->confirmation == CONFIRM_MOUNT && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
@@ -3233,7 +3234,7 @@ static void verify_external_volume(const char *device,const char *home) {
     bool read_only = pass == 0;
     index = wait_for_volume(device,true);
     finish();
-    sidebar = shortcut_rows()+1+index;
+    sidebar = volume_start()+1+index;
     struct ListView rows = folder_rows(h);
     if (sidebar < workspace.tree_top || sidebar >= workspace.tree_top+rows.rows)
       workspace.tree_top = sidebar >= rows.rows ? sidebar-rows.rows+1 : 0;
@@ -3297,7 +3298,7 @@ static void verify_sidebar_volumes(const char *home) {
   assert(entry && !fclose(entry));
   int index = wait_for_volume(path,true);
   uint64_t id = volumes.items[index].id;
-  int sidebar = shortcut_rows()+1+index;
+  int sidebar = volume_start()+1+index;
   assert(!volumes.items[index].network && id);
   workspace.tree_top = sidebar >= folder_rows(h).rows ? sidebar-folder_rows(h).rows+1 : 0;
   render(getenv("AOS_FILES_VOLUME_SCREENSHOT"));
@@ -3391,7 +3392,7 @@ static void verify_sidebar_volumes(const char *home) {
   assert(!mount("agenticos-test",path,"tmpfs",MS_NOSUID | MS_NODEV,"size=64k"));
   index = wait_for_volume(path,true);
   id = volumes.items[index].id;
-  sidebar = shortcut_rows()+1+index;
+  sidebar = volume_start()+1+index;
 
   list(home,0);
   finish();
@@ -4851,7 +4852,7 @@ static void verify_drag_volume(const char *home) {
     assert(!mount("agenticos-drag",mount_path,"tmpfs",MS_NOSUID | MS_NODEV,"size=64k"));
     assert(!chown(mount_path,owner.st_uid,owner.st_gid));
     int index = wait_for_volume(mount_path,true);
-    int row = shortcut_rows()+1+index;
+    int row = volume_start()+1+index;
     workspace.tree_top = row >= sidebar.rows ? row-sidebar.rows+1 : 0;
     render(NULL);
     struct ControlRect volume = list_view_row(sidebar,row-workspace.tree_top);
@@ -4887,7 +4888,7 @@ static void verify_drag_volume(const char *home) {
   render(NULL);
   int index = volume_index(mount_path);
   assert(index >= 0);
-  int row = shortcut_rows()+1+index-workspace.tree_top;
+  int row = volume_start()+1+index-workspace.tree_top;
   assert(row >= 0 && row < sidebar.rows);
   struct ControlRect volume = list_view_row(sidebar,row);
   file_pointer(group_row("用 Alt 複製.txt"),false,true);
@@ -6669,6 +6670,26 @@ static void verify_saved_searches(const char *home) {
   desktop_select_input(0);
   files_find_content();
   assert(files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT);
+  const struct ControlRect word = search_option_button(TEXT_MATCH_WORD);
+  assert(word.x+word.w < search_filter_field(w).x);
+  files_tap(word.x+8,word.y+8,w,h);
+  assert(files->search_options == TEXT_MATCH_WORD);
+  saved_search_keypress(KEY_B);
+  assert(files->search_options == 0);
+  saved_search_keypress(KEY_B);
+  assert(files->search_options == TEXT_MATCH_WORD);
+  snprintf(files_editor(),PATH_MAX,"年度");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == 0);
+  saved_search_keypress(KEY_F);
+  assert(files->search_options == TEXT_MATCH_WORD);
+  snprintf(files_editor(),PATH_MAX,"年度報告");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == 1);
+  assert(files->result_options == TEXT_MATCH_WORD);
+  saved_search_keypress(KEY_F);
   const struct ControlRect regex = search_option_button(TEXT_MATCH_REGEX);
   files_tap(regex.x+8,regex.y+8,w,h);
   saved_search_keypress(KEY_I);
@@ -7724,6 +7745,72 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILES_SIDEBAR_SMOKE")) {
+    int w=window_get(WIN_FILES)->w-4, h=window_get(WIN_FILES)->h-36;
+    assert(content_left(w)==192 && w>700);
+    assert(files_drag_press(185,180,w,h));
+    assert(files_drag_motion(260,180,w,h,true,false));
+    assert(content_left(w)>192 && folder_rows(h).area.w==content_left(w)-44);
+    assert(files_drag_cancel() && content_left(w)==192);
+    assert(files_drag_press(185,180,w,h));
+    assert(files_drag_motion(0,180,w,h,false,false));
+    sidebar_width=0;
+    assert(content_left(w)==160 && content_left(699)==12);
+    desktop_open_start();
+    const char *cli="/opt/agenticos/agenticos";
+    char *resize[]={"agenticos","--file-tabs","sidebar","460",NULL};
+    char *status[]={"agenticos","--file-tabs","--json",NULL};
+    char json[4096];
+    assert(launch_desktop_command(cli,resize,false,NULL,0));
+    assert(content_left(w)==160);
+    assert(!launch_desktop_command(cli,resize,true,NULL,0));
+    sidebar_width=0;
+    assert(content_left(700)==192 && content_left(1200)==460);
+    assert(!launch_desktop_command(cli,status,true,json,sizeof json));
+    assert(strstr(json,"\"sidebar_width\":460") && strstr(json,"\"visible_sidebar_width\":"));
+    resize[3]="159";
+    assert(launch_desktop_command(cli,resize,true,NULL,0));
+    resize[3]="default";
+    assert(!launch_desktop_command(cli,resize,true,NULL,0));
+    assert(content_left(w)==192);
+    assert(!unlink(FILES_SIDEBAR_PATH));
+    for (int i=0;i<=FILE_SMALL_ICONS;++i) {
+      assert(files_set_presentation((enum FilePresentation)i));
+      files_close();
+      files_open();
+      finish();
+      assert(files->icon_view==(enum FilePresentation)i);
+    }
+    assert(!launch_desktop_command(cli,status,true,json,sizeof json));
+    assert(strstr(json,"\"preferred_presentation\":\"small-icons\""));
+    assert(!unlink(FILES_VIEW_PATH));
+    assert(preferred_presentation()==FILE_LARGE_ICONS);
+    render(NULL);
+    assert(workspace.tree_count>=2);
+    clear_volumes();
+    volumes.count=1;
+    volumes.items[0]=(struct Volume){.id=100,.path=strdup("/media/Example"),.label=strdup("Example")};
+    int header=volume_start();
+    assert(header==tree_start()+workspace.tree_count && !sidebar_selectable(header));
+    assert(sidebar_tree_row(header-1) && sidebar_selectable(header+1));
+    sidebar_focus_at(header+1,h);
+    assert(workspace.sidebar.kind==SIDEBAR_VOLUME && sidebar_focus_row()==header+1);
+    int body=h-FILES_TAB_STRIP, edge=0;
+    struct ControlRect row=list_view_row(folder_rows(body),header+1-workspace.tree_top);
+    assert(files_folder_context(row.x+34,row.y+row.h/2,w,body,&edge));
+    assert(workspace.menu_volume==100 && !strcmp(files_folder_path(),"/media/Example"));
+    struct ControlRect eject=volume_eject(row);
+    folder_tap(eject.x+eject.w/2,eject.y+eject.h/2,body);
+    assert(files->confirmation==CONFIRM_UNMOUNT && files->unmount_id==100);
+    finish_confirmation(false);
+    assert(!files->confirmation && !files->child);
+    render(NULL);
+    linux_open_panel(WIN_VOLUME);
+    assert(window_get(WIN_AUDIO_DEVICES)->open && !window_get(WIN_VOLUME)->open);
+    linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    window_close(WIN_AUDIO_DEVICES);
+    return 0;
+  }
   if (getenv("AOS_FILES_TRANSFER_DESTINATION_SMOKE")) {
     verify_transfer_destination(home);
     return 0;

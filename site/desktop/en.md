@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## Desktop tools and local MCP · 0.26.1213 build 0958
+
+New apps count text, convert timestamps and convert units. Table Tools can filter, group and sum CSV data. JSON Tools can sort keys and convert JSONL. The development tools now include SVN, diff and patch.
+
+Run `agenticos --local-tool --list` to see available tools. Start `agenticos --mcp` to give trusted agents access to CLI tools and the tools exposed by the unlocked desktop and kernel.
+
 | Task | Where to start |
 | --- | --- |
 | Use the traditional desktop | Choose Traditional desktop from the top-left system menu. Open tools from the desktop icons or Dock. Right-click an empty area and choose Change Wallpaper. |

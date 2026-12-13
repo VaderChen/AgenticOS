@@ -129,6 +129,28 @@ def calculated_values(folder):
         assert cells["A2"].get("t","n")=="n"
 
 
+def transpose_cases(folder):
+    path = folder / "轉置.xlsx"
+    origin = dict(sheet=0,row=1,column=1,text=[2,3])
+    block = dict(sheet=0,row=4,column=4,transpose=True,origin=origin,
+                 tsv='2\t=A1+$A$1\t00123\r\n=A1\t"上\n下"\t')
+    page = command("read","-",paste=block)
+    assert (page["pasted"]["bottom"],page["pasted"]["right"]) == (6,5)
+    assert command("save","-",path,paste=block)["saved"]
+    cells = command("read",path)["cells"]
+    assert cells[4][3]["input"] == "=C5+$A$1",cells[4][3]
+    assert [[c["display"] for c in row[3:5]] for row in cells[3:6]] == [
+        ["2","=A1"],["0","上\n下"],["00123",""]]
+    external = dict(sheet=0,row=28,column=12,transpose=True,values_only=True,tsv="00123\t=1+1\n3\t4")
+    preview = command("read","-",row=28,column=12,paste=external)
+    assert [[c["display"] for c in row[:2]] for row in preview["cells"][:2]] == [["00123","3"],["=1+1","4"]]
+    edge = dict(sheet=0,row=1,column=16384,transpose=True,tsv="1\t2")
+    result = command("read","-",paste=edge)["pasted"]
+    assert (result["bottom"],result["right"]) == (2,16384)
+    for bad in [dict(edge,tsv="1\n2"),dict(edge,row=1048576),dict(edge,column=1,origin=dict(sheet=0,row=1,column=16384))]:
+        command("read","-",paste=bad,fail=True)
+
+
 def external_values(folder):
     fields = ["=1+2","+2+3","-A1","00123","2026-12-12","'原文","1234567890123456","-12.5","TRUE","", "3.25"]
     paste = dict(sheet=0,row=1,column=1,tsv="\t".join(fields),values_only=True)
@@ -396,8 +418,12 @@ def verify(source, output):
     assert summary["revision"] == version and summary["selection"] == area
     assert "cells" not in summary and "tsv" not in summary
     assert summary["summary"] == dict(count=4,numbers=3,sum=84,average=28,min=12,max=42)
+    assert summary["quartiles"] == dict(q1=21,median=30,q3=36)
+    assert abs(summary["deviation"]["population"] - 152**0.5) < 1e-12
+    assert abs(summary["deviation"]["sample"] - 228**0.5) < 1e-12
     changed = command("read",output,summary_range=area,revision=version,
                       edits=[dict(sheet=sheet,row=28,column=12,input="-12")])
+    assert changed["quartiles"] == dict(q1=3,median=18,q3=24)
     assert changed["summary"] == dict(count=4,numbers=3,sum=36,average=12,min=-12,max=30)
     for ref,bounds in [("$M:l",(1,12,1048576,13)),("29:$28",(28,1,29,16384))]:
         location = command("read",output,go_to="'矩形貼上測試'!"+ref)
@@ -409,6 +435,8 @@ def verify(source, output):
     assert command("read",output,summary_range=full)["summary"] == summary["summary"]
     text = command("read",output,summary_range=dict(area,row=29,right=12))
     assert text["summary"] == dict(count=1,numbers=0,sum=0,average=None,min=None,max=None)
+    assert text["quartiles"] == dict(q1=None,median=None,q3=None)
+    assert text["deviation"] == dict(population=None,sample=None)
     if source == "-":
         command("update",output,summary_range=area,revision=version,fail=True)
         command("read",output,summary_range=area,revision="old",fail=True)
@@ -523,6 +551,7 @@ if __name__ == "__main__":
         named_cases(folder)
         replacement_cases(folder)
         imported_text(folder)
+        transpose_cases(folder)
         external_values(folder)
         calculated_values(folder)
         formula_cases()

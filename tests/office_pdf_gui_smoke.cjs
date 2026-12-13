@@ -47,15 +47,19 @@ async function check(browser,kind,locale) {
     await page.waitForSelector("#pdf:enabled");
     assert.equal(await page.inputValue(input),"Draft");
     await page.click("#pdf-range");
-    for (const invalid of ["3-1","12345-123456","0","1,2"]) {
+    for (const invalid of ["3-1","12345-123456","0","1,","2,1","1-3,3","1,,2"]) {
       await page.fill("#pdf-pages",invalid);
       await page.press("#pdf-pages","Enter");
       assert.equal(await page.getAttribute("#pdf-pages","aria-invalid"),"true");
     }
+    await page.fill("#pdf-pages","1，3 - 5、8");
+    assert.match(await page.textContent("#pdf-count"),/ · 5$/);
+    assert.equal(await page.getAttribute("#pdf-pages","aria-invalid"),null);
     await page.press("#pdf-pages","Escape");
     assert.equal(requests.length,1);
     await page.click("#pdf-range");
     assert.equal(await page.inputValue("#pdf-pages"),"");
+    assert.equal(await page.textContent("#pdf-count"),"");
     await page.fill("#pdf-pages","1");
     if(process.env.OFFICE_CAPTURE && locale==="zh-TW")
       await page.screenshot({path:path.join(root,kind+".png")});

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-spatial-lab>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>3D 空間音訊與 HRTF 測試</title>
@@ -9,17 +9,18 @@
     ["bl","BL","左後",-150],["br","BR","右後",150],["sl","SL","左側",-90],["sr","SR","右側",90]],
   "colors":{"grid":[0.77,0.88,0.93],"head":[0.69,0.76,0.81],"trim":[0.27,0.38,0.46],
     "shell":[0.77,0.72,0.60],"cone":[0.30,0.43,0.50],"ring":[0.89,0.83,0.67]},
-  "views":{"orbit":[0.18,0.33,4.05],"top":[0,1.545,4.55],"front":[0,0.06,4.05],"listener":[3.14159265359,0.11,3.45]},
+  "views":{"orbit":[0.18,0.33,4.05],"top":[3.141592653589793,1.545,4.55],"front":[0,0.06,4.05],"listener":[3.14159265359,0.11,3.45]},
   "arrowKeys":{"ArrowLeft":[-10,0],"ArrowRight":[10,0],"ArrowUp":[0,-10],"ArrowDown":[0,10]},
   "zoomKeys":{"+":0.89,"=":0.89,"-":1.12},
   "listener":{"head":[
       [[0,-0.57,0],[0.66,0.22,0.32],"head",10],
       [[0,-0.25,0.015],[0.19,0.31,0.17],"head",10],
-      [[0,0.17,0.024],[0.27,0.36,0.25],"head"],
+      [[0,0.212,0.024],[0.26,0.40,0.25],"head"],
       [[0,0.107,0.256],[0.049,0.073,0.078],"head",9,12]
     ],"earcups":[
-      [[0.292,0.17,-0.04],[0.053,0.130,0.089],"trim",10,16],
-      [[0.327,0.17,-0.04],[0.048,0.113,0.084],"head",10,16]
+      [[0.265,0.209,0.008],[0.055,0.135,0.110],"trim",16,28],
+      [[0.304,0.209,0.008],[0.042,0.118,0.096],"head",16,28],
+      [[0.337,0.209,0.008],[0.017,0.086,0.067],"trim",12,24]
     ]},
   "speakers":{
     "faces":[[[0,1,3,2],0.76],[[4,6,7,5],1],[[0,4,5,1],0.63],
@@ -32,7 +33,7 @@
     "ears":{"left":"#2872ad","right":"#bf6654"}},
   "statusText":{
     "off":"請先在音訊裝置開啟系統 HRTF 7.1","unsupported":"系統 HRTF 7.1 需要 AgenticOS Linux",
-    "playing":"播放中","done":"測試完成","stopped":"已停止","stopError":"無法停止測試音",
+    "preparing":"準備音訊…","playing":"播放中","done":"測試完成","stopped":"已停止","stopError":"無法停止測試音",
     "playError":"無法播放測試音","measureError":"無法讀取量測","waiting":"等待音訊後端"
   }
 }
@@ -113,6 +114,8 @@ meter::-webkit-meter-optimum-value{background:#4f91bd}#ild-meter::-webkit-meter-
 @media(max-width:850px){main{grid-template-columns:minmax(155px,24%) minmax(0,1fr) minmax(155px,24%)}.panel{padding:8px}.stage{min-height:445px}}
 @media(max-width:700px){main{grid-template-columns:minmax(160px,30%) minmax(0,1fr)}aside[aria-label="量測結果"]{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))}.cap.results{grid-column:1/-1}.stage{min-height:400px}.space{min-height:310px}}
 @media(max-width:500px){main{display:flex;flex-direction:column}.stage{order:-1}.space{min-height:300px}aside[aria-label="量測結果"]{display:grid;grid-template-columns:1fr 1fr}.cap.results{grid-column:1/-1}}
+button[data-live]{background:linear-gradient(to right,#9ce0ed var(--level),#f6fbff var(--level));color:#143d5c;border-color:#5093b7}
+#bearing-dial[data-silent]{opacity:.18}
 </style>
 <header><h1>3D 空間音訊與 HRTF 測試</h1><span class="note">耳機 · 虛擬 7.1</span></header>
 <main>
@@ -173,12 +176,12 @@ meter::-webkit-meter-optimum-value{background:#4f91bd}#ild-meter::-webkit-meter-
       <div class="metric"><span>ILD</span><span id="ild">—</span></div><meter id="ild-meter" min="0" max="24" value="0" aria-label="雙耳音量差絕對值"></meter>
     </section>
     <section class="panel">
-      <h2>選定喇叭方向</h2>
+      <h2 id="direction-title">選定喇叭方向</h2>
       <div id="polar" role="img" aria-label="選定喇叭在 7.1 佈局中的方位">
         <span class="front">前</span><span class="rear">後</span>
         <span id="bearing-dial" class="dial"><span class="ring"></span><span class="ring"></span><span class="ring"></span></span>
       </div>
-      <p class="note">曲線與數值取自選定的 HRIR。</p>
+      <p class="note"><span id="explain">曲線與數值取自選定的 HRIR。</span></p>
     </section>
   </aside>
 </main>

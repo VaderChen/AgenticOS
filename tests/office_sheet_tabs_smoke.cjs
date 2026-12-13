@@ -398,14 +398,23 @@ async function test(browser, directory, locale) {
     await page.mouse.up();
     assert.equal(await page.inputValue("#address"),"A1:B2");
     assert.equal(await page.locator('td[aria-selected=true]').count(),4);
-    const labelsForSummary={"zh-TW":["平均","計數","加總"],en:["Average","Count","Sum"],ja:["平均","データの個数","合計"],ko:["평균","개수","합계"]}[locale];
+    const labelsForSummary={"zh-TW":["平均","計數","加總","數值筆數","最小值","最大值"],en:["Average","Count","Sum","Numbers","Min","Max"],ja:["平均","データの個数","合計","数値の個数","最小値","最大値"],ko:["평균","개수","합계","숫자 개수","최솟값","최댓값"]}[locale];
     async function checkSummary(values) {
-      await page.waitForFunction(()=>document.querySelector("#range-summary").children.length===3);
+      const n=values[3];
+      await page.waitForFunction(count=>document.querySelector("#range-summary").children.length===count,n===1?10:11);
       const bar=page.locator("#range-summary");
-      assert.deepEqual(await bar.locator("span").allTextContents(),values.map((v,i)=>labelsForSummary[i]+" "+v));
+      const buttons=await bar.locator("button").allTextContents();
+      assert.deepEqual(buttons.slice(0,6),values.map((v,i)=>labelsForSummary[i]+" "+v));
+      const quartiles=[null,[23,23,23],[28.75,34.5,40.25],[21,30,36],[12,21,30]][n];
+      assert.deepEqual(buttons.slice(-3),quartiles.map((v,i)=>["Q1","MEDIAN","Q3"][i]+" "+v));
+      const squares=[0,0,264.5,456,324][n];
+      for (const [i,prefix] of (n===1?["STDEV.P"]:["STDEV.P","STDEV.S"]).entries()){
+        assert.ok(buttons[6+i].startsWith(prefix+" "));
+        assert.ok(Math.abs(Number(buttons[6+i].slice(8))-Math.sqrt(squares/(n-i)))<1e-10);
+      }
       assert.ok(await bar.evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=innerWidth));
     }
-    await checkSummary([23,1,23]);
+    await checkSummary([23,1,23,1,23,23]);
     await page.keyboard.press("Escape");
     assert.ok(await page.isHidden("#range-summary"));
     assert.equal(await page.locator('td[aria-selected=true]').count(),1);
@@ -414,13 +423,39 @@ async function test(browser, directory, locale) {
       assert.equal(await page.inputValue("#address"),ref);
       assert.equal(await page.locator("td[aria-selected=true]").count(),count);
     };
+    await page.locator("#columns th").nth(4).click();
+    await axisAddress("D:D",28);
+    await page.waitForFunction(()=>document.querySelector("#range-summary").children.length===2);
+    const counters=page.locator("#range-summary button");
+    assert.deepEqual(await counters.allTextContents(),[1,3].map(i=>labelsForSummary[i]+" 0"));
+    const previousClipboard=clipboard;
+    rejectCopy=true;
+    await counters.last().click();
+    await page.waitForFunction(()=>/無法複製|Cannot copy|範囲を縮小|범위를 줄여/.test(document.querySelector("#file-state").textContent));
+    rejectCopy=false;
+    assert.equal(clipboard,previousClipboard);
+    assert.equal(await counters.last().textContent(),labelsForSummary[3]+" 0");
+    await counters.last().click(); await ready();
+    assert.equal(clipboard,"0");
+    assert.doesNotMatch(await page.textContent("#file-state"),/無法複製|Cannot copy|範囲を縮小|범위를 줄여/);
     await page.locator("#columns th").nth(2).click();
     await axisAddress("B:B",28);
     assert.equal(await page.locator("#columns th[aria-selected=true]").count(),1);
-    await checkSummary([23,1,23]);
+    await checkSummary([23,1,23,1,23,23]);
     await page.locator("#columns th").nth(3).click({modifiers:["Shift"]});
     await axisAddress("B:C",56);
-    await checkSummary([34.5,2,69]);
+    await checkSummary([34.5,2,69,2,23,46]);
+    await page.locator("#range-summary button").last().click();
+    await ready();
+    assert.equal(clipboard,"40.25");
+    await page.locator("#range-summary button").nth(7).click();
+    await ready();
+    assert.ok(Math.abs(Number(clipboard)-Math.sqrt(264.5))<1e-12);
+    const average=page.locator("#range-summary button").first();
+    await average.click(); await ready();
+    assert.equal(clipboard,"34.5");
+    assert.equal(await page.inputValue("#address"),"B:C");
+    assert.ok((await average.textContent()).startsWith("✓"));
     await page.keyboard.press("Delete");
     assert.equal(await cell(0,1).textContent(),"23");
     assert.equal(await cell(0,2).textContent(),"46");
@@ -438,7 +473,7 @@ async function test(browser, directory, locale) {
     await axisAddress("B:B",28);
     await page.keyboard.press("Control+a");
     await axisAddress("A1:XFD1048576",336);
-    await checkSummary([34.5,2,69]);
+    await checkSummary([34.5,2,69,2,23,46]);
     await page.keyboard.press("Escape");
     await page.locator("#columns th").first().click();
     await axisAddress("A1:XFD1048576",336);
@@ -471,7 +506,7 @@ async function test(browser, directory, locale) {
     }
     await navigate("Control+Shift+ArrowRight","L28:M28");
     await navigate("Control+Shift+ArrowDown","L28:M29");
-    await checkSummary([28,4,84]);
+    await checkSummary([28,4,84,3,12,42]);
     await navigate("Control+ArrowUp","M28");
     await navigate("Control+ArrowLeft","L28");
     await navigate("Control+Home","A1");
@@ -494,11 +529,11 @@ async function test(browser, directory, locale) {
       assert.equal(await cell(0,0).textContent(),"42");
     }
     await selectAcrossPages();
-    await checkSummary([28,4,84]);
+    await checkSummary([28,4,84,3,12,42]);
     await page.keyboard.press("Control+d"); await ready();
     assert.equal(await page.inputValue("#address"),"L28:M29");
     assert.equal(await cell(0,0).textContent(),"30");
-    await checkSummary([21,4,84]);
+    await checkSummary([21,4,84,4,12,30]);
     await page.keyboard.press("Control+z"); await ready();
     assert.equal(await page.inputValue("#address"),"L28:M29");
     assert.equal(await cell(0,0).textContent(),"42");
@@ -593,6 +628,20 @@ async function test(browser, directory, locale) {
     assert.ok(await pasteValues.evaluate(b=>b.classList.contains("aos-icon-action") && b.getBoundingClientRect().right<=innerWidth));
     await pasteValues.click(); await ready();
     assert.equal(await cell(22,0).textContent(),"42");
+    await cell(22,5).click();
+    await page.click("#home-tab");
+    const transpose=page.locator("#transpose");
+    assert.ok(await transpose.evaluate(b=>b.classList.contains("aos-icon-action") && b.getBoundingClientRect().right<=innerWidth));
+    await transpose.click(); await ready();
+    assert.equal(await cell(22,5).textContent(),"42");
+    assert.equal(await cell(23,5).textContent(),"=A1");
+    assert.equal(await cell(23,5).getAttribute("data-formula"),"true");
+    await page.keyboard.press("Control+z"); await ready();
+    assert.equal(await cell(22,5).textContent(),"");
+    assert.equal(await cell(23,5).textContent(),"");
+    await page.keyboard.press("Control+y"); await ready();
+    assert.equal(await cell(23,5).textContent(),"=A1");
+    await page.keyboard.press("Control+z"); await ready();
     gridPacket=null; clipboard="=A1\t00123\t-12.5\t+2+3";
     await cell(23,0).click();
     await page.keyboard.press("Control+Shift+v"); await ready();

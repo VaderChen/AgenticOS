@@ -7,7 +7,8 @@ struct DesktopVertex {
 };
 
 vertex DesktopVertex desktop_vertex(uint id [[vertex_id]]) {
-    const float2 uv = float2(float(id & 1), float(id >> 1));
+    // 單一三角形覆蓋整個視埠，避免兩個三角形共用斜邊的額外片段。
+    const float2 uv = 2.0f * float2(float(id & 1), float(id >> 1));
     const float2 position = float2(uv.x * 2 - 1, 1 - uv.y * 2);
     return {float4(position, 0, 1), uv};
 }

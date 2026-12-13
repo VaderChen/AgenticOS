@@ -134,7 +134,7 @@ static void verify_state_filters(void) {
   const char states[]="RStTIDZ";
   for (unsigned i=0;states[i];++i) {
     char line[100];
-    snprintf(line,sizeof line,"P\t%u\t10\t0\t%c\t1\t0\t25\t512\t1024\t1\tjob%u",i+1,states[i],i);
+    snprintf(line,sizeof line,"P\t%u\t10\t0\t%c\t1\t0\t25\t512\t1024\t1\tjob%u\t%u",i+1,states[i],i,i%2 ? 1000u : 0u);
     assert(process_view_append(line));
   }
   char hidden[]="U\t8";
@@ -177,6 +177,32 @@ static void verify_state_filters(void) {
     assert(visible_processes()==8 && visible_process(7)->pid==8);
     assert(visible_process(0)->state==(i ? 'I' : 'R'));
   }
+  assert(c.wide);
+  for (int i=0;i<2;++i) {
+    process_view_tap(c.user+6,HEAD_Y+10,left,right,h);
+    assert(order==BY_UID && descending==(i!=0));
+    assert(visible_processes()==8 && !visible_process(7)->has_uid);
+    assert(visible_process(0)->pid==(i ? 2u : 1u));
+  }
+  process_view_tap(c.user+6,LIST_Y+10,left,right,h);
+  assert(!strcmp(filter.text,"uid:1000") && visible_processes()==3);
+  strcpy(filter.text,"uid:1000 JOB1");
+  assert(visible_processes()==1 && visible_process(0)->pid==2);
+  strcpy(filter.text,"uid:1000 4");
+  assert(visible_processes()==1 && visible_process(0)->pid==4);
+  strcpy(filter.text,"uid:1000 pid:1");
+  assert(!visible_processes());
+  strcpy(filter.text,"name:job");
+  assert(visible_processes()==7);
+  process_view_tap(c.user+6,LIST_Y+10,left,right,h);
+  assert(!strcmp(filter.text,"uid:1000 name:job") && visible_processes()==3);
+  strcpy(filter.text,"ppid:0");
+  assert(visible_processes()==7);
+  strcpy(filter.text,"UID:0");
+  assert(visible_processes()==4);
+  strcpy(filter.text,"uid:4294967296");
+  assert(!visible_processes());
+  assert(process_view_back());
   struct ControlRect trigger=process_filter_button(left,right),popup=process_filter_popup(left,right,h);
   assert(popup.y+popup.h<=h && popup.x+popup.w<=right);
   for (int i=1;i<PROCESS_FILTERS;++i) {
@@ -207,6 +233,21 @@ static void verify_state_filters(void) {
       if (i==1) {
         assert(process_view_key(KEY_END,false,width,h) && selected_list_process()->pid==2);
       } else assert(!selected_list_process());
+    }
+  }
+  toggle_tree_view();
+  filter.state=PROCESS_SLEEPING;
+  strcpy(filter.text,"uid:1000 ppid:1");
+  for (int mode=0;mode<2;++mode) {
+    if (mode) toggle_tree_view();
+    for (int i=0;i<3;++i) {
+      process_view_begin();
+      char root[]="P\t1\t10\t0\tS\t1\t0\t25\t512\t1024\t1\tparent\t0";
+      char child[100];
+      snprintf(child,sizeof child,"P\t2\t11\t1\tS\t1\t0\t25\t512\t1024\t1\tchild%s",i==1 ? "\t1000" : i ? "" : "\t0");
+      assert(process_view_append(root) && process_view_append(child));
+      process_view_end();
+      assert(visible_processes()==(i==1 ? mode+1 : 0));
     }
   }
   toggle_tree_view();

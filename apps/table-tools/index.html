@@ -1,0 +1,76 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Table Tools</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;color:var(--aos-text,#1e2935);
+ --line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+body{background:var(--aos-canvas,#f6f9fc);margin:0;padding:1em;min-height:100vh;height:100dvh;display:flex;flex-direction:column;gap:.85em}
+header,section,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+h1{font-size:1.32em;margin:0 auto 0 0}
+select,button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.35em .85em}
+select{max-width:100%;font-size:.95em;padding:.28em .5em}
+section{gap:.45em}
+small{white-space:nowrap}
+#hint{font-size:.88em;opacity:.8;margin:0}
+button:disabled{opacity:.55;cursor:default}
+button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#convert{background:var(--accent);color:white;border-color:transparent}
+main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
+article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
+section{padding:.65em .9em;border-bottom:1px solid var(--line)}
+label{font-weight:600}
+small,#copy{margin-inline-start:auto}
+small{opacity:.76;font-variant-numeric:tabular-nums}
+textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transparent;color:inherit;resize:none;font:1em/1.55 ui-monospace,monospace;tab-size:2;border-radius:0 0 .65em .65em}
+#status{overflow-wrap:anywhere;flex:1;min-width:10em}
+#status.invalid{color:var(--aos-danger,#b33c31)}
+@media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+#grid{overflow:auto;min-height:0;flex:1}
+table{border-spacing:0;min-width:100%;font-size:.92em}
+th,td{padding:.45em .8em;border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:left;white-space:pre;max-width:24em;overflow:hidden;text-overflow:ellipsis}
+th{background:var(--aos-canvas,#f6f9fc);position:sticky;top:0;color:var(--accent)}
+tbody th{left:0;top:auto}thead th:first-child{left:0;z-index:1}
+#preview{font-size:.84em;padding:.25em .55em}
+#preview[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+select#action{max-width:100%}
+@media(max-width:730px){header h1{width:100%}header{gap:.35em}button{padding:.32em .55em}}
+#options:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:.6em 1em;padding:.7em .85em;background:var(--paper);border:1px solid var(--line);border-radius:.7em;font-size:.92em}
+#options label,#options div{display:flex;gap:.4em;align-items:center;flex-wrap:wrap;min-width:0}
+#options label{font-weight:500}
+#options input{accent-color:var(--accent);font:inherit;color:inherit}
+#options input:not([type=checkbox]){padding:.28em .5em;border:1px solid var(--line);border-radius:.4em;background:var(--paper);width:9em}
+#options input[type=number]{width:5em}
+#options input:disabled{opacity:.5}
+#options div{flex:1 1 auto}
+#options #term{flex:1;min-width:6em}
+#options select{max-width:11em}
+#grid .heading td{font-weight:600;color:var(--accent);background:var(--aos-canvas,#f6f9fc)}
+dialog{color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.8em;max-width:min(90vw,26em)}
+dialog::backdrop{background:#10203055}
+dialog form{display:flex;justify-content:flex-end;gap:.6em}
+#filename{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style></head>
+<body>
+<header><h1 id="title"></h1><button id="open" hidden></button><select id="action"></select><button id="clear"></button><button id="swap"></button><button id="convert" class="aos-primary"></button></header>
+<div id="options" hidden>
+<label><input id="heading" type="checkbox"><span id="headingLabel"></span></label>
+<div><label><span id="filterLabel"></span><input id="field" type="number" min="1" value="1"></label>
+<select id="match"></select><input id="term" type="text" autocomplete="off"><input id="upper" type="text" autocomplete="off" hidden></div>
+<label><span id="groupLabel"></span><input id="group" type="text" autocomplete="off" placeholder="2, 1" aria-describedby="hint"></label>
+<label><span id="sumLabel"></span><input id="sum" type="text" autocomplete="off" placeholder="3, 4" aria-describedby="hint"></label>
+<div><label><span id="sortLabel"></span><input id="order" type="number" min="1" value="1"></label>
+<select id="direction"></select></div>
+<label><span id="columnsLabel"></span><input id="columns" type="text" autocomplete="off" placeholder="3, 1, 2"></label>
+</div>
+<dialog id="confirm" aria-labelledby="question"><p id="question"></p><form method="dialog"><button id="cancel" value="cancel" autofocus></button><button id="discard" value="discard"></button></form></dialog>
+<main>
+<article><section><label for="from" id="input"></label><select id="from"></select><small id="filename" hidden></small><small id="count"></small></section>
+<textarea id="source" aria-labelledby="input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea></article>
+<article><section><label for="to" id="output"></label><select id="to"></select><button id="preview" aria-pressed="false" disabled></button><small id="size"></small></section>
+<textarea id="result" aria-labelledby="output" readonly spellcheck="false"></textarea>
+<div id="grid" tabindex="0" hidden><table></table></div></article>
+</main>
+<p id="hint"></p>
+<footer><span id="status" role="status"></span><button id="copy" disabled></button><button id="export" hidden disabled></button></footer>
+</body></html>

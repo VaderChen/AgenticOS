@@ -25,6 +25,10 @@ enum Mode {
     ContentRegex,
     #[serde(rename = "content-regex-case")]
     ContentRegexCase,
+    #[serde(rename = "content-word")]
+    ContentWord,
+    #[serde(rename = "content-word-case")]
+    ContentWordCase,
 }
 
 impl Mode {
@@ -43,6 +47,8 @@ impl Mode {
             Self::ContentCase => Some(search::TextMode::Exact),
             Self::ContentRegex => Some(search::TextMode::Regex),
             Self::ContentRegexCase => Some(search::TextMode::RegexExact),
+            Self::ContentWord => Some(search::TextMode::Word),
+            Self::ContentWordCase => Some(search::TextMode::WordExact),
         }
     }
 }
@@ -178,6 +184,8 @@ pub(super) fn add(
                 search::TextMode::Exact => Mode::ContentCase,
                 search::TextMode::Regex => Mode::ContentRegex,
                 search::TextMode::RegexExact => Mode::ContentRegexCase,
+                search::TextMode::Word => Mode::ContentWord,
+                search::TextMode::WordExact => Mode::ContentWordCase,
             }
         }
     };

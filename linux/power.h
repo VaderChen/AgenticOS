@@ -12,6 +12,7 @@ void power_restart(void);
 bool power_waiting(void);
 bool power_needs_frame(void);
 void power_frame_presented(void);
+unsigned power_idle_wait(unsigned wait_ms);
 void power_poll(void);
 
 void screen_guard_restore(void);

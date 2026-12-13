@@ -26,6 +26,14 @@ Both ISOs were tested in matching UEFI virtual machines through the graphical in
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1213 build 0958 · OTA · Desktop tools and local MCP**
+
+New apps count text, convert timestamps and convert units. Table Tools can filter, group and sum CSV data. JSON Tools can sort keys and convert JSONL. The development tools now include SVN, diff and patch.
+
+Run `agenticos --local-tool --list` to see available tools. Start `agenticos --mcp` to give trusted agents access to CLI tools and the tools exposed by the unlocked desktop and kernel. [Local tool guide](apps/local-tools/README.md)
+
+The Apple app source includes an updated Metal desktop renderer. On ARM64 and x64, install the OTA in Software Update and restart. Standard ISOs remain at build 0612.
+
 **0.26.1212 build 2113 · OTA**
 
 Agentic Office can export a page range to PDF. Compare cities at a specific time in World Clock, export stopwatch laps as CSV, and restart countdowns.

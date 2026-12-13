@@ -70,8 +70,18 @@ function buildScene(){
       for(const [[x,y,z],scale,tint,rings,slices] of listener.earcups)
         ellipsoid(add,[sign*x,y,z],scale,colors[tint],rings,slices);
   });
-  mesh("lines",-1,add=>{
-    arc(add,t=>[.334*Math.cos(t),.17+.51*Math.sin(t),-.044],colors.trim,32,Math.PI);
+  mesh("triangles",-1,add=>{
+    const [x,y,z]=listener.earcups[1][0];
+    function band(t,a){
+      const radius=.016*Math.cos(a);
+      const normal=[Math.cos(t)*Math.cos(a),Math.sin(t)*Math.cos(a),Math.sin(a)];
+      add([(x+radius)*Math.cos(t),y+(.419+radius)*Math.sin(t),z+.042*Math.sin(a)],
+          tone(colors.trim,.82+.36*dot(normal,[-.4,.61,.61])));
+    }
+    for(let i=0;i<36;i++)for(let j=0;j<10;j++){
+      const a=i*Math.PI/36,b=(i+1)*Math.PI/36,c=j*TAU/10,d=(j+1)*TAU/10;
+      band(a,c);band(b,c);band(b,d);band(a,c);band(b,d);band(a,d);
+    }
   });
   positions.forEach((center,id)=>{
     const toward = norm([-center[0],0,-center[2]]);
@@ -133,7 +143,7 @@ function glRenderer(canvas) {
       }
       gl.vertexAttribPointer(a[0],3,gl.FLOAT,false,24,0);
       gl.vertexAttribPointer(a[1],3,gl.FLOAT,false,24,12);
-      gl.uniform1f(uniforms.highlight,part.id===selected ? (playing?.86:.60) : 0);
+      gl.uniform1f(uniforms.highlight,light(part.id));
       gl.drawArrays(part.mode==="triangles"?gl.TRIANGLES:gl.LINES,0,part.vertices.length/6);
     });
   };
@@ -156,7 +166,8 @@ function fallback(canvas) {
         const points=[];
         for(let j=0;j<count;j++)points.push(project(part.vertices.slice(i+j*6,i+j*6+3),camera,w,h));
         if(points.some(p=>p[2]<.12))continue;
-        const color=part.id===selected?[.54,.88,1]:part.vertices.slice(i+3,i+6);
+        const glow=light(part.id);
+        const color=part.vertices.slice(i+3,i+6).map((v,j)=>v+([.54,.88,1][j]-v)*glow);
         faces.push({points,color,depth:points.reduce((n,p)=>n+p[2],0)/count});
       }
     }
@@ -232,7 +243,7 @@ function bindScene(){
   on("pointerdown",e=>{
     if(!e.isPrimary||e.button!==0)return;
     drag={id:e.pointerId,x:e.clientX,y:e.clientY};
-    scene.setPointerCapture(e.pointerId);
+    if(e.isTrusted)scene.setPointerCapture(e.pointerId);
   });
   on("pointermove",e=>{
     if(drag?.id!==e.pointerId)return;
@@ -274,10 +285,11 @@ function chart(){
   for(const [i,txt] of responseAxis.frequencies){
     const x=X(i);ctx.fillText(txt,clamp(x-6*r,left,w-21*r),h-3*r);
   }
-  if(!data)return;
+  const plot=live?live.response:data;
+  if(!plot)return;
   for(const [ear,color] of Object.entries(responseAxis.ears)){
     ctx.beginPath();
-    data[ear].forEach((db,i)=>{if(!i)ctx.moveTo(X(i),Y(db));else ctx.lineTo(X(i),Y(db));});
+    plot[ear].forEach((db,i)=>{if(!i)ctx.moveTo(X(i),Y(db));else ctx.lineTo(X(i),Y(db));});
     ctx.strokeStyle=color;ctx.lineWidth=1.5*r;ctx.stroke();
   }
 }
@@ -296,48 +308,155 @@ function applySystemProfile({system_profile:systemProfile}){
   return true;
 }
 function update(){
-  const [,short,name,angle]=directions[selected];
-  $("selected").textContent=short+" · "+name;
-  $("bearing").textContent=angle===null?"120 Hz 低通":"方位 "+angle+"°";
+  const index=live?live.id:selected;
+  const measurement=live?live.response:data;
+  const [,short,name,angle]=directions[index]||[];
+  $("selected").textContent=index<0?"靜音":short+" · "+name;
+  $("bearing").textContent=index<0?"":angle===null?"120 Hz 低通":"方位 "+angle+"°";
+  $("direction-title").textContent=live?"目前最強聲道":"選定喇叭方向";
+  $("explain").textContent=live?"亮度依各聲道峰值變化。曲線與數值顯示最強聲道的 HRIR。":"曲線與數值取自選定的 HRIR。";
+  dial.toggleAttribute("data-silent",index<0);
   dial.toggleAttribute("data-lfe",angle===null);
-  dial.style.setProperty("--bearing",`${angle??0}deg`);
-  $("playing").hidden=!playing;playButton.disabled=pending||playing;stopButton.disabled=!playing;
-  profile.disabled=route.value==="system";
-  for(let i=0;i<list.length;i++)for(const b of [list[i],markers[i]])
-    b.setAttribute("aria-pressed",String(i===selected));
-  $("itd").textContent=data?`${data.itdUs} µs`:"—";
-  $("ild").textContent=data?`${data.ildDb} dB`:"—";
-  $("itd-meter").value=Math.abs(data?.itdUs||0);$("ild-meter").value=Math.abs(data?.ildDb||0);
+  dial.style.setProperty("--bearing",String(angle??0)+"deg");
+  $("playing").hidden=!playing||starting;playButton.disabled=pending||playing;stopButton.disabled=!playing;
+  profile.disabled=playing||route.value==="system";
+  route.disabled=signal.disabled=playing;
+  for(let i=0;i<list.length;i++)for(const b of [list[i],markers[i]]){
+    b.setAttribute("aria-pressed",String(i===index));
+    b.toggleAttribute("data-live",!!live&&live.levels[i]>0);
+    b.style.setProperty("--level",Math.round(100*light(i))+"%");
+  }
+  $("itd").textContent=measurement?measurement.itdUs+" µs":"—";
+  $("ild").textContent=measurement?measurement.ildDb+" dB":"—";
+  $("itd-meter").value=Math.abs(measurement?.itdUs||0);$("ild-meter").value=Math.abs(measurement?.ildDb||0);
   chart();invalidate();
 }
+let live=null, audio=null, cancelled=null, starting=false;
+function light(id){
+  if(id<0)return 0;
+  return live ? live.levels[id] : id===selected ? (playing?.86:.6) : 0;
+}
+function follow(info,clock){
+  let last=-1;
+  const tick=()=>{
+    if(!playing || !live)return;
+    const frame=Math.floor(clock()*20);
+    if(frame===last)return;
+    last=frame;
+    const row=info.peaks[frame]||[];
+    live.levels=directions.map((_,i)=>clamp((20*Math.log10((row[i]||0)/32768)+58)/52,0,1));
+    const peak=Math.max(...live.levels);
+    live.id=peak>0?live.levels.indexOf(peak):-1;
+    live.response=live.id<0?null:info.responses?.[live.id]||data;
+    update();
+  };
+  live={levels:[],id:-1};
+  const timer=setInterval(tick,40);
+  tick();
+  return ()=>{clearInterval(timer);live=null;};
+}
+const decode=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+async function webPlay(info,token){
+  const ctx=audio??=new AudioContext({sampleRate:info.rate});
+  const raw=info.deflate?await new Response(new Blob([decode(info.deflate)]).stream()
+    .pipeThrough(new DecompressionStream("deflate"))).arrayBuffer():decode(info.mono).buffer;
+  if(token!==playback)return;
+  const pcm=new Int16Array(raw), count=info.deflate?8:1, frames=pcm.length/count;
+  const filters=new Float32Array(decode(info.filters).buffer);
+  const step=info.rate/20;
+  info.peaks=Array.from({length:Math.ceil(frames/step)},()=>Array(8).fill(0));
+  const gain=ctx.createGain();
+  gain.gain.value=.5;
+  gain.connect(ctx.destination);
+  const sources=[];
+  let offset=0;
+  try{
+    for(let i=0;i<8;i++){
+      const size=info.sizes[i], start=offset;
+      offset+=size*2;
+      if(count===1&&i!==info.channel)continue;
+      const sample=ctx.createBuffer(1,frames,info.rate), dst=sample.getChannelData(0);
+      let active=false;
+      for(let n=0,k=count===1?0:i;n<frames;n++,k+=count){
+        const v=pcm[k];
+        if(!v)continue;
+        active=true;dst[n]=v/32768;
+        const row=info.peaks[Math.floor(n/step)];
+        row[i]=Math.max(row[i],Math.abs(v));
+      }
+      if(!active)continue;
+      const impulse=ctx.createBuffer(2,size,info.rate);
+      for(let ear=0;ear<2;ear++)impulse.copyToChannel(filters.subarray(start+ear*size,start+(ear+1)*size),ear);
+      const filter=ctx.createConvolver(), source=ctx.createBufferSource();
+      filter.normalize=false;filter.buffer=impulse;source.buffer=sample;
+      source.connect(filter);filter.connect(gain);sources.push(source);
+    }
+    if(!sources.length)throw Error("silent");
+    await Promise.race([ctx.resume(),new Promise((_,reject)=>setTimeout(()=>reject(Error("audio")),3000))]);
+    if(token!==playback || ctx.state!=="running")throw Error("audio");
+    const when=ctx.currentTime+.03;
+    const ended=new Promise(resolve=>{sources[0].onended=resolve;cancelled=resolve;});
+    for(const node of sources)node.start(when);
+    starting=false;showStatus("playing");
+    const clear=follow(info,()=>ctx.currentTime-when);
+    try{await ended;}finally{clear();}
+  }finally{
+    gain.disconnect();
+    for(const node of sources){try{node.stop();}catch{}node.disconnect();}
+  }
+}
+async function nativePlay(info,token){
+  starting=false;showStatus("playing");
+  const origin=performance.now();
+  const clear=follow(info,()=>(performance.now()-origin)/1000);
+  try{
+    while(token===playback){
+      await new Promise(resolve=>setTimeout(resolve,120));
+      if(token!==playback)break;
+      const state=JSON.parse(await host.postMessage("progress"));
+      if(!state.active){
+        if(!state.ok)throw Error("audio");
+        break;
+      }
+    }
+  }finally{clear();}
+}
+let running;
 async function stop(){
   if(!playing)return;
   ++playback;
-  try {await host?.postMessage("stop");showStatus("stopped");}catch{showStatus("stopError");}
-  playing=false;update();
+  cancelled?.();
+  await running;
+  showStatus("stopped");
 }
-async function play(){
+function play(){
   if(playing||pending)return;
   const token=++playback;
-  playing=true;update();showStatus("playing");
-  try{
-    const result=await request("play");
-    if(token!==playback||!applySystemProfile(result))return;
-    if(result.system_profile&&data?.system_profile!==result.system_profile){
-      const response=await request("measure");
-      if(token!==playback||!applySystemProfile(response))return;
-      data=response;
+  starting=playing=true;update();showStatus("preparing");
+  running=(async()=>{
+    try{
+      const result=await request(window.aosWebAudition?"web-audition":"audition");
+      if(!applySystemProfile(result))return;
+      if(token!==playback)return;
+      if(result.filters)await webPlay(result,token);
+      else await nativePlay(result,token);
+      if(token===playback)showStatus("done");
+    }catch{if(token===playback)showStatus("playError");}
+    finally{
+      if(token!==playback&&!audio)try{await host.postMessage("stop");}catch{showStatus("stopError");}
+      if(audio){const old=audio;audio=null;await old.close().catch(()=>{});}
+      cancelled=null;starting=playing=false;update();
     }
-    showStatus("done");
-  }
-  catch{if(token===playback)showStatus("playError");}
-  finally{if(token===playback){playing=false;update();}}
+  })();
+  return running;
 }
+window.addEventListener("blur",()=>{drag=null;});
 let queue=Promise.resolve();
 async function loadHead(){
   const {mesh}=await request("head");
   const bytes=Uint8Array.from(atob(mesh),c=>c.charCodeAt(0));
-  parts[head].vertices=Float32Array.from(new Int16Array(bytes.buffer),v=>v/16384);
+  // 掃描模型兩耳最外側的中點位於 x = -0.016。
+  parts[head].vertices=Float32Array.from(new Int16Array(bytes.buffer),(v,i)=>v/16384+(i%6===0?.016:0));
   scene.dataset.head="scan";
   invalidate();
 }

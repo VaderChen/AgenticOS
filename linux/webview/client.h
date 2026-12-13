@@ -20,6 +20,7 @@ int webview_descriptor(void);
 short webview_events(void);
 bool webview_failed(void);
 bool webview_ready(void);
+void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh);
 const uint32_t *webview_pixels(unsigned *w, unsigned *h);
 struct DmaFrame;
 void webview_set_dma_import(bool (*import)(const struct DmaFrame *,int));

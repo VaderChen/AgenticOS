@@ -1,6 +1,6 @@
 /* 與桌面共用卡片規格、繪圖和格位配置。 */
 enum GalleryFocus { GALLERY_CATEGORIES, GALLERY_LIST, GALLERY_ADD, GALLERY_FOCUS_COUNT };
-enum { GALLERY_HEADER=62, GALLERY_FOOTER=51, GALLERY_ROW=40 };
+enum { GALLERY_HEADER=62, GALLERY_FOOTER=51, GALLERY_INSET=4 };
 static const struct {
   unsigned title;
   enum ThemeWidget widgets[8];
@@ -32,7 +32,14 @@ static struct ControlRect gallery_category(int i,int w) {
 }
 static struct ListView gallery_list(int w,int h) {
   return list_view((struct ControlRect){14,GALLERY_HEADER,w/3-22,h-GALLERY_HEADER-GALLERY_FOOTER},
-                   GALLERY_ROW);
+                   linux_font_pixels(13)+linux_font_pixels(11)+16+2*GALLERY_INSET);
+}
+/* 焦點框會向外延伸兩像素，繪製和點擊都保留相同的列間空隙。 */
+static struct ControlRect gallery_item(struct ListView list,int row) {
+  struct ControlRect box=list_view_row(list,row);
+  box.y+=GALLERY_INSET;
+  box.h-=2*GALLERY_INSET;
+  return box;
 }
 static struct ControlRect gallery_add_button(int w,int h) {
   return (struct ControlRect){w-150,h-42,136,34};
@@ -94,17 +101,18 @@ void desktop_widget_gallery_draw(int w,int h) {
     int index=gallery.top+i;
     enum ThemeWidget widget=gallery_groups[gallery.group].widgets[index];
     const struct WidgetSpec *spec=&widget_specs[widget];
-    struct ControlRect r=list_view_row(list,i);
+    struct ControlRect r=gallery_item(list,i);
     bool selected=index==gallery.selected;
     if (focused && selected && gallery.focus==GALLERY_LIST) control_focus_outline(r);
     control_row(r.x,r.y,r.w,r.h,selected);
     char size[28];
     snprintf(size,sizeof size,"%dU × %dU",spec->cols,spec->rows);
-    linux_icon(spec->icon,r.x+8,r.y+11,16,ACCENT,0);
-    row_label_pixels(r.x+31,r.y+2,r.w-55,21,tr(spec->title),INK,13,false);
-    row_label_pixels(r.x+31,r.y+21,r.w-55,17,size,DIM,11,false);
+    int title=linux_font_pixels(13), detail=linux_font_pixels(11);
+    linux_icon(spec->icon,r.x+8,r.y+(r.h-16)/2,16,ACCENT,0);
+    row_label_pixels(r.x+31,r.y+2,r.w-55,title+6,tr(spec->title),INK,title,false);
+    row_label_pixels(r.x+31,r.y+title+8,r.w-55,detail+6,size,DIM,detail,false);
     if (theme_widget(widget))
-      linux_icon(IC_CHECK,r.x+r.w-20,r.y+12,13,ACCENT,0);
+      linux_icon(IC_CHECK,r.x+r.w-20,r.y+(r.h-13)/2,13,ACCENT,0);
   }
   if (last) {
     int column=list.area.x+list.area.w+4;
@@ -166,7 +174,7 @@ void desktop_widget_gallery_tap(int x,int y,int w,int h) {
   struct ListView list=gallery_list(w,h);
   int row=list_view_hit(list,x,y);
   int index=gallery.top+row;
-  if (row>=0 && index<gallery_count()) {
+  if (row>=0 && index<gallery_count() && control_contains(gallery_item(list,row),x,y)) {
     gallery.focus=GALLERY_LIST;
     gallery_select(index,list.rows);
   } else if (control_contains(gallery_add_button(w,h),x,y)) {

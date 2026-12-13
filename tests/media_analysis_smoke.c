@@ -66,6 +66,87 @@ static void finish(int fd,pid_t pid) {
   int status;
   assert(waitpid(pid,&status,0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
+/* 開檔時立即暫停，切換視覺與可見性不得令音軌提前播放。 */
+static void check_startup(const char *engine,char *source) {
+  pid_t pid;
+  int fd = start(engine,source,2,&pid);
+  command(fd,MEDIA_TOGGLE,0);
+  command(fd,MEDIA_VISIBLE,0);
+  command(fd,MEDIA_VISUAL,MEDIA_SPECTRUM);
+  uint64_t since = 0;
+  bool resumed = false;
+  for (;;) {
+    struct MediaPacket packet;
+    transfer(fd,&packet,sizeof packet,false);
+    if (packet.type == MEDIA_SIGNAL) {
+      struct MediaDetailSignal signal;
+      assert(packet.first == sizeof signal);
+      transfer(fd,&signal,sizeof signal,false);
+      continue;
+    }
+    assert(packet.type == MEDIA_STATUS);
+    if (!(packet.first & MEDIA_READY)) continue;
+    if (resumed) {
+      if (!(packet.first & MEDIA_PAUSED) && packet.second >= 400) break;
+      continue;
+    }
+    if (!(packet.first & MEDIA_PAUSED)) continue;
+    assert(packet.second < 100 && !(packet.first & MEDIA_ENDED));
+    if (!since) since = millis();
+    if (millis()-since >= 350) {
+      command(fd,MEDIA_VISIBLE,1);
+      command(fd,MEDIA_TOGGLE,0);
+      resumed = true;
+    }
+  }
+  finish(fd,pid);
+  puts("開啟時暫停、切換顯示與從頭續播正常");
+}
+
+/* 把三次快速鍵操作一次送出，檢查解碼器會累加位移並保持暫停。 */
+static void check_skip(const char *engine,char *source) {
+  pid_t pid;
+  int fd=start(engine,source,2,&pid);
+  command(fd,MEDIA_SET_PAUSED,1);
+  command(fd,MEDIA_VISIBLE,0);
+  uint64_t deadline=millis()+10000;
+  unsigned count=0;
+  bool sent=false;
+  while (count<2) {
+    assert(millis()<deadline);
+    struct MediaPacket packet;
+    transfer(fd,&packet,sizeof packet,false);
+    if (packet.type==MEDIA_FRAME || packet.type==MEDIA_SIGNAL) {
+      static unsigned char pixels[MEDIA_WIDTH*MEDIA_HEIGHT*4];
+      size_t bytes=packet.type==MEDIA_FRAME ? sizeof pixels : packet.first;
+      assert(bytes<=sizeof pixels);
+      transfer(fd,pixels,bytes,false);
+      continue;
+    }
+    assert(packet.type==MEDIA_STATUS);
+    if (!(packet.first & MEDIA_READY)) continue;
+    assert(packet.first & MEDIA_CAN_SKIP);
+    if (!sent && !(packet.first & MEDIA_PAUSED)) continue;
+    assert((packet.first & MEDIA_PAUSED) && !(packet.first & MEDIA_ENDED));
+    if (!sent) {
+      assert(packet.second<150);
+      assert((packet.first>>MEDIA_SPEED_SHIFT)==100);
+      struct MediaPacket burst[]={
+        {MEDIA_SKIP,2000,0,0},{MEDIA_SKIP,3000,0,0},{MEDIA_SKIP,1000,1,0},
+        {MEDIA_SPEED,200,0,0},{MEDIA_SPEED,MEDIA_SPEED_CYCLE,0,0},
+        {MEDIA_SPEED,MEDIA_SPEED_DOWN,0,0},{MEDIA_SPEED,MEDIA_SPEED_UP,0,0},
+        {MEDIA_SPEED,MEDIA_SPEED_UP,0,0},{MEDIA_SPEED,MEDIA_SPEED_UP,0,0}
+      };
+      transfer(fd,burst,sizeof burst,true);
+      sent=true;
+    } else {
+      count=packet.second>=3850 && packet.second<=4150 && (packet.first>>MEDIA_SPEED_SHIFT)==125 ? count+1 : 0;
+    }
+  }
+  finish(fd,pid);
+  printf("%s：連續相對跳轉、變速與暫停位置通過\n",source);
+}
+
 static void check_signal(const char *engine,char *source,bool detail) {
   pid_t pid;
   int fd = start(engine,source,detail ? 2 : 1,&pid);
@@ -159,6 +240,9 @@ static void check_video_packets(const char *engine,char *source,bool audio) {
 int main(int argc,char **argv) {
   assert(argc >= 4);
   alarm(60);
+  check_skip(argv[1],argv[2]);
+  check_skip(argv[1],argv[3]);
+  check_startup(argv[1],argv[2]);
   check_signal(argv[1],argv[2],false);
   check_signal(argv[1],argv[2],true);
   check_video_packets(argv[1],argv[2],true);

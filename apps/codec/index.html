@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codec</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;color:var(--aos-text,#1e2935);
+ --line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+body{background:var(--aos-canvas,#f6f9fc);margin:0;padding:1em;min-height:100vh;height:100dvh;display:flex;flex-direction:column;gap:.85em}
+header,section,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+h1{font-size:1.32em;margin:0 auto 0 0}
+select,button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.35em .85em}
+select{max-width:100%;font-size:.95em;padding:.28em .5em}
+section{gap:.45em}
+small{white-space:nowrap}
+#hint{font-size:.88em;opacity:.8;margin:0}
+button:disabled{opacity:.55;cursor:default}
+button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#convert{background:var(--accent);color:white;border-color:transparent}
+main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
+article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
+section{padding:.65em .9em;border-bottom:1px solid var(--line)}
+label{font-weight:600}
+small,#copy{margin-inline-start:auto}
+small{opacity:.76;font-variant-numeric:tabular-nums}
+textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transparent;color:inherit;resize:none;font:1em/1.55 ui-monospace,monospace;tab-size:2;border-radius:0 0 .65em .65em}
+#status{overflow-wrap:anywhere;flex:1;min-width:10em}
+#status.invalid{color:var(--aos-danger,#b33c31)}
+@media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+</style></head>
+<body>
+<header><h1 id="title"></h1><button id="clear"></button><button id="swap"></button><button id="convert" class="aos-primary"></button></header>
+<main>
+<article><section><label for="from" id="input"></label><select id="from"></select><small id="count"></small></section>
+<textarea id="source" aria-labelledby="input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea></article>
+<article><section><label for="to" id="output"></label><select id="to"></select><small id="size"></small></section>
+<textarea id="result" aria-labelledby="output" readonly spellcheck="false"></textarea></article>
+</main>
+<p id="hint"></p>
+<footer><span id="status" role="status"></span><button id="copy" disabled></button></footer>
+</body></html>

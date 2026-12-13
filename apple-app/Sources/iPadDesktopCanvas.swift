@@ -426,7 +426,7 @@ final class AppleDesktopPresenter {
         let source = video.textures[Int(slot)]
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(source, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         let frame = sequence, rendered = slot
         submissionID &+= 1

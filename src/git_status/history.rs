@@ -1,7 +1,8 @@
 //! Git 提交紀錄供桌面、命令列及 Agent 共用。
 use super::{FileName, Repository, view_label};
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
 use std::{io::Write, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 const PAGE: usize = 32;
@@ -9,17 +10,57 @@ const AGENT_PAGE: usize = 16;
 const VIEW_LIMIT: usize = 256;
 const MAX_OFFSET: usize = 200_000;
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistoryFilter {
+    All,
+    FirstParent,
+    Merges,
+    Branches,
+    Tags,
+}
+
+impl std::str::FromStr for HistoryFilter {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "all" => Self::All,
+            "first-parent" => Self::FirstParent,
+            "tags" => Self::Tags,
+            "branches" => Self::Branches,
+            "merges" => Self::Merges,
+            _ => anyhow::bail!("Git 提交篩選須為 all、first-parent、merges、branches 或 tags"),
+        })
+    }
+}
+
+#[derive(Clone, Serialize)]
 struct Commit {
     id: String,
     committed_at: String,
     author: String,
     subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotation: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct History {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<HistoryFilter>,
     repository: FileName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<FileName>,
     anchor: Option<String>,
     start: usize,
     next_start: Option<usize>,
@@ -58,23 +99,215 @@ fn parse(output: &[u8], limit: usize) -> Result<Vec<Commit>> {
             committed_at,
             author,
             subject,
+            branch: None,
+            current: None,
+            upstream: None,
+            tag: None,
+            tag_id: None,
+            annotation: None,
         });
     }
     Ok(commits)
+}
+
+fn log(repo: &Repository<'_>) -> Result<std::process::Command> {
+    let mut command = repo.command()?;
+    command.current_dir(OsStr::from_bytes(&repo.root)).args([
+        "--literal-pathspecs",
+        "--no-pager",
+        "--no-replace-objects",
+        "log",
+        "--no-show-signature",
+        "--no-notes",
+        "--no-color",
+        "--no-decorate",
+        "--no-patch",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--encoding=UTF-8",
+        "-z",
+    ]);
+    Ok(command)
+}
+
+const LOG_FORMAT: &str = "--format=tformat:%H%x00%cI%x00%an%x00%s";
+
+fn pin_refs(report: &mut History, data: &[u8]) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(&data));
+    ensure!(
+        report.anchor.as_ref().is_none_or(|id| id == &digest),
+        "參照清單已變更，請重新整理"
+    );
+    report.anchor = Some(digest);
+    Ok(())
+}
+
+fn branches(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<History> {
+    // 多個分支可能指向同一提交。續頁須比對整份清單，包含目前分支與追蹤設定。
+    let (code, data) = repo.run(
+        repo.command()?.args([
+            "--no-replace-objects", "for-each-ref", "--sort=refname",
+            "--format=%(objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(refname:strip=2)%00%(HEAD)%00%(upstream:short)%00%(subject)%00",
+            "refs/heads/",
+        ]),
+        8 * 1024 * 1024,
+    )?;
+    ensure!(code.success(), "無法讀取 Git 本機分支");
+    pin_refs(&mut report, &data)?;
+    for line in data
+        .split_inclusive(|&b| b == b'\n')
+        .skip(report.start)
+        .take(limit + 1)
+    {
+        if report.commits.len() == limit {
+            report.more = true;
+            report.next_start = Some(report.start + limit).filter(|&n| n <= MAX_OFFSET);
+            break;
+        }
+        let row = line.strip_suffix(b"\0\n").context("Git 分支紀錄不完整")?;
+        let fields: Vec<_> = row.splitn(7, |&b| b == 0).collect();
+        let [id, date, author, name, head, upstream, subject] = fields.as_slice() else {
+            anyhow::bail!("Git 分支紀錄無效");
+        };
+        let id = std::str::from_utf8(id)?;
+        ensure!(
+            valid_id(id) && !name.is_empty() && matches!(*head, b"*" | b" "),
+            "Git 分支資料無效"
+        );
+        report.commits.push(Commit {
+            id: id.to_owned(),
+            committed_at: field(date),
+            author: field(author),
+            branch: Some(String::from_utf8_lossy(name).into_owned()),
+            current: Some(*head == b"*"),
+            upstream: (!upstream.is_empty())
+                .then(|| String::from_utf8_lossy(upstream).into_owned()),
+            subject: field(subject),
+            tag: None,
+            tag_id: None,
+            annotation: None,
+        });
+    }
+    Ok(report)
+}
+
+fn tags(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<History> {
+    use std::collections::BTreeMap;
+    const BOUND: u64 = 8 * 1024 * 1024;
+    let (code, data) = repo.run(
+        repo.command()?.args([
+            "--no-replace-objects",
+            "for-each-ref",
+            "--sort=-version:refname",
+            "--format=%(objectname)%00%(refname:strip=2)%00%(subject)%00",
+            "refs/tags/",
+        ]),
+        BOUND,
+    )?;
+    ensure!(code.success(), "無法讀取 Git 版本標籤");
+    pin_refs(&mut report, &data)?;
+    if data.is_empty() {
+        return Ok(report);
+    }
+
+    // 只傳入完整物件編號。一次解析多層附註標籤，排除指向檔案或目錄的標籤後再分頁。
+    let rows = || data.split_inclusive(|&b| b == b'\n');
+    let mut input = Vec::new();
+    for row in rows() {
+        let id = std::str::from_utf8(row.split(|&b| b == 0).next().unwrap_or_default())?;
+        ensure!(valid_id(id), "Git 標籤物件編號無效");
+        writeln!(input, "{id}^{{}}")?;
+    }
+    let (code, objects) = super::bounded_output(
+        repo.command()?.args([
+            "--no-replace-objects",
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype)",
+        ]),
+        &input,
+        repo.stop,
+        BOUND,
+        repo.deadline,
+    )?;
+    ensure!(code.success(), "無法解析 Git 標籤");
+    let mut targets = std::str::from_utf8(&objects)?.lines();
+    let mut page = Vec::new();
+    let mut index = 0;
+    for row in rows() {
+        let (target, kind) = targets
+            .next()
+            .and_then(|s| s.split_once(' '))
+            .context("Git 標籤目標不完整")?;
+        ensure!(valid_id(target), "Git 標籤目標無效");
+        if matches!(kind, "tree" | "blob") {
+            continue;
+        }
+        ensure!(kind == "commit", "Git 標籤目標類型無效");
+        if index >= report.start && page.len() < limit {
+            let raw = row.strip_suffix(b"\0\n").context("Git 標籤紀錄不完整")?;
+            let mut fields = raw.splitn(3, |&b| b == 0);
+            let id = std::str::from_utf8(fields.next().context("缺少標籤編號")?)?;
+            let name = fields.next().context("缺少標籤名稱")?;
+            let subject = fields.next().context("缺少標籤主旨")?;
+            page.push((target, id, name, subject));
+        }
+        index += 1;
+    }
+    ensure!(targets.next().is_none(), "Git 標籤數目不符");
+    if page.is_empty() {
+        return Ok(report);
+    }
+    report.more = index > report.start + limit;
+    if report.more && report.start + limit <= MAX_OFFSET {
+        report.next_start = Some(report.start + limit);
+    }
+    // 僅查當頁提交。多個標籤可共用同一提交，輸出仍按版本順序排列。
+    let mut command = log(repo)?;
+    command
+        .args(["--no-walk=unsorted", LOG_FORMAT])
+        .args(page.iter().map(|row| row.0))
+        .arg("--");
+    let (code, output) = repo.run(&mut command, BOUND)?;
+    ensure!(code.success(), "無法讀取標籤提交");
+    let commits: BTreeMap<_, _> = parse(&output, limit)?
+        .into_iter()
+        .map(|c| (c.id.clone(), c))
+        .collect();
+    for (target, id, name, subject) in page {
+        let mut commit = commits.get(target).context("找不到標籤提交")?.clone();
+        commit.tag = Some(String::from_utf8_lossy(name).into_owned());
+        commit.tag_id = Some(id.to_owned());
+        commit.annotation = (id != target).then(|| field(subject));
+        report.commits.push(commit);
+    }
+    Ok(report)
 }
 
 fn read(
     repo: &Repository<'_>,
     start: usize,
     pinned: Option<&str>,
+    file: Option<&Path>,
     limit: usize,
+    filter: HistoryFilter,
 ) -> Result<History> {
+    ensure!(
+        file.is_none() || filter == HistoryFilter::All,
+        "檔案歷史不可合併使用提交篩選"
+    );
     ensure!(
         start <= MAX_OFFSET && (start == 0 || pinned.is_some()),
         "續讀紀錄需要起始索引及版本識別碼"
     );
     ensure!(pinned.is_none_or(valid_id), "Git 版本識別碼無效");
+    ensure!(
+        file.is_none_or(super::diff::valid_file),
+        "請使用工作樹根目錄下的相對檔名"
+    );
     let mut report = History {
+        filter: (filter != HistoryFilter::All).then_some(filter),
+        file: file.map(|p| FileName::new(p.as_os_str().as_bytes())),
         repository: FileName::new(&repo.root),
         anchor: pinned.map(str::to_owned),
         start,
@@ -82,6 +315,12 @@ fn read(
         more: false,
         commits: Vec::new(),
     };
+    if filter == HistoryFilter::Tags {
+        return tags(repo, report, limit);
+    }
+    if filter == HistoryFilter::Branches {
+        return branches(repo, report, limit);
+    }
     if report.anchor.is_none() {
         let (code, value) = repo.run(
             repo.command()?.args([
@@ -102,28 +341,56 @@ fn read(
         report.anchor = Some(head.to_owned());
     }
     let head = report.anchor.as_deref().context("缺少 Git 版本識別碼")?;
-    let (code, output) = repo.run(
-        repo.command()?
-            .args([
-                "--no-pager",
-                "--no-replace-objects",
-                "log",
-                "--no-show-signature",
-                "--no-notes",
-                "--no-color",
-                "--no-decorate",
-                "--no-patch",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--encoding=UTF-8",
-                "--format=tformat:%H%x00%cI%x00%an%x00%s",
-                "-z",
-            ])
+    let mut command = log(repo)?;
+    let format = LOG_FORMAT;
+    if let Some(path) = file {
+        // Git 的 --follow 在比對檔名之前套用 --skip，續頁必須依符合的提交計數。
+        let count = start + limit + 1;
+        command
+            .args(["--follow", "--find-renames"])
+            .arg(format!("--max-count={count}"));
+        if start == 0 {
+            command.arg(format).args([head, "--"]).arg(path);
+        } else {
+            let (status, ids) = repo.run(
+                command.args(["--format=tformat:%H", head, "--"]).arg(path),
+                count as u64 * 65,
+            )?;
+            ensure!(status.success(), "無法讀取 Git 檔案歷史");
+            let width = head.len() + 1;
+            ensure!(ids.len() % width == 0, "Git 檔案歷史未完整結束");
+            if ids.len() / width <= start {
+                return Ok(report);
+            }
+            command = log(repo)?;
+            command.args(["--no-walk=unsorted", format]);
+            for row in ids.chunks_exact(width).skip(start) {
+                let id = std::str::from_utf8(&row[..width - 1])?;
+                ensure!(
+                    row[width - 1] == 0 && valid_id(id),
+                    "Git 提交紀錄識別碼無效"
+                );
+                command.arg(id);
+            }
+            command.arg("--");
+        }
+    } else {
+        match filter {
+            HistoryFilter::FirstParent => {
+                command.arg("--first-parent");
+            }
+            HistoryFilter::Merges => {
+                command.arg("--merges");
+            }
+            HistoryFilter::All | HistoryFilter::Branches | HistoryFilter::Tags => {}
+        }
+        command
+            .arg(format)
             .arg(format!("--skip={start}"))
             .arg(format!("--max-count={}", limit + 1))
-            .args([head, "--"]),
-        4 * 1024 * 1024,
-    )?;
+            .args([head, "--"]);
+    }
+    let (code, output) = repo.run(&mut command, 4 * 1024 * 1024)?;
     ensure!(code.success(), "無法讀取 Git 提交紀錄");
     report.commits = parse(&output, limit + 1)?;
     report.more = report.commits.len() > limit;
@@ -134,43 +401,145 @@ fn read(
     Ok(report)
 }
 
-pub fn inspect_history(path: &Path, start: usize, anchor: Option<&str>) -> Result<History> {
+pub fn inspect_history(
+    path: &Path,
+    file: Option<&Path>,
+    start: usize,
+    anchor: Option<&str>,
+    filter: HistoryFilter,
+) -> Result<History> {
     read(
         &Repository::open(path, false, None, None)?,
         start,
         anchor,
+        file,
         PAGE,
+        filter,
+    )
+}
+
+pub(crate) fn filtered_history_as_desktop(
+    path: &Path,
+    request: &str,
+    until: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> Result<History> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        filter: HistoryFilter,
+        #[serde(default)]
+        start: usize,
+        anchor: Option<String>,
+    }
+    let q: Query = serde_json::from_str(request).context("Git 提交篩選查詢格式錯誤")?;
+    read(
+        &Repository::open(path, true, until, stop)?,
+        q.start,
+        q.anchor.as_deref(),
+        None,
+        AGENT_PAGE,
+        q.filter,
     )
 }
 
 pub(crate) fn history_as_desktop(
     path: &Path,
+    start: usize,
+    anchor: Option<&str>,
+    request: Option<&str>,
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<History> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        file: Option<PathBuf>,
+        file_hex: Option<String>,
+        #[serde(default)]
+        start: usize,
+        anchor: Option<String>,
+    }
+    let query = request.map(serde_json::from_str::<Query>).transpose()?;
+    let file = match &query {
+        None => None,
+        Some(q) => Some(match (&q.file, &q.file_hex) {
+            (Some(path), None) => path.clone(),
+            (None, Some(hex)) => super::diff::path_from_hex(hex)?,
+            _ => anyhow::bail!("請指定一個檔案路徑或十六進位檔名"),
+        }),
+    };
+    let (start, anchor) = query
+        .as_ref()
+        .map_or((start, anchor), |q| (q.start, q.anchor.as_deref()));
     read(
         &Repository::open(path, true, until, stop)?,
-        0,
-        None,
+        start,
+        anchor,
+        file.as_deref(),
         AGENT_PAGE,
+        HistoryFilter::All,
     )
 }
 
-pub fn write_history_view(path: &Path, mut output: impl Write) -> Result<()> {
+pub fn write_history_view(
+    file: Option<&Path>,
+    path: &Path,
+    start: usize,
+    anchor: Option<&str>,
+    filter: HistoryFilter,
+    mut output: impl Write,
+) -> Result<()> {
     let report = read(
         &Repository::open(path, false, None, None)?,
-        0,
-        None,
+        start,
+        anchor,
+        file,
         VIEW_LIMIT,
+        filter,
     )?;
-    writeln!(output, "g1\t{}", u8::from(report.more))?;
+    let continuation = match (report.more, report.next_start) {
+        (false, _) => 0,
+        (true, Some(_)) => 1,
+        (true, None) => 2,
+    };
+    if file.is_some() || filter != HistoryFilter::All {
+        writeln!(
+            output,
+            "g2\t{continuation}\t{}",
+            report.anchor.as_deref().unwrap_or_default()
+        )?;
+    } else {
+        writeln!(output, "g1\t{continuation}")?;
+    }
     let path = &report.repository.path;
     let root = report
         .repository
         .path_hex
         .unwrap_or_else(|| crate::monitor::process_location::hex_path(Path::new(path)));
-    writeln!(output, "{}\t{}", root, view_label(path))?;
-    for row in report.commits {
+    writeln!(
+        output,
+        "{}\t{}",
+        root,
+        view_label(report.file.as_ref().map_or(path, |f| &f.path))
+    )?;
+    for mut row in report.commits {
+        if let Some(name) = row.tag {
+            let label = row
+                .annotation
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .unwrap_or(&row.subject);
+            row.subject = format!("{}   {label}", view_label(&name));
+        }
+        if let Some(name) = row.branch {
+            let mark = if row.current == Some(true) { "* " } else { "" };
+            let tracking = row
+                .upstream
+                .map(|u| format!(" → {}", view_label(&u)))
+                .unwrap_or_default();
+            row.subject = format!("{mark}{}{tracking}   {}", view_label(&name), row.subject);
+        }
         writeln!(
             output,
             "{}\t{}\t{}\t{}",

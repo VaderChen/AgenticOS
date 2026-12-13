@@ -262,6 +262,12 @@ fn terminal_tool_lookup_exposes_the_registered_schema_without_opening_a_store() 
         let tool = &result["matches"][0]["tool"];
         assert_eq!(tool["name"], name);
         assert_eq!(tool["parameters"]["required"], params);
+        if name == "host_file_present" {
+            let actions = tool["parameters"]["properties"]["action"]["enum"].as_array().unwrap();
+            for handler in agenticos::file_handler::FileHandler::ALL {
+                assert!(actions.contains(&json!(handler.name())));
+            }
+        }
     }
     assert!(!home.path().join(".local/share/agenticos").exists());
     Ok(())
@@ -330,6 +336,40 @@ fn local_open_handlers_share_desktop_compatibility_and_preferences() -> Result<(
     let choices = |path: &std::path::Path| -> Result<Value> {
         Ok(serde_json::from_slice(&files(&["open-handlers".as_ref(), path.as_os_str()])?)?)
     };
+    for ext in ["CSV", "tsv", "json"] {
+        let path = home.path().join(format!("報表.{ext}"));
+        fs::write(&path, "[[\"001\"]]")?;
+        let info = choices(&path)?;
+        assert_eq!(info["compatible_apps"], json!(["preview","text-editor","document-editor","table"]));
+        assert_ne!(info["default_dispatch"], "table");
+        files(&["default-app".as_ref(), path.as_os_str(), "table".as_ref()])?;
+        assert_eq!(choices(&path)?["default_dispatch"], "table");
+        fs::write(&path, vec![b'x'; 256*1024+1])?;
+        assert_ne!(choices(&path)?["default_dispatch"], "table");
+        fs::write(&path, b"\0bad")?;
+        assert_eq!(choices(&path)?["compatible_apps"], json!([]));
+    }
+    let csv = home.path().join("測試.csv");
+    let body = b"col,y\r\n\"a\r\nb\",1";
+    fs::write(&csv, body)?;
+    let raw = files(&["--ui".as_ref(), "table-read".as_ref(), csv.as_os_str()])?;
+    assert_eq!(raw.splitn(4, |b| *b == b'\n').nth(3), Some(body.as_slice()));
+    let target = home.path().join("匯出.CSV");
+    let export = |ext: &str, content: &[u8]| -> Result<Vec<u8>> {
+        use std::{io::Write, process::Stdio};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .env("HOME", home.path())
+            .args(["--files", "--ui", "table-copy"])
+            .arg(&target).arg(ext).arg(content.len().to_string())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        child.stdin.take().unwrap().write_all(content)?;
+        Ok(child.wait_with_output()?.stdout)
+    };
+    assert!(export("json", body)?.starts_with(b"E\t"));
+    assert!(!target.exists());
+    assert!(export("csv", body)?.starts_with(b"S\t"));
+    assert!(export("csv", b"replace")?.starts_with(b"E\t"));
+    assert_eq!(fs::read(target)?, body);
     let initial = choices(&note)?;
     assert_eq!(initial["compatible_apps"], json!(["preview", "text-editor", "document-editor"]));
     assert_eq!(initial["default_dispatch"], "document-editor");
@@ -475,10 +515,24 @@ fn searches_the_same_saved_tool_result_from_cli_and_agent() -> Result<()> {
     let offsets: Vec<_> = first["matches"].as_array().unwrap().iter()
         .chain(last["matches"].as_array().unwrap()).map(|hit| hit["offset"].as_u64().unwrap() as usize).collect();
     assert_eq!(offsets, text.match_indices(query).map(|(i, _)| i).collect::<Vec<_>>());
+    let tail = parse(&["--result", reference, "--contains", query, "--offset", "end"])?;
+    let previous = tail["next_offset"].as_str().unwrap();
+    assert!(previous.starts_with("before:"));
+    let head = parse(&["--offset", previous, "--result", reference, "--contains", query])?;
+    assert!(head["next_offset"].is_null());
+    let reversed = tail["matches"].as_array().unwrap().iter()
+        .chain(head["matches"].as_array().unwrap()).map(|hit| hit["offset"].as_u64().unwrap() as usize);
+    assert!(reversed.eq(offsets.iter().copied().rev()));
     assert_eq!(parse(&["--result", reference, "--contains", "沒有這個字串"])?["matches"], json!([]));
     assert!(parse(&["--result", reference, "--page", "1"])?["output"].as_str().unwrap().contains("早期資料"));
     let invalid_offset = (text.find('早').unwrap() + 1).to_string();
     for args in [
+        vec!["--result", "history:past:private", "--contains", query, "--offset", "end"],
+        vec!["--result", "history:past:other", "--contains", query, "--offset", previous],
+        vec!["--contains", query, "--offset", "end"],
+        vec!["--result", reference, "--offset", "end"],
+        vec!["--result", reference, "--contains", query, "--offset", "before:-1"],
+        vec!["--result", reference, "--contains", query, "--offset", "end", "--offset", "0"],
         vec!["--result", "history:past:private", "--contains", query],
         vec!["--result", "history:past:other", "--contains", query],
         vec!["--result", reference, "--contains", ""],
@@ -505,6 +559,16 @@ fn searches_the_same_saved_tool_result_from_cli_and_agent() -> Result<()> {
     assert_eq!(agent.answer(&mut model, vec![])?, "完成");
     assert_eq!(model.result["matches"], last["matches"]);
     assert!(model.result["next_offset"].is_null());
+    drop(agent);
+    let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+    let mut backward = Discovery {
+        round: 0, namespace: "desktop", query: "從尾端搜尋工具結果", name: "search_tool_result",
+        args: json!({"call_id":"history:past:large","query":query,"offset":"end"}),
+        expected: "第6筆", result: Value::Null,
+    };
+    assert_eq!(agent.answer(&mut backward, vec![])?, "完成");
+    assert_eq!(backward.result["matches"], tail["matches"]);
+    assert_eq!(backward.result["next_offset"], previous);
     drop(agent);
     let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
     let mut across = Discovery {
@@ -635,6 +699,14 @@ fn discovers_and_reads_the_print_queue() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 fn discovers_print_history_and_keeps_other_accounts_private() -> Result<()> {
+    let filtered=discover_result("查列印失敗", "print_history_filter", json!({"filter":"attention"}), "\"counts\"")?;
+    let matches=filtered["jobs"].as_array().unwrap();
+    assert_eq!(filtered["filter"],"attention");
+    assert_eq!(filtered["counts"]["attention"],matches.len());
+    assert!(matches.iter().all(|j|matches!(j["outcome"].as_str(),Some("errors"|"warnings"|"aborted"))));
+    if let Ok(id)=std::env::var("AGENTICOS_TEST_OTHER_PRINT_JOB") {
+        assert!(matches.iter().all(|job|job["id"]!=id));
+    }
     for query in ["查列印紀錄", "show print history"] {
         let report = discover_result(query, "print_history", json!({}), "\"state\"")?;
         assert!(matches!(report["state"].as_str(), Some("ready" | "client_missing" | "unavailable")));
@@ -674,6 +746,67 @@ fn discover_git_worktree_status() -> Result<()> {
         json!({"path":repo.path()}),
         r#""untracked_paths":1"#,
     )?;
+    for n in 0..25 {
+        std::fs::write(repo.path().join(format!("file-{n:02}")), b"fixture")?;
+    }
+    let status = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_agenticos"))
+        .arg("--git-status").arg(repo.path()).args(args).output();
+    let first: Value = serde_json::from_slice(&status(&[])?.stdout)?;
+    assert_eq!(first["next_start"], 24);
+    assert_eq!(first["omitted"], 3);
+    let anchor = first["anchor"].as_str().unwrap();
+    let tail: Value = serde_json::from_slice(&status(&["24", anchor])?.stdout)?;
+    assert_eq!(tail["counts"], first["counts"]);
+    assert_eq!(tail["start"], 24);
+    assert_eq!(tail["next_start"], Value::Null);
+    assert_eq!(tail["omitted"], 0);
+    assert_eq!(tail["changes"].as_array().unwrap().len(), 3);
+    let agent = discover_result(
+        "續讀 Git 工作樹變更", "host_git_status_page",
+        json!({"path":repo.path(), "start":"24", "anchor":anchor}), "file-24",
+    )?;
+    assert_eq!(agent, tail);
+    for args in [&["24"][..], &["27", anchor], &["24", "bad"]] {
+        let result = status(args)?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    let filtered: Value = serde_json::from_slice(&status(&["--filter", "untracked"])?.stdout)?;
+    assert_eq!(filtered["counts"], first["counts"]);
+    assert_eq!(filtered["filter"], "untracked");
+    assert_eq!(filtered["matched_paths"], 26);
+    assert_eq!(filtered["next_start"], 24);
+    assert_eq!(filtered["omitted"], 2);
+    let token = filtered["anchor"].as_str().unwrap();
+    assert_ne!(anchor, token);
+    let rest: Value = serde_json::from_slice(&status(&["--filter","untracked","24",token])?.stdout)?;
+    assert_eq!(rest["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(rest["next_start"], Value::Null);
+    let request = json!({"filter":"untracked","start":24,"anchor":token});
+    let agent = discover_result(
+        "篩選 Git 工作樹變更", "host_git_status_filter",
+        json!({"path":repo.path(), "request":request.to_string()}), "file-24",
+    )?;
+    assert_eq!(agent, rest);
+    for args in [&["--filter","bad"][..], &["--filter","untracked","24",anchor], &["24",token]] {
+        let result = status(args)?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    std::fs::write(repo.path().join("已暫存.txt"), b"changed")?;
+    for filter in ["staged", "unstaged", "conflicts"] {
+        let page: Value = serde_json::from_slice(&status(&["--filter", filter])?.stdout)?;
+        assert_eq!(page["counts"]["changed_paths"], 27);
+        if filter == "conflicts" {
+            assert_eq!(page["changes"],json!([]));
+        } else {
+            assert_eq!(page["matched_paths"],1);
+            assert_eq!(page["changes"][0]["path"],"已暫存.txt");
+        }
+    }
+    std::fs::write(repo.path().join("已暫存.txt"), b"a")?;
+    std::fs::rename(repo.path().join("file-00"),repo.path().join("file-99"))?;
+    let stale = status(&["24", anchor])?;
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("已變更"));
     assert_eq!(std::fs::read(index)?, before);
     Ok(())
 }
@@ -711,11 +844,101 @@ fn discover_git_history_and_pin_continuations_to_the_original_head() -> Result<(
     let agent = discover_result("查 Git 提交紀錄", "host_git_history", json!({"path":repo.path()}), "測試提交 33")?;
     assert_eq!(agent["commits"], json!(commits[..16]));
     git(&["commit", "-q", "--allow-empty", "-m", "翻頁期間的提交"])?;
+    let page = discover_result(
+        "續讀 Git 提交紀錄", "host_git_history_page",
+        json!({"path":repo.path(), "start":agent["next_start"].to_string(), "anchor":agent["anchor"]}),
+        "測試提交 17",
+    )?;
+    assert_eq!(page["commits"], json!(commits[16..]));
+    assert_eq!(page["anchor"], first["anchor"]);
+    assert_eq!(page["next_start"], 32);
     let continued = read(&["32", first["anchor"].as_str().unwrap()])?;
     assert_eq!(continued["commits"][0]["subject"], "測試提交 01");
     assert_eq!(continued["commits"][1]["subject"], "測試提交 00");
     assert_eq!(continued["next_start"], Value::Null);
     assert_eq!(read(&[])?["commits"][0]["subject"], "翻頁期間的提交");
+    let file = "報表[1].txt";
+    std::fs::write(repo.path().join("old"), "固定內容")?;
+    git(&["add", "old"])?;
+    git(&["commit", "-qm", "原始內容"])?;
+    git(&["mv", "old", file])?;
+    git(&["commit", "-qm", "移動檔案"])?;
+    std::fs::write(repo.path().join("報表1.txt"), "略過")?;
+    git(&["add", "."])?;
+    git(&["commit", "-qm", "無關變更"])?;
+    let history = read(&["--file", file])?;
+    assert_eq!(history["commits"].as_array().unwrap().len(), 2);
+    assert_ne!(history["anchor"], history["commits"][0]["id"]);
+    assert_eq!(history["commits"][1]["subject"], "原始內容");
+    assert!(read(&["--file", "../old"]).is_err());
+    let filtered = discover_result(
+        "查 Git 檔案歷史", "host_git_file_history",
+        json!({"path":repo.path(), "request":json!({"file":file}).to_string()}), "原始內容",
+    )?;
+    assert_eq!(filtered, history);
+    let origins = discover_result(
+        "查 Git 行號作者", "host_git_blame",
+        json!({"path":repo.path(), "request":json!({"file":file,"first":1,"count":8}).to_string()}), "原始內容",
+    )?;
+    assert_eq!(origins["anchor"],history["anchor"]);
+    assert_eq!(origins["ranges"][0]["id"],history["commits"][1]["id"]);
+    assert_eq!(origins["ranges"][0]["original_file"]["path"],"old");
+    assert_eq!(origins["ranges"][0]["count"],1);
+    let mut request = json!({"scope":"commit","file":"old","commit":origins["ranges"][0]["id"]});
+    let diff = discover_result(
+        "查看 Git 檔案差異", "host_git_diff",
+        json!({"path":repo.path(), "request":request.to_string()}), "addition",
+    )?;
+    let index = diff["lines"].as_array().unwrap().iter()
+        .position(|row| row["kind"] == "addition").unwrap();
+    request["start"] = diff["start"].clone();
+    request["anchor"] = diff["anchor"].clone();
+    request["origin"] = json!(index);
+    let traced = discover_result(
+        "查差異行來源", "host_git_diff",
+        json!({"path":repo.path(), "request":request.to_string()}), "原始內容",
+    )?;
+    assert_eq!(traced["anchor"], diff["anchor"]);
+    assert_eq!(traced["origin"], index);
+    assert_eq!(traced["attribution"]["ranges"][0]["id"], origins["ranges"][0]["id"]);
+    let older = read(&["--file",file,"1",history["anchor"].as_str().unwrap()])?;
+    assert_eq!(older["commits"][0],history["commits"][1]);
+    git(&["branch", "topic"])?;
+    git(&["checkout", "-qb", "trunk"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "主線工作"])?;
+    git(&["checkout", "-q", "topic"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "側線工作"])?;
+    git(&["checkout", "-q", "trunk"])?;
+    git(&["merge", "--no-ff", "-qm", "整合功能", "topic"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "最新版本"])?;
+    let merges = read(&["--filter","merges"])?;
+    assert_ne!(merges["anchor"],merges["commits"][0]["id"]);
+    assert_eq!(merges["commits"].as_array().unwrap().len(),1);
+    let query = |request: Value| json!({"path":repo.path(),"request":request.to_string()});
+    let found = discover_result("篩選 Git 合併提交", "host_git_history_filter", query(json!({"filter":"merges"})), "整合功能")?;
+    assert_eq!(merges,found);
+    let branches = read(&["--filter", "branches"])?;
+    let listed = discover_result("列出 Git 本機分支", "host_git_history_filter",
+        query(json!({"filter":"branches"})), "trunk")?;
+    assert_eq!(listed, branches);
+    let current = listed["commits"].as_array().unwrap().iter().find(|r| r["current"] == true).unwrap();
+    assert_eq!(current["branch"], "trunk");
+    assert_eq!(current["subject"], "最新版本");
+    git(&["tag", "-a", "v1.0", "-m", "正式發布"])?;
+    let tags = read(&["--filter", "tags"])?;
+    let tagged = discover_result("列出 Git 版本標籤", "host_git_history_filter",
+        query(json!({"filter":"tags"})), "正式發布")?;
+    assert_eq!(tagged, tags);
+    assert_eq!(tagged["commits"][0]["id"], current["id"]);
+    assert_eq!(tagged["commits"][0]["tag"], "v1.0");
+    let line = read(&["--filter","first-parent"])?;
+    assert_eq!(line["commits"][2]["subject"],"主線工作");
+    assert!(line["commits"].as_array().unwrap().iter().all(|c|c["subject"]!="側線工作"));
+    assert!(read(&["--filter","--all"]).is_err());
+    assert!(read(&["--filter","merges","--file",file]).is_err());
+    git(&["commit", "-q", "--allow-empty", "-m", "更新主線"])?;
+    let pinned=read(&["--filter","first-parent","16",line["anchor"].as_str().unwrap()])?;
+    assert_eq!(pinned["commits"][0],line["commits"][16]);
     Ok(())
 }
 
@@ -775,6 +998,23 @@ fn discover_git_commit_changes_with_root_merge_and_rename() -> Result<()> {
     assert_eq!(page["next_start"], 32);
     assert_eq!(page["changes"].as_array().unwrap().len(), 32);
     let last = read(&id, "32")?;
+    let agent = discover_result(
+        "這筆 Git 提交改了哪些檔案", "host_git_commit_changes",
+        json!({"path":repo.path(),"commit":id,"start":"32"}), "page-32",
+    )?;
+    assert_eq!(agent, last);
+    let desktop = |start: &str| Command::new(env!("CARGO_BIN_EXE_agenticos"))
+        .arg("--git-commit-ui").arg(repo.path()).args([&id, start]).output();
+    let tail = desktop("32")?;
+    assert!(tail.status.success());
+    let wire = String::from_utf8(tail.stdout)?;
+    assert!(wire.starts_with(&format!("d3\t{id}\t33\t32\n")));
+    assert_eq!(wire.lines().count(), 2);
+    assert!(wire.ends_with("\tpage-32\t\n"));
+    for invalid in ["33", "-1", "18446744073709551615"] {
+        let result = desktop(invalid)?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
     assert_eq!(last["changes"], json!([{"path":"page-32","status":"A"}]));
     assert_eq!(last["next_start"], Value::Null);
     Ok(())
@@ -2797,6 +3037,19 @@ fn discover_filesystem_inodes() -> Result<()> {
 #[test]
 #[ignore = "需要已安裝 agenticos-monitor 的 Linux"]
 fn discover_process_states() -> Result<()> {
+    let uid = unsafe { libc::geteuid() };
+    let query=format!("uid:{uid} pid:{}",std::process::id());
+    let result = discover_result("依名稱搜尋程序", "process_search",
+        json!({"query":query,"filter":"all","cursor":"0"}), "next_cursor")?;
+    let found: Value=serde_json::from_str(result["stdout"].as_str().unwrap())?;
+    assert_eq!(found["total"],1);
+    assert_eq!(found["entries"][0]["pid"],std::process::id());
+    let result = discover_result("依使用者篩選程序", "process_by_uid",
+        json!({"uid":uid.to_string(),"filter":"all","cursor":"0"}), "next_cursor")?;
+    let scoped: Value = serde_json::from_str(result["stdout"].as_str().unwrap())?;
+    assert_eq!(scoped["uid_filter"], uid);
+    let rows = scoped["entries"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|row| row["effective_uid"] == uid));
     for (question, group) in [
         ("依狀態篩選程序", "all"),
         ("list zombie processes", "zombie"),

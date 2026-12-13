@@ -1249,7 +1249,7 @@ fn spatial_audio_lab_opens_the_trusted_interactive_view() -> Result<()> {
             })?;
             assert_eq!(command.1, "spatial-audio");
             let script = wait_frame(&mut peer, |frame| frame.0 == b'h')?;
-            assert!(script.1.contains("setPointerCapture") && script.1.len() <= 16000);
+            assert!(script.1.contains("setPointerCapture") && script.1.len() <= crate::apps::WEB_SCRIPT_LIMIT);
             let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
             assert!(html.1.contains("vertex-shader") && html.1.contains("雙耳聲場"));
             Ok(())
@@ -1285,6 +1285,38 @@ fn installed_spreadsheet_opens_xlsx_using_the_trusted_editor_bridge() -> Result<
         });
         session.handle(&Frame(crate::wire::APP_DOCUMENT,"spreadsheet-open".into()))?;
         desktop.join().expect("試算表桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn installed_table_opens_selected_file_using_the_trusted_editor_bridge() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let id = crate::table_tools::ID;
+    assert!(crate::table_tools::trusted(&store.desktop.apps[id]));
+    let mut modified = store.desktop.apps[id].clone();
+    modified.manifest.revision += 1;
+    assert!(!crate::table_tools::trusted(&modified));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        let desktop = scope.spawn(move || -> Result<()> {
+            let is_role = |frame: &Frame| frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t");
+            assert_eq!(wait_frame(&mut peer,is_role)?.1,"table");
+            let script = wait_frame(&mut peer,|frame| frame.0 == b'h')?.1;
+            let html = wait_frame(&mut peer,|frame| frame.0 == b'b')?.1;
+            assert_eq!(script, include_str!("../../apps/table-tools/table.js"));
+            assert!(script.contains("agenticos-editor-open") && script.len() <= apps::WEB_SCRIPT_LIMIT);
+            assert!(html.contains("id=\"grid\"") && html.len() <= 16_000);
+            let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
+            assert_eq!(dock.1, format!("view\tc\t{id}"));
+            Ok(())
+        });
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,"table-open".into()))?;
+        desktop.join().expect("表格工具桌面測試執行緒異常")
     })
 }
 
@@ -1461,6 +1493,32 @@ fn native_import_accepts_a_full_size_game_package_and_opens_it_after_installing(
     let reopened = Store::open(dir.path())?;
     assert!(reopened.desktop.apps["games.go"].installed);
     assert!(reopened.desktop.apps["games.go"].manifest == game);
+    Ok(())
+}
+
+#[test]
+fn language_and_input_methods_survive_reopening_the_desktop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || -> Result<(Session,UnixStream)> {
+        let (socket,peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+        Ok((Session::new(Store::open(dir.path())?,Api::new()?,Wire::new(socket)?,Box::new(Speech(Default::default()))),peer))
+    };
+    let (mut session,_peer) = open()?;
+    session.handle(&Frame(b'G', "zh-TW".into()))?;
+    for value in ["ja\tjapanese-romaji","zh-TW\tcangjie","zh-TW\tsmart-zhuyin"] {
+        session.handle(&Frame(crate::wire::INPUT_METHOD,value.into()))?;
+    }
+    for invalid in ["bad\tabc","zh-TW\tbogus","zh-TW\tabc\tbad"] {
+        assert!(session.handle(&Frame(crate::wire::INPUT_METHOD,invalid.into())).is_err());
+    }
+    drop(session);
+    let (mut session,mut peer) = open()?;
+    session.handle(&Frame(b'H',String::new()))?;
+    assert_eq!(wait_frame(&mut peer,|f| f.0==b'G')?.1,"zh-TW");
+    for expected in ["ja\tjapanese-romaji","zh-TW\tsmart-zhuyin"] {
+        assert_eq!(wait_frame(&mut peer,|f| f.0==crate::wire::INPUT_METHOD)?.1,expected);
+    }
     Ok(())
 }
 
@@ -5243,5 +5301,48 @@ fn manual_context_compaction_preserves_sources_and_applies_to_later_replies() ->
     let reset = conversation_export::snapshot(dir.path())?;
     assert!(reset.threads[0].checkpoint().is_none());
     assert!(reset.threads[0].messages.starts_with(&thread.messages));
+    Ok(())
+}
+
+#[test]
+fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
+    use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.kernel = kernel_tools("uname\t\t核心版本")?;
+    let request = |session: &mut Session, ns: &str, name: &str| {
+        let deadline = retention_clock().as_millis() + 2000;
+        let body = serde_json::json!({"namespace":ns,"name":name,"arguments":{}});
+        session.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))
+    };
+    let receive = |peer: &mut UnixStream| -> Result<serde_json::Value> {
+        let frame = wait_frame(peer, |f| f.0 == CONTROL)?;
+        Ok(serde_json::from_str(frame.1.strip_prefix("1\tm\t").unwrap())?)
+    };
+    request(&mut session,"desktop","list_apps")?;
+    let apps = receive(&mut peer)?;
+    for id in crate::agent::local_tools::APPS {
+        assert!(apps.as_array().unwrap().iter().any(|a| a["id"]==id && a["installed"]==true));
+    }
+    request(&mut session,"cli","current_identity")?;
+    assert!(receive(&mut peer)?["error"].is_string());
+    std::thread::scope(|scope| -> Result<()> {
+        let guest = scope.spawn(|| -> Result<()> {
+            let call = wait_frame(&mut peer, |f| f.0 == b'R')?;
+            assert_eq!(call.1, "1\tuname\t\t");
+            crate::wire::write_frame(&mut peer,b'r',"1\tok\tAgenticOS")?;
+            assert_eq!(receive(&mut peer)?["stdout"], "AgenticOS");
+            Ok(())
+        });
+        request(&mut session,"system","uname")?;
+        guest.join().unwrap()
+    })?;
+    assert_eq!(session.store.desktop.observations.last().unwrap().name, "uname");
+    session.handle(&Frame(CONTROL,"2\t0\tmcp\t{}".into()))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "2\tx");
     Ok(())
 }

@@ -16,6 +16,23 @@
 #include <time.h>
 #include <unistd.h>
 
+static bool audio_server_configured(void) {
+  const char *pulse = getenv("PULSE_SERVER"), *remote = getenv("PIPEWIRE_REMOTE");
+  if ((pulse && *pulse) || (remote && *remote)) return true;
+  const char *runtime = getenv("XDG_RUNTIME_DIR"), *pipewire = getenv("PIPEWIRE_RUNTIME_DIR");
+  char fallback[64], path[4096];
+  snprintf(fallback,sizeof fallback,"/run/user/%lu",(unsigned long)getuid());
+  if (!runtime || !*runtime) runtime = fallback;
+  if (!pipewire || !*pipewire) pipewire = runtime;
+  const char *dirs[] = {pipewire,runtime};
+  const char *names[] = {"pipewire-0","pulse/native"};
+  for (unsigned i=0;i<2;i++) {
+    struct stat metadata;
+    int n = snprintf(path,sizeof path,"%s/%s",dirs[i],names[i]);
+    if (n>0 && (size_t)n<sizeof path && !stat(path,&metadata) && S_ISSOCK(metadata.st_mode)) return true;
+  }
+  return false;
+}
 static bool transfer(int fd,void *buffer,size_t size,bool out) {
   unsigned char *next = buffer;
   while (size) {
@@ -34,6 +51,12 @@ static double get_number(mpv_handle *mpv,const char *property) {
   double value = 0;
   return mpv_get_property(mpv,property,MPV_FORMAT_DOUBLE,&value) >= 0 && isfinite(value) ? value : 0;
 }
+static unsigned speed_percent(mpv_handle *mpv) {
+  double speed=get_number(mpv,"speed");
+  if (speed<0.5 || speed>2.0) return 0;
+  unsigned percent=(unsigned)(speed*100+0.5);
+  return media_speed_valid(percent) ? percent : 0;
+}
 static bool get_flag(mpv_handle *mpv,const char *property) {
   int value = 0;
   return mpv_get_property(mpv,property,MPV_FORMAT_FLAG,&value) >= 0 && value;
@@ -46,10 +69,82 @@ static uint64_t clock_ms(void) {
   clock_gettime(CLOCK_MONOTONIC,&time);
   return (uint64_t)time.tv_sec*1000+(unsigned)time.tv_nsec/1000000;
 }
-static int64_t audio_track(mpv_handle *mpv) {
+static int64_t track_id(mpv_handle *mpv,const char *property) {
   int64_t id = 0;
-  if (mpv_get_property(mpv,"aid",MPV_FORMAT_INT64,&id) < 0) return 0;
+  if (mpv_get_property(mpv,property,MPV_FORMAT_INT64,&id) < 0) return 0;
   return id;
+}
+
+static const mpv_node *field(const mpv_node *map,const char *key,mpv_format format) {
+  if (map->format!=MPV_FORMAT_NODE_MAP) return NULL;
+  const mpv_node_list *list=map->u.list;
+  for (int i=0;i<list->num;++i)
+    if (list->values[i].format==format && !strcmp(list->keys[i],key)) return &list->values[i];
+  return NULL;
+}
+static bool send_tracks(unsigned type,struct MediaTracks *prior,struct MediaTracks *current) {
+  if (!memcmp(prior,current,sizeof *current)) return true;
+  *prior=*current;
+  return send_packet((struct MediaPacket){type,sizeof *current,0,0}) &&
+         transfer(STDOUT_FILENO,current,sizeof *current,true);
+}
+static bool report_tracks(mpv_handle *mpv,struct MediaTracks *prior,struct MediaTracks *subtitles) {
+  mpv_node node={0};
+  if (mpv_get_property(mpv,"track-list",MPV_FORMAT_NODE,&node)<0) return true;
+  struct MediaTracks audio={0},subs={0};
+  const int64_t aid=track_id(mpv,"aid"),sid=subtitles ? track_id(mpv,"sid") : 0;
+  if (node.format==MPV_FORMAT_NODE_ARRAY) {
+    for (int i=0;i<node.u.list->num;++i) {
+      const mpv_node *entry=&node.u.list->values[i];
+      const mpv_node *type=field(entry,"type",MPV_FORMAT_STRING);
+      const mpv_node *id=field(entry,"id",MPV_FORMAT_INT64);
+      if (!type || !id || id->u.int64<=0 || id->u.int64>UINT32_MAX) continue;
+      bool sub=subtitles && !strcmp(type->u.string,"sub");
+      if (!sub && strcmp(type->u.string,"audio")) continue;
+      struct MediaTracks *list=sub ? &subs : &audio;
+      if (list->count>=MEDIA_TRACK_LIMIT) continue;
+      struct MediaTrack *track=&list->items[list->count++];
+      track->id=(uint32_t)id->u.int64;
+      if ((sub ? sid : aid)==id->u.int64) list->selected=list->count;
+      const mpv_node *channels=field(entry,"demux-channel-count",MPV_FORMAT_INT64);
+      if (channels && channels->u.int64>0 && channels->u.int64<=32) track->channels=(unsigned)channels->u.int64;
+      const mpv_node *lang=field(entry,"lang",MPV_FORMAT_STRING);
+      if (lang) {
+        const char *code=lang->u.string;
+        size_t n=0;
+        while (n<sizeof track->language-1 && media_language_char(code[n])) ++n;
+        if (!code[n]) memcpy(track->language,code,n);
+      }
+    }
+  }
+  mpv_free_node_contents(&node);
+  return send_tracks(MEDIA_TRACKS,prior,&audio) &&
+         (!subtitles || send_tracks(MEDIA_SUBTITLES,subtitles,&subs));
+}
+
+static unsigned track_value(mpv_handle *mpv,const char *name,unsigned limit) {
+  int64_t value = 0;
+  return mpv_get_property(mpv,name,MPV_FORMAT_INT64,&value) >= 0 && value>0 && value<=limit ?
+         (unsigned)value : 0;
+}
+static struct MediaPacket source_audio(mpv_handle *mpv) {
+  return (struct MediaPacket){MEDIA_AUDIO_INFO,
+    track_value(mpv,"current-tracks/audio/demux-channel-count",32),
+    track_value(mpv,"current-tracks/audio/demux-samplerate",768000),0};
+}
+static bool report_audio(mpv_handle *mpv,bool spatial,const struct MediaPacket *source,
+                         struct MediaPacket *prior) {
+  struct MediaPacket info = {MEDIA_AUDIO_INFO,0,0,0};
+  if (source || track_id(mpv,"aid")>0) {
+    info = source ? *source : source_audio(mpv);
+    char *ao = mpv_get_property_string(mpv,"current-ao");
+    if (ao && !strcmp(ao,"alsa"))
+      info.third = spatial ? MEDIA_ROUTE_SPATIAL_DEVICE : MEDIA_ROUTE_DIRECT;
+    mpv_free(ao);
+  }
+  if (info.first==prior->first && info.second==prior->second && info.third==prior->third) return true;
+  *prior = info;
+  return send_packet(info);
 }
 
 enum {
@@ -58,7 +153,7 @@ enum {
 };
 
 static bool set_analysis(mpv_handle *mpv,bool detail) {
-  const int64_t id = audio_track(mpv);
+  const int64_t id = track_id(mpv,"aid");
   if (id <= 0) return false;
   char graph[640];
   /* 只在分析支線重採樣。每欄取四個頻率，涵蓋高頻對數分組中較寬的間隔。 */
@@ -147,7 +242,7 @@ static bool send_analysis(const unsigned char *pixels,struct SpectrumHistory *hi
          transfer(STDOUT_FILENO,&signal,sizeof signal,true);
 }
 static void set_legacy_visual(mpv_handle *mpv,unsigned selection) {
-  int64_t id = audio_track(mpv);
+  int64_t id = track_id(mpv,"aid");
   const unsigned mode = selection & ~MEDIA_COLORS;
   if (id <= 0 || mode > MEDIA_BOTH) return;
   char graph[768];
@@ -220,6 +315,7 @@ int main(int argc,char **argv) {
   mpv_set_option_string(mpv,"demuxer-max-bytes",wallpaper ? "4MiB" : "16MiB");
   mpv_set_option_string(mpv,"demuxer-max-back-bytes",wallpaper ? "0" : "8MiB");
   const char *output = getenv("AGENTICOS_MEDIA_AUDIO");
+  const bool spatial = !wallpaper && !(output && !strcmp(output,"null")) && audio_spatial_profile();
   struct AudioOutput preferred;
   if (wallpaper) {
     mpv_set_option_string(mpv,"aid","no");
@@ -228,7 +324,7 @@ int main(int argc,char **argv) {
     mpv_set_option_string(mpv,"panscan",!strcmp(argv[5],"fill") ? "1" : "0");
     mpv_set_option_string(mpv,"demuxer-lavf-o","protocol_whitelist=file");
   } else if (output && !strcmp(output,"null")) mpv_set_option_string(mpv,"ao","null");
-  else if (audio_spatial_profile()) {
+  else if (spatial) {
     mpv_set_option_string(mpv,"audio-device","alsa/default");
     /* 以虛擬裝置的配置輸出，保留僅使用側喇叭的 5.1 音軌。 */
     mpv_set_option_string(mpv,"audio-channels","7.1");
@@ -244,7 +340,12 @@ int main(int argc,char **argv) {
            !access("/opt/agenticos/voice/alsa.conf",R_OK)) {
     setenv("ALSA_CONFIG_PATH","/opt/agenticos/voice/alsa.conf",1);
     mpv_set_option_string(mpv,"audio-device","alsa/speaker");
+  } else if (!audio_server_configured()) {
+    /* 無桌面音訊服務時直接使用 ALSA，避免開檔時等待不存在的服務。 */
+    mpv_set_option_string(mpv,"audio-device","alsa/default");
   }
+  /* 等音軌與視覺化濾波器就緒才送出第一批取樣，避免重設輸出時跳過開頭。 */
+  if (!wallpaper && mpv_set_option_string(mpv,"pause","yes") < 0) goto done;
   if (mpv_initialize(mpv) < 0) goto done;
   if (wallpaper || getenv("AGENTICOS_MEDIA_PROFILE"))
     mpv_observe_property(mpv,2,"hwdec-current",MPV_FORMAT_STRING);
@@ -254,6 +355,12 @@ int main(int argc,char **argv) {
   if (mpv_command_async(mpv,1,load) < 0) goto done;
   memset(source,0,sizeof source);
   uint64_t report_at = 0, frame_at = 0, release_at = 0;
+  struct MediaTracks tracks={0},subtitles={0};
+  bool watch_subtitles=false;
+  bool watch_tracks=false,tracks_changed=false;
+  bool wants_info = false, info_changed = false;
+  struct MediaPacket prior_info = {0}, music_source = {0};
+  bool start_paused = false, started = false, pause_pending = false;
   bool ready = false, audio = false, ended = false, pending_frame = false;
   bool visible = true, analysis_requested = false, analysis = false, detail = false;
   unsigned visual = MEDIA_BOTH|MEDIA_COLORS;
@@ -269,8 +376,19 @@ int main(int argc,char **argv) {
     if (io.revents & POLLIN) {
       struct MediaPacket packet;
       if (!transfer(STDIN_FILENO,&packet,sizeof packet,false)) break;
-      if (packet.type == MEDIA_TOGGLE) {
-        if (ended || get_flag(mpv,"eof-reached")) {
+      if (packet.type == MEDIA_SET_PAUSED && packet.first <= 1 && !wallpaper) {
+        if (!started) {
+          start_paused = packet.first != 0;
+          pause_pending = ready;
+        } else if (!ended && !get_flag(mpv,"eof-reached")) {
+          int pause = (int)packet.first;
+          mpv_set_property_async(mpv,0,"pause",MPV_FORMAT_FLAG,&pause);
+        }
+      } else if (packet.type == MEDIA_TOGGLE) {
+        if (!started && !wallpaper) {
+          start_paused = !start_paused;
+          pause_pending = ready;
+        } else if (ended || get_flag(mpv,"eof-reached")) {
           const char *seek[] = {"seek","0","absolute",NULL};
           mpv_command_async(mpv,0,seek);
           int pause = 0;
@@ -280,12 +398,30 @@ int main(int argc,char **argv) {
           const char *pause[] = {"cycle","pause",NULL};
           mpv_command_async(mpv,0,pause);
         }
-      } else if (packet.type == MEDIA_SEEK && ready && get_flag(mpv,"seekable")) {
+      } else if ((packet.type == MEDIA_SEEK ||
+                  (packet.type == MEDIA_SKIP && packet.first && packet.second <= 1)) &&
+                 ready && get_flag(mpv,"seekable")) {
         char position[32];
-        snprintf(position,sizeof position,"%u.%03u",packet.first/1000,packet.first%1000);
-        const char *seek[] = {"seek",position,"absolute",NULL};
+        bool relative = packet.type == MEDIA_SKIP;
+        snprintf(position,sizeof position,"%s%u.%03u",relative && packet.second ? "-" : "",
+                 packet.first/1000,packet.first%1000);
+        const char *seek[] = {"seek",position,relative ? "relative+exact" : "absolute",NULL};
         mpv_command_async(mpv,0,seek);
         ended = false;
+      } else if (packet.type==MEDIA_SPEED && ready && !wallpaper) {
+        // 連續按鍵以引擎目前值計算，避免桌面還沒收到上一筆回報。
+        unsigned value=packet.first;
+        if (value<=MEDIA_SPEED_UP) {
+          unsigned current=speed_percent(mpv);
+          if (!current) continue;
+          if (value==MEDIA_SPEED_DOWN) value=current>50 ? current-25 : 50;
+          else if (value==MEDIA_SPEED_UP) value=current<200 ? current+25 : 200;
+          else value=current==200 ? 50 : current+25;
+        }
+        if (media_speed_valid(value)) {
+          double speed=value/100.0;
+          mpv_set_property(mpv,"speed",MPV_FORMAT_DOUBLE,&speed);
+        }
       } else if (packet.type == MEDIA_VOLUME && packet.first <= 100) {
         double volume = packet.first;
         mpv_set_property_async(mpv,0,"volume",MPV_FORMAT_DOUBLE,&volume);
@@ -293,10 +429,34 @@ int main(int argc,char **argv) {
         visual = packet.first;
         if (audio && !analysis) set_legacy_visual(mpv,visual);
       } else if (packet.type == MEDIA_ANALYSIS && packet.first == sizeof(struct MediaSignal)) {
+        if (!wallpaper && packet.third == MEDIA_AUDIO_INFO && !wants_info) {
+          wants_info = info_changed = true;
+          mpv_observe_property(mpv,3,"current-tracks/audio",MPV_FORMAT_NONE);
+          mpv_observe_property(mpv,3,"current-ao",MPV_FORMAT_NONE);
+        }
         if (!analysis_requested) {
           detail = packet.second == sizeof(struct MediaDetailSignal);
           if (audio) analysis = configure_analysis(mpv,&detail);
           analysis_requested = true;
+        }
+      } else if (packet.type==MEDIA_WATCH_TRACKS && !wallpaper && !watch_tracks &&
+                 packet.first==sizeof tracks) {
+        watch_tracks=tracks_changed=true;
+        /* 舊桌面只要求音軌，避免傳送無法識別的字幕封包。 */
+        watch_subtitles=packet.second==MEDIA_SUBTITLES;
+        if (watch_subtitles) mpv_observe_property(mpv,4,"sid",MPV_FORMAT_NONE);
+        mpv_observe_property(mpv,4,"track-list",MPV_FORMAT_NONE);
+        mpv_observe_property(mpv,4,"aid",MPV_FORMAT_NONE);
+      } else if ((packet.type==MEDIA_SELECT_TRACK || packet.type==MEDIA_SELECT_SUBTITLE) &&
+                 ready && !audio && watch_tracks) {
+        bool sub=packet.type==MEDIA_SELECT_SUBTITLE;
+        const struct MediaTracks *list=sub ? &subtitles : &tracks;
+        if (sub && watch_subtitles && !packet.first && !packet.second) {
+          char *off="no";
+          mpv_set_property_async(mpv,0,"sid",MPV_FORMAT_STRING,&off);
+        } else if (packet.first && packet.first<=list->count) {
+          int64_t id=list->items[packet.first-1].id;
+          if (id==packet.second) mpv_set_property_async(mpv,0,sub ? "sid" : "aid",MPV_FORMAT_INT64,&id);
         }
       } else if (packet.type == MEDIA_VISIBLE) {
         const bool show = packet.first != 0;
@@ -312,22 +472,43 @@ int main(int argc,char **argv) {
       mpv_event *event = mpv_wait_event(mpv,0);
       if (event->event_id == MPV_EVENT_NONE) break;
       if (event->event_id == MPV_EVENT_FILE_LOADED) {
-        ready = true;
+        started = false;
+        ready = tracks_changed = info_changed = true;
         int64_t video = 0;
         mpv_get_property(mpv,"vid",MPV_FORMAT_INT64,&video);
         if (wallpaper && video <= 0) goto done;
-        audio = video <= 0 && audio_track(mpv) > 0;
+        audio = video <= 0 && track_id(mpv,"aid") > 0;
         spectrum.at = 0;
         if (audio) {
+          /* lavfi-complex 接管音軌後 aid 可能清空，須在掛上視覺化之前讀取來源。 */
+          music_source = source_audio(mpv);
+          /* 純音訊的第一張視覺化畫格較晚產生，不能為了對齊它裁掉開頭的音訊。 */
+          mpv_set_property_string(mpv,"initial-audio-sync","no");
           analysis = analysis_requested && configure_analysis(mpv,&detail);
           if (!analysis) set_legacy_visual(mpv,visual);
         }
+        if (!wallpaper && !start_paused && mpv_set_property_string(mpv,"pause","no") < 0) goto done;
         report_at = 0;
       } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == 2) {
         const mpv_event_property *property = event->data;
         if (property->format == MPV_FORMAT_STRING && property->data)
           fprintf(stderr,"%s_hwdec=%s\n",wallpaper ? "wallpaper" : "media",*(char *const *)property->data);
+      } else if (event->event_id==MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata==4) {
+        tracks_changed=info_changed=true;
+      } else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG ||
+                 (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == 3)) {
+        info_changed = true;
       } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+        /* 掛上視覺化會重新初始化播放。第一個播放時段就緒後才接受桌面控制。 */
+        if (ready && !started) {
+          started = true;
+          if (pause_pending) {
+            int pause = start_paused;
+            mpv_set_property_async(mpv,0,"pause",MPV_FORMAT_FLAG,&pause);
+            pause_pending = false;
+          }
+          report_at = 0;
+        }
         spectrum.at = 0;
       } else if (event->event_id == MPV_EVENT_END_FILE) {
         const mpv_event_end_file *end = event->data;
@@ -336,6 +517,14 @@ int main(int argc,char **argv) {
         report_at = 0;
       } else if ((event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == 1 && event->error < 0) ||
                  event->event_id == MPV_EVENT_SHUTDOWN) goto done;
+    }
+    if (watch_tracks && ready && !audio && tracks_changed) {
+      if (!report_tracks(mpv,&tracks,watch_subtitles ? &subtitles : NULL)) break;
+      tracks_changed=false;
+    }
+    if (wants_info && ready && info_changed) {
+      if (!report_audio(mpv,spatial,audio ? &music_source : NULL,&prior_info)) break;
+      info_changed = false;
     }
     uint64_t now = clock_ms();
     if (release_at && now >= release_at) {
@@ -381,7 +570,8 @@ int main(int argc,char **argv) {
     }
     if (!wallpaper && now >= report_at) {
       report_at = now+250;
-      unsigned status = MEDIA_REFRESH_ON_SHOW | (ready ? MEDIA_READY : 0) | (audio ? MEDIA_AUDIO_ONLY : 0) |
+      unsigned status = (speed_percent(mpv)<<MEDIA_SPEED_SHIFT) | MEDIA_REFRESH_ON_SHOW | MEDIA_CAN_SET_PAUSED | MEDIA_CAN_SKIP |
+                        (started || ended ? MEDIA_READY : 0) | (audio ? MEDIA_AUDIO_ONLY : 0) |
                         (get_flag(mpv,"pause") ? MEDIA_PAUSED : 0) |
                         (get_flag(mpv,"paused-for-cache") ? MEDIA_BUFFERING : 0) |
                         (get_flag(mpv,"seekable") ? MEDIA_SEEKABLE : 0) |

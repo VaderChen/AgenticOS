@@ -21,6 +21,12 @@ pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
         .into_iter()
         .map(|manifest| (manifest, None))
         .collect();
+    for id in crate::agent::local_tools::APPS {
+        manifests.push((crate::agent::local_tools::manifest(id)?, None));
+    }
+    manifests.push((crate::table_tools::manifest()?, None));
+    manifests.push((crate::codec::manifest()?, None));
+    manifests.push((crate::json_tools::manifest()?, None));
     manifests.push((crate::document_editor::manifest()?, None));
     for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR,
                crate::workbench_apps::WEATHER, crate::workbench_apps::SPATIAL_AUDIO,
@@ -329,19 +335,9 @@ impl Desktop {
             if old.manifest == m {
                 return Ok(id);
             }
-            ensure!(
-                old.native.is_none() && m.revision > old.manifest.revision,
-                "package_id_in_use"
-            );
-            // 欄位值依 ID 保存。含資料的欄位須沿用原型別，直到有明確的資料移轉。
-            ensure!(
-                old.manifest
-                    .fields
-                    .iter()
-                    .filter(|f| old.values.contains_key(&f.id))
-                    .all(|f| m.fields.iter().any(|n| n.id == f.id && n.kind == f.kind)),
-                "incompatible_app_fields"
-            );
+            if let Some(reason) = old.upgrade_conflict(&m) {
+                anyhow::bail!(reason);
+            }
             old.manifest = m;
             old.rendered_view = None;
         } else {
@@ -411,6 +407,21 @@ impl Desktop {
     }
 }
 impl Package {
+    pub(crate) fn upgrade_conflict(&self, next: &Manifest) -> Option<&'static str> {
+        if self.native.is_some() || next.revision <= self.manifest.revision {
+            return Some("package_id_in_use");
+        }
+        // 欄位值依 ID 保存。含資料的欄位須沿用原型別，直到有明確的資料移轉。
+        for field in &self.manifest.fields {
+            if self.values.contains_key(&field.id)
+                && !next.fields.iter().any(|n| n.id == field.id && n.kind == field.kind)
+            {
+                return Some("incompatible_app_fields");
+            }
+        }
+        None
+    }
+
     pub fn display(&self, f: &Field) -> String {
         let default = FieldValue::default();
         let v = self.values.get(&f.id).unwrap_or(&default);

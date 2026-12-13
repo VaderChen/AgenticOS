@@ -373,11 +373,11 @@ static unsigned merge_expansion(struct Region a, struct Region b, struct Region 
 }
 
 /* 把已涵蓋的交集移除，交集周圍的四條邊互不重疊。只檢查先前保留的區域。 */
-static bool append_uncovered(struct DamageRegions *out, struct Region area,
-                             unsigned first, unsigned retained) {
+static bool append_uncovered(const struct Region *areas, struct Region area,
+                             unsigned first, unsigned retained, struct DamageRegions *out) {
   if (!area.w || !area.h) return true;
   for (unsigned i = first; i < retained; ++i) {
-    struct Region shared = intersection(area, out->areas[i]);
+    struct Region shared = intersection(area, areas[i]);
     if (!shared.w) continue;
     unsigned r = shared.x + shared.w, b = shared.y + shared.h;
     const struct Region strips[] = {
@@ -387,18 +387,31 @@ static bool append_uncovered(struct DamageRegions *out, struct Region area,
       {r, shared.y, area.x+area.w-r, shared.h},
     };
     for (unsigned j = 0; j < sizeof strips/sizeof *strips; ++j)
-      if (!append_uncovered(out, strips[j], i+1, retained)) return false;
+      if (!append_uncovered(areas, strips[j], i+1, retained, out)) return false;
     return true;
   }
-  if (out->count == GFX_DAMAGE_MAX_REGIONS) return false;
+  /* 只判斷覆蓋時，找到第一塊缺口即可結束。 */
+  if (!out || out->count == GFX_DAMAGE_MAX_REGIONS) return false;
   out->areas[out->count++] = area;
+  return true;
+}
+
+bool graphics_regions_cover(const struct DamageRegions *updates, const struct DamageRegions *patches) {
+  for (unsigned i = 0; i < patches->count; ++i) {
+    struct Region old = patches->areas[i];
+    if (updates->count == 1) {
+      struct Region area = updates->areas[0];
+      if (area.x > old.x || area.y > old.y || area.x+area.w < old.x+old.w || area.y+area.h < old.y+old.h)
+        return false;
+    } else if (!append_uncovered(updates->areas, old, 0, updates->count, NULL)) return false;
+  }
   return true;
 }
 
 static bool fit_disjoint(const struct Region *areas, unsigned count, struct DamageRegions *out) {
   struct DamageRegions split = {0};
   for (unsigned i = 0; i < count; ++i)
-    if (!append_uncovered(&split, areas[i], 0, split.count)) return false;
+    if (!append_uncovered(split.areas, areas[i], 0, split.count, &split)) return false;
   *out = split;
   return true;
 }
@@ -564,11 +577,27 @@ static struct Span source_columns(const struct DamageRegions *source, unsigned y
 
 static void store_layer(struct DamageHistory *d, const struct FrameSpec *f, const uint32_t *layer,
                         uint64_t revision, struct Span delta) {
-  if (d->count != f->layer_pixels || (f->layer_pixels && !d->layer)) {
+  const unsigned count = f->layer_pixels;
+  /* 拖曳視窗時容許小幅增減。只在擴大時預留空間，關閉圖層立刻回收。 */
+  enum { MAX_SLACK = 1024 * 1024 / sizeof(uint32_t) };
+  const unsigned slack = count / 8 < MAX_SLACK ? count / 8 : MAX_SLACK;
+  if ((!count && d->layer) || (count && !d->layer) || count > d->layer_capacity ||
+      d->layer_capacity - count > 2 * slack) {
+    unsigned capacity = count;
+    if (d->layer && count > d->layer_capacity && count < GFX_MAX_PIXELS)
+      capacity += slack < GFX_MAX_PIXELS - count ? slack : GFX_MAX_PIXELS - count;
     free(d->layer);
-    d->layer = f->layer_pixels ? malloc(f->layer_pixels * sizeof(*layer)) : NULL;
-    if (d->layer) memcpy(d->layer, layer, f->layer_pixels * sizeof(*layer));
-  } else if (delta.start < delta.end) {
+    d->layer = capacity ? malloc(capacity * sizeof(*layer)) : NULL;
+    if (!d->layer && capacity > count) {
+      capacity = count;
+      d->layer = malloc(count * sizeof(*layer));
+    }
+    d->layer_capacity = d->layer ? capacity : 0;
+    delta = (struct Span){0, count};
+  }
+  /* 縮小時差異涵蓋已移除的尾端，不能從新圖層讀取該段。 */
+  if (delta.end > count) delta.end = count;
+  if (d->layer && delta.start < delta.end) {
     memcpy(d->layer + delta.start, layer + delta.start, (delta.end - delta.start) * sizeof(*layer));
   }
   d->count = f->layer_pixels;

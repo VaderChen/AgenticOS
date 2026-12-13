@@ -374,6 +374,8 @@ pub(super) struct BlockActivity {
     pub(super) write_iops: f64,
     pub(super) read_bytes_per_sec: f64,
     pub(super) write_bytes_per_sec: f64,
+    pub(super) avg_read_bytes: Option<f64>,
+    pub(super) avg_write_bytes: Option<f64>,
     pub(super) read_await_ms: Option<f64>,
     pub(super) write_await_ms: Option<f64>,
     pub(super) avg_queue_depth: Option<f64>,
@@ -428,11 +430,15 @@ impl BlockCounters {
         let delta = |a: u64, b: u64| b.checked_sub(a).context("裝置 I/O 計數已重設，請重新取樣");
         let reads = delta(self.reads, after.reads)?;
         let writes = delta(self.writes, after.writes)?;
+        let read_bytes = delta(self.sectors.0, after.sectors.0)? as f64 * 512.;
+        let write_bytes = delta(self.sectors.1, after.sectors.1)? as f64 * 512.;
         let mut activity = BlockActivity {
             read_iops: reads as f64 / seconds,
             write_iops: writes as f64 / seconds,
-            read_bytes_per_sec: delta(self.sectors.0, after.sectors.0)? as f64 * 512. / seconds,
-            write_bytes_per_sec: delta(self.sectors.1, after.sectors.1)? as f64 * 512. / seconds,
+            read_bytes_per_sec: read_bytes / seconds,
+            write_bytes_per_sec: write_bytes / seconds,
+            avg_read_bytes: (reads > 0).then(|| read_bytes / reads as f64),
+            avg_write_bytes: (writes > 0).then(|| write_bytes / writes as f64),
             read_await_ms: None,
             write_await_ms: None,
             avg_queue_depth: None,
@@ -812,7 +818,7 @@ fn disk_activity_values(
     before: Option<BlockCounters>,
     after: BlockCounters,
     elapsed: Duration,
-) -> [String; 6] {
+) -> [String; 8] {
     let activity = before.and_then(|first| first.activity(after, elapsed).ok());
     let decimal = |value: Option<f64>, unit: &str| {
         value.map_or_else(|| "—".into(), |v| format!("{v:.2}{unit}"))
@@ -827,6 +833,8 @@ fn disk_activity_values(
             .timing
             .map_or_else(|| "—".into(), |t| t.in_flight.to_string()),
         decimal(measured.map(|a| a.read_iops + a.write_iops), ""),
+        decimal(measured.and_then(|a| a.avg_read_bytes).map(|n| n / 1024.), " KiB"),
+        decimal(measured.and_then(|a| a.avg_write_bytes).map(|n| n / 1024.), " KiB"),
     ]
 }
 
@@ -923,7 +931,7 @@ fn disks(
             &label,
             &summary,
             opens_in_files,
-            activity.as_ref().map_or(&[], |values| values.as_slice()),
+            activity.as_ref().map_or(&[], |values| &values[..6]),
         )?;
         field(out, "mount", &label)?;
         field(out, "device", &String::from_utf8_lossy(&unescape(entry.source)))?;
@@ -941,8 +949,14 @@ fn disks(
             after.and_then(BlockCounters::bytes).as_ref(),
             elapsed.as_secs_f64(),
         );
-        field(out, "read", &read)?;
-        field(out, "write", &write)?;
+        // 沿用讀寫速率列的額外欄位，舊版桌面仍可讀取原本的速率。
+        for (index, key, rate) in [(6, "read", &read), (7, "write", &write)] {
+            if let Some(values) = &activity {
+                writeln!(out, "M\t{key}\t\t{}\t\trequest_size\t{}", clean(rate), values[index])?;
+            } else {
+                field(out, key, rate)?;
+            }
+        }
     }
     if let Some(counters) = counters {
         counters.previous = next;
@@ -1699,31 +1713,31 @@ mod tests {
         let values = disk_activity_values(Some(before), after, elapsed);
         assert_eq!(
             values,
-            ["75.00%", "5.00 ms", "12.00 ms", "2.50", "1", "3.00"]
+            ["75.00%", "5.00 ms", "12.00 ms", "2.50", "1", "3.00", "2.50 KiB", "10.00 KiB"]
         );
         let mut packet = Vec::new();
-        group(&mut packet, "44", "/mnt", "8 GiB / 16 GiB", true, &values)?;
+        group(&mut packet, "44", "/mnt", "8 GiB / 16 GiB", true, &values[..6])?;
         assert_eq!(
             String::from_utf8(packet)?,
             "M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00\n"
         );
         assert_eq!(
             disk_activity_values(None, after, elapsed),
-            ["—", "—", "—", "—", "1", "—"]
+            ["—", "—", "—", "—", "1", "—", "—", "—"]
         );
         assert_eq!(
             disk_activity_values(Some(after), after, elapsed),
-            ["0.00%", "—", "—", "0.00", "1", "0.00"]
+            ["0.00%", "—", "—", "0.00", "1", "0.00", "—", "—"]
         );
         assert_eq!(
             disk_activity_values(Some(after), before, elapsed),
-            ["—", "—", "—", "—", "5", "—"]
+            ["—", "—", "—", "—", "5", "—", "—", "—"]
         );
         let before = parse("1 3 1 5")?;
         let after = parse("3 7 3 9")?;
         assert_eq!(
             disk_activity_values(Some(before), after, elapsed),
-            ["—", "—", "—", "—", "—", "2.00"]
+            ["—", "—", "—", "—", "—", "2.00", "1.00 KiB", "1.00 KiB"]
         );
         Ok(())
     }

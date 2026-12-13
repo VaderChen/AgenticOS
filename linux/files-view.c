@@ -11,6 +11,7 @@
 #include "font.h"
 #include "file-picker.h"
 #include "file-wire.h"
+#include "svn-view.h"
 #include "git-view.h"
 #include "hotplug.h"
 #include "host-display.h"
@@ -38,6 +39,7 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -200,7 +202,7 @@ static const struct {
 };
 static const char search_criteria_examples[] = "kind:file · kind:folder · kind:link · ext:pdf";
 static const char search_metadata_examples[] = "size:1MiB..10MiB · modified:2026-12-01..";
-static const char *const text_search_keys[] = {"content","content-case","content-regex","content-regex-case"};
+static const char *const text_search_keys[] = {"content","content-case","content-regex","content-regex-case","content-word","content-word-case"};
 
 static int text_options_from_key(const char *key) {
   for (unsigned i = 0; key && i < sizeof text_search_keys/sizeof *text_search_keys; ++i)
@@ -250,7 +252,7 @@ struct RenameDraft {
   bool ready, accept_focused, number_before;
 };
 enum FileHandler { HANDLER_PREVIEW, HANDLER_TEXT, HANDLER_DOCUMENT, HANDLER_MEDIA, HANDLER_PAINT,
-                   HANDLER_SPREADSHEET, HANDLER_OFFICE, HANDLER_SYSTEM, FILE_HANDLERS };
+                   HANDLER_SPREADSHEET, HANDLER_OFFICE, HANDLER_TABLE, HANDLER_SYSTEM, FILE_HANDLERS };
 static const struct { char code; const char *id; unsigned title; enum Icon icon; } file_handlers[FILE_HANDLERS] = {
   [HANDLER_PREVIEW] = {'p',"preview",T_files_open_with_preview,IC_VISIBILITY},
   [HANDLER_TEXT] = {'t',"text-editor",T_text_title,IC_NEW},
@@ -259,6 +261,7 @@ static const struct { char code; const char *id; unsigned title; enum Icon icon;
   [HANDLER_PAINT] = {'a',"paint",T_paint_title,IC_IMAGE},
   [HANDLER_SPREADSHEET] = {'L',"spreadsheet",T_files_open_with_spreadsheet,IC_GRID_VIEW},
   [HANDLER_OFFICE] = {'E',"office",T_files_open_with_office,IC_FILE},
+  [HANDLER_TABLE] = {'1',"table",T_files_open_with_table,IC_GRID_VIEW},
   [HANDLER_SYSTEM] = {'s',"system",T_files_default_app_system,IC_SETTINGS},
 };
 struct FileChooser {
@@ -1251,6 +1254,47 @@ bool files_reorder_tab(int from,int to) {
   return true;
 }
 
+#ifndef FILES_VIEW_PATH
+#define FILES_VIEW_PATH "/etc/agenticos/files-view.conf"
+#endif
+static const char *const presentation_names[] = {
+  [FILE_LIST_VIEW]="list", [FILE_LARGE_ICONS]="icons", [FILE_SMALL_ICONS]="small-icons"
+};
+
+static ssize_t read_preference(const char *path,char *buf,size_t capacity) {
+  int fd = open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+  if (fd < 0) return -1;
+  struct stat info;
+  ssize_t n = !fstat(fd,&info) && S_ISREG(info.st_mode) ? read(fd,buf,capacity) : -1;
+  close(fd);
+  return n;
+}
+
+static enum FilePresentation preferred_presentation(void) {
+  char buf[32];
+  ssize_t n=read_preference(FILES_VIEW_PATH,buf,sizeof buf);
+  for (int i=0; i<=FILE_SMALL_ICONS; ++i) {
+    size_t len = strlen(presentation_names[i]);
+    if (n==(ssize_t)len && !memcmp(buf,presentation_names[i],len)) return (enum FilePresentation)i;
+  }
+  return FILE_LARGE_ICONS;
+}
+
+static bool save_preference(const char *destination,const char *name) {
+  char path[PATH_MAX];
+  int n=snprintf(path,sizeof path,"%s.XXXXXX",destination);
+  if (n<0 || (size_t)n>=sizeof path) return false;
+  int fd = mkstemp(path);
+  if (fd<0) return false;
+  size_t size = strlen(name);
+  bool ok = write(fd,name,size)==(ssize_t)size && !fsync(fd);
+  if (close(fd) || !ok || rename(path,destination)) {
+    unlink(path);
+    return false;
+  }
+  return true;
+}
+
 static bool append_tab(void) {
   if (tab_count == FILE_TABS) { notify(T_files_tab_limit); return false; }
   struct Files *tab = calloc(1,sizeof *tab);
@@ -1262,7 +1306,7 @@ static bool append_tab(void) {
     tab->order = files->order;
     tab->show_hidden = files->show_hidden;
     tab->icon_view = files->icon_view;
-  } else tab->icon_view = FILE_LARGE_ICONS;
+  } else tab->icon_view = preferred_presentation();
   tab->stream = -1;
   tab->selection = -1;
   tabs[tab_count++] = tab;
@@ -1837,7 +1881,6 @@ static bool volumes_received(char *body) {
     for (int i = 0; i < count; ++i) free(next[i].path);
     return false;
   }
-  int previous = volume_rows();
   if (!more)
     for (int i = 0; i < volumes.count; ++i) {
       const struct Volume *old = &volumes.items[i];
@@ -1847,8 +1890,6 @@ static bool volumes_received(char *body) {
   memcpy(volumes.items,next,(size_t)count*sizeof *next);
   volumes.count = count;
   volumes.more = more;
-  if (workspace.tree_top > 0 && workspace.tree_top >= shortcut_rows()+previous)
-    workspace.tree_top += volume_rows()-previous;
   return true;
 }
 
@@ -2765,7 +2806,7 @@ static bool read_duplicates(char *header,const char *body) {
 }
 
 static bool handler_available(enum FileHandler handler) {
-  return handler != HANDLER_MEDIA || media_view_available() || media_view_can_install();
+  return handler != HANDLER_MEDIA || media_view_can_open();
 }
 
 static int handler_for_code(char code) {
@@ -3545,7 +3586,9 @@ static void response(void) {
     notify(offered ? 0 : T_app_error);
   } else if ((files->request == OPEN_ITEM || files->request == PREVIEW) && !strncmp(header,"H\t",2)) {
     char path[PATH_MAX];
-    bool valid = header[2] && strchr("admtz",header[2]) && header[3] == '\t' &&
+    int handler = handler_for_code(header[2]);
+    bool dispatch = handler >= 0 && handler != HANDLER_PREVIEW && handler != HANDLER_SYSTEM;
+    bool valid = (dispatch || header[2] == 'z') && header[3] == '\t' &&
                  file_wire_decode_path(header+4,path,sizeof path) && path[0] == '/';
     if (preview_view()) files->view = files->search_preview ? SEARCH_RESULTS : BROWSER;
     clear_preview();
@@ -5517,12 +5560,18 @@ static void save_search(const char *name) {
   run_request(SAVED_SEARCH_ADD,"/opt/agenticos/agenticos",args);
 }
 
+static void toggle_search_option(unsigned option) {
+  if (option == TEXT_MATCH_WORD) files->search_options &= ~TEXT_MATCH_REGEX;
+  if (option == TEXT_MATCH_REGEX) files->search_options &= ~TEXT_MATCH_WORD;
+  files->search_options ^= option;
+  notify(0);
+}
+
 bool files_search_shortcut(unsigned key,bool down) {
   if (!files) return false;
-  if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT && (key == KEY_I || key == KEY_R)) {
+  if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT && (key == KEY_I || key == KEY_R || key == KEY_B)) {
     if (down) {
-      files->search_options ^= key == KEY_I ? TEXT_MATCH_CASE : TEXT_MATCH_REGEX;
-      notify(0);
+      toggle_search_option(key == KEY_I ? TEXT_MATCH_CASE : key == KEY_R ? TEXT_MATCH_REGEX : TEXT_MATCH_WORD);
     }
     return true;
   }
@@ -5938,7 +5987,7 @@ static void focus_rename_field(int field) {
 }
 
 static struct ControlRect search_filter_field(int w) {
-  return (struct ControlRect){214,207,w-232,36};
+  return (struct ControlRect){262,207,w-280,36};
 }
 
 static void focus_search_field(enum FileSearchMode mode,bool filter) {
@@ -6164,7 +6213,7 @@ static struct ControlRect tag_search_button(void) {
 }
 static struct ControlRect search_option_button(unsigned option) {
   struct ControlRect box = tag_search_button();
-  box.x += (box.w+8)*(option == TEXT_MATCH_CASE ? 1 : 2);
+  box.x += (box.w+8)*(option == TEXT_MATCH_CASE ? 1 : option == TEXT_MATCH_REGEX ? 2 : 3);
   return box;
 }
 static struct ControlRect tag_button(int w, int color) {
@@ -6370,7 +6419,46 @@ static struct ControlRect text_diff_copy(int w) {
   return (struct ControlRect){w-100,7,40,36};
 }
 
-static int content_left(int w) { return w >= 700 ? 192 : 12; }
+#define FILES_SIDEBAR_PATH FILES_VIEW_PATH ".sidebar"
+enum { SIDEBAR_MIN=160, SIDEBAR_DEFAULT=192, SIDEBAR_MAX=460 };
+static int sidebar_width;
+
+static int preferred_sidebar_width(void) {
+  if (!sidebar_width) {
+    char buf[4];
+    int width=0;
+    if (read_preference(FILES_SIDEBAR_PATH,buf,sizeof buf)==3) {
+      for (int i=0;i<3;++i) {
+        if (buf[i]<'0' || buf[i]>'9') { width=0; break; }
+        width=width*10+buf[i]-'0';
+      }
+    }
+    sidebar_width=width>=SIDEBAR_MIN && width<=SIDEBAR_MAX ? width : SIDEBAR_DEFAULT;
+  }
+  return sidebar_width;
+}
+
+static struct { int width,start,x,preview; } sidebar_drag;
+bool files_set_sidebar_width(int width) {
+  if (!width) width=SIDEBAR_DEFAULT;
+  if (sidebar_drag.width || width<SIDEBAR_MIN || width>SIDEBAR_MAX) return false;
+  char value[8];
+  snprintf(value,sizeof value,"%d",width);
+  if (!save_preference(FILES_SIDEBAR_PATH,value)) return false;
+  sidebar_width=width;
+  desktop_invalidate();
+  return true;
+}
+
+static int sidebar_fit(int w,int width) {
+  int limit=w-508;
+  if (limit>SIDEBAR_MAX) limit=SIDEBAR_MAX;
+  return width<SIDEBAR_MIN ? SIDEBAR_MIN : width>limit ? limit : width;
+}
+static int content_left(int w) {
+  if (w<700) return 12;
+  return sidebar_fit(w,sidebar_drag.width==w ? sidebar_drag.preview : preferred_sidebar_width());
+}
 static int selection_toolbar_y(void) {
   if (files->view == SEARCH_RESULTS || files->view == TRASH) return SEARCH_SELECTION_Y;
   return window_get(WIN_FILES)->h-40-FILES_TAB_STRIP-42;
@@ -6399,12 +6487,12 @@ static struct ControlRect narrow_option(int slot) {
 }
 static struct ControlRect trash_navigation(int w,int h) {
   (void)h;
-  return content_left(w)>12 ? (struct ControlRect){12,110,164,34} :
+  return content_left(w)>12 ? (struct ControlRect){12,110,content_left(w)-28,34} :
          files->view==TRASH ? selection_button(12,2) : narrow_option(2);
 }
 static struct ControlRect search_shortcut(int w,int h) {
   (void)h;
-  return content_left(w)>12 ? (struct ControlRect){12,9,164,36} : narrow_option(0);
+  return content_left(w)>12 ? (struct ControlRect){12,9,content_left(w)-28,36} : narrow_option(0);
 }
 static struct ControlRect trash_back_shortcut(int w) {
   return (struct ControlRect){content_left(w),8,40,36};
@@ -6635,6 +6723,7 @@ bool files_set_presentation(enum FilePresentation icons) {
   if ((unsigned)icons > FILE_SMALL_ICONS) return false;
   if (!files || !window_get(WIN_FILES)->open || files->view != BROWSER ||
       !*files->dir || files->confirmation || files->child > 0 || files_layout_pending()) return false;
+  if (!save_preference(FILES_VIEW_PATH,presentation_names[icons])) notify(T_files_layout_failed);
   if (icons == files->icon_view) return true;
   files_drag_cancel();
   const struct Window *window = window_get(WIN_FILES);
@@ -6657,17 +6746,20 @@ static bool host_volume_picker(void) {
 }
 
 static struct ControlRect connect_volume_button(int left) {
-  return (struct ControlRect){left-45,149,30,28};
+  return (struct ControlRect){left-45,159,30,28};
 }
 
 static struct ListView folder_rows(int h) {
-  return list_view((struct ControlRect){12,177,148,h-191},ROW);
+  int left=content_left(window_get(WIN_FILES)->w-4);
+  return list_view((struct ControlRect){12,191,left>12 ? left-44 : 148,h-205},ROW);
 }
 static int shortcut_rows(void) { return workspace.favorite_count ? workspace.favorite_count+1 : 0; }
-static int tree_start(void) { return shortcut_rows()+volume_rows(); }
-static int sidebar_count(void) { return tree_start()+workspace.tree_count; }
+static int tree_start(void) { return shortcut_rows(); }
+static int volume_start(void) { return tree_start()+workspace.tree_count; }
+static int sidebar_count(void) { return volume_start()+volume_rows(); }
+static bool sidebar_tree_row(int row) { return row>=tree_start() && row<volume_start(); }
 static const struct Volume *sidebar_volume(int row) {
-  int index = row-shortcut_rows()-1;
+  int index = row-volume_start()-1;
   return index >= 0 && index < volumes.count ? &volumes.items[index] : NULL;
 }
 static void open_volume(uint64_t id,const char *path,bool new_page) {
@@ -6972,7 +7064,7 @@ static struct ScrollBar file_bar(int w, int h) {
                     search ? (size_t)files->match_count : files->total,(size_t)file_items_visible(items),first);
 }
 static struct ScrollBar folder_bar(struct ListView list) {
-  return scroll_bar((struct ControlRect){160,list.area.y,20,list.area.h},
+  return scroll_bar((struct ControlRect){list.area.x+list.area.w,list.area.y,20,list.area.h},
                     (size_t)sidebar_count(),(size_t)list.rows,(size_t)workspace.tree_top);
 }
 
@@ -7316,7 +7408,7 @@ bool files_folder_offered(enum FolderAction action) {
   if (workspace.menu_trash)
     return action == (files->view == TRASH ? FOLDER_REFRESH : FOLDER_OPEN) || action == FOLDER_EMPTY_TRASH;
   if (!*workspace.menu_path || action == FOLDER_EMPTY_TRASH) return false;
-  if (action == FOLDER_GIT_STATUS) return workspace.menu_path[0] == '/';
+  if (action == FOLDER_GIT_STATUS || action == FOLDER_SVN) return workspace.menu_path[0] == '/';
   if (workspace.menu_volume)
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_REFRESH || action == FOLDER_COPY_PATH ||
            action == FOLDER_VOLUME_USERS ||
@@ -7429,7 +7521,7 @@ bool files_folder_can(enum FolderAction action) {
     return folder_can_paste(action == FOLDER_PASTE_KEEP_BOTH);
   case FOLDER_PASTE_LINK: return files->child<=0;
   case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_NEW_FILE:
-  case FOLDER_GIT_STATUS:
+  case FOLDER_GIT_STATUS: case FOLDER_SVN:
   case FOLDER_INFO: case FOLDER_VOLUME_USERS: case FOLDER_UNMOUNT: return files->child<=0;
   default: return false;
   }
@@ -7634,6 +7726,7 @@ void files_folder_action(enum FolderAction action) {
     return;
   }
   const char *path = workspace.menu_path;
+  if (action == FOLDER_SVN) { svn_open(path); return; }
   if (action == FOLDER_GIT_STATUS) { git_view_open(path); return; }
   if (action == FOLDER_REFRESH && (workspace.menu_shortcut || workspace.menu_volume)) {
     queue_folder_refresh(path,NULL);
@@ -7688,7 +7781,7 @@ void files_folder_action(enum FolderAction action) {
   }
 }
 
-static const char *git_folder(char path[PATH_MAX]) {
+static const char *version_folder(char path[PATH_MAX]) {
   if (files->view == BROWSER && files->selection < 0 && !files->picked.count && *files->dir)
     return files->dir;
   if (selected_folder_path(path)) return path;
@@ -7774,9 +7867,9 @@ bool files_can_transfer(enum FileAction action) {
     bool relative;
     return selected_print_item(&relative) != NULL;
   }
-  if (action == FILE_GIT_STATUS) {
+  if (action == FILE_GIT_STATUS || action == FILE_SVN) {
     char path[PATH_MAX];
-    return git_folder(path) != NULL;
+    return version_folder(path) != NULL;
   }
   if (action == FILE_UNDO_RENAME) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (files->view == IMAGE)
@@ -7902,10 +7995,10 @@ void files_transfer(enum FileAction action) {
     if (!print_view_open_path(relative ? path : item)) notify(T_print_stage_failed);
     return;
   }
-  if (action == FILE_GIT_STATUS) {
+  if (action == FILE_GIT_STATUS || action == FILE_SVN) {
     char path[PATH_MAX];
-    const char *directory = git_folder(path);
-    if (directory) git_view_open(directory);
+    const char *directory = version_folder(path);
+    if (directory) { if (action == FILE_SVN) svn_open(directory); else git_view_open(directory); }
     return;
   }
   if (action == FILE_UNDO_RENAME) {
@@ -8212,7 +8305,7 @@ static struct ControlRect selection_mode_button(int w) {
   return files_in_trash() ? browser_toolbar_button(w-100) : toolbar_end(w,1);
 }
 static struct ControlRect recent_navigation(int w) {
-  return content_left(w)>12 ? (struct ControlRect){12,75,164,34} : narrow_option(1);
+  return content_left(w)>12 ? (struct ControlRect){12,75,content_left(w)-28,34} : narrow_option(1);
 }
 static struct ControlRect prefix_button(int w) { return toolbar_end(w,2); }
 
@@ -8328,7 +8421,7 @@ static int sidebar_focus_row(void) {
   }
   case SIDEBAR_VOLUME: {
     const struct Volume *volume = find_volume(volumes.items,volumes.count,workspace.sidebar.volume,workspace.sidebar.path);
-    if (volume) return shortcut_rows()+1+(int)(volume-volumes.items);
+    if (volume) return volume_start()+1+(int)(volume-volumes.items);
     break;
   }
   default: break;
@@ -8339,7 +8432,7 @@ static int sidebar_focus_row(void) {
 static bool sidebar_selectable(int row) {
   if (row == SIDEBAR_TRASH_ROW) return true;
   if (row < 0 || row >= sidebar_count()) return false;
-  return (row > 0 && row < shortcut_rows()) || sidebar_volume(row) || row >= tree_start();
+  return (row > 0 && row < shortcut_rows()) || sidebar_volume(row) || sidebar_tree_row(row);
 }
 static void sidebar_reveal(int row,int height) {
   int visible = folder_rows(height).rows;
@@ -8353,7 +8446,7 @@ static void sidebar_reveal(int row,int height) {
 static void sidebar_focus_at(int row,int height) {
   if (!sidebar_selectable(row)) return;
   if (row == SIDEBAR_TRASH_ROW) workspace.sidebar.kind = SIDEBAR_TRASH;
-  else if (row >= tree_start()) {
+  else if (sidebar_tree_row(row)) {
     workspace.sidebar.kind = SIDEBAR_TREE;
     workspace.sidebar.tree_index = row-tree_start();
   } else {
@@ -8372,7 +8465,7 @@ static int sidebar_current_folder(void) {
   if (favorite >= 0) return favorite+1;
   for (int i = 0; i < volumes.count; ++i)
     if (!volumes.items[i].token && !strcmp(volumes.items[i].path,files->dir))
-      return shortcut_rows()+1+i;
+      return volume_start()+1+i;
   for (int i = 0; i < workspace.tree_count; ++i) {
     const char *path = tree_path(&workspace.tree[i]);
     if (path && !strcmp(path,files->dir)) return tree_start()+i;
@@ -8547,7 +8640,7 @@ void files_scroll_tick(uint64_t now) {
 
 void files_scroll_at(int x, int y, int w, int h, int lines) {
   if (!files || files->confirmation) return;
-  if (tree_pane(w) && hit(x,y,12,100,168,folder_rows(h).area.h)) {
+  if (tree_pane(w) && hit(x,y,12,100,content_left(w)-24,folder_rows(h).area.h)) {
     size_t last = scroll_last((size_t)sidebar_count(),(size_t)folder_rows(h).rows);
     workspace.tree_top = (int)scroll_step((size_t)workspace.tree_top,last,lines);
     scroll_bar_show(&workspace.tree_scroll,hal.millis());
@@ -9185,12 +9278,13 @@ void files_tap(int x, int y, int w, int h) {
       notify(0);
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_option_button(TEXT_MATCH_CASE),x,y)) {
-      files->search_options ^= TEXT_MATCH_CASE;
-      notify(0);
+      toggle_search_option(TEXT_MATCH_CASE);
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_option_button(TEXT_MATCH_REGEX),x,y)) {
-      files->search_options ^= TEXT_MATCH_REGEX;
-      notify(0);
+      toggle_search_option(TEXT_MATCH_REGEX);
+    } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
+               control_contains(search_option_button(TEXT_MATCH_WORD),x,y)) {
+      toggle_search_option(TEXT_MATCH_WORD);
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_filter_field(w),x,y)) {
       focus_search_field(SEARCH_TEXT,true);
@@ -10080,11 +10174,13 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
       }
       continue;
     }
-    if (index < first_tree) {
+    if (index >= volume_start()) {
       const struct Volume *volume = sidebar_volume(index);
       if (!volume) {
-        if (pinned_rows && index == pinned_rows) rect(r.x+8,r.y,r.w-12,1,LINE);
-        row_label(r.x+11,r.y,r.w-18,r.h,tr(index == pinned_rows ? T_files_locations : T_files_more_volumes),DIM,1,false);
+        bool header = index == volume_start();
+        if (header) rect(r.x+8,r.y+4,r.w-12,1,LINE);
+        int gap = header ? 7 : 0;
+        row_label(r.x+11,r.y+gap,r.w-18,r.h-gap,tr(header ? T_files_locations : T_files_more_volumes),DIM,1,false);
         continue;
       }
       bool selected = folder_menu ? workspace.menu_volume == volume->id && !strcmp(workspace.menu_path,volume->path) :
@@ -11718,13 +11814,14 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_icon_action(saved_searches_button(),IC_BOOKMARK,T_files_saved_searches,false);
         control_icon_action(tag_search_button(),IC_TAG,T_files_tag_search,false);
         if (files->search_mode == SEARCH_TEXT) {
-          const unsigned options[] = {TEXT_MATCH_CASE,TEXT_MATCH_REGEX};
-          const unsigned hints[] = {T_hint_case_sensitive,T_hint_search_regex};
+          const unsigned options[] = {TEXT_MATCH_CASE,TEXT_MATCH_REGEX,TEXT_MATCH_WORD};
+          const char *const labels[] = {"Aa",".*","|ab|"};
+          const unsigned hints[] = {T_hint_case_sensitive,T_hint_search_regex,T_hint_search_word};
           for (unsigned i = 0; i < sizeof options/sizeof *options; ++i) {
             struct ControlRect box = search_option_button(options[i]);
             bool selected = (files->search_options & options[i]) != 0;
             control_face(box.x,box.y,box.w,box.h,selected);
-            row_label(box.x,box.y,box.w,box.h,i == 0 ? "Aa" : ".*",selected ? PAPER : INK,1,true);
+            row_label(box.x,box.y,box.w,box.h,labels[i],selected ? PAPER : INK,1,true);
             control_hint(box,hints[i]);
           }
           struct ControlRect field = search_filter_field(w);
@@ -11760,11 +11857,12 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     int navigation_width = trash_target.w;
     if (left > 12) {
       rect(0,0,left-6,h,NAV);
-      rect(left-7,0,1,h,LINE);
+      rect(left-7,0,1,h,sidebar_drag.width ? ACCENT : LINE);
+      rounded(left-8,h/2-17,3,34,1,sidebar_drag.width ? ACCENT : DIM);
       row_label(18,49,left-38,25,tr(T_files_quick_access),DIM,1,false);
-      rect(16,148,left-42,1,LINE);
+      rect(16,151,left-42,1,LINE);
       bool picker = host_volume_picker();
-      row_label(18,151,left-(picker ? 65 : 38),25,tr(T_files_computer),DIM,1,false);
+      row_label(18,161,left-(picker ? 65 : 38),25,tr(T_files_computer),DIM,1,false);
       if (picker) control_icon_action(connect_volume_button(left),IC_ADD,T_files_connect_disk,false);
       draw_folders(h,trash,folder_menu);
       if (!folder_menu && !files->confirmation && window_focus() == WIN_FILES &&
@@ -12088,6 +12186,13 @@ static int drag_row(int x, int y, int w, int h) {
 
 bool files_drag_press(int x, int y, int w, int h) {
   if (!files || files->confirmation) return false;
+  if (tree_pane(w) && y>=FILES_TAB_STRIP && y<h && abs(x-content_left(w)+7)<=4) {
+    sidebar_drag.width=w;
+    sidebar_drag.x=x;
+    sidebar_drag.start=sidebar_drag.preview=sidebar_fit(w,preferred_sidebar_width());
+    desktop_invalidate();
+    return true;
+  }
   if (y >= FILES_TAB_STRIP+BROWSER_HEADER_Y && y < FILES_TAB_STRIP+DIRECTORY_TOP &&
       adjustable_columns(w)) {
     struct FileColumns columns = file_columns(w);
@@ -12130,8 +12235,9 @@ bool files_drag_press(int x, int y, int w, int h) {
 }
 
 bool files_drag_cancel(void) {
-  bool dragging = tab_drag.from >= 0 || column_drag.tab;
-  if (tab_drag.moved || column_drag.tab) desktop_invalidate();
+  bool dragging = tab_drag.from >= 0 || column_drag.tab || sidebar_drag.width;
+  if (tab_drag.moved || column_drag.tab || sidebar_drag.width) desktop_invalidate();
+  sidebar_drag.width=0;
   column_click.tab = column_drag.tab = NULL;
   tab_drag.from = tab_drag.to = -1;
   tab_drag.moved = false;
@@ -12275,6 +12381,23 @@ static void drag_scroll_tick(uint64_t now) {
 }
 
 bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
+  if (sidebar_drag.width) {
+    if (!files || files->confirmation || sidebar_drag.width!=w || window_focus()!=WIN_FILES || !tree_pane(w)) {
+      files_drag_cancel();
+      return true;
+    }
+    int width=sidebar_fit(w,sidebar_drag.start+x-sidebar_drag.x);
+    if (width!=sidebar_drag.preview || !down) desktop_invalidate();
+    sidebar_drag.preview=width;
+    if (!down) {
+      sidebar_drag.width=0;
+      if (width!=sidebar_drag.start && !files_set_sidebar_width(width)) {
+        sidebar_width=width;
+        notify(T_files_layout_failed);
+      }
+    }
+    return true;
+  }
   if (column_drag.tab) {
     if (column_drag.tab != files || column_drag.width != w || window_focus() != WIN_FILES ||
         !adjustable_columns(w)) {
@@ -12435,9 +12558,14 @@ static const char *tab_view_name(const struct Files *tab) {
   default: return "folder";
   }
 }
-size_t files_tabs_status(char *reply,size_t capacity,bool report_presentation) {
-  bool open = window_get(WIN_FILES)->open;
-  int n = snprintf(reply,capacity,"v%d\t%d\t%zu\n",report_presentation ? 2 : 1,open,open ? closed_count : 0);
+size_t files_tabs_status(char *reply,size_t capacity,int version) {
+  const struct Window *window=window_get(WIN_FILES);
+  bool open=window->open, report_presentation=version>=2;
+  int w=window->w-4;
+  int n=version==3 ? snprintf(reply,capacity,"v3\t%d\t%zu\t%s\t%d\t%d\n",
+      open,open ? closed_count : 0,presentation_names[preferred_presentation()],
+      preferred_sidebar_width(),open && files && tree_pane(w) ? content_left(w) : 0)
+      : snprintf(reply,capacity,"v%d\t%d\t%zu\n",version,open,open ? closed_count : 0);
   if (n < 0 || (size_t)n >= capacity) return 0;
   size_t used = (size_t)n;
   if (!open) return used;

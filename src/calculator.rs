@@ -4,18 +4,27 @@ use serde::Serialize;
 use std::fmt;
 
 mod programmer;
+pub(crate) use programmer::evaluate_word;
+mod units;
+pub(crate) use units::GROUPS;
 
 const MAX_BYTES: usize = 512;
 const MAX_DEPTH: usize = 32;
 const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
   agenticos --calculate --programmer [--bits 8|16|32|64] [--base 2|8|10|16] [--signed] [--json] -- '算式'\n\
   支援括號、四則、次方、百分比、平方根與科學記號。\n\
+  sin cos tan asin acos atan 使用弧度，加 d 使用角度，例如 sind(30)、acosd(0)。\n\
+  ln 為自然對數，log 為常用對數，log2 為二進位對數，exp 為自然指數。\n\
+  convert(算式,來源,目標) 例如 convert(1+2,GiB,MiB)，單位區分大小寫。\n\
+  mm cm m km in ft yd mi / mg g kg oz lb / mL L m3 galUS / C F K / ms s min h d\n\
+  bit B KB MB GB TB KiB MiB GiB TiB / m2 km2 ha ft2 acre / mps kmh mph\n\
   在 Linux 可用 --open 開啟原生計算機。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Syntax,
     DivisionByZero,
+    Unit,
     Domain,
     Range,
     Limit,
@@ -24,7 +33,7 @@ pub enum Error {
 impl Error {
     fn code(self) -> &'static str {
         match self {
-            Self::Syntax => "syntax",
+            Self::Syntax | Self::Unit => "syntax",
             Self::DivisionByZero => "zero",
             Self::Domain => "domain",
             Self::Range => "range",
@@ -37,6 +46,7 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
             Self::Syntax => "算式格式有誤",
+            Self::Unit => "不支援此單位，或來源與目標單位類別不同",
             Self::DivisionByZero => "除數不可為零",
             Self::Domain => "算式在實數範圍內無解",
             Self::Range => "超出可表示的數值範圍",
@@ -62,6 +72,48 @@ fn finite(value: f64) -> Number {
     } else {
         Ok(value)
     }
+}
+
+// 角度先縮減到一圈內，整數直角不經近似的 π 換算。
+fn trig(name: &str, value: f64) -> Number {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let degrees = name.ends_with('d');
+    let op = name.trim_end_matches('d');
+    let x = value % if degrees { 360.0 } else { std::f64::consts::TAU };
+    let quarter = if degrees { 90.0 } else { FRAC_PI_2 };
+    let straight = if degrees { 180.0 } else { PI };
+    let right_angle = x.abs() == quarter || x.abs() == 3.0 * quarter;
+    let half_turn = x == 0.0 || x.abs() == straight;
+    let radians = if degrees { x.to_radians() } else { value };
+    finite(match op {
+        "sin" if half_turn => 0.0,
+        "cos" if right_angle => 0.0,
+        "tan" if right_angle => return Err(Error::Domain),
+        "tan" if half_turn => 0.0,
+        "sin" => radians.sin(),
+        "cos" => radians.cos(),
+        "tan" => radians.tan(),
+        _ => return Err(Error::Syntax),
+    })
+}
+
+fn scientific(name: &str, x: f64) -> Number {
+    finite(match name {
+        "sqrt" => x.sqrt(),
+        "sin" | "cos" | "tan" | "sind" | "cosd" | "tand" => return trig(name, x),
+        "asin" => x.asin(),
+        "acos" => x.acos(),
+        "atan" => x.atan(),
+        "asind" => x.asin().to_degrees(),
+        "acosd" => x.acos().to_degrees(),
+        "atand" => x.atan().to_degrees(),
+        "ln" | "log" | "log2" if x <= 0.0 => return Err(Error::Domain),
+        "ln" => x.ln(),
+        "log" => x.log10(),
+        "log2" => x.log2(),
+        "exp" => x.exp(),
+        _ => return Err(Error::Syntax),
+    })
 }
 
 struct Parser<'a>(&'a str);
@@ -139,20 +191,41 @@ impl Parser<'_> {
     }
 
     fn primary(&mut self, depth: usize) -> Number {
-        if self.eat("sqrt") || self.eat("√") {
+        if self.eat("convert") {
             if !self.eat("(") {
                 return Err(Error::Syntax);
             }
-            return finite(self.group(depth)?.sqrt());
+            let value = self.sum(depth + 1)?;
+            if !self.eat(",") {
+                return Err(Error::Syntax);
+            }
+            let (from, rest) = self.0.split_once(',').ok_or(Error::Syntax)?;
+            let (to, rest) = rest.split_once(')').ok_or(Error::Syntax)?;
+            self.0 = rest;
+            return units::convert(value, from.trim(), to.trim());
         }
         if self.eat("(") {
             return self.group(depth);
         }
-        if self.eat("pi") || self.eat("π") {
+        if self.eat("π") {
             return Ok(std::f64::consts::PI);
         }
-        if self.eat("e") {
-            return Ok(std::f64::consts::E);
+        let name = if self.eat("√") {
+            "sqrt"
+        } else if self.0.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let n = self.0.bytes().take_while(u8::is_ascii_alphanumeric).count();
+            let (name, rest) = self.0.split_at(n);
+            self.0 = rest;
+            name
+        } else {
+            ""
+        };
+        match name {
+            "" => {}
+            "pi" => return Ok(std::f64::consts::PI),
+            "e" => return Ok(std::f64::consts::E),
+            _ if self.eat("(") => return scientific(name, self.group(depth)?),
+            _ => return Err(Error::Syntax),
         }
         let bytes = self.0.as_bytes();
         let mut end = bytes
@@ -233,7 +306,9 @@ pub fn evaluate(expression: &str) -> std::result::Result<Calculation, Error> {
 }
 
 pub fn cli(args: &[String]) -> Result<()> {
-    if let [first, rest @ ..] = args && first == "--programmer" {
+    if let [first, rest @ ..] = args
+        && first == "--programmer"
+    {
         return programmer::cli(rest);
     }
     let mut args = args.iter().map(String::as_str);
@@ -276,6 +351,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn converts_units_in_expressions() {
+        for (input, expected) in [
+            ("convert(68,F,C)", "20"),
+            ("convert(-40,C,F)", "-40"),
+            ("convert(0,C,K)", "273.15"),
+            ("convert(1+2, GiB, MiB)/2", "1536"),
+            ("convert(1,GB,MB)", "1000"),
+            ("convert(1,lb,oz)", "16"),
+            ("convert(1,galUS,mL)", "3785.411784"),
+            ("convert(1,ha,m2)", "10000"),
+            ("convert(36,kmh,mps)", "10"),
+            ("convert(convert(2,mi,km),km,mi)", "2"),
+            ("convert(1.5,h,min)", "90"),
+        ] {
+            assert_eq!(evaluate(input).unwrap().result, expected, "{input}");
+        }
+        for bad in [
+            "convert(1,m,s)",
+            "convert(1,,m)",
+            "convert(1,gb,MB)",
+            "convert(1,kg)",
+            "convert(1e308,km,mm)",
+            "convert(1,m,m,s)",
+        ] {
+            assert!(evaluate(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn evaluates_arithmetic_with_standard_precedence() -> Result<()> {
         for (input, expected) in [
             ("2+3×4", "14"),
@@ -297,6 +401,45 @@ mod tests {
         }
         let largest = evaluate("1.7976931348623157e308")?;
         assert_eq!(evaluate(&largest.result)?.value, f64::MAX);
+        Ok(())
+    }
+
+    #[test]
+    fn scientific_functions_share_explicit_angle_units() -> Result<()> {
+        for (expression, expected) in [
+            ("sin(pi/2)", "1"),
+            ("cos(pi)", "-1"),
+            ("tan(pi/4)", "1"),
+            ("sind(-390)", "-0.5"),
+            ("cosd(450)", "0"),
+            ("tand(540)", "0"),
+            ("asind(0.5)+acosd(0)+atand(1)", "165"),
+            ("asin(1)+acos(0)-4*atan(1)", "0"),
+            ("log(1000)+log2(8)+ln(exp(2))", "8"),
+            ("sqrt(1-sind(30)^2)^2", "0.75"),
+            ("convert(10*cosd(60),m,cm)", "500"),
+        ] {
+            assert_eq!(evaluate(expression)?.result, expected, "{expression}");
+        }
+        assert!(evaluate("sind(1e-10)")?.value > 0.0);
+        for invalid in [
+            "tan(pi/2)",
+            "tan(5*pi/2)",
+            "tand(-270)",
+            "acos(2)",
+            "asind(-2)",
+            "ln(0)",
+            "log(-1)",
+            "log2(0)",
+        ] {
+            assert_eq!(evaluate(invalid).err(), Some(Error::Domain), "{invalid}");
+        }
+        assert_eq!(evaluate("exp(1000)").err(), Some(Error::Range));
+        assert_eq!(evaluate("sindd(1)").err(), Some(Error::Syntax));
+        assert_eq!(
+            evaluate(&format!("{}0{}", "sin(".repeat(40), ")".repeat(40))).err(),
+            Some(Error::Limit)
+        );
         Ok(())
     }
 

@@ -9,6 +9,83 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def check_refs(root):
+    def git(*args, data=None):
+        return subprocess.check_output(
+            ["git", "-C", root, "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", *args],
+            input=data, text=True, timeout=15,
+        ).strip()
+
+    def refs(kind, *page, rejected=False):
+        result = subprocess.run(
+            [binary, "--git-history", root, "--filter", kind, *page],
+            capture_output=True, timeout=15,
+        )
+        if rejected:
+            assert result.returncode and not result.stdout
+        else:
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+    def branches(*page, **options):
+        return refs("branches", *page, **options)
+
+    git("init", "-q", "-b", "main")
+    assert refs("tags")["commits"] == []
+    assert branches()["commits"] == []
+    git("commit", "-qm", "共同起點", "--allow-empty")
+    head = git("rev-parse", "HEAD")
+    git("update-ref", "--stdin", data="".join(
+        f"create refs/heads/功能/{i:02d} {head}\n" for i in range(34)
+    ) + f"create refs/remotes/origin/main {head}\n")
+    git("branch", "-q", "--set-upstream-to=功能/01", "main")
+    first = branches()
+    assert first["next_start"] == 32 and first["filter"] == "branches"
+    page = ("32", first["anchor"])
+    second = branches(*page)
+    assert not second["more"] and second["next_start"] is None
+    rows = first["commits"] + second["commits"]
+    assert [r["branch"] for r in rows] == ["main"] + [f"功能/{i:02d}" for i in range(34)]
+    assert all(r["id"] == head and r["subject"] == "共同起點" for r in rows)
+    assert [r["branch"] for r in rows if r["current"]] == ["main"]
+    assert rows[0]["upstream"] == "功能/01" and "upstream" not in rows[1]
+    assert git("symbolic-ref", "HEAD") == "refs/heads/main"
+    git("checkout", "--detach", "-q", head)
+    branches(*page, rejected=True)
+    detached = branches()
+    assert not any(r["current"] for r in detached["commits"])
+    git("branch", "new")
+    branches("32", detached["anchor"], rejected=True)
+    branches("--file", "file", rejected=True)
+    assert git("rev-parse", "HEAD") == head
+    print("本機分支、追蹤目標、相同提交、分頁與分離 HEAD 通過。")
+
+    git("tag", "-a", "v35", "-m", "發行主旨\n\n詳細說明")
+    git("-c", "advice.nestedTag=false", "tag", "-a", "v36", "-m", "外層標籤", "v35")
+    git("tag", "v37", "HEAD^{tree}")
+    blob = git("hash-object", "-w", "--stdin", data="文件內容")
+    git("tag", "-a", "v38", "-m", "文件", blob)
+    git("update-ref", "--stdin", data="".join(
+        f"create refs/tags/v{i} {head}\n" for i in range(1, 35)
+    ))
+    first = refs("tags")
+    assert first["next_start"] == 32 and first["filter"] == "tags"
+    page = ("32", first["anchor"])
+    second = refs("tags", *page)
+    rows = first["commits"] + second["commits"]
+    assert not second["more"] and second["next_start"] is None
+    assert [r["tag"] for r in rows] == [f"v{i}" for i in range(36, 0, -1)]
+    assert all(r["id"] == head and r["subject"] == "共同起點" for r in rows)
+    assert rows[0]["annotation"] == "外層標籤" and rows[1]["annotation"] == "發行主旨"
+    assert rows[0]["tag_id"] == git("rev-parse", "v36")
+    assert all(r["tag_id"] == head and "annotation" not in r for r in rows[2:])
+    git("tag", "-f", "-a", "v35", "-m", "修訂主旨", head)
+    refs("tags", *page, rejected=True)
+    refs("tags", "--file", "file", rejected=True)
+    assert git("rev-parse", "HEAD") == head
+    print("版本排序、輕量及多層附註標籤、非提交物件排除與續頁檢查通過。")
+
+
 def check(root):
     def git(*args):
         return subprocess.check_output(
@@ -135,6 +212,10 @@ def check_merge(root):
     file.write_text("主線的字\n")
     git("commit", "-qam", "Main")
     git("merge", "topic", status=1)
+    for group in ("conflicts", "staged", "unstaged", "untracked"):
+        page = json.loads(subprocess.check_output([binary, "--git-status", root, "--filter", group]))
+        assert page["counts"]["conflicts"] == 1
+        assert [entry["path"] for entry in page["changes"]] == ([file.name] if group == "conflicts" else [])
     compare = lambda *args: json.loads(subprocess.check_output([binary, "--git-diff", root, *args]))
     conflicted = compare("unstaged", file.name)
     file_lines = file.read_text().splitlines()
@@ -215,6 +296,8 @@ def check_desktop(root, desktop, fonts):
     git("commit", "-qm", "First commit")
     git("mv", "更名來源.txt", "更名完成.txt")
     git("commit", "-qm", "Rename file")
+    git("tag", "v2", "HEAD~1")
+    git("tag", "-a", "v10", "-m", "發布版本")
     git("mv", "舊.txt", "新.txt")
     with (project / "新.txt").open("a") as stream:
         stream.writelines(f"line {i}\n" for i in range(125))
@@ -222,9 +305,26 @@ def check_desktop(root, desktop, fonts):
         (project / f"untracked-{i:03d}").touch()
     subprocess.run(["git", "-C", other, "init", "-q", "-b", "另外的分支"], check=True)
     make_hunks(other)
+    history = root / "history"
+    subprocess.run(["git", "init", "-q", "-b", "main", history], check=True)
+    stream = bytearray()
+    for i in range(258):
+        message = f"提交 {i}".encode()
+        stream.extend(f"commit refs/heads/main\ncommitter QA <qa@example.invalid> {1700000000+i} +0000\ndata {len(message)}\n".encode())
+        stream.extend(message + b"\n")
+        if i == 1:
+            for index in range(514):
+                stream.extend(f"M 100644 inline file-{index:03}.txt\ndata 4\ntest\n".encode())
+        else:
+            stream.extend(f"M 100644 inline tracked.txt\ndata 4\n{i:03}\n\n".encode())
+        stream.extend(b"\n")
+    subprocess.run(["git", "-C", history, "fast-import", "--quiet"], input=stream, check=True)
+    subprocess.run(["git", "-C", history, "read-tree", "HEAD"], check=True)
+    subprocess.run(["git", "-C", history, "checkout-index", "-a"], check=True)
+    (history / "tracked.txt").write_text("working tree")
     subprocess.run(
         [desktop, fonts, project, other, root],
-        env={**os.environ, "AOS_GIT_TEST_HUNKS": "1"},
+        env={**os.environ, "AOS_GIT_TEST_HUNKS": "1", "AOS_GIT_TEST_HISTORY": str(history)},
         check=True,
         timeout=60,
     )
@@ -234,7 +334,7 @@ if __name__ == "__main__":
     if len(sys.argv) not in (2, 4):
         sys.exit("用法：git_diff_smoke.py CLI [git_view_smoke 字型目錄]")
     binary = Path(sys.argv[1]).resolve()
-    for test in (check, check_merge, check_hunks):
+    for test in (check_refs, check, check_merge, check_hunks):
         with TemporaryDirectory() as directory:
             test(Path(directory))
     print("四區塊跨頁導覽與整份增刪統計通過。")

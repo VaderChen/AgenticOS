@@ -100,7 +100,31 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"power-actions" => dialog(340, 280),
         b"installer" => inset(782, 574).minimum(624, 474).anchor(Center, None),
         b"vault" => work().minimum(864, 474),
-        b"browser" | b"app" | b"terminal" => work().minimum(340, 240),
+        b"browser" | b"terminal" => work().minimum(340, 240),
+        b"app" | [b'a', b'p', b'p', b'.', ..] => {
+            // 只決定初始浮動範圍，使用者先前儲存的配置由視窗管理器還原。
+            let (w, h) = match key {
+                b"app.system.calculator" => (396, 520),
+                b"app.games.minesweeper" => (520, 610),
+                b"app.games.go" => (640, 734),
+                b"app.games.gomoku" | b"app.samples.system-ai" => (640, 720),
+                b"app.office.text-stats" | b"app.development.timestamp" | b"app.utilities.units" => (640, 480),
+                b"app.development.table" | b"app.development.codec" | b"app.development.json" => (820, 580),
+                b"app.utilities.weather" => (680, 520),
+                b"app.office.calendar" => (800, 600),
+                b"app.office.mail" => (940, 640),
+                b"app.office.suite" => (760, 540),
+                b"app.office.documents" => (940, 748),
+                b"app.office.spreadsheet" => (1060, 682),
+                b"app.office.presentations" => (1024, 660),
+                b"app.studio.document-editor" => (800, 620),
+                b"app.studio.paint" => (960, 690),
+                b"app.utilities.spatial-audio" => (1080, 736),
+                b"app.system.solid" => (720, 560),
+                _ => (800, 600),
+            };
+            dialog(w.min(area.w * 9 / 10), h.min(area.h * 9 / 10)).minimum(340, 240)
+        }
         b"text-editor" => work().minimum(423, 296),
         b"apps" | b"console" | b"plans" | b"monitor" | b"hardware" | b"bluetooth" => work(),
         b"tool-log" => inset(640, 440).minimum(460, 270).anchor(Center, None),
@@ -136,6 +160,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"characters" => inset(610, 400).minimum(484, 276).anchor(Center, Some(28)),
         b"calculator" => dialog(392, 502).minimum(342, 456),
         b"color-meter" => dialog(430, 292).minimum(365, 268),
+        b"svn" => panel(760, 520).minimum(470, 320),
         b"git-status" => panel(640, 454).minimum(480, 378),
         b"print-center" => panel(580, 438).minimum(420, 310),
         b"thread-options" => inset(440, 396).anchor(Center, Some(40)),
@@ -156,6 +181,32 @@ pub unsafe extern "C" fn desktop_window_geometry(key: *const c_char, area: Rect)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_content_uses_centered_app_defaults() {
+        for (key, width, height) in [
+            ("app.system.calculator", 396, 520),
+            ("app.games.go", 640, 734),
+            ("app.office.text-stats", 640, 480),
+            ("app.development.timestamp", 640, 480),
+            ("app.utilities.units", 640, 480),
+            ("app.development.table", 820, 580),
+            ("app.development.codec", 820, 580),
+            ("app.development.json", 820, 580),
+            ("app.utilities.spatial-audio", 1080, 736),
+            ("app.studio.paint", 960, 690),
+            ("app.custom.example", 800, 600),
+        ] {
+            for (w, h) in [(1920, 1080), (800, 480)] {
+                let area = Rect { x: 44, y: 22, w, h };
+                let frame = rule(key.as_bytes(), area).fit(area).frame;
+                assert_eq!(frame.w, width.min(w * 9 / 10));
+                assert_eq!(frame.h, height.min(h * 9 / 10));
+                assert_eq!(frame.x, area.x + (w - frame.w) / 2);
+                assert_eq!(frame.y, area.y + (h - frame.h) / 2);
+            }
+        }
+    }
+
     #[test]
     fn dock_insets_and_small_workspaces() {
         for area in [

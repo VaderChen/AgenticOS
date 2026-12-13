@@ -109,6 +109,9 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BACK: PATH(14,4,6,12,14,20);break;
   case IC_FORWARD: PATH(10,4,18,12,10,20);break;
   case IC_ADD: PATH(5,12,19,12); PATH(12,5,12,19);break;
+  case IC_SHUFFLE:
+    PATH(3,6,6,6,9,9); PATH(15,15,18,18,22,18); PATH(19,15,22,18,19,21);
+    PATH(3,18,6,18,18,6,22,6); PATH(19,3,22,6,19,9); break;
   case IC_RELOAD: PATH(20,10,18,6,13,4,8,5,4,9,4,15,8,20,15,20,19,17); PATH(20,4,20,10,14,10);break;
   case IC_BROWSER: oval(p,12,12,9,9); PATH(16,7,14,14,8,17,10,10,16,7);break;
   case IC_FOLDER: PATH(3,6,10,6,12,8,21,8,21,19,3,19,3,6);break;

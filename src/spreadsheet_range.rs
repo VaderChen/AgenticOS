@@ -15,6 +15,23 @@ pub(super) struct Range {
     include_values: bool,
 }
 
+// QUARTILE.INC 的零起算位置為 (n-1)*k/4。只分割到指定順位，無須完整排序。
+fn quartile(values: &mut [f64], k: usize) -> Option<f64> {
+    let rank = values.len().checked_sub(1)? * k;
+    let (_, lower, rest) = values.select_nth_unstable_by(rank / 4, f64::total_cmp);
+    if rank % 4 == 0 {
+        return Some(*lower);
+    }
+    let upper = rest.iter().copied().min_by(f64::total_cmp)?;
+    let weight = (rank % 4) as f64 / 4.0;
+    // 異號極值相減可能溢位，同號則用差值保留接近數值的精度。
+    Some(if lower.is_sign_negative() != upper.is_sign_negative() {
+        *lower * (1.0 - weight) + upper * weight
+    } else {
+        *lower + (upper - *lower) * weight
+    })
+}
+
 impl Range {
     fn validate(&self) -> Result<()> {
         ensure!(
@@ -41,7 +58,9 @@ impl Range {
         let rows = sheet.sheet_data.rows();
         let start = rows.partition_point(|r| *r < self.row);
         let mut count = 0u64;
-        let mut numbers = 0u64;
+        let mut values = Vec::new();
+        let mut scale = 1.0;
+        let (mut origin, mut mean, mut norm) = (0.0_f64, 0.0_f64, 0.0_f64);
         let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
         for &row in &rows[start..] {
@@ -72,7 +91,25 @@ impl Range {
                     } => *v,
                     _ => continue,
                 };
-                numbers += 1;
+                values.push(number);
+                let numbers = values.len();
+                // 平移至第一筆數值後用 Welford 遞推。以 hypot 累積離均差的範數，
+                // 避免大數平方溢位，也不必再掃描一次。
+                // 極大值改以二的冪次縮放，為正負相減及整張工作表的範數留出空間。
+                if scale == 1.0 && number.abs() > 1e300 {
+                    scale = 4294967296.0;
+                    origin /= scale;
+                    mean /= scale;
+                    norm /= scale;
+                }
+                if numbers == 1 {
+                    origin = number / scale;
+                } else {
+                    let n = numbers as f64;
+                    let delta = (number / scale - origin) - mean;
+                    mean += delta / n;
+                    norm = norm.hypot(delta * ((n - 1.0) / n).sqrt());
+                }
                 min = min.min(number);
                 max = max.max(number);
                 // Neumaier 補償加總，減少大數正負相抵時損失小數值。
@@ -85,10 +122,18 @@ impl Range {
                 sum = next;
             }
         }
+        let numbers = values.len();
         let total = sum + correction;
         ensure!(total.is_finite(), "加總超出數值範圍");
         Ok(
-            json!({"revision":book.revision,"selection":self.selection(),"summary":{
+            json!({"revision":book.revision,"selection":self.selection(),"quartiles":{
+                "q1":quartile(&mut values,1),
+                "median":quartile(&mut values,2),
+                "q3":quartile(&mut values,3)
+            },"deviation":{
+                "population":(numbers>0).then(|| norm/(numbers as f64).sqrt()*scale),
+                "sample":(numbers>1).then(|| norm/((numbers-1) as f64).sqrt()*scale)
+            },"summary":{
                 "count":count, "numbers":numbers, "sum":total,
                 "average":(numbers>0).then(|| total/numbers as f64),
                 "min":(numbers>0).then_some(min), "max":(numbers>0).then_some(max)
@@ -173,6 +218,48 @@ impl Range {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inclusive_quartiles_match_sorted_ranks() {
+        assert_eq!(quartile(&mut [], 2), None);
+        let mut extremes = [f64::MAX, -f64::MAX];
+        assert_eq!(quartile(&mut extremes, 2), Some(0.0));
+        assert!(quartile(&mut extremes, 3).unwrap().is_finite());
+        for n in 1..=256 {
+            let mut values: Vec<_> = (0..n).map(|i| ((i * 37) % 53) as f64 - 26.0).collect();
+            let mut sorted = values.clone();
+            sorted.sort_unstable_by(f64::total_cmp);
+            for k in 1..=3 {
+                let pos = (n - 1) as f64 * k as f64 / 4.0;
+                let expected = sorted[pos.floor() as usize] * (1.0 - pos.fract())
+                    + sorted[pos.ceil() as usize] * pos.fract();
+                assert_eq!(quartile(&mut values, k), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn deviation_handles_large_offsets_and_small_selections() -> Result<()> {
+        let mut book = local_workbook(Path::new("-"), false)?;
+        let req: Request = serde_json::from_value(json!({"edits":[
+            {"sheet":0,"row":1,"column":1,"input":"1000000000000"},
+            {"sheet":0,"row":2,"column":1,"input":"=A1+1"},
+            {"sheet":0,"row":3,"column":1,"input":"=A1+2"},
+            {"sheet":0,"row":4,"column":1,"input":"'42"}
+        ]}))?;
+        apply(&mut book, &req)?;
+        let mut range: Range = serde_json::from_value(
+            json!({"sheet":0,"row":1,"column":1,"bottom":4,"right":1}),
+        )?;
+        let d = &range.summary(&book)?["deviation"];
+        assert!((d["sample"].as_f64().unwrap() - 1.0).abs() < 1e-12);
+        assert!((d["population"].as_f64().unwrap() - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        range.row = 3;
+        assert_eq!(range.summary(&book)?["deviation"], json!({"population":0.0,"sample":null}));
+        range.row = 4;
+        assert_eq!(range.summary(&book)?["deviation"], json!({"population":null,"sample":null}));
+        Ok(())
+    }
 
     #[test]
     fn sparse_summary_counts_types_and_preserves_small_values() -> Result<()> {

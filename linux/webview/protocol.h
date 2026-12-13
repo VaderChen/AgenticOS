@@ -53,6 +53,7 @@ enum {
   WEB_REDUCED_MOTION_SUPPORT = 512,
   WEB_THEME_SUPPORT = 1024,
   WEB_DMA_SUPPORT = 2048,
+  WEB_NATIVE_SIZE_SUPPORT = 4096,
   WEB_KEY_CONTROL = 1u << 16,
   WEB_KEY_SHIFT = 1u << 17,
   WEB_RLE_DELTA_MAX = 128 * 1024,
@@ -62,7 +63,8 @@ enum {
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 16000,
   WEB_MAX_SCRIPT = 44 * 1024,
-  WEB_MAX_PIXELS = 1024 * 768
+  WEB_LEGACY_PIXELS = 1024 * 768,
+  WEB_MAX_PIXELS = 1920 * 1200
 };
 static inline unsigned web_command_limit(uint32_t kind) {
   if (kind == WEB_SCRIPT) return WEB_MAX_SCRIPT;

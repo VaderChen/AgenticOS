@@ -1,5 +1,5 @@
 FROM alpine:3.24.4 AS packages
-RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng git
+RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng git subversion diffutils patch
 FROM packages AS hardware
 RUN apk add --no-cache pciutils lm-sensors
 FROM packages AS process_tools

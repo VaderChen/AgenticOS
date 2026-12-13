@@ -913,7 +913,7 @@ static void check_tabs(struct Terminal *first) {
   assert(kill(second_pid,0) < 0 && errno == ESRCH);
 }
 
-static void check_terminal_cli_args(const char *option,const char *action,const char *flag,bool allowed,int exit_code,const char *expected) {
+static void check_terminal_cli_output(const char *option,const char *action,const char *flag,const char *extra,const char *format,bool allowed,int exit_code,const char *expected) {
   const struct passwd *user = getpwnam("agenticos");
   assert(user && user->pw_uid);
   int output[2];
@@ -924,7 +924,7 @@ static void check_terminal_cli_args(const char *option,const char *action,const 
     assert(!setgid(user->pw_gid) && !setuid(user->pw_uid));
     assert(dup2(output[1],STDOUT_FILENO) == STDOUT_FILENO);
     assert(!setenv("HOME",user->pw_dir,1));
-    char *const args[] = {"agenticos",(char *)option,(char *)action,(char *)flag,NULL};
+    char *const args[] = {"agenticos",(char *)option,(char *)action,(char *)flag,(char *)extra,(char *)format,NULL};
     execv("/opt/agenticos/agenticos",args);
     _exit(127);
   }
@@ -949,6 +949,14 @@ static void check_terminal_cli_args(const char *option,const char *action,const 
     assert(size > 0 && strstr(result,expected));
   }
   else assert(size == 0);
+}
+
+static void check_terminal_cli_request(const char *option,const char *action,const char *flag,const char *extra,bool allowed,int exit_code,const char *expected) {
+  check_terminal_cli_output(option,action,flag,extra,NULL,allowed,exit_code,expected);
+}
+
+static void check_terminal_cli_args(const char *option,const char *action,const char *flag,bool allowed,int exit_code,const char *expected) {
+  check_terminal_cli_request(option,action,flag,NULL,allowed,exit_code,expected);
 }
 
 static void check_terminal_cli(const char *option,bool allowed,const char *expected) {
@@ -1026,6 +1034,102 @@ static void check_working_directory(void) {
   assert(!terminal_working_directory(path,sizeof path));
   assert(!rmdir(opaque));
   puts("終端機工作目錄、同目錄分頁、檔案管理器和 CLI 權限邊界均通過。");
+}
+
+static void check_tab_order(void) {
+  desktop_open_start();
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *first = terminal_current(false);
+  wait_cell(first,0,0,'$');
+  control(KEY_T,true);
+  struct Terminal *left = terminal_current(false);
+  wait_cell(left,0,0,'$');
+  split_pane(false);
+  struct Terminal *right = terminal_current(false);
+  assert(first != left && right != left && tab_count == 2);
+  wait_cell(right,0,0,'$');
+  pid_t pid = right->child;
+  strcpy(tabs[1].title,"開發環境");
+  char id[16];
+  snprintf(id,sizeof id,"%u",tabs[1].serial);
+  terminal_bytes(false,"marker=preserved\r");
+  control(KEY_PAGEUP,true);
+  assert(active_tab == 0 && terminal_current(false) == right && tabs[0].panes[0] == left);
+  assert(!strcmp(tabs[0].title,"開發環境") && tabs[1].panes[0] == first);
+  control(KEY_PAGEUP,true);
+  assert(active_tab == 0 && !recently_closed_count);
+  check_terminal_cli_args("--terminal-tabs","move-left",id,true,1,NULL);
+  check_terminal_cli_args("--terminal-tabs","move-right",id,false,1,NULL);
+  check_terminal_cli_args("--terminal-tabs","move-right","4294967295",true,1,NULL);
+  assert(active_tab == 0 && terminal_current(false) == right);
+  control(KEY_PAGEDOWN,false);
+  assert(active_tab == 1 && terminal_current(false) == first);
+  right->unread = true;
+  check_terminal_cli_args("--terminal-tabs","move-right",id,true,0,NULL);
+  assert(active_tab == 0 && terminal_current(false) == first && right->unread);
+  assert(tabs[1].panes[1] == right && tabs[1].focus == 1 && right->child == pid);
+  check_terminal_cli("--terminal-tabs",true,"\"title\":\"開發環境\",\"active\":false,\"panes\":2");
+  control(KEY_PAGEDOWN,true);
+  assert(active_tab == 1 && terminal_current(false) == first);
+  control(KEY_PAGEUP,false);
+  assert(terminal_current(false) == right && !right->unread);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  for (unsigned language = 0; language < 4; ++language) {
+    desktop_set_language(language);
+    for (int source = 0; source < 2; ++source) {
+      assert(active_tab == source);
+      struct TabStrip strip = terminal_tabs_layout(window->w-4);
+      struct ControlRect tab = tab_rect(strip,active_tab-strip.first);
+      int x = window->x+2+tab.x+10, y = window->y+36+tab.y+10;
+      assert(linux_context_menu(x,y,WIDTH,HEIGHT));
+      render(NULL);
+      if (language == 1) {
+        // 分頁選單共 14 列，貼近下緣時會整體上移。
+        int top = bound(y,2,HEIGHT-14*36-12-2);
+        assert(linux_surface_tap(x+18,top+6+(12-source)*36+18,WIDTH,HEIGHT));
+      } else {
+        key(KEY_UP); // 重新命名
+        key(KEY_UP); // 略過已碰到邊界的方向
+        key(KEY_ENTER);
+      }
+      assert(!linux_context_menu_active() && active_tab == 1-source);
+      assert(terminal_current(false) == right && tabs[active_tab].panes[0] == left);
+      assert(!strcmp(tabs[active_tab].title,"開發環境") && right->child == pid);
+    }
+  }
+  desktop_set_language(1);
+  assert(active_tab == 0 && terminal_current(false) == right);
+  struct Terminal *third = append_tab();
+  assert(third);
+  select_tab(1);
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    check_terminal_cli_request("--terminal-tabs","move-to",id,"3",true,0,NULL);
+    assert(tabs[2].panes[1] == right && tabs[1].panes[0] == third && tabs[0].panes[0] == first);
+    assert(active_tab == 0 && terminal_current(false) == first);
+  }
+  char receipt[128];
+  snprintf(receipt,sizeof receipt,"{\"tab_id\":%s,\"position\":3,\"outcome\":\"acknowledged\"}",id);
+  check_terminal_cli_output("--terminal-tabs","move-to",id,"3","--json",true,0,receipt);
+  check_terminal_cli_output("--terminal-tabs","move-to",id,"4","--json",true,0,"\"outcome\":\"position_out_of_range\"");
+  check_terminal_cli_output("--terminal-tabs","move-to","4294967295","1","--json",true,0,"\"outcome\":\"tab_not_found\"");
+  check_terminal_cli_output("--terminal-tabs","move-to",id,"1","--json",false,0,"\"outcome\":\"rejected\"");
+  check_terminal_cli_output("--terminal-tabs","move-to",id,"1","--bad",true,1,NULL);
+  check_terminal_cli_request("--terminal-tabs","move-to",id,"4",true,1,NULL);
+  check_terminal_cli_request("--terminal-tabs","move-to",id,"0",true,1,NULL);
+  check_terminal_cli_request("--terminal-tabs","move-to",id,"1",false,1,NULL);
+  assert(tabs[2].panes[1] == right && active_tab == 0);
+  select_tab(2);
+  check_terminal_cli_request("--terminal-tabs","move-to",id,"1",true,0,NULL);
+  assert(active_tab == 0 && terminal_current(false) == right && tabs[1].panes[0] == first);
+  assert(tabs[2].panes[0] == third && tabs[0].panes[0] == left);
+  retire_pane(tabs[--tab_count].panes[0]);
+  terminal_bytes(false,"echo \"$marker\" > /tmp/order-result\r");
+  wait_file("/tmp/order-result","preserved\n");
+  assert(!unlink("/tmp/order-result"));
+  assert(right->child == pid && tab_count == 2 && !recently_closed_count);
+  window_close(WIN_TERMINAL);
+  puts("四語右鍵選單、鍵盤及 CLI 分頁排序、分割窗格、焦點、未讀狀態與原 Shell 輸入驗證通過。");
 }
 
 static void check_tab_names(void) {
@@ -1226,6 +1330,7 @@ static void check_layout(void) {
   struct ControlRect tab = tab_rect(terminal_tabs_layout(window->w-4),0);
   assert(linux_context_menu(window->x+2+tab.x+12,window->y+36+tab.y+10,WIDTH,HEIGHT));
   key(KEY_UP);              /* 重新命名分頁 */
+  key(KEY_UP);              /* 向右移，首個分頁無法向左移 */
   key(KEY_UP);              /* 開啟配置 */
   key(KEY_UP);              /* 儲存配置 */
   key(KEY_ENTER);
@@ -1619,6 +1724,10 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_TERMINAL_REOPEN")) {
     check_reopen_tabs();
+    return 0;
+  }
+  if (getenv("AOS_TERMINAL_TAB_ORDER")) {
+    check_tab_order();
     return 0;
   }
   if (getenv("AOS_TERMINAL_TAB_NAMES")) {
