@@ -12,7 +12,7 @@ use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 18] = [
+pub(crate) const MODES: [&str; 20] = [
     "validate",
     "pretty",
     "sort",
@@ -29,6 +29,8 @@ pub(crate) const MODES: [&str; 18] = [
     "profile",
     "profile-jsonl",
     "from-jsonc",
+    "reverse",
+    "reverse-jsonl",
     "unique",
     "unique-jsonl",
 ];
@@ -39,13 +41,14 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|unique|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|unique-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|reverse|unique|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|reverse-jsonl|unique-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
 agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
 agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
 agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
+reverse 反轉陣列元素順序，reverse-jsonl 反轉逐行紀錄，保留重複值和巢狀順序。
 unique 對陣列去重，unique-jsonl 對逐行資料去重。忽略物件鍵序與字串外空白，保留首筆及數字、字串的原始寫法。
 from-jsonc 移除行註解、區塊註解與尾端逗號，再驗證及縮排。
 profile 分析物件陣列，profile-jsonl 分析逐行物件。按首見順序統計第一層欄位的缺漏、null 和各型別筆數。最多 4096 欄，同筆不接受重複欄名。
@@ -60,7 +63,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":17,"id":ID,"category":"development",
+            "format":1,"revision":18,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -110,10 +113,44 @@ fn unique(text: &str, lines: bool) -> Result<String> {
     Ok(output)
 }
 
+// 依原始順序驗證，保留錯誤行號。壓縮後每筆恰佔一行，不需重建數值或物件。
+fn reverse_records(text: &str, lines: bool) -> Result<String> {
+    let mut records = String::with_capacity(text.len());
+    if lines {
+        for (index, line) in text.lines().enumerate() {
+            if line.trim_matches([' ', '\t', '\r']).is_empty() {
+                continue;
+            }
+            append_document(line, "compact", &mut records, 0)
+                .map_err(|e| anyhow::anyhow!("JSONL 第 {} 行，{e}", index + 1))?;
+            records.push('\n');
+        }
+    } else {
+        append_document(text, "to-jsonl", &mut records, 0)?;
+    }
+    let mut output = String::with_capacity(records.len() + 2);
+    if !lines {
+        output.push('[');
+    }
+    for (index, record) in records.lines().rev().enumerate() {
+        if index > 0 {
+            output.push(if lines { '\n' } else { ',' });
+        }
+        output.push_str(record);
+    }
+    if !lines {
+        output.push(']');
+    }
+    Ok(output)
+}
+
 pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "reverse" | "reverse-jsonl") {
+        return reverse_records(text, mode == "reverse-jsonl");
+    }
     if matches!(mode, "unique" | "unique-jsonl") {
         return unique(text, mode == "unique-jsonl");
     }
@@ -410,7 +447,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         Some(path) => select(&text, path)?,
         None => transform(&text, mode)?,
     };
-    if !matches!(mode.as_str(), "to-jsonl" | "unique-jsonl") || !output.is_empty() {
+    if !matches!(mode.as_str(), "to-jsonl" | "unique-jsonl" | "reverse-jsonl") || !output.is_empty() {
         writeln!(
             std::io::stdout().lock(),
             "{}",

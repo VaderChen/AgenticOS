@@ -3,13 +3,15 @@ set -eu
 base=/etc/agenticos/chat-web
 case "${1:-status}" in
 status)
+ command -v rc-service >/dev/null || exit 1
+ address=$(cat "$base/address" 2>/dev/null) || address=
  for mode in http https; do
   svc=agenticos-chat-$mode
   enabled=false; running=false
   test ! -L "/etc/runlevels/default/$svc" || enabled=true
   rc-service "$svc" status >/dev/null 2>&1 && running=true
   case $mode in http) port=8080;; https) port=8443;; esac
-  printf '%s://%s:%s enabled=%s running=%s\n' "$mode" "$(cat "$base/address")" "$port" "$enabled" "$running"
+  printf '%s://%s:%s enabled=%s running=%s\n' "$mode" "$address" "$port" "$enabled" "$running"
  done
  exit 0;;
 http|https) svc=agenticos-chat-$1;;

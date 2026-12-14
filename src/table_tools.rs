@@ -11,19 +11,20 @@ use std::{
 
 pub(crate) const ID: &str = "development.table";
 pub(crate) const FORMATS: [&str; 4] = ["csv", "tsv", "json", "records"];
-pub(crate) const ACTIONS: [&str; 13] = [
+pub(crate) const ACTIONS: [&str; 16] = [
     "convert", "transpose", "unique", "fill_down", "fill_up", "fill_right", "fill_left",
     "trim", "drop_blank_rows", "drop_blank_columns", "clean", "halfwidth", "fullwidth",
+    "uppercase", "lowercase", "compact",
 ];
 pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_CELLS: usize = 32768;
 const QUERY_BYTES: usize = 32 * 1024;
 const HELP: &str =
-    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique|fill_down|fill_up|fill_right|fill_left|trim|drop_blank_rows|drop_blank_columns|clean|halfwidth|fullwidth | --query 查詢JSON | --query-file 設定檔.json] [檔案|-]
+    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique|fill_down|fill_up|fill_right|fill_left|trim|drop_blank_rows|drop_blank_columns|clean|halfwidth|fullwidth|uppercase|lowercase|compact | --query 查詢JSON | --query-file 設定檔.json] [檔案|-]
 agenticos --table 來源格式 目標格式 --join 對照格式 對照檔案 '{\"left\":[1],\"right\":[1],\"mode\":\"left\"}' [主表檔案|-]
 兩表首列為欄名，依欄號配對。left 保留主表、inner 只留配對列、anti 只留主表未配對列。full 保留兩表所有列、right 保留對照表全部列、unmatched 只留雙方未配對列。source 設為 true 可附加 _source 欄（left、right、both）。
 格式可選 csv、tsv、json、records。records 為 JSON 物件陣列，查詢固定使用標題列，缺值及 null 轉空字串，輸出值皆為字串。JSON 為二維字串陣列。所有列必須等寬，填滿操作保留首列欄名，其餘操作會處理首列。fill_down 向下、fill_up 向上，沿同欄填滿。fill_right 向右、fill_left 向左，沿同列填滿。使用指定方向最近的非空白資料補空白格，新增文字合計最多 256 KiB。
-halfwidth 將全形英數轉為半形，fullwidth 將半形英數轉為全形。含欄名，不改空格與標點。
+uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將全形英數轉為半形，fullwidth 將半形英數轉為全形。含欄名，不改空格與標點。
 trim 去除每格首尾的半形空格、Tab 和換行。drop_blank_rows 移除全空列，drop_blank_columns 移除全空欄，clean 一次執行三項。判斷包含欄名，輸入或輸出 records 時不移除首列。
 blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。查詢欄號從 1 開始，順序為篩選、分組統計、排序、依欄去重、分頁、選欄。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {\"dedup\":{\"columns\":[1,2],\"keep\":\"last\"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。offset 略過資料列（預設 0），limit 限制資料列數（預設全部），皆為 0 至 32768，標題列不計。group_by 如 [2,1]，分組後以指定欄加上 count 重新編號。sum 如 [3,4] 在 count 後加上 sum_3、sum_4，省略 group_by 則統計全表。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median（中位數）、q1、q3（含端點四分位數）、iqr（四分位距）、range（全距，最大值減最小值）欄號陣列，依此順序列在加總後。空白略過，平均四捨五入到小數第六位，非十進位文字會報錯。
 欄轉列用 header 為 true、unpivot 如 [2,3]，保留其餘欄，依序產生 variable、value 兩欄，空值保留。篩選在轉換前，排序、去重、分頁及選欄在轉換後，不可同時分組、統計或做樞紐分析。
@@ -1130,6 +1131,35 @@ fn process(
     let mut rows = parse_rows(input, from)?;
     let width = rows[0].len();
     match action {
+        "uppercase" | "lowercase" | "compact" => {
+            for value in rows.iter_mut().flatten() {
+                if value.is_empty() {
+                    continue;
+                }
+                match action {
+                    "uppercase" if value.is_ascii() => value.make_ascii_uppercase(),
+                    "lowercase" if value.is_ascii() => value.make_ascii_lowercase(),
+                    "uppercase" => *value = value.to_uppercase(),
+                    "lowercase" => *value = value.to_lowercase(),
+                    _ => {
+                        let mut space = false;
+                        let mut out = String::with_capacity(value.len());
+                        for ch in value.chars() {
+                            if ch.is_whitespace() {
+                                space = !out.is_empty();
+                            } else {
+                                if space {
+                                    out.push(' ');
+                                    space = false;
+                                }
+                                out.push(ch);
+                            }
+                        }
+                        *value = out;
+                    }
+                }
+            }
+        }
         "halfwidth" | "fullwidth" => {
             let narrow = action == "halfwidth";
             for value in rows.iter_mut().flatten() {

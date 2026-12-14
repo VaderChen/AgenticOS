@@ -13,7 +13,8 @@
   $("hint").textContent=t[12];
   aria(action,t[20]);
   aria($("grid"),t[7]);
-  ["convert","transpose","unique"].forEach((op,i)=>action.add(new Option(t[8+i],op)));
+  const options=(select,values,labels,start=0)=>values.forEach((value,i)=>select.add(new Option(labels[i+start],value)));
+  options(action,["convert","transpose","unique"],t,8);
   const fillLabels={
     zh:["向下填滿","向上填滿","向右填滿","向左填滿","填滿新增文字超過 256 KiB。","（保留首列）"],
     en:["Fill down","Fill up","Fill right","Fill left","Filled text exceeds 256 KiB."," (keep header)"],
@@ -28,9 +29,15 @@
     ja:["前後の空白を削除","空白行を削除","空白列を削除","空白と空行・空列を整理","整理後にデータが残りません。"],
     ko:["앞뒤 공백 제거","빈 행 제거","빈 열 제거","공백과 빈 행 및 열 정리","정리 후 남는 데이터가 없습니다."]
   }[lang];
-  ["trim","drop_blank_rows","drop_blank_columns","clean"].forEach((op,i)=>action.add(new Option(cleanupLabels[i],op)));
+  options(action,["trim","drop_blank_rows","drop_blank_columns","clean"],cleanupLabels);
   const widthLabels={zh:["英數轉半形","英數轉全形"],en:["Halfwidth A-Z, a-z, 0-9","Fullwidth A-Z, a-z, 0-9"],ja:["英数字を半角に","英数字を全角に"],ko:["영숫자 반각","영숫자 전각"]}[lang];
-  ["halfwidth","fullwidth"].forEach((op,i)=>action.add(new Option(widthLabels[i],op)));
+  options(action,["halfwidth","fullwidth"],widthLabels);
+  options(action,["uppercase","lowercase","compact"],{
+    zh:["轉大寫","轉小寫","合併多餘空白"],
+    en:["Uppercase","Lowercase","Collapse spaces"],
+    ja:["大文字に変換","小文字に変換","空白をまとめる"],
+    ko:["대문자","소문자","공백 정리"]
+  }[lang]);
   const recordLabels=({
     zh:["JSON 物件列","首列為欄名。缺欄與 null 留空，匯出值皆為字串。","物件陣列輸出上限為 4 MiB。"],
     en:["JSON records","First row as keys. Missing and null become blank. Values export as strings.","JSON records output exceeds 4 MiB."],
@@ -81,8 +88,8 @@
     ko:["포함하지 않음","같지 않음","시작 문자","끝 문자"]
   }[lang];
   const matchLabels=[...q.slice(3,6),...textLabels,...listLabels.slice(0,2)];
-  ["all",...textOps,...listOps].forEach((v,i)=>$("match").add(new Option(matchLabels[i],v)));
-  ["none","asc","desc"].forEach((v,i)=>$("direction").add(new Option(q[i+8],v)));
+  options($("match"),["all",...textOps,...listOps],matchLabels);
+  options($("direction"),["none","asc","desc"],q,8);
   const comparisons={
     zh:["數值等於","大於","大於或等於","小於","小於或等於","介於（含）","數值","下限","上限","請輸入十進位數值","下限不能大於上限"],
     en:["Number equals","Greater than","At least","Less than","At most","Between (inclusive)","Number","Minimum","Maximum","Enter a decimal number","Minimum exceeds maximum"],
@@ -94,13 +101,13 @@
     eq:order=>order===0,gt:order=>order>0,gte:order=>order>=0,
     lt:order=>order<0,lte:order=>order<=0,between:(order,upper)=>order>=0&&upper<=0
   };
-  Object.keys(testNumber).forEach((v,i)=>$("match").add(new Option(cmp[i],v)));
+  options($("match"),Object.keys(testNumber),cmp);
   const blanks=ui.blanks[lang];
-  ["blank","filled"].forEach((v,i)=>$("match").add(new Option(blanks[i],v)));
+  options($("match"),["blank","filled"],blanks);
   $("upper").placeholder=cmp[8];
   aria($("upper"),cmp[8]);
   const numericLabels=ui.numericLabels[lang];
-  ["numeric-asc","numeric-desc"].forEach((v,i)=>$("direction").add(new Option(numericLabels[i],v)));
+  options($("direction"),["numeric-asc","numeric-desc"],numericLabels);
   aria($("match"),q[2]);
   aria($("direction"),q[7]);
   const grouping=ui.group[lang];
@@ -150,14 +157,14 @@
   const j=ui.join[lang];
   action.add(new Option(j[0],"join"));
   aria($("joinMode"),j[0]);
-  ["left","inner","anti"].forEach((mode,i)=>$("joinMode").add(new Option(j[5+i],mode)));
+  options($("joinMode"),["left","inner","anti"],j,5);
   const reconcile={
     zh:["保留兩表全部列","保留對照表全部列","雙方未配對列","標示來源"],
     en:["Full outer join","Right join","Unmatched on either side","Show source"],
     ja:["両方の全行","参照表の全行","両方の未一致行","出典を表示"],
     ko:["두 표의 모든 행","참조 표의 모든 행","양쪽 불일치 행","출처 표시"]
   }[lang];
-  ["full","right","unmatched"].forEach((mode,i)=>$("joinMode").add(new Option(reconcile[i],mode)));
+  options($("joinMode"),["full","right","unmatched"],reconcile);
   $("joinSourceLabel").textContent=reconcile[3];
   ["lookupLabel","leftLabel","rightLabel"].forEach((id,i)=>$(id).textContent=j[2+i]);
   let reference="",lookupDirty=false;
@@ -171,7 +178,7 @@
     ja:["すべて一致","いずれか一致","条件を追加","並べ替え条件を追加","条件を削除","絞り込み方法"],
     ko:["모두 일치","하나 이상 일치","조건 추가","정렬 기준 추가","조건 삭제","필터 방식"]
   })[lang];
-  ["all","any"].forEach((mode,i)=>$("filterMode").add(new Option(ruleLabels[i],mode)));
+  options($("filterMode"),["all","any"],ruleLabels);
   aria($("filterMode"),ruleLabels[5]);
   const rules=id=>Array.from($(id).children);
   function ruleButton(button,label){
@@ -377,7 +384,7 @@
   const keepModes=["first","last","single","repeated"];
   $("dedupLabel").textContent=duplicateLabels[0];
   aria($("keep"),duplicateLabels[1]);
-  keepModes.forEach((mode,i)=>$("keep").add(new Option(duplicateLabels[i+2],mode)));
+  options($("keep"),keepModes,duplicateLabels,2);
   const updateKeep=()=>{$("keep").disabled=!$("dedupKeys").value.trim();};
   $("dedupKeys").oninput=updateKeep;
   const paging=["offset","limit"];
@@ -973,20 +980,24 @@
           }
         }
       }
-      if(action.value==="halfwidth"||action.value==="fullwidth"){
-        const narrow=action.value==="halfwidth";
+      const op=action.value,clean=op==="clean";
+      const narrow=op==="halfwidth";
+      const change={
+        uppercase:s=>s.toUpperCase(),
+        lowercase:s=>s.toLowerCase(),
+        compact:s=>s.replace(/\p{White_Space}+/gu," ").replace(/^ | $/g,"")
+      }[op];
+      if(change||narrow||op==="fullwidth"||clean||op==="trim"){
         const letters=narrow?/[０-９Ａ-Ｚａ-ｚ]/g:/[0-9A-Za-z]/g;
-        for(const row of data)for(let c=0;c<width;c++)
-          row[c]=row[c].replace(letters,ch=>String.fromCharCode(ch.charCodeAt(0)+(narrow?-0xfee0:0xfee0)));
-      }
-      const clean=action.value==="clean";
-      if(clean||action.value==="trim"){
         for(const row of data)for(let c=0;c<width;c++){
           const s=row[c];
-          let a=0,b=s.length;
-          while(a<b&&" \t\r\n".includes(s[a]))a++;
-          while(b>a&&" \t\r\n".includes(s[b-1]))b--;
-          row[c]=s.slice(a,b);
+          if(change)row[c]=change(s);
+          else if(clean||op==="trim"){
+            let a=0,b=s.length;
+            while(a<b&&" \t\r\n".includes(s[a]))a++;
+            while(b>a&&" \t\r\n".includes(s[b-1]))b--;
+            row[c]=s.slice(a,b);
+          }else row[c]=s.replace(letters,ch=>String.fromCharCode(ch.charCodeAt(0)+(narrow?-0xfee0:0xfee0)));
         }
       }
       if(clean||action.value==="drop_blank_rows"){

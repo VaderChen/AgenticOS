@@ -82,7 +82,7 @@ fn aliases(name: &str) -> &'static str {
         "text_stats" => "字數統計|文字統計|字元數|行數統計|word count|character count|文字数|글자 수",
         "convert_world_time" => "跨時區換算|城市時間換算|夏令時間|convert local time|time zone conversion|daylight saving|時差変換|시간대 변환",
         "timestamp_convert" => "Unix 時間戳 年序日|ISO 週日期|ISO week date|ordinal date|週日付|주차 날짜|時間戳轉換|epoch converter|Unix timestamp|タイムスタンプ|타임스탬프",
-        "table_tools" => "全形轉半形 半形轉全形 英數轉全形 英數轉半形 全半形轉換 英数字を半角に 英数字を全角に 全角から半角 半角から全角 영숫자반각 영숫자전각 fullwidth halfwidth csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
+        "table_tools" => "CSV 轉大寫 轉小寫 合併多餘空白 uppercase lowercase collapse spaces CSV 大文字 小文字 대문자 소문자|全形轉半形 半形轉全形 英數轉全形 英數轉半形 全半形轉換 英数字を半角に 英数字を全角に 全角から半角 半角から全角 영숫자반각 영숫자전각 fullwidth halfwidth csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
         "data_codec" => "二進位位元組 八進位位元組 位元組陣列 十六進位陣列 十六進位跳脫 Base32 編碼 文字轉碼位 碼位轉文字 unicode碼位轉換|JSON 位元組陣列|binary bytes|hex array|hex escape|byte array|バイト配列|바이트 배열|Unicode 碼位|Unicode 跳脫|Unicode code points|Unicode escape|コードポイント|유니코드 코드 포인트|Base32 解碼|Base32hex|base32 encode|decode base32|Base32 デコード|Base32 디코딩|表單欄位編碼|表單解碼|JSON 字串跳脫|JSON 字串反跳脫|JSON string escape|form urlencoded|JSON 文字列エスケープ|폼 디코딩|Base64 編碼|解碼 Base64|網址編碼|URL 解碼|十六進位轉文字|Base64URL|base64 encode|decode base64|URL percent encoding|hex to UTF-8|Base64 デコード|URL エンコード|Base64 디코딩|URL 인코딩",
         "json_compare_records" => "依鍵比對 JSON 陣列|依 ID 比對 JSON|compare JSON records by key|JSON 配列をキーで比較|JSON 배열 키 비교",
         "json_merge" => "合併設定|合併 JSON|合併 JSON 設定檔|JSON Merge Patch|merge JSON settings|JSON 設定をマージ|JSON 설정 병합",
@@ -91,7 +91,7 @@ fn aliases(name: &str) -> &'static str {
         "json_find_key" => "搜尋 JSON 鍵名|遞迴尋找 JSON 欄位|find JSON key|recursive JSON search|JSON キー検索|JSON 키 검색",
         "json_keys" => "列出 JSON 鍵名|JSON 欄位清單|JSON 陣列索引|list JSON keys|JSON array indices|JSON キー一覧|JSON 키 목록",
         "json_pointer" => "JSON Pointer|JSON 取值|擷取 JSON 欄位|extract JSON field|JSON 値の抽出|JSON 값 추출",
-        "json_tools" => "JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
+        "json_tools" => "JSON 陣列反轉|JSONL 反轉順序|reverse JSON array|reverse JSONL records|JSON 逆順|JSON 역순|JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
         "calculate_integer" => "程式設計計算機 整數運算 位元運算 二補數 位移 十六進位 二進位 進位轉換 programmer calculator bitwise shift hexadecimal binary ビット演算 비트 연산",
         "calculate" => "單位換算 頻率換算 頻寬換算 傳輸速率換算 能量換算 功率換算 壓力換算 長度換算 溫度換算 公里英里 攝氏華氏 容量換算 unit conversion convert units 単位変換 단위 변환 計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기 科學計算機 三角函數 正弦 餘弦 正切 反三角函數 弧度 對數 指數函數 trigonometry logarithm 関数電卓 三角関数 対数 삼각함수|data rate conversion|frequency conversion|power conversion|energy conversion|pressure conversion|scientific calculator|공학용 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
@@ -533,7 +533,7 @@ fn aliases(name: &str) -> &'static str {
             "psi stall stalls pressure runnable blocked scheduler runqueue procs_running procs_blocked 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待 可執行工作 等待io的工作 阻塞工作 排程負載 Agent並行 Agent調度|agent dispatch|agent concurrency|Agent 並行上限|エージェント並列数|에이전트 동시 작업"
         }
         "memory_status" => {
-            "記憶體狀態 記憶體用量 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 核心堆疊 頁表 鎖定記憶體 待寫回 寫回中 交換快取 kernel stacks page tables locked memory dirty pages writeback swap cache ページテーブル 書き戻し待ち 페이지 테이블 쓰기 대기 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
+            "記憶體狀態 記憶體用量 活動頁面 非活動頁面 匿名頁 檔案頁 active pages inactive pages anonymous pages file-backed pages アクティブページ 非アクティブページ 활성 페이지 비활성 페이지 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 核心堆疊 頁表 鎖定記憶體 待寫回 寫回中 交換快取 kernel stacks page tables locked memory dirty pages writeback swap cache ページテーブル 書き戻し待ち 페이지 테이블 쓰기 대기 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
         }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "power_profile" => "電源模式 電源方案 省電模式 效能模式 平衡模式 韌體電源策略 CPU 調頻策略 power profile power mode energy mode CPU frequency governor platform profile|查詢當前電源模式|目前 CPU 調頻策略是什麼|which power profile is active|電源モード|省電力モード|전원 모드|절전 모드",
@@ -667,6 +667,7 @@ fn aliases(name: &str) -> &'static str {
         "vault_check" => "憑證金庫 金庫連線 驗證金庫連線 代用憑證 授權連線 credential vault check connection",
         "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
+        "chat_web_status" => "網頁對話狀態|對話網頁網址|本站 HTTP HTTPS 開關|開機啟用|web chat service status|web chat URL|ウェブチャットの状態|웹 대화 상태",
         "local_ai_api_load" => "對外API忙碌 本地模型負載 推論請求耗時 推論失敗次數 API忙碌拒絕 gateway busy inference metrics provider load 429 API負載",
         "local_ai_status" => "本地AI 本地模型 推論服務 推論後端 顯示卡加速 CUDA Vulkan CPU 로컬 추론 ローカル推論",
         "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
@@ -1789,6 +1790,8 @@ mod tests {
         for (query, expected) in [
             ("查看本機記憶體用量、檔案快取與交換空間", "memory_status"),
             ("核心堆疊與頁表、待寫回記憶體", "memory_status"),
+            ("活動頁面和非活動頁面", "memory_status"),
+            ("inactive pages anonymous pages", "memory_status"),
             ("dirty pages writeback swap cache", "memory_status"),
             ("memory pressure and available RAM", "memory_status"),
             ("查 CPU、記憶體和磁碟的資源壓力", "system_pressure"),

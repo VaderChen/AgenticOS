@@ -10,6 +10,10 @@ sudo /usr/local/sbin/agenticos-chat-web http on
 sudo /usr/local/sbin/agenticos-chat-web http off
 ```
 
+已安裝網頁對話服務的設備可從「AI 供應商」的「本地」區塊分別切換 HTTP 與 HTTPS。按 F5 更新兩項狀態。若開機設定與實際執行狀態不符，各列會標出差異。此時關閉開關會同時停止服務及取消開機啟用。
+
+終端機可用 `agenticos --local-tool chat_web_status '{}'`，本機 MCP 呼叫同名工具即可查詢。讀取 `stdout` 中的 JSON，`enabled` 表示開機啟用，`running` 表示服務管理員回報正在執行。沒有權限讀取站台位址時，`url` 為 `null`。背景計畫可用 `/https/running` 或 `/http/enabled` 核對狀態。此工具不會改動開關，也不探測外部網路。
+
 以狀態指令顯示的完整網址登入。HTTP 使用 8080，HTTPS 使用 8443。HTTP 會明文傳送密碼、工作階段識別碼、圖片與訊息，僅適用於可信任的隔離網路。HTTPS 初次安裝產生設備專屬、自簽且有效期一年的憑證，請經可信管道核對憑證後再信任。管理員也可以在服務關閉時替換 `/etc/agenticos/chat-web/cert.pem` 和 `key.pem`。私鑰須限制為 root 讀取。建議為設備保留 DHCP 位址。若位址變動，請先停用服務，更新同一目錄下的 `address` 及對應憑證，再啟用。服務不會自動修改防火牆規則。
 
 登入使用本機桌面擁有者帳號，沿用 `/etc/agenticos/local-admin` 指定的使用者及系統密碼。其他帳號不能讀取共用桌面。預設 30 分鐘到期，重新載入頁面須重新登入。勾選「記住我」會使用 HttpOnly、SameSite Strict 的 Cookie，HTTP 最多維持 8 小時，HTTPS 最多 7 天。伺服器只在記憶體保留工作階段，登出或服務重新啟動後失效。請勿在共用設備上勾選。連續登入失敗五次後該來源須等候。桌面鎖定時不接受對話及圖片操作。授權登入者可透過 Agent 執行桌面任務，請勿將此服務轉送至網際網路。

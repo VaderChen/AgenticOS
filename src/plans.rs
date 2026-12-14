@@ -427,6 +427,9 @@ pub struct Verification {
 #[serde(rename_all = "snake_case")]
 enum CheckOperator {
     Eq,
+    Ne,
+    Gt,
+    Lt,
     Gte,
     Lte,
 }
@@ -526,7 +529,8 @@ impl VerificationCheck {
                     matches!(self.pointer.as_bytes().get(i + 1), Some(b'0' | b'1'))
                 })
                 && comparable_scalar(&self.value)
-                && (matches!(self.operator, CheckOperator::Eq) || self.value.is_number()),
+                && (matches!(self.operator, CheckOperator::Eq | CheckOperator::Ne)
+                    || self.value.is_number()),
             "invalid_outline"
         );
         self.tool.validate(offered)
@@ -540,11 +544,24 @@ impl VerificationCheck {
                 };
                 match self.operator {
                     CheckOperator::Eq => order.is_eq(),
+                    CheckOperator::Ne => !order.is_eq(),
+                    CheckOperator::Gt => order.is_gt(),
+                    CheckOperator::Lt => order.is_lt(),
                     CheckOperator::Gte => !order.is_lt(),
                     CheckOperator::Lte => !order.is_gt(),
                 }
             }
-            _ => matches!(self.operator, CheckOperator::Eq) && *actual == self.value,
+            // 不同型別或未知值不能當成「不等於」的成功證據。
+            _ if (actual.is_boolean() && self.value.is_boolean())
+                || (actual.is_string() && self.value.is_string()) =>
+            {
+                match self.operator {
+                    CheckOperator::Eq => *actual == self.value,
+                    CheckOperator::Ne => *actual != self.value,
+                    _ => false,
+                }
+            }
+            _ => false,
         }
     }
 
@@ -587,6 +604,9 @@ impl VerificationCheck {
     fn display(&self) -> String {
         let operator = match self.operator {
             CheckOperator::Eq => "=",
+            CheckOperator::Ne => "≠",
+            CheckOperator::Gt => ">",
+            CheckOperator::Lt => "<",
             CheckOperator::Gte => "≥",
             CheckOperator::Lte => "≤",
         };
@@ -619,6 +639,21 @@ fn verification_catalog() -> Vec<(&'static agent::Tool, &'static [&'static str])
                 "filesystem_capacity_for_path" => {
                     &["/bytes/available", "/inodes/available", "/read_only"]
                 }
+                "chat_web_status" => &[
+                    "/http/enabled",
+                    "/http/running",
+                    "/https/enabled",
+                    "/https/running",
+                ],
+                "memory_status" => &[
+                    "/available_bytes",
+                    "/available_estimated",
+                    "/used_bytes",
+                    "/total_bytes",
+                    "/active_bytes",
+                    "/inactive_bytes",
+                    "/swap/used_bytes",
+                ],
                 "cpu_activity" => &["/overall/busy_percent", "/cpus/0/online", "/cpus/0/usage/busy_percent"],
                 _ => return None,
             };
@@ -1514,7 +1549,8 @@ pub(crate) fn work_with_memory(model: &mut dyn Model, p: &Plan, facts: Value, me
         concat!(
             "Create a concrete ordered plan for the stated goal. Return only a JSON object with steps, an array of 1 to 12 items. ",
             "Use a short title string for writing or reasoning steps. For a step whose success depends on a measurable system outcome, use {title:<short title>,verification:<observable acceptance criterion that a read tool can check>}. ",
-            "When the goal gives an exact value or limit, use optional checks (up to four per step) with {tool:{name:<listed verification tool>,arguments:<exact required string arguments>},pointer:<JSON Pointer in stdout>,operator:<'eq'|'gte'|'lte'>,value:<expected JSON scalar>}. ",
+            "When the goal gives an exact value or limit, use optional checks (up to four per step) with {tool:{name:<listed verification tool>,arguments:<exact required string arguments>},pointer:<JSON Pointer in stdout>,operator:<'eq'|'ne'|'gt'|'lt'|'gte'|'lte'>,value:<expected JSON scalar>}. ",
+            "Use gt/lt for strictly above/below and gte/lte for inclusive numeric bounds. Use eq/ne for same-type numbers, strings or booleans. Never use ne to check for missing data. Reuse identical tool arguments for multiple checks on one sample. ",
             "Use only available verification_tools, matching the user's criterion and units. For example, a minimum of 1 GiB uses filesystem_capacity_for_path, pointer /bytes/available, operator gte, value 1073741824. Use the written criterion when no available tool can express the check. ",
             "Keep app creation and any follow-up verification in separate steps. Budget at least two rounds per structured step and three per step with only a written verification criterion. Do not execute steps."
         )
@@ -2490,6 +2526,74 @@ mod tests {
         }
         assert!(step.verification_evidence(&[4], true).is_err());
         step.verification_evidence(&[4], false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn structured_checks_preserve_strict_limits_and_types() -> Result<()> {
+        for (op, expected, lower, equal, higher) in [
+            ("gt", 80, false, false, true),
+            ("gte", 80, false, true, true),
+            ("lt", 80, true, false, false),
+            ("lte", 80, true, true, false),
+            ("eq", 80, false, true, false),
+            ("ne", 80, true, false, true),
+        ] {
+            let mut check: VerificationCheck = serde_json::from_value(json!({
+                "tool":{"name":"cpu_activity","arguments":{"cursor":"0","mode":"sample"}},
+                "pointer":"/overall/busy_percent","operator":op,"value":expected
+            }))?;
+            assert_eq!(check.accepts(&json!(79.999)), lower);
+            assert_eq!(check.accepts(&json!(80.0)), equal);
+            assert_eq!(check.accepts(&json!(80.001)), higher);
+            for bad in [json!(null), json!(false), json!("79"), json!([])] {
+                assert!(!check.accepts(&bad));
+            }
+            check.value = json!(9007199254740993_u64);
+            assert!(!check.accepts(&json!(9007199254740992.0)));
+            assert_eq!(check.accepts(&json!(9007199254740992_u64)), lower);
+            check.value = json!(true);
+            assert_eq!(check.accepts(&json!(false)), op == "ne");
+            assert!(!check.accepts(&json!(0)));
+            check.value = json!("idle");
+            assert_eq!(check.accepts(&json!("busy")), op == "ne");
+            assert_eq!(check.accepts(&json!("idle")), op == "eq");
+            assert!(!check.accepts(&json!(true)));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn structured_checks_share_one_live_memory_sample() -> Result<()> {
+        let offered: Vec<_> = verification_catalog().into_iter().map(|(t, _)| t).collect();
+        let tool = json!({"name":"memory_status","arguments":{}});
+        let draft: DraftStep = serde_json::from_value(json!({
+            "title":"驗收記憶體","verification":"核對記憶體總量及可用容量",
+            "checks":[
+                {"tool":tool,"pointer":"/total_bytes","operator":"gt","value":0},
+                {"tool":tool,"pointer":"/available_bytes","operator":"lt","value":u64::MAX},
+                {"tool":tool,"pointer":"/total_bytes","operator":"ne","value":0}
+            ]
+        }))?;
+        let mut step = draft.into_step(&offered)?;
+        step.verification.as_mut().unwrap().after = Some(0);
+        let Some(Inspection::Host(call)) = step.uncollected_checks() else {
+            panic!("同一份記憶體報告只需取樣一次");
+        };
+        step.readings.push(call.read(&std::sync::atomic::AtomicBool::new(false))?);
+        let step: Step = serde_json::from_value(serde_json::to_value(step)?)?;
+        assert!(step.uncollected_checks().is_none());
+        let detail = step.criterion_detail("zh-TW").unwrap();
+        assert!(detail.contains("/total_bytes > 0"));
+        assert!(detail.contains("/available_bytes < "));
+        assert!(detail.contains("/total_bytes ≠ 0"));
+        assert_eq!(detail.matches("\n符合 · 讀值 #1").count(), 3);
+        step.verification_evidence(&[1], false)?;
+        let invalid: VerificationCheck = serde_json::from_value(json!({
+            "tool":tool,"pointer":"/available_estimated","operator":"lt","value":true
+        }))?;
+        assert!(invalid.validate(&offered).is_err());
         Ok(())
     }
 

@@ -8,8 +8,11 @@ const first='{"b":[{"z":9007199254740993,"a":1e999}],"a":"x y"}';
 const kept=[first,'{"a":1,"a":2}','{"a":2,"a":1}',"1","1.0","-0","0","null","[]","{}",
   "[1,2]","[2,1]",'"a"','"\\u0061"','"a\\nb"'];
 const rows=[...kept,'{ "a":"x y", "b":[{"a":1e999,"z":9007199254740993}] }',...kept];
+const reversed=[...kept,'{"a":"x y","b":[{"a":1e999,"z":9007199254740993}]}',...kept].reverse();
 const cases=[["unique","["+rows.join(",\n")+"]","["+kept.join(",")+"]"],
-             ["unique-jsonl",rows.join("\r\n \t\r\n"),kept.join("\n")]];
+             ["unique-jsonl",rows.join("\r\n \t\r\n"),kept.join("\n")],
+             ["reverse","["+rows.join(",\n")+"]","["+reversed.join(",")+"]"],
+             ["reverse-jsonl",rows.join("\r\n \t\r\n"),reversed.join("\n")]];
 const binary=process.argv[2];
 const invoke=(args,input="",fail=false)=>{
   const r=spawnSync(binary,args,{input,encoding:"utf8",maxBuffer:16*1024*1024,timeout:30000});
@@ -35,6 +38,10 @@ if(binary){
     const out=invoke(["--mcp","--allow","json_tools"],calls.map(r=>JSON.stringify({jsonrpc:"2.0",...r})+"\n").join(""));
     assert.equal(JSON.parse(out.trimEnd().split("\n").at(-1)).result.structuredContent.text,want);
   }
+  assert.equal(invoke(["--json-tools","reverse-jsonl"],"\r\n \n"),"");
+  assert.equal(invoke(["--json-tools","reverse"]," [ ] "),"[]\n");
+  assert.match(invoke(["--json-tools","reverse-jsonl"],"1\n\n{\n[",true),/第 3 行/);
+  invoke(["--json-tools","reverse"],"{}",true);
   assert.equal(invoke(["--json-tools","unique-jsonl"],"\r\n \n"),"");
   assert.equal(invoke(["--json-tools","unique"]," [ ] "),"[]\n");
   assert.match(invoke(["--json-tools","unique-jsonl"],"1\n\n{",true),/3/);
@@ -57,22 +64,25 @@ if(binary){
           });
           await page.goto("https://json.test/");
           for(const [mode,text,want] of cases){
-            if(mode.endsWith("-jsonl"))await page.click("#jsonl");
+            if(mode.endsWith("-jsonl") && !await page.isVisible("#"+mode))await page.click("#jsonl");
             await page.fill("#source",text);
             const original=await page.inputValue("#source");
             await page.click("#"+mode);
             assert.equal(await page.inputValue("#result"),want);
             assert.equal(await page.inputValue("#source"),original);
-            assert.ok((await page.textContent("#status")).includes(rows.length+" → "+kept.length));
+            assert.ok((await page.textContent("#status")).includes(mode.startsWith("reverse")?String(rows.length):rows.length+" → "+kept.length));
             assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
           }
           await page.fill("#source","1\n\n{");
+          await page.click("#reverse-jsonl");
+          assert.match(await page.textContent("#status"),/JSONL 3/);
+          assert.equal(await page.inputValue("#result"),"");
           await page.click("#unique-jsonl");
           assert.match(await page.textContent("#status"),/JSONL 3/);
           assert.equal(await page.inputValue("#result"),"");
           assert.deepEqual(errors,[]);
           await page.close();
-          console.log(engine.name(),locale,"資料去重與行號檢查通過");
+          console.log(engine.name(),locale,"反轉順序、資料去重與行號檢查通過");
         }
       }finally{await browser.close();}
     }

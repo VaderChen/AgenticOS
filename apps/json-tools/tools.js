@@ -163,9 +163,10 @@
     ko:["필드 분석","각 레코드는 객체여야 합니다","필드 수가 4096개를 초과했습니다"]
   })[lang.split("-")[0]] || ["Field profile","Each record must be an object","More than 4096 fields"];
   $("profile").textContent=profileLabels[0];
+  $("reverse").textContent=({zh:"反轉順序",ja:"逆順にする",ko:"역순 정렬"})[lang.split("-")[0]]||"Reverse order";
   $("unique").textContent=({zh:"資料去重",ja:"重複削除",ko:"중복 제거"})[lang.split("-")[0]]||"Remove duplicates";
   $("summary-jsonl").onclick=()=>run("summary-jsonl");
-  for (const mode of ["duplicates","flatten","profile","unique"]) {
+  for (const mode of ["duplicates","flatten","profile","unique","reverse"]) {
     const button=$(mode+"-jsonl");
     button.textContent="JSONL · "+$(mode).textContent;
     button.onclick=()=>run(mode+"-jsonl");
@@ -603,21 +604,26 @@
     }
     return output;
   }
-  function unique(text,lines) {
+  function reorder(text,lines,reverse) {
     const seen=new Set(), kept=[];
     let count=0, index=0;
     for(const line of (lines?text:format(text,"to-jsonl")).split("\n")){
       index++;
       if(/^[ \t\r]*$/.test(line))continue;
       try {
-        const item=lines?format(line,"compact"):line, key=sortedDocument(item);
-        if(!seen.has(key)){seen.add(key);kept.push(item);}
+        const item=lines?format(line,"compact"):line;
+        if(reverse) kept.push(item);
+        else {
+          const key=sortedDocument(item);
+          if(!seen.has(key)){seen.add(key);kept.push(item);}
+        }
         count++;
       } catch(error){
         throw Error("JSONL "+index+" · "+(error instanceof SyntaxError?t[14]:error.message));
       }
     }
-    status.textContent=$("unique").textContent+" · "+count+" → "+kept.length;
+    if(reverse) kept.reverse();
+    status.textContent=reverse ? $("reverse").textContent+" · "+count : $("unique").textContent+" · "+count+" → "+kept.length;
     return lines?kept.join("\n"):"["+kept.join(",")+"]";
   }
   function readLines(text,mode) {
@@ -878,11 +884,12 @@
     try {
       if (bytes(source.value)>limit) throw Error(t[11]);
       const reading=mode.endsWith("-jsonl") && mode!=="to-jsonl";
-      const dedup=mode==="unique"||mode==="unique-jsonl";
-      const output = dedup ? unique(source.value,reading) : mode==="patch" ? compareActions[current]() : reading ? readLines(source.value,mode) : mode==="project" || mode==="steps" ? project(source.value,mode==="steps") : format(source.value,mode);
+      const reverse=mode==="reverse"||mode==="reverse-jsonl";
+      const ordering=reverse||mode==="unique"||mode==="unique-jsonl";
+      const output = ordering ? reorder(source.value,reading,reverse) : mode==="patch" ? compareActions[current]() : reading ? readLines(source.value,mode) : mode==="project" || mode==="steps" ? project(source.value,mode==="steps") : format(source.value,mode);
       const length = bytes(output);
       if (length > 4 * limit) throw Error(t[12]);
-      if (!dedup && !reading && mode!=="patch") status.textContent = mode === "steps" ? b[14] : mode === "project" || mode === "select" || mode === "keys" || mode === "find-key" ? pt[5] : t[8];
+      if (!ordering && !reading && mode!=="patch") status.textContent = mode === "steps" ? b[14] : mode === "project" || mode === "select" || mode === "keys" || mode === "find-key" ? pt[5] : t[8];
       if (mode !== "validate" && mode !== "validate-jsonl") {
         result.wrap = mode==="project" || mode==="steps" || mode==="keys" || mode==="find-key" ? "soft" : "off";
         result.value = output;
@@ -900,7 +907,7 @@
       status.textContent = error instanceof SyntaxError ? t[14] + " · " + error.message : error.message;
     }
   }
-  for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","unique"]) $(mode).onclick = () => run(mode);
+  for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","unique","reverse"]) $(mode).onclick = () => run(mode);
   $("keys").textContent=keysLabel[0];
   $("keys").onclick=()=>run("keys");
   const searchLabels=({

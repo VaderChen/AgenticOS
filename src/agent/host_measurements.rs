@@ -67,6 +67,7 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         return vec![];
     }
     let mut probes = vec![];
+    let web_chat = has(&["網頁對話", "對話網頁", "web chat", "ウェブチャット", "웹 대화"]);
     if has(&[
         "gpu",
         "顯示卡",
@@ -86,6 +87,13 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         probes.push(("gpu_status", json!({"cursor":"0"})));
     }
     if has(&[
+        "活動頁面",
+        "匿名頁面",
+        "active pages",
+        "anonymous pages",
+        "file-backed pages",
+        "アクティブページ",
+        "활성 페이지",
         "主記憶體",
         "系統記憶體",
         "實體記憶體",
@@ -118,6 +126,12 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         if has(&["負載", "load", "壓力", "pressure", "psi", "負荷", "부하"]) {
             probes.push(("system_pressure", json!({})));
         }
+    }
+    if web_chat && has(&[
+        "狀態", "網址", "開啟", "啟用", "執行中", "開關", "http", "status", "url",
+        "running", "enabled", "状態", "アドレス", "상태", "주소",
+    ]) {
+        probes.push(("chat_web_status", json!({})));
     }
     probes
 }
@@ -166,10 +180,13 @@ fn station_measurements_select_current_host_only() {
             [("cpu_activity", json!({"cursor":"0","mode":"sample"}))]
         );
     }
+    assert_eq!(requested("目前非活動頁面用量"), [("memory_status", json!({}))]);
     assert_eq!(requested("目前 CPU 負載")[1].0, "system_pressure");
     assert!(requested("如何查 CPU 使用率？").is_empty());
     assert_eq!(requested("目前系統記憶體與 GPU 狀態").len(), 2);
     assert!(requested("如何查詢目前 GPU 使用率？").is_empty());
+    assert_eq!(requested("目前網頁對話 HTTP 和 HTTPS 的狀態"), [("chat_web_status", json!({}))]);
+    assert!(requested("目前對外 API 狀態").is_empty());
     assert!(requested("目前天氣").is_empty());
     assert!(requested("不要查這台 GPU").is_empty());
 }

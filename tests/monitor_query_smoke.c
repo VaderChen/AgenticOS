@@ -1531,11 +1531,11 @@ static void verify_memory_metrics(void) {
   deliver("R\t0\tcpu\t\t10.00\t%");
   deliver("END");
   assert(samples == 1 && !querying && view_count() == 2 && *error);
-  assert(memory_detail_count() == 9);
+  assert(memory_detail_count() == 12);
   struct ListView list = memory_details_list(805,490);
-  assert(list.rows > 0 && list.rows < 9);
+  assert(list.rows > 0 && list.rows < 12);
   monitor_scroll(500,420,820,490,100);
-  assert(offset == 9-list.rows);
+  assert(offset == 12-list.rows);
   monitor_scroll(500,420,820,490,-100);
   assert(offset == 0);
   memory_amount("memory_dirty",size,sizeof size);
@@ -1548,12 +1548,17 @@ static void verify_memory_metrics(void) {
   deliver("R\t4\tmemory_dirty\t\t1048576\tB");
   deliver("R\t5\tmemory_writeback\t\t0\tB");
   deliver("R\t6\tmemory_swap_cached\t\t1024\tB");
+  deliver("R\t7\tmemory_inactive_file\t\t2097152\tB");
   deliver("END");
   memory_amount("memory_dirty",size,sizeof size);
   assert(!strcmp(size,"1.00 MiB"));
   assert(memory_reading("memory_writeback") && memory_reading("memory_swap_cached"));
+  memory_amount(memory_right[2].key,size,sizeof size);
+  assert(!strcmp(size,"2.00 MiB"));
   strcpy(rows[0].key,"memory_wired");
-  assert(memory_detail_count() == 4);
+  assert(memory_detail_count() == 5);
+  assert(!strcmp(memory_host_left[0].key,"memory_active"));
+  assert(!strcmp(memory_host_right[0].key,"memory_inactive"));
   monitor_close();
 }
 

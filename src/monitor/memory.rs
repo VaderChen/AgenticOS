@@ -18,6 +18,12 @@ pub struct MemoryStatus {
     pub shared_bytes: Option<u64>,
     pub reclaimable_slab_bytes: Option<u64>,
     pub unreclaimable_slab_bytes: Option<u64>,
+    pub active_bytes: Option<u64>,
+    pub active_anonymous_bytes: Option<u64>,
+    pub active_file_bytes: Option<u64>,
+    pub inactive_bytes: Option<u64>,
+    pub inactive_anonymous_bytes: Option<u64>,
+    pub inactive_file_bytes: Option<u64>,
     pub anonymous_bytes: Option<u64>,
     pub buffer_bytes: Option<u64>,
     pub file_backed_bytes: Option<u64>,
@@ -75,6 +81,12 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
         shared_bytes: shared,
         reclaimable_slab_bytes: bytes("SReclaimable"),
         unreclaimable_slab_bytes: bytes("SUnreclaim"),
+        active_bytes: bytes("Active"),
+        active_anonymous_bytes: bytes("Active(anon)"),
+        active_file_bytes: bytes("Active(file)"),
+        inactive_bytes: bytes("Inactive"),
+        inactive_anonymous_bytes: bytes("Inactive(anon)"),
+        inactive_file_bytes: bytes("Inactive(file)"),
         anonymous_bytes: bytes("AnonPages"),
         buffer_bytes: bytes("Buffers"),
         file_backed_bytes: bytes("AgenticOSFileBacked"),
@@ -130,7 +142,7 @@ pub fn read() -> Result<MemoryStatus> {
 
 impl MemoryStatus {
     pub fn metrics(&self) -> Vec<Metric> {
-        let mut rows = Vec::with_capacity(15);
+        let mut rows = Vec::with_capacity(38);
         let some = self.pressure.as_ref().and_then(|p| p.some.as_ref());
         let full = self.pressure.as_ref().and_then(|p| p.full.as_ref());
         let percent = self.used_bytes as f64 / self.total_bytes as f64 * 100.0;
@@ -194,6 +206,12 @@ impl MemoryStatus {
                 "不可回收核心快取",
                 self.unreclaimable_slab_bytes,
             ),
+            ("memory_active", "活動頁面", self.active_bytes),
+            ("memory_active_anon", "活動匿名頁", self.active_anonymous_bytes),
+            ("memory_active_file", "活動檔案頁", self.active_file_bytes),
+            ("memory_inactive", "非活動頁面", self.inactive_bytes),
+            ("memory_inactive_anon", "非活動匿名頁", self.inactive_anonymous_bytes),
+            ("memory_inactive_file", "非活動檔案頁", self.inactive_file_bytes),
             ("memory_anonymous", "匿名頁面", self.anonymous_bytes),
             ("memory_buffers", "緩衝區", self.buffer_bytes),
             ("memory_file_backed", "檔案支援記憶體", self.file_backed_bytes),
@@ -225,8 +243,12 @@ mod tests {
 
     #[test]
     fn apple_memory_dispatch_matches_monitor_rows() -> Result<()> {
-        let status = parse("MemTotal: 1000 kB\nMemAvailable: 700 kB\nAgenticOSEstimated: 1 kB\nAgenticOSActiveCPUs: 8\nAgenticOSMemoryPressure: critical\n", None)?;
+        let status = parse("MemTotal: 1000 kB\nMemAvailable: 700 kB\nActive: 280 kB\nInactive: 430 kB\nAgenticOSEstimated: 1 kB\nAgenticOSActiveCPUs: 8\nAgenticOSMemoryPressure: critical\n", None)?;
         let rows = status.metrics();
+        assert_eq!(status.active_bytes, Some(280 * 1024));
+        assert_eq!(status.inactive_bytes, Some(430 * 1024));
+        assert_eq!(status.available_bytes, 700 * 1024);
+        assert!(!rows.iter().any(|row| row.key == "memory_active_file"));
         assert_eq!(rows[3].key, "agent_dispatch");
         assert_eq!(rows[3].unit, "memory");
         assert_eq!(rows[3].value, format!("1 / {}", status.agent_dispatch.unwrap().capacity));
@@ -236,7 +258,7 @@ mod tests {
     #[test]
     fn kernel_and_writeback_metrics_keep_zero_and_skip_invalid_values() -> Result<()> {
         let report = parse(
-            "MemTotal: 1000 kB\nMemAvailable: 600 kB\nKernelStack: 3 kB\nPageTables: 5 kB\nMlocked: 7 kB\nDirty: 9 kB\nWriteback: 0 kB\nSwapCached: 11 kB\n",
+            "MemTotal: 1000 kB\nMemAvailable: 600 kB\nKernelStack: 3 kB\nPageTables: 5 kB\nMlocked: 7 kB\nDirty: 9 kB\nWriteback: 0 kB\nSwapCached: 11 kB\nActive(anon): 13 kB\nActive(file): 0 kB\nInactive(anon): 2 kB\nInactive(file): 17 kB\nActive: 13 kB\nInactive: 19 kB\n",
             None,
         )?;
         let rows = report.metrics();
@@ -247,6 +269,12 @@ mod tests {
             ("memory_dirty", 9),
             ("memory_writeback", 0),
             ("memory_swap_cached", 11),
+            ("memory_active", 13),
+            ("memory_inactive", 19),
+            ("memory_active_anon", 13),
+            ("memory_inactive_anon", 2),
+            ("memory_active_file", 0),
+            ("memory_inactive_file", 17),
         ] {
             let row = rows.iter().find(|row| row.key == key).unwrap();
             assert_eq!(row.value, (kib * 1024).to_string());

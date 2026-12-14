@@ -36,8 +36,8 @@ json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作�
 以上雙輸入步驟可用 pointer 選主資料，right、patch、lookup 可傳字串或 {"pointer":"/欄位"}，兩側均從本步輸入取值。
 例  agenticos --transform '[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"}}]' pair.json
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
-table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 codepoints、unicode-escape、binary、octal、json-bytes、hex-array 和 hex-escape）、json（mode 為 compact、pretty、from-jsonc、sort、unique、unique-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
+支援 select（pointer）、codec（from、to，含 codepoints、unicode-escape、binary、octal、json-bytes、hex-array 和 hex-escape）、json（mode 為 compact、pretty、from-jsonc、sort、reverse、reverse-jsonl、unique、unique-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]

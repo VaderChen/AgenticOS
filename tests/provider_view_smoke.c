@@ -133,6 +133,38 @@ int main(void) {
   }
   locale = 0;
   assert(provider_close());
+  web_available = true;
+  for (int height=360; height<=500; height+=2) {
+    struct ControlRect http=web_box(0,w,height), https=web_box(1,w,height);
+    assert(http.x+http.w < https.x && https.x+https.w <= w-20);
+    assert(http.y > choice_y(IMAGE_CHOICE,height)+choice_height(height));
+    assert(http.y+43+18 <= height-46);
+  }
+  op = WEB_STATUS;
+  inventory("https://192.0.2.1:8443 enabled=false running=false");
+  inventory("http://192.0.2.1:8080 enabled=true running=true");
+  assert(web_seen==3 && web_running[0] && web_enabled[0] && !web_running[1] && !web_enabled[1]);
+  op = IDLE;
+  assert(web_state(0)==T_proc_running && web_state(1)==T_alarm_off);
+  web_running[0]=false;
+  web_running[1]=true;
+  assert(web_state(0)==T_web_start_only && web_state(1)==T_web_running_only);
+  web_running[0]=true;
+  web_running[1]=false;
+  struct ControlRect http = web_box(0,w,h);
+  provider_tap(http.x+http.w-14,http.y+15,w,h);
+  assert(op == WEB_CHANGE && web_target == 0 && !provider_close());
+  stop_worker();
+  provider_key(KEY_TAB,true);
+  provider_key(KEY_SPACE,true);
+  assert(op == WEB_CHANGE && web_target == 1 && !navigation_visible());
+  stop_worker();
+  provider_key(KEY_F5,true);
+  assert(op==WEB_STATUS && !web_seen);
+  inventory("http://192.0.2.1:8080 enabled=unknown running=true");
+  assert(error && !web_seen);
+  assert(provider_close());
+  assert(!web_available);
   active_kind=CUSTOM;
   provider_tap(60,choice_y(IMAGE_CHOICE,h)+10,w,h);
   assert(page==LOCAL_IMAGES && active_kind==CUSTOM && !primary());

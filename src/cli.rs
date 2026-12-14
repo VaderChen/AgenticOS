@@ -1,6 +1,9 @@
 #[cfg(target_os = "linux")]
 #[path = "document_tools.rs"]
 mod documents;
+#[cfg(target_os = "linux")]
+#[path = "chat_web_status.rs"]
+mod chat_web_status;
 use super::Tool;
 use crate::{host_lookup, process::executable};
 use anyhow::{Context, Result, ensure};
@@ -34,6 +37,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "bmc_listener_status",
         "Read this AgenticOS host's incoming IPMI and Redfish listeners. Report whether each is configured, enabled, applying a port change, listening, or blocked by a bind error. Includes requested port and actual bound address when available. Does not query remote controllers or reveal management credentials.",
+        &[],
+    ),
+    (
+        "chat_web_status",
+        "唯讀查詢本站網頁對話 HTTP 與 HTTPS 服務。stdout 是 JSON，http 和 https 各自列出開機啟用 enabled、執行中 running、兩者是否一致 startup_matches_runtime 和設定網址 url。網址未知時為 null。執行中不保證網路可達。與模型 API 分開管理。",
         &[],
     ),
     (
@@ -661,7 +669,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "memory_status",
-        "Read Linux system-wide RAM totals, available and used RAM, file cache, shared memory, kernel slab, kernel stacks, page tables, locked memory, dirty and writeback pages, swap cache and swap usage. Reports memory PSI some and full stall percentages for 10, 60 and 300 seconds and cumulative microseconds when available. An estimated available value uses the older-kernel fallback. Byte fields are integer counts.",
+        "Read Linux system-wide RAM totals, available and used RAM, file cache, shared memory, kernel slab, kernel stacks, page tables, locked memory, active and inactive pages with anonymous and file breakdowns when reported, dirty and writeback pages, swap cache and swap usage. Reports memory PSI some and full stall percentages for 10, 60 and 300 seconds and cumulative microseconds when available. Inactive pages are not equivalent to available RAM. Page activity overlaps other categories. An estimated available value uses the older-kernel fallback. Byte fields are integer counts.",
         &[],
     ),
     (
@@ -827,7 +835,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "table_tools",
-        "本機表格工具。text 為 CSV、TSV、JSON 二維字串陣列或物件陣列，最多 32 KiB。from 和 to 可選 csv、tsv、json、records（JSON 物件陣列，查詢固定保留首列欄名，輸出值為字串）。action 為 convert 轉換、transpose 轉置、unique 保留首次出現的列、fill_down 向下填滿、fill_up 向上填滿、fill_right 向右填滿、fill_left 向左填滿、trim 修剪每格首尾空白、drop_blank_rows 移除全空列、drop_blank_columns 移除全空欄、clean 同時執行這三項整理。halfwidth 將英數轉半形，fullwidth 將英數轉全形。整理包含欄名，records 保留首列。填滿保留首列欄名，上下沿同欄、左右沿同列，以最近的非空白資料補空白格，其他操作包含首列，回傳 text、rows 和 columns。",
+        "本機表格工具。text 為 CSV、TSV、JSON 二維字串陣列或物件陣列，最多 32 KiB。from 和 to 可選 csv、tsv、json、records（JSON 物件陣列，查詢固定保留首列欄名，輸出值為字串）。action 為 convert 轉換、transpose 轉置、unique 保留首次出現的列、fill_down 向下填滿、fill_up 向上填滿、fill_right 向右填滿、fill_left 向左填滿、trim 修剪每格首尾空白、drop_blank_rows 移除全空列、drop_blank_columns 移除全空欄、clean 同時執行這三項整理。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。整理包含欄名，records 保留首列。填滿保留首列欄名，上下沿同欄、左右沿同列，以最近的非空白資料補空白格，其他操作包含首列，回傳 text、rows 和 columns。",
         &["text", "from", "to", "action"],
     ),
     (
@@ -872,7 +880,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "json_tools",
-        "在本機檢查 JSON 語法或調整空白。unique 對陣列去重，unique-jsonl 對逐行資料去重，忽略物件鍵序與字串外空白，保留首筆和字面值。from-jsonc 可將帶註解和尾端逗號的設定檔轉成縮排 JSON，保留字串、重複鍵和數值原文。text 為 JSON 原文，最多 32 KiB。mode 可選 profile（物件陣列）或 profile-jsonl（逐行物件）分析第一層欄位，回傳 records、fields，逐欄區分 missing、nulls 與各型別數量，最多 4096 欄，拒絕同筆重複欄名。其他模式有 validate、duplicates-jsonl（逐筆找重複鍵，保留原始行列）、flatten-jsonl（逐筆展開 line、pointer 和原始 value，行號從 1 起算）、summary-jsonl（逐行統計 JSONL，records 是非空白記錄筆數，其餘同 summary）、summary（各型別值數、鍵數與最大容器深度，保留重複鍵計數）、flatten（依原順序列出純量及空容器的 pointer 和 value，保留重複路徑）、duplicates（列出重複鍵的 JSON 指標 pointer、首次與本次位置 first_line、first_column、line、column，從 1 起算，無重複時為空陣列）、pretty、compact、sort（遞迴依鍵名排序並縮排）、validate-jsonl（逐行驗證）、from-jsonl（匯入為陣列）、to-jsonl（每個陣列元素一行）。保留重複鍵、陣列順序與數字精度，只有 sort 會調整欄位順序。",
+        "在本機檢查 JSON 語法或調整空白。reverse 反轉陣列，reverse-jsonl 反轉逐行資料，保留重複紀錄及巢狀順序。unique 對陣列去重，unique-jsonl 對逐行資料去重，忽略物件鍵序與字串外空白，保留首筆和字面值。from-jsonc 可將帶註解和尾端逗號的設定檔轉成縮排 JSON，保留字串、重複鍵和數值原文。text 為 JSON 原文，最多 32 KiB。mode 可選 profile（物件陣列）或 profile-jsonl（逐行物件）分析第一層欄位，回傳 records、fields，逐欄區分 missing、nulls 與各型別數量，最多 4096 欄，拒絕同筆重複欄名。其他模式有 validate、duplicates-jsonl（逐筆找重複鍵，保留原始行列）、flatten-jsonl（逐筆展開 line、pointer 和原始 value，行號從 1 起算）、summary-jsonl（逐行統計 JSONL，records 是非空白記錄筆數，其餘同 summary）、summary（各型別值數、鍵數與最大容器深度，保留重複鍵計數）、flatten（依原順序列出純量及空容器的 pointer 和 value，保留重複路徑）、duplicates（列出重複鍵的 JSON 指標 pointer、首次與本次位置 first_line、first_column、line、column，從 1 起算，無重複時為空陣列）、pretty、compact、sort（遞迴依鍵名排序並縮排）、validate-jsonl（逐行驗證）、from-jsonl（匯入為陣列）、to-jsonl（每個陣列元素一行）。保留重複鍵、陣列順序與數字精度，只有 sort 會調整欄位順序。",
         &["text", "mode"],
     ),
     (
@@ -1789,7 +1797,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "list_bmc_controllers"
                 | "bmc_query"
                 | "bmc_listener_status"
-                | "firewall_status" | "local_ai_api_load"
+                | "firewall_status" | "local_ai_api_load" | "chat_web_status"
                 | "gpu_status"
                 | "desktop_display"
                 | "desktop_device_levels"
@@ -1847,7 +1855,7 @@ fn platform_program(name: &str) -> Option<&str> {
     let linux = cfg!(target_os = "linux");
     match name {
         "list_bmc_controllers" | "bmc_query" | "scheduled_tasks" => linux.then_some("agenticos-monitor"),
-        "bmc_listener_status" | "firewall_status" | "local_ai_api_load" => linux.then_some(name),
+        "bmc_listener_status" | "firewall_status" | "local_ai_api_load" | "chat_web_status" => linux.then_some(name),
         "host_svn" => linux.then_some("svn"),
         "host_file_merge" => linux.then_some("diff3"),
         "host_git_status" | "host_git_status_filter" | "host_git_status_page" | "host_git_history" | "host_git_history_filter" | "host_git_blame" | "host_git_file_history" | "host_git_history_page" | "host_git_commit_changes" | "host_git_diff" => linux.then_some("git"),
@@ -2027,6 +2035,8 @@ fn program(name: &str) -> Option<&str> {
         "lspci" => Path::new("/sys/bus/pci/devices").is_dir(),
         "lslocks" => Path::new("/proc/locks").is_file(),
         "lsmod" => Path::new("/proc/modules").exists(),
+        #[cfg(target_os = "linux")]
+        "chat_web_status" => executable(chat_web_status::CONTROL).is_some(),
         "kernel_memory" | "memory_status" => Path::new("/proc/meminfo").is_file(),
         "swap_devices" | "swap_status" => Path::new("/proc/swaps").is_file(),
         _ => true,
@@ -2961,6 +2971,8 @@ pub(super) fn run_observed(
             };
             return Ok(report);
         }
+        #[cfg(target_os = "linux")]
+        "chat_web_status" => return chat_web_status::read(until, stop),
         #[cfg(target_os = "linux")]
         "memory_status" => {
             let status = crate::monitor::memory::read()?;

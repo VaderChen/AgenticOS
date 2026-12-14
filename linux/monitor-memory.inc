@@ -2,6 +2,9 @@
 enum { MEMORY_METRIC_HEIGHT = 24 };
 struct MemoryDetail { const char *key; unsigned label; };
 static const struct MemoryDetail memory_left[] = {
+  {"memory_active",T_monitor_ram_active},
+  {"memory_active_anon",T_monitor_ram_active_anon},
+  {"memory_active_file",T_monitor_ram_active_file},
   {"memory_anonymous",T_monitor_ram_anonymous},
   {"memory_cache",T_monitor_ram_cache},
   {"memory_buffers",T_monitor_ram_buffers},
@@ -13,12 +16,22 @@ static const struct MemoryDetail memory_left[] = {
   {"memory_locked",T_monitor_ram_locked},
 };
 static const struct MemoryDetail memory_host_left[] = {
+  {"memory_active",T_monitor_ram_active},
   {"memory_anonymous",T_monitor_ram_anonymous},
   {"memory_file_backed",T_monitor_ram_file_backed},
   {"memory_wired",T_monitor_ram_wired},
   {"memory_purgeable",T_monitor_ram_purgeable},
 };
+static const struct MemoryDetail memory_host_right[] = {
+  {"memory_inactive",T_monitor_ram_inactive},
+  {"memory_swap_used",T_monitor_swap},
+  {"memory_compressed",T_monitor_ram_compressed},
+  {"memory_swap_in",T_monitor_ram_swapped},
+};
 static const struct MemoryDetail memory_right[] = {
+  {"memory_inactive",T_monitor_ram_inactive},
+  {"memory_inactive_anon",T_monitor_ram_inactive_anon},
+  {"memory_inactive_file",T_monitor_ram_inactive_file},
   {"memory_commit_limit",T_monitor_ram_commit_limit},
   {"memory_committed",T_monitor_ram_committed},
   {"memory_swap_used",T_monitor_swap},
@@ -160,8 +173,8 @@ static void draw_memory_monitor(int x,int right,int h) {
       const struct MemoryDetail *item = host ? &memory_host_left[i] : &memory_left[i];
       memory_amount(item->key,left,sizeof left);
       disk_metric(x+12,y,left_w-24,MEMORY_METRIC_HEIGHT,item->label,left);
-      if (host && i >= 3) continue;
-      item = &memory_right[host ? i+2 : i];
+      if (host && (size_t)i >= sizeof memory_host_right/sizeof *memory_host_right) continue;
+      item = host ? &memory_host_right[i] : &memory_right[i];
       if (item->label == T_monitor_swap || item->label == T_monitor_ram_swapped) {
         memory_amount(item->key,first,sizeof first);
         memory_amount(item->label == T_monitor_swap ? "memory_swap_total" : "memory_swap_out",next,sizeof next);

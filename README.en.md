@@ -47,6 +47,14 @@ Linux manages hardware and processes. The native C desktop handles windows, touc
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1214 build 1729 · OTA · Local models and web chat**
+
+AI provider now separates local chat and image models. Choose one of seven aspect ratios at standard or high resolution. On x64 devices with the web chat service installed, the Local section has separate HTTP and HTTPS switches with startup and runtime status. Prefer HTTPS because HTTP is unencrypted.
+
+Activity Monitor compares active and inactive memory. Agent plans support strict limits, and local MCP clients can check web chat with `chat_web_status`. JSON Tools can reverse records. Table Tools can change case and normalize whitespace.
+
+Install through Software Update and restart on ARM64 or x64. The standard ISO remains at build 0612. Web chat is a separate installation.
+
 **0.26.1214 build 1057 · OTA · Background desktops, calendar and reconciliation**
 
 Press Super + Tab to manage up to eight desktops. In Quick Search, select apps with F6 and press Shift + Enter to launch them on a new background desktop or move a group of open windows there.

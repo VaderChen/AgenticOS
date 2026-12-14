@@ -1921,6 +1921,8 @@ Agent 可先用 `cli.terminal_tabs` 取得依畫面順序排列的分頁，再�
 
 左欄「記憶體」每秒取樣，顯示已用與可用 RAM、檔案快取、共享記憶體、核心快取及交換空間。壓力圖使用 Linux PSI 的 10 秒平均值。「部分停等」是至少一項工作因記憶體停等的時間占比，「全體停等」是所有活躍工作同時停等的時間占比。兩張壓力圖共用縱軸。核心缺少 PSI 時顯示「—」。缺少 `MemAvailable` 的舊核心會將可用容量標為估計，沿用系統總覽的算法。縮小或關閉視窗時會暫停取樣。[macOS 活動監視器](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Linux /proc](https://docs.kernel.org/filesystems/proc.html) · [Linux PSI](https://docs.kernel.org/accounting/psi.html)
 
+活動監視器並列活動頁面（`active_bytes`）與非活動頁面（`inactive_bytes`）。Linux 另列匿名頁（`active_anonymous_bytes`、`inactive_anonymous_bytes`）及檔案頁（`active_file_bytes`、`inactive_file_bytes`）。Apple App 使用主機的 Mach 頁面統計，未提供的細分欄位為 `null`。頁面活動狀態與快取等分類有重疊，不能累加估算總用量。要判斷還有多少記憶體可用，請看 `available_bytes`。
+
 Linux 記憶體明細可向下捲動查看核心堆疊、頁表、鎖定記憶體、待寫回、寫回中及交換快取。對應 JSON 欄位依序為 `kernel_stack_bytes`、`page_tables_bytes`、`locked_bytes`、`dirty_bytes`、`writeback_bytes`、`swap_cached_bytes`。這些數值直接取自 `/proc/meminfo`，不另計入已用總量。核心未提供的數值在桌面顯示「—」，JSON 回傳 `null`，實際為零時保留 0。
 
 終端機可用 `agenticos-monitor memory-status [--json]` 查詢。JSON 容量以位元組表示，並列出可取得的 10／60／300 秒壓力平均與累計停等微秒。Agent 和背景計畫可用 `cli.memory_status` 取得相同欄位，例如用 `/available_bytes` 驗收可用容量。通用 Linux 終端機也可使用 `free -h` 查容量，或使用既有的 `agenticos-monitor swap-status --json` 逐一查看交換裝置。
@@ -2276,7 +2278,20 @@ Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '
 
 具備可量測驗收條件的步驟可先進入「驗證中」。模型需引用同一步驟在進入驗證後取得的成功讀值，才能將步驟標為完成。服務核對讀值編號、取得階段及執行結果，並拒絕引用驗證前、失敗、重複或不存在的讀值。驗收條件和驗證起點隨計畫存檔，重啟後可繼續查詢。完成的步驟會在工具證據頁標記使用過的讀值。這套流程參考 NR-Intern 的計畫驗證階段。
 
-有明確數值或狀態的步驟可保存最多四項結構化驗收。每項指定唯讀主機工具、完整參數、工具輸出內的 JSON Pointer，以及等於、大於等於或小於等於條件。例如要求根檔案系統至少有 1 GiB 可用，可核對 `filesystem_capacity_for_path` 的 `/bytes/available ≥ 1073741824`。計畫畫面可查看實際保存的條件。服務會核對相同工具與參數在本次驗證的最新讀值，全部條件達標且引用正確後才能完成。較早的成功值、缺欄位、未知值、型別不符與讀取失敗均無法通過。純文字條件仍由模型依引用的證據判讀。
+有明確數值或狀態的步驟可保存最多四項結構化驗收。每項指定唯讀主機工具、完整參數、工具輸出內的 JSON Pointer，以及比較條件。數值、布林值和字串可以用 `eq`（等於）或 `ne`（不等於）比對同型別的值。數值另支援 `gt`（大於）、`lt`（小於）、`gte`（大於等於）與 `lte`（小於等於）。例如要求根檔案系統至少有 1 GiB 可用，可核對 `filesystem_capacity_for_path` 的 `/bytes/available ≥ 1073741824`。計畫畫面可查看實際保存的條件。服務會核對相同工具與參數在本次驗證的最新讀值，全部條件達標且引用正確後才能完成。較早的成功值、缺欄位、未知值、型別不符與讀取失敗均無法通過。純文字條件仍由模型依引用的證據判讀。
+
+例如要求「可用記憶體超過 2 GiB，且系統有直接回報可用容量」，可讓計畫以同一份 `memory_status` 報告核對兩項條件。剛好 2 GiB 不會通過 `gt`，若需求是「至少 2 GiB」則改用 `gte`。缺少估算標記時，`ne` 也不能當成符合條件。
+
+```json
+{
+  "title": "核對可用記憶體",
+  "verification": "可用容量超過 2 GiB 且不是估算值",
+  "checks": [
+    {"tool":{"name":"memory_status","arguments":{}},"pointer":"/available_bytes","operator":"gt","value":2147483648},
+    {"tool":{"name":"memory_status","arguments":{}},"pointer":"/available_estimated","operator":"ne","value":true}
+  ]
+}
+```
 
 進入結構化驗證時，服務會立即排入已保存的唯讀查詢。多條條件使用相同工具與參數時會共用一筆讀值，不同查詢則沿用背景並行執行。驗證起點與待查詢清單會一起存檔，重啟可直接接續。手動暫停後繼續時，服務會補做本次驗證尚無讀值的查詢。步驟詳細頁顯示實測值、符合狀態與證據編號，模型取得同一份判定。首次取樣由服務派送，可省去一次模型回合。
 

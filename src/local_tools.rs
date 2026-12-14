@@ -56,7 +56,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.text-diff" {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
             "name":{"en":"Text Diff","zh-TW":"文字比對","ja":"テキスト比較","ko":"텍스트 비교"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/text-diff/index.html"),

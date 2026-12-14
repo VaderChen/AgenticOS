@@ -2,6 +2,18 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 反轉紀錄順序
+
+貼上 JSON 陣列後按「反轉順序」，或展開「JSONL」按「JSONL · 反轉順序」。若日誌原本依時間由舊到新排列，就能先看最新紀錄。這項操作只反轉最外層的順序，保留重複紀錄、物件鍵序、巢狀陣列和數值原文。輸出會移除字串外的排版空白，JSONL 會略過空白行。遇到無效資料時會指出原始行號，整批不輸出。
+
+```sh
+printf '%s\n' '[1,[2,3],4,4]' | agenticos --json-tools reverse
+agenticos --json-tools reverse-jsonl events.jsonl
+agenticos --transform '[{"op":"json","mode":"reverse-jsonl"},{"op":"json","mode":"unique-jsonl"}]' < events.jsonl
+```
+
+第一行輸出 `[4,4,[2,3],1]`。第三行先反轉再去重，重複紀錄保留原檔最後一次出現的那筆。MCP 使用 `json_tools`，將原文放入 `text`，`mode` 選 `reverse` 或 `reverse-jsonl`。
+
 ## 移除重複資料
 
 貼上 JSON 陣列後按「資料去重」。若每行各有一筆 JSON，展開「JSONL」再按「JSONL · 資料去重」。狀態列會顯示處理前後的筆數，結果區保留每組第一筆資料的鍵序與各筆出現的先後順序。原文不會被覆寫。

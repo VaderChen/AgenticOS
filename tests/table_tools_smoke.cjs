@@ -22,7 +22,7 @@ assert.ok(updates.length);
 for(const row of updates) assert.equal(row.split("\t")[2],digest);
 const lookup=JSON.parse(invoke(["--find-tools","CSV 轉 JSON","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"table_tools");
-const formats=["csv","tsv","json"],actions=["convert","transpose","unique","fill_down","fill_up","fill_right","fill_left","trim","drop_blank_rows","drop_blank_columns","clean","halfwidth","fullwidth"];
+const formats=["csv","tsv","json"],actions=["convert","transpose","unique","fill_down","fill_up","fill_right","fill_left","trim","drop_blank_rows","drop_blank_columns","clean","halfwidth","fullwidth","uppercase","lowercase","compact"];
 for(const key of ["from","to","action"])
   assert.deepEqual(lookup.tool.parameters.properties[key].enum,key==="action"?actions:[...formats,"records"]);
 const apiRows='[{"b":9007199254740993,"2":null},{"__proto__":[1, {"k":2}],"b":1e999,"2":true},{}]';

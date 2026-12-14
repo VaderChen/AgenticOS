@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## Local models and web chat · 0.26.1214 build 1729
+
+AI provider now separates local chat and image models. Choose one of seven aspect ratios at standard or high resolution. On x64 devices with the web chat service installed, the Local section has separate HTTP and HTTPS switches with startup and runtime status. Prefer HTTPS because HTTP is unencrypted.
+
+Activity Monitor compares active and inactive memory. Agent plans support strict limits, and local MCP clients can check web chat with `chat_web_status`. JSON Tools can reverse records. Table Tools can change case and normalize whitespace.
+
 ## Background desktops, calendar and reconciliation · 0.26.1214 build 1057
 
 Press Super + Tab to manage up to eight desktops. In Quick Search, select apps with F6 and press Shift + Enter to launch them on a new background desktop or move a group of open windows there.

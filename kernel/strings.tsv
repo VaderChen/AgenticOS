@@ -3361,3 +3361,15 @@ image_install_hint	Select a model to install the image engine and download its w
 image_install_engine	Installing the image generation engine…	正在安裝圖片生成應用程式…	画像生成アプリをインストール中…	이미지 생성 앱을 설치하는 중…
 image_install_device	A supported NVIDIA or Radeon runtime is required.	需先安裝支援的 NVIDIA 或 Radeon 執行環境。	対応する NVIDIA または Radeon 実行環境が必要です。	지원되는 NVIDIA 또는 Radeon 실행 환경이 필요합니다.
 image_install_ready	Image model selected.	已選用圖片生成模型。	画像生成モデルを選択しました。	이미지 생성 모델을 선택했습니다.
+monitor_ram_active	Active pages	活動頁面	アクティブページ	활성 페이지
+monitor_ram_active_anon	Active anon	活動匿名頁	アクティブ匿名	활성 익명
+monitor_ram_active_file	Active file	活動檔案頁	アクティブファイル	활성 파일
+monitor_ram_inactive	Inactive pages	非活動頁面	非アクティブページ	비활성 페이지
+monitor_ram_inactive_anon	Inactive anon	非活動匿名頁	非アクティブ匿名	비활성 익명
+monitor_ram_inactive_file	Inactive file	非活動檔案頁	非アクティブファイル	비활성 파일
+web_chat	Web chat	網頁對話	ウェブチャット	웹 대화
+web_switch_warning	HTTP is unencrypted. Only use on trusted networks.	HTTP 連線未加密，請只在可信任的網路使用。	HTTP は暗号化されません。信頼できるネットワークでのみ使用してください。	HTTP는 암호화되지 않습니다. 신뢰할 수 있는 네트워크에서만 사용하세요.
+web_switch_error	Check web chat permissions. F5 to refresh.	請檢查網頁對話服務權限，按 F5 更新。	権限を確認し、F5 で更新してください。	권한을 확인하고 F5로 새로 고치세요.
+web_switch_partial	Startup and running states differ. F5 to refresh.	開機設定與執行狀態不同，按 F5 更新。	起動設定と実行状態が異なります。F5 で更新。	시작 설정과 실행 상태가 다릅니다. F5로 새로 고치세요.
+web_start_only	Enabled at startup · Stopped	開機啟用 · 目前已停止	自動起動オン · 停止中	자동 시작 켜짐 · 중지됨
+web_running_only	Running · No autostart	執行中 · 不隨開機啟動	実行中 · 自動起動オフ	실행 중 · 자동 시작 꺼짐

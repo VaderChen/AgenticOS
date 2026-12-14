@@ -27,7 +27,7 @@ enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
-                 RUNTIME_STATUS, INFERENCE_BUDGET, STRATA_ON, STRATA_OFF, GENERATE_MODEL, API_STATUS, API_ON, API_OFF, API_KEY };
+                 RUNTIME_STATUS, INFERENCE_BUDGET, STRATA_ON, STRATA_OFF, GENERATE_MODEL, WEB_STATUS, WEB_CHANGE, API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
        LOCAL_TOP = 84, LOCAL_LIMIT = 16 };
 struct LocalChoice {
@@ -85,6 +85,11 @@ struct ApiLoad {
 static struct ApiLoad api_load;
 static bool live, manual, invalid_line, remove_current;
 static bool first_boot;
+#define CHAT_CONTROL "/usr/local/sbin/agenticos-chat-web"
+static bool web_available, web_enabled[2], web_running[2], web_failed;
+static unsigned web_seen;
+static int web_target;
+static const char *const web_protocol[] = {"http", "https"};
 static unsigned error;
 static unsigned phase;
 static int percent;
@@ -142,12 +147,14 @@ static void reset(void) {
   page = CHOOSE;
   error = 0;
   first_boot = false;
+  web_available = web_failed = false;
+  web_seen = 0;
   phase = 0;
   percent = -1;
 }
 bool provider_close(void) {
   if (op == INSTALL_LOCAL || op == SAVE || op == ACTIVATE || op == CACHE_ROUTING ||
-      op == STRATA_ON || op == STRATA_OFF || op == GENERATE_MODEL || op == API_ON || op == API_OFF)
+      op == STRATA_ON || op == STRATA_OFF || op == GENERATE_MODEL || op == WEB_CHANGE || op == API_ON || op == API_OFF)
     return false;
   if (first_boot)
     unlink(LOCAL_AI_OFFER);
@@ -176,7 +183,8 @@ static void start(enum Operation task) {
     budget_cache = budget_threads = 0;
     memset(launch_values,0,sizeof launch_values);
   }
-  if (task != STATUS && task != CACHE_ROUTING && (kind < 0 || kind >= KIND_COUNT))
+  if (task == WEB_STATUS) web_seen = 0;
+  if (task != WEB_STATUS && task != WEB_CHANGE && task != STATUS && task != CACHE_ROUTING && (kind < 0 || kind >= KIND_COUNT))
     return;
   const char *source = active_kind >= 0 ? kinds[active_kind] : "";
   const char *disposition = remove_current ? "remove" : "keep";
@@ -205,6 +213,14 @@ static void start(enum Operation task) {
     }
     if (task == INFERENCE_BUDGET) {
       execl("/opt/agenticos/agenticos","agenticos","--local-ai-status","--budget-ui",(char *)NULL);
+      _exit(127);
+    }
+    if (task == WEB_STATUS || task == WEB_CHANGE) {
+      if (task == WEB_STATUS)
+        execl(CHAT_CONTROL, "agenticos-chat-web", "status", (char *)NULL);
+      else
+        execl(CHAT_CONTROL, "agenticos-chat-web", web_protocol[web_target],
+              web_enabled[web_target] || web_running[web_target] ? "off" : "on", (char *)NULL);
       _exit(127);
     }
     if (task >= API_STATUS) {
@@ -267,6 +283,7 @@ void provider_open(bool installer) {
     return;
   reset();
   live = installer;
+  web_available = !live && access(CHAT_CONTROL, X_OK) == 0;
   start(STATUS);
 }
 static void provider_inventory(char *record) {
@@ -370,6 +387,25 @@ static struct ApiLoad read_api_load(char *record) {
 }
 static void result_line(void) {
   line[used] = 0;
+  if (op == WEB_CHANGE) return;
+  if (op == WEB_STATUS) {
+    char protocol[6], enabled[6], running[6], extra;
+    if (strlen(line) != used ||
+        sscanf(line,"%5[a-z]://%*s enabled=%5[a-z] running=%5[a-z]%c",
+               protocol, enabled, running, &extra) != 3 ||
+        (strcmp(protocol,"http") && strcmp(protocol,"https")) ||
+        (strcmp(enabled,"true") && strcmp(enabled,"false")) ||
+        (strcmp(running,"true") && strcmp(running,"false"))) {
+      error = T_web_switch_error;
+      return;
+    }
+    int i = !strcmp(protocol,"https");
+    if (web_seen & (1u << i)) error = T_web_switch_error;
+    web_seen |= 1u << i;
+    web_enabled[i] = !strcmp(enabled,"true");
+    web_running[i] = !strcmp(running,"true");
+    return;
+  }
   if (op == INFERENCE_BUDGET) {
     // 啟動參數缺漏用短橫線，保留快取容量設定為零的情況。
     char *fields[5], *next=line;
@@ -504,6 +540,14 @@ void provider_poll(void) {
       runtime_pid = 0;
     }
   }
+  if (task == WEB_STATUS && (error || web_seen != 3)) {
+    web_seen = 0;
+    error = T_web_switch_error;
+  }
+  if (task == WEB_CHANGE || (task == STATUS && web_available && !error)) {
+    web_failed = error != 0;
+    start(WEB_STATUS);
+  }
   if (task == INFERENCE_BUDGET && (error || !budget_cache)) {
     budget_cache = budget_threads = 0;
     error = T_monitor_unavailable;
@@ -592,7 +636,7 @@ static const char *kind_label(int i) {
 static int body_y(int y) { return y+(live?SETUP_HEADER_END:0); }
 static int choice_height(int h) {
   if (!live) {
-    int pitch = (h-46-TOP-GROUP_TITLE_HEIGHT-27)/(KIND_COUNT+1);
+    int pitch = (h-46-(web_available ? 74 : 0)-TOP-GROUP_TITLE_HEIGHT-27)/(KIND_COUNT+1);
     return (pitch>PITCH ? PITCH : pitch<24 ? 24 : pitch)-3;
   }
   int height=(h-46-40-body_y(46)-14)/3;
@@ -601,6 +645,21 @@ static int choice_height(int h) {
 static int choice_y(int i,int h) {
   if (live) return body_y(46+i*(choice_height(h)+7));
   return TOP + GROUP_TITLE_HEIGHT + i * (choice_height(h)+3) + (i >= LOCAL_LLM ? 27 : 0);
+}
+static struct ControlRect web_box(int i,int w,int h) {
+  int width = (w-48)/2;
+  return (struct ControlRect){20+i*(width+8),choice_y(IMAGE_CHOICE,h)+choice_height(h)+7,width,36};
+}
+static unsigned web_state(int i) {
+  if (web_enabled[i] != web_running[i])
+    return web_enabled[i] ? T_web_start_only : T_web_running_only;
+  return web_running[i] ? T_proc_running : T_alarm_off;
+}
+static void web_toggle(int i) {
+  if (!web_available || live || page != CHOOSE || op != IDLE || web_seen != 3) return;
+  choice_focus = KIND_COUNT + 1 + i;
+  web_target = i;
+  start(WEB_CHANGE);
 }
 static void enter_provider(void) {
   page = kind == LOCAL_LLM ? LOCAL_AI : CREDENTIALS;
@@ -706,13 +765,13 @@ static struct ControlRect provider_navigation(int w,int h) {
 }
 static bool navigation_visible(void) {
   return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
-         op != STRATA_ON && op != STRATA_OFF && op != GENERATE_MODEL && op != API_ON && op != API_OFF &&
+         op != STRATA_ON && op != STRATA_OFF && op != GENERATE_MODEL && op != WEB_CHANGE && op != API_ON && op != API_OFF &&
          !((page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready);
 }
 static void navigate_back(void) {
   if (op==GENERATE_MODEL) return;
   if (op == SAVE || op == ACTIVATE || op == INSTALL_LOCAL || op == CACHE_ROUTING ||
-      op == API_ON || op == API_OFF)
+      op == WEB_CHANGE || op == API_ON || op == API_OFF)
     return;
   if (page == CHOOSE || ((page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready)) {
     window_close(WIN_PROVIDER);
@@ -1073,6 +1132,28 @@ void provider_draw(int w, int h) {
       }
       linux_icon(i == active_kind ? IC_CHECK : IC_OPEN, w - 50, live ? y+choice_height(h)/2-9 : y+9, 18, ACCENT, 0);
     }
+    if (web_available) {
+      for (int i=0; i<2; ++i) {
+        struct ControlRect r = web_box(i,w,h);
+        char title[128];
+        snprintf(title,sizeof title,"%s · %s",i ? "HTTPS" : "HTTP",tr(T_web_chat));
+        if (web_seen == 3 && op != WEB_STATUS) {
+          control_card(r.x,r.y,r.w,r.h);
+          control_fit_caption((struct ControlRect){r.x+10,r.y+1,r.w-58,18},title,INK,15,false);
+          control_fit_caption((struct ControlRect){r.x+10,r.y+18,r.w-58,17},
+                              tr(web_state(i)),DIM,13,false);
+          control_switch((struct ControlRect){r.x+r.w-10-CONTROL_SWITCH_WIDTH,r.y,CONTROL_SWITCH_WIDTH,r.h},
+                         web_enabled[i] || web_running[i],choice_focus == choice_count()+i);
+        } else
+          row_label(r.x+10,r.y,r.w-20,r.h,title,DIM,1,false);
+      }
+      if (!error) {
+        bool partial = web_seen == 3 && (web_enabled[0]!=web_running[0] || web_enabled[1]!=web_running[1]);
+        unsigned hint = op != IDLE ? T_provider_loading : web_failed ? T_web_switch_error :
+                        partial ? T_web_switch_partial : T_web_switch_warning;
+        label(22,web_box(0,w,h).y+43,tr(hint),DIM,1,w-22);
+      }
+    }
   } else if (page == SWITCH_PROVIDER) {
     label(22,body_y(20),tr(T_provider_switch),INK,1,w-22);
     char destination[240];
@@ -1191,7 +1272,7 @@ void provider_draw(int w, int h) {
                        strata_focus && op == IDLE);
   if (cache_switch_visible())
     control_switch_row(cache_switch_box(w,h),tr(T_provider_cache_routing),cache_routing,
-                       choice_focus == choice_count());
+                       choice_focus == choice_count() + (web_available ? 2 : 0));
   bool installed = (page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready;
   if (navigation_visible()) {
     struct ControlRect back=provider_navigation(w,h);
@@ -1239,13 +1320,16 @@ bool provider_tap(int x, int y, int w, int h) {
       local_api_focus = false;
       start(strata_enabled() ? STRATA_OFF : STRATA_ON);
     } else if (op == IDLE && cache_switch_visible() && control_contains(cache_switch_box(w,h),x,y)) {
-      choice_focus = choice_count();
+      choice_focus = choice_count() + (web_available ? 2 : 0);
       start(CACHE_ROUTING);
     }
     else if (primary() && x >= w - 156 && x < w - 12)
       primary_action();
   } else if (op == IDLE && x >= 20 && x < w - 20) {
     if (page == CHOOSE) {
+      if (web_available)
+        for (int i=0;i<2;i++)
+          if (control_contains(web_box(i,w,h),x,y)) web_toggle(i);
       for (int i = 0; i < choice_count(); i++) {
         int row = choice_y(i,h);
         if (y>=row && y<row+choice_height(h)) {
@@ -1334,14 +1418,21 @@ bool provider_key(unsigned keycode, bool down) {
   if (!down || op != IDLE)
     return true;
   if (page == CHOOSE) {
-    int items = choice_count() + (cache_switch_visible() ? 1 : 0);
+    int cache_index = choice_count() + (web_available ? 2 : 0);
+    int items = cache_index + (cache_switch_visible() ? 1 : 0);
     if (keycode >= 2 && keycode < 2 + (unsigned)choice_count())
       choose((int)keycode - 2);
     else if (keycode == KEY_DOWN || keycode == KEY_TAB)
       choice_focus = (choice_focus + 1) % items;
     else if (keycode == KEY_UP)
       choice_focus = choice_focus <= 0 ? items - 1 : choice_focus - 1;
-    else if (cache_switch_visible() && choice_focus == choice_count() &&
+    else if (web_available && keycode == KEY_F5) {
+      web_failed = false;
+      start(WEB_STATUS);
+    } else if (web_available && choice_focus >= choice_count() && choice_focus < cache_index &&
+               (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE))
+      web_toggle(choice_focus-choice_count());
+    else if (cache_switch_visible() && choice_focus == cache_index &&
              (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE))
       start(CACHE_ROUTING);
     else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) &&
