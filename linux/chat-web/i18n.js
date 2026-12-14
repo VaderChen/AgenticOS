@@ -1,0 +1,118 @@
+"use strict";
+// 順序為繁體中文、英文、日文、韓文。僅翻譯介面，不修改訊息或使用者命名。
+const translations=new Map(`提問已結束，請重新整理。|Question closed. Refresh the chat.|質問は終了しました。更新してください。|질문이 종료되었습니다. 새로 고침하세요.
+回答|Reply|回答|답변
+輸入回答|Your reply|回答を入力|답변 입력
+自動偵測|Auto-detect|自動検出|자동 감지
+語言|Language|言語|언어
+AgenticOS · 對話|AgenticOS · Chat|AgenticOS · チャット|AgenticOS · 채팅
+登入本機 Agent|Sign in to this Agent|この Agent にログイン|이 Agent에 로그인
+設備使用者名稱|Device username|デバイスのユーザー名|기기 사용자 이름
+密碼|Password|パスワード|비밀번호
+HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencrypted. Sign in only on a trusted local network.|HTTP は暗号化されません。信頼できる LAN でのみログインしてください。|HTTP는 암호화되지 않습니다. 신뢰할 수 있는 로컬 네트워크에서만 로그인하세요.
+登入|Sign in|ログイン|로그인
+記住我|Remember me|ログイン状態を保持|로그인 유지
+7 天|7 days|7 日間|7일
+30 分鐘|30 min|30 分間|30분
+＋ 新對話|＋ New chat|＋ 新規チャット|＋ 새 채팅
+桌面對話|Desktop chats|デスクトップの会話|데스크톱 채팅
+登出|Sign out|ログアウト|로그아웃
+對話列表|Chat list|チャット一覧|채팅 목록
+新對話|New chat|新規チャット|새 채팅
+重新整理|Refresh|更新|새로 고침
+對話模式|Mode|モード|모드
+對談|Chat|チャット|채팅
+生成|Generate|生成|생성
+上傳原圖以修改，或直接輸入描述生圖|Upload an image to edit, or describe a new one.|編集する画像を選ぶか、生成する画像を説明してください。|수정할 이미지를 올리거나 새 이미지에 대한 설명을 입력하세요.
+移除|Remove|取り消す|제거
+使用上一張|Use previous image|前の画像を使う|이전 이미지 사용
+輸入訊息|Message|メッセージ|메시지
+輸入訊息…|Write a message…|メッセージを入力…|메시지 입력…
+描述要生成的畫面或希望修改的地方…|Describe the image or changes…|画像や変更内容を説明…|이미지 또는 수정 사항 설명…
+Shift + Enter 換行|Shift + Enter for a new line|Shift + Enter で改行|Shift + Enter로 줄 바꿈
+思維強度|Reasoning|思考の強さ|추론 강도
+自動|Auto|自動|자동
+關閉|Close|閉じる|닫기
+停用|Off|オフ|끔
+低|Low|低|낮음
+中|Medium|中|중간
+高|High|高|높음
+送出 ↑|Send ↑|送信 ↑|전송 ↑
+管理對話|Chat options|チャットの操作|채팅 옵션
+重新命名|Rename|名前を変更|이름 변경
+刪除|Delete|削除|삭제
+對話名稱|Chat name|チャット名|채팅 이름
+這會同步刪除設備上的 Agent 對話，無法復原。已儲存的圖片會保留。|This also deletes the chat on the device. This cannot be undone. Saved images are kept.|デバイス上の会話も削除されます。元に戻せません。保存済みの画像は残ります。|기기에서도 채팅이 삭제되며 복구할 수 없습니다. 저장한 이미지는 유지됩니다.
+取消|Cancel|キャンセル|취소
+儲存|Save|保存|저장
+原圖|Original image|元の画像|원본
+Agent 生成的原圖|Original Agent image|Agent が生成した元画像|Agent가 생성한 원본
+下載原圖|Download original|元の画像をダウンロード|원본 다운로드
+登入狀態已變更|Session changed|ログイン状態が変わりました|로그인 상태가 변경되었습니다
+連線失敗，請稍後再試。|Connection failed. Try again later.|接続できません。後でもう一度お試しください。|연결에 실패했습니다. 나중에 다시 시도하세요.
+未命名對話|Untitled chat|無題のチャット|제목 없는 채팅
+更多對話|More chats|さらに表示|채팅 더 보기
+你|You|あなた|나
+想一起完成什麼？|What shall we work on?|何をお手伝いしましょうか？|무엇을 도와드릴까요?
+和設備上的 Agent 對談、生成圖片或修改原圖。|Chat with the device’s Agent, create images or edit them.|デバイスの Agent と会話し、画像を生成・編集できます。|기기의 Agent와 대화하고 이미지를 생성하거나 수정하세요.
+圖片已經修改好了，點選縮圖就能查看原圖。|I’ve edited the image. Select the thumbnail to see it full size.|画像を編集しました。サムネイルから原寸で確認できます。|이미지를 수정했어요. 미리보기를 누르면 원본이 열려요.
+圖片已經生成好了，點選縮圖就能查看原圖。|Your image is ready. Select the thumbnail to see it full size.|画像ができました。サムネイルから原寸で確認できます。|이미지를 생성했어요. 미리보기를 누르면 원본이 열려요.
+載入圖片…|Loading image…|画像を読み込み中…|이미지 로딩 중…
+查看原圖|View full image|原寸で表示|원본 보기
+無法載入圖片|Image unavailable|画像を読み込めません|이미지 로딩 실패
+較早的訊息|Earlier messages|以前のメッセージ|이전 메시지
+Agent 正在處理…|Agent is working…|Agent が処理中…|Agent 처리 중…
+已與桌面同步|Synced with desktop|デスクトップと同期済み|데스크톱과 동기화됨
+圖片上限為 8 MiB。|Image limit is 8 MiB.|画像の上限は 8 MiB です。|이미지는 최대 8 MiB입니다.
+讀取原圖失敗|Cannot read image|元画像を読み込めません|원본을 읽을 수 없습니다
+正在送出…|Sending…|送信中…|전송 중…
+Agent 已接收|Received by Agent|Agent が受信しました|Agent가 수신했습니다
+正在載入原圖…|Loading original…|元画像を読み込み中…|원본 로딩 중…
+刪除對話？|Delete chat?|会話を削除しますか？|채팅을 삭제할까요?
+確認刪除|Delete chat|削除する|삭제 확인
+請輸入名稱，最多 128 位元組。|Enter a name up to 128 bytes.|128 バイト以内で名前を入力してください。|이름을 128바이트 이내로 입력하세요.
+等待你在設備上回應|Waiting for your reply|回答を待っています|응답 대기 중
+正在停止|Stopping|停止中|중지 중
+正在使用|Using|使用中|사용 중
+正在送出|Sending|送信中|전송 중
+正在處理|Working|処理中|처리 중
+找不到對話，請重新整理。|Chat not found. Refresh the list.|会話が見つかりません。更新してください。|채팅을 찾을 수 없습니다. 새로 고침하세요.
+桌面正在處理其他工作，請稍後再試。|Desktop busy. Try again later.|デスクトップが処理中です。後で再試行してください。|데스크톱이 작업 중입니다. 나중에 다시 시도하세요.
+無法取得桌面回應。請確認已解鎖並設定 AI 供應商，再查閱對話紀錄。|No desktop response. Check unlock status and AI provider settings, then check chat history.|応答がありません。ロック解除と AI 設定を確認し、履歴を開いてください。|데스크톱 응답이 없습니다. 잠금 해제 및 AI 설정을 확인한 후 채팅 기록을 확인하세요.
+請先在設備上解鎖桌面。|Unlock the device first.|先にデバイスのロックを解除してください。|먼저 기기 잠금을 해제하세요.
+請檢查輸入內容。|Check your input.|入力を確認してください。|입력 내용을 확인하세요.
+名稱不得空白、換行或超過 128 位元組。|Enter one line of 1–128 bytes.|名前は 1〜128 バイトの 1 行にしてください。|이름은 1~128바이트 한 줄로 입력하세요.
+圖片不存在|Image not found|画像が見つかりません|이미지를 찾을 수 없습니다
+訊息超過 2048 位元組。|Message exceeds 2048 bytes.|メッセージが 2048 バイトを超えています。|메시지가 2048바이트를 초과했습니다.
+請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。|Choose a PNG, JPEG or WebP up to 8 MiB.|8 MiB 以下の PNG、JPEG、WebP を選んでください。|8 MiB 이하의 PNG, JPEG 또는 WebP를 선택하세요.
+請選擇原圖，或先在這個對話生圖。|Choose an image or generate one here first.|元画像を選ぶか、先に画像を生成してください。|원본을 선택하거나 먼저 이미지를 생성하세요.
+含指令的訊息超過 2048 位元組。|Request exceeds 2048 bytes.|指示が 2048 バイトを超えています。|요청이 2048바이트를 초과했습니다.
+登入次數過多，請稍後再試。|Too many attempts. Try again later.|試行回数が多すぎます。後で再試行してください。|로그인 시도가 너무 많습니다. 나중에 다시 시도하세요.
+帳號或密碼不正確。|Incorrect username or password.|ユーザー名またはパスワードが違います。|사용자 이름 또는 비밀번호가 잘못되었습니다.
+請重新登入。|Sign in again.|再度ログインしてください。|다시 로그인하세요.`.split("\n").map(line=>{const cols=line.split("|");return [cols[0],cols]}));
+let preference="auto";
+try{preference=localStorage.getItem("agent-language")||"auto"}catch{}
+if(!["zh","en","ja","ko","auto"].includes(preference))preference="auto";
+let locale;
+function t(key){return translations.get(key)?.[locale]??key}
+const staticLabels=[];
+const walker=document.createTreeWalker(document,NodeFilter.SHOW_TEXT);
+while(walker.nextNode()){
+ const n=walker.currentNode,key=n.data.trim();
+ if(translations.has(key))staticLabels.push(()=>{n.data=t(key)+(n.parentElement.tagName==="LABEL"?" ":"")});
+}
+for(const el of document.querySelectorAll("[aria-label],[alt],[placeholder]")){
+ for(const attr of ["aria-label","alt","placeholder"]){
+  const key=el.getAttribute(attr);
+  if(translations.has(key))staticLabels.push(()=>el.setAttribute(attr,t(key)));
+ }
+}
+function translateUI(){
+ const codes=["zh","en","ja","ko"];
+ const detected=(navigator.languages||[navigator.language]).map(s=>s.split("-")[0]).find(s=>codes.includes(s))||"en";
+ locale=codes.indexOf(preference==="auto"?detected:preference);
+ document.documentElement.lang=["zh-Hant","en","ja","ko"][locale];
+ for(const update of staticLabels)update();
+ for(const select of document.querySelectorAll(".language"))select.value=preference;
+}
+translateUI();

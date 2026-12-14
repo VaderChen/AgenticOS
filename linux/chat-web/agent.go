@@ -25,14 +25,16 @@ const pictures = desktopHome + "/Pictures/AgenticOS/"
 const storeHome = "/var/lib/agenticos-dev/home"
 const limit = 8 << 20
 
+var runID = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+var questionID = regexp.MustCompile("^[0-9]{1,20}$")
 var id = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,22}$")
 var pngName = regexp.MustCompile("^agenticos-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.png$")
 
 type request struct {
-	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort string
-	Confirm, Remember, Secure                                       bool
-	Before, Cursor                                                  int
-	Data                                                            []byte
+	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run string
+	Confirm, Remember, Secure                                                      bool
+	Before, Cursor                                                                 int
+	Data                                                                           []byte
 }
 type response struct {
 	Status int
@@ -166,19 +168,43 @@ func agent(q request) response {
 			args = append(args, "--cursor", strconv.Itoa(q.Cursor))
 		}
 		return cli(false, "", args...)
-	case "live":
+	case "live", "answer":
+		if q.Op == "answer" && (!id.MatchString(q.Thread) || !runID.MatchString(q.Run) || !questionID.MatchString(q.Question) || strings.TrimSpace(q.Text) == "" || len(q.Text) > 2048 || strings.ContainsRune(q.Text, 0)) {
+			return invalid
+		}
 		r := cli(true, "", "--reply-live")
 		var live map[string]any
 		if r.Status != 200 || json.Unmarshal(r.Body, &live) != nil {
 			return r
 		}
 		run, _ := live["run_id"].(string)
-		if live["state"] == "running" && live["thread_id"] == q.Thread && id.MatchString(q.Thread) && regexp.MustCompile("^[0-9a-f-]{36}$").MatchString(run) {
-			if summary, err := os.ReadFile("/run/agenticos-summary-" + run); err == nil && len(summary) <= 8192 {
-				live["summary"] = string(summary)
-				r.Body, _ = json.Marshal(live)
+		same := live["state"] == "running" && live["thread_id"] == q.Thread && id.MatchString(q.Thread) && runID.MatchString(run)
+		if !same {
+			if q.Op == "answer" {
+				return fail(409, "提問已結束，請重新整理。")
+			}
+			if live["state"] != "idle" {
+				r.Body = []byte(`{"state":"busy"}`)
+			}
+			return r
+		}
+		if live["waiting_for"] != nil {
+			pending := cli(true, "", "--reply-question")
+			var question map[string]any
+			if pending.Status == 200 && json.Unmarshal(pending.Body, &question) == nil && question["state"] == "waiting" {
+				if q.Op == "answer" && q.Run == run && question["id"] == q.Question {
+					return cli(true, q.Text, "--reply-question", q.Question, "--stdin")
+				}
+				live["question"] = question
 			}
 		}
+		if q.Op == "answer" {
+			return fail(409, "提問已結束，請重新整理。")
+		}
+		if summary, err := os.ReadFile("/run/agenticos-summary-" + run); err == nil && len(summary) <= 8192 {
+			live["summary"] = string(summary)
+		}
+		r.Body, _ = json.Marshal(live)
 		return r
 	case "history":
 		if !id.MatchString(q.Thread) {

@@ -32,6 +32,12 @@ var html []byte
 //go:embed vendor-js/marked.js
 var marked []byte
 
+//go:embed i18n.js
+var languages []byte
+
+//go:embed mark.svg
+var logo []byte
+
 //go:embed app.js
 var js []byte
 
@@ -182,6 +188,12 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 			case "/marked.js":
 				h.Set("Content-Type", "text/javascript; charset=utf-8")
 				w.Write(marked)
+			case "/i18n.js":
+				h.Set("Content-Type", "text/javascript; charset=utf-8")
+				w.Write(languages)
+			case "/mark.svg":
+				h.Set("Content-Type", "image/svg+xml")
+				w.Write(logo)
 			case "/app.js":
 				h.Set("Content-Type", "text/javascript; charset=utf-8")
 				w.Write(js)

@@ -5,7 +5,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
   const browser=await engine.launch();
   try{
    for(const width of [375,1100]){
-    const p=await browser.newPage({viewport:{width,height:740}});
+    const p=await browser.newPage({locale:width===375?"ko-KR":"ja-JP",viewport:{width,height:740}});
     p.setDefaultTimeout(4000);
     const sent=[],images=[],edits=[];let waiting=false,remembered=false;let hits=[{id:"abc",title:"測試"}];
     await p.route("**/*",route=>{
@@ -18,44 +18,64 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       else
       assert.equal(req.headers().authorization,"Bearer test");
       if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"}
-      if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要"}});
+      if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要",run_id:"run-1",question:{id:"52",prompt:"選擇",options:["A","B"]}}});
+      if(q.op==="answer"){
+       assert.deepEqual(q,{op:"answer",question:"52",thread:"abc",run:"run-1",text:"B"});waiting=false;
+      }
       if(q.op==="rename"){edits.push(q);hits[0].title=q.text}
       if(q.op==="delete"){edits.push(q);hits=[]}
       if(["thumbnail","image"].includes(q.op)){
        images.push(q.op);
        return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
       }
-      return route.fulfill({json:({live:{state:"idle"},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
+      return route.fulfill({json:({live:{state:"idle"},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"user",content:"測試"},{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
      }
-     const file={"/":"index.html","/marked.js":"vendor-js/marked.js","/app.js":"app.js","/style.css":"style.css"}[path];
+     const file={"/":"index.html","/mark.svg":"mark.svg","/i18n.js":"i18n.js","/marked.js":"vendor-js/marked.js","/app.js":"app.js","/style.css":"style.css"}[path];
      return file?route.fulfill({path:"linux/chat-web/"+file}):route.abort();
     });
     await p.goto("http://127.0.0.1:8080/");
     assert(await p.isVisible("#warning"));
+    assert.equal(await p.inputValue("#login .language"),"auto");
+    assert.equal(await p.innerText("#login button"),width===375?"로그인":"ログイン");
+    await p.selectOption("#login .language","en");
+    assert.equal(await p.innerText("#login button"),"Sign in");
+    await p.selectOption("#login .language","zh");
     assert(!await p.isChecked("#remember"));
     if(width===375)await p.check("#remember");
     await p.fill("#user","test");await p.fill("#pwd","test");await p.click("#login button");
     if(width===375){await p.waitForSelector("#workspace");await p.reload();await p.waitForSelector("#workspace")}
+    await p.waitForSelector(".empty .logo");
+    assert.equal(await p.locator(".logo").count(),3);
+    assert(await p.evaluate(()=>[...document.querySelectorAll(".logo")].every(el=>getComputedStyle(el).backgroundImage.includes("/mark.svg"))));
     for(const mode of ["chat","generate","edit"]){
      await p.click('[data-mode="'+(mode==="chat"?"chat":"generate")+'"]');
      if(mode==="chat")await p.selectOption("#effort","high");
      if(mode==="edit")await p.check("#last");
      await p.fill("#prompt","測試");
+     assert(await p.locator("#prompt").evaluate(el=>{
+      const style=getComputedStyle(el);
+      if(el.offsetHeight!==62||style.outlineWidth!=="0px")throw Error([el.rows,el.offsetHeight,style.lineHeight,style.outlineWidth,style.borderTopWidth].join(","));
+      return el.rows===2&&style.borderTopWidth==="1px"&&style.outlineWidth==="0px"&&Math.abs(el.offsetHeight-2*parseFloat(style.lineHeight)-14)<=1;
+     }));
      await p.dispatchEvent("#prompt","keydown",{key:"Enter",isComposing:true});
      assert.equal(sent.length,["chat","generate","edit"].indexOf(mode));
      await p.click("#send");
      if(mode==="chat"){
       await p.waitForSelector("#summary:visible");
+      assert.equal(await p.locator("#pending>b").evaluate(el=>getComputedStyle(el).textAlign),"right");
       assert.equal(await p.innerText("#summary"),"公開摘要");
       assert((await p.innerText("#activity")).includes("system_pressure"));
       assert.equal(await p.evaluate(()=>getComputedStyle(document.querySelector("#activity"),"::before").animationName),"waiting");
-      waiting=false;
+      await p.click("#question button:nth-of-type(2)");
+      await p.click("#question .primary");
      }
      await p.waitForFunction(()=>!document.querySelector("#send").disabled);
      assert.equal(sent.at(-1).mode,mode);
     }
     assert((await p.innerText("#messages")).includes("<b>純文字</b>"));
     assert.equal(await p.locator("#waiting").count(),0);
+    assert.equal(await p.locator("article.user>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
+    assert.notEqual(await p.locator("article.assistant>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
     assert.equal(await p.innerText(".markdown strong"),"狀態");
     assert.equal(await p.innerText(".markdown li code"),"top");
     assert.equal(await p.locator(".markdown tr").count(),2);
@@ -71,6 +91,11 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.click(".thumbnail");await p.waitForSelector("#viewer #full");
     assert.equal(images.at(-1),"image");await p.click("#closeImage");
     if(width<720)await p.click("#menu");
+    await p.click(".options");
+    assert.equal(await p.locator("dialog[open]").count(),0);
+    assert(await p.evaluate(()=>{const box=document.querySelector("#manage").getBoundingClientRect();return box.left>=0&&box.right<=innerWidth&&box.bottom<=innerHeight}));
+    await p.keyboard.press("ArrowDown");assert(await p.evaluate(()=>document.activeElement.id==="delete"));
+    await p.keyboard.press("Escape");await p.waitForSelector("#actions",{state:"hidden"});
     await p.click(".options");await p.click("#rename");await p.fill("#name","新名稱");await p.click("#apply");
     await p.waitForSelector('[aria-label="管理對話 新名稱"]');
     await p.click(".options");await p.click("#delete");await p.click("#cancel");assert.equal(edits.length,1);

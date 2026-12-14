@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="76" height="76" viewBox="0 0 32 32" role="img" aria-labelledby="title">
+  <title id="title">AgenticOS 雙斜框標誌</title>
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#142134"/>
+  <g transform="translate(4 4.5)" fill="none" stroke-width="1.65" stroke-linejoin="round">
+    <path d="M2 15 7 5h6L8 15z" stroke="#88dcea"/>
+    <path d="m12 18 5-10h5l-5 10z" stroke="#c4b5fd"/>
+  </g>
+</svg>

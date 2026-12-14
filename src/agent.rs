@@ -1,3 +1,4 @@
+mod host_measurements;
 use crate::{
     apps, fault,
     prompt_usage::ReplyUsage,
@@ -3590,6 +3591,9 @@ impl<'a> Agent<'a> {
         let mut tool_budget = normal_tool_budget;
         // 續讀的 JSON 內容還會再跳脫一次，預留同批其他證據的空間。
         self.tool_result_page_bytes = TOOL_RESULT_PAGE_BYTES.min((tool_budget / 5).max(4));
+        let mut measurement = if model.is_local_station() && !self.resume_saved && recall.is_none() {
+            self.measurement_round(&history)
+        } else { None };
         let mut previews = self.compact_tool_outputs(&mut history, tool_budget, true)?;
         loop {
             let final_only = repeated_blocks || tool_rounds == MAX_TOOL_ROUNDS;
@@ -3672,6 +3676,12 @@ impl<'a> Agent<'a> {
                     }
                 }
             }
+            if model.is_local_station() {
+                let kernel = self.device["kernel"].as_str().filter(|s| matches!(*s, "Linux" | "AgenticOS")).unwrap_or("AgenticOS");
+                directive.get_or_insert_with(String::new).push_str(&format!(
+                    " Active Agent station: {kernel}, {}. Desktop, system and CLI tool calls execute on this station. For current facts use measurements from this turn.", std::env::consts::ARCH
+                ));
+            }
             let applied_repair = repair.take();
             if let Some(reason) = &applied_repair {
                 let text = directive.get_or_insert_with(String::new);
@@ -3719,7 +3729,9 @@ impl<'a> Agent<'a> {
             let original = recall.as_ref().map(|context| {
                 std::mem::replace(&mut history[context.index]["content"], context.content.clone())
             });
-            let outcome = model.round(
+            let outcome = if let Some(round) = measurement.take() {
+                Ok(round)
+            } else { model.round(
                 &history,
                 schemas,
                 &self.store.desktop.language,
@@ -3731,7 +3743,7 @@ impl<'a> Agent<'a> {
                     let kind = if until.is_some() { b')' } else { b'D' };
                     self.wire.send_text(kind, kind, chunk)
                 },
-            );
+            ) };
             if let (Some(original), Some(context)) = (original, &recall) {
                 history[context.index]["content"] = original;
             }

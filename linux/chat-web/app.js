@@ -1,8 +1,8 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="",thread="",mode="chat",busy=false,epoch=0,timer,previous="",urls=[];
-$("station").textContent=location.host;
-$("duration").textContent=location.protocol==="https:"?"7 天":"30 分鐘";
+$("connected").textContent=$("station").textContent=location.host;
+$("duration").textContent=location.protocol==="https:"?t("7 天"):t("30 分鐘");
 $("warning").hidden=location.protocol==="https:";
 function node(tag,text,cls){
  const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;
@@ -10,7 +10,7 @@ function node(tag,text,cls){
 function status(text,error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function clearImages(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
 function reset(){
- $("viewer").close();$("manage").close();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
+ $("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
  $("workspace").hidden=true;$("signin").hidden=false;$("threads").replaceChildren();
  $("messages").replaceChildren();$("composer").reset();$("send").disabled=false;
  $("remember").checked=false;$("problem").textContent="";$("pwd").focus();
@@ -18,11 +18,11 @@ function reset(){
 async function api(op,data={}){
  const session=token;
  const r=await fetch("/api",{method:"POST",headers:{"Content-Type":"application/json",...(session&&session!=="cookie"?{Authorization:"Bearer "+session}:{})},body:JSON.stringify({op,...data})});
- if(session!==token)throw Error("登入狀態已變更");
+ if(session!==token)throw Error(t("登入狀態已變更"));
  if(!r.ok){
-  const msg=(await r.json().catch(()=>({}))).error||"連線失敗，請稍後再試。";
-  if(r.status===401&&op!=="login"&&op!=="resume"){reset();$("problem").textContent=msg}
-  throw Error(msg);
+  const msg=(await r.json().catch(()=>({}))).error||t("連線失敗，請稍後再試。");
+  if(r.status===401&&op!=="login"&&op!=="resume"){reset();$("problem").textContent=t(msg)}
+  throw Error(t(msg));
  }
  if(op==="login"||op==="resume")token=r.headers.get("X-Chat-Session")||"cookie";
  return (op==="image"||op==="thumbnail")?r.blob():r.json();
@@ -45,20 +45,22 @@ async function list(cursor=0){
  if(!cursor)$("threads").replaceChildren();
  $("more")?.remove();
  for(const hit of result.hits){
-  const b=node("button",hit.title||"未命名對話");b.dataset.id=hit.id;
+  const b=node("button",hit.title||t("未命名對話"));b.dataset.id=hit.id;
   b.setAttribute("aria-current",String(hit.id===thread));b.onclick=()=>choose(hit.id,b.textContent);const row=node("div","","entry"),options=node("button","⋯","options");
-  options.setAttribute("aria-label","管理對話 "+b.textContent);
-  options.onclick=()=>manage(hit);
+  options.setAttribute("aria-label",t("管理對話")+" "+b.textContent);
+  options.setAttribute("aria-haspopup","menu");options.setAttribute("aria-expanded","false");
+  options.onclick=()=>manage(hit,options);
+  options.onkeydown=e=>{if(["ArrowUp","ArrowDown"].includes(e.key)){e.preventDefault();manage(hit,options);if(e.key==="ArrowUp")$("delete").focus()}};
   row.append(b,options);$("threads").append(row);
   if(hit.id===thread)$("title").textContent=b.textContent;
  }
- if(result.next_cursor){const b=node("button","更多對話");b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
+ if(result.next_cursor){const b=node("button",t("更多對話"));b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
 }
 function selectMode(m){
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
  $("reuse").hidden=!thread;
  for(const b of $("modes").children)b.setAttribute("aria-pressed",String(b.dataset.mode===m));
- $("prompt").placeholder={chat:"輸入訊息…",generate:"描述要生成的畫面或希望修改的地方…"}[m];
+ $("prompt").placeholder={chat:t("輸入訊息…"),generate:t("描述要生成的畫面或希望修改的地方…")}[m];
 }
 for(const b of $("modes").children)b.onclick=()=>selectMode(b.dataset.mode);
 $("clear").onclick=()=>{$("file").value="";$("last").checked=false};
@@ -68,33 +70,33 @@ $("menu").onclick=()=>$("sidebar").classList.toggle("open");
 $("chat").addEventListener("click",e=>{if(e.target!==$("menu"))$("sidebar").classList.remove("open")});
 $("new").onclick=()=>choose("");
 $("sync").onclick=()=>{list().catch(report);refresh()};
-function choose(id,title="新對話"){
+function choose(id,title=t("新對話")){
  epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
  $("composer").reset();selectMode("chat");$("messages").replaceChildren();status("");
  for(const b of $("threads").querySelectorAll("[data-id]"))b.setAttribute("aria-current",String(b.dataset.id===id));
  if(!id){
-  const intro=node("div","","empty");intro.append(node("span","","orb"),node("h1","想一起完成什麼？"),node("p","和設備上的 Agent 對談、生成圖片或修改原圖。"));
+  const intro=node("div","","empty");intro.append(node("span","","logo"),node("h1",t("想一起完成什麼？")),node("p",t("和設備上的 Agent 對談、生成圖片或修改原圖。")));
   $("messages").append(intro);
  }
  refresh();
 }
 function message(m,seq,prior){
  const el=node("article","",m.role);
- el.append(node("b",m.role==="user"?"你":"Agent"));
+ el.append(node("b",m.role==="user"?t("你"):"Agent"));
  const match=m.role==="assistant"&&m.content.match(/\x60[^\n\x60]*\/(agenticos-[a-f0-9-]{36}\.png)\x60\s*$/);
  let text=m.content;
  if(m.role==="user")text=text.replace(/^\/(?:image\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)/,"");
- if(match)text=prior?.content.startsWith("/edit-image ")?"圖片已經修改好了，點選縮圖就能查看原圖。":"圖片已經生成好了，點選縮圖就能查看原圖。";
+ if(match)text=prior?.content.startsWith("/edit-image ")?t("圖片已經修改好了，點選縮圖就能查看原圖。"):t("圖片已經生成好了，點選縮圖就能查看原圖。");
  if(m.role==="assistant")el.append(markdown(text));else el.append(document.createTextNode(text));
  if(match){
-  const a=node("button","載入圖片…","thumbnail");a.disabled=true;el.append(a);
+  const a=node("button",t("載入圖片…"),"thumbnail");a.disabled=true;el.append(a);
   api("thumbnail",{file:match[1]}).then(blob=>{
    if(seq!==epoch||!a.isConnected)return;
-   const img=document.createElement("img");img.alt="查看原圖";
+   const img=document.createElement("img");img.alt=t("查看原圖");
    img.src=URL.createObjectURL(blob);urls.push(img.src);a.replaceChildren(img);
    a.disabled=false;a.onclick=()=>viewImage(match[1]);
-  }).catch(()=>a.textContent="無法載入圖片");
+  }).catch(()=>a.textContent=t("無法載入圖片"));
  }
  return el;
 }
@@ -108,7 +110,7 @@ async function history(seq,before=0){
  $("earlier")?.remove();
  const nodes=result.messages.map((m,i,items)=>message(m,seq,items[i-1]));
  if(result.next_before){
-  const b=node("button","較早的訊息");b.id="earlier";b.onclick=()=>history(seq,result.next_before).catch(report);nodes.unshift(b)
+  const b=node("button",t("較早的訊息"));b.id="earlier";b.onclick=()=>history(seq,result.next_before).catch(report);nodes.unshift(b)
  }
  log.prepend(...nodes);log.scrollTop=before?log.scrollHeight-height:log.scrollHeight;
 }
@@ -128,18 +130,18 @@ async function refresh(){
    if(thread)await history(seq);
    if(seq===epoch&&!busy)clearProgress();
   }
-  if(seq===epoch&&!busy){status(running?"Agent 正在處理…":"已與桌面同步");$("send").disabled=running}
+  if(seq===epoch&&!busy){status(running?t("Agent 正在處理…"):t("已與桌面同步"));$("send").disabled=running}
  }catch(e){if(seq===epoch)report(e)}
  finally{refreshing=false;if(seq===epoch&&token)timer=setTimeout(refresh,delay)}
 }
 function readImage(file){
- if(file.size>8*1024*1024)throw Error("圖片上限為 8 MiB。");
- return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(",")[1]);reader.onerror=()=>reject(Error("讀取原圖失敗"));reader.readAsDataURL(file)})
+ if(file.size>8*1024*1024)throw Error(t("圖片上限為 8 MiB。"));
+ return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(",")[1]);reader.onerror=()=>reject(Error(t("讀取原圖失敗")));reader.readAsDataURL(file)})
 }
 $("composer").onsubmit=async e=>{
  e.preventDefault();if(busy||!$("prompt").value.trim())return;
  const seq=epoch,body={thread,mode,text:$("prompt").value};
- busy=true;clearTimeout(timer);$("send").disabled=true;status("正在送出…");
+ busy=true;clearTimeout(timer);$("send").disabled=true;status(t("正在送出…"));
  try{
   const file=$("file").files[0];
   if(mode==="chat")body.effort=$("effort").value;
@@ -154,7 +156,7 @@ $("composer").onsubmit=async e=>{
   epoch++;thread=result.thread_id;$("file").value="";$("last").checked=false;$("reuse").hidden=false;
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
-  list().catch(report);status("Agent 已接收");timer=setTimeout(refresh,300);
+  list().catch(report);status(t("Agent 已接收"));timer=setTimeout(refresh,300);
  }catch(e){if(seq===epoch){clearProgress();report(e);$("send").disabled=false;timer=setTimeout(refresh,5000)}}
  finally{busy=false}
 };
@@ -169,7 +171,7 @@ $("viewer").onclose=()=>{
 };
 async function viewImage(file){
  const version=++pictureVersion;
- $("loading").textContent="正在載入原圖…";$("full").hidden=$("download").hidden=true;
+ $("loading").textContent=t("正在載入原圖…");$("full").hidden=$("download").hidden=true;
  $("viewer").showModal();
  try{
   const blob=await api("image",{file});
@@ -180,35 +182,62 @@ async function viewImage(file){
  }catch(e){if(version===pictureVersion)$("loading").textContent=e.message}
 }
 let target,action,editing=false;
-function manage(hit){
- target=hit;$("subject").textContent=hit.title||"未命名對話";
- $("name").value=hit.title||"";editStep("");$("manage").showModal();
+let trigger;
+function closeOptions(){
+ if($("manage").matches(":popover-open"))$("manage").hidePopover();
+}
+function placeOptions(){
+ const menu=$("manage");if(!menu.matches(":popover-open"))return;
+ if(!trigger?.isConnected){closeOptions();return}
+ const r=trigger.getBoundingClientRect();
+ menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,r.right-menu.offsetWidth))+"px";
+ menu.style.top=Math.max(8,r.bottom+menu.offsetHeight+14<=innerHeight?r.bottom+5:r.top-menu.offsetHeight-5)+"px";
+}
+$("threads").onscroll=closeOptions;
+window.addEventListener("resize",placeOptions);
+$("manage").onbeforetoggle=e=>{
+ if(e.newState==="closed")trigger?.setAttribute("aria-expanded","false");
+};
+$("actions").onkeydown=e=>{
+ if(e.key==="Tab"){closeOptions();trigger.focus();return}
+ if(!["ArrowDown","ArrowUp","Home","End"].includes(e.key))return;
+ e.preventDefault();
+ const first=e.key==="Home"||(e.key!=="End"&&document.activeElement===$("delete"));
+ $(first?"rename":"delete").focus();
+};
+function manage(hit,button){
+ if(editing)return;
+ trigger=button;trigger.setAttribute("aria-expanded","true");
+ target=hit;$("subject").textContent=hit.title||t("未命名對話");
+ $("name").value=hit.title||"";editStep("");$("manage").showPopover();placeOptions();$("rename").focus();
 }
 function editStep(op){
  action=op;$("editError").textContent="";
- $("manageTitle").textContent=op==="rename"?"重新命名":op==="delete"?"刪除對話？":"管理對話";
+ $("manageTitle").textContent=op==="rename"?t("重新命名"):op==="delete"?t("刪除對話？"):t("管理對話");
  $("actions").hidden=!!op;$("apply").hidden=!op;
  $("nameField").hidden=$("name").disabled=op!=="rename";$("notice").hidden=op!=="delete";
- $("apply").textContent=op==="delete"?"確認刪除":"儲存";
+ $("apply").textContent=op==="delete"?t("確認刪除"):t("儲存");
  $("apply").className=op==="delete"?"danger":"primary";
- if(op==="rename")$("name").select();else $("cancel").focus();
+ $("manageTitle").hidden=$("subject").hidden=$("cancel").parentElement.hidden=!op;
+ placeOptions();
+ if(op==="rename")$("name").select();else if(op)$("cancel").focus();
 }
 $("rename").onclick=()=>editStep("rename");
 $("delete").onclick=()=>editStep("delete");
-$("cancel").onclick=()=>$("manage").close();
-$("manage").oncancel=e=>{if(editing)e.preventDefault()};
+$("cancel").onclick=()=>{closeOptions();trigger.focus()};
+
 $("editForm").onsubmit=async e=>{
  e.preventDefault();if(editing||!action)return;
- const id=target.id,text=$("name").value.trim();
+ const op=action,id=target.id,text=$("name").value.trim();
  if(action==="rename"&&(!text||new TextEncoder().encode(text).length>128)){
-  $("editError").textContent="請輸入名稱，最多 128 位元組。";return;
+  $("editError").textContent=t("請輸入名稱，最多 128 位元組。");return;
  }
  editing=$("cancel").disabled=$("apply").disabled=true;
  try{
-  await api(action,action==="rename"?{thread:id,text}:{thread:id,confirm:true});
-  $("manage").close();
+  await api(op,op==="rename"?{thread:id,text}:{thread:id,confirm:true});
+  closeOptions();
   if(thread===id){
-   if(action==="delete")choose("");else $("title").textContent=text;
+   if(op==="delete")choose("");else $("title").textContent=text;
   }
   list().catch(report);
  }catch(e){$("editError").textContent=e.message}
@@ -233,7 +262,7 @@ function progress(live,prompt){
  const follow=!!prompt||log.scrollHeight-log.scrollTop-log.clientHeight<80;
  if(prompt){
   const intro=log.querySelector(".empty");if(intro)intro.hidden=true;
-  const question=node("article","","user");question.id="pending";question.append(node("b","你"),document.createTextNode(prompt));log.append(question);
+  const question=node("article","","user");question.id="pending";question.append(node("b",t("你")),document.createTextNode(prompt));log.append(question);
  }
  if(!$("waiting")){
   const box=node("article","","assistant");box.id="waiting";
@@ -242,12 +271,13 @@ function progress(live,prompt){
   box.append(node("b","Agent"),line,summary);log.append(box);
  }
  const tools=(live.tools||[]).map(t=>t.name).join("、");
- const label=live.waiting_for?"等待你在設備上回應":live.state==="stopping"?"正在停止":tools?"正在使用 "+tools:prompt?"正在送出":"正在處理";
+ const label=live.waiting_for?t("等待你在設備上回應"):live.state==="stopping"?t("正在停止"):tools?t("正在使用")+" "+tools:prompt?t("正在送出"):t("正在處理");
  if($("activity").textContent!==label)$("activity").textContent=label;
  if(live.summary){
   const summary=$("summary");summary.hidden=false;
   if(summary.textContent!==live.summary){summary.textContent=live.summary;summary.scrollTop=summary.scrollHeight}
  }
+ showQuestion(live);
  if(follow)log.scrollTop=log.scrollHeight;
 }
 
@@ -255,7 +285,7 @@ function progress(live,prompt){
 function markdown(text){
  const root=node("div","","markdown");
  function render(parent,tokens,depth=0){
-  if(depth>48)throw Error("巢狀層數過多");
+  if(depth>48)throw Error(t("巢狀層數過多"));
   for(const t of tokens){
    const append=(tag,children=t.tokens)=>{
     const el=node(tag,"");parent.append(el);
@@ -304,4 +334,52 @@ function markdown(text){
  try{render(root,marked.lexer(text,{gfm:true,breaks:true}))}
  catch{root.textContent=text;root.classList.add("plain")}
  return root;
+}
+function changeLanguage(){
+ translateUI();selectMode(mode);
+ $("duration").textContent=location.protocol==="https:"?t("7 天"):t("30 分鐘");
+ $("problem").textContent="";
+ if(!token)return;
+ if(!thread){
+  $("title").textContent=t("新對話");
+  const intro=$("messages").querySelector(".empty");
+  if(intro){
+   intro.querySelector("h1").textContent=t("想一起完成什麼？");
+   intro.querySelector("p").textContent=t("和設備上的 Agent 對談、生成圖片或修改原圖。");
+  }
+ }
+ for(const b of $("messages").querySelectorAll(".user>b"))b.textContent=t("你");
+ previous="";list().catch(report);refresh();
+}
+for(const select of document.querySelectorAll(".language"))select.onchange=()=>{
+ preference=select.value;
+ try{localStorage.setItem("agent-language",preference)}catch{}
+ changeLanguage();
+};
+window.addEventListener("languagechange",()=>{if(preference==="auto")changeLanguage()});
+
+function showQuestion(live){
+ const q=live.question;
+ const previous=$("question");
+ if(!q){previous?.remove();return}
+ if(previous?.dataset.id===q.id&&previous.dataset.run===live.run_id)return;
+ previous?.remove();
+ const form=node("form","");form.id="question";form.dataset.id=q.id;form.dataset.run=live.run_id;
+ form.append(node("p",q.prompt));
+ const input=node("input","");input.placeholder=t("輸入回答");input.required=true;input.autocomplete="off";
+ input.setAttribute("aria-label",input.placeholder);
+ for(const option of q.options||[]){
+  const b=node("button",option);b.type="button";b.onclick=()=>{input.value=option;input.focus()};form.append(b);
+ }
+ const submit=node("button",t("回答"),"primary");
+ form.append(input,submit);$("waiting").append(form);
+ const seq=epoch,dest=thread;
+ form.onsubmit=async e=>{
+  e.preventDefault();if(seq!==epoch||submit.disabled||!input.value.trim())return;
+  submit.disabled=true;
+  try{
+   await api("answer",{thread:dest,run:live.run_id,question:q.id,text:input.value});
+   form.remove();refresh();
+  }catch(e){if(seq===epoch){submit.disabled=false;report(e)}}
+ };
 }
