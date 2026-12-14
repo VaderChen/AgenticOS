@@ -10,7 +10,7 @@ function node(tag,text,cls){
 function status(text,error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function clearImages(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
 function reset(){
- $("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
+ applyProfile(null);$("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
  $("workspace").hidden=true;$("signin").hidden=false;$("threads").replaceChildren();
  $("messages").replaceChildren();$("composer").reset();$("send").disabled=false;
  $("remember").checked=false;$("problem").textContent="";$("pwd").focus();
@@ -56,6 +56,18 @@ async function list(cursor=0){
  }
  if(result.next_cursor){const b=node("button",t("更多對話"));b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
 }
+let profileKey="";
+function applyProfile(profile){
+ const key=JSON.stringify(profile);
+ if(key===profileKey)return;
+ const select=$("effort");
+ profileKey=key;select.value="auto";
+ for(const option of select.options){
+  option.hidden=option.disabled=option.value!=="auto"&&!profile?.efforts?.includes(option.value);
+ }
+ select.title=profile?.model||"";
+}
+applyProfile(null);
 function selectMode(m){
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
  $("reuse").hidden=!thread;
@@ -169,6 +181,7 @@ async function refresh(){
  let delay=10000;
  try{
   const live=await api("live",{thread});if(seq!==epoch||busy)return;
+  if(live.profile)applyProfile(live.profile);
   const running=live.state!=="idle";delay=running?1000:10000;
   if(running&&thread&&live.thread_id===thread){
    if(!previous&&!$("waiting"))await history(seq);
@@ -204,7 +217,7 @@ $("composer").onsubmit=async e=>{
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
   list().catch(report);status(t("Agent 已接收"));timer=setTimeout(refresh,300);
- }catch(e){if(seq===epoch){clearProgress();report(e);$("send").disabled=false;timer=setTimeout(refresh,5000)}}
+ }catch(e){if(seq===epoch){clearProgress();report(e);$("send").disabled=false;timer=setTimeout(refresh,500)}}
  finally{busy=false}
 };
 $("prompt").onkeydown=e=>{
@@ -318,7 +331,10 @@ function progress(live,prompt){
   box.append(node("b","Agent"),line,summary);log.append(box);
  }
  const tools=(live.tools||[]).map(t=>t.name).join("、");
- const label=live.waiting_for?t("等待你在設備上回應"):live.state==="stopping"?t("正在停止"):tools?t("正在使用")+" "+tools:prompt?t("正在送出"):t("正在處理");
+ const phase=live.phase==="thinking"?t("正在推理"):live.phase==="answering"?t("正在撰寫回覆"):t("正在處理");
+ const elapsed=Number.isFinite(live.elapsed_ms)?" · "+Math.floor(live.elapsed_ms/1000)+" s":"";
+ const done=live.reasoned&&live.phase==="answering"?t("已完成推理")+" · ":"";
+ const label=live.waiting_for?t("等待你在設備上回應"):live.state==="stopping"?t("正在停止"):tools?t("正在使用")+" "+tools:prompt?t("正在送出"):done+phase+elapsed;
  if($("activity").textContent!==label)$("activity").textContent=label;
  if(live.summary){
   const summary=$("summary");summary.hidden=false;

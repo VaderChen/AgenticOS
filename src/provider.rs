@@ -65,6 +65,18 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cache_routing: bool,
 }
+pub fn reply_profile() -> Result<serde_json::Value> {
+    let Some(p) = Provider::load(&path())? else {
+        return Ok(serde_json::json!({"efforts":[]}));
+    };
+    let efforts: Vec<String> = match p.provider {
+        Kind::Local => local_ai::profile(&p.model).map(|p| p.efforts.into_keys().collect()).unwrap_or_default(),
+        Kind::Claude => vec![],
+        _ => ["none","low","medium","high"].map(String::from).to_vec(),
+    };
+    Ok(serde_json::json!({"model":p.model, "efforts":efforts}))
+}
+
 pub fn path() -> PathBuf {
     std::env::var_os("AGENTICOS_PROVIDER_FILE")
         .map(PathBuf::from)
@@ -115,7 +127,14 @@ impl Provider {
         Ok(url)
     }
     pub fn load(path: &Path) -> Result<Option<Self>> {
-        Ok(Profiles::load(path)?.map(|profiles| profiles.active))
+        Ok(Profiles::load(path)?.map(|profiles| {
+            let mut active = profiles.active;
+            if active.provider == Kind::Local && path == self::path()
+                && let Some(alias) = local_ai::installed_alias() {
+                active.model = alias.to_owned();
+            }
+            active
+        }))
     }
 
     fn caption(&self) -> Result<String> {
@@ -414,7 +433,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             || (scope == "installed"
                 && matches!(
                     action.as_str(),
-                    "activate-local" | "prepare-local" | "local-model"
+                    "activate-local" | "prepare-local" | "local-model" | "local-profile"
                 )),
         "供應商操作參數不符"
     );
@@ -472,6 +491,10 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         #[cfg(target_os = "linux")]
         ("local-runtime-status", "installed") => {
             local_ai::status::read().write_ui(io::stdout().lock())?;
+            return Ok(());
+        }
+        ("local-profile", "installed") => {
+            println!("{}", serde_json::to_string(&read_local_id(options)?.profile())?);
             return Ok(());
         }
         ("local-model", "installed") => {

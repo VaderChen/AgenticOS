@@ -1378,7 +1378,7 @@ impl Session {
             };
             let Some((level, text)) = rest.split_once('\t') else { return reply(&mut self.wire, "i"); };
             if !matches!(kind, "start-new-reply" | "start-reply") ||
-                !matches!(level, "none" | "low" | "medium" | "high") || self.provider.is_none() {
+                !self.provider.as_ref().is_some_and(|(_, model)| model.supports_effort(level)) {
                 return reply(&mut self.wire, "i");
             }
             (kind, Some(text), Some(level))

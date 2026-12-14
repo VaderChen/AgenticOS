@@ -36,6 +36,12 @@ HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencr
 自動|Auto|自動|자동
 關閉|Close|閉じる|닫기
 停用|Off|オフ|끔
+啟用|On|オン|켜기
+極高|Extra high|最高|매우 높음
+正在推理|Reasoning|推論中|추론 중
+正在撰寫回覆|Writing reply|回答を作成中|답변 작성 중
+已完成推理|Reasoning complete|推論完了|추론 완료
+目前模型不支援此強度，請重新選擇。|This model does not support that effort. Select another level.|現在のモデルでは使えないため、強度を選び直してください。|현재 모델에서 지원하지 않는 강도입니다. 다시 선택하세요.
 低|Low|低|낮음
 中|Medium|中|중간
 高|High|高|높음

@@ -580,14 +580,14 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
         let base = format!("http://{}/v1", server.server_addr());
         let worker = std::thread::spawn(move || {
-            for level in ["none", "low", "medium", "high", "auto"] {
+            for level in ["none", "low", "high", "xhigh", "auto"] {
                 let mut req = server.recv_timeout(std::time::Duration::from_secs(4)).unwrap().unwrap();
                 let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
                 if level == "auto" {
                     assert!(body.get("reasoning").is_none());
                 } else {
                     assert_eq!(body["reasoning"]["effort"], level);
-                    assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], level);
+                    assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], if level=="none" {"off"} else {level});
                 }
                 assert_eq!(body["chat_template_kwargs"]["enable_thinking"], !matches!(level,"none"|"auto"));
                 let reply = json!({"type":"response.completed","response":{"status":"completed","output":[
@@ -597,7 +597,8 @@ mod tests {
             }
         });
         let mut model = Responses::local(client, &base, "key".into(), "Qwen4-35B-A3B".into());
-        for level in [Some("none"), Some("low"), Some("medium"), Some("high"), None] {
+        assert!(!model.supports_effort("medium"));
+        for level in [Some("none"), Some("low"), Some("high"), Some("xhigh"), None] {
             model.set_effort(level);
             model.round(&[json!({"role":"user","content":"測試"})], &[], "zh-TW", &mut |_| Ok(()))?;
         }
@@ -609,7 +610,9 @@ mod tests {
     fn web_conversation_only_public_summary_reaches_progress() -> Result<()> {
         let parts = Arc::new(std::sync::Mutex::new(String::new()));
         let capture = parts.clone();
-        let sink: SummarySink = Arc::new(move |part| capture.lock().unwrap().push_str(part));
+        let sink: SummarySink = Arc::new(move |event| capture.lock().unwrap().push_str(match event {
+            Progress::Thinking => "[推理]", Progress::Answering => "[回答]", Progress::Summary(part) => part,
+        }));
         let events = [
             json!({"type":"response.reasoning_text.delta","delta":"ignored"}),
             json!({"type":"response.reasoning_summary_text.delta","delta":"公開摘要"}),
@@ -620,7 +623,7 @@ mod tests {
         ].iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
         let mut answer = String::new();
         read_stream_events(events.as_bytes(), &mut |text| { answer.push_str(text); Ok(()) }, false, Some(&sink))?;
-        assert_eq!(*parts.lock().unwrap(), "公開摘要");
+        assert_eq!(*parts.lock().unwrap(), "[推理]公開摘要[回答]");
         assert_eq!(answer,"正式答覆");
         Ok(())
     }
@@ -754,11 +757,19 @@ mod tests {
     }
 }
 
-pub type SummarySink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+pub enum Progress<'a> {
+    Thinking,
+    Answering,
+    Summary(&'a str),
+}
+pub type SummarySink = std::sync::Arc<dyn Fn(Progress<'_>) + Send + Sync>;
 
 pub trait Model: Send {
     fn is_local_station(&self) -> bool { false }
     fn set_summary_sink(&mut self, _: Option<SummarySink>) {}
+    fn supports_effort(&self, level: &str) -> bool {
+        matches!(level,"none" | "low" | "medium" | "high")
+    }
     fn set_effort(&mut self, _: Option<&str>) {}
     fn set_revised_request(&mut self, _: bool) {}
     fn dialogue_byte_budget(&self) -> Option<usize> {
@@ -948,6 +959,11 @@ impl Model for Responses {
     fn set_summary_sink(&mut self, sink: Option<SummarySink>) {
         self.summary = sink;
     }
+    fn supports_effort(&self, level: &str) -> bool {
+        if !self.local { return matches!(level,"none" | "low" | "medium" | "high"); }
+        let alias = (self.base == crate::provider::LOCAL_BASE).then(crate::local_ai::installed_alias).flatten();
+        crate::local_ai::profile(alias.unwrap_or(&self.model)).is_some_and(|p| p.efforts.contains_key(level))
+    }
     fn set_effort(&mut self, effort: Option<&str>) {
         self.effort = effort.map(str::to_owned);
     }
@@ -1009,6 +1025,11 @@ impl Model for Responses {
     ) -> Result<Round> {
         self.input_usage = None;
         self.inference = None;
+        if self.local && self.base == crate::provider::LOCAL_BASE
+            && let Some(alias) = crate::local_ai::installed_alias()
+            && alias != self.model {
+            self.model = alias.to_owned();
+        }
         let mut instructions = instructions(language);
         let (local_input, local_definitions);
         let (input, tools) = if self.local {
@@ -1032,11 +1053,18 @@ impl Model for Responses {
             direct_answer: match self.effort.as_deref() {
                 Some(effort) => {
                     let mut fields = serde_json::Map::new();
-                    fields.insert("reasoning".into(), json!({"effort":effort}));
                     if self.local {
-                        fields.insert("chat_template_kwargs".into(), json!({
-                            "enable_thinking":effort != "none", "reasoning_effort":effort
-                        }));
+                        let native = crate::local_ai::profile(&self.model)
+                            .and_then(|mut p| p.efforts.remove(effort))
+                            .context("目前模型不支援這個思維強度")?;
+                        let mut kwargs = json!({"enable_thinking":effort != "none"});
+                        if !native.is_empty() {
+                            kwargs["reasoning_effort"] = json!(native);
+                            fields.insert("reasoning".into(), json!({"effort":effort}));
+                        }
+                        fields.insert("chat_template_kwargs".into(), kwargs);
+                    } else {
+                        fields.insert("reasoning".into(), json!({"effort":effort}));
                     }
                     Some(fields)
                 }
@@ -1236,6 +1264,8 @@ fn read_stream_events(
     summary: Option<&SummarySink>,
 ) -> Result<(Round, Option<InputUsage>, Option<Timing>)> {
     let mut events = JsonEvents::new(body);
+    let mut thinking = false;
+    let mut answering = false;
     let mut answer = String::new();
     let mut observed = false;
     let mut tools = BTreeSet::new();
@@ -1247,18 +1277,25 @@ fn read_stream_events(
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 let part = e["delta"].as_str().context("串流缺少文字")?;
                 observed |= !part.is_empty();
+                if !answering && !part.is_empty() {
+                    answering = true;
+                    if let Some(sink) = summary { sink(Progress::Answering); }
+                }
                 answer.push_str(part);
                 delta(part)?;
             }
-            Some(
-                "response.output_text.done"
-                | "response.refusal.done"
-                | "response.reasoning_text.delta",
-            ) => observed = true,
+            Some("response.output_text.done" | "response.refusal.done") => observed = true,
+            Some("response.reasoning_text.delta") => {
+                observed = true;
+                if !thinking && !answering {
+                    thinking = true;
+                    if let Some(sink) = summary { sink(Progress::Thinking); }
+                }
+            }
             Some("response.reasoning_summary_text.delta") => {
                 observed = true;
                 if let (Some(sink), Some(part)) = (summary, e["delta"].as_str()) {
-                    sink(part);
+                    sink(Progress::Summary(part));
                 }
             }
             Some(

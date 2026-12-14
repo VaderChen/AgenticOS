@@ -1,6 +1,7 @@
 [
   {
     "id": "qwen3-0.6b", "alias": "Qwen3-0.6B", "runtime": "alpine",
+    "efforts": {"none": "", "on": ""},
     "repo": "ggml-org/Qwen3-0.6B-GGUF", "revision": "afe8ad3577aa22500b3cd1c880f153b3b0e1cae8",
     "ram_mib": 2048, "context": 8192, "batch": 256, "ubatch": 128,
     "files": [
@@ -9,6 +10,7 @@
   },
   {
     "id": "qwen3-1.7b", "alias": "Qwen3-1.7B", "runtime": "alpine",
+    "efforts": {"none": "", "on": ""},
     "repo": "ggml-org/Qwen3-1.7B-GGUF", "revision": "daeb8e2d528a760970442092f6bf1e55c3b659eb",
     "ram_mib": 4096, "context": 8192, "batch": 256, "ubatch": 128,
     "files": [
@@ -18,6 +20,7 @@
   {
     "id": "qwen4-35b-a3b", "alias": "Qwen4-35B-A3B", "runtime": "modern",
     "revision_reasoning_effort": "low",
+    "efforts": {"none": "off", "low": "low", "high": "high", "xhigh": "xhigh"},
     "repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
     "ram_mib": 40960, "context": 16384, "batch": 256, "ubatch": 128, "lazy_tensors": true,
     "files": [
@@ -28,6 +31,7 @@
   {
     "id": "inkling-2-mini", "alias": "Inkling-2-Mini", "runtime": "modern",
     "direct_answer_reasoning_effort": "none",
+    "efforts": {"none": "none", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"},
     "repo": "ggml-org/Inkling-2-Mini-GGUF", "revision": "e8a2cecf0e78914f07cc27b9be711a9b2c7561d9",
     "ram_mib": 24576, "context": 8192, "batch": 128, "ubatch": 64, "host_ops_cpu": true,
     "files": [

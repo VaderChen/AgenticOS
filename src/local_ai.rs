@@ -41,6 +41,7 @@ pub const DEFAULT_ALIAS: &str = "Qwen3-0.6B";
 pub struct LocalModel {
     pub id: String,
     pub alias: String,
+    efforts: std::collections::BTreeMap<String, String>,
     direct_answer_reasoning_effort: Option<String>,
     revision_reasoning_effort: Option<String>,
     runtime: String,
@@ -100,7 +101,37 @@ pub(crate) fn direct_answer_fields(alias: &str) -> serde_json::Map<String, serde
     fields
 }
 
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct Profile {
+    id: String,
+    revision: String,
+    pub efforts: std::collections::BTreeMap<String, String>,
+}
+
+pub(crate) fn installed_alias() -> Option<&'static str> {
+    let id = std::fs::read_to_string("/var/lib/agenticos-local-ai/model-id").ok()?;
+    catalog().iter().find(|m| m.id == id.trim()).map(|m| m.alias.as_str())
+}
+
+pub(crate) fn profile(alias: &str) -> Option<Profile> {
+    let model = catalog().iter().find(|model| model.alias == alias)?;
+    Some(model.profile_at(std::path::Path::new("/var/lib/agenticos-local-ai/profiles")))
+}
+
 impl LocalModel {
+    pub(crate) fn profile(&self) -> Profile {
+        Profile { id: self.id.clone(), revision: self.revision.clone(), efforts: self.efforts.clone() }
+    }
+
+    // 舊安裝、換版及損壞的設定都回到對應權重的內建能力。
+    fn profile_at(&self, dir: &std::path::Path) -> Profile {
+        std::fs::read(dir.join(format!("{}.json", self.id))).ok()
+            .and_then(|data| serde_json::from_slice::<Profile>(&data).ok())
+            .filter(|p| p.id == self.id && p.revision == self.revision && !p.efforts.is_empty()
+                && p.efforts.iter().all(|(k,v)| self.efforts.get(k) == Some(v)))
+            .unwrap_or_else(|| self.profile())
+    }
+
     pub fn list_entry(&self, mut out: impl Write) -> io::Result<()> {
         let bytes: u64 = self.files.iter().map(|file| file.bytes).sum();
         writeln!(
@@ -140,6 +171,24 @@ impl LocalModel {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn web_conversation_profiles_follow_model_and_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        for model in catalog() {
+            let path = dir.path().join(format!("{}.json",model.id));
+            let mut p = model.profile();
+            assert!(!p.efforts.is_empty());
+            p.efforts.retain(|k,_| k == "none");
+            std::fs::write(&path,serde_json::to_vec(&p).unwrap()).unwrap();
+            assert_eq!(model.profile_at(dir.path()).efforts.len(),1);
+            p.revision.clear();
+            std::fs::write(path,serde_json::to_vec(&p).unwrap()).unwrap();
+            assert_eq!(model.profile_at(dir.path()).efforts,model.efforts);
+        }
+        assert!(!profile("Qwen4-35B-A3B").unwrap().efforts.contains_key("medium"));
+        assert!(profile("Inkling-2-Mini").unwrap().efforts.contains_key("medium"));
+    }
 
     #[test]
     fn revised_requests_use_only_catalogued_effort() {

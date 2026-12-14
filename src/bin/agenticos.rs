@@ -486,6 +486,12 @@ fn launch() -> Result<()> {
             #[cfg(not(target_os = "linux"))]
             "--reply-follow" => return agenticos::session::reply_follow_cli(args, None),
             #[cfg(target_os = "linux")]
+            "--reply-profile" => {
+                if args.collect::<Vec<_>>() != ["--json"] { bail!("用法 agenticos --reply-profile --json"); }
+                println!("{}",agenticos::provider::reply_profile()?);
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
             "--reply-live" => return open::reply_activity(&args.collect::<Vec<_>>(),false),
             #[cfg(target_os = "linux")]
             "--reply-stop" => return open::reply_activity(&args.collect::<Vec<_>>(),true),
@@ -704,11 +710,11 @@ fn launch() -> Result<()> {
                 println!("  --reply-history --help   查閱回覆嘗試的結果或等待指定執行結束");
                 println!("  --reply-follow --help    追蹤單次回覆的進度並取得完整文字");
                 #[cfg(target_os = "linux")]
-                println!("  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");
+                println!("  --reply-profile --json  查詢目前模型的思維強度選項\n  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-steer 執行識別碼 --stdin [--json]  為指定回覆補充指示");
                 #[cfg(target_os = "linux")]
-                println!("  --reply-send 對話識別碼|--new --stdin [--effort none|low|medium|high] [--wait 秒] [--json]  在既有或新對話送出提問");
+                println!("  --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json]  在既有或新對話送出提問");
                 println!("  --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]  修改歷史提問並在分支送出");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-followup --help  排入、查看或移除下一則提問");

@@ -7,7 +7,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
    for(const width of [375,1100]){
     const p=await browser.newPage({locale:width===375?"ko-KR":"ja-JP",viewport:{width,height:740}});
     p.setDefaultTimeout(4000);
-    const sent=[],images=[],edits=[];let waiting=false,remembered=false;let hits=[{id:"abc",title:"測試"}];
+    const sent=[],images=[],edits=[];let waiting=false,remembered=false,polls=0;let profile={model:"Qwen4",efforts:["none","low","high","xhigh"]};let hits=[{id:"abc",title:"測試"}];
     await p.route("**/*",route=>{
      const req=route.request(),path=new URL(req.url()).pathname;
      if(path==="/api"){
@@ -18,6 +18,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       else
       assert.equal(req.headers().authorization,"Bearer test");
       if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"}
+      if(q.op==="live"&&waiting&&!polls++)return route.fulfill({json:{state:"running",thread_id:"abc",phase:"thinking",elapsed_ms:2100,reasoned:true}});
       if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要",run_id:"run-1",question:{id:"52",prompt:"選擇",options:["A","B"]}}});
       if(q.op==="answer"){
        assert.deepEqual(q,{op:"answer",question:"52",thread:"abc",run:"run-1",text:"B"});waiting=false;
@@ -28,7 +29,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
        images.push(q.op);
        return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
       }
-      return route.fulfill({json:({live:{state:"idle"},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"user",content:"測試"},{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
+      return route.fulfill({json:({live:{state:"idle",profile},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"user",content:"測試"},{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
      }
      const file={"/":"index.html","/mark.svg":"mark.svg","/i18n.js":"i18n.js","/marked.js":"vendor-js/marked.js","/app.js":"app.js","/style.css":"style.css"}[path];
      return file?route.fulfill({path:"linux/chat-web/"+file}):route.abort();
@@ -47,6 +48,14 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.waitForSelector(".empty .logo");
     assert.equal(await p.locator(".logo").count(),3);
     assert(await p.evaluate(()=>[...document.querySelectorAll(".logo")].every(el=>getComputedStyle(el).backgroundImage.includes("/mark.svg"))));
+    await p.waitForFunction(()=>document.querySelector("#effort").title==="Qwen4");
+    assert.deepEqual(await p.locator("#effort option:enabled").evaluateAll(os=>os.map(o=>o.value)),["auto","none","low","high","xhigh"]);
+    profile={model:"Inkling",efforts:["none","low","medium","high","xhigh"]};
+    await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Inkling");
+    await p.selectOption("#effort","medium");
+    profile={model:"Qwen4",efforts:["none","low","high","xhigh"]};
+    await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Qwen4");
+    assert.equal(await p.inputValue("#effort"),"auto");
     const language=p.locator("#chat header .language");
     assert.equal(await language.count(),1);
     assert.equal(await p.locator("#sidebar .language").count(),0);
@@ -77,6 +86,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      assert.equal(sent.length,["chat","generate","edit"].indexOf(mode));
      await p.click("#send");
      if(mode==="chat"){
+      await p.waitForFunction(()=>document.querySelector("#activity")?.textContent.includes("正在推理 · 2 s"));
       await p.waitForSelector("#summary:visible");
       assert.equal(await p.locator("#pending>b").evaluate(el=>getComputedStyle(el).textAlign),"right");
       assert.equal(await p.innerText("#summary"),"公開摘要");

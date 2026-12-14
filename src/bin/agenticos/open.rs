@@ -1324,7 +1324,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     use zeroize::Zeroizing;
 
-    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--effort none|low|medium|high] [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
+    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -1347,7 +1347,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
             "--json" if !json => json = true,
             "--effort" if effort.is_none() && fork.is_none() => {
                 let value = options.next().context(USAGE)?.as_str();
-                ensure!(matches!(value, "none" | "low" | "medium" | "high"), "{USAGE}");
+                ensure!(matches!(value, "none" | "on" | "low" | "medium" | "high" | "xhigh"), "{USAGE}");
                 effort = Some(value);
             }
             "--wait" if wait.is_none() => {

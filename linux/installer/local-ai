@@ -197,6 +197,11 @@ while read -r bytes digest file url <&8; do
 done
 exec 8<&-
 
+# 權重完整後才寫入同版設定，已快取的模型也會更新。
+install -d -m 0755 "$data/profiles"
+"$agent" --provider-setup local-profile installed "$model_id" > "$work/profile"
+chmod 0644 "$work/profile"
+mv -f "$work/profile" "$data/profiles/$model_id.json"
 "$agent" --provider-setup prepare-local installed "$model_id"
 "$agent" --provider-setup write-local-key installed > "$work/new-key"
 chown root:llama-server "$work/new-key"

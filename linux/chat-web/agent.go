@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -141,6 +142,41 @@ func runImage(name string, data []byte) ([]byte, error) {
 	c.Stdin = bytes.NewReader(data)
 	return c.Output()
 }
+
+type replyProfile struct {
+	Model   string   `json:"model"`
+	Efforts []string `json:"efforts"`
+}
+
+func currentProfile() replyProfile {
+	var p replyProfile
+	r := cli(false, "", "--reply-profile")
+	if r.Status != 200 || json.Unmarshal(r.Body, &p) != nil {
+		return replyProfile{}
+	}
+	return p
+}
+
+func attachProgress(live map[string]any, data []byte) {
+	var event struct {
+		Phase    string
+		Summary  string
+		Reasoned bool
+	}
+	if len(data) > 65536 || json.Unmarshal(data, &event) != nil {
+		return
+	}
+	if event.Phase == "thinking" || event.Phase == "answering" {
+		live["phase"] = event.Phase
+	}
+	if event.Reasoned {
+		live["reasoned"] = true
+	}
+	if len(event.Summary) <= 8192 {
+		live["summary"] = event.Summary
+	}
+}
+
 func agent(q request) response {
 	if _, e := os.Stat("/etc/agenticos/screen-locked"); !os.IsNotExist(e) {
 		return fail(423, "請先在設備上解鎖桌面。")
@@ -185,6 +221,9 @@ func agent(q request) response {
 			}
 			if live["state"] != "idle" {
 				r.Body = []byte(`{"state":"busy"}`)
+			} else {
+				live["profile"] = currentProfile()
+				r.Body, _ = json.Marshal(live)
 			}
 			return r
 		}
@@ -201,8 +240,8 @@ func agent(q request) response {
 		if q.Op == "answer" {
 			return fail(409, "提問已結束，請重新整理。")
 		}
-		if summary, err := os.ReadFile("/run/agenticos-summary-" + run); err == nil && len(summary) <= 8192 {
-			live["summary"] = string(summary)
+		if data, err := os.ReadFile("/run/agenticos-progress-" + run); err == nil {
+			attachProgress(live, data)
 		}
 		r.Body, _ = json.Marshal(live)
 		return r
@@ -247,7 +286,10 @@ func agent(q request) response {
 				return invalid
 			}
 			switch q.Effort {
-			case "none", "low", "medium", "high":
+			case "none", "on", "low", "medium", "high", "xhigh":
+				if !slices.Contains(currentProfile().Efforts, q.Effort) {
+					return fail(409, "目前模型不支援此強度，請重新選擇。")
+				}
 				args = append(args, "--effort", q.Effort)
 			default:
 				return invalid
