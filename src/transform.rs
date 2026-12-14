@@ -28,7 +28,7 @@ project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可選 array（�
 rows_pointer 可指定陣列的 JSON Pointer，例如 /data/items。JSONL 逐行展開陣列並依序合併。
 例  agenticos --transform '[{"op":"project","fields":[{"name":"名稱","pointer":"/user/name"}]}]' rows.json
 lines 以 start、end 指定含首尾的行號（從 1 開始），contains 搜尋單行字面文字，before、after 各最多 100 行，ignore_case 忽略大小寫，numbered 加上行號。
-text_diff 以 right 指定新版，context 預設 3，可用 hunks 字串指定區塊（例如 1,3），輸出統一格式差異。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
+text_diff 以 right 指定新版，context 預設 3，whitespace 可選 exact、trailing、edges 或 all，可用 hunks 字串指定區塊（例如 1,3），輸出統一格式差異。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
 table_join 以 from、to、lookup_format、join 物件和 lookup 對照表合併。
 regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列，可選 flags（ims）。
 json_find_key 以 key 指定完整鍵名，遞迴列出所有相符的路徑與原值。
@@ -36,8 +36,8 @@ json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作�
 以上雙輸入步驟可用 pointer 選主資料，right、patch、lookup 可傳字串或 {"pointer":"/欄位"}，兩側均從本步輸入取值。
 例  agenticos --transform '[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"}}]' pair.json
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
-table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 codepoints、unicode-escape、binary、octal、json-bytes、hex-array 和 hex-escape）、json（mode 為 compact、pretty、sort、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
+支援 select（pointer）、codec（from、to，含 codepoints、unicode-escape、binary、octal、json-bytes、hex-array 和 hex-escape）、json（mode 為 compact、pretty、from-jsonc、sort、unique、unique-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]
@@ -85,6 +85,7 @@ enum Step {
     },
     TextDiff {
         hunks: Option<String>,
+        whitespace: Option<String>,
         pointer: Option<String>,
         right: Operand,
         context: Option<usize>,
@@ -551,8 +552,8 @@ impl Pipeline {
         for (index, step) in self.0.into_iter().enumerate() {
             ensure!(!stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)), "轉換已取消");
             let result = (|| match step {
-                Step::TextDiff { pointer, right, context, hunks } => result_text(crate::text_diff::compare_selected(
-                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(),
+                Step::TextDiff { pointer, right, context, hunks, whitespace } => result_text(crate::text_diff::compare_selected(
+                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(), whitespace.as_deref().unwrap_or("exact"),
                 )?),
                 Step::TextPatch { pointer, patch, reverse } => result_text(crate::text_diff::apply(
                     &primary(&text, pointer)?, &patch.read(&text)?, reverse,

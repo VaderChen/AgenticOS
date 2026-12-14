@@ -68,6 +68,18 @@ static void verify_ui(void) {
   tap_hint(T_clock_weekends);
   tap_hint(T_monitor_save);
   has_schedule(1,601,65,utc(12,12,10,1),0,false,"");
+  tap_hint(T_alarm_skip);
+  expect(request_alarm("skip\t1"),"E\tstate");
+  tap_hint(T_alarm_unskip);
+  has_schedule(1,601,65,utc(12,12,10,1),0,false,"");
+  on_key(KEY_S,true);
+  on_key(KEY_S,false);
+  expect(request_alarm("skip\t1"),"E\tstate");
+  on_key(KEY_LEFT_SHIFT,true);
+  on_key(KEY_S,true);
+  on_key(KEY_S,false);
+  on_key(KEY_LEFT_SHIFT,false);
+  has_schedule(1,601,65,utc(12,12,10,1),0,false,"");
   tap_local(70,130);
   tap_hint(T_clock_workdays);
   tap_hint(T_monitor_save);
@@ -133,6 +145,10 @@ static void verify_scheduling(void) {
   wall = utc(11,1,4,0);
   request_alarm("set\t0\t90\t1\t重複小時");
   has_schedule(4,90,1,utc(11,1,5,30),0,false,"重複小時");
+  request_alarm("skip\t4");
+  wall = utc(11,1,4,30);
+  request_alarm("unskip\t4");
+  has_schedule(4,90,1,utc(11,1,5,30),0,false,"重複小時");
   wall = utc(11,1,5,30);
   clock_timer_poll(false);
   has_schedule(4,90,1,utc(11,8,6,30),0,true,"重複小時");
@@ -159,7 +175,19 @@ int main(int argc,char **argv) {
   } else if (!strcmp(argv[1],"restore")) {
     has_schedule(1,601,4,utc(12,15,10,1),0,false,"早會");
     has_schedule(5,430,62,0,0,false,"平日");
-    puts("鬧鐘重啟還原通過。");
+    expect(request_alarm("skip\t7"),"E\tstate");
+    request_alarm("unskip\t7");
+    has_schedule(7,510,65,utc(12,12,8,30),0,false,"--json");
+    request_alarm("skip\t7");
+    wall = utc(12,12,8,30);
+    clock_timer_poll(false);
+    has_schedule(7,510,65,utc(12,13,8,30),0,false,"--json");
+    assert(!clock_alarm_ringing());
+    expect(request_alarm("unskip\t7"),"E\tstate");
+    wall = utc(12,13,8,30);
+    clock_timer_poll(false);
+    has_schedule(7,510,65,utc(12,19,8,30),0,true,"--json");
+    puts("鬧鐘重啟還原與略過一次通過。");
     return 0;
   } else assert(false);
 

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+case "$1" in *[!0-9.]*|'') exit 2;; esac
+test "$(id -u agenticos)" = 1000 && test "$(id -g agenticos)" = 1000 || exit 1
+test "$(id -u nobody)" = 65534
+base=/opt/agenticos/chat-web
+conf=/etc/agenticos/chat-web
+for f in "$base" "$conf" /usr/local/sbin/agenticos-chat-web /etc/init.d/agenticos-chat-http /etc/init.d/agenticos-chat-https; do
+ test ! -e "$f" && test ! -L "$f" || exit 1
+done
+mkdir -m755 "$base"
+mkdir -m700 "$conf"
+printf '%s\n' "$1" >"$conf/address"
+install -m755 server "$base/server"
+install -m700 verify "$base/verify"
+install -m755 control /usr/local/sbin/agenticos-chat-web
+for mode in http https; do install -m755 service.openrc "/etc/init.d/agenticos-chat-$mode"; done
+"$base/server" certificate "$1"
+/usr/local/sbin/agenticos-chat-web status

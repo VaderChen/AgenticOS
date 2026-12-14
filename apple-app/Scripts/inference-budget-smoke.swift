@@ -443,7 +443,19 @@ private final class TestCapacity: @unchecked Sendable {
     let suite = "agenticos.test.display." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
-    let guest = GuestAgentTools(display: AppleDisplayTools(defaults: defaults)) { _ in false }
+    var published = 15
+    let guest = GuestAgentTools(display: AppleDisplayTools(defaults: defaults), frameStatistics: {
+        ["published_1s": published, "presented_1s": 12]
+    }) { _ in false }
+    for expected in [15, 18] {
+        published = expected
+        let result = await guest.call(AppleDisplayTools.read, arguments: "{}")
+        let object = try JSONSerialization.jsonObject(with: Data(result!.utf8)) as! [String: Any]
+        let frames = object["framebuffer"] as! [String: Int]
+        precondition(frames["published_1s"] == expected && frames["presented_1s"] == 12)
+    }
+    let invalid = await guest.call(AppleDisplayTools.read, arguments: #"{"a":1}"#)
+    precondition(invalid!.contains("error") && !invalid!.contains("framebuffer"))
     let initial = guest.displayDefinitions()!
     precondition(initial.contains(AppleDisplayTools.read) && !initial.contains(AppleDisplayTools.write))
     defaults.set(true, forKey: AppleDisplayTools.permissionKey)

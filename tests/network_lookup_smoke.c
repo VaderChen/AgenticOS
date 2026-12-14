@@ -391,9 +391,41 @@ int main(void) {
   const struct Window *window = window_get(WIN_WIFI);
   int w = window->w-4;
   draw(NULL);
+  if (getenv("AOS_WIFI_DIAGNOSTICS")) {
+    wifi_diagnostic_poll(true,0);
+    for (int i=1;i<=400 && wifi_diag.child>0;i++) {
+      nanosleep(&(struct timespec){.tv_nsec=10000000},NULL);
+      wifi_diagnostic_poll(true,10*i);
+    }
+    assert(!wifi_diag.child && wifi_diag.requested);
+    char sample[]="unbound\t14c3:7925\tmt7925e\n";
+    wifi_diagnostic_parse(sample);
+    assert(wifi_diagnostic_status()==T_net_wifi_unbound);
+    assert(!strcmp(wifi_diagnostic_device(),"14c3:7925 · mt7925e"));
+    for (int i=0;i<4;i++) {
+      desktop_set_language(i);
+      draw(i==1 ? getenv("AOS_WIFI_OVERVIEW") : NULL);
+    }
+    struct ControlRect setup=occlusion_hint_box(WIN_WIFI,T_net_wifi_setup);
+    assert(setup.w>0 && setup.h>0);
+    tap(setup.x-window->x-2+setup.w/2,setup.y-window->y-36+setup.h/2);
+    for (int i=0;i<4;i++) {
+      desktop_set_language(i);
+      draw(i==1 ? getenv("AOS_WIFI_SETTINGS") : NULL);
+    }
+    wifi_diagnostic_poll(false,5000);
+    assert(!wifi_diagnostic_status() && !*wifi_diagnostic_device());
+    char blocked[]="soft\n";
+    wifi_diagnostic_parse(blocked);
+    assert(wifi_diagnostic_status()==T_net_wifi_soft_block);
+    wifi_diagnostic_refresh();
+    puts("Wi-Fi 硬體診斷、背景查詢、四語繪製與關閉重設通過");
+    return 0;
+  }
   struct ControlRect entry_hint = occlusion_hint_box(WIN_WIFI,T_net_diagnostics);
   assert(entry_hint.w > 0 && entry_hint.h > 0);
-  tap(entry_hint.x-window->x-2+entry_hint.w/2,entry_hint.y-window->y-36+entry_hint.h/2);
+  int entry_x=entry_hint.x-window->x-2+entry_hint.w/2, entry_y=entry_hint.y-window->y-36+entry_hint.h/2;
+  tap(entry_x,entry_y);
   assert(network_lookup_editor() && desktop_clipboard_editor() == network_lookup_editor());
   const char *dns_test = getenv("AOS_DNS_CONFIG_FIXTURE");
   if (dns_test) {
@@ -458,11 +490,11 @@ int main(void) {
   settle();
   assert(window_get(WIN_WIFI)->open && !linux_network_name_editor() && !lookup.error && lookup.fd < 0);
   puts("Network panel, input, clipboard, IPv4/IPv6 and cancellation passed.");
-  tap(dns.x+12,dns.y+14);
+  tap(entry_x,entry_y);
   test_ping(w);
-  tap(dns.x+12,dns.y+14);
+  tap(entry_x,entry_y);
   test_trace(w);
   press(KEY_ESCAPE);
-  tap(dns.x+12,dns.y+14);
+  tap(entry_x,entry_y);
   test_local_route(w,window->min_w-4);
 }

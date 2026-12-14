@@ -575,6 +575,37 @@ mod tests {
     }
 
     #[test]
+    fn web_conversation_effort_resets_to_local_default() -> Result<()> {
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let base = format!("http://{}/v1", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            for level in ["none", "low", "medium", "high", "auto"] {
+                let mut req = server.recv_timeout(std::time::Duration::from_secs(4)).unwrap().unwrap();
+                let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                if level == "auto" {
+                    assert!(body.get("reasoning").is_none());
+                } else {
+                    assert_eq!(body["reasoning"]["effort"], level);
+                    assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], level);
+                }
+                assert_eq!(body["chat_template_kwargs"]["enable_thinking"], !matches!(level,"none"|"auto"));
+                let reply = json!({"type":"response.completed","response":{"status":"completed","output":[
+                    {"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}
+                ]}});
+                req.respond(tiny_http::Response::from_string(format!("data: {reply}\n\n"))).unwrap();
+            }
+        });
+        let mut model = Responses::local(client, &base, "key".into(), "Qwen4-35B-A3B".into());
+        for level in [Some("none"), Some("low"), Some("medium"), Some("high"), None] {
+            model.set_effort(level);
+            model.round(&[json!({"role":"user","content":"測試"})], &[], "zh-TW", &mut |_| Ok(()))?;
+        }
+        worker.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn only_output_length_is_retriable() {
         for event in ["response.incomplete", "response.completed"] {
             for reason in ["max_output_tokens", "content_filter"] {
@@ -704,6 +735,7 @@ mod tests {
 }
 
 pub trait Model: Send {
+    fn set_effort(&mut self, _: Option<&str>) {}
     fn set_revised_request(&mut self, _: bool) {}
     fn dialogue_byte_budget(&self) -> Option<usize> {
         None
@@ -740,6 +772,7 @@ pub struct Responses {
     model: String,
     local: bool,
     revised_request: bool,
+    effort: Option<String>,
     cache_routing: CacheRouting,
     input_usage: Option<InputUsage>,
     inference: Option<Inference>,
@@ -777,6 +810,7 @@ impl Responses {
             model,
             local: false,
             revised_request: false,
+            effort: None,
             cache_routing: if resource.trim_end_matches('/') == "https://api.openai.com/v1" {
                 CacheRouting::OpenAi
             } else {
@@ -884,6 +918,9 @@ pub(crate) fn instructions(language: &str) -> String {
     )
 }
 impl Model for Responses {
+    fn set_effort(&mut self, effort: Option<&str>) {
+        self.effort = effort.map(str::to_owned);
+    }
     fn set_revised_request(&mut self, revised: bool) {
         self.revised_request = revised;
     }
@@ -960,9 +997,19 @@ impl Model for Responses {
             } else {
                 &["reasoning.encrypted_content"]
             },
-            direct_answer: self
-                .local
-                .then(|| crate::local_ai::reply_fields(&self.model, self.revised_request)),
+            direct_answer: match self.effort.as_deref() {
+                Some(effort) => {
+                    let mut fields = serde_json::Map::new();
+                    fields.insert("reasoning".into(), json!({"effort":effort}));
+                    if self.local {
+                        fields.insert("chat_template_kwargs".into(), json!({
+                            "enable_thinking":effort != "none", "reasoning_effort":effort
+                        }));
+                    }
+                    Some(fields)
+                }
+                None => self.local.then(|| crate::local_ai::reply_fields(&self.model, self.revised_request)),
+            },
             prompt_cache_key: self.prompt_cache_key.as_deref(),
             instructions,
         };

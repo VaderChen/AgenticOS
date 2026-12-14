@@ -22,7 +22,7 @@ assert.ok(updates.length);
 for(const row of updates) assert.equal(row.split("\t")[2],digest);
 const lookup=JSON.parse(invoke(["--find-tools","CSV 轉 JSON","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"table_tools");
-const formats=["csv","tsv","json"],actions=["convert","transpose","unique","fill_down","fill_up","fill_right","fill_left","trim","drop_blank_rows","drop_blank_columns","clean"];
+const formats=["csv","tsv","json"],actions=["convert","transpose","unique","fill_down","fill_up","fill_right","fill_left","trim","drop_blank_rows","drop_blank_columns","clean","halfwidth","fullwidth"];
 for(const key of ["from","to","action"])
   assert.deepEqual(lookup.tool.parameters.properties[key].enum,key==="action"?actions:[...formats,"records"]);
 const apiRows='[{"b":9007199254740993,"2":null},{"__proto__":[1, {"k":2}],"b":1e999,"2":true},{}]';
@@ -297,6 +297,26 @@ async function check(engine){
       await page.goto("https://table.test/");
       assert.equal(await page.title(),pkg.name[locale]);
       await page.selectOption("#from","csv");
+      await page.selectOption("#to","csv");
+      const mixed='ＩD,名稱\nＡb０01,"＝１+２　日\nZ９"';
+      for(const [action,want] of Object.entries({
+        halfwidth:'ID,名稱\nAb001,"＝1+2　日\nZ9"',
+        fullwidth:'ＩＤ,名稱\nＡｂ００１,"＝１+２　日\nＺ９"'
+      })){
+        await page.fill("#source",mixed);
+        await page.selectOption("#action",action);
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),want);
+        assert.equal(await page.inputValue("#source"),mixed);
+        assert.equal(invoke(["--table","csv","csv","--action",action],mixed),want);
+        assert.equal(invoke(["--transform",JSON.stringify([{op:"table",from:"csv",to:"csv",action}])],mixed),want);
+      }
+      await page.selectOption("#to","records");
+      await page.fill("#source","ＩＤ,ID\n01,02");
+      await page.selectOption("#action","halfwidth");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),"");
+      assert.ok(await page.isDisabled("#export"));
       await page.selectOption("#to","csv");
       const messy=" ID , ,名稱\n001,, 甲  乙 \n , ,\n0,,=2+2";
       await page.fill("#source",messy);

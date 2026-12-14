@@ -240,6 +240,73 @@ kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
         ? panel(rgb, f) : (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
 }
 
+static uint desktopPixel(device const uint *shared, constant GraphicsConstants &args,
+                         device const uint *video, device const uint *effects,
+                         uint2 local, float2 footprint) {
+    constant Frame &f = args.frame;
+    float2 logical = orient(float2(local + uint2(f.x, f.y)) + 0.5f, f) * footprint;
+    uint2 limit = uint2(f.sw - 1u, f.sh - 1u);
+    uint2 at = min(uint2(logical), limit);
+    uint3 rgb;
+    if (f.orb_span && sourceAt(shared, at, args) == 0xfd070c19u) {
+        rgb = animatedColor(logical, footprint, f);
+    } else if (f.orb_span || all(footprint >= float2(0.999f))) {
+        rgb = desktop(shared, at, args, video, effects);
+    } else {
+        float2 exact = clamp(logical - 0.5f, float2(0.0f), float2(limit));
+        uint2 top = uint2(exact), bottom = min(top + 1u, limit);
+        float2 weight = fract(exact);
+        float3 upper = mix(float3(desktop(shared, top, args, video, effects)),
+                           float3(desktop(shared, uint2(bottom.x, top.y), args, video, effects)), weight.x);
+        float3 lower = mix(float3(desktop(shared, uint2(top.x, bottom.y), args, video, effects)),
+                           float3(desktop(shared, bottom, args, video, effects)), weight.x);
+        rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
+    }
+    return panel(rgb, f);
+}
+
+// 將各矩形的 8×8 工作群組串成一列，不需派送包圍矩形內的空白區域。
+struct DesktopRegion {
+    GraphicsConstants args;
+    uint first, columns, inputWord, count;
+};
+
+// first 在方形派送記錄首群組，在逐像素派送記錄首像素。兩者共用取樣與顏色處理。
+inline void composeRegionPixel(device uint *storage, constant DesktopRegion &region, uint2 local) {
+    constant Frame &f = region.args.frame;
+    bool quarter = f.rotation == 90u || f.rotation == 270u;
+    float2 extent = quarter ? float2(f.dh, f.dw) : float2(f.dw, f.dh);
+    float2 footprint = float2(f.sw, f.sh) / extent;
+    storage[region.args.outputWord + local.y * f.w + local.x] =
+        desktopPixel(storage + region.inputWord, region.args, storage, storage, local, footprint);
+}
+
+kernel void compose_agenticos_regions(device uint *storage [[buffer(0)]],
+                                      constant DesktopRegion *regions [[buffer(1)]],
+                                      uint2 groupID [[threadgroup_position_in_grid]],
+                                      uint2 lane [[thread_position_in_threadgroup]]) {
+    uint group = groupID.x;
+    uint i = 0;
+    while (i + 1 < regions[0].count && group >= regions[i+1].first) ++i;
+    constant DesktopRegion &region = regions[i];
+    constant Frame &f = region.args.frame;
+    uint offset = group - region.first;
+    uint2 local = uint2(offset % region.columns, offset / region.columns) * 8u + lane;
+    if (any(local >= uint2(f.w, f.h))) return;
+    composeRegionPixel(storage, region, local);
+}
+
+kernel void compose_agenticos_region_pixels(device uint *storage [[buffer(0)]],
+                                             constant DesktopRegion *regions [[buffer(1)]],
+                                             uint pixel [[thread_position_in_grid]]) {
+    uint i = 0;
+    while (i + 1 < regions[0].count && pixel >= regions[i+1].first) ++i;
+    constant DesktopRegion &region = regions[i];
+    uint offset = pixel - region.first;
+    uint width = region.args.frame.w;
+    composeRegionPixel(storage, region, uint2(offset % width, offset / width));
+}
+
 kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant GraphicsConstants &args [[buffer(1)]],
                               device uint *fine [[buffer(2)]],
                               device const uint *video [[buffer(3)]], device const uint *effects [[buffer(4)]],
@@ -317,25 +384,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
         return;
     }
     if (any(local >= uint2(f.w, f.h))) return;
-    float2 logical = orient(float2(local + uint2(f.x, f.y)) + 0.5f, f) * footprint;
-    uint2 limit = uint2(f.sw - 1u, f.sh - 1u);
-    uint2 at = min(uint2(logical), limit);
-    uint3 rgb;
-    if (f.orb_span && sourceAt(shared, at, args) == 0xfd070c19u) {
-        rgb = animatedColor(logical, footprint, f);
-    } else if (f.orb_span || all(footprint >= float2(0.999f))) {
-        rgb = desktop(shared, at, args, video, effects);
-    } else {
-        float2 exact = clamp(logical - 0.5f, float2(0.0f), float2(limit));
-        uint2 top = uint2(exact), bottom = min(top + 1u, limit);
-        float2 weight = fract(exact);
-        float3 upper = mix(float3(desktop(shared, top, args, video, effects)),
-                           float3(desktop(shared, uint2(bottom.x, top.y), args, video, effects)), weight.x);
-        float3 lower = mix(float3(desktop(shared, uint2(top.x, bottom.y), args, video, effects)),
-                           float3(desktop(shared, bottom, args, video, effects)), weight.x);
-        rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
-    }
-    out[local.y * stride + local.x] = panel(rgb, f);
+    out[local.y * stride + local.x] = desktopPixel(shared, args, video, effects, local, footprint);
 }
 
 struct SceneVertex {

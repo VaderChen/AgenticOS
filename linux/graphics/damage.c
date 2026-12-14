@@ -520,6 +520,42 @@ static struct Span middle_gap(const uint32_t *current, const uint32_t *prior,
   return (struct Span){length, length};
 }
 
+/* 同一列的左右兩段也可能各有兩個移動邊界。只在已找到空隙後
+   再各探測一次，最外兩段固定留在第 0、1 帶，避免中段消失時換帶。 */
+static void contiguous_line(struct DamageRegions *regions, const struct FrameSpec *f,
+                     struct DamageBand *bands, unsigned budget, unsigned y,
+                     const uint32_t *current, const uint32_t *prior,
+                     const uint32_t *row, uint32_t *previous, struct LayerRow *index,
+                     unsigned first, unsigned end) {
+  struct Span gap = middle_gap(current, prior, end - first);
+  if (gap.end == end - first) {
+    add_line(regions, f, &bands[0], budget, y, first, end);
+    if (index && affects_layer_row(index, row, (struct Span){first, end}))
+      *index = layer_row(row, f->sw);
+    if (previous) memcpy(previous + first, row + first, (end - first) * sizeof(*row));
+    return;
+  }
+  struct Span spans[GFX_DAMAGE_MAX_REGIONS] = {{first, first + gap.start}, {first + gap.end, end}};
+  unsigned count = 2;
+  for (unsigned i = 0; i < 2; ++i) {
+    unsigned l = spans[i].start, r = spans[i].end;
+    if (r - l < 64) continue;
+    struct Span inner = middle_gap(current + (l - first), prior + (l - first), r - l);
+    if (inner.end == r - l) continue;
+    struct Span left = {l, l + inner.start}, right = {l + inner.end, r};
+    spans[i] = i ? right : left;
+    spans[count++] = i ? left : right;
+  }
+  bool rebuild = false;
+  for (unsigned i = 0; i < count; ++i) {
+    struct Span part = spans[i];
+    add_line(regions, f, &bands[i], budget, y, part.start, part.end);
+    if (index && !rebuild) rebuild = affects_layer_row(index, row, part);
+    if (previous) memcpy(previous + part.start, row + part.start, (part.end - part.start) * sizeof(*row));
+  }
+  if (rebuild) *index = layer_row(row, f->sw);
+}
+
 /* 圖層和光球沿用時，各塊來源可獨立比對，避免跨過同一列的大片空隙。 */
 static struct Region damage_source_regions(struct DamageHistory *d, const struct FrameSpec *f,
                                            const uint32_t *pixels, struct DamageRegions *regions,
@@ -529,7 +565,7 @@ static struct Region damage_source_regions(struct DamageHistory *d, const struct
   struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
   for (unsigned i = 0; i < source->count; i++) {
     struct Region a = source->areas[i];
-    struct DamageBand bands[2] = {0};
+    struct DamageBand bands[GFX_DAMAGE_MAX_REGIONS] = {0};
     if (a.x >= f->sw || a.y >= f->sh || !a.w || !a.h) continue;
     if (a.w > f->sw - a.x) a.w = f->sw - a.x;
     if (a.h > f->sh - a.y) a.h = f->sh - a.y;
@@ -547,21 +583,17 @@ static struct Region damage_source_regions(struct DamageHistory *d, const struct
       unsigned end = right - equal_suffix(row + first, previous + first, right - first);
       struct Region line = {first, y, end - first, 1};
       whole = whole.h ? graphics_bounds(whole, line) : line;
-      if (f->layer_pixels && affects_layer_row(&rows[y], row, (struct Span){first, end}))
-        rows[y] = layer_row(row, f->sw);
-      struct Span gap = {line.w, line.w};
       if (regions && !projected_layer) {
-        gap = middle_gap(row + first, previous + first, line.w);
-        add_line(regions, f, &bands[0], budget, y, first, first + gap.start);
-        if (gap.end < line.w)
-          add_line(regions, f, &bands[1], budget, y, first + gap.end, end);
+        contiguous_line(regions, f, bands, budget, y, row + first, previous + first, row, previous,
+                 f->layer_pixels ? &rows[y] : NULL, first, end);
+      } else {
+        if (f->layer_pixels && affects_layer_row(&rows[y], row, (struct Span){first, end}))
+          rows[y] = layer_row(row, f->sw);
+        memcpy(previous + first, row + first, line.w * sizeof(*row));
       }
-      memcpy(previous + first, row + first, gap.start * sizeof(*row));
-      if (gap.end < line.w)
-        memcpy(previous + first + gap.end, row + first + gap.end, (line.w - gap.end) * sizeof(*row));
     }
     if (regions)
-      for (unsigned j = 0; j < 2; j++)
+      for (unsigned j = 0; j < GFX_DAMAGE_MAX_REGIONS; j++)
         if (bands[j].area.h) graphics_add_region(regions, project_damage(f, bands[j].area));
   }
   return whole;
@@ -685,7 +717,7 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
     return panel;
   }
   unsigned l = f->sw, t = f->sh, r = 0, b = 0;
-  struct DamageBand bands[2] = {0};
+  struct DamageBand bands[GFX_DAMAGE_MAX_REGIONS] = {0};
   unsigned budget = regions ? band_budget(f) : 0;
   struct OrbSpec old_orb=d->orb;
   bool orb_changed=memcmp(&old_orb,&f->orb,sizeof f->orb)!=0;
@@ -781,11 +813,9 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       unsigned left_end = columns.end, right_start = columns.end;
       if (regions) {
         if (current) {
-          struct Span gap = middle_gap(current, prior, columns.end - columns.start);
-          left_end = columns.start + gap.start;
-          right_start = columns.start + gap.end;
-          if (right_start < columns.end)
-            add_line(regions, f, &bands[1], budget, y, right_start, columns.end);
+          contiguous_line(regions, f, bands, budget, y, current, prior, row, same ? NULL : previous,
+                   !same && f->layer_pixels && d->count ? &rows[y] : NULL, columns.start, columns.end);
+          continue;
         } else if (columns.end - columns.start >= 64) {
           for (unsigned probe = 0; probe < 3; ++probe) {
             unsigned mid = columns.start + gap_probe(columns.end - columns.start, probe);
@@ -827,7 +857,8 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       graphics_add_region(regions, whole);
     } else {
       graphics_add_region(regions, project_damage(f, bands[0].area));
-      if (bands[1].area.h) graphics_add_region(regions, project_damage(f, bands[1].area));
+      for (unsigned j = 1; j < GFX_DAMAGE_MAX_REGIONS; ++j)
+        if (bands[j].area.h) graphics_add_region(regions, project_damage(f, bands[j].area));
     }
   }
   return whole;

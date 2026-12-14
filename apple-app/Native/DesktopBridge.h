@@ -44,6 +44,11 @@ AOSMetalFrames *aos_metal_frames_create(void *first, void *second, void *third,
 void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second, void *third);
 void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context);
 void aos_metal_frames_destroy(AOSMetalFrames *frames);
+typedef struct {
+    uint64_t published, presented, published_1s, presented_1s;
+    double p95_ms, longest_ms;
+} AOSFrameStats;
+AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames);
 bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after);
 bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity);
 int aos_metal_frame_acquire(AOSMetalFrames *frames, uint64_t after, uint64_t *sequence);

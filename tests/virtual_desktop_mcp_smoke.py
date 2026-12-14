@@ -8,7 +8,8 @@ import time
 
 binary, desktop, fonts = sys.argv[1:]
 names = ["desktop_workspaces", "desktop_move_window", "desktop_create_workspace",
-         "desktop_switch_workspace", "desktop_close_workspace", "desktop_open_background", "desktop_open_group", "desktop_move_group"]
+         "desktop_switch_workspace", "desktop_close_workspace", "desktop_open_background", "desktop_open_group", "desktop_move_group",
+         "desktop_pair_windows", "desktop_window_geometry", "desktop_pair_ratio"]
 ui = subprocess.Popen([desktop, fonts], env=dict(os.environ, AOS_VIRTUAL_DESKTOP_IPC="1"))
 try:
     for attempt in range(150):
@@ -50,6 +51,19 @@ try:
     call(35, 5, id="development", target="2")
     call(36, 5, id="text-editor", target="2")
     call(37, 0)
+    call(60, 9, id="terminal")
+    call(61, 8, axis="columns", first="calculator", second="text-editor")
+    call(62, 9, id="calculator")
+    call(63, 9, id="text-editor")
+    call(64, 8, axis="rows", first="terminal", second="calculator")
+    for n, axis, percent in [(67, "columns", "60"), (70, "rows", "0"), (73, "rows", "100")]:
+        call(n, 10, axis=axis, first="calculator", second="text-editor", percent=percent)
+        call(n+1, 9, id="calculator")
+        call(n+2, 9, id="text-editor")
+    call(76, 10, axis="columns", first="calculator", second="text-editor", percent="101")
+    call(77, 9, id="calculator")
+    call(65, 9, id="terminal")
+    call(66, 0)
     call(38, 4, target="2")
     call(39, 6, ids="monitor,terminal", target="new")
     call(40, 6, ids="monitor,monitor", target="new")
@@ -72,16 +86,21 @@ try:
     call(57, 7, ids="files,monitor,hardware,terminal", target="1")
     call(58, 4, target="3")
     call(59, 4, target="2")
-    data = "".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in messages)
-    replies = subprocess.check_output([binary, "--mcp", "--allow", ",".join(names)],
-                                      input=data, text=True, timeout=15)
+    # 每批保留初始化交握，避免整份案例一次塞滿 64 筆待派送佇列。
+    replies = ""
+    for offset in range(2, len(messages), 32):
+        batch = messages[:2] + messages[offset:offset+32]
+        data = "".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in batch)
+        replies += subprocess.check_output([binary, "--mcp", "--allow", ",".join(names)],
+                                           input=data, text=True, timeout=15)
     results = {}
     for row in map(json.loads, replies.splitlines()):
         n = row["id"]
         if n == 1:
             continue
+        assert "result" in row, row
         result = row["result"]
-        assert result["isError"] == (n in (11, 25, 30, 31, 32, 39, 40, 41, 45, 49, 50, 51)), row
+        assert result["isError"] == (n in (11, 25, 30, 31, 32, 39, 40, 41, 45, 49, 50, 51, 64, 76)), row
         if not result["isError"]:
             assert "structuredContent" in result, row
             results[n] = result["structuredContent"]
@@ -106,6 +125,19 @@ try:
     assert results[35] == results[36] == results[37]
     assert results[37]["current"] == 1 and results[37]["desktops"][0] == results[2]["desktops"][0]
     assert {w["id"] for w in results[37]["desktops"][1]["windows"]} == {"calculator", "clock", "text-editor", "development"}
+    assert results[67]["position"] > results[61]["position"]
+    assert results[68]["width"] > results[62]["width"]
+    assert results[68]["x"] + results[68]["width"] < results[67]["position"] < results[69]["x"]
+    for n in (70, 73):
+        top, bottom = results[n+1], results[n+2]
+        assert top["placement"] == "top" and bottom["placement"] == "bottom"
+        assert top["y"] + top["height"] < results[n]["position"] < bottom["y"]
+        assert top["height"] > 0 and bottom["height"] > 0
+    assert results[70]["position"] < results[73]["position"]
+    assert results[74] == results[77]
+    assert results[60] == results[65] and results[66]["current"] == 1
+    assert results[62]["placement"] == "left" and results[63]["placement"] == "right"
+    assert results[62]["x"] + results[62]["width"] < results[61]["position"] < results[63]["x"]
     assert len(results[38]["desktops"]) == 1
     assert results[42] == results[38]
     assert results[43] == results[44] == results[46]

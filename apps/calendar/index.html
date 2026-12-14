@@ -105,7 +105,10 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 <label><span></span><input id="free-start" type="time" value="09:00" required></label>
 <label><span></span><input id="free-end" type="time" value="18:00" required></label>
 <label><span></span><input id="duration" type="number" min="1" max="1439" value="30" required></label>
-<label><span></span><input id="point" type="number" min="1" max="1440" value="30" required></label></div>
+<label><span></span><input id="point" type="number" min="1" max="1440" value="30" required></label>
+<label><span id="buffer-label"></span><input type="number" id="buffer" min="0" max="1440" value="0" required></label>
+<label><span id="align-label"></span><select id="align"></select></label></div>
+<label class="all-day"><input type="checkbox" id="free-weekdays"><span id="weekdays-label"></span></label>
 <label class="all-day"><input type="checkbox" id="ignore-day"><span></span></label>
 <div class="controls"><button type="button" id="free-close" class="outline"></button><button class="primary" id="free-submit"></button></div>
 </fieldset></form>

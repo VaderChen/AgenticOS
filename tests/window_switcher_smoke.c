@@ -1428,7 +1428,8 @@ static void open_pair_picker(bool vertical) {
   title_menu_shortcut();
   for (int row=0;row<WINDOW_ACTION_TILE;++row) key(KEY_DOWN);
   key(KEY_RIGHT);
-  key(KEY_UP);
+  key(KEY_UP); // 置中
+  key(KEY_UP); // 上下並排
   if (!vertical) key(KEY_UP);
   key(KEY_ENTER);
   assert(windows_switcher_active() && !linux_context_menu_active());
@@ -2293,6 +2294,8 @@ static void verify_virtual_desktops(void) {
 }
 
 static void verify_virtual_desktop_ipc(void) {
+  draw(SPLIT_HEIGHT,NULL);
+  remember_split(SPLIT_COLUMNS,WIDTH/3,current_desktop);
   window_open(WIN_TERMINAL);
   desktop_open_start();
   FILE *ready = fopen("/tmp/desktops-ready","w");
@@ -2393,7 +2396,49 @@ int main(int argc,char **argv) {
     assert(window_desktop(WIN_CALCULATOR)==4 && window_desktop(WIN_TEXT_EDITOR)==4 &&
            window_desktop(WIN_TIME)==2 && window_desktop(WIN_DEVELOPMENT)==3 &&
            !window_get(WIN_HARDWARE)->open && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
-    puts("快速搜尋群組跨桌面搬移、勾選、移除、清空、跨搜尋、取消、觸控與鍵盤背景啟動通過。");
+    draw(SPLIT_HEIGHT,NULL);
+    int original = split_position(SPLIT_COLUMNS);
+    quick_launch_open();
+    strcpy(quick_launch_editor(),"calculator");
+    draw(SPLIT_HEIGHT,NULL);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"text editor");
+    draw(SPLIT_HEIGHT,NULL);
+    key(KEY_F6);
+    occlusion_draw_scene();
+    struct ControlRect pair = occlusion_hint_box(WIN_QUICK_LAUNCH,T_window_pair_columns);
+    assert(pair.w==40);
+    tap(pair.x+20,pair.y+17);
+    assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==4);
+    assert(windows[WIN_CALCULATOR].placement==WINDOW_LEFT && windows[WIN_TEXT_EDITOR].placement==WINDOW_RIGHT);
+    assert(split_position(SPLIT_COLUMNS)==original);
+    assert(windows_request("pair\trows\tcalculator\tclock",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+    assert(windows[WIN_CALCULATOR].placement==WINDOW_LEFT);
+    while (windows_desktop_count()<VIRTUAL_DESKTOP_LIMIT) assert(windows_desktop_create_background());
+    quick_launch_open();
+    strcpy(quick_launch_editor(),"text editor");
+    draw(SPLIT_HEIGHT,NULL);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"calculator");
+    draw(SPLIT_HEIGHT,NULL);
+    key(KEY_F6);
+    key(KEY_F8);
+    assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
+    assert(windows[WIN_TEXT_EDITOR].placement==WINDOW_TOP && windows[WIN_CALCULATOR].placement==WINDOW_BOTTOM);
+    assert(window_desktop(WIN_TEXT_EDITOR)==4 && window_desktop(WIN_CALCULATOR)==4);
+    keyboard_toggle();
+    assert(keyboard_visible());
+    occlusion_test_composition(true);
+    remember_split(SPLIT_COLUMNS,WIDTH/3,current_desktop);
+    original = split_position(SPLIT_COLUMNS);
+    assert(windows_request("pair\tcolumns\tcalculator\ttext-editor",reply,sizeof reply));
+    int actual = 0;
+    assert(sscanf(reply,"a\tcolumns\tcalculator\ttext-editor\t%d",&actual)==1);
+    assert(actual==split_position_on(SPLIT_COLUMNS,3) && actual!=original);
+    assert(window_focus()==WIN_TERMINAL && keyboard_visible() && split_position(SPLIT_COLUMNS)==original);
+    occlusion_test_composition(false);
+    keyboard_toggle();
+    puts("快速搜尋的背景群組開啟、搬移、觸控並排與八桌面鍵盤重排通過。");
     return 0;
   }
   if (getenv("AOS_QUICK_BACKGROUND_SMOKE")) {

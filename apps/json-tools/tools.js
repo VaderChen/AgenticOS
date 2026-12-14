@@ -163,8 +163,9 @@
     ko:["필드 분석","각 레코드는 객체여야 합니다","필드 수가 4096개를 초과했습니다"]
   })[lang.split("-")[0]] || ["Field profile","Each record must be an object","More than 4096 fields"];
   $("profile").textContent=profileLabels[0];
+  $("unique").textContent=({zh:"資料去重",ja:"重複削除",ko:"중복 제거"})[lang.split("-")[0]]||"Remove duplicates";
   $("summary-jsonl").onclick=()=>run("summary-jsonl");
-  for (const mode of ["duplicates","flatten","profile"]) {
+  for (const mode of ["duplicates","flatten","profile","unique"]) {
     const button=$(mode+"-jsonl");
     button.textContent="JSONL · "+$(mode).textContent;
     button.onclick=()=>run(mode+"-jsonl");
@@ -499,7 +500,44 @@
       }
     };
   }
+  const jsoncLabels=({
+    zh:["移除註解和尾端逗號","區塊註解未結束"],
+    ja:["コメントと末尾のカンマを削除","ブロックコメントが閉じていません"],
+    ko:["주석과 후행 쉼표 제거","블록 주석이 닫히지 않았습니다"]
+  })[lang.split("-")[0]]||["Remove comments and trailing commas","Unclosed block comment"];
+  $("from-jsonc").title=jsoncLabels[0];
+  function stripComments(text){
+    const data=text.replace(/^\uFEFF/,"").split("");
+    let quoted=false, comma=-1, previous="";
+    for(let i=0;i<data.length;i++){
+      const c=data[i];
+      if(quoted){
+        if(c==="\\")i++;
+        else if(c==='"')quoted=false;
+        continue;
+      }
+      if(c==="/"&&(data[i+1]==="/"||data[i+1]==="*")){
+        const start=i, block=data[i+1]==="*";
+        i+=2;
+        if(block){
+          while(i+1<data.length && !(data[i]==="*"&&data[i+1]==="/"))i++;
+          if(i+1>=data.length)throw new SyntaxError(jsoncLabels[1]);
+          i+=2;
+        }else while(i<data.length&&!["\r","\n"].includes(data[i]))i++;
+        for(let j=start;j<i;j++)if(data[j]!=="\r"&&data[j]!=="\n")data[j]=" ";
+        i--;
+        continue;
+      }
+      if(" \t\r\n".includes(c))continue;
+      if(comma>=0&&(c==="]"||c==="}"))data[comma]=" ";
+      comma=c===","&&!"[{,:".includes(previous)?i:-1;
+      previous=c;
+      quoted=c==='"';
+    }
+    return data.join("");
+  }
   function format(text,mode,base=0,maxDepth=128,totals=null) {
+    if(mode==="from-jsonc")return format(stripComments(text),"pretty");
     JSON.parse(text);
     let depth = base, last = "", output = "";
     const stats=mode==="summary" ? emptySummary() : totals;
@@ -564,6 +602,23 @@
       return JSON.stringify(Array.from(children(value),([key])=>array?Number(key):key));
     }
     return output;
+  }
+  function unique(text,lines) {
+    const seen=new Set(), kept=[];
+    let count=0, index=0;
+    for(const line of (lines?text:format(text,"to-jsonl")).split("\n")){
+      index++;
+      if(/^[ \t\r]*$/.test(line))continue;
+      try {
+        const item=lines?format(line,"compact"):line, key=sortedDocument(item);
+        if(!seen.has(key)){seen.add(key);kept.push(item);}
+        count++;
+      } catch(error){
+        throw Error("JSONL "+index+" · "+(error instanceof SyntaxError?t[14]:error.message));
+      }
+    }
+    status.textContent=$("unique").textContent+" · "+count+" → "+kept.length;
+    return lines?kept.join("\n"):"["+kept.join(",")+"]";
   }
   function readLines(text,mode) {
     const profile=mode==="profile-jsonl"?fieldProfile():null;
@@ -823,10 +878,11 @@
     try {
       if (bytes(source.value)>limit) throw Error(t[11]);
       const reading=mode.endsWith("-jsonl") && mode!=="to-jsonl";
-      const output = mode==="patch" ? compareActions[current]() : reading ? readLines(source.value,mode) : mode==="project" || mode==="steps" ? project(source.value,mode==="steps") : format(source.value,mode);
+      const dedup=mode==="unique"||mode==="unique-jsonl";
+      const output = dedup ? unique(source.value,reading) : mode==="patch" ? compareActions[current]() : reading ? readLines(source.value,mode) : mode==="project" || mode==="steps" ? project(source.value,mode==="steps") : format(source.value,mode);
       const length = bytes(output);
       if (length > 4 * limit) throw Error(t[12]);
-      if (!reading && mode!=="patch") status.textContent = mode === "steps" ? b[14] : mode === "project" || mode === "select" || mode === "keys" || mode === "find-key" ? pt[5] : t[8];
+      if (!dedup && !reading && mode!=="patch") status.textContent = mode === "steps" ? b[14] : mode === "project" || mode === "select" || mode === "keys" || mode === "find-key" ? pt[5] : t[8];
       if (mode !== "validate" && mode !== "validate-jsonl") {
         result.wrap = mode==="project" || mode==="steps" || mode==="keys" || mode==="find-key" ? "soft" : "off";
         result.value = output;
@@ -844,7 +900,7 @@
       status.textContent = error instanceof SyntaxError ? t[14] + " · " + error.message : error.message;
     }
   }
-  for (const mode of ["validate","compact","pretty","sort","duplicates","flatten","summary","profile"]) $(mode).onclick = () => run(mode);
+  for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","unique"]) $(mode).onclick = () => run(mode);
   $("keys").textContent=keysLabel[0];
   $("keys").onclick=()=>run("keys");
   const searchLabels=({

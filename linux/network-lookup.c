@@ -799,3 +799,65 @@ bool network_lookup_motion(int y, bool down, int w, int h) {
   if (scroll_bar_motion(result_bar(w,h),&lookup.scroll,y,down,hal.millis(),&lookup.top)) desktop_invalidate();
   return true;
 }
+
+// 診斷只在頁面開啟或手動重新整理時執行。子程序只回傳一行短訊息。
+static struct {
+  pid_t child;
+  int fd;
+  uint64_t deadline;
+  bool requested;
+  unsigned status;
+  char device[96];
+} wifi_diag;
+
+unsigned wifi_diagnostic_status(void) { return wifi_diag.status; }
+const char *wifi_diagnostic_device(void) { return wifi_diag.device; }
+void wifi_diagnostic_refresh(void) {
+  wifi_diag.requested=false;
+  wifi_diag.status=0;
+  wifi_diag.device[0]=0;
+}
+static void wifi_diagnostic_parse(char *line) {
+  line[strcspn(line,"\r\n")]=0;
+  if (!strcmp(line,"hard")) wifi_diag.status=T_net_wifi_hard_block;
+  else if (!strcmp(line,"soft")) wifi_diag.status=T_net_wifi_soft_block;
+  else {
+    char id[10],driver[64]="",state[32];
+    if (sscanf(line,"%31[a-z_]\t%9[0-9a-f:]\t%63[A-Za-z0-9_-]",state,id,driver)<2 ||
+        strlen(id)!=9 || id[4]!=':') return;
+    if (!strcmp(state,"unbound")) wifi_diag.status=T_net_wifi_unbound;
+    else if (!strcmp(state,"bound_no_interface")) wifi_diag.status=T_net_wifi_no_interface;
+    else return;
+    snprintf(wifi_diag.device,sizeof wifi_diag.device,"%s%s%s",id,*driver ? " · " : "",driver);
+  }
+}
+void wifi_diagnostic_poll(bool visible,uint64_t now) {
+  if (!visible) wifi_diagnostic_refresh();
+  if (wifi_diag.child>0) {
+    int status=0;
+    pid_t done=waitpid(wifi_diag.child,&status,WNOHANG);
+    if (!done || (done<0 && errno==EINTR)) {
+      if (!wifi_diag.requested || now>=wifi_diag.deadline) kill(wifi_diag.child,SIGKILL);
+      return;
+    }
+    if (wifi_diag.requested && done>0 && WIFEXITED(status) && !WEXITSTATUS(status)) {
+      char line[160];
+      ssize_t n=recv(wifi_diag.fd,line,sizeof line-1,MSG_DONTWAIT);
+      if (n>0 && line[n-1]=='\n') {
+        line[n]=0;
+        wifi_diagnostic_parse(line);
+        desktop_invalidate();
+      }
+    }
+    close(wifi_diag.fd);
+    wifi_diag.child=0;
+  }
+  if (!visible || wifi_diag.requested) return;
+  wifi_diag.requested=true;
+  char *args[]={"agenticos-monitor","wifi-diagnostics","--ui-events",NULL};
+  wifi_diag.child=desktop_start_helper(MONITOR_CLI_PATH,args,&wifi_diag.fd,false);
+  if (wifi_diag.child>0) {
+    shutdown(wifi_diag.fd,SHUT_WR);
+    wifi_diag.deadline=now+4000;
+  }
+}

@@ -1,0 +1,23 @@
+# AgenticOS 對話網頁
+
+這個 x86-64 Linux 附加服務透過設備內建的 Agent 接收提問、讀取對話與處理圖片。兩個服務預設均未加入 OpenRC 的開機項目。使用管理帳號執行下列指令，變更會立即生效並跨重開機保留。
+
+```sh
+sudo /usr/local/sbin/agenticos-chat-web status
+sudo /usr/local/sbin/agenticos-chat-web https on
+sudo /usr/local/sbin/agenticos-chat-web https off
+sudo /usr/local/sbin/agenticos-chat-web http on
+sudo /usr/local/sbin/agenticos-chat-web http off
+```
+
+以狀態指令顯示的完整網址登入。HTTP 使用 8080，HTTPS 使用 8443。HTTP 會明文傳送密碼、工作階段識別碼、圖片與訊息，僅適用於可信任的隔離網路。HTTPS 初次安裝產生設備專屬、自簽且有效期一年的憑證，請經可信管道核對憑證後再信任。管理員也可以在服務關閉時替換 `/etc/agenticos/chat-web/cert.pem` 和 `key.pem`。私鑰須限制為 root 讀取。建議為設備保留 DHCP 位址。若位址變動，請先停用服務，更新同一目錄下的 `address` 及對應憑證，再啟用。服務不會自動修改防火牆規則。
+
+登入使用本機桌面擁有者帳號，沿用 `/etc/agenticos/local-admin` 指定的使用者及系統密碼。其他帳號不能讀取共用桌面。預設 30 分鐘到期，重新載入頁面須重新登入。勾選「記住我」會使用 HttpOnly、SameSite Strict 的 Cookie，HTTP 最多維持 30 分鐘，HTTPS 最多 7 天。伺服器只在記憶體保留工作階段，登出或服務重新啟動後失效。請勿在共用設備上勾選。連續登入失敗五次後該來源須等候。桌面鎖定時不接受對話及圖片操作。授權登入者可透過 Agent 執行桌面任務，請勿將此服務轉送至網際網路。
+
+「對談」支援新建與接續既有對話。送出時桌面會切換到該對話，其他前景工作執行中須等候。每列右側的「⋯」可重新命名或確認刪除，變更直接寫入桌面 Agent。刪除對話後無法還原，獨立圖片檔案會保留。思維強度可選自動、關閉、低、中或高，選擇套用至此頁送出的對談請求。切換對話恢復自動，實際支援程度取決於模型。
+
+「生成」可直接輸入描述生圖。修改時勾選「使用上一張」，或上傳 8 MiB 以內的 PNG、JPEG 或 WebP。上傳的原圖與輸出存放在桌面帳號的 `Pictures/AgenticOS`。對話中會顯示最長邊 128 px 的縮圖，點選才會載入原圖，可在原圖視窗下載。輸入按 Enter 送出，Shift + Enter 換行。重新整理按鈕會更新桌面對話列表和選取對話。
+
+## 建置與安裝
+
+設備須搭配支援 `--conversation-edit` 及 `--reply-send --effort` 的桌面和 Agent。從專案根目錄執行 `sh linux/chat-web/build.sh`。把 `build/chat-web/server`、`build/chat-web/verify` 與本目錄的 `install`、`control`、`service.openrc` 放在同一個只允許管理者寫入的目錄，在目標設備以 root 執行 `sh install 設備的區網IPv4位址`。安裝程式只適用於標準 AgenticOS 桌面與全新安裝，不會覆寫舊服務。HTTP 與 HTTPS 各有獨立網路程序及驗證狀態。網路程序以 nobody 執行。管理程序透過私有管道核對登入並分派固定操作，傳送提問和讀寫圖片一律降為桌面使用者。

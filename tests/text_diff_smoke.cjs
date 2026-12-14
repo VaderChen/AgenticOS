@@ -36,10 +36,31 @@ const samples=[
   ["不變","不變",3],["a\r\n","a\n",3]
 ];
 const original="a\nb\nc\nold",modified="insert\na\nc\nnew",partial="insert\na\nb\nc\nnew";
-let selectedPatch;
+const spaced="  a \nb\nc d\n",reformatted="a\nB\ncd\n";
+let selectedPatch,spacePatch;
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),"aos-text-diff-"));
 try{
   const file=path.join(dir,"text");
+  const diff=(left,right,whitespace)=>mcp({left,right,context:"3",whitespace},"text_diff_whitespace");
+  for(const [left,right,mode,equal] of [
+    ["a\t \r\n","a\n","trailing",true],[" a\n","a\n","trailing",false],
+    ["\ta \n","a\n","edges",true],["a b","ab","edges",false],
+    ["a b","ab","all",true],["a b\n","ab","all",false],
+    ["a　b","ab","all",false],["a\r\n","a\n","exact",false]
+  ])assert.equal(diff(left,right,mode).structuredContent.equal,equal);
+  assert.ok(diff("a","b","invalid").isError);
+  spacePatch=diff(spaced,reformatted,"all").structuredContent.text;
+  fs.writeFileSync(file,spaced);
+  assert.equal(invoke(["--text-diff","--whitespace","all",file,"-"],reformatted),spacePatch);
+  const patched=invoke(["--text-patch",file,"-"],spacePatch);
+  assert.equal(patched,"  a \nB\nc d\n");
+  fs.writeFileSync(file,patched);
+  assert.equal(invoke(["--text-patch","--reverse",file,"-"],spacePatch),spaced);
+  const spec={op:"text_diff",context:0,right:"A\nb\nC\n",whitespace:"edges",hunks:"2"};
+  fs.writeFileSync(file,"a\n b\nc\n");
+  const second=invoke(["--transform",JSON.stringify([spec])],"a\n b\nc\n");
+  assert.equal(invoke(["--text-diff","--context","0","--whitespace","edges","--hunks","2",file,"-"],spec.right),second);
+  assert.equal(invoke(["--text-patch",file,"-"],second),"a\n b\nC\n");
   fs.writeFileSync(file,original);
   const select=(hunks)=>mcp({left:original,right:modified,context:"0",hunks},"text_diff_select");
   const picked=JSON.parse(invoke(["--text-diff","--context","0","--hunks","3,1","--json",file,"-"],modified));
@@ -114,6 +135,12 @@ try{
         });
         await page.goto("https://diff.test/");
         assert.equal(await page.title(),pkg.name[locale]);
+        await page.fill("#left",spaced);
+        await page.fill("#right",reformatted);
+        await page.selectOption("#whitespace","all");
+        await page.click("#copy");
+        assert.equal(await page.evaluate(()=>window.copied),"clip\n"+spacePatch);
+        await page.selectOption("#whitespace","exact");
         await page.fill("#left",original);
         await page.fill("#right",modified);
         await page.selectOption("#context","0");

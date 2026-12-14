@@ -169,13 +169,77 @@ fn snapshot(hash: &mut Sha256, stat: &Stat) {
     hash.update(stat.st_ctime_nsec.to_le_bytes());
 }
 
+pub(super) enum Output {
+    Text,
+    Ui,
+    Json,
+}
+
+pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) -> io::Result<()> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+    enum Request {
+        Prefix {
+            text: String,
+            names: Vec<String>,
+        },
+        Suffix {
+            text: String,
+            names: Vec<String>,
+        },
+        Replace {
+            text: String,
+            replacement: String,
+            names: Vec<String>,
+        },
+        Number {
+            text: String,
+            start: String,
+            position: String,
+            names: Vec<String>,
+        },
+    }
+
+    let mut data = Vec::new();
+    io::stdin().lock().take(32769).read_to_end(&mut data)?;
+    if data.len() > 32768 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let (parts, names) = match serde_json::from_slice(&data)? {
+        Request::Prefix { text, names } => (vec!["prefix".into(), text], names),
+        Request::Suffix { text, names } => (vec!["suffix".into(), text], names),
+        Request::Replace {
+            text,
+            replacement,
+            names,
+        } => (vec!["replace".into(), text, replacement], names),
+        Request::Number {
+            text,
+            start,
+            position,
+            names,
+        } => (vec!["number".into(), text, start, position], names),
+    };
+    if !dir.is_absolute() || names.len() > 64 || names.iter().any(|name| name.contains('\0')) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let args: Vec<OsString> = token
+        .into_iter()
+        .map(OsStr::to_owned)
+        .chain(parts.into_iter().chain(names).map(OsString::from))
+        .collect();
+    run(dir, &args, token.is_some(), out, Output::Json)
+}
+
 pub(super) fn run(
     dir: &Path,
     args: &[OsString],
     apply: bool,
     out: &mut impl Write,
-    ui: bool,
+    output: Output,
 ) -> io::Result<()> {
+    let ui = matches!(output, Output::Ui);
     let (token, rules) = if apply {
         let (token, rules) = args.split_first().ok_or(ErrorKind::InvalidInput)?;
         (Some(token.as_os_str()), rules)
@@ -312,13 +376,25 @@ pub(super) fn run(
             }
         }
         failures.sort_unstable_by_key(|&(index, _)| index);
-        rename_undo::remember(
-            &dir,
-            &folder,
-            done.into_iter()
-                .filter_map(|(old, new, expected)| rename_undo::changed(&fd, old, new, expected))
-                .collect(),
-        );
+        let entries: Vec<_> = done
+            .into_iter()
+            .filter_map(|(old, new, expected)| rename_undo::changed(&fd, old, new, expected))
+            .collect();
+        let recorded = entries.len();
+        let undo_id = rename_undo::remember(&dir, &folder, entries);
+        if matches!(output, Output::Json) {
+            let errors: Vec<_> = failures.iter().map(|&(index, kind)| {
+                serde_json::json!({"index": index, "error": super::file_error(kind)})
+            }).collect();
+            let result = serde_json::json!({
+                "renamed": changes - failures.len(),
+                "unchanged": plan.len() - changes,
+                "failures": errors,
+                "recorded": if undo_id.is_some() { recorded } else { 0 },
+                "undo_id": undo_id,
+            });
+            return writeln!(out, "{result}");
+        }
         if ui {
             return write_batch(out, plan.len(), &failures);
         }
@@ -345,6 +421,31 @@ pub(super) fn run(
         };
     }
 
+    if matches!(output, Output::Json) {
+        let rows: Vec<_> = plan
+            .iter()
+            .map(|row| {
+                let state = match row.state {
+                    State::Change => "change",
+                    State::Same => "same",
+                    State::Conflict => "conflict",
+                    State::Invalid => "invalid",
+                    State::Missing => "missing",
+                };
+                serde_json::json!({
+                    "old": row.old.to_str(),
+                    "new": row.new.as_deref().and_then(OsStr::to_str),
+                    "state": state,
+                })
+            })
+            .collect();
+        let result = serde_json::json!({
+            "rows": rows, "changes": changes, "blocked": blocked,
+            "unchanged": plan.len() - changes - blocked,
+            "token": (blocked == 0 && changes > 0).then_some(fingerprint),
+        });
+        return writeln!(out, "{result}");
+    }
     if ui {
         writeln!(
             out,

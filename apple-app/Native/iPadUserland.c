@@ -50,6 +50,7 @@ struct AOSMetalFrames {
     uint64_t last_presented, last_vblank_ns;
     uint64_t presentations;
     AOSPresentationTiming timing;
+    AOSFrameHistory published_history, presented_history;
     uint64_t copied_bytes, snapshots, async_snapshots, transfers, transfer_ns, transfer_cpu_ns;
     uint64_t shared_snapshots, shared_published;
     uint64_t fifo_sequence[3], fifo_attempt[3], fifo_queued, fifo_presented, fifo_waits, fifo_retries;
@@ -223,12 +224,27 @@ void aos_metal_frame_submit_fifo(AOSMetalFrames *frames, int slot, uint64_t atte
     pthread_mutex_unlock(&frames->lock);
 }
 
+AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames) {
+    pthread_mutex_lock(&frames->lock);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    AOSFrameHistory published = frames->published_history, presented = frames->presented_history;
+    AOSFrameStats stats = {.published = frames->sequence, .presented = frames->presentations};
+    pthread_mutex_unlock(&frames->lock);
+    stats.published_1s = aos_frame_recent(&published, now).samples;
+    AOSPresentationTiming recent = aos_frame_recent(&presented, now);
+    stats.presented_1s = recent.samples;
+    stats.p95_ms = aos_presentation_p95_ms(&recent);
+    stats.longest_ms = recent.longest_ns / 1e6;
+    return stats;
+}
+
 static void record_presentation(AOSMetalFrames *frames, uint64_t sequence, double time) {
     if (sequence > frames->last_presented) {
         frames->last_presented = sequence;
         if (time < (double)UINT64_MAX / 1000000000.0) {
             uint64_t stamp = (uint64_t)(time * 1000000000.0 + 0.5);
             aos_presentation_sample(&frames->timing, stamp);
+            aos_frame_mark(&frames->presented_history, stamp);
             frames->last_vblank_ns = frames->timing.last_ns;
         }
         frames->presentations++;
@@ -361,6 +377,7 @@ static void finish_frame(const struct FrameTransfer *transfer, int changed, uint
         frames->copied_bytes += copied;
         frames->latest = slot;
         frames->sequence++;
+        aos_frame_mark(&frames->published_history, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
         if (transfer->fifo) {
             frames->fifo_sequence[slot] = frames->sequence;
             frames->fifo_count++;
@@ -422,6 +439,13 @@ static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
     }
     if (PyTuple_GET_SIZE(arguments) == 1) {
         PyObject *payload = PyTuple_GET_ITEM(arguments, 0);
+        if (payload == Py_None) {
+            AOSFrameStats s = aos_metal_frame_stats(frames);
+            return Py_BuildValue("{s:K,s:K,s:K,s:K,s:d,s:d}",
+                "published", (unsigned long long)s.published, "presented", (unsigned long long)s.presented,
+                "published_1s", (unsigned long long)s.published_1s, "presented_1s", (unsigned long long)s.presented_1s,
+                "p95_ms", s.p95_ms, "longest_ms", s.longest_ms);
+        }
         struct BootFrameRequest request;
         _Static_assert(sizeof request == 76, "fbdev boot frame");
         if (!PyBytes_Check(payload) || PyBytes_GET_SIZE(payload) != sizeof request) Py_RETURN_FALSE;

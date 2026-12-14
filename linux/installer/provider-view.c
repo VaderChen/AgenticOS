@@ -65,6 +65,11 @@ static const char *generation_key(int row);
 static bool local_api_focus, api_ready, api_enabled, api_listening;
 static enum ApiControl api_control;
 static char api_url[64], api_key[65];
+struct ApiLoad {
+  bool valid, busy;
+  char counts[4][21], duration[21], http[4];
+};
+static struct ApiLoad api_load;
 static bool live, manual, invalid_line, remove_current;
 static bool first_boot;
 static unsigned error;
@@ -322,6 +327,29 @@ static void provider_inventory(char *record) {
     break;
   }
 }
+// 每次只接受一份完整快照，短橫線表示尚未取得耗時或上游狀態。
+static struct ApiLoad read_api_load(char *record) {
+  struct ApiLoad sample={0};
+  if ((record[0]!='0' && record[0]!='1') || record[1]!='\t') return sample;
+  sample.busy=record[0]=='1';
+  char *field=record+2;
+  for (int i=0;i<6;i++) {
+    char *sep=strchr(field,'\t');
+    if ((sep!=NULL)!=(i<5)) return sample;
+    if (sep) *sep=0;
+    if (i<4 || strcmp(field,"-")) {
+      size_t n=strlen(field);
+      if (!n || n>20 || strspn(field,"0123456789")!=n) return sample;
+      errno=0;
+      uintmax_t value=strtoumax(field,NULL,10);
+      if (errno || (i==5 && (n!=3 || value<100))) return sample;
+      strcpy(i<4 ? sample.counts[i] : i==4 ? sample.duration : sample.http,field);
+    }
+    if (sep) field=sep+1;
+  }
+  sample.valid=true;
+  return sample;
+}
 static void result_line(void) {
   line[used] = 0;
   if (op == INFERENCE_BUDGET) {
@@ -361,10 +389,13 @@ static void result_line(void) {
                (line[4] == '0' || line[4] == '1') &&
                (line[6] == '0' || line[6] == '1') &&
                line[3] == '\t' && line[5] == '\t' && line[7] == '\t') {
+      api_load=(struct ApiLoad){0};
       api_ready = line[2] == '1';
       api_enabled = line[4] == '1';
       api_listening = line[6] == '1';
       memcpy(api_url, line + 8, used - 7);
+    } else if (op!=API_KEY && api_listening && used==strlen(line) && !strncmp(line,"L\t",2)) {
+      api_load=read_api_load(line+2);
     } else {
       error = T_local_ai_api_failed;
     }
@@ -810,9 +841,43 @@ static void api_activate_control(void) {
   case API_REVEAL_KEY: api_reveal(); break;
   }
 }
-static void api_draw(int w) {
+static struct ControlRect api_refresh_button(int w) {
+  return control_quick_button(w-60,11);
+}
+static void api_refresh(void) {
+  wipe(api_key,sizeof api_key);
+  api_control=API_TOGGLE;
+  start(API_STATUS);
+}
+static void api_load_draw(int w,int footer) {
+  if (footer<258 || error) return;
+  if (!api_load.valid) {
+    row_label(22,224,w-44,26,tr(T_monitor_unavailable),DIM,1,false);
+    return;
+  }
+  char state[128],last[128]="";
+  snprintf(state,sizeof state,"%s · %s",tr(T_local_api_sample),
+           tr(api_load.busy ? T_local_api_busy : T_proc_idle));
+  if (*api_load.duration)
+    snprintf(last,sizeof last,"%s  %s ms%s%s",tr(T_local_api_last),api_load.duration,
+             *api_load.http ? " · HTTP " : "",api_load.http);
+  int split=w*43/100;
+  rect(22,220,w-44,1,LINE);
+  row_label(22,223,split-26,26,state,api_load.busy ? ACCENT : INK,1,false);
+  row_label(split,223,w-split-22,26,last,DIM,1,false);
+  if (footer<305) return;
+  const unsigned titles[]={T_plan_done,T_tool_log_failed,T_local_api_cancelled,T_local_api_rejected};
+  int cell=(w-44)/4;
+  for (int i=0;i<4;i++) {
+    int x=22+cell*i;
+    row_label(x,252,cell-4,22,tr(titles[i]),DIM,1,false);
+    row_label(x,274,cell-4,22,api_load.counts[i],INK,1,false);
+  }
+}
+static void api_draw(int w,int footer) {
   label(22, 20, tr(T_local_ai_api_title), INK, 1, w - 60);
   bool focused = op == IDLE && window_focus() == WIN_PROVIDER;
+  control_icon_action(api_refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
   if (api_ready || api_enabled) {
     control_switch_row(api_switch(w), tr(T_local_ai_api_switch), api_enabled,
                        focused && api_control == API_TOGGLE);
@@ -848,7 +913,7 @@ static void api_draw(int w) {
       label(22, 223, first, INK, 1, w - 22);
       label(22, 245, api_key + 32, INK, 1, w - 22);
       wipe(first, sizeof first);
-    }
+    } else api_load_draw(w,footer);
   }
 }
 // 原版文字模型沿用本地 AI 安裝清單，生圖與越獄版分開下載及啟用。
@@ -1027,7 +1092,7 @@ void provider_draw(int w, int h) {
         wrap(22, footer - 40, w - 22, tr(phase), footer - 40, footer - 2, INK);
     }
   } else if (page == LOCAL_API) {
-    api_draw(w);
+    api_draw(w,footer);
   } else if (page == CREDENTIALS) {
     label(22,body_y(20),kind_label(kind),INK,1,w-25);
     if (kind == CUSTOM)
@@ -1154,6 +1219,7 @@ bool provider_tap(int x, int y, int w, int h) {
     } else if (runtime_visible() && runtime_pid && control_contains(runtime_gpu(),x,y)) {
       open_runtime_gpu();
     } else if (page == LOCAL_API) {
+      if (control_contains(api_refresh_button(w),x,y)) { api_refresh(); return false; }
       if (control_contains(api_switch(w), x, y))
         api_control = API_TOGGLE;
       else if (api_url_available() && control_contains(api_copy_button(w), x, y))
@@ -1226,7 +1292,8 @@ bool provider_key(unsigned keycode, bool down) {
     else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER)
       choose_retention(remove_current);
   } else if (page == LOCAL_API) {
-    if (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN) {
+    if (keycode == KEY_F5) api_refresh();
+    else if (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN) {
       if (api_listening) {
         api_control = (api_control + (keycode == KEY_UP ? 2 : 1)) % 3;
         if (api_control == API_COPY_URL && !api_url_available())

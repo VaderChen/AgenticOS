@@ -202,3 +202,14 @@ for action, want, rows, columns in [
     for reply in (direct, lazy):
         assert reply["structuredContent"] == dict(text=want, rows=rows, columns=columns), reply
 print("表格整理的直接與按需 MCP 結果及尺寸通過")
+
+for action, want in [
+    ("halfwidth", "ID,值\nAz001,＝1+2　甲"),
+    ("fullwidth", "ＩＤ,值\nＡｚ００１,＝１+２　甲"),
+]:
+    args = {"text": "ＩD,值\nＡz０01,＝１+2　甲", "from": "csv", "to": "csv", "action": action}
+    direct = session([], [("table_tools", args)])[2][0]
+    lazy = session(["--defer-tools"], [(call, {"name": "table_tools", "arguments": args})])[2][0]
+    for reply in (direct, lazy):
+        assert reply["structuredContent"] == dict(text=want, rows=2, columns=2), reply
+print("表格英數全半形轉換直接與按需 MCP 通過")

@@ -37,3 +37,23 @@ static inline double aos_presentation_p95_ms(const AOSPresentationTiming *timing
     }
     return -1;
 }
+
+// 只在查詢時整理最近一秒，正常繪圖每幀只需記下時間戳。
+typedef struct {
+    uint64_t stamps[256], count;
+} AOSFrameHistory;
+
+static inline void aos_frame_mark(AOSFrameHistory *history, uint64_t stamp) {
+    if (!stamp || (history->count && stamp <= history->stamps[(history->count - 1) % 256])) return;
+    history->stamps[history->count++ % 256] = stamp;
+}
+
+static inline AOSPresentationTiming aos_frame_recent(const AOSFrameHistory *history, uint64_t now) {
+    AOSPresentationTiming recent = {0};
+    uint64_t start = history->count > 256 ? history->count - 256 : 0;
+    for (uint64_t i = start; i < history->count; ++i) {
+        uint64_t stamp = history->stamps[i % 256];
+        if (stamp <= now && now - stamp < 1000000000ULL) aos_presentation_sample(&recent, stamp);
+    }
+    return recent;
+}

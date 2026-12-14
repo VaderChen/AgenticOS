@@ -46,6 +46,16 @@ def check(binary, deferred):
     pct = budget["load"]["cgroup_headroom_pct"]
     assert pct is None or 0 <= pct <= 100
     assert 1 <= budget["workers"] <= budget["capacity"] <= budget["ceiling"]
+    # 主機數值未知時仍須遵守群組本身的餘額上限。
+    for available in (host, group_mib):
+        if available is None or available >= 128:
+            continue
+        critical = available < 16
+        assert budget["workers"] <= (1 if critical else (budget["capacity"] + 1) // 2)
+        assert policy["cache_ram_mib"] == 128
+        assert 1 <= policy["threads"] <= max(1, budget["cores"] // (4 if critical else 2))
+        if critical:
+            assert policy["host_offload_blocked"]
     if pct is not None and pct <= 12:
         limit = 1 if pct <= 5 else (budget["capacity"] + 1) // 2
         assert budget["workers"] <= limit

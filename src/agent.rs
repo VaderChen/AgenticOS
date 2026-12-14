@@ -251,7 +251,7 @@ fn desktop_tools() -> Vec<Tool> {
         #[cfg(target_os = "linux")]
         make(
             "local_ai_status",
-            "Check the local inference service, its running model, selected backend, and explicit launch arguments for generation threads, batch threads and prefix cache when visible.",
+            "Check the local inference service, its running model, selected backend, and explicit launch arguments for generation threads, batch threads and prefix cache when visible. external_api reports gateway busy state, counts and last HTTP duration if available. It excludes direct local traffic.",
             &[],
         ),
         make(
@@ -275,7 +275,7 @@ fn desktop_tools() -> Vec<Tool> {
         keyed,
         make(
             "transform_tool_result",
-            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_records 用 pattern 擷取捕獲群組為物件陣列，可選 flags（ims）。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array 或 hex-escape。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
+            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_records 用 pattern 擷取捕獲群組為物件陣列，可選 flags（ims）。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。halfwidth 將英數轉半形，fullwidth 將英數轉全形。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array 或 hex-escape。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
             &["call_id", "steps"],
         ),
         make(
@@ -2760,7 +2760,7 @@ impl<'a> Agent<'a> {
             "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" =>
                 Some(("desktop_workspace", "請用 desktop_workspaces 核對桌面狀態，確認前不要重送。")),
             "desktop_move_window" | "desktop_move_group" => Some(("desktop_move", "請用 desktop_workspaces 核對視窗所在桌面，確認前不要重送。")),
-            "desktop_place_window" | "desktop_pair_windows" | "desktop_split_windows" =>
+            "desktop_place_window" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" =>
                 Some(("desktop_window", "請用 desktop_window_geometry 核對位置，確認前不要重送。")),
             "desktop_mail_compose" => Some(("desktop_mail", "請先核對郵件視窗，不要自動重送。此操作不會寄信。")),
             "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" => Some(("desktop_alarm", "請用 desktop_alarms 核對編號、排程及響鈴狀態，未確認前勿重送。")),
@@ -3139,7 +3139,7 @@ impl<'a> Agent<'a> {
                 "desktop_control_stopwatch" | "desktop_start_timer" | "desktop_control_timer" |
                 "desktop_set_widget" | "desktop_place_widget" | "desktop_set_onscreen_keyboard" |
                 "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" |
-                "desktop_move_window" | "desktop_place_window" | "desktop_pair_windows" | "desktop_split_windows" |
+                "desktop_move_window" | "desktop_place_window" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" |
                 "desktop_mail_compose" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" |
                 "media_set_modes" | "media_set_visual" | "media_set_speed" | "media_seek" | "media_seek_percent" | "media_set_playback" | "media_set_fullscreen"
             )));

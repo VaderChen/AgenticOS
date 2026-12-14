@@ -5,37 +5,41 @@ use anyhow::{Context, Result, bail, ensure};
 pub(crate) use join::{Join, join, join_with};
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
 };
 
 pub(crate) const ID: &str = "development.table";
 pub(crate) const FORMATS: [&str; 4] = ["csv", "tsv", "json", "records"];
-pub(crate) const ACTIONS: [&str; 11] = [
+pub(crate) const ACTIONS: [&str; 13] = [
     "convert", "transpose", "unique", "fill_down", "fill_up", "fill_right", "fill_left",
-    "trim", "drop_blank_rows", "drop_blank_columns", "clean",
+    "trim", "drop_blank_rows", "drop_blank_columns", "clean", "halfwidth", "fullwidth",
 ];
 pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_CELLS: usize = 32768;
 const QUERY_BYTES: usize = 32 * 1024;
 const HELP: &str =
-    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique|fill_down|fill_up|fill_right|fill_left|trim|drop_blank_rows|drop_blank_columns|clean | --query 查詢JSON | --query-file 設定檔.json] [檔案|-]
+    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique|fill_down|fill_up|fill_right|fill_left|trim|drop_blank_rows|drop_blank_columns|clean|halfwidth|fullwidth | --query 查詢JSON | --query-file 設定檔.json] [檔案|-]
 agenticos --table 來源格式 目標格式 --join 對照格式 對照檔案 '{\"left\":[1],\"right\":[1],\"mode\":\"left\"}' [主表檔案|-]
 兩表首列為欄名，依欄號配對。left 保留主表、inner 只留配對列、anti 只留主表未配對列。full 保留兩表所有列、right 保留對照表全部列、unmatched 只留雙方未配對列。source 設為 true 可附加 _source 欄（left、right、both）。
 格式可選 csv、tsv、json、records。records 為 JSON 物件陣列，查詢固定使用標題列，缺值及 null 轉空字串，輸出值皆為字串。JSON 為二維字串陣列。所有列必須等寬，填滿操作保留首列欄名，其餘操作會處理首列。fill_down 向下、fill_up 向上，沿同欄填滿。fill_right 向右、fill_left 向左，沿同列填滿。使用指定方向最近的非空白資料補空白格，新增文字合計最多 256 KiB。
+halfwidth 將全形英數轉為半形，fullwidth 將半形英數轉為全形。含欄名，不改空格與標點。
 trim 去除每格首尾的半形空格、Tab 和換行。drop_blank_rows 移除全空列，drop_blank_columns 移除全空欄，clean 一次執行三項。判斷包含欄名，輸入或輸出 records 時不移除首列。
 blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。查詢欄號從 1 開始，順序為篩選、分組統計、排序、依欄去重、分頁、選欄。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {\"dedup\":{\"columns\":[1,2],\"keep\":\"last\"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。offset 略過資料列（預設 0），limit 限制資料列數（預設全部），皆為 0 至 32768，標題列不計。group_by 如 [2,1]，分組後以指定欄加上 count 重新編號。sum 如 [3,4] 在 count 後加上 sum_3、sum_4，省略 group_by 則統計全表。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median（中位數）、q1、q3（含端點四分位數）、iqr（四分位距）、range（全距，最大值減最小值）欄號陣列，依此順序列在加總後。空白略過，平均四捨五入到小數第六位，非十進位文字會報錯。
 欄轉列用 header 為 true、unpivot 如 [2,3]，保留其餘欄，依序產生 variable、value 兩欄，空值保留。篩選在轉換前，排序、去重、分頁及選欄在轉換後，不可同時分組、統計或做樞紐分析。
 樞紐分析需 header 為 true、group_by 指定列鍵、pivot 如 [2] 將第二欄值展開成欄名。預設計數，可選一個統計欄。
 filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。數值條件可選 eq、gt、gte、lt、lte 或含上下限的 between，數字須用字串，例如 {\"column\":2,\"number\":{\"between\":[\"-1.5\",\"20\"]}}。非數值格不符合條件。
 filter 和 sort 皆可使用 1 至 8 個物件的陣列。filter_mode 為 all（預設）或 any。排序依陣列先後決定優先順序，排序欄不可重複。
+moving_avg 如 [3] 搭配 window 指定最近幾列（含本列，預設 3，範圍 1 至 32768），附加 moving_avg_3。支援 partition_by。空白占一列但不算入平均，無值時留空，四捨五入到小數第六位。
+delta 如 [3] 附加 delta_3，為同區本筆減前筆有效數值。首筆及空白留空，空白不重設前值。可與 running_sum 同用。
+running_sum 如 [3,4] 在排序去重後、分頁前逐列累計，附加 running_sum_3、running_sum_4。可搭配 partition_by 如 [1] 按欄值獨立累計，保留明細。
 sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後。
 範例  --query '{\"header\":true,\"filter\":{\"column\":2,\"contains\":\"甲\"},\"sort\":{\"column\":1},\"columns\":[2,1]}'
 預設從標準輸入讀取 UTF-8，最多 256 KiB、32768 個儲存格。unique 保留首次出現的列。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
- "format":1,"revision":2,"id":ID,"category":"development",
+ "format":1,"revision":3,"id":ID,"category":"development",
  "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
  "fields":[],"actions":[],
  "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
@@ -123,6 +127,11 @@ pub(crate) struct Query {
     last_nonblank: Option<Vec<usize>>,
     sort: Option<Rules<Sort>>,
     dedup: Option<Dedup>,
+    running_sum: Option<Vec<usize>>,
+    delta: Option<Vec<usize>>,
+    moving_avg: Option<Vec<usize>>,
+    window: Option<usize>,
+    partition_by: Option<Vec<usize>>,
     #[serde(default)]
     offset: usize,
     limit: Option<usize>,
@@ -719,6 +728,92 @@ fn grouped(rows: &Rows, start: usize, keys: &[usize], metrics: &[(&str, usize)])
     Ok(output)
 }
 
+// 每個分區只存最近幾列，空白會讓舊資料移出，但不納入分母。
+#[derive(Default)]
+struct MovingAverage {
+    values: VecDeque<Option<Decimal>>,
+    total: Sum,
+    count: u32,
+}
+
+impl MovingAverage {
+    fn push(&mut self, value: Option<Decimal>, window: usize, budget: &mut usize) -> Result<String> {
+        if self.values.len() == window && let Some(Some(old)) = self.values.pop_front() {
+            self.total.accumulate(&old, -1);
+            self.count -= 1;
+            while self.total.whole.len() > 1 && self.total.whole.last() == Some(&0) {
+                self.total.whole.pop();
+            }
+            while self.total.fraction.last() == Some(&0) {
+                self.total.fraction.pop();
+            }
+        }
+        if let Some(number) = &value {
+            self.total.add(number);
+            self.count += 1;
+        }
+        self.values.push_back(value);
+        if self.count == 0 {
+            return Ok(String::new());
+        }
+        *budget = budget.checked_sub(self.total.whole.len() + self.total.fraction.len())
+            .context("移動平均數字總位數超過上限")?;
+        Ok(self.total.text(Some((self.count, 6))))
+    }
+}
+
+// 依資料出現順序逐筆累計，交錯的鍵共用同一份餘額，不改變輸出順序。
+fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], window: usize) -> Result<()> {
+    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+    if start == 1 {
+        let names: HashSet<_> = rows[0].iter().map(String::as_str).collect();
+        let extra: Vec<_> = fields.iter().map(|col| format!("running_sum_{}", col + 1))
+            .chain(deltas.iter().map(|col| format!("delta_{}", col + 1)))
+            .chain(averages.iter().map(|col| format!("moving_avg_{}", col + 1))).collect();
+        ensure!(!extra.iter().any(|name| names.contains(name.as_str())), "逐筆計算欄名與原欄名重複");
+        rows[0].extend(extra);
+    }
+    let mut groups = HashMap::new();
+    // 限制反覆格式化長位數小數的成本，即使正負相抵也計入。
+    let mut budget = 4 * MAX_BYTES;
+    for row in &mut rows[start..] {
+        let key: Vec<_> = keys.iter().map(|&i| row[i].clone()).collect();
+        let (sums, previous, moving) = groups.entry(key).or_insert_with(|| (
+            Vec::from_iter(fields.iter().map(|_| Sum::default())),
+            vec![None; deltas.len()],
+            Vec::from_iter(averages.iter().map(|_| MovingAverage::default())),
+        ));
+        for (&col, sum) in fields.iter().zip(sums) {
+            if !is_blank(&row[col]) {
+                sum.add(&decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?);
+            }
+            budget = budget.checked_sub(sum.whole.len() + sum.fraction.len()).context("累計數字總位數超過上限")?;
+            row.push(sum.text(None));
+        }
+        for (&col, last) in deltas.iter().zip(previous) {
+            let mut change = Sum::default();
+            if !is_blank(&row[col]) {
+                let value = decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?;
+                if let Some(before) = last.as_ref() {
+                    change.add(&value);
+                    change.accumulate(before, -1);
+                }
+                *last = Some(value);
+            }
+            row.push(change.text(None));
+        }
+        for (&col, state) in averages.iter().zip(moving) {
+            let value = if is_blank(&row[col]) {
+                None
+            } else {
+                Some(decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?)
+            };
+            row.push(state.push(value, window, &mut budget)?);
+        }
+    }
+    Ok(())
+}
+
 impl Query {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
         ensure!(raw.len() <= QUERY_BYTES, "查詢條件超過 32 KiB");
@@ -822,6 +917,23 @@ impl Query {
         if let Some(dedup) = &self.dedup {
             dedup.apply(rows, start, width)?;
         }
+        let window = self.window.unwrap_or(3);
+        ensure!(self.window.is_none() || self.moving_avg.is_some(), "視窗列數需搭配移動平均欄");
+        ensure!((1..=MAX_CELLS).contains(&window), "視窗列數須為 1 至 {MAX_CELLS}");
+        let width = if self.running_sum.is_some() || self.delta.is_some() || self.moving_avg.is_some() {
+            let resolve = |list: &Option<Vec<usize>>| -> Result<Vec<usize>> {
+                Ok(list.as_deref().map(|cols| indices(cols, width)).transpose()?.unwrap_or_default())
+            };
+            let fields = resolve(&self.running_sum)?;
+            let deltas = resolve(&self.delta)?;
+            let keys = resolve(&self.partition_by)?;
+            let averages = resolve(&self.moving_avg)?;
+            running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, window)?;
+            width + fields.len() + deltas.len() + averages.len()
+        } else {
+            ensure!(self.partition_by.is_none(), "分區欄位需搭配累計加總、前筆差額或移動平均");
+            width
+        };
         // 排序後才分頁，先截尾再移除前段，減少搬移及選欄工作量。
         if self.offset != 0 || self.limit.is_some() {
             let first = (start + self.offset).min(rows.len());
@@ -1018,6 +1130,21 @@ fn process(
     let mut rows = parse_rows(input, from)?;
     let width = rows[0].len();
     match action {
+        "halfwidth" | "fullwidth" => {
+            let narrow = action == "halfwidth";
+            for value in rows.iter_mut().flatten() {
+                if narrow && value.is_ascii() {
+                    continue;
+                }
+                *value = value.chars().map(|c| match c {
+                    '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' if narrow =>
+                        char::from_u32(c as u32 - 0xfee0).unwrap(),
+                    c if !narrow && c.is_ascii_alphanumeric() =>
+                        char::from_u32(c as u32 + 0xfee0).unwrap(),
+                    _ => c,
+                }).collect();
+            }
+        }
         "trim" | "drop_blank_rows" | "drop_blank_columns" | "clean" => {
             if matches!(action, "trim" | "clean") {
                 for value in rows.iter_mut().flatten() {

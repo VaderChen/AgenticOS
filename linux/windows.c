@@ -1444,24 +1444,28 @@ static bool split_available(enum SplitAxis axis,enum WinId owner) {
   return false;
 }
 
-static void apply_split(enum SplitAxis axis,int position) {
-  struct SplitRange limits = split_limits(axis);
+static void apply_split_on(enum SplitAxis axis,int position,unsigned desktop) {
+  struct SplitRange limits = split_limits_on(axis,desktop);
   if (limits.first > limits.last) return;
   int next = bound(position,limits.first,limits.last);
-  if (next == split_position(axis)) return;
-  remember_split(axis,next,current_desktop);
-  if (!current_desktop) {
+  if (next == split_position_on(axis,desktop)) return;
+  remember_split(axis,next,desktop);
+  if (!desktop) {
     char record[40];
     snprintf(record,sizeof record,"v1 %d %d",desktops[0].split_ratios[SPLIT_COLUMNS],desktops[0].split_ratios[SPLIT_ROWS]);
     write_layout("splits",record);
   }
   for (int i=0;i<WIN_COUNT;i++) {
     struct Window *p = &windows[i];
-    if (!p->open || !window_on_desktop((enum WinId)i,current_desktop) || !tile_edges[p->placement]) continue;
+    if (!p->open || (!window_specs[i].pinnable && desktop != current_desktop) || !window_on_desktop((enum WinId)i,desktop) || !tile_edges[p->placement]) continue;
     struct RectBounds rect;
-    if (placement_bounds(p,p->placement,&rect)) set_window_bounds(p,rect);
+    if (placement_bounds_on(p,p->placement,&rect,desktop)) set_window_bounds(p,rect);
   }
-  desktop_invalidate();
+  if (desktop == current_desktop) desktop_invalidate();
+}
+
+static void apply_split(enum SplitAxis axis,int position) {
+  apply_split_on(axis,position,current_desktop);
 }
 
 enum PairResult { PAIR_OK, PAIR_UNAVAILABLE, PAIR_SIZE };
@@ -1470,31 +1474,48 @@ struct PairLayout {
   int divider;
 };
 
-static enum PairResult pair_layout(enum SplitAxis axis,enum WinId first,enum WinId second,struct PairLayout *layout) {
-  if (first == second || !window_can_pin(first) || !window_can_pin(second) ||
-      !window_on_desktop(first,current_desktop) || !window_on_desktop(second,current_desktop) ||
+static int split_percent_position(enum SplitAxis axis,int percent) {
+  struct SplitRange span = split_area(axis);
+  return span.first+(span.last-span.first)*percent/100;
+}
+
+static int parse_split_percent(const char *text) {
+  size_t digits = strspn(text,"0123456789");
+  if (!digits || digits > 3 || text[digits]) return -1;
+  int percent = atoi(text);
+  return percent <= 100 ? percent : -1;
+}
+
+static enum PairResult pair_layout(unsigned desktop,int percent,enum SplitAxis axis,enum WinId first,enum WinId second,struct PairLayout *layout) {
+  if (desktop >= desktop_count || first == second || !window_can_pin(first) || !window_can_pin(second) ||
+      !window_on_desktop(first,desktop) || !window_on_desktop(second,desktop) ||
       windows[WIN_INSTALL].open || windows[WIN_FILE_PICKER].open || screen_guard_active() ||
-      power_waiting() || desktops[current_desktop].fullscreen != WIN_NONE) return PAIR_UNAVAILABLE;
-  struct SplitRange limits = split_limits_with(axis,current_desktop,first,second);
+      power_waiting() || desktops[desktop].fullscreen != WIN_NONE) return PAIR_UNAVAILABLE;
+  struct SplitRange limits = split_limits_with(axis,desktop,first,second);
   if (limits.first > limits.last) return PAIR_SIZE;
-  layout->divider = bound(split_position(axis),limits.first,limits.last);
-  int columns = axis == SPLIT_COLUMNS ? layout->divider : split_position(SPLIT_COLUMNS);
-  int rows = axis == SPLIT_ROWS ? layout->divider : split_position(SPLIT_ROWS);
+  int position = percent < 0 ? split_position_on(axis,desktop) : split_percent_position(axis,percent);
+  layout->divider = bound(position,limits.first,limits.last);
+  int columns = axis == SPLIT_COLUMNS ? layout->divider : split_position_on(SPLIT_COLUMNS,desktop);
+  int rows = axis == SPLIT_ROWS ? layout->divider : split_position_on(SPLIT_ROWS,desktop);
   if (!placement_bounds_at(&windows[first],pair_placements[axis][0],&layout->bounds[0],columns,rows) ||
       !placement_bounds_at(&windows[second],pair_placements[axis][1],&layout->bounds[1],columns,rows))
     return PAIR_SIZE;
   return PAIR_OK;
 }
 
-static enum PairResult arrange_pair(enum SplitAxis axis,enum WinId first,enum WinId second) {
+static enum PairResult arrange_pair(enum SplitAxis axis,enum WinId first,enum WinId second,int percent) {
   struct PairLayout layout;
-  enum PairResult result = pair_layout(axis,first,second,&layout);
+  if (!window_can_pin(first)) return PAIR_UNAVAILABLE;
+  unsigned desktop = window_desktops[first];
+  enum PairResult result = pair_layout(desktop,percent,axis,first,second,&layout);
   if (result != PAIR_OK) return result;
-  if (window_focus() != first) {
-    desktop_discard_input();
-    if (keyboard_visible()) keyboard_toggle();
+  if (desktop == current_desktop) {
+    if (window_focus() != first) {
+      desktop_discard_input();
+      if (keyboard_visible()) keyboard_toggle();
+    }
+    windows_cancel_move();
   }
-  windows_cancel_move();
   const enum WinId ids[] = {first,second};
   for (int i=0;i<2;++i) {
     struct Window *p = &windows[ids[i]];
@@ -1508,10 +1529,27 @@ static enum PairResult arrange_pair(enum SplitAxis axis,enum WinId first,enum Wi
     set_window_bounds(p,layout.bounds[i]);
     save_window_layout(ids[i]);
   }
-  apply_split(axis,layout.divider);
-  window_open(second);
-  window_open(first);
+  apply_split_on(axis,layout.divider,desktop);
+  if (desktop == current_desktop) {
+    window_open(second);
+    window_open(first);
+  } else {
+    // 只調整目標桌面的堆疊，保留前景組字、拖曳及鍵盤狀態。
+    desktops[desktop].reveal = SHOW_WINDOWS;
+    windows[first].minimized = windows[second].minimized = false;
+    raise_window(second);
+    raise_window(first);
+    desktops_changed();
+  }
   return PAIR_OK;
+}
+
+bool windows_background_pair(enum WinId first,enum WinId second,bool vertical,bool commit) {
+  if (!window_can_pin(first) || window_desktops[first] == current_desktop) return false;
+  enum SplitAxis axis = vertical ? SPLIT_ROWS : SPLIT_COLUMNS;
+  if (commit) return arrange_pair(axis,first,second,-1) == PAIR_OK;
+  struct PairLayout layout;
+  return pair_layout(window_desktops[first],-1,axis,first,second,&layout) == PAIR_OK;
 }
 
 static enum SplitAxis parse_split_axis(const char *name,size_t length) {
@@ -1529,19 +1567,22 @@ static size_t pair_request(const char *request,char *reply,size_t capacity) {
   if (axis == SPLIT_AXES || !second_name) error = "pair";
   else {
     first = window_id(names+1,(size_t)(second_name-names-1));
-    second = window_id(second_name+1,strlen(second_name+1));
-    if (first == WIN_NONE || second == WIN_NONE) error = "unknown";
+    const char *ratio = strchr(second_name+1,'\t');
+    int percent = ratio ? parse_split_percent(ratio+1) : -1;
+    second = window_id(second_name+1,ratio ? (size_t)(ratio-second_name-1) : strlen(second_name+1));
+    if (ratio && percent < 0) error = "split";
+    else if (first == WIN_NONE || second == WIN_NONE) error = "unknown";
     else if (first == second) error = "pair";
     else if (!windows[first].open || !windows[second].open) error = "closed";
     else {
-      enum PairResult result = arrange_pair(axis,first,second);
+      enum PairResult result = arrange_pair(axis,first,second,percent);
       if (result == PAIR_SIZE) error = "size";
       else if (result != PAIR_OK) error = "unavailable";
     }
   }
   int written = error ? snprintf(reply,capacity,"E\t%s\n",error) :
     snprintf(reply,capacity,"a\t%s\t%s\t%s\t%d\n",
-             axis == SPLIT_COLUMNS ? "columns" : "rows",window_key(first),window_key(second),split_position(axis));
+             axis == SPLIT_COLUMNS ? "columns" : "rows",window_key(first),window_key(second),split_position_on(axis,window_desktops[first]));
   return written > 0 && (size_t)written < capacity ? (size_t)written : 0;
 }
 
@@ -1551,14 +1592,12 @@ static size_t split_request(const char *request,char *reply,size_t capacity) {
   int written;
   if (axis == SPLIT_AXES) written = snprintf(reply,capacity,"E\tsplit\n");
   else {
-    size_t count = strspn(number+1,"0123456789");
-    unsigned percent = count && count <= 3 && !number[1+count] ? (unsigned)atoi(number+1) : 101u;
-    if (percent > 100) written = snprintf(reply,capacity,"E\tsplit\n");
+    int percent = parse_split_percent(number+1);
+    if (percent < 0) written = snprintf(reply,capacity,"E\tsplit\n");
     else if (!split_available(axis,WIN_NONE)) written = snprintf(reply,capacity,"E\tadjacent\n");
     else {
-      struct SplitRange span = split_area(axis);
       windows_cancel_move();
-      apply_split(axis,span.first+(span.last-span.first)*(int)percent/100);
+      apply_split(axis,split_percent_position(axis,percent));
       written = snprintf(reply,capacity,"s\t%s\t%d\n",
                          axis == SPLIT_COLUMNS ? "columns" : "rows",split_position(axis));
     }
@@ -2408,7 +2447,7 @@ bool windows_pair_available(enum WinId first,bool vertical) {
   enum SplitAxis axis = vertical ? SPLIT_ROWS : SPLIT_COLUMNS;
   struct PairLayout layout;
   for (enum WinId id=0;id<WIN_COUNT;++id)
-    if (pair_layout(axis,first,id,&layout) == PAIR_OK) return true;
+    if (pair_layout(current_desktop,-1,axis,first,id,&layout) == PAIR_OK) return true;
   return false;
 }
 
@@ -2418,7 +2457,7 @@ bool windows_pair_pick(enum WinId first,bool vertical) {
   struct PairLayout layout;
   for (int i=WIN_COUNT-1;i>=0;--i) {
     enum WinId id = order[i];
-    if (pair_layout(axis,first,id,&layout) == PAIR_OK) switcher.ids[switcher.count++] = id;
+    if (pair_layout(current_desktop,-1,axis,first,id,&layout) == PAIR_OK) switcher.ids[switcher.count++] = id;
   }
   if (!switcher.count) return false;
   switcher.pair_anchor = first;
@@ -2500,7 +2539,7 @@ static void switcher_activate(int index) {
   const enum SplitAxis axis = switcher.pair_axis;
   windows_switcher_cancel();
   if (first == WIN_NONE) window_activate(id);
-  else arrange_pair(axis,first,id);
+  else arrange_pair(axis,first,id,-1);
 }
 
 static enum Icon switcher_icon(enum WinId id) {

@@ -126,6 +126,7 @@ pub(super) struct Fill {
     series: bool,
     #[serde(default)]
     blanks_only: bool,
+    cycle: Option<i32>,
 }
 
 struct Block {
@@ -241,6 +242,7 @@ impl Fill {
             direction,
             series,
             blanks_only,
+            cycle,
         } = self;
         ensure!(!(series && blanks_only), "只填空白與等差數列不能同時使用");
         ensure!(
@@ -269,6 +271,10 @@ impl Fill {
             !series || span >= 2,
             "等差數列需選取兩個起始數值及至少一格目標"
         );
+        if let Some(period) = cycle {
+            ensure!(!series && !blanks_only, "循環填滿不能與等差數列或只填空白併用");
+            ensure!((2..=span).contains(&period), "循環至少兩格，並需保留一格以上的填滿目標");
+        }
         let outside = i32::from(span == 0);
         let source_row = if dr < 0 { bottom } else { row } - dr * outside;
         let source_column = if dc < 0 { right } else { column } - dc * outside;
@@ -302,9 +308,16 @@ impl Fill {
             } else {
                 None
             };
-            for step in (if series { 2 } else { 1 })..=span.max(1) {
+            let first_target = cycle.unwrap_or(if series { 2 } else { 1 });
+            for step in first_target..=span.max(1) {
                 let (row, column) = (r + dr * step, c + dc * step);
-                if blanks_only {
+                if let Some(period) = cycle {
+                    // 每一格都從原始週期取值，公式不經過已填入的中間格。
+                    let phase = step % period;
+                    origin = (r + dr * phase, c + dc * phase);
+                    (source, formula) = transfer_input(workbook, sheet, origin.0, origin.1)?;
+                    ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
+                } else if blanks_only {
                     // 使用原始輸入辨識空格，保留顯示為空字串的公式與文字。
                     let current = transfer_input(workbook, sheet, row, column)?;
                     if !current.0.is_empty() {

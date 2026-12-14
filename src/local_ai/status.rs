@@ -32,6 +32,8 @@ pub(crate) struct Status {
     start_ticks: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     launch: Option<Launch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_api: Option<crate::local_ai_api::load::Load>,
 }
 
 #[derive(Default, Serialize, Debug, PartialEq)]
@@ -186,13 +188,16 @@ fn read_runtime(status_path: &Path, proc: &Path, probe: impl FnOnce() -> bool) -
         pid: Some(runtime.pid),
         start_ticks: Some(runtime.started),
         launch,
+        external_api: None,
     }
 }
 
 pub(crate) fn read() -> Status {
-    read_runtime(Path::new(RUNTIME_FILE), Path::new("/proc"), || {
+    let mut status = read_runtime(Path::new(RUNTIME_FILE), Path::new("/proc"), || {
         health().unwrap_or(false)
-    })
+    });
+    status.external_api = crate::local_ai_api::load::read();
+    status
 }
 
 // 桌面與壓力查詢只核對程序身分，無須呼叫推論 HTTP 服務。
@@ -260,6 +265,23 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
             }
             if let Some(pid) = status.pid {
                 println!("程序 PID\t{pid}");
+            }
+            if let Some(api) = status.external_api {
+                println!(
+                    "對外 API\t{}　完成 {}　失敗 {}　取消 {}　忙碌拒絕 {}",
+                    if api.busy { "使用中" } else { "閒置" },
+                    api.completed,
+                    api.failed,
+                    api.cancelled,
+                    api.busy_rejections
+                );
+                if let Some(ms) = api.last_duration_ms {
+                    println!(
+                        "上次對外請求\t{ms} ms　HTTP {}",
+                        api.last_http_status
+                            .map_or_else(|| "—".into(), |s| s.to_string())
+                    );
+                }
             }
             if let Some(launch) = status.launch {
                 println!(

@@ -316,8 +316,14 @@ pub fn read_with_text() -> Result<(Report, String)> {
     let snapshot = Snapshot::read(root)?;
     let report = snapshot.report(root);
     let mut text = snapshot.text()?;
+    if snapshot.apple_memory.is_none() && let Some(state) = report.agent_dispatch.thermal_state() {
+        writeln!(text, "host_thermal_state {state}")?;
+    }
     if snapshot.apple_memory.is_none() && let Some(low) = report.agent_dispatch.low_power() {
         writeln!(text, "host_low_power {low}")?;
+    }
+    if let Some(event) = report.agent_dispatch.memory_event() {
+        writeln!(text, "cgroup_memory_event {event}")?;
     }
     Ok((report, text))
 }
@@ -332,7 +338,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let path = root.join("meminfo");
-        let old = "MemTotal: 100 kB\nMemAvailable: 70 kB\nAgenticOSEstimated: 1 kB\n";
+        let old = "MemTotal: 1000000 kB\nMemAvailable: 700000 kB\nAgenticOSEstimated: 1 kB\n";
         fs::write(&path, format!("{old}AgenticOSMemoryPressure: critical\n"))?;
         let snapshot = Snapshot::read(root)?;
         fs::write(&path, old)?;

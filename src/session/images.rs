@@ -29,15 +29,30 @@ enum ImageSize {
     Landscape,
     #[serde(rename = "384x640")]
     Portrait,
+    #[serde(rename = "auto")]
+    Auto,
 }
 
 impl ImageSize {
-    fn dimensions(self) -> (u32, u32) {
-        match self {
+    fn dimensions(self, source: Option<(u32, u32)>) -> Result<(u32, u32)> {
+        Ok(match self {
             Self::Square => (512, 512),
             Self::Landscape => (640, 384),
             Self::Portrait => (384, 640),
-        }
+            Self::Auto => {
+                let (w, h) = source.context("自動比例只適用於圖生圖")?;
+                // 正方形與 5:3 保留相同面積時，原圖長短邊比為 √(5/3)。
+                let long = u64::from(w.max(h));
+                let short = u64::from(w.min(h));
+                if 3 * long * long <= 5 * short * short {
+                    (512, 512)
+                } else if w > h {
+                    (640, 384)
+                } else {
+                    (384, 640)
+                }
+            }
+        })
     }
 }
 
@@ -145,6 +160,32 @@ fn image_id(path: &Path) -> Option<uuid::Uuid> {
         .strip_suffix(".png")?;
     uuid::Uuid::parse_str(name).ok()
 }
+// 相對編號只計算目前對話中的圖片回覆，避免其他訊息改變編號。
+fn previous_image<'a>(history: &'a [Message], index: &str) -> Result<(&'a Path, &'a Message)> {
+    let usage = "請以 @1 指定最近一張圖片，@2 指定倒數第二張，依此類推";
+    ensure!(index.bytes().all(|b| b.is_ascii_digit()), usage);
+    let offset = index.parse::<usize>().context(usage)?.checked_sub(1).context(usage)?;
+    history.iter().rev()
+        .filter_map(|msg| saved_path(msg).map(|path| (path, msg)))
+        .nth(offset)
+        .with_context(|| format!("目前對話找不到倒數第 {index} 張圖片"))
+}
+
+fn parse_seed(value: &str, history: &[Message]) -> Result<u32> {
+    let mut usage = "請輸入 --seed 0 到 2147483647，或用 --seed @1 沿用最近一張圖片的種子";
+    let digits = if let Some(index) = value.strip_prefix('@') {
+        let (_, msg) = previous_image(history, index)?;
+        usage = "指定的圖片沒有可用的種子，請直接輸入數字";
+        let (header, path) = msg.content.trim_end().split_once("\n\n").context(usage)?;
+        ensure!(!header.contains('\n') && !path.contains('\n'), usage);
+        header.rsplit_once(" · PNG · --seed ").context(usage)?.1
+    } else {
+        value
+    };
+    ensure!(digits.bytes().all(|b| b.is_ascii_digit()), usage);
+    Ok(digits.parse::<i32>().context(usage)? as u32)
+}
+
 fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
     let (source, prompt) = if !edit {
         (None, text)
@@ -164,6 +205,12 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
                 break (Some(file.into()), after.trim());
             }
         }
+    } else if text.starts_with('@') {
+        let (reference, prompt) = text[1..]
+            .split_once(char::is_whitespace)
+            .context("請在圖片編號後輸入修改描述")?;
+        ensure!(!prompt.trim().is_empty(), "請輸入修改描述");
+        (Some(previous_image(history, reference)?.0.to_owned()), prompt.trim())
     } else if text.starts_with('/') {
         let (file, prompt) = text
             .split_once(char::is_whitespace)
@@ -213,8 +260,7 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
             );
         } else if key == "--seed" {
             ensure!(seed.is_none(), "請只指定一次種子");
-            ensure!(value.bytes().all(|b| b.is_ascii_digit()), usage);
-            seed = Some(value.parse::<i32>().context(usage)? as u32);
+            seed = Some(parse_seed(value, history)?);
         } else {
             ensure!(edit, "重繪強度只適用於圖生圖");
             ensure!(strength.is_none(), "請只指定一次重繪強度");
@@ -230,6 +276,7 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
         prompt = description.trim_start();
         ensure!(!prompt.is_empty(), usage);
     }
+    ensure!(edit || !matches!(size, Some(ImageSize::Auto)), "自動比例只適用於圖生圖");
     Ok(Job {
         prompt: prompt.into(),
         source,
@@ -276,14 +323,16 @@ fn prepare_source(path: &Path, size: ImageSize) -> Result<image::DynamicImage> {
     use image::metadata::Orientation::*;
     let (mut image, orientation) = decode(path)?;
     // 先在原圖座標裁切，縮小後才旋轉，避免再配置全尺寸旋轉圖。
-    let (mut tw, mut th) = size.dimensions();
-    if matches!(
+    let rotated = matches!(
         orientation,
         Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
-    ) {
+    );
+    let (w, h) = (image.width(), image.height());
+    let oriented = if rotated { (h, w) } else { (w, h) };
+    let (mut tw, mut th) = size.dimensions(Some(oriented))?;
+    if rotated {
         std::mem::swap(&mut tw, &mut th);
     }
-    let (w, h) = (image.width(), image.height());
     let cw = ((h * tw + th / 2) / th).clamp(1, w);
     let ch = ((w * th + tw / 2) / tw).clamp(1, h);
     if (w, h) != (cw, ch) {
@@ -320,6 +369,7 @@ fn generate_with(
         job.strength.is_none() || job.source.is_some(),
         "重繪強度只適用於圖生圖"
     );
+    ensure!(job.source.is_some() || !matches!(job.size, ImageSize::Auto), "自動比例只適用於圖生圖");
     let strength = job.strength.unwrap_or(0.65);
     ensure!(
         (0.1..=0.95).contains(&strength),
@@ -350,16 +400,15 @@ fn generate_with(
     fs::write(&prompt, &job.prompt)?;
     let family = fs::read_to_string("/var/lib/agenticos-local-ai/model-id")
         .unwrap_or_else(|_| "qwen4-35b-a3b".into());
-    let (width, height) = job.size.dimensions();
-    let source = if let Some(file) = job.source {
+    let (source, width, height) = if let Some(file) = job.source {
         ensure!(file.is_absolute(), "請使用原圖的絕對路徑");
         let input = work.path().join("source.png");
-        prepare_source(&file, job.size)
-            .context("無法讀取原圖")?
-            .save(&input)?;
-        Some(input)
+        let prepared = prepare_source(&file, job.size).context("無法讀取原圖")?;
+        prepared.save(&input)?;
+        (Some(input), prepared.width(), prepared.height())
     } else {
-        None
+        let (width, height) = job.size.dimensions(None)?;
+        (None, width, height)
     };
     let mut preferred = placement::preferred_rocm(&cfg, family.trim());
     let mut devices = None;
@@ -608,6 +657,34 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn relative_image_and_seed_references() -> Result<()> {
+        let first = format!("/tmp/agenticos-{}.png", uuid::Uuid::new_v4());
+        let second = format!("/tmp/agenticos-{}.png", uuid::Uuid::new_v4());
+        let history = [
+            Message { role: "assistant".into(), content: format!("舊圖\n`{first}`") },
+            Message { role: "assistant".into(), content: format!("模型 · cpu · 512 × 512 · PNG · --seed 0\n\n`{first}`") },
+            Message { role: "user".into(), content: format!("`{second}`") },
+            Message { role: "assistant".into(), content: format!("模型 · gpu · 640 × 384 · PNG · --seed 98\n\n`{second}`") },
+            Message { role: "assistant".into(), content: "無法完成圖片生成。".into() },
+        ];
+        let (edit, text) = command("圖生圖：@2 --seed=@1 --size auto --strength 45% 水彩 @2").unwrap();
+        let job = parse(edit, text, &history)?;
+        assert_eq!(job.source.as_deref(), Some(Path::new(&first)));
+        assert_eq!(job.seed, Some(98));
+        assert_eq!(job.strength, Some(0.45));
+        assert_eq!(job.prompt, "水彩 @2");
+        assert_eq!(parse(false, "--seed @2 星空", &history)?.seed, Some(0));
+        assert_eq!(parse(true, "@3 星空", &history)?.source, Some(first.into()));
+        assert_eq!(parse(true, "天空", &history)?.source, Some(second.into()));
+        for bad in ["@2", "@0 天空", "@4 天空", "@-1 天空", "--seed @3 天空",
+                    "--seed @0 天空", "--seed @4 天空", "--seed @x 天空"] {
+            assert!(parse(true, bad, &history).is_err(), "{bad}");
+        }
+        assert!(parse(false, "--seed @1 星空", &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn seed_options_preserve_prompt_and_source() -> Result<()> {
         let job = parse(false, "--seed=0 畫一盞燈 --seed 文字", &[])?;
         assert_eq!(job.seed, Some(0));
@@ -692,6 +769,8 @@ mod tests {
             ])?;
             encoder.encode_image(&photo)?;
             fs::write(&path, &bytes)?;
+            let auto = prepare_source(&path, ImageSize::Auto)?;
+            assert_eq!((auto.width(), auto.height()), if tag >= 5 { (384, 640) } else { (640, 384) });
             let wide = prepare_source(&path, ImageSize::Landscape)?;
             assert_eq!((wide.width(), wide.height()), (640, 384));
             let actual = prepare_source(&path, ImageSize::Square)?.to_rgb8();
@@ -723,10 +802,15 @@ mod tests {
 
     #[test]
     fn session_image_size_options() -> Result<()> {
+        let edit = parse(true, "/tmp/photo.png --size auto --seed 2 夕陽", &[])?;
+        assert_eq!(edit.size.dimensions(Some((129, 100)))?, (512, 512));
+        assert_eq!(edit.size.dimensions(Some((130, 100)))?, (640, 384));
+        assert_eq!(edit.size.dimensions(Some((100, 130)))?, (384, 640));
+        assert!(parse(false, "--size auto 山景", &[]).is_err());
         let job = parse(false, "--size=640x384 --seed 1 山景", &[])?;
-        assert_eq!(job.size.dimensions(), (640, 384));
+        assert_eq!(job.size.dimensions(None)?, (640, 384));
         assert_eq!(job.prompt, "山景");
-        assert_eq!(parse(false, "山景", &[])?.size.dimensions(), (512, 512));
+        assert_eq!(parse(false, "山景", &[])?.size.dimensions(None)?, (512, 512));
         assert!(parse(false, "--size 512x512 --size 384x640 山景", &[]).is_err());
         assert!(parse(false, "--size 0x0 山景", &[]).is_err());
         Ok(())
@@ -736,7 +820,7 @@ mod tests {
     fn session_and_tool_send_same_strength_to_engine() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;
-        let source = home.path().join("原圖 1.png");
+        let source = home.path().join(format!("agenticos-{}.png", uuid::Uuid::new_v4()));
         image::RgbImage::new(12, 16).save(&source)?;
         let engine = home.path().join("check.sh");
         // 以測試程序核對傳到引擎的參數和提示檔，避免依賴實際模型。
@@ -783,7 +867,12 @@ cp "$input" "$output"
         let tool = serde_json::from_value(
             serde_json::json!({"prompt":"水彩","source":source,"strength":0.8,"seed":12345,"size":"384x640"}),
         )?;
-        for job in [session, tool] {
+        let history = [Message {
+            role: "assistant".into(),
+            content: format!("模型 · cpu · 512 × 512 · PNG · --seed 12345\n\n`{}`", source.display()),
+        }];
+        let reused = parse(true, "@1 --seed @1 --size 384x640 --strength 80% 水彩", &history)?;
+        for job in [session, tool, reused] {
             let result: Output = serde_json::from_value(generate(job, &config, home.path())?)?;
             assert_eq!(result.seed, 12345);
             assert_eq!(result.backend, "cpu");

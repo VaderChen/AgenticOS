@@ -1644,6 +1644,30 @@ private struct DesktopVolumePicker: View {
     }
 }
 
+private struct DesktopFrameCounter: View {
+    let desktop: LinuxDesktopProcess
+
+    var body: some View {
+        if desktop.frameCounter.visible {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let s = aos_metal_frame_stats(desktop.video.queue)
+                let p95 = s.p95_ms < 0 ? ">100" : s.p95_ms == 0 ? "—" : String(format: "%.1f", s.p95_ms)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "FB  \(s.published_1s) → \(s.presented_1s) FPS")
+                    Text(verbatim: "P95 \(p95) ms  ·  MAX \(String(format: "%.1f", s.longest_ms)) ms")
+                    Text(verbatim: "Σ   \(s.published) → \(s.presented)")
+                }
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(9)
+                .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 9))
+                .padding(12)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 struct DesktopWorkspace: View {
     @Bindable var state: DesktopWorkspaceState
 
@@ -1781,6 +1805,9 @@ struct DesktopWorkspace: View {
                 }
                 DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, scaling: desktopScaling, refreshPolicy: refreshPolicy, onTick: update, onAttach: attached)
                     .overlay { if !state.ready { BootSplashView() } }
+                    .overlay(alignment: .topTrailing) {
+                        if let desktop = state.linuxDesktop { DesktopFrameCounter(desktop: desktop) }
+                    }
                     .overlay(alignment: .top) { voiceBanner }
                 #else
                 if let desktop = state.linuxDesktop {
@@ -1800,6 +1827,7 @@ struct DesktopWorkspace: View {
                             }
                         }
                         .overlay(alignment: .top) { voiceBanner }
+                        .overlay(alignment: .topTrailing) { DesktopFrameCounter(desktop: desktop) }
                         .ignoresSafeArea(edges: showDesktopControls ? [] : .all)
                 }
                 #endif

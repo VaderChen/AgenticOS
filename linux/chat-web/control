@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+base=/etc/agenticos/chat-web
+case "${1:-status}" in
+status)
+ for mode in http https; do
+  svc=agenticos-chat-$mode
+  enabled=false; running=false
+  test ! -L "/etc/runlevels/default/$svc" || enabled=true
+  rc-service "$svc" status >/dev/null 2>&1 && running=true
+  case $mode in http) port=8080;; https) port=8443;; esac
+  printf '%s://%s:%s enabled=%s running=%s\n' "$mode" "$(cat "$base/address")" "$port" "$enabled" "$running"
+ done
+ exit 0;;
+http|https) svc=agenticos-chat-$1;;
+*) exit 2;;
+esac
+case "${2:-}" in
+on)
+ if test "$1" = https && test ! -e "$base/cert.pem" && test ! -e "$base/key.pem"; then
+  /opt/agenticos/chat-web/server certificate "$(cat "$base/address")"
+ fi
+ rc-update add "$svc" default
+ if ! rc-service "$svc" start; then rc-update del "$svc" default; exit 1; fi;;
+off)
+ if test -L "/etc/runlevels/default/$svc"; then rc-update del "$svc" default; fi
+ if rc-service "$svc" status >/dev/null 2>&1; then rc-service "$svc" stop; fi;;
+*) echo '用法 agenticos-chat-web status | http on|off | https on|off' >&2;exit 2;;
+esac

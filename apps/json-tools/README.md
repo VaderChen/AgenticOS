@@ -2,6 +2,42 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 移除重複資料
+
+貼上 JSON 陣列後按「資料去重」。若每行各有一筆 JSON，展開「JSONL」再按「JSONL · 資料去重」。狀態列會顯示處理前後的筆數，結果區保留每組第一筆資料的鍵序與各筆出現的先後順序。原文不會被覆寫。
+
+比對會忽略字串外的空白和物件鍵序，包括巢狀物件。陣列元素順序、重複鍵的相對順序、數字和字串的原始寫法都會保留。例如 `1` 與 `1.0`、`"a"` 與 `"\u0061"` 會分別保留。JSONL 略過空白行，資料錯誤時回報原始行號，不輸出部分結果。
+
+```sh
+printf '%s\n' '[{"b":2,"a":1},{"a":1,"b":2},3,3]' | agenticos --json-tools unique
+agenticos --json-tools unique-jsonl records.jsonl
+agenticos --transform '[{"op":"json","mode":"unique-jsonl"}]' < records.jsonl
+```
+
+第一行輸出 `[{"b":2,"a":1},3]`。MCP 使用 `json_tools`，將原文放入 `text`，`mode` 使用 `unique` 或 `unique-jsonl`。若要檢查單一物件內是否出現同名鍵，請使用 `duplicates` 或 `duplicates-jsonl`。
+
+## 將帶註解的設定檔轉為 JSON
+
+貼上 JSONC 後按「JSONC → JSON」。轉換會移除檔案開頭的 UTF-8 BOM、`//` 行註解、`/* … */` 區塊註解，以及陣列或物件最後一項後的逗號。結果通過 JSON 語法檢查後才會縮排顯示。原文保持不變，網址、字串內的註解符號、同名鍵與數值原文都會保留。
+
+```sh
+agenticos --json-tools from-jsonc settings.jsonc
+```
+
+本機 MCP 呼叫 `json_tools` 時可傳入下列參數。
+
+```json
+{"mode":"from-jsonc","text":"{\n  // 本機偏好\n  \"fontSize\": 16,\n  \"tabs\": [2, 4,],\n}"}
+```
+
+若要直接取得其中的欄位，可以在轉換管線中接續 JSON Pointer。
+
+```sh
+agenticos --transform '[{"op":"json","mode":"from-jsonc"},{"op":"select","pointer":"/tabs"}]' settings.jsonc
+```
+
+一般「驗證」仍要求標準 JSON。轉換不支援單引號、未加雙引號的鍵名、巢狀區塊註解或缺少元素的陣列。遇到未結束的區塊註解會回報錯誤，不會輸出部分內容。
+
 ## 欄位分析
 
 貼上 JSON 物件陣列後按「欄位分析」。日誌可從「JSONL」選「JSONL · 欄位分析」。結果按欄位第一次出現的順序排列，每頁最多 100 欄。混用多種非空型別時，型別欄會以強調色標示。按「JSON」可查看原始報表，按「複製」會複製所有頁面的 JSON。

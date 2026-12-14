@@ -36,7 +36,7 @@ enum AlarmError { ALARM_OK, ALARM_INVALID, ALARM_FULL, ALARM_STALE, ALARM_IO };
 struct Alarm {
   uint64_t id;
   unsigned minute, weekdays;
-  time_t next, snooze;
+  time_t next, snooze, skipped;
   bool ringing;
   char title[MAX_TITLE+1];
 };
@@ -127,13 +127,18 @@ static bool decode(char *row,struct Alarm *alarm) {
       !number(strsep(&row,"\t"),&next) || next > INT64_MAX ||
       !number(strsep(&row,"\t"),&snooze) || snooze > INT64_MAX ||
       !number(strsep(&row,"\t"),&ringing) || ringing > 1 ||
-      (ringing && snooze) || !valid_title(row)) return false;
+      (ringing && snooze) || !row) return false;
+  char *title = strsep(&row,"\t");
+  uint64_t skipped = 0;
+  if (!valid_title(title) || (row && (!number(row,&skipped) || !skipped || skipped >= next ||
+      !weekdays || ringing || snooze))) return false;
   alarm->minute = (unsigned)minute;
   alarm->weekdays = (unsigned)weekdays;
   alarm->next = (time_t)next;
   alarm->snooze = (time_t)snooze;
   alarm->ringing = ringing != 0;
-  memcpy(alarm->title,row,strlen(row)+1);
+  alarm->skipped = (time_t)skipped > time(NULL) ? (time_t)skipped : 0;
+  memcpy(alarm->title,title,strlen(title)+1);
   return true;
 }
 
@@ -173,9 +178,14 @@ void clock_alarm_init(void) {
 }
 
 static int encode(char *out,size_t capacity,const struct Alarm *alarm) {
-  return snprintf(out,capacity,"%" PRIu64 "\t%u\t%u\t%jd\t%jd\t%d\t%s\n",
+  int n = snprintf(out,capacity,"%" PRIu64 "\t%u\t%u\t%jd\t%jd\t%d\t%s\n",
                   alarm->id,alarm->minute,alarm->weekdays,(intmax_t)alarm->next,
                   (intmax_t)alarm->snooze,alarm->ringing,alarm->title);
+  // 未略過時沿用原本七欄。明確記錄略過時間，避免時鐘回撥後誤判已響過的鬧鐘。
+  if (n <= 0 || (size_t)n >= capacity || alarm->skipped <= time(NULL)) return n;
+  --n;
+  int extra = snprintf(out+n,capacity-(size_t)n,"\t%jd\n",(intmax_t)alarm->skipped);
+  return extra < 0 ? -1 : n+extra;
 }
 
 static bool save(void) {
@@ -188,7 +198,7 @@ static bool save(void) {
   if (fd >= 0) {
     bool written = dprintf(fd,"v1\t%" PRIu64 "\n",alarms.last_id) > 0;
     for (size_t i = 0; written && i < alarms.count; ++i) {
-      char row[160];
+      char row[192];
       int size = encode(row,sizeof row,&alarms.rows[i]);
       written = size > 0 && (size_t)size < sizeof row && dprintf(fd,"%s",row) == size;
     }
@@ -207,7 +217,10 @@ void clock_alarm_zone_changed(void) {
   for (size_t i = 0; i < alarms.count; ++i) {
     struct Alarm *alarm = &alarms.rows[i];
     if (alarm->next > now) {
-      alarm->next = next_occurrence(now,alarm->minute,alarm->weekdays);
+      bool skipped = alarm->skipped > now;
+      time_t first = next_occurrence(now,alarm->minute,alarm->weekdays);
+      alarm->skipped = skipped ? first : 0;
+      alarm->next = alarm->skipped ? next_occurrence(first,alarm->minute,alarm->weekdays) : first;
       changed = true;
     }
   }
@@ -237,6 +250,10 @@ static enum AlarmError configure(uint64_t id,unsigned minute,unsigned weekdays,c
   return ALARM_OK;
 }
 
+static bool can_skip(const struct Alarm *alarm,time_t now) {
+  return alarm && alarm->weekdays && alarm->next > now && !alarm->ringing && !alarm->snooze;
+}
+
 static enum AlarmError change(uint64_t id,const char *verb) {
   struct Alarm *alarm = lookup(id);
   if (!alarm) return ALARM_STALE;
@@ -245,13 +262,26 @@ static enum AlarmError change(uint64_t id,const char *verb) {
     size_t index = (size_t)(alarm-alarms.rows);
     --alarms.count;
     memmove(alarm,alarm+1,(alarms.count-index)*sizeof *alarm);
+  } else if (!strcmp(verb,"skip") || !strcmp(verb,"unskip")) {
+    time_t now = time(NULL);
+    bool skip = !strcmp(verb,"skip");
+    if (!can_skip(alarm,now) || skip == (alarm->skipped > now)) return ALARM_STALE;
+    if (skip) {
+      time_t following = next_occurrence(alarm->next,alarm->minute,alarm->weekdays);
+      if (!following) return ALARM_INVALID;
+      alarm->skipped = alarm->next;
+      alarm->next = following;
+    } else {
+      alarm->next = alarm->skipped;
+      alarm->skipped = 0;
+    }
   } else if (!strcmp(verb,"enable")) {
     if (!alarm->next) alarm->next = next_occurrence(time(NULL),alarm->minute,alarm->weekdays);
     if (!alarm->next) return ALARM_INVALID;
     alarm->ringing = false;
     alarm->snooze = 0;
   } else if (!strcmp(verb,"disable")) {
-    alarm->next = alarm->snooze = 0;
+    alarm->next = alarm->snooze = alarm->skipped = 0;
     alarm->ringing = false;
   } else if (!strcmp(verb,"snooze") || !strcmp(verb,"dismiss")) {
     if (!alarm->ringing) return ALARM_STALE;
@@ -292,6 +322,12 @@ static void play_cue(void) {
 static void check_alarms(time_t now,uint64_t elapsed) {
   if (now <= 0 || now == checked) return;
   checked = now;
+  for (size_t i=0;i<alarms.count;++i) {
+    if (alarms.rows[i].skipped && alarms.rows[i].skipped <= now) {
+      alarms.rows[i].skipped = 0;
+      desktop_invalidate();
+    }
+  }
   time_t due = deadline();
   if (!due || due > now) return;
   __typeof__(alarms) previous = alarms;
@@ -302,6 +338,7 @@ static void check_alarms(time_t now,uint64_t elapsed) {
     bool snoozed = alarm->snooze && alarm->snooze <= now;
     if (!regular && !snoozed) continue;
     if (!first) first = alarm;
+    alarm->skipped = 0;
     alarm->ringing = true;
     alarm->snooze = 0;
     if (regular) alarm->next = alarm->weekdays ? next_occurrence(now,alarm->minute,alarm->weekdays) : 0;
@@ -518,15 +555,26 @@ static struct ControlRect toggle_box(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-47,row.y+4,36,row.h-8};
 }
 
+static struct ControlRect skip_box(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-91,row.y+(row.h-36)/2,36,36};
+}
+
 static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
   bool selected = alarm->id == view.selected;
   clock_card_selected(row.x,row.y+3,row.w,row.h-7,selected);
   bool enabled=alarm->next || alarm->snooze || alarm->ringing;
+  time_t now = time(NULL);
   char time[8], detail[96]="";
   snprintf(time,sizeof time,"%02u:%02u",alarm->minute/60,alarm->minute%60);
   control_fit_caption((struct ControlRect){row.x+10,row.y,76,row.h},time,
                       alarm->ringing ? ACCENT : enabled ? INK : DIM,26,false);
   int left=row.x+94, width=row.w-150;
+  bool skipped = alarm->skipped > now;
+  if (can_skip(alarm,now)) {
+    width -= 44;
+    draw_action(skip_box(row),skipped ? IC_BACK : IC_FORWARD,
+                skipped ? T_alarm_unskip : T_alarm_skip,false,skipped);
+  }
   const char *title=*alarm->title ? alarm->title : tr(T_alarm);
   control_ellipsis((struct ControlRect){left,row.y+8,width,24},title,enabled ? INK : DIM,16);
   int index=repeat_index(alarm->weekdays);
@@ -549,10 +597,11 @@ static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
   if (!alarm->ringing && next && localtime_r(&next,&local)) {
     size_t n=strlen(detail);
     strftime(detail+n,sizeof detail-n,"  ·  %m/%d %H:%M",&local);
-    if (text_width_pixels(detail,13)>width) detail[n]=0;
+    if (skipped) strftime(detail,sizeof detail,"%m/%d %H:%M",&local);
+    else if (text_width_pixels(detail,13)>width) detail[n]=0;
   }
   control_fit_caption((struct ControlRect){left,row.y+32,width,21},detail,
-                      alarm->ringing || alarm->snooze ? ACCENT : DIM,13,false);
+                      alarm->ringing || alarm->snooze || skipped ? ACCENT : DIM,13,false);
   struct ControlRect toggle = toggle_box(row);
   if (alarm->ringing)
     linux_icon(IC_BELL,toggle.x+8,toggle.y+(toggle.h-20)/2,20,ACCENT,0);
@@ -703,6 +752,8 @@ void clock_alarm_tap(int x,int y,int w,int h) {
     view.selected = alarm->id;
     view.focus = SELECT_ALARM;
     if (control_contains(toggle_box(list_view_row(rows,i)),x,y)) toggle(alarm);
+    else if (can_skip(alarm,time(NULL)) && control_contains(skip_box(list_view_row(rows,i)),x,y))
+      view.error = change(alarm->id,alarm->skipped > time(NULL) ? "unskip" : "skip");
     else list_use(SELECT_ALARM);
   }
   desktop_invalidate();
@@ -729,6 +780,13 @@ bool clock_alarm_key(unsigned key,bool down,bool reverse,int h) {
     return true;
   }
   if (view.editing) return edit_key(key,down,reverse);
+  if (key == KEY_S && view.focus == SELECT_ALARM) {
+    if (down) {
+      view.error = change(view.selected,reverse ? "unskip" : "skip");
+      desktop_invalidate();
+    }
+    return true;
+  }
   int last = selection_is_ringing() ? DISMISS_ALARM : alarms.count ? SELECT_ALARM : FIRST_ALARM_PRESET+2;
   switch (key) {
   case KEY_TAB:

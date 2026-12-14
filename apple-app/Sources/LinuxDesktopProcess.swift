@@ -252,8 +252,23 @@ final class DesktopControlPipe {
     }
 }
 
+@MainActor @Observable
+final class FrameCounterVisibility {
+    var visible = false
+}
+
 @MainActor
 final class LinuxDesktopProcess {
+    let frameCounter = FrameCounterVisibility()
+
+    private func frameStatistics() -> [String: Any] {
+        let stats = aos_metal_frame_stats(video.queue)
+        return ["width": displayMode.width, "height": displayMode.height,
+                "published": stats.published, "presented": stats.presented,
+                "published_1s": stats.published_1s, "presented_1s": stats.presented_1s,
+                "p95_ms": stats.p95_ms, "longest_ms": stats.longest_ms]
+    }
+
     let volumes: DesktopVolumes
     private let control: DesktopControlPipe
     private let output = Pipe()
@@ -272,7 +287,10 @@ final class LinuxDesktopProcess {
     private var pendingMode: DesktopDisplayMode?
     private var resizeTask: Task<Void, Never>?
     private var messages = Data()
-    private(set) lazy var agentTools = GuestAgentTools(display: AppleDisplayTools(defaults: .standard)) { [weak self] payload in
+    private(set) lazy var agentTools = GuestAgentTools(
+        display: AppleDisplayTools(defaults: .standard),
+        frameStatistics: { [weak self] in self?.frameStatistics() }
+    ) { [weak self] payload in
         self?.send(["app-library", Int(GuestAgentTools.frame), payload, ""]) == true
     }
     private(set) var exitStatus: Int32?

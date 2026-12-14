@@ -44,7 +44,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "table_tools",
             "host_table_preview",
         ],
-        "development.text-diff" => &["text_diff", "text_diff_select", "text_patch", "text_patch_reverse", "host_text_diff"],
+        "development.text-diff" => &["text_diff", "text_diff_select", "text_diff_whitespace", "text_patch", "text_patch_reverse", "host_text_diff"],
         "development.timestamp" => &["timestamp_convert"],
         crate::color_contrast::ID => &["color_contrast"],
         "development.uuid" => &["uuid_generate", "uuid_inspect"],

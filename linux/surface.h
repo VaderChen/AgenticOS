@@ -206,7 +206,7 @@ unsigned desktop_input_count(void), desktop_input_option(void);
 const char *desktop_input_name(unsigned index);
 const char *desktop_input_id(unsigned index);
 void desktop_select_input(unsigned index);
-bool desktop_commit_input(void), desktop_zhuyin_keyboard(void);
+bool desktop_input_composing(void), desktop_commit_input(void), desktop_zhuyin_keyboard(void);
 void desktop_discard_input(void);
 const char *desktop_keyboard_method(unsigned index);
 unsigned desktop_keyboard_candidates(void);

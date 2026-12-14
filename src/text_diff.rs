@@ -12,9 +12,10 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
-const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--json] 舊檔 新檔
+const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--whitespace exact|trailing|edges|all] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
-預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，以逗號分隔。只比較，不修改檔案。";
+預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，以逗號分隔。--whitespace 預設 exact。trailing 忽略行尾空白，edges 忽略行首尾空白，all 忽略所有半形空格與 Tab。
+忽略空白時也忽略 CRLF 與 LF 差異，保留原文的相同行。只比較，不修改檔案。";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
@@ -37,7 +38,7 @@ fn lines(text: &str) -> Result<Vec<&str>> {
 fn insertion(previous: &[usize], i: usize) -> bool {
     i == 0 || (i < previous.len() && previous[i - 1] < previous[i])
 }
-fn changes(a: &[&str], b: &[&str]) -> (Vec<Edit>, bool) {
+fn changes<T: PartialEq>(a: &[T], b: &[T]) -> (Vec<Edit>, bool) {
     use Edit::*;
     let mut edits = Vec::with_capacity(a.len() + b.len());
     let prefix = a.iter().zip(b).take_while(|(l, r)| l == r).count();
@@ -104,18 +105,40 @@ fn range(start: usize, size: usize) -> String {
         _ => format!("{},{size}", start + 1),
     }
 }
+pub(crate) const WHITESPACE: [&str; 4] = ["exact", "trailing", "edges", "all"];
+
+// 比對鍵和輸出行分開。保留末尾有無換行的差別，避免接續新增行時黏到前一行。
+fn keys<'a>(lines: &[&'a str], mode: &str) -> Vec<(bool, std::borrow::Cow<'a, str>)> {
+    use std::borrow::Cow;
+    lines.iter().map(|&line| {
+        let body = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(line);
+        let text = match mode {
+            "trailing" => Cow::Borrowed(body.trim_end_matches([' ', '\t'])),
+            "edges" => Cow::Borrowed(body.trim_matches([' ', '\t'])),
+            _ if body.contains([' ', '\t']) => Cow::Owned(body.replace([' ', '\t'], "")),
+            _ => Cow::Borrowed(body),
+        };
+        (line.ends_with('\n'), text)
+    }).collect()
+}
+
 #[cfg(test)]
 pub(crate) fn compare(left: &str, right: &str, context: usize) -> Result<Value> {
-    compare_selected(left, right, context, None)
+    compare_selected(left, right, context, None, "exact")
 }
 
 pub(crate) fn compare_selected(
-    left: &str, right: &str, context: usize, selection: Option<&str>,
+    left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str,
 ) -> Result<Value> {
     use Edit::*;
     ensure!(context <= 20, "前後行數須介於 0 到 20");
     let (a, b) = (lines(left)?, lines(right)?);
-    let (edits, coarse) = changes(&a, &b);
+    ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、trailing、edges 或 all");
+    let (edits, coarse) = if whitespace == "exact" {
+        changes(&a, &b)
+    } else {
+        changes(&keys(&a, whitespace), &keys(&b, whitespace))
+    };
     let mut hunks: Vec<std::ops::Range<usize>> = Vec::new();
     for (i, edit) in edits.iter().enumerate() {
         if *edit == Keep { continue; }
@@ -225,6 +248,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     let mut paths = Vec::new();
     let mut context = None;
     let mut selection = None;
+    let mut whitespace = None;
     let mut json = false;
     let mut options = true;
     let mut it = args.iter().map(String::as_str);
@@ -236,6 +260,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
             "--" if options => options = false,
             "--json" if options => json = true,
+            "--whitespace" if options && whitespace.is_none() => whitespace = Some(it.next().context(HELP)?),
             "--hunks" if options && selection.is_none() => selection = Some(it.next().context(HELP)?),
             "--context" if options && context.is_none() => {
                 context = Some(it.next().context(HELP)?.parse::<usize>().context(HELP)?)
@@ -252,7 +277,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     ensure!(a != "-" || b != "-", "標準輸入只能使用一次");
     let context = context.unwrap_or(3);
     ensure!(context <= 20, "前後行數須介於 0 到 20");
-    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection)?;
+    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection, whitespace.unwrap_or("exact"))?;
     if json {
         println!("{result}");
     } else {

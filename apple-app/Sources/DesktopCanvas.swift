@@ -265,7 +265,20 @@ final class DesktopCanvas: NSView {
         else { _ = aos_desktop_scroll(Int32(event.scrollingDeltaY > 0 ? -magnitude : magnitude)) }
     }
 
+    private var counterKeyHeld = false
+
+    override func resignFirstResponder() -> Bool {
+        counterKeyHeld = false
+        return super.resignFirstResponder()
+    }
+
     override func keyDown(with event: NSEvent) {
+        if let linuxDesktop, event.keyCode == 3,
+           counterKeyHeld || (!event.isARepeat && event.modifierFlags.intersection([.control, .option, .shift, .command]) == [.control, .option, .shift]) {
+            if !counterKeyHeld { linuxDesktop.frameCounter.visible.toggle() }
+            counterKeyHeld = true
+            return
+        }
         if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
             forwardModifiers(event.modifierFlags, to: linuxDesktop)
             linuxDesktop.send(["key", key, event.isARepeat ? 2 : 1])
@@ -301,6 +314,10 @@ final class DesktopCanvas: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
+        if counterKeyHeld && event.keyCode == 3 {
+            counterKeyHeld = false
+            return
+        }
         if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
             linuxDesktop.send(["key", key, 0])
             forwardModifiers(event.modifierFlags, to: linuxDesktop)

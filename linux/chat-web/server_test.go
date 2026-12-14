@@ -1,0 +1,86 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAccess(t *testing.T) {
+	count := 0
+	b := broker{map[string]time.Time{}, map[string][]time.Time{}, func(q request) bool { return q.User == "test" && q.Password == "測試" }, func(q request) response { count++; return ok() }}
+	h := handler("https", "127.0.0.1:8443", b.handle)
+	post := func(origin, token, s string, want int) string {
+		r := httptest.NewRequest("POST", "https://127.0.0.1:8443/api", strings.NewReader(s))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h(w, r)
+		if w.Code != want {
+			t.Fatalf("got %d want %d", w.Code, want)
+		}
+		return w.Header().Get("X-Chat-Session")
+	}
+	origin := "https://127.0.0.1:8443"
+	login := "{\"op\":\"login\",\"user\":\"test\",\"password\":\"測試\"}"
+	post(origin, "", "{}", 401)
+	post("http://127.0.0.1:8080", "", login, 403)
+	token := post(origin, "", login, 200)
+	if len(token) != 64 {
+		t.Fatal("session")
+	}
+	post(origin, token, "{}", http.StatusOK)
+	post(origin, token, "{\"op\":\"logout\"}", 200)
+	post(origin, token, "{}", 401)
+	token = post(origin, "", login, 200)
+	b.sessions[token] = time.Now().Add(-time.Second)
+	post(origin, token, "{}", 401)
+	for range 5 {
+		post(origin, "", "{\"op\":\"login\"}", 401)
+	}
+	post(origin, "", login, 429)
+	if count != 1 {
+		t.Fatal(count)
+	}
+}
+
+func TestRemember(t *testing.T) {
+	for _, mode := range []string{"http", "https"} {
+		b := broker{map[string]time.Time{}, map[string][]time.Time{}, func(request) bool { return true }, func(request) response { return ok() }}
+		h := handler(mode, "127.0.0.1:8080", b.handle)
+		var cookie *http.Cookie
+		post := func(body string, status int) *httptest.ResponseRecorder {
+			url := mode + "://127.0.0.1:8080"
+			r := httptest.NewRequest("POST", url+"/api", strings.NewReader(body))
+			r.Header.Set("Origin", url)
+			r.Header.Set("Content-Type", "application/json")
+			if cookie != nil {
+				r.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			h(w, r)
+			if w.Code != status {
+				t.Fatal(w.Code)
+			}
+			return w
+		}
+		post(`{"op":"resume"}`, 401)
+		w := post(`{"op":"login","remember":true,"secure":true}`, 200)
+		cookie = w.Result().Cookies()[0]
+		age := 1800
+		if mode == "https" {
+			age = 604800
+		}
+		if cookie.MaxAge != age || cookie.Secure != (mode == "https") || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || w.Header().Get("X-Chat-Session") != "" {
+			t.Fatal(mode)
+		}
+		post(`{"op":"resume"}`, 200)
+		if post(`{"op":"logout"}`, 200).Result().Cookies()[0].MaxAge >= 0 {
+			t.Fatal("logout")
+		}
+		post(`{"op":"resume"}`, 401)
+	}
+}

@@ -1324,7 +1324,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     use zeroize::Zeroizing;
 
-    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
+    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--effort none|low|medium|high] [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -1339,11 +1339,17 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
         _ => bail!("{USAGE}"),
     };
     let mut json = false;
+    let mut effort = None;
     let mut wait = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.as_str() {
             "--json" if !json => json = true,
+            "--effort" if effort.is_none() && fork.is_none() => {
+                let value = options.next().context(USAGE)?.as_str();
+                ensure!(matches!(value, "none" | "low" | "medium" | "high"), "{USAGE}");
+                effort = Some(value);
+            }
             "--wait" if wait.is_none() => {
                 let seconds = options.next().and_then(|value| value.parse().ok())
                     .filter(|seconds| (1..=600).contains(seconds)).context("等待時間須在 1 至 600 秒之間")?;
@@ -1370,7 +1376,10 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
         format!("start-fork-reply\t{thread}\t{source}\t{index}\t{prompt}")
     } else {
         let action = if new { "start-new-reply" } else { "start-reply" };
-        format!("{action}\t{thread}\t{prompt}")
+        match effort {
+            Some(level) => format!("start-effort-reply\t{thread}\t{action}\t{level}\t{prompt}"),
+            None => format!("{action}\t{thread}\t{prompt}"),
+        }
     });
     let unconfirmed = || format!("尚未確認已保存提問，請用 --reply-history --thread {thread} 查詢");
     let channel = start_desktop_request(b'P', request.as_bytes()).map_err(|failure| match failure {
@@ -1670,6 +1679,37 @@ pub(super) fn clipboard_text(args: &[String]) -> anyhow::Result<()> {
         [b't'] => bail!("無法複製提供的文字"),
         [4] => bail!("請從已解鎖且可操作的桌面帳號執行"),
         _ => bail!("未收到有效的剪貼簿回覆"),
+    }
+    Ok(())
+}
+
+pub(super) fn conversation_edit(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法 agenticos --conversation-edit rename 對話識別碼 --stdin [--json] 或 delete 對話識別碼 --confirm [--json]";
+    if matches!(args, [help] if help == "--help") { println!("{USAGE}"); return Ok(()); }
+    let [action, id, flag, rest @ ..] = args else { bail!("{USAGE}") };
+    ensure!(rest.is_empty() || matches!(rest,[s] if s == "--json"), "{USAGE}");
+    ensure!(agenticos::session::valid_conversation_id(id), "對話識別碼無效");
+    let request = match (action.as_str(), flag.as_str()) {
+        ("delete", "--confirm") => format!("delete-thread\t{id}"),
+        ("rename", "--stdin") => {
+            let mut name = String::new();
+            io::stdin().take(131).read_to_string(&mut name)?;
+            let title = name.trim();
+            ensure!(name.len() < 131 && !title.is_empty() && title.len() <= 128 && !title.chars().any(char::is_control), "{USAGE}");
+            format!("rename-thread\t{id}\t{title}")
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let channel = desktop_channel(b'P', request.as_bytes()).map_err(|(_, e)| anyhow::Error::msg(e))?;
+    let mut reply = String::new();
+    channel.take(16).read_to_string(&mut reply).context("無法確認對話更新")?;
+    match reply.as_str() {
+        "s" if !rest.is_empty() => println!("{}", serde_json::json!({"thread_id":id,"action":action})),
+        "s" => println!("已更新對話 {id}"),
+        "b" => bail!("桌面正在處理其他工作"),
+        "t" => bail!("找不到對話"),
+        _ => bail!("無法確認對話更新，請重新整理"),
     }
     Ok(())
 }
@@ -2792,7 +2832,7 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、center、maximized、floating。center 以浮動尺寸置中，floating 還原原位置。\n  並排時，第一個視窗位於左側或上方。";
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、center、maximized、floating。center 以浮動尺寸置中，floating 還原原位置。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -2817,9 +2857,15 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             ensure!(valid(placement), "視窗位置格式不符");
             format!("tile\t{id}\t{placement}")
         }
-        [op, axis, first, second] if op == "pair" && matches!(axis.as_str(), "columns" | "rows") => {
+        [op, axis, first, second, ratio @ ..] if op == "pair" && ratio.len() <= 1 && matches!(axis.as_str(), "columns" | "rows") => {
             ensure!(valid(first) && valid(second) && first != second, "請指定兩個不同的視窗 ID");
-            format!("pair\t{axis}\t{first}\t{second}")
+            let mut pair = format!("pair\t{axis}\t{first}\t{second}");
+            if let [value] = ratio {
+                let percent: u8 = value.parse().context(USAGE)?;
+                ensure!(percent <= 100, "比例須在 0% 至 100% 之間");
+                pair.push_str(&format!("\t{percent}"));
+            }
+            pair
         }
         [op, axis, percent] if op == "split" && matches!(axis.as_str(), "columns" | "rows") => {
             let percent: u8 = percent.parse().context(USAGE)?;
@@ -3042,7 +3088,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     const USAGE: &str = "用法  agenticos --alarm [list|open] [--json]\n\
           agenticos --alarm add HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
           agenticos --alarm edit ID HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
-          agenticos --alarm enable|disable|remove|snooze|dismiss ID [--json]";
+          agenticos --alarm enable|disable|remove|snooze|dismiss|skip|unskip ID [--json]";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         writeln!(io::stdout().lock(), "{USAGE}")?;
         return Ok(());
@@ -3073,12 +3119,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
         [verb, id, time, repeat, title @ ..] if verb == "edit" => {
             schedule(positive_id(id)?, time, repeat, title)?
         }
-        [verb, id]
-            if matches!(
-                verb.as_str(),
-                "enable" | "disable" | "remove" | "snooze" | "dismiss"
-            ) =>
-        {
+        [verb, id] if agenticos::alarm_control::ACTIONS.contains(&verb.as_str()) => {
             format!("{verb}\t{}", positive_id(id)?)
         }
         _ => bail!("{USAGE}"),
@@ -3114,7 +3155,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     let mut alarms = Vec::new();
     for row in lines {
         let fields: Vec<_> = row.split('\t').collect();
-        let [id, minute, weekdays, next, snooze, ringing, title] = fields.as_slice() else {
+        let [id, minute, weekdays, next, snooze, ringing, title, extra @ ..] = fields.as_slice() else {
             bail!("鬧鐘欄位不符");
         };
         let id = positive_id(id)?;
@@ -3122,6 +3163,15 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
         let weekdays: u8 = weekdays.parse()?;
         let next: u64 = next.parse()?;
         let snooze: u64 = snooze.parse()?;
+        let skipped = match extra {
+            [] => None,
+            [value] => {
+                let at: u64 = value.parse()?;
+                ensure!(at > 0 && at < next && weekdays != 0 && snooze == 0 && *ringing == "0", "略過鬧鐘時間不符");
+                Some(at)
+            }
+            _ => bail!("鬧鐘欄位不符"),
+        };
         ensure!(
             minute < 1440
                 && weekdays <= 127
@@ -3140,6 +3190,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
                 .collect(),
             enabled: next != 0,
             next_unix_seconds: (next != 0).then_some(next),
+            skipped_unix_seconds: skipped,
             snoozed_until_unix_seconds: (snooze != 0).then_some(snooze),
             ringing: *ringing == "1",
             title: (*title).to_owned(),
@@ -3158,6 +3209,8 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
                 "響鈴中"
             } else if alarm.snoozed_until_unix_seconds.is_some() {
                 "稍後提醒"
+            } else if alarm.skipped_unix_seconds.is_some() {
+                "略過一次"
             } else if alarm.enabled {
                 "開啟"
             } else {
@@ -4312,9 +4365,27 @@ pub(super) fn run_result(args: &[OsString]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn editor_lines(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{bail, ensure};
+    let usage = "用法  agenticos --editor-lines join|delete|move-up|move-down|copy-up|copy-down|undo|redo 編輯代碼";
+    if args == ["--help"] { println!("{usage}"); return Ok(()); }
+    let [action, token] = args else { bail!("{usage}"); };
+    ensure!(matches!(action.as_str(), "join" | "delete" | "move-up" | "move-down" | "copy-up" | "copy-down" | "undo" | "redo"), "{usage}");
+    ensure!(editor_token(token), "請先查詢前景編輯器的 edit_token");
+    let request = format!("!{token}\t{action}");
+    let mut channel = desktop_channel(b't', request.as_bytes()).map_err(|(_, detail)| anyhow::Error::msg(detail))?;
+    let mut status = [0];
+    channel.read_exact(&mut status)?;
+    ensure!(status[0] == 0, "未執行行操作，請確認前景文件、選取範圍與操作是否可用");
+    editor_reply(channel, true)
+}
+
+fn editor_token(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    use serde_json::json;
     const USAGE: &str = "用法  agenticos --editor-position [--json]";
     let json = match args {
         [] => false,
@@ -4323,7 +4394,7 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
         _ => bail!("{USAGE}"),
     };
     // 僅在桌面明確回報不認得請求時降版，保留舊版可用的行欄資訊。
-    let mut queries = [b"?3".as_slice(), b"?2", b"?"].into_iter();
+    let mut queries = [b"?4".as_slice(), b"?3", b"?2", b"?"].into_iter();
     let mut status = [0];
     let channel = loop {
         let query = queries.next().context("桌面不支援編輯器位置查詢")?;
@@ -4332,12 +4403,24 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
         if status[0] != 4 { break channel; }
     };
     ensure!(status[0] == 0, "目前無法查閱文字編輯器的位置");
+    editor_reply(channel, json)
+}
+
+fn editor_reply(channel: UnixStream, json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    use serde_json::json;
     let mut body = String::new();
-    channel.take(8321).read_to_string(&mut body)?;
-    ensure!(body.len() < 8320, "文字編輯器位置回覆過長");
+    channel.take(8449).read_to_string(&mut body)?;
+    ensure!(body.len() < 8448, "文字編輯器位置回覆過長");
     let fields: Vec<_> = body.strip_suffix('\n').context("文字編輯器位置回覆不完整")?.split('\t').collect();
+    let (edit_token, fields) = match fields.as_slice() {
+        ["v4", token, rest @ ..] if *token == "-" || editor_token(token) => {
+            ((*token != "-").then_some(*token), rest)
+        }
+        rest => (None, rest),
+    };
     let mut stats = None;
-    let (base, anchor) = match fields.as_slice() {
+    let (base, anchor) = match fields {
         ["v3", row, col, lines, bytes, selected, chars, rest @ ..] => {
             let counts = [lines, bytes, selected, chars].map(|v| v.parse::<usize>());
             let [lines, bytes, selected, chars] = counts;
@@ -4383,7 +4466,7 @@ pub(super) fn editor_position(args: &[String]) -> anyhow::Result<()> {
     ensure!(bytes.is_empty() || (path.is_absolute() && !bytes.contains(&0)), "文字編輯器路徑無效");
     let path = (!bytes.is_empty()).then_some(path);
     if json {
-        println!("{}", json!({"open":open, "dirty":dirty, "busy":busy, "awaiting_confirmation":confirming,
+        println!("{}", json!({"edit_token":edit_token, "open":open, "dirty":dirty, "busy":busy, "awaiting_confirmation":confirming,
             "line":(line != 0).then_some(line), "column":(column != 0).then_some(column),
             "anchor_line":anchor.map(|a| a.0), "anchor_column":anchor.map(|a| a.1),
             "selected":anchor.map(|a| a != (line,column)),

@@ -299,7 +299,7 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @interface AOSGraphics : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
-@property(nonatomic, strong) id<MTLComputePipelineState> pipeline, glassPipeline;
+@property(nonatomic, strong) id<MTLComputePipelineState> pipeline, glassPipeline, regionPipeline, pixelRegionPipeline;
 @property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend, panelScale;
 @property(nonatomic, strong) id<MTLBuffer> wallpaperPixels, effectInputs, effectPixels;
 @property(nonatomic, strong) AOSWallpaperMailbox *wallpaperMailbox;
@@ -315,7 +315,7 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
 @property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers, themeGlass;
-@property(nonatomic) uint64_t batches, batchRegions, sharedBatches;
+@property(nonatomic) uint64_t batches, batchRegions, sharedBatches, batchDispatches, linearBatches, groupsSaved;
 @property(nonatomic) uint64_t asynchronousFrames;
 @property(nonatomic) bool allowAsync;
 @property(nonatomic, strong) AOSCompositionResult *availableResult;
@@ -534,6 +534,12 @@ static MTLSize compositionGroup(AOSGraphics *graphics, const struct FrameSpec *f
     return frame->rotation == 90 || frame->rotation == 270 ? MTLSizeMake(rows, 8, 1) : MTLSizeMake(8, rows, 1);
 }
 
+struct DesktopRegion {
+    struct GraphicsConstants args;
+    uint32_t first, columns, inputWord, count;
+};
+_Static_assert(sizeof(struct DesktopRegion) == 176, "Metal region constants ABI");
+
 static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest *request,
                              id<MTLBuffer> storage, size_t size) {
     graphics.ribbonReady = false;
@@ -556,10 +562,30 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return GFX_RETRY_TILES;
     command.label = @"AgenticOS desktop regions";
-    [encoder setComputePipelineState:graphics.pipeline];
-    [encoder setBuffer:storage offset:0 atIndex:2];
-    [encoder setBuffer:storage offset:0 atIndex:3];
-    [encoder setBuffer:storage offset:0 atIndex:4];
+    // 光帶需要群組共享記憶體，主題特效也沿用各自原有的繪圖流程。
+    bool packed = !frame->orb.span && !(frame->layer_rgba & GFX_THEME_EFFECT_MASK)
+                  && graphics.regionPipeline.maxTotalThreadsPerThreadgroup >= 64;
+    struct DesktopRegion regions[GFX_DAMAGE_MAX_REGIONS];
+    // 小批次保留方形群組。較大批次至少省下四分之一群組時才改用線性派送。
+    uint32_t groups = 0, pixels = 0;
+    if (packed) {
+        for (unsigned i = 0; i < count; ++i) {
+            groups += ((areas[i].w + 7) / 8) * ((areas[i].h + 7) / 8);
+            pixels += areas[i].w * areas[i].h;
+        }
+    }
+    uint32_t linearGroups = (pixels + 63) / 64;
+    bool linear = pixels >= 8192 && linearGroups * 4 <= groups * 3 &&
+                  graphics.pixelRegionPipeline.maxTotalThreadsPerThreadgroup >= 64;
+    uint32_t first = 0;
+    [encoder setComputePipelineState:linear ? graphics.pixelRegionPipeline :
+                                     packed ? graphics.regionPipeline : graphics.pipeline];
+    [encoder setBuffer:storage offset:0 atIndex:0];
+    if (!packed) {
+        [encoder setBuffer:storage offset:0 atIndex:2];
+        [encoder setBuffer:storage offset:0 atIndex:3];
+        [encoder setBuffer:storage offset:0 atIndex:4];
+    }
     for (unsigned i = 0; i < count; i++) {
         const struct Region area = areas[i];
         const struct BatchTile *tile = &layout.tiles[i];
@@ -570,15 +596,34 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
         args.frame.w = area.w;
         args.frame.h = area.h;
         // 各區塊保有自己的輸出範圍。重疊的來源可由 Linux ABI 共用。
-        [encoder setBuffer:storage offset:tile->input_offset atIndex:0];
+        if (packed) {
+            uint32_t columns = (area.w + 7) / 8;
+            regions[i] = (struct DesktopRegion){args, first, columns,
+                (uint32_t)(tile->input_offset / sizeof(uint32_t)), count};
+            first += linear ? area.w * area.h : columns * ((area.h + 7) / 8);
+            continue;
+        }
+        [encoder setBufferOffset:tile->input_offset atIndex:0];
         [encoder setBytes:&args length:sizeof args atIndex:1];
         [encoder dispatchThreads:MTLSizeMake(area.w, area.h, 1) threadsPerThreadgroup:compositionGroup(graphics, frame)];
+    }
+    if (packed) {
+        [encoder setBytes:regions length:sizeof(*regions) * count atIndex:1];
+        if (linear)
+            [encoder dispatchThreads:MTLSizeMake(pixels, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        else
+            [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     }
     [encoder endEncoding];
     if (!finish(graphics, command)) return GFX_RETRY_TILES;
     graphics.batches++;
     graphics.batchRegions += count;
+    graphics.batchDispatches += packed ? 1 : count;
     graphics.sharedBatches += shared;
+    if (linear) {
+        graphics.linearBatches++;
+        graphics.groupsSaved += groups - linearGroups;
+    }
     if (frame->orb.span) {
         graphics.animationFrames++;
         if (frame->orb.level & ORB_RIBBON) graphics.ribbonCompositions++;
@@ -1287,6 +1332,8 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         graphics.allowAsync = !(sync && !strcmp(sync, "1"));
         graphics.device = MTLCreateSystemDefaultDevice();
         graphics.pipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos");
+        graphics.regionPipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos_regions");
+        graphics.pixelRegionPipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos_region_pixels");
         graphics.queue = [graphics.device newCommandQueue];
         if (!graphics.pipeline || !graphics.queue) Py_RETURN_NONE;
         graphics.glassPipeline = desktop_compute_pipeline(graphics.device, @"compose_agenticos_glass");
@@ -1360,9 +1407,10 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer allocations=%llu shared_bindings=%llu temporary_bindings=%llu\n",
             (unsigned long long)graphics.transferBuffers, (unsigned long long)graphics.transferBindings,
             (unsigned long long)graphics.temporaryBindings);
-    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_batch batches=%llu regions=%llu shared=%llu\n",
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_batch batches=%llu regions=%llu shared=%llu dispatches=%llu linear=%llu groups_saved=%llu\n",
             (unsigned long long)graphics.batches, (unsigned long long)graphics.batchRegions,
-            (unsigned long long)graphics.sharedBatches);
+            (unsigned long long)graphics.sharedBatches, (unsigned long long)graphics.batchDispatches,
+            (unsigned long long)graphics.linearBatches, (unsigned long long)graphics.groupsSaved);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_native_orb_blit frames=%llu ribbon_frames=%llu cpu_ms=%.3f\n",
             (unsigned long long)graphics.cpuBlits, (unsigned long long)graphics.ribbonFrames,
             graphics.cpuBlitNS / 1000000.0);

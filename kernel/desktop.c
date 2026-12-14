@@ -4503,13 +4503,13 @@ static const char *chat_image_description(void) {
             if (p[1] == '"') { ++p; continue; }
             return p+1+strspn(p+1," \t\r\n");
         }
-    } else if (edit && *body == '/') {
+    } else if (edit && (*body == '/' || *body == '@')) {
         body += strcspn(body," \t\r\n");
         return body+strspn(body," \t\r\n");
     }
     return body;
 }
-static const char *const image_sizes[] = {"512x512","640x384","384x640"};
+static const char *const image_sizes[] = {"512x512","640x384","384x640","auto"};
 static const char *const image_ratios[] = {"1:1","5:3","3:5"};
 // 只掃描描述前的選項，保留路徑、其他選項和描述的原文。
 static const char *chat_option_start(const char *wanted) {
@@ -4523,7 +4523,8 @@ static const char *chat_option_start(const char *wanted) {
         text += n;
         text += *text=='=' ? 1 : strspn(text," \t\r\n");
         size_t len = strcspn(text," \t\r\n");
-        if (!len || (seed && strspn(text,"0123456789")!=len)) return NULL;
+        size_t prefix = seed && *text=='@' ? 1 : 0;
+        if (len<=prefix || (seed && strspn(text+prefix,"0123456789")!=len-prefix)) return NULL;
         text += len;
         text += strspn(text," \t\r\n");
     }
@@ -4539,7 +4540,7 @@ static int chat_size_index(const char **start,const char **end) {
     const char *value = skip_prefix(text,"--size");
     if (!value || (*value && !strchr("= \t\r\n",*value))) return 0;
     value += *value=='=' ? 1 : strspn(value," \t\r\n");
-    for (int i=0;i<3;++i) {
+    for (int i=0;i<(edit ? 4 : 3);++i) {
         const char *rest = skip_prefix(value,image_sizes[i]);
         if (!rest || (*rest && !strchr(" \t\r\n",*rest))) continue;
         if (end) *end = rest+strspn(rest," \t\r\n");
@@ -4549,7 +4550,7 @@ static int chat_size_index(const char **start,const char **end) {
 }
 static const char *chat_image_ratio(void) {
     int i = chat_size_index(NULL,NULL);
-    return i<0 ? NULL : image_ratios[i];
+    return i<0 ? NULL : i==3 ? tr(T_display_text_auto) : image_ratios[i];
 }
 // 強度寫入草稿，沿用原有的儲存、切換對話及重送流程。
 static int chat_image_strength(const char **description) {
@@ -4590,7 +4591,9 @@ static void chat_cycle_size(void) {
     int i = chat_size_index(&start,&end);
     if (i<0 || *composing) return;
     char option[24];
-    snprintf(option,sizeof option,"--size %s",image_sizes[(i+1)%3]);
+    bool edit = false;
+    chat_image_body(draft,&edit);
+    snprintf(option,sizeof option,"--size %s",image_sizes[(i+1)%(edit ? 4 : 3)]);
     chat_replace_option(start,end,option);
 }
 static void chat_cycle_strength(void) {
@@ -5534,6 +5537,7 @@ static void toggle_input(void) {
     if (desktop_input_count() > 1)
         desktop_select_input(ime ? 0 : preferred_ime[lang] ? preferred_ime[lang] : 1);
 }
+bool desktop_input_composing(void) { return composing[0] != 0; }
 bool desktop_commit_input(void) {
     if (!composing[0]) return false;
     commit_choice(0);

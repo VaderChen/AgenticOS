@@ -37,6 +37,8 @@ control enable 5 state_verified
 control disable 5 state_verified
 call desktop_edit_alarm desktop_edit_alarm '{"id":"5","time":"07:10","repeat":"weekdays","title":"平日"}' state_verified
 call desktop_add_alarm desktop_add_alarm '{"time":"12:01","repeat":"once","title":"午餐"}' state_verified
+control skip 5 desktop_alarm_rejected
+control skip 6 desktop_alarm_rejected
 control snooze 6 desktop_alarm_rejected
 wait_ring(){
   attempts=0
@@ -55,6 +57,12 @@ control dismiss 6 state_verified
 control remove 6 state_verified
 control remove 6 desktop_alarm_rejected
 /agenticos --alarm list --json | grep -q 平日
+call desktop_add_alarm desktop_add_alarm "$args" state_verified
+control skip 7 skipped_unix_seconds
+control skip 7 desktop_alarm_rejected
+/agenticos --alarm unskip 7 --json | grep -q -- '--json'
+control unskip 7 desktop_alarm_rejected
+control skip 7 state_verified
 touch /tmp/alarm-smoke-done
 wait "$pid"
 /smoke restore

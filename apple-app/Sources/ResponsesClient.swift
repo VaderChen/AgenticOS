@@ -90,7 +90,11 @@ final class GuestAgentTools {
 
     private let display: AppleDisplayTools?
 
-    init(display: AppleDisplayTools? = nil, send: @escaping (String) -> Bool) {
+    private let frameStatistics: (() -> [String: Any]?)?
+
+    init(display: AppleDisplayTools? = nil, frameStatistics: (() -> [String: Any]?)? = nil,
+         send: @escaping (String) -> Bool) {
+        self.frameStatistics = frameStatistics
         self.display = display
         self.send = send
     }
@@ -187,7 +191,11 @@ final class GuestAgentTools {
                   let args = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any] else {
                 return #"{"error":"顯示工具參數無效"}"#
             }
-            return AppleDisplayTools.encode(display.invoke(name, arguments: args, writable: display.allowsChanges))
+            var result = display.invoke(name, arguments: args, writable: display.allowsChanges)
+            if name == AppleDisplayTools.read, result["error"] == nil, let snapshot = frameStatistics?() {
+                result["framebuffer"] = snapshot
+            }
+            return AppleDisplayTools.encode(result)
         }
         if Self.workspaceNames.contains(name) {
             guard workspaceAllowed, advertisedWorkspaceNames.contains(name) else {

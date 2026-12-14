@@ -3,6 +3,10 @@ use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod throttle;
+#[cfg(target_os = "linux")]
+mod memory_events;
+#[cfg(any(target_os = "linux", test))]
+mod thermal;
 
 #[derive(Default, Serialize)]
 struct GroupWait {
@@ -24,8 +28,16 @@ fn stalls(readings: [Option<&super::pressure::Pressure>; 3]) -> ([Option<f64>; 3
     (some, FullWait { memory, io })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MemoryEvent {
+    Reclaim,
+    Oom,
+}
+
 #[derive(Default)]
 struct GroupSample {
+    memory_event: Option<MemoryEvent>,
     full: FullWait,
     headroom: Option<f64>,
     remaining: Option<u64>,
@@ -46,8 +58,13 @@ pub(crate) struct Load {
     effective_available_mib: Option<u64>,
     host_active_cpus: Option<usize>,
     host_memory_pressure: Option<&'static str>,
+    #[cfg(any(target_os = "linux", test))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linux_thermal_trip: Option<thermal::Reading>,
     host_thermal_state: Option<&'static str>,
     host_low_power: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cgroup_memory_event: Option<MemoryEvent>,
     cgroup_headroom_pct: Option<f64>,
     cgroup_pids_left: Option<usize>,
     cgroup_cpu_slots: Option<usize>,
@@ -61,6 +78,7 @@ pub(crate) struct Load {
 #[derive(Serialize)]
 pub struct InferenceBudget {
     pub cache_ram_mib: usize,
+    pub host_offload_blocked: bool,
     pub threads: Option<usize>,
 }
 
@@ -75,16 +93,25 @@ pub struct Budget {
     pub inference: InferenceBudget,
 }
 
+// 小型容器即使餘額比例很高，也可能無法容納多個同時啟動的工具。
+// 以小型前綴快取為調度門檻，這只是上限建議，不預留或分配記憶體。
+const SMALL_CACHE_MIB: usize = 128;
+const CRITICAL_MIB: u64 = 16;
+const LOW_MIB: u64 = SMALL_CACHE_MIB as u64;
+
 impl Load {
     fn critical_host_memory(&self) -> bool {
-        self.available_pct.is_some_and(|free| free <= 5.)
+        self.host_available_mib.is_some_and(|m| m < CRITICAL_MIB)
+            || self.available_pct.is_some_and(|free| free <= 5.)
             || self.memory_wait_pct.is_some_and(|wait| wait >= 10.)
             || self.cgroup_wait_pct.memory.is_some_and(|wait| wait >= 10.)
             || self.host_memory_pressure == Some("critical")
     }
 
     fn critical_group_memory(&self) -> bool {
-        self.cgroup_headroom_pct.is_some_and(|free| free <= 5.)
+        self.cgroup_available_mib.is_some_and(|m| m < CRITICAL_MIB)
+            || self.cgroup_memory_event == Some(MemoryEvent::Oom)
+            || self.cgroup_headroom_pct.is_some_and(|free| free <= 5.)
     }
 }
 
@@ -110,6 +137,11 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
     let full_io = peak(load.full_wait_pct.io, load.cgroup_full_wait_pct.io);
     let free = load.available_pct.unwrap_or(100.);
     let group = load.cgroup_headroom_pct.unwrap_or(100.);
+    let low_host = load.host_available_mib.is_some_and(|m| m < LOW_MIB);
+    let low_group = load.cgroup_available_mib.is_some_and(|m| m < LOW_MIB);
+    let critical_memory = load.critical_host_memory() || load.critical_group_memory();
+    let memory_stall = full_ram >= 2.;
+    let io_stall = io >= 30. || full_io >= 10.;
     let (workers, reason) =
         if load.critical_host_memory() {
             (1, "memory")
@@ -117,9 +149,9 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
             (1, "cgroup_memory")
         } else if load.host_thermal_state == Some("critical") {
             (1, "thermal")
-        } else if full_ram >= 2. {
+        } else if memory_stall {
             (1, "memory")
-        } else if io >= 30. || full_io >= 10. {
+        } else if io_stall {
             (1, "io")
         } else if cpu >= 60. {
             (1, "cpu")
@@ -127,15 +159,17 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
             (1, "cgroup_cpu")
         } else if throttled >= 40. {
             (slots.div_ceil(2), "cgroup_cpu")
-        } else if load.host_memory_pressure == Some("warning") {
+        } else if low_host || load.host_memory_pressure == Some("warning") {
             (slots.div_ceil(2), "memory")
+        } else if low_group {
+            (slots.div_ceil(2), "cgroup_memory")
         } else if load.host_thermal_state == Some("serious") {
             (slots.div_ceil(2), "thermal")
         } else if load.host_low_power == Some(true) {
             (slots.div_ceil(2), "low_power")
         } else if free <= 12. || ram >= 2. || io >= 10. || cpu >= 25. {
             (slots.div_ceil(2), "contention")
-        } else if group <= 12. {
+        } else if group <= 12. || load.cgroup_memory_event == Some(MemoryEvent::Reclaim) {
             (slots.div_ceil(2), "cgroup_memory")
         } else if slots < capacity || (limit == Some(capacity) && capacity < ceiling) {
             let reason = if load.cgroup_cpu_slots == limit { "cgroup_cpu" } else { "cpu_affinity" };
@@ -152,9 +186,14 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
     };
     // 推論執行緒不受唯讀取樣上限影響。平時沿用引擎的拓撲選擇。
     let cpu_budget = limit.unwrap_or(cores).min(cores);
-    let threads = if cpu >= 60. || throttled >= 75. || load.host_thermal_state == Some("critical") {
+    // 新引擎啟動時也可能與桌面競爭分頁和磁碟。各限制取最嚴格的一級，避免連乘。
+    let threads = if critical_memory || cpu >= 60. || throttled >= 75.
+        || load.host_thermal_state == Some("critical")
+    {
         Some((cpu_budget / 4).max(1))
-    } else if cpu >= 25. || throttled >= 40.
+    } else if low_host || low_group || memory_stall || io_stall || cpu >= 25. || throttled >= 40.
+        || load.host_memory_pressure == Some("warning")
+        || load.cgroup_memory_event == Some(MemoryEvent::Reclaim)
         || load.host_thermal_state == Some("serious")
         || load.host_low_power == Some(true)
     {
@@ -171,14 +210,17 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
         }
         _ => threads,
     };
-    let large_cache = load.effective_available_mib.is_some_and(|m| m >= 24 * 1024)
+    let large_cache = !low_host && !low_group
+        && load.effective_available_mib.is_some_and(|m| m >= 24 * 1024)
         && free > 12.
         && group > 12.
-        && ram < 2. && full_ram < 2.
+        && load.cgroup_memory_event.is_none()
+        && ram < 2. && !memory_stall
         && !matches!(load.host_memory_pressure, Some("critical" | "warning"));
     Budget {
         inference: InferenceBudget {
-            cache_ram_mib: if large_cache { 1536 } else { 128 },
+            host_offload_blocked: critical_memory || memory_stall,
+            cache_ram_mib: if large_cache { 1536 } else { SMALL_CACHE_MIB },
             threads,
         },
         cores,
@@ -239,7 +281,7 @@ fn group_pids(path: &std::path::Path) -> Option<usize> {
 impl Budget {
     #[cfg(target_os = "linux")]
     pub(crate) fn critical_memory(&self) -> bool {
-        self.load.critical_host_memory() || self.load.critical_group_memory()
+        self.inference.host_offload_blocked
     }
 
     #[cfg(target_os = "linux")]
@@ -249,7 +291,8 @@ impl Budget {
 
     pub(crate) fn sample_slots(&self) -> (usize, usize) {
         // 接近程序上限時直接在呼叫端執行，避免為唯一的工作額外建立執行緒。
-        if self.load.cgroup_pids_left.is_some_and(|n| n <= 2)
+        if self.inference.host_offload_blocked
+            || self.load.cgroup_pids_left.is_some_and(|n| n <= 2)
             || self.load.cgroup_cpu_slots == Some(1)
             || self.load.affinity_cpu_slots == Some(1)
         {
@@ -364,6 +407,8 @@ fn unified_sample(root: &std::path::Path, raw: &[u8]) -> Option<GroupSample> {
         super::pressure::parse(&text, file != "cpu.pressure")
     });
     let ([cpu, memory, io], full) = stalls(readings.each_ref().map(Option::as_ref));
+    // walk_ancestors 會關閉目前層的目錄描述符，所有本層取樣須先完成。
+    let memory_event = memory_v2.then(|| memory_events::sample(&path)).flatten();
     let (mut lowest, mut remaining) = memory_limit(&path).unzip();
     let mut pids_left = task_limit(&path);
     let mut cpu_slots = cpu_limit(&path);
@@ -383,6 +428,7 @@ fn unified_sample(root: &std::path::Path, raw: &[u8]) -> Option<GroupSample> {
         })
         .ok()?;
     Some(GroupSample {
+        memory_event,
         headroom: lowest,
         throttled_pct,
         cpu_slots,
@@ -461,14 +507,17 @@ pub(super) fn from_readings(
     #[cfg(not(target_os = "linux"))]
     let affinity = None;
     #[cfg(target_os = "linux")]
-    let saving = if memory.as_deref().is_some_and(apple_memory) {
-        None
+    let platform = if root == std::path::Path::new("/proc") && !memory.as_deref().is_some_and(apple_memory) {
+        Platform {
+            saving: platform_low_power(std::path::Path::new("/sys")),
+            thermal: thermal::current(),
+        }
     } else {
-        platform_low_power(std::path::Path::new("/sys"))
+        Platform::default()
     };
     #[cfg(not(target_os = "linux"))]
-    let saving = None;
-    sample_with_affinity(wait, full, memory.as_deref(), group, affinity, saving)
+    let platform = Platform::default();
+    sample_with_affinity(wait, full, memory.as_deref(), group, affinity, platform)
 }
 
 pub(super) fn apple_memory(memory: &str) -> bool {
@@ -533,6 +582,17 @@ impl Budget {
         ]
     }
 
+    pub(super) fn memory_event(&self) -> Option<&'static str> {
+        self.load.cgroup_memory_event.map(|event| match event {
+            MemoryEvent::Reclaim => "reclaim",
+            MemoryEvent::Oom => "oom",
+        })
+    }
+
+    pub(super) fn thermal_state(&self) -> Option<&'static str> {
+        self.load.host_thermal_state
+    }
+
     pub(super) fn low_power(&self) -> Option<bool> {
         self.load.host_low_power
     }
@@ -555,7 +615,14 @@ fn host_active_cpus(memory: &str) -> Option<usize> {
 }
 
 fn sample(wait: [Option<f64>; 3], memory: Option<&str>, group: GroupSample) -> Budget {
-    sample_with_affinity(wait, FullWait::default(), memory, group, None, None)
+    sample_with_affinity(wait, FullWait::default(), memory, group, None, Platform::default())
+}
+
+#[derive(Default)]
+struct Platform {
+    saving: Option<bool>,
+    #[cfg(any(target_os = "linux", test))]
+    thermal: Option<thermal::Reading>,
 }
 
 fn sample_with_affinity(
@@ -564,7 +631,7 @@ fn sample_with_affinity(
     memory: Option<&str>,
     group: GroupSample,
     affinity_cpu_slots: Option<usize>,
-    platform_saving: Option<bool>,
+    platform: Platform,
 ) -> Budget {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let max = crate::agent::MAX_PARALLEL_SAMPLES;
@@ -580,6 +647,8 @@ fn sample_with_affinity(
     // 群組餘額只代表上限。主機可用量未知時，不能據此啟用大型快取。
     let effective_available_mib = host_mib.map(|host| host.min(cgroup_available_mib.unwrap_or(host)));
     let (host_thermal_state, host_low_power) = memory.map(host_energy).unwrap_or_default();
+    #[cfg(any(target_os = "linux", test))]
+    let host_thermal_state = host_thermal_state.or_else(|| platform.thermal.map(thermal::Reading::state));
     decide(
         cores,
         ceiling,
@@ -594,7 +663,10 @@ fn sample_with_affinity(
             host_active_cpus: memory.and_then(host_active_cpus),
             host_memory_pressure: memory.and_then(host_pressure),
             host_thermal_state,
-            host_low_power: host_low_power.or(platform_saving),
+            #[cfg(any(target_os = "linux", test))]
+            linux_thermal_trip: platform.thermal,
+            host_low_power: host_low_power.or(platform.saving),
+            cgroup_memory_event: group.memory_event,
             cgroup_headroom_pct: group.headroom,
             cgroup_pids_left: group.pids_left,
             cgroup_cpu_slots: group.cpu_slots,
@@ -637,6 +709,45 @@ mod tests {
             ..Default::default()
         }));
         assert!(check(Load { available_pct: Some(4.), ..Default::default() }));
+    }
+
+    #[test]
+    fn absolute_memory_limits_apply_and_recover_without_psi() {
+        let choose = |host, group, quota| decide(16, 4, Load {
+            host_available_mib: host,
+            cgroup_available_mib: group,
+            available_pct: host.map(|_| 70.),
+            cgroup_headroom_pct: group.map(|_| 80.),
+            cgroup_cpu_slots: quota,
+            ..Default::default()
+        });
+        for (host, group, reason) in [
+            (Some(15), None, "memory"),
+            (None, Some(0), "cgroup_memory"),
+            (Some(32768), Some(15), "cgroup_memory"),
+            (Some(10), Some(512), "memory"),
+        ] {
+            let b = choose(host, group, None);
+            assert_eq!((b.sample_slots(), b.reason), ((1, 1), reason));
+            assert_eq!(b.inference.threads, Some(4));
+            assert!(b.inference.host_offload_blocked);
+        }
+        for (host, group, reason) in [
+            (Some(16), None, "memory"),
+            (Some(32000), Some(127), "cgroup_memory"),
+            (None, Some(16), "cgroup_memory"),
+        ] {
+            let b = choose(host, group, None);
+            assert_eq!((b.workers, b.reason), (2, reason));
+            assert_eq!(b.inference.threads, Some(8));
+            assert!(!b.inference.host_offload_blocked);
+        }
+        let limited = choose(Some(100), Some(100), Some(3));
+        assert_eq!((limited.workers, limited.inference.threads), (2, Some(1)));
+        for value in [None, Some(128), Some(256)] {
+            let b = choose(value, value, None);
+            assert_eq!((b.sample_slots(), b.inference.threads), ((4, 4), None));
+        }
     }
 
     #[test]
@@ -967,6 +1078,50 @@ mod tests {
     }
 
     #[test]
+    fn inference_stalls_protect_host_offload_and_recover() {
+        let check = |load| decide(16, 4, load).inference;
+        let full = |memory, io| FullWait { memory: Some(memory), io: Some(io) };
+        for state in [
+            Load { full_wait_pct: full(2., 0.), ..Default::default() },
+            Load { cgroup_full_wait_pct: full(2., 0.), ..Default::default() },
+        ] {
+            let advice = check(Load { effective_available_mib: Some(32768), ..state });
+            assert!(advice.host_offload_blocked);
+            assert_eq!((advice.threads, advice.cache_ram_mib), (Some(8), 128));
+        }
+        for state in [
+            Load { full_wait_pct: full(0., 10.), ..Default::default() },
+            Load { cgroup_full_wait_pct: full(0., 10.), ..Default::default() },
+            Load { io_wait_pct: Some(30.), ..Default::default() },
+            Load { host_memory_pressure: Some("warning"), ..Default::default() },
+            Load { cgroup_memory_event: Some(MemoryEvent::Reclaim), ..Default::default() },
+        ] {
+            let advice = check(state);
+            assert!(!advice.host_offload_blocked);
+            assert_eq!(advice.threads, Some(8));
+        }
+        let mixed = check(Load {
+            full_wait_pct: full(2., 10.), affinity_cpu_slots: Some(12),
+            cgroup_cpu_slots: Some(8), host_memory_pressure: Some("critical"),
+            ..Default::default()
+        });
+        assert_eq!(mixed.threads, Some(2));
+        assert!(mixed.host_offload_blocked);
+        let tight = check(Load {
+            cgroup_memory_event: Some(MemoryEvent::Oom), cgroup_pids_left: Some(3),
+            ..Default::default()
+        });
+        assert_eq!(tight.threads, Some(1));
+        assert!(tight.host_offload_blocked);
+        let recovered = check(Load {
+            full_wait_pct: full(1.99, 9.99), effective_available_mib: Some(32768),
+            ..Default::default()
+        });
+        assert_eq!((recovered.threads, recovered.cache_ram_mib), (None, 1536));
+        assert!(!recovered.host_offload_blocked);
+    }
+
+    #[test]
     fn group_stalls_limit_each_resource_independently() {
         let sample = |cpu, memory, io, host| {
             decide(
@@ -1171,12 +1326,12 @@ mod tests {
         assert_eq!(visible_group(root).unwrap().cpu_slots, None);
         write(root.join("memory.max"), "0")?;
         write(root.join("memory.current"), "0")?;
-        write(leaf.join("memory.max"), "1000")?;
-        write(leaf.join("memory.current"), "100")?;
-        write(parent.join("memory.max"), "2000")?;
-        write(parent.join("memory.current"), "1960")?;
+        write(leaf.join("memory.max"), (1000u64 << 20).to_string())?;
+        write(leaf.join("memory.current"), (100u64 << 20).to_string())?;
+        write(parent.join("memory.max"), (2000u64 << 20).to_string())?;
+        write(parent.join("memory.current"), (1960u64 << 20).to_string())?;
         assert_eq!(visible_group(root).and_then(|g| g.headroom), Some(2.));
-        assert_eq!(visible_group(root).and_then(|g| g.remaining), Some(40));
+        assert_eq!(visible_group(root).and_then(|g| g.remaining), Some(40 << 20));
         assert_eq!(from_readings([None; 3], root).reason, "cgroup_memory");
         write(leaf.join("pids.max"), "50")?;
         write(leaf.join("pids.current"), "10")?;
@@ -1186,12 +1341,12 @@ mod tests {
         assert_eq!(from_readings([None; 3], root).sample_slots(), (1, 1));
         write(parent.join("pids.current"), "12")?;
         assert_eq!(visible_group(root).unwrap().pids_left, Some(40));
-        write(parent.join("memory.current"), "100")?;
+        write(parent.join("memory.current"), (100u64 << 20).to_string())?;
         write(parent.join("io.pressure"), "some avg10=90.00")?;
         write(leaf.join("memory.pressure"), "some avg10=NaN")?;
         write(leaf.join("cpu.pressure"), "some avg10=63.75")?;
         let sample = visible_group(root).unwrap();
-        assert_eq!(sample.remaining, Some(900));
+        assert_eq!(sample.remaining, Some(900 << 20));
         assert_eq!(sample.wait.cpu, Some(63.75));
         assert_eq!(sample.wait.memory, None);
         assert_eq!(sample.wait.io, None);

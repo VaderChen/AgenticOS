@@ -1,7 +1,7 @@
 //! 在本機民用日期與分鐘座標內合併忙碌區間，不傳回個別行程內容。
 use super::{Event, valid_calendar_date, valid_clock};
 use anyhow::{Result, ensure};
-use chrono::{Days, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,6 +14,11 @@ struct Search {
     end: Option<String>,
     minutes: Option<u16>,
     point_minutes: Option<u16>,
+    #[serde(default)]
+    buffer_minutes: u16,
+    align_minutes: Option<u16>,
+    #[serde(default)]
+    weekdays_only: bool,
     #[serde(default)]
     ignore_all_day: bool,
 }
@@ -59,44 +64,55 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<Vec<Slot>> {
         (1..=1440).contains(&point),
         "未指定結束的行程須占用 1 至 1440 分鐘"
     );
+    let step = q.align_minutes.unwrap_or(1);
+    ensure!(matches!(step, 1 | 5 | 10 | 15 | 20 | 30 | 60), "開始時間對齊間隔無效");
+    ensure!(q.buffer_minutes <= 1440, "緩衝須在 0 至 1440 分鐘內");
+    let buffer = i64::from(q.buffer_minutes);
     let mut busy = vec![Vec::new(); days as usize];
     for event in events {
         let day = (date(&event.date)? - first).num_days();
-        if !(0..days).contains(&day) {
+        if event.time.is_empty() {
+            if !q.ignore_all_day && (0..days).contains(&day) {
+                busy[day as usize].push((start, end));
+            }
             continue;
         }
-        let (a, b) = if event.time.is_empty() {
-            if q.ignore_all_day {
-                continue;
-            }
-            (start, end)
+        // 先擴展行程，再按民用日期切分。查詢範圍外的行程也可能占用首尾兩天。
+        let a = i64::from(minute(&event.time)?);
+        let b = if event.end.is_empty() {
+            a + i64::from(point)
         } else {
-            let a = minute(&event.time)?;
-            let b = if event.end.is_empty() {
-                a + point
-            } else {
-                minute(&event.end)?
-            };
-            ensure!(a < b, "行程結束時間無效");
-            (a.max(start), b.min(end))
+            i64::from(minute(&event.end)?)
         };
-        if a < b {
-            busy[day as usize].push((a, b));
+        ensure!(a < b, "行程結束時間無效");
+        let begin = day * 1440 + a - buffer;
+        let finish = day * 1440 + b + buffer;
+        for index in begin.div_euclid(1440).max(0)..=(finish - 1).div_euclid(1440).min(days - 1) {
+            let left = (begin - index * 1440).max(i64::from(start));
+            let right = (finish - index * 1440).min(i64::from(end));
+            if left < right {
+                busy[index as usize].push((left as u16, right as u16));
+            }
         }
     }
     let mut slots = Vec::new();
     for (day, intervals) in busy.iter_mut().enumerate() {
+        let date = first + Days::new(day as u64);
+        if q.weekdays_only && date.weekday().number_from_monday() > 5 {
+            continue;
+        }
         intervals.sort_unstable();
-        let date = (first + Days::new(day as u64)).to_string();
+        let date = date.to_string();
         let mut cursor = start;
         for (a, b) in intervals.iter().copied().chain([(end, end)]) {
-            if a >= cursor + duration {
+            let aligned = cursor.div_ceil(step) * step;
+            if a >= aligned + duration {
                 slots.push(Slot {
                     date: date.clone(),
-                    time: clock(cursor),
+                    time: clock(aligned),
                     end: clock(a),
-                    minutes: a - cursor,
-                    suggested_end: clock(cursor + duration),
+                    minutes: a - aligned,
+                    suggested_end: clock(aligned + duration),
                 });
             }
             cursor = cursor.max(b);

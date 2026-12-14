@@ -58,12 +58,12 @@ fn aliases(name: &str) -> &'static str {
         "firewall_status" => "防火牆 防火牆狀態 入站防護 是否啟用防火牆 攔截封包 封鎖封包 被擋封包 暫停規則 服務放行 手動規則 放行規則 nftables iptables inbound firewall enabled rule exceptions dropped packets blocked traffic ファイアウォール 방화벽",
         "data_pipeline" => "多步資料轉換|JSON 分組計數|group JSON rows by fields|JSON グループ集計|JSON 그룹별 집계|串接資料處理|篩選排序轉 CSV|多步轉換|data pipeline|chain transformations|多段データ変換|단계별 데이터 변환",
         "table_join" => "跨表查找 合併表格 vlookup xlookup|雙向對帳|兩表未配對列|full outer join|right join|reconcile CSV|合併 CSV|join tables|join CSV|表の結合|표 병합",
-        "table_query" => "空白筆數 缺漏值 重複筆數 資料品質 blank duplicates|四分位數 四分位距 CSV quartile IQR 四分位範囲 사분위수|分組全距 每組首筆 每組末筆 首筆非空白 末筆非空白 期初期末 眾數 最常出現 最頻値 최빈값 中位數 median 中央値 중앙값 樞紐分析表 表格分頁 CSV分頁 不重複計數 非空白筆數 篩選表格 表格篩選 分組計數 分組加總 表格加總 分組平均 表格平均 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|CSV 全距|CSV range|CSV 範囲差|CSV 범위 차이|first nonblank by group|last nonblank by group|CSV mode|most frequent value|count distinct|count nonblank|重複なしの件数|고유값 개수|CSV 清單篩選|CSV 排除名單|CSV 多值篩選|filter CSV by list|CSV リスト抽出|CSV 목록 필터|CSV 開頭篩選|CSV 結尾篩選|CSV 排除文字|filter CSV by prefix|filter CSV by suffix|CSV 前方一致|CSV 後方一致|CSV 접두사 필터|CSV 접미사 필터|CSV 依欄去重|表格找重複|CSV 重複資料|remove duplicates by column|find duplicate rows|CSV 重複抽出|CSV 중복 제거|CSV 空白欄位|CSV 非空白|filter blank cells|CSV 空白セル|CSV 빈 셀|CSV 前幾名|top rows CSV|paginate CSV|CSV 上位|CSV 상위|CSV 樞紐分析|欄轉列|寬表轉長表|unpivot|wide to long|ピボット解除|피벗 해제|pivot table|cross tabulation|ピボットテーブル|피벗 테이블|CSV 多條件篩選|CSV 多欄排序|multi-column sort|filter CSV by multiple conditions|CSV 複数条件|CSV 다중 정렬|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|CSV 平均|CSV 最小值|CSV 最大值|average by group|CSV average|CSV minimum|CSV maximum|列の平均|그룹별 평균|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터",
+        "table_query" => "移動平均 滾動平均 moving average rolling mean moving_avg 移動平均線 이동평균|前筆差額 逐筆差值 分組增減 讀數變化 previous row difference delta 前回差 前回比 증감|累計加總 分組累計 流水帳 餘額 running total running_sum cumulative sum 累積和 누적 합계|空白筆數 缺漏值 重複筆數 資料品質 blank duplicates|四分位數 四分位距 CSV quartile IQR 四分位範囲 사분위수|分組全距 每組首筆 每組末筆 首筆非空白 末筆非空白 期初期末 眾數 最常出現 最頻値 최빈값 中位數 median 中央値 중앙값 樞紐分析表 表格分頁 CSV分頁 不重複計數 非空白筆數 篩選表格 表格篩選 分組計數 分組加總 表格加總 分組平均 表格平均 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|CSV 全距|CSV range|CSV 範囲差|CSV 범위 차이|first nonblank by group|last nonblank by group|CSV mode|most frequent value|count distinct|count nonblank|重複なしの件数|고유값 개수|CSV 清單篩選|CSV 排除名單|CSV 多值篩選|filter CSV by list|CSV リスト抽出|CSV 목록 필터|CSV 開頭篩選|CSV 結尾篩選|CSV 排除文字|filter CSV by prefix|filter CSV by suffix|CSV 前方一致|CSV 後方一致|CSV 접두사 필터|CSV 접미사 필터|CSV 依欄去重|表格找重複|CSV 重複資料|remove duplicates by column|find duplicate rows|CSV 重複抽出|CSV 중복 제거|CSV 空白欄位|CSV 非空白|filter blank cells|CSV 空白セル|CSV 빈 셀|CSV 前幾名|top rows CSV|paginate CSV|CSV 上位|CSV 상위|CSV 樞紐分析|欄轉列|寬表轉長表|unpivot|wide to long|ピボット解除|피벗 해제|pivot table|cross tabulation|ピボットテーブル|피벗 테이블|CSV 多條件篩選|CSV 多欄排序|multi-column sort|filter CSV by multiple conditions|CSV 複数条件|CSV 다중 정렬|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|CSV 平均|CSV 最小值|CSV 最大值|average by group|CSV average|CSV minimum|CSV maximum|列の平均|그룹별 평균|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터",
         "spatial_elevation" => "聲場高度|空間音訊高度|喇叭高低|HRTF elevation|音源の高さ|음원 높이",
         "mail_draft_link" => "建立郵件連結|create mailto link|メールリンク作成|메일 링크 만들기",
         "mail_draft_parse" => "解析郵件連結|parse mailto link|メールリンク解析|메일 링크 분석",
         "desktop_mail_compose" => "開啟郵件草稿 撰寫郵件|compose email draft|メール下書き|메일 초안",
-        "calendar_availability" => "找空檔|查詢日曆空檔|會議空閒時段|find free time|calendar availability|free slots|空き時間を検索|빈 시간 찾기",
+        "calendar_availability" => "找空檔|會議緩衝|平日空檔|meeting buffer|weekday availability|查詢日曆空檔|會議空閒時段|find free time|calendar availability|free slots|空き時間を検索|빈 시간 찾기",
         "calendar_query" => "查詢日曆|查詢行程|行事曆|list calendar events|search calendar|予定を検索|일정 검색",
         "calendar_create" => "新增行程|新增日曆活動|create calendar event|予定を追加|일정 추가",
         "calendar_update" => "修改行程|行程改期|update calendar event|予定を変更|일정 변경",
@@ -74,6 +74,7 @@ fn aliases(name: &str) -> &'static str {
         "uuid_inspect" => "檢查 UUID|解析 UUID 時間|UUID v1 轉 v6|UUID v6 轉 v1|UUID v1 時間|UUID v6 時間|convert UUID v1 to v6|convert UUID v6 to v1|UUID 格式轉換|inspect UUID|decode UUID timestamp|UUID を解析|UUID 분석",
         "text_patch_reverse" => "反向套用差異檔|反向套用文字差異|還原文字差異|reverse patch|reverse unified diff|差分を逆適用|패치 역적용",
         "text_patch" => "套用文字差異檔|套用文字差異|apply unified diff|apply text patch|テキスト差分適用|텍스트 패치 적용",
+        "text_diff_whitespace" => "忽略空白比對|忽略縮排|略過行尾空白|ignore whitespace|diff ignore spaces|空白を無視|공백 무시",
         "text_diff_select" => "選取差異區塊|只匯出部分變更|select diff hunks|partial patch|差分の一部を選択|차이 블록 선택",
         "text_diff" => "文字比對|比較兩段文字|文字差異|text diff|compare two strings|テキスト比較|텍스트 비교",
         "color_contrast" => "色彩對比|文字對比度|檢查配色|WCAG contrast|color contrast|色のコントラスト|색상 대비",
@@ -81,7 +82,7 @@ fn aliases(name: &str) -> &'static str {
         "text_stats" => "字數統計|文字統計|字元數|行數統計|word count|character count|文字数|글자 수",
         "convert_world_time" => "跨時區換算|城市時間換算|夏令時間|convert local time|time zone conversion|daylight saving|時差変換|시간대 변환",
         "timestamp_convert" => "Unix 時間戳 年序日|ISO 週日期|ISO week date|ordinal date|週日付|주차 날짜|時間戳轉換|epoch converter|Unix timestamp|タイムスタンプ|타임스탬프",
-        "table_tools" => "csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
+        "table_tools" => "全形轉半形 半形轉全形 英數轉全形 英數轉半形 全半形轉換 英数字を半角に 英数字を全角に 全角から半角 半角から全角 영숫자반각 영숫자전각 fullwidth halfwidth csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
         "data_codec" => "二進位位元組 八進位位元組 位元組陣列 十六進位陣列 十六進位跳脫 Base32 編碼 文字轉碼位 碼位轉文字 unicode碼位轉換|JSON 位元組陣列|binary bytes|hex array|hex escape|byte array|バイト配列|바이트 배열|Unicode 碼位|Unicode 跳脫|Unicode code points|Unicode escape|コードポイント|유니코드 코드 포인트|Base32 解碼|Base32hex|base32 encode|decode base32|Base32 デコード|Base32 디코딩|表單欄位編碼|表單解碼|JSON 字串跳脫|JSON 字串反跳脫|JSON string escape|form urlencoded|JSON 文字列エスケープ|폼 디코딩|Base64 編碼|解碼 Base64|網址編碼|URL 解碼|十六進位轉文字|Base64URL|base64 encode|decode base64|URL percent encoding|hex to UTF-8|Base64 デコード|URL エンコード|Base64 디코딩|URL 인코딩",
         "json_compare_records" => "依鍵比對 JSON 陣列|依 ID 比對 JSON|compare JSON records by key|JSON 配列をキーで比較|JSON 배열 키 비교",
         "json_merge" => "合併設定|合併 JSON|合併 JSON 設定檔|JSON Merge Patch|merge JSON settings|JSON 設定をマージ|JSON 설정 병합",
@@ -90,7 +91,7 @@ fn aliases(name: &str) -> &'static str {
         "json_find_key" => "搜尋 JSON 鍵名|遞迴尋找 JSON 欄位|find JSON key|recursive JSON search|JSON キー検索|JSON 키 검색",
         "json_keys" => "列出 JSON 鍵名|JSON 欄位清單|JSON 陣列索引|list JSON keys|JSON array indices|JSON キー一覧|JSON 키 목록",
         "json_pointer" => "JSON Pointer|JSON 取值|擷取 JSON 欄位|extract JSON field|JSON 値の抽出|JSON 값 추출",
-        "json_tools" => "JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
+        "json_tools" => "JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
         "calculate_integer" => "程式設計計算機 整數運算 位元運算 二補數 位移 十六進位 二進位 進位轉換 programmer calculator bitwise shift hexadecimal binary ビット演算 비트 연산",
         "calculate" => "單位換算 頻率換算 頻寬換算 傳輸速率換算 能量換算 功率換算 壓力換算 長度換算 溫度換算 公里英里 攝氏華氏 容量換算 unit conversion convert units 単位変換 단위 변환 計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기 科學計算機 三角函數 正弦 餘弦 正切 反三角函數 弧度 對數 指數函數 trigonometry logarithm 関数電卓 三角関数 対数 삼각함수|data rate conversion|frequency conversion|power conversion|energy conversion|pressure conversion|scientific calculator|공학용 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
@@ -251,7 +252,7 @@ fn aliases(name: &str) -> &'static str {
         "host_table_preview" => "CSV 表格預覽 TSV 表格預覽 讀取 CSV 表頭 表格欄位|preview csv table|preview tsv rows|read csv cells|CSV テーブルのプレビュー|CSV 표 미리 보기",
         "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|計算空白格|試算表空白格|COUNTBLANK|試算表正負數統計|試算表收支小計|Excel SUMIF|Excel COUNTIF|Excel positive and negative totals|Excel count blank cells|Excel 空白セルの数|Excel 빈 셀 개수|試算表中位數|試算表四分位數|Excel median|Excel quartiles|Excel 中央値|Excel 四分位数|Excel 중앙값|Excel 사분위수|試算表百分位數|Excel percentile|Excel パーセンタイル|Excel 백분위수|試算表變異數|Excel variance|Excel 分散|Excel 분산|試算表標準差|Excel standard deviation|Excel 標準偏差|Excel 표준편차|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
         "spreadsheet_save" => "Excel XLSX 試算表 活頁簿 公式 編輯 儲存 另存|spreadsheet Excel workbook edit save create XLSX",
-        "spreadsheet_update" => "Excel XLSX 試算表 儲存原檔 原活頁簿 向上填滿 向下填滿 向右填滿 向左填滿|試算表略過空白貼上|Excel paste skip blanks|Excel 空白セルを無視|Excel 빈 셀 건너뛰기|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
+        "spreadsheet_update" => "循環填滿 重複週期 班表填滿|repeat pattern fill|Excel XLSX 試算表 儲存原檔 原活頁簿 向上填滿 向下填滿 向右填滿 向左填滿|試算表略過空白貼上|Excel paste skip blanks|Excel 空白セルを無視|Excel 빈 셀 건너뛰기|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
         "office_update" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
         "office_pdf" => "Word PowerPoint DOCX PPTX PDF|文件匯出 PDF|簡報匯出 PDF|export Word to PDF|export PowerPoint to PDF|文書をPDFに変換|문서 PDF로 내보내기",
         "spreadsheet_pdf" => "Excel XLSX PDF|試算表匯出 PDF|export Excel to PDF|表をPDFに変換|엑셀 PDF로 내보내기",
@@ -280,10 +281,16 @@ fn aliases(name: &str) -> &'static str {
         "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
         "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
         "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|選取檔案指定行範圍|select line range in file|行範囲を選択|파일 줄 범위 선택|go to line in file|open file at line|show this line in editor",
+        "desktop_text_lines" => "文字編輯器合併行 刪除整行 移動選取行 複製整行 復原草稿 重做編輯|join lines|delete selected lines|move editor lines|duplicate lines|undo editor change",
         "desktop_text_position" => "文字編輯器游標位置 目前行號與欄號 編集カーソル位置 편집기 커서 위치|editor cursor position|current line and column|verify editor location|編輯器選取字數|editor selection character count|選択文字数|선택한 문자 수",
         "host_tag_search" => {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
+        "host_rename_preview" => {
+            "批次更名預覽 預覽重新命名 檔名衝突 加前綴 加後綴 連續編號 batch rename preview filename conflicts prefix suffix sequential numbering"
+        }
+        "host_rename_apply" => "套用批次更名|確認重新命名|apply batch rename|execute rename plan",
+        "host_rename_undo" => "執行更名復原|復原上次更名|還原檔名|restore last rename|undo last batch rename",
         "host_rename_undo_status" => {
             "查更名復原狀態 批次更名復原 撤銷重新命名 查詢原檔名是否被占用 undo rename status restore original filenames 名前の変更を取り消せるか 이름 변경 취소 상태"
         }
@@ -402,7 +409,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "desktop_add_alarm" => "新增鬧鐘|設定鬧鐘|建立鬧鐘|設鬧鐘|set an alarm|create alarm|add alarm|アラームを設定|알람 설정",
         "desktop_edit_alarm" => "編輯鬧鐘|修改鬧鐘時間|更改鬧鐘|edit alarm|change alarm time|アラームを編集|알람 수정",
-        "desktop_control_alarm" => "控制鬧鐘|啟用鬧鐘|關閉鬧鐘|停用鬧鐘|刪除鬧鐘|停止鬧鐘|鬧鐘稍後提醒|dismiss alarm|snooze alarm|remove alarm|disable alarm|enable alarm|アラームを停止|알람 끄기",
+        "desktop_control_alarm" => "控制鬧鐘|略過下次鬧鐘|復原略過鬧鐘|skip next alarm|restore skipped alarm|次のアラームをスキップ|다음 알람 건너뛰기|啟用鬧鐘|關閉鬧鐘|停用鬧鐘|刪除鬧鐘|停止鬧鐘|鬧鐘稍後提醒|dismiss alarm|snooze alarm|remove alarm|disable alarm|enable alarm|アラームを停止|알람 끄기",
         "desktop_alarms" => {
             "鬧鐘 清單 已設定鬧鐘 下次響鈴 何時響鈴 喚醒提醒 稍後提醒 每週鬧鐘 定時提醒 アラームの一覧 다음 알람|clock alarms|list alarms|next alarm|snoozed alarms"
         }
@@ -420,7 +427,8 @@ fn aliases(name: &str) -> &'static str {
         "desktop_move_window" => "移至新桌面 移到背景桌面 移動視窗到虛擬桌面|move window to desktop",
         "desktop_window_geometry" => "視窗位置 視窗尺寸 視窗座標|window geometry|window size|window position",
         "desktop_place_window" => "視窗置中 視窗貼齊 最大化視窗 還原視窗 視窗靠左 視窗靠右|center window|snap window|tile window|中央に配置|창 가운데 정렬",
-        "desktop_pair_windows" => "視窗並排 並排視窗 左右分割 上下分割|side by side windows|pair windows|tile two windows",
+        "desktop_pair_windows" => "視窗並排 並排視窗 左右分割 上下分割 背景桌面並排|tile background windows|side by side windows|pair windows|tile two windows",
+        "desktop_pair_ratio" => "指定比例並排 背景並排比例 左右六四分 上下七三分|pair windows with ratio|background tiling ratio",
         "desktop_split_windows" => "調整分隔線 視窗比例 分割比例|resize split|split ratio|move window divider",
         "desktop_windows" => {
             "視窗清單 開啟的對話框 已開啟的設定視窗 列出所有視窗 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 open dialog settings windows pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
@@ -448,6 +456,7 @@ fn aliases(name: &str) -> &'static str {
         "ip_link" => {
             "鏈路詳情 網卡鏈路 介面旗標 網卡旗標 網卡mtu 介面mtu 網卡佇列 網卡硬體位址 mtu qdisc txqueuelen"
         }
+        "wifi_diagnostics" => "無線網卡消失 無線網卡驅動 找不到無線網卡 Wi-Fi認不到 Wi-Fi不見了 無線介面消失 無線網路開關 無線網卡未綁定 無線模組 硬體封鎖 軟體封鎖 missing wifi adapter wi-fi driver not bound wireless adapter not detected rfkill 無線LANアダプターが見つからない 무선 어댑터 인식",
         "network_link_status" => {
             "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 無線頻道 無線頻段 無線雜訊 wi-fi頻道 wi-fi頻段 wi-fi協商速率 wi-fi雜訊 wi-fi噪音 無線鏈路速率 wi-fi射頻 平均訊號 平均訊號強度 平均RSSI 訊雜比 中心頻率 carrier carrier_changes ethtool duplex ethernet link speed link flaps wi-fi channel band wifi radio noise transmit link rate signal-to-noise SNR average RSSI center frequency 무선 채널 チャネル"
         }
@@ -658,6 +667,7 @@ fn aliases(name: &str) -> &'static str {
         "vault_check" => "憑證金庫 金庫連線 驗證金庫連線 代用憑證 授權連線 credential vault check connection",
         "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
+        "local_ai_api_load" => "對外API忙碌 本地模型負載 推論請求耗時 推論失敗次數 API忙碌拒絕 gateway busy inference metrics provider load 429 API負載",
         "local_ai_status" => "本地AI 本地模型 推論服務 推論後端 顯示卡加速 CUDA Vulkan CPU 로컬 추론 ローカル推論",
         "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
         "list_tool_results" => "工具紀錄 工具耗時 工具失敗次數 工具紀錄摘要 tool history summary 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
@@ -1593,7 +1603,7 @@ mod tests {
             let found = search(super::super::cli::tools(), query, 1, available);
             assert_eq!(found.first().map(|tool| tool.name()), Some("table_tools"), "{query}");
         }
-        for query in ["CSV 向上填滿", "TSV 向下填滿", "表格向左填滿", "CSV 왼쪽 채우기", "CSV 轉 JSON", "TSV轉CSV", "convert CSV to JSON", "表の転置", "중복 행 제거"] {
+        for query in ["全形轉半形", "英數轉全形", "CSV 向上填滿", "TSV 向下填滿", "表格向左填滿", "CSV 왼쪽 채우기", "CSV 轉 JSON", "TSV轉CSV", "convert CSV to JSON", "表の転置", "중복 행 제거"] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("table_tools"), "{query}");
         }

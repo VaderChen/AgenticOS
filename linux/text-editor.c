@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/random.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -130,7 +131,14 @@ static void close_stream(void) {
   if (edit.stream >= 0) close(edit.stream);
   edit.stream = -1;
 }
+static struct {
+  char token[33];
+  uint64_t revision;
+  size_t cursor, anchor;
+} line_state;
+
 static void discard_buffer(void) {
+  line_state.token[0] = 0;
   while (history.count) history_drop(history.count-1);
   history.revision = history.saved = history.next = 0;
   edit.stats = (struct EditorStats){0};
@@ -364,6 +372,7 @@ static void finish(bool success) {
       if (operation == SAVING || (name && *name && strlen(name) < sizeof edit.name)) {
         strcpy(edit.version,header+2);
         edit.status = *header == 'S' ? T_text_saved : T_text_saved_unconfirmed;
+        line_state.token[0] = 0;
         history.saved = history.revision;
         edit.dirty = edit.conflict = false;
         if (operation == COPYING) {
@@ -466,6 +475,7 @@ bool text_editor_has_selection(void) {
   return field ? field->cursor != field->anchor : edit.cursor != edit.anchor;
 }
 static void move_to(size_t index,bool extend) {
+  line_state.token[0] = 0;
   edit.cursor = index;
   if (!extend) edit.anchor = index;
   edit.reveal = true;
@@ -511,7 +521,30 @@ static struct EditorStats editor_stats(void) {
   return stats;
 }
 
+// 只在前景文件可編輯時簽發。讀取相同位置不會使另一位查詢者的代碼失效。
+static const char *line_token(void) {
+  if (window_focus() != WIN_TEXT_EDITOR || !text_editor_editing() || edit.selecting ||
+      find_field() || desktop_input_composing()) return "-";
+  if (!line_state.token[0] || line_state.revision != history.revision ||
+      line_state.cursor != edit.cursor || line_state.anchor != edit.anchor) {
+    unsigned char random[16];
+    if (getrandom(random,sizeof random,GRND_NONBLOCK) != sizeof random) return "-";
+    for (size_t i=0;i<sizeof random;++i)
+      snprintf(line_state.token+2*i,3,"%02x",random[i]);
+    line_state.revision = history.revision;
+    line_state.cursor = edit.cursor;
+    line_state.anchor = edit.anchor;
+  }
+  return line_state.token;
+}
+
 size_t text_editor_position_reply(char *out,size_t capacity,unsigned protocol) {
+  if (protocol == 4) {
+    int prefix = snprintf(out,capacity,"v4\t%s\t",line_token());
+    if (prefix < 0 || (size_t)prefix >= capacity) return 0;
+    size_t length = text_editor_position_reply(out+prefix,capacity-(size_t)prefix,3);
+    return length ? (size_t)prefix+length : 0;
+  }
   static const char hex[] = "0123456789abcdef";
   bool active = window_get(WIN_TEXT_EDITOR)->open;
   const unsigned char *path = (const unsigned char *)(active ? edit.origin : "");
@@ -612,6 +645,58 @@ static size_t selected_line_end(void) {
   // 若選取剛好結束在下一行開頭，不更動該行。
   return line_end(hi > selection_begin() ? hi-1 : hi);
 }
+// 與縮排行為共用選取邊界。刪除末行時連同前一個換行移除。
+static void delete_lines(void) {
+  size_t begin = line_start(selection_begin()), end = selected_line_end();
+  size_t column = column_at(selection_begin()), cursor;
+  if (end < edit.length) {
+    ++end;
+    cursor = begin+(seek_column(end,column)-end);
+  } else {
+    if (begin) --begin;
+    cursor = begin ? seek_column(line_start(begin),column) : 0;
+  }
+  replace_selected("",0,begin,end,cursor,cursor);
+}
+
+static bool line_padding(char c) { return c == ' ' || c == '\t'; }
+
+// 只重寫首尾接縫之間的文字。多行一次進入復原紀錄。
+static void join_lines(void) {
+  size_t begin = line_start(selection_begin()), first = line_end(begin);
+  if (first == edit.length) return;
+  size_t end = selected_line_end();
+  if (end == first) end = line_end(first+1);
+  size_t from = first;
+  while (from > begin && line_padding(edit.text[from-1])) --from;
+  size_t last_start = line_start(end), last = last_start;
+  while (last < end && line_padding(edit.text[last])) ++last;
+  char *buf = malloc(last-from);
+  if (!buf) { edit.status = T_out_of_memory; desktop_invalidate(); return; }
+  size_t used = 0;
+  for (size_t at = first+1; at < last_start;) {
+    size_t finish = line_end(at), next_line = finish+1;
+    while (at < finish && line_padding(edit.text[at])) ++at;
+    while (finish > at && line_padding(edit.text[finish-1])) --finish;
+    if (at < finish) {
+      if (from > begin || used) buf[used++] = ' ';
+      memcpy(buf+used,edit.text+at,finish-at);
+      used += finish-at;
+    }
+    at = next_line;
+  }
+  if (last < end && (from > begin || used)) buf[used++] = ' ';
+  size_t cursor = from, anchor = from;
+  if (edit.anchor != edit.cursor) {
+    size_t limit = end-last+from+used;
+    cursor = edit.cursor < edit.anchor ? begin : limit;
+    anchor = edit.cursor < edit.anchor ? limit : begin;
+  }
+  replace_selected(buf,used,from,last,cursor,anchor);
+  explicit_bzero(buf,used);
+  free(buf);
+}
+
 static void indent_lines(bool outdent) {
   size_t begin = line_start(selection_begin()), end = selected_line_end();
   if (begin == end) return;
@@ -1005,6 +1090,26 @@ void text_editor_move_lines(bool downward,bool duplicate) {
   free(buf);
 }
 
+size_t text_editor_line_request(const char *request,char *out,size_t capacity) {
+  if (capacity < TEXT_EDITOR_POSITION_REPLY || strlen(request) < 34 || request[32] != '\t') return 0;
+  const char *token = line_token();
+  if (*token == '-' || memcmp(token,request,32)) return 0;
+  const char *action = request+33;
+  uint64_t before = history.revision;
+  size_t cursor = edit.cursor, anchor = edit.anchor;
+  if (!strcmp(action,"join")) join_lines();
+  else if (!strcmp(action,"delete")) delete_lines();
+  else if (!strcmp(action,"move-up")) text_editor_move_lines(false,false);
+  else if (!strcmp(action,"move-down")) text_editor_move_lines(true,false);
+  else if (!strcmp(action,"copy-up")) text_editor_move_lines(false,true);
+  else if (!strcmp(action,"copy-down")) text_editor_move_lines(true,true);
+  else if (!strcmp(action,"undo")) history_apply(false);
+  else if (!strcmp(action,"redo")) history_apply(true);
+  else return 0;
+  if (before == history.revision && cursor == edit.cursor && anchor == edit.anchor) return 0;
+  return text_editor_position_reply(out,capacity,4);
+}
+
 bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
   if (!down) return true;
   if (edit.prompt) {
@@ -1043,6 +1148,8 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       }
       else if ((key == KEY_LEFTBRACE || key == KEY_RIGHTBRACE) && !find_field() && !desktop_commit_input())
         indent_lines(key == KEY_LEFTBRACE);
+      else if (key == KEY_J && !shift && !find_field() && !desktop_commit_input()) join_lines();
+      else if (key == KEY_K && shift && !find_field() && !desktop_commit_input()) delete_lines();
       else if (key == KEY_Z && !find_field() && !desktop_commit_input()) history_apply(shift);
       else if (key == KEY_CUT) text_editor_copy(true);
     }

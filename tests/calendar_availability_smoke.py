@@ -59,12 +59,19 @@ with tempfile.TemporaryDirectory() as root:
     usable=query(to="2028-03-01",minutes=90,point_minutes=60,ignore_all_day=True)
     assert [(s["time"],s["suggested_end"]) for s in usable["slots"]]==[
         ("12:30","14:00"),("15:00","16:30"),("09:00","10:30")]
+    buffered=query(buffer_minutes=10,align_minutes=30,minutes=45)
+    assert [(s["time"],s["end"],s["minutes"]) for s in buffered["slots"]]==[
+        ("13:00","13:50",50),("15:00","16:50",110)],buffered
+    assert query(buffer_minutes=10,align_minutes=30,minutes=51)["total"]==1
+    weekdays=query(to="2028-03-06",weekdays_only=True)
+    assert {s["date"] for s in weekdays["slots"]}=={day,"2028-03-02","2028-03-03","2028-03-06"}
     page=query(to="2028-03-30")
     assert page["next_offset"]==12 and page["total"]==32
     next_page=query(to="2028-03-30",offset=12,revision=page["revision"])
     assert next_page["slots"][0]["date"]=="2028-03-11",next_page
     for bad in [{"offset":1},{"from":"2027-02-29"},{"to":"2028-03-31"},{"to":"2028-02-28"},
-                {"start":"24:00"},{"minutes":0},{"point_minutes":0},{"minutes":541},{"category":1}]:
+                {"align_minutes":0},{"align_minutes":7},{"buffer_minutes":-1},{"buffer_minutes":1441},
+                {"weekdays_only":"true"},{"start":"24:00"},{"minutes":0},{"point_minutes":0},{"minutes":541},{"category":1}]:
         ui(op,False,**{"from":day,**bad})
     assert before==(path.read_bytes(),path.stat().st_mtime_ns)
     add("09:30","10:00")
@@ -73,4 +80,11 @@ with tempfile.TemporaryDirectory() as root:
     assert ui(op,**{"from":day,"to":"2028-03-30","offset":12,"revision":page["revision"]})["error"]=="calendar_changed"
     assert len(ui("list")["events"])==9
     assert op in str(run("--find-tools","app:office.calendar","--json"))
-    print("日曆空檔、重疊合併、全天與時間點、閏日、分頁、過期防寫與 MCP 通過")
+    add("23:50",date="2028-02-28")
+    add("00:05","00:30",date="2028-03-01")
+    assert query(start="00:00",end="01:00")["slots"][0]["time"]=="00:20"
+    early=query(start="00:00",end="01:00",buffer_minutes=10,align_minutes=15)
+    assert early["slots"]==[dict(date=day,time="00:30",end="01:00",minutes=30,suggested_end="01:00")]
+    late=query(start="22:00",end="23:59",buffer_minutes=15)
+    assert late["slots"][0]["end"]=="23:50",late
+    print("跨日、對齊、緩衝、工作日、日曆空檔、重疊合併、全天與時間點、閏日、分頁、過期防寫與 MCP 通過")

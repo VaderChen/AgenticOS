@@ -1,5 +1,5 @@
 //! 記錄最近完成的更名，復原時以原始檔名字元及核心回報的檔案身分再次核對。
-use super::{SELECTION_LIMIT, favorites, file_error, hex, validate_file_names};
+use super::{favorites, file_error, hex, validate_file_names, SELECTION_LIMIT};
 use rustix::{
     fd::AsFd,
     fs::{self, AtFlags, Mode, OFlags, RenameFlags, Stat},
@@ -176,9 +176,9 @@ fn load(path: &Path) -> io::Result<Database> {
                 || batch.entries.is_empty()
                 || batch.entries.len() > SELECTION_LIMIT
                 || batch.entries.iter().any(|entry| {
-                    !entry
-                        .names()
-                        .is_ok_and(|(before, after)| before_names.insert(before) && after_names.insert(after))
+                    !entry.names().is_ok_and(|(before, after)| {
+                        before_names.insert(before) && after_names.insert(after)
+                    })
                 })
         })
     {
@@ -232,10 +232,11 @@ pub(super) fn changed(
     })
 }
 
-pub(super) fn remember(directory: &Path, folder: &Stat, entries: Vec<Entry>) {
+pub(super) fn remember(directory: &Path, folder: &Stat, entries: Vec<Entry>) -> Option<String> {
     if entries.is_empty() {
-        return;
+        return None;
     }
+    let id = uuid::Uuid::new_v4().simple().to_string();
     let save = || -> io::Result<()> {
         if directory.as_os_str().len() >= favorites::PATH_LIMIT {
             return Err(ErrorKind::InvalidInput.into());
@@ -245,7 +246,7 @@ pub(super) fn remember(directory: &Path, folder: &Stat, entries: Vec<Entry>) {
             let directory = hex(directory.as_os_str());
             db.batches.retain(|batch| batch.directory != directory);
             db.batches.push(Batch {
-                id: uuid::Uuid::new_v4().simple().to_string(),
+                id: id.clone(),
                 directory,
                 folder: folder.into(),
                 entries,
@@ -258,7 +259,9 @@ pub(super) fn remember(directory: &Path, folder: &Stat, entries: Vec<Entry>) {
     };
     if let Err(error) = save() {
         eprintln!("無法記錄本次更名供日後復原：{error}");
+        return None;
     }
+    Some(id)
 }
 
 fn undo_error(kind: ErrorKind) -> io::Error {
@@ -292,10 +295,7 @@ fn inspect(fd: &impl AsFd, batch: &Batch) -> io::Result<UndoPlan> {
         .iter()
         .map(Entry::names)
         .collect::<io::Result<Vec<_>>>()?;
-    let originals: HashSet<_> = names
-        .iter()
-        .map(|(before, _)| before.as_os_str())
-        .collect();
+    let originals: HashSet<_> = names.iter().map(|(before, _)| before.as_os_str()).collect();
     let mut moves = Vec::new();
     let mut changed = 0;
     for (index, ((before, after), entry)) in names.iter().zip(&batch.entries).enumerate() {
@@ -375,7 +375,12 @@ pub(super) fn status(
     }
 }
 
-pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write) -> io::Result<()> {
+pub(super) fn undo(
+    directory: &Path,
+    id: &OsStr,
+    format: super::rename_batch::Output,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let id = id
         .to_str()
         .filter(|id| valid_id(id))
@@ -441,10 +446,7 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
             if remaining == 0 {
                 db.batches.remove(index);
             } else {
-                let pending: HashSet<_> = ready[restored..]
-                    .iter()
-                    .map(|step| step.index)
-                    .collect();
+                let pending: HashSet<_> = ready[restored..].iter().map(|step| step.index).collect();
                 let mut row = 0;
                 batch.entries.retain(|_| {
                     let keep = pending.contains(&row);
@@ -455,7 +457,12 @@ pub(super) fn undo(directory: &Path, id: &OsStr, ui: bool, out: &mut impl Write)
             store(path, &mut db)?;
             Ok((restored, remaining, failure))
         })?;
-    if ui {
+    if matches!(format, super::rename_batch::Output::Json) {
+        let result = serde_json::json!({
+            "restored": restored, "remaining": remaining, "error": failure.map(file_error),
+        });
+        writeln!(out, "{result}")
+    } else if matches!(format, super::rename_batch::Output::Ui) {
         writeln!(
             out,
             "U\t{restored}\t{remaining}\t{}",

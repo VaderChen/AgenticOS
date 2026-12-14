@@ -4,6 +4,20 @@
 
 時間戳轉換可輸入 Unix 秒、毫秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
 
+## 略過下一次鬧鐘
+
+在「時鐘」的鬧鐘清單，點選重複鬧鐘開關旁的向右箭頭，或用方向鍵選取後按 S。該列會顯示新的響鈴日期與時間。原訂時間前可點向左箭頭或按 Shift + S 復原。略過一次後，鬧鐘仍按原本的星期與時間提醒。編輯排程或停用鬧鐘會清除略過狀態。
+
+先用 `agenticos --alarm list --json` 取得編號，再用 `agenticos --alarm skip 5 --json` 略過編號 5 的下一次響鈴。復原用 `agenticos --alarm unskip 5 --json`。
+
+本機 MCP 可用 `desktop_alarms` 查詢，再呼叫 `desktop_control_alarm`。以下範例中的編號需換成實際的鬧鐘 ID。
+
+```json
+{"name":"desktop_control_alarm","arguments":{"action":"skip","id":"5"}}
+```
+
+略過期間，`skipped_unix_seconds` 表示原訂響鈴時間，`next_unix_seconds` 表示實際下次響鈴時間，兩者都是 Unix 秒。將 `action` 改為 `unskip` 可復原。一次性、停用、響鈴中及稍後提醒中的鬧鐘無法略過。已略過時再次要求略過會被拒絕。若操作結果不明，請先查詢排程。
+
 ## 文字統計與排行
 
 在「文字統計」貼上資料，從「摘要」切換到字元頻率、詞頻或整行頻率。長條以最常出現的項目為基準。複製會帶出目前模式、總數、相異項目數和排行。若要找出重複的清單項目，請選整行頻率，查看次數大於 1 的項目。
@@ -308,6 +322,62 @@ agenticos --local-tool json_compare_records '{"before":"[{\"id\":\"A\",\"qty\":2
 
 MCP 使用同名工具和相同參數。`pointer` 指向待比對的陣列，空字串代表整份文件。`key` 指向每筆資料的唯一字串或整數，數字 `1` 和字串 `"1"` 視為不同識別值。缺少識別欄位、值重複或型別不符時會拒絕比對。每頁最多四項差異，將 `next_offset` 轉成字串作為下一次的 `offset`，直到值為 `null`。若兩次結果已存在解鎖桌面的同一對話中，可改用 `desktop.compare_tool_records` 傳入兩筆參照和 `source`，免去重傳資料。
 
+## 文字編輯器的行操作
+
+- `Ctrl+J` 合併目前行與下一行。選取多行時，只合併選取範圍內的行。接縫的空格和定位字元會縮成一個空格，空白行不會增加分隔空格。
+- `Ctrl+Shift+K` 刪除游標所在行或選取的整行。若選取終點剛好落在下一行開頭，會保留下一行。游標盡量維持原來的字元欄位。
+- 兩項操作都保留剪貼簿。按 `Ctrl+Z` 一次復原整批，按 `Ctrl+Shift+Z` 重做。搜尋和取代輸入框有焦點時，不會變更文件。
+
+在「鍵盤」的快捷鍵設定搜尋「合併行」或「刪除整行」。桌面解鎖後，終端機與 Agent 也能查詢快捷鍵。
+
+```sh
+agenticos --shortcuts search document-join-lines --json
+agenticos --local-tool find_keyboard_shortcuts '{"query":"document-delete-lines"}'
+```
+
+MCP 的 `find_keyboard_shortcuts` 提供按鍵說明，`desktop_text_position` 可核對游標行列和選取範圍。兩者都不會編輯文件。
+
+### 由 Agent 操作前景草稿
+
+先呼叫 `desktop_text_position`，核對 `path`、`line`、`column`、`anchor_line` 與 `anchor_column`。未命名草稿的路徑為空值。編輯器必須在前景且可輸入，搜尋欄、輸入法組字、拖曳選取、檔案讀寫或確認對話框進行中時，無法取得可用的 `edit_token`。
+
+取得使用者授權後，將 `edit_token` 與 `action` 交給 `desktop_text_lines`。命令列使用相同的代碼。
+
+```sh
+agenticos --editor-position --json
+agenticos --editor-lines join "$edit_token"
+```
+
+| action | 草稿操作 |
+| --- | --- |
+| `join`、`delete` | 合併行、刪除整行 |
+| `move-up`、`move-down` | 向上、向下移動整行 |
+| `copy-up`、`copy-down` | 在上方、下方複製整行 |
+| `undo`、`redo` | 復原、重做最近一次編輯，包含使用者手動編輯 |
+
+成功時回傳新的位置、選取統計與編輯代碼，不會儲存檔案或回傳內文。文件、游標或選取範圍改變後，請重新核對位置。若回覆中斷，不要直接重送操作。舊版桌面仍可查詢位置，沒有編輯代碼時無法執行行操作。
+
+## 批次更名預覽
+
+在 Linux 上，Agent 可用 `host_rename_preview` 檢查同一資料夾的 1 至 64 個檔名。傳入絕對目錄 `path` 和 JSON 字串 `request`，內容與下列 CLI 的標準輸入相同，上限為 32 KiB。
+
+```sh
+echo '{"mode":"number","text":"旅行","start":"001","position":"after","names":["山.jpg","海.jpg"]}' | agenticos --files rename-preview-json "$HOME/Pictures"
+```
+
+範例依清單順序產生「旅行-001.jpg」和「旅行-002.jpg」。`before` 會把編號放在前面。其他模式包括 `prefix` 加前綴、`suffix` 加後綴和 `replace` 將 `text` 換成 `replacement`。檔案保留最後一段副檔名，資料夾使用完整名稱。
+
+`rows` 逐項列出 `old`、`new` 和 `state`。有名稱衝突、無效名稱、來源缺失或全部維持原名時，`token` 為空值。預覽不會寫入檔案。
+
+### 套用與復原
+
+1. 確認預覽後，將相同的 `path`、`request` 和預覽傳回的 `token` 交給 `host_rename_apply`。來源或目標狀態改變時，請重新預覽。套用不覆寫既有檔案。
+2. 檢查 `renamed`、`unchanged` 和 `failures`。每筆失敗的 `index` 從 0 開始，對應原始清單。若 `recorded` 少於 `renamed`，只有成功記錄的部分能透過工具復原。
+3. 取得復原授權後，將 `path` 和這次的 `undo_id` 傳給 `host_rename_undo`。每個資料夾只保留最近一批紀錄。若 `undo_id` 為空值，請勿套用其他批次的識別碼。
+4. 桌面與 Agent 共用紀錄。可用 `host_rename_undo_status` 查詢最近一批的 `id`、可復原數、原名占用數及變動數。復原前若有衝突，整批會停止。執行中發生錯誤時，檢查 `restored`、`remaining` 與 `error`，再查詢剩餘紀錄。
+
+在終端機可將相同的 JSON 送入 `agenticos --files rename-apply-json 目錄 預覽代碼`，復原時執行 `agenticos --files rename-undo-json 目錄 復原識別碼`。僅需預覽時，MCP 連線可用 `--allow host_rename_preview,host_rename_undo_status` 限定為兩個查詢工具。
+
 ## 接入 MCP
 
 在支援標準輸入輸出的 MCP 用戶端登錄下列伺服器。請使用一般桌面帳號，只連接受信任的用戶端。工具會以目前帳號的權限執行，可以變更檔案、應用程式和系統狀態，請在用戶端設定操作確認。
@@ -349,11 +419,16 @@ MCP 使用同名工具和相同參數。`pointer` 指向待比對的陣列，空
 | 讀取座標和尺寸 | `agenticos --windows geometry terminal --json` | `desktop_window_geometry` · `{"id":"terminal"}` |
 | 置中 | `agenticos --windows tile terminal center --json` | `desktop_place_window` · `{"id":"terminal","placement":"center"}` |
 | 左右並排 | `agenticos --windows pair columns terminal clock --json` | `desktop_pair_windows` · `{"axis":"columns","first":"terminal","second":"clock"}` |
+| 指定並排比例 | `agenticos --windows pair columns terminal clock 60 --json` | `desktop_pair_ratio` · `{"axis":"columns","first":"terminal","second":"clock","percent":"60"}` |
 | 左側占 55% | `agenticos --windows split columns 55 --json` | `desktop_split_windows` · `{"axis":"columns","percent":"55"}` |
 
 單窗排列的 `placement` 可用 `center`、`floating`、`maximized`、`left`、`right`、`top`、`bottom`、`top-left`、`top-right`、`bottom-left`、`bottom-right`。請選擇目前桌面可見且允許排列的視窗。
 
-並排時 `columns` 表示左右，`rows` 表示上下。第一個視窗位於左側或上方。`percent` 是 0 至 100 的整數字串，依各視窗最小尺寸調整。分隔線由目前桌面同方向的貼齊視窗共用，回傳的 `position` 是實際像素座標。若操作結果未確認，先以 `desktop_window_geometry` 讀回兩個視窗的位置。
+指定比例時，`columns` 由左往右分配，`rows` 由上往下分配。`percent` 為第一個視窗占工作區的百分比，接受 0 到 100 的整數字串。桌面會依貼齊視窗的最小尺寸調整分隔線，回傳的 `position` 為實際像素座標。省略 CLI 的百分比或使用 `desktop_pair_windows` 可沿用該桌面的比例。兩種方式均可直接配置背景桌面。
+
+要在背景並排，先用 `desktop_workspaces` 查詢兩個已開啟視窗的 ID。兩者必須位於同一桌面。執行 `desktop_pair_windows` 或 CLI 的 `pair` 會保留目前桌面與輸入焦點，不會建立桌面。快速搜尋中可依序用 F6 勾選同一背景桌面的兩個支援程式，再按 F7 左右並排、F8 上下並排，或點選底部對應圖示。桌面已達八個時仍能操作。
+
+並排時 `columns` 表示左右，`rows` 表示上下。第一個視窗位於左側或上方。`percent` 是 0 至 100 的整數字串，依各視窗最小尺寸調整。各桌面的分隔線獨立，同一桌面同方向的貼齊視窗共用分隔線。`pair` 回傳目標桌面的實際像素座標 `position`，`split` 只調整目前桌面。若操作結果未確認，先以 `desktop_window_geometry` 讀回兩個視窗的位置。
 
 ## 查詢 MCP 連線負載
 
@@ -387,6 +462,17 @@ agenticos --mcp --parallel-queries --defer-tools --allow document_create,text_st
 啟用後，每條連線保留一個主工作者，依排隊量和系統負載最多同時執行四筆。有多筆查詢待處理時才增設第三、第四個工作者。主工作者以外的名額只接收整行不超過 16 KiB 且不含按需轉換步驟的純計算，包括 `color_contrast`、`text_stats`、`text_frequency`、`timestamp_convert`、`uuid_inspect`、`data_checksums`、`data_codec`、`calculate`、`calculate_integer`、`json_pointer`、`json_keys`、`table_tools`、`table_query` 和 `table_join`。例如等待桌面確認時，可同時整理請求內附的 CSV、分組加總或跨表查找。桌面與檔案操作仍依序派送。若下一步依賴前一步的結果，請等收到回覆再送出。
 
 有候選查詢時，同一條連線共用一份系統調度預算，最多每 250 毫秒取樣一次。可用核心數、CPU 等待、記憶體和 I/O 壓力，以及 cgroup 配額都會影響並行量。`AGENTICOS_MAX_PARALLEL_SAMPLES` 可設為 1 至 4，限制包含主工作者的總名額。設為 1 時由主工作者依序處理。降載時讓已派送的計算完成，資源恢復後會自動繼續派送積壓的查詢。並行上限降低時，系統會回收超過配額的閒置查詢執行緒。查詢佇列清空且一秒內沒有新的查詢通知時，系統也會回收額外的閒置執行緒。執行中的查詢會繼續完成。回收後不再定期喚醒，下一批查詢可在同一條連線重新擴充。
+
+Linux 上的常駐服務也會比較目前 cgroup v2 的 [記憶體事件計數](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)。只讀取本層的 `memory.events.local`。首次讀取或間隔超過 10 秒時重新建立基準，避免把歷史事件當成新壓力。缺少這個檔案時，仍依可用記憶體、配額與等待率調度。
+
+使用同一條 MCP 連線呼叫 `system_pressure`，可從 `agent_dispatch.load.cgroup_memory_event` 查看近期事件。單次啟動的 CLI 不會繼承其他程序的取樣紀錄。沒有近期事件時，回覆會省略該欄位。
+
+| 近期事件 | 調度方式 |
+| --- | --- |
+| `reclaim` | 偵測到 `high` 或 `max` 增加，接下來 2 秒最多使用一半的可用名額，奇數向上取整。 |
+| `oom` | 偵測到 `oom` 或 `oom_kill` 增加，接下來 5 秒只保留主工作名額。 |
+
+每次偵測到新事件會延長對應的降載時間，兩者重疊時優先採用 `oom`。期間推論前綴快取建議值為 128 MiB，不會強制重啟已載入的模型。降載時間結束後，下一次取樣會依當時的其他資源限制重新決定名額。
 
 等待工具回覆時，仍可傳送 `ping` 檢查連線，或依 [MCP 取消規格](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation) 傳送取消通知。用戶端需按 JSON-RPC 的 `id` 配對回覆，因為 `ping` 的回覆可能先抵達。
 

@@ -1607,13 +1607,24 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             batch_files(Path::new(dir), names, op, out)
         }
         [cmd, dir, rules @ ..] if cmd == "rename-preview" || cmd == "rename-apply" => {
-            rename_batch::run(Path::new(dir), rules, cmd == "rename-apply", out, ui)
+            let format = if ui { rename_batch::Output::Ui } else { rename_batch::Output::Text };
+            rename_batch::run(Path::new(dir), rules, cmd == "rename-apply", out, format)
+        }
+        [cmd, dir] if !ui && cmd == "rename-preview-json" => {
+            rename_batch::run_json(Path::new(dir), None, out)
+        }
+        [cmd, dir, token] if !ui && cmd == "rename-apply-json" => {
+            rename_batch::run_json(Path::new(dir), Some(token), out)
         }
         [cmd, dir] if cmd == "rename-undo-status" => rename_undo::status(Path::new(dir), ui, false, out),
         [cmd, dir, flag] if !ui && cmd == "rename-undo-status" && flag == "--json" => {
             rename_undo::status(Path::new(dir), false, true, out)
         }
-        [cmd, dir, id] if cmd == "rename-undo" => rename_undo::undo(Path::new(dir), id, ui, out),
+        [cmd, dir, id] if cmd == "rename-undo" || (!ui && cmd == "rename-undo-json") => {
+            use rename_batch::Output;
+            let format = if ui { Output::Ui } else if cmd == "rename-undo-json" { Output::Json } else { Output::Text };
+            rename_undo::undo(Path::new(dir), id, format, out)
+        }
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {
             favorites::run(Some(favorites::Change::Add(Path::new(path))), out, ui)
@@ -2006,7 +2017,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         }
         [cmd, path, name] if cmd == "rename" => {
             if let Some((directory, folder, entry)) = rename(Path::new(path), name)? {
-                rename_undo::remember(&directory, &folder, vec![entry]);
+                let _ = rename_undo::remember(&directory, &folder, vec![entry]);
             }
             if ui {
                 writeln!(out, "D")?;
@@ -2268,6 +2279,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 檔案移動與同名項目\n  agenticos --files move 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄\n  agenticos --files copy --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 選取摘要\n  agenticos --files selection-info [--] 路徑…\n  agenticos --files selection-info-json [--] 路徑…\n  列出項目類型，以及所選檔案的大小與配置空間。")?;
+        writeln!(out, "\nAgenticOS 批次更名預覽\n  agenticos --files rename-preview-json 目錄\n  agenticos --files rename-apply-json 目錄 預覽代碼\n  agenticos --files rename-undo-json 目錄 復原識別碼\n  預覽和套用從標準輸入讀取 JSON，指定 mode、text、names，最多 64 項。")?;
         writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  依參數順序編號。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
         writeln!(out, "  套用時會先移開同批會讓出名稱的項目。外部占用、重複目標及循環換名會在預覽中顯示衝突。")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;

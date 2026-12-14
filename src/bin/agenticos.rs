@@ -404,6 +404,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--file-transfers" => return open::file_transfers(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--editor-lines" => return open::editor_lines(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--editor-position" => return open::editor_position(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--display-info" => {
@@ -460,6 +462,8 @@ fn launch() -> Result<()> {
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
             "--global-memory" => return agenticos::store::global_memory_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
+            #[cfg(target_os = "linux")]
+            "--conversation-edit" => return open::conversation_edit(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--conversation-archive" => return open::conversation_archive(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -686,6 +690,8 @@ fn launch() -> Result<()> {
                 println!("  --conversation-search --help    搜尋一般、待接續或已封存的對話");
                 println!("  --conversation-history --help   分頁查閱已儲存的對話訊息");
                 #[cfg(target_os = "linux")]
+                println!("  --conversation-edit --help   重新命名或刪除指定對話");
+                #[cfg(target_os = "linux")]
                 println!("  --conversation-archive --help   封存或還原指定對話");
                 println!("  --conversation-read-state --help   查詢或更新對話的已讀狀態");
                 #[cfg(target_os = "linux")]
@@ -702,7 +708,7 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --reply-steer 執行識別碼 --stdin [--json]  為指定回覆補充指示");
                 #[cfg(target_os = "linux")]
-                println!("  --reply-send 對話識別碼|--new --stdin [--wait 秒] [--json]  在既有或新對話送出提問");
+                println!("  --reply-send 對話識別碼|--new --stdin [--effort none|low|medium|high] [--wait 秒] [--json]  在既有或新對話送出提問");
                 println!("  --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]  修改歷史提問並在分支送出");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-followup --help  排入、查看或移除下一則提問");

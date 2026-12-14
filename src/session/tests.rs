@@ -5561,11 +5561,42 @@ fn session_image_roundtrip() -> Result<()> {
     assert!(!paths.contains(&edited) && edited != source);
     assert!(fs::read(&source)? == original && fs::read(&paths[0])? == original);
     assert!(image::open(&edited)?.to_rgb8() != image::open(&source)?.to_rgb8());
+    // 重開後再跨過兩次改圖，從第一張圖和它的種子分支。
+    reopened.query("/edit-image @3 --seed @3 a purple ceramic teapot, watercolor")?;
+    let messages = &reopened.store.desktop.active()?.messages;
+    assert_eq!(messages.len(), 8);
+    let reply = &messages[7].content;
+    assert!(reply.lines().next().unwrap().ends_with(" · --seed 12345"), "{reply}");
+    let branch = PathBuf::from(reply.lines().last().unwrap().trim_matches('`'));
+    assert!(!paths.contains(&branch) && branch != edited && branch.is_file());
+    assert!(fs::read(&paths[0])? == original);
     drop(reopened);
     let frames = receiver.join().unwrap();
     assert!(
         frames.starts_with(&paths)
-            && frames.ends_with(&[paths[0].clone(), paths[1].clone(), edited])
+            && frames.ends_with(&[paths[0].clone(), paths[1].clone(), edited, branch])
     );
+    Ok(())
+}
+
+#[test]
+fn web_conversation_edit_persists_and_selects_remaining_thread() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let first = store.desktop.current.clone();
+    store.update(|d| { d.new_thread(); Ok(()) })?;
+    let id = store.desktop.current.clone();
+    let (host, _peer) = UnixStream::pair()?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    let deadline = retention_clock().as_millis() + 2400;
+    session.desktop_control(&format!("1\t{deadline}\trename-thread\t{id}\t新名稱"))?;
+    assert_eq!(session.store.desktop.active()?.title, "新名稱");
+    session.desktop_control(&format!("2\t{deadline}\trename-thread\t{id}\t錯誤\n名稱"))?;
+    assert_eq!(session.store.desktop.active()?.title, "新名稱");
+    session.desktop_control(&format!("3\t{deadline}\tdelete-thread\t{id}"))?;
+    assert_eq!(session.store.desktop.current, first);
+    drop(session);
+    let saved = Store::open(dir.path())?;
+    assert!(saved.desktop.threads.iter().all(|t| t.id != id));
     Ok(())
 }

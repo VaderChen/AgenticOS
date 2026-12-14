@@ -414,6 +414,7 @@ static int network_focus = -1;
 static bool refresh_network(bool details) {
   struct NetworkStatus sample;
   if (!network_sample(&sample, details) || !memcmp(&network, &sample, sizeof sample)) return false;
+  if (strcmp(network.wifi.name,sample.wifi.name)) { wifi_diagnostic_refresh(); wifi_nearby_reset(); }
   network = sample;
   return true;
 }
@@ -1875,7 +1876,7 @@ static bool wifi_focus_enabled(enum WifiControl item) {
 static void wifi_setting_action(enum WifiControl item) {
   switch (item) {
   case WIFI_MODE: case WIFI_CANCEL: wifi_setup_page(false); break;
-  case WIFI_REFRESH: wifi_query_rescan(); break;
+  case WIFI_REFRESH: wifi_diagnostic_refresh(); wifi_query_rescan(); break;
   case WIFI_AUTO: wifi_automatic=!wifi_automatic; break;
   case WIFI_REVEAL: wifi_reveal=!wifi_reveal; break;
   case WIFI_TEST: network_lookup_gateway(network.wifi.gateway4); break;
@@ -1994,15 +1995,25 @@ static void draw_network_overview(int w,int h) {
   network_header(w,tr(T_net_connections),false);
   network_summary(&network.cable,false,w);
   network_summary(&network.wifi,true,w);
-  row_label(18,192,w-36,30,tr(T_nearby),INK,1,false);
+  unsigned diagnosis=wifi_diagnostic_status();
+  bool show_hardware=diagnosis && (!*network.wifi.name || !wifi_nearby_has_entries());
+  row_label(18,192,w-36,30,tr(show_hardware ? T_net_wifi_hardware : T_nearby),INK,1,false);
   int rows=overview_rows(h);
   for (int i=0;i<rows;++i) {
     struct ControlRect r=nearby_preview(w,i);
     const struct WifiNearby *ap=*network.wifi.name ? wifi_nearby_at(i) : NULL;
     if (!ap) {
       if (!i) {
-        control_card(r.x,r.y,r.w,r.h);
-        row_label(r.x+12,r.y,r.w-24,r.h,tr(*network.wifi.name ? T_net_nearby_empty : T_net_no_adapter),DIM,1,false);
+        const char *device=wifi_diagnostic_device();
+        bool detail=show_hardware && *device && rows>=2;
+        control_card(r.x,r.y,r.w,r.h+(detail ? 34 : 0));
+        row_label(r.x+12,r.y,r.w-24,r.h,tr(show_hardware ? diagnosis :
+                  *network.wifi.name ? T_net_nearby_empty : T_net_no_adapter),DIM,1,false);
+        if (detail) {
+          char info[160];
+          snprintf(info,sizeof info,"%s  %s",tr(T_net_wifi_candidate),device);
+          row_label(r.x+12,r.y+34,r.w-24,r.h,info,INK,1,false);
+        }
       }
       break;
     }
@@ -2056,12 +2067,21 @@ static void draw_wifi_settings(int w,int h) {
   rect(0,44,split,h-44,NAV);
   rect(split,44,1,h-44,LINE);
   network_header(w,tr(T_net_wifi_setup),true);
-  row_label(16,48,split-72,35,tr(T_nearby),INK,1,false);
+  unsigned diagnosis=wifi_diagnostic_status();
+  bool show_hardware=diagnosis && (!*network.wifi.name || !wifi_nearby_has_entries());
+  row_label(16,48,split-72,35,tr(show_hardware ? T_net_wifi_hardware : T_nearby),INK,1,false);
   struct ControlRect refresh=wifi_form_box(WIFI_REFRESH,w);
   linux_icon(IC_TOOL_RELOAD,refresh.x+6,refresh.y+7,19,ACCENT,0);
   control_hint(refresh,T_hardware_refresh);
-  wifi_nearby_draw(w,keyboard_content_height(WIN_WIFI,h),focused && wifi_focus==WIFI_NEARBY,ssid);
-  if (!wifi_nearby_has_entries()) {
+  if (show_hardware) {
+    row_label(18,93,split-36,34,tr(diagnosis),INK,1,false);
+    if (*wifi_diagnostic_device()) {
+      row_label(18,134,split-36,26,tr(T_net_wifi_candidate),DIM,1,false);
+      row_label(18,161,split-36,30,wifi_diagnostic_device(),INK,1,false);
+    }
+  } else if (*network.wifi.name && wifi_nearby_has_entries()) {
+    wifi_nearby_draw(w,keyboard_content_height(WIN_WIFI,h),focused && wifi_focus==WIFI_NEARBY,ssid);
+  } else {
     bool scanning=wifi_query_scanning || wifi_service_scanning;
     row_label(18,93,split-36,34,tr(scanning ? T_wifi_scanning :
               *network.wifi.name ? T_net_nearby_empty : T_net_no_adapter),DIM,1,false);
@@ -5642,7 +5662,9 @@ void linux_status_poll(void) {
   network_lookup_poll(panel->open && (wifi_setup || net_page == NET_LOOKUP) && !screen_guard_active(),t);
   wifi_saved_poll(visible && (wifi_setup || net_page == NET_SAVED) && !screen_guard_active(),t);
   firewall_view_poll(visible && net_page == NET_FIREWALL && !screen_guard_active(),t);
-  bool scan = visible && (wifi_setup || (net_page==NET_OVERVIEW && *network.wifi.name));
+  bool wifi_page=visible && (wifi_setup || net_page==NET_OVERVIEW);
+  wifi_diagnostic_poll(wifi_page && !network.wifi.carrier,t);
+  bool scan = wifi_page && *network.wifi.name;
   bool wifi_live = wifi_query_poll(scan,t,wifi_event);
   if (scan) wifi_nearby_tick(t);
   if(volume_feedback_until && t>=volume_feedback_until){

@@ -11,6 +11,8 @@ pub struct AlarmReading {
     pub weekdays: Vec<String>,
     pub enabled: bool,
     pub next_unix_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_unix_seconds: Option<u64>,
     pub snoozed_until_unix_seconds: Option<u64>,
     pub ringing: bool,
     pub title: String,
@@ -55,7 +57,7 @@ pub fn alarm_schedule(time: &str, repeat: &str) -> anyhow::Result<(u16, u8)> {
     Ok((minute, weekdays))
 }
 
-pub const ACTIONS: [&str; 5] = ["enable", "disable", "remove", "snooze", "dismiss"];
+pub const ACTIONS: [&str; 7] = ["skip", "unskip", "enable", "disable", "remove", "snooze", "dismiss"];
 
 pub(crate) struct Request<'a> {
     pub action: &'a str,
@@ -113,6 +115,8 @@ impl Request<'_> {
                     && valid_title(&r.title)
                     && r.enabled == r.next_unix_seconds.is_some()
                     && r.next_unix_seconds != Some(0)
+                    && r.skipped_unix_seconds.is_none_or(|at| at > 0 && Some(at) < r.next_unix_seconds
+                        && !r.weekdays.is_empty() && !r.ringing && r.snoozed_until_unix_seconds.is_none())
                     && r.snoozed_until_unix_seconds != Some(0)
                     && !(r.ringing && r.snoozed_until_unix_seconds.is_some());
                 prev = r.id;
@@ -152,6 +156,8 @@ impl Request<'_> {
                     && alarm.title == self.title
                     && expected.eq(alarm.weekdays.iter().map(String::as_str))
             }
+            "skip" => alarm.skipped_unix_seconds.is_some(),
+            "unskip" => alarm.enabled && !alarm.weekdays.is_empty() && alarm.skipped_unix_seconds.is_none(),
             "enable" => alarm.enabled,
             "disable" => !alarm.enabled,
             "dismiss" | "snooze" => true,

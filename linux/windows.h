@@ -76,6 +76,7 @@ enum WinId windows_minimized_at(int x,int y,struct ControlRect *target);
 size_t windows_request(const char *request,char *reply,size_t capacity);
 bool window_can_place(enum WinId id,enum WindowPlacement placement);
 bool window_place(enum WinId id,enum WindowPlacement placement);
+bool windows_background_pair(enum WinId first,enum WinId second,bool vertical,bool commit);
 bool windows_pair_available(enum WinId first,bool vertical);
 bool windows_pair_pick(enum WinId first,bool vertical);
 size_t windows_above(enum WinId id,const struct Window **front);

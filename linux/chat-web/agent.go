@@ -1,0 +1,247 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+const base = "/opt/agenticos/chat-web"
+const desktopHome = "/var/lib/agenticos-dev/users/agenticos"
+const pictures = desktopHome + "/Pictures/AgenticOS/"
+const storeHome = "/var/lib/agenticos-dev/home"
+const limit = 8 << 20
+
+var id = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,22}$")
+var pngName = regexp.MustCompile("^agenticos-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.png$")
+
+type request struct {
+	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort string
+	Confirm, Remember, Secure                                       bool
+	Before, Cursor                                                  int
+	Data                                                            []byte
+}
+type response struct {
+	Status int
+	Body   []byte
+	Token  string
+}
+
+func fail(code int, msg string) response {
+	b, _ := json.Marshal(map[string]string{"error": msg})
+	return response{Status: code, Body: b}
+}
+func ok() response  { return response{Status: 200, Body: []byte("{}")} }
+func nonce() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func validLogin(q request) bool {
+	if len(q.User) < 1 || len(q.User) > 100 || len(q.Password) < 1 || len(q.Password) > 1024 || strings.ContainsAny(q.User+q.Password, "\r\n\x00") {
+		return false
+	}
+	c := exec.Command(base + "/verify")
+	c.Env = []string{"PATH=/bin:/usr/bin"}
+	c.Stdin = strings.NewReader(q.User + "\n" + q.Password + "\n")
+	return c.Run() == nil
+}
+func asDesktop(c *exec.Cmd) {
+	c.Env = []string{"HOME=" + desktopHome, "PATH=/opt/agenticos:/usr/local/bin:/usr/bin:/bin"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
+}
+func cli(desktop bool, input string, args ...string) response {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/opt/agenticos/agenticos", append(args, "--json")...)
+	c.Env = []string{"HOME=" + storeHome, "PATH=/opt/agenticos:/usr/bin:/bin"}
+	if desktop {
+		asDesktop(c)
+	}
+	c.Stdin = strings.NewReader(input)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	b, err := c.Output()
+	if err != nil || !json.Valid(b) {
+		if strings.Contains(stderr.String(), "找不到對話") {
+			return fail(404, "找不到對話，請重新整理。")
+		}
+		if strings.Contains(stderr.String(), "其他工作") {
+			return fail(409, "桌面正在處理其他工作，請稍後再試。")
+		}
+		return fail(503, "無法取得桌面回應。請確認已解鎖並設定 AI 供應商，再查閱對話紀錄。")
+	}
+	return response{Status: 200, Body: b}
+}
+
+// 圖片讀寫均在桌面帳號下進行，外部無法提供本機路徑。
+func imageIO(name string) error {
+	if os.Getuid() != 1000 {
+		return errors.New("uid")
+	}
+	if name == "upload" {
+		b, e := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+		if e != nil || len(b) > limit {
+			return errors.New("size")
+		}
+		ext := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}[http.DetectContentType(b)]
+		if ext == "" {
+			return errors.New("format")
+		}
+		if e = os.MkdirAll(pictures, 0700); e != nil {
+			return e
+		}
+		path := pictures + "web-" + nonce() + ext
+		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return e
+		}
+		_, e = f.Write(b)
+		closeErr := f.Close()
+		if e != nil || closeErr != nil {
+			os.Remove(path)
+			return errors.New("write")
+		}
+		_, e = os.Stdout.WriteString(path)
+		return e
+	}
+	name, small := strings.CutPrefix(name, "thumb:")
+	if !pngName.MatchString(name) {
+		return errors.New("name")
+	}
+	f, e := os.OpenFile(pictures+name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() > 32<<20 {
+		return errors.New("size")
+	}
+	if small {
+		return thumbnail(f, os.Stdout)
+	}
+	_, e = io.Copy(os.Stdout, io.LimitReader(f, 32<<20))
+	return e
+}
+func runImage(name string, data []byte) ([]byte, error) {
+	c := exec.Command(base+"/server", "image", name)
+	asDesktop(c)
+	c.Stdin = bytes.NewReader(data)
+	return c.Output()
+}
+func agent(q request) response {
+	if _, e := os.Stat("/etc/agenticos/screen-locked"); !os.IsNotExist(e) {
+		return fail(423, "請先在設備上解鎖桌面。")
+	}
+	invalid := fail(400, "請檢查輸入內容。")
+	switch q.Op {
+	case "rename", "delete":
+		if !id.MatchString(q.Thread) {
+			return invalid
+		}
+		if q.Op == "delete" {
+			if !q.Confirm {
+				return invalid
+			}
+			return cli(true, "", "--conversation-edit", "delete", q.Thread, "--confirm")
+		}
+		title := strings.TrimSpace(q.Text)
+		if title == "" || len(title) > 128 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
+			return fail(400, "名稱不得空白、換行或超過 128 位元組。")
+		}
+		return cli(true, title, "--conversation-edit", "rename", q.Thread, "--stdin")
+	case "list":
+		args := []string{"--conversation-search", ""}
+		if q.Cursor > 0 {
+			args = append(args, "--cursor", strconv.Itoa(q.Cursor))
+		}
+		return cli(false, "", args...)
+	case "live":
+		return cli(true, "", "--reply-live")
+	case "history":
+		if !id.MatchString(q.Thread) {
+			return invalid
+		}
+		args := []string{"--conversation-history", q.Thread}
+		if q.Before > 0 {
+			args = append(args, "--before", strconv.Itoa(q.Before))
+		}
+		return cli(false, "", args...)
+	case "image", "thumbnail":
+		if !pngName.MatchString(q.File) {
+			return invalid
+		}
+		if q.Op == "thumbnail" {
+			q.File = "thumb:" + q.File
+		}
+		b, e := runImage(q.File, nil)
+		if e != nil || http.DetectContentType(b) != "image/png" {
+			return fail(404, "圖片不存在")
+		}
+		return response{Status: 200, Body: b}
+	case "send":
+		dest := q.Thread
+		if dest == "" {
+			dest = "--new"
+		} else if !id.MatchString(dest) {
+			return invalid
+		}
+		text := strings.TrimSpace(q.Text)
+		if text == "" || strings.ContainsRune(text, 0) {
+			return invalid
+		}
+		if len(text) > 2048 {
+			return fail(400, "訊息超過 2048 位元組。")
+		}
+		args := []string{"--reply-send", dest, "--stdin"}
+		if q.Effort != "" && q.Effort != "auto" {
+			if q.Mode != "chat" {
+				return invalid
+			}
+			switch q.Effort {
+			case "none", "low", "medium", "high":
+				args = append(args, "--effort", q.Effort)
+			default:
+				return invalid
+			}
+		}
+		switch q.Mode {
+		case "chat":
+		case "generate":
+			text = "/image " + text
+		case "edit":
+			if len(q.Data) > 0 {
+				if len(text) > 1800 || len(q.Data) > limit {
+					return invalid
+				}
+				path, e := runImage("upload", q.Data)
+				if e != nil {
+					return fail(400, "請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。")
+				}
+				text = "/edit-image \"" + string(path) + "\" " + text
+			} else {
+				if dest == "--new" {
+					return fail(400, "請選擇原圖，或先在這個對話生圖。")
+				}
+				text = "/edit-image @1 " + text
+			}
+		default:
+			return invalid
+		}
+		if len(text) > 2048 {
+			return fail(400, "含指令的訊息超過 2048 位元組。")
+		}
+		return cli(true, text, args...)
+	}
+	return invalid
+}

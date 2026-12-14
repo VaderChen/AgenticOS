@@ -502,6 +502,8 @@ alarm_once	Once	單次	一度のみ	한 번
 alarm_weekly	Weekly	每週	毎週	매주
 alarm_ringing	Alarm ringing	鬧鐘響鈴	アラーム鳴動中	알람 울림
 alarm_snoozed	Snoozed	稍後提醒	スヌーズ中	다시 알림 대기
+alarm_skip	Skip next alarm (S)	略過下次鬧鐘 (S)	次のアラームをスキップ (S)	다음 알람 건너뛰기 (S)
+alarm_unskip	Restore next alarm (Shift+S)	復原下次鬧鐘 (Shift+S)	次のアラームを元に戻す (Shift+S)	다음 알람 복원 (Shift+S)
 alarm_snooze	Snooze for 9 minutes	9 分鐘後再次提醒	9分後に再通知	9분 후 다시 알림
 alarm_dismiss	Dismiss alarm	停止鬧鐘提醒	アラームを止める	알람 끄기
 alarm_invalid	Check the alarm time or name.	請確認時間及名稱長度。	時刻と名前の長さを確認してください。	시간과 이름 길이를 확인하세요.
@@ -2939,6 +2941,8 @@ shortcuts_paste_values	Paste values	只貼上值	値のみ貼り付け	값만 �
 shortcuts_add_sheet	Add worksheet	新增工作表	ワークシートを追加	워크시트 추가
 shortcuts_rename_sheet	Rename focused sheet tab	重新命名焦點所在的工作表分頁	フォーカス中のシートタブの名前を変更	포커스된 시트 탭 이름 바꾸기
 shortcuts_new_slide	Add slide at end of presentation	在簡報末端新增投影片	プレゼンテーションの末尾にスライドを追加	프레젠테이션 끝에 슬라이드 추가
+shortcuts_join_lines	Join lines	合併行	行を連結	줄 합치기
+shortcuts_delete_lines	Delete lines	刪除整行	行を削除	줄 삭제
 shortcuts_redo	Redo last edit	重做上次編輯	前の編集をやり直す	마지막 편집 다시 실행
 recent_search	Search recently opened files	搜尋最近開啟的檔案	最近開いたファイルを検索	최근에 연 파일 검색
 tool_log_export	Save full tool result	儲存完整工具結果	ツール結果全体を保存	전체 도구 결과 저장
@@ -3341,3 +3345,14 @@ quick_launch_group_moving	Move	移動	移動	이동
 quick_launch_group_opening	Open	開啟	開く	열기
 quick_launch_group_mixed	Select only open or only closed apps	請分開選取已開啟和未開啟的程式	起動中と未起動のアプリは別々に選択してください	실행 중인 앱과 닫힌 앱은 따로 선택하세요
 quick_launch_group_changed	Window state changed. Select again.	視窗狀態已變更，請重新勾選	ウィンドウの状態が変わりました。選び直してください	창 상태가 변경되었습니다. 다시 선택하세요
+net_wifi_hardware	Wi-Fi hardware	Wi-Fi 硬體	Wi-Fi ハードウェア	Wi-Fi 하드웨어
+net_wifi_unbound	Driver not bound	驅動未綁定	ドライバー未接続	드라이버 연결 안 됨
+net_wifi_no_interface	Driver bound, no interface	驅動已綁定，無介面	接続済み・インターフェイスなし	드라이버 연결됨, 인터페이스 없음
+net_wifi_candidate	PCI candidate	PCI 候選裝置	PCI 候補	PCI 후보
+net_wifi_hard_block	Hardware switch off	硬體開關已關閉	ハードウェアスイッチがオフ	하드웨어 스위치 꺼짐
+net_wifi_soft_block	Radio disabled	無線功能已停用	無線機能が無効	무선 기능 사용 안 함
+local_api_sample	At refresh	查詢時	更新時	조회 시점
+local_api_busy	Busy	忙碌	処理中	처리 중
+local_api_rejected	Busy rejects	忙碌拒絕	混雑で拒否	사용 중 거절
+local_api_last	Last	上次	前回	직전
+local_api_cancelled	Cancelled	取消	取消	취소

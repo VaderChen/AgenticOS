@@ -1,5 +1,6 @@
 //! 在本機驗證 JSON。排版僅替換字串外空白，避免數值轉型、重排或合併欄位。
 mod apply;
+mod jsonc;
 mod reports;
 mod profile;
 pub(crate) use apply::{apply, merge};
@@ -11,7 +12,7 @@ use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 15] = [
+pub(crate) const MODES: [&str; 18] = [
     "validate",
     "pretty",
     "sort",
@@ -27,6 +28,9 @@ pub(crate) const MODES: [&str; 15] = [
     "flatten-jsonl",
     "profile",
     "profile-jsonl",
+    "from-jsonc",
+    "unique",
+    "unique-jsonl",
 ];
 
 pub(crate) fn validation(mode: &str) -> bool {
@@ -35,13 +39,15 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|pretty|compact|sort|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|unique|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|unique-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
 agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
 agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
 agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
+unique 對陣列去重，unique-jsonl 對逐行資料去重。忽略物件鍵序與字串外空白，保留首筆及數字、字串的原始寫法。
+from-jsonc 移除行註解、區塊註解與尾端逗號，再驗證及縮排。
 profile 分析物件陣列，profile-jsonl 分析逐行物件。按首見順序統計第一層欄位的缺漏、null 和各型別筆數。最多 4096 欄，同筆不接受重複欄名。
 summary 統計各型別數量、鍵數及最大容器深度，根純量深度為 0。
 flatten 依來源順序列出每個值與空容器的 JSON 指標及原值，保留重複路徑。
@@ -54,7 +60,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":15,"id":ID,"category":"development",
+            "format":1,"revision":17,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -64,10 +70,53 @@ pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     )
 }
 
+// 比對用排序副本，輸出保留第一次出現的鍵序與字面值。
+fn unique(text: &str, lines: bool) -> Result<String> {
+    let mut records = String::new();
+    let input = if lines {
+        text
+    } else {
+        append_document(text, "to-jsonl", &mut records, 0)?;
+        &records
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut output = String::with_capacity(text.len());
+    let mut compact = String::new();
+    if !lines {
+        output.push('[');
+    }
+    for (index, line) in input.lines().enumerate() {
+        let record = if lines {
+            if line.trim_matches([' ', '\t', '\r']).is_empty() {
+                continue;
+            }
+            compact.clear();
+            append_document(line, "compact", &mut compact, 0)
+                .map_err(|e| anyhow::anyhow!("JSONL 第 {} 行，{e}", index + 1))?;
+            compact.as_str()
+        } else {
+            line
+        };
+        if seen.insert(sort::sorted(record, false)?) {
+            if seen.len() > 1 {
+                output.push(if lines { '\n' } else { ',' });
+            }
+            output.push_str(record);
+        }
+    }
+    if !lines {
+        output.push(']');
+    }
+    Ok(output)
+}
+
 pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "unique" | "unique-jsonl") {
+        return unique(text, mode == "unique-jsonl");
+    }
     if matches!(mode, "profile" | "profile-jsonl") {
         return profile::run(text, mode == "profile-jsonl");
     }
@@ -77,7 +126,9 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
         reports::append(text, mode == "flatten", None, &mut out)?;
         return Ok(reports::finish(out));
     }
-    if mode == "sort" {
+    if mode == "from-jsonc" {
+        append_document(&jsonc::strip(text)?, "pretty", &mut out, 0)?;
+    } else if mode == "sort" {
         let mut compact = String::with_capacity(text.len());
         append_document(text, "compact", &mut compact, 0)?;
         append_document(&sort::sorted(&compact, false)?, "pretty", &mut out, 0)?;
@@ -359,7 +410,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         Some(path) => select(&text, path)?,
         None => transform(&text, mode)?,
     };
-    if mode != "to-jsonl" || !output.is_empty() {
+    if !matches!(mode.as_str(), "to-jsonl" | "unique-jsonl") || !output.is_empty() {
         writeln!(
             std::io::stdout().lock(),
             "{}",

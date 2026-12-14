@@ -58,7 +58,7 @@ struct AppleDisplayTools {
             }
             return item
         }
-        var catalog = [tool(read, "查詢 Apple App 桌面更新率偏好、像素縮放和目前電源與溫度政策上限。上限並非實測 FPS。", [:])]
+        var catalog = [tool(read, "查詢 Apple App 桌面更新率偏好、像素縮放和目前電源與溫度政策上限。上限並非實測 FPS。執行中的桌面對話另提供 framebuffer，published_1s、presented_1s 分別是近一秒發布、呈現的畫格數。", [:])]
         if writable {
             catalog.append(tool(write, "依使用者要求調整 Apple App 桌面顯示偏好。refresh 可自動、跟隨螢幕或限制 60、30 FPS。scaling 可選平滑、像素或縮小抗鋸齒。未指定的項目填 keep。", [
                 "refresh": options, "scaling": ["keep"] + DesktopScaling.allCases.map(\.rawValue)

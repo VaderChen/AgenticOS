@@ -2,6 +2,7 @@
 const createElement = tag => document.createElement(tag);
 const $ = id => document.getElementById(id);
 const aria = (element,name,value) => element.setAttribute("aria-"+name,value);
+const dialogOpen = () => document.querySelector("dialog[open]");
 const locale = navigator.language.split("-")[0];
 installPdf();
 const translations = JSON.parse($("office-translations").content.textContent);
@@ -32,13 +33,14 @@ const fillLabels = ({
 })[locale] || ["Fill down","Fill right","Fill up","Fill left","Cannot fill. Check the source and range."];
 const fillMode = createElement("select");
 const modes = ({
-  zh:["一般填滿","等差數列","只填空白"],
-  ja:["通常のコピー","等差数列","空白のみ"],
-  ko:["일반 채우기","등차수열","빈 셀만"]
-})[locale] || ["Normal fill","Linear series","Fill blanks only"];
+  zh:["一般填滿","等差數列","只填空白","循環長度"],
+  ja:["通常のコピー","等差数列","空白のみ","周期"],
+  ko:["일반 채우기","등차수열","빈 셀만","반복 주기"]
+})[locale] || ["Normal fill","Linear series","Fill blanks only","Cycle length"];
 fillMode.id = "fill-mode";
 aria(fillMode,"label",modes.join(" / "));
-for (const label of modes) fillMode.add(new Option(label));
+// 前三項沿用既有模式，其後依序列出 2 至 31 格的循環長度。
+for (let i=0;i<33;i++) fillMode.add(new Option(i<3 ? modes[i] : modes[3]+" "+(i-1)));
 $("sheet-rename").before(fillMode);
 const fillIds = ["fill-down","fill-right","fill-up","fill-left"];
 for (const [i,id] of fillIds.entries()) {
@@ -178,7 +180,7 @@ function updateSummary(){
   if (!area || !host) return;
   const current=()=>selection===area;
   summaryTimer=setTimeout(async()=>{
-    if (!current() || busy || needsRecalc || document.querySelector("dialog[open]")) return;
+    if (!current() || busy || needsRecalc || dialogOpen()) return;
     try {
       const raw=await host.postMessage("sheet-page\n"+request({summary_range:area,row:undefined,column:undefined}),current);
       if (!current()) return;
@@ -383,7 +385,7 @@ function fill(direction,mode) {
   if (!view || busy || $("fill-"+direction).disabled) return;
   const {sheet,row,column} = sheetLocation();
   const area = selection || {sheet,row,column,bottom:row,right:column};
-  return operation("page",{fill:{...area,direction,series:mode===1||undefined,blanks_only:mode===2||undefined}});
+  return operation("page",{fill:{...area,direction,series:mode===1||undefined,blanks_only:mode===2||undefined,cycle:mode>2?mode-1:undefined}});
 }
 function fitsRequest(page,pending,steps) {
   return steps.length <= 64 && steps.reduce((n,step) => n+step.priorChanges.size,pending.size) <= 2048 &&
@@ -780,7 +782,7 @@ function namePages(modal,filter,list,show){
   display(sheet);
 }
 function insertName(){
-  if (insertButton.disabled || document.querySelector("dialog[open]")) return;
+  if (insertButton.disabled || dialogOpen()) return;
   const before=input.value, start=input.selectionStart, end=input.selectionEnd;
   const direction=input.selectionDirection, cell=active, sheet=view;
   clearTimeout(timer);
@@ -863,7 +865,7 @@ function insertName(){
   filter.focus();
 }
 function manageNames(proposed="") {
-  if (!officeCanFind() || document.querySelector("dialog[open]") || !commit()) return;
+  if (!officeCanFind() || dialogOpen() || !commit()) return;
   clearTimeout(timer);
   const selected=rangeReference(selection || sheetLocation());
   let items=view.named_ranges || [];
@@ -971,7 +973,7 @@ function manageNames(proposed="") {
 }
 manager.onclose=()=>{if (needsRecalc && !busy && !manager.open) scheduleRecalc();};
 function renameDialog(value, error = "") {
-  if (!view || busy || document.querySelector("dialog[open]")) return;
+  if (!view || busy || dialogOpen()) return;
   clearTimeout(timer);
   sheetName.value = value ?? view.sheets[view.sheet].name;
   $("sheet-name-error").textContent = error;
@@ -1199,7 +1201,7 @@ async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
 }
 for (const [id,key] of [["cut","x"],["copy","c"]]) $(id).onclick = () => clipboard(key,false);
 window.addEventListener("keydown", event => {
-  if (event.altKey || event.isComposing || document.querySelector("dialog[open]")) return;
+  if (event.altKey || event.isComposing || dialogOpen()) return;
   if (!event.shiftKey && ((event.key==="F5" && !event.ctrlKey && !event.metaKey) ||
       (event.key.toLowerCase()==="g" && event.ctrlKey!==event.metaKey))) {
     event.preventDefault();

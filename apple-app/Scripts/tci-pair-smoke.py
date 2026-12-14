@@ -21,6 +21,33 @@ def pair(load, mode, units, rt=0, rt2=1, rn=31, width=8, signed=False):
             (units & 127) << 15 | rt2 << 10 | rn << 5 | rt)
 
 
+def check_element_aligned_stores():
+    # 首位址按單一元素對齊，但不一定按整對或整批長度對齊。
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    cpu.mem_map(CODE, PAGE)
+    cpu.mem_map(DATA, PAGE, UC_PROT_READ | UC_PROT_WRITE)
+    pc = CODE
+    for width, count, reverse in product((4, 8), (1, 3, 5, 8), (False, True)):
+        order = list(range(count))
+        if reverse:
+            order.reverse()
+        words = [pair(False, 2, i*2, rt=i*2, rt2=i*2+1, width=width) for i in order]
+        cpu.mem_write(pc, struct.pack(f"<{count}I", *words))
+        values = bytes(range(1, 2*width*count + 1))
+        for i in range(2*count):
+            value = int.from_bytes(values[i*width:(i+1)*width], "little")
+            cpu.reg_write(UC_ARM64_REG_X0 + i, value)
+        for offset in (width, PAGE - len(values) - width, PAGE - len(values)):
+            expected = bytearray([0xab]) * PAGE
+            cpu.mem_write(DATA, bytes(expected))
+            cpu.reg_write(UC_ARM64_REG_SP, DATA + offset)
+            cpu.emu_start(pc, pc + count*4)
+            expected[offset:offset+len(values)] = values
+            assert cpu.mem_read(DATA, PAGE) == expected, (width, count, reverse, offset)
+        pc += count*4
+    print("32 與 64 位元成對寫入的元素對齊、頁尾與相鄰資料通過。")
+
+
 def check_pair_runs():
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(CODE, PAGE)
@@ -212,6 +239,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+    check_element_aligned_stores()
     check_pair_runs()
     check_pair_run_writeback()
     print("連續成對指令的遞增、遞減、時間片、回寫、基底重疊與記憶體回呼測試通過。")

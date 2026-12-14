@@ -257,7 +257,14 @@ const freeText=({
 })[lang.split("-")[0]]||["Find time","From","Through","Start","End","Duration (min)","No end time (min)","Ignore all-day events","Search","No time available","More times","min","Check dates, times and minutes (up to 31 days)"];
 const finder=$("availability"), slots=$("slots"), note=$("free-note"), more=$("more-free");
 $("find-free").textContent=$("free-title").textContent=freeText[0];
-finder.querySelectorAll("label span").forEach((s,i)=>s.textContent=freeText[i+1]);
+finder.querySelectorAll("label span:not([id])").forEach((s,i)=>s.textContent=freeText[i+1]);
+const scheduling=({
+  zh:["行程前後緩衝（分鐘）","開始時間對齊","只查週一至週五","不對齊"],
+  ja:["前後の余裕（分）","開始時刻の間隔","月曜から金曜のみ","指定なし"],
+  ko:["일정 전후 여유(분)","시작 시간 간격","월요일부터 금요일만","제한 없음"]
+})[lang.split("-")[0]]||["Buffer each side (min)","Align start times","Monday to Friday only","No rounding"];
+["buffer","align","weekdays"].forEach((id,i)=>$(id+"-label").textContent=scheduling[i]);
+for(const n of [1,5,10,15,20,30,60])$("align").add(new Option(n===1?scheduling[3]:n+" "+freeText[11],String(n)));
 $("free-submit").textContent=freeText[8];
 $("free-close").textContent=t[20];
 more.textContent=freeText[10];
@@ -282,7 +289,8 @@ $("free-form").onsubmit=e=>{
   clearSlots();
   findSlots({op:"calendar_availability",from:$("free-from").value,to:$("free-to").value,
     start:$("free-start").value,end:$("free-end").value,minutes:Number($("duration").value),
-    point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
+    buffer_minutes:Number($("buffer").value),align_minutes:Number($("align").value),
+    weekdays_only:$("free-weekdays").checked,point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
 };
 async function findSlots(query){
   if(busy)return;

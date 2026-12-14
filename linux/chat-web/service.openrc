@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+description="AgenticOS 桌面對話網頁"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+command=/opt/agenticos/chat-web/server
+mode=${RC_SVCNAME##*-}
+case "$mode" in http) port=8080;; https) port=8443;; *) exit 1;; esac
+address=$(cat /etc/agenticos/chat-web/address)
+command_args="serve $mode $address:$port"
+error_log="/var/log/agenticos-chat-$mode.log"
+depend() { need localmount; after agenticos agenticos-firewall agenticos-wifi; }
+start_pre() {
+    test -L "/etc/runlevels/default/$RC_SVCNAME" || return 1
+    if [ "$mode" = https ]; then
+        test -s /etc/agenticos/chat-web/cert.pem && test -s /etc/agenticos/chat-web/key.pem
+    fi
+}

@@ -1,0 +1,12 @@
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -449,7 +449,8 @@
+         /* 慢路徑對可執行頁、快照或觀察點有額外工作。只在這些工作均不適用
+            時直接寫入，保留 TLB 標記，每次重新核對目前的實體映射與權限。 */
+         if (!store || tag != ((addr & TARGET_PAGE_MASK) | TLB_NOTDIRTY) ||
+-            entry->addr_code == (target_ulong)-1 || (addr & (size - 1)) ||
++            /* 逐筆依元素寬度對齊，整段長度只用來檢查頁面與映射邊界。 */
++            entry->addr_code == (target_ulong)-1 || (addr & (memop_size(op) - 1)) ||
+             uc->snapshot_level || uc->embedder_insn_filter || uc->embedder_page_hooks ||
+             uc->embedder_restart_request) {
+             return NULL;

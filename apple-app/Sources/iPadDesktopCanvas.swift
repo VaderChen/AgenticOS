@@ -675,6 +675,7 @@ final class iPadDesktopCanvas: UIView {
     private var lastPointer: CGPoint?
     private var pendingPress: Task<Void, Never>?
     private var pressedKeys = Set<Int>()
+    private var counterKeyHeld = false
     private var scrollOffset: CGFloat = 0
     private var secondaryPointer: UITouch?
 
@@ -921,6 +922,7 @@ final class iPadDesktopCanvas: UIView {
     private func releaseKeys() {
         for key in pressedKeys.sorted() { desktop.send(["key", key, 0]) }
         pressedKeys.removeAll()
+        counterKeyHeld = false
     }
 
     private func forward(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
@@ -932,6 +934,18 @@ final class iPadDesktopCanvas: UIView {
         }) {
             guard let usage = press.key?.keyCode.rawValue, let key = Self.linuxKey(Int(usage)) else { continue }
             remaining.remove(press)
+            if press.key?.keyCode == .keyboardF {
+                if counterKeyHeld {
+                    if !down { counterKeyHeld = false }
+                    continue
+                }
+                if down, !pressedKeys.contains(key),
+                   press.key?.modifierFlags.intersection([.control, .alternate, .shift, .command]) == [.control, .alternate, .shift] {
+                    counterKeyHeld = true
+                    desktop.frameCounter.visible.toggle()
+                    continue
+                }
+            }
             if down, pressedKeys.insert(key).inserted { desktop.send(["key", key, 1]) }
             if !down, pressedKeys.remove(key) != nil { desktop.send(["key", key, 0]) }
         }

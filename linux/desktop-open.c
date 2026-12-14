@@ -292,11 +292,14 @@ static void request_desktop_control(uint64_t now) {
       !strncmp(command,"followup-move\t",sizeof "followup-move\t"-1);
   const bool current=!strcmp(command,"resume-current");
   const bool start=!strncmp(command,"start-reply\t",sizeof "start-reply\t"-1) ||
+      !strncmp(command,"start-effort-reply\t",sizeof "start-effort-reply\t"-1) ||
       !strncmp(command,"start-new-reply\t",sizeof "start-new-reply\t"-1) ||
       !strncmp(command,"start-fork-reply\t",sizeof "start-fork-reply\t"-1);
   const bool reply_control=!strncmp(command,"mcp\t",4) || current || start || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1) ||
       !strncmp(command,"park-reply\t",sizeof "park-reply\t"-1) ||
       !strncmp(command,"restore-reply\t",sizeof "restore-reply\t"-1) ||
+      !strncmp(command,"rename-thread\t",sizeof "rename-thread\t"-1) ||
+      !strncmp(command,"delete-thread\t",sizeof "delete-thread\t"-1) ||
       !strncmp(command,"archive-thread\t",sizeof "archive-thread\t"-1) ||
       !strncmp(command,"restore-thread\t",sizeof "restore-thread\t"-1) ||
       !strncmp(command,"fork-thread\t",sizeof "fork-thread\t"-1) ||
@@ -735,9 +738,16 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && ((received == 2 && !memcmp(request,"t?",2)) ||
-                                               (received == 3 && (!memcmp(request,"t?2",3) || !memcmp(request,"t?3",3))))) {
+                                               (received == 3 && (!memcmp(request,"t?2",3) || !memcmp(request,"t?3",3) || !memcmp(request,"t?4",3))))) {
         char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
         size_t length = text_editor_position_reply(payload+1,sizeof payload-1,received == 3 ? request[2]-'0' : 1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 2 && received < 64 &&
+                 !memcmp(request,"t!",2) && !memchr(request+2,0,received-2)) {
+        request[received] = 0;
+        char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
+        size_t length = text_editor_line_request(request+2,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count==0 && can_dispatch && received>9 && received<64 &&

@@ -236,6 +236,10 @@ pub struct Session {
     temporary: Option<TemporaryChat>,
     meter_at: Instant,
 }
+fn valid_title(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
 impl Session {
     pub fn new(store: Store, api: Api, wire: Wire, mic: Box<dyn Microphone>) -> Self {
         #[cfg(any(target_os = "linux", test))]
@@ -306,6 +310,24 @@ impl Session {
         }
         Ok(())
     }
+    fn remove_conversation(&mut self, v: &str) -> Result<()> {
+        let previous = self.store.desktop.current.clone();
+        let existed = self.native_provider && self.store.desktop.threads.iter().any(|t| t.id == v);
+        self.store.update(|d| {
+            d.delete_thread(v);
+            Ok(())
+        })?;
+        if existed {
+            self.wire.send(CONVERSATION_EDIT, &format!("draft-deleted\t{v}"))?;
+        }
+        if previous != self.store.desktop.current {
+            self.open_thread()?;
+            self.wire.send(b'K', "navigation")?;
+        }
+        self.threads()?;
+        Ok(())
+    }
+
     fn threads(&mut self) -> Result<()> {
         let pages = self.store.desktop.threads.iter().filter(|thread| !thread.archived)
             .count().div_ceil(self.thread_rows);
@@ -407,7 +429,7 @@ impl Session {
         } else if let Some(index) = self.store.desktop.threads.iter().position(|t| t.id == id && !t.archived) {
             let thread = &self.store.desktop.threads[index];
             let changed = match action {
-                "rename" if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) =>
+                "rename" if valid_title(value) =>
                     Some(thread.title != value),
                 "pin" if matches!(value, "0" | "1") => Some(thread.pinned != (value == "1")),
                 _ => None,
@@ -1331,6 +1353,36 @@ impl Session {
             })().unwrap_or_else(|error| serde_json::json!({"error":error.to_string()}));
             return reply(&mut self.wire, &format!("m\t{result}"));
         }
+        if matches!(action, "rename-thread" | "delete-thread") {
+            if self.record_until.is_some() || self.temporary.is_some() || self.plan_guest_read.is_some() {
+                return reply(&mut self.wire, "b");
+            }
+            if !conversation_search::valid_id(id) || !self.store.desktop.sidebar_threads().any(|t| t.id == id) {
+                return reply(&mut self.wire, "t");
+            }
+            let result = match (action, detail) {
+                ("delete-thread", None) => self.remove_conversation(id),
+                ("rename-thread", Some(name)) if valid_title(name.trim()) => {
+                    self.store.update(|d| {
+                        d.threads.iter_mut().find(|t| t.id == id).context("missing")?.title = name.trim().into();
+                        Ok(())
+                    }).and_then(|_| self.threads())
+                }
+                _ => return reply(&mut self.wire, "i"),
+            };
+            return reply(&mut self.wire, if result.is_ok() { "s" } else { "e" });
+        }
+        let (action, detail, effort) = if action == "start-effort-reply" {
+            let Some((kind, rest)) = detail.and_then(|d| d.split_once('\t')) else {
+                return reply(&mut self.wire, "i");
+            };
+            let Some((level, text)) = rest.split_once('\t') else { return reply(&mut self.wire, "i"); };
+            if !matches!(kind, "start-new-reply" | "start-reply") ||
+                !matches!(level, "none" | "low" | "medium" | "high") || self.provider.is_none() {
+                return reply(&mut self.wire, "i");
+            }
+            (kind, Some(text), Some(level))
+        } else { (action, detail, None) };
         if matches!(action, "start-reply" | "start-new-reply" | "start-fork-reply") {
             let (prompt, fork) = if action == "start-fork-reply" {
                 let Some((source, detail)) = detail.and_then(|value| value.split_once('\t')) else {
@@ -1358,7 +1410,10 @@ impl Session {
             self.wire.send(b'&', "Q")?;
             let (thread, run) = pending.identity();
             reply(&mut self.wire, &format!("s\t{thread}\t{run}"))?;
-            return self.run_desktop_reply(pending);
+            if let Some((_, model)) = &mut self.provider { model.set_effort(effort); }
+            let result = self.run_desktop_reply(pending);
+            if let Some((_, model)) = &mut self.provider { model.set_effort(None); }
+            return result;
         }
         if action == "resume-reply" {
             if !conversation_search::valid_id(id) {
@@ -2796,22 +2851,7 @@ impl Session {
                 }
                 self.wire.send(b';', "")?;
             }
-            b'z' => {
-                let previous = self.store.desktop.current.clone();
-                let existed = self.native_provider && self.store.desktop.threads.iter().any(|t| t.id == *v);
-                self.store.update(|d| {
-                    d.delete_thread(v);
-                    Ok(())
-                })?;
-                if existed {
-                    self.wire.send(CONVERSATION_EDIT, &format!("draft-deleted\t{v}"))?;
-                }
-                if previous != self.store.desktop.current {
-                    self.open_thread()?;
-                    self.wire.send(b'K', "navigation")?;
-                }
-                self.threads()?;
-            }
+            b'z' => self.remove_conversation(v)?,
             b'N' | b'O' => {
                 if *k == b'N' {
                     self.store.update(|d| {

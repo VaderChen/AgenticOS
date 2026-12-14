@@ -2,6 +2,34 @@
 
 在「開發工具」開啟「文字比對」。將原文放在左側、新版放在右側，按「比對」或 Ctrl + Enter。Mac 也能用 ⌘ + Enter。可選前後各 0 到 20 行，使用「上一處」和「下一處」檢視不同區塊。
 
+## 忽略排版空白
+
+比對前可在前後行數旁選擇空白處理方式。切換模式會重新比對，區塊編號與選取狀態也會重新計算。
+
+| 桌面選項 | CLI 與 MCP 的 `whitespace` | 比對方式 |
+| --- | --- | --- |
+| 精確比對 | `exact` | 預設，保留所有差異 |
+| 忽略行尾空白 | `trailing` | 保留縮排，略過行尾的半形空格與 Tab |
+| 忽略首尾空白 | `edges` | 略過縮排與行尾空白，保留行內空白 |
+| 忽略所有空白 | `all` | 略過整行內的半形空格與 Tab，包括詞與詞之間的空格 |
+
+三種忽略模式都把 CRLF 和 LF 視為相同，仍會辨別新增的空白行、全形空格與檔尾有無換行。Python 等依賴縮排的程式碼建議採用精確比對或只忽略行尾空白。
+
+差異檔會保留原文中比對相同的行，實際變更的行則完整採用新版。反向還原時，請用套用差異檔後的結果。變更量過大而整段替換時，替換區內的空白也會一起更新。
+
+```sh
+agenticos --text-diff --whitespace trailing old.txt new.txt
+agenticos --text-diff --whitespace edges --context 0 --hunks 1,3 old.txt new.txt
+```
+
+本機 MCP 可呼叫 `text_diff_whitespace`。下例只會將第二行的 `old` 改成 `new`，第一行沿用原來的縮排。
+
+```json
+{"name":"text_diff_whitespace","arguments":{"left":"  title\nold\n","right":"title\nnew\n","context":"3","whitespace":"edges"}}
+```
+
+透過 `--transform` 或 `data_pipeline` 的 `text_diff` 步驟，也可同時設定 `whitespace` 與 `hunks`。
+
 ## 只複製部分變更
 
 比對出多個區塊時，預設全選。切換到不想匯出的區塊，取消勾選「包含此區塊」，再按「複製差異檔」。若只需要少數變更，可以先按「全部取消」，再逐一勾選。未選取任何區塊時無法複製。變更輸入或前後行數後，重新比對會重設選取狀態。

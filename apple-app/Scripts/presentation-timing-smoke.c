@@ -5,6 +5,19 @@
 #include <stdio.h>
 
 int main(void) {
+    AOSFrameHistory history = {0};
+    assert(!aos_frame_recent(&history, 0).samples);
+    for (uint64_t i = 1; i <= 480; ++i) {
+        aos_frame_mark(&history, i * 5000000);
+        aos_frame_mark(&history, i * 5000000 - 1);
+        aos_frame_mark(&history, i * 5000000);
+    }
+    assert(history.count == 480);
+    AOSPresentationTiming recent = aos_frame_recent(&history, 2400000000ULL);
+    assert(recent.samples == 200 && recent.longest_ns == 5000000);
+    assert(aos_presentation_p95_ms(&recent) == 5.0);
+    assert(aos_frame_recent(&history, 3399999999ULL).samples == 1);
+    assert(!aos_frame_recent(&history, 3400000000ULL).samples);
     AOSPresentationTiming timing = {0};
     aos_presentation_sample(&timing, 0);
     assert(!timing.samples && !aos_presentation_fps(&timing));

@@ -884,6 +884,14 @@ class LinuxProcess:
         return self.files[fd]
 
     def proc_node(self, path):
+        if path == "/proc/agenticos-framebuffer":
+            surface = self.framebuffer.active
+            stats = surface.present(None) if surface.present else None
+            result = dict(width=surface.width, height=surface.height,
+                          refresh_millihertz=self.framebuffer.refresh, available=isinstance(stats, dict))
+            if isinstance(stats, dict):
+                result.update(stats)
+            return (json.dumps(result, separators=(",", ":")) + "\n").encode()
         if path == "/proc/stat":
             return cpu_stat()
         if path == "/proc/meminfo":
@@ -894,7 +902,8 @@ class LinuxProcess:
     def proc_process_node(self, path):
         if path == "/proc":
             static_entries = (("self", stat.S_IFLNK, 1), ("stat", stat.S_IFREG, 2),
-                              ("meminfo", stat.S_IFREG, 3), (".agenticos-userland", stat.S_IFREG, 4))
+                              ("meminfo", stat.S_IFREG, 3), (".agenticos-userland", stat.S_IFREG, 4),
+                              ("agenticos-framebuffer", stat.S_IFREG, 5))
             processes = tuple((str(self.pid_ns.local(pid)), stat.S_IFDIR, 0x10000 + pid)
                               for pid, process in self.processes.items()
                               if process.status is None and self.pid_ns.contains(process.pid_ns))

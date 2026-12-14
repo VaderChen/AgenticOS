@@ -132,9 +132,19 @@ Mac 和 iPad 執行 Linux 桌面時，可從工具列的速度表圖示調整「
 
 在專案根目錄執行 `apple-app/Scripts/desktop-refresh-smoke.sh` 可檢查模擬的電源與溫度變化、59.94 Hz 顯示模式、手動切換及畫格等待。
 
+### 快捷鍵查看畫格統計
+
+桌面取得鍵盤焦點後，按 **Control + Option + Shift + F** 切換右上角的統計。iPad 使用外接鍵盤。每次啟動預設隱藏，浮窗不攔截觸控或滑鼠操作。開啟時每半秒更新一次，關閉後停止更新浮窗，不需開啟逐幀日誌。
+
+- **FB** 左側為最近一秒 framebuffer 發布的不同序號數，右側為 Metal 確認已上屏的畫格數。畫面靜止時可降至零。排隊中的畫格也會造成差距，兩者相減不能直接當成掉幀數。
+- **P95 / MAX** 顯示最近一秒的呈現間隔，單位為毫秒。P95 顯示區間上界，超過 100 毫秒顯示 `>100`，不足兩張顯示 `—`。
+- **Σ** 是目前 framebuffer 的累計發布和呈現數。切換至新解析度並更換緩衝區後重新計數。游標、動畫及背景刷新都可能更新畫面，這組統計涵蓋整個桌面。
+
+在 Apple App 內的 Linux 終端機執行 `cat /proc/agenticos-framebuffer` 可取得唯讀 JSON，每次開檔取得一份快照。對話 Agent 呼叫 `apple_display_settings` 時可讀取 `framebuffer`。兩者都不會打開浮窗。欄位 `published_1s`、`presented_1s` 對應 FB，`published`、`presented` 對應 Σ，`p95_ms` 超過 100 毫秒回傳 -1，不足兩張回傳 0，`longest_ms` 是最長間隔。獨立的 `--display-mcp` 程序沒有連接執行中的畫面緩衝區，只回傳顯示偏好和政策。
+
 ## 讓 Agent 查詢與調整桌面顯示
 
-Mac 和 iPad 的 Linux 桌面使用 Responses 對話時，Agent 預設只能查詢顯示偏好。要允許修改，請在工具列的更新率選單開啟「允許對話 Agent 調整顯示」。關閉後，後續寫入會被拒絕。
+Mac 和 iPad 的 Linux 桌面使用 Responses 對話時，Agent 預設可查詢顯示偏好與畫格統計。要允許修改，請在工具列的更新率選單開啟「允許對話 Agent 調整顯示」。關閉後，後續寫入會被拒絕。
 
 Mac 也提供獨立的本機 MCP 服務，僅提供 Apple App 顯示工具。請依實際安裝位置調整執行檔路徑。
 
@@ -417,7 +427,9 @@ ARM64 上的 NEON 會平行計算四個象限的覆蓋率與各色彩通道，�
 
 `testConversationFramePacing` 會切到對話模式並擷取光帶畫面。關機後可從該環境的 `desktop.log` 讀取 `ipad_drawable_presented` 的實際上螢幕時間與 Metal 合成統計。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` 可延長動畫量測至 65 秒。可用 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` 重跑軟體合成基準。Linux 的既有圖形診斷仍用 `renderer=vulkan` 標示工作程序，實際後端由 `Apple Metal` 裝置名稱和 `ipad_metal_composition` 確認。
 
-iPad 的 Metal 工作程序可將 Linux 送來的 2 至 4 個重繪區域放進同一個命令緩衝區。批次採用 Linux 的既有共享配置，可重用重疊的來源像素，各區域仍有獨立的輸出。超出批次條件時由 Linux 按原本的區域逐一重試。`desktop.log` 的 `ipad_metal_batch` 記錄批次與區域數，設 `AGENTICOS_METAL_SINGLE_TILE=1` 可比較逐區域提交。[批次像素測試](Guest/metal-batch-smoke.c)
+Mac 與 iPad 的 Metal 工作程序可將 Linux 送來的 2 至 4 個重繪區域合併為一次 GPU 派送。一般批次將每區切成 8 × 8 的執行緒群組，略過區域之間的空白。當整批至少有 8,192 個輸出像素，而且按像素連續排列可以減少至少四分之一的工作群組時，Metal 改用每組 64 個執行緒的線性派送。相鄰區域可共用同一工作群組，最後一組只派送剩餘像素。若線性管線不可用，仍可沿用方形群組。重疊的來源像素可共用，各區輸出仍獨立，無須額外建立整張桌面的紋理。光帶、主題特效或裝置不支援合併時，仍在同一個命令緩衝區逐區派送。若批次無法完成，Linux 會逐區重試。
+
+在 `desktop.log` 查看 `mac_metal_batch` 或 `ipad_metal_batch`，其中 `batches` 是批次數，`regions` 是重繪區域總數，`shared` 是共用來源的批次數，`dispatches` 是批次實際派送總數。`linear` 統計採用線性派送的批次，`groups_saved` 是相對於方形派送少用的工作群組累計數。設 `AGENTICOS_METAL_SINGLE_TILE=1` 可比較逐區提交。可在 Mac 執行 [Metal 區域合成測試](Scripts/metal-regions-smoke.sh) 比對逐區與合併結果，另有 [Linux 批次像素測試](Guest/metal-batch-smoke.c)。
 
 iPad 的 64 位元 TCI 解譯器以連續暫存器將參數傳給原生輔助函式，並保留呼叫後仍要使用的暫存器值。若連續載入常數後緊接著呼叫輔助函式或寫入記憶體，解譯器會合併處理這些指令。若呼叫的所有參數在轉譯時已知，解譯器會將它們對齊存入位元碼，供 Apple CPU 直接讀取。解譯器也直接扣除區塊的指令數，並在時間片用盡時精確續跑。Linux 系統呼叫會一次讀取呼叫編號與六個參數，繪圖回呼也重複使用各自的暫存器緩衝區。開發時可用安裝了 Unicorn Python 綁定的 macOS Python 執行測試，將 `LIBUNICORN_PATH` 指向相同原始碼建置的 macOS ARM64 TCI 函式庫目錄。測試會比對 SIMD 查表、減法回呼、跨時間片的運算結果，以及記憶體例外後的續跑位置。[原生函式呼叫測試](Scripts/tci-call-smoke.py)
 
@@ -432,6 +444,10 @@ iPad 繪圖回呼直接讀取目前的 ARM64 一般暫存器。原生記憶體�
 對於會更新條件旗標的 ARM64 立即數與位移暫存器加減法，解譯器以單一內部操作更新結果與 NZCV。相鄰的 CPU 狀態存取也可合併執行，保留單步、分支與時間片的原始指令位置。
 
 一般記憶體同一頁內對齊的 ARM64 成對讀寫可由 Apple CPU 一次處理。裝置記憶體、跨頁存取與快照沿用原有處理流程。 相鄰的成對指令若沿同一頁連續遞增或遞減，可共用一次記憶體檢查，每組最多八對。 [成對讀寫測試](Scripts/tci-pair-smoke.py)
+
+連續寫入時依每個元素的寬度（4 或 8 位元組）檢查對齊，並用整批長度檢查是否超出頁面或記憶體映射。測試涵蓋每批 1、3、5、8 對，兩個方向與頁尾位置，並比對整頁內容，確認相鄰資料不變。
+
+在 Mac M4 Pro 用 ARM64 解譯器執行同一個寫入迴圈，交錯量測新舊版七輪。每輪執行六批，每批 80,000 次，略過第一批後取 CPU 時間中位數。起始位址偏移 8 位元組時，連續八對 64 位元寫入每輪迴圈耗時中位數由 198.57 降至 15.86 奈秒。起始位址位於頁首時由 15.35 變為 15.59 奈秒。這項測量只涵蓋特定指令序列，無法推算 iPad 拖曳視窗的幀率。
 
 Apple ARM64 版在轉譯時記錄每個指令區塊引用的全域暫存器。分析哪些值仍需保留時，直接定址的區塊只同步這份清單。間接定址可能在後續分析中引入其他暫存器，仍會掃描完整清單。這項調整影響首次轉譯及快取失效後的重建成本。
 

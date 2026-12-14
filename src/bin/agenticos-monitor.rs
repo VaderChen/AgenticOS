@@ -63,6 +63,9 @@ mod mount_policy;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/network_link.rs"]
 mod network_link;
+#[cfg(any(target_os = "linux", test))]
+#[path = "agenticos-monitor/wifi_diagnostics.rs"]
+mod wifi_diagnostics;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/network_location.rs"]
 mod network_location;
@@ -1329,6 +1332,10 @@ fn main_result() -> Result<()> {
         return gpu_view::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "wifi-diagnostics" {
+        return wifi_diagnostics::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "network-link" {
         return network_link::print(&args[1..]);
     }
@@ -2110,7 +2117,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor gpu-status [CURSOR] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]\nagenticos-monitor connections [all|tcp|udp|listeners] [CURSOR] [--json]"
+                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor gpu-status [CURSOR] [--json]\nagenticos-monitor wifi-diagnostics [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]\nagenticos-monitor connections [all|tcp|udp|listeners] [CURSOR] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!("{}", neighbor_view::USAGE.trim_start_matches("用法  "));

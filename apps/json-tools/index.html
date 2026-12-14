@@ -47,9 +47,9 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 #profile-nav{display:flex;align-items:center;justify-content:center;gap:.8em;padding:.25em}
 </style></head>
 <body>
-<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="duplicates"></button><button id="summary"></button><button id="profile"></button><button id="flatten"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button><button id="compare" aria-expanded="false" aria-controls="target-panel"></button></header>
+<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="from-jsonc">JSONC → JSON</button><button id="duplicates"></button><button id="summary"></button><button id="profile"></button><button id="unique"></button><button id="flatten"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button><button id="compare" aria-expanded="false" aria-controls="target-panel"></button></header>
 <section id="lines" hidden>
-<button id="validate-jsonl"></button><button id="summary-jsonl"></button><button id="profile-jsonl"></button><button id="duplicates-jsonl"></button><button id="flatten-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
+<button id="validate-jsonl"></button><button id="summary-jsonl"></button><button id="profile-jsonl"></button><button id="unique-jsonl"></button><button id="duplicates-jsonl"></button><button id="flatten-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
 </section>
 <form id="extract"><select id="lookup"><option value="path">JSON Pointer</option><option value="key"></option></select>
 <input id="pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/items/0/id">

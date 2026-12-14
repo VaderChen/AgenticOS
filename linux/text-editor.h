@@ -8,7 +8,8 @@ bool text_editor_open_at(const char *path,const char *location);
 bool text_editor_open_version(const char *path,unsigned line,const char *version);
 size_t text_editor_position_reply(char *out,size_t capacity,unsigned protocol);
 size_t text_editor_position(char *out,size_t capacity);
-#define TEXT_EDITOR_POSITION_REPLY 8320
+size_t text_editor_line_request(const char *request,char *out,size_t capacity);
+#define TEXT_EDITOR_POSITION_REPLY 8448
 enum TextMatchOption { TEXT_MATCH_CASE = 1u, TEXT_MATCH_REGEX = 2u, TEXT_MATCH_WORD = 4u };
 static inline void text_match_args(char **args,unsigned options) {
   if (options & TEXT_MATCH_CASE) *args++ = "--case-sensitive";

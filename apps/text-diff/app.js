@@ -13,6 +13,14 @@
   ["swap","clear","original","modified","around","compare","copy","prev","next","more"]
     .forEach((id,i)=>$(id).textContent=words[i+1]);
   for(let i=0;i<=20;i++) $("context").add(new Option(String(i),String(i),i===3,i===3));
+  const spaceLabels=[
+    ["Whitespace","Exact","Ignore trailing spaces","Ignore outer spaces","Ignore all spaces","No differences in this mode"],
+    ["空白比對","精確比對","忽略行尾空白","忽略首尾空白","忽略所有空白","此模式下沒有差異"],
+    ["空白の比較","完全一致","行末の空白を無視","行頭と行末の空白を無視","すべての空白を無視","このモードでは差分なし"],
+    ["공백 비교","정확히 비교","줄 끝 공백 무시","줄 양끝 공백 무시","모든 공백 무시","이 모드에서는 차이 없음"]
+  ][lang];
+  $("whitespace").setAttribute("aria-label",spaceLabels[0]);
+  ["exact","trailing","edges","all"].forEach((mode,i)=>$("whitespace").add(new Option(spaceLabels[i+1],mode)));
   const left=$("left"), right=$("right"), article=document.querySelector("article"), pre=document.querySelector("pre");
   function lines(s){
     if(s.length>262144 || new TextEncoder().encode(s).length>262144 || s.includes("\0")) throw Error(words[14]);
@@ -55,7 +63,17 @@
   }
   const range=(pos,len)=>len===0?pos+",0":len===1?String(pos+1):(pos+1)+","+len;
   function compare(a,b,context){
-    const {ops,coarse}=edits(a,b), chunks=[];
+    const mode=$("whitespace").value;
+    function key(line){
+      const ending=line.endsWith("\n")?"\n":"";
+      let start=0,end=line.length-ending.length;
+      if(ending&&line[end-1]==="\r")end--;
+      if(mode==="all")return line.slice(0,end).replace(/[ \t]/g,"")+ending;
+      while(end>0&&(line[end-1]===" "||line[end-1]==="\t"))end--;
+      if(mode==="edges")while(start<end&&(line[start]===" "||line[start]==="\t"))start++;
+      return line.slice(start,end)+ending;
+    }
+    const {ops,coarse}=mode==="exact"?edits(a,b):edits(a.map(key),b.map(key)), chunks=[];
     let added=0,removed=0;
     for(let i=0;i<ops.length;i++){
       if(ops[i]===" ")continue;
@@ -168,7 +186,7 @@
     try{result=compare(lines(left.value),lines(right.value),Number($("context").value));}
     catch(error){$("message").textContent=error.message;return;}
     if(result.chunks.length)show(0);
-    else $("status").textContent=words[11];
+    else $("status").textContent=left.value===right.value?words[11]:spaceLabels[5];
   }
   const labels=[
     ["Apply patch","Unified diff","Preview","Replace modified text","Cancel","Check the patch and original text.","Empty result"],
@@ -258,7 +276,7 @@
   };
   $("accept").onclick=()=>{(backward()?left:right).value=preview.value;dialog.close();run();};
   left.oninput=right.oninput=reset;
-  $("context").onchange=$("compare").onclick=run;
+  $("whitespace").onchange=$("context").onchange=$("compare").onclick=run;
   $("swap").onclick=()=>{[left.value,right.value]=[right.value,left.value];run();};
   $("clear").onclick=()=>{left.value=right.value=input.value="";invalidate();reset();left.focus();};
   $("prev").onclick=()=>show(index-1);

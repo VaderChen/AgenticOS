@@ -135,6 +135,30 @@ async function test(browser, directory, locale) {
     await page.addScriptTag({content:await load("apps/spreadsheet/sheet.bundle.js")});
     await page.addScriptTag({content:await load("linux/webview/controls.js")});
     await ready();
+    if (process.env.OFFICE_TEST_CYCLE) {
+      await page.click("#home-tab");
+      const mode = page.locator("#fill-mode");
+      assert.equal(await mode.locator("option").count(),33);
+      await edit(0,0,"10");
+      await edit(1,0,"20");
+      await edit(2,0,"=A1+A2");
+      await cell(0,0).click();
+      await cell(6,0).click({modifiers:["Shift"]});
+      await mode.selectOption({index:4});
+      await page.click("#fill-down"); await ready();
+      for (const [row,value] of ["10","20","30","10","20","30","10"].entries())
+        assert.equal(await cell(row,0).textContent(),value);
+      await cell(5,0).click();
+      assert.equal(await page.inputValue("#input"),"=A4+A5");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(3,0).textContent(),"");
+      assert.equal(await cell(2,0).textContent(),"30");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(6,0).textContent(),"10");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 循環填滿、相對公式、復原與重做通過");
+      return;
+    }
     if (process.env.OFFICE_TEST_GAPS) {
       await page.click("#home-tab");
       await edit(0,0,"12");
@@ -158,7 +182,7 @@ async function test(browser, directory, locale) {
       assert.equal(await cell(1,0).textContent(),"12");
       assert.equal(await cell(3,0).textContent(),"0");
       const mode = page.locator("#fill-mode");
-      assert.equal(await mode.locator("option").count(),3);
+      assert.equal(await mode.locator("option").count(),33);
       assert.equal(await mode.evaluate(el=>el.selectedIndex),0);
       await edit(0,1,"2");
       await edit(1,1,"5");
@@ -171,7 +195,7 @@ async function test(browser, directory, locale) {
         assert.equal(await cell(1,1).textContent(),index ? "5" : "2");
       }
       assert.deepEqual(errors,[]);
-      console.log(locale+" 三種填滿模式、公式調整與復原重做通過");
+      console.log(locale+" 填滿模式、公式調整與復原重做通過");
       return;
     }
     if (process.env.OFFICE_TEST_SIGNS) {

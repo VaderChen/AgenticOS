@@ -33,6 +33,8 @@ def check(run, deferred):
         ("local_image_generate", {"request": '{"prompt":"橫式","size":"640x384"}'}),
         ("local_image_generate", {"request": '{"prompt":"直式","size":"384x640","source":"/fixture.png","seed":0}'}),
         ("local_image_generate", {"request": '{"prompt":"越界","size":"4096x4096"}'}),
+        ("local_image_generate", {"request": '{"prompt":"自動","size":"auto","source":"/wide.png","seed":0}'}),
+        ("local_image_generate", {"request": '{"prompt":"未選原圖","size":"auto"}'}),
     ], 2):
         params = dict(name=name, arguments=args)
         if deferred:
@@ -44,13 +46,13 @@ def check(run, deferred):
         cmd.append("--defer-tools")
     out = subprocess.check_output(cmd, input=data, text=True, timeout=60)
     replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
-    for i in (2, 5, 7, 8):
+    for i in (2, 5, 7, 8, 10):
         result = replies[i]
         assert not result["isError"], result["content"][0]
         text, image = result["content"]
         meta = result["structuredContent"]
         assert json.loads(text["text"]) == meta and set(meta) == {"path", "model", "backend", "seed", "width", "height"}
-        assert (meta["width"], meta["height"]) == {7: (640, 384), 8: (384, 640)}.get(i, (512, 512))
+        assert (meta["width"], meta["height"]) == {7: (640, 384), 8: (384, 640), 10: (640, 384)}.get(i, (512, 512))
         assert type(meta["seed"]) is int and 0 <= meta["seed"] <= 2147483647
         if i == 5:
             assert meta["seed"] == 0
@@ -68,9 +70,9 @@ def check(run, deferred):
                 compressed.extend(payload)
             pos += 12 + size
         rows = zlib.decompress(compressed)
-        assert len(rows) == 160 * 481 and rows[1:4] == (bytes([32, 36, 44]) if i in (7, 8) else b"\x33\x77\xaa")
+        assert len(rows) == 160 * 481 and rows[1:4] == (bytes([32, 36, 44]) if i in (7, 8, 10) else b"\x33\x77\xaa")
     assert replies[3]["isError"] and not replies[4]["isError"]
-    assert replies[6]["isError"] and replies[9]["isError"]
+    assert replies[6]["isError"] and replies[9]["isError"] and replies[11]["isError"]
     for i in (3, 4, 6):
         assert [part["type"] for part in replies[i]["content"]] == ["text"]
     assert replies[2]["structuredContent"]["path"] != replies[5]["structuredContent"]["path"]

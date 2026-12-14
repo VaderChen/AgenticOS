@@ -682,6 +682,53 @@ static void check_asymmetric_bands(void) {
     free(pixels);
 }
 
+/* 同列跨越數個移動邊界，涵蓋整幀、已知來源與連續圖層索引。 */
+static void check_moving_strips(void) {
+    enum { W=960, H=100, ROWS=80, STEP=288, WIDTH=12 };
+    uint32_t *pixels=calloc(W*H,sizeof *pixels), *layer=calloc(W*H,sizeof *layer);
+    assert(pixels && layer);
+    for (unsigned mode=0; mode<3; ++mode)
+        for (unsigned rotation=0; rotation<360; rotation+=90)
+            for (unsigned scale=1; scale<=2; ++scale) {
+                struct FrameSpec f={.sw=W,.sh=H,.dw=(rotation%180?H:W)*scale,
+                    .dh=(rotation%180?W:H)*scale,.rotation=rotation,.layer_pixels=mode==2?W*H:0};
+                struct DamageHistory history={0};
+                struct DamageRegions source={.count=2,.areas={{0,0,W,H/2},{0,H/2,W,H/2}}};
+                for (unsigned i=0; i<W*H; ++i) {
+                    pixels[i]=mode==2 ? 0xfe000000u+i : 0;
+                    layer[i]=0;
+                }
+                graphics_damage(&history,&f,pixels,layer);
+                for (unsigned n=3; n<=4; ++n) {
+                    for (unsigned y=10; y<10+ROWS; ++y)
+                        for (unsigned i=0; i<n; ++i)
+                            for (unsigned x=0; x<WIDTH; ++x)
+                                (mode==2 ? layer : pixels)[y*W+12+n+i*STEP+x]^=0xffffff;
+                    struct DamageRegions parts;
+                    struct Region whole=graphics_damage_from(&history,&f,pixels,layer,&parts,
+                                                              mode==1?&source:NULL,0);
+                    check_regions(parts,whole);
+                    assert(parts.count==n);
+                    unsigned area=0;
+                    for (unsigned i=0; i<n; ++i)
+                        area+=parts.areas[i].w*parts.areas[i].h;
+                    assert(area<=n*(WIDTH+2)*(ROWS+2)*scale*scale);
+                    for (unsigned i=0; i<n; ++i) {
+                        struct Region strip=graphics_project(&f,12+n+i*STEP,10,12+n+i*STEP+WIDTH,10+ROWS);
+                        struct DamageRegions required={.count=1,.areas={strip}};
+                        assert(graphics_regions_cover(&parts,&required));
+                    }
+                    assert(!memcmp(history.screen,pixels,W*H*sizeof *pixels));
+                    if (mode==2) assert(!memcmp(history.layer,layer,W*H*sizeof *layer));
+                    assert(!graphics_damage_regions(&history,&f,pixels,layer,&parts).w && !parts.count);
+                }
+                free(history.screen);
+                free(history.layer);
+            }
+    free(pixels);
+    free(layer);
+}
+
 static void check_corner_bands(void) {
     enum { W = 960, H = 600, TOP = 24, SIDE = 26 };
     uint32_t *pixels = malloc(W*H*sizeof *pixels);
@@ -783,6 +830,7 @@ int main(void){
     check_full_refresh();
     check_two_region_merge();
     check_asymmetric_bands();
+    check_moving_strips();
     check_corner_bands();
     check_layer_revision();
     check_layer_update_bounds();

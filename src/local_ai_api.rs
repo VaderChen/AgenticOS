@@ -1,4 +1,5 @@
 //! 以獨立憑證提供本機推論服務的相容 API。
+pub(crate) mod load;
 use crate::{firewall, process::bounded_output, provider::LOCAL_BASE};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
@@ -216,6 +217,20 @@ fn status(ui: bool) -> Result<()> {
             u8::from(listening),
             url.as_deref().unwrap_or("")
         );
+        if listening && let Some(load) = load::read() {
+            println!(
+                "L\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                u8::from(load.busy),
+                load.completed,
+                load.failed,
+                load.cancelled,
+                load.busy_rejections,
+                load.last_duration_ms
+                    .map_or_else(|| "-".into(), |n| n.to_string()),
+                load.last_http_status
+                    .map_or_else(|| "-".into(), |n| n.to_string()),
+            );
+        }
     } else {
         println!(
             "對外 API：{}　監聽：{}　模型服務：{}",
@@ -264,13 +279,15 @@ struct Gateway {
     upstream: &'static str,
     engine_key: &'static str,
     client: reqwest::Client,
-    generation: Arc<Semaphore>,
+    generation: Arc<load::Meter>,
 }
 
 fn error(status: StatusCode, message: &str, kind: &str) -> Response<Body> {
-    let body = Full::new(Bytes::from(
-        json!({"error": {"message": message, "type": kind}}).to_string(),
-    ));
+    json_response(status, json!({"error": {"message": message, "type": kind}}))
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response<Body> {
+    let body = Full::new(Bytes::from(value.to_string()));
     let mut response = Response::new(body.map_err(|never| match never {}).boxed_unsync());
     *response.status_mut() = status;
     response
@@ -344,6 +361,9 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
             "authentication_error",
         );
     }
+    if request.method() == Method::GET && request.uri().path() == "/v1/metrics" {
+        return json_response(StatusCode::OK, json!(gateway.generation.snapshot()));
+    }
     let (path, generate) = match (request.method(), request.uri().path()) {
         (&Method::GET, "/v1/models") => ("/models", false),
         (&Method::POST, "/v1/chat/completions") => ("/chat/completions", true),
@@ -361,9 +381,9 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
         request.method().clone(),
         format!("{}{path}", gateway.upstream),
     );
-    let generation = if generate {
+    let mut generation = if generate {
         upstream = upstream.timeout(crate::local_ai::generation_timeout(GENERATION_TIMEOUT));
-        let Ok(permit) = gateway.generation.clone().try_acquire_owned() else {
+        let Some(mut permit) = gateway.generation.admit() else {
             return error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "The model is busy. Retry after the current request finishes.",
@@ -378,6 +398,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
         {
             Ok(Ok(body)) => body.to_bytes(),
             Ok(Err(error_value)) if error_value.is::<http_body_util::LengthLimitError>() => {
+                permit.failed();
                 return error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "The request exceeds the 4 MiB limit.",
@@ -385,6 +406,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
                 );
             }
             _ => {
+                permit.failed();
                 return error(
                     StatusCode::BAD_REQUEST,
                     "Could not read the request body.",
@@ -393,6 +415,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
             }
         };
         let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+            permit.failed();
             return error(
                 StatusCode::BAD_REQUEST,
                 "Expected a JSON object.",
@@ -400,6 +423,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
             );
         };
         if !value.is_object() || !inline_media(&value) {
+            permit.failed();
             return error(
                 StatusCode::BAD_REQUEST,
                 "Expected a JSON object with inline media data.",
@@ -412,6 +436,9 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
         None
     };
     let Ok(key) = read_key(gateway.engine_key) else {
+        if let Some(meter) = &mut generation {
+            meter.failed();
+        }
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "The local model is unavailable.",
@@ -419,6 +446,9 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
         );
     };
     let Ok(source) = upstream.bearer_auth(key.as_str()).send().await else {
+        if let Some(meter) = &mut generation {
+            meter.failed();
+        }
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "The local model is unavailable.",
@@ -427,11 +457,25 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
     };
     let status = source.status();
     let kind = source.headers().get(CONTENT_TYPE).cloned();
-    let stream = stream::try_unfold((source, generation), |(mut source, generation)| async {
-        Ok(source
-            .chunk()
-            .await?
-            .map(|bytes| (Frame::data(bytes), (source, generation))))
+    if let Some(meter) = &mut generation {
+        meter.response(status.as_u16());
+    }
+    let stream = stream::try_unfold((source, generation), |(mut source, mut generation)| async {
+        match source.chunk().await {
+            Ok(Some(bytes)) => Ok(Some((Frame::data(bytes), (source, generation)))),
+            Ok(None) => {
+                if let Some(meter) = &mut generation {
+                    meter.eof();
+                }
+                Ok(None)
+            }
+            Err(error) => {
+                if let Some(meter) = &mut generation {
+                    meter.failed();
+                }
+                Err(error)
+            }
+        }
     });
     let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
     *response.status_mut() = status;
@@ -506,7 +550,7 @@ fn serve() -> Result<()> {
                     upstream: LOCAL_BASE,
                     engine_key: ENGINE_KEY,
                     client,
-                    generation: Arc::new(Semaphore::new(1)),
+                    generation: load::Meter::new(),
                 }),
             )
             .await

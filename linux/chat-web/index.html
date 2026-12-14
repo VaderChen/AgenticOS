@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>AgenticOS · 對話</title><link href="/style.css" rel="stylesheet"><script defer src="/app.js"></script></head>
+<body>
+<main id="signin">
+<form id="login" method="post">
+<div class="brand"><span class="orb"></span>AgenticOS</div>
+<h1>登入本機 Agent</h1><p id="station"></p>
+<label for="user">設備使用者名稱</label><input name="username" id="user" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<label for="pwd">密碼</label><input name="password" id="pwd" type="password" autocomplete="current-password" required>
+<p id="warning" hidden>HTTP 連線未加密。請僅在可信任的區域網路登入。</p>
+<button class="primary">登入</button>
+<label id="rememberLabel"><input type="checkbox" id="remember">記住我 <small id="duration"></small></label><div id="problem" role="alert"></div>
+</form>
+</main>
+<main id="workspace" hidden>
+<aside id="sidebar"><div class="brand"><span class="orb"></span>AgenticOS</div>
+<button id="new" class="primary">＋ 新對話</button><h2>桌面對話</h2><nav id="threads"></nav><button id="logout">登出</button></aside>
+<section id="chat">
+<header><button id="menu" aria-label="對話列表">☰</button><strong id="title">新對話</strong><button id="sync">重新整理</button></header>
+<div id="messages" role="log" aria-live="polite"></div>
+<div id="bottom">
+<div id="status" role="status"></div>
+<form id="composer">
+<div id="modes" role="group" aria-label="對話模式">
+<button type="button" data-mode="chat" aria-pressed="true">對談</button>
+<button type="button" data-mode="generate" aria-pressed="false">生成</button></div>
+<div id="upload" hidden><label for="file">上傳原圖以修改，或直接輸入描述生圖</label><input type="file" id="file" accept="image/png,image/jpeg,image/webp"><button type="button" id="clear">移除</button>
+<label id="reuse"><input type="checkbox" id="last">使用上一張</label></div>
+<textarea required rows="3" id="prompt" aria-label="輸入訊息" placeholder="輸入訊息…" autocomplete="off"></textarea>
+<footer><small>Shift + Enter 換行</small><label id="strength">思維強度 <select id="effort">
+<option value="auto">自動</option><option value="none">關閉</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+</select></label><button id="send" class="primary">送出 ↑</button></footer>
+</form></div>
+</section>
+</main><dialog id="manage" aria-labelledby="manageTitle">
+<form id="editForm"><h2 id="manageTitle">管理對話</h2>
+<p id="subject"></p>
+<div id="actions"><button type="button" id="rename">重新命名</button><button type="button" class="danger" id="delete">刪除</button></div>
+<label id="nameField" hidden>對話名稱<input id="name" autocomplete="off" required></label>
+<p id="notice" hidden>這會同步刪除設備上的 Agent 對話，無法復原。已儲存的圖片會保留。</p>
+<p id="editError" role="alert" class="error"></p>
+<footer><button type="button" id="cancel" autofocus>取消</button><button hidden id="apply">儲存</button></footer>
+</form></dialog><dialog id="viewer" aria-labelledby="pictureTitle">
+<header><h2 id="pictureTitle">原圖</h2><button id="closeImage" autofocus>關閉</button></header>
+<p id="loading" role="status"></p><img id="full" alt="Agent 生成的原圖" hidden>
+<a id="download" hidden>下載原圖</a></dialog></body></html>

@@ -204,7 +204,7 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "data_checksums", "timestamp_convert", "convert_world_time", "json_pointer",
         "json_tools", "table_query", "uuid_inspect", "regex_test",
         "table_tools", "table_join", "json_keys", "json_merge", "json_patch",
-        "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select",
+        "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -288,6 +288,9 @@ fn apple_guest_tools_are_scoped_and_share_mcp_schemas() -> Result<()> {
     let names: std::collections::HashSet<_> = entries.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), entries.len());
     assert!(names.contains("json_compare_records") && names.contains("table_join"));
+    assert!(names.contains("text_diff_whitespace"));
+    let args = json!({"left":" a\t\r\n","right":"a\n","context":"3","whitespace":"edges"});
+    assert_eq!(invoke(&format!("text_diff_whitespace\t{args}"))?["equal"], true);
     assert!(names.contains("text_diff_select"));
     let args = json!({"left":"a\nb\n","right":"x\na\nc\n","context":"0","hunks":"2"});
     let selected = invoke(&format!("text_diff_select\t{args}"))?;

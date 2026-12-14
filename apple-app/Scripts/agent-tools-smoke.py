@@ -150,6 +150,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "color_contrast": dict(foreground="#000", background="#fff"),
                     "text_frequency": dict(text="甲 乙 甲", mode="words"),
                     "text_stats": dict(text="文字🌏"),
+                    "text_diff_whitespace": dict(left=" a", right="a", context="0", whitespace="edges"),
                     "text_diff_select": dict(left="a\nb\n", right="x\na\nc\n", context="0", hunks="2"),
                     "text_diff": dict(left="舊", right="新", context="1"),
                     "data_codec": {"text": "ab", "from": "utf8", "to": "hex"},

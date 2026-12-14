@@ -3,6 +3,7 @@
 #include "../linux/text-editor.c"
 #include "../linux/shell-menu.c"
 #include "../linux/font.h"
+#include "../linux/quick-launch.h"
 #include "../linux/print-view.h"
 #include "../linux/desktop-open.h"
 #include <assert.h>
@@ -562,6 +563,100 @@ static void line_key(unsigned key,bool duplicate) {
   if (duplicate) on_key(KEY_LEFT_SHIFT,false);
   on_key(KEY_LEFT_ALT,false);
 }
+static void verify_agent_lines(void) {
+  desktop_open_start();
+  text_editor_show();
+  const char *draft = "測試草稿\n  第二行\n末行";
+  text_editor_insert(draft);
+  move_to(0,false);
+  char stale[64], reply[TEXT_EDITOR_POSITION_REPLY];
+  snprintf(stale,sizeof stale,"%s\tdelete",line_token());
+  move_to(row_start(1),false);
+  assert(!text_editor_line_request(stale,reply,sizeof reply));
+  move_to(0,false);
+  assert(!text_editor_line_request(stale,reply,sizeof reply));
+  ctrl(KEY_F);
+  assert(!strcmp(line_token(),"-"));
+  press(KEY_ESCAPE);
+  assert(!strcmp(edit.text,draft));
+  pid_t child=fork();
+  assert(child>=0);
+  if (!child) {
+    execlp("python3","python3","/tests/editor_lines_mcp_smoke.py",(char *)NULL);
+    _exit(127);
+  }
+  int status=0;
+  pid_t stopped=0;
+  for (unsigned i=0;i<1600 && !stopped;++i) {
+    position_event();
+    stopped=waitpid(child,&status,WNOHANG);
+  }
+  assert(stopped==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  assert(!strcmp(edit.text,draft) && edit.dirty && !edit.operation && !*edit.path);
+  assert(text_editor_position_reply(reply,sizeof reply,3) && !strncmp(reply,"v3\t",3));
+  assert(text_editor_position_reply(reply,sizeof reply,2) && !strncmp(reply,"v2\t",3));
+  assert(text_editor_position(reply,sizeof reply) && !strncmp(reply,"v1\t",3));
+  puts("前景草稿、位置核對、過期代碼及舊版位置協定通過。");
+}
+
+static void verify_line_actions(void) {
+  char reply[8192];
+  for (unsigned lang=0;lang<4;++lang) {
+    desktop_set_language(lang);
+    assert(quick_launch_shortcuts_request("list",reply,sizeof reply)>3);
+    assert(strstr(reply,"document-join-lines\ttext-editor\t") && strstr(reply,"document-delete-lines\ttext-editor\t"));
+  }
+  desktop_set_language(1);
+  assert(quick_launch_shortcuts_request("search\t合併行",reply,sizeof reply)>3 && strstr(reply,"Ctrl+J"));
+  assert(quick_launch_shortcuts_request("search\t刪除整行",reply,sizeof reply)>3 && strstr(reply,"Ctrl+Shift+K"));
+  text_editor_show();
+  clipboard_copy("剪貼簿保留");
+  const char original[] = "  甲 \t\n\t乙二\n   \n丙\n尾";
+  text_editor_insert(original);
+  move_to(2,false);
+  ctrl(KEY_J);
+  assert(!strcmp(edit.text,"  甲 乙二\n   \n丙\n尾") && edit.cursor==strlen("  甲"));
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original) && edit.cursor==2);
+  edit.anchor=row_start(4);
+  move_to(2,true);
+  ctrl(KEY_J);
+  assert(!strcmp(edit.text,"  甲 乙二 丙\n尾") && !edit.cursor && edit.anchor==line_end(0));
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original) && edit.cursor==2 && edit.anchor==row_start(4));
+  ctrl_shift(KEY_K);
+  assert(!strcmp(edit.text,"尾") && edit.cursor==edit.length && edit.cursor==edit.anchor);
+  ctrl_shift(KEY_K);
+  assert(!edit.length && !edit.cursor && !edit.anchor);
+  ctrl(KEY_Z);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original));
+  ctrl(KEY_A);
+  text_editor_insert("甲乙\n丙丁\n戊己\n");
+  move_to(row_start(1)+strlen("丙"),false);
+  ctrl_shift(KEY_K);
+  assert(!strcmp(edit.text,"甲乙\n戊己\n") && edit.cursor==strlen("甲乙\n戊"));
+  move_to(edit.length,false);
+  ctrl_shift(KEY_K);
+  assert(!strcmp(edit.text,"甲乙\n戊己") && edit.cursor==row_start(1));
+  ctrl(KEY_J);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,"甲乙\n戊己\n"));
+  ctrl_shift(KEY_Z);
+  ctrl(KEY_F);
+  ctrl(KEY_J);
+  ctrl_shift(KEY_K);
+  assert(!strcmp(edit.text,"甲乙\n戊己"));
+  press(KEY_ESCAPE);
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,"剪貼簿保留"));
+  ctrl(KEY_W);
+  press(KEY_RIGHT);
+  press(KEY_ENTER);
+  assert(!window_get(WIN_TEXT_EDITOR)->open);
+  puts("合併行、刪除整行、復原重做、搜尋欄、剪貼簿及四語快捷鍵查詢通過。");
+}
+
 static void verify_move_lines(void) {
   text_editor_show();
   clipboard_copy("剪貼簿保留");
@@ -780,6 +875,14 @@ int main(int argc,char **argv) {
   desktop_set_language(1);
   draw(NULL);
   window_close(WIN_WIFI);
+  if (getenv("AOS_EDITOR_AGENT_SMOKE")) {
+    verify_agent_lines();
+    return 0;
+  }
+  if (getenv("AOS_LINE_ACTIONS_SMOKE")) {
+    verify_line_actions();
+    return 0;
+  }
   if (getenv("AOS_POSITION_SMOKE")) {
     verify_location(path);
     window_close(WIN_TEXT_EDITOR);
@@ -953,5 +1056,6 @@ int main(int argc,char **argv) {
   verify_find_replace();
   verify_indent();
   verify_move_lines();
+  verify_line_actions();
   puts("系統選單、新建與開啟、首次儲存、無效檔案草稿保護及另存副本均通過。");
 }
