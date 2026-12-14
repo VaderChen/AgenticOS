@@ -1,0 +1,113 @@
+//! 只保留前 K 筆，原列與未跳脫文字直接借用輸入。
+use super::{pointer_path, scalar};
+use crate::table_tools::{Decimal, decimal};
+use anyhow::{Context, Result, ensure};
+use serde_json::value::RawValue;
+use std::{borrow::Cow, cmp::Reverse, collections::BinaryHeap};
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Key<'a> {
+    Number(Decimal),
+    Text(Cow<'a, str>),
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Order<'a> {
+    Asc(Key<'a>),
+    Desc(Reverse<Key<'a>>),
+}
+
+pub(super) struct Rank<'a> {
+    path: Vec<String>,
+    limit: usize,
+    ascending: bool,
+    text: bool,
+    seen: usize,
+    // 堆頂是最先淘汰的列。只反轉排序鍵，跨 JSONL 陣列的同分列也依抵達順序保留。
+    heap: BinaryHeap<(Order<'a>, usize, &'a str)>,
+}
+
+impl<'a> Rank<'a> {
+    pub(super) fn new(pointer: &str, limit: usize, ascending: bool, text: bool) -> Result<Self> {
+        ensure!((1..=4096).contains(&limit), "排名筆數須介於 1 到 4096");
+        Ok(Self {
+            path: pointer_path(pointer)?,
+            limit,
+            ascending,
+            text,
+            seen: 0,
+            heap: BinaryHeap::new(),
+        })
+    }
+
+    pub(super) fn push(&mut self, row: &'a RawValue) -> Result<()> {
+        let field = scalar(row, &self.path)?;
+        let key = if self.text {
+            Key::Text(field)
+        } else {
+            Key::Number(decimal(&field).context("排名欄位須為十進位數字，不支援指數")?)
+        };
+        let order = if self.ascending {
+            Order::Asc(key)
+        } else {
+            Order::Desc(Reverse(key))
+        };
+        let candidate = (order, self.seen, row.get());
+        self.seen += 1;
+        if self.heap.len() < self.limit {
+            self.heap.push(candidate);
+        } else if let Some(mut worst) = self.heap.peek_mut() {
+            if candidate < *worst {
+                *worst = candidate;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(self, out: &mut String) {
+        for (_, _, row) in self.heap.into_sorted_vec() {
+            if out.len() > 1 {
+                out.push(',');
+            }
+            out.push_str(row);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::run;
+    use anyhow::Result;
+
+    #[test]
+    fn rank_is_stable_across_arrays_and_preserves_raw_rows() -> Result<()> {
+        let input = r#"{"rows":[{"k":"1.00","i":1},{"k":-3}]}
+{"rows":[{"k":1,"i":2},{"k":9007199254740993.0001,"z":1e9999}]}"#;
+        let step =
+            r#"[{"op":"rank","from":"jsonl","rows_pointer":"/rows","pointer":"/k","limit":2}]"#;
+        assert_eq!(
+            run(input, step)?,
+            r#"[{"k":9007199254740993.0001,"z":1e9999},{"k":"1.00","i":1}]"#
+        );
+        let asc = step.replace("\"limit\"", "\"ascending\":true,\"limit\"");
+        assert_eq!(run(input, &asc)?, r#"[{"k":-3},{"k":"1.00","i":1}]"#);
+        Ok(())
+    }
+
+    #[test]
+    fn rank_checks_all_rows_even_after_filling_the_heap() {
+        let step = r#"[{"op":"rank","pointer":"/n","limit":1}]"#;
+        for bad in [
+            "{}",
+            r#"{"n":1,"n":3}"#,
+            r#"{"n":[]}"#,
+            r#"{"n":1e3}"#,
+            r#"{"n":null}"#,
+        ] {
+            assert!(run(&format!(r#"[{{"n":9}},{bad}]"#), step).is_err());
+        }
+        for limit in ["0", "4097", "-1"] {
+            assert!(run("[]", &step.replace(":1}", &format!(":{limit}}}"))).is_err());
+        }
+    }
+}

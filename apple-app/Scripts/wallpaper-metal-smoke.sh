@@ -27,7 +27,13 @@ func check(_ width: Int, _ height: Int) {
         }
         let image = CIImage(bitmapData: data, bytesPerRow: width * 4, size: bounds.size,
                             format: .BGRA8, colorSpace: color)
-        let output = renderer.render(image, bounds: bounds, colorSpace: color)!
+        let (output, changed) = renderer.render(image, bounds: bounds, colorSpace: color)!
+        precondition(changed)
+        // 重複次數超過一輪，不能因此覆寫目前或前一張已交付的緩衝區。
+        for _ in 0..<4 {
+            let duplicate = renderer.render(image, bounds: bounds, colorSpace: color)!
+            precondition(!duplicate.changed && duplicate.pixels === output)
+        }
         slots.append(ObjectIdentifier(output))
         let command = queue.makeCommandBuffer()!
         let blit = command.makeBlitCommandEncoder()!
@@ -39,7 +45,20 @@ func check(_ width: Int, _ height: Int) {
         guard Data(bytes: readback.contents(), count: count) == data else { print("像素不符", width, height, phase); exit(1) }
     }
     precondition(Set(slots).count == 3 && slots.prefix(3).elementsEqual(slots.suffix(3)))
-    print("像素及緩衝區輪替通過", width, height)
+    // 每次只改一個色彩位元，包含不滿一個 SIMD 群組的列尾和跨步邊界。
+    var data = Data(repeating: 255, count: count)
+    func submit() -> Bool {
+        let image = CIImage(bitmapData: data, bytesPerRow: width * 4, size: bounds.size,
+                            format: .BGRA8, colorSpace: color)
+        return renderer.render(image, bounds: bounds, colorSpace: color)!.changed
+    }
+    precondition(submit())
+    for i in [0, 31, 32, 4095, 4096, width*height/2, width*height-1] where i < width*height {
+        data[4*i] ^= 1
+        precondition(submit())
+        precondition(!submit())
+    }
+    print("像素、重複畫格、單一位元變動及緩衝區輪替通過", width, height)
 }
 
 for (width, height) in [(640,360), (518,360), (517,359), (360,250), (1,1)] {

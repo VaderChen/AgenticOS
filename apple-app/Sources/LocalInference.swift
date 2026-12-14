@@ -5,6 +5,109 @@ import llama
 import os
 #endif
 
+// 推論迴圈可能長時間佔用 actor。讓事件佇列先更新訊號，下一批即可降載。
+final class InferencePressure: @unchecked Sendable {
+    enum Level: Sendable { case normal, warning, critical }
+    static let shared = InferencePressure()
+    private let lock = NSLock()
+    private var level = Level.normal
+    private let source = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.normal, .warning, .critical], queue: DispatchQueue(label: "AgenticOS.inference.pressure"))
+
+    var current: Level { lock.withLock { level } }
+
+    static func classify(_ event: DispatchSource.MemoryPressureEvent) -> Level {
+        if event.contains(.critical) { return .critical }
+        return event.contains(.warning) ? .warning : .normal
+    }
+
+    private init() {
+        #if os(macOS)
+        // App 可能在系統已發出警告之後才啟動，初次讀取失敗仍可接收後續通知。
+        var raw: UInt32 = 0
+        var size = MemoryLayout.size(ofValue: raw)
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &raw, &size, nil, 0) == 0 {
+            level = Self.classify(.init(rawValue: UInt(raw)))
+        }
+        #endif
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let next = Self.classify(self.source.data)
+            self.lock.withLock { self.level = next }
+            if next != .normal {
+                Task { await LocalInference.shared.reclaimWhenIdle() }
+            }
+        }
+        source.activate()
+    }
+}
+
+// 桌面預載、模型驗證和回答可能交錯。等最後一位使用者結束再釋放共用權重。
+struct InferenceUsage {
+    private(set) var count = 0
+    private var reclaim = false
+
+    mutating func begin(pressure: InferencePressure.Level) {
+        count += 1
+        // 在壓力期間建立的縮小配置，只保留至本輪工作完成。
+        if pressure != .normal { reclaim = true }
+    }
+
+    mutating func requestReclaim() -> Bool {
+        reclaim = count > 0
+        return !reclaim
+    }
+
+    mutating func end(pressure: InferencePressure.Level) -> Bool {
+        precondition(count > 0)
+        count -= 1
+        guard count == 0 else { return false }
+        defer { reclaim = false }
+        return reclaim || pressure != .normal
+    }
+}
+
+// 每次評估沿用既有模型與 KV 快取，只調整下一批送入的工作量。
+struct InferenceBudget: Equatable {
+    let threads: Int32
+    let batch: Int
+    let idleSeconds: Int
+
+    init(cores: Int, maximum: Int, thermal: ProcessInfo.ThermalState, lowPower: Bool,
+         pressure: InferencePressure.Level = .normal) {
+        let limits: (Int, Int, Int)
+        switch thermal {
+        case .critical: limits = (1, 32, 5)
+        case .serious: limits = (2, 64, 30)
+        default: limits = lowPower ? (2, 128, 60) : (4, 512, 300)
+        }
+        let memory = Self.memoryLimits(pressure)
+        threads = Int32(max(1, min(cores, limits.0, memory.threads)))
+        batch = max(1, min(maximum, limits.1, memory.batch))
+        idleSeconds = pressure == .normal ? limits.2 : 0
+    }
+
+    private static func memoryLimits(_ pressure: InferencePressure.Level) -> (threads: Int, batch: Int) {
+        switch pressure {
+        case .normal: return (4, 512)
+        case .warning: return (2, 128)
+        case .critical: return (1, 32)
+        }
+    }
+
+    static func allocation(gpu: Bool, pressure: InferencePressure.Level) -> (batch: UInt32, microbatch: UInt32) {
+        let batch = min(gpu ? 512 : 256, memoryLimits(pressure).batch)
+        return (UInt32(batch), UInt32(min(batch, gpu ? 512 : 128)))
+    }
+
+    static func current(maximum: Int) -> Self {
+        let system = ProcessInfo.processInfo
+        return Self(cores: system.activeProcessorCount, maximum: maximum,
+                    thermal: system.thermalState, lowPower: system.isLowPowerModeEnabled,
+                    pressure: InferencePressure.shared.current)
+    }
+}
+
 // 單一推論執行器共用權重，對話上下文由各環境個別傳入。
 actor LocalInference {
     static let shared = LocalInference()
@@ -38,6 +141,38 @@ actor LocalInference {
     private let contextSize = 2_048
     private let outputTokens = 256
 
+    private var usage = InferenceUsage()
+    private var idleRelease: Task<Void, Never>?
+
+    private func beginUse() {
+        usage.begin(pressure: InferencePressure.shared.current)
+        idleRelease?.cancel()
+        idleRelease = nil
+    }
+
+    private func endUse() {
+        if usage.end(pressure: InferencePressure.shared.current) {
+            unload()
+            return
+        }
+        guard usage.count == 0, model != nil else { return }
+        let delay = InferenceBudget.current(maximum: 512).idleSeconds
+        idleRelease = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            await self.releaseIfIdle()
+        }
+    }
+
+    func reclaimWhenIdle() {
+        if usage.requestReclaim() { unload() }
+    }
+
+    private func releaseIfIdle() {
+        guard !Task.isCancelled, usage.count == 0 else { return }
+        unload()
+    }
+
     func releaseContext() {
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
         if #available(macOS 15, iOS 18, *) { (neuralEngine as? NeuralEngineInference)?.clear() }
@@ -70,6 +205,8 @@ actor LocalInference {
     }
 
     func unload() {
+        idleRelease?.cancel()
+        idleRelease = nil
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
         cancelNeuralPreparation()
         #endif
@@ -86,7 +223,7 @@ actor LocalInference {
             #else
             let hasHeadroom = true
             #endif
-            if hasHeadroom {
+            if hasHeadroom && InferencePressure.shared.current == .normal {
                 suspendedNeuralEngine.setObject(neuralEngine, forKey: loadedFile as NSURL)
                 unloadModel(keepingPrefill: true)
                 return
@@ -114,6 +251,8 @@ actor LocalInference {
 
     func reply(to prompt: String, history: [TranscriptEntry], conversation directory: URL, model option: LocalModel, file: URL,
                preview: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        beginUse()
+        defer { endUse() }
         if option.usesNeuralEngine {
             try await prepareNeuralModel(option, directory: file)
             guard loadedFile == file else { throw CancellationError() }
@@ -135,7 +274,7 @@ actor LocalInference {
         }
         guard let model, let vocabulary = llama_model_get_vocab(model) else { throw LocalModelError.load }
         let system = ("system", "你是 AgenticOS，請以繁體中文簡潔回答。")
-        var messages = history.filter { $0.kind != .tool }.suffix(8).map { ($0.kind.rawValue, $0.text) }
+        var messages = TranscriptEntry.visibleSuffix(history, limit: 8).map { ($0.kind.rawValue, $0.text) }
         messages.append(("user", prompt))
         var formatted = try chat([system] + messages, model: model, option: option)
         var tokens = try tokenizePrompt(formatted, vocabulary: vocabulary)
@@ -172,6 +311,8 @@ actor LocalInference {
 
     func prepareNeuralModel(_ option: LocalModel, directory: URL,
                             verifiedFiles: [String: LocalModels.VerifiedWeight] = [:]) async throws {
+        beginUse()
+        defer { endUse() }
         #if (os(macOS) && arch(arm64)) || (os(iOS) && !targetEnvironment(simulator))
         if #available(macOS 15, iOS 18, *), option.usesNeuralEngine {
             try Task.checkCancellation()
@@ -296,6 +437,7 @@ actor LocalInference {
             suspendedNeuralEngine.removeAllObjects()
             return
         }
+        guard InferencePressure.shared.current == .normal else { return }
         let pending = engine.pendingPrefill
         neuralPrefillTask = Task.detached(priority: .userInitiated) { [weak self] in
             var refreshed: [URL: LocalModels.VerifiedWeight]?
@@ -379,14 +521,26 @@ actor LocalInference {
         defer { llama_batch_ext_free(batch) }
 
         let prefix = memory.map { reusablePrefix(tokens, memory: $0) } ?? 0
-        let batchSize = Int(llama_n_batch(context))
-        for start in stride(from: prefix, to: tokens.count, by: batchSize) {
+        let maximum = Int(llama_n_batch(context))
+        var threads: Int32 = 0
+        func tune() -> Int {
+            let budget = InferenceBudget.current(maximum: maximum)
+            if threads != budget.threads {
+                threads = budget.threads
+                llama_set_n_threads(context, threads, threads)
+            }
+            return budget.batch
+        }
+        var start = prefix
+        while start < tokens.count {
             try Task.checkCancellation()
+            let end = min(start + tune(), tokens.count)
             llama_batch_ext_clear(batch)
-            for position in start..<min(start + batchSize, tokens.count) {
+            for position in start..<end {
                 try append(tokens[position], at: position, to: batch, requestingLogits: position == tokens.count - 1)
             }
             guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else { throw LocalModelError.inference }
+            start = end
         }
 
         evaluatedTokens = tokens
@@ -394,7 +548,8 @@ actor LocalInference {
         var piece = [CChar](repeating: 0, count: 256)
         var lastPreview = ""
         var previewDue = ContinuousClock.now
-        for _ in 0..<outputTokens {
+        for step in 0..<outputTokens {
+            if step % 32 == 0 { _ = tune() }
             try Task.checkCancellation()
             let token = try sampleToken(context: context)
             if llama_vocab_is_eog(vocabulary, token) { break }
@@ -476,11 +631,12 @@ actor LocalInference {
             }
         }
         #endif
-        parameters.n_batch = gpuOffload ? 512 : 256
-        parameters.n_ubatch = gpuOffload ? 512 : 128
+        let allocation = InferenceBudget.allocation(gpu: gpuOffload, pressure: InferencePressure.shared.current)
+        parameters.n_batch = allocation.batch
+        parameters.n_ubatch = allocation.microbatch
         // 每批最多讀取一個位置的分數，依此限制 Metal 圖形的預留空間。
         parameters.n_outputs_max = 1
-        parameters.n_threads = Int32(min(4, ProcessInfo.processInfo.activeProcessorCount))
+        parameters.n_threads = InferenceBudget.current(maximum: Int(allocation.batch)).threads
         parameters.n_threads_batch = parameters.n_threads
         if backendSamplingAvailable, gpuOffload,
            let chain = makeGreedySampler(), let sampler = GreedyBackend(chain: chain) {

@@ -11,16 +11,25 @@ function invoke(args,input) {
 const apps=JSON.parse(invoke(["--bundled-apps-json"]));
 const pkg=JSON.parse(apps.find(app=>app.id==="development.codec").package);
 assert.equal(pkg.category,"development");
-const formats=["utf8","base64","base64url","hex","url","form","json-string"];
+const formats=["utf8","base64","base64url","base32","base32hex","hex","url","form","json-string","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape"];
 const lookup=JSON.parse(invoke(["--find-tools","解碼 Base64","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"data_codec");
 for(const field of ["from","to"])assert.deepEqual(lookup.tool.parameters.properties[field].enum,formats);
 const raw=Buffer.from(Array.from({length:256},(_,i)=>i));
-for(const format of formats.filter(f=>!["utf8","json-string"].includes(f))) {
+for(const format of formats.filter(f=>!["utf8","json-string","codepoints","unicode-escape"].includes(f))) {
   const encoded=invoke(["--codec","raw",format],raw);
   assert.deepEqual(invoke(["--codec",format,"raw"],encoded),raw);
 }
-const invalid=[["form","%4Z"],["json-string","123"],["json-string","{}"],["json-string",'"\\ud800"'],["json-string",'"a" "b"'],["base64","Zh=="],["base64url","AB+"],["url","%2"],["hex","你好"],["hex","ff"]];
+assert.equal(pkg.revision,5);
+for(const [format,expected] of [["base32","MZXW6YTBOI======"],["base32hex","CPNMUOJ1E8======"]]){
+  assert.equal(invoke(["--codec","utf8",format],"foobar").toString(),expected);
+  assert.equal(invoke(["--codec",format,"utf8"],expected.toLowerCase()).toString(),"foobar");
+}
+const invalid=[
+  ["codepoints","U+D800"],["codepoints","U+110000"],["codepoints","U+123"],["codepoints","U+0041U+0042"],
+  ["unicode-escape","\\uD800"],["unicode-escape","\\uDC00"],["unicode-escape","\\uD800\\u0041"],
+  ["unicode-escape","\\u123"],["unicode-escape","\\u00GG"],
+["base32","MZ======"],["base32","MY"],["base32","MY====A="],["base32","M0======"],["base32hex","W0======"],["base32hex","CP======"],["form","%4Z"],["json-string","123"],["json-string","{}"],["json-string",'"\\ud800"'],["json-string",'"a" "b"'],["base64","Zh=="],["base64url","AB+"],["url","%2"],["hex","你好"],["hex","ff"]];
 for(const [format,input] of [...invalid,["utf8","a".repeat(1048577)]]) {
   const run=spawnSync(binary,["--codec",format,"utf8"],{input});
   assert.notEqual(run.status,0);
@@ -58,6 +67,14 @@ async function check(engine) {
       assert.equal(await page.inputValue("#result"),"a+%2B%0A%F0%9F%A7%A9");
       await page.click("#swap");
       assert.equal(await page.inputValue("#result"),'"a +\\n🧩"');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.selectOption("#from","codepoints");
+      await page.selectOption("#to","unicode-escape");
+      await page.fill("#source","u+4e2d U+1F9E9 U+0065 U+0301");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),"\\u4E2D\\uD83E\\uDDE9\\u0065\\u0301");
+      await page.click("#swap");
+      assert.equal(await page.inputValue("#result"),"U+4E2D U+1F9E9 U+0065 U+0301");
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       if(locale==="zh-TW"){
         for(const from of formats)for(const to of formats){
@@ -99,7 +116,7 @@ async function check(engine) {
       assert.deepEqual(errors,[]);
       await page.close();
     }
-    console.log(engine.name(),"四語版面、49 組轉換、交換、快捷鍵與格式錯誤通過");
+    console.log(engine.name(),"四語版面、256 組轉換、交換、快捷鍵與格式錯誤通過");
   } finally { await browser.close(); }
 }
 (async()=>{ for(const engine of [chromium,webkit])await check(engine); })().catch(error=>{console.error(error);process.exitCode=1;});

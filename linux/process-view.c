@@ -146,10 +146,13 @@ enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CEL
        RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74, MAP_STEP = 70,
        DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65, GPU_STEP = 70, GPU_NARROW_STEP = 104 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
-enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS, MEMORY_PEAK_RSS=MEMORY_DETAILS, MEMORY_PEAK_VIRTUAL };
+enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS, MEMORY_PEAK_RSS=MEMORY_DETAILS, MEMORY_PEAK_VIRTUAL,
+       MEMORY_VIRTUAL_SIZE, MEMORY_LOCKED, MEMORY_PAGE_TABLES, MEMORY_STATUS_END };
 static const struct { const char *key; unsigned label; } memory_fields[] = {
   {"mem",T_proc_memory_resident}, {"pss",T_proc_memory_pss},
   {"peak_rss",T_proc_memory_peak_rss}, {"peak_virtual",T_proc_memory_peak_virtual},
+  {"virtual_size",T_proc_memory_virtual_size}, {"locked",T_proc_memory_locked},
+  {"page_tables",T_proc_memory_page_tables}, {"private_rss",T_proc_memory_private_rss},
   {"private_clean",T_proc_memory_private_clean}, {"private_dirty",T_proc_memory_private_dirty},
   {"shared_clean",T_proc_memory_shared_clean}, {"shared_dirty",T_proc_memory_shared_dirty},
   {"anonymous",T_proc_memory_anonymous}, {"pss_anon",T_proc_memory_pss_anon},
@@ -220,7 +223,7 @@ struct ResourceRow {
   union {
     struct {
       uint64_t thread_start;
-      char thread_state, last_cpu[11], cpu_seconds[32];
+      char thread_state, last_cpu[11], cpu_value[32];
       bool stamped;
     };
     struct DeletedFile deleted;
@@ -241,6 +244,7 @@ struct DescriptorSelection {
 };
 static struct {
   enum ResourcePage page, choice;
+  enum ThreadOrder { THREAD_DEFAULT, THREAD_TOTAL, THREAD_LIVE } thread_order;
   bool available, overview, locations, threads, runtime, memory, maps, deleted_files, gpu, activity, identity, cgroups, socket_details, file_details,
        queued, ended;
   int fd, location_focus;
@@ -359,6 +363,7 @@ void process_view_reset(void) {
   resources.overview = false;
   resources.locations = false;
   resources.threads = false;
+  resources.thread_order = THREAD_DEFAULT;
   resources.runtime = false;
   resources.memory = false;
   resources.maps = false;
@@ -1061,7 +1066,9 @@ static void start_resources(void) {
     [RESOURCE_FILE_DETAIL]="file-detail",
     [RESOURCE_OVERVIEW]="overview",
   };
-  char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" :
+  char *mode = resources.page == RESOURCE_THREADS && resources.runtime ?
+               (resources.thread_order == THREAD_LIVE ? "threads-live" :
+                resources.thread_order == THREAD_TOTAL ? "threads-cpu" : "threads-stamped") :
                resources.page == RESOURCE_FILES && resources.file_details ? "files-stamped" :
                resources.page == RESOURCE_SOCKETS && resources.socket_details ? "sockets-detail" : modes[resources.page];
   char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL,NULL,NULL};
@@ -1184,11 +1191,11 @@ static bool thread_fields(char **text, struct ResourceRow *row) {
   char *state = strsep(text,"\t"), *cpu = strsep(text,"\t"), *seconds = strsep(text,"\t");
   if (!state || strlen(state) != 1 || !cpu || strlen(cpu) >= sizeof row->last_cpu ||
       strspn(cpu,"0123456789") != strlen(cpu) || !seconds || !*seconds ||
-      strlen(seconds) >= sizeof row->cpu_seconds || strspn(seconds,"0123456789.") != strlen(seconds))
+      strlen(seconds) >= sizeof row->cpu_value || strspn(seconds,"0123456789.") != strlen(seconds))
     return false;
   row->thread_state = *state;
   strcpy(row->last_cpu,cpu);
-  strcpy(row->cpu_seconds,seconds);
+  strcpy(row->cpu_value,seconds);
   return *text != NULL;
 }
 
@@ -2093,6 +2100,18 @@ static void activity_counter_text(unsigned field,char *value,size_t capacity) {
   else snprintf(value,capacity,"—");
 }
 
+static struct ControlRect thread_rank_button(int right) {
+  int w = text_width(tr(T_proc_threads_top_cpu))+40;
+  return (struct ControlRect){right-44-w,9,w,36};
+}
+static struct ControlRect thread_live_button(int right) {
+  int w = text_width("CPU %")+40;
+  return (struct ControlRect){thread_rank_button(right).x-6-w,9,w,36};
+}
+static bool thread_rank_available(void) {
+  return resources.page == RESOURCE_THREADS && resources.runtime && can_inspect(detail_process());
+}
+
 static struct ControlRect resource_copy_button(int right) {
   return (struct ControlRect){right-88,10,34,34};
 }
@@ -2578,9 +2597,10 @@ static void draw_process_title(int x,int right,const struct Process *p) {
 
 static void draw_thread(const struct ResourceRow *entry,int x,int y,int w) {
   char cpu[60], activity[RESOURCE_CELL+80];
+  const char *unit = resources.thread_order == THREAD_LIVE ? "%" : " s";
   if (*entry->last_cpu)
-    snprintf(cpu,sizeof cpu,"%s s · CPU %s",entry->cpu_seconds,entry->last_cpu);
-  else snprintf(cpu,sizeof cpu,"%s s",entry->cpu_seconds);
+    snprintf(cpu,sizeof cpu,"%s%s · CPU %s",entry->cpu_value,unit,entry->last_cpu);
+  else snprintf(cpu,sizeof cpu,"%s%s",entry->cpu_value,unit);
   const char *state = state_text(entry->thread_state);
   if (*entry->address) snprintf(activity,sizeof activity,"%s · %s",state,entry->address);
   else snprintf(activity,sizeof activity,"%s",state);
@@ -2593,6 +2613,9 @@ static void draw_thread(const struct ResourceRow *entry,int x,int y,int w) {
 
 static const char *runtime_caption(const char *name) {
   static const struct { const char *key; unsigned title; } labels[] = {
+    {"runtime",T_proc_sched_runtime}, {"runqueue_wait",T_proc_sched_wait},
+    {"timeslices",T_proc_sched_slices}, {"voluntary",T_proc_sched_voluntary},
+    {"involuntary",T_proc_sched_involuntary},
     {"policy",T_proc_sched_policy}, {"last_cpu",T_proc_sched_last_cpu},
     {"cpuset",T_proc_sched_cpus}, {"cpu_mask",T_proc_sched_mask},
     {"rt_priority",T_proc_sched_rt}, {"io_class",T_proc_sched_io}, {"io_level",T_proc_sched_io_level},
@@ -2675,7 +2698,7 @@ static void draw_memory_summary(int x,int right,int top) {
                     T_proc_memory_rollup : T_proc_memory_maps;
   char sources[128];
   snprintf(sources,sizeof sources,"%s%s",tr(source),
-           resources.breakdown.present & ((1u<<MEMORY_PEAK_RSS)|(1u<<MEMORY_PEAK_VIRTUAL)) ? " · status" : "");
+           resources.breakdown.present & ((1u<<MEMORY_STATUS_END)-(1u<<MEMORY_PEAK_RSS)) ? " · status" : "");
   control_fit_caption((struct ControlRect){x+8,top+52,right-x-16,21},sources,DIM,14,false);
 }
 
@@ -2822,7 +2845,13 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   bool descriptor = descriptor_visible();
   bool copy = can_inspect(p) && (socket || descriptor || mapping_selection() || identity_visible() ||
       ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS) && resources.count));
-  draw_process_title(x,copy ? right-54 : right,p);
+  if (thread_rank_available()) {
+    struct ControlRect r = thread_rank_button(right);
+    struct ControlRect live = thread_live_button(right);
+    draw_process_title(x,live.x+30,p);
+    control_action(live.x,live.y,live.w,IC_DOWN,"CPU %",resources.thread_order == THREAD_LIVE);
+    control_action(r.x,r.y,r.w,IC_DOWN,tr(T_proc_threads_top_cpu),resources.thread_order == THREAD_TOTAL);
+  } else draw_process_title(x,copy ? right-54 : right,p);
   if (copy) control_icon_action(resource_copy_button(right),IC_COPY,T_clipboard_copy,false);
   struct ResourceTabs tabs = resource_tabs(right-x);
   draw_resource_buttons(x,tabs);
@@ -3185,7 +3214,7 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     char line[512];
     snprintf(line,sizeof line,"%u · %.275s",thread->id,thread->title);
     control_ellipsis((struct ControlRect){x+pad,bottom,column,row},line,INK,13);
-    snprintf(line,sizeof line,"%s · %s s CPU",state_text(thread->thread_state),thread->cpu_seconds);
+    snprintf(line,sizeof line,"%s · %s s CPU",state_text(thread->thread_state),thread->cpu_value);
     control_ellipsis((struct ControlRect){middle,bottom,column,row},line,DIM,12);
   }
   if (bottom+row<=h-14) {
@@ -3447,6 +3476,15 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     if (control_contains(control_detail_back(left),x,y)) {
       process_view_back();
       return;
+    }
+    if (thread_rank_available()) {
+      enum ThreadOrder order = control_contains(thread_live_button(right),x,y) ? THREAD_LIVE :
+                               control_contains(thread_rank_button(right),x,y) ? THREAD_TOTAL : THREAD_DEFAULT;
+      if (order != THREAD_DEFAULT) {
+        resources.thread_order = order == resources.thread_order ? THREAD_DEFAULT : order;
+        open_resources(RESOURCE_THREADS);
+        return;
+      }
     }
     if ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS || identity_visible() ||
          socket_selection() || descriptor_visible() || mapping_selection()) &&

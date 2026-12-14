@@ -14,8 +14,8 @@ pub const LFE: usize = 3;
 const LFE_GAIN: f32 = 0.5;
 const HEADER: usize = 20;
 const PROFILE_BYTES: usize = DIRECTIONAL.len() * 2 * TAPS * 4;
-const HRIR: &[u8; HEADER + 2 * PROFILE_BYTES] =
-    include_bytes!("../../assets/audio/kemar-7.1-v1.bin");
+const HRIR: &[u8; HEADER + 10 * PROFILE_BYTES] =
+    include_bytes!("../../assets/audio/kemar-7.1-v2.bin");
 
 /// 採 WAVEFORMATEXTENSIBLE 的位元順序，後置和側置各有獨立輸入。
 pub const SPEAKERS: [(&str, Option<i16>); CHANNELS] = [
@@ -30,9 +30,49 @@ pub const SPEAKERS: [(&str, Option<i16>); CHANNELS] = [
 ];
 
 #[derive(Clone, Copy)]
-pub enum Profile {
-    Standard,
-    Large,
+pub struct Profile(usize);
+
+// 水平放在最前面，後面每組高度都依標準、大耳廓排列。
+pub const ELEVATIONS: [i16; 5] = [0, -10, -20, 10, 20];
+impl Profile {
+    pub const STANDARD: Self = Self(0);
+    pub const LARGE: Self = Self(1);
+    pub fn at(self, degrees: i16) -> Option<Self> {
+        ELEVATIONS
+            .iter()
+            .position(|v| *v == degrees)
+            .map(|i| Self(i * 2 + self.0 % 2))
+    }
+    pub fn degrees(self) -> i16 {
+        ELEVATIONS[self.0 / 2]
+    }
+    pub fn configured(self) -> Self {
+        self.at(elevation()).unwrap_or(self)
+    }
+}
+pub fn elevation_path() -> Option<std::path::PathBuf> {
+    std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .map(|home| home.join(".local/share/agenticos/spatial-elevation"))
+}
+// 只在建立音訊串流或讀取設定時存取，音訊回呼不做檔案操作。
+pub fn elevation() -> i16 {
+    fn read() -> Option<i16> {
+        use std::io::Read;
+        let path = elevation_path()?;
+        let metadata = path.symlink_metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > 8 {
+            return None;
+        }
+        let mut raw = String::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(9)
+            .read_to_string(&mut raw)
+            .ok()?;
+        raw.trim().parse().ok().filter(|v| ELEVATIONS.contains(v))
+    }
+    read().unwrap_or(0)
 }
 
 type Spectrum = [Complex32; BINS];
@@ -41,7 +81,7 @@ pub type SurroundBlock = [[f32; CHANNELS]; BLOCK];
 pub type StereoBlock = [[f32; 2]; BLOCK];
 
 fn impulse(profile: Profile, direction: usize, ear: usize) -> [f32; TAPS] {
-    let start = HEADER + profile as usize * PROFILE_BYTES + (direction * 2 + ear) * TAPS * 4;
+    let start = HEADER + profile.0 * PROFILE_BYTES + (direction * 2 + ear) * TAPS * 4;
     std::array::from_fn(|i| {
         let offset = start + i * 4;
         f32::from_le_bytes(HRIR[offset..offset + 4].try_into().unwrap())
@@ -82,7 +122,7 @@ impl Binaural {
     pub fn new(profile: Profile) -> Self {
         debug_assert_eq!(
             HRIR[..HEADER],
-            *b"AOSHRIR1\x80\xbb\x00\x00\x40\x02\x00\x00\x02\x00\x00\x00"
+            *b"AOSHRIR2\x80\xbb\x00\x00\x40\x02\x00\x00\x0a\x00\x00\x00"
         );
         let mut planner = RealFftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(TRANSFORM);
@@ -223,8 +263,8 @@ impl Default for Headroom {
     fn default() -> Self {
         Self {
             delayed: [[0.; 2]; BLOCK],
-            cap: 0.5,
-            gain: 0.5,
+            cap: 1.0,
+            gain: 1.0,
         }
     }
 }
@@ -232,7 +272,7 @@ impl Default for Headroom {
 impl Headroom {
     pub fn process(&mut self, block: &mut StereoBlock) {
         let peak = block.iter().flatten().fold(0f32, |max, x| max.max(x.abs()));
-        let next_cap = (0.89 / peak).min(0.5);
+        let next_cap = (0.89 / peak).min(1.0);
         let start = self.gain.min(self.cap);
         let end = (start + (self.cap - start) * 0.025).min(next_cap);
         let step = (end - start) / BLOCK as f32;
@@ -252,8 +292,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn elevation_and_output_level() {
+        for base in [Profile::STANDARD, Profile::LARGE] {
+            assert!(base.at(11).is_none());
+            for channel in 0..CHANNELS {
+                let responses =
+                    ELEVATIONS.map(|e| channel_response(base.at(e).unwrap(), channel).unwrap());
+                for i in 0..5 {
+                    for j in 0..i {
+                        assert_eq!(responses[i] == responses[j], channel == LFE);
+                    }
+                }
+            }
+        }
+        let mut limiter = Headroom::default();
+        let mut samples = [[0.25, -0.125]; BLOCK];
+        limiter.process(&mut samples);
+        limiter.process(&mut samples);
+        assert_eq!(samples, [[0.25, -0.125]; BLOCK]);
+    }
+
+    #[test]
     fn all_directions_match_the_measured_firs_across_block_boundaries() {
-        for profile in [Profile::Standard, Profile::Large] {
+        for profile in (0..10).map(Profile) {
             for (direction, &channel) in DIRECTIONAL.iter().enumerate() {
                 let mut render = Binaural::new(profile);
                 let mut input = [[0.; CHANNELS]; BLOCK];
@@ -277,15 +338,15 @@ mod tests {
             }
         }
         for (front, side, rear, ear) in [(0, 5, 3, 0), (1, 6, 4, 1)] {
-            let rear = impulse(Profile::Standard, rear, ear);
-            assert_ne!(impulse(Profile::Standard, front, ear), rear);
-            assert_ne!(impulse(Profile::Standard, side, ear), rear);
+            let rear = impulse(Profile::STANDARD, rear, ear);
+            assert_ne!(impulse(Profile::STANDARD, front, ear), rear);
+            assert_ne!(impulse(Profile::STANDARD, side, ear), rear);
         }
     }
 
     #[test]
     fn mixed_channels_and_multiple_input_partitions_match_direct_convolution() {
-        let mut render = Binaural::new(Profile::Standard);
+        let mut render = Binaural::new(Profile::STANDARD);
         let input: Vec<[f32; CHANNELS]> = (0..BLOCK * 4)
             .map(|i| {
                 std::array::from_fn(|c| {
@@ -301,8 +362,8 @@ mod tests {
         let hrir: Vec<_> = (0..DIRECTIONAL.len())
             .map(|direction| {
                 [
-                    impulse(Profile::Standard, direction, 0),
-                    impulse(Profile::Standard, direction, 1),
+                    impulse(Profile::STANDARD, direction, 0),
+                    impulse(Profile::STANDARD, direction, 1),
                 ]
             })
             .collect();
@@ -332,7 +393,7 @@ mod tests {
     #[test]
     fn lfe_is_centered_and_the_limiter_preserves_ear_balance() {
         let energy = |frequency: f32| {
-            let mut render = Binaural::new(Profile::Large);
+            let mut render = Binaural::new(Profile::LARGE);
             let mut out = [[0.; 2]; BLOCK];
             let mut energy = 0.;
             for block in 0..100 {

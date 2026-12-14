@@ -12,6 +12,8 @@ struct Affinity {
     tgid: Option<u32>,
     list: Option<String>,
     mask: Option<String>,
+    voluntary: Option<u64>,
+    involuntary: Option<u64>,
 }
 
 fn affinity(mut reader: impl BufRead) -> Result<Affinity> {
@@ -26,7 +28,8 @@ fn affinity(mut reader: impl BufRead) -> Result<Affinity> {
         let Some(end) = line
             .iter()
             .position(|&b| b == b':')
-            .filter(|&n| matches!(&line[..n], b"Tgid" | b"Cpus_allowed" | b"Cpus_allowed_list"))
+            .filter(|&n| matches!(&line[..n], b"Tgid" | b"Cpus_allowed" | b"Cpus_allowed_list"
+                | b"voluntary_ctxt_switches" | b"nonvoluntary_ctxt_switches"))
         else {
             // 補充群組可能佔很長一行，名稱也可能含非 UTF-8 位元組。
             if !complete {
@@ -41,6 +44,8 @@ fn affinity(mut reader: impl BufRead) -> Result<Affinity> {
         match &line[..end] {
             b"Tgid" => out.tgid = Some(value.parse()?),
             b"Cpus_allowed" => out.mask = Some(value.into()),
+            b"voluntary_ctxt_switches" => out.voluntary = value.parse().ok(),
+            b"nonvoluntary_ctxt_switches" => out.involuntary = value.parse().ok(),
             _ => out.list = Some(value.into()),
         }
     }
@@ -99,6 +104,29 @@ fn read_io_priority(tid: u32) -> io::Result<IoPriority> {
 }
 
 #[derive(Serialize)]
+pub(super) struct SchedulerStats {
+    runtime_ns: u64,
+    runqueue_wait_ns: u64,
+    timeslices: u64,
+}
+
+// 從與 stat 相同的 TID 目錄讀取。核心可能未提供 schedstat。
+fn scheduler_stats(reader: impl Read) -> Option<SchedulerStats> {
+    let mut text = String::new();
+    reader.take(129).read_to_string(&mut text).ok()?;
+    if text.len() > 128 {
+        return None;
+    }
+    let mut fields = text.split_ascii_whitespace();
+    let stats = SchedulerStats {
+        runtime_ns: fields.next()?.parse().ok()?,
+        runqueue_wait_ns: fields.next()?.parse().ok()?,
+        timeslices: fields.next()?.parse().ok()?,
+    };
+    fields.next().is_none().then_some(stats)
+}
+
+#[derive(Serialize)]
 pub(super) struct Scheduling {
     pid: u32,
     tid: u32,
@@ -112,7 +140,27 @@ pub(super) struct Scheduling {
     pub(super) allowed_cpus: Option<String>,
     pub(super) allowed_mask_hex: Option<String>,
     pub(super) io_priority: Option<IoPriority>,
+    voluntary_switches: Option<u64>,
+    involuntary_switches: Option<u64>,
+    schedstat: Option<SchedulerStats>,
     pub(super) io_priority_error: Option<&'static str>,
+}
+
+impl Scheduling {
+    pub(super) fn counters(&self) -> [(&'static str, &'static str, String); 5] {
+        let stats = self.schedstat.as_ref();
+        let number = |n: Option<u64>| n.map(|v| v.to_string()).unwrap_or_default();
+        let duration = |n: Option<u64>| n.map(|v| {
+            format!("{}.{:06} ms", v / 1_000_000, v % 1_000_000)
+        }).unwrap_or_default();
+        [
+            ("runtime", "累計執行時間", duration(stats.map(|s| s.runtime_ns))),
+            ("runqueue_wait", "累計等待 CPU", duration(stats.map(|s| s.runqueue_wait_ns))),
+            ("timeslices", "時間片數", number(stats.map(|s| s.timeslices))),
+            ("voluntary", "自願切換次數", number(self.voluntary_switches)),
+            ("involuntary", "非自願切換次數", number(self.involuntary_switches)),
+        ]
+    }
 }
 
 fn parse(tid: u32, stat: &str, affinity: Affinity) -> Result<Scheduling> {
@@ -135,6 +183,9 @@ fn parse(tid: u32, stat: &str, affinity: Affinity) -> Result<Scheduling> {
         rt_priority,
         allowed_cpus: affinity.list,
         allowed_mask_hex: affinity.mask,
+        voluntary_switches: affinity.voluntary,
+        involuntary_switches: affinity.involuntary,
+        schedstat: None,
         io_priority: None,
         io_priority_error: None,
     })
@@ -183,6 +234,7 @@ pub(super) fn read(tid: u32, group: Option<(u32, u64)>, expected: Option<u64>) -
         return Err(Errno::STALE).context("執行緒身分已變更");
     }
     // 數字 TID 的系統呼叫回來後，從同一描述元確認原執行緒仍在。
+    row.schedstat = open_field(&dir, "schedstat").ok().and_then(scheduler_stats);
     let io_priority = read_io_priority(tid);
     verify_start(&dir, row.start_ticks, &mut buf)?;
     if let Some((leader, _, ticks)) = &leader {
@@ -252,6 +304,9 @@ pub(super) fn print(raw: &str, expected: Option<u64>, json: bool) -> Result<()> 
             };
             writeln!(out, "I/O 排程類別\t{reason}")?;
         }
+        for (_, label, value) in row.counters() {
+            writeln!(out, "{label}\t{}", if value.is_empty() { "—" } else { &value })?;
+        }
     }
     if let Err(e) = out.flush()
         && e.kind() != io::ErrorKind::BrokenPipe
@@ -264,6 +319,22 @@ pub(super) fn print(raw: &str, expected: Option<u64>, json: bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counters_preserve_zero_and_reject_partial_statistics() {
+        let info = affinity(&b"Tgid:\t71\nvoluntary_ctxt_switches:\t0\nnonvoluntary_ctxt_switches:\t18446744073709551615\n"[..]).unwrap();
+        assert_eq!((info.voluntary, info.involuntary), (Some(0), Some(u64::MAX)));
+        let columns: Vec<String> = (3..=22).map(|n| n.to_string()).collect();
+        let mut row = parse(71, &format!("71 (worker) {}", columns.join(" ")), info).unwrap();
+        assert_eq!(row.counters()[0].2, "");
+        row.schedstat = scheduler_stats(&b"12345678 1 20\n"[..]);
+        assert_eq!(row.counters()[0].2, "12.345678 ms");
+        assert_eq!(row.counters()[1].2, "0.000001 ms");
+        assert_eq!(row.counters()[2].2, "20");
+        for invalid in ["", "1 2", "1 2 3 4", "1 -2 3", "1 x 0"] {
+            assert!(scheduler_stats(invalid.as_bytes()).is_none());
+        }
+    }
 
     #[test]
     fn io_priority_decodes_levels_independently_of_device_hints() {

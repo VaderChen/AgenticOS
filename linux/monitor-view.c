@@ -335,6 +335,16 @@ static bool add_helper_group(gid_t gpu) {
 }
 static pid_t start_helper_group(const char *path, char *const args[], int *output,
                                bool merge_errors, bool system,int input,gid_t gpu,int channel) {
+  // 監視器以獨立環境執行，只繼承並行設定，不傳遞其他桌面環境變數。
+  char dispatch_limit[64];
+  char *dispatch_env = NULL;
+  if (!strcmp(path,MONITOR_CLI_PATH)) {
+    const char *limit = getenv("AGENTICOS_MAX_PARALLEL_SAMPLES");
+    if (limit && *limit && strlen(limit) <= 20 && !limit[strspn(limit,"0123456789")]) {
+      snprintf(dispatch_limit,sizeof dispatch_limit,"AGENTICOS_MAX_PARALLEL_SAMPLES=%s",limit);
+      dispatch_env = dispatch_limit;
+    }
+  }
   int fds[2] = {-1,channel};
   if (channel < 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
@@ -358,7 +368,7 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
     char *env[] = {home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-                   NULL};
+                   dispatch_env, NULL};
     execve(path, args, env);
     _exit(127);
   }
@@ -1667,6 +1677,15 @@ static const char *reading_label(const struct Row *row) {
     {"pressure_cpu_some",T_pressure_cpu_some}, {"pressure_memory_some",T_pressure_memory_some},
     {"pressure_memory_full",T_pressure_memory_full}, {"pressure_io_some",T_pressure_io_some},
     {"pressure_io_full",T_pressure_io_full}, {"pressure_load",T_pressure_load},
+    {"agent_ram",T_agent_ram},
+    {"agent_host_ram",T_agent_host_ram},
+    {"agent_group_ram",T_agent_group_ram},
+    {"agent_cpu_quota",T_agent_cpu_quota},
+    {"agent_affinity",T_agent_affinity},
+    {"agent_tasks",T_agent_tasks},
+    {"agent_threads",T_agent_threads},
+    {"agent_cache",T_agent_cache},
+    {"agent_dispatch",T_dispatch_slots},
     {"pressure_running",T_pressure_running}, {"pressure_blocked",T_pressure_blocked},
   };
   if (page == BOOT && boot_runs.earliest.measured && !strcmp(row->key,"boot_first"))
@@ -1674,6 +1693,36 @@ static const char *reading_label(const struct Row *row) {
   for (size_t i = 0; i < sizeof labels / sizeof *labels; ++i)
     if (!strcmp(row->key,labels[i].key)) return tr(labels[i].caption);
   return row->label;
+}
+
+static const char *dispatch_reason(const char *code) {
+  if (!strcmp(code,"capacity")) return tr(T_dispatch_capacity);
+  if (!strcmp(code,"memory")) return tr(T_dispatch_memory);
+  if (!strcmp(code,"io")) return tr(T_dispatch_io);
+  if (!strcmp(code,"cpu")) return tr(T_dispatch_cpu);
+  if (!strcmp(code,"cgroup_memory")) return tr(T_dispatch_cgroup_memory);
+  if (!strcmp(code,"cpu_affinity")) return tr(T_dispatch_cpu_affinity);
+  if (!strcmp(code,"cgroup_cpu")) return tr(T_dispatch_cgroup_cpu);
+  if (!strcmp(code,"cgroup_pids")) return tr(T_dispatch_cgroup_pids);
+  if (!strcmp(code,"thermal")) return tr(T_dispatch_thermal);
+  if (!strcmp(code,"low_power")) return tr(T_dispatch_low_power);
+  if (!strcmp(code,"contention")) return tr(T_dispatch_contention);
+  return tr(T_unknown);
+}
+
+static void dispatch_reading(const struct Row *r,int x,int y,int right) {
+  char text[160];
+  snprintf(text,sizeof text,"%s · %s",r->value,dispatch_reason(r->unit));
+  label(x,y+6,text,INK,1,right);
+  int end=x+text_width(text);
+  unsigned workers,capacity;
+  char extra;
+  if (right-end<64 || sscanf(r->value,"%1u / %1u%c",&workers,&capacity,&extra)!=2 ||
+      !workers || workers>capacity || capacity>4) return;
+  int width=(right-end-12)/(int)capacity;
+  if (width>20) width=20;
+  for (unsigned i=0;i<capacity;++i)
+    rect(right-(int)(capacity-i)*width,y+11,width-3,7,i<workers ? ACCENT : LINE);
 }
 
 static uint64_t boot_run_duration(struct BootRun run) {
@@ -4623,9 +4672,15 @@ void monitor_draw(int w, int h) {
       name_x += 24;
     }
     label(name_x, y + 6, name, DIM, 1, split - 4);
+    if ((page == PRESSURE || page == MEMORY) && !strcmp(r->key,"agent_dispatch")) {
+      dispatch_reading(r,split,y,value_right);
+      continue;
+    }
     char value[166];
     if (page == BOOT && !strcmp(r->key,"boot_renderer"))
       snprintf(value,sizeof value,"%s",!strcmp(r->value,"vulkan") ? "Vulkan" : tr(T_software_renderer));
+    else if (page == PRESSURE && !strcmp(r->key,"agent_threads") && !strcmp(r->value,"auto"))
+      snprintf(value,sizeof value,"%s",tr(T_dispatch_engine_auto));
     else if (page == MEMORY && !strcmp(r->unit,"B")) monitor_format_bytes(value,sizeof value,strtoull(r->value,NULL,10));
     else snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
     label(split, y + 6, value, INK, 1, value_right);

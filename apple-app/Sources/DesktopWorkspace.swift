@@ -127,6 +127,37 @@ private final class MediaConversion {
     static func music(_ source: URL) -> Bool {
         ["flac","mp3","m4a","aac","alac","aif","aiff","wav"].contains(source.pathExtension.lowercased())
     }
+    // 外接音樂無法預解碼時，仍優先從完整的本機壓縮檔播放。只複製資料，不搬移來源。
+    func localCopy(_ source: URL) async throws -> URL {
+        let copy = directory.appendingPathComponent("original").appendingPathExtension(source.pathExtension)
+        let worker = Task.detached(priority:.userInitiated) {
+            let input = try FileHandle(forReadingFrom:source)
+            defer { try? input.close() }
+            let length = try input.seekToEnd()
+            guard length > 0, length <= 1024*1024*1024,
+                  let free = try copy.deletingLastPathComponent().resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+                  free >= Int(length) + 64*1024*1024 else { return source }
+            try input.seek(toOffset:0)
+            try Task.checkCancellation()
+            try Data().write(to:copy,options:.withoutOverwriting)
+            let output = try FileHandle(forWritingTo:copy)
+            defer { try? output.close() }
+            var total: UInt64 = 0
+            while total < length {
+                try Task.checkCancellation()
+                guard let chunk = try input.read(upToCount:min(1024*1024,Int(length-total))), !chunk.isEmpty else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try output.write(contentsOf:chunk)
+                total += UInt64(chunk.count)
+            }
+            guard try input.seekToEnd() == length, try output.offset() == length else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return copy
+        }
+        return try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
+    }
     func prepare(_ source: URL) async throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -161,7 +192,14 @@ private final class MediaConversion {
                 guard total > 0, total + 4096 >= input.length else { throw CocoaError(.fileReadCorruptFile) }
                 return copy
             }
-            return try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
+            do {
+                let result = try await withTaskCancellationHandler(operation:{ try await worker.value },onCancel:{ worker.cancel() })
+                if result != copy { try? files.removeItem(at:copy) }
+                return result
+            } catch {
+                try? files.removeItem(at:copy)
+                throw error
+            }
         }
         let paths = [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg").path,
                      Bundle.main.url(forAuxiliaryExecutable:"ffmpeg")?.path,
@@ -217,6 +255,8 @@ private final class MediaConversion {
 // 使用與 Linux 相同的 KEMAR 前置左右聲道脈衝。準備時完成重採樣，音訊回呼不配置緩衝區。
 private final class HeadphoneMix {
     private var samples: SpectrumSamples?
+    private var outputGain: Float = 1.5
+    private var recoveryFrames: Float = 9600
     private var floatPCM = false
     private init() { response = [] }
     private let response: [[Float]]
@@ -226,7 +266,7 @@ private final class HeadphoneMix {
     private var capacity = 0
 
     init?(profile: Int, data: Data) {
-        guard (0...1).contains(profile), data.count == 64532 else { return nil }
+        guard (0..<10).contains(profile), data.count == 322580 else { return nil }
         response = data.withUnsafeBytes { bytes in
             (0..<4).map { channel in
                 let offset = 20 + (profile * 14 + channel) * 576 * 4
@@ -238,6 +278,8 @@ private final class HeadphoneMix {
 
     func prepare(_ format: AudioStreamBasicDescription, frames: Int) {
         capacity = 0
+        outputGain = 1.5
+        recoveryFrames = max(1, Float(format.mSampleRate) * 0.2)
         floatPCM = format.mFormatID == kAudioFormatLinearPCM &&
             format.mFormatFlags & kAudioFormatFlagIsFloat != 0 && format.mBitsPerChannel == 32
         guard floatPCM, !response.isEmpty, format.mChannelsPerFrame == 2,
@@ -258,9 +300,12 @@ private final class HeadphoneMix {
     }
 
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, reset: Bool) {
-        if floatPCM { samples?.capture(list,frames) }
-        guard frames > 0, frames <= capacity else { return }
+        guard floatPCM, frames > 0 else { return }
+        samples?.capture(list,frames)
         let buffers = UnsafeMutableAudioBufferListPointer(list)
+        // 濾波後以所有聲道的共同峰值限制增益，不改變左右耳的相對音量。
+        defer { level(buffers, frames:frames, reset:reset) }
+        guard frames <= capacity else { return }
         let stride = buffers.count == 1 ? 2 : 1
         guard buffers.count == 2 / stride else { return }
         for buffer in buffers {
@@ -281,7 +326,7 @@ private final class HeadphoneMix {
                 vDSP_desamp(inputs[source],1,filters[source*2+ear],&scratch,vDSP_Length(frames),vDSP_Length(taps))
                 for i in 0..<frames {
                     let sample = scratch[i] + (source == 0 ? 0 : dst[i*stride])
-                    dst[i*stride] = source == 0 ? sample : max(-1,min(1,sample))
+                    dst[i*stride] = sample
                 }
             }
         }
@@ -292,13 +337,36 @@ private final class HeadphoneMix {
         }
     }
 
+    private func level(_ buffers: UnsafeMutableAudioBufferListPointer, frames:Int, reset:Bool) {
+        var peak: Float = 0
+        for buffer in buffers {
+            let count = frames * Int(buffer.mNumberChannels)
+            guard count > 0, count <= Int(buffer.mDataByteSize)/4, let data = buffer.mData else { return }
+            var value: Float = 0
+            vDSP_maxmgv(data.assumingMemoryBound(to:Float.self),1,&value,vDSP_Length(count))
+            peak = max(peak,value)
+        }
+        let ceiling: Float = peak > 0 ? min(1.5,0.97/peak) : 1.5
+        let start = reset ? ceiling : min(outputGain,ceiling)
+        outputGain = start + (ceiling-start) * min(1,Float(frames)/recoveryFrames)
+        let step = (outputGain-start)/Float(frames)
+        for buffer in buffers {
+            let stride = Int(buffer.mNumberChannels)
+            let data = buffer.mData!.assumingMemoryBound(to:Float.self)
+            for i in 0..<frames {
+                let gain = start + Float(i)*step
+                for ch in 0..<stride { data[i*stride+ch] *= gain }
+            }
+        }
+    }
+
     private static var resources: URL? {
         Bundle.main.privateFrameworksURL?.appendingPathComponent("GuestAudio.framework/Resources")
     }
 
     static func install(in configuration: WKWebViewConfiguration, profile: Int) {
-        guard let resources, let data = try? Data(contentsOf:resources.appendingPathComponent("kemar-7.1-v1.bin")),
-              data.count == 64532, (0...1).contains(profile),
+        guard let resources, let data = try? Data(contentsOf:resources.appendingPathComponent("kemar-7.1-v2.bin")),
+              data.count == 322580, (0..<10).contains(profile),
               let script = try? String(contentsOf:resources.appendingPathComponent("MediaSpatial.js"),encoding:.utf8)
         else { return }
         let start = 20 + profile * 14 * 576 * 4
@@ -310,12 +378,12 @@ private final class HeadphoneMix {
 
     static func make(track: AVAssetTrack, profile: Int?, samples: SpectrumSamples? = nil) -> AVAudioMix? {
         let mix: HeadphoneMix
-        if let profile, let file = resources?.appendingPathComponent("kemar-7.1-v1.bin"),
+        if let profile, let file = resources?.appendingPathComponent("kemar-7.1-v2.bin"),
            let data = try? Data(contentsOf:file), let spatial = HeadphoneMix(profile:profile,data:data) {
             mix = spatial
-        } else if samples != nil {
+        } else {
             mix = HeadphoneMix()
-        } else { return nil }
+        }
         mix.samples = samples
         let state = Unmanaged.passRetained(mix)
         var callbacks = MTAudioProcessingTapCallbacks(version:kMTAudioProcessingTapCallbacksVersion_0,
@@ -428,9 +496,14 @@ private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
     func save() async {
         await ready()
         revision += 1
-        let stamp = revision
-        let cookies = await store.httpCookieStore.allCookies()
-        guard stamp == revision, let key else { return }
+        guard let key else { return }
+        // WebKit 的變更通知可能在明確儲存期間抵達。等到讀取的快照一致才回報完成。
+        var stamp: Int
+        var cookies: [HTTPCookie]
+        repeat {
+            stamp = revision
+            cookies = await store.httpCookieStore.allCookies()
+        } while stamp != revision
         let rows = cookies.filter(Self.allowed).compactMap { cookie -> [String:Any]? in
             guard let properties = cookie.properties else { return nil }
             var row = [String:Any]()
@@ -505,7 +578,56 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
     private var conversion: MediaConversion?
     private var clockToken: Any?
     private var endToken: NSObjectProtocol?
-    private var stallToken: NSObjectProtocol?
+    private var failureToken: NSObjectProtocol?
+    var timelineReport: ((String) -> Void)?
+    private var currentTicket: UInt32?
+    private var serial: UInt32 = 0
+    private var mediaKind = 0
+    private var lastTimeline = ""
+    // 暫停和繼續會更新指令序號，但仍須等最後一次跳轉落定才回報位置。
+    private var pendingSeek: (serial: UInt32, milliseconds: Double)?
+
+    private func reportTimeline(_ player: AVPlayer, stalled: Bool = false) {
+        guard pendingSeek == nil, let ticket = currentTicket, let item = player.currentItem, item.status == .readyToPlay else { return }
+        func milliseconds(_ time: CMTime) -> UInt32 {
+            let value = time.seconds * 1000
+            return value.isFinite && value > 0 ? UInt32(min(value,Double(UInt32.max))) : 0
+        }
+        let state = player.timeControlStatus == .paused ? 3 :
+            (stalled || player.timeControlStatus == .waitingToPlayAtSpecifiedRate ? 4 : 2)
+        let position = milliseconds(player.currentTime()), duration = milliseconds(item.duration)
+        let value = "timeline \(ticket) \(serial) \(state) \(position) \(duration) \(mediaKind)"
+        if value != lastTimeline {
+            lastTimeline = value
+            timelineReport?(value)
+        }
+    }
+
+    struct PlaybackProgress {
+        enum Action { case none, resume, resync }
+        private var previous: Double?
+        private var unchanged = 0
+        var stalled: Bool { unchanged >= 3 }
+        mutating func sample(position:Double, duration:Double, active:Bool) -> Action {
+            guard active, position.isFinite, position >= 0,
+                  !duration.isFinite || position + 0.1 < duration else {
+                previous = nil
+                unchanged = 0
+                return .none
+            }
+            guard let last = previous, abs(position - last) < 0.001 else {
+                previous = position
+                unchanged = 0
+                return .none
+            }
+            unchanged = min(unchanged + 1, 10)
+            switch unchanged {
+            case 3, 9: return .resume
+            case 6: return .resync
+            default: return .none
+            }
+        }
+    }
     private var recovery: Task<Void,Never>?
     private var playback: Task<Void,Never>?
     private var observation: NSKeyValueObservation?
@@ -548,10 +670,14 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         playback = nil
         if let endToken { NotificationCenter.default.removeObserver(endToken) }
         endToken = nil
-        if let stallToken { NotificationCenter.default.removeObserver(stallToken) }
-        stallToken = nil
+        if let failureToken { NotificationCenter.default.removeObserver(failureToken) }
+        failureToken = nil
         recovery?.cancel()
         recovery = nil
+        currentTicket = nil
+        serial = 0
+        pendingSeek = nil
+        lastTimeline = ""
         if let clockToken { (surface as? AVPlayerView)?.player?.removeTimeObserver(clockToken) }
         clockToken = nil
         observation = nil
@@ -575,6 +701,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
     }
 
     private func fail(_ message: String) {
+        if let ticket = currentTicket { timelineReport?("timeline \(ticket) \(serial) 7 0 0 0") }
         let area = portion, covered = exclusions
         closeAll()
         exclusions = covered
@@ -605,6 +732,47 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
 
     func receive(_ text: String, installation: DesktopInstallation, volumes: DesktopVolumes) {
         if text == "close" { closeAll(); return }
+        if text.hasPrefix("control ") {
+            let fields = text.split(separator:" ")
+            guard fields.count == 4 || fields.count == 5, let ticket = UInt32(fields[1]), ticket == currentTicket,
+                  let next = UInt32(fields[2]), next > serial,
+                  let player = (surface as? AVPlayerView)?.player, player.currentItem?.status == .readyToPlay
+            else { return }
+            if fields.count == 5 {
+                guard let value = UInt32(fields[4]), let item = player.currentItem,
+                      item.duration.seconds.isFinite, item.duration.seconds > 0 else { return }
+                let duration = item.duration.seconds * 1000
+                let ms: Double
+                switch fields[3] {
+                case "seek" where Double(value) <= duration: ms = Double(value)
+                case "back", "forward":
+                    let now = pendingSeek?.milliseconds ?? (player.currentTime().seconds * 1000)
+                    guard now.isFinite, value > 0 else { return }
+                    ms = min(duration,max(0,now + (fields[3] == "back" ? -1 : 1) * Double(value)))
+                default: return
+                }
+                serial = next
+                pendingSeek = (next, ms)
+                let target = CMTime(seconds:ms / 1000,preferredTimescale:60000)
+                player.seek(to:target,toleranceBefore:.zero,toleranceAfter:.zero) { [weak self, weak player] _ in
+                    Task { @MainActor in
+                        guard let self, let player, self.currentTicket == ticket, self.pendingSeek?.serial == next,
+                              (self.surface as? AVPlayerView)?.player === player else { return }
+                        self.pendingSeek = nil
+                        self.reportTimeline(player)
+                    }
+                }
+                return
+            }
+            switch fields[3] {
+            case "pause": player.pause()
+            case "resume": if player.rate == 0 { player.play() }
+            default: return
+            }
+            serial = next
+            reportTimeline(player)
+            return
+        }
         if text == "hide" { hide(); return }
         if text.hasPrefix("rect ") {
             let n = text.split(separator:" ").dropFirst().compactMap { Int32($0).map { CGFloat($0) } }
@@ -621,6 +789,8 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         let path = ticket == nil ? text : String(parts[2])
         guard text == "netflix" || path.hasPrefix("/") else { return }
         closeAll()
+        currentTicket = ticket
+        if let ticket { timelineReport?("timeline \(ticket) 0 1 0 0 0") }
         let root = installation.guestRoot
         let mode = spatialMode(root)
         if text == "netflix" {
@@ -661,9 +831,13 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         let uid = Self.outputDevice(installation.directory)
         playback = Task { [weak self] in
             do {
-                let source: URL
+                var source = url
                 do { source = try await converter?.prepare(url) ?? url }
-                catch where !needsConversion { source = url }
+                catch where !needsConversion { try Task.checkCancellation() }
+                if source == url, path.hasPrefix("/media/"), let converter, MediaConversion.music(url) {
+                    try Task.checkCancellation()
+                    source = (try? await converter.localCopy(url)) ?? url
+                }
                 try Task.checkCancellation()
                 let item = AVPlayerItem(url:source)
                 let track = try? await item.asset.loadTracks(withMediaType:.audio).first
@@ -695,7 +869,8 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         let view = AVPlayerView()
         view.controlsStyle = .inline
         view.showsFullScreenToggleButton = false
-        item.preferredForwardBufferDuration = 5
+        // 本機預解碼檔交由 AVFoundation 依實際取樣率和裝置延遲安排緩衝。
+        item.preferredForwardBufferDuration = 0
         let player = AVPlayer(playerItem:item)
         player.allowsExternalPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
@@ -714,22 +889,24 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
                 [weak spectrum] _ in MainActor.assumeIsolated { spectrum?.needsDisplay = true }
             }
         }
-        // 掛載磁碟短暫讀取停滯時，只在播放器仍等待資料且沒有前進時重試。
-        stallToken = NotificationCenter.default.addObserver(forName:AVPlayerItem.playbackStalledNotification,
-            object:item,queue:.main) { [weak self, weak player] _ in
-            MainActor.assumeIsolated {
-                guard let self, let player, self.recovery == nil else { return }
+        // 播放時鐘和停滯通知可能同時停止。用獨立時鐘檢查，不能用頻譜靜音判斷。
+        mediaKind = spectrum == nil ? 2 : 1
+        recovery = Task { [weak self, weak player, weak item] in
+            var progress = PlaybackProgress()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:750_000_000) } catch { return }
+                guard let player, let item, player.currentItem === item else { return }
                 let position = player.currentTime()
-                self.recovery = Task { [weak self, weak player] in
-                    defer { if !Task.isCancelled { self?.recovery = nil } }
-                    for _ in 0..<3 {
-                        try? await Task.sleep(nanoseconds:1_500_000_000)
-                        guard !Task.isCancelled, let player,
-                              player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                              player.currentItem?.status == .readyToPlay,
-                              CMTimeCompare(position,player.currentTime()) == 0 else { return }
-                        player.playImmediately(atRate:player.defaultRate)
-                    }
+                let rate = player.rate
+                let active = self?.pendingSeek == nil && item.status == .readyToPlay && player.timeControlStatus != .paused && rate > 0
+                let action = progress.sample(position:position.seconds, duration:item.duration.seconds, active:active)
+                self?.reportTimeline(player,stalled:progress.stalled)
+                switch action {
+                case .none: break
+                case .resume: player.playImmediately(atRate:rate)
+                case .resync:
+                    // 重建目前位置的解碼佇列。seek 保留播放意圖，完成後不強制播放。
+                    await player.seek(to:position,toleranceBefore:.zero,toleranceAfter:.zero)
                 }
             }
         }
@@ -738,8 +915,18 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
                 object:item,queue:.main) { [weak self, weak item] _ in
                 MainActor.assumeIsolated {
                     guard let self, let item, (self.surface as? AVPlayerView)?.player?.currentItem === item else { return }
+                    self.currentTicket = nil
                     self.audioReport?("ended \(ticket)")
                 }
+            }
+        }
+        // 解碼途中失敗可能只發出通知，不能當成曲終，也不能覆蓋新曲目的狀態。
+        failureToken = NotificationCenter.default.addObserver(forName:AVPlayerItem.failedToPlayToEndTimeNotification,
+            object:item,queue:.main) { [weak self, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.currentTicket == ticket,
+                      (self.surface as? AVPlayerView)?.player?.currentItem === item else { return }
+                self.fail("播放中斷。請確認檔案完整且磁碟仍可讀取，再重新開啟。")
             }
         }
         observation = item.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
@@ -788,7 +975,15 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
               let values = try? config.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
               values.isRegularFile == true, (values.fileSize ?? 4097) <= 4096,
               let line = try? String(contentsOf:config, encoding:.utf8).split(separator:"\n").first else { return nil }
-        return ["# AgenticOS HRTF standard","# AgenticOS HRTF large"].firstIndex(of:String(line))
+        guard let ear = ["# AgenticOS HRTF standard","# AgenticOS HRTF large"].firstIndex(of:String(line)) else { return nil }
+        let height = root.appendingPathComponent("home/agenticos/.local/share/agenticos/spatial-elevation").resolvingSymlinksInPath()
+        guard height.pathComponents.starts(with:root.resolvingSymlinksInPath().pathComponents),
+              let metadata = try? height.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              metadata.isRegularFile == true, (metadata.fileSize ?? 9) <= 8,
+              let raw = try? String(contentsOf:height,encoding:.utf8),
+              let degrees = Int(raw.trimmingCharacters(in:.whitespacesAndNewlines)),
+              let index = [0,-10,-20,10,20].firstIndex(of:degrees) else { return ear }
+        return index * 2 + ear
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -1215,8 +1410,7 @@ final class DesktopWorkspaceState {
     }
 
     private var visibleHistory: [TranscriptEntry] {
-        // 依桌面 HISTORY 的容量保留尾端。工具訊息佔用紀錄窗口，但不顯示在桌面。
-        (conversation?.entries ?? []).suffix(Self.historyCapacity).filter { $0.kind != .tool }
+        TranscriptEntry.visibleSuffix(conversation?.entries ?? [], limit: Self.historyCapacity)
     }
 
     func synchronizeHistory(force: Bool = false) {
@@ -1294,7 +1488,8 @@ final class DesktopWorkspaceState {
             return
         }
         let visible = visibleHistory
-        guard saved, let publishedHistory, let turn = conversation?.entries.suffix(2),
+        let turn = visible.suffix(2)
+        guard saved, let publishedHistory, turn.first?.kind == .user,
               let reply = turn.last, reply.kind == .assistant,
               (publishedHistory + turn).suffix(Self.historyCapacity).elementsEqual(visible) else {
             synchronizeHistory(force: true)
@@ -1329,9 +1524,11 @@ final class DesktopWorkspaceState {
             _ = post(UInt8(HOST_MEDIA_FRAME), "ready")
             _ = post(UInt8(HOST_MEDIA_FRAME), "clips")
             _ = post(UInt8(HOST_MEDIA_FRAME), "queue-v1")
+            _ = post(UInt8(HOST_MEDIA_FRAME), "seek-v1")
             mediaWindows.audioReport = { [weak self] value in
                 _ = self?.post(UInt8(HOST_MEDIA_FRAME), value)
             }
+            mediaWindows.timelineReport = mediaWindows.audioReport
         case 76 where linuxDesktop != nil && (text == "media.netflix" || text == "media.player"):
             _ = post(UInt8(HOST_MEDIA_FRAME), text == "media.netflix" ? "netflix" : "player")
             return
@@ -1455,6 +1652,14 @@ struct DesktopWorkspace: View {
     @AppStorage("localModelID") private var localModelID = ""
     @AppStorage("appLanguage") private var appLanguage: AppLanguage = .automatic
     @AppStorage("appPalette") private var appPalette: AppPalette = .bright
+    @AppStorage(GuestAgentTools.workspacePermission) private var agentBackgroundDesktop = false
+    @AppStorage(AppleDisplayTools.permissionKey) private var agentDisplayControl = false
+    @AppStorage(AppleDisplayTools.policyKey) private var refreshPolicy: DesktopRefreshPolicy = .automatic
+    @AppStorage(AppleDisplayTools.antialiasKey) private var antialiasScaling = false
+    private var desktopScaling: DesktopScaling {
+        .preference(pixel: pixelScaling, antialias: antialiasScaling)
+    }
+    @AppStorage(AppleDisplayTools.pixelKey) private var pixelScaling = false
     @AppStorage("appResolution") private var appResolution: AppResolution = .automatic
     @State private var localModels = LocalModels()
     @State private var apiKey = ""
@@ -1574,14 +1779,14 @@ struct DesktopWorkspace: View {
                 if !desktopFullscreen {
                     desktopToolbar.background(appPalette.surface)
                 }
-                DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, onTick: update, onAttach: attached)
+                DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, scaling: desktopScaling, refreshPolicy: refreshPolicy, onTick: update, onAttach: attached)
                     .overlay { if !state.ready { BootSplashView() } }
                     .overlay(alignment: .top) { voiceBanner }
                 #else
                 if let desktop = state.linuxDesktop {
                     if showDesktopControls { desktopToolbar }
                     iPadDesktopCanvasSurface(desktop: desktop, consoleOutput: state.consoleOutput,
-                                             fillsScreen: !showDesktopControls && desktop.tracksWindow, onTick: update,
+                                             scaling: desktopScaling, refreshPolicy: refreshPolicy, fillsScreen: !showDesktopControls && desktop.tracksWindow, onTick: update,
                                              onGrab: showDesktopControls ? nil : { showDesktopControls = true },
                                              onFirstFrame: {
                                                  if state.linuxDesktop === desktop { guestFrameReady = true }
@@ -1818,7 +2023,7 @@ struct DesktopWorkspace: View {
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            Task { await LocalInference.shared.unload() }
+            Task { await LocalInference.shared.reclaimWhenIdle() }
         }
         #endif
         #if DEBUG && os(macOS)
@@ -1878,6 +2083,39 @@ struct DesktopWorkspace: View {
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
             if state.linuxDesktop != nil {
+                Menu {
+                    Picker("桌面更新率", selection: $refreshPolicy) {
+                        Text("自動").tag(DesktopRefreshPolicy.automatic)
+                        Text("跟隨螢幕").tag(DesktopRefreshPolicy.display)
+                        Text("最高 60 FPS").tag(DesktopRefreshPolicy.limit60)
+                        Text("最高 30 FPS").tag(DesktopRefreshPolicy.limit30)
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Toggle("允許對話 Agent 調整顯示", isOn: $agentDisplayControl)
+                    Toggle("允許對話 Agent 查詢桌面與背景啟動程式", isOn: $agentBackgroundDesktop)
+                } label: {
+                    Label("桌面更新率", systemImage: "speedometer")
+                }
+                .labelStyle(.iconOnly)
+                .help("桌面更新率")
+                .accessibilityIdentifier("desktop-refresh-policy")
+                Menu {
+                    Picker("桌面縮放", selection: Binding(get: { desktopScaling }, set: { mode in
+                        antialiasScaling = mode == .antialias
+                        pixelScaling = mode == .pixel
+                    })) {
+                        Text("平滑縮放").tag(DesktopScaling.smooth)
+                        Text("像素縮放").tag(DesktopScaling.pixel)
+                        Text("縮小抗鋸齒").tag(DesktopScaling.antialias)
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("桌面縮放", systemImage: "square.grid.3x3")
+                }
+                .labelStyle(.iconOnly)
+                .help("桌面縮放")
+                .accessibilityIdentifier("desktop-pixel-scaling")
                 Button("外接磁碟", systemImage: "externaldrive") { managingVolumes = true }
                     .labelStyle(.iconOnly)
                     .help("外接磁碟")
@@ -2168,6 +2406,7 @@ struct DesktopWorkspace: View {
         guard let conversation = state.conversation, let environment = state.current,
               replyTask == nil, !conversation.sending, !prompt.isEmpty else { return }
         let local = localModel
+        let guest = state.linuxDesktop?.agentTools
         let now = ContinuousClock.now
         var opening: [DesktopWorkspaceState.Frame] = []
         if onHome {
@@ -2195,20 +2434,30 @@ struct DesktopWorkspace: View {
             defer { replyTask = nil }
             var homePreview: String?
             let success: Bool
-            if let local {
-                success = await conversation.send(prompt, model: local, file: localModels.file(for: local)) { reply in
-                    guard state.conversation === conversation else { return }
-                    if onHome {
-                        guard let expiry, homeExpiry == expiry, ContinuousClock.now < expiry else { return }
-                        if state.postFrames(DesktopWorkspaceState.homeReplyFrames(reply, after: homePreview)) {
-                            homePreview = reply
-                        }
-                    } else {
-                        state.previewHistory(prompt: prompt, reply: reply)
+            @MainActor func preview(_ reply: String) {
+                guard state.conversation === conversation else { return }
+                if onHome {
+                    guard let expiry, homeExpiry == expiry, ContinuousClock.now < expiry else { return }
+                    if state.postFrames(DesktopWorkspaceState.homeReplyFrames(reply, after: homePreview)) {
+                        homePreview = reply
                     }
+                } else {
+                    state.previewHistory(prompt: prompt, reply: reply)
                 }
+            }
+            if let local {
+                success = await conversation.send(prompt, model: local, file: localModels.file(for: local), onPreview: preview)
             } else {
-                success = await conversation.send(prompt, settings: settings, linuxTool: environment.installation.linuxTool)
+                let label = switch appLanguage.locale.language.languageCode?.identifier {
+                case "en": "Using tool"
+                case "ja": "ツールを使用中"
+                case "ko": "도구 사용 중"
+                default: "正在使用工具"
+                }
+                success = await conversation.send(prompt, settings: settings,
+                                                  linuxTool: environment.installation.linuxTool, guest: guest) { name in
+                    preview("\(label) · \(name)")
+                }
             }
             guard state.conversation === conversation else { return }
             let homeVisible = onHome && expiry.map { homeExpiry == $0 && ContinuousClock.now < $0 } == true

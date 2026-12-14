@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "clock-timer.h"
 #include "clipboard.h"
+#include "input-text.h"
 #include "clock-zone.h"
 #include "clock-alarm.h"
 #include "clock-world.h"
@@ -29,12 +30,12 @@ enum {
   TAB_Y = 9, TAB_HEIGHT = 31, MAX_LAPS = 64, LAP_Y = 263, LAP_HEIGHT = 34,
   STOPWATCH_REFRESH_MS = 50
 };
-enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_RESTART, TIMER_REMOVE };
-enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO };
+enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_RESTART, TIMER_DUPLICATE, TIMER_ADD_MINUTE, TIMER_REMOVE };
+enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO, TIMER_TITLE_INVALID };
 enum StopwatchState { STOPWATCH_IDLE, STOPWATCH_RUNNING, STOPWATCH_PAUSED };
 enum StopwatchAction { STOPWATCH_STATUS, STOPWATCH_START, STOPWATCH_PAUSE,
-                       STOPWATCH_RESUME, STOPWATCH_LAP, STOPWATCH_RESET };
-enum { START_BUTTON = 6, RESET_DURATION, PRESET_TOGGLE, FIRST_PRESET, TIMER_LIST=FIRST_PRESET+5, TIMER_FOCUS_COUNT };
+                       STOPWATCH_RESUME, STOPWATCH_LAP, STOPWATCH_RESET, STOPWATCH_UNDO };
+enum { TITLE_FIELD = 6, START_BUTTON, RESET_DURATION, PRESET_TOGGLE, FIRST_PRESET, TIMER_LIST=FIRST_PRESET+5, TIMER_FOCUS_COUNT };
 struct Timer {
   uint64_t id, ends, wall_end, paused;
   unsigned duration;
@@ -50,6 +51,7 @@ static char boot_id[37];
 static size_t top, selected;
 static int focus = START_BUTTON;
 static unsigned duration = 300;
+static char draft_title[DESKTOP_EDIT_BYTES];
 static enum TimerError error;
 static uint64_t last_draw;
 static struct ScrollBarInput scroll;
@@ -91,6 +93,13 @@ static enum TimerError stopwatch_change(enum StopwatchAction action, uint64_t no
     if (lap_top && !lap_scroll.dragging) ++lap_top;
     if (stopwatch.count == MAX_LAPS) lap_focus = false;
     break;
+  case STOPWATCH_UNDO:
+    if (!stopwatch.count) return TIMER_STATE;
+    // 只退回最近一次分圈的界線。保留總計時，下一圈從前一個界線開始。
+    --stopwatch.count;
+    if (lap_top) --lap_top;
+    lap_scroll = (struct ScrollBarInput){0};
+    break;
   case STOPWATCH_RESET:
     if (stopwatch.state == STOPWATCH_RUNNING) return TIMER_STATE;
     stopwatch.state = STOPWATCH_IDLE;
@@ -99,13 +108,13 @@ static enum TimerError stopwatch_change(enum StopwatchAction action, uint64_t no
     lap_scroll = (struct ScrollBarInput){0};
     break;
   }
-  if (action == STOPWATCH_LAP || action == STOPWATCH_RESET) lap_copied_until = 0;
+  if (action == STOPWATCH_LAP || action == STOPWATCH_RESET || action == STOPWATCH_UNDO) lap_copied_until = 0;
   if (page == STOPWATCH_PAGE && window_content_visible(WIN_TIME)) desktop_invalidate();
   return TIMER_OK;
 }
 
 size_t stopwatch_request(const char *request, char *out, size_t capacity) {
-  static const char *const actions[] = {"status","start","pause","resume","lap","reset"};
+  static const char *const actions[] = {"status","start","pause","resume","lap","reset","undo"};
   unsigned action = 0;
   while (action < sizeof actions/sizeof *actions && strcmp(request,actions[action])) ++action;
   if (action == sizeof actions/sizeof *actions) return 0;
@@ -231,9 +240,21 @@ static bool save(void) {
   close(dir);
   return renamed;
 }
+static bool can_extend(const struct Timer *t, uint64_t now) {
+  return t->duration<=MAX_SECONDS-60 && remaining(t,now)>0;
+}
 static enum TimerError change(enum TimerAction action, uint64_t value, const char *title) {
   uint64_t now = linux_retention_ms();
   __typeof__(state) before = state;
+  if (action == TIMER_DUPLICATE) {
+    size_t i = 0;
+    while (i < state.count && state.timers[i].id != value) ++i;
+    if (i == state.count) return TIMER_STATE;
+    const struct Timer *source = &state.timers[i];
+    title = source->title;
+    value = source->duration;
+    action = TIMER_START;
+  }
   if (action == TIMER_START) {
     if (!value || value > MAX_SECONDS || !valid_title(title)) return TIMER_INVALID;
     if (state.count == MAX_TIMERS || state.last_id == UINT64_MAX) return TIMER_FULL;
@@ -249,6 +270,13 @@ static enum TimerError change(enum TimerAction action, uint64_t value, const cha
     if (action == TIMER_REMOVE) {
       --state.count;
       memmove(t,t+1,(state.count-index)*sizeof *t);
+    } else if (action == TIMER_ADD_MINUTE && can_extend(t,now)) {
+      t->duration+=60;
+      if (t->paused) t->paused+=60000;
+      else {
+        t->ends+=60000;
+        t->wall_end=wall_ms()+remaining(t,now);
+      }
     } else if (action == TIMER_RESTART && !remaining(t,now)) {
       t->ends=now+t->duration*1000;
       t->wall_end=wall_ms()+t->duration*1000;
@@ -341,6 +369,8 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
     else if (values) return 0;
     else if (!strcmp(verb,"pause")) result = change(TIMER_PAUSE,value,"");
     else if (!strcmp(verb,"resume")) result = change(TIMER_RESUME,value,"");
+    else if (!strcmp(verb,"add-minute")) result = change(TIMER_ADD_MINUTE,value,"");
+    else if (!strcmp(verb,"duplicate")) result = change(TIMER_DUPLICATE,value,"");
     else if (!strcmp(verb,"restart")) result = change(TIMER_RESTART,value,"");
     else if (!strcmp(verb,"cancel")) result = change(TIMER_REMOVE,value,"");
     else return 0;
@@ -445,6 +475,16 @@ static struct ScrollBar bar(int w, struct ListView rows) {
 static struct ControlRect row_action(struct ControlRect row, bool remove) {
   return (struct ControlRect){row.x+row.w-(remove ? 38 : 77),row.y+6,34,36};
 }
+static struct ControlRect extend_button(struct ControlRect row) {
+  struct ControlRect box=row_action(row,false);
+  box.x-=39;
+  return box;
+}
+static struct ControlRect duplicate_button(struct ControlRect row) {
+  struct ControlRect box=extend_button(row);
+  box.x-=39;
+  return box;
+}
 static void format_time(char time[16], unsigned seconds) {
   snprintf(time,16,"%02u:%02u:%02u",seconds/3600,seconds/60%60,seconds%60);
 }
@@ -486,8 +526,19 @@ static struct ClockTabs clock_tabs(int w) {
   }
   return layout;
 }
+static struct ControlRect timer_title_box(int w) {
+  return (struct ControlRect){w/2,46,w-w/2-16,30};
+}
+static void timer_focus(int next) {
+  if (focus == TITLE_FIELD && next != TITLE_FIELD) {
+    desktop_commit_input();
+    desktop_discard_input();
+  }
+  focus=next;
+}
 static void switch_tab(enum ClockPage next) {
   if (page == next) return;
+  if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) timer_focus(START_BUTTON);
   if (page == ZONE_PAGE) clock_zone_reset();
   if (page == ALARM_PAGE) clock_alarm_leave();
   if (page == WORLD_PAGE) clock_world_leave();
@@ -505,10 +556,15 @@ void clock_timer_select_world(void) {
   switch_tab(WORLD_PAGE);
 }
 char *clock_timer_editor(void) {
+  if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) return draft_title;
   if (page == WORLD_PAGE) return clock_world_editor();
   return page == ALARM_PAGE ? clock_alarm_editor() : NULL;
 }
 void clock_timer_close(void) {
+  if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) desktop_discard_input();
+  if (focus == TITLE_FIELD) focus=START_BUTTON;
+  draft_title[0]=0;
+  if (error == TIMER_TITLE_INVALID) error=TIMER_OK;
   if (page == ALARM_PAGE) clock_alarm_leave();
   if (page == WORLD_PAGE) clock_world_leave();
   page = ZONE_PAGE;
@@ -555,6 +611,12 @@ static uint64_t lap_split(size_t lap) {
   return stopwatch.laps[lap]-(lap ? stopwatch.laps[lap-1] : 0);
 }
 
+bool clock_timer_undo_lap(bool down) {
+  if (page != STOPWATCH_PAGE) return false;
+  if (down) stopwatch_change(STOPWATCH_UNDO,linux_retention_ms());
+  return true;
+}
+
 bool clock_timer_copy_laps(bool down) {
   if (page!=STOPWATCH_PAGE || !stopwatch.count) return false;
   if (!down) return true;
@@ -574,8 +636,12 @@ bool clock_timer_copy_laps(bool down) {
 static struct ControlRect lap_copy_box(int w) {
   int width=text_width(tr(T_stopwatch_copied))+48;
   if (width<108) width=108;
-  if (width>w-310) width=36;
+  if (width>w-352) width=36;
   return (struct ControlRect){w-14-width,54,width,36};
+}
+
+static struct ControlRect lap_undo_box(int w) {
+  return (struct ControlRect){lap_copy_box(w).x-42,54,36,36};
 }
 
 static void stopwatch_history(int w,int h) {
@@ -653,6 +719,7 @@ static void stopwatch_draw(int w, int h) {
     if (box.w==36) control_icon_face(box,icon,copied);
     else control_action(box.x,box.y,box.w,icon,tr(copied ? T_stopwatch_copied : T_clipboard_copy),false);
     control_hint(box,T_stopwatch_copy);
+    control_icon_action(lap_undo_box(w),IC_RESTORE,T_stopwatch_undo,false);
     if (extra>=20 && stopwatch.count<MAX_LAPS) {
       char current[96];
       format_stopwatch(text,elapsed-stopwatch.laps[stopwatch.count-1],false);
@@ -703,11 +770,20 @@ void clock_timer_draw(int w, int h) {
     control_hint(box,tabs[i]);
   }
   int header_end=page==ALARM_PAGE ? clock_alarm_header_end(w) : page==WORLD_PAGE ? w/2 : w-16;
+  if (page==COUNTDOWN_PAGE) {
+    struct ControlRect box=timer_title_box(w);
+    header_end=box.x-10;
+    bool editing=focus==TITLE_FIELD && window_focus()==WIN_TIME;
+    control_field(box.x,box.y,box.w,box.h,editing);
+    control_hint(box,T_timer_title_hint);
+    input_draw_line(box.x+8,box.y+7,box.x+box.w-8,draft_title,tr(T_timer_title_hint),editing);
+  }
   if (page!=ZONE_PAGE && header_end>16 && localtime_r(&now,&local)) {
     char text[96];
     int end=header_end;
-    if (page==STOPWATCH_PAGE && stopwatch.count) end=lap_copy_box(w).x-8;
+    if (page==STOPWATCH_PAGE && stopwatch.count) end=lap_undo_box(w).x-8;
     row_label_pixels(15,48,end-15,28,tr(tabs[page]),INK,22,false);
+    if (page==COUNTDOWN_PAGE) end=w-16;
     char stamp[48];
     strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M:%S",&local);
     long offset=local.tm_gmtoff/60;
@@ -793,8 +869,17 @@ void clock_timer_draw(int w, int h) {
     row_label_pixels(row.x+9,row.y+3,85,26,digits,left ? INK : ACCENT,17,false);
     const char *detail = *timer->title ? timer->title :
         tr(timer->paused ? T_plan_paused : left ? T_timer_running : T_timer_finished);
-    control_ellipsis((struct ControlRect){row.x+98,row.y+3,row.w-181,26},detail,INK,14);
-    int track = row.w-93;
+    bool extend=can_extend(timer,sample);
+    struct ControlRect first=duplicate_button(row);
+    linux_icon(IC_COPY,first.x+7,first.y+8,20,ACCENT,0);
+    control_hint(first,T_timer_duplicate);
+    control_ellipsis((struct ControlRect){row.x+98,row.y+3,first.x-row.x-104,26},detail,INK,14);
+    int track = first.x-row.x-16;
+    if (extend) {
+      struct ControlRect plus=extend_button(row);
+      clock_caption(plus,"+1",true,false);
+      control_hint(plus,T_timer_extend);
+    }
     rounded(row.x+9,row.y+34,track,4,2,LINE);
     int elapsed = (int)((uint64_t)track*(timer->duration*1000-left)/(timer->duration*1000));
     if (elapsed >= 4) rounded(row.x+9,row.y+34,elapsed,4,2,ACCENT);
@@ -806,7 +891,7 @@ void clock_timer_draw(int w, int h) {
     control_hint(toggle,!left ? T_timer_restart : timer->paused ? T_stopwatch_resume : T_plan_pause);
   }
   scroll_bar_draw(bar(w,rows),&scroll);
-  static const unsigned errors[] = {0,T_timer_invalid,T_timer_full,T_timer_state,T_timer_io};
+  static const unsigned errors[] = {0,T_timer_invalid,T_timer_full,T_timer_state,T_timer_io,T_timer_title_invalid};
   if (error) {
     const char *message=tr(errors[error]);
     int pixels=14;
@@ -816,8 +901,9 @@ void clock_timer_draw(int w, int h) {
 }
 static void use_control(int index,int h) {
   if (index == START_BUTTON) {
-    error=change(TIMER_START,duration,"");
+    error=valid_title(draft_title) ? change(TIMER_START,duration,draft_title) : TIMER_TITLE_INVALID;
     if (!error) {
+      draft_title[0]=0;
       selected=state.count-1;
       top=scroll_last(state.count,(size_t)list(0,h).rows);
     }
@@ -835,6 +921,20 @@ static void use_control(int index,int h) {
     duration = next < 0 ? 0u : next > MAX_SECONDS ? MAX_SECONDS : (unsigned)next;
     error = TIMER_OK;
   }
+  desktop_invalidate();
+}
+static void duplicate_selected_timer(int h) {
+  if (selected>=state.count) return;
+  error=change(TIMER_DUPLICATE,state.timers[selected].id,"");
+  if (!error) {
+    selected=state.count-1;
+    top=scroll_last(state.count,(size_t)list(0,h).rows);
+  }
+  desktop_invalidate();
+}
+static void extend_selected_timer(void) {
+  if (selected>=state.count) return;
+  error=change(TIMER_ADD_MINUTE,state.timers[selected].id,"");
   desktop_invalidate();
 }
 static void use_timer(size_t index, bool remove) {
@@ -855,7 +955,9 @@ void clock_timer_tap(int x, int y, int w, int h) {
   if (page == ALARM_PAGE) { clock_alarm_tap(x,y,w,h); return; }
   if (page == WORLD_PAGE) { clock_world_tap(x,y,w,h); return; }
   if (page == STOPWATCH_PAGE) {
-    if (stopwatch.count && control_contains(lap_copy_box(w),x,y)) {
+    if (stopwatch.count && control_contains(lap_undo_box(w),x,y)) {
+      clock_timer_undo_lap(true);
+    } else if (stopwatch.count && control_contains(lap_copy_box(w),x,y)) {
       clock_timer_copy_laps(true);
     } else if (control_contains(stopwatch_button(false,w,h),x,y)) {
       lap_focus = false;
@@ -870,11 +972,19 @@ void clock_timer_tap(int x, int y, int w, int h) {
   }
   for (int i=0;i<TIMER_LIST;++i) {
     struct ControlRect box;
-    if (i<=START_BUTTON) box=control(i,w,h);
+    if (i==TITLE_FIELD) box=timer_title_box(w);
+    else if (i<=START_BUTTON) box=control(i,w,h);
     else if (i<FIRST_PRESET) box=timer_side(w,h,i==PRESET_TOGGLE);
     else if (presets_visible()) box=preset_box(i-FIRST_PRESET,w,h);
     else break;
-    if (control_contains(box,x,y)) { focus=i; use_control(i,h); return; }
+    if (control_contains(box,x,y)) {
+      timer_focus(i);
+      if (i==TITLE_FIELD) {
+        if (error==TIMER_TITLE_INVALID) error=TIMER_OK;
+        desktop_invalidate();
+      } else use_control(i,h);
+      return;
+    }
   }
   struct ListView rows = list(w,h);
   if (scroll_bar_press(bar(w,rows),&scroll,x,y,hal.millis(),&top)) {
@@ -884,10 +994,13 @@ void clock_timer_tap(int x, int y, int w, int h) {
   int i = list_view_hit(rows,x,y);
   if (i < 0 || top+(size_t)i >= state.count) return;
   selected = top+(size_t)i;
-  focus = TIMER_LIST;
+  timer_focus(TIMER_LIST);
   struct ControlRect row = list_view_row(rows,i);
   if (control_contains(row_action(row,true),x,y)) use_timer(selected,true);
   else if (control_contains(row_action(row,false),x,y)) use_timer(selected,false);
+  else if (control_contains(duplicate_button(row),x,y)) duplicate_selected_timer(h);
+  else if (control_contains(extend_button(row),x,y) && can_extend(&state.timers[selected],linux_retention_ms()))
+    extend_selected_timer();
   desktop_invalidate();
 }
 static bool stopwatch_key(unsigned key, bool down, int h) {
@@ -928,6 +1041,20 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
   if (page == ZONE_PAGE && clock_zone_key(key,down,reverse,h)) return true;
   if (page == ALARM_PAGE && clock_alarm_key(key,down,reverse,h)) return true;
   if (page == WORLD_PAGE && clock_world_key(key,down,reverse,h)) return true;
+  if (page==COUNTDOWN_PAGE && focus==TITLE_FIELD && key!=KEY_TAB) {
+    if (key!=KEY_ENTER && key!=KEY_KP_ENTER && key!=KEY_ESCAPE) return false;
+    if (down) {
+      if (key==KEY_ESCAPE) {
+        desktop_discard_input();
+        focus=START_BUTTON;
+      } else if (!desktop_commit_input()) {
+        timer_focus(START_BUTTON);
+        use_control(START_BUTTON,h);
+      }
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (key == KEY_ESCAPE) {
     if (down) window_close(WIN_TIME);
     return true;
@@ -940,8 +1067,10 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
       int count=state.count ? TIMER_FOCUS_COUNT : TIMER_LIST;
       int step=key==KEY_LEFT || (key==KEY_TAB && reverse) ? -1 : 1;
       bool presets_enabled=presets_visible();
-      do { focus=(focus+count+step)%count; }
-      while (!presets_enabled && focus>=FIRST_PRESET && focus<TIMER_LIST);
+      int next=focus;
+      do { next=(next+count+step)%count; }
+      while (!presets_enabled && next>=FIRST_PRESET && next<TIMER_LIST);
+      timer_focus(next);
     }
     break;
   case KEY_UP: case KEY_DOWN: case KEY_HOME: case KEY_END: case KEY_PAGEUP: case KEY_PAGEDOWN:
@@ -959,6 +1088,14 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
       if (focus == TIMER_LIST) { if (timer_selected_visible(h)) use_timer(selected,false); }
       else use_control(focus,h);
     }
+    break;
+  case KEY_D:
+    if (focus!=TIMER_LIST) return false;
+    if (down && timer_selected_visible(h)) duplicate_selected_timer(h);
+    break;
+  case KEY_EQUAL: case KEY_KP_PLUS:
+    if (focus!=TIMER_LIST) return false;
+    if (down && timer_selected_visible(h)) extend_selected_timer();
     break;
   case KEY_DELETE:
     if (down && focus == TIMER_LIST && timer_selected_visible(h)) use_timer(selected,true);

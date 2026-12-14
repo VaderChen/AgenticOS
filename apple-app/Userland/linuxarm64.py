@@ -53,6 +53,7 @@ from external_volumes import ExternalVolumes, MOUNT_TABLES
 
 PAGE = 4096
 SLICE_INSTRUCTIONS = 80_000
+APPLE_TOOL_FRAME = 0x8A
 MAX_FILE_IO = 16 * 1024 * 1024
 O_NONBLOCK = 0x800
 O_CLOEXEC = 0x80000
@@ -1280,10 +1281,13 @@ class LinuxProcess:
                 os.close(opened)
                 return -errno.EACCES
         else:
-            if path != "/" and (mapped & os.O_NOFOLLOW or mapped & os.O_CREAT and mapped & os.O_EXCL):
+            # /dev/null 是固定的虛擬裝置，子程序以 O_NOFOLLOW 開啟時也要使用同一裝置。
+            if path == "/dev/null":
+                host = "/dev/null"
+            elif path != "/" and (mapped & os.O_NOFOLLOW or mapped & os.O_CREAT and mapped & os.O_EXCL):
                 host = self.host_entry(path)
             else:
-                host = "/dev/null" if path == "/dev/null" else self.host_path(path)
+                host = self.host_path(path)
             opened = os.open(host, mapped, mode & 0o777)
         try:
             if mapped & os.O_TRUNC:
@@ -3584,14 +3588,18 @@ class LinuxProcess:
                 self.start_app_library()
             if len(self.app_library_input) + len(payload) > 131072:
                 raise OSError("application library queue full")
-            if self.app_library_language != language:
+            if kind != APPLE_TOOL_FRAME and self.app_library_language != language:
                 encoded = language.encode()
                 self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", ord("G"), len(encoded)) + encoded)
                 self.app_library_language = language
             self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", kind, len(payload)) + payload)
         except (OSError, UcError, ValueError) as error:
             print(f"app library: {error}", file=self.diagnostics, flush=True)
-            self.display_message(ord("S"), "app_error")
+            if kind == APPLE_TOOL_FRAME:
+                tag = text.partition("\t")[0]
+                self.display_message(kind, tag + '\t{"error":"客體工具服務無法啟動。"}')
+            else:
+                self.display_message(ord("S"), "app_error")
 
     def poll_app_library(self, wait_host):
         if self.app_library is None:
@@ -3618,9 +3626,13 @@ class LinuxProcess:
                     end = 5 + length
                     if len(self.app_library_output) < end:
                         break
-                    self.desktop_input.messages.extend(self.app_library_output[:end])
+                    if kind == APPLE_TOOL_FRAME:
+                        # 回覆直接交給原生對話，避免工具輸出混入桌面鍵盤佇列。
+                        self.display_message(kind, self.app_library_output[5:end].decode())
+                    else:
+                        self.desktop_input.messages.extend(self.app_library_output[:end])
+                        self.desktop_input.generation += 1
                     del self.app_library_output[:end]
-                    self.desktop_input.generation += 1
             if reply == b"":
                 raise EOFError
             wait_host[self.app_library.fileno()] = select.POLLIN | (select.POLLOUT if self.app_library_input else 0)

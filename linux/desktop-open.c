@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "desktop-open.h"
+#include "desktop-design.h"
+#include "keyboard.h"
 #include "app-view.h"
 #include "browser/client.h"
 #include "clipboard.h"
@@ -516,11 +518,27 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         } else if (received==3 && request[2]=='d') {
           unsigned char payload[]={0,1,media_queue_repeat()};
           send_reply(payload,sizeof payload);
-        } else if ((received==4 || received==5) && request[2]=='T') {
-          unsigned char payload[10]={0,1};
+        } else if (received>=4 && received<=14 && request[2]=='T') {
+          // 百分比定位在同一輪桌面事件內計算目標，回傳該曲目的片長供核對。
+          unsigned char payload[14]={0,1};
+          bool percent=request[3]=='P';
+          if (percent) {
+            unsigned char snapshot[12];
+            media_playback_snapshot(snapshot);
+            memcpy(payload+10,snapshot+8,4);
+          }
           unsigned char error=media_playback_request(request+3,received-3,payload+2);
           if (error) reply(error);
-          else send_reply(payload,sizeof payload);
+          else send_reply(payload,percent ? sizeof payload : 10);
+        } else if (received==11 && request[2]=='B') {
+          unsigned char payload[7]={0,1}, snapshot[12], observed[2];
+          if (!media_playback_observe(request+3,observed)) reply(8);
+          else {
+            media_playback_snapshot(snapshot);
+            payload[2]=observed[0];
+            if (observed[0]) memcpy(payload+3,snapshot+4,4);
+            send_reply(payload,sizeof payload);
+          }
         } else if (received==11 && request[2]=='I') {
           unsigned char payload[4]={0,1};
           if (media_playback_observe(request+3,payload+2)) send_reply(payload,sizeof payload);
@@ -720,6 +738,15 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
                                                (received == 3 && (!memcmp(request,"t?2",3) || !memcmp(request,"t?3",3))))) {
         char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
         size_t length = text_editor_position_reply(payload+1,sizeof payload-1,received == 3 ? request[2]-'0' : 1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count==0 && can_dispatch && received>9 && received<64 &&
+                 (!memcmp(request,"hwidgets\t",9) || !memcmp(request,"hkeys-ui\t",9)) &&
+                 !memchr(request+9,0,received-9)) {
+        request[received]=0;
+        char payload[1+WIDGET_REPLY_LIMIT]={0};
+        size_t length=request[1]=='w' ? desktop_widgets_request(request+9,payload+1,sizeof payload-1) :
+                                       keyboard_request(request+9,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received == 7 && !memcmp(request,"hreload",7)) {

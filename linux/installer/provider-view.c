@@ -22,14 +22,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, GENERATION, LOCAL_API, SWITCH_PROVIDER };
+enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, INFERENCE_INFO, GENERATION, LOCAL_API, SWITCH_PROVIDER };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
-                 RUNTIME_STATUS, STRATA_ON, STRATA_OFF, GENERATE_MODEL, API_STATUS, API_ON, API_OFF, API_KEY };
+                 RUNTIME_STATUS, INFERENCE_BUDGET, STRATA_ON, STRATA_OFF, GENERATE_MODEL, API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
-       LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
+       LOCAL_TOP = 84, LOCAL_LIMIT = 16 };
 struct LocalChoice {
   char id[48], alias[64];
   uint64_t bytes;
@@ -49,6 +49,8 @@ static char saved_local[48];
 static char runtime_device[16];
 static unsigned runtime_state;
 static unsigned runtime_pid;
+static unsigned budget_cache, budget_threads;
+static char launch_values[3][11];
 static uint64_t runtime_start;
 static int local_count, local_index, local_offset;
 static pid_t worker;
@@ -152,6 +154,10 @@ static void start(enum Operation task) {
   field = NO_FIELD;
   error = 0;
   if (task == RUNTIME_STATUS) runtime_pid = 0;
+  if (task == INFERENCE_BUDGET) {
+    budget_cache = budget_threads = 0;
+    memset(launch_values,0,sizeof launch_values);
+  }
   if (task != STATUS && task != CACHE_ROUTING && (kind < 0 || kind >= KIND_COUNT))
     return;
   const char *source = active_kind >= 0 ? kinds[active_kind] : "";
@@ -177,6 +183,10 @@ static void start(enum Operation task) {
       }
       execl("/usr/local/sbin/agenticos-strata", "agenticos-strata",
             task == STRATA_ON ? "on" : "off", (char *)NULL);
+      _exit(127);
+    }
+    if (task == INFERENCE_BUDGET) {
+      execl("/opt/agenticos/agenticos","agenticos","--local-ai-status","--budget-ui",(char *)NULL);
       _exit(127);
     }
     if (task >= API_STATUS) {
@@ -314,6 +324,33 @@ static void provider_inventory(char *record) {
 }
 static void result_line(void) {
   line[used] = 0;
+  if (op == INFERENCE_BUDGET) {
+    // 啟動參數缺漏用短橫線，保留快取容量設定為零的情況。
+    char *fields[5], *next=line;
+    if (budget_cache || strlen(line)!=used) { error=T_monitor_unavailable; return; }
+    for (int i=0; i<5; i++) {
+      fields[i]=next;
+      char *sep=strchr(next,' ');
+      if ((sep!=NULL)!=(i<4)) { error=T_monitor_unavailable; return; }
+      if (sep) { *sep=0; next=sep+1; }
+      if (i>=2 && !strcmp(fields[i],"-")) continue;
+      if (!fields[i][0] || strlen(fields[i])>10 ||
+          strspn(fields[i],"0123456789")!=strlen(fields[i]) ||
+          strtoumax(fields[i],NULL,10)>UINT32_MAX) {
+        error=T_monitor_unavailable;
+        return;
+      }
+    }
+    if (strcmp(fields[0],"128") && strcmp(fields[0],"1536")) {
+      error=T_monitor_unavailable;
+      return;
+    }
+    budget_cache=(unsigned)strtoul(fields[0],NULL,10);
+    budget_threads=(unsigned)strtoul(fields[1],NULL,10);
+    for (int i=0;i<3;i++)
+      strcpy(launch_values[i],fields[i+2]);
+    return;
+  }
   if (op >= API_STATUS) {
     if (op == API_KEY && used == 66 && line[0] == 'K' && line[1] == '\t' &&
         strspn(line + 2, "0123456789abcdef") == 64) {
@@ -418,6 +455,10 @@ void provider_poll(void) {
       runtime_pid = 0;
     }
   }
+  if (task == INFERENCE_BUDGET && (error || !budget_cache)) {
+    budget_cache = budget_threads = 0;
+    error = T_monitor_unavailable;
+  }
   if (task == LIST && !error && (count || manual))
     page = MODEL;
   if (task == INSTALL_LOCAL) {
@@ -442,6 +483,15 @@ static bool api_url_available(void) {
   return api_listening && api_url[0];
 }
 const char *provider_copy_text(void) {
+  if (page == INFERENCE_INFO) {
+    if (op != IDLE || error || !budget_cache) return NULL;
+    static char json[80];
+    char threads[24];
+    snprintf(threads,sizeof threads,"%u",budget_threads);
+    snprintf(json,sizeof json,"{\"cache_ram_mib\":%u,\"threads\":%s}",
+             budget_cache,budget_threads ? threads : "null");
+    return json;
+  }
   if (page == LOCAL_API && api_control == API_COPY_URL && api_url_available())
     return api_url;
   return field == BASE ? base : field == MANUAL ? model : NULL;
@@ -601,7 +651,7 @@ static void navigate_back(void) {
     window_close(WIN_PROVIDER);
     return;
   }
-  if (page == LOCAL_API || page == GENERATION) {
+  if (page == LOCAL_API || page == GENERATION || page == INFERENCE_INFO) {
     stop_worker();
     wipe(line, sizeof line);
     wipe(api_key, sizeof api_key);
@@ -655,23 +705,66 @@ static struct ControlRect api_entry(int w) {
   int width = text_width(tr(T_local_ai_api_title)) + 44;
   return (struct ControlRect){w-width-20,13,width,36};
 }
+static struct ControlRect budget_entry(int w) {
+  return (struct ControlRect){api_entry(w).x-44,13,36,36};
+}
+static struct ControlRect budget_refresh(int w) {
+  return (struct ControlRect){w-56,14,36,36};
+}
+static struct ControlRect budget_copy(int w) {
+  return (struct ControlRect){w-100,14,36,36};
+}
+static void budget_open(void) {
+  page = INFERENCE_INFO;
+  start(INFERENCE_BUDGET);
+}
+static void budget_draw(int w, int footer) {
+  label(22,23,tr(T_local_ai_budget),INK,1,budget_copy(w).x-6);
+  if (op == INFERENCE_BUDGET) {
+    linux_activity(w-48,22,ACCENT);
+    return;
+  }
+  control_icon_action(budget_refresh(w),IC_RELOAD,T_hardware_refresh,false);
+  if (!budget_cache || error) return;
+  control_icon_action(budget_copy(w),IC_COPY,T_tool_log_field_copy,false);
+  char cache[24], threads[24], actual_cache[24];
+  snprintf(cache,sizeof cache,"%u MiB",budget_cache);
+  snprintf(threads,sizeof threads,"%u",budget_threads);
+  snprintf(actual_cache,sizeof actual_cache,"%s MiB",launch_values[0]);
+  const char *cpu=budget_threads ? threads : tr(T_display_text_auto);
+  const char *values[]={cache,cpu,cpu};
+  const unsigned names[]={T_local_ai_budget_cache,T_proc_threads,T_local_ai_batch_threads};
+  int col=(w-64)/4;
+  int right=w-32, mid=right-col-8;
+  row_label(mid-col,51,col,26,tr(T_local_ai_recommended),DIM,1,true);
+  row_label(right-col,51,col,26,tr(T_local_ai_launched),DIM,1,true);
+  for (int i=0;i<3;i++) {
+    const char *actual=launch_values[i][0]=='-' ? "—" : i ? launch_values[i] : actual_cache;
+    int y=79+i*39;
+    control_row(20,y,w-40,36,false);
+    row_label(32,y,mid-col-40,36,tr(names[i]),DIM,1,false);
+    row_label(mid-col,y,col,36,values[i],INK,1,true);
+    row_label(right-col,y,col,36,actual,INK,1,true);
+  }
+  wrap(22,204,w-22,tr(T_local_ai_budget_hint),204,footer-12,DIM);
+}
 static bool runtime_visible(void) {
   return page == LOCAL_AI && phase != T_local_ai_ready && op != INSTALL_LOCAL &&
          (saved_local[0] || runtime_device[0]);
 }
 static struct ControlRect runtime_refresh(void) {
-  return (struct ControlRect){20,39,29,29};
+  return (struct ControlRect){20,51,29,29};
 }
 static struct ControlRect runtime_gpu(void) {
-  return (struct ControlRect){56,39,29,29};
+  return (struct ControlRect){56,51,29,29};
 }
 static void open_runtime_gpu(void) {
   error = monitor_open_process_gpu(runtime_pid,runtime_start) ? 0 : T_monitor_unavailable;
 }
 static void runtime_draw(int w) {
   if (op == RUNTIME_STATUS) {
-    linux_activity(24,43,ACCENT);
-    label(58,46,tr(T_monitor_loading),DIM,1,w-22);
+    linux_activity(24,55,ACCENT);
+    label(58,58,tr(T_monitor_loading),DIM,1,w-22);
     return;
   }
   control_icon_action(runtime_refresh(),IC_RELOAD,T_hardware_refresh,false);
@@ -680,7 +773,7 @@ static void runtime_draw(int w) {
   char caption[120];
   snprintf(caption,sizeof caption,"%s%s%s",tr(runtime_state),
            runtime_device[0] ? "  ·  " : "",runtime_device);
-  label(runtime_pid ? 94 : 58,46,caption,DIM,1,w-22);
+  label(runtime_pid ? 94 : 58,58,caption,DIM,1,w-22);
 }
 static struct ControlRect api_switch(int w) {
   return (struct ControlRect){20,52,w-40,40};
@@ -767,7 +860,7 @@ static bool generation_visible(void) {
   return strata_visible() && !access("/usr/local/sbin/agenticos-strata-community",X_OK);
 }
 static struct ControlRect generation_entry(int w) {
-  int width = api_entry(w).x - 30;
+  int width = budget_entry(w).x - 30;
   return (struct ControlRect){20,13,width < 225 ? width : 225,36};
 }
 static struct ControlRect generation_button(int w,int index) {
@@ -887,14 +980,17 @@ void provider_draw(int w, int h) {
     wrap(22,body_y(78),w-22,tr(T_provider_switch_hint),body_y(78),body_y(133),DIM);
     control_action(20,body_y(145),190,IC_CHECK,tr(T_provider_keep),!remove_current);
     control_action(20,body_y(197),190,IC_DELETE,tr(T_provider_remove),remove_current);
+  } else if (page == INFERENCE_INFO) {
+    budget_draw(w,footer);
   } else if (page == GENERATION) {
     generation_draw(w);
   } else if (page == LOCAL_AI) {
     if (generation_visible()) {
       struct ControlRect r=generation_entry(w);
       control_action(r.x,r.y,r.w,IC_OPEN,tr(T_gen_models),false);
-    } else label(22, 20, kind_label(kind), INK, 1, w - 24);
+    } else label(22, 20, kind_label(kind), INK, 1, api_entry_visible() ? budget_entry(w).x-6 : w-24);
     if (api_entry_visible()) {
+      control_icon_action(budget_entry(w),IC_INFO,T_local_ai_budget,false);
       struct ControlRect box = api_entry(w);
       control_action(box.x, box.y, box.w, IC_LINK, tr(T_local_ai_api_title),
                      local_api_focus);
@@ -1044,6 +1140,13 @@ bool provider_tap(int x, int y, int w, int h) {
       for (int i=0;i<6;i++) if (control_contains(generation_button(w,i),x,y)) {
         gen_index=i; generation_activate(); break;
       }
+    } else if (api_entry_visible() && control_contains(budget_entry(w),x,y)) {
+      budget_open();
+    } else if (page == INFERENCE_INFO && control_contains(budget_copy(w),x,y)) {
+      const char *json = provider_copy_text();
+      if (json) clipboard_copy(json);
+    } else if (page == INFERENCE_INFO && control_contains(budget_refresh(w),x,y)) {
+      start(INFERENCE_BUDGET);
     } else if (api_entry_visible() && control_contains(api_entry(w), x, y)) {
       api_open();
     } else if (runtime_visible() && control_contains(runtime_refresh(),x,y)) {
@@ -1134,6 +1237,11 @@ bool provider_key(unsigned keycode, bool down) {
     } else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE) {
       api_activate_control();
     }
+  } else if (api_entry_visible() && keycode == KEY_F7) {
+    budget_open();
+  } else if (page == INFERENCE_INFO) {
+    if (keycode == KEY_F5) start(INFERENCE_BUDGET);
+    else if (keycode == KEY_F7) navigate_back();
   } else if (generation_visible() && keycode==KEY_F4) {
     gen_index=0; error=0; page=GENERATION;
   } else if (page==GENERATION) {

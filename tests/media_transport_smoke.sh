@@ -124,6 +124,12 @@ wait_position 0
 queue seek-percent 50
 duration=$(echo "$status" | sed -n 's/.*"duration_ms":\([0-9]*\).*/\1/p')
 wait_position "$((duration/2))"
+receipt=$(queue seek-percent 25 --json)
+echo "$receipt" | grep -Fq '"outcome":"position"'
+echo "$receipt" | grep -Fq '"duration_ms":'"$duration"
+echo "$receipt" | grep -Fq '"state":"paused"'
+wait_position "$((duration/4))"
+echo "百分比跳轉回報與片長確認通過 $receipt"
 queue seek-ms 7000
 wait_position 7000
 echo "暫停中連續快轉、倒轉、起點及百分比定位通過"

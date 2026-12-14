@@ -6,7 +6,8 @@ typedef void (*FilePickerChoice)(const char *value, void *context);
 typedef void (*FilePickerChoices)(const char *directory,const char *const *names,size_t count,void *context);
 enum { FILE_PICKER_CHOICE_LIMIT = 64 };
 
-/* extensions 為 NULL 時選擇資料夾。* 為任意檔案，逗號清單可限制副檔名。 */
+/* 單檔選擇可用 WIN_NONE 返回桌面，由回呼確認原對話仍有效。
+ * extensions 為 NULL 時選擇資料夾。* 為任意檔案，逗號清單可限制副檔名。 */
 void file_picker_open(enum WinId owner, const char *directory, const char *extensions,
                       FilePickerChoice chosen, void *context);
 /* 選擇完成或關閉後釋放呼叫端交付的操作資料。 */

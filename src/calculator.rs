@@ -18,6 +18,8 @@ const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
   convert(算式,來源,目標) 例如 convert(1+2,GiB,MiB)，單位區分大小寫。\n\
   mm cm m km in ft yd mi / mg g kg oz lb / mL L m3 galUS / C F K / ms s min h d\n\
   bit B KB MB GB TB KiB MiB GiB TiB / m2 km2 ha ft2 acre / mps kmh mph\n\
+  bps kbps Mbps Gbps Tbps B/s KB/s MB/s GB/s KiB/s MiB/s GiB/s\n\
+  Hz kHz MHz GHz THz / mW W kW MW GW / J kJ MJ Wh kWh MWh / Pa hPa kPa MPa mbar bar atm\n\
   在 Linux 可用 --open 開啟原生計算機。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +364,12 @@ mod tests {
             ("convert(1,galUS,mL)", "3785.411784"),
             ("convert(1,ha,m2)", "10000"),
             ("convert(36,kmh,mps)", "10"),
+            ("convert(1000,Mbps,MB/s)", "125"),
+            ("convert(8,MiB/s,Mbps)", "67.108864"),
+            ("convert(2.4,GHz,MHz)", "2400"),
+            ("convert(1250,W,kW)", "1.25"),
+            ("convert(1,kWh,MJ)", "3.6"),
+            ("convert(1,atm,hPa)", "1013.25"),
             ("convert(convert(2,mi,km),km,mi)", "2"),
             ("convert(1.5,h,min)", "90"),
         ] {
@@ -369,6 +377,9 @@ mod tests {
         }
         for bad in [
             "convert(1,m,s)",
+            "convert(1,W,Wh)",
+            "convert(1,MB,MB/s)",
+            "convert(1,mbps,MB/s)",
             "convert(1,,m)",
             "convert(1,gb,MB)",
             "convert(1,kg)",

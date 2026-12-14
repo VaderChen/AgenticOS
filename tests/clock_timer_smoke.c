@@ -45,6 +45,38 @@ int main(int argc, char **argv) {
   desktop_set_language(1);
   render();
   if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
+  if (!strcmp(argv[1],"duplicate")) {
+    char out[CLOCK_TIMER_REPLY];
+    assert(clock_timer_request("start\t90\t泡茶",out,sizeof out));
+    assert(clock_timer_request("pause\t1",out,sizeof out));
+    char source[160];
+    assert(strlen(out)<sizeof source);
+    strcpy(source,out);
+    linux_status_tap(WIDTH-32,WIDTH);
+    tap_time_icon(T_countdown_timer);
+    for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+      desktop_set_language(lang);
+      render();
+      struct ControlRect copy=occlusion_hint_box(WIN_TIME,T_timer_duplicate);
+      struct ControlRect plus=occlusion_hint_box(WIN_TIME,T_timer_extend);
+      assert(copy.w>=30 && copy.x+copy.w<=plus.x);
+    }
+    tap_time_icon(T_timer_duplicate);
+    expect("\n2\t90\t");
+    key_time(KEY_D);
+    assert(clock_timer_request("list",out,sizeof out));
+    assert(!strncmp(source,out,strlen(source)));
+    assert(strstr(out,"\trunning\t泡茶\n3\t90\t"));
+    expect("\trunning\t泡茶\n");
+    for (int i=4;i<=8;++i) {
+      assert(clock_timer_request("duplicate\t1",out,sizeof out));
+      assert(!strncmp(source,out,strlen(source)));
+    }
+    assert(clock_timer_request("duplicate\t1",out,sizeof out) && !strcmp(out,"E\tfull\n"));
+    assert(clock_timer_request("duplicate\t99",out,sizeof out) && !strcmp(out,"E\tstate\n"));
+    puts("四語倒數複製、鍵盤、原倒數保留、八筆上限與無效編號通過。");
+    return 0;
+  }
   if (!strcmp(argv[1],"first")) {
     expect("v1\n");
     linux_status_tap(WIDTH-32,WIDTH);
@@ -55,6 +87,25 @@ int main(int argc, char **argv) {
     assert(!window_get(WIN_TIME)->open);
     linux_status_tap(WIDTH-32,WIDTH);
     tap_time_icon(T_countdown_timer);
+    const struct Window *clock=window_get(WIN_TIME);
+    if (clock->w>clock->min_w) {
+      int x=clock->x+clock->w-1, y=clock->y+clock->h/2+LINUX_STATUS_HEIGHT;
+      int delta=clock->w-clock->min_w;
+      linux_pointer(x,y,true,true);
+      linux_pointer(x-delta,y,true,true);
+      linux_pointer(x-delta,y,false,true);
+    }
+    assert(clock->w==clock->min_w);
+    for (unsigned language=0;language<UI_LANGUAGE_COUNT;++language) {
+      desktop_set_language(language);
+      render();
+      struct ControlRect name=occlusion_hint_box(WIN_TIME,T_timer_title_hint);
+      struct ControlRect tab=occlusion_hint_box(WIN_TIME,T_countdown_timer);
+      assert(name.y>=tab.y+tab.h+4 && name.y+name.h<=clock->y+36+78);
+      assert(name.x>=clock->x+17+text_width_pixels(tr(T_countdown_timer),22));
+      assert(name.x+name.w<=clock->x+clock->w-12);
+    }
+    desktop_set_language(1);
     const unsigned add[] = {T_timer_add_hour,T_timer_add_minute,T_timer_add_second};
     const unsigned subtract[] = {T_timer_subtract_hour,T_timer_subtract_minute,T_timer_subtract_second};
     render();
@@ -68,12 +119,51 @@ int main(int argc, char **argv) {
       tap_time_icon(add[i]);
       tap_time_icon(subtract[i]);
     }
+    tap_time_icon(T_timer_title_hint);
+    assert(clock_timer_editor());
+    memset(clock_timer_editor(),'a',81);
+    clock_timer_editor()[81]=0;
     tap_time_icon(T_timer_start);
+    assert(!clock_timer_editor());
+    tap_time_icon(T_timer_title_hint);
+    assert(clock_timer_editor() && strlen(clock_timer_editor())==81);
+    clock_timer_editor()[0]=0;
+    assert(clipboard_copy("會議 提醒"));
+    on_key(KEY_LEFT_CTRL,true);
+    on_key(KEY_PASTE,true);
+    on_key(KEY_PASTE,false);
+    on_key(KEY_LEFT_CTRL,false);
+    assert(!strcmp(clock_timer_editor(),"會議 提醒"));
+    key_time(KEY_F6);
+    assert(!clock_timer_editor());
+    key_time(KEY_F6);
+    tap_time_icon(T_timer_title_hint);
+    assert(clock_timer_editor() && !strcmp(clock_timer_editor(),"會議 提醒"));
+    key_time(KEY_ENTER);
     expect("\t3961\t");
+    expect("\trunning\t會議 提醒\n");
+    tap_time_icon(T_timer_title_hint);
+    assert(clock_timer_editor() && !*clock_timer_editor());
+    key_time(KEY_TAB);
+    assert(!clock_timer_editor());
     assert(linux_surface_key(KEY_DOWN,true));
     assert(linux_surface_key(KEY_SPACE,true));
     assert(linux_surface_key(KEY_SPACE,false));
     expect("\tpaused\t");
+    char timer_reply[CLOCK_TIMER_REPLY];
+    uint64_t left, extended;
+    assert(clock_timer_request("list",timer_reply,sizeof timer_reply));
+    assert(sscanf(timer_reply,"v1\n1\t3961\t%" SCNu64,&left)==1);
+    render();
+    struct ControlRect extend_box=occlusion_hint_box(WIN_TIME,T_timer_extend);
+    struct ControlRect resume=occlusion_hint_box(WIN_TIME,T_stopwatch_resume);
+    assert(extend_box.w>=30 && extend_box.x+extend_box.w<=resume.x);
+    tap_time_icon(T_timer_extend);
+    expect("\t4021\t");
+    key_time(KEY_KP_PLUS);
+    assert(clock_timer_request("list",timer_reply,sizeof timer_reply));
+    assert(sscanf(timer_reply,"v1\n1\t4081\t%" SCNu64,&extended)==1 && extended==left+120000);
+    expect("\tpaused\t會議 提醒\n");
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
       render();
@@ -119,7 +209,17 @@ int main(int argc, char **argv) {
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
       render();
+      struct ControlRect undo=occlusion_hint_box(WIN_TIME,T_stopwatch_undo);
+      struct ControlRect copy=occlusion_hint_box(WIN_TIME,T_stopwatch_copy);
+      assert(undo.w>=36 && undo.x+undo.w<copy.x);
     }
+    tap_time_icon(T_stopwatch_undo);
+    snprintf(before,sizeof before,"v1\tpaused\t%" PRIu64 "\n",elapsed);
+    assert(stopwatch_request("status",after,sizeof after) && !strcmp(before,after));
+    render();
+    assert(!occlusion_hint_box(WIN_TIME,T_stopwatch_undo).w);
+    assert(!occlusion_hint_box(WIN_TIME,T_stopwatch_copy).w);
+    assert(stopwatch_request("undo",after,sizeof after) && !strcmp(after,"E\tstate\n"));
     tap_time_icon(T_stopwatch_reset);
     stopwatch_expect("v1\tidle\t0\n");
     tap_time_icon(T_stopwatch_start);
@@ -143,6 +243,18 @@ int main(int argc, char **argv) {
       key_time(KEY_COPY);
       linux_surface_key(modifiers[i],false);
       assert(clipboard_paste(copied) && !strcmp(copied,table));
+      linux_surface_key(modifiers[i],true);
+      key_time(KEY_Z);
+      linux_surface_key(modifiers[i],false);
+      assert(stopwatch_request("status",after,sizeof after));
+      assert(!strncmp(after,"v1\trunning\t",11));
+      int lines=0;
+      for (const char *p=after;*p;++p) if (*p=='\n') ++lines;
+      assert(lines==64);
+      tap_time_icon(T_stopwatch_lap);
+      assert(stopwatch_request("lap",after,sizeof after) && !strcmp(after,"E\tfull\n"));
+      tap_time_icon(T_stopwatch_copy);
+      assert(clipboard_paste(table));
     }
     key_time(KEY_HOME);
     tap_time_icon(T_stopwatch_pause);
@@ -156,6 +268,7 @@ int main(int argc, char **argv) {
     linux_surface_key(KEY_ESCAPE,false);
     assert(!window_get(WIN_TIME)->open);
   } else {
+    expect("\t4081\t");
     expect("\tpaused\t耐心測試\n");
     expect("\tfinished\t到期測試\n");
     assert(clock_timer_finished());

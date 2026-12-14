@@ -86,6 +86,8 @@ struct Summary {
 
 struct Folder {
     entries: Dir,
+    // 進入任一指定子樹後沿用命中狀態，回到父層便自動還原。
+    in_scope: bool,
     identity: (u64, u64),
 }
 
@@ -164,9 +166,94 @@ fn parse_day(token: &str) -> io::Result<NaiveDate> {
     NaiveDate::parse_from_str(token, "%Y-%m-%d").map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+// 同一個搜尋只取一次當地日期，以日曆日為單位，跨越夏令時間仍包含完整日期。
+fn modified_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+    if let Some(days) = value.strip_prefix("last").and_then(|v| v.strip_suffix('d')) {
+        let n = days.parse::<u32>().map_err(|_| ErrorKind::InvalidInput)?;
+        if !(1..=36500).contains(&n) || !days.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let first = today.checked_sub_days(chrono::Days::new(u64::from(n - 1)))
+            .ok_or(ErrorKind::InvalidInput)?;
+        return Ok(Bounds { low: Some(first), high: Some(today) });
+    }
+    Bounds::parse(value, |token| match token {
+        "today" => Ok(today),
+        "yesterday" => today.pred_opt().ok_or_else(|| ErrorKind::InvalidInput.into()),
+        _ => parse_day(token),
+    })
+}
+
+#[derive(Default)]
+struct Extensions {
+    include: Vec<OsString>,
+    exclude: Vec<OsString>,
+}
+
+impl Extensions {
+    fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    fn add(&mut self, value: &str, exclude: bool) -> io::Result<()> {
+        let ext = association::supplied_extension(OsStr::new(value))?;
+        let (target, other) = if exclude {
+            (&mut self.exclude, &self.include)
+        } else {
+            (&mut self.include, &self.exclude)
+        };
+        if other.contains(&ext) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        if !target.contains(&ext) {
+            target.push(ext);
+        }
+        Ok(())
+    }
+
+    fn matches(&self, name: &OsStr, kind: char) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        if kind == 'd' {
+            return false;
+        }
+        let path = Path::new(name);
+        let Some(ext) = path.extension() else {
+            return self.include.is_empty();
+        };
+        // 一般副檔名直接比對位元組。非 ASCII 名稱只需正規化一次。
+        let normalized = (!ext.is_ascii()).then(|| association::extension(path)).flatten();
+        let matches = |candidate: &OsString| {
+            normalized.as_ref().map_or_else(|| ext.eq_ignore_ascii_case(candidate), |value| value == candidate)
+        };
+        (self.include.is_empty() || self.include.iter().any(matches))
+            && !self.exclude.iter().any(matches)
+    }
+}
+
+// 只接受 * 與 ?，其餘字元一律按字面比對。每次搜尋只編譯一次。
+fn compile_globs(patterns: Vec<String>) -> io::Result<Option<regex::Regex>> {
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let source = format!(r"\A(?:{})\z", patterns.join("|"));
+    regex::RegexBuilder::new(&source)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .size_limit(2 * 1024 * 1024)
+        .build()
+        .map(Some)
+        .map_err(|_| ErrorKind::InvalidInput.into())
+}
+
 pub(super) struct Criteria {
     kind: Option<char>,
-    extension: Option<OsString>,
+    extensions: Extensions,
+    included_dirs: Vec<String>,
+    excluded_dirs: Vec<String>,
+    include_glob: Option<regex::Regex>,
+    exclude_glob: Option<regex::Regex>,
     name: String,
     depth: Option<NonZeroUsize>,
     same_mount: bool,
@@ -190,14 +277,28 @@ impl Criteria {
     pub(super) fn parse(query: &OsStr) -> io::Result<Self> {
         let normalized = normalized_query(query, true)?;
         let mut name = normalized.as_str();
-        let (mut kind, mut extension) = (None, None);
+        let mut kind = None;
+        let mut extensions = Extensions::default();
+        let mut included_dirs = Vec::new();
+        let mut excluded_dirs = Vec::new();
+        let mut include = Vec::new();
+        let mut exclude = Vec::new();
         let mut depth = None;
         let mut same_mount = false;
         let mut size = None;
         let mut modified = None;
         let mut sort = None;
         loop {
-            let boundary = name.find(char::is_whitespace).unwrap_or(name.len());
+            let quoted = ["dir:\"", "-dir:\"", "glob:\"", "-glob:\""].into_iter().find(|p| name.starts_with(p));
+            let boundary = if let Some(prefix) = quoted {
+                let end = name[prefix.len()..].find('"').ok_or(ErrorKind::InvalidInput)? + prefix.len() + 1;
+                if !name[end..].is_empty() && !name[end..].starts_with(char::is_whitespace) {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                end
+            } else {
+                name.find(char::is_whitespace).unwrap_or(name.len())
+            };
             match name[..boundary].split_once(':') {
                 Some(("kind", value)) if kind.is_none() => {
                     kind = Some(match value {
@@ -207,10 +308,26 @@ impl Criteria {
                         _ => return Err(ErrorKind::InvalidInput.into()),
                     });
                 }
-                Some(("ext", value))
-                    if extension.is_none() && !value.chars().any(char::is_control) =>
-                {
-                    extension = Some(association::supplied_extension(OsStr::new(value))?);
+                Some((key @ ("ext" | "-ext"), value)) if !value.chars().any(char::is_control) => {
+                    extensions.add(value, key == "-ext")?;
+                }
+                Some((key @ ("glob" | "-glob"), value)) => {
+                    let pattern = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+                    if pattern.is_empty() || pattern.contains(['/', '"']) || pattern.chars().any(char::is_control) {
+                        return Err(ErrorKind::InvalidInput.into());
+                    }
+                    let target = if key == "glob" { &mut include } else { &mut exclude };
+                    target.push(regex::escape(pattern).replace(r"\*", ".*").replace(r"\?", "."));
+                }
+                Some((key @ ("dir" | "-dir"), value)) => {
+                    let dir = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+                    if matches!(dir, "" | "." | "..") || dir.contains(['/', '"']) || dir.chars().any(char::is_control) {
+                        return Err(ErrorKind::InvalidInput.into());
+                    }
+                    let dirs = if key == "dir" { &mut included_dirs } else { &mut excluded_dirs };
+                    if !dirs.iter().any(|other| other == dir) {
+                        dirs.push(dir.to_owned());
+                    }
                 }
                 Some(("scope", "volume")) if !same_mount => same_mount = true,
                 Some(("depth", value))
@@ -220,28 +337,33 @@ impl Criteria {
                 }
                 Some(("size", value)) if size.is_none() => size = Some(Bounds::parse(value, parse_size)?),
                 Some(("modified", value)) if modified.is_none() => {
-                    modified = Some(Bounds::parse(value, parse_day)?);
+                    modified = Some(modified_days(value, Local::now().date_naive())?);
                 }
                 Some(("sort", value)) if sort.is_none() => {
                     sort = Some(Sort::parse_search(OsStr::new(value)).ok_or(ErrorKind::InvalidInput)?);
                 }
-                Some(("kind" | "ext" | "scope" | "depth" | "size" | "modified" | "sort", _)) => {
+                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "modified" | "sort", _)) => {
                     return Err(ErrorKind::InvalidInput.into());
                 }
                 _ => break,
             }
             name = name[boundary..].trim_start();
         }
-        if (kind.is_none() && extension.is_none() && depth.is_none() && !same_mount
+        if (kind.is_none() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
+            && include.is_empty() && exclude.is_empty() && depth.is_none() && !same_mount
             && size.is_none() && modified.is_none() && sort.is_none())
-            || (kind == Some('d') && extension.is_some())
+            || (kind == Some('d') && !extensions.is_empty())
             || (size.is_some() && kind.is_some_and(|kind| kind != 'f'))
         {
             return Err(ErrorKind::InvalidInput.into());
         }
         Ok(Self {
             kind,
-            extension,
+            extensions,
+            included_dirs,
+            excluded_dirs,
+            include_glob: compile_globs(include)?,
+            exclude_glob: compile_globs(exclude)?,
             name: name.to_owned(),
             depth,
             same_mount,
@@ -254,17 +376,22 @@ impl Criteria {
     fn matches(&self, name: &OsStr, kind: char) -> bool {
         self.kind.is_none_or(|expected| kind == expected)
             && (self.size.is_none() || kind == 'f')
-            && self.extension.as_deref().is_none_or(|expected| {
-                kind != 'd'
-                    && Path::new(name).extension().is_some_and(|extension| {
-                        if extension.is_ascii() && expected.is_ascii() {
-                            extension.eq_ignore_ascii_case(expected)
-                        } else {
-                            association::extension(Path::new(name)).as_deref() == Some(expected)
-                        }
-                    })
-            })
+            && self.extensions.matches(name, kind)
             && (self.name.is_empty() || matches(name, &self.name))
+            && self.include_glob.as_ref().is_none_or(|re| re.is_match(&name.to_string_lossy()))
+            && self.exclude_glob.as_ref().is_none_or(|re| !re.is_match(&name.to_string_lossy()))
+    }
+
+    fn directory_matches(dirs: &[String], name: &OsStr) -> bool {
+        if dirs.is_empty() {
+            return false;
+        }
+        let Some(name) = name.to_str() else { return false };
+        if name.is_ascii() {
+            dirs.iter().any(|dir| name.eq_ignore_ascii_case(dir))
+        } else {
+            dirs.contains(&name.to_lowercase())
+        }
     }
 
     fn needs_stat(&self) -> bool {
@@ -727,8 +854,12 @@ fn scan(
         return Err(ErrorKind::InvalidInput.into());
     }
     let stat = fstat(&root)?;
-    let (depth, mount) = match filter {
-        Filter::Criteria(criteria) | Filter::Content(_, Some(criteria)) => (
+    let criteria = match filter {
+        Filter::Criteria(criteria) | Filter::Content(_, Some(criteria)) => Some(criteria),
+        _ => None,
+    };
+    let (depth, mount) = match criteria {
+        Some(criteria) => (
             criteria.depth,
             criteria
                 .same_mount
@@ -739,6 +870,7 @@ fn scan(
     };
     let mut stack = vec![Folder {
         entries: Dir::new(root)?,
+        in_scope: criteria.is_none_or(|c| c.included_dirs.is_empty()),
         identity: (stat.st_dev, stat.st_ino),
     }];
     let mut count = 0;
@@ -800,7 +932,17 @@ fn scan(
             FileType::Symlink => 'l',
             _ => continue,
         };
+        // 排除整個子樹，避免開啟資料夾、讀取內容或占用搜尋筆數。
+        if kind == 'd' && criteria.is_some_and(|c| Criteria::directory_matches(&c.excluded_dirs, name_os)) {
+            continue;
+        }
+        // 尚未進入指定子樹時仍走訪資料夾，但不開啟其他檔案或取用排序欄位。
+        if !folder.in_scope && kind != 'd' {
+            continue;
+        }
+        let in_scope = folder.in_scope || criteria.is_some_and(|c| Criteria::directory_matches(&c.included_dirs, name_os));
         let matched = match filter {
+            _ if !folder.in_scope => None,
             Filter::Content(query, criteria) if kind == 'f' && criteria.is_none_or(|filter| filter.matches(name_os,kind)) => {
                 let opened = match mount {
                     Some(scope) => scope.open(parent, name, TEXT_FILE),
@@ -911,6 +1053,7 @@ fn scan(
                     if !stack.iter().any(|entry| entry.identity == identity) {
                         stack.push(Folder {
                             entries: Dir::new(fd)?,
+                            in_scope,
                             identity,
                         });
                         continue;
@@ -1239,6 +1382,81 @@ mod tests {
     }
 
     #[test]
+    fn relative_dates_are_calendar_days_including_today() -> io::Result<()> {
+        let today = parse_day("2024-03-01")?;
+        let yesterday = parse_day("2024-02-29")?;
+        let week = modified_days("last7d", today)?;
+        assert!(week.contains(parse_day("2024-02-24")?) && week.contains(today));
+        assert!(!week.contains(parse_day("2024-02-23")?) && !week.contains(parse_day("2024-03-02")?));
+        assert!(modified_days("yesterday", today)?.contains(yesterday));
+        assert!(!modified_days("today", today)?.contains(yesterday));
+        assert!(modified_days("yesterday..today", today)?.contains(yesterday));
+        assert!(modified_days("..yesterday", today)?.contains(parse_day("2023-01-01")?));
+        assert!(!modified_days("last1d", today)?.contains(yesterday));
+        assert!(modified_days("last1d", yesterday)?.contains(yesterday));
+        assert!(modified_days("last30d", parse_day("2025-01-01")?)?.contains(parse_day("2024-12-03")?));
+        for bad in ["last0d","last+2d","last36501d","lastd","last7d..today","today..yesterday"] {
+            assert!(modified_days(bad,today).is_err(),"{bad}");
+        }
+        for parse in [Criteria::parse, Criteria::for_content] {
+            assert!(parse(OsStr::new("ext:txt MODIFIED:Last7D"))?.modified.unwrap().contains(Local::now().date_naive()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn directory_filters_follow_subtrees_and_restore_the_parent_scope() -> io::Result<()> {
+        let root = tempfile::Builder::new().prefix("aos-dir-filter-").tempdir()?;
+        let data = root.path();
+        for dir in ["A/SRC/nested", "A/src-old", "A/SRC/build", "B/舊 資料", "build/src", "C/src"] {
+            fs::create_dir_all(data.join(dir))?;
+            fs::write(data.join(dir).join("hit.txt"), "header\nmarker")?;
+        }
+        fs::write(data.join("hit.txt"), "marker")?;
+        std::os::unix::fs::symlink("A/src-old", data.join("src"))?;
+        let query = OsStr::new(r#"dir:src dir:"舊 資料" -dir:BUILD ext:txt"#);
+        let mut output = Vec::new();
+        filtered(data, query, false, Output::Agent, None, &mut output)?;
+        let names: serde_json::Value = serde_json::from_slice(&output)?;
+        let criteria = Criteria::for_content(query)?;
+        let (mode, _) = content_options(&[])?;
+        let text = TextQuery::compile(OsStr::new("marker"), mode)?;
+        output.clear();
+        content(data, &text, Some(&criteria), false, Output::Agent, None, &mut output)?;
+        let hits: serde_json::Value = serde_json::from_slice(&output)?;
+        let base = data.canonicalize()?;
+        for report in [&names, &hits] {
+            let mut paths = report["matches"].as_array().unwrap().iter().map(|row| {
+                Path::new(row["path"].as_str().unwrap()).strip_prefix(&base).unwrap()
+            }).collect::<Vec<_>>();
+            paths.sort();
+            assert_eq!(paths, ["A/SRC/nested/hit.txt", "B/舊 資料/hit.txt", "C/src/hit.txt"].map(Path::new));
+        }
+        assert!(hits["matches"].as_array().unwrap().iter().all(|row| row["line"] == 2));
+        for invalid in ["dir:", "dir:.", "dir:..", "dir:a/b", "dir:\"broken", "dir:\"\""] {
+            assert!(Criteria::parse(OsStr::new(invalid)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn filename_globs_are_anchored_and_shared_by_content_search() -> io::Result<()> {
+        for parse in [Criteria::parse, Criteria::for_content] {
+            let criteria = parse(OsStr::new(r#"glob:"季報 ?.pdf" glob:[a]+*.txt -glob:"季報 舊*" -glob:*old*"#))?;
+            for name in ["季報 🌏.PDF", "[A]+.TXT", "[a]+新.txt"] {
+                assert!(criteria.matches(OsStr::new(name), 'f'), "{name}");
+            }
+            for name in ["季報 舊.pdf", "季報 12.pdf", "季報 .pdf", "a.txt", "[a]+Old.txt", "x[a]+.txt", "[a]+.txt~"] {
+                assert!(!criteria.matches(OsStr::new(name), 'f'), "{name}");
+            }
+            for invalid in ["glob:", "-glob:", "glob:a/b", "glob:\"\"", "glob:\"no", "-glob:\"a\"b"] {
+                assert!(parse(OsStr::new(invalid)).is_err(), "{invalid}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn criteria_match_size_and_local_date_ranges_with_inclusive_edges() -> io::Result<()> {
         use chrono::TimeZone;
         use std::fs::FileTimes;
@@ -1306,6 +1524,9 @@ mod tests {
 
         let mut out = Vec::new();
         for (query, count) in [
+            ("-dir:NESTED ext:pdf kind:file", 1),
+            ("-dir:one-more depth:3 kind:file", 2),
+            ("-dir:nested kind:folder", 0),
             ("depth:1 ext:pdf kind:file", 1),
             ("scope:volume depth:2 kind:file ext:pdf", 2),
             ("scope:volume kind:file ext:pdf", 3),
@@ -1330,6 +1551,7 @@ mod tests {
             assert_eq!(report["limited"], false);
         }
         for query in [
+            "-dir:", "-dir:.", "-dir:..", "-dir:one/two", "-dir:\"\"", "-dir:\"x", "-dir:\"x\"y",
             "depth:0",
             "depth:-2",
             "depth:2 depth:1",
@@ -1376,6 +1598,30 @@ mod tests {
             json!([{"path":path.join("local.pdf"),"kind":"file"}])
         );
         assert_eq!(report["skipped"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn multiple_extensions_and_exclusions_share_search_rules() -> io::Result<()> {
+        for parse in [Criteria::parse, Criteria::for_content] {
+            let accept = parse(OsStr::new("ext:PDF ext:.docx ext:pdf ext:Ä 報告"))?;
+            for name in ["報告.pdf", "報告.DOCX", "報告.ä", "報告.Ä"] {
+                assert!(accept.matches(OsStr::new(name), 'f'));
+            }
+            for name in ["報告.pdf.bak", "報告", "資料.pdf", "報告.doc"] {
+                assert!(!accept.matches(OsStr::new(name), 'f'));
+            }
+            let exclude = parse(OsStr::new("-ext:bak -ext:.tmp"))?;
+            assert!(!exclude.matches(OsStr::new("筆記.BAK"), 'f'));
+            assert!(!exclude.matches(OsStr::new("筆記.tmp"), 'l'));
+            assert!(exclude.matches(OsStr::new("README"), 'f'));
+            assert!(exclude.matches(OsStr::new("data.tmp.log"), 'f'));
+            assert!(!exclude.matches(OsStr::new("資料"), 'd'));
+            assert!(parse(OsStr::new("ext:a,b"))?.matches(OsStr::new("file.a,b"), 'f'));
+            for invalid in ["ext:pdf -ext:.PDF", "-ext:TXT ext:txt", "-ext:", "-ext:../bak", "kind:folder -ext:bak"] {
+                assert!(parse(OsStr::new(invalid)).is_err(), "{invalid}");
+            }
+        }
         Ok(())
     }
 

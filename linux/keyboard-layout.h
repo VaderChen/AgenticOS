@@ -2,7 +2,7 @@
 #include "controls.h"
 #include "keyboard.h"
 
-enum KeyAction { KEY_CHAR, KEY_SHIFT_MODE, KEY_ERASE, KEY_SYMBOLS, KEY_LANGUAGE, KEY_ACCEPT };
+enum KeyAction { KEY_CHAR, KEY_SHIFT_MODE, KEY_CTRL_MODE, KEY_ERASE, KEY_SYMBOLS, KEY_LANGUAGE, KEY_ACCEPT };
 struct TouchKey {
   struct ControlRect box;
   enum KeyAction action;
@@ -15,14 +15,14 @@ static inline int keyboard_inset(int width) {
 
 /* 權重決定鍵帽的邊界，繪製與觸控共用相同的整數分割。 */
 static inline int keyboard_row(struct TouchKey keys[16],const char *text,int row,
-                              int width,int top,bool fixed_language) {
+                              int width,int top,bool locked) {
   int count=0, weights[16], total=0;
   if (row==4) {
-    const enum KeyAction actions[]={KEY_SYMBOLS,KEY_LANGUAGE,KEY_CHAR,KEY_CHAR,KEY_CHAR,KEY_ACCEPT};
-    const char values[]={0,0,' ',',','.',0};
-    const int sizes[]={3,4,7,2,2,3};
-    for (int i=0;i<6;i++) {
-      if (fixed_language && actions[i]==KEY_LANGUAGE) continue;
+    const enum KeyAction actions[]={KEY_SYMBOLS,KEY_CTRL_MODE,KEY_LANGUAGE,KEY_CHAR,KEY_CHAR,KEY_CHAR,KEY_ACCEPT};
+    const char values[]={0,0,0,' ',',','.',0};
+    const int sizes[]={3,3,4,7,2,2,3};
+    for (int i=0;i<(int)(sizeof actions/sizeof *actions);i++) {
+      if (locked && (actions[i]==KEY_LANGUAGE || actions[i]==KEY_CTRL_MODE)) continue;
       keys[count]=(struct TouchKey){.action=actions[i],.value=values[i]};
       weights[count++]=sizes[i];
     }
@@ -35,9 +35,10 @@ static inline int keyboard_row(struct TouchKey keys[16],const char *text,int row
       keys[count]=(struct TouchKey){.action=KEY_CHAR,.value=*p};
       weights[count++]=2;
     }
-    if (row==3) {
-      keys[count]=(struct TouchKey){.action=KEY_ERASE};
-      weights[count++]=3;
+    /* 數字列末端保留雙倍寬度的退格鍵，字母末列兩側共用 Shift。 */
+    if (row==0 || row==3) {
+      keys[count]=(struct TouchKey){.action=row==0 ? KEY_ERASE : KEY_SHIFT_MODE};
+      weights[count++]=row==0 ? 4 : 3;
     }
   }
   int margin=keyboard_inset(width)+(width>=540 ? 8 : 2), gap=width>=540 ? 5 : 3;

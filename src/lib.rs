@@ -1,12 +1,19 @@
 //! AgenticOS 的主機服務及客體通訊。
 pub mod agent;
+pub mod desktop_controls;
 pub mod apps;
 mod document_editor;
 mod workbench_apps;
 pub mod daily_workspace;
 pub mod auth;
 pub mod calculator;
+pub mod world_time;
 pub mod table_tools;
+pub mod text_diff;
+pub mod regex_lab;
+pub mod checksums;
+pub mod color_contrast;
+pub mod uuid_tools;
 pub mod codec;
 pub mod json_tools;
 #[cfg(target_os = "linux")]
@@ -25,6 +32,12 @@ mod directory_watch;
 pub mod editor_location;
 #[cfg(any(target_os = "linux", test))]
 pub mod terminal_tabs;
+#[cfg(any(target_os = "linux", test))]
+pub mod timer_control;
+#[cfg(any(target_os = "linux", test))]
+pub mod stopwatch_control;
+#[cfg(any(target_os = "linux", test))]
+pub mod alarm_control;
 #[cfg(any(target_os = "linux", test))]
 pub mod media_speed;
 #[cfg(any(target_os = "linux", test))]

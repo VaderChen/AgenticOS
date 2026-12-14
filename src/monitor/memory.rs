@@ -36,6 +36,8 @@ pub struct MemoryStatus {
     pub swap_out_bytes: Option<u64>,
     pub swap: Option<Swap>,
     pub pressure: Option<Pressure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_dispatch: Option<super::dispatch::Budget>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +100,8 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
                 })
             }),
         pressure,
+        agent_dispatch: super::dispatch::apple_memory(meminfo)
+            .then(|| super::dispatch::apple_budget(meminfo)),
     })
 }
 
@@ -149,6 +153,9 @@ impl MemoryStatus {
                 &value.map_or("—".into(), |n| format!("{n:.2}")),
                 if value.is_some() { "%" } else { "" },
             ));
+        }
+        if let Some(budget) = &self.agent_dispatch {
+            rows.push(budget.metric());
         }
         let swap = self.swap.as_ref();
         for (key, label, value) in [
@@ -215,6 +222,16 @@ impl MemoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_memory_dispatch_matches_monitor_rows() -> Result<()> {
+        let status = parse("MemTotal: 1000 kB\nMemAvailable: 700 kB\nAgenticOSEstimated: 1 kB\nAgenticOSActiveCPUs: 8\nAgenticOSMemoryPressure: critical\n", None)?;
+        let rows = status.metrics();
+        assert_eq!(rows[3].key, "agent_dispatch");
+        assert_eq!(rows[3].unit, "memory");
+        assert_eq!(rows[3].value, format!("1 / {}", status.agent_dispatch.unwrap().capacity));
+        Ok(())
+    }
 
     #[test]
     fn kernel_and_writeback_metrics_keep_zero_and_skip_invalid_values() -> Result<()> {

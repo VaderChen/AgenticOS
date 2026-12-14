@@ -30,7 +30,17 @@ fn image_limits() -> Limits {
 fn decode(input: &[u8]) -> Result<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(input)).with_guessed_format()?;
     reader.limits(image_limits());
-    Ok(reader.decode()?)
+    let mut decoder = reader.into_decoder()?;
+    ensure!(
+        decoder.total_bytes() <= MAX_BITMAP as u64,
+        "圖片像素超過大小上限"
+    );
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut bitmap = DynamicImage::from_decoder(decoder)?;
+    bitmap.apply_orientation(orientation);
+    Ok(bitmap)
 }
 
 fn image_reply(path: &Path, out: &mut impl Write) -> Result<()> {
@@ -46,8 +56,13 @@ fn image_reply(path: &Path, out: &mut impl Write) -> Result<()> {
 }
 
 fn canvas_reply(decoded: DynamicImage, name: &str, out: &mut impl Write) -> Result<()> {
-    let bitmap = if decoded.width() > MAX_WIDTH || decoded.height() > MAX_HEIGHT {
-        decoded.thumbnail(MAX_WIDTH, MAX_HEIGHT)
+    let (w, h) = if decoded.width() < decoded.height() {
+        (MAX_HEIGHT, MAX_WIDTH)
+    } else {
+        (MAX_WIDTH, MAX_HEIGHT)
+    };
+    let bitmap = if decoded.width() > w || decoded.height() > h {
+        decoded.thumbnail(w, h)
     } else {
         decoded
     };
@@ -109,7 +124,8 @@ fn read_clipboard_png(length: usize) -> Result<DynamicImage> {
 fn read_canvas(length: usize) -> Result<DynamicImage> {
     let bitmap = read_clipboard_png(length)?;
     ensure!(
-        bitmap.width() <= MAX_WIDTH && bitmap.height() <= MAX_HEIGHT,
+        bitmap.width().max(bitmap.height()) <= MAX_WIDTH
+            && bitmap.width().min(bitmap.height()) <= MAX_HEIGHT,
         "畫布尺寸無效"
     );
     Ok(bitmap)

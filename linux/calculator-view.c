@@ -177,7 +177,7 @@ void calculator_paste(const char *text) {
   }
 }
 
-// 每頁兩組雙向換算。只組裝算式，與終端機和 Agent 共用比例及單位驗證。
+// 每頁一至兩組雙向換算。只組裝算式，與終端機和 Agent 共用比例及單位驗證。
 #define UNIT_PAIR(a,b) {a "→" b,a,b},{b "→" a,b,a}
 static const struct Conversion { const char *label,*from,*to; } conversions[][4] = {
   {UNIT_PAIR("km","mi"),{"°C→°F","C","F"},{"°F→°C","F","C"}},
@@ -188,7 +188,13 @@ static const struct Conversion { const char *label,*from,*to; } conversions[][4]
   {UNIT_PAIR("GB","MB"),UNIT_PAIR("GiB","MiB")},
   {UNIT_PAIR("GB","GiB"),UNIT_PAIR("MB","MiB")},
   {UNIT_PAIR("ha","m2"),UNIT_PAIR("m2","ft2")},
-  {UNIT_PAIR("kmh","mph"),UNIT_PAIR("kmh","mps")}
+  {UNIT_PAIR("kmh","mph"),UNIT_PAIR("kmh","mps")},
+  {UNIT_PAIR("Mbps","MB/s")},
+  {UNIT_PAIR("MiB/s","Mbps")},
+  {UNIT_PAIR("GHz","MHz"),UNIT_PAIR("kHz","Hz")},
+  {UNIT_PAIR("kW","W"),UNIT_PAIR("W","mW")},
+  {UNIT_PAIR("kWh","MJ"),UNIT_PAIR("Wh","J")},
+  {UNIT_PAIR("atm","hPa"),UNIT_PAIR("bar","kPa")}
 };
 #undef UNIT_PAIR
 enum ScienceGroup { BASIC_FUNCTIONS, TRIG, INVERSE_TRIG, LOGARITHMS, SCIENCE_GROUPS };
@@ -196,7 +202,8 @@ static unsigned conversion_page, science_page;
 static bool use_degrees = true;
 static bool paged_keys(void) { return page==CONVERT || page==SCIENTIFIC; }
 static int auxiliary_count(void) {
-  return page==CONVERT || (page==SCIENTIFIC && science_page!=BASIC_FUNCTIONS) ? 4 : 5;
+  if (page==CONVERT) return conversions[conversion_page][2].label ? 4 : 2;
+  return page==SCIENTIFIC && science_page!=BASIC_FUNCTIONS ? 4 : 5;
 }
 static bool angle_key(int i) {
   return page==SCIENTIFIC && (science_page==TRIG || science_page==INVERSE_TRIG) && i==3;

@@ -38,6 +38,7 @@ mkdir "$fixture/dev/dri"
 ln -s /dev/null "$fixture/dev/dri/renderD128"
 ln -s /drivers/nouveau "$card/device/driver"
 printf '%s\n' 0x10de > "$card/device/vendor"
+export TEST_PROC="$fixture/proc"
 printf '%s\n' 'MemTotal: 2097152 kB' > "$fixture/proc/meminfo"
 touch "$fixture/usr/share/vulkan/icd.d/nouveau_icd.x86_64.json"
 
@@ -61,6 +62,15 @@ exec "$@"
 EOF
 cat > "$fixture/opt/agenticos/agenticos" <<'EOF'
 #!/bin/sh
+if [ "$1" = --local-ai-budget ]; then
+    [ "$2" = --launcher ] || exit 2
+    if [ -n "${TEST_BUDGET:-}" ]; then
+        printf '%s\n' "$TEST_BUDGET"
+    else
+        awk '/^MemAvailable:/ {large=($2 >= 25165824)} END {print large ? "1536 0" : "128 0"}' "$TEST_PROC/meminfo"
+    fi
+    exit 0
+fi
 printf '模型 %s models %s 192 96 1 1\n' "${TEST_RUNTIME:-modern}" "${TEST_CONTEXT:-4096}"
 printf '1 checksum %s https://example.invalid/test.gguf\n' "${TEST_MODEL_FILE:-test.gguf}"
 EOF
@@ -340,6 +350,25 @@ qwen_layout_test() {
 qwen_layout_test
 grep -q -- '--fit off --n-gpu-layers 99 --n-cpu-moe 36 --no-op-offload .*--spec-draft-n-max 2 .*--ubatch-size 512' "$TEST_LOG"
 expect_sequence 'CUDA'
+qwen_layout_test "TEST_BUDGET=128 1"
+grep -q -- '--threads 1 --threads-batch 1 .*--cache-ram 128' "$TEST_LOG"
+expect_sequence 'CUDA'
+qwen_layout_test "TEST_BUDGET=128 3"
+grep -q -- '--threads 3 --threads-batch 3 .*--cache-ram 128' "$TEST_LOG"
+grep -q -- '--n-cpu-moe 36' "$TEST_LOG"
+expect_sequence 'CUDA'
+for override in LLAMA_ARG_THREADS=7 LLAMA_ARG_THREADS_BATCH=6; do
+    qwen_layout_test "TEST_BUDGET=128 3" "$override" LLAMA_ARG_CACHE_RAM=640
+    if grep -q -- '--threads' "$TEST_LOG"; then exit 1; fi
+    grep -q -- '--cache-ram 640' "$TEST_LOG"
+    expect_sequence 'CUDA'
+done
+qwen_layout_test "TEST_BUDGET=1536 broken"
+grep -q -- '--cache-ram 128' "$TEST_LOG"
+expect_sequence 'CUDA'
+qwen_layout_test "TEST_BUDGET=128 2" TEST_CUDA_LIST=empty TEST_VULKAN_LIST=software
+grep -q -- '--threads 2 --threads-batch 2 --device none' "$TEST_LOG"
+expect_sequence 'CPU'
 for opt in AGENTICOS_QWEN4_PLACEMENT=engine LLAMA_ARG_CTX_SIZE=65536 LLAMA_ARG_SPEC_DRAFT_N_MAX=4 \
            LLAMA_ARG_N_CPU_MOE=10 LLAMA_ARG_FIT=on TEST_CUDA_FREE=7399 TEST_CUDA_CAPACITY=16384 \
            LLAMA_ARG_UBATCH=128 TEST_MODEL_FILE=other.gguf LLAMA_ARG_BACKEND_SAMPLING=1; do

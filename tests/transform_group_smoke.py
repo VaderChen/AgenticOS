@@ -1,0 +1,68 @@
+"""以 CLI、MCP 及延遲調用核對多欄計數。"""
+import json
+import subprocess
+import sys
+
+binary = sys.argv[1]
+fields = [dict(name="name", pointer="/a~1b"), dict(name="code", pointer="/code")]
+group = dict(op="group_count", fields=fields)
+rank = dict(op="rank", pointer="/count", limit=2)
+rows = [r'{"a/b":"甲","code":null}', r'{"a/b":"乙","code":9007199254740993}',
+        r'{"a/b":"\u4e59","code":9007199254740993}', r'{"a/b":"甲","code":"null"}']
+expected = [{"name":"甲","code":None,"count":1},{"name":"乙","code":9007199254740993,"count":2},
+            {"name":"甲","code":"null","count":1}]
+
+
+def run(text, *steps, ok=True):
+    result = subprocess.run([binary,"--transform",json.dumps(steps)], input=text,
+                            capture_output=True, text=True, timeout=10)
+    assert (result.returncode == 0) == ok, result.stderr
+    if ok:
+        return json.loads(result.stdout)
+    assert not result.stdout
+
+
+data = "["+",".join(rows)+"]"
+assert run(data, group) == expected
+lines = '\n\n'.join('{"items":['+r+']}' for r in rows)
+assert run(lines, dict(group, rows_pointer="/items", **{"from":"jsonl"}),rank) == [expected[1],expected[0]]
+scalar = dict(group, fields=[dict(name="v",pointer="")])
+assert run('[]', scalar) == []
+assert run('[1,1.0,1e0,"1",true,"true",null,"null"]', scalar) == [
+    {"v":v,"count":1} for v in [1,1,1,"1",True,"true",None,"null"]]
+assert run('['+'0,'*131070+'0]',scalar) == [{"v":0,"count":131071}]
+for bad in ['[{}]','[[]]']:
+    run(bad, scalar, ok=False)
+for bad in ['[{}]',r'[{"a/b":1,"a\u002fb":1,"code":null}]']:
+    run(bad, group, ok=False)
+for invalid in [[],[dict(name="count",pointer="")],fields*2]:
+    run(data,dict(group, fields=invalid),ok=False)
+run(json.dumps(list(range(15000))),scalar,ok=False)
+
+
+def mcp(deferred, params):
+    messages = [dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+                dict(method="notifications/initialized"),dict(id=2,method="tools/list"),
+                dict(id=3,method="tools/call",params=params)]
+    out = subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"] +
+        (["--defer-tools"] if deferred else []), text=True,timeout=15,
+        input="".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in messages))
+    replies = {r["id"]:r["result"] for r in map(json.loads,out.splitlines())}
+    if deferred:
+        schema = next(t for t in replies[2]["tools"] if t["name"]=="agenticos.call")["inputSchema"]
+        ops = schema["properties"]["steps"]["items"]["properties"]["op"]["enum"]
+        assert {"group_count","regex_records","json_find_key"} <= set(ops)
+    assert not replies[3]["isError"], replies[3]
+    return json.loads(replies[3]["structuredContent"]["text"])
+
+
+raw = "id=A id=B id=B"
+pattern = "id=(?P<key>[AB])"
+steps = [dict(op="regex_records",pattern=pattern),
+         dict(group,fields=[dict(name="id",pointer="/key")]),rank]
+target = [{"id":"B","count":2},{"id":"A","count":1}]
+assert mcp(False,dict(name="data_pipeline",arguments=dict(text=raw,steps=json.dumps(steps)))) == target
+call = dict(name="regex_test",arguments=dict(request=json.dumps(dict(text=raw,pattern=pattern,records=True))),
+            steps=[dict(steps[1],rows_pointer="/records"),rank])
+assert mcp(True,dict(name="agenticos.call",arguments=call)) == target
+print("多欄分組、巢狀 JSONL、大數值、型別、邊界及兩種 MCP 調用通過")

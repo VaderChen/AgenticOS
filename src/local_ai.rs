@@ -42,6 +42,7 @@ pub struct LocalModel {
     pub id: String,
     pub alias: String,
     direct_answer_reasoning_effort: Option<String>,
+    revision_reasoning_effort: Option<String>,
     runtime: String,
     repo: String,
     revision: String,
@@ -69,6 +70,18 @@ pub fn catalog() -> &'static [LocalModel] {
         serde_json::from_str(include_str!("../linux/installer/local-models.json"))
             .expect("內建本地模型目錄必須有效")
     })
+}
+
+pub(crate) fn reply_fields(alias: &str, revised: bool) -> serde_json::Map<String, serde_json::Value> {
+    if revised && let Some(effort) = catalog().iter().find(|m| m.alias == alias)
+        .and_then(|m| m.revision_reasoning_effort.as_deref())
+    {
+        return serde_json::Map::from_iter([
+            ("reasoning".into(), serde_json::json!({"effort":effort})),
+            ("chat_template_kwargs".into(), serde_json::json!({"enable_thinking":true,"reasoning_effort":effort})),
+        ]);
+    }
+    direct_answer_fields(alias)
 }
 
 pub(crate) fn direct_answer_fields(alias: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -127,6 +140,18 @@ impl LocalModel {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn revised_requests_use_only_catalogued_effort() {
+        let alias = "Qwen4-35B-A3B";
+        let fields = reply_fields(alias, true);
+        assert_eq!(fields["reasoning"]["effort"], "low");
+        assert_eq!(fields["chat_template_kwargs"], serde_json::json!({"enable_thinking":true,"reasoning_effort":"low"}));
+        assert_eq!(reply_fields(alias, false), direct_answer_fields(alias));
+        for other in ["Other-Qwen4-35B-A3B", "Inkling-2-Mini"] {
+            assert_eq!(reply_fields(other, true), direct_answer_fields(other));
+        }
+    }
 
     #[test]
     fn direct_answer_uses_the_registered_model_template() {

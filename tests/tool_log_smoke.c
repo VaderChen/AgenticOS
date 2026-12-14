@@ -11,6 +11,7 @@ static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_finish(uint32_t *);
 void occlusion_draw_scene(void);
+void occlusion_deliver_messages(void);
 struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void paint(void) {
@@ -22,6 +23,8 @@ static void paint(void) {
 static void page_wire(unsigned nonce, size_t first, size_t total, bool timed, bool refs, const char *prefix) {
   char frame[4096];
   int used = snprintf(frame,sizeof frame,"%s%u\t%zu\t%zu\n",prefix,nonce,first,total);
+  if (nonce & TOOL_LOG_HISTORY_SUMMARY && timed)
+    used += snprintf(frame+used,sizeof frame-(size_t)used,"k\t12\t12\t12\t12\t12\t60\t3\t69350\t68000\n");
   const char status[] = "rfnuv";
   size_t last = total < first+ROWS ? total : first+ROWS;
   for (size_t row = first; row < last; ++row) {
@@ -324,6 +327,17 @@ static void check_comparison(void) {
   assert(linux_surface_key(KEY_LEFT,true) && field.status=='w' && field.offset==0);
   assert(linux_surface_key(KEY_ESCAPE,true) && !field.open && !field.body && detail.open);
   assert(linux_surface_key(KEY_F12,true) && field.open && field.comparing);
+  struct ControlRect input=result_field_input(w);
+  tap_body(input.x+10,input.y+10);
+  assert(tool_log_editor());
+  desktop_clipboard_paste("[\"/items\",\"/id\"]");
+  assert(linux_surface_key(KEY_ENTER,true) && field.status=='w');
+  assert(!strcmp(field.query,"[\"/items\",\"/id\"]"));
+  snprintf(reply,sizeof reply,"G\t%s\t0\t0\t0\t%u\t%s\tk\n",
+           comparison_base.reference,field.nonce,detail.row.reference);
+  on_frame(TOOL_LOG_FRAME,reply);
+  assert(field.status=='k' && !field.body);
+  paint();
   on_frame('C',"comparison-closed");
   assert(!field.open && !field.body && !*comparison_base.reference);
   puts("工具結果比對通過基準選取、封包配對、分頁、複製與對話範圍隔離。");
@@ -398,10 +412,11 @@ static void check_result_search(int w,int h,const char *body) {
   int x = log->x+2+22, y = log->y+36+LINUX_STATUS_HEIGHT+result_top()+row-(int)detail.top;
   int ink_width = text_width("查找🤝");
   assert(x >= 0 && x+ink_width < WIDTH && y >= 0 && y+16 < HEIGHT);
+  uint32_t highlight_color=theme_resolve(TINT);
   unsigned highlights = 0;
   for (int yy=y; yy<y+16; ++yy)
     for (int xx=x; xx<x+ink_width; ++xx)
-      if ((pixels[(size_t)yy*WIDTH+xx]&0xffffffu)==(TINT&0xffffffu)) ++highlights;
+      if ((pixels[(size_t)yy*WIDTH+xx]&0xffffffu)==highlight_color) ++highlights;
   assert(highlights > 20);
   save_picture(getenv("AOS_TOOL_LOG_FIND_SCREENSHOT"));
   resize_log(log->min_w,log->min_h);
@@ -484,6 +499,46 @@ int main(int argc, char **argv) {
   page(first,0,60,true,true);
   assert(log_view.loaded && !log_view.waiting && log_view.total == 60 && log_view.count == ROWS);
   assert(filter.protocol == FILTERABLE);
+  paint();
+  const struct ControlRect stats_button = summary_button(window_get(WIN_TOOL_LOG)->w-4);
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_summary).w);
+  int normal_top = list_top();
+  tap_body(stats_button.x+6,stats_button.y+6);
+  unsigned stats_nonce = log_view.nonce;
+  assert(filter.summary && (stats_nonce & TOOL_LOG_HISTORY_SUMMARY));
+  assert(list_top()==normal_top+SUMMARY_HEIGHT-36);
+  const char *stats_prefix = "f\t";
+  page_wire(stats_nonce+1,0,60,true,true,stats_prefix);
+  assert(!log_view.stats.valid && log_view.waiting);
+  page_wire(stats_nonce,0,59,true,true,stats_prefix);
+  assert(!log_view.stats.valid && log_view.waiting);
+  page_wire(stats_nonce,0,60,true,true,stats_prefix);
+  assert(log_view.stats.valid && log_view.stats.tools==60 && log_view.stats.timed==3);
+  assert(log_view.stats.maximum==68000 && log_view.stats.sum==69350);
+  paint();
+  const struct Window *summary_log = window_get(WIN_TOOL_LOG);
+  int original_w = summary_log->w, original_h = summary_log->h;
+  resize_log(summary_log->min_w,summary_log->min_h);
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    paint();
+    assert(occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_summary).w);
+    assert(layout(summary_log->w-4,summary_log->h-40).rows>0);
+  }
+  desktop_set_language(1);
+  filter.can_filter_json = true;
+  json_filter.open = true;
+  paint();
+  assert(filter.compact_summary && layout(summary_log->w-4,summary_log->h-40).rows>0);
+  struct ControlRect compact_box = summary_area(summary_log->w-4);
+  tap_body(compact_box.x+10,compact_box.y+12);
+  assert(filter.summary_row==1);
+  json_filter.open = filter.can_filter_json = false;
+  resize_log(original_w,original_h);
+  assert(linux_surface_key(KEY_F11,true));
+  linux_surface_key(KEY_F11,false);
+  assert(!filter.summary && list_top()==normal_top);
+  page(log_view.nonce,0,60,true,true);
   assert(!audit_available());
   on_frame(TOOL_LOG_FRAME,"z\tcapability");
   paint();
@@ -701,6 +756,11 @@ int main(int argc, char **argv) {
   assert(!filter.message && !filter.latest && log_view.waiting);
   page_wire(log_view.nonce,0,60,true,true,"q\t");
   assert(log_view.total == 60);
+  assert(linux_surface_key(KEY_F11,true));
+  linux_surface_key(KEY_F11,false);
+  assert(filter.summary);
+  page_wire(log_view.nonce,0,60,false,false,"q\t");
+  assert(!filter.summary && !summary_available() && log_view.total==60 && !log_view.waiting);
   tap_body(latest.x+4,latest.y+4);
   assert(filter.latest);
   unsigned stale = log_view.nonce;
@@ -753,6 +813,7 @@ int main(int argc, char **argv) {
   assert(window_get(WIN_FILES)->open);
   window_close(WIN_FILES);
   on_frame('@',"simple");
+  occlusion_deliver_messages();
   assert(!window_get(WIN_TOOL_LOG)->open && !log_view.loaded && !output_folder.state);
   on_frame('@',"advanced");
   check_comparison();

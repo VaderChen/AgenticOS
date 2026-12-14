@@ -104,6 +104,9 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
             let goal = if i % 2 == 0 { format!("磁碟 Disk\n檢查 {i:03}") } else { "網路".into() };
             let mut plan = crate::plans::Plan::new(&goal, &desktop.current, "zh-TW", false)?;
             plan.state = if i == 0 { crate::plans::State::Done } else { crate::plans::State::Paused };
+            if i == 131 {
+                plan.steps = vec!["準備".into(), "測量\tGPU\n負載".into(), "測量 GPU 負載趨勢".into()];
+            }
             desktop.plans.push(plan);
         }
         Ok(())
@@ -124,6 +127,11 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
     assert_eq!(crate::wire::read_frame(&mut peer)?.1, "r\t42\t0\t0\n");
     session.handle(&Frame(b'{', "search-range\t43\t0\tunknown\t".into()))?;
     assert_eq!(crate::wire::read_frame(&mut peer)?.1, "f\t43");
+    session.handle(&Frame(b'{', "search-range\t44\t0\tattention\tgpu  負載".into()))?;
+    let rows = crate::wire::read_frame(&mut peer)?.1;
+    assert!(rows.starts_with("r\t44\t0\t1\n"));
+    assert_eq!(rows.lines().count(), 2);
+    assert!(rows.ends_with("\t#2 · 測量 GPU 負載 — 網路\n"));
     Ok(())
 }
 
@@ -1252,6 +1260,8 @@ fn spatial_audio_lab_opens_the_trusted_interactive_view() -> Result<()> {
             assert!(script.1.contains("setPointerCapture") && script.1.len() <= crate::apps::WEB_SCRIPT_LIMIT);
             let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
             assert!(html.1.contains("vertex-shader") && html.1.contains("雙耳聲場"));
+            let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
+            assert_eq!(dock.1, format!("view\tc\t{id}"));
             Ok(())
         });
         session.handle(&Frame(b'L', id.into()))?;
@@ -1308,7 +1318,7 @@ fn installed_table_opens_selected_file_using_the_trusted_editor_bridge() -> Resu
             assert_eq!(wait_frame(&mut peer,is_role)?.1,"table");
             let script = wait_frame(&mut peer,|frame| frame.0 == b'h')?.1;
             let html = wait_frame(&mut peer,|frame| frame.0 == b'b')?.1;
-            assert_eq!(script, include_str!("../../apps/table-tools/table.js"));
+            assert_eq!(script, include_str!("../../apps/table-tools/table.bundle.js"));
             assert!(script.contains("agenticos-editor-open") && script.len() <= apps::WEB_SCRIPT_LIMIT);
             assert!(html.contains("id=\"grid\"") && html.len() <= 16_000);
             let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
@@ -1916,6 +1926,18 @@ fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
     ] {
         assert!(!page.contains(absent));
     }
+    let old = (1 << 31) | (1 << 30) | (1 << 19) | 5;
+    let legacy = request(&mut session, old, 48, &format!("{first}\ta\t"))?;
+    assert_eq!(legacy.lines().count(), 9);
+    let stats = (1 << 31) | (1 << 30) | (1 << 25) | 5;
+    let all = request(&mut session, stats, 48, &format!("{first}\ta\t"))?;
+    assert_eq!(all.lines().count(), 10);
+    assert_eq!(all.lines().nth(1), Some("k\t50\t1\t3\t1\t1\t56\t2\t1350\t1350"));
+    assert!(!all.contains("secret_"));
+    let failed = request(&mut session, stats, 0, &format!("{first}\tf\tfail"))?;
+    assert_eq!(failed.lines().nth(1), Some("k\t0\t0\t1\t0\t0\t1\t1\t0\t0"));
+    let empty = request(&mut session, stats, 0, &format!("{first}\ta\tnomatch"))?;
+    assert_eq!(empty.lines().nth(1), Some("k\t0\t0\t0\t0\t0\t0\t0\t0\t0"));
     let timed = request(&mut session, (1 << 31) | 6, 0, &first)?;
     assert_eq!(timed.lines().count(), 49);
     assert!(timed.starts_with(concat!(
@@ -5321,12 +5343,48 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     };
     let receive = |peer: &mut UnixStream| -> Result<serde_json::Value> {
         let frame = wait_frame(peer, |f| f.0 == CONTROL)?;
-        Ok(serde_json::from_str(frame.1.strip_prefix("1\tm\t").unwrap())?)
+        let payload = frame.1.strip_prefix("1\tm\t")
+            .with_context(|| format!("MCP 回應格式不符，收到 {:?}", frame.1))?;
+        Ok(serde_json::from_str(payload)?)
     };
     request(&mut session,"desktop","list_apps")?;
     let apps = receive(&mut peer)?;
     for id in crate::agent::local_tools::APPS {
         assert!(apps.as_array().unwrap().iter().any(|a| a["id"]==id && a["installed"]==true));
+    }
+    session.store.update(|desktop| {
+        let mut plan = crate::plans::Plan::new("整理讀值", &desktop.current, "zh-TW", false)?;
+        plan.state = crate::plans::State::Paused;
+        plan.steps = vec!["讀取".into(), "核對".into(), "交付".into()];
+        plan.steps[0].result = Some("未要求的成果".into());
+        plan.steps[1].checkpoint = Some(crate::plans::Checkpoint::new("進度內文", "繼續核對")?);
+        desktop.plans.push(plan);
+        Ok(())
+    })?;
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"plan_status","arguments":{"plan_id":""}});
+    session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+    let status = receive(&mut peer)?;
+    assert_eq!(status["steps"][0]["status"], "completed");
+    assert_eq!(status["steps"][1]["status"], "paused");
+    assert_eq!(status["steps"][2]["status"], "pending");
+    assert!(status["steps"][1]["checkpoint_reference"].is_string());
+    assert!(!status.to_string().contains("未要求的成果") && !status.to_string().contains("進度內文"));
+    for query in ["核對", "未要求的成果", "進度內文"] {
+        // 各次呼叫各有兩秒時限，不沿用 plan_status 的截止時間。
+        let deadline = retention_clock().as_millis() + 2000;
+        let body = serde_json::json!({"namespace":"desktop","name":"search_plans",
+            "arguments":{"query":query,"state":"attention","after":""}});
+        session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+        let hits = receive(&mut peer)?;
+        if query == "核對" {
+            let step = &hits["plans"][0]["matched_step"];
+            assert_eq!(step["step"], 2);
+            assert_eq!(step["reference"], status["steps"][1]["reference"]);
+            assert_eq!(step["title"], query);
+        } else {
+            assert_eq!(hits["plans"], serde_json::json!([]));
+        }
     }
     request(&mut session,"cli","current_identity")?;
     assert!(receive(&mut peer)?["error"].is_string());
@@ -5342,7 +5400,172 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
         guest.join().unwrap()
     })?;
     assert_eq!(session.store.desktop.observations.last().unwrap().name, "uname");
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"list_tool_results",
+        "arguments":{"tool":"system.uname","cursor":"summary"}});
+    session.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))?;
+    let summary = receive(&mut peer)?;
+    assert_eq!(summary["total"], 1, "{summary}");
+    assert_eq!(summary["top_tools"][0]["namespace"], "system");
+    assert!(!summary.to_string().contains("AgenticOS"));
     session.handle(&Frame(CONTROL,"2\t0\tmcp\t{}".into()))?;
     assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "2\tx");
+    Ok(())
+}
+
+#[test]
+fn mcp_app_actions_share_gui_state_and_survive_restart() -> Result<()> {
+    use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+    use serde_json::json;
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.kernel = kernel_tools("uname\t\t核心版本")?;
+    let mut call = |s: &mut Session, name: &str, args: Value| -> Result<Value> {
+        let deadline = retention_clock().as_millis() + 2000;
+        let body = json!({"namespace":"desktop","name":name,"arguments":args});
+        s.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))?;
+        let frame = wait_frame(&mut peer, |f| f.0 == CONTROL)?;
+        Ok(serde_json::from_str(frame.1.strip_prefix("1\tm\t").context("未收到 MCP 回應")?)?)
+    };
+    let id = "studio.notebook";
+    session.store.update(|d| d.install(id, false))?;
+    assert_eq!(call(&mut session,"open_app",json!({"id":id}))?["error"],"not_installed");
+    assert!(call(&mut session,"install_app",json!({"id":id}))?["installed"]==true);
+    let info = call(&mut session,"describe_app",json!({"id":id}))?;
+    assert_eq!(info["actions"][0]["requires_input"],true,"{info}");
+    assert_eq!(info["fields"][0]["id"],"entries");
+    assert_eq!(call(&mut session,"open_app",json!({"id":id,"extra":"x"}))?["error"],"invalid_tool_arguments");
+    assert_eq!(call(&mut session,"open_app",json!({"id":id}))?["view_sent"],true);
+    assert_eq!(session.app,id);
+    session.handle(&Frame(b'W',"save\t桌面輸入".into()))?;
+    let save = |revision:&str, input:&str| json!({"id":id,"revision":revision,"action":"save","input":input});
+    assert!(call(&mut session,"invoke_app_action",save("9","舊指令"))?["error"].is_string());
+    assert_eq!(call(&mut session,"invoke_app_action",save("1","代理輸入"))?["applied"],true);
+    let read = json!({"id":id,"field":"entries","offset":"0"});
+    assert_eq!(call(&mut session,"read_app_field",read.clone())?["value"],json!(["桌面輸入","代理輸入"]));
+    session.handle(&Frame(b'W',"undo\t".into()))?;
+    assert_eq!(call(&mut session,"read_app_field",read.clone())?["value"],json!(["桌面輸入"]));
+    assert_eq!(call(&mut session,"invoke_app_action",save("1","保留"))?["applied"],true);
+    call(&mut session,"uninstall_app",json!({"id":id}))?;
+    assert!(call(&mut session,"read_app_field",read)?["error"].is_string());
+    assert!(call(&mut session,"invoke_app_action",save("1","未安裝"))?["error"].is_string());
+    drop(session);
+    let store = Store::open(directory.path())?;
+    assert_eq!(store.desktop.apps[id].values["entries"].list,["桌面輸入","保留"]);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需有生圖模型的測試站"]
+fn session_image_roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let (host, mut peer) = UnixStream::pair()?;
+    let reader = std::thread::spawn(move || {
+        let mut frames = 0;
+        while let Ok(frame) = crate::wire::read_frame(&mut peer) {
+            if frame.0 == CONVERSATION_EDIT && frame.1.starts_with("image-page\t") {
+                let parts: Vec<_> = frame.1.split('\t').collect();
+                if parts[4] == "0" {
+                    assert!(PathBuf::from(parts[5]).is_file());
+                }
+                assert_eq!(parts.last().unwrap().len(), 12800);
+                frames += 1;
+            }
+        }
+        frames
+    });
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.native_provider = true;
+    for prompt in [
+        "/image --seed 12345 a red ceramic teapot on a white table, natural light",
+        "圖生圖：a blue ceramic teapot on a white table, watercolor",
+    ] {
+        session.query(prompt)?;
+        let answer = &session
+            .store
+            .desktop
+            .active()?
+            .messages
+            .last()
+            .unwrap()
+            .content;
+        println!("{answer}");
+        anyhow::ensure!(answer.contains("512 × 512"), "未取得圖片");
+        let seed = answer.lines().next().and_then(|line| line.split_once("--seed "))
+            .context("未收到生圖種子")?.1.parse::<u32>()?;
+        if prompt.starts_with("/image ") { assert_eq!(seed, 12345); }
+    }
+    drop(session);
+    let store = Store::open(dir.path())?;
+    let history = &store.desktop.active()?.messages;
+    assert_eq!(history.len(), 4);
+    let paths: Vec<_> = [1, 3]
+        .map(|i| PathBuf::from(history[i].content.lines().last().unwrap().trim_matches('`')))
+        .into();
+    assert_ne!(paths[0], paths[1]);
+    assert!(image::open(&paths[0])?.to_rgb8() != image::open(&paths[1])?.to_rgb8());
+    assert!(reader.join().unwrap() >= 24);
+    // 重開對話，用選檔器的格式指定較早一張圖。副本放在測試暫存目錄。
+    let source = dir.path().join(r#"我的 "照片".PnG"#);
+    let original = fs::read(&paths[0])?;
+    fs::write(&source, &original)?;
+    let (host, mut peer) = UnixStream::pair()?;
+    let receiver = std::thread::spawn(move || {
+        let mut images = Vec::new();
+        while let Ok(frame) = crate::wire::read_frame(&mut peer) {
+            if frame.0 == CONVERSATION_EDIT && frame.1.starts_with("image-page\t") {
+                let parts: Vec<_> = frame.1.split('\t').collect();
+                if parts[4] == "0" {
+                    images.push(PathBuf::from(parts[5]));
+                }
+            }
+        }
+        images
+    });
+    let mut reopened = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    reopened.native_provider = true;
+    reopened.open_thread()?;
+    let prompt = format!(
+        r#"圖生圖： "{}" a green ceramic teapot on a white table, natural light"#,
+        source.to_str().unwrap().replace('"', r#""""#)
+    );
+    reopened.query(&prompt)?;
+    let messages = &reopened.store.desktop.active()?.messages;
+    assert_eq!(messages.len(), 6);
+    assert_eq!(messages[4].content, prompt);
+    println!("{}", messages[5].content);
+    let edited = PathBuf::from(
+        messages[5]
+            .content
+            .lines()
+            .last()
+            .unwrap()
+            .trim_matches('`'),
+    );
+    assert!(!paths.contains(&edited) && edited != source);
+    assert!(fs::read(&source)? == original && fs::read(&paths[0])? == original);
+    assert!(image::open(&edited)?.to_rgb8() != image::open(&source)?.to_rgb8());
+    drop(reopened);
+    let frames = receiver.join().unwrap();
+    assert!(
+        frames.starts_with(&paths)
+            && frames.ends_with(&[paths[0].clone(), paths[1].clone(), edited])
+    );
     Ok(())
 }

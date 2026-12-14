@@ -27,7 +27,8 @@
       if (!button) return;
       active = button;
       focused = keyboard;
-      hint.textContent = button.textContent;
+      const detail = button.getAttribute("aria-description");
+      hint.textContent = detail ? button.textContent + " · " + detail : button.textContent;
       document.body.append(hint);
       const bounds = button.getBoundingClientRect();
       const left = bounds.left + (bounds.width - hint.offsetWidth) / 2;

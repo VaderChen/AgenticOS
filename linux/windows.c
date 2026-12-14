@@ -22,6 +22,7 @@
 #include "app-review.h"
 #include "screenshot.h"
 #include "text-editor.h"
+#include "installer/development.h"
 #include "files-view.h"
 #include "svn-view.h"
 #include "git-view.h"
@@ -81,7 +82,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_BROWSER]={"browser",true}, [WIN_MONITOR]={"monitor",true}, [WIN_VOLUME]={"volume",false},
   [WIN_DISPLAY]={"display",false}, [WIN_HARDWARE]={"hardware",true}, [WIN_BLUETOOTH]={"bluetooth",false},
   [WIN_INSTALL]={"installer",false}, [WIN_OTA]={"software-update",false}, [WIN_PROVIDER]={"ai-provider",false},
-  [WIN_DEVELOPMENT]={"development",false}, [WIN_POWER_ACTIONS]={"power-actions",false}, [WIN_VAULT]={"vault",false},
+  [WIN_DEVELOPMENT]={"development",true}, [WIN_POWER_ACTIONS]={"power-actions",false}, [WIN_VAULT]={"vault",false},
   [WIN_FILES]={"files",true}, [WIN_TOOL_LOG]={"tool-log",true}, [WIN_SCREENSHOT]={"screenshot",false},
   [WIN_VIDEO]={"video",true}, [WIN_FILE_PICKER]={"file-picker",false}, [WIN_APP_REVIEW]={"app-review",false},
   [WIN_TEXT_EDITOR]={"text-editor",true}, [WIN_MEDIA]={"media",true}, [WIN_QUICK_LAUNCH]={"quick-launch",false},
@@ -109,7 +110,7 @@ static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
   [WINDOW_MAXIMIZED]="maximized", [WINDOW_TOP_LEFT]="top-left", [WINDOW_TOP_RIGHT]="top-right",
   [WINDOW_BOTTOM_LEFT]="bottom-left", [WINDOW_BOTTOM_RIGHT]="bottom-right",
-  [WINDOW_TOP]="top", [WINDOW_BOTTOM]="bottom",
+  [WINDOW_TOP]="top", [WINDOW_BOTTOM]="bottom", [WINDOW_CENTER]="center",
 };
 static char content_layout_key[53] = "app";
 static int sw, sh, dx, dy;
@@ -514,6 +515,18 @@ static struct SplitRange split_limits(enum SplitAxis axis) { return split_limits
 static bool placement_bounds_at(const struct Window *p,enum WindowPlacement placement,
                                 struct RectBounds *result,int columns,int rows) {
   *result = tile_area();
+  if (placement == WINDOW_CENTER) {
+    // 從貼齊或最大化切換時沿用浮動尺寸，保留原始座標供還原。
+    int width = p->placement == WINDOW_FLOATING ? p->w : p->old_w;
+    int height = p->placement == WINDOW_FLOATING ? p->h : p->old_h;
+    width = bound(width,bound(p->min_w,1,workspace.w),workspace.w);
+    height = bound(height,bound(p->min_h,1,workspace.h),workspace.h);
+    result->left = workspace.x+(workspace.w-width)/2;
+    result->top = workspace.y+(workspace.h-height)/2;
+    result->right = result->left+width;
+    result->bottom = result->top+height;
+    return true;
+  }
   if (placement == WINDOW_MAXIMIZED) {
     result->bottom = workspace.y+workspace.h-4;
     return true;
@@ -874,27 +887,47 @@ static unsigned desktop_number(const char *value) {
   return (unsigned)(value[0]-'0');
 }
 
+static const char *open_background(const enum WinId *ids,size_t count,unsigned number,bool create);
+
+static const char *move_windows(const enum WinId *ids,size_t count,unsigned number,bool create);
+
+static const char *desktop_window_keys(bool moving,const char *keys,size_t length,unsigned number,bool create) {
+  enum WinId ids[WIN_COUNT];
+  size_t count = 0;
+  const char *end = keys+length;
+  for (;;) {
+    const char *comma = memchr(keys,',',(size_t)(end-keys));
+    enum WinId id = window_id(keys,(size_t)((comma ? comma : end)-keys));
+    if (id == WIN_NONE || count == WIN_COUNT) return "unknown";
+    for (size_t i=0;i<count;i++) if (ids[i] == id) return "duplicate";
+    ids[count++] = id;
+    if (!comma) break;
+    keys = comma+1;
+  }
+  return moving ? move_windows(ids,count,number,create) : open_background(ids,count,number,create);
+}
+
 static size_t desktop_request(const char *request,char *reply,size_t capacity) {
   const char *error = NULL;
-  if (!strcmp(request,"new")) {
+  if (!strcmp(request,"new") || !strcmp(request,"new-background")) {
     if (desktop_count >= VIRTUAL_DESKTOP_LIMIT) error = "desktop-limit";
-    else if (!windows_desktop_create()) error = "unavailable";
+    else if (!(request[3] ? windows_desktop_create_background() : windows_desktop_create())) error = "unavailable";
   } else if (!strncmp(request,"switch\t",7) || !strncmp(request,"close\t",6)) {
     bool closing = *request == 'c';
     unsigned number = desktop_number(request+(closing ? 6 : 7));
     if (!number || number > desktop_count) error = "desktop-number";
     else if (closing && desktop_count == 1) error = "last-desktop";
     else if (!(closing ? windows_desktop_close(number) : windows_desktop_switch(number))) error = "unavailable";
-  } else if (!strncmp(request,"move\t",5)) {
+  } else if (!strncmp(request,"move\t",5) || !strncmp(request,"open\t",5)) {
     const char *key = request+5, *number_text = strchr(key,'\t');
+    bool create = number_text && !strcmp(number_text+1,"new");
     unsigned number = number_text ? desktop_number(number_text+1) : 0;
     size_t length = number_text ? (size_t)(number_text-key) : 0;
-    enum WinId id = length == 7 && !memcmp(key,"focused",7) ? window_focus() : window_id(key,length);
-    unsigned origin = window_desktop(id);
-    if (!number || number > desktop_count) error = "desktop-number";
-    else if (id == WIN_NONE) error = "unknown";
-    else if (!windows[id].open) error = "closed";
-    else if (origin != number && !window_move_to_desktop(id,number)) error = "unavailable";
+    if (!create && (!number || number > desktop_count)) error = "desktop-number";
+    else if (*request == 'm' && length == 7 && !memcmp(key,"focused",7)) {
+      enum WinId id = window_focus();
+      error = id == WIN_NONE ? "unknown" : move_windows(&id,1,number,create);
+    } else error = desktop_window_keys(*request == 'm',key,length,number,create);
   } else if (strcmp(request,"list")) error = "desktop-command";
 
   int written = error ? snprintf(reply,capacity,"E\t%s\n",error) :
@@ -1052,12 +1085,31 @@ bool windows_desktop_switch(unsigned number) {
   return true;
 }
 
-bool windows_desktop_create(void) {
+static bool append_desktop(void) {
   if (desktop_count >= VIRTUAL_DESKTOP_LIMIT || !windows_desktop_switch_available()) return false;
   desktops[desktop_count++] = (struct VirtualDesktop){
     .split_ratios={SPLIT_SCALE/2,SPLIT_SCALE/2},.fullscreen=WIN_NONE,
   };
-  return windows_desktop_switch(desktop_count);
+  return true;
+}
+
+bool windows_desktop_create_background(void) {
+  if (!append_desktop()) return false;
+  desktops_changed();
+  return true;
+}
+
+bool windows_desktop_create(void) {
+  return append_desktop() && windows_desktop_switch(desktop_count);
+}
+
+// 先驗證可移動的視窗，再建立桌面。全程不切換目前桌面。
+bool windows_move_new_background(const enum WinId *ids,size_t count) {
+  return ids && count && count <= WIN_COUNT && !move_windows(ids,count,0,true);
+}
+
+bool window_move_to_new_desktop(enum WinId id) {
+  return windows_move_new_background(&id,1);
 }
 
 bool window_can_move_to_desktop(enum WinId id,unsigned number) {
@@ -1065,21 +1117,55 @@ bool window_can_move_to_desktop(enum WinId id,unsigned number) {
   return origin && number && number <= desktop_count && number != origin && windows_desktop_switch_available();
 }
 
-bool window_move_to_desktop(enum WinId id,unsigned number) {
-  if (!window_can_move_to_desktop(id,number)) return false;
-  prepare_desktop_change();
-  unsigned origin = window_desktops[id];
-  if (desktops[origin].fullscreen == id) desktops[origin].fullscreen = WIN_NONE;
-  window_desktops[id] = (uint8_t)(number-1);
+// 同一輪桌面事件先驗證整組，再一次更新歸屬、配置及畫面。
+static const char *move_windows(const enum WinId *ids,size_t count,unsigned number,bool create) {
+  bool pending = false, moving_focus = false;
+  enum WinId focus = window_focus();
+  for (size_t i=0;i<count;i++) {
+    unsigned origin = window_desktop(ids[i]);
+    if (!origin) return "closed";
+    if (!create && origin == number) continue;
+    pending = true;
+    if (origin == current_desktop+1 && ids[i] == focus) moving_focus = true;
+  }
+  if (!pending) return NULL;
+  if (create) {
+    if (desktop_count >= VIRTUAL_DESKTOP_LIMIT) return "desktop-limit";
+    if (!append_desktop()) return "unavailable";
+    number = desktop_count;
+  } else if (!windows_desktop_switch_available()) return "unavailable";
+  if (moving_focus) prepare_desktop_change();
+  for (size_t i=0;i<count;i++) {
+    enum WinId id = ids[i];
+    unsigned origin = window_desktops[id];
+    if (origin == number-1) continue;
+    if (desktops[origin].fullscreen == id) desktops[origin].fullscreen = WIN_NONE;
+    window_desktops[id] = (uint8_t)(number-1);
+  }
   fit_desktop_windows(number-1);
   desktops_changed();
-  return true;
+  return NULL;
+}
+
+bool window_move_to_desktop(enum WinId id,unsigned number) {
+  return window_can_move_to_desktop(id,number) && !move_windows(&id,1,number,false);
 }
 
 bool windows_desktop_close(unsigned number) {
   if (desktop_count <= 1 || !number || number > desktop_count || !windows_desktop_switch_available()) return false;
-  prepare_desktop_change();
   unsigned removed = number-1, neighbor = removed ? removed-1 : 1;
+  if (current_desktop == removed) {
+    prepare_desktop_change();
+  } else {
+    // 背景桌面併回時保留使用者的輸入狀態，併入視窗排在既有視窗後方。
+    enum WinId merged[WIN_COUNT];
+    int next = 0;
+    for (int i=0;i<WIN_COUNT;++i)
+      if (window_desktop(order[i]) == number) merged[next++] = order[i];
+    for (int i=0;i<WIN_COUNT;++i)
+      if (window_desktop(order[i]) != number) merged[next++] = order[i];
+    memcpy(order,merged,sizeof order);
+  }
   unsigned destination = neighbor - (neighbor > removed);
   for (enum WinId id=0;id<WIN_COUNT;++id) {
     if (window_desktops[id] == removed) window_desktops[id] = (uint8_t)destination;
@@ -1109,6 +1195,61 @@ void windows_desktop_toggle(void) {
   desktops[current_desktop].reveal = windows_desktop_showing() ? SHOW_WINDOWS : SHOW_DESKTOP;
   layers_dirty = true;
   desktop_invalidate();
+}
+
+// 前景與背景共用程式初始化，鍵盤、焦點及桌面切換由呼叫端處理。
+void window_prepare_panel(enum WinId id) {
+  switch (id) {
+    case WIN_TERMINAL: terminal_open(false,NULL); break;
+    case WIN_MONITOR: monitor_open(); break;
+    case WIN_HARDWARE: hardware_open(); break;
+    case WIN_FILES: files_open(); break;
+    case WIN_DEVELOPMENT: development_open(); break;
+    default: break;
+  }
+}
+
+bool window_background_supported(enum WinId id) {
+  // 全域面板會出現在所有桌面，不能在背景啟動。
+  if ((unsigned)id >= WIN_COUNT || !window_specs[id].pinnable) return false;
+  return id == WIN_TERMINAL || id == WIN_MONITOR || id == WIN_HARDWARE ||
+         id == WIN_FILES || id == WIN_TIME || id == WIN_CALCULATOR ||
+         id == WIN_TEXT_EDITOR || id == WIN_DEVELOPMENT;
+}
+
+bool windows_open_new_background(const enum WinId *ids,size_t count) {
+  return ids && count && count <= WIN_COUNT && !open_background(ids,count,0,true);
+}
+
+static void prepare_background_window(enum WinId id,unsigned number) {
+  if (id == WIN_TEXT_EDITOR) text_editor_prepare_background();
+  else window_prepare_panel(id);
+  window_desktops[id] = (uint8_t)(number-1);
+  reset_window_layout(id);
+  windows[id].open = true;
+  windows[id].minimized = false;
+  open_windows |= UINT64_C(1) << id;
+  raise_window(id);
+}
+
+static const char *open_background(const enum WinId *ids,size_t count,unsigned number,bool create) {
+  // 在同一個事件內先核對所有視窗，避免部分開啟或留下空桌面。
+  bool pending = false;
+  for (size_t i=0;i<count;i++) {
+    enum WinId id = ids[i];
+    if (!window_background_supported(id)) return "unsupported";
+    if (!create && number == current_desktop+1) return "foreground";
+    if (!windows[id].open) pending = true;
+    else if (create || window_desktop(id) != number) return "already-open";
+  }
+  if (!pending) return NULL;
+  if (create && desktop_count >= VIRTUAL_DESKTOP_LIMIT) return "desktop-limit";
+  if (create ? !append_desktop() : !windows_desktop_switch_available()) return "unavailable";
+  if (create) number = desktop_count;
+  for (size_t i=0;i<count;i++)
+    if (!windows[ids[i]].open) prepare_background_window(ids[i],number);
+  desktops_changed();
+  return NULL;
 }
 
 void window_open(enum WinId id) {
@@ -2147,6 +2288,7 @@ bool windows_place_key(unsigned key, bool down) {
     case KEY_2: placement = WINDOW_TOP_RIGHT; break;
     case KEY_3: placement = WINDOW_BOTTOM_LEFT; break;
     case KEY_4: placement = WINDOW_BOTTOM_RIGHT; break;
+    case KEY_5: placement = WINDOW_CENTER; break;
     default: return false;
   }
   if (down) window_place(id,placement);

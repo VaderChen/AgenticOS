@@ -79,10 +79,11 @@ static uint3 desktop(device const uint *pixels, uint2 at, constant GraphicsConst
                      device const uint *video, device const uint *effects) {
     constant Frame &f = args.frame;
     if (at.y >= f.bar_height) return surface(pixels, at, args, video, effects);
+    uint value = sourceAt(pixels, at, args);
+    if ((value >> 24u) == 255u) return channels(value);
     uint y = min(f.sh - 1u, f.bar_height + at.y / 4u);
     uint3 left = surface(pixels, uint2(at.x > 5u ? at.x - 5u : 0u, y), args, video, effects);
     uint3 right = surface(pixels, uint2(min(f.sw - 1u, at.x + 5u), y), args, video, effects);
-    uint value = sourceAt(pixels, at, args);
     return min(uint3(255u), channels(value) + ((left + right) / 2u * (255u - (value >> 24u)) + 127u) / 255u);
 }
 

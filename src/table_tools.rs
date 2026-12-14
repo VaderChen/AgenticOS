@@ -1,5 +1,8 @@
 //! 本機表格轉換。所有儲存格保持文字，不執行公式或推測型別。
+mod join;
+mod pivot;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use join::{Join, join, join_with};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -8,24 +11,34 @@ use std::{
 
 pub(crate) const ID: &str = "development.table";
 pub(crate) const FORMATS: [&str; 4] = ["csv", "tsv", "json", "records"];
-pub(crate) const ACTIONS: [&str; 3] = ["convert", "transpose", "unique"];
+pub(crate) const ACTIONS: [&str; 11] = [
+    "convert", "transpose", "unique", "fill_down", "fill_up", "fill_right", "fill_left",
+    "trim", "drop_blank_rows", "drop_blank_columns", "clean",
+];
 pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_CELLS: usize = 32768;
+const QUERY_BYTES: usize = 32 * 1024;
 const HELP: &str =
-    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique | --query 查詢JSON] [檔案|-]
-格式可選 csv、tsv、json、records。records 為 JSON 物件陣列，查詢固定使用標題列，缺值及 null 轉空字串，輸出值皆為字串。JSON 為二維字串陣列。所有列必須等寬，一般操作會處理首列。
-查詢欄號從 1 開始，順序為篩選、分組計數與加總、排序、選欄。group_by 如 [2,1]，分組後以指定欄加上 count 重新編號。sum 如 [3,4] 在 count 後加上 sum_3、sum_4，省略 group_by 則統計全表。空白略過，非十進位文字會報錯。
-filter 可用 equals、contains 或 number。數值條件可選 eq、gt、gte、lt、lte 或含上下限的 between，數字須用字串，例如 {\"column\":2,\"number\":{\"between\":[\"-1.5\",\"20\"]}}。非數值格不符合條件。
+    "agenticos --table 來源格式 目標格式 [--action convert|transpose|unique|fill_down|fill_up|fill_right|fill_left|trim|drop_blank_rows|drop_blank_columns|clean | --query 查詢JSON | --query-file 設定檔.json] [檔案|-]
+agenticos --table 來源格式 目標格式 --join 對照格式 對照檔案 '{\"left\":[1],\"right\":[1],\"mode\":\"left\"}' [主表檔案|-]
+兩表首列為欄名，依欄號配對。left 保留主表、inner 只留配對列、anti 只留主表未配對列。full 保留兩表所有列、right 保留對照表全部列、unmatched 只留雙方未配對列。source 設為 true 可附加 _source 欄（left、right、both）。
+格式可選 csv、tsv、json、records。records 為 JSON 物件陣列，查詢固定使用標題列，缺值及 null 轉空字串，輸出值皆為字串。JSON 為二維字串陣列。所有列必須等寬，填滿操作保留首列欄名，其餘操作會處理首列。fill_down 向下、fill_up 向上，沿同欄填滿。fill_right 向右、fill_left 向左，沿同列填滿。使用指定方向最近的非空白資料補空白格，新增文字合計最多 256 KiB。
+trim 去除每格首尾的半形空格、Tab 和換行。drop_blank_rows 移除全空列，drop_blank_columns 移除全空欄，clean 一次執行三項。判斷包含欄名，輸入或輸出 records 時不移除首列。
+blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。查詢欄號從 1 開始，順序為篩選、分組統計、排序、依欄去重、分頁、選欄。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {\"dedup\":{\"columns\":[1,2],\"keep\":\"last\"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。offset 略過資料列（預設 0），limit 限制資料列數（預設全部），皆為 0 至 32768，標題列不計。group_by 如 [2,1]，分組後以指定欄加上 count 重新編號。sum 如 [3,4] 在 count 後加上 sum_3、sum_4，省略 group_by 則統計全表。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median（中位數）、q1、q3（含端點四分位數）、iqr（四分位距）、range（全距，最大值減最小值）欄號陣列，依此順序列在加總後。空白略過，平均四捨五入到小數第六位，非十進位文字會報錯。
+欄轉列用 header 為 true、unpivot 如 [2,3]，保留其餘欄，依序產生 variable、value 兩欄，空值保留。篩選在轉換前，排序、去重、分頁及選欄在轉換後，不可同時分組、統計或做樞紐分析。
+樞紐分析需 header 為 true、group_by 指定列鍵、pivot 如 [2] 將第二欄值展開成欄名。預設計數，可選一個統計欄。
+filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。數值條件可選 eq、gt、gte、lt、lte 或含上下限的 between，數字須用字串，例如 {\"column\":2,\"number\":{\"between\":[\"-1.5\",\"20\"]}}。非數值格不符合條件。
+filter 和 sort 皆可使用 1 至 8 個物件的陣列。filter_mode 為 all（預設）或 any。排序依陣列先後決定優先順序，排序欄不可重複。
 sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後。
 範例  --query '{\"header\":true,\"filter\":{\"column\":2,\"contains\":\"甲\"},\"sort\":{\"column\":1},\"columns\":[2,1]}'
 預設從標準輸入讀取 UTF-8，最多 256 KiB、32768 個儲存格。unique 保留首次出現的列。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
- "format":1,"revision":1,"id":ID,"category":"development",
+ "format":1,"revision":2,"id":ID,"category":"development",
  "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
  "fields":[],"actions":[],
- "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.js")}
+ "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
  }).to_string())
 }
 
@@ -86,19 +99,198 @@ fn delimited(input: &str, separator: char) -> Result<Rows> {
 pub(crate) struct Query {
     #[serde(default)]
     header: bool,
-    filter: Option<Filter>,
+    filter: Option<Rules<Filter>>,
+    #[serde(default)]
+    filter_mode: FilterMode,
     group_by: Option<Vec<usize>>,
+    pivot: Option<Vec<usize>>,
+    unpivot: Option<Vec<usize>>,
     sum: Option<Vec<usize>>,
-    sort: Option<Sort>,
+    avg: Option<Vec<usize>>,
+    min: Option<Vec<usize>>,
+    max: Option<Vec<usize>>,
+    median: Option<Vec<usize>>,
+    q1: Option<Vec<usize>>,
+    q3: Option<Vec<usize>>,
+    iqr: Option<Vec<usize>>,
+    range: Option<Vec<usize>>,
+    nonblank: Option<Vec<usize>>,
+    distinct: Option<Vec<usize>>,
+    blank: Option<Vec<usize>>,
+    duplicates: Option<Vec<usize>>,
+    mode: Option<Vec<usize>>,
+    first_nonblank: Option<Vec<usize>>,
+    last_nonblank: Option<Vec<usize>>,
+    sort: Option<Rules<Sort>>,
+    dedup: Option<Dedup>,
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
     columns: Option<Vec<usize>>,
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dedup {
+    columns: Vec<usize>,
+    #[serde(default)]
+    keep: Keep,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Keep {
+    #[default]
+    First,
+    Last,
+    Single,
+    Repeated,
+}
+
+impl Dedup {
+    fn apply(&self, rows: &mut Rows, start: usize, width: usize) -> Result<()> {
+        let columns = indices(&self.columns, width)?;
+        // 借用原始欄值作複合鍵，先記錄位置，最後一次移除列以維持排序。
+        let mut groups = HashMap::new();
+        for (index, row) in rows.iter().enumerate().skip(start) {
+            let key: Vec<_> = columns.iter().map(|&col| row[col].as_str()).collect();
+            let span = groups.entry(key).or_insert((index, index));
+            span.1 = index;
+        }
+        let repeated = matches!(self.keep, Keep::Repeated);
+        let mut keep = vec![repeated; rows.len()];
+        for (first, last) in groups.into_values() {
+            match self.keep {
+                Keep::First => keep[first] = true,
+                Keep::Last => keep[last] = true,
+                Keep::Single => keep[first] = first == last,
+                Keep::Repeated if first == last => keep[first] = false,
+                Keep::Repeated => {}
+            }
+        }
+        keep[..start].fill(true);
+        let mut flags = keep.into_iter();
+        rows.retain(|_| flags.next().unwrap());
+        Ok(())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Rules<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> Rules<T> {
+    fn items(&self) -> Result<&[T]> {
+        match self {
+            Self::One(item) => Ok(std::slice::from_ref(item)),
+            Self::Many(list) => {
+                ensure!(
+                    (1..=8).contains(&list.len()),
+                    "篩選或排序須有 1 至 8 個條件"
+                );
+                Ok(list)
+            }
+        }
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FilterMode {
+    #[default]
+    All,
+    Any,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Filter {
     column: usize,
     equals: Option<String>,
     contains: Option<String>,
+    not_equals: Option<String>,
+    not_contains: Option<String>,
+    starts_with: Option<String>,
+    ends_with: Option<String>,
+    one_of: Option<Vec<String>>,
+    none_of: Option<Vec<String>>,
     number: Option<NumberFilter>,
+    blank: Option<bool>,
+}
+
+enum Predicate<'a> {
+    Blank(bool),
+    Membership { values: HashSet<&'a str>, include: bool },
+    Equals(&'a str),
+    Contains(&'a str),
+    NotEquals(&'a str),
+    NotContains(&'a str),
+    StartsWith(&'a str),
+    EndsWith(&'a str),
+    Number((std::ops::Bound<Decimal>, std::ops::Bound<Decimal>)),
+}
+
+impl Filter {
+    fn prepare(&self, width: usize) -> Result<(usize, Predicate<'_>)> {
+        let col = column(self.column, width)?;
+        fn membership(values: Option<&[String]>, include: bool) -> Result<Option<Predicate<'_>>> {
+            values.map(|items| {
+                ensure!(!items.is_empty(), "篩選清單至少需要一個值");
+                Ok(Predicate::Membership {
+                    values: items.iter().map(String::as_str).collect(),
+                    include,
+                })
+            }).transpose()
+        }
+        let mut tests = [
+            membership(self.one_of.as_deref(), true)?,
+            membership(self.none_of.as_deref(), false)?,
+            self.equals.as_deref().map(Predicate::Equals),
+            self.contains.as_deref().map(Predicate::Contains),
+            self.not_equals.as_deref().map(Predicate::NotEquals),
+            self.not_contains.as_deref().map(Predicate::NotContains),
+            self.starts_with.as_deref().map(Predicate::StartsWith),
+            self.ends_with.as_deref().map(Predicate::EndsWith),
+            self.blank.map(Predicate::Blank),
+            self.number
+                .as_ref()
+                .map(NumberFilter::bounds)
+                .transpose()?
+                .map(Predicate::Number),
+        ]
+        .into_iter()
+        .flatten();
+        let test = tests.next().context("請指定篩選條件")?;
+        ensure!(tests.next().is_none(), "每項篩選只能指定一種條件");
+        Ok((col, test))
+    }
+}
+
+fn trim_cell(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\n', '\r'])
+}
+
+fn is_blank(value: &str) -> bool {
+    trim_cell(value).is_empty()
+}
+
+impl Predicate<'_> {
+    fn matches(&self, s: &str) -> bool {
+        use std::ops::RangeBounds;
+        match self {
+            Self::Membership { values, include } => values.contains(s) == *include,
+            Self::Blank(v) => is_blank(s) == *v,
+            Self::Equals(v) => s == *v,
+            Self::Contains(v) => s.contains(*v),
+            Self::NotEquals(v) => s != *v,
+            Self::NotContains(v) => !s.contains(*v),
+            Self::StartsWith(v) => s.starts_with(*v),
+            Self::EndsWith(v) => s.ends_with(*v),
+            Self::Number(range) => decimal(s).is_some_and(|n| range.contains(&n)),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -146,12 +338,12 @@ struct Sort {
 
 // 整數位數優先，移除小數尾零後可直接比較字串，避免浮點數捨入。
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Decimal {
+pub(crate) enum Decimal {
     Negative(std::cmp::Reverse<(usize, String, String)>),
     Positive((usize, String, String)),
 }
 
-fn decimal(text: &str) -> Option<Decimal> {
+pub(crate) fn decimal(text: &str) -> Option<Decimal> {
     let text = text.trim_matches([' ', '\t', '\n', '\r']);
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
@@ -203,15 +395,16 @@ struct Sum {
 }
 
 impl Sum {
-    fn add(&mut self, raw: &str) -> Result<()> {
-        if raw.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
-            return Ok(());
-        }
-        let (sign, whole, fraction) = match decimal(raw).context("加總欄需填十進位數字或留空")?
-        {
+    fn add(&mut self, number: &Decimal) {
+        self.accumulate(number, 1);
+    }
+
+    fn accumulate(&mut self, number: &Decimal, factor: i32) {
+        let (sign, whole, fraction) = match number {
             Decimal::Negative(std::cmp::Reverse((_, w, f))) => (-1, w, f),
             Decimal::Positive((_, w, f)) => (1, w, f),
         };
+        let sign = sign * factor;
         self.whole
             .resize(self.whole.len().max(whole.len()).max(1), 0);
         self.fraction
@@ -222,10 +415,9 @@ impl Sum {
         for (slot, digit) in self.fraction.iter_mut().zip(fraction.bytes()) {
             *slot += sign * i32::from(digit - b'0');
         }
-        Ok(())
     }
 
-    fn text(self) -> String {
+    fn text(&self, division: Option<(u32, usize)>) -> String {
         if self.whole.is_empty() {
             return String::new();
         }
@@ -246,11 +438,35 @@ impl Sum {
             carry /= 10;
         }
         digits.reverse();
-        let (whole, fraction) = digits.split_at(digits.len() - self.fraction.len());
+        let split = digits.len() - self.fraction.len();
+        if let Some((n, precision)) = division {
+            // 多算一位決定是否進位。先除絕對值，最後套用符號。
+            digits.resize(split + precision + 1, b'0');
+            let mut remainder = 0;
+            for d in &mut digits {
+                let next = remainder * 10 + u32::from(*d - b'0');
+                *d = b'0' + (next / n) as u8;
+                remainder = next % n;
+            }
+            if digits.pop().unwrap() >= b'5' {
+                for d in digits.iter_mut().rev() {
+                    if *d != b'9' {
+                        *d += 1;
+                        break;
+                    }
+                    *d = b'0';
+                }
+                if digits.iter().all(|&d| d == b'0') {
+                    digits.insert(0, b'1');
+                }
+            }
+        }
+        let scale = division.map_or(self.fraction.len(), |(_, precision)| precision);
+        let (whole, fraction) = digits.split_at(digits.len() - scale);
         let whole = std::str::from_utf8(whole).unwrap().trim_start_matches('0');
         let fraction = std::str::from_utf8(fraction).unwrap().trim_end_matches('0');
         let mut result = String::new();
-        if negative {
+        if negative && !(whole.is_empty() && fraction.is_empty()) {
             result.push('-');
         }
         result.push_str(if whole.is_empty() { "0" } else { whole });
@@ -262,58 +478,242 @@ impl Sum {
     }
 }
 
-#[derive(Default)]
-struct Group {
-    count: usize,
-    sums: Vec<Sum>,
+// 只要求不重複計數時不保存頻率。同欄同時要求兩項時共用一份索引。
+enum TextIndex<'a> {
+    Distinct(HashSet<&'a str>),
+    Frequencies(HashMap<&'a str, (u32, u32)>),
 }
 
-impl Group {
-    fn new(n: usize) -> Self {
-        Self {
-            count: 0,
-            sums: (0..n).map(|_| Sum::default()).collect(),
+#[derive(Default)]
+struct Stats<'a> {
+    text: Option<Box<TextIndex<'a>>>,
+    first: &'a str,
+    last: &'a str,
+    count: u32,
+    sum: Sum,
+    min: Option<Decimal>,
+    max: Option<Decimal>,
+    samples: Option<Box<Vec<Decimal>>>,
+}
+
+#[derive(Default)]
+struct ColumnStats {
+    column: usize,
+    total: bool,
+    min: bool,
+    max: bool,
+    quantiles: bool,
+    distinct: bool,
+    mode: bool,
+    endpoints: bool,
+}
+
+impl<'a> Stats<'a> {
+    fn add(&mut self, raw: &'a str, spec: &ColumnStats) -> Result<()> {
+        if is_blank(raw) {
+            return Ok(());
         }
+        self.count += 1;
+        if spec.endpoints {
+            if self.count == 1 {
+                self.first = raw;
+            }
+            self.last = raw;
+        }
+        if spec.mode || spec.distinct {
+            let index = self.text.get_or_insert_with(|| {
+                Box::new(if spec.mode {
+                    TextIndex::Frequencies(HashMap::new())
+                } else {
+                    TextIndex::Distinct(HashSet::new())
+                })
+            });
+            match index.as_mut() {
+                TextIndex::Distinct(values) => {
+                    values.insert(raw);
+                }
+                TextIndex::Frequencies(values) => {
+                    values.entry(raw).or_insert((0, self.count)).0 += 1;
+                }
+            }
+        }
+        if !spec.total && !spec.min && !spec.max && !spec.quantiles {
+            return Ok(());
+        }
+        let value =
+            decimal(raw).with_context(|| format!("第 {} 欄含無效的十進位數字", spec.column + 1))?;
+        if spec.total {
+            self.sum.add(&value);
+        }
+        if spec.min && self.min.as_ref().is_none_or(|old| value < *old) {
+            self.min = Some(value.clone());
+        }
+        if spec.quantiles {
+            self.samples
+                .get_or_insert_with(Default::default)
+                .push(value.clone());
+        }
+        if spec.max && self.max.as_ref().is_none_or(|old| value > *old) {
+            self.max = Some(value);
+        }
+        Ok(())
+    }
+
+    fn result(&mut self, op: &str, rows: usize) -> String {
+        if op == "nonblank" {
+            return self.count.to_string();
+        }
+        if op == "blank" {
+            return (rows - self.count as usize).to_string();
+        }
+        if matches!(op, "distinct" | "duplicates") {
+            let unique = match self.text.as_deref() {
+                Some(TextIndex::Distinct(values)) => values.len(),
+                Some(TextIndex::Frequencies(values)) => values.len(),
+                None => 0,
+            };
+            return if op == "distinct" { unique } else { self.count as usize - unique }.to_string();
+        }
+        if self.count == 0 {
+            return String::new();
+        }
+        let number = match op {
+            "sum" => return self.sum.text(None),
+            "first_nonblank" => return self.first.to_owned(),
+            "last_nonblank" => return self.last.to_owned(),
+            "avg" => return self.sum.text(Some((self.count, 6))),
+            "mode" => {
+                let Some(TextIndex::Frequencies(values)) = self.text.as_deref() else {
+                    unreachable!()
+                };
+                // 同票依首次出現的列序，與雜湊表的迭代順序無關。
+                return values
+                    .iter()
+                    .max_by_key(|(_, (n, first))| (*n, std::cmp::Reverse(*first)))
+                    .map(|(&value, _)| value.to_owned())
+                    .unwrap_or_default();
+            }
+            "median" | "q1" | "q3" | "iqr" => {
+                let values = self.samples.as_mut().unwrap();
+                // 包含端點的線性插值。四倍權重維持整數，差值也只需除一次。
+                let mut weighted = Sum::default();
+                let mut add = |quarter: usize, sign: i32| {
+                    let rank = (values.len() - 1) * quarter;
+                    let weight = (rank % 4) as i32;
+                    let (_, left, higher) = values.select_nth_unstable(rank / 4);
+                    weighted.accumulate(left, sign * (4 - weight));
+                    if weight != 0 {
+                        weighted.accumulate(higher.iter().min().unwrap(), sign * weight);
+                    }
+                };
+                match op {
+                    "median" => add(2, 1),
+                    "q1" => add(1, 1),
+                    "q3" => add(3, 1),
+                    _ => {
+                        add(3, 1);
+                        add(1, -1);
+                    }
+                }
+                return weighted.text(Some((4, weighted.fraction.len() + 2)));
+            }
+            "range" => {
+                let mut difference = Sum::default();
+                difference.add(self.max.as_ref().unwrap());
+                difference.accumulate(self.min.as_ref().unwrap(), -1);
+                return difference.text(None);
+            }
+            "min" => self.min.as_ref(),
+            "max" => self.max.as_ref(),
+            _ => unreachable!(),
+        };
+        let (sign, w, f) = match number.unwrap() {
+            Decimal::Negative(std::cmp::Reverse((_, w, f))) => ("-", w, f),
+            Decimal::Positive((_, w, f)) => ("", w, f),
+        };
+        format!(
+            "{}{}{}{}",
+            sign,
+            if w.is_empty() { "0" } else { w },
+            if f.is_empty() { "" } else { "." },
+            f
+        )
     }
 }
 
-// 以欄位組合為鍵，不串接分隔符號。輸出順序由第一次出現的位置決定。
-fn grouped(rows: &Rows, start: usize, keys: &[usize], sums: &[usize]) -> Result<Rows> {
+// 同一個來源欄只剖析一次，平均與合計共用逐位加總的結果。
+fn grouped(rows: &Rows, start: usize, keys: &[usize], metrics: &[(&str, usize)]) -> Result<Rows> {
+    let mut specs = Vec::<ColumnStats>::new();
+    let mut index = HashMap::new();
+    let mut plan = Vec::new();
+    for &(op, column) in metrics {
+        let i = *index.entry(column).or_insert_with(|| {
+            specs.push(ColumnStats {
+                column,
+                ..Default::default()
+            });
+            specs.len() - 1
+        });
+        match op {
+            "sum" | "avg" => specs[i].total = true,
+            "min" => specs[i].min = true,
+            "max" => specs[i].max = true,
+            "median" | "q1" | "q3" | "iqr" => specs[i].quantiles = true,
+            "range" => {
+                specs[i].min = true;
+                specs[i].max = true;
+            }
+            "nonblank" | "blank" => {}
+            "distinct" | "duplicates" => specs[i].distinct = true,
+            "mode" => specs[i].mode = true,
+            "first_nonblank" | "last_nonblank" => specs[i].endpoints = true,
+            _ => unreachable!(),
+        }
+        plan.push((op, i));
+    }
     let mut slots = HashMap::new();
     let mut groups = Vec::new();
     let mut output = Vec::new();
-    let width = keys.len() + 1 + sums.len();
+    let width = keys.len() + 1 + metrics.len();
     let project = |row: &Vec<String>| keys.iter().map(|&k| row[k].clone()).collect::<Vec<_>>();
     if start != 0 {
         let mut title = project(&rows[0]);
         title.push("count".into());
-        title.extend(sums.iter().map(|k| format!("sum_{}", k + 1)));
+        title.extend(metrics.iter().map(|(op, k)| format!("{op}_{}", k + 1)));
         output.push(title);
     }
+    let new_group = |fields| {
+        (
+            fields,
+            0usize,
+            (0..specs.len())
+                .map(|_| Stats::default())
+                .collect::<Vec<_>>(),
+        )
+    };
     if keys.is_empty() {
         slots.insert(Vec::new(), 0);
-        groups.push((Vec::new(), Group::new(sums.len())));
+        groups.push(new_group(Vec::new()));
     }
     for row in &rows[start..] {
         let key: Vec<_> = keys.iter().map(|&k| row[k].as_str()).collect();
         let slot = *slots.entry(key).or_insert_with(|| {
-            groups.push((project(row), Group::new(sums.len())));
+            groups.push(new_group(project(row)));
             groups.len() - 1
         });
-        let group = &mut groups[slot].1;
-        group.count += 1;
-        for (sum, &col) in group.sums.iter_mut().zip(sums) {
-            sum.add(&row[col])
-                .with_context(|| format!("第 {} 欄含無效的十進位數字", col + 1))?;
+        let (_, count, values) = &mut groups[slot];
+        *count += 1;
+        for (stats, spec) in values.iter_mut().zip(&specs) {
+            stats.add(&row[spec.column], spec)?;
         }
     }
     ensure!(
         (groups.len() + start) * width <= MAX_CELLS,
         "分組結果超過 {MAX_CELLS} 格"
     );
-    for (mut row, group) in groups {
-        row.push(group.count.to_string());
-        row.extend(group.sums.into_iter().map(Sum::text));
+    for (mut row, count, mut values) in groups {
+        row.push(count.to_string());
+        row.extend(plan.iter().map(|&(op, i)| values[i].result(op, count)));
         output.push(row);
     }
     Ok(output)
@@ -321,56 +721,113 @@ fn grouped(rows: &Rows, start: usize, keys: &[usize], sums: &[usize]) -> Result<
 
 impl Query {
     pub(crate) fn parse(raw: &str) -> Result<Self> {
-        ensure!(raw.len() <= 32768, "查詢條件超過 32 KiB");
+        ensure!(raw.len() <= QUERY_BYTES, "查詢條件超過 32 KiB");
         serde_json::from_str(raw).context("查詢條件須為有效的表格查詢 JSON")
     }
     fn apply(&self, rows: &mut Rows, width: usize, force_header: bool) -> Result<usize> {
+        let limit = self.limit.unwrap_or(MAX_CELLS);
+        ensure!(
+            self.offset <= MAX_CELLS && limit <= MAX_CELLS,
+            "略過列數和最多列數須為 0 至 {MAX_CELLS}"
+        );
         let header = self.header || force_header;
         let start = usize::from(header);
-        if let Some(filter) = &self.filter {
-            let col = column(filter.column, width)?;
-            use std::ops::RangeBounds;
+        if let Some(filters) = &self.filter {
+            let tests = filters
+                .items()?
+                .iter()
+                .map(|f| f.prepare(width))
+                .collect::<Result<Vec<_>>>()?;
             let mut first = header;
-            let mut retain = |test: &dyn Fn(&str) -> bool| {
-                rows.retain(|row| std::mem::take(&mut first) || test(&row[col]));
-            };
-            match (&filter.equals, &filter.contains, &filter.number) {
-                (Some(v), None, None) => retain(&|s| s == v),
-                (None, Some(v), None) => retain(&|s| s.contains(v)),
-                (None, None, Some(filter)) => {
-                    let range = filter.bounds()?;
-                    retain(&|s| decimal(s).is_some_and(|n| range.contains(&n)));
+            rows.retain(|row| {
+                if std::mem::take(&mut first) {
+                    return true;
                 }
-                _ => bail!("篩選須擇一指定 equals、contains 或 number"),
+                let mut hits = tests.iter().map(|(col, test)| test.matches(&row[*col]));
+                match self.filter_mode {
+                    FilterMode::All => hits.all(|hit| hit),
+                    FilterMode::Any => hits.any(|hit| hit),
+                }
+            });
+        }
+        let mut metrics = Vec::new();
+        for (op, fields) in [
+            ("sum", &self.sum),
+            ("avg", &self.avg),
+            ("min", &self.min),
+            ("max", &self.max),
+            ("median", &self.median),
+            ("q1", &self.q1),
+            ("q3", &self.q3),
+            ("iqr", &self.iqr),
+            ("range", &self.range),
+            ("nonblank", &self.nonblank),
+            ("distinct", &self.distinct),
+            ("blank", &self.blank),
+            ("duplicates", &self.duplicates),
+            ("mode", &self.mode),
+            ("first_nonblank", &self.first_nonblank),
+            ("last_nonblank", &self.last_nonblank),
+        ] {
+            if let Some(list) = fields {
+                metrics.extend(indices(list, width)?.into_iter().map(|col| (op, col)));
             }
         }
-        let width = if self.group_by.is_some() || self.sum.is_some() {
-            let fields =
-                |list: &Option<Vec<usize>>| list.as_ref().map(|v| indices(v, width)).transpose();
-            let keys = fields(&self.group_by)?.unwrap_or_default();
-            let sums = fields(&self.sum)?.unwrap_or_default();
-            *rows = grouped(rows, start, &keys, &sums)?;
-            keys.len() + 1 + sums.len()
+        let width = if let Some(fields) = &self.unpivot {
+            ensure!(header, "欄轉列需要首列欄名");
+            ensure!(self.pivot.is_none() && self.group_by.is_none() && metrics.is_empty(),
+                    "欄轉列不能同時分組、統計或展開樞紐表");
+            *rows = pivot::unpivot(rows, &indices(fields, width)?)?;
+            rows[0].len()
+        } else if let Some(pivot) = &self.pivot {
+            ensure!(header, "樞紐分析需要首列欄名");
+            let keys = indices(self.group_by.as_deref().unwrap_or_default(), width)?;
+            *rows = pivot::expand(rows, width, &keys, pivot, &metrics)?;
+            rows[0].len()
+        } else if self.group_by.is_some() || !metrics.is_empty() {
+            let keys = self
+                .group_by
+                .as_ref()
+                .map(|v| indices(v, width))
+                .transpose()?
+                .unwrap_or_default();
+            *rows = grouped(rows, start, &keys, &metrics)?;
+            keys.len() + 1 + metrics.len()
         } else {
             width
         };
-        if let Some(sort) = &self.sort {
-            let col = column(sort.column, width)?;
-            if sort.numeric {
-                let key = |row: &Vec<String>| decimal(&row[col]);
-                if sort.descending {
-                    rows[start..].sort_by_cached_key(|row| std::cmp::Reverse(key(row)));
+        if let Some(sorts) = &self.sort {
+            let rules = sorts.items()?;
+            let columns = indices(&rules.iter().map(|s| s.column).collect::<Vec<_>>(), width)?;
+            // 由次要欄開始穩定排序，每次只須快取單欄的十進位值。
+            for (sort, col) in rules.iter().zip(columns).rev() {
+                if sort.numeric {
+                    let key = |row: &Vec<String>| decimal(&row[col]);
+                    if sort.descending {
+                        rows[start..].sort_by_cached_key(|row| std::cmp::Reverse(key(row)));
+                    } else {
+                        rows[start..].sort_by_cached_key(|row| {
+                            let value = key(row);
+                            (value.is_none(), value)
+                        });
+                    }
                 } else {
-                    rows[start..].sort_by_cached_key(|row| {
-                        let value = key(row);
-                        (value.is_none(), value)
+                    rows[start..].sort_by(|a, b| {
+                        let cmp = a[col].cmp(&b[col]);
+                        if sort.descending { cmp.reverse() } else { cmp }
                     });
                 }
-            } else {
-                rows[start..].sort_by(|a, b| {
-                    let cmp = a[col].cmp(&b[col]);
-                    if sort.descending { cmp.reverse() } else { cmp }
-                });
+            }
+        }
+        if let Some(dedup) = &self.dedup {
+            dedup.apply(rows, start, width)?;
+        }
+        // 排序後才分頁，先截尾再移除前段，減少搬移及選欄工作量。
+        if self.offset != 0 || self.limit.is_some() {
+            let first = (start + self.offset).min(rows.len());
+            rows.truncate(first + limit);
+            if first > start {
+                rows.drain(start..first);
             }
         }
         let Some(columns) = &self.columns else {
@@ -527,20 +984,11 @@ fn table_records_roundtrip() -> Result<()> {
     Ok(())
 }
 
-fn process(
-    input: &str,
-    from: &str,
-    to: &str,
-    action: &str,
-    query: Option<&Query>,
-) -> Result<Output> {
+fn parse_rows(input: &str, from: &str) -> Result<Rows> {
     ensure!(input.len() <= MAX_BYTES, "輸入超過 256 KiB");
-    ensure!(
-        FORMATS.contains(&from) && FORMATS.contains(&to) && ACTIONS.contains(&action),
-        "{HELP}"
-    );
+    ensure!(FORMATS.contains(&from), "{HELP}");
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut rows: Rows = match from {
+    let rows: Rows = match from {
         "records" => records(input)?,
         "json" => serde_json::from_str(input).context("JSON 須為二維字串陣列")?,
         _ => delimited(input, if from == "csv" { ',' } else { '\t' })?,
@@ -556,7 +1004,71 @@ fn process(
             row.len()
         );
     }
+    Ok(rows)
+}
+
+fn process(
+    input: &str,
+    from: &str,
+    to: &str,
+    action: &str,
+    query: Option<&Query>,
+) -> Result<Output> {
+    ensure!(FORMATS.contains(&to) && ACTIONS.contains(&action), "{HELP}");
+    let mut rows = parse_rows(input, from)?;
+    let width = rows[0].len();
     match action {
+        "trim" | "drop_blank_rows" | "drop_blank_columns" | "clean" => {
+            if matches!(action, "trim" | "clean") {
+                for value in rows.iter_mut().flatten() {
+                    let trimmed = trim_cell(value);
+                    if trimmed.len() != value.len() {
+                        *value = trimmed.to_owned();
+                    }
+                }
+            }
+            if matches!(action, "drop_blank_rows" | "clean") {
+                // 物件陣列需要固定欄名，不能把第一筆資料提升為欄名。
+                let mut header = from == "records" || to == "records";
+                rows.retain(|row| std::mem::take(&mut header) || row.iter().any(|v| !is_blank(v)));
+                ensure!(!rows.is_empty(), "整理後沒有可保留的資料");
+            }
+            if matches!(action, "drop_blank_columns" | "clean") {
+                let mut keep = vec![false; width];
+                for row in &rows {
+                    for (present, cell) in keep.iter_mut().zip(row) {
+                        *present = *present || !is_blank(cell);
+                    }
+                }
+                ensure!(keep.iter().any(|&v| v), "整理後沒有可保留的資料");
+                for row in &mut rows {
+                    let mut flags = keep.iter();
+                    row.retain(|_| *flags.next().unwrap());
+                }
+            }
+        }
+        "fill_down" | "fill_up" | "fill_right" | "fill_left" => {
+            let horizontal = matches!(action, "fill_right" | "fill_left");
+            let reverse = matches!(action, "fill_up" | "fill_left");
+            let height = rows.len() - 1;
+            let (lines, length) = if horizontal { (height, width) } else { (width, height) };
+            let mut remaining = MAX_BYTES;
+            // 每條掃描線只記錄最近的來源座標，兩個方向都略過欄名。
+            for line in 0..lines {
+                let mut source: Option<(usize, usize)> = None;
+                for step in 0..length {
+                    let pos = if reverse { length - 1 - step } else { step };
+                    let (r, c) = if horizontal { (line + 1, pos) } else { (pos + 1, line) };
+                    if !is_blank(&rows[r][c]) {
+                        source = Some((r, c));
+                    } else if let Some((sr, sc)) = source {
+                        let value = &rows[sr][sc];
+                        remaining = remaining.checked_sub(value.len()).context("填滿新增文字超過 256 KiB")?;
+                        rows[r][c] = value.clone();
+                    }
+                }
+            }
+        }
         "transpose" => {
             let mut cols: Rows = (0..width).map(|_| Vec::with_capacity(rows.len())).collect();
             for row in rows {
@@ -582,6 +1094,11 @@ fn process(
         Some(q) => q.apply(&mut rows, width, from == "records" || to == "records")?,
         None => rows[0].len(),
     };
+    encode(rows, columns, to)
+}
+
+fn encode(rows: Rows, columns: usize, to: &str) -> Result<Output> {
+    ensure!(FORMATS.contains(&to), "{HELP}");
     let text = if to == "records" {
         write_records(&rows)?
     } else if to == "json" {
@@ -626,24 +1143,63 @@ pub fn cli(args: &[String]) -> Result<()> {
     let [from, to, tail @ ..] = args else {
         bail!("{HELP}")
     };
+    let mut lookup = None;
     let (action, request, files) = match tail {
+        [flag, format, path, spec, files @ ..] if flag == "--join" => {
+            ensure!(
+                !path.starts_with("--") && (path != "-" || matches!(files,[file] if file!="-")),
+                "請提供兩份表格，只能有一份來自標準輸入"
+            );
+            lookup = Some((format, path, spec));
+            ("convert", None, files)
+        }
         [flag, action, files @ ..] if flag == "--action" => (action.as_str(), None, files),
+        [flag, path, files @ ..] if flag == "--query-file" => {
+            ensure!(!path.starts_with('-'), "{HELP}");
+            let mut raw = String::new();
+            std::fs::File::open(path)
+                .context("無法開啟表格查詢設定檔")?
+                .take((QUERY_BYTES + 1) as u64)
+                .read_to_string(&mut raw)
+                .context("無法讀取 UTF-8 表格查詢設定檔")?;
+            ensure!(raw.len() <= QUERY_BYTES, "查詢條件超過 32 KiB");
+            (
+                "convert",
+                Some(Query::parse(raw.trim_start_matches('\u{feff}'))?),
+                files,
+            )
+        }
         [flag, raw, files @ ..] if flag == "--query" => {
             ("convert", Some(Query::parse(raw)?), files)
         }
         _ => ("convert", None, tail),
     };
-    let reader: Box<dyn Read> = match files {
-        [] => Box::new(std::io::stdin().lock()),
-        [file] if file == "-" => Box::new(std::io::stdin().lock()),
-        [file] if !file.starts_with("--") => Box::new(std::fs::File::open(file)?),
-        _ => bail!("{HELP}"),
+    fn read(files: &[String]) -> Result<String> {
+        let reader: Box<dyn Read> = match files {
+            [] => Box::new(std::io::stdin().lock()),
+            [file] if file == "-" => Box::new(std::io::stdin().lock()),
+            [file] if !file.starts_with("--") => Box::new(std::fs::File::open(file)?),
+            _ => bail!("{HELP}"),
+        };
+        let mut input = String::new();
+        reader
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_string(&mut input)?;
+        Ok(input)
+    }
+    let input = read(files)?;
+    let result = if let Some((format, path, spec)) = lookup {
+        join(
+            &input,
+            from,
+            to,
+            &read(std::slice::from_ref(path))?,
+            format,
+            spec,
+        )?
+    } else {
+        process(&input, from, to, action, request.as_ref())?
     };
-    let mut input = String::new();
-    reader
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_string(&mut input)?;
-    let result = process(&input, from, to, action, request.as_ref())?;
     std::io::stdout().lock().write_all(result.text.as_bytes())?;
     Ok(())
 }
@@ -651,6 +1207,302 @@ pub fn cli(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn list_filters_match_exact_text_before_grouping() -> Result<()> {
+        let data = "碼,區\n001,北\n1,北\n,南\nA,北\na,南\n A,南";
+        let run = |spec: &str| query(data, "csv", "csv", &Query::parse(spec)?);
+        assert_eq!(run(r#"{"header":true,"filter":{"column":1,"one_of":["001","","A","A"]},"group_by":[2]}"#)?.text,
+                   "區,count\n北,2\n南,1");
+        assert_eq!(run(r#"{"header":true,"filter":{"column":1,"none_of":["001","","A"]}}"#)?.text,
+                   "碼,區\n1,北\na,南\n A,南");
+        for rule in [r#""one_of":[]"#, r#""none_of":[1]"#, r#""one_of":["1"],"equals":"1""#] {
+            assert!(run(&format!(r#"{{"filter":{{"column":1,{rule}}}}}"#)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_filters_compose_before_grouping() -> Result<()> {
+        let data = "檔名,類別\n北區.csv,甲\n北區備份.csv,乙\n北區.CSV,丙\n南區.csv,丁";
+        let run = |spec: &str| query(data, "csv", "csv", &Query::parse(spec)?);
+        let selected = run(r#"{"header":true,"filter":[
+            {"column":1,"starts_with":"北"},
+            {"column":1,"ends_with":".csv"},
+            {"column":1,"not_contains":"備份"}
+        ],"group_by":[2]}"#)?;
+        assert_eq!(selected.text, "類別,count\n甲,1");
+        let any = run(r#"{"header":true,"filter_mode":"any","filter":[
+            {"column":2,"not_equals":"乙"},{"column":1,"contains":"備份"}
+        ]}"#)?;
+        assert_eq!(any.text, data);
+        for invalid in [
+            r#"{"filter":{"column":1,"not_contains":false}}"#,
+            r#"{"filter":{"column":1,"ends_with":"csv","blank":true}}"#,
+            r#"{"filter":{"column":1,"equals":"甲","not_equals":"乙"}}"#,
+        ] {
+            assert!(run(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_preserves_text_and_record_headers() -> Result<()> {
+        let input = r#"[[" ID "," ","值"],["001","", " 甲  乙 "],[" ","\t","\n"],["0","","=2+2"]]"#;
+        let out = convert(input, "json", "csv", "clean")?;
+        assert_eq!((out.rows, out.columns), (3, 2));
+        assert_eq!(out.text, "ID,值\n001,甲  乙\n0,=2+2");
+        assert_eq!(convert(input, "json", "csv", "drop_blank_rows")?.rows, 3);
+        assert_eq!(convert(input, "json", "csv", "drop_blank_columns")?.columns, 2);
+        assert_eq!(convert(" 甲　,　乙 ", "csv", "csv", "trim")?.text, "甲　,　乙");
+        assert_eq!(convert(r#"[{"x":null},{"x":" 001 "}]"#, "records", "records", "clean")?.text,
+                   r#"[{"x":"001"}]"#);
+        assert!(convert(",\n1,2\n3,4", "csv", "records", "clean").is_err());
+        assert!(convert("a, a \n1,2", "csv", "records", "trim").is_err());
+        for op in ["clean", "drop_blank_rows", "drop_blank_columns"] {
+            assert!(convert(",\n , ", "csv", "csv", op).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn directional_fill_excludes_headers_and_bounds_copied_bytes() -> Result<()> {
+        let input = "區,項,碼\n,甲,001\n北, ,\n,乙,0\n南,,";
+        assert_eq!(convert(input,"csv","csv","fill_down")?.text, "區,項,碼\n,甲,001\n北,甲,001\n北,乙,0\n南,乙,0");
+        assert_eq!(convert(input,"csv","csv","fill_up")?.text, "區,項,碼\n北,甲,001\n北,乙,0\n南,乙,0\n南,,");
+        assert_eq!(convert(r#"[{"a":"01"},{"b":0}]"#,"records","csv","fill_down")?.text,"a,b\n01,\n01,0");
+        let wide = "月,,季,\n001, ,0,\n,,乙,\n,,,";
+        assert_eq!(convert(wide,"csv","csv","fill_right")?.text, "月,,季,\n001,001,0,0\n,,乙,乙\n,,,");
+        assert_eq!(convert(wide,"csv","csv","fill_left")?.text, "月,,季,\n001,0,0,\n乙,乙,乙,\n,,,");
+        assert_eq!(convert("a,b", "csv", "csv", "fill_left")?.text, "a,b");
+        let huge = format!("a,b,c\n,,{}", "字".repeat(44000));
+        assert!(convert(&huge,"csv","csv","fill_left").err().unwrap().to_string().contains("256 KiB"));
+        let large = format!("欄,x\n{},1\n,2\n,3", "字".repeat(44000));
+        assert!(convert(&large, "csv", "csv", "fill_down").err().unwrap().to_string().contains("256 KiB"));
+        Ok(())
+    }
+
+    #[test]
+    fn blank_filters_preserve_zero_and_handle_missing_record_fields() -> Result<()> {
+        let data = r#"[{"id":"A","qty":null},{"id":"B"},{"id":"C","qty":" \t\r\n"},{"id":"D","qty":0},{"id":"E","qty":"　"}]"#;
+        let run = |spec: &str| query(data, "records", "csv", &Query::parse(spec)?);
+        assert_eq!(
+            run(r#"{"filter":{"column":2,"blank":true},"columns":[1]}"#)?.text,
+            "id\nA\nB\nC"
+        );
+        assert_eq!(
+            run(r#"{"filter":{"column":2,"blank":false}}"#)?.text,
+            "id,qty\nD,0\nE,　"
+        );
+        assert_eq!(
+            run(r#"{"filter":[{"column":2,"blank":false},{"column":1,"equals":"D"}],"sum":[2]}"#)?
+                .text,
+            "count,sum_2\n1,0"
+        );
+        for invalid in [
+            r#"{"filter":{"column":1,"blank":"false"}}"#,
+            r#"{"filter":{"column":1,"blank":false,"contains":"x"}}"#,
+            r#"{"filter":{"column":2,"blank":null}}"#,
+        ] {
+            assert!(run(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multi_rules_validate_all_columns_and_keep_stable_ties() -> Result<()> {
+        let data = "team,cost,id\nA,9007199254740992,b\nB,0,a\nA,9007199254740993,c\nA,9007199254740992,d\nB,x,e";
+        let run = |spec: &str| query(data, "csv", "csv", &Query::parse(spec)?);
+        let sorted = run(
+            r#"{"header":true,"sort":[{"column":1},{"column":2,"numeric":true,"descending":true}],"columns":[3]}"#,
+        )?;
+        assert_eq!(sorted.text, "id\nc\nb\nd\na\ne");
+        let grouped = run(
+            r#"{"header":true,"filter_mode":"any","filter":[{"column":1,"equals":"B"},{"column":2,"number":{"gt":"9007199254740992"}}],"group_by":[1],"sort":[{"column":2,"numeric":true,"descending":true},{"column":1}]}"#,
+        )?;
+        assert_eq!(grouped.text, "team,count\nB,2\nA,1");
+        let outside = run(
+            r#"{"header":true,"filter":[{"column":1,"equals":"A"},{"column":2,"number":{"lt":"1"}}]}"#,
+        )?;
+        assert_eq!(outside.text, "team,cost,id");
+        for bad in [
+            r#"{"filter":[]}"#,
+            r#"{"sort":[]}"#,
+            r#"{"filter_mode":"or"}"#,
+            r#"{"filter":[{"column":1,"contains":""},{"column":4,"equals":"A"}],"filter_mode":"any"}"#,
+            r#"{"filter":[{"column":1,"equals":"absent"},{"column":2,"number":{"between":["2","1"]}}]}"#,
+            r#"{"sort":[{"column":1},{"column":1,"descending":true}]}"#,
+        ] {
+            assert!(run(bad).is_err(), "{bad}");
+        }
+        let rule = json!({"column":1,"contains":"A"});
+        assert!(run(&json!({"filter":vec![rule.clone();8]}).to_string()).is_ok());
+        assert!(run(&json!({"filter":vec![rule;9]}).to_string()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn nonblank_endpoints_follow_filtered_input_before_sorting() -> Result<()> {
+        let run = |data: &str, spec: &str| query(data, "csv", "csv", &Query::parse(spec)?);
+        let data = "店,狀態,月\n北,忽略,0\n北, ,1\n南,,1\n北,001,1\n西, A ,1\n北,0,2\n北,,2";
+        assert_eq!(
+            run(data, r#"{"header":true,"filter":{"column":3,"not_equals":"0"},"group_by":[1],"first_nonblank":[2],"last_nonblank":[2],"sort":{"column":2}}"#)?.text,
+            "店,count,first_nonblank_2,last_nonblank_2\n南,1,,\n西,1, A , A \n北,4,001,0"
+        );
+        assert_eq!(
+            run(data, r#"{"header":true,"group_by":[1],"pivot":[3],"last_nonblank":[2]}"#)?.text,
+            "店,0,1,2\n北,忽略,001,0\n南,,,\n西,, A ,"
+        );
+        assert_eq!(run(" ,\n01,x\n1, ", r#"{"first_nonblank":[1,2],"last_nonblank":[1,2]}"#)?.text, "3,01,x,1,x");
+        for bad in [r#"{"first_nonblank":[]}"#, r#"{"last_nonblank":[2,2]}"#, r#"{"first_nonblank":[4]}"#] {
+            assert!(run(data, bad).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blank_and_duplicate_counts_share_filtered_groups() -> Result<()> {
+        let input = "店,編號,月\n北,01,1\n北,1,1\n北,01,1\n北,01,1\n北, ,1\n南,,2\n南, ,2";
+        let run = |spec: &str| query(input, "csv", "csv", &Query::parse(spec)?);
+        assert_eq!(run(r#"{"header":true,"group_by":[1],"blank":[2],"duplicates":[2],"mode":[2]}"#)?.text,
+                   "店,count,blank_2,duplicates_2,mode_2\n北,5,1,2,01\n南,2,2,0,");
+        assert_eq!(run(r#"{"header":true,"group_by":[1],"pivot":[3],"duplicates":[2]}"#)?.text,
+                   "店,1,2\n北,2,\n南,,0");
+        assert_eq!(run(r#"{"header":true,"filter":{"column":1,"equals":"西"},"blank":[2],"duplicates":[2]}"#)?.text,
+                   "count,blank_2,duplicates_2\n0,0,0");
+        for bad in [r#"{"blank":[]}"#,r#"{"duplicates":[2,2]}"#,r#"{"blank":[4]}"#] {
+            assert!(run(bad).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_mode_uses_first_seen_ties_and_preserves_identifiers() -> Result<()> {
+        let run = |text: &str, spec: &str| query(text, "csv", "csv", &Query::parse(spec)?);
+        let data =
+            "店,貨號,月\n北,01,1\n北,1,1\n北,1,1\n北,01,1\n南, ,2\n南,,2\n西,a,1\n西,A,1\n西,A,1";
+        assert_eq!(
+            run(
+                data,
+                r#"{"header":true,"group_by":[1],"nonblank":[2],"distinct":[2],"mode":[2]}"#
+            )?
+            .text,
+            "店,count,nonblank_2,distinct_2,mode_2\n北,4,4,2,01\n南,2,0,0,\n西,3,3,2,A"
+        );
+        assert_eq!(
+            run(
+                data,
+                r#"{"header":true,"group_by":[1],"pivot":[3],"mode":[2]}"#
+            )?
+            .text,
+            "店,1,2\n北,01,\n南,,\n西,A,"
+        );
+        assert_eq!(
+            run(
+                data,
+                r#"{"header":true,"filter":{"column":1,"equals":"東"},"mode":[2]}"#
+            )?
+            .text,
+            "count,mode_2\n0,"
+        );
+        assert_eq!(
+            run("01,B\n1,A\n01,A", r#"{"median":[1],"mode":[1,2]}"#)?.text,
+            "3,1,01,A"
+        );
+        assert!(run("A", r#"{"mode":[2]}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decimal_range_shares_extrema_in_groups_and_pivots() -> Result<()> {
+        let run = |text: &str, spec: &str| query(text, "csv", "csv", &Query::parse(spec)?);
+        let range = r#"{"range":[1]}"#;
+        for (input, output) in [
+            ("-10.001\n-9.9", "2,0.101"),
+            ("9007199254740993.00000001\n9007199254740993", "2,0.00000001"),
+            ("-999.9\n.1\n ", "3,1000"),
+            (" \n\t", "2,"),
+            ("-2", "1,0"),
+            ("-0\n+0.00", "2,0"),
+        ] {
+            assert_eq!(run(input, range)?.text, output);
+        }
+        for invalid in [r#"{"range":[]}"#, r#"{"range":[1,1]}"#, r#"{"range":[2]}"#] {
+            assert!(run("1", invalid).is_err());
+        }
+        assert!(run("NaN", range).is_err());
+        let data = "店,月,金額\n北,1,-1.2\n北,1,2.6\n南,1, \n南,2,8";
+        assert_eq!(
+            run(data,r#"{"header":true,"group_by":[1],"min":[3],"max":[3],"range":[3]}"#)?.text,
+            "店,count,min_3,max_3,range_3\n北,2,-1.2,2.6,3.8\n南,2,8,8,0"
+        );
+        assert_eq!(
+            run(data,r#"{"header":true,"group_by":[1],"pivot":[2],"range":[3]}"#)?.text,
+            "店,1,2\n北,3.8,\n南,,0"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn table_quartiles_interpolate_and_preserve_precision() -> Result<()> {
+        let spec = Query::parse(r#"{"median":[1],"q1":[1],"q3":[1],"iqr":[1]}"#)?;
+        for (input, expected) in [
+            ("4\n1\n3\n2", "4,2.5,1.75,3.25,1.5"),
+            ("-10\n-2\n4\n ", "4,-2,-6,1,7"),
+            (" \n\t", "2,,,,"),
+            ("-3", "1,-3,-3,-3,0"),
+            ("0.0000001\n0", "2,0.00000005,0.000000025,0.000000075,0.00000005"),
+            ("9007199254740993\n9007199254740994",
+             "2,9007199254740993.5,9007199254740993.25,9007199254740993.75,0.5"),
+        ] {
+            assert_eq!(query(input, "csv", "csv", &spec)?.text, expected);
+        }
+        let pivot = Query::parse(r#"{"header":true,"group_by":[1],"pivot":[2],"iqr":[3]}"#)?;
+        assert_eq!(query("店,月,額\n北,1,3\n北,1,9\n南,2,7", "csv", "csv", &pivot)?.text,
+                   "店,1,2\n北,3,\n南,,0");
+        assert!(query("店,月,額\n北,1,錯誤", "csv", "csv", &pivot).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn table_statistics_are_decimal_and_share_only_nonempty_values() -> Result<()> {
+        let run = |text: &str, spec: &str| query(text, "csv", "csv", &Query::parse(spec)?);
+        let median = r#"{"median":[1]}"#;
+        for (input, output) in [
+            ("10\n2\n-1\n ", "4,2"),
+            ("-1\n-2\n10\n-9", "4,-1.5"),
+            (" \n\t", "2,"),
+            ("0.0000001\n0", "2,0.00000005"),
+            ("9007199254740993\n9007199254740994", "2,9007199254740993.5"),
+        ] {
+            assert_eq!(run(input, median)?.text, output);
+        }
+        assert!(run("1\nNaN", median).is_err());
+        let stats = r#"{"avg":[1],"min":[1],"max":[1]}"#;
+        for (input, output) in [
+            ("-.00000049", "1,0,-0.00000049,-0.00000049"),
+            ("+.0000005", "1,0.000001,0.0000005,0.0000005"),
+            ("-9.9999995", "1,-10,-9.9999995,-9.9999995"),
+            ("-1\n-1\n0\n ", "4,-0.666667,-1,0"),
+            ("0.0\n-.0", "2,0,0,0"),
+            (" \n\t", "2,,,"),
+            (
+                "9007199254740993.7\n9007199254740993.8",
+                "2,9007199254740993.75,9007199254740993.7,9007199254740993.8",
+            ),
+        ] {
+            assert_eq!(run(input, stats)?.text, output);
+        }
+        assert_eq!(run("部門,n\n甲,2\n乙,3\n甲, \n甲,-1\n丙,",r#"{"header":true,"group_by":[1],"avg":[2],"min":[2],"max":[2],"sum":[2],"sort":{"column":4,"numeric":true,"descending":true}}"#)?.text,
+            "部門,count,sum_2,avg_2,min_2,max_2\n乙,1,3,3,3,3\n甲,3,1,0.5,-1,2\n丙,1,,,,");
+        for invalid in [r#"{"avg":[]}"#, r#"{"min":[1,1]}"#, r#"{"max":[2]}"#] {
+            assert!(run("1", invalid).is_err());
+        }
+        for invalid in ["=SUM(1)", "1e9", "NaN"] {
+            assert!(run(invalid, stats).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn table_sum_is_exact_and_validates_filtered_rows() -> Result<()> {
         let run = |text: &str, spec: &str| query(text, "csv", "csv", &Query::parse(spec)?);
@@ -684,6 +1536,24 @@ mod tests {
         for bad in [r#"{"sum":[]}"#, r#"{"sum":[2]}"#, r#"{"sum":[1,1]}"#] {
             assert!(run("1", bad).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn count_text_by_group_and_pivot() -> Result<()> {
+        let rows = "店,顧客,月\n北,01,1\n北,1,1\n北,01,1\n北, ,2\n南,,1\n南,A,2\n南,a,2";
+        let run = |spec| query(rows, "csv", "csv", &Query::parse(spec)?);
+        assert_eq!(
+            run(r#"{"header":true,"group_by":[1],"nonblank":[2],"distinct":[2]}"#)?.text,
+            "店,count,nonblank_2,distinct_2\n北,4,3,2\n南,3,2,2"
+        );
+        assert_eq!(
+            run(r#"{"header":true,"group_by":[1],"pivot":[3],"distinct":[2]}"#)?.text,
+            "店,1,2\n北,2,0\n南,0,2"
+        );
+        assert_eq!(run(r#"{"header":true,"filter":{"column":1,"equals":"西"},"nonblank":[2],"distinct":[2]}"#)?.text,
+                   "count,nonblank_2,distinct_2\n0,0,0");
+        assert!(run(r#"{"header":true,"sum":[2],"distinct":[2]}"#).is_err());
         Ok(())
     }
 
@@ -768,6 +1638,66 @@ mod tests {
             query(input, "csv", "csv", &spec)?.text,
             "值\n-10\n-.05\n-0\n+0.0\n.5\n02.00\n2\n10\n9007199254740992\n9007199254740993\n未定\n1e3"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dedup_preserves_sorted_row_order_and_exact_keys() -> Result<()> {
+        let run = |spec: &str| {
+            query(
+                "區,額\n甲,4\n乙,7\n丙,2\n甲,3",
+                "csv",
+                "csv",
+                &Query::parse(spec)?,
+            )
+        };
+        assert_eq!(
+            run(r#"{"header":true,"dedup":{"columns":[1],"keep":"last"}}"#)?.text,
+            "區,額\n乙,7\n丙,2\n甲,3"
+        );
+        assert_eq!(run(r#"{"header":true,"sort":{"column":2,"numeric":true},"dedup":{"columns":[1]},"offset":1,"limit":1,"columns":[2]}"#)?.text,"額\n3");
+        let spec = Query::parse(r#"{"dedup":{"columns":[1,2],"keep":"repeated"}}"#)?;
+        let data = "a|b,c,1\na,b|c,2\n,,3\na|b,c,4\n,,5\n,,6";
+        assert_eq!(
+            query(data, "csv", "csv", &spec)?.text,
+            "a|b,c,1\n,,3\na|b,c,4\n,,5\n,,6"
+        );
+        for bad in [
+            r#"{"columns":[]}"#,
+            r#"{"columns":[1,1]}"#,
+            r#"{"columns":[3]}"#,
+            r#"{"columns":[1],"keep":"all"}"#,
+        ] {
+            assert!(run(&format!(r#"{{"dedup":{bad}}}"#)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn table_pages_follow_grouping_and_stable_sort() -> Result<()> {
+        let run = |spec: &str| {
+            query(
+                "區,額\n甲,4\n乙,7\n丙,2\n甲,3",
+                "csv",
+                "csv",
+                &Query::parse(spec)?,
+            )
+        };
+        let page = run(
+            r#"{"header":true,"group_by":[1],"sum":[2],"sort":{"column":3,"numeric":true,"descending":true},"offset":1,"limit":1,"columns":[3,1]}"#,
+        )?;
+        assert_eq!(page.text, "sum_2,區\n7,乙");
+        assert_eq!(run(r#"{"header":true,"offset":32768}"#)?.text, "區,額");
+        assert_eq!(run(r#"{"limit":0}"#)?.rows, 0);
+        assert_eq!(run(r#"{"offset":3}"#)?.text, "丙,2\n甲,3");
+        for bad in [
+            r#"{"offset":32769}"#,
+            r#"{"limit":32769}"#,
+            r#"{"offset":-1}"#,
+            r#"{"limit":2.5}"#,
+        ] {
+            assert!(run(bad).is_err(), "{bad}");
+        }
         Ok(())
     }
 

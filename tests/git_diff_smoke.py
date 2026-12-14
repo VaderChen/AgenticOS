@@ -245,6 +245,57 @@ def make_hunks(root):
     return path
 
 
+def check_spaces(root):
+    def git(*args):
+        subprocess.run(["git", "-C", root, "-c", "user.name=QA", "-c",
+                        "user.email=qa@example.invalid", *args], check=True)
+
+    def read(scope, *options, reject=False):
+        run = subprocess.run([binary, "--git-diff", root, scope, "values.txt", *options],
+                             capture_output=True, timeout=15)
+        if reject:
+            assert run.returncode and not run.stdout
+        else:
+            assert not run.returncode, run.stderr
+            return json.loads(run.stdout)
+
+    flag = "--ignore-space-change"
+    git("init", "-q")
+    path = root / "values.txt"
+    path.write_text("alpha beta\nsecond\n")
+    git("add", ".")
+    git("commit", "-qm", "原始")
+    path.write_text("alpha   beta\nsecond \t\n")
+    assert read("unstaged")["additions"] == 2
+    assert read("unstaged", flag)["total"] == 0
+    git("add", ".")
+    assert read("staged", flag)["total"] == 0
+    git("commit", "-qm", "只改空白")
+    head = subprocess.check_output(["git","-C",root,"rev-parse","HEAD"], text=True).strip()
+    assert read("commit",flag,"--commit",head)["total"] == 0
+    path.write_text("alpha beta\nsecond\n" + "value\n"*100)
+    index = (root / ".git/index").read_bytes()
+    normal = read("unstaged")
+    filtered = read("unstaged", flag)
+    assert filtered["ignore_space_change"] and not normal["ignore_space_change"]
+    assert filtered["additions"] == 100 and filtered["deletions"] == 0
+    assert normal["additions"] == 102
+    read("unstaged", flag, flag, reject=True)
+    read("unstaged", flag, "--page", "64", normal["anchor"], reject=True)
+    assert read("unstaged", flag, "--page","64",filtered["anchor"])["start"] == 64
+    req = dict(scope="unstaged", file=path.name, ignore_space_change=True)
+    messages = [dict(id=1,method="initialize",params={"protocolVersion":"2025-11-25"}),
+                dict(method="notifications/initialized"),
+                dict(id=2,method="tools/call",params=dict(name="host_git_diff",
+                     arguments=dict(path=str(root),request=json.dumps(req))))]
+    raw = "".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in messages)
+    reply = subprocess.check_output([binary,"--mcp","--allow","host_git_diff"],input=raw,text=True,timeout=20)
+    result = json.loads(reply.splitlines()[-1])
+    assert result["result"]["structuredContent"]["anchor"] == filtered["anchor"], result
+    assert index == (root / ".git/index").read_bytes()
+    print("CLI 與 MCP 空白篩選、提交比較、分頁與索引唯讀檢查通過。")
+
+
 def check_hunks(root):
     subprocess.run(["git", "-C", root, "init", "-q"], check=True)
     path = make_hunks(root)
@@ -304,7 +355,8 @@ def check_desktop(root, desktop, fonts):
     for i in range(260):
         (project / f"untracked-{i:03d}").touch()
     subprocess.run(["git", "-C", other, "init", "-q", "-b", "另外的分支"], check=True)
-    make_hunks(other)
+    mixed = make_hunks(other)
+    mixed.write_text(mixed.read_text().replace("value_5 = 50\n", "value_5   = 5\n"))
     history = root / "history"
     subprocess.run(["git", "init", "-q", "-b", "main", history], check=True)
     stream = bytearray()
@@ -334,7 +386,7 @@ if __name__ == "__main__":
     if len(sys.argv) not in (2, 4):
         sys.exit("用法：git_diff_smoke.py CLI [git_view_smoke 字型目錄]")
     binary = Path(sys.argv[1]).resolve()
-    for test in (check_refs, check, check_merge, check_hunks):
+    for test in (check_refs, check, check_merge, check_spaces, check_hunks):
         with TemporaryDirectory() as directory:
             test(Path(directory))
     print("四區塊跨頁導覽與整份增刪統計通過。")

@@ -23,6 +23,7 @@ void label(int x, int y, const char *s, uint32_t color, int scale, int right);
 int text_width(const char *s);
 int text_width_pixels(const char *s,int pixels);
 void row_label(int x, int y, int w, int h, const char *s, uint32_t color, int scale, bool centered);
+void row_label_pixels_weight(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool centered,bool bold);
 void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool centered);
 int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t color,
                    size_t start,size_t end,int *first_row);

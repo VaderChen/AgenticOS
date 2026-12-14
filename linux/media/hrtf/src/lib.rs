@@ -131,16 +131,16 @@ unsafe extern "C" fn instantiate(desc: *const Descriptor, rate: c_ulong) -> Hand
         return null_mut();
     }
     let profile = if std::ptr::eq(desc, &raw const LARGE) {
-        Profile::Large
+        Profile::LARGE
     } else {
-        Profile::Standard
+        Profile::STANDARD
     };
     Box::into_raw(Box::new(Stream {
         ports: [null_mut(); PORTS],
         input: [[0.; CHANNELS]; BLOCK],
         output: [[0.; AUDIO_OUTPUTS]; BLOCK],
         position: 0,
-        filter: Binaural::new(profile),
+        filter: Binaural::new(profile.configured()),
         headroom: Headroom::default(),
     }))
     .cast()

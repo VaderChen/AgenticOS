@@ -204,6 +204,12 @@ volume_mute	Mute	靜音	消音	음소거
 volume_unmute	Unmute	取消靜音	消音を解除	음소거 해제
 tool_log_name	Tool	工具	ツール	도구
 tool_log_state	State	狀態	状態	상태
+tool_log_summary_next	Next summary row	下一列摘要	次の概要行	다음 요약 행
+tool_log_summary	Execution summary (F11)	執行摘要（F11）	実行概要（F11）	실행 요약 (F11)
+tool_log_tool_count	Tools	種工具	種類のツール	개 도구
+tool_log_timed	Timed	筆有計時	件を計測	건 측정
+tool_log_sum	Total time	累計耗時	合計時間	누적 시간
+tool_log_max	Longest	最長耗時	最長時間	최장 시간
 tool_log_duration	Duration	耗時	所要時間	소요 시간
 tool_log_recorded_at	Recorded at	紀錄時間	記録時刻	기록 시각
 tool_log_returned	Returned	已回傳	結果を返却	결과 반환
@@ -256,7 +262,7 @@ tool_log_command_copy	Copy command	複製查閱指令	確認コマンドをコ�
 tool_log_watch_command	Copy live log command	複製追蹤工具紀錄指令	ツールログ追跡コマンドをコピー	도구 로그 추적 명령 복사
 tool_log_command_copied	Command copied	已複製指令	コマンドをコピーしました	명령 복사 완료
 tool_catalog_title	Agent tool catalog	Agent 工具目錄	Agent ツールカタログ	Agent 도구 카탈로그
-tool_catalog_search	Search tools by task or name	依用途或名稱搜尋工具	用途や名前でツールを検索	용도 또는 이름으로 도구 검색
+tool_catalog_search	Task, name or app:ID	用途、名稱或 app:套件ID	用途、名前、app:ID	용도, 이름 또는 app:ID
 tool_catalog_parameters	Required parameters	必要參數	必須パラメータ	필수 매개변수
 tool_catalog_no_parameters	No parameters required.	無須輸入參數。	パラメータは不要です。	매개변수가 필요하지 않습니다.
 tool_catalog_failed	Tool information could not load.	無法載入工具資訊。	ツール情報を読み込めませんでした。	도구 정보를 불러오지 못했습니다.
@@ -270,6 +276,16 @@ quick_launch_loading	Searching…	正在搜尋…	検索中…	검색 중…
 quick_launch_failed	Some results could not load.	部分結果無法載入。	一部の結果を読み込めませんでした。	일부 결과를 불러오지 못했습니다.
 quick_launch_empty	No matching results.	找不到符合的結果。	一致する結果がありません。	일치하는 결과가 없습니다.
 quick_launch_file_partial	Some file results were omitted.	只顯示部分檔案結果。	ファイルの検索結果を一部表示しています。	일부 파일 검색 결과만 표시합니다.
+quick_launch_background	Open on a new background desktop	在新背景桌面開啟	新しいデスクトップでバックグラウンド起動	새 백그라운드 데스크톱에서 열기
+quick_launch_group_toggle	Add to background group (F6)	加入背景群組（F6）	バックグラウンドグループに追加（F6）	백그라운드 그룹에 추가(F6)
+quick_launch_group_remove	Remove from group (F6)	移出群組（F6）	グループから外す（F6）	그룹에서 제거(F6)
+quick_launch_group_clear	Clear selection	清除勾選	選択を解除	선택 해제
+quick_launch_group_open	Open group on new desktop (Shift+Enter)	在新桌面開啟群組（Shift+Enter）	新しいデスクトップでグループを開く（Shift+Enter）	새 데스크톱에서 그룹 열기(Shift+Enter)
+quick_launch_group_selected	Selected	已選	選択中	선택됨
+quick_launch_background_hint	F6 select · Shift+Enter open in background	F6 多選 · Shift+Enter 在背景開啟	F6 で複数選択 · Shift+Enter でバックグラウンド起動	F6 다중 선택 · Shift+Enter 백그라운드 열기
+quick_launch_already_open	Already open. Press Enter to switch to it.	程式已開啟，按 Enter 切換至該視窗	起動済みです。Enter で切り替えます	이미 열려 있습니다. Enter로 전환하세요
+quick_launch_desktop_limit	Desktop limit reached	已達桌面數量上限	デスクトップ数が上限に達しました	데스크톱 개수 제한에 도달했습니다
+quick_launch_background_busy	Background launch unavailable	目前無法在背景開啟	現在バックグラウンド起動はできません	지금은 백그라운드에서 열 수 없습니다
 quick_launch_file_hint	Shift+Enter shows the item in Files	按 Shift+Enter 在檔案管理員選取項目	Shift+Enter でファイル管理に項目を表示	Shift+Enter로 파일 관리자에서 항목 보기
 chat_search_title	Search conversations	搜尋對話	会話を検索	대화 검색
 chat_search_placeholder	Search a title or message	輸入標題或訊息中的關鍵字	タイトルやメッセージの語句を入力	제목 또는 메시지의 검색어 입력
@@ -439,6 +455,8 @@ sys_settings	System Settings	系統設定	システム設定	시스템 설정
 about	About AgenticOS	關於 AgenticOS	AgenticOS について	AgenticOS 정보
 battery	Battery	電池	バッテリー	배터리
 date_time	Date & time	日期與時間	日付と時刻	날짜 및 시간
+timer_title_hint	Timer name (optional)	計時器名稱（選填）	タイマー名（任意）	타이머 이름(선택)
+timer_title_invalid	Use a single line up to 80 bytes.	名稱限單行，最多 80 位元組。	名前は 1 行、80 バイト以内です。	이름은 한 줄에 80바이트 이내로 입력하세요.
 timer_hours	Hours	小時	時間	시간
 timer_minutes	Minutes	分鐘	分	분
 timer_seconds	Seconds	秒	秒	초
@@ -656,7 +674,7 @@ plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직
 plan_list_failed	Could not load plans.	無法載入計畫。	計画を読み込めませんでした。	계획을 불러올 수 없습니다.
 plan_find	Find plans	搜尋計畫	計画を検索	계획 검색
 plan_clear_search	Clear plan filters	清除計畫篩選	計画の絞り込みを解除	계획 필터 지우기
-plan_search_placeholder	Goal or plan ID	目標或計畫識別碼	目標または計画 ID	목표 또는 계획 ID
+plan_search_placeholder	Goal, step or ID	目標、步驟或識別碼	目標・ステップ・ID	목표, 단계 또는 ID
 plan_filter_state	Change status filter	切換狀態篩選	状態フィルターを切り替える	상태 필터 전환
 plan_filter_all	All statuses	所有狀態	すべての状態	모든 상태
 plan_filter_active	In progress	進行中	進行中	진행 중
@@ -829,6 +847,23 @@ monitor_swap_ram	Allocated RAM	實際配置的 RAM	割り当て済み RAM	할당
 monitor_swap_ratio	Original data / allocated RAM	原始資料量／配置 RAM	圧縮前データ／割り当て済み RAM	원본 데이터 / 할당 RAM
 monitor_ram_some	Some stalled · 10 s	部分停等 · 10 秒	一部待機 · 10 秒	일부 대기 · 10초
 monitor_ram_full	All stalled · 10 s	全體停等 · 10 秒	全体待機 · 10 秒	전체 대기 · 10초
+agent_ram	Dispatch RAM	調度可用記憶體	割当可能メモリ	할당 가능 메모리
+agent_host_ram	Host RAM available	主機可用記憶體	ホスト空きメモリ	호스트 가용 메모리
+agent_group_ram	Group RAM left	群組記憶體餘額	グループ残りメモリ	그룹 남은 메모리
+agent_cpu_quota	Group CPU slots	群組 CPU 槽位	グループ CPU 枠	그룹 CPU 슬롯
+agent_affinity	CPUs in affinity	親和性 CPU 數	許可 CPU 数	허용 CPU 수
+agent_tasks	Group tasks left	群組剩餘名額	グループ残りタスク枠	그룹 남은 작업 수
+agent_threads	Suggested threads	建議推論執行緒	推奨推論スレッド	권장 추론 스레드
+agent_cache	Suggested cache	建議前綴快取	推奨キャッシュ	권장 캐시
+dispatch_engine_auto	Auto	自動	自動	자동
+dispatch_slots	Agent slots	Agent 並行上限	並列枠	에이전트 한도
+dispatch_capacity	Normal	正常	通常	정상
+dispatch_cpu	CPU busy	CPU 忙碌	CPU 高負荷	CPU 부하
+dispatch_io	I/O busy	I/O 忙碌	I/O 高負荷	I/O 부하
+dispatch_memory	RAM pressure	記憶體吃緊	メモリ不足	메모리 부족
+dispatch_cgroup_memory	Group RAM limit	群組記憶體吃緊	グループのメモリ不足	그룹 메모리 부족
+dispatch_cgroup_pids	Group task limit	群組程序名額不足	グループのタスク上限	그룹 작업 한도
+dispatch_contention	Busy	資源忙碌	負荷上昇	리소스 부하
 pressure_title	Resource pressure	資源壓力	リソース圧力	리소스 압력
 pressure_chart_period	10 s	10 秒	10 秒	10초
 pressure_periods	Stall % · 10 / 60 / 300 s	停等比例（%）· 10 / 60 / 300 秒	待機率（%）· 10 / 60 / 300秒	대기 비율(%) · 10 / 60 / 300초
@@ -1092,6 +1127,7 @@ window_locker	Window Locker	儲物櫃	ウィンドウ収納庫	창 보관함
 window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
 virtual_desktops	Virtual Desktops	虛擬桌面	仮想デスクトップ	가상 데스크톱
 virtual_desktop	Desktop	桌面	デスクトップ	데스크톱
+virtual_desktop_background	New Background Desktop	新增背景桌面	バックグラウンドにデスクトップを追加	백그라운드 데스크톱 추가
 virtual_desktop_new	New Desktop	新增桌面	デスクトップを追加	데스크톱 추가
 virtual_desktop_switch	Switch Desktops	切換虛擬桌面	仮想デスクトップを切り替え	가상 데스크톱 전환
 virtual_desktop_close	Close Current Desktop	關閉目前桌面	現在のデスクトップを閉じる	현재 데스크톱 닫기
@@ -1107,6 +1143,7 @@ window_tile_top_right	Top Right	右上角	右上	오른쪽 위
 window_tile_bottom_left	Bottom Left	左下角	左下	왼쪽 아래
 window_tile_bottom_right	Bottom Right	右下角	右下	오른쪽 아래
 window_tile_top	Top Half	上半部	上半分	위쪽 절반
+window_tile_center	Center Window	視窗置中	中央に配置	창 가운데 정렬
 window_tile_bottom	Bottom Half	下半部	下半分	아래쪽 절반
 window_pair_columns	Tile Two Windows Side by Side…	兩個視窗左右並排…	2 つのウィンドウを左右に並べる…	두 창을 좌우로 배치…
 window_pair_rows	Tile Two Windows Vertically…	兩個視窗上下並排…	2 つのウィンドウを上下に並べる…	두 창을 상하로 배치…
@@ -1691,14 +1728,19 @@ files_search_content_mode	Text content	文字內容	テキスト内容	텍스트
 hint_search_regex	Regular expression	正規表示式	正規表現	정규 표현식
 files_search_pattern_invalid	Check the regular expression.	請檢查正規表示式。	正規表現を確認してください。	정규 표현식을 확인하세요.
 files_search_criteria_mode	Criteria	條件	条件	조건
-files_search_criteria_example	kind:file ext:pdf report	kind:file ext:pdf 季報	kind:file ext:pdf 報告	kind:file ext:pdf 보고서
-files_search_criteria_hint	Put filters before the name.	條件放在名稱之前。	条件は名前の前に置きます。	검색 조건은 이름 앞에 놓으세요.
+files_short_yesterday	Yest.	昨天	昨日	어제
+files_short_week	7d	7 天	7日	7일
+files_short_month	30d	30 天	30日	30일
+files_last_seven_days	Last 7d	近 7 天	過去7日	최근 7일
+files_last_thirty_days	Last 30d	近 30 天	過去30日	최근 30일
+files_search_criteria_example	glob:report-????.pdf	glob:季報-????.pdf	glob:報告-????.pdf	glob:보고서-????.pdf
+files_search_criteria_hint	dir:src · -dir:build · -ext:bak	dir:src · -dir:build · -ext:bak	dir:src · -dir:build · -ext:bak	dir:src · -dir:build · -ext:bak
 files_search_depth_hint	depth:1 first level · scope:volume same mount	depth:1 第一層 · scope:volume 目前掛載	depth:1 直下 · scope:volume 同じマウント	depth:1 바로 아래 · scope:volume 현재 마운트
 files_search_criteria_invalid	Check the search criteria. Example kind:file ext:pdf	請確認搜尋條件。範例為 kind:file ext:pdf。	検索条件を確認してください。指定例は kind:file ext:pdf です。	검색 조건을 확인하세요. 입력 예시는 kind:file ext:pdf입니다.
 files_search_criteria_empty	No items match these criteria.	沒有符合條件的項目。	条件に一致する項目がありません。	조건과 일치하는 항목이 없습니다.
 files_search_content	Text in the file	檔案中的文字	ファイル内のテキスト	파일 속 텍스트
 files_search_content_filter	File filters (optional)	檔案條件（選填）	ファイル条件（任意）	파일 조건 (선택)
-files_search_content_filter_hint	For example, ext:log depth:2	例如 ext:log depth:2	例 ext:log depth:2	예시 ext:log depth:2
+files_search_content_filter_hint	Example: dir:logs ext:txt -dir:old	例如 dir:logs ext:txt -dir:old	例 dir:logs ext:txt -dir:old	예시 dir:logs ext:txt -dir:old
 files_search_line	Line %u	第 %u 行	%u 行目	%u행
 files_search_excerpt	Excerpt	摘錄	抜粋	발췌
 files_search_match_gone	The file no longer contains this text.	檔案已沒有這段文字。	ファイルにはこのテキストがなくなりました。	파일에 이 텍스트가 더 이상 없습니다.
@@ -2980,6 +3022,14 @@ chat_unread	Unread	未讀	未読	읽지 않음
 chat_mark_read	Mark as Read	標記為已讀	既読にする	읽음으로 표시
 chat_mark_unread	Mark as Unread	標記為未讀	未読にする	읽지 않음으로 표시
 chat_read_conflict	Read status changed. Reopen the conversation menu.	已讀狀態已變更，請重新開啟對話選單。	既読状態が変わりました。会話メニューを開き直してください。	읽음 상태가 변경되었습니다. 대화 메뉴를 다시 여세요.
+chat_image_size	Cycle aspect ratio	切換圖片比例	画像の比率を切り替え	이미지 비율 전환
+chat_image_strength	Redraw strength · Click to cycle	重繪強度 · 點按切換	再描画の強度 · クリックで切り替え	다시 그리기 강도 · 클릭하여 변경
+chat_pick_image	Choose an image (Alt+Shift+I)	選擇原圖（Alt+Shift+I）	元画像を選択 (Alt+Shift+I)	원본 선택 (Alt+Shift+I)
+chat_image_path_error	Cannot update image options. Check the path or shorten the draft.	無法更新圖片設定，請檢查路徑或縮短草稿。	画像設定を変更できません。パスを確認するか下書きを短くしてください。	이미지 설정을 변경할 수 없습니다. 경로를 확인하거나 초안을 줄여 주세요.
+chat_start_image	Create image	文生圖	画像生成	이미지 생성
+chat_start_edit_image	Edit image	圖生圖	画像編集	이미지 편집
+chat_prompt_image	/image:	文生圖：	/image:	/image:
+chat_prompt_edit_image	/edit-image:	圖生圖：	/edit-image:	/edit-image:
 chat_start_summary	Summarize notes	摘要筆記	メモを要約	메모 요약
 chat_start_plan	Plan a task	規劃工作	タスクを計画	작업 계획
 chat_prompt_summary	Help me summarize these notes:	請幫我整理以下筆記的重點：	次のメモの要点をまとめてください：	다음 메모의 핵심을 요약해 주세요:
@@ -3253,3 +3303,41 @@ monitor_ram_locked	Locked memory	鎖定記憶體	ロック済みメモリ	잠긴
 monitor_ram_dirty	Pending writes	待寫回	書き戻し待ち	쓰기 대기
 monitor_ram_writeback	Writeback in progress	寫回中	書き戻し中	쓰기 진행 중
 monitor_ram_swap_cached	Swap cache	交換快取	スワップキャッシュ	스왑 캐시
+keyboard_hide_short	Hide	隱藏	隠す	숨기기
+tool_log_compare_pointer	Path or ["/items","/id"]	路徑或 ["/items","/id"]	パスまたは ["/items","/id"]	경로 또는 ["/items","/id"]
+tool_log_compare_key_error	Check the array path and unique string or integer keys.	請確認陣列路徑，且每筆識別值都是不重複的字串或整數。	配列のパスと一意の文字列または整数のキーを確認してください。	배열 경로와 고유한 문자열 또는 정수 키를 확인하세요.
+proc_sched_runtime	CPU time	累計執行時間	累積 CPU 時間	누적 CPU 시간
+proc_sched_wait	CPU queue wait	累計等待 CPU	CPU 待ち時間	CPU 대기 시간
+proc_sched_slices	Time slices	時間片數	タイムスライス数	시간 조각 수
+proc_sched_voluntary	Voluntary switches	自願切換次數	自発的切り替え	자발적 전환 횟수
+proc_sched_involuntary	Involuntary switches	非自願切換次數	非自発的切り替え	비자발적 전환 횟수
+proc_threads_top_cpu	CPU top 32	CPU 前 32	CPU 上位32	CPU 상위 32
+world_clock_edit	Edit local time (F2)	編輯本機時間（F2）	現地時刻を編集（F2）	현지 시간 편집(F2)
+world_clock_first	First	較早	早い方	이전
+world_clock_second	Later	較晚	遅い方	이후
+world_clock_invalid	Invalid local time. Use YYYY-MM-DD HH:MM (1971–9999).	本機時間無效。請用 YYYY-MM-DD HH:MM（1971–9999）。	無効な現地時刻です。YYYY-MM-DD HH:MM（1971–9999）	현지 시간이 잘못되었습니다. YYYY-MM-DD HH:MM (1971–9999)
+dispatch_thermal	Thermal limit	主機溫度偏高	温度制限	온도 제한
+dispatch_low_power	Low Power Mode	低耗電模式	低電力モード	저전력 모드
+local_ai_budget	Inference recommendations	推論啟動建議	推論起動時の推奨値	추론 시작 권장 설정
+local_ai_budget_cache	Prefix cache	前綴快取	プレフィックスキャッシュ	접두사 캐시
+local_ai_budget_hint	Desktop estimates may differ from service limits. A dash means no explicit launch value was found.	桌面估算與服務限制可能不同。「—」表示未取得明確的啟動值。	デスクトップの推定値とサービスの制限は異なる場合があります。「—」は起動値が不明です。	데스크톱 예상치와 서비스 제한이 다를 수 있습니다. “—”는 시작 값이 확인되지 않았음을 뜻합니다.
+local_ai_recommended	Suggested	建議值	推奨値	권장값
+local_ai_launched	At launch	啟動值	起動値	시작 값
+local_ai_batch_threads	Batch threads	批次執行緒	バッチスレッド	배치 스레드
+git_ignore_space	Ignore whitespace amount changes (W)	忽略空白數量變動（W）	空白の量の変更を無視（W）	공백 개수 변경 무시 (W)
+git_show_space	Show all whitespace changes (W)	顯示所有空白變動（W）	空白の変更をすべて表示（W）	모든 공백 변경 표시 (W)
+git_space_empty	No differences with whitespace filtering	略過空白數量變動後沒有差異	空白の量の変更を除くと差分はありません	공백 개수 변경을 제외하면 차이가 없습니다
+timer_duplicate	Duplicate and start timer (D)	複製並開始倒數（D）	複製して開始（D）	복제하여 시작 (D)
+timer_extend	Extend timer by one minute (+)	倒數加一分鐘（+）	タイマーを1分延長（+）	타이머 1분 연장 (+)
+stopwatch_undo	Undo last lap	撤銷上次分圈	直前のラップを取り消す	마지막 랩 취소
+proc_memory_virtual_size	Virtual memory	虛擬記憶體	仮想メモリ	가상 메모리
+proc_memory_locked	Locked memory	鎖定記憶體	ロック済みメモリ	잠긴 메모리
+proc_memory_page_tables	Page tables	頁表用量	ページテーブル	페이지 테이블
+proc_memory_private_rss	Private resident memory	私有常駐記憶體	専用常駐メモリ	비공유 상주 메모리
+dispatch_cpu_affinity	CPU affinity	CPU 親和性	CPU アフィニティ	CPU 선호도
+dispatch_cgroup_cpu	Group CPU quota	群組 CPU 配額	グループの CPU 割り当て	그룹 CPU 할당량
+quick_launch_group_move	Move group to new desktop (Shift+Enter)	整組移至新桌面（Shift+Enter）	新しいデスクトップにまとめて移動（Shift+Enter）	새 데스크톱으로 그룹 이동(Shift+Enter)
+quick_launch_group_moving	Move	移動	移動	이동
+quick_launch_group_opening	Open	開啟	開く	열기
+quick_launch_group_mixed	Select only open or only closed apps	請分開選取已開啟和未開啟的程式	起動中と未起動のアプリは別々に選択してください	실행 중인 앱과 닫힌 앱은 따로 선택하세요
+quick_launch_group_changed	Window state changed. Select again.	視窗狀態已變更，請重新勾選	ウィンドウの状態が変わりました。選び直してください	창 상태가 변경되었습니다. 다시 선택하세요

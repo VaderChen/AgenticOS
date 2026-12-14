@@ -112,21 +112,14 @@ impl Scan {
         }
     }
 
-    fn count(&mut self, info: Usage, name: &CStr) -> Option<u64> {
+    fn count(&mut self, info: Usage) -> Option<u64> {
         if info.kind != FileType::Directory && info.links > 1 && !self.hardlinks.insert(info.inode)
         {
             self.duplicate_links += 1;
             return None;
         }
-        if let Some(categories) = &mut self.categories {
-            let category = if info.kind != FileType::RegularFile {
-                Category::Metadata
-            } else if info.links > 1 {
-                Category::HardLinks
-            } else {
-                Category::for_name(name.to_bytes())
-            };
-            categories.add(category, info.bytes);
+        if info.kind != FileType::RegularFile && let Some(categories) = &mut self.categories {
+            categories.add(Category::Metadata, info.bytes);
         }
         Some(info.bytes)
     }
@@ -139,7 +132,7 @@ impl Scan {
         info: Usage,
     ) -> (u64, Option<Frame>, bool) {
         if info.kind != FileType::Directory {
-            let bytes = self.count(info, name);
+            let bytes = self.count(info);
             return (bytes.unwrap_or(0), None, bytes.is_some() && info.kind == FileType::RegularFile);
         }
         if info.inode == self.root.inode || stack.iter().any(|frame| frame.inode == info.inode) {
@@ -259,14 +252,20 @@ impl Category {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct CategoryTotal { allocated_bytes: u64, items: u64 }
+#[derive(Default)]
+struct CategoryTotal { allocated_bytes: u64, items: u64, files_count: u64, largest: Vec<Ranked> }
 
 #[derive(Default)]
 struct Categories([CategoryTotal; Category::ALL.len()]);
 
 #[derive(Serialize)]
-struct CategoryRow { kind: &'static str, allocated_bytes: u64, items: u64 }
+struct CategoryRow {
+    kind: &'static str,
+    allocated_bytes: u64,
+    items: u64,
+    #[serde(flatten)]
+    files: Option<FileRanking>,
+}
 
 impl Categories {
     fn add(&mut self, category: Category, bytes: u64) {
@@ -275,10 +274,24 @@ impl Categories {
         total.items = total.items.saturating_add(1);
     }
 
-    fn rows(self) -> Vec<CategoryRow> {
-        let mut rows: Vec<_> = Category::ALL.into_iter().filter_map(|(category, kind)| {
-            let CategoryTotal { allocated_bytes, items } = self.0[category as usize];
-            (items != 0).then_some(CategoryRow { kind, allocated_bytes, items })
+    fn record(&mut self, name: &[u8], info: Usage, path: Option<&[u8]>, limit: Option<usize>) {
+        let kind = if info.links > 1 { Category::HardLinks } else { Category::for_name(name) };
+        self.add(kind, info.bytes);
+        if let (Some(path), Some(limit)) = (path, limit) {
+            let row = &mut self.0[kind as usize];
+            row.files_count += 1;
+            rank_item(&mut row.largest, limit, path, info.bytes, FileType::RegularFile);
+        }
+    }
+
+    fn rows(self, detailed: bool) -> Vec<CategoryRow> {
+        let mut rows: Vec<_> = Category::ALL.into_iter().zip(self.0).filter_map(|((_, kind), row)| {
+            (row.items != 0).then(|| CategoryRow {
+                kind, allocated_bytes: row.allocated_bytes, items: row.items,
+                files: detailed.then(|| FileRanking {
+                    files_count: row.files_count, largest_files: ranking_rows(row.largest),
+                }),
+            })
         }).collect();
         rows.sort_by(|left, right| right.allocated_bytes.cmp(&left.allocated_bytes));
         rows
@@ -422,11 +435,12 @@ struct ScanOptions {
     expected: Option<(fs::Dev, u64)>,
     file_paths: Option<usize>,
     types: bool,
+    type_limit: Option<usize>,
     age_limit: Option<usize>,
 }
 
 fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback<'_>>) -> Result<Report> {
-    let ScanOptions { limit, expected, file_paths, types, age_limit } = options;
+    let ScanOptions { limit, expected, file_paths, types, type_limit, age_limit } = options;
     let path: PathBuf = path.components().collect();
     let root = fs::open(&path, DIRECTORY, Mode::empty()).context("無法開啟指定目錄")?;
     let info =
@@ -462,11 +476,14 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         now: chrono::Utc::now().timestamp(), rank_limit, include_files: file_paths.is_some(),
         buckets: Default::default(),
     });
-    let mut rank_file = |name: &[u8], info: Usage| {
+    let mut rank_file = |name: &[u8], basename: &[u8], info: Usage, categories: &mut Option<Categories>| {
         let rank_path = file_paths.filter(|&max| name.len() <= max).map(|_| name);
         if let Some(path) = rank_path {
             files_count += 1;
             rank_item(&mut files, limit, path, info.bytes, FileType::RegularFile);
+        }
+        if let Some(types) = categories {
+            types.record(basename, info, rank_path, type_limit);
         }
         if let Some(ages) = &mut ages {
             ages.add(info, rank_path);
@@ -488,7 +505,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         };
         let (mut bytes, frame, regular) = scan.descend(&stack, &root, name, child);
         progress.add(bytes)?;
-        if regular { rank_file(name.to_bytes(), child); }
+        if regular { rank_file(name.to_bytes(), name.to_bytes(), child, &mut scan.categories); }
         if let Some(mut frame) = frame {
             if file_paths.is_some() {
                 relative.clear();
@@ -523,7 +540,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
                 relative.push(b'/');
                 relative.extend_from_slice(item.to_bytes());
             }
-            if regular { rank_file(&relative, info); }
+            if regular { rank_file(&relative, item.to_bytes(), info, &mut scan.categories); }
             if let Some(mut frame) = frame {
                 frame.path_len = relative.len();
                 stack.push(frame);
@@ -545,7 +562,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         mount_ids: info.mount.is_some(),
         largest: ranking_rows(largest),
         files: file_paths.map(|_| FileRanking { files_count, largest_files: ranking_rows(files) }),
-        categories: scan.categories.map(Categories::rows),
+        categories: scan.categories.map(|totals| totals.rows(type_limit.is_some())),
         ages: ages.map(FileAges::summary),
     })
 }
@@ -568,9 +585,18 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
         write_ui_rows(&files.largest_files, out)?;
     }
     if let Some(categories) = &report.categories {
-        writeln!(out, "C")?;
+        if categories.first().is_some_and(|row| row.files.is_some()) {
+            writeln!(out, "T\t{}", report.allocated_bytes)?;
+        } else {
+            writeln!(out, "C")?;
+        }
         for row in categories {
-            writeln!(out, "{}\t{}\t{}", row.kind, row.allocated_bytes, row.items)?;
+            if let Some(files) = &row.files {
+                writeln!(out, "B\t{}\t{}\t{}\t{}", row.kind, row.allocated_bytes, row.items, files.files_count)?;
+                write_ui_rows(&files.largest_files, out)?;
+            } else {
+                writeln!(out, "{}\t{}\t{}", row.kind, row.allocated_bytes, row.items)?;
+            }
         }
     }
     if let Some(ages) = &report.ages {
@@ -610,7 +636,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let mut option = args.next();
     if option.as_deref().is_some_and(|arg| arg == "--ui-summary" || arg == "--ui-progress" ||
-        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages") {
+        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups") {
         let identity = args.next().context(USAGE)?;
         let (device, inode) = identity
             .to_str()
@@ -627,12 +653,13 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             .then_some(&mut report_progress as ProgressCallback<'_>);
         let prefix: PathBuf = path.components().collect();
         let prefix_len = prefix.as_os_str().len() + usize::from(prefix != Path::new("/"));
-        let file_paths = matches!(mode, Some("--ui-rankings" | "--ui-categories" | "--ui-ages")).then(||
+        let file_paths = matches!(mode, Some("--ui-rankings" | "--ui-categories" | "--ui-ages" | "--ui-groups")).then(||
             (libc::PATH_MAX as usize - 1).saturating_sub(prefix_len));
         let options = ScanOptions {
             limit: MAX_RANKED, expected: Some((device.parse()?, inode.parse()?)), file_paths,
-            types: matches!(mode, Some("--ui-categories" | "--ui-ages")),
-            age_limit: (mode == Some("--ui-ages")).then_some(UI_AGE_RANKED),
+            types: matches!(mode, Some("--ui-categories" | "--ui-ages" | "--ui-groups")),
+            type_limit: (mode == Some("--ui-groups")).then_some(UI_AGE_RANKED),
+            age_limit: matches!(mode, Some("--ui-ages" | "--ui-groups")).then_some(UI_AGE_RANKED),
         };
         match children(&path, options, callback) {
             Ok(report) => write_ui(&report, &mut out)?,
@@ -678,7 +705,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let callback = show_progress.then_some(&mut report_progress as ProgressCallback<'_>);
     let options = ScanOptions {
-        limit, expected: None, file_paths: files.then_some(usize::MAX), types, age_limit: ages.then_some(limit),
+        limit, expected: None, file_paths: files.then_some(usize::MAX), types, type_limit: (files && types).then_some(limit), age_limit: ages.then_some(limit),
     };
     let report = children(&path, options, callback)?;
     if json {
@@ -697,6 +724,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             println!("ALLOCATED\tITEMS\tCATEGORY");
             for row in categories {
                 println!("{}\t{}\t{}", size(row.allocated_bytes), row.items, row.kind);
+                if let Some(files) = row.files {
+                    for file in files.largest_files { print_row(file, "  "); }
+                }
             }
         }
         if let Some(ages) = report.ages {

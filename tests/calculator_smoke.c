@@ -211,6 +211,27 @@ int main(void) {
   preview(getenv("AOS_CONVERSION_PREVIEW"));
   for (int i=0;i<5;++i) key(KEY_PAGEUP);
   assert(conversion_page==0 && !strcmp(calculator.answer,"2048"));
+  const char *results[]={"0.125","8.388608","1000","1000","3.6","1013.25"};
+  for (unsigned i=0;i<sizeof conversions/sizeof conversions[0];++i) {
+    for (int j=0;j<auxiliary_count();++j) {
+      struct ControlRect r=auxiliary_box(j,window->min_w-4);
+      assert(text_width_pixels(auxiliary_label(j),10)<=r.w-4);
+    }
+    key(KEY_PAGEDOWN);
+  }
+  for (unsigned i=0;i<sizeof results/sizeof results[0];++i) key(KEY_PAGEUP);
+  for (unsigned i=0;i<sizeof results/sizeof results[0];++i) {
+    key(KEY_ESCAPE);
+    calculator_paste("1");
+    tap(auxiliary_box(0,w));
+    settle();
+    assert(!strcmp(calculator.answer,results[i]));
+    tap(auxiliary_box(1,w));
+    settle();
+    assert(!strcmp(calculator.answer,"1"));
+    key(KEY_PAGEDOWN);
+  }
+  assert(conversion_page==0);
   key(KEY_ESCAPE);
   calculator_paste("68");
   tap(auxiliary_box(3,w));

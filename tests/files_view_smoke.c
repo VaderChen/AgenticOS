@@ -658,7 +658,7 @@ static void verify_properties(const char *home) {
   if (getenv("AOS_FILES_USAGE_CATEGORIES"))
     assert(files->info->scan.protocol == USAGE_CATEGORIES && files->info->types);
   if (getenv("AOS_FILES_USAGE_AGES"))
-    assert(files->info->scan.protocol == USAGE_AGE_REPORT && files->info->ages);
+    assert(files->info->scan.protocol >= USAGE_AGE_REPORT && files->info->ages);
   if (getenv("AOS_FILES_USAGE_LEGACY_RANKINGS"))
     assert(files->info->scan.protocol == USAGE_RANKINGS && !files->info->types);
   bool summary_only = getenv("AOS_FILES_USAGE_SUMMARY_ONLY") != NULL;
@@ -699,7 +699,8 @@ static void verify_properties(const char *home) {
       assert(files->info->usage_tab == USAGE_FILES && files->info->files_rank == top_files);
       files_key(KEY_TAB,true);
       if (files->info->scan.protocol >= USAGE_CATEGORIES) {
-        const struct UsageTypes *types = files->info->types;
+        assert(files->info->types);
+        const struct UsageTypes *types = &files->info->types->buckets;
         assert(types && types->count == 4 && files->info->usage_tab == USAGE_TYPES);
         assert(types->rows[0].title == T_files_usage_models &&
                types->rows[0].bytes == (uint64_t)large_file.st_blocks*512 && types->rows[0].items == 1);
@@ -714,7 +715,31 @@ static void verify_properties(const char *home) {
         }
         assert(hardlinks && metadata && counted == expected);
         assert(!read_usage(invalid_header,"R\nd\t12\t61\ta\nF\t0\nC\nmodels\t12\t1\nmodels\t0\t1\n"));
-        assert(files->info->types == types && files->info->usage_tab == USAGE_TYPES);
+        assert(&files->info->types->buckets == types && files->info->usage_tab == USAGE_TYPES);
+        if (getenv("AOS_FILES_USAGE_GROUPS")) {
+          assert(files->info->scan.protocol == USAGE_GROUP_REPORT);
+          struct UsageGroups *group = files->info->types;
+          assert(group->files[0]->count == 1 && !strcmp(group->files[0]->items[0].label,"內容.GGUF"));
+          for (int i=0; i<types->count; ++i) {
+            if (types->rows[i].title == T_files_usage_metadata) assert(!group->files[i]->count);
+            if (types->rows[i].title == T_files_usage_hard_links) assert(group->files[i]->count == 1);
+          }
+          render(getenv("AOS_FILES_USAGE_TYPE_SCREENSHOT"));
+          files_key(KEY_DOWN,true);
+          files_key(KEY_ENTER,true);
+          assert(group->open && file_info_rank(files->info)==group->files[0] && !files->child);
+          render(NULL);
+          files_key(KEY_DOWN,true);
+          files_key(KEY_ENTER,true);
+          assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,payload));
+          files_key(KEY_ESCAPE,true);
+          assert(!group->open && file_info_count(files->info)==4);
+          render(NULL);
+          struct ControlRect first = list_view_row(info_list(w,h),0);
+          files_tap(first.x+8,first.y+8,w,h);
+          assert(group->open && !files->child);
+          files_key(KEY_ESCAPE,true);
+        }
         unsigned locale = desktop_locale();
         for (unsigned i = 0; i < UI_LANGUAGE_COUNT; ++i) {
           desktop_set_language(i);
@@ -723,8 +748,8 @@ static void verify_properties(const char *home) {
         }
         desktop_set_language(locale);
         files_key(KEY_TAB,true);
-        if (files->info->scan.protocol == USAGE_AGE_REPORT) {
-          struct UsageAges *ages = files->info->ages;
+        if (files->info->scan.protocol >= USAGE_AGE_REPORT) {
+          struct UsageGroups *ages = files->info->ages;
           assert(files->info->usage_tab == USAGE_AGES && ages && !ages->open && ages->buckets.count==3);
           assert(ages->buckets.rows[0].title == T_files_usage_age_week && ages->buckets.rows[0].items==15);
           assert(ages->buckets.rows[1].title == T_files_usage_age_month && ages->buckets.rows[1].items==1);
@@ -6580,7 +6605,9 @@ static void verify_filtered_search(const char *home) {
   write_search_sample(document);
   write_search_sample(text);
   write_search_sample(hidden);
-  assert(!mkdir(folder,0700) && !symlink(document,link));
+  struct stat owner;
+  assert(!stat(home,&owner) && !mkdir(folder,0700) &&
+         !chown(folder,owner.st_uid,owner.st_gid) && !symlink(document,link));
   write_search_sample(nested);
   FILE *zero = fopen(empty,"wx");
   assert(zero && !fclose(zero));
@@ -6604,17 +6631,58 @@ static void verify_filtered_search(const char *home) {
     desktop_set_language(lang);
     for (enum FileSearchMode mode = SEARCH_NAMES; mode < SEARCH_MODES; ++mode)
       assert(text_width(tr(search_modes[mode].title))+36 <= search_mode_button(window->min_w-4,mode).w);
+    for (int i=0;i<SEARCH_DATES;++i) {
+      struct ControlRect b=search_date_button(window->min_w-4,i);
+      assert(b.x>=262 && b.x+b.w<=window->min_w-22);
+      assert(text_width(search_date_label(b.w,i))+6<=b.w);
+    }
     assert(text_width(tr(T_files_search_criteria_hint))<=hint_width);
     assert(text_width(tr(T_files_search_depth_hint))<=hint_width);
   }
   desktop_set_language(1);
+  struct ControlRect today=search_date_button(w,0), week=search_date_button(w,2);
+  snprintf(files_editor(),PATH_MAX,"-dir:\"Old modified:today\" -dir:build modified:yesterday");
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!strcmp(files_editor(),"-dir:\"Old modified:today\" -dir:build modified:last7d"));
+  snprintf(files_editor(),PATH_MAX,"glob:\"* modified:today\" -glob:\"old *\" modified:yesterday");
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!strcmp(files_editor(),"glob:\"* modified:today\" -glob:\"old *\" modified:last7d"));
+  snprintf(files_editor(),PATH_MAX,"dir:\"Old modified:today\" dir:src modified:yesterday");
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!strcmp(files_editor(),"dir:\"Old modified:today\" dir:src modified:last7d"));
+  snprintf(files_editor(),PATH_MAX,"ext:pdf MODIFIED:2000-01-01.. 季報 modified:old");
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!strcmp(files_editor(),"ext:pdf modified:last7d 季報 modified:old"));
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!strcmp(files_editor(),"ext:pdf 季報 modified:old"));
+  snprintf(files_editor(),PATH_MAX,"ext:pdf 季報");
+  files_tap(today.x+2,today.y+2,w,h);
+  assert(!strcmp(files_editor(),"modified:today ext:pdf 季報"));
   render(getenv("AOS_FILTERED_SEARCH_SCREENSHOT"));
+  focus_search_field(SEARCH_TEXT,false);
+  snprintf(files_editor(),PATH_MAX,"年度報告");
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(files->search_filter_focused && !strcmp(files_editor(),"modified:last7d"));
+  assert(!strcmp(files->input,"年度報告"));
+  files_tap(week.x+2,week.y+2,w,h);
+  assert(!*files_editor());
+  focus_search_field(SEARCH_CRITERIA,false);
   snprintf(files_editor(),PATH_MAX,"kind:folder ext:pdf");
   menu_key(KEY_ENTER);
   finish();
   assert(files->notice == T_files_search_criteria_invalid && !files->match_count);
   saved_search_keypress(KEY_F);
   assert(files->view == SEARCH_FORM && files->search_mode == SEARCH_CRITERIA);
+  snprintf(files_editor(),PATH_MAX,"kind:file glob:\"?? 季報.pdf\" -glob:早* size:1B.. depth:1");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->notice && files->match_count == 1 && !strcmp(files->matches[0].path,document));
+  saved_search_keypress(KEY_F);
+  snprintf(files_editor(),PATH_MAX,"dir:\"資料夾 季報.pdf\" kind:file ext:pdf");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->notice && files->match_count == 1 && !strcmp(files->matches[0].path,nested));
+  saved_search_keypress(KEY_F);
   const char *criteria = "scope:volume depth:1 kind:file ext:pdf size:1B.. modified:2000-01-01.. 季報";
   snprintf(files_editor(),PATH_MAX,"%s",criteria);
   menu_key(KEY_ENTER);

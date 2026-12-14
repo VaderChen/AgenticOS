@@ -18,10 +18,25 @@ func desktopPanelRect(source: CGSize, in bounds: CGRect, fillsScreen: Bool) -> C
                   width: size.width, height: size.height)
 }
 
+// 只合併即時更新。FIFO 使用 Metal 的呈現時間，不在 CPU 再等待一次。
+struct DesktopFramePacing {
+    var interval: Double = 0
+    private var lastSubmission: Double?
+
+    mutating func submitted(at time: Double, fifo: Bool) {
+        lastSubmission = fifo ? nil : time
+    }
+
+    func delay(at time: Double) -> Double {
+        guard interval > 0, let lastSubmission else { return 0 }
+        return max(0, lastSubmission + interval - time)
+    }
+}
+
 // 固定更新率直接沿用顯示模式的週期。可變更新率以連續兩次顯示時鐘取樣確認。
 @MainActor
 final class AppleDesktopRefresh: NSObject {
-    private let changed: (Int) -> Void
+    private let changed: (Int, Double) -> Void
     private var link: CADisplayLink?
     private var reported = 0
     private var previousSample = 0
@@ -29,8 +44,13 @@ final class AppleDesktopRefresh: NSObject {
     private var remaining = 0
     private var nextSample = 0.0
     private var highRefresh = false
+    private var screenRate = 0
+    private var targetRate = 0
+    var policy: DesktopRefreshPolicy = .automatic {
+        didSet { if policy != oldValue { updateTarget() } }
+    }
 
-    init(changed: @escaping (Int) -> Void) { self.changed = changed }
+    init(changed: @escaping (Int, Double) -> Void) { self.changed = changed }
 
     static func millihertz(period: CFTimeInterval) -> Int? {
         guard period > 0 else { return nil }
@@ -43,23 +63,49 @@ final class AppleDesktopRefresh: NSObject {
                    createLink: (Any, Selector) -> CADisplayLink?) {
         stop()
         if let fixedPeriod, let rate = Self.millihertz(period: fixedPeriod) {
-            publish(rate)
-            return
+            screenRate = rate
+        } else {
+            guard maximum > 0 else { return }
+            screenRate = min(maximum, 240) * 1000
+            link = createLink(self, #selector(tick(_:)))
+            link?.isPaused = true
+            link?.add(to: .main, forMode: .common)
         }
-        guard maximum > 0 else { return }
-        let rate = min(maximum, 240)
-        publish(rate * 1000)
-        highRefresh = rate > 60
-        link = createLink(self, #selector(tick(_:)))
-        let hz = Float(rate)
+        let center = NotificationCenter.default
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            center.addObserver(self, selector: #selector(powerChanged), name: name, object: nil)
+        }
+        updateTarget()
+    }
+
+    @objc private nonisolated func powerChanged() {
+        Task { @MainActor [weak self] in self?.updateTarget() }
+    }
+
+    private func updateTarget() {
+        let system = ProcessInfo.processInfo
+        updateTarget(lowPower: system.isLowPowerModeEnabled, thermal: system.thermalState)
+    }
+
+    func updateTarget(lowPower: Bool, thermal: ProcessInfo.ThermalState) {
+        let rate = min(screenRate, policy.ceiling(lowPower: lowPower, thermal: thermal))
+        guard rate > 0, rate != targetRate else { return }
+        targetRate = rate
+        highRefresh = rate > 60_000
+        nextSample = 0
+        previousSample = 0
+        remaining = 3
+        let hz = Float(rate) / 1000
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
-        link?.isPaused = true
-        link?.add(to: .main, forMode: .common)
+        publish(rate, force: true)
     }
 
     func stop() {
+        NotificationCenter.default.removeObserver(self)
         link?.invalidate()
         link = nil
+        screenRate = 0
+        targetRate = 0
         reported = 0
         pause()
     }
@@ -78,10 +124,12 @@ final class AppleDesktopRefresh: NSObject {
         link.isPaused = false
     }
 
-    private func publish(_ rate: Int) {
-        guard abs(rate - reported) > 5 else { return }
+    private func publish(_ measured: Int, force: Bool = false) {
+        // 顯示時鐘可能仍以原生速度回報，不能覆蓋使用者設定的上限。
+        let rate = min(measured, targetRate)
+        guard rate > 0, force || abs(rate - reported) > 5 else { return }
         reported = rate
-        changed(rate)
+        changed(rate, targetRate < screenRate ? 1000 / Double(targetRate) : 0)
     }
 
     private func sample(period: CFTimeInterval) {
@@ -220,6 +268,8 @@ struct iPadDesktopGeometry: UIViewRepresentable {
 struct iPadDesktopCanvasSurface: UIViewRepresentable {
     let desktop: LinuxDesktopProcess
     let consoleOutput: String?
+    let scaling: DesktopScaling
+    let refreshPolicy: DesktopRefreshPolicy
     let fillsScreen: Bool
     let onTick: () -> Void
     let onGrab: (() -> Void)?
@@ -227,6 +277,8 @@ struct iPadDesktopCanvasSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> iPadDesktopCanvas {
         let canvas = iPadDesktopCanvas(desktop: desktop)
+        canvas.scaling = scaling
+        canvas.refreshPolicy = refreshPolicy
         canvas.fillsScreen = fillsScreen
         canvas.onTick = onTick
         canvas.onGrab = onGrab
@@ -235,6 +287,8 @@ struct iPadDesktopCanvasSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ canvas: iPadDesktopCanvas, context: Context) {
+        canvas.scaling = scaling
+        canvas.refreshPolicy = refreshPolicy
         canvas.fillsScreen = fillsScreen
         canvas.onTick = onTick
         canvas.onGrab = onGrab
@@ -251,6 +305,31 @@ final class AppleDesktopPresenter {
     private let layer: CAMetalLayer
     private let commands: MTLCommandQueue?
     private let pipeline: MTLRenderPipelineState?
+    // 只在第一次大幅縮小且選用抗鋸齒時建立，無法建立時沿用平滑縮放。
+    private lazy var downsamplePipeline: MTLRenderPipelineState? = {
+        guard let shaders = video.device.makeDefaultLibrary(),
+              let vertex = shaders.makeFunction(name: "desktop_vertex"),
+              let fragment = shaders.makeFunction(name: "desktop_downsample") else { return nil }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = layer.pixelFormat
+        return try? video.device.makeRenderPipelineState(descriptor: descriptor)
+    }()
+    private let nearest: MTLSamplerState?
+    private let linear: MTLSamplerState?
+    var scaling: DesktopScaling = .smooth {
+        didSet {
+            guard oldValue != scaling else { return }
+            // 放大和拖曳縮放的過渡期間由圖層取樣，正式縮圖由 Metal 取樣。
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.magnificationFilter = scaling == .pixel ? .nearest : .linear
+            layer.minificationFilter = scaling == .pixel ? .nearest : .linear
+            CATransaction.commit()
+            invalidate()
+        }
+    }
     private let drawableQueue = DispatchQueue(label: "dev.agenticos.desktop.drawable", qos: .userInteractive)
     private let canPresent: () -> Bool
     private let firstFrame: (Double) -> Void
@@ -264,7 +343,20 @@ final class AppleDesktopPresenter {
     private var retry: Task<Void, Never>?
     private var retryAfter: UInt64 = 0
     private var retryDelay: Double = 0
-    var refreshPeriod = 1.0 / 60
+    private var pacing = DesktopFramePacing()
+    private var delayedDraw: Task<Void, Never>?
+    private var refreshPeriod = 1.0 / 60
+
+    func setRefresh(_ rate: Int, interval: Double) {
+        refreshPeriod = 1000 / Double(rate)
+        guard pacing.interval != interval else { return }
+        pacing.interval = interval
+        if let delayedDraw {
+            delayedDraw.cancel()
+            self.delayedDraw = nil
+            drawLatest()
+        }
+    }
     private var rasterTarget = CGSize.zero
     private var rasterResize: Task<Void, Never>?
 
@@ -317,6 +409,13 @@ final class AppleDesktopPresenter {
         self.canPresent = canPresent
         self.firstFrame = firstFrame
         commands = video.device.makeCommandQueue()
+        let sampler = MTLSamplerDescriptor()
+        sampler.minFilter = .nearest
+        sampler.magFilter = .nearest
+        nearest = video.device.makeSamplerState(descriptor: sampler)
+        sampler.minFilter = .linear
+        sampler.magFilter = .linear
+        linear = video.device.makeSamplerState(descriptor: sampler)
         let shaders = video.device.makeDefaultLibrary()
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = shaders?.makeFunction(name: "desktop_vertex")
@@ -327,6 +426,8 @@ final class AppleDesktopPresenter {
 
     func suspend() {
         suspended = true
+        delayedDraw?.cancel()
+        delayedDraw = nil
         retry?.cancel()
         retry = nil
         retryDelay = 0
@@ -366,6 +467,24 @@ final class AppleDesktopPresenter {
             retry.cancel()
             self.retry = nil
             retryDelay = 0
+        }
+        // 等候期間不保留畫格或向圖層要求 drawable。重設解析度與復原畫面優先。
+        if needsRedraw {
+            delayedDraw?.cancel()
+            delayedDraw = nil
+        } else if pacing.interval > 0 {
+            guard delayedDraw == nil else { return }
+            let delay = pacing.delay(at: CACurrentMediaTime())
+            if delay > 0 {
+                guard aos_metal_frame_available(video.queue, submitted) else { return }
+                delayedDraw = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard !Task.isCancelled, let self else { return }
+                    delayedDraw = nil
+                    drawLatest()
+                }
+                return
+            }
         }
         var sequence: UInt64 = 0
         let slot = aos_metal_frame_acquire(video.queue, needsRedraw ? 0 : submitted, &sequence)
@@ -409,7 +528,8 @@ final class AppleDesktopPresenter {
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let nearest = nearest ?? linear, let linear = linear ?? self.nearest,
+              let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         // 等待 drawable 時，只有即時更新可以換成較新的畫格。
         var fifo = aos_metal_frame_is_fifo(video.queue, slot, sequence)
@@ -424,8 +544,12 @@ final class AppleDesktopPresenter {
             }
         }
         let source = video.textures[Int(slot)]
-        encoder.setRenderPipelineState(pipeline)
+        let filter = scaling.needsFilter(width: source.width, height: source.height,
+                                         outputWidth: drawable.texture.width, outputHeight: drawable.texture.height)
+        encoder.setRenderPipelineState(filter ? (downsamplePipeline ?? pipeline) : pipeline)
         encoder.setFragmentTexture(source, index: 0)
+        let nativeSize = source.width == drawable.texture.width && source.height == drawable.texture.height
+        encoder.setFragmentSamplerState(scaling == .pixel || nativeSize ? nearest : linear, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         let frame = sequence, rendered = slot
@@ -481,6 +605,7 @@ final class AppleDesktopPresenter {
                 }
             }
         }
+        pacing.submitted(at: CACurrentMediaTime(), fifo: fifo)
         committed = true
         command.commit()
     }
@@ -512,6 +637,14 @@ final class iPadDesktopCanvas: UIView {
     var onTick: (() -> Void)?
     var onGrab: (() -> Void)?
     var onFirstFrame: (() -> Void)?
+    var refreshPolicy: DesktopRefreshPolicy = .automatic {
+        didSet { if oldValue != refreshPolicy { refreshRate.policy = refreshPolicy } }
+    }
+    var scaling: DesktopScaling = .smooth {
+        didSet {
+            if scaling != oldValue { presenter.scaling = scaling }
+        }
+    }
     var fillsScreen = false {
         didSet {
             if oldValue != fillsScreen { setNeedsLayout() }
@@ -530,9 +663,9 @@ final class iPadDesktopCanvas: UIView {
         firstFrame?()
         desktop.send(["diagnostic", "ipad_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
     }
-    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
+    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate, interval in
         guard let self else { return }
-        presenter.refreshPeriod = 1000 / Double(rate)
+        presenter.setRefresh(rate, interval: interval)
         desktop.setDisplayRefresh(rate)
     }
     private var contacts = Set<UITouch>()

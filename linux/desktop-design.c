@@ -366,13 +366,13 @@ static void remember_position(const struct Scene *scene,int id,struct ControlRec
   positions[id].kind=WIDGET_GRID_RIGHT;
 }
 
-static void save_positions(void) {
+static bool save_positions(void) {
   char path[PATH_MAX], tmp[PATH_MAX];
-  if (!position_path(path,sizeof path,"") || !position_path(tmp,sizeof tmp,".XXXXXX")) return;
+  if (!position_path(path,sizeof path,"") || !position_path(tmp,sizeof tmp,".XXXXXX")) return false;
   int fd=mkstemp(tmp);
-  if (fd<0) return;
+  if (fd<0) return false;
   FILE *file=fdopen(fd,"w");
-  if (!file) { close(fd); unlink(tmp); return; }
+  if (!file) { close(fd); unlink(tmp); return false; }
   for (int i=0;i<THEME_WIDGET_COUNT;++i) {
     enum WidgetPosition kind=positions[i].kind;
     if (kind==WIDGET_UNPLACED) continue;
@@ -381,7 +381,19 @@ static void save_positions(void) {
     else fprintf(file,"%s %s %d %d %d %d\n",kind==WIDGET_GRID_RIGHT ? "grid-right" : "grid",widget_ids[i],r.x,r.y,r.w,r.h);
   }
   bool ok=!ferror(file) && fflush(file)==0 && fsync(fd)==0;
-  if (fclose(file) || !ok || rename(tmp,path)) unlink(tmp);
+  if (fclose(file) || !ok || rename(tmp,path)) { unlink(tmp); return false; }
+  return true;
+}
+
+/* 保存所有可見格位，避免下次重排時其他卡片移入剛騰出的空間。 */
+static bool commit_widget_layout(const struct Scene *scene) {
+  unsigned char previous[sizeof positions];
+  memcpy(previous,positions,sizeof positions);
+  for (int i=0;i<THEME_WIDGET_COUNT;++i)
+    if (scene->widgets[i].w) remember_position(scene,i,scene->widgets[i]);
+  if (save_positions()) return true;
+  memcpy(positions,previous,sizeof positions);
+  return false;
 }
 
 static bool widget_fits(const struct Scene *s,struct ControlRect r,int source) {
@@ -719,10 +731,7 @@ bool desktop_design_pointer(int x,int y,bool pressed,int width,int height) {
   if (pressed) return true;
   if (widget_press.moved && !widget_press.remove) {
     s=desktop_scene(width,height);
-    for (int i=0;i<THEME_WIDGET_COUNT;++i) {
-      if (s.widgets[i].w) remember_position(&s,i,s.widgets[i]);
-    }
-    save_positions();
+    commit_widget_layout(&s);
   } else if (!widget_press.moved && window_at(x,y)==WIN_NONE && widget_at(&s,x,y)==source) {
     if (widget_press.remove) {
       if (control_contains(widget_remove_box(widget_face(s.widgets[source])),x,y)) theme_hide_widget(source);

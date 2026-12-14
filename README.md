@@ -39,6 +39,69 @@ Qwen4 和 Inkling 可在本機思考與回答，也可用 Qwen-Image 或 Z-Image
 
 AgenticOS Apple App 是供 Apple 晶片 Mac（macOS 14 以上）與 iPad（iPadOS 17 以上）使用的開發原型。可在 App 內安裝和啟動獨立的 ARM64 Linux 桌面環境，以鍵鼠、觸控或語音操作。AI 可連接 OpenAI 相容的 Responses API，也可用 llama.cpp 執行本機 GGUF 模型。 [建置方式、iPad 實機安裝與支援範圍](apple-app/README.md)
 
+## 虛擬桌面（開發版）
+
+Linux 桌面預設有一個桌面，包含主桌面在內最多八個。從系統選單開啟「虛擬桌面」或按 Super + Tab 即可管理。「新增背景桌面」會建立空白桌面並保留目前畫面，「新增桌面」則會立即切換過去。要讓已開啟的視窗留在背景，請在標題列按右鍵，選「移至虛擬桌面」→「新增桌面」或選擇已有的桌面。目前畫面會留在原桌面。關閉桌面會把視窗併入相鄰桌面，程式會保持開啟。
+
+```sh
+agenticos --windows desktop list
+agenticos --windows desktop new-background
+agenticos --windows desktop move terminal 2
+agenticos --windows desktop switch 2
+agenticos --windows desktop close 2
+```
+
+上例從只有桌面 1 且終端機已開啟的狀態開始。也可用 `agenticos --windows desktop move terminal new` 一次完成建立與移窗。
+
+本機 Agent 可用 MCP 工具 `desktop_workspaces` 查詢桌面與視窗 ID，再以 `desktop_move_window` 傳入 `{"id":"terminal","target":"new"}`。指定已有桌面時，`target` 使用字串 `"1"` 至 `"8"`。
+
+按 `Alt+Space` 或 `Super+Space` 開啟「快速搜尋」，搜尋下列支援的程式後，點選右側的「＋」或按 `Shift+Enter`，即可在新背景桌面開啟，焦點會回到原視窗。直接按 `Enter` 仍會在前景開啟或切換到已有視窗。
+
+若要一次開啟多個程式，點選「＋」左側的多選按鈕，或在選取的程式上按 `F6`。換搜尋詞後仍會保留勾選。核對底部的已選數量與圖示後，點「▶」或按 `Shift+Enter`，即可在同一個新背景桌面開啟整組程式。再按一次 `F6` 可移除該程式，底部的「×」可清空勾選，`Esc` 可取消並關閉搜尋。
+
+在快速搜尋中，對已開啟且支援群組的程式按 F6 或點選勾選按鈕。底部顯示「移動」後，按 Shift+Enter 即可一起搬到新背景桌面。未開啟的程式請另組勾選，底部會顯示「開啟」。
+
+若終端機和檔案管理員已經開啟，可用 `agenticos --windows desktop move terminal,files new --json` 將兩個視窗一起移到新背景桌面。MCP 工具 `desktop_move_group` 接受 `{"ids":"terminal,files","target":"new"}`。也可指定已有的桌面編號。視窗可來自不同桌面，已在目的地的視窗會留在原位。若有視窗已關閉或 ID 重複，整組維持原狀，也不會新增桌面。
+
+要讓 Agent 在背景直接開啟程式，可執行 `agenticos --windows desktop open monitor new --json`，或呼叫 MCP 工具 `desktop_open_background` 並傳入 `{"id":"monitor","target":"new"}`。取得新桌面編號後，可將 `target` 改為該編號字串，讓多個程式共用同一個背景桌面。
+
+要一次準備開發環境，可執行 `agenticos --windows desktop open terminal,files,development new --json`，或呼叫 MCP 工具 `desktop_open_group` 並傳入 `{"ids":"terminal,files,development","target":"new"}`。請用半形逗號分隔不同的程式 ID，不要加空格。若任一程式已在其他桌面開啟，整組都不會啟動，也不會建立空桌面。若指定既有背景桌面，系統只會補開缺少的程式。
+
+支援終端機 `terminal`、檔案 `files`、活動監視器 `monitor`、硬體資訊 `hardware`、計算機 `calculator`、時鐘 `clock`、文字編輯器 `text-editor` 和開發工具 `development`。文字編輯器會建立空白文件並保留前景組字。開發工具開啟時只檢查工具鏈狀態。指定目前桌面會被拒絕。程式已在目標桌面開啟時會保留原狀，已在其他桌面開啟時請先查詢位置，確認需要搬移再用 `desktop_move_window`。
+
+使用 `desktop_create_workspace` 可建立空白背景桌面，無須參數。`desktop_switch_workspace` 和 `desktop_close_workspace` 接受 `{"target":"2"}`，分別用於切換及關閉指定桌面。關閉後編號會重排，後續操作請依回傳清單指定桌面。虛擬桌面共用登入帳號和硬體資源，系統對話框仍可能顯示在目前桌面。
+
+## 在對話中產生與修改圖片（開發版）
+
+在 Linux 桌面安裝本機生圖模型後，可在新對話點「文生圖」或「圖生圖」，也能直接輸入下列指令。每次都會在 `~/Pictures/AgenticOS/` 另存一張 PNG，預設為 512 × 512。點對話中的縮圖即可開啟圖片。
+
+| 操作 | 對話範例 |
+| --- | --- |
+| 產生新圖 | `文生圖：自然光下，白桌上的紅色陶瓷茶壺` |
+| 產生橫式圖片 | `/image --size 640x384 清晨的山景` |
+| 將最近的圖改成直式 | `/edit-image --size 384x640 改成直式海報` |
+| 接續修改這段對話最近產生的圖 | `圖生圖：把茶壺改成藍色，畫成水彩風格` |
+| 指定其他原圖 | `/edit-image "/home/mars/Pictures/紅色 茶壺.png" --strength 45% 把茶壺改成綠色` |
+
+`/image` 和 `/edit-image` 分別對應「文生圖」和「圖生圖」。重開對話後仍可接續改圖，請保留原圖檔案。若要改較早的圖，可點該縮圖旁的「圖生圖」，也可用選檔器指定原圖。
+
+原圖支援 PNG、JPEG 和 WebP，檔案上限為 32 MiB，寬、高各不超過 8192 像素。系統會依相片的 EXIF 方向校正旋轉和鏡像，依輸出比例裁切中央區域送入模型。輸入生圖指令後，可點工具列的比例按鈕輪流切換正方形（1:1）、橫式（5:3）和直式（3:5）。
+
+重繪強度預設為 65%，可在修改描述前加上 `--strength 10%` 到 `--strength 95%`。數值較低時通常會保留較多原圖細節。
+
+比較構圖時，可輸入 `文生圖：--seed 12345 白桌上的紅色茶壺`。每張圖的回覆都會顯示種子，下一次可沿用該數值。若省略，系統會自動選取。切換模型或裝置可能改變結果。
+
+在使用內建 Radeon 生圖套件的 Linux 桌面，對話和 MCP 會沿用系統的 ROCm 設定。可用 `agenticos-image-rocm status` 查看狀態。啟用後，每次請求都會確認桌面帳號能否使用 ROCm。選用 `fast` 時會重用部分運算，可能改變圖片細節。未啟用或未偵測到 ROCm 裝置時，沿用原本的 Vulkan 設定。
+
+ROCm 回報顯存不足時，系統會沿用原圖、尺寸和種子，改試 Vulkan。若 Vulkan 顯存也不足，系統會重新檢查可用記憶體與 CPU 後端，再決定是否改由 CPU 完成。對話回覆和 MCP 的 `backend` 欄位會顯示實際完成工作的後端。
+
+本機 Agent 可透過 MCP 呼叫 `local_image_generate`。`size` 可選 `512x512`、`640x384` 或 `384x640`，回覆包含 `width`、`height`。可選的 `seed` 是 0 到 2147483647 的整數。參數 `request` 是 JSON 字串。圖生圖需提供原圖的絕對路徑 `source`，強度 `strength` 用 0.1 到 0.95 的小數表示。以下兩個 CLI 範例使用相同的參數格式，第二個範例需換成自己的圖片路徑。
+
+```sh
+agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"白桌上的紅色茶壺\",\"seed\":12345}"}'
+agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠色\",\"source\":\"/home/mars/Pictures/紅色 茶壺.png\",\"strength\":0.45}"}'
+```
+
 ## 系統架構
 
 Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控與繪圖，Rust 服務管理對話、AI 供應商、App 與系統工具。App 可以使用原生控制項、WebView 或 Vulkan 視圖。桌面與工具透過簽章 APK 更新，系統會依架構與板型選擇套件。[架構、建置與驗證](TECHNICAL.md) · [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [第三方授權](assets/NOTICE.txt)
@@ -46,6 +109,14 @@ Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控�
 ## 線上更新
 
 從左上系統選單開啟「軟體更新」即可檢查更新。簽章索引列出最近五個 OTA 版本，以及各版的安裝媒體與套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+**0.26.1214 build 1057 · OTA · 背景桌面、日曆與跨表對帳**
+
+按 Super + Tab 管理最多八個桌面。快速搜尋可用 F6 勾選程式，按 Shift + Enter 在背景開啟整組程式，或將已開啟的視窗一起搬到新桌面。
+
+日曆可找空檔，表格工具可核對兩份資料並標示來源。Agent 可透過本機 MCP 查詢空檔、比對表格及調度背景視窗。Linux 會依近期 CPU 節流調整並行工作數。
+
+ARM64 和 x64 請從「軟體更新」安裝後重新啟動。標準 ISO 沿用 build 0612。Apple App 原始碼新增 Metal 縮小抗鋸齒，需重新建置宿主 App。
 
 **0.26.1213 build 0958 · OTA · 桌面工具與本機 MCP**
 

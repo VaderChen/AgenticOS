@@ -1,19 +1,312 @@
 # 本機工具與全系統 MCP
 
-在應用程式庫的「生產力」開啟文字統計，在「開發」開啟時間戳轉換，在「工具程式」開啟單位換算。三個工具都在本機運算。
+在應用程式庫的「生產力」開啟文字統計，在「開發」開啟文字比對、正規表示式測試、時間戳轉換、UUID 工具和校驗碼工具，在「工具程式」開啟單位換算。這些工具都在本機運算。
+
+時間戳轉換可輸入 Unix 秒、毫秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
+
+## 文字統計與排行
+
+在「文字統計」貼上資料，從「摘要」切換到字元頻率、詞頻或整行頻率。長條以最常出現的項目為基準。複製會帶出目前模式、總數、相異項目數和排行。若要找出重複的清單項目，請選整行頻率，查看次數大於 1 的項目。
+
+本機工具 `text_frequency` 使用 `text` 與 `mode`。輸入文字最多 32 KiB，Apple App 原生通道另受 16 KiB 訊息大小限制。
+
+| 模式 | 統計方式 |
+| --- | --- |
+| `characters` | 逐一計算非空白 Unicode 碼位，可用於沒有空格的中文 |
+| `words` | 以空白分詞，保留標點並區分大小寫 |
+| `lines` | 接受 LF、CRLF 或 CR，移除每行首尾空白並忽略空行 |
+
+回傳 `total`、`distinct` 和前十名 `items`。次數相同時，先出現者在前。每項包含預覽文字 `text`、次數 `count` 和是否截短的 `truncated`。預覽最多 80 個碼位，計數時使用完整內容。
 
 ## 終端機與 Agent
 
 ```sh
 agenticos --local-tool --list
+agenticos --text-diff --context 3 original.txt modified.txt
+agenticos --local-tool text_diff '{"left":"甲\n乙\n","right":"甲\n丙\n","context":"3"}'
+agenticos --local-tool text_frequency '{"text":"台北\n台中\n台北","mode":"lines"}'
 agenticos --local-tool text_stats '{"text":"春天來了\n\nHello world"}'
+agenticos --local-tool convert_world_time '{"local":"2026-11-01T01:30","from":"America/New_York","to":"台北,東京"}'
+agenticos --world-clock convert 2026-11-01T01:30 America/New_York 台北 東京 --json
+agenticos --local-tool timestamp_convert '{"from":"iso_week","text":"2020-W53-5"}'
+agenticos --local-tool timestamp_convert '{"from":"ordinal","text":"2024-366"}'
 agenticos --local-tool timestamp_convert '{"from":"rfc3339","text":"2026-12-13T08:00:00+08:00"}'
 agenticos --local-tool calculate '{"expression":"convert(2,GiB,MiB)"}'
 agenticos --local-tool desktop.list_apps '{}'
 agenticos --local-tool system.uname '{}'
 ```
 
-文字統計以 Unicode 碼位計數，詞以空白分隔，空白行分隔段落。時間接受 s、ms 整數或含時區的 RFC 3339，精度到毫秒。換算支援長度、質量、體積、時間、資料大小、面積、速度及溫度。
+文字統計以 Unicode 碼位計數，詞以空白分隔，空白行分隔段落。時間來源 `from` 支援 `s`、`ms`、`rfc3339`、`iso_week`、`ordinal`，精度到毫秒。
+
+## 單位換算
+
+桌面「單位換算」支援長度、質量、體積、時間、資料大小、面積、速度、溫度、傳輸速率、頻率、功率、能量和壓力。選好類別和兩個單位後，按「⇄」可對調來源和目標。原生計算機的換算頁可用左右箭頭或 Page Up、Page Down 切換常用組合。
+
+單位區分大小寫。網路速率的 Mbps 表示每秒百萬位元，MB/s 表示每秒百萬位元組，MiB/s 則以每秒 1,048,576 位元組為單位。1000 Mbps 的理論值為 125 MB/s，實際傳檔還會受協定開銷等因素影響。
+
+| 類別 | 支援單位 | 算式 | 結果 |
+| --- | --- | --- | --- |
+| 傳輸速率 | bps、kbps、Mbps、Gbps、Tbps、B/s、KB/s、MB/s、GB/s、KiB/s、MiB/s、GiB/s | `convert(8,MiB/s,Mbps)` | 67.108864 Mbps |
+| 頻率 | Hz、kHz、MHz、GHz、THz | `convert(2.4,GHz,MHz)` | 2400 MHz |
+| 功率 | mW、W、kW、MW、GW | `convert(1250,W,kW)` | 1.25 kW |
+| 能量 | J、kJ、MJ、Wh、kWh、MWh | `convert(1,kWh,MJ)` | 3.6 MJ |
+| 壓力 | Pa、hPa、kPa、MPa、mbar、bar、atm | `convert(1,atm,hPa)` | 1013.25 hPa |
+
+終端機可直接執行下列算式。Agent 透過 MCP 呼叫 `calculate` 時，使用第二行相同的 JSON 參數。
+
+```sh
+agenticos --calculate 'convert(1000,Mbps,MB/s)'
+agenticos --local-tool calculate '{"expression":"convert(1000,Mbps,MB/s)"}'
+```
+
+## 跨時區換算
+
+`convert_world_time` 用來源城市的當地日期與時間換算最多 12 個目的地，保留輸入順序，不更動桌面常用城市。城市可用完整名稱或 IANA 時區。CLI 的目的地以空格分隔，含空格的城市名稱請加引號。MCP 的 `to` 用半形逗號分隔。
+
+一般時間回傳 `unique`。當地時鐘往回撥造成同一時間出現兩次時，回傳 `ambiguous`，`matches` 依 UTC 先後列出兩筆。例如上方紐約時間對應台北當日 13:30 和 14:30。若時鐘往前撥跳過指定時間，回傳 `nonexistent` 和空陣列，請另選時間。
+
+## 校驗碼工具
+
+在「開發」開啟「校驗碼工具」，選取格式後貼上資料。按「計算」或在輸入區按 Ctrl／⌘ + Enter，可查看 SHA-256、CRC-32 和解碼後的位元組數。要比對結果，可在「預期校驗碼」貼上 64 位 SHA-256 或 8 位 CRC-32 十六進位數字，大小寫皆可。桌面應用程式 ID 為 `development.checksums`。
+
+```sh
+printf '%s' '123456789' | agenticos --checksums --check CBF43926 --json
+agenticos --checksums ./archive.zip
+agenticos --local-tool data_checksums '{"text":"MTIzNDU2Nzg5","from":"base64","expected":"cbf43926"}'
+```
+
+第一與第三個範例都會得到 9 個位元組、`crc32` 為 `cbf43926`、`matches` 為 `true`。CLI 預設直接串流讀取原始檔案或標準輸入，保留換行及二進位資料。使用 `--check` 時，校驗碼不符會回傳非零結束狀態，搭配 `--json` 仍會輸出實際計算結果。
+
+- MCP 使用 `data_checksums`，參數與第三個範例相同。只計算時傳 `"expected":""`，`matches` 會是 `null`。比對不符時 `matches` 為 `false`。本機工具與 MCP 的 `text` 最多 32 KiB。
+- CLI 的 `--from` 和 MCP 的 `from` 支援 `utf8`、`hex`、`base64`、`base64url`、`base32`、`base32hex`。Base64URL 不加填補字元。兩種 Base32 格式均接受大小寫，請保留結尾的 `=`。校驗碼以解碼後的位元組計算。桌面輸入與 CLI 指定文字編碼時，解碼前上限均為 1 MiB。桌面文字框使用 LF 換行，核對原始檔案請使用 CLI 或將位元組轉成 Hex 或 Base64 貼上。
+
+## 郵件草稿
+
+可將草稿整理成 `mailto:` 連結，也可以在 AgenticOS 桌面預填郵件，交由使用者檢查並自行寄送。這三個工具都不會寄信、讀取信箱或加入附件。
+
+```sh
+agenticos --find-tools app:office.mail --json
+agenticos --mcp --allow mail_draft_link,mail_draft_parse
+agenticos --local-tool mail_draft_parse '{"uri":"mailto:team@example.test?subject=Review"}'
+```
+
+- `mail_draft_link` 接受 JSON 字串 `request`，其中可填入 `to`、`subject` 和 `body`，回傳 `uri`。連結包含可還原的草稿全文，請勿公開分享敏感內容。
+- `mail_draft_parse` 接受 `uri`，回傳收件者、主旨及正文。正文換行統一為 LF。含非空副本、密件副本或重複收件者欄位的連結會被拒絕。
+- `desktop_mail_compose` 需另外授權，接受與 `mail_draft_link` 相同的 `request`。此工具僅在 Linux 桌面環境提供。桌面接收要求後可能仍需解鎖郵件、設定帳號或選擇是否捨棄現有草稿。
+
+在已解鎖的 AgenticOS 桌面也能從終端機開啟草稿。下例從標準輸入讀取 JSON，讓郵件內容不必放在程式參數中。
+
+```sh
+printf '%s' '{"to":"one@example.test,two@example.test","subject":"會議","body":"請確認時間。"}' | agenticos --mail --compose
+```
+
+收件者最多 20 位，用逗號分隔，整個欄位最多 2048 位元組。主旨最多 240 個 UTF-16 碼元。連結編碼後總長上限 4095 位元組。較長內容可先開啟草稿，再於郵件視窗補齊。
+
+`desktop_acknowledged` 表示桌面已接受開啟要求。若收到 `outcome_unknown`，請先核對郵件視窗，避免重複開啟。草稿不會自動儲存到郵件伺服器。
+
+## 正規表示式測試
+
+在「開發」開啟正規表示式測試，輸入文字和模式後按 Ctrl 或 Command 搭配 Enter。展開比對結果可查看捕獲群組並定位原文。取代只產生預覽，確認後可複製結果。
+
+```sh
+printf '%s\n' 'files=18' 'pages=64' | agenticos --regex '(?P<name>[a-z]+)=(\d+)' --replace '${name}: $2'
+agenticos --find-tools app:development.regex --json
+agenticos --local-tool regex_test '{"request":"{\"text\":\"files=18\",\"pattern\":\"([0-9]+)\",\"replacement\":\"[$1]\"}"}'
+agenticos --mcp --allow regex_test
+```
+
+省略模式及選項時，`agenticos --regex` 從標準輸入讀取 JSON。MCP 和本機 Agent 呼叫 `regex_test` 時，把同一份 JSON 編碼為 `request` 字串。必填欄位為 `text` 和 `pattern`，可選欄位為 `flags`、`replacement` 和 `offset`。`i` 忽略大小寫，`m` 啟用多行錨點，`s` 允許點號匹配換行。模式採用 Rust regex 語法，不支援環視及反向參照。
+
+每頁最多 40 筆，將 `next_offset` 傳給下一次的 `offset` 或 `--offset`，直到回傳 `null`。`spans[0]` 是完整比對，其他項目依序對應 `groups`，未命中的群組為 `null`。位置從 0 開始，以 Unicode 純量值計數，包含起點、不含終點。`preview` 涵蓋全文，未提供取代範本時為 `null`。
+
+文字上限為 32 KiB，模式為 1 至 1024 位元組，取代範本最多 512 位元組。最多支援 32 個捕獲群組、2048 筆比對及 64 KiB 取代預覽。
+
+## 小畫家與圖片匯出
+
+小畫家的「調整圖片」可指定裁切起點與寬高、順時針旋轉、水平或垂直鏡射，並縮小至原裁切尺寸的 1% 至 100%。確認結果尺寸後按「套用」，可用復原及重做切換編輯前後的畫布。
+
+小畫家開啟圖片時會校正 EXIF 方向。畫布長邊上限 1024 像素、短邊上限 768 像素，透明處填白。若要按原始解析度處理或保留透明度，請用 AgenticOS 的 Linux 檔案工具。這些操作讀取磁碟上的圖片，不含畫布上未儲存的筆畫。
+
+```sh
+agenticos --find-tools app:studio.paint --json
+agenticos --files image-info /home/agenticos/photo.jpg
+agenticos --files image-transform /home/agenticos/photo.jpg /home/agenticos/detail.png '{"crop":[20,10,640,480],"rotate":90,"fit":[320,320]}'
+agenticos --mcp --allow host_image_info,host_image_export
+```
+
+只需查詢時可單獨授權 `host_image_info`，傳入絕對路徑 `path`。查詢結果包含顯示尺寸、儲存尺寸、EXIF 方向和透明通道資訊。
+
+`host_image_export` 使用桌面帳號，接受來源絕對路徑 `path`、新檔絕對路徑 `output` 和 JSON 字串 `request`。傳入 `{}` 可直接轉檔。下列選項可以組合，處理順序固定。
+
+1. `crop` 填入 `[左起點,上起點,寬度,高度]`。校正 EXIF 後左上角為 `[0,0]`，範圍須在顯示尺寸內。
+2. `rotate` 填入順時針角度 0、90、180 或 270。
+3. `flip` 可指定 `horizontal` 或 `vertical`。
+4. `fit` 填入 `[最大寬,最大高]`，等比例縮小，不放大。
+
+輸入支援 PNG、JPEG、GIF、BMP 和 WebP，最大 64 MiB、單邊 8192 像素、總計 2400 萬像素。輸出依副檔名選擇 PNG、JPEG 或 WebP，僅輸出單張，不覆蓋既有檔案。JPEG 透明處填白。成功時回傳格式和輸出寬高。
+
+## 文件編輯器
+
+在 AgenticOS 的 Linux 環境，Agent 可用桌面帳號讀寫已存檔的 UTF-8 純文字、Markdown 和程式碼。文件上限為 512 KiB。工具讀取磁碟版本，無法看到編輯器尚未儲存的草稿。授權範圍涵蓋桌面帳號可存取的路徑，建議按用途分開授權。
+
+```sh
+agenticos --find-tools app:studio.document-editor --json
+agenticos --local-tool document_read '{"path":"/home/agenticos/notes.md","request":"{}"}'
+agenticos --mcp --allow document_read
+```
+
+三個工具都接受絕對路徑 `path` 和 JSON 字串 `request`。
+
+- `document_read` 首頁傳 `{}`，每頁最多 4096 位元組。若 `next_offset` 有值，下一次傳入 `{"offset":4095,"revision":"讀取時取得的版本"}`，將範例數字換成實際的 `next_offset`。分頁會避開多位元組字元的中間位置。
+- `document_create` 傳入 `{"text":"筆記\n","bom":false,"crlf":false}` 建立新檔，不覆蓋同名檔。後兩個欄位可以省略，預設不加 BOM，使用 LF 換行。
+- `document_update` 傳入 `{"revision":"讀取時取得的版本","start":0,"end":6,"text":"摘要"}`，把上例的「筆記」換成「摘要」。位置以去除 BOM、統一為 LF 後的 UTF-8 位元組計算，從 0 起算，包含起點、不含終點。起訖相同可插入文字，替換文字留空可刪除該段。
+
+輸入文字請使用 LF 換行。儲存時會保留原檔的 BOM 和換行格式。若版本已變更，請重新讀取並核對修改範圍。若回傳 `saved: true` 且 `synced: false`，代表檔案已寫入，但未確認目錄同步完成，請先核對檔案再決定後續操作。
+
+## 本機日曆
+
+桌面、CLI 和 MCP 共用本機行程。只需要查詢時，可以單獨授權 `calendar_query`。
+
+```sh
+agenticos --find-tools app:office.calendar --json
+agenticos --local-tool calendar_query '{"request":"{\"from\":\"2028-02-01\",\"to\":\"2028-02-29\"}"}'
+agenticos --mcp --allow calendar_query
+```
+
+各工具的 `request` 都是 JSON 字串。查詢可用 `{}`，或指定起訖日期（含當日）、分類 `category` 和標題關鍵字 `text`。每頁最多 12 筆。若 `next_offset` 有值，保留原查詢條件，把該值填入 `offset`，並帶回同一份 `revision`。
+
+新增、修改和刪除可分開授權。每次寫入都要帶入最新的 `revision`。
+
+- `calendar_create` 接受完整的 `event`，例如 `{"date":"2028-02-29","time":"09:00","title":"專案會議","category":2}`。時間留空字串表示全天，分類 0 至 3 依序為個人、專案、會議、節日。
+- `calendar_update` 另帶行程 `id`，以完整的 `event` 更新，保留未修改欄位。將 `id` 放在與 `event` 同一層。
+- `calendar_delete` 只需要 `id` 和 `revision`。
+
+收到 `calendar_changed` 時，請從第一頁重新查詢，核對最新內容後再操作。桌面可按「重新整理」讀取變更。若編輯時發生衝突，先複製要保留的草稿，再取消編輯並重新整理。
+
+## UUID 工具
+
+在「產生」選擇 v4 或 v7、數量和輸出格式。每批最多 100 筆。切換顯示格式會沿用當批識別碼，可逐筆複製或按「全部複製」取得每行一筆的文字。點選識別碼可切到「檢查」，回到「產生」仍保留原批次。也可直接貼上標準、無連字號、大括號或 URN 格式檢查。
+
+```sh
+agenticos --uuid
+agenticos --uuid v7 5 standard --json
+agenticos --uuid inspect c232ab00-9414-11ec-b3c8-9f6bdeced846 --json
+agenticos --uuid inspect 017F22E2-79B0-7CC3-98C4-DC0C0C07398F --json
+agenticos --local-tool uuid_generate '{"version":"v4","count":"3","format":"compact"}'
+agenticos --local-tool uuid_inspect '{"text":"017F22E2-79B0-7CC3-98C4-DC0C0C07398F"}'
+```
+
+MCP 使用 `uuid_generate` 和 `uuid_inspect`，參數與上例相同。`format` 可選 `standard`、`compact`、`upper` 或 `urn`。產生結果放在 `values` 陣列。若要開啟已解鎖桌面的應用程式，使用 `desktop.open_app`，傳入 `{"id":"development.uuid"}`。
+
+「檢查」可讀出 v1、v6、v7 內嵌的 UTC 時間和 Unix 毫秒。v1 和 v6 使用相同的 100 奈秒時間單位。點選「→ v6」或「→ v1」可查看轉換後的識別碼，保留原本的時間、時鐘序號與節點。轉換會改變 UUID 本身，既有資料庫鍵值不會自動更新。
+
+CLI 的 JSON 與 `uuid_inspect` 會回傳 `utc` 和 `milliseconds`，不足一毫秒的部分向下取整。v1 和 v6 的 `gregorian_100ns` 以十進位字串保存自 1582 年 10 月 15 日 UTC 起算的完整計數，並分別提供 `converted_v6` 或 `converted_v1`。例如 [RFC 9562 的 v1 範例](https://www.rfc-editor.org/rfc/rfc9562.html#appendix-A.1) 重排後為 `1ec9414c-232a-6b00-b3c8-9f6bdeced846`。
+
+v4 使用隨機資料。v7 以 Unix 毫秒時間開頭，同批共用時間並按隨機尾碼排序。不同批次若落在同一毫秒，排序無法判斷先後。檢查 v7 時會顯示 `milliseconds` 與 `utc`。上例來自 [RFC 9562 附錄 A.6](https://www.rfc-editor.org/rfc/rfc9562.html#appendix-A.6)，時間為 `2022-02-22T19:22:22.000Z`。識別碼中的時間可以由建立者指定，無法單獨證明事件發生時間。
+
+## 文字比對
+
+把兩份文字貼到「原文」和「新版」，按 Ctrl 或 ⌘ 加 Enter。可調整前後保留行數、對調版本、逐段瀏覽，或複製包含所有區塊的統一格式差異檔。桌面文字框會將換行統一為 LF。差異檔超過系統剪貼簿的 16 KiB 限制時會顯示全文供分段選取。
+
+要保留 CRLF 或輸出大型差異檔，可用 `agenticos --text-diff 舊檔 新檔 > changes.patch`。其中一側可用 `-` 讀取標準輸入。桌面和 CLI 每側限 256 KiB，MCP 的 `text_diff` 直接接收文字，每側限 32 KiB，`context` 用字串指定 0 到 20。所有入口每側限 16,384 行，不接受 NUL。差異檔使用固定路徑 `a/text` 和 `b/text`。
+
+CLI 加上 `--json` 可取得與 MCP 相同的 `equal`、`added`、`removed`、`hunks`、`text` 和 `coarse`。若變更超過搜尋上限，工具會保留相同的首尾，將中段整段列為替換，並標示 `coarse`。此時增刪行數可能較多，但輸出仍包含所有變更。
+
+### 套用差異檔
+
+把原始內容貼到「原文」，按「套用差異檔」，貼入統一格式差異後按「預覽」。確認結果後按「取代新版內容」，即可逐段檢查變更。取消或驗證失敗時，原文與新版都會保留。桌面會把換行轉為 LF，若要保留 CRLF 請使用 CLI。
+
+```sh
+agenticos --text-diff original.txt modified.txt > changes.patch
+agenticos --text-patch original.txt changes.patch
+```
+
+第二行將新版送到標準輸出，原文或差異檔其中一個可用 `-` 從標準輸入讀取。桌面和 CLI 的原文與結果各限 256 KiB、16,384 行，差異檔限 2 MiB。MCP 或本機工具 `text_patch` 接收兩個字串 `text` 和 `patch`，各限 32 KiB，成功時回傳新版 `text`、變更區塊數 `hunks`、新增行數 `added` 和刪除行數 `removed`。
+
+```sh
+agenticos --local-tool text_patch '{"text":"old\n","patch":"--- a/text\n+++ b/text\n@@ -1 +1 @@\n-old\n+new\n"}'
+```
+
+可直接使用 `text_diff` 回傳的 `text` 當作 `patch`。空差異會保留原文。非空差異須從單一檔案的 `---`、`+++` 檔頭開始，接續 `@@` 區塊。工具會核對位置、行數、刪除行和上下文，不會依檔頭讀寫任何路徑，也不會自動尋找附近的相似內容。未列入區塊的原文會原樣保留。
+
+## 桌面 Widget 與螢幕鍵盤
+
+在已解鎖的 AgenticOS Linux 桌面，以目前的桌面帳號執行。以下指令和 MCP 使用相同的桌面操作通道。
+
+| 操作 | CLI | MCP 工具與參數 |
+| --- | --- | --- |
+| 列出桌面配置 | `agenticos --widgets --json` | `desktop_widgets`，無參數 |
+| 加入天氣卡片 | `agenticos --widgets show weather` | `desktop_set_widget`，`{"action":"show","id":"weather"}` |
+| 移動並縮放天氣卡片 | `agenticos --widgets place weather 2 1 4 2` | `desktop_place_widget`，`{"id":"weather","col":"2","row":"1","cols":"4","rows":"2"}` |
+| 隱藏天氣卡片 | `agenticos --widgets hide weather` | `desktop_set_widget`，`{"action":"hide","id":"weather"}` |
+| 查詢螢幕鍵盤 | `agenticos --on-screen-keyboard status --json` | `desktop_onscreen_keyboard`，無參數 |
+| 顯示螢幕鍵盤 | `agenticos --on-screen-keyboard show` | `desktop_set_onscreen_keyboard`，`{"action":"show"}` |
+| 隱藏螢幕鍵盤 | `agenticos --on-screen-keyboard hide` | `desktop_set_onscreen_keyboard`，`{"action":"hide"}` |
+
+先查詢 `desktop_widgets` 取得本機支援的 ID 與排列順序。`desktop_mode` 表示目前是否使用桌面模式，`enabled` 表示是否啟用，`pending` 表示設定仍在儲存。`slot` 是格位的像素範圍，包含卡片四周的操作間距。未排入時為 `null`，已啟用但空間不足的卡片也可能沒有格位。新增會檢查是否能放下完整預設尺寸，放不下時回報 `widget_no_room`。隱藏只改變顯示設定，保留原有內容。
+
+移動前先查詢 `grid` 的原點與可用欄列數，以及各卡片的 `placement`。欄、列從格線左上角的 0 開始，寬、高以整格計算。上例將已啟用的天氣卡片移到第三欄、第二列，寬四格、高兩格。每格像素數由 `cell_px` 提供。若只要移動，沿用原有的 `cols` 和 `rows`。重疊、越界或尺寸不足會回報 `widget_slot_conflict`，儲存失敗會回報 `widget_save_failed` 並復原版面。
+
+螢幕鍵盤查詢回傳 `shown`、`frame` 與 `input_method`。隱藏時 `frame` 為 `null`。格位與鍵盤座標以狀態列下方的工作區左上角為原點。查詢不回傳輸入文字、卡片內容或剪貼簿資料。操作逾時或中斷後，先重新查詢狀態。若只需要讀取版面，可使用 `agenticos --mcp --allow desktop_widgets,desktop_onscreen_keyboard`。
+
+## 找出各類型或期間的大型檔案
+
+檔案管理員的資料夾用量排行可切換「檔案類型」或「修改時間」。點選有箭頭的列或按 Enter 可查看該組前八筆，按 Esc 返回。點選檔案所在位置或複製路徑時，不需要重新掃描目錄。
+
+```sh
+agenticos-monitor disk-usage "$HOME" 3 --types --files --json
+agenticos --mcp --allow directory_file_rankings
+```
+
+Agent 呼叫 `directory_file_rankings` 時，傳入目錄絕對路徑及以下參數。將範例路徑換成要查詢的目錄。
+
+```json
+{"path":"/home/agenticos","group_by":"type","limit":"3"}
+```
+
+`limit` 為每組 1 至 8 筆。用 `type` 讀取 `categories`，或用 `age` 讀取 `ages.buckets`。各組的 `largest_files` 依實際配置位元組排序，檔名使用相對路徑。硬連結只計一次，符號連結不會展開。若只需要摘要，可使用 `directory_file_types` 或 `directory_file_ages`。
+
+## 執行緒 CPU 排名
+
+在 Linux「活動監視器」選取程序，開啟「執行緒」。按「CPU %」查看目前最忙碌的 32 條執行緒，按「CPU 前 32」查看累計時間最長的 32 條。按 F5 重新取樣，再按一次已選取的按鈕可回到一般清單。點選一列可查看該執行緒的排程與限制。
+
+```sh
+agenticos-monitor threads "$$" live --json
+agenticos --local-tool process_threads "{\"pid\":\"$$\",\"cursor\":\"live\"}"
+agenticos-monitor threads "$$" cpu --json
+agenticos --local-tool process_threads "{\"pid\":\"$$\",\"cursor\":\"cpu\"}"
+```
+
+使用 `"live"` 時，每次查詢間隔一秒讀取兩次，只納入兩次都出現且啟動時間相同的執行緒。`sample_seconds` 是每條執行緒的實際取樣間隔，`cpu_percent` 為這段期間的平均 CPU 使用率，100 代表用滿一個邏輯核心。取樣結束後不會在背景持續監測。
+
+MCP 工具 `process_threads` 的 `cursor` 設為 `"cpu"` 時會掃描整個程序，以執行緒啟動以來的使用者與核心 CPU 秒數總和遞減排序，同分時較小的 TID 在前。這是累計時間，無法代表當下負載。結果最多 32 筆，`next_cursor` 為 `null`。需要逐頁列出所有執行緒時，從 `"0"` 開始。
+
+## 執行緒排程統計
+
+在 Linux 桌面開啟「活動監視器」，選取程序後進入「排程與限制」查看主執行緒。要查看其他執行緒，先進入「執行緒」，再選取目標列。按 F5 重新讀取。
+
+```sh
+agenticos-monitor scheduling "$$"
+agenticos-monitor scheduling "$$" --json
+agenticos --local-tool task_scheduling "{\"pid\":\"$$\"}"
+```
+
+`$$` 是目前 Shell 的 PID。可改用特定執行緒的 TID。MCP 工具 `task_scheduling` 接收字串參數 `pid`，從回傳的 `stdout` 讀取 JSON。每次查詢只涵蓋指定的執行緒。比較兩次讀值時先核對 `tid` 與 `start_ticks`，避免將重用的編號誤認為同一個執行緒。
+
+- `schedstat.runtime_ns` 和 `schedstat.runqueue_wait_ns` 分別是累計使用 CPU 及在可執行佇列等待的奈秒數。桌面和文字輸出以毫秒顯示。`schedstat.timeslices` 是累計時間片數。[Linux 排程統計](https://docs.kernel.org/scheduler/sched-stats.html)
+- `voluntary_switches` 和 `involuntary_switches` 分別是自願和非自願切換次數。[Linux 程序狀態欄位](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
+
+無法取得的統計在 JSON 顯示為 `null`，桌面和文字輸出顯示「—」。若核心回報 0，工具會照原值顯示。
+
+## 比對順序不同的 JSON 清單
+
+用 `json_compare_records` 比對兩份 JSON 文字，每份最多 32 KiB。例如以下兩份庫存清單的排列不同，實際只有 A 的數量變動。
+
+```sh
+agenticos --local-tool json_compare_records '{"before":"[{\"id\":\"A\",\"qty\":2},{\"id\":\"B\",\"qty\":4}]","after":"[{\"id\":\"B\",\"qty\":4},{\"id\":\"A\",\"qty\":3}]","pointer":"","key":"/id","offset":"0"}'
+```
+
+MCP 使用同名工具和相同參數。`pointer` 指向待比對的陣列，空字串代表整份文件。`key` 指向每筆資料的唯一字串或整數，數字 `1` 和字串 `"1"` 視為不同識別值。缺少識別欄位、值重複或型別不符時會拒絕比對。每頁最多四項差異，將 `next_offset` 轉成字串作為下一次的 `offset`，直到值為 `null`。若兩次結果已存在解鎖桌面的同一對話中，可改用 `desktop.compare_tool_records` 傳入兩筆參照和 `source`，免去重傳資料。
 
 ## 接入 MCP
 
@@ -23,4 +316,275 @@ agenticos --local-tool system.uname '{}'
 {"mcpServers":{"agenticos":{"command":"agenticos","args":["--mcp"]}}}
 ```
 
-服務透過標準輸入輸出逐行交換 JSON-RPC，不開啟網路埠。每行最多 256 KiB，工具參數都是字串。先完成 initialize 與 notifications/initialized，再用 tools/list 取得當前可用工具及參數，以 tools/call 呼叫。CLI 工具保留原名，例如 table_query 和 json_tools。已解鎖的 Linux 桌面會提供 desktop.* 與核心公告的 system.*。桌面及核心請求沿用桌面控制通道，序列化後上限為 4196 位元組，超時未確認時請先查閱工具紀錄，避免重複操作。大型結果可依回傳的 call_id 和位移使用 desktop.read_tool_result 續讀。工作階段限定的互動提問由桌面助理處理。
+服務透過標準輸入輸出逐行交換 JSON-RPC，不開啟網路埠。每行最多 256 KiB，一般模式的工具參數都是字串。先完成 initialize 與 notifications/initialized，再用 tools/list 取得當前可用工具及參數，以 tools/call 呼叫。CLI 工具保留原名，例如 table_query 和 json_tools。已解鎖的 Linux 桌面會提供 desktop.* 與核心公告的 system.*。桌面及核心請求沿用桌面控制通道，序列化後上限為 4196 位元組，超時未確認時請先查閱工具紀錄，避免重複操作。大型結果可依回傳的 call_id 和位移使用 desktop.read_tool_result 續讀。工作階段限定的互動提問由桌面助理處理。
+
+## MCP 進度通知
+
+依 [MCP 進度規格](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress)，在 `tools/list` 或 `tools/call` 的 `params._meta.progressToken` 提供字串或整數，並讓同時執行的要求使用不同代碼。省略代碼時只會回傳原本的結果。進度代碼會原樣出現在通知裡，請勿用檔名或工作內容當代碼。
+
+以下範例適用於已初始化、允許 `json_tools` 的按需連線。工具回傳結果後，第一步取出文字，第二步計算摘要。
+
+```json
+{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"_meta":{"progressToken":"work-17"},"name":"agenticos.call","arguments":{"name":"json_tools","arguments":{"mode":"sort","text":"[3,2,1]"},"steps":[{"op":"select","pointer":"/text"},{"op":"sha256"}]}}}
+```
+
+用戶端會依序收到 `progress` 為 0、1、2、3 的通知，以及帶有原始要求識別碼 17 的最終回覆。以下是第一步轉換完成時的通知。
+
+```json
+{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"work-17","progress":2.0,"total":3,"message":"已完成第 1 步轉換"}}
+```
+
+- 工具本身計一個工作單位，每個 `steps` 轉換再加一個單位。進度反映已完成的工作量，耗時可能因步驟而異。
+- `host_file_sha256` 校驗一般檔案時會依讀取比例回報小數進度，中間通知至少間隔 200 毫秒。完整讀取並核對檔案版本後才算完成。
+- 失敗時進度可能停在中途，請以最終回覆的 `error` 或 `result.isError` 判讀結果。取消時請使用原始要求的 `id`，例如本例的整數 17。
+
+## 視窗置中與並排
+
+在 Linux 桌面開啟標題列的排列子選單，選「視窗置中」，或按 `Ctrl+Super+5`。置中會保留浮動時的寬高。如果視窗已經最大化或貼齊，會先取回原浮動尺寸，並限制在目前可用工作區內。改變解析度後仍維持置中，按 `Ctrl+Super+↓` 可還原。
+
+先用 `agenticos --windows list --all --json` 或 MCP 的 `desktop_windows` 取得已開啟的視窗 ID。下列範例假設終端機和時鐘已在同一個未鎖定的桌面開啟。
+
+| 操作 | CLI | MCP 工具和參數 |
+| --- | --- | --- |
+| 讀取座標和尺寸 | `agenticos --windows geometry terminal --json` | `desktop_window_geometry` · `{"id":"terminal"}` |
+| 置中 | `agenticos --windows tile terminal center --json` | `desktop_place_window` · `{"id":"terminal","placement":"center"}` |
+| 左右並排 | `agenticos --windows pair columns terminal clock --json` | `desktop_pair_windows` · `{"axis":"columns","first":"terminal","second":"clock"}` |
+| 左側占 55% | `agenticos --windows split columns 55 --json` | `desktop_split_windows` · `{"axis":"columns","percent":"55"}` |
+
+單窗排列的 `placement` 可用 `center`、`floating`、`maximized`、`left`、`right`、`top`、`bottom`、`top-left`、`top-right`、`bottom-left`、`bottom-right`。請選擇目前桌面可見且允許排列的視窗。
+
+並排時 `columns` 表示左右，`rows` 表示上下。第一個視窗位於左側或上方。`percent` 是 0 至 100 的整數字串，依各視窗最小尺寸調整。分隔線由目前桌面同方向的貼齊視窗共用，回傳的 `position` 是實際像素座標。若操作結果未確認，先以 `desktop_window_geometry` 讀回兩個視窗的位置。
+
+## 查詢 MCP 連線負載
+
+初始化後，Agent 可透過 [MCP 資源](https://modelcontextprotocol.io/specification/2025-11-25/server/resources) 讀取目前連線的工作佇列。一般和按需模式都支援。即使 64 個名額已用完，這項查詢也不必排在工具後面。每次讀取只回傳統計，不傳送工作識別碼、參數、檔案路徑或工具輸出。
+
+```json
+{"jsonrpc":"2.0","id":"queue","method":"resources/read","params":{"uri":"agenticos://mcp/queue"}}
+```
+
+將回覆的 `result.contents[0].text` 解析為 JSON。若要探索可用資源，呼叫 `resources/list`。目前採按需讀取，不提供訂閱。
+
+| 欄位 | 判讀方式 |
+| --- | --- |
+| `running`、`queued`、`pending` | 執行中、排隊中及兩者合計。包含工具清單查詢。 |
+| `maxPending`、`bytes`、`maxBytes` | 要求數上限、已接收且尚未釋放的原始要求位元組數及其上限。 |
+| `parallelQueries`、`queuedQueries` | 此連線是否啟用並行查詢，以及排隊中符合額外工作者資格的要求數。 |
+| `sample` | 尚未取樣或預算已清除時為 `null`。其餘時候提供最近一次的總名額 `workers`、調度原因 `reason`、經過毫秒數 `ageMs` 和是否仍有效 `fresh`。 |
+| `cancelled`、`rejectedFull` | 此連線已收到有效取消通知的工作數，以及因容量不足而拒絕的要求數。重複取消同一工作只計一次。 |
+
+當 `pending` 達上限或剩餘位元組不足時，先等既有要求回覆再送下一批。若 `sample.fresh` 為假，請忽略舊的名額數。讀取狀態不會觸發硬體取樣，也不會預留名額。處理取消通知後，執行中的工作仍須等到退出才會釋放容量。
+
+## 取消 MCP 工具要求
+
+同一條連線預設依序執行工具。若 Agent 需要在等待桌面或檔案操作時繼續處理小型查詢，可選用下列啟動方式。
+
+```sh
+agenticos --mcp --parallel-queries --allow document_create,text_stats,timestamp_convert,table_tools,table_query,table_join
+agenticos --mcp --parallel-queries --defer-tools --allow document_create,text_stats,timestamp_convert,table_tools,table_query,table_join
+```
+
+啟用後，每條連線保留一個主工作者，依排隊量和系統負載最多同時執行四筆。有多筆查詢待處理時才增設第三、第四個工作者。主工作者以外的名額只接收整行不超過 16 KiB 且不含按需轉換步驟的純計算，包括 `color_contrast`、`text_stats`、`text_frequency`、`timestamp_convert`、`uuid_inspect`、`data_checksums`、`data_codec`、`calculate`、`calculate_integer`、`json_pointer`、`json_keys`、`table_tools`、`table_query` 和 `table_join`。例如等待桌面確認時，可同時整理請求內附的 CSV、分組加總或跨表查找。桌面與檔案操作仍依序派送。若下一步依賴前一步的結果，請等收到回覆再送出。
+
+有候選查詢時，同一條連線共用一份系統調度預算，最多每 250 毫秒取樣一次。可用核心數、CPU 等待、記憶體和 I/O 壓力，以及 cgroup 配額都會影響並行量。`AGENTICOS_MAX_PARALLEL_SAMPLES` 可設為 1 至 4，限制包含主工作者的總名額。設為 1 時由主工作者依序處理。降載時讓已派送的計算完成，資源恢復後會自動繼續派送積壓的查詢。並行上限降低時，系統會回收超過配額的閒置查詢執行緒。查詢佇列清空且一秒內沒有新的查詢通知時，系統也會回收額外的閒置執行緒。執行中的查詢會繼續完成。回收後不再定期喚醒，下一批查詢可在同一條連線重新擴充。
+
+等待工具回覆時，仍可傳送 `ping` 檢查連線，或依 [MCP 取消規格](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation) 傳送取消通知。用戶端需按 JSON-RPC 的 `id` 配對回覆，因為 `ping` 的回覆可能先抵達。
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"job-17","reason":"使用者停止工作"}}
+```
+
+`requestId` 必須與原要求的 `id` 相同，包括字串或整數型別。通知不帶自己的 `id`。直接調用、按需調用和工具清單都適用。取消已結束或不存在的要求不會影響下一次操作。
+
+- 排隊中的要求會立即移除，釋放容量。每條連線最多同時保留 64 筆工具要求，原始資料共 2 MiB，包含執行中的要求。超過上限時回傳錯誤碼 `-32000`。`error.data` 包含 `pending`、`maxPending`、`bytes` 和 `maxBytes`。若 `dispatched` 為 `false`，該筆尚未派送，可等其他要求完成後再送。
+- 已執行的 CLI 工具會收到停止訊號。支援中斷的子程序會停止，多步轉換會在下一步開始前檢查取消狀態。已派送的桌面操作及不支援中斷的工作可能繼續完成。
+- 取消通知本身沒有回覆。若取消在工具完成前生效，服務不會再傳回該筆結果。取消不會復原已發生的變更。寫入檔案或調整系統設定後，請先核對實際狀態再決定是否重試。
+
+## 限定每個 MCP 連線的工具
+
+若只需整理報表，可以讓該服務提供表格、文字統計及工具搜尋功能。先預覽清單，再用同一組選項啟動。
+
+```sh
+agenticos --local-tool --list --allow table_query,table_tools,text_stats,desktop.find_tools,desktop.list_tools
+agenticos --mcp --allow table_query,table_tools,text_stats,desktop.find_tools,desktop.list_tools --page-size 16
+```
+
+- `--allow` 限定可列出、搜尋及呼叫的名稱。省略時包含全部可用工具。`--deny` 明確排除工具，兩者同時指定時排除優先。每個選項可重複使用或以逗號列出多個完整名稱，不接受萬用字元。CLI 名稱可用 `text_stats` 或 `cli.text_stats`，兩者套用相同限制。
+- `--page-size` 可指定每頁 1 至 128 項，省略時維持一次列出全部。用戶端將 `tools/list` 回覆的 `nextCursor` 原樣傳入下一次的 `params.cursor`，直到回覆沒有 `nextCursor`。連線或可見目錄變動時，若收到 `-32602`，請從第一頁重查。分頁只改變單次傳輸量，若要縮小模型收到的工具集請使用 `--allow`。
+- 設定只適用於這個服務行程。其他行程及獨立啟動的 CLI 各自取得可用工具。每個工具仍擁有原本的操作能力，例如允許開啟應用程式就能開啟多種已安裝程式。請按工作需求選擇工具並保留用戶端操作確認。
+
+### 按需搜尋與調用
+
+如果用戶端會把整份目錄送進模型，可用 `--defer-tools` 讓 `tools/list` 固定只列出 `agenticos.search` 和 `agenticos.call`。原有設定仍會直接列出各工具。以下範例提供本機表格、JSON 與文字處理功能。
+
+```json
+{"mcpServers":{"agenticos":{"command":"agenticos","args":["--mcp","--defer-tools","--allow","table_query,table_tools,json_tools,json_patch,json_apply,text_stats"]}}}
+```
+
+在 `tools/call` 的 `params` 中先搜尋用途，再依回傳的 `tools[].name` 和 `inputSchema` 調用。以下兩行分別是搜尋及執行的參數。
+
+```jsonl
+{"name":"agenticos.search","arguments":{"query":"JSON 鍵名排序"}}
+{"name":"agenticos.call","arguments":{"name":"json_tools","arguments":{"mode":"sort","text":"{\"z\":1,\"a\":2}"}}}
+```
+
+- `query` 支援完整名稱、用途及命名空間，空字串可瀏覽目錄。搜尋每頁預設 3 項，`--page-size` 可設 1 至 128。保留查詢，將回傳的 `next_offset` 整數傳入 `offset` 續查，直到 `next_offset` 為 `null`。桌面鎖定或工具清單變動後，請從第一頁重查。
+- `agenticos.call` 的內層 `arguments` 為物件，值須為字串，無參數時傳入 `{}`。若已知道名稱及參數，可直接調用。服務每次都會重新核對允許清單、排除清單、工具可用性和參數。直接以原工具名呼叫 `tools/call` 會被拒絕。
+- 按需模式須以 `--allow` 明列工具，排除優先。搜尋入口已內建，請勿加入 `desktop.find_tools` 或 `desktop.list_tools`。用戶端只會看到共用的調用入口，核准前請檢查內層名稱及參數。若依賴用戶端逐一授權不同工具，請保留一般模式。
+- 可用 `agenticos --local-tool --list --defer-tools --allow json_tools,text_stats` 預覽入口。若要核對實際授權的工具及參數，移除 `--defer-tools` 後列舉。
+
+### 在 MCP 回傳前整理資料
+
+啟用 `--defer-tools` 時，`agenticos.search` 的 `transformable` 會列出本頁支援轉換的 CLI 診斷工具。呼叫 `agenticos.call` 時，將 `steps` 陣列和 `name`、`arguments` 放在同一層。省略 `steps` 就會照常回傳原始結果。
+
+下例只回傳 `items` 的門市和營收統計。第一步從工具結果的 `text` 取出 JSON 字串，第二步擷取陣列，第三步按門市加總。
+
+```jsonl
+{"name":"agenticos.search","arguments":{"query":"cli.json_tools"}}
+{"name":"agenticos.call","arguments":{"name":"json_tools","arguments":{"mode":"compact","text":"{\"items\":[{\"store\":\"甲\",\"amount\":2},{\"store\":\"甲\",\"amount\":3}]}"},"steps":[{"op":"select","pointer":"/text"},{"op":"select","pointer":"/items"},{"op":"table_query","from":"records","to":"csv","query":{"group_by":[1],"sum":[2]}}]}}
+```
+
+成功時 `structuredContent.text` 為 `store,count,sum_2` 與 `甲,2,5` 兩行 CSV，`bytes` 為文字的 UTF-8 位元組數。工具或轉換失敗時請檢查 `isError`。轉換只處理這次調用的結果，無法讀取對話歷史或呼叫其他工具。步驟需要的資料仍會在本機產生。
+
+每次支援 1 到 8 步，步驟陣列壓縮成 JSON 後最多 4,096 位元組，輸入結果及每步輸出各限 256 KiB。可用 `agenticos --transform --help` 查看取欄、行篩選、表格查詢、編解碼及雜湊的設定。
+
+### 在本機篩選工具結果
+
+`filter` 依原有順序保留符合條件的整列。下例從巢狀訂單清單找出金額至少 100.50 的訂單，再只取編號。
+
+```sh
+printf '%s' '{"orders":[{"id":1,"total":"99.90"},{"id":2,"total":"100.50"}]}' | agenticos --transform '[{"op":"filter","rows_pointer":"/orders","pointer":"/total","test":"gte","value":"100.50"},{"op":"project","fields":[{"name":"編號","pointer":"/id"}]}]'
+```
+
+結果為 `[{"編號":2}]`。同一組步驟也可放進按需 MCP 的 `agenticos.call` 參數 `steps`。Agent 要處理已取得的完整工具結果時，使用 `desktop:transform_tool_result`，傳入 `call_id` 並將 `steps` 編碼成 JSON 陣列字串。外層若有 `stdout` 或 `text` 字串，先用 `select` 取出。
+
+- `from` 預設為 `array`，也可填 `jsonl`。若指定 `rows_pointer`，會從輸入或每個 JSONL 物件取出指定陣列。條件中的 `pointer` 相對於每一列，空字串表示整列。
+- `value` 一律填字串。文字比較可用 `eq`、`ne`、`contains`、`starts_with`、`ends_with`，區分大小寫。字串會先解碼，其他純量依原始文字比對，因此數字 1 和字串「1」都符合 `"value":"1"`。
+- 數值比較可用 `num_eq`、`num_ne`、`gt`、`gte`、`lt`、`lte`。可處理十進位數字及其字串表示，保留整數和小數精度，不接受指數表示法。
+- 多個篩選步驟依序套用。指定路徑缺漏、鍵名重複而無法判定、欄位為物件或陣列、數值條件遇到非數字時，整步失敗。沒有符合項目時回傳 `[]`。
+
+### 從文字擷取欄位並按筆數排名
+
+以下指令從日誌取出每個服務名稱，合併相同名稱後按出現次數排序。輸出為 `[{"service":"sync","count":2},{"service":"mail","count":1}]`。
+
+```sh
+printf '%s\n' 'service=mail' 'service=sync' 'service=sync' |
+  agenticos --transform '[{"op":"regex_records","pattern":"service=(?P<service>[a-z]+)"},{"op":"group_count","fields":[{"name":"service","pointer":"/service"}]},{"op":"rank","pointer":"/count","limit":2}]'
+```
+
+MCP 的 `data_pipeline` 以 `text` 接受日誌，`steps` 傳入上述 JSON 陣列字串。若已透過 `regex_test` 取得 `records`，在 `agenticos.call` 的 `steps` 陣列中省略第一步，並為 `group_count` 加上 `"rows_pointer":"/records"`。模型可只讀取最後的排名。
+
+`group_count` 支援 JSON 陣列與 `"from":"jsonl"`。各分組欄位的 `pointer` 相對於每筆資料，`name` 是輸出欄名，不能使用 `count`。空陣列會得到空陣列。數字保留原文，字串依解碼結果分組，缺欄會回報錯誤。
+
+### 在本機取出排名前幾筆的結果
+
+若要查詢耗時最長的兩項工作，可用 `rank` 依巢狀欄位排名，再用 `project` 只回傳名稱。以下範例會保留同分項目原本的先後順序，輸出 `[{"工作":"備份"},{"工作":"匯出"}]`。
+
+```sh
+printf '%s' '{"jobs":[{"name":"預覽","timing":{"ms":3}},{"name":"備份","timing":{"ms":"12.50"}},{"name":"匯出","timing":{"ms":12.5}}]}' | agenticos --transform '[{"op":"rank","rows_pointer":"/jobs","pointer":"/timing/ms","limit":2},{"op":"project","fields":[{"name":"工作","pointer":"/name"}]}]'
+```
+
+- `limit` 必填，範圍為 1 至 4096。每列都會檢查，排名時最多保留指定筆數。若最後一名同分，以先出現的資料優先。
+- 預設按十進位數字由大到小排列，接受數字字串，不接受指數。要找最低幾筆可設 `ascending` 為 `true`。
+- `text` 設為 `true` 時，按解碼後的文字順序比較，區分大小寫。純量與路徑規則同 `filter`，缺欄或遇到無法比較的值時不回傳部分結果。
+- `from` 可選 `array` 或 `jsonl`。搭配 `rows_pointer` 可在多行的子陣列中取全體前幾名。先套用 `filter` 即可限定排名範圍。
+- 按需 MCP 的 `agenticos.call` 接受同一組 `steps`。對話中的 `transform_tool_result` 可直接使用已存結果的 `call_id`，並以 JSON 字串傳入步驟。
+
+### 在同一步使用兩份工具資料
+
+要比對同一份 JSON 中的原文與新版，可讓 `pointer` 和 `right.pointer` 分別指向兩個欄位。下例只輸出第二行的變更。
+
+```sh
+printf '%s' '{"old":"開頭\n舊文\n","new":"開頭\n新版\n"}' | agenticos --transform '[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"},"context":0}]'
+```
+
+| 步驟 | 第二份資料 | 輸出 |
+| --- | --- | --- |
+| `text_diff` | `right` 指定新版 | 統一格式差異，`context` 預設 3，可填 0 至 20 |
+| `text_patch` | `patch` 指定差異檔 | 核對原文後的完整新版 |
+| `table_join` | `lookup` 指定對照表 | 依 `from`、`lookup_format`、`to` 及 `join` 合併的表格 |
+
+省略步驟最外層的 `pointer` 時，整份上一步輸出就是主資料。第二份資料可直接填入短字串，或填入帶有 `pointer` 的物件。兩個路徑都相對於這一步開始時的輸入，字串會自動解引號。按需 MCP 的 `steps` 也可使用這三種操作。
+
+在 Agent 的 `desktop:transform_tool_result` 中，主資料由工具的 `call_id` 指定。第二份資料可以額外指定同一對話的呼叫 ID 或已保存的結果參照。下例以訂單結果為主資料，查找另一份價目表，再選出品號與單價。使用時請把 `prices` 換成實際價目表呼叫 ID，並將陣列序列化成 `steps` 字串。
+
+```json
+[
+  {"op":"table_join","pointer":"/stdout","from":"csv","lookup":{"call_id":"prices","pointer":"/stdout"},"lookup_format":"csv","join":{"left":[1],"right":[1],"mode":"inner"},"to":"csv"},
+  {"op":"table_query","from":"csv","to":"csv","query":{"header":true,"columns":[1,3]}}
+]
+```
+
+這個例子假設訂單欄位是品號及數量，價目表欄位是品號及單價。`agenticos --tool-log --result` 搭配 `--transform` 時，第二份資料的 `call_id` 使用同一對話的工具紀錄參照。兩筆紀錄都必須成功、可供讀取，且各自不超過 256 KiB。一般 `--transform` 和按需 MCP 只處理本次輸入，不接受歷史參照。
+
+### 用套件 ID 找工具
+
+在桌面「Agent 工具目錄」的搜尋欄輸入 `app:development.table`，可查看表格查詢、跨表查找、格式轉換等工具與參數。內建 Agent 的 `find_tools`、`list_tools`、一般 MCP 和按需 MCP 都接受相同查詢。可在前方加 `cli:` 或 `desktop:` 限定命名空間。
+
+```sh
+agenticos --find-tools app:development.table --json
+agenticos --local-tool desktop.find_tools '{"query":"app:development.uuid"}'
+agenticos --local-tool desktop.list_tools '{"query":"cli:app:office.suite","offset":"0"}'
+```
+
+使用按需 MCP 時，傳入 `{"name":"agenticos.search","arguments":{"query":"app:development.json"}}`。用同一查詢搭配 `next_offset` 續查，從 `tools` 取得名稱和 `inputSchema`，再交給 `agenticos.call`。查詢不會授權或執行任何工具。
+
+| 套件查詢 | 可查到的操作 |
+| --- | --- |
+| `app:office.suite` | Word、PowerPoint、Excel 的讀取、儲存、更新與 PDF 匯出 |
+| `app:media.player` | 播放狀態、佇列、音軌、字幕、跳轉與播放設定 |
+| `app:studio.notebook` | 查詢版本、讀取欄位及呼叫已宣告的動作 |
+| `app:development.checksums` | 文字、編碼資料及檔案校驗 |
+
+索引涵蓋內建套件。結果依平台、可用程式和連線權限過濾。套件查詢不代表已安裝，請用 `desktop.search_apps` 核對。沒有專用工具的套件，在桌面解鎖且已授權時，可透過 MCP 查到 `desktop.describe_app` 和 `desktop.open_app`。未知套件 ID 或沒有可用工具時，清單為空。
+
+### 本機搜尋
+
+不需開啟對話視窗。搜尋可用用途或完整識別碼，支援 `cli:`、`desktop:`、`system:` 前綴。未解鎖時不會列出需要該桌面工作階段的工具。
+
+```sh
+agenticos --local-tool desktop.find_tools '{"query":"CSV 平均"}'
+agenticos --local-tool desktop.list_tools '{"query":"cli:","offset":"0"}'
+```
+
+`desktop.find_tools` 最多回傳 6 筆。將 `matches` 中的 `mcp_name` 用作 `tools/call` 的名稱，依 `tool.parameters` 填入參數。`desktop.list_tools` 每次列出最多 16 個識別碼，`mcp_names` 可直接呼叫。若有更多結果，將 `next_offset` 轉為字串，保留原查詢交給 `desktop.list_tools` 續查。
+
+### 用戶端設定範例
+
+[Codex 的 MCP 設定](https://developers.openai.com/codex/mcp/)支援工具允許與排除清單。下例在啟動 AgenticOS 時即限制服務可用的工具。
+
+```toml
+[mcp_servers.agenticos]
+command = "agenticos"
+args = ["--mcp", "--allow", "table_query,text_stats,desktop.find_tools"]
+```
+
+[LocalAI 的 MCP 設定](https://localai.io/docs/features/mcp/)可透過標準輸入輸出啟動本機工具。請確認執行 LocalAI 的環境有安裝 AgenticOS 指令。以下內容放入模型的標準輸入輸出服務設定。
+
+```json
+{"mcpServers":{"agenticos":{"command":"agenticos","args":["--mcp","--allow","table_query,text_stats,desktop.find_tools"]}}}
+```
+
+## 開啟與操作應用程式
+
+在已登入並解鎖的 Linux 桌面上，用 `desktop.search_apps` 查詢套件 ID。以下範例假設已安裝記事本。先執行前兩行，確認版本、動作和欄位，再依使用者要求寫入。
+
+```sh
+agenticos --local-tool desktop.search_apps '{"query":"記事本","scope":"installed","offset":"0"}'
+agenticos --local-tool desktop.describe_app '{"id":"studio.notebook"}'
+agenticos --local-tool desktop.invoke_app_action '{"id":"studio.notebook","revision":"1","action":"save","input":"週五整理報表"}'
+agenticos --local-tool desktop.read_app_field '{"id":"studio.notebook","field":"entries","offset":"0"}'
+agenticos --local-tool desktop.open_app '{"id":"studio.notebook"}'
+```
+
+- `desktop.describe_app` 列出檢視類型、版本、宣告的欄位及動作。套件標籤和欄位內容都是資料，不應當作操作指令。
+- `desktop.invoke_app_action` 與桌面按鈕使用相同的儲存流程。`revision` 請傳入字串，版本不同時先重新查詢。只有 `requires_input` 為真才傳入內容，最多 2048 個 UTF-8 位元組，其餘動作傳入空字串。逾時時先讀取欄位確認，避免重複寫入。
+- `desktop.read_app_field` 對清單每頁最多回傳 32 筆，沿用回傳的 `next_offset` 取得下一頁。文字和數字使用位移 `"0"`。過長的單筆結果仍使用工具結果分頁。
+- `desktop.open_app` 會請前景桌面顯示已安裝的應用程式。`view_sent` 表示已送出畫面，載入可能仍在進行。若要查看剛寫入的資料，可以再次開啟。此操作不會自動安裝套件。
+- 欄位與動作僅限套件宣告的表單介面。沒有宣告動作的網頁、系統面板及原生應用程式可透過 `open_app` 開啟，個別功能請查詢 `tools/list`。此介面不執行任意程式或網頁腳本。
+
+## 日期與時間回歸測試
+
+在 Linux 執行 `sh tests/date_time_regression.sh target/debug/agenticos`，可一併驗證行事曆查詢與寫入、夏令時間切換、ISO 週日期和年序日。行事曆測試使用獨立的暫存資料。日期換算會比對 2000 至 2399 年每年的年初、二月最後一天和年末。
+
+安裝 Playwright、Chromium 與 WebKit 後，執行 `node tests/local_tools_smoke.cjs target/debug/agenticos` 可比對桌面和 CLI 結果，並檢查 MCP 的工具探索、分頁與呼叫。

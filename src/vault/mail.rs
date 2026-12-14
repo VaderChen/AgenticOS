@@ -577,12 +577,7 @@ fn encoded_subject(subject: &str) -> String {
 }
 
 fn recipients(to: &str) -> Result<Vec<&str>> {
-    let addresses: Vec<_> = to.split(',').map(str::trim).collect();
-    ensure!(
-        addresses.len() <= 20 && addresses.iter().all(|address| email(address)),
-        "invalid"
-    );
-    Ok(addresses)
+    crate::mailto::recipients(to).context("invalid")
 }
 
 fn write_base64(out: &mut impl Write, bytes: &[u8]) -> Result<()> {

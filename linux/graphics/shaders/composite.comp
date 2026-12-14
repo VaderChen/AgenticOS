@@ -70,9 +70,10 @@ uvec3 adjusted(uvec3 rgb) {
 #include "voice-orb.glsl"
 uint uiRgb(uvec2 q) {
     if(q.y>=f.bar_height)return surface(q);
+    uint p=sourceAt(q);
+    if ((p>>24u)==255u) return p&0xffffffu;
     uint y=min(f.sh-1u,f.bar_height+q.y/4u);
     uint a=surface(uvec2(q.x>5u?q.x-5u:0u,y)), b=surface(uvec2(min(f.sw-1u,q.x+5u),y));
-    uint p=sourceAt(q);
     uvec3 c=min(uvec3(255),channels(p)+((channels(a)+channels(b))/2u*(255u-(p>>24u))+127u)/255u);
     return (c.r<<16u)|(c.g<<8u)|c.b;
 }

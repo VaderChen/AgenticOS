@@ -25,6 +25,7 @@ const DEFAULT_CONTEXT: u8 = 3;
 struct Request<'a> {
     scope: &'a str,
     context_lines: u8,
+    ignore_space_change: bool,
     file: &'a Path,
     original: Option<&'a Path>,
     commit: Option<&'a str>,
@@ -45,6 +46,7 @@ struct Line<'a> {
 struct Diff<'a> {
     scope: &'a str,
     context_lines: u8,
+    ignore_space_change: bool,
     file: FileName,
     filters_disabled: bool,
     start: usize,
@@ -120,7 +122,10 @@ fn patch_config(command: &mut Command, root: &Path) {
     ]);
 }
 
-fn patch_options(command: &mut Command, context_lines: u8) {
+fn patch_options(command: &mut Command, context_lines: u8, ignore_space_change: bool) {
+    if ignore_space_change {
+        command.arg("--ignore-space-change");
+    }
     command.arg(format!("--unified={context_lines}"));
     command.args([
         "--patch",
@@ -146,11 +151,12 @@ fn combined_patch(
     root: &Path,
     file: &Path,
     context_lines: u8,
+    ignore_space_change: bool,
 ) -> Result<Vec<u8>> {
     let (mut command, _) = repo.command_without_filters()?;
     patch_config(&mut command, root);
     command.args(["diff", "--cc", "--ignore-submodules=dirty"]);
-    patch_options(&mut command, context_lines);
+    patch_options(&mut command, context_lines, ignore_space_change);
     let (status, bytes) = repo.run(command.arg("--").arg(file), PATCH_LIMIT)?;
     let mut headers = bytes
         .split(|&b| b == b'\n')
@@ -198,6 +204,7 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
         original,
         commit: id,
         context_lines,
+        ignore_space_change,
         ..
     } = *request;
     ensure!(context_lines <= 100, "Git 差異前後行數須介於 0 與 100 之間");
@@ -266,7 +273,7 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
             _ => {}
         }
     }
-    patch_options(&mut command, context_lines);
+    patch_options(&mut command, context_lines, ignore_space_change);
     if scope != "untracked" {
         command.args([
             "--patch-with-raw",
@@ -295,12 +302,18 @@ fn patch(repo: &Repository<'_>, request: &Request<'_>, editor: bool) -> Result<P
         status.success() || (scope == "untracked" && status.code() == Some(1)),
         "無法讀取 Git 差異"
     );
+    // --patch-with-raw -z 在只剩被忽略的空白時可能只輸出分隔符。
+    if ignore_space_change && scope != "untracked" && bytes == [0] {
+        bytes.clear();
+    }
     if scope != "untracked" && !bytes.is_empty() {
         match patch_offset(&bytes, file, original)? {
             Some(offset) => {
                 bytes.drain(..offset);
             }
-            None if scope == "unstaged" => bytes = combined_patch(repo, root, file, context_lines)?,
+            None if scope == "unstaged" => {
+                bytes = combined_patch(repo, root, file, context_lines, ignore_space_change)?
+            }
             None => bytes.clear(),
         }
     }
@@ -368,7 +381,12 @@ fn preview<'a>(
     limit: usize,
     line_limit: usize,
 ) -> Result<Diff<'a>> {
-    let anchor = format!("{:x}", Sha256::digest(patch));
+    let mut hash = Sha256::new();
+    if request.ignore_space_change {
+        hash.update(b"ignore-space-change\0");
+    }
+    hash.update(patch);
+    let anchor = format!("{:x}", hash.finalize());
     ensure!(
         request
             .anchor
@@ -431,6 +449,7 @@ fn preview<'a>(
     Ok(Diff {
         scope: request.scope,
         context_lines: request.context_lines,
+        ignore_space_change: request.ignore_space_change,
         file: FileName::new(request.file.as_os_str().as_bytes()),
         filters_disabled,
         start: request.start,
@@ -464,6 +483,8 @@ pub(super) fn path_from_hex(value: &str) -> Result<PathBuf> {
 struct ToolRequest {
     scope: String,
     context_lines: Option<u8>,
+    #[serde(default)]
+    ignore_space_change: bool,
     file: Option<PathBuf>,
     file_hex: Option<String>,
     original: Option<PathBuf>,
@@ -500,6 +521,7 @@ pub(crate) fn diff_as_desktop(
     let request = Request {
         scope: &args.scope,
         context_lines: args.context_lines.unwrap_or(DEFAULT_CONTEXT),
+        ignore_space_change: args.ignore_space_change,
         file: &file,
         original: original.as_deref(),
         commit: args.commit.as_deref(),
@@ -659,7 +681,7 @@ fn write_origin(result: &serde_json::Value) -> Result<()> {
 }
 
 pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--context 行數] [--page 起始索引 anchor [--origin 頁內索引]]";
+    const USAGE: &str = "用法 agenticos --git-diff 目錄 staged|unstaged|untracked|commit 檔案 [--commit 提交] [--from 舊檔名] [--context 行數] [--ignore-space-change] [--page 起始索引 anchor [--origin 頁內索引]]";
     let [directory, scope, file, options @ ..] = args else {
         bail!("{USAGE}");
     };
@@ -669,6 +691,7 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
     let mut start = 0;
     let mut origin = None;
     let mut context_lines = None;
+    let mut ignore_space_change = false;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
@@ -687,6 +710,7 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
             Some("--from") if original.is_none() => {
                 original = Some(Path::new(options.next().context(USAGE)?));
             }
+            Some("--ignore-space-change") if !ignore_space_change => ignore_space_change = true,
             Some("--context") if context_lines.is_none() => {
                 let value = options.next().and_then(|s| s.to_str()).context(USAGE)?;
                 context_lines = Some(value.parse::<u8>().context(USAGE)?);
@@ -716,6 +740,7 @@ pub fn diff_command(args: &[OsString], ui: bool) -> Result<()> {
     let request = Request {
         scope: scope.to_str().context(USAGE)?,
         context_lines: context_lines.unwrap_or(DEFAULT_CONTEXT),
+        ignore_space_change,
         file: &file,
         original: original.as_deref(),
         commit,

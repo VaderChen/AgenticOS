@@ -267,3 +267,54 @@ do {
     print(error)
     exit(1)
 }
+
+// 以未省略背景取樣的整數公式驗證狀態列，涵蓋所有透明度和左右邊界。
+func checkStatusPixels() throws {
+    let w = 83, h = 61, bar = 28
+    var pixels = [UInt32](repeating: 0, count: w*h)
+    for i in pixels.indices {
+        let alpha = i < w*bar/2 ? 255 : i % 256
+        pixels[i] = UInt32(i * 31791) & 0xffffff
+        if i < w*bar { pixels[i] |= UInt32(alpha) << 24 }
+    }
+    let bytes = pixels.count * MemoryLayout<UInt32>.stride
+    guard let source = device.makeBuffer(bytes: pixels, length: bytes, options: .storageModeShared),
+          let output = device.makeBuffer(length: bytes, options: .storageModeShared),
+          let command = queue.makeCommandBuffer(), let enc = command.makeComputeCommandEncoder()
+    else { throw GlassTestError(message: "無法配置狀態列合成測試") }
+    var args = [UInt32](repeating: 0, count: 40)
+    let fields = [w,h,w,h,0,0x108,0x88,8,0,bar,0,0,0,0,w,h]
+    for (i,v) in fields.enumerated() { args[i] = UInt32(v) }
+    args[36] = UInt32(w*h)
+    args[39] = UInt32(w)
+    enc.setComputePipelineState(themePipeline)
+    enc.setBuffer(source, offset: 0, index: 0)
+    args.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+    enc.setBuffer(output, offset: 0, index: 2)
+    for index in 3...4 { enc.setBuffer(source, offset: 0, index: index) }
+    enc.dispatchThreadgroups(MTLSize(width: (w+7)/8, height: (h+7)/8, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    enc.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    guard command.status == .completed else { throw GlassTestError(message: "狀態列合成失敗") }
+    let result = output.contents().assumingMemoryBound(to: UInt32.self)
+    for i in pixels.indices {
+        let x = i % w, y = i / w
+        var expected = pixels[i]
+        if y < bar {
+            let row = (bar + y/4)*w
+            let left = pixels[row + max(0,x-5)], right = pixels[row + min(w-1,x+5)]
+            let inverse = 255 - (pixels[i] >> 24)
+            expected = 0
+            for shift in [0,8,16] {
+                let background = ((left >> shift & 255) + (right >> shift & 255)) / 2
+                let value = (pixels[i] >> shift & 255) + (background * inverse + 127) / 255
+                expected |= min(255,value) << shift
+            }
+        }
+        guard result[i] == expected else { throw GlassTestError(message: "狀態列像素不符，位置 \(x),\(y)") }
+    }
+}
+try checkStatusPixels()
+print("狀態列與桌面逐像素完全相符。")

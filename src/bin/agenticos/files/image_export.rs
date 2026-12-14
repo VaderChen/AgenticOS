@@ -181,14 +181,55 @@ struct Report {
     height: u32,
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transform {
+    crop: Option<[u32; 4]>,
+    #[serde(default)]
+    rotate: u16,
+    flip: Option<Flip>,
+    fit: Option<(u32, u32)>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Flip {
+    Horizontal,
+    Vertical,
+}
+
+pub(super) fn transform(
+    source: &Path,
+    destination: &Path,
+    raw: &OsStr,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if raw.len() > 4096 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let options: Transform =
+        serde_json::from_slice(raw.as_encoded_bytes()).map_err(|_| ErrorKind::InvalidInput)?;
+    if !matches!(options.rotate, 0 | 90 | 180 | 270) || matches!(options.fit, Some((0, _) | (_, 0)))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let report = convert(
+        source,
+        destination,
+        options,
+        &mut Progress::start(out, false, 3)?,
+    )?;
+    serde_json::to_writer(&mut *out, &report)?;
+    writeln!(out)
+}
+
 fn convert(
     source: &Path,
     destination: &Path,
-    fit: Option<&OsStr>,
+    options: Transform,
     progress: &mut Progress<'_>,
 ) -> io::Result<Report> {
     let format = export_format(destination)?;
-    let fit = fit.map(image_preview::dimensions).transpose()?;
     let (parent, name) = open_parent(destination)?;
     let parent_path = fd_path(&parent);
     let output_path = parent_path.join(name);
@@ -204,7 +245,32 @@ fn convert(
     let mut image = image_preview::decode(bytes, source_format)?;
     progress.completed = 1;
     progress.observe(Event::Checkpoint)?;
-    if let Some(fit) = fit {
+    // 以套用 EXIF 後的顯示座標裁切，接著旋轉、鏡射，最後等比例縮小。
+    if let Some([x, y, w, h]) = options.crop {
+        if w == 0
+            || h == 0
+            || w > image.width()
+            || h > image.height()
+            || x > image.width() - w
+            || y > image.height() - h
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        image = image.crop_imm(x, y, w, h);
+    }
+    use Orientation::*;
+    image.apply_orientation(match (options.rotate, options.flip) {
+        (0, None) => NoTransforms,
+        (90, None) => Rotate90,
+        (180, None) => Rotate180,
+        (270, None) => Rotate270,
+        (0, Some(Flip::Horizontal)) | (180, Some(Flip::Vertical)) => FlipHorizontal,
+        (0, Some(Flip::Vertical)) | (180, Some(Flip::Horizontal)) => FlipVertical,
+        (90, Some(Flip::Horizontal)) | (270, Some(Flip::Vertical)) => Rotate90FlipH,
+        (270, Some(Flip::Horizontal)) | (90, Some(Flip::Vertical)) => Rotate270FlipH,
+        _ => return Err(ErrorKind::InvalidInput.into()),
+    });
+    if let Some(fit) = options.fit {
         image = resize(image, fit);
     }
     let report = Report {
@@ -241,7 +307,16 @@ pub(super) fn run(
     ui: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let report = convert(source, destination, fit, &mut Progress::start(out, ui, 3)?)?;
+    let fit = fit.map(image_preview::dimensions).transpose()?;
+    let report = convert(
+        source,
+        destination,
+        Transform {
+            fit,
+            ..Default::default()
+        },
+        &mut Progress::start(out, ui, 3)?,
+    )?;
     if ui {
         return writeln!(out, "D\t{}\t{}", report.width, report.height);
     }

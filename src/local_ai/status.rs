@@ -30,6 +30,49 @@ pub(crate) struct Status {
     pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     start_ticks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch: Option<Launch>,
+}
+
+#[derive(Default, Serialize, Debug, PartialEq)]
+pub(crate) struct Launch {
+    threads: Option<u32>,
+    threads_batch: Option<u32>,
+    cache_ram_mib: Option<u32>,
+}
+
+// 僅保留啟動器傳入的數字，不傳出程序參數、檔名或憑證。未指定的值由引擎決定。
+fn launch_args(proc: &Path, pid: u32) -> Option<Launch> {
+    const MAX: u64 = 65536;
+    let mut bytes = Vec::new();
+    fs::File::open(proc.join(pid.to_string()).join("cmdline"))
+        .ok()?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX as usize || bytes.last() != Some(&0) {
+        return None;
+    }
+    let mut args = bytes[..bytes.len() - 1].split(|b| *b == 0).skip(1);
+    let mut launch = Launch::default();
+    while let Some(flag) = args.next() {
+        let (slot, allow_zero) = match flag {
+            b"--threads" => (&mut launch.threads, false),
+            b"--threads-batch" => (&mut launch.threads_batch, false),
+            b"--cache-ram" => (&mut launch.cache_ram_mib, true),
+            _ => continue,
+        };
+        let value = args.next()?;
+        if slot.is_some() || !value.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let n = std::str::from_utf8(value).ok()?.parse::<u32>().ok()?;
+        if n == 0 && !allow_zero {
+            return None;
+        }
+        *slot = Some(n);
+    }
+    (launch != Launch::default()).then_some(launch)
 }
 
 struct Runtime {
@@ -131,6 +174,7 @@ fn read_runtime(status_path: &Path, proc: &Path, probe: impl FnOnce() -> bool) -
         return Status::default();
     };
     let ready = probe();
+    let launch = launch_args(proc, runtime.pid);
     if !runtime.alive(proc) || fs::read_to_string(status_path).ok().as_deref() != Some(&record) {
         return Status::default();
     }
@@ -141,6 +185,7 @@ fn read_runtime(status_path: &Path, proc: &Path, probe: impl FnOnce() -> bool) -
         model: Some(runtime.model),
         pid: Some(runtime.pid),
         start_ticks: Some(runtime.started),
+        launch,
     }
 }
 
@@ -148,6 +193,15 @@ pub(crate) fn read() -> Status {
     read_runtime(Path::new(RUNTIME_FILE), Path::new("/proc"), || {
         health().unwrap_or(false)
     })
+}
+
+// 桌面與壓力查詢只核對程序身分，無須呼叫推論 HTTP 服務。
+pub(crate) fn current_launch() -> Option<Launch> {
+    read_runtime(Path::new(RUNTIME_FILE), Path::new("/proc"), || false).launch
+}
+
+fn display_value(n: Option<u32>) -> String {
+    n.map_or_else(|| "-".to_owned(), |v| v.to_string())
 }
 
 impl Status {
@@ -176,6 +230,18 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
     const USAGE: &str = "用法  agenticos --local-ai-status [--json | --help]";
     match options {
         [flag] if flag == "--help" => println!("{USAGE}"),
+        [flag] if flag == "--budget-ui" => {
+            let budget = crate::monitor::inference_budget();
+            let launch = current_launch().unwrap_or_default();
+            println!(
+                "{} {} {} {} {}",
+                budget.cache_ram_mib,
+                budget.threads.unwrap_or(0),
+                display_value(launch.cache_ram_mib),
+                display_value(launch.threads),
+                display_value(launch.threads_batch)
+            );
+        }
         [flag] if flag == "--json" => {
             serde_json::to_writer(io::stdout().lock(), &read())?;
             println!();
@@ -194,6 +260,14 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
             }
             if let Some(pid) = status.pid {
                 println!("程序 PID\t{pid}");
+            }
+            if let Some(launch) = status.launch {
+                println!(
+                    "啟動參數（生成執行緒 / 批次執行緒 / 快取 MiB）\t{} / {} / {}",
+                    display_value(launch.threads),
+                    display_value(launch.threads_batch),
+                    display_value(launch.cache_ram_mib)
+                );
             }
         }
         _ => bail!("{USAGE}"),
@@ -219,9 +293,17 @@ mod tests {
         )
         .unwrap();
         fs::write(&record, "v1\t411\t777\tcuda\tCUDA0\tqwen4-35b-a3b\n").unwrap();
+        let cmdline = pid.join("cmdline");
+        fs::write(&cmdline,b"loader\0--library-path\0/private/lib\0llama-server\0--threads\x003\0--threads-batch\x002\0--cache-ram\x000\0--api-key-file\0/private/api-key\0").unwrap();
         let cuda = read_runtime(&record, path, || true);
         assert_eq!(cuda.device.as_deref(), Some("CUDA0"));
         assert_eq!(cuda.pid, Some(411));
+        let json = serde_json::to_value(&cuda).unwrap();
+        assert_eq!(
+            json["launch"],
+            serde_json::json!({"threads":3,"threads_batch":2,"cache_ram_mib":0})
+        );
+        assert!(!json.to_string().contains("private"));
         assert_eq!(cuda.start_ticks, Some(777));
         assert!(cuda.state == State::Ready);
         let mut output = Vec::new();
@@ -233,6 +315,17 @@ mod tests {
             true
         });
         assert!(raced.state == State::Unknown);
+        assert!(raced.launch.is_none());
+        for bad in [
+            "x\0--threads\x001\0--threads\x002\0",
+            "x\0--cache-ram\x00123",
+            "x\0--threads\0bad\0",
+            "x\0--threads\x000\0",
+        ] {
+            fs::write(&cmdline, bad).unwrap();
+            assert!(launch_args(path, 411).is_none());
+        }
+        fs::write(&cmdline, b"llama-server\0--cache-ram\x00128\0").unwrap();
         let cpu = read_runtime(&record, path, || false);
         assert_eq!(cpu.backend, Some("cpu"));
         assert!(cpu.state == State::Unready);
@@ -240,6 +333,7 @@ mod tests {
         let stale = read_runtime(&record, path, || panic!("PID 已重新分配"));
         assert!(stale.state == State::Unknown);
         assert_eq!(stale.pid, None);
+        assert!(stale.launch.is_none());
         assert_eq!(stale.start_ticks, None);
         output.clear();
         stale.write_ui(&mut output).unwrap();

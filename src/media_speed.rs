@@ -1,4 +1,4 @@
-//! 原生播放器的倍速和播放狀態指令只送一次。桌面接受要求後，另外讀取引擎回報的實際值。
+//! 播放器的定位、倍速和播放狀態指令只送一次。桌面接受要求後，另外讀取引擎回報的實際值。
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -26,13 +26,74 @@ pub enum Receipt {
         #[serde(skip_serializing_if = "Option::is_none")]
         state: Option<String>,
     },
+    Position {
+        position_ms: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u32>,
+        state: String,
+    },
     Accepted {},
     NotDispatched {},
     Rejected {},
     OutcomeUnknown {},
 }
 
+// 播放中的回報包含指令傳輸和取樣時間，暫停時只允許時間基準換算誤差。
+pub fn at_position(target: u32, actual: u32, state: &str) -> bool {
+    match state {
+        "paused" => actual.abs_diff(target) <= 50,
+        "playing" => actual >= target.saturating_sub(50) && actual <= target.saturating_add(500),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Seek {
+    Milliseconds(u32),
+    Percent(u8),
+}
+
+impl Seek {
+    pub fn target(self, duration: Option<u32>) -> Option<u32> {
+        match (self, duration) {
+            (Self::Milliseconds(ms), None) => Some(ms),
+            (Self::Percent(percent @ 0..=100), Some(length @ 1..)) => {
+                Some((u64::from(length) * u64::from(percent) / 100) as u32)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Receipt {
+    pub(crate) fn checked_seek(bytes: &[u8], seek: Seek) -> Value {
+        match serde_json::from_slice::<Self>(bytes) {
+            Ok(Self::Position {
+                position_ms,
+                duration_ms,
+                state,
+            }) if seek
+                .target(duration_ms)
+                .is_some_and(|target| at_position(target, position_ms, &state))
+                && duration_ms.is_none_or(|length| position_ms <= length) =>
+            {
+                let mut result = json!({"desktop_acknowledged":true,"observed":true,"position_ms":position_ms,"state":state});
+                if let Some(duration) = duration_ms {
+                    result["duration_ms"] = json!(duration);
+                }
+                result
+            }
+            Ok(Self::NotDispatched {}) => {
+                json!({"error":"media_seek_not_dispatched","execution_state":"not_dispatched","dispatched":false})
+            }
+            Ok(Self::Rejected {}) => json!({"error":"media_seek_rejected","dispatched":true}),
+            other => {
+                json!({"error":"media_seek_request_unconfirmed","execution_state":"outcome_unknown",
+                "desktop_acknowledged":matches!(other,Ok(Self::Accepted{})).then_some(true)})
+            }
+        }
+    }
+
     pub(crate) fn checked_result(bytes: &[u8], target: &str) -> Value {
         let state = match target {
             "pause" => Some("paused"),
@@ -105,5 +166,46 @@ fn media_speed_checks_observation_and_delivery() {
         br#"{"outcome":"accepted"}"#,
     ] {
         assert_eq!(check(raw)["execution_state"], "outcome_unknown");
+    }
+}
+
+#[test]
+fn seek_checks_position_and_motion() {
+    assert!(at_position(0, 0, "paused"));
+    assert!(at_position(u32::MAX, u32::MAX, "playing"));
+    assert!(!at_position(43000, 42900, "playing"));
+    assert!(!at_position(43000, 43000, "buffering"));
+    let data = br#"{"outcome":"position","position_ms":43100,"state":"playing"}"#;
+    assert_eq!(
+        Receipt::checked_seek(data, Seek::Milliseconds(43000))["observed"],
+        true
+    );
+    assert_eq!(
+        Receipt::checked_seek(data, Seek::Milliseconds(44000))["execution_state"],
+        "outcome_unknown"
+    );
+    assert!(!at_position(43000, 43100, "paused"));
+}
+
+#[test]
+fn percent_seek_checks_duration_and_media_position() {
+    assert_eq!(Seek::Percent(50).target(Some(u32::MAX)), Some(u32::MAX / 2));
+    assert_eq!(Seek::Percent(100).target(Some(u32::MAX)), Some(u32::MAX));
+    assert_eq!(Seek::Percent(101).target(Some(1000)), None);
+    assert_eq!(Seek::Percent(0).target(Some(0)), None);
+    let seek = Seek::Percent(50);
+    let valid =
+        br#"{"outcome":"position","position_ms":108000,"state":"paused","duration_ms":216001}"#;
+    assert_eq!(Receipt::checked_seek(valid, seek)["observed"], true);
+    for raw in [
+        &br#"{"outcome":"position","position_ms":108000,"state":"paused"}"#[..],
+        br#"{"outcome":"position","position_ms":108000,"state":"playing","duration_ms":240000}"#,
+        br#"{"outcome":"position","position_ms":108000,"state":"buffering","duration_ms":216000}"#,
+        br#"{"outcome":"position","position_ms":0,"state":"paused","duration_ms":0}"#,
+    ] {
+        assert_eq!(
+            Receipt::checked_seek(raw, seek)["execution_state"],
+            "outcome_unknown"
+        );
     }
 }

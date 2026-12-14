@@ -41,12 +41,73 @@
   }
   let render;
   if(stats){
-    bar.hidden=true;
+    const modes=[
+      "Summary|Character frequency|Word frequency|Line frequency|Total|Distinct|Top 10",
+      "摘要|字元頻率|詞頻|整行頻率|總數|相異項目|前 10 名",
+      "概要|文字の出現頻度|単語の出現頻度|行の出現頻度|総数|種類|上位 10 件",
+      "요약|문자 빈도|단어 빈도|줄 빈도|전체|고유 항목|상위 10개"
+    ][lang].split("|");
+    const mode=select(type,modes.slice(0,4)), summary=document.createElement("span");
+    summary.id="summary";
+    bar.append(summary);
+    function frequency(text,index){
+      const counts=new Map();
+      let total=0;
+      function add(key){
+        counts.set(key,(counts.get(key)||0)+1);
+        total++;
+      }
+      if(index===1){
+        for(const c of text)if(!/\p{White_Space}/u.test(c))add(c);
+      }else if(index===2){
+        for(const [word] of text.matchAll(/\P{White_Space}+/gu))add(word);
+      }else{
+        for(const line of text.split(/[\r\n]/)){
+          let start=0,end=line.length;
+          while(start<end&&/\p{White_Space}/u.test(line[start]))start++;
+          while(end>start&&/\p{White_Space}/u.test(line[end-1]))end--;
+          if(start<end)add(line.slice(start,end));
+        }
+      }
+      // 同次數保留首次出現順序，僅保存前十名的排序結果。
+      const top=[];
+      for(const pair of counts){
+        if(top.length===10&&top[9][1]>=pair[1])continue;
+        const i=top.findIndex(row=>row[1]<pair[1]);
+        top.splice(i<0?top.length:i,0,pair);
+        if(top.length>10)top.pop();
+      }
+      summary.textContent=modes[4]+" "+total+" · "+modes[5]+" "+counts.size+(counts.size>10?" · "+modes[6]:"");
+      const names=top.map(([key])=>{
+        let n=0,preview="";
+        for(const c of key){
+          if(n++===80)return preview+"…";
+          preview+=c;
+        }
+        return preview;
+      });
+      show(names,top.map(row=>row[1]));
+      $("dl").childNodes.forEach((row,i)=>{
+        row.style.setProperty("--share",100*top[i][1]/top[0][1]+"%");
+        row.firstChild.dir="auto";
+        row.firstChild.title=top[i][0];
+      });
+      if(top.length)output=modes[index]+" · "+summary.textContent+"\n"+output;
+    }
     input.placeholder=["Paste or type text","貼上或輸入文字","テキストを入力","텍스트 입력"][lang];
     const labels=["Characters|Non-space|Words|Lines|Paragraphs|UTF-8 bytes","字元|不含空白|詞數|行數|段落|UTF-8 位元組","文字数|空白を除く|単語数|行数|段落|UTF-8 バイト","글자|공백 제외|단어|줄|단락|UTF-8 바이트"][lang].split("|");
-    $("#hint").textContent=["Unicode code points · Words separated by whitespace","按 Unicode 碼位計數，詞以空白分隔","Unicode コードポイント・空白区切り","유니코드 코드 포인트 · 공백으로 단어 구분"][lang];
+    const baseHint=["Unicode code points · Words separated by whitespace","按 Unicode 碼位計數，詞以空白分隔","Unicode コードポイント・空白区切り","유니코드 코드 포인트 · 공백으로 단어 구분"][lang];
     render=()=>{
-      const text=input.value;
+      const text=input.value, index=mode.selectedIndex;
+      $("dl").classList.toggle("ranking",index!==0);
+      $("#hint").textContent=index===3?[
+        "Blank lines and surrounding whitespace are ignored",
+        "略過空白行並移除每行首尾空白",
+        "空行と行頭・行末の空白を除く",
+        "빈 줄과 줄 양쪽 공백 제외"
+      ][lang]:baseHint;
+      summary.textContent="";
+      if(index)return frequency(text,index);
       let chars=0,visible=0,words=0,lines=0,paragraphs=0,inside=false,blank=true,previous=false;
       for(const c of text){
         chars++;
@@ -60,20 +121,54 @@
       show(labels,[chars,visible,words,lines,paragraphs,new TextEncoder().encode(text).length]);
     };
   }else if(time){
-    const labels=["UTC|Unix (s)|Unix (ms)","世界協調時間 UTC|Unix 秒|Unix 毫秒","UTC|Unix 秒|Unix ミリ秒","UTC|Unix 초|Unix 밀리초"][lang].split("|");
-    const format=select(source,[labels[1],labels[2],"RFC 3339"]);
-    $("#hint").textContent="RFC 3339  ·  2026-01-01T08:00:00+08:00";
+    const labels=[
+      "UTC|Unix (s)|Unix (ms)|ISO week date|Ordinal date",
+      "世界協調時間 UTC|Unix 秒|Unix 毫秒|ISO 週日期|年序日",
+      "UTC|Unix 秒|Unix ミリ秒|ISO 週日付|年間通算日",
+      "UTC|Unix 초|Unix 밀리초|ISO 주차 날짜|연중 일자"
+    ][lang].split("|");
+    const format=select(source,[labels[1],labels[2],"RFC 3339",labels[3],labels[4]]);
+    const day=86400000;
+    const weekday=ms=>new Date(ms).getUTCDay()||7;
+    const yearStart=year=>Date.parse(year+"-01-01T00:00:00Z");
+    function weekStart(year){
+      const jan4=yearStart(year)+3*day;
+      return jan4-(weekday(jan4)-1)*day;
+    }
+    function calendar(ms){
+      const midnight=Math.floor(ms/day)*day, dow=weekday(midnight);
+      const year=new Date(ms).toISOString().slice(0,4);
+      // 當週星期四所在的年份決定 ISO 週年。
+      const weekYear=new Date(midnight+(4-dow)*day).toISOString().slice(0,4);
+      const week=1+Math.floor((midnight-weekStart(weekYear))/(7*day));
+      const ordinal=1+(midnight-yearStart(year))/day;
+      return [weekYear+"-W"+String(week).padStart(2,"0")+"-"+dow,year+"-"+String(ordinal).padStart(3,"0")];
+    }
+    function parseCalendar(raw,i){
+      const match=(i===3?/^(\d{4})-W(\d\d)-([1-7])$/:/^(\d{4})-(\d{3})$/).exec(raw);
+      if(!match||match[1]==="0000")throw Error();
+      const [,year,n,dow]=match;
+      return i===3?weekStart(year)+((n-1)*7+Number(dow)-1)*day:yearStart(year)+(n-1)*day;
+    }
     function current(){
       const ms=Date.now();
-      input.value=[Math.floor(ms/1000),ms,new Date(ms).toISOString()][format.selectedIndex];
+      input.value=[Math.floor(ms/1000),ms,new Date(ms).toISOString(),...calendar(ms)][format.selectedIndex];
     }
     current();
     render=()=>{
       const raw=input.value.trim(), i=format.selectedIndex;
-      const ms=i===2?parseDate(raw):/^[+-]?\d+$/.test(raw)?Number(raw)*(i?1:1000):NaN;
+      const ms=i>=3?parseCalendar(raw,i):i===2?parseDate(raw):/^[+-]?\d+$/.test(raw)?Number(raw)*(i?1:1000):NaN;
       if(!Number.isSafeInteger(ms)||ms< -62135596800000||ms>253402300799999)throw Error();
-      show(labels,[new Date(ms).toISOString(),ms/1000,ms]);
+      const dates=calendar(ms);
+      if(i>=3&&dates[i-3]!==raw)throw Error();
+      show(labels,[new Date(ms).toISOString(),ms/1000,ms,...dates]);
     };
+    function hint(){
+      const i=format.selectedIndex;
+      $("#hint").textContent=i>=3?labels[i]+" · "+(i===3?"2020-W53-5":"2021-001")+" · 00:00 UTC":"RFC 3339  ·  2026-01-01T08:00:00+08:00";
+    }
+    format.onchange=hint;
+    hint();
     function parseDate(raw){
       const parts=/^(\d{4}-\d\d-\d\d)[Tt ]([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3}0*)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(raw);
       if(!parts||new Date(parts[1]).toISOString().slice(0,10)!==parts[1])return NaN;
@@ -82,8 +177,8 @@
     reset.onclick=()=>{current();update();};
   }else{
     const sets=JSON.parse(groups);
-    sets.push([["C"],["F"],["K"]]);
-    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature","長度|質量|體積|時間|資料大小|面積|速度|溫度","長さ|質量|体積|時間|データ量|面積|速度|温度","길이|질량|부피|시간|데이터|면적|속도|온도"][lang].split("|");
+    sets.splice(7,0,[["C"],["F"],["K"]]);
+    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature|Data rate|Frequency|Power|Energy|Pressure","長度|質量|體積|時間|資料大小|面積|速度|溫度|傳輸速率|頻率|功率|能量|壓力","長さ|質量|体積|時間|データ量|面積|速度|温度|転送速度|周波数|電力|エネルギー|圧力","길이|질량|부피|시간|데이터|면적|속도|온도|전송 속도|주파수|전력|에너지|압력"][lang].split("|");
     const kind=select(type,kinds), from=select(source,[]), flip=document.createElement("button");
     flip.textContent="⇄";flip.title=swap;flip.setAttribute("aria-label",swap);
     bar.append(flip);

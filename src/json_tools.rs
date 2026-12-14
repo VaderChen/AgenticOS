@@ -1,11 +1,17 @@
 //! 在本機驗證 JSON。排版僅替換字串外空白，避免數值轉型、重排或合併欄位。
+mod apply;
+mod reports;
+mod profile;
+pub(crate) use apply::{apply, merge};
+mod patch;
 mod sort;
 use anyhow::{Result, bail, ensure};
+pub(crate) use patch::patch;
 use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 7] = [
+pub(crate) const MODES: [&str; 15] = [
     "validate",
     "pretty",
     "sort",
@@ -13,6 +19,14 @@ pub(crate) const MODES: [&str; 7] = [
     "validate-jsonl",
     "from-jsonl",
     "to-jsonl",
+    "duplicates",
+    "flatten",
+    "summary",
+    "summary-jsonl",
+    "duplicates-jsonl",
+    "flatten-jsonl",
+    "profile",
+    "profile-jsonl",
 ];
 
 pub(crate) fn validation(mode: &str) -> bool {
@@ -21,16 +35,26 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|pretty|compact|sort [檔案|-]
-agenticos --json-tools validate-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|pretty|compact|sort|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools select|keys JSON指標 [檔案|-]
+agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
+agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
+agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
+agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
+profile 分析物件陣列，profile-jsonl 分析逐行物件。按首見順序統計第一層欄位的缺漏、null 和各型別筆數。最多 4096 欄，同筆不接受重複欄名。
+summary 統計各型別數量、鍵數及最大容器深度，根純量深度為 0。
+flatten 依來源順序列出每個值與空容器的 JSON 指標及原值，保留重複路徑。
+duplicates 依來源順序列出重複鍵的 JSON 指標、首次及本次行列位置。
+summary-jsonl 逐行累計型別、鍵數、最大深度和非空白記錄筆數，不加外層陣列。
+duplicates-jsonl 逐筆尋找重複鍵，flatten-jsonl 逐筆展開路徑與原值。line 為原始行號，從 1 起算。
 JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 將陣列拆成每行一筆。
 驗證、縮排、壓縮 UTF-8 JSON、取出指定值或列出鍵名與索引。省略路徑時從標準輸入讀取。輸入上限 1 MiB，輸出上限 4 MiB。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":6,"id":ID,"category":"development",
+            "format":1,"revision":15,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -44,30 +68,56 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "profile" | "profile-jsonl") {
+        return profile::run(text, mode == "profile-jsonl");
+    }
+    if matches!(mode, "duplicates" | "flatten") {
+        append_document(text, "validate", &mut out, 0)?;
+        out.push('[');
+        reports::append(text, mode == "flatten", None, &mut out)?;
+        return Ok(reports::finish(out));
+    }
     if mode == "sort" {
         let mut compact = String::with_capacity(text.len());
         append_document(text, "compact", &mut compact, 0)?;
-        append_document(&sort::sorted(&compact)?, "pretty", &mut out, 0)?;
-    } else if matches!(mode, "from-jsonl" | "validate-jsonl") {
+        append_document(&sort::sorted(&compact, false)?, "pretty", &mut out, 0)?;
+    } else if mode.ends_with("-jsonl") && mode != "to-jsonl" {
+        let report = matches!(mode, "duplicates-jsonl" | "flatten-jsonl");
+        let mut summary = (mode == "summary-jsonl").then(|| Summary {
+            records: Some(0),
+            ..Summary::default()
+        });
         let merge = mode == "from-jsonl";
-        if merge {
+        if merge || report {
             out.push('[');
         }
         for (i, line) in text.lines().enumerate() {
             if line.trim_matches([' ', '\t', '\r']).is_empty() {
                 continue;
             }
-            if out.len() > 1 {
+            if merge && out.len() > 1 {
                 out.push(',');
             }
             // 合併時需為外層陣列預留一層。全部驗證完畢才交付結果。
-            append_document(
+            scan_document(
                 line,
                 if merge { "compact" } else { "validate" },
                 &mut out,
                 usize::from(merge),
+                128,
+                summary.as_mut(),
             )
             .map_err(|e| anyhow::anyhow!("JSONL 第 {} 行，{e}", i + 1))?;
+            if report {
+                reports::append(line, mode == "flatten-jsonl", Some(i + 1), &mut out)
+                    .map_err(|e| anyhow::anyhow!("JSONL 第 {} 行，{e}", i + 1))?;
+            }
+        }
+        if report {
+            return Ok(reports::finish(out));
+        }
+        if let Some(stats) = summary {
+            return Ok(serde_json::to_string(&stats)?);
         }
         if merge {
             out.push(']');
@@ -79,6 +129,70 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
 }
 
 fn append_document(text: &str, mode: &str, out: &mut String, base: usize) -> Result<()> {
+    append_with_limit(text, mode, out, base, 128)
+}
+
+#[derive(Default, serde::Serialize)]
+struct Summary {
+    arrays: usize,
+    booleans: usize,
+    keys: usize,
+    max_depth: usize,
+    nulls: usize,
+    numbers: usize,
+    objects: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    records: Option<usize>,
+    strings: usize,
+    values: usize,
+}
+
+impl Summary {
+    // 原文已驗證。只在值的開頭計數，避免轉換數字或合併同名欄位。
+    fn observe(&mut self, previous: char, c: char, depth: usize) {
+        if c == ':' {
+            self.keys += 1;
+            self.strings -= 1;
+            self.values -= 1;
+        } else if matches!(previous, ' ' | '[' | '{' | ',' | ':') && !matches!(c, ']' | '}') {
+            self.values += 1;
+            self.max_depth = self.max_depth.max(depth);
+            match c {
+                '[' => self.arrays += 1,
+                '{' => self.objects += 1,
+                '"' => self.strings += 1,
+                't' | 'f' => self.booleans += 1,
+                'n' => self.nulls += 1,
+                _ => self.numbers += 1,
+            }
+        }
+    }
+}
+
+fn append_with_limit(
+    text: &str,
+    mode: &str,
+    out: &mut String,
+    base: usize,
+    max_depth: usize,
+) -> Result<()> {
+    let mut summary = (mode == "summary").then(Summary::default);
+    scan_document(text, mode, out, base, max_depth, summary.as_mut())?;
+    if let Some(stats) = summary {
+        out.push_str(&serde_json::to_string(&stats)?);
+    }
+    Ok(())
+}
+
+// JSONL 各筆共用計數器，每筆的深度和詞法狀態獨立。
+fn scan_document(
+    text: &str,
+    mode: &str,
+    out: &mut String,
+    base: usize,
+    max_depth: usize,
+    mut summary: Option<&mut Summary>,
+) -> Result<()> {
     let raw = serde_json::from_str::<&RawValue>(text)?;
     let lines = mode == "to-jsonl";
     ensure!(!lines || raw.get().starts_with('['), "請輸入 JSON 陣列");
@@ -93,6 +207,7 @@ fn append_document(text: &str, mode: &str, out: &mut String, base: usize) -> Res
     } else {
         value
     };
+    let emit = mode != "validate" && summary.is_none();
     for c in body.chars() {
         if quoted {
             if !escaped && c == '"' {
@@ -123,17 +238,28 @@ fn append_document(text: &str, mode: &str, out: &mut String, base: usize) -> Res
             }
             if matches!(c, '[' | '{') {
                 depth += 1;
-                ensure!(depth <= 128, "JSON 巢狀超過 128 層");
+                ensure!(depth <= max_depth, "JSON 巢狀超過 {max_depth} 層");
+            }
+            if let Some(stats) = &mut summary {
+                stats.observe(previous, c, depth);
             }
             quoted = c == '"';
         }
-        if mode != "validate" {
+        if emit {
             out.push(c);
         }
         ensure!(out.len() <= OUTPUT_LIMIT, "JSON 輸出超過 4 MiB");
         previous = c;
     }
+    if let Some(count) = summary.and_then(|stats| stats.records.as_mut()) {
+        *count += 1;
+    }
     Ok(())
+}
+
+pub(crate) fn find_key(text: &str, key: &str) -> Result<String> {
+    transform(text, "validate")?;
+    reports::find(text, key)
 }
 
 pub(crate) fn select(text: &str, pointer: &str) -> Result<String> {
@@ -200,18 +326,35 @@ pub fn cli(args: &[String]) -> Result<()> {
     let [mode, rest @ ..] = args else {
         bail!("{HELP}")
     };
+    if let ("patch" | "apply" | "merge", [left, right]) = (mode.as_str(), rest) {
+        ensure!(left != "-" || right != "-", "只能有一份 JSON 來自標準輸入");
+        let text = read(Some(left), LIMIT)?;
+        let changes = read(Some(right), if mode == "apply" { OUTPUT_LIMIT } else { LIMIT })?;
+        let output = match mode.as_str() {
+            "merge" => merge(&text, &changes)?,
+            "apply" => apply(&text, &changes)?.0,
+            _ => patch(&text, &changes)?.0,
+        };
+        writeln!(std::io::stdout().lock(), "{output}")?;
+        return Ok(());
+    }
     let (pointer, rest) = match (mode.as_str(), rest) {
-        ("select" | "keys", [pointer, tail @ ..]) if tail.len() <= 1 => (Some(pointer), tail),
+        ("select" | "keys" | "find-key", [pointer, tail @ ..]) if tail.len() <= 1 => (Some(pointer), tail),
         (mode, tail) if MODES.contains(&mode) && tail.len() <= 1 => (None, tail),
         _ => bail!("{HELP}"),
     };
-    let reader: Box<dyn Read> = match rest.first().map(String::as_str) {
-        None | Some("-") => Box::new(std::io::stdin().lock()),
-        Some(path) => Box::new(std::fs::File::open(path)?),
-    };
-    let mut text = String::new();
-    reader.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
+    fn read(path: Option<&str>, limit: usize) -> Result<String> {
+        let reader: Box<dyn Read> = match path {
+            None | Some("-") => Box::new(std::io::stdin().lock()),
+            Some(path) => Box::new(std::fs::File::open(path)?),
+        };
+        let mut text = String::new();
+        reader.take(limit as u64 + 1).read_to_string(&mut text)?;
+        Ok(text)
+    }
+    let text = read(rest.first().map(String::as_str), LIMIT)?;
     let output = match pointer {
+        Some(key) if mode == "find-key" => find_key(&text, key)?,
         Some(path) if mode == "keys" => keys(&text, path)?,
         Some(path) => select(&text, path)?,
         None => transform(&text, mode)?,
@@ -229,6 +372,140 @@ pub fn cli(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_key_search_keeps_original_values() -> Result<()> {
+        let text = r#"{"a/b":[{"~": {"~":1e9999},"\u007e":9007199254740993}],"":"x","A":0}"#;
+        assert_eq!(find_key(text, "~")?, r#"[
+{"pointer":"/a~1b/0/~0","value":{"~":1e9999}},
+{"pointer":"/a~1b/0/~0/~0","value":1e9999},
+{"pointer":"/a~1b/0/~0","value":9007199254740993}
+]"#);
+        assert_eq!(find_key(text, "")?, "[\n{\"pointer\":\"/\",\"value\":\"x\"}\n]");
+        assert_eq!(find_key(text, "a")?, "[]");
+        assert_eq!(find_key(text, "0")?, "[]");
+        assert!(find_key(r#"{"k":3}!"#, "k").is_err());
+        let huge = format!("{}\"{}\"{}", r#"{"k":"#.repeat(8), "a".repeat(600000), "}".repeat(8));
+        assert!(find_key(&huge, "k").unwrap_err().to_string().contains("4 MiB"));
+        Ok(())
+    }
+
+    #[test]
+    fn flattened_pointers_select_the_original_values() -> Result<()> {
+        let mut doc = serde_json::Map::new();
+        for key in ["", "~", "/", "~0", "~1", "\"", "\\", "\n", "\t", "🐚", "台北",
+                    "__proto__", "0", "null", "x/y~", "foo.bar"] {
+            doc.insert(key.into(), json!([null, true, false, {}, [], 9007199254740993u64, {"toString":key}]));
+        }
+        let input = serde_json::to_string(&doc)?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&transform(&input, "flatten")?)?;
+        let mut paths = std::collections::HashSet::new();
+        for row in &rows {
+            let pointer = row["pointer"].as_str().unwrap();
+            assert!(paths.insert(pointer));
+            let selected = select(&input, pointer)?;
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&selected)?, row["value"]);
+        }
+        assert_eq!(paths.len(), doc.len() * 7);
+        Ok(())
+    }
+
+    #[test]
+    fn jsonl_reports_keep_physical_lines_and_separate_records() -> Result<()> {
+        let log = "\r\n{\"💡\":1,\"💡\":2}\r\n \t\n{\"💡\":3}\n";
+        let duplicates = transform(log, "duplicates-jsonl")?;
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&duplicates)?, json!([
+            {"pointer":"/💡","first_line":2,"first_column":2,"line":2,"column":8}
+        ]));
+        let flat = transform("\n{\"a/b\":[1e999,{}]}\n\n-0.0", "flatten-jsonl")?;
+        assert_eq!(flat, r#"[
+{"line":2,"pointer":"/a~1b/0","value":1e999},
+{"line":2,"pointer":"/a~1b/1","value":{}},
+{"line":4,"pointer":"","value":-0.0}
+]"#);
+        for mode in ["flatten-jsonl", "duplicates-jsonl"] {
+            assert_eq!(transform("  \r\n\t", mode)?, "[]");
+            assert!(transform("1\n\n[1,]", mode).unwrap_err().to_string().contains("第 3 行"));
+            let large = "{\"a\":0,\"a\":1}\n".repeat(60_000);
+            assert!(transform(&large, mode).unwrap_err().to_string().contains("4 MiB"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn line_summary_counts_records_without_an_outer_array() -> Result<()> {
+        let stats = |text: &str| -> Result<serde_json::Value> {
+            Ok(serde_json::from_str(&transform(text, "summary-jsonl")?)?)
+        };
+        let input = "\r\n{\"id\":1,\"id\":[false,null]}\r\n \t\n\"private\"\n1e999";
+        assert_eq!(stats(input)?, json!({
+            "arrays":1,"booleans":1,"keys":2,"max_depth":2,"nulls":1,
+            "numbers":2,"objects":1,"records":3,"strings":1,"values":7
+        }));
+        assert_eq!(stats(" \n\t\r\n")?["records"], 0);
+        assert_eq!(stats("0\ntrue")?["max_depth"], 0);
+        assert_eq!(stats(&"0\n".repeat(LIMIT / 2))?["records"], LIMIT / 2);
+        assert!(transform("0\n\n[1,]", "summary-jsonl").unwrap_err().to_string().contains("第 3 行"));
+        let deep = format!("{}{}", "[".repeat(128), "]".repeat(128));
+        assert_eq!(stats(&deep)?["max_depth"], 128);
+        Ok(())
+    }
+
+    #[test]
+    fn summary_counts_source_values_without_disclosing_content() -> Result<()> {
+        let stats = |s: &str| -> Result<serde_json::Value> {
+            Ok(serde_json::from_str(&transform(s, "summary")?)?)
+        };
+        let input = r#"{"secret":"\":,{}[]","secret":[true,false,null,-1.5e+22,{},[]]}"#;
+        assert_eq!(stats(input)?, json!({
+            "arrays":2,"booleans":2,"keys":2,"max_depth":3,"nulls":1,
+            "numbers":1,"objects":2,"strings":1,"values":9
+        }));
+        assert_eq!(stats(" -0.0 ")?["max_depth"], 0);
+        assert_eq!(stats(" [ ] ")?["values"], 1);
+        assert_eq!(stats(&format!("{}{}", "[".repeat(128), "]".repeat(128)))?["max_depth"], 128);
+        assert!(stats(&format!("{}{}", "[".repeat(129), "]".repeat(129))).is_err());
+        assert!(stats("[1,]").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn flatten_preserves_paths_tokens_and_output_limit() -> Result<()> {
+        let input = r#"{"a/b":{"~":[1e9999,{},[ ],null]},"":true,"\u0061":1,"a":2}"#;
+        assert_eq!(transform(input, "flatten")?, r#"[
+{"pointer":"/a~1b/~0/0","value":1e9999},
+{"pointer":"/a~1b/~0/1","value":{}},
+{"pointer":"/a~1b/~0/2","value":[]},
+{"pointer":"/a~1b/~0/3","value":null},
+{"pointer":"/","value":true},
+{"pointer":"/a","value":1},
+{"pointer":"/a","value":2}
+]"#);
+        for raw in ["{ }", "[]", "true", "null", "-0.00", r#""\u0041""#] {
+            assert_eq!(transform(raw, "flatten")?,
+                format!("[\n{{\"pointer\":\"\",\"value\":{}}}\n]", raw.replace(' ', "")));
+        }
+        assert!(transform("[1,]", "flatten").is_err());
+        let large = format!(r#"{{"{}":[{}0]}}"#, "遠".repeat(1500), "0,".repeat(1000));
+        assert!(transform(&large, "flatten").unwrap_err().to_string().contains("4 MiB"));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_keys_preserve_locations_and_scope() -> Result<()> {
+        let input = "{\"😀\":0,\"a/b\":[{\"~\":1,\"~\":2}],\"😀\":3,\n \"😀\":4}";
+        let rows: serde_json::Value = serde_json::from_str(&transform(input,"duplicates")?)?;
+        assert_eq!(rows, json!([
+            {"pointer":"/a~1b/0/~0","first_line":1,"first_column":16,"line":1,"column":22},
+            {"pointer":"/😀","first_line":1,"first_column":2,"line":1,"column":30},
+            {"pointer":"/😀","first_line":1,"first_column":2,"line":2,"column":2}
+        ]));
+        assert_eq!(transform(r#"[{"x":1},{"x":1}]"#,"duplicates")?, "[]");
+        assert!(transform(r#"{"a":1,"a":2,}"#,"duplicates").is_err());
+        let large = format!(r#"{{"{}":{{{}"a":2}}}}"#, "x".repeat(4096), "\"a\":1,".repeat(1100));
+        assert!(transform(&large,"duplicates").unwrap_err().to_string().contains("4 MiB"));
+        Ok(())
+    }
     #[test]
     fn json_tools_install_once_without_document_privileges() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -239,7 +516,9 @@ mod tests {
         assert!(package.installed);
         assert!(!crate::workbench_apps::trusted(package));
         store.update(|desktop| {
-            desktop.apps.get_mut(ID).unwrap().manifest.revision = 5;
+            let previous = &mut desktop.apps.get_mut(ID).unwrap().manifest;
+            previous.revision = 8;
+            previous.view = None;
             desktop.install(ID, false)
         })?;
         drop(store);
@@ -306,11 +585,14 @@ mod tests {
     fn json_tools_stable_key_sort() -> Result<()> {
         let input = r#"{"z":[{"b":1e9999,"a":-0},null,{}],"a":9007199254740993,"\u0061":1.00,"":0,"😀":2}"#;
         let sorted = transform(input, "sort")?;
-        assert_eq!(transform(&sorted, "compact")?, r#"{"a":9007199254740993,"\u0061":1.00,"z":[{"a":-0,"b":1e9999},null,{}],"😀":2,"":0}"#);
+        assert_eq!(
+            transform(&sorted, "compact")?,
+            r#"{"a":9007199254740993,"\u0061":1.00,"z":[{"a":-0,"b":1e9999},null,{}],"😀":2,"":0}"#
+        );
         assert_eq!(transform(&sorted, "sort")?, sorted);
         assert_eq!(transform("true", "sort")?, "true");
         assert!(transform("[1,]", "sort").is_err());
-        for depth in [128,129] {
+        for depth in [128, 129] {
             let text = format!("{}0{}", r#"{"x":"#.repeat(depth), "}".repeat(depth));
             assert_eq!(transform(&text, "sort").is_ok(), depth == 128);
         }

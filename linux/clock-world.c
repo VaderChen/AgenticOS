@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "clock-world.h"
 #include "clock-comparison.h"
+#include "clock-local.h"
 #include "clock-zone.h"
 #include <stdlib.h>
 #include "collection.h"
@@ -23,7 +24,7 @@
 
 enum { MAX_RESULTS = 24, ROW_Y = 139, ROW_HEIGHT = 49, QUERY_DELAY = 180, JOB_TIMEOUT = 4000 };
 enum Action { LIST_CLOCKS, FIND_CLOCKS, ADD_CLOCK, REMOVE_CLOCK, PREVIEW_CLOCKS };
-enum Focus { TOOLBAR, SEARCH_FIELD, CLOCK_ROWS };
+enum Focus { TOOLBAR, TIME_FIELD, SEARCH_FIELD, CLOCK_ROWS };
 
 struct ClockRow {
   char zone[65], name[101], time[8], date[16], offset[12];
@@ -61,6 +62,10 @@ static struct {
   struct ClockRows rows;
   bool dirty;
 } preview;
+static struct {
+  char text[DESKTOP_EDIT_BYTES];
+  bool invalid;
+} entry;
 static const struct ClockRows *display_rows(void) {
   return preview.minute ? &preview.rows : &view.rows;
 }
@@ -106,6 +111,7 @@ static bool decode(struct ClockRows *rows, bool search) {
 }
 
 char *clock_world_editor(void) {
+  if (view.focus==TIME_FIELD) return entry.text;
   return view.finding && view.focus == SEARCH_FIELD ? view.query : NULL;
 }
 static void focus(enum Focus next) {
@@ -259,9 +265,10 @@ void clock_world_tick(bool visible) {
   if (scroll_bar_tick(&view.scroll,hal.millis())) desktop_invalidate();
 }
 
+static bool entry_error(void) { return view.focus==TIME_FIELD && entry.invalid; }
 static struct ListView list(int w,int h) {
   int y=ROW_Y;
-  int available=h-y-(view.error ? 30 : 10);
+  int available=h-y-(view.error || entry_error() ? 30 : 10);
   int fit=available/54;
   int row_height=available/(fit>=4 ? 4 : fit>0 ? fit : 1);
   if (row_height<54) row_height=54;
@@ -303,7 +310,49 @@ static void compare_time(int minutes) {
 static struct ControlRect step_box(int w,int direction) {
   return (struct ControlRect){direction<0 ? 12 : w-66,98,54,32};
 }
+static struct ControlRect stamp_box(int w) { return (struct ControlRect){72,98,w-144,32}; }
+static void begin_entry(void) {
+  if (job.pid && (job.action==ADD_CLOCK || job.action==REMOVE_CLOCK)) return;
+  time_t sample=preview.minute ? preview.minute*60 : time(NULL);
+  struct tm local;
+  if (!localtime_r(&sample,&local)) return;
+  strftime(entry.text,sizeof entry.text,"%Y-%m-%d %H:%M",&local);
+  entry.invalid=false;
+  focus(TIME_FIELD);
+  input_caret_reset();
+}
+static void end_entry(void) {
+  desktop_discard_input();
+  view.focus=TOOLBAR;
+}
+static void apply_entry(bool later) {
+  if (desktop_commit_input()) return;
+  time_t times[2];
+  int count=clock_local_candidates(entry.text,times);
+  if (!count) { entry.invalid=true; return; }
+  end_entry();
+  preview.minute=times[later ? count-1 : 0];
+  preview.rows.count=0;
+  preview.dirty=true;
+  view.error=0;
+}
 static void draw_comparison(int w) {
+  if (view.focus==TIME_FIELD) {
+    struct ControlRect b=stamp_box(w),left=step_box(w,-1),right=step_box(w,1);
+    control_field(b.x,b.y,b.w,b.h,true);
+    input_draw_line(b.x+6,b.y+7,b.x+b.w-6,entry.text,"YYYY-MM-DD HH:MM",true);
+    time_t times[2];
+    int count=clock_local_candidates(entry.text,times);
+    if (count) entry.invalid=false;
+    bool fold=count==2;
+    unsigned first=fold ? T_world_clock_first : T_back;
+    unsigned last=fold ? T_world_clock_second : T_done;
+    clock_caption(left,tr(first),true,false);
+    clock_caption(right,tr(last),true,true);
+    control_hint(left,first);
+    control_hint(right,last);
+    return;
+  }
   for (int step=-1;step<=1;step+=2) {
     struct ControlRect b=step_box(w,step);
     clock_caption(b,step<0 ? "−30" : "+30",true,false);
@@ -314,12 +363,13 @@ static void draw_comparison(int w) {
   struct tm local;
   if (!localtime_r(&sample,&local)) return;
   strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M",&local);
-  struct ControlRect bar={72,98,w-144,32};
+  struct ControlRect bar=stamp_box(w);
   snprintf(title,sizeof title,"%s  %s",tr(preview.minute ? T_clock_local : T_world_clock_compare),stamp);
   if (text_width_pixels(title,13)>bar.w-10)
     snprintf(title,sizeof title,"%s  %s",tr(preview.minute ? T_clock_local : T_world_clock_compare),stamp+5);
   if (text_width_pixels(title,12)>bar.w-8) snprintf(title,sizeof title,"%s",stamp);
   if (preview.minute && preview.rows.count) control_hint(bar,T_world_clock_compare);
+  else if (!preview.minute) control_hint(bar,T_world_clock_edit);
   rounded(bar.x,bar.y,bar.w,bar.h,9,preview.minute ? TINT : ROW_SURFACE);
   control_fit_caption(bar,title,preview.minute ? ACCENT : INK,15,true);
 }
@@ -443,7 +493,8 @@ void clock_world_draw(int w,int h) {
     }
   }
   scroll_bar_draw(bar(w,rows),&view.scroll);
-  if (view.error) label(16,h-24,tr(view.error),INK,1,w-14);
+  if (entry_error() || view.error)
+    control_fit_caption((struct ControlRect){12,h-28,w-24,24},tr(entry_error() ? T_world_clock_invalid : view.error),INK,14,false);
 }
 
 static void use_row(void) {
@@ -462,7 +513,17 @@ static void use_toolbar(void) {
   else if (!clock_world_pending()) mode(true);
 }
 void clock_world_tap(int x,int y,int w,int h) {
-  if (!view.finding && control_contains(step_box(w,-1),x,y)) compare_time(-30);
+  if (view.focus==TIME_FIELD) {
+    time_t times[2];
+    if (control_contains(step_box(w,1),x,y)) apply_entry(true);
+    else if (control_contains(step_box(w,-1),x,y) && clock_local_candidates(entry.text,times)==2) apply_entry(false);
+    else if (!control_contains(stamp_box(w),x,y)) {
+      end_entry();
+      if (control_contains(action_box(w),x,y)) use_toolbar();
+    }
+  }
+  else if (!view.finding && control_contains(stamp_box(w),x,y)) begin_entry();
+  else if (!view.finding && control_contains(step_box(w,-1),x,y)) compare_time(-30);
   else if (!view.finding && control_contains(step_box(w,1),x,y)) compare_time(30);
   else if (view.finding && control_contains(back_box(),x,y)) mode(false);
   else if (control_contains(action_box(w),x,y)) use_toolbar();
@@ -481,7 +542,20 @@ void clock_world_tap(int x,int y,int w,int h) {
 }
 
 bool clock_world_key(unsigned key,bool down,bool reverse,int h) {
+  if (view.focus==TIME_FIELD) {
+    if (key!=KEY_ENTER && key!=KEY_KP_ENTER && key!=KEY_ESCAPE && key!=KEY_TAB) return false;
+    if (down) {
+      if (key==KEY_ESCAPE || key==KEY_TAB) end_entry();
+      else apply_entry(reverse);
+      desktop_invalidate();
+    }
+    return true;
+  }
   switch (key) {
+  case KEY_F2:
+    if (view.finding) return false;
+    if (down) begin_entry();
+    break;
   case KEY_LEFT: case KEY_RIGHT:
     if (view.finding) return false;
     if (down) compare_time((key==KEY_LEFT ? -1 : 1)*(reverse ? 1440 : 30));

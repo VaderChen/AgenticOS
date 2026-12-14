@@ -42,6 +42,10 @@ def check(binary, root):
         call("query", invalid=True, **bad)
     assert len(call("list")) == 4
     assert before == (file.read_bytes(), file.stat().st_mtime_ns)
+    assert not call("query", same_start=True)
+    call("save", event=dict(id="", date="2028-02-29", time="10:00", title="同步", category=0))
+    assert len(call("query", same_start=True)) == 2
+    assert len(call("query", same_start=True, category=2)) == 1
     print("日期邊界、閏日、排序、文字與分類篩選、錯誤處理、唯讀檢查通過")
 
 

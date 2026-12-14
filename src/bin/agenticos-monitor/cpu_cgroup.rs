@@ -86,24 +86,14 @@ fn quota(path: &Path, version: u8) -> Result<Option<Quota>> {
         let Some(text) = read("cpu.max")? else {
             return Ok(None);
         };
-        let mut words = text.split_whitespace();
-        let (raw, period) = words.next().zip(words.next()).context("cpu.max 格式無效")?;
-        ensure!(words.next().is_none(), "cpu.max 格式無效");
-        let quota = (raw != "max").then(|| raw.parse::<u64>()).transpose()?;
-        (quota, period.parse::<u64>()?)
+        cgroup_scope::parse_cpu_max(&text)?
     } else {
         let (Some(raw), Some(period)) = (read("cpu.cfs_quota_us")?, read("cpu.cfs_period_us")?)
         else {
             return Ok(None);
         };
-        let raw = raw.trim();
-        let quota = (raw != "-1").then(|| raw.parse::<u64>()).transpose()?;
-        (quota, period.trim().parse::<u64>()?)
+        cgroup_scope::parse_cpu_v1(&raw, &period)?
     };
-    ensure!(
-        period_usec > 0 && quota_usec != Some(0),
-        "cgroup CPU 額度或週期無效"
-    );
     Ok(Some(Quota {
         quota_usec,
         period_usec,

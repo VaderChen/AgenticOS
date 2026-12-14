@@ -499,14 +499,25 @@ static void add_line(struct DamageRegions *regions, const struct FrameSpec *f,
   *band = (struct DamageBand){line, line.w};
 }
 
-/* 起點和終點已確認有變動，只有中點落在較長的未變區段才需要拆開。 */
+/* 先探測中點，再檢查兩側四分點。連續重繪最多檢查三點，
+   只有確認整段相同的像素才可略過。 */
+static unsigned gap_probe(unsigned length, unsigned probe) {
+  unsigned mid = length / 2;
+  return probe == 0 ? mid : probe == 1 ? mid / 2 : mid + mid / 2;
+}
+
 static struct Span middle_gap(const uint32_t *current, const uint32_t *prior,
                               unsigned length) {
-  unsigned mid = length / 2;
-  if (length < 64 || current[mid] != prior[mid]) return (struct Span){length, length};
-  unsigned start = mid - equal_suffix(current, prior, mid);
-  unsigned end = mid + 1 + equal_prefix(current + mid + 1, prior + mid + 1, length - mid - 1);
-  return end - start >= 16 ? (struct Span){start, end} : (struct Span){length, length};
+  if (length >= 64) {
+    for (unsigned probe = 0; probe < 3; ++probe) {
+      unsigned mid = gap_probe(length, probe);
+      if (current[mid] != prior[mid]) continue;
+      unsigned start = mid - equal_suffix(current, prior, mid);
+      unsigned end = mid + 1 + equal_prefix(current + mid + 1, prior + mid + 1, length - mid - 1);
+      if (end - start >= 16) return (struct Span){start, end};
+    }
+  }
+  return (struct Span){length, length};
 }
 
 /* 圖層和光球沿用時，各塊來源可獨立比對，避免跨過同一列的大片空隙。 */
@@ -776,9 +787,9 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
           if (right_start < columns.end)
             add_line(regions, f, &bands[1], budget, y, right_start, columns.end);
         } else if (columns.end - columns.start >= 64) {
-          /* 僅在中點未變動時尋找分隔。大片連續重繪不須逐點檢查整列。 */
-          unsigned mid = columns.start + (columns.end - columns.start) / 2;
-          if (!pixel_changed(row[mid], previous[mid], orb_row, delta, d, f, layer)) {
+          for (unsigned probe = 0; probe < 3; ++probe) {
+            unsigned mid = columns.start + gap_probe(columns.end - columns.start, probe);
+            if (pixel_changed(row[mid], previous[mid], orb_row, delta, d, f, layer)) continue;
             /* columns.start 與 columns.end - 1 已確認變動，界定兩側搜尋的終點。 */
             unsigned gap_left = mid, gap_right = mid + 1;
             while (!pixel_changed(row[gap_left-1], previous[gap_left-1], orb_row, delta, d, f, layer)) gap_left--;
@@ -787,6 +798,7 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
               left_end = gap_left;
               right_start = gap_right;
               add_line(regions, f, &bands[1], budget, y, gap_right, columns.end);
+              break;
             }
           }
         }

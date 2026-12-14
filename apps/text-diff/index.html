@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;padding:1em;background:var(--aos-canvas,#f6f9fc)}
+main{max-width:78em;margin:auto}
+header,nav,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+h1{font-size:1.32em;margin:0 auto 0 0}
+textarea,button,select{font:inherit;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.42em .75em;max-width:100%}
+button,select{cursor:pointer}
+:focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.5;cursor:default}
+#compare,#accept{background:var(--accent);color:white;border-color:transparent}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1em;margin:1em 0}
+textarea,article{font:14px/1.55 ui-monospace,monospace;tab-size:4}
+textarea{display:block;resize:vertical;width:100%;height:28vh;min-height:7em;margin-top:.35em;padding:.8em}
+section label{font-weight:600}
+#status{margin-right:auto;font-variant-numeric:tabular-nums}
+nav{margin-top:1em}
+#selection{display:flex;align-items:center;flex-wrap:wrap;gap:.65em;margin:.5em 0}
+#selection input{accent-color:var(--accent)}
+article{border:1px solid var(--line);border-radius:.6em;background:var(--paper);overflow:auto;margin:.7em 0;max-height:45vh}
+pre{margin:0;display:table;width:100%;font:inherit}
+.line{display:table-row}
+.line span{display:table-cell;padding:0 .6em}
+.line span:first-child,.line span:nth-child(2){user-select:none;width:4em;text-align:right;opacity:.7;border-right:1px solid var(--line)}
+.add{background:#16b36b24}
+.remove{background:#e4505424}
+#range{color:var(--accent);background:#3980d91a;padding:.4em .75em}
+footer{font-size:.9em}
+@media(max-width:35em){section{grid-template-columns:1fr}textarea{height:18vh}#status{width:100%}}
+dialog{width:min(42em,94vw);max-height:90vh;overflow:auto;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.8em}
+dialog::backdrop{background:#13233655}
+dialog select{display:block;width:100%;margin:.35em 0 .65em}
+dialog textarea{height:20vh;margin-bottom:.65em}
+dialog footer{justify-content:flex-end;margin-top:.6em}
+#notice{margin-right:auto}
+</style></head>
+<body><main>
+<header><h1></h1><button id="apply"></button><button id="swap"></button><button id="clear"></button></header>
+<section><label><span id="original"></span><textarea spellcheck="false" id="left"></textarea></label>
+<label><span id="modified"></span><textarea spellcheck="false" id="right"></textarea></label></section>
+<header><label><span id="around"></span> <select id="context"></select></label>
+<button id="compare" title="Ctrl / ⌘ + Enter"></button><button id="copy" disabled></button></header>
+<nav><output id="status"></output><button id="prev" disabled></button><button id="next" disabled></button></nav>
+<div id="selection" hidden><label><input type="checkbox" id="include"> <span id="includeLabel"></span></label>
+<output id="selected"></output><button id="toggle"></button></div>
+<article hidden><div id="range"></div><pre></pre></article>
+<footer><button id="more" hidden></button><output id="message"></output></footer>
+<textarea id="patch" aria-labelledby="copy" readonly hidden></textarea>
+<dialog id="applyDialog" aria-labelledby="patchLabel">
+<label><span id="directionLabel"></span><select id="direction"></select></label>
+<label><span id="patchLabel"></span><textarea id="inputPatch" spellcheck="false"></textarea></label>
+<label id="previewLabel" hidden><span id="previewTitle"></span><textarea id="outputPatch" readonly></textarea></label>
+<footer><output id="notice"></output><button id="cancel"></button><button id="preview"></button><button id="accept" disabled></button></footer>
+</dialog>
+</main></body></html>

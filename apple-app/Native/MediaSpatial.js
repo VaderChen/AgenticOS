@@ -24,11 +24,21 @@
         const bass = context.createBiquadFilter();
         bass.type = 'lowpass';
         bass.frequency.value = 120;
+        const main = context.createGain();
+        main.gain.value = 1.5;
+        const limiter = context.createDynamicsCompressor();
+        limiter.threshold.value = -2;
+        limiter.knee.value = 0;
+        limiter.ratio.value = 16;
+        limiter.attack.value = 0.002;
+        limiter.release.value = 0.2;
+        main.connect(limiter);
+        limiter.connect(context.destination);
         const gain = context.createGain();
         gain.gain.value = 0.5;
         splitter.connect(bass,3);
         bass.connect(gain);
-        gain.connect(context.destination);
+        gain.connect(main);
         for (let speaker = 0; speaker < 7; speaker++) {
             const filter = context.createConvolver();
             filter.normalize = false;
@@ -39,7 +49,7 @@
             }
             filter.buffer = impulse;
             splitter.connect(filter,speaker < 3 ? speaker : speaker+1);
-            filter.connect(context.destination);
+            filter.connect(main);
         }
         const input = context.createMediaElementSource(media);
         input.connect(splitter);

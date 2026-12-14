@@ -33,6 +33,7 @@ enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT,
        CORNER_HEIGHT = 720, CORNER_BODY = CORNER_HEIGHT-LINUX_STATUS_HEIGHT,
        SPLIT_HEIGHT = 960, SPLIT_BODY = SPLIT_HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t canvas[WIDTH*SPLIT_HEIGHT], pixels[WIDTH*SPLIT_HEIGHT];
+void occlusion_test_composition(bool);
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
 void occlusion_draw_scene(void);
@@ -1502,6 +1503,37 @@ static void verify_window_pair(void) {
   puts("標題選單、上下半部快捷鍵、取消、選取最小化視窗、共同分隔線與尺寸原子檢查通過。");
 }
 
+static void verify_center_window(void) {
+  draw(CORNER_HEIGHT,NULL);
+  window_open(WIN_TERMINAL);
+  struct Window *p=&windows[WIN_TERMINAL];
+  assert(window_place(WIN_TERMINAL,WINDOW_FLOATING));
+  set_window_bounds(p,(struct RectBounds){31,40,31+p->min_w,40+p->min_h});
+  struct Window original=*p;
+  arrange_key(KEY_UP);
+  arrange_key(KEY_5);
+  assert(p->placement==WINDOW_CENTER && p->w==original.w && p->h==original.h);
+  assert(p->x==workspace.x+(workspace.w-p->w)/2 && p->y==workspace.y+(workspace.h-p->h)/2);
+  windows_size(WIDTH+113,CORNER_BODY+71);
+  assert(p->x==workspace.x+(workspace.w-p->w)/2 && p->y==workspace.y+(workspace.h-p->h)/2);
+  windows_size(WIDTH,CORNER_BODY);
+  arrange_key(KEY_DOWN);
+  assert(p->placement==WINDOW_FLOATING && p->x==original.x && p->y==original.y);
+  pointer(p->x+35,p->y+16,false,true);
+  linux_pointer_context();
+  for (int row=0;row<=WINDOW_ACTION_TILE;row++) key(KEY_DOWN);
+  key(KEY_RIGHT);
+  key(KEY_UP);
+  key(KEY_ENTER);
+  assert(p->placement==WINDOW_CENTER);
+  window_close(WIN_TERMINAL);
+  window_open(WIN_TERMINAL);
+  assert(p->placement==WINDOW_CENTER);
+  arrange_key(KEY_DOWN);
+  assert(p->x==original.x && p->y==original.y);
+  puts("視窗置中快捷鍵、工作區調整、標題列選單、重開及還原通過。");
+}
+
 static void verify_window_pair_ipc(void) {
   draw(SPLIT_HEIGHT,NULL);
   window_open(WIN_TERMINAL);
@@ -1862,6 +1894,16 @@ static void verify_language_navigation(void) {
   linux_open_panel(WIN_INPUT);
   key(KEY_END);
   key(KEY_ENTER);
+  // End 選取末列輸入法，螢幕鍵盤由獨立控制開啟。
+  assert(window_get(WIN_INPUT)->open && !keyboard_visible());
+  assert(desktop_input_option()+1 == desktop_input_count());
+  key(KEY_HOME);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!strcmp(desktop_input_id(desktop_input_option()),"japanese-romaji"));
+  char keyboard_state[128];
+  assert(keyboard_request("show",keyboard_state,sizeof keyboard_state) &&
+         strstr(keyboard_state,"\tjapanese-romaji\n"));
   assert(window_get(WIN_INPUT)->open && keyboard_visible());
   key(KEY_ESCAPE);
   assert(!keyboard_visible() && !window_get(WIN_INPUT)->open);
@@ -1897,6 +1939,9 @@ static void verify_shortcut_guide(void) {
   for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     assert(quick_launch_shortcuts_request("list",reply,sizeof reply) > 1000);
+    snprintf(expected,sizeof expected,"quick-launch-background\tsystem\t%s\t%s\tShift+Enter",
+             tr(T_settings_system),tr(T_quick_launch_background));
+    assert(strstr(reply,expected));
     snprintf(request,sizeof request,"search\t%s",tr(T_shortcuts_undo));
     snprintf(expected,sizeof expected,"document-undo\ttext-editor\t%s\t%s\tCtrl+Z",tr(T_text_title),tr(T_shortcuts_undo));
     assert(quick_launch_shortcuts_request(request,reply,sizeof reply) && strstr(reply,expected));
@@ -2146,6 +2191,17 @@ static void verify_virtual_desktops(void) {
   window_open(WIN_TIME);
   assert(window_place(WIN_TIME,WINDOW_RIGHT));
   assert(windows_request("split\tcolumns\t57",reply,sizeof reply) && !strncmp(reply,"s\tcolumns\t",10));
+  open_virtual_desktop_menu();
+  key(KEY_END);
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_ENTER);
+  assert(windows_desktop_current()==1 && windows_desktop_count()==2 && window_focus()==WIN_TIME);
+  assert(windows_desktop_switch(2));
+  window_open(WIN_MONITOR);
+  assert(windows_desktop_switch(1) && window_focus()==WIN_TIME);
+  assert(windows_desktop_close(2) && window_focus()==WIN_TIME && window_desktop(WIN_MONITOR)==1);
+  window_close(WIN_MONITOR);
   int first_split = split_position(SPLIT_COLUMNS);
   struct SplitRange span = split_area(SPLIT_COLUMNS);
   assert(first_split != span.first+(span.last-span.first)/2);
@@ -2204,7 +2260,32 @@ static void verify_virtual_desktops(void) {
   assert(windows[WIN_TERMINAL].open && windows[WIN_TIME].open && windows[WIN_MONITOR].open);
   assert(windows[WIN_TIME].minimized);
   assert(!windows_desktop_close(1));
-  for (unsigned i=1;i<VIRTUAL_DESKTOP_LIMIT;++i) assert(windows_desktop_create());
+  assert(VIRTUAL_DESKTOP_LIMIT == 8);
+  window_open(WIN_TERMINAL);
+  assert(windows_request("desktop\topen\tcalculator\t1",reply,sizeof reply) && !strcmp(reply,"E\tforeground\n"));
+  assert(windows_request("desktop\topen\tinstaller\tnew",reply,sizeof reply) && !strcmp(reply,"E\tunsupported\n"));
+  assert(windows_request("desktop\topen\tterminal\tnew",reply,sizeof reply) && !strcmp(reply,"E\talready-open\n"));
+  assert(windows_desktop_count()==1);
+  assert(windows_request("desktop\topen\tcalculator\tnew",reply,sizeof reply) && !strncmp(reply,"d1\t1\t2\n",7));
+  assert(window_focus()==WIN_TERMINAL && window_desktop(WIN_CALCULATOR)==2 && !window_content_visible(WIN_CALCULATOR));
+  assert(windows_desktop_switch(2) && window_focus()==WIN_CALCULATOR);
+  window_close(WIN_CALCULATOR);
+  assert(windows_desktop_close(2));
+  window_open(WIN_TERMINAL);
+  assert(window_focus()==WIN_TERMINAL);
+  assert(windows_request("desktop\tmove\tmonitor\tnew",reply,sizeof reply) && !strncmp(reply,"d1\t1\t2\n",7));
+  assert(window_desktop(WIN_MONITOR)==2 && window_focus()==WIN_TERMINAL);
+  assert(!window_content_visible(WIN_MONITOR) && windows[WIN_MONITOR].open);
+  title_menu_shortcut();
+  key(KEY_UP);
+  key(KEY_RIGHT);
+  key(KEY_UP);
+  key(KEY_ENTER);
+  assert(window_desktop(WIN_TERMINAL)==3 && windows_desktop_current()==1);
+  for (unsigned i=3;i<VIRTUAL_DESKTOP_LIMIT;++i) assert(windows_desktop_create());
+  assert(windows_desktop_current()==8 && windows_desktop_count()==8);
+  assert(windows_request("desktop\tmove\tterminal\tnew",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-limit\n"));
+  assert(window_desktop(WIN_TERMINAL)==3);
   assert(!windows_desktop_create() && windows_desktop_count() == VIRTUAL_DESKTOP_LIMIT);
   assert(windows_desktop_close(3) && windows_desktop_current() == VIRTUAL_DESKTOP_LIMIT-1);
   assert(windows_request("desktop\tswitch\t99",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-number\n"));
@@ -2242,6 +2323,154 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  if (getenv("AOS_QUICK_GROUP_SMOKE")) {
+    char reply[2048];
+    assert(quick_launch_shortcuts_request("search\tquick-launch-group",reply,sizeof reply) &&
+           strstr(reply,"F6"));
+    window_open(WIN_TERMINAL);
+    quick_launch_open();
+    desktop_clipboard_paste("calculator");
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    struct ControlRect pick = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_toggle);
+    struct ControlRect add = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_background);
+    assert(pick.w==36 && pick.x+pick.w < add.x);
+    tap(pick.x+18,pick.y+18);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_remove).x==pick.x);
+    struct ControlRect clear = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_clear);
+    assert(clear.w==40);
+    tap(clear.x+20,clear.y+17);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_toggle).w==36);
+    key(KEY_F6);
+    key(KEY_F6);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"clock");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    occlusion_draw_scene();
+    struct ControlRect launch = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_open);
+    assert(launch.w==40 && launch.x>clear.x+clear.w && windows_desktop_count()==1);
+    tap(launch.x+20,launch.y+17);
+    assert(window_desktop(WIN_CALCULATOR)==2 && window_desktop(WIN_TIME)==2 &&
+           windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    quick_launch_open();
+    desktop_clipboard_paste("hardware");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    key(KEY_ESCAPE);
+    quick_launch_open();
+    desktop_clipboard_paste("text editor");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"developer");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"unmatched-query-9587");
+    draw(HEIGHT,NULL);
+    on_key(KEY_LEFT_SHIFT,true);
+    key(KEY_ENTER);
+    on_key(KEY_LEFT_SHIFT,false);
+    assert(window_desktop(WIN_TEXT_EDITOR)==3 && window_desktop(WIN_DEVELOPMENT)==3 &&
+           !window_get(WIN_HARDWARE)->open && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    quick_launch_open();
+    desktop_clipboard_paste("calculator");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"hardware");
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_mixed).w==36);
+    key(KEY_F6);
+    strcpy(quick_launch_editor(),"text editor");
+    draw(HEIGHT,NULL);
+    key(KEY_F6);
+    occlusion_draw_scene();
+    launch = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_move);
+    assert(launch.w==40);
+    tap(launch.x+20,launch.y+17);
+    assert(window_desktop(WIN_CALCULATOR)==4 && window_desktop(WIN_TEXT_EDITOR)==4 &&
+           window_desktop(WIN_TIME)==2 && window_desktop(WIN_DEVELOPMENT)==3 &&
+           !window_get(WIN_HARDWARE)->open && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    puts("快速搜尋群組跨桌面搬移、勾選、移除、清空、跨搜尋、取消、觸控與鍵盤背景啟動通過。");
+    return 0;
+  }
+  if (getenv("AOS_QUICK_BACKGROUND_SMOKE")) {
+    char reply[2048];
+    assert(quick_launch_shortcuts_request("search\tquick-launch-background",reply,sizeof reply) &&
+           strstr(reply,"Shift+Enter"));
+    window_open(WIN_TERMINAL);
+    quick_launch_open();
+    desktop_clipboard_paste("calculator");
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    struct ControlRect add = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_background);
+    assert(add.w==36 && add.h==36);
+    tap(add.x+18,add.y+18);
+    assert(window_desktop(WIN_CALCULATOR)==2 && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    quick_launch_open();
+    desktop_clipboard_paste("calculator");
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    add = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_already_open);
+    assert(add.w==36);
+    tap(add.x+18,add.y+18);
+    assert(window_focus()==WIN_QUICK_LAUNCH && windows_desktop_count()==2 && windows_desktop_current()==1);
+    key(KEY_ENTER);
+    assert(window_focus()==WIN_CALCULATOR && windows_desktop_current()==2);
+    assert(windows_desktop_switch(1));
+    quick_launch_open();
+    desktop_clipboard_paste("clock");
+    draw(HEIGHT,NULL);
+    on_key(KEY_LEFT_SHIFT,true);
+    key(KEY_ENTER);
+    on_key(KEY_LEFT_SHIFT,false);
+    assert(window_desktop(WIN_TIME)==3 && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    const char *queries[] = {"text editor","developer"};
+    const enum WinId targets[] = {WIN_TEXT_EDITOR,WIN_DEVELOPMENT};
+    for (unsigned i=0;i<sizeof targets/sizeof *targets;++i) {
+      quick_launch_open();
+      desktop_clipboard_paste(queries[i]);
+      draw(HEIGHT,NULL);
+      on_key(KEY_LEFT_SHIFT,true);
+      key(KEY_ENTER);
+      on_key(KEY_LEFT_SHIFT,false);
+      assert(window_desktop(targets[i])==4+i && windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+    }
+    while (windows_desktop_count()<VIRTUAL_DESKTOP_LIMIT) assert(windows_desktop_create_background());
+    quick_launch_open();
+    desktop_clipboard_paste("hardware");
+    draw(HEIGHT,NULL);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_desktop_limit).w==36);
+    on_key(KEY_LEFT_SHIFT,true);
+    key(KEY_ENTER);
+    on_key(KEY_LEFT_SHIFT,false);
+    assert(window_focus()==WIN_QUICK_LAUNCH && !window_get(WIN_HARDWARE)->open &&
+           windows_desktop_count()==VIRTUAL_DESKTOP_LIMIT && windows_desktop_current()==1);
+    puts("快速搜尋的背景啟動按鈕、快捷鍵、焦點還原、重複啟動和桌面上限通過。");
+    return 0;
+  }
+  if (getenv("AOS_BACKGROUND_OPEN_SMOKE")) {
+    const enum WinId apps[] = {WIN_CALCULATOR,WIN_TIME,WIN_FILES,WIN_TERMINAL,WIN_MONITOR,WIN_HARDWARE,WIN_TEXT_EDITOR,WIN_DEVELOPMENT};
+    char request[80],reply[WINDOWS_REPLY_LIMIT];
+    for (unsigned i=0;i<sizeof apps/sizeof *apps;++i) {
+      enum WinId id=apps[i];
+      occlusion_test_composition(true);
+      unsigned target = i+2 <= VIRTUAL_DESKTOP_LIMIT ? i+2 : 2;
+      snprintf(request,sizeof request,"desktop\topen\t%s\t%s",window_key(id),target==i+2 ? "new" : "2");
+      assert(windows_request(request,reply,sizeof reply) && !strncmp(reply,"d1\t1\t",5));
+      occlusion_test_composition(false);
+      if (id==WIN_TEXT_EDITOR) assert(text_editor_editing());
+      assert(window_focus()==WIN_NONE && window_desktop(id)==target && !window_content_visible(id));
+      assert(windows_desktop_switch(target) && window_focus()==id);
+      draw(HEIGHT,NULL);
+      assert(windows_desktop_switch(1) && window_focus()==WIN_NONE);
+    }
+    puts("八種背景程式的桌面歸屬、切換焦點與繪製通過。");
+    return 0;
+  }
   if (getenv("AOS_VIRTUAL_DESKTOP_UI_SMOKE")) {
     verify_virtual_desktops();
     return 0;
@@ -2270,6 +2499,10 @@ int main(int argc,char **argv) {
   }
   if (getenv("AOS_WINDOW_PAIR_SMOKE")) {
     verify_window_pair();
+    return 0;
+  }
+  if (getenv("AOS_WINDOW_CENTER")) {
+    verify_center_window();
     return 0;
   }
   if (getenv("AOS_WINDOW_PAIR_IPC")) {

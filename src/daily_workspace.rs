@@ -1,9 +1,12 @@
 //! 日曆與天氣使用獨立的資料目錄，WebView 只能呼叫目前應用程式的操作。
+pub(crate) mod agenda;
+mod availability;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -39,11 +42,13 @@ fn save(path: &Path, data: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Event {
     id: String,
     date: String,
     time: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    end: String,
     title: String,
     category: u8,
 }
@@ -58,10 +63,47 @@ struct CalendarQuery {
     category: Option<u8>,
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    same_start: bool,
+    #[serde(default)]
+    overlaps: bool,
 }
 
 fn valid_calendar_date(value: &str) -> bool {
     value.len() == 10 && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+}
+
+// 先比對整份日曆，再套用分類、搜尋與分頁，避免漏掉另一分類的行程。
+fn conflict_ids(events: &[Event]) -> (HashSet<String>, HashSet<String>) {
+    let mut timed: Vec<_> = events.iter().filter(|e| !e.time.is_empty()).collect();
+    timed.sort_unstable_by_key(|e| (&e.date, &e.time));
+    let mut same = HashSet::new();
+    let mut overlaps = HashSet::new();
+    let mut longest: Option<&Event> = None;
+    // 同時開始的行程必相鄰。其餘只須追蹤同日結束最晚的一筆，
+    // 因為其他尚未結束的區間已與它重疊。結束端點不包含在內。
+    for (i, event) in timed.iter().copied().enumerate() {
+        if i > 0 {
+            let prev = timed[i - 1];
+            if prev.date == event.date && prev.time == event.time {
+                same.insert(prev.id.clone());
+                same.insert(event.id.clone());
+            }
+        }
+        if let Some(prev) = longest
+            && prev.date == event.date
+            && prev.end > event.time
+        {
+            overlaps.insert(prev.id.clone());
+            overlaps.insert(event.id.clone());
+            if prev.end >= event.end {
+                continue;
+            }
+        }
+        longest = Some(event);
+    }
+    overlaps.extend(same.iter().cloned());
+    (same, overlaps)
 }
 
 fn query_events(events: &mut Vec<Event>, request: &Value) -> Result<()> {
@@ -74,13 +116,44 @@ fn query_events(events: &mut Vec<Event>, request: &Value) -> Result<()> {
     }
     ensure!(query.category.is_none_or(|id| id < 4), "行程分類無效");
     let text = query.text.trim().to_lowercase();
+    let matches = (query.same_start || query.overlaps).then(|| {
+        let (same, overlaps) = conflict_ids(events);
+        if query.same_start { same } else { overlaps }
+    });
     events.retain(|event| {
-        query.from.as_ref().is_none_or(|from| &event.date >= from)
+        matches.as_ref().is_none_or(|ids| ids.contains(&event.id))
+            && query.from.as_ref().is_none_or(|from| &event.date >= from)
             && query.to.as_ref().is_none_or(|to| &event.date <= to)
             && query.category.is_none_or(|id| event.category == id)
             && (text.is_empty() || event.title.to_lowercase().contains(&text))
     });
     events.sort_by(|a, b| (&a.date, &a.time, &a.title).cmp(&(&b.date, &b.time, &b.title)));
+    Ok(())
+}
+
+fn valid_clock(value: &str) -> bool {
+    value.len() == 5
+        && value.as_bytes()[2] == b':'
+        && NaiveTime::parse_from_str(value, "%H:%M").is_ok()
+        && value
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 2 || b.is_ascii_digit())
+}
+
+fn validate_event(event: &mut Event) -> Result<()> {
+    event.title = event.title.trim().to_owned();
+    ensure!(
+        !event.title.is_empty()
+            && event.title.chars().count() <= 120
+            && !event.title.chars().any(char::is_control)
+            && event.category < 4
+            && valid_calendar_date(&event.date)
+            && (event.time.is_empty() || valid_clock(&event.time))
+            && (event.end.is_empty()
+                || (!event.time.is_empty() && valid_clock(&event.end) && event.time < event.end)),
+        "行程欄位無效"
+    );
     Ok(())
 }
 
@@ -90,26 +163,44 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
         .create(true)
         .truncate(false)
         .open(dir.join("calendar.lock"))?;
-    lock.lock()?;
+    let op = request["op"].as_str().unwrap_or_default();
+    let tool = matches!(
+        op,
+        "calendar_query" | "calendar_availability" | "calendar_create" | "calendar_update" | "calendar_delete"
+    );
+    if tool {
+        lock.try_lock().context("日曆忙碌中，請稍後再試")?;
+    } else {
+        lock.lock()?;
+    }
     let path = dir.join("calendar.json");
     let mut events: Vec<Event> = load(&path)?;
+    if tool {
+        return agenda::apply(&path, events, op, request.clone());
+    }
+    if op == "save" && let Some(token) = request.get("revision")
+        && token != &agenda::revision(&events)? {
+        return Ok(json!({"error":"calendar_changed"}));
+    }
+    if matches!(op, "save" | "delete")
+        && let Some(previous) = request.get("previous")
+    {
+        let previous: Event = serde_json::from_value(previous.clone())?;
+        let id = if op == "save" {
+            &request["event"]["id"]
+        } else {
+            &request["id"]
+        };
+        if id != &previous.id || !events.contains(&previous) {
+            return Ok(json!({"error":"calendar_changed"}));
+        }
+    }
     match request["op"].as_str() {
         Some("list") => {}
         Some("query") => query_events(&mut events, request)?,
         Some("save") => {
             let mut event: Event = serde_json::from_value(request["event"].clone())?;
-            event.title = event.title.trim().to_owned();
-            ensure!(
-                !event.title.is_empty()
-                    && event.title.chars().count() <= 120
-                    && !event.title.chars().any(char::is_control)
-                    && event.category < 4
-                    && valid_calendar_date(&event.date)
-                    && (event.time.is_empty()
-                        || (event.time.len() == 5
-                            && NaiveTime::parse_from_str(&event.time, "%H:%M").is_ok())),
-                "行程欄位無效"
-            );
+            validate_event(&mut event)?;
             if event.id.is_empty() {
                 ensure!(events.len() < 2048, "行程已達上限");
                 event.id = Uuid::new_v4().to_string();
@@ -119,6 +210,10 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
                     .iter_mut()
                     .find(|e| e.id == event.id)
                     .context("找不到行程")?;
+                if request["event"].get("end").is_none() && !event.time.is_empty() {
+                    event.end.clone_from(&existing.end);
+                    validate_event(&mut event)?;
+                }
                 *existing = event;
             }
             save(&path, &events)?;
@@ -130,7 +225,11 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
         }
         _ => bail!("未知的日曆操作"),
     }
-    Ok(json!({"events":events}))
+    if op == "query" {
+        return Ok(json!({"events":events}));
+    }
+    let (same, overlaps) = conflict_ids(&events);
+    Ok(json!({"events":events,"same_start_ids":same,"overlap_ids":overlaps}))
 }
 
 fn weather(dir: &Path, request: &Value) -> Result<Value> {
@@ -329,4 +428,58 @@ pub fn widget_exchange_rate() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_overlap_sweep_matches_pairwise_comparison() {
+    // 枚舉三筆行程的排列，涵蓋巢狀、接續、部分交疊、單點和跨日。
+    let slots = [
+        ("", ""),
+        ("08:00", ""),
+        ("08:00", "09:00"),
+        ("08:00", "12:00"),
+        ("09:00", ""),
+        ("09:00", "10:00"),
+        ("09:00", "13:00"),
+        ("10:00", "11:00"),
+        ("12:00", ""),
+        ("12:00", "14:00"),
+    ];
+    for mut code in 0..(slots.len() * 2).pow(3) {
+        let events: Vec<_> = (0..3)
+            .map(|i| {
+                let (time, end) = slots[code % slots.len()];
+                let date = format!("2028-03-0{}", 1 + (code / slots.len()) % 2);
+                code /= slots.len() * 2;
+                Event {
+                    id: i.to_string(),
+                    date,
+                    time: time.into(),
+                    end: end.into(),
+                    title: String::new(),
+                    category: 0,
+                }
+            })
+            .collect();
+        let (same, overlaps) = conflict_ids(&events);
+        for e in &events {
+            let mut peers = events.iter().filter(|other| {
+                other.id != e.id
+                    && e.date == other.date
+                    && !e.time.is_empty()
+                    && !other.time.is_empty()
+            });
+            assert_eq!(
+                same.contains(&e.id),
+                peers.clone().any(|o| o.time == e.time)
+            );
+            assert_eq!(
+                overlaps.contains(&e.id),
+                peers.any(|o| o.time == e.time
+                    || (o.time < e.time && e.time < o.end)
+                    || (e.time < o.time && o.time < e.end))
+            );
+        }
+    }
 }

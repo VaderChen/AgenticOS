@@ -47,6 +47,6 @@ char *media_view_editor(void);
 bool media_view_focus_input(int x,int y,int w);
 bool media_view_submit(void);
 
-struct MediaWidget { const char *name; unsigned position, duration; bool paused, next; };
+struct MediaWidget { const char *name; unsigned position, duration; bool paused, next, retry; };
 struct MediaWidget media_widget_state(void);
 void media_widget_action(bool advance);

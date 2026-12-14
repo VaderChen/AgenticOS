@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
 const HELP: &str = "用法  agenticos --audio-spatial speakers
+      agenticos --audio-spatial elevation [current|高|稍高|標準|稍低|低]
       agenticos --audio-spatial filter [standard|large]
       agenticos --audio-spatial test <fl|fr|fc|lfe|bl|br|sl|sr> [standard|large]
       agenticos --audio-spatial play-test <喇叭> [standard|large]
@@ -27,6 +28,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 "{}",
                 serde_json::json!({ "rate": RATE, "speakers": layout })
             );
+        }
+        [command, rest @ ..] if command == "elevation" && rest.len() <= 1 => {
+            println!("{}", elevation_setting(rest.first().map_or("current",String::as_str))?);
         }
         [option] if option == "--ui" => run_ui()?,
         [command, rest @ ..] if command == "filter" && rest.len() <= 1 => {
@@ -75,10 +79,36 @@ fn speaker_index(id: &str) -> Result<usize> {
         .context("找不到指定的 7.1 喇叭")
 }
 
+pub(crate) fn elevation_setting(value: &str) -> Result<serde_json::Value> {
+    let degrees = if value == "current" {
+        super::elevation()
+    } else {
+        let degrees = super::HEIGHT_LEVELS.iter()
+            .find_map(|&(label, degrees)| (value == label).then_some(degrees))
+            .or_else(|| value.parse::<i16>().ok())
+            .filter(|degrees| super::ELEVATIONS.contains(degrees))
+            .context("聲場高度請選擇高、稍高、標準、稍低或低")?;
+        let path = super::elevation_path().context("無法取得音訊設定目錄")?;
+        let parent = path.parent().context("無法取得音訊設定目錄")?;
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        writeln!(file, "{degrees}")?;
+        file.persist(path)?;
+        degrees
+    };
+    let levels = super::HEIGHT_LEVELS;
+    let label = levels.iter().find_map(|&(name, angle)| (angle == degrees).then_some(name))
+        .context("無效的聲場高度")?;
+    Ok(serde_json::json!({
+        "elevation": degrees, "label": label, "levels": levels.map(|(name, _)| name),
+        "available": levels.map(|(_, angle)| angle).into_iter().rev().collect::<Vec<_>>()
+    }))
+}
+
 fn profile(value: Option<&str>) -> Result<Profile> {
     match value {
-        None | Some("standard") => Ok(Profile::Standard),
-        Some("large") => Ok(Profile::Large),
+        None | Some("standard") => Ok(Profile::STANDARD.configured()),
+        Some("large") => Ok(Profile::LARGE.configured()),
         _ => bail!("耳廓模型請指定 standard 或 large"),
     }
 }
@@ -88,6 +118,11 @@ fn run_ui() -> Result<()> {
     io::stdin().take(513).read_to_end(&mut input)?;
     ensure!(input.len() <= 512, "音訊要求過長");
     let request: serde_json::Value = serde_json::from_slice(&input)?;
+    if request["op"] == "elevation" {
+        let result = elevation_setting(request["degrees"].as_str().context("缺少聲場高度")?)?;
+        serde_json::to_writer(io::stdout().lock(), &result)?;
+        return Ok(());
+    }
     if request["op"] == "head" {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let packed = include_bytes!("../../assets/audio/listener-head.mesh.z");
@@ -106,7 +141,7 @@ fn run_ui() -> Result<()> {
     if matches!(system_profile, Some("off" | "unsupported")) {
         serde_json::to_writer(
             output,
-            &serde_json::json!({"system_profile": system_profile}),
+            &serde_json::json!({"system_profile": system_profile,"elevation":super::elevation()}),
         )?;
         return Ok(());
     }
@@ -124,6 +159,7 @@ fn run_ui() -> Result<()> {
                 let web = request["op"] == "web-audition" || std::fs::read_to_string("/proc/asound/cards")
                     .is_ok_and(|cards| cards.contains("]: AppleAudio - "));
                 let mut info = source.analysis(selected, web)?;
+                info["elevation"] = serde_json::json!(selected.degrees());
                 info["system_profile"] = serde_json::json!(system_profile);
                 if web {
                     serde_json::to_writer(output, &info)?;
@@ -153,6 +189,7 @@ fn run_ui() -> Result<()> {
         }
         _ => bail!("未知的音訊操作"),
     };
+    result["elevation"] = serde_json::json!(selected.degrees());
     if let Some(name) = system_profile {
         result["system_profile"] = serde_json::json!(name);
     }

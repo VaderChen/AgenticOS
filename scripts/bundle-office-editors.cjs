@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 const checkOnly = process.argv.includes("--check");
 const history = "apps/office-suite/edit-history.js";
 const ribbon = "apps/office-suite/ribbon.js";
-for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js"]) {
+for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js", "apps/table-tools/table.js"]) {
   // 比對桌面組裝後的 HTML，包含共用工具列、搜尋面板和格式標記。
   const read = file => fs.readFileSync(path.join(root, file), "utf8");
   let html = read(path.join(path.dirname(editor), "index.html"))
@@ -19,7 +19,8 @@ for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js"]) {
   if (editor === "apps/office/office.js") html = html.replaceAll("<body>", '<body data-office-format="docx">');
   const bytes = Buffer.byteLength(html);
   if (bytes > 16000) throw Error(editor + " 組裝後的 HTML 超過 WebView 上限 " + bytes + " / 16000");
-  const source = [history, editor, ribbon, "apps/office-suite/find.js"].map(read).join("\n");
+  const files = editor === "apps/table-tools/table.js" ? [editor] : [history, editor, ribbon, "apps/office-suite/find.js"];
+  const source = files.map(read).join("\n");
   const local = process.env.ESBUILD_BINARY_PATH;
   if (local && spawnSync(local, ["--version"], {encoding:"utf8"}).stdout?.trim() !== "0.25.12")
     throw Error("離線封裝需要 esbuild 0.25.12");

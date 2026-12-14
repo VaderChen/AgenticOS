@@ -195,10 +195,8 @@ async function run() {
             release.installers.push({arch,edition:'standard',media_version,...artifact});
         }
         const retained=previousCatalog.releases.toSorted((a,b)=>a.sequence-b.sequence).slice(-4);
-        const catalog={schema_version:1,latest:version,releases:[...retained,release]};
+        const body=require('./release-catalog.cjs').encodeCatalog([...retained,release]);
         const json=path.join(work,'versions.json'),sig=json+'.sig';
-        const body=JSON.stringify(catalog)+'\n';
-        if(Buffer.byteLength(body)>1024*1024)throw Error('發行索引超過 OTA 用戶端的 1 MiB 限制');
         await fs.writeFile(json,body,{flag:'wx'});
         execFileSync('openssl',['dgst','-sha256','-sign',path.join(keys,'package.rsa'),'-out',sig,json]);
         execFileSync('openssl',['dgst','-sha256','-verify','build/host/installer/trust/package.rsa.pub','-signature',sig,json],{stdio:'inherit'});

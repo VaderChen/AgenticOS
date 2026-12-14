@@ -560,6 +560,42 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
 }
 
 #[test]
+fn plan_evidence_cli_filters_a_saved_snapshot_before_paging() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut plan = Plan::new("核對長輸出", "", "zh-TW", true)?;
+    let reference = format!("{}:1:1", plan.id);
+    let mut step: agenticos::plans::Step = "讀取記錄".into();
+    step.readings.push(agenticos::plans::Reading {
+        command: "cli.system_load".into(),
+        path: String::new(),
+        arguments: Default::default(),
+        output: json!({"exit_code":0, "stdout":format!("{}完成 8192", "取樣中\n".repeat(2000))}).to_string(),
+    });
+    plan.steps.push(step);
+    store.update(|desktop| {
+        desktop.plans.push(plan);
+        Ok(())
+    })?;
+    drop(store);
+    let snapshot = dir.path().join("desktop.json");
+    let before = std::fs::read(&snapshot)?;
+    let output = agenticos_cli()
+        .args(["--plan-evidence", &reference, "--steps",
+            r#"[{"op":"select","pointer":"/stdout"},{"op":"lines","contains":"完成"}]"#,
+            "--data-dir"])
+        .arg(dir.path())
+        .output()?;
+    ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let page: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(page["chunk"], "完成 8192");
+    assert_eq!(page["transform_steps"], 2);
+    assert!(page["next_offset"].is_null());
+    assert_eq!(before, std::fs::read(snapshot)?);
+    Ok(())
+}
+
+#[test]
 fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> {
     use std::process::{Child, Stdio};
 
@@ -599,6 +635,11 @@ fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> 
     assert_eq!(plans.len(), 2);
     assert_eq!(plans[0]["goal"], "另一份計畫");
     assert_eq!(plans[1]["id"], id);
+    assert!(plans[1].get("steps").is_none());
+    assert!(!command().arg("--steps").output()?.status.success());
+    let details = command().args([id.as_str(), "--steps"]).output()?;
+    assert!(details.status.success());
+    assert!(String::from_utf8(details.stdout)?.contains(&format!("1\tpending\t0\t讀取硬體\t{id}:1\t-")));
     let text = command().arg(&id).output()?;
     assert!(text.status.success());
     assert!(String::from_utf8(text.stdout)?.ends_with("\t盤點硬體 並整理報告\n"));
@@ -641,6 +682,21 @@ fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> 
     assert_eq!(running["state"], "running");
     assert_eq!(running["rounds_used"], 2);
     assert_eq!(running["current_step"], "讀取硬體");
+    assert_eq!(running["steps"][0]["status"], "in_progress");
+    for label in ["第一版", "第二版"] {
+        store.update(|desktop| {
+            desktop.plans[0].steps[0].checkpoint = Some(Checkpoint::new(label, "整理讀值")?);
+            Ok(())
+        })?;
+        let snapshot = read()?;
+        assert!(!snapshot.to_string().contains(label));
+        let reference = snapshot["steps"][0]["checkpoint_reference"].as_str().unwrap();
+        let lookup = agenticos_cli().args(["--plan-evidence", reference, "--data-dir"])
+            .arg(dir.path()).output()?;
+        assert!(lookup.status.success());
+        let data: Value = serde_json::from_slice(&lookup.stdout)?;
+        assert!(data["chunk"].as_str().unwrap().contains(label));
+    }
 
     store.update(|desktop| {
         let mut value = serde_json::to_value(&desktop.plans[0])?;
@@ -653,6 +709,7 @@ fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> 
     })?;
     let question = read()?;
     assert_eq!(question["state"], "question");
+    assert_eq!(question["steps"][0]["status"], "question");
     assert_eq!(question["question"]["options"], json!(["包含", "略過"]));
 
     store.update(|desktop| {
@@ -664,6 +721,7 @@ fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> 
     let done = read()?;
     assert_eq!(done["state"], "done");
     assert_eq!(done["steps_complete"], 1);
+    assert_eq!(done["steps"][0]["status"], "completed");
     assert!(done["question"].is_null());
     assert!(!done.to_string().contains("僅用於測試的完整成果"));
     assert!(matches!(next.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected)));

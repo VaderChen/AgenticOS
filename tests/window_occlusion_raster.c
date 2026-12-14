@@ -4,6 +4,14 @@
 #include <assert.h>
 #include <string.h>
 
+void occlusion_test_composition(bool begin) {
+  if (begin) strcpy(composing,"su3");
+  else {
+    assert(!strcmp(composing,"su3"));
+    desktop_discard_input();
+  }
+}
+
 void occlusion_begin(uint32_t *panel, int w, int h) {
   static Display screen;
   screen = (Display){.pixels = panel, .width = w, .height = h, .stride = w};
@@ -32,6 +40,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
 }
 
 void occlusion_present(void) { present_screen(); }
+void occlusion_deliver_messages(void) { deliver_desktop_messages(); }
 void occlusion_draw_scene(void) {
   draw();
   layer_refresh_pending = false;

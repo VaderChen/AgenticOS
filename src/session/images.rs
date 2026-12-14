@@ -1,0 +1,918 @@
+//! Session 和本機工具共用的單張本地生圖流程。
+mod placement;
+use crate::{
+    process,
+    store::Message,
+    wire::{CONVERSATION_EDIT, Wire},
+};
+use anyhow::{Context, Result, ensure};
+use image::{ImageFormat, ImageReader};
+use placement::{Devices, Placement, Resources};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+const CONFIG: &str = "/opt/agenticos/local-ai/image/current/images.json";
+const SIDE: u32 = 160;
+const SIGMAS: &str = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0";
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+enum ImageSize {
+    #[default]
+    #[serde(rename = "512x512")]
+    Square,
+    #[serde(rename = "640x384")]
+    Landscape,
+    #[serde(rename = "384x640")]
+    Portrait,
+}
+
+impl ImageSize {
+    fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Square => (512, 512),
+            Self::Landscape => (640, 384),
+            Self::Portrait => (384, 640),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Job {
+    pub prompt: String,
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+    #[serde(default)]
+    pub strength: Option<f32>,
+    #[serde(default)]
+    pub seed: Option<u32>,
+    #[serde(default)]
+    size: ImageSize,
+}
+#[derive(Deserialize)]
+struct Engine {
+    exe: PathBuf,
+    backend: Option<String>,
+    quant: Option<String>,
+    diffusion_model: PathBuf,
+    vae: PathBuf,
+    llm: PathBuf,
+    args: Vec<String>,
+    model_name: Option<String>,
+    sigmas: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Output {
+    pub path: PathBuf,
+    pub model: String,
+    pub backend: String,
+    pub seed: u32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default, skip_serializing)]
+    preview: String,
+}
+
+impl Output {
+    fn pixels(&self) -> Result<Vec<u8>> {
+        use base64::Engine as _;
+        let pixels = base64::engine::general_purpose::STANDARD.decode(&self.preview)?;
+        ensure!(pixels.len() == (SIDE * SIDE * 3) as usize, "縮圖尺寸無效");
+        Ok(pixels)
+    }
+
+    // 使用工作程序傳回的像素，避免以 MCP 服務帳號重新開啟桌面檔案。
+    pub(crate) fn preview_png(&self) -> Result<String> {
+        use base64::Engine as _;
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png).write_image(
+            &self.pixels()?,
+            SIDE,
+            SIDE,
+            ExtendedColorType::Rgb8,
+        )?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(png))
+    }
+}
+
+fn command(text: &str) -> Option<(bool, &str)> {
+    let text = text.trim();
+    for (key, edit) in [
+        ("/image", false),
+        ("/edit-image", true),
+        ("文生圖", false),
+        ("圖生圖", true),
+    ] {
+        if let Some(rest) = text.strip_prefix(key)
+            && (rest.is_empty()
+                || rest.starts_with(char::is_whitespace)
+                || rest.starts_with(['：', ':']))
+        {
+            return Some((edit, rest.trim_start_matches(['：', ':']).trim()));
+        }
+    }
+    None
+}
+pub(super) fn matches(text: &str) -> bool {
+    command(text).is_some()
+}
+fn saved_path(message: &Message) -> Option<&Path> {
+    if message.role != "assistant" {
+        return None;
+    }
+    let path = Path::new(
+        message
+            .content
+            .lines()
+            .last()?
+            .strip_prefix('`')?
+            .strip_suffix('`')?,
+    );
+    image_id(path)?;
+    Some(path)
+}
+fn image_id(path: &Path) -> Option<uuid::Uuid> {
+    let name = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("agenticos-")?
+        .strip_suffix(".png")?;
+    uuid::Uuid::parse_str(name).ok()
+}
+fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
+    let (source, prompt) = if !edit {
+        (None, text)
+    } else if let Some(rest) = text.strip_prefix('"') {
+        // 選檔器以兩個連續雙引號表示檔名本身的雙引號。
+        let mut file = String::new();
+        let mut tail = rest;
+        loop {
+            let (part, after) = tail
+                .split_once('"')
+                .context("請用雙引號括住原圖的絕對路徑")?;
+            file.push_str(part);
+            if let Some(next) = after.strip_prefix('"') {
+                file.push('"');
+                tail = next;
+            } else {
+                break (Some(file.into()), after.trim());
+            }
+        }
+    } else if text.starts_with('/') {
+        let (file, prompt) = text
+            .split_once(char::is_whitespace)
+            .context("請在檔名後輸入修改描述")?;
+        (Some(file.into()), prompt.trim())
+    } else {
+        (
+            Some(
+                history
+                    .iter()
+                    .rev()
+                    .find_map(saved_path)
+                    .context(
+                        "請先產生一張圖片，或輸入 /edit-image \"/完整路徑/圖片.png\" 修改描述",
+                    )?
+                    .to_owned(),
+            ),
+            text,
+        )
+    };
+    // 選檔器替換路徑時保留後面的選項，讓草稿和歷史訊息可以直接重送。
+    let mut prompt = prompt;
+    let mut strength = None;
+    let mut seed = None;
+    let mut size = None;
+    loop {
+        let key = prompt
+            .split(|c: char| c == '=' || c.is_whitespace())
+            .next()
+            .unwrap_or_default();
+        let usage = match key {
+            "--size" => "請指定 --size 512x512、640x384 或 384x640，再加上圖片描述",
+            "--seed" => "請輸入 --seed 0 到 2147483647，再加上圖片描述",
+            "--strength" => "請輸入 --strength 10% 到 95%，再加上修改描述",
+            _ => break,
+        };
+        let rest = &prompt[key.len()..];
+        let (value, description) = rest
+            .strip_prefix('=')
+            .unwrap_or_else(|| rest.trim_start())
+            .split_once(char::is_whitespace)
+            .context(usage)?;
+        if key == "--size" {
+            ensure!(size.is_none(), "請只指定一次圖片尺寸");
+            size = Some(
+                serde_json::from_value(serde_json::Value::String(value.into())).context(usage)?,
+            );
+        } else if key == "--seed" {
+            ensure!(seed.is_none(), "請只指定一次種子");
+            ensure!(value.bytes().all(|b| b.is_ascii_digit()), usage);
+            seed = Some(value.parse::<i32>().context(usage)? as u32);
+        } else {
+            ensure!(edit, "重繪強度只適用於圖生圖");
+            ensure!(strength.is_none(), "請只指定一次重繪強度");
+            let digits = value.strip_suffix('%').context(usage)?;
+            ensure!(
+                digits.len() == 2 && digits.bytes().all(|b| b.is_ascii_digit()),
+                usage
+            );
+            let percent = digits.parse::<u8>().context(usage)?;
+            ensure!((10..=95).contains(&percent), usage);
+            strength = Some(f32::from(percent) / 100.0);
+        }
+        prompt = description.trim_start();
+        ensure!(!prompt.is_empty(), usage);
+    }
+    Ok(Job {
+        prompt: prompt.into(),
+        source,
+        strength,
+        seed,
+        size: size.unwrap_or_default(),
+    })
+}
+fn decode(path: &Path) -> Result<(image::DynamicImage, image::metadata::Orientation)> {
+    use image::ImageDecoder;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= 32 << 20,
+        "請使用 32 MiB 以內的圖片"
+    );
+    let mut reader = ImageReader::new(std::io::BufReader::new(file)).with_guessed_format()?;
+    ensure!(
+        matches!(
+            reader.format(),
+            Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)
+        ),
+        "請使用 PNG、JPEG 或 WebP 圖片"
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(192 << 20);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Ok((image::DynamicImage::from_decoder(decoder)?, orientation))
+}
+
+fn prepare_source(path: &Path, size: ImageSize) -> Result<image::DynamicImage> {
+    use image::metadata::Orientation::*;
+    let (mut image, orientation) = decode(path)?;
+    // 先在原圖座標裁切，縮小後才旋轉，避免再配置全尺寸旋轉圖。
+    let (mut tw, mut th) = size.dimensions();
+    if matches!(
+        orientation,
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
+    ) {
+        std::mem::swap(&mut tw, &mut th);
+    }
+    let (w, h) = (image.width(), image.height());
+    let cw = ((h * tw + th / 2) / th).clamp(1, w);
+    let ch = ((w * th + tw / 2) / tw).clamp(1, h);
+    if (w, h) != (cw, ch) {
+        image = image.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
+    }
+    let mut input = image.resize_exact(tw, th, image::imageops::FilterType::Triangle);
+    input.apply_orientation(orientation);
+    Ok(input)
+}
+
+fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
+    generate_with(
+        job,
+        config,
+        home,
+        Resources::current,
+        placement::free_cuda_mib,
+    )
+}
+
+fn generate_with(
+    job: Job,
+    config: &Path,
+    home: &Path,
+    mut sample: impl FnMut() -> Resources,
+    free_cuda: impl Fn() -> Option<u64>,
+) -> Result<serde_json::Value> {
+    use std::os::unix::fs::DirBuilderExt;
+    ensure!(
+        !job.prompt.trim().is_empty() && job.prompt.len() <= 8192 && !job.prompt.contains('\0'),
+        "請輸入 1 到 8192 位元組的圖片描述"
+    );
+    ensure!(
+        job.strength.is_none() || job.source.is_some(),
+        "重繪強度只適用於圖生圖"
+    );
+    let strength = job.strength.unwrap_or(0.65);
+    ensure!(
+        (0.1..=0.95).contains(&strength),
+        "重繪強度須介於 0.1 和 0.95"
+    );
+    // 每個請求只抽一次，切換裝置或卸載部分權重時沿用同一個種子。
+    let seed = job
+        .seed
+        .unwrap_or_else(|| (uuid::Uuid::new_v4().as_u128() as u32) & i32::MAX as u32);
+    ensure!(seed <= i32::MAX as u32, "種子須介於 0 和 2147483647");
+    let cfg: Engine = serde_json::from_slice(
+        &fs::read(config).context("尚未安裝本機生圖模型，請先安裝 Qwen-Image 或 Z-Image")?,
+    )?;
+    let model = cfg.model_name.as_deref().unwrap_or("qwen-image-2.1-turbo");
+    let folder = home.join("Pictures/AgenticOS");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(folder.join(".render.lock"))?;
+    lock.try_lock().context("另一張圖片正在生成，請稍後再試")?;
+    let work = tempfile::tempdir_in(&folder)?;
+    let prompt = work.path().join("prompt.txt");
+    fs::write(&prompt, &job.prompt)?;
+    let family = fs::read_to_string("/var/lib/agenticos-local-ai/model-id")
+        .unwrap_or_else(|_| "qwen4-35b-a3b".into());
+    let (width, height) = job.size.dimensions();
+    let source = if let Some(file) = job.source {
+        ensure!(file.is_absolute(), "請使用原圖的絕對路徑");
+        let input = work.path().join("source.png");
+        prepare_source(&file, job.size)
+            .context("無法讀取原圖")?
+            .save(&input)?;
+        Some(input)
+    } else {
+        None
+    };
+    let mut preferred = placement::preferred_rocm(&cfg, family.trim());
+    let mut devices = None;
+    let mut previous = None;
+    let (result, backend) = loop {
+        let budget = sample();
+        let (mode, backend) = if let Some(rocm) = preferred.take() {
+            (rocm, "rocm0")
+        } else {
+            // ROCm 成功時不必啟動 Vulkan 程序探測裝置。
+            let devices = devices.get_or_insert_with(|| Devices::detect(&cfg, family.trim()));
+            let mode = placement::select(&cfg, devices, &budget, previous, &free_cuda)?;
+            let backend = if mode == Placement::Cpu {
+                "cpu"
+            } else {
+                devices.requested.as_str()
+            };
+            (mode, backend)
+        };
+        // 每個模式最多執行一次，失敗的部分輸出不得交給後續模式。
+        let result = work.path().join(match mode {
+            Placement::Rocm { .. } => "rocm.png",
+            Placement::Configured => "output.png",
+            Placement::Stream => "stream.png",
+            Placement::Cpu => "cpu.png",
+        });
+        let mut cmd = mode.command(&cfg);
+        cmd.arg("--diffusion-model")
+            .arg(&cfg.diffusion_model)
+            .arg("--vae")
+            .arg(&cfg.vae)
+            .arg("--llm")
+            .arg(&cfg.llm)
+            .arg("--prompt-file")
+            .arg(&prompt)
+            .args([
+                "--steps",
+                "8",
+                "--cfg-scale",
+                "1.0",
+                "--sampling-method",
+                "euler",
+                "-W",
+                &width.to_string(),
+                "-H",
+                &height.to_string(),
+                "-s",
+            ])
+            .arg(seed.to_string())
+            .arg("-o")
+            .arg(&result);
+        mode.apply(&mut cmd, &cfg);
+        if model != "z-image-turbo" {
+            cmd.arg("--sigmas")
+                .arg(cfg.sigmas.as_deref().unwrap_or(SIGMAS));
+        }
+        if let Some(input) = &source {
+            cmd.arg("--init-img")
+                .arg(input)
+                .arg("--strength")
+                .arg(strength.to_string());
+        }
+        if let Some(n) = budget.threads {
+            cmd.arg("--threads").arg(n.to_string());
+        }
+        cmd.env("AGENTICOS_STRATA_MODEL_ID", family.trim());
+        let (success, oom) = placement::execute(cmd)?;
+        if success {
+            break (result, backend.to_owned());
+        }
+        ensure!(
+            oom && mode != Placement::Cpu,
+            "生圖引擎執行失敗，請確認模型及 GPU 資源"
+        );
+        // 選配後端僅嘗試一次。顯存不足時，從原設定重新評估 GPU 與主機記憶體。
+        if !matches!(mode, Placement::Rocm { .. }) {
+            previous = Some(mode);
+        }
+    };
+    let (image, _) = decode(&result)?;
+    ensure!(
+        image.width() == width && image.height() == height,
+        "生圖尺寸不符"
+    );
+    let thumbnail = image.thumbnail(SIDE, SIDE).to_rgb8();
+    // 對話與 MCP 共用固定尺寸的 RGB 縮圖，保留完整構圖。
+    let preview = if thumbnail.dimensions() == (SIDE, SIDE) {
+        thumbnail
+    } else {
+        let mut canvas = image::RgbImage::from_pixel(SIDE, SIDE, image::Rgb([32, 36, 44]));
+        image::imageops::replace(
+            &mut canvas,
+            &thumbnail,
+            ((SIDE - thumbnail.width()) / 2).into(),
+            ((SIDE - thumbnail.height()) / 2).into(),
+        );
+        canvas
+    };
+    let path = folder.join(format!("agenticos-{}.png", uuid::Uuid::new_v4()));
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&result, fs::Permissions::from_mode(0o600))?;
+    fs::hard_link(&result, &path)?;
+    use base64::Engine as _;
+    Ok(
+        serde_json::json!({"path":path,"model":model,"backend":backend,"seed":seed,"width":width,"height":height,"preview":base64::engine::general_purpose::STANDARD.encode(preview.as_raw())}),
+    )
+}
+
+pub fn worker() -> Result<()> {
+    ensure!(unsafe { libc::geteuid() } != 0, "請使用桌面帳號");
+    let job = serde_json::from_reader(std::io::stdin().take(65537))?;
+    let home = PathBuf::from(std::env::var_os("HOME").context("缺少個人資料夾")?);
+    let reply = generate(job, Path::new(CONFIG), &home)
+        .unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+    serde_json::to_writer(std::io::stdout(), &reply)?;
+    Ok(())
+}
+
+pub(crate) fn run(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Output> {
+    let (mut cmd, _) = crate::desktop_account::command()?;
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("AOS_TEST_IMAGE_BINARY") {
+        cmd = crate::desktop_account::command_for(Path::new(&path))?.0;
+    }
+    cmd.arg("--session-image-worker");
+    let timeout = Instant::now() + Duration::from_secs(1800);
+    let (status, out) = process::bounded_output(
+        &mut cmd,
+        &serde_json::to_vec(&job)?,
+        stop,
+        128 << 10,
+        Some(until.unwrap_or(timeout).min(timeout)),
+    )?;
+    ensure!(status.success(), "生圖程序未能完成");
+    let value: serde_json::Value = serde_json::from_slice(&out)?;
+    if let Some(error) = value["error"].as_str() {
+        anyhow::bail!("{error}")
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+pub(super) fn answer(
+    text: &str,
+    history: &[Message],
+    dir: &Path,
+    stop: &AtomicBool,
+) -> Option<String> {
+    let (edit, prompt) = command(text)?;
+    let reply = || -> Result<String> {
+        let output = run(parse(edit, prompt, history)?, Some(stop), None)?;
+        let id = image_id(&output.path).context("圖片檔名無效")?;
+        let pixels = output.pixels()?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(&pixels)?;
+        tmp.persist_noclobber(dir.join(format!("preview-{id}.rgb")))?;
+        Ok(format!(
+            "{} · {} · {} × {} · PNG · --seed {}\n\n`{}`",
+            output.model,
+            output.backend,
+            output.width,
+            output.height,
+            output.seed,
+            output.path.display()
+        ))
+    };
+    Some(reply().unwrap_or_else(|e| format!("無法完成圖片生成。{e}")))
+}
+
+pub(super) fn preview(
+    wire: &mut Wire,
+    dir: &Path,
+    thread: &str,
+    revision: u32,
+    index: usize,
+    msg: &Message,
+) -> Result<()> {
+    let Some(path) = saved_path(msg) else {
+        return Ok(());
+    };
+    let Some(id) = image_id(path) else {
+        return Ok(());
+    };
+    let Ok(pixels) = fs::read(dir.join(format!("preview-{id}.rgb"))) else {
+        return Ok(());
+    };
+    if pixels.len() != (SIDE * SIDE * 3) as usize {
+        return Ok(());
+    }
+    use base64::Engine as _;
+    for (part, rows) in pixels.chunks_exact(20 * SIDE as usize * 3).enumerate() {
+        let mut data = if part == 0 {
+            format!("{}\t", path.display())
+        } else {
+            String::new()
+        };
+        base64::engine::general_purpose::STANDARD.encode_string(rows, &mut data);
+        wire.send(
+            CONVERSATION_EDIT,
+            &format!("image-page\t{thread}\t{revision}\t{index}\t{part}\t{data}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn commands_only_match_explicit_image_requests() -> Result<()> {
+        assert_eq!(command("文生圖：一棵樹"), Some((false, "一棵樹")));
+        assert_eq!(command("/edit-image: blue"), Some((true, "blue")));
+        for text in [
+            "什麼是圖生圖？",
+            "/images/foo.png",
+            "/image-info",
+            "文生圖功能說明",
+        ] {
+            assert!(!matches(text));
+        }
+        let job = parse(true, "\"/tmp/a b.png\" 加上月亮", &[])?;
+        assert_eq!(job.source.as_deref(), Some(Path::new("/tmp/a b.png")));
+        assert_eq!(job.prompt, "加上月亮");
+        let quoted = parse(true, r#""/tmp/我的 ""照片"".png" 轉成素描"#, &[])?;
+        assert_eq!(
+            quoted.source.as_deref(),
+            Some(Path::new(r#"/tmp/我的 "照片".png"#))
+        );
+        assert_eq!(quoted.prompt, "轉成素描");
+        assert!(parse(true, r#""/tmp/未完成.png"#, &[]).is_err());
+        assert!(parse(true, "下一張", &[]).is_err());
+        let first = format!("/tmp/agenticos-{}.png", uuid::Uuid::new_v4());
+        let history = [
+            Message {
+                role: "assistant".into(),
+                content: format!("圖片\n`{first}`"),
+            },
+            Message {
+                role: "user".into(),
+                content: format!("`/tmp/agenticos-{}.png`", uuid::Uuid::new_v4()),
+            },
+        ];
+        assert_eq!(
+            parse(true, "改成藍色", &history)?.source,
+            Some(first.into())
+        );
+        Ok(())
+    }
+    #[test]
+    fn seed_options_preserve_prompt_and_source() -> Result<()> {
+        let job = parse(false, "--seed=0 畫一盞燈 --seed 文字", &[])?;
+        assert_eq!(job.seed, Some(0));
+        assert_eq!(job.prompt, "畫一盞燈 --seed 文字");
+        let job = parse(
+            true,
+            r#""/tmp/一 張.png" --strength=45% --seed 2147483647 暖光"#,
+            &[],
+        )?;
+        assert_eq!(job.seed, Some(2147483647));
+        assert_eq!(job.source.unwrap(), Path::new("/tmp/一 張.png"));
+        assert_eq!(job.prompt, "暖光");
+        assert_eq!(job.strength, Some(0.45));
+        for bad in [
+            "--seed",
+            "--seed 1",
+            "--seed -1 x",
+            "--seed=+3 x",
+            "--seed 1.5 x",
+            "--seed 2147483648 x",
+            "--seed 1 --seed=2 x",
+        ] {
+            assert!(parse(false, bad, &[]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edit_strength_survives_history_and_picker() -> Result<()> {
+        let file = format!("/tmp/agenticos-{}.png", uuid::Uuid::new_v4());
+        let history = [Message {
+            role: "assistant".into(),
+            content: format!("圖片\n`{file}`"),
+        }];
+        for percent in [10, 35, 65, 80, 95] {
+            let prompt = format!("--strength {percent}%  改成水彩");
+            let job = parse(true, &prompt, &history)?;
+            assert_eq!(job.source.as_deref(), Some(Path::new(&file)));
+            assert_eq!(job.prompt, "改成水彩");
+            let worker: Job = serde_json::from_slice(&serde_json::to_vec(&job)?)?;
+            assert_eq!(worker.strength, Some(percent as f32 / 100.0));
+        }
+        let job = parse(true, r#""/tmp/我的 ""照片"".png" --strength=72% 藍色"#, &[])?;
+        assert_eq!(
+            job.source.as_deref(),
+            Some(Path::new(r#"/tmp/我的 "照片".png"#))
+        );
+        assert_eq!(job.prompt, "藍色");
+        assert_eq!(job.strength, Some(0.72));
+        assert_eq!(parse(true, "亮度增加 20%", &history)?.strength, None);
+        assert!(parse(false, "--strength 50% 畫一朵花", &[]).is_err());
+        for bad in [
+            "--strength",
+            "--strength 10%",
+            "--strength 09% x",
+            "--strength 96% x",
+            "--strength NaN x",
+            "--strength=80 x",
+        ] {
+            assert!(parse(true, bad, &history).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn source_orientation_and_center_crop() -> Result<()> {
+        use image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("直拍.jpg");
+        let photo = RgbImage::from_fn(96, 64, |x, y| {
+            Rgb([
+                if x < 48 { 240 } else { 10 },
+                if y < 32 { 240 } else { 10 },
+                0,
+            ])
+        });
+        for tag in 1u8..=8 {
+            let mut bytes = vec![];
+            let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 95);
+            // 小端序 TIFF，唯一的 IFD 欄位為 Orientation。
+            encoder.set_exif_metadata(vec![
+                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, tag, 0, 0, 0, 0, 0, 0, 0,
+            ])?;
+            encoder.encode_image(&photo)?;
+            fs::write(&path, &bytes)?;
+            let wide = prepare_source(&path, ImageSize::Landscape)?;
+            assert_eq!((wide.width(), wide.height()), (640, 384));
+            let actual = prepare_source(&path, ImageSize::Square)?.to_rgb8();
+            let mut expected = image::open(&path)?;
+            expected.apply_orientation(image::metadata::Orientation::from_exif(tag).unwrap());
+            let expected = expected
+                .resize_to_fill(512, 512, image::imageops::FilterType::Triangle)
+                .to_rgb8();
+            for (x, y) in [(32, 32), (480, 32), (32, 480), (480, 480)] {
+                assert_eq!(
+                    actual.get_pixel(x, y),
+                    expected.get_pixel(x, y),
+                    "EXIF {tag}"
+                );
+            }
+            assert_eq!(fs::read(&path)?, bytes);
+        }
+        let path = dir.path().join("長條.png");
+        for (w, h) in [(8192, 1), (1, 8192)] {
+            let mut strip = RgbImage::new(w, h);
+            strip.put_pixel((w - 1) / 2, (h - 1) / 2, Rgb([255, 0, 0]));
+            strip.save(&path)?;
+            let result = prepare_source(&path, ImageSize::Square)?.to_rgb8();
+            assert_eq!(result.dimensions(), (512, 512));
+            assert!(result.pixels().all(|p| p.0 == [255, 0, 0]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn session_image_size_options() -> Result<()> {
+        let job = parse(false, "--size=640x384 --seed 1 山景", &[])?;
+        assert_eq!(job.size.dimensions(), (640, 384));
+        assert_eq!(job.prompt, "山景");
+        assert_eq!(parse(false, "山景", &[])?.size.dimensions(), (512, 512));
+        assert!(parse(false, "--size 512x512 --size 384x640 山景", &[]).is_err());
+        assert!(parse(false, "--size 0x0 山景", &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn session_and_tool_send_same_strength_to_engine() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let source = home.path().join("原圖 1.png");
+        image::RgbImage::new(12, 16).save(&source)?;
+        let engine = home.path().join("check.sh");
+        // 以測試程序核對傳到引擎的參數和提示檔，避免依賴實際模型。
+        fs::write(
+            &engine,
+            r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --init-img) input=$2 ;;
+        -W) width=$2 ;;
+        -H) height=$2 ;;
+        --strength) strength=$2 ;;
+        -s) seed=$2 ;;
+        --prompt-file) prompt=$2 ;;
+        -o) output=$2 ;;
+    esac
+    shift
+done
+test "$seed" = 12345
+test "$width:$height" = 384:640
+test "$strength" = 0.8
+test "$(cat "$prompt")" = 水彩
+cp "$input" "$output"
+"#,
+        )?;
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o700))?;
+        let config = home.path().join("images.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(&serde_json::json!({
+                "exe":engine, "diffusion_model":"unused", "vae":"unused", "llm":"unused",
+                "args":["--backend","cpu"]
+            }))?,
+        )?;
+        let session = parse(
+            true,
+            &format!(
+                r#""{}" --seed 12345 --size 384x640 --strength 80% 水彩"#,
+                source.display()
+            ),
+            &[],
+        )?;
+        let tool = serde_json::from_value(
+            serde_json::json!({"prompt":"水彩","source":source,"strength":0.8,"seed":12345,"size":"384x640"}),
+        )?;
+        for job in [session, tool] {
+            let result: Output = serde_json::from_value(generate(job, &config, home.path())?)?;
+            assert_eq!(result.seed, 12345);
+            assert_eq!(result.backend, "cpu");
+            assert_eq!(image::image_dimensions(&result.path)?, (384, 640));
+            assert_eq!((result.width, result.height), (384, 640));
+            let pixels = result.pixels()?;
+            assert_eq!(&pixels[..3], &[32, 36, 44]);
+            assert_eq!(&pixels[96..99], &[0, 0, 0]);
+            assert!(!result.preview_png()?.is_empty());
+        }
+        assert_eq!(image::image_dimensions(source)?, (12, 16));
+        Ok(())
+    }
+    #[test]
+    fn gpu_exhaustion_rechecks_budgets_and_isolates_outputs() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let source = home.join("original.png");
+        image::RgbImage::new(16, 16).save(&source)?;
+        let engine = home.join("engine.sh");
+        fs::write(
+            &engine,
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = --list-devices ]; then
+    printf 'CPU\nCUDA0\n'
+    exit 0
+fi
+stream=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --backend) backend=$2 ;;
+        --offload-to-cpu) stream=yes ;;
+        --threads) threads=$2 ;;
+        --init-img) input=$2 ;;
+        -W) width=$2 ;;
+        -H) height=$2 ;;
+        --strength) strength=$2 ;;
+        -s) seed=$2 ;;
+        --prompt-file) prompt=$2 ;;
+        -o) output=$2 ;;
+    esac
+    shift
+done
+test ! -e "$output"
+test "$strength" = 0.45
+test "$(cat "$prompt")" = 水彩
+echo "$seed" >> "$0.seeds"
+echo "$backend $stream $threads" >> "$0.calls"
+if [ "$backend" = cpu ]; then
+    cp "$input" "$output"
+    exit 0
+fi
+echo partial > "$output"
+echo 'CUDA error: out of memory' >&2
+exit 1
+"#,
+        )?;
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o700))?;
+        let config = home.join("images.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(&serde_json::json!({
+                "exe":engine, "diffusion_model":source, "vae":source, "llm":source,
+                "args":["--backend","cuda0","--diffusion-fa","--mmap","--rng","cuda","--sampler-rng","cuda"]
+            }))?,
+        )?;
+        let job = || Job {
+            prompt: "水彩".into(),
+            source: Some(source.clone()),
+            strength: Some(0.45),
+            seed: None,
+            size: ImageSize::Square,
+        };
+        let calls = home.join("engine.sh.calls");
+        let render = |critical_at| {
+            let mut n = 0;
+            generate_with(
+                job(),
+                &config,
+                home,
+                || {
+                    n += 1;
+                    Resources {
+                        ram_mib: Some(8192),
+                        critical: n == critical_at,
+                        threads: Some(8 >> n),
+                    }
+                },
+                || Some(4096),
+            )
+        };
+        let result: Output = serde_json::from_value(render(0)?)?;
+        assert_eq!(result.backend, "cpu");
+        assert!(result.seed <= i32::MAX as u32);
+        assert_eq!(
+            fs::read_to_string(home.join("engine.sh.seeds"))?,
+            format!("{}\n", result.seed).repeat(3)
+        );
+        assert_eq!(image::image_dimensions(result.path)?, (512, 512));
+        assert_eq!(
+            fs::read_to_string(&calls)?,
+            "cuda0 no 4\ncuda0 yes 2\ncpu no 1\n"
+        );
+        fs::write(&calls, "")?;
+        let error = render(3).unwrap_err();
+        assert!(error.to_string().contains("主機記憶體"));
+        assert_eq!(fs::read_to_string(calls)?, "cuda0 no 4\ncuda0 yes 2\n");
+        assert_eq!(image::image_dimensions(source)?, (16, 16));
+        Ok(())
+    }
+
+    #[test]
+    fn reject_invalid_requests_before_loading_model() {
+        for json in [
+            r#"{"prompt":" "}"#,
+            r#"{"prompt":"a","seed":2147483648}"#,
+            r#"{"prompt":"a","strength":0.2}"#,
+            r#"{"prompt":"a","source":"/tmp/a","strength":1.1}"#,
+        ] {
+            let e = generate(
+                serde_json::from_str(json).unwrap(),
+                Path::new("/missing"),
+                Path::new("/missing"),
+            )
+            .unwrap_err();
+            assert!(!e.to_string().contains("安裝"));
+        }
+        assert!(serde_json::from_str::<Job>(r#"{"prompt":"a","exe":"other"}"#).is_err());
+    }
+}

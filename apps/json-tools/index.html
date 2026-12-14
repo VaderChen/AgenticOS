@@ -11,8 +11,12 @@ h1{font-size:1.32em;margin:0 auto 0 0}
 button,select{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.35em .85em}
 button:disabled{opacity:.55;cursor:default}
 button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-#pretty,#project{background:var(--accent);color:white;border-color:transparent}
-#jsonl[aria-expanded=true],#batch[aria-expanded=true]{color:var(--accent);border-color:currentColor}
+#pretty,#project,#generate{background:var(--accent);color:white;border-color:transparent}
+#compare[aria-expanded=true],#jsonl[aria-expanded=true],#batch[aria-expanded=true]{color:var(--accent);border-color:currentColor}
+[hidden]{display:none!important}
+main.comparing{grid-template-rows:1fr 1fr;min-height:19em}
+main.comparing article:last-child{grid-column:1/-1}
+#preview,#generate{font-size:.9em;padding:.28em .6em}#direction{max-width:100%;font-size:.92em}main.comparing{min-height:23em}
 #lines[hidden],#projection[hidden],#extract[hidden]{display:none}
 #projection{padding:.6em;border:1px solid var(--line);border-radius:.7em;background:var(--paper)}
 #fields{width:100%;max-height:23vh;overflow:auto;display:grid;gap:.35em}
@@ -22,7 +26,7 @@ button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offs
 .field input{font:inherit;min-width:0;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.4em;padding:.36em .5em}
 #project{margin-inline-start:auto}
 form{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
-#pointer,#rows-pointer{flex:1;min-width:6em;width:100%;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;padding:.45em .7em;font:1em/1.4 ui-monospace,monospace}
+#pointer,#key,#rows-pointer{flex:1;min-width:6em;width:100%;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;padding:.45em .7em;font:1em/1.4 ui-monospace,monospace}
 main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
 article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
 section{padding:.65em .9em;border-bottom:1px solid var(--line)}
@@ -32,20 +36,30 @@ small{opacity:.76;font-variant-numeric:tabular-nums}
 textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transparent;color:inherit;resize:none;font:1em/1.55 ui-monospace,monospace;tab-size:2;border-radius:0 0 .65em .65em}
 #status{overflow-wrap:anywhere;flex:1;min-width:10em}
 #status.invalid{color:var(--aos-danger,#b33c31)}
-@media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+@media(max-width:600px){main.comparing{grid-template-rows:repeat(3,1fr);min-height:36em}main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+#profile-view{flex:1;overflow:auto;min-height:0}
+#profile-view table{width:100%;border-collapse:collapse;font-size:.9em;font-variant-numeric:tabular-nums}
+#profile-view th,#profile-view td{padding:.4em .55em;text-align:start;border-bottom:1px solid var(--line);vertical-align:top}
+#profile-view th{position:sticky;top:0;background:var(--paper);white-space:nowrap}
+#profile-view td:first-child{overflow-wrap:anywhere;min-width:5em;white-space:pre-wrap}
+#profile-view td:last-child{min-width:7em}
+#profile-view .mixed{color:var(--accent);font-weight:600}
+#profile-nav{display:flex;align-items:center;justify-content:center;gap:.8em;padding:.25em}
 </style></head>
 <body>
-<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button></header>
+<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="duplicates"></button><button id="summary"></button><button id="profile"></button><button id="flatten"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button><button id="compare" aria-expanded="false" aria-controls="target-panel"></button></header>
 <section id="lines" hidden>
-<button id="validate-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
+<button id="validate-jsonl"></button><button id="summary-jsonl"></button><button id="profile-jsonl"></button><button id="duplicates-jsonl"></button><button id="flatten-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
 </section>
-<form id="extract"><label for="pointer">JSON Pointer</label>
+<form id="extract"><select id="lookup"><option value="path">JSON Pointer</option><option value="key"></option></select>
 <input id="pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/items/0/id">
+<input id="key" hidden autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="id">
 <button id="select" type="submit"></button><button id="keys" type="button"></button></form>
 <form id="projection" hidden autocomplete="off">
 <select id="format"><option value="array"></option><option value="jsonl">JSONL</option></select>
 <button id="add" type="button"></button>
 <small id="field-count"></small>
+<label><input type="checkbox" id="group-count"><span id="group-label"></span></label>
 <section style="width:100%"><label id="rows-label" for="rows-pointer"></label>
 <input id="rows-pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/data/items"></section>
 <div id="headings" aria-hidden="true"><span id="field-name"></span><span>JSON Pointer</span></div>
@@ -55,7 +69,11 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 <main>
 <article><section><label for="source" id="input"></label><small id="count"></small></section>
 <textarea id="source" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" wrap="off" placeholder='{"items":[1,2,3]}'></textarea></article>
-<article><section><label for="result" id="output"></label><small id="size"></small></section>
+<article id="target-panel" hidden><section><select id="direction"><option value="diff"></option><option value="apply"></option><option value="merge"></option></select><label for="target" id="target-label"></label><small id="target-count"></small></section>
+<textarea id="target" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off" placeholder='{"items":[1,3]}'></textarea></article>
+<article><section><label for="result" id="output"></label><button id="profile-toggle" hidden>JSON</button><button id="preview" hidden></button><button id="generate" hidden></button><small id="size"></small></section>
+<div id="profile-view" hidden tabindex="0"><table><thead></thead><tbody></tbody></table></div>
+<div id="profile-nav" hidden><button id="prev">‹</button><span id="page"></span><button id="next">›</button></div>
 <textarea id="result" readonly spellcheck="false" wrap="off"></textarea></article>
 </main>
 <footer><span id="status" role="status"></span><button id="copy" disabled></button></footer>

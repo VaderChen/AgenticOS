@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## Background desktops, calendar and reconciliation · 0.26.1214 build 1057
+
+Press Super + Tab to manage up to eight desktops. In Quick Search, select apps with F6 and press Shift + Enter to launch them on a new background desktop or move a group of open windows there.
+
+Calendar finds free time and Table Tools flags unmatched rows in both tables. Local MCP exposes these actions and background window management to agents. Linux adjusts parallel work in response to CPU throttling.
+
 ## Desktop tools and local MCP · 0.26.1213 build 0958
 
 New apps count text, convert timestamps and convert units. Table Tools can filter, group and sum CSV data. JSON Tools can sort keys and convert JSONL. The development tools now include SVN, diff and patch.

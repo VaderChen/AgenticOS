@@ -7,6 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+pub(crate) mod actions;
 pub mod inspection;
 pub mod catalog;
 
@@ -427,13 +428,29 @@ impl Package {
         let v = self.values.get(&f.id).unwrap_or(&default);
         match f.kind.as_str() {
             "number" => v.number.to_string(),
-            "list" => v
-                .list
-                .iter()
-                .enumerate()
-                .map(|(i, s)| format!("{}. {}", i + 1, s))
-                .collect::<Vec<_>>()
-                .join("\n"),
+            "list" => {
+                // 保留最新的完整列，避免為單一桌面封包組裝整份清單。
+                use std::fmt::Write;
+                let label = f.label.values().map(String::len).max().unwrap_or_default();
+                let limit = crate::wire::payload_limit(b'w').saturating_sub(label + 1);
+                let mut start = v.list.len();
+                let mut size = 0;
+                for (i, row) in v.list.iter().enumerate().rev() {
+                    let length = (i + 1).ilog10() as usize + 3 + row.len() + usize::from(size > 0);
+                    if size + length + usize::from(i > 0) * "…\n".len() > limit {
+                        break;
+                    }
+                    start = i;
+                    size += length;
+                }
+                let mut text = String::with_capacity(size + "…\n".len());
+                if start > 0 { text.push('…'); }
+                for (i, row) in v.list.iter().enumerate().skip(start) {
+                    if !text.is_empty() { text.push('\n'); }
+                    write!(text, "{}. {}", i + 1, row).unwrap();
+                }
+                text
+            }
             _ => v.text.clone(),
         }
     }
@@ -455,7 +472,10 @@ impl Package {
         let uses_input = a.value == "$input";
         let value = if uses_input { input } else { &a.value };
         ensure!(value.len() <= 2048, "input_too_long");
-        let v = self.values.entry(a.target.clone()).or_default();
+        ensure!(!value.contains('\0'), "invalid_input");
+        // 驗證失敗時不能把暫存的空欄位寫入桌面。
+        let mut initial = FieldValue::default();
+        let v = self.values.get_mut(&a.target).unwrap_or(&mut initial);
         match (kind.as_str(), a.op.as_str()) {
             (_, "clear") => *v = FieldValue::default(),
             ("list", "pop") => {
@@ -479,6 +499,7 @@ impl Package {
             ("text", "set") => v.text = value.into(),
             _ => bail!("unknown_action"),
         }
+        self.values.entry(a.target.clone()).or_insert(initial);
         Ok(uses_input)
     }
 }

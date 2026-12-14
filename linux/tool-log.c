@@ -111,6 +111,8 @@ static struct {
   enum { PROBE, FILTERABLE, LEGACY } protocol;
   unsigned mode;
   int focused;
+  bool summary, summary_unsupported, compact_summary;
+  unsigned summary_row;
   bool editing, question_scope, latest, result_search, result_export, outputs, watch_copied;
   bool can_search_outputs, by_output, audit_probed, audit_supported, result_field, can_filter_json, result_compare;
 } filter = {.focused=-1};
@@ -129,7 +131,13 @@ struct ToolRow {
   char state, scope[8], name[65], reference[55], path[96];
 };
 static struct ToolRow comparison_base;
+enum { SUMMARY_HEIGHT = 66, SUMMARY_ROW = 33 };
+struct HistoryStats {
+  size_t states[5], tools, timed, sum, maximum;
+  bool valid;
+};
 static struct {
+  struct HistoryStats stats;
   struct ToolRow rows[ROWS];
   struct ScrollBarInput scroll;
   size_t first, count, total, top, requested, cursor;
@@ -175,15 +183,19 @@ static struct {
 } field;
 static unsigned last_nonce;
 
-static int header_shift(void) {
-  return filter.protocol == FILTERABLE ? FILTER_HEIGHT+(json_filter.open ? JSON_FILTER_HEIGHT : 0) : 0;
+static int summary_height(void) {
+  return !filter.summary ? 0 : filter.compact_summary ? SUMMARY_ROW : SUMMARY_HEIGHT;
 }
-static int table_top(void) { return header_shift()+(filter.message ? 0 : 36); }
+static int header_shift(void) {
+  return filter.protocol == FILTERABLE ? FILTER_HEIGHT+(json_filter.open ? JSON_FILTER_HEIGHT : 0)
+         +summary_height() : 0;
+}
+static int table_top(void) { return header_shift()+((filter.message || filter.summary) ? 0 : 36); }
 static int list_top(void) { return table_top()+LIST_TOP-36; }
 static struct ControlRect catalog_button(int w) { return (struct ControlRect){w-48,table_top()+1,32,32}; }
 static struct ControlRect watch_button(int w) { return (struct ControlRect){w-90,table_top()+1,32,32}; }
 static struct ControlRect audit_button(int w) { return (struct ControlRect){w-132,table_top()+1,32,32}; }
-static struct ControlRect activity_button(int w) { return (struct ControlRect){w-52,header_shift()+1,40,33}; }
+static struct ControlRect activity_button(int w) { return (struct ControlRect){w-52,header_shift()-(filter.summary ? 33 : -1),40,33}; }
 static bool activity_available(void) {
   return !filter.message && (active_tools.count || reply_question_can_reveal());
 }
@@ -222,6 +234,7 @@ static void request(size_t first) {
     log_view.nonce |= TOOL_LOG_QUESTION_SCOPE | TOOL_LOG_RESULT_SEARCH | TOOL_LOG_RESULT_EXPORT |
                       TOOL_LOG_OUTPUT_FILTER | TOOL_LOG_RESULT_FIELD | TOOL_LOG_HISTORY_FIELD |
                       TOOL_LOG_RESULT_COMPARE;
+  if (filter.summary) log_view.nonce |= TOOL_LOG_HISTORY_SUMMARY;
   if (filter.latest) log_view.nonce |= TOOL_LOG_LATEST_QUESTION;
   log_view.sent = hal.millis();
   log_view.requested = first;
@@ -330,10 +343,28 @@ static struct ControlRect json_filter_button(int w) {
   if (filter.can_search_outputs) button.x -= button.w+6;
   return button;
 }
+static bool summary_available(void) {
+  return filter.protocol == FILTERABLE && !filter.outputs && !filter.summary_unsupported;
+}
+static struct ControlRect summary_button(int w) {
+  struct ControlRect button = json_filter_button(w);
+  if (filter.can_filter_json) button.x -= button.w+6;
+  return button;
+}
+static void toggle_summary(void) {
+  filter.summary = !filter.summary;
+  filter.summary_row = 0;
+  filter.due = 0;
+  filter.focused = -1;
+  log_view.stats.valid = false;
+  request(log_view.waiting ? log_view.requested : log_view.first);
+  desktop_invalidate();
+}
 static struct ControlRect query_field(int w) {
   int right = filter.question_scope ? latest_button(w).x-8 : w-12;
   if (filter.can_search_outputs) right = output_filter_button(w).x-6;
   if (filter.can_filter_json) right = json_filter_button(w).x-6;
+  if (summary_available()) right = summary_button(w).x-6;
   return (struct ControlRect){12,8,right-12,33};
 }
 static struct ControlRect json_source_button(int w) { return (struct ControlRect){w-90,78,36,29}; }
@@ -693,7 +724,7 @@ static bool field_frame(const char *text,bool comparing) {
     if (!bytes || bytes > (comparing ? COMPARISON_BYTES : FIELD_BYTES)) return false;
     field.body = strdup(body);
     if (!field.body) status = 'e';
-  } else if (!strchr(comparing ? "eniqjp" : "eniljp",status) || *body) return false;
+  } else if (!strchr(comparing ? "eniqjpk" : "eniljp",status) || *body) return false;
   field.status = status;
   desktop_invalidate();
   return true;
@@ -902,6 +933,22 @@ void tool_log_frame(const char *text) {
   size_t nonce, first, total;
   if (!number(&text,'\t',&nonce) || nonce != log_view.nonce ||
       !number(&text,'\t',&first) || first != log_view.requested || !number(&text,'\n',&total)) return;
+  struct HistoryStats stats = {0};
+  if (text[0] == 'k' && text[1] == '\t') {
+    if (!filter.summary || !filtered) return;
+    text += 2;
+    size_t remaining = total;
+    for (int i=0; i<5; ++i) {
+      if (!number(&text,'\t',&stats.states[i]) || stats.states[i] > remaining) return;
+      remaining -= stats.states[i];
+    }
+    if (remaining || !number(&text,'\t',&stats.tools) || stats.tools > total ||
+        (!stats.tools && total) || !number(&text,'\t',&stats.timed) || stats.timed > total ||
+        !number(&text,'\t',&stats.sum) || !number(&text,'\n',&stats.maximum) ||
+        stats.maximum > UINT32_MAX || stats.maximum > stats.sum ||
+        (!stats.maximum ? stats.sum != 0 : (stats.sum-1)/stats.maximum >= stats.timed)) return;
+    stats.valid = true;
+  }
   if (filter.protocol == PROBE && !filtered) {
     filter.protocol = LEGACY;
     request(0);
@@ -947,6 +994,11 @@ void tool_log_frame(const char *text) {
     text = end+1;
   }
   if (*text) return;
+  log_view.stats = stats;
+  if (filter.summary && !stats.valid) {
+    filter.summary = false;
+    filter.summary_unsupported = true;
+  }
   filter.result_search = result_search;
   filter.result_export = result_export;
   filter.result_field = result_field;
@@ -1347,7 +1399,7 @@ static void draw_result_field(int w,int h) {
   control_hint(source,T_tool_log_field_source);
   struct ControlRect input = result_field_input(w);
   control_field(input.x,input.y,input.w,input.h,focused && field.editing);
-  input_draw_line(input.x+9,input.y+9,input.x+input.w-8,field.draft,tr(T_tool_log_field_pointer),focused && field.editing);
+  input_draw_line(input.x+9,input.y+9,input.x+input.w-8,field.draft,tr(field.comparing ? T_tool_log_compare_pointer : T_tool_log_field_pointer),focused && field.editing);
   control_icon_action(result_field_query(w),field.comparing ? IC_SPLIT_COLUMNS : IC_SEARCH,
                       field.comparing ? T_tool_log_compare : T_tool_log_field_query,false);
   int top = result_top(), bottom = result_bottom(h);
@@ -1372,6 +1424,7 @@ static void draw_result_field(int w,int h) {
   switch (field.status) {
   case 'w': notice = T_tool_log_result_loading; break;
   case 'n': notice = field.comparing ? T_tool_log_compare_missing : T_tool_log_field_missing; break;
+  case 'k': notice = T_tool_log_compare_key_error; break;
   case 'q': notice = T_tool_log_compare_equal; break;
   case 'i': notice = T_tool_log_field_invalid; break;
   case 'l': notice = T_tool_log_field_large; break;
@@ -1502,7 +1555,46 @@ static void draw_json_filter(int w) {
                       json_focused(JSON_APPLY_FOCUS));
 }
 
+static struct ControlRect summary_area(int w) {
+  return (struct ControlRect){10,header_shift()-summary_height(),w-(activity_available() ? 66 : 20),summary_height()-2};
+}
+static void draw_summary(int w) {
+  struct ControlRect box = summary_area(w);
+  int y = box.y;
+  control_card(box.x,y,box.w,box.h);
+  if (filter.compact_summary) {
+    control_hint(box,T_tool_log_summary_next);
+    linux_icon(IC_DOWN,box.x+box.w-22,y+7,16,ACCENT,0);
+  }
+  const struct HistoryStats *s = &log_view.stats;
+  if (!s->valid) {
+    if (log_view.waiting) linux_activity(w/2-8,y+box.h/2-8,ACCENT);
+    return;
+  }
+  const unsigned captions[] = {T_tool_log_returned,T_tool_log_verified,T_tool_log_failed,
+    T_tool_log_skipped,T_tool_log_unknown,T_tool_log_tool_count,T_tool_log_timed,
+    T_tool_log_sum,T_tool_log_max};
+  int span = (box.w-12-(filter.compact_summary ? 20 : 0))/3;
+  int first = filter.compact_summary ? (int)filter.summary_row*3 : 0;
+  for (int i=first; i<first+(filter.compact_summary ? 3 : 9); ++i) {
+    char value[32], label[128];
+    if (i < 7) snprintf(value,sizeof value,"%zu",i<5 ? s->states[i] : i==5 ? s->tools : s->timed);
+    else if (!s->timed) snprintf(value,sizeof value,"—");
+    else {
+      size_t ms = i==7 ? s->sum : s->maximum;
+      if (ms<1000) snprintf(value,sizeof value,"%zu ms",ms);
+      else snprintf(value,sizeof value,"%zu.%03zu s",ms/1000,ms%1000);
+    }
+    snprintf(label,sizeof label,"%s  %s",value,tr(captions[i]));
+    row_label(18+(i%3)*span,y+(filter.compact_summary ? 5 : 2)+20*((i-first)/3),span-5,20,label,i>=5 ? ACCENT : INK,1,false);
+  }
+}
+
 static void draw_filters(int w) {
+  if (summary_available()) {
+    control_icon_action(summary_button(w),IC_USAGE,T_tool_log_summary,filter.summary);
+    if (filter.summary) draw_summary(w);
+  }
   struct ControlRect field = query_field(w);
   bool focused = filter.editing && window_focus() == WIN_TOOL_LOG;
   control_field(field.x,field.y,field.w,field.h,focused);
@@ -1597,13 +1689,16 @@ void tool_log_draw(int w, int h) {
   if (active_tools.open) { draw_activity(w); return; }
   if (field.open) { draw_result_field(w,h); return; }
   if (detail.open) { draw_detail(w,h); return; }
+  // 矮視窗仍保留至少一列工具，摘要可逐列切換。
+  filter.compact_summary = h < FILTER_HEIGHT+(json_filter.open ? JSON_FILTER_HEIGHT : 0)
+                             +SUMMARY_HEIGHT+36+ROW_HEIGHT+12;
   struct ListView list = layout(w,h);
   size_t last = scroll_last(log_view.total,(size_t)list.rows);
   if (log_view.top > last) log_view.top = last;
   int offset = header_shift();
   if (offset) draw_filters(w);
   const char *running = desktop_running_tools();
-  if (*running && !filter.message) {
+  if (*running && !filter.message && !filter.summary) {
     linux_activity(16,9+offset,ACCENT);
     char status[232];
     snprintf(status,sizeof status,"%s · %s",tr(T_tools_running),running);
@@ -1791,6 +1886,15 @@ void tool_log_tap(int x, int y, int w, int h) {
   if (folder_available() && control_contains(catalog_button(w),x,y)) { request_folder(true); return; }
   if (!filter.outputs && control_contains(catalog_button(w),x,y)) { show_catalog(); return; }
   if (filter.protocol == FILTERABLE) {
+    if (filter.summary && filter.compact_summary && control_contains(summary_area(w),x,y)) {
+      filter.summary_row = (filter.summary_row+1)%3;
+      desktop_invalidate();
+      return;
+    }
+    if (summary_available() && control_contains(summary_button(w),x,y)) {
+      toggle_summary();
+      return;
+    }
     if (filter.can_filter_json && control_contains(json_filter_button(w),x,y)) {
       filter.focused = -1;
       toggle_json_filter();
@@ -1936,6 +2040,10 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
     reset_list();
     request(0);
     desktop_invalidate();
+    return true;
+  }
+  if (key == KEY_F11 && summary_available()) {
+    toggle_summary();
     return true;
   }
   if (key == KEY_F8 && watch_available()) {

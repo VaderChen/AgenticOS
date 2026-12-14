@@ -84,12 +84,13 @@ def profile(archive, ear):
     equalizer = diffuse_equalizer(rings)
     polarity = 1 if ear == "L" else -1
 
-    def response(azimuth):
-        hrir = rings[0][(azimuth * polarity) % 360]
+    def response(azimuth, elevation):
+        hrir = rings[elevation][(azimuth * polarity) % 360]
         return resample(np.fft.irfft(np.fft.rfft(hrir, FFT_SIZE) * equalizer))
 
-    filters = np.array([(response(a), response(-a)) for a in AZIMUTHS])
-    front = np.abs(np.fft.rfft(filters[2, 0], FFT_SIZE))
+    filters = np.array([[(response(a,e), response(-a,e)) for a in AZIMUTHS]
+                        for e in (0, -10, -20, 10, 20)])
+    front = np.abs(np.fft.rfft(filters[0, 2, 0], FFT_SIZE))
     band = (np.fft.rfftfreq(FFT_SIZE, 1 / RATE) >= 500) & (np.fft.rfftfreq(FFT_SIZE, 1 / RATE) <= 1000)
     return filters / np.sqrt(np.mean(front[band] ** 2))
 
@@ -102,8 +103,8 @@ def main():
     if hashlib.sha256(args.archive.read_bytes()).hexdigest() != SOURCE_SHA256:
         parser.error("MIT KEMAR 原始資料的 SHA-256 不符")
     with zipfile.ZipFile(args.archive) as archive:
-        filters = np.stack([profile(archive, ear) for ear in ("L", "R")])
-    args.output.write_bytes(b"AOSHRIR1" + struct.pack("<III", RATE, TAPS, len(filters))
+        filters = np.stack([profile(archive, ear) for ear in ("L", "R")], axis=1).reshape(-1, 7, 2, TAPS)
+    args.output.write_bytes(b"AOSHRIR2" + struct.pack("<III", RATE, TAPS, len(filters))
                             + filters.astype("<f4").tobytes())
 
 

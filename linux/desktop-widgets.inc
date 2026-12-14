@@ -21,11 +21,11 @@ static struct {
   unsigned remaining;
 } focus_timer={.remaining=WIDGET_FOCUS_LENGTH};
 static struct {
-  uint64_t at, cpu, idle, rx, tx;
-  int cpu_level, memory;
+  uint64_t resources_at, network_at, device_at, cpu, idle, rx, tx;
+  int cpu_level, memory, swap;
   double down, up, samples[WIDGET_SAMPLES];
   unsigned used;
-  bool ready, rates;
+  bool ready, rates, network_baseline;
 } widget_metrics;
 
 static bool widget_visible(enum ThemeWidget id) {
@@ -171,12 +171,28 @@ static void widget_sample_batteries(void) {
   }
   closedir(devices);
 }
-static void widget_sample_metrics(uint64_t now) {
-  bool devices=widget_visible(THEME_WIDGET_DEVICE);
-  if ((!devices && !widget_visible(THEME_WIDGET_RESOURCES) && !widget_visible(THEME_WIDGET_NETWORK)) ||
-      (widget_metrics.at && now-widget_metrics.at<2000)) return;
-  if (devices) widget_sample_batteries();
+static int widget_usage(unsigned long long total,unsigned long long available) {
+  return total && available<=total ? (int)((total-available)*100.0/total) : -1;
+}
+static void widget_memory_readings(FILE *file) {
+  char line[256];
+  unsigned long long total=0,available=~0ULL,swap=0,free_swap=~0ULL;
+  bool have_swap=false;
+  while (file && fgets(line,sizeof line,file)) {
+    if (sscanf(line,"MemTotal: %llu",&total)==1) continue;
+    if (sscanf(line,"MemAvailable: %llu",&available)==1) continue;
+    if (sscanf(line,"SwapTotal: %llu",&swap)==1) have_swap=true;
+    else if (sscanf(line,"SwapFree: %llu",&free_swap)!=1) continue;
+    if (total && available!=~0ULL && have_swap && free_swap!=~0ULL) break;
+  }
+  widget_metrics.memory=widget_usage(total,available);
+  widget_metrics.swap=widget_usage(swap,free_swap);
+}
+static void widget_sample_resources(uint64_t now) {
+  widget_metrics.ready=false;
+  if (now-widget_metrics.resources_at>6000) widget_metrics.cpu=0;
   unsigned long long value[8]={0};
+  bool sampled=false;
   FILE *file=fopen("/proc/stat","r");
   if (file) {
     if (fscanf(file,"cpu %llu %llu %llu %llu %llu %llu %llu %llu",
@@ -188,23 +204,23 @@ static void widget_sample_metrics(uint64_t now) {
         widget_metrics.cpu_level=idle_ticks<ticks ? (int)((ticks-idle_ticks)*100/ticks) : 0;
         widget_metrics.ready=true;
       }
+      sampled=true;
       widget_metrics.cpu=total;
       widget_metrics.idle=idle;
     }
     fclose(file);
   }
-  unsigned long long memory=0,available=0;
-  char line[256];
+  if (!sampled) widget_metrics.cpu=0;
   file=fopen("/proc/meminfo","r");
-  if (file) {
-    while (fgets(line,sizeof line,file)) {
-      if (sscanf(line,"MemTotal: %llu",&memory)==1) continue;
-      if (sscanf(line,"MemAvailable: %llu",&available)==1) break;
-    }
-    fclose(file);
-  }
-  widget_metrics.memory=memory && available<=memory ? (int)((memory-available)*100/memory) : -1;
-  file=fopen("/proc/net/dev","r");
+  widget_memory_readings(file);
+  if (file) fclose(file);
+  widget_metrics.resources_at=now;
+}
+static void widget_sample_network(uint64_t now) {
+  char line[256];
+  FILE *file=fopen("/proc/net/dev","r");
+  bool baseline=widget_metrics.network_baseline && now-widget_metrics.network_at<=6000;
+  widget_metrics.network_baseline=widget_metrics.rates=false;
   if (file) {
     uint64_t rx=0,tx=0;
     bool interface=false;
@@ -218,8 +234,8 @@ static void widget_sample_metrics(uint64_t now) {
       interface=true;
     }
     fclose(file);
-    if (interface && widget_metrics.at && rx>=widget_metrics.rx && tx>=widget_metrics.tx) {
-      double scale=0.008/(now-widget_metrics.at);
+    if (interface && baseline && rx>=widget_metrics.rx && tx>=widget_metrics.tx) {
+      double scale=0.008/(now-widget_metrics.network_at);
       widget_metrics.down=(rx-widget_metrics.rx)*scale;
       widget_metrics.up=(tx-widget_metrics.tx)*scale;
       if (widget_metrics.used==WIDGET_SAMPLES) {
@@ -229,11 +245,29 @@ static void widget_sample_metrics(uint64_t now) {
       widget_metrics.samples[widget_metrics.used++]=widget_metrics.down+widget_metrics.up;
       widget_metrics.rates=true;
     }
+    widget_metrics.network_baseline=interface;
     widget_metrics.rx=rx;
     widget_metrics.tx=tx;
   }
-  widget_metrics.at=now;
-  desktop_invalidate();
+  if (!widget_metrics.rates) widget_metrics.used=0;
+  widget_metrics.network_at=now;
+}
+static enum ThemeWidget gallery_selected(void);
+static bool widget_metric_due(enum ThemeWidget id,uint64_t last,uint64_t now) {
+  if (last && now-last<2000) return false;
+  return window_focus()==WIN_WIDGET_GALLERY ? gallery_selected()==id : widget_visible(id);
+}
+static void widget_sample_metrics(uint64_t now) {
+  bool devices=widget_metric_due(THEME_WIDGET_DEVICE,widget_metrics.device_at,now);
+  bool resources=widget_metric_due(THEME_WIDGET_RESOURCES,widget_metrics.resources_at,now);
+  bool network=widget_metric_due(THEME_WIDGET_NETWORK,widget_metrics.network_at,now);
+  if (devices) {
+    widget_sample_batteries();
+    widget_metrics.device_at=now;
+  }
+  if (resources) widget_sample_resources(now);
+  if (network) widget_sample_network(now);
+  if (devices || resources || network) desktop_invalidate();
 }
 static unsigned focus_remaining(uint64_t now) {
   if (!focus_timer.deadline) return focus_timer.remaining;
@@ -255,12 +289,41 @@ void desktop_design_tick(uint64_t now) {
   }
 }
 
+/* 依卡片正文尺寸分配列高。控制項與標題保留自己的範圍，不跟著字級放大。 */
+static int widget_limit(int n,int low,int high) {
+  return n<low ? low : n>high ? high : n;
+}
+static struct ControlRect widget_body(struct ControlRect box,int footer) {
+  return (struct ControlRect){box.x+9,box.y+28,box.w-18,box.h-28-footer};
+}
+static struct ControlRect widget_row(struct ControlRect area,int i,int count) {
+  if (count<=0 || i<0 || i>=count || area.h<=0) return (struct ControlRect){0};
+  int top=area.h*i/count;
+  area.y+=top;
+  area.h=area.h*(i+1)/count-top;
+  return area;
+}
+static void widget_label(struct ControlRect area,const char *text,unsigned ink,int size,bool center,bool bold) {
+  if (area.h<10 || area.w<8 || !*text) return;
+  int px=widget_limit(size,9,area.h-2);
+  int available=area.w-2-bold;
+  int w=text_width_pixels(text,px);
+  if (w>available && px>11) {
+    px=widget_limit((int)((long long)px*available/w),11,px);
+    while (px>11 && text_width_pixels(text,px)>available) --px;
+  }
+  row_label_pixels_weight(area.x+1,area.y,area.w-2,area.h,text,ink,px,center,bold);
+}
+static void widget_message(struct ControlRect box,int footer,const char *text,unsigned ink) {
+  struct ControlRect body=widget_body(box,footer);
+  widget_label(body,text,ink,linux_font_pixels(15),true,false);
+}
 static struct ControlRect widget_line(struct ControlRect box,int row) {
   return (struct ControlRect){box.x+9,box.y+30+row*22,box.w-18,21};
 }
 static void widget_text(struct ControlRect box,int row,const char *text,unsigned ink) {
   struct ControlRect r=widget_line(box,row);
-  if (r.y+r.h<=box.y+box.h-3) row_label(r.x,r.y,r.w,r.h,text,ink,1,false);
+  if (r.y+r.h<=box.y+box.h-3) widget_label(r,text,ink,linux_font_pixels(15),false,false);
 }
 static void widget_meter(int x,int y,int width,int percent) {
   if (width<2) return;
@@ -281,7 +344,7 @@ static void widget_icon_button(struct ControlRect box,int index,enum Icon icon,u
   widget_control_hint(r,hint);
 }
 static struct ControlRect widget_slider_track(struct ControlRect box) {
-  return (struct ControlRect){box.x+14,box.y+32,box.w-28,18};
+  return (struct ControlRect){box.x+14,box.y+28+(box.h-46)/2,box.w-36,18};
 }
 static void widget_arc(float cx,float cy,float radius,int percent,int sweep) {
   int steps=sweep==180 ? 24 : 40;
@@ -295,7 +358,7 @@ static void widget_arc(float cx,float cy,float radius,int percent,int sweep) {
 static void widget_draw_slider(struct ControlRect box,int percent) {
   struct ControlRect r=widget_slider_track(box);
   if (percent<0) {
-    widget_text(box,0,"—",DIM);
+    widget_message(box,7,"—",DIM);
     return;
   }
   widget_meter(r.x,r.y+7,r.w,percent);
@@ -428,7 +491,7 @@ static void widget_draw_calendar(struct ControlRect box) {
   char date[11], month[8];
   widget_day(date);
   snprintf(month,sizeof month,"%.7s",date);
-  row_label(grid.x+29,grid.y+30,grid.w-58,21,month,INK,1,true);
+  widget_label((struct ControlRect){grid.x+29,grid.y+30,grid.w-58,21},month,INK,linux_font_pixels(15),true,false);
   linux_icon(IC_BACK,grid.x+10,grid.y+33,14,DIM,0);
   linux_icon(IC_FORWARD,grid.x+grid.w-23,grid.y+33,14,DIM,0);
   static const unsigned days[]={T_alarm_sun,T_alarm_mon,T_alarm_tue,T_alarm_wed,T_alarm_thu,T_alarm_fri,T_alarm_sat};
@@ -460,20 +523,138 @@ static unsigned widget_weather_caption(int code) {
   if ((code>=71 && code<=77) || code==85 || code==86) return T_widget_weather_snow;
   return code>=95 ? T_widget_weather_storm : T_widget_weather_rain;
 }
+static void widget_weather_icon(int x,int y,int size,unsigned kind) {
+  float s=size/40.f, cx=x+20*s, cy=y+20*s;
+  if (kind==T_widget_weather_clear) {
+    ds_aa_circle(cx,cy,10*s,0xe69920,255);
+    for (int i=0;i<8;++i) {
+      float a=i*.78539816f,dx=cosf(a)*s,dy=sinf(a)*s;
+      ds_aa_line(cx+14*dx,cy+14*dy,cx+18*dx,cy+18*dy,2.7f*s,0xe69920,255);
+    }
+    return;
+  }
+  if (kind==T_widget_weather_cloudy) ds_aa_circle(cx+8*s,cy-8*s,8*s,0xe69920,255);
+  float base=cy+(kind==T_widget_weather_cloudy ? 7 : 0)*s;
+  unsigned cloud=kind==T_widget_weather_storm ? DIM : ACCENT;
+  ds_aa_circle(cx-s,base-5*s,10*s,cloud,255);
+  ds_aa_line(cx-11*s,base,cx+11*s,base,13*s,cloud,255);
+  if (kind==T_widget_weather_cloudy) return;
+  if (kind==T_widget_weather_storm) {
+    ds_aa_line(cx+s,cy+5*s,cx-4*s,cy+12*s,3*s,0xe69920,255);
+    ds_aa_line(cx-4*s,cy+12*s,cx+4*s,cy+12*s,3*s,0xe69920,255);
+    ds_aa_line(cx+4*s,cy+12*s,cx-s,cy+19*s,3*s,0xe69920,255);
+  } else if (kind==T_widget_weather_fog) {
+    for (int i=0;i<2;++i) ds_aa_line(cx-13*s,cy+(11+5*i)*s,cx+13*s,cy+(11+5*i)*s,2*s,DIM,255);
+  } else for (int i=-1;i<=1;++i) {
+    float xx=cx+i*10*s;
+    if (kind==T_widget_weather_snow) ds_aa_circle(xx,cy+(i ? 12 : 16)*s,2.5f*s,ACCENT,255);
+    else ds_aa_line(xx+s,cy+10*s,xx-2*s,cy+16*s,2.4f*s,ACCENT,255);
+  }
+}
+static void widget_draw_weather(struct ControlRect box) {
+  bool sample=!widget_data.have_weather && widget_preview;
+  if (!sample && !widget_data.have_weather) {
+    widget_message(box,8,tr(T_monitor_no_reading),DIM);
+    return;
+  }
+  unsigned kind=widget_weather_caption(sample ? 2 : widget_data.weather_code);
+  int aqi=sample ? 32 : widget_data.aqi;
+  const char *city=sample ? tr(T_widget_gallery_sample_place) : widget_data.city;
+  bool stale=!sample && (long long)time(NULL)-widget_data.weather_at>1200;
+  char temp[32],detail[224];
+  snprintf(temp,sizeof temp,"%d°C",sample ? 22 : widget_data.temperature);
+  struct ControlRect body=widget_body(box,9);
+  if (body.h<48) {
+    snprintf(detail,sizeof detail,"%s  %s",temp,tr(kind));
+    widget_label(body,detail,INK,linux_font_pixels(15),true,true);
+    return;
+  }
+  int line=widget_limit(body.h/4,17,linux_font_pixels(23));
+  int block=widget_limit(body.h,0,2*line+70);
+  body.y+=(body.h-block)/2;
+  struct ControlRect top={body.x,body.y,body.w,block-line*2};
+  int icon=widget_limit(top.h-2,0,58);
+  if (icon>body.w/3) icon=body.w/3;
+  if (icon>=22) {
+    widget_weather_icon(body.x+body.w-icon-3,top.y+(top.h-icon)/2,icon,kind);
+    top.w-=icon+6;
+  }
+  widget_label(top,temp,INK,widget_limit(top.h-2,12,56),true,true);
+  struct ControlRect caption={body.x,body.y+top.h,body.w,line};
+  if (aqi>=0) snprintf(detail,sizeof detail,"%s · AQI %d",tr(kind),aqi);
+  else snprintf(detail,sizeof detail,"%s",tr(kind));
+  widget_label(caption,detail,INK,linux_font_pixels(15),true,false);
+  caption.y+=line;
+  if (stale) snprintf(detail,sizeof detail,"%s · %s",tr(T_widget_stale),city);
+  else snprintf(detail,sizeof detail,"%s",city);
+  widget_label(caption,detail,DIM,linux_font_pixels(14),true,false);
+}
+static void widget_draw_clock(struct ControlRect box,const char *clock,const char *date,const char *event) {
+  if (box.h<95) {
+    widget_label((struct ControlRect){box.x+8,box.y+3,box.w-50,24},clock,INK,21,true,true);
+    widget_message(box,6,date,DIM);
+    return;
+  }
+  int detail=widget_limit(box.h/5,18,linux_font_pixels(24));
+  int lines=*event ? 2 : 1;
+  int room=box.h-27;
+  int height=widget_limit(room-lines*detail,20,76);
+  int top=box.y+18+(room-height-lines*detail)/2;
+  struct ControlRect row={box.x+10,top,box.w-20,height};
+  widget_label(row,clock,INK,height-3,true,true);
+  row.y+=height; row.h=detail;
+  widget_label(row,date,DIM,linux_font_pixels(16),true,false);
+  if (*event) {row.y+=detail;widget_label(row,event,ACCENT,linux_font_pixels(14),true,false);}
+}
+static void widget_draw_resources(struct ControlRect box) {
+  int readings[]={widget_metrics.ready ? widget_metrics.cpu_level : -1,
+                  widget_metrics.resources_at ? widget_metrics.memory : -1,
+                  widget_metrics.resources_at ? widget_metrics.swap : -1};
+  const char *names[]={"CPU","RAM",tr(T_monitor_swap)};
+  struct ControlRect body=widget_body(box,9);
+  int rows=widget_limit(body.h/18,1,readings[2]>=0 ? 3 : 2);
+  bool gauge=body.h>=127 && body.w>=62;
+  if (gauge) {
+    int radius=widget_limit(body.h/4,26,50);
+    if (radius>body.w/2-3) radius=body.w/2-3;
+    widget_arc(box.x+box.w/2,body.y+radius+5,radius,readings[0],180);
+    body.y+=radius+12; body.h-=radius+12;
+  }
+  for (int i=0;i<rows;++i) {
+    struct ControlRect row=widget_row(body,i,rows);
+    char value[24];
+    if (readings[i]>=0) snprintf(value,sizeof value,"%d%%",readings[i]);
+    else snprintf(value,sizeof value,"—");
+    // 窄卡片把用量條放在文字下方，保留完整的百分比欄。
+    bool stacked=row.w<163 && row.h>=32 && readings[i]>=0 && (i || !gauge);
+    if (stacked) {
+      widget_meter(row.x+1,row.y+row.h-10,row.w-2,readings[i]);
+      row.h-=10;
+    }
+    int px=widget_limit(row.h-4,11,widget_limit(linux_font_pixels(16),11,row.w<163 ? 19 : 24));
+    int gap=row.w<163 ? 5 : 0;
+    int left=widget_limit((row.w-gap)/2,0,62),right=widget_limit(row.w-left-gap,0,65);
+    widget_label((struct ControlRect){row.x,row.y,left,row.h},names[i],INK,px,false,false);
+    widget_label((struct ControlRect){row.x+row.w-right,row.y,right,row.h},value,readings[i]<0 ? DIM : INK,px,true,true);
+    if (row.w-left-right>=36 && readings[i]>=0)
+      widget_meter(row.x+left+2,row.y+(row.h-5)/2,row.w-left-right-6,readings[i]);
+  }
+}
 static double exchange_amount=1;
 static void widget_draw_rate(struct ControlRect box) {
   char value[80];
   const char *from=widget_data.flip_rate ? "TWD" : "USD", *to=widget_data.flip_rate ? "USD" : "TWD";
   if (!widget_data.rate) {
-    widget_text(box,0,tr(T_monitor_no_reading),DIM);
+    widget_message(box,7,tr(T_monitor_no_reading),DIM);
     return;
   }
   double rate=widget_data.flip_rate ? 1/widget_data.rate : widget_data.rate;
   snprintf(value,sizeof value,"%.0f %s = %.6g %s",exchange_amount,from,exchange_amount*rate,to);
-  row_label_pixels(box.x+9,box.y+31,box.w-18,23,value,INK,18,false);
+  struct ControlRect body=widget_body(box,box.h>=105 ? 31 : 6);
+  widget_label(widget_row(body,0,box.h>=105 ? 2 : 1),value,INK,linux_font_pixels(18),true,true);
   if (box.h>=105) {
     snprintf(value,sizeof value,"%s · Frankfurter",widget_data.rate_date);
-    widget_text(box,1,value,DIM);
+    widget_label(widget_row(body,1,2),value,DIM,linux_font_pixels(14),true,false);
     widget_icon_button(box,0,IC_RELOAD,T_widget_rate_swap);
     widget_icon_button(box,1,IC_MINIMIZE,T_widget_exchange_amount);
     widget_icon_button(box,2,IC_ADD,T_widget_exchange_amount);
@@ -483,8 +664,8 @@ static void widget_draw_network(struct ControlRect box,struct DesktopIndicators 
   char value[90];
   if (widget_metrics.rates && status.connected) {
     snprintf(value,sizeof value,"↓ %.1f / ↑ %.1f Mbps",widget_metrics.down,widget_metrics.up);
-    widget_text(box,0,value,INK);
     if (widget_metrics.used>1 && box.h>90) {
+      widget_text(box,0,value,INK);
       double max=0.01;
       unsigned count=widget_metrics.used;
       for (unsigned i=0;i<count;++i) if (widget_metrics.samples[i]>max) max=widget_metrics.samples[i];
@@ -493,14 +674,14 @@ static void widget_draw_network(struct ControlRect box,struct DesktopIndicators 
       for (unsigned i=1;i<count;++i) {
         float x=box.x+10+(box.w-22)*(i-1)/(count-1);
         float next=box.x+10+(box.w-22)*i/(count-1);
-        float y=box.y+box.h-23;
-        float y0=y-(float)(widget_metrics.samples[i-1]*30/max);
-        float y1=y-(float)(widget_metrics.samples[i]*30/max);
+        float y=box.y+box.h-15;
+        float y0=y-(float)(widget_metrics.samples[i-1]*(box.h-74)/max);
+        float y1=y-(float)(widget_metrics.samples[i]*(box.h-74)/max);
         if (hosted) cached_line(&segments[i-1],x,y0,next,y1,1.7f,ACCENT,255);
         else ds_aa_line(x,y0,next,y1,1.7f,ACCENT,255);
       }
-    }
-  } else widget_text(box,0,tr(status.connected ? T_monitor_loading : T_disconnected),DIM);
+    } else widget_message(box,7,value,INK);
+  } else widget_message(box,7,tr(status.connected ? T_monitor_loading : T_disconnected),DIM);
 }
 static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
   char rows[24][160];
@@ -511,7 +692,7 @@ static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
     for (size_t i=0;i<count;++i) complete+=widget_todo_mark(rows[i],false);
     char progress[25];
     snprintf(progress,sizeof progress,"%d / %zu",complete,count);
-    widget_text(box,0,progress,DIM);
+    widget_label((struct ControlRect){box.x+8,box.y+30,47,21},progress,DIM,14,true,false);
     widget_meter(box.x+57,box.y+40,box.w-72,complete*100/(int)count);
     start=1;
   }
@@ -537,9 +718,9 @@ static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
       rounded(r.x+2,r.y+7,8,8,4,color);
       r.x+=17; r.w-=17;
     }
-    row_label(r.x,r.y,r.w,r.h,rows[i]+(marked ? 4 : 0),checked ? DIM : INK,1,false);
+    widget_label(r,rows[i]+(marked ? 4 : 0),checked ? DIM : INK,linux_font_pixels(15),false,false);
   }
-  if (!count) widget_text(box,0,tr(id==THEME_WIDGET_TEAM ? T_widget_team_empty : T_widget_show_notes),DIM);
+  if (!count) widget_message(box,box.h>=105 ? 30 : 5,tr(id==THEME_WIDGET_TEAM ? T_widget_team_empty : T_widget_show_notes),DIM);
   if (box.h>=105 && (id!=THEME_WIDGET_TEAM || count))
     widget_icon_button(box,0,IC_FILE_PLUS,id==THEME_WIDGET_TODO ? T_widget_edit_todo :
                        id==THEME_WIDGET_TEAM ? T_widget_team_edit : T_widget_edit_notes);
@@ -558,6 +739,8 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     enum Icon icon=id==THEME_WIDGET_NETWORK && !status.wireless ? IC_CABLE : spec->icon;
     linux_icon(icon,box.x+8,box.y+7,16,ACCENT,id==THEME_WIDGET_NETWORK ? status.network : 0);
     int text_w=close.x-box.x-39;
+    if ((id==THEME_WIDGET_VOLUME || id==THEME_WIDGET_BRIGHTNESS) && box.w>=150)
+      text_w=box.w-125;
     row_label_pixels(box.x+29,box.y+3,text_w,24,tr(spec->title),INK,box.w<146 ? 11 : 14,false);
   }
   char value[224];
@@ -565,12 +748,7 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
   case THEME_WIDGET_CLOCK: {
     const char *clock,*date;
     linux_desktop_clock_text(&clock,&date);
-    row_label_pixels(box.x+9,box.y+4,box.w-50,box.h>=100 ? 43 : 25,clock,INK,
-                     box.h>=100 && box.w>=168 ? 31 : 17,false);
-    if (box.h>=100) {
-      row_label(box.x+9,box.y+47,box.w-18,21,date,DIM,1,false);
-      if (*widget_data.next_event) widget_text(box,2,widget_data.next_event,ACCENT);
-    } else widget_text(box,0,date,DIM);
+    widget_draw_clock(box,clock,date,widget_data.next_event);
     break;
   }
   case THEME_WIDGET_MUTE:
@@ -588,48 +766,39 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     widget_draw_slider(box,level);
     if (level>=0 && box.w>=150) {
       snprintf(value,sizeof value,"%d%%",level);
-      row_label(box.x+box.w-94,box.y+3,48,24,value,DIM,1,true);
+      widget_label((struct ControlRect){box.x+box.w-94,box.y+3,48,24},value,DIM,14,true,false);
     }
     break;
   }
   case THEME_WIDGET_FOCUS:
-    widget_text(box,0,tr(notification_quiet() ? T_settings_switch_on : T_settings_switch_off),notification_quiet() ? ACCENT : DIM);
+    widget_message(box,7,tr(notification_quiet() ? T_settings_switch_on : T_settings_switch_off),notification_quiet() ? ACCENT : DIM);
     break;
   case THEME_WIDGET_NETWORK:
     widget_draw_network(box,status);
     break;
-  case THEME_WIDGET_RESOURCES: {
-    int readings[]={widget_metrics.ready ? widget_metrics.cpu_level : -1,
-                    widget_metrics.at ? widget_metrics.memory : -1,-1};
-    static const char *const names[]={"CPU","RAM","NPU"};
-    int start=box.h>=173 ? 2 : 0;
-    if (start) widget_arc(box.x+box.w/2,box.y+67,23,readings[0],180);
-    for (int i=0;i<3;++i) {
-      struct ControlRect r=widget_line(box,i+start);
-      if (readings[i]>=0) snprintf(value,sizeof value,"%s   %d%%",names[i],readings[i]);
-      else snprintf(value,sizeof value,"%s   —",names[i]);
-      widget_text(box,i+start,value,INK);
-      if (readings[i]>=0 && box.w>=180 && r.y+r.h<=box.y+box.h-3)
-        widget_meter(r.x+r.w/2,r.y+8,r.w/2,readings[i]);
-    }
+  case THEME_WIDGET_RESOURCES:
+    widget_draw_resources(box);
     break;
-  }
   case THEME_WIDGET_DEVICE: {
-    int row=0;
-    if (status.charge>=0) {
-      snprintf(value,sizeof value,"%s  %d%%",tr(T_widget_source_local),status.charge);
-      widget_text(box,row++,value,INK);
+    struct ControlRect body=widget_body(box,7);
+    int local=status.charge>=0;
+    int count=widget_limit(local+(int)device_count,0,body.h/18);
+    if (!count) widget_message(box,7,tr(T_monitor_no_reading),DIM);
+    for (int i=0;i<count;++i) {
+      struct ControlRect row=widget_row(body,i,count);
+      const char *name=i<local ? tr(T_widget_source_local) : device_readings[i-local].name;
+      int percent=i<local ? status.charge : device_readings[i-local].percent;
+      snprintf(value,sizeof value,"%d%%",percent);
+      row.w-=51;
+      widget_label(row,name,INK,linux_font_pixels(15),false,false);
+      row.x+=row.w+2; row.w=49;
+      widget_label(row,value,INK,linux_font_pixels(16),true,true);
     }
-    for (unsigned i=0;i<device_count;++i) {
-      snprintf(value,sizeof value,"%s  %d%%",device_readings[i].name,device_readings[i].percent);
-      widget_text(box,row++,value,INK);
-    }
-    if (!row) widget_text(box,0,tr(T_monitor_no_reading),DIM);
     break;
   }
   case THEME_WIDGET_AGENT: {
     const char *reply=desktop_widget_latest_reply();
-    if (box.h>=101 && *reply) widget_text(box,0,reply,DIM);
+    if (box.h>=101 && *reply) widget_message(box,39,reply,DIM);
     bool editing=!widget_preview && prompt_editing && window_focus()==WIN_NONE;
     if (!widget_preview && selection==s->count && !editing) control_focus_outline(s->prompt);
     control_field(s->prompt.x,s->prompt.y,s->prompt.w,s->prompt.h,editing);
@@ -644,53 +813,42 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
   case THEME_WIDGET_PLANS: {
     int done,total;
     const char *goal=plan_widget_progress(&done,&total);
-    widget_text(box,0,*goal ? goal : tr(plan_active() ? T_plan_running : T_widget_no_plan),INK);
-    if (total>0 && box.h>=98) {
+    bool progress=total>0 && box.h>=98;
+    struct ControlRect body=widget_body(box,progress ? 26 : 7);
+    widget_label(widget_row(body,0,progress ? 2 : 1),*goal ? goal : tr(plan_active() ? T_plan_running : T_widget_no_plan),
+                 INK,linux_font_pixels(15),true,false);
+    if (progress) {
       snprintf(value,sizeof value,"%d / %d",done,total);
-      widget_text(box,1,value,DIM);
-      widget_meter(box.x+9,box.y+79,box.w-22,(int)((long long)done*100/total));
+      widget_label(widget_row(body,1,2),value,DIM,linux_font_pixels(15),true,false);
+      widget_meter(body.x,body.y+body.h+4,body.w,(int)((long long)done*100/total));
     }
     break;
   }
   case THEME_WIDGET_RECENT:
-    widget_text(box,0,*widget_data.recent ? widget_data.recent : tr(T_workbench_recent),DIM);
+    widget_message(box,7,*widget_data.recent ? widget_data.recent : tr(T_workbench_recent),DIM);
     break;
   case THEME_WIDGET_CLIPBOARD:
-    if (!clipboard_history_enabled()) widget_text(box,0,tr(T_clipboard_history_disabled),DIM);
-    else if (!clipboard_history_count()) widget_text(box,0,tr(T_clipboard_history_empty),DIM);
+    if (!clipboard_history_enabled()) widget_message(box,7,tr(T_clipboard_history_disabled),DIM);
+    else if (!clipboard_history_count()) widget_message(box,7,tr(T_clipboard_history_empty),DIM);
     else for (size_t i=0;i<clipboard_history_count() && i<6;++i)
       widget_text(box,(int)i,clipboard_history_text(i),INK);
     break;
   case THEME_WIDGET_WEATHER:
-    if (widget_data.have_weather) {
-      snprintf(value,sizeof value,"%d°C  %s",widget_data.temperature,tr(widget_weather_caption(widget_data.weather_code)));
-      widget_text(box,0,value,INK);
-      if ((long long)time(NULL)-widget_data.weather_at>1200) {
-        snprintf(value,sizeof value,"%s · %s",widget_data.city,tr(T_widget_stale));
-        widget_text(box,1,value,DIM);
-      } else widget_text(box,1,widget_data.city,DIM);
-      if (widget_data.aqi>=0) {
-        snprintf(value,sizeof value,"AQI %d",widget_data.aqi);
-        widget_text(box,2,value,DIM);
-      }
-    } else if (widget_preview) {
-      snprintf(value,sizeof value,"22°C  %s",tr(T_widget_weather_cloudy));
-      widget_text(box,0,value,INK);
-      widget_text(box,1,tr(T_widget_gallery_sample_place),DIM);
-      widget_text(box,2,"AQI 32",DIM);
-    } else widget_text(box,0,tr(T_monitor_no_reading),DIM);
+    widget_draw_weather(box);
     break;
   case THEME_WIDGET_MEDIA: {
     struct MediaWidget media=media_widget_state();
     if (box.h>=100) {
-      widget_text(box,0,*media.name ? media.name : tr(T_media_open_file),INK);
+      struct ControlRect body=widget_body(box,31);
+      widget_label(widget_row(body,0,media.duration ? 2 : 1),*media.name ? media.name : tr(T_media_open_file),INK,linux_font_pixels(16),true,false);
       if (media.duration) {
         snprintf(value,sizeof value,"%u:%02u / %u:%02u",media.position/60000,media.position/1000%60,
                  media.duration/60000,media.duration/1000%60);
-        widget_text(box,1,value,DIM);
+        widget_label(widget_row(body,1,2),value,DIM,linux_font_pixels(14),true,false);
       }
     } else row_label_pixels(box.x+69,box.y+30,box.w-78,20,*media.name ? media.name : tr(T_widget_no_media),DIM,11,false);
-    widget_icon_button(box,0,media.paused ? IC_PLAY : IC_PAUSE,media.paused ? T_media_play : T_plan_pause);
+    if (media.retry) widget_icon_button(box,0,IC_RELOAD,T_notification_retry);
+    else widget_icon_button(box,0,media.paused ? IC_PLAY : IC_PAUSE,media.paused ? T_media_play : T_plan_pause);
     if (media.next) widget_icon_button(box,1,IC_FORWARD,T_media_next);
     break;
   }
@@ -701,10 +859,18 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     unsigned remaining=focus_remaining(hal.millis());
     snprintf(value,sizeof value,"%02u:%02u",remaining/60,remaining%60);
     if (box.h>=95) {
-      row_label_pixels(box.x+9,box.y+27,box.w-18,34,value,INK,26,false);
-      if (box.w>=167) widget_arc(box.x+box.w-32,box.y+52,16,(int)remaining*100/WIDGET_FOCUS_LENGTH,360);
-      else widget_meter(box.x+9,box.y+65,box.w-22,(int)remaining*100/WIDGET_FOCUS_LENGTH);
-    } else row_label(box.x+67,box.y+30,box.w-78,20,value,INK,1,false);
+      struct ControlRect body=widget_body(box,31);
+      int progress=(int)remaining*100/WIDGET_FOCUS_LENGTH;
+      if (body.w>=145) {
+        int radius=widget_limit(body.h/2-5,14,23);
+        widget_arc(body.x+body.w-radius-4,body.y+body.h/2,radius,progress,360);
+        body.w-=radius*2+12;
+      } else {
+        body.h-=10;
+        widget_meter(body.x,body.y+body.h+3,body.w,progress);
+      }
+      widget_label(body,value,INK,widget_limit(body.h-5,12,48),true,true);
+    } else widget_label((struct ControlRect){box.x+67,box.y+30,box.w-78,20},value,INK,16,true,true);
     widget_icon_button(box,0,focus_timer.deadline ? IC_PAUSE : IC_PLAY,
                        focus_timer.deadline ? T_stopwatch_pause : T_stopwatch_start);
     widget_icon_button(box,1,IC_RELOAD,T_stopwatch_reset);
@@ -722,21 +888,25 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     widget_draw_rate(box);
     break;
   case THEME_WIDGET_WORLD: {
-    unsigned shown=box.w>=240 ? 4 : 2;
-    unsigned columns=box.h>=100 ? shown : 2;
-    int cell=(box.w-14)/(int)columns;
-    for (unsigned i=0;i<columns;++i) {
-      const char *time,*city=clock_world_widget_row(i,&time);
-      if (!city) {
-        if (!i) widget_text(box,0,tr(T_world_clock_empty),DIM);
-        break;
-      }
-      int x=box.x+7+(int)i*cell;
+    const char *cities[4],*times[4];
+    struct ControlRect body=widget_body(box,10);
+    int count=0,limit=box.h>=100 ? 4 : 2;
+    while (count<limit && (cities[count]=clock_world_widget_row(count,&times[count]))) ++count;
+    if (!count) widget_message(box,7,tr(T_world_clock_empty),DIM);
+    int rows=count>2 && body.w/count<54 ? 2 : 1;
+    int columns=(count+rows-1)/rows;
+    for (int i=0;i<count;++i) {
+      struct ControlRect cell=widget_row(body,i/columns,rows);
+      cell.w=body.w/columns;
+      cell.x+=(i%columns)*cell.w;
       if (box.h>=100) {
-        control_card(x,box.y+33,cell-3,box.h-46);
-        row_label_pixels(x+2,box.y+37,cell-7,19,city,DIM,10,true);
-        row_label_pixels(x+2,box.y+56,cell-7,26,time,INK,17,true);
-      } else row_label(x+2,box.y+30,cell-4,22,time,INK,1,true);
+        control_card(cell.x,cell.y,cell.w-3,cell.h-3);
+        cell.x+=2; cell.w-=7; cell.y+=2; cell.h-=7;
+        int h=cell.h/2;
+        widget_label((struct ControlRect){cell.x,cell.y,cell.w,h},cities[i],DIM,widget_limit(h-4,10,linux_font_pixels(14)),true,false);
+        cell.y+=h; cell.h-=h;
+      }
+      widget_label(cell,times[i],INK,widget_limit(cell.h-3,11,32),true,true);
     }
     break;
   }
@@ -789,7 +959,7 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
   case THEME_WIDGET_RECENT: linux_open_recent_files(); break;
   case THEME_WIDGET_CLIPBOARD: {
     int i=(y-box.y-30)/22;
-    if (y>=box.y+30 && i<6 && clipboard_history_enabled() && (size_t)i<clipboard_history_count() &&
+    if (y>=box.y+30 && i<6 && 30+i*22+21<=box.h-3 && clipboard_history_enabled() && (size_t)i<clipboard_history_count() &&
         control_contains(widget_line(box,i),x,y)) clipboard_history_restore((size_t)i);
     else linux_open_panel(WIN_CLIPBOARD_HISTORY);
     break;
@@ -830,6 +1000,7 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
     int start=box.h>=111 ? 1 : 0;
     int index=(y-box.y-30)/22-start;
     if (action<0 && index>=0 && (size_t)index<count &&
+        30+(index+start)*22+21<=box.h-(box.h>=105 ? 30 : 4) &&
         control_contains(widget_line(box,index+start),x,y))
       widget_todo_toggle((size_t)index);
     else widget_edit_file(id);

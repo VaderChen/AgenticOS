@@ -12,6 +12,11 @@ pub mod boot;
 #[cfg(target_os = "linux")]
 pub mod cgroups;
 #[cfg(target_os = "linux")]
+pub mod cgroup_scope;
+#[cfg(any(target_os = "linux", test))]
+pub mod cpu_list;
+pub mod mount_info;
+#[cfg(target_os = "linux")]
 pub mod clock;
 #[cfg(target_os = "linux")]
 pub mod descriptors;
@@ -30,6 +35,12 @@ pub mod kernel_log;
 mod ipmi;
 pub mod local;
 pub mod pressure;
+pub(crate) mod dispatch;
+
+pub fn inference_budget() -> dispatch::InferenceBudget {
+    dispatch::current().inference
+}
+
 #[cfg(target_os = "linux")]
 pub mod memory;
 #[cfg(target_os = "linux")]

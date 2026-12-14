@@ -53,8 +53,8 @@ for (const color of ["#202735","#ffffff","#dd403d","#f5b544","#168661","#0781cc"
 function fit() {
   const area = $("workspace");
   const scale = Math.max(0.02,Math.min(1,(area.clientWidth-24)/canvas.width,(area.clientHeight-24)/canvas.height));
-  $("board").style.width = Math.floor(canvas.width*scale)+"px";
-  $("board").style.height = Math.floor(canvas.height*scale)+"px";
+  $("board").style.width = Math.max(1,Math.floor(canvas.width*scale))+"px";
+  $("board").style.height = Math.max(1,Math.floor(canvas.height*scale))+"px";
 }
 function size(w,h) { canvas.width = overlay.width = w; canvas.height = overlay.height = h; fit(); }
 new ResizeObserver(fit).observe($("workspace"));
@@ -62,7 +62,61 @@ function white() { ctx.fillStyle = "white"; ctx.fillRect(0,0,canvas.width,canvas
 function snapshot() { return {mark,data:ctx.getImageData(0,0,canvas.width,canvas.height)}; }
 function push(list,item) { if (list.length === 5) list.shift(); list.push(item); }
 function changed(before) { push(undo,before); redo.length = 0; mark = ++serial; refresh(); }
-function restore(item) { mark = item.mark; ctx.putImageData(item.data,0,0); refresh(); }
+function restore(item) {
+  if (item.data.width !== canvas.width || item.data.height !== canvas.height) size(item.data.width,item.data.height);
+  mark = item.mark; ctx.putImageData(item.data,0,0); refresh();
+}
+const adjust = $("adjust"), form = $("transform-form");
+const actions = {
+  en:["Transform","Left","Top","Crop width","Crop height","Clockwise","Flip","Scale (%)","None","Horizontal","Vertical","Apply","Outside canvas"],
+  zh:["調整圖片","左起點","上起點","裁切寬度","裁切高度","順時針旋轉","鏡射","縮放 (%)","無","水平","垂直","套用","超出畫布範圍"],
+  ja:["画像調整","左","上","切り抜き幅","切り抜き高さ","時計回り","反転","倍率 (%)","なし","左右","上下","適用","範囲外です"],
+  ko:["이미지 조정","왼쪽","위쪽","자르기 너비","자르기 높이","시계 방향","뒤집기","배율 (%)","없음","좌우","상하","적용","범위를 벗어났습니다"]
+};
+const a = actions[locale] || actions.en;
+$("transform").textContent = $("adjust-title").textContent = a[0];
+form.querySelectorAll("label span").forEach((node,i)=>node.textContent=a[i+1]);
+Array.from($("flip").options).forEach((node,i)=>node.textContent=a[i+8]);
+$("dismiss").textContent=t[15]; $("apply").textContent=a[11];
+$("dismiss").onclick=()=>adjust.close();
+function geometry() {
+  const [x,y,w,h,scale]=["left","top","crop-w","crop-h","scale"].map(id=>$(id).valueAsNumber);
+  const turn=$("rotation").selectedIndex, flip=$("flip").selectedIndex;
+  const valid=form.checkValidity() && x+w<=canvas.width && y+h<=canvas.height;
+  const dw=Math.max(1,Math.round(w*scale/100)), dh=Math.max(1,Math.round(h*scale/100));
+  const [width,height]=turn%2?[dh,dw]:[dw,dh];
+  $("result-size").textContent=valid?width+" × "+height+" px":a[12];
+  $("apply").disabled=!valid;
+  return valid && {x,y,w,h,dw,dh,width,height,turn,flip};
+}
+form.oninput=geometry;
+form.onchange=geometry;
+$("transform").onclick=()=>{
+  if (busy || gesture || dialog.open) return;
+  $("left").value=$("top").value=0;
+  $("crop-w").value=canvas.width; $("crop-h").value=canvas.height;
+  $("rotation").selectedIndex=$("flip").selectedIndex=0; $("scale").value=100;
+  geometry(); adjust.showModal();
+};
+form.onsubmit=event=>{
+  event.preventDefault();
+  const g=geometry();
+  if (!g || busy || gesture) return;
+  adjust.close();
+  const {x,y,w,h,dw,dh,width,height,turn,flip}=g;
+  if (!turn && !flip && dw===canvas.width && dh===canvas.height) return;
+  const before=snapshot();
+  // 以現有預覽畫布作為暫存，避免旋轉時另建第三份畫布。
+  overlay.width=width; overlay.height=height;
+  preview.translate(width/2,height/2);
+  preview.scale(flip===1?-1:1,flip===2?-1:1);
+  preview.rotate(turn*Math.PI/2);
+  preview.drawImage(canvas,x,y,w,h,-dw/2,-dh/2,dw,dh);
+  canvas.width=width; canvas.height=height;
+  ctx.drawImage(overlay,0,0);
+  preview.resetTransform(); preview.clearRect(0,0,width,height);
+  fit(); changed(before); setStatus();
+};
 function history(from,to) { if (busy || gesture || !from.length) return; push(to,snapshot()); restore(from.pop()); }
 $("undo").onclick = () => history(undo,redo);
 $("redo").onclick = () => history(redo,undo);
@@ -164,7 +218,7 @@ async function run(command) {
   if (!host) { setStatus(t[21]); return; }
   const selected = command === "selected";
   const open = selected || command === "open";
-  if (busy || gesture || dialog.open) {
+  if (busy || gesture || dialog.open || adjust.open) {
     if (selected) await call("skip-selected").catch(() => {});
     return;
   }
@@ -218,11 +272,13 @@ async function run(command) {
 });
 window.addEventListener("agenticos-editor-close",async () => {
   finishGesture();
+  if (adjust.open) adjust.close();
   if (host) await call(!busy && (await discard()) ? "close" : "stay").catch(() => {});
 });
 window.addEventListener("agenticos-editor-open",() => run("selected"));
 const shortcuts = {s:"save",o:"open",c:"copy-image",v:"paste-image"};
 window.addEventListener("keydown", event => {
+  if (adjust.open || dialog.open) return;
   if (!(event.ctrlKey || event.metaKey) || event.isComposing || event.target === $("color")) return;
   const key = event.key.toLowerCase();
   if (key !== "z" && !Object.hasOwn(shortcuts,key)) return;

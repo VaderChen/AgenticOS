@@ -99,6 +99,15 @@ int main(int argc,char **argv) {
   assert(!catalog.count && catalog.pending);
   list_response(search);
   assert(catalog.count == 36 && !catalog.pending);
+  tap_hint(T_hint_clear_search);
+  clipboard_copy("app:development.table");
+  shortcut(KEY_PASTE);
+  tool_catalog_tick(hal.millis());
+  assert(catalog.due);
+  tool_catalog_tick(catalog.due);
+  snprintf(expected,sizeof expected,"c\t%u\tapp:development.table",catalog.nonce);
+  assert(!strcmp(outgoing,expected));
+  list_response(catalog.nonce);
   int w = window_get(WIN_TOOL_LOG)->w-4;
   struct ControlRect field = field_box(w);
   assert(field.x+field.w < action_box(w).x);

@@ -199,6 +199,16 @@ impl Thread {
         latest_question_runs(&self.question_attempts, &self.last_saved_run)
     }
 
+    // 僅追溯同一提問的補充指示，不能把先前未回答的獨立提問一起算入。
+    pub(crate) fn steered_question_start(&self) -> Option<usize> {
+        let trace = self.question_traces.last()?;
+        if trace.last != self.messages.len() || trace.first >= trace.last {
+            return None;
+        }
+        let start = trace.first.checked_sub(1)?;
+        self.messages[start..].iter().all(|m| m.role == "user").then_some(start)
+    }
+
     pub(crate) fn question_runs(&self, message: usize) -> Option<&[String]> {
         trace_runs(&self.question_traces, message)
     }
@@ -364,7 +374,7 @@ impl Observation {
         matches!(
             self.name.as_str(),
             "list_tool_results" | "read_tool_result" | "read_tool_result_field"
-                | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results" | "transform_tool_result"
+                | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results" | "compare_tool_records" | "transform_tool_result"
         )
     }
 }

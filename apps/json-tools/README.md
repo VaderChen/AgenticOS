@@ -2,6 +2,174 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 欄位分析
+
+貼上 JSON 物件陣列後按「欄位分析」。日誌可從「JSONL」選「JSONL · 欄位分析」。結果按欄位第一次出現的順序排列，每頁最多 100 欄。混用多種非空型別時，型別欄會以強調色標示。按「JSON」可查看原始報表，按「複製」會複製所有頁面的 JSON。
+
+```sh
+printf '%s' '[{"id":1,"note":null},{"id":"02"},{}]' | agenticos --json-tools profile
+agenticos --json-tools profile-jsonl events.jsonl
+```
+
+第一個範例有三筆資料。`id` 在第三筆缺欄，前兩筆分別是數字和字串。`note` 只有第一筆明確填入 `null`，另外兩筆都缺欄。
+
+| 欄名 | 缺欄 | null | 型別與筆數 |
+| --- | ---: | ---: | --- |
+| id | 1 | 0 | number × 1, string × 1 |
+| note | 2 | 1 | — |
+
+MCP 工具 `json_tools` 接受下列參數。回傳的 `text` 是 JSON 報表，包含總筆數 `records` 與欄位清單 `fields`。在 `--transform` 流程中可用 `{"op":"json","mode":"profile-jsonl"}`。
+
+```json
+{"mode":"profile","text":"[{\"id\":1,\"note\":null},{\"id\":\"02\"},{}]"}
+```
+
+只統計第一層欄名和型別，不列出原始值。巢狀物件及陣列各算一格。每份資料最多 4,096 種欄名。同一筆若有解碼後相同的第一層欄名，整份分析會停止。JSONL 會略過空白行，錯誤仍以原始行號顯示。
+
+## 搜尋鍵名
+
+只知道欄位名稱時，在「JSON Pointer」下拉選單切換到「搜尋鍵名」，輸入 `id` 後按 Enter。切回 JSON Pointer 時會保留先前的路徑。
+
+```sh
+printf '%s' '{"id":1,"items":[{"id":9007199254740993}]}' | agenticos --json-tools find-key id
+```
+
+結果包含兩個符合的欄位。
+
+```json
+[
+  {"pointer":"/id","value":1},
+  {"pointer":"/items/0/id","value":9007199254740993}
+]
+```
+
+搜尋會遞迴走訪物件與陣列，完整比對解碼後的鍵名，區分大小寫。空字串只會匹配空鍵名，數字鍵名不會匹配陣列索引。符合的欄位依原文順序列出，保留重複鍵、數字原文和完整的容器內容。查無結果時回傳 `[]`。巢狀欄位同名時，父項與子項均會列出，輸出超過 4 MiB 會停止。
+
+本機 MCP 工具 `json_find_key` 接受 `text` 和 `key`，結果的 `text` 是上述 JSON 陣列的文字。也可在轉換流程加入 `{"op":"json_find_key","key":"id"}`。
+
+## 展開路徑
+
+不知道欄位藏在哪一層時，按「展開路徑」。每列都有一個 JSON 指標 `pointer` 和對應的 `value`。複製指標到「取值」即可查詢原文。下例的第一個指標為 `/items/0/id`，第二個為 `/items/0/tags`。
+
+```sh
+printf '%s' '{"items":[{"id":9007199254740993,"tags":[]}]}' | agenticos --json-tools flatten
+agenticos --local-tool json_tools '{"mode":"flatten","text":"{\"items\":[{\"id\":9007199254740993,\"tags\":[]}]}"}'
+```
+
+本機 MCP 透過 `json_tools` 傳入相同參數。轉換流程可使用 `{"op":"json","mode":"flatten"}`。
+
+結果依原文順序列出字串、數字、布林值、`null`、空陣列與空物件。根節點的指標是空字串，空鍵名則使用 `/`。鍵名中的 `~` 和 `/` 分別寫成 `~0` 和 `~1`。同名鍵的各筆資料都會列出，若要用指標取值，請先以「找重複鍵」確認路徑沒有歧義。展開後超過 4 MiB 會停止並清空結果，原文維持不變。
+
+## 找出重複鍵
+
+按「找重複鍵」可以在合併或套用差異前檢查原文。也可從終端機或 MCP 使用同一功能。
+
+```sh
+printf '%s' '{"ui":{"size":1,"size":2}}' | agenticos --json-tools duplicates
+agenticos --local-tool json_tools '{"mode":"duplicates","text":"{\"ui\":{\"size\":1,\"size\":2}}"}'
+```
+
+結果依原文順序排列。下例中，`/ui/size` 第一次出現在第 8 欄，第二次出現在第 17 欄。
+
+```json
+[
+{"pointer":"/ui/size","first_line":1,"first_column":8,"line":1,"column":17}
+]
+```
+
+行與欄從 1 起算，位置指向鍵名的開頭引號。換行以 LF 計算，欄位按 Unicode 碼位計算。鍵名先解碼再比對，因此 `"a"` 和 `"\u0061"` 在同一物件中會被列為重複。不同物件內的同名鍵互不影響。同一鍵出現三次時會列出兩筆，均指向第一次的位置。無重複鍵會回傳 `[]`。重複鍵的 JSON 指標可能對應多處，請依原文位置修正。
+
+## 合併部分設定
+
+按「比對 / 合併」，在第二欄選「合併」。將現有設定貼入「原文」，只把要變更的設定貼入「合併內容」，按「預覽結果」或 Ctrl / ⌘ + Enter。切換模式會保留草稿，修改輸入會清除舊結果。預覽不會寫回原始檔。
+
+例如要關閉提示音、移除過期欄位並保留介面語言，可以直接呼叫本機工具。
+
+```sh
+agenticos --local-tool json_merge '{"text":"{\"ui\":{\"lang\":\"zh-TW\",\"sound\":true},\"old\":1}","patch":"{\"ui\":{\"sound\":false},\"old\":null}"}'
+```
+
+回傳的 `text` 為 `{"ui":{"lang":"zh-TW","sound":false}}`。MCP 的 `json_merge` 使用相同參數，`text` 和 `patch` 各為最多 32 KiB 的 JSON 字串。
+
+```sh
+agenticos --json-tools merge settings.json changes.json
+printf '%s' '{"ui":{"sound":false},"old":null}' | agenticos --json-tools merge settings.json -
+```
+
+合併遵循 JSON Merge Patch 的規則。物件逐層合併，原值若非物件就從空物件開始。欄位值為 `null` 時刪除該欄。陣列與純量整體替換，根層的 `null` 也會替換整份文件。若需保留欄位並設成 `null`，可用「套用」的 JSON Patch 操作。結果依鍵名排序並保留數字原文。每份 GUI 或 CLI 輸入上限為 1 MiB，最多 128 層。重複鍵會中止合併。
+
+### 讓 Agent 直接處理工具結果
+
+當同一份結果中包含原始設定和變更內容，可在本機合併後只取出需要的欄位。下例輸出 `false`。
+
+```sh
+printf '%s' '{"base":{"ui":{"sound":true}},"changes":{"ui":{"sound":false}}}' | agenticos --transform '[{"op":"json_merge","pointer":"/base","patch":{"pointer":"/changes"}},{"op":"select","pointer":"/ui/sound"}]'
+```
+
+`json_patch` 用 `right` 指定目標文件。`json_apply` 和 `json_merge` 用 `patch` 指定操作清單或部分設定。省略主資料的 `pointer` 時使用整份輸入。第二份資料可傳 JSON 文字或用 `{"pointer":"/changes"}` 取自同一步的輸入。選到字串時會取出字串內文，所以字串內文也須是有效 JSON。
+
+按需 MCP 的 `agenticos.call` 可在 `steps` 陣列中使用這些步驟。對話內的 `transform_tool_result` 還可用 `{"call_id":"前一次呼叫的編號","pointer":"/text"}` 引用同一對話中成功的工具結果。每一步輸入、輸出各限 256 KiB。
+
+## 比對設定檔與產生 JSON Patch
+
+按「比對 / 合併」，將修改前的 JSON 貼入「原文」，修改後的 JSON 貼入「目標」。按「產生差異」或 Ctrl / ⌘ + Enter，就能複製由原文轉到目標的操作清單。修改任一份輸入會立即清除舊結果。工具只產生清單，兩份原始檔案都保持不變。
+
+```sh
+agenticos --json-tools patch before.json after.json
+agenticos --json-tools patch - after.json < before.json
+agenticos --local-tool json_patch '{"before":"{\"ports\":[80,443]}","after":"{\"ports\":[8080]}"}'
+```
+
+MCP 使用 `json_patch`，傳入 `before` 和 `after` 兩個字串。回傳的 `count` 是操作數，`text` 是可另存為 JSON 的完整清單。上例先將第一項改為 8080，再移除第二項。
+
+```json
+[{"op":"replace","path":"/ports/0","value":8080},
+{"op":"remove","path":"/ports/1"}]
+```
+
+比較時忽略物件鍵序、排版和等價的字串跳脫。數字按原文比對，`1` 與 `1.0` 會產生替換操作。陣列按索引對齊，連續移除時從尾端開始。操作順序有意義，請保留原順序。沒有變更時輸出 `[]`。遇到重複鍵會停止，避免路徑指向不明。
+
+GUI 和 CLI 每份輸入最多 1 MiB，本機工具與 MCP 每份最多 32 KiB。上限為 128 層、4096 筆操作及 4 MiB 輸出。
+
+## 套用與預覽 JSON Patch
+
+在「比對」產生操作清單後，按「預覽差異」可檢查套用後的 JSON。若已有自己的操作清單，在第二欄選單切換到「套用」，貼入 JSON Patch，按「預覽結果」。比對、套用、合併各自保留第二欄草稿。有手動輸入的差異草稿時，介面會隱藏「預覽差異」，以免覆蓋草稿。
+
+```sh
+agenticos --json-tools apply before.json changes.json
+agenticos --json-tools patch before.json after.json | agenticos --json-tools apply before.json -
+agenticos --local-tool json_apply '{"text":"{\"ports\":[80]}","patch":"[{\"op\":\"add\",\"path\":\"/ports/-\",\"value\":443}]"}'
+```
+
+MCP 呼叫 `json_apply` 時，`text` 和 `patch` 都是 JSON 字串，各限 32 KiB。上例回傳的 `text` 為 `{"ports":[80,443]}`，`count` 為 1。GUI 和 CLI 原文上限為 1 MiB，差異檔上限為 4 MiB。結果會壓縮並依鍵名排序，保留數字原文。
+
+支援 `add`、`replace`、`remove`、`move`、`copy`、`test`。陣列索引從 0 開始，`add` 可用 `-` 附加到尾端。空路徑可替換整份文件，無法移除整份文件。遇到錯誤就停止，整批成功才輸出結果，原始檔保持不變。
+
+### 先核對版本再更新
+
+`test` 在該步驟核對目前值。例如以下清單只在版本仍為 3 時更新為 4。欄位不存在或值不符時會回報失敗的操作序號，且不輸出部分結果。通過的檢查也計入 `count`。
+
+```json
+[{"op":"test","path":"/version","value":3},{"op":"replace","path":"/version","value":4}]
+```
+
+核對時物件鍵序不影響結果，陣列順序與值的型別必須相同。數字按十進位值比較，例如 `1.0` 和 `1e0` 相等。產生差異時仍會保留數字寫法的變更。
+
+### 搬移與複製欄位
+
+在「套用」貼上操作清單。`from` 指定來源，`path` 指定目的，兩者均使用 JSON Pointer。下例會把第一組連接埠移到尾端，再把更新後的清單複製到 `backup`。
+
+```sh
+printf '%s' '[{"op":"move","from":"/ports/0","path":"/ports/-"},{"op":"copy","from":"/ports","path":"/backup"}]' |
+  agenticos --json-tools apply before.json -
+```
+
+若 `before.json` 為 `{"ports":[80,443]}`，會得到 `{"backup":[443,80],"ports":[443,80]}`。CLI、GUI 和 MCP 的 `json_apply` 都接受同一份操作清單。
+
+- `move` 先移除來源，再依當時的陣列索引插入。目的不可在來源的子路徑內。來源與目的相同時，仍會檢查來源存在。
+- `copy` 保留來源，後續編輯副本不影響原值。為避免反覆複製造成記憶體暴增，每批複製成本上限為 16 MiB。每個節點計 64 位元組，另加鍵名和純量原文的 UTF-8 位元組數。
+- 目的為物件欄位時會新增或覆寫，目的為陣列位置時會插入。目的上層必須存在，空字串代表整份文件。
+
 ## 依鍵名排序
 
 按「依鍵名排序」或執行 `agenticos --json-tools sort settings.json`，可以在比較兩份設定檔前，先將各層物件依鍵名排序並縮排。比較方式採解碼後的 UTF-16 碼元順序，區分大小寫。陣列順序、同名鍵的相對順序、跳脫寫法與數值原文都會保留。例如 `{"z":1,"a":2,"a":3}` 會先列出兩個 `a`，再列出 `z`。
@@ -9,6 +177,37 @@
 Agent 可在 `cli:json_tools` 指定 `"mode":"sort"`，本機轉換步驟可使用 `{"op":"json","mode":"sort"}`。
 
 ## JSONL 日誌
+
+按「JSONL」展開工具列。若日誌裡有兩個同名欄位，先用「JSONL · 找重複鍵」查出來源位置，再用「JSONL · 展開路徑」查看同一路徑的每個原始值。每一行獨立處理，同名欄位跨行出現不算重複。行號與欄號從 1 起算，空白行仍占一個行號，欄號按 Unicode 碼位計算，指向鍵名的起始雙引號。
+
+```sh
+printf '%s\n' '{"id":1}' '' '{"id":2,"id":3}' | agenticos --json-tools duplicates-jsonl
+printf '%s\n' '{"id":1}' '' '{"id":2,"id":3}' | agenticos --json-tools flatten-jsonl
+```
+
+第一個指令會指出第 3 行的 `/id` 分別出現在第 2 與第 9 欄。第二個指令依原文順序輸出以下陣列。
+
+```json
+[
+{"line":1,"pointer":"/id","value":1},
+{"line":3,"pointer":"/id","value":2},
+{"line":3,"pointer":"/id","value":3}
+]
+```
+
+路徑相對於各行的根值，根值本身用空字串表示。空物件與空陣列會保留，數字維持原始寫法。任一行格式錯誤或整份報告超過 4 MiB 時，不會交付部分結果。只有空白行時回傳 `[]`。
+
+本機 MCP 工具 `json_tools` 可傳入 `{"mode":"duplicates-jsonl","text":"{\"id\":1}\n\n{\"id\":2,\"id\":3}"}`。Agent 轉換流程可用 `{"op":"json","mode":"flatten-jsonl"}` 展開上一步取得的文字。
+
+要快速核對日誌結構，按「JSONL」再按「JSONL 摘要」。結果只包含計數，`records` 為非空白記錄筆數，`values` 包含每筆的根值和所有子值，`keys` 包含重複鍵。`max_depth` 取各筆的最大容器深度，純量為 0。全空白日誌的各項計數都是 0。若任一筆格式錯誤，會指出原文行號並清除結果。
+
+以下資料有兩筆記錄、四個值和兩個鍵，最大深度為 1。第一筆的兩個同名鍵都會計入。
+
+```sh
+printf '%s\n' '{"id":1,"id":2}' '' 'true' | agenticos --json-tools summary-jsonl
+```
+
+本機 MCP 的 `json_tools` 接受 `{"mode":"summary-jsonl","text":"{\"id\":1,\"id\":2}\n\ntrue"}`。在 Agent 轉換流程使用 `{"op":"json","mode":"summary-jsonl"}`，可直接統計上一步的日誌。
 
 按「JSONL」後可逐行驗證，或使用 Ctrl + Enter、⌘ + Enter。每行須有一個完整的 JSON 值，空白行會略過。錯誤會標示原文行號，並清除舊結果。「轉為陣列」將每筆資料收進同一個陣列。「陣列轉 JSONL」將最外層陣列的每個元素各寫一行，保留內層陣列、重複鍵、跳脫序列與數值原文。空陣列輸出零筆，空白日誌轉為 `[]`。
 
@@ -18,7 +217,7 @@ agenticos --json-tools from-jsonl events.jsonl
 agenticos --json-tools to-jsonl events.json
 ```
 
-Agent 使用 `cli:json_tools` 的 `mode` 指定上述操作。驗證成功回傳 `{"valid":true}`，互轉另回傳 `text`。本機轉換流程也能使用 `{"op":"json","mode":"from-jsonl"}`。驗證時每行上限為 128 層，轉為陣列時須預留一層給外層陣列。
+Agent 使用 `cli:json_tools` 的 `mode` 指定上述操作。驗證成功回傳 `{"valid":true}`，摘要和互轉回傳 `text`。本機轉換流程也能使用 `{"op":"json","mode":"from-jsonl"}`。驗證時每行上限為 128 層，轉為陣列時須預留一層給外層陣列。
 
 ## 列出鍵名與索引
 
@@ -45,6 +244,19 @@ Agent 可用 `cli:json_keys`，參數與 `cli:json_pointer` 相同。傳入 `tex
 索引從 0 開始，不接受前導零。路徑最多 256 個 UTF-8 位元組、32 層。遇到缺少欄位、索引超出範圍或指定鍵重複時會提示錯誤。值為 `null` 時會正常輸出 `null`。
 
 ## 批次取欄
+
+勾選「分組計數」可依一到十六個欄位統計筆數。以訂單資料為例，將輸出欄名設為 `city`、路徑填 `/address/city`，再加一欄 `status`、路徑填 `/status`。按「分組計數」後，每個城市與狀態的組合只出現一次，`count` 表示該組筆數。按「產生步驟」可把同一份設定交給 CLI 或 Agent。
+
+```sh
+printf '%s' '[{"address":{"city":"台北"},"status":"已寄出"},{"address":{"city":"台北"},"status":"已寄出"}]' |
+  agenticos --transform '[{"op":"group_count","fields":[{"name":"city","pointer":"/address/city"},{"name":"status","pointer":"/status"}]}]'
+```
+
+結果為 `[{"city":"台北","status":"已寄出","count":2}]`。各組依首次出現的順序排列。JSONL 可跨行統計，巢狀陣列使用下方的「陣列路徑」設定。
+
+分組欄位可填字串、數字、布林值或 `null`。字串解碼後比較，數字依原始寫法區分，因此 `1`、`1.0` 與 `"1"` 是三組。欄位不存在、路徑對應到重複鍵或值為物件與陣列時，整次統計會停止。輸出欄名 `count` 保留給筆數。
+
+### 一般取欄
 
 按「批次取欄」，選擇 JSON 陣列或 JSONL。每列左側填入輸出欄名，右側填入相對於每筆資料的 JSON Pointer，路徑留空會取出整筆。按「新增欄位」可擷取最多 16 欄。按「擷取」或在原文區按 Ctrl + Enter 或 ⌘ + Enter，結果區會顯示可複製的 JSON 物件陣列。畫面自動折行，複製時不會額外插入換行。
 
@@ -92,3 +304,15 @@ agenticos --json-tools select '/a~1b/~0' data.json
 成功時回傳 `valid`，縮排、壓縮與排序另回傳 `text`。縮排和壓縮時只調整字串外的空白，保留重複鍵、欄位順序、跳脫序列及數字的原始寫法。驗證只檢查 JSON 語法，並不檢查特定資料結構或欄位是否重複。
 
 單份文件驗證、取值與排版的桌面和命令列輸入上限為 1 MiB，Agent 文字參數上限為 32 KiB。容器最多巢狀 128 層，排版結果最多 4 MiB。
+
+## 結構摘要
+
+在桌面選「結構摘要」，或執行以下指令。摘要不列出欄位名稱或原始值。
+
+```sh
+printf '%s' '{"a":[],"a":false}' | agenticos --json-tools summary
+agenticos --local-tool json_tools '{"mode":"summary","text":"[1,true]"}'
+printf '%s' '[1,true]' | agenticos --transform '[{"op":"json","mode":"summary"}]'
+```
+
+MCP 使用同一個 `json_tools` 工具和參數。`values` 包含根值，等於 `objects`、`arrays`、`strings`、`numbers`、`booleans`、`nulls` 的總和。鍵名只計入 `keys`，同名欄位逐次計算。`max_depth` 計算最深的容器層數。第一個範例有 2 個鍵、3 個值，最深為 2 層。

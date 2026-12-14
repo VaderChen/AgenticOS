@@ -12,6 +12,9 @@ mod paint_file;
 #[path = "agenticos/open.rs"]
 mod open;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/desktop_controls.rs"]
+mod desktop_controls;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/media_cover.rs"]
 mod media_cover;
 #[cfg(target_os = "linux")]
@@ -208,6 +211,7 @@ fn launch() -> Result<()> {
             }
             return Ok(());
         }
+        Some("--session-image-worker") => return agenticos::session::images::worker(),
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--widget-daily") => return agenticos::daily_workspace::widget_snapshot(
             &env::args().nth(2).unwrap_or_default(),
@@ -270,6 +274,13 @@ fn launch() -> Result<()> {
             "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
             "--transform" => return agenticos::transform::cli(&args.collect::<Vec<_>>()),
             "--mcp" | "--local-tool" => return agenticos::agent::local_tools::cli(local_bridge(), &arg, &args.collect::<Vec<_>>()),
+            "--regex" => return agenticos::regex_lab::cli(&args.collect::<Vec<_>>()),
+            "--regex-ui" => return agenticos::regex_lab::ui(),
+            "--checksums" => return agenticos::checksums::cli(&args.collect::<Vec<_>>()),
+            "--color-contrast" => return agenticos::color_contrast::cli(&args.collect::<Vec<_>>()),
+            "--uuid" => return agenticos::uuid_tools::cli(&args.collect::<Vec<_>>()),
+            "--text-patch" => return agenticos::text_diff::patch_cli(&args.collect::<Vec<_>>()),
+            "--text-diff" => return agenticos::text_diff::cli(&args.collect::<Vec<_>>()),
             "--table" => return agenticos::table_tools::cli(&args.collect::<Vec<_>>()),
             "--codec" => return agenticos::codec::cli(&args.collect::<Vec<_>>()),
             "--json-tools" => return agenticos::json_tools::cli(&args.collect::<Vec<_>>()),
@@ -379,6 +390,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--media-queue" => return open::media_queue::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--widgets" | "--on-screen-keyboard" => return desktop_controls::run(arg=="--widgets",&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--dock" => return open::dock(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-layout" => return terminal_layout::run(&args.collect::<Vec<_>>()),
@@ -419,6 +432,17 @@ fn launch() -> Result<()> {
             "--firewall" => return agenticos::firewall::cli(args),
             #[cfg(target_os = "linux")]
             "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
+            #[cfg(target_os = "linux")]
+            "--local-ai-budget" => {
+                let budget = agenticos::monitor::inference_budget();
+                match args.next().as_deref() {
+                    Some("--launcher") if args.next().is_none() =>
+                        println!("{} {}", budget.cache_ram_mib, budget.threads.unwrap_or(0)),
+                    None => println!("{}", serde_json::to_string(&budget)?),
+                    _ => bail!("用法 agenticos --local-ai-budget [--launcher]"),
+                }
+                return Ok(());
+            }
             #[cfg(target_os = "linux")]
             "--local-ai-status" => {
                 return agenticos::provider::local_status_cli(&args.collect::<Vec<_>>());
@@ -566,15 +590,22 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-api --help   管理本地 AI 對外 API");
                 #[cfg(target_os = "linux")]
+                println!("  --local-ai-budget       查看目前推論啟動建議值");
+                #[cfg(target_os = "linux")]
                 println!("  --local-ai-status       查看本地模型與推論後端");
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-benchmark    量測本地模型的首段文字延遲與生成速度");
                 println!("  --transform --help   串接 JSON 與 JSONL 批次取欄、排版、編解碼與 SHA-256");
-                println!("  --mcp                啟動本機全系統 MCP 標準輸入輸出服務");
+                println!("  --mcp                啟動全系統 MCP，支援 --allow、--deny、--page-size、--parallel-queries 和 --defer-tools 按需搜尋");
                 println!("  --local-tool --help  列出或呼叫本機工具");
-                println!("  --table --help       轉換、轉置或去重 CSV、TSV 和 JSON 表格");
+                println!("  --regex --help       比對文字、檢查捕獲群組及預覽取代");
+                println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
+                println!("  --color-contrast     計算前景色與背景色的文字對比");
+                println!("  --uuid --help        產生 UUID v4、v7 或檢查識別碼與時間");
+                println!("  --text-diff --help   逐行比對兩份文字，輸出統一格式差異");
+                println!("  --table --help       跨表查找、轉換、轉置或去重 CSV、TSV 和 JSON 表格");
                 println!("  --codec --help       轉換文字、Base64、十六進位、URL 元件及原始位元組");
-                println!("  --json-tools --help  驗證與轉換 JSON／JSONL、排版、依 JSON Pointer 取值或列出鍵名");
+                println!("  --json-tools --help  驗證與轉換 JSON／JSONL、產生與套用 JSON Patch、排版、依 JSON Pointer 取值或列出鍵名");
                 println!("  --calculate --help   計算算式或開啟原生計算機");
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 println!("  --audio-spatial --help  虛擬 7.1 雙耳處理與逐喇叭測試");
@@ -619,7 +650,7 @@ fn launch() -> Result<()> {
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --display-motion    查閱或設定減少動態效果");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
-                    println!("  --timer              列出、建立、暫停、繼續、重新開始或移除倒數計時器");
+                    println!("  --timer              列出、建立、暫停、繼續、延長、重新開始或移除倒數計時器");
                     println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈、歸零或匯出 CSV");
                     println!("  --alarm --help       開啟、查詢、排定或停止鬧鐘");
                     println!("  --windows --help     查閱與排列視窗、管理虛擬桌面");
@@ -638,6 +669,8 @@ fn launch() -> Result<()> {
                     println!("  --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]  查閱、排序或重新開啟終端機分頁");
                     println!("  --terminal-panes zoom|restore|swap|move new|分頁識別碼  調整目前的分割窗格");
                     println!("  --media-queue --help  查閱、加入、切換、重排與移除播放項目");
+                    println!("  --widgets [list | show ID | hide ID | place ID COL ROW COLS ROWS] [--json]  查閱與調整桌面 Widget");
+                    println!("  --on-screen-keyboard [status | show | hide] [--json]  查閱或切換螢幕鍵盤");
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、排列、複製、關閉或重開檔案分頁");

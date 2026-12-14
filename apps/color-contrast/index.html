@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc)}
+main{padding:16px;max-width:840px;margin:auto}
+header,.entry,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:1.32rem;margin:0 auto 0 0}
+input,button,article,section{border:1px solid var(--line);background:var(--paper);border-radius:9px;color:inherit;font:inherit}
+button,input{padding:7px 11px;border-radius:7px}
+button{cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:2px}
+#copy{background:var(--accent);color:white;border-color:transparent}
+.colors,.report{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+article,section{padding:12px}
+.entry{margin:6px 0 8px;flex-wrap:nowrap}
+.swatch{height:36px;width:40px;border-radius:7px;border:1px solid var(--line);flex:none}
+.hex,#css{font:1rem ui-monospace,monospace;width:100%}
+label{display:grid;grid-template-columns:1.4em 1fr 2.2em;align-items:center;min-height:27px;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;padding:0;margin:0;accent-color:var(--accent)}
+output{text-align:right}
+#preview{display:grid;align-content:center;text-align:center;gap:6px;overflow-wrap:anywhere}
+#sample{font-size:28px;font-weight:650}
+#ratio{font-size:1.55rem;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;margin-top:5px;font-size:.92rem}
+td,th{text-align:center;padding:3px;font-weight:500}
+th:first-child{text-align:left}
+td{border-top:1px solid var(--line)}
+[data-pass=true]{color:var(--aos-success,#11764e)}
+[data-pass=false],[aria-invalid=true]{color:var(--aos-danger,#bc3737)}
+.tools{margin-top:12px}
+#css{flex:1 1 18em;font-size:.88em}
+#status{margin:6px 0;min-height:1.5em}
+@media(max-width:510px){.report,.colors{grid-template-columns:1fr}main{padding:10px}h1{width:100%}#preview{min-height:112px}}
+</style></head>
+<body><main>
+<header><h1></h1><button id="swap"></button><button id="reset"></button></header>
+<div class="colors"></div>
+<div class="report">
+<section id="preview"><strong id="sample"></strong><span id="caption"></span></section>
+<section><div id="ratio" aria-live="polite"></div>
+<table><thead><tr><th>WCAG 2.2</th><th>AA</th><th>AAA</th></tr></thead>
+<tbody><tr><th id="normal"></th><td></td><td></td></tr><tr><th id="large"></th><td></td><td></td></tr></tbody></table></section>
+</div>
+<div class="tools"><input id="css" readonly aria-label="CSS"><button id="copy"></button></div>
+<p id="status" role="status"></p>
+</main></body></html>

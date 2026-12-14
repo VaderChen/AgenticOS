@@ -46,6 +46,8 @@ private final class MetalWallpaperFrames {
     private let targets: [any MTLTexture]
     private let needsCopy: Bool
     private var next = 0
+    private var lastPublished: (any MTLBuffer)?
+    private let comparison: (pipeline: any MTLComputePipelineState, flag: any MTLBuffer)?
 
     init?(width: Int, height: Int) {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
@@ -73,12 +75,20 @@ private final class MetalWallpaperFrames {
             targets = [texture]
             needsCopy = true
         }
+        // 缺少著色器或共享旗標時仍可照常逐幀交付。
+        if let kernel = device.makeDefaultLibrary()?.makeFunction(name: "wallpaper_changed"),
+           let pipeline = try? device.makeComputePipelineState(function: kernel),
+           let flag = device.makeBuffer(length: MemoryLayout<UInt32>.size, options: .storageModeShared) {
+            comparison = (pipeline, flag)
+        } else {
+            comparison = nil
+        }
         self.queue = queue
         self.context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
         slots = buffers
     }
 
-    func render(_ image: CIImage, bounds: CGRect, colorSpace: CGColorSpace) -> (any MTLBuffer)? {
+    func render(_ image: CIImage, bounds: CGRect, colorSpace: CGColorSpace) -> (pixels: any MTLBuffer, changed: Bool)? {
         guard let command = queue.makeCommandBuffer() else { return nil }
         // 對齊原本點陣輸出的列順序。Metal 紋理和 Core Image 點陣的第一列位於相反方向。
         let oriented = image.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1,
@@ -94,12 +104,31 @@ private final class MetalWallpaperFrames {
                       destinationBytesPerImage: 0)
             blit.endEncoding()
         }
+        var result: UnsafeMutableRawPointer?
+        if let lastPublished, let comparison, let encoder = command.makeComputeCommandEncoder() {
+            let flag = comparison.flag.contents()
+            flag.storeBytes(of: UInt32(0), as: UInt32.self)
+            result = flag
+            var count = UInt32(texture.width * texture.height)
+            encoder.setComputePipelineState(comparison.pipeline)
+            encoder.setBuffer(pixels, offset: 0, index: 0)
+            encoder.setBuffer(lastPublished, offset: 0, index: 1)
+            encoder.setBuffer(comparison.flag, offset: 0, index: 2)
+            encoder.setBytes(&count, length: MemoryLayout<UInt32>.size, index: 3)
+            let width = comparison.pipeline.threadExecutionWidth
+            let groups = min(128, (Int(count) + width - 1) / width)
+            encoder.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: width, height: 1, depth: 1))
+            encoder.endEncoding()
+        }
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else { return nil }
-        // 收到客體確認後才準備下一幀。預先轉換的畫格另用一份顯存，供客體繼續讀取目前與上一幀。
+        // 只有發布才輪替。重複畫格繼續使用準備中的槽位，避免覆寫客體仍持有的畫格。
+        if result?.load(as: UInt32.self) == 0, let lastPublished { return (lastPublished, false) }
+        lastPublished = pixels
         next = (next + 1) % slots.count
-        return pixels
+        return (pixels, true)
     }
 }
 
@@ -282,9 +311,9 @@ private final class WallpaperFrames: @unchecked Sendable {
             .composited(over: background).cropped(to: area)
         if let stream {
             // 在顯示時間前完成轉換，畫格仍按影片時間戳交給客體。
-            guard let pixels = shared?.render(output, bounds: area, colorSpace: colorSpace),
+            guard let frame = shared?.render(output, bounds: area, colorSpace: colorSpace),
                   alive(until: deadline) else { return false }
-            return publishShared(pixels, to: stream)
+            return !frame.changed || publishShared(frame.pixels, to: stream)
         }
         bytes.withUnsafeMutableBytes { data in
             if let destination = data.baseAddress {
@@ -417,6 +446,36 @@ private final class WallpaperFrames: @unchecked Sendable {
         let source: CGImageSource
         let count: Int
         private var ends = [Double]()
+        // 每一位表示這一格與前一格的輸出像素已確認相同。第零位連接首尾。
+        private var repeats = [UInt64]()
+        private var equalEdges = 0
+
+        mutating func recordDuplicate(_ frame: Int, after previous: Int) {
+            guard previous >= 0, (previous + 1) % count == frame else { return }
+            let word = frame / 64
+            let bit = UInt64(1) << (frame % 64)
+            if word >= repeats.count {
+                repeats.append(contentsOf: repeatElement(0, count: word + 1 - repeats.count))
+            }
+            guard repeats[word] & bit == 0 else { return }
+            repeats[word] |= bit
+            equalEdges += 1
+        }
+
+        func hold(frame: Int, end: Double) -> (last: Int, until: Double) {
+            // 循環中有 count - 1 條相等的相鄰邊時，所有畫格都已逐一證實相同。
+            if equalEdges == count - 1 { return (frame, .infinity) }
+            var last = frame
+            while equalEdges > 0 {
+                let next = (last + 1) % count
+                guard next / 64 < repeats.count,
+                      repeats[next / 64] & (UInt64(1) << (next % 64)) != 0 else { break }
+                last = next
+            }
+            guard last != frame else { return (frame, end) }
+            let wrap = last < frame ? ends[count - 1] : 0
+            return (last, end + (wrap + ends[last] - ends[frame]))
+        }
 
         init(_ source: CGImageSource, count: Int) {
             self.source = source
@@ -449,6 +508,21 @@ private final class WallpaperFrames: @unchecked Sendable {
             if first == ends.count { return (0, start + duration + ends[0]) }
             return (first, start + ends[first])
         }
+    }
+
+    // 靜態畫面已交付，客體仍持有顯示用的緩衝區。讓播放工作結束並釋放解碼快取，
+    // 僅保留連線和共享顯存的世代，直到切換桌布或結束桌面。
+    private var idlePeer: DispatchSourceRead?
+
+    private func holdStillFrame() {
+        bytes = []
+        previous = []
+        let peer = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .utility))
+        idlePeer = peer
+        peer.setEventHandler { [weak self] in self?.idlePeer?.cancel() }
+        // 取消完成後才釋放播放器，由 deinit 關閉 fd。
+        peer.setCancelHandler { [self] in idlePeer = nil }
+        peer.activate()
     }
 
     func playGIF(_ url: URL) {
@@ -484,7 +558,7 @@ private final class WallpaperFrames: @unchecked Sendable {
             let elapsed = origin.map { max(0, now - $0) } ?? 0
             guard let (frame, end) = timeline.sample(at: elapsed, alive: { self.alive() }) else { return }
             if frame != previousFrame {
-                let sent = autoreleasepool { () -> Bool in
+                let sent = autoreleasepool { () -> Publication in
                     let cached = cachedMetal.isEmpty ? nil : cachedMetal[frame]
                     if let stream {
                         let pixels: any MTLBuffer
@@ -493,13 +567,13 @@ private final class WallpaperFrames: @unchecked Sendable {
                             let slot = cacheLoop ? 0 : nextBuffer
                             if buffers.count <= slot || (cacheLoop && lastMetal != nil) {
                                 guard let buffer = buffers[0].device.makeBuffer(length: byteCount, options: .storageModeShared)
-                                else { return false }
+                                else { return .closed }
                                 if cacheLoop { buffers[0] = buffer } else { buffers.append(buffer) }
                             }
                             pixels = buffers[slot]
-                            guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return false }
+                            guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return .closed }
                             let fitted = placement(CGSize(width: image.width, height: image.height))
-                            guard renderBitmap(image, in: fitted, at: pixels.contents()) else { return false }
+                            guard renderBitmap(image, in: fitted, at: pixels.contents()) else { return .closed }
                         }
                         if origin == nil { origin = ProcessInfo.processInfo.systemUptime }
                         let changed = lastMetal.map {
@@ -507,30 +581,40 @@ private final class WallpaperFrames: @unchecked Sendable {
                                 memcmp($0.contents(), pixels.contents(), byteCount) != 0)
                         } ?? true
                         if changed {
-                            guard publishShared(pixels, to: stream) else { return false }
+                            guard publishShared(pixels, to: stream) else { return .closed }
                             lastMetal = pixels
                             if !cacheLoop { nextBuffer = (nextBuffer + 1) % 3 }
                         }
                         // 跳格後仍和最近交付的內容比較；短動畫記住已比過的畫格，並共用相同像素。
                         if cacheLoop { cachedMetal[frame] = (lastMetal ?? pixels, changed ? previousFrame : -1) }
-                        return true
+                        return changed ? .changed : .unchanged
                     }
-                    if cacheLoop, let saved = cachedPixels[frame] { return publish(saved) != .closed }
-                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return false }
+                    if cacheLoop, let saved = cachedPixels[frame] { return publish(saved, deduplicate: true) }
+                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options) else { return .closed }
                     let fitted = placement(CGSize(width: image.width, height: image.height))
-                    guard renderBitmap(image, in: fitted) else { return false }
+                    guard renderBitmap(image, in: fitted) else { return .closed }
                     if origin == nil { origin = ProcessInfo.processInfo.systemUptime }
-                    if cacheLoop { cachedPixels[frame] = bytes }
-                    return publish(bytes) != .closed
+                    let result = publish(bytes, deduplicate: true)
+                    if cacheLoop {
+                        cachedPixels[frame] = result == .unchanged && previousFrame >= 0
+                            ? cachedPixels[previousFrame] ?? bytes : bytes
+                    }
+                    return result
                 }
-                guard sent else { return }
-                previousFrame = frame
+                guard sent != .closed else { return }
+                if sent == .unchanged { timeline.recordDuplicate(frame, after: previousFrame) }
             }
+            let hold = timeline.hold(frame: frame, end: end)
+            if hold.until.isInfinite {
+                holdStillFrame()
+                return
+            }
+            previousFrame = hold.last
             guard let origin else { return }
             let period = displayPeriod?.withLock { $0 } ?? interval
             // 在來源變更或下一個可用刷新時刻再取樣；解碼或回覆耗時會自然略過過期畫格。
             let nextRefresh = (floor(elapsed / period) + 1) * period
-            guard alive(until: origin + max(end, nextRefresh)) else { return }
+            guard alive(until: origin + max(hold.until, nextRefresh)) else { return }
         }
     }
 }

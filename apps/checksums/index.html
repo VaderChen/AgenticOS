@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checksums</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+body{margin:0;padding:1em;background:var(--aos-canvas,#f6f9fc)}
+main{margin:auto;max-width:58em}
+header,.actions,.row{display:flex;align-items:center;flex-wrap:wrap;gap:.6em}
+h1{font-size:1.32em;margin:0 auto 0 0}
+button,select,input,textarea,.row{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.55em;padding:.4em .75em;max-width:100%}
+button,select{cursor:pointer}
+button[type=submit]{background:var(--accent);color:white;border-color:transparent}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
+label{display:block;font-weight:600;font-size:.92em;margin:.75em 0 .35em}
+input,textarea,code{font:14px/1.5 ui-monospace,Menlo,monospace}
+input,textarea{display:block;width:100%}
+textarea{resize:vertical;height:clamp(6em,21vh,18em)}
+.actions{margin:.75em 0}
+#status{flex:1;min-width:8em;font-size:.93em;overflow-wrap:anywhere}
+#status[data-state=bad]{color:var(--aos-danger,#b94135)}
+#status[data-state=ok]{color:var(--accent);font-weight:600}
+.row{margin-top:.6em;padding:.65em .8em}
+strong{width:5.1em;font-size:.92em}
+code{flex:1;min-width:0;overflow-wrap:anywhere;user-select:all}
+.row button{font-size:.88em}
+small{display:block;margin-top:.7em;opacity:.8}
+@media(max-width:520px){code{order:1;flex-basis:100%}.row button{margin-left:auto}body{padding:.7em}}
+</style></head>
+<body><main><form id="form">
+<header><h1 id="title"></h1><select id="format"><option value="utf8">UTF-8</option><option value="hex">Hex</option><option value="base64">Base64</option><option value="base64url">Base64URL</option><option value="base32">Base32</option><option value="base32hex">Base32hex</option></select><button type="button" id="clear"></button></header>
+<label for="source" id="sourceLabel"></label>
+<textarea spellcheck="false" autocapitalize="off" id="source" aria-describedby="hint"></textarea>
+<label for="expected" id="expectedLabel"></label>
+<input id="expected" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="SHA-256 / CRC-32">
+<div class="actions"><button id="run" type="submit"></button><output id="status" role="status"></output></div>
+</form>
+<div class="row"><strong>SHA-256</strong><code id="sha256">—</code><button id="copySha" disabled></button></div>
+<div class="row"><strong>CRC-32</strong><code id="crc32">—</code><button id="copyCrc" disabled></button></div>
+<small id="hint"></small>
+</main></body></html>

@@ -1,6 +1,7 @@
 #define PY_SSIZE_T_CLEAN
 #include "DesktopBridge.h"
 #include "PresentationTiming.h"
+#include "FrameSync.h"
 #include <TargetConditionals.h>
 
 #if TARGET_OS_OSX || (TARGET_OS_IOS && !TARGET_OS_SIMULATOR)
@@ -34,6 +35,7 @@ int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool
 bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool first,
                          void (*complete)(void *, int), void *transfer);
 void aos_snapshot_destroy(void *context);
+void aos_snapshot_invalidate(void *context);
 void *aos_snapshot_source(void *context);
 
 struct AOSMetalFrames {
@@ -271,31 +273,6 @@ void aos_metal_frame_presented(AOSMetalFrames *frames, int slot, uint64_t sequen
     if (redraw && frames->update) frames->update(frames->update_context);
 }
 
-// Linux 的像素列緊密排列，Metal 的列尾可能有對齊填充。
-static size_t sync_frame_pixels(AOSMetalFrames *frames, unsigned slot, const uint8_t *source) {
-    const size_t row_bytes = frames->row_bytes;
-    uint8_t *target = frames->slots[slot];
-    size_t copied = 0;
-    for (unsigned row = 0; row < frames->height; ++row) {
-        uint8_t *dst = target + row * frames->pitch;
-        const uint8_t *src = source + row * row_bytes;
-        if (!frames->initialized[slot]) {
-            memcpy(dst, src, row_bytes);
-            copied += row_bytes;
-        } else if (memcmp(dst, src, row_bytes) != 0) {
-            const size_t block = 512;
-            for (size_t offset = 0; offset < row_bytes; offset += block) {
-                size_t remaining = row_bytes - offset;
-                size_t length = remaining < block ? remaining : block;
-                if (memcmp(dst + offset, src + offset, length) == 0) continue;
-                memcpy(dst + offset, src + offset, length);
-                copied += length;
-            }
-        }
-    }
-    return copied;
-}
-
 struct FrameTransfer {
     AOSMetalFrames *frames;
     const uint8_t *source;
@@ -338,6 +315,8 @@ static void finish_frame(const struct FrameTransfer *transfer, int changed, uint
     const unsigned slot = transfer->slot, latest = transfer->latest;
     const uint8_t *source = transfer->source;
     size_t copied = 0;
+    // CPU 同步與失敗的共享快照都可能改寫部分像素，下一次輪替須重新同步。
+    if (changed < 0 && frames->use_gpu) aos_snapshot_invalidate(frames->snapshot);
     if (transfer->gpu && changed < 0) {
         frames->use_gpu = false;
         frames->initialized[slot] = false;
@@ -356,7 +335,8 @@ static void finish_frame(const struct FrameTransfer *transfer, int changed, uint
             changed = row != frames->height;
         }
         if (changed) {
-            copied = sync_frame_pixels(frames, slot, source);
+            copied = aos_sync_frame_pixels(frames->slots[slot], frames->pitch, source, frames->row_bytes,
+                                           frames->height, frames->initialized[slot]);
             if (slot == latest && !copied) changed = 0;
             frames->initialized[slot] = true;
         }

@@ -191,7 +191,7 @@ static void open_path(const char *path) {
   desktop_discard_input();
   begin(LOADING);
 }
-static void new_document(void) {
+static void new_document(bool foreground) {
   char *blank = malloc(LIMIT+1);
   if (!blank) {
     edit.status = T_out_of_memory;
@@ -202,7 +202,7 @@ static void new_document(void) {
     edit.text[0] = 0;
     edit.lines = 1;
     edit.status = 0;
-    desktop_discard_input();
+    if (foreground) desktop_discard_input();
   }
   desktop_invalidate();
 }
@@ -216,12 +216,15 @@ static bool confirm_transition(enum NextDocument target) {
   return true;
 }
 static void request_new_document(void) {
-  if (!edit.operation && !confirm_transition(NEW_DOCUMENT)) new_document();
+  if (!edit.operation && !confirm_transition(NEW_DOCUMENT)) new_document(true);
+}
+void text_editor_prepare_background(void) {
+  if (!window_get(WIN_TEXT_EDITOR)->open) new_document(false);
 }
 void text_editor_show(void) {
   bool open = window_get(WIN_TEXT_EDITOR)->open;
   window_open(WIN_TEXT_EDITOR);
-  if (!open) new_document();
+  if (!open) new_document(true);
 }
 static bool open_document(const char *path,const char *query,unsigned options,
                           struct TextLocation position,const char *version) {
@@ -284,7 +287,7 @@ static void apply_transition(void) {
   edit.next_document = STAY;
   edit.prompt = false;
   if (target == OPEN_DOCUMENT) open_path(edit.pending);
-  else if (target == NEW_DOCUMENT) new_document();
+  else if (target == NEW_DOCUMENT) new_document(true);
   else if (target == CLOSE_DOCUMENT) {
     edit.dirty = false;
     window_close(WIN_TEXT_EDITOR);

@@ -1,0 +1,224 @@
+"""以離線 Linux 容器及固定的生圖引擎替身驗證 MCP 圖片傳輸，不需模型。"""
+import base64
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+
+def chunk(kind, data):
+    return (struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data)))
+
+
+def fixture(rgb=b"\x33\x77\xaa", width=512, height=512):
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\0" + rgb * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def check(run, deferred):
+    calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
+             dict(method="notifications/initialized")]
+    for i, (name, args) in enumerate([
+        ("local_image_generate", {"request": '{"prompt":"藍色"}'}),
+        ("local_image_generate", {"request": '{"prompt":""}'}),
+        ("text_stats", {"text": "hello"}),
+        ("cli.local_image_generate", {"request": '{"prompt":"改圖","source":"/fixture.png","seed":0}'}),
+        ("local_image_generate", {"request": '{"prompt":"越界","seed":2147483648}'}),
+        ("local_image_generate", {"request": '{"prompt":"橫式","size":"640x384"}'}),
+        ("local_image_generate", {"request": '{"prompt":"直式","size":"384x640","source":"/fixture.png","seed":0}'}),
+        ("local_image_generate", {"request": '{"prompt":"越界","size":"4096x4096"}'}),
+    ], 2):
+        params = dict(name=name, arguments=args)
+        if deferred:
+            params = dict(name="agenticos.call", arguments=params)
+        calls.append(dict(id=i, method="tools/call", params=params))
+    data = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in calls)
+    cmd = run + ["--mcp", "--allow", "local_image_generate,text_stats"]
+    if deferred:
+        cmd.append("--defer-tools")
+    out = subprocess.check_output(cmd, input=data, text=True, timeout=60)
+    replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
+    for i in (2, 5, 7, 8):
+        result = replies[i]
+        assert not result["isError"], result["content"][0]
+        text, image = result["content"]
+        meta = result["structuredContent"]
+        assert json.loads(text["text"]) == meta and set(meta) == {"path", "model", "backend", "seed", "width", "height"}
+        assert (meta["width"], meta["height"]) == {7: (640, 384), 8: (384, 640)}.get(i, (512, 512))
+        assert type(meta["seed"]) is int and 0 <= meta["seed"] <= 2147483647
+        if i == 5:
+            assert meta["seed"] == 0
+        assert meta["path"].endswith(".png") and meta["model"] == "fixture"
+        assert image["type"] == "image" and image["mimeType"] == "image/png"
+        png = base64.b64decode(image["data"], validate=True)
+        assert png.startswith(b"\x89PNG\r\n\x1a\n") and png.endswith(chunk(b"IEND", b""))
+        assert struct.unpack(">II", png[16:24]) == (160, 160)
+        pos, compressed = 8, bytearray()
+        while pos < len(png):
+            size, kind = struct.unpack(">I4s", png[pos:pos+8])
+            payload = png[pos+8:pos+8+size]
+            assert png[pos:pos+12+size] == chunk(kind, payload)
+            if kind == b"IDAT":
+                compressed.extend(payload)
+            pos += 12 + size
+        rows = zlib.decompress(compressed)
+        assert len(rows) == 160 * 481 and rows[1:4] == (bytes([32, 36, 44]) if i in (7, 8) else b"\x33\x77\xaa")
+    assert replies[3]["isError"] and not replies[4]["isError"]
+    assert replies[6]["isError"] and replies[9]["isError"]
+    for i in (3, 4, 6):
+        assert [part["type"] for part in replies[i]["content"]] == ["text"]
+    assert replies[2]["structuredContent"]["path"] != replies[5]["structuredContent"]["path"]
+
+
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+    root = Path(directory)
+    (root / "fixture.png").write_bytes(fixture())
+    (root / "wide.png").write_bytes(fixture(width=640, height=384))
+    (root / "passwd").write_text("agenticos:x:1000:1000:Test:/tmp:/bin/sh\n")
+    (root / "images.json").write_text(json.dumps(dict(
+        exe="/engine", diffusion_model="d", vae="v", llm="l", args=[], model_name="fixture")))
+    engine = root / "engine"
+    engine.write_text("""#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) output=$2 ;;
+        -s) seed=$2 ;;
+        -W) width=$2 ;;
+        -H) height=$2 ;;
+        --init-img) input=$2; test -s "$2"; test "$seed" = 0 ;;
+    esac
+    shift
+done
+case "$width:$height" in
+    640:384) /bin/cp /wide.png "$output" ;;
+    384:640) /bin/cp "$input" "$output" ;;
+    512:512) /bin/cp /fixture.png "$output" ;;
+    *) exit 1 ;;
+esac
+""")
+    engine.chmod(0o755)
+    command = ["docker", "run", "--rm", "-i", "--network", "none", "--pull", "never",
+               "--platform", sys.argv[2], "-v", f"{Path(sys.argv[1]).resolve(strict=True)}:/agenticos:ro",
+               "-v", f"{root}/passwd:/etc/passwd:ro", "-v", f"{engine}:/engine:ro",
+               "-v", f"{root}/fixture.png:/fixture.png:ro", "-v", f"{root}/wide.png:/wide.png:ro",
+               "-v", f"{root}/images.json:/opt/agenticos/local-ai/image/current/images.json:ro",
+               "alpine:3.24.4", "/agenticos"]
+    for mode in (False, True):
+        check(command, mode)
+    print(sys.argv[2], "一般與按需 MCP 圖片、錯誤隔離及文字工具通過")
+
+    request = json.dumps({"request": json.dumps({"prompt": "茶壺", "seed": 42})})
+    metadata = json.loads(subprocess.check_output(
+        command + ["--local-tool", "local_image_generate", request], timeout=60))
+    assert metadata["seed"] == 42 and "preview" not in metadata
+    if len(sys.argv) > 3:
+        # 可額外傳入同架構的 lib 測試檔，離線走完三輪對話與重開流程。
+        unit = Path(sys.argv[3]).resolve(strict=True)
+        (root / "edit.png").write_bytes(fixture(bytes([88, 44, 22])))
+        engine.write_text("""#!/bin/sh
+set -eu
+input=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) output=$2 ;;
+        -s) seed=$2 ;;
+        --init-img) input=$2 ;;
+    esac
+    shift
+done
+if [ -n "$input" ]; then
+    test -s "$input"
+    /bin/cp /edit.png "$output"
+else
+    test "$seed" = 12345
+    /bin/cp /fixture.png "$output"
+fi
+""")
+        subprocess.run(command[:-2] + [
+            "--user", "1000:1000", "-w", "/tmp", "-e", "HOME=/tmp",
+            "-e", "AOS_TEST_IMAGE_BINARY=/agenticos", "-v", f"{unit}:/unit:ro",
+            "-v", f"{root}/edit.png:/edit.png:ro", command[-2], "/unit", "--exact",
+            "session::tests::session_image_roundtrip", "--ignored", "--nocapture",
+        ], check=True, timeout=90)
+
+    # 裝置、顯存及引擎由容器內替身提供，走實際 MCP、降權、轉圖與重試流程。
+    engine.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --list-devices ]; then
+    printf 'CPU\tHost\nCUDA0\tGPU\nVulkan0\tGPU\n'
+    exit
+fi
+stream=no
+edit=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) output=$2 ;;
+        -s) seed=$2 ;;
+        --backend) device=$2 ;;
+        --offload-to-cpu) stream=yes ;;
+        --prompt-file) scenario=$(/bin/cat "$2") ;;
+        --init-img) test -s "$2"; edit=yes ;;
+    esac
+    shift
+done
+test "$seed" = 2147483647
+test "$edit" = yes
+test ! -e "$output"
+case "$scenario:$device:$stream" in
+    spill:cuda0:yes|low:cpu:no|direct:cuda0:no) ;;
+    retry:cuda0:no|retry:vulkan0:no|invalid:cuda0:no)
+        echo partial > "$output"
+        if [ "$scenario" = invalid ]; then echo "bad model" >&2
+        elif [ "$device" = cuda0 ]; then echo "cudaMalloc failed: out of memory" >&2
+        else echo "VK_ERROR_OUT_OF_DEVICE_MEMORY"; fi
+        exit 1 ;;
+    retry:cuda0:yes|retry:cpu:no|invalid:cuda0:yes)
+        test -s "${output%/*}/output.png" ;;
+    *) exit 2 ;;
+esac
+/bin/cp /fixture.png "$output"
+""")
+    smi = root / "smi"
+    cmd = command[:-2] + ["-v", f"{smi}:/usr/bin/nvidia-smi:ro"] + command[-2:]
+    for device, free, limit, scenarios in [
+        ("cuda0", 8192, None, {"direct": "cuda0", "retry": "cuda0", "invalid": None}),
+        ("cuda0", 2048, None, {"spill": "cuda0"}),
+        ("cuda0", 512, None, {"low": "cpu"}),
+        ("vulkan0", 8192, None, {"retry": "cpu"}),
+        ("cuda0", 512, "512m", {"direct": "cuda0", "retry": None}),
+        ("cuda0", "512\n10240", None, {"direct": "cuda0"}),
+    ]:
+        smi.write_text(f"#!/bin/sh\nprintf '%s\\n' '{free}'\n")
+        smi.chmod(0o755)
+        options = ["--backend", device, "--diffusion-fa"]
+        if device == "cuda0":
+            options += ["--mmap", "--rng", "cuda", "--sampler-rng", "cuda"]
+        (root / "images.json").write_text(json.dumps(dict(
+            exe="/engine", diffusion_model="/fixture.png", vae="/fixture.png", llm="/fixture.png",
+            args=options, model_name="fixture")))
+        messages = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
+                    dict(method="notifications/initialized")]
+        for rid, scenario in enumerate(scenarios, 2):
+            request = json.dumps(dict(prompt=scenario, source="/fixture.png", seed=2147483647))
+            messages.append(dict(id=rid, method="tools/call", params=dict(
+                name="local_image_generate", arguments=dict(request=request))))
+        payload = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in messages)
+        run = cmd if not limit else cmd[:2] + ["--memory", limit] + cmd[2:]
+        out = subprocess.check_output(run + ["--mcp", "--allow", "local_image_generate"],
+                                      input=payload, text=True, timeout=60)
+        replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
+        for rid, (scenario, expected) in enumerate(scenarios.items(), 2):
+            result = replies[rid]
+            assert result["isError"] == (expected is None), (scenario, result["content"][0])
+            if expected:
+                assert result["structuredContent"]["seed"] == 2147483647
+                assert result["structuredContent"]["backend"] == expected
+                assert result["content"][1]["type"] == "image"
+    print(sys.argv[2], "CUDA 顯存調度、多卡、記憶體上限、Vulkan 回退、改圖與一般錯誤隔離通過")

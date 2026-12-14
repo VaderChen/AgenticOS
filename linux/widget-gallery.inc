@@ -67,22 +67,104 @@ void desktop_widget_gallery_open(int x,int y) {
 static bool gallery_saving(void) {
   return gallery.adding<THEME_WIDGET_COUNT && theme_widget_pending(gallery.adding);
 }
+/* 桌面與本機工具共用同一套空位檢查，避免在沒有完整格位時擠掉現有卡片。 */
+static bool widget_add_at(enum ThemeWidget id,int x,int y) {
+  struct Scene scene=desktop_scene(windows_width(),windows_height());
+  const struct WidgetSpec *spec=&widget_specs[id];
+  struct ControlRect wanted={x,y,spec->cols*WIDGET_CELL,spec->rows*WIDGET_CELL};
+  struct ControlRect slot=available_slot(&scene,wanted,id);
+  if (slot.w!=wanted.w || slot.h!=wanted.h) return false;
+  remember_position(&scene,id,slot);
+  save_positions();
+  theme_show_widget(id);
+  return true;
+}
 static void gallery_add(void) {
   enum ThemeWidget id=gallery_selected();
   if (theme_widget(id) || gallery_saving()) return;
-  struct Scene scene=desktop_scene(windows_width(),windows_height());
-  const struct WidgetSpec *spec=&widget_specs[id];
-  struct ControlRect wanted={gallery.x,gallery.y,spec->cols*WIDGET_CELL,spec->rows*WIDGET_CELL};
-  struct ControlRect slot=available_slot(&scene,wanted,id);
-  if (slot.w!=wanted.w || slot.h!=wanted.h) {
-    gallery.no_room=true;
-    desktop_invalidate();
-    return;
+  gallery.no_room=!widget_add_at(id,gallery.x,gallery.y);
+  if (!gallery.no_room) gallery.adding=id;
+  desktop_invalidate();
+}
+
+/* 格位從工作區左上角算起，越界或重疊時不自動改放其他位置。 */
+enum PlacementResult { PLACE_DENIED, PLACE_CONFLICT, PLACE_IO_ERROR, PLACE_OK };
+static enum PlacementResult widget_place(const char *args) {
+  const char *end=strchr(args,'\t');
+  if (!end || widget_press.source>=0) return PLACE_DENIED;
+  size_t len=(size_t)(end-args);
+  int id=0;
+  while (id<THEME_WIDGET_COUNT && (strlen(widget_ids[id])!=len || memcmp(args,widget_ids[id],len))) ++id;
+  if (id==THEME_WIDGET_COUNT || !theme_widget(id)) return PLACE_DENIED;
+  for (int i=0;i<THEME_WIDGET_COUNT;++i) if (theme_widget_pending(i)) return PLACE_DENIED;
+  int units[4]={0};
+  for (int i=0;i<4;++i) {
+    const char *start=++end;
+    while (*end>='0' && *end<='9') {
+      units[i]=units[i]*10+(*end++-'0');
+      if (units[i]>65536/WIDGET_CELL) return PLACE_DENIED;
+    }
+    if (end==start || *end!=(i==3 ? 0 : '\t')) return PLACE_DENIED;
   }
-  remember_position(&scene,id,slot);
-  save_positions();
-  gallery.adding=id;
-  theme_show_widget(id);
+  struct Scene scene=desktop_scene(windows_width(),windows_height());
+  struct ControlRect r={scene.workspace.x+units[0]*WIDGET_CELL,scene.workspace.y+units[1]*WIDGET_CELL,
+                        units[2]*WIDGET_CELL,units[3]*WIDGET_CELL};
+  struct ControlRect snapped=desktop_widget_snap(scene.workspace,r,0,0,0,widget_min_width(id));
+  if (scene.workspace.w<2*WIDGET_CELL || !widget_fits(&scene,r,id) ||
+      memcmp(&r,&snapped,sizeof r)) return PLACE_CONFLICT;
+  if (!memcmp(&r,&scene.widgets[id],sizeof r)) return PLACE_OK;
+  scene.widgets[id]=r;
+  if (!commit_widget_layout(&scene)) return PLACE_IO_ERROR;
+  desktop_invalidate();
+  return PLACE_OK;
+}
+
+/* 只回傳版面及已翻譯的卡片名稱，不回傳剪貼簿、對話、便條或行程內容。 */
+size_t desktop_widgets_request(const char *action,char *out,size_t size) {
+  if (screen_guard_active()) return 0;
+  if (!strncmp(action,"place\t",6)) {
+    enum PlacementResult result=widget_place(action+6);
+    if (result==PLACE_DENIED) return 0;
+    if (result!=PLACE_OK) {
+      const char *error=result==PLACE_CONFLICT ? "conflict\n" : "storage\n";
+      size_t length=strlen(error);
+      if (length>size) return 0;
+      memcpy(out,error,length);
+      return length;
+    }
+  } else if (strcmp(action,"list")) {
+    bool show=!strncmp(action,"show\t",5);
+    if (!show && strncmp(action,"hide\t",5)) return 0;
+    int id=0;
+    while (id<THEME_WIDGET_COUNT && strcmp(action+5,widget_ids[id])) ++id;
+    if (id==THEME_WIDGET_COUNT || theme_widget_pending(id) || widget_press.source>=0) return 0;
+    if (theme_widget(id)!=show) {
+      if (!show) theme_hide_widget(id);
+      else if (!widget_add_at(id,windows_width(),0)) {
+        if (size<6) return 0;
+        memcpy(out,"full\n",5);
+        return 5;
+      }
+    }
+  }
+  struct Scene scene=desktop_scene(windows_width(),windows_height());
+  struct ControlRect area=scene.workspace;
+  int n=snprintf(out,size,"v2\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+                 desktop_mode()==HOME_DESKTOP,WIDGET_CELL,THEME_WIDGET_COUNT,area.x,area.y,
+                 area.w/WIDGET_CELL,area.h>0 ? area.h/WIDGET_CELL : 0);
+  if (n<=0 || (size_t)n>=size) return 0;
+  size_t used=(size_t)n;
+  for (unsigned i=0;i<THEME_WIDGET_COUNT;++i) {
+    enum ThemeWidget id=theme_widget_at(i);
+    const struct WidgetSpec *spec=&widget_specs[id];
+    struct ControlRect r=scene.widgets[id];
+    n=snprintf(out+used,size-used,"%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
+               widget_ids[id],theme_widget(id),theme_widget_pending(id),spec->cols,spec->rows,
+               r.x,r.y,r.w,r.h,tr(spec->title));
+    if (n<=0 || (size_t)n>=size-used) return 0;
+    used+=(size_t)n;
+  }
+  return used;
 }
 
 void desktop_widget_gallery_draw(int w,int h) {
@@ -139,15 +221,17 @@ void desktop_widget_gallery_draw(int w,int h) {
   if (stage_h>64) {
     control_card(left,stage_y,wide,stage_h);
     if (width>wide-16) width=wide-16;
-    if (height>stage_h-12) height=stage_h-12;
+    bool sample=widget==THEME_WIDGET_WEATHER && !widget_data.have_weather && stage_h>=104;
+    int space=stage_h-(sample ? 23 : 0);
+    if (height>space-12) height=space-12;
     struct ControlRect box=widget_face((struct ControlRect){
-      left+(wide-width)/2,stage_y+(stage_h-height)/2,width,height});
+      left+(wide-width)/2,stage_y+(space-height)/2,width,height});
     struct Scene preview={0};
     widget_prompt_boxes(&preview,box);
     widget_preview=true;
     draw_widget_card(widget,box,&preview,linux_desktop_indicators());
     widget_preview=false;
-    if (widget==THEME_WIDGET_WEATHER && !widget_data.have_weather)
+    if (sample)
       row_label_pixels(left+8,stage_y+stage_h-23,wide-16,19,tr(T_widget_gallery_sample),DIM,11,true);
   }
 

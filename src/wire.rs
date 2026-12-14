@@ -68,7 +68,7 @@ impl std::error::Error for KernelRejected {}
 
 #[derive(Clone, Debug)]
 pub struct Frame(pub u8, pub String);
-fn payload_limit(kind: u8) -> usize {
+pub(crate) fn payload_limit(kind: u8) -> usize {
     match kind {
         APP_IMPORT => crate::apps::MANIFEST_LIMIT,
         b'h' => crate::apps::WEB_SCRIPT_LIMIT,

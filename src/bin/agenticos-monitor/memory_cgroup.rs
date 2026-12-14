@@ -52,9 +52,7 @@ impl Report {
     }
 
     fn v1_limit(&self) -> Option<u64> {
-        let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
-        // v1 用可表示的最大頁對齊值表示無限制。此查詢只建置於 64 位元核心。
-        let unlimited = (i64::MAX as u64).checked_div(page_size)? * page_size;
+        let unlimited = super::cgroup_scope::memory_v1_unlimited()?;
         [
             self.files.get("memory.limit_in_bytes"),
             self.files

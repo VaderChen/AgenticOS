@@ -6,6 +6,13 @@ const words={
  ja:["カレンダー","日","週","月","年","予定","予定を追加","今日","カレンダー","個人","プロジェクト","会議","記念日","当日の予定","予定なし","終日","予定名","日付","時刻","分類","取消","保存","削除","予定を編集","ローカルカレンダー","カレンダーを開けません","前へ","次へ","削除を確認","編集中の予定があります"],
  ko:["달력","일","주","월","년","일정","일정 추가","오늘","내 달력","개인","프로젝트","회의","기념일","하루 일정","일정 없음","종일","일정 이름","날짜","시간","분류","취소","저장","삭제","일정 편집","로컬 달력","달력 접근 실패","이전","다음","삭제 확인","편집 중인 일정이 있습니다"]
 };
+const messages={
+ zh:["重新整理","行程已變更，請取消編輯後重新整理"],
+ en:["Refresh","Event changed. Cancel editing and refresh."],
+ ja:["更新","予定が変更されました。編集をキャンセルして更新してください。"],
+ ko:["새로 고침","일정이 변경되었습니다. 편집을 취소하고 새로 고치세요."]
+};
+const [refreshLabel,conflict]=messages[lang.split("-")[0]] || messages.en;
 const t=words[lang.split("-")[0]] || words.en;
 document.documentElement.lang=lang;
 const counts={zh:n=>n+" 筆行程",en:n=>n===1?"1 event":n+" events",ja:n=>n+" 件の予定",ko:n=>"일정 "+n+"개"};
@@ -17,6 +24,20 @@ const monthName=fmt({month:"long"}), weekday=fmt({weekday:"narrow"});
 const monthFmt=fmt({year:"numeric",month:"long"}), dayFmt=fmt({weekday:"short",month:"short",day:"numeric"}), weekFmt=fmt({weekday:"short"});
 const today=()=>new Date(new Date().setHours(12,0,0,0));
 let selected=today(), mode=3, events=[], activeId="", busy=false, pendingDelete=false;
+let sameStartIds=new Set(), overlapIds=new Set();
+const rangeLabels={
+ zh:["結束時間（選填）","請選擇晚於開始時間的同日時間","只看時段重疊"],
+ en:["End time (optional)","Choose a later time on the same day.","Overlaps only"],
+ ja:["終了時刻（任意）","同日の開始時刻より後に設定してください。","重複のみ"],
+ ko:["종료 시간 (선택)","같은 날의 시작 시간 이후로 설정하세요.","겹치는 일정만"]
+};
+const [endLabel,endError,overlapLabel]=rangeLabels[lang.split("-")[0]] || rangeLabels.en;
+$("end-label").textContent=endLabel;
+function validateEnd(){
+  const start=$("when").value.split("T")[1], end=$("end");
+  end.setCustomValidity(start && end.value && end.value<=start ? endError : "");
+}
+$("when").oninput=$("end").oninput=validateEnd;
 const filters=new Set([0,1,2,3]);
 const key=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
 const at=(y,m,d)=>new Date(y,m,d,12);
@@ -33,7 +54,12 @@ function setTag(node,category){node.style.setProperty("--tag",colors[category]);
 async function request(input) {
   if(!host)throw Error(t[25]);
   const data=JSON.parse(await host.postMessage(JSON.stringify(input)));
+  if(data.error==="calendar_changed")throw Error(conflict);
   if(!Array.isArray(data.events))throw Error(t[25]);
+  overlapIds=new Set(data.overlap_ids || []);
+  overlap.hidden=!Array.isArray(data.overlap_ids);
+  sameStartIds=new Set(data.same_start_ids || []);
+  sameStart.hidden=!Array.isArray(data.same_start_ids);
   events=data.events.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)||a.title.localeCompare(b.title,lang));
   $("status").textContent=t[24];
 }
@@ -44,16 +70,22 @@ function setEventWhen(allDay,date,time) {
   $("date-label").textContent=allDay?t[17]:[t[17],t[18]].join(" / ");
   field.type=allDay?"date":"datetime-local";
   field.value=allDay?date:date+"T"+time;
+  $("end-field").hidden=$("end").disabled=allDay || overlap.hidden;
+  validateEnd();
 }
 $("all-day").onchange=()=>{
   const [date,time]=$("when").value.split("T");
   if(time)lastTime=time;
   setEventWhen($("all-day").checked,date || key(selected),lastTime || "09:00");
 };
-function editor(event) {
+let slotRevision;
+function editor(event,revision) {
+  if(busy)return;
+  slotRevision=revision;
   activeId=event?.id || "";pendingDelete=false;
   $("edit-title").textContent=activeId?t[23]:t[6];
   $("name").value=event?.title || "";lastTime=event?.time || "";
+  $("end").value=event?.end || "";
   setEventWhen(!lastTime,event?.date || key(selected),lastTime);
   $("category").value=String(event?.category || 0);
   $("remove").hidden=!activeId;$("remove").textContent=t[22];
@@ -64,17 +96,23 @@ async function change(op) {
   busy=true;const fields=Array.from($("form").elements);
   const [date,time=""]=$("when").value.split("T");
   const event={id:activeId,date,time,title:$("name").value.trim(),category:Number($("category").value)};
+  if(!overlap.hidden)event.end=time ? $("end").value : "";
   fields.forEach(n=>n.disabled=true);
-  try {await request(op==="delete"?{op,id:activeId}:{op,event});selected=new Date(event.date+"T12:00:00");$("editor").close();draw();}
-  catch { $("status").textContent=t[25];$("edit-title").textContent=t[25]; }
-  finally {fields.forEach(n=>n.disabled=false);busy=false;}
+  const payload=op==="delete"?{op,id:activeId}:{op,event};
+  if(slotRevision)payload.revision=slotRevision;
+  if(activeId)payload.previous=events.find(e=>e.id===activeId);
+  try {await request(payload);selected=new Date(event.date+"T12:00:00");$("editor").close();draw();}
+  catch(err) { $("status").textContent=$("edit-title").textContent=err.message===conflict?conflict:t[25]; }
+  finally {fields.forEach(n=>n.disabled=false);$("end").disabled=$("end-field").hidden;busy=false;}
 }
 function entries(list,container) {
   container.replaceChildren();
   if(!list.length){container.append(element("li",t[14],"dim"));return;}
   for(const e of list) {
     const row=element("li"), item=button("",()=>editor(e));
-    item.append(element("small",e.time || t[15]),element("span",e.title,"event-name"));item.title=e.title;setTag(item,e.category);row.append(item);container.append(row);
+    const time=element("small",e.time || t[15]);
+    if(e.end)time.append(element("span","–"+e.end));
+    item.append(time,element("span",e.title,"event-name"));item.title=e.title;setTag(item,e.category);row.append(item);container.append(row);
   }
 }
 function pick(d){selected=d;draw();}
@@ -105,7 +143,8 @@ function draw() {
   const start=first(), todayKey=key(today()), selectedKey=key(selected);
   const byDate=new Map();
   const query=$("search").value.trim().toLocaleLowerCase(lang);
-  for(const event of events)if(filters.has(event.category) && (!query || event.title.toLocaleLowerCase(lang).includes(query))){
+  for(const event of events)if((!overlapInput.checked || overlap.hidden || overlapIds.has(event.id)) &&
+      (!sameStartInput.checked || sameStart.hidden || sameStartIds.has(event.id)) && filters.has(event.category) && (!query || event.title.toLocaleLowerCase(lang).includes(query))){
     if(!byDate.has(event.date))byDate.set(event.date,[]);byDate.get(event.date).push(event);
   }
   $("mini-title").textContent=monthFmt.format(start);
@@ -140,7 +179,7 @@ function draw() {
         cell.append(summary);
       }
       for(const e of dayEvents.slice(0,mode===2?dayEvents.length:2)){
-        const chip=button([e.time,e.title].filter(Boolean).join(" "),()=>editor(e),"event-chip");chip.title=chip.textContent;setTag(chip,e.category);cell.append(chip);
+        const chip=button([e.end?e.time+"–"+e.end:e.time,e.title].filter(Boolean).join(" "),()=>editor(e),"event-chip");chip.title=chip.textContent;setTag(chip,e.category);cell.append(chip);
       }
       if(mode===3 && dayEvents.length>2){
         const more=button("+"+(dayEvents.length-2),()=>{mode=1;pick(date);},"more");
@@ -184,6 +223,15 @@ for(let i=1;i<=5;i++)$("views").append(button(t[i],()=>{mode=i;draw();}));
 for(let i=0;i<4;i++){const label=element("label"), input=element("input");input.type="checkbox";input.checked=true;
  input.onchange=()=>{if(input.checked)filters.add(i);else filters.delete(i);draw();};setTag(label,i);label.append(input,t[9+i]);$("filters").append(label);
  const option=element("option",t[9+i]);option.value=String(i);$("category").append(option);}
+const sameStart=element("label"), sameStartInput=element("input");
+sameStartInput.type="checkbox";sameStartInput.id="same-start";sameStartInput.onchange=draw;
+sameStart.style.setProperty("--tag","var(--accent)");
+sameStart.append(sameStartInput,{zh:"只看同時開始",en:"Same start only",ja:"同時開始のみ",ko:"동시 시작만"}[lang.split("-")[0]] || "Same start only");
+const overlap=element("label"), overlapInput=element("input");
+overlapInput.type="checkbox";overlapInput.id="overlaps";overlapInput.onchange=draw;
+overlap.style.setProperty("--tag","var(--accent)");
+overlap.append(overlapInput,overlapLabel);
+$("filters").append(sameStart,overlap);
 for(let i=0;i<7;i++)$("weekdays").append(element("span",weekFmt.format(at(2023,0,1+i))));
 $("prev").ariaLabel=t[26];$("next").ariaLabel=t[27];$("prev").onclick=()=>navigate(-1);$("next").onclick=()=>navigate(1);
 $("today").onclick=()=>pick(today());$("add").onclick=()=>editor();$("cancel").onclick=()=>$("editor").close();
@@ -193,4 +241,69 @@ $("remove").onclick=()=>{if(pendingDelete)change("delete");else{pendingDelete=tr
 window.addEventListener("agenticos-editor-close",()=>{if($("editor").open)$("status").textContent=t[29];host?.postMessage($("editor").open || busy?"stay":"close");});
 const searchLabel={zh:"搜尋行程",en:"Search events",ja:"予定を検索",ko:"일정 검색"}[lang.split("-")[0]] || "Search events";
 $("search").placeholder=$("search").ariaLabel=searchLabel;$("search").oninput=draw;
-draw();request({op:"list"}).then(draw).catch(()=>{$("status").textContent=t[25];});
+async function reload(){
+  if(busy || $("editor").open)return;
+  busy=$("refresh").disabled=true;
+  try {await request({op:"list"});draw();}
+  catch { $("status").textContent=t[25]; }
+  finally {busy=$("refresh").disabled=false;}
+}
+$("refresh").textContent=refreshLabel;
+$("refresh").onclick=reload;
+const freeText=({
+  zh:["找空檔","起日","迄日","起始時間","結束時間","需要幾分鐘","未填結束時占用分鐘","略過全天行程","查詢","沒有符合的空檔","更多空檔","分鐘","請檢查日期、時段與分鐘數（最多 31 天）"],
+  ja:["空き時間","開始日","終了日","開始時刻","終了時刻","必要な分数","終了未設定の予定（分）","終日の予定を除外","検索","空き時間なし","もっと見る","分","日付、時刻、分数を確認してください（最大31日）"],
+  ko:["빈 시간","시작일","종료일","시작 시간","종료 시간","필요한 시간(분)","종료 미지정 일정(분)","종일 일정 제외","검색","빈 시간이 없습니다","더 보기","분","날짜, 시간, 분을 확인하세요(최대 31일)"]
+})[lang.split("-")[0]]||["Find time","From","Through","Start","End","Duration (min)","No end time (min)","Ignore all-day events","Search","No time available","More times","min","Check dates, times and minutes (up to 31 days)"];
+const finder=$("availability"), slots=$("slots"), note=$("free-note"), more=$("more-free");
+$("find-free").textContent=$("free-title").textContent=freeText[0];
+finder.querySelectorAll("label span").forEach((s,i)=>s.textContent=freeText[i+1]);
+$("free-submit").textContent=freeText[8];
+$("free-close").textContent=t[20];
+more.textContent=freeText[10];
+function clearSlots(){
+  slots.replaceChildren();more.hidden=true;more.onclick=null;note.textContent="";
+}
+$("find-free").onclick=()=>{
+  if(busy)return;
+  clearSlots();
+  $("free-from").value=$("free-to").value=key(selected);
+  finder.showModal();
+};
+$("free-close").onclick=()=>finder.close();
+finder.oncancel=e=>{if(busy)e.preventDefault();};
+$("free-form").oninput=clearSlots;
+$("free-from").onchange=()=>{
+  if($("free-to").value<$("free-from").value)$("free-to").value=$("free-from").value;
+};
+$("free-form").onsubmit=e=>{
+  e.preventDefault();
+  if(busy)return;
+  clearSlots();
+  findSlots({op:"calendar_availability",from:$("free-from").value,to:$("free-to").value,
+    start:$("free-start").value,end:$("free-end").value,minutes:Number($("duration").value),
+    point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
+};
+async function findSlots(query){
+  if(busy)return;
+  busy=$("free-fields").disabled=more.disabled=true;
+  try {
+    const data=JSON.parse(await host.postMessage(JSON.stringify(query)));
+    if(data.error==="calendar_changed"){clearSlots();note.textContent=conflict;return;}
+    if(!Array.isArray(data.slots)||!data.revision)throw Error();
+    for(const slot of data.slots){
+      const item=button(slot.date+" · "+slot.time+"–"+slot.end,()=>{
+        if(busy)return;
+        finder.close();
+        editor({...slot,end:slot.suggested_end},data.revision);
+      },"outline");
+      item.append(element("small",slot.minutes+" "+freeText[11]));
+      slots.append(item);
+    }
+    note.textContent=data.total?slots.childElementCount+" / "+data.total:freeText[9];
+    more.hidden=data.next_offset==null;
+    more.onclick=()=>findSlots({...query,offset:data.next_offset,revision:data.revision});
+  }catch{note.textContent=freeText[12];}
+  finally{busy=$("free-fields").disabled=more.disabled=false;}
+}
+draw();reload();

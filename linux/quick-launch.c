@@ -92,6 +92,8 @@ static const struct Shortcut {
   {SYSTEM_KEYS,"guide",T_shortcuts_title,"Ctrl+Super+F1"},
   {SYSTEM_KEYS,"system-menu",T_hint_system_menu,"F10"},
   {SYSTEM_KEYS,"quick-launch",T_quick_launch_title,"Alt+Space, Super+Space"},
+  {SYSTEM_KEYS,"quick-launch-group",T_quick_launch_group_toggle,"F6"},
+  {SYSTEM_KEYS,"quick-launch-background",T_quick_launch_background,"Shift+Enter"},
   {SYSTEM_KEYS,"app-search",T_app_search,"Ctrl+F"},
   {SYSTEM_KEYS,"notifications",T_notifications,"Super+Shift+N"},
   {SYSTEM_KEYS,"characters",T_characters_title,"Ctrl+Super+Space"},
@@ -113,6 +115,7 @@ static const struct Shortcut {
   {WINDOW_KEYS,"window-menu",T_shortcuts_window_menu,"Shift+F10"},
   {WINDOW_KEYS,"move-window",T_window_move,"Alt+F7"},
   {WINDOW_KEYS,"resize-window",T_window_resize,"Alt+F8"},
+  {WINDOW_KEYS,"center-window",T_window_tile_center,"Ctrl+Super+5"},
   {WINDOW_KEYS,"pin-window",T_window_pin,"Ctrl+Super+T"},
   {EDIT_KEYS,"copy",T_clipboard_copy,"Ctrl+C"},
   {EDIT_KEYS,"cut",T_clipboard_cut,"Ctrl+X"},
@@ -248,6 +251,10 @@ static struct {
   int systems[TOOL_COUNT], n_systems, n_apps, n_files;
   size_t top, selected;
   size_t n_chats, next_chat, requested_chat, n_settings;
+  // 搜尋結果會重新排序，依視窗識別碼保留跨查詢的勾選。
+  enum WinId group[TOOL_COUNT];
+  size_t group_count;
+  bool move_group;
   char quote_target[24];
   unsigned quote_error;
   enum LaunchScope scope;
@@ -664,6 +671,55 @@ static bool file_result(size_t index) {
   return search.scope == LAUNCH_RECENTS ||
          (search.scope == LAUNCH_ALL && index >= (size_t)(search.n_systems+search.n_apps));
 }
+static unsigned background_status(enum WinId id) {
+  if (!window_background_supported(id)) return 0;
+  if (window_get(id)->open) return T_quick_launch_already_open;
+  if (windows_desktop_count() >= VIRTUAL_DESKTOP_LIMIT) return T_quick_launch_desktop_limit;
+  return windows_desktop_switch_available() ? T_quick_launch_background : T_quick_launch_background_busy;
+}
+static unsigned background_action(size_t index) {
+  if (search.scope != LAUNCH_ALL || index >= (size_t)search.n_systems) return 0;
+  return background_status(tools[search.systems[index]].window);
+}
+static size_t group_position(enum WinId id) {
+  for (size_t i=0;i<search.group_count;i++) if (search.group[i]==id) return i;
+  return search.group_count;
+}
+static unsigned group_status(enum WinId id) {
+  bool moving = window_get(id)->open;
+  if (search.group_count && moving != search.move_group) return T_quick_launch_group_mixed;
+  if (windows_desktop_count() >= VIRTUAL_DESKTOP_LIMIT) return T_quick_launch_desktop_limit;
+  if (!windows_desktop_switch_available()) return T_quick_launch_background_busy;
+  return T_quick_launch_group_toggle;
+}
+static void toggle_group(size_t index) {
+  unsigned status = background_action(index);
+  if (!status) return;
+  enum WinId id = tools[search.systems[index]].window;
+  size_t pos = group_position(id);
+  if (pos < search.group_count) {
+    --search.group_count;
+    memmove(search.group+pos,search.group+pos+1,(search.group_count-pos)*sizeof *search.group);
+  } else if (group_status(id) == T_quick_launch_group_toggle && search.group_count < TOOL_COUNT) {
+    search.move_group = window_get(id)->open;
+    search.group[search.group_count++] = id;
+  }
+  desktop_invalidate();
+}
+static void launch_group(void) {
+  bool done = search.move_group ? windows_move_new_background(search.group,search.group_count)
+                                : windows_open_new_background(search.group,search.group_count);
+  if (done) window_close(WIN_QUICK_LAUNCH);
+  else desktop_invalidate();
+}
+static struct ControlRect background_button(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-64,row.y+(row.h-36)/2,36,36};
+}
+static struct ControlRect group_button(struct ControlRect row) {
+  struct ControlRect box = background_button(row);
+  box.x -= 40;
+  return box;
+}
 static struct ControlRect file_reveal_button(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-40,row.y+(row.h-36)/2,36,36};
 }
@@ -846,6 +902,11 @@ static void activate(size_t index,bool reveal) {
     send_frame(APP_LAUNCHER_FRAME,selection);
   } else if (index < (size_t)search.n_systems) {
     enum WinId target = tools[search.systems[index]].window;
+    if (reveal && window_background_supported(target)) {
+      if (windows_open_new_background(&target,1)) window_close(WIN_QUICK_LAUNCH);
+      else desktop_invalidate();
+      return;
+    }
     window_close(WIN_QUICK_LAUNCH);
     linux_open_panel(target);
   } else if (!file_result(index)) {
@@ -864,6 +925,36 @@ static void activate(size_t index,bool reveal) {
 }
 static struct ControlRect footer_action_box(int w,int h) {
   return (struct ControlRect){w-54,h-38,40,34};
+}
+static struct ControlRect group_clear_box(int w,int h) {
+  struct ControlRect box = footer_action_box(w,h);
+  box.x -= 44;
+  return box;
+}
+static void draw_group(int w,int h) {
+  struct ControlRect clear = group_clear_box(w,h), open = footer_action_box(w,h);
+  unsigned status = T_quick_launch_group_toggle;
+  for (size_t i=0;i<search.group_count;i++) {
+    status = group_status(search.group[i]);
+    if (status == T_quick_launch_group_mixed) status = T_quick_launch_group_changed;
+    if (status != T_quick_launch_group_toggle) break;
+  }
+  bool enabled = status == T_quick_launch_group_toggle;
+  char title[128];
+  snprintf(title,sizeof title,"%s %zu",tr(search.move_group ? T_quick_launch_group_moving : T_quick_launch_group_opening),search.group_count);
+  row_label(18,open.y,clear.x-24,34,enabled ? title : tr(status),enabled ? ACCENT : DIM,1,false);
+  if (enabled) {
+    int x = 30+text_width(title);
+    for (size_t i=0;i<search.group_count && x+24<=clear.x;i++,x+=24)
+      for (size_t j=0;j<TOOL_COUNT;j++) if (tools[j].window == search.group[i]) {
+        linux_icon(tools[j].icon,x,open.y+7,20,ACCENT,0);
+        break;
+      }
+    if (x+12+text_width("Shift+Enter")<=clear.x) row_label(x+6,open.y,clear.x-x-8,34,"Shift+Enter",DIM,1,false);
+  }
+  control_icon_action(clear,IC_CLOSE,T_quick_launch_group_clear,false);
+  control_draw_icon(open,IC_PLAY,enabled,enabled);
+  control_hint(open,enabled ? (search.move_group ? T_quick_launch_group_move : T_quick_launch_group_open) : status);
 }
 static unsigned footer_action_title(int h) {
   if (search.scope == LAUNCH_SETTINGS ||
@@ -948,14 +1039,30 @@ void quick_launch_draw(int w,int h) {
       enum Icon icon = tools[index].icon;
       linux_icon(icon,row.x+8,row.y+10,19,ACCENT,icon == IC_WIFI ? 3 : 0);
     } else theme_app_icon(row.x+6,row.y+7,26,search.apps[index].id,title);
-    row_label(row.x+37,row.y,row.w-159,row.h,title,INK,1,false);
-    row_label(row.x+row.w-119,row.y,96,row.h,tr(system ? T_quick_launch_system : T_quick_launch_app),DIM,1,true);
+    unsigned action = background_action(n);
+    if (action) {
+      struct ControlRect button = background_button(row);
+      struct ControlRect pick = group_button(row);
+      bool marked = group_position(tools[index].window) < search.group_count;
+      row_label(row.x+37,row.y,pick.x-row.x-44,row.h,title,INK,1,false);
+      unsigned choice = marked ? T_quick_launch_group_remove : group_status(tools[index].window);
+      control_draw_icon(pick,marked ? IC_CHECK : IC_SELECT_FILES,marked,marked || choice == T_quick_launch_group_toggle);
+      if (marked || choice == T_quick_launch_group_toggle || choice == T_quick_launch_group_mixed)
+        control_hint(pick,choice);
+      control_draw_icon(button,IC_ADD,false,action == T_quick_launch_background);
+      control_hint(button,action);
+    } else {
+      row_label(row.x+37,row.y,row.w-159,row.h,title,INK,1,false);
+      row_label(row.x+row.w-119,row.y,96,row.h,tr(system ? T_quick_launch_system : T_quick_launch_app),DIM,1,true);
+    }
     linux_icon(IC_FORWARD,row.x+row.w-19,row.y+11,16,ACCENT,0);
   }
   scroll_bar_draw(results_bar(w,h),&search.scroll);
   if (h < SEARCH_TOP+FOOT_H) return;
+  if (search.group_count) { draw_group(w,h); return; }
   int y = h-37;
   unsigned action = footer_action_title(h);
+  unsigned background = background_action(search.selected);
   struct ControlRect shortcut = footer_action_box(w,h);
   if (search.quote_error) {
     row_label(18,y,w-32,34,tr(search.quote_error),DIM,1,false);
@@ -965,6 +1072,9 @@ void quick_launch_draw(int w,int h) {
   } else if (action == T_hardware_refresh) {
     row_label(18,y,shortcut.x-26,34,tr(search.restore_failed ? T_thread_restore_failed : T_quick_launch_failed),DIM,1,false);
     control_icon_action(shortcut,IC_RELOAD,action,false);
+  } else if (background) {
+    row_label(18,y,w-32,34,tr(background == T_quick_launch_background ?
+              T_quick_launch_background_hint : background),DIM,1,false);
   } else if (search.file_partial) {
     row_label(18,y,w-32,34,tr(T_quick_launch_file_partial),DIM,1,false);
   } else if (action == T_chat_search_more) {
@@ -992,7 +1102,15 @@ void quick_launch_tap(int x,int y,int w,int h) {
     toggle_chat_filter(CHAT_PENDING);
     return;
   }
-  if (!search.quote_error && footer_action_title(h) && control_contains(footer_action_box(w,h),x,y)) {
+  if (search.group_count && h >= SEARCH_TOP+FOOT_H) {
+    if (control_contains(group_clear_box(w,h),x,y)) {
+      search.group_count = 0;
+      desktop_invalidate();
+      return;
+    }
+    if (control_contains(footer_action_box(w,h),x,y)) { launch_group(); return; }
+  }
+  if (!search.group_count && !search.quote_error && footer_action_title(h) && control_contains(footer_action_box(w,h),x,y)) {
     if (search.restore_failed) {
       search.locale = UINT_MAX;
       update_query(hal.millis());
@@ -1019,6 +1137,16 @@ void quick_launch_tap(int x,int y,int w,int h) {
       activate(index,control_contains(chat_quote_button(list_view_row(list,row)),x,y));
       return;
     }
+    if (background_action(index) && control_contains(group_button(list_view_row(list,row)),x,y)) {
+      select_item(index,h);
+      toggle_group(index);
+      return;
+    }
+    if (background_action(index) && control_contains(background_button(list_view_row(list,row)),x,y)) {
+      select_item(index,h);
+      activate(index,true);
+      return;
+    }
     activate(index,file_result(index) && control_contains(reveal,x,y));
   }
 }
@@ -1032,13 +1160,15 @@ bool quick_launch_key(unsigned key,bool down,bool shift,int h) {
     toggle_chat_filter(CHAT_PENDING);
     break;
   case KEY_F6:
+    if (search.scope == LAUNCH_ALL) { toggle_group(search.selected); break; }
     if (!archive_filter_available()) return false;
     toggle_chat_filter(CHAT_ARCHIVED);
     break;
   case KEY_ESCAPE: window_close(WIN_QUICK_LAUNCH); break;
   case KEY_ENTER: case KEY_KP_ENTER:
     if (!desktop_commit_input()) {
-      if (search.selected < count_results()) activate(search.selected,shift);
+      if (shift && search.group_count) launch_group();
+      else if (search.selected < count_results()) activate(search.selected,shift);
       else if (search.failed || search.file_failed) request(hal.millis());
     }
     break;

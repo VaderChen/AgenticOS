@@ -19,12 +19,13 @@ function get(id){
   return nodes.get(id);
 }
 get("layout").textContent=layout;
+get("elevation").selectedOptions=[{textContent:"標準"}];
 const host={async postMessage(message){
   const {op}=JSON.parse(message);
   calls.push(op);
   return JSON.stringify(op==="head"?{mesh:"A".repeat(48)}:{system_profile:"off"});
 }};
-const test = vm.runInNewContext(fs.readFileSync(root+(process.argv[2]||"app.js"),"utf8")+";({setView,hits,directions})",{
+const test = vm.runInNewContext(fs.readFileSync(root+(process.argv[2]||"app.js"),"utf8")+";({setView,hits,directions,setElevation,parts,markers,positions})",{
   document:{getElementById:get,createElement:element,querySelectorAll:()=>[]},
   window:{webkit:{messageHandlers:{documentEditor:host}},addEventListener(){}},
   requestAnimationFrame:fn=>frames.push(fn),devicePixelRatio:1,atob,
@@ -47,6 +48,24 @@ async function tick(){
   await tick();
   const pos = key=>test.hits[test.directions.findIndex(item=>item[0]===key)];
   assert.ok(pos("fl")[1]<150 && pos("fr")[1]<150 && pos("bl")[1]>150 && pos("br")[1]>150);
-  assert.ok(pos("fl")[0]>200 && pos("fr")[0]<200);
+  const buffers=test.parts.map(part=>part.vertices);
+  const bass=pos("lfe");
+  for(const level of [0,-10,-20,10,20,0]){
+    test.setElevation(level);
+    await tick();
+    for(const [left,right] of [["fl","fr"],["sl","sr"],["bl","br"]]){
+      assert.ok(pos(left)[0]<200 && pos(right)[0]>200);
+      assert.ok(Math.abs(pos(left)[1]-pos(right)[1])<1e-6);
+    }
+    assert.ok(pos("fc")[1]<pos("sl")[1] && pos("bl")[1]>pos("sl")[1]);
+    assert.deepEqual(pos("lfe"),bass);
+    test.parts.forEach((part,i)=>assert.equal(part.vertices,buffers[i]));
+  }
+  test.setView("listener");
+  await tick();
+  assert.ok(pos("sl")[0]<200 && pos("sr")[0]>200);
+  test.setView("front");
+  await tick();
+  assert.ok(pos("sl")[0]>200 && pos("sr")[0]<200);
   console.log("首幀、音訊查詢、3D 場景與 Canvas 回退測試通過");
 })().catch(error=>{console.error(error);process.exitCode=1;});

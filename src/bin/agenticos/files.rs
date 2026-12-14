@@ -1949,6 +1949,8 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let fit = image_preview::viewport(size)?;
             pdf_page(Path::new(path), index, Some(fit), Some(revision.to_str().ok_or_else(invalid)?), out)
         }
+        [cmd, source, destination, options] if cmd == "image-transform" =>
+            image_export::transform(Path::new(source),Path::new(destination),options,out),
         [cmd, path] if cmd == "image-info" => image_export::info(Path::new(path),out),
         [cmd, source, destination, extra @ ..] if cmd == "image-export" && extra.len() <= 1 => {
             image_export::run(Path::new(source),Path::new(destination),extra.first().map(OsString::as_os_str),ui,out)
@@ -2274,7 +2276,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 延伸屬性\n  agenticos --files xattrs-json 路徑 [起始索引]\n  顯示屬性名稱與大小。下一頁使用 next_start。")?;
         writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
-        writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
+        writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-transform 來源 新檔案 JSON（crop、rotate、flip、fit）\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
@@ -2285,7 +2287,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office、table。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
-        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
+        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
         writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 條件]")?;
         writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex、content-regex-case、content-word 或 content-word-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;

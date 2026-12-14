@@ -8,9 +8,60 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io, path::PathBuf};
 
-const USAGE: &str = "用法  agenticos --plan-evidence 計畫ID[:步驟[:證據]] [--offset 位元組] [--data-dir 目錄]\n\
+const USAGE: &str = "用法  agenticos --plan-evidence 計畫ID[:步驟[:證據]] [--steps JSON] [--offset 位元組] [--data-dir 目錄]\n\
   以 JSON 列出步驟或證據。步驟和已保存的證據序號從 1 開始。\n\
-  可貼上桌面複製的參照，或沿用 reference 與 next_offset 續讀。";
+  完整參照可搭配 --steps 轉換已存內容。續讀時沿用相同步驟、reference 與 next_offset。";
+
+// 清單只含摘要與可供查閱的參照，不複製讀值、檢查點內文或完整成果。
+#[derive(serde::Serialize)]
+pub(super) struct StepStatus {
+    pub step: usize,
+    pub title: String,
+    pub status: &'static str,
+    pub reference: String,
+    pub readings: usize,
+    has_checkpoint: bool,
+    has_result: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_reference: Option<String>,
+}
+
+pub(super) fn checklist(plan: &Plan, now: i64) -> Vec<StepStatus> {
+    let current = plan.completed();
+    let state = plan.key();
+    plan.steps.iter().enumerate().map(|(index, step)| {
+        let status = if step.result.is_some() {
+            "completed"
+        } else if plan.state == super::State::Cancelled {
+            "cancelled"
+        } else if index != current {
+            "pending"
+        } else {
+            match state {
+                "running" if plan.retry_at(now).is_some() => "retrying",
+                "running" => "in_progress",
+                "question" | "paused" => state,
+                _ => "pending",
+            }
+        };
+        let reference = format!("{}:{}", plan.id, index + 1);
+        let checkpoint_reference = step.checkpoint.as_ref().map(|checkpoint| {
+            let token = checkpoint_token(&checkpoint.display(&plan.language));
+            format!("{reference}:{token}")
+        });
+        let staged = staged_readings(step_inspection(plan, index));
+        StepStatus {
+            step: index + 1,
+            title: evidence_label(&step.title, 256),
+            status,
+            reference,
+            readings: step.readings.len() + staged.iter().flatten().count(),
+            has_result: step.result.is_some(),
+            has_checkpoint: checkpoint_reference.is_some(),
+            checkpoint_reference,
+        }
+    }).collect()
+}
 
 struct Target<'a> {
     id: &'a str,
@@ -53,15 +104,14 @@ impl<'a> Target<'a> {
         Ok(Self { id, step, reading })
     }
 
-    fn read(&self, plan: &Plan, offset: usize) -> Result<Value> {
+    fn read(&self, plan: &Plan, offset: usize, steps: Option<&str>) -> Result<Value> {
+        ensure!(
+            steps.is_none() || self.reading.is_some(),
+            "轉換需要完整的計畫證據參照"
+        );
         let Some(number) = self.step else {
             ensure!(offset == 0, crate::fault("invalid_evidence_offset"));
-            let steps: Vec<_> = plan.steps.iter().enumerate().map(|(i, step)| json!({
-                "step":i+1, "title":evidence_label(&step.title, 256),
-                "reference":format!("{}:{}",plan.id,i+1),
-                "has_result":step.result.is_some(), "has_checkpoint":step.checkpoint.is_some(),
-                "readings":step.readings.len()+staged_readings(step_inspection(plan,i)).iter().flatten().count(),
-            })).collect();
+            let steps = checklist(plan, chrono::Utc::now().timestamp_millis());
             return Ok(json!({"plan_id":plan.id,"state":plan.key(),"steps":steps}));
         };
         let index = number - 1;
@@ -142,12 +192,12 @@ impl<'a> Target<'a> {
             }
             .ok_or_else(|| crate::fault("evidence_not_available"))?;
             let mut item = reading_item(step, read, number, format!("{base}:{reference}"));
-            if offset == 0 && !read.path.is_empty() {
+            if steps.is_none() && offset == 0 && !read.path.is_empty() {
                 let end = page_bytes(&read.path)?;
                 item["path"] = json!(&read.path[..end]);
                 item["path_truncated"] = json!(end < read.path.len());
             }
-            if offset == 0 && !read.arguments.is_empty() {
+            if steps.is_none() && offset == 0 && !read.arguments.is_empty() {
                 let bytes = serde_json::to_vec(&read.arguments)?.len();
                 if bytes <= 1024 {
                     item["arguments"] = json!(read.arguments);
@@ -156,6 +206,14 @@ impl<'a> Target<'a> {
                 }
             }
             (item, std::borrow::Cow::Borrowed(read.output.as_str()))
+        };
+        let text = if let Some(steps) = steps {
+            let pipeline = crate::transform::Pipeline::parse(steps)?;
+            item["source_bytes"] = json!(text.len());
+            item["transform_steps"] = json!(pipeline.len());
+            std::borrow::Cow::Owned(pipeline.apply(&text)?)
+        } else {
+            text
         };
         let tail = text
             .get(offset..)
@@ -220,13 +278,14 @@ pub(crate) fn in_conversation(
     thread: &str,
     target: &str,
     offset: usize,
+    steps: Option<&str>,
 ) -> Result<Value> {
     let target = Target::parse(target)?;
     let plan = plans
         .iter()
         .find(|plan| !thread.is_empty() && plan.thread == thread && plan.id == target.id)
         .ok_or_else(|| crate::fault("plan_not_found"))?;
-    target.read(plan, offset)
+    target.read(plan, offset, steps)
 }
 
 pub(crate) fn contains_reference(text: &str) -> bool {
@@ -254,13 +313,34 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn checklist_tracks_retries_and_keeps_finished_work() -> Result<()> {
+        let mut plan = Plan::new("整理工作", "t", "zh-TW", false)?;
+        plan.steps = vec!["準備".into(), "處理".into(), "核對".into()];
+        plan.steps[0].result = Some("不可出現在摘要".into());
+        let states = |p: &Plan, now| checklist(p, now).into_iter().map(|s| s.status).collect::<Vec<_>>();
+        plan.state = State::Ready;
+        assert_eq!(states(&plan, 0), ["completed", "pending", "pending"]);
+        plan.state = State::Running;
+        plan.defer_provider(std::time::Duration::from_secs(5), 1000);
+        assert_eq!(states(&plan, 5999), ["completed", "retrying", "pending"]);
+        assert_eq!(states(&plan, 6000), ["completed", "in_progress", "pending"]);
+        plan.state = State::Paused;
+        assert_eq!(states(&plan, 5000), ["completed", "paused", "pending"]);
+        plan.state = State::Cancelled;
+        assert_eq!(states(&plan, 5000), ["completed", "cancelled", "cancelled"]);
+        Ok(())
+    }
+
+    #[test]
     fn staged_evidence_reference_survives_merge_and_snapshot_reload() -> Result<()> {
         let mut desktop = Desktop::default();
         let mut plan = Plan::new("比較開機取樣", "origin", "zh-TW", true)?;
         plan.state = State::Running;
         plan.steps.push("查看負載".into());
         let id = plan.id.clone();
-        let original = json!({"exit_code":0,"stdout":"溫度🌡️".repeat(700)}).to_string();
+        let original =
+            json!({"exit_code":0,"stdout":"溫度🌡️".repeat(700),"tail":{"id":9007199254740993u64}})
+                .to_string();
         let early = Reading {
             command: "cli.current_identity".into(),
             path: String::new(),
@@ -277,12 +357,12 @@ mod tests {
         ]))?));
         desktop.plans.push(plan);
         record_host_sample(&mut desktop, &id, 0, 1, late)?;
-        let list = in_conversation(&desktop.plans, "origin", &format!("{id}:1"), 0)?;
+        let list = in_conversation(&desktop.plans, "origin", &format!("{id}:1"), 0, None)?;
         assert_eq!(list["pending_readings"], 1);
         assert!(list["items"][0]["number"].is_null());
         let reference = list["items"][0]["reference"].as_str().unwrap();
         assert!(contains_reference(&format!("請查看參照 `{reference}`。")));
-        let first = in_conversation(&desktop.plans, "origin", reference, 0)?;
+        let first = in_conversation(&desktop.plans, "origin", reference, 0, None)?;
         record_host_sample(&mut desktop, &id, 0, 0, early)?;
         let dir = tempfile::tempdir()?;
         std::fs::write(
@@ -290,21 +370,43 @@ mod tests {
             serde_json::to_vec(&desktop)?,
         )?;
         let reopened = PlanSnapshot::read(dir.path())?;
-        let again = in_conversation(&reopened.plans, "origin", reference, 0)?;
+        let again = in_conversation(&reopened.plans, "origin", reference, 0, None)?;
         assert_eq!(again["chunk"], first["chunk"]);
         assert_eq!(again["number"], 2);
         assert_eq!(again["reference"], reference);
+        let select = r#"[{"op":"select","pointer":"/tail/id"}]"#;
+        let query = |thread, reference, offset, steps| {
+            in_conversation(&reopened.plans, thread, reference, offset, Some(steps))
+        };
+        let tail = query("origin", reference, 0, select)?;
+        assert_eq!(tail["chunk"], "9007199254740993");
+        assert_eq!(tail["source_bytes"], original.len());
+        assert_eq!(tail["state"], again["state"]);
+        assert_eq!(tail["reference"], reference);
+        assert!(query("other", reference, 0, select).is_err());
+        assert!(query("origin", &id, 0, select).is_err());
+        assert!(query("origin", reference, 0, "[]").is_err());
+        let stdout = r#"[{"op":"select","pointer":"/stdout"}]"#;
+        assert!(query("origin", reference, 1, stdout).is_err());
+        let mut page = query("origin", reference, 0, stdout)?;
+        let mut content = page["chunk"].as_str().unwrap().to_owned();
+        assert!(page["next_offset"].is_number());
+        while let Some(next) = page["next_offset"].as_u64() {
+            page = query("origin", reference, next as usize, stdout)?;
+            content.push_str(page["chunk"].as_str().unwrap());
+        }
+        assert_eq!(content, "溫度🌡️".repeat(700));
         let mut joined = first["chunk"].as_str().unwrap().to_owned();
         let mut offset = first["next_offset"].as_u64();
         while let Some(next) = offset {
             assert!(original.is_char_boundary(next as usize));
-            let page = in_conversation(&reopened.plans, "origin", reference, next as usize)?;
+            let page = in_conversation(&reopened.plans, "origin", reference, next as usize, None)?;
             joined.push_str(page["chunk"].as_str().unwrap());
             offset = page["next_offset"].as_u64();
         }
         assert_eq!(joined, original);
         assert_eq!(
-            in_conversation(&reopened.plans, "other", reference, 0)
+            in_conversation(&reopened.plans, "other", reference, 0, None)
                 .unwrap_err()
                 .to_string(),
             "plan_not_found"
@@ -321,23 +423,25 @@ mod tests {
         plan.steps.push(design);
         let id = plan.id.clone();
         let plans = std::slice::from_ref(&plan);
-        let top = in_conversation(plans, "t", &id, 0)?;
+        let top = in_conversation(plans, "t", &id, 0, None)?;
         assert_eq!(top["steps"][0]["step"], 1);
-        let result = in_conversation(plans, "t", &format!("{id}:1:result"), 0)?;
+        let result = in_conversation(plans, "t", &format!("{id}:1:result"), 0, None)?;
         assert_eq!(result["chunk"], "成果🌊");
-        assert!(in_conversation(plans, "t", &format!("{id}:1:result"), 1).is_err());
-        let page = in_conversation(plans, "t", &format!("{id}:1:checkpoint"), 0)?;
+        assert!(in_conversation(plans, "t", &format!("{id}:1:result"), 1, None).is_err());
+        let page = in_conversation(plans, "t", &format!("{id}:1:checkpoint"), 0, None)?;
         let at = page["next_offset"].as_u64().unwrap() as usize;
         let reference = page["reference"].as_str().unwrap();
+        assert_eq!(top["steps"][0]["checkpoint_reference"], reference);
+        assert_eq!(top["steps"][0]["status"], "completed");
         assert!(
-            in_conversation(plans, "t", reference, at)?["chunk"]
+            in_conversation(plans, "t", reference, at, None)?["chunk"]
                 .as_str()
                 .unwrap()
                 .contains("下一個檢查")
         );
         plan.steps[0].checkpoint = Some(Checkpoint::new("已更新", "接續")?);
         assert_eq!(
-            in_conversation(&[plan], "t", reference, at)
+            in_conversation(&[plan], "t", reference, at, None)
                 .unwrap_err()
                 .to_string(),
             "stale_plan_evidence_reference"
@@ -355,11 +459,15 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    let mut steps = None;
     let mut offset = None;
     let mut directory: Option<PathBuf> = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--steps" if steps.is_none() => {
+                steps = Some(args.next().context("--steps 缺少轉換步驟")?)
+            }
             "--offset" if offset.is_none() => {
                 offset = Some(args.next().context("--offset 缺少位元組位置")?.parse()?)
             }
@@ -383,7 +491,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         .ok_or_else(|| crate::fault("plan_not_found"))?;
     serde_json::to_writer_pretty(
         io::stdout().lock(),
-        &target.read(plan, offset.unwrap_or(0))?,
+        &target.read(plan, offset.unwrap_or(0), steps.as_deref())?,
     )?;
     println!();
     Ok(())

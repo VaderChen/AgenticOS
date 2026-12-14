@@ -1,0 +1,245 @@
+//! 只在明確指定允許清單時提供按需調用。兩個入口都沿用連線的工具篩選與參數檢查。
+use super::super::retrieval;
+use super::{Service, catalog, failed_result, local_catalog, mcp_schema};
+use crate::transform::Pipeline;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+
+pub(super) fn listing() -> Value {
+    json!({"tools":[
+        {"name":"agenticos.search",
+         "description":"搜尋此連線允許的工具。query 可用 app:套件ID（例如 app:development.table）、用途、完整名稱或 cli:、desktop:、system:，空字串列出全部。用 next_offset 續查。transformable 列出本頁支援 steps 的名稱。將 name 和依 inputSchema 填寫的 arguments 交給 agenticos.call。",
+         "inputSchema":{"type":"object","required":["query"],"additionalProperties":false,
+            "properties":{"query":{"type":"string","maxLength":4096},"offset":{"type":"integer","minimum":0}}}},
+        {"name":"agenticos.call",
+         "description":"以目前帳號執行一個允許的工具，可能修改檔案或系統。先用 agenticos.search 確認用途和參數。執行前請核對 name 與 arguments。僅對搜尋結果 transformable 中的工具可選填 steps 陣列，在本機處理成功結果後回傳 text 和 bytes。例 [{\"op\":\"select\",\"pointer\":\"/stdout\"},{\"op\":\"lines\",\"contains\":\"WARN\"}]。",
+         "inputSchema":{"type":"object","required":["name","arguments"],"additionalProperties":false,
+            "properties":{"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":{"type":"string"}},
+                "steps":{"type":"array","minItems":1,"maxItems":8,"description":"同 --transform，合計最多 4096 UTF-8 位元組。每步的輸入及結果最多 256 KiB。text_diff 用 right 指定新版、context 預設 3。text_patch 用 patch 指定差異，可設 reverse 為 true 從新版還原原文。table_join 用 lookup 指定對照表，另填 from、to、lookup_format、join 物件。json_patch 用 right 指定目標。json_apply 和 json_merge 用 patch 指定操作清單或部分設定。雙輸入步驟可用 pointer 指定原文，第二份資料可傳字串或含 pointer 的物件，皆取自本步輸入。regex_records 用 pattern 擷取捕獲群組為物件陣列，可選 flags（ims）。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。",
+                    "items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["select","lines","slice","filter","rank","group_count","regex_records","json_find_key","project","text_diff","text_patch","json_patch","json_apply","json_merge","table_join","table_query","table","codec","json","sha256"]}}}}}}}
+    ]})
+}
+
+impl Service {
+    pub(super) fn deferred(
+        &self,
+        key: &str,
+        mut args: Value,
+        run: super::Execution<'_>,
+    ) -> Result<Value> {
+        let fields = args.as_object_mut().context("參數須為物件")?;
+        match key {
+            "agenticos.search" => {
+                let offset = match fields.remove("offset") {
+                    None => 0,
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .context("offset 須為非負整數")?,
+                };
+                ensure!(fields.len() == 1, "搜尋只接受 query 和 offset");
+                let query = fields
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .context("query 須為字串")?;
+                ensure!(query.chars().count() <= 4096, "查詢超過 4096 字元");
+                run.report(0.0, "正在搜尋工具")?;
+                let (scope, text) = retrieval::scope(query);
+                let kernel =
+                    if scope.or_else(|| retrieval::qualified(text).map(|p| p.0)) == Some("cli") {
+                        vec![]
+                    } else {
+                        self.kernel()?
+                    };
+                let catalog = local_catalog(&kernel);
+                let (page, next) =
+                    self.page(&catalog, query, offset, self.policy.page_size.unwrap_or(3));
+                let transformable = page
+                    .iter()
+                    .filter(|t| t.namespace == "cli" && catalog::plan_diagnostic(t.name()))
+                    .map(|t| t.name())
+                    .collect::<Vec<_>>();
+                let tools = page.into_iter().map(mcp_schema).collect::<Vec<_>>();
+                run.report(1.0, "搜尋完成")?;
+                Ok(json!({"tools":tools,"next_offset":next,"transformable":transformable}))
+            }
+            "agenticos.call" => {
+                let steps = fields.remove("steps");
+                ensure!(
+                    fields.len() == 2,
+                    "調用只接受 name、arguments 和選填的 steps"
+                );
+                let arguments = fields
+                    .remove("arguments")
+                    .filter(Value::is_object)
+                    .context("arguments 須為物件")?;
+                let target = fields
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .context("name 須為字串")?;
+                // 不遞迴進入轉接工具，也不在拒絕請求時探測桌面。
+                let id = target.strip_prefix("cli.").unwrap_or(target);
+                ensure!(
+                    self.policy.allow.contains(id) && !self.policy.deny.contains(id),
+                    "未知或無法使用的工具"
+                );
+                let Some(steps) = steps else {
+                    return self.dispatch_tool(target, arguments, run);
+                };
+                // 先檢查資格與轉換結構，拒絕時不接觸桌面或執行目標。
+                ensure!(catalog::plan_diagnostic(id), "此工具不支援 steps");
+                let pipeline = Pipeline::parse(&serde_json::to_string(&steps)?)?;
+                let run = super::Execution {
+                    steps: pipeline.len(),
+                    ..run
+                };
+                let value = self.dispatch_tool(target, arguments, run)?;
+                ensure!(!failed_result(&value), "工具執行失敗，未轉換結果");
+                let text =
+                    pipeline.apply_observed(&serde_json::to_string(&value)?, run.stop, |step| {
+                        if run.notify.is_some() {
+                            run.report((step + 1) as f64, &format!("已完成第 {step} 步轉換"))?;
+                        }
+                        Ok(())
+                    })?;
+                Ok(json!({"text":text,"bytes":text.len()}))
+            }
+            _ => bail!("按需模式請使用 agenticos.search 或 agenticos.call"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Bridge, Policy};
+    use super::*;
+
+    fn service(allowed: &str) -> Result<Service> {
+        let policy = Policy::parse(
+            &[
+                "--defer-tools",
+                "--allow",
+                allowed,
+                "--deny",
+                "cli.calculate",
+                "--page-size",
+                "1",
+            ]
+            .map(String::from),
+            true,
+        )?;
+        Ok(Service::new(
+            Bridge {
+                manifest: || panic!("不應查詢桌面"),
+                dispatch: |s| Ok(serde_json::from_str(s)?),
+            },
+            policy,
+        ))
+    }
+
+    #[test]
+    fn filtered_tools_recheck_permissions_and_schema() -> Result<()> {
+        for bad in [
+            "calculate",
+            "",
+            "desktop.list_tools",
+            "desktop.find_tools",
+            "agenticos.call",
+        ] {
+            assert!(service(bad).is_err());
+        }
+        assert!(Policy::parse(&["--defer-tools".into()], true).is_err());
+        let service = service("json_tools,calculate,cli.text_stats")?;
+        let tools = service.list(None)?.unwrap();
+        assert_eq!(tools["tools"].as_array().unwrap().len(), 2);
+        assert!(service.list(Some("1"))?.is_none());
+        let search = |args| service.invoke("agenticos.search", args);
+        let first = search(json!({"query":""}))?;
+        assert_eq!(first["next_offset"], 1);
+        assert_eq!(first["tools"][0]["name"], "json_tools");
+        assert!(
+            first["tools"][0]["inputSchema"]["properties"]["mode"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sort"))
+        );
+        let next = search(json!({"query":"","offset":1}))?;
+        assert_eq!(next["tools"][0]["name"], "text_stats");
+        assert!(next["next_offset"].is_null());
+        assert_eq!(
+            search(json!({"query":"cli.calculate"}))?["tools"],
+            json!([])
+        );
+        assert!(search(json!({"query":"","offset":"0"})).is_err());
+        assert!(search(json!({"query":"","unknown":true})).is_err());
+        assert!(service.invoke("text_stats", json!({"text":"x"})).is_err());
+        let call = |name: &str, args: Value| {
+            service.invoke("agenticos.call", json!({"name":name,"arguments":args}))
+        };
+        for id in [
+            "cli.calculate",
+            "calculate",
+            "agenticos.call",
+            "desktop.local_time",
+            "system.uname",
+        ] {
+            assert!(call(id, json!({"expression":"1+2"})).is_err());
+        }
+        assert!(call("json_tools", json!({"text":"1","mode":"invalid"})).is_err());
+        assert!(call("json_tools", json!({"text":1,"mode":"validate"})).is_err());
+        assert_eq!(
+            call("json_tools", json!({"text":"1","mode":"validate"}))?,
+            json!({"valid":true})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_rejects_ineligible_targets_before_dispatch() -> Result<()> {
+        let service = service("desktop.open_app,system.uname,json_tools,calculate")?;
+        for name in [
+            "desktop.open_app",
+            "system.uname",
+            "cli.calculate",
+            "calculate",
+        ] {
+            let args = json!({"name":name,"arguments":{},"steps":[{"op":"sha256"}]});
+            assert!(service.invoke("agenticos.call", args).is_err());
+        }
+        assert!(failed_result(&json!({"exit_code":1,"stdout":"partial"})));
+        assert!(failed_result(&json!({"error":"failed"})));
+        assert!(!failed_result(&json!({"exit_code":0,"error":null})));
+        let query = service.invoke("agenticos.search", json!({"query":"cli.json_tools"}))?;
+        assert_eq!(query["transformable"], json!(["json_tools"]));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_is_checked_again_after_search() -> Result<()> {
+        let mut s = service("text_stats,desktop.open_app,system.uname")?;
+        assert_eq!(s.list(None)?, Some(listing()));
+        assert_eq!(
+            s.invoke("agenticos.search", json!({"query":"cli.text_stats"}))?["tools"][0]["name"],
+            "text_stats"
+        );
+        s.bridge.manifest = || Some("uname\t\t版本".into());
+        for (name, args) in [
+            ("system.uname", json!({})),
+            ("desktop.open_app", json!({"id":"development.json"})),
+        ] {
+            let query = json!({"query":name});
+            let call = json!({"name":name,"arguments":args});
+            let unlocked = s.bridge.manifest;
+            assert_eq!(
+                s.invoke("agenticos.search", query.clone())?["tools"][0]["name"],
+                name
+            );
+            assert_eq!(s.invoke("agenticos.call", call.clone())?["arguments"], args);
+            s.bridge.manifest = || None;
+            assert!(s.invoke("agenticos.call", call).is_err());
+            assert_eq!(s.invoke("agenticos.search", query)?["tools"], json!([]));
+            s.bridge.manifest = unlocked;
+        }
+        Ok(())
+    }
+}

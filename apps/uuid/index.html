@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UUID</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.48 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--aos-canvas,#f6f9fc);padding:1em}
+main{margin:auto;max-width:60em}
+header,nav,form,footer{display:flex;align-items:center;flex-wrap:wrap;gap:.65em}
+h1{font-size:1.32em;margin:0 auto 0 0}
+nav{padding:3px;gap:0;border:1px solid var(--line);border-radius:.65em;background:var(--paper)}
+input,button,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.5em;padding:.4em .75em;max-width:100%}
+button,select{cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+nav button{border:0;padding:.33em 1em}
+button[aria-pressed=true],button[type=submit]{background:var(--accent);color:#fff;border-color:transparent}
+:focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
+form{align-items:end;margin:1.2em 0 .6em}
+label{font-size:.92em;font-weight:600;display:grid;gap:.35em;flex:1;min-width:9em}
+label input,label select{font-size:1.08em;font-weight:400;min-width:0;height:2.35em}
+#batch label:nth-child(2){min-width:5.3em;flex:.4}
+#single label{min-width:min(100%,18em)}
+#single input,.value,textarea{font:14px/1.5 ui-monospace,Menlo,monospace}
+#hint,#status{font-size:.9em;opacity:.83}
+#hint{margin:.5em 0 1em}
+#rows{border:1px solid var(--line);background:var(--paper);border-radius:.7em;overflow:auto;max-height:54vh}
+.row{display:grid;grid-template-columns:max-content minmax(0,1fr) auto;align-items:center;gap:.85em;padding:.68em .9em}
+.row+.row{border-top:1px solid var(--line)}
+.key{font-size:.87em;opacity:.72;min-width:2em;text-align:center;font-variant-numeric:tabular-nums}
+.value{text-align:left;overflow-wrap:anywhere;user-select:text}
+button.value{border:0;padding:.22em .35em;color:var(--accent)}
+.row button:last-child{font-size:.87em}
+footer{justify-content:space-between;margin-top:.85em}
+#status{flex:1;overflow-wrap:anywhere}
+#status.error{color:var(--aos-danger,#b33c31)}
+textarea{width:100%;height:6em;margin-top:.6em}
+@media(max-width:34em){body{padding:.8em}.row{gap:.42em;padding:.62em}.key{min-width:1em}.value{font-size:13px}#rows.details .value{grid-column:1/-1;grid-row:2}#rows.details .key{justify-self:start}.row button:last-child{grid-column:3}nav{margin-left:auto}}
+</style></head>
+<body><main>
+<header><h1 id="title"></h1><nav><button id="generate" aria-pressed="true"></button><button id="inspect" aria-pressed="false"></button></nav></header>
+<section id="generator">
+<form id="batch">
+<label><span id="versionLabel"></span><select id="version"><option>v4</option><option>v7</option></select></label>
+<label><span id="countLabel"></span><input id="count" type="number" value="1" min="1" max="100" required></label>
+<label><span id="formatLabel"></span><select id="format"></select></label>
+<button id="run" type="submit"></button>
+</form>
+<p id="hint"></p>
+</section>
+<form id="single" hidden><label><span id="inputLabel"></span><input id="input" required autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+<button id="check" type="submit"></button></form>
+<div id="rows" hidden></div>
+<footer><output id="status" role="status"></output><button id="copyAll" disabled></button></footer>
+<textarea id="fallback" aria-labelledby="status" readonly hidden></textarea>
+</main></body></html>

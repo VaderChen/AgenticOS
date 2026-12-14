@@ -1,6 +1,7 @@
 "use strict";
 const createElement = tag => document.createElement(tag);
 const $ = id => document.getElementById(id);
+const aria = (element,name,value) => element.setAttribute("aria-"+name,value);
 const locale = navigator.language.split("-")[0];
 installPdf();
 const translations = JSON.parse($("office-translations").content.textContent);
@@ -29,22 +30,40 @@ const fillLabels = ({
   ja:["下方向へコピー","右方向へコピー","上方向へコピー","左方向へコピー","コピー元と範囲を確認してください。"],
   ko:["아래쪽 채우기","오른쪽 채우기","위쪽 채우기","왼쪽 채우기","원본과 범위를 확인하세요."]
 })[locale] || ["Fill down","Fill right","Fill up","Fill left","Cannot fill. Check the source and range."];
+const fillMode = createElement("select");
+const modes = ({
+  zh:["一般填滿","等差數列","只填空白"],
+  ja:["通常のコピー","等差数列","空白のみ"],
+  ko:["일반 채우기","등차수열","빈 셀만"]
+})[locale] || ["Normal fill","Linear series","Fill blanks only"];
+fillMode.id = "fill-mode";
+aria(fillMode,"label",modes.join(" / "));
+for (const label of modes) fillMode.add(new Option(label));
+$("sheet-rename").before(fillMode);
 const fillIds = ["fill-down","fill-right","fill-up","fill-left"];
 for (const [i,id] of fillIds.entries()) {
   const button = createElement("button");
   button.id = button.dataset.aosIcon = id;
-  if (i < 2) button.setAttribute("aria-keyshortcuts",i ? "Control+R Meta+R" : "Control+D Meta+D");
+  if (i < 2) aria(button,"keyshortcuts",i ? "Control+R Meta+R" : "Control+D Meta+D");
   $("sheet-rename").before(button);
   button.textContent = fillLabels[i];
-  button.onclick = () => fill(id.slice(5));
+  aria(button,"description","Shift · "+modes[1]+" · Alt/⌥ · "+modes[2]);
+  button.onclick = event => fill(id.slice(5),event.shiftKey ? 1 : event.altKey ? 2 : fillMode.selectedIndex);
 }
-$("values").textContent = ({zh:"只貼上值",ja:"値のみ貼り付け",ko:"값만 붙여넣기"})[locale] || "Paste values";
-$("values").onclick = () => clipboard("v",false,true);
-const transposeButton = createElement("button");
-transposeButton.id = transposeButton.dataset.aosIcon = "transpose";
-$("values").after(transposeButton);
-transposeButton.textContent = ({zh:"轉置貼上",ja:"行列を入れ替えて貼り付け",ko:"행과 열을 바꿔 붙여넣기"})[locale] || "Paste transposed";
-transposeButton.onclick = () => clipboard("v",false,false,true);
+const extraPaste=createElement("button");
+extraPaste.id=extraPaste.dataset.aosIcon="transpose";
+$("values").after(extraPaste);
+const [valuesLabel,transposeLabel,skipLabel]=({
+  zh:["只貼上值","轉置貼上","略過空白"],
+  ja:["値のみ貼り付け","行列を入れ替えて貼り付け","空白セルを無視"],
+  ko:["값만 붙여넣기","행과 열을 바꿔 붙여넣기","빈 셀 건너뛰기"]
+})[locale] || ["Paste values","Paste transposed","Skip blanks"];
+$("values").textContent=valuesLabel;
+extraPaste.textContent=transposeLabel;
+for (const id of ["paste","values","transpose"]) {
+  aria($(id),"description","Shift · "+skipLabel);
+  $(id).onclick=e=>clipboard("v",false,id==="values",id==="transpose",e.shiftKey);
+}
 const controls = ["manage-names","values","transpose",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
@@ -89,7 +108,7 @@ function position(r, c) { return columnName(view.column + c) + (view.row + r); }
 let anchor = null, selection = null, dragging = null;
 const address = $("address"), names = $("names");
 const namesTitle = ({zh:"命名範圍",ja:"名前付き範囲",ko:"이름이 지정된 범위"})[locale] || "Named ranges";
-names.setAttribute("aria-label",namesTitle);
+aria(names,"label",namesTitle);
 names.onchange=()=>{
   const name=names.value;
   names.selectedIndex=0;
@@ -100,10 +119,10 @@ const [goLabel,invalidAddress] = ({
   ja:["セルまたは範囲に移動","シート名とセル参照を確認してください。"],
   ko:["셀 또는 범위로 이동","시트 이름과 셀 주소를 확인하세요."]
 })[locale] || ["Go to cell or range","Check the sheet name and cell reference."];
-address.setAttribute("aria-label",goLabel);
+aria(address,"label",goLabel);
 const nameHint=({zh:"輸入新名稱以命名選取範圍",ja:"新しい名前を入力して選択範囲に名前を付けます",ko:"새 이름을 입력해 선택 영역에 이름 지정"})[locale] || "Type a new name to name the selection";
 address.title=goLabel+" (Ctrl+G / F5) · A1:B5 · "+nameHint;
-address.setAttribute("aria-description",nameHint);
+aria(address,"description",nameHint);
 address.onfocus=()=>{ clearTimeout(timer); address.select(); };
 address.onblur=()=>{
   address.value=address.defaultValue;
@@ -116,7 +135,7 @@ address.onkeydown=async event=>{
   if (event.key==="Escape") {
     event.preventDefault();
     event.stopPropagation();
-    $("rows").rows[active[0]].cells[active[1]+1].focus();
+    gridRows[active[0]].cells[active[1]+1].focus();
     status(dirty() ? t[18] : "");
   } else if (event.key==="Enter") {
     event.preventDefault();
@@ -132,7 +151,7 @@ async function jump(reference,suggest_name=false) {
       render(page,true,{row,column,anchor:{row:bottom,column:right}});
       status(dirty() ? t[18] : "");
     } catch (error) {
-      address.setAttribute("aria-invalid","true");
+      aria(address,"invalid","true");
       address.focus();
       address.select();
       status(locale==="zh" ? error.message : invalidAddress);
@@ -141,8 +160,9 @@ async function jump(reference,suggest_name=false) {
 // 同一次拖曳只統計停留的選區。先清除舊數字，晚到的回應不覆蓋新位置。
 const totals=createElement("output");
 totals.id="range-summary";
-totals.style.cssText="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:3px 6px;font-variant-numeric:tabular-nums;font-size:13px;overflow-wrap:anywhere";
+totals.style.cssText="display:flex;flex-wrap:wrap;justify-content:flex-end;max-height:22vh;overflow:auto;gap:3px 6px;font-variant-numeric:tabular-nums;font-size:13px;overflow-wrap:anywhere";
 $("file-state").before(totals);
+const fieldStyle="font:inherit;min-width:0;width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:inherit";
 const summaryLabels=({
   zh:["平均","計數","加總","數值筆數","最小值","最大值","無法取得統計"],
   ja:["平均","データの個数","合計","数値の個数","最小値","最大値","集計できません"],
@@ -162,21 +182,21 @@ function updateSummary(){
     try {
       const raw=await host.postMessage("sheet-page\n"+request({summary_range:area,row:undefined,column:undefined}),current);
       if (!current()) return;
-      const {summary,deviation,quartiles:q}=JSON.parse(raw);
-      for (const [i,value] of [summary.average,summary.count,summary.numbers?summary.sum:null,summary.numbers,summary.min,summary.max,deviation?.population,deviation?.sample,q?.q1,q?.median,q?.q3].entries()){
-        if (value==null) continue;
+      const {metrics,formulas}=JSON.parse(raw);
+      for (const [key,title,value] of metrics){
         const label=createElement("button");
-        const caption=(i<6?summaryLabels[i]:["STDEV.P","STDEV.S","Q1","MEDIAN","Q3"][i-6])+" "+numberFormat.format(value);
+        const caption=(summaryLabels[title]??title)+" "+numberFormat.format(value);
         label.textContent=caption;
-        label.title=t[25];
-        label.setAttribute("aria-label",t[25]+" "+caption);
+        const formula=formulas[key];
+        label.title=t[25]+" · Shift "+formula;
+        aria(label,"label",caption+" "+label.title);
         let reset;
         label.style.cssText="min-height:24px;padding:2px 6px;max-width:100%";
         label.onmousedown=e=>e.preventDefault();
-        label.onclick=async()=>{
+        label.onclick=async event=>{
           if (busy || !current()) return;
           try {
-            if (await clipboardMessage("clip\n"+value)!=="OK") throw Error();
+            if (await clipboardMessage("clip\n"+(event.shiftKey?formula:value))!=="OK") throw Error();
             if (current()) {
               if ($("file-state").textContent===t[37]) status(dirty()?t[18]:"");
               clearTimeout(reset);
@@ -197,18 +217,20 @@ function updateSummary(){
     totals.style.display="flex";
   },180);
 }
+const gridRows = $("rows").rows;
+const selectCell = (cell, selected = true) => aria(cell,"selected",selected);
 function choose(r, c, focus, extend = null) {
   undoneDraft = null;
   for (const cell of grid.querySelectorAll(".pasted,[aria-selected=true]")) {
     cell.classList.remove("pasted");
-    cell.setAttribute("aria-selected","false");
+    selectCell(cell,false);
   }
-  const old = $("rows").rows[active[0]]?.cells[active[1]+1];
-  if (old) { old.tabIndex = -1; old.setAttribute("aria-selected","false"); }
+  const old = gridRows[active[0]]?.cells[active[1]+1];
+  if (old) { old.tabIndex = -1; selectCell(old,false); }
   active = [r,c];
-  const cell = $("rows").rows[r].cells[c+1];
+  const cell = gridRows[r].cells[c+1];
   cell.tabIndex = 0;
-  cell.setAttribute("aria-selected","true");
+  selectCell(cell);
   const end = sheetLocation();
   anchor = extend || end;
   selection = null;
@@ -221,13 +243,13 @@ function choose(r, c, focus, extend = null) {
     selection = {sheet:view.sheet,row,column,bottom,right};
     for (let i=Math.max(view.row,row);i<=Math.min(bottom,view.row+view.cells.length-1);i++)
       for (let j=Math.max(view.column,column);j<=Math.min(right,view.column+view.cells[0].length-1);j++)
-        $("rows").rows[i-view.row].cells[j-view.column+1].setAttribute("aria-selected","true");
+        selectCell(gridRows[i-view.row].cells[j-view.column+1]);
     const rows=column===1 && right===columnLimit, cols=row===1 && bottom===rowLimit;
     if (rows || cols) anchor={...anchor,axis:(rows?1:0)+(cols?2:0)};
     if (rows || cols) for (const th of grid.querySelectorAll("th")) {
       const i=th.parentNode.sectionRowIndex+view.row, j=th.cellIndex+view.column-1;
       if (th.scope==="row" ? rows && i>=row && i<=bottom : cols && j>=column && j<=right)
-        th.setAttribute("aria-selected","true");
+        selectCell(th);
     }
     address.value = address.defaultValue = rows && !cols ? row+":"+bottom : cols && !rows ? columnName(column)+":"+columnName(right) : columnName(column)+row+":"+columnName(right)+bottom;
   } else address.value = address.defaultValue = position(r,c);
@@ -293,11 +315,11 @@ function render(next, focus, selected) {
   sheetPicker.value = view.sheet;
   for (const tab of sheetTabs.children) {
     const selected = Number(tab.dataset.sheet) === view.sheet;
-    tab.setAttribute("aria-pressed",selected);
+    aria(tab,"pressed",selected);
     if (selected && old?.sheet !== view.sheet) tab.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   if (same) {
-    view.cells.forEach((row,r) => row.forEach((data,c) => writeCell($("rows").rows[r].cells[c+1],data)));
+    view.cells.forEach((row,r) => row.forEach((data,c) => writeCell(gridRows[r].cells[c+1],data)));
   } else {
     const heading = createElement("tr");
     for (let c=-1;c<view.cells[0].length;c++) {
@@ -318,7 +340,7 @@ function render(next, focus, selected) {
         cell.dataset.row = r;
         cell.dataset.column = c;
         cell.tabIndex = -1;
-        cell.setAttribute("aria-selected","false");
+        selectCell(cell,false);
         writeCell(cell, data);
       });
       rows.append(tr);
@@ -336,18 +358,14 @@ function enable() {
   $("find").disabled = !officeCanFind();
   controls.forEach(button => { button.disabled = busy || (!view && !["office-home","new","open"].includes(button.id)); });
   names.disabled = address.readOnly = busy || !view;
-  sheetTabs.setAttribute("aria-busy",busy);
+  aria(sheetTabs,"busy",busy);
   if (!view) { input.readOnly = true; updateInsertName(); return; }
   $("up").disabled ||= view.row === 1;
   $("left").disabled ||= view.column === 1;
   $("down").disabled ||= view.row+pageRows > rowLimit;
   $("right").disabled ||= view.column+pageColumns > columnLimit;
   input.readOnly = busy || view.cells[active[0]][active[1]].truncated;
-  $("apply").disabled ||= input.readOnly;
-  $("cut").disabled ||= input.readOnly;
-  $("paste").disabled ||= input.readOnly;
-  $("values").disabled ||= input.readOnly;
-  $("transpose").disabled ||= input.readOnly;
+  for (const id of ["apply","cut","paste","values","transpose"]) $(id).disabled ||= input.readOnly;
   updateInsertName();
   enableFill();
 }
@@ -361,11 +379,11 @@ function enableFill() {
   $("fill-down").disabled = busy || (selection?.bottom ?? view.row+active[0])===1;
   $("fill-right").disabled = busy || (selection?.right ?? view.column+active[1])===1;
 }
-function fill(direction) {
+function fill(direction,mode) {
   if (!view || busy || $("fill-"+direction).disabled) return;
   const {sheet,row,column} = sheetLocation();
   const area = selection || {sheet,row,column,bottom:row,right:column};
-  return operation("page",{fill:{...area,direction}});
+  return operation("page",{fill:{...area,direction,series:mode===1||undefined,blanks_only:mode===2||undefined}});
 }
 function fitsRequest(page,pending,steps) {
   return steps.length <= 64 && steps.reduce((n,step) => n+step.priorChanges.size,pending.size) <= 2048 &&
@@ -422,7 +440,7 @@ function commit() {
   const data = view.cells[r][c];
   delete data.formula;
   data.input = data.display = lastInput = input.value;
-  writeCell($("rows").rows[r].cells[c+1],data);
+  writeCell(gridRows[r].cells[c+1],data);
   status(dirty() ? t[18] : "");
   updateTitle();
   scheduleRecalc();
@@ -543,7 +561,7 @@ async function operation(action, extra = {}, replay = null) {
       if (range?.cells && !range.batchSize && !range.anchor && !replay.backwards) {
         for (let r=range.row;r<=Math.min(range.bottom,view.row+view.cells.length-1);r++)
           for (let c=range.column;c<=Math.min(range.right,view.column+view.cells[0].length-1);c++)
-            $("rows").rows[r-view.row].cells[c-view.column+1].classList.add("pasted");
+            gridRows[r-view.row].cells[c-view.column+1].classList.add("pasted");
         status((dirty() ? t[18]+" · " : "")+position(...active)+":"+columnName(range.right)+range.bottom);
       } else status(dirty() ? t[18] : "");
     }
@@ -672,7 +690,7 @@ function addSheet() {
 // 名稱管理員只提交草稿，沿用工作表操作的儲存與復原歷程。
 const manager = createElement("dialog");
 manager.id="name-manager";
-manager.setAttribute("aria-labelledby","manager-title");
+aria(manager,"labelledby","manager-title");
 document.body.append(manager);
 const nm=({
   zh:["名稱管理員","新增名稱","名稱","範圍","活頁簿","參照到","新增","修改參照","刪除","刪除後，引用此名稱的公式可能失效。","確認刪除","請檢查名稱、作用域與參照。","使用選取範圍"],
@@ -695,7 +713,7 @@ const insertButton=createElement("button");
 insertButton.id="insert-name";
 insertButton.textContent=insertTitle;
 insertButton.title=insertTitle+" (F3)";
-insertButton.setAttribute("aria-keyshortcuts","F3");
+aria(insertButton,"keyshortcuts","F3");
 insertButton.onclick=insertName;
 $("manage-names").after(insertButton);
 function updateInsertName(){
@@ -768,7 +786,7 @@ function insertName(){
   clearTimeout(timer);
   const modal=createElement("dialog");
   modal.id="formula-names";
-  modal.setAttribute("aria-labelledby","formula-title");
+  aria(modal,"labelledby","formula-title");
   const field=(tag,id,text="")=>{
     const el=createElement(tag);
     el.id=id;
@@ -780,11 +798,11 @@ function insertName(){
   const filter=field("input","formula-filter");
   filter.type="text";
   filter.placeholder=filterTitle;
-  filter.setAttribute("aria-label",filterTitle);
-  filter.style.cssText="width:100%;min-width:0;color:inherit;background:var(--paper);font:inherit;border:1px solid var(--line);border-radius:6px;padding:7px";
+  aria(filter,"label",filterTitle);
+  filter.style.cssText=fieldStyle;
   const list=field("select","formula-list");
   list.size=6;
-  list.setAttribute("aria-label",namesTitle);
+  aria(list,"label",namesTitle);
   list.style.cssText="display:block;width:min(275px,75vw);margin:9px 0";
   const detail=field("div","formula-ref");
   detail.style.cssText="overflow-wrap:anywhere;margin-bottom:12px";
@@ -864,7 +882,7 @@ function manageNames(proposed="") {
     const label=make("label",id+"-label",title,form);
     label.htmlFor=id;
     const el=make(tag,id,"",form);
-    el.style.cssText="font:inherit;min-width:0;width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:inherit";
+    el.style.cssText=fieldStyle;
     return el;
   };
   const picker=field("manager-picker","select",namesTitle);
@@ -934,7 +952,7 @@ function manageNames(proposed="") {
   if (view.more_names) {
     const filter=make("input","manager-filter","");
     filter.placeholder=filterTitle;
-    filter.setAttribute("aria-label",filterTitle);
+    aria(filter,"label",filterTitle);
     filter.style.cssText=name.style.cssText+";margin-bottom:8px";
     form.before(filter);
     namePages(manager,filter,picker,ranges=>{
@@ -1035,11 +1053,11 @@ async function moveCell(row,column,extend) {
     await findSheetPage({row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns},point);
   } catch (error) { status(error.message); }
 }
-function pasteAt(range,tsv,origin,values_only,transpose) {
+function pasteAt(range,tsv,origin,values_only,transpose,skip_blanks) {
   const {sheet,row,column}=range;
   const page = view.cells[row-view.row]?.[column-view.column] ? {} :
     {row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns};
-  return operation("page",{...page,paste:{sheet,row,column,tsv,origin,values_only,transpose}});
+  return operation("page",{...page,paste:{sheet,row,column,tsv,origin,values_only,transpose,skip_blanks}});
 }
 function clearRange(range) {
   const height=range.bottom-range.row+1, width=range.right-range.column+1;
@@ -1115,7 +1133,7 @@ async function copyGrid(tsv,origin,cut,values) {
   if (size(plain)>16384 || size(packet)>524288 || /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/.test(plain)) throw Error();
   if (await clipboardMessage("sheet-grid-store\n"+packet)!=="OK") throw Error();
 }
-async function clipboard(key,editing,valuesOnly=false,transpose) {
+async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
   if (!host || !view || busy || (input.readOnly && key !== "c")) return;
   const range = !editing && selection;
   if (range && anchor.axis) { status(t[35]); return; }
@@ -1152,14 +1170,14 @@ async function clipboard(key,editing,valuesOnly=false,transpose) {
       // 跨檔時來源分頁可能不存在，依目的分頁解析未限定的參照。
       const origin={...table.origin,sheet:target.sheet};
       if (grid.cut || valuesOnly) Object.assign(origin,{row:target.row,column:target.column});
-      await pasteAt(target,table.tsv,origin,undefined,transpose);
+      await pasteAt(target,table.tsv,origin,undefined,transpose,skip_blanks);
       return;
     }
     if (key==="v" && response.startsWith("P\n")) {
       const text = response.slice(2);
-      if (valuesOnly || transpose) {
+      if (valuesOnly || transpose || skip_blanks) {
         const tsv=/[\t\r\n]/.test(text) ? text : '"'+text.replaceAll('"','""')+'"';
-        await pasteAt(target,tsv,undefined,valuesOnly,transpose);
+        await pasteAt(target,tsv,undefined,valuesOnly,transpose,skip_blanks);
         return;
       }
       if (!editing && /[\t\r\n]/.test(text)) {
@@ -1179,7 +1197,7 @@ async function clipboard(key,editing,valuesOnly=false,transpose) {
     if (!editing && commit()) operation("page");
   } catch { status(key==="v" ? t[36] : t[37]); }
 }
-for (const [id,key] of [["cut","x"],["copy","c"],["paste","v"]]) $(id).onclick = () => clipboard(key,false);
+for (const [id,key] of [["cut","x"],["copy","c"]]) $(id).onclick = () => clipboard(key,false);
 window.addEventListener("keydown", event => {
   if (event.altKey || event.isComposing || document.querySelector("dialog[open]")) return;
   if (!event.shiftKey && ((event.key==="F5" && !event.ctrlKey && !event.metaKey) ||

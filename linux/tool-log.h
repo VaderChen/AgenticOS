@@ -16,6 +16,8 @@ enum { TOOL_LOG_FRAME = 0x19, TOOL_ACTIVITY_FRAME = 0x1c };
 #define TOOL_LOG_RESULT_FIELD UINT32_C(0x00400000)
 #define TOOL_LOG_HISTORY_FIELD UINT32_C(0x00200000)
 #define TOOL_LOG_RESULT_COMPARE UINT32_C(0x00100000)
+// 清單不使用詳情的檔案匯出旗標。
+#define TOOL_LOG_HISTORY_SUMMARY TOOL_LOG_FILE_EXPORT
 const char *desktop_thread_id(void);
 const char *desktop_running_tools(void);
 bool tool_log_activity_frame(const char *message, char *summary, size_t capacity);

@@ -2,7 +2,7 @@
 use std::ops::RangeInclusive;
 
 #[derive(PartialEq, Eq)]
-pub(super) struct CpuList(Vec<RangeInclusive<u32>>);
+pub struct CpuList(Vec<RangeInclusive<u32>>);
 
 impl CpuList {
     pub fn parse(text: &str) -> Option<Self> {

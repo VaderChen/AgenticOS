@@ -79,6 +79,7 @@ static struct GitView {
   enum DiffScope diff_scope;
   size_t file_selected, diff_list_first;
   int context_index;
+  bool ignore_space_change;
   uint64_t diff_start,diff_jump;
   char diff_anchor[65], history_anchor[65], status_anchor[65];
   size_t history_start, commit_start, status_start;
@@ -191,6 +192,7 @@ static void launch(void) {
     size_t n=5;
     args[n++]="--context";
     args[n++]=(char *)context_values[git.context_index];
+    if (git.ignore_space_change) args[n++]="--ignore-space-change";
     if (commit) { args[n++]="--commit"; args[n++]=commit->id; }
     if ((commit || git.diff_scope==DIFF_STAGED) && *file->original_hex) {
       args[n++]="--from";
@@ -845,17 +847,22 @@ static void diff_summary(int w,int x) {
 static struct ControlRect context_bar(int w) {
   return (struct ControlRect){diff_copy_button(w).x-122,14,114,30};
 }
+static struct ControlRect space_button(int w) {
+  return (struct ControlRect){context_bar(w).x-38,14,32,30};
+}
 static void draw_context(int w,unsigned scope) {
   const unsigned labels[]={T_git_diff_context_0,T_git_diff_context_3,T_git_diff_context_10};
   const unsigned hints[]={T_git_diff_context_none,T_git_diff_context_default,T_git_diff_context_more};
   struct ControlRect bar=context_bar(w);
-  int width=bar.x-72;
+  struct ControlRect toggle=space_button(w);
+  control_icon_action(toggle,IC_VISIBILITY,git.ignore_space_change ? T_git_show_space : T_git_ignore_space,git.ignore_space_change);
+  int width=toggle.x-72;
   int label=text_width_pixels(tr(T_git_diff_context),14);
   if (width>=text_width_pixels(tr(scope),16)+label+16) {
-    control_fit_caption((struct ControlRect){bar.x-8-label,14,label,30},tr(T_git_diff_context),DIM,14,true);
+    control_fit_caption((struct ControlRect){toggle.x-8-label,14,label,30},tr(T_git_diff_context),DIM,14,true);
     width-=label+16;
   }
-  control_ellipsis((struct ControlRect){64,15,width,26},tr(scope),INK,16);
+  if (width>0) control_ellipsis((struct ControlRect){64,15,width,26},tr(scope),INK,16);
   control_segments(bar,labels,3,git.context_index);
   for (int i=0;i<3;++i) control_hint(control_segment(bar,i,3),hints[i]);
 }
@@ -881,7 +888,7 @@ static void draw_diff(int w,int h) {
   }
   control_ellipsis((struct ControlRect){24,45,right-24,26},file->path,DIM,15);
   if (!git.diff || !git.diff->count) {
-    unsigned id = git.diff ? T_git_diff_empty : git.state==LOADING ? T_git_diff_loading : T_git_diff_failed;
+    unsigned id = git.diff ? (git.ignore_space_change ? T_git_space_empty : T_git_diff_empty) : git.state==LOADING ? T_git_diff_loading : T_git_diff_failed;
     if (git.state==LOADING) linux_activity(24,DIFF_Y+8,ACCENT);
     row_label(git.state==LOADING ? 54 : 24,DIFF_Y,w-76,36,tr(id),DIM,1,false);
     return;
@@ -1074,11 +1081,18 @@ static void reset_diff_position(void) {
   git.diff_start=git.diff_jump=0;
   git.diff_anchor[0]=0;
 }
+static void toggle_space_change(void) {
+  if (git.state==LOADING) return;
+  git.ignore_space_change=!git.ignore_space_change;
+  reset_diff_position();
+  refresh();
+}
 static void enter_diff(bool staged) {
   if ((git.page!=WORKTREE && git.page!=COMMIT) || !diff_selectable()) return;
   const struct GitRow *row = selected_file();
   git.diff_origin=git.page;
   git.context_index=1;
+  git.ignore_space_change=false;
   if (git.page==COMMIT) git.diff_scope=DIFF_COMMIT;
   else if (row->status[1]=='?') git.diff_scope=DIFF_UNTRACKED;
   else if (row->status[2]=='!' || row->status[0]=='.') git.diff_scope=DIFF_UNSTAGED;
@@ -1214,6 +1228,7 @@ void git_view_tap(int x,int y,int w,int h,bool extend) {
   }
   if (git.page==DIFF) {
     if (control_contains(back_button(),x,y)) back_from_diff();
+    else if (control_contains(space_button(w),x,y)) toggle_space_change();
     else if (control_contains(context_bar(w),x,y)) {
       for (int i=0;i<3;++i) {
         if (i==git.context_index || !control_contains(control_segment(context_bar(w),i,3),x,y)) continue;
@@ -1317,6 +1332,10 @@ bool git_view_key(unsigned key,bool down,bool extend) {
   case KEY_B:
     if (git.page!=DIFF) return false;
     if (down) trace_line();
+    return true;
+  case KEY_W:
+    if (git.page!=DIFF || extend) return false;
+    if (down) toggle_space_change();
     return true;
   case KEY_N: case KEY_P:
     if (git.page!=DIFF) return false;

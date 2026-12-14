@@ -12,8 +12,18 @@ async function check(browser,locale,engine){
   await page.addStyleTag({content:read("linux/webview/controls.css")});
   await page.evaluate(()=>{
     const events=Array.from({length:6},(_,i)=>({id:String(i),title:i===0?"Review":"Meeting "+i+" 行程".repeat(20),category:i%4,date:"2028-02-29",time:i?"1"+i+":30":""}));
+    events[1].end="14:00";
+    events[2].time=events[1].time;
     events.push({id:"7",title:"March",category:0,date:"2028-03-01",time:"07:30"});
-    window.webkit={messageHandlers:{documentEditor:{postMessage:async()=>JSON.stringify({events})}}};
+    window.webkit={messageHandlers:{documentEditor:{postMessage:async raw=>{
+      const input=JSON.parse(raw);
+      if(input.op==="save"){
+        window.lastSave=input;
+        if(input.event.id==="0")events[0]={...events[0],title:"Review updated"};
+        return JSON.stringify({error:"calendar_changed"});
+      }
+      return JSON.stringify({events,overlap_ids:["1","2","3"],same_start_ids:["1","2"]});
+    }}}};
   });
   await page.addScriptTag({content:read("apps/calendar/calendar.js")});
   await page.addScriptTag({content:read("linux/webview/controls.js")});
@@ -45,11 +55,45 @@ async function check(browser,locale,engine){
     if(w===980)await shot("year");
     await page.click(".month-card:nth-child(2)");await page.click("#today");
   }
+  await size(320);
+  await page.check("#overlaps");
+  await view(1);
+  assert.equal(await page.locator("#detail .event-name").count(),3);
+  await bounds("重疊");
+  await page.locator("#detail button").first().click();
+  assert.equal(await page.inputValue("#end"),"14:00");
+  assert.ok(await page.locator("#editor").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await page.fill("#end","11:30");
+  assert.equal(await page.locator("#form").evaluate(e=>e.checkValidity()),false);
+  await page.check("#all-day");
+  assert.ok(await page.isHidden("#end"));
+  assert.equal(await page.locator("#form").evaluate(e=>e.checkValidity()),true);
+  await page.uncheck("#all-day");
+  await page.fill("#end","12:20");
+  await page.click("#save");
+  assert.equal(await page.evaluate(()=>window.lastSave.event.end),"12:20");
+  assert.equal(await page.evaluate(()=>window.lastSave.previous.end),"14:00");
+  await page.click("#cancel");
+  await page.uncheck("#overlaps");
+  await size(1280);
+  await page.check("#same-start");
+  await view(1);
+  assert.equal(await page.locator("#detail .event-name").count(),2);
+  await page.fill("#search","Meeting 1");
+  assert.equal(await page.locator("#detail .event-name").count(),1);
+  await page.uncheck("#same-start");
+  await view(3);
   await page.fill("#search","Review");
   assert.equal(await page.locator(".cell .event-chip").count(),1);
   await page.click(".cell .event-chip");
   assert.equal(await page.inputValue("#name"),"Review");
+  await page.fill("#name","Review draft");
+  await page.click("#save");
+  assert.equal(await page.evaluate(()=>window.lastSave.previous.title),"Review");
+  assert.equal(await page.inputValue("#name"),"Review draft");
   await page.click("#cancel");
+  await page.click("#refresh");
+  assert.match(await page.locator(".cell .event-chip").innerText(),/Review updated/);
   await view(4);assert.equal(await page.locator(".month-card .marked").count(),1);
   await page.locator("#filters input").first().uncheck();
   assert.equal(await page.locator(".month-card .marked").count(),0);

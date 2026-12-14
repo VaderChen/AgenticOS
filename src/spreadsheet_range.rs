@@ -15,24 +15,116 @@ pub(super) struct Range {
     include_values: bool,
 }
 
-// QUARTILE.INC 的零起算位置為 (n-1)*k/4。只分割到指定順位，無須完整排序。
-fn quartile(values: &mut [f64], k: usize) -> Option<f64> {
-    let rank = values.len().checked_sub(1)? * k;
-    let (_, lower, rest) = values.select_nth_unstable_by(rank / 4, f64::total_cmp);
-    if rank % 4 == 0 {
-        return Some(*lower);
-    }
-    let upper = rest.iter().copied().min_by(f64::total_cmp)?;
-    let weight = (rank % 4) as f64 / 4.0;
-    // 異號極值相減可能溢位，同號則用差值保留接近數值的精度。
-    Some(if lower.is_sign_negative() != upper.is_sign_negative() {
-        *lower * (1.0 - weight) + upper * weight
-    } else {
-        *lower + (upper - *lower) * weight
+// 依順位由低到高分割，後續只需在尚未處理的右側找下一個順位。
+// 每次保留分割點，讓小選區中落在同一區間的百分位數共用下界。
+fn percentiles(values: &mut [f64]) -> [Option<f64>; 6] {
+    let Some(last) = values.len().checked_sub(1) else { return [None; 6] };
+    let mut base = 0;
+    [25, 50, 75, 90, 95, 99].map(|p| {
+        let rank = last * p;
+        let index = rank / 100;
+        let (_, lower, rest) = values[base..].select_nth_unstable_by(index - base, f64::total_cmp);
+        let low = *lower;
+        let result = if rank % 100 == 0 {
+            low
+        } else {
+            let high = rest.iter().copied().min_by(f64::total_cmp)?;
+            let weight = (rank % 100) as f64 / 100.0;
+            if low.is_sign_negative() != high.is_sign_negative() {
+                low * (1.0 - weight) + high * weight
+            } else {
+                low + (high - low) * weight
+            }
+        };
+        base = index;
+        Some(result)
     })
 }
 
+// 先除以自由度再乘回範數，避免平方溢位後才除。只在結果可表示時提供公式。
+fn variance(norm: f64, scale: f64, degrees: usize) -> Option<f64> {
+    if degrees == 0 {
+        return None;
+    }
+    let value = (norm / degrees as f64 * norm) * scale * scale;
+    value.is_finite().then_some(value)
+}
+
+// 用同一種補償加總處理淨額及各方向的小計。
+#[derive(Default)]
+struct Subtotal {
+    count: usize,
+    sum: f64,
+    correction: f64,
+}
+
+impl Subtotal {
+    fn add(&mut self, number: f64) {
+        self.count += 1;
+        let next = self.sum + number;
+        self.correction += if self.sum.abs() >= number.abs() {
+            (self.sum - next) + number
+        } else {
+            (number - next) + self.sum
+        };
+        self.sum = next;
+    }
+
+    fn value(&self) -> Option<f64> {
+        let value = self.sum + self.correction;
+        value.is_finite().then_some(value)
+    }
+}
+
 impl Range {
+    fn absolute_reference(&self, sheet_name: &str) -> Result<String> {
+        let cell = |row, column| -> Result<String> {
+            let label =
+                ironcalc::base::expressions::utils::number_to_column(column).context("欄位無效")?;
+            Ok(format!("${label}${row}"))
+        };
+        let name = sheet_name.replace("'", "''");
+        let mut target = format!("'{name}'!{}", cell(self.row, self.column)?);
+        if self.row != self.bottom || self.column != self.right {
+            target.push(':');
+            target.push_str(&cell(self.bottom, self.right)?);
+        }
+        Ok(target)
+    }
+
+    fn summary_formulas(&self, sheet_name: &str, numbers: usize, variance: [Option<f64>; 2]) -> Result<Value> {
+        // 固定來源工作表和列欄，讓貼到另一張工作表的公式仍指向原選區。
+        let target = self.absolute_reference(sheet_name)?;
+        let mut formulas = json!({
+            "count":format!("=COUNTA({target})"),
+            "blanks":format!("=COUNTBLANK({target})"),
+            "numbers":format!("=COUNT({target})")
+        });
+        if numbers > 0 {
+            for (key, function) in [
+                ("average","AVERAGE"), ("sum","SUM"), ("min","MIN"), ("max","MAX"),
+                ("population","STDEV.P"), ("median","MEDIAN"),
+            ] {
+                formulas[key] = json!(format!("={function}({target})"));
+            }
+            for k in [1,3] {
+                formulas[format!("q{k}")] = json!(format!("=QUARTILE.INC({target},{k})"));
+            }
+            for p in [90, 95, 99] {
+                formulas[format!("p{p}")] = json!(format!("=PERCENTILE.INC({target},0.{p})"));
+            }
+            if numbers > 1 {
+                formulas["sample"] = json!(format!("=STDEV.S({target})"));
+            }
+        }
+        for (key, function, value) in [("var_p", "VAR.P", variance[0]), ("var_s", "VAR.S", variance[1])] {
+            if value.is_some() {
+                formulas[key] = json!(format!("={function}({target})"));
+            }
+        }
+        Ok(formulas)
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             coordinate(self.row, self.column)
@@ -58,10 +150,15 @@ impl Range {
         let rows = sheet.sheet_data.rows();
         let start = rows.partition_point(|r| *r < self.row);
         let mut count = 0u64;
+        // 從選區面積扣除有內容的格子，整欄和整張表也只走訪已存在的儲存格。
+        let mut blanks =
+            (self.bottom - self.row + 1) as u64 * (self.right - self.column + 1) as u64;
         let mut values = Vec::new();
         let mut scale = 1.0;
         let (mut origin, mut mean, mut norm) = (0.0_f64, 0.0_f64, 0.0_f64);
-        let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
+        let mut net = Subtotal::default();
+        let mut positive = Subtotal::default();
+        let mut negative = Subtotal::default();
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
         for &row in &rows[start..] {
             if row > self.bottom {
@@ -75,6 +172,31 @@ impl Range {
                     continue;
                 }
                 count += 1;
+                // 空字串公式同時計入 COUNTA 和 COUNTBLANK。
+                let empty_text = match cell.as_ref() {
+                    Cell::SharedString { si, .. } => book
+                        .model
+                        .workbook
+                        .shared_strings
+                        .get(*si as usize)
+                        .is_some_and(String::is_empty),
+                    Cell::CellFormula {
+                        v: FormulaValue::Text(t),
+                        ..
+                    }
+                    | Cell::ArrayFormula {
+                        v: FormulaValue::Text(t),
+                        ..
+                    }
+                    | Cell::SpillCell {
+                        v: SpillValue::Text(t),
+                        ..
+                    } => t.is_empty(),
+                    _ => false,
+                };
+                if !empty_text {
+                    blanks -= 1;
+                }
                 let number = match cell.as_ref() {
                     Cell::NumberCell { v, .. }
                     | Cell::CellFormula {
@@ -112,33 +234,71 @@ impl Range {
                 }
                 min = min.min(number);
                 max = max.max(number);
-                // Neumaier 補償加總，減少大數正負相抵時損失小數值。
-                let next = sum + number;
-                correction += if sum.abs() >= number.abs() {
-                    (sum - next) + number
-                } else {
-                    (number - next) + sum
-                };
-                sum = next;
+                net.add(number);
+                if number > 0.0 {
+                    positive.add(number);
+                } else if number < 0.0 {
+                    negative.add(number);
+                }
             }
         }
         let numbers = values.len();
-        let total = sum + correction;
-        ensure!(total.is_finite(), "加總超出數值範圍");
-        Ok(
-            json!({"revision":book.revision,"selection":self.selection(),"quartiles":{
-                "q1":quartile(&mut values,1),
-                "median":quartile(&mut values,2),
-                "q3":quartile(&mut values,3)
-            },"deviation":{
+        let [q1, median, q3, p90, p95, p99] = percentiles(&mut values);
+        let population = variance(norm, scale, numbers);
+        let sample = variance(norm, scale, numbers.saturating_sub(1));
+        let mut formulas = self.summary_formulas(&sheet.name, numbers, [population, sample])?;
+        let total = net.value().context("加總超出數值範圍")?;
+        let mut signs = json!({});
+        if numbers > 0 {
+            let target = self.absolute_reference(&sheet.name)?;
+            for (key, op, part) in [("positive", ">", positive), ("negative", "<", negative)] {
+                signs[key] = json!({"count":part.count,"sum":part.value()});
+                formulas[format!("{key}_count")] = json!(format!(r#"=COUNTIF({target},"{op}0")"#));
+                if part.value().is_some() {
+                    formulas[format!("{key}_sum")] = json!(format!(r#"=SUMIF({target},"{op}0")"#));
+                }
+            }
+        }
+        let result = json!({"revision":book.revision,"selection":self.selection(),"signs":signs,
+                "formulas":formulas,"blanks":blanks,
+                "variance":{"population":population,"sample":sample},
+                "percentiles":{"p90":p90,"p95":p95,"p99":p99},
+                "quartiles":{"q1":q1,"median":median,"q3":q3},"deviation":{
                 "population":(numbers>0).then(|| norm/(numbers as f64).sqrt()*scale),
                 "sample":(numbers>1).then(|| norm/((numbers-1) as f64).sqrt()*scale)
             },"summary":{
                 "count":count, "numbers":numbers, "sum":total,
                 "average":(numbers>0).then(|| total/numbers as f64),
                 "min":(numbers>0).then_some(min), "max":(numbers>0).then_some(max)
-            }}),
-        )
+            }});
+        Ok(result)
+    }
+
+    pub(super) fn editor_metrics(result: &mut Value) {
+        // 讓編輯器按同一份對照表排列數值及公式，略過無法計算的統計。
+        let mut metrics = Vec::new();
+        for (i, (key, label, path)) in [
+            ("average", "", "/summary/average"), ("count", "", "/summary/count"),
+            ("sum", "", "/summary/sum"), ("numbers", "", "/summary/numbers"),
+            ("min", "", "/summary/min"), ("max", "", "/summary/max"),
+            ("population", "STDEV.P", "/deviation/population"),
+            ("sample", "STDEV.S", "/deviation/sample"),
+            ("var_p", "VAR.P", "/variance/population"), ("var_s", "VAR.S", "/variance/sample"),
+            ("p90", "P90", "/percentiles/p90"), ("p95", "P95", "/percentiles/p95"),
+            ("p99", "P99", "/percentiles/p99"), ("q1", "Q1", "/quartiles/q1"),
+            ("median", "MEDIAN", "/quartiles/median"), ("q3", "Q3", "/quartiles/q3"),
+            ("blanks", "COUNTBLANK", "/blanks"),
+            ("positive_count", "COUNT >0", "/signs/positive/count"),
+            ("positive_sum", "SUM >0", "/signs/positive/sum"),
+            ("negative_count", "COUNT <0", "/signs/negative/count"),
+            ("negative_sum", "SUM <0", "/signs/negative/sum"),
+        ].into_iter().enumerate() {
+            if result["formulas"][key].is_string() && let Some(value) = result.pointer(path) {
+                let label = if label.is_empty() { json!(i) } else { json!(label) };
+                metrics.push(json!([key,label,value]));
+            }
+        }
+        result["metrics"] = Value::Array(metrics);
     }
 
     pub(super) fn read(&self, book: &Workbook) -> Result<Value> {
@@ -220,20 +380,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn variance_divides_before_squaring_and_checks_bounds() {
+        assert_eq!(variance(0.0, 1.0, 0), None);
+        assert_eq!(variance(0.0, 1.0, 1), Some(0.0));
+        assert_eq!(variance(3.0, 2.0, 2), Some(18.0));
+        assert_eq!(variance(2e154, 1.0, 4), Some(1e308));
+        assert_eq!(variance(2e154, 1.0, 1), None);
+    }
+
+    #[test]
     fn inclusive_quartiles_match_sorted_ranks() {
-        assert_eq!(quartile(&mut [], 2), None);
+        assert_eq!(percentiles(&mut []), [None; 6]);
         let mut extremes = [f64::MAX, -f64::MAX];
-        assert_eq!(quartile(&mut extremes, 2), Some(0.0));
-        assert!(quartile(&mut extremes, 3).unwrap().is_finite());
+        assert_eq!(percentiles(&mut extremes)[1], Some(0.0));
+        assert!(percentiles(&mut extremes)[2].unwrap().is_finite());
         for n in 1..=256 {
             let mut values: Vec<_> = (0..n).map(|i| ((i * 37) % 53) as f64 - 26.0).collect();
             let mut sorted = values.clone();
             sorted.sort_unstable_by(f64::total_cmp);
-            for k in 1..=3 {
-                let pos = (n - 1) as f64 * k as f64 / 4.0;
+            let actual = percentiles(&mut values);
+            for (i, p) in [25, 50, 75, 90, 95, 99].into_iter().enumerate() {
+                let pos = ((n - 1) * p) as f64 / 100.0;
                 let expected = sorted[pos.floor() as usize] * (1.0 - pos.fract())
                     + sorted[pos.ceil() as usize] * pos.fract();
-                assert_eq!(quartile(&mut values, k), Some(expected));
+                assert!((actual[i].unwrap() - expected).abs() < 1e-10);
             }
         }
     }
@@ -258,6 +428,36 @@ mod tests {
         assert_eq!(range.summary(&book)?["deviation"], json!({"population":0.0,"sample":null}));
         range.row = 4;
         assert_eq!(range.summary(&book)?["deviation"], json!({"population":null,"sample":null}));
+        Ok(())
+    }
+
+    #[test]
+    fn sign_totals_and_copied_formulas_agree() -> Result<()> {
+        let mut book = local_workbook(Path::new("-"), false)?;
+        let inputs = ["5", "-3", "=A1+2", "=-1", "0", "'007", "TRUE", "=1/0", r#"="""#];
+        let edits: Vec<_> = inputs.iter().enumerate().map(|(i, input)| {
+            json!({"sheet":0,"row":i+1,"column":1,"input":input})
+        }).collect();
+        apply(&mut book, &serde_json::from_value(json!({"edits":edits}))?)?;
+        let mut range: Range = serde_json::from_value(
+            json!({"sheet":0,"row":1,"column":1,"bottom":10,"right":1}),
+        )?;
+        let mut data = range.summary(&book)?;
+        assert_eq!(data["signs"], json!({
+            "positive":{"count":2,"sum":12.0}, "negative":{"count":2,"sum":-4.0}
+        }));
+        Range::editor_metrics(&mut data);
+        assert_eq!(data["metrics"].as_array().unwrap().len(), 21);
+        let edits: Vec<_> = ["positive_count", "positive_sum", "negative_count", "negative_sum"]
+            .iter().enumerate().map(|(i,key)| {
+                json!({"sheet":0,"row":i+1,"column":2,"input":data["formulas"][*key]})
+            }).collect();
+        apply(&mut book, &serde_json::from_value(json!({"edits":edits}))?)?;
+        range.column = 2;
+        range.right = 2;
+        range.bottom = 4;
+        range.display = true;
+        assert_eq!(range.read(&book)?["tsv"], "2\n12\n2\n-4");
         Ok(())
     }
 
@@ -378,18 +578,7 @@ impl SheetIndex {
             .rsplit_once('!')
             .context("請指定工作表與範圍")?;
         let area = parse_cells(self.sheet(sheet)?, cells, absolute)?;
-        let cell = |row, column| -> Result<String> {
-            let label =
-                ironcalc::base::expressions::utils::number_to_column(column).context("欄位無效")?;
-            Ok(format!("${label}${row}"))
-        };
-        let name = sheets[area.sheet as usize].replace("'", "''");
-        let mut target = format!("'{name}'!{}", cell(area.row, area.column)?);
-        if area.row != area.bottom || area.column != area.right {
-            target.push(':');
-            target.push_str(&cell(area.bottom, area.right)?);
-        }
-        Ok(target)
+        area.absolute_reference(&sheets[area.sheet as usize])
     }
 
     fn target(&self, definition: &ooxml::DefinedName) -> Result<Range> {

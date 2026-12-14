@@ -272,6 +272,9 @@ final class LinuxDesktopProcess {
     private var pendingMode: DesktopDisplayMode?
     private var resizeTask: Task<Void, Never>?
     private var messages = Data()
+    private(set) lazy var agentTools = GuestAgentTools(display: AppleDisplayTools(defaults: .standard)) { [weak self] payload in
+        self?.send(["app-library", Int(GuestAgentTools.frame), payload, ""]) == true
+    }
     private(set) var exitStatus: Int32?
     var onExit: ((Int32) -> Void)?
 
@@ -341,6 +344,7 @@ final class LinuxDesktopProcess {
 
     func close() {
         resizeTask?.cancel()
+        agentTools.close()
         webViewHost.close()
         control.close()
     }
@@ -430,6 +434,8 @@ final class LinuxDesktopProcess {
             let text = String(decoding: messages.dropFirst(5).prefix(size), as: UTF8.self)
             messages.removeFirst(5 + size)
             switch header[2] {
+            case GuestAgentTools.frame:
+                agentTools.receive(text)
             case UInt8(HOST_VOLUME_REPLY_FRAME):
                 volumes.receive(text)
             case 0x80:

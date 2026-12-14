@@ -17,6 +17,7 @@ static inline void text_match_args(char **args,unsigned options) {
   *args = NULL;
 }
 void text_editor_open_match(const char *path,const char *query,unsigned options);
+void text_editor_prepare_background(void);
 void text_editor_show(void);
 bool text_editor_close(void);
 bool text_editor_editing(void);

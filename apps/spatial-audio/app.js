@@ -17,13 +17,29 @@ let selected = 0, data, playing = false;
 let dirty = false, drag, selection = 0, playback = 0, pending = false;
 let scene = $("scene");
 const markers = [], list = [], hits = [];
-const positions = directions.map(([, , ,degrees])=>{
-  const angle = (degrees ?? -18)*Math.PI/180;
-  const radius = degrees === null ? 1.08 : 1.49;
-  return [Math.sin(angle)*radius,degrees === null ? -.65 : .02,Math.cos(angle)*radius];
-});
-
+const elevation=$("elevation");
+let degrees=0;
+// 聆聽者面朝 +Z，右手指向 -X。方位角從正前方往聆聽者右側為正。
+function speakerPosition(azimuth,height){
+  const bass=azimuth===null;
+  const az=(azimuth??-18)*Math.PI/180, el=height*Math.PI/180;
+  const radius=bass?1.08:1.49*Math.cos(el);
+  return [-Math.sin(az)*radius,bass?-.65:.02+1.49*Math.sin(el),Math.cos(az)*radius];
+}
+const positions=directions.map(d=>speakerPosition(d[3],degrees));
 const parts = [];
+function setElevation(value){
+  if(![-20,-10,0,10,20].includes(value))return;
+  elevation.value=String(value);
+  if(value===degrees)return;
+  degrees=value;
+  directions.forEach((d,id)=>{positions[id]=speakerPosition(d[3],degrees);});
+  invalidate();
+}
+// 喇叭頂點保留在自身座標，調整高度只平移視點，避免重建和上傳頂點緩衝區。
+function partEye(eye,id){
+  return id<0?eye:sub(eye,positions[id]);
+}
 function mesh(mode, id, build) {
   const vertices = [];
   build((point,color)=>vertices.push(...point,...color));
@@ -86,7 +102,7 @@ function buildScene(){
   positions.forEach((center,id)=>{
     const toward = norm([-center[0],0,-center[2]]);
     const right = cross([0,1,0],toward);
-    const local = (x,y,z)=>center.map((v,i)=>v+right[i]*x+toward[i]*z+(i===1?y:0));
+    const local = (x,y,z)=>right.map((v,i)=>v*x+toward[i]*z+(i===1?y:0));
     const {half,drivers}=directions[id][0]==="lfe"?speakers.lfe:speakers.main;
     const corner = i=>local(i&1?half[0]:-half[0],i&2?half[1]:-half[1],i&4?half[2]:-half[2]);
     mesh("triangles",id,add=>{
@@ -133,7 +149,7 @@ function glRenderer(canvas) {
   return camera=>{
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    for(const name of ["eye","right","up","forward"])gl.uniform3fv(uniforms[name],camera[name]);
+    for(const name of ["right","up","forward"])gl.uniform3fv(uniforms[name],camera[name]);
     gl.uniform2fv(uniforms.scale,camera.scale);
     parts.forEach((part,i)=>{
       gl.bindBuffer(gl.ARRAY_BUFFER,buffers[i]);
@@ -143,6 +159,7 @@ function glRenderer(canvas) {
       }
       gl.vertexAttribPointer(a[0],3,gl.FLOAT,false,24,0);
       gl.vertexAttribPointer(a[1],3,gl.FLOAT,false,24,12);
+      gl.uniform3fv(uniforms.eye,partEye(camera.eye,part.id));
       gl.uniform1f(uniforms.highlight,light(part.id));
       gl.drawArrays(part.mode==="triangles"?gl.TRIANGLES:gl.LINES,0,part.vertices.length/6);
     });
@@ -161,10 +178,11 @@ function fallback(canvas) {
     ctx.clearRect(0,0,w,h);
     const faces=[];
     for(const part of parts){
+      const local=part.id<0?camera:{...camera,eye:partEye(camera.eye,part.id)};
       const count=part.mode==="lines"?2:3;
       for(let i=0;i<part.vertices.length;i+=6*count){
         const points=[];
-        for(let j=0;j<count;j++)points.push(project(part.vertices.slice(i+j*6,i+j*6+3),camera,w,h));
+        for(let j=0;j<count;j++)points.push(project(part.vertices.slice(i+j*6,i+j*6+3),local,w,h));
         if(points.some(p=>p[2]<.12))continue;
         const glow=light(part.id);
         const color=part.vertices.slice(i+3,i+6).map((v,j)=>v+([.54,.88,1][j]-v)*glow);
@@ -298,7 +316,8 @@ async function request(op){
   return JSON.parse(reply);
 }
 function showStatus(key){status.textContent=statusText[key]??"";}
-function applySystemProfile({system_profile:systemProfile}){
+function applySystemProfile({system_profile:systemProfile,elevation}){
+  setElevation(elevation);
   if(systemProfile==="off"||systemProfile==="unsupported"){
     data=null;
     showStatus(systemProfile);
@@ -312,13 +331,14 @@ function update(){
   const measurement=live?live.response:data;
   const [,short,name,angle]=directions[index]||[];
   $("selected").textContent=index<0?"靜音":short+" · "+name;
-  $("bearing").textContent=index<0?"":angle===null?"120 Hz 低通":"方位 "+angle+"°";
+  $("bearing").textContent=index<0?"":angle===null?"120 Hz 低通":"方位 "+angle+"° · 高度 "+elevation.selectedOptions[0].textContent;
   $("direction-title").textContent=live?"目前最強聲道":"選定喇叭方向";
   $("explain").textContent=live?"亮度依各聲道峰值變化。曲線與數值顯示最強聲道的 HRIR。":"曲線與數值取自選定的 HRIR。";
   dial.toggleAttribute("data-silent",index<0);
   dial.toggleAttribute("data-lfe",angle===null);
   dial.style.setProperty("--bearing",String(angle??0)+"deg");
   $("playing").hidden=!playing||starting;playButton.disabled=pending||playing;stopButton.disabled=!playing;
+  elevation.disabled=playing||pending;
   profile.disabled=playing||route.value==="system";
   route.disabled=signal.disabled=playing;
   for(let i=0;i<list.length;i++)for(const b of [list[i],markers[i]]){
@@ -366,8 +386,11 @@ async function webPlay(info,token){
   const step=info.rate/20;
   info.peaks=Array.from({length:Math.ceil(frames/step)},()=>Array(8).fill(0));
   const gain=ctx.createGain();
-  gain.gain.value=.5;
-  gain.connect(ctx.destination);
+  gain.gain.value=1;
+  const limiter=ctx.createDynamicsCompressor();
+  limiter.threshold.value=-2;limiter.knee.value=0;limiter.ratio.value=16;
+  limiter.attack.value=.002;limiter.release.value=.2;
+  gain.connect(limiter);limiter.connect(ctx.destination);
   const sources=[];
   let offset=0;
   try{
@@ -401,7 +424,7 @@ async function webPlay(info,token){
     const clear=follow(info,()=>ctx.currentTime-when);
     try{await ended;}finally{clear();}
   }finally{
-    gain.disconnect();
+    gain.disconnect();limiter.disconnect();
     for(const node of sources){try{node.stop();}catch{}node.disconnect();}
   }
 }
@@ -499,6 +522,21 @@ requestAnimationFrame(()=>requestAnimationFrame(()=>{
 }));
 for(const button of viewButtons)
   button.addEventListener("click",()=>setView(button.dataset.view));
+elevation.onchange=()=>{
+  const choice=elevation.value;
+  pending=true;update();
+  queue=queue.then(async()=>{
+    try{
+      const reply=JSON.parse(await host.postMessage(JSON.stringify({op:"elevation",degrees:choice})));
+      if(reply.elevation!==Number(choice))throw Error("height");
+      setElevation(reply.elevation);
+      choose(selected);
+    }catch{
+      elevation.value=String(degrees);
+      pending=false;update();status.textContent="無法儲存聲場高度";
+    }
+  });
+};
 let previewProfile=profile.value;
 profile.onchange=()=>{previewProfile=profile.value;choose(selected);};
 route.onchange=()=>{

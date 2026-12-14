@@ -36,7 +36,7 @@ enum ResourceList {
     Files { stamped: bool },
     DeletedFiles,
     Sockets { extended: bool },
-    Threads { stamped: bool },
+    Threads { stamped: bool, ranking: Option<&'static str> },
 }
 
 fn target_cell(target: &str, truncated: bool) -> String {
@@ -151,8 +151,9 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
                 }
                 page.next_cursor
             }
-            ResourceList::Threads { stamped } => {
-                let page = threads::read_page_for(pid, &cursor, Some(start))?;
+            ResourceList::Threads { stamped, ranking } => {
+                let cursor = ranking.unwrap_or(&cursor);
+                let page = threads::read_page_for(pid, cursor, Some(start))?;
                 limited |= page.entries.len() > MAX_ROWS - count;
                 for row in page.entries.iter().take(MAX_ROWS - count) {
                     let last_cpu = row.last_cpu.map(|n| n.to_string()).unwrap_or_default();
@@ -167,7 +168,7 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
                         row.tid,
                         row.state,
                         last_cpu,
-                        row.user_seconds + row.system_seconds,
+                        row.cpu_percent.unwrap_or(row.user_seconds + row.system_seconds),
                         cell(name),
                         cell(row.wait_channel.as_deref().unwrap_or_default())
                     )?;
@@ -510,6 +511,9 @@ fn write_schedule(row: &scheduling::Scheduling, out: &mut impl Write) -> Result<
     if let Some(value) = level {
         writeln!(out, "K\tio_level\t{value}")?;
     }
+    for (key, _, value) in row.counters() {
+        writeln!(out, "K\t{key}\t{value}")?;
+    }
     Ok(())
 }
 
@@ -705,7 +709,7 @@ pub(super) fn print_cgroups(args: &[String]) -> Result<()> {
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS overview|files|deleted-files|sockets|sockets-detail|locations|threads|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS overview|files|deleted-files|sockets|sockets-detail|locations|threads|threads-cpu|threads-live|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
@@ -727,8 +731,13 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         "sockets" | "sockets-detail" => scan(pid, start, ResourceList::Sockets {
             extended: mode == "sockets-detail",
         }, &mut out),
-        "threads" | "threads-stamped" => scan(pid, start, ResourceList::Threads {
-            stamped: mode == "threads-stamped",
+        "threads" | "threads-stamped" | "threads-cpu" | "threads-live" => scan(pid, start, ResourceList::Threads {
+            stamped: mode != "threads",
+            ranking: match mode.as_str() {
+                "threads-live" => Some("live"),
+                "threads-cpu" => Some("cpu"),
+                _ => None,
+            },
         }, &mut out),
         "runtime" => write_runtime(pid, start, thread, &mut out),
         "locations" => write_locations(pid, start, &mut out),
@@ -792,6 +801,9 @@ mod tests {
         write_runtime(&pid, started, Some((tid, ticks)), &mut output)?;
         let lines = std::str::from_utf8(&output)?;
         assert!(lines.contains("\nK\tpolicy\t") && !lines.contains("\nQ\t"));
+        for key in ["runtime", "runqueue_wait", "timeslices", "voluntary", "involuntary"] {
+            assert!(lines.contains(&format!("\nK\t{key}\t")));
+        }
         output.clear();
         let stale_thread = write_runtime(&pid, started, Some((tid, ticks+1)), &mut output);
         assert_eq!(failure(&stale_thread.unwrap_err()), "changed");
@@ -856,7 +868,7 @@ mod tests {
             ResourceList::Files { stamped: false },
             ResourceList::DeletedFiles,
             ResourceList::Sockets { extended: true },
-            ResourceList::Threads { stamped: false },
+            ResourceList::Threads { stamped: false, ranking: None },
         ] {
             let mut rejected = Vec::new();
             let error = scan(&pid, started.wrapping_add(1), list, &mut rejected).unwrap_err();

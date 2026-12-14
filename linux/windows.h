@@ -29,7 +29,7 @@ enum WinId {
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
                        WINDOW_TOP_LEFT, WINDOW_TOP_RIGHT, WINDOW_BOTTOM_LEFT, WINDOW_BOTTOM_RIGHT,
-                       WINDOW_TOP, WINDOW_BOTTOM,
+                       WINDOW_TOP, WINDOW_BOTTOM, WINDOW_CENTER,
                        WINDOW_PLACEMENTS };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
@@ -51,6 +51,11 @@ unsigned window_desktop(enum WinId id);
 bool windows_desktop_switch_available(void);
 bool windows_desktop_switch(unsigned number);
 bool windows_desktop_create(void);
+bool windows_desktop_create_background(void);
+bool window_background_supported(enum WinId id);
+bool windows_move_new_background(const enum WinId *ids,size_t count);
+bool windows_open_new_background(const enum WinId *ids,size_t count);
+bool window_move_to_new_desktop(enum WinId id);
 bool windows_desktop_close(unsigned number);
 bool window_move_to_desktop(enum WinId id,unsigned number);
 bool window_can_move_to_desktop(enum WinId id,unsigned number);
@@ -58,6 +63,7 @@ void windows_receive_message(uint32_t topic,uint64_t changed);
 void windows_size(int width, int height);
 int windows_width(void);
 int windows_height(void);
+void window_prepare_panel(enum WinId id);
 void window_open(enum WinId id);
 void window_open_content(const char *app_id);
 void window_close(enum WinId id);

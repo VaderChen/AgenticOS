@@ -87,6 +87,19 @@ const char *tr(unsigned id) {
   if (id == T_dependency_after) return "Starts after";
   if (id == T_services_dependencies_error) return "Could not read service dependencies";
   if (id == T_boot_first) return "Boot to first desktop frame";
+  if (id == T_dispatch_thermal) return "Thermal limit";
+  if (id == T_dispatch_low_power) return "Low Power Mode";
+  if (id == T_agent_ram) return "Dispatch RAM";
+  if (id == T_dispatch_slots) return "Agent slots";
+  if (id == T_dispatch_memory) return "RAM pressure";
+  if (id == T_dispatch_cgroup_memory) return "Group RAM limit";
+  if (id == T_dispatch_cpu_affinity) return "CPU affinity";
+  if (id == T_dispatch_cgroup_cpu) return "Group CPU quota";
+  if (id == T_dispatch_cgroup_pids) return "Group task limit";
+  if (id == T_dispatch_contention) return "Busy";
+  if (id == T_dispatch_capacity) return "Normal";
+  if (id == T_dispatch_cpu) return "CPU busy";
+  if (id == T_dispatch_io) return "I/O busy";
   if (id == T_boot_latest_first) return "Boot to current desktop frame";
   return "";
 }
@@ -1599,6 +1612,22 @@ static void verify_swap_metrics(void) {
   puts("交換空間的頁面切換、快照保留、zram 詳情、速率與空狀態通過。");
 }
 
+static int meter_start, meter_end, meter_bars, meter_filled;
+void label(int x,int y,const char *text,uint32_t color,int scale,int right) {
+  (void)y; (void)color; (void)scale;
+  assert(!strcmp(text,"2 / 4 · Busy"));
+  meter_start=x+text_width(text);
+  meter_end=right;
+  meter_bars=meter_filled=0;
+}
+void rect(int x,int y,int w,int h,uint32_t color) {
+  (void)y;
+  assert(x>meter_start && w>0 && x+w<=meter_end && h==7);
+  meter_start=x+w;
+  ++meter_bars;
+  if (color==ACCENT) ++meter_filled;
+}
+
 static void verify_pressure_metrics(void) {
   page = PRESSURE;
   samples = count = 0;
@@ -1610,16 +1639,32 @@ static void verify_pressure_metrics(void) {
   deliver("R\t2\tpressure_io\tI/O\t0.00\t%");
   deliver("R\t3\tpressure_cpu_some\tCPU\t3.20 / 1.20 / 0.70\t");
   deliver("R\t4\tpressure_load\tLoad\t2.55 / 1.55 / 0.74\t");
-  assert(querying && view_count() == 2);
+  deliver("R\t5\tagent_dispatch\tAgent\t2 / 4\tcontention");
+  assert(querying && view_count() == 3);
   deliver("END");
   assert(!querying && !*error && samples == 1);
+  assert(!strcmp(reading_label(&view_rows()[2]),"Agent slots"));
+  assert(!strcmp(dispatch_reason(view_rows()[2].unit),"Busy"));
+  dispatch_reading(&view_rows()[2],16,0,300);
+  assert(meter_bars==4 && meter_filled==2);
+  dispatch_reading(&view_rows()[2],16,0,142);
+  assert(!meter_bars);
+  assert(!strcmp(dispatch_reason("thermal"),"Thermal limit"));
+  assert(!strcmp(dispatch_reason("low_power"),"Low Power Mode"));
+  assert(!strcmp(dispatch_reason("unknown"),"Unknown"));
+  assert(!strcmp(dispatch_reason("cgroup_memory"),"Group RAM limit"));
+  assert(!strcmp(dispatch_reason("cpu_affinity"),"CPU affinity"));
+  assert(!strcmp(dispatch_reason("cgroup_cpu"),"Group CPU quota"));
+  assert(!strcmp(dispatch_reason("cgroup_pids"),"Group task limit"));
+  assert(!strcmp(dispatch_reason("memory"),"RAM pressure"));
   assert(charts[0][HISTORY-1] > 3 && charts[1][HISTORY-1] < 0 && charts[2][HISTORY-1] == 0);
   assert(pressure_scale() == 5 && !strcmp(view_rows()[1].value,"2.55 / 1.55 / 0.74"));
 
   deliver("BEGIN\tpressure");
   deliver("R\t0\tpressure_cpu\tCPU\t22.10\t%");
   deliver("END");
-  assert(!querying && !receiving && *error && samples == 1 && view_count() == 2);
+  assert(!querying && !receiving && *error && samples == 1 && view_count() == 3);
+  assert(!strcmp(view_rows()[2].value,"2 / 4"));
   monitor_close();
 }
 
@@ -1634,11 +1679,39 @@ static void verify_live_pressure(void) {
     poll(&event,1,20);
     monitor_poll();
   }
-  assert(samples && view_count() == 8 && !*error);
-  assert(!strcmp(view_rows()[5].key,"pressure_load") && strcmp(view_rows()[5].value,"— / — / —"));
+  assert(samples && view_count() == 17 && !*error);
+  assert(!strcmp(view_rows()[0].key,"agent_dispatch"));
+  assert(strcmp(dispatch_reason(view_rows()[0].unit),"Unknown"));
+  assert(!strcmp(reading_label(&view_rows()[1]),"Dispatch RAM"));
+  assert(!strcmp(view_rows()[1].unit,"MiB") && !strcmp(view_rows()[2].unit,"MiB"));
+  assert(!strcmp(view_rows()[3].key,"agent_group_ram"));
+  assert(!strcmp(view_rows()[4].key,"agent_cpu_quota"));
+  assert(!strcmp(view_rows()[5].key,"agent_affinity"));
+  assert(!strcmp(view_rows()[6].key,"agent_tasks"));
+  assert(!strcmp(view_rows()[7].key,"agent_threads"));
+  assert(!strcmp(view_rows()[7].value,"auto") || atoi(view_rows()[7].value)>0);
+  assert(!strcmp(view_rows()[8].key,"agent_cache") && !strcmp(view_rows()[8].unit,"MiB"));
+  if (getenv("AOS_PRESSURE_LOW_POWER")) {
+    int used=0,capacity=0;
+    assert(sscanf(view_rows()[0].value,"%d / %d",&used,&capacity)==2);
+    assert(used>0 && used<=(capacity+1)/2 && atoi(view_rows()[7].value)>0);
+    if (used>1) assert(!strcmp(dispatch_reason(view_rows()[0].unit),"Low Power Mode"));
+  }
+  if (getenv("AOS_PRESSURE_LIMITS")) {
+    assert(!strcmp(view_rows()[3].unit,"MiB"));
+    assert(atoi(view_rows()[3].value)<=512);
+    assert(atoi(view_rows()[1].value)<=atoi(view_rows()[3].value));
+    assert(!strcmp(view_rows()[4].value,"2"));
+    assert(atoi(view_rows()[6].value)>0 && atoi(view_rows()[6].value)<48);
+    assert(atoi(view_rows()[7].value)>0 && atoi(view_rows()[7].value)<=2);
+    assert(!strcmp(view_rows()[8].value,"128"));
+  }
+  const char *cap = getenv("AGENTICOS_MAX_PARALLEL_SAMPLES");
+  if (cap && !strcmp(cap,"1")) assert(!strcmp(view_rows()[0].value,"1 / 1"));
+  assert(!strcmp(view_rows()[14].key,"pressure_load") && strcmp(view_rows()[14].value,"— / — / —"));
   monitor_visible = false;
   monitor_poll();
-  assert(page_paused && monitor_fd() < 0 && view_count() == 8);
+  assert(page_paused && monitor_fd() < 0 && view_count() == 17);
   monitor_visible = true;
   monitor_poll();
   assert(!page_paused && monitor_fd() >= 0);

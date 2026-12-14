@@ -64,7 +64,7 @@ enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, M
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
        MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN, MENU_MAIL, MENU_NETFLIX,
-       MENU_SVN, MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOPMENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
+       MENU_SVN, MENU_BACKGROUND_DESKTOP, MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
 static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_VOICE},
@@ -87,7 +87,7 @@ static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_POWER_ACTIONS, IC_POWER},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}, {WIN_NONE, IC_MAIL},
                                             {WIN_NONE, IC_FILM},
-                                            [MENU_SVN]={WIN_SVN,IC_BRANCH}, [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
+                                            [MENU_SVN]={WIN_SVN,IC_BRANCH}, [MENU_BACKGROUND_DESKTOP]={WIN_NONE,IC_DISPLAY}, [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT, MENU_VIRTUAL_DESKTOPS };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
   MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_VIRTUAL_DESKTOPS,MENU_GROUP_BASE+MENU_APPLICATIONS,
@@ -105,6 +105,8 @@ struct SettingsEntry {
   const char *keywords;
 };
 #define SETTING(panel,icon,keys) {{panel,icon},0,NULL,NULL,keys}
+// 讓分類清單的顯示、搜尋和導覽都使用實際筆數。
+#define SETTING_ROWS(...) {__VA_ARGS__}, (int)(sizeof((struct SettingsEntry[]){__VA_ARGS__}) / sizeof(struct SettingsEntry))
 enum { SETTINGS_CONNECTIONS, SETTINGS_INTERACTION, SETTINGS_DEVICE, SETTINGS_SYSTEM };
 static const struct {
   const char *key;
@@ -112,20 +114,20 @@ static const struct {
   struct SettingsEntry rows[10];
   int count;
 } settings[] = {
-  [SETTINGS_CONNECTIONS] = {"connectivity", T_settings_connectivity, {
+  [SETTINGS_CONNECTIONS] = {"connectivity", T_settings_connectivity, SETTING_ROWS(
     SETTING(WIN_WIFI,IC_WIFI,"wifi wi-fi wlan ethernet dns 無線 有線 網路基地台 無線LAN ネットワーク 와이파이 이더넷"),
     SETTING(WIN_BLUETOOTH,IC_BLUETOOTH,"bluetooth pair devices 藍芽 配對 ペアリング 페어링"),
     SETTING(WIN_PROVIDER,IC_CHAT,"ai api llm model openai claude 模型 金鑰 プロバイダー 모델 공급자"),
     {{WIN_NONE,IC_MONITOR},T_settings_ipmi,"ipmi",NULL,"bmc sensor server management 伺服器 遠端管理"},
-    {{WIN_NONE,IC_MONITOR},T_settings_redfish,"redfish",NULL,"bmc sensor server management 伺服器 遠端管理"}}, 5},
-  [SETTINGS_INTERACTION] = {"interaction", T_settings_interaction, {
+    {{WIN_NONE,IC_MONITOR},T_settings_redfish,"redfish",NULL,"bmc sensor server management 伺服器 遠端管理"})},
+  [SETTINGS_INTERACTION] = {"interaction", T_settings_interaction, SETTING_ROWS(
     SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
     {{WIN_INPUT,IC_KEYBOARD},0,"keyboard",NULL,"keyboard 鍵盤 キーボード 키보드"},
     SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
     SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
     SETTING(WIN_TOUCHPAD,IC_MOUSE,"trackpad tap click typing palm gesture 觸控板 輕點 手勢 防誤觸 トラックパッド タップ 터치패드 탭"),
-    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키")}, 6},
-  [SETTINGS_DEVICE] = {"device", T_settings_device, {
+    SETTING(WIN_MOUSE_KEYS,IC_KEYBOARD,"mouse keys keyboard pointer keypad 滑鼠鍵 鍵盤控制指標 數字鍵盤 マウスキー 마우스 키"))},
+  [SETTINGS_DEVICE] = {"device", T_settings_device, SETTING_ROWS(
     SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
     {{WIN_DISPLAY,IC_SETTINGS},T_theme_title,"theme",linux_open_theme,
       "theme palette appearance assets 主題 配色 素材 外觀 テーマ 色 테마 색상"},
@@ -134,8 +136,8 @@ static const struct {
     SETTING(WIN_POWER_PROFILE,IC_POWER,"power profile energy mode cpu governor 電源模式 省電模式 效能模式 調頻策略 電源モード 전원 모드"),
     SETTING(WIN_POWER_ACTIONS,IC_POWER,"power shutdown restart reboot sleep 關機 重新啟動 シャットダウン 재시작"),
     SETTING(WIN_DOCK,IC_SETTINGS,"dock icon-size position 捷徑 工具列 圖示大小 位置 ドック 도크"),
-    SETTING(WIN_PRINT,IC_PRINTER,"printing printer queue CUPS 裝置 列印 印表機 送印 プリンター 印刷 프린터 인쇄")}, 9},
-  [SETTINGS_SYSTEM] = {"system", T_settings_system, {
+    SETTING(WIN_PRINT,IC_PRINTER,"printing printer queue CUPS 裝置 列印 印表機 送印 プリンター 印刷 프린터 인쇄"))},
+  [SETTINGS_SYSTEM] = {"system", T_settings_system, SETTING_ROWS(
     SETTING(WIN_ACCOUNT,IC_ACCOUNT,"account user login 帳號 本機登入 アカウント 계정"),
     SETTING(WIN_VAULT,IC_LOCK,"vault credential password ssh 憑證 密碼 金庫 資格情報 자격 증명"),
     SETTING(WIN_USAGE,IC_USAGE,"usage tokens quota 用量 額度 トークン 사용량"),
@@ -144,8 +146,9 @@ static const struct {
     SETTING(WIN_DEVELOPMENT,IC_CONSOLE,"developer sdk gcc rust cargo compiler 編譯器 開發套件 コンパイラ 컴파일러"),
     SETTING(WIN_STARTUP_APPS,IC_APPS,"startup apps login items open at login 登入項目 開機啟動 自動開啟 ログイン項目 시작 앱"),
     {{WIN_FILES,IC_APPS},T_files_default_app,"default-apps",files_open_default_settings,
-      "default apps file association extension 副檔名 開啟方式 拡張子 확장자"}}, 8}
+      "default apps file association extension 副檔名 開啟方式 拡張子 확장자"})}
 };
+#undef SETTING_ROWS
 #undef SETTING
 static const struct SettingsEntry display_subpages[] = {
   {{WIN_DISPLAY,IC_TIME},T_screen_idle_settings,"screen-idle",linux_open_display_idle,
@@ -225,7 +228,7 @@ struct MenuLayout {
 };
 
 static int page_count(enum MenuPage page) {
-  if (page == MENU_VIRTUAL_DESKTOPS) return (int)windows_desktop_count()+2;
+  if (page == MENU_VIRTUAL_DESKTOPS) return (int)windows_desktop_count()+3;
   return menu_pages[page].count + (page == MENU_ROOT && linux_host_fullscreen_supported());
 }
 
@@ -233,7 +236,8 @@ static int page_item(enum MenuPage page,int row) {
   if (page == MENU_VIRTUAL_DESKTOPS) {
     int count = (int)windows_desktop_count();
     if (row < count) return MENU_FIRST_DESKTOP+row;
-    return row == count ? MENU_NEW_DESKTOP : MENU_CLOSE_DESKTOP;
+    if (row == count) return MENU_BACKGROUND_DESKTOP;
+    return row == count+1 ? MENU_NEW_DESKTOP : MENU_CLOSE_DESKTOP;
   }
   if (page == MENU_ROOT && linux_host_fullscreen_supported() && row >= LENGTH(menu_root)-1)
     return row == LENGTH(menu_root)-1 ? MENU_EXIT_FULLSCREEN : MENU_POWER;
@@ -549,7 +553,7 @@ void shell_menu_close(void) {
 static bool menu_item_enabled(int index) {
   if (index == MENU_SWITCHER) return windows_switcher_available();
   if (index == MENU_SHOW_DESKTOP) return windows_desktop_available();
-  if (index == MENU_NEW_DESKTOP) return windows_desktop_switch_available() && windows_desktop_count() < VIRTUAL_DESKTOP_LIMIT;
+  if (index == MENU_NEW_DESKTOP || index == MENU_BACKGROUND_DESKTOP) return windows_desktop_switch_available() && windows_desktop_count() < VIRTUAL_DESKTOP_LIMIT;
   if (index == MENU_CLOSE_DESKTOP) return windows_desktop_switch_available() && windows_desktop_count() > 1;
   if (index >= MENU_FIRST_DESKTOP && index < MENU_GROUP_BASE) return windows_desktop_switch_available();
   return true;
@@ -588,7 +592,8 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
       label_width -= 24;
       if (number == windows_desktop_current())
         linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
-    } else if (i == MENU_NEW_DESKTOP) title = tr(T_virtual_desktop_new);
+    } else if (i == MENU_BACKGROUND_DESKTOP) title = tr(T_virtual_desktop_background);
+    else if (i == MENU_NEW_DESKTOP) title = tr(T_virtual_desktop_new);
     else if (i == MENU_CLOSE_DESKTOP) title = tr(T_virtual_desktop_close);
     else if (i >= MENU_DESKTOP && i <= MENU_AGENT) {
       enum HomeMode mode = desktop_menu_mode(i-MENU_DESKTOP);
@@ -655,6 +660,7 @@ static void select_menu(int index) {
     else if (index == MENU_MAIL) app_view_open_mail();
     else if (index == MENU_SVN) svn_open(NULL);
     else if (index == MENU_NETFLIX) send_frame('L',NETFLIX_APP_ID);
+    else if (index == MENU_BACKGROUND_DESKTOP) windows_desktop_create_background();
     else if (index == MENU_NEW_DESKTOP) windows_desktop_create();
     else if (index == MENU_CLOSE_DESKTOP) windows_desktop_close(windows_desktop_current());
     else if (index >= MENU_FIRST_DESKTOP) windows_desktop_switch((unsigned)(index-MENU_FIRST_DESKTOP+1));

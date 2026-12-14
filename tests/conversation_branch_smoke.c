@@ -6,6 +6,7 @@
 #include "../linux/quick-launch.h"
 #include <stdio.h>
 #include <unistd.h>
+#include <poll.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
@@ -84,6 +85,58 @@ static void press(unsigned key) {
 static bool ends_with(const char *text,const char *suffix) {
     size_t length = strlen(text), ending = strlen(suffix);
     return length >= ending && same(text+length-ending,suffix);
+}
+static void wait_image_picker(void) {
+    uint64_t deadline=hal.millis()+8000;
+    while ((file_picker_fd() >= 0 || file_picker_reap_pending()) && hal.millis()<deadline) {
+        struct pollfd fd={file_picker_fd(),POLLIN,0};
+        poll(&fd,1,10);
+        file_picker_poll();
+    }
+    assert(file_picker_fd()<0 && !file_picker_reap_pending());
+    render(NULL);
+}
+static void image_picker_smoke(void) {
+    on_frame('C',"picture");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tpicture\t9\t0");
+    render(NULL);
+    struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    tap(chat_starter_box(chat_welcome_box(area.w,area.h),3));
+    assert(window_focus()==WIN_FILE_PICKER && file_picker_belongs_to(WIN_NONE));
+    wait_image_picker();
+    press(KEY_ESCAPE);
+    assert(!*draft && !window_get(WIN_FILE_PICKER)->open && !submitted);
+    copy(draft,sizeof draft,"換成藍色");
+    shortcut(KEY_I);
+    assert(window_focus()==WIN_FILE_PICKER);
+    wait_image_picker();
+    press(KEY_END);
+    press(KEY_ENTER);
+    wait_image_picker();
+    assert(window_focus()==WIN_NONE && draft_focused && !submitted);
+    assert(same(draft,"圖生圖： \"/tmp/我的 \"\"照片\"\".PnG\" 換成藍色"));
+    render(NULL);
+    struct ControlRect ratio = chat_toolbar(area.w-24).box[CHAT_SIZE];
+    assert(ratio.w && same(chat_image_ratio(),"1:1"));
+    tap(ratio);
+    assert(same(chat_image_ratio(),"5:3"));
+    chat_cycle_strength();
+    tap(ratio);
+    assert(same(chat_image_ratio(),"3:5") && chat_image_strength(NULL)==80);
+    assert(strstr(draft,"--size 384x640 --strength 80% 換成藍色"));
+    copy(draft,sizeof draft,"/image --seed=42 --size=384x640 sky");
+    chat_cycle_size();
+    assert(same(draft,"/image --seed=42 --size 512x512 sky"));
+    tap(chat_toolbar(area.w-24).box[CHAT_PICK_IMAGE]);
+    assert(window_focus()==WIN_FILE_PICKER);
+    wait_image_picker();
+    on_frame('C',"other");
+    copy(draft,sizeof draft,"新對話草稿");
+    press(KEY_END);
+    press(KEY_ENTER);
+    wait_image_picker();
+    assert(same(draft,"新對話草稿") && !submitted);
+    puts("選圖取消、快捷鍵、混合大小寫副檔名、引號、保留草稿、隔離過期選圖通過。");
 }
 static void message_context(unsigned row) {
     const struct DockWorkspace area = desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
@@ -685,6 +738,10 @@ int main(int argc,char **argv) {
         on_frame('@',tokens[i]);
         assert(desktop_mode() == modes[i]);
     }
+    if (getenv("AOS_CHAT_IMAGE_PICKER_SMOKE")) {
+        image_picker_smoke();
+        return 0;
+    }
     if (getenv("AOS_PENDING_REPLY_SEARCH_SMOKE")) {
         pending_reply_search_smoke();
         return 0;
@@ -775,6 +832,97 @@ int main(int argc,char **argv) {
     shortcut(KEY_T);
     assert(traces == 2 && ends_with(trace_request,"\tsource\t8\ta\t"));
     window_close(WIN_TOOL_LOG);
+    assert(chat_image_prompt("圖生圖：換成藍色") && chat_image_prompt("/image: night"));
+    assert(!chat_image_prompt("/image-info") && !chat_image_prompt("文生圖是什麼"));
+    char image_part[13100];
+    on_frame(CONVERSATION_EDIT_FRAME,"image-page\tsource\t6\t7\t0\tbad");
+    assert(!chat_branch.images[1].parts);
+    for (int part=0; part<8; ++part) {
+        int n=snprintf(image_part,sizeof image_part,"image-page\tsource\t6\t7\t%d\t%s",part,part ? "" : "/tmp/test.png\t");
+        for (int j=0; j<3200; ++j) memcpy(image_part+n+4*j,"/wAA",4);
+        image_part[n+12800]=0;
+        on_frame(CONVERSATION_EDIT_FRAME,image_part);
+        assert(chat_branch.images[1].parts == (unsigned)part+1);
+    }
+    assert(chat_branch.images[1].pixels[25599] == 0xff0000);
+    assert(same(chat_branch.images[1].path,"/tmp/test.png"));
+    render(NULL);
+    assert(chat_branch.images[1].hit.w == CHAT_IMAGE_SIDE && chat_branch.images[1].hit.h > 0);
+    assert(chat_branch.images[1].edit.w == CONTROL_QUICK_WIDTH);
+    tap(chat_branch.images[1].edit);
+    assert(same(draft,"圖生圖： \"/tmp/test.png\" 未送出的草稿"));
+    chat_image_chosen("/tmp/second file.png",active);
+    assert(same(draft,"圖生圖： \"/tmp/second file.png\" 未送出的草稿"));
+    render(NULL);
+    struct ChatToolbar image_tools = chat_toolbar(area.w-24);
+    struct ControlRect strength = image_tools.box[CHAT_STRENGTH];
+    assert(strength.w>0 && strength.x+strength.w<=image_tools.box[CHAT_PICK_IMAGE].x);
+    assert(image_tools.strength==65);
+    for (int width=520; width<=1200; ++width) {
+        struct ChatToolbar layout=chat_toolbar(width-24);
+        struct ControlRect b=layout.box[CHAT_STRENGTH];
+        if (!b.w) continue;
+        struct ControlRect size=layout.box[CHAT_SIZE];
+        assert(layout.left>=agent_sidebar_width(width)+24 && layout.left==(size.w ? size.x : b.x));
+        if (size.w) assert(size.x+size.w+CONTROL_QUICK_GAP==b.x);
+        assert(b.x+b.w+CONTROL_QUICK_GAP==layout.box[CHAT_PICK_IMAGE].x);
+    }
+    tap(strength);
+    assert(same(draft,"圖生圖： \"/tmp/second file.png\" --strength 80% 未送出的草稿"));
+    chat_image_chosen("/tmp/我的 \"照片\".png",active);
+    assert(chat_image_strength(NULL)==80);
+    tap(strength);
+    tap(strength);
+    assert(same(draft,"圖生圖： \"/tmp/我的 \"\"照片\"\".png\" --strength 25% 未送出的草稿"));
+    copy(draft,sizeof draft,"/edit-image --seed=0 --strength 45% watercolor");
+    assert(chat_image_strength(NULL)==45);
+    chat_cycle_strength();
+    assert(same(draft,"/edit-image --seed=0 --strength 65% watercolor"));
+    chat_image_chosen("/tmp/photo.png",active);
+    assert(same(draft,"圖生圖： \"/tmp/photo.png\" --seed=0 --strength 65% watercolor"));
+    copy(draft,sizeof draft,"/edit-image --strength 25% --seed 942 blue");
+    chat_cycle_strength();
+    assert(same(draft,"/edit-image --strength 45% --seed 942 blue"));
+    copy(draft,sizeof draft,"/edit-image --seed 123");
+    chat_cycle_strength();
+    assert(same(draft,"/edit-image --seed 123 --strength 80% "));
+    copy(draft,sizeof draft,"/edit-image --strength=72% watercolor");
+    chat_cycle_strength();
+    assert(same(draft,"/edit-image --strength 80% watercolor"));
+    copy(draft,sizeof draft,"圖生圖：換成藍色");
+    chat_cycle_strength();
+    assert(same(draft,"圖生圖： --strength 80% 換成藍色"));
+    copy(draft,sizeof draft,"/edit-image --strength 98% test");
+    assert(!chat_image_strength(NULL));
+    copy(draft,sizeof draft,"/image green");
+    assert(!chat_toolbar(area.w-24).box[CHAT_STRENGTH].w);
+    copy(draft,sizeof draft,"/edit-image ");
+    memset(draft+12,'x',sizeof draft-13);
+    draft[sizeof draft-1]=0;
+    chat_cycle_strength();
+    assert(status_id==T_chat_image_path_error && strlen(draft)==sizeof draft-1 && draft[12]=='x');
+    copy(draft,sizeof draft,"圖生圖： \"/tmp/second file.png\" 未送出的草稿");
+    char long_path[DRAFT+1];
+    memset(long_path,'z',DRAFT);
+    long_path[0]='/';
+    long_path[DRAFT]=0;
+    chat_image_chosen(long_path,active);
+    assert(status_id==T_chat_image_path_error && same(draft,"圖生圖： \"/tmp/second file.png\" 未送出的草稿"));
+    copy(draft,sizeof draft,"未送出的草稿");
+    set_status("ready");
+    for (int span=280; span<=720; ++span) {
+        struct ControlRect welcome = {0,0,span,192};
+        for (int i=0; i<CHAT_STARTERS; ++i) {
+            struct ControlRect b=chat_starter_box(welcome,i);
+            assert(b.w>0 && b.x+b.w<=span && b.y+b.h<=welcome.h);
+            if (i) {
+                struct ControlRect prev=chat_starter_box(welcome,i-1);
+                assert(prev.y+prev.h<=b.y || prev.x+prev.w<=b.x);
+            }
+        }
+    }
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tsource\t6\t0\t4\t7\t8");
+    assert(!chat_branch.images[1].parts);
     on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t5\n7\t2\t報告.md\n");
     assert(!chat_branch.outputs[1].total);
     on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t6\n4\t1\t不屬於回答.md\n");

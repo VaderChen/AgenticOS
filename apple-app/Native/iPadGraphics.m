@@ -1,5 +1,6 @@
 #define PY_SSIZE_T_CLEAN
 #include "DesktopBridge.h"
+#include "FrameSync.h"
 #if TARGET_OS_OSX || (TARGET_OS_IOS && !TARGET_OS_SIMULATOR)
 #if TARGET_OS_OSX
 #include <Python3/Python.h>
@@ -71,14 +72,25 @@ void *aos_snapshot_create(void *first, void *second, void *third, unsigned width
         // 每個 SIMD 群組處理一列，多列共用同一次執行緒群組派送。
         NSUInteger rows = MIN((NSUInteger)4, snapshot.pipeline.maxTotalThreadsPerThreadgroup / lanes);
         snapshot.threads = MTLSizeMake(lanes, rows, 1);
-        snapshot.groups = (width + lanes * 8 - 1) / (lanes * 8);
+        snapshot.groups = (width + lanes * 4 - 1) / (lanes * 4);
         size_t size = ((size_t)width * height * sizeof(uint32_t) + 4095) & ~(size_t)4095;
         snapshot.source = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
-        snapshot.changes = [device newBufferWithLength:snapshot.groups * height options:MTLResourceStorageModeShared];
+        // 變動位併入同步遮罩。兩位元組取樣區對齊到偶數，整個緩衝區供 blit 四位元組對齊。
+        NSUInteger blocks = snapshot.groups * height;
+        NSUInteger bytes = (3 * blocks + 3) & ~(NSUInteger)3;
+        snapshot.changes = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         if (!snapshot.source || !snapshot.changes) return NULL;
         *pixels = snapshot.source.contents;
         return (__bridge_retained void *)snapshot;
     }
+}
+
+// 呼叫端持有唯一的寫入保留，且上一個 GPU 命令已結束。
+void aos_snapshot_invalidate(void *context) {
+    if (!context) return;
+    AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+    NSUInteger count = snapshot.groups * snapshot.height;
+    memset(snapshot.changes.contents, 0, count);
 }
 
 void *aos_snapshot_source(void *context) {
@@ -95,6 +107,22 @@ void aos_snapshot_destroy(void *context) {
 static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned latest, unsigned slot, bool first,
                                             id<MTLBuffer> source, size_t offset, size_t pitch) {
     id<MTLCommandBuffer> command = [snapshot.queue commandBuffer];
+    // 首張與 FIFO 一定發布。兩端列距都等於可見寬度時，整張只需一次連續複製。
+    if (first && snapshot.stride == snapshot.width && pitch == snapshot.width * sizeof(uint32_t)) {
+        NSUInteger bytes = pitch * snapshot.height;
+        if (offset > source.length || bytes > source.length - offset || bytes > snapshot.slots[slot].length)
+            return nil;
+        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+        if (!blit) return nil;
+        command.label = @"AgenticOS full frame snapshot";
+        [blit copyFromBuffer:source sourceOffset:offset toBuffer:snapshot.slots[slot] destinationOffset:0 size:bytes];
+        // 兩半僅當前槽有效，同時清除變動和取樣有效位。對齊可能涵蓋已失效的取樣。
+        NSUInteger blocks = snapshot.groups * snapshot.height;
+        NSUInteger end = (blocks + 3) & ~(NSUInteger)3;
+        [blit fillBuffer:snapshot.changes range:NSMakeRange(0, end) value:(uint8_t)(0x11u << slot)];
+        [blit endEncoding];
+        return command;
+    }
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return nil;
     command.label = @"AgenticOS fbdev snapshot";
@@ -105,7 +133,7 @@ static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned
     [encoder setBuffer:snapshot.changes offset:0 atIndex:3];
     const uint32_t layout[] = {(uint32_t)snapshot.width, (uint32_t)snapshot.stride,
                                (uint32_t)snapshot.groups, first ? 2u : (unsigned)(latest != slot),
-                               (uint32_t)snapshot.height, (uint32_t)(pitch / sizeof(uint32_t))};
+                               (uint32_t)snapshot.height, (uint32_t)(pitch / sizeof(uint32_t)), 1u << slot};
     [encoder setBytes:layout length:sizeof layout atIndex:4];
     NSUInteger rows = snapshot.threads.height;
     [encoder dispatchThreadgroups:MTLSizeMake(snapshot.groups, (snapshot.height + rows - 1) / rows, 1)
@@ -114,9 +142,30 @@ static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned
     return command;
 }
 
+// 只讀取遮罩區。末端的對齊填充和取樣也可能含 0x08，不得納入判定。
+static bool snapshot_changed(const uint8_t *states, NSUInteger count) {
+    while (count >= 64) {
+        simd_uchar16 words[4];
+        memcpy(words, states, sizeof words);
+        simd_uchar16 bits = (words[0] | words[1]) | (words[2] | words[3]);
+        if (simd_any((bits & 8) != 0)) return true;
+        states += 64;
+        count -= 64;
+    }
+    while (count >= 8) {
+        uint64_t bits;
+        memcpy(&bits, states, sizeof bits);
+        if (bits & UINT64_C(0x0808080808080808)) return true;
+        states += 8;
+        count -= 8;
+    }
+    while (count--) if (*states++ & 8) return true;
+    return false;
+}
+
 static int snapshot_result(AOSFrameSnapshot *snapshot, id<MTLCommandBuffer> command, bool first) {
     if (command.status != MTLCommandBufferStatusCompleted) return -1;
-    return first || memchr(snapshot.changes.contents, 1, snapshot.groups * snapshot.height) != NULL;
+    return first || snapshot_changed(snapshot.changes.contents, snapshot.groups * snapshot.height);
 }
 
 // Linux 可在翻頁呼叫返回後立刻覆寫 fbdev，須先完成這次 GPU 快照。
@@ -262,6 +311,7 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic) uint64_t wallpaperSharedFrames;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
+@property(nonatomic, strong) id<MTLTexture> sceneColor, sceneDepth;
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
 @property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers, themeGlass;
@@ -409,14 +459,34 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
         graphics.depthState = [graphics.device newDepthStencilStateWithDescriptor:depth];
     }
     if (!graphics.scenePipeline || !graphics.depthState) return false;
-    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                         width:width height:height mipmapped:NO];
-    descriptor.storageMode = MTLStorageModePrivate;
-    descriptor.usage = MTLTextureUsageRenderTarget;
-    id<MTLTexture> color = [graphics.device newTextureWithDescriptor:descriptor];
-    descriptor.pixelFormat = MTLPixelFormatDepth32Float;
-    id<MTLTexture> depth = [graphics.device newTextureWithDescriptor:descriptor];
-    if (!color || !depth) return false;
+    // 場景同步提交，只保留最近一組尺寸。兩個附件每幀都清除，不依賴上次的內容。
+    if (graphics.sceneColor.width != width || graphics.sceneColor.height != height) {
+        graphics.sceneColor = nil;
+        graphics.sceneDepth = nil;
+        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                             width:width height:height mipmapped:NO];
+        descriptor.storageMode = MTLStorageModePrivate;
+        descriptor.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> color = [graphics.device newTextureWithDescriptor:descriptor];
+        if (!color) return false;
+        descriptor.pixelFormat = MTLPixelFormatDepth32Float;
+        // 深度不回讀也不跨渲染階段，在 Apple GPU 上只使用磚塊記憶體。
+        id<MTLTexture> depth = nil;
+        if ([graphics.device supportsFamily:MTLGPUFamilyApple1]) {
+            descriptor.storageMode = MTLStorageModeMemoryless;
+            depth = [graphics.device newTextureWithDescriptor:descriptor];
+        }
+        if (!depth) {
+            descriptor.storageMode = MTLStorageModePrivate;
+            depth = [graphics.device newTextureWithDescriptor:descriptor];
+        }
+        if (!depth) return false;
+        graphics.sceneColor = color;
+        graphics.sceneDepth = depth;
+    }
+    id<MTLTexture> color = graphics.sceneColor, depth = graphics.sceneDepth;
+    [color setPurgeableState:MTLPurgeableStateNonVolatile];
+    if (depth.storageMode == MTLStorageModePrivate) [depth setPurgeableState:MTLPurgeableStateNonVolatile];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = color;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -428,19 +498,23 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
     pass.depthAttachment.clearDepth = 1;
     id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
     id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
-    if (!encoder) return false;
+    if (!encoder) { graphics.sceneColor = graphics.sceneDepth = nil; return false; }
     [encoder setRenderPipelineState:graphics.scenePipeline];
     [encoder setDepthStencilState:graphics.depthState];
     [encoder setVertexBuffer:storage offset:0 atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:count];
     [encoder endEncoding];
     id<MTLBlitCommandEncoder> copy = [command blitCommandEncoder];
-    if (!copy) return false;
+    if (!copy) { graphics.sceneColor = graphics.sceneDepth = nil; return false; }
     [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                 sourceSize:MTLSizeMake(width, height, 1) toBuffer:storage destinationOffset:input
     destinationBytesPerRow:stride destinationBytesPerImage:stride * height];
     [copy endEncoding];
-    if (!finish(graphics, command)) return false;
+    bool completed = finish(graphics, command);
+    // 回讀後允許系統回收附件內容，下次送件時會重新清除。
+    [color setPurgeableState:MTLPurgeableStateVolatile];
+    if (depth.storageMode == MTLStorageModePrivate) [depth setPurgeableState:MTLPurgeableStateVolatile];
+    if (!completed) return false;
     graphics.scenes++;
     return true;
 }
@@ -1180,7 +1254,7 @@ static PyObject *stage_source_rows(PyObject *self, PyObject *args) {
     Py_buffer source, target;
     Py_ssize_t width, stride, height;
     if (!PyArg_ParseTuple(args, "y*w*nnn", &source, &target, &width, &stride, &height)) return NULL;
-    Py_ssize_t changed = 0;
+    Py_ssize_t changed = 0, written = 0;
     bool valid = width > 0 && stride >= width && height > 0 && source.len >= width &&
                  height - 1 <= (source.len - width) / stride && height <= target.len / width &&
                  ((uintptr_t)source.buf + source.len <= (uintptr_t)target.buf ||
@@ -1189,16 +1263,15 @@ static PyObject *stage_source_rows(PyObject *self, PyObject *args) {
         for (Py_ssize_t y = 0; y < height; y++) {
             const uint8_t *from = (const uint8_t *)source.buf + y * stride;
             uint8_t *to = (uint8_t *)target.buf + y * width;
-            if (memcmp(from, to, width) != 0) {
-                memcpy(to, from, width);
-                changed++;
-            }
+            size_t count = aos_sync_pixel_row(to, from, (size_t)width);
+            changed += count != 0;
+            written += count;
         }
     }
     PyBuffer_Release(&target);
     PyBuffer_Release(&source);
     if (!valid) Py_RETURN_NONE;
-    return PyLong_FromSsize_t(changed);
+    return Py_BuildValue("(nn)", changed, written);
 }
 
 static PyMethodDef stage_method = {"stage_source_rows", stage_source_rows, METH_VARARGS, NULL};

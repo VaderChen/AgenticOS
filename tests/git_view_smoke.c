@@ -349,6 +349,16 @@ int main(int argc,char **argv) {
     }
     desktop_set_language(1);
     assert(git.context_index==1);
+    assert(!git.ignore_space_change && git_view_key(KEY_W,true,false));
+    wait_for_git();
+    assert(git.diff && !git.diff->start && git.ignore_space_change && git.diff->additions==82);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_show_space).w);
+    const struct ControlRect spaces=space_button(w);
+    assert(spaces.x>=back_button().x+back_button().w && spaces.x+spaces.w<context_bar(w).x);
+    git_view_tap(spaces.x+4,spaces.y+5,w,h,false);
+    wait_for_git();
+    assert(git.diff && !git.ignore_space_change && git.diff->additions==83);
     const struct ControlRect compact=control_segment(context_bar(w),0,3);
     git_view_tap(compact.x+5,compact.y+5,w,h,false);
     wait_for_git();

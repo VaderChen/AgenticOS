@@ -34,7 +34,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+mod apple_tools;
 mod quick_launch;
+#[cfg(target_os = "linux")]
+pub mod images;
 mod tool_log;
 mod conversation_export;
 mod conversation_history;
@@ -611,6 +615,10 @@ impl Session {
                     "trace-page\t{}\t{}\t{traced}", t.id, self.conversation_revision
                 ))?;
             }
+            #[cfg(target_os = "linux")]
+            for &index in &self.conversation_messages {
+                images::preview(&mut self.wire, self.store.followup_directory(), &t.id, self.conversation_revision, index, &t.messages[index-1])?;
+            }
             if let Some(files) = tool_log::file_summary(&self.store.desktop, t, &self.conversation_messages, self.conversation_revision) {
                 self.wire.send(CONVERSATION_EDIT, &files)?;
             }
@@ -936,7 +944,8 @@ impl Session {
             && p.installed && p.native.is_none() && p.rendered_view.is_none()
             && crate::agent::local_tools::manifest(id)? == p.manifest
         {
-            self.wire.send(crate::wire::APP_DOCUMENT, "copy-only")?;
+            let role = if id == crate::regex_lab::ID { "regex" } else { "copy-only" };
+            self.wire.send(crate::wire::APP_DOCUMENT, role)?;
         }
         if crate::table_tools::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "table")?;
@@ -1156,20 +1165,24 @@ impl Session {
         let plans = &self.store.desktop.plans;
         let now = chrono::Utc::now().timestamp_millis();
         let matched = filter.map(|filter| {
-            plans.iter().rev().filter(|plan| filter.matches(plan, now)).collect::<Vec<_>>()
+            plans.iter().rev().filter_map(|plan| filter.find(plan, now)).collect::<Vec<_>>()
         });
         let total = matched.as_ref().map_or(plans.len(), Vec::len);
         let first = offset.min(total.saturating_sub(ROWS));
         // 以單一訊框提交，避免桌面的可捲動清單讀到混合了不同快照的列。
         let mut payload = format!("r\t{nonce}\t{first}\t{total}\n");
         for index in first..(first + ROWS).min(total) {
-            let plan = matched.as_ref().map_or_else(|| &plans[total-index-1], |matched| matched[index]);
+            let hit = matched.as_ref().map_or_else(
+                || crate::plans::status::PlanHit::unfiltered(&plans[total-index-1]),
+                |matched| matched[index],
+            );
+            let plan = hit.plan;
             let retry = plan.retry_at(now)
                 .and_then(chrono::DateTime::from_timestamp_millis)
                 .map(|time| time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string());
             let copied = plan.origin.as_ref().and_then(|origin| origin.copied_at())
                 .map(|time| time.format("%Y-%m-%d %H:%M").to_string());
-            let goal = plan.goal.replace(char::is_control, " ");
+            let goal = hit.caption();
             let mut end = goal.len().min(GOAL_BYTES);
             while !goal.is_char_boundary(end) {
                 end -= 1;
@@ -1306,9 +1319,16 @@ impl Session {
                 return reply(&mut self.wire, "b");
             }
             if detail.is_some() || id.len() > 4196 { return reply(&mut self.wire, "e"); }
-            let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel);
-            let result = crate::agent::local_tools::desktop(&mut agent, id)
-                .unwrap_or_else(|error| serde_json::json!({"error":error.to_string()}));
+            let result = (|| -> Result<serde_json::Value> {
+                let request: crate::agent::local_tools::Request = serde_json::from_str(id)?;
+                if let Some(app) = request.open_id()? {
+                    ensure!(self.store.desktop.apps.get(app).is_some_and(|p| p.installed), "not_installed");
+                    self.render(app)?;
+                    return Ok(serde_json::json!({"id":app,"view_sent":true}));
+                }
+                let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel);
+                crate::agent::local_tools::desktop(&mut agent, request)
+            })().unwrap_or_else(|error| serde_json::json!({"error":error.to_string()}));
             return reply(&mut self.wire, &format!("m\t{result}"));
         }
         if matches!(action, "start-reply" | "start-new-reply" | "start-fork-reply") {
@@ -2142,7 +2162,7 @@ impl Session {
         if q.trim().is_empty() {
             return Ok(());
         }
-        self.require_reply_provider()?;
+        self.require_prompt_provider(q)?;
         for (prefix, run) in [("/plan ", false), ("/task ", true)] {
             if let Some(goal) = q.strip_prefix(prefix) {
                 self.plan_create(goal, run)?;
@@ -2179,7 +2199,7 @@ impl Session {
                 Some(source.fork(thread.into(), message, self.branch_title(&source.title), true)
                     .map_err(|_| fault("reply_fork_message"))?)
             } else { None };
-            self.require_reply_provider()?;
+            self.require_prompt_provider(prompt)?;
             let question = Message { role: "user".into(), content: prompt.into() };
             let pending = match branch {
                 Some(branch) => self.store.begin_thread_reply(branch, question)?,
@@ -2191,7 +2211,7 @@ impl Session {
         ensure!(conversation_search::valid_id(thread) &&
             self.store.desktop.sidebar_threads().any(|candidate| candidate.id == thread),
             fault("reply_thread_changed"));
-        self.require_reply_provider()?;
+        self.require_prompt_provider(prompt)?;
         let pending = self.journal_prompt(thread.to_owned(), prompt)?;
         if (self.store.desktop.current != thread || self.store.desktop.home_mode() != HomeMode::Agent)
             && let Err(error) = self.open_conversation_hit(&format!("{thread}\t0"), true)
@@ -2268,6 +2288,12 @@ impl Session {
                 Err(error)
             }
         }
+    }
+
+    fn require_prompt_provider(&self, _prompt: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if images::matches(_prompt) { return Ok(()); }
+        self.require_reply_provider()
     }
 
     fn require_reply_provider(&self) -> Result<()> {
@@ -2439,6 +2465,12 @@ impl Session {
             }
             if stop.load(Ordering::Acquire) {
                 return Err(fault("reply_stopped"));
+            }
+            #[cfg(target_os = "linux")]
+            if pending.is_some() && until.is_none() && images::matches(&question.content)
+                && let Some(answer) = images::answer(&question.content, &self.store.desktop.active()?.messages, self.store.followup_directory(), &stop)
+            {
+                return Ok(answer);
             }
             let mut account;
             let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
@@ -3044,12 +3076,19 @@ impl Session {
     #[cfg(target_os = "linux")]
     pub fn serve_apple_app_library(mut self) -> Result<()> {
         self.native_provider = true;
+        let mut tools = apple_tools::Queue::default();
         loop {
-            let frame = match self.wire.next_frame(None) {
+            let frame = match tools.next(&mut self.wire) {
                 Ok(frame) => frame,
-                Err(error) if matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset) => return Ok(()),
-                Err(error) => return Err(error.into()),
+                Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| matches!(
+                    e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                )) => return Ok(()),
+                Err(error) => return Err(error),
             };
+            if frame.0 == crate::agent::local_tools::APPLE_TOOL_FRAME {
+                tools.enqueue(&mut self.wire, frame.1)?;
+                continue;
+            }
             if frame.0 == b'G' {
                 if crate::valid_language(&frame.1) && self.store.desktop.language != frame.1 {
                     self.store.set_desktop_field(|desktop| &mut desktop.language, frame.1)?;

@@ -25,12 +25,13 @@ const USAGE: &str = "用法
   agenticos --tool-log --result 參照 --transform 步驟 [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-json [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-file [--thread 識別碼] [--data-dir 目錄]
+  agenticos --tool-log --summary-json [清單篩選條件，無須分頁]
   agenticos --tool-log --audit-json [--thread 識別碼] [--latest-question | --question 訊息索引]
     [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
     [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
   agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組|end|before:位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --pointer JSON位置 [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
-  agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--source result|stdout]
+  agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--key 每筆識別欄位路徑] [--source result|stdout]
     [--offset 差異筆數] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --outputs 回答索引 [--export-folder] [--thread 識別碼] [--json] [--data-dir 目錄]
   預設查閱目前對話，最新紀錄在前。頁碼從 1 起算。
@@ -73,6 +74,7 @@ struct Options {
     limit: Option<usize>,
     result: Option<String>,
     compare: Option<String>,
+    key: Option<String>,
     transform: Option<String>,
     contains: Option<String>,
     pointer: Option<String>,
@@ -84,6 +86,7 @@ struct Options {
     export: bool,
     export_file: bool,
     audit: bool,
+    summary: bool,
     outputs: Option<usize>,
     export_folder: bool,
     directory: Option<PathBuf>,
@@ -131,6 +134,7 @@ impl Options {
                 }
                 "--result" if options.result.is_none() => options.result = Some(value()?),
                 "--transform" if options.transform.is_none() => options.transform = Some(value()?),
+                "--key" if options.key.is_none() => options.key = Some(value()?),
                 "--compare" if options.compare.is_none() => options.compare = Some(value()?),
                 "--contains" if options.contains.is_none() => options.contains = Some(value()?),
                 "--pointer" if options.pointer.is_none() => {
@@ -148,6 +152,7 @@ impl Options {
                 "--watch" if !options.watch => options.watch = true,
                 "--export-json" if !options.export => options.export = true,
                 "--export-file" if !options.export_file => options.export_file = true,
+                "--summary-json" if !options.summary => options.summary = true,
                 "--audit-json" if !options.audit => options.audit = true,
                 "--outputs" if options.outputs.is_none() => {
                     let index: usize = value()?.parse().context("回答索引須為正整數")?;
@@ -162,6 +167,12 @@ impl Options {
                 _ => bail!("{USAGE}"),
             }
         }
+        ensure!(
+            !options.summary || (!options.audit && !options.watch && options.offset.is_none()
+                && options.limit.is_none() && options.result.is_none() && options.outputs.is_none()
+                && !options.json),
+            "工具摘要僅支援清單篩選，無須分頁或指定其他輸出模式"
+        );
         ensure!(
             options.reverse.is_none() || (options.result.is_some() && options.contains.is_some()),
             "反向搜尋須搭配 --result 和 --contains"
@@ -178,6 +189,7 @@ impl Options {
             && options.compare.is_none() && options.contains.is_none() && options.page.is_none()
             && options.pointer.is_none() && !options.export && !options.export_file),
             "--transform 須搭配 --result 單獨使用");
+        ensure!(options.key.is_none() || options.compare.is_some(), "--key 須搭配 --compare");
         ensure!(options.compare.is_none() || (options.result.is_some() && options.contains.is_none()
             && options.page.is_none() && !options.export && !options.export_file),
             "--compare 須搭配 --result，可選擇 JSON 路徑與差異起始位置");
@@ -358,7 +370,8 @@ fn write_list(
                 .map(|(i, record)| (Some(i), false, record)),
         );
     let mut total = 0usize;
-    let mut entries = Vec::with_capacity(limit);
+    let mut entries = Vec::with_capacity(if options.summary { 0 } else { limit });
+    let mut summary = tool_result::HistorySummary::default();
     for (index, running, record) in observations {
         if !listed(record, thread)
             || runs
@@ -374,7 +387,7 @@ fn write_list(
             None => None,
         };
         let in_page = total >= offset && total - offset < limit;
-        if in_page || options.state.is_some() || field_query.is_some() {
+        if options.summary || in_page || options.state.is_some() || field_query.is_some() {
             let outcome = if running { LogStatus::Running } else { LogStatus::Outcome(ToolOutcome::of(record)) };
             if options.state.is_some_and(|state| state != outcome) {
                 continue;
@@ -384,7 +397,9 @@ fn write_list(
                 Some(query) => match query.select(record) { Some(value) => Some(value), None => continue },
                 None => None,
             };
-            if in_page {
+            if options.summary {
+                summary.add(record, outcome.status());
+            } else if in_page {
                 let id = index.map_or_else(
                     || format!("p:{}", record.identity_digest()),
                     |i| reference(i, record),
@@ -395,6 +410,11 @@ fn write_list(
             }
         }
         total += 1;
+    }
+    if options.summary {
+        serde_json::to_writer(&mut *out, &summary.finish())?;
+        writeln!(out)?;
+        return Ok(());
     }
     if options.json {
         #[derive(Serialize)]
@@ -626,7 +646,9 @@ fn write_result(
         "憑證金庫紀錄只顯示工具狀態與耗時"
     );
     if let Some(steps) = &options.transform {
-        let value = crate::transform::observation(record, id, steps)?;
+        let value = crate::transform::observation(record, id, steps, |other| {
+            lookup(snapshot, thread, other).context("找不到第二份工具結果")
+        })?;
         if options.json {
             writeln!(out, "{value}")?;
         } else {
@@ -642,6 +664,7 @@ fn write_result(
             options.source.unwrap_or(tool_result::FieldSource::Result),
             options.pointer.as_deref().unwrap_or(""),
             options.offset.unwrap_or(0),
+            options.key.as_deref(),
         )?;
         if options.json {
             serde_json::to_writer(&mut *out, &comparison)?;
@@ -906,6 +929,41 @@ mod tests {
     }
 
     #[test]
+    fn summary_groups_namespaces_and_counts_tools_beyond_the_first_page() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let thread = store.desktop.current.clone();
+        let mut calls: Vec<_> = (0..60).map(|i|
+            record(&thread, "run", &format!("probe_{i:02}"), "private output".into())
+        ).collect();
+        let mut other = calls[0].clone();
+        other.arguments = "system {}".into();
+        other.call = "system_call".into();
+        other.duration_ms = Some(0);
+        calls.push(other);
+        let mut failure = calls[59].clone();
+        failure.call = "retry".into();
+        failure.result = json!({"error":"private error"}).to_string();
+        failure.duration_ms = Some(99);
+        calls.push(failure);
+        store.append_observations(calls)?;
+        let snapshot = ToolLogSnapshot::read(directory.path())?;
+        let report = list(&snapshot, &thread, Options { summary: true, ..Options::default() })?;
+        assert_eq!(report["total"], 62);
+        assert_eq!(report["tool_count"], 61);
+        assert_eq!(report["timed"], 62);
+        assert_eq!(report["duration_sum_ms"], 60*42+99);
+        assert_eq!(report["max_duration_ms"], 99);
+        assert_eq!(report["status_counts"]["failed"], 1);
+        assert_eq!(report["top_tools"].as_array().unwrap().len(), 12);
+        assert_eq!(report["top_tools"][0]["name"], "probe_59");
+        assert_eq!(report["top_tools"][0]["status_counts"]["failed"], 1);
+        assert_eq!(report["top_tools"][1]["name"], "probe_00");
+        assert!(!report.to_string().contains("private"));
+        Ok(())
+    }
+
+    #[test]
     fn running_cli_row_keeps_its_reference_when_the_result_arrives() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -926,6 +984,10 @@ mod tests {
             .into_iter().map(str::to_owned))?.unwrap();
         let output = list(&snapshot, &thread, Options { latest: true, ..Options::default() })?;
         assert_eq!(output["total"], 1);
+        let stats = list(&snapshot, &thread, Options { summary: true, latest: true, ..Options::default() })?;
+        assert_eq!(stats["status_counts"]["running"], 1);
+        assert_eq!(stats["timed"], 0);
+        assert!(stats["max_duration_ms"].is_null());
         let entry = &output["entries"][0];
         assert_eq!(entry["status"], "running");
         assert_eq!(entry["result_available"], false);
@@ -1163,6 +1225,13 @@ mod tests {
         assert!(!report.to_string().contains("/device/online"));
         assert!(report["entries"][0].get("field_match").is_none());
 
+        let summary = list(&snapshot, &thread, query(&["--equals", "false", "--summary-json"])?)?;
+        assert_eq!(summary["total"], 1);
+        assert_eq!(summary["duration_sum_ms"], 42);
+        assert_eq!(summary["max_duration_ms"], 42);
+        assert_eq!(summary["top_tools"][0]["name"], "hardware_sensors");
+        assert!(!summary.to_string().contains("online"));
+        assert!(query(&["--summary-json", "--limit", "1"]).is_err());
         let watch = query(&["--watch", "--json", "--equals", "false"])?;
         let mut previous = None;
         watch_updates(&mut Vec::new(), &snapshot, &thread, &watch, &mut previous)?;
@@ -1214,14 +1283,48 @@ mod tests {
     }
 
     #[test]
+    fn tool_log_transform_joins_only_visible_successful_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let lookup = json!({"text":"id,price\nA,12"}).to_string();
+        store.append_observations([
+            record(&thread,"orders","devices",json!({"stdout":"id,n\nA,2\nB,3"}).to_string()),
+            record(&thread,"prices","devices",lookup.clone()),
+            record(&thread,"secret","vault_read",lookup.clone()),
+            record("other","prices","devices",lookup),
+            record(&thread,"failed","devices",json!({"text":"id,price\nA,12","exit_code":1}).to_string()),
+        ])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let base = reference(0, &snapshot.observations[0]);
+        for index in 1..snapshot.observations.len() {
+            let steps = json!([{
+                "op":"table_join","pointer":"/stdout","from":"csv","to":"csv","lookup_format":"csv",
+                "lookup":{"call_id":reference(index,&snapshot.observations[index]),"pointer":"/text"},
+                "join":{"left":[1],"right":[1],"mode":"inner"}
+            }]).to_string();
+            let opts = Options::parse(["--result",&base,"--transform",&steps].into_iter().map(str::to_owned))?.unwrap();
+            let mut out = Vec::new();
+            let result = write_result(&mut out,&snapshot,&thread,&base,&opts);
+            if index == 1 {
+                result?;
+                assert_eq!(out,b"id,n,price\nA,2,12");
+            } else {
+                assert!(result.is_err() && out.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tool_log_compare_keeps_types_pages_and_conversation_scope() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
         let thread = store.desktop.current.clone();
         store.desktop.advanced_home = true;
         let wrap = |value: Value| json!({"stdout":value.to_string()}).to_string();
-        let before = wrap(json!({"devices":{"a/b~c":null,"power":false,"states":[1,2,3],"large":"a".repeat(512)}}));
-        let after = wrap(json!({"devices":{"power":"false","states":[1,4],"new":null,"large":"b".repeat(512)}}));
+        let before = wrap(json!({"items":[{"id":"a","n":3},{"id":"b"}],"devices":{"a/b~c":null,"power":false,"states":[1,2,3],"large":"a".repeat(512)}}));
+        let after = wrap(json!({"items":[{"id":"b"},{"id":"a","n":4}],"devices":{"power":"false","states":[1,4],"new":null,"large":"b".repeat(512)}}));
         store.append_observations([
             record(&thread,"early","devices",before.clone()),
             record(&thread,"late","devices",after.clone()),
@@ -1239,6 +1342,19 @@ mod tests {
             write_result(&mut out,&snapshot,&thread,&refs[1],&options)?;
             Ok(serde_json::from_slice(&out)?)
         };
+        let keyed=read(&refs[0],&["--pointer","/items","--key","/id"])?;
+        assert_eq!(keyed["changes"][0]["row"]["after_index"],1);
+        assert_eq!(keyed["changes"][0]["pointer"],"/n");
+        for base in [&refs[2],&refs[3]] {
+            assert!(read(base,&["--pointer","/items","--key","/id"]).is_err());
+        }
+        assert!(Options::parse(["--key","/id"].into_iter().map(str::to_owned)).is_err());
+        let frame=|paths:&str|super::super::page(&store.desktop,
+            &format!("G\t34\t{thread}\t{}\t{}\tstdout\t0\t{paths}",refs[0],refs[1])).unwrap();
+        let page=frame(r#"["/items","/id"]"#);
+        assert!(page.contains("鍵 \"a\" [0 → 1]"),"{page}");
+        assert!(frame(r#"["/items","/missing"]"#).ends_with("\tk\n"));
+        assert!(frame(r#"["/items"]"#).ends_with("\ti\n"));
         let first = read(&refs[0], &["--pointer","/devices"])?;
         assert_eq!(first["equal"], false);
         assert_eq!(first["next_offset"], tool_result::COMPARISON_ROWS);
@@ -1266,7 +1382,7 @@ mod tests {
         assert_eq!(read(&refs[1], &[])?["equal"], true);
         assert!(read(&refs[2], &[]).is_err());
         assert!(read(&refs[3], &[]).is_err());
-        assert!(read(&refs[0], &["--offset","8"]).is_err());
+        assert!(read(&refs[0], &["--pointer","/devices","--offset","8"]).is_err());
         assert!(Options::parse(["--compare","ref"].into_iter().map(str::to_owned)).is_err());
 
         let request = format!("G\t31\t{thread}\t{}\t{}\tstdout\t0\t/devices",refs[0],refs[1]);

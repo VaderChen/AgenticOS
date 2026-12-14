@@ -434,6 +434,8 @@ static void verify_narrow_threads(int left) {
     char name[PATH_MAX];
     if (capture) snprintf(name,sizeof name,"%s-%u.ppm",capture,language);
     draw(capture ? name : NULL);
+    struct ControlRect live = thread_live_button(right);
+    assert(live.x >= left+80 && live.x+live.w < thread_rank_button(right).x);
     struct ResourceTabs tabs = resource_tabs(right-left);
     for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
       if (!has_resource_tab(page)) continue;
@@ -467,6 +469,31 @@ static void verify_threads(int left,int right) {
   assert(resources.page == RESOURCE_THREADS && process_view_resources_pending());
   finish();
   assert(resources.count == THREAD_COUNT+1 && !resources.notice);
+  struct ControlRect rank = thread_rank_button(right);
+  process_view_tap(rank.x+5,rank.y+5,left,right,480);
+  finish();
+  assert(resources.thread_order == THREAD_TOTAL && resources.count == 32 && !resources.notice);
+  for (size_t j=0;j<resources.count;++j) {
+    assert(resources.rows[j].stamped);
+    if (j) assert(atof(resources.rows[j-1].cpu_value)>=atof(resources.rows[j].cpu_value));
+  }
+  process_view_tap(rank.x+5,rank.y+5,left,right,480);
+  finish();
+  assert(resources.thread_order == THREAD_DEFAULT && resources.count == THREAD_COUNT+1 && !resources.notice);
+  struct ControlRect live = thread_live_button(right);
+  process_view_tap(live.x+5,live.y+5,left,right,480);
+  finish();
+  assert(resources.thread_order == THREAD_LIVE && resources.count == 32 && !resources.notice);
+  for (size_t j=0;j<resources.count;++j) {
+    assert(resources.rows[j].stamped);
+    double percent = atof(resources.rows[j].cpu_value);
+    assert(percent >= 0 && percent <= 100);
+    if (j) assert(atof(resources.rows[j-1].cpu_value)>=percent);
+  }
+  draw(NULL);
+  process_view_tap(live.x+5,live.y+5,left,right,480);
+  finish();
+  assert(resources.thread_order == THREAD_DEFAULT && resources.count == THREAD_COUNT+1 && !resources.notice);
   for (size_t i = 0; i < THREAD_COUNT; ++i) {
     char name[16];
     snprintf(name,sizeof name,"worker-%02u",(unsigned)i);
@@ -474,7 +501,7 @@ static void verify_threads(int left,int right) {
     for (size_t j = 0; j < resources.count; ++j) {
       const struct ResourceRow *row = &resources.rows[j];
       if (row->id == tids[i] && !strcmp(row->title,i ? name : "a b")) {
-        assert(row->thread_state && *row->cpu_seconds && *row->last_cpu);
+        assert(row->thread_state && *row->cpu_value && *row->last_cpu);
         present = true;
       }
     }
@@ -497,13 +524,21 @@ static void verify_threads(int left,int right) {
   snprintf(expected_cpu,sizeof expected_cpu,"%d",worker_cpu);
   snprintf(expected_nice,sizeof expected_nice,"%d",worker_nice);
   bool cpu = false, nice = false;
+  unsigned counters = 0;
   for (size_t i = 0; i < resources.count; ++i) {
     struct ResourceRow *row = &resources.rows[i];
     assert(row->kind != 'Q');
+    if (!strcmp(row->title,"runtime") || !strcmp(row->title,"runqueue_wait") ||
+        !strcmp(row->title,"timeslices") || !strcmp(row->title,"voluntary") ||
+        !strcmp(row->title,"involuntary")) {
+      assert(strcmp(runtime_caption(row->title),row->title));
+      assert(*runtime_value(row->title,row->address));
+      ++counters;
+    }
     if (!strcmp(row->title,"cpuset")) cpu = !strcmp(row->address,expected_cpu);
     if (!strcmp(row->title,"nice")) nice = !strcmp(row->address,expected_nice);
   }
-  assert(cpu && nice && !resources.notice);
+  assert(cpu && nice && !resources.notice && counters==5);
   key(KEY_F5);
   finish();
   assert(resources.thread == tids[0] && !resources.notice);
@@ -603,6 +638,13 @@ static void verify_memory_wire(void) {
   assert(!strcmp(value,"0 KiB"));
   memory_value(memory_field("peak_rss"),value,sizeof value);
   assert(!strcmp(value,"—"));
+  memory_value(memory_field("private_rss"),value,sizeof value);
+  assert(!strcmp(value,"—"));
+  static const char details[]="M\tprivate_rss\t100\nM\tvirtual_size\t1000\nM\tlocked\t0\nM\tpage_tables\t12\n";
+  assert(resource_bytes(details,sizeof details-1));
+  memory_value(memory_field("locked"),value,sizeof value);
+  assert(!strcmp(value,"0 KiB"));
+  assert(resources.breakdown.kib[memory_field("page_tables")]==12);
   static const char peaks[]="M\tpeak_rss\t222\nM\tpeak_virtual\t4096\n";
   assert(resource_bytes(peaks,sizeof peaks-1));
   assert(resources.breakdown.kib[memory_field("peak_rss")]==222);
@@ -689,6 +731,9 @@ static void verify_memory(int left,int right) {
   unsigned dirty = memory_field("private_dirty");
   uint64_t private_dirty = resources.breakdown.kib[dirty];
   assert(mem >= pss && pss >= ALLOCATION/1024 && private_dirty >= ALLOCATION/1024);
+  assert(resources.breakdown.kib[memory_field("private_rss")] ==
+         resources.breakdown.kib[memory_field("private_clean")] + private_dirty);
+  assert(resources.breakdown.kib[memory_field("virtual_size")] >= ALLOCATION/1024);
   draw(getenv("AOS_PROC_MEMORY_SCREENSHOT"));
 
   key(KEY_END);
@@ -800,7 +845,7 @@ static void verify_deleted_files(const char *fixture,int left,int right) {
   finish();
   assert(!resources.count && !resources.deleted.files && !resources.notice);
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE);
+  assert(resources.page == (resources.overview ? RESOURCE_OVERVIEW : RESOURCE_NONE) && detail_pid == (unsigned)getpid());
   puts("已刪除檔案逐批載入、重複 FD 去重、稀疏檔案、複製與重新整理均通過。");
 }
 
@@ -888,7 +933,7 @@ static void verify_activity_counters(int left,int right) {
   finish();
   assert(resources.ended && resources.count == ACTIVITY_FIELDS);
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE && !resources.counters.received_status);
+  assert(resources.page == (resources.overview ? RESOURCE_OVERVIEW : RESOURCE_NONE) && detail_pid == (unsigned)getpid() && !resources.counters.received_status);
   puts("程序 I/O 與缺頁的實際取樣、捲動、複製、重新整理與返回通過。");
 }
 
@@ -919,7 +964,7 @@ static void verify_control_groups(int left,int right) {
   finish();
   assert(resources.ended && resources.count >= 4);
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE);
+  assert(resources.page == (resources.overview ? RESOURCE_OVERVIEW : RESOURCE_NONE) && detail_pid == (unsigned)getpid());
   puts("控制群組分頁、活動資料、複製、重新整理與返回通過。");
 }
 
@@ -957,7 +1002,7 @@ static void verify_identity(int left,int right) {
   finish();
   assert(identity_visible());
   key(KEY_ESCAPE);
-  assert(resources.page == RESOURCE_NONE);
+  assert(resources.page == (resources.overview ? RESOURCE_OVERVIEW : RESOURCE_NONE) && detail_pid == (unsigned)getpid());
   puts("程序身分與隔離分頁、UID／GID、命名空間、捲動、複製和重新整理通過。");
 }
 

@@ -26,10 +26,17 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("Shared_Hugetlb", "shared_hugetlb", "共享 HugeTLB 頁"),
 ];
 
+const DERIVED: &[(&str, &str, &str)] = &[
+    ("", "private_rss", "私有常駐記憶體"),
+];
+
 // status 是整個程序的計數，不能隨 smaps 中的每筆映射加總。
-const PEAKS: &[(&str, &str, &str)] = &[
+const STATUS_FIELDS: &[(&str, &str, &str)] = &[
     ("VmHWM", "peak_rss", "常駐記憶體峰值"),
     ("VmPeak", "peak_virtual", "虛擬記憶體峰值"),
+    ("VmSize", "virtual_size", "虛擬記憶體"),
+    ("VmLck", "locked", "鎖定記憶體"),
+    ("VmPTE", "page_tables", "頁表用量"),
 ];
 
 #[derive(Serialize)]
@@ -44,14 +51,16 @@ impl Breakdown {
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         FIELDS
             .iter()
-            .chain(PEAKS)
+            .chain(DERIVED)
+            .chain(STATUS_FIELDS)
             .filter_map(|&(_, key, label)| self.kib.get(key).map(|&n| (label, n)))
     }
 
     pub fn metrics(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         FIELDS
             .iter()
-            .chain(PEAKS)
+            .chain(DERIVED)
+            .chain(STATUS_FIELDS)
             .filter_map(|&(_, key, _)| self.kib.get(key).map(|&n| (key, n)))
     }
 }
@@ -95,10 +104,15 @@ fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
         values.contains_key("mem"),
         "程序沒有可讀取的使用者空間記憶體映射"
     );
+    // 僅計入 RSS 的私有頁，不另外加上 HugeTLB、交換空間或匿名記憶體。
+    if let (Some(clean), Some(dirty)) = (values.get("private_clean"), values.get("private_dirty")) {
+        let private = clean.checked_add(*dirty).context("私有常駐記憶體超出範圍")?;
+        values.insert("private_rss", private);
+    }
     Ok(values)
 }
 
-fn read_peaks(dir: &File, kib: &mut BTreeMap<&'static str, u64>) -> std::io::Result<()> {
+fn read_status(dir: &File, kib: &mut BTreeMap<&'static str, u64>) -> std::io::Result<()> {
     let file = openat(
         dir,
         c"status",
@@ -115,7 +129,7 @@ fn read_peaks(dir: &File, kib: &mut BTreeMap<&'static str, u64>) -> std::io::Res
         else {
             continue;
         };
-        let Some(&(_, key, _)) = PEAKS.iter().find(|&&(field, _, _)| field == name) else {
+        let Some(&(_, key, _)) = STATUS_FIELDS.iter().find(|&&(field, _, _)| field == name) else {
             continue;
         };
         let mut parts = value.split_ascii_whitespace();
@@ -138,7 +152,7 @@ fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
     };
     let mut kib = totals(BufReader::new(File::from(file)))?;
     // 缺少額外計數時仍保留可用的映射統計。
-    let _ = read_peaks(dir, &mut kib);
+    let _ = read_status(dir, &mut kib);
     Ok(Breakdown {
         pid,
         start_ticks,
@@ -184,6 +198,7 @@ mod tests {
         assert_eq!(older.kib["pss"], 17);
         assert_eq!(older.kib["private_clean"], 5);
         assert_eq!(older.kib["private_dirty"], 9);
+        assert_eq!(older.kib["private_rss"], 14);
         assert_eq!(older.kib["swap"], 3);
         assert!(!older.kib.contains_key("pss_anon"));
         fs::write(
@@ -204,6 +219,17 @@ mod tests {
     }
 
     #[test]
+    fn private_resident_requires_both_counts_and_preserves_zero() -> Result<()> {
+        let missing = totals(&b"Rss: 9 kB\nPrivate_Clean: 3 kB\n"[..])?;
+        assert!(!missing.contains_key("private_rss"));
+        let zero = totals(&b"Rss: 9 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 0 kB\nPrivate_Hugetlb: 20 kB\n"[..])?;
+        assert_eq!(zero["private_rss"], 0);
+        let large = format!("Rss: 1 kB\nPrivate_Clean: {} kB\nPrivate_Dirty: 1 kB\n", u64::MAX);
+        assert!(totals(large.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn peaks_are_optional_and_separate_from_mapping_totals() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = File::open(temp.path())?;
@@ -213,10 +239,13 @@ mod tests {
         )?;
         fs::write(
             temp.path().join("status"),
-            b"Name: \xff\nVmPeak: 900 kB\nVmHWM:\t40 kB\n",
+            b"Name: \xff\nVmPeak: 900 kB\nVmSize: 800 kB\nVmLck: 0 kB\nVmPTE: 24 kB\nVmHWM:\t40 kB\n",
         )?;
         let report = read_directory(1, 2, &dir)?;
         assert_eq!(report.kib["mem"], 30);
+        assert_eq!(report.kib["virtual_size"], 800);
+        assert_eq!(report.kib["locked"], 0);
+        assert_eq!(report.kib["page_tables"], 24);
         assert!(report.metrics().any(|row| row == ("peak_rss", 40)));
         assert!(report.rows().any(|row| row == ("虛擬記憶體峰值", 900)));
         fs::write(temp.path().join("status"), b"VmHWM: 9 pages\nVmPeak: 99 kB")?;

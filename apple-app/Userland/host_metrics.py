@@ -1,6 +1,8 @@
 """用 Darwin 公開的 Mach 計數器提供客體可讀的 CPU 與記憶體資料。"""
 import ctypes as c
 import os
+import sys
+from functools import lru_cache
 from contextlib import contextmanager
 
 lib = c.CDLL(None)
@@ -57,6 +59,60 @@ def cpu_stat():
 
 
 
+def memory_pressure():
+    # XNU 回傳離散的主機壓力訊號。無權讀取時保留原有的容量估算。
+    level = word()
+    if sysctl(b"kern.memorystatus_vm_pressure_level", level):
+        return {1: "normal", 2: "warning", 4: "critical"}.get(level.value)
+    return None
+
+
+@lru_cache(maxsize=1)
+def _process_info_reader():
+    # 僅快取方法和選擇器。每次取樣都重新查詢主機狀態。
+    if sys.platform not in ("darwin", "ios"):
+        return None
+    try:
+        foundation = c.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+        ptr = c.c_void_p
+        lookup = c.CFUNCTYPE(ptr, c.c_char_p)
+        selector = lookup(("sel_registerName", foundation))
+        cls = lookup(("objc_getClass", foundation))(b"NSProcessInfo")
+        if not cls:
+            return None
+        def send(result, *args):
+            return c.CFUNCTYPE(result, ptr, ptr, *args)(("objc_msgSend", foundation))
+
+        get = send(ptr)
+        integer = send(c.c_long)
+        boolean = send(c.c_bool)
+        responds = send(c.c_bool, ptr)
+        check = selector(b"respondsToSelector:")
+        instance = selector(b"processInfo")
+        thermal = selector(b"thermalState")
+        saving = selector(b"isLowPowerModeEnabled")
+        pool = c.CFUNCTYPE(ptr)(("objc_autoreleasePoolPush", foundation))
+        drain = c.CFUNCTYPE(None, ptr)(("objc_autoreleasePoolPop", foundation))
+    except (OSError, AttributeError):
+        return None
+
+    def read():
+        token = pool()
+        try:
+            info = get(cls, instance)
+            state = integer(info, thermal) if responds(info, check, thermal) else None
+            low = boolean(info, saving) if responds(info, check, saving) else None
+            return {0: "nominal", 1: "fair", 2: "serious", 3: "critical"}.get(state), low
+        finally:
+            drain(token)
+    return read
+
+
+def energy_state():
+    reader = _process_info_reader()
+    return reader() if reader else (None, None)
+
+
 def memory_info():
     total = c.c_uint64()
     if not sysctl(b"hw.memsize", total):
@@ -85,4 +141,16 @@ def memory_info():
     swap = SwapUsage()
     if sysctl(b"vm.swapusage", swap) and swap.used <= swap.total:
         result.update({"SwapTotal": swap.total // 1024, "SwapFree": (swap.total - swap.used) // 1024})
-    return "".join(f"{name}: {size} kB\n" for name, size in result.items()).encode()
+    text = "".join(f"{name}: {size} kB\n" for name, size in result.items())
+    active = word()
+    if sysctl(b"hw.activecpu", active) and active.value:
+        text += f"AgenticOSActiveCPUs: {active.value}\n"
+    pressure = memory_pressure()
+    if pressure:
+        text += f"AgenticOSMemoryPressure: {pressure}\n"
+    thermal, low = energy_state()
+    if thermal is not None:
+        text += f"AgenticOSThermalState: {thermal}\n"
+    if low is not None:
+        text += f"AgenticOSLowPower: {int(low)}\n"
+    return text.encode()

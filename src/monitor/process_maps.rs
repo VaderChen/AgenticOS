@@ -1,6 +1,6 @@
 //! 讀取 Linux 回報的程序虛擬記憶體區段與來源。
 use super::proc_entries::{parse_pid, start_ticks};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rustix::{
     fs::{Mode, OFlags, openat},
     io::Errno,

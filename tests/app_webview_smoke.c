@@ -49,6 +49,12 @@ void file_picker_open(enum WinId owner,const char *directory,const char *extensi
   office_choice = choice;
   office_choice_context = context;
 }
+static int regex_requests;
+void app_document_regex_request(unsigned id,const char *request) {
+  assert(!strcmp(request,"{}"));
+  regex_requests++;
+  webview_editor_reply(id,"{}");
+}
 void app_document_daily_request(unsigned id,const char *request,bool weather) {
   (void)id; (void)request; (void)weather;
   assert(false);
@@ -547,6 +553,7 @@ static void check_spreadsheet_editor(void) {
 static void check_app_permissions(void) {
   struct { const char *role, *request; } pages[] = {
     {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
+    {"copy-only","regex\n{}"}, {"regex","mail-lock"}, {"regex","regex\n{}"},
   };
   for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
     app_view_message('o',"Workbench");
@@ -557,6 +564,7 @@ static void check_app_permissions(void) {
     deliver(peer,pages[i].request,request.bytes);
     assert(expect(peer,WEB_EDITOR_REPLY).x == 7);
     assert(image_requests == (i >= 1) && mail_requests == (i >= 2));
+    assert(regex_requests == (i == 5));
     app_view_close();
     close(peer);
   }

@@ -21,6 +21,12 @@ dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9em),1fr))
 dt,footer{opacity:.8;font-size:.93em}
 dd{margin:0;font-weight:600;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;font-size:1.23em}
 body[data-app="development.timestamp"] dl{grid-template-columns:1fr;gap:.65em}
+#summary{font-size:.93em;font-variant-numeric:tabular-nums}
+dl.ranking{grid-template-columns:minmax(0,1fr);gap:.8em}
+.ranking div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:.35em 1em}
+.ranking dt{opacity:1;font-size:1em;overflow-wrap:anywhere;white-space:pre-wrap}
+.ranking dd{font-size:1em}
+.ranking div::after{content:"";grid-column:1/-1;height:.3em;border-radius:1em;background:linear-gradient(to right,var(--accent) var(--share),var(--line) var(--share))}
 #status{color:var(--aos-danger,#b33c31)}
 [hidden]{display:none}
 </style></head>

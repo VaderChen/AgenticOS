@@ -135,6 +135,65 @@ async function test(browser, directory, locale) {
     await page.addScriptTag({content:await load("apps/spreadsheet/sheet.bundle.js")});
     await page.addScriptTag({content:await load("linux/webview/controls.js")});
     await ready();
+    if (process.env.OFFICE_TEST_GAPS) {
+      await page.click("#home-tab");
+      await edit(0,0,"12");
+      await edit(2,0,"0");
+      await edit(4,0,"=B5+2");
+      await cell(0,0).click();
+      await cell(5,0).click({modifiers:["Shift"]});
+      await page.hover("#fill-down");
+      assert.match(await page.locator(".aos-icon-hint").textContent(),/Alt/);
+      await page.click("#fill-down",{modifiers:["Alt"]}); await ready();
+      assert.equal(await cell(1,0).textContent(),"12");
+      assert.equal(await cell(2,0).textContent(),"0");
+      assert.equal(await cell(3,0).textContent(),"0");
+      await cell(5,0).click();
+      assert.equal(await page.inputValue("#input"),"=B6+2");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(1,0).textContent(),"");
+      assert.equal(await cell(3,0).textContent(),"");
+      assert.equal(await cell(2,0).textContent(),"0");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(1,0).textContent(),"12");
+      assert.equal(await cell(3,0).textContent(),"0");
+      const mode = page.locator("#fill-mode");
+      assert.equal(await mode.locator("option").count(),3);
+      assert.equal(await mode.evaluate(el=>el.selectedIndex),0);
+      await edit(0,1,"2");
+      await edit(1,1,"5");
+      for (const [index,expected] of [[2,"5"],[1,"11"],[0,"2"]]) {
+        await cell(0,1).click();
+        await cell(3,1).click({modifiers:["Shift"]});
+        await mode.selectOption({index});
+        await page.click("#fill-down"); await ready();
+        assert.equal(await cell(3,1).textContent(),expected);
+        assert.equal(await cell(1,1).textContent(),index ? "5" : "2");
+      }
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 三種填滿模式、公式調整與復原重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_SIGNS) {
+      await edit(0,0,"55");
+      await edit(1,0,"=-20");
+      await edit(2,0,"0");
+      await cell(0,0).click();
+      await cell(3,0).click({modifiers:["Shift"]});
+      const bar=page.locator("#range-summary");
+      await page.waitForFunction(()=>document.querySelector("#range-summary").textContent.includes("SUM <0 -20"));
+      assert.deepEqual((await bar.locator("button").allTextContents()).slice(-4),
+        ["COUNT >0 1","SUM >0 55","COUNT <0 1","SUM <0 -20"]);
+      assert.ok(await bar.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      const negative=bar.locator("button").last();
+      await negative.click(); await ready();
+      assert.equal(clipboard,"-20");
+      await negative.click({modifiers:["Shift"]}); await ready();
+      assert.match(clipboard,/^=SUMIF\('.+'!\$A\$1:\$A\$4,"<0"\)$/);
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 正負分項、窄畫面與複製小計及公式通過");
+      return;
+    }
     if (!fixture) {
       openPath=large;
       await page.click("#open"); await ready();
@@ -401,14 +460,21 @@ async function test(browser, directory, locale) {
     const labelsForSummary={"zh-TW":["平均","計數","加總","數值筆數","最小值","最大值"],en:["Average","Count","Sum","Numbers","Min","Max"],ja:["平均","データの個数","合計","数値の個数","最小値","最大値"],ko:["평균","개수","합계","숫자 개수","최솟값","최댓값"]}[locale];
     async function checkSummary(values) {
       const n=values[3];
-      await page.waitForFunction(count=>document.querySelector("#range-summary").children.length===count,n===1?10:11);
+      await page.waitForFunction(count=>document.querySelector("#range-summary").children.length===count,n===1?19:21);
       const bar=page.locator("#range-summary");
       const buttons=await bar.locator("button").allTextContents();
+      assert.deepEqual(buttons.splice(-4),["COUNT >0 "+n,"SUM >0 "+values[2],"COUNT <0 0","SUM <0 0"]);
+      assert.match(buttons.pop(),/^COUNTBLANK [0-9,]+$/);
       assert.deepEqual(buttons.slice(0,6),values.map((v,i)=>labelsForSummary[i]+" "+v));
       const quartiles=[null,[23,23,23],[28.75,34.5,40.25],[21,30,36],[12,21,30]][n];
       assert.deepEqual(buttons.slice(-3),quartiles.map((v,i)=>["Q1","MEDIAN","Q3"][i]+" "+v));
+      const high=[null,[23,23,23],[43.7,44.85,45.77],[39.6,40.8,41.76],[30,30,30]][n];
+      assert.deepEqual(buttons.slice(-6,-3),high.map((v,i)=>["P90","P95","P99"][i]+" "+v));
       const squares=[0,0,264.5,456,324][n];
       for (const [i,prefix] of (n===1?["STDEV.P"]:["STDEV.P","STDEV.S"]).entries()){
+        const variance=buttons[(n===1?7:8)+i];
+        assert.ok(variance.startsWith((i?"VAR.S":"VAR.P")+" "));
+        assert.ok(Math.abs(Number(variance.slice(6))-squares/(n-i))<1e-10);
         assert.ok(buttons[6+i].startsWith(prefix+" "));
         assert.ok(Math.abs(Number(buttons[6+i].slice(8))-Math.sqrt(squares/(n-i)))<1e-10);
       }
@@ -425,17 +491,21 @@ async function test(browser, directory, locale) {
     };
     await page.locator("#columns th").nth(4).click();
     await axisAddress("D:D",28);
-    await page.waitForFunction(()=>document.querySelector("#range-summary").children.length===2);
+    await page.waitForFunction(()=>document.querySelector("#range-summary").children.length===3);
     const counters=page.locator("#range-summary button");
-    assert.deepEqual(await counters.allTextContents(),[1,3].map(i=>labelsForSummary[i]+" 0"));
+    assert.deepEqual(await counters.allTextContents(),[labelsForSummary[1]+" 0",labelsForSummary[3]+" 0","COUNTBLANK "+new Intl.NumberFormat(locale).format(1048576)]);
+    await counters.last().click(); await ready();
+    assert.equal(clipboard,"1048576");
+    await counters.last().click({modifiers:["Shift"]}); await ready();
+    assert.equal(clipboard,"=COUNTBLANK("+quoted(reread.sheets[added].name)+"!$D$1:$D$1048576)");
     const previousClipboard=clipboard;
     rejectCopy=true;
-    await counters.last().click();
+    await counters.nth(1).click();
     await page.waitForFunction(()=>/無法複製|Cannot copy|範囲を縮小|범위를 줄여/.test(document.querySelector("#file-state").textContent));
     rejectCopy=false;
     assert.equal(clipboard,previousClipboard);
-    assert.equal(await counters.last().textContent(),labelsForSummary[3]+" 0");
-    await counters.last().click(); await ready();
+    assert.equal(await counters.nth(1).textContent(),labelsForSummary[3]+" 0");
+    await counters.nth(1).click(); await ready();
     assert.equal(clipboard,"0");
     assert.doesNotMatch(await page.textContent("#file-state"),/無法複製|Cannot copy|範囲を縮小|범위를 줄여/);
     await page.locator("#columns th").nth(2).click();
@@ -445,13 +515,26 @@ async function test(browser, directory, locale) {
     await page.locator("#columns th").nth(3).click({modifiers:["Shift"]});
     await axisAddress("B:C",56);
     await checkSummary([34.5,2,69,2,23,46]);
-    await page.locator("#range-summary button").last().click();
+    await page.locator("#range-summary button").nth(15).click();
     await ready();
     assert.equal(clipboard,"40.25");
     await page.locator("#range-summary button").nth(7).click();
     await ready();
     assert.ok(Math.abs(Number(clipboard)-Math.sqrt(264.5))<1e-12);
+    const p95=page.locator("#range-summary button").nth(11);
+    await p95.click({modifiers:["Shift"]}); await ready();
+    assert.equal(clipboard,"=PERCENTILE.INC("+quoted(reread.sheets[added].name)+"!$B$1:$C$1048576,0.95)");
+    await p95.click(); await ready();
+    assert.ok(Math.abs(Number(clipboard)-44.85)<1e-10);
+    const variance=page.locator("#range-summary button").nth(9);
+    await variance.click({modifiers:["Shift"]}); await ready();
+    assert.equal(clipboard,"=VAR.S("+quoted(reread.sheets[added].name)+"!$B$1:$C$1048576)");
+    await variance.click(); await ready();
+    assert.ok(Math.abs(Number(clipboard)-264.5)<1e-10);
     const average=page.locator("#range-summary button").first();
+    await average.click({modifiers:["Shift"]}); await ready();
+    assert.equal(clipboard,"=AVERAGE("+quoted(reread.sheets[added].name)+"!$B$1:$C$1048576)");
+    assert.ok((await average.getAttribute("title")).includes(clipboard));
     await average.click(); await ready();
     assert.equal(clipboard,"34.5");
     assert.equal(await page.inputValue("#address"),"B:C");
@@ -642,6 +725,20 @@ async function test(browser, directory, locale) {
     await page.keyboard.press("Control+y"); await ready();
     assert.equal(await cell(23,5).textContent(),"=A1");
     await page.keyboard.press("Control+z"); await ready();
+    gridPacket=null;
+    for(const [id,text] of [["paste","\t19"],["values","\t00123"],["transpose","\n19"]]){
+      await cell(22,0).click();
+      await page.click("#home-tab");
+      clipboard=text;
+      const action=page.locator("#"+id);
+      assert.match(await action.getAttribute("aria-description"),/^Shift · .+/);
+      await action.click({modifiers:["Shift"]}); await ready();
+      assert.equal(await cell(22,0).textContent(),"42");
+      assert.equal(await cell(22,1).textContent(),id==="values"?"00123":"19");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(22,0).textContent(),"42");
+      assert.equal(await cell(22,1).textContent(),"=A1");
+    }
     gridPacket=null; clipboard="=A1\t00123\t-12.5\t+2+3";
     await cell(23,0).click();
     await page.keyboard.press("Control+Shift+v"); await ready();
@@ -698,6 +795,20 @@ async function test(browser, directory, locale) {
       assert.equal(await button.getAttribute("id"),id);
       assert.ok(await button.evaluate(b=>b.classList.contains("aos-icon-action") && b.getBoundingClientRect().right<=innerWidth));
     }
+    await edit(17,6,"10");
+    await edit(18,6,"15");
+    await cell(17,6).click();
+    await cell(20,6).click({modifiers:["Shift"]});
+    await page.hover("#fill-down");
+    assert.match(await page.locator(".aos-icon-hint").textContent(),/Shift/);
+    await page.click("#fill-down",{modifiers:["Shift"]}); await ready();
+    assert.equal(await cell(20,6).textContent(),"25");
+    assert.equal(await cell(19,6).textContent(),"20");
+    await page.keyboard.press("Control+z"); await ready();
+    assert.equal(await cell(20,6).textContent(),"");
+    assert.equal(await cell(18,6).textContent(),"15");
+    await page.keyboard.press("Control+y"); await ready();
+    assert.equal(await cell(20,6).textContent(),"25");
     await edit(16,5,"=$A17+F$1");
     await cell(16,5).click();
     await cell(14,5).click({modifiers:["Shift"]});

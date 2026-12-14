@@ -24,6 +24,8 @@ pub(super) struct Paste {
     values_only: bool,
     #[serde(default)]
     transpose: bool,
+    #[serde(default)]
+    skip_blanks: bool,
 }
 
 impl Paste {
@@ -120,6 +122,10 @@ pub(super) struct Fill {
     bottom: i32,
     right: i32,
     direction: Direction,
+    #[serde(default)]
+    series: bool,
+    #[serde(default)]
+    blanks_only: bool,
 }
 
 struct Block {
@@ -173,6 +179,57 @@ pub(super) fn value_input(book: &Workbook, sheet: u32, row: i32, column: i32) ->
     Ok(input)
 }
 
+// 用來源數值的十進位表示求公差，避免逐格相加讓 0.1、0.2 變成 0.30000000000000004。
+struct Series {
+    first: i128,
+    delta: i128,
+    scale: usize,
+}
+
+impl Series {
+    fn new(first: &str, second: &str) -> Result<Self> {
+        let scale = [first, second]
+            .iter()
+            .filter_map(|value| value.split_once('.').map(|(_, digits)| digits.len()))
+            .max()
+            .unwrap_or(0);
+        let scaled = |value: &str| -> Result<i128> {
+            let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
+            format!("{integer}{fraction:0<scale$}")
+                .parse()
+                .context("數列來源超出十進位精度")
+        };
+        let first = scaled(first)?;
+        let delta = scaled(second)?.checked_sub(first).context("數列公差過大")?;
+        Ok(Self {
+            first,
+            delta,
+            scale,
+        })
+    }
+
+    fn at(&self, step: i32) -> Result<String> {
+        let value = self
+            .delta
+            .checked_mul(i128::from(step))
+            .and_then(|offset| self.first.checked_add(offset))
+            .context("數列超出範圍")?;
+        let mut text = format!("{:0width$}", value.unsigned_abs(), width = self.scale + 1);
+        if self.scale > 0 {
+            text.insert(text.len() - self.scale, '.');
+            text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+        }
+        if value < 0 {
+            text.insert(0, '-');
+        }
+        ensure!(
+            text.parse::<f64>()?.to_string() == text,
+            "數列超出試算表可保留的精度"
+        );
+        Ok(text)
+    }
+}
+
 impl Fill {
     fn prepare(self, workbook: &Workbook) -> Result<Block> {
         let Self {
@@ -182,7 +239,10 @@ impl Fill {
             bottom,
             right,
             direction,
+            series,
+            blanks_only,
         } = self;
+        ensure!(!(series && blanks_only), "只填空白與等差數列不能同時使用");
         ensure!(
             coordinate(row, column)
                 && coordinate(bottom, right)
@@ -205,6 +265,10 @@ impl Fill {
         } else {
             (right - column, bottom - row)
         };
+        ensure!(
+            !series || span >= 2,
+            "等差數列需選取兩個起始數值及至少一格目標"
+        );
         let outside = i32::from(span == 0);
         let source_row = if dr < 0 { bottom } else { row } - dr * outside;
         let source_column = if dc < 0 { right } else { column } - dc * outside;
@@ -222,13 +286,42 @@ impl Fill {
             } else {
                 (source_row + offset, source_column)
             };
-            let (source, formula) = transfer_input(workbook, sheet, r, c)?;
+            let (mut source, mut formula) = transfer_input(workbook, sheet, r, c)?;
+            let mut origin = (r, c);
             ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
-            for step in 1..=span.max(1) {
+            let sequence = if series {
+                let (second, second_formula) = transfer_input(workbook, sheet, r + dr, c + dc)?;
+                ensure!(
+                    !formula
+                        && !second_formula
+                        && source.parse::<f64>().is_ok()
+                        && second.parse::<f64>().is_ok(),
+                    "數列的前兩格必須是數值常數"
+                );
+                Some(Series::new(&source, &second)?)
+            } else {
+                None
+            };
+            for step in (if series { 2 } else { 1 })..=span.max(1) {
                 let (row, column) = (r + dr * step, c + dc * step);
-                let input = if formula {
+                if blanks_only {
+                    // 使用原始輸入辨識空格，保留顯示為空字串的公式與文字。
+                    let current = transfer_input(workbook, sheet, row, column)?;
+                    if !current.0.is_empty() {
+                        (source, formula) = current;
+                        origin = (row, column);
+                        continue;
+                    }
+                    if source.is_empty() {
+                        continue;
+                    }
+                    ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
+                }
+                let input = if let Some(sequence) = &sequence {
+                    sequence.at(step)?
+                } else if formula {
                     model
-                        .extend_to(sheet, r, c, row, column)
+                        .extend_to(sheet, origin.0, origin.1, row, column)
                         .map_err(anyhow::Error::msg)?
                 } else {
                     source.clone()
@@ -275,6 +368,8 @@ pub(super) fn external_value(input: &mut String) -> Result<()> {
 }
 
 fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
+    let destination = workbook.model.workbook.worksheet(paste.sheet).map_err(anyhow::Error::msg)?;
+    ensure!(destination.state == ironcalc::base::types::SheetState::Visible, "請指定可見工作表");
     let mut edits = paste.parse()?;
     let last = edits.last().unwrap();
     let (bottom, right) = (last.row, last.column);
@@ -328,6 +423,10 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
                 ensure!(edit.input.len() <= CELL_LIMIT, "調整後的公式超出儲存格上限");
             }
         }
+    }
+    // 先按完整矩形還原文字索引與公式位置。只略過空欄，保留空格、零與空字串公式。
+    if paste.skip_blanks {
+        edits.retain(|edit| !edit.input.is_empty());
     }
     Ok(Block {
         sheet: paste.sheet,
@@ -409,9 +508,26 @@ mod tests {
             tsv: tsv.into(),
             values_only: false,
             transpose: false,
+            skip_blanks: false,
             origin: None,
         }
         .parse()
+    }
+
+    #[test]
+    fn decimal_series_handles_mixed_scales_and_rejects_precision_loss() -> Result<()> {
+        let series = Series::new("-0.25", "0")?;
+        assert_eq!(series.at(2)?, "0.25");
+        assert_eq!(series.at(5)?, "1");
+        assert_eq!(Series::new("1.2", "1.25")?.at(3)?, "1.35");
+        assert_eq!(Series::new("2", "2")?.at(2047)?, "2");
+        assert!(
+            Series::new("9007199254740991", "9007199254740992")?
+                .at(2)
+                .is_err()
+        );
+        assert!(Series::new("0", &i128::MAX.to_string())?.at(2).is_err());
+        Ok(())
     }
 
     #[test]
@@ -441,6 +557,7 @@ mod tests {
                 tsv: "1\t2".into(),
                 values_only: false,
                 transpose: false,
+                skip_blanks: false,
                 origin: None
             }
             .parse()

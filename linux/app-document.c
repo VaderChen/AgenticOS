@@ -22,9 +22,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_OPEN, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+enum Operation { IDLE, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
-                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, WEATHER, SPATIAL,
+                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, WEATHER, REGEX_TOOL, SPATIAL,
                  PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS };
 enum { MAIL_ATTACHMENTS = 4 };
 static struct {
@@ -118,6 +118,7 @@ static void begin(enum Operation operation) {
   snprintf(length,sizeof length,"%zu",doc.length);
   char *args[4+MAIL_ATTACHMENTS] = {"agenticos","--files","--ui",NULL,doc.target,NULL,length,NULL};
   switch (operation) {
+  case READ_QUERY:
   case READ_TABLE: args[3] = "table-read"; break;
   case READ_TEXT: args[3] = "document-read"; break;
   case WRITE_TEXT: args[3] = "document-save"; args[5] = doc.version; break;
@@ -149,6 +150,10 @@ static void begin(enum Operation operation) {
       for (size_t i=0; i<mail_files.count; ++i) args[3+i] = mail_files.paths[i];
       args[3+mail_files.count] = NULL;
     }
+    break;
+  case REGEX_TOOL:
+    args[1] = "--regex-ui";
+    args[2] = NULL;
     break;
   case SPATIAL:
     args[1] = "--audio-spatial";
@@ -193,6 +198,7 @@ static void chosen(const char *path,void *unused) {
   }
   strcpy(doc.target,path);
   enum Operation operation = doc.operation == PICK_OPEN ? READ_TEXT :
+                             doc.operation == PICK_QUERY ? READ_QUERY :
                              doc.operation == PICK_TABLE ? READ_TABLE :
                              doc.operation == PICK_TABLE_COPY ? COPY_TABLE :
                              doc.operation == PICK_IMAGE ? READ_IMAGE :
@@ -258,13 +264,14 @@ void app_document_request(unsigned id,const char *request) {
   if (app_document_busy()) { webview_editor_reply(id,"E\tio"); return; }
   doc.request = id;
   bool table = !strcmp(request,"table-open");
-  if (table || !strcmp(request,"open")) {
+  bool query = !strcmp(request,"query-open");
+  if (query || table || !strcmp(request,"open")) {
     char directory[PATH_MAX];
     snprintf(directory,sizeof directory,"%s",*doc.path ? doc.path : ".");
     char *slash = strrchr(directory,'/');
     if (slash) slash[slash == directory ? 1 : 0] = 0;
-    doc.operation = table ? PICK_TABLE : PICK_OPEN;
-    file_picker_open(WIN_CONTENT,directory,table ? "csv,tsv,json" : "*",chosen,NULL);
+    doc.operation = query ? PICK_QUERY : table ? PICK_TABLE : PICK_OPEN;
+    file_picker_open(WIN_CONTENT,directory,query ? "json" : table ? "csv,tsv,json" : "*",chosen,NULL);
   } else if (!strcmp(request,"new")) {
     forget_file();
     reply("D\t\n");
@@ -465,6 +472,15 @@ void app_document_image_request(unsigned id,const char *request) {
   }
 }
 
+void app_document_regex_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>256*1024) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  doc.request=id;
+  if (take_input(request)) begin(REGEX_TOOL);
+}
+
 void app_document_daily_request(unsigned id,const char *request,bool weather) {
   if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>4096) {
     webview_editor_reply(id,"E\tunavailable");
@@ -660,7 +676,7 @@ static void result(void) {
   char *message = NULL;
   if (doc.operation == MARKDOWN && !strcmp(header,"M") && body)
     asprintf(&message,"M\n%s",body);
-  else if ((doc.operation == READ_TEXT || doc.operation == READ_TABLE) && !strncmp(header,"T\t",2)) {
+  else if ((doc.operation == READ_TEXT || doc.operation == READ_QUERY || doc.operation == READ_TABLE) && !strncmp(header,"T\t",2)) {
     char *fields = header+2, *version = strsep(&fields,"\t");
     char *hex = strsep(&body,"\n"), *name = strsep(&body,"\n");
     char resolved[PATH_MAX];
@@ -668,10 +684,13 @@ static void result(void) {
         hex && name && strlen(name) < sizeof doc.name && body &&
         file_wire_decode_path(hex,resolved,sizeof resolved) && resolved[0] == '/' &&
         asprintf(&message,"D\t%s\n%s",name,body) >= 0) {
-      strcpy(doc.path,resolved);
-      strcpy(doc.name,name);
-      strcpy(doc.version,version);
-      doc.format = *fields;
+      /* 匯入查詢設定只讀取參數，保留目前表格的來源與版本。 */
+      if (doc.operation != READ_QUERY) {
+        strcpy(doc.path,resolved);
+        strcpy(doc.name,name);
+        strcpy(doc.version,version);
+        doc.format = *fields;
+      }
     }
   } else if (doc.operation == COPY_TABLE && (*header == 'S' || *header == 'U') &&
              header[1] == '\t' && valid_version(header+2) && body && *body) {
@@ -740,7 +759,7 @@ void app_document_poll(void) {
     pid_t waited = waitpid(doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) doc.retiring = 0;
   }
-  if ((doc.operation == PICK_OPEN || doc.operation == PICK_TABLE || doc.operation == PICK_TABLE_COPY || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
+  if ((doc.operation == PICK_OPEN || doc.operation == PICK_QUERY || doc.operation == PICK_TABLE || doc.operation == PICK_TABLE_COPY || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
        doc.operation == PICK_IMAGE_SAVE || doc.operation == PICK_MAIL_ATTACH ||
        doc.operation == PICK_MAIL_SAVE || doc.operation == PICK_SHEET ||
        doc.operation == PICK_SHEET_COPY || doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(WIN_CONTENT)) {
@@ -761,7 +780,7 @@ void app_document_poll(void) {
     mirror_revision = 0;
   }
   if (doc.worker <= 0) return;
-  if (((doc.operation == WEATHER || doc.operation == CALENDAR || doc.operation == SPATIAL) &&
+  if (((doc.operation == WEATHER || doc.operation == REGEX_TOOL || doc.operation == CALENDAR || doc.operation == SPATIAL) &&
        (guarded || hal.millis() >= doc.deadline)) ||
       (doc.operation >= SHEET_OPEN && (guarded || hal.millis() >= doc.deadline)) ||
       (doc.operation >= MAIL && doc.operation <= MAIL_SAVE && (!*mail_phrase || hal.millis() >= doc.deadline)) ||

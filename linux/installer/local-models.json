@@ -17,6 +17,7 @@
   },
   {
     "id": "qwen4-35b-a3b", "alias": "Qwen4-35B-A3B", "runtime": "modern",
+    "revision_reasoning_effort": "low",
     "repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
     "ram_mib": 40960, "context": 16384, "batch": 256, "ubatch": 128, "lazy_tensors": true,
     "files": [

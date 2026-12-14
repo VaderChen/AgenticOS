@@ -29,7 +29,7 @@ static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
-                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 static enum AppEditor next_editor, active_editor;
 static bool document_closing, mail_settings, next_mail_settings, skip_view;
@@ -238,7 +238,10 @@ void app_view_poll(void) {
         document_open = (struct DocumentOpen){0};
       if (mail_open.notified && !strcmp(request,"mail-draft")) clear_mail_open();
       webview_editor_reply(editor_id,"E\tunavailable");
-    } else if (active_editor == APP_EDITOR_COPY) {
+    } else if (active_editor == APP_EDITOR_REGEX && !strncmp(request,"regex\n",6)) {
+      if (!locked && !pending_view) app_document_regex_request(editor_id,request+6);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (active_editor == APP_EDITOR_COPY || active_editor == APP_EDITOR_REGEX) {
       if (!locked && !pending_view && !app_document_busy() && !strncmp(request,"clip\n",5))
         app_document_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tunavailable");
@@ -294,6 +297,7 @@ void app_view_poll(void) {
     else if (active_editor == APP_EDITOR_TABLE) {
       if (locked || pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
       else if (!strcmp(request,"open")) app_document_request(editor_id,"table-open");
+      else if (!strcmp(request,"query-open")) app_document_request(editor_id,"query-open");
       else if (!strncmp(request,"clip\n",5) || !strncmp(request,"table-copy\n",11))
         app_document_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tinvalid");
@@ -356,7 +360,7 @@ void app_view_close(void) {
 }
 bool app_view_can_close(void) {
   app_view_release_pointer();
-  if (!active_editor || active_editor == APP_EDITOR_WEATHER || active_editor == APP_EDITOR_COPY || active_editor == APP_EDITOR_OFFICE_SUITE || document_closing || !webview_editor_supported()) return true;
+  if (!active_editor || active_editor == APP_EDITOR_WEATHER || active_editor == APP_EDITOR_COPY || active_editor == APP_EDITOR_REGEX || active_editor == APP_EDITOR_OFFICE_SUITE || document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
   close_requested = true;
@@ -420,6 +424,7 @@ void app_view_message(char kind, const char *text) {
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
                          !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
                          !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
+                         !strcmp(text,"regex") ? APP_EDITOR_REGEX :
                          !strcmp(text,"copy-only") ? APP_EDITOR_COPY :
                          !strcmp(text,"table") ? APP_EDITOR_TABLE :
                          !strcmp(text,"spreadsheet") ? APP_EDITOR_SPREADSHEET :
@@ -445,7 +450,7 @@ void app_view_message(char kind, const char *text) {
     document_open.editor = next_editor;
     document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
-  if (active_editor && active_editor != APP_EDITOR_WEATHER && active_editor != APP_EDITOR_COPY && active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
+  if (active_editor && active_editor != APP_EDITOR_WEATHER && active_editor != APP_EDITOR_COPY && active_editor != APP_EDITOR_REGEX && active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(pending_view);

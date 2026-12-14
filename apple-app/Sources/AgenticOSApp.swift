@@ -78,6 +78,11 @@ struct AgenticOSApp: App {
     init() {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--display-mcp"] || args == ["--display-mcp", "--allow-write"] {
+            AppleDisplayTools(defaults: .standard).serve(writable: args.count == 2)
+            exit(EXIT_SUCCESS)
+        }
         do {
             guard try AgenticOSInstance.claim(in: directory) else { exit(EXIT_SUCCESS) }
         } catch {

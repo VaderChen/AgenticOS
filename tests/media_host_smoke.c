@@ -65,13 +65,16 @@ static void check_native_audio(bool keep) {
     assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
            sent_packet.type==MEDIA_SET_PAUSED && sent_packet.first==(i<2));
   }
-  assert(media_queue_control("j3250",5)==0);
+  assert(!media_playback_request("j3250",5,id));
   assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
          sent_packet.type==MEDIA_SEEK && sent_packet.first==3250);
   assert(media_queue_control("j4001",5)==9);
   assert(media_queue_control("j-1",3)==4);
   assert(media_queue_control("j4294967296",11)==9);
-  assert(!media_queue_control("P25",3));
+  assert(media_playback_request("P101",4,id2)==9);
+  assert(media_playback_request("P-1",3,id2)==4);
+  assert(!media_playback_request("P25",3,id2));
+  assert(!media_playback_observe((char *)id,values));
   assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
          sent_packet.type==MEDIA_SEEK && sent_packet.first==1000);
   assert(!media_queue_control("J-4294967295",12));
@@ -198,6 +201,26 @@ int main(int argc,char **argv) {
   }
   if (argc==2) {
     media_host_command("queue-v1");
+    bool mac=!strcmp(argv[1],"mac");
+    bool failed=!strcmp(argv[1],"failed");
+    if (mac || failed) {
+      const char *files[]={"test.mp3"};
+      media_host_command("seek-v1");
+      accept_items("/media/SSD",files,1,NULL);
+      assert(!strcmp(sent,"file 1 /media/SSD/test.mp3"));
+      media_host_command("timeline 1 0 3 1000 216000 1");
+      if (failed) {
+        media_host_command("timeline 1 0 2 43000 216000 1");
+        media_host_command("timeline 1 0 7 0 0 0");
+        assert(media_widget_state().retry && media_widget_state().position==43000);
+        media_widget_action(false);
+        assert(!strcmp(sent,"file 2 /media/SSD/test.mp3") && !media_widget_state().retry);
+        media_host_command("timeline 2 0 2 43000 216000 1");
+        media_host_command("timeline 2 0 7 0 0 0");
+        media_host_command("timeline 2 0 2 45000 216000 1");
+        media_host_command("ended 2");
+      }
+    }
     desktop_open_start();
     struct pollfd fds[DESKTOP_OPEN_FDS+1];
     desktop_open_waiters(fds);
@@ -214,6 +237,21 @@ int main(int argc,char **argv) {
         assert(result>=0);
       } else assert(poll(fds,DESKTOP_OPEN_FDS,30000)>0);
       desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
+      if (mac && !strncmp(sent,"control ",8)) {
+        unsigned ticket,serial,ms;
+        assert(sscanf(sent,"control %u %u seek %u",&ticket,&serial,&ms)==3);
+        static const unsigned targets[]={43000,108000,0,216000};
+        static unsigned seen;
+        assert(ticket==1 && serial==++seen && serial<=4 && ms==targets[serial-1]);
+        sent[0]=0;
+        if (serial==4) {
+          media_host_command("ended 1");
+        } else {
+          char report[80];
+          snprintf(report,sizeof report,"timeline 1 %u 3 %u 216000 1",serial,ms);
+          media_host_command(report);
+        }
+      }
     }
   }
   const char *names[] = {"music A.flac","movie.mkv"};
@@ -223,6 +261,39 @@ int main(int argc,char **argv) {
   media_host_command("clips");
   accept_items("/music",names,2,NULL);
   assert(queue.count==2 && !strcmp(sent,"file 1 /music/music A.flac"));
+  unsigned char host_state[12], token[8], result[2];
+  media_host_command("timeline 2 0 2 43000 216000 1");
+  media_host_command("timeline 4294967297 0 2 43000 216000 1");
+  media_host_command("timeline 1 0 2 43000 216000 1 extra");
+  media_playback_snapshot(host_state);
+  assert(host_state[1]==6 && media_queue_control("h",1)==8);
+  media_host_command("timeline 1 0 2 43000 216000 1");
+  media_playback_snapshot(host_state);
+  assert(host_state[1]==2 && host_state[3]==1 && host_state[4]==248 && host_state[5]==167 && host_state[10]==3);
+  assert(!media_playback_request("h",1,token) && !strcmp(sent,"control 1 1 pause"));
+  media_host_command("timeline 1 0 3 43000 216000 1");
+  assert(media_playback_observe((char *)token,result) && !result[0]);
+  media_host_command("timeline 1 1 3 43000 216000 1");
+  assert(media_playback_observe((char *)token,result) && result[0]==3);
+  assert(!media_playback_request("g",1,token) && !strcmp(sent,"control 1 2 resume"));
+  media_host_command("timeline 1 2 4 43000 216000 1");
+  assert(media_playback_observe((char *)token,result) && !result[0]);
+  media_host_command("timeline 1 2 2 43900 216000 1");
+  assert(media_playback_observe((char *)token,result) && result[0]==2);
+  assert(media_queue_control("j43000",6)==9);
+  media_host_command("seek-v1");
+  media_playback_snapshot(host_state);
+  assert(host_state[2] && media_widget_state().position==43900);
+  assert(media_queue_control("j216001",7)==9);
+  assert(!media_queue_control("P50",3) && !strcmp(sent,"control 1 3 seek 108000"));
+  assert(!media_queue_control("J-5000",6) && !strcmp(sent,"control 1 4 back 5000"));
+  assert(media_view_key(KEY_L,true,false) && !strcmp(sent,"control 1 5 forward 10000"));
+  assert(!media_playback_request("j43000",6,token) && !strcmp(sent,"control 1 6 seek 43000"));
+  media_host_command("timeline 1 5 2 44000 216000 1");
+  assert(media_playback_observe((char *)token,result) && !result[0]);
+  media_host_command("timeline 1 6 3 43000 216000 1");
+  assert(media_playback_observe((char *)token,result) && result[0]==3);
+  assert(media_widget_state().paused && media_widget_state().position==43000);
   struct ControlRect tab=queue_toggle(800);
   media_view_tap(tab.x+4,tab.y+4,800,480);
   assert(queue.open);
@@ -258,7 +329,15 @@ int main(int argc,char **argv) {
   assert(queue.current==1 && !strcmp(sent,"file 2 /music/movie.mkv"));
   media_host_command("ended 1");
   assert(!(player.status & MEDIA_ENDED));
+  media_host_command("timeline 1 2 3 43000 216000 1");
+  media_playback_snapshot(host_state);
+  assert(host_state[1]==6 && !media_playback_observe((char *)token,result));
+  media_host_command("timeline 2 0 7 0 0 0");
+  media_playback_snapshot(host_state);
+  assert(host_state[1]==7 && !host_state[2] && !host_state[3]);
   previous_item();
+  media_playback_snapshot(host_state);
+  assert(host_state[1]==6);
   assert(queue.current==0 && !strcmp(sent,"file 3 /music/music A.flac"));
   assert(!media_queue_control("d2",2));
   media_host_command("ended 3");

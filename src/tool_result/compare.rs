@@ -1,8 +1,9 @@
 use super::{FieldSource, SizeLimit, field_document, json_kind, validate_pointer};
 use crate::{store::Observation, tool_outcome::ToolOutcome};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 pub(crate) const COMPARISON_ROWS: usize = 4;
@@ -14,6 +15,8 @@ pub(crate) struct Comparison<'a> {
     pub(crate) after: Endpoint<'a>,
     source: FieldSource,
     pointer: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<&'a str>,
     offset: usize,
     pub(crate) next_offset: Option<usize>,
     pub(crate) equal: bool,
@@ -31,10 +34,19 @@ pub(crate) struct Endpoint<'a> {
 
 #[derive(Serialize)]
 struct Change {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row: Option<Row>,
     pointer: String,
     kind: &'static str,
     before: Option<Preview>,
     after: Option<Preview>,
+}
+
+#[derive(Serialize)]
+struct Row {
+    key: Value,
+    before_index: Option<usize>,
+    after_index: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +82,16 @@ impl Comparison<'_> {
 
     pub(crate) fn write_text(&self, out: &mut impl Write) -> fmt::Result {
         for change in &self.changes {
+            if let Some(row) = &change.row {
+                let index = |n: Option<usize>| n.map_or_else(|| "—".into(), |i| i.to_string());
+                writeln!(
+                    out,
+                    "鍵 {} [{} → {}]",
+                    row.key,
+                    index(row.before_index),
+                    index(row.after_index)
+                )?;
+            }
             if change.pointer.is_empty() {
                 writeln!(out, "@ $")?;
             } else {
@@ -180,6 +202,7 @@ impl Scanner {
             _ => "changed",
         };
         self.changes.push(Change {
+            row: None,
             pointer: path.to_owned(),
             kind,
             before: before.map(Preview::new),
@@ -188,12 +211,113 @@ impl Scanner {
     }
 }
 
+// 只為索引借用原值，輸出順序取自原陣列，不受雜湊表的迭代順序影響。
+fn index_rows<'a>(rows: &'a [Value], key: &str, side: &str) -> Result<HashMap<&'a Value, usize>> {
+    let mut index = HashMap::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let id = row
+            .pointer(key)
+            .with_context(|| format!("{side}第 {} 筆缺少識別欄位", i + 1))?;
+        ensure!(
+            id.is_string() || id.is_u64() || id.is_i64(),
+            "{side}第 {} 筆識別值須為字串或整數",
+            i + 1
+        );
+        ensure!(
+            serde_json::to_writer(SizeLimit(PREVIEW_BYTES), id).is_ok(),
+            "{side}第 {} 筆識別值超過 {PREVIEW_BYTES} 位元組",
+            i + 1
+        );
+        ensure!(
+            index.insert(id, i).is_none(),
+            "{side}第 {} 筆識別值重複",
+            i + 1
+        );
+    }
+    Ok(index)
+}
+
+impl Scanner {
+    fn keyed(&mut self, left: Option<&Value>, right: Option<&Value>, key: &str) -> Result<()> {
+        validate_pointer(key)?;
+        let a = left
+            .and_then(Value::as_array)
+            .context("基準資料的指定路徑須為陣列")?;
+        let b = right
+            .and_then(Value::as_array)
+            .context("目前資料的指定路徑須為陣列")?;
+        // 先驗證整批，不能在第一頁交付之後才發現有重複鍵。
+        let old = index_rows(a, key, "基準資料")?;
+        let new = index_rows(b, key, "目前資料")?;
+        let mut path = String::new();
+        for (i, record) in a.iter().enumerate() {
+            let id = record.pointer(key).unwrap();
+            let j = new.get(id).copied();
+            let start = self.changes.len();
+            self.visit(Some(record), j.map(|n| &b[n]), &mut path);
+            for change in &mut self.changes[start..] {
+                change.row = Some(Row {
+                    key: id.clone(),
+                    before_index: Some(i),
+                    after_index: j,
+                });
+            }
+            if self.complete() {
+                return Ok(());
+            }
+        }
+        for (j, record) in b.iter().enumerate() {
+            let id = record.pointer(key).unwrap();
+            if old.contains_key(id) {
+                continue;
+            }
+            let start = self.changes.len();
+            self.record(None, Some(record), "");
+            if let Some(change) = self.changes.get_mut(start) {
+                change.row = Some(Row {
+                    key: id.clone(),
+                    before_index: None,
+                    after_index: Some(j),
+                });
+            }
+            if self.complete() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn compare_records(
+    before: &str,
+    after: &str,
+    pointer: &str,
+    key: &str,
+    offset: usize,
+) -> Result<Value> {
+    validate_pointer(pointer)?;
+    let a = field_document(before, FieldSource::Result)?;
+    let b = field_document(after, FieldSource::Result)?;
+    let mut scanner = Scanner {
+        offset,
+        seen: 0,
+        changes: Vec::with_capacity(COMPARISON_ROWS),
+    };
+    scanner.keyed(a.pointer(pointer), b.pointer(pointer), key)?;
+    ensure!(offset == 0 || offset < scanner.seen, "比對頁面超出範圍");
+    Ok(
+        serde_json::json!({"pointer":pointer,"key":key,"offset":offset,"equal":scanner.seen==0,
+        "next_offset":scanner.complete().then(||offset+COMPARISON_ROWS),"changes":scanner.changes}),
+    )
+}
+
 pub(crate) fn compare<'a>(
     before: (&'a str, &'a Observation),
     after: (&'a str, &'a Observation),
     source: FieldSource,
     pointer: &'a str,
     offset: usize,
+    key: Option<&'a str>,
 ) -> Result<Comparison<'a>> {
     ensure!(
         before.1.thread == after.1.thread,
@@ -213,7 +337,11 @@ pub(crate) fn compare<'a>(
         seen: 0,
         changes: Vec::with_capacity(COMPARISON_ROWS),
     };
-    scanner.visit(left, right, &mut pointer.to_owned());
+    if let Some(key) = key {
+        scanner.keyed(left, right, key)?;
+    } else {
+        scanner.visit(left, right, &mut pointer.to_owned());
+    }
     ensure!(offset == 0 || offset < scanner.seen, "比對頁面超出範圍");
     let endpoint = |(reference, record): (&'a str, &'a Observation), found| Endpoint {
         reference,
@@ -227,6 +355,7 @@ pub(crate) fn compare<'a>(
         after: endpoint(after, right.is_some()),
         source,
         pointer,
+        key,
         offset,
         next_offset: scanner
             .complete()
@@ -234,4 +363,53 @@ pub(crate) fn compare<'a>(
         equal: scanner.seen == 0,
         changes: scanner.changes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keyed_changes_match_types_and_page_after_reordering() -> Result<()> {
+        let before = json!([{"id":"1","a/b~":null},{"id":1,"n":2},{"id":"gone"}]);
+        let after = json!([{"id":1,"n":2},{"id":"1","a/b~":true,"b":3,"c":4,"d":5},{"id":"new"}]);
+        let check = |n| compare_records(&before.to_string(), &after.to_string(), "", "/id", n);
+        let first = check(0)?;
+        assert_eq!(first["next_offset"], 4);
+        let change = &first["changes"][0];
+        assert_eq!(
+            change["row"],
+            json!({"key":"1","before_index":0,"after_index":1})
+        );
+        assert_eq!(change["pointer"], "/a~1b~0");
+        assert_eq!(change["before"]["type"], "null");
+        let second = check(4)?;
+        assert!(second["next_offset"].is_null());
+        assert_eq!(second["changes"][0]["kind"], "removed");
+        assert_eq!(second["changes"][0]["row"]["key"], "gone");
+        assert_eq!(second["changes"][1]["kind"], "added");
+        assert_eq!(second["changes"][1]["row"]["key"], "new");
+        assert!(check(6).is_err());
+        assert_eq!(compare_records("[1,2]", "[2,1]", "", "", 0)?["equal"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn keyed_checks_both_sides_before_returning_first_page() {
+        for bad in [
+            json!([{}]),
+            json!([{"id":false}]),
+            json!([{"id":null}]),
+            json!([{"id":1.5}]),
+            json!([{"id":"a".repeat(129)}]),
+            json!([{"id":0},{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":0}]),
+        ] {
+            let raw = bad.to_string();
+            assert!(compare_records(&raw, "[]", "", "/id", 0).is_err());
+            assert!(compare_records("[]", &raw, "", "/id", 0).is_err());
+        }
+        assert!(compare_records("[]", "[]", "", "/~2", 0).is_err());
+        assert!(compare_records("{}", "{}", "/missing", "/id", 0).is_err());
+    }
 }

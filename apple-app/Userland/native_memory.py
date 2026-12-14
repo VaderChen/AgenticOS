@@ -457,14 +457,16 @@ class NativeMemory:
             if not src or not dst or any(p < dst + length and dst < p + n for p, n in protected):
                 return
             start = time.monotonic_ns()
-            changed = stage((ctypes.c_ubyte * extent).from_address(src),
-                            (ctypes.c_ubyte * length).from_address(dst), width, stride, height - 1)
-            if changed is None:
+            staged = stage((ctypes.c_ubyte * extent).from_address(src),
+                           (ctypes.c_ubyte * length).from_address(dst), width, stride, height - 1)
+            if staged is None:
                 return
             totals["calls"] += 1
             totals["ns"] += time.monotonic_ns() - start
-            totals["reused"] += (height - 1 - changed) * width
-            totals["written"] += changed * width
+            # 舊版只回傳變更列數，新版同時回傳實際寫入的位元組數。
+            written = staged[1] if isinstance(staged, tuple) else staged * width
+            totals["reused"] += (height - 1) * width - written
+            totals["written"] += written
             # 最後一列照原始指令處理，保留 memcpy 的副作用、條件旗標與返回位址。
             guest.reg_write_batch(((UC_ARM64_REG_X0 + 21, height - 1), (UC_ARM64_REG_X0 + 24, target + (height - 1) * width),
                                    (UC_ARM64_REG_X0 + 25, source + (height - 1) * stride)))

@@ -137,8 +137,10 @@ static void open_picker(enum WinId owner,const char *directory,const char *exten
                         FilePickerChoice chosen,FilePickerChoices chosen_many,void *context,
                         enum Mode mode,const char *suggested,unsigned title,size_t limit,
                         void (*release)(void *)) {
-  if ((!chosen && !chosen_many && mode != OPEN_PACKAGE) || (unsigned)owner >= WIN_COUNT ||
-      owner == WIN_FILE_PICKER || !window_get(owner)->open) {
+  // 對話是桌面的一部分，沒有可供 window_get 查詢的視窗。
+  bool desktop = owner == WIN_NONE && mode == OPEN_PATH && chosen && extensions;
+  if ((!chosen && !chosen_many && mode != OPEN_PACKAGE) || (!desktop &&
+      ((unsigned)owner >= WIN_COUNT || owner == WIN_FILE_PICKER || !window_get(owner)->open))) {
     if (release) release(context);
     return;
   }
@@ -287,7 +289,9 @@ static void finish_choice(const char *value) {
   void (*release)(void *) = picker.release;
   picker.release = NULL;
   window_close(WIN_FILE_PICKER);
-  if (window_get(owner)->open) {
+  if (owner == WIN_NONE) {
+    chosen(value,context);
+  } else if (window_get(owner)->open) {
     window_open(owner);
     chosen(value,context);
   }

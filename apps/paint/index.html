@@ -10,7 +10,13 @@
 body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100vh}
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 12px;background:var(--aos-navigation,#fbfcfd);border-bottom:1px solid var(--aos-border,#ccd3de)}
 .group{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border-inline-end:1px solid var(--aos-border,#ccd3de);padding-inline-end:8px}
-button, input{font:inherit}
+button,input,select{font:inherit}
+#transform-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:min(76vw,19rem)}
+#transform-form label{display:grid;min-width:0}
+#transform-form :is(input,select){width:100%;min-width:0;border-radius:6px;color:inherit;background:var(--aos-surface,#fff);border:1px solid var(--aos-secondary,#9ca9ba);padding:4px}
+#transform-form :is(strong,output){grid-column:1/-1}
+#transform-form output{color:var(--aos-accent,#0764c6)}
+nav{max-height:42vh;overflow:auto}
 button{background:var(--aos-surface,#fff);border:1px solid var(--aos-secondary,#9ca9ba);border-radius:var(--aos-radius,7px);color:inherit;min-height:32px;padding:4px 10px}
 button[aria-pressed=true],.primary{background:var(--aos-accent,#0764c6);color:var(--aos-on-accent,#fff);border-color:var(--aos-accent,#0764c6)}
 button:disabled{opacity:.48}
@@ -33,6 +39,7 @@ dialog::backdrop{background:#18253666}
 <nav>
 <div class="group"><button id="new" data-aos-icon="new"></button><button id="open" data-aos-icon="open"></button><button id="save" class="primary" data-aos-icon="save"></button></div>
 <div class="group"><button id="copy-image" type="button" data-aos-icon="copy"></button><button id="paste-image" type="button" data-aos-icon="paste"></button></div>
+<button id="transform" type="button"></button>
 <div class="group" id="tools"></div>
 <div class="group" id="palette"></div>
 <label><span id="color-label"></span><input id="color" value="#202735" size="7" maxlength="7" spellcheck="false"></label>
@@ -41,6 +48,19 @@ dialog::backdrop{background:#18253666}
 </nav>
 <main id="workspace"><div id="board"><canvas id="canvas" width="960" height="640"></canvas><canvas id="overlay" width="960" height="640" aria-hidden="true"></canvas></div></main>
 <footer><span id="file"></span><span id="status" role="status"></span><span id="dimensions"></span></footer>
+<dialog id="adjust" aria-labelledby="adjust-title">
+<form id="transform-form">
+<strong id="adjust-title"></strong>
+<label><span></span><input id="left" type="number" min="0" required></label>
+<label><span></span><input id="top" type="number" min="0" required></label>
+<label><span></span><input id="crop-w" type="number" min="1" required></label>
+<label><span></span><input id="crop-h" type="number" min="1" required></label>
+<label><span></span><select id="rotation"><option>0°</option><option>90°</option><option>180°</option><option>270°</option></select></label>
+<label><span></span><select id="flip"><option></option><option></option><option></option></select></label>
+<label><span></span><input id="scale" type="number" min="1" max="100" required></label>
+<output id="result-size"></output>
+<button type="button" id="dismiss"></button><button type="submit" class="primary" id="apply"></button>
+</form></dialog>
 <dialog id="discard" aria-labelledby="discard-title"><p id="discard-title"></p><button id="keep"></button> <button id="forget" class="primary"></button></dialog>
 <script src="/app.js"></script>
 </body>

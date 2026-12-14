@@ -1,4 +1,15 @@
 {
+  "development.text-diff": {
+    "source_files": [
+      "apps/local-tools/README.md",
+      "apps/text-diff/index.html",
+      "apps/text-diff/app.js",
+      "src/local_tools.rs",
+      "src/text_diff.rs",
+      "src/text_diff/apply.rs",
+      "apps/text-diff/README.md"
+    ]
+  },
   "office.text-stats": {
     "source_files": [
       "apps/local-tools/README.md",
@@ -31,7 +42,21 @@
       "apps/table-tools/README.md",
       "apps/table-tools/index.html",
       "apps/table-tools/table.js",
+      "apps/table-tools/table.bundle.js",
+      "src/table_tools/join.rs",
+      "src/table_tools/pivot.rs",
       "src/table_tools.rs"
+    ]
+  },
+  "development.checksums": {
+    "source_files": [
+      "apps/local-tools/README.md",
+      "apps/checksums/index.html",
+      "apps/checksums/app.js",
+      "apps/codec/base32.js",
+      "src/local_tools.rs",
+      "src/checksums.rs",
+      "src/codec.rs"
     ]
   },
   "development.codec": {
@@ -39,6 +64,7 @@
       "apps/codec/README.md",
       "apps/codec/index.html",
       "apps/codec/codec.js",
+      "apps/codec/base32.js",
       "src/codec.rs"
     ]
   },
@@ -47,7 +73,12 @@
       "apps/json-tools/README.md",
       "apps/json-tools/index.html",
       "apps/json-tools/tools.js",
-      "src/json_tools.rs"
+      "src/json_tools.rs",
+      "src/json_tools/apply.rs",
+      "src/json_tools/patch.rs",
+      "src/json_tools/profile.rs",
+      "src/json_tools/reports.rs",
+      "src/json_tools/sort.rs"
     ]
   },
   "games.gomoku": {
@@ -103,11 +134,22 @@
       "scripts/build-yourdesk-peer.sh"
     ],
     "files": [
-      {"file": "AgenticOS-YourDesk-ARM64.tar.gz", "arch": "arm64", "format": "tar.gz"},
-      {"file": "AgenticOS-YourDesk-X64.tar.gz", "arch": "x64", "format": "tar.gz"}
+      {
+        "file": "AgenticOS-YourDesk-ARM64.tar.gz",
+        "arch": "arm64",
+        "format": "tar.gz"
+      },
+      {
+        "file": "AgenticOS-YourDesk-X64.tar.gz",
+        "arch": "x64",
+        "format": "tar.gz"
+      }
     ],
     "sources": [
-      {"file": "AgenticOS-YourDesk-Upstream-Sources.tar.gz", "name": "YourDesk"}
+      {
+        "file": "AgenticOS-YourDesk-Upstream-Sources.tar.gz",
+        "name": "YourDesk"
+      }
     ]
   },
   "utilities.vnc-share": {
@@ -168,11 +210,22 @@
       "src/bin/agenticos/video/models.rs"
     ],
     "files": [
-      {"file": "AgenticOS-H3-20261201-ARM64.tar.gz", "arch": "arm64", "format": "tar.gz"},
-      {"file": "AgenticOS-H3-20261201-X64.tar.gz", "arch": "x64", "format": "tar.gz"}
+      {
+        "file": "AgenticOS-H3-20261201-ARM64.tar.gz",
+        "arch": "arm64",
+        "format": "tar.gz"
+      },
+      {
+        "file": "AgenticOS-H3-20261201-X64.tar.gz",
+        "arch": "x64",
+        "format": "tar.gz"
+      }
     ],
     "sources": [
-      {"file": "AgenticOS-H3-20261201-Sources.tar.gz", "name": "h3-ncnn-vulkan"}
+      {
+        "file": "AgenticOS-H3-20261201-Sources.tar.gz",
+        "name": "h3-ncnn-vulkan"
+      }
     ]
   },
   "studio.paint": {
@@ -194,7 +247,10 @@
       "src/daily_workspace.rs",
       "src/workbench_apps.rs",
       "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/app-view.c",
+      "apps/calendar/README.md",
+      "src/daily_workspace/agenda.rs",
+      "src/daily_workspace/availability.rs"
     ]
   },
   "utilities.weather": {
@@ -276,7 +332,8 @@
       "src/spreadsheet_sheet_parts.rs",
       "src/spreadsheet_sheet_refs.rs",
       "assets/IronCalc-MIT.txt",
-      "assets/IronCalc-THIRD-PARTY-NOTICES.md"
+      "assets/IronCalc-THIRD-PARTY-NOTICES.md",
+      "apps/spreadsheet/README.md"
     ]
   },
   "office.suite": {
@@ -304,7 +361,8 @@
       "assets/audio/README.md",
       "scripts/build-spatial-hrir.py",
       "scripts/pack-spatial-head.py",
-      "scripts/pack-spatial-test-audio.py"
+      "scripts/pack-spatial-test-audio.py",
+      "assets/audio/kemar-7.1-v2.bin"
     ]
   },
   "office.mail": {
@@ -316,6 +374,32 @@
       "src/vault.rs",
       "linux/app-document.c",
       "linux/app-view.c"
+    ]
+  },
+  "development.regex": {
+    "source_files": [
+      "apps/regex/README.md",
+      "apps/regex/index.html",
+      "apps/regex/app.js",
+      "src/local_tools.rs",
+      "src/regex_lab.rs"
+    ]
+  },
+  "development.color-contrast": {
+    "source_files": [
+      "apps/color-contrast/README.md",
+      "apps/color-contrast/index.html",
+      "apps/color-contrast/app.js",
+      "src/local_tools.rs",
+      "src/color_contrast.rs"
+    ]
+  },
+  "development.uuid": {
+    "source_files": [
+      "apps/uuid/index.html",
+      "apps/uuid/app.js",
+      "src/local_tools.rs",
+      "src/uuid_tools.rs"
     ]
   }
 }

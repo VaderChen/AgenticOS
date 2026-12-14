@@ -41,6 +41,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     assert set_visual("cover", "on") == {"outcome": "not_dispatched"}
     assert json.loads(invoke("speed","1.5","--json")) == {"outcome":"not_dispatched"}
+    def seek(ms):
+        return json.loads(invoke("seek-ms", str(ms), "--json"))
+
+    assert seek(43000) == {"outcome":"not_dispatched"}
+    assert json.loads(invoke("seek-percent","50","--json")) == {"outcome":"not_dispatched"}
+    for value in ("101","-1","50.1"):
+        invoke("seek-percent",value,"--json",ok=False)
     # 桌面收到完整要求後斷線，CLI 不可把結果當成拒絕或成功。
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(f"\0agenticos-open-v1-{os.getuid()}")
@@ -91,7 +98,45 @@ with tempfile.TemporaryDirectory() as tmp:
                         peer.sendall(reply)
                 assert json.loads(client.communicate(timeout=5)[0]) == expected
                 assert client.returncode == 0
+        def position(state, ms):
+            return bytes([0,1,state])+ms.to_bytes(4,"little")
+        for replies, expected in [
+            ([bytes([9])], {"outcome":"rejected"}),
+            ([b""], {"outcome":"outcome_unknown"}),
+            ([ack, position(3,42000), bytes([8])], {"outcome":"accepted"}),
+            ([ack, position(0,0), position(2,43091)], {"outcome":"position","state":"playing","position_ms":43091}),
+            ([ack, position(3,43000)], {"outcome":"position","state":"paused","position_ms":43000}),
+        ]:
+            with subprocess.Popen([cli,"--media-queue","seek-ms","43000","--json"],stdout=subprocess.PIPE) as client:
+                for i, reply in enumerate(replies):
+                    peer, _ = server.accept()
+                    with peer, peer.makefile("rb") as stream:
+                        peer.settimeout(5)
+                        assert stream.read() == (b"m@B"+token if i else b"m@Tj43000")
+                        peer.sendall(reply)
+                assert json.loads(client.communicate(timeout=5)[0]) == expected
+                assert client.returncode == 0
+        percent_ack = ack + (216001).to_bytes(4,"little")
+        for replies, expected in [
+            ([ack], {"outcome":"outcome_unknown"}),
+            ([ack + bytes(4)], {"outcome":"outcome_unknown"}),
+            ([bytes([4])], {"outcome":"rejected"}),
+            ([percent_ack,position(3,43000),bytes([8])], {"outcome":"accepted"}),
+            ([percent_ack,position(0,0),position(3,108000)],
+             {"outcome":"position","position_ms":108000,"duration_ms":216001,"state":"paused"}),
+        ]:
+            with subprocess.Popen([cli,"--media-queue","seek-percent","50","--json"],stdout=subprocess.PIPE) as client:
+                for i, reply in enumerate(replies):
+                    peer, _ = server.accept()
+                    with peer, peer.makefile("rb") as stream:
+                        peer.settimeout(5)
+                        assert stream.read() == (b"m@B"+token if i else b"m@TP50")
+                        peer.sendall(reply)
+                assert json.loads(client.communicate(timeout=5)[0]) == expected
+                assert client.returncode == 0
     searches = {
+        "media_seek_percent": ["跳到一半","seek by percentage","再生位置を割合で指定","재생 위치 백분율"],
+        "media_seek": ["跳轉播放位置", "seek playback", "再生位置を変更", "재생 위치 이동"],
         "media_set_fullscreen": ["進入全螢幕播放", "exit fullscreen playback", "全画面再生を開始", "전체 화면 재생 종료"],
         "media_set_playback": ["暫停播放", "resume playback", "再生を一時停止", "재생 재개"],
         "media_set_speed": ["設定播放倍速", "set playback speed", "再生速度を変更", "재생 속도 변경"],
@@ -113,7 +158,11 @@ with tempfile.TemporaryDirectory() as tmp:
             data = subprocess.check_output([cli, "--find-tools", query, "--limit", "1", "--json"])
             tool = json.loads(data)["matches"][0]["tool"]
             assert tool["name"] == name, (query, tool)
-            if name == "media_set_playback":
+            if name == "media_seek_percent":
+                assert tool["parameters"]["required"] == ["percent"]
+            elif name == "media_seek":
+                assert tool["parameters"]["required"] == ["position_ms"]
+            elif name == "media_set_playback":
                 assert tool["parameters"]["required"] == ["action"]
                 assert set(tool["parameters"]["properties"]["action"]["enum"]) == {"pause","resume"}
             elif name == "media_set_fullscreen":
@@ -131,13 +180,51 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert set(tool["parameters"]["required"]) == {"visual", "colors"}
             else:
                 assert not tool["parameters"]["required"]
-    for mode in ["locked", "audio", "serve"]:
+    def mcp(tool, **arguments):
+        requests = [
+            dict(id=1, method="initialize", params={"protocolVersion":"2025-11-25"}),
+            dict(method="notifications/initialized", params={}),
+            dict(id=2, method="tools/call", params=dict(name=tool, arguments=arguments))
+        ]
+        data="".join(json.dumps(dict(jsonrpc="2.0", **req))+"\n" for req in requests)
+        lines=subprocess.check_output([cli, "--mcp"], input=data, text=True, timeout=15)
+        return json.loads(lines.splitlines()[-1])["result"]
+
+    for mode in ["locked", "mac", "failed", "audio", "serve"]:
         with subprocess.Popen([desktop, mode], stdout=subprocess.PIPE) as process:
             try:
                 assert process.stdout.readline().strip() == b"ready"
                 def set_modes(shuffle, repeat):
                     return json.loads(invoke("modes", "set", shuffle, repeat, "--json"))
+                if mode == "failed":
+                    expected=dict(state="failed",media="audio",seekable=False,position_ms=43000,duration_ms=216000)
+                    assert json.loads(invoke("status","--json")) == expected
+                    assert mcp("desktop_media_status")["structuredContent"] == expected
+                    assert seek(1000) == {"outcome":"rejected"}
+                    assert mcp("media_seek_percent",percent="50")["isError"]
+                    continue
+                if mode == "mac":
+                    initial=mcp("desktop_media_status")["structuredContent"]
+                    assert initial["position_ms"]==1000 and initial["seekable"], initial
+                    assert mcp("media_seek", position_ms="-1")["isError"]
+                    assert mcp("media_seek", position_ms="216001")["isError"]
+                    reached=mcp("media_seek", position_ms="43000")
+                    assert reached.get("structuredContent")==dict(desktop_acknowledged=True,
+                        observed=True,position_ms=43000,state="paused"), reached
+                    assert mcp("desktop_media_status")["structuredContent"]["position_ms"]==43000
+                    for value in ("101","-1","50.1","050"):
+                        assert mcp("media_seek_percent",percent=value)["isError"]
+                    for value, target in [("50",108000),("0",0)]:
+                        result=mcp("media_seek_percent",percent=value)
+                        assert result.get("structuredContent")==dict(desktop_acknowledged=True,
+                            observed=True,position_ms=target,duration_ms=216000,state="paused"),result
+                    assert mcp("media_seek_percent",percent="100")["isError"]
+                    assert mcp("desktop_media_status")["structuredContent"]["state"]=="ended"
+                    continue
                 if mode == "locked":
+                    assert mcp("media_seek_percent",percent="50")["isError"]
+                    assert mcp("media_seek", position_ms="43000")["isError"]
+                    assert seek(0) == {"outcome":"rejected"}
                     assert set_modes("on", "one") == {"outcome":"rejected"}
                     assert set_visual("cover", "on") == {"outcome": "rejected"}
                     invoke("visual", "set", "both", "off", ok=False)
@@ -225,6 +312,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     invoke("toggle")
                     invoke("seek-ms", "0")
                     invoke("seek-ms", "4000")
+                    assert seek(4001) == {"outcome":"rejected"}
+                    assert seek(1234) == {"outcome":"accepted"}
                     for value in ("+1000", "-1000", "250"):
                         invoke("skip-ms", value)
                     for value in ("0", "-4294967296", "4294967296", "++1"):
@@ -344,4 +433,4 @@ with tempfile.TemporaryDirectory() as tmp:
                 check(1, ["x"*250+".flac", Path(path).name])
             finally:
                 process.terminate()
-print("播放佇列 CLI、四語工具搜尋、鎖定拒絕、重排、格式與容量邊界通過")
+print("播放佇列 CLI、MCP 跳轉、四語工具搜尋、鎖定拒絕、重排、格式與容量邊界通過")

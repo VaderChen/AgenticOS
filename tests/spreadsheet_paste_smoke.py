@@ -130,6 +130,23 @@ def calculated_values(folder):
 
 
 def transpose_cases(folder):
+    source = folder / "略過空白.xlsx"
+    initial = dict(sheet=0,row=1,column=1,tsv="=2+3\t原文\n7\t8")
+    revision = command("save","-",source,paste=initial)["revision"]
+    def preview(**options):
+        return command("read",source,revision=revision,paste=dict(initial,**options))["pasted"]
+    empty = preview(tsv='\t\n\t""',skip_blanks=True)
+    command("read",source,revision=revision,paste=dict(initial,sheet=999,tsv="",skip_blanks=True),fail=True)
+    assert not empty["changes"] and (empty["bottom"],empty["right"]) == (2,2)
+    assert len(preview(tsv='\t\n\t""')["changes"]) == 4
+    assert len(preview(tsv="0\t \nFALSE\t",skip_blanks=True)["changes"]) == 3
+    patch = dict(initial,tsv="\t00123\n=A3\t",transpose=True,skip_blanks=True,
+                 origin=dict(sheet=0,row=1,column=1,text=[1]))
+    assert command("update",source,revision=revision,paste=patch)["saved"]
+    cells = command("read",source)["cells"]
+    assert cells[0][0]["input"] == "=2+3" and cells[1][1]["display"] == "8"
+    assert cells[1][0]["display"] == "00123"
+    assert cells[0][1]["input"] == "=B2"
     path = folder / "轉置.xlsx"
     origin = dict(sheet=0,row=1,column=1,text=[2,3])
     block = dict(sheet=0,row=4,column=4,transpose=True,origin=origin,
@@ -321,6 +338,44 @@ def replacement_cases(folder):
     print("跨工作表取代、原檔保護、文字型別與公式驗證通過", flush=True)
 
 
+def summary_formulas(folder):
+    area = dict(sheet=0,row=1,column=1,bottom=8,right=1)
+    edits = [dict(sheet=0,row=i,column=1,input=x)
+             for i,x in enumerate(['=""','0','FALSE','=1/0','=" "'],1)]
+    stats = command("read","-",summary_range=area,edits=edits)
+    assert stats["blanks"] == 4 and stats["summary"]["count"] == 5, stats
+    edits.append(dict(sheet=0,row=1,column=2,input=stats["formulas"]["blanks"]))
+    assert command("read","-",edits=edits)["cells"][0][1]["display"] == "4"
+
+    source = dict(sheet_ops=[dict(op="add",name="Q1 O'Brien")],
+                  edits=[dict(sheet=1,row=i,column=27,input=x)
+                         for i,x in enumerate(["1","=1+2","5","'文字"],1)])
+    area = dict(sheet=1,row=1,column=27,bottom=4,right=27)
+    formulas = command("read","-",summary_range=area,**source)["formulas"]
+    assert formulas["sum"] == "=SUM('Q1 O''Brien'!$AA$1:$AA$4)"
+    expected = dict(count=4,numbers=3,sum=9,average=3,min=1,max=5,
+                    population=(8/3)**0.5,sample=2,var_p=8/3,var_s=4,p90=4.6,p95=4.8,p99=4.96,q1=2,median=3,q3=4,blanks=0)
+    assert formulas.keys() == expected.keys()
+    assert set(command("read","-",summary_range=dict(area,row=4),**source)["formulas"]) == {"count","numbers","blanks"}
+    single = command("read","-",summary_range=dict(area,bottom=1),**source)
+    assert single["percentiles"] == dict(p90=1,p95=1,p99=1)
+    assert formulas["p95"] == "=PERCENTILE.INC('Q1 O''Brien'!$AA$1:$AA$4,0.95)"
+    assert single["variance"] == dict(population=0, sample=None)
+    assert "sample" not in single["formulas"] and "var_s" not in single["formulas"]
+    assert single["formulas"]["var_p"] == "=VAR.P('Q1 O''Brien'!$AA$1)"
+    path = folder / "跨表統計.xlsx"
+    source["edits"].extend(dict(sheet=0,row=i,column=1,input=formulas[key])
+                           for i,key in enumerate(expected,1))
+    command("save","-",path,**source)
+    page = command("read",path,sheet=0)
+    for i,(key,value) in enumerate(expected.items()):
+        row = page["cells"][i]
+        assert row[0]["formula"] and abs(float(row[0]["display"])-value)<1e-8, (key,row[0])
+    updated = command("read",path,sheet=0,revision=page["revision"],edits=[dict(sheet=1,row=1,column=27,input="11")])
+    assert updated["cells"][2][0]["display"] == "19"
+    assert abs(float(updated["cells"][list(expected).index("p95")][0]["display"])-10.4)<1e-8
+
+
 def formula_cases():
     origin = dict(sheet=1, row=5, column=4)
     cases = [
@@ -419,11 +474,16 @@ def verify(source, output):
     assert "cells" not in summary and "tsv" not in summary
     assert summary["summary"] == dict(count=4,numbers=3,sum=84,average=28,min=12,max=42)
     assert summary["quartiles"] == dict(q1=21,median=30,q3=36)
+    assert summary["percentiles"] == dict(p90=39.6,p95=40.8,p99=41.76)
+    assert abs(summary["variance"]["population"]-152) < 1e-10
+    assert summary["percentiles"] == dict(p90=39.6,p95=40.8,p99=41.76)
+    assert abs(summary["variance"]["sample"]-228) < 1e-10
     assert abs(summary["deviation"]["population"] - 152**0.5) < 1e-12
     assert abs(summary["deviation"]["sample"] - 228**0.5) < 1e-12
     changed = command("read",output,summary_range=area,revision=version,
                       edits=[dict(sheet=sheet,row=28,column=12,input="-12")])
     assert changed["quartiles"] == dict(q1=3,median=18,q3=24)
+    assert abs(changed["variance"]["sample"]-468) < 1e-10
     assert changed["summary"] == dict(count=4,numbers=3,sum=36,average=12,min=-12,max=30)
     for ref,bounds in [("$M:l",(1,12,1048576,13)),("29:$28",(28,1,29,16384))]:
         location = command("read",output,go_to="'矩形貼上測試'!"+ref)
@@ -432,11 +492,14 @@ def verify(source, output):
         assert command("read",output,summary_range=rect)["summary"] == summary["summary"]
         command("read",output,copy_range=rect,fail=True)
     full = dict(sheet=sheet,row=1,column=1,bottom=1048576,right=16384)
-    assert command("read",output,summary_range=full)["summary"] == summary["summary"]
+    whole = command("read",output,summary_range=full)
+    assert whole["summary"] == summary["summary"]
+    assert whole["blanks"] == 1048576*16384-4
     text = command("read",output,summary_range=dict(area,row=29,right=12))
     assert text["summary"] == dict(count=1,numbers=0,sum=0,average=None,min=None,max=None)
     assert text["quartiles"] == dict(q1=None,median=None,q3=None)
-    assert text["deviation"] == dict(population=None,sample=None)
+    assert text["percentiles"] == dict(p90=None,p95=None,p99=None)
+    assert text["deviation"] == text["variance"] == dict(population=None,sample=None)
     if source == "-":
         command("update",output,summary_range=area,revision=version,fail=True)
         command("read",output,summary_range=area,revision="old",fail=True)
@@ -544,9 +607,65 @@ def verify(source, output):
         assert archive.testzip() is None
 
 
+def gaps_cases(folder):
+    file = folder / "空白填滿.xlsx"
+    command("save", "-", file)
+    before = file.read_bytes()
+    version = command("read", file)["revision"]
+    for direction, (dr, dc) in dict(down=(1,0), up=(-1,0), right=(0,1), left=(0,-1)).items():
+        r, c = 1+5*(dr<0), 1+5*(dc<0)
+        area = dict(sheet=0, row=1, column=1, bottom=6 if dr else 2,
+                    right=6 if dc else 2, direction=direction, blanks_only=True)
+        edits = [dict(sheet=0,row=r+dr*i+abs(dc)*j,column=c+dc*i+abs(dr)*j,input=value)
+                 for j, lane in enumerate([[(0,"12"),(2,"0"),(4,'=""')],[(2,"北"),(4,"南")]])
+                 for i,value in lane]
+        request = dict(revision=version, edits=edits, fill=area)
+        preview = command("read",file,**request)
+        assert len(preview["filled"]["changes"]) == 5, preview["filled"]
+        for lane, expected in enumerate([["12","12","0","0",'=""','=""'],["","","北","北","南","南"]]):
+            values = [preview["cells"][r-1+dr*i+abs(dc)*lane][c-1+dc*i+abs(dr)*lane]["input"] for i in range(6)]
+            assert values == expected, (direction,values)
+    command("update",file,revision=version,fill=dict(area,series=True),edits=edits,fail=True)
+    assert file.read_bytes() == before
+    command("update",file,**request)
+    assert command("read",file)["cells"][0][2]["input"] == "0"
+    command("update",file,fail=True,**request)
+    print("四向只填空白、空字串公式、跳過起始空白與寫回通過")
+
+
+def series_cases(folder):
+    file = folder / "數列.xlsx"
+    command("save", "-", file)
+    before = file.read_bytes()
+    version = command("read", file)["revision"]
+    for direction, (dr, dc) in dict(down=(1,0), up=(-1,0), right=(0,1), left=(0,-1)).items():
+        r, c = 1 + 4 * (dr < 0), 1 + 4 * (dc < 0)
+        area = dict(sheet=0, row=1, column=1, bottom=5 if dr else 2,
+                    right=5 if dc else 2, direction=direction, series=True)
+        edits = [dict(sheet=0, row=r+dr*i+abs(dc)*j, column=c+dc*i+abs(dr)*j, input=value)
+                 for j, pair in enumerate([["0.1","0.2"],["3","1"]]) for i, value in enumerate(pair)]
+        request = dict(revision=version, edits=edits, fill=area)
+        preview = command("read",file,**request)
+        assert len(preview["filled"]["changes"]) == 6
+        for lane, expected in enumerate([["0.1","0.2","0.3","0.4","0.5"],["3","1","-1","-3","-5"]]):
+            values = [preview["cells"][r-1+dr*i+abs(dc)*lane][c-1+dc*i+abs(dr)*lane]["input"] for i in range(5)]
+            assert values == expected, (direction,values)
+        for bad in ["'01", "=1+2", "", "TRUE"]:
+            command("update",file,revision=version,fill=area,edits=edits[:-1]+[dict(edits[-1],input=bad)],fail=True)
+            assert file.read_bytes() == before
+    command("read", file, revision=version, edits=edits, fill=dict(area,column=4),fail=True)
+    saved = command("update",file,**request)
+    assert command("read",file)["cells"][1][0]["input"] == "-5"
+    assert saved["revision"] != version
+    command("update",file,fail=True,**request)
+    print("等差數列四向、多欄、小數、來源驗證與原檔保護通過")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         folder = Path(directory)
+        gaps_cases(folder)
+        series_cases(folder)
         manager_cases(folder)
         named_cases(folder)
         replacement_cases(folder)
@@ -554,6 +673,7 @@ if __name__ == "__main__":
         transpose_cases(folder)
         external_values(folder)
         calculated_values(folder)
+        summary_formulas(folder)
         formula_cases()
         verify("-", folder / "合成.xlsx")
         for index, path in enumerate(sys.argv[2:]):

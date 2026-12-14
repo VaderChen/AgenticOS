@@ -47,6 +47,14 @@ Linux manages hardware and processes. The native C desktop handles windows, touc
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1214 build 1057 · OTA · Background desktops, calendar and reconciliation**
+
+Press Super + Tab to manage up to eight desktops. In Quick Search, select apps with F6 and press Shift + Enter to launch them on a new background desktop or move a group of open windows there.
+
+Calendar finds free time and Table Tools flags unmatched rows in both tables. Local MCP exposes these actions and background window management to agents. Linux adjusts parallel work in response to CPU throttling.
+
+Install from Software Update on ARM64 or x64 and restart. Standard ISOs remain at build 0612. Rebuild the Apple host app from source for Metal antialiasing when downscaling.
+
 **0.26.1213 build 0958 · OTA · Desktop tools and local MCP**
 
 New apps count text, convert timestamps and convert units. Table Tools can filter, group and sum CSV data. JSON Tools can sort keys and convert JSONL. The development tools now include SVN, diff and patch.

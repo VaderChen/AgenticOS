@@ -19,7 +19,7 @@ agenticos --media-queue tracks [--json]
 agenticos --media-queue track 音軌編號
 agenticos --media-queue subtitles [--json]
 agenticos --media-queue subtitle 字幕編號 | subtitle off
-agenticos --media-queue pause [--json] | resume [--json] | toggle | seek-ms 毫秒 | skip-ms 正負毫秒 | seek-percent 百分比
+agenticos --media-queue pause [--json] | resume [--json] | toggle | seek-ms 毫秒 [--json] | skip-ms 正負毫秒 | seek-percent 百分比 [--json]
 agenticos --media-queue show | next | previous | keep-current | clear
 agenticos --media-queue append 檔案
 agenticos --media-queue play 編號 | remove 編號 | move 原編號 新編號
@@ -238,23 +238,49 @@ fn print_status(data: &[u8], json: bool) -> Result<()> {
 
 // 指令只傳一次。回讀使用桌面簽發的識別碼，避免把下一首的狀態當成確認。
 fn set_playback(packet: &[u8]) -> agenticos::media_speed::Receipt {
-    use agenticos::media_speed::{Receipt, reported};
+    use agenticos::media_speed::{Receipt, Seek, reported};
     let socket = match super::start_desktop_request(b'm', packet) {
         Ok(socket) => socket,
         Err(super::RequestFailure::Before(..)) => return Receipt::NotDispatched {},
         Err(_) => return Receipt::OutcomeUnknown {},
     };
     let mut data = Vec::new();
-    if socket.take(11).read_to_end(&mut data).is_err() {
+    if socket.take(15).read_to_end(&mut data).is_err() {
         return Receipt::OutcomeUnknown {};
     }
+    let seek = match packet {
+        [b'@', b'T', b'j', ms @ ..] => std::str::from_utf8(ms)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Seek::Milliseconds),
+        [b'@', b'T', b'P', pct @ ..] => std::str::from_utf8(pct)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Seek::Percent),
+        _ => None,
+    };
     let mut query = *b"@I00000000";
+    let mut duration_ms = None;
     match data.as_slice() {
-        [0, 1, id @ ..] if id.len() == 8 && id.iter().any(|v| *v != 0) => {
-            query[2..].copy_from_slice(id)
+        [0, 1, rest @ ..] if rest.len() >= 8 && rest[..8].iter().any(|v| *v != 0) => {
+            query[2..].copy_from_slice(&rest[..8]);
+            match (seek, &rest[8..]) {
+                (Some(Seek::Percent(_)), [a, b, c, d]) => {
+                    duration_ms = Some(u32::from_le_bytes([*a, *b, *c, *d]));
+                }
+                (None | Some(Seek::Milliseconds(_)), []) => (),
+                _ => return Receipt::OutcomeUnknown {},
+            }
         }
-        [4 | 8] => return Receipt::Rejected {},
+        [4 | 8 | 9] => return Receipt::Rejected {},
         _ => return Receipt::OutcomeUnknown {},
+    }
+    let target = seek.and_then(|s| s.target(duration_ms));
+    if seek.is_some() {
+        if target.is_none() {
+            return Receipt::OutcomeUnknown {};
+        }
+        query[1] = b'B';
     }
     for i in 0..9 {
         if i > 0 {
@@ -264,6 +290,31 @@ fn set_playback(packet: &[u8]) -> agenticos::media_speed::Receipt {
             break;
         };
         data.clear();
+        if let Some(target) = target {
+            if socket.take(8).read_to_end(&mut data).is_err() {
+                break;
+            }
+            let [0, 1, status, a, b, c, d] = data[..] else {
+                break;
+            };
+            let state = match status {
+                0 => continue,
+                2 => "playing",
+                3 => "paused",
+                _ => break,
+            };
+            let position_ms = u32::from_le_bytes([a, b, c, d]);
+            if duration_ms.is_none_or(|length| position_ms <= length)
+                && agenticos::media_speed::at_position(target, position_ms, state)
+            {
+                return Receipt::Position {
+                    duration_ms,
+                    position_ms,
+                    state: state.to_owned(),
+                };
+            }
+            continue;
+        }
         if socket.take(5).read_to_end(&mut data).is_err() {
             break;
         }
@@ -342,7 +393,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         ["fullscreen", mode, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            agenticos::media_fullscreen::request(mode).context(USAGE)?.to_vec()
+            agenticos::media_fullscreen::request(mode)
+                .context(USAGE)?
+                .to_vec()
         }
         ["status"] | ["status", "--json"] => b"@q".to_vec(),
         ["tracks"] | ["tracks", "--json"] => b"@k".to_vec(),
@@ -390,9 +443,13 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         ["visual", "colors", "off"] => b"@V-".to_vec(),
         ["modes", "set", shuffle, repeat, rest @ ..] if matches!(rest, [] | ["--json"]) => {
             use agenticos::media_modes::{Receipt, request};
-            let packet = request(shuffle, repeat).context("請指定隨機或重複模式，兩者不能同時保留")?;
+            let packet =
+                request(shuffle, repeat).context("請指定隨機或重複模式，兩者不能同時保留")?;
             let receipt = desktop_receipt(
-                &packet, 4, Receipt::NotDispatched {}, Receipt::OutcomeUnknown {},
+                &packet,
+                4,
+                Receipt::NotDispatched {},
+                Receipt::OutcomeUnknown {},
                 |data| Receipt::from_reply(data, shuffle, repeat),
             );
             if !rest.is_empty() {
@@ -444,10 +501,21 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             );
             format!("@J{delta:+}").into_bytes()
         }
-        ["seek-percent", value] => {
+        ["seek-percent", value] | ["seek-percent", value, "--json"] => {
             let percent: u8 = value.parse().context("請輸入整數百分比")?;
             ensure!(percent <= 100, "播放位置須為 0 至 100");
+            if args.len() == 3 {
+                let result = set_playback(format!("@TP{percent}").as_bytes());
+                println!("{}", serde_json::to_string(&result)?);
+                return Ok(());
+            }
             format!("@P{percent}").into_bytes()
+        }
+        ["seek-ms", value, "--json"] => {
+            let ms: u32 = value.parse().context("請輸入非負整數毫秒")?;
+            let result = set_playback(format!("@Tj{ms}").as_bytes());
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
         }
         ["seek-ms", value] => {
             let ms: u32 = value.parse().context("請輸入非負整數毫秒")?;

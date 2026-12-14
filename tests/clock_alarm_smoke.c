@@ -168,6 +168,14 @@ int main(int argc,char **argv) {
   assert(ready && !fclose(ready));
   uint64_t until = hal.millis()+25000;
   while (hal.millis() < until && access("/tmp/alarm-smoke-done",F_OK)) {
+    if (wall == utc(12,8,12,0) && !access("/tmp/alarm-smoke-ring",F_OK)) {
+      wall = utc(12,8,12,1);
+      clock_timer_poll(false);
+    }
+    if (wall == utc(12,8,12,1) && !access("/tmp/alarm-smoke-wake",F_OK)) {
+      wall = utc(12,8,12,10);
+      clock_timer_poll(false);
+    }
     struct pollfd fds[DESKTOP_OPEN_FDS];
     desktop_open_waiters(fds);
     poll(fds,DESKTOP_OPEN_FDS,30);

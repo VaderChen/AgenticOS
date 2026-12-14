@@ -10,7 +10,6 @@ mod command;
 pub use command::cli;
 
 const ROWS: usize = 48;
-const NAME_BYTES: usize = 64;
 const TIMED_LOG_NONCE: u32 = 1 << 31;
 const LOG_REFERENCES: u32 = 1 << 30;
 const QUESTION_SCOPE: u32 = 1 << 29;
@@ -23,6 +22,8 @@ const OUTPUT_FILTER: u32 = 1 << 23;
 const RESULT_FIELD: u32 = 1 << 22;
 const HISTORY_FIELD: u32 = 1 << 21;
 const RESULT_COMPARE: u32 = 1 << 20;
+// 清單與結果詳情使用不同封包，共用保留位元，避免占用舊桌面的流水號。
+const HISTORY_SUMMARY: u32 = FILE_EXPORT;
 const RESULT_PAGE_BYTES: usize = 4096;
 const FILTER_BYTES: usize = 2048;
 
@@ -47,18 +48,7 @@ fn reference(index: usize, record: &Observation) -> String {
     format!("{index}:{}", record.identity_digest())
 }
 
-fn visible_name(record: &Observation) -> &str {
-    let name = &record.name;
-    if name.len() <= NAME_BYTES
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
-    {
-        name
-    } else {
-        ""
-    }
-}
+use crate::tool_result::visible_name;
 
 fn matches_name(record: &Observation, query: &str) -> bool {
     if query.is_empty() {
@@ -535,13 +525,23 @@ fn result_compare(desktop: &Desktop, tail: &str) -> Option<String> {
     if before.result_is_private() || after.result_is_private() {
         return Some(reply('p', 0));
     }
-    if offset % tool_result::COMPARISON_ROWS != 0 || pointer.bytes().any(|c| c.is_ascii_control())
-        || tool_result::validate_pointer(pointer).is_err()
-    {
+    if offset % tool_result::COMPARISON_ROWS != 0 || pointer.len()>256 || pointer.bytes().any(|c| c.is_ascii_control()) {
         return Some(reply('i', 0));
     }
-    let Ok(comparison) = tool_result::compare((base, before), (selected, after), source, pointer, offset) else {
-        return Some(reply('j', 0));
+    // 路徑只能為空或以斜線開頭，因此 JSON 配對不會與原有路徑衝突。
+    let pair;
+    let (pointer,key) = if pointer.starts_with('[') {
+        let Ok(paths)=serde_json::from_str::<[String;2]>(pointer) else {return Some(reply('i',0))};
+        pair=paths;
+        (pair[0].as_str(),Some(pair[1].as_str()))
+    } else {
+        (pointer,None)
+    };
+    if tool_result::validate_pointer(pointer).is_err() || key.is_some_and(|k|tool_result::validate_pointer(k).is_err()) {
+        return Some(reply('i',0));
+    }
+    let Ok(comparison) = tool_result::compare((base, before), (selected, after), source, pointer, offset, key) else {
+        return Some(reply(if key.is_some() {'k'} else {'j'}, 0));
     };
     if comparison.both_missing() {
         return Some(reply('n', 0));
@@ -652,6 +652,8 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         None
     };
     let mut rows = String::new();
+    let mut summary = (references && nonce & HISTORY_SUMMARY != 0 && !prefix.is_empty())
+        .then(tool_result::HistorySummary::default);
     let mut total = 0;
     for (index, record) in desktop
         .observations
@@ -663,7 +665,7 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         })
     {
         let in_page = total >= start && total - start < ROWS;
-        if !in_page && query.is_empty() && state.is_none() && output.is_none() && field.is_none() {
+        if !in_page && summary.is_none() && query.is_empty() && state.is_none() && output.is_none() && field.is_none() {
             total += 1;
             continue;
         }
@@ -685,8 +687,15 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         if field.as_ref().is_some_and(|query| query.select(record).is_none()) {
             continue;
         }
-        if total >= start && total - start < ROWS {
-            let outcome = outcome.unwrap_or_else(|| ToolOutcome::of(record));
+        if !in_page && summary.is_none() {
+            total += 1;
+            continue;
+        }
+        let outcome = outcome.unwrap_or_else(|| ToolOutcome::of(record));
+        if let Some(summary) = &mut summary {
+            summary.add(record, outcome.status());
+        }
+        if in_page {
             let scope = record.namespace().unwrap_or("");
             let name = visible_name(record);
             write!(rows, "{}\t{scope}\t{name}", outcome.wire()).unwrap();
@@ -710,5 +719,6 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         }
         total += 1;
     }
-    Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t{total}\n{rows}"))
+    let stats = summary.map(|s| s.desktop_line()).unwrap_or_default();
+    Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t{total}\n{stats}{rows}"))
 }

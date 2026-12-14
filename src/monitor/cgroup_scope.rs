@@ -12,7 +12,33 @@ use std::{
 
 const PROC_CGROUP: &str = "/proc/self/cgroup";
 
-pub(super) fn read_membership() -> Result<Option<Vec<u8>>> {
+/// 同時供 CPU 頻寬報告與每批工作調度使用，max 代表此層不設限。
+pub fn parse_cpu_max(text: &str) -> Result<(Option<u64>, u64)> {
+    let mut words = text.split_whitespace();
+    let (raw, period) = words.next().zip(words.next()).context("cpu.max 格式無效")?;
+    ensure!(words.next().is_none(), "cpu.max 格式無效");
+    let quota = (raw != "max").then(|| raw.parse::<u64>()).transpose()?;
+    let period = period.parse::<u64>()?;
+    ensure!(period > 0 && quota != Some(0), "cgroup CPU 額度或週期無效");
+    Ok((quota, period))
+}
+
+/// v1 的 CFS 額度與週期分檔保存，-1 代表此層不設限。
+pub fn parse_cpu_v1(raw: &str, period: &str) -> Result<(Option<u64>, u64)> {
+    let raw = raw.trim();
+    let quota = (raw != "-1").then(|| raw.parse::<u64>()).transpose()?;
+    let period = period.trim().parse::<u64>()?;
+    ensure!(period > 0 && quota != Some(0), "cgroup CPU 額度或週期無效");
+    Ok((quota, period))
+}
+
+/// v1 以最大的頁面對齊值代表無上限。
+pub fn memory_v1_unlimited() -> Option<u64> {
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some((i64::MAX as u64).checked_div(page)? * page)
+}
+
+pub fn read_membership() -> Result<Option<Vec<u8>>> {
     match fs::read(PROC_CGROUP) {
         Ok(raw) => Ok(Some(raw)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -20,7 +46,7 @@ pub(super) fn read_membership() -> Result<Option<Vec<u8>>> {
     }
 }
 
-pub(super) fn verify_membership(raw: &[u8]) -> Result<()> {
+pub fn verify_membership(raw: &[u8]) -> Result<()> {
     ensure!(
         raw == fs::read(PROC_CGROUP)?,
         "讀取期間控制群組已變更，請重試"
@@ -28,7 +54,7 @@ pub(super) fn verify_membership(raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) struct Group<'a> {
+pub struct Group<'a> {
     pub version: u8,
     pub member: &'a Path,
     controller: &'static [u8],
@@ -86,8 +112,8 @@ impl<'a> Group<'a> {
         }
         let mut fields = line[..sep].split(|b| *b == b' ');
         let id = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-        let root = super::system_io::unescape(fields.nth(2)?);
-        let mount = super::system_io::unescape(fields.next()?);
+        let root = super::mount_info::unescape(fields.nth(2)?);
+        let mount = super::mount_info::unescape(fields.next()?);
         let root = Path::new(OsStr::from_bytes(&root));
         let mount = Path::new(OsStr::from_bytes(&mount));
         // 不從命名空間之外的上層掛載猜測群組的相對位置。
@@ -151,7 +177,7 @@ impl<'a> Group<'a> {
                 Err(e) => return Err(e).context("無法讀取控制群組目錄"),
             };
             // 持有描述元，避開其他掛載蓋住原目錄及路徑重新指向的情況。
-            if let Some(actual) = super::system_io::fd_mount_id(&fd)? {
+            if let Some(actual) = super::mount_info::fd_mount_id(&fd)? {
                 if actual != id {
                     continue;
                 }
@@ -178,7 +204,7 @@ impl<'a> Group<'a> {
     }
 }
 
-pub(super) struct Location {
+pub struct Location {
     fd: OwnedFd,
     depth: usize,
     id: u64,
@@ -209,7 +235,7 @@ impl Location {
                 Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT) => return Ok(false),
                 Err(e) => return Err(e).context("無法讀取上層控制群組"),
             };
-            if super::system_io::fd_mount_id(&fd)? != Some(self.id)
+            if super::mount_info::fd_mount_id(&fd)? != Some(self.id)
                 || !inspect(&fd_path(&fd), levels)?
             {
                 return Ok(false);

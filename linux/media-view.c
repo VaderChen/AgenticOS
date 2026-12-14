@@ -292,7 +292,8 @@ static void flush(void) {
 }
 static bool send_command(struct MediaPacket packet) {
   if (player.fd < 0 || player.queued+sizeof(struct MediaPacket) > sizeof player.output) return false;
-  if (packet.type==MEDIA_TOGGLE || packet.type==MEDIA_SPEED || packet.type==MEDIA_SET_PAUSED)
+  if (packet.type==MEDIA_TOGGLE || packet.type==MEDIA_SPEED || packet.type==MEDIA_SET_PAUSED ||
+      packet.type==MEDIA_SEEK || packet.type==MEDIA_SKIP)
     player.receipt=0;
   memcpy(player.output+player.queued,&packet,sizeof packet);
   player.queued += sizeof packet;
@@ -315,8 +316,39 @@ static void stop_playback(void) {
 }
 // 宿主只提供解碼與內容表面，標題列、檔案挑選和可見性由客體管理。
 static bool host_enabled, host_playing, host_streaming;
-static bool host_clipping, host_queue;
+static bool host_clipping, host_queue, host_seek;
 static unsigned host_track;
+static struct HostTimeline {
+  unsigned serial,state,position,duration,kind;
+} timeline;
+
+/* 宿主與桌面共用快照狀態碼。只接受目前曲目和最近一次指令的完整回報。 */
+static void host_timeline(const char *text) {
+  unsigned fields[6]={0};
+  for (unsigned i=0;i<6;i++) {
+    if (*text<'0' || *text>'9') return;
+    do {
+      unsigned digit=*text++-'0';
+      if (fields[i]>(UINT32_MAX-digit)/10) return;
+      fields[i]=fields[i]*10+digit;
+    } while (*text>='0' && *text<='9');
+    if (i<5 && *text++!=' ') return;
+  }
+  unsigned state=fields[2], kind=fields[5];
+  if (*text || fields[0]!=host_track || fields[1]!=timeline.serial || timeline.state==7) return;
+  if (state==1 || state==7) {
+    if (fields[3] || fields[4] || kind) return;
+  } else if (state<2 || state>4 || !kind || kind>2) return;
+  // 播放失敗後保留最後一次確認的位置供重新開啟時參考。新曲目會重設時間軸。
+  if (state==7) {
+    timeline.state=7;
+    player.receipt=0;
+    desktop_invalidate();
+    return;
+  }
+  timeline=(struct HostTimeline){fields[1],state,fields[3],fields[4],kind};
+  player.reported=true;
+}
 static bool start_item(size_t item);
 static bool finish_item(void) {
   size_t next=adjacent_item(true,true);
@@ -346,18 +378,25 @@ static void host_stop(void) {
   if (host_playing) send_frame((char)HOST_MEDIA_FRAME,"close");
   host_audio = (struct MediaAudioInfo){0};
   host_playing = host_streaming = false;
+  timeline=(struct HostTimeline){0};
   last_surface[0] = 0;
 }
 void media_host_command(const char *command) {
   if (!linux_host_fullscreen_supported()) return;
   if (!strcmp(command,"ready")) host_enabled = true;
   if (!host_enabled) return;
+  if (!strcmp(command,"seek-v1")) { host_seek=true; return; }
   if (!strcmp(command,"queue-v1")) { host_queue = true; return; }
+  if (!strncmp(command,"timeline ",9) && host_queue && host_playing && !host_streaming) {
+    if (!(player.status & MEDIA_ENDED)) host_timeline(command+9);
+    return;
+  }
   if (!strncmp(command,"ended ",6) && host_queue && host_playing && !host_streaming) {
     char expected[32];
     snprintf(expected,sizeof expected,"ended %u",host_track);
-    if (!strcmp(command,expected) && !(player.status & MEDIA_ENDED)) {
+    if (!strcmp(command,expected) && timeline.state!=7 && !(player.status & MEDIA_ENDED)) {
       player.status |= MEDIA_ENDED;
+      player.receipt=0;
       finish_item();
       desktop_invalidate();
     }
@@ -485,6 +524,8 @@ static bool launch(const char *source,bool stream) {
     last_surface[0] = 0;
     player.status = 0;
     host_audio = (struct MediaAudioInfo){0};
+    timeline=(struct HostTimeline){0};
+    player.receipt=0;
     if (host_queue) {
       char file[MEDIA_TEXT_LIMIT+32];
       snprintf(file,sizeof file,"file %u %s",++host_track,source);
@@ -945,7 +986,19 @@ void media_playback_snapshot(unsigned char out[12]) {
   memset(out,0,12);
   out[0]=1;
   if (host_playing) {
-    out[1]=!host_streaming && (player.status & MEDIA_ENDED) ? ENDED : EXTERNAL;
+    out[1]=EXTERNAL;
+    if (!host_streaming) {
+      if (player.status & MEDIA_ENDED) out[1]=ENDED;
+      else if (timeline.state) {
+        out[1]=timeline.state;
+        out[2]=host_seek && timeline.state!=7 && timeline.duration;
+        out[3]=timeline.kind;
+        for (unsigned i=0;i<4;++i) {
+          out[4+i]=(unsigned char)(timeline.position>>(8*i));
+          out[8+i]=(unsigned char)(timeline.duration>>(8*i));
+        }
+      }
+    }
     return;
   }
   if (player.fd<0) {
@@ -992,8 +1045,24 @@ static void next_track(void) {
 static void next_subtitle(void) {
   if (player.subtitles.count) select_track((player.subtitles.selected+1)%(player.subtitles.count+1),true);
 }
+static unsigned char host_control(const char *action,unsigned ms,bool timed) {
+  if (!host_playing || host_streaming || timeline.state<2 || timeline.state>4 ||
+      timeline.serial==UINT32_MAX || (player.status & MEDIA_ENDED)) return 8;
+  if (timed && (!host_seek || !timeline.duration)) return 9;
+  char message[64];
+  snprintf(message,sizeof message,timed ? "control %u %u %s %u" : "control %u %u %s",
+           host_track,++timeline.serial,action,ms);
+  player.receipt=0;
+  send_frame((char)HOST_MEDIA_FRAME,message);
+  return 0;
+}
 static unsigned char transport(unsigned type,unsigned value) {
-  if (host_playing || player.fd<0 || !(player.status & MEDIA_READY)) return 8;
+  if (host_playing) {
+    if (type==MEDIA_SET_PAUSED) return host_control(value ? "pause" : "resume",0,false);
+    if (type==MEDIA_SEEK) return value>timeline.duration ? 9 : host_control("seek",value,true);
+    return 8;
+  }
+  if (player.fd<0 || !(player.status & MEDIA_READY)) return 8;
   if (type==MEDIA_SEEK && (!(player.status & MEDIA_SEEKABLE) || !player.duration || value>player.duration)) return 9;
   return send_command((struct MediaPacket){type,value,0,0}) ? 0 : 8;
 }
@@ -1004,10 +1073,12 @@ unsigned char media_playback_speed(void) {
 }
 static unsigned char seek_percent(unsigned percent) {
   if (percent>100) return 9;
-  return transport(MEDIA_SEEK,(unsigned)((uint64_t)player.duration*percent/100));
+  unsigned duration=host_playing ? timeline.duration : player.duration;
+  return transport(MEDIA_SEEK,(unsigned)((uint64_t)duration*percent/100));
 }
 static unsigned char skip_ms(unsigned ms,bool back) {
-  if (host_playing || player.fd<0 || !(player.status & MEDIA_READY)) return 8;
+  if (host_playing) return ms ? host_control(back ? "back" : "forward",ms,true) : 9;
+  if (player.fd<0 || !(player.status & MEDIA_READY)) return 8;
   if (!ms || !(player.status & MEDIA_SEEKABLE) || !player.duration) return 9;
   if (player.status & MEDIA_CAN_SKIP)
     return send_command((struct MediaPacket){MEDIA_SKIP,ms,back,0}) ? 0 : 8;
@@ -1032,7 +1103,8 @@ static void set_visual(unsigned mode,bool colors) {
 }
 // 桌面只保留最近一次要求。重新開啟檔案、播畢或另一筆控制指令均取消確認。
 unsigned char media_playback_request(const char *op,size_t length,unsigned char id[8]) {
-  if (!((length==1 && (*op=='h' || *op=='g')) || (length==2 && *op=='R'))) return 4;
+  if (!((length==1 && (*op=='h' || *op=='g')) || (length==2 && *op=='R') ||
+        (length>=2 && length<=11 && *op=='j') || (length>=2 && length<=4 && *op=='P'))) return 4;
   if (player.status & MEDIA_ENDED) return 8;
   uint64_t nonce;
   if (getrandom(&nonce,sizeof nonce,GRND_NONBLOCK)!=sizeof nonce || !nonce) return 8;
@@ -1044,7 +1116,7 @@ unsigned char media_playback_request(const char *op,size_t length,unsigned char 
   return 0;
 }
 bool media_playback_observe(const char id[8],unsigned char out[2]) {
-  if (!player.receipt || memcmp(id,&player.receipt,8) || host_playing || player.fd<0) return false;
+  if (!player.receipt || memcmp(id,&player.receipt,8) || (host_playing ? host_streaming : player.fd<0)) return false;
   unsigned char snapshot[12];
   media_playback_snapshot(snapshot);
   // 僅採用送出指令之後的播放中或已暫停回報，緩衝期間繼續等候。
@@ -1090,7 +1162,7 @@ unsigned char media_queue_control(const char *op,size_t length) {
   if (length==1 && *op=='x') return select_track(0,true);
   if (length==1 && (*op=='h' || *op=='g')) {
     /* 舊版引擎無法保證重送安全，不能根據上次回報猜測是否要切換。 */
-    if (!(player.status & MEDIA_CAN_SET_PAUSED) || (player.status & MEDIA_ENDED)) return 8;
+    if ((!host_playing && !(player.status & MEDIA_CAN_SET_PAUSED)) || (player.status & MEDIA_ENDED)) return 8;
     return transport(MEDIA_SET_PAUSED,*op=='h');
   }
   if (length==2 && *op=='R') {
@@ -1695,6 +1767,11 @@ bool media_view_key(unsigned key,bool down,bool control) {
   if (host_enabled && (host_streaming || !(control || queue.open))) {
     if (down && key == KEY_ESCAPE) window_close(WIN_MEDIA);
     else if (down && key == KEY_ENTER && !host_streaming) pick_files(false);
+    else if (down && !host_streaming && host_seek) {
+      if (key>=KEY_1 && key<=KEY_0) seek_percent(key==KEY_0 ? 0 : (key-KEY_1+1)*10);
+      else if (key==KEY_LEFT || key==KEY_RIGHT || key==KEY_J || key==KEY_L)
+        skip_ms(key==KEY_J || key==KEY_L ? 10000 : 5000,key==KEY_LEFT || key==KEY_J);
+    }
     return true;
   }
   if (host_enabled && queue.open && key==KEY_ESCAPE) {
@@ -1797,11 +1874,21 @@ bool media_view_key(unsigned key,bool down,bool control) {
 }
 
 struct MediaWidget media_widget_state(void) {
+  if (host_playing && !host_streaming && timeline.state==7)
+    return (struct MediaWidget){player.name,timeline.position,timeline.duration,true,has_next(),queue.current<queue.count};
+  if (host_playing && !host_streaming && timeline.kind)
+    return (struct MediaWidget){player.name,timeline.position,timeline.duration,
+      timeline.state==3 || (player.status & MEDIA_ENDED),has_next(),false};
   return (struct MediaWidget){player.name,player.position,player.duration,
-    !(player.status & MEDIA_READY) || (player.status & (MEDIA_PAUSED | MEDIA_ENDED)),has_next()};
+    !(player.status & MEDIA_READY) || (player.status & (MEDIA_PAUSED | MEDIA_ENDED)),has_next(),false};
 }
 void media_widget_action(bool advance) {
   if (advance && has_next()) next_item();
+  else if (!advance && host_playing && !host_streaming && timeline.state==7) {
+    if (!start_item(queue.current)) media_view_open();
+  }
+  else if (!advance && host_playing && timeline.kind && !(player.status & MEDIA_ENDED))
+    transport(MEDIA_SET_PAUSED,timeline.state!=3);
   else if (!advance && (player.status & MEDIA_READY)) command(MEDIA_TOGGLE,0);
   else if (!advance) media_view_open();
 }

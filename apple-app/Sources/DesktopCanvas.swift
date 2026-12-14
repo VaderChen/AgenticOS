@@ -5,12 +5,16 @@ import SwiftUI
 
 struct DesktopCanvasSurface: NSViewRepresentable {
     var linuxDesktop: LinuxDesktopProcess?
+    var scaling: DesktopScaling
+    var refreshPolicy: DesktopRefreshPolicy
     var onTick: () -> Void
     var onAttach: (DesktopCanvas) -> Void
 
     func makeNSView(context: Context) -> DesktopCanvas {
         let view = DesktopCanvas()
         view.linuxDesktop = linuxDesktop
+        view.scaling = scaling
+        view.refreshPolicy = refreshPolicy
         view.onTick = onTick
         view.onAttach = onAttach
         return view
@@ -18,6 +22,8 @@ struct DesktopCanvasSurface: NSViewRepresentable {
 
     func updateNSView(_ view: DesktopCanvas, context: Context) {
         view.linuxDesktop = linuxDesktop
+        view.scaling = scaling
+        view.refreshPolicy = refreshPolicy
         view.onTick = onTick
         view.onAttach = onAttach
     }
@@ -34,10 +40,18 @@ final class DesktopCanvas: NSView {
     private var revision: UInt64 = 0
     private var image: NSImage?
     private var timer: Timer?
+    var refreshPolicy: DesktopRefreshPolicy = .automatic {
+        didSet { if oldValue != refreshPolicy { refreshRate.policy = refreshPolicy } }
+    }
+    var scaling: DesktopScaling = .smooth {
+        didSet {
+            if scaling != oldValue { presenter?.scaling = scaling }
+        }
+    }
     private var presenter: AppleDesktopPresenter?
     private var metalLayer: CAMetalLayer?
-    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
-        self?.presenter?.refreshPeriod = 1000 / Double(rate)
+    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate, interval in
+        self?.presenter?.setRefresh(rate, interval: interval)
         self?.linuxDesktop?.setDisplayRefresh(rate)
     }
     private var pointerTracking: NSTrackingArea?
@@ -108,6 +122,7 @@ final class DesktopCanvas: NSView {
             guard let desktop else { return }
             desktop.send(["diagnostic", "mac_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
         }
+        renderer.scaling = scaling
         presenter = renderer
         desktop.video.updates.setEventHandler { [weak self] in self?.frameAvailable() }
         desktop.onUpdate = { [weak self] in self?.onTick?() }

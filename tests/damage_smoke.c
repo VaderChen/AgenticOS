@@ -650,6 +650,38 @@ static void check_two_region_merge(void) {
     }
 }
 
+/* 大視窗和側欄同時更新時，保留偏向任一側的靜止區域。 */
+static void check_asymmetric_bands(void) {
+    enum { W=1024, H=32, GAP=320 };
+    uint32_t *pixels=calloc(W*H,sizeof *pixels), *layer=calloc(W*H,sizeof *layer);
+    assert(pixels && layer);
+    for (unsigned mode=0; mode<3; ++mode) {
+        struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=mode ? W*H : 0};
+        struct DamageHistory history={0};
+        for (unsigned i=0; i<W*H; ++i)
+            pixels[i]=mode ? 0xfe000000u + (mode==1 ? i : W*H-1-i) : 0;
+        graphics_damage(&history,&f,pixels,layer);
+        for (unsigned left=64; left<W-GAP; left+=W-GAP-128) {
+            for (unsigned i=0; i<W*H; ++i)
+                if (i%W < left || i%W >= left+GAP)
+                    (mode ? layer : pixels)[mode==2 ? W*H-1-i : i]^=0xffffff;
+            struct DamageRegions parts;
+            struct Region whole=graphics_damage_regions(&history,&f,pixels,layer,&parts);
+            check_regions(parts,whole);
+            assert(parts.count==2);
+            for (unsigned y=0; y<H; ++y)
+                for (unsigned x=0; x<W; ++x)
+                    assert((contains(parts.areas[0],x,y) || contains(parts.areas[1],x,y)) ==
+                           (x<left || x>=left+GAP));
+            assert(!graphics_damage_regions(&history,&f,pixels,layer,&parts).w && !parts.count);
+        }
+        free(history.screen);
+        free(history.layer);
+    }
+    free(layer);
+    free(pixels);
+}
+
 static void check_corner_bands(void) {
     enum { W = 960, H = 600, TOP = 24, SIDE = 26 };
     uint32_t *pixels = malloc(W*H*sizeof *pixels);
@@ -750,6 +782,7 @@ int main(void){
     check_layer_resize();
     check_full_refresh();
     check_two_region_merge();
+    check_asymmetric_bands();
     check_corner_bands();
     check_layer_revision();
     check_layer_update_bounds();

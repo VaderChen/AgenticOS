@@ -1,14 +1,26 @@
 # 虛擬 7.1 雙耳濾波器
 
-`kemar-7.1-v1.bin` 包含兩套實測耳廓的濾波器。DB-061 為標準耳廓，DB-065 為大耳廓。每套依 FL、FR、FC、BL、BR、SL、SR 排列，每個方向各存左右耳 576 點、48 kHz 的浮點脈衝響應。LFE 由播放引擎獨立處理。
+`kemar-7.1-v2.bin` 包含五階高度、兩套實測耳廓的濾波器。高度依 0°、−10°、−20°、+10°、+20° 排列，每階先放標準耳廓，再放大耳廓。DB-061 為標準耳廓，DB-065 為大耳廓。每套依 FL、FR、FC、BL、BR、SL、SR 排列，每個方向各存左右耳 576 點、48 kHz 的浮點脈衝響應。LFE 由播放引擎獨立處理。
 
 量測資料來自 Bill Gardner 與 Keith Martin 的 *HRTF Measurements of a KEMAR Dummy-Head Microphone*，Copyright © 1994 MIT Media Laboratory，依其條款引用作者。保留兩個耳廓的獨立頻譜、前後方向實測差異與雙耳到達時間差。擴散場均衡、共用時間原點及有限長度重取樣由產生器執行。 [MIT KEMAR 量測與使用條款](https://sound.media.mit.edu/resources/KEMAR.html)
 
 ```sh
-python3 scripts/build-spatial-hrir.py full.zip assets/audio/kemar-7.1-v1.bin
+python3 scripts/build-spatial-hrir.py full.zip assets/audio/kemar-7.1-v2.bin
 ```
 
 需要 NumPy。產生器會驗證 MIT 原始封存檔的 SHA-256。
+
+## 聲場高度
+
+在「3D 空間音訊與 HRTF 測試」選擇聲場高度。五階由高到低依序為「高、稍高、標準、稍低、低」。若聽起來高於視線，可從「稍低」開始。系統會在目前帳號的 `~/.local/share/agenticos/spatial-elevation` 保存角度。預設為「標準」。變更後重新開啟媒體，讓新串流載入對應的量測。低頻聲道沒有方向，不隨高度改變。
+
+```sh
+agenticos --audio-spatial elevation 稍低
+agenticos --local-tool spatial_elevation '{"degrees":"current"}'
+agenticos --local-tool spatial_elevation '{"degrees":"標準"}'
+```
+
+本機 MCP 使用同名工具 `spatial_elevation`。傳入字串 `current` 可查詢，寫入時可用「高、稍高、標準、稍低、低」，也可沿用原本的角度值。回覆中的 `label` 是目前的名稱，`elevation` 是角度。
 
 ## 多聲道測試樣品
 

@@ -8,6 +8,16 @@ struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
     let kind: Kind
     let text: String
     var tool: String? = nil
+
+    // 工具紀錄保留在磁碟，桌面和本機模型只計入使用者與助理的訊息。
+    static func visibleSuffix(_ entries: [Self], limit: Int) -> [Self] {
+        var visible = [Self]()
+        for entry in entries.reversed() where entry.kind != .tool {
+            if visible.count >= limit { break }
+            visible.append(entry)
+        }
+        return visible.reversed()
+    }
 }
 
 @MainActor @Observable
@@ -42,9 +52,10 @@ final class Conversation {
     }
 
     @discardableResult
-    func send(_ draft: String, settings: ProviderSettings, linuxTool: URL? = nil) async -> Bool {
+    func send(_ draft: String, settings: ProviderSettings, linuxTool: URL? = nil, guest: GuestAgentTools? = nil,
+              onTool: (@MainActor @Sendable (String) -> Void)? = nil) async -> Bool {
         await send(draft) { prompt in
-            try await client.answer(prompt: prompt, history: entries, settings: settings, linuxTool: linuxTool)
+            try await client.answer(prompt: prompt, history: entries, settings: settings, linuxTool: linuxTool, guest: guest, onTool: onTool)
         }
     }
 

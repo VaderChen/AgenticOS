@@ -73,6 +73,8 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
         host.closeAll()
         if CommandLine.arguments.count > 2 {
             var events = [String]()
+            var timeline = ""
+            host.timelineReport = { timeline = $0 }
             host.audioReport = { events.append($0) }
             for (index, name) in ["music A.flac","music B.mp3","movie.mkv","轉碼.mkv"].enumerated() {
                 if index < 2 {
@@ -80,14 +82,61 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                     defer { check.cancel() }
                     let decoded = try await check.prepare(root.appendingPathComponent(name))
                     precondition(decoded.pathExtension == "caf",name)
+                    let original = root.appendingPathComponent(name)
+                    let cached = try await check.localCopy(original)
+                    let bytes = try Data(contentsOf:cached)
+                    let reference = try Data(contentsOf:original)
+                    precondition(cached != original && bytes == reference)
                 }
                 receive("file \(index) /\(name)")
                 receive("rect 50 80 600 360 800 600")
-                var signal = false, video = false, switched = false
+                var signal = false, video = false, switched = false, pauseChecked = false
                 for step in 0..<220 {
                     try await Task.sleep(nanoseconds:100_000_000)
                     if let view = canvas.subviews.first?.subviews.first as? AVPlayerView {
                         precondition(view.controlsStyle == .inline)
+                        if index == 1, !pauseChecked, let player=view.player, player.currentTime().seconds > 1 {
+                            precondition(timeline.hasPrefix("timeline 1 0 2 ") && timeline.hasSuffix(" 1"))
+                            receive("control 0 1 pause")
+                            precondition(player.rate > 0)
+                            player.pause()
+                            let position=player.currentTime().seconds
+                            try await Task.sleep(nanoseconds:4_000_000_000)
+                            precondition(player.rate == 0 && abs(player.currentTime().seconds-position)<0.1)
+                            pauseChecked = true
+                            precondition(timeline.hasPrefix("timeline 1 0 3 "))
+                            receive("control 1 1 pause")
+                            precondition(timeline.hasPrefix("timeline 1 1 3 "))
+                            receive("control 1 2 seek 999999")
+                            precondition(timeline.hasPrefix("timeline 1 1 3 "))
+                            for (serial,action,target) in [(2,"seek 3000",3.0),(3,"back 2000",1.0),(4,"forward 500",1.5)] {
+                                receive("control 1 \(serial) \(action)")
+                                for _ in 0..<50 {
+                                    if timeline.hasPrefix("timeline 1 \(serial) 3 ") { break }
+                                    try await Task.sleep(nanoseconds:20_000_000)
+                                }
+                                precondition(timeline.hasPrefix("timeline 1 \(serial) 3 "))
+                                precondition(abs(player.currentTime().seconds-target)<0.05 && player.rate == 0)
+                            }
+                            // 同一輪主執行緒連續跳轉，最後的暫停不能提前確認舊位置。
+                            receive("control 1 5 seek 3500")
+                            receive("control 1 6 forward 750")
+                            receive("control 1 7 back 250")
+                            receive("control 1 8 resume")
+                            receive("control 1 9 pause")
+                            precondition(timeline.hasPrefix("timeline 1 4 3 "), "跳轉完成前回報了暫停位置")
+                            for _ in 0..<100 {
+                                if timeline.hasPrefix("timeline 1 9 3 ") { break }
+                                try await Task.sleep(nanoseconds:20_000_000)
+                            }
+                            precondition(timeline.hasPrefix("timeline 1 9 3 "))
+                            let positionMS = Int(timeline.split(separator:" ")[4])!
+                            precondition(abs(positionMS-4000)<50 && player.rate == 0)
+                            print("連續跳轉及暫停確認",timeline)
+                            receive("control 1 10 resume")
+                            receive("control 1 1 pause")
+                            precondition(player.rate > 0 && timeline.hasPrefix("timeline 1 10 "))
+                        }
                         if index < 2 {
                             precondition((view.player?.currentItem?.asset as? AVURLAsset)?.url.pathExtension == "caf")
                             if step.isMultiple(of:3) { receive("hide") }
@@ -116,9 +165,37 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
                     }
                     if events.contains("ended \(index)") { break }
                 }
+                if index == 1 { precondition(pauseChecked) }
                 print(name,events,signal,video)
                 precondition(events == ["ended \(index)"] && (index < 2 ? signal && switched : video))
                 events.removeAll()
+                receive("close")
+            }
+            // 使用同一個票號重開，上一個項目的延遲通知仍須被忽略。
+            var previous: AVPlayerItem?
+            for _ in 0..<2 {
+                receive("file 77 /movie.mkv")
+                receive("rect 50 80 600 360 800 600")
+                var playing: AVPlayerItem?
+                for _ in 0..<100 {
+                    try await Task.sleep(nanoseconds:50_000_000)
+                    if let view = canvas.subviews.first?.subviews.first as? AVPlayerView,
+                       let item = view.player?.currentItem, item.status == .readyToPlay {
+                        playing = item
+                        break
+                    }
+                }
+                guard let playing else { fatalError("無法建立失敗通知測試") }
+                if let previous {
+                    NotificationCenter.default.post(name:AVPlayerItem.failedToPlayToEndTimeNotification,object:previous)
+                    precondition(timeline != "timeline 77 0 7 0 0 0")
+                    NotificationCenter.default.post(name:AVPlayerItem.failedToPlayToEndTimeNotification,object:playing)
+                    precondition(timeline == "timeline 77 0 7 0 0 0")
+                    NotificationCenter.default.post(name:AVPlayerItem.didPlayToEndTimeNotification,object:playing)
+                    precondition(events.isEmpty)
+                    print("播放途中失敗、舊項目通知隔離與曲終判斷通過")
+                }
+                previous = playing
                 receive("close")
             }
         }

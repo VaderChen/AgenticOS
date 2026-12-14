@@ -377,7 +377,68 @@ fn natural_excerpts<'a>(
     Ok(result)
 }
 
+// 只補回最近一份編號清單中的指定項目，避免把舊清單當成目前的選項。
+fn numbered_excerpt<'a>(
+    messages: &'a [Message], omitted: Range<usize>, question: &str,
+) -> Option<ConversationExcerpt<'a>> {
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)第\s*([一二三四五六七八九十]|[1-9][0-9]?)\s*(?:項|点|點|個|步|條|项|个|条|番|是|[，。]|$)|\b(?:item|option|step)\s*#?([1-9][0-9]?)\b").unwrap()
+    });
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:\*\*)?([1-9][0-9]?|[一二三四五六七八九十])(?:[、）)]|[.．](?:\s|\*\*|$))").unwrap()
+    });
+    let number = |value: &str| value.parse::<usize>().ok().or_else(|| {
+        "一二三四五六七八九十".chars().position(|c| value.starts_with(c)).map(|i| i + 1)
+    });
+    let mut requests = REQUEST.captures_iter(&question[..utf8_prefix_len(question, QUERY_BYTES)]);
+    let request = requests.next()?;
+    let wanted = number(request.get(1).or_else(|| request.get(2))?.as_str())?;
+    if requests.next().is_some() { return None; }
+    let mut remaining = RECALL_SCAN_BYTES;
+    for index in (omitted.start..messages.len()).rev() {
+        let message = &messages[index];
+        if !message.visible() { continue; }
+        let text = &message.content;
+        remaining = remaining.checked_sub(text.len())?;
+        let mut fence = None;
+        let mut count = 0;
+        let mut hit = None;
+        let mut offset = 0;
+        for line in text.split_inclusive('\n') {
+            let start = offset;
+            offset += line.len();
+            let trimmed = line.trim_start();
+            if let Some(marker) = fence {
+                if trimmed.starts_with(marker) { fence = None; }
+                continue;
+            }
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fence = Some(&trimmed[..3]);
+                continue;
+            }
+            let Some(entry) = ENTRY.captures(line) else { continue; };
+            let n = number(&entry[1])?;
+            if n == 1 {
+                count = 0;
+                hit = None;
+            }
+            if n != count + 1 { continue; }
+            count = n;
+            if n == wanted { hit = Some(start); }
+        }
+        if count >= 2 {
+            if !omitted.contains(&index) { return None; }
+            let source = RecallExchange { first: index, len: 1, anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
+            return Some(source.excerpt(messages, 0, Some(hit?), false));
+        }
+    }
+    None
+}
+
 pub(crate) fn earlier_excerpts<'a>(messages: &'a [Message], omitted: Range<usize>, question: &str) -> Result<Vec<ConversationExcerpt<'a>>> {
+    if let Some(item) = numbered_excerpt(messages, omitted.clone(), question) {
+        return Ok(vec![item]);
+    }
     let anchors = recall_anchors(question)?;
     if anchors.is_empty() { return natural_excerpts(messages, omitted, question, RECALL_SCAN_BYTES); }
     let mut remaining = RECALL_SCAN_BYTES;
@@ -441,14 +502,28 @@ pub(crate) fn latest_omitted_exchange(
         exchange.excerpt(messages, 0, None, false),
         exchange.excerpt(messages, 1, None, false),
     ];
-    let reply = &messages[first + 1].content;
+    append_tail(messages, &exchange, 1, &mut result);
+    result
+}
+
+pub(crate) fn task_excerpts(messages: &[Message], first: usize) -> Vec<ConversationExcerpt<'_>> {
+    let task = RecallExchange { first, len: 1, anchors: 0, hits: [[None; RECALL_ANCHORS]; 2] };
+    let mut result = vec![task.excerpt(messages, 0, None, false)];
+    append_tail(messages, &task, 0, &mut result);
+    result
+}
+
+fn append_tail<'a>(
+    messages: &'a [Message], exchange: &RecallExchange, index: usize,
+    result: &mut Vec<ConversationExcerpt<'a>>,
+) {
+    let reply = &messages[exchange.first + index].content;
     // 只在不重疊時加上結尾。從 UTF-8 邊界開始，並保留可查閱原文的位元組位置。
     if reply.len() > EXCERPT_BYTES {
         let mut tail = (reply.len() - EXCERPT_BYTES).max(utf8_prefix_len(reply, EXCERPT_BYTES));
         while !reply.is_char_boundary(tail) { tail += 1; }
-        result.push(exchange.excerpt(messages, 1, Some(tail + EXCERPT_LEAD_BYTES), false));
+        result.push(exchange.excerpt(messages, index, Some(tail + EXCERPT_LEAD_BYTES), false));
     }
-    result
 }
 
 #[derive(Serialize)]
@@ -800,6 +875,21 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::store::Message;
+
+    #[test]
+    fn numbered_follow_up_respects_latest_list_and_ignores_code() {
+        let messages = [
+            Message { role: "assistant".into(), content: "1. 舊版\n2. 舊方案\n3. 舊項目".into() },
+            Message { role: "user".into(), content: "一、保留對話\n二、接續任務\n~~~\n1. 範例\n2. 程式\n~~~".into() },
+        ];
+        let item = numbered_excerpt(&messages, 0..2, "先做第二項").unwrap();
+        assert_eq!(item.message_index, 2);
+        assert!(item.excerpt.contains("二、接續任務"));
+        assert!(numbered_excerpt(&messages, 0..1, "第二項").is_none());
+        for query in ["第三項", "第一項和第二項", "是 Agent", "第 2 版"] {
+            assert!(numbered_excerpt(&messages, 0..2, query).is_none());
+        }
+    }
 
     #[test]
     fn pending_search_uses_the_latest_saved_question_and_keeps_cursor_positions() -> Result<()> {

@@ -5,6 +5,7 @@
 #import <CoreAudio/CoreAudio.h>
 #endif
 
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,6 +19,7 @@ typedef struct {
     pthread_mutex_t lock;
     uint8_t *ring;
     uint32_t capacity, frame_bytes, quantum;
+    float output_gain, recovery_frames;
     uint64_t written, queued, completed;
     int wake;
     bool external_ring, capture, draining, stopping, finished, failed;
@@ -50,6 +52,27 @@ static void queue_state(void *context, AudioQueueRef queue, AudioQueuePropertyID
     wake_guest(audio);
 }
 
+// 在客體音量控制前保留雙聲道的相對音量。僅修改交給 AudioQueue 的副本。
+static void level_output(GuestAudio *audio, int16_t *data, unsigned frames) {
+    if (!frames) return;
+    unsigned channels = audio->frame_bytes / 2;
+    int peak = 0;
+    for (unsigned i=0; i<frames*channels; ++i) {
+        int sample = abs((int)data[i]);
+        if (sample>peak) peak=sample;
+    }
+    float ceiling = peak>21189 ? 31784.f/peak : 1.5f;
+    float start = fminf(audio->output_gain,ceiling);
+    audio->output_gain = start+(ceiling-start)*fminf(1.f,frames/audio->recovery_frames);
+    float step = (audio->output_gain-start)/frames;
+    for (unsigned i=0; i<frames; ++i) {
+        float gain=start+i*step;
+        for (unsigned ch=0; ch<channels; ++ch) {
+            data[i*channels+ch]=(int16_t)lrintf(data[i*channels+ch]*gain);
+        }
+    }
+}
+
 static void queue_output(void *context, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     GuestAudio *audio = context;
     pthread_mutex_lock(&audio->lock);
@@ -68,6 +91,7 @@ static void queue_output(void *context, AudioQueueRef queue, AudioQueueBufferRef
         uint8_t *data = buffer->mAudioData;
         memcpy(data, audio->ring + (size_t)offset * bytes, (size_t)first * bytes);
         memcpy(data + (size_t)first * bytes, audio->ring, (size_t)(frames - first) * bytes);
+        level_output(audio, (int16_t *)data, frames);
         uint32_t output_frames = audio->draining ? frames : audio->quantum;
         memset(data + (size_t)frames * bytes, 0, (size_t)(output_frames - frames) * bytes);
         buffer->mAudioDataByteSize = output_frames * bytes;
@@ -223,6 +247,8 @@ GuestAudio *aos_audio_open(unsigned rate, unsigned channels, unsigned period, un
     audio->capture = capture;
     audio->capacity = capacity;
     audio->frame_bytes = channels * 2;
+    audio->output_gain = 1.5f;
+    audio->recovery_frames = rate*0.2f;
     audio->quantum = period < 1024 ? period : 1024;
     audio->external_ring = ring != NULL;
     audio->ring = ring ? ring : malloc((size_t)capacity * audio->frame_bytes);

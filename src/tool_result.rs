@@ -10,7 +10,91 @@ use serde_json::{Value, json};
 use std::{borrow::Cow, io, ops::Range, str::FromStr};
 
 mod compare;
-pub(crate) use compare::{COMPARISON_ROWS, compare};
+pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records};
+
+pub(crate) fn visible_name(record: &Observation) -> &str {
+    const NAME_BYTES: usize = 64;
+    let name = &record.name;
+    if name.len() <= NAME_BYTES
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        name
+    } else {
+        ""
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    total: usize,
+    status_counts: std::collections::BTreeMap<&'static str, usize>,
+    timed: usize,
+    duration_sum_ms: u64,
+    max_duration_ms: Option<u32>,
+}
+
+impl Counts {
+    fn add(&mut self, status: &'static str, duration: Option<u32>) {
+        self.total += 1;
+        *self.status_counts.entry(status).or_default() += 1;
+        if let Some(ms) = duration {
+            self.timed += 1;
+            self.duration_sum_ms += u64::from(ms);
+            self.max_duration_ms = self.max_duration_ms.max(Some(ms));
+        }
+    }
+}
+
+// 僅彙總可見工具名稱及計時，不保留參數、結果或檔案位置。
+#[derive(Default)]
+pub(crate) struct HistorySummary<'a> {
+    all: Counts,
+    tools: std::collections::BTreeMap<(Option<&'a str>, &'a str), Counts>,
+}
+
+impl<'a> HistorySummary<'a> {
+    pub(crate) fn add(&mut self, record: &'a Observation, status: &'static str) {
+        let key = (record.namespace(), visible_name(record));
+        let duration = record.duration_ms;
+        self.all.add(status, duration);
+        self.tools.entry(key).or_default().add(status, duration);
+    }
+
+    // 桌面只需要全範圍計數，省去排名排序與 JSON 序列化。
+    pub(crate) fn desktop_line(&self) -> String {
+        let counts = &self.all;
+        let count = |state: ToolOutcome| counts.status_counts.get(state.status()).copied().unwrap_or(0);
+        format!(
+            "k\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            count(ToolOutcome::Returned),
+            count(ToolOutcome::Verified),
+            count(ToolOutcome::Failed),
+            count(ToolOutcome::NotDispatched),
+            count(ToolOutcome::Unknown),
+            self.tools.len(),
+            counts.timed,
+            counts.duration_sum_ms,
+            counts.max_duration_ms.unwrap_or(0),
+        )
+    }
+
+    pub(crate) fn finish(self) -> Value {
+        let mut tools: Vec<_> = self.tools.into_iter().collect();
+        // 同筆數沿用命名空間和工具名稱的字典順序。
+        tools.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.total));
+        let mut result = json!(self.all);
+        result["tool_count"] = json!(tools.len());
+        result["top_tools"] = Value::Array(tools.into_iter().take(12).map(|((ns, name), counts)| {
+            let mut row = json!(counts);
+            row["namespace"] = json!(ns);
+            row["name"] = json!(name);
+            row
+        }).collect());
+        result
+    }
+}
 
 const QUERY_BYTES: usize = 256;
 const MATCHES_PER_PAGE: usize = 4;

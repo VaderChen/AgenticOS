@@ -1,0 +1,57 @@
+# 文字比對
+
+在「開發工具」開啟「文字比對」。將原文放在左側、新版放在右側，按「比對」或 Ctrl + Enter。Mac 也能用 ⌘ + Enter。可選前後各 0 到 20 行，使用「上一處」和「下一處」檢視不同區塊。
+
+## 只複製部分變更
+
+比對出多個區塊時，預設全選。切換到不想匯出的區塊，取消勾選「包含此區塊」，再按「複製差異檔」。若只需要少數變更，可以先按「全部取消」，再逐一勾選。未選取任何區塊時無法複製。變更輸入或前後行數後，重新比對會重設選取狀態。
+
+區塊依原文順序從 1 編號。前後行數越多，鄰近的變更越容易合併成同一區塊。若要分開選取，請調低前後行數。匯出時會重新計算所選區塊的行號，套用後只會包含選取的變更。反向還原時，請使用套用這份差異後的文字。
+
+以下指令從三處變更中保留第一處和第三處。兩次比對請使用相同的檔案與前後行數。
+
+```sh
+agenticos --text-diff --context 0 old.txt new.txt
+agenticos --text-diff --context 0 --hunks 1,3 old.txt new.txt > selected.diff
+agenticos --text-patch old.txt selected.diff
+```
+
+## 從新版還原原文
+
+1. 將新版文字貼到右側，按「套用差異檔」。
+2. 選「新版 → 原文」，貼入統一格式差異，按「預覽」。
+3. 確認後按「取代原文內容」。左側會顯示還原結果，右側保留新版。取消時兩側內容都不變。
+
+每次開啟對話框預設為「原文 → 新版」。切換方向或修改差異後需重新預覽。瀏覽器文字框會統一換行，若要保留 CRLF 請使用命令列。
+
+## 命令列
+
+以下範例用同一份差異檔產生新版和還原原文。兩個方向都會把結果送到標準輸出，差異檔中的路徑只用來識別格式。
+
+```sh
+agenticos --text-diff old.txt new.txt > change.diff
+agenticos --text-patch old.txt change.diff
+agenticos --text-patch --reverse new.txt change.diff
+```
+
+每份輸入和結果文字限 UTF-8、256 KiB、16,384 行，差異檔限 2 MiB。只接受單一文字的差異。核對範圍是區塊行號、輸入側變更行和差異檔內的上下文。若前後行數設為零，純插入的區塊只剩位置可以核對。差異檔未列出的內容沿用輸入文字。空差異會原樣回傳輸入。
+
+## 本機 Agent 和 MCP
+
+先用 `text_diff` 取得所有變更，再把相同的文字與前後行數交給 `text_diff_select`。`hunks` 是以逗號分隔的編號字串。重複或不存在的編號會使整次查詢失敗。下例會插入第一行並更改末行，保留中間的 `b`。使用 `--transform` 或 `data_pipeline` 時，也能在 `text_diff` 步驟加上 `"hunks":"1,3"`。
+
+```json
+{"name":"text_diff_select","arguments":{"left":"a\nb\nc\nold","right":"insert\na\nc\nnew","context":"0","hunks":"1,3"}}
+```
+
+`text_patch` 由原文產生新版，`text_patch_reverse` 由新版還原原文。兩者都接受 `text` 和 `patch` 字串，各限 32 KiB。下例還原後的文字為「舊版」加上一個換行。
+
+```json
+{"name":"text_patch_reverse","arguments":{"text":"新版\n","patch":"--- a/text\n+++ b/text\n@@ -1 +1 @@\n-舊版\n+新版\n"}}
+```
+
+結果包含 `text`、區塊數 `hunks` 和依實際操作方向計算的新增、刪除行數 `added`、`removed`。在 `--transform` 或按需 MCP 的 `steps` 中使用 `text_patch`，設定 `reverse` 為 `true` 可從同一份 JSON 讀取新版和差異。
+
+```json
+[{"op":"text_patch","pointer":"/new","patch":{"pointer":"/delta"},"reverse":true}]
+```

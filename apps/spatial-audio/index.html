@@ -129,6 +129,16 @@ button[data-live]{background:linear-gradient(to right,#9ce0ed var(--level),#f6fb
       <label class="field">量測耳廓
         <select id="profile"><option value="standard">KEMAR 標準耳廓</option><option value="large">KEMAR 大耳廓</option></select>
       </label>
+      <label class="field">聲場高度
+        <select id="elevation" title="套用至新開啟的 HRTF 音訊串流">
+          <option value="20">高</option>
+          <option value="10">稍高</option>
+          <option value="0" selected>標準</option>
+          <option value="-10">稍低</option>
+          <option value="-20">低</option>
+        </select>
+      </label>
+      <p class="note">已播放的媒體需重新開啟才會套用。</p>
       <dl><dt>處理取樣率</dt><dd>48 kHz</dd><dt>分段大小</dt><dd>64 幀</dd></dl>
     </section>
     <section class="panel">

@@ -1,3 +1,6 @@
+#define _GNU_SOURCE
+#include <stdlib.h>
+#include <time.h>
 /* 使用原生桌面、實際子程序與使用者帳號驗證世界時鐘。 */
 #include "window_occlusion_raster.c"
 #include "../linux/clock-timer.h"
@@ -100,6 +103,48 @@ int main(int argc,char **argv) {
   key(KEY_ENTER);
   wait_hint(T_world_clock_remove);
   assert(saved("Asia/Tokyo"));
+  assert(!setenv("TZ","EST5EDT,M3.2.0/2,M11.1.0/2",1));
+  tzset();
+  for (int later=0;later<2;++later) {
+    tap_hint(T_world_clock_edit);
+    assert(clock_timer_editor());
+    strcpy(clock_timer_editor(),"2026-03-08 02:30");
+    key(KEY_ENTER);
+    assert(clock_timer_editor());
+    strcpy(clock_timer_editor(),"2026-11-01 01:30");
+    tap_hint(later ? T_world_clock_second : T_world_clock_first);
+    wait_hint(T_world_clock_compare);
+    key(KEY_RIGHT);
+    wait_hint(T_world_clock_compare);
+    key(KEY_F2);
+    assert(clock_timer_editor());
+    assert(!strcmp(clock_timer_editor(),later ? "2026-11-01 02:00" : "2026-11-01 01:00"));
+    key(KEY_ESCAPE);
+    tap_hint(T_world_clock_live);
+    wait_hint(T_world_clock_remove);
+  }
+  assert(!unsetenv("TZ"));
+  tzset();
+  tap_hint(T_world_clock_edit);
+  assert(clock_timer_editor());
+  strcpy(clock_timer_editor(),"2026-02-29 09:15");
+  key(KEY_ENTER);
+  assert(clock_timer_editor());
+  strcpy(clock_timer_editor(),"2028-02-29 09:17");
+  tap_hint(T_done);
+  wait_hint(T_world_clock_compare);
+  assert(!clock_timer_editor());
+  key(KEY_F2);
+  assert(clock_timer_editor() && !strcmp(clock_timer_editor(),"2028-02-29 09:17"));
+  key(KEY_ESCAPE);
+  assert(!clock_timer_editor());
+  key(KEY_RIGHT);
+  wait_hint(T_world_clock_compare);
+  tap_hint(T_world_clock_compare);
+  assert(clock_timer_editor() && !strcmp(clock_timer_editor(),"2028-02-29 09:47"));
+  key(KEY_ESCAPE);
+  key(KEY_ESCAPE);
+  wait_hint(T_world_clock_remove);
   tap_hint(T_world_clock_later);
   pump_clock();
   assert(clock_world_pending());
@@ -137,5 +182,5 @@ int main(int argc,char **argv) {
   assert(!window_get(WIN_TIME)->open);
   pump_clock();
   assert(!clock_world_pending());
-  puts("世界時鐘通過原生開啟、非同步搜尋、清單新增與移除、四語切換及閒置工作驗證。");
+  puts("世界時鐘通過原生開啟、指定時間、夏令時間選擇、非同步搜尋、清單新增與移除、四語切換及閒置工作驗證。");
 }

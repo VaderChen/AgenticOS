@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 void desktop_design_receive_message(uint32_t topic,uint64_t changed);
@@ -17,6 +18,8 @@ void ds_aa_circle(float cx,float cy,float r,unsigned rgb,uint8_t alpha);
 void ds_hud_corners(int x,int y,int w,int h,int len,unsigned color);
 void ds_hud_slashes(int x,int y,int count,int h,unsigned color,uint8_t alpha);
 
+enum { WIDGET_REPLY_LIMIT=8192 };
+size_t desktop_widgets_request(const char *action,char *out,size_t size);
 void desktop_widget_gallery_open(int x,int y);
 void desktop_widget_gallery_draw(int w,int h);
 void desktop_widget_gallery_tap(int x,int y,int w,int h);

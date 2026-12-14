@@ -6,17 +6,50 @@
 
 - `utf8` 使用嚴格的 UTF-8 驗證。若原始資料包含無效位元組，請選擇十六進位查看。
 - `base64` 使用標準字母表及必要的等號填補。`base64url` 使用網址安全字母表，省略等號。
+- `base32` 使用 A 到 Z 和 2 到 7。`base32hex` 使用 0 到 9 和 A 到 V。兩者都接受大小寫、空格、定位字元及換行，輸出使用大寫。輸入須保留結尾的 `=`，長度、填補位置或尾端未使用的位元有誤時會拒絕轉換。
 - `hex` 每兩個十六進位數字表示一個位元組。十六進位及兩種 Base64 輸入都可含空格、定位字元和換行。
 - `url` 轉換單一網址元件，空格編為 `%20`，加號編為 `%2B`。解碼時保留原有加號。
 - `form` 依表單網址編碼規則轉換單一欄位名稱或值。空格編為 `+`，加號編為 `%2B`，星號保持原樣。整段查詢字串請先依分隔符號拆成欄位。
 - `json-string` 讀寫含雙引號的單一 JSON 字串。可處理引號、反斜線、換行及 Unicode 跳脫字元。解碼時拒絕物件、陣列與不完整的代理對。
 - `raw` 僅適用於命令列，可直接處理二進位檔。
 
+## 程式碼中的位元組
+
+選擇「JSON 位元組陣列」或「十六進位陣列」，貼上含括號的資料即可轉換。以下五列都表示相同的三個位元組。
+
+| 格式 | 範例 | 輸入規則 |
+| --- | --- | --- |
+| `binary` | `00000000 01000001 11111111` | 每個位元組固定八位，可連寫 |
+| `octal` | `000 101 377` | 每個位元組固定三位，最大為 377，可連寫 |
+| `json-bytes` | `[0,65,255]` | 十進位整數 0 到 255，不接受前導零、負號、小數、指數或尾逗號 |
+| `hex-array` | `{0x00, 0x41, 0xFF}` | 大括號內以逗號分隔，每項為 0x 或 0X 加兩位十六進位數字，可保留尾逗號 |
+| `hex-escape` | `\x00\x41\xFF` | 連續的位元組跳脫碼，不含引號 |
+
+二進位和八進位可在完整位元組間插入空格、Tab 或換行。若要從程式碼複製 C 風格陣列，只取大括號及其內容。遇到無法表示為 UTF-8 的資料，可轉成 `hex` 查看原始值。
+
+```sh
+printf '%s' '{0xE4, 0xB8, 0xAD,}' | agenticos --codec hex-array utf8
+printf '%s' '[0,65,255]' | agenticos --codec json-bytes hex-escape
+```
+
+第一行輸出「中」。第二行輸出 `\x00\x41\xFF`。Agent 可用 `data_codec` 傳入 `{"from":"hex-array","to":"json-bytes","text":"{0x00, 0x41, 0xFF}"}`，取得 `[0,65,255]` 的文字表示。這些格式也可用於 `--transform` 的 `codec` 步驟。
+
+## 查看 Unicode 碼位與跳脫碼
+
+要檢查一段文字的實際組成，輸入格式選 UTF-8，輸出選「Unicode 碼位」。例如 `中🧩` 會變成 `U+4E2D U+1F9E9`。選「Unicode 跳脫」則會得到 `\u4E2D\uD83E\uDDE9`。拼圖是一個碼位，對應兩個 UTF-16 碼元。按「交換」可還原原文。
+
+- `codepoints` 的每個碼位以 `U+` 或 `u+` 開頭，後接四至六個十六進位數字。用半形空格、Tab 或換行分隔。超過 `U+10FFFF` 或介於 `U+D800` 和 `U+DFFF` 的值會被拒絕。
+- `unicode-escape` 使用連續的 `\uXXXX`，每組固定四個十六進位數字，整段前後可有半形空格、Tab 或換行。不可混入一般文字或單獨使用代理碼元。若要解析含雙引號、一般文字與跳脫碼的 JSON 字串，請選 `json-string`。
+
+兩種格式都保留組合字元的原始順序。例如 `e` 加上組合音標會保留為 `U+0065 U+0301`，不會自動合併為 `U+00E9`。
+
 ## 命令列
 
 依序指定來源格式、目標格式和選用的檔案路徑。省略路徑或使用 `-` 時讀取標準輸入。輸出不附加換行，適合管線和檔案重導向。
 
 ```sh
+printf '%s' '中🧩' | agenticos --codec utf8 codepoints
+printf '%s' 'U+4E2D U+1F9E9' | agenticos --codec codepoints unicode-escape
 printf '%s' '中文' | agenticos --codec utf8 base64
 agenticos --codec raw base64 image.png > image.b64
 agenticos --codec base64 raw image.b64 > restored.png
@@ -25,7 +58,15 @@ printf '%s' 'A+B%2B' | agenticos --codec form json-string
 printf '%s' '"第一行\n第二行"' | agenticos --codec json-string utf8
 ```
 
+例如以下指令會先將 `foobar` 編為 `MZXW6YTBOI======`，再由校驗碼工具解碼，計算原本六個位元組的 SHA-256 和 CRC-32。
+
+```sh
+printf '%s' 'foobar' | agenticos --codec utf8 base32 | agenticos --checksums --from base32 --json
+```
+
 ## Agent 呼叫
+
+呼叫本機 MCP 的 `data_codec` 時，傳入 `{"text":"U+4E2D U+1F9E9","from":"codepoints","to":"utf8"}` 會得到 `{"text":"中🧩","bytes":7}`。Agent 轉換流程的 `codec` 步驟使用相同的 `from` 與 `to`。
 
 用 `agenticos --find-tools '解碼 Base64' --json` 尋找 `cli:data_codec`。下列參數會回傳 `{"text":"中文","bytes":6}`。bytes 為結果文字的 UTF-8 位元組數。
 
@@ -34,5 +75,7 @@ printf '%s' '"第一行\n第二行"' | agenticos --codec json-string utf8
 ```
 
 在 Agent 的本機轉換流程中使用 `{"op":"codec","from":"form","to":"json-string"}`，可將表單欄位 `A+B%2B` 轉成 `"A B+"`。
+
+MCP 的 `data_codec` 和 `data_checksums` 也支援兩種 Base32 格式。將 `{"text":"MZXW6YTBOI======","from":"base32","to":"base32hex"}` 傳給 `data_codec`，會得到 `{"text":"CPNMUOJ1E8======","bytes":16}`。若要校驗解碼後的資料，呼叫 `data_checksums` 並傳入 `{"text":"CPNMUOJ1E8======","from":"base32hex","expected":""}`。
 
 桌面和命令列每次輸入最多 1 MiB，Agent 文字參數最多 32 KiB。需要逐位元組保留換行的檔案請走命令列。編碼結果可逆，請勿用來保護密碼或其他機密。

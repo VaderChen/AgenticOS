@@ -25,8 +25,8 @@ try FileManager.default.createSymbolicLink(at:root.appendingPathComponent("out")
 for file in ["/media/測試/../音樂 A.flac","/media/測試/out/test.flac","/media/測試2/音樂 A.flac","/etc/passwd"] {
     precondition(Paths.resolve(file,root:root,mounts:mounts) == nil)
 }
-let data = try Data(contentsOf:URL(fileURLWithPath:"../assets/audio/kemar-7.1-v1.bin"))
-for profile in 0...1 {
+let data = try Data(contentsOf:URL(fileURLWithPath:"../assets/audio/kemar-7.1-v2.bin"))
+for profile in 0..<10 {
     for source in 0...1 {
         for interleaved in [false,true] {
             let f = AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:48000,channels:2,interleaved:interleaved)!
@@ -47,7 +47,7 @@ for profile in 0...1 {
                         let n = block*128+i
                         let offset = 20+((profile*14+source*2+ear)*576+n)*4
                         let ref:Float = n < 576 ? data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset:offset,as:Float.self) } : 0
-                        precondition(abs(channel(ear)[i*pcm.stride]-ref*0.25) < 0.00001)
+                        precondition(abs(channel(ear)[i*pcm.stride]-ref*0.375) < 0.00001)
                     }
                 }
             }

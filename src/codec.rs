@@ -8,28 +8,100 @@ use serde_json::json;
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.codec";
-pub(crate) const FORMATS: [&str; 7] = [
+pub(crate) const FORMATS: [&str; 16] = [
     "utf8",
     "base64",
     "base64url",
+    "base32",
+    "base32hex",
     "hex",
     "url",
     "form",
     "json-string",
+    "codepoints",
+    "unicode-escape",
+    "binary",
+    "octal",
+    "json-bytes",
+    "hex-array",
+    "hex-escape",
 ];
 const LIMIT: usize = 1 << 20;
 const HELP: &str = "agenticos --codec 來源格式 目標格式 [檔案|-]
-可用格式為 utf8、base64、base64url、hex、url、form、json-string 和 raw。
-url 代表單一 URL 元件，form 代表單一表單欄位（+ 表示空格），json-string 包含外層雙引號，raw 代表原始位元組。
+可用格式為 utf8、base64、base64url、base32、base32hex、hex、url、form、json-string、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape 和 raw。
+binary 每組八位，octal 每組三位。json-bytes 使用 [0,255]，hex-array 使用 {0x00,0xFF}，hex-escape 使用連續的 \\x00\\xFF。
+codepoints 用空白分隔 Unicode 碼位（U+0041 U+1F9E9），unicode-escape 使用連續的 UTF-16 跳脫碼（\\u0041）。
+Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 URL 元件，form 代表單一表單欄位（+ 表示空格），json-string 包含外層雙引號，raw 代表原始位元組。
 預設讀取標準輸入，最多 1 MiB。輸出不另加換行。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
-        "format":1,"revision":2,"id":ID,"category":"development",
+        "format":1,"revision":5,"id":ID,"category":"development",
         "name":{"en":"Data Converter","zh-TW":"編解碼工具","ja":"データ変換","ko":"데이터 변환"},
         "fields":[],"actions":[],
-        "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":include_str!("../apps/codec/codec.js")}
+        "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/codec.js"))}
     }).to_string())
+}
+
+fn alphabet(format: &str) -> &'static [u8; 32] {
+    match format {
+        "base32" => b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+        "base32hex" => b"0123456789ABCDEFGHIJKLMNOPQRSTUV",
+        _ => unreachable!(),
+    }
+}
+
+fn encode32(bytes: &[u8], format: &str) -> Vec<u8> {
+    let symbols = alphabet(format);
+    let size = bytes.len().div_ceil(5) * 8;
+    let mut out = Vec::with_capacity(size);
+    let mut bits = 0;
+    let mut buffer = 0u16;
+    for &byte in bytes {
+        buffer = (buffer << 8) | u16::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(symbols[((buffer >> bits) & 31) as usize]);
+        }
+    }
+    if bits > 0 {
+        out.push(symbols[((buffer << (5 - bits)) & 31) as usize]);
+    }
+    out.resize(size, b'=');
+    out
+}
+
+// 每八個符號為一組。最後不足一個位元組的部分只允許零位元。
+fn decode32(data: &[u8], format: &str) -> Result<Vec<u8>> {
+    let digits = data.iter().position(|&b| b == b'=').unwrap_or(data.len());
+    let length = digits * 5 / 8;
+    ensure!(
+        data.len() == length.div_ceil(5) * 8
+            && digits == (length * 8).div_ceil(5)
+            && data[digits..].iter().all(|&b| b == b'='),
+        "Base32 長度或填補錯誤"
+    );
+    let mut table = [u8::MAX; 256];
+    for (index, &symbol) in alphabet(format).iter().enumerate() {
+        table[symbol as usize] = index as u8;
+        table[symbol.to_ascii_lowercase() as usize] = index as u8;
+    }
+    let mut out = Vec::with_capacity(length);
+    let mut bits = 0;
+    let mut buffer = 0u16;
+    for &byte in &data[..digits] {
+        let digit = table[byte as usize];
+        ensure!(digit < 32, "Base32 字元錯誤");
+        buffer = (buffer << 5) | u16::from(digit);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    ensure!(buffer & ((1 << bits) - 1) == 0, "Base32 尾端位元錯誤");
+    Ok(out)
 }
 
 fn decode_pair(bytes: &[u8]) -> Result<u8> {
@@ -37,18 +109,186 @@ fn decode_pair(bytes: &[u8]) -> Result<u8> {
     let digit = |v: u8| (v as char).to_digit(16).context("無效的十六進位數字");
     Ok((digit(bytes[0])? * 16 + digit(bytes[1])?) as u8)
 }
-fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
+fn decode_unicode(input: &[u8], format: &str) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(input)?;
+    let gap = [' ', '\t', '\r', '\n'];
+    if format == "codepoints" {
+        let mut out = String::with_capacity(text.len() / 2);
+        for token in text.split(gap).filter(|s| !s.is_empty()) {
+            let digits = token
+                .strip_prefix("U+")
+                .or_else(|| token.strip_prefix("u+"))
+                .context("請以空白分隔 U+XXXX 碼位")?;
+            ensure!(
+                (4..=6).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_hexdigit()),
+                "碼位需要四到六個十六進位數字"
+            );
+            out.push(
+                char::from_u32(u32::from_str_radix(digits, 16)?)
+                    .context("無效的 Unicode 純量值")?,
+            );
+        }
+        return Ok(out.into_bytes());
+    }
+    let raw = text.trim_matches(gap).as_bytes();
+    let mut units = Vec::with_capacity(raw.len() / 6);
+    for chunk in raw.chunks(6) {
+        ensure!(
+            chunk.len() == 6
+                && chunk.starts_with(br"\u")
+                && chunk[2..].iter().all(u8::is_ascii_hexdigit),
+            r"請輸入連續的 \uXXXX 跳脫碼"
+        );
+        units.push(u16::from_be_bytes([
+            decode_pair(&chunk[2..4])?,
+            decode_pair(&chunk[4..])?,
+        ]));
+    }
+    Ok(String::from_utf16(&units)
+        .context("UTF-16 代理對不完整")?
+        .into_bytes())
+}
+
+fn encode_unicode(input: &[u8], format: &str) -> Result<Vec<u8>> {
+    use std::fmt::Write;
+    let text = std::str::from_utf8(input).context("Unicode 轉換需要有效的 UTF-8")?;
+    let mut out = String::with_capacity(text.len() * 3);
+    if format == "codepoints" {
+        for ch in text.chars() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            write!(out, "U+{:04X}", ch as u32)?;
+        }
+    } else {
+        for unit in text.encode_utf16() {
+            write!(out, r"\u{unit:04X}")?;
+        }
+    }
+    Ok(out.into_bytes())
+}
+
+fn decode_bytes(input: &[u8], format: &str) -> Result<Vec<u8>> {
+    let gap = [' ', '\t', '\r', '\n'];
+    let text = std::str::from_utf8(input)?.trim_matches(gap);
+    if format == "hex-escape" {
+        return text
+            .as_bytes()
+            .chunks(4)
+            .map(|unit| {
+                ensure!(
+                    unit.len() == 4 && unit.starts_with(br"\x"),
+                    "請輸入連續的反斜線 x 及兩位十六進位數字"
+                );
+                decode_pair(&unit[2..])
+            })
+            .collect();
+    }
+    if matches!(format, "binary" | "octal") {
+        let (width, radix) = if format == "binary" { (8, 2) } else { (3, 8) };
+        let mut bytes = Vec::with_capacity(text.len() / width);
+        for group in text.split(gap).filter(|s| !s.is_empty()) {
+            ensure!(
+                group.len() % width == 0 && group.is_ascii(),
+                "位元組位數不完整"
+            );
+            for unit in group.as_bytes().chunks_exact(width) {
+                ensure!(unit[0].is_ascii_digit(), "位元組須為無號數字");
+                bytes.push(
+                    u8::from_str_radix(std::str::from_utf8(unit)?, radix)
+                        .context("無效的位元組數值")?,
+                );
+            }
+        }
+        return Ok(bytes);
+    }
+    let json = format == "json-bytes";
+    let (left, right) = if json { ('[', ']') } else { ('{', '}') };
+    let body = text
+        .strip_prefix(left)
+        .and_then(|v| v.strip_suffix(right))
+        .context("請輸入完整位元組陣列")?
+        .trim_matches(gap);
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = if json {
+        body
+    } else {
+        body.strip_suffix(',').unwrap_or(body)
+    };
+    body.split(',')
+        .enumerate()
+        .map(|(i, field)| {
+            let value = field.trim_matches(gap);
+            if json {
+                ensure!(
+                    value.len() <= 3
+                        && !value.is_empty()
+                        && (value == "0" || !value.starts_with('0'))
+                        && value.bytes().all(|b| b.is_ascii_digit()),
+                    "第 {} 項須為 0 到 255 的整數",
+                    i + 1
+                );
+                value
+                    .parse::<u8>()
+                    .with_context(|| format!("第 {} 項超出位元組範圍", i + 1))
+            } else {
+                let digits = value
+                    .strip_prefix("0x")
+                    .or_else(|| value.strip_prefix("0X"))
+                    .filter(|v| v.len() == 2)
+                    .with_context(|| format!("第 {} 項須為 0xNN", i + 1))?;
+                decode_pair(digits.as_bytes())
+            }
+        })
+        .collect()
+}
+
+fn encode_bytes(bytes: &[u8], format: &str) -> Result<Vec<u8>> {
+    use std::fmt::Write;
+    let (open, separator, close, width) = match format {
+        "binary" => ("", " ", "", 9),
+        "octal" => ("", " ", "", 4),
+        "json-bytes" => ("[", ",", "]", 4),
+        "hex-array" => ("{", ", ", "}", 6),
+        _ => ("", "", "", 4),
+    };
+    let mut out = String::with_capacity(bytes.len() * width + 2);
+    out.push_str(open);
+    for (i, value) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push_str(separator);
+        }
+        match format {
+            "binary" => write!(out, "{value:08b}")?,
+            "octal" => write!(out, "{value:03o}")?,
+            "json-bytes" => write!(out, "{value}")?,
+            "hex-array" => write!(out, "0x{value:02X}")?,
+            _ => write!(out, "\\x{value:02X}")?,
+        }
+    }
+    out.push_str(close);
+    Ok(out.into_bytes())
+}
+
+pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     ensure!(input.len() <= LIMIT, "輸入超過 1 MiB");
     let bytes = match from {
         "raw" => input.to_vec(),
+        "binary" | "octal" | "json-bytes" | "hex-array" | "hex-escape" => {
+            decode_bytes(input, from)?
+        }
+        "codepoints" | "unicode-escape" => decode_unicode(input, from)?,
         "utf8" => std::str::from_utf8(input)?.as_bytes().to_vec(),
-        "base64" | "base64url" | "hex" => {
+        "base64" | "base64url" | "base32" | "base32hex" | "hex" => {
             let compact: Vec<u8> = input
                 .iter()
                 .copied()
                 .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
                 .collect();
             match from {
+                "base32" | "base32hex" => decode32(&compact, from)?,
                 "hex" => compact
                     .chunks(2)
                     .map(decode_pair)
@@ -88,10 +328,13 @@ fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     };
     match to {
         "raw" => Ok(bytes),
+        "binary" | "octal" | "json-bytes" | "hex-array" | "hex-escape" => encode_bytes(&bytes, to),
+        "codepoints" | "unicode-escape" => encode_unicode(&bytes, to),
         "utf8" => {
             std::str::from_utf8(&bytes).context("資料不是有效的 UTF-8，請改用十六進位")?;
             Ok(bytes)
         }
+        "base32" | "base32hex" => Ok(encode32(&bytes, to)),
         "base64" => Ok(STANDARD.encode(bytes).into_bytes()),
         "base64url" => Ok(URL_SAFE_NO_PAD.encode(bytes).into_bytes()),
         "json-string" => Ok(serde_json::to_vec(
@@ -168,7 +411,7 @@ mod tests {
         store.update(|desktop| desktop.install(ID, false))?;
         store.update(|desktop| {
             let prior = &mut desktop.apps.get_mut(ID).unwrap().manifest;
-            prior.revision = 1;
+            prior.revision = 4;
             prior.view = None;
             Ok(())
         })?;
@@ -180,9 +423,79 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn base32_vectors_and_padding() -> Result<()> {
+        for (plain, standard, extended) in [
+            ("", "", ""),
+            ("f", "MY======", "CO======"),
+            ("fo", "MZXQ====", "CPNG===="),
+            ("foo", "MZXW6===", "CPNMU==="),
+            ("foob", "MZXW6YQ=", "CPNMUOG="),
+            ("fooba", "MZXW6YTB", "CPNMUOJ1"),
+            ("foobar", "MZXW6YTBOI======", "CPNMUOJ1E8======"),
+        ] {
+            for (format, encoded) in [("base32", standard), ("base32hex", extended)] {
+                assert_eq!(text(plain, "utf8", format)?, encoded);
+                assert_eq!(text(&encoded.to_ascii_lowercase(), format, "utf8")?, plain);
+            }
+        }
+        assert_eq!(text("m y= = ==\n==", "base32", "utf8")?, "f");
+        for invalid in [
+            "MZ======",
+            "MY=",
+            "MY=======",
+            "MY====A=",
+            "========",
+            "M0======",
+            "MY======MY======",
+            "MY======\u{b}",
+        ] {
+            assert!(text(invalid, "base32", "hex").is_err());
+        }
+        assert!(text("W0======", "base32hex", "hex").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_roundtrip() -> Result<()> {
+        let raw = "A中🧩e\u{301}\0\u{10ffff}";
+        let points = "U+0041 U+4E2D U+1F9E9 U+0065 U+0301 U+0000 U+10FFFF";
+        let escaped = r"\u0041\u4E2D\uD83E\uDDE9\u0065\u0301\u0000\uDBFF\uDFFF";
+        assert_eq!(text(raw, "utf8", "codepoints")?, points);
+        assert_eq!(text(points, "codepoints", "unicode-escape")?, escaped);
+        assert_eq!(text(escaped, "unicode-escape", "utf8")?, raw);
+        assert_eq!(text(" u+4e2d\nU+1f9e9 ", "codepoints", "utf8")?, "中🧩");
+        for format in ["codepoints", "unicode-escape"] {
+            assert_eq!(text("", format, "utf8")?, "");
+            assert!(text("FF", "hex", format).is_err());
+        }
+        for invalid in ["U+123", "U+110000", "U+D800", "U++123", "U+0041U+0042"] {
+            assert!(text(invalid, "codepoints", "utf8").is_err());
+        }
+        for invalid in [
+            r"\uD800",
+            r"\uDC00",
+            r"\uD800\u0041",
+            r"\u123",
+            r"\u00GG",
+            r"\u0041x",
+        ] {
+            assert!(text(invalid, "unicode-escape", "utf8").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn codec_roundtrip() -> Result<()> {
         let raw: Vec<u8> = (0..=255).collect();
-        for format in ["base64", "base64url", "hex", "url", "form"] {
+        for format in [
+            "base64",
+            "base64url",
+            "base32",
+            "base32hex",
+            "hex",
+            "url",
+            "form",
+        ] {
             let encoded = convert(&raw, "raw", format)?;
             assert_eq!(convert(&encoded, format, "raw")?, raw);
         }

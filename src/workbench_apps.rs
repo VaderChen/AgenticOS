@@ -16,14 +16,14 @@ pub(crate) const OFFICE_SUITE: &str = "office.suite";
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     let (revision, category, names, html, script) = match id {
         PAINT => (
-            5,
+            6,
             "media",
             json!({"en":"Paint","zh-TW":"小畫家","ja":"ペイント","ko":"그림판"}),
             include_str!("../apps/paint/index.html"),
             include_str!("../apps/paint/paint.js"),
         ),
         CALENDAR => (
-            2, "productivity",
+            3, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -42,14 +42,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/mail/mail.js"),
         ),
         SPATIAL_AUDIO => (
-            6,
+            9,
             "utilities",
             json!({"en":"Spatial Audio Lab","zh-TW":"3D 空間音訊與 HRTF 測試","ja":"空間オーディオテスト","ko":"공간 오디오 테스트"}),
             include_str!("../apps/spatial-audio/index.html"),
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            32,
+            38,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
@@ -117,7 +117,7 @@ mod tests {
         let mut store = crate::store::Store::open(root.path())?;
         let source = std::path::Path::new(".");
         store.seed(source)?;
-        for (id, revision) in [(OFFICE, 22), (PRESENTATIONS, 22), (SPREADSHEET, 27)] {
+        for (id, revision) in [(OFFICE, 22), (PRESENTATIONS, 22), (SPREADSHEET, 37)] {
             let package = store.desktop.apps.get_mut(id).unwrap();
             package.manifest.revision = revision;
             let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {

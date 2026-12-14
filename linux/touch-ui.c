@@ -101,7 +101,7 @@ static bool local_accounts_focused;
 static char ssid[WIFI_NAME_BYTES], pass[65], notice[100];
 enum KeyboardPopup { KEYBOARD_CLOSED, KEYBOARD_METHODS, KEYBOARD_REACTIONS };
 static enum KeyboardPopup keyboard_popup;
-static bool keyboard_shown, shifted, symbols;
+static bool keyboard_shown, shifted, symbols, touch_ctrl;
 enum { MOD_CTRL = 3, MOD_COMMAND = 12, MOD_SHIFT = 48, MOD_ALT = 192 };
 static unsigned key_modifiers;
 static unsigned media_fullscreen_key;
@@ -150,6 +150,7 @@ static const struct { enum WindowPlacement placement; unsigned title; const char
   {WINDOW_BOTTOM,T_window_tile_bottom,"Ctrl+Super+Shift+↓",false},
   {WINDOW_LEFT,T_window_pair_columns,"",true},
   {WINDOW_TOP,T_window_pair_rows,"",true},
+  {WINDOW_CENTER,T_window_tile_center,"Ctrl+Super+5",false},
 };
 enum { TERMINAL_CONTEXT_CLEAR = 4, TERMINAL_CONTEXT_MARKS, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
        TERMINAL_CONTEXT_EXPORT_SELECTION, TERMINAL_CONTEXT_LAYOUT_SAVE,
@@ -332,7 +333,7 @@ static bool virtual_desktop_child(const struct ContextPanel *panel) {
   return panel == &context.child && context.group == WINDOW_DESKTOP_SUBMENU;
 }
 static bool context_can_move_desktop(void) {
-  return window_desktop(context.target) && windows_desktop_count() > 1;
+  return window_desktop(context.target) != 0;
 }
 enum DesktopMenuAction { DESKTOP_ADD_WIDGET, DESKTOP_WALLPAPER, DESKTOP_OPEN_FOLDER, DESKTOP_REFRESH_FOLDER,
                          DESKTOP_THEME, DESKTOP_MENU_ROWS };
@@ -354,7 +355,7 @@ static int context_rows(const struct ContextPanel *panel) {
   if (terminal_mark_child(panel)) return TERMINAL_MARK_ACTIONS;
   if (terminal_clear_child(panel)) return TERMINAL_CLEAR_ACTIONS;
   if (browser_tools_child(panel)) return BROWSER_ACTIONS;
-  if (virtual_desktop_child(panel)) return (int)windows_desktop_count();
+  if (virtual_desktop_child(panel)) return (int)windows_desktop_count() + (windows_desktop_count() < VIRTUAL_DESKTOP_LIMIT);
   if (panel == &context.child) return context.title ? (int)(sizeof window_tiles/sizeof *window_tiles)
                                                    : context.menu.group_count[context.group];
   if (context.title) return context_window_actions() + (context.target == WIN_BROWSER) + context_can_move_desktop();
@@ -857,7 +858,7 @@ static void remember_setup(void) {
 void keyboard_hide(void) {
   keyboard_drag_cancel();
   keyboard_shown = false;
-  shifted = symbols = false;
+  touch_ctrl = shifted = symbols = false;
   keyboard_popup=KEYBOARD_CLOSED;
 }
 static int keyboard_content_height(enum WinId id,int height) {
@@ -944,7 +945,7 @@ static void keyboard_accept(void) {
       join_wifi();
     else {
       wifi_focus = WIFI_PASSWORD;
-      shifted = symbols = false;
+      touch_ctrl = shifted = symbols = false;
     }
     desktop_invalidate();
     return;
@@ -1079,15 +1080,11 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_TOUCHPAD && !window_get(id)->open) touchpad_settings_panel_open();
   if (id == WIN_MOUSE_KEYS && !window_get(id)->open) mouse_keys_panel_open();
   if (id == WIN_STARTUP_APPS && !window_get(id)->open) startup_apps_panel_open();
-  if (id==WIN_MONITOR) monitor_open();
-  if (id == WIN_HARDWARE) hardware_open();
-  if (id == WIN_FILES) files_open();
+  window_prepare_panel(id);
   if (id == WIN_PROVIDER && !window_get(id)->open) provider_open(install_view_active());
-  if (id == WIN_DEVELOPMENT) development_open();
   if (id == WIN_NOTIFICATIONS && !window_get(id)->open) notification_view_open();
   if (id == WIN_OTA) ota_view_open();
   if (id == WIN_BLUETOOTH) bluetooth_open();
-  if (id==WIN_TERMINAL) terminal_open(false, NULL);
   if (id==WIN_VAULT) vault_view_open(NULL);
   if (id==WIN_BROWSER) browser_open();
   if (id==WIN_PLANS) plan_view_open();
@@ -2764,6 +2761,11 @@ static const struct {
   {IC_PASTE,T_clipboard_history}, {IC_COPY,T_clipboard_copy}, {IC_PASTE,T_clipboard_paste},
   {IC_SETTINGS,T_keyboard_settings}, {IC_KEYBOARD,T_hint_hide_keyboard}
 };
+static const char *keyboard_tool_label(enum KeyboardTool tool) {
+  if (tool==KEYBOARD_LANGUAGE) return desktop_keyboard_method(desktop_input_option());
+  return tr(tool==KEYBOARD_HIDE ? T_keyboard_hide_short : keyboard_tools[tool].title);
+}
+/* 切換輸入法是全域操作，只有候選預覽與表情輸入需要編輯焦點。 */
 static bool keyboard_composer(void) {
   return !screen_guard_active() && (desktop_clipboard_editor() ||
          (window_focus()==WIN_TEXT_EDITOR && text_editor_editing()));
@@ -2771,7 +2773,7 @@ static bool keyboard_composer(void) {
 static void keyboard_tool_layout(int w,int bar,enum WinId focus,struct ControlRect boxes[KEYBOARD_TOOLS]) {
   memset(boxes,0,KEYBOARD_TOOLS*sizeof *boxes);
   bool edit=editable(focus), composer=keyboard_composer();
-  bool enabled[]={composer,focus==WIN_NONE && (desktop_agent() || desktop_simple()),
+  bool enabled[]={!screen_guard_active(),focus==WIN_NONE && (desktop_agent() || desktop_simple()),
                   composer && focus!=WIN_CHARACTERS,edit && focus!=WIN_CLIPBOARD_HISTORY,
                   edit && clipboard_can_copy(focus),edit && clipboard_has_text(),true,true};
   int inset=keyboard_inset(w), right=w-inset-6;
@@ -2779,12 +2781,13 @@ static void keyboard_tool_layout(int w,int bar,enum WinId focus,struct ControlRe
     if (!enabled[i]) continue;
     int width=28;
     if (w>=900 && i!=KEYBOARD_COPY && i!=KEYBOARD_PASTE)
-      width=32+text_width(tr(keyboard_tools[i].title));
+      width=32+text_width(keyboard_tool_label(i));
     if (right-width<inset+68) continue;
-    boxes[i]=(struct ControlRect){right-width,bar+2,width,28};
+    boxes[i]=(struct ControlRect){right-width,bar+KEYBOARD_TOP_INSET,width,KEYBOARD_TOOL_HEIGHT};
     right-=width+4;
   }
-  if (composer) boxes[KEYBOARD_LANGUAGE]=(struct ControlRect){inset+30,bar+2,bound(right-inset-36,28,186),28};
+  if (enabled[KEYBOARD_LANGUAGE]) boxes[KEYBOARD_LANGUAGE]=(struct ControlRect){inset+30,bar+KEYBOARD_TOP_INSET,
+                                                   bound(right-inset-36,28,186),KEYBOARD_TOOL_HEIGHT};
 }
 static int keyboard_tool_at(int x,int y,int w,int bar,struct ControlRect *target) {
   struct ControlRect boxes[KEYBOARD_TOOLS];
@@ -2899,7 +2902,7 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   }
   if (context.title) {
     if (browser_tools_child(panel)) return browser_action_caption((enum BrowserAction)row);
-    if (virtual_desktop_child(panel)) return T_virtual_desktop;
+    if (virtual_desktop_child(panel)) return (unsigned)row == windows_desktop_count() ? T_virtual_desktop_new : T_virtual_desktop;
     if (panel == &context.child) return window_tiles[row].title;
     if (context_title_submenu(row) == BROWSER_TOOLS_SUBMENU) return T_browser_tools;
     if (context_title_submenu(row) == WINDOW_DESKTOP_SUBMENU) return T_virtual_desktop_move;
@@ -3178,7 +3181,10 @@ static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (terminal_submenu == TERMINAL_CLEAR_SUBMENU) return terminal_clear_can(TERMINAL_CLEAR_SCREEN);
   if (context.title) {
     if (browser_tools_child(panel)) return browser_action_can((enum BrowserAction)row);
-    if (virtual_desktop_child(panel)) return window_can_move_to_desktop(context.target,(unsigned)row+1);
+    if (virtual_desktop_child(panel)) {
+      if ((unsigned)row == windows_desktop_count()) return windows_desktop_count() < VIRTUAL_DESKTOP_LIMIT && windows_desktop_switch_available();
+      return window_can_move_to_desktop(context.target,(unsigned)row+1);
+    }
     if (panel == &context.child) return context_tile_enabled(row);
     if (context_title_submenu(row) == WINDOW_DESKTOP_SUBMENU) return windows_desktop_switch_available();
     if (context_title_submenu(row) == BROWSER_TOOLS_SUBMENU) {
@@ -3318,11 +3324,12 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       int x = r.x+7, y = r.y+(r.h-16)/2;
       rounded(x,y,20,16,3,enabled ? ACCENT : DIM);
       rounded(x+1,y+1,18,14,2,ROW_SURFACE);
-      rect(x+(left_side || wide ? 2 : 11),y+(bottom ? 9 : 2),wide ? 16 : 7,side ? 12 : 5,
+      if (tile == WINDOW_CENTER) rect(x+5,y+4,10,8,enabled ? ACCENT : DIM);
+      else rect(x+(left_side || wide ? 2 : 11),y+(bottom ? 9 : 2),wide ? 16 : 7,side ? 12 : 5,
            enabled ? ACCENT : DIM);
       if (window_tiles[row].pair)
         rect(x+(wide ? 2 : 11),y+(wide ? 9 : 2),wide ? 16 : 7,side ? 12 : 5,DIM);
-      if (i && (window_tiles[row].title == T_window_tile_top_left || window_tiles[row].title == T_window_tile_top ||
+      if (i && (tile == WINDOW_CENTER || window_tiles[row].title == T_window_tile_top_left || window_tiles[row].title == T_window_tile_top ||
                 window_tiles[row].title == T_window_pair_columns)) rect(r.x+7,r.y,r.w-14,1,LINE);
       left = 34;
     } else if ((context.title && panel == &context.root && context_title_submenu(row)) ||
@@ -3340,7 +3347,7 @@ static void context_draw_panel(const struct ContextPanel *panel) {
     }
     char desktop_label[72];
     const char *title = tr(context_caption(panel,row));
-    if (virtual_desktop_child(panel)) {
+    if (virtual_desktop_child(panel) && (unsigned)row < windows_desktop_count()) {
       snprintf(desktop_label,sizeof desktop_label,"%s %d",title,row+1);
       title = desktop_label;
     }
@@ -3428,7 +3435,10 @@ static void context_activate(struct ContextPanel *panel, int row) {
     return;
   } else if (context.title) {
     if (browser_tools_child(panel)) browser_action_run((enum BrowserAction)row);
-    else if (virtual_desktop_child(panel)) window_move_to_desktop(context.target,(unsigned)row+1);
+    else if (virtual_desktop_child(panel)) {
+      if ((unsigned)row == windows_desktop_count()) window_move_to_new_desktop(context.target);
+      else window_move_to_desktop(context.target,(unsigned)row+1);
+    }
     else if (panel == &context.child) {
       enum WindowPlacement placement = window_tiles[row].placement;
       if (window_tiles[row].pair) {
@@ -4069,7 +4079,8 @@ static char touch_character(char c) {
 }
 static const char *touch_key_label(struct TouchKey key,const char *accept,char text[2]) {
   switch (key.action) {
-  case KEY_SHIFT_MODE: return key.box.w<48 ? "⇧" : tr(T_shift);
+  case KEY_SHIFT_MODE: return key.box.w<48 ? "⇧" : "Shift";
+  case KEY_CTRL_MODE: return "Ctrl";
   case KEY_ERASE: return key.box.w<48 ? "⌫" : tr(T_backspace);
   case KEY_SYMBOLS: return symbols ? "ABC" : "?123";
   case KEY_LANGUAGE: return key.box.w<100 ? tr(T_input_method) : desktop_keyboard_method(desktop_input_option());
@@ -4110,13 +4121,14 @@ void keyboard_draw(int w,int h,const char *accept) {
   }
   for (int r=0;r<5;r++) {
     struct TouchKey keys[16];
-    int count=keyboard_row(keys,r<4 ? row(r) : "",r,w,top,!keyboard_composer());
+    int count=keyboard_row(keys,r<4 ? row(r) : "",r,w,top,locked);
     for (int i=0;i<count;i++) {
       struct TouchKey key=keys[i];
       struct ControlRect k=key.box;
       char text[2]={0}, legend[5]="";
       const char *title=touch_key_label(key,accept,text);
-      bool active=key.action==KEY_ACCEPT || (key.action==KEY_SHIFT_MODE && shifted);
+      bool active=key.action==KEY_ACCEPT || (key.action==KEY_SHIFT_MODE && shifted) ||
+                  (key.action==KEY_CTRL_MODE && touch_ctrl);
       bool function=key.action!=KEY_CHAR;
       rounded(k.x,k.y+1,k.w,k.h,7,CONTROL_EDGE);
       rounded(k.x,k.y,k.w,k.h-1,7,LINE);
@@ -4124,9 +4136,13 @@ void keyboard_draw(int w,int h,const char *accept) {
       unsigned cp=!locked && !symbols && !shifted && key.value ? desktop_key_legend(key.value) : 0;
       if (cp) append_unicode(legend,sizeof legend,cp);
       int pixels=linux_font_pixels(function || key.value==' ' ? 14 : 19);
-      if (cp) {
-        row_label_pixels(k.x+2,k.y,k.w-4,k.h/2+2,title,INK,linux_font_pixels(16),true);
-        row_label_pixels(k.x+2,k.y+k.h/2,k.w-4,k.h/2,legend,DIM,linux_font_pixels(13),true);
+      if (function && key.action!=KEY_LANGUAGE)
+        while (pixels>10 && text_width_pixels(title,pixels)>k.w-4) --pixels;
+      if (key.action==KEY_LANGUAGE && text_width_pixels(title,pixels)>k.w-4) {
+        linux_icon(IC_GLOBE,k.x+(k.w-18)/2,k.y+(k.h-18)/2,18,ACCENT,0);
+      } else if (cp) {
+        row_label_pixels(k.x+2,k.y,k.w-4,k.h/2,title,INK,bound(linux_font_pixels(16),10,k.h/2-2),true);
+        row_label_pixels(k.x+2,k.y+k.h/2,k.w-4,k.h/2,legend,DIM,bound(linux_font_pixels(13),10,k.h/2-3),true);
       } else row_label_pixels(k.x+2,k.y,k.w-4,k.h,title,active ? ACCENT : INK,pixels,true);
     }
   }
@@ -4140,7 +4156,7 @@ void keyboard_draw(int w,int h,const char *accept) {
     control_row(k.x,k.y,k.w,k.h,i==0);
     row_label(k.x+3,k.y,k.w-6,k.h,reactions ? reaction_label(i) : i==choices ? "›" : text,INK,1,true);
   }
-  if (keyboard_popup!=KEYBOARD_METHODS || !keyboard_composer()) return;
+  if (keyboard_popup!=KEYBOARD_METHODS) return;
   struct ControlRect menu=keyboard_menu_box(w,top);
   control_face(menu.x,menu.y,menu.w,menu.h,false);
   unsigned methods=desktop_input_count();
@@ -4151,8 +4167,27 @@ void keyboard_draw(int w,int h,const char *accept) {
       linux_icon(IC_CHECK,menu.x+9,y+5,16,ACCENT,0);
     }
     if (i==methods) linux_icon(IC_SETTINGS,menu.x+9,y+5,16,DIM,0);
-    row_label(menu.x+32,y,menu.w-38,27,i==methods ? tr(T_keyboard_settings) : desktop_keyboard_method(i),INK,1,false);
+    row_label_pixels(menu.x+32,y,menu.w-38,27,i==methods ? tr(T_keyboard_settings) : desktop_keyboard_method(i),
+                     INK,bound(linux_font_pixels(15),11,19),false);
   }
+}
+/* 只在送出組合鍵時注入修飾鍵，避免誤放開使用者按住的實體鍵。 */
+static void keyboard_chord(struct TouchKey key) {
+  unsigned scan=key.action==KEY_ACCEPT ? KEY_ENTER : key.action==KEY_ERASE ? KEY_BACKSPACE : 0;
+  bool shift=shifted;
+  for (unsigned i=KEY_1;!scan && i<=KEY_SPACE;++i) {
+    if (text_key(i,false)==key.value) scan=i;
+    else if (text_key(i,true)==key.value) { scan=i; shift=true; }
+  }
+  shifted=touch_ctrl=false;
+  if (!scan) return;
+  bool add_ctrl=!(key_modifiers&MOD_CTRL), add_shift=shift && !(key_modifiers&MOD_SHIFT);
+  if (add_ctrl) on_key(KEY_LEFT_CTRL,true);
+  if (add_shift) on_key(KEY_LEFT_SHIFT,true);
+  on_key(scan,true);
+  on_key(scan,false);
+  if (add_shift) on_key(KEY_LEFT_SHIFT,false);
+  if (add_ctrl) on_key(KEY_LEFT_CTRL,false);
 }
 bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(void)) {
   int top=h-KEYBOARD_HEIGHT;
@@ -4161,13 +4196,13 @@ bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(voi
   if (keyboard_popup==KEYBOARD_METHODS && !locked) {
     struct ControlRect menu=keyboard_menu_box(w,top);
     keyboard_popup=KEYBOARD_CLOSED;
-    if (keyboard_composer() && inside(x,y,menu.x+3,menu.y+3,menu.w-6,menu.h-6)) {
+    if (inside(x,y,menu.x+3,menu.y+3,menu.w-6,menu.h-6)) {
       unsigned index=(unsigned)(y-menu.y-3)/27;
       if (index==desktop_input_count()) linux_open_panel(WIN_INPUT);
       else {
         desktop_commit_input();
         desktop_select_input(index);
-        shifted=symbols=false;
+        touch_ctrl=shifted=symbols=false;
       }
     }
     return true;
@@ -4193,14 +4228,20 @@ bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(voi
   }
   for (int r=0;r<5;r++) {
     struct TouchKey keys[16];
-    int count=keyboard_row(keys,r<4 ? row(r) : "",r,w,top,!keyboard_composer());
+    int count=keyboard_row(keys,r<4 ? row(r) : "",r,w,top,locked);
     for (int i=0;i<count;i++) if (control_contains(keys[i].box,x,y)) {
       keyboard_popup=KEYBOARD_CLOSED;
+      enum KeyAction action=keys[i].action;
+      if (!locked && touch_ctrl && (action==KEY_CHAR || action==KEY_ACCEPT || action==KEY_ERASE)) {
+        keyboard_chord(keys[i]);
+        return true;
+      }
       char c=keys[i].value;
       switch (keys[i].action) {
+      case KEY_CTRL_MODE: if (!locked) touch_ctrl=!touch_ctrl; break;
       case KEY_SHIFT_MODE: shifted=!shifted; break;
       case KEY_SYMBOLS: symbols=!symbols; break;
-      case KEY_LANGUAGE: if (keyboard_composer()) keyboard_popup=KEYBOARD_METHODS; break;
+      case KEY_LANGUAGE: if (!locked) keyboard_popup=KEYBOARD_METHODS; break;
       case KEY_ERASE: input('\b'); break;
       case KEY_ACCEPT: accept(); break;
       default: input(touch_character(c)); break;
@@ -4219,7 +4260,22 @@ void keyboard_toggle(void) {
   input_caret_reset();
   desktop_invalidate();
 }
+size_t keyboard_request(const char *action,char *out,size_t size) {
+  if (screen_guard_active()) return 0;
+  if (strcmp(action,"status")) {
+    bool show=!strcmp(action,"show");
+    if (!show && strcmp(action,"hide")) return 0;
+    if (show && window_fullscreen_id()!=WIN_NONE) return 0;
+    if (keyboard_visible()!=show) keyboard_toggle();
+  }
+  struct ControlRect f=keyboard_visible() ? keyboard_frame(windows_width(),windows_height()) :
+                                          (struct ControlRect){0};
+  int n=snprintf(out,size,"v1\t%d\t%d\t%d\t%d\t%d\t%s\n",keyboard_visible(),f.x,f.y,f.w,f.h,
+                 desktop_input_id(desktop_input_option()));
+  return n>0 && (size_t)n<size ? (size_t)n : 0;
+}
 void linux_reset_input_modifiers(void) {
+  touch_ctrl=false;
   key_repeat_cancel();
   linux_cancel_slow_keys();
   linux_clear_key_releases();
@@ -4277,7 +4333,7 @@ static void floating_keyboard_draw(int w,int h) {
   keyboard_draw(w,h,tr(focus == WIN_TEXT_EDITOR && !text_editor_find_focused() ? T_text_newline :
                         !wifi_input ? T_done : wifi_focus==WIFI_PASSWORD ? T_connect : T_next_step));
   for (int row=0;row<3;row++) for (int col=0;col<2;col++)
-    rounded(12+col*6,bar+8+row*6,3,3,1,DIM);
+    rounded(12+col*6,bar+KEYBOARD_TOP_INSET+(KEYBOARD_TOOL_HEIGHT-15)/2+row*6,3,3,1,DIM);
   int left=keyboard_inset(w)+10, right=w-left;
   char reading[256]="";
   if (keyboard_composer()) desktop_input_preview(reading,sizeof reading);
@@ -4317,9 +4373,9 @@ static void floating_keyboard_draw(int w,int h) {
     if (!box.w) continue;
     if (i==KEYBOARD_LANGUAGE) control_face(box.x,box.y,box.w,box.h,false);
     linux_icon(keyboard_tools[i].icon,box.x+5,box.y+5,18,i==KEYBOARD_LANGUAGE ? ACCENT : INK,0);
-    if (box.w>34) {
+    if (box.w>(i==KEYBOARD_LANGUAGE ? 66 : 34)) {
       row_label(box.x+27,box.y,box.w-31-(i==KEYBOARD_LANGUAGE ? 16 : 0),box.h,
-                i==KEYBOARD_LANGUAGE ? desktop_keyboard_method(desktop_input_option()) : tr(keyboard_tools[i].title),INK,1,false);
+                keyboard_tool_label(i),INK,1,false);
       if (i==KEYBOARD_LANGUAGE) linux_icon(IC_DOWN,box.x+box.w-18,box.y+7,14,DIM,0);
     }
   }
@@ -4942,6 +4998,8 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) files_transfer(FILE_UNDO_RENAME);
     return true;
   }
+  if (target == WIN_TIME && clipboard_modifiers && !shift && !alt && key == KEY_Z &&
+      clock_timer_undo_lap(down)) return true;
   if (target == WIN_TIME && clipboard_modifiers && !shift && !alt && key == KEY_COPY &&
       clock_timer_copy_laps(down)) return true;
   if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) &&
@@ -5428,7 +5486,7 @@ bool linux_surface_key(unsigned key, bool down) {
       return !down || git_view_copy();
     if (clipboard_modifiers && !shift && !alt && key == KEY_A)
       return !down || git_view_select_page();
-    if ((key==KEY_N || key==KEY_P || key==KEY_B) && (clipboard_modifiers || alt)) return false;
+    if ((key==KEY_N || key==KEY_P || key==KEY_B || key==KEY_W) && (clipboard_modifiers || alt)) return false;
     return git_view_key(key,down,shift);
   }
   if (target == WIN_PRINT) {

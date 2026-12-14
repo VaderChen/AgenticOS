@@ -483,9 +483,17 @@ CLI 和 Agent 的試算表讀取請求可使用 `{"sheet":0,"row":28,"column":12
 
 位址欄和 CLI 的 `go_to` 可輸入 `B:D`、`2:5` 或 `'年度報表'!$B:$D`，支援反向選取。完整邊界會出現在 `selection`，可直接傳入下次讀取的 `summary_range`。單獨輸入名稱仍依原有命名範圍查詢。
 
-在試算表拖曳選取多格、按住 Shift 延伸選取，或從位址欄跳到矩形範圍後，底部狀態列會顯示平均、計數、加總、數值筆數、最小值與最大值。點選任一統計按鈕即可複製原始數值，不含標籤或千分位符號，並保留選區。計數包含文字、布林值、錯誤和公式，略過空白儲存格。只有實際數值與數值公式結果納入數值統計。純文字編號不會轉成數字。若無數值，介面只顯示計數與數值筆數。游標回到單一儲存格時清除統計。
+在試算表拖曳選取多格、按住 Shift 延伸選取，或從位址欄跳到矩形範圍後，底部狀態列會顯示平均、計數、加總、數值筆數、最小值、最大值、標準差、變異數、四分位數與高百分位數。點選任一統計按鈕即可複製原始數值，不含標籤或千分位符號，並保留選區。計數包含文字、布林值、錯誤和公式，略過空白儲存格。只有實際數值與數值公式結果納入數值統計。純文字編號不會轉成數字。若無數值，介面只顯示計數與數值筆數。游標回到單一儲存格時清除統計。
 
 CLI 與 Agent 可在試算表讀取請求中傳入 `{"summary_range":{"sheet":0,"row":1,"column":1,"bottom":10,"right":2}}` 統計 A1 到 B10。工作表從 0 起算，列欄從 1 起算。可附上原有的 `revision`、`sheet_ops` 和 `edits` 計算草稿，不會寫檔。回傳 `revision`、`selection` 與 `summary`，內含非空格數 `count`、數值筆數 `numbers`、加總 `sum`、平均 `average`、最小值 `min` 與最大值 `max`。沒有數值時加總為 0，平均與極值為 null。同一層的 `quartiles.q1`、`quartiles.median`、`quartiles.q3` 對應選區下方的 `Q1`、`MEDIAN`、`Q3`，可點選複製。依 `QUARTILE.INC` 計算第 25、50、75 百分位數，落在兩筆之間時線性內插。只有一筆數值時三者相同，沒有數值時均為 null。計算僅暫存選區中的數值，以順位分割取代完整排序。同一層的 `deviation.population` 和 `deviation.sample` 分別是母體與樣本標準差。只計入數值與公式的數值結果，分別至少需要一筆及兩筆，筆數不足或結果超出範圍時為 null。選區下方可點選 `STDEV.P` 或 `STDEV.S` 複製未經顯示取捨的結果。統計僅走訪範圍內有資料的列及儲存格，可跨頁或指定整張可見工作表，不傳送儲存格內容。
+
+要查看較高的延遲或訂單金額，選取資料後點選 `P90`、`P95`、`P99` 即可複製第 90、95、99 百分位數。以 1、3、5 為例，第 95 百分位數落在 3 和 5 之間，內插結果是 4.8。按住 Shift 點選 `P95` 可複製 `=PERCENTILE.INC('銷售'!$B$1:$B$10,0.95)` 這類跨表公式。CLI 和 MCP 的 `summary_range` 回傳 `percentiles.p90`、`percentiles.p95`、`percentiles.p99`。只有一筆數值時三者都等於該值，沒有數值時三者均為 null。
+
+選區中的數值若涵蓋整個母體，點選 `VAR.P` 可複製母體變異數。若資料是樣本，點選 `VAR.S` 可複製樣本變異數。例如 1、3、5 的平均為 3，離均差平方和為 8，母體變異數為 8/3，樣本變異數為 4。CLI 與 MCP 分別回傳 `variance.population` 和 `variance.sample`。兩者都排除文字與空白，只含一筆數值時母體變異數是 0，樣本變異數為 null。沒有數值或結果溢位時，對應欄位為 null，介面不顯示該項。
+
+點選統計按鈕會複製數值。按住 Shift 再點選可複製公式，例如 `=SUM('銷售'!$B$1:$B$10)`。貼到同一活頁簿的另一張工作表時，公式仍指向原選區，來源變更後會重新計算。請貼在來源範圍外，以免循環參照。若來源含錯誤值，公式會依各函數的規則處理，結果可能與略過錯誤的數值摘要不同。
+
+`agenticos --spreadsheet read` 和本機 MCP 的 `spreadsheet_read` 會隨 `summary_range` 回傳 `formulas`。其中 `count` 使用 COUNTA，`numbers` 使用 COUNT。`formulas.blanks` 使用 COUNTBLANK，結果放在頂層 `blanks`，保留原有 `summary` 結構。回傳空字串的公式同時計入 COUNTA 和 COUNTBLANK。統計以 64 位元整數計算選區面積，扣除非空白格，整張表也只走訪已儲存的格子。選區含數值時另提供 `sum`、`average`、`min`、`max`、`population`、`p90`、`p95`、`p99`、`q1`、`median` 和 `q3`，至少兩筆數值才有 `sample`。變異數可以計算時會提供 `var_p` 或 `var_s` 公式，例如 `=VAR.S('銷售'!$B$1:$B$10)`。可將公式直接用作目標儲存格的 `edits[].input`。
 
 工作表有可用名稱時，位址欄旁會顯示「命名範圍」選單。CLI 與 Agent 的讀取請求可使用 `{"sheet":0,"include_names":true}`。回傳的 `named_ranges` 依名稱排序，每筆含 `name`、`scope`（全域為 null，區域為工作表索引）與 `selection`（實際目標座標）。清單每頁最多 256 筆，`more_names` 為 true 時可翻頁，也可直接用 `{"go_to":"Sales"}` 定位清單以外的名稱。更名工作表後，草稿與另存檔均使用更新後的參照。
 
@@ -534,6 +542,10 @@ CLI 與 Agent 可在試算表讀取請求傳入 `{"go_to":"季度合計","sugges
 XLSX 純文字旁若只有注音顯示設定（`phoneticPr`），可修改儲存格。替換文字時不沿用舊的注音顯示設定。若含實際讀音範圍（`rPh`），仍會阻止覆寫，以免遺失讀音。
 
 本機 `--spreadsheet read`、`save`、`update` 及對應 Agent 工具支援 `{"fill":{"sheet":0,"row":1,"column":1,"bottom":5,"right":2,"direction":"down"}}`。範圍包含兩端，最多 2048 格。`direction` 可用 `down`、`right`、`up` 或 `left`。先套用 sheet_ops 與 edits，再從草稿取來源。讀取時以 filled.changes 回傳變動。既有文件須提供 revision。填滿與貼上、搜尋或複製請分次呼叫。
+
+要延伸等差數列，先在同欄的前兩格輸入 10、15，選取包含這兩格的五格範圍，按住 Shift 點「向下填滿」，結果為 10、15、20、25、30。其餘三個方向也適用。多欄或多列各自計算公差，所有變更可以一次復原。一般點擊仍會複製來源值或公式。
+
+CLI 和 MCP 可傳入 `{"fill":{"sheet":0,"row":1,"column":1,"bottom":5,"right":1,"direction":"down","series":true}}`。沿填滿方向至少選三格，起始兩格須為數值常數。公式、文字、空白或超出可保留精度的數值會讓整批操作失敗。既有檔案須先以 `spreadsheet_read` 取得 `revision`。預覽與寫回都要附上這個版本值，先用 `spreadsheet_read` 檢查 `filled.changes`，再用 `spreadsheet_update` 寫回。
 
 在格線上拖曳或按住 Shift 點選另一格可選取矩形。Shift 加方向鍵可跨頁延伸或縮小範圍，Esc 回到單格。Ctrl+C 複製，Ctrl+X 在剪貼簿確認接收後才清除，Delete 清空範圍。剪下與清空都可整批復原。支援 Command 的環境也可使用 Command+C 和 Command+X。在試算表格線間複製內容時，公式會依目的地平移相對參照，保留以 `$` 鎖定的列或欄。剪下、公式列或外部純文字貼上沿用原文。即使已關閉來源活頁簿，本機剪貼簿仍保留該次複製的型別、公式與計算值。跨活頁簿時，未指定工作表的參照以目的分頁為準。其他應用程式和剪貼簿歷史只取得計算結果的 TSV。替換或清空剪貼簿後，舊的公式和型別資料會釋放。桌面文字剪貼簿上限為 16 KiB。
 
@@ -652,6 +664,21 @@ agenticos --media-queue resume
 `skip-ms` 接受非零整數毫秒，正值往前播放方向跳轉，負值倒轉。新版引擎直接累加連續操作，舊引擎依桌面最近一次收到的進度計算絕對位置，快速連按時可能合併。腳本或 Agent 遇到連線中斷時先查詢進度，避免重送相對跳轉。`seek-percent` 接受 0 至 100 的整數百分比，100 會跳至片尾，可能觸發下一曲。
 
 `status` 與唯讀工具 `desktop_media_status` 共用桌面的最近播放狀態，回傳 `state`、`media`、`position_ms`、`duration_ms` 和 `seekable`。未取得的時間或媒體類型為 `null`。宿主播放器未回報時間軸時顯示 `external`。桌面鎖定時不能查詢或控制。原生播放器的 `toggle` 等同按一次空白鍵，`seek-ms` 指定從開頭算起的毫秒數，超出片長時拒絕。指令送出後可再次查詢狀態確認結果。
+
+Mac App 內嵌播放器播放本機或外接磁碟檔案時，可用 `agenticos --media-queue status --json` 或 `cli.desktop_media_status` 檢查進度。播放器每 0.75 秒取樣一次，狀態或時間改變才回報。播放時鐘連續三次沒有前進時會顯示 `buffering`，手動暫停則顯示 `paused`。時間軸訊息不含檔名或路徑。舊版宿主和網頁串流仍可能顯示 `external`。
+
+Mac App 也支援上述 `pause` 與 `resume` 指令。桌面以曲目編號和指令序號核對回報，換曲後不採用前一首的確認。支援跳轉的 Mac App 會在取得片長後回報 `seekable` 為 `true`。可使用 `seek-ms`、`seek-percent`、`skip-ms`，或在桌面播放器使用方向鍵、J、L 和主鍵盤數字鍵。相對跳轉以 Mac 播放器當下的位置計算。若上一筆跳轉仍在進行，連按快轉或倒轉會從上一次指定的目標累加。暫停與繼續立即生效，時間軸等最後一次跳轉完成後，再用最新的指令序號回報實際位置。
+
+Mac App 收到目前項目無法播至結尾的通知時，會顯示播放中斷，並向桌面回報 `failed`。桌面會保留最後確認的進度和片長，尚未取得的時間仍為 `null`。失敗後 `seekable` 為 `false`，不會自動切到下一首。若播放佇列仍有目前曲目，可按媒體 Widget 的「重試」重新開啟，從頭播放。若要回到中斷處，請先記下 `position_ms`，重新開啟後等 `seekable` 恢復為 `true` 再跳轉。
+
+要跳到一半，請執行 `agenticos --media-queue seek-percent 50 --json`，或呼叫本機 MCP 工具 `media_seek_percent`，傳入 `{"percent":"50"}`。參數是 0 至 100 的整數字串，請省略百分號與前導零。桌面依送出時同一首曲目的片長計算目標，取整數毫秒。例如片長 216001 毫秒，50% 對應 108000 毫秒。
+
+確認位置後 CLI 回傳 `outcome: "position"`，MCP 回傳 `observed: true`，兩者都包含 `duration_ms`、`position_ms` 與 `state`。跳到 100% 可能直接播畢或換曲，若尚未取得該曲目的位置，請用 `desktop_media_status` 查詢目前狀態，避免重送。舊版桌面可繼續使用原有的 `seek-percent 50`，不提供這項位置確認。
+
+例如要從第 43 秒檢查播放情形，可執行 `agenticos --media-queue seek-ms 43000 --json`，或呼叫 MCP 工具 `media_seek` 並傳入 `{"position_ms":"43000"}`。CLI 的 `outcome` 為 `position` 或 MCP 的 `observed` 為 `true` 時，可讀取實際的 `position_ms` 和 `state`。若只收到 `accepted` 或結果未確認，先以 `desktop_media_status` 查詢，避免重送。
+
+在 macOS 上執行 `sh apple-app/Scripts/long-media-smoke.sh 300 "/Volumes/外接磁碟/測試目錄"`，可在指定的可寫目錄產生五分鐘 MP3 並以原速驗證輸出幀數、波形及時間軸。加上第三個參數 `compressed` 可測試無法預解碼時改用本機 MP3 副本的路徑。測試播放時會將產生的來源檔改名，驗證播放器能持續使用本機副本。長度至少 46 秒時，另檢查第 43 秒前後的時間軸和音訊幀增量。測試結束會清除自建的暫存檔。
+
 
 原生播放器在播放引擎完成第一次初始化後才回報就緒。空間音訊、指定輸出裝置與系統音訊橋接仍依原順序優先處理。其餘情形若沒有指定 PipeWire 或 PulseAudio 伺服器，執行目錄也沒有對應的通訊端，播放器直接使用 ALSA 預設裝置。執行 `tests/media_transport_smoke.sh` 時可設定 `MEDIA_STARTUP_ROUNDS=20`，檢查反覆開啟、立即暫停與清空佇列。
 
@@ -1335,6 +1362,10 @@ agenticos --git-blame /home/user/project src/main.rs 20 8
 
 差異工具列可選擇每處變更前後各顯示 0、3 或 10 行。預設為 3 行。選 0 可略過未變更的行，選 10 方便核對附近的程式碼。切換時會從首頁重讀，Git 可能將鄰近的變更合併為同一區塊。終端機可附加 `--context 0`，Agent 在 `cli.host_git_diff` 的請求中設定 `context_lines`。兩者都接受 0 到 100 的整數，回傳的 JSON 包含實際使用的 `context_lines`。續讀時須沿用相同行數與 `anchor`。
 
+按 W 或點差異工具列的眼睛圖示，可忽略空白數量的變化與行尾空白。切換後從第一頁重新計算增刪行數與變更區塊。例如 `a  b` 和 `a b` 視為相同，`ab` 和 `a b` 仍有差異。這個選項可能隱藏 Python 等語言的縮排變動，檢查程式語意時可再按 W 顯示完整差異。每次從檔案清單開啟差異均預設顯示全部。
+
+終端機執行 `agenticos --git-diff "$PWD" unstaged src/main.rs --ignore-space-change` 可使用相同篩選。MCP 的 `host_git_diff` 在 `request` JSON 字串中接受 `"ignore_space_change":true`。續頁或追查來源時須沿用相同的空白選項及分頁識別碼。篩選不會更改工作樹或索引。
+
 檔名右側顯示整份差異的新增與刪除行數。行號旁顯示目前區塊與區塊總數。按 `P`、`N` 或點上下箭頭，會跳到選取行之前、之後最近的變更區塊標頭，也能跨頁。若跨頁時檔案已變更，按 F5 從首頁重新讀取。
 
 在差異頁按住 Shift 點選另一行，或搭配上下方向鍵、Home、End、Page Up、Page Down，可向前或向後選取連續行。`Ctrl+A` 選取當頁，按 `Ctrl+C` 或點複製圖示可複製選取的預覽文字。Mac 也能用 Command 代替 Ctrl。預覽保留差異前綴，Tab 會展開為空格，過長的行會以省略號結尾。選取內容超過 16 KiB 時會提示縮小範圍並保留原剪貼簿。翻頁或跳到其他區塊會重新選取單行。提交紀錄與變更檔案清單仍複製完整提交識別碼。
@@ -1539,7 +1570,7 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 
 在同一個用量排行點「檔案類型」，或按 Tab 切換，可按已配置空間查看各類別的容量、項目數及占目錄總量的比例。類別依副檔名判斷，包含圖片、音訊、影片、文件與日誌、壓縮檔、安裝套件、磁碟映像、模型權重、程式碼與設定及其他檔案。硬連結檔案另列，避免同一資料以不同副檔名出現時重複計入。「資料夾與連結」包含根資料夾本身和掃描中已計入的非一般檔案。寫入時複製的檔案各自依檔案系統回報的配置區塊統計。[macOS 儲存空間分類](https://support.apple.com/guide/mac-help/change-storage-settings-mchl3d437fbc/mac)
 
-用 `agenticos-monitor disk-usage /資料夾 --types` 可列出類型。加上 `--json` 可取得各類別的 `allocated_bytes` 與 `items`，也可搭配 `--files` 取得大型檔案排行。Agent 可使用 `cli.directory_file_types` 查詢。類型和排行共用同一次掃描，畫面沿用既有進度和取消操作。
+用 `agenticos-monitor disk-usage /資料夾 --types` 可列出類型。加上 `--json` 可取得各類別的 `allocated_bytes` 與 `items`，搭配 `--files` 可取得各類別的 `files_count` 和 `largest_files`，路徑後可指定每組 1 至 16 筆。Agent 可用 `cli.directory_file_types` 查詢摘要，或用 `cli.directory_file_rankings` 搭配 `group_by` 設為 `type` 或 `age`，取得每組 1 至 8 筆。桌面可點選有箭頭的類型，或用上下鍵選取後按 Enter 展開前八筆。按 Esc 回到分類總覽。類型和排行共用同一次掃描，畫面沿用既有進度和取消操作。
 
 用量排行的「修改時間」將一般檔案依最後修改時間分組，並顯示各組的檔案數、已配置空間及占一般檔案總量的比例。點任一分組或以方向鍵選取後按 Enter，可查看該組最多八個大型檔案，並開啟所在位置或複製完整路徑。按 Esc 回到分組總覽。總覽與排行共用一次掃描，硬連結只計一次。[Finder 檔案檢視與分組](https://support.apple.com/guide/mac-help/organize-your-files-in-the-finder-mchle9f0a1b2/mac)
 
@@ -1653,7 +1684,51 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 「條件」分頁可輸入 `kind:file ext:pdf 季報`，只列出名稱含「季報」的 PDF 檔案。也可輸入 `kind:folder` 查資料夾，或用 `kind:link` 查符號連結本身。類型和副檔名條件放在名稱片段之前，可以一起使用。副檔名比對最後一段，名稱與副檔名均忽略大小寫。符合條件的項目逐筆顯示，只有命中項目會計入結果上限。CLI 可用 `agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'`，或以 `search-filtered-json` 取得結構化結果。Agent 可搜尋「依副檔名找檔案」，由 `cli.host_filtered_search` 使用同一組查詢規則。[Finder 縮小搜尋範圍](https://support.apple.com/en-hk/guide/mac-help/mh15155/27/mac/27)
 
+在「條件」或「內容」的檔案篩選欄使用 `glob:` 就能比對完整檔名。比如 `glob:季報-????.pdf` 可以找到「季報-2026.PDF」。`?` 比對一個 Unicode 碼位，`*` 比對零個或多個碼位，其他符號按字面比對。比對忽略大小寫，只看各層的項目名稱，不接受路徑。名稱包含空白時，用半形雙引號包住條件值。
+
+多個 `glob:` 只需符合其中一個。符合任一 `-glob:` 的項目都會從結果移除。其他條件仍須全部符合。儲存搜尋與 MCP 的 `host_filtered_search`（`query`）、`host_filtered_text_search`（`filter`）也支援這些規則。
+
+```sh
+agenticos --files search-filtered /home/agenticos/docs 'kind:file glob:"季報 *.pdf" glob:*.docx -glob:*草稿*'
+agenticos --files search-content /home/agenticos/project TODO --filter 'glob:*.rs -glob:*_test.rs'
+```
+
+在檔案管理員的「條件」或「內容」篩選欄輸入 `dir:src`，只搜尋起點下各層名為 `src` 的資料夾內部。比對完整名稱並忽略大小寫，含空格時用雙引號括住名稱。多個 `dir:` 符合任一項即可，`-dir:` 優先排除整個子樹。搜尋起點本身不參與名稱比對，進入符合的資料夾後才開始列出結果，不跟隨符號連結。`depth:` 仍從搜尋起點計算。可儲存為常用搜尋，MCP 的 `host_filtered_search` 與 `host_filtered_text_search` 分別以 `query` 和 `filter` 傳入相同條件。
+
+```sh
+agenticos --files search-filtered /home/agenticos/projects 'dir:src dir:"共用 元件" -dir:build ext:rs'
+agenticos --files search-content-json /home/agenticos/projects TODO --filter 'dir:src -dir:build ext:rs'
+```
+
+要略過整個子資料夾，在「條件」或「內容」的檔案篩選欄輸入 `-dir:build -dir:node_modules -dir:"舊 資料"`。條件放在檔名片段之前，會在每一層比對完整資料夾名稱，忽略大小寫。同名的一般檔案及名稱較長的目錄仍可搜尋。搜尋起點本身不受影響。可儲存為常用搜尋。路徑分隔符、雙引號字元、空名稱、`.` 和 `..` 無效。
+
+```sh
+agenticos --files search-filtered /home/agenticos/project '-dir:build -dir:vendor ext:rs'
+agenticos --files search-content /home/agenticos/project TODO --filter '-dir:build -dir:"Old Files" ext:rs'
+```
+
+MCP 的 `host_filtered_search` 使用 `query`，`host_filtered_text_search` 使用 `filter`，兩者支援相同的排除條件。被排除的子樹不會計入讀取失敗筆數。
+
+搜尋多種文件時，在名稱片段之前重複 `ext:`。例如 `kind:file ext:pdf ext:docx 季報` 可找出名稱含「季報」的 PDF 或 DOCX。要排除檔案，使用 `-ext:bak -ext:tmp`，沒有副檔名的檔案會保留。這些條件只比對檔案與連結的最後一段副檔名，搜尋仍會進入子資料夾。相同條件重複只計一次，同時納入與排除同一副檔名會回報錯誤。逗號視為副檔名的一部分。
+
+桌面「條件」、「文字內容」的檔案條件、儲存的搜尋與本機 MCP `host_filtered_search`（`query`）、`host_filtered_text_search`（`filter`）共用上述規則。終端機範例如下。
+
+```sh
+agenticos --files search-filtered-json "$HOME" 'kind:file ext:pdf ext:docx 季報'
+agenticos --files search-content-json "$HOME" 'error' --filter 'ext:txt ext:log depth:2'
+```
+
 在條件前加入 `depth:1` 只查起點下的直接項目，`depth:2` 再納入下一層。加入 `scope:volume` 只查起點所在的掛載範圍，省略其他掛載的目錄與檔案，包含同一裝置上的 bind mount。範例 `scope:volume depth:2 ext:pdf` 可儲存並重開，也可交給 CLI 或 Agent。新核心用 `openat2` 在開啟項目時核對掛載。P10 的舊核心可使用 `/proc/self/fdinfo` 的掛載 ID 核對。[Linux openat2 手冊](https://man7.org/linux/man-pages/man2/openat2.2.html) · [Linux fdinfo 手冊](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html)
+
+在「條件」或「內容」分頁，按「今天」、「昨天」、「近 7 天」或「近 30 天」可設定修改日期，再按已選取的按鈕即可移除。切換日期會保留其他條件。在「內容」分頁，日期加在檔案條件欄，搜尋文字維持原樣。
+
+`modified:today` 和 `modified:yesterday` 可單獨使用，也可以作為範圍端點，例如 `modified:..yesterday`。以 `modified:last7d` 表示今天及往前六個本地日曆日，排除明天以後的日期。天數可填 1 至 36500。搜尋開始時會取一次當地日期，儲存搜尋則保留相對條件，每次重開重新計算。MCP 的 `host_filtered_search` 使用 `query`，`host_filtered_text_search` 使用 `filter`。
+
+```sh
+agenticos --files search-filtered "$HOME" 'modified:last7d ext:pdf sort:modified:desc'
+agenticos --files search-content "$HOME" '交付' --filter 'ext:txt modified:yesterday'
+agenticos --files saved-search-add 近七天文件 criteria "$HOME" 'modified:last7d ext:pdf ext:docx' visible
+```
 
 在「條件」分頁可加入 `size:1MiB..10MiB` 及 `modified:2026-12-01..2026-12-08`，依檔案大小和修改日期篩選。範圍包含兩端，可省略其中一端，例如 `size:10MiB..` 或 `modified:..2026-12-08`。單一值表示精確大小或指定的本地日期。大小使用檔案的邏輯長度，可輸入位元組、KB 至 TB、KiB 至 TiB，也可輸入換算為整數位元組的小數，例如 `1.5MiB`。修改日期也可用於資料夾與符號連結本身。可將這些條件與原有的類型、名稱、深度和掛載範圍合併使用並儲存。終端機可用 `agenticos --files search-filtered-json 目錄 'ext:pdf size:1MiB..10MiB modified:2026-12-01..'`，或請 Agent 依檔案大小與修改日期找檔案。[Finder 搜尋條件](https://support.apple.com/en-mt/guide/mac-help/mh15155/27/mac/27) · [Windows 進階查詢範圍](https://learn.microsoft.com/en-us/windows/win32/search/-search-3x-advancedquerysyntax)
 
@@ -1673,9 +1748,26 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 ### 倒數計時器
 
-點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，按「開始計時」。每筆可暫停、繼續或移除。點選常用時間後，按 Enter 即可啟動。倒數結束後，點選該列的循環箭頭即可沿用名稱、編號與原始時長重新開始。用 Home、End、Page Up 或 Page Down 移動選取列，空白鍵依狀態暫停、繼續或重新開始。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到所有已結束的項目都已移除或重新開始。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
+點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，可在標題旁輸入計時器名稱，再按「開始計時」。名稱限單行、最多 80 個 UTF-8 位元組。輸入時按 Enter 可直接啟動，使用輸入法時會先確認組字。切換分頁保留草稿，啟動成功或關閉視窗會清空名稱。已建立的名稱會出現在倒數清單、到期通知、`agenticos --timer list --json` 和本機 MCP `desktop_timers` 的 `title` 欄位。每筆可暫停、繼續或移除。點選常用時間後，按 Enter 即可啟動。倒數結束後，點選該列的循環箭頭即可沿用名稱、編號與目前設定的總時長重新開始。用 Home、End、Page Up 或 Page Down 移動選取列，空白鍵依狀態暫停、繼續或重新開始。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到所有已結束的項目都已移除或重新開始。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
 
-終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID` 或 `cancel ID`。`agenticos --timer restart ID --json` 僅適用於已結束的倒數，重複送出不會重設進行中或已暫停的計時器。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+需要更多時間時，按倒數列的「+1」，或選取該列後按主鍵盤的 + 鍵或數字鍵盤的 + 鍵。每次會將總時長和剩餘時間一起增加一分鐘。已暫停的計時器仍維持暫停，進行中的倒數繼續計時。到期後重新開始會採用延長後的總時長。倒數已到期或加一分鐘會超過 24 小時時，該列不顯示「+1」。
+
+按倒數列的複製圖示，或在清單選取倒數後按 `D`，即可沿用名稱及完整時長開始另一筆倒數。若曾加時，複本會包含增加的時長。原本的倒數會維持執行、暫停或到期狀態。最多同時保留八筆，達到上限時會提示先移除一筆。
+
+Agent 可呼叫 `desktop_control_timer` 並傳入 `{"id":"2","action":"duplicate"}`。回覆中的 `source_id` 是原編號，`id` 和 `timer` 對應新增的倒數。每次成功都會建立新項目。若回覆未確認，先用 `desktop_timers` 查詢，再決定是否重試。
+
+終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID`、`add-minute ID`、`duplicate ID` 或 `cancel ID`。`agenticos --timer restart ID --json` 僅適用於已結束的倒數，重複送出不會重設進行中或已暫停的計時器。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+
+本機 MCP 可分別開放 `desktop_timers` 查詢、`desktop_start_timer` 建立、`desktop_control_timer` 操作。這三項需要已解鎖的 Linux 桌面。只允許查詢時，請使用 `agenticos --mcp --allow desktop_timers`。
+
+```sh
+agenticos --local-tool desktop_start_timer '{"seconds":"300","title":"泡茶"}'
+agenticos --local-tool desktop_timers '{}'
+```
+
+建立時 `seconds` 為 1 到 86400 的整數字串，無名稱時傳 `"title":""`。控制時提供實際回傳的編號，例如 `{"id":"2","action":"add-minute"}` 會將編號 2 的倒數延長一分鐘。`pause` 暫停，`resume` 繼續，`restart` 重新開始已到期的倒數，`cancel` 移除指定項目。
+
+建立與控制工具只回傳目標項目。桌面確認後回傳 `state_verified`，取消成功另有 `removed:true`。若回傳 `not_dispatched`，表示要求未送出。若為 `outcome_unknown`，應先用 `desktop_timers` 核對編號、名稱與狀態。內建 Agent 在同一任務收到未確認結果後會攔下相同要求，外部 MCP 用戶端也應避免自動重送。
 
 ### 碼表
 
@@ -1683,9 +1775,13 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 按 Home 跳到最新一圈，End 跳到最早一圈。記錄分圈後，點右上角的複製圖示或按 Ctrl+C、Command+C，即可將全部已完成的圈次貼到試算表。視窗高度足夠時，主讀數下方另顯示本圈時間。
 
+誤按分圈時，點複製按鈕左側的「撤銷上次分圈」，按 Ctrl+Z 或 Command+Z，或執行 `agenticos --stopwatch undo --json`。每次只移除最新一筆，保留總時間及計時或暫停狀態。下一圈從上一次保留的分圈時間起算。撤銷後統計與後續匯出會更新，已複製的剪貼簿內容維持原樣。
+
 使用 `agenticos --stopwatch status --csv > laps.csv` 匯出。剪貼簿以定位字元分欄，CSV 以逗號分欄，兩者都從第一圈開始，依序列出圈次 `lap`、單圈毫秒數 `split_ms` 和累計毫秒數 `total_ms`。尚未記錄分圈時，CSV 只含標題列，介面不會覆蓋剪貼簿。
 
-`agenticos --stopwatch status --json` 回傳狀態、經過毫秒數和依紀錄順序排列的分圈。桌面帳號也可執行 `start`、`pause`、`resume`、`lap` 或 `reset`。Agent 可透過 `cli.desktop_stopwatch` 查詢同一份狀態。
+`agenticos --stopwatch status --json` 回傳狀態、經過毫秒數和依紀錄順序排列的分圈。桌面帳號也可執行 `start`、`pause`、`resume`、`lap`、`undo` 或 `reset`。Agent 可透過 `cli.desktop_stopwatch` 查詢同一份狀態。
+
+本機 MCP 可用 `agenticos --mcp --allow desktop_stopwatch` 只開放查詢。另行開放 `desktop_control_stopwatch` 後，Agent 能在已解鎖的 Linux 桌面以 `{"action":"start"}` 開始計時、用 `lap` 記錄分圈、用 `pause` 暫停、用 `resume` 繼續。用 `{"action":"undo"}` 撤銷上次分圈。沒有分圈時會拒絕撤銷。計時中不能用 `reset` 清空紀錄。成功時 `state_verified` 為真，`stopwatch` 包含操作後的狀態、分圈與統計。遇到 `outcome_unknown` 請先查詢最新圈次與累計時間，以免重複記圈或撤銷。
 
 ### 鬧鐘
 
@@ -1706,11 +1802,27 @@ agenticos --alarm disable 1
 
 `agenticos --alarm --help` 列出編輯及響鈴控制。Agent 可用唯讀工具 `cli.desktop_alarms` 查閱排程、響鈴和稍後提醒狀態。終端機及工具沿用已解鎖的桌面帳號通道。
 
+Agent 可透過本機 MCP 分別取得下列操作權限。只開放 `desktop_alarms` 時，Agent 只能查詢。
+
+| 工具 | 參數與效果 |
+| --- | --- |
+| `desktop_add_alarm` | 傳入 `time`、`repeat`、`title`，建立已啟用的鬧鐘並取得編號。 |
+| `desktop_edit_alarm` | 加上 `id`，完整替換時間、重複規則和名稱。保留原有啟用狀態，清除響鈴和稍後提醒。 |
+| `desktop_control_alarm` | 傳入 `id` 和 `action`。用 `enable`、`disable` 或 `remove` 啟用、停用或刪除。響鈴時可用 `snooze` 延後 9 分鐘，或用 `dismiss` 停止本次響鈴。 |
+
+所有參數均為字串。時間使用桌面當地的 24 小時制 `HH:MM`。重複規則可填 `once`、`daily`、`weekdays`、`weekends` 或 `mon,wed` 等星期組合。名稱限單行、最多 80 個 UTF-8 位元組，無名稱時傳空字串。
+
+工具核對桌面回覆後才會回傳 `state_verified`，只列出操作目標。若收到 `outcome_unknown`，先用 `desktop_alarms` 核對排程與響鈴狀態，避免重複建立。
+
 ### 世界時鐘
 
 點狀態列時鐘後選「世界時鐘」，也可在日期與時間視窗按 F12。每張卡片顯示城市、當地日期、24 小時制時間及 UTC 偏移，畫面開啟期間每分鐘更新。與本機日期不同時，城市名稱旁會標示昨天、明天、前天或後天。時差以本機為基準，正號表示比本機快，負號表示比本機慢。窄視窗會將 UTC 偏移移到時間下方，保留分鐘精度。點加號可按城市名稱或 IANA 時區搜尋，選取結果即可加入。每個桌面帳號可保留最多 12 個城市，初次使用會顯示 UTC、台北、倫敦和紐約。
 
 搜尋結果會隨輸入更新。Tab 可在控制項間移動，方向鍵及 Page Up／Page Down 可瀏覽，Enter 可確認搜尋或加入所選城市，Delete 可從常用清單移除目前畫面內反白的城市。常見城市支援繁體中文、英文、日文和韓文名稱。日期、UTC 偏移與夏令時間依本機的 IANA 時區資料計算，系統缺少時區資料時使用內建資料庫。[IANA 時區資料庫](https://www.iana.org/time-zones)
+
+點比較列中央或按 F2，輸入本機日期與時間，例如 `2028-02-29 09:17`，再按 Enter 或「完成」。年份範圍為 1971 至 9999。無效日期和夏令時間跳過的時間會留在欄內供修正。遇到重複時刻時，可點「較早」或「較晚」，鍵盤分別用 Enter 或 Shift＋Enter。編輯時按 Esc 可取消並保留上次比較結果。
+
+若要從其他城市的當地時間換算，可用 `agenticos --world-clock convert 2026-11-01T01:30 紐約 台北 東京 --json` 或 MCP 的 `convert_world_time`。這兩個入口會列出重複時刻的所有結果，詳見[本機工具](apps/local-tools/README.md#跨時區換算)。
 
 安排跨時區會議時，點「−30」或「+30」或按左右方向鍵，每次調整 30 分鐘。按住 Shift 再按左右鍵，每次移動 24 小時。換算以同一個絕對時刻為準，跨越夏令時間時，當地鐘面時間可能跳過或重複一小時。比較期間清單為唯讀，桌面小工具仍使用即時資料。按 Esc 或點「現在」返回即時清單。
 
@@ -1867,6 +1979,10 @@ Linux 記憶體明細可向下捲動查看核心堆疊、頁表、鎖定記憶�
 程序概覽的 CPU 與常駐記憶體曲線共用最近 42 筆有效的程序快照，切換程序即清空。兩張圖各自從零起算，常駐記憶體圖以這段期間的最高值為上緣。視窗過窄時優先顯示數值。
 
 程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出常駐及虛擬記憶體峰值、私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。終端機執行 `agenticos-monitor process-memory PID --json` 或由 Agent 呼叫 `cli.process_memory`，可讀取 `kib.peak_rss` 與 `kib.peak_virtual`。兩者取自同一程序的 `status` 中的 `VmHWM` 與 `VmPeak`，與概覽取樣期間無關。缺少時 JSON 省略對應欄位。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
+
+要比較當下用量和峰值，可對照虛擬記憶體 `kib.virtual_size`（VmSize）和 `kib.peak_virtual`。鎖定記憶體 `kib.locked`（VmLck）與頁表用量 `kib.page_tables`（VmPTE）也取自同一次讀取的 `status`。私有常駐記憶體 `kib.private_rss` 是私有乾淨頁與私有髒頁之和，任一項缺少時不提供此值。這些欄位可能彼此重疊，請勿加總為程序用量。
+
+在已安裝 `agenticos-monitor` 的 Linux 測試環境執行 `python3 tests/process_memory_smoke.py /opt/agenticos/agenticos`，可用同一個配置 8 MiB 的程序比對核心計數、CLI 和 MCP 直接與按需調用結果。
 
 程序詳情的「映射」顯示虛擬位址範圍、映射大小、讀寫執行權限、共享或私有模式，以及來源路徑、裝置與 inode。選取一列可用 Ctrl+C 或工具列圖示複製，按 F5 重新讀取。桌面查詢最多顯示 256 筆，背景讀取期間有等待動畫。終端機可用 `agenticos-monitor process-maps PID 0 --json`，Agent 可呼叫 `cli.process_memory_maps`。以回傳的 `next_cursor` 續讀時會核對程序啟動時間，每頁仍取自當下的映射。容量描述虛擬位址空間，實際常駐量可在「記憶體」查看。三個入口都沿用 Linux 的程序存取權限。[Linux 程序映射](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html) · [Windows VMMap](https://learn.microsoft.com/en-us/sysinternals/downloads/vmmap)
 
@@ -2043,9 +2159,13 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 計畫清單依建立時間由新到舊排列。可用滾輪、捲軸或 Page Up／Page Down 瀏覽，用方向鍵選取，再按 Enter 查看詳情。Home 和 End 可移到清單首尾，返回清單時會保留捲動位置。可見區域超出已載入的範圍時，桌面會在背景取得其餘列。計畫狀態更新時會重新取得目前的清單範圍。清單與單份計畫詳情沿用 NR-Intern 計畫介面的設計。
 
-在計畫清單點放大鏡或按 Ctrl+F／Command+F，可依目標文字或部分計畫識別碼搜尋。切換狀態按鈕或按 F6，可選擇「所有狀態」、「進行中」、「需要處理」或「已結束」。「需要處理」包含待執行、已暫停及等待回覆的計畫。開啟詳情再返回時會保留篩選，點清除圖示可恢復完整清單。服務先比對再分頁，沿用原清單的順序。[Codex App Server 的分頁篩選](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#thread-list-id-filters)
+在計畫清單點放大鏡或按 Ctrl+F／Command+F，可依目標、步驟標題或部分計畫識別碼搜尋。切換狀態按鈕或按 F6，可選擇「所有狀態」、「進行中」、「需要處理」或「已結束」。「需要處理」包含待執行、已暫停及等待回覆的計畫。開啟詳情再返回時會保留篩選，點清除圖示可恢復完整清單。服務先比對再分頁，沿用原清單的順序。[Codex App Server 的分頁篩選](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#thread-list-id-filters)
 
 終端機可執行 `agenticos --plan-status --query '磁碟' --state attention --json`，加上 `--watch` 可持續追蹤符合篩選的計畫。要只看等待回答的計畫，可用 `--state question`。Agent 可用 `desktop.search_plans` 從目前對話查詢，每頁最多 12 筆。以空的 `after` 開始，續頁沿用同一組篩選並傳入 `next_after`，再用 `desktop.plan_status` 取得指定計畫的詳情。
+
+若只記得步驟名稱，可執行 `agenticos --plan-status --query 'GPU 負載' --state attention`。搜尋會合併連續空白，忽略英文大小寫，不比對工具輸出、成果或檢查點內文。當目標與識別碼都未命中，桌面和終端機會顯示首個符合的步驟，例如「#2 · 測量 GPU 負載 — 桌面效能檢查」。同一份計畫只列一次。
+
+這類結果在 CLI 的 JSON 和 `desktop.search_plans` 中另含 `matched_step`，其中 `step` 從 1 起算，`title` 是完整步驟標題，`reference` 可交給 `desktop.plan_evidence` 查閱該步驟。命中的步驟可能已完成或尚未開始，請以 `desktop.plan_status` 核對實際進度。
 
 計畫步驟及長篇結果使用共用捲軸，支援滾輪、拖曳、方向鍵、Page Up／Page Down 及 Home／End。捲軸閒置後會自動隱藏。從結果返回可回到原先的步驟位置，上方工具列的回饋按鈕在最小視窗中也可操作。
 
@@ -2063,7 +2183,7 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 在 Agent 對話輸入 `/plan 盤點本機硬體並整理報告` 可以先審閱步驟，再從「計畫」按執行。輸入 `/task` 加上目標即可直接在背景執行。計畫、步驟成果及實際工具讀值會逐回合寫入同一工作區。可從視窗查閱成果、暫停、補充要求、繼續或取消，前景仍可繼續對話。
 
-服務恢復後從尚未完成的步驟接續。背景計畫可保存文字成果、使用唯讀核心工具，以及依要求建立與安裝宣告式 App。輸入 `/task 比對主機的記憶體、磁碟延遲和資源壓力`，模型每回合最多可提出四項彼此獨立的唯讀主機診斷。系統先核對整批參數，再依可用 CPU 核心數並行執行。相同工具和參數在同一批只取樣一次，實際讀值依原請求順序交給下一個模型回合。主機診斷與前景對話共用參數規格和執行器，診斷期間仍可操作桌面和計畫。
+服務恢復後從尚未完成的步驟接續。背景計畫可保存文字成果、使用唯讀核心工具，以及依要求建立與安裝宣告式 App。輸入 `/task 比對主機的記憶體、磁碟延遲和資源壓力`，模型每回合最多可提出四項彼此獨立的唯讀主機診斷。系統先核對整批參數，再依可用 CPU、全機及群組停等與記憶體餘額調整並行數。詳見[資源調度](docs/agent-resource-dispatch.md)。相同工具和參數在同一批只取樣一次，實際讀值依原請求順序交給下一個模型回合。主機診斷與前景對話共用參數規格和執行器，診斷期間仍可操作桌面和計畫。
 
 在 ARM64 與 x64 Linux 以同一組四項主機診斷搭配模擬模型驗證，模型回合由六次降為三次。唯讀工具分組與結果保序參考 NR-Intern 的 Harness。
 
@@ -2095,6 +2215,14 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 在讀值詳細頁點「複製證據參照」，可將 `計畫識別碼:步驟:證據` 貼回原對話，讓 Agent 用 `desktop.plan_evidence` 查閱已保存的讀值、步驟成果或中間檢查點。桌面複製的參照在整批取樣歸檔及服務重啟後仍可使用。查閱沿用目前對話的存取範圍，分頁原文只保留在這次回覆的上下文。引用時應依保存的讀值說明當時狀態。[Codex App Server 的歷史資料按需查閱](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)
 
+要從長輸出找出特定資料，可用 `desktop.transform_plan_evidence` 傳入完整的 `reference`、JSON 陣列字串 `steps` 與起始位置 `offset`（字串 `0`）。以下 CLI 範例會先取出已存的標準輸出，再找出含「完成」的行。
+
+```sh
+agenticos --plan-evidence "$reference" --steps '[{"op":"select","pointer":"/stdout"},{"op":"lines","contains":"完成"}]'
+```
+
+系統在本機轉換整份證據後才分頁，保留原始狀態與來源參照。可指定 1 到 8 個步驟，步驟說明上限為 4096 位元組，原文與每步輸出上限各為 256 KiB。檢查 `state` 判斷原始讀值是否成功。`source_bytes` 是原文長度，`total_bytes` 是轉換後長度。續讀請沿用回傳的 `reference` 和相同的 `steps`，將 `next_offset` 傳入 `offset`。轉換不會重新取樣或修改計畫。
+
 終端機可執行 `agenticos --plan-evidence 計畫識別碼` 列出步驟，加上 `:步驟` 可列出該步的證據。貼上完整參照會輸出 JSON 原文片段，每頁最多 4 KiB，可依回傳的 `reference` 與 `next_offset` 執行 `--offset` 續讀。檢查點更新後，舊參照會回報已失效，請重新列出該步。必要時以 `--data-dir` 指定持有讀取權限的桌面資料目錄。
 
 計畫產生步驟後，可在詳細頁按「複製計畫」建立待執行的副本。副本沿用目標、使用者補充指示、步驟與驗收條件，回合數及讀值從零開始。按「開始／繼續」後才執行，驗收需引用這次取得的證據。在副本可按「來源計畫」回看原成果。計畫清單顯示副本的建立時間，Markdown 報告也會列出來源計畫識別碼和時間，方便對照兩次驗收。執行邊界參考 NR-Intern 的多輪計畫設計，每次執行各自保存進度和證據。
@@ -2106,6 +2234,12 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 在終端機執行 `/opt/agenticos/agenticos --plan-report --list [資料目錄]` 可列出計畫識別碼。執行 `/opt/agenticos/agenticos --plan-report 計畫識別碼 [資料目錄]` 會將 Markdown 輸出至標準輸出，支援以 `>` 儲存到自行指定的位置。預設資料目錄為目前帳號的 `~/.local/share/agenticos`。Linux 系統服務的資料目錄為 `/var/lib/agenticos-dev/home/.local/share/agenticos`，讀取需符合該目錄的 Linux 權限。
 
 執行 `agenticos --plan-status --json` 可列出最新計畫、目前步驟、回合用量、取樣進度及待回答問題。指定識別碼可查詢單一計畫。加上 `--watch --json` 可在終端機或腳本接收逐行 JSON 快照。指令先輸出目前已保存的狀態，之後在狀態變更時輸出。指定單一計畫時會在完成或取消後自動結束。若要查看系統服務的計畫，可用 `--data-dir` 指定上述資料目錄。Linux 使用 inotify，macOS 使用 kqueue，桌面服務重啟後仍可持續等候同一資料目錄的新快照。通知可能合併，輸出反映讀取時最新的已提交狀態。一般對話的 Agent 可用 `desktop.plan_status` 讀取同一份欄位，範圍限於該對話的計畫。完整步驟成果與證據可從計畫報告查閱。[Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html) · [Apple kqueue](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/KernelQueues/KernelQueues.html)
+
+用 `agenticos --plan-status 計畫識別碼 --steps` 查看每一步。摘要下方依序列出步驟編號、狀態、讀值數、標題、證據參照和檢查點參照，以定位字元分隔。省略 `--steps` 時保留原本的文字摘要。單一計畫的 JSON 和目前對話的 `desktop.plan_status` 都包含 `steps`，多筆列表維持精簡格式。
+
+每一步會標示待執行（`pending`）、執行中（`in_progress`）、等待重試（`retrying`）、待回答（`question`）、暫停（`paused`）、完成（`completed`）或取消（`cancelled`）。取消後已完成的步驟仍保留完成狀態。清單不附成果和檢查點全文。使用 `agenticos --plan-evidence 參照值` 讀取 `reference` 對應的步驟，或以 `checkpoint_reference` 讀取特定版本的檢查點。追蹤單一計畫時，即使步驟編號未變，檢查點內容更新也會觸發新的 JSON 快照。
+
+在有 Python 3 的隔離 Linux 容器內執行 `sh tests/agent_regression.sh /agenticos`，將最後一個參數換成待測執行檔路徑。這會依序測試計畫快照、資源調度、應用程式工具探索、UUID 時間與版本轉換、按需調用、進度回報、並行和取消。取消測試會建立模擬桌面的本機通訊端，請使用獨立的網路命名空間。
 
 Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '檢查開機後的網路服務' --json`。計畫會接到目前對話，沿用桌面語言。服務先儲存目標並回傳識別碼，再草擬步驟，供使用者核對後開始執行。可從標準輸入提供多行目標，例如 `agenticos --plan-control create --stdin --json < 目標.txt`。若建立結果尚未確認，用回報的識別碼執行 `create --id 計畫識別碼` 並提供相同目標，可取得既有計畫狀態。相同識別碼已用於不同目標時會拒絕建立。建立與執行分開的流程參考 NR-Intern 的計畫管理。
 
@@ -2165,6 +2299,14 @@ Chrome 與 WebView 的唯讀系統映像以稀疏檔案保存。新版 APK 完�
 ```
 
 安裝器先比對基底，與先前版本共用原有的唯讀系統碟及模擬器，校驗完成才切換。P10 在軟體模擬時選用套件內的 100 Hz 客體核心與配對模組，平板本身繼續使用原來的開機核心。重新交給安裝器先前的完整套件即可切回原版。`scripts/package-webview-overlay.sh` 可從已解壓的基底、同架構的 WebKit 服務和新的輸出目錄建置引擎與繪圖快取更新。`scripts/package-p10-webview-update.sh` 可將配對的核心與上述更新封成 P10 增量包。
+
+## Apple 桌面的 Agent 工具
+
+原生 Responses 對話以 `0x8a` 訊框向 ARM64 客體的 `--apple-app-library` 查詢工具。每個桌面各自快取成功取得的清單。查詢失敗後等 60 秒再試，期間仍提供 `linux_uname`。每筆請求和回覆都以 UUID 配對，包含識別碼的文字各限 16 KiB，等候上限為 8 秒。關閉桌面時取消等待。
+
+目前開放 `system_pressure`、`memory_status`、`calculate`、`calculate_integer`、`text_stats`、`text_diff`、`data_codec`、`data_checksums`、`timestamp_convert`、`convert_world_time`、`json_pointer`、`json_tools`、`table_query`、`uuid_inspect`、`regex_test`。這些工具共用本機 MCP 的參數規格與執行邏輯。此通道沒有檔案寫入、啟動應用程式或執行任意命令的權限。
+
+在安裝 Zig 與 Apple 執行層 Python 相依套件的 Mac 上，執行 `python3 apple-app/Scripts/agent-tools-smoke.py <ARM64-Linux-agenticos>` 驗證工具通道。另以 `sh apple-app/Scripts/inference-budget-smoke.sh <llama.xcframework-絕對路徑>` 離線驗證 Swift 對話往返與推論資源調度。
 
 ## 讓 Agent 設計 App
 
@@ -2341,6 +2483,44 @@ sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos
 前景回覆期間，可點助理輸入欄的時鐘圖示或按 `Ctrl+Shift+Enter`，將草稿排為下一則獨立提問。桌面確認寫入磁碟後才清除相符的草稿，並顯示下一則預覽與待送數量。點數量可查看目前對話的佇列，選取提問後可編輯、往前或往後移動，以及移除。編輯支援多行文字，按 `Ctrl+S` 儲存。管理視窗開啟時暫緩自動送出。關閉後，已解鎖且開啟原對話的桌面會依照佇列順序接續。中斷的回覆可先接續，待送提問會保留。此操作參考 Codex 的後續提問預覽與編輯入口。[Codex 開源介面](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/pending_input_preview.rs)
 
 CLI 可用 `agenticos --reply-followup enqueue 對話識別碼 目前執行識別碼 --stdin --json < 提問.txt` 排入提問。用 `--reply-followup list --json` 查詢已儲存項目的 `run_id` 與 `revision`。把兩個值傳給 `--reply-followup edit 執行識別碼 版本碼 --stdin < 修訂.txt` 可更新內容。若另一個操作已修改該提問，儲存會回報衝突並保留先前已存的版本。用 `--reply-followup move 執行識別碼 before|after 參照識別碼` 可調整同一對話的順序，用 `--reply-followup cancel 執行識別碼` 可移除。開始回覆時會沿用排入時回傳的 `run_id`，可用 `--reply-history --run` 查詢結果。每個帳號可排入八則，每則最多 2,048 個 UTF-8 位元組。
+
+在已安裝本機圖像引擎和權重的 Linux 桌面，從助理新對話點「文生圖」即可輸入描述。點「圖生圖」會開啟檔案選擇器。在既有對話中，點上方的圖片圖示或按 `Alt+Shift+I` 可選取 PNG、JPEG 或 WebP。
+
+點較早一張縮圖旁的改圖按鈕，就能用那張圖重新創作。點縮圖本身則開啟原檔。選圖後，輸入欄會保留修改描述並填上原圖路徑，確認後再送出。若取消選圖、切換到別的對話或路徑放不進草稿，原有文字不會被替換。
+
+圖生圖草稿會在上方工具列空間足夠時顯示重繪強度。預設為 65%，點按百分比可循環切換 25%、45%、65%、80%、95%。數值愈高，模型通常有愈大的改動空間。想保留原圖細節可先試 25%，想改變整體風格可先試 80%。實際效果依模型而異。
+
+也可在描述前輸入 `--strength 72%`，支援 10% 至 95% 的整數。指定原圖時，強度放在路徑後方。切換原圖會保留強度和描述。省略強度時使用預設值。從 CLI 以 `--reply-send` 送出相同文字，也能使用這個選項。
+
+也可直接輸入下列指令。檔名含有雙引號時，手動輸入兩個連續的雙引號即可表示一個雙引號。
+
+| 操作 | 提問範例 |
+| --- | --- |
+| 產生新圖 | `文生圖：窗邊白桌上的紅色陶瓷茶壺` |
+| 指定種子產生新圖 | `文生圖：--seed 12345 窗邊白桌上的紅色陶瓷茶壺` |
+| 修改同一段對話最近產生的圖片 | `圖生圖：保留茶壺構圖，改成藍色` |
+| 提高重繪強度 | `圖生圖：--strength 80% 改成水彩風格` |
+| 指定原圖並保留較多細節 | `/edit-image "/home/agenticos/Pictures/我的照片.png" --strength 25% 調成暖色` |
+| 指定其他原圖 | `/edit-image "/home/agenticos/Pictures/我的照片.png" 改成水彩畫` |
+
+要比較不同提示或重繪強度，可在描述前加上 `--seed 12345`。種子接受 0 到 2147483647 的整數，省略時每次請求隨機選一次。回覆會顯示實際種子，重試或切換後端時沿用同一數值。若要比較改圖結果，請固定原圖路徑，例如 `圖生圖："/home/agenticos/Pictures/我的照片.png" --seed 12345 --strength 45% 調成暖色`。種子和強度的順序可互換。不同模型、裝置或引擎版本使用同一種子也可能產生不同結果。
+
+`/image` 和 `/edit-image` 也可搭配英文提示。每次生成一張 512 × 512 PNG，存入桌面帳號的 `~/Pictures/AgenticOS/`，點對話中的縮圖可開啟原檔。原圖支援 32 MiB 以內的 PNG、JPEG 和 WebP，非正方形會等比例縮放並置中裁切。對話保留檔案路徑與縮圖。移動原圖後，請用新的絕對路徑指定來源。
+
+Session 直接使用已選的 Qwen-Image 或 Z-Image 設定啟動 sd-cli，不需登入文字供應商。模型和圖片留在本機。每個桌面帳號一次處理一張，這條路徑不共用 Strata 的常駐權重或推論佇列。若引擎列出 CPU 但看不到指定的 CUDA 或 Vulkan 裝置，會改用 CPU。回覆列出實際選用的後端。執行中的文字引擎不會自動卸載，記憶體不足時應先釋放其他工作。
+
+離線回歸測試可執行 `python3 tests/mcp_image_smoke.py "$AGENTICOS_BIN" linux/arm64 "$SESSION_TEST"`。第一個參數是 Linux 版 agenticos，第三個參數是同架構的 `cargo test --lib --no-run` 測試執行檔。x64 請用 `linux/amd64`。需備妥 Docker 的 `alpine:3.24.4` 映像。省略第三個參數會略過三輪對話，仍測試 CLI、一般和按需 MCP、裝置選擇及記憶體不足時的重試。離線測試以固定像素的圖片驗證傳輸與參數，實機畫質需另行檢查。
+
+2026-12-13 在 Local_AMD2-2 執行 `session::tests::session_image_roundtrip`，使用 Qwen-Image 2.1 Turbo 和 Vulkan，三輪合計 33.66 秒。先產生紅色茶壺，再沿用上一張圖改成藍色。重開同一段對話後，指定第一張圖的副本改成綠色。測試核對六則訊息、縮圖回傳順序與原檔內容。三張 PNG 均為 512 × 512，下載後的 SHA-256 與站台一致。第二張的水彩效果不明顯，這項測試只驗證對話串接與檔案處理。
+
+Session 與 MCP 每次執行前會讀取 CPU 執行緒預算，並以主機及 cgroup 可用記憶體的較小值評估能否承接權重。若三個權重檔合計為 W，需要至少 W 加上 W 與 2 GiB 中較大的值，才會自動調整已偵測到的 GPU。這是調度估算，實際峰值取決於引擎。
+
+- 標準單卡 CUDA 設定會讀取 `nvidia-smi` 的可用顯存。若不足 W 加 2 GiB，會以 `--offload-to-cpu` 分批載入權重，仍由 CUDA 運算。可用顯存低於 2 GiB 且引擎支援 CPU 時，直接使用 CPU。多卡或讀不到顯存時沿用原設定。
+- 標準 CUDA 生圖遇到明確的顯存不足錯誤時，先嘗試分批載入。若分批仍失敗且同樣回報顯存不足，可再改用 CPU。重新取樣時若可用顯存已低於 2 GiB 且引擎支援 CPU，直接跳過分批載入。標準 Vulkan 遇到顯存不足時可改用 CPU。每種模式最多執行一次，沿用提示、原圖及重繪強度，各自使用獨立輸出檔。其他錯誤不觸發重試。
+- 每次執行前重新取樣執行緒與記憶體預算。主機或 cgroup 記憶體餘額降至 5% 以下（含）、近 10 秒記憶體等待率達 10%，或主機回報嚴重記憶體壓力時，暫不把權重轉到主機。指定 GPU 未出現時也遵守這項限制，且在已知權重與可用記憶體時檢查餘額。若只是 GPU 裝置缺少且沒有完整容量資訊，仍沿用原有 CPU 相容模式。
+- `backend` 表示執行運算的裝置。分批載入仍標示 `cuda0`，完全改用 CPU 才標示 `cpu`。
+
+本機 MCP 工具 `local_image_generate` 接受 `request` JSON 字串。必填 `prompt`，圖生圖另指定 `source` 絕對路徑，可加上 `strength` 調整重繪程度，範圍 0.1 至 0.95，預設 0.65。文生圖與圖生圖都可指定整數 `seed`，例如 `{"prompt":"窗邊的茶壺","seed":12345}`。直接呼叫工具會回傳 `path`、`model`、`backend` 和 `seed`。MCP 一般呼叫和按需呼叫成功時，`content[0]` 是相同欄位的 JSON 文字，`content[1]` 是 160 × 160 的 PNG 預覽，`data` 採 Base64 編碼。Agent 可直接顯示預覽，或將 `structuredContent.path` 當作下次改圖的 `source`。CLI 與 `structuredContent` 都只包含上述四個欄位。若要把結果保存在對話中，請用 `--reply-send` 傳入相同的文字指令。
 
 從已解鎖的 Linux 桌面帳號執行 `agenticos --reply-send 對話識別碼 --stdin --json < 提問.txt`，可開啟指定的未封存對話並送出新提問。對話識別碼可由 `--conversation-search --json` 取得。輸入支援多行 UTF-8 文字與縮排，最多 2,048 個位元組。服務保存提問後回傳 `accepted` 和 `run_id`，回覆顯示在桌面，原對話和目標對話的草稿都會保留。可用 `--reply-history --thread 對話識別碼 --run 執行識別碼 --wait 30 --json` 等待執行結果。未收到確認時，可用 `--reply-history --thread 對話識別碼 --json` 查閱最新嘗試。桌面忙碌時，請等目前的回合完成再送出新提問。這項介面參考 Codex App Server 的 `turn/start`。[Codex App Server](https://learn.chatgpt.com/docs/app-server#start-a-turn)
 
@@ -2625,7 +2805,9 @@ Responses 的工具清單先列桌面、再列系統，最後列按需發現的 
 
 在本機以最佳化建置及 200 組合成問答交錯量測九輪，對話 JSON 由 1,396,460 位元組降至 62,958 位元組。採用本機模型預算時為 6,764 位元組。整理問答及完成 JSON 序列化的時間中位數由 738.4 微秒降至 74.8 微秒和 6.8 微秒。
 
-同一批中連續的唯讀效能取樣可並行，例如記憶體回收、核心網路接收、程序 I/O 和 CPU 用量。並行上限依可用 CPU 核心數為兩至四項。結果依原呼叫順序回傳，個別取樣失敗時仍會保存其他結果。這套分組沿用 NR-Intern 的連續唯讀分組方式，桌面操作、核心通訊與工具搜尋依序執行。一般對話會合併保存連續的查詢結果，在修改桌面、執行可能改變客體狀態的操作，或進入下一個模型回合前寫入磁碟。同批後續工具仍能續讀已取得的資料。臨時對話將紀錄留在記憶體。
+同一批中連續的唯讀效能取樣可並行，例如記憶體回收、核心網路接收、程序 I/O 和 CPU 用量。同一服務程序內的前景對話、背景計畫與單筆主機診斷共用一至四個取樣名額。可用 CPU、系統負載、記憶體壓力與設定上限會影響名額數量。結果依原呼叫順序回傳，個別取樣失敗時仍會保存其他結果。這套分組沿用 NR-Intern 的連續唯讀分組方式，桌面操作、核心通訊與工具搜尋依序執行。一般對話會合併保存連續的查詢結果，在修改桌面、執行可能改變客體狀態的操作，或進入下一個模型回合前寫入磁碟。同批後續工具仍能續讀已取得的資料。臨時對話將紀錄留在記憶體。
+
+當其他批次尚未取得名額時，已在執行的批次會讓出補位機會。等待中的批次收到釋出通知後會重試，最長每 250 毫秒重新檢查一次。負載上升時讓已派送的查詢完成，再依新上限派送。等待期間取消不會寫入已派送紀錄。此限制不涵蓋其他程序內獨立啟動的 CLI、MCP 服務或模型推論執行緒。
 
 前景對話會在同一模型回合的連續唯讀取樣中合併工具名稱與參數完全相同的呼叫，即使依並行上限分組也可沿用已完成的樣本。每個呼叫依原編號保留完整結果，可用既有的續讀工具查閱。共用的結果加上 `sample_from_call_id`，避免把一次取樣當成多次觀察。其他操作與下一個模型回合會重新開始取樣。畫面上的等待動畫反映實際執行中的工具。
 
@@ -2673,13 +2855,19 @@ x64 與 ARM64 Linux 虛擬機以本機模擬模型和桌面端點驗證。端點
 
 Linux 的 `cli:host_file_open_info` 可查詢檔案相容的程式。使用者要求開啟時，可用 `cli:host_file_present` 傳入絕對路徑和 `action=table`。桌面回覆僅代表已接收要求。表格工具只接受檔案選擇器或桌面指定的 CSV、TSV 與 JSON，讀取上限 256 KiB。系統會核對安裝狀態和內建程式內容，網頁不能指定任意讀取路徑或回寫檔案。
 
-[JSON 工具](apps/json-tools/README.md)的「取值」、`agenticos --json-tools select /items/0/id` 及 `cli:json_pointer` 都會保留選取值的 JSON 原文。路徑上若有重複的同名鍵，會回報歧義。命令列與 Agent 共用 `--transform` 的查找邏輯。若下一步需要字串內文，可用 `--transform` 的 `select` 步驟解開字串引號及跳脫序列。
+[JSON 工具](apps/json-tools/README.md)可在「比對 / 合併」預覽部分設定變更。命令列使用 `agenticos --json-tools merge 原始檔 合併檔`，本機 MCP 使用 `json_merge`。物件逐層合併，欄位值 `null` 會移除欄位，陣列整組替換。
 
-應用程式庫的[表格工具](apps/table-tools/README.md)與 `agenticos --table`、`cli:table_tools` 可轉換 CSV、TSV、JSON 二維字串陣列及 JSON 物件陣列（`records`）。物件欄位依首次出現順序合併，查詢固定保留標題列。缺欄及 null 轉成空字串，物件陣列輸出值一律為字串。工具結果轉換也支援 `table` 步驟。指定 `from`、`to` 與 `action` 即可轉換格式、轉置或保留每組重複列的第一列。預覽只呈現前 100 列、20 欄，複製和 CLI 使用完整轉換結果。桌面「篩選與排序」、命令列 `--table csv tsv --query`、`cli:table_query` 與工具結果的 `table_query` 步驟依序執行篩選、穩定排序和選欄。預設按文字排序，指定 `sort.numeric` 為 `true` 時按十進位數值排序，空白和非數值排在最後。欄號從 1 起算，標題列可選擇保留。
+JSON 工具的「取值」、`agenticos --json-tools select /items/0/id` 及 `cli:json_pointer` 都會保留選取值的 JSON 原文。路徑上若有重複的同名鍵，會回報歧義。命令列與 Agent 共用 `--transform` 的查找邏輯。若下一步需要字串內文，可用 `--transform` 的 `select` 步驟解開字串引號及跳脫序列。
+
+應用程式庫的[表格工具](apps/table-tools/README.md)與 `agenticos --table`、`cli:table_tools` 可轉換 CSV、TSV、JSON 二維字串陣列及 JSON 物件陣列（`records`）。物件欄位依首次出現順序合併，查詢固定保留標題列。缺欄及 null 轉成空字串，物件陣列輸出值一律為字串。工具結果轉換也支援 `table` 步驟。指定 `from`、`to` 與 `action` 即可轉換格式、轉置或保留每組重複列的第一列。預覽只呈現前 100 列、20 欄，複製和 CLI 使用完整轉換結果。桌面「篩選與排序」、命令列 `--table csv tsv --query`、`cli:table_query` 與工具結果的 `table_query` 步驟可用 `starts_with`、`ends_with`、`not_contains` 和 `not_equals` 篩選前綴、後綴或排除文字。文字區分大小寫並保留前後空白。查詢依序執行篩選、分組或樞紐分析、穩定排序、依欄去重、分頁和選欄。預設按文字排序，指定 `sort.numeric` 為 `true` 時按十進位數值排序，空白和非數值排在最後。欄號從 1 起算，標題列可選擇保留。
 
 分組計數可在「篩選與排序」填入分組欄號，或透過 `--table`、`cli:table_query` 和 `table_query` 轉換步驟設定 `group_by`。例如 `{"header":true,"group_by":[2,1]}` 會在篩選後按第二欄與第一欄的原始文字分組，輸出這兩欄及 `count`。標題不計入筆數。排序與選欄使用分組後的欄號。
 
 加總欄可在 GUI 或透過 `--table`、`cli:table_query` 和 `table_query` 的 `sum` 指定原始欄號。省略 `group_by` 時合計整張篩選後的表格。`count` 後依序附上 `sum_欄號`，以十進位逐位加總。空白格只計筆數，整欄皆空時合計留空。
+
+表格工具的 `first_nonblank` 與 `last_nonblank` 接受從 1 起算的原始欄號陣列，可用於全表、分組或樞紐分析。篩選後按輸入順序為每欄保留首末非空白值的參照，不複製整組資料。輸出欄依序接在 `mode` 之後，全空時留空。查詢內的排序發生在彙總之後。[工單狀態範例](apps/table-tools/README.md#比較每張工單的初始與最新狀態)
+
+表格工具也能在單次查詢中指定 `avg`、`min`、`max` 原始欄號陣列，依序在加總欄後輸出平均、最小值與最大值。相同來源欄在每列只需解析一次。平均與加總共用十進位累加結果，除以非空白數值筆數後四捨五入到小數第六位。GUI、CLI、MCP 和 Agent 轉換步驟使用相同的欄位順序與空值規則。
 
 Agent 可用 `desktop:transform_tool_result`，以 `call_id` 指定本次呼叫或同一對話的結果參照，`steps` 傳入 JSON 陣列字串。第一步讀取完整的原始結果，後續每一步都接收上一步的文字。只接受成功回傳的非金庫紀錄。終端機可用 `agenticos --tool-log --result 參照 --transform '[{"op":"sha256"}]' --json` 取得參照、位元組數與結果文字。省略 `--json` 則輸出原文，不另加換行。
 
@@ -2705,6 +2893,24 @@ printf '%s' '{"data":{"items":[{"id":42},{"id":43}]}}' |
   agenticos --transform '[{"op":"project","rows_pointer":"/data/items","fields":[{"name":"編號","pointer":"/id"}]}]'
 ```
 
+### 擷取工具結果的指定範圍
+
+在 `agenticos --transform`、Agent 的 `desktop:transform_tool_result` 或按需 MCP 的 `agenticos.call` 使用 `slice`，可先在本機取出需要的資料，再交給後續步驟。MCP 僅限搜尋結果列入 `transformable` 的工具。查閱已保存的成功結果時，Agent 可直接使用原本的 `result_ref`，免去重新執行工具。
+
+`limit` 指定最多取幾筆，必須為非負整數。`offset` 預設為 0，負數從尾端起算，超過開頭就從首筆開始，超過結尾則傳回空結果。資料順序不變。輸入與每步結果上限均為 256 KiB。
+
+- `array` 是預設來源，可用 `pointer` 指定巢狀陣列。含有斜線的鍵名請以 `~1` 表示斜線。
+- `jsonl` 跳過空白行，每行一筆 JSON。這兩種來源都輸出 JSON 陣列，保留數字原文，並驗證未選取的資料。
+- `lines` 按行截取，保留換行符號。單純的文字日誌可用負偏移查看最後幾行。
+- `text` 按 Unicode 碼點截取，組合字與多碼點表情可能被分開。
+
+下例從最後兩筆記錄取出編號，結果為 `[{"編號":42},{"編號":43}]`。
+
+```sh
+printf '%s' '{"items":[{"id":41},{"id":42},{"id":43}]}' |
+  agenticos --transform '[{"op":"slice","pointer":"/items","offset":-2,"limit":2},{"op":"project","fields":[{"name":"編號","pointer":"/id"}]}]'
+```
+
 例如 Agent 讀取成功命令的逐行日誌時，可把下列陣列序列化為 `desktop:transform_tool_result` 的 `steps` 字串。這樣就能直接將巢狀欄位轉成 CSV，省去逐行複製的步驟。
 
 ```json
@@ -2725,6 +2931,10 @@ agenticos --transform '[{"op":"lines","start":30,"end":45,"numbered":true}]' bui
 `start` 和 `end` 從 1 開始，包含首尾，省略時取到該端的邊界。搜尋及前後文都受這個範圍限制。`contains` 比對單行字面文字，預設區分大小寫。`ignore_case` 會以 Unicode 小寫比對。`before` 和 `after` 預設為 0，各最多 100 行。重疊的行只輸出一次，沒有命中時輸出空字串。輸出保留原始 LF、CRLF 和最後一行是否換行。`numbered` 開啟時，在每行前加上原始行號和定位字元。行擷取沿用每步 256 KiB 上限。
 
 終端機可執行 `agenticos --tool-log --result 目前參照 --compare 基準參照 --source stdout --pointer /bytes --json`。Agent 可用 `compare_tool_results` 傳入兩筆參照、來源、JSON Pointer 及起始差異位置。兩個入口都可從 `next_offset` 接續。體積較大的值會顯示型別，可用原結果參照續讀。比較只讀取既有紀錄，匯出的差異保留原有 JSON 型別，憑證金庫的紀錄維持遮蔽。
+
+當資料列順序會變動，可用 `agenticos --tool-log --result 目前參照 --compare 基準參照 --pointer /widgets --key /id --json`。桌面「工具紀錄」的比對欄也接受 `["/widgets","/id"]`，第一項為陣列路徑，第二項為每筆資料的識別欄位。陣列在根目錄時用 `["","/id"]`。省略 `--key` 或只輸入一般路徑時仍按陣列索引比較。
+
+Agent 可用 `desktop.compare_tool_records` 讀取同一對話的兩次工具結果。指定 `before`、`after`、`source`、`pointer`、`key` 與 `offset`，只在本次回答保留比對結果。識別值須為不重複的字串或整數，JSON 編碼後最多 128 位元組。先按基準順序列出修改和移除，再按目前順序列出新增，每頁最多四項差異。每項的 `pointer` 相對於該列，`row.before_index` 和 `row.after_index` 分別是兩份原始陣列中的位置，缺少該列時為 `null`。例如 `row.after_index` 是 2、差異路徑是 `/slot/x`，可用 `read_tool_result_field` 查詢 `/widgets/2/slot/x`。
 
 在工具結果詳情點儲存圖示，或按 Ctrl+S、Command+S，可將整筆結果匯出為 JSON。儲存期間顯示等待動畫，完成後可點資料夾圖示，在檔案管理員定位報告。桌面匯出上限為 16 MiB。檔案以桌面帳號權限儲存在 `Documents/AgenticOS Reports`，包含工具名稱、對話識別碼、結果參照、執行狀態、耗時和完整輸出。憑證金庫紀錄維持遮蔽。[macOS Console 的報告操作](https://support.apple.com/guide/console/cnsl664be99a/mac)
 
@@ -2769,6 +2979,18 @@ ARM64 與 x64 的 Linux 6.18.66 QEMU 各通過 20 項相關測試。其中一項
 在已安裝的 Linux 桌面，開啟一般工具的結果後可點「複製查閱指令」，把同一筆結果的終端機指令放入剪貼簿。原生桌面服務的存檔在 `/var/lib/agenticos-dev/home/.local/share/agenticos`，讀取需符合 Linux 帳號權限，複製的指令包含 `sudo`。自行啟動的工作階段可用自己的個人資料夾，或用 `--data-dir` 指定存檔目錄。
 
 前景 Agent 參考 NR-Intern 的完成度核對。模型準備回答時，若目前提問仍有失敗、結果未知或因中斷而未派送的操作，Harness 會依原始工具紀錄要求模型核對一次。仍有工具回合時，可用結果參照讀取原始資料，包括同一提問早期嘗試的結果，並依原提問判斷哪些未派送的步驟仍有必要。相同工具與參數的成功可消除先前的明確失敗與未派送狀態。若曾中斷的是本機檔案校驗、比對或搜尋等唯讀查詢，重新取得相同查詢的結果也會結束該筆待核對事項。結果未知的變更操作須有現況查驗紀錄。若最後仍有未處理的操作，桌面依系統語言附上未成功、結果尚未確認及未派送的項數。內部核對指示只列工具名稱、結果參照與狀態。
+
+在 Linux 桌面的「工具紀錄」清單，點搜尋欄旁的「執行摘要」或按 `F11`，即可展開或收合統計。視窗較矮時，點摘要列可輪流查看三列數據。摘要涵蓋符合目前篩選條件的所有頁面，列出五種執行狀態的筆數、工具種類、計時筆數、累計與最長耗時。平行執行的工具會分別計時，因此累計值可能超過實際等待時間。沒有計時資料時顯示「—」。
+
+查詢工具使用次數與耗時時，執行 `agenticos --tool-log --summary-json`。可加上 `--latest-question`、`--question 12`、`--name`、`--state`、`--contains` 或原有的 JSON 欄位篩選條件。摘要涵蓋篩選後的全部紀錄，不能搭配分頁、追蹤或匯出。要找上一個已儲存問題中最常失敗的工具，可用以下指令。
+
+```sh
+agenticos --tool-log --latest-question --state failed --summary-json
+```
+
+Agent 與已解鎖桌面的本機 MCP 可呼叫 `desktop.list_tool_results`，將游標末尾的 `0` 換成 `summary`。例如 `{"tool":"","cursor":"failed:latest:summary"}` 查最近一次已儲存提問的失敗統計，`{"tool":"cli.nproc","cursor":"summary"}` 查所有已儲存的指定工具紀錄。Agent 在對話內可用 `turn:summary` 包含本次和接續前次的結果。臨時對話只能查本次回覆。CLI 可另外統計目前執行中的 `running` 紀錄。
+
+`total` 和 `status_counts` 是全部符合的紀錄筆數和狀態分布。`tool_count` 依命名空間與工具名稱區分，`top_tools` 最多列出 12 種，先依筆數遞減，同筆數再依命名空間與名稱排序。`timed` 只計入有時間的紀錄，包含 0 毫秒。`duration_sum_ms` 累加每一筆的執行時間，並行時可能超過實際經過的時間。沒有計時紀錄時 `max_duration_ms` 為 `null`。摘要不含參數、原始結果或檔案路徑。
 
 Agent 的 `list_tool_results` 與 CLI 的 `--state` 使用相同的結果狀態。模型可用 `failed:latest:0` 查最新已儲存提問的失敗結果，或用 `outcome_unknown:current:0` 查目前回答中尚未確認的操作。查詢可同時指定工具名稱，回傳的 `next_cursor` 會保留篩選條件，`result_ref` 可直接交給 `read_tool_result`。清單預覽留在記憶體，原始工具結果仍照常存檔。臨時對話的查詢範圍限於該次回答。
 
@@ -3087,6 +3309,39 @@ Local_NVidia 的 RTX 4060 Ti 在 NVIDIA 開放核心模組的支援清單內。A
 x64 試驗版可用 `scripts/build-local-ai-runtime.sh X64 <輸出目錄> cuda` 打包 llama.cpp 官方 CUDA 13.5 成品。建置會驗證兩份下載的 SHA-256。官方成品的 b12977 版和系統推論套件固定在同一個原始碼修訂 `1579b025`。試驗版安裝於 `/opt/agenticos/local-ai/cuda`，提供 glibc 載入器、CUDA 執行函式庫、llama-server 與服務入口。`libcuda.so.1` 由主機的 NVIDIA 驅動提供，可放在 `/opt/agenticos/local-ai/nvidia/lib`。標準安裝流程沿用既有套件，CUDA 試驗版另行打包與安裝。[llama.cpp 官方成品](https://github.com/ggml-org/llama.cpp/releases/tag/b12977)
 
 本地 AI 服務實際偵測到 CUDA 裝置後才優先啟動 CUDA，保留原模型與上下文設定，並讓自動配置預留 1 GiB 顯示記憶體。CUDA 探測失敗或程序異常退出時，服務嘗試既有 NVK 或其他可用的硬體 Vulkan 裝置。GPU 後端不可用時由 CPU 接手。Alpine BusyBox 與本機 shell 的 Smoke 測試涵蓋裝置缺席、探測程序失敗、CUDA 程序異常終止、混合顯示卡及軟體 Vulkan。
+
+在「系統設定 → 連線 → AI 供應商 → 本地 AI」點選標題列的資訊按鈕或按 F7，開啟「推論啟動建議」。頁面並排列出生成執行緒、批次執行緒及前綴快取容量的建議值與啟動值。「自動」表示由引擎選擇執行緒數。按 F5 或點選重新整理會重讀桌面程序可用的資源，過程不會載入模型或改動服務設定。點選複製按鈕或按 Ctrl+C 可取得與 `--local-ai-budget` 相同格式的建議值 JSON，供比對不同環境的啟動建議。按 Esc 或 F7 回到原本的模型清單。
+
+執行 `agenticos --local-ai-budget` 可查詢當下的推論啟動建議。MCP 的 `system_pressure` 回傳相同算法的 `agent_dispatch.inference`。讀值依查詢程序所在的群組計算，與另一個群組中執行的服務可能不同。查看已啟動的後端請使用 `--local-ai-status`。
+
+在 Linux「活動監視器 → 資源壓力」的 Agent 並行上限下方，可同時查看記憶體餘額、CPU 配額、親和性、剩餘工作名額與推論啟動建議。終端機可用 `agenticos-monitor pressure` 查看相同讀值，或加上 `--json`。本機 MCP 呼叫 `system_pressure` 時，從 `agent_dispatch` 讀取下列欄位。
+
+| 桌面 | 文字 CLI | JSON 欄位 |
+| --- | --- | --- |
+| 調度可用記憶體 | `agent_ram` | `load.effective_available_mib` |
+| 主機可用記憶體 | `agent_host_ram` | `load.host_available_mib` |
+| 群組記憶體餘額 | `agent_group_ram` | `load.cgroup_available_mib` |
+| 群組 CPU 槽位 | `agent_cpu_quota` | `load.cgroup_cpu_slots` |
+| 親和性 CPU 數 | `agent_affinity` | `load.affinity_cpu_slots` |
+| 群組剩餘名額 | `agent_tasks` | `load.cgroup_pids_left` |
+| 建議推論執行緒 | `agent_threads` | `inference.threads` |
+| 建議前綴快取 | `agent_cache` | `inference.cache_ram_mib` |
+
+無法取得讀值或沒有偵測到個別限制時，介面顯示「—」，JSON 回傳 `null`。推論執行緒的 `null` 表示自動選擇。群組記憶體餘額取目前群組及可見父群組中最小的剩餘位元組數，再向下取整到 MiB。若主機讀值缺失，調度可用記憶體會保持未知，避免單憑群組餘額放大快取。若只有主機讀值，就使用主機可用量。每次查詢都會重新取樣，工作負載不同時讀值可能變動。
+
+Linux 會比對目前執行緒的 `Cpus_allowed_list` 與線上 CPU 數。可用核心較少時，`system_pressure` 會在 `agent_dispatch.load.affinity_cpu_slots` 顯示可用數量，未受限或無法讀取時為 null。取樣與推論啟動會套用親和性與群組配額中較小的上限。活動監視器以「CPU 親和性」標示因核心集合縮小而受限的取樣。已啟動的推論程序不會被重啟。
+
+在 Linux cgroup v2 中，Agent 每批取樣和本機推論啟動時會檢查目前群組與可見父群組的 [CPU 頻寬上限](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu)。每層以 `cpu.max` 的額度除以週期，取整數部分，至少保留一個工作槽。所有有限額度中最小的槽位數記在 `agent_dispatch.load.cgroup_cpu_slots`。未讀到有限額度時為 `null`，繼續按原本的可用 CPU 與壓力資訊調度。活動監視器會以「群組 CPU 配額」標示這項限制。
+
+例如 `275000 100000` 對應兩個槽位。CPU 等待率升高時會從這個上限繼續縮減。使用者的並行取樣上限只約束取樣工作，不改變推論執行緒數。調整配額後，已啟動的推論程序沿用原設定，下一次啟動才套用新的建議。
+
+在 Linux 使用 `agenticos --local-ai-status --json` 或桌面 Agent 的 `local_ai_status`，可在 `launch` 取得啟動命令中明確指定的 `threads`、`threads_batch` 和 `cache_ram_mib`。本機 MCP 工具 `system_pressure` 在 `inference_launch` 提供同一組欄位，並保留 `agent_dispatch.inference` 的建議值。桌面建議頁和資源壓力查詢只讀取系統資料，不向模型服務發出請求。
+
+啟動值只反映啟動器傳入的數字。引擎內部自動選擇的執行緒數、環境變數與即時快取用量無法從此欄位得知。未指定、無法讀取，或程序識別碼與啟動時間不符時，桌面以「—」表示。快取明確設為零時則顯示 0 MiB。服務重啟後請重新整理以讀取新的啟動值。
+
+系統的 llama-server 啟動器在啟動或後端回退時重新取樣。主機可用記憶體與可見 cgroup v2 各層的軟硬上限餘額取最小值，結果記在 `agent_dispatch.load.effective_available_mib`。已量測的 GPU 配置在標準視窗內，餘額至少 24 GiB、主機與群組餘額均超過 12% 且記憶體等待率低於 2% 時，才啟用 1,536 MiB 前綴快取。其餘預設 128 MiB。快取大小不代表載入模型所需的總記憶體。
+
+CPU 等待率達 25% 時，生成與批次處理執行緒採用可用 CPU 數的一半，達 60% 時採用四分之一，至少一條。一般情況由引擎選擇，對應 `threads` 為 `null`。HIP 保留既有設定。指定 `LLAMA_ARG_THREADS` 或 `LLAMA_ARG_THREADS_BATCH` 會停用自動執行緒配置，`LLAMA_ARG_CACHE_RAM` 可覆寫快取。啟動後不會因負載變動中斷正在生成的回覆。
 
 Strata 安裝器在同一個安裝鎖下，共用 `control`、`lib` 與 `engine` 中相同的唯讀執行檔。比對涵蓋完整內容、檔案模式、擴充屬性及存取控制。舊套件的群組權限與其他使用者完全相同時，其唯讀檔案可沿用現行服務群組。Local_AMD2-2 與 Local_NVidia 的已安裝環境實測分別釋放 384.75 MiB 與 337.93 MiB。兩站以推論服務帳號核對兩套執行環境皆能啟動。
 
@@ -3446,3 +3701,20 @@ cc -std=c11 -Wall -Wextra -Werror -fno-builtin tests/memory_smoke.c kernel/memor
 離線管理工具使用 Alpine 與 AgenticOS 已受信任的套件簽章。在專案目錄執行 `scripts/package-admin-tools.sh X64` 或 `scripts/package-admin-tools.sh ARM64` 產生安裝檔。解開相符架構的檔案後，以管理者執行 `./admin-tools/install`。USB 救援選單也提供此安裝入口。
 
 多帳號管理的介面、權杖保存、供應商串接及驗收條件見[多帳號與服務授權規格](docs/accounts.md)。
+
+## 日曆時段與重疊篩選
+
+在日曆勾選「只看同時開始」，可找出同一天、同一分鐘開始的多筆行程。系統先比對整份日曆，再套用日期、分類、關鍵字及分頁。即使另一筆行程位於隱藏的分類，仍能找到與它同時開始的行程。全天行程不參與比對。
+
+取消「全天」後可填寫同日結束時間。勾選「只看時段重疊」會列出同時開始的行程，以及其他時段交疊的行程。例如一筆行程為 09:00 至 10:00，09:30 的提醒會列入，10:00 開始的下一場會議則不會。兩項篩選同時勾選時，只顯示同時開始的行程。
+
+桌面與本機工具共用行程欄位。使用 `calendar_create` 或 `calendar_update` 時，可在 `event` 中加入 `"end":"10:00"`。結束時間須晚於當天的開始時間，暫不支援跨午夜。編輯時省略 `end` 會保留原值，傳入空字串或改為全天即可清除。舊行程沒有結束時間，仍以單一時間點處理。
+
+在 AgenticOS 終端機可執行以下唯讀查詢。
+
+```sh
+agenticos --local-tool calendar_query '{"request":"{\"same_start\":true}"}'
+agenticos --local-tool calendar_query '{"request":"{\"overlaps\":true}"}'
+```
+
+透過 MCP 呼叫 `calendar_query` 時，使用相同的 `request` 字串。續查時保留篩選條件，並在字串內加入上頁的 `revision` 和以 `next_offset` 為值的 `offset`。省略 `same_start` 和 `overlaps` 或將兩者設為 `false` 即可查詢所有符合其他條件的行程。

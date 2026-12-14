@@ -1025,7 +1025,25 @@ pub(super) fn calculator() -> anyhow::Result<()> {
     desktop_request(b'C', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 pub(super) fn mail(args: &[OsString]) -> anyhow::Result<()> {
-    const USAGE: &str = "用法  agenticos --mail";
+    const USAGE: &str = "用法  agenticos --mail [--compose]\n  --compose 從標準輸入讀取 JSON 草稿（to、subject、body），請自行確認及寄送。";
+    if matches!(args,[arg] if arg=="--compose") {
+        use serde_json::json;
+        let mut raw = String::new();
+        io::stdin().lock().take(32769).read_to_string(&mut raw)?;
+        let uri = agenticos::mailto::link(&raw)?;
+        let response = match request_with_ack(b'l',uri.as_bytes()) {
+            Ok(()) => json!({"desktop_acknowledged":true,"sent":false,
+                "hint":"桌面已接受開啟草稿要求，可能仍需解鎖或確認捨棄舊稿，請在郵件視窗核對。"}),
+            Err(RequestFailure::Before(..)) => json!({"error":"desktop_mail_unavailable",
+                "execution_state":"not_dispatched","dispatched":false,"sent":false}),
+            Err(RequestFailure::Rejected(..)) => json!({"error":"desktop_mail_rejected",
+                "execution_state":"rejected","sent":false}),
+            Err(RequestFailure::Unconfirmed(_)) => json!({"error":"desktop_mail_request_unconfirmed",
+                "execution_state":"outcome_unknown","sent":false,"hint":"請先檢查郵件視窗，不要自動重送。"}),
+        };
+        println!("{response}");
+        return Ok(());
+    }
     if matches!(args, [arg] if arg == "--help" || arg == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -2651,26 +2669,36 @@ fn window_response(request: &str) -> anyhow::Result<String> {
 
 fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows desktop list|new [--json]\n      agenticos --windows desktop switch|close 桌面編號 [--json]\n      agenticos --windows desktop move 視窗ID|focused 桌面編號 [--json]";
+    const USAGE: &str = "用法  agenticos --windows desktop list|new|new-background [--json]\n      agenticos --windows desktop switch|close 桌面編號 [--json]\n      agenticos --windows desktop move 視窗ID[,視窗ID...]|focused 桌面編號|new [--json]\n      agenticos --windows desktop open 視窗ID[,視窗ID...] 背景桌面編號|new [--json]\n      open 支援 terminal、files、monitor、hardware、calculator、clock、text-editor、development，保留已開啟的視窗位置。\n      最多 8 個桌面。new 會切換至新桌面，new-background 會留在原桌面。move 搭配 new 會建立背景桌面並移入視窗，保留目前桌面。";
     const LIMIT: u8 = 8;
     if matches!(command, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
     let number = |value: &str| -> anyhow::Result<u8> {
-        let number: u8 = value.parse().context("桌面編號須為 1 至 8")?;
-        ensure!((1..=LIMIT).contains(&number), "桌面編號須為 1 至 8");
+        let number: u8 = value.parse().with_context(|| format!("桌面編號須為 1 至 {LIMIT}"))?;
+        ensure!((1..=LIMIT).contains(&number), "桌面編號須為 1 至 {LIMIT}");
         Ok(number)
     };
     let request = match command {
         [] => "desktop\tlist".to_owned(),
-        [op] if matches!(op.as_str(), "list" | "new") => format!("desktop\t{op}"),
+        [op] if matches!(op.as_str(), "list" | "new" | "new-background") => format!("desktop\t{op}"),
         [op, value] if matches!(op.as_str(), "switch" | "close") => {
             format!("desktop\t{op}\t{}", number(value)?)
         }
-        [op, id, value] if op == "move" => {
-            ensure!(desktop_id(id), "視窗 ID 格式不符");
-            format!("desktop\tmove\t{id}\t{}", number(value)?)
+        [op, id, value] if matches!(op.as_str(), "move" | "open") => {
+            if op == "open" || id.contains(',') {
+                let mut seen = std::collections::HashSet::new();
+                ensure!(id.len() <= 128 && id.split(',').all(|key| desktop_id(key) && key != "focused" && seen.insert(key)),
+                    "請以逗號分隔不同的視窗 ID");
+            } else {
+                ensure!(desktop_id(id), "視窗 ID 格式不符");
+            }
+            if value == "new" {
+                format!("desktop\t{op}\t{id}\tnew")
+            } else {
+                format!("desktop\t{op}\t{id}\t{}", number(value)?)
+            }
         }
         _ => bail!("{USAGE}"),
     };
@@ -2678,7 +2706,10 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
     let mut rows = body.lines();
     let header = rows.next().context("桌面回覆未完整")?;
     match header {
-        "E\tdesktop-limit" => bail!("已建立最多 8 個虛擬桌面"),
+        "E\tunsupported" => bail!("此程式不支援背景開啟"),
+        "E\tforeground" => bail!("請指定其他桌面或 new"),
+        "E\talready-open" => bail!("視窗已在其他桌面，請先查詢桌面清單"),
+        "E\tdesktop-limit" => bail!("已建立最多 {LIMIT} 個虛擬桌面"),
         "E\tdesktop-number" => bail!("找不到指定的桌面"),
         "E\tlast-desktop" => bail!("至少需要保留一個桌面"),
         "E\tunknown" => bail!("找不到指定的視窗"),
@@ -2761,7 +2792,7 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、maximized、floating。\n  並排時，第一個視窗位於左側或上方。";
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、center、maximized、floating。center 以浮動尺寸置中，floating 還原原位置。\n  並排時，第一個視窗位於左側或上方。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -2895,23 +2926,21 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-struct TimerReading<'a> {
-    id: u64,
-    duration_seconds: u32,
-    remaining_ms: u64,
-    state: &'a str,
-    title: &'a str,
-}
-
 pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|restart|cancel ID [--json]";
+    use agenticos::timer_control::{Reading, Receipt, valid_title};
+    let receipt = args.first().is_some_and(|v| v == "--receipt-json");
+    let args = &args[usize::from(receipt)..];
+    let report = |result: Receipt| -> anyhow::Result<()> {
+        println!("{}", serde_json::to_string(&result)?);
+        Ok(())
+    };
+    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|restart|add-minute|duplicate|cancel ID [--json]";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
-    let json = args.last().is_some_and(|option| option == "--json");
+    let json = !receipt && args.last().is_some_and(|option| option == "--json");
     let command = &args[..args.len() - usize::from(json)];
     let request = match command {
         [verb] if verb == "list" => "list".into(),
@@ -2923,24 +2952,30 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
             );
             let title = command.get(2).map_or("", String::as_str);
             ensure!(
-                title.len() <= 80 && !title.chars().any(char::is_control),
+                valid_title(title),
                 "名稱須在 80 個位元組以內"
             );
             format!("start\t{seconds}\t{title}")
         }
-        [verb, id] if matches!(verb.as_str(), "pause" | "resume" | "restart" | "cancel") => {
+        [verb, id] if agenticos::timer_control::ACTIONS.contains(&verb.as_str()) => {
             let id: u64 = id.parse().context(USAGE)?;
             ensure!(id > 0, "{USAGE}");
             format!("{verb}\t{id}")
         }
         _ => bail!("{USAGE}"),
     };
-    let mut channel = desktop_channel(b'z', request.as_bytes())
-        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut channel = match start_desktop_request(b'z', request.as_bytes()) {
+        Ok(channel) => channel,
+        Err(RequestFailure::Before(..)) if receipt => return report(Receipt::NotDispatched),
+        Err(error) => return Err(anyhow::Error::msg(error.legacy().1)),
+    };
     let mut status = [0u8; 1];
     channel
         .read_exact(&mut status)
         .context("桌面未回報計時器狀態")?;
+    if receipt && status[0] != 0 {
+        return report(Receipt::Rejected("desktop_locked_or_unavailable".into()));
+    }
     ensure!(status[0] == 0, "桌面已鎖定或未提供計時器服務");
     let mut body = String::new();
     channel.take(1201).read_to_string(&mut body)?;
@@ -2951,6 +2986,9 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     let mut lines = body.lines();
     match lines.next() {
         Some("v1") => {}
+        Some(line) if receipt && matches!(line, "E\tfull" | "E\tinvalid" | "E\tstate" | "E\tio") => {
+            return report(Receipt::Rejected(line[2..].to_owned()));
+        }
         Some("E\tfull") => bail!("請先移除一個計時器"),
         Some("E\tinvalid") => bail!("計時器參數無效"),
         Some("E\tstate") => bail!("指定的計時器不存在或狀態已變更"),
@@ -2967,14 +3005,15 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
             matches!(*state, "running" | "paused" | "finished"),
             "計時器狀態不符"
         );
-        timers.push(TimerReading {
+        timers.push(Reading {
             id: id.parse()?,
             duration_seconds: duration.parse()?,
             remaining_ms: left.parse()?,
-            state,
-            title,
+            state: (*state).to_owned(),
+            title: (*title).to_owned(),
         });
     }
+    if receipt { return report(Receipt::Applied(timers)); }
     if json {
         println!("{}", serde_json::to_string(&timers)?);
     } else {
@@ -2989,59 +3028,17 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-struct AlarmReading<'a> {
-    id: u64,
-    time: String,
-    weekdays: Vec<&'static str>,
-    enabled: bool,
-    next_unix_seconds: Option<u64>,
-    snoozed_until_unix_seconds: Option<u64>,
-    ringing: bool,
-    title: &'a str,
-}
-
-const ALARM_DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
-fn clock_minutes(time: &str) -> anyhow::Result<u16> {
-    use anyhow::{Context, ensure};
-    let (hour, minute) = time.split_once(':').context("時間格式為 HH:MM")?;
-    ensure!(
-        [hour, minute]
-            .iter()
-            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())),
-        "時間格式為 HH:MM"
-    );
-    let (hour, minute) = (hour.parse::<u16>()?, minute.parse::<u16>()?);
-    ensure!(hour < 24 && minute < 60, "時間超出範圍");
-    Ok(hour * 60 + minute)
-}
-
-fn alarm_schedule(time: &str, repeat: &str) -> anyhow::Result<(u16, u8)> {
-    use anyhow::Context;
-    let minute = clock_minutes(time)?;
-    let weekdays = match repeat {
-        "once" => 0,
-        "daily" => 127,
-        "weekdays" => 62,
-        "weekends" => 65,
-        list => {
-            let mut mask = 0;
-            for day in list.split(',') {
-                let index = ALARM_DAYS
-                    .iter()
-                    .position(|value| *value == day)
-                    .context("請指定 once、daily、weekdays、weekends 或以逗號分隔的星期")?;
-                mask |= 1 << index;
-            }
-            mask
-        }
-    };
-    Ok((minute, weekdays))
-}
+use agenticos::alarm_control::{ALARM_DAYS, AlarmReading, alarm_schedule, clock_minutes};
 
 pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
+    use agenticos::timer_control::Receipt;
+    let receipt = args.first().is_some_and(|v| v == "--receipt-json");
+    let args = &args[usize::from(receipt)..];
+    let report = |result: Receipt<AlarmReading>| -> anyhow::Result<()> {
+        println!("{}", serde_json::to_string(&result)?);
+        Ok(())
+    };
     const USAGE: &str = "用法  agenticos --alarm [list|open] [--json]\n\
           agenticos --alarm add HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
           agenticos --alarm edit ID HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
@@ -3051,7 +3048,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
     let (args, json) = match args.split_last() {
-        Some((flag, rest)) if flag == "--json" => (rest, true),
+        Some((flag, rest)) if !receipt && flag == "--json" => (rest, true),
         _ => (args, false),
     };
     let positive_id = |value: &str| -> anyhow::Result<u64> {
@@ -3086,12 +3083,18 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
         }
         _ => bail!("{USAGE}"),
     };
-    let mut channel = desktop_channel(b'a', request.as_bytes())
-        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut channel = match start_desktop_request(b'a', request.as_bytes()) {
+        Ok(channel) => channel,
+        Err(RequestFailure::Before(..)) if receipt => return report(Receipt::NotDispatched),
+        Err(error) => return Err(anyhow::Error::msg(error.legacy().1)),
+    };
     let mut status = [0u8; 1];
     channel
         .read_exact(&mut status)
         .context("桌面未回報鬧鐘狀態")?;
+    if receipt && status[0] != 0 {
+        return report(Receipt::Rejected("desktop_locked_or_unavailable".into()));
+    }
     ensure!(status[0] == 0, "請從已解鎖且支援鬧鐘的桌面帳號執行");
     let mut body = String::new();
     channel.take(2305).read_to_string(&mut body)?;
@@ -3099,6 +3102,9 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     let mut lines = body.lines();
     match lines.next() {
         Some("v1") => {}
+        Some(line) if receipt && matches!(line, "E\tfull" | "E\tinvalid" | "E\tstate" | "E\tio") => {
+            return report(Receipt::Rejected(line[2..].to_owned()));
+        }
         Some("E\tinvalid") => bail!("請確認鬧鐘時間及名稱長度"),
         Some("E\tfull") => bail!("請先移除一個鬧鐘"),
         Some("E\tstate") => bail!("鬧鐘不存在或狀態已變更"),
@@ -3130,15 +3136,16 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
             weekdays: ALARM_DAYS
                 .iter()
                 .enumerate()
-                .filter_map(|(i, day)| (weekdays & (1 << i) != 0).then_some(*day))
+                .filter_map(|(i, day)| (weekdays & (1 << i) != 0).then(|| (*day).to_owned()))
                 .collect(),
             enabled: next != 0,
             next_unix_seconds: (next != 0).then_some(next),
             snoozed_until_unix_seconds: (snooze != 0).then_some(snooze),
             ringing: *ringing == "1",
-            title,
+            title: (*title).to_owned(),
         });
     }
+    if receipt { return report(Receipt::Applied(alarms)); }
     let mut output = io::BufWriter::new(io::stdout().lock());
     if json {
         writeln!(output, "{}", serde_json::to_string(&alarms)?)?;
@@ -3182,69 +3189,16 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(serde::Serialize)]
-struct StopwatchLap {
-    lap: usize,
-    split_ms: u64,
-    total_ms: u64,
-}
-
-#[derive(serde::Serialize)]
-struct StopwatchReading<'a> {
-    state: &'a str,
-    elapsed_ms: u64,
-    laps: Vec<StopwatchLap>,
-    summary: Option<LapSummary>,
-}
-
-#[derive(serde::Serialize)]
-struct LapSummary {
-    fastest_laps: Vec<usize>,
-    slowest_laps: Vec<usize>,
-    average_ms: u64,
-}
-
-fn lap_summary(laps: &[StopwatchLap]) -> Option<LapSummary> {
-    let fastest = laps.iter().map(|lap| lap.split_ms).min()?;
-    let slowest = laps.iter().map(|lap| lap.split_ms).max()?;
-    let matching = |time| {
-        laps.iter()
-            .filter(|lap| lap.split_ms == time)
-            .map(|lap| lap.lap)
-            .collect()
-    };
-    Some(LapSummary {
-        fastest_laps: matching(fastest),
-        slowest_laps: matching(slowest),
-        average_ms: laps.last()?.total_ms / laps.len() as u64,
-    })
-}
-
-#[test]
-fn stopwatch_completed_laps_only() {
-    assert!(lap_summary(&[]).is_none());
-    let mut laps = Vec::new();
-    let mut total_ms = 0;
-    for split_ms in [500, 0, 501, 0, 501] {
-        total_ms += split_ms;
-        laps.push(StopwatchLap {
-            lap: laps.len() + 1,
-            split_ms,
-            total_ms,
-        });
-    }
-    let summary = lap_summary(&laps).unwrap();
-    assert_eq!(summary.fastest_laps, [2, 4]);
-    assert_eq!(summary.slowest_laps, [3, 5]);
-    assert_eq!(summary.average_ms, 300);
-    let single = lap_summary(&laps[..1]).unwrap();
-    assert_eq!(single.fastest_laps, single.slowest_laps);
-    assert_eq!(single.average_ms, 500);
-}
-
 pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --stopwatch [status|start|pause|resume|lap|reset] [--json]\n      agenticos --stopwatch [status] --csv";
+    use agenticos::{stopwatch_control::{ACTIONS, StopwatchLap, StopwatchReading, lap_summary}, timer_control::Receipt};
+    let receipt = args.first().is_some_and(|v| v == "--receipt-json");
+    let args = &args[usize::from(receipt)..];
+    let report = |result: Receipt<StopwatchReading>| -> anyhow::Result<()> {
+        println!("{}", serde_json::to_string(&result)?);
+        Ok(())
+    };
+    const USAGE: &str = "用法  agenticos --stopwatch [status|start|pause|resume|lap|undo|reset] [--json]\n      agenticos --stopwatch [status] --csv\nundo 撤銷最後一圈，保留總時間及計時狀態。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -3253,24 +3207,34 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     let csv = args.last().is_some_and(|option| option == "--csv");
     let action = match &args[..args.len() - usize::from(json || csv)] {
         [] => "status",
-        [verb] if matches!(verb.as_str(), "status" | "start" | "pause" | "resume" | "lap" | "reset") => {
+        [verb] if verb == "status" || ACTIONS.contains(&verb.as_str()) => {
             verb.as_str()
         }
         _ => bail!("{USAGE}"),
     };
     ensure!(!csv || action == "status", "{USAGE}");
-    let mut channel = desktop_channel(b'Z', action.as_bytes())
-        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    ensure!(!receipt || (!csv && !json && action != "status"), "{USAGE}");
+    let mut channel = match start_desktop_request(b'Z', action.as_bytes()) {
+        Ok(channel) => channel,
+        Err(RequestFailure::Before(..)) if receipt => return report(Receipt::NotDispatched),
+        Err(error) => return Err(anyhow::Error::msg(error.legacy().1)),
+    };
     let mut status = [0];
     channel
         .read_exact(&mut status)
         .context("桌面未回報碼表狀態")?;
+    if receipt && status[0] != 0 {
+        return report(Receipt::Rejected("desktop_locked_or_unavailable".into()));
+    }
     ensure!(status[0] == 0, "桌面已鎖定或未提供碼表服務");
     let mut body = String::new();
     channel.take(4097).read_to_string(&mut body)?;
     ensure!(body.len() <= 4096 && body.ends_with('\n'), "碼表回覆未完整");
     let mut lines = body.lines();
     let head = lines.next().context("缺少碼表狀態")?;
+    if receipt && matches!(head, "E\tstate" | "E\tfull") && lines.clone().next().is_none() {
+        return report(Receipt::Rejected(head[2..].into()));
+    }
     if head == "E\tstate" {
         bail!("碼表目前無法執行這個操作");
     }
@@ -3285,7 +3249,7 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     };
     let elapsed_ms = elapsed.parse()?;
     let mut reading = StopwatchReading {
-        state,
+        state: state.into(),
         elapsed_ms,
         laps: Vec::new(),
         summary: None,
@@ -3311,8 +3275,9 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
             writeln!(output, "{},{},{}", lap.lap, lap.split_ms, lap.total_ms)?;
         }
         output.flush()?;
-    } else if json {
+    } else if json || receipt {
         reading.summary = lap_summary(&reading.laps);
+        if receipt { return report(Receipt::Applied(vec![reading])); }
         println!("{}", serde_json::to_string(&reading)?);
     } else {
         println!("STATE\tELAPSED_MS\n{state}\t{elapsed_ms}");
