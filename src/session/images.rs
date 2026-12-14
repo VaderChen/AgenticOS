@@ -23,48 +23,55 @@ const CONFIG: &str = "/opt/agenticos/local-ai/image/current/images.json";
 const SIDE: u32 = 160;
 const SIGMAS: &str = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0";
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+const STANDARD: [(u32,u32);7] = [(512,512),(576,432),(624,416),(768,432),(432,576),(416,624),(432,768)];
+const HIGH: [(u32,u32);7] = [(1024,1024),(1152,864),(1248,832),(1280,720),(864,1152),(832,1248),(720,1280)];
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 enum ImageSize {
-    #[default]
-    #[serde(rename = "512x512")]
-    Square,
-    #[serde(rename = "640x384")]
-    Landscape,
-    #[serde(rename = "384x640")]
-    Portrait,
-    #[serde(rename = "1024x1024")]
-    LargeSquare,
-    #[serde(rename = "1280x768")]
-    LargeLandscape,
-    #[serde(rename = "768x1280")]
-    LargePortrait,
-    #[serde(rename = "auto")]
+    Fixed(u32,u32),
     Auto,
 }
 
+impl Default for ImageSize {
+    fn default() -> Self { Self::Fixed(512,512) }
+}
+
+impl TryFrom<String> for ImageSize {
+    type Error = &'static str;
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        if value == "auto" { return Ok(Self::Auto); }
+        STANDARD.into_iter().chain(HIGH)
+            .find(|(w,h)| value == format!("{w}x{h}"))
+            .map(|(w,h)| Self::Fixed(w,h))
+            .ok_or("不支援的圖片尺寸")
+    }
+}
+
+impl From<ImageSize> for String {
+    fn from(size: ImageSize) -> Self {
+        match size {
+            ImageSize::Fixed(w,h) => format!("{w}x{h}"),
+            ImageSize::Auto => "auto".into(),
+        }
+    }
+}
+
 impl ImageSize {
-    fn dimensions(self, source: Option<(u32, u32)>) -> Result<(u32, u32)> {
-        Ok(match self {
-            Self::Square => (512, 512),
-            Self::Landscape => (640, 384),
-            Self::Portrait => (384, 640),
-            Self::LargeSquare => (1024, 1024),
-            Self::LargeLandscape => (1280, 768),
-            Self::LargePortrait => (768, 1280),
-            Self::Auto => {
-                let (w, h) = source.context("自動比例只適用於圖生圖")?;
-                // 正方形與 5:3 保留相同面積時，原圖長短邊比為 √(5/3)。
-                let long = u64::from(w.max(h));
-                let short = u64::from(w.min(h));
-                if 3 * long * long <= 5 * short * short {
-                    (512, 512)
-                } else if w > h {
-                    (640, 384)
-                } else {
-                    (384, 640)
-                }
-            }
-        })
+    fn dimensions(self, source: Option<(u32,u32)>) -> Result<(u32,u32)> {
+        if let Self::Fixed(w,h) = self { return Ok((w,h)); }
+        let (w,h) = source.context("自動比例只適用於圖生圖")?;
+        // 裁切保留率為兩個交叉乘積的較小值除以較大值。以整數比較避免四捨五入。
+        let retained = |&(tw,th): &(u32,u32)| {
+            let a = u128::from(w)*u128::from(th);
+            let b = u128::from(h)*u128::from(tw);
+            (a.min(b),a.max(b))
+        };
+        Ok(STANDARD.into_iter().max_by(|a,b| {
+            let (n,d)=retained(a);
+            let (m,e)=retained(b);
+            (n*e).cmp(&(m*d))
+        }).unwrap())
     }
 }
 
@@ -255,7 +262,7 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
             .next()
             .unwrap_or_default();
         let usage = match key {
-            "--size" => "請指定 --size 512x512、640x384、384x640、1024x1024、1280x768 或 768x1280，再加上圖片描述",
+            "--size" => "請指定 --size 512x512、576x432、624x416、768x432、432x576、416x624、432x768、1024x1024、1152x864、1248x832、1280x720、864x1152、832x1248、720x1280，再加上圖片描述",
             "--seed" => "請輸入 --seed 0 到 2147483647，再加上圖片描述",
             "--strength" => "請輸入 --strength 10% 到 95%，再加上修改描述",
             _ => break,
@@ -354,6 +361,22 @@ fn prepare_source(path: &Path, size: ImageSize) -> Result<image::DynamicImage> {
     let mut input = image.resize_exact(tw, th, image::imageops::FilterType::Triangle);
     input.apply_orientation(orientation);
     Ok(input)
+}
+
+// sd-server 會將部分尺寸向上對齊至 32 像素。只裁去引擎補上的邊緣，拒收其他尺寸。
+fn exact_output(path: &Path, width: u32, height: u32) -> Result<image::DynamicImage> {
+    let (image, _) = decode(path)?;
+    let (w, h) = (image.width(), image.height());
+    if (w, h) == (width, height) {
+        return Ok(image);
+    }
+    ensure!(
+        (w, h) == (width.next_multiple_of(32), height.next_multiple_of(32)),
+        "生圖尺寸不符，收到 {w} × {h}，預期 {width} × {height}"
+    );
+    let cropped = image.crop_imm((w - width) / 2, (h - height) / 2, width, height);
+    cropped.save_with_format(path, ImageFormat::Png)?;
+    Ok(cropped)
 }
 
 fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
@@ -509,11 +532,7 @@ fn generate_with(
             previous = Some(mode);
         }
     };
-    let (image, _) = decode(&result)?;
-    ensure!(
-        image.width() == width && image.height() == height,
-        "生圖尺寸不符"
-    );
+    let image = exact_output(&result, width, height)?;
     let thumbnail = image.thumbnail(SIDE, SIDE).to_rgb8();
     // 對話與 MCP 共用固定尺寸的 RGB 縮圖，保留完整構圖。
     let preview = if thumbnail.dimensions() == (SIDE, SIDE) {
@@ -796,10 +815,10 @@ mod tests {
             encoder.encode_image(&photo)?;
             fs::write(&path, &bytes)?;
             let auto = prepare_source(&path, ImageSize::Auto)?;
-            assert_eq!((auto.width(), auto.height()), if tag >= 5 { (384, 640) } else { (640, 384) });
-            let wide = prepare_source(&path, ImageSize::Landscape)?;
-            assert_eq!((wide.width(), wide.height()), (640, 384));
-            let actual = prepare_source(&path, ImageSize::Square)?.to_rgb8();
+            assert_eq!((auto.width(), auto.height()), if tag >= 5 { (416, 624) } else { (624, 416) });
+            let wide = prepare_source(&path, ImageSize::Fixed(768,432))?;
+            assert_eq!((wide.width(), wide.height()), (768, 432));
+            let actual = prepare_source(&path, ImageSize::default())?.to_rgb8();
             let mut expected = image::open(&path)?;
             expected.apply_orientation(image::metadata::Orientation::from_exif(tag).unwrap());
             let expected = expected
@@ -819,7 +838,7 @@ mod tests {
             let mut strip = RgbImage::new(w, h);
             strip.put_pixel((w - 1) / 2, (h - 1) / 2, Rgb([255, 0, 0]));
             strip.save(&path)?;
-            let result = prepare_source(&path, ImageSize::Square)?.to_rgb8();
+            let result = prepare_source(&path, ImageSize::default())?.to_rgb8();
             assert_eq!(result.dimensions(), (512, 512));
             assert!(result.pixels().all(|p| p.0 == [255, 0, 0]));
         }
@@ -827,23 +846,43 @@ mod tests {
     }
 
     #[test]
+    fn aligned_output_matches_selected_ratio() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("aligned.png");
+        for (w, h) in STANDARD.into_iter().chain(HIGH) {
+            let (aw, ah) = (w.next_multiple_of(32), h.next_multiple_of(32));
+            let mut padded = image::RgbImage::new(aw, ah);
+            padded.put_pixel((aw - w) / 2, (ah - h) / 2, image::Rgb([5, 13, 21]));
+            padded.save(&path)?;
+            let result = exact_output(&path, w, h)?;
+            assert_eq!(result.as_rgb8().unwrap().get_pixel(0, 0).0, [5, 13, 21]);
+            assert_eq!(image::image_dimensions(&path)?, (w, h));
+        }
+        assert!(exact_output(&path, 512, 512).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn session_image_size_options() -> Result<()> {
-        for (w,h) in [(512,512),(640,384),(384,640),(1024,1024),(1280,768),(768,1280)] {
+        for (w,h) in STANDARD.into_iter().chain(HIGH) {
             let job=parse(false,&format!("--size {w}x{h} 山景"),&[])?;
             assert_eq!(job.size.dimensions(None)?,(w,h));
             let edit=parse(true,&format!("/tmp/a.png --size {w}x{h} 山景"),&[])?;
             assert_eq!(edit.size.dimensions(Some((300,300)))?,(w,h));
         }
+        for (w,h) in STANDARD {
+            assert_eq!(ImageSize::Auto.dimensions(Some((w*2,h*2)))?,(w,h));
+        }
         let edit = parse(true, "/tmp/photo.png --size auto --seed 2 夕陽", &[])?;
-        assert_eq!(edit.size.dimensions(Some((129, 100)))?, (512, 512));
-        assert_eq!(edit.size.dimensions(Some((130, 100)))?, (640, 384));
-        assert_eq!(edit.size.dimensions(Some((100, 130)))?, (384, 640));
+        assert_eq!(edit.size.dimensions(Some((110, 100)))?, (512, 512));
+        assert_eq!(edit.size.dimensions(Some((130, 100)))?, (576, 432));
+        assert_eq!(edit.size.dimensions(Some((100, 130)))?, (432, 576));
         assert!(parse(false, "--size auto 山景", &[]).is_err());
-        let job = parse(false, "--size=640x384 --seed 1 山景", &[])?;
-        assert_eq!(job.size.dimensions(None)?, (640, 384));
+        let job = parse(false, "--size=768x432 --seed 1 山景", &[])?;
+        assert_eq!(job.size.dimensions(None)?, (768, 432));
         assert_eq!(job.prompt, "山景");
         assert_eq!(parse(false, "山景", &[])?.size.dimensions(None)?, (512, 512));
-        assert!(parse(false, "--size 512x512 --size 384x640 山景", &[]).is_err());
+        assert!(parse(false, "--size 512x512 --size 432x768 山景", &[]).is_err());
         assert!(parse(false, "--size 0x0 山景", &[]).is_err());
         Ok(())
     }
@@ -873,7 +912,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 test "$seed" = 12345
-test "$width:$height" = 384:640
+test "$width:$height" = 432:768
 test "$strength" = 0.8
 test "$(cat "$prompt")" = 水彩
 cp "$input" "$output"
@@ -891,28 +930,31 @@ cp "$input" "$output"
         let session = parse(
             true,
             &format!(
-                r#""{}" --seed 12345 --size 384x640 --strength 80% 水彩"#,
+                r#""{}" --seed 12345 --size 432x768 --strength 80% 水彩"#,
                 source.display()
             ),
             &[],
         )?;
         let tool = serde_json::from_value(
-            serde_json::json!({"prompt":"水彩","source":source,"strength":0.8,"seed":12345,"size":"384x640"}),
+            serde_json::json!({"prompt":"水彩","source":source,"strength":0.8,"seed":12345,"size":"432x768"}),
         )?;
         let history = [Message {
             role: "assistant".into(),
             content: format!("模型 · cpu · 512 × 512 · PNG · --seed 12345\n\n`{}`", source.display()),
         }];
-        let reused = parse(true, "@1 --seed @1 --size 384x640 --strength 80% 水彩", &history)?;
+        let reused = parse(true, "@1 --seed @1 --size 432x768 --strength 80% 水彩", &history)?;
         for job in [session, tool, reused] {
             let result: Output = serde_json::from_value(generate(job, &config, home.path())?)?;
             assert_eq!(result.seed, 12345);
             assert_eq!(result.backend, "cpu");
-            assert_eq!(image::image_dimensions(&result.path)?, (384, 640));
-            assert_eq!((result.width, result.height), (384, 640));
+            assert_eq!(image::image_dimensions(&result.path)?, (432, 768));
+            assert_eq!((result.width, result.height), (432, 768));
             let pixels = result.pixels()?;
             assert_eq!(&pixels[..3], &[32, 36, 44]);
-            assert_eq!(&pixels[96..99], &[0, 0, 0]);
+            // 直向縮圖等比置中，檢查第一列的實際圖像起點。
+            let left = ((SIDE - SIDE * result.width / result.height) / 2) as usize * 3;
+            assert_eq!(&pixels[left - 3..left], &[32, 36, 44]);
+            assert_eq!(&pixels[left..left + 3], &[0, 0, 0]);
             assert!(!result.preview_png()?.is_empty());
         }
         assert_eq!(image::image_dimensions(source)?, (12, 16));
@@ -978,7 +1020,7 @@ exit 1
             source: Some(source.clone()),
             strength: Some(0.45),
             seed: None,
-            size: ImageSize::Square,
+            size: ImageSize::default(),
         };
         let calls = home.join("engine.sh.calls");
         let render = |critical_at| {

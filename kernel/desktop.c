@@ -4509,8 +4509,24 @@ static const char *chat_image_description(void) {
     }
     return body;
 }
-static const char *const image_sizes[] = {"512x512","640x384","384x640","auto"};
-static const char *const image_ratios[] = {"1:1","5:3","3:5"};
+static const struct { const char *size, *ratio; } image_sizes[] = {
+    {"512x512","1:1"},
+    {"576x432","4:3"},
+    {"624x416","3:2"},
+    {"768x432","16:9"},
+    {"432x576","3:4"},
+    {"416x624","2:3"},
+    {"432x768","9:16"},
+    {"1024x1024","1:1 HD"},
+    {"1152x864","4:3 HD"},
+    {"1248x832","3:2 HD"},
+    {"1280x720","16:9 HD"},
+    {"864x1152","3:4 HD"},
+    {"832x1248","2:3 HD"},
+    {"720x1280","9:16 HD"},
+    {"auto",NULL}
+};
+enum { IMAGE_AUTO_INDEX = sizeof image_sizes / sizeof image_sizes[0] - 1 };
 // 只掃描描述前的選項，保留路徑、其他選項和描述的原文。
 static const char *chat_option_start(const char *wanted) {
     const char *text = chat_image_description();
@@ -4540,8 +4556,8 @@ static int chat_size_index(const char **start,const char **end) {
     const char *value = skip_prefix(text,"--size");
     if (!value || (*value && !strchr("= \t\r\n",*value))) return 0;
     value += *value=='=' ? 1 : strspn(value," \t\r\n");
-    for (int i=0;i<(edit ? 4 : 3);++i) {
-        const char *rest = skip_prefix(value,image_sizes[i]);
+    for (int i=0;i<(IMAGE_AUTO_INDEX + edit);++i) {
+        const char *rest = skip_prefix(value,image_sizes[i].size);
         if (!rest || (*rest && !strchr(" \t\r\n",*rest))) continue;
         if (end) *end = rest+strspn(rest," \t\r\n");
         return i;
@@ -4550,7 +4566,7 @@ static int chat_size_index(const char **start,const char **end) {
 }
 static const char *chat_image_ratio(void) {
     int i = chat_size_index(NULL,NULL);
-    return i<0 ? NULL : i==3 ? tr(T_display_text_auto) : image_ratios[i];
+    return i<0 ? NULL : i==IMAGE_AUTO_INDEX ? tr(T_display_text_auto) : image_sizes[i].ratio;
 }
 // 強度寫入草稿，沿用原有的儲存、切換對話及重送流程。
 static int chat_image_strength(const char **description) {
@@ -4593,7 +4609,7 @@ static void chat_cycle_size(void) {
     char option[24];
     bool edit = false;
     chat_image_body(draft,&edit);
-    snprintf(option,sizeof option,"--size %s",image_sizes[(i+1)%(edit ? 4 : 3)]);
+    snprintf(option,sizeof option,"--size %s",image_sizes[(i+1)%(IMAGE_AUTO_INDEX + edit)].size);
     chat_replace_option(start,end,option);
 }
 static void chat_cycle_strength(void) {

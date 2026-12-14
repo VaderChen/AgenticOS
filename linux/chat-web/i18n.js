@@ -125,8 +125,8 @@ for(const el of document.querySelectorAll("[aria-label],[alt],[placeholder]")){
 for(const group of document.querySelectorAll("#resolution optgroup")){
  staticLabels.push(()=>group.label=t(group.dataset.group));
  for(const option of group.children){
-  const [shape,pixels]=option.textContent.split(" · ");
-  staticLabels.push(()=>option.textContent=t(shape)+" · "+pixels);
+  const [shape,...details]=option.textContent.split(" · ");
+  staticLabels.push(()=>option.textContent=[t(shape),...details].join(" · "));
  }
 }
 function translateUI(){

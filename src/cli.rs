@@ -1011,7 +1011,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     #[cfg(target_os = "linux")]
     (
         "local_image_generate",
-        "使用已安裝的本機圖像模型文生圖或圖生圖，另存新 PNG。request 為 JSON 字串，必填 prompt，可選尺寸 size（512x512、640x384、384x640、1024x1024、1280x768、768x1280，圖生圖也可用 auto 依原圖方向選裁切最少的尺寸）、整數種子 seed (0–2147483647)、原圖絕對路徑 source 和重繪強度 strength (0.1–0.95)。回傳 width、height 和實際使用的 seed。",
+        "使用已安裝的本機圖像模型文生圖或圖生圖，另存新 PNG。request 為 JSON 字串，必填 prompt，可選尺寸 size（512x512、576x432、624x416、768x432、432x576、416x624、432x768、1024x1024、1152x864、1248x832、1280x720、864x1152、832x1248、720x1280，圖生圖也可用 auto 依原圖方向選裁切最少的尺寸）、整數種子 seed (0–2147483647)、原圖絕對路徑 source 和重繪強度 strength (0.1–0.95)。回傳 width、height 和實際使用的 seed。",
         &["request"],
     ),
     #[cfg(target_os = "linux")]

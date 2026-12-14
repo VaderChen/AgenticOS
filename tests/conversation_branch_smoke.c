@@ -119,11 +119,15 @@ static void image_picker_smoke(void) {
     struct ControlRect ratio = chat_toolbar(area.w-24).box[CHAT_SIZE];
     assert(ratio.w && same(chat_image_ratio(),"1:1"));
     tap(ratio);
-    assert(same(chat_image_ratio(),"5:3"));
+    assert(same(chat_image_ratio(),"4:3"));
     chat_cycle_strength();
     tap(ratio);
-    assert(same(chat_image_ratio(),"3:5") && chat_image_strength(NULL)==80);
-    assert(strstr(draft,"--size 384x640 --strength 80% 換成藍色"));
+    assert(same(chat_image_ratio(),"3:2") && chat_image_strength(NULL)==80);
+    assert(strstr(draft,"--size 624x416 --strength 80% 換成藍色"));
+    for (int n=3;n<IMAGE_AUTO_INDEX;n++) {
+        tap(ratio);
+        assert(same(chat_image_ratio(),image_sizes[n].ratio));
+    }
     tap(ratio);
     assert(same(chat_image_ratio(),tr(T_display_text_auto)));
     assert(strstr(draft,"--size auto --strength 80% 換成藍色"));
@@ -139,10 +143,10 @@ static void image_picker_smoke(void) {
     assert(same(draft,"圖生圖：@2 --seed @1 --size 512x512 --strength 65% sky"));
     chat_image_chosen("/tmp/new.png",active);
     assert(same(draft,"圖生圖： \"/tmp/new.png\" --seed @1 --size 512x512 --strength 65% sky"));
-    copy(draft,sizeof draft,"/image --seed=@2 --size=384x640 sky");
+    copy(draft,sizeof draft,"/image --seed=@2 --size=720x1280 sky");
     chat_cycle_size();
     assert(same(draft,"/image --seed=@2 --size 512x512 sky"));
-    copy(draft,sizeof draft,"/image --seed=42 --size=384x640 sky");
+    copy(draft,sizeof draft,"/image --seed=42 --size=720x1280 sky");
     chat_cycle_size();
     assert(same(draft,"/image --seed=42 --size 512x512 sky"));
     tap(chat_toolbar(area.w-24).box[CHAT_PICK_IMAGE]);

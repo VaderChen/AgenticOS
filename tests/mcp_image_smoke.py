@@ -30,8 +30,8 @@ def check(run, deferred):
         ("text_stats", {"text": "hello"}),
         ("cli.local_image_generate", {"request": '{"prompt":"改圖","source":"/fixture.png","seed":0}'}),
         ("local_image_generate", {"request": '{"prompt":"越界","seed":2147483648}'}),
-        ("local_image_generate", {"request": '{"prompt":"橫式","size":"640x384"}'}),
-        ("local_image_generate", {"request": '{"prompt":"直式","size":"384x640","source":"/fixture.png","seed":0}'}),
+        ("local_image_generate", {"request": '{"prompt":"橫式","size":"768x432"}'}),
+        ("local_image_generate", {"request": '{"prompt":"直式","size":"432x768","source":"/fixture.png","seed":0}'}),
         ("local_image_generate", {"request": '{"prompt":"越界","size":"4096x4096"}'}),
         ("local_image_generate", {"request": '{"prompt":"自動","size":"auto","source":"/wide.png","seed":0}'}),
         ("local_image_generate", {"request": '{"prompt":"未選原圖","size":"auto"}'}),
@@ -52,7 +52,7 @@ def check(run, deferred):
         text, image = result["content"]
         meta = result["structuredContent"]
         assert json.loads(text["text"]) == meta and set(meta) == {"path", "model", "backend", "seed", "width", "height"}
-        assert (meta["width"], meta["height"]) == {7: (640, 384), 8: (384, 640), 10: (640, 384)}.get(i, (512, 512))
+        assert (meta["width"], meta["height"]) == {7: (768, 432), 8: (432, 768), 10: (768, 432)}.get(i, (512, 512))
         assert type(meta["seed"]) is int and 0 <= meta["seed"] <= 2147483647
         if i == 5:
             assert meta["seed"] == 0
@@ -81,7 +81,7 @@ def check(run, deferred):
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     root = Path(directory)
     (root / "fixture.png").write_bytes(fixture())
-    (root / "wide.png").write_bytes(fixture(width=640, height=384))
+    (root / "wide.png").write_bytes(fixture(width=768, height=432))
     (root / "passwd").write_text("agenticos:x:1000:1000:Test:/tmp:/bin/sh\n")
     (root / "images.json").write_text(json.dumps(dict(
         exe="/engine", diffusion_model="d", vae="v", llm="l", args=[], model_name="fixture")))
@@ -99,8 +99,8 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "$width:$height" in
-    640:384) /bin/cp /wide.png "$output" ;;
-    384:640) /bin/cp "$input" "$output" ;;
+    768:432) /bin/cp /wide.png "$output" ;;
+    432:768) /bin/cp "$input" "$output" ;;
     512:512) /bin/cp /fixture.png "$output" ;;
     *) exit 1 ;;
 esac

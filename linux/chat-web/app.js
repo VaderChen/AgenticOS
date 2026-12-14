@@ -127,6 +127,8 @@ function choose(id,title=t("新對話")){
  epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
  clearAttachment();$("composer").reset();
+ const migrated=new Map([["640x384","768x432"],["384x640","432x768"],["1280x768","1280x720"],["768x1280","720x1280"]]).get(setting("size",""));
+ if(migrated)rememberSetting("size",migrated);
  restoreSelect($("resolution"),"size","512x512");
  restoreSelect($("effort"),"effort."+$("effort").title,"auto");
  selectMode(setting("mode","chat")==="generate"?"generate":"chat");$("messages").replaceChildren();status("");

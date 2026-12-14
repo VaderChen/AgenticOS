@@ -203,7 +203,7 @@ func sizeOption(size string) (string, bool) {
 	switch size {
 	case "":
 		return "", true
-	case "512x512", "640x384", "384x640", "1024x1024", "1280x768", "768x1280":
+	case "512x512", "576x432", "624x416", "768x432", "432x576", "416x624", "432x768", "1024x1024", "1152x864", "1248x832", "1280x720", "864x1152", "832x1248", "720x1280":
 		return "--size " + size + " ", true
 	}
 	return "", false

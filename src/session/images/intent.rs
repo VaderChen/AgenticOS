@@ -123,7 +123,7 @@ mod tests {
             },
         ];
         let stop = Arc::new(AtomicBool::new(false));
-        let job = || parse(false, "--size 640x384 改成藍色", &history);
+        let job = || parse(false, "--size 768x432 改成藍色", &history);
         assert!(
             resolve(job()?, &[], Some(&Judge("1")), &stop)?
                 .source
@@ -136,7 +136,7 @@ mod tests {
         );
         let edit = resolve(job()?, &history, Some(&Judge("1")), &stop)?;
         assert_eq!(edit.source.unwrap().to_str().unwrap(), path);
-        assert_eq!(edit.size.dimensions(None)?, (640, 384));
+        assert_eq!(edit.size.dimensions(None)?, (768, 432));
         assert!(resolve(job()?, &history, Some(&Judge("2")), &stop).is_err());
         assert!(resolve(job()?, &history, Some(&Judge("/tmp/x")), &stop).is_err());
         Ok(())

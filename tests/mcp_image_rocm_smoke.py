@@ -110,7 +110,7 @@ def check(binary, platform):
             messages = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
                         dict(method="notifications/initialized")]
             for i, job in enumerate(expected, 2):
-                request = json.dumps(dict(prompt=job, source=photo, seed=1024, size="640x384"))
+                request = json.dumps(dict(prompt=job, source=photo, seed=1024, size="768x432"))
                 messages.append(dict(id=i, method="tools/call", params=dict(
                     name="local_image_generate", arguments=dict(request=request))))
             payload = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in messages)
@@ -122,7 +122,7 @@ def check(binary, platform):
                 if backend:
                     meta = result["structuredContent"]
                     assert (meta["backend"], meta["width"], meta["height"], meta["seed"]) == (
-                        backend, 640, 384, 1024), (job, meta)
+                        backend, 768, 432, 1024), (job, meta)
                     assert result["content"][1]["type"] == "image"
             print(platform, scenario, "生圖後端調度通過", flush=True)
 

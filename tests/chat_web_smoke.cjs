@@ -83,8 +83,16 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      if(mode==="chat")await p.selectOption("#effort","high");
      if(mode==="generate"){
       assert.equal(await p.locator("#last").count(),0);
-      assert.deepEqual(await p.locator("#resolution optgroup").evaluateAll(groups=>groups.map(g=>[g.label,g.children.length])),[["標準",3],["高解析",3]]);
-      await p.selectOption("#resolution","640x384");
+      assert.deepEqual(await p.locator("#resolution optgroup").evaluateAll(groups=>groups.map(g=>[g.label,g.children.length])),[["標準",7],["高解析",7]]);
+      for(const group of await p.locator("#resolution optgroup").evaluateAll(gs=>gs.map(g=>[...g.children].map(o=>[o.value,o.textContent])))){
+       const ratios=["1:1","4:3","3:2","16:9","3:4","2:3","9:16"];
+       group.forEach(([value,label],i)=>{
+        const [w,h]=value.split("x").map(Number),[a,b]=ratios[i].split(":").map(Number);
+        assert.equal(w*b,h*a);
+        assert.equal(label,[w===h?"正方形":w>h?"橫向":"直向",ratios[i],Math.max(w,h)].join(" · "));
+       });
+      }
+      await p.selectOption("#resolution","768x432");
       assert(await p.evaluate(()=>{
        const size=document.querySelector("#resolution").getBoundingClientRect(),prompt=document.querySelector("#prompt").getBoundingClientRect();
        return size.bottom<prompt.top&&Math.abs(prompt.right-size.right)<2;
@@ -96,7 +104,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       await p.waitForSelector("#preview:visible");
       await p.click("#clear");assert(await p.isVisible("#file"));assert(!await p.isVisible("#preview"));
       await p.setInputFiles("#file",photo);await p.waitForSelector("#preview:visible");
-      await p.selectOption("#resolution","768x1280");
+      await p.selectOption("#resolution","720x1280");
      }
      await p.fill("#prompt","測試");
      assert(await p.locator("#prompt").evaluate(el=>{
@@ -161,7 +169,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(sent[0].effort,"high");
     assert.equal(sent[1].effort,undefined);
     assert.equal(await p.locator("select#modes option").count(),2);
-    assert.equal(sent[1].size,"640x384");assert.equal(sent[2].size,"768x1280");
+    assert.equal(sent[1].size,"768x432");assert.equal(sent[2].size,"720x1280");
     assert(sent[2].data);assert(!await p.isVisible("#preview"));
     assert.equal(await p.inputValue("#modes"),"generate");
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#send").getBoundingClientRect().top-document.querySelector("#prompt").getBoundingClientRect().bottom>=12));
@@ -184,12 +192,13 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.deepEqual(edits[1],{op:"delete",thread:"abc",confirm:true});
     if(width<720)await p.click("#menu");
     assert.equal(await p.inputValue("#modes"),"generate");
-    assert.equal(await p.inputValue("#resolution"),"768x1280");
+    assert.equal(await p.inputValue("#resolution"),"720x1280");
     assert.equal(await p.inputValue("#effort"),"high");
     if(remembered){
+     await p.evaluate(()=>localStorage.setItem("aos.chat.test-user.size","768x1280"));
      await p.reload();await p.waitForSelector("#workspace");
      await p.waitForFunction(()=>document.querySelector("#effort").value==="high");
-     assert.equal(await p.inputValue("#resolution"),"768x1280");assert.equal(await p.inputValue("#modes"),"generate");
+     assert.equal(await p.inputValue("#resolution"),"720x1280");assert.equal(await p.inputValue("#modes"),"generate");
      assert(!await p.isVisible("#preview"));
      if(width<720)await p.click("#menu");
     }

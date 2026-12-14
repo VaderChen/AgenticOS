@@ -23,8 +23,26 @@
 <form id="composer">
 <div id="upload" hidden>
 <div class="imageOptions"><label for="file">上傳原圖以修改，或直接輸入描述生圖</label>
-<select id="resolution" aria-label="解析度"><optgroup label="標準" data-group="標準"><option value="512x512">正方形 · 512 × 512</option><option value="640x384">橫向 · 640 × 384</option><option value="384x640">直向 · 384 × 640</option></optgroup>
-<optgroup label="高解析" data-group="高解析"><option value="1024x1024">正方形 · 1024 × 1024</option><option value="1280x768">橫向 · 1280 × 768</option><option value="768x1280">直向 · 768 × 1280</option></optgroup></select></div>
+<select id="resolution" aria-label="解析度">
+<optgroup label="標準" data-group="標準">
+<option value="512x512">正方形 · 1:1 · 512</option>
+<option value="576x432">橫向 · 4:3 · 576</option>
+<option value="624x416">橫向 · 3:2 · 624</option>
+<option value="768x432">橫向 · 16:9 · 768</option>
+<option value="432x576">直向 · 3:4 · 576</option>
+<option value="416x624">直向 · 2:3 · 624</option>
+<option value="432x768">直向 · 9:16 · 768</option>
+</optgroup>
+<optgroup label="高解析" data-group="高解析">
+<option value="1024x1024">正方形 · 1:1 · 1024</option>
+<option value="1152x864">橫向 · 4:3 · 1152</option>
+<option value="1248x832">橫向 · 3:2 · 1248</option>
+<option value="1280x720">橫向 · 16:9 · 1280</option>
+<option value="864x1152">直向 · 3:4 · 1152</option>
+<option value="832x1248">直向 · 2:3 · 1248</option>
+<option value="720x1280">直向 · 9:16 · 1280</option>
+</optgroup>
+</select></div>
 <input type="file" id="file" accept="image/png,image/jpeg,image/webp">
 <div id="attachment" hidden><img id="preview" alt="原圖預覽"><button type="button" id="clear" aria-label="移除"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
 </div>
