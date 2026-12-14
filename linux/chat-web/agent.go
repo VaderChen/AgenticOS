@@ -33,7 +33,7 @@ var pngName = regexp.MustCompile("^agenticos-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}
 
 type request struct {
 	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run string
-	Confirm, Remember, Secure                                                      bool
+	Confirm, Remember, Secure, NeedProfile                                         bool
 	Before, Cursor                                                                 int
 	Data                                                                           []byte
 }
@@ -220,11 +220,12 @@ func agent(q request) response {
 				return fail(409, "提問已結束，請重新整理。")
 			}
 			if live["state"] != "idle" {
-				r.Body = []byte(`{"state":"busy"}`)
-			} else {
-				live["profile"] = currentProfile()
-				r.Body, _ = json.Marshal(live)
+				live = map[string]any{"state": "busy"}
 			}
+			if live["state"] == "idle" || q.NeedProfile {
+				live["profile"] = currentProfile()
+			}
+			r.Body, _ = json.Marshal(live)
 			return r
 		}
 		if live["waiting_for"] != nil {
@@ -239,6 +240,9 @@ func agent(q request) response {
 		}
 		if q.Op == "answer" {
 			return fail(409, "提問已結束，請重新整理。")
+		}
+		if q.NeedProfile {
+			live["profile"] = currentProfile()
 		}
 		if data, err := os.ReadFile("/run/agenticos-progress-" + run); err == nil {
 			attachProgress(live, data)

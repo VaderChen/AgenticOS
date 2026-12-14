@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let token="",thread="",mode="chat",busy=false,epoch=0,timer,previous="",urls=[];
 const rememberDuration=location.protocol==="https:"?"7 天":"8 小時";
-$("connected").textContent=$("station").textContent=location.host;
+$("station").textContent=location.host;
 $("duration").textContent=t(rememberDuration);
 $("warning").hidden=location.protocol==="https:";
 function node(tag,text,cls){
@@ -67,6 +67,8 @@ function applyProfile(profile){
   option.hidden=option.disabled=option.value!=="auto"&&!profile?.efforts?.includes(option.value);
  }
  select.title=profile?.model||"";
+ $("connected").title=select.title;
+ $("connected").textContent=select.title||"—";
 }
 applyProfile(null);
 function selectMode(m){
@@ -181,7 +183,7 @@ async function refresh(){
  const seq=epoch;refreshing=true;
  let delay=10000;
  try{
-  const live=await api("live",{thread});if(seq!==epoch||busy)return;
+  const live=await api("live",{thread,needProfile:!$("connected").title});if(seq!==epoch||busy)return;
   if(live.profile)applyProfile(live.profile);
   const running=live.state!=="idle";delay=running?1000:10000;
   if(running&&thread&&live.thread_id===thread){

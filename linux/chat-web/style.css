@@ -112,7 +112,7 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
 .language{color:inherit;background:white;border:1px solid var(--edge);border-radius:9px;padding:8px;font:inherit;font-size:14px;min-height:38px}
 #login .language{display:block;margin:12px 0 0 auto}
 #login h1{margin-top:12px}
-#connected{overflow-wrap:anywhere}
+#connected{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
 #sidebar{gap:12px}
 #manage{position:fixed;inset:auto;margin:0;padding:6px;border-radius:13px;width:min(188px,92vw);max-height:90dvh;overflow:auto;border:1px solid #b5cbe0;color:inherit;box-shadow:0 8px 24px #102d5033}
 #manage:has(#actions[hidden]){width:min(310px,94vw);padding:16px}
