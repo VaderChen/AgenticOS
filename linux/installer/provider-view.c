@@ -22,7 +22,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, INFERENCE_INFO, GENERATION, LOCAL_API, SWITCH_PROVIDER };
+enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, LOCAL_IMAGES, INFERENCE_INFO, GENERATION, LOCAL_API, SWITCH_PROVIDER };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
@@ -40,6 +40,19 @@ static enum Field field;
 static enum Operation op;
 static const char *const kinds[KIND_COUNT] = {"openai", "claude", "custom",
                                               "local"};
+// 圖片引擎與文字供應商可同時啟用，不加入憑證索引。
+enum { IMAGE_CHOICE = KIND_COUNT };
+static const struct { const char *id, *label; } image_choices[] = {
+    {"image", "Qwen-Image 2.1 Turbo"}, {"z-image", "Z-Image Turbo"}
+};
+enum { IMAGE_COUNT = sizeof image_choices / sizeof image_choices[0] };
+static int image_index;
+static unsigned generation_state(int index);
+static unsigned image_state(int index) { return generation_state(2 * (index + 1)); }
+static bool image_supported(void) {
+  return !access("/usr/local/sbin/agenticos-install-image", X_OK) &&
+         (!access("/dev/nvidiactl", F_OK) || !access("/dev/kfd", F_OK));
+}
 static int choice_focus = -1;
 static char base[2048], key[4097], model[256], current[512], line[768];
 static size_t used, count, capacity, offset;
@@ -205,6 +218,11 @@ static void start(enum Operation task) {
       execl("/opt/agenticos/agenticos", "agenticos", "--provider-setup",
             "cache-routing", live ? "live" : "installed",
             cache_routing ? "off" : "on", cache_endpoint, (char *)NULL);
+      _exit(127);
+    }
+    if (task == INSTALL_LOCAL && page == LOCAL_IMAGES) {
+      execl("/usr/local/sbin/agenticos-install-image", "agenticos-install-image",
+            "--activate", image_choices[image_index].id, (char *)NULL);
       _exit(127);
     }
     if (task == INSTALL_LOCAL) {
@@ -494,9 +512,9 @@ void provider_poll(void) {
     page = MODEL;
   if (task == INSTALL_LOCAL) {
     if (!error) phase = T_local_ai_ready;
-    else if (phase != T_local_ai_disk) phase = T_local_ai_failed;
+    else if (phase != T_local_ai_disk && phase != T_image_install_device) phase = T_local_ai_failed;
     percent = error ? -1 : 100;
-    if (!error)
+    if (!error && page != LOCAL_IMAGES)
       send_frame('H', "provider-reload");
     error = 0;
   } else if (task == CACHE_ROUTING && !error) {
@@ -565,19 +583,24 @@ static const char *kind_label(int i) {
     return tr(T_provider_custom);
   case LOCAL_LLM:
     return tr(T_provider_local_llm);
+  case IMAGE_CHOICE:
+    return tr(T_provider_local_images);
   default:
     return "";
   }
 }
 static int body_y(int y) { return y+(live?SETUP_HEADER_END:0); }
 static int choice_height(int h) {
-  if (!live) return PITCH-3;
+  if (!live) {
+    int pitch = (h-46-TOP-GROUP_TITLE_HEIGHT-27)/(KIND_COUNT+1);
+    return (pitch>PITCH ? PITCH : pitch<24 ? 24 : pitch)-3;
+  }
   int height=(h-46-40-body_y(46)-14)/3;
   return height<45 ? 45 : height>66 ? 66 : height;
 }
 static int choice_y(int i,int h) {
   if (live) return body_y(46+i*(choice_height(h)+7));
-  return TOP + GROUP_TITLE_HEIGHT + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
+  return TOP + GROUP_TITLE_HEIGHT + i * (choice_height(h)+3) + (i >= LOCAL_LLM ? 27 : 0);
 }
 static void enter_provider(void) {
   page = kind == LOCAL_LLM ? LOCAL_AI : CREDENTIALS;
@@ -587,6 +610,17 @@ static void enter_provider(void) {
   percent = -1;
 }
 static void choose(int i) {
+  if (i == IMAGE_CHOICE && !live) {
+    choice_focus = i;
+    kind = LOCAL_LLM;
+    page = LOCAL_IMAGES;
+    error = phase = 0;
+    percent = -1;
+    image_index = 0;
+    for (int n=0;n<IMAGE_COUNT;n++)
+      if (image_state(n)==T_gen_active) image_index=n;
+    return;
+  }
   kind = choice_focus = i;
   remove_current = false;
   if (active_kind >= 0 && i != active_kind) {
@@ -606,7 +640,7 @@ void provider_offer_local(void) {
   choose(LOCAL_LLM);
   start(STATUS);
 }
-static int choice_count(void) { return live ? LOCAL_LLM : KIND_COUNT; }
+static int choice_count(void) { return live ? LOCAL_LLM : KIND_COUNT + 1; }
 static bool cache_switch_visible(void) {
   return page == CHOOSE && active_kind == CUSTOM && cache_endpoint[0];
 }
@@ -632,12 +666,14 @@ static void entry(int x, int y, int w, const char *title, const char *value,
 }
 static bool primary(void) {
   return op == IDLE &&
-         ((page == LOCAL_AI && (local_count || phase == T_local_ai_ready)) ||
+         ((page == LOCAL_IMAGES && (phase == T_local_ai_ready ||
+           (image_supported() && image_state(image_index)!=T_gen_active))) ||
+          (page == LOCAL_AI && (local_count || phase == T_local_ai_ready)) ||
           (page == CREDENTIALS && key[0] && (kind != CUSTOM || base[0])) ||
           (page == MODEL && model[0]));
 }
 static void primary_action(void) {
-  if (page == LOCAL_AI) {
+  if (page == LOCAL_AI || page == LOCAL_IMAGES) {
     if (phase == T_local_ai_ready) {
       window_close(WIN_PROVIDER);
       return;
@@ -671,14 +707,14 @@ static struct ControlRect provider_navigation(int w,int h) {
 static bool navigation_visible(void) {
   return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
          op != STRATA_ON && op != STRATA_OFF && op != GENERATE_MODEL && op != API_ON && op != API_OFF &&
-         !(page == LOCAL_AI && phase == T_local_ai_ready);
+         !((page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready);
 }
 static void navigate_back(void) {
   if (op==GENERATE_MODEL) return;
   if (op == SAVE || op == ACTIVATE || op == INSTALL_LOCAL || op == CACHE_ROUTING ||
       op == API_ON || op == API_OFF)
     return;
-  if (page == CHOOSE || (page == LOCAL_AI && phase == T_local_ai_ready)) {
+  if (page == CHOOSE || ((page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready)) {
     window_close(WIN_PROVIDER);
     return;
   }
@@ -918,7 +954,7 @@ static void api_draw(int w,int footer) {
 }
 // 原版文字模型沿用本地 AI 安裝清單，生圖與越獄版分開下載及啟用。
 static const char *generation_key(int row) {
-  if (row) return row == 1 ? "image" : "z-image";
+  if (row) return image_choices[row-1].id;
   return !strcmp(local_models[local_index].id,"inkling-2-mini") ? "inkling" : "qwen4";
 }
 static bool generation_visible(void) {
@@ -1049,6 +1085,26 @@ void provider_draw(int w, int h) {
     budget_draw(w,footer);
   } else if (page == GENERATION) {
     generation_draw(w);
+  } else if (page == LOCAL_IMAGES) {
+    label(22,20,kind_label(IMAGE_CHOICE),INK,1,w-22);
+    if (op == INSTALL_LOCAL || phase == T_local_ai_ready) {
+      label(22,47,image_choices[image_index].label,DIM,1,w-22);
+      local_ai_progress_draw(22,85,w-44,phase==T_local_ai_ready ? T_image_install_ready : phase,percent);
+    } else if (!image_supported()) {
+      wrap(22,62,w-22,tr(T_image_install_device),60,footer-10,DIM);
+    } else {
+      wrap(22,48,w-22,tr(T_image_install_hint),46,98,DIM);
+      for (int i=0;i<IMAGE_COUNT;i++) {
+        int y=104+i*PITCH;
+        const char *state=tr(image_state(i));
+        int x=w-60-text_width(state);
+        control_row(20,y,w-40,PITCH-3,i==image_index);
+        label(32,y+9,image_choices[i].label,INK,1,x-8);
+        label(x,y+9,state,DIM,1,w-54);
+        if (i==image_index) linux_icon(IC_CHECK,w-49,y+8,18,ACCENT,0);
+      }
+      if (phase) wrap(22,190,w-22,tr(phase),188,footer-2,INK);
+    }
   } else if (page == LOCAL_AI) {
     if (generation_visible()) {
       struct ControlRect r=generation_entry(w);
@@ -1136,7 +1192,7 @@ void provider_draw(int w, int h) {
   if (cache_switch_visible())
     control_switch_row(cache_switch_box(w,h),tr(T_provider_cache_routing),cache_routing,
                        choice_focus == choice_count());
-  bool installed = page == LOCAL_AI && phase == T_local_ai_ready;
+  bool installed = (page == LOCAL_AI || page == LOCAL_IMAGES) && phase == T_local_ai_ready;
   if (navigation_visible()) {
     struct ControlRect back=provider_navigation(w,h);
     if (page == CHOOSE)
@@ -1149,6 +1205,7 @@ void provider_draw(int w, int h) {
   if (primary())
     control_action(w - 156, footer, 144, page == MODEL || installed ? IC_CHECK : IC_OPEN,
                    tr(installed ? T_done : page == MODEL ? T_monitor_save
+                                     : page == LOCAL_IMAGES ? (image_state(image_index)==T_gen_select ? T_gen_select : T_install)
                                      : page == LOCAL_AI ? T_install : T_next_step), true);
 }
 bool provider_focus_input(int x, int y, int w) {
@@ -1229,6 +1286,10 @@ bool provider_tap(int x, int y, int w, int h) {
       else
         return false;
       api_activate_control();
+    } else if (page==LOCAL_IMAGES && phase!=T_local_ai_ready && image_supported() &&
+               y>=104 && y<104+IMAGE_COUNT*PITCH && (y-104)%PITCH<PITCH-3) {
+      image_index=(y-104)/PITCH;
+      phase=0;
     } else if (page == LOCAL_AI && phase != T_local_ai_ready &&
                y >= LOCAL_TOP && y < LOCAL_TOP + ROWS * PITCH) {
       int index = local_offset + (y - LOCAL_TOP) / PITCH;
@@ -1354,6 +1415,10 @@ bool provider_key(unsigned keycode, bool down) {
       --i;
     snprintf(model, sizeof model, "%s", models[i]);
     offset = i / ROWS * ROWS;
+  } else if (page == LOCAL_IMAGES && phase != T_local_ai_ready && image_supported() &&
+             (keycode==KEY_TAB || keycode==KEY_UP || keycode==KEY_DOWN)) {
+    image_index=(image_index+(keycode==KEY_UP ? IMAGE_COUNT-1 : 1))%IMAGE_COUNT;
+    phase=0;
   } else if (page == LOCAL_AI && phase != T_local_ai_ready && local_count &&
              (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN)) {
     local_index = (local_index + (keycode == KEY_UP ? local_count - 1 : 1)) % local_count;

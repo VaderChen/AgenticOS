@@ -15,8 +15,11 @@ case "$name" in
     inkling) model=inkling-2-mini; original=$data/$model/Inkling-2-Mini-IQ4_NL.gguf ;;
     qwen4) model=qwen4-35b-a3b; original=$data/$model/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf ;;
     image|z-image)
-        model=$(cat "$data/model-id")
-        case "$model" in inkling-2-mini|qwen4-35b-a3b) ;; *) exit 2 ;; esac
+        model=$(cat "$data/model-id" 2>/dev/null || :)
+        case "$model" in
+            inkling-2-mini|qwen4-35b-a3b) ;;
+            *) [ "${2:-}" = off ] || exit 2; model=standalone ;;
+        esac
         if [ "${2:-}" = prepare ] || [ "${2:-}" = prepare-alt ]; then
             /usr/local/sbin/agenticos-install-image --prepare "$name"
             [ "$2" = prepare-alt ] || exit 0
@@ -38,6 +41,7 @@ EOF
 base=$b/strata-models/$model
 dir=$b/community/$name
 target=$dir/$digest
+[ -d "$data" ] || install -d -m 755 "$data"
 exec 9>"$data/install.lock"
 flock -x 9
 install -d -m 755 "$flags" "$dir"
@@ -110,7 +114,7 @@ case "${2:-}" in
         [ "$next" != "$old" ] || [ "$changed" = yes ] || exit 0
         store "$next"
         if [ "$changed" = yes ]; then link_image "$selected" || { store "$old"; exit 1; }; fi
-        if [ "$model" = "$(cat "$data/model-id")" ] &&
+        if [ "$model" != standalone ] && [ "$model" = "$(cat "$data/model-id")" ] &&
             [ "$(cat /etc/agenticos-local-ai/engines/"$model" 2>/dev/null || :)" = strata ] &&
             rc-service agenticos-local-ai status >/dev/null 2>&1; then
             if rc-service agenticos-local-ai restart 9>&-; then

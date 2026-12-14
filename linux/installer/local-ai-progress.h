@@ -11,6 +11,7 @@ static inline bool local_ai_progress_parse(const char *value, unsigned *phase,
     const char *code;
     unsigned label;
   } stages[] = {
+      {"image-engine", T_image_install_engine}, {"image-device", T_image_install_device},
       {"prepare", T_local_ai_prepare}, {"packages-cpu", T_local_ai_packages},
       {"packages-nvidia", T_local_ai_nvidia}, {"model", T_local_ai_model},
       {"verify", T_local_ai_verify}, {"service", T_local_ai_service},

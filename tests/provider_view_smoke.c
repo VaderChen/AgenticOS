@@ -26,7 +26,7 @@ static bool strata_available, strata_preference;
 int mock_access(const char *path, int mode) {
   (void)mode;
   if (!strata_available) return -1;
-  if (!strcmp(path, "/usr/local/sbin/agenticos-strata-community") || !strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
+  if (!strcmp(path, "/usr/local/sbin/agenticos-install-image") || !strcmp(path, "/usr/local/sbin/agenticos-strata-community") || !strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
   return strata_preference && !strcmp(path, "/etc/agenticos-local-ai/engines/inkling-2-mini") ? 0 : -1;
 }
 FILE *mock_fopen(const char *path, const char *mode) {
@@ -126,8 +126,33 @@ int main(void) {
     assert(rules == 2 && rule_end == w - 22 && choice_y(LOCAL_LLM,h) - title_y == gap);
     assert(!strcmp(kind_label(LOCAL_LLM), tr(T_provider_local_llm)));
     assert(*kind_label(LOCAL_LLM));
+    assert(!strcmp(kind_label(IMAGE_CHOICE),tr(T_provider_local_images)));
+    assert(strcmp(kind_label(IMAGE_CHOICE),kind_label(LOCAL_LLM)));
+    for (int height=300;height<=400;height+=10)
+      assert(choice_y(IMAGE_CHOICE,height)+choice_height(height)<=height-46);
   }
   locale = 0;
+  assert(provider_close());
+  active_kind=CUSTOM;
+  provider_tap(60,choice_y(IMAGE_CHOICE,h)+10,w,h);
+  assert(page==LOCAL_IMAGES && active_kind==CUSTOM && !primary());
+  strata_available=true;
+  assert(primary() && image_index==0);
+  provider_tap(60,104+PITCH+9,w,h);
+  assert(image_index==1 && !strcmp(image_choices[image_index].id,"z-image"));
+  provider_key(KEY_UP,true);
+  assert(image_index==0);
+  op=INSTALL_LOCAL;
+  inventory("image-engine -1");
+  assert(phase==T_image_install_engine && !provider_close());
+  inventory("model 42");
+  assert(phase==T_local_ai_model && percent==42);
+  op=IDLE;
+  tap_navigation(w,h);
+  assert(page==CHOOSE && active_kind==CUSTOM);
+  provider_key(KEY_5,true);
+  assert(page==LOCAL_IMAGES && !phase);
+  strata_available=false;
   for (int install = 0; install < 2; ++install) {
     assert(provider_close());
     live = install;
@@ -221,7 +246,7 @@ int main(void) {
   assert(page == LOCAL_AI && !live && first_boot && !dismissed);
   assert(op == STATUS);
   provider_key(KEY_ESCAPE, true);
-  assert(page == CHOOSE && choice_count() == 4 &&
+  assert(page == CHOOSE && choice_count() == 5 &&
          navigation_label() == T_provider_later);
   tap_navigation(w,h);
   assert(closed == 3 && !first_boot && dismissed == 1);

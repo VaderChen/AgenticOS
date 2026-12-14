@@ -3599,6 +3599,10 @@ printf '%s' '木桌上的黃色陶瓷茶壺，右側放一只藍色茶杯' | sud
 printf '%s' '木桌上的黃色陶瓷茶壺，右側放一只藍色茶杯' | sudo agenticos-generate-image 512x512 42 2 > teapots.tar
 ```
 
+在「AI 供應商」的「本地」群組選擇「本地對話」可安裝文字引擎與模型。選擇「本地圖片生成」後，選取 Qwen-Image 2.1 Turbo 或 Z-Image Turbo，按「安裝」下載應用程式和模型。已安裝的模型可按「切換」。圖片設定獨立於對話供應商，切換圖片模型不會清除線上對談的憑證。
+
+x86-64 站台也能用 `sudo agenticos-install-image --activate image` 或 `sudo agenticos-install-image --activate z-image` 完成相同流程。NVIDIA 需要已安裝的 CUDA 或支援的 Vulkan 執行環境。Radeon 使用已安裝的 Qwen4 35B A3B 或 Inkling 2 Mini，會視需要安裝 Strata HIP。若正在使用 Strata，選用新圖片模型會重新啟動該服務。僅下載可使用 `--prepare`，原有模型會保持啟用。
+
 已裝妥對應文字模型與 Strata 的新站台，可使用 `sudo agenticos-install-image` 安裝生圖後端及權重。現有兩站已安裝。使用者可在桌面關閉 Strata，或執行 `sudo agenticos-strata off` 返回原本的文字引擎。
 
 標準八步請求在單張長邊不超過 1,024 像素或雙張長邊不超過 512 像素時，透過私有 Unix socket 使用 sd-server。首次出圖才載入權重，閒置 60 秒、切回文字或取消工作時釋放。三張以上、自訂步數、較大圖片或含有 `<` 標記的提示沿用 sd-cli。沒有安裝 sd-server 或程序無法回應時也可使用 sd-cli。API 回傳的 `strata.warm` 表示本次是否重用同一個生圖程序。

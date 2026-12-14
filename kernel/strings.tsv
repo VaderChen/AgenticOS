@@ -2679,7 +2679,7 @@ ota_interrupted	The previous update stopped. Check for updates again.	上次更�
 not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 않음
 provider_online	Online	線上	オンライン	온라인
 provider_local	Local	本地	ローカル	로컬
-provider_local_llm	Local AI	本地 AI	ローカル AI	로컬 AI
+provider_local_llm	Local chat	本地對話	ローカルチャット	로컬 대화
 local_ai_intro	Choose a model to run on this device.	選擇要在這台裝置上執行的模型。	この端末で実行するモデルを選択します。	이 기기에서 실행할 모델을 선택하세요.
 local_ai_inference_ready	Inference ready	推論服務就緒	推論サービスは準備完了	추론 서비스 준비 완료
 local_ai_inference_unready	Inference unavailable	推論服務暫未就緒	推論サービスは準備中	추론 서비스 사용 불가
@@ -3356,3 +3356,8 @@ local_api_busy	Busy	忙碌	処理中	처리 중
 local_api_rejected	Busy rejects	忙碌拒絕	混雑で拒否	사용 중 거절
 local_api_last	Last	上次	前回	직전
 local_api_cancelled	Cancelled	取消	取消	취소
+provider_local_images	Local image generation	本地圖片生成	ローカル画像生成	로컬 이미지 생성
+image_install_hint	Select a model to install the image engine and download its weights.	選擇模型後，系統會安裝生圖應用程式並下載模型。	モデルを選ぶと画像生成アプリをインストールし、モデルをダウンロードします。	모델을 선택하면 이미지 생성 앱을 설치하고 모델을 다운로드합니다.
+image_install_engine	Installing the image generation engine…	正在安裝圖片生成應用程式…	画像生成アプリをインストール中…	이미지 생성 앱을 설치하는 중…
+image_install_device	A supported NVIDIA or Radeon runtime is required.	需先安裝支援的 NVIDIA 或 Radeon 執行環境。	対応する NVIDIA または Radeon 実行環境が必要です。	지원되는 NVIDIA 또는 Radeon 실행 환경이 필요합니다.
+image_install_ready	Image model selected.	已選用圖片生成模型。	画像生成モデルを選択しました。	이미지 생성 모델을 선택했습니다.
