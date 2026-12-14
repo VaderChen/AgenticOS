@@ -68,11 +68,20 @@ func TestRemember(t *testing.T) {
 			return w
 		}
 		post(`{"op":"resume"}`, 401)
+		if (request{Secure: mode == "https"}).lifetime() != 30*time.Minute {
+			t.Fatal("未勾選記住我時應維持 30 分鐘")
+		}
+		started := time.Now()
 		w := post(`{"op":"login","remember":true,"secure":true}`, 200)
 		cookie = w.Result().Cookies()[0]
-		age := 1800
+		age := 8 * 60 * 60
 		if mode == "https" {
 			age = 604800
+		}
+		expires := b.sessions[cookie.Value]
+		duration := time.Duration(age) * time.Second
+		if expires.Before(started.Add(duration)) || expires.After(time.Now().Add(duration)) {
+			t.Fatal("伺服器期限與 Cookie 不符", mode)
 		}
 		if cookie.MaxAge != age || cookie.Secure != (mode == "https") || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || w.Header().Get("X-Chat-Session") != "" {
 			t.Fatal(mode)

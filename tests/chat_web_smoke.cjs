@@ -41,6 +41,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.selectOption("#login .language","en");
     assert.equal(await p.innerText("#login button"),"Sign in");
     await p.selectOption("#login .language","zh");
+    assert.equal(await p.innerText("#duration"),"8 小時");
     assert(!await p.isChecked("#remember"));
     if(width===375)await p.check("#remember");
     await p.fill("#user","test");await p.fill("#pwd","test");await p.click("#login button");

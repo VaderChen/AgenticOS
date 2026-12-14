@@ -1,8 +1,9 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="",thread="",mode="chat",busy=false,epoch=0,timer,previous="",urls=[];
+const rememberDuration=location.protocol==="https:"?"7 天":"8 小時";
 $("connected").textContent=$("station").textContent=location.host;
-$("duration").textContent=location.protocol==="https:"?t("7 天"):t("30 分鐘");
+$("duration").textContent=t(rememberDuration);
 $("warning").hidden=location.protocol==="https:";
 function node(tag,text,cls){
  const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;
@@ -400,7 +401,7 @@ function markdown(text){
 }
 function changeLanguage(){
  translateUI();selectMode(mode);
- $("duration").textContent=location.protocol==="https:"?t("7 天"):t("30 分鐘");
+ $("duration").textContent=t(rememberDuration);
  $("problem").textContent="";
  if(!token)return;
  if(!thread){

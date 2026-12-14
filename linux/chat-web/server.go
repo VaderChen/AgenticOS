@@ -55,6 +55,9 @@ func (q request) lifetime() time.Duration {
 	if q.Remember && q.Secure {
 		return 7 * 24 * time.Hour
 	}
+	if q.Remember {
+		return 8 * time.Hour
+	}
 	return 30 * time.Minute
 }
 
