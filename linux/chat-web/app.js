@@ -10,7 +10,25 @@ function node(tag,text,cls){
 }
 function status(text,error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function clearImages(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
+let accountKey="",attachmentURL="";
+function setting(key,fallback){
+ if(!accountKey)return fallback;
+ try{return localStorage.getItem(accountKey+key)??fallback}catch{return fallback}
+}
+function rememberSetting(key,value){
+ if(accountKey)try{localStorage.setItem(accountKey+key,value)}catch{}
+}
+function restoreSelect(select,key,fallback){
+ const value=setting(key,fallback);
+ select.value=[...select.options].some(o=>!o.disabled&&o.value===value)?value:fallback;
+}
+function clearAttachment(){
+ if(attachmentURL)URL.revokeObjectURL(attachmentURL);
+ attachmentURL="";$("preview").removeAttribute("src");$("attachment").hidden=true;
+ $("file").value="";$("file").hidden=false;
+}
 function reset(){
+ accountKey="";clearAttachment();
  applyProfile(null);$("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
  $("workspace").hidden=true;$("signin").hidden=false;$("threads").replaceChildren();
  $("messages").replaceChildren();$("composer").reset();$("send").disabled=false;
@@ -25,7 +43,15 @@ async function api(op,data={}){
   if(r.status===401&&op!=="login"&&op!=="resume"){reset();$("problem").textContent=t(msg)}
   throw Error(t(msg));
  }
- if(op==="login"||op==="resume")token=r.headers.get("X-Chat-Session")||"cookie";
+ if(op==="login"||op==="resume"){
+  const info=await r.json();
+  token=r.headers.get("X-Chat-Session")||"cookie";
+  accountKey=info.preferences?"aos.chat."+info.preferences+".":"";
+  const lang=setting("language",preference);
+  if(["zh","en","ja","ko","auto"].includes(lang))preference=lang;
+  translateUI();$("duration").textContent=t(rememberDuration);
+  return info;
+ }
  return (op==="image"||op==="thumbnail")?r.blob():r.json();
 }
 function report(e){status(e.message,true)}
@@ -57,7 +83,12 @@ async function list(cursor=0){
  }
  if(result.next_cursor){const b=node("button",t("更多對話"));b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
 }
-let profileKey="";
+let profileKey="",imageModel="";
+function updateModel(){
+ const name=mode==="generate"?imageModel:$("effort").title;
+ $("connected").title=name;
+ $("connected").textContent=name||(mode==="generate"&&profileKey!=="null"?t("尚未設定生圖模型"):"—");
+}
 function applyProfile(profile){
  const key=JSON.stringify(profile);
  if(key===profileKey)return;
@@ -67,20 +98,27 @@ function applyProfile(profile){
   option.hidden=option.disabled=option.value!=="auto"&&!profile?.efforts?.includes(option.value);
  }
  select.title=profile?.model||"";
- $("connected").title=select.title;
- $("connected").textContent=select.title||"—";
+ restoreSelect(select,"effort."+select.title,"auto");
+ imageModel=profile?.image_model||"";updateModel();
 }
 applyProfile(null);
 function selectMode(m){
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
- $("reuse").hidden=!thread;
- for(const b of $("modes").children)b.setAttribute("aria-pressed",String(b.dataset.mode===m));
+ $("modes").value=m;updateModel();
  $("prompt").placeholder={chat:t("輸入訊息…"),generate:t("描述要生成的畫面或希望修改的地方…")}[m];
 }
-for(const b of $("modes").children)b.onclick=()=>selectMode(b.dataset.mode);
-$("clear").onclick=()=>{$("file").value="";$("last").checked=false};
-$("last").onchange=()=>{if($("last").checked)$("file").value=""};
-$("file").onchange=()=>{if($("file").files.length)$("last").checked=false};
+$("modes").onchange=()=>{selectMode($("modes").value);rememberSetting("mode",mode)};
+$("resolution").onchange=()=>rememberSetting("size",$("resolution").value);
+$("effort").onchange=()=>rememberSetting("effort."+$("effort").title,$("effort").value);
+$("clear").onclick=()=>{clearAttachment();$("file").focus()};
+$("file").onchange=()=>{
+ const file=$("file").files[0];if(!file)return clearAttachment();
+ if(file.size>8*1024*1024){clearAttachment();return report(Error(t("圖片上限為 8 MiB。")))}
+ if(attachmentURL)URL.revokeObjectURL(attachmentURL);
+ const url=attachmentURL=URL.createObjectURL(file);
+ $("preview").onerror=()=>{if(attachmentURL===url){clearAttachment();report(Error(t("讀取原圖失敗")))}};
+ $("preview").src=url;$("file").hidden=true;$("attachment").hidden=false;
+};
 $("menu").onclick=()=>$("sidebar").classList.toggle("open");
 $("chat").addEventListener("click",e=>{if(e.target!==$("menu"))$("sidebar").classList.remove("open")});
 $("new").onclick=()=>choose("");
@@ -88,7 +126,10 @@ $("sync").onclick=()=>{list().catch(report);refresh()};
 function choose(id,title=t("新對話")){
  epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
- $("composer").reset();selectMode("chat");$("messages").replaceChildren();status("");
+ clearAttachment();$("composer").reset();
+ restoreSelect($("resolution"),"size","512x512");
+ restoreSelect($("effort"),"effort."+$("effort").title,"auto");
+ selectMode(setting("mode","chat")==="generate"?"generate":"chat");$("messages").replaceChildren();status("");
  for(const b of $("threads").querySelectorAll("[data-id]"))b.setAttribute("aria-current",String(b.dataset.id===id));
  if(!id){
   const intro=node("div","","empty");intro.append(node("span","","logo"),node("h1",t("想一起完成什麼？")),node("p",t("和設備上的 Agent 對談、生成圖片或修改原圖。")));
@@ -147,7 +188,7 @@ function message(m,seq,prior){
  el.append(node("b",m.role==="user"?t("你"):"Agent"));
  const match=m.role==="assistant"&&m.content.match(/\x60[^\n\x60]*\/(agenticos-[a-f0-9-]{36}\.png)\x60\s*$/);
  let text=m.content;
- if(m.role==="user")text=text.replace(/^\/(?:image\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)/,"");
+ if(m.role==="user")text=text.replace(/^\/(?:(?:image|generate)\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)(?:--size\s+\d+x\d+\s+)?/,"");
  if(match)text=prior?.content.startsWith("/edit-image ")?t("圖片已經修改好了，點選縮圖就能查看原圖。"):t("圖片已經生成好了，點選縮圖就能查看原圖。");
  if(m.role==="assistant")el.append(markdown(text));else el.append(document.createTextNode(text));
  if(match){
@@ -183,7 +224,7 @@ async function refresh(){
  const seq=epoch;refreshing=true;
  let delay=10000;
  try{
-  const live=await api("live",{thread,needProfile:!$("connected").title});if(seq!==epoch||busy)return;
+  const live=await api("live",{thread,needProfile:profileKey==="null"});if(seq!==epoch||busy)return;
   if(live.profile)applyProfile(live.profile);
   const running=live.state!=="idle";delay=running?1000:10000;
   if(running&&thread&&live.thread_id===thread){
@@ -208,15 +249,15 @@ $("composer").onsubmit=async e=>{
  try{
   const file=$("file").files[0];
   if(mode==="chat")body.effort=$("effort").value;
-  else if(file||$("last").checked){
-   body.mode="edit";
-   if(file)body.data=await readImage(file);
+  else{
+   body.size=$("resolution").value;
+   if(file){body.mode="edit";body.data=await readImage(file)}
   }
   if(seq!==epoch)return;
   progress({},body.text);
   const result=await api("send",body);
   if(seq!==epoch)return;
-  epoch++;thread=result.thread_id;$("file").value="";$("last").checked=false;$("reuse").hidden=false;
+  epoch++;thread=result.thread_id;if(body.mode==="edit"&&$("file").files[0]===file)clearAttachment();
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
   list().catch(report);status(t("Agent 已接收"));timer=setTimeout(refresh,300);
@@ -419,7 +460,8 @@ function changeLanguage(){
 }
 for(const select of document.querySelectorAll(".language"))select.onchange=()=>{
  preference=select.value;
- try{localStorage.setItem("agent-language",preference)}catch{}
+ if(token)rememberSetting("language",preference);
+ else try{localStorage.setItem("agent-language",preference)}catch{}
  changeLanguage();
 };
 window.addEventListener("languagechange",()=>{if(preference==="auto")changeLanguage()});

@@ -1461,12 +1461,14 @@ static void verify_graphics_overview(void) {
 static void verify_cpu_cores(void) {
   page = CPU_CORES;
   deliver("BEGIN");
+  deliver("CPU\t32.5");
   deliver("M\titem\tCPU 0\t0.0%\t0\tonline\t98.0%\t2.0%\t0.0%\tpolicy0");
   assert(querying && io_layout(600).count == 1);
   deliver("M\titem\tCPU 7\t\t7\toffline\t\t\t\tpolicy0");
   deliver("M\tcpu_policy\tpolicy0\tdriver\tschedutil\t\t1250.0 MHz\t\t800.0 MHz\t1600.0 MHz\t600.0 MHz\t1800.0 MHz");
   deliver("END");
   assert(health_query.done && !querying && io_layout(600).count == 2);
+  assert(health_query.cpu_busy == 32.5f);
   assert(monitor_key(KEY_DOWN,true,false,900,600));
   assert(monitor_key(KEY_ENTER,true,false,900,600));
   struct IoPageLayout layout = io_layout(600);
@@ -1480,7 +1482,9 @@ static void verify_cpu_cores(void) {
   deliver("BEGIN");
   deliver("M\titem\tCPU 0\t55.0%\t0\tonline\t45.0%\t0.0%\t0.0%\t");
   assert(io_layout(600).group && io_layout(600).policy);
+  assert(health_query.cpu_busy == 32.5f);
   deliver("END");
+  assert(health_query.cpu_busy < 0);
   assert(!io_layout(600).group);
   assert(monitor_key(KEY_ESCAPE,true,false,900,600));
   assert(!*io_detail && io_layout(600).count == 1);

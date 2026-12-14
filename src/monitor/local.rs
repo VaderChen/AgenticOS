@@ -1,4 +1,5 @@
 use super::Metric;
+use super::cpu_usage::{CpuTicks, compare};
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -180,24 +181,6 @@ fn entries(path: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
     out.sort();
     out
 }
-fn cpu(raw: &str) -> Option<(u64, u64)> {
-    let mut fields = raw.lines().next()?.split_whitespace();
-    if fields.next()? != "cpu" {
-        return None;
-    }
-    let mut total: u64 = 0;
-    let mut idle = None;
-    for (i, field) in fields.take(8).enumerate() {
-        let value: u64 = field.parse().ok()?;
-        total = total.checked_add(value)?;
-        match i {
-            3 => idle = Some(value),
-            4 => idle = Some(idle?.checked_add(value)?),
-            _ => {}
-        }
-    }
-    Some((total, idle?))
-}
 fn read_prefix(input: &mut impl Read, dst: &mut [u8]) -> Option<usize> {
     loop {
         match input.read(dst) {
@@ -237,7 +220,7 @@ pub(super) fn memory_fields(raw: &str, complete: bool) -> Option<(u64, u64)> {
 }
 #[derive(Default)]
 pub struct Sampler {
-    last: Option<(u64, u64)>,
+    last: Option<CpuTicks>,
     zones: ThermalZones,
     full_meminfo: Option<Vec<u8>>,
 }
@@ -416,19 +399,10 @@ impl Sampler {
         BufReader::with_capacity(512, file)
             .read_line(&mut input)
             .context("無法讀取 CPU 計數器")?;
-        let current = cpu(&input).context("CPU 計數器無效")?;
-        let Some((total, idle)) = self.last.replace(current) else {
-            return Ok(None);
-        };
-        let dt = current.0.saturating_sub(total);
-        Ok((dt > 0).then(|| {
-            Metric::number(
-                "cpu",
-                "CPU",
-                100.0 * dt.saturating_sub(current.1.saturating_sub(idle)) as f64 / dt as f64,
-                "%",
-            )
-        }))
+        let current = CpuTicks::aggregate(&input).context("CPU 計數器無效")?;
+        let usage = self.last.as_ref().and_then(|before| compare(before, &current));
+        self.last = Some(current);
+        Ok(usage.map(|u| Metric::number("cpu", "CPU", u.busy_percent, "%")))
     }
     pub fn initial_visit(&mut self, on_row: &mut dyn FnMut(usize, &Metric)) -> Result<Vec<Metric>> {
         let start = std::time::Instant::now();
@@ -648,10 +622,6 @@ mod tests {
         assert_eq!(thermal_metric("on-board", 322.0, true).unit, "raw");
         assert_eq!(thermal_metric("on-board", 27500.0, true).value, "27.5");
         assert_eq!(thermal_metric("on-board", 300.0, false).value, "0.3");
-        assert_eq!(cpu("cpu  17 2 10 80 4 3 2 1 7 1"), Some((119, 84)));
-        assert_eq!(cpu("cpu 1 2 3 4\ncpu0 200 2 3 4"), Some((10, 4)));
-        assert_eq!(cpu("cpu 1 2 3"), None);
-        assert_eq!(cpu("cpu 18446744073709551615 1 0 0"), None);
         assert_eq!(
             sampler.memory("MemAvailable: 0 kB\nMemFree: 50 kB\nMemTotal: 100 kB".as_bytes()),
             Some((100, 100))

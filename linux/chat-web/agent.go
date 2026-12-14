@@ -32,10 +32,10 @@ var id = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,22}$")
 var pngName = regexp.MustCompile("^agenticos-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.png$")
 
 type request struct {
-	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run string
-	Confirm, Remember, Secure, NeedProfile                                         bool
-	Before, Cursor                                                                 int
-	Data                                                                           []byte
+	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run, Size string
+	Confirm, Remember, Secure, NeedProfile                                               bool
+	Before, Cursor                                                                       int
+	Data                                                                                 []byte
 }
 type response struct {
 	Status int
@@ -144,16 +144,38 @@ func runImage(name string, data []byte) ([]byte, error) {
 }
 
 type replyProfile struct {
-	Model   string   `json:"model"`
-	Efforts []string `json:"efforts"`
+	ImageModel string   `json:"image_model"`
+	Model      string   `json:"model"`
+	Efforts    []string `json:"efforts"`
+}
+
+// 與桌面生圖程序讀同一份啟用設定，舊設定可能沒有 model_name。
+func imageModel(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var config struct {
+		Name    string `json:"model_name"`
+		Weights string `json:"diffusion_model"`
+	}
+	if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&config) != nil {
+		return ""
+	}
+	if config.Name == "" && config.Weights != "" {
+		return "qwen-image-2.1-turbo"
+	}
+	return config.Name
 }
 
 func currentProfile() replyProfile {
 	var p replyProfile
 	r := cli(false, "", "--reply-profile")
 	if r.Status != 200 || json.Unmarshal(r.Body, &p) != nil {
-		return replyProfile{}
+		p = replyProfile{}
 	}
+	p.ImageModel = imageModel("/opt/agenticos/local-ai/image/current/images.json")
 	return p
 }
 
@@ -177,6 +199,15 @@ func attachProgress(live map[string]any, data []byte) {
 	}
 }
 
+func sizeOption(size string) (string, bool) {
+	switch size {
+	case "":
+		return "", true
+	case "512x512", "640x384", "384x640", "1024x1024", "1280x768", "768x1280":
+		return "--size " + size + " ", true
+	}
+	return "", false
+}
 func agent(q request) response {
 	if _, e := os.Stat("/etc/agenticos/screen-locked"); !os.IsNotExist(e) {
 		return fail(423, "請先在設備上解鎖桌面。")
@@ -299,10 +330,14 @@ func agent(q request) response {
 				return invalid
 			}
 		}
+		size, valid := sizeOption(q.Size)
+		if !valid || (q.Mode == "chat" && size != "") {
+			return invalid
+		}
 		switch q.Mode {
 		case "chat":
 		case "generate":
-			text = "/image " + text
+			text = "/generate " + size + text
 		case "edit":
 			if len(q.Data) > 0 {
 				if len(text) > 1800 || len(q.Data) > limit {
@@ -312,12 +347,12 @@ func agent(q request) response {
 				if e != nil {
 					return fail(400, "請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。")
 				}
-				text = "/edit-image \"" + string(path) + "\" " + text
+				text = "/edit-image \"" + string(path) + "\" " + size + text
 			} else {
 				if dest == "--new" {
 					return fail(400, "請選擇原圖，或先在這個對話生圖。")
 				}
-				text = "/edit-image @1 " + text
+				text = "/edit-image @1 " + size + text
 			}
 		default:
 			return invalid

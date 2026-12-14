@@ -26,7 +26,7 @@ aside{background:#edf3f9;padding:22px 16px;border-right:1px solid var(--edge);di
 nav{overflow:auto;flex:1}
 nav button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:8px 10px;width:100%;background:transparent;border:1px solid transparent;font-size:15px}
 nav button:hover{background:white}
-[aria-current=true],#modes [aria-pressed=true]{background:#dcecff;color:#1056af;border-color:#92bff6}
+[aria-current=true]{background:#dcecff;color:#1056af;border-color:#92bff6}
 #chat{min-height:0;display:grid;grid-template-rows:auto 1fr auto;min-width:0}
 header,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header{background:white;border-bottom:1px solid var(--edge);padding:12px 20px}
@@ -44,10 +44,15 @@ article a{color:var(--blue)}
 #bottom{width:min(100%,840px);padding:0 16px max(16px,env(safe-area-inset-bottom));margin:auto;min-width:0}
 #status{min-height:26px;margin:0 5px 5px}
 #composer{border:1px solid #b5cbe0;background:white;padding:12px;border-radius:18px;box-shadow:0 5px 20px #2846660b}
-#modes{display:flex;gap:5px}
-#modes button{border-color:transparent;font-size:14px;min-height:36px;padding:5px 16px}
-#file{font-size:14px;max-width:75%}
-#clear{font-size:13px;padding:4px 10px}
+#modes,#resolution{font-size:14px;max-width:100%}
+.imageOptions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.imageOptions label{margin:0;min-width:0;line-height:1.4}
+#resolution{flex:none;font-size:14px}
+@media(max-width:520px){.imageOptions{flex-wrap:wrap;gap:6px}.imageOptions label{flex-basis:100%}#resolution{margin-left:auto}}
+#file{font-size:14px;max-width:100%}
+#attachment{position:relative;width:fit-content;margin:6px 6px 0 0}
+#preview{display:block;max-width:128px;max-height:min(128px,18dvh);border-radius:10px;border:1px solid var(--edge)}
+#clear{position:absolute;top:-6px;right:-6px;display:grid;place-items:center;width:28px;height:28px;min-height:0;padding:0;border-radius:50%;box-shadow:0 1px 5px #162a4440}
 #prompt{display:block;margin:0 0 12px;resize:vertical;width:100%;line-height:1.5;border:1px solid #c4d3e2;border-radius:8px;padding:6px 8px;height:calc(3em + 14px);min-height:calc(3em + 14px);max-height:max(27vh,3em + 14px)}
 #prompt:focus,#prompt:focus-visible{outline:0 none transparent;border-color:var(--blue)}
 @media(forced-colors:active){#prompt:focus,#prompt:focus-visible{outline:1px solid Highlight}}
@@ -62,13 +67,10 @@ article a{color:var(--blue)}
 .entry button:hover{background:#fff9}
 .entry button:focus-visible{outline-offset:-3px}
 .entry .options{flex:0 0 40px;text-align:center;font-weight:bold;padding:0;font-size:19px}
-#strength,#reuse{margin:0;display:flex;align-items:center;gap:8px}
+#strength{margin:0;display:flex;align-items:center;gap:8px}
 .sendActions{display:flex;align-items:center;gap:12px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
 #upload:not([hidden]){margin-bottom:10px}
-#effort,#name{font:inherit;color:inherit;border-radius:9px;border:1px solid #afc3d6;background:white;padding:7px 10px;min-height:42px}
-#reuse{width:fit-content;margin-top:8px}
-#last{width:18px;height:18px;margin:0}
-#upload label{margin:10px 0 6px}
+#effort,#name,#modes,#resolution{font:inherit;color:inherit;border-radius:9px;border:1px solid #afc3d6;background:white;padding:7px 10px;min-height:42px}
 dialog{color:inherit;border:1px solid var(--edge);border-radius:18px;padding:24px;width:min(390px,92vw);box-shadow:0 12px 50px #28466633}
 dialog::backdrop{background:#102d504d}
 dialog h2{font-size:19px;color:inherit}
@@ -126,7 +128,7 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
 #nameField{margin-top:10px}
 #manageTitle{margin:0;font-size:16px}
 #composer footer{flex-wrap:wrap}
-@media(max-width:420px){#modes button{padding-inline:10px}#send{padding-inline:12px}#strength{gap:5px}}
+@media(max-width:420px){#modes{padding-inline:6px}#send{padding-inline:12px}#strength{gap:5px}}
 #question{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
 #question p{width:100%;color:inherit;font-size:inherit}
 #question input{border:1px solid var(--edge);border-radius:9px;padding:8px;min-width:0;flex:1 1 150px}

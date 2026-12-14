@@ -97,6 +97,7 @@ static struct {
   pid_t retired;
   int cursor;
   bool reader, queued, done, limited;
+  float cpu_busy, pending_cpu_busy;
 } health_query;
 static struct ProcessTarget {
   unsigned pid;
@@ -1234,6 +1235,7 @@ static void receive_line(char *s) {
     receiving=true;
     querying = true;
     pending = batch_total = 0;
+    if (page == CPU_CORES) health_query.pending_cpu_busy = -1;
     if (page == BOOT) pending_boot_runs = (struct BootRuns){0};
     if (live_device_page()) health_query.limited = false;
     if (page == PROCESSES) stream_process_rows = process_view_begin();
@@ -1246,6 +1248,10 @@ static void receive_line(char *s) {
     if (read_boot_run(&rest,&runs.earliest) && read_boot_run(&rest,&runs.latest) &&
         !rest && runs.latest.measured)
       pending_boot_runs = runs;
+    return;
+  }
+  if (page == CPU_CORES && receiving && !strncmp(s,"CPU\t",4)) {
+    health_query.pending_cpu_busy = chart_percent(s+4);
     return;
   }
   if (health_page() && !strcmp(s,"LIMIT")) {
@@ -1349,6 +1355,7 @@ static void receive_line(char *s) {
     }
     receiving=false;
     querying = false;
+    if (page == CPU_CORES) health_query.cpu_busy = health_query.pending_cpu_busy;
     struct Row *previous = rows;
     rows = batch;
     batch = previous;
@@ -3045,6 +3052,10 @@ static void draw_io(int x, int right, int h) {
       control_row(option.x,option.y,option.w,option.h,active);
       row_label(option.x+2,option.y,option.w-4,option.h,tr(titles[i]),INK,1,true);
     }
+  } else if (page == CPU_CORES && !*io_detail && health_query.done && health_query.cpu_busy >= 0) {
+    char overall[96];
+    snprintf(overall,sizeof overall,"%s  %.1f%%",tr(subtitle),health_query.cpu_busy);
+    label(x,54,overall,DIM,1,right);
   } else label(x,54,tr(subtitle),DIM,1,health_button ? block_devices_button(right).x-8 : right);
   if (health_button) {
     control_icon_action(block_devices_button(right),IC_TREE,T_block_devices,false);

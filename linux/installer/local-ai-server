@@ -64,10 +64,15 @@ elif [ "$model_id" = qwen3-0.6b ]; then
     memory=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
     if [ "${memory:-0}" -ge 4194304 ]; then context=16384; fi
 fi
+# 共用 CUDA 時讓閒置對話模型及早歸還顯存。
+idle=180
+if [ -c /dev/nvidiactl ] && [ -r /opt/agenticos/local-ai/image/current/images.json ]; then
+    idle=30
+fi
 set -- --model "$data/$directory/$file" --alias "$alias" \
     --host "$bind" --port 17865 --api-key-file "$data/api-key" \
     --ctx-size "${LLAMA_ARG_CTX_SIZE:-$context}" \
-    --parallel 1 --jinja --no-ui --sleep-idle-seconds 180
+    --parallel 1 --jinja --no-ui --sleep-idle-seconds "$idle"
 if [ "$runtime" = modern ]; then
     set -- "$@" --load-mode mmap
     template=/usr/local/libexec/local-ai-inkling-direct.jinja

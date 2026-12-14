@@ -619,7 +619,7 @@ fn verification_catalog() -> Vec<(&'static agent::Tool, &'static [&'static str])
                 "filesystem_capacity_for_path" => {
                     &["/bytes/available", "/inodes/available", "/read_only"]
                 }
-                "cpu_activity" => &["/cpus/0/online", "/cpus/0/usage/busy_percent"],
+                "cpu_activity" => &["/overall/busy_percent", "/cpus/0/online", "/cpus/0/usage/busy_percent"],
                 _ => return None,
             };
             Some((tool, pointers))

@@ -10,7 +10,7 @@ import (
 
 func TestAccess(t *testing.T) {
 	count := 0
-	b := broker{map[string]time.Time{}, map[string][]time.Time{}, func(q request) bool { return q.User == "test" && q.Password == "測試" }, func(q request) response { count++; return ok() }}
+	b := broker{map[string]loginSession{}, map[string][]time.Time{}, func(q request) bool { return q.User == "test" && q.Password == "測試" }, func(q request) response { count++; return ok() }}
 	h := handler("https", "127.0.0.1:8443", b.handle)
 	post := func(origin, token, s string, want int) string {
 		r := httptest.NewRequest("POST", "https://127.0.0.1:8443/api", strings.NewReader(s))
@@ -36,7 +36,7 @@ func TestAccess(t *testing.T) {
 	post(origin, token, "{\"op\":\"logout\"}", 200)
 	post(origin, token, "{}", 401)
 	token = post(origin, "", login, 200)
-	b.sessions[token] = time.Now().Add(-time.Second)
+	b.sessions[token] = loginSession{expires: time.Now().Add(-time.Second)}
 	post(origin, token, "{}", 401)
 	for range 5 {
 		post(origin, "", "{\"op\":\"login\"}", 401)
@@ -49,7 +49,7 @@ func TestAccess(t *testing.T) {
 
 func TestRemember(t *testing.T) {
 	for _, mode := range []string{"http", "https"} {
-		b := broker{map[string]time.Time{}, map[string][]time.Time{}, func(request) bool { return true }, func(request) response { return ok() }}
+		b := broker{map[string]loginSession{}, map[string][]time.Time{}, func(request) bool { return true }, func(request) response { return ok() }}
 		h := handler(mode, "127.0.0.1:8080", b.handle)
 		var cookie *http.Cookie
 		post := func(body string, status int) *httptest.ResponseRecorder {
@@ -78,7 +78,7 @@ func TestRemember(t *testing.T) {
 		if mode == "https" {
 			age = 604800
 		}
-		expires := b.sessions[cookie.Value]
+		expires := b.sessions[cookie.Value].expires
 		duration := time.Duration(age) * time.Second
 		if expires.Before(started.Add(duration)) || expires.After(time.Now().Add(duration)) {
 			t.Fatal("伺服器期限與 Cookie 不符", mode)
@@ -86,7 +86,9 @@ func TestRemember(t *testing.T) {
 		if cookie.MaxAge != age || cookie.Secure != (mode == "https") || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || w.Header().Get("X-Chat-Session") != "" {
 			t.Fatal(mode)
 		}
-		post(`{"op":"resume"}`, 200)
+		if resumed := post(`{"op":"resume"}`, 200); resumed.Body.String() != w.Body.String() || !strings.Contains(resumed.Body.String(), "preferences") {
+			t.Fatal("偏好識別碼不一致")
+		}
 		if post(`{"op":"logout"}`, 200).Result().Cookies()[0].MaxAge >= 0 {
 			t.Fatal("logout")
 		}

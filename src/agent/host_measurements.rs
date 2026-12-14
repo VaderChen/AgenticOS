@@ -57,6 +57,10 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         "幾張",
         "各為",
         "使用率",
+        "使用状況",
+        "cpu usage",
+        "cpu utilization",
+        "점유율",
         "사용률",
         "使用量",
     ]) {
@@ -100,6 +104,8 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         && has(&[
             "使用率",
             "負載",
+            "負荷",
+            "부하",
             "usage",
             "utilization",
             "load",
@@ -108,7 +114,10 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
             "점유율",
         ])
     {
-        probes.push(("system_pressure", json!({})));
+        probes.push(("cpu_activity", json!({"cursor":"0","mode":"sample"})));
+        if has(&["負載", "load", "壓力", "pressure", "psi", "負荷", "부하"]) {
+            probes.push(("system_pressure", json!({})));
+        }
     }
     probes
 }
@@ -146,6 +155,19 @@ fn station_measurements_select_current_host_only() {
     ] {
         assert_eq!(requested(q), [("gpu_status", json!({"cursor":"0"}))]);
     }
+    for q in [
+        "請告訴我目前的 CPU 使用率",
+        "CPU usage",
+        "このCPUの使用率",
+        "현재 CPU 점유율",
+    ] {
+        assert_eq!(
+            requested(q),
+            [("cpu_activity", json!({"cursor":"0","mode":"sample"}))]
+        );
+    }
+    assert_eq!(requested("目前 CPU 負載")[1].0, "system_pressure");
+    assert!(requested("如何查 CPU 使用率？").is_empty());
     assert_eq!(requested("目前系統記憶體與 GPU 狀態").len(), 2);
     assert!(requested("如何查詢目前 GPU 使用率？").is_empty());
     assert!(requested("目前天氣").is_empty());

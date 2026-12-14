@@ -107,6 +107,17 @@ impl Devices {
 
 // nvidia-smi 的編號不一定與 CUDA 一致。多卡或查不到時不猜測裝置。
 pub(super) fn free_cuda_mib() -> Option<u64> {
+    // 參考圖的語意判斷可能剛喚醒同一張卡上的對話模型。
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let mut free = query_cuda_mib()?;
+    while free < 2048 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(1));
+        free = query_cuda_mib()?;
+    }
+    Some(free)
+}
+
+fn query_cuda_mib() -> Option<u64> {
     let raw = probe(
         Command::new(process::executable("nvidia-smi")?)
             .env("LC_ALL", "C")

@@ -7,13 +7,14 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
    for(const width of [375,1100]){
     const p=await browser.newPage({locale:width===375?"ko-KR":"ja-JP",viewport:{width,height:740}});
     p.setDefaultTimeout(4000);
-    const sent=[],images=[],edits=[];let waiting=false,remembered=false,polls=0;let profile={model:"Qwen4",efforts:["none","low","high","xhigh"]};let hits=[{id:"abc",title:"測試"}];
+    const sent=[],images=[],edits=[];let waiting=false,remembered=false,polls=0;let profile={model:"Qwen4",image_model:"qwen-image-2.1-turbo",efforts:["none","low","high","xhigh"]};let hits=[{id:"abc",title:"測試"}];
     await p.route("**/*",route=>{
      const req=route.request(),path=new URL(req.url()).pathname;
+     if(req.url().startsWith("blob:"))return route.continue();
      if(path==="/api"){
       const q=req.postDataJSON();
-      if(q.op==="resume")return route.fulfill({status:remembered?200:401,json:{}});
-      if(q.op==="login"){remembered=q.remember;return route.fulfill({headers:remembered?{}:{"X-Chat-Session":"test"},json:{}})}
+      if(q.op==="resume")return route.fulfill({status:remembered?200:401,json:{preferences:"test-user"}});
+      if(q.op==="login"){remembered=q.remember;return route.fulfill({headers:remembered?{}:{"X-Chat-Session":"test"},json:{preferences:q.user+"-user"}})}
       if(remembered){assert.equal(req.headers().authorization,undefined);if(q.op==="logout")remembered=false}
       else
       assert.equal(req.headers().authorization,"Bearer test");
@@ -56,7 +57,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Inkling");
     assert.equal(await p.textContent("#connected"),"Inkling");
     await p.selectOption("#effort","medium");
-    profile={model:"Qwen4",efforts:["none","low","high","xhigh"]};
+    profile={model:"Qwen4",image_model:"qwen-image-2.1-turbo",efforts:["none","low","high","xhigh"]};
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Qwen4");
     assert.equal(await p.inputValue("#effort"),"auto");
     assert.equal(await p.textContent("#connected"),"Qwen4");
@@ -77,9 +78,26 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      }));
     }
     for(const mode of ["chat","generate","edit"]){
-     await p.click('[data-mode="'+(mode==="chat"?"chat":"generate")+'"]');
+     await p.selectOption("#modes",mode==="chat"?"chat":"generate");
+     assert.equal(await p.textContent("#connected"),mode==="chat"?"Qwen4":"qwen-image-2.1-turbo");
      if(mode==="chat")await p.selectOption("#effort","high");
-     if(mode==="edit")await p.check("#last");
+     if(mode==="generate"){
+      assert.equal(await p.locator("#last").count(),0);
+      assert.deepEqual(await p.locator("#resolution optgroup").evaluateAll(groups=>groups.map(g=>[g.label,g.children.length])),[["標準",3],["高解析",3]]);
+      await p.selectOption("#resolution","640x384");
+      assert(await p.evaluate(()=>{
+       const size=document.querySelector("#resolution").getBoundingClientRect(),prompt=document.querySelector("#prompt").getBoundingClientRect();
+       return size.bottom<prompt.top&&Math.abs(prompt.right-size.right)<2;
+      }));
+     }
+     if(mode==="edit"){
+      const photo={name:"tiny.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")};
+      await p.setInputFiles("#file",photo);
+      await p.waitForSelector("#preview:visible");
+      await p.click("#clear");assert(await p.isVisible("#file"));assert(!await p.isVisible("#preview"));
+      await p.setInputFiles("#file",photo);await p.waitForSelector("#preview:visible");
+      await p.selectOption("#resolution","768x1280");
+     }
      await p.fill("#prompt","測試");
      assert(await p.locator("#prompt").evaluate(el=>{
       const style=getComputedStyle(el);
@@ -137,9 +155,15 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.locator(".markdown tr").count(),2);
     assert.equal(await p.locator(".markdown a").count(),0);
     assert.equal(await p.innerText(".markdown pre code"),"echo ok");
+    await p.selectOption("#modes","chat");
+    assert.equal(await p.textContent("#connected"),"Qwen4");
+    await p.selectOption("#modes","generate");
     assert.equal(sent[0].effort,"high");
     assert.equal(sent[1].effort,undefined);
-    assert.equal(await p.locator("#modes button").count(),2);
+    assert.equal(await p.locator("select#modes option").count(),2);
+    assert.equal(sent[1].size,"640x384");assert.equal(sent[2].size,"768x1280");
+    assert(sent[2].data);assert(!await p.isVisible("#preview"));
+    assert.equal(await p.inputValue("#modes"),"generate");
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#send").getBoundingClientRect().top-document.querySelector("#prompt").getBoundingClientRect().bottom>=12));
     await p.waitForSelector(".thumbnail img");
     assert(!images.includes("image"));
@@ -159,7 +183,21 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.waitForSelector(".options",{state:"detached"});
     assert.deepEqual(edits[1],{op:"delete",thread:"abc",confirm:true});
     if(width<720)await p.click("#menu");
-    await p.click("#logout");await p.waitForSelector("#login");assert(!remembered);await p.close();
+    assert.equal(await p.inputValue("#modes"),"generate");
+    assert.equal(await p.inputValue("#resolution"),"768x1280");
+    assert.equal(await p.inputValue("#effort"),"high");
+    if(remembered){
+     await p.reload();await p.waitForSelector("#workspace");
+     await p.waitForFunction(()=>document.querySelector("#effort").value==="high");
+     assert.equal(await p.inputValue("#resolution"),"768x1280");assert.equal(await p.inputValue("#modes"),"generate");
+     assert(!await p.isVisible("#preview"));
+     if(width<720)await p.click("#menu");
+    }
+    await p.click("#logout");await p.waitForSelector("#login");assert(!remembered);
+    await p.fill("#user","other");await p.fill("#pwd","test");await p.click("#login button");await p.waitForSelector("#workspace");
+    assert.equal(await p.inputValue("#modes"),"chat");assert.equal(await p.inputValue("#resolution"),"512x512");
+    assert.equal(await p.inputValue("#effort"),"auto");
+    await p.close();
     console.log(engine.name(),width,"通過");
    }
   }finally{await browser.close()}

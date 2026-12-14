@@ -16,13 +16,14 @@ use agenticos::monitor::cgroup_scope;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/connection_view.rs"]
 mod connection_view;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "agenticos-monitor/cpu_activity.rs"]
 mod cpu_activity;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/cpu_cgroup.rs"]
 mod cpu_cgroup;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use agenticos::monitor::cpu_list;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/disk_latency.rs"]

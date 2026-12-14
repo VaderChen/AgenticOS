@@ -25,10 +25,17 @@ HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencr
 重新整理|Refresh|更新|새로 고침
 對話模式|Mode|モード|모드
 對談|Chat|チャット|채팅
-生成|Generate|生成|생성
+圖片生成|Image generation|画像生成|이미지 생성
 上傳原圖以修改，或直接輸入描述生圖|Upload an image to edit, or describe a new one.|編集する画像を選ぶか、生成する画像を説明してください。|수정할 이미지를 올리거나 새 이미지에 대한 설명을 입력하세요.
 移除|Remove|取り消す|제거
-使用上一張|Use previous image|前の画像を使う|이전 이미지 사용
+標準|Standard|標準|표준
+高解析|High resolution|高解像度|고해상도
+正方形|Square|正方形|정사각형
+橫向|Landscape|横長|가로
+直向|Portrait|縦長|세로
+解析度|Resolution|解像度|해상도
+尚未設定生圖模型|No image model configured|画像モデル未設定|이미지 모델 미설정
+原圖預覽|Source preview|元画像のプレビュー|원본 미리보기
 輸入訊息|Message|メッセージ|메시지
 輸入訊息…|Write a message…|メッセージを入力…|메시지 입력…
 描述要生成的畫面或希望修改的地方…|Describe the image or changes…|画像や変更内容を説明…|이미지 또는 수정 사항 설명…
@@ -50,7 +57,7 @@ HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencr
 重新命名|Rename|名前を変更|이름 변경
 刪除|Delete|削除|삭제
 對話名稱|Chat name|チャット名|채팅 이름
-這會同步刪除設備上的 Agent 對話，無法復原。已儲存的圖片會保留。|This also deletes the chat on the device. This cannot be undone. Saved images are kept.|デバイス上の会話も削除されます。元に戻せません。保存済みの画像は残ります。|기기에서도 채팅이 삭제되며 복구할 수 없습니다. 저장한 이미지는 유지됩니다.
+這會同步刪除設備上的對話及專屬生成圖片，無法復原。原圖與其他對話引用的圖片會保留。|This permanently deletes the chat and its generated images from the device. Originals and images used in other chats are kept.|デバイスの会話と専用の生成画像を削除します。元に戻せません。元画像と他の会話で使用中の画像は残ります。|기기의 대화와 해당 대화에서만 쓰는 생성 이미지를 영구 삭제합니다. 원본과 다른 대화의 이미지는 유지됩니다.
 取消|Cancel|キャンセル|취소
 儲存|Save|保存|저장
 原圖|Original image|元の画像|원본
@@ -107,12 +114,19 @@ const staticLabels=[];
 const walker=document.createTreeWalker(document,NodeFilter.SHOW_TEXT);
 while(walker.nextNode()){
  const n=walker.currentNode,key=n.data.trim();
- if(translations.has(key))staticLabels.push(()=>{n.data=t(key)+(n.parentElement.tagName==="LABEL"?" ":"")});
+ if(translations.has(key))staticLabels.push(()=>{n.data=t(key)+(n.parentElement?.tagName==="LABEL"?" ":"")});
 }
 for(const el of document.querySelectorAll("[aria-label],[alt],[placeholder]")){
  for(const attr of ["aria-label","alt","placeholder"]){
   const key=el.getAttribute(attr);
   if(translations.has(key))staticLabels.push(()=>el.setAttribute(attr,t(key)));
+ }
+}
+for(const group of document.querySelectorAll("#resolution optgroup")){
+ staticLabels.push(()=>group.label=t(group.dataset.group));
+ for(const option of group.children){
+  const [shape,pixels]=option.textContent.split(" · ");
+  staticLabels.push(()=>option.textContent=t(shape)+" · "+pixels);
  }
 }
 function translateUI(){

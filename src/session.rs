@@ -313,10 +313,18 @@ impl Session {
     fn remove_conversation(&mut self, v: &str) -> Result<()> {
         let previous = self.store.desktop.current.clone();
         let existed = self.native_provider && self.store.desktop.threads.iter().any(|t| t.id == v);
+        #[cfg(target_os = "linux")]
+        let generated = self.store.desktop.threads.iter().find(|thread| thread.id == v)
+            .map(|thread| images::cleanup::owned(&thread.messages, self.store.followup_directory()))
+            .unwrap_or_default();
         self.store.update(|d| {
             d.delete_thread(v);
             Ok(())
         })?;
+        #[cfg(target_os = "linux")]
+        if let Err(error) = images::cleanup::remove(generated, self.store.followup_directory(), &self.store.desktop.threads) {
+            eprintln!("對話已刪除，但圖片清理未完成。{error}");
+        }
         if existed {
             self.wire.send(CONVERSATION_EDIT, &format!("draft-deleted\t{v}"))?;
         }
@@ -2523,7 +2531,7 @@ impl Session {
             }
             #[cfg(target_os = "linux")]
             if pending.is_some() && until.is_none() && images::matches(&question.content)
-                && let Some(answer) = images::answer(&question.content, &self.store.desktop.active()?.messages, self.store.followup_directory(), &stop)
+                && let Some(answer) = images::answer(&question.content, &self.store.desktop.active()?.messages, self.store.followup_directory(), &stop, self.provider.as_ref().map(|(_, model)| model.as_ref()))
             {
                 return Ok(answer);
             }

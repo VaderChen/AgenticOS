@@ -1,5 +1,6 @@
 //! 同時查閱 Linux 的每核心使用率與共用的 CPUFreq 政策。
 use super::cpu_list::CpuList;
+use agenticos::monitor::cpu_usage::{CpuTicks, Usage, compare};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -18,11 +19,6 @@ const PROC_STAT: &str = "/proc/stat";
 const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 const POLICY_PERIOD: Duration = Duration::from_secs(5);
 
-struct CpuTicks {
-    values: [u64; 8],
-    fields: usize,
-}
-
 fn parse_ticks(text: &str) -> Result<BTreeMap<u32, CpuTicks>> {
     let mut per_cpu = BTreeMap::new();
     for line in text.lines() {
@@ -34,54 +30,11 @@ fn parse_ticks(text: &str) -> Result<BTreeMap<u32, CpuTicks>> {
             continue;
         }
         let cpu: u32 = label.parse().context("核心的 CPU 編號無效")?;
-        let mut values = [0; 8];
-        let mut fields = 0;
-        // guest 與 guest_nice 已算在 user 與 nice，忽略後兩欄。
-        for (target, value) in values.iter_mut().zip(cells) {
-            *target = value
-                .parse()
-                .with_context(|| format!("CPU {cpu} 的計數無效"))?;
-            fields += 1;
-        }
-        ensure!(fields >= 4, "CPU {cpu} 的基本計數不完整");
-        ensure!(
-            per_cpu.insert(cpu, CpuTicks { values, fields }).is_none(),
-            "CPU {cpu} 的計數重複"
-        );
+        let ticks =
+            CpuTicks::parse(cells).with_context(|| format!("CPU {cpu} 的計數無效或不完整"))?;
+        ensure!(per_cpu.insert(cpu, ticks).is_none(), "CPU {cpu} 的計數重複");
     }
     Ok(per_cpu)
-}
-
-#[derive(Serialize)]
-struct Usage {
-    busy_percent: f64,
-    idle_percent: f64,
-    iowait_percent: Option<f64>,
-    steal_percent: Option<f64>,
-}
-
-fn compare(before: &CpuTicks, after: &CpuTicks) -> Option<Usage> {
-    if before.fields != after.fields {
-        return None;
-    }
-    let mut delta = [0; 8];
-    for (i, value) in delta.iter_mut().enumerate() {
-        // iowait 也可能回落。任一計數不連續時，這個 CPU 的總量不可比較。
-        *value = after.values[i].checked_sub(before.values[i])?;
-    }
-    let total: u128 = delta.iter().copied().map(u128::from).sum();
-    if total == 0 {
-        return None;
-    }
-    let ratio = |ticks: u128| ticks as f64 * 100.0 / total as f64;
-    Some(Usage {
-        busy_percent: ratio(
-            total - u128::from(delta[3]) - u128::from(delta[4]) - u128::from(delta[7]),
-        ),
-        idle_percent: ratio(delta[3].into()),
-        iowait_percent: (after.fields > 4).then(|| ratio(delta[4].into())),
-        steal_percent: (after.fields > 7).then(|| ratio(delta[7].into())),
-    })
 }
 
 fn cpu_list(sys: &Path, name: &str) -> Option<CpuList> {
@@ -89,6 +42,7 @@ fn cpu_list(sys: &Path, name: &str) -> Option<CpuList> {
 }
 
 struct Snapshot {
+    aggregate: Option<CpuTicks>,
     ticks: BTreeMap<u32, CpuTicks>,
     online: Option<CpuList>,
 }
@@ -97,6 +51,7 @@ impl Snapshot {
     fn read(sys: &Path, stat: &Path) -> Result<Self> {
         let ticks = fs::read_to_string(stat).context("無法讀取 /proc/stat")?;
         Ok(Self {
+            aggregate: CpuTicks::aggregate(&ticks),
             ticks: parse_ticks(&ticks)?,
             online: cpu_list(sys, "online"),
         })
@@ -111,6 +66,10 @@ impl Snapshot {
             return None;
         }
         compare(previous.ticks.get(&cpu)?, self.ticks.get(&cpu)?)
+    }
+
+    fn overall(&self, previous: &Self) -> Option<Usage> {
+        compare(previous.aggregate.as_ref()?, self.aggregate.as_ref()?)
     }
 
     fn topology_changed(&self, previous: &Self) -> bool {
@@ -181,6 +140,7 @@ struct Cpu {
 struct Report {
     scope: &'static str,
     sample_ms: Option<u128>,
+    overall: Option<Usage>,
     cpus: Vec<Cpu>,
     frequency_policies: Vec<Policy>,
     next_cursor: Option<u32>,
@@ -238,6 +198,7 @@ fn page(
     Report {
         scope: "kernel_visible_cpus",
         sample_ms: None,
+        overall: previous.and_then(|prev| current.overall(prev)),
         cpus,
         frequency_policies,
         next_cursor: ids.next(),
@@ -252,6 +213,10 @@ fn write_ui_frame(out: &mut impl Write, report: &Report) -> io::Result<()> {
             format!("{:.1} MHz", value as f64 / 1000.0)
         })
     };
+    // 總量不占核心與調頻政策的列數上限。
+    if let Some(all) = &report.overall {
+        writeln!(out, "CPU\t{:.1}", all.busy_percent)?;
+    }
     for cpu in &report.cpus {
         let usage = cpu.usage.as_ref();
         let state = cpu
@@ -292,6 +257,7 @@ fn write_ui_frame(out: &mut impl Write, report: &Report) -> io::Result<()> {
 }
 
 fn refresh_usages(report: &mut Report, current: &Snapshot, previous: &Snapshot) {
+    report.overall = current.overall(previous);
     for cpu in &mut report.cpus {
         cpu.online = current.online(cpu.cpu);
         cpu.usage = current.usage(previous, cpu.cpu);
@@ -375,6 +341,16 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     }
     println!("CPU\t狀態\t忙碌 %\t閒置 %\tI/O 等待 %\tSteal %\t調頻政策");
     let percent = |value: Option<f64>| value.map_or_else(|| "—".into(), |n| format!("{n:.1}"));
+    if sample {
+        let all = report.overall.as_ref();
+        println!(
+            "整機\t—\t{}\t{}\t{}\t{}\t—",
+            percent(all.map(|u| u.busy_percent)),
+            percent(all.map(|u| u.idle_percent)),
+            percent(all.and_then(|u| u.iowait_percent)),
+            percent(all.and_then(|u| u.steal_percent))
+        );
+    }
     for cpu in &report.cpus {
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -424,6 +400,7 @@ mod tests {
     fn compares_matching_online_cpus_without_double_counting_guest_time() -> Result<()> {
         let snapshot = |text, online| -> Result<Snapshot> {
             Ok(Snapshot {
+                aggregate: CpuTicks::aggregate(text),
                 ticks: parse_ticks(text)?,
                 online: CpuList::parse(online),
             })
@@ -456,6 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn cpu_usage_is_independent_of_page_and_missing_samples() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stat = root.path().join("stat");
+        fs::write(&stat, "cpu 0 0 0 0\ncpu0 0 0 0 0\ncpu16 0 0 0 0")?;
+        let before = Snapshot::read(root.path(), &stat)?;
+        fs::write(&stat, "cpu 30 0 0 70\ncpu0 30 0 0 0\ncpu16 0 0 0 70")?;
+        let after = Snapshot::read(root.path(), &stat)?;
+        for cursor in [0, 16, 17] {
+            let report = page(root.path(), &after, Some(&before), cursor, 1);
+            let mut wire = Vec::new();
+            write_ui_frame(&mut wire, &report)?;
+            assert!(wire.starts_with(b"CPU\t30.0\n"));
+            assert_eq!(report.overall.unwrap().busy_percent, 30.);
+        }
+        assert!(page(root.path(), &after, None, 0, 1).overall.is_none());
+        assert!(before.overall(&after).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn pages_cpu_ids_and_reuses_modern_and_legacy_policies() -> Result<()> {
         let sandbox = tempfile::tempdir()?;
         let sys = sandbox.path();
@@ -480,6 +477,7 @@ mod tests {
         fs::write(legacy.join("cpuinfo_cur_freq"), "750000\n")?;
         symlink("../cpu2/cpufreq", sys.join("cpu16/cpufreq"))?;
         let current = Snapshot {
+            aggregate: None,
             ticks: parse_ticks("cpu0 0 0 0 10\ncpu1 1 0 0 10")?,
             online: CpuList::parse("0-2,4-19"),
         };
@@ -525,10 +523,12 @@ mod tests {
             symlink("../cpufreq/policy0", core.join("cpufreq"))?;
         }
         let previous = Snapshot {
+            aggregate: None,
             ticks: parse_ticks("cpu0 100 0 0 100\ncpu1 0 0 0 100")?,
             online: CpuList::parse("0-1"),
         };
         let current = Snapshot {
+            aggregate: None,
             ticks: parse_ticks("cpu0 100 0 0 200\ncpu1 50 0 0 150")?,
             online: CpuList::parse("0-1"),
         };

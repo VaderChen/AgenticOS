@@ -1,5 +1,7 @@
 //! Session 和本機工具共用的單張本地生圖流程。
 mod placement;
+mod intent;
+pub(super) mod cleanup;
 use crate::{
     process,
     store::Message,
@@ -29,6 +31,12 @@ enum ImageSize {
     Landscape,
     #[serde(rename = "384x640")]
     Portrait,
+    #[serde(rename = "1024x1024")]
+    LargeSquare,
+    #[serde(rename = "1280x768")]
+    LargeLandscape,
+    #[serde(rename = "768x1280")]
+    LargePortrait,
     #[serde(rename = "auto")]
     Auto,
 }
@@ -39,6 +47,9 @@ impl ImageSize {
             Self::Square => (512, 512),
             Self::Landscape => (640, 384),
             Self::Portrait => (384, 640),
+            Self::LargeSquare => (1024, 1024),
+            Self::LargeLandscape => (1280, 768),
+            Self::LargePortrait => (768, 1280),
             Self::Auto => {
                 let (w, h) = source.context("自動比例只適用於圖生圖")?;
                 // 正方形與 5:3 保留相同面積時，原圖長短邊比為 √(5/3)。
@@ -120,6 +131,7 @@ fn command(text: &str) -> Option<(bool, &str)> {
     let text = text.trim();
     for (key, edit) in [
         ("/image", false),
+        ("/generate", false),
         ("/edit-image", true),
         ("文生圖", false),
         ("圖生圖", true),
@@ -242,7 +254,7 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
             .next()
             .unwrap_or_default();
         let usage = match key {
-            "--size" => "請指定 --size 512x512、640x384 或 384x640，再加上圖片描述",
+            "--size" => "請指定 --size 512x512、640x384、384x640、1024x1024、1280x768 或 768x1280，再加上圖片描述",
             "--seed" => "請輸入 --seed 0 到 2147483647，再加上圖片描述",
             "--strength" => "請輸入 --strength 10% 到 95%，再加上修改描述",
             _ => break,
@@ -528,7 +540,7 @@ pub fn worker() -> Result<()> {
 }
 
 pub(crate) fn run(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Output> {
-    let (mut cmd, _) = crate::desktop_account::command()?;
+    let mut cmd = crate::desktop_account::image_command()?;
     #[cfg(test)]
     if let Some(path) = std::env::var_os("AOS_TEST_IMAGE_BINARY") {
         cmd = crate::desktop_account::command_for(Path::new(&path))?.0;
@@ -554,11 +566,16 @@ pub(super) fn answer(
     text: &str,
     history: &[Message],
     dir: &Path,
-    stop: &AtomicBool,
+    stop: &std::sync::Arc<AtomicBool>,
+    model: Option<&dyn crate::responses::Model>,
 ) -> Option<String> {
     let (edit, prompt) = command(text)?;
     let reply = || -> Result<String> {
-        let output = run(parse(edit, prompt, history)?, Some(stop), None)?;
+        let mut job = parse(edit, prompt, history)?;
+        if text.trim_start().starts_with("/generate") {
+            job = intent::resolve(job, history, model, stop)?;
+        }
+        let output = run(job, Some(stop), None)?;
         let id = image_id(&output.path).context("圖片檔名無效")?;
         let pixels = output.pixels()?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -802,6 +819,12 @@ mod tests {
 
     #[test]
     fn session_image_size_options() -> Result<()> {
+        for (w,h) in [(512,512),(640,384),(384,640),(1024,1024),(1280,768),(768,1280)] {
+            let job=parse(false,&format!("--size {w}x{h} 山景"),&[])?;
+            assert_eq!(job.size.dimensions(None)?,(w,h));
+            let edit=parse(true,&format!("/tmp/a.png --size {w}x{h} 山景"),&[])?;
+            assert_eq!(edit.size.dimensions(Some((300,300)))?,(w,h));
+        }
         let edit = parse(true, "/tmp/photo.png --size auto --seed 2 夕陽", &[])?;
         assert_eq!(edit.size.dimensions(Some((129, 100)))?, (512, 512));
         assert_eq!(edit.size.dimensions(Some((130, 100)))?, (640, 384));

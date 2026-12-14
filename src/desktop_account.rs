@@ -61,3 +61,42 @@ pub(crate) fn command_for(program: &Path) -> Result<(Command, PathBuf)> {
     }
     Ok((command, home))
 }
+
+// 僅生圖子程序可沿用 NVIDIA 計算裝置的 video 群組。
+pub(crate) fn image_command() -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::geteuid() } == 0 {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        if let Ok(node) = std::fs::symlink_metadata("/dev/nvidiactl")
+            && node.file_type().is_char_device()
+            && node.uid() == 0
+            && node.gid() != 0
+            && std::fs::read_to_string("/etc/group")
+                .unwrap_or_default()
+                .lines()
+                .any(|row| {
+                    row.starts_with("video:")
+                        && row.split(':').nth(2).and_then(|v| v.parse::<u32>().ok())
+                            == Some(node.gid())
+                })
+        {
+            let video = node.gid();
+            let (uid, gid, home) = desktop_account()?;
+            let mut cmd = Command::new(env::current_exe()?);
+            cmd.env_clear().env("HOME", home);
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::setgroups(1, &video) != 0
+                        || libc::setgid(gid) != 0
+                        || libc::setuid(uid) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            return Ok(cmd);
+        }
+    }
+    Ok(command()?.0)
+}

@@ -21,12 +21,15 @@
 <div id="bottom">
 <div id="status" role="status"></div>
 <form id="composer">
-<div id="upload" hidden><label for="file">上傳原圖以修改，或直接輸入描述生圖</label><input type="file" id="file" accept="image/png,image/jpeg,image/webp"><button type="button" id="clear">移除</button>
-<label id="reuse"><input type="checkbox" id="last">使用上一張</label></div>
+<div id="upload" hidden>
+<div class="imageOptions"><label for="file">上傳原圖以修改，或直接輸入描述生圖</label>
+<select id="resolution" aria-label="解析度"><optgroup label="標準" data-group="標準"><option value="512x512">正方形 · 512 × 512</option><option value="640x384">橫向 · 640 × 384</option><option value="384x640">直向 · 384 × 640</option></optgroup>
+<optgroup label="高解析" data-group="高解析"><option value="1024x1024">正方形 · 1024 × 1024</option><option value="1280x768">橫向 · 1280 × 768</option><option value="768x1280">直向 · 768 × 1280</option></optgroup></select></div>
+<input type="file" id="file" accept="image/png,image/jpeg,image/webp">
+<div id="attachment" hidden><img id="preview" alt="原圖預覽"><button type="button" id="clear" aria-label="移除"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+</div>
 <textarea required rows="2" id="prompt" aria-label="輸入訊息" placeholder="輸入訊息…" autocomplete="off"></textarea>
-<footer><div id="modes" role="group" aria-label="對話模式">
-<button type="button" data-mode="chat" aria-pressed="true">對談</button>
-<button type="button" data-mode="generate" aria-pressed="false">生成</button></div>
+<footer><select id="modes" aria-label="對話模式"><option value="chat">對談</option><option value="generate">圖片生成</option></select>
 <div class="sendActions"><label id="strength">思維強度 <select id="effort">
 <option value="auto">自動</option><option value="none">停用</option><option value="on">啟用</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">極高</option>
 </select></label><button id="send" class="primary">送出 ↑</button></div></footer>
@@ -37,7 +40,7 @@
 <p id="subject"></p>
 <div id="actions" role="menu" aria-label="管理對話"><button type="button" role="menuitem" id="rename">重新命名</button><button type="button" role="menuitem" class="danger" id="delete">刪除</button></div>
 <label id="nameField" hidden>對話名稱<input id="name" autocomplete="off" required></label>
-<p id="notice" hidden>這會同步刪除設備上的 Agent 對話，無法復原。已儲存的圖片會保留。</p>
+<p id="notice" hidden>這會同步刪除設備上的對話及專屬生成圖片，無法復原。原圖與其他對話引用的圖片會保留。</p>
 <p id="editError" role="alert" class="error"></p>
 <footer><button type="button" id="cancel" autofocus>取消</button><button hidden id="apply">儲存</button></footer>
 </form></div><dialog id="viewer" aria-labelledby="pictureTitle">

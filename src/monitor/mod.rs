@@ -13,8 +13,8 @@ pub mod boot;
 pub mod cgroups;
 #[cfg(target_os = "linux")]
 pub mod cgroup_scope;
-#[cfg(any(target_os = "linux", test))]
 pub mod cpu_list;
+pub mod cpu_usage;
 pub mod mount_info;
 #[cfg(target_os = "linux")]
 pub mod clock;

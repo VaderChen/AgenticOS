@@ -1461,6 +1461,10 @@ fn cpu_activity_reports_per_core_use_and_frequency_policies() -> Result<()> {
     );
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["scope"], "kernel_visible_cpus");
+    let overall = &report["overall"];
+    assert!((0.0..=100.0).contains(&overall["busy_percent"].as_f64().unwrap()));
+    let total: f64 = overall.as_object().unwrap().values().filter_map(Value::as_f64).sum();
+    assert!((total - 100.).abs() < 1e-6);
     assert!(report["sample_ms"].as_u64().unwrap() >= 1000);
     let cpus = report["cpus"].as_array().unwrap();
     assert!((1..=16).contains(&cpus.len()));

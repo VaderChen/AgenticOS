@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -44,8 +45,19 @@ var js []byte
 //go:embed style.css
 var css []byte
 
+type loginSession struct {
+	expires     time.Time
+	preferences string
+}
+
+func (s loginSession) info() response {
+	r := ok()
+	r.Body, _ = json.Marshal(map[string]string{"preferences": s.preferences})
+	return r
+}
+
 type broker struct {
-	sessions map[string]time.Time
+	sessions map[string]loginSession
 	attempts map[string][]time.Time
 	verify   func(request) bool
 	run      func(request) response
@@ -64,7 +76,7 @@ func (q request) lifetime() time.Duration {
 func (b *broker) handle(q request) response {
 	now := time.Now()
 	for k, v := range b.sessions {
-		if !v.After(now) {
+		if !v.expires.After(now) {
 			delete(b.sessions, k)
 		}
 	}
@@ -89,8 +101,8 @@ func (b *broker) handle(q request) response {
 		delete(b.attempts, q.IP)
 		delete(b.sessions, q.Token)
 		token := nonce()
-		b.sessions[token] = now.Add(q.lifetime())
-		r := ok()
+		b.sessions[token] = loginSession{now.Add(q.lifetime()), fmt.Sprintf("%x", sha256.Sum256([]byte(q.User)))}
+		r := b.sessions[token].info()
 		r.Token = token
 		return r
 	}
@@ -98,7 +110,7 @@ func (b *broker) handle(q request) response {
 		return fail(401, "請重新登入。")
 	}
 	if q.Op == "resume" {
-		return ok()
+		return b.sessions[q.Token].info()
 	}
 	if q.Op == "logout" {
 		delete(b.sessions, q.Token)
@@ -160,7 +172,7 @@ func supervise(mode, addr string) error {
 	if e = c.Start(); e != nil {
 		return e
 	}
-	b := broker{make(map[string]time.Time), make(map[string][]time.Time), validLogin, agent}
+	b := broker{make(map[string]loginSession), make(map[string][]time.Time), validLogin, agent}
 	for {
 		var q request
 		if receive(in, &q, 12<<20) != nil || send(out, b.handle(q)) != nil {

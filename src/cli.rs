@@ -1011,7 +1011,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     #[cfg(target_os = "linux")]
     (
         "local_image_generate",
-        "使用已安裝的本機圖像模型文生圖或圖生圖，另存新 PNG。request 為 JSON 字串，必填 prompt，可選尺寸 size（512x512、640x384、384x640，圖生圖也可用 auto 依原圖方向選裁切最少的尺寸）、整數種子 seed (0–2147483647)、原圖絕對路徑 source 和重繪強度 strength (0.1–0.95)。回傳 width、height 和實際使用的 seed。",
+        "使用已安裝的本機圖像模型文生圖或圖生圖，另存新 PNG。request 為 JSON 字串，必填 prompt，可選尺寸 size（512x512、640x384、384x640、1024x1024、1280x768、768x1280，圖生圖也可用 auto 依原圖方向選裁切最少的尺寸）、整數種子 seed (0–2147483647)、原圖絕對路徑 source 和重繪強度 strength (0.1–0.95)。回傳 width、height 和實際使用的 seed。",
         &["request"],
     ),
     #[cfg(target_os = "linux")]
@@ -1639,7 +1639,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "cpu_activity",
-        "List online/offline states and CPUFreq policies for Linux logical CPUs. Reports per-policy scaling driver, governor, current frequency and configured/hardware ranges in kHz when exposed. Use sample for one-second per-core busy, idle, I/O wait and steal percentages, or snapshot to read the current policy without waiting. Start cursor at 0 and follow next_cursor. Missing or incomparable data is null.",
+        "List online/offline states and CPUFreq policies for Linux logical CPUs. Reports per-policy scaling driver, governor, current frequency and configured/hardware ranges in kHz when exposed. Use sample for one-second whole-host and per-core busy, idle, I/O wait and steal percentages. Report overall.busy_percent for total CPU usage across all pages, never average the visible cores. Select sample for usage, or snapshot to read the current policy without waiting. Start cursor at 0 and follow next_cursor. Missing or incomparable data is null.",
         &["cursor", "mode"],
     ),
     (
