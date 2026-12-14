@@ -21,15 +21,15 @@
 <div id="bottom">
 <div id="status" role="status"></div>
 <form id="composer">
-<div id="modes" role="group" aria-label="對話模式">
-<button type="button" data-mode="chat" aria-pressed="true">對談</button>
-<button type="button" data-mode="generate" aria-pressed="false">生成</button></div>
 <div id="upload" hidden><label for="file">上傳原圖以修改，或直接輸入描述生圖</label><input type="file" id="file" accept="image/png,image/jpeg,image/webp"><button type="button" id="clear">移除</button>
 <label id="reuse"><input type="checkbox" id="last">使用上一張</label></div>
 <textarea required rows="2" id="prompt" aria-label="輸入訊息" placeholder="輸入訊息…" autocomplete="off"></textarea>
-<footer><small>Shift + Enter 換行</small><label id="strength">思維強度 <select id="effort">
+<footer><div id="modes" role="group" aria-label="對話模式">
+<button type="button" data-mode="chat" aria-pressed="true">對談</button>
+<button type="button" data-mode="generate" aria-pressed="false">生成</button></div>
+<div class="sendActions"><label id="strength">思維強度 <select id="effort">
 <option value="auto">自動</option><option value="none">停用</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
-</select></label><button id="send" class="primary">送出 ↑</button></footer>
+</select></label><button id="send" class="primary">送出 ↑</button></div></footer>
 </form></div>
 </section>
 </main><div id="manage" popover="auto">

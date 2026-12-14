@@ -81,6 +81,52 @@ function choose(id,title=t("新對話")){
  }
  refresh();
 }
+// 區網 HTTP 可能沒有 Clipboard API。選取獨立文字欄，避免連同名稱和其他訊息複製。
+function copySelection(text){
+ const field=node("textarea","","copySource");
+ field.value=text;field.readOnly=true;
+ const focus=document.activeElement;
+ const selection=window.getSelection();
+ const saved=selection?.rangeCount?selection.getRangeAt(0).cloneRange():null;
+ document.body.append(field);
+ try{
+  field.focus({preventScroll:true});field.select();
+  return document.execCommand("copy");
+ }catch{return false}
+ finally{
+  field.remove();focus?.focus({preventScroll:true});
+  if(saved){selection.removeAllRanges();selection.addRange(saved)}
+ }
+}
+function copyButton(text){
+ const button=node("button","","copyMessage");
+ button.type="button";
+ const icon=document.createElementNS("http://www.w3.org/2000/svg","svg");
+ icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("aria-hidden","true");
+ const path=document.createElementNS(icon.namespaceURI,"path");
+ icon.append(path);button.append(icon);
+ let timer;
+ function show(state){
+  button.dataset.state=state;
+  const label=state==="done"?t("已複製"):state==="failed"?t("複製失敗，請手動選取文字"):t("複製訊息");
+  button.title=label;button.setAttribute("aria-label",label);
+  path.setAttribute("d",state==="done"?"M4 12l5 5L20 6":state==="failed"?"M6 6l12 12M18 6L6 18":
+   "M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z");
+ }
+ show("ready");
+ button.onclick=async()=>{
+  let copied=false;
+  try{
+   if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);copied=true}
+  }catch{}
+  if(!button.isConnected)return;
+  if(!copied)copied=copySelection(text);
+  clearTimeout(timer);show(copied?"done":"failed");
+  if(!copied)status(button.title,true);
+  timer=setTimeout(()=>show("ready"),1800);
+ };
+ return button;
+}
 function message(m,seq,prior){
  const el=node("article","",m.role);
  el.append(node("b",m.role==="user"?t("你"):"Agent"));
@@ -98,6 +144,7 @@ function message(m,seq,prior){
    a.disabled=false;a.onclick=()=>viewImage(match[1]);
   }).catch(()=>a.textContent=t("無法載入圖片"));
  }
+ if(text)el.append(copyButton(text));
  return el;
 }
 async function history(seq,before=0){
@@ -262,7 +309,7 @@ function progress(live,prompt){
  const follow=!!prompt||log.scrollHeight-log.scrollTop-log.clientHeight<80;
  if(prompt){
   const intro=log.querySelector(".empty");if(intro)intro.hidden=true;
-  const question=node("article","","user");question.id="pending";question.append(node("b",t("你")),document.createTextNode(prompt));log.append(question);
+  const question=node("article","","user");question.id="pending";question.append(node("b",t("你")),document.createTextNode(prompt),copyButton(prompt));log.append(question);
  }
  if(!$("waiting")){
   const box=node("article","","assistant");box.id="waiting";

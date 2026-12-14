@@ -48,7 +48,7 @@ article a{color:var(--blue)}
 #modes button{border-color:transparent;font-size:14px;min-height:36px;padding:5px 16px}
 #file{font-size:14px;max-width:75%}
 #clear{font-size:13px;padding:4px 10px}
-#prompt{display:block;margin:10px 0 12px;resize:vertical;width:100%;line-height:1.5;border:1px solid #c4d3e2;border-radius:8px;padding:6px 8px;height:calc(3em + 14px);min-height:calc(3em + 14px);max-height:max(27vh,3em + 14px)}
+#prompt{display:block;margin:0 0 12px;resize:vertical;width:100%;line-height:1.5;border:1px solid #c4d3e2;border-radius:8px;padding:6px 8px;height:calc(3em + 14px);min-height:calc(3em + 14px);max-height:max(27vh,3em + 14px)}
 #prompt:focus,#prompt:focus-visible{outline:0 none transparent;border-color:var(--blue)}
 @media(forced-colors:active){#prompt:focus,#prompt:focus-visible{outline:1px solid Highlight}}
 #menu{display:none}
@@ -63,7 +63,8 @@ article a{color:var(--blue)}
 .entry button:focus-visible{outline-offset:-3px}
 .entry .options{flex:0 0 40px;text-align:center;font-weight:bold;padding:0;font-size:19px}
 #strength,#reuse{margin:0;display:flex;align-items:center;gap:8px}
-#strength{margin-left:auto}
+.sendActions{display:flex;align-items:center;gap:12px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+#upload:not([hidden]){margin-bottom:10px}
 #effort,#name{font:inherit;color:inherit;border-radius:9px;border:1px solid #afc3d6;background:white;padding:7px 10px;min-height:42px}
 #reuse{width:fit-content;margin-top:8px}
 #last{width:18px;height:18px;margin:0}
@@ -77,7 +78,7 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
 #name{margin-top:6px;width:100%;font-size:16px}
 .danger{color:#b32826;border-color:#f2b7af}
 #apply.danger{background:#b32826;color:white}
-@media(max-width:520px){footer small{display:none}#strength{margin-left:0}#effort{font-size:16px}#composer footer{gap:6px;flex-wrap:wrap}}
+@media(max-width:520px){.sendActions{gap:6px}#effort{font-size:16px}#composer footer{gap:6px}}
 .thumbnail{display:block;margin-top:12px;padding:0;border:0;background:transparent;cursor:zoom-in}
 .thumbnail img{margin:0;max-width:min(128px,100%);max-height:128px}
 #viewer{width:fit-content;max-width:96vw;max-height:95dvh;padding:14px}
@@ -136,3 +137,10 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
  #chat header .language{width:clamp(100px,30vw,132px);padding-inline:6px}
  #chat header button{padding-inline:10px;white-space:nowrap}
 }
+article:has(>.copyMessage){position:relative;margin-bottom:36px}
+.copyMessage{position:absolute;top:calc(100% + 2px);right:5px;display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border:0;border-radius:7px;background:transparent;color:var(--dim)}
+.copyMessage:hover,.copyMessage:focus-visible{background:#e1efff;color:var(--blue)}
+.copyMessage svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.copyMessage[data-state=done]{color:#13734b}
+.copyMessage[data-state=failed]{color:#b32826}
+.copySource{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none}

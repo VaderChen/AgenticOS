@@ -1,6 +1,9 @@
 "use strict";
 // 順序為繁體中文、英文、日文、韓文。僅翻譯介面，不修改訊息或使用者命名。
 const translations=new Map(`提問已結束，請重新整理。|Question closed. Refresh the chat.|質問は終了しました。更新してください。|질문이 종료되었습니다. 새로 고침하세요.
+複製訊息|Copy message|メッセージをコピー|메시지 복사
+已複製|Copied|コピーしました|복사됨
+複製失敗，請手動選取文字|Copy failed. Select the text manually.|コピーできません。テキストを選択してください。|복사할 수 없습니다. 텍스트를 직접 선택하세요.
 回答|Reply|回答|답변
 輸入回答|Your reply|回答を入力|답변 입력
 自動偵測|Auto-detect|自動検出|자동 감지
@@ -29,7 +32,6 @@ HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencr
 輸入訊息|Message|メッセージ|메시지
 輸入訊息…|Write a message…|メッセージを入力…|메시지 입력…
 描述要生成的畫面或希望修改的地方…|Describe the image or changes…|画像や変更内容を説明…|이미지 또는 수정 사항 설명…
-Shift + Enter 換行|Shift + Enter for a new line|Shift + Enter で改行|Shift + Enter로 줄 바꿈
 思維強度|Reasoning|思考の強さ|추론 강도
 自動|Auto|自動|자동
 關閉|Close|閉じる|닫기

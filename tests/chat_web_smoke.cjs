@@ -52,6 +52,12 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.locator("#sidebar .language").count(),0);
     for(const lang of ["en","ja","ko","zh"]){
      await language.selectOption(lang);
+     assert(await p.evaluate(()=>{
+      const rect=id=>document.getElementById(id).getBoundingClientRect();
+      const modes=rect("modes"),prompt=rect("prompt"),send=rect("send"),strength=rect("strength");
+      return modes.top>=prompt.bottom+11&&Math.abs(modes.left-prompt.left)<2&&send.right<=prompt.right+1&&
+       (modes.right<=strength.left||modes.bottom<=strength.top)&&!document.querySelector("#composer small");
+     }));
      assert(await language.evaluate(el=>{
       const a=el.getBoundingClientRect(),b=document.querySelector("#sync").getBoundingClientRect();
       return a.right+5<=b.left&&b.right<=innerWidth&&Math.abs(a.top-b.top)<2&&el.nextElementSibling.id==="sync";
@@ -84,6 +90,32 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     }
     assert((await p.innerText("#messages")).includes("<b>純文字</b>"));
     assert.equal(await p.locator("#waiting").count(),0);
+    const copies=p.locator("#messages article>.copyMessage");
+    assert.equal(await copies.count(),3);
+    assert(await copies.evaluateAll(buttons=>buttons.every(b=>{
+     const r=b.getBoundingClientRect(),a=b.parentNode.getBoundingClientRect();
+     return r.top>=a.bottom&&r.right<=a.right&&a.right-r.right<10;
+    })));
+    await p.evaluate(()=>{
+     window.copied=[];
+     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>window.copied.push(text)}});
+    });
+    await copies.nth(1).click();
+    assert.equal(await copies.nth(1).getAttribute("data-state"),"done");
+    const copied=await p.evaluate(()=>window.copied[0]);
+    assert(copied.startsWith("<b>純文字</b>\n\n**狀態**")&&copied.endsWith("echo ok\n```"));
+    await p.evaluate(()=>{
+     Object.defineProperty(navigator,"clipboard",{value:undefined});
+     document.execCommand=command=>{
+      const input=document.activeElement;
+      if(command!=="copy"||input.tagName!=="TEXTAREA")return false;
+      window.copied.push(input.value.slice(input.selectionStart,input.selectionEnd));return true;
+     };
+    });
+    await copies.first().click();
+    await copies.last().click();
+    assert.deepEqual(await p.evaluate(()=>window.copied.slice(1)),["測試","圖片已經生成好了，點選縮圖就能查看原圖。"]);
+    assert.equal(await p.locator(".copySource").count(),0);
     assert.equal(await p.locator("article.user>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
     assert.notEqual(await p.locator("article.assistant>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
     assert.equal(await p.innerText(".markdown strong"),"狀態");
