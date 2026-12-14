@@ -47,6 +47,16 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.waitForSelector(".empty .logo");
     assert.equal(await p.locator(".logo").count(),3);
     assert(await p.evaluate(()=>[...document.querySelectorAll(".logo")].every(el=>getComputedStyle(el).backgroundImage.includes("/mark.svg"))));
+    const language=p.locator("#chat header .language");
+    assert.equal(await language.count(),1);
+    assert.equal(await p.locator("#sidebar .language").count(),0);
+    for(const lang of ["en","ja","ko","zh"]){
+     await language.selectOption(lang);
+     assert(await language.evaluate(el=>{
+      const a=el.getBoundingClientRect(),b=document.querySelector("#sync").getBoundingClientRect();
+      return a.right+5<=b.left&&b.right<=innerWidth&&Math.abs(a.top-b.top)<2&&el.nextElementSibling.id==="sync";
+     }));
+    }
     for(const mode of ["chat","generate","edit"]){
      await p.click('[data-mode="'+(mode==="chat"?"chat":"generate")+'"]');
      if(mode==="chat")await p.selectOption("#effort","high");

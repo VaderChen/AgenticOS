@@ -130,3 +130,9 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
 #question p{width:100%;color:inherit;font-size:inherit}
 #question input{border:1px solid var(--edge);border-radius:9px;padding:8px;min-width:0;flex:1 1 150px}
 #question button{overflow-wrap:anywhere}
+#chat header .language{width:150px;height:42px;font-size:14px;flex:none}
+@media(max-width:720px){
+ #chat header{gap:8px}
+ #chat header .language{width:clamp(100px,30vw,132px);padding-inline:6px}
+ #chat header button{padding-inline:10px;white-space:nowrap}
+}
