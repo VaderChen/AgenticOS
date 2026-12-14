@@ -167,7 +167,19 @@ func agent(q request) response {
 		}
 		return cli(false, "", args...)
 	case "live":
-		return cli(true, "", "--reply-live")
+		r := cli(true, "", "--reply-live")
+		var live map[string]any
+		if r.Status != 200 || json.Unmarshal(r.Body, &live) != nil {
+			return r
+		}
+		run, _ := live["run_id"].(string)
+		if live["state"] == "running" && live["thread_id"] == q.Thread && id.MatchString(q.Thread) && regexp.MustCompile("^[0-9a-f-]{36}$").MatchString(run) {
+			if summary, err := os.ReadFile("/run/agenticos-summary-" + run); err == nil && len(summary) <= 8192 {
+				live["summary"] = string(summary)
+				r.Body, _ = json.Marshal(live)
+			}
+		}
+		return r
 	case "history":
 		if !id.MatchString(q.Thread) {
 			return invalid

@@ -86,7 +86,7 @@ function message(m,seq,prior){
  let text=m.content;
  if(m.role==="user")text=text.replace(/^\/(?:image\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)/,"");
  if(match)text=prior?.content.startsWith("/edit-image ")?"圖片已經修改好了，點選縮圖就能查看原圖。":"圖片已經生成好了，點選縮圖就能查看原圖。";
- el.append(document.createTextNode(text));
+ if(m.role==="assistant")el.append(markdown(text));else el.append(document.createTextNode(text));
  if(match){
   const a=node("button","載入圖片…","thumbnail");a.disabled=true;el.append(a);
   api("thumbnail",{file:match[1]}).then(blob=>{
@@ -119,9 +119,15 @@ async function refresh(){
  const seq=epoch;refreshing=true;
  let delay=10000;
  try{
-  const live=await api("live");if(seq!==epoch)return;
-  const running=live.state!=="idle";delay=running?2000:10000;
-  if(thread)await history(seq);
+  const live=await api("live",{thread});if(seq!==epoch||busy)return;
+  const running=live.state!=="idle";delay=running?1000:10000;
+  if(running&&thread&&live.thread_id===thread){
+   if(!previous&&!$("waiting"))await history(seq);
+   if(seq===epoch&&!busy)progress(live);
+  }else{
+   if(thread)await history(seq);
+   if(seq===epoch&&!busy)clearProgress();
+  }
   if(seq===epoch&&!busy){status(running?"Agent 正在處理…":"已與桌面同步");$("send").disabled=running}
  }catch(e){if(seq===epoch)report(e)}
  finally{refreshing=false;if(seq===epoch&&token)timer=setTimeout(refresh,delay)}
@@ -133,7 +139,7 @@ function readImage(file){
 $("composer").onsubmit=async e=>{
  e.preventDefault();if(busy||!$("prompt").value.trim())return;
  const seq=epoch,body={thread,mode,text:$("prompt").value};
- busy=true;$("send").disabled=true;status("正在送出…");
+ busy=true;clearTimeout(timer);$("send").disabled=true;status("正在送出…");
  try{
   const file=$("file").files[0];
   if(mode==="chat")body.effort=$("effort").value;
@@ -142,13 +148,14 @@ $("composer").onsubmit=async e=>{
    if(file)body.data=await readImage(file);
   }
   if(seq!==epoch)return;
+  progress({},body.text);
   const result=await api("send",body);
   if(seq!==epoch)return;
-  thread=result.thread_id;$("file").value="";$("last").checked=false;$("reuse").hidden=false;
+  epoch++;thread=result.thread_id;$("file").value="";$("last").checked=false;$("reuse").hidden=false;
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
-  list().catch(report);status("Agent 已接收");setTimeout(refresh,300);
- }catch(e){if(seq===epoch){report(e);$("send").disabled=false}}
+  list().catch(report);status("Agent 已接收");timer=setTimeout(refresh,300);
+ }catch(e){if(seq===epoch){clearProgress();report(e);$("send").disabled=false;timer=setTimeout(refresh,5000)}}
  finally{busy=false}
 };
 $("prompt").onkeydown=e=>{
@@ -216,3 +223,85 @@ async function resume(){
  finally{button.disabled=false}
 }
 resume();
+
+function clearProgress(){
+ $("waiting")?.remove();$("pending")?.remove();
+ const intro=$("messages").querySelector(".empty");if(intro)intro.hidden=false;
+}
+function progress(live,prompt){
+ const log=$("messages");
+ const follow=!!prompt||log.scrollHeight-log.scrollTop-log.clientHeight<80;
+ if(prompt){
+  const intro=log.querySelector(".empty");if(intro)intro.hidden=true;
+  const question=node("article","","user");question.id="pending";question.append(node("b","你"),document.createTextNode(prompt));log.append(question);
+ }
+ if(!$("waiting")){
+  const box=node("article","","assistant");box.id="waiting";
+  const line=node("div","","activity");line.id="activity";
+  const summary=node("div","","summary");summary.id="summary";summary.hidden=true;
+  box.append(node("b","Agent"),line,summary);log.append(box);
+ }
+ const tools=(live.tools||[]).map(t=>t.name).join("、");
+ const label=live.waiting_for?"等待你在設備上回應":live.state==="stopping"?"正在停止":tools?"正在使用 "+tools:prompt?"正在送出":"正在處理";
+ if($("activity").textContent!==label)$("activity").textContent=label;
+ if(live.summary){
+  const summary=$("summary");summary.hidden=false;
+  if(summary.textContent!==live.summary){summary.textContent=live.summary;summary.scrollTop=summary.scrollHeight}
+ }
+ if(follow)log.scrollTop=log.scrollHeight;
+}
+
+// 使用 Marked 17.0.5 解析語法，只建立允許的 DOM 節點。原始 HTML 與遠端圖片不載入。
+function markdown(text){
+ const root=node("div","","markdown");
+ function render(parent,tokens,depth=0){
+  if(depth>48)throw Error("巢狀層數過多");
+  for(const t of tokens){
+   const append=(tag,children=t.tokens)=>{
+    const el=node(tag,"");parent.append(el);
+    if(children)render(el,children,depth+1);else el.textContent=t.text||"";
+    return el;
+   };
+   switch(t.type){
+    case "space":break;
+    case "paragraph":append("p");break;
+    case "heading":append("h"+Math.min(t.depth+1,6));break;
+    case "blockquote":case "strong":case "em":case "del":case "hr":case "br":append(t.type);break;
+    case "codespan":append("code");break;
+    case "code":parent.append(node("pre",""));parent.lastChild.append(node("code",t.text));break;
+    case "list":{
+     const list=append(t.ordered?"ol":"ul",[]);
+     if(t.ordered)list.start=t.start;
+     for(const item of t.items){
+      const li=node("li",item.task?(item.checked?"☑ ":"☐ "):"");list.append(li);render(li,item.tokens,depth+1);
+     }
+     break;
+    }
+    case "checkbox":break;
+    case "table":{
+     const table=node("table","");parent.append(table);
+     for(const [i,row] of [t.header,...t.rows].entries()){
+      const tr=table.insertRow();
+      for(const cell of row){
+       const td=node(i?"td":"th","");tr.append(td);render(td,cell.tokens,depth+1);
+      }
+     }
+     break;
+    }
+    case "link":{
+     let url;
+     try{url=new URL(t.href)}catch{}
+     if(url&&["https:","http:","mailto:"].includes(url.protocol)){
+      const link=append("a");link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";
+     }else append("span");
+     break;
+    }
+    case "text":if(t.tokens){render(parent,t.tokens,depth+1);break}
+    default:parent.append(document.createTextNode(t.text??t.raw??""));
+   }
+  }
+ }
+ try{render(root,marked.lexer(text,{gfm:true,breaks:true}))}
+ catch{root.textContent=text;root.classList.add("plain")}
+ return root;
+}

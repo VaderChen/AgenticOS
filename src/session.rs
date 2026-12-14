@@ -2557,7 +2557,13 @@ impl Session {
             model.set_deadline(until);
             model.set_cancel(stop.clone());
             model.set_cache_scope(saved.map(|(thread, _)| thread));
+            #[cfg(target_os = "linux")]
+            if let Some(pending) = pending {
+                model.set_summary_sink(Some(public_summary::sink(&pending.run)));
+            }
             let result = agent.answer_message(model, question);
+            #[cfg(target_os = "linux")]
+            model.set_summary_sink(None);
             usage = agent.reply_usage();
             if result.is_err() || stop.load(Ordering::Acquire) {
                 agent.flush_reply_preview();
@@ -3315,3 +3321,6 @@ mod tests;
 fn valid_input_method(method: &str) -> bool {
     crate::INPUT_METHODS.contains(&method)
 }
+
+#[cfg(any(target_os = "linux", test))]
+mod public_summary;

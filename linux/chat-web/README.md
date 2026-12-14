@@ -21,3 +21,7 @@ sudo /usr/local/sbin/agenticos-chat-web http off
 ## 建置與安裝
 
 設備須搭配支援 `--conversation-edit` 及 `--reply-send --effort` 的桌面和 Agent。從專案根目錄執行 `sh linux/chat-web/build.sh`。把 `build/chat-web/server`、`build/chat-web/verify` 與本目錄的 `install`、`control`、`service.openrc` 放在同一個只允許管理者寫入的目錄，在目標設備以 root 執行 `sh install 設備的區網IPv4位址`。安裝程式只適用於標準 AgenticOS 桌面與全新安裝，不會覆寫舊服務。HTTP 與 HTTPS 各有獨立網路程序及驗證狀態。網路程序以 nobody 執行。管理程序透過私有管道核對登入並分派固定操作，傳送提問和讀寫圖片一律降為桌面使用者。
+
+## 回覆與進度
+
+網頁用隨附的 Marked 17.0.5 解析 Markdown，再依允許的元素建立內容。支援標題、粗體、清單、引用、表格和程式碼，原始 HTML 以文字呈現。送出後會顯示等待動畫，並依目前對話的即時工具名稱、等待輸入狀態和模型提供的公開摘要更新。模型沒有提供摘要時只顯示進度。公開摘要暫存在設備的 `/run`，不寫入對話紀錄。完成時以正式回覆取代等待區。

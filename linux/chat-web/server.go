@@ -29,6 +29,9 @@ import (
 //go:embed index.html
 var html []byte
 
+//go:embed vendor-js/marked.js
+var marked []byte
+
 //go:embed app.js
 var js []byte
 
@@ -176,6 +179,9 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 			case "/":
 				h.Set("Content-Type", "text/html; charset=utf-8")
 				w.Write(html)
+			case "/marked.js":
+				h.Set("Content-Type", "text/javascript; charset=utf-8")
+				w.Write(marked)
 			case "/app.js":
 				h.Set("Content-Type", "text/javascript; charset=utf-8")
 				w.Write(js)

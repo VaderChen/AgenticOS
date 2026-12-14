@@ -7,7 +7,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
    for(const width of [375,1100]){
     const p=await browser.newPage({viewport:{width,height:740}});
     p.setDefaultTimeout(4000);
-    const sent=[],images=[],edits=[];let remembered=false;let hits=[{id:"abc",title:"測試"}];
+    const sent=[],images=[],edits=[];let waiting=false,remembered=false;let hits=[{id:"abc",title:"測試"}];
     await p.route("**/*",route=>{
      const req=route.request(),path=new URL(req.url()).pathname;
      if(path==="/api"){
@@ -17,16 +17,17 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       if(remembered){assert.equal(req.headers().authorization,undefined);if(q.op==="logout")remembered=false}
       else
       assert.equal(req.headers().authorization,"Bearer test");
-      if(q.op==="send")sent.push(q);
+      if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"}
+      if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要"}});
       if(q.op==="rename"){edits.push(q);hits[0].title=q.text}
       if(q.op==="delete"){edits.push(q);hits=[]}
       if(["thumbnail","image"].includes(q.op)){
        images.push(q.op);
        return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
       }
-      return route.fulfill({json:({live:{state:"idle"},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"assistant",content:"<b>純文字</b>"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
+      return route.fulfill({json:({live:{state:"idle"},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
      }
-     const file={"/":"index.html","/app.js":"app.js","/style.css":"style.css"}[path];
+     const file={"/":"index.html","/marked.js":"vendor-js/marked.js","/app.js":"app.js","/style.css":"style.css"}[path];
      return file?route.fulfill({path:"linux/chat-web/"+file}):route.abort();
     });
     await p.goto("http://127.0.0.1:8080/");
@@ -43,10 +44,23 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      await p.dispatchEvent("#prompt","keydown",{key:"Enter",isComposing:true});
      assert.equal(sent.length,["chat","generate","edit"].indexOf(mode));
      await p.click("#send");
+     if(mode==="chat"){
+      await p.waitForSelector("#summary:visible");
+      assert.equal(await p.innerText("#summary"),"公開摘要");
+      assert((await p.innerText("#activity")).includes("system_pressure"));
+      assert.equal(await p.evaluate(()=>getComputedStyle(document.querySelector("#activity"),"::before").animationName),"waiting");
+      waiting=false;
+     }
      await p.waitForFunction(()=>!document.querySelector("#send").disabled);
      assert.equal(sent.at(-1).mode,mode);
     }
     assert((await p.innerText("#messages")).includes("<b>純文字</b>"));
+    assert.equal(await p.locator("#waiting").count(),0);
+    assert.equal(await p.innerText(".markdown strong"),"狀態");
+    assert.equal(await p.innerText(".markdown li code"),"top");
+    assert.equal(await p.locator(".markdown tr").count(),2);
+    assert.equal(await p.locator(".markdown a").count(),0);
+    assert.equal(await p.innerText(".markdown pre code"),"echo ok");
     assert.equal(sent[0].effort,"high");
     assert.equal(sent[1].effort,undefined);
     assert.equal(await p.locator("#modes button").count(),2);

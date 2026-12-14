@@ -84,3 +84,24 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
 #rememberLabel{display:flex;justify-content:flex-end;gap:8px;align-items:center;margin-top:12px;cursor:pointer}
 #login #remember{width:18px;height:18px;margin:0;padding:0;accent-color:var(--blue)}
 #duration{font-weight:400}
+.activity{display:flex;gap:10px;align-items:center;color:#325c88}
+.activity::before{content:"";width:14px;height:14px;border:2px solid #bad7f7;border-top-color:var(--blue);border-radius:50%;animation:waiting .9s linear infinite;flex:none}
+@keyframes waiting{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.activity::before{animation:none}}
+.summary{margin-top:10px;color:var(--dim);border-left:3px solid #c4dcf8;padding-left:12px;max-height:9em;overflow:auto;font-size:14px}
+.markdown{white-space:normal;min-width:0}
+.markdown.plain{white-space:pre-wrap}
+.markdown p,.markdown h2,.markdown h3,.markdown h4{font-size:inherit;color:inherit}
+.markdown h2{font-size:1.2em}
+.markdown h3{font-size:1.1em}
+.markdown :is(p,ul,ol,blockquote,pre,table,h2,h3,h4,h5,h6){margin:.65em 0}
+.markdown :first-child{margin-top:0}
+.markdown :last-child{margin-bottom:0}
+.markdown :is(ul,ol){padding-left:1.5em}
+.markdown blockquote{border-left:3px solid #b4d0ec;padding-left:12px;color:var(--dim)}
+.markdown code{background:#edf3f9;padding:2px 4px;border-radius:5px;font-size:.92em}
+.markdown pre{padding:12px;border-radius:10px;background:#edf3f9;white-space:pre;max-width:100%;overflow:auto}
+.markdown pre code{padding:0}
+.markdown table{display:block;max-width:100%;overflow:auto;border-collapse:collapse}
+.markdown td,.markdown th{border:1px solid var(--edge);padding:5px 10px;white-space:nowrap}
+.markdown th{background:#edf3f9}

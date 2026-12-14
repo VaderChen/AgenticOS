@@ -606,6 +606,26 @@ mod tests {
     }
 
     #[test]
+    fn web_conversation_only_public_summary_reaches_progress() -> Result<()> {
+        let parts = Arc::new(std::sync::Mutex::new(String::new()));
+        let capture = parts.clone();
+        let sink: SummarySink = Arc::new(move |part| capture.lock().unwrap().push_str(part));
+        let events = [
+            json!({"type":"response.reasoning_text.delta","delta":"ignored"}),
+            json!({"type":"response.reasoning_summary_text.delta","delta":"公開摘要"}),
+            json!({"type":"response.output_text.delta","delta":"正式答覆"}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"正式答覆"}]}
+            ]}}),
+        ].iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        let mut answer = String::new();
+        read_stream_events(events.as_bytes(), &mut |text| { answer.push_str(text); Ok(()) }, false, Some(&sink))?;
+        assert_eq!(*parts.lock().unwrap(), "公開摘要");
+        assert_eq!(answer,"正式答覆");
+        Ok(())
+    }
+
+    #[test]
     fn only_output_length_is_retriable() {
         for event in ["response.incomplete", "response.completed"] {
             for reason in ["max_output_tokens", "content_filter"] {
@@ -734,7 +754,10 @@ mod tests {
     }
 }
 
+pub type SummarySink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 pub trait Model: Send {
+    fn set_summary_sink(&mut self, _: Option<SummarySink>) {}
     fn set_effort(&mut self, _: Option<&str>) {}
     fn set_revised_request(&mut self, _: bool) {}
     fn dialogue_byte_budget(&self) -> Option<usize> {
@@ -773,6 +796,7 @@ pub struct Responses {
     local: bool,
     revised_request: bool,
     effort: Option<String>,
+    summary: Option<SummarySink>,
     cache_routing: CacheRouting,
     input_usage: Option<InputUsage>,
     inference: Option<Inference>,
@@ -811,6 +835,7 @@ impl Responses {
             local: false,
             revised_request: false,
             effort: None,
+            summary: None,
             cache_routing: if resource.trim_end_matches('/') == "https://api.openai.com/v1" {
                 CacheRouting::OpenAi
             } else {
@@ -918,6 +943,9 @@ pub(crate) fn instructions(language: &str) -> String {
     )
 }
 impl Model for Responses {
+    fn set_summary_sink(&mut self, sink: Option<SummarySink>) {
+        self.summary = sink;
+    }
     fn set_effort(&mut self, effort: Option<&str>) {
         self.effort = effort.map(str::to_owned);
     }
@@ -966,6 +994,8 @@ impl Model for Responses {
     fn background(&self) -> Option<Box<dyn Model>> {
         let mut model = self.clone();
         model.prompt_cache_key = None;
+        model.summary = None;
+        model.effort = None;
         Some(Box::new(model))
     }
     fn round(
@@ -1040,14 +1070,14 @@ impl Model for Responses {
                     return Err(bad_model_request(res));
                 }
                 check_status(&res)?;
-                read_stream_report(res, &mut |part| {
+                read_stream_events(res, &mut |part| {
                     if let Some(started) = started.filter(|_| !part.is_empty()) {
                         first_text_ms.get_or_insert_with(|| {
                             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
                         });
                     }
                     delta(part)
-                })
+                }, false, self.summary.as_ref())
             },
         )?;
         self.input_usage = usage;
@@ -1194,6 +1224,15 @@ pub(crate) fn read_stream_with_limit(
     delta: &mut dyn FnMut(&str) -> Result<()>,
     accept_output_limit: bool,
 ) -> Result<(Round, Option<InputUsage>, Option<Timing>)> {
+    read_stream_events(body, delta, accept_output_limit, None)
+}
+
+fn read_stream_events(
+    body: impl Read,
+    delta: &mut dyn FnMut(&str) -> Result<()>,
+    accept_output_limit: bool,
+    summary: Option<&SummarySink>,
+) -> Result<(Round, Option<InputUsage>, Option<Timing>)> {
     let mut events = JsonEvents::new(body);
     let mut answer = String::new();
     let mut observed = false;
@@ -1212,9 +1251,14 @@ pub(crate) fn read_stream_with_limit(
             Some(
                 "response.output_text.done"
                 | "response.refusal.done"
-                | "response.reasoning_text.delta"
-                | "response.reasoning_summary_text.delta",
+                | "response.reasoning_text.delta",
             ) => observed = true,
+            Some("response.reasoning_summary_text.delta") => {
+                observed = true;
+                if let (Some(sink), Some(part)) = (summary, e["delta"].as_str()) {
+                    sink(part);
+                }
+            }
             Some(
                 "response.function_call_arguments.delta" | "response.function_call_arguments.done",
             ) => {
