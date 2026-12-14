@@ -12,6 +12,7 @@ mkdir -m755 "$base"
 mkdir -m700 "$conf"
 printf '%s\n' "$1" >"$conf/address"
 install -m755 server "$base/server"
+install -m755 modelpool "$base/modelpool"
 install -m700 verify "$base/verify"
 install -m755 control /usr/local/sbin/agenticos-chat-web
 for mode in http https; do install -m755 service.openrc "/etc/init.d/agenticos-chat-$mode"; done

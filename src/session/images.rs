@@ -1,5 +1,6 @@
 //! Session 和本機工具共用的單張本地生圖流程。
 mod placement;
+mod pool;
 mod intent;
 pub(super) mod cleanup;
 use crate::{
@@ -422,10 +423,18 @@ fn generate_with(
         let (width, height) = job.size.dimensions(None)?;
         (None, width, height)
     };
+    let pooled = if config == Path::new(CONFIG) && cfg.backend.as_deref() == Some("cuda") {
+        pool::render(&cfg, &job.prompt, source.as_deref(), (width, height), strength, seed, work.path())?
+    } else {
+        None
+    };
     let mut preferred = placement::preferred_rocm(&cfg, family.trim());
     let mut devices = None;
     let mut previous = None;
     let (result, backend) = loop {
+        if let Some(path) = pooled {
+            break (path, "cuda0".to_owned());
+        }
         let budget = sample();
         let (mode, backend) = if let Some(rocm) = preferred.take() {
             (rocm, "rocm0")

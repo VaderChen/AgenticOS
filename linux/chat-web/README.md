@@ -20,7 +20,7 @@ sudo /usr/local/sbin/agenticos-chat-web http off
 
 ## 建置與安裝
 
-設備須搭配支援 `--conversation-edit` 及 `--reply-send --effort` 的桌面和 Agent。從專案根目錄執行 `sh linux/chat-web/build.sh`。把 `build/chat-web/server`、`build/chat-web/verify` 與本目錄的 `install`、`control`、`service.openrc` 放在同一個只允許管理者寫入的目錄，在目標設備以 root 執行 `sh install 設備的區網IPv4位址`。安裝程式只適用於標準 AgenticOS 桌面與全新安裝，不會覆寫舊服務。HTTP 與 HTTPS 各有獨立網路程序及驗證狀態。網路程序以 nobody 執行。管理程序透過私有管道核對登入並分派固定操作，傳送提問和讀寫圖片一律降為桌面使用者。
+設備須搭配支援 `--conversation-edit` 及 `--reply-send --effort` 的桌面和 Agent。從專案根目錄執行 `sh linux/chat-web/build.sh`。把 `build/chat-web/server`、`build/chat-web/modelpool`、`build/chat-web/verify` 與本目錄的 `install`、`control`、`service.openrc` 放在同一個只允許管理者寫入的目錄，在目標設備以 root 執行 `sh install 設備的區網IPv4位址`。安裝程式只適用於標準 AgenticOS 桌面與全新安裝，不會覆寫舊服務。HTTP 與 HTTPS 各有獨立網路程序及驗證狀態。網路程序以 nobody 執行。管理程序透過私有管道核對登入並分派固定操作，傳送提問和讀寫圖片一律降為桌面使用者。
 
 ## 回覆與進度
 
@@ -28,8 +28,14 @@ sudo /usr/local/sbin/agenticos-chat-web http off
 
 ## 遠端使用設備
 
-登入後側欄會顯示連線站台。介面預設依瀏覽器偏好自動選擇繁體中文、英文、日文或韓文，也可以在登入頁或對話頁右上角的「重新整理」左側切換。瀏覽器只在本機儲存語言偏好，既有訊息與設備語言不變。每個訊息氣泡右下方的複製按鈕會複製該則正文，保留 Markdown 與換行。圖片回覆只複製說明文字。對話列右方的「⋯」開啟選單，方向鍵切換項目，Esc 收起。
+登入後側欄依對談或圖片生成模式顯示站台目前使用的模型。介面預設依瀏覽器偏好自動選擇繁體中文、英文、日文或韓文，也可以在登入頁或對話頁右上角的「重新整理」左側切換。瀏覽器只在本機儲存語言偏好，既有訊息與設備語言不變。每個訊息氣泡右下方的複製按鈕會複製該則正文，保留 Markdown 與換行。圖片回覆只複製說明文字。對話列右方的「⋯」開啟選單，方向鍵切換項目，Esc 收起。
 
 網頁和設備共用前景 Agent、應用程式、檔案權限及工具。模型服務的執行位置不決定工具在哪裡執行。前景 Agent 使用一般追問時，網頁只會顯示同一對話中的問題，送出前會再次比對對話、執行及提問識別碼。設備上的鎖定、授權與其他權限限制仍然有效。
 
 本機推論遇到目前設備的顯示卡、主記憶體或負載查詢時，可以先用既有唯讀工具取樣。需要核對個別回答時，可在設備上以 `agenticos --tool-log --thread 對話識別碼 --latest-question --json` 檢查該輪實際工具紀錄。
+
+## 共用顯卡的模型調度
+
+在使用 CUDA0 的單卡站台，若已安裝支援私有 socket 的 sd-server、調度程序和新版 local-ai-server，重新啟動 agenticos-local-ai 後，對談使用站台的 llama.cpp 設定，圖片使用 current/images.json。調度獨立於 HTTP、HTTPS 開關。健康檢查及模型清單不載入權重。
+
+同一模型沿用既有程序。不同引擎的請求排隊執行，顯存夠用時可同時保留兩個程序。初次載入依權重檔與工作區估算需求，文字模型載入後則依顯存用量修正。可用顯存不足時先釋放另一個閒置引擎。圖片模型超過單卡容量時，部分權重留在主記憶體並以 CUDA 運算。若提示需要判斷參考圖，站台可能先呼叫文字模型。上傳原圖或明確指定 @1 可直接改圖。其他後端沿用原有啟動方式。
