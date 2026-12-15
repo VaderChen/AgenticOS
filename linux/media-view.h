@@ -19,6 +19,7 @@ unsigned char media_queue_control(const char *op,size_t length);
 void media_host_command(const char *command);
 void media_host_present(bool visible,int width,int height,int bar);
 bool media_host_streaming(void);
+bool media_host_spotify(void);
 struct MediaAudioInfo { unsigned route, channels, rate; };
 bool media_audio_visible(void);
 struct MediaAudioInfo media_audio_info(void);

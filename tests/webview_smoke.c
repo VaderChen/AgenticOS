@@ -65,7 +65,8 @@ static int negotiate(int fd, uint64_t start, int clipboard, int motion) {
 enum Scene { SIMPLE, CLIPBOARD, SYSTEM_THEME, MOTION, MOTION_NORMAL, GRAPHICS,
              TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
 /* --graphics tests/webview_graphics/controls.html tests/webview_graphics/controls.js 啟動器 [參數...] */
-static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_SCRIPT + 1];
+enum { FIXTURE_BYTES = 256 * 1024 };
+static char graphics_page[FIXTURE_BYTES + 1], graphics_script[FIXTURE_BYTES + 1];
 
 static int read_document(const char *path, char *document, size_t limit) {
   FILE *file = fopen(path, "rb");
@@ -126,8 +127,8 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       "</style><button></button><script src='/app.js'></script>";
   const char *script = theme ? theme_script : tap_script;
   if (scene == SIMPLE) {
-    /* 在傳輸上限的最後一個位元組執行指令，可從畫素與點擊結果偵測截斷。 */
-    const size_t prefix = WEB_MAX_SCRIPT - strlen(tap_script);
+    /* 在跨越舊傳輸上限的測試腳本末端執行指令，可從畫素與點擊結果偵測截斷。 */
+    const size_t prefix = FIXTURE_BYTES - strlen(tap_script);
     memset(graphics_script, ' ', prefix);
     memcpy(graphics_script + prefix, tap_script, strlen(tap_script) + 1);
     script = graphics_script;
@@ -295,7 +296,7 @@ int main(int argc, char **argv) {
   if (motion || motion_normal) { argc--; argv++; }
   int graphics = argc > 1 && !strcmp(argv[1], "--graphics");
   if (graphics) {
-    if (argc < 5 || !read_document(argv[2], graphics_page, WEB_MAX_DOCUMENT) || !read_document(argv[3], graphics_script, WEB_MAX_SCRIPT))
+    if (argc < 5 || !read_document(argv[2], graphics_page, FIXTURE_BYTES) || !read_document(argv[3], graphics_script, FIXTURE_BYTES))
       return 2;
     argc -= 3;
     argv += 3;

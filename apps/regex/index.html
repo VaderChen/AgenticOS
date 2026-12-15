@@ -39,20 +39,26 @@ details[open] summary{background:var(--soft)}
 details div{padding:.24rem .7rem}
 code{font-size:.9rem}
 @media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr);gap:0}.switches{gap:.5rem}main{padding:.7rem}}
+#ranking{background:var(--paper);border:1px solid var(--line);border-radius:.55rem;padding:.7rem;margin-bottom:.6rem}
+#ranking div{display:grid;grid-template-columns:minmax(0,1fr) 42% 4ch;align-items:center;gap:.6rem;padding:.16rem 0}
+#ranking span{font:14px ui-monospace,monospace;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#ranking progress{accent-color:var(--accent);width:100%;height:.8rem}
+#ranking b{text-align:right;font-variant-numeric:tabular-nums}
 </style></head>
 <body><main><form id="form">
 <header><h1></h1><button type="button" id="sample"></button><button type="submit" id="run"></button></header>
 <label class="field" for="pattern"></label><input id="pattern" type="text" spellcheck="false" autocomplete="off" required>
 <div class="switches"><label><input type="checkbox" id="i"><span></span></label><label><input type="checkbox" id="m"><span></span></label><label><input type="checkbox" id="s"><span></span></label></div>
 <label class="field" for="text"></label><textarea id="text" spellcheck="false"></textarea>
-<div class="switches"><label><span id="operationLabel"></span><select id="operation"><option value="replace"></option><option value="records"></option><option value="csv"></option><option value="split"></option><option value="keep"></option><option value="exclude"></option><option value="only"></option></select></label>
+<div class="switches"><label><span id="operationLabel"></span><select id="operation"><option value="replace"></option><option value="records"></option><option value="csv"></option><option value="split"></option><option value="keep"></option><option value="exclude"></option><option value="only"></option><option value="frequency"></option></select></label>
 <label id="around" hidden><span id="context-label"></span><input id="context" type="number" min="0" max="20" step="1" required value="0" disabled></label></div>
+<div id="frequency-box" hidden><label for="frequency" id="frequency-label"></label><input type="text" id="frequency" required disabled value="0" autocomplete="off" spellcheck="false"></div>
 <div id="selection" hidden><label for="only" id="only-label"></label><input type="text" id="only" required disabled autocomplete="off" spellcheck="false" placeholder="2,4-6"></div>
 <div id="template"><label class="field" for="replacement"></label><input id="replacement" type="text" autocomplete="off" spellcheck="false" placeholder="$1 · ${name} · $$"></div>
 </form>
 <div class="bar"><span id="status" role="status"></span></div>
 <div class="grid" hidden id="results">
 <section><div class="bar"><h2 id="source"></h2></div><pre id="highlight"></pre>
-<div class="bar"><h2 id="result"></h2><button id="copy"></button></div><pre id="preview"></pre></section>
+<div class="bar"><h2 id="result"></h2><button id="copy"></button></div><div id="ranking" hidden></div><pre id="preview"></pre></section>
 <section><div class="bar"><h2 id="groups"></h2><button id="prev">‹</button><button id="next">›</button></div><div class="list" id="list"></div></section>
 </div></main></body></html>

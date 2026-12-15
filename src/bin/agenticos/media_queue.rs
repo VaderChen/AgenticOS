@@ -79,13 +79,14 @@ fn print_audio(data: &[u8], json: bool) -> Result<()> {
         0 if route == 0 && channels == 0 && rate == 0 => (None, "目前沒有可用的播放音訊資訊"),
         1 => (Some("player"), "媒體播放"),
         2 => (Some("netflix"), "Netflix"),
+        3 => (Some("spotify"), "Spotify"),
         _ => bail!("未知的音訊來源"),
     };
     let (route_id, label) = match route {
         0 => (None, "輸出未確認"),
         1 => (Some("direct"), "直接播放"),
-        2 if source == 2 => (Some("protected_direct"), "受保護 · 直接播放"),
-        3 if source == 2 => (Some("hrtf"), "HRTF 處理中"),
+        2 if matches!(source, 2 | 3) => (Some("protected_direct"), "受保護 · 直接播放"),
+        3 if matches!(source, 2 | 3) => (Some("hrtf"), "HRTF 處理中"),
         4 if source == 1 => (Some("hrtf_device"), "HRTF 裝置"),
         _ => bail!("未知的播放路徑"),
     };

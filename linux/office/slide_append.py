@@ -152,6 +152,67 @@ def append_slides(archive, values, preserve):
     return files
 
 
+def move_order(total, start, count, to):
+    """頁碼從 1 開始，目的頁指移動後第一張所在位置。"""
+    if not (1 <= count <= total and 1 <= start <= total - count + 1 and 1 <= to <= total - count + 1):
+        raise ValueError("invalid_part")
+    order = list(range(1, total + 1))
+    group = order[start - 1:start - 1 + count]
+    del order[start - 1:start - 1 + count]
+    order[to - 1:to - 1] = group
+    return order
+
+
+def reverse_order(total, start, count):
+    """反轉指定範圍內的播放順序，頁碼從 1 開始。"""
+    if not (2 <= count <= total and 1 <= start <= total - count + 1):
+        raise ValueError("invalid_part")
+    order = list(range(1, total + 1))
+    span = slice(start - 1, start - 1 + count)
+    order[span] = reversed(order[span])
+    return order
+
+
+def title_order(archive, preserve, order, start, count, descending=False):
+    """按標題自然排序，沒有標題時取首段，無文字的頁面固定排在範圍末尾。"""
+    names = preserve.slide_names(archive)
+    pages = list(range(1, len(names) + 1))
+    if not 2 <= count <= min(len(names), 10000) or not 1 <= start <= len(names) - count + 1:
+        raise ValueError("invalid_part")
+    if order and sorted(order) != pages:
+        raise ValueError("invalid_part")
+    result = list(order or pages)
+
+    def title(name):
+        root = preserve.xml_part(archive, name).root
+        fallback = ""
+        for shape in root.iter(f"{{{P}}}sp"):
+            ph = shape.find(f"{{{P}}}nvSpPr/{{{P}}}nvPr/{{{P}}}ph")
+            kind = ph.get("type") if ph is not None else None
+            if kind in ("dt", "ftr", "hdr", "sldNum"):
+                continue
+            for paragraph in shape.findall(f"{{{P}}}txBody/{{{A}}}p"):
+                text = "".join(node.text or "" for node in paragraph.iter(f"{{{A}}}t")).strip()
+                if text:
+                    if kind in ("title", "ctrTitle"):
+                        return text
+                    fallback = fallback or text
+                    break
+        return fallback
+
+    first = start - 1
+    rows, empty = [], []
+    for page in result[first:first + count]:
+        text = title(names[page - 1])
+        if text:
+            rows.append((preserve.paragraph_key(text), page))
+        else:
+            empty.append(page)
+    rows.sort(key=lambda row: row[0], reverse=descending)
+    result[first:first + count] = [page for _, page in rows] + empty
+    return result
+
+
 def reorder_slides(archive, order, preserve):
     """只重排播放清單，保留頁面、備忘稿、媒體以及自訂播放的關聯。"""
     names = preserve.slide_names(archive)

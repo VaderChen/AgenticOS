@@ -31,7 +31,7 @@ const USAGE: &str = "用法
     [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
     [--pointer JSON位置 [--equals JSON值 | --where 條件] [--source result|stdout]]
   agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組|end|before:位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
-  agenticos --tool-log --result 參照 --pointer JSON位置 [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
+  agenticos --tool-log --result 參照 --pointer JSON位置 [--page 頁碼] [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--key 每筆識別欄位路徑] [--source result|stdout]
     [--offset 差異筆數] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --outputs 回答索引 [--export-folder] [--thread 識別碼] [--json] [--data-dir 目錄]
@@ -248,7 +248,7 @@ impl Options {
             );
             ensure!(
                 options.pointer.is_none() ||
-                    (options.contains.is_none() && options.page.is_none() && !options.export && !options.export_file),
+                    (options.contains.is_none() && !options.export && !options.export_file),
                 "--pointer 須單獨使用於 JSON 欄位查詢"
             );
             ensure!(!(options.export && options.export_file), "匯出格式只能擇一");
@@ -727,7 +727,11 @@ fn write_result(
     }
     if let Some(pointer) = &options.pointer {
         let source = options.source.unwrap_or(tool_result::FieldSource::Result);
-        let field = tool_result::field(record, id, source, pointer)?;
+        let field = if let Some(page)=options.page {
+            tool_result::field_page(record,id,source,pointer,page+1)?
+        } else {
+            tool_result::field(record,id,source,pointer)?
+        };
         if options.json {
             serde_json::to_writer(&mut *out, &field)?;
         } else {
@@ -1206,7 +1210,16 @@ mod tests {
         }
         assert!(parse(&["--source", "stdout"]).is_err());
         assert!(parse(&["--pointer", "/bytes"])?.is_some());
-        assert!(parse(&["--result", reference, "--pointer", "", "--page", "1"]).is_err());
+        let paged=parse(&["--result",reference,"--pointer","/bytes","--source","stdout","--page","1","--json"])?.unwrap();
+        let mut page=Vec::new();
+        write_result(&mut page,&snapshot,&thread,reference,&paged)?;
+        let data:Value=serde_json::from_slice(&page)?;
+        assert_eq!(data["chunk"],r#"{"available":4096}"#);
+        assert_eq!(data["pages"],1);
+        for id in ["history:run:call_vault_check","history:run:call_process_status"] {
+            assert!(write_result(&mut Vec::new(),&snapshot,&thread,id,&paged).is_err());
+        }
+        assert!(parse(&["--result",reference,"--pointer","","--page","0"]).is_err());
         Ok(())
     }
 

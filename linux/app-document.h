@@ -19,3 +19,7 @@ void app_document_reset(void);
 void app_document_mirror_clipboard(void);
 int app_document_fd(void);
 short app_document_events(void);
+
+void app_document_bind(unsigned slot);
+
+const char *app_document_basename(unsigned slot);

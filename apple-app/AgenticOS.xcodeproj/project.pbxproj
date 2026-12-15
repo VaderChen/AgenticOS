@@ -85,7 +85,7 @@
 		100000000000000000000060 = {isa = PBXGroup; children = (100000000000000000000061, 100000000000000000000062, 100000000000000000000063, 100000000000000000000064, 100000000000000000000068, 10000000000000000000006A, 100000000000000000000090, 100000000000000000000091, 100000000000000000000094, 100000000000000000000095); path = Native; sourceTree = "<group>"; };
 		100000000000000000000090 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = iPadGraphics.m; sourceTree = "<group>"; };
 		100000000000000000000091 = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = iPadGraphics.metal; sourceTree = "<group>"; };
-		100000000000000000000092 = {isa = PBXBuildFile; fileRef = 100000000000000000000090; settings = {COMPILER_FLAGS = "-fobjc-arc";}; };
+		100000000000000000000092 = {isa = PBXBuildFile; fileRef = 100000000000000000000090; settings = {COMPILER_FLAGS = "-fobjc-arc -O2";}; };
 		100000000000000000000093 = {isa = PBXBuildFile; fileRef = 100000000000000000000091; };
 		100000000000000000000094 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../linux/graphics/damage.c"; sourceTree = "<group>"; };
 		100000000000000000000095 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../linux/graphics/orb-raster.c"; sourceTree = "<group>"; };

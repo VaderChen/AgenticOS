@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "用法  agenticos-monitor disk-usage 絕對路徑 [1–16] [--files] [--empty-dirs] [--types] [--ages] [--sizes] [--json] [--progress]";
+const USAGE: &str = "用法  agenticos-monitor disk-usage 絕對路徑 [1–16] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--sizes] [--json] [--progress]";
 const MAX_RANKED: usize = 16;
 const UI_AGE_RANKED: usize = 8;
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -30,6 +30,7 @@ struct Usage {
     mount: Option<u64>,
     kind: FileType,
     bytes: u64,
+    zero_length: bool,
     links: u64,
     modified: Option<i64>,
 }
@@ -41,6 +42,7 @@ impl Usage {
             let fields = StatxFlags::TYPE
                 | StatxFlags::NLINK
                 | StatxFlags::INO
+                | StatxFlags::SIZE
                 | StatxFlags::BLOCKS
                 | StatxFlags::MNT_ID;
             let requested = if ages { fields | StatxFlags::MTIME } else { fields };
@@ -54,6 +56,7 @@ impl Usage {
                 mount: Some(stat.stx_mnt_id),
                 kind: FileType::from_raw_mode(stat.stx_mode.into()),
                 bytes: stat.stx_blocks.saturating_mul(512),
+                zero_length: stat.stx_size == 0,
                 links: stat.stx_nlink.into(),
                 modified: (ages && stat.stx_mask & StatxFlags::MTIME.bits() != 0).then_some(stat.stx_mtime.tv_sec),
             });
@@ -69,6 +72,7 @@ impl Usage {
             mount: None,
             kind: FileType::from_raw_mode(stat.st_mode),
             bytes: (stat.st_blocks.max(0) as u64).saturating_mul(512),
+            zero_length: stat.st_size == 0,
             links: stat.st_nlink.into(),
             modified: ages.then_some(stat.st_mtime as i64),
         })
@@ -192,7 +196,9 @@ struct Report {
     mount_ids: bool,
     largest: Vec<Row>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    empty_directories: Option<EmptyDirectories>,
+    empty_directories: Option<EmptyRanking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_files: Option<EmptyRanking>,
     #[serde(flatten)]
     files: Option<FileRanking>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,7 +210,7 @@ struct Report {
 }
 
 #[derive(Serialize)]
-struct EmptyDirectories {
+struct EmptyRanking {
     count: u64,
     largest: Vec<Row>,
 }
@@ -439,6 +445,7 @@ impl ScanProgress<'_> {
 }
 
 struct ScanOptions {
+    empty_files: bool,
     empty_dirs: bool,
     limit: usize,
     expected: Option<(fs::Dev, u64)>,
@@ -450,7 +457,7 @@ struct ScanOptions {
 }
 
 fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback<'_>>) -> Result<Report> {
-    let ScanOptions { empty_dirs, limit, expected, file_paths, types, type_limit, age_limit, size_limit } = options;
+    let ScanOptions { empty_files, empty_dirs, limit, expected, file_paths, types, type_limit, age_limit, size_limit } = options;
     let path: PathBuf = path.components().collect();
     let root = fs::open(&path, DIRECTORY, Mode::empty()).context("無法開啟指定目錄")?;
     let info =
@@ -484,12 +491,21 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
     let mut relative = Vec::new();
     let mut empty_count = 0;
     let mut empty_rows = Vec::new();
+    let mut zero_rows = Vec::new();
+    let mut zero_count = 0;
     let mut ages = age_limit.map(|rank_limit| FileAges {
         now: chrono::Utc::now().timestamp(), rank_limit, include_files: file_paths.is_some(),
         buckets: Default::default(),
     });
     let mut sizes: [FileBucket; SIZE_KEYS.len()] = Default::default();
     let mut rank_file = |name: &[u8], basename: &[u8], info: Usage, categories: &mut Option<Categories>| {
+        // 稀疏檔可能未配置任何區塊，只有邏輯長度為零才是空檔。
+        if empty_files && info.zero_length && file_paths.is_none_or(|max| name.len() <= max) {
+            zero_count += 1;
+            if name.len() < libc::PATH_MAX as usize {
+                rank_item(&mut zero_rows, limit, name, info.bytes, FileType::RegularFile);
+            }
+        }
         let rank_path = file_paths.filter(|&max| name.len() <= max).map(|_| name);
         if let Some(path) = rank_path {
             files_count += 1;
@@ -523,7 +539,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         progress.add(bytes)?;
         if regular { rank_file(name.to_bytes(), name.to_bytes(), child, &mut scan.categories); }
         if let Some(mut frame) = frame {
-            if empty_dirs || file_paths.is_some() {
+            if empty_files || empty_dirs || file_paths.is_some() {
                 relative.clear();
                 relative.extend_from_slice(name.to_bytes());
                 frame.path_len = relative.len();
@@ -561,7 +577,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
             let parent = &stack.last().expect("目錄堆疊仍有目前的目錄").entries;
             let (more, frame, regular) = scan.descend(&stack, parent, item, info);
             progress.add(more)?;
-            if (empty_dirs && frame.is_some()) || (file_paths.is_some() && (frame.is_some() || regular)) {
+            if (empty_dirs && frame.is_some()) || ((file_paths.is_some() || empty_files) && (frame.is_some() || regular)) {
                 relative.truncate(parent_len);
                 relative.push(b'/');
                 relative.extend_from_slice(item.to_bytes());
@@ -587,7 +603,10 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         duplicate_links: scan.duplicate_links,
         mount_ids: info.mount.is_some(),
         largest: ranking_rows(largest),
-        empty_directories: empty_dirs.then(|| EmptyDirectories {
+        empty_files: empty_files.then(|| EmptyRanking {
+            count: zero_count, largest: ranking_rows(zero_rows),
+        }),
+        empty_directories: empty_dirs.then(|| EmptyRanking {
             count: empty_count, largest: ranking_rows(empty_rows),
         }),
         files: file_paths.map(|_| FileRanking { files_count, largest_files: ranking_rows(files) }),
@@ -610,6 +629,10 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
     // 保留摘要首行，舊桌面可繼續只讀取總計。
     writeln!(out, "R")?;
     write_ui_rows(&report.largest, out)?;
+    if let Some(empty) = &report.empty_files {
+        writeln!(out, "Z\t{}", empty.count)?;
+        write_ui_rows(&empty.largest, out)?;
+    }
     if let Some(empty) = &report.empty_directories {
         writeln!(out, "E\t{}", empty.count)?;
         write_ui_rows(&empty.largest, out)?;
@@ -678,7 +701,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let mut option = args.next();
     if option.as_deref().is_some_and(|arg| arg == "--ui-summary" || arg == "--ui-progress" ||
-        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups" || arg == "--ui-empty" || arg == "--ui-sizes") {
+        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups" || arg == "--ui-empty" || arg == "--ui-sizes" || arg == "--ui-zero") {
         let identity = args.next().context(USAGE)?;
         let (device, inode) = identity
             .to_str()
@@ -691,7 +714,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             out.flush()
         };
         let mode = option.as_deref().and_then(std::ffi::OsStr::to_str);
-        let sizes = mode == Some("--ui-sizes");
+        let empty_files = mode == Some("--ui-zero");
+        let sizes = empty_files || mode == Some("--ui-sizes");
         let empty_dirs = sizes || mode == Some("--ui-empty");
         let mode = if empty_dirs { Some("--ui-groups") } else { mode };
         let callback = (mode != Some("--ui-summary"))
@@ -701,7 +725,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         let file_paths = matches!(mode, Some("--ui-rankings" | "--ui-categories" | "--ui-ages" | "--ui-groups")).then(||
             (libc::PATH_MAX as usize - 1).saturating_sub(prefix_len));
         let options = ScanOptions {
-            empty_dirs, limit: MAX_RANKED, expected: Some((device.parse()?, inode.parse()?)), file_paths,
+            empty_files, empty_dirs, limit: MAX_RANKED, expected: Some((device.parse()?, inode.parse()?)), file_paths,
             types: matches!(mode, Some("--ui-categories" | "--ui-ages" | "--ui-groups")),
             type_limit: (mode == Some("--ui-groups")).then_some(UI_AGE_RANKED),
             size_limit: sizes.then_some(UI_AGE_RANKED),
@@ -733,6 +757,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
         _ => 10,
     };
+    let mut empty_files = false;
     let mut empty_dirs = false;
     let mut sizes = false;
     let (mut json, mut show_progress, mut files, mut types, mut ages) = (false, false, false, false, false);
@@ -740,6 +765,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         match flag.to_str() {
             Some("--json") if !json => json = true,
             Some("--progress") if !show_progress => show_progress = true,
+            Some("--empty-files") if !empty_files => empty_files = true,
             Some("--empty-dirs") if !empty_dirs => empty_dirs = true,
             Some("--files") if !files => files = true,
             Some("--types") if !types => types = true,
@@ -755,7 +781,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let callback = show_progress.then_some(&mut report_progress as ProgressCallback<'_>);
     let options = ScanOptions {
-        empty_dirs, limit, expected: None, file_paths: files.then_some(usize::MAX), types, type_limit: (files && types).then_some(limit), age_limit: ages.then_some(limit), size_limit: sizes.then_some(limit),
+        empty_files, empty_dirs, limit, expected: None, file_paths: files.then_some(usize::MAX), types, type_limit: (files && types).then_some(limit), age_limit: ages.then_some(limit), size_limit: sizes.then_some(limit),
     };
     let report = children(&path, options, callback)?;
     if json {
@@ -805,7 +831,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             println!("空資料夾 {} 個，列出 {} 個", empty.count, empty.largest.len());
             for row in empty.largest { print_row(row, ""); }
         }
-        if files || (!types && !ages && !sizes && !empty_dirs) {
+        if let Some(empty) = report.empty_files {
+            println!("空檔案 {} 個，列出 {} 個", empty.count, empty.largest.len());
+            for row in empty.largest { print_row(row, ""); }
+        }
+        if files || (!types && !ages && !sizes && !empty_dirs && !empty_files) {
             println!("ALLOCATED\tTYPE\tNAME");
             for row in report.files.map_or(report.largest, |files| files.largest_files) {
                 print_row(row, "");

@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub const GROUP_ACTIONS: [&str; 3] = ["pause-all", "resume-all", "clear-finished"];
+
 pub const ACTIONS: [&str; 7] = ["duplicate", "pause", "resume", "restart", "add-minute", "subtract-minute", "cancel"];
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,9 +61,7 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
         }
         Err(_) => return unknown(),
     };
-    let Ok(n) = value.parse::<u64>() else {
-        return unknown();
-    };
+
     // 桌面依遞增 ID 附加新項目。只把目標項目交給呼叫端。
     let mut prev = 0;
     if readings.len() > 8
@@ -80,6 +80,20 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
     {
         return unknown();
     }
+    if GROUP_ACTIONS.contains(&action) {
+        let forbidden = match action {
+            "pause-all" => "running",
+            "resume-all" => "paused",
+            _ => "finished",
+        };
+        if readings.iter().any(|timer| timer.state == forbidden) {
+            return unknown();
+        }
+        let count = |state: &str| readings.iter().filter(|timer| timer.state == state).count();
+        return json!({"execution_state":"state_verified","action":action,
+            "running":count("running"),"paused":count("paused"),"finished":count("finished")});
+    }
+    let Ok(n) = value.parse::<u64>() else { return unknown() };
     if action == "duplicate" {
         let Some(source) = readings.iter().find(|r| r.id == n) else { return unknown() };
         let Some(copy) = readings.last() else { return unknown() };

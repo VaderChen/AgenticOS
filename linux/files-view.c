@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/random.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +47,7 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { USAGE_OUTPUT_BYTES = USAGE_RANK_LIMIT*(5*(PATH_MAX+NAME)+96)+256+USAGE_TYPE_OUTPUT_BYTES };
-enum { USAGE_GROUP_OUTPUT_BYTES = USAGE_OUTPUT_BYTES+32+USAGE_RANK_LIMIT*(5*PATH_MAX+80)+(USAGE_AGE_LIMIT+USAGE_TYPE_LIMIT+USAGE_SIZE_LIMIT)*(96+USAGE_AGE_RANK_LIMIT*(5*PATH_MAX+80)) };
+enum { USAGE_GROUP_OUTPUT_BYTES = USAGE_OUTPUT_BYTES+64+2*USAGE_RANK_LIMIT*(5*PATH_MAX+80)+(USAGE_AGE_LIMIT+USAGE_TYPE_LIMIT+USAGE_SIZE_LIMIT)*(96+USAGE_AGE_RANK_LIMIT*(5*PATH_MAX+80)) };
 enum {
   BROWSER_TOOLBAR_Y = 8, BROWSER_TOOLBAR_PITCH = CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,
   BROWSER_PATH_Y = BROWSER_TOOLBAR_Y, BROWSER_PATH_HEIGHT = 34,
@@ -318,6 +319,7 @@ struct TablePreview {
   char data[];
 };
 struct Files {
+  char tab_id[17];
   struct Files *closed_next;
   pid_t child;
   int stream;
@@ -333,6 +335,8 @@ struct Files {
   char saved_search_name[SAVED_SEARCH_NAME];
   char preview_label[NAME * 3];
   char output[OUTPUT_BYTES];
+  char *package_output;
+  size_t package_capacity;
   struct Entry entries[PAGE];
   struct Found *matches;
   struct SavedSearchList *saved_searches;
@@ -1298,9 +1302,19 @@ static bool save_preference(const char *destination,const char *name) {
   return true;
 }
 
+// 分頁識別碼只在開啟期間有效。還原版面與重新開啟都分配新碼。
+static struct Files *new_file_tab(void) {
+  static uint64_t sequence;
+  if (!sequence && getrandom(&sequence,sizeof sequence,GRND_NONBLOCK)!=(ssize_t)sizeof sequence)
+    sequence=((uint64_t)getpid()<<32)^hal.millis();
+  struct Files *tab=calloc(1,sizeof *tab);
+  if (tab) snprintf(tab->tab_id,sizeof tab->tab_id,"%016llx",(unsigned long long)++sequence);
+  return tab;
+}
+
 static bool append_tab(void) {
   if (tab_count == FILE_TABS) { notify(T_files_tab_limit); return false; }
-  struct Files *tab = calloc(1,sizeof *tab);
+  struct Files *tab = new_file_tab();
   if (!tab) {
     if (files) notify(T_files_io);
     return false;
@@ -1472,6 +1486,7 @@ static void dispose_tab(void) {
     files->closed_next = closed_tabs;
     closed_tabs = files;
   } else {
+    free(files->package_output);
     free(files);
   }
   files = NULL;
@@ -1594,7 +1609,7 @@ unsigned char files_layout_restore(const unsigned char *data,size_t size) {
 
   struct Files *staged[FILE_TABS] = {0};
   for (unsigned i = 0; i < count; ++i) {
-    struct Files *tab = calloc(1,sizeof *tab);
+    struct Files *tab = new_file_tab();
     if (!tab) {
       while (i) free(staged[--i]);
       return 4;
@@ -2714,7 +2729,7 @@ static bool read_usage(char *header, const char *body) {
   uint64_t usage[USAGE_FIELDS];
   if (strncmp(header,"U\t",2) || !file_wire_numbers(header+2,usage,USAGE_FIELDS)) return false;
   struct UsageRank *rank = NULL;
-  struct UsageRank *large = NULL, *empty = NULL;
+  struct UsageRank *large = NULL, *empty = NULL, *zero = NULL;
   struct UsageGroups *types = NULL;
   struct UsageGroups *ages = NULL, *sizes = NULL;
   if (body && *body) {
@@ -2732,6 +2747,8 @@ static bool read_usage(char *header, const char *body) {
     if (categories && categories >= end_types) return false;
     const char *direct = body+2;
     const char *empty_section = strstr(body+1,"\nE\t");
+    const char *zero_section = strstr(body+1,"\nZ\t");
+    if (zero_section && (!empty_section || zero_section >= empty_section)) return false;
     if (empty_section && (!section || empty_section >= section)) return false;
     if (section) {
       if (section >= end_rows) return false;
@@ -2740,9 +2757,13 @@ static bool read_usage(char *header, const char *body) {
       if (empty_section) {
         empty = load_nested_rank(empty_section,section+1,usage[USAGE_BYTES],'d');
         if (!empty) goto invalid;
+        if (zero_section) {
+          zero = load_nested_rank(zero_section,empty_section+1,usage[USAGE_BYTES],'f');
+          if (!zero || zero->total > large->total) goto invalid;
+        }
       }
     }
-    const char *first = empty_section ? empty_section : section;
+    const char *first = zero_section ? zero_section : empty_section ? empty_section : section;
     size_t length = (size_t)((first ? first+1 : end_rows)-direct);
     rank = load_usage_rank(direct,length,usage[USAGE_ITEMS],usage[USAGE_BYTES],0,USAGE_RANK_LIMIT);
     if (!rank) goto invalid;
@@ -2768,18 +2789,20 @@ static bool read_usage(char *header, const char *body) {
   struct FileInfo *info = files->info;
   usage_rank_free(info->rank);
   usage_rank_free(info->files_rank);
+  usage_rank_free(info->zero_rank);
   usage_rank_free(info->empty_rank);
   usage_groups_free(info->types);
   usage_groups_free(info->ages);
   usage_groups_free(info->sizes);
   info->rank = rank;
   info->files_rank = large;
+  info->zero_rank = zero;
   info->empty_rank = empty;
   info->types = types;
   info->ages = ages;
   info->sizes = sizes;
   if ((info->usage_tab == USAGE_TYPES && !types) || (info->usage_tab == USAGE_FILES && !large) ||
-      (info->usage_tab == USAGE_SIZES && !sizes) || (info->usage_tab == USAGE_AGES && !ages) || (info->usage_tab == USAGE_EMPTY && !empty))
+      (info->usage_tab == USAGE_SIZES && !sizes) || (info->usage_tab == USAGE_AGES && !ages) || (info->usage_tab == USAGE_ZERO_FILES && !zero) || (info->usage_tab == USAGE_EMPTY && !empty))
     info->usage_tab = USAGE_DIRECT;
   info->show_rank = rank != NULL;
   memcpy(info->usage,usage,sizeof usage);
@@ -2789,6 +2812,7 @@ static bool read_usage(char *header, const char *body) {
 invalid:
   usage_rank_free(rank);
   usage_rank_free(large);
+  usage_rank_free(zero);
   usage_rank_free(empty);
   usage_groups_free(types);
   usage_groups_free(ages);
@@ -3285,7 +3309,7 @@ static void response(void) {
     return;
   }
   char *body = folder_scan_request(files->request) && files->info && files->info->scan.output ?
-               files->info->scan.output : files->output;
+               files->info->scan.output : files->package_output ? files->package_output : files->output;
   char *header = strsep(&body, "\n");
   if (files->request == REVEAL_ITEM) {
     reveal_response(header,body);
@@ -4188,8 +4212,24 @@ static void poll_tab(void) {
     size_t report_cap = usage && !duplicate_scan && usage->scan.protocol >= USAGE_AGE_REPORT ?
                         USAGE_GROUP_OUTPUT_BYTES : USAGE_OUTPUT_BYTES;
     size_t cap = output == files->output ? sizeof files->output-1 : report_cap-1;
+    if (files->package_output) {
+      output = files->package_output;
+      cap = files->package_capacity - 1;
+    }
     for (;;) {
       if (files->bytes == cap) {
+        if (files->request == OPEN_ITEM && !memcmp(output,"A\t",2)) {
+          const size_t max = APP_MANIFEST_LIMIT + 2048;
+          if (cap >= max) break;
+          size_t capacity = cap > max/2 ? max+1 : 2*cap+1;
+          char *grown = realloc(files->package_output,capacity);
+          if (!grown) break;
+          if (!files->package_output) memcpy(grown,files->output,files->bytes);
+          files->package_output = output = grown;
+          files->package_capacity = capacity;
+          cap = capacity-1;
+          continue;
+        }
         if (!usage || (!duplicate_scan && usage->scan.protocol < USAGE_RANKINGS) || usage->scan.output ||
             memcmp(output,duplicate_scan ? "D\t" : "U\t",2)) break;
         usage->scan.output = malloc(report_cap);
@@ -4317,6 +4357,8 @@ static void poll_tab(void) {
     free(files->info->scan.output);
     files->info->scan.output = NULL;
   }
+  free(files->package_output);
+  files->package_output = NULL;
   if (transfer_id && files->transfer.id == transfer_id) record_transfer_result(0,0,T_files_io);
   if (tree) workspace.tree_reader = NULL;
   if (!files->child && files->scroll_pending) {
@@ -4941,7 +4983,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
   struct FileInfo *info = files->info;
   char identity[48];
   snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
-  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories","--ui-ages","--ui-groups","--ui-empty","--ui-sizes"};
+  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories","--ui-ages","--ui-groups","--ui-empty","--ui-sizes","--ui-zero"};
   char *args[] = {"agenticos-monitor","disk-usage",info->path,(char *)flags[protocol],identity,NULL};
   if (run_request(INFO_USAGE,MONITOR_CLI_PATH,args)) {
     free(info->scan.output);
@@ -4950,7 +4992,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
     info->scan.streaming = protocol != USAGE_SUMMARY;
   }
 }
-static void measure_folder(void) { start_folder_measurement(USAGE_SIZE_REPORT); }
+static void measure_folder(void) { start_folder_measurement(USAGE_ZERO_REPORT); }
 
 static void scan_duplicates(void) {
   if (files->child > 0 || !can_measure_folder()) return;
@@ -7054,7 +7096,7 @@ static void ask_mount(const struct Volume *volume) {
   notify(0);
 }
 static int usage_tabs(const struct FileInfo *info) {
-  return 2 + (info->empty_rank != NULL) + (info->files_rank != NULL) + (info->types != NULL) + (info->ages != NULL) + (info->sizes != NULL);
+  return 2 + (info->zero_rank != NULL) + (info->empty_rank != NULL) + (info->files_rank != NULL) + (info->types != NULL) + (info->ages != NULL) + (info->sizes != NULL);
 }
 
 static enum UsageTab usage_tab_at(const struct FileInfo *info,int index) {
@@ -7063,13 +7105,14 @@ static enum UsageTab usage_tab_at(const struct FileInfo *info,int index) {
   if (info->types && index-- == 0) return USAGE_TYPES;
   if (info->ages && index-- == 0) return USAGE_AGES;
   if (info->sizes && index-- == 0) return USAGE_SIZES;
+  if (info->zero_rank && index-- == 0) return USAGE_ZERO_FILES;
   if (info->empty_rank && index == 0) return USAGE_EMPTY;
   return USAGE_DUPLICATES;
 }
 
 static const unsigned usage_tab_titles[] = {
   T_files_info_direct_items,T_files_info_largest_files,T_files_usage_types,
-  T_files_usage_ages,T_files_usage_sizes,T_files_usage_empty,T_files_duplicates_title,
+  T_files_usage_ages,T_files_usage_sizes,T_files_usage_zero_files,T_files_usage_empty,T_files_duplicates_title,
 };
 enum { USAGE_TAB_EDGE = 12, USAGE_TAB_GAP = 6, USAGE_TAB_HEIGHT = 26, USAGE_TAB_PITCH = 32 };
 struct UsageTabLayout {
@@ -7416,12 +7459,41 @@ static void set_selection_mode(bool enabled) {
   desktop_invalidate();
 }
 
+// 游標涵蓋整份選取清單。名稱以 NUL 隔開，保留換行和非 UTF-8 位元組。
+size_t files_selected_page(unsigned offset,char *reply,size_t capacity) {
+  if (!window_get(WIN_FILES)->open || files->view != BROWSER || files->child > 0 ||
+      files->confirmation || files->dir[0] != '/' || offset%32) return 0;
+  const unsigned count = files->picked.count;
+  if (count > SELECTION_LIMIT || (offset && offset >= count)) return 0;
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (unsigned i=0; i<=count; ++i) {
+    const char *s = i ? files->picked.names[i-1] : files->dir;
+    do { hash = (hash ^ (unsigned char)*s) * UINT64_C(1099511628211); } while (*s++);
+  }
+  int header = snprintf(reply,capacity,"%016" PRIx64 ":%u",hash,count);
+  if (header<0 || (size_t)header>=capacity) return 0;
+  size_t used = (size_t)header+1;
+  for (unsigned i=0; i<=32 && (!i || offset+i<=count); ++i) {
+    const char *field = i ? files->picked.names[offset+i-1] : files->dir;
+    size_t n = strlen(field)+1;
+    if (n > capacity-used) return 0;
+    memcpy(reply+used,field,n);
+    used+=n;
+  }
+  return used;
+}
+
 size_t files_selection_request(const char *action,char *reply,size_t capacity) {
   if (!window_get(WIN_FILES)->open || !supports_selection_mode() || files->confirmation) return 0;
   bool legacy = !strcmp(action,"status") || !strcmp(action,"on") || !strcmp(action,"off");
   if (!legacy && strcmp(action,"info")) {
     enum FileAction op;
     if (!strcmp(action,"same")) op = FILE_SELECT_EXTENSION;
+    else if (!strcmp(action,"kind")) op = FILE_SELECT_CATEGORY;
+    else if (!strcmp(action,"size")) op = FILE_SELECT_SIZE;
+    else if (!strcmp(action,"stem")) op = FILE_SELECT_STEM;
+    else if (!strcmp(action,"files")) op = FILE_SELECT_FILES;
+    else if (!strcmp(action,"dirs")) op = FILE_SELECT_FOLDERS;
     else if (!strcmp(action,"all")) op = FILE_SELECT_ALL;
     else if (!strcmp(action,"invert")) op = FILE_SELECT_INVERT;
     else if (!strcmp(action,"clear")) op = FILE_SELECT_NONE;
@@ -8110,6 +8182,11 @@ static const char *table_selected_cell(void) {
   return offset && table->data[offset] ? table->data+offset : NULL;
 }
 
+static bool related_selection(enum FileAction action) {
+  return action == FILE_SELECT_EXTENSION || action == FILE_SELECT_CATEGORY ||
+         action == FILE_SELECT_SIZE || action == FILE_SELECT_STEM;
+}
+
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation || files->view == OPEN_WITH) return false;
   if (action == FILE_OPEN_ENTRY || action == FILE_PREVIEW_ENTRY)
@@ -8159,12 +8236,14 @@ bool files_can_transfer(enum FileAction action) {
     return one_selected() && files->selection < files->match_count &&
            (files->child <= 0 || files->request == SEARCH_FILES);
   if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
-  if (action == FILE_SELECT_EXTENSION) {
+  if (action == FILE_SELECT_FILES || action == FILE_SELECT_FOLDERS)
+    return files->view == BROWSER && files->child <= 0 && files->total;
+  if (related_selection(action)) {
     if (files->view != BROWSER || files->child > 0 || !one_selected() || files->selection >= files->count)
       return false;
     const struct Entry *entry = &files->entries[files->selection];
     const char *dot = strrchr(entry->name,'.');
-    return entry->kind == 'f' && dot && dot != entry->name && dot[1];
+    return entry->kind == 'f' && (action == FILE_SELECT_SIZE || action == FILE_SELECT_STEM || (dot && dot != entry->name && dot[1]));
   }
   if (action == FILE_SELECT_NONE)
     return files->child <= 0 && (files->view == BROWSER || files->view == TRASH) && files->picked.count;
@@ -8336,9 +8415,16 @@ void files_transfer(enum FileAction action) {
     }
   }
   if (action == FILE_NEW_FILE) { begin_form(NEW_FILE); return; }
-  if (action == FILE_SELECT_EXTENSION) {
-    if (start_ordered(SELECT_NAMES,"select-extension",files->dir,
-                      files->entries[files->selection].name,NULL,listing_options(files->order)))
+  if (related_selection(action) ||
+      action == FILE_SELECT_FILES || action == FILE_SELECT_FOLDERS) {
+    const char *operation = action == FILE_SELECT_EXTENSION ? "select-extension" :
+                            action == FILE_SELECT_CATEGORY ? "select-category" :
+                            action == FILE_SELECT_SIZE ? "select-size" :
+                            action == FILE_SELECT_STEM ? "select-stem" :
+                            action == FILE_SELECT_FILES ? "select-files" : "select-folders";
+    const char *anchor = (related_selection(action))
+                         ? files->entries[files->selection].name : NULL;
+    if (start_ordered(SELECT_NAMES,operation,files->dir,anchor,NULL,listing_options(files->order)))
       prepare_selection_request();
     return;
   }
@@ -11183,7 +11269,8 @@ static void draw_usage_rank(struct ListView list,int w) {
     snprintf(count,sizeof count,"%d / %" PRIu64,rank->count,rank->total);
     label(w-142,55,count,DIM,1,w-37);
   } else if (!rank->count && (!duplicates || files->child <= 0)) {
-    unsigned text = info->usage_tab == USAGE_EMPTY ? T_files_usage_no_empty : !duplicates ? T_files_empty : info->duplicates_ready ? T_files_duplicates_empty : T_files_duplicates_scan;
+    unsigned text = info->usage_tab == USAGE_ZERO_FILES ? T_files_usage_no_zero_files :
+                    info->usage_tab == USAGE_EMPTY ? T_files_usage_no_empty : !duplicates ? T_files_empty : info->duplicates_ready ? T_files_duplicates_empty : T_files_duplicates_scan;
     label(16,list.area.y+8,tr(text),DIM,1,w-38);
   }
   for (int row = 0; row < list.rows && rank->top+row < rank->count; ++row) {
@@ -12897,12 +12984,32 @@ static const char *tab_view_name(const struct Files *tab) {
   default: return "folder";
   }
 }
+// 由同一個桌面事件完成 ID 解析、操作與回覆，避免分頁順序變動時誤用舊位置。
+size_t files_tab_by_id(char action,int position,const char *id,char *out,size_t capacity) {
+  if (!files || !window_get(WIN_FILES)->open || files->confirmation || files->folder_transfer ||
+      files_layout_pending() || files_drag_cursor()!=POINTER_ARROW || capacity<64) return 0;
+  int index=0;
+  while (index<tab_count && strcmp(tabs[index]->tab_id,id)) ++index;
+  if (index==tab_count) return 0;
+  if (action=='m') {
+    if (!files_reorder_tab(index,position-1)) return 0;
+    index=position-1;
+  } else if (position) return 0;
+  else if (action=='f') select_tab(index);
+  else if (action=='d') {
+    if (!files_apply_tab_action(FILE_TAB_DUPLICATE,index)) return 0;
+    index=active_tab;
+  } else return 0;
+  int n=snprintf(out,capacity,"v1\t%s\t%d\t%d\n",tabs[index]->tab_id,index+1,index==active_tab);
+  return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+}
+
 size_t files_tabs_status(char *reply,size_t capacity,int version) {
   const struct Window *window=window_get(WIN_FILES);
   bool open=window->open, report_presentation=version>=2;
   int w=window->w-4;
-  int n=version==3 ? snprintf(reply,capacity,"v3\t%d\t%zu\t%s\t%d\t%d\n",
-      open,open ? closed_count : 0,presentation_names[preferred_presentation()],
+  int n=version>=3 ? snprintf(reply,capacity,"v%d\t%d\t%zu\t%s\t%d\t%d\n",
+      version,open,open ? closed_count : 0,presentation_names[preferred_presentation()],
       preferred_sidebar_width(),open && files && tree_pane(w) ? content_left(w) : 0)
       : snprintf(reply,capacity,"v%d\t%d\t%zu\n",version,open,open ? closed_count : 0);
   if (n < 0 || (size_t)n >= capacity) return 0;
@@ -12929,6 +13036,12 @@ size_t files_tabs_status(char *reply,size_t capacity,int version) {
     }
     memcpy(reply+used,view,suffix);
     used += suffix;
+    if (version>=4) {
+      if (capacity-used<19) return 0;
+      reply[used++]='\t';
+      memcpy(reply+used,tab->tab_id,16);
+      used+=16;
+    }
     reply[used++] = '\n';
     reply[used] = 0;
   }

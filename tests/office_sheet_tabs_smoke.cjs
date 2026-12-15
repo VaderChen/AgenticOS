@@ -135,6 +135,28 @@ async function test(browser, directory, locale) {
     await page.addScriptTag({content:await load("apps/spreadsheet/sheet.bundle.js")});
     await page.addScriptTag({content:await load("linux/webview/controls.js")});
     await ready();
+    if (process.env.OFFICE_TEST_TEXT) {
+      await page.click("#home-tab");
+      await edit(0,0,"ab  Cd");
+      await edit(1,0,"=1+2");
+      await edit(2,0,"Straße");
+      await cell(0,0).click();
+      await cell(2,0).click({modifiers:["Shift"]});
+      await page.selectOption("#text-transform","upper"); await ready();
+      assert.equal(await cell(0,0).textContent(),"AB  CD");
+      assert.equal(await cell(1,0).textContent(),"3");
+      assert.equal(await cell(2,0).textContent(),"STRASSE");
+      assert.equal(await page.inputValue("#text-transform"),"");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(2,0).textContent(),"Straße");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(2,0).textContent(),"STRASSE");
+      await page.selectOption("#text-transform","compact"); await ready();
+      assert.equal(await cell(0,0).textContent(),"AB CD");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 文字整理、復原及重做通過");
+      return;
+    }
     if (process.env.OFFICE_TEST_TREND) {
       await page.click("#home-tab");
       const label={"zh-TW":"線性趨勢",en:"Linear trend",ja:"線形トレンド",ko:"선형 추세"}[locale];

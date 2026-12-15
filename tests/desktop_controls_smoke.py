@@ -1,6 +1,8 @@
 """在隔離的 Linux 測試容器檢查實際桌面、CLI、自動化工具和 MCP。"""
 import json
 import os
+import sys
+import time
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -45,6 +47,41 @@ def server(mode):
 
 def widget(snapshot, name):
     return next(row for row in snapshot["widgets"] if row["id"] == name)
+
+
+def check_focus():
+    subprocess.run(["/host", "focus-expiry"], timeout=10, check=True)
+    status = "desktop_focus_timer"
+    control = "desktop_control_focus_timer"
+    with server("serve"):
+        for query, name in [("查詢番茄鐘", status), ("開始番茄鐘", control),
+                            ("pause focus timer", control), ("pomodoro status", status)]:
+            first = call("--find-tools", query, "--limit", "1", "--json")["matches"][0]
+            assert first["tool"]["name"] == name, first
+        idle = dict(state="idle", duration_ms=1500000, remaining_ms=1500000)
+        assert mcp(status, {}) == idle
+        mcp(control, {"action": "resume"}, fail=True)
+        call("--focus-timer", "start\treset", "--json", fail=True)
+        assert mcp(control, {"action": "start"})["state"] == "running"
+        time.sleep(0.12)
+        paused = call("--focus-timer", "pause", "--json")
+        assert paused["state"] == "paused" and 0 < paused["remaining_ms"] < 1500000
+        mcp(control, {"action": "start"}, fail=True)
+        assert mcp(status, {}) == paused
+        assert mcp(control, {"action": "resume"})["remaining_ms"] == paused["remaining_ms"]
+        assert call("--focus-timer", "--json")["state"] == "running"
+        assert mcp(control, {"action": "reset"}) == idle
+        assert call("--focus-timer", "status", "--json") == idle
+    with server("locked"):
+        call("--focus-timer", "start", "--json", fail=True)
+        mcp(status, {}, fail=True)
+        mcp(control, {"action": "start"}, fail=True)
+    print("番茄鐘探索、狀態轉換、毫秒保留與鎖定檢查通過", flush=True)
+
+
+check_focus()
+if "--focus-only" in sys.argv:
+    sys.exit(0)
 
 
 with server("serve"):

@@ -2,7 +2,14 @@
 #include <math.h>
 #include "aquarium-clock.h"
 enum { AQUA_W=1280, AQUA_H=720, AQUA_SIZE=AQUA_W*AQUA_H };
-static struct {
+#ifdef AQ_BORROWED
+// 原生繪圖只在同步呼叫期間借用客體緩衝區，每個執行緒各自保存指標。
+static _Thread_local const unsigned char *reef_rgb,*reef_rgb_end,*reef_fish;
+static _Thread_local
+#else
+static
+#endif
+struct {
   uint32_t *base,*image,seed;
   uint16_t *depth;
   unsigned type;
@@ -141,7 +148,9 @@ static void aq_fish(float cx,float cy,float r,int dir,int kind,float phase,int o
   aq_oval(x+dir*r*.69f,y-h*.23f,eye*.33f,eye*.33f,0xffffff,opacity);
 }
 #include "reef.inc"
+#include "reef-crabs.inc"
 static const uint32_t *aq_render(unsigned type,uint64_t ms){
+#ifndef AQ_BORROWED
   if(!tank.base){
     tank.base=malloc(AQUA_SIZE*2*sizeof(uint32_t));
     if(!tank.base)return NULL;
@@ -150,12 +159,25 @@ static const uint32_t *aq_render(unsigned type,uint64_t ms){
   bool sea=type==2;
   if(sea && !tank.depth)tank.depth=malloc(AQUA_SIZE*sizeof *tank.depth);
   if(!sea && tank.depth){free(tank.depth);tank.depth=NULL;}
+#else
+  bool sea=type==2;
+#endif
+  uint64_t frame=aq_frame_at(ms);
+  if(tank.type==type && tank.frame==frame)return tank.image;
+#ifdef AQ_SUBMIT
+  if(!sea || tank.depth){
+    const uint64_t request[8]={type,ms,tank.type!=type,(uintptr_t)tank.base,(uintptr_t)tank.depth,
+      (uintptr_t)reef_rgb,(uintptr_t)reef_rgb_end-(uintptr_t)reef_rgb,(uintptr_t)reef_fish};
+    if(AQ_SUBMIT(request)){
+      tank.type=type;tank.frame=frame;
+      return tank.image;
+    }
+  }
+#endif
   if(tank.type!=type){
     aq_landscape(sea);
     tank.type=type;tank.frame=UINT64_MAX;
   }
-  uint64_t frame=aq_frame_at(ms);
-  if(tank.frame==frame)return tank.image;
   tank.frame=frame;
   float t=(frame%(86400*AQUA_FPS))/(float)AQUA_FPS;
   if(sea && tank.depth)reef_compose(t);
@@ -177,6 +199,7 @@ static const uint32_t *aq_render(unsigned type,uint64_t ms){
     int kind=sea?(i%3==0?2:3+i%2):(i<17?1:0);
     aq_fish(x,y,r,dir,kind,phase,i<13?115:241);
   }
+  if(sea)reef_crabs(t);
   if(!sea)for(int i=0;i<49;i++){
     float y=702-fmodf(i*87+t*(28+i%8*7),744);
     float x=(i%2?215:1018)+16*sinf(i*33+t*1.7f)+i%6*8;

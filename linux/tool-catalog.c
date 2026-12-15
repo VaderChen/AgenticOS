@@ -33,7 +33,7 @@ static struct {
 static struct ControlRect back_box(void) { return (struct ControlRect){12,8,36,36}; }
 static struct ControlRect action_box(int w) { return (struct ControlRect){w-50,8,38,36}; }
 static struct ControlRect field_box(int w) {
-  int right = *catalog.draft ? action_box(w).x-6 : w-12;
+  int right = action_box(w).x-6;
   return (struct ControlRect){56,8,right-56,36};
 }
 static struct ControlRect list_retry_box(int h) {
@@ -275,6 +275,7 @@ void tool_catalog_draw(int w,int h) {
     control_field(field.x,field.y,field.w,field.h,focused);
     linux_icon(IC_SEARCH,field.x+9,field.y+9,18,DIM,0);
     if (*catalog.draft) control_icon_action(action,IC_CLOSE,T_hint_clear_search,false);
+    else control_icon_action(action,IC_SHUFFLE,T_tool_catalog_transformable,false);
     input_draw_line(field.x+34,field.y+10,field.x+field.w-8,catalog.draft,tr(T_tool_catalog_search),focused);
   }
   if (h < TOP+36) return;
@@ -318,12 +319,16 @@ void tool_catalog_draw(int w,int h) {
 }
 void tool_catalog_tap(int x,int y,int w,int h) {
   if (control_contains(back_box(),x,y)) { back(); return; }
-  bool action_visible = catalog.detail ? catalog.body != NULL : *catalog.draft != 0;
+  bool action_visible = !catalog.detail || catalog.body != NULL;
   if (action_visible && control_contains(action_box(w),x,y)) {
     if (catalog.detail) tool_catalog_copy(true);
     else {
       desktop_discard_input();
-      catalog.draft[0] = 0;
+      if (*catalog.draft) catalog.draft[0] = 0;
+      else {
+        strcpy(catalog.draft,"is:transformable ");
+        tool_catalog_find();
+      }
       update_query(hal.millis());
       send_query(hal.millis(),false);
     }

@@ -18,8 +18,9 @@ static struct {
 } widget_job={.fd=-1};
 static struct {
   uint64_t deadline;
-  unsigned remaining;
-} focus_timer={.remaining=WIDGET_FOCUS_LENGTH};
+  unsigned remaining_ms;
+  bool paused;
+} focus_timer={.remaining_ms=WIDGET_FOCUS_LENGTH*1000};
 static struct {
   uint64_t resources_at, network_at, device_at, cpu, idle, rx, tx;
   int cpu_level, memory, swap;
@@ -269,18 +270,53 @@ static void widget_sample_metrics(uint64_t now) {
   if (network) widget_sample_network(now);
   if (devices || resources || network) desktop_invalidate();
 }
+static unsigned focus_ms(uint64_t now) {
+  if (!focus_timer.deadline) return focus_timer.remaining_ms;
+  return now>=focus_timer.deadline ? 0 : (unsigned)(focus_timer.deadline-now);
+}
 static unsigned focus_remaining(uint64_t now) {
-  if (!focus_timer.deadline) return focus_timer.remaining;
-  return now>=focus_timer.deadline ? 0 : (unsigned)((focus_timer.deadline-now+999)/1000);
+  return (focus_ms(now)+999)/1000;
+}
+static void focus_expire(uint64_t now) {
+  if (focus_timer.deadline && now>=focus_timer.deadline) {
+    focus_timer.deadline=0;
+    focus_timer.remaining_ms=0;
+    notification_timer_banner(tr(T_widget_pomodoro));
+  }
+}
+static bool focus_action(const char *action,uint64_t now) {
+  focus_expire(now);
+  if (!strcmp(action,"status")) return true;
+  if (!strcmp(action,"reset")) {
+    focus_timer.deadline=0;
+    focus_timer.remaining_ms=WIDGET_FOCUS_LENGTH*1000;
+    focus_timer.paused=false;
+  } else if (!strcmp(action,"pause")) {
+    if (!focus_timer.deadline) return false;
+    focus_timer.remaining_ms=focus_ms(now);
+    focus_timer.deadline=0;
+    focus_timer.paused=true;
+  } else if (!strcmp(action,focus_timer.paused ? "resume" : "start")) {
+    if (focus_timer.deadline) return false;
+    if (!focus_timer.remaining_ms) focus_timer.remaining_ms=WIDGET_FOCUS_LENGTH*1000;
+    focus_timer.deadline=now+focus_timer.remaining_ms;
+    focus_timer.paused=false;
+  } else return false;
+  desktop_invalidate();
+  return true;
+}
+static size_t focus_request(const char *action,char *out,size_t size) {
+  uint64_t now=hal.millis();
+  if (size<64 || !focus_action(action,now)) return 0;
+  const char *state=focus_timer.deadline ? "running" : focus_timer.paused ? "paused" :
+                    focus_timer.remaining_ms ? "idle" : "finished";
+  int n=snprintf(out,size,"v1\t%s\t%u\t%u\n",state,focus_ms(now),WIDGET_FOCUS_LENGTH*1000u);
+  return n>0 && (size_t)n<size ? (size_t)n : 0;
 }
 void desktop_design_tick(uint64_t now) {
   widget_data_poll(now);
   widget_sample_metrics(now);
-  if (focus_timer.deadline && !focus_remaining(now)) {
-    focus_timer.deadline=0;
-    focus_timer.remaining=0;
-    notification_timer_banner(tr(T_widget_pomodoro));
-  }
+  focus_expire(now);
   static unsigned last=WIDGET_FOCUS_LENGTH;
   unsigned value=focus_remaining(now);
   if (value!=last) {
@@ -1007,14 +1043,8 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
     break;
   }
   case THEME_WIDGET_POMODORO:
-    if (action==1) { focus_timer.deadline=0; focus_timer.remaining=WIDGET_FOCUS_LENGTH; }
-    else if (focus_timer.deadline) {
-      focus_timer.remaining=focus_remaining(hal.millis());
-      focus_timer.deadline=0;
-    } else {
-      if (!focus_timer.remaining) focus_timer.remaining=WIDGET_FOCUS_LENGTH;
-      focus_timer.deadline=hal.millis()+(uint64_t)focus_timer.remaining*1000;
-    }
+    focus_action(action==1 ? "reset" : focus_timer.deadline ? "pause" :
+                 focus_timer.paused ? "resume" : "start",hal.millis());
     break;
   case THEME_WIDGET_CALENDAR: {
     struct ControlRect grid=calendar_grid(box);

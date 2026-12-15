@@ -13,8 +13,8 @@ void desktop_invalidate(void) { changes++; }
 static int connect_peer(void) {
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-  channel = pair[0];
-  ready = attached = true;
+  wc->channel = pair[0];
+  wc->ready = wc->attached = true;
   return pair[1];
 }
 static void deliver(int peer, const void *data, size_t bytes) {
@@ -33,7 +33,7 @@ static void motion_packet(int peer, bool reduced) {
 static void check_motion_preference(void) {
   webview_set_reduced_motion(true);
   int peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   struct WebPacket hello = {.type=WEB_READY,.x=WEB_DIRECT_LOAD | WEB_REDUCED_MOTION_SUPPORT};
   deliver(peer,&hello,sizeof hello);
   motion_packet(peer,true);
@@ -50,13 +50,13 @@ static void check_motion_preference(void) {
   webview_close();
 
   peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   hello.x = WEB_DIRECT_LOAD;
   deliver(peer,&hello,sizeof hello);
   assert(recv(peer,&packet,sizeof packet,MSG_DONTWAIT) == sizeof packet);
   assert(packet.type == WEB_FEATURES && packet.x == WEB_DIRECT_LOAD && packet.y == 1);
   webview_set_reduced_motion(false);
-  assert(!failed && recv(peer,&packet,sizeof packet,MSG_DONTWAIT) < 0 && errno == EAGAIN);
+  assert(!wc->failed && recv(peer,&packet,sizeof packet,MSG_DONTWAIT) < 0 && errno == EAGAIN);
   close(peer);
   webview_close();
 }
@@ -88,13 +88,13 @@ static void check_fragment(unsigned split, unsigned type) {
     deliver(peer, body + i, n);
     i += n;
     if (i < sizeof runs) {
-      assert(!failed && changes == before);
+      assert(!wc->failed && changes == before);
       pending_outer_frame(peer, previous);
     }
   }
   ack(peer);
   const uint32_t *p = webview_pixels(&w, &h);
-  assert(changes == before + 1 && w == 6 && h == 4 && !failed);
+  assert(changes == before + 1 && w == 6 && h == 4 && !wc->failed);
   for (unsigned i = 0; i < 24; ++i)
     assert(p[i] == (i < 12 ? runs[1] : i == 12 ? runs[3] : 0));
   close(peer);
@@ -107,12 +107,12 @@ static void reject(unsigned n, int truncate_frame) {
   deliver(peer, &p, sizeof p);
   deliver(peer, pair, truncate_frame ? 7 : sizeof pair);
   if (truncate_frame) {
-    assert(!failed);
+    assert(!wc->failed);
     shutdown(peer, SHUT_WR);
     webview_poll();
   }
   unsigned w, h;
-  assert(failed && !webview_pixels(&w, &h));
+  assert(wc->failed && !webview_pixels(&w, &h));
   close(peer);
   webview_close();
 }
@@ -189,12 +189,12 @@ static void check_compact_updates(void) {
     packet.bytes = lengths[i];
     deliver(peer, &packet, sizeof packet);
     deliver(peer, frames[i], packet.bytes - 1);
-    if (i) assert(front[63] == 2 && changes == before + 1);
+    if (i) assert(wc->front[63] == 2 && changes == before + 1);
     deliver(peer, (const uint8_t *)frames[i] + packet.bytes - 1, 1);
     ack(peer);
     assert(changes == before + (i == 3 ? 2 : 1));
     for (unsigned x = 0; x < 256; x++)
-      assert(front[x] == (x < 40 ? 1u : x < 63 ? 2u : x < 120 ? (i == 3 ? 9u : 2u) :
+      assert(wc->front[x] == (x < 40 ? 1u : x < 63 ? 2u : x < 120 ? (i == 3 ? 9u : 2u) :
                           x < 200 ? 3u : 4u));
   }
   /* 像素總數與內容相同，畫布尺寸改變仍須重繪。 */
@@ -203,23 +203,23 @@ static void check_compact_updates(void) {
   deliver(peer, &packet, sizeof packet);
   deliver(peer, middle, sizeof middle);
   ack(peer);
-  assert(frame_width == 32 && frame_height == 8 && changes == before + 3);
+  assert(wc->frame_width == 32 && wc->frame_height == 8 && changes == before + 3);
   /* 在已知的相同首尾之間提供錯誤長度，整張已顯示的畫面應保留。 */
   uint32_t invalid[sizeof middle / sizeof *middle];
   memcpy(invalid, middle, sizeof invalid);
   invalid[2] = UINT32_MAX;
   uint32_t saved[256];
-  memcpy(saved, front, sizeof saved);
+  memcpy(saved, wc->front, sizeof saved);
   deliver(peer, &packet, sizeof packet);
   deliver(peer, invalid, sizeof invalid);
-  assert(failed && !memcmp(saved, front, sizeof saved));
+  assert(wc->failed && !memcmp(saved, wc->front, sizeof saved));
   close(peer);
   webview_close();
 }
 
 static void check_delta_updates(void) {
   int peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT};
   deliver(peer, &hello, sizeof hello);
   struct WebPacket response;
@@ -232,7 +232,7 @@ static void check_delta_updates(void) {
   deliver(peer, full, sizeof full);
   ack(peer);
   unsigned before = changes;
-  assert(front[8] == 2);
+  assert(wc->front[8] == 2);
 
   const uint32_t update[] = {2, 4, 8, 9};
   packet.type |= WEB_RLE_DELTA_FLAG;
@@ -241,11 +241,11 @@ static void check_delta_updates(void) {
   for (unsigned i = 0; i < sizeof update; i++) {
     deliver(peer, (const uint8_t *)update + i, 1);
     if (i + 1 < sizeof update)
-      assert(front[8] == 2 && changes == before);
+      assert(wc->front[8] == 2 && changes == before);
   }
   ack(peer);
   for (unsigned i = 0; i < 32; i++)
-    assert(front[i] == (i / 8 == 1 ? 9u : full[i / 8 * 2 + 1]));
+    assert(wc->front[i] == (i / 8 == 1 ? 9u : full[i / 8 * 2 + 1]));
   assert(changes == before + 1);
   struct WebPixelSpan damage = webview_frame_damage();
   assert(damage.start == 8 && damage.count == 8);
@@ -255,21 +255,21 @@ static void check_delta_updates(void) {
   deliver(peer, &packet, sizeof packet);
   deliver(peer, same, sizeof same);
   ack(peer);
-  assert(changes == before + 1 && front[8] == 9 && !webview_frame_damage().count);
+  assert(changes == before + 1 && wc->front[8] == 9 && !webview_frame_damage().count);
 
   // 即使新封包的長度整齊，像素總數不符也不得寫入已顯示的畫布。
   const uint32_t invalid[] = {2, 4, 7, 6};
   packet.bytes = sizeof invalid;
   deliver(peer, &packet, sizeof packet);
   deliver(peer, invalid, sizeof invalid);
-  assert(failed && front[8] == 9 && front[31] == 4 && !webview_frame_damage().count);
+  assert(wc->failed && wc->front[8] == 9 && wc->front[31] == 4 && !webview_frame_damage().count);
   close(peer);
   webview_close();
 }
 
 static void check_delta_splice(void) {
   int peer = connect_peer();
-  allow_delta = true;
+  wc->allow_delta = true;
   const uint32_t full[] = {32, 1, 32, 2, 32, 3, 32, 4};
   struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG, 16, 8, sizeof full};
   deliver(peer, &packet, sizeof packet);
@@ -293,13 +293,13 @@ static void check_delta_splice(void) {
     deliver(peer, &packet, sizeof packet);
     deliver(peer, patches[i], packet.bytes);
     ack(peer);
-    assert(!failed && changes == before + repaints[i]);
-    assert(last_run_words == (i < 2 ? 10 : 8));
+    assert(!wc->failed && changes == before + repaints[i]);
+    assert(wc->last_run_words == (i < 2 ? 10 : 8));
     uint32_t decoded[128];
-    assert(web_unpack_runs(decoded, 128, last_runs, last_run_words));
-    assert(!memcmp(decoded, front, sizeof decoded));
+    assert(web_unpack_runs(decoded, 128, wc->last_runs, wc->last_run_words));
+    assert(!memcmp(decoded, wc->front, sizeof decoded));
     for (unsigned j = 0; j < 128; ++j)
-      assert(front[j] == expected[i][j / 32]);
+      assert(wc->front[j] == expected[i][j / 32]);
   }
   close(peer);
   webview_close();
@@ -307,38 +307,38 @@ static void check_delta_splice(void) {
 
 static void reject_delta_without_base(bool negotiate_delta) {
   int peer = connect_peer();
-  allow_delta = negotiate_delta;
+  wc->allow_delta = negotiate_delta;
   const struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG, 8, 4, 8};
   const uint32_t same[] = {8, 0};
   deliver(peer, &packet, sizeof packet);
   if (negotiate_delta)
     deliver(peer, same, sizeof same);
-  assert(failed && !front);
+  assert(wc->failed && !wc->front);
   close(peer);
   webview_close();
 }
 
 static void check_legacy_ready(void) {
   int peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RLE_SUPPORT | WEB_DIRECT_LOAD};
   deliver(peer, &hello, sizeof hello);
   struct WebPacket response;
   assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == sizeof response);
-  assert(response.type == WEB_FEATURES && response.x == hello.x && !allow_delta);
+  assert(response.type == WEB_FEATURES && response.x == hello.x && !wc->allow_delta);
   const struct WebPacket first = {WEB_FRAME | WEB_RLE_FLAG, 8, 4, 8};
   const uint32_t full[] = {32, 0x00123456};
   deliver(peer, &first, sizeof first);
   deliver(peer, full, sizeof full);
   ack(peer);
-  assert(front && front[31] == full[1]);
+  assert(wc->front && wc->front[31] == full[1]);
   close(peer);
   webview_close();
 }
 
 static void check_raw_updates(void) {
   int peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RAW_DELTA_SUPPORT};
   deliver(peer, &hello, sizeof hello);
   struct WebPacket response;
@@ -351,20 +351,20 @@ static void check_raw_updates(void) {
   deliver(peer, raw, sizeof raw);
   ack(peer);
   unsigned before = changes;
-  const uint32_t *visible = front;
+  const uint32_t *visible = wc->front;
   const uint32_t patch[] = {10, 0xffabbccdu, 0x00000001u, 0x33333333u};
   struct WebPacket packet = {WEB_FRAME_DMA | WEB_RAW_DELTA_FLAG, 8, 4, sizeof patch};
   deliver(peer, &packet, sizeof packet);
   for (unsigned i = 0; i < sizeof patch; ++i) {
     deliver(peer, (const uint8_t *)patch + i, 1);
     if (i + 1 < sizeof patch) {
-      assert(changes == before && !memcmp(raw, front, sizeof raw));
+      assert(changes == before && !memcmp(raw, wc->front, sizeof raw));
       assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     }
   }
   ack(peer);
   memcpy(raw + patch[0], patch + 1, sizeof patch - sizeof *patch);
-  assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+  assert(changes == before + 1 && visible == wc->front && !memcmp(raw, wc->front, sizeof raw));
   struct WebPixelSpan damage = webview_frame_damage();
   assert(damage.start == patch[0] && damage.count == 3);
 
@@ -377,7 +377,7 @@ static void check_raw_updates(void) {
   deliver(peer, &packet, sizeof packet);
   deliver(peer, &unchanged, sizeof unchanged);
   ack(peer);
-  assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+  assert(changes == before + 1 && visible == wc->front && !memcmp(raw, wc->front, sizeof raw));
   assert(!webview_frame_damage().count);
   close(peer);
   webview_close();
@@ -385,7 +385,7 @@ static void check_raw_updates(void) {
 
 static void reject_raw_update(bool negotiated, bool has_raw, unsigned width, unsigned start) {
   int peer = connect_peer();
-  allow_raw_delta = negotiated;
+  wc->allow_raw_delta = negotiated;
   uint32_t raw[32] = {0};
   const uint32_t runs[] = {32, 0};
   const struct WebPacket base = {has_raw ? WEB_FRAME : WEB_FRAME | WEB_RLE_FLAG,
@@ -397,9 +397,9 @@ static void reject_raw_update(bool negotiated, bool has_raw, unsigned width, uns
   const uint32_t patch[] = {start, 0xabcdef};
   const struct WebPacket packet = {WEB_FRAME | WEB_RAW_DELTA_FLAG, width, 4, sizeof patch};
   deliver(peer, &packet, sizeof packet);
-  if (!failed)
+  if (!wc->failed)
     deliver(peer, patch, sizeof patch);
-  assert(failed && changes == before + 1 && !memcmp(raw, front, sizeof raw));
+  assert(wc->failed && changes == before + 1 && !memcmp(raw, wc->front, sizeof raw));
   close(peer);
   webview_close();
 }
@@ -407,7 +407,7 @@ static void reject_raw_update(bool negotiated, bool has_raw, unsigned width, uns
 static void check_raw_spans(uint32_t features, bool base_raw, unsigned width,
                             const uint32_t patch[6], bool valid) {
   int peer = connect_peer();
-  ready = attached = false;
+  wc->ready = wc->attached = false;
   const struct WebPacket hello = {.type=WEB_READY,.x=features};
   deliver(peer,&hello,sizeof hello);
   struct WebPacket response;
@@ -416,7 +416,7 @@ static void check_raw_spans(uint32_t features, bool base_raw, unsigned width,
     assert(recv(peer,&response,sizeof response,MSG_DONTWAIT) == sizeof response);
     assert(response.type == WEB_FEATURES && response.x == accepted);
   }
-  assert(allow_raw_spans == (accepted && (features & WEB_RAW_SPANS_SUPPORT)));
+  assert(wc->allow_raw_spans == (accepted && (features & WEB_RAW_SPANS_SUPPORT)));
   uint32_t raw[128] = {0};
   const uint32_t solid[] = {128,0};
   const struct WebPacket base = {base_raw ? WEB_FRAME_DMA : WEB_FRAME | WEB_RLE_FLAG,
@@ -425,37 +425,37 @@ static void check_raw_spans(uint32_t features, bool base_raw, unsigned width,
   deliver(peer,base_raw ? raw : solid,base.bytes);
   ack(peer);
   unsigned before = changes;
-  const uint32_t *old = front;
+  const uint32_t *old = wc->front;
   const struct WebPacket packet = {WEB_FRAME_DMA | WEB_RAW_SPANS_FLAG,width,8,6*sizeof *patch};
   deliver(peer,&packet,sizeof packet);
-  for (unsigned i = 0; !failed && i < packet.bytes; i++) {
+  for (unsigned i = 0; !wc->failed && i < packet.bytes; i++) {
     deliver(peer,(const uint8_t *)patch+i,1);
     if (i + 1 < packet.bytes) {
-      assert(changes == before && front == old && !memcmp(raw,front,sizeof raw));
+      assert(changes == before && wc->front == old && !memcmp(raw,wc->front,sizeof raw));
       assert(recv(peer,&response,sizeof response,MSG_DONTWAIT) == -1 && errno == EAGAIN);
     }
   }
-  assert(failed != valid);
+  assert(wc->failed != valid);
   if (valid) {
     ack(peer);
-    assert(changes == before+1 && front == old && back_bytes == packet.bytes);
+    assert(changes == before+1 && wc->front == old && wc->back_bytes == packet.bytes);
     struct WebPixelSpan damage = webview_frame_damage();
     assert(damage.start == patch[0] && damage.count == patch[3]+patch[4]-patch[0]);
     raw[patch[0]] = patch[2];
     raw[patch[3]] = patch[5];
-    assert(!memcmp(raw,front,sizeof raw));
+    assert(!memcmp(raw,wc->front,sizeof raw));
     deliver(peer,&packet,sizeof packet);
     deliver(peer,patch,packet.bytes);
     ack(peer);
     assert(changes == before+1 && !webview_frame_damage().count);
-  } else assert(changes == before+1 && !memcmp(raw,front,sizeof raw) && !webview_frame_damage().count);
+  } else assert(changes == before+1 && !memcmp(raw,wc->front,sizeof raw) && !webview_frame_damage().count);
   close(peer);
   webview_close();
 }
 
 static void check_idle_scratch(void) {
   int peer = connect_peer();
-  allow_delta = true;
+  wc->allow_delta = true;
   enum { W = 512, H = 384, RUNS = 10000 };
   static uint32_t runs[RUNS * 2];
   for (unsigned i = 0; i < RUNS; i++) {
@@ -471,13 +471,13 @@ static void check_idle_scratch(void) {
       deliver(peer, (const uint8_t *)runs + j, 16000);
     ack(peer);
   }
-  assert(back_bytes == sizeof runs && back);
-  const uint32_t *visible = front;
-  const uint32_t *baseline = last_runs;
+  assert(wc->back_bytes == sizeof runs && wc->back);
+  const uint32_t *visible = wc->front;
+  const uint32_t *baseline = wc->last_runs;
   test_now += WEB_SCRATCH_IDLE_MS - 1;
-  assert(webview_idle_wait(test_now, 30000) == 1 && back);
-  assert(webview_idle_wait(++test_now, 30000) == 30000 && !back && !back_bytes);
-  assert(visible == front && baseline == last_runs && front[W * H - 1] == 501);
+  assert(webview_idle_wait(test_now, 30000) == 1 && wc->back);
+  assert(webview_idle_wait(++test_now, 30000) == 30000 && !wc->back && !wc->back_bytes);
+  assert(visible == wc->front && baseline == wc->last_runs && wc->front[W * H - 1] == 501);
 
   const uint32_t delta[] = {RUNS * 2 - 2, 0, W * H - RUNS + 1, 0xabc123};
   packet.type |= WEB_RLE_DELTA_FLAG;
@@ -485,7 +485,7 @@ static void check_idle_scratch(void) {
   deliver(peer, &packet, sizeof packet);
   deliver(peer, delta, sizeof delta);
   ack(peer);
-  assert(front == visible && front[RUNS - 2] == RUNS - 2 && front[W * H - 1] == 0xabc123);
+  assert(wc->front == visible && wc->front[RUNS - 2] == RUNS - 2 && wc->front[W * H - 1] == 0xabc123);
 
   /* 收到一半的縮放畫格經過閒置期限，仍須保留解碼進度。 */
   enum { NEW_W = 256, NEW_H = 128 };
@@ -498,18 +498,18 @@ static void check_idle_scratch(void) {
     deliver(peer, (const uint8_t *)raw + j, 16384);
     if (j == 16384) {
       test_now += WEB_SCRATCH_IDLE_MS;
-      assert(webview_idle_wait(test_now, 80) == 80 && back_bytes == sizeof raw);
-      assert(front == visible && frame_width == W && frame_height == H);
+      assert(webview_idle_wait(test_now, 80) == 80 && wc->back_bytes == sizeof raw);
+      assert(wc->front == visible && wc->frame_width == W && wc->frame_height == H);
     }
   }
   ack(peer);
-  assert(frame_width == NEW_W && frame_height == NEW_H && !memcmp(raw, front, sizeof raw));
+  assert(wc->frame_width == NEW_W && wc->frame_height == NEW_H && !memcmp(raw, wc->front, sizeof raw));
   test_now += WEB_SCRATCH_IDLE_MS;
   webview_idle_wait(test_now, 80);
-  assert(!back && !back_bytes && !memcmp(raw, front, sizeof raw));
+  assert(!wc->back && !wc->back_bytes && !memcmp(raw, wc->front, sizeof raw));
   close(peer);
   webview_close();
-  assert(!front && !back && !last_runs);
+  assert(!wc->front && !wc->back && !wc->last_runs);
 }
 
 static bool test_import_dma(const struct DmaFrame *frame,int fd) {
@@ -519,7 +519,7 @@ static bool test_import_dma(const struct DmaFrame *frame,int fd) {
 }
 static void check_dma_offer(bool supported) {
   int peer = connect_peer();
-  allow_dma = true;
+  wc->allow_dma = true;
   webview_set_dma_import(test_import_dma);
   struct WebPacket command_packet;
   assert(read(peer,&command_packet,sizeof command_packet) == sizeof command_packet);
@@ -541,7 +541,7 @@ static void check_dma_offer(bool supported) {
   assert(command_packet.type == (supported ? WEB_ACK : WEB_DMA_MODE) && !command_packet.x);
   unsigned w,h;
   assert(webview_dma_extent(&w,&h) == supported);
-  assert(dma_fd == -1 && !webview_failed());
+  assert(wc->dma_fd == -1 && !webview_failed());
   webview_close();
   webview_set_dma_import(NULL);
   close(peer);

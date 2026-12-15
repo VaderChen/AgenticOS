@@ -224,8 +224,9 @@ final class DesktopControlPipe {
         try? pipe.fileHandleForWriting.close()
     }
 
-    func send(_ data: Data) -> Bool {
-        guard !closed, pending.count + data.count <= 4 * 1024 * 1024 else { return false }
+    func send(_ data: Data, package: Bool = false) -> Bool {
+        let limit = 4 * 1024 * 1024 + (package ? 2 * LinuxDesktopProcess.packageLimit : 0)
+        guard !closed, pending.count + data.count <= limit else { return false }
         if pending.isEmpty { pending = data } else { pending.append(data) }
         return retry != nil || flush()
     }
@@ -383,11 +384,13 @@ final class LinuxDesktopProcess {
         onExit?(status)
     }
 
+    nonisolated static let packageLimit = 64 * 1024 * 1024
+
     @discardableResult
     func send(_ values: [Any]) -> Bool {
         guard exitStatus == nil, var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
         data.append(10)
-        return control.send(data)
+        return control.send(data, package: values.count == 4 && values[0] as? String == "app-library" && values[1] as? Int == 15)
     }
 
     func setDisplayVisible(_ visible: Bool) {
@@ -447,10 +450,17 @@ final class LinuxDesktopProcess {
                 messages.removeFirst()
                 continue
             }
-            let size = Int(header[3]) | Int(header[4]) << 8
-            guard messages.count >= 5 + size else { break }
-            let text = String(decoding: messages.dropFirst(5).prefix(size), as: UTF8.self)
-            messages.removeFirst(5 + size)
+            var size = Int(header[3]) | Int(header[4]) << 8
+            var offset = 5
+            if header[2] == 15 && size == 65535 {
+                guard messages.count >= 9 else { break }
+                size = messages.dropFirst(5).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+                guard size <= Self.packageLimit else { messages.removeAll(); break }
+                offset = 9
+            }
+            guard messages.count >= offset + size else { break }
+            let text = String(decoding: messages.dropFirst(offset).prefix(size), as: UTF8.self)
+            messages.removeFirst(offset + size)
             switch header[2] {
             case GuestAgentTools.frame:
                 agentTools.receive(text)

@@ -124,6 +124,7 @@ unsigned char desktop_reply_steer_run(const char *run,const char *text,unsigned 
 size_t desktop_reply_live_status(char *out,size_t capacity,bool detailed);
 bool desktop_reply_selection(char *out,size_t capacity);
 void linux_usage_resync(void);
+const char *linux_usage_model(void);
 void linux_usage_model_frame(const char *model);
 void linux_open_conversation_search(void);
 void linux_open_pending_reply_search(void);
@@ -162,6 +163,24 @@ bool thread_options_key(unsigned key,bool down,bool reverse);
 bool thread_options_field_hit(int x,int y,int width);
 void thread_options_accept(void);
 void thread_options_close(void);
+bool linux_thread_menu(int x,int y,int w,int h);
+/* 對話工具列與既有右鍵選單共用捲動、鍵盤導覽與螢幕邊界處理。 */
+enum { CHAT_CHOICE_LIMIT = 20 };
+struct ChatChoices {
+    unsigned title, headings, checked;
+    int count, selected;
+    bool above;
+    char labels[CHAT_CHOICE_LIMIT][96];
+    void (*choose)(int row);
+};
+void linux_chat_choices(const struct ChatChoices *choices,int x,int y,int w,int h);
+void linux_close_chat_choices(void);
+bool thread_menu_quick(void);
+int thread_menu_count(void);
+unsigned thread_menu_caption(int row);
+unsigned thread_menu_icon(int row);
+bool thread_menu_available(void);
+void thread_menu_activate(int row);
 bool desktop_edit_hit(int x, int y);
 const char *linux_system_value(const char *command, char *output);
 
@@ -185,6 +204,8 @@ bool linux_keyboard_text_focused(void);
 void linux_host_clipboard_paste(const char *text);
 char *linux_network_name_editor(void);
 void desktop_clipboard_paste(const char *text);
+bool desktop_chat_can_paste_file(void);
+bool desktop_chat_paste_file(void);
 void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused);
 int linux_edit_target(void);
 bool linux_window_motion(int x, int y, bool down, int width, int height);

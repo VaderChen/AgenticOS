@@ -220,3 +220,39 @@ out=subprocess.check_output([binary,"--mcp","--allow","regex_test","--defer-tool
 reply=json.loads(out.splitlines()[-1])["result"]
 assert not reply["isError"] and reply["structuredContent"]["text"] == expected, reply
 print("Agent 直接以 regex_csv 轉換前一步結果通過")
+
+# 跨頁統計必須依全文首次出現順序處理同票，保留未參與及空群組的差異。
+pattern = r"status=(?P<code>\w+)"
+sample = "status=乙 status=甲 " + "status=OK " * 41
+expected = [dict(value="OK", count=41),dict(value="乙",count=1),dict(value="甲",count=1)]
+for key, offset in (("code",0),("1",40)):
+    result = run("--regex",pattern,"--frequency",key,"--offset",str(offset),data=sample)
+    assert result["count"] == 43 and result["frequencies"] == expected
+    assert len(result["matches"]) == (3 if offset else 40)
+assert run("--regex","x","--frequency","0",data="")["frequencies"] == []
+assert run("--regex","(a*)b|c","--frequency","1",data="bcc")["frequencies"] == [
+    dict(value=None,count=2),dict(value="",count=1)]
+for other in ("--records","--csv","--split"):
+    run("--regex","x","--frequency","0",other,data="x",ok=False)
+for key in ("","-1","2","bad"):
+    run("--regex","(x)","--frequency",key,data="",ok=False)
+run("--regex","x","--frequency","0",data="x"*2049,ok=False)
+run("--regex",r"\w+","--frequency","0",data=" ".join(f"{i:014d}" for i in range(2048)),ok=False)
+steps = [dict(op="regex_frequency",pattern=pattern,group="code")]
+assert run("--transform",json.dumps(steps),data=sample) == expected
+for deferred in (False,True):
+    req = dict(text=sample,pattern=pattern,frequency="code")
+    if deferred:
+        req = dict(text=sample,pattern="status=",replacement="status=")
+    params = dict(name="regex_test",arguments=dict(request=json.dumps(req)))
+    if deferred:
+        params = dict(name="agenticos.call",arguments=dict(params,steps=[dict(op="select",pointer="/preview"),*steps]))
+    wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
+        dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+        dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
+    out=subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
+    reply=json.loads(out.splitlines()[-1])["result"]
+    assert not reply["isError"],reply
+    content=reply["structuredContent"]
+    assert (json.loads(content["text"]) if deferred else content["frequencies"]) == expected
+print("群組次數統計、分頁、同票、空群組、上限及 MCP 串接通過")

@@ -75,6 +75,19 @@ int main(void) {
     assert(catalog.category == 0 && catalog.pending && strstr(payload,"\t7\t0\t"));
     deliver(catalog.serial,7,0,0,80);
     render(NULL);
+    assert(!catalog.show_system_tools);
+    struct ControlRect tools = system_tools_box(window_get(WIN_APPS)->h-38+65);
+    assert(tools.y >= CATALOG_TOP+CATEGORY_COUNT*CATEGORY_ROW);
+    render(getenv("AOS_INSTALLED_SCREENSHOT"));
+    int prior = catalog.serial;
+    tap(tools.x+tools.w-20,tools.y+tools.h/2);
+    assert(catalog.show_system_tools && catalog.pending && !n_packages && strstr(payload,"\t\tsystem"));
+    deliver(prior,7,0,0,80);
+    assert(catalog.pending && !n_packages);
+    deliver(catalog.serial,7,0,0,100);
+    tap(tools.x+10,tools.y+tools.h/2);
+    assert(!catalog.show_system_tools && !strstr(payload,"system") && catalog.top == 0);
+    deliver(catalog.serial,7,0,0,80);
     int old = catalog.serial;
     tap(SIDE+40,CATALOG_TOP+4*CATEGORY_ROW+10);
     assert(catalog.category == 4 && catalog.pending && !n_packages);
@@ -109,6 +122,11 @@ int main(void) {
     struct ControlRect remove = package_uninstall_button(right,y);
     for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
         desktop_set_language(locale);
+        for (int h = 355; h <= 650; h += 5) {
+            struct ControlRect box = system_tools_box(h);
+            assert(box.y >= CATALOG_TOP+CATEGORY_COUNT*category_row_height(h)+8);
+            assert(text_width(tr(T_app_show_system_tools))+CONTROL_SWITCH_WIDTH+28 <= box.w);
+        }
         for (int category = 0; category < CATEGORY_COUNT; ++category)
             assert(text_width(tr(categories[category].title)) <= CATEGORY_WIDTH-20);
         occlusion_draw_scene();

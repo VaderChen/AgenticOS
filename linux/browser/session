@@ -8,7 +8,7 @@ export PATH="/usr/local/bin:$PATH"
 display=$((100 + $$ % 20000))
 export DISPLAY=:$display
 profile=${AGENTICOS_BROWSER_PROFILE:-"$HOME/.config/agenticos-chrome"}
-if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ]; then
+if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
     profile="$HOME/.config/agenticos-streaming"
 fi
 mkdir -p "$profile"
@@ -149,7 +149,7 @@ if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
     (exec 3<>"$AGENTICOS_CHROME_MAILTO_PIPE"; exec cat <&3 >&5 3<&- 5<&-) & mail_relay=$!
 fi
 matchbox-window-manager -use_titlebar no 5<&- >&2 & wm=$!
-if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ]; then
+if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
     /opt/agenticos-streaming/electron "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage \
         /opt/agenticos-streaming/app 5<&- >&2 & chrome=$!
 else

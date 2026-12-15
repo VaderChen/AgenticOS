@@ -49,7 +49,7 @@ enum AppleClipboard {
 final class GuestWebViewHost {
     weak var container: GuestWebViewContainer?
     let wallpaperMailbox = AppleWallpaperMailbox()
-    private var session: GuestWebView?
+    private var sessions: [Int32: GuestWebView] = [:]
     private var svgWallpaper: GuestSVGWallpaper?
     private var closed = false
     private let displayPeriod = OSAllocatedUnfairLock(initialState: 1.0 / 60)
@@ -60,12 +60,12 @@ final class GuestWebViewHost {
         guard (1000...240_000).contains(millihertz) else { return }
         let period = 1000 / Double(millihertz)
         displayPeriod.withLock { $0 = period }
-        session?.configureDisplay(period: period, visible: visible)
+        for web in sessions.values { web.configureDisplay(period: period, visible: visible) }
     }
 
     func setVisible(_ visible: Bool) {
         self.visible = visible
-        session?.configureDisplay(period: refreshPeriod, visible: visible)
+        for web in sessions.values { web.configureDisplay(period: refreshPeriod, visible: visible) }
         svgWallpaper?.setVisible(visible)
     }
 
@@ -90,17 +90,20 @@ final class GuestWebViewHost {
 
     func open(_ fd: Int32) {
         guard !closed else { Darwin.close(fd); return }
-        session?.close()
-        session = GuestWebView(fd: fd, container: container)
-        session?.configureDisplay(period: refreshPeriod, visible: visible)
+        let web = GuestWebView(fd: fd, container: container)
+        guard web.connected else { return }
+        sessions[fd] = web
+        web.onClose = { [weak self] in self?.sessions[fd] = nil }
+        web.configureDisplay(period: refreshPeriod, visible: visible)
     }
 
     func close() {
         closed = true
         svgWallpaper?.close()
         svgWallpaper = nil
-        session?.close()
-        session = nil
+        let active = sessions.values
+        sessions.removeAll()
+        for web in active { web.close() }
     }
 }
 
@@ -110,6 +113,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     private static let scriptURL = URL(string: "agentic-app://app/app.js")!
     private let fd: Int32
     private weak var container: GuestWebViewContainer?
+    var onClose: (() -> Void)?
+    var connected: Bool { reader != nil }
     private var reader: DispatchSourceRead?
     private var writer: DispatchSourceWrite?
     private var input = Data()
@@ -211,6 +216,8 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         writer?.cancel()
         writer = nil
         reader.cancel()
+        onClose?()
+        onClose = nil
     }
 
     private func discardPage() {

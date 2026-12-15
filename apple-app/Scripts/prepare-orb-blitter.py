@@ -476,16 +476,25 @@ def elf_section(binary, name):
     return b""
 
 
-def match_literal_function(binary, obj, function, width):
+def match_literal_function(binary, obj, function, width=None):
     # 除了連結後的位址，同時比對原始指令與讀取的向量常數。
     address, body, dump = symbol(obj, function)
     relocations = re.findall(r"^\s*([\da-f]+):\s+(R_AARCH64_\w+)\s+(\S+)", dump, re.M)
     if not 32 <= len(body) <= 2048 or len(body) % 4 or len(relocations) != dump.count("R_AARCH64_"):
         return {}
     pattern = list(struct.unpack(f"<{len(body) // 4}I", body))
-    load_relocation = f"R_AARCH64_LDST{width * 8}_ABS_LO12_NC"
-    section = f".rodata.cst{width}"
-    load_opcode = {8: 0xfd400000, 16: 0x3dc00000}[width]
+    # ADRP + ADD 取得整段唯讀表的起點，向量載入則以元素寬度為位移單位。
+    if width is None:
+        section = ".rodata"
+        load_relocation, load_opcode, scale = "R_AARCH64_ADD_ABS_LO12_NC", 0x91000000, 1
+        width = len(elf_section(Path(obj).read_bytes(), section))
+        if not 0 < width <= 256:
+            return {}
+    else:
+        scale = width
+        load_relocation = f"R_AARCH64_LDST{width * 8}_ABS_LO12_NC"
+        section = f".rodata.cst{width}"
+        load_opcode = {8: 0xfd400000, 16: 0x3dc00000}[width]
     sites = {}
     for position, op, target in relocations:
         idx = (int(position, 16) - address) // 4
@@ -519,7 +528,7 @@ def match_literal_function(binary, obj, function, width):
     for entry, words, code in instruction_blocks(binary, tuple(pattern), 0, masks):
         constants = []
         for page, load, value in pairs:
-            location = referenced_address(entry, words, page, load, width)
+            location = referenced_address(entry, words, page, load, scale)
             if not any(location >= start and data[location-start:location-start+width] == value
                        for start, data in read_only):
                 break
@@ -977,9 +986,15 @@ def match_call_tree(binary, entry, objects, memory, external, verified_functions
             r"^\s*([\da-f]+):\s+R_AARCH64_CALL26\s+(\w+)", dump, re.M)}
         calls.update((int(site, 16) - address, target) for site, target in re.findall(
             r"^\s*([\da-f]+):\s+9[4-7][\da-f]{6}\s+bl\s+0x[\da-f]+ <(\w+)>", dump, re.M))
-        if not body or dump.count("R_AARCH64_") != dump.count("R_AARCH64_CALL26"):
+        # 編譯器會把函式結尾的呼叫轉成直接跳轉。兩種指令都要核對目的地與操作碼。
+        jumps = {int(site, 16) - address: target for site, target in re.findall(
+            r"^\s*([\da-f]+):\s+R_AARCH64_JUMP26\s+(\w+)\s*$", dump, re.M)}
+        if not body or dump.count("R_AARCH64_") != dump.count("R_AARCH64_CALL26") + len(jumps):
             return {}
-        compiled[name] = body, calls
+        if calls.keys() & jumps.keys():
+            return {}
+        calls.update(jumps)
+        compiled[name] = body, calls, jumps
         pending.extend(calls.values())
 
     def code_at(address, size):
@@ -998,7 +1013,7 @@ def match_call_tree(binary, entry, objects, memory, external, verified_functions
             return bool(code_at(address, 4))
         if name not in compiled or address % 4:
             return False
-        body, calls = compiled[name]
+        body, calls, jumps = compiled[name]
         linked = code_at(address, len(body))
         if len(linked) != len(body):
             return False
@@ -1010,11 +1025,11 @@ def match_call_tree(binary, entry, objects, memory, external, verified_functions
                 continue
             word = struct.unpack_from("<I", linked, offset)[0]
             target = address + offset + ((word & 0x1ffffff) - (word & 0x2000000)) * 4
-            if word >> 26 != 0b100101 or not verify(calls[offset], target, bound, matched):
+            if word >> 26 != (0b000101 if offset in jumps else 0b100101) or not verify(calls[offset], target, bound, matched):
                 return False
         return True
 
-    body, calls = compiled[entry]
+    body, calls, _ = compiled[entry]
     prefix = body[:min(calls, default=len(body))]
     if len(prefix) < 16:
         return {}
@@ -1036,16 +1051,19 @@ def match_damage(binary, obj, memory):
     names = re.findall(r"^(\w+) [tT] ", symbols, re.M)
     # 底圖重繪時會重建列索引，同時核對 layer_row 的機器碼、呼叫目的地與向量常數。
     row = match_literal_function(binary, obj, "layer_row", 16)
+    table = match_literal_function(binary, obj, "middle_gap") if "middle_gap" in names else None
+    verified = {name: item for name, item in (("layer_row", row), ("middle_gap", table)) if item}
     record = match_call_tree(binary, entry, dict.fromkeys(names, obj), memory,
-                             ("memcmp", "malloc", "free", "layer_row"), {"layer_row": row} if row else None)
+                             ("memcmp", "malloc", "free", "layer_row", *verified), verified)
     if record:
         # 只有與現行物件碼相符的入口才使用現行 LayerUpdate 的間接傳參 ABI。
         record["layerUpdate"] = True
         if row:
             record["layerRedraw"] = True
             record["layerRowEntry"] = row["code"][0]["entry"]
-            record["code"].append(row["code"][0])
-            record["constants"] = row["code"][1:]
+        for item in verified.values():
+            record["code"].append(item["code"][0])
+            record.setdefault("constants", []).extend(item["code"][1:])
     return {"damage": record} if record else {}
 
 

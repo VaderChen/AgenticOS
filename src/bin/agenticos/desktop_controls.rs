@@ -167,3 +167,52 @@ pub(super) fn run(widgets: bool, args: &[String]) -> Result<()> {
         return Ok(());
     }
 }
+
+pub(super) fn focus(args: &[String]) -> Result<()> {
+    let help = "用法  agenticos --focus-timer [status | start | pause | resume | reset] [--json]";
+    if args == ["--help"] || args == ["-h"] {
+        println!("{help}");
+        return Ok(());
+    }
+    let json = args.last().is_some_and(|s| s == "--json");
+    let action = match &args[..args.len() - usize::from(json)] {
+        [] => "status",
+        [s] if s == "status"
+            || agenticos::desktop_controls::FOCUS_ACTIONS.contains(&s.as_str()) =>
+        {
+            s.as_str()
+        }
+        _ => bail!(help),
+    };
+    let body = request(
+        &format!("widgets\tfocus\t{action}"),
+        json && action != "status",
+    )?;
+    let fields: Vec<_> = body.trim_end().split('\t').collect();
+    let ["v1", state, remaining, duration] = fields[..] else {
+        bail!("番茄鐘回覆格式不符")
+    };
+    let left = remaining.parse::<u64>()?;
+    let value = serde_json::json!({"state":state,"remaining_ms":left,"duration_ms":duration.parse::<u64>()?});
+    ensure!(
+        agenticos::desktop_controls::focus_confirmed(&value, action),
+        "番茄鐘狀態未確認"
+    );
+    if json {
+        println!("{value}");
+    } else {
+        let label = match state {
+            "idle" => "待命",
+            "running" => "專注中",
+            "paused" => "已暫停",
+            _ => "已完成",
+        };
+        let seconds = left.div_ceil(1000);
+        println!(
+            "番茄鐘　{label}　剩餘 {:02}:{:02}",
+            seconds / 60,
+            seconds % 60
+        );
+    }
+    Ok(())
+}

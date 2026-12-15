@@ -23,7 +23,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/paint/paint.js"),
         ),
         CALENDAR => (
-            5, "productivity",
+            6, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -49,14 +49,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            41,
+            42,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            34,
+            39,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
@@ -81,8 +81,9 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
         html.to_owned()
     };
     if matches!(id, OFFICE | PRESENTATIONS) {
-        // 文件與簡報共用的樣式及翻譯只在開啟受信任的編輯器時還原。
-        html = html.replacen(editor_style(), EDITOR_STYLE_MARKER, 1)
+        // 文件與簡報共用的工具列、樣式及翻譯只在開啟受信任的編輯器時還原。
+        html = html.replacen(editor_ribbon(), EDITOR_RIBBON_MARKER, 1)
+            .replacen(editor_style(), EDITOR_STYLE_MARKER, 1)
             .replacen(editor_translations(), EDITOR_TRANSLATIONS_MARKER, 1);
         let kind = if id == PRESENTATIONS { "pptx" } else { "docx" };
         html = html.replace("<body>", &format!("<body data-office-format=\"{kind}\">"));
@@ -99,6 +100,15 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
         })
         .to_string(),
     )
+}
+
+const EDITOR_RIBBON_MARKER: &str = "<!-- AGENTIC_EDITOR_RIBBON -->";
+
+fn editor_ribbon() -> &'static str {
+    let html = include_str!("../apps/office/index.html");
+    let start = html.find(r#"<header class="office-ribbon">"#).expect("文件編輯器缺少工具列");
+    let end = html[start..].find("</header>").expect("文件工具列標記不完整");
+    &html[start..start + end + "</header>".len()]
 }
 
 const EDITOR_STYLE_MARKER: &str = "/* AGENTIC_EDITOR_STYLE */";
@@ -121,6 +131,11 @@ fn editor_style() -> &'static str {
 
 // 文件與簡報的共用介面在開啟時才組裝，避免每份安裝套件都重複攜帶。
 pub(crate) fn office_page(html: &str) -> String {
+    let html = if html.contains(EDITOR_RIBBON_MARKER) {
+        html.replace(EDITOR_RIBBON_MARKER, &editor_ribbon().replace(">\n<", "><"))
+    } else {
+        html.to_owned()
+    };
     html.replace(EDITOR_STYLE_MARKER, editor_style())
         .replace(EDITOR_TRANSLATIONS_MARKER, editor_translations())
         .replace("/* AGENTIC_OFFICE_CHROME */", include_str!("../apps/office-suite/ribbon.css"))
@@ -145,7 +160,7 @@ mod tests {
         let mut store = crate::store::Store::open(root.path())?;
         let source = std::path::Path::new(".");
         store.seed(source)?;
-        for (id, revision) in [(OFFICE, 32), (PRESENTATIONS, 32), (SPREADSHEET, 40)] {
+        for (id, revision) in [(OFFICE, 34), (PRESENTATIONS, 34), (SPREADSHEET, 40)] {
             let package = store.desktop.apps.get_mut(id).unwrap();
             package.manifest.revision = revision;
             let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {
@@ -172,7 +187,7 @@ mod tests {
             assert!(crate::apps::parse(&raw).unwrap() == manifest);
             let Some(crate::apps::AppView::Web { html, .. }) = manifest.view else { panic!() };
             let page = super::office_page(&html);
-            assert!(page.len() <= 16_000);
+            assert!(page.len() <= crate::apps::MANIFEST_LIMIT);
             if matches!(id, super::OFFICE | super::PRESENTATIONS) {
                 let format = if id == super::OFFICE { "docx" } else { "pptx" };
                 let expected = include_str!("../apps/office/index.html")

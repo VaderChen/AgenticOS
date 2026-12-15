@@ -611,7 +611,7 @@ void provider_poll(void) {
     if (!error) phase = T_local_ai_ready;
     else if (phase != T_local_ai_disk && phase != T_image_install_device) phase = T_local_ai_failed;
     percent = error ? -1 : 100;
-    if (!error && page != LOCAL_IMAGES)
+    if (!error)
       send_frame('H', "provider-reload");
     error = 0;
   } else if (task == CACHE_ROUTING && !error) {

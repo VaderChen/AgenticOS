@@ -50,6 +50,7 @@ struct Request {
     edits: Vec<Edit>,
     paste: Option<paste::Paste>,
     fill: Option<paste::Fill>,
+    text_transform: Option<paste::TextTransform>,
     copy_range: Option<range::Range>,
     summary_range: Option<range::Range>,
     sheet_ops: Vec<SheetOp>,
@@ -318,6 +319,7 @@ fn write_cells(
 fn apply(workbook: &mut Workbook, request: &Request) -> Result<OriginalInputs> {
     if request.paste.is_some()
         || request.fill.is_some()
+        || request.text_transform.is_some()
         || request.revision.is_some()
         || !request.edits.is_empty()
         || !request.sheet_ops.is_empty()
@@ -437,7 +439,7 @@ fn read_request() -> Result<Request> {
 }
 
 pub fn run(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。統計結果的 formulas 可貼至來源範圍外，保留工作表與絕對座標。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均、極值、百分位數（percentiles.p90、percentiles.p95、percentiles.p99）、含端點四分位數（quartiles.q1、quartiles.median、quartiles.q3）、全距及四分位距（spread.range、spread.iqr）、離群值判斷界線（spread.lower_fence、spread.upper_fence）、嚴格低於與高於界線的筆數（outliers.below、outliers.above，附公式）與前 32 格位置及數值（outliers.cells，超過時 truncated 為 true）及母體與樣本標準差（deviation.population、deviation.sample）及變異數（variance.population、variance.sample）。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。設定 paste.skip_blanks 為 true 可略過空欄，保留目的格。指定 paste.transpose 為 true 可交換列與欄。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。fill.trend=true 用每列或欄至少兩個數值常數擬合直線，補選區內空格並可外推，文字與公式分段。fill.interpolate=true 按列或欄在相鄰數值常數間線性內插，只補中間空白，遇文字或公式即分段，不外推。fill.growth=true 以沿填滿方向的前兩格數值常數推算公比，首格不可為零，僅接受可精確保留的有限小數。fill.date_step 可選 day、weekday（只排週一至週五）、week、month、quarter、year、month_end（月底）或 last_weekday（每月最後一個週一至週五）。從日期常數或 YYYY-MM-DD 文字起算，月季年以原日為準，短月截短，月底模式從次月開始，不排除假日。填滿模式互斥。fill.serial=true 沿指定方向逐格遞增文字常數最末段半形數字，保留前導零及前後文字，不可與其他填滿模式併用。fill.cycle 指定循環格數，依方向重複前 N 格，N 至少為 2 且小於選取長度。空白會清除目標，公式會調整相對參照，不可與等差數列或只填空白併用。fill.blanks_only 設為 true 時沿指定方向只填空白格，保留既有值及公式，遇到非空格就換用該格為來源，不能與數列併用。fill.series 設為 true 時，每列或欄依前兩格數值常數延伸等差數列，沿填滿方向至少選三格。預覽填滿或儲存既有活頁簿請帶入 revision。有數值時 signs.positive 與 signs.negative 分別提供正負數的 count、sum 及對應 COUNTIF、SUMIF 公式。summary_range 回傳的 blanks 包含空字串公式，formulas.blanks 提供 COUNTBLANK 公式。";
+    const USAGE: &str = "用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。統計結果的 formulas 可貼至來源範圍外，保留工作表與絕對座標。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均、極值、百分位數（percentiles.p90、percentiles.p95、percentiles.p99）、含端點四分位數（quartiles.q1、quartiles.median、quartiles.q3）、全距及四分位距（spread.range、spread.iqr）、離群值判斷界線（spread.lower_fence、spread.upper_fence）、嚴格低於與高於界線的筆數（outliers.below、outliers.above，附公式）與前 32 格位置及數值（outliers.cells，超過時 truncated 為 true）及母體與樣本標準差（deviation.population、deviation.sample）及變異數（variance.population、variance.sample）。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。設定 paste.skip_blanks 為 true 可略過空欄，保留目的格。指定 paste.transpose 為 true 可交換列與欄。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。fill.trend=true 用每列或欄至少兩個數值常數擬合直線，補選區內空格並可外推，文字與公式分段。fill.interpolate=true 按列或欄在相鄰數值常數間線性內插，只補中間空白，遇文字或公式即分段，不外推。fill.growth=true 以沿填滿方向的前兩格數值常數推算公比，首格不可為零，僅接受可精確保留的有限小數。fill.date_step 可選 day、weekday（只排週一至週五）、week、month、quarter、year、month_end（月底）或 last_weekday（每月最後一個週一至週五）。從日期常數或 YYYY-MM-DD 文字起算，月季年以原日為準，短月截短，月底模式從次月開始，不排除假日。填滿模式互斥。fill.serial=true 沿指定方向逐格遞增文字常數最末段半形數字，保留前導零及前後文字，不可與其他填滿模式併用。fill.cycle 指定循環格數，依方向重複前 N 格，N 至少為 2 且小於選取長度。空白會清除目標，公式會調整相對參照，不可與等差數列或只填空白併用。text_transform 指定 sheet、row、column、bottom、right 與 mode（trim 去首尾空白、compact 合併空白、upper 大寫、lower 小寫）。僅修改文字常數，最多 2048 格，預覽回傳 transformed.changes。fill.blanks_only 設為 true 時沿指定方向只填空白格，保留既有值及公式，遇到非空格就換用該格為來源，不能與數列併用。fill.series 設為 true 時，每列或欄依前兩格數值常數延伸等差數列，沿填滿方向至少選三格。預覽填滿或儲存既有活頁簿請帶入 revision。有數值時 signs.positive 與 signs.negative 分別提供正負數的 count、sum 及對應 COUNTIF、SUMIF 公式。summary_range 回傳的 blanks 包含空字串公式，formulas.blanks 提供 COUNTBLANK 公式。";
     if matches!(args,[help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -473,7 +475,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         if request.navigate.is_some() {
             ensure!(target.is_none() && request.go_to.is_none() && request.summary_range.is_none()
                 && request.name_search.is_none() && request.search.is_none()
-                && request.paste.is_none() && request.fill.is_none() && request.copy_range.is_none(),
+                && request.paste.is_none() && request.fill.is_none() && request.text_transform.is_none() && request.copy_range.is_none(),
                 "資料邊界定位只適用於單獨讀取");
         }
         if let Some(area) = &request.summary_range {
@@ -481,7 +483,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 target.is_none() && !request.include_names && request.go_to.is_none()
                     && request.name_search.is_none() && request.sheet.is_none_or(|s| s == area.sheet)
                     && request.row.is_none() && request.column.is_none()
-                    && request.paste.is_none() && request.fill.is_none()
+                    && request.paste.is_none() && request.fill.is_none() && request.text_transform.is_none()
                     && request.search.is_none() && request.copy_range.is_none(),
                 "範圍統計只適用於單獨讀取"
             );
@@ -490,7 +492,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
             ensure!(
                 target.is_none() && !request.include_names && request.go_to.is_none()
                     && request.row.is_none() && request.column.is_none()
-                    && request.paste.is_none() && request.fill.is_none()
+                    && request.paste.is_none() && request.fill.is_none() && request.text_transform.is_none()
                     && request.search.is_none() && request.copy_range.is_none(),
                 "名稱搜尋只適用於單獨讀取清單"
             );
@@ -503,13 +505,14 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         if request.go_to.is_some() {
             ensure!(
                 target.is_none() && request.row.is_none() && request.column.is_none()
-                    && request.paste.is_none() && request.fill.is_none()
+                    && request.paste.is_none() && request.fill.is_none() && request.text_transform.is_none()
                     && request.copy_range.is_none() && request.search.is_none(),
                 "移至只適用於讀取，請勿同時指定列欄、搜尋或範圍操作"
             );
         }
         let filling = request.fill.is_some();
-        if filling || request.paste.is_some() {
+        let transforming = request.text_transform.is_some();
+        if filling || transforming || request.paste.is_some() {
             ensure!(
                 request.search.is_none() && request.copy_range.is_none(),
                 "請分開執行範圍修改與搜尋或複製"
@@ -528,7 +531,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
             if !pdf { xlsx_path(write.path(source))?; }
             let output = write.prepare(source, revision.as_deref())?;
             if request.edits.is_empty()
-                && !filling
+                && !filling && !transforming
                 && request.paste.is_none()
                 && request.sheet_ops.is_empty()
                 && let Some(value) = output.unchanged()?
@@ -611,7 +614,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 None => {
                     let mut result = with_names(&workbook, page(&workbook, &request)?)?;
                     if let Some(block) = block {
-                        result[if filling { "filled" } else { "pasted" }] = block;
+                        result[if transforming { "transformed" } else if filling { "filled" } else { "pasted" }] = block;
                     }
                     Ok(result)
                 }

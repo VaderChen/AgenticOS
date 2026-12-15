@@ -1135,8 +1135,12 @@ static unsigned expand_channel(uint32_t native, unsigned field) {
 
 static void stage_panel(const struct FrameSpec *frame, const uint8_t *source, struct SourceRows rows) {
   const struct PixelFormat format = frame->format;
-  const bool rgb32 = rows.pixel_bytes == 4 && format.red == 0x108 && format.green == 0x88 && format.blue == 8;
-  const bool bgr32 = rows.pixel_bytes == 4 && format.red == 8 && format.green == 0x88 && format.blue == 0x108;
+  const bool rgb = format.red == 0x108 && format.green == 0x88 && format.blue == 8;
+  const bool bgr = format.red == 8 && format.green == 0x88 && format.blue == 0x108;
+  const bool rgb32 = rows.pixel_bytes == 4 && rgb;
+  const bool rgb565 = rows.pixel_bytes == 2 && format.green == 86 &&
+      ((format.red == 181 && format.blue == 5) || (format.red == 5 && format.blue == 181));
+  const bool bgr32 = rows.pixel_bytes == 4 && bgr;
   size_t row_bytes = (size_t)frame->sw * sizeof(uint32_t);
   if (rgb32 && rows.stride == row_bytes) {
     memcpy(shared, source, row_bytes * frame->sh);
@@ -1147,6 +1151,10 @@ static void stage_panel(const struct FrameSpec *frame, const uint8_t *source, st
     uint32_t *dest = (uint32_t *)(shared + y * row_bytes);
     if (rgb32) {
       memcpy(dest, row, row_bytes);
+    } else if (rgb565) {
+      graphics_expand_panel_565(dest,row,frame->sw,format.red == 5);
+    } else if (rows.pixel_bytes == 3 && (rgb || bgr)) {
+      graphics_expand_panel_24(dest,row,frame->sw,bgr);
     } else if (bgr32) {
       for (unsigned x = 0; x < frame->sw; ++x) {
         uint32_t color;

@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
+#include "browser/image-wire.h"
+#include <stdio.h>
 #include "../kernel/messages.h"
 #include "host-display.h"
 #include "../kernel/kernel.h"
@@ -285,6 +287,45 @@ bool clipboard_take_image(char *encoded,size_t bytes) {
 const char *clipboard_image(size_t *bytes) {
   if (bytes) *bytes = image_bytes;
   return image;
+}
+bool clipboard_single_file(char *path,size_t capacity) {
+  const struct ClipboardFiles *files=&clipboard_files;
+  if (!*files->path || files->group.count>1) return false;
+  const char *name=files->group.count ? files->group.names[0] : "";
+  int n=snprintf(path,capacity,"%s%s%s",files->path,
+                 *name && strcmp(files->path,"/") ? "/" : "",name);
+  return n>0 && (size_t)n<capacity;
+}
+static int png_digit(unsigned char ch) {
+  if (ch >= 'A' && ch <= 'Z') return ch-'A';
+  if (ch >= 'a' && ch <= 'z') return ch-'a'+26;
+  if (ch >= '0' && ch <= '9') return ch-'0'+52;
+  return ch == '+' ? 62 : ch == '/' ? 63 : -1;
+}
+uint8_t *clipboard_read_png(size_t *length) {
+  size_t bytes;
+  const char *encoded=clipboard_image(&bytes);
+  *length=0;
+  if (!encoded) return NULL;
+  if (bytes < 4 || bytes > CLIPBOARD_IMAGE_LIMIT || bytes%4) return NULL;
+  size_t padding = encoded[bytes-1] == '=' ? 1+(encoded[bytes-2] == '=') : 0;
+  *length = bytes/4*3-padding;
+  uint8_t *data = malloc(*length), *p = data;
+  if (!data) return NULL;
+  for (size_t n = 0; n < bytes; n += 4) {
+    int a = png_digit(encoded[n]), b = png_digit(encoded[n+1]);
+    bool last = n+4 == bytes;
+    int c = last && padding == 2 ? 0 : png_digit(encoded[n+2]);
+    int d = last && padding ? 0 : png_digit(encoded[n+3]);
+    if ((a|b|c|d) < 0) break;
+    *p++ = (a << 2) | (b >> 4);
+    if (!last || padding < 2) *p++ = (b << 4) | (c >> 2);
+    if (!last || !padding) *p++ = (c << 6) | d;
+  }
+  if (p == data+*length && image_wire_png(data,*length)) return data;
+  explicit_bzero(data,*length);
+  free(data);
+  return NULL;
 }
 bool clipboard_host_has_image(void) {
   if (!clipboard_guest_available() || !connect_guest()) return false;

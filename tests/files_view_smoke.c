@@ -561,7 +561,7 @@ static void verify_usage_long_paths(const char *home) {
     int w=window_get(WIN_FILES)->w-4, h=window_get(WIN_FILES)->h-36;
     struct UsageTabLayout tabs = usage_tab_layout(files->info,w);
     if (getenv("AOS_FILES_USAGE_SIZES")) {
-      assert(files->info->scan.protocol == USAGE_SIZE_REPORT);
+      assert(files->info->scan.protocol >= USAGE_SIZE_REPORT);
       struct ControlRect size_tab = tabs.choices[USAGE_SIZES];
       files_tap(size_tab.x+8,size_tab.y+8,w,h);
       struct UsageGroups *sizes = files->info->sizes;
@@ -601,6 +601,25 @@ static void verify_usage_long_paths(const char *home) {
     files_key(KEY_F5,true);
     finish();
     assert(!files->notice && files->info->usage_tab == USAGE_EMPTY && !file_info_count(files->info));
+    if (getenv("AOS_FILES_USAGE_ZERO")) {
+      assert(files->info->scan.protocol == USAGE_ZERO_REPORT);
+      struct ControlRect zero_tab = tabs.choices[usage_tabs(files->info)-3];
+      files_tap(zero_tab.x+8,zero_tab.y+8,w,h);
+      assert(files->info->usage_tab == USAGE_ZERO_FILES);
+      struct UsageRank *zero = file_info_rank(files->info);
+      assert(zero && zero->total == 1 && zero->count == 1 && zero->items[0].kind == 'f');
+      render(NULL);
+      files_key(KEY_DOWN,true);
+      files_transfer(FILE_COPY);
+      assert(clipboard_paste(copied) && !strcmp(copied,path));
+      files_key(KEY_RIGHT,true);
+      finish();
+      assert(files->view == BROWSER && !strcmp(files->dir,leaf) && files->selection >= 0);
+      assert(!strcmp(files->entries[files->selection].name,".keep"));
+      files_tab_key(KEY_W,true,false);
+      assert(file_info_rank(files->info) == zero);
+      puts("空檔案頁籤、隱藏檔定位、返回與長路徑複製通過。");
+    }
     puts("空資料夾頁籤、長路徑複製、開啟分頁、返回與重新掃描通過。");
   } else if (getenv("AOS_FILES_USAGE_LEGACY_GROUPS")) {
     assert(files->info->scan.protocol == USAGE_GROUP_REPORT && !files->info->empty_rank);
@@ -846,6 +865,13 @@ static void verify_properties(const char *home) {
           assert(sizes->total == files->info->ages->total);
           assert(sizes->buckets.rows[0].title == T_files_usage_size_zero);
           assert(!read_usage(invalid_header,"R\nf\t12\t61\ta\nF\t0\nA\t0\nS\t1\nB\tzero\t1\t1\t0\n"));
+          render(NULL);
+          files_key(KEY_TAB,true);
+        }
+        if (files->info->zero_rank) {
+          assert(files->info->usage_tab == USAGE_ZERO_FILES);
+          assert(files->info->zero_rank->total == 15 && files->info->zero_rank->count == 15);
+          assert(!read_usage(invalid_header,"R\nZ\t1\nd\t0\t61\ta\nE\t0\nF\t1\n"));
           render(NULL);
           files_key(KEY_TAB,true);
         }
@@ -5730,7 +5756,7 @@ static void verify_extension_selection(const char *home) {
     group_fixture(directory,name,"a,b",&owner);
   }
   group_fixture(directory,".secret.csv","a,b",&owner);
-  group_fixture(directory,"a.txt","a",&owner);
+  group_fixture(directory,"DATA-00.txt","a",&owner);
   group_fixture(directory,"b","a",&owner);
   assert(path_in(directory,"folder.csv",path,sizeof path) && !mkdir(path,0755));
   assert(path_in(directory,"link.csv",path,sizeof path) && !symlink("data-00.csv",path));
@@ -5740,10 +5766,68 @@ static void verify_extension_selection(const char *home) {
   render(NULL);
   select_name("b");
   assert(!files_can_transfer(FILE_SELECT_EXTENSION));
+  assert(files_can_transfer(FILE_SELECT_STEM));
+  assert(files_can_transfer(FILE_SELECT_SIZE));
+  files_transfer(FILE_SELECT_SIZE);
+  finish();
+  assert(files->picked.count==2 && pick_index(&files->picked,"DATA-00.txt")>=0);
+  files_transfer(FILE_SELECT_NONE);
   select_name("folder.csv");
-  assert(!files_can_transfer(FILE_SELECT_EXTENSION));
+  assert(!files_can_transfer(FILE_SELECT_SIZE));
+  assert(!files_can_transfer(FILE_SELECT_EXTENSION) && !files_can_transfer(FILE_SELECT_STEM));
+  assert(!files_can_transfer(FILE_SELECT_CATEGORY));
+  select_name("data-00.csv");
+  assert(files_can_transfer(FILE_SELECT_CATEGORY));
+  on_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_J);
+  on_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->picked.count==PAGE+3 && pick_index(&files->picked,"DATA-00.txt")>=0);
+  assert(pick_index(&files->picked,"link.csv")<0 && pick_index(&files->picked,"folder.csv")<0);
+  assert(!files_can_transfer(FILE_SELECT_CATEGORY));
+  files_transfer(FILE_SELECT_NONE);
+  select_name("data-00.csv");
+  on_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_B);
+  on_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->picked.count==2 && pick_index(&files->picked,"DATA-00.txt")>=0);
+  assert(!files_can_transfer(FILE_SELECT_STEM));
+  files_transfer(FILE_SELECT_FILES);
+  finish();
+  assert(files->picked.count==PAGE+4 && pick_index(&files->picked,"link.csv")<0);
+  files_transfer(FILE_SELECT_FOLDERS);
+  finish();
+  assert(files->picked.count==1 && pick_index(&files->picked,"folder.csv")==0);
+  files_transfer(FILE_SELECT_NONE);
   group_click("data-00.csv",0,true);
   assert(files_can_transfer(FILE_SELECT_EXTENSION));
+  // 更多操作的末四項依序為同類、相同大小、同主檔名、同副檔名。
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->picked.count==PAGE+2 && pick_index(&files->picked,"DATA-00.txt")<0);
+  files_transfer(FILE_SELECT_NONE);
+  group_click("data-00.csv",0,true);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->picked.count==PAGE+3 && pick_index(&files->picked,"DATA-00.txt")>=0);
+  files_transfer(FILE_SELECT_NONE);
+  group_click("data-00.csv",0,true);
   // 從主選單末端越過資訊、垃圾桶，展開更多操作。
   menu_key(KEY_UP);
   menu_key(KEY_UP);
@@ -5811,7 +5895,20 @@ static void verify_extension_selection(const char *home) {
     finish();
     assert(files->picked.count==PAGE+2);
   }
-  puts("副檔名選取、跨頁、選單、快捷鍵、圖示、CLI 及排除連結通過");
+  files_transfer(FILE_SELECT_NONE);
+  assert(files_set_presentation(FILE_LIST_VIEW));
+  render(NULL);
+  select_name("data-00.csv");
+  for (int i=0;i<=SELECTION_LIMIT;i++) {
+    char name[48];
+    snprintf(name,sizeof name,"data-00.extra%d",i);
+    group_fixture(directory,name,"a",&owner);
+  }
+  files_transfer(FILE_SELECT_STEM);
+  finish();
+  assert(files->notice==T_files_selection_limit && files->picked.count==1 &&
+         pick_index(&files->picked,"data-00.csv")==0);
+  puts("主檔名、副檔名、跨頁、上限保護、選單、快捷鍵、圖示、CLI 及排除連結通過");
 }
 
 static void verify_selection_mode(const char *home) {
@@ -8169,6 +8266,20 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILES_ID_SMOKE")) {
+    desktop_open_start();
+    struct pollfd fds[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(fds);
+    assert(fds[0].fd>=0);
+    puts("ready");
+    fflush(stdout);
+    for (;;) {
+      desktop_open_waiters(fds);
+      if (poll(fds,DESKTOP_OPEN_FDS,100)<0 && errno!=EINTR) return 1;
+      desktop_open_poll(fds,hal.millis(),true);
+      if (files_fd()>=0) finish();
+    }
+  }
   if (getenv("AOS_FILES_SIDEBAR_SMOKE")) {
     int w=window_get(WIN_FILES)->w-4, h=window_get(WIN_FILES)->h-36;
     assert(content_left(w)==192 && w>700);

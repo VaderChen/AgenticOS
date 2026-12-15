@@ -1,5 +1,10 @@
 // 和熄屏共用活動時間，但兩個期限互不延後。未安裝的場景不可啟動。
+#include "host-display.h"
+#define AQ_SUBMIT linux_host_aquarium
 #include "aquarium.inc"
+#undef AQ_SUBMIT
+#include "day-cycle.inc"
+enum { DAY_SCENE=3, LAST_SCENE=DAY_SCENE };
 #define SAVER_CONFIG SCREEN_IDLE_DIR "/screen-saver.conf"
 static struct {
   unsigned mask,scene,delay,wall,playing,choice,focus;
@@ -7,8 +12,8 @@ static struct {
   bool menu,panel,visible,used,failed;
   uint64_t next;
 } saver;
-static const char *const scenes[]={"off","freshwater","marine"};
-static bool installed_scene(unsigned scene) { return scene && scene<=2 && (saver.mask&scene); }
+static const char *const scenes[]={"off","freshwater","marine","day-cycle"};
+static bool installed_scene(unsigned scene) { return scene==DAY_SCENE || (scene && scene<=2 && (saver.mask&scene)); }
 bool screen_saver_active(void) { return saver.playing && !power_waiting() && !screen_guard_active(); }
 bool screen_saver_wallpaper(void) { return installed_scene(saver.wall); }
 
@@ -20,8 +25,8 @@ static void saver_load(void) {
   char buf[7];
   ssize_t n=read(fd,buf,sizeof buf);
   close(fd);
-  if(n==6 && buf[0]>='0' && buf[0]<='2' && buf[1]==' ' && buf[2]>='1' && buf[2]<='5' &&
-     buf[3]==' ' && buf[4]>='0' && buf[4]<='2' && buf[5]=='\n'){
+  if(n==6 && buf[0]>='0' && buf[0]<='3' && buf[1]==' ' && buf[2]>='1' && buf[2]<='5' &&
+     buf[3]==' ' && buf[4]>='0' && buf[4]<='3' && buf[5]=='\n'){
     saver.scene=buf[0]-'0'; saver.delay=buf[2]-'0'; saver.wall=buf[4]-'0';
   }
 }
@@ -70,34 +75,45 @@ static void saver_poll(uint64_t now) {
   if(!saver.playing && installed_scene(saver.scene) && !saver_remaining(now))saver_play(saver.scene);
 }
 void screen_saver_begin_frame(void){
+  day_used=false;
   saver.used=false;
   saver.visible=false;
 }
 void screen_saver_end_frame(void){
   // 前一畫格的保留圖層已解除，現在才可釋放影像。
+  if(!day_used && day)day_release();
   if(!saver.used && tank.base){free(tank.depth);free(tank.base);memset(&tank,0,sizeof tank);}
 }
 void screen_saver_thumbnail(int x,int y,int w,int h){
-  const uint32_t *image=aq_still(saver.wall);
-  saver.used=true;
+  const uint32_t *image=saver.wall==DAY_SCENE?day_render(hal.millis(),false):aq_still(saver.wall);
+  if(saver.wall!=DAY_SCENE)saver.used=true;
   if(image)linux_image_blit_scaled(x,y,w,h,image,AQUA_W,AQUA_H);
 }
 void screen_saver_draw(int w,int h,bool fullscreen,bool animate) {
   unsigned scene=fullscreen?saver.playing:saver.wall;
   uint64_t now=hal.millis();
-  const uint32_t *image=animate?aq_render(scene,now):aq_still(scene);
-  saver.used=true;
-  saver.visible=animate;
-  saver.next=aq_frame_start(aq_frame_at(now)+1);
+  const uint32_t *image;
+  if(scene==DAY_SCENE){
+    image=day_render(now,animate);
+    saver.visible=animate || !image;
+    saver.next=day_fd>=0?now+16:!image?now+1000:(now/125+1)*125;
+  }else{
+    image=animate?aq_render(scene,now):aq_still(scene);
+    saver.used=true;
+    saver.visible=animate;
+    saver.next=aq_frame_start(aq_frame_at(now)+1);
+  }
   if(!image){rect(0,0,w,h,0x09304a);return;}
   int width=w,height=h;
   if((int64_t)w*AQUA_H>(int64_t)h*AQUA_W)height=(w*AQUA_H+AQUA_W-1)/AQUA_W;
   else width=(h*AQUA_W+AQUA_H-1)/AQUA_H;
-  linux_image_blit_scaled((w-width)/2,(h-height)/2,width,height,image,AQUA_W,AQUA_H);
+  // 海水場景在超寬螢幕保留底部沙床，避免把前景整列裁掉。
+  int top=scene==2?h-height:(h-height)/2;
+  linux_image_blit_scaled((w-width)/2,top,width,height,image,AQUA_W,AQUA_H);
 }
 size_t screen_saver_request(const char *request,char *out,size_t cap){
   bool valid=!strcmp(request,"status");
-  for(unsigned i=0;i<3 && !valid;i++){
+  for(unsigned i=0;i<=LAST_SCENE && !valid;i++){
     if(i && !installed_scene(i))continue;
     char cmd[48];
     snprintf(cmd,sizeof cmd,"wallpaper\t%s",scenes[i]);
@@ -117,7 +133,7 @@ size_t screen_saver_request(const char *request,char *out,size_t cap){
   int n=snprintf(out,cap,"{\"freshwater_installed\":%s,\"marine_installed\":%s,\"screen_saver\":\"%s\",\"minutes\":%u,\"wallpaper\":\"%s\",\"active\":%s,\"playing\":\"%s\",\"max_fps\":%d,\"width\":%d,\"height\":%d}\n",
     installed_scene(1)?"true":"false",installed_scene(2)?"true":"false",
     scenes[saver.scene],delays[saver.delay].minutes,scenes[saver.wall],screen_saver_active()?"true":"false",
-    scenes[screen_saver_active()?saver.playing:0],AQUA_FPS,AQUA_W,AQUA_H);
+    scenes[screen_saver_active()?saver.playing:0],(saver.playing?saver.playing:saver.scene)==DAY_SCENE?8:AQUA_FPS,AQUA_W,AQUA_H);
   return n>0 && (size_t)n<cap?(size_t)n:0;
 }
 
@@ -125,7 +141,7 @@ enum { AQ_BACK, AQ_TYPE, AQ_PREVIEW, AQ_SAVER, AQ_WALL, AQ_TIME, AQ_COUNT=AQ_TIM
 void screen_saver_panel(unsigned scene) {
   linux_open_display_idle();
   saver.panel=true;
-  saver.choice=scene?scene:saver.scene?saver.scene:saver.wall?saver.wall:installed_scene(1)?1:2;
+  saver.choice=scene?scene:saver.scene?saver.scene:saver.wall?saver.wall:installed_scene(1)?1:installed_scene(2)?2:DAY_SCENE;
   saver.menu=false;
   saver.focus=AQ_TYPE;
   desktop_invalidate();
@@ -140,7 +156,7 @@ static struct ControlRect saver_box(unsigned i,int w) {
   return (struct ControlRect){14+((int)i-AQ_TIME)*(col+4),226,col,38};
 }
 static unsigned saver_label(unsigned scene){
-  return scene==1?T_aquarium_fresh:T_aquarium_marine;
+  return scene==DAY_SCENE?T_day_cycle:scene==1?T_aquarium_fresh:T_aquarium_marine;
 }
 static struct ControlRect saver_item(unsigned scene,int w){
   struct ControlRect r=saver_box(AQ_TYPE,w);
@@ -179,8 +195,8 @@ static void saver_panel_draw(int w){
   if(info)row_label_pixels(16,271,w-32,35,tr(info),DIM,13,false);
   if(saver.menu){
     struct ControlRect first=saver_item(1,w);
-    control_field(first.x-2,first.y-2,first.w+4,76,false);
-    for(unsigned scene=1;scene<=2;scene++){
+    control_field(first.x-2,first.y-2,first.w+4,36*LAST_SCENE+4,false);
+    for(unsigned scene=1;scene<=LAST_SCENE;scene++){
       struct ControlRect r=saver_item(scene,w);
       control_row(r.x,r.y,r.w,r.h,saver.cursor==scene);
       row_label_pixels(r.x+9,r.y,r.w-35,r.h,tr(saver_label(scene)),installed_scene(scene)?INK:DIM,14,false);
@@ -200,6 +216,15 @@ static void saver_choose(unsigned i){
     if(i==AQ_WALL)saver_save(saver.scene,saver.delay,saver.wall==saver.choice?0:saver.choice);
   }
   desktop_invalidate();
+}
+// 全螢幕動畫沿用上次的裁切與縮放索引。桌面失效、圖層混色或無法保留時仍完整重繪。
+bool screen_saver_refresh(uint64_t now){
+  if(!screen_saver_active() || !saver.used || !saver.visible || now<saver.next ||
+     saver.playing==DAY_SCENE || tank.type!=saver.playing || !tank.image ||
+     !linux_refresh_image_layer_range(tank.image,tank.image,AQUA_SIZE,0,AQUA_SIZE))return false;
+  aq_render(saver.playing,now);
+  saver.next=aq_frame_start(aq_frame_at(now)+1);
+  return true;
 }
 unsigned screen_saver_wait(uint64_t now,unsigned wait){
   if(!saver.visible)return wait;

@@ -9,6 +9,12 @@ pub const LAYOUTS: [&str; 7] = [
     "grid",
 ];
 
+pub fn valid_id(id: &str) -> bool {
+    matches!(id, "app2" | "app3" | "app4")
+        || (!id.is_empty() && id.len() <= 32
+            && id.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+}
+
 pub fn placements(layout: &str, ids: &str) -> Option<&'static [&'static str]> {
     let slots: &[&str] = match layout {
         "rows" => &["top-third", "middle-third", "bottom-third"],
@@ -23,10 +29,8 @@ pub fn placements(layout: &str, ids: &str) -> Option<&'static [&'static str]> {
     let mut seen = Vec::with_capacity(slots.len());
     for id in ids.split(',') {
         if seen.len() == slots.len()
-            || id.is_empty()
-            || id.len() > 32
+            || !valid_id(id)
             || id == "focused"
-            || !id.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
             || seen.contains(&id)
         {
             return None;

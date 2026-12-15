@@ -1,23 +1,23 @@
 //! 將前一步輸入及同一對話中已驗證的結果組成 JSON，保留數字與字串的原始型別。
-use super::{LIMIT, Observation, select_raw, verified_input};
+use super::{LIMIT, Observation, coalesce::Selector, select_raw, verified_input};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::HashSet};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Item {
     name: Option<String>,
     call_id: Option<String>,
-    pointer: String,
+    #[serde(flatten)]
+    selector: Selector,
     json_pointer: Option<String>,
     #[serde(skip)]
     resolved: Option<String>,
 }
 
 impl Item {
-    fn extract<'a>(&self, input: &'a str) -> Result<Cow<'a, str>> {
-        let raw = select_raw(input, &self.pointer)?;
+    fn extract<'a>(&'a self, input: &'a str) -> Result<Cow<'a, str>> {
+        let raw = self.selector.pick(serde_json::from_str(input)?)?;
         let Some(path) = &self.json_pointer else {
             return Ok(Cow::Borrowed(raw));
         };

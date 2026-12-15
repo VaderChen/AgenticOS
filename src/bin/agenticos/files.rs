@@ -274,7 +274,7 @@ impl Entry {
 }
 
 fn directory_entries(path: &Path, view: Listing) -> io::Result<Vec<Entry>> {
-    directory_entries_matching(path, view, usize::MAX, |_| true, |_| true)
+    directory_entries_matching(path, view, usize::MAX, |_| true, |_| true, None)
 }
 
 fn directory_entries_matching(
@@ -283,6 +283,7 @@ fn directory_entries_matching(
     limit: usize,
     include: impl Fn(&OsStr) -> bool,
     include_kind: impl Fn(char) -> bool,
+    required_size: Option<u64>,
 ) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for result in fs::read_dir(path)? {
@@ -316,6 +317,11 @@ fn directory_entries_matching(
         } else {
             None
         };
+        if let Some(size) = required_size
+            && !metadata.as_ref().is_some_and(|m| m.is_file() && m.len() == size)
+        {
+            continue;
+        }
         entries.push(Entry {
             name,
             kind,
@@ -514,18 +520,45 @@ fn select_entries(
 }
 
 // 先用檔名篩選，再排除資料夾及連結，避免無關項目佔用勾選額度。
-fn select_same_extension(
+fn select_related_files(
+    operation: &OsStr,
     directory: &Path,
     anchor: &OsStr,
     out: &mut impl Write,
     view: Listing,
 ) -> io::Result<()> {
-    let extension = Path::new(anchor).extension()
-        .filter(|ext| !ext.is_empty()).ok_or(ErrorKind::InvalidInput)?;
+    fn key(name: &OsStr, by_stem: bool) -> Option<&OsStr> {
+        let path = Path::new(name);
+        if by_stem { path.file_stem() } else { path.extension().filter(|ext| !ext.is_empty()) }
+    }
+    use agenticos::file_category::Category;
+    let by_stem = operation == "select-stem";
+    let (size, reference) = if operation == "select-size" {
+        validate_file_names(&[anchor])?;
+        if !show_name(anchor, view.hide_dotfiles) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        let meta = fs::symlink_metadata(directory.join(anchor))?;
+        if !meta.is_file() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        (Some(meta.len()), None)
+    } else {
+        (None, Some(key(anchor, by_stem).ok_or(ErrorKind::InvalidInput)?))
+    };
+    // 無法分類時只選同副檔名，避免一次勾選所有未辨識的格式。
+    let category = (operation == "select-category")
+        .then(|| Category::for_name(anchor.as_bytes()))
+        .filter(|c| *c != Category::Other);
     let entries = directory_entries_matching(
         directory, view, SELECTION_LIMIT + 1,
-        |name| Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)),
-        |kind| kind == 'f',
+        |name| match category {
+            Some(expected) => Category::for_name(name.as_bytes()) == expected,
+            None => reference.is_none_or(|expected| {
+                key(name, by_stem).is_some_and(|value| value.eq_ignore_ascii_case(expected))
+            }),
+        },
+        |kind| kind == 'f', size,
     )?;
     if entries.len() <= SELECTION_LIMIT && !entries.iter().any(|e| e.name == anchor) {
         return Err(ErrorKind::NotFound.into());
@@ -545,7 +578,7 @@ fn select_inverse(
     let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
     let entries = directory_entries_matching(directory, view, SELECTION_LIMIT + 1, |name| {
         !excluded.contains(name)
-    }, |_| true)?;
+    }, |_| true, None)?;
     write_selection(entries.iter().map(|entry| entry.name.as_os_str()), None, out)
 }
 
@@ -868,7 +901,7 @@ fn label(value: &OsStr) -> String {
         .collect()
 }
 
-fn hex(value: &OsStr) -> String {
+pub(super) fn hex(value: &OsStr) -> String {
     let raw = value.as_bytes();
     let digits = b"0123456789abcdef";
     let mut result = String::with_capacity(raw.len() * 2);
@@ -1402,7 +1435,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
                 Some("list") => Sort::parse(value),
                 Some("prefix-json") if !ui => Sort::parse(value),
-                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension") if ui => Sort::parse(value),
+                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension" | "select-category" | "select-size" | "select-stem" | "select-files" | "select-folders") if ui => Sort::parse(value),
                 _ => None,
             };
             (Some(parsed.ok_or_else(invalid)?), rest)
@@ -1427,7 +1460,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     | "recent"
                     | "select-entries"
                     | "select-inverse"
-                    | "select-extension"
+                    | "select-extension" | "select-category" | "select-size" | "select-stem" | "select-files" | "select-folders"
             )
         )
     {
@@ -1547,8 +1580,15 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, anchor, target] if ui && cmd == "select-entries" => {
             select_entries(Path::new(dir), Some((anchor, target)), out, view)
         }
-        [cmd, dir, anchor] if ui && cmd == "select-extension" => {
-            select_same_extension(Path::new(dir), anchor, out, view)
+        [cmd, dir, anchor] if ui && matches!(cmd.to_str(), Some("select-extension" | "select-category" | "select-size" | "select-stem")) => {
+            select_related_files(cmd, Path::new(dir), anchor, out, view)
+        }
+        [cmd, dir] if ui && (cmd == "select-files" || cmd == "select-folders") => {
+            let wanted = if cmd == "select-files" { 'f' } else { 'd' };
+            let entries = directory_entries_matching(
+                Path::new(dir), view, SELECTION_LIMIT + 1, |_| true, |kind| kind == wanted, None,
+            )?;
+            write_selection(entries.iter().map(|e| e.name.as_os_str()), None, out)
         }
         [cmd, dir, selected @ ..] if ui && cmd == "select-inverse" => {
             select_inverse(Path::new(dir), selected, out, view)

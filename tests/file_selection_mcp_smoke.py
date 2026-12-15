@@ -11,9 +11,10 @@ assert os.getuid() and os.environ.get("AOS_FILES_EXTENSION_SELECTION_SMOKE") == 
 name = "desktop_file_selection"
 
 
-def mcp(action, deferred=False, error=False):
-    call = dict(name=name, arguments=dict(action=action))
-    args = [cli, "--mcp", "--allow", name]
+def mcp(action, deferred=False, error=False, *, cursor=None):
+    tool = name if cursor is None else "selected_files"
+    call = dict(name=tool, arguments=dict(action=action) if cursor is None else dict(cursor=cursor))
+    args = [cli, "--mcp", "--allow", tool]
     if deferred:
         args.append("--defer-tools")
         call = dict(name="agenticos.call", arguments=call)
@@ -26,6 +27,7 @@ def mcp(action, deferred=False, error=False):
 
 
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同副檔名"], text=True)
+assert name in subprocess.check_output([cli, "--find-tools", "選取相同大小"], text=True)
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     for filename in ("report.2.csv", "report.10.CSV", "other.txt", ".hidden.csv", "README"):
@@ -40,9 +42,40 @@ with tempfile.TemporaryDirectory() as directory:
     assert select()[0] == "N\t2"
     assert [bytes.fromhex(line).decode() for line in select()[1:]] == ["report.10.CSV", anchor]
     assert select(True)[0] == "N\t3"
+    def matches(operation, *names):
+        args = [cli, "--files", "--ui", "--hide-dotfiles", "--sort", "natural:desc",
+                "select-" + operation, directory, *names]
+        rows = subprocess.check_output(args, text=True).splitlines()
+        assert rows[0] == f"N\t{len(rows)-1}"
+        return {bytes.fromhex(line).decode() for line in rows[1:]}
+
+    assert matches("folders") == set()
+    (root / "report.2.srt").symlink_to(anchor)
+    (root / "report.2.dir").mkdir()
+    (root / ".private").mkdir()
+    (root / "REPORT.2.mp4").touch()
+    (root / "README.md").touch()
+    assert matches("category", anchor) == {anchor, "report.10.CSV", "other.txt", "README.md"}
+    assert matches("stem", anchor) == {anchor, "REPORT.2.mp4"}
+    assert matches("stem", "README") == {"README", "README.md"}
+    assert matches("folders") == {"report.2.dir"}
+    assert matches("files") == {anchor, "report.10.CSV", "other.txt", "README", "README.md", "REPORT.2.mp4"}
+    for sample in ("photo.JPG", "scan.png", "custom.foo", "copy.FOO", "other.bar"):
+        (root / sample).touch()
+    assert matches("category", "photo.JPG") == {"photo.JPG", "scan.png"}
+    assert matches("category", "custom.foo") == {"custom.foo", "copy.FOO"}
+    assert "README" in matches("size", "other.txt")
+    for filename in ("README", "other.txt", ".hidden.csv"):
+        (root / filename).write_bytes(b"x" * len(anchor))
+    assert matches("size", "README") == {"README", "other.txt"}
     for i in range(1023):
         (root / f"{i}.csv").touch()
+    assert matches("size", "README") == {"README", "other.txt"}
+    assert subprocess.check_output([cli, "--files", "--ui", "select-size", directory, anchor],
+                                   text=True).splitlines() == ["E\tselection_limit"]
     assert select() == ["E\tselection_limit"]
+    assert subprocess.check_output([cli, "--files", "--ui", "select-category", directory, anchor],
+                                   text=True).splitlines() == ["E\tselection_limit"]
 
 with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, text=True,
                       env=dict(os.environ, AOS_SELECTION_MCP="1")) as proc:
@@ -51,6 +84,9 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         assert ready and ready[0] == "ready", ready
         count = int(ready[1])
         assert mcp("info")["selected_count"] == 1
+        first = mcp(None, cursor="")
+        assert first["items"][0]["name"] == "data-00.csv"
+        assert first == json.loads(subprocess.check_output([cli, "--selected-files", "--json"]))
         assert mcp("same-extension", True)["pending"]
         assert mcp("info") == dict(selected_count=count, selection_mode=False, pending=False)
         mcp("same-extension", error=True)
@@ -59,7 +95,61 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         assert mcp("clear")["selected_count"] == 0
         assert mcp("all")["pending"]
         assert mcp("info")["selected_count"] == count + 4
+        assert mcp("files", True)["pending"]
+        assert mcp("info")["selected_count"] == count + 2
+        assert mcp("folders")["pending"]
+        assert mcp("info")["selected_count"] == 1
+        mcp("same-stem", error=True)
+        for i in range(8):
+            (Path(first["directory"]) / f"字幕\n{i}.srt").touch()
+        raw = b"raw-\xff.txt"
+        (Path(first["directory"]) / os.fsdecode(raw)).touch()
+        assert mcp("all")["pending"]
+        page = mcp(None, True, cursor="")
+        assert len(page["items"]) == 32 and page["next_cursor"]
+        last = mcp(None, cursor=page["next_cursor"])
+        assert last["offset"] == 32 and last["next_cursor"] is None
+        items = page["items"] + last["items"]
+        assert len(items) == page["selected_count"] == count + 13
+        assert {"name": None, "name_hex": raw.hex()} in items
+        assert "字幕\n2.srt" in [item["name"] for item in items]
+        assert mcp("files")["pending"]
+        mcp(None, cursor=page["next_cursor"], error=True)
+        assert mcp("clear")["selected_count"] == 0
+        assert not mcp(None, cursor="")["items"]
         assert mcp("on")["selection_mode"] and not mcp("off")["selection_mode"]
     finally:
         proc.terminate()
-print("檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")
+with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as another:
+    with subprocess.Popen([desktop, another], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, AOS_SELECTION_MCP="1")) as proc:
+        try:
+            assert proc.stdout.readline().startswith("ready ")
+            assert mcp("same-stem", True)["pending"]
+            assert mcp("info")["selected_count"] == 2
+            assert {i["name"] for i in mcp(None, cursor="")["items"]} == {"data-00.csv", "DATA-00.txt"}
+        finally:
+            proc.terminate()
+with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as another:
+    with subprocess.Popen([desktop, another], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, AOS_SELECTION_MCP="1")) as proc:
+        try:
+            ready = proc.stdout.readline().split()
+            assert ready[0] == "ready"
+            assert mcp("same-category", True)["pending"]
+            assert mcp("info")["selected_count"] == int(ready[1]) + 1
+            mcp("same-category", error=True)
+        finally:
+            proc.terminate()
+with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as another:
+    with subprocess.Popen([desktop, another], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, AOS_SELECTION_MCP="1")) as proc:
+        try:
+            ready = proc.stdout.readline().split()
+            assert ready[0] == "ready"
+            assert mcp("same-size", True)["pending"]
+            assert mcp("info")["selected_count"] == int(ready[1])
+            mcp("same-size", error=True)
+        finally:
+            proc.terminate()
+print("相同大小、同類檔案、主檔名、檔案與資料夾、檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")

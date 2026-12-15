@@ -1,12 +1,12 @@
 "use strict";
 // 順序為繁體中文、英文、日文、韓文。僅翻譯介面，不修改訊息或使用者命名。
 const translations=new Map(`提問已結束，請重新整理。|Question closed. Refresh the chat.|質問は終了しました。更新してください。|질문이 종료되었습니다. 새로 고침하세요.
-保留人臉|Keep face|顔を維持|얼굴 유지
-保留姿勢|Keep pose|ポーズを維持|자세 유지
+查看計畫|List plans|計画一覧|계획 목록
+交接摘要|Handoff summary|引き継ぎ概要|인수인계 요약
+維持臉部|Keep face|顔を維持|얼굴 유지
+維持姿勢|Keep pose|ポーズを維持|자세 유지
 框選臉部|Select face|顔の範囲を選択|얼굴 영역 선택
 已框選臉部|Face selected|顔の範囲を選択済み|얼굴 영역 선택됨
-模型會盡量維持原貌，仍可能有差異。|The model may still change details.|細部が変わることがあります。|세부 사항은 달라질 수 있습니다.
-框內保留原圖，框外由模型編輯。|The selection keeps the original pixels. The model edits the rest.|枠内は元の画像を保持し、枠外をモデルが編集します。|선택 영역은 원본을 유지하고 나머지는 모델이 편집합니다.
 拖曳框選要保留的原圖區域。框內會沿用原圖，請避免改變人物位置。|Drag to keep the original pixels inside the box. Avoid moving the subject.|ドラッグして元画像を残す範囲を選択します。人物の位置は変えないでください。|드래그하여 원본을 유지할 영역을 선택하세요. 인물 위치는 바꾸지 마세요.
 清除範圍|Clear area|範囲を解除|영역 지우기
 套用|Apply|適用|적용

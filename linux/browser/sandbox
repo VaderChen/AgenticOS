@@ -85,8 +85,8 @@ if [ "${1:-}" = --mounted ]; then
         set -- --bind "$profile" /tmp/browser \
             --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
             --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
-        if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ]; then
-            set -- --setenv AGENTICOS_STREAMING_APP netflix "$@"
+        if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
+            set -- --setenv AGENTICOS_STREAMING_APP "$AGENTICOS_STREAMING_APP" "$@"
         fi
         if [ -d "$runtime/commands" ]; then
             set -- --ro-bind "$runtime/commands" /run/agenticos-browser "$@"

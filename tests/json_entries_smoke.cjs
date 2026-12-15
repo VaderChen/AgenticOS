@@ -26,6 +26,20 @@ const valid=[["entries",object,pairs],["from-entries",pairs,object],
     ["entries",'{"x": '+nested(126)+'}', '[["x",'+nested(126)+']]']];
 const bad=[["entries","[]"],["entries",'{"x":'+nested(127)+'}'],
     ...['{}','[{}]','[["k",1],[false,2]]','[["x"]]','[[]]','[["x",1,2]]','[["x",1],]'].map(s=>["from-entries",s])];
+const dirty=String.raw`{"a":null, "a":1e999, "a":-0, "":[null,{"x":null}],"__proto__":null,"\u0062":9007199254740993,"s":"null","f":false,"n":null}`;
+const clean=String.raw`{"a":1e999,"a":-0,"":[null,{}],"\u0062":9007199254740993,"s":"null","f":false}`;
+valid.push(["strip-nulls",dirty,clean],["strip-nulls","null","null"],
+    ["strip-nulls",'{"a":{"x":null,"y":null},"b":[null,0,"",[],{}]}','{"a":{},"b":[null,0,"",[],{}]}'],
+    ["strip-nulls-jsonl",dirty+"\n \nnull\n[null]\n",clean+"\nnull\n[null]"]);
+bad.push(["strip-nulls",nested(129)],["strip-nulls-jsonl",dirty+"\n\n[1,]"]);
+const sourceKeys=String.raw`{"HTTPServer2ID":9007199254740993,"user_names":[{"Full Name":-0,"_API_KEY_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"x-y":true}`;
+const camel=String.raw`{"httpServer2Id":9007199254740993,"userNames":[{"fullName":-0,"_apiKey_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"xY":true}`;
+const snake=String.raw`{"http_server2_id":9007199254740993,"user_names":[{"full_name":-0,"_api_key_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"x_y":true}`;
+for(const [mode,want] of [["camel-keys",camel],["snake-keys",snake]]) {
+    valid.push([mode,sourceKeys,want],[mode+"-jsonl",sourceKeys+"\n\nnull\n"+sourceKeys,want+"\nnull\n"+want]);
+    const collision=String.raw`[{"user_id":null,"user\u0049d":1}]`;
+    bad.push([mode,collision],[mode,'{"x":0,"x":1}'],[mode,nested(129)],[mode+"-jsonl",sourceKeys+"\n\n"+collision]);
+}
 for(const [mode,text,want] of valid) {
     assert.equal(run(["--json-tools",mode],text),want);
     assert.equal(run(["--transform",JSON.stringify([{op:"json",mode}])],text),want);
@@ -35,7 +49,7 @@ for(const [mode,text,want] of valid) {
     assert.equal(JSON.parse(reply.split("\n").at(-1)).result.structuredContent.text,want);
 }
 for(const [mode,text] of bad) run(["--json-tools",mode],text,true);
-for(const mode of ["entries","from-entries"])
+for(const mode of ["entries","from-entries","strip-nulls","strip-nulls-jsonl","camel-keys","snake-keys","camel-keys-jsonl","snake-keys-jsonl"])
     assert.match(run(["--find-tools","app:development.json param:mode="+mode]),/cli\.json_tools/);
 console.log("內建套件雜湊、CLI、轉換流程、MCP 和工具探索通過");
 (async()=>{
@@ -53,6 +67,7 @@ console.log("內建套件雜湊、CLI、轉換流程、MCP 和工具探索通過
                 });
                 await page.goto("https://json.test/");
                 for(const [mode,text,want] of [...valid,...bad]){
+                    if(mode.endsWith("-jsonl") && await page.isHidden("#lines"))await page.click("#jsonl");
                     await page.fill("#source",text);
                     await page.click("#"+mode);
                     assert.equal(await page.inputValue("#result"),want??"",text);
@@ -63,7 +78,7 @@ console.log("內建套件雜湊、CLI、轉換流程、MCP 和工具探索通過
                 assert.deepEqual(errors,[]);
                 await page.close();
             }
-            console.log(engine.name(),"四語、窄視窗、鍵值對與錯誤處理通過");
+            console.log(engine.name(),"四語、窄視窗、鍵值對、鍵名轉換、清除 null 欄位與錯誤處理通過");
         } finally {await browser.close();}
     }
 })().catch(error=>{console.error(error);process.exitCode=1;});

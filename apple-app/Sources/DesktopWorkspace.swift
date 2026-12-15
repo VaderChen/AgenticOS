@@ -439,6 +439,15 @@ private final class MediaViewport: NSView {
 // WebKit 僅使用記憶體。每個安裝目錄各自保存網站明確設定期限的 HTTPS Cookie。
 @MainActor
 private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
+    enum Service: String {
+        case netflix, spotify
+        var homepage: URL { URL(string: self == .spotify ? "https://open.spotify.com/" : "https://www.netflix.com/")! }
+        func accepts(_ host: String) -> Bool {
+            let domain = rawValue + ".com"
+            return host == domain || host.hasSuffix("." + domain)
+        }
+    }
+    let service: Service
     let store = WKWebsiteDataStore.nonPersistent()
     let root: URL
     private let file: URL
@@ -446,10 +455,11 @@ private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
     private var revision = 0
     private var restore: Task<Void,Never>?
 
-    init(root: URL) {
+    init(root: URL, service: Service = .netflix) {
+        self.service = service
         self.root = root
         let folder = root.appendingPathComponent("Streaming",isDirectory:true)
-        file = folder.appendingPathComponent("netflix.sealed")
+        file = folder.appendingPathComponent(service.rawValue + ".sealed")
         super.init()
         let secret = folder.appendingPathComponent("session.key")
         do {
@@ -472,7 +482,7 @@ private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
                let rows = try? PropertyListSerialization.propertyList(from:plain,format:nil) as? [[String:Any]] {
                 for row in rows {
                     let properties = Dictionary(uniqueKeysWithValues:row.map { (HTTPCookiePropertyKey($0.key),$0.value) })
-                    if let cookie = HTTPCookie(properties:properties), Self.allowed(cookie) {
+                    if let cookie = HTTPCookie(properties:properties), self.allowed(cookie) {
                         await store.httpCookieStore.setCookie(cookie)
                     }
                 }
@@ -483,9 +493,9 @@ private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
 
     func ready() async { await restore?.value }
 
-    private static func allowed(_ cookie: HTTPCookie) -> Bool {
+    private func allowed(_ cookie: HTTPCookie) -> Bool {
         let host = cookie.domain.lowercased()
-        return (host == "netflix.com" || host.hasSuffix(".netflix.com")) && cookie.isSecure &&
+        return service.accepts(host) && cookie.isSecure &&
             !cookie.isSessionOnly && (cookie.expiresDate ?? .distantPast) > Date()
     }
 
@@ -504,7 +514,7 @@ private final class StreamingSession: NSObject, WKHTTPCookieStoreObserver {
             stamp = revision
             cookies = await store.httpCookieStore.allCookies()
         } while stamp != revision
-        let rows = cookies.filter(Self.allowed).compactMap { cookie -> [String:Any]? in
+        let rows = cookies.filter(self.allowed).compactMap { cookie -> [String:Any]? in
             guard let properties = cookie.properties else { return nil }
             var row = [String:Any]()
             for (name,value) in properties where name != .maximumAge && name != .originURL {
@@ -787,15 +797,18 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         let parts = text.split(separator:" ",maxSplits:2)
         let ticket = parts.count == 3 && parts[0] == "file" ? UInt32(parts[1]) : nil
         let path = ticket == nil ? text : String(parts[2])
-        guard text == "netflix" || path.hasPrefix("/") else { return }
+        let service = StreamingSession.Service(rawValue:text)
+        guard service != nil || path.hasPrefix("/") else { return }
         closeAll()
         currentTicket = ticket
         if let ticket { timelineReport?("timeline \(ticket) 0 1 0 0 0") }
         let root = installation.guestRoot
         let mode = spatialMode(root)
-        if text == "netflix" {
+        if let service {
             let configuration = WKWebViewConfiguration()
-            if streaming?.root != installation.directory { streaming = StreamingSession(root:installation.directory) }
+            if streaming?.root != installation.directory || streaming?.service != service {
+                streaming = StreamingSession(root:installation.directory,service:service)
+            }
             guard let streaming else { return }
             configuration.websiteDataStore = streaming.store
             configuration.preferences.isElementFullscreenEnabled = false
@@ -815,7 +828,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
             playback = Task { [weak web] in
                 await streaming.ready()
                 guard !Task.isCancelled, let web else { return }
-                web.load(URLRequest(url: URL(string:"https://www.netflix.com/")!))
+                web.load(URLRequest(url: service.homepage))
             }
             return
         }
@@ -992,7 +1005,8 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         if !frame.isMainFrame { decisionHandler(.allow); return }
         let url = action.request.url
         let host = url?.host?.lowercased() ?? ""
-        decisionHandler(url?.scheme == "https" && (host == "netflix.com" || host.hasSuffix(".netflix.com"))
+        decisionHandler(url?.scheme == "https" && streaming?.service.accepts(host) == true
+                        && url?.user == nil && url?.password == nil && (url?.port == nil || url?.port == 443)
                         ? .allow : .cancel)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1529,8 +1543,8 @@ final class DesktopWorkspaceState {
                 _ = self?.post(UInt8(HOST_MEDIA_FRAME), value)
             }
             mediaWindows.timelineReport = mediaWindows.audioReport
-        case 76 where linuxDesktop != nil && (text == "media.netflix" || text == "media.player"):
-            _ = post(UInt8(HOST_MEDIA_FRAME), text == "media.netflix" ? "netflix" : "player")
+        case 76 where linuxDesktop != nil && ["media.netflix","media.spotify","media.player"].contains(text):
+            _ = post(UInt8(HOST_MEDIA_FRAME), String(text.dropFirst("media.".count)))
             return
         case UInt8(HOST_MEDIA_FRAME):
             if let current, let linuxDesktop {
@@ -1877,7 +1891,7 @@ struct DesktopWorkspace: View {
                 do {
                     let file = try FileHandle(forReadingFrom: url)
                     defer { try? file.close() }
-                    guard let bytes = try file.read(upToCount: 32769), bytes.count <= 32768,
+                    guard let bytes = try file.read(upToCount: LinuxDesktopProcess.packageLimit + 1), bytes.count <= LinuxDesktopProcess.packageLimit,
                           let manifest = String(data: bytes, encoding: .utf8) else {
                         state.post(UInt8(ascii: "S"), "app_error")
                         return
@@ -2259,6 +2273,11 @@ struct DesktopWorkspace: View {
         state.processFrames { type, text in
             switch type {
             case 94: // ^ desktop-ready
+                // Apple 的應用程式服務按需啟動。開機先查已安裝項目，讓服務送回
+                // Dock 與螢幕保護場景。保留序號超出桌面 UI 的 Int32 範圍，不切換視窗。
+                if state.linuxDesktop != nil {
+                    postAppLibrary(70, "C\t\(UInt32.max)\t7\t0\t1")
+                }
                 state.post(72, "1") // H
                 state.post(71, voiceLanguage) // G
                 homeMode = HomeMode.restore(from: state.current)

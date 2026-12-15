@@ -293,6 +293,12 @@ def search_blocks(kind, request, parts, page_blocks):
     pattern = search_pattern(search)
     # 分頁沿用磁碟版本、來源種類、查詢和未儲存內容。每個位置均為非重疊符合項的起點。
     options = [kind, request["revision"], query, case_sensitive, whole_word, request["edits"], request.get("append", [])]
+    if request.get("slide_sort"):
+        options.append(("slide_sort", request["slide_sort"]))
+    if request.get("slide_reverse"):
+        options.append(request["slide_reverse"])
+    if request.get("slide_move"):
+        options.append(request["slide_move"])
     if request.get("slide_order"):
         options.append(request["slide_order"])
     if search.get("ignore_width"):
@@ -623,14 +629,34 @@ def process_document(desktop, stage, kind, command, request):
             if kind == "pptx":
                 add_first_shape(blank)
             blank.storeToURL(source.as_uri(), properties(FilterName=filter_name))
+    paragraph_sort = request.get("paragraph_sort")
+    if paragraph_sort:
+        if kind != "docx" or not source.exists():
+            raise ValueError("invalid_part")
+        ordered = stage / "ordered.docx"
+        with ZipFile(source) as archive:
+            preserve.check_package(archive)
+            modified = preserve.sort_paragraphs(archive, **paragraph_sort)
+            preserve.write_package(archive, ordered, modified)
+        source = ordered
     order = request.get("slide_order")
-    if order:
+    move = request.get("slide_move")
+    reverse = request.get("slide_reverse")
+    sort = request.get("slide_sort")
+    if order or move or reverse or sort:
         if kind != "pptx" or not source.exists():
             raise ValueError("invalid_part")
         ordered = stage / "ordered.pptx"
         with ZipFile(source) as archive:
             preserve.check_package(archive)
-            modified = stage_module(stage, "slide_append").reorder_slides(archive, order, preserve)
+            slides = stage_module(stage, "slide_append")
+            if sort:
+                order = slides.title_order(archive, preserve, order, **sort)
+            elif move:
+                order = slides.move_order(len(preserve.slide_names(archive)), **move)
+            elif reverse:
+                order = slides.reverse_order(len(preserve.slide_names(archive)), **reverse)
+            modified = slides.reorder_slides(archive, order, preserve)
             preserve.write_package(archive, ordered, modified)
         source = ordered
         expected_parts = len(order)
@@ -761,7 +787,8 @@ def process_document(desktop, stage, kind, command, request):
         if request["preview"]:
             options = properties(ExportHiddenSlides=True) if kind == "pptx" else ()
             export_pdf(doc, stage, pdf_filter, options)
-        return {"part": part, "parts": parts, "offset": offset, "blocks": rows,
+        return {**({"slide_order": order} if sort else {}),
+                "part": part, "parts": parts, "offset": offset, "blocks": rows,
                 "next_offset": offset + len(rows) if has_more else None}
 
 

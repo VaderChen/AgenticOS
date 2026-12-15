@@ -65,10 +65,16 @@ static pid_t child;
 static pid_t audio_worker;
 static uint64_t close_time, opened;
 static bool closing, reopen;
-static bool streaming, reopen_streaming;
+static enum BrowserService streaming, reopen_streaming;
 static bool joined = true, writer_running, failed, changed, shift, control_down;
 static unsigned key_modifiers;
 static bool first_content;
+/* 換尺寸期間保留最後已公布的畫布，接收端只寫新畫布。 */
+static struct BrowserFrame { uint32_t *data; unsigned w,h; } previous_frame;
+static void release_previous_frame(void) {
+  free(previous_frame.data);
+  previous_frame = (struct BrowserFrame){0};
+}
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 enum { RFB_FRAME_MAX_W = 1920, RFB_FRAME_MAX_H = 1200 };
 enum { RFB_SET_DESKTOP_SIZE = 251, RFB_EXTENDED_DESKTOP_SIZE = -308 };
@@ -284,6 +290,8 @@ static bool request_viewport(void) {
   return true;
 }
 static void set_viewport(int w,int h) {
+  /* 拖曳期間由桌面縮放，放開後的重繪才讓客體重新排版。 */
+  if (window_resizing(WIN_BROWSER) || windows_splitting()) return;
   if (w <= 0 || h <= 0) return;
   if (w > RFB_FRAME_MAX_W || h > RFB_FRAME_MAX_H) {
     /* 大螢幕超過畫格上限時，保留內容區的長寬比例。 */
@@ -726,6 +734,10 @@ static bool read_layout(unsigned reason,unsigned status,unsigned w,unsigned h,
   if (changed_size) {
     release_pointer();
     pointer.positioned = false;
+    if (first_content) {
+      previous_frame = (struct BrowserFrame){*display,*frame_w,*frame_h};
+      *display = NULL;
+    }
     pixels = next;
     width = w;
     height = h;
@@ -888,6 +900,7 @@ static bool session(void) {
           for (unsigned x = 0; x < w; x += 5)
             if ((display[(size_t)y * w + x] & 0xffffff) != background &&
                 ++different >= 64) {
+              release_previous_frame();
               first_content = true;
               break;
             }
@@ -970,6 +983,7 @@ static void disconnect_display(void) {
   if (file_transfer.worker > 0) file_transfer.abandoned = true;
   file_transfer.notice = 0;
   file_transfer.can_upload = false;
+  release_previous_frame();
   free(pixels);
   pixels = NULL;
   width = height = 0;
@@ -1035,7 +1049,7 @@ void browser_close(void) {
   key_event(0xffe1, false);
   key_event(0xffe3, false);
 }
-static void start_browser(bool media) {
+static void start_browser(enum BrowserService media) {
   webview_defer_prewarm(true);
   if (!closing && linkfd >= 0 && streaming != media)
     browser_close();
@@ -1106,7 +1120,7 @@ static void start_browser(bool media) {
     if (audio[1] >= 0) env[next++] = "AGENTICOS_CHROME_AUDIO_FD=8";
     if (spatial) env[next] = "AGENTICOS_CHROME_SURROUND=1";
     if (media)
-      execle("/opt/agenticos/agenticos","agenticos","--streaming-webview","netflix",(char *)NULL,env);
+      execle("/opt/agenticos/agenticos","agenticos","--streaming-webview",media == BROWSER_SPOTIFY ? "spotify" : "netflix",(char *)NULL,env);
     else execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome", (char *)NULL, env);
     _exit(127);
   }
@@ -1139,17 +1153,23 @@ static void start_browser(bool media) {
     return;
   }
 }
-void browser_open(void) { start_browser(false); }
-bool browser_streaming(void) { return (closing && reopen) ? reopen_streaming : streaming; }
-unsigned char browser_open_streaming(void) {
+void browser_open(void) { start_browser(BROWSER_NORMAL); }
+enum BrowserService browser_service(void) { return (closing && reopen) ? reopen_streaming : streaming; }
+bool browser_streaming(void) { return browser_service() != BROWSER_NORMAL; }
+const char *browser_streaming_id(void) {
+  return browser_service() == BROWSER_SPOTIFY ? SPOTIFY_APP_ID : NETFLIX_APP_ID;
+}
+unsigned char browser_open_streaming(enum BrowserService service) {
+  if (service != BROWSER_NETFLIX && service != BROWSER_SPOTIFY) return 3;
   if (screen_guard_active() || power_waiting()) return 4;
-  if (access("/var/lib/agenticos-dev/browser/streaming-webview-v1",R_OK) != 0) return 3;
+  if (access(service == BROWSER_SPOTIFY ? "/var/lib/agenticos-dev/browser/streaming-spotify-v1" :
+             "/var/lib/agenticos-dev/browser/streaming-webview-v1",R_OK) != 0) return 3;
   pthread_mutex_lock(&lock);
   bool broken = failed;
   pthread_mutex_unlock(&lock);
   if (broken && !closing) browser_close();
   window_open(WIN_BROWSER);
-  start_browser(true);
+  start_browser(service);
   desktop_invalidate();
   pthread_mutex_lock(&lock);
   broken = failed;
@@ -1440,19 +1460,24 @@ void browser_action_run(enum BrowserAction action) {
   default: break;
   }
 }
+/* 呼叫端持有接收鎖，直到繪圖完成。 */
+static struct BrowserFrame visible_frame(void) {
+  return first_content ? (struct BrowserFrame){pixels,width,height} : previous_frame;
+}
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
   set_viewport(w,h);
-  if (pixels && first_content && !closing && !failed) {
-    linux_draw_browser_frame(w,h,pixels,width,height);
+  struct BrowserFrame frame = visible_frame();
+  if (frame.data && !closing && !failed) {
+    linux_draw_browser_frame(w,h,frame.data,frame.w,frame.h);
   } else {
     rect(0,0,w,h,BG);
     if (!closing && failed)
-      label(20, 30, tr(streaming ? T_netflix_unavailable : T_browser_unavailable), DIM, 1, w - 15);
+      label(20, 30, tr(streaming == BROWSER_SPOTIFY ? T_spotify_unavailable : streaming ? T_netflix_unavailable : T_browser_unavailable), DIM, 1, w - 15);
     else
       window_draw_loading(WIN_BROWSER,
                           tr(width && !closing ? T_wait_first_frame :
-                             browser_streaming() ? T_netflix_starting : T_browser_starting),
+                             browser_service() == BROWSER_SPOTIFY ? T_spotify_starting : browser_streaming() ? T_netflix_starting : T_browser_starting),
                           opened, w);
   }
   pthread_mutex_unlock(&lock);

@@ -49,6 +49,8 @@ article a{color:var(--blue)}
 .imageOptions label{margin:0;min-width:0;line-height:1.4}
 #resolution{flex:none;font-size:14px}
 @media(max-width:520px){.imageOptions{flex-wrap:wrap;gap:6px}.imageOptions label{flex-basis:100%}#resolution{margin-left:auto}}
+#planCommands{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+#planCommands button{padding:6px 10px;font-size:14px}
 .modeActions{display:flex;align-items:stretch;gap:8px}
 #attach{display:grid;place-items:center;width:42px;padding:0;color:var(--blue)}
 #filename{display:block;padding:6px 32px 6px 10px;background:#edf4ff;border-radius:8px;overflow-wrap:anywhere;font-size:14px}
@@ -149,13 +151,12 @@ article:has(>.copyMessage){position:relative;margin-bottom:36px}
 .copyMessage[data-state=done]{color:#13734b}
 .copyMessage[data-state=failed]{color:#b32826}
 .copySource{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none}
-#preserve{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin-top:8px}
+#preserve{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:flex-end}
 #preserve label{display:inline-flex;align-items:center;gap:7px;min-height:32px;font-size:14px;cursor:pointer}
 #preserve input{appearance:none;margin:0;width:34px;height:20px;border-radius:12px;background:#8596a9;padding:3px;border:none;cursor:pointer}
 #preserve input:checked{background:var(--blue)}
 #preserve input::before{content:"";display:block;width:14px;height:14px;border-radius:50%;background:white}
 #preserve input:checked::before{transform:translateX(14px)}
-#keepNote{color:var(--dim);font-size:12px}
 #markFace{color:var(--blue);padding:3px 9px;min-height:30px;font-size:13px}
 #region{width:min(650px,94vw);padding:16px}
 #region p{font-size:14px;color:var(--dim)}

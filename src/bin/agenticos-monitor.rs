@@ -2146,7 +2146,7 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

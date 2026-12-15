@@ -25,6 +25,7 @@ bool screen_saver_wallpaper(void);
 void screen_saver_clear_wallpaper(void);
 void screen_saver_thumbnail(int x,int y,int w,int h);
 void screen_saver_draw(int w,int h,bool fullscreen,bool animate);
+bool screen_saver_refresh(uint64_t now);
 void screen_saver_begin_frame(void);
 void screen_saver_end_frame(void);
 size_t screen_saver_request(const char *request,char *out,size_t cap);

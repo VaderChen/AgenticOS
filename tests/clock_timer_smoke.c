@@ -229,6 +229,10 @@ int main(int argc, char **argv) {
     key_time(KEY_KP_PLUS);
     expect("\t4081\t");
     expect("\tpaused\t會議 提醒\n");
+    tap_time_icon(T_timer_resume_all);
+    expect("\trunning\t會議 提醒\n");
+    tap_time_icon(T_timer_pause_all);
+    expect("\tpaused\t會議 提醒\n");
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
       render();

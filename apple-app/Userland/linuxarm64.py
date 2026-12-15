@@ -1486,6 +1486,32 @@ class LinuxProcess:
             return 0
         return -22
 
+    def aquarium_frame(self, argument):
+        if self.pid != LEADER_PID:
+            return -errno.EPERM
+        if not self.graphics_callbacks or len(self.graphics_callbacks) <= 10:
+            return -errno.ENOTSUP
+        scene, ms, initialize, pixels, depth, rgb, compressed, fish = self.get(argument, "<8Q")
+        if scene not in (1, 2) or initialize > 1 or (scene == 2 and not 0 < compressed <= 4*1024*1024):
+            return -errno.EINVAL
+        draw = self.graphics_callbacks[10]
+        size = 1280 * 720
+        outputs = [(pixels, size * 8)]
+        if scene == 2:
+            outputs.append((depth, size * 2))
+        with borrow_guest_buffers(self.uc, outputs, size * 8, UC_PROT_READ | UC_PROT_WRITE) as buffers:
+            if not buffers:
+                return -errno.EFAULT
+            if scene == 1:
+                ok = draw(scene, ms, initialize, buffers[0], bytearray(), b"", b"")
+            else:
+                textures = [(rgb, compressed), (fish, 768 * 512 * 3)]
+                with borrow_guest_buffers(self.uc, textures, compressed + 768 * 512 * 3, UC_PROT_READ) as inputs:
+                    if not inputs:
+                        return -errno.EFAULT
+                    ok = draw(scene, ms, initialize, *buffers, *inputs)
+        return 0 if ok else -errno.ENOTSUP
+
     def ioctl(self, fd, operation, argument, *_):
         file = self.descriptor(fd)
         operation &= 0xffffffff
@@ -1502,6 +1528,8 @@ class LinuxProcess:
                 file.device.nonblocking = bool(self.get(argument, "<i")[0])
                 return 0
         if file.device is self.framebuffer:
+            if operation == 0x404046E7:  # _IOW('F', 0xe7, uint64_t[8])
+                return self.aquarium_frame(argument)
             if operation == 0x404C46E6:  # _IOW('F', 0xe6, struct BootFrameRequest)
                 if self.pid != LEADER_PID:
                     return -errno.EPERM
@@ -3603,20 +3631,25 @@ class LinuxProcess:
         self.app_library = host
         self.app_library_language = None
 
+    APP_LIMIT = 64 * 1024 * 1024
+
     def post_app_library(self, kind, text, language):
         payload = text.encode()
-        if len(payload) > (32768 if kind == 15 else 16384):
+        if len(payload) > (self.APP_LIMIT if kind == 15 else 16384):
             return
         try:
             if self.app_library is None:
                 self.start_app_library()
-            if len(self.app_library_input) + len(payload) > 131072:
+            if len(self.app_library_input) + len(payload) > 131072 + (self.APP_LIMIT if kind == 15 else 0):
                 raise OSError("application library queue full")
             if kind != APPLE_TOOL_FRAME and self.app_library_language != language:
                 encoded = language.encode()
                 self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", ord("G"), len(encoded)) + encoded)
                 self.app_library_language = language
-            self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", kind, len(payload)) + payload)
+            self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", kind, min(len(payload), 65535)))
+            if len(payload) >= 65535:
+                self.app_library_input.extend(struct.pack("<I", len(payload)))
+            self.app_library_input.extend(payload)
         except (OSError, UcError, ValueError) as error:
             print(f"app library: {error}", file=self.diagnostics, flush=True)
             if kind == APPLE_TOOL_FRAME:
@@ -3643,11 +3676,17 @@ class LinuxProcess:
                 self.app_library_output.extend(reply)
                 while len(self.app_library_output) >= 5:
                     magic, kind, length = struct.unpack_from("<2sBH", self.app_library_output)
-                    # 與 src/wire.rs 一致，只有網頁腳本可以超過一般訊框限制。
-                    limit = 56 * 1024 if kind == ord("h") else 16384
+                    # 僅 HTML 與腳本支援延伸長度，保留原始標頭轉送給桌面。
+                    limit = self.APP_LIMIT if kind in (ord("h"), ord("b")) else 16384
+                    offset = 5
+                    if length == 65535 and limit == self.APP_LIMIT:
+                        if len(self.app_library_output) < 9:
+                            break
+                        length, = struct.unpack_from("<I", self.app_library_output, 5)
+                        offset = 9
                     if magic != b"\xa5\x5a" or length > limit:
                         raise OSError("invalid application library frame")
-                    end = 5 + length
+                    end = offset + length
                     if len(self.app_library_output) < end:
                         break
                     if kind == APPLE_TOOL_FRAME:

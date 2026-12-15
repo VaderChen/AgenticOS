@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "media.spotify",
+  "category": "media",
+  "name": {"en":"Spotify","zh-TW":"Spotify","ja":"Spotify","ko":"Spotify"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"spotify"}
+}

@@ -42,6 +42,9 @@ mod screen_record;
 #[path = "agenticos/wallpaper.rs"]
 mod wallpaper;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/day_cycle.rs"]
+mod day_cycle;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/theme_profile.rs"]
 mod theme_profile;
 #[cfg(target_os = "linux")]
@@ -239,7 +242,7 @@ fn launch() -> Result<()> {
             ensure!(args.next().is_none(), "影音 WebView 有多餘參數");
             return streaming::run(&service);
         }
-        Some("--netflix") => return open::netflix(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some(service @ ("--netflix" | "--spotify")) => return open::streaming(service, &env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail") => return open::mail(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
         Some("--reveal") => return open::reveal(&env::args_os().skip(2).collect::<Vec<_>>()),
@@ -253,6 +256,7 @@ fn launch() -> Result<()> {
         Some("--screen-record") => return screenshot::request_recording(env::args_os().skip(2)),
         Some("--screen-record-encode") => return screenshot::encode_recording(env::args_os().skip(2)),
         Some("--wallpaper") => return wallpaper::command(env::args_os().skip(2).collect()),
+        Some("--day-cycle-render") => return day_cycle::render(),
         Some("--wallpaper-render") => return wallpaper::worker(env::args_os().skip(2).collect()),
         Some("--theme") => return theme_profile::command(&env::args_os().skip(2).collect::<Vec<_>>()),
         #[cfg(target_os = "linux")]
@@ -267,6 +271,11 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--calendar-ics" => {
+                let path = args.next();
+                ensure!(args.next().is_none(), "用法  agenticos --calendar-ics [新檔.ics 的絕對路徑]");
+                return agenticos::daily_workspace::export_ics(path.as_deref().map(std::path::Path::new));
+            }
             "--calendar" | "--calendar-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供日曆 JSON");
                 return agenticos::daily_workspace::run(false);
@@ -402,6 +411,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--media-queue" => return open::media_queue::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--focus-timer" => return desktop_controls::focus(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--widgets" | "--on-screen-keyboard" => return desktop_controls::run(arg=="--widgets",&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--dock" => return open::dock(&args.collect::<Vec<_>>()),
@@ -411,6 +422,8 @@ fn launch() -> Result<()> {
             "--file-layout" => return file_layout::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--file-tabs" => return open::file_tabs(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--selected-files" => return open::selected_files(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--file-selection" => return open::file_selection(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -672,6 +685,7 @@ fn launch() -> Result<()> {
                     println!("  --mail             開啟郵件 App");
                     println!("  --spreadsheet --help   讀取或另存 Excel 活頁簿");
                     println!("  --office --help   讀取或另存 Word 文件與 PowerPoint 簡報");
+                    println!("  --spotify          開啟 Spotify 音樂 App");
                     println!("  --netflix          開啟 Netflix 影音 App");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
@@ -711,12 +725,14 @@ fn launch() -> Result<()> {
                     println!("  --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]  查閱、排序或重新開啟終端機分頁");
                     println!("  --terminal-panes zoom|restore|swap|move new|分頁識別碼  調整目前的分割窗格");
                     println!("  --media-queue --help  查閱、加入、切換、重排與移除播放項目");
+                    println!("  --focus-timer [status | start | pause | resume | reset] [--json]  控制桌面番茄鐘");
                     println!("  --widgets [list | show ID | hide ID | place ID COL ROW COLS ROWS] [--json]  查閱與調整桌面 Widget");
                     println!("  --on-screen-keyboard [status | show | hide] [--json]  查閱或切換螢幕鍵盤");
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
-                    println!("  --file-tabs --help   查閱、排列、複製、關閉或重開檔案分頁");
-                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension] [--json] 調整檔案勾選");
+                    println!("  --file-tabs --help   查閱、切換、排列、複製、關閉或重開檔案分頁");
+                    println!("  --selected-files [續讀游標] [--json] 查詢一般資料夾的已選名稱");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | same-stem | files | folders] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }

@@ -4,6 +4,10 @@ threads	Conversations	對話紀錄	会話履歴	대화 기록
 thread_options	Conversation Options	對話選項	会話オプション	대화 옵션
 thread_pin	Pin conversation	釘選對話	会話をピン留め	대화 고정
 thread_unpin	Unpin conversation	取消釘選	会話のピン留めを解除	대화 고정 해제
+chat_image_failed	Image generation failed. Check the model and source image.	圖片生成失敗，請檢查模型與原圖。	画像生成に失敗しました。モデルと元画像を確認してください。	이미지 생성에 실패했습니다. 모델과 원본을 확인하세요.
+chat_generated	Your image is ready. Select the thumbnail to view it full size.	圖片已經生成好了，點選縮圖就能查看原圖。	画像を生成しました。サムネイルを選択すると原寸で表示できます。	이미지를 생성했습니다. 썸네일을 선택하면 원본을 볼 수 있습니다.
+chat_edited	Your image has been edited. Select the thumbnail to view it full size.	圖片已經修改好了，點選縮圖就能查看原圖。	画像を編集しました。サムネイルを選択すると原寸で表示できます。	이미지를 수정했습니다. 썸네일을 선택하면 원본을 볼 수 있습니다.
+chat_quick_rename	Rename	重新命名	名前を変更	이름 변경
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
 thread_archive	Archive conversation	封存對話	会話をアーカイブ	대화 보관
 context_compact	Compact context	壓縮上下文	コンテキストを圧縮	컨텍스트 압축
@@ -262,6 +266,7 @@ tool_log_command_copy	Copy command	複製查閱指令	確認コマンドをコ�
 tool_log_watch_command	Copy live log command	複製追蹤工具紀錄指令	ツールログ追跡コマンドをコピー	도구 로그 추적 명령 복사
 tool_log_command_copied	Command copied	已複製指令	コマンドをコピーしました	명령 복사 완료
 tool_catalog_title	Agent tool catalog	Agent 工具目錄	Agent ツールカタログ	Agent 도구 카탈로그
+tool_catalog_transformable	Show tools supporting result transformations	只顯示可轉換結果的工具	結果を変換できるツールを表示	결과를 변환할 수 있는 도구 표시
 tool_catalog_search	Task, name or app:ID	用途、名稱或 app:套件ID	用途、名前、app:ID	용도, 이름 또는 app:ID
 tool_catalog_parameters	Required parameters	必要參數	必須パラメータ	필수 매개변수
 tool_catalog_no_parameters	No parameters required.	無須輸入參數。	パラメータは不要です。	매개변수가 필요하지 않습니다.
@@ -554,9 +559,12 @@ account_provider_pending	Provider sign-in is pending	供應商登入尚待串接
 mail_account_settings	Mail accounts	郵件帳號	メールアカウント	메일 계정
 mail_app	Mail	郵件	メール	메일
 netflix_app	Netflix	Netflix	Netflix	Netflix
+spotify_app	Spotify	Spotify	Spotify	Spotify
 netflix_runtime_missing	The streaming WebView package is required.	請安裝含影音 WebView 的瀏覽器套件。	動画用 WebView パッケージをインストールしてください。	동영상 WebView 패키지를 설치하세요.
 netflix_starting	Starting Netflix…	正在啟動 Netflix…	Netflix を起動中…	Netflix 시작 중…
+spotify_starting	Starting Spotify…	正在啟動 Spotify…	Spotify を起動中…	Spotify 시작 중…
 netflix_unavailable	Netflix could not start	無法啟動 Netflix	Netflix を起動できません	Netflix 시작 실패
+spotify_unavailable	Spotify could not start	無法啟動 Spotify	Spotify を起動できません	Spotify 시작 실패
 picker_save_attachment	Save attachment	儲存附件	添付ファイルを保存	첨부 파일 저장
 usage_title	Usage	使用量	使用状況	사용량
 usage_current_model	Current AI model	目前的 AI 模型	現在の AI モデル	현재 AI 모델
@@ -679,7 +687,7 @@ plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직
 plan_list_failed	Could not load plans.	無法載入計畫。	計画を読み込めませんでした。	계획을 불러올 수 없습니다.
 plan_find	Find plans	搜尋計畫	計画を検索	계획 검색
 plan_clear_search	Clear plan filters	清除計畫篩選	計画の絞り込みを解除	계획 필터 지우기
-plan_search_placeholder	Goal, step or ID	目標、步驟或識別碼	目標・ステップ・ID	목표, 단계 또는 ID
+plan_search_placeholder	Goal, step, ID, tool:name	目標、步驟、ID、tool:工具名	目標・ステップ・ID・tool:名前	목표, 단계, ID, tool:이름
 plan_filter_state	Change status filter	切換狀態篩選	状態フィルターを切り替える	상태 필터 전환
 plan_filter_all	All statuses	所有狀態	すべての状態	모든 상태
 plan_filter_active	In progress	進行中	進行中	진행 중
@@ -720,6 +728,8 @@ plan_report_saving	Saving report	正在儲存報告	レポートを保存中	보
 plan_report_folder	Open folder	開啟資料夾	フォルダを開く	폴더 열기
 plan_report_failed	Could not save the report. Try again.	無法儲存報告，請重試。	レポートを保存できませんでした。再試行してください。	보고서를 저장할 수 없습니다. 다시 시도하세요.
 conversation_export	Export conversation	匯出對話	会話をエクスポート	대화 내보내기
+chat_copy_message	Copy message	複製訊息	メッセージをコピー	메시지 복사
+chat_message_copied	Message copied	已複製訊息	メッセージをコピーしました	메시지를 복사했습니다
 chat_copy_reply	Copy latest reply	複製最近回覆	最新の回答をコピー	최근 답변 복사
 chat_copy_done	Reply copied	已複製回覆	回答をコピーしました	답변을 복사했습니다
 chat_copy_unavailable	No complete reply to copy	沒有可複製的完整回覆	コピーできる完全な回答がありません	복사할 수 있는 완전한 답변이 없습니다
@@ -1555,6 +1565,8 @@ files_info_largest	Largest items	用量排行	容量の大きい項目	사용량
 files_info_direct_items	Direct items	直屬項目	直下の項目	바로 아래 항목
 files_info_largest_files	Large files	大型檔案	大きいファイル	대용량 파일
 files_usage_types	File types	檔案類型	ファイルの種類	파일 유형
+files_usage_zero_files	Empty files	空檔案	空のファイル	빈 파일
+files_usage_no_zero_files	No empty files found	未找到空檔案	空のファイルは見つかりません	빈 파일이 없습니다
 files_usage_empty	Empty folders	空資料夾	空のフォルダ	빈 폴더
 files_usage_no_empty	No empty folders found	未找到空資料夾	空のフォルダは見つかりません	빈 폴더가 없습니다
 files_usage_ages	Modified	修改時間	更新日時	수정 날짜
@@ -1843,6 +1855,9 @@ files_change_unsupported	The file system does not support this operation.	檔案
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
 files_select_all	Select all	全選	すべて選択	모두 선택
+files_select_files_only	Select files only	只選檔案	ファイルのみ選択	파일만 선택
+files_select_folders_only	Select folders only	只選資料夾	フォルダーのみ選択	폴더만 선택
+files_select_stem	Select same base name	選取相同主檔名	拡張子を除く同名を選択	같은 기본 이름 선택
 files_select_extension	Select same extension	選取相同副檔名	同じ拡張子を選択	같은 확장자 선택
 files_select_invert	Invert selection	反向選取	選択範囲を反転	선택 영역 반전
 files_select_none	Clear selection	取消選取	選択を解除	선택 해제
@@ -2895,7 +2910,7 @@ app_review_title	Review Application Package	檢視應用程式套件	アプリ�
 app_review_id	Application ID	應用程式識別碼	アプリ ID	앱 ID
 app_review_revision	Package revision	套件版次	パッケージのリビジョン	패키지 개정 번호
 app_review_category	Category	分類	カテゴリー	분류
-app_review_limit	The package exceeds 63 KiB.	套件超過 63 KiB。	パッケージが 63 KiB を超えています。	패키지가 63 KiB를 초과합니다.
+app_review_limit	The package exceeds 64 MiB.	套件超過 64 MiB。	パッケージが 64 MiB を超えています。	패키지가 64 MiB를 초과합니다.
 app_review_changed	The package changed during inspection. Open it again.	檢查期間套件已變更，請重新開啟。	確認中にパッケージが変わりました。開き直してください。	검토 중 패키지가 변경되었습니다. 다시 여세요.
 media_title	Media Player	媒體播放	メディアプレーヤー	미디어 플레이어
 media_open_file	Open File	開啟檔案	ファイルを開く	파일 열기
@@ -3076,8 +3091,43 @@ chat_unread	Unread	未讀	未読	읽지 않음
 chat_mark_read	Mark as Read	標記為已讀	既読にする	읽음으로 표시
 chat_mark_unread	Mark as Unread	標記為未讀	未読にする	읽지 않음으로 표시
 chat_read_conflict	Read status changed. Reopen the conversation menu.	已讀狀態已變更，請重新開啟對話選單。	既読状態が変わりました。会話メニューを開き直してください。	읽음 상태가 변경되었습니다. 대화 메뉴를 다시 여세요.
-chat_image_size	Cycle aspect ratio	切換圖片比例	画像の比率を切り替え	이미지 비율 전환
+chat_effort	Reasoning effort	思維強度	推論の強度	추론 강도
+chat_effort_none	Off	停用	オフ	끄기
+chat_effort_on	On	啟用	オン	켜기
+chat_effort_low	Low	低	低	낮음
+chat_effort_medium	Medium	中	中	중간
+chat_effort_high	High	高	高	높음
+chat_effort_xhigh	Extra high	極高	最高	매우 높음
+chat_image_size	Image size	圖片尺寸	画像サイズ	이미지 크기
+chat_size_standard	Standard	標準	標準	표준
+chat_size_hd	High resolution	高解析	高解像度	고해상도
+chat_size_square	Square	正方形	正方形	정사각형
+chat_size_landscape	Landscape	橫向	横向き	가로
+chat_size_portrait	Portrait	直向	縦向き	세로
+chat_keep_title	Preserve in edit	改圖保留選項	編集時に維持	편집 시 유지
+chat_keep_face	Keep face	維持臉部	顔を維持	얼굴 유지
+chat_keep_pose	Keep pose	維持姿勢	ポーズを維持	자세 유지
+chat_keep_both	Both	兩者	両方	둘 다
+chat_keep	Keep	保留	維持	유지
+chat_face	Face	人臉	顔	얼굴
+chat_pose	Pose	姿勢	ポーズ	자세
 chat_image_strength	Redraw strength · Click to cycle	重繪強度 · 點按切換	再描画の強度 · クリックで切り替え	다시 그리기 강도 · 클릭하여 변경
+chat_model_unavailable	Model unavailable. Select an installed model.	模型無法使用，請重新選擇已安裝的模型。	利用可能なモデルを選び直してください。	설치된 모델을 다시 선택하세요.
+chat_model_chat	Chat model	對談模型	チャットモデル	대화 모델
+chat_model_image	Image model	圖片模型	画像モデル	이미지 모델
+chat_image_help	Upload an image to edit or describe a new image	上傳原圖以修改，或直接輸入描述生圖	画像を追加して編集、または説明から生成	원본을 추가해 편집하거나 설명으로 생성
+chat_image_prompt	Describe the image or the changes you want…	描述要生成的畫面或希望修改的地方…	作りたい画像や変更点を入力…	원하는 이미지나 수정할 내용을 입력하세요…
+chat_text_prompt	Enter a message…	輸入訊息…	メッセージを入力…	메시지 입력…
+chat_mode	Mode	模式	モード	모드
+chat_mode_text	Chat	對談	チャット	대화
+chat_mode_image	Generate image	圖片生成	画像生成	이미지 생성
+chat_image_missing	Describe the image or edit first.	請先輸入圖片描述或修改需求。	画像の説明または編集内容を入力してください。	이미지 설명이나 수정 요청을 입력하세요.
+chat_paste_image_error	Paste one PNG, JPEG or WebP image.	請貼上一張 PNG、JPEG 或 WebP 圖片。	PNG、JPEG、WebP のいずれかの画像を1枚貼り付けてください。	PNG, JPEG 또는 WebP 이미지 한 장을 붙여 넣으세요.
+chat_add_file	Attach a file	加入附件	ファイルを添付	파일 첨부
+chat_drop_file	Remove attachment	移除附件	添付を外す	첨부 삭제
+chat_bad_file	Choose one readable file (1 byte to 8 MiB).	請選擇一個可讀取的檔案，大小須介於 1 位元組和 8 MiB。	読み取れるファイルを1つ選んでください（1 バイト〜8 MiB）。	읽을 수 있는 파일 하나를 선택하세요(1바이트~8 MiB).
+chat_file_limit	Shorten the message or file path (2048 bytes total).	請縮短訊息或檔案路徑，合計上限為 2048 位元組。	本文とパスを合計 2048 バイト以内にしてください。	메시지와 파일 경로를 합쳐 2048바이트 이내로 줄이세요.
+chat_file_mode	Remove the attachment or choose a PNG, JPEG or WebP image.	請先移除附件，或選用 PNG、JPEG、WebP 圖片。	添付を外すか PNG、JPEG、WebP 画像を選んでください。	첨부를 삭제하거나 PNG, JPEG, WebP 이미지를 선택하세요.
 chat_pick_image	Choose an image (Alt+Shift+I)	選擇原圖（Alt+Shift+I）	元画像を選択 (Alt+Shift+I)	원본 선택 (Alt+Shift+I)
 chat_image_path_error	Cannot update image options. Check the path or shorten the draft.	無法更新圖片設定，請檢查路徑或縮短草稿。	画像設定を変更できません。パスを確認するか下書きを短くしてください。	이미지 설정을 변경할 수 없습니다. 경로를 확인하거나 초안을 줄여 주세요.
 chat_start_image	Create image	文生圖	画像生成	이미지 생성
@@ -3556,3 +3606,11 @@ yd_mcp_help	Manage sites and query sharing status via local tools.	本機工具�
 yd_connecting	Connecting	正在建立連線	接続中	연결 중
 yd_secure	Establishing a secure connection…	正在建立安全連線…	安全な接続を確立中…	보안 연결 설정 중…
 yd_cancel	Cancel connection	取消連線	接続をキャンセル	연결 취소
+app_show_system_tools	Show system tools	顯示系統工具	システムツールを表示	시스템 도구 표시
+files_select_size	Select files of the same size	選取相同大小	同じサイズのファイルを選択	같은 크기 파일 선택
+files_select_category	Select same file category	選取同類檔案	同種のファイルを選択	같은 종류 파일 선택
+timer_pause_all	Pause all timers	全部暫停	すべて一時停止	모두 일시 정지
+timer_resume_all	Resume all timers	全部繼續	すべて再開	모두 다시 시작
+timer_clear_finished	Clear finished timers	清除已到期	終了したタイマーを消去	완료된 타이머 지우기
+app_window_limit	Close one of the four app windows before opening another.	已開啟四個應用程式視窗，請先關閉其中一個。	アプリのウィンドウを1つ閉じてから開いてください。	앱 창 네 개 중 하나를 닫고 다시 열어 주세요.
+day_cycle	Old town · 24 hours	古城一日 · 24 小時	旧市街の一日 · 24時間	구시가지의 하루 · 24시간

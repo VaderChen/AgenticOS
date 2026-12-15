@@ -43,7 +43,35 @@ struct Request {
     edits: Vec<Edit>,
     append: Vec<String>,
     slide_order: Vec<u32>,
+    slide_move: Option<SlideMove>,
+    slide_reverse: Option<SlideRange>,
+    slide_sort: Option<RangeSort>,
+    paragraph_sort: Option<RangeSort>,
     select_last: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideMove {
+    start: u32,
+    count: u32,
+    to: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeSort {
+    start: u32,
+    count: u32,
+    #[serde(default)]
+    descending: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideRange {
+    start: u32,
+    count: u32,
 }
 
 impl Default for Request {
@@ -61,6 +89,10 @@ impl Default for Request {
             edits: Vec::new(),
             append: Vec::new(),
             slide_order: Vec::new(),
+            slide_move: None,
+            slide_reverse: None,
+            slide_sort: None,
+            paragraph_sort: None,
             select_last: false,
         }
     }
@@ -615,6 +647,38 @@ fn execute(
             && request.focus.is_none() && !request.preview && !request.select_last),
         "字數統計僅供讀取，請與搜尋、定位或預覽分開要求"
     );
+    if let Some(sort) = &request.paragraph_sort {
+        ensure!(
+            existing && kind == Document::Word && request.revision.is_some()
+                && sort.start > 0 && (2..=10_000).contains(&sort.count)
+                && sort.start <= 100_001 - sort.count,
+            "段落排序須提供既有 DOCX 的 revision、起始段落及 2 到 10000 段的範圍"
+        );
+    }
+    if let Some(sort) = &request.slide_sort {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && request.slide_reverse.is_none() && request.slide_move.is_none()
+                && sort.start > 0 && (2..=10_000).contains(&sort.count),
+            "投影片標題排序須提供既有 PPTX 版本、起始頁及 2 到 10000 張投影片，不可與反轉或搬移合用"
+        );
+    }
+    if let Some(group) = &request.slide_reverse {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && request.slide_order.is_empty() && request.slide_move.is_none()
+                && group.start > 0 && group.count >= 2,
+            "反轉投影片須提供既有 PPTX 版本、起始頁及至少兩張投影片，不可同時指定其他排序"
+        );
+    }
+    if let Some(group) = &request.slide_move {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && request.slide_order.is_empty()
+                && group.start > 0 && group.count > 0 && group.to > 0,
+            "移動投影片須提供既有 PPTX 版本和正整數 start、count、to，不能同時指定 slide_order"
+        );
+    }
     if !request.slide_order.is_empty() {
         let mut numbers = request.slide_order.clone();
         numbers.sort_unstable();
@@ -638,6 +702,10 @@ fn execute(
         if request.edits.is_empty()
             && request.append.is_empty()
             && request.slide_order.is_empty()
+            && request.slide_move.is_none()
+            && request.slide_reverse.is_none()
+            && request.slide_sort.is_none()
+            && request.paragraph_sort.is_none()
             && let Some(value) = output.unchanged()?
         {
             return Ok(value);
@@ -765,7 +833,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 )
             }),
         _ => {
-            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n左縮排 indentLeft、右縮排 indentRight、段前 spaceBefore、段後 spaceAfter 可填 0 到 72 的整數點數字串或 inherit。段落行距 lineSpacing 可填字串 1、1.15、1.5、2 或 inherit。段落修改可指定 alignment（left、center、right、justify、inherit）。\n字數統計可在 read 傳入 statistics=true。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            let usage = "PPTX 可用 revision 及 slide_sort 依標題自然排序。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\nDOCX 可用 revision 及 paragraph_sort 指定正文排序。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\n匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n左縮排 indentLeft、右縮排 indentRight、段前 spaceBefore、段後 spaceAfter 可填 0 到 72 的整數點數字串或 inherit。段落行距 lineSpacing 可填字串 1、1.15、1.5、2 或 inherit。段落修改可指定 alignment（left、center、right、justify、inherit）。\n字數統計可在 read 傳入 statistics=true。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
             if matches!(args,[help] if help == "--help" || help == "-h") {
                 println!("{usage}");
                 return Ok(());

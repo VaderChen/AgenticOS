@@ -161,3 +161,44 @@ with tempfile.TemporaryDirectory() as root:
         assert stale["error"] == "calendar_changed"
         assert ui("list")["revision"] == result["revision"]
     print("跨月複製、全天與定時行程、無效來源及版本衝突通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    title = "專案,會議;\\ " + "日程🌏"*30
+    holiday = add("全天")
+    timed = add(title, day, "09:30", "11:00")
+    point = add("出發", day, "12:00")
+    add("未勾選")
+    rev = local()["revision"]
+    args = dict(revision=rev, icalendar=dict(ids=[point, timed, holiday]))
+    selected = mcp("calendar_query", **args)
+    data = selected["icalendar"]
+    assert selected["count"] == 3 and data.endswith("END:VCALENDAR\r\n")
+    assert "未勾選" not in data and data.count("BEGIN:VEVENT")==3
+    assert all(len(s.encode())<=75 for s in data.split("\r\n"))
+    plain = data.replace("\r\n ", "")
+    assert "SUMMARY:專案\\,會議\\;\\\\ " + "日程🌏"*30 in plain
+    assert "DTSTART;VALUE=DATE:20280229\r\n" in plain
+    assert "DTSTART:20280229T093000\r\nDTEND:20280229T110000" in plain
+    assert "DTSTART:20280229T120000" in plain and plain.count("DTEND:")==1
+    assert plain.index(holiday)<plain.index(timed)<plain.index(point)
+    for fields in [dict(icalendar=args["icalendar"]), dict(args, category=0), dict(args,offset=1),
+                   dict(args,icalendar=dict(ids=[point,point])),dict(args,icalendar=dict(ids=[])),
+                   dict(args,summary=dict(ids=[holiday],locale="en"))]:
+        local(ok=False,**fields)
+    path=os.path.join(root,"行程.ics")
+    raw=json.dumps(args).encode()
+    output=subprocess.check_output([binary,"--calendar-ics"],env=env,input=raw)
+    assert b"\r\n" in output and b"\n" not in output.replace(b"\r\n",b"")
+    assert json.loads(run("--calendar-ics",path,data=raw.decode()))["saved"]
+    with open(path,"rb") as f:
+        original=f.read()
+    assert original.startswith(b"BEGIN:VCALENDAR\r\n") and timed.encode() in original
+    assert json.loads(run("--calendar-ics",path,data=raw.decode()))["error"]=="exists"
+    with open(path,"rb") as f:
+        assert f.read()==original
+    add("更新")
+    assert json.loads(run("--calendar-ics",path+".ics",data=raw.decode()))["error"]=="calendar_changed"
+    assert not os.path.exists(path+".ics")
+    assert not run("--calendar-ics",data=raw.decode(),ok=False)
+    print("日曆匯出、折行、特殊符號、過期版本、同名檔保護與 MCP 通過")

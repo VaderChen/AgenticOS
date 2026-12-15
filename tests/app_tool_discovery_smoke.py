@@ -18,6 +18,11 @@ def local(query):
     return run("--local-tool", "desktop.list_tools", json.dumps({"query": query, "offset": "0"}))
 
 
+assert search("is:core desktop.create_plan")["matches"][0]["tool"]["name"] == "create_plan"
+assert not search("is:transformable cli.unicode_character")["matches"]
+assert not search("is:invalid")["matches"]
+assert local("is:transformable app:JSON 工具 name:json_* param:mode=sort")["mcp_names"] == ["json_tools"]
+
 query = "app:development.json"
 first = search(query)
 assert [t["tool"]["name"] for t in first["matches"]] == ["json_tools", "json_pointer"]
@@ -85,12 +90,18 @@ for i, (q, offset) in enumerate([
     ("app:JSON Tools param:mode=sort sort JSON keys", 0),
     ("app:development.*", 0), ("app:development.*", 1), ("app:development.*", 2),
     ("app:json* cli.json_pointer", 0), ("app:games.*", 0),
+    ("is:transformable app:development.json name:json_*", 0), ("is:transformable app:development.json name:json_*", 1),
+    ("is:transformable cli.unicode_character", 0), ("is:core", 0),
+    ("is:transformable cli.json_pointer", 0), ("cli.unicode_character", 0),
 ], 7):
     messages.append(dict(id=i, method="tools/call", params={"name": "agenticos.search",
                          "arguments": {"query": q, "offset": offset}}))
+messages.append(dict(id=23, method="tools/call", params={"name": "agenticos.call",
+                     "arguments": {"name": "json_tools", "arguments": {"mode":"compact","text":"[ 1 ]"},
+                                   "steps": [{"op":"sha256"}]}}))
 lines = "".join(json.dumps(dict(jsonrpc="2.0", **r))+"\n" for r in messages)
 out = subprocess.check_output([binary, "--mcp", "--defer-tools", "--page-size", "1",
-                               "--allow", "json_keys,json_pointer,json_tools,table_query",
+                               "--allow", "json_keys,json_pointer,json_tools,table_query,unicode_character",
                                "--deny", "json_pointer"], input=lines, text=True, timeout=20)
 results = [json.loads(line)["result"]["structuredContent"] for line in out.splitlines()[1:]]
 for i, name in enumerate(["json_tools", "json_keys"]):
@@ -107,4 +118,8 @@ assert [tool["name"] for tool in results[9]["tools"]] == ["json_tools"]
 assert [p["tools"][0]["name"] for p in results[10:13]] == ["json_tools","json_keys","table_query"]
 assert [p["next_offset"] for p in results[10:13]] == [1,2,None]
 assert not results[13]["tools"] and not results[14]["tools"]
-print("套件前綴、多語名稱、共用工具去重、參數交叉查詢、權限、分頁與 MCP 呼叫通過")
+assert results[15:17] == results[0:2]
+assert all(not page["tools"] for page in results[17:20])
+assert results[20]["tools"][0]["name"] == "unicode_character" and not results[20]["transformable"]
+assert results[21]["bytes"] == len(results[21]["text"]) == 64
+print("能力篩選與結果轉換、套件前綴、多語名稱、共用工具去重、參數交叉查詢、權限、分頁與 MCP 呼叫通過")

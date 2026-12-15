@@ -114,7 +114,7 @@ static struct {
   bool summary, summary_unsupported, compact_summary;
   unsigned summary_row;
   bool editing, question_scope, latest, result_search, result_export, outputs, watch_copied;
-  bool can_search_outputs, by_output, audit_probed, audit_supported, result_field, can_filter_json, result_compare;
+  bool can_search_outputs, by_output, audit_probed, audit_supported, result_field, field_pages, can_filter_json, result_compare;
 } filter = {.focused=-1};
 enum JsonInput { JSON_STOPPED, JSON_POINTER, JSON_VALUE };
 static struct {
@@ -176,7 +176,7 @@ static struct {
   char draft[DESKTOP_EDIT_BYTES], query[SEARCH_BYTES+1];
   char *body;
   uint64_t sent;
-  size_t raw_top, offset, previous, next;
+  size_t raw_top, offset, previous, next, pages;
   unsigned nonce;
   char status;
   bool open, editing, source_focus, stdout_source, copied, comparing;
@@ -209,7 +209,7 @@ static struct ScrollBar bar(int w, int h) {
                     log_view.total,(size_t)list.rows,log_view.top);
 }
 static unsigned next_nonce(void) {
-  last_nonce = (last_nonce+1) & (TOOL_LOG_RESULT_COMPARE-1);
+  last_nonce = (last_nonce+1) & (TOOL_LOG_FIELD_PAGES-1);
   if (!last_nonce) last_nonce = 1;
   return last_nonce;
 }
@@ -233,7 +233,7 @@ static void request(size_t first) {
   if (filter.protocol != LEGACY)
     log_view.nonce |= TOOL_LOG_QUESTION_SCOPE | TOOL_LOG_RESULT_SEARCH | TOOL_LOG_RESULT_EXPORT |
                       TOOL_LOG_OUTPUT_FILTER | TOOL_LOG_RESULT_FIELD | TOOL_LOG_HISTORY_FIELD |
-                      TOOL_LOG_RESULT_COMPARE;
+                      TOOL_LOG_RESULT_COMPARE | TOOL_LOG_FIELD_PAGES;
   if (filter.summary) log_view.nonce |= TOOL_LOG_HISTORY_SUMMARY;
   if (filter.latest) log_view.nonce |= TOOL_LOG_LATEST_QUESTION;
   log_view.sent = hal.millis();
@@ -398,7 +398,7 @@ static void clear_field_value(void) {
   field.body = NULL;
   field.status = 0;
   field.nonce = 0;
-  field.offset = field.previous = field.next = 0;
+  field.offset = field.previous = field.next = field.pages = 0;
   field.copied = false;
   detail.top = 0;
   detail.measured_w = 0;
@@ -425,6 +425,9 @@ static void request_field_page(size_t offset) {
       if (field.comparing)
         snprintf(frame,sizeof frame,"G\t%u\t%s\t%s\t%s\t%s\t%zu\t%s",field.nonce,thread,
                  comparison_base.reference,detail.row.reference,source,offset,field.query);
+      else if (filter.field_pages)
+        snprintf(frame,sizeof frame,"J\t%zu\t%u\t%s\t%s\t%s\t%s",offset,field.nonce,thread,
+                 detail.row.reference,source,field.query);
       else
         snprintf(frame,sizeof frame,"j\t%u\t%s\t%s\t%s\t%s",field.nonce,thread,detail.row.reference,
                  source,field.query);
@@ -730,6 +733,17 @@ static bool field_frame(const char *text,bool comparing) {
   return true;
 }
 
+static void field_page_frame(const char *text) {
+  size_t index,pages;
+  if (!filter.field_pages || !number(&text,'\t',&index) || index!=field.offset ||
+      !number(&text,'\t',&pages) || pages>8192 || (pages && index>=pages)) return;
+  if (field_frame(text,false) && field.status=='r' && pages) {
+    field.pages=pages;
+    field.previous=index ? index-1 : 0;
+    field.next=index+1<pages ? index+1 : 0;
+  }
+}
+
 static void comparison_frame(const char *text) {
   if (!field.comparing || !*comparison_base.reference) return;
   const char *tab = strchr(text,'\t');
@@ -882,7 +896,8 @@ void tool_log_frame(const char *text) {
   if (tool_catalog_frame(text)) return;
   if (text[0] == 'd' && text[1] == '\t') { result_frame(text+2); return; }
   if (text[0] == 's' && text[1] == '\t') { search_frame(text+2); return; }
-  if (text[0] == 'j' && text[1] == '\t') { field_frame(text+2,false); return; }
+  if (text[0] == 'J' && text[1] == '\t') { field_page_frame(text+2); return; }
+  if (text[0] == 'j' && text[1] == '\t') { if (!filter.field_pages) field_frame(text+2,false); return; }
   if (text[0] == 'G' && text[1] == '\t') { comparison_frame(text+2); return; }
   if (text[0] == 'b' && text[1] == '\t') { folder_frame(text+2,false); return; }
   if (text[0] == 'z' && text[1] == '\t') {
@@ -909,6 +924,8 @@ void tool_log_frame(const char *text) {
   if (can_search_outputs) text += 2;
   bool result_field = text[0] == 'h' && text[1] == '\t';
   if (result_field) text += 2;
+  bool field_pages = result_field && text[0]=='J' && text[1]=='\t';
+  if (field_pages) text+=2;
   bool result_compare = text[0] == 'g' && text[1] == '\t';
   if (result_compare) text += 2;
   bool can_filter_json = text[0] == 'i' && text[1] == '\t';
@@ -1002,6 +1019,7 @@ void tool_log_frame(const char *text) {
   filter.result_search = result_search;
   filter.result_export = result_export;
   filter.result_field = result_field;
+  filter.field_pages = field_pages;
   filter.result_compare = result_compare;
   filter.can_search_outputs = can_search_outputs;
   filter.can_filter_json = can_filter_json;
@@ -1065,7 +1083,7 @@ static int result_top(void) {
   return field.open ? FIELD_TOP+(field.comparing ? 25 : 0) : RESULT_TOP+(search.open ? SEARCH_HEIGHT : 0);
 }
 static bool result_has_footer_actions(void) {
-  return field.open ? field.comparing : filter.result_compare && !detail.waiting && detail.status == 'r';
+  return field.open ? (field.comparing || field.pages>1) : filter.result_compare && !detail.waiting && detail.status == 'r';
 }
 static int result_bottom(int h) { return h-RESULT_FOOT-(result_has_footer_actions() ? 10 : 0); }
 static const char *result_body(void) { return field.open ? (field.body ? field.body : "") : detail.body; }
@@ -1366,12 +1384,12 @@ static struct ControlRect compare_open_button(int w,int h) { return control_quic
 static struct ControlRect compare_page_button(int w,int h,bool next) {
   return control_quick_button(w-(next ? 62 : 110),h-RESULT_FOOT+1);
 }
-static bool comparison_can_page(bool next) {
-  return field.comparing && field.status == 'r' && !strcmp(field.draft,field.query) &&
+static bool field_can_page(bool next) {
+  return (field.comparing || field.pages>1) && field.status == 'r' && !strcmp(field.draft,field.query) &&
          (next ? field.next != 0 : field.offset != 0);
 }
-static void comparison_page(bool next) {
-  if (comparison_can_page(next)) request_field_page(next ? field.next : field.previous);
+static void turn_field_page(bool next) {
+  if (field_can_page(next)) request_field_page(next ? field.next : field.previous);
 }
 static void draw_comparison_label(const struct ToolRow *row,int x,int w,bool base) {
   char caption[200], timestamp[32] = {0};
@@ -1390,7 +1408,7 @@ static void draw_result_field(int w,int h) {
   row_label(58,8,title_end-66,32,tr(field.comparing ? T_tool_log_compare : T_tool_log_field),INK,1,false);
   if (copy_ready)
     control_icon_action(copy,field.copied ? IC_CHECK : IC_COPY,
-                        field.comparing ? (field.copied ? T_tool_log_result_copied : T_tool_log_result_copy) :
+                        (field.comparing || field.pages>1) ? (field.copied ? T_tool_log_result_copied : T_tool_log_result_copy) :
                         (field.copied ? T_tool_log_field_copied : T_tool_log_field_copy),false);
   bool focused = window_focus() == WIN_TOOL_LOG;
   control_action(source.x,source.y,source.w,field.stdout_source ? IC_CONSOLE : IC_FILE,
@@ -1408,10 +1426,15 @@ static void draw_result_field(int w,int h) {
     draw_comparison_label(&comparison_base,12,w/2-18,true);
     draw_comparison_label(&detail.row,w/2,w/2-12,false);
   }
-  control_card(10,top-8,w-20,field.comparing ? bottom-top+10 : h-top);
-  if (field.comparing) {
-    if (comparison_can_page(false)) control_icon_action(compare_page_button(w,h,false),IC_BACK,T_previous,false);
-    if (comparison_can_page(true)) control_icon_action(compare_page_button(w,h,true),IC_FORWARD,T_next,false);
+  control_card(10,top-8,w-20,result_has_footer_actions() ? bottom-top+10 : h-top);
+  if (result_has_footer_actions()) {
+    if (field.pages>1) {
+      char page[40];
+      snprintf(page,sizeof page,"%zu / %zu",field.offset+1,field.pages);
+      row_label(18,h-RESULT_FOOT+2,w-142,32,page,DIM,1,false);
+    }
+    if (field_can_page(false)) control_icon_action(compare_page_button(w,h,false),IC_BACK,T_previous,false);
+    if (field_can_page(true)) control_icon_action(compare_page_button(w,h,true),IC_FORWARD,T_next,false);
   }
   if (copy_available()) {
     struct ScrollBar scroll = detail_bar(w,h);
@@ -1820,10 +1843,10 @@ void tool_log_tap(int x, int y, int w, int h) {
     else if (tool_log_input_hit(x,y,w)) return;
     else if (control_contains(result_field_source(w),x,y)) toggle_field_source();
     else if (control_contains(result_field_query(w),x,y)) request_field();
-    else if (comparison_can_page(false) && control_contains(compare_page_button(w,h,false),x,y))
-      comparison_page(false);
-    else if (comparison_can_page(true) && control_contains(compare_page_button(w,h,true),x,y))
-      comparison_page(true);
+    else if (field_can_page(false) && control_contains(compare_page_button(w,h,false),x,y))
+      turn_field_page(false);
+    else if (field_can_page(true) && control_contains(compare_page_button(w,h,true),x,y))
+      turn_field_page(true);
     else if (control_contains(copy_button(w),x,y) && copy_available()) {
       if (field.editing) desktop_discard_input();
       field.editing = false;
@@ -1999,8 +2022,8 @@ bool tool_log_key(unsigned key, bool down, bool reverse, int w, int h) {
         return true;
       }
       if (field.editing) return false;
-      if (field.comparing && (key == KEY_LEFT || key == KEY_RIGHT)) {
-        comparison_page(key == KEY_RIGHT);
+      if (result_has_footer_actions() && (key == KEY_LEFT || key == KEY_RIGHT)) {
+        turn_field_page(key == KEY_RIGHT);
         return true;
       }
     } else {

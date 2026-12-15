@@ -71,7 +71,7 @@ pub struct Frame(pub u8, pub String);
 pub(crate) fn payload_limit(kind: u8) -> usize {
     match kind {
         APP_IMPORT => crate::apps::MANIFEST_LIMIT,
-        b'h' => crate::apps::WEB_SCRIPT_LIMIT,
+        b'h' | b'b' => crate::apps::WEB_SCRIPT_LIMIT,
         _ => LIMIT,
     }
 }
@@ -88,7 +88,13 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     }
     let mut header = [0; 3];
     r.read_exact(&mut header)?;
-    let n = u16::from_le_bytes([header[1], header[2]]) as usize;
+    let mut n = u16::from_le_bytes([header[1], header[2]]) as usize;
+    // 大型套件、HTML 和腳本以 0xffff 標示後接的小端序 32 位元長度。
+    if n == u16::MAX as usize && payload_limit(header[0]) > LIMIT {
+        let mut extended = [0; 4];
+        r.read_exact(&mut extended)?;
+        n = u32::from_le_bytes(extended) as usize;
+    }
     if n > payload_limit(header[0]) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "無效的封包長度"));
     }
@@ -102,12 +108,18 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
 }
 pub fn write_frame(w: &mut impl Write, kind: u8, text: &str) -> io::Result<()> {
     let limit = payload_limit(kind);
-    if kind == b'h' && text.len() > limit {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "WebView 腳本過大"));
+    if limit > LIMIT && text.len() > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "應用程式資料過大"));
     }
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
+    }
+    if end >= u16::MAX as usize {
+        // 呼叫端持有傳送鎖，可直接寫入原始內容，避免複製整份大型套件。
+        let [a, b, c, d] = (end as u32).to_le_bytes();
+        w.write_all(&[0xa5, 0x5a, kind, 255, 255, a, b, c, d])?;
+        return w.write_all(&text.as_bytes()[..end]);
     }
     let [lo, hi] = (end as u16).to_le_bytes();
     let mut data = Vec::with_capacity(5 + end);
@@ -847,6 +859,23 @@ impl Drop for Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_frame_length_boundaries() -> io::Result<()> {
+        for kind in [APP_IMPORT, b'h', b'b'] {
+            for n in [65534, 65535, 65536] {
+                let text = "x".repeat(n);
+                let mut data = Vec::new();
+                write_frame(&mut data, kind, &text)?;
+                assert_eq!(data.len(), n + if n < 65535 { 5 } else { 9 });
+                assert_eq!(read_frame(&mut data.as_slice())?.1, text);
+            }
+            let header = [0xa5, 0x5a, kind, 255, 255, 1, 0, 0, 4];
+            assert!(matches!(read_frame(&mut header.as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+        }
+        assert_eq!(payload_limit(b'S'), 16384);
+        Ok(())
+    }
 
     #[test]
     fn web_script_frame_preserves_the_entire_program() -> io::Result<()> {

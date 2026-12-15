@@ -1,6 +1,8 @@
 // 靜態層的高位元組儲存遮擋深度。每幀只更新水面光線、氣泡和穿插其間的魚群。
 #include <zlib.h>
+#ifndef AQ_BORROWED
 extern const unsigned char reef_rgb[],reef_rgb_end[];
+#endif
 static bool reef_load_layers(void){
   uLongf bytes=AQUA_SIZE*3;
   uint8_t *rgb=(uint8_t *)tank.image;
@@ -9,8 +11,8 @@ static bool reef_load_layers(void){
   for(int i=0;i<AQUA_SIZE;i++){
     int x=i%AQUA_W,y=i/AQUA_W;
     int r=rgb[3*i],g=rgb[3*i+1],b=rgb[3*i+2];
-    // 把礁岩放在兩條游動深度帶之間，避免魚在轉身時被切成兩段。
-    bool water=b>r+73 && b>g+45 && g>r+49 && (x>227 || y<126) && (x<910 || y<242);
+    // 兩側枝狀珊瑚間也有海水，水域判斷不可用矩形截斷。
+    bool water=b>r+73 && b>g+45 && g>r+49;
     unsigned layer=!water && (x<480 || x>700 || y>530)?124:0;
     tank.base[i]=(layer<<24)|(r<<16)|(g<<8)|b;
   }

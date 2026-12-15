@@ -63,7 +63,7 @@ static size_t received;
 static bool can_dispatch;
 enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200, CONTROL_RESPONSE_MAX = 8192 };
 enum { REPLY_STEER_WAIT_MS = 15000, REPLY_STEER_PREFIX = 38 }; // Y、36 字元識別碼及定位字元。
-enum { FILE_TABS_RESPONSE_LIMIT = FILE_TABS*(2*PATH_MAX+72)+32 };
+enum { FILE_TABS_RESPONSE_LIMIT = FILE_TABS*(2*PATH_MAX+96)+64 };
 static char request[TERMINAL_LAYOUT_LIMIT+2];
 static int plan_client = -1;
 static bool plan_starts_reply;
@@ -417,7 +417,8 @@ static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'H') { linux_open_panel(WIN_PRINT); return 0; }
   if (received == 1 && request[0] == 'G') { linux_open_panel(WIN_CHARACTERS); return 0; }
   if (received == 1 && request[0] == 'l') return app_view_open_mail() ? 0 : 4;
-  if (received == 1 && request[0] == 'o') return browser_open_streaming();
+  if (received == 1 && request[0] == 'o') return browser_open_streaming(BROWSER_NETFLIX);
+  if (received == 8 && !memcmp(request,"ospotify",8)) return browser_open_streaming(BROWSER_SPOTIFY);
   if (received && request[0] == 'c') {
     if (received==1 || (received==7 && !memcmp(request,"cpinned",7)) ||
         (received==4 && !memcmp(request,"call",4))) {
@@ -574,7 +575,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         } else if (received==3 && request[2]=='i') {
           struct MediaAudioInfo info=media_audio_info();
           /* 狀態、版本、來源、路徑、聲道、取樣率（小端序）。 */
-          unsigned char payload[]={0,1,media_host_streaming()?2:media_audio_visible()?1:0,
+          unsigned char payload[]={0,1,media_host_spotify()?3:media_host_streaming()?2:media_audio_visible()?1:0,
                                    info.route,info.channels,info.rate,info.rate>>8,info.rate>>16,info.rate>>24};
           send_reply(payload,sizeof payload);
         } else reply(media_queue_control(request+2,received-2));
@@ -648,18 +649,34 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         } else reply(files_layout_restore((const unsigned char *)request+1,received-1));
       } else if (count == 0 && can_dispatch &&
                  ((received == 1 && request[0] == 'B') ||
-                  (received == 2 && request[0]=='B' && (request[1]=='g' || request[1]=='p')))) {
+                  (received == 2 && request[0]=='B' && (request[1]=='g' || request[1]=='p' || request[1]=='i')))) {
         char *payload = malloc(1+FILE_TABS_RESPONSE_LIMIT);
         if (!payload) { reply(4); return; }
         payload[0] = 0;
         size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT,
-                                          received==1 ? 1 : request[1]=='g' ? 2 : 3);
+                                          received==1 ? 1 : request[1]=='g' ? 2 : request[1]=='p' ? 3 : 4);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+        free(payload);
+      } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bq",2)) {
+        unsigned offset = (unsigned char)request[2]*256u + (unsigned char)request[3];
+        char *payload = malloc(1+16384);
+        if (!payload) { reply(4); return; }
+        payload[0] = 0;
+        size_t length = files_selected_page(offset,payload+1,16384);
         if (length) send_reply(payload,length+1);
         else reply(4);
         free(payload);
       } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bw",2)) {
         int width=(unsigned char)request[2]*256+(unsigned char)request[3];
         reply(files_set_sidebar_width(width) ? 0 : 4);
+      } else if (count==0 && can_dispatch && received==20 && !memcmp(request,"Bi",2) &&
+                 !memchr(request+4,0,16)) {
+        request[20]=0;
+        char payload[65]={0};
+        size_t length=files_tab_by_id(request[2],request[3]-'0',request+4,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received == 4 && !memcmp(request,"Bm",2)) {
         reply(files_reorder_tab(request[2]-'1',request[3]-'1') ? 0 : 4);
       } else if (count == 0 && can_dispatch && received == 3 && !memcmp(request,"Bv",2) &&

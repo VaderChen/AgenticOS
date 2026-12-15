@@ -39,8 +39,8 @@ struct UsageRank {
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
 };
-enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT, USAGE_EMPTY_REPORT, USAGE_SIZE_REPORT };
-enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_SIZES, USAGE_EMPTY, USAGE_DUPLICATES };
+enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT, USAGE_EMPTY_REPORT, USAGE_SIZE_REPORT, USAGE_ZERO_REPORT };
+enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_SIZES, USAGE_ZERO_FILES, USAGE_EMPTY, USAGE_DUPLICATES };
 enum DuplicateSummary { DUP_GROUPS, DUP_BYTES, DUP_ERRORS, DUP_MOUNTS, DUP_LIMITED, DUP_SHOWN, DUP_FIELDS };
 struct UsageLabel { const char *key; unsigned title; };
 static const struct UsageLabel usage_types[] = {
@@ -136,7 +136,7 @@ struct FileInfo {
   char *acl;
   int acl_rows;
   const char *permission_stamp;
-  struct UsageRank *rank, *files_rank, *empty_rank;
+  struct UsageRank *rank, *files_rank, *zero_rank, *empty_rank;
   struct UsageRank *duplicates;
   struct UsageGroups *types;
   struct UsageGroups *ages, *sizes;
@@ -319,6 +319,7 @@ static inline void file_info_free(struct FileInfo *info) {
   file_comparison_clear(&info->comparison);
   usage_rank_free(info->rank);
   usage_rank_free(info->files_rank);
+  usage_rank_free(info->zero_rank);
   usage_rank_free(info->empty_rank);
   usage_rank_free(info->duplicates);
   usage_groups_free(info->types);
@@ -419,6 +420,7 @@ static inline struct UsageGroups *file_info_groups(const struct FileInfo *info) 
 }
 
 static inline struct UsageRank *file_info_rank(const struct FileInfo *info) {
+  if (info->usage_tab == USAGE_ZERO_FILES) return info->zero_rank;
   if (info->usage_tab == USAGE_EMPTY) return info->empty_rank;
   if (info->usage_tab == USAGE_DUPLICATES) return info->duplicates;
   struct UsageGroups *groups = file_info_groups(info);

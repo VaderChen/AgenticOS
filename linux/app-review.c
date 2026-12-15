@@ -5,11 +5,13 @@
 #include "strings.h"
 #include "surface.h"
 #include <string.h>
+#include <stdlib.h>
 
 enum ReviewAction { COPY_HASH, CANCEL, IMPORT, REVIEW_ACTIONS };
 static struct {
   char id[49], revision[11], sha[65], filename[768];
-  char names[UI_LANGUAGE_COUNT][161], manifest[APP_MANIFEST_LIMIT+1];
+  char names[UI_LANGUAGE_COUNT][161];
+  char *manifest;
   unsigned category;
   enum ReviewAction focus;
 } review;
@@ -41,18 +43,21 @@ bool app_review_offer(char *summary,char *body) {
       !*revision || strlen(revision) >= sizeof review.revision ||
       !filename || !*filename || strlen(filename) >= sizeof review.filename) return false;
 
+  char *copy = strdup(body);
+  if (!copy) return false;
+  free(review.manifest);
+  review.manifest = copy;
   strcpy(review.id,id);
   strcpy(review.revision,revision);
   strcpy(review.sha,sha);
   strcpy(review.filename,filename);
   memcpy(review.names,names,sizeof names);
-  strcpy(review.manifest,body);
   review.category = categories[*category-'0'];
   review.focus = CANCEL;
   window_open(WIN_APP_REVIEW);
   return true;
 }
-void app_review_close(void) { review.manifest[0] = 0; }
+void app_review_close(void) { free(review.manifest); review.manifest = NULL; }
 
 static struct ControlRect action_box(enum ReviewAction action,int w,int h) {
   int x = action == COPY_HASH ? 14 : action == CANCEL ? w-250 : w-128;
@@ -61,7 +66,7 @@ static struct ControlRect action_box(enum ReviewAction action,int w,int h) {
 static void act(enum ReviewAction action) {
   if (action == COPY_HASH) clipboard_copy(review.sha);
   else if (action == CANCEL) window_close(WIN_APP_REVIEW);
-  else if (*review.manifest) {
+  else if (review.manifest) {
     if (app_opened() || !window_get(WIN_APPS)->open) app_catalog();
     send_frame(APP_IMPORT_FRAME,review.manifest);
     window_close(WIN_APP_REVIEW);

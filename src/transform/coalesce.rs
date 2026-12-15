@@ -96,6 +96,59 @@ impl Choice {
     }
 }
 
+// 單一路徑保留 null，只有明確指定 pointers 才啟用備選規則。
+// 在解析步驟時編譯路徑，避免逐列重建。
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum FieldInput {
+    Exact {
+        pointer: String,
+    },
+    Alternatives {
+        pointers: Vec<String>,
+        #[serde(default)]
+        skip_empty: bool,
+        default_json: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "FieldInput")]
+pub(super) enum Selector {
+    Exact(Vec<String>),
+    Alternatives(Choice),
+}
+
+impl TryFrom<FieldInput> for Selector {
+    type Error = anyhow::Error;
+
+    fn try_from(input: FieldInput) -> Result<Self> {
+        match input {
+            FieldInput::Exact { pointer } => Ok(Self::Exact(pointer_path(&pointer)?)),
+            FieldInput::Alternatives {
+                pointers,
+                skip_empty,
+                default_json,
+            } => Ok(Self::Alternatives(Choice::try_from(Options {
+                pointers,
+                skip_empty,
+                default_json,
+                from: None,
+                rows_pointer: None,
+            })?)),
+        }
+    }
+}
+
+impl Selector {
+    pub(super) fn pick<'a>(&'a self, row: &'a RawValue) -> Result<&'a str> {
+        match self {
+            Self::Exact(path) => super::lookup(row, path),
+            Self::Alternatives(choice) => choice.pick(row),
+        }
+    }
+}
+
 #[test]
 fn coalesce_preflights_before_reading_input() {
     for step in [

@@ -75,13 +75,7 @@ fn reference(text: &str) -> String {
     }
 }
 
-pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
-    let lang = crate::LANGUAGES
-        .iter()
-        .position(|&l| l == language)
-        .unwrap_or(0);
-    let labels = LABELS[lang];
-    let words = TEXT[lang];
+fn labels_for(plan: &Plan, lang: usize) -> (&'static str, String) {
     let state = match plan.state {
         State::Drafting => 0,
         State::Ready => 1,
@@ -100,6 +94,22 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
         NextAction::Wait => 7,
         NextAction::Finished => 8,
     };
+    let mut description = TEXT[lang][next].to_owned();
+    if action == NextAction::RaiseLimit {
+        description.push_str(&format!(" {}", plan.next_round_limit_minimum()));
+    }
+    (STATES[lang][state], description)
+}
+
+pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
+    let lang = crate::LANGUAGES
+        .iter()
+        .position(|&l| l == language)
+        .unwrap_or(0);
+    let labels = LABELS[lang];
+    let words = TEXT[lang];
+    let (state, next) = labels_for(plan, lang);
+    let action = plan.next_action();
     let current = plan.completed();
     let mut out = String::new();
     writeln!(
@@ -110,7 +120,7 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
         reference(&plan.id)
     )?;
     writeln!(out, "- {} · {}", labels[4], heading_text(&plan.goal))?;
-    writeln!(out, "- {} · {}", labels[1], STATES[lang][state])?;
+    writeln!(out, "- {} · {}", labels[1], state)?;
     writeln!(out, "- {} · {} / {}", labels[2], current, plan.steps.len())?;
     writeln!(
         out,
@@ -119,11 +129,7 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
         plan.rounds,
         plan.round_limit()
     )?;
-    write!(out, "- {} · {}", words[1], words[next])?;
-    if action == NextAction::RaiseLimit {
-        write!(out, " {}", plan.next_round_limit_minimum())?;
-    }
-    writeln!(out)?;
+    writeln!(out, "- {} · {}", words[1], next)?;
     if let Some((done, total)) = plan.batch_progress() {
         writeln!(out, "- {} · {} / {}", labels[13], done, total)?;
     }
@@ -162,7 +168,13 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
                 "failed" => ["Failed", "失敗", "失敗", "실패"],
                 _ => ["Unknown outcome", "結果未確認", "結果未確認", "결과 미확인"],
             };
-            write!(out, "  - {}. {} · {}", entry.position, reference(&entry.tool), label[lang])?;
+            write!(
+                out,
+                "  - {}. {} · {}",
+                entry.position,
+                reference(&entry.tool),
+                label[lang]
+            )?;
             if let Some(r) = &entry.reference {
                 write!(out, " · {}", reference(r))?;
             }
@@ -187,4 +199,129 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
         block(&mut out, &cp.next)?;
     }
     Ok(out)
+}
+
+// 僅處理一般對話的獨立指令。由已保存的提問取得對話識別碼，不能改查其他對話。
+pub(crate) enum PlanCommand<'a> {
+    List(&'a str),
+    Handoff(&'a str),
+}
+
+const CHAT_LABELS: [[&str; 5]; 4] = [
+    [
+        "Plans in this chat",
+        "No matching plans in this chat.",
+        "Next page",
+        "Plan not found in this chat.",
+        "Check the filter or cursor.",
+    ],
+    [
+        "本對話的計畫",
+        "本對話沒有符合條件的計畫。",
+        "下一頁",
+        "本對話找不到這份計畫。",
+        "請檢查篩選條件或分頁游標。",
+    ],
+    [
+        "この会話の計画",
+        "該当する計画はありません。",
+        "次のページ",
+        "この会話に指定の計画はありません。",
+        "条件またはカーソルを確認してください。",
+    ],
+    [
+        "이 대화의 계획",
+        "일치하는 계획이 없습니다.",
+        "다음 페이지",
+        "이 대화에서 계획을 찾을 수 없습니다.",
+        "필터 또는 커서를 확인하세요.",
+    ],
+];
+
+fn argument(text: &str) -> (&str, &str) {
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (first, rest.trim_start())
+}
+
+impl<'a> PlanCommand<'a> {
+    pub(crate) fn parse(prompt: &'a str) -> Option<Self> {
+        let prompt = prompt.trim();
+        if prompt.contains(['\r', '\n']) {
+            return None;
+        }
+        match argument(prompt) {
+            ("/plans", args) => Some(Self::List(args)),
+            ("/handoff", id) => Some(Self::Handoff(id)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reply(self, plans: &[Plan], thread: &str, language: &str) -> Result<String> {
+        use crate::plans::status::{conversation_page, conversation_plan};
+        let lang = crate::LANGUAGES
+            .iter()
+            .position(|&l| l == language)
+            .unwrap_or(0);
+        let words = CHAT_LABELS[lang];
+        let args = match self {
+            Self::List(args) => args,
+            Self::Handoff(id) => {
+                return match conversation_plan(plans, thread, id) {
+                    Ok(plan) => handoff(plan, language),
+                    Err(_) => Ok(format!("{} `/plans`", words[3])),
+                };
+            }
+        };
+        let (state, rest) = argument(args);
+        let (after, query) = if let ("--after", tail) = argument(rest) {
+            if tail.is_empty() {
+                return Ok(words[4].to_owned());
+            }
+            argument(tail)
+        } else {
+            ("", rest)
+        };
+        let Ok((rows, cursor)) = conversation_page(
+            plans,
+            thread,
+            query,
+            state,
+            after,
+            chrono::Utc::now().timestamp_millis(),
+        ) else {
+            return Ok(format!(
+                "{}\n\n`/plans all` · `/plans attention` · `/plans resumable` · `/plans failures`",
+                words[4]
+            ));
+        };
+        if rows.is_empty() {
+            return Ok(words[1].to_owned());
+        }
+        let mut out = format!("# {}\n\n", words[0]);
+        for hit in rows {
+            let plan = hit.plan;
+            let (status, next) = labels_for(plan, lang);
+            let title = hit.caption();
+            let end = title.floor_char_boundary(title.len().min(224));
+            let suffix = if end < title.len() { "…" } else { "" };
+            writeln!(
+                out,
+                "- {}{} · {} · {} / {} · {}  \n  {}",
+                heading_text(&title[..end]),
+                suffix,
+                status,
+                plan.completed(),
+                plan.steps.len(),
+                next,
+                format_args!("`/handoff {}`", plan.id)
+            )?;
+        }
+        if let Some(id) = cursor {
+            let state = if state.is_empty() { "all" } else { state };
+            let command = format!("/plans {state} --after {id} {query}");
+            writeln!(out, "\n{}", words[2])?;
+            block(&mut out, command.trim_end())?;
+        }
+        Ok(out)
+    }
 }

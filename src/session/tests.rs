@@ -107,6 +107,12 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
             if i == 131 {
                 plan.rounds = plan.round_limit();
                 plan.steps = vec!["準備".into(), "測量\tGPU\n負載".into(), "測量 GPU 負載趨勢".into()];
+                for (name, code) in [("system_load", 0), ("current_identity", 1)] {
+                    plan.steps[1].readings.push(crate::plans::Reading {
+                        command: format!("cli.{name}"), path: String::new(), arguments: Default::default(),
+                        output: format!(r#"{{"exit_code":{code},"stdout":"私有輸出"}}"#),
+                    });
+                }
             }
             desktop.plans.push(plan);
         }
@@ -134,6 +140,18 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
     assert_eq!(rows.lines().count(), 2);
     assert!(rows.ends_with("\t#2 · 測量 GPU 負載 — 網路\n"));
     assert!(rows.contains("\tlimited\t"));
+    for (state, query, count) in [
+        ("all", "tool:SYSTEM_LOAD", 1), ("all", "tool:load", 0),
+        ("failures", "tool:system_load", 0), ("failures", "tool:current_identity", 1),
+    ] {
+        session.handle(&Frame(b'{', format!("search-range\t46\t0\t{state}\t{query}")))?;
+        let page = crate::wire::read_frame(&mut peer)?.1;
+        assert!(page.starts_with(&format!("r\t46\t0\t{count}\n")));
+        assert!(!page.contains("私有輸出"));
+        if count == 1 {
+            assert!(page.contains("#2 · cli."));
+        }
+    }
     for (state, count) in [("limited", 1), ("resumable", 0), ("paused", 1)] {
         session.handle(&Frame(b'{', format!("search-range\t45\t0\t{state}\tGPU 負載")))?;
         let page = crate::wire::read_frame(&mut peer)?.1;
@@ -1108,6 +1126,14 @@ fn web_game_uses_the_configured_model_without_creating_a_conversation() -> Resul
         session.game_tick()?;
     }
     assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "29|360");
+    session.handle(&Frame(crate::wire::APP_GAME, format!("@12\tgames.go\t{request}")))?;
+    session.app_generation += 1;
+    let wait = Instant::now() + Duration::from_secs(2);
+    while session.game_reply.is_some() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(5));
+        session.game_tick()?;
+    }
+    assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "@12\t29|360");
     assert_eq!(session.store.desktop.active()?.messages.len(), messages);
     session.store.update(|desktop| {
         desktop.apps.get_mut("games.go").unwrap().manifest.revision += 1;
@@ -1133,6 +1159,13 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
         }
         Ok(())
     })?;
+    let mut headless = store.desktop.apps["studio.notebook"].clone();
+    assert!(!CatalogRequest::system_tool(&headless));
+    headless.manifest.fields.clear();
+    headless.manifest.actions.clear();
+    assert!(CatalogRequest::system_tool(&headless));
+    assert!(!CatalogRequest::system_tool(&store.desktop.apps[apps::MARINE_ID]));
+    assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::workdays::ID]));
     let legacy_pages = store.desktop.apps.len().div_ceil(5);
     let media_count = store.desktop.apps.values()
         .filter(|app| app.manifest.category() == apps::Category::Media).count();
@@ -1144,6 +1177,12 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
         Wire::new(socket)?,
         Box::new(Speech(Default::default())),
     );
+    for (category, option, count) in [(7, "", 0), (7, "\tsystem", 1), (3, "", 1), (0, "", 1)] {
+        session.handle(&Frame(b'F', format!("C\t8\t{category}\t80\t6\tdevelopment.uuid{option}")))?;
+        let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+        assert!(response.starts_with(&format!("C\t8\t{category}\t0\t0\t{count}\n")));
+        assert_eq!(response.contains("development.uuid\t1\t"), count == 1);
+    }
     session.handle(&Frame(b'F', "C\t1\t4\t80\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     let offset = media_count - 6;
@@ -1298,7 +1337,7 @@ fn installed_spreadsheet_opens_xlsx_using_the_trusted_editor_bridge() -> Result<
             let html = wait_frame(&mut peer,|frame| frame.0 == b'b')?.1;
             assert_eq!(script, include_str!("../../apps/spreadsheet/sheet.bundle.js"));
             assert!(script.contains("agenticos-editor-open") && script.len() <= apps::WEB_SCRIPT_LIMIT);
-            assert!(html.contains("role=\"grid\"") && html.len() <= 16_000);
+            assert!(html.contains("role=\"grid\"") && html.len() <= apps::MANIFEST_LIMIT);
             let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
             assert_eq!(dock.1, format!("view\tc\t{id}"));
             Ok(())
@@ -1330,7 +1369,7 @@ fn installed_table_opens_selected_file_using_the_trusted_editor_bridge() -> Resu
             let html = wait_frame(&mut peer,|frame| frame.0 == b'b')?.1;
             assert_eq!(script, include_str!("../../apps/table-tools/table.bundle.js"));
             assert!(script.contains("agenticos-editor-open") && script.len() <= apps::WEB_SCRIPT_LIMIT);
-            assert!(html.contains("id=\"grid\"") && html.len() <= 16_000);
+            assert!(html.contains("id=\"grid\"") && html.len() <= apps::MANIFEST_LIMIT);
             let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
             assert_eq!(dock.1, format!("view\tc\t{id}"));
             Ok(())
@@ -1369,7 +1408,7 @@ fn bundled_office_documents_get_the_private_editor_bridge() -> Result<()> {
                 };
                 assert_eq!(script.1, source);
                 assert!(script.1.contains(action) && script.1.len() <= apps::WEB_SCRIPT_LIMIT);
-                assert!(markup.1.contains(control) && markup.1.len() <= 16_000);
+                assert!(markup.1.contains(control) && markup.1.len() <= apps::MANIFEST_LIMIT);
                 if app != crate::workbench_apps::OFFICE_SUITE {
                     assert!(script.1.contains("select_last") && markup.1.contains("append-slide"));
                 }
@@ -1407,12 +1446,16 @@ fn system_apps_open_their_native_linux_panels_and_report_dock_targets() -> Resul
         (apps::H3_VIDEO_ID, crate::wire::APP_VIDEO),
         (apps::MEDIA_PLAYER_ID, crate::wire::APP_MEDIA),
         (apps::NETFLIX_ID, crate::wire::APP_STREAMING),
+        (apps::SPOTIFY_ID, crate::wire::APP_STREAMING),
         (apps::YOURDESK_ID, crate::wire::YOURDESK),
         (apps::VNC_SHARE_ID, crate::wire::VNC_SHARE),
         (apps::VNC_VIEWER_ID, crate::wire::VNC_VIEWER),
     ] {
         session.handle(&Frame(b'L', id.into()))?;
-        wait_frame(&mut peer, |frame| frame.0 == panel)?;
+        let opened = wait_frame(&mut peer, |frame| frame.0 == panel)?;
+        if panel == crate::wire::APP_STREAMING {
+            assert_eq!(opened.1, if id == apps::SPOTIFY_ID { "spotify" } else { "" });
+        }
         let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
         assert_eq!(dock.1, format!("view\ts\t{id}"));
     }
@@ -1461,19 +1504,37 @@ fn associated_document_open_requires_the_installed_bundled_editor() -> Result<()
 
 #[test]
 fn native_import_accepts_a_full_size_game_package_and_opens_it_after_installing() -> Result<()> {
+    check_web_import(false)
+}
+
+#[test]
+fn native_import_reopens_large_html_and_script_without_trusted_game_access() -> Result<()> {
+    check_web_import(true)
+}
+
+fn check_web_import(modified: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
-    let game = crate::games::bundled()?
+    let mut game = crate::games::bundled()?
         .into_iter()
         .find(|app| app.id == "games.go")
         .context("缺少圍棋套件")?;
+    // 讓實際儲存及重開的 HTML、腳本也跨過舊訊框界線。
+    if modified && let Some(apps::AppView::Web { html, script }) = &mut game.view {
+        html.push_str(&" ".repeat(65536));
+        script.push_str(&" ".repeat(65536));
+    }
     let mut raw = serde_json::to_string_pretty(&game)?;
     assert!(raw.len() > 16384 && raw.len() < apps::MANIFEST_LIMIT);
-    raw.extend(std::iter::repeat_n(' ', apps::MANIFEST_LIMIT - raw.len()));
+    if !modified {
+        raw.extend(std::iter::repeat_n(' ', apps::MANIFEST_LIMIT - raw.len()));
+    }
     let mut data = Vec::new();
     crate::wire::write_frame(&mut data, APP_IMPORT, &raw)?;
     let incoming = crate::wire::read_frame(&mut data.as_slice())?;
     assert_eq!(incoming.1, raw);
+    drop(data);
+    drop(raw);
 
     let (socket, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -1498,9 +1559,14 @@ fn native_import_accepts_a_full_size_game_package_and_opens_it_after_installing(
     session.handle(&Frame(b'I', "games.go".into()))?;
     let (script, html) = std::thread::scope(|scope| -> Result<_> {
         let desktop = scope.spawn(|| -> Result<_> {
-            let game_mode = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_GAME)?;
-            assert_eq!(game_mode.1, "+");
-            let script = wait_frame(&mut peer, |frame| frame.0 == b'h')?.1;
+            let mut game_access = false;
+            let script = loop {
+                let frame = wait_frame(&mut peer, |frame| matches!(frame.0, crate::wire::APP_GAME | b'h'))?;
+                if frame.0 == b'h' { break frame.1; }
+                assert_eq!(frame.1, "+");
+                game_access = true;
+            };
+            assert_eq!(game_access, !modified);
             let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?.1;
             Ok((script, html))
         });
@@ -2281,7 +2347,7 @@ fn launcher_searches_installed_apps_in_each_language_without_changing_the_open_a
         "49\ngames.gomoku\t五子棋\n"
     );
     assert_eq!(search(&mut session, "50\tMedia Player")?, "50\n");
-    assert_eq!(search(&mut session, "51\tmedia")?, "51\nmedia.netflix\tNetflix\n");
+    assert_eq!(search(&mut session, "51\tmedia")?, "51\nmedia.netflix\tNetflix\nmedia.spotify\tSpotify\nmedia.aquarium-marine\t海水水族箱\nmedia.aquarium-freshwater\t淡水水族箱\n");
     session.store.update(|d| {
         d.language = "ko".into();
         d.install("media.player", true)
@@ -2368,6 +2434,18 @@ fn desktop_tool_log_extracts_json_fields() -> Result<()> {
     ] {
         let actual = exchange(format!("j\t13\t{scope}\t{reference}\t{source}\t{pointer}"))?;
         assert_eq!(actual, format!("j\t13\t{reference}\t{status}\n{body}"));
+    }
+    let paged=nonce | (1<<19);
+    assert!(exchange(format!("{paged}\t0\t{thread}"))?.starts_with("h\tJ\t"));
+    let mut joined=String::new();
+    for index in 0..2 {
+        let frame=exchange(format!("J\t{index}\t14\t{thread}\t{public}\tresult\t/large"))?;
+        joined.push_str(frame.strip_prefix(&format!("J\t{index}\t2\t14\t{public}\tr\n")).unwrap());
+    }
+    assert_eq!(joined,serde_json::to_string(&"x".repeat(2000))?);
+    for (scope,id,status) in [(&*thread,private,"p"),("other",public,"e")] {
+        let frame=exchange(format!("J\t0\t15\t{scope}\t{id}\tresult\t/large"))?;
+        assert_eq!(frame,format!("J\t0\t0\t15\t{id}\t{status}\n"));
     }
     Ok(())
 }
@@ -5641,6 +5719,22 @@ fn web_conversation_edit_persists_and_selects_remaining_thread() -> Result<()> {
 }
 
 #[test]
+fn apple_boot_catalog_syncs_savers_before_opening_the_library() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    store.seed(std::path::Path::new("."))?;
+    store.update(|d| d.install(apps::FRESHWATER_ID, false))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.handle(&Frame(b'F', format!("C\t{}\t7\t0\t1", u32::MAX)))?;
+    assert!(wait_frame(&mut peer, |f| f.0 == b'f')?.1.starts_with("C\t4294967295\t7\t"));
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == crate::wire::APP_LAUNCHER)?.1, "aquariums\t2");
+    Ok(())
+}
+
+#[test]
 fn aquarium_sync_tracks_install_and_launch() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut store = Store::open(directory.path())?;
@@ -5660,6 +5754,174 @@ fn aquarium_sync_tracks_install_and_launch() -> Result<()> {
             session.sync_dock()?;
             assert_eq!(next()?.1, format!("aquariums\t{}", if installed { 3 } else { 3 - scene }));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn plan_chat_offline_commands_follow_saved_thread_and_keep_plans_unchanged() -> Result<()> {
+    use crate::plans::{Plan, State};
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.update(|d| {
+        d.language = "zh-TW".into();
+        for i in 0..14 {
+            let mut p = Plan::new(&format!("分析 GPU {i:02}"), &d.current, "zh-TW", false)?;
+            p.state = State::Paused;
+            p.steps = vec!["取樣".into(), "比較".into()];
+            p.steps[0].result = Some("不可複製的證據原文".into());
+            d.plans.push(p);
+        }
+        let mut other = Plan::new("其他對話的私人目標", "other", "zh-TW", false)?;
+        other.state = State::Paused;
+        d.plans.push(other);
+        Ok(())
+    })?;
+    let before = serde_json::to_value(&store.desktop.plans)?;
+    let foreign = store.desktop.plans.last().unwrap().id.clone();
+    let current = store.desktop.current.clone();
+    let (host, mut peer) = UnixStream::pair()?;
+    let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    assert!(session.require_prompt_provider("一般提問").is_err());
+    assert!(session.require_prompt_provider("/plans-other").is_err());
+    assert!(session.require_prompt_provider("/plans\n另一段").is_err());
+    session.query("/plans resumable GPU")?;
+    let last = |s: &Session| -> Result<String> {
+        let msg = s.store.desktop.active()?.messages.last().unwrap();
+        assert_eq!(msg.role, "assistant");
+        assert!(!msg.content.contains("其他對話的私人目標") && !msg.content.contains("不可複製的證據原文"));
+        Ok(msg.content.clone())
+    };
+    let first = last(&session)?;
+    assert_eq!(first.matches("/handoff ").count(), 12);
+    assert!(first.contains("分析 GPU 13") && first.contains("1 / 2") && first.contains("接續執行"));
+    let next = first.lines().find(|line| line.starts_with("/plans resumable --after ")).unwrap();
+    session.query(next)?;
+    let second = last(&session)?;
+    assert_eq!(second.matches("/handoff ").count(), 2);
+    assert!(second.contains("分析 GPU 00") && !second.contains("下一頁"));
+    session.query("/handoff")?;
+    assert!(last(&session)?.contains("分析 GPU 13"));
+    let command = format!("/handoff {}", session.store.desktop.plans[0].id);
+    let pending = session.prepare_desktop_reply(&current, &command, false, None)?;
+    session.reply(pending, false)?;
+    assert!(last(&session)?.contains("分析 GPU 00"));
+    session.query(&format!("/handoff {foreign}"))?;
+    assert!(last(&session)?.contains("找不到"));
+    session.query(&format!("/plans all --after {foreign}"))?;
+    assert!(last(&session)?.contains("游標"));
+    let interrupted = session.journal_prompt(current.clone(), "/handoff")?;
+    session.store.recover_reply()?;
+    let resumed = session.prepare_reply_resume(&current, &interrupted.run, false)?;
+    session.reply(resumed, false)?;
+    assert!(last(&session)?.contains("分析 GPU 13"));
+    assert_eq!(serde_json::to_value(&session.store.desktop.plans)?, before);
+    drop(session);
+    drain.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn desktop_effort_tracks_model_and_does_not_leak_to_next_request() -> Result<()> {
+    struct Selective(RefCell<Vec<Option<String>>>, Option<String>);
+    impl Model for Selective {
+        fn supports_effort(&self, level: &str) -> bool {
+            matches!(level, "low" | "high")
+        }
+        fn set_effort(&mut self, level: Option<&str>) {
+            self.1 = level.map(str::to_owned);
+        }
+        fn round(&mut self, _: &[Value], _: &[Value], _: &str,
+                 delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            assert_eq!(self.1, self.0.get_mut().remove(0));
+            delta("回覆")?;
+            Ok(Round {text:"回覆".into(),items:vec![]})
+        }
+    }
+    let directory = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(Store::open(directory.path())?, Api::new()?,
+        Wire::new(host)?, Box::new(Speech(SpeechLog::default())));
+    session.provider = Some(("測試".into(),Box::new(Selective(
+        RefCell::new(vec![Some("high".into()), None, None]), None))));
+    session.publish_chat_model()?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT)?.1, "desktop-efforts\tlow\thigh");
+    let refused = session.handle(&Frame(CONVERSATION_EDIT, "desktop-select\tunknown\thigh\t無效模型".into())).unwrap_err();
+    assert_eq!(crate::status_code(&refused), "chat_model_unavailable");
+    assert!(session.store.desktop.active()?.messages.is_empty());
+    session.handle(&Frame(CONVERSATION_EDIT, "desktop-ask\thigh\t第一則\t提問".into()))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == b'u')?.1, "第一則\t提問");
+    session.handle(&Frame(b'Q', "第二則".into()))?;
+    session.handle(&Frame(CONVERSATION_EDIT, "desktop-ask\tmedium\t第三則".into()))?;
+    assert_eq!(session.store.desktop.active()?.messages.last().unwrap().content, "回覆");
+    Ok(())
+}
+
+#[test]
+fn desktop_attachment_reaches_model_and_stays_in_history() -> Result<()> {
+    const PROMPT: &str = "摘要\n\n[附件] /tmp/工作記錄 12月.txt";
+    struct Attachment;
+    impl Model for Attachment {
+        fn round(&mut self, input: &[Value], _: &[Value], _: &str,
+                 delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            assert!(input.iter().any(|m| m["role"] == "user" && m["content"] == PROMPT));
+            delta("收到")?;
+            Ok(Round { text: "收到".into(), items: vec![] })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(Store::open(dir.path())?, Api::new()?, Wire::new(host)?,
+        Box::new(Speech(SpeechLog::default())));
+    session.provider = Some(("測試".into(), Box::new(Attachment)));
+    session.handle(&Frame(b'Q', PROMPT.into()))?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == b'u')?.1, PROMPT);
+    assert_eq!(session.store.desktop.active()?.messages[0].content, PROMPT);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需搭配桌面測試程式與離線圖片引擎"]
+fn desktop_composer_session() -> Result<()> {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+    struct Dialogue;
+    impl Model for Dialogue {
+        fn round(&mut self, _: &[Value], _: &[Value], _: &str,
+                 delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            delta("收到測試訊息")?;
+            Ok(Round { text: "收到測試訊息".into(), items: vec![] })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let (host, peer) = UnixStream::pair()?;
+    let mut session = Session::new(Store::open(dir.path())?, Api::new()?,
+        Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.provider = Some(("測試".into(), Box::new(Dialogue)));
+    session.provider_model = "測試".into();
+    session.native_provider = true;
+    let mut child = Command::new("/desktop-test").arg("/fonts")
+        .env("AOS_CHAT_WIRE_SMOKE", "1")
+        .stdin(Stdio::from(OwnedFd::from(peer.try_clone()?)))
+        .stdout(Stdio::from(OwnedFd::from(peer))).spawn()?;
+    let service = std::thread::spawn(move || session.serve());
+    let result = child.wait()?;
+    anyhow::ensure!(result.success(), "桌面對話驗證失敗 {result}");
+    service.join().unwrap()?;
+    let store = Store::open(dir.path())?;
+    let messages = &store.desktop.active()?.messages;
+    assert_eq!(messages.len(), 6);
+    assert_eq!(messages[1].content, "收到測試訊息");
+    assert!(messages[2].content.contains("--seed 12345"));
+    assert!(!messages[4].content.contains("--seed"));
+    assert!(messages[4].content.contains("--size 768x432"));
+    for i in [3, 5] {
+        let path = messages[i].content.lines().last().unwrap().trim_matches('`');
+        assert_eq!(image::image_dimensions(path)?, (768, 432));
     }
     Ok(())
 }

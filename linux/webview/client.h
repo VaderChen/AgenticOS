@@ -43,3 +43,5 @@ void webview_editor_check_close(void);
 bool webview_slide_action(const char *action);
 bool webview_editor_notify_open(void);
 void webview_editor_pointer(unsigned kind,unsigned x,unsigned y);
+
+void webview_bind(unsigned slot);

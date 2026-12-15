@@ -33,8 +33,15 @@ const [specific,ordinal,chosen]=({
   ko:["지정한 항목 바꾸기","전체 일치 번호 (1부터)","선택"],
 })[lang]||["Replace selected matches","Match numbers across all pages (from 1)","Selected"];
 $("only-label").textContent=ordinal;
-[t[10],extract,extract.replace("JSON","CSV"),split,keep,exclude,specific].forEach((label,i)=>operation.options[i].textContent=label);
+const [frequency,groupLabel]=({
+  zh:["出現次數統計","群組編號或名稱（0 代表完整比對）"],
+  ja:["出現回数","グループ番号または名前（0 は一致全体）"],
+  ko:["빈도 집계","그룹 번호 또는 이름 (0은 전체 일치)"]
+})[lang]||["Frequency","Group number or name (0 for the full match)"];
+$("frequency-label").textContent=groupLabel;
+[t[10],extract,extract.replace("JSON","CSV"),split,keep,exclude,specific,frequency].forEach((label,i)=>operation.options[i].textContent=label);
 function mode(){
+  $("frequency-box").hidden=$("frequency").disabled=operation.value!=="frequency";
   const limited=operation.value==="only";
   $("selection").hidden=$("only").disabled=!limited;
   $("template").hidden=!limited&&operation.value!=="replace";
@@ -48,7 +55,21 @@ let version=0,busy=false;
 function status(text,bad=false){$("status").textContent=text;$("status").className=bad?"error":"";}
 function invalidate(){
   version++;$("results").hidden=true;status("");
-  for(const id of ["preview","list","highlight"])$(id).replaceChildren();
+  for(const id of ["preview","list","highlight","ranking"])$(id).replaceChildren();
+}
+function showFrequency(rows){
+  const chart=$("ranking");
+  chart.hidden=!rows?.length;
+  if(chart.hidden)return;
+  chart.textContent=frequency+" · "+Math.min(10,rows.length)+" / "+rows.length;
+  for(const {value,count} of rows.slice(0,10)){
+    const row=document.createElement("div"),label=document.createElement("span");
+    const bar=document.createElement("progress"),number=document.createElement("b");
+    label.textContent=label.title=JSON.stringify(value);
+    bar.max=rows[0].count;bar.value=count;bar.setAttribute("aria-hidden","true");
+    number.textContent=count;
+    row.append(label,bar,number);chart.append(row);
+  }
 }
 function show(input,data){
   const chars=Array.from(input),list=$("list"),area=$("highlight");
@@ -83,7 +104,8 @@ function show(input,data){
     list.append(entry);
   });
   area.append(read([pos,chars.length]));
-  const output=data.records||data.parts?JSON.stringify(data.records??data.parts):data.preview;
+  showFrequency(data.frequencies);
+  const output=data.frequencies?JSON.stringify(data.frequencies):data.records||data.parts?JSON.stringify(data.records??data.parts):data.preview;
   $("preview").textContent=output;
   $("copy").disabled=!output;
   $("results").hidden=false;
@@ -99,6 +121,7 @@ async function run(offset=0){
   busy=true;$("run").disabled=true;invalidate();const generation=version;
   status(t[17]);
   const options=lineMode()?{lines:operation.value,context:operation.value==="keep"?Number($("context").value):0}:
+    operation.value==="frequency"?{frequency:$("frequency").value.trim()}:
     operation.value==="only"?{only:$("only").value,replacement:$("replacement").value}:
     operation.value==="replace"?{replacement:$("replacement").value}:{[operation.value]:true};
   const req={text:$("text").value,pattern:$("pattern").value,...options,

@@ -10,7 +10,7 @@
 *{box-sizing:border-box}body{margin:0;height:100vh;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;display:flex;flex-direction:column}
 header,footer{padding:10px 14px;background:var(--surface)}header{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h1{margin:0 0 7px;font-size:17px;overflow-wrap:anywhere}h2{font-size:15px;margin:0 0 10px}.actions,.pagination{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-button,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 9px;min-height:33px}button{cursor:pointer}
+button,select,textarea,#paragraph-count{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 9px;min-height:33px}button{cursor:pointer}
 button:disabled{opacity:.5;cursor:default}button.primary{background:var(--accent);border-color:var(--accent);color:white;font-weight:600}button:hover:not(.primary):not(:disabled){background:var(--bg)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}output,small{color:var(--muted)}
 main{flex:1;min-height:0;overflow:auto;padding:14px;display:grid;grid-template-columns:minmax(200px,1fr) minmax(260px,2fr);gap:12px;align-content:start}
@@ -74,6 +74,13 @@ code{display:block;overflow-wrap:anywhere;font-size:12px;margin:5px 0}#setup{gri
 <div id="slide-navigation" class="pagination" hidden>
 <button id="prev-slide"></button><output id="slide-number"></output><button id="next-slide"></button>
 <form id="slide-go" class="pagination"><label id="slide-label" for="slide-target"></label><input id="slide-target" type="number" min="1" value="1" required><button id="slide-jump" type="submit"></button></form>
+<div class="pagination" id="move-group"></div>
+</div>
+<div class="pagination" id="paragraph-sort" hidden>
+<label for="paragraph-count" id="paragraph-range"></label>
+<input id="paragraph-count" type="number" min="2" max="10000" value="2" required style="width:6.5em">
+<button id="paragraph-asc" type="button"></button><button id="paragraph-desc" type="button"></button>
+<button id="paragraph-reset" type="button"></button>
 </div>
 <form id="edit-form" method="post">
 <div class="fields"><label id="block-label" for="block"></label><select id="block" name="block"></select>

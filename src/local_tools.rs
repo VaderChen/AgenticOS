@@ -29,7 +29,7 @@ pub(crate) const APPS: [&str; 13] = [
 ];
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
     if id == crate::regex_lab::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"development",
             "name":{"en":"Regex Lab","zh-TW":"正規表示式測試","ja":"正規表現テスト","ko":"정규식 테스트"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/regex/index.html"),
@@ -53,7 +53,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::workdays::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"productivity",
             "name":{"en":"Workday Calculator","zh-TW":"工作日計算機","ja":"営業日計算","ko":"영업일 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/workdays/index.html"),
@@ -303,7 +303,7 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "table_tools", "table_join", "json_keys", "json_merge", "json_patch",
         "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace", "text_lines", "json_concat",
         "split_bill",
-        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "timesheet_total", "subnet_calc", "permission_mode", "permission_umask", "workday_calc",
+        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "timesheet_total", "subnet_calc", "permission_mode", "permission_umask", "workday_calc", "json_rank", "json_pointer_page",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -387,6 +387,12 @@ fn apple_guest_tools_are_scoped_and_share_mcp_schemas() -> Result<()> {
     let names: std::collections::HashSet<_> = entries.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), entries.len());
     assert!(names.contains("json_compare_records") && names.contains("table_join"));
+    assert!(names.contains("json_pointer_page"));
+    let paged=json!({"text":"[9007199254740993]","pointer":"/0","page":"1"});
+    assert_eq!(invoke(&format!("json_pointer_page\t{paged}"))?["chunk"],"9007199254740993");
+    assert!(names.contains("json_rank"));
+    let rank = json!({"text":"[2,3,1]","from":"array","rows_pointer":"","pointer":"","order":"asc","limit":"2"});
+    assert_eq!(invoke(&format!("json_rank\t{rank}"))?["text"], "[1,2]");
     assert!(names.contains("workday_calc"));
     let work = json!({"request":r#"{"start":"2024-02-28","offset":2,"holidays":["2024-02-29"]}"#});
     assert_eq!(invoke(&format!("workday_calc\t{work}"))?["end"], "2024-03-04");
@@ -468,7 +474,7 @@ static FIND: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "find_tools",
-        "搜尋此連線可用的工具及參數。可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、完整工具名稱、用途或 cli:、desktop:、system: 前綴。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數）。呼叫時使用 mcp_name。",
+        "搜尋此連線可用的工具及參數。可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、完整工具名稱、用途或 cli:、desktop:、system: 前綴。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數）。呼叫時使用 mcp_name。",
         &["query"],
     )
 });
@@ -476,7 +482,7 @@ static LIST: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "list_tools",
-        "依 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、關鍵字或命名空間列出此連線可用的工具。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可用 param:參數、param:參數=選項 或 param:*=選項（任一參數）篩選。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。",
+        "依 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、關鍵字或命名空間列出此連線可用的工具。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可用 param:參數、param:參數=選項 或 param:*=選項（任一參數）篩選。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。",
         &["query", "offset"],
     )
 });

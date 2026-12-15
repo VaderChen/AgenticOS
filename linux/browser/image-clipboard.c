@@ -21,33 +21,6 @@ static struct {
   size_t length, sent, received, read_header;
 } channel = {.fd=-1};
 
-static int digit(unsigned char ch) {
-  if (ch >= 'A' && ch <= 'Z') return ch-'A';
-  if (ch >= 'a' && ch <= 'z') return ch-'a'+26;
-  if (ch >= '0' && ch <= '9') return ch-'0'+52;
-  return ch == '+' ? 62 : ch == '/' ? 63 : -1;
-}
-static uint8_t *decode_png(const char *encoded,size_t bytes,size_t *length) {
-  if (bytes < 4 || bytes > CLIPBOARD_IMAGE_LIMIT || bytes%4) return NULL;
-  size_t padding = encoded[bytes-1] == '=' ? 1+(encoded[bytes-2] == '=') : 0;
-  *length = bytes/4*3-padding;
-  uint8_t *data = malloc(*length), *p = data;
-  if (!data) return NULL;
-  for (size_t n = 0; n < bytes; n += 4) {
-    int a = digit(encoded[n]), b = digit(encoded[n+1]);
-    bool last = n+4 == bytes;
-    int c = last && padding == 2 ? 0 : digit(encoded[n+2]);
-    int d = last && padding ? 0 : digit(encoded[n+3]);
-    if ((a|b|c|d) < 0) break;
-    *p++ = (a << 2) | (b >> 4);
-    if (!last || padding < 2) *p++ = (b << 4) | (c >> 2);
-    if (!last || !padding) *p++ = (c << 6) | d;
-  }
-  if (p == data+*length && image_wire_png(data,*length)) return data;
-  explicit_bzero(data,*length);
-  free(data);
-  return NULL;
-}
 static bool store_png(const uint8_t *data,size_t length) {
   if (!image_wire_png(data,length)) return false;
   size_t bytes = (length+2)/3*4;
@@ -117,11 +90,8 @@ bool browser_image_import(uint64_t now) {
 }
 bool browser_image_paste(uint64_t now) {
   if (!channel.ready || channel.operation) return false;
-  size_t bytes;
-  const char *encoded = clipboard_image(&bytes);
-  if (!encoded) return false;
   size_t png_size;
-  channel.data = decode_png(encoded,bytes,&png_size);
+  channel.data = clipboard_read_png(&png_size);
   if (!channel.data) return false;
   channel.length = png_size;
   begin(IMAGE_PUT,now);

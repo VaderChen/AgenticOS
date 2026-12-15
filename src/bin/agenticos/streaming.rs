@@ -13,10 +13,14 @@ use std::{
 };
 
 pub(super) fn run(service: &str) -> Result<()> {
-    ensure!(service == "netflix", "找不到這個影音服務");
+    ensure!(matches!(service, "netflix" | "spotify"), "找不到這個影音服務");
     let uid = unsafe { libc::geteuid() };
     ensure!(uid != 0, "影音 WebView 必須以瀏覽器帳號啟動");
-    let marker = Path::new("/var/lib/agenticos-dev/browser/streaming-webview-v1");
+    let marker = Path::new(if service == "spotify" {
+        "/var/lib/agenticos-dev/browser/streaming-spotify-v1"
+    } else {
+        "/var/lib/agenticos-dev/browser/streaming-webview-v1"
+    });
     let meta = fs::symlink_metadata(marker).context("請安裝含影音 WebView 的瀏覽器套件")?;
     ensure!(
         meta.is_file()

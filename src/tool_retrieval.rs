@@ -57,19 +57,19 @@ fn aliases(name: &str) -> &'static str {
         "bmc_query" => "bmc ipmi redfish 遠端感測器 伺服器溫度 伺服器電源狀態 機箱電源 bmc事件日誌 sel fru sdr 韌體 伺服器開機設定 remote sensor management firmware event log chassis power state サーバー管理 서버 관리",
         "bmc_listener_status" => "本機ipmi監聽 本機redfish監聽 本機bmc服務 管理服務監聽 監聽連接埠 無法監聽 管理介面是否啟動 ipmi redfish own host inbound listener health requested bound port address in use",
         "firewall_status" => "防火牆 防火牆狀態 入站防護 是否啟用防火牆 攔截封包 封鎖封包 被擋封包 暫停規則 服務放行 手動規則 放行規則 nftables iptables inbound firewall enabled rule exceptions dropped packets blocked traffic ファイアウォール 방화벽",
-        "data_pipeline" => "JSON 備選欄位|coalesce JSON fields|JSON の代替フィールド|JSON 대체 필드|彙整 JSON 欄位|collect JSON fields|JSON フィールド集約|JSON 필드 모으기|JSON 依欄位去重|保留每組最後一筆|dedup JSON rows|JSON 重複行の削除|JSON 중복 행 제거|JSON 單欄陣列|JSON 逐行清單|pluck JSON column|JSON 列抽出|JSON 열 추출|多步資料轉換|JSON 分組計數|group JSON rows by fields|JSON グループ集計|JSON 그룹별 집계|串接資料處理|篩選排序轉 CSV|多步轉換|data pipeline|chain transformations|多段データ変換|단계별 데이터 변환",
+        "data_pipeline" => "JSON 分組保留明細|group JSON with rows|JSON グループ明細|JSON 그룹별 상세|JSON 備選欄位|coalesce JSON fields|JSON の代替フィールド|JSON 대체 필드|彙整 JSON 欄位|collect JSON fields|JSON フィールド集約|JSON 필드 모으기|JSON 依欄位去重|保留每組最後一筆|dedup JSON rows|JSON 重複行の削除|JSON 중복 행 제거|JSON 單欄陣列|JSON 逐行清單|pluck JSON column|JSON 列抽出|JSON 열 추출|多步資料轉換|JSON 分組計數|group JSON rows by fields|JSON グループ集計|JSON 그룹별 집계|串接資料處理|篩選排序轉 CSV|多步轉換|data pipeline|chain transformations|多段データ変換|단계별 데이터 변환",
         "table_join" => "跨表查找 合併表格 vlookup xlookup|雙向對帳|兩表未配對列|full outer join|right join|reconcile CSV|合併 CSV|join tables|join CSV|表の結合|표 병합",
         "table_query" => "分區合計 分區平均 分區最小值 分區最大值 分區全距 每組最高價 每組最低價 各組價差 partition_min partition_max partition_range partition minimum partition maximum partition range 区分最小値 区分最大値 区分範囲差 그룹 최솟값 그룹 최댓값 그룹 범위 保留明細加總 区分合計 区分平均 表格出現次數 表格欄位出現次數 欄位出現次數 同值總次數 第幾次出現 標記重複 occurrence 出現回数 移動最小值 移動最大值 滾動最低價 滾動最高價 moving_min moving_max rolling minimum rolling maximum 移動最小値 移動最大値 이동 최솟값 이동 최댓값 分組排名 並列名次 密集排名 排行榜 rank dense_rank 前一列 後一列 上一筆 下一筆 跨列取值 lag lead previous row next row 前の行 次の行 이전 행 다음 행 順位 순위 移動加總 滾動加總 moving_sum rolling sum 移動合計 이동 합계 移動平均 滾動平均 moving_avg 移動平均線 이동평균 前筆差額 逐筆差值 分組增減 讀數變化 delta 前回差 前回比 증감 累計加總 分組累計 流水帳 餘額 running_sum 累積和 누적합계 空白筆數 缺漏值 重複筆數 資料品質 blank duplicates 四分位數 四分位距 quartile iqr 四分位範囲 사분위수 分組全距 每組首筆 每組末筆 首筆非空白 末筆非空白 期初期末 眾數 最常出現 最頻値 최빈값 中位數 median 中央値 중앙값 樞紐分析表 表格分頁 CSV分頁 不重複計數 非空白筆數 篩選表格 表格篩選 分組計數 分組加總 表格加總 分組平均 表格平均 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|partition sum|partition average|그룹 합계|그룹 평균|dense rank|moving average|rolling mean|previous row difference|running total|cumulative sum|누적 합계|CSV 全距|CSV range|CSV 範囲差|CSV 범위 차이|first nonblank by group|last nonblank by group|CSV mode|most frequent value|count distinct|count nonblank|重複なしの件数|고유값 개수|CSV 清單篩選|CSV 排除名單|CSV 多值篩選|filter CSV by list|CSV リスト抽出|CSV 목록 필터|CSV 開頭篩選|CSV 結尾篩選|CSV 排除文字|filter CSV by prefix|filter CSV by suffix|CSV 前方一致|CSV 後方一致|CSV 접두사 필터|CSV 접미사 필터|CSV 依欄去重|表格找重複|CSV 重複資料|remove duplicates by column|find duplicate rows|CSV 重複抽出|CSV 중복 제거|CSV 空白欄位|CSV 非空白|filter blank cells|CSV 空白セル|CSV 빈 셀|CSV 前幾名|top rows CSV|paginate CSV|CSV 上位|CSV 상위|CSV 樞紐分析|欄轉列|寬表轉長表|unpivot|wide to long|ピボット解除|피벗 해제|pivot table|cross tabulation|ピボットテーブル|피벗 테이블|CSV 多條件篩選|CSV 多欄排序|multi-column sort|filter CSV by multiple conditions|CSV 複数条件|CSV 다중 정렬|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|CSV 平均|CSV 最小值|CSV 最大值|CSV 出現次數|column frequency|count duplicates by column|occurrence number|列の出現回数|열별 출현 순서|average by group|CSV average|CSV minimum|CSV maximum|列の平均|그룹별 평균|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터",
         "spatial_elevation" => "聲場高度|空間音訊高度|喇叭高低|HRTF elevation|音源の高さ|음원 높이",
         "mail_draft_link" => "建立郵件連結|create mailto link|メールリンク作成|메일 링크 만들기",
         "mail_draft_parse" => "解析郵件連結|parse mailto link|メールリンク解析|메일 링크 분석",
         "desktop_mail_compose" => "開啟郵件草稿 撰寫郵件|compose email draft|メール下書き|메일 초안",
-        "calendar_availability" => "空檔分段|等長預約時段|fixed appointment slots|予約枠を分割|예약 시간 나누기|跨時區會議|跨國會議|跨時區空檔|各地上班時間|time zone meeting|cross timezone meeting|overlapping working hours|時差会議|海外との会議|시차 회의|해외 회의|會議候選時段|邀約草稿|propose meeting times|日程調整メール|회의 일정 조율|找空檔|共同空檔|各日共同時段|固定開會時間|common free time|recurring meeting time|共通の空き時間|공통 빈 시간|指定星期找空檔|週末空檔|weekend availability|availability by weekday|曜日別の空き時間|요일별 빈 시간|避開午休|排除時段|exclude lunch break|昼休みを除く|점심시간 제외|會議緩衝|平日空檔|meeting buffer|weekday availability|查詢日曆空檔|會議空閒時段|find free time|calendar availability|free slots|空き時間を検索|빈 시간 찾기",
-        "calendar_query" => "行程摘要|複製議程|行程郵件|agenda email|予定一覧|일정 요약|查詢日曆|查詢行程|行事曆|list calendar events|search calendar|予定を検索|일정 검색",
+        "calendar_availability" => "排除休假日找空檔|指定日期排除時段|exclude vacation dates|skip dates when scheduling|休暇を除外して空き時間を検索|휴가일 제외 빈 시간|空檔分段|等長預約時段|fixed appointment slots|予約枠を分割|예약 시간 나누기|跨時區會議|跨國會議|跨時區空檔|各地上班時間|time zone meeting|cross timezone meeting|overlapping working hours|時差会議|海外との会議|시차 회의|해외 회의|會議候選時段|邀約草稿|propose meeting times|日程調整メール|회의 일정 조율|找空檔|共同空檔|各日共同時段|固定開會時間|common free time|recurring meeting time|共通の空き時間|공통 빈 시간|指定星期找空檔|週末空檔|weekend availability|availability by weekday|曜日別の空き時間|요일별 빈 시간|避開午休|排除時段|exclude lunch break|昼休みを除く|점심시간 제외|會議緩衝|平日空檔|meeting buffer|weekday availability|查詢日曆空檔|會議空閒時段|find free time|calendar availability|free slots|空き時間を検索|빈 시간 찾기",
+        "calendar_query" => "行程摘要|匯出日曆|匯出行程|iCalendar|export calendar ICS|予定をエクスポート|일정 내보내기|複製議程|行程郵件|agenda email|予定一覧|일정 요약|查詢日曆|查詢行程|行事曆|list calendar events|search calendar|予定を検索|일정 검색",
         "calendar_create" => "新增行程|新增日曆活動|create calendar event|予定を追加|일정 추가",
         "calendar_update" => "修改行程|行程改期|update calendar event|予定を変更|일정 변경",
         "calendar_delete" => "刪除行程|刪除日曆活動|delete calendar event|予定を削除|일정 삭제",
-        "regex_test" => "正規表示式 正則表達式 捕獲群組 擷取欄位 取代預覽 regex regexp|指定筆次取代|取代第幾筆|replace selected regex matches|指定した一致を置換|지정한 항목 바꾸기|正規表示式篩行|保留符合行|排除符合行|regex filter lines|正規表現で行抽出|정규식 줄 필터|正規表示式切分|regex split|正規表現で分割|정규식 분할|正規表示式擷取 CSV|regex extract csv|正規表現でCSV抽出|정규식 CSV 추출|regex extract records|regex tester|regex lab|regular expression|regex match|regex replace|正規表現テスト|정규식 테스트",
+        "regex_test" => "正規表示式 正則表達式 捕獲群組 擷取欄位 取代預覽 regex regexp|正規表示式出現次數|群組次數統計|regex frequency|正規表現の出現回数|정규식 빈도|指定筆次取代|取代第幾筆|replace selected regex matches|指定した一致を置換|지정한 항목 바꾸기|正規表示式篩行|保留符合行|排除符合行|regex filter lines|正規表現で行抽出|정규식 줄 필터|正規表示式切分|regex split|正規表現で分割|정규식 분할|正規表示式擷取 CSV|regex extract csv|正規表現でCSV抽出|정규식 CSV 추출|regex extract records|regex tester|regex lab|regular expression|regex match|regex replace|正規表現テスト|정규식 테스트",
         "data_checksums" => "校驗碼工具|比對校驗碼|資料雜湊|CRC32|CRC-32|SHA256 比對|Base64 校驗碼|verify checksum|data checksums|チェックサム|체크섬",
         "uuid_generate" => "產生 UUID|批次產生識別碼|建立 GUID|generate UUID|new GUID|UUID を生成|UUID 생성",
         "uuid_inspect" => "Windows GUID 位元組|UUID Base64URL|GUID little endian|GUID バイト順|GUID 바이트 순서|檢查 UUID|解析 UUID 時間|UUID v1 轉 v6|UUID v6 轉 v1|UUID v1 時間|UUID v6 時間|convert UUID v1 to v6|convert UUID v6 to v1|UUID 格式轉換|inspect UUID|decode UUID timestamp|UUID を解析|UUID 분석",
@@ -84,7 +84,7 @@ fn aliases(name: &str) -> &'static str {
         "mines_hint" => "踩地雷提示|掃雷提示|minesweeper hint|マインスイーパー ヒント|지뢰찾기 힌트",
         "starlight_play" => "星光迴路試走|模擬星光步驟|starlight circuit play|星の回路 試行|별빛 회로 시뮬레이션",
         "starlight_hint" => "星光迴路提示|starlight circuit hint|星の回路 ヒント|별빛 회로 힌트",
-        "workday_calc" => "工作日計算機|工作天數|推算到期日|補班日|business days|workday calculator|working days|営業日計算|영업일 계산기",
+        "workday_calc" => "工作日計算機|輪班週期|做二休二|輪班工作日|rotating shift schedule|交替勤務|교대 근무|每月工作日|按月統計工作天數|monthly workdays|月別営業日|월별 영업일|工作天數|推算到期日|補班日|business days|workday calculator|working days|営業日計算|영업일 계산기",
         "timesheet_total" => "工時計算機 工時 班次 週報 月報|匯入班次|貼上工時表|timesheet TSV|勤務表の取り込み|근무표 가져오기|統計工時|工時週報|工時月報|工時日報|weekly timesheet|monthly timesheet|勤務時間の集計|근무 시간 집계|工時表|合計工時|跨日班次|timesheet|shift hours|勤務時間計算|근무 시간 계산기",
         "subnet_calc" => "子網計算器|網段計算|子網路遮罩|CIDR|subnet calculator|netmask|サブネット計算機|서브넷 계산기",
         "permission_mode" => "ls -l 權限|ls permissions|檔案權限換算|八進位權限|chmod|file permissions|symbolic permissions|ファイル権限|파일 권한",
@@ -103,15 +103,17 @@ fn aliases(name: &str) -> &'static str {
         "json_apply" => "套用差異|套用 JSON Patch|搬移 JSON 欄位|複製 JSON 欄位|move JSON field|copy JSON field|JSON フィールド移動|JSON 필드 복사|預覽 JSON 差異|apply JSON Patch|JSON パッチ適用|JSON 패치 적용",
         "json_patch" => "產生差異|產生 JSON Patch|比對 JSON 設定檔|generate JSON Patch|JSON パッチ生成|JSON 패치 생성",
         "json_find_key" => "搜尋 JSON 鍵名|遞迴尋找 JSON 欄位|find JSON key|recursive JSON search|JSON キー検索|JSON 키 검색",
+        "json_pointer_page" => "分頁取出 JSON 欄位|JSON 分頁讀取|page JSON value|JSON 項目をページ表示|JSON 값 페이지",
+        "json_rank" => "json排名 json陣列排名 jsonl排名 依欄位排名|rank JSON records|top JSON rows|JSON 配列のランキング|JSON 순위",
         "json_keys" => "列出 JSON 鍵名|JSON 欄位清單|JSON 陣列索引|list JSON keys|JSON array indices|JSON キー一覧|JSON 키 목록",
         "json_pointer" => "JSON Pointer|JSON 取值|擷取 JSON 欄位|extract JSON field|JSON 値の抽出|JSON 값 추출",
-        "json_tools" => "JSON 物件陣列轉欄陣列 列轉欄 欄轉列|JSON 欄轉列|JSON records to columns|JSON columns to records|JSON 列指向|JSON 열 변환|JSON 鍵值對|JSON 鍵值對轉物件|JSON object entries|JSON from entries|JSON キーと値のペア|JSON 키 값 쌍|JSON 陣列反轉|JSON 出現次數|JSONL 次數統計|JSON frequency|JSONL frequency|JSON 出現回数|JSON 빈도|JSONL 反轉順序|reverse JSON array|reverse JSONL records|JSON 逆順|JSON 역순|JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
+        "json_tools" => "移除 JSON null 欄位|JSON 鍵名轉駝峰|JSON 鍵名轉蛇形|JSON camelCase keys|JSON snake_case keys|JSON キーをキャメルケースに変換|JSON 키 스네이크 케이스|strip JSON null fields|JSON null 項目削除|JSON null 필드 제거|JSON 物件陣列轉欄陣列 列轉欄 欄轉列|JSON 欄轉列|JSON records to columns|JSON columns to records|JSON 列指向|JSON 열 변환|JSON 鍵值對|JSON 鍵值對轉物件|JSON object entries|JSON from entries|JSON キーと値のペア|JSON 키 값 쌍|JSON 陣列反轉|JSON 出現次數|JSONL 次數統計|JSON frequency|JSONL frequency|JSON 出現回数|JSON 빈도|JSONL 反轉順序|reverse JSON array|reverse JSONL records|JSON 逆順|JSON 역순|JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
         "calculate_integer" => "程式設計計算機 整數運算 位元運算 二補數 位移 十六進位 二進位 進位轉換 programmer calculator bitwise shift hexadecimal binary ビット演算 비트 연산",
         "calculate" => "單位換算 角度換算 排版換算 點數換算 弧度換算 角分 角秒 CSS 像素 angle conversion typography points csspx 角度変換 각도 변환 食譜換算 量米杯 量杯換算 湯匙換算 茶匙換算 頻率換算 頻寬換算 傳輸速率換算 能量換算 功率換算 壓力換算 長度換算 溫度換算 公里英里 攝氏華氏 容量換算 unit conversion convert units 単位変換 단위 변환 計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기 科學計算機 三角函數 正弦 餘弦 正切 反三角函數 弧度 對數 指數函數 trigonometry logarithm 関数電卓 三角関数 対数 삼각함수|data rate conversion|frequency conversion|power conversion|energy conversion|pressure conversion|scientific calculator|공학용 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
         "plan_handoff" => "計畫交接摘要 任務交接|接手任務|plan handoff|task handover|計画の引き継ぎ|계획 인계",
         "plan_status" => "計畫步驟清單 計畫檢查點 計画のステップ 計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress|plan checklist|plan step status|계획 단계",
-        "search_plans" => "哪些計畫有工具失敗|找失敗步驟|plans with failed tools|失敗したツールのある計画|도구 실패 기록|搜尋計畫|搜尋計畫步驟|依步驟找計畫|search plans by step|找背景任務|哪些計畫等待回覆|找待處理的計畫|哪些計畫可以繼續|查詢已達回合上限的計畫|resumable plans|search plans|find background tasks|plans waiting for an answer|計画を探す|계획 검색",
+        "search_plans" => "依工具名稱搜尋計畫|哪些計畫用過|search plans by tool|哪些計畫有工具失敗|找失敗步驟|plans with failed tools|失敗したツールのある計画|도구 실패 기록|搜尋計畫|搜尋計畫步驟|依步驟找計畫|search plans by step|找背景任務|哪些計畫等待回覆|找待處理的計畫|哪些計畫可以繼續|查詢已達回合上限的計畫|resumable plans|search plans|find background tasks|plans waiting for an answer|計画を探す|계획 검색",
         "transform_plan_evidence" => "整理計畫證據|轉換計畫證據|篩選背景讀值|transform plan evidence|filter plan evidence|計画の証拠を変換|계획 근거 변환",
         "plan_evidence" => "計畫證據|背景任務讀值|背景計畫原始輸出|查計畫證據參照|plan evidence|background task evidence|background plan output|計画の証拠|계획 근거",
         "current_identity" => {
@@ -268,14 +270,14 @@ fn aliases(name: &str) -> &'static str {
         "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|計算空白格|試算表空白格|COUNTBLANK|試算表正負數統計|試算表收支小計|Excel SUMIF|Excel COUNTIF|Excel positive and negative totals|Excel count blank cells|Excel 空白セルの数|Excel 빈 셀 개수|試算表中位數|試算表四分位數|Excel median|Excel quartiles|Excel 中央値|Excel 四分位数|Excel 중앙값|Excel 사분위수|試算表百分位數|Excel percentile|Excel パーセンタイル|Excel 백분위수|試算表變異數|Excel variance|Excel 分散|Excel 분산|試算表標準差|Excel standard deviation|Excel 標準偏差|Excel 표준편차|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
         "spreadsheet_save" => "Excel XLSX 試算表 活頁簿 公式 編輯 儲存 另存|spreadsheet Excel workbook edit save create XLSX",
         "spreadsheet_update" => "試算表線性內插 Excel XLSX 試算表 儲存原檔 原活頁簿 向上填滿 向下填滿 向右填滿 向左填滿|線性內插|線性趨勢|線性預測|linear trend fill|線形トレンド|선형 추세|interpolate spreadsheet gaps|線形補間|선형 보간|等比數列|等比填滿|geometric series|growth fill|等比数列|등비수열|試算表日期填滿|月底填滿|每季填滿|年度日期|月末平日|quarterly dates|month end fill|last weekday|月末日|월말 날짜|工作日填滿|按月填滿|fill weekdays|fill monthly dates|日付の連続入力|날짜 채우기|試算表編號遞增|流水號填滿|fill serial numbers|連番入力|일련번호 채우기|循環填滿 重複週期 班表填滿|repeat pattern fill|試算表略過空白貼上|Excel paste skip blanks|Excel 空白セルを無視|Excel 빈 셀 건너뛰기|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
-        "office_update" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
+        "office_update" => "更新Word段落排序 反轉投影片順序 更新簡報標題排序|sort slides by title in place|sort Word paragraphs in place|倒排簡報|reverse slide order|スライドを逆順にする|슬라이드 순서 뒤집기|Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
         "office_pdf" => "Word PowerPoint DOCX PPTX PDF|文件匯出 PDF|簡報匯出 PDF|export Word to PDF|export PowerPoint to PDF|文書をPDFに変換|문서 PDF로 내보내기",
         "spreadsheet_pdf" => "Excel XLSX PDF|試算表匯出 PDF|export Excel to PDF|表をPDFに変換|엑셀 PDF로 내보내기",
         "document_read" => "文件編輯器 讀取純文字 Markdown 程式碼|read UTF-8 text document|テキストを読む|텍스트 읽기",
         "document_create" => "文件編輯器 建立純文字檔|create UTF-8 text file|テキスト作成|텍스트 만들기",
         "document_update" => "文件編輯器 修改文字檔 插入段落|edit UTF-8 text file|テキスト編集|텍스트 편집",
-        "office_read" => "Word PowerPoint DOCX PPTX 開啟 段落 投影片 讀取文件 全部取代 すべて置換 모두바꾸기|read Word PowerPoint document paragraphs slides|全部取代文件文字|全部取代簡報文字|replace all in Word|replace all in PowerPoint|文書をすべて置換|문서 모두 바꾸기|搜尋文件文字|搜尋簡報文字|尋找投影片|find text in Word|search PowerPoint slides|文書内を検索|スライドを検索|문서 본문 검색|슬라이드 검색",
-        "office_save" => "Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 編輯段落 投影片 儲存 另存|edit create save Word PowerPoint document slides|另存含新增投影片的簡報|append slides and save as copy",
+        "office_read" => "Word段落排序 預覽段落排序 反轉投影片順序 投影片標題排序|預覽簡報標題排序|sort slides by title|スライドをタイトル順に並べ替え|슬라이드 제목순 정렬|正文升冪|段落降冪|sort Word paragraphs|段落の並べ替え|단락 정렬|倒排簡報|reverse slide order|スライドを逆順にする|슬라이드 순서 뒤집기|Word PowerPoint DOCX PPTX 開啟 段落 投影片 讀取文件 全部取代 すべて置換 모두바꾸기|read Word PowerPoint document paragraphs slides|全部取代文件文字|全部取代簡報文字|replace all in Word|replace all in PowerPoint|文書をすべて置換|문서 모두 바꾸기|搜尋文件文字|搜尋簡報文字|尋找投影片|find text in Word|search PowerPoint slides|文書内を検索|スライドを検索|문서 본문 검색|슬라이드 검색",
+        "office_save" => "段落排序另存新檔 反轉投影片順序 簡報標題排序另存新檔|save slides sorted by title|save a sorted Word copy|倒排簡報|reverse slide order|スライドを逆順にする|슬라이드 순서 뒤집기|Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 編輯段落 投影片 儲存 另存|edit create save Word PowerPoint document slides|另存含新增投影片的簡報|append slides and save as copy",
         "host_archive_verify" => {
             "驗證封存檔 驗證壓縮檔完整性 檢查壓縮檔損毀 測試壓縮檔 CRC 校驗 ZIP TAR TGZ unzip -t gzip -t verify archive integrity test damaged archive archive checksum アーカイブの検証 압축 파일 무결성 검사"
         }
@@ -296,7 +298,8 @@ fn aliases(name: &str) -> &'static str {
         "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
         "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
         "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|選取檔案指定行範圍|select line range in file|行範囲を選択|파일 줄 범위 선택|go to line in file|open file at line|show this line in editor",
-        "desktop_file_selection" => "選取相同副檔名|檔案全選|反向選取|檔案勾選模式|select same extension|invert file selection|同じ拡張子を選択|같은 확장자 선택",
+        "selected_files" => "列出已選檔案|目前選取的檔案|選了哪些檔案|list selected files|選択中のファイル|선택한 파일 목록",
+        "desktop_file_selection" => "選取相同大小|選取同樣大小的檔案|select same size files|同じサイズのファイルを選択|같은 크기 파일 선택|選取同類檔案|選取相同類別|select same file category|同種のファイルを選択|같은 종류 파일 선택|選取相同副檔名|選取相同主檔名|只選檔案|只選資料夾|select same stem|select files only|select folders only|同じファイル名を選択|같은 기본 이름 선택|檔案全選|反向選取|檔案勾選模式|select same extension|invert file selection|同じ拡張子を選択|같은 확장자 선택",
         "desktop_yourdesk_site_search" => "YourDesk 搜尋站台|查找遠端桌面|search saved sites|接続先を検索|사이트 검색",
         "desktop_yourdesk_sites" => "YourDesk 常用站台|list saved sites|接続先一覧|저장된 사이트",
         "desktop_yourdesk_site_save" => "YourDesk 儲存站台|站台改名|save site|接続先を保存|사이트 저장",
@@ -311,7 +314,7 @@ fn aliases(name: &str) -> &'static str {
         "desktop_yourdesk_display" => "YourDesk 切換螢幕|遠端螢幕編號|switch remote monitor|画面切替|화면 전환",
         "desktop_slide_range" => "範圍放映|指定頁面放映|簡報區間播放|play slide range|範囲再生|구간 재생",
         "desktop_slide_jump" => "簡報跳頁 投影片跳頁|放映指定頁碼|跳到第幾張投影片|go to slide|jump to slide|スライドに移動|슬라이드 이동",
-        "desktop_slide_show" => "簡報放映|簡報雷射筆|簡報白屏|slide laser pointer|presentation white screen|レーザーポインター|레이저 포인터|投影片自動換頁|簡報循環播放|slide show|presentation autoplay|slideshow controls|スライドショー|슬라이드 쇼",
+        "desktop_slide_show" => "簡報放映|簡報畫筆|投影片手寫標註|清除投影片筆跡|slide pen|clear slide ink|スライドに書き込む|슬라이드 펜|簡報雷射筆|簡報白屏|slide laser pointer|presentation white screen|レーザーポインター|레이저 포인터|投影片自動換頁|簡報循環播放|slide show|presentation autoplay|slideshow controls|スライドショー|슬라이드 쇼",
         "desktop_text_lines" => "文字編輯器合併行 上方插入行 下方插入行 增加縮排 減少縮排 刪除整行 移動選取行 複製整行 復原草稿 重做編輯|insert line above|insert line below|indent lines|outdent lines|行挿入 インデント|줄 삽입 들여쓰기|join lines|delete selected lines|move editor lines|duplicate lines|undo editor change",
         "desktop_text_position" => "文字編輯器游標位置 目前行號與欄號 編集カーソル位置 편집기 커서 위치|editor cursor position|current line and column|verify editor location|編輯器選取字數|editor selection character count|選択文字数|선택한 문자 수",
         "host_tag_search" => {
@@ -392,6 +395,8 @@ fn aliases(name: &str) -> &'static str {
         "desktop_clipboard_history_status" => {
             "剪貼簿記錄狀態|剪貼簿歷史筆數|已釘選的剪貼簿筆數|clipboard history status|pinned clipboard count|クリップボード履歴の件数|클립보드 기록 상태"
         }
+        "desktop_focus_timer" => "查詢番茄鐘|專注計時剩餘時間|番茄鐘狀態|pomodoro status|focus timer remaining|ポモドーロの残り時間|집중 타이머 상태",
+        "desktop_control_focus_timer" => "開始番茄鐘|啟動番茄鐘|暫停番茄鐘|繼續番茄鐘|重設番茄鐘|開始專注計時|start pomodoro|pause focus timer|resume pomodoro|reset pomodoro|ポモドーロを開始|집중 타이머 시작",
         "desktop_widgets" => "桌面小工具|Widget 排列|查看桌面小工具|list desktop widgets|widget layout|ウィジェット一覧|위젯 목록",
         "desktop_place_widget" => "移動桌面小工具|移動 Widget|調整 Widget 大小|調整小工具尺寸|move widget|resize widget|ウィジェットを移動|위젯 크기 조절",
         "desktop_set_widget" => "新增桌面小工具|隱藏 Widget|新增 Widget|show widget|hide widget|ウィジェットを追加|위젯 추가",
@@ -435,6 +440,7 @@ fn aliases(name: &str) -> &'static str {
         "desktop_control_stopwatch" => "開始碼表|暫停碼表|繼續碼表|碼表分圈|撤銷上次分圈|碼表撤銷分圈|undo last lap|直前のラップを取り消す|마지막 랩 취소|碼表歸零|start stopwatch|pause stopwatch|resume stopwatch|record lap|reset stopwatch|ストップウォッチを開始|ラップを記録|스톱워치 시작|구간 기록",
         "desktop_stopwatch" => "查看碼表|碼表狀態|分圈紀錄|stopwatch status|show laps|ストップウォッチの状態|스톱워치 상태",
         "desktop_rename_timer" => "計時器改名 重新命名倒數計時器|更改計時器名稱|rename timer|rename countdown|タイマーの名前を変更|타이머 이름 변경",
+        "desktop_timer_group" => "全部暫停計時器|暫停所有倒數|繼續所有倒數|清除已到期計時器|pause all timers|resume all timers|clear finished timers|タイマーをすべて一時停止|모든 타이머 일시 정지",
         "desktop_control_timer" => "暫停計時器 延長計時器 倒數加一分鐘 複製計時器 複製倒數 縮短計時器 倒數減一分鐘|shorten timer|subtract a minute from the timer|タイマーを短縮|타이머 단축|duplicate timer|タイマーを複製|타이머 복제|add a minute to the timer|extend timer|タイマーを延長|타이머 연장|繼續計時器|重新開始計時器|取消計時器|移除倒數|pause timer|resume timer|restart timer|cancel timer|タイマーを一時停止|タイマーをキャンセル|타이머 일시 정지|타이머 취소",
         "desktop_timers" => {
             "計時器 倒數計時 倒數還有多久 剩餘計時 幾個倒數 倒數時間 timer timers countdown countdowns remaining countdown time タイマー カウントダウン 타이머 카운트다운"
@@ -458,6 +464,7 @@ fn aliases(name: &str) -> &'static str {
         "desktop_move_group" => "將多個已開啟視窗一起移到背景桌面 整組搬移視窗|move multiple windows together to another workspace",
         "desktop_move_window" => "移至新桌面 移到背景桌面 移動視窗到虛擬桌面|move window to desktop",
         "desktop_window_geometry" => "視窗位置 視窗尺寸 視窗座標|window geometry|window size|window position",
+        "desktop_window_action" => "切換視窗 聚焦視窗 還原最小化視窗 最小化視窗 帶到最前方|focus window|bring window to front|minimize window|ウィンドウを最小化|창 최소화",
         "desktop_place_window" => "貼齊上方三分之一 貼齊中間列 上方三分之二 下方三分之二 視窗三欄 三欄貼齊 視窗三等分 三分之一 三分之二 視窗置中 視窗貼齊 最大化視窗 還原視窗 視窗靠左 視窗靠右 背景視窗置中 背景視窗貼齊 背景視窗最大化|top third of screen|bottom two thirds|left two thirds|right two thirds|左側三分之二|右側三分之二|左3分の2|오른쪽 3분의 2|left third|middle third|right third|snap to thirds|ウィンドウを3分割|창 3분할|tile background window|バックグラウンドのウィンドウ配置|백그라운드 창 정렬|center window|snap window|tile window|中央に配置|창 가운데 정렬",
         "desktop_arrange_group" => "三窗上下排列 三列排列 背景三列排列 三窗排列 四窗排列 三窗並排 四格排列 視窗群組排列 左主右雙窗 右主左雙窗 上主下雙窗 下主上雙窗 右側主窗 上方主窗 下方主窗 背景三欄排列|tile three rows|stack three windows|3 行に並べる|세 행으로 배치|right-stack|top-stack|bottom-stack|main window on the right|右にメインウィンドウ|오른쪽 주 창|tile three windows|tile four windows|window grid|3つのウィンドウを並べる|창 4개 배치",
         "desktop_pair_windows" => "視窗並排 並排視窗 左右分割 上下分割 背景桌面並排|tile background windows|side by side windows|pair windows|tile two windows",
@@ -477,6 +484,9 @@ fn aliases(name: &str) -> &'static str {
         "terminal_tabs" => "終端機分頁 分頁名稱 終端機標籤 終端機窗格 終端機頁籤 터미널탭 ターミナルのタブ|terminal tabs|terminal panes",
         "terminal_reopen_status" => "能否重新開啟終端機分頁 最近關閉的終端機分頁 終端機分頁復原 終端機分頁還原 최근 닫은 터미널 탭 閉じたターミナルのタブ|recently closed terminal tabs|can reopen terminal tabs",
         "terminal_layout" => "已儲存的終端機配置 終端機版面配置 保存的終端機分頁窗格 終端機窗格排列 ターミナルの保存済みレイアウト 터미널 저장 레이아웃|saved terminal layout|terminal pane arrangement|terminal window group",
+        "file_focus_tab" => "切換檔案管理員分頁|切換檔案總管分頁|switch file manager tab|ファイルマネージャーのタブを切り替え|파일 관리자 탭 전환",
+        "file_place_tab" => "移動檔案管理員分頁|排列檔案總管分頁|reorder file manager tabs|ファイルのタブを移動|파일 관리자 탭 순서 변경",
+        "file_duplicate_tab" => "複製檔案管理員分頁|複製檔案總管分頁|duplicate file manager tab|ファイルのタブを複製|파일 관리자 탭 복제",
         "file_manager_tabs" => "檔案管理員分頁 檔案總管分頁 檔案分頁 開著的資料夾 開著哪些資料夾 已開啟的資料夾 瀏覽中的資料夾 파일관리자탭 ファイルマネージャーのタブ|file manager tabs|file explorer tabs|currently open folders|folders are open|folders am i browsing",
         "saved_file_layout" => "已儲存的檔案分頁配置 檔案總管保存的分頁組合 ファイルの保存済みタブ配置 저장된 파일 탭 레이아웃|saved file manager tab arrangement|saved file tab layout",
         "desktop_control_screen_saver" => "設定螢幕保護|關閉螢幕保護|切換動畫桌布|預覽水族箱|set screen saver|preview aquarium|set live wallpaper|スクリーンセーバーを設定|화면 보호기 설정",
@@ -535,6 +545,7 @@ fn aliases(name: &str) -> &'static str {
         "directory_disk_usage" => {
             "磁碟占用排行 磁碟佔用排行 目錄用量排行 子目錄占用 子目錄佔用 最大的資料夾 哪些資料夾最占空間 哪些資料夾最佔空間 磁碟用量來源 rank disk usage directories subdirectories|largest directories|largest subdirectories|disk usage by directory|top disk usage|space hogs"
         }
+        "directory_empty_files" => "空檔案 零位元組檔案|尋找空檔案|find empty files|zero byte files|空のファイルを検索|빈 파일 찾기",
         "directory_empty_folders" => {
             "空資料夾 空目錄 空白資料夾|尋找空資料夾|找出空目錄|find empty folders|list empty directories|空のフォルダを検索|빈 폴더 찾기"
         }
@@ -718,6 +729,7 @@ fn aliases(name: &str) -> &'static str {
         "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
         "list_tool_results" => "待處理工具 工具紀錄 工具耗時 工具失敗次數 工具紀錄摘要 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄|未解決操作|unresolved operations|未解決の操作|미해결 작업|tool history summary|previous tool results|tool history",
         "search_tool_result" => "工具輸出搜尋 搜尋工具輸出 搜尋工具結果 工具結果內找字 工具結果關鍵字|從尾端搜尋工具結果|工具輸出最後一次出現|search tool output backwards|last occurrence in tool output|search within tool output find text in tool result",
+        "read_tool_result_field_page" => "分頁讀取工具結果欄位|工具輸出長欄位|page large tool result field|ツール結果フィールドのページ|도구 결과 필드 페이지",
         "read_tool_result_field" => "讀取工具結果JSON欄位 工具結果欄位 工具輸出欄位 讀取JSON欄位 JSON指標 已存工具欄位 extract JSON field from tool result inspect result JSON pointer",
         "transform_tool_result" => "工具結果備選欄位|fallback tool result fields|ツール結果の代替フィールド|도구 결과 대체 필드|彙整多筆工具結果|合併多次量測|collect tool results|ツール結果の集約|도구 결과 모으기|串接工具結果分頁|append tool result pages|ツール結果のページ連結|도구 결과 페이지 연결|工具結果依欄位去重|dedup tool results|ツール結果の重複削除|도구 결과 중복 제거|工具結果逐行清單|工具結果單欄取值|pluck tool results|ツール結果の列抽出|도구 결과 열 추출|工具結果批次取欄|工具結果分組計數|group tool results|ツール結果のグループ集計|도구 결과 그룹별 집계|工具結果排名|工具結果前幾名|rank tool results|top JSON rows|ツール結果の順位|도구 결과 순위|篩選工具結果|篩選 JSON 陣列|filter tool results|filter JSON rows|ツール結果を絞り込む|도구 결과 필터링|比對工具輸出文字|套用工具結果差異|合併兩份工具結果|join tool results|diff tool outputs|工具結果最後幾筆|截取 JSON 陣列|slice JSON array|tail tool output|JSON 配列の末尾|JSON 배열 마지막 항목|擷取巢狀 JSON 陣列|extract nested JSON arrays|JSONL 展開陣列|擷取 JSON 陣列欄位|JSONL 取欄|project JSON array fields|extract JSONL fields|JSON 配列の列抽出|JSON 배열 필드 추출|轉換工具結果|擷取工具輸出指定行|工具結果關鍵字前後文|extract lines from tool output|tool result matching lines with context|ツール出力から行を抽出|도구 출력 줄 추출|串接工具結果|處理上一步輸出|工具結果雜湊|transform tool result|pipe previous tool output|ツール結果を変換|도구 결과 변환",
         "compare_tool_records" => "依識別欄位比對工具結果|依 ID 比對工具結果|比對重新排序的清單|compare tool results by key|ツール結果をキーで比較|도구 결과 키 비교",
@@ -890,9 +902,17 @@ pub(super) fn search<'a>(
                     score += 10;
                     longest_alias = longest_alias.max(alias.len());
                 }
-            } else if let Some(compact) = &compact
-                && let Some(start) = compact.find(alias)
-            {
+            } else if let Some(compact) = &compact {
+                // 查詢已轉為小寫。中英混合別名也要套用相同的英文字母規則。
+                let alias = if alias.bytes().any(|b| b.is_ascii_uppercase()) {
+                    alias_buffer.clear();
+                    alias_buffer.push_str(alias);
+                    alias_buffer.make_ascii_lowercase();
+                    alias_buffer.as_str()
+                } else {
+                    alias
+                };
+                let Some(start) = compact.find(alias) else { continue };
                 // 完整用途（例如「IP丟棄」）優先於其中單獨出現的工具名稱（ip）。
                 if compact == alias {
                     score += 50;
@@ -957,12 +977,24 @@ pub(super) fn search<'a>(
 
 // 依工具宣告的參數篩選。只有明列的選項才能證明支援指定值。
 pub(super) fn filter_query(text: &str) -> bool {
-    text.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("param:"))
+    text.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("is:"))
+        || text.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("param:"))
         || text.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("args:") || prefix.eq_ignore_ascii_case("name:"))
+}
+
+pub(super) fn transformable(tool: &Tool) -> bool {
+    tool.namespace == "cli" && cli::plan_diagnostic(tool.name())
+}
+
+#[derive(Clone, Copy)]
+enum ToolKind {
+    Transformable,
+    Core,
 }
 
 #[derive(Default)]
 struct CatalogFilters<'a> {
+    kind: Option<ToolKind>,
     app: Option<&'a str>,
     name: Option<&'a str>,
     fields: Vec<(&'a str, Option<&'a str>)>,
@@ -971,6 +1003,11 @@ struct CatalogFilters<'a> {
 
 impl CatalogFilters<'_> {
     fn matches(&self, tool: &Tool) -> bool {
+        match self.kind {
+            Some(ToolKind::Transformable) if !transformable(tool) => return false,
+            Some(ToolKind::Core) if !core(tool.namespace, tool.name()) => return false,
+            _ => {}
+        }
         if let Some(pattern) = self.name {
             let name = tool.name();
             let matches = match pattern.split_once('*') {
@@ -1013,6 +1050,20 @@ fn catalog_filters(mut text: &str) -> Option<(CatalogFilters<'_>, &str)> {
         let (prefix, rest) = text.split_once(':')?;
         let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let field = &rest[..end];
+        if prefix.eq_ignore_ascii_case("is") {
+            if filters.kind.is_some() {
+                return None;
+            }
+            filters.kind = Some(if field.eq_ignore_ascii_case("transformable") {
+                ToolKind::Transformable
+            } else if field.eq_ignore_ascii_case("core") {
+                ToolKind::Core
+            } else {
+                return None;
+            });
+            text = rest[end..].trim_start();
+            continue;
+        }
         if prefix.eq_ignore_ascii_case("name") {
             if filters.name.is_some() || field.is_empty() || field == "*" || field.len() > 160
                 || field.matches('*').count() > 1
@@ -1068,7 +1119,7 @@ pub(super) fn search_catalog<'a>(
         }
         return search(candidates, text, limit, available);
     }
-    if text.is_empty() && (params.name.is_some() || params.exact_count.is_some() || !params.fields.is_empty()) {
+    if text.is_empty() && (params.kind.is_some() || params.name.is_some() || params.exact_count.is_some() || !params.fields.is_empty()) {
         return catalog.iter(filter)
             .filter(|tool| supports(tool) && available(tool))
             .take(limit)
@@ -1231,7 +1282,7 @@ pub fn find_tools_cli(
     args: impl Iterator<Item = String>,
     read_system_manifest: impl FnOnce() -> Option<String>,
 ) -> Result<()> {
-    const USAGE: &str = "用法  agenticos --find-tools [查詢] [--limit 1-32] [--offset 筆數] [--json]\n  可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*，查詢內建應用程式相關工具，可在名稱後接參數條件、用途或工具 ID，例如 app:development.json param:mode=sort。查詢可用完整識別碼或 cli:、desktop:、system: 前綴。可在用途前加 param:參數 或 param:參數=選項，不知道參數名稱時可用 param:*=選項，例如 cli:param:filter param:*=regex。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。name:json_* 可依工具短名稱篩選，最多一個星號。省略關鍵字可瀏覽目錄。";
+    const USAGE: &str = "用法  agenticos --find-tools [查詢] [--limit 1-32] [--offset 筆數] [--json]\n  可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*，查詢內建應用程式相關工具，可在名稱後接參數條件、用途或工具 ID，例如 app:development.json param:mode=sort。查詢可用完整識別碼或 cli:、desktop:、system: 前綴。可在用途前加 param:參數 或 param:參數=選項，不知道參數名稱時可用 param:*=選項，例如 cli:param:filter param:*=regex。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。name:json_* 可依工具短名稱篩選，最多一個星號。省略關鍵字可瀏覽目錄。";
     let mut args = args;
     let mut query = None;
     let mut limit = None;
@@ -1453,6 +1504,37 @@ mod tests {
                 expected,
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn slide_title_queries_select_the_requested_action() {
+        let catalog = ["office_read", "office_save", "office_update", "sort"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for (query, expected) in [
+            ("預覽簡報標題排序", "office_read"),
+            ("sort slides by title", "office_read"),
+            ("スライドをタイトル順に並べ替え", "office_read"),
+            ("슬라이드 제목순 정렬", "office_read"),
+            ("簡報標題排序另存新檔", "office_save"),
+            ("更新簡報標題排序", "office_update"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn word_paragraph_queries_distinguish_sort_from_document_edits() {
+        let catalog = ["office_read", "office_save", "office_update", "sort"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for (query, expected) in [
+            ("Word 段落排序", "office_read"),
+            ("預覽段落排序", "office_read"),
+            ("更新WORD段落排序", "office_update"),
+            ("段落排序另存新檔", "office_save"),
+            ("排序", "sort"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
         }
     }
 
@@ -1860,7 +1942,7 @@ mod tests {
 
     #[test]
     fn json_tools_discovery_by_task() {
-        for query in ["驗證 JSON", "pretty print JSON", "JSON 整形", "JSON 검증", "JSON 鍵名排序", "sort JSON keys", "JSON キーを並べ替え", "JSON 키 정렬"] {
+        for query in ["JSON 鍵名轉駝峰", "JSON 鍵名轉蛇形", "JSON camelCase keys", "JSON snake_case keys", "JSON キーをキャメルケースに変換", "JSON 키 스네이크 케이스", "驗證 JSON", "pretty print JSON", "JSON 整形", "JSON 검증", "JSON 鍵名排序", "sort JSON keys", "JSON キーを並べ替え", "JSON 키 정렬"] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("json_tools"), "{query}");
         }
@@ -2313,6 +2395,35 @@ mod tests {
 #[cfg(test)]
 mod discovery_filters {
     use super::*;
+
+    #[test]
+    fn catalog_kind_frame() {
+        let page = tool_catalog_frame("c\t7\tis:transformable ", &[], false).unwrap();
+        assert!(page.lines().skip(1).any(|id| id == "cli.json_tools"));
+        assert!(page.lines().skip(1).all(|id| {
+            id.strip_prefix("cli.").is_some_and(cli::plan_diagnostic)
+        }));
+        let query = "c\t8\tis:transformable param:mode=sort name:json_tools";
+        assert_eq!(tool_catalog_frame(query, &[], false).as_deref(), Some("c\t8\t1\t0\ncli.json_tools\n"));
+    }
+
+    #[test]
+    fn catalog_kind_filters() {
+        let tools = [
+            Tool::new("system", "json_tools", "同名工具", &[]),
+            Tool::new("system", "ls", "列出檔案", &[]),
+        ];
+        let catalog = tool_catalog(&tools, false, false);
+        for (query, count) in [
+            ("system:IS:CORE", 1), ("is:core system.ls", 1),
+            ("is:core name:json_*", 0), ("is:transformable system.json_tools", 0),
+            ("system:is:transformable", 0), ("is:", 0), ("is:unknown", 0),
+            ("is:core is:core", 0), ("is:core is:transformable", 0),
+        ] {
+            assert_eq!(search_catalog(&catalog, query, 10, |_| true).len(), count, "{query}");
+        }
+        assert!(search_catalog(&catalog, "is:core", 1, |_| false).is_empty());
+    }
 
     #[test]
     fn localized_descriptions_and_name_patterns() {

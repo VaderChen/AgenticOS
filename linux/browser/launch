@@ -4,7 +4,8 @@ directory="$HOME/browser-profile"
 lock="$HOME/.profile-lock"
 engine=agenticos-chrome
 streaming=${AGENTICOS_STREAMING_APP:-}
-if [ "$streaming" = netflix ]; then
+case "$streaming" in ''|netflix|spotify) ;; *) exit 1 ;; esac
+if [ -n "$streaming" ]; then
     directory=${AGENTICOS_STREAMING_PROFILE:?}
     engine=agenticos-streaming
 fi
@@ -42,7 +43,7 @@ clear_singleton() {
 if grep -qx '9p2000.L' "$base/profile-9p" 2>/dev/null; then
     # 原生與客體共用前，確保移轉及兩種工作階段只能依序使用設定檔。
     umask 077
-    if [ "$streaming" != netflix ]; then
+    if [ -z "$streaming" ]; then
         [ ! -L "$lock" ] || exit 1
         exec 9>>"$lock"
         if ! flock -n 9; then
@@ -101,9 +102,9 @@ else
     set -- "$@" -drive "if=none,id=profile,format=raw,discard=unmap,file=$profile" \
         -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user"
 fi
-if [ "$streaming" = netflix ]; then
+if [ -n "$streaming" ]; then
     [ -n "$shared" ] || exit 1
-    boot="$boot agenticos.stream=netflix"
+    boot="$boot agenticos.stream=$streaming"
 fi
 # 使用者網路的 DNS 轉送只採用主機第一個伺服器。把其他已設定的 IPv4
 # 伺服器傳給客體，主機回送位址則繼續由 QEMU 的 DHCP 轉送。

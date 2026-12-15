@@ -1,7 +1,7 @@
 //! 由同一站台的對話模型選擇參考圖，只接受當前對話的圖片序號。
 use super::{Job, Message, parse, saved_path};
 use crate::responses::Model;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::json;
 use std::{
     sync::{Arc, atomic::AtomicBool},
@@ -67,13 +67,17 @@ pub(super) fn resolve(
         json!({"role":"user","content":json!({"images_newest_first":candidates,"request":job.prompt}).to_string()}),
     ];
     let answer = judge.round(&input, &[], "zh-TW", &mut |_| Ok(()))?;
-    let index: usize = answer
-        .text
-        .trim()
-        .parse()
-        .context("無法判斷參考圖，請用 @1 指定上一張")?;
-    if let Some(n) = index.checked_sub(1) {
-        job.source = Some(paths.get(n).context("指定的圖片不在此對話")?.to_path_buf());
+    // 僅採用明確、有效的編號。無法判讀時不把歷史圖片送進引擎。
+    // 明確的 @編號已在上方處理，指定不存在的原圖仍會報錯。
+    let text = answer.text.trim().trim_matches('`').trim();
+    let value = serde_json::from_str::<serde_json::Value>(text).ok();
+    let index = value.as_ref().and_then(|v| {
+        let id = v.get("id").unwrap_or(v);
+        id.as_u64().and_then(|n| usize::try_from(n).ok())
+            .or_else(|| id.as_str()?.trim().parse::<usize>().ok())
+    }).or_else(|| text.trim_end_matches(['.', '。']).parse().ok());
+    if let Some(n) = index.and_then(|i| i.checked_sub(1)).filter(|i| *i < paths.len()) {
+        job.source = Some(paths[n].to_path_buf());
     }
     Ok(job)
 }
@@ -137,8 +141,14 @@ mod tests {
         let edit = resolve(job()?, &history, Some(&Judge("1")), &stop)?;
         assert_eq!(edit.source.unwrap().to_str().unwrap(), path);
         assert_eq!(edit.size.dimensions(None)?, (768, 432));
-        assert!(resolve(job()?, &history, Some(&Judge("2")), &stop).is_err());
-        assert!(resolve(job()?, &history, Some(&Judge("/tmp/x")), &stop).is_err());
+        for reply in ["2", "/tmp/x", "0。", "不確定 1 或 2", "", "1.5"] {
+            assert!(resolve(job()?, &history, Some(&Judge(reply)), &stop)?.source.is_none());
+        }
+        for reply in ["1。", "`1`", r#"{"id":1}"#, r#""1""#] {
+            assert_eq!(resolve(job()?, &history, Some(&Judge(reply)), &stop)?.source.as_deref(),
+                       Some(std::path::Path::new(&path)));
+        }
+        assert!(resolve(parse(false,"@2 改成藍色",&history)?, &history, None, &stop).is_err());
         Ok(())
     }
 }

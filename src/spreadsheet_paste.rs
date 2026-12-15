@@ -209,6 +209,62 @@ pub(super) struct Fill {
     date_step: Option<DateStep>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TextMode {
+    Trim,
+    Compact,
+    Upper,
+    Lower,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TextTransform {
+    sheet: u32,
+    row: i32,
+    column: i32,
+    bottom: i32,
+    right: i32,
+    mode: TextMode,
+}
+
+impl TextTransform {
+    fn prepare(self, workbook: &Workbook) -> Result<Block> {
+        let Self { sheet, row, column, bottom, right, mode } = self;
+        ensure!(
+            coordinate(row, column) && coordinate(bottom, right) && bottom >= row && right >= column,
+            "文字整理範圍無效"
+        );
+        ensure!(i64::from(bottom - row + 1) * i64::from(right - column + 1) <= 2048,
+            "一次最多可選取 2048 格整理文字");
+        let source = workbook.model.workbook.worksheet(sheet).map_err(anyhow::Error::msg)?;
+        ensure!(source.state == ironcalc::base::types::SheetState::Visible, "請指定可見工作表");
+        let mut bytes = 0;
+        let mut edits = Vec::new();
+        for r in row..=bottom {
+            for c in column..=right {
+                // 只處理文字常數，保留引號，避免把料號或等號開頭的文字解讀為數字或公式。
+                let (raw, formula) = transfer_input(workbook, sheet, r, c)?;
+                if formula { continue; }
+                let Some(text) = raw.strip_prefix('\'') else { continue };
+                let result = match mode {
+                    TextMode::Trim => text.trim().to_owned(),
+                    TextMode::Compact => text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    TextMode::Upper => text.to_uppercase(),
+                    TextMode::Lower => text.to_lowercase(),
+                };
+                if result == text { continue; }
+                let input = if result.is_empty() { result } else { format!("'{result}") };
+                bytes += input.len();
+                ensure!(input.len() <= CELL_LIMIT && bytes <= REQUEST_LIMIT, "整理後文字超出大小限制");
+                edits.push(Edit { sheet, row: r, column: c, input, rich_runs: None });
+            }
+        }
+        Ok(Block { sheet, row, column, bottom, right, edits })
+    }
+}
+
 struct Block {
     sheet: u32,
     row: i32,
@@ -765,11 +821,12 @@ pub(super) fn apply_block(
         bottom,
         right,
         edits,
-    } = match (request.paste.take(), request.fill.take()) {
-        (None, None) => return Ok(None),
-        (Some(paste), None) => prepare_paste(workbook, paste)?,
-        (None, Some(fill)) => fill.prepare(workbook)?,
-        _ => bail!("請分開執行貼上與填滿"),
+    } = match (request.paste.take(), request.fill.take(), request.text_transform.take()) {
+        (None, None, None) => return Ok(None),
+        (Some(paste), None, None) => prepare_paste(workbook, paste)?,
+        (None, Some(fill), None) => fill.prepare(workbook)?,
+        (None, None, Some(transform)) => transform.prepare(workbook)?,
+        _ => bail!("請分開執行貼上、填滿與文字整理"),
     };
     let mut previous = Vec::new();
     let mut bytes = 0;

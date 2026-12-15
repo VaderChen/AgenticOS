@@ -24,6 +24,8 @@ struct Request {
     only: Option<String>,
     #[serde(default)]
     records: bool,
+    #[serde(default, deserialize_with = "only_string")]
+    frequency: Option<String>,
     #[serde(default)]
     csv: bool,
     #[serde(default)]
@@ -157,12 +159,13 @@ fn evaluate(
     );
     ensure!(
         u8::from(req.records)
+            + u8::from(req.frequency.is_some())
             + u8::from(req.csv)
             + u8::from(req.split)
             + u8::from(req.lines.is_some())
             + u8::from(req.replacement.is_some())
             <= 1,
-        "篩行、擷取、切分與取代只能選一種"
+        "統計、篩行、擷取、切分與取代只能選一種"
     );
     ensure!(
         req.context <= MAX_CONTEXT
@@ -179,6 +182,16 @@ fn evaluate(
         .dfa_size_limit(1024 * 1024)
         .build()?;
     ensure!(re.captures_len() <= 33, "捕獲群組上限 32 個");
+    let frequency = req.frequency.as_deref().map(|key| {
+        let index = if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
+            key.parse::<usize>().ok().filter(|&i| i < re.captures_len())
+        } else {
+            re.capture_names().position(|name| name == Some(key))
+        };
+        index.context("統計群組無效，請輸入 0、群組編號或名稱")
+    }).transpose()?;
+    // 借用原文，未參與的群組與空字串分開計數。保留首次出現的順序以處理同票。
+    let mut counts = std::collections::HashMap::new();
     // 每個位置只轉換一次，包含巢狀群組和零寬度比對。
     let mut indices = Vec::new();
     if details {
@@ -218,6 +231,10 @@ fn evaluate(
         check()?;
         ensure!(count < MAX_MATCHES, "比對超過 2048 筆，請縮小範圍");
         let m = cap.get(0).unwrap();
+        if let Some(index) = frequency {
+            let value = cap.get(index).map(|v| v.as_str());
+            counts.entry(value).or_insert((0usize, count)).0 += 1;
+        }
         if req.split {
             parts.push(Value::from(&req.text[tail..m.start()]));
             tail = m.end();
@@ -276,6 +293,15 @@ fn evaluate(
         ensure!(set.len() <= count, "指定的取代筆次超出比對範圍");
         result["selected_count"] = json!(set.iter().filter(|&&v| v).count());
     }
+    if frequency.is_some() {
+        let mut rows: Vec<_> = counts.into_iter().collect();
+        rows.sort_unstable_by_key(|&(_, (n, first))| (std::cmp::Reverse(n), first));
+        let rows: Vec<_> = rows.into_iter()
+            .map(|(value, (n, _))| json!({"value":value,"count":n}))
+            .collect();
+        ensure!(serde_json::to_vec(&rows)?.len() <= 65536, "統計結果超過 64 KiB");
+        result["frequencies"] = Value::Array(rows);
+    }
     if req.records {
         result["records"] = Value::Array(records);
     }
@@ -291,6 +317,7 @@ fn evaluate(
 }
 
 pub(crate) enum Transform {
+    Frequency(String),
     Records,
     Csv,
     Split,
@@ -312,6 +339,10 @@ pub(crate) fn transform(
         ..Default::default()
     };
     let key = match mode {
+        Transform::Frequency(group) => {
+            request.frequency = Some(group);
+            "frequencies"
+        }
         Transform::Records => {
             request.records = true;
             "records"
@@ -356,7 +387,7 @@ fn input() -> Result<String> {
 pub fn cli(args: &[String]) -> Result<()> {
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。取代可用 $1、${{name}}、$$。"
+            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。取代可用 $1、${{name}}、$$。"
         );
         return Ok(());
     }
@@ -381,6 +412,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
             let value = options.next().context("缺少選項值")?;
             match key.as_str() {
+                "--frequency" if req.frequency.is_none() => req.frequency = Some(value.clone()),
                 "--lines" => {
                     ensure!(req.lines.is_none(), "不可重複指定 --lines");
                     req.lines = Some(match value.as_str() {

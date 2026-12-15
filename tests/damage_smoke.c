@@ -550,6 +550,13 @@ static void check_layer_update_bounds(void) {
             assert(!memcmp(before.screen,bounded.screen,sizeof pixels));
             assert(!memcmp(before.layer,bounded.layer,sizeof layer));
         }
+        struct DamageRegions empty={0}, full={0};
+        struct LayerUpdate all={.base_revision=6,.end=N};
+        layer[10]^=0x443322;
+        struct Region panel=graphics_damage_with_layer_update(&bounded,&f,pixels,layer,&full,&empty,7,all);
+        assert(full.count==1 && panel.w==f.dw && panel.h==f.dh);
+        assert(!memcmp(bounded.layer,layer,sizeof layer));
+        assert(!graphics_damage_from(&bounded,&f,pixels,layer,NULL,&empty,7).w);
         free(before.screen);
         free(before.layer);
         free(bounded.screen);

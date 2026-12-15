@@ -832,6 +832,17 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
   d->orb=f->orb;
   bool retained = layer_revision && layer_revision == d->layer_revision &&
                   d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba;
+  /* 畫布索引未動，呼叫端明確更新整個圖層時，直接重送完整畫面。
+     仍同步歷史圖層，讓下一次局部更新可依相同基準比對。 */
+  if (source && !source->count && !orb_changed && !retained && d->layer &&
+      f->layer_pixels == d->count && f->layer_rgba == d->rgba &&
+      layer_update.base_revision && layer_update.base_revision == d->layer_revision &&
+      !layer_update.first && layer_update.end == d->count && d->count) {
+    store_layer(d, f, layer, layer_revision, (struct Span){0,d->count});
+    struct Region full = project_damage(f, (struct Region){0,0,f->sw,f->sh});
+    if (regions) graphics_add_region(regions, full);
+    return full;
+  }
   bool projected_layer = source && !orb_changed && layer_update.projected && !retained &&
                          d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba &&
                          layer_update.base_revision && layer_update.base_revision == d->layer_revision &&

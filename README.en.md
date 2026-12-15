@@ -47,6 +47,14 @@ Linux manages hardware and processes. The native C desktop handles windows, touc
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1215 build 1740 · OTA · Agent chat and image editing**
+
+Choose an installed model, adjust reasoning effort and paste attachments in desktop chat. Rename or delete conversations from the sidebar menu.
+
+Choose a size in image mode. When editing a picture, use the switches beside Send to preserve the face or pose. New images keep the model and size without inheriting the previous seed or face region.
+
+Install the ARM64 or x64 update in Software Update and restart. The standard ISO remains at build 0612.
+
 **0.26.1215 build 1202 · OTA · YourDesk remote control and spreadsheet forecasts**
 
 YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.

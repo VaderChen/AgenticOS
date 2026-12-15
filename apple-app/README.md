@@ -78,7 +78,7 @@ id,n
 
 開啟 MKV 或 WebM 時，App 會把已授權的檔案交給 FFmpeg，優先保留原影像，必要時轉成 H.264 或改用雙聲道 AAC。轉換完成後才開始播放，長片需要較多時間與暫存空間。
 
-Netflix 使用暫存 WebView。各 AgenticOS 安裝環境在自己的 `Streaming` 目錄中保存加密的 HTTPS 持久 Cookie 和本機金鑰。此目錄使用擁有者專屬權限，與 Linux 憑證金庫分開。能讀取整個目錄的使用者也能取得金鑰，請勿分享該目錄。播放器不記錄登入密碼。網站登出、Cookie 到期或伺服器撤銷授權後，需要重新登入。
+Spotify 與 Netflix 各自使用暫存 WebView，分別保存於 `spotify.sealed` 與 `netflix.sealed`。各 AgenticOS 安裝環境在自己的 `Streaming` 目錄中保存加密的 HTTPS 持久 Cookie 和本機金鑰。此目錄使用擁有者專屬權限，與 Linux 憑證金庫分開。能讀取整個目錄的使用者也能取得金鑰，請勿分享該目錄。播放器不記錄登入密碼。網站登出、Cookie 到期或伺服器撤銷授權後，需要重新登入。
 
 ## 建置與使用
 

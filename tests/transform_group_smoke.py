@@ -65,6 +65,22 @@ assert mcp(False,dict(name="data_pipeline",arguments=dict(text=raw,steps=json.du
 call = dict(name="regex_test",arguments=dict(request=json.dumps(dict(text=raw,pattern=pattern,records=True))),
             steps=[dict(steps[1],rows_pointer="/records"),rank])
 assert mcp(True,dict(name="agenticos.call",arguments=call)) == target
+details = dict(group, include_rows=True)
+members = [dict(e, rows=[json.loads(rows[i]) for i in indexes])
+           for e, indexes in zip(expected, [[0], [1, 2], [3]])]
+assert run(data,details) == members
+assert run(lines,dict(details,rows_pointer="/items",**{"from":"jsonl"}),rank) == [members[1],members[0]]
+assert run("[]",details) == []
+assert run("[1,2,1]",dict(scalar,include_rows=True))[0] == {"v":1,"count":2,"rows":[1,1]}
+reserved = dict(group,fields=[dict(name="rows",pointer="")])
+assert run("[1]",reserved) == [{"rows":1,"count":1}]
+run("[1]",dict(reserved,include_rows=True),ok=False)
+run("[1]",dict(scalar,include_rows="true"),ok=False)
+run('['+'0,'*131070+'0]',dict(scalar,include_rows=True),ok=False)
+assert mcp(False,dict(name="data_pipeline",arguments=dict(text=data,steps=json.dumps([details])))) == members
+nested = dict(call,steps=[dict(call["steps"][0],include_rows=True),rank])
+assert mcp(True,dict(name="agenticos.call",arguments=nested)) == [
+    dict(e,rows=[{"key":e["id"]}]*e["count"]) for e in target]
 print("多欄分組、巢狀 JSONL、大數值、型別、邊界及兩種 MCP 調用通過")
 
 dedup = dict(op="dedup", fields=fields)

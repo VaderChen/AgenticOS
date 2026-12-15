@@ -38,6 +38,8 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "json_merge",
             "json_find_key",
             "json_concat",
+            "json_rank",
+            "json_pointer_page",
         ],
         crate::table_tools::ID => &[
             "table_query",
@@ -111,6 +113,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         // 沒有專用工具的套件仍有套件描述與開啟入口。
         "media.h3-video"
         | "media.netflix"
+        | "media.spotify"
         | "system.solid"
         | "utilities.vnc-share"
         | "utilities.vnc-viewer" => &[],
@@ -151,6 +154,7 @@ fn label_index() -> anyhow::Result<Labels> {
         include_str!("../../apps/h3-video.aosapp"),
         include_str!("../../apps/media-player.aosapp"),
         include_str!("../../apps/netflix.aosapp"),
+        include_str!("../../apps/spotify.aosapp"),
         include_str!("../../apps/notebook.aosapp"),
         include_str!("../../apps/solid.aosapp"),
         include_str!("../../apps/vnc-share.aosapp"),

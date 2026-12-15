@@ -9,11 +9,19 @@ app.enableSandbox();
 app.commandLine.appendSwitch("disable-setuid-sandbox");
 app.setPath("userData", path.join(os.homedir(), ".config", "agenticos-streaming"));
 
-function netflixPage(value) {
+const service = process.env.AGENTICOS_STREAMING_APP;
+const info = new Map([
+  ["netflix", { title: "Netflix", home: "https://www.netflix.com/" }],
+  ["spotify", { title: "Spotify", home: "https://open.spotify.com/" }],
+]).get(service);
+if (!info) throw new Error("找不到這個影音服務");
+const domain = service + ".com";
+
+function servicePage(value) {
   try {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.port &&
-      (url.hostname === "netflix.com" || url.hostname.endsWith(".netflix.com"));
+      (url.hostname === domain || url.hostname.endsWith("." + domain));
   } catch {
     return false;
   }
@@ -25,15 +33,15 @@ async function open() {
     throw Error("Castlabs Widevine runtime missing");
   }
 
-  const profile = session.fromPartition("persist:netflix");
+  const profile = session.fromPartition("persist:" + service);
   profile.setPermissionCheckHandler((_contents, permission, origin) =>
-    permission === "mediaKeySystem" && netflixPage(origin));
+    permission === "mediaKeySystem" && servicePage(origin));
   profile.setPermissionRequestHandler((_contents, permission, reply, details) => {
-    reply(permission === "mediaKeySystem" && netflixPage(details.requestingUrl));
+    reply(permission === "mediaKeySystem" && servicePage(details.requestingUrl));
   });
 
   const window = new BaseWindow({
-    title: "Netflix",
+    title: info.title,
     backgroundColor: "#14151a",
     width: 960,
     height: 540,
@@ -63,7 +71,7 @@ async function open() {
   web.setWindowOpenHandler(() => ({ action: "deny" }));
   for (const event of ["will-navigate", "will-redirect"]) {
     web.on(event, (request, url) => {
-      if (!netflixPage(typeof url === "string" ? url : request.url)) request.preventDefault();
+      if (!servicePage(typeof url === "string" ? url : request.url)) request.preventDefault();
     });
   }
   web.on("before-input-event", (event, input) => {
@@ -77,8 +85,8 @@ async function open() {
   window.show();
   const status = message => web.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(
     `<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark">
-    <title>Netflix</title><p style="font:16px system-ui;margin:24px">${message}</p>`));
-  await status("正在準備 Netflix 影音 WebView…");
+    <title>${info.title}</title><p style="font:16px system-ui;margin:24px">${message}</p>`));
+  await status("正在準備 " + info.title + " 影音 WebView…");
   try {
     await runtime.whenReady();
   } catch (error) {
@@ -89,11 +97,11 @@ async function open() {
   }
   if (web.isDestroyed()) return;
   try {
-    await web.loadURL("https://www.netflix.com/");
+    await web.loadURL(info.home);
   } catch (error) {
     if (web.isDestroyed() || error.code === "ERR_ABORTED") return;
-    console.error("Netflix:", error.message);
-    await status("無法連線至 Netflix。請檢查網路，重新開啟此 App。");
+    console.error(info.title + ":", error.message);
+    await status("無法連線至 " + info.title + "。請檢查網路，重新開啟此 App。");
   }
 }
 

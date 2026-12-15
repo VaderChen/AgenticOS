@@ -28,11 +28,9 @@ const editModel="qwen-image-edit-2511-uncensored";
 function editControls(){
  const photo=attachment&&canEdit(attachment);
  const face=$("keepFace").checked;
- $("preserve").hidden=mode!=="generate"||(!photo&&$("model").value!==editModel);
+ $("preserve").hidden=mode!=="generate";
  $("markFace").hidden=!face||!photo;
  $("markFace").textContent=t(faceBox?"已框選臉部":"框選臉部");
- $("keepNote").hidden=!face&&!$("keepPose").checked;
- $("keepNote").textContent=t(face&&faceBox?"框內保留原圖，框外由模型編輯。":"模型會盡量維持原貌，仍可能有差異。");
 }
 for(const key of ["keepFace","keepPose"])$(key).onchange=()=>{
  rememberSetting(key,$(key).checked?"1":"0");
@@ -99,7 +97,7 @@ function reset(){
  accountKey="";clearAttachment();
  applyProfile(null);$("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
  $("workspace").hidden=true;$("signin").hidden=false;$("threads").replaceChildren();
- $("messages").replaceChildren();$("composer").reset();$("send").disabled=false;
+ $("messages").replaceChildren();$("composer").reset();$("planCommands").hidden=true;$("send").disabled=false;
  $("remember").checked=false;$("problem").textContent="";$("pwd").focus();
 }
 async function api(op,data={}){
@@ -178,17 +176,33 @@ function applyProfile(data){
  profileKey=key;profile=data;updateModel();
 }
 applyProfile(null);
+function planSuggestions(){
+ const list=$("planCommands"),input=$("prompt"),prefix=input.value.trimStart();
+ list.replaceChildren();list.hidden=true;
+ if(mode!=="chat"||attachment||!prefix.startsWith("/"))return;
+ for(const [cmd,label] of [["/plans",t("查看計畫")],["/handoff",t("交接摘要")]]){
+  if(!cmd.startsWith(prefix))continue;
+  const button=node("button",cmd+" · "+label);
+  button.type="button";
+  button.onclick=()=>{input.value=cmd+" ";list.hidden=true;input.focus()};
+  list.append(button);list.hidden=false;
+ }
+}
+$("prompt").oninput=planSuggestions;
+$("planCommands").onkeydown=e=>{
+ if(e.key==="Escape"){$("planCommands").hidden=true;$("prompt").focus()}
+};
 function selectMode(m){
  $("file").accept=m==="chat"?"":"image/png,image/jpeg,image/webp";
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
- $("modes").value=m;updateModel();
+ $("modes").value=m;updateModel();planSuggestions();
  $("prompt").placeholder={chat:t("輸入訊息…"),generate:t("描述要生成的畫面或希望修改的地方…")}[m];
 }
 $("modes").onchange=()=>{selectMode($("modes").value);rememberSetting("mode",mode)};
 $("resolution").onchange=()=>{faceBox=null;editControls();rememberSetting("size",$("resolution").value)};
 $("effort").onchange=()=>rememberSetting("effort."+$("effort").title,$("effort").value);
 $("attach").onclick=()=>$("file").click();
-$("clear").onclick=()=>{clearAttachment();$("attach").focus()};
+$("clear").onclick=()=>{clearAttachment();planSuggestions();$("attach").focus()};
 
 function attach(files){
  if(!files.length)return;
@@ -196,7 +210,7 @@ function attach(files){
  const file=files[0];
  if(!file.size||file.size>8*1024*1024)return report(Error(t("附件不可為空，大小上限為 8 MiB。")));
  if(mode==="generate"&&!canEdit(file))return report(Error(t("請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。")));
- clearAttachment();attachment=file;editControls();
+ clearAttachment();attachment=file;editControls();planSuggestions();
  $("attachment").hidden=false;
  $("filename").hidden=canEdit(file);$("preview").hidden=!canEdit(file);
  $("filename").textContent=file.name;
@@ -221,7 +235,7 @@ $("sync").onclick=()=>{list().catch(report);refresh()};
 function choose(id,title=t("新對話")){
  epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
- clearAttachment();$("composer").reset();
+ clearAttachment();$("composer").reset();$("planCommands").hidden=true;
  for(const key of ["keepFace","keepPose"])$(key).checked=setting(key,"0")==="1";
  const migrated=new Map([["640x384","768x432"],["384x640","432x768"],["1280x768","1280x720"],["768x1280","720x1280"]]).get(setting("size",""));
  if(migrated)rememberSetting("size",migrated);
@@ -347,7 +361,10 @@ $("composer").onsubmit=async e=>{
  try{
   const file=attachment;
   if(mode==="chat"){
-   body.effort=$("effort").value;
+   $("planCommands").hidden=true;
+   const text=body.text.trim();
+   if(!file&&!/[\r\n]/.test(text)&&/^\/(plans|handoff)(?:\s|$)/.test(text))delete body.model;
+   else body.effort=$("effort").value;
    if(file){body.file=file.name;body.data=await readImage(file)}
   }
   else{
@@ -374,6 +391,7 @@ $("composer").onsubmit=async e=>{
  finally{busy=false}
 };
 $("prompt").onkeydown=e=>{
+ if(e.key==="Escape"&&!e.isComposing)$("planCommands").hidden=true;
  if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!$("send").disabled)$("composer").requestSubmit()}
 };
 let pictureVersion=0,originalURL="";

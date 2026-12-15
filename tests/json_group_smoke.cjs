@@ -48,6 +48,32 @@ async function check(engine){
         if(locale==="zh-TW")assert.equal(invoke(["--transform",steps],text),expected);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       }
+      await page.uncheck("#group-count");
+      await page.selectOption("#shape","group-rows");
+      assert.ok(await page.isHidden("#group-count"));
+      const event=rows[0].slice(0,-1)+',"unselected":1e999,"dup":1,"dup":2}';
+      const detail='[{"key":"乙","id":9007199254740993,"count":2,"rows":['+event+','+rows[2]+']},'+
+        '{"key":null,"id":"007","count":1,"rows":['+rows[1]+']}]';
+      for(const [format,path,text] of [["array","","["+[event,rows[1],rows[2]].join(",")+"]"],
+          ["jsonl","/items",[event,rows[1],rows[2]].map(r=>'{"items":['+r+']}').join("\n")]]){
+        await page.selectOption("#format",format);
+        await page.fill("#rows-pointer",path);
+        await page.fill("#source",text);
+        await page.click("#project");
+        assert.equal(await page.inputValue("#result"),detail);
+        await page.click("#steps");
+        const steps=await page.inputValue("#result");
+        assert.equal(JSON.parse(steps)[0].include_rows,true);
+        assert.equal(invoke(["--transform",steps],text),detail);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      await field(0).fill("rows");
+      await page.click("#project");
+      assert.equal(await page.locator("#status.invalid").count(),1);
+      await field(0).fill("key");
+      await page.selectOption("#shape",{index:0});
+      await page.check("#group-count");
+      await page.fill("#source",rows.map(row=>'{"items":['+row+']}').join("\n\n"));
       for(const [index,order] of [[3,[0,1,3]],[4,[1,2,3]]]){
         await page.selectOption("#shape",{index});
         assert.ok(await page.isHidden("#group-count"));

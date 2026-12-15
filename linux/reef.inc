@@ -12,7 +12,9 @@ static struct ReefVertex reef_project(const struct ReefFish *f,float x,float y,f
                              360+scale*(f->y+y+x*f->pitch),depth,u,v,light};
 }
 // 材質座標採各魚種的局部圖集座標，魚身網格沿脊椎逐段定義背線、腹線與半厚度。
+#ifndef AQ_BORROWED
 extern const unsigned char reef_fish[];
+#endif
 struct ReefSection { float x,top,bottom,radius; };
 static const struct ReefSection profiles[4][11]={
   {{172,211,310,14},{224,218,310,29},{270,193,328,39},{350,146,351,55},{408,128,353,63},

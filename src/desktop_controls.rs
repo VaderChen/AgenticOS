@@ -346,3 +346,67 @@ mod tests {
         assert!(layout(&s.replace("clock\t0", "clock\t2")).is_err());
     }
 }
+
+pub const FOCUS_ACTIONS: [&str; 4] = ["start", "pause", "resume", "reset"];
+
+pub fn focus_confirmed(value: &serde_json::Value, action: &str) -> bool {
+    let Some(left) = value["remaining_ms"].as_u64() else {
+        return false;
+    };
+    let Some(duration) = value["duration_ms"].as_u64() else {
+        return false;
+    };
+    if duration == 0 || left > duration {
+        return false;
+    }
+    match value["state"].as_str() {
+        Some("idle") => left == duration && matches!(action, "status" | "reset"),
+        Some("running") => left > 0 && matches!(action, "status" | "start" | "resume"),
+        Some("paused") => left > 0 && matches!(action, "status" | "pause"),
+        Some("finished") => left == 0 && action == "status",
+        _ => false,
+    }
+}
+
+pub fn file_tab_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn file_tab_request(action: &str, id: &str, position: &str) -> Option<String> {
+    if !file_tab_id(id) {
+        return None;
+    }
+    let code = match (action, position.as_bytes()) {
+        ("focus", b"0") => 'f',
+        ("duplicate-id", b"0") => 'd',
+        ("move-id", [b'1'..=b'8']) => 'm',
+        _ => return None,
+    };
+    Some(format!("i{code}{position}{id}"))
+}
+
+pub fn file_tab_confirmed(
+    value: &serde_json::Value,
+    action: &str,
+    id: &str,
+    position: &str,
+) -> bool {
+    let Some(actual) = value["tab_id"].as_str() else {
+        return false;
+    };
+    let Some(slot @ 1..=8) = value["position"].as_u64() else {
+        return false;
+    };
+    if !file_tab_id(actual) || !value["active"].is_boolean() {
+        return false;
+    }
+    match action {
+        "focus" => actual == id && value["active"] == true,
+        "duplicate-id" => actual != id && value["source_tab_id"] == id && value["active"] == true,
+        "move-id" => actual == id && position == slot.to_string(),
+        _ => false,
+    }
+}

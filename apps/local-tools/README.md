@@ -798,6 +798,17 @@ printf '%s\n' '{"display":"小林"}' '{"name":"小陳"}' '{}' |
 
 對話中的 `transform_tool_result`、MCP 的 `data_pipeline` 及按需調用的 `agenticos.call` 都支援這個步驟。它只在已取得的資料中選值，不會自動執行備援工具。查詢失敗、被查詢的鍵重複、路徑穿過非空純量或陣列索引格式錯誤時，流程仍然中止。
 
+### 對齊不同版本的欄位
+
+在 `project`、`group_count`、`dedup` 的 `fields` 或 `collect` 的 `items` 中，可將單一 `pointer` 改成 `pointers`，依序查找 1 至 16 條路徑。以下範例將新舊裝置編號合併計數。
+
+```sh
+printf '%s' '[{"id":"A"},{"device_id":"A"},{"id":null}]' |
+  agenticos --transform '[{"op":"group_count","fields":[{"name":"裝置","pointers":["/id","/device_id"],"skip_empty":true,"default_json":"null"}]}]'
+```
+
+結果為 `[{"裝置":"A","count":2},{"裝置":null,"count":1}]`。備選路徑會跳過缺少的欄位及 null。`skip_empty` 可再略過空字串、空陣列、空物件。零與 false 仍是有效值。全部落空時，只有指定 `default_json` 才會使用該 JSON 文字。單一 `pointer` 照常保留 null。重複鍵、無效路徑、無法讀取的歷史結果或無效的內層 JSON 仍會中止轉換。
+
 ### 彙整多次量測，不重跑工具
 
 在同一對話中，可用 `desktop:transform_tool_result` 的 `collect` 步驟讀取多筆成功的工具結果。假設三次量測的 `stdout` 都含有類似 `{"label":"第一次","usage":17}` 的 JSON 文字。將第一筆的呼叫 ID 或 `result_ref` 傳給外層 `call_id`，以下步驟序列化為 `steps` 字串，並將第二、三筆參照換成實際值。
@@ -963,3 +974,25 @@ printf '%s' '{"statistics":true,"part":2}' | agenticos --office read /home/agent
 確認後移除預覽欄位，保留版本和排列，交給 `office_save` 另存或 `office_update` 更新原檔。CLI 可將同一份 JSON 送入 `agenticos --office update /絕對路徑/簡報.pptx --stdin`。只須套用一次，存檔後請重新讀取版本。每個原頁碼必須出現一次，從 1 開始。先重排既有頁面，再處理 `append`，文字修改與搜尋均依新頁碼定位。跨節移動時各節頁數維持不變，自訂放映清單保留原順序。
 
 桌面版在頁碼欄輸入目的頁碼後按「移至」，可連續移動並預覽，按儲存才寫入。請先儲存尚未寫入的文字及新增頁面。
+
+連續移動多張投影片時，可使用 `slide_move`。例如將第 2 至 4 張移到最前面，原有三張的相對順序不變。
+
+```json
+{"revision":"請換成讀取的版本","slide_move":{"start":2,"count":3,"to":1},"part":1,"preview":true,"page":1}
+```
+
+`start` 是原本的起始頁，`count` 是張數，`to` 是移動後的起始頁。三者皆從 1 起算，來源與目的範圍都必須落在原有頁數內。每次請擇一使用 `slide_move` 或 `slide_order`。桌面版先切到要移動的第一張，在頁碼欄輸入目的頁，設定「從本頁起移動張數」後按「移至」。每次移動後張數會回到 1。
+
+### 依投影片標題排序
+
+簡報編輯器從目前頁面起，輸入至少兩張，按「標題 ↑」或「標題 ↓」預覽。可直接切換方向，按「還原順序」回到已儲存的排列。排序前請先儲存新增頁面及文字變更。
+
+透過 `office_read` 預覽第 2 至 4 張的標題升冪排列，將下方 JSON 編碼為 `request` 字串。CLI 的 `--office read` 可用 `--stdin` 傳入同一份 JSON。
+
+```json
+{"revision":"請換成讀取的版本","slide_sort":{"start":2,"count":3,"descending":false},"part":2,"preview":true,"page":2}
+```
+
+`start` 從 1 起算，`count` 為 2 至 10000，不可超出原有頁數。`descending` 設為 true 即可降冪排列。優先採用標題或置中標題的首個非空段落，否則採用一般文字方塊的首個非空段落，略過日期、頁碼、頁首頁尾。數字按自然順序比較，忽略全半形與大小寫差異。同值維持原順序，無文字的頁面在兩個方向都排到所選範圍末尾。
+
+預覽會傳回完整的 `slide_order`。可將此排列和原本的 `revision` 交給 `office_save` 或 `office_update` 儲存。若同時指定 `slide_order` 和 `slide_sort`，先套用排列再依標題排序。不可同時指定 `slide_move` 或 `slide_reverse`。

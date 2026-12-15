@@ -63,6 +63,22 @@ assert mcp(False,dict(name="data_pipeline",arguments=dict(text=text,steps=json.d
 args = dict(name="regex_test",arguments=dict(request=json.dumps(dict(text="a=10 b=20",pattern=r"\d+",records=True))),
             steps=[collect(dict(pointer="/records/1/$0"),dict(pointer="/count"))])
 assert mcp(True,dict(name="agenticos.call",arguments=args)) == ["20",2]
+# 不同工具版本的欄位可各自指定備選路徑，不改動來源。
+choice=dict(name="key",pointers=["/id","/device_id"],skip_empty=True,default_json='"unknown"')
+rows=[dict(id=None,device_id="A"),dict(id="A"),dict(id="",device_id=False),dict(id=0),{}]
+def process(op, **options):
+    steps=[dict(op=op,fields=[choice],**options)]
+    return mcp(False,dict(name="data_pipeline",arguments=dict(text=json.dumps(rows),steps=json.dumps(steps))))
+assert process("project")==[dict(key=v) for v in ["A","A",False,0,"unknown"]]
+assert process("dedup")==[rows[i] for i in [0,2,3,4]]
+assert process("group_count")==[dict(key=v,count=n) for v,n in [("A",2),(False,1),(0,1),("unknown",1)]]
+args["steps"]=[collect(dict(pointers=["/absent","/count"]),dict(pointers=["/no"],default_json="false"))]
+assert mcp(True,dict(name="agenticos.call",arguments=args))==[2,False]
+for bad in [dict(choice,pointer="/id"),dict(choice,pointers=[]),dict(choice,pointers=[""]*17),
+            dict(choice,default_json="bad"),dict(choice,extra=True),dict(choice,pointers=["/id","/~bad"])]:
+    transform(text,[bad],False)
+transform('{"id":null,"id":2}',[choice],False)
+assert transform(text,[dict(pointers=["/n","/a~1b"])]).strip()=="[900719925474099312345]"
 args["steps"] = [collect(dict(call_id="private",pointer=""))]
 mcp(True,dict(name="agenticos.call",arguments=args),False)
 print("CLI、直接及延後 MCP、輸出界限與型別保留通過")
@@ -88,7 +104,10 @@ with TemporaryDirectory() as root:
     items = collect(item,other("b"),other("c"))
     assert json.loads(history(items,dict(op="rank",pointer="/usage",limit=2))) == [
         dict(label="b",usage=90),dict(label="c",usage=40)]
+    candidate=dict(pointers=["/data","/stdout"],json_pointer="/usage",default_json='"{}"')
+    assert json.loads(history(collect(candidate,dict(candidate,call_id="history:snap:b"))))==[17,90]
     for ref in ["foreign","private","failed","missing"]:
+        history(collect(dict(candidate,call_id="history:snap:"+ref)),ok=False)
         history(collect(item,other("b"),other(ref)),ok=False)
     assert original == path.read_bytes()
     print("三份歷史結果排名、跨對話隔離、失敗與私密紀錄拒絕、原始資料不變通過")

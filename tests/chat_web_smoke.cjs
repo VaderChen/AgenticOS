@@ -52,6 +52,31 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.locator(".logo").count(),3);
     assert(await p.evaluate(()=>[...document.querySelectorAll(".logo")].every(el=>getComputedStyle(el).backgroundImage.includes("/mark.svg"))));
     await p.waitForFunction(()=>document.querySelector("#effort").title==="Qwen4");
+    if(process.env.PLAN_CHAT_ONLY){
+     await p.selectOption("#effort","low");
+     await p.fill("#prompt","/");
+     assert.equal(await p.locator("#planCommands button").count(),2);
+     await p.press("#prompt","Escape");
+     assert(!await p.isVisible("#planCommands"));
+     await p.fill("#prompt","/han");
+     await p.click("#planCommands button");
+     assert.equal(await p.inputValue("#prompt"),"/handoff ");
+     assert.equal(sent.length,0);
+     await p.fill("#prompt","/pl");
+     await p.selectOption("#modes","generate");
+     assert(!await p.isVisible("#planCommands"));
+     await p.selectOption("#modes","chat");
+     await p.click("#planCommands button");
+     await p.press("#prompt","Enter");
+     await p.waitForFunction(()=>!document.getElementById("prompt").value);
+     assert.equal(sent.length,1);
+     assert.equal(sent[0].text.trim(),"/plans");
+     assert(!("model" in sent[0]||"effort" in sent[0]));
+     assert.equal(await p.inputValue("#model"),"Qwen4");
+     await p.close();
+     console.log(engine.name(),width,"計畫指令通過");
+     continue;
+    }
     assert.deepEqual(await p.locator("#effort option:enabled").evaluateAll(os=>os.map(o=>o.value)),["auto","none","low","high","xhigh"]);
     profile={model:"Inkling",efforts:["none","low","medium","high","xhigh"]};
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Inkling");
@@ -121,6 +146,12 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
         assert.equal(label,[w===h?"正方形":w>h?"橫向":"直向",ratios[i],Math.max(w,h)].join(" · "));
        });
       }
+      assert(await p.isVisible("#keepFace") && await p.isVisible("#keepPose"));
+      assert(await p.evaluate(()=>{
+        const [field,face,pose,send]=["prompt","keepFace","keepPose","send"].map(id=>document.getElementById(id).getBoundingClientRect());
+        return field.bottom<face.top && face.right<pose.left && pose.right<send.left &&
+          face.top===pose.top && pose.top>=send.top && pose.bottom<=send.bottom;
+      }));
       await p.selectOption("#resolution","768x432");
       assert(await p.evaluate(()=>{
        const size=document.querySelector("#resolution").getBoundingClientRect(),prompt=document.querySelector("#prompt").getBoundingClientRect();

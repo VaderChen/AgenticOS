@@ -27,9 +27,20 @@ enum WinId {
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
   WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_STARTUP_APPS,
   WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_WIDGET_GALLERY, WIN_TOUCHPAD,
-  WIN_FOLLOWUPS, WIN_SVN, WIN_COUNT,
+  WIN_FOLLOWUPS, WIN_SVN, WIN_CONTENT_2, WIN_CONTENT_3, WIN_CONTENT_4, WIN_COUNT,
   WIN_NONE
 };
+// 保留原本視窗編號，額外視窗共用桌面的可見性與工作區管理。
+enum { CONTENT_LIMIT = 4 };
+static inline bool window_is_content(enum WinId id) {
+  return id==WIN_CONTENT || (id>=WIN_CONTENT_2 && id<=WIN_CONTENT_4);
+}
+static inline unsigned content_slot(enum WinId id) {
+  return id==WIN_CONTENT ? 0 : (unsigned)(id-WIN_CONTENT_2)+1;
+}
+static inline enum WinId content_window(unsigned slot) {
+  return slot ? (enum WinId)(WIN_CONTENT_2+slot-1) : WIN_CONTENT;
+}
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
                        WINDOW_TOP_LEFT, WINDOW_TOP_RIGHT, WINDOW_BOTTOM_LEFT, WINDOW_BOTTOM_RIGHT,
                        WINDOW_TOP, WINDOW_BOTTOM, WINDOW_CENTER,
@@ -50,7 +61,7 @@ struct Window {
   bool open, minimized, pinned;
 };
 struct ControlRect;
-enum { WINDOWS_REPLY_LIMIT = 2048 };
+enum { WINDOWS_REPLY_LIMIT = 8192 };
 enum { VIRTUAL_DESKTOP_LIMIT = 8 };
 unsigned windows_desktop_count(void);
 unsigned windows_desktop_current(void);

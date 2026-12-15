@@ -8,16 +8,35 @@ use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DailyBreak {
+struct Break {
     start: String,
     end: String,
+}
+
+impl Break {
+    fn clipped(&self, start: u16, end: u16) -> Result<Option<(u16, u16)>> {
+        let a = minute(&self.start)?;
+        let b = minute(&self.end)?;
+        ensure!(a < b, "排除時段的結束時間須晚於開始時間");
+        let (left, right) = (a.max(start), b.min(end));
+        Ok((left < right).then_some((left, right)))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Exception {
+    Day { date: String },
+    Period { date: String, start: String, end: String },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
     #[serde(default)]
-    breaks: Vec<DailyBreak>,
+    breaks: Vec<Break>,
+    #[serde(default)]
+    exceptions: Vec<Exception>,
     from: String,
     to: Option<String>,
     start: Option<String>,
@@ -161,14 +180,30 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
     ensure!(q.breaks.len() <= 8, "每日排除時段最多 8 段");
     let mut reserved = Vec::new();
     for period in q.breaks {
-        let a = minute(&period.start)?;
-        let b = minute(&period.end)?;
-        ensure!(a < b, "排除時段的結束時間須晚於開始時間");
-        if a.max(start) < b.min(end) {
-            reserved.push((a.max(start), b.min(end)));
+        if let Some(range) = period.clipped(start, end)? {
+            reserved.push(range);
         }
     }
     let mut busy = vec![reserved; days as usize];
+    // 全天排除的日期不參與共同空檔交集。仍保留該日行程延伸到相鄰日期的占用。
+    ensure!(q.exceptions.len() <= 31, "指定日期的排除條件最多 31 筆");
+    let mut skipped = [false; 31];
+    for exception in q.exceptions {
+        let (day, period) = match exception {
+            Exception::Day { date } => (date, None),
+            Exception::Period { date, start, end } => (date, Some(Break { start, end })),
+        };
+        let index = (date(&day)? - first).num_days();
+        ensure!((0..days).contains(&index), "排除日期須在查詢範圍內");
+        let index = index as usize;
+        if let Some(period) = period {
+            if let Some(range) = period.clipped(start, end)? {
+                busy[index].push(range);
+            }
+        } else {
+            skipped[index] = true;
+        }
+    }
     for event in events {
         let day = (date(&event.date)? - first).num_days();
         if event.time.is_empty() {
@@ -200,7 +235,7 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
     let mut schedules = Vec::new();
     for (day, mut intervals) in busy.into_iter().enumerate() {
         let date = first + Days::new(day as u64);
-        if selected[date.weekday().num_days_from_monday() as usize] {
+        if !skipped[day] && selected[date.weekday().num_days_from_monday() as usize] {
             if let Some(schedule) = &meeting {
                 schedule.exclude(date, start, end, &mut intervals)?;
             }

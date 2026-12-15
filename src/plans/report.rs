@@ -9,7 +9,7 @@ use std::{
 };
 
 mod handoff;
-pub(crate) use handoff::handoff;
+pub(crate) use handoff::{handoff, PlanCommand};
 
 const LABELS: [[&str; 20]; 4] = [
     [

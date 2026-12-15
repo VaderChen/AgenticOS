@@ -43,19 +43,20 @@
 <option value="720x1280">直向 · 9:16 · 1280</option>
 </optgroup>
 </select></div>
-<div id="preserve" hidden>
-<label><input type="checkbox" role="switch" id="keepFace">保留人臉</label>
-<label><input type="checkbox" role="switch" id="keepPose">保留姿勢</label>
-<button type="button" id="markFace" hidden>框選臉部</button>
-<span id="keepNote" hidden>模型會盡量維持原貌，仍可能有差異。</span>
-</div>
+
 </div>
 <input hidden type="file" id="file" accept="image/png,image/jpeg,image/webp">
 <div id="attachment" hidden><span id="filename" hidden></span><img id="preview" alt="原圖預覽"><button type="button" id="clear" aria-label="移除"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+<div id="planCommands" hidden></div>
 <textarea required rows="2" id="prompt" aria-label="輸入訊息" placeholder="輸入訊息…" autocomplete="off"></textarea>
 <footer><div class="modeActions"><select id="modes" aria-label="對話模式"><option value="chat">對談</option><option value="generate">圖片生成</option></select>
 <button id="attach" type="button" aria-label="新增附件"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-<div class="sendActions"><label id="strength">思維強度 <select id="effort">
+<div class="sendActions"><button type="button" id="markFace" hidden>框選臉部</button>
+<div id="preserve" hidden>
+<label><input type="checkbox" role="switch" id="keepFace">維持臉部</label>
+<label><input type="checkbox" role="switch" id="keepPose">維持姿勢</label>
+</div>
+<label id="strength">思維強度 <select id="effort">
 <option value="auto">自動</option><option value="none">停用</option><option value="on">啟用</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">極高</option>
 </select></label><button id="send" class="primary">送出 ↑</button></div></footer>
 </form></div>

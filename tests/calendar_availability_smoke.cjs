@@ -24,7 +24,9 @@ async function check(engine,browser,locale,width){
   block("12:00","13:00");
   await page.clock.setFixedTime(new Date(day+"T12:00:00Z"));
   await page.setContent(view.html.replace('<script defer src="/app.js"></script>',""));
-  await page.exposeFunction("calendarCall",call);
+  const file=env.XDG_DATA_HOME+"/Calendar.ics";
+  await page.exposeFunction("calendarCall",input=>input.startsWith("ics\n")?
+    execFileSync(binary,["--calendar-ics",file],{input:input.slice(4),encoding:"utf8",env}):call(input));
   await page.evaluate(()=>Object.defineProperty(window,"webkit",{value:{messageHandlers:{documentEditor:{postMessage:msg=>msg.startsWith("clip\n")?(window.copied=msg.slice(5),window.failCopy?"E":"OK"):window.calendarCall(msg)}}}}));
   await page.addStyleTag({content:fs.readFileSync("linux/webview/controls.css","utf8")});
   await page.addScriptTag({content:view.script});
@@ -39,7 +41,26 @@ async function check(engine,browser,locale,width){
   await page.click("#agenda-open");
   assert.equal(await checks.count(),2);
   assert(await page.isDisabled("#agenda-preview"));
+  assert(await page.isDisabled("#agenda-export"));
   await checks.first().check();
+  await page.evaluate(()=>{window.previousPost=window.webkit.messageHandlers.documentEditor.postMessage;
+    window.webkit.messageHandlers.documentEditor.postMessage=async()=>"C";});
+  await page.click("#agenda-export");
+  await page.waitForSelector("#agenda-export:enabled");
+  assert(!fs.existsSync(file));
+  await page.evaluate(()=>window.webkit.messageHandlers.documentEditor.postMessage=window.previousPost);
+  await page.click("#agenda-export");
+  await page.waitForSelector("#agenda-info:not(:empty)");
+  const exported=fs.readFileSync(file,"utf8");
+  assert(exported.includes("DTSTART:20280229T090000") && !exported.includes("T120000"));
+  assert(await checks.first().isChecked());
+  if(process.env.CALENDAR_ICS_ONLY){
+    assert(await page.evaluate(()=>document.querySelector("#agenda-share").scrollWidth<=document.querySelector("#agenda-share").clientWidth+1));
+    assert.deepEqual(errors,[]);
+    console.log(engine.name(),locale,width,"取消、只匯出勾選行程及對話框寬度通過");
+    await page.close();
+    return;
+  }
   await page.click("#agenda-preview");
   await page.waitForSelector("#agenda-copy:visible");
   const body=await page.inputValue("#agenda-body");
@@ -55,6 +76,23 @@ async function check(engine,browser,locale,width){
   await page.click("#find-free");
   assert.equal(await page.inputValue("#free-from"),day);
   assert.equal(await page.textContent("#weekdays-label"),{"zh-TW":"只查週一至週五",en:"Monday to Friday only",ja:"月曜から金曜のみ",ko:"월요일부터 금요일만"}[locale]);
+  await page.fill("#free-to","2028-03-02");
+  await page.check("#common-only");
+  await page.click("#add-exception");
+  await page.click("#add-exception");
+  const exclusions=page.locator("#date-exceptions>div");
+  assert(await exclusions.first().locator("input[type=checkbox]").isChecked());
+  await exclusions.last().locator("input[type=date]").fill("2028-03-01");
+  await exclusions.last().locator("input[type=checkbox]").uncheck();
+  assert(await page.evaluate(()=>document.querySelector("#availability").scrollWidth<=document.querySelector("#availability").clientWidth+1));
+  await page.click("#free-submit");
+  await page.waitForSelector("#common-date:visible");
+  assert.deepEqual(await page.locator("#common-date option").allTextContents(),["2028-03-01","2028-03-02"]);
+  assert.deepEqual(await page.locator("#slots input").evaluateAll(items=>items.map(i=>i.dataset.start)),["09:00","13:00"]);
+  for(let i=0;i<2;i++)await exclusions.first().locator("button").click();
+  assert.equal(await page.locator("#slots input").count(),0);
+  await page.uncheck("#common-only");
+  await page.fill("#free-to",day);
   assert(!await page.isChecked("#fixed-slots"));
   assert(await page.textContent("#fixed-label"));
   await page.check("#fixed-slots");

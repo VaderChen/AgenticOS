@@ -19,23 +19,94 @@ const host = window.webkit?.messageHandlers?.documentEditor;
 const editor = $("text"), block = $("block"), modal = $("discard-modal");
 const changes = new Map();
 const appended = [];
-let slideOrder;
+let slideOrder, paragraphSort;
+const sortLabels=({
+  zh:["從此段起算","升冪","降冪","還原排序","請先儲存文字與格式變更，再調整段落順序。","請選取至少兩個連續的正文段落，避開表格、分節與欄位。"],
+  ja:["この段落からの数","昇順","降順","元に戻す","並べ替える前に変更を保存してください。","表、セクション、フィールドを含まない本文を2段落以上選択してください。"],
+  ko:["현재부터 단락 수","오름차순","내림차순","정렬 복원","정렬하기 전에 변경 내용을 저장하세요.","표, 구역, 필드를 제외한 본문 단락을 두 개 이상 선택하세요."]
+})[locale] || ["Paragraphs from here","Ascending","Descending","Reset sort","Save edits before sorting.","Choose at least two body paragraphs without tables, section breaks or fields."];
+const paragraphCount=$("paragraph-count");
+["range","asc","desc","reset"].forEach((key,i)=>setText($("paragraph-"+key),sortLabels[i]));
+function currentParagraph(){
+  const id=view?.blocks[block.selectedIndex]?.id || "";
+  return /^body\/[1-9]\d*$/.test(id) ? Number(id.slice(5)) : 0;
+}
+function paragraphControls(){
+  $("paragraph-sort").hidden=view?.format!=="docx" || !view.revision;
+  const unavailable=busy || !currentParagraph();
+  paragraphCount.disabled=unavailable;
+  $("paragraph-asc").disabled=$("paragraph-desc").disabled=unavailable || !paragraphCount.validity.valid;
+  $("paragraph-reset").disabled=busy || !paragraphSort;
+}
+paragraphCount.oninput=paragraphControls;
+function sortParagraphs(mode){
+  if (busy || !view?.revision || view.format!=="docx") return;
+  const reset=mode==="reset", start=currentParagraph();
+  if (!reset && (!start || !paragraphCount.reportValidity())) return;
+  if (!commit() || changes.size || appended.length) { status(sortLabels[4]); return; }
+  const sort=reset ? null : {start,count:paragraphCount.valueAsNumber,descending:mode==="desc"};
+  operation("page",{paragraph_sort:sort,preview:true,page:visiblePage?.page || 1});
+}
+for (const key of ["asc","desc","reset"]) $("paragraph-"+key).onclick=()=>sortParagraphs(key);
 const moveSlide=document.createElement("button");
 moveSlide.type="button";
 moveSlide.id="move-slide";
 moveSlide.textContent=({zh:"移至",ja:"移動",ko:"이동"})[locale] || "Move to";
-$("slide-go").append(moveSlide);
-moveSlide.onclick=()=>{
-  const part=$("slide-target").valueAsNumber;
-  if (!$("slide-go").reportValidity() || !view || part===view.part) return;
-  if (!view.revision || changes.size || appended.length || editor.value!==baseline) {
-    status(({zh:"請先儲存文字和新增的投影片，再移動頁面",ja:"移動前に編集と追加を保存してください",ko:"이동 전에 편집 내용과 새 슬라이드를 저장하세요"})[locale] || "Save edits and new slides before moving.");
+$("move-group").innerHTML='<label for="slide-count" id="count-label"></label><input id="slide-count" type="number" min="1" value="1" required>';
+const slideCount=$("slide-count");
+$("count-label").textContent=({zh:"從本頁起張數",ja:"このページからの枚数",ko:"현재부터 장수"})[locale] || "Slides from here";
+const reverseSlides=makeElement("button"), resetSlides=makeElement("button");
+reverseSlides.type=resetSlides.type="button";
+reverseSlides.id="reverse-slides";
+resetSlides.id="reset-slides";
+reverseSlides.textContent=({zh:"反轉順序",ja:"逆順にする",ko:"순서 뒤집기"})[locale] || "Reverse order";
+resetSlides.textContent=({zh:"還原順序",ja:"元の順序に戻す",ko:"순서 복원"})[locale] || "Reset order";
+const titleSortButtons=["asc","desc"].map((direction,index)=>{
+  const button=makeElement("button");
+  button.id="slide-title-"+direction;
+  button.type="button";
+  button.textContent=(({zh:"標題",ja:"タイトル",ko:"제목"})[locale] || "Title")+(index?" ↓":" ↑");
+  button.title=button.ariaLabel=({zh:["依標題升冪排列","依標題降冪排列"],ja:["タイトルの昇順","タイトルの降順"],ko:["제목 오름차순","제목 내림차순"]}[locale] || ["Sort by title ascending","Sort by title descending"])[index];
+  button.onclick=()=>reorderSlides(direction);
+  return button;
+});
+$("move-group").append(moveSlide,reverseSlides,...titleSortButtons,resetSlides);
+function reorderSlides(mode) {
+  if (busy || !view) return;
+  const moving=mode==="move", reset=mode==="reset";
+  const part=moving ? $("slide-target").valueAsNumber : view.part;
+  if (moving && (!$("slide-go").reportValidity() || part===view.part)) return;
+  if (!reset && !slideCount.reportValidity()) return;
+  const count=slideCount.valueAsNumber;
+  if (moving && part+count-1>view.parts) {
+    status((({zh:"目的頁上限",ja:"移動先の上限",ko:"최대 대상 페이지"})[locale] || "Last valid destination")+" "+(view.parts-count+1));
     return;
   }
-  const order=slideOrder?.slice() || Array.from({length:view.parts},(_,i)=>i+1);
-  order.splice(part-1,0,...order.splice(view.part-1,1));
+  if (!view.revision || changes.size || appended.length || editor.value!==baseline) {
+    status(({zh:"請先儲存文字和新增的投影片，再調整順序",ja:"並べ替え前に編集と追加を保存してください",ko:"정렬 전에 편집 내용과 새 슬라이드를 저장하세요"})[locale] || "Save edits and new slides before reordering.");
+    return;
+  }
+  if (mode==="asc" || mode==="desc") {
+    operation("page",{slide_sort:{start:part,count,descending:mode==="desc"},part,page:part,offset:0,preview:true});
+    return;
+  }
+  const order=!reset && slideOrder ? slideOrder.slice() : Array.from({length:view.parts},(_,i)=>i+1);
+  if (!reset) {
+    const group=order.splice(view.part-1,count);
+    order.splice(part-1,0,...(moving ? group : group.reverse()));
+  }
   operation("page",{slide_order:order,part,page:part,offset:0,preview:true});
-};
+}
+moveSlide.onclick=()=>reorderSlides("move");
+reverseSlides.onclick=()=>reorderSlides("reverse");
+resetSlides.onclick=()=>reorderSlides("reset");
+function orderControls() {
+  slideCount.disabled=moveSlide.disabled=busy || !view || view.parts<2;
+  reverseSlides.disabled=slideCount.disabled || !slideCount.validity.valid || !(slideCount.valueAsNumber>=2);
+  for(const button of titleSortButtons) button.disabled=reverseSlides.disabled || slideCount.valueAsNumber>10000;
+  resetSlides.disabled=busy || !slideOrder;
+}
+slideCount.oninput=orderControls;
 const utf8 = new TextEncoder();
 const editHistory = new OfficeEditHistory();
 let view = null, visiblePage = null, baseline = "", busy = false, available = {};
@@ -574,7 +645,7 @@ function formatButtons() {
 }
 
 function status(text) { $("state").textContent = text; }
-function dirty() { return !!slideOrder || appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
+function dirty() { return !!paragraphSort || !!slideOrder || appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
 // 成功寫入的段落或投影片成為歷程分界；後續文字仍可復原。
 function canUndo() {
   const entry = editHistory.peekUndo;
@@ -750,7 +821,7 @@ async function startShow(first,low=1,high=view.parts) {
     setText(pause,paused?"▶":"Ⅱ");
     pause.title=(paused?resume:stop)+" (P)";
     aria(pause,"label",pause.title);
-    if (!stage.open || !ready || pause.disabled || paused || blank || !jump.hidden || document.hidden) return;
+    if (!stage.open || !ready || pause.disabled || paused || writing || blank || !jump.hidden || document.hidden) return;
     due=performance.now()+remaining;
     advance=setTimeout(()=>{
       advance=undefined;
@@ -766,7 +837,12 @@ async function startShow(first,low=1,high=view.parts) {
     else if(a==="previous")previous.click();
     else if(a==="first" || a==="last")go(a==="first"?low:high);
     else if(a==="black" || a==="white" || a==="reveal") curtain(a==="reveal"?false:a);
-    else if(a==="laser" || a==="pointer") setLaser(a==="laser");
+    else if(a==="laser" || a==="pointer" || a==="pen") setTool(a);
+    else if(typeof a==="string" && Object.hasOwn(inkColors,a)){
+      palette.value=a;
+      setTool("pen");
+    }
+    else if(a==="undoink" || a==="clearink") erase(a==="clearink");
     else if(a==="pause" || a==="resume") {
       if(paused!==(a==="pause"))pause.click();
     } else if(a==="loop" || a==="once") {
@@ -785,6 +861,7 @@ async function startShow(first,low=1,high=view.parts) {
   screen.onload=()=>{
     if (stage.open && loaded===current) {
       ready=true;
+      redrawInk();
       schedule(true);
     }
   };
@@ -798,14 +875,133 @@ async function startShow(first,low=1,high=view.parts) {
   spot.style.cssText="pointer-events:none;position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:#ff2030;box-shadow:0 0 0 1px white,0 0 9px 3px #f007";
   stage.insertBefore(spot,bar);
   let pointing=false;
-  const laser=control(laserLabel+" (R)","●",()=>setLaser(!pointing));
+  const laser=control(laserLabel+" (R)","●",()=>setTool(pointing?"pointer":"laser"));
   laser.id="show-laser";
   laser.style.color="#e32a3b";
+  // 所有頁面共用一張透明畫布。座標以投影片原圖為準，縮放時與底圖同步等比縮放。
+  const [penLabel,undoLabel,clearLabel,fullLabel]=({
+    zh:["畫筆","復原本頁最後一筆","清除本頁筆跡","筆跡已達上限，請先清除部分筆跡"],
+    ja:["ペン","最後の線を元に戻す","このページのインクを消去","インクの上限です。一部を消去してください"],
+    ko:["펜","마지막 획 취소","현재 페이지 잉크 지우기","잉크 한도에 도달했습니다. 일부를 지워 주세요"]
+  })[locale] || ["Pen","Undo last stroke","Clear ink on this slide","Ink limit reached. Clear some strokes first."];
+  const ink=makeElement("canvas"), pages=new Map();
+  ink.id="show-ink";
+  ink.style.cssText="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;touch-action:none;cursor:crosshair";
+  aria(ink,"label",penLabel);
+  stage.insertBefore(ink,spot);
+  const pen=control(penLabel+" (I)","✎",()=>setTool(writing?"pointer":"pen"));
+  const inkColors={"pen-red":"#ed243e","pen-blue":"#2574ff","pen-green":"#10af62","pen-yellow":"#ffda29","pen-white":"#ffffff","pen-black":"#000000"};
+  const [colorLabel,...names]=({
+    zh:["畫筆顏色","紅","藍","綠","黃","白","黑"],
+    ja:["ペンの色","赤","青","緑","黄","白","黒"],
+    ko:["펜 색상","빨강","파랑","초록","노랑","흰색","검정"]
+  })[locale] || ["Pen color","Red","Blue","Green","Yellow","White","Black"];
+  const palette=makeElement("select");
+  palette.id="show-pen-color";
+  palette.title=colorLabel;
+  aria(palette,"label",colorLabel);
+  palette.style.cssText="width:auto;color:var(--ink);border-left:6px solid";
+  Object.keys(inkColors).forEach((key,i)=>palette.add(new Option(names[i],key)));
+  palette.onchange=()=>setTool("pen");
+  palette.hidden=true;
+  bar.append(palette);
+  const undoInk=control(undoLabel+" (Z)","↶",()=>erase(false));
+  const clearInk=control(clearLabel+" (E)","⌫",()=>erase(true));
+  pen.id="show-pen";
+  undoInk.id="show-undo";
+  clearInk.id="show-clear";
+  aria(pen,"pressed","false");
+  let writing=false, stroke, pointerId, points=0, ctx;
+  function updateInk(){
+    ink.hidden=!!blank || !ready || (!writing && !pages.has(current));
+    ink.style.pointerEvents=writing && ready && !blank?"auto":"none";
+    undoInk.disabled=clearInk.disabled=!ready || !!blank || !pages.has(current);
+  }
+  function lift(){
+    if(pointerId!==undefined && ink.hasPointerCapture(pointerId)) ink.releasePointerCapture(pointerId);
+    stroke=pointerId=undefined;
+  }
+  function segment(x,y,u,v){
+    ctx.beginPath();
+    ctx.moveTo(x,y);
+    ctx.lineTo(u,v);
+    ctx.stroke();
+  }
+  function redrawInk(){
+    updateInk();
+    if(ink.hidden) return;
+    if(ink.width!==screen.naturalWidth || ink.height!==screen.naturalHeight){
+      ink.width=screen.naturalWidth;
+      ink.height=screen.naturalHeight;
+    }
+    ctx=ink.getContext("2d");
+    ctx.clearRect(0,0,ink.width,ink.height);
+    ctx.lineWidth=Math.max(2,ink.width/320);
+    ctx.lineCap="round";
+    for(const {line,color} of pages.get(current)||[]){
+      ctx.strokeStyle=color;
+      segment(line[0],line[1],line[0]+.01,line[1]);
+      for(let i=2;i<line.length;i+=2) segment(line[i-2],line[i-1],line[i],line[i+1]);
+    }
+  }
+  function erase(all){
+    if(undoInk.disabled) return;
+    lift();
+    const lines=pages.get(current);
+    do { points-=lines.pop().line.length/2; } while(all && lines.length);
+    if(!lines.length) pages.delete(current);
+    pen.title=penLabel+" (I)";
+    redrawInk();
+  }
+  function draw(event){
+    if(!writing || !ready || blank || !event.isPrimary) return;
+    const start=event.type==="pointerdown";
+    if(start ? event.button!==0 : pointerId!==event.pointerId) return;
+    const box=ink.getBoundingClientRect(), scale=Math.min(box.width/ink.width,box.height/ink.height);
+    if(!scale) return;
+    const x=(event.clientX-box.left-box.width/2)/scale+ink.width/2;
+    const y=(event.clientY-box.top-box.height/2)/scale+ink.height/2;
+    if(start && (x<0 || y<0 || x>ink.width || y>ink.height)) return;
+    if(points>=100000){
+      lift();
+      pen.title=fullLabel;
+      reveal();
+      return;
+    }
+    if(start){
+      ink.setPointerCapture(event.pointerId);
+      pointerId=event.pointerId;
+      if(!pages.has(current)) pages.set(current,[]);
+      stroke=[];
+      ctx.strokeStyle=inkColors[palette.value];
+      pages.get(current).push({line:stroke,color:ctx.strokeStyle});
+      segment(x,y,x+.01,y);
+      updateInk();
+    } else {
+      const u=stroke.at(-2),v=stroke.at(-1);
+      if(u===x && v===y) return;
+      segment(u,v,x,y);
+    }
+    stroke.push(x,y);
+    points++;
+  }
+  ink.onpointerdown=ink.onpointermove=draw;
+  ink.onpointerup=event=>{ if(pointerId===event.pointerId){draw(event);lift();} };
+  ink.onpointercancel=ink.onlostpointercapture=event=>{ if(pointerId===event.pointerId) lift(); };
   const blackout=control(showLabels[2]+" (B)","◼",()=>toggle("black"));
   const whiteout=control(whiteLabel+" (W)","◻",()=>toggle("white"));
   whiteout.id="show-white";
   control(showLabels[3]+" (Esc)","✕",()=>stage.close());
-  function setLaser(value) {
+  function setTool(tool) {
+    lift();
+    const value=tool==="laser";
+    writing=tool==="pen";
+    palette.hidden=!writing;
+    palette.style.borderLeftColor=inkColors[palette.value];
+    pen.classList.toggle("primary",writing);
+    aria(pen,"pressed",String(writing));
+    redrawInk();
+    schedule();
     pointing=value;
     laser.classList.toggle("primary",value);
     aria(laser,"pressed",String(value));
@@ -827,7 +1023,9 @@ async function startShow(first,low=1,high=view.parts) {
     screen.style.opacity=value?"0":"1";
     aria(blackout,"pressed",String(value==="black"));
     aria(whiteout,"pressed",String(value==="white"));
-    setLaser(pointing);
+    lift();
+    updateInk();
+    screen.style.cursor=pointing && !blank?"crosshair":"pointer";
     schedule();
     reveal();
   }
@@ -885,6 +1083,8 @@ async function startShow(first,low=1,high=view.parts) {
   }
   function go(page) {
     ready=false;
+    lift();
+    updateInk();
     if(!jump.hidden) stage.focus();
     spot.hidden=true;
     if (blank) curtain(false);
@@ -904,6 +1104,8 @@ async function startShow(first,low=1,high=view.parts) {
     window.removeEventListener("agenticos-slide",action);
     document.removeEventListener("visibilitychange",visibility);
     if (!fetching && stage.isConnected) {
+      lift();
+      pages.clear();
       stage.remove();
       busy=false;
       enable();
@@ -911,8 +1113,8 @@ async function startShow(first,low=1,high=view.parts) {
   }
   stage.onclose=finish;
   screen.onclick=()=>{ if(blank) curtain(false); else if(!pointing) go(current+1); };
-  stage.onpointerdown=reveal;
-  stage.onpointermove=event=>{ if(!pointing || blank || event.target!==screen || event.clientY>innerHeight-75) reveal(); };
+  stage.onpointerdown=event=>{ if(event.target!==ink) reveal(); };
+  stage.onpointermove=event=>{ if((event.target!==ink && (!pointing || blank || event.target!==screen)) || event.clientY>innerHeight-75) reveal(); };
   bar.onfocusout=reveal;
   bar.onpointerleave=reveal;
   stage.onkeydown=event=>{
@@ -924,15 +1126,18 @@ async function startShow(first,low=1,high=view.parts) {
         if(jump.reportValidity()) go(jump.valueAsNumber);
       } else return;
     }
-    else if (/^[0-9]$/.test(key) && event.target!==speed) editPage(key);
+    else if (/^[0-9]$/.test(key) && event.target!==speed && event.target!==palette) editPage(key);
     else if (key==="Escape") stage.close();
     else if (key==="p" || key==="P") pause.click();
     else if (key==="l" || key==="L") loop.click();
-    else if (event.target===speed && key!=="Tab") return;
+    else if ((event.target===speed || event.target===palette) && key!=="Tab") return;
     else if (key===" " && event.target.tagName==="BUTTON") return;
     else if (key==="b" || key==="B" || key===".") toggle("black");
     else if (key==="w" || key==="W" || key===",") toggle("white");
-    else if (key==="r" || key==="R") setLaser(!pointing);
+    else if (key==="i" || key==="I") pen.click();
+    else if (key==="z" || key==="Z") undoInk.click();
+    else if (key==="e" || key==="E") clearInk.click();
+    else if (key==="r" || key==="R") setTool(pointing?"pointer":"laser");
     else if (key==="Home" || key==="End") go(key==="Home"?low:high);
     else if (["ArrowRight","ArrowDown","PageDown"," "].includes(key)) go(current+1);
     else if (["ArrowLeft","ArrowUp","PageUp","Backspace"].includes(key)) go(current-1);
@@ -955,7 +1160,8 @@ listen(document,"keydown",event=>{
   }
 });
 function enable() {
-  moveSlide.disabled=busy || !view || view.parts<2;
+  paragraphControls();
+  orderControls();
   for (const button of showButtons) {
     button.hidden=(view?.format || editorFormat)!=="pptx";
     button.disabled=busy || view?.format!=="pptx";
@@ -1012,6 +1218,9 @@ function refresh(next, selectedId = null) {
   setText($("slide-number"),`${view.part} / ${view.parts}`);
   $("slide-target").value = view.part;
   $("slide-target").max = view.parts;
+  slideCount.max=view.parts-view.part+1;
+  slideCount.value=1;
+  orderControls();
   showBlock();
   title();
 }
@@ -1241,7 +1450,7 @@ async function moveHistory(backwards) {
   historyButtons();
 }
 function payload(extra) {
-  return JSON.stringify({slide_order:slideOrder,revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
+  return JSON.stringify({paragraph_sort:paragraphSort,slide_order:slideOrder,revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
     edits:Array.from(changes.values(),({part,id,before,text,runLengths,marks,alignment,savedAlignment,spacing,savedSpacing}) => ({part,id,before,text,runLengths,...Object.fromEntries(spacingKeys.filter(k=>spacing[k]!==savedSpacing[k]).map(k=>[k,spacing[k]])),alignment:alignment!==savedAlignment?alignment:undefined,marks:marks.length ? marks : undefined})),
     ...(appended.length ? {append:appended.map(entry => entry.text)} : {}),...extra});
 }
@@ -1323,6 +1532,7 @@ async function operation(command, extra = {}, destinationId = null) {
       for (const [key] of styled) layoutVersions.set(key,next.revision);
       changes.clear();
       appended.length = 0;
+      paragraphSort=undefined;
       slideOrder=undefined;
       view.name = next.name;
       view.revision = next.revision;
@@ -1341,7 +1551,12 @@ async function operation(command, extra = {}, destinationId = null) {
       title();
       status(next.directory_synced ? t[25] : t[30]);
     } else {
-      if (replacing || extra.slide_order) {
+      if (extra.slide_sort) {
+        if (!Array.isArray(next.slide_order) || next.slide_order.length!==view.parts) throw new Error(t[26]);
+        extra.slide_order=next.slide_order;
+      }
+      if (replacing || extra.slide_order || "paragraph_sort" in extra) {
+        paragraphSort=extra.paragraph_sort || undefined;
         slideOrder=extra.slide_order?.some((n,i)=>n!==i+1) ? extra.slide_order : undefined;
         setBrush(null);
         closeOfficeFind(true);
@@ -1352,11 +1567,16 @@ async function operation(command, extra = {}, destinationId = null) {
       }
       if (extra.select_last && !next.blocks[0]?.editable) throw Error(t[26]);
       refresh(next, replacing || extra.select_last ? null : destinationId ?? selectedId);
+      if (extra.slide_sort) slideCount.value=extra.slide_sort.count;
       previewAfterOpen = replacing && !next.preview;
       if (next.preview || replacing || extra.part != null || extra.select_last) showPreview(next.preview || null);
       status(dirty() ? t[27] : "");
     }
-  } catch (error) { status(error instanceof SyntaxError ? t[26] : error.message); return false; }
+  } catch (error) {
+    status(extra.paragraph_sort && /invalid_part|text_style_boundary/.test(error.message) ?
+      sortLabels[5] : error instanceof SyntaxError ? t[26] : error.message);
+    return false;
+  }
   finally { busy = false; enable(); }
   if (previewAfterOpen) operation("page",{preview:true,page:1});
   return true;

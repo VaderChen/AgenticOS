@@ -156,5 +156,5 @@ int main(void) {
 OBJC
 frameworks="$(xcode-select -p)/Library/Frameworks"
 xcrun clang -INative -O2 -fobjc-arc -F"$frameworks" -I"$frameworks/Python3.framework/Headers" \
-    -framework Foundation -framework Metal -framework Python3 -Wl,-rpath,"$frameworks" -Wl,-dead_strip Native/iPadGraphics.m "$work/main.m" -o "$work/check"
+    -framework Foundation -framework Metal -lz -framework Python3 -Wl,-rpath,"$frameworks" -Wl,-dead_strip Native/iPadGraphics.m "$work/main.m" -o "$work/check"
 "$work/check"

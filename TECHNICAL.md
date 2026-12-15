@@ -84,6 +84,16 @@ Linux 組譯輸入包含動畫資料的 SHA-256，資料更新時會重新組譯
 
 ## 桌面與應用程式
 
+桌面 Agent 的對話列「⋯」與滑鼠右鍵會開啟同一份選單。方向鍵可移動，Enter 執行，Esc 關閉。使用者與助理氣泡右下方可複製該則原文，包含 Markdown 標記。工具列的複製按鈕仍複製最近一則完整回覆。
+
+桌面 Agent 頂端的模型選單會依對談或圖片生成模式切換。使用本地對話供應商時，清單取自與 Web 相同的 `--reply-profile`，只列出已安裝的模型。選取模型只改變待送出的設定，送出時會再確認模型仍可用。若需要切換，沿用站台的 `agenticos-local-ai installed --existing` 健康檢查與失敗還原流程，不會自動下載。切換成功後站台上的其他使用者也會使用新啟用的本地對話模型。
+
+圖片模型選單會檢查引擎、模型權重、編碼器及 VAE。明確指定的圖片模型使用草稿中的 `--model`，選「自動」會移除此參數。指令改圖模型只在改圖草稿中列出，選取時會移除不適用的 `--strength`，保留來源、種子與描述。模式選單的「圖片生成」與 Web 共用 `/generate`。有本地對話模型時，可根據目前對話最近六張生成圖的描述選擇參考圖；也可用 `@1` 明確指定上一張。新對話的「文生圖」捷徑維持直接生成。
+
+桌面頂端顯示目前對談模型。思維強度選單只列出供應商提供的選項，預設自動。手動選擇隨當次提問傳遞，不改寫訊息內容或網頁工作階段的設定。若送出前切換模型，已失效的選項會回到自動。生圖與改圖使用獨立的尺寸及重繪參數。
+
+桌面 Agent 的圖片尺寸選單分為「標準」與「高解析」，各有正方形、三種橫向及三種直向比例，標示比例與最長邊像素。改圖另可選「自動」，並可分別勾選保留人臉、保留姿勢。取消保留人臉也會移除草稿中的 `--face-box`。切換尺寸時保留來源路徑、模型、種子、重繪強度和描述。方向鍵會跳過分組標題，Enter 套用，Esc 取消。
+
 Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1920 × 1080 可使用原生像素。超過 1920 × 1200 畫布範圍時會等比例縮放。P10 的 1920 × 1200 面板沿用 960 × 600 觸控介面。VirtualBox 的 USB Tablet 使用絕對座標，支援滑鼠移動、點擊與拖曳。
 
 左上系統選單依序列出「傳統桌面」、「對話模式」、「助理模式」。傳統桌面顯示桌布、檔案、應用程式、垃圾桶圖示和 Dock。對話模式提供語音與臨時對話，助理模式提供對話紀錄、草稿與工具執行紀錄。滑鼠雙擊、觸控點一下圖示，或用 Tab 選取後按 Enter，即可開啟。視窗可在桌布上操作，點桌布空白處的右鍵選單可更換圖片或純色。重開後沿用上次選擇。舊存檔中的桌面模式會對應至助理模式。
@@ -214,7 +224,7 @@ CLI 與 Agent 每次查詢會共用同一張聲卡的控制節點。若熱插拔
 
 在「系統設定 → 螢幕 → 放大鏡」可選擇 2×、3× 或 4×。用滑鼠指向或觸碰想看的位置，放大的畫面會顯示在另一側，輸入位置維持原本的桌面座標。Ctrl+Super+M 切換放大鏡，Ctrl+Super+= 與 Ctrl+Super+− 調整倍率。設定在當次桌面工作階段保留，螢幕鎖定時暫時隱藏。[Windows 放大鏡檢視方式](https://support.microsoft.com/en-us/accessibility/windows/magnifier/chapter-2-choosing-view) · [macOS 螢幕縮放](https://support.apple.com/en-ae/guide/mac-help/mchl779716b8/mac)
 
-放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。RGB565、24 位元與其他支援的真彩色配置，也會從有列距的面板讀取，在寫入共享輸入時轉成 RGB888。這些格式各省去一份每個來源像素四位元組的中間緩衝區。軟體路徑採最近鄰取樣。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
+放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。RGB565、24 位元與其他支援的真彩色配置，也會從有列距的面板讀取，在寫入共享輸入時轉成 RGB888。這些格式各省去一份每個來源像素四位元組的中間緩衝區。RGB565 與 BGR565 使用整數乘法和位移還原色頻，24 位元面板在 ARM64 可用 NEON 每批處理 16 個像素。軟體路徑採最近鄰取樣。放大窗和來源位於不同區域，暫存只需保留一列放大結果，重複的列直接複製。若無法配置暫存，會直接逐列寫入面板。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
 
 終端機支援 `agenticos --magnifier set 3`、`set off`、`toggle` 和 `--json`。Agent 可透過唯讀工具 `cli.display_magnifier` 查詢狀態與倍率。
 
@@ -400,7 +410,7 @@ Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與�
 
 開啟「減少動態效果」後，內建 WebView 會同步 WPE WebKit 的 `prefers-reduced-motion` 偏好。本機 App 的頂層文件可用 CSS 媒體查詢和 `matchMedia` 的 `change` 事件調整動畫。切換設定後，已開啟的文件會在同一頁面更新，系統等待圓環的旋轉週期會從 0.96 秒延長到 6 秒。桌面與 WebView 連線時會確認引擎是否支援這項設定。[WPE WebKit 平台偏好](https://wpewebkit.org/blog/2026-09-16-wpewebkit-2.54.html)
 
-「應用程式庫」左側最上方是預設的「已安裝」，只列出已安裝的應用程式。接著是生產力、工具程式、開發工具、影音、遊戲與其他分類。最下方的「全部應用程式」可瀏覽已安裝與可安裝的項目。用 ←／→ 切換分類，↑／↓ 選取應用程式，Enter 安裝或開啟。右側清單支援滾輪、Page Up／Page Down 和自動隱藏的捲軸。匯入、安裝、卸載與固定到 Dock 都沿用目前分類。
+「應用程式庫」左側最上方是預設的「已安裝」，預設隱藏沒有介面的項目與內建開發工具。開啟左下角的「顯示系統工具」即可在已安裝清單中搜尋和瀏覽這些項目。開關只影響這個分類，不會卸載工具或停用 CLI、MCP。接著是生產力、工具程式、開發工具、影音、遊戲與其他分類。最下方的「全部應用程式」可瀏覽已安裝與可安裝的項目。用 ←／→ 切換分類，↑／↓ 選取應用程式，Enter 安裝或開啟。右側清單支援滾輪、Page Up／Page Down 和自動隱藏的捲軸。匯入、安裝、卸載與固定到 Dock 都沿用目前分類。
 
 點搜尋欄或按 Ctrl+F，可在目前分類依套件 ID 或任一語言的名稱篩選。多個關鍵字可用空格分開，大小寫皆可。按 Enter 或 ↓ 可把焦點移回清單。終端機可用 `agenticos --apps --query 五子棋 --all --json` 查閱套件 ID、版次、分類及安裝狀態。預設查詢已安裝項目，`--offset` 可查下一批。Agent 可透過 `desktop.search_apps` 查同一份程式庫，每次最多回傳 40 筆。[Mac App Store 的搜尋與分類](https://support.apple.com/guide/app-store/get-apps-and-safari-extensions-fir9b2ea074e/3.0/mac/27)
 
@@ -433,6 +443,10 @@ agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 
 放映控制列預設為「手動」。選擇 3、5、10、15、30 或 60 秒即可自動換頁。倒數從該頁圖片載入後開始，按 P 暫停或繼續。黑屏或切到背景時會保留剩餘秒數，手動翻頁則重新計時。預設停在最後一頁，按 L 或點選 ↻ 可在末頁停留指定秒數後回到第一頁。只有一頁時不會重複載入。結束放映後，間隔與循環選項會重設，不寫入簡報檔。
 
+在簡報編輯器選擇起始頁，填入「從本頁起張數」後按「反轉順序」，即可倒排連續兩張以上的投影片。可以接著移動或反轉其他區段，按「還原順序」會取消本次尚未儲存的排序。若有文字修改或新增頁面，請先儲存再排序。
+
+用 `agenticos --office read 簡報.pptx` 取得 `revision`，再透過 `--stdin` 傳入該版本及 `"slide_reverse":{"start":2,"count":3}`，可將第 2 到 4 頁改為第 4、3、2 頁。CLI 和 MCP 的 `office_read`、`office_save` 與 `office_update` 共用這個參數。每次只能選擇反轉、移動或完整排列其中一種。排序只調整播放清單，保留各頁的媒體及備忘稿。
+
 在已解鎖的 Linux 桌面上，請先開啟簡報並讓簡報視窗位於前景。使用 `agenticos --slide-show 動作` 或本機 MCP 的 `desktop_slide_show`，每次傳入一個 `action` 字串。需要支援放映控制的桌面與 WebView，並使用第 30 版或更新的內建簡報編輯器。
 
 | 操作 | 動作 |
@@ -441,9 +455,18 @@ agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 | 前進、後退、首張、末張 | `next`、`previous`、`first`、`last` |
 | 設定換頁間隔或回到手動 | `3s`、`5s`、`10s`、`15s`、`30s`、`60s`、`manual` |
 | 暫停或繼續自動換頁 | `pause`、`resume` |
-| 黑屏或恢復畫面 | `black`、`reveal` |
+| 黑屏、白屏或恢復畫面 | `black`、`white`、`reveal` |
+| 雷射筆、畫筆或一般指標 | `laser`、`pen`、`pointer` |
+| 選色並開啟手寫標註 | `pen-red`、`pen-blue`、`pen-green`、`pen-yellow`、`pen-white`、`pen-black` |
+| 復原最後一筆或清除本頁筆跡 | `undoink`、`clearink` |
 | 循環或停在末張 | `loop`、`once` |
 | 結束放映並返回原編輯頁 | `end` |
+
+第 38 版起，放映時按 I 或點選畫筆即可在投影片上書寫。畫筆開啟期間會暫停自動換頁，按 I 關閉後繼續原本的倒數。按 Z 復原本頁最後一筆，按 E 清除本頁，按 R 改用雷射筆。黑白屏會暫時隱藏標註，翻回原頁可繼續書寫。筆跡在本次放映中依頁保存，合計最多十萬個取樣點，退出放映即清除。原始簡報及匯出的 PDF 都不含這些筆跡。
+
+放映時按 I 開啟畫筆後，可在工具列選色。每筆保留自己的顏色，翻頁或切換工具會沿用最近的選擇，結束放映後清空。
+
+在支援畫筆指令的桌面和 WebView 上，可用 `agenticos --slide-show pen` 開啟畫筆。MCP 可透過 `desktop_slide_show` 傳入 `{"action":"undoink"}` 復原本頁最後一筆。
 
 例如放映中可執行 `agenticos --slide-show 10s`，再用 `agenticos --slide-show loop` 開啟循環。MCP 傳入 `{"action":"pause"}` 可暫停自動換頁。除開始放映外，其餘動作僅在放映期間生效。收到 `dispatched: true` 代表桌面已派送，頁面可能仍在載入或已離開放映模式。請核對畫面，未確認前避免重送相對翻頁指令。這些操作不會儲存文件。
 
@@ -742,9 +765,11 @@ agenticos --media-queue subtitle off
 
 網址透過 Chrome 工作階段專用的本機通道傳送。原生沙箱使用唯讀掛入的 FIFO，相容客體使用第二個 VirtIO 序列埠。桌面等候工作階段連線後送出，Chrome 在原有設定檔接收開啟要求。沿用圖形桌面的帳號驗證與鎖定規則。[Chromium 工作階段轉交](https://chromium.googlesource.com/chromium/src.git/%2B/master/chrome/browser/process_singleton_posix.cc) · [QEMU 字元裝置](https://www.qemu.org/docs/master/system/invocation.html)
 
+「應用程式 → Spotify」或 `agenticos --spotify` 開啟 Spotify 官方網頁播放器。Agent 可用 `desktop.open_app` 啟動 `media.spotify`。Spotify 與 Netflix 各有應用程式 ID、登入資料和網站存取範圍。Linux 需要含 `streaming-spotify-v1` 的新版瀏覽器套件。兩者共用桌面影音顯示通道，同一時間只顯示一個服務。完整播放仍取決於登入狀態和服務對內嵌引擎的支援。
+
 「應用程式 → Netflix」及 `agenticos --netflix` 會開啟專用影音 WebView。Rust 驗證影音套件、建立權限為 `0700` 的獨立設定目錄，並鎖定同一份設定檔直到工作階段結束。切換 Chrome 與 Netflix 時，桌面會先結束目前使用同一畫面通道的工作階段，再掛載另一份設定檔。Castlabs Electron 的 `WebContentsView` 直接開啟 Netflix 官網，Chromium 沙箱、HTTPS 和服務本身的 DRM 授權流程在同一視窗中運作。影音引擎來自已核對 SHA-256 的 Castlabs 發行檔。 [netflix-linux 的視窗設計](https://github.com/u61d/netflix-linux/blob/v2.3.0/src/main/managers/WindowManager.js) · [Castlabs DRM 文件](https://github.com/castlabs/electron-releases) · [Electron 沙箱](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 
-瀏覽器套件為 Chrome 與 Netflix 提供播放用的私有 PulseAudio 混音器。音訊預設以 48 kHz、雙聲道 S16_LE 從隔離環境傳至 Rust 播放程序，原生沙箱使用 FIFO，QEMU 使用專用 VirtIO 埠。新版套件依實際時間推進 FIFO。播放端沿用系統音訊裝置偏好，持續無聲時會釋放裝置，並以有界批次處理音訊。沙箱只接觸播放資料通道，主機的麥克風與音訊服務仍位於隔離範圍外。 [PulseAudio 模組](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/Modules/)
+瀏覽器套件為 Chrome、Spotify 與 Netflix 提供播放用的私有 PulseAudio 混音器。音訊預設以 48 kHz、雙聲道 S16_LE 從隔離環境傳至 Rust 播放程序，原生沙箱使用 FIFO，QEMU 使用專用 VirtIO 埠。新版套件依實際時間推進 FIFO。播放端沿用系統音訊裝置偏好，持續無聲時會釋放裝置，並以有界批次處理音訊。沙箱只接觸播放資料通道，主機的麥克風與音訊服務仍位於隔離範圍外。 [PulseAudio 模組](https://wiki.freedesktop.org/Software/PulseAudio/Documentation/User/Modules/)
 
 瀏覽器音訊橋接器以完整聲道畫格寫入，每批最多 4096 位元組。啟動播放器後第一次寫入受阻，最多等到啟動後一秒。之後遇到壅塞，每批最多等待 10 毫秒，逾時捨棄該批，避免聲音持續落後。正常讀到串流結尾時會先關閉寫端，留給播放器最多一秒播完尾音。這項等待不適用於強制關閉瀏覽器。直接使用 ALSA 的瀏覽器播放路徑會要求 5 毫秒週期與 100 毫秒緩衝，實際值由裝置協商。
 
@@ -761,6 +786,8 @@ P10 實機冷啟動藍牙時，點右上角圖示後可先按搜尋。三輪實�
 Chrome 與 WebView App 開啟時會顯示經過的分、秒。連上繪圖服務後，視窗會顯示「正在等候第一個畫面」。Chrome 在首張可顯示的內容到齊前，會把收到的矩形直接寫進畫布。這段時間由桌面計時器更新載入動畫，空白畫格不會觸發整個視窗重繪。可以先縮小視窗繼續對話，載入作業會在背景接續。
 
 前景視窗完全蓋住 Chrome 或 WebView 內容時，桌面會略過被遮住的網頁繪製。客體繼續接收畫格與尺寸通知，移開前景視窗即可顯示最新畫面。視窗縮小或內容被另一個不透明視窗完全蓋住時，桌面也會略過這些內容的重繪。以真實畫面資料在 ARM64 與 x64 重播，Chrome 捲動時引發的整桌重繪由 34 次降至零。WebView 的 30 幀包含 20 次變更，整桌重繪由 20 次降至零，30 幀都收到回覆。只要視窗仍部分露出，兩者照原有頻率顯示。P10 以固定網頁畫格測量桌面重繪，七輪各四十幀，Chrome 被遮住時每幀由 6.63 降至 4.61 毫秒，WebView 由 5.35 降至 4.66 毫秒。部分遮擋、圓角露出、重新顯示與遮擋期間縮放等十一個場景，全畫面逐像素比對一致。
+
+Chrome、Netflix 與 Spotify 在拖動視窗邊緣或分割線時共用桌面縮放。放開後才要求瀏覽器重排。切換尺寸期間暫留上一張可顯示的畫布，直到新畫面就緒或關閉連線，避免重現啟動畫面。Chrome 的 APK 封裝會忽略來源壓縮檔的擁有者，讓影音版本檔和映像一樣由 root 管理。
 
 有 Vulkan 整合式 GPU 時，拖曳前景 Chrome 視窗邊緣可將縮放中的瀏覽器畫格交給桌面圖層合成。桌面在接收鎖內取得快照，接收執行緒可繼續改寫下一張畫格。接收端已提供的變動矩形直接換算到桌面座標；原生透明像素依賴瀏覽器底圖時仍重新繪製。放開視窗邊緣、切換到其他程式或熄屏會釋放暫存。Radeon 8060S 與 RTX 4060 Ti 均驗證了兩種路徑產生相同的 Vulkan 像素。以 420 × 258 的固定來源放大到 960 × 572 瀏覽器內容區，Radeon 全畫面合成約由 0.706 毫秒降至 0.692 毫秒，RTX 約由 4.96 毫秒增至 5.20 毫秒。這組計時涵蓋桌面畫布準備、提交和 GPU 讀回；獨立顯示卡和固定尺寸的差分畫格沿用既有路徑，網頁本身的繪圖仍由瀏覽器執行。
 
@@ -1504,6 +1531,16 @@ CLI 與 Agent 的 JSON 包含整份差異的 `additions`、`deletions`、`hunk_c
 
 在已解鎖的桌面執行 `agenticos --file-tabs --json`，可取得目前開啟的檔案管理員分頁、作用中的分頁、目錄、載入狀態和可重新開啟的數量。Agent 可用唯讀工具 `cli.file_manager_tabs` 查詢同樣資料，協助辨別使用者正在瀏覽的資料夾。非 UTF-8 路徑另附 `directory_hex` 以保留原始位元組。
 
+支援分頁 ID 的桌面會在每個分頁附上 16 碼的 `tab_id`。重新排列或切換目錄時 ID 不變。同一路徑可以有多個不同 ID，關閉再重開或還原配置會分配新 ID。舊版桌面沒有這個欄位，請勿將位置編號當作 ID。
+
+| 操作 | 終端機指令 | 本機 MCP |
+| --- | --- | --- |
+| 在檔案視窗內選中分頁 | `agenticos --file-tabs focus ID` | `file_focus_tab` |
+| 移到左起第二格，保留原選中分頁 | `agenticos --file-tabs move-id ID 2` | `file_place_tab` |
+| 在右側開啟同一位置並選中新分頁 | `agenticos --file-tabs duplicate-id ID` | `file_duplicate_tab` |
+
+將 ID 換成查到的 `tab_id`，指令末尾加 `--json` 可取得結果。MCP 使用 `tab_id` 字串，移動時另傳 `position` 字串。複製分頁會沿用檢視、排序與隱藏檔偏好，磁碟上的檔案維持原樣。成功回覆中的 `tab_id` 是新分頁，`source_tab_id` 是來源。若結果未確認，先查詢分頁清單，避免重複開啟。
+
 檔案視窗預設隱藏以點號開頭的檔案和資料夾。點路徑列右側的眼睛圖示，或按 Ctrl+H、Shift+Command+句點，可切換目前分頁的顯示方式。新分頁沿用來源分頁的設定，可單獨切換。目錄樹、排序分頁、搜尋與相鄰預覽均使用目前分頁的設定。仍可在路徑欄直接輸入隱藏目錄，或點選先前保存的常用捷徑。終端機可用 `ls -a` 顯示點號項目。僅更新桌面時，舊版檔案服務沿用原有清單與排序能力，待服務一併更新後才顯示切換圖示。[GNOME 隱藏檔說明](https://help.gnome.org/gnome-help/files-hidden.html)
 
 路徑列左側提供後退、前進與上一層。可按 Alt+←／→，或 Command+[／] 前後切換，按 Alt+↑ 或 Command+↑ 回到上層。每個分頁保留最近 32 個目錄位置與離開時的捲動進度。從較早的位置開啟新資料夾會建立新的前進路徑。歷程中的資料夾已移除時，畫面顯示原因並停在目前位置，再按一次可繼續瀏覽。[Windows 檔案總管快速鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows) · [macOS Finder 快速鍵](https://support.apple.com/en-sg/102650)
@@ -1646,6 +1683,10 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 
 在「檔案」開啟資料夾資訊並分析用量後，點「空資料夾」或按 Tab 切換頁籤。這份清單與其他用量排行來自同一次掃描，最多顯示 16 筆能用完整路徑開啟的結果。點資料夾或按 Enter 可在新分頁開啟，按 Ctrl+C 或點複製圖示可複製完整路徑。按 F5 重新掃描。搭配舊版掃描工具時，桌面只顯示該版本支援的頁籤。
 
+在同一個用量視窗切到「空檔案」，按 Enter 複製完整路徑，按右方向鍵可在新分頁定位並選取檔案，包括隱藏檔。按 F5 可重新掃描。舊版掃描器不支援時會沿用原有的頁籤。
+
+執行 `agenticos-monitor disk-usage /資料夾 10 --empty-files --json` 或呼叫 `cli.directory_empty_files`（絕對路徑 `path` 和字串 `limit`，範圍 1 至 16）。`empty_files.count` 是邏輯長度為零的一般檔案總數，`empty_files.largest` 依配置空間由大至小列出相對路徑，大小相同時依路徑位元組排序。硬連結只算一次，符號連結、特殊檔和長度大於零的稀疏檔不列入。相對路徑長達 4096 位元組時只計數。可併用 `--empty-dirs`，兩份結果來自同一次走訪。請核對 `read_errors` 與 `skipped_mounts`。空檔案可能是應用程式使用的標記，查詢不會修改檔案。
+
 執行 `agenticos-monitor disk-usage /資料夾 10 --empty-dirs --json` 或呼叫 `cli.directory_empty_folders`（`path` 為絕對路徑，`limit` 為 1 到 16）可唯讀尋找空子資料夾。`empty_directories.count` 是確認為空的子目錄總數，不含起點。`largest` 依實際配置空間列出相對路徑，同大小依路徑位元組排序，長達 4096 位元組的路徑只計數。含隱藏檔、連結或空子目錄的資料夾都不算空。讀取失敗不列入，請一併查看 `read_errors` 與 `skipped_mounts`。可搭配 `--files` 在同次掃描取得大型檔案排行。
 
 執行 `agenticos-monitor disk-usage /資料夾 10 --files --json` 可查詢前十名，`largest_files` 使用相對於指定目錄的路徑。Agent 可用 `cli.directory_largest_files` 取得相同排行。符號連結不會展開，硬連結資料只列一次，稀疏檔案依已配置區塊排序。
@@ -1709,6 +1750,10 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 右鍵選「貼上並保留兩份」，或按 Ctrl+Shift+V／Command+Shift+V，可在同名時將這次貼上的項目存成另一個名稱。例如 `報告.txt` 可貼成 `報告 (copy).txt`，該名稱已存在時會繼續編號。可一次貼上多個檔案、資料夾或符號連結，也可從目錄樹的剪貼簿子選單執行。無衝突的項目沿用原名。目的地若在提交的瞬間被其他程序使用，會再找下一個名稱。CLI 可用 `agenticos --files copy --keep-both 來源 目的目錄` 或 `agenticos --files move --keep-both 來源 目的目錄`，沿用桌面轉移規則。
 
 在資料夾的檔案清單可按 Ctrl 或 Command 點選多個項目，也可按住 Shift 點選一段範圍。Ctrl+A、Command+A 或右鍵的「全選」會選取當前清單中符合隱藏項目設定的所有項目。每次最多選取 1,024 項，捲動或切換分頁會保留各分頁的選取。右鍵點已選項目可對整組複製、剪下或移入垃圾桶。批次操作結束會顯示成功與失敗的數量，並更新受影響的目錄分頁。剪下後貼上若有部分失敗，可將尚未搬移的項目貼到其他位置。[Finder 選取操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27)
+
+選取一個有副檔名的一般檔案後，從右鍵選單的「更多」選「選取同類檔案」，或按 Ctrl+Shift+J（Command+Shift+J）。例如從 JPG 可一併選取同一資料夾的 PNG、WebP 等圖片。分類沿用檔案搜尋規則，未辨識的格式只選同副檔名。選取會跨頁並沿用排序與隱藏檔設定，排除目錄和符號連結。超過 1024 筆時保留原選取。
+
+終端機可用 `agenticos --file-selection same-category --json`，本機 MCP 使用 `desktop_file_selection` 的 `same-category` 動作。收到 `pending: true` 時，等 `info` 回報完成再以 `selected_files` 查閱結果。
 
 在資料夾或垃圾桶點工具列的勾選圖示，或按 F8，可開啟目前分頁的勾選模式。用手指或滑鼠點選整列可切換勾選，鍵盤也可用方向鍵移動焦點，再按空白鍵勾選。跨頁仍可累加選取，並沿用複製、移動或還原等批次操作。按 Esc 或再點一次工具列圖示會結束勾選模式，保留已選項目。從同一個已解鎖的桌面帳號可執行 `agenticos --file-selection --json` 查詢模式及選取數量，或傳入 `on`、`off` 切換。[Windows 檔案總管的項目核取方塊](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows)
 
@@ -1840,7 +1885,17 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 終端機可執行 `agenticos-monitor hardware --markdown zh-TW`，把同格式的報告寫到標準輸出。`agenticos-monitor hardware --save-report zh-TW` 會儲存檔案並印出路徑。報告支援 `en`、`zh-TW`、`ja` 和 `ko`。自動化可用 `hardware --json` 讀取結構化資料，Agent 可用 `desktop.list_hardware` 依條件查詢。
 
+### 桌面番茄鐘
+
+桌面番茄鐘 Widget、終端機與本機 MCP 共用一個 25 分鐘的專注時段。隱藏卡片仍會計時，到期時桌面會顯示通知。桌面重新啟動後回到待命。操作前需解鎖桌面。
+
+執行 `agenticos --focus-timer start` 開始。用 `pause` 暫停、`resume` 繼續，或用 `reset` 取消本輪並回到待命。暫停保留毫秒精度。到期後以 `start` 開始新一輪。一般倒數計時器的批次指令不會影響番茄鐘。
+
+執行 `agenticos --focus-timer status --json` 或呼叫本機 MCP `desktop_focus_timer`，可取得狀態 `state`（`idle`、`running`、`paused`、`finished`）、總長 `duration_ms` 和剩餘時間 `remaining_ms`。透過 `desktop_control_focus_timer` 的 `action` 傳入上述操作。若連線中斷，先查詢目前狀態，避免重複執行。
+
 ### 倒數計時器
+
+倒數清單上的「全部暫停」、「全部繼續」和「清除已到期」分別作用於進行中、已暫停和已到期的倒數。「全部繼續」包含先前個別暫停的項目。終端機可用 `agenticos --timer pause-all --json`，也可改用 `resume-all` 或 `clear-finished`。本機 MCP 的 `desktop_timer_group` 接受相同的 `action`，回傳操作後各狀態筆數。
 
 點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，可在標題旁輸入計時器名稱，再按「開始計時」。名稱限單行、最多 80 個 UTF-8 位元組。輸入時按 Enter 可直接啟動，使用輸入法時會先確認組字。切換分頁保留草稿，啟動成功或關閉視窗會清空名稱。已建立的名稱會出現在倒數清單、到期通知、`agenticos --timer list --json` 和本機 MCP `desktop_timers` 的 `title` 欄位。每筆可暫停、繼續或移除。點選常用時間後，按 Enter 即可啟動。倒數結束後，點選該列的循環箭頭即可沿用名稱、編號與目前設定的總時長重新開始。用 Home、End、Page Up 或 Page Down 移動選取列，空白鍵依狀態暫停、繼續或重新開始。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到所有已結束的項目都已移除或重新開始。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
 
@@ -2314,6 +2369,8 @@ Agent 可先用 `cli.list_bmc_controllers` 找到已登錄的控制器別名及�
 
 終端機可執行 `agenticos --plan-status --query '磁碟' --state attention --json`，加上 `--watch` 可持續追蹤符合篩選的計畫。要只看等待回答的計畫，可用 `--state question`。Agent 可用 `desktop.search_plans` 從目前對話查詢，每頁最多 12 筆。以空的 `after` 開始，續頁沿用同一組篩選並傳入 `next_after`，再用 `desktop.plan_status` 取得指定計畫的詳情。
 
+在計畫清單輸入 `tool:system_load` 或 `tool:cli.system_load`，可以找出已有該工具回覆的計畫。工具名稱須完整，忽略英文大小寫。批次中已回覆的項目也會列入。執行 `agenticos --plan-status --query tool:system_load --state failures --json` 只列出該工具本身曾失敗的計畫。`desktop.search_plans` 支援相同的查詢，將首筆符合的 `matched_step.reading_reference` 交給 `desktop.plan_evidence` 即可查閱該筆回覆。
+
 在計畫清單選「曾有工具失敗」，或執行 `agenticos --plan-status --state failures --json`，可找出保留失敗證據的計畫。已完成的計畫也會列出。關鍵字比對計畫識別碼、目標和有失敗紀錄的步驟標題。用 `matched_step.failure_reference` 搭配 `agenticos --plan-evidence` 可讀取首筆失敗。對話內的 `desktop.search_plans` 使用相同篩選，僅列出該對話的計畫。個別計畫的 JSON 步驟可透過 `failures.count`、`failures.reference` 查詢失敗筆數和首筆證據。只計入已回傳且明確失敗的工具讀值，含尚未合併的批次資料。要找模型服務仍在等待重試的計畫，請另選「等待重試」或使用 `--state retrying`。
 
 查詢能直接繼續的任務可用 `agenticos --plan-status --state resumable --json`，檢查額度則用 `--state limited`。這兩個篩選也適用於 `desktop.search_plans`。已計入額度但尚未完成的模型回合或工具批次仍可接續。篩選及查詢都不會啟動計畫。
@@ -2658,7 +2715,17 @@ sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos
 
 CLI 可用 `agenticos --reply-followup enqueue 對話識別碼 目前執行識別碼 --stdin --json < 提問.txt` 排入提問。用 `--reply-followup list --json` 查詢已儲存項目的 `run_id` 與 `revision`。把兩個值傳給 `--reply-followup edit 執行識別碼 版本碼 --stdin < 修訂.txt` 可更新內容。若另一個操作已修改該提問，儲存會回報衝突並保留先前已存的版本。用 `--reply-followup move 執行識別碼 before|after 參照識別碼` 可調整同一對話的順序，用 `--reply-followup cancel 執行識別碼` 可移除。開始回覆時會沿用排入時回傳的 `run_id`，可用 `--reply-history --run` 查詢結果。每個帳號可排入八則，每則最多 2,048 個 UTF-8 位元組。
 
-在已安裝本機圖像引擎和權重的 Linux 桌面，從助理新對話點「文生圖」即可輸入描述。點「圖生圖」會開啟檔案選擇器。在既有對話中，點上方的圖片圖示或按 `Alt+Shift+I` 可選取 PNG、JPEG 或 WebP。
+桌面 Agent 左側每筆對話的「⋯」可重新命名或刪除該筆對話。刪除前會顯示確認畫面。右鍵點選對話列可開啟完整選單，依站台能力提供釘選、已讀狀態、封存與上下文管理。
+
+桌面模型清單更新時保留仍可用的手選對談模型及支援的思維強度。連續生圖沿用尺寸與可用的生成模型，不沿用上一張的原圖、種子或人臉範圍。對話氣泡只顯示圖片描述，逐則複製也使用顯示文字。桌面 Agent 收齊縮圖後，以當前語言顯示生成或修改完成的提示。點選縮圖可開啟原圖。桌面將既有 160 × 160 的 RGB 預覽分段縮至 128 × 128，保留原始對話記錄、MCP 和磁碟快取格式。
+
+桌面 Agent 與 Web 共用輸入區配置。對談時，兩行文字框下方左側為模式及「＋」，右側為思維強度及「送出」。圖片生成時，尺寸移到文字框右上方，左側顯示操作說明或原圖檔名。桌面語音輸入位於頁首。螢幕較窄時會縮短標籤。
+
+在「對談」模式，點「＋」或貼上檔案可加入一個非空、可讀取且不超過 8 MiB 的檔案。可按檔名右側的 × 移除。附件隨對話草稿保存，送出前會再次檢查。送給 Agent 的訊息沿用 Web 的 `[附件]` 路徑格式，文字、分隔符和路徑合計上限為 2048 位元組。從「檔案」選取或複製時會引用本機路徑，請讓來源裝置保持連線。能否讀取檔案內容取決於該站台的工具與檔案權限。
+
+在已安裝本機圖像引擎和權重的 Linux 桌面，從助理新對話點「文生圖」即可輸入描述。點「圖生圖」或按 `Alt+Shift+I` 可直接選原圖。在「圖片生成」模式，也可點「＋」或按 `Ctrl+V` 加入 PNG、JPEG 或 WebP。輸入區只顯示描述，按原圖旁的 × 可保留描述、種子及相容的尺寸與模型，移除改圖專用設定。一般附件若為支援的圖片，也能直接切換至圖片生成作為原圖。
+
+截圖、繪圖程式或瀏覽器複製到 AgenticOS 剪貼簿的 PNG，會在 `conversation-drafts` 下依對話分開存放。每次貼上都建立獨立檔案，目錄權限為 0700，檔案為 0600。桌面收到刪除對話通知時會清理該對話的貼圖副本，使用者從「檔案」選取或複製的原檔會保留。
 
 點較早一張縮圖旁的改圖按鈕，就能用那張圖重新創作。點縮圖本身則開啟原檔。選圖後，輸入欄會保留修改描述並填上原圖路徑，確認後再送出。若取消選圖、切換到別的對話或路徑放不進草稿，原有文字不會被替換。
 
@@ -3031,7 +3098,7 @@ x64 與 ARM64 Linux 虛擬機以本機模擬模型和桌面端點驗證。端點
 
 在工具結果詳情點搜尋圖示或按 Ctrl+F，可在原始 JSON 內跨頁尋找文字。輸入後會顯示搜尋動畫，找到時跳到該頁並高亮。可點上下箭頭，或用 F3、Shift+F3 找下一筆及上一筆。按 Esc 關閉搜尋，保留目前頁面。搜尋區分大小寫，上限為 256 個 UTF-8 位元組。桌面會依服務回報顯示搜尋控制項。
 
-在工具結果詳情點「JSON 欄位」圖示或按 F8，可輸入 `/bytes/available` 等 JSON Pointer 並按 Enter 查詢。可點右上的來源按鈕，在原始結果和標準輸出的 JSON 之間切換。空路徑會讀取整個 JSON，陣列從索引 0 開始。結果可捲動並用 Ctrl+C 或複製圖示取得，按 Esc 回到原頁。找不到的路徑和有值的 `null` 會分開顯示。欄位與 CLI、Agent 共用查詢和讀取上限，憑證金庫紀錄維持遮蔽。[JSON Pointer RFC 6901](https://www.rfc-editor.org/rfc/rfc6901.html)
+在工具結果詳情點「JSON 欄位」圖示或按 F8，可輸入 `/bytes/available` 等 JSON Pointer 並按 Enter 查詢。可點右上的來源按鈕，在原始結果和標準輸出的 JSON 之間切換。空路徑會讀取整個 JSON，陣列從索引 0 開始。結果可捲動。多頁時，底部顯示目前頁碼與總頁數，按左右方向鍵或點底部箭頭翻頁。Ctrl+C 或複製圖示只複製當頁，按 Esc 回到原頁。找不到的路徑和有值的 `null` 會分開顯示。欄位與 CLI、Agent 共用查詢和讀取上限，憑證金庫紀錄維持遮蔽。[JSON Pointer RFC 6901](https://www.rfc-editor.org/rfc/rfc6901.html)
 
 要比較同一對話中兩次工具執行的結果，可在第一筆詳情的右下角點圖釘，或按 F11 設為比較基準。回到清單開啟第二筆，再點「比對 JSON 結果」或按 F12。畫面以減號顯示基準值，加號顯示目前值，可切換原始結果與標準輸出的 JSON，也可輸入 JSON Pointer 限定欄位。陣列按索引比對，新增的 `null` 與欄位缺少會分開呈現。用箭頭或左右方向鍵查閱後續差異，可按 Ctrl+C 複製當頁。再次點基準的圖釘可清除，切換對話時會重設。
 
@@ -3222,6 +3289,10 @@ Agent 的 `list_tool_results` 與 CLI 的 `--state` 使用相同的結果狀態�
 Agent 可用 `find_tool_results` 在目前對話的工具輸出找片段，取得結果參照及附近原文，再用 `read_tool_result` 續讀。續頁沿用同一個搜尋片段、工具名稱及 `next_cursor`。查詢只讀取現有紀錄，臨時對話限於目前回答，憑證金庫輸出不納入搜尋。工具清單保留精簡欄位，開啟後才取回原文，參考 Codex App Server 的工具結果按需讀取。[Codex App Server 工具歷史](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#item-history-anchors)
 
 知道欄位位置時，Agent 可用 `read_tool_result_field` 取得該欄位與原工具執行狀態。指定 `source=result` 讀原始 JSON，或指定 `source=stdout` 解讀 CLI 標準輸出的 JSON。例如 `/bytes/available` 可讀可用位元組，`/devices/0/name` 可讀第一筆裝置名稱，空指標選取根值。找不到欄位時回傳 `found=false`，找到 JSON 的 `null` 時回傳 `found=true`。欄位值的 JSON 超過 1.5 KiB 時只回傳型別、可用的子項數或部分鍵名，可再用更精確的指標查詢。終端機可執行 `agenticos --tool-log --result 參照 --source stdout --pointer /bytes/available --json`。兩個入口都受指定對話的工具紀錄範圍與憑證金庫保護約束。[JSON Pointer 規格](https://www.rfc-editor.org/rfc/rfc6901.html)
+
+若回覆含有 `value_included=false` 和 `first_page=1`，可用 `desktop.read_tool_result_field_page` 查閱完整欄位。沿用相同的 `call_id`、`source`、`pointer`，另傳從 `"1"` 起算的 `page` 字串。用 `pages` 可直接跳到末頁，或依 `next_page` 逐頁讀取，直到回傳 `null`。CLI 可用 `agenticos --tool-log --result 參照 --source stdout --pointer /items --page 1 --json`。這些入口會將選中的 JSON 值重新序列化為緊湊格式，依序串接各頁的 `chunk` 後再解析。分頁以約 1.5 KiB 為單位，界線會避開 UTF-8 字元中間。單筆原始工具結果上限為 2 MiB。
+
+若要保留外部 JSON 的數字寫法與欄位順序，可用 `agenticos --json-tools page /items 1 資料.json`，或呼叫本機 MCP `json_pointer_page`。此工具只讀取傳入的 `text`、`pointer` 和 `page`，不接受對話紀錄參照。
 
 要在目前對話找出含有特定 JSON 欄位的工具結果，Agent 可用 `find_tool_results_by_field`，指定 `source` 與 `pointer`，並在 `equals_json` 填入要比對的 JSON 值。`equals_json` 留空時，只檢查欄位是否存在。終端機可執行 `agenticos --tool-log --pointer /exit_code --equals 0 --json`，或加上 `--source stdout` 搜尋 CLI 輸出中的 JSON。比對保留原有型別，例如布林值 `false`、字串 `"false"` 及 `null` 各自比對。命中值的 JSON 超過 256 位元組時，清單只顯示型別，可用結果參照續查。CLI 可搭配 `--watch` 或 `--audit-json`，稽核報告只記錄是否套用欄位篩選。憑證金庫資料不納入搜尋。
 
@@ -3485,7 +3556,9 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 下載 `.aosapp` 後，可在檔案管理員直接開啟，或在應用程式庫按「匯入」或 Ctrl+O 選取。兩個入口共用套件檢視視窗，可核對名稱、識別碼、版次、分類及 SHA-256。確認時匯入畫面上已核對的檔案內容。匯入後可在對應分類按「安裝」，再按「開啟」。在檔案管理員按空白鍵仍可預覽套件文字。
 
-終端機可用 `agenticos --files app-info 套件.aosapp` 輸出套件資訊與 SHA-256 的 JSON。也可以問 Agent「檢查這份 .aosapp 的套件版次與分類」，並提供本機檔案的絕對路徑。前景對話透過工具查找使用 `cli.app_package_info`，背景計畫也可使用同一個唯讀診斷。桌面、終端機和 Agent 共用同一套格式檢查與摘要計算。套件上限為 63 KiB，讀取期間檔案被修改或替換時會回報錯誤。桌面匯入仍需使用者確認。
+終端機可用 `agenticos --files app-info 套件.aosapp` 輸出套件資訊與 SHA-256 的 JSON。也可以問 Agent「檢查這份 .aosapp 的套件版次與分類」，並提供本機檔案的絕對路徑。前景對話透過工具查找使用 `cli.app_package_info`，背景計畫也可使用同一個唯讀診斷。桌面、終端機和 Agent 共用同一套格式檢查與摘要計算。單一 .aosapp 的上限為 64 MiB（67,108,864 位元組），以整份 UTF-8 JSON 檔案計算，包含 HTML、JavaScript、欄位及中繼資料。讀取期間檔案被修改或替換時會回報錯誤。桌面匯入仍需使用者確認。
+
+Apple 版在桌面就緒時主動查詢已安裝的套件，讓應用程式服務同步 Dock 和可用的螢幕保護場景。這筆背景查詢使用保留序號，不會開啟應用程式庫。大型套件、HTML 和 JavaScript 的桌面訊框在長度達 65,535 位元組時，以 `0xffff` 加上小端序 32 位元長度傳送。更新時須配套使用支援此格式的桌面、服務及 Apple 執行層。
 
 可以用 `node scripts/package-app-downloads.cjs 輸出目錄` 檢查四語下載頁及各檔案的 SHA-256。正式發行將這些資產寫進已簽章的 `versions.json`。上傳時用 `node scripts/package-app-downloads.cjs --release-files versions.json` 列出同版全部資產，並同步上傳下載頁、套件和原始碼。缺少原始碼時封裝會停止。
 
@@ -3926,6 +3999,19 @@ cc -std=c11 -Wall -Wextra -Werror -fno-builtin tests/memory_smoke.c kernel/memor
 
 多帳號管理的介面、權杖保存、供應商串接及驗收條件見[多帳號與服務授權規格](docs/accounts.md)。
 
+## 工作日計算機的每月明細
+
+在工作日計算機下方展開「每月明細」，即可按月檢查工作日、休息日和日曆天數。選取月份會跳回月曆，點選日期可調整放假或補班。預設週六和週日休息，國定假日須自行填入。
+
+```sh
+agenticos --workdays '{"start":"2026-12-28","end":"2027-01-08","holidays":["2027-01-01"],"month_page":1}'
+agenticos --local-tool workday_calc '{"request":"{\"start\":\"2024-03-04\",\"offset\":-2,\"month_page\":1}"}'
+```
+
+MCP 的 `workday_calc` 使用相同的 `request` JSON 字串。省略 `month_page` 只回傳總計，指定頁碼則另附 `monthly.rows`。頁碼從 1 開始，每頁最多 12 個月，`monthly.pages` 表示總頁數。每列的 `start` 與 `end` 表示該月實際計入的日期範圍。
+
+區間統計包含起訖兩日。推算到期日排除起始日，向前推算時仍依日期從早到晚列出，增減零天時明細為空。上述第二個例子計入 2 月 29 日到 3 月 3 日，其中二月和三月各有一個工作日。
+
 ## 日曆時段與重疊篩選
 
 在日曆勾選「只看同時開始」，可找出同一天、同一分鐘開始的多筆行程。系統先比對整份日曆，再套用日期、分類、關鍵字及分頁。即使另一筆行程位於隱藏的分類，仍能找到與它同時開始的行程。全天行程不參與比對。
@@ -3942,3 +4028,35 @@ agenticos --local-tool calendar_query '{"request":"{\"overlaps\":true}"}'
 ```
 
 透過 MCP 呼叫 `calendar_query` 時，使用相同的 `request` 字串。續查時保留篩選條件，並在字串內加入上頁的 `revision` 和以 `next_offset` 為值的 `offset`。省略 `same_start` 和 `overlaps` 或將兩者設為 `false` 即可查詢所有符合其他條件的行程。
+
+## 古城一日與動態雲層
+
+在「螢幕保護類型」選「古城一日 · 24 小時」，可預覽、設為螢幕保護或動畫桌布。CLI 可執行 `agenticos --screen-saver preview day-cycle`，或以 `agenticos --screen-saver set day-cycle 5` 設定閒置五分鐘後播放。本機 MCP 的 `desktop_control_screen_saver` 使用相同的 `day-cycle` 場景名稱。
+
+原始影片 `assets/video_e981ef53.mp4` 有 240 格 1280 × 720 畫面。執行 `python3 scripts/prepare-day-cycle.py` 可用 FFmpeg 重建無聲的索引影格檔。桌面以當地時間 09 時對齊第一格，使夕陽約在 18 時出現。每六分鐘前進一格，每十秒在相鄰兩格間混色。跨日、重啟及喚醒均以當地時間重新定位。變更原片時需重新確認天空輪廓與日落時刻。
+
+桌面按需讀取兩格。雲層由兩組不同速度的分形雜訊合成，啟動時產生隨機紋理，播放時每秒取樣八次。屋脊與山稜依原片固定位置遮罩，保留街道和建築既有的陰影。離開場景後釋放影格和雲層緩衝區。
+
+## WebView 多視窗
+
+從應用程式庫重複啟動同一個 WebView 應用程式可建立獨立視窗。桌面共用四個內容視窗名額，額滿時保留原有視窗並提示先關閉一個。各視窗分開管理文件、輸入、繪圖通道及編輯狀態。前景視窗可使用直接匯入畫格，棋局回覆以視窗開啟時的代號分流，避免切換視窗後套用到其他棋局。
+
+### 辨識並切換 WebView 文件視窗
+
+`agenticos --windows list --details --json` 會列出開啟的視窗。可分配桌面的視窗帶有從 1 起算的 `desktop`，WebView 另帶 `app_id` 與 `title`。已由文件橋接層開啟的文字、表格與 Office 文件會在標題顯示檔名，省略目錄。一般清單及 `--all` 維持原欄位。
+
+同時開啟的內容視窗使用 `app`、`app2`、`app3`、`app4`。關閉後編號會重用。操作前先重新列出視窗，依目前標題辨識文件。若目標是 `app2`，可執行 `agenticos --windows focus app2 --json` 還原並切換焦點，或執行 `agenticos --windows minimize app2 --json` 最小化。
+
+本機 MCP 的 `desktop_windows` 只讀取清單。另行授權 `desktop_window_action` 後，可傳入 `{"action":"focus","id":"app2"}` 或 `{"action":"minimize","id":"app2"}`。成功時回傳核對過的視窗狀態。若回覆中斷，先查詢清單核對結果，以免重複操作。
+
+## Word 正文段落排序
+
+開啟已儲存的 DOCX，在文字區塊選擇第一段，輸入「從此段起算」的段落數，再選升冪或降冪。排序先套用到草稿。可在繼續編輯前按「還原排序」，或選擇更新原檔、另存新檔。若有尚未儲存的編輯，須先儲存再調整順序。
+
+CLI 的 `agenticos --office read`、`save`、`update`、`pdf` 及 MCP 的 `office_read`、`office_save`、`office_update`、`office_pdf` 共用下列請求。先讀取原件的 revision，再傳入實際版本。
+
+```json
+{"revision":"原件版本","paragraph_sort":{"start":2,"count":3,"descending":false}}
+```
+
+此例將 `body/2` 至 `body/4` 升冪排列。一次可排序 2 至 10000 段。先比對正規化、忽略大小寫的文字，連續數字依數值比較，等值項目維持原順序。漢字依 Unicode 順序排列。整段移動時保留文字與段落格式。表格在正文編號中占一位，排序區間不可跨越表格、分節、修訂、書籤或欄位。若同時送出文字編輯，段落 ID 指排序後的位置。

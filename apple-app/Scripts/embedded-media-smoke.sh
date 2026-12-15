@@ -6,7 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-embedded.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 sed -n '3,/^#endif$/p' Sources/DesktopWorkspace.swift | sed '/^#endif$/d; /let player = AVPlayer(playerItem:item)/a\
         player.isMuted = true
- /web.load(URLRequest(url: URL(string:"https:\/\/www.netflix.com/d' >"$work/test.swift"
+ /web.load(URLRequest(url: service.homepage/d' >"$work/test.swift"
 if grep -q 'web.load(' "$work/test.swift"; then exit 1; fi
 cat >>"$work/test.swift" <<'SWIFT'
 import UniformTypeIdentifiers
@@ -37,6 +37,11 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
             .secure:"TRUE",.path:"/",.expires:Date().addingTimeInterval(3600),HTTPCookiePropertyKey("HttpOnly"):"TRUE"])!
         await session.store.httpCookieStore.setCookie(cookie)
         await session.save()
+        let spotify = StreamingSession(root:root, service:.spotify)
+        await spotify.ready()
+        let separate = await spotify.store.httpCookieStore.allCookies()
+        precondition(separate.isEmpty && spotify.service.accepts("accounts.spotify.com"))
+        precondition(!spotify.service.accepts("netflix.com") && !spotify.service.accepts("notspotify.com"))
         let restored = StreamingSession(root:root)
         await restored.ready()
         let saved = await restored.store.httpCookieStore.allCookies()
@@ -48,7 +53,7 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
         let empty = await logout.store.httpCookieStore.allCookies()
         precondition(empty.isEmpty)
         print("登入狀態還原與登出清除通過")
-        receive("netflix")
+        receive("spotify")
         receive("rect 50 80 600 360 800 600")
         guard let web = canvas.subviews.first?.subviews.first as? WKWebView else { fatalError("缺少內嵌網頁") }
         precondition(web.window === window && web.superview?.frame == CGRect(x:50,y:80,width:600,height:360))
@@ -66,7 +71,7 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
         precondition(!web.isHidden && web.superview?.frame == CGRect(x:80,y:100,width:400,height:300))
         receive("close")
         precondition(canvas.subviews.isEmpty && web.window == nil)
-        receive("netflix")
+        receive("spotify")
         receive("rect 50 80 600 360 800 600")
         let next = canvas.subviews.first!.subviews.first as! WKWebView
         precondition(host.webCryptoKey(next) != key && next.superview?.layer?.mask == nil)

@@ -125,7 +125,8 @@ static struct {
   bool network_menu;
   enum FileAction file_rows[2][FILE_ACTIONS+1];
   int file_count[2];
-  bool open, title, files, folder, favorite, trash, open_with, terminal_font, git_status, print;
+  struct ChatChoices choices;
+  bool open, thread, title, files, folder, favorite, trash, open_with, terminal_font, git_status, print;
   unsigned terminal_tab;
   bool terminal_pane_menu, file_tab, group_selection, link_target, folder_transfer, paste_link, create_manifest, desktop;
   enum WinId target;
@@ -221,7 +222,10 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_PASTE_LINK]=T_files_paste_link,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,[FILE_SYMLINK]=T_files_create_symlink,
-  [FILE_SELECT_EXTENSION]=T_files_select_extension,
+  [FILE_SELECT_SIZE]=T_files_select_size,
+  [FILE_SELECT_CATEGORY]=T_files_select_category,
+  [FILE_SELECT_STEM]=T_files_select_stem,[FILE_SELECT_EXTENSION]=T_files_select_extension,
+  [FILE_SELECT_FILES]=T_files_select_files_only,[FILE_SELECT_FOLDERS]=T_files_select_folders_only,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_SELECT_INVERT]=T_files_select_invert,[FILE_SELECT_NONE]=T_files_select_none,
   [FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
   [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_UNDO_RENAME]=T_files_undo_rename,
@@ -278,7 +282,10 @@ static const struct { enum Icon icon; const char *key; } file_menu_style[FILE_AC
   [FILE_PASTE_KEEP_BOTH]={IC_PASTE,NULL}, [FILE_DUPLICATE]={IC_COPY,"Ctrl+D"}, [FILE_SYMLINK]={IC_LINK,NULL},
   [FILE_INFO]={IC_INFO,"Ctrl+I"}, [FILE_ZIP_PACK]={IC_ARCHIVE,NULL}, [FILE_ZIP_UNPACK]={IC_ARCHIVE,NULL},
   [FILE_TRASH]={IC_DELETE,"Delete"}, [FILE_SELECT_ALL]={IC_SELECT_FILES,"Ctrl+A"},
-  [FILE_SELECT_EXTENSION]={IC_SELECT_FILES,"Ctrl+Shift+E"},
+  [FILE_SELECT_SIZE]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_CATEGORY]={IC_SELECT_FILES,"Ctrl+Shift+J"},
+  [FILE_SELECT_EXTENSION]={IC_SELECT_FILES,"Ctrl+Shift+E"}, [FILE_SELECT_STEM]={IC_SELECT_FILES,"Ctrl+Shift+B"},
+  [FILE_SELECT_FILES]={IC_FILE,NULL}, [FILE_SELECT_FOLDERS]={IC_FOLDER,NULL},
   [FILE_SELECT_INVERT]={IC_SELECT_FILES,"Ctrl+Shift+I"}, [FILE_SELECT_NONE]={IC_SELECT_FILES,"Ctrl+Shift+A"},
   [FILE_RENAME]={IC_PATH_EDIT,"F2"}, [FILE_NEW_FILE]={IC_FILE_PLUS,NULL}, [FILE_TAGS]={IC_TAG,NULL},
   [FILE_UNDO_RENAME]={IC_RESTORE,NULL}, [FILE_FAVORITE]={IC_BOOKMARK,NULL}, [FILE_RESTORE]={IC_RESTORE,NULL},
@@ -293,6 +300,11 @@ static void prepare_file_menu(void) {
   for (int i=0;i<n;i++) available[available_file_action(i)]=true;
   available[FILE_SVN]=available[FILE_GIT_STATUS];
   available[FILE_SELECT_EXTENSION]=files_can_transfer(FILE_SELECT_EXTENSION);
+  available[FILE_SELECT_SIZE]=files_can_transfer(FILE_SELECT_SIZE);
+  available[FILE_SELECT_CATEGORY]=files_can_transfer(FILE_SELECT_CATEGORY);
+  available[FILE_SELECT_STEM]=files_can_transfer(FILE_SELECT_STEM);
+  available[FILE_SELECT_FILES]=files_can_transfer(FILE_SELECT_FILES);
+  available[FILE_SELECT_FOLDERS]=files_can_transfer(FILE_SELECT_FOLDERS);
   available[FILE_OPEN_ENTRY]=files_can_transfer(FILE_OPEN_ENTRY);
   available[FILE_PREVIEW_ENTRY]=files_can_transfer(FILE_PREVIEW_ENTRY);
   const enum FileAction primary[]={FILE_OPEN_ENTRY,FILE_PREVIEW_ENTRY,FILE_OPEN_WITH,FILE_RESTORE,FILE_RESTORE_TO,
@@ -358,6 +370,8 @@ static const struct { unsigned title; enum Icon icon; } desktop_menu[] = {
   [DESKTOP_THEME]={T_theme_title,IC_SETTINGS},
 };
 static int context_rows(const struct ContextPanel *panel) {
+  if (context.choices.count) return context.choices.count;
+  if (context.thread) return thread_menu_count();
   if (context.network_menu) return 3;
   if (context.files) return context.file_count[panel==&context.child];
   if (context.desktop) return DESKTOP_MENU_ROWS;
@@ -390,7 +404,7 @@ static unsigned context_title_submenu(int row) {
 }
 static int context_header(const struct ContextPanel *panel) {
   if (context.network_menu && panel==&context.root) return 68;
-  return CONTEXT_PAD+(context.folder && panel == &context.root ? FOLDER_MENU_HEADER : 0);
+  return CONTEXT_PAD+((context.choices.count || context.folder) && panel == &context.root ? FOLDER_MENU_HEADER : 0);
 }
 static int context_row_height(void) { return context.folder ? FOLDER_MENU_ROW : CONTEXT_ROW; }
 static struct ListView context_list(const struct ContextPanel *panel) {
@@ -497,6 +511,7 @@ void linux_usage_resync(void) {
   }
 }
 
+const char *linux_usage_model(void) { return usage_model; }
 void linux_usage_model_frame(const char *model) {
   snprintf(usage_model,sizeof usage_model,"%s",model);
   linux_usage_resync();
@@ -2214,7 +2229,8 @@ static void window_content(enum WinId id, int w, int h) {
   if(id==WIN_PLANS){plan_view_draw(w,plan_visible_height(h));return;}
   if (id == WIN_REPLY_QUESTION) { reply_question_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_FOLLOWUPS) { desktop_followup_draw(w,keyboard_content_height(id,h)); return; }
-  if (id == WIN_CONTENT) {
+  if (window_is_content(id)) {
+    app_view_bind(id);
     app_view_draw(w, h);
     return;
   }
@@ -2527,7 +2543,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     }
     return;
   }
-  if (id == WIN_CONTENT) {
+  if (window_is_content(id)) {
+    app_view_bind(id);
     app_view_tap(x, y, w, h);
     return;
   }
@@ -2754,9 +2771,16 @@ static void paste_text(enum WinId id,char text[CLIPBOARD_CAPACITY]) {
   input_caret_reset();
   desktop_invalidate();
 }
+static bool clipboard_can_paste(enum WinId id) {
+  return clipboard_has_text() || (id==WIN_NONE && desktop_chat_can_paste_file());
+}
 static void clipboard_action(bool paste) {
   enum WinId id = window_focus();
   if (paste && !editable(id)) return;
+  if (paste && id==WIN_NONE && desktop_chat_paste_file()) {
+    host_paste_pending=false;
+    return;
+  }
   if (!paste) {
     if (id == WIN_TERMINAL && !terminal_rename_editor() && terminal_has_selection()) {
       char text[CLIPBOARD_CAPACITY];
@@ -2812,7 +2836,7 @@ static void keyboard_tool_layout(int w,int bar,enum WinId focus,struct ControlRe
   bool edit=editable(focus), composer=keyboard_composer();
   bool enabled[]={!screen_guard_active(),focus==WIN_NONE && (desktop_agent() || desktop_simple()),
                   composer && focus!=WIN_CHARACTERS,edit && focus!=WIN_CLIPBOARD_HISTORY,
-                  edit && clipboard_can_copy(focus),edit && clipboard_has_text(),true,true};
+                  edit && clipboard_can_copy(focus),edit && clipboard_can_paste(focus),true,true};
   int inset=keyboard_inset(w), right=w-inset-6;
   for (int i=KEYBOARD_TOOLS-1;i>KEYBOARD_LANGUAGE;--i) {
     if (!enabled[i]) continue;
@@ -2915,6 +2939,7 @@ static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *pa
   return context.menu.rows[row];
 }
 static unsigned context_caption(const struct ContextPanel *panel, int row) {
+  if (context.thread) return thread_menu_caption(row);
   if (context.network_menu) return network_menu_items[net_menu_item(panel,row)].title;
   if (context.desktop) return desktop_menu[row].title;
   if (context.chat.message) {
@@ -3012,16 +3037,27 @@ static const char *context_shortcut(const struct ContextPanel *panel,int row) {
   }
   return "";
 }
+static const char *context_label(const struct ContextPanel *panel,int row) {
+  return context.choices.count ? context.choices.labels[row] : tr(context_caption(panel,row));
+}
 static bool context_layout(struct ContextPanel *panel, int x, int y) {
   *panel = (struct ContextPanel){.selected=-1};
   int rows = context_rows(panel), width = CONTEXT_WIDTH, header = context_header(panel);
-  panel->visible = (context.height-header-CONTEXT_PAD-4)/context_row_height();
+  bool quick = context.thread && thread_menu_quick();
+  if (quick) width=188;
+  int available=context.height;
+  // 長選單在工具列下方捲動，避免放開滑鼠時覆蓋原本的選取列。
+  if (context.choices.count && !context.choices.above && available-y>=header+CONTEXT_PAD+4+3*context_row_height())
+    available-=y;
+  if (context.choices.above && y>header+CONTEXT_PAD+8+3*context_row_height())
+    available=y-4;
+  panel->visible = (available-header-CONTEXT_PAD-4)/context_row_height();
   if (panel->visible <= 0 || !rows) return false;
   if (panel->visible > rows) panel->visible = rows;
-  if (context.network_menu || context.title || context.folder || context.files || context.file_tab || context.chat.message ||
+  if (context.choices.count || context.thread || context.network_menu || context.title || context.folder || context.files || context.file_tab || context.chat.message ||
       context.desktop || context.target == WIN_TERMINAL) {
     for (int i = 0; i < rows; ++i) {
-      int inset = context.network_menu || context.files || context.folder || context.file_tab || context.desktop ? 60 : 24;
+      int inset = context.choices.count || context.thread || context.network_menu || context.files || context.folder || context.file_tab || context.desktop ? 60 : 24;
       if (menu_disclosure(panel,i)) inset += 24;
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
       if (context.title && (panel == &context.child || context_title_submenu(i)))
@@ -3029,13 +3065,13 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
       if (terminal_context_submenu(panel,i)) inset += 23;
       const char *shortcut = context_shortcut(panel,i);
       if (*shortcut) inset += text_width(shortcut)+14;
-      int needed = text_width(tr(context_caption(panel,i)))+inset;
+      int needed = text_width(context_label(panel,i))+inset;
       if (needed > width) width = needed;
     }
   }
   if (context.network_menu && width < 266) width=266;
-  if (context.folder && panel == &context.root) {
-    int title = text_width(files_folder_label())+24;
+  if ((context.choices.count || context.folder) && panel == &context.root) {
+    int title = text_width(context.choices.count ? tr(context.choices.title) : files_folder_label())+24;
     if (title > context.width/2) title = context.width/2;
     if (title > width) width = title;
   }
@@ -3050,9 +3086,42 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
     if (right < width+2 && (left >= width+2 || left > right)) x = left-width;
   }
   int height = header+panel->visible*context_row_height()+CONTEXT_PAD;
+  if (quick) {
+    x-=width;
+    if (y+height+2>context.height) y-=height+40;
+  }
   panel->box = (struct ControlRect){bound(x,2,context.width-width-2),
                                   bound(y,2,context.height-height-2),width,height};
   return true;
+}
+void linux_chat_choices(const struct ChatChoices *choices,int x,int y,int w,int h) {
+  if (!choices->choose || choices->count<1 || choices->count>CHAT_CHOICE_LIMIT) return;
+  memset(&context,0,sizeof context);
+  context.choices=*choices;
+  context.width=w; context.height=h; context.target=WIN_NONE;
+  context.open=context_layout(&context.root,x,y);
+  if (context.open && choices->selected>=0 && choices->selected<choices->count) {
+    if (choices->above)
+      context.root.box.y=bound(y-context.root.box.h-4,2,h-context.root.box.h-2);
+    context.root.selected=choices->selected;
+    context.root.first=bound(choices->selected-context.root.visible/2,0,choices->count-context.root.visible);
+  }
+  desktop_invalidate();
+}
+void linux_close_chat_choices(void) {
+  if (context.choices.count && context.open) {
+    context.open=false;
+    desktop_invalidate();
+  }
+}
+bool linux_thread_menu(int x,int y,int w,int h) {
+  memset(&context,0,sizeof context);
+  context.thread=true;
+  context.width=w; context.height=h; context.target=WIN_NONE;
+  context.open=context_layout(&context.root,x,y);
+  if (context.open) context.root.selected=0;
+  desktop_invalidate();
+  return context.open;
 }
 void linux_network_context(int x,int w,int h) {
   if (windows_switcher_active() || windows_adjusting() || windows_splitting()) return;
@@ -3069,7 +3138,8 @@ bool linux_context_menu(int x, int y, int w, int h) {
   if (windows_locker_overlay(x,y)) return true;
   windows_locker_close();
   if (windows_adjusting() || windows_splitting()) { windows_cancel_move(); return true; }
-  context.network_menu = context.open = context.files = context.folder = context_hit = false;
+  context.choices.count=0;
+  context.thread = context.network_menu = context.open = context.files = context.folder = context_hit = false;
   context.terminal_tab = 0;
   context.terminal_font = context.terminal_pane_menu = context.file_tab = false;
   context.trash = context.desktop = false;
@@ -3201,6 +3271,8 @@ static bool context_tile_enabled(int row) {
 }
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
+  if (context.choices.count) return !(context.choices.headings & (1u<<row));
+  if (context.thread) return thread_menu_available();
   if (context.network_menu) return true;
   if (context.files) {
     enum FileAction action=context_file_action(panel,row);
@@ -3251,7 +3323,7 @@ static bool context_enabled(const struct ContextPanel *panel, int row) {
     return terminal_can_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
   if (context.target == WIN_TERMINAL && row >= 2)
     return terminal_can_use_directory() && (row == 2 || terminal_can_open_tab());
-  return row == 0 ? clipboard_can_copy(context.target) : clipboard_has_text();
+  return row == 0 ? clipboard_can_copy(context.target) : clipboard_can_paste(context.target);
 }
 bool linux_context_menu_active(void) {
   return context.open && window_focus() == context.target;
@@ -3281,9 +3353,9 @@ static void context_draw_panel(const struct ContextPanel *panel) {
     row_label(box.x+57,box.y+35,box.w-70,22,link_state(link,wireless),DIM,1,false);
     rect(box.x+1,list.area.y-3,box.w-2,1,LINE);
   }
-  if (context.folder && panel == &context.root) {
+  if ((context.choices.count || context.folder) && panel == &context.root) {
     row_label(box.x+12,box.y+CONTEXT_PAD,box.w-24,FOLDER_MENU_HEADER,
-              files_folder_label(),DIM,1,false);
+              context.choices.count ? tr(context.choices.title) : files_folder_label(),DIM,1,false);
     rect(box.x+12,list.area.y-1,box.w-24,1,LINE);
   }
   for (int i = 0; i < list.rows; ++i) {
@@ -3293,14 +3365,24 @@ static void context_draw_panel(const struct ContextPanel *panel) {
     bool parent = panel == &context.root && context.group && context.parent == row;
     bool selected=enabled && (panel->selected==row || parent);
     unsigned ink=enabled ? INK : DIM;
-    bool danger=(context.files && context_file_action(panel,row)==FILE_TRASH) ||
+    bool danger=(context.thread && thread_menu_icon(row)==IC_DELETE) || (context.files && context_file_action(panel,row)==FILE_TRASH) ||
         (context.folder && !context_folder_entry(panel,row).group &&
          (context_folder_entry(panel,row).action==FOLDER_TRASH || context_folder_entry(panel,row).action==FOLDER_EMPTY_TRASH));
     if (danger && enabled) ink=DANGER_INK;
     if (selected) rounded(r.x,r.y+1,r.w,r.h-2,6,danger ? DANGER_SURFACE : TINT);
     int left = 7, right = 7;
-    if (context.desktop) {
-      linux_icon(desktop_menu[row].icon,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
+    if (context.choices.count) {
+      if (context.choices.headings & (1u<<row)) {
+        if (i) rect(r.x+6,r.y,r.w-12,1,LINE);
+        row_label_pixels(r.x+8,r.y,r.w-16,r.h,context.choices.labels[row],DIM,linux_font_pixels(14),false);
+        continue;
+      }
+      if (context.choices.checked & (1u<<row)) linux_icon(IC_CHECK,r.x+7,r.y+(r.h-18)/2,18,ACCENT,0);
+      left=32;
+    }
+    if (context.thread && thread_menu_quick()) left=16;
+    else if (context.thread || context.desktop) {
+      linux_icon(context.thread ? thread_menu_icon(row) : desktop_menu[row].icon,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
       left = 32;
     }
     if (context.folder) {
@@ -3392,7 +3474,7 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       }
     }
     char desktop_label[72];
-    const char *title = tr(context_caption(panel,row));
+    const char *title = context_label(panel,row);
     if (virtual_desktop_child(panel) && (unsigned)row < windows_desktop_count()) {
       snprintf(desktop_label,sizeof desktop_label,"%s %d",title,row+1);
       title = desktop_label;
@@ -3431,6 +3513,12 @@ static void context_folder_action(enum FolderAction action) {
 }
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
+  if (context.thread || context.choices.count) {
+    context.open=false;
+    if (context.choices.count) context.choices.choose(row); else thread_menu_activate(row);
+    desktop_invalidate();
+    return;
+  }
   unsigned terminal_submenu = terminal_context_submenu(panel,row);
   if (menu_disclosure(panel,row)) {
     unsigned group=context.files ? FILE_MORE_SUBMENU : NETWORK_ADVANCED_SUBMENU;
@@ -3790,7 +3878,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     const struct Window *wifi = window_get(WIN_WIFI);
     if (firewall_view_motion(y-wifi->y-36,down && focus==WIN_WIFI,wifi->w-4,wifi->h-40)) return true;
   }
-  const struct Window *content = window_get(WIN_CONTENT);
+  app_view_bind(window_focus());
+  const struct Window *content = window_get(app_view_owner());
   if (app_view_motion(x-content->x-2,y-content->y-36,content->w-4,content->h-40,down)) return true;
   const struct Window *editor = window_get(WIN_TEXT_EDITOR);
   if (text_editor_motion(x-editor->x-2,y-editor->y-36,editor->w-4,editor->h-40,
@@ -3871,6 +3960,8 @@ void linux_window_scroll_hover(int x, int y) {
   if (windows_locker_overlay(x,y)) return;
   if (linux_context_menu_active()) {
     struct ContextPanel *hit = context_panel_at(x,y);
+    /* 點按觸發器後放開滑鼠，保留鍵盤選取的起點。 */
+    if (!hit && (context.choices.count || context.thread)) return;
     struct ContextPanel *panels[] = {&context.root,&context.child};
     for (int i = 0; i < (context.group ? 2 : 1); ++i) {
       struct ContextPanel *panel = panels[i];
@@ -4032,7 +4123,8 @@ void linux_window_scroll(int x, int y, int lines) {
   } else if (id == WIN_WIFI && net_page == NET_FIREWALL) {
     const struct Window *p = window_get(WIN_WIFI);
     if (inside(x,y,p->x,p->y,p->w,p->h)) firewall_view_scroll(-lines,p->h-40);
-  } else if (id == WIN_CONTENT) {
+  } else if (window_is_content(id)) {
+    app_view_bind(id);
     const struct Window *p = window_get(id);
     app_view_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
   } else if (id == WIN_TERMINAL) {
@@ -5009,10 +5101,14 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) files_transfer(FILE_SELECT_ALL);
     return true;
   }
-  if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !alt && shift &&
-      (key == KEY_A || key == KEY_I || (key == KEY_E && files_can_transfer(FILE_SELECT_EXTENSION)))) {
-    if (down) files_transfer(key == KEY_A ? FILE_SELECT_NONE : key == KEY_E ? FILE_SELECT_EXTENSION : FILE_SELECT_INVERT);
-    return true;
+  if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !alt && shift) {
+    enum FileAction action = key == KEY_A ? FILE_SELECT_NONE : key == KEY_I ? FILE_SELECT_INVERT :
+                             key == KEY_E ? FILE_SELECT_EXTENSION : key == KEY_B ? FILE_SELECT_STEM :
+                             key == KEY_J ? FILE_SELECT_CATEGORY : FILE_ACTIONS;
+    if (action != FILE_ACTIONS && (key == KEY_A || key == KEY_I || files_can_transfer(action))) {
+      if (down) files_transfer(action);
+      return true;
+    }
   }
   if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && key == KEY_D &&
       files_can_transfer(FILE_DUPLICATE)) {
@@ -5589,6 +5685,7 @@ bool linux_surface_key(unsigned key, bool down) {
     if (!desktop_commit_input()) { plan_submit(); keyboard_hide(); }
     return true;
   }
+  app_view_bind(window_focus());
   if (app_view_key(key,down,ctrl || command))
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
@@ -5660,7 +5757,14 @@ void linux_status_poll(void) {
   if (focus!=WIN_VNC_VIEWER || !remote_pointer_allowed) remote_viewer_cancel_input(remote_viewer(WIN_VNC_VIEWER));
   if (focus!=WIN_YOURDESK || !remote_pointer_allowed) remote_viewer_cancel_input(remote_viewer(WIN_YOURDESK));
   vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll(); files_poll();
-  app_view_poll();
+  // 所有內容視窗都要處理回覆及回收工作程序，最後才處理前景的 DMA 圖層。
+  enum WinId foreground=window_focus();
+  for (unsigned i=0;i<CONTENT_LIMIT;++i) {
+    enum WinId id=content_window(i);
+    if (id!=foreground) { app_view_bind(id); app_view_poll(); }
+  }
+  if (window_is_content(foreground)) { app_view_bind(foreground); app_view_poll(); }
+  app_view_bind(window_focus());
   static uint64_t next;
   uint64_t t = hal.millis();
   if (linux_context_menu_active()) {

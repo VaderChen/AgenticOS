@@ -373,7 +373,7 @@ impl Observation {
     pub(crate) fn is_result_lookup(&self) -> bool {
         matches!(
             self.name.as_str(),
-            "list_tool_results" | "read_tool_result" | "read_tool_result_field"
+            "list_tool_results" | "read_tool_result" | "read_tool_result_field" | "read_tool_result_field_page"
                 | "search_tool_result" | "find_tool_results" | "find_tool_results_by_field" | "compare_tool_results" | "compare_tool_records" | "transform_tool_result"
         )
     }
@@ -1448,6 +1448,7 @@ impl Store {
                             | crate::apps::FRESHWATER_ID
                             | crate::apps::MARINE_ID
                             | crate::apps::NETFLIX_ID
+                            | crate::apps::SPOTIFY_ID
                             | crate::apps::YOURDESK_ID
                             | crate::apps::VNC_SHARE_ID
                             | crate::apps::VNC_VIEWER_ID

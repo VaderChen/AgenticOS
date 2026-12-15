@@ -2,6 +2,29 @@
 
 在「開發工具」開啟「正規表示式測試」。輸入模式和文字後，按「執行」或 Ctrl／⌘ + Enter。點開單筆結果可查看群組與反白位置。原文會保留在視窗中。
 
+## 出現次數統計
+
+在「操作」選「出現次數統計」。群組填 `0` 可統計整筆比對，也可輸入捕獲群組編號或名稱。比方說，要從 `status=404 status=200 status=404` 找出常見狀態碼，請使用模式 `status=(?P<code>[0-9]+)`，群組填 `code`。長條圖會列出前十名，按「複製」可取得所有項目的 JSON。
+
+```sh
+printf '%s' 'status=404 status=200 status=404' |
+  agenticos --regex 'status=(?P<code>[0-9]+)' --frequency code
+```
+
+本機 MCP 工具 `regex_test` 的 `request` 使用以下 JSON 字串。CLI 和 MCP 的 `frequencies` 都會列出 `404` 兩次、`200` 一次。
+
+```json
+{"pattern":"status=(?P<code>[0-9]+)","text":"status=404 status=200 status=404","frequency":"code"}
+```
+
+若要在 `data_pipeline`、`transform_tool_result` 或 `--transform` 統計上一步的文字，使用以下步驟直接取得陣列。
+
+```json
+[{"op":"regex_frequency","pattern":"status=(?P<code>[0-9]+)","group":"code"}]
+```
+
+統計涵蓋所有頁面，依次數遞減排序，同次數按首次出現順序排列。即使開啟忽略大小寫比對，統計仍依原文區分大小寫。未參與的群組記為 `null`，符合空字串則記為 `""`。比對最多 2,048 筆，統計陣列最多 64 KiB，超限時請縮小輸入範圍。
+
 ## 擷取為 JSON
 
 在「操作」選擇「擷取群組為 JSON」，貼上以下兩行文字。

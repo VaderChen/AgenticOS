@@ -12,6 +12,12 @@ static uint8_t outside[sizeof output];
 static unsigned xmap[PHYSICAL_WIDTH], ymap[PHYSICAL_WIDTH];
 void occlusion_begin(uint32_t *,int,int);
 
+static uint32_t panel_sample(const uint8_t *address,unsigned size) {
+  uint32_t value = 0;
+  memcpy(&value,address,size);
+  return value;
+}
+
 static void request(const char *command) {
   char reply[48];
   assert(magnifier_request(command,reply,sizeof reply) && !strncmp(reply,"v1\t",3));
@@ -130,21 +136,22 @@ static void verify_zoom(unsigned rotation,unsigned bytes,bool swapped,bool gpu) 
     assert(!same_region(lens,magnifier_view(&spec,false).lens));
     assert(memcmp(output,outside,sizeof output));
     if (gpu) {
-      assert((magnifier_samples == NULL) == (bytes == 4));
-      if (bytes == 4 && i == 0) {
+      assert(!magnifier_samples && !magnifier_capacity);
+      if (i == 0) {
         /* 模擬繪圖服務恢復前，由軟體放大留下的取樣緩衝區。 */
-        assert(capture_magnifier(source,bytes));
-        assert(magnifier_capacity >= (size_t)source.w*source.h);
+        assert(magnifier_row(lens.w));
+        assert(magnifier_capacity >= lens.w);
       }
       const uint32_t *scaled = scale_magnifier(&spec,view,bytes);
       assert(scaled && last_display_frame == DISPLAY_VULKAN_FRAME);
-      assert((magnifier_samples == NULL) == (bytes == 4));
+      assert(!magnifier_samples && !magnifier_capacity);
       unsigned px = lens.w/2, py = lens.h/2;
       assert(panel_sample(panel_at(lens.x+px,lens.y+py,bytes),bytes) == scaled[(size_t)py*lens.w+px]);
     } else {
-      unsigned px = lens.w/2, py = lens.h/2;
-      assert(panel_sample(panel_at(lens.x+px,lens.y+py,bytes),bytes) ==
-        panel_sample(panel_at(source.x+px*source.w/lens.w,source.y+py*source.h/lens.h,bytes),bytes));
+      assert(magnifier_capacity == lens.w);
+      for (unsigned py=2; py<lens.h-2; ++py) for (unsigned px=2; px<lens.w-2; ++px)
+        assert(panel_sample(panel_at(lens.x+px,lens.y+py,bytes),bytes) ==
+          panel_sample(panel_at(source.x+px*source.w/lens.w,source.y+py*source.h/lens.h,bytes),bytes));
     }
   }
   const struct Region lens = previous_magnifier.lens, source = previous_magnifier.source;

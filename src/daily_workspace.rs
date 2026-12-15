@@ -1,6 +1,7 @@
 //! 日曆與天氣使用獨立的資料目錄，WebView 只能呼叫目前應用程式的操作。
 pub(crate) mod agenda;
 mod availability;
+mod icalendar;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -280,11 +281,19 @@ fn weather(dir: &Path, request: &Value) -> Result<Value> {
     }
 }
 
-pub fn run(is_weather: bool) -> Result<()> {
+fn read_request() -> Result<Value> {
     let mut input = Vec::new();
     io::stdin().take(4097).read_to_end(&mut input)?;
     ensure!(input.len() <= 4096, "要求過長");
-    let request: Value = serde_json::from_slice(&input)?;
+    Ok(serde_json::from_slice(&input)?)
+}
+
+pub fn export_ics(path: Option<&Path>) -> Result<()> {
+    icalendar::output(read_request()?, path)
+}
+
+pub fn run(is_weather: bool) -> Result<()> {
+    let request = read_request()?;
     let dir = data_dir()?;
     let result = if is_weather {
         weather(&dir, &request)

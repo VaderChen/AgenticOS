@@ -2,6 +2,55 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 批次轉換鍵名
+
+將 API 回傳資料貼到原文區，按「鍵名 → camelCase」或「鍵名 → snake_case」。JSONL 面板也提供相同操作。轉換會深入陣列和物件，保留原欄位順序、數字精度、字串內容和 null 值。
+
+```sh
+printf '%s' '{"HTTPServer2ID":9007199254740993,"users":[{"full_name":"Lin"}]}' | agenticos --json-tools camel-keys
+agenticos --json-tools snake-keys-jsonl 紀錄.jsonl
+agenticos --local-tool json_tools '{"mode":"snake-keys","text":"{\"userID\":12}"}'
+printf '%s' '{"users":[{"first_name":"Lin"}]}' | agenticos --transform '[{"op":"json","mode":"camel-keys"},{"op":"select","pointer":"/users/0/firstName"}]'
+```
+
+第一個指令輸出 `{"httpServer2Id":9007199254740993,"users":[{"fullName":"Lin"}]}`。MCP 的 `json_tools` 支援 `camel-keys`、`snake-keys`、`camel-keys-jsonl` 和 `snake-keys-jsonl`，參數為 `mode` 和 `text`。
+
+鍵名可帶前後底線，中間須以英文字母開頭、英數結尾，允許空格、連字號和底線分隔。其他名稱如 `中文名稱`、`db.host` 和 `/a/B` 保留原樣。大小寫、縮寫和分隔符號經正規化後，反向轉換可能無法還原原名。
+
+同一個物件中若有重複鍵，或轉換後鍵名相同，例如 `user_id` 與 `userId`，整批不輸出。JSONL 會略過空白行，錯誤行號仍依原始檔案計算。不同記錄可共用相同鍵名。
+
+## 移除 null 欄位
+
+按「移除 null 欄位」可遞迴清理物件。切到 JSONL 面板可逐筆處理，略過空白行。根值和陣列中的 `null` 會保留，避免改變紀錄數或索引。空字串、字串 `"null"`、零、`false`、空物件及空陣列也會保留。若任一行無效，整批不輸出，並回報原始行號。
+
+```sh
+printf '%s' '{"a":null,"b":[null,{"x":null,"y":0}]}' | agenticos --json-tools strip-nulls
+agenticos --json-tools strip-nulls-jsonl 紀錄.jsonl
+agenticos --local-tool json_tools '{"mode":"strip-nulls","text":"{\"a\":null,\"b\":0}"}'
+```
+
+第一個範例會輸出 `{"b":[null,{"y":0}]}`。MCP 的 `json_tools` 與資料流程的 `json` 步驟均支援這兩種模式。
+
+## 分頁讀取長欄位
+
+執行 `agenticos --json-tools page /items 1 資料.json`，可直接讀取 `items` 的第一頁，省略檔名則從標準輸入讀取。頁碼從 1 開始，空路徑選取整份文件。每頁約 1.5 KiB，保留原始數字、鍵序與值內空白。路徑命中重複鍵、找不到欄位或頁碼越界時，指令會回報錯誤。
+
+本機 MCP 工具 `json_pointer_page` 接受 JSON 原文 `text`、JSON Pointer `pointer` 和頁碼字串 `page`。依 `next_page` 繼續讀到 `null`，或指定 `pages` 顯示的末頁。請依序串接各頁的 `chunk` 字串，再將完整結果解析為 JSON。
+
+## 依欄位排名
+
+在「批次取欄」選「依欄位排名」，指定數字或文字、升冪或降冪，以及要保留的筆數。可讀取 JSON 陣列或 JSONL。若每筆內含陣列，在陣列路徑填入 `/items` 等 JSON 指標，就能把各筆的子列合併排名。同分時保留原始順序。
+
+以下範例取出 `n` 最大的一筆。
+
+```sh
+printf '%s\n' '[{"n":2},{"n":10}]' | agenticos --json-tools rank desc 1 /n
+```
+
+JSONL 改用 `rank-jsonl`。本機 MCP 可呼叫 `json_rank`，傳入 `text`、`from`（`array` 或 `jsonl`）、`rows_pointer`（根層填空字串）、`pointer`（例如 `/n`）、`order`（`asc`、`desc`、`text-asc` 或 `text-desc`）和 `limit`（例如 `"10"`）。
+
+排名只保留前 1 至 4096 筆候選列，仍會檢查所有列。輸入與輸出各限 256 KiB。數字排名支援整數、小數和對應的數字字串，排名欄位不接受指數記法。
+
 ## 列與欄互轉
 
 「列轉欄」把 `[{"甲":1,"乙":null},{"乙":3,"甲":2}]` 轉成 `{"甲":[1,2],"乙":[null,3]}`。「欄轉列」依欄名順序重建每筆物件。第一列決定欄序和欄名的跳脫寫法。數值原文、巢狀內容和明確填入的 `null` 都會保留。
@@ -379,6 +428,19 @@ printf '%s' '[{"device":"A","load":10},{"device":"B","load":20},{"device":"A","l
 結果是 `[{"device":"B","load":20},{"device":"A","load":30}]`。位置依保留紀錄在輸入中的順序決定，不會自動依時間戳排序。省略 `keep` 時預設保留首筆。
 
 「產生步驟」可交給 MCP 的 `data_pipeline` 或 Agent 的 `transform_tool_result`。使用 `from: "jsonl"` 及 `rows_pointer` 時，各行的陣列一起去重。每個鍵必須是純量，數字保留原始寫法，字串先解碼再比對。缺少欄位或鍵不明確會中止整次操作。所有不同鍵的編碼合計上限為 256 KiB。
+
+### 分組保留明細
+
+在「批次取欄」的輸出選單選「分組保留明細」，將欄名填為 `city`，路徑填 `/city`。按「分組保留明細」可同時看到各組筆數和原始紀錄。只需要統計時，改選「欄位物件」並勾選「分組計數」。
+
+```sh
+printf '%s' '[{"city":"台北","id":1},{"city":"台南","id":2},{"city":"台北","id":3}]' |
+  agenticos --transform '[{"op":"group_count","fields":[{"name":"city","pointer":"/city"}],"include_rows":true}]'
+```
+
+第一組的 `count` 是 2，`rows` 依序包含編號 1、3 的完整紀錄。分組順序依第一次出現的位置決定。組內保留原始欄位、數字寫法和重複鍵。分組鍵本身仍須能唯一定位至純量。
+
+按「產生步驟」可將同一組設定交給 MCP 的 `data_pipeline`、延遲調用的 `agenticos.call` 或 Agent 的 `transform_tool_result`。支援 JSONL 和巢狀陣列。啟用明細時，輸出欄名不能使用 `count` 或 `rows`。每步輸入及輸出各限 256 KiB，超過時會回報錯誤，不會截斷紀錄。
 
 ### 分組計數
 

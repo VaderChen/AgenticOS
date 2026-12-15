@@ -35,6 +35,7 @@
 #include "hardware-view.h"
 #include "bluetooth-view.h"
 #include "app-view.h"
+#include "app-document.h"
 #include "terminal.h"
 #include "vault-view.h"
 #include "memory-view.h"
@@ -78,7 +79,8 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_APPS]={"apps",true}, [WIN_CONSOLE]={"console",true}, [WIN_INPUT]={"input",false},
   [WIN_VOICE]={"voice",false}, [WIN_LANGUAGE]={"language",false}, [WIN_ACCOUNT]={"account",false},
   [WIN_USAGE]={"usage",true}, [WIN_SETTINGS]={"settings",false}, [WIN_ABOUT]={"about",false},
-  [WIN_CONTENT]={"app",true}, [WIN_PLANS]={"plans",true}, [WIN_TERMINAL]={"terminal",true},
+  [WIN_CONTENT]={"app",true}, [WIN_CONTENT_2]={"app2",true},
+  [WIN_CONTENT_3]={"app3",true}, [WIN_CONTENT_4]={"app4",true}, [WIN_PLANS]={"plans",true}, [WIN_TERMINAL]={"terminal",true},
   [WIN_BROWSER]={"browser",true}, [WIN_MONITOR]={"monitor",true}, [WIN_VOLUME]={"volume",false},
   [WIN_DISPLAY]={"display",false}, [WIN_HARDWARE]={"hardware",true}, [WIN_BLUETOOTH]={"bluetooth",false},
   [WIN_INSTALL]={"installer",false}, [WIN_OTA]={"software-update",false}, [WIN_PROVIDER]={"ai-provider",false},
@@ -116,7 +118,7 @@ static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_LEFT_THIRD]="left-third", [WINDOW_CENTER_THIRD]="center-third", [WINDOW_RIGHT_THIRD]="right-third",
   [WINDOW_LEFT_TWO_THIRDS]="left-two-thirds", [WINDOW_RIGHT_TWO_THIRDS]="right-two-thirds",
 };
-static char content_layout_key[53] = "app";
+static char content_keys[CONTENT_LIMIT][53] = {[0 ... CONTENT_LIMIT-1]="app"};
 static int sw, sh, dx, dy;
 static struct DockWorkspace workspace;
 static unsigned resize_edges;
@@ -221,7 +223,7 @@ const char *window_title(enum WinId id) {
   case WIN_GIT_STATUS: return tr(T_git_status);
   case WIN_PRINT: return tr(T_print_center);
   case WIN_VIDEO: return tr(T_video_title);
-  case WIN_MEDIA: return tr(media_host_streaming() ? T_netflix_app : T_media_title);
+  case WIN_MEDIA: return tr(media_host_spotify() ? T_spotify_app : media_host_streaming() ? T_netflix_app : T_media_title);
   case WIN_VNC_SHARE: return tr(T_vnc_share_title);
   case WIN_YOURDESK: return tr(T_yourdesk_title);
   case WIN_YOURDESK_HOST: return tr(T_yd_settings_title);
@@ -251,7 +253,7 @@ const char *window_title(enum WinId id) {
   case WIN_TERMINAL: return tr(T_terminal);
   case WIN_VAULT: return tr(T_credential_vault);
   case WIN_MEMORY: return tr(T_memory_panel_title);
-  case WIN_BROWSER: return tr(browser_streaming() ? T_netflix_app : T_browser);
+  case WIN_BROWSER: return tr(browser_service() == BROWSER_SPOTIFY ? T_spotify_app : browser_streaming() ? T_netflix_app : T_browser);
   case WIN_WIFI:
     return tr(T_net_title);
   case WIN_VOLUME: return tr(T_volume);
@@ -284,8 +286,17 @@ const char *window_title(enum WinId id) {
     return tr(T_account_title);
   case WIN_USAGE:
     return tr(T_usage_title);
-  case WIN_CONTENT:
-    return app_view_title();
+  case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4:
+  {
+    static char caption[CONTENT_LIMIT][1024];
+    unsigned slot=content_slot(id);
+    const char *name=app_document_basename(slot);
+    char *out=caption[slot];
+    snprintf(out,sizeof caption[slot],"%s%s%s",name,*name?" · ":"",app_window_title(id));
+    // 檔名不可改變視窗清單的分行與欄位。
+    for(unsigned char *c=(unsigned char *)out;*c;c++)if(*c<32 || *c==127)*c=' ';
+    return out;
+  }
   default:
     return "";
   }
@@ -632,7 +643,7 @@ static void write_layout(const char *key,const char *record) {
   close(dir);
 }
 static const char *layout_key(enum WinId id) {
-  return id == WIN_CONTENT ? content_layout_key : window_key(id);
+  return window_is_content(id) ? content_keys[content_slot(id)] : window_key(id);
 }
 static void save_window_layout(enum WinId id) {
   const struct Window *p = &windows[id];
@@ -1007,7 +1018,8 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
   if (!strncmp(request,"split\t",6)) return split_request(request+6,reply,capacity);
   if (!strncmp(request,"arrange\t",8)) return layout_request(request+8,reply,capacity);
   if (!strncmp(request,"pair\t",5)) return pair_request(request+5,reply,capacity);
-  bool all = !strcmp(request,"list-all");
+  bool details = !strcmp(request,"list-details");
+  bool all = details || !strcmp(request,"list-all");
   const char *error = NULL;
   const char *args = strchr(request,'\t');
   if (args) {
@@ -1058,8 +1070,16 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
     enum WinId id = order[i];
     if (!windows[id].open || !window_specs[id].key || (!all && !window_can_pin(id))) continue;
     const struct Window *p = &windows[id];
-    written = snprintf(reply+length,capacity-length,"%s\t%d\t%d\t%d\n",
-                       window_specs[id].key,p->pinned,p->minimized,id == focus);
+    if(details) {
+      const char *app=window_is_content(id)?app_window_id(id):"";
+      if(app[strspn(app,"abcdefghijklmnopqrstuvwxyz0123456789-_.")])app="";
+      written=snprintf(reply+length,capacity-length,"%s\t%d\t%d\t%d\t%u\t%s\t%s\n",
+                       window_specs[id].key,p->pinned,p->minimized,id==focus,window_desktop(id),
+                       app,window_is_content(id)?window_title(id):"");
+    } else {
+      written=snprintf(reply+length,capacity-length,"%s\t%d\t%d\t%d\n",
+                       window_specs[id].key,p->pinned,p->minimized,id==focus);
+    }
     if (written < 0 || (size_t)written >= capacity-length) return 0;
     length += (size_t)written;
   }
@@ -1339,6 +1359,7 @@ void window_open(enum WinId id) {
       }
     }
   }
+  if (window_is_content(id)) app_view_bind(id);
   p->open = true;
   open_windows |= UINT64_C(1) << id;
   p->minimized = false;
@@ -1349,24 +1370,27 @@ void window_open(enum WinId id) {
   }
 }
 void window_open_content(const char *app_id) {
-  char key[sizeof content_layout_key] = "app";
-  size_t length = strspn(app_id,"abcdefghijklmnopqrstuvwxyz0123456789-_.");
-  if (length && length <= 48 && !app_id[length] && app_id[0] >= 'a' && app_id[0] <= 'z')
-    snprintf(key,sizeof key,"app.%s",app_id);
-  if (strcmp(key,content_layout_key)) {
-    windows_cancel_move();
-    snprintf(content_layout_key,sizeof content_layout_key,"%s",key);
-    unsigned origin = window_desktops[WIN_CONTENT];
-    if (desktops[origin].fullscreen == WIN_CONTENT) desktops[origin].fullscreen = WIN_NONE;
-    window_desktops[WIN_CONTENT] = (uint8_t)current_desktop;
-    if (windows[WIN_CONTENT].open) reset_window_layout(WIN_CONTENT);
+  enum WinId id=app_view_owner();
+  char *key=content_keys[content_slot(id)];
+  size_t length=strspn(app_id,"abcdefghijklmnopqrstuvwxyz0123456789-_.");
+  if (length && length<=48 && !app_id[length] && app_id[0]>='a' && app_id[0]<='z')
+    snprintf(key,sizeof content_keys[0],"app.%s",app_id);
+  else strcpy(key,"app");
+  window_open(id);
+  struct Window *p=&windows[id];
+  if (p->placement==WINDOW_FLOATING) {
+    int dx=p->x+28*(int)content_slot(id), dy=p->y+28*(int)content_slot(id);
+    if (dx+p->w<=workspace.x+workspace.w) p->x=dx;
+    if (dy+p->h<=workspace.y+workspace.h) p->y=dy;
   }
-  window_open(WIN_CONTENT);
 }
 void window_close(enum WinId id) {
   if (locker.animating && locker.moving == id) locker.animating = false;
   if (id == WIN_PROVIDER && !provider_close()) return;
-  if (id == WIN_CONTENT && !app_view_can_close()) return;
+  if (window_is_content(id)) {
+    app_view_bind(id);
+    if (!app_view_can_close()) return;
+  }
   if (id == WIN_APP_REVIEW) app_review_close();
   if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
   if (id == WIN_WIFI && windows[id].open) linux_wifi_close();
@@ -1438,7 +1462,7 @@ void window_close(enum WinId id) {
   if (id == WIN_THREAD_OPTIONS) thread_options_close();
   if (id == WIN_NOTIFICATIONS) notification_view_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
-  if (id == WIN_CONTENT) app_view_close();
+  if (window_is_content(id)) { app_view_bind(id); app_view_close(); }
   if (id == WIN_TERMINAL) terminal_close(false);
   if (id == WIN_VAULT) vault_view_close();
   if (id == WIN_BROWSER) browser_close();
@@ -1940,7 +1964,7 @@ static void draw_frame_surface(const struct Window *p,unsigned title_fill,bool c
 }
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
   /* Chrome 與 App 自行填滿內容區，包含載入中或失敗時的底色。 */
-  bool fills_content = id == WIN_BROWSER || id == WIN_CONTENT;
+  bool fills_content = id == WIN_BROWSER || window_is_content(id);
   bool moving = id == drag && title_dragged && linux_host_fullscreen_supported();
   theme_window_shadow(p->x-1,p->y-1,p->w+2,p->h+2,WINDOW_RADIUS+1,moving);
   draw_frame_surface(p,title_fill,theme_effect(THEME_TRANSLUCENCY),fills_content);
@@ -2256,14 +2280,15 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     const struct Window *p = &windows[id];
     if (!window_visible(id))
       continue;
+    if (window_is_content(id)) app_view_bind(id);
     control_hint_owner(id);
     linux_protect_retained_rect(p->x-1,p->y-1,p->w+2,p->h+2);
     draw_frame(id,p,id == focus ? TITLE_SURFACE : ROW_SURFACE,true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
-    bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT || (id == WIN_FILES && files_image_visible());
+    bool draws_image = id == WIN_BROWSER || window_is_content(id) || (id == WIN_FILES && files_image_visible());
     if (draws_image && content_covered(layers,i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
-      if (id != WIN_CONTENT || app_view_prepare_web(w, h))
+      if (!window_is_content(id) || app_view_prepare_web(w, h))
         continue;
     }
     linux_viewport(x, y, x, y, w, h);
@@ -2737,11 +2762,12 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_INSTALL: return IC_APPS;
   case WIN_FILE_PICKER: return IC_FOLDER;
   case WIN_FILE_TRANSFERS: return IC_COPY;
-  case WIN_VIDEO: case WIN_MEDIA: return IC_PLAY;
+  case WIN_VIDEO: return IC_PLAY;
+  case WIN_MEDIA: return media_host_spotify() ? IC_VOLUME : media_host_streaming() ? IC_FILM : IC_PLAY;
   case WIN_VNC_SHARE: case WIN_YOURDESK: return IC_MONITOR;
   case WIN_YOURDESK_HOST: case WIN_VNC_VIEWER: return IC_LINK;
-  case WIN_CONTENT: case WIN_APP_REVIEW: case WIN_STARTUP_APPS: return IC_APPS;
-  case WIN_BROWSER: return browser_streaming() ? IC_FILM : IC_BROWSER;
+  case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4: case WIN_APP_REVIEW: case WIN_STARTUP_APPS: return IC_APPS;
+  case WIN_BROWSER: return browser_service() == BROWSER_SPOTIFY ? IC_VOLUME : browser_streaming() ? IC_FILM : IC_BROWSER;
   case WIN_NOTIFICATIONS: return IC_BELL;
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_FOLLOWUPS: return IC_TIME;

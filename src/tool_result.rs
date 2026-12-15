@@ -12,6 +12,8 @@ use std::{borrow::Cow, io, ops::Range, str::FromStr};
 mod condition;
 pub(crate) use condition::CheckOperator;
 use condition::Condition;
+mod field_page;
+pub(crate) use field_page::{field_page,json_page};
 mod compare;
 pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records};
 
@@ -315,7 +317,10 @@ pub(crate) fn field(
     response["value_included"] = json!(fits);
     if fits {
         response["value"] = node.take();
-    } else if let Some(items) = items {
+    } else {
+        response["first_page"] = json!(1);
+    }
+    if !fits && let Some(items) = items {
         response["children"] = json!(items);
         if let Value::Object(values) = node {
             let keys: Vec<_> = values

@@ -26,6 +26,31 @@ def untouched(path):
 
 
 with TemporaryDirectory() as folder:
+    path = Path(folder) / "titles.pptx"
+    office(sys.argv[1], "save", "pptx", path, request=dict(append=["章 10", "章 ２", "章 2", "尾頁"],
+           edits=[dict(part=1, id="slide/1/1/1", before="", text="封面")]))
+    original, others = path.read_bytes(), untouched(path)
+    revision = mcp("office_read", path)["revision"]
+    span = dict(start=2, count=3)
+    for invalid in [dict(slide_sort=dict(start=4,count=3)), dict(slide_sort=dict(start=1,count=1)),
+                    dict(slide_sort=span, slide_reverse=span), dict(slide_sort=span, slide_move=dict(**span,to=1))]:
+        try:
+            office(sys.argv[1], "update", path, request=dict(revision=revision, **invalid))
+        except RuntimeError:
+            continue
+        raise AssertionError(invalid)
+    draft = mcp("office_read", path, revision=revision, slide_sort=span, part=2, preview=True, page=2)
+    assert draft["slide_order"] == [1,3,4,2,5] and draft["blocks"][0]["text"] == "章 ２", draft.get("slide_order")
+    assert draft["preview"]["page"] == 2 and path.read_bytes() == original
+    merged = office(sys.argv[1], "read", path, request=dict(revision=revision, slide_order=[1,4,3,2,5],
+                    slide_sort=dict(**span, descending=True)))
+    assert merged["slide_order"] == [1,2,4,3,5]
+    assert mcp("office_update", path, revision=revision, slide_sort=span)["saved"]
+    assert untouched(path) == others
+    assert office(sys.argv[1], "read", path, request=dict(part=4))["blocks"][0]["text"] == "章 10"
+    print("標題自然排序、同值穩定性、局部升降冪、預覽與 MCP 儲存通過")
+
+with TemporaryDirectory() as folder:
     path = Path(folder) / "order.pptx"
     office(sys.argv[1], "save", "pptx", path, request=dict(append=["B", "C"],
            edits=[dict(part=1, id="slide/1/1/1", before="", text="A")]))
@@ -37,6 +62,44 @@ with TemporaryDirectory() as folder:
         except RuntimeError:
             continue
         raise AssertionError(invalid)
+    for move in [dict(start=1,count=2,to=3), dict(start=3,count=2,to=1), dict(start=1,count=0,to=2)]:
+        try:
+            office(sys.argv[1], "update", path, request=dict(revision=revision, slide_move=move))
+        except RuntimeError:
+            continue
+        raise AssertionError(move)
+    for extra in [dict(slide_reverse=dict(start=0,count=2)),
+                  dict(slide_reverse=dict(start=1,count=1)),
+                  dict(slide_reverse=dict(start=3,count=2)),
+                  dict(slide_reverse=dict(start=1,count=3),slide_order=[1,2,3]),
+                  dict(slide_reverse=dict(start=1,count=3),slide_move=dict(start=1,count=2,to=2))]:
+        try:
+            office(sys.argv[1], "update", path, request=dict(revision=revision, **extra))
+        except RuntimeError:
+            continue
+        raise AssertionError(extra)
+    flipped = path.with_name("flipped.pptx")
+    span = dict(revision=revision, slide_reverse=dict(start=2,count=2))
+    assert mcp("office_read", path, **span, part=2)["blocks"][0]["text"] == "C"
+    office(sys.argv[1], "save", path, flipped, request=span)
+    assert path.read_bytes() == original and untouched(flipped) == others
+    assert [office(sys.argv[1], "read", flipped, request=dict(part=i))["blocks"][0]["text"]
+            for i in (1, 2, 3)] == ["A", "C", "B"]
+    rev = mcp("office_read", flipped)["revision"]
+    assert mcp("office_update", flipped, revision=rev, slide_reverse=dict(start=1,count=3))["saved"]
+    assert mcp("office_read", flipped)["blocks"][0]["text"] == "B"
+    assert untouched(flipped) == others
+    group = dict(revision=revision, slide_move=dict(start=1,count=2,to=2))
+    assert mcp("office_read", path, **group, part=2)["blocks"][0]["text"] == "A"
+    assert path.read_bytes() == original
+    copy = path.with_name("group.pptx")
+    office(sys.argv[1], "save", path, copy, request=group)
+    assert untouched(copy) == others
+    assert [office(sys.argv[1], "read", copy, request=dict(part=i))["blocks"][0]["text"]
+            for i in (1, 2, 3)] == ["C", "A", "B"]
+    reverse = dict(revision=mcp("office_read", copy)["revision"], slide_move=dict(start=2,count=2,to=1))
+    assert mcp("office_update", copy, **reverse)["saved"]
+    assert mcp("office_read", copy)["blocks"][0]["text"] == "A"
     draft = dict(revision=revision, slide_order=[3, 1, 2])
     first = mcp("office_read", path, **draft, preview=True, page=1)
     assert first["blocks"][0]["text"] == "C" and first["preview"]["page"] == 1
@@ -48,4 +111,4 @@ with TemporaryDirectory() as folder:
     later = mcp("office_read", path, revision=pages[0]["revision"], slide_order=[2, 3, 1],
                 append=["D"], part=4)
     assert later["blocks"][0]["text"] == "D" and later["parts"] == 4
-    print("CLI 與 MCP 重排、預覽、原檔更新、元件保留、追加、無效排列拒絕通過")
+    print("CLI 與 MCP 反轉、重排、預覽、原檔更新、元件保留、追加、無效排列拒絕通過")

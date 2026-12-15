@@ -25,6 +25,10 @@ start 0 無效 not_dispatched
 start 90 泡茶 state_verified
 if grep -Fq '會議 提醒' /tmp/timer-result; then exit 1; fi
 grep -Fq '"id":2' /tmp/timer-result
+call desktop_timer_group desktop_timer_group '{"action":"pause-all"}' '"paused":2'
+/agenticos --timer resume-all --json | grep -Fq '"state":"running"'
+call desktop_timer_group desktop_timer_group '{"action":"resume-all"}' '"running":2'
+control 1 pause '"state":"paused"'
 control 2 pause '"state":"paused"'
 /agenticos --timer list --json |grep -F '"state":"paused","title":"泡茶"'
 call desktop_control_timer desktop_rename_timer '{"id":"2","title":"不允許"}' '"isError":true'
@@ -58,7 +62,10 @@ call desktop_timers desktop_timers '{}' '"state":"finished"'
 control 3 add-minute desktop_timer_rejected
 control 3 subtract-minute desktop_timer_rejected
 control 3 restart '"state":"running"'
-control 3 cancel '"removed":true'
+sleep 1.2
+call desktop_timer_group desktop_timer_group '{"action":"clear-finished"}' '"finished":0'
+grep -Fq '"paused":1' /tmp/timer-result
+control 3 cancel desktop_timer_rejected
 start 86340 上限 state_verified
 control 4 add-minute '"duration_seconds":86400'
 control 4 add-minute desktop_timer_rejected

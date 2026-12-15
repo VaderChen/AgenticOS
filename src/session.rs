@@ -3,7 +3,7 @@ use crate::{
     apps,
     auth::{Api, granted, open_url},
     fault,
-    plans::{Product as PlanProduct, Reading as PlanReading},
+    plans::{Product as PlanProduct, Reading as PlanReading, report::PlanCommand},
     process,
     prompt_usage::ReplyUsage,
     responses::Model,
@@ -37,6 +37,7 @@ use std::{
 #[cfg(target_os = "linux")]
 mod apple_tools;
 mod quick_launch;
+mod model_menu;
 #[cfg(target_os = "linux")]
 pub mod images;
 mod tool_log;
@@ -94,19 +95,37 @@ struct CatalogRequest {
     offset: usize,
     visible: usize,
     search: apps::catalog::Search,
+    show_system_tools: bool,
 }
 
 impl CatalogRequest {
     const INSTALLED: usize = 7;
 
     fn parse(value: &str) -> Option<Self> {
-        let mut args = value.splitn(5, '\t');
+        let mut args = value.splitn(6, '\t');
         let serial = args.next()?.parse().ok().filter(|serial| *serial != 0)?;
         let category = args.next()?.parse().ok().filter(|category| *category <= Self::INSTALLED)?;
         let offset = args.next()?.parse().ok()?;
         let visible = args.next()?.parse().ok().filter(|n| (1..=apps::CATALOG_WINDOW).contains(n))?;
         let search = apps::catalog::Search::new(args.next().unwrap_or_default())?;
-        Some(Self { serial, category, offset, visible, search })
+        let show_system_tools = match args.next() {
+            None => false,
+            Some("system") if category == Self::INSTALLED => true,
+            _ => return None,
+        };
+        Some(Self { serial, category, offset, visible, search, show_system_tools })
+    }
+
+    fn system_tool(app: &apps::Package) -> bool {
+        let m = &app.manifest;
+        // 表單、動態檢視與系統面板也是使用者介面。分類本身不足以判定匯入套件。
+        if m.view.is_none() && app.rendered_view.is_none() && m.fields.is_empty() && m.actions.is_empty() {
+            return true;
+        }
+        app.native.is_none() && app.rendered_view.is_none()
+            && m.category() == apps::Category::Development
+            && (crate::agent::local_tools::APPS.contains(&m.id.as_str())
+                || matches!(m.id.as_str(), crate::codec::ID | crate::json_tools::ID | crate::table_tools::ID))
     }
 }
 
@@ -227,7 +246,7 @@ pub struct Session {
     kernel_catalog_received: bool,
     app: String,
     app_generation: u64,
-    game_reply: Option<(u64, u32, std::sync::mpsc::Receiver<Option<i16>>)>,
+    game_reply: Option<(u64, String, std::sync::mpsc::Receiver<Option<i16>>)>,
     dock_snapshot: String,
     aquariums: Option<u8>,
     page: usize,
@@ -756,6 +775,21 @@ impl Session {
         }
         Ok(())
     }
+    fn publish_chat_model(&mut self) -> Result<()> {
+        self.wire.send(b'm', &self.provider_model)?;
+        let mut levels = String::from("desktop-efforts");
+        if let Some((_, model)) = &self.provider {
+            for level in ["none", "on", "low", "medium", "high", "xhigh"] {
+                if model.supports_effort(level) {
+                    levels.push('\t');
+                    levels.push_str(level);
+                }
+            }
+        }
+        self.wire.send(CONVERSATION_EDIT, &levels)?;
+        self.publish_installed_models()
+    }
+
     fn refresh(&mut self) -> Result<()> {
         let id = &self.store.identity;
         let label = if id.tokens.access_token.is_empty() {
@@ -782,7 +816,7 @@ impl Session {
             b'>',
             &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
         )?;
-        self.wire.send(b'm', &self.provider_model)?;
+        self.publish_chat_model()?;
         self.wire.send(GLOBAL_MEMORY, "v1")?;
         self.wire.send(MEMORY_PANEL, "v3")?;
         #[cfg(target_os = "linux")]
@@ -842,11 +876,20 @@ impl Session {
         Ok(())
     }
     fn request_game_move(&mut self, input: &str) -> Result<()> {
+        // 原生多視窗回覆跟隨開啟時的代號，舊客戶端仍以目前應用程式為準。
+        let (app, input, token) = if let Some(tagged) = input.strip_prefix('@') {
+            let Some((token, rest)) = tagged.split_once('\t') else { return Ok(()) };
+            let Some((app, input)) = rest.split_once('\t') else { return Ok(()) };
+            let Ok(token @ 1..) = token.parse::<u32>() else { return Ok(()) };
+            (app, input, Some(token))
+        } else {
+            (self.app.as_str(), input, None)
+        };
         let Some(game) = self
             .store
             .desktop
             .apps
-            .get(&self.app)
+            .get(app)
             .and_then(crate::games::Game::trusted)
         else {
             return Ok(());
@@ -854,7 +897,10 @@ impl Session {
         let Some(request) = crate::games::MoveRequest::parse(game, input) else {
             return Ok(());
         };
-        let id = request.id;
+        let id = match token {
+            Some(token) => format!("@{token}\t{}", request.id),
+            None => request.id.to_string(),
+        };
         if self.game_reply.is_some() {
             return self.wire.send(crate::wire::APP_GAME, &format!("{id}|-2"));
         }
@@ -894,8 +940,8 @@ impl Session {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
             Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
         };
-        let send = *generation == self.app_generation && !self.app.is_empty();
-        let id = *id;
+        let send = id.starts_with('@') || (*generation == self.app_generation && !self.app.is_empty());
+        let id = id.clone();
         self.game_reply = None;
         if send {
             self.wire.send(
@@ -914,7 +960,8 @@ impl Session {
             let visible = d.apps.iter().filter(|(id, app)| {
                 let in_category = match request.category {
                     0 => true,
-                    CatalogRequest::INSTALLED => app.installed,
+                    CatalogRequest::INSTALLED => app.installed
+                        && (request.show_system_tools || !CatalogRequest::system_tool(app)),
                     category => app.manifest.category() == apps::Category::ALL[category - 1],
                 };
                 in_category && request.search.rank(
@@ -967,12 +1014,12 @@ impl Session {
                     }
                     apps::SystemPanel::Video => crate::wire::APP_VIDEO,
                     apps::SystemPanel::Player => crate::wire::APP_MEDIA,
-                    apps::SystemPanel::Netflix => crate::wire::APP_STREAMING,
+                    apps::SystemPanel::Netflix | apps::SystemPanel::Spotify => crate::wire::APP_STREAMING,
                     apps::SystemPanel::Yourdesk => crate::wire::YOURDESK,
                     apps::SystemPanel::VncShare => crate::wire::VNC_SHARE,
                     apps::SystemPanel::VncViewer => crate::wire::VNC_VIEWER,
                 };
-                self.wire.send(frame, "")?;
+                self.wire.send(frame, if id == apps::SPOTIFY_ID { "spotify" } else { "" })?;
                 return self.wire.send(APP_DOCK, &format!("view\ts\t{id}"));
             }
         }
@@ -1021,7 +1068,7 @@ impl Session {
                     let assembled;
                     let page = if trusted_workbench && matches!(id, crate::workbench_apps::OFFICE | crate::workbench_apps::PRESENTATIONS) {
                         assembled = crate::workbench_apps::office_page(html);
-                        ensure!(assembled.len() <= 16_000, "invalid_webview");
+                        ensure!(assembled.len() <= apps::MANIFEST_LIMIT, "invalid_webview");
                         &assembled
                     } else {
                         html
@@ -2387,6 +2434,7 @@ impl Session {
     fn require_prompt_provider(&self, _prompt: &str) -> Result<()> {
         #[cfg(target_os = "linux")]
         if images::matches(_prompt) { return Ok(()); }
+        if PlanCommand::parse(_prompt).is_some() { return Ok(()); }
         self.require_reply_provider()
     }
 
@@ -2401,10 +2449,12 @@ impl Session {
             return Err(fault("reply_busy"));
         }
         ensure!(open || self.store.desktop.current == thread, fault("reply_thread_changed"));
-        ensure!(self.store.desktop.threads.iter().any(|candidate| {
+        let question = self.store.desktop.threads.iter().find(|candidate| {
             candidate.id == thread && !candidate.archived && candidate.resumable_run() == Some(run)
-        }), fault("reply_resume_stale"));
-        self.require_reply_provider()?;
+        }).and_then(|t| t.messages.last()).ok_or_else(|| fault("reply_resume_stale"))?;
+        if PlanCommand::parse(&question.content).is_none() {
+            self.require_reply_provider()?;
+        }
         let pending = self.store.begin_reply_resume(thread, run)?.ok_or_else(|| fault("reply_resume_stale"))?;
         if open && let Err(error) = self.open_conversation_hit(&format!("{thread}\t0"), true) {
             // 尚未開始模型回覆，原先的待接續紀錄仍保留在對話內。
@@ -2560,11 +2610,18 @@ impl Session {
             if stop.load(Ordering::Acquire) {
                 return Err(fault("reply_stopped"));
             }
+            if let Some((thread, _)) = saved
+                && until.is_none()
+                && let Some(command) = PlanCommand::parse(&question.content)
+            {
+                let desktop = &self.store.desktop;
+                return command.reply(&desktop.plans, thread, &desktop.language);
+            }
             #[cfg(target_os = "linux")]
             if pending.is_some() && until.is_none() && images::matches(&question.content)
                 && let Some(answer) = images::answer(&question.content, &self.store.desktop.active()?.messages, self.store.followup_directory(), &stop, self.provider.as_ref().map(|(_, model)| model.as_ref()))
             {
-                return Ok(answer);
+                return answer.context(crate::Fault("chat_image_failed"));
             }
             let mut account;
             let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
@@ -2803,6 +2860,26 @@ impl Session {
                 saved?;
             }
             HOME_PLAYBACK => self.temporary_playback(v)?,
+            CONVERSATION_EDIT if v.starts_with("desktop-ask\t") || v.starts_with("desktop-select\t") => {
+                let request = if let Some(rest) = v.strip_prefix("desktop-select\t") {
+                    let (name, request) = rest.split_once('\t').context("invalid_request")?;
+                    ensure!(request.split_once('\t').is_some_and(|(_, text)| !text.trim().is_empty()), "invalid_request");
+                    let result = self.activate_desktop_model(name);
+                    self.publish_chat_model()?;
+                    result.context(crate::Fault("chat_model_unavailable"))?;
+                    request
+                } else { &v["desktop-ask\t".len()..] };
+                let (level, prompt) = request.split_once('\t').context("invalid_request")?;
+                // 送出與點選之間模型可能已切換。失效選項回到自動，保留原提問。
+                let effort = self.provider.as_ref()
+                    .filter(|(_, model)| model.supports_effort(level)).map(|_| level);
+                if effort.is_none() && v.starts_with("desktop-ask\t") { self.publish_chat_model()?; }
+                if let Some((_, model)) = &mut self.provider { model.set_effort(effort); }
+                let result = self.query(prompt);
+                if let Some((_, model)) = &mut self.provider { model.set_effort(None); }
+                self.sync_dock()?;
+                result?;
+            }
             CONVERSATION_EDIT => self.edit_thread(v)?,
             CONVERSATION_EXPORT => self.export_conversation(v)?,
             NOTIFICATIONS => self.notification_command(v)?,
@@ -2833,7 +2910,7 @@ impl Session {
             }
             b'H' if self.native_provider && v == "provider-reload" => {
                 self.load_linux_provider()?;
-                self.wire.send(b'm', &self.provider_model)?;
+                self.publish_chat_model()?;
                 #[cfg(any(target_os = "linux", test))]
                 self.publish_followups(true)?;
             }
@@ -3303,12 +3380,15 @@ impl Session {
             if self.api.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let op = matches!(frame.0, REPLY_RESUME | GLOBAL_MEMORY) || b"AQXV?".contains(&frame.0);
+            let operation = if frame.0 == CONVERSATION_EDIT && (frame.1.starts_with("desktop-ask\t") || frame.1.starts_with("desktop-select\t")) {
+                b'Q'
+            } else { frame.0 };
+            let op = matches!(operation, REPLY_RESUME | GLOBAL_MEMORY) || b"AQXV?".contains(&operation);
             // 主機循序處理桌面要求。用同一組開始與結束通知涵蓋所有相關視窗。
-            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0)
+            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&operation)
                 || matches!(frame.0, APP_DOCK | APP_IMPORT | REPLY_RESUME | GLOBAL_MEMORY);
             if activity {
-                self.wire.send(b'&', &char::from(frame.0).to_string())?;
+                self.wire.send(b'&', &char::from(operation).to_string())?;
             }
             let result = self.handle(&frame);
             if self.api.stop.load(Ordering::Acquire) {

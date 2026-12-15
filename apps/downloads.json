@@ -231,11 +231,28 @@
       "scripts/package-linux-browser.sh"
     ]
   },
+  "media.spotify": {
+    "source_files": [
+      "apps/spotify.aosapp",
+      "linux/browser/streaming/main.js",
+      "linux/browser/streaming/package.json",
+      "linux/browser/streaming/install-runtime",
+      "linux/browser/Containerfile",
+      "linux/browser/client.c",
+      "linux/browser/session",
+      "linux/browser/launch",
+      "linux/browser/sandbox",
+      "linux/browser/guest-init",
+      "src/bin/agenticos/streaming.rs",
+      "src/voice.rs",
+      "scripts/package-linux-browser.sh"
+    ]
+  },
   "media.aquarium-freshwater": {
-    "source_files": ["apps/aquarium-freshwater.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": ["apps/aquarium-freshwater.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/reef-crabs.inc", "linux/reef-crab-textures.h", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
   },
   "media.aquarium-marine": {
-    "source_files": ["apps/aquarium-marine.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": ["apps/aquarium-marine.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/reef-crabs.inc", "linux/reef-crab-textures.h", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
   },
   "media.player": {
     "source_files": [

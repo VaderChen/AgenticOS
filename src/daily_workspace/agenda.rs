@@ -48,12 +48,24 @@ struct Summary {
     ids: Vec<String>,
 }
 
-// 只從已過濾且依日期排序的結果取出指定行程，避免把其他分類或整頁列入郵件。
-fn summary(events: &[Event], input: Value, current: &str) -> Result<Value> {
-    let Summary { locale, ids } = serde_json::from_value(input)?;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    ids: Vec<String>,
+}
+
+// 摘要與匯出只取符合篩選的指定行程，沿用日曆順序。
+fn selected_rows<'a>(events: &'a [Event], ids: &[String]) -> Result<Vec<&'a Event>> {
     ensure!((1..=12).contains(&ids.len()), "請選取 1 至 12 筆行程");
     let selected: std::collections::HashSet<_> = ids.iter().collect();
     ensure!(selected.len() == ids.len(), "行程不可重複");
+    let rows: Vec<_> = events.iter().filter(|e| selected.contains(&e.id)).collect();
+    ensure!(rows.len() == ids.len(), "所選行程不在查詢結果內");
+    Ok(rows)
+}
+
+fn summary(events: &[Event], input: Value, current: &str) -> Result<Value> {
+    let Summary { locale, ids } = serde_json::from_value(input)?;
     let (title, all_day, local) = match locale.as_str() {
         "zh-TW" => ("行程摘要", "全天", "時間以我的當地時間為準。"),
         "ja" => ("予定一覧", "終日", "時刻は送信者の現地時間です。"),
@@ -61,8 +73,7 @@ fn summary(events: &[Event], input: Value, current: &str) -> Result<Value> {
         "en" => ("Agenda", "All day", "Times are in my local time."),
         _ => bail!("不支援的語言"),
     };
-    let rows: Vec<_> = events.iter().filter(|e| selected.contains(&e.id)).collect();
-    ensure!(rows.len() == ids.len(), "所選行程不在查詢結果內");
+    let rows = selected_rows(events, &ids)?;
     let first = &rows[0].date;
     let last = &rows[rows.len() - 1].date;
     let mut subject = format!("{title} · {first}");
@@ -132,9 +143,15 @@ pub(super) fn apply(
             }
             return Ok(result);
         }
+        let export = fields.remove("icalendar");
         let selection = fields.remove("summary");
         fields.insert("op".into(), json!("query"));
         query_events(&mut events, &request)?;
+        if let Some(input) = export {
+            ensure!(has_revision && offset == 0 && selection.is_none(), "日曆匯出須提供 revision，不可與摘要或分頁合用");
+            let Export { ids } = serde_json::from_value(input)?;
+            return super::icalendar::render(&selected_rows(&events, &ids)?, &current);
+        }
         if let Some(input) = selection {
             ensure!(has_revision && offset == 0, "行程摘要須提供 revision 且不指定分頁");
             return summary(&events, input, &current);

@@ -564,7 +564,6 @@ fn plan_evidence_cli_filters_a_saved_snapshot_before_paging() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
     let mut plan = Plan::new("核對長輸出", "", "zh-TW", true)?;
-    let reference = format!("{}:1:1", plan.id);
     let mut step: agenticos::plans::Step = "讀取記錄".into();
     step.readings.push(agenticos::plans::Reading {
         command: "cli.system_load".into(),
@@ -580,8 +579,17 @@ fn plan_evidence_cli_filters_a_saved_snapshot_before_paging() -> Result<()> {
     drop(store);
     let snapshot = dir.path().join("desktop.json");
     let before = std::fs::read(&snapshot)?;
+    let hits = agenticos_cli()
+        .args(["--plan-status", "--query", "tool:system_load", "--json", "--data-dir"])
+        .arg(dir.path()).output()?;
+    ensure!(hits.status.success(), "{}", String::from_utf8_lossy(&hits.stderr));
+    let rows: Value = serde_json::from_slice(&hits.stdout)?;
+    let matched = &rows[0]["matched_step"];
+    assert_eq!(matched["tool"], "cli.system_load");
+    assert!(matched.get("failure_reference").is_none());
+    let reference = matched["reading_reference"].as_str().unwrap();
     let output = agenticos_cli()
-        .args(["--plan-evidence", &reference, "--steps",
+        .args(["--plan-evidence", reference, "--steps",
             r#"[{"op":"select","pointer":"/stdout"},{"op":"lines","contains":"完成"}]"#,
             "--data-dir"])
         .arg(dir.path())

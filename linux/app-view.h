@@ -1,5 +1,10 @@
 #pragma once
 #include <stdbool.h>
+#include "windows.h"
+void app_view_bind(enum WinId id);
+enum WinId app_view_owner(void);
+const char *app_window_title(enum WinId id);
+const char *app_window_id(enum WinId id);
 enum { APP_GAME_FRAME = 0x11 };
 enum { APP_DOCUMENT_FRAME = 'y' };
 void app_view_message(char kind, const char *text);

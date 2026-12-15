@@ -3,8 +3,12 @@
 enum { APP_STREAMING_FRAME = 0x2e };
 #define NETFLIX_APP_ID "media.netflix"
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
+#define SPOTIFY_APP_ID "media.spotify"
+enum BrowserService { BROWSER_NORMAL, BROWSER_NETFLIX, BROWSER_SPOTIFY };
+enum BrowserService browser_service(void);
+const char *browser_streaming_id(void);
 bool browser_streaming(void);
-unsigned char browser_open_streaming(void);
+unsigned char browser_open_streaming(enum BrowserService service);
 void browser_press(int x,int y,int w,int h);
 bool browser_key(unsigned key,bool down);
 void browser_release_sticky_modifier(unsigned key);

@@ -455,6 +455,10 @@ int main(int argc,char **argv) {
   assert(media_queue_control("d0",2)==6);
   assert(!queue.count && !strcmp(sent,"netflix"));
   assert(media_queue_control("c",1)==6 && host_streaming);
+  assert(!media_host_spotify());
+  media_host_command("spotify");
+  assert(media_host_spotify() && media_host_streaming() && !strcmp(sent,"spotify"));
+  assert(media_queue_control("c",1)==6);
   media_host_command("audio 2 6 48000");
   media_host_command("audio 3 99 48000");
   assert(media_audio_visible() && media_audio_info().channels==6);

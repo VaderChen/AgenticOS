@@ -22,6 +22,7 @@ const OUTPUT_FILTER: u32 = 1 << 23;
 const RESULT_FIELD: u32 = 1 << 22;
 const HISTORY_FIELD: u32 = 1 << 21;
 const RESULT_COMPARE: u32 = 1 << 20;
+const FIELD_PAGES: u32 = 1 << 19;
 // 清單與結果詳情使用不同封包，共用保留位元，避免占用舊桌面的流水號。
 const HISTORY_SUMMARY: u32 = FILE_EXPORT;
 const RESULT_PAGE_BYTES: usize = 4096;
@@ -453,7 +454,7 @@ fn search_result(desktop: &Desktop, tail: &str) -> Option<String> {
     Some(frame)
 }
 
-fn result_field(desktop: &Desktop, tail: &str) -> Option<String> {
+fn result_field(desktop: &Desktop, tail: &str, page: Option<usize>) -> Option<String> {
     let mut fields = tail.splitn(5, '\t');
     let nonce = fields.next()?.parse::<u32>().ok().filter(|n| *n != 0)?;
     let thread = fields.next()?;
@@ -464,7 +465,11 @@ fn result_field(desktop: &Desktop, tail: &str) -> Option<String> {
     if index.parse::<usize>().is_err() || !digest_valid(digest) {
         return None;
     }
-    let reply = |status| format!("j\t{nonce}\t{selected}\t{status}\n");
+    let header = |status, pages:usize| match page {
+        Some(index) => format!("J\t{index}\t{pages}\t{nonce}\t{selected}\t{status}\n"),
+        None => format!("j\t{nonce}\t{selected}\t{status}\n"),
+    };
+    let reply=|status|header(status,0);
     let Some(record) = result_record(desktop, thread, selected) else {
         return Some(reply('e'));
     };
@@ -474,23 +479,29 @@ fn result_field(desktop: &Desktop, tail: &str) -> Option<String> {
     if pointer.bytes().any(|b| b.is_ascii_control()) || tool_result::validate_pointer(pointer).is_err() {
         return Some(reply('i'));
     }
-    let Ok(result) = tool_result::field(record, selected, source, pointer) else {
-        return Some(reply('j'));
-    };
-    if result["found"].as_bool() != Some(true) {
-        return Some(reply('n'));
-    }
-    let Some(value) = result.get("value") else {
-        return Some(reply('l'));
-    };
-    let formatted = serde_json::to_string_pretty(value).ok()?;
-    let mut frame = reply('r');
-    // 保留 JSON 的原值，避免雙向控制字元或其他控制字元進入畫布。
-    let formatted = if formatted.len() <= tool_result::FIELD_VALUE_BYTES {
-        formatted
+    let (formatted,pages) = if let Some(index)=page {
+        let Ok(result)=tool_result::field_page(record,selected,source,pointer,index.checked_add(1)?) else {
+            return Some(reply('j'));
+        };
+        if result["found"]!=true {return Some(reply('n'));}
+        let pages=usize::try_from(result["pages"].as_u64()?).ok()?;
+        let chunk=result["chunk"].as_str()?;
+        let pretty=if pages==1 {
+            serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(chunk).ok()?).ok()
+        } else {None};
+        (pretty.filter(|text|text.len()<=tool_result::FIELD_VALUE_BYTES).unwrap_or_else(||chunk.to_owned()),pages)
     } else {
-        serde_json::to_string(value).ok()?
+        let Ok(result) = tool_result::field(record, selected, source, pointer) else {
+            return Some(reply('j'));
+        };
+        if result["found"] != true {return Some(reply('n'));}
+        let Some(value) = result.get("value") else {return Some(reply('l'));};
+        let formatted = serde_json::to_string_pretty(value).ok()?;
+        (if formatted.len() <= tool_result::FIELD_VALUE_BYTES {formatted}
+         else {serde_json::to_string(value).ok()?},1)
     };
+    let mut frame=header('r',pages);
+    // 避免雙向控制字元或其他控制字元進入畫布。
     for ch in formatted.chars() {
         if ch != '\n' && display_result(ch) != ch {
             write!(frame, "\\u{:04x}", u32::from(ch)).ok()?;
@@ -567,7 +578,11 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         return search_result(desktop, tail);
     }
     if let Some(tail) = request.strip_prefix("j\t") {
-        return result_field(desktop, tail);
+        return result_field(desktop, tail, None);
+    }
+    if let Some(tail) = request.strip_prefix("J\t") {
+        let (page,tail)=tail.split_once('\t')?;
+        return result_field(desktop,tail,Some(page.parse().ok()?));
     }
     if let Some(tail) = request.strip_prefix("G\t") {
         return result_compare(desktop, tail);
@@ -585,6 +600,7 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     let output_filter = references && nonce & OUTPUT_FILTER != 0;
     let output_capability = if output_filter { "y\t" } else { "" };
     let field_capability = if references && nonce & RESULT_FIELD != 0 { "h\t" } else { "" };
+    let field_pages=if !field_capability.is_empty() && nonce & FIELD_PAGES!=0 {"J\t"} else {""};
     let history_fields = references && nonce & HISTORY_FIELD != 0;
     let history_capability = if history_fields { "i\t" } else { "" };
     let compare_capability = if references && nonce & RESULT_COMPARE != 0 { "g\t" } else { "" };
@@ -642,7 +658,7 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         (thread, "", None, None, String::new())
     };
     if !desktop.advanced_home || thread != desktop.current {
-        return Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t0\n"));
+        return Some(format!("{capability}{output_capability}{field_capability}{field_pages}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t0\n"));
     }
     let runs = if let Some(message) = message {
         Some(desktop.active().ok().and_then(|thread| thread.question_runs(message)).unwrap_or_default())
@@ -720,5 +736,5 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         total += 1;
     }
     let stats = summary.map(|s| s.desktop_line()).unwrap_or_default();
-    Some(format!("{capability}{output_capability}{field_capability}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t{total}\n{stats}{rows}"))
+    Some(format!("{capability}{output_capability}{field_capability}{field_pages}{compare_capability}{history_capability}{prefix}{nonce}\t{start}\t{total}\n{stats}{rows}"))
 }

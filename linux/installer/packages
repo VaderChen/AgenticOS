@@ -10,7 +10,14 @@ root="$work/root"; a="dist/linux-$flavor"
 export SOURCE_DATE_EPOCH=1796083200
 put() { install -D -m "$3" "$1" "$root/$2"; }
 link() { mkdir -p "$root/$(dirname "$2")"; ln -s "$1" "$root/$2"; }
-unpack() { mkdir -p "$root/$2"; tar -xzf "dist/AgenticOS-$1-$flavor.tar.gz" -C "$root/$2"; }
+unpack() {
+  mkdir -p "$root/$2"
+  # Chrome 的映像與版本檔由 root 管理，不能繼承建置主機的 UID。
+  archive="dist/AgenticOS-$1-$flavor.tar.gz"
+  destination="$root/$2"
+  shift 2
+  tar "$@" -xzf "$archive" -C "$destination"
+}
 normalize_browser_image() {
   # 解包後由 root 管理唯讀映像與其校驗檔，供安裝交易結束時整理。
   directory=$(dirname "$1")
@@ -161,7 +168,7 @@ while read -r component version package_arch; do
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"
       put "$work/native/agenticos-webview" opt/agenticos/webkit/agenticos-webview 755
       ln "$root/opt/agenticos/webkit/agenticos-webview" "${image%/*}/agenticos-webview-native" ;;
-    chrome) unpack Chrome var/lib/agenticos-dev/browser
+    chrome) unpack Chrome var/lib/agenticos-dev/browser --no-same-owner
       grep -qx '9p2000.L' "$root/var/lib/agenticos-dev/browser/profile-9p" || {
         echo 'Chrome 套件須包含支援共用設定檔的客體。' >&2; exit 1;
       }

@@ -1,6 +1,7 @@
 #include "../kernel.h"
 enum { LIMIT = 16384 };
 #ifdef AGENTICOS_LINUX
+#include <stdlib.h>
 #include "../../linux/webview/protocol.h"
 enum { RECEIVE_LIMIT = WEB_MAX_SCRIPT };
 #else
@@ -18,16 +19,24 @@ void send_frame(char type, const char *text) {
     hal.write_byte(0xa5);
     hal.write_byte(0x5a);
     hal.write_byte(type);
-    hal.write_byte(n & 255);
-    hal.write_byte(n >> 8);
+    if (n >= 0xffff) {
+        hal.write_byte(255);
+        hal.write_byte(255);
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            hal.write_byte((uint8_t)(n >> shift));
+    } else {
+        hal.write_byte(n & 255);
+        hal.write_byte(n >> 8);
+    }
     for (size_t i = 0; i < n; i++)
         hal.write_byte(text[i]);
 }
 void serial_poll(void) {
     static uint8_t stage, type;
     static unsigned size, used;
-    static char payload[RECEIVE_LIMIT + 1];
-    for (unsigned i = 0; i < 2048; i++) {
+    static char small[LIMIT + 1];
+    static char *payload = small;
+    for (unsigned i = 0; i < (stage == 5 && size > LIMIT ? 262144u : 2048u); i++) {
         int value = hal.read_byte();
         if (value < 0)
             break;
@@ -50,20 +59,45 @@ void serial_poll(void) {
             break;
         case 4:
             size |= (unsigned)b << 8;
+#ifdef AGENTICOS_LINUX
+            if (size == 0xffff && (type == 'h' || type == 'b')) {
+                size = 0;
+                stage = 6;
+                break;
+            }
+            goto ready;
+        case 6: case 7: case 8: case 9:
+            size |= (unsigned)b << (8 * (stage - 6));
+            if (++stage < 10) break;
+        ready:
+#endif
             used = 0;
-            if (size > (type == 'h' ? RECEIVE_LIMIT : LIMIT))
+            if (size > ((type == 'h' || type == 'b') ? RECEIVE_LIMIT : LIMIT))
                 stage = 0;
+#ifdef AGENTICOS_LINUX
+            else if (size > LIMIT) {
+                payload = malloc(size + 1);
+                stage = payload ? 5 : 10;
+            }
+#endif
             else if (!size) {
                 on_frame(type, "");
                 stage = 0;
             } else
                 stage = 5;
             break;
+        case 10:
+            if (++used == size) { payload = small; stage = 0; }
+            break;
         case 5:
             payload[used++] = b;
             if (used == size) {
                 payload[size] = 0;
                 on_frame(type, payload);
+#ifdef AGENTICOS_LINUX
+                if (payload != small) free(payload);
+                payload = small;
+#endif
                 stage = 0;
             }
             break;

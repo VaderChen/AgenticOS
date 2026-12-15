@@ -63,7 +63,7 @@ enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, M
        MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
        MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
-       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN, MENU_MAIL, MENU_NETFLIX,
+       MENU_SCREENSHOT, MENU_PRINT, MENU_TRANSFERS, MENU_POWER, MENU_EXIT_FULLSCREEN, MENU_MAIL, MENU_NETFLIX,MENU_SPOTIFY,
        MENU_SVN, MENU_BACKGROUND_DESKTOP, MENU_NEW_DESKTOP, MENU_CLOSE_DESKTOP, MENU_FIRST_DESKTOP, MENU_GROUP_BASE = MENU_FIRST_DESKTOP+VIRTUAL_DESKTOP_LIMIT };
 static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
@@ -86,7 +86,7 @@ static const struct Panel system_items[MENU_GROUP_BASE] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_FILE_TRANSFERS, IC_COPY},
                                             {WIN_POWER_ACTIONS, IC_POWER},
                                             {WIN_NONE, IC_EXIT_FULLSCREEN}, {WIN_NONE, IC_MAIL},
-                                            {WIN_NONE, IC_FILM},
+                                            {WIN_NONE, IC_FILM}, {WIN_NONE, IC_VOLUME},
                                             [MENU_SVN]={WIN_SVN,IC_BRANCH}, [MENU_BACKGROUND_DESKTOP]={WIN_NONE,IC_DISPLAY}, [MENU_NEW_DESKTOP]={WIN_NONE,IC_ADD}, [MENU_CLOSE_DESKTOP]={WIN_NONE,IC_CLOSE}};
 enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT, MENU_VIRTUAL_DESKTOPS };
 static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVERSATION,MENU_AGENT,MENU_QUICK_LAUNCH,
@@ -94,7 +94,7 @@ static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_DESKTOP,MENU_CONVE
   MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
 static const int menu_workspace[] = {MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
   MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
-static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_MAIL,MENU_PLANS,MENU_CHROME,MENU_NETFLIX,
+static const int menu_applications[] = {MENU_APP_LIST,MENU_FILES,MENU_TRANSFERS,MENU_EDITOR,MENU_MAIL,MENU_PLANS,MENU_CHROME,MENU_NETFLIX,MENU_SPOTIFY,
   MENU_SVN,MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
 static const int menu_management[] = {MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
 struct SettingsEntry {
@@ -607,6 +607,7 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
     else if (i == MENU_RECENT_FILES) title = tr(T_files_recent);
     else if (i == MENU_EXIT_FULLSCREEN) title = tr(T_exit_fullscreen);
     else if (i == MENU_MAIL) title = tr(T_mail_app);
+    else if (i == MENU_SPOTIFY) title = tr(T_spotify_app);
     else if (i == MENU_NETFLIX) title = tr(T_netflix_app);
     else if (i == MENU_CHROME) title = tr(T_browser);
     else title = window_title(system_items[i].id);
@@ -660,6 +661,7 @@ static void select_menu(int index) {
     else if (index == MENU_MAIL) app_view_open_mail();
     else if (index == MENU_SVN) svn_open(NULL);
     else if (index == MENU_NETFLIX) send_frame('L',NETFLIX_APP_ID);
+    else if (index == MENU_SPOTIFY) send_frame('L',SPOTIFY_APP_ID);
     else if (index == MENU_BACKGROUND_DESKTOP) windows_desktop_create_background();
     else if (index == MENU_NEW_DESKTOP) windows_desktop_create();
     else if (index == MENU_CLOSE_DESKTOP) windows_desktop_close(windows_desktop_current());
@@ -2022,42 +2024,50 @@ bool shell_dock_drag_motion(int x,int y,bool down,int w,int h) {
   }
   return true;
 }
+static const char *media_dock_id(void) {
+  return media_host_spotify() ? SPOTIFY_APP_ID : media_host_streaming() ? NETFLIX_APP_ID : MEDIA_APP_ID;
+}
 static enum WinId dock_window(const char *id) {
-  if (!strcmp(id,NETFLIX_APP_ID) && browser_streaming() && window_get(WIN_BROWSER)->open)
+  if (!strcmp(id,browser_streaming_id()) && browser_streaming() && window_get(WIN_BROWSER)->open)
     return WIN_BROWSER;
   if (!strcmp(id,H3_VIDEO_APP_ID) && window_get(WIN_VIDEO)->open) return WIN_VIDEO;
-  if (!strcmp(id,MEDIA_APP_ID) && window_get(WIN_MEDIA)->open) return WIN_MEDIA;
+  if (!strcmp(id,media_dock_id()) && window_get(WIN_MEDIA)->open) return WIN_MEDIA;
   if (!strcmp(id,VNC_SHARE_APP_ID) && window_get(WIN_VNC_SHARE)->open) return WIN_VNC_SHARE;
   if (!strcmp(id,YOURDESK_APP_ID) && window_get(WIN_YOURDESK)->open) return WIN_YOURDESK;
   if (!strcmp(id,VNC_VIEWER_APP_ID) && window_get(WIN_VNC_VIEWER)->open) return WIN_VNC_VIEWER;
-  if (!strcmp(id,dock_content) && window_get(WIN_CONTENT)->open) return WIN_CONTENT;
+  for (unsigned i=0;i<CONTENT_LIMIT;++i) {
+    enum WinId win=content_window(i);
+    if (window_get(win)->open && !strcmp(id,app_window_id(win))) return win;
+  }
+  if (!strcmp(id,dock_content) && window_get(WIN_CONTENT)->open && !*app_window_id(WIN_CONTENT)) return WIN_CONTENT;
   if (!dock_library_content && !strcmp(id,dock_library) && window_get(WIN_APPS)->open &&
       app_opened() && !desktop_waiting("F")) return WIN_APPS;
   return WIN_NONE;
 }
 const char *shell_window_app_id(enum WinId id) {
   switch (id) {
-  case WIN_BROWSER: return browser_streaming() ? NETFLIX_APP_ID : "";
+  case WIN_BROWSER: return browser_streaming() ? browser_streaming_id() : "";
   case WIN_VIDEO: return H3_VIDEO_APP_ID;
-  case WIN_MEDIA: return MEDIA_APP_ID;
+  case WIN_MEDIA: return media_dock_id();
   case WIN_VNC_SHARE: return VNC_SHARE_APP_ID;
   case WIN_YOURDESK: return YOURDESK_APP_ID;
   case WIN_VNC_VIEWER: return VNC_VIEWER_APP_ID;
-  case WIN_CONTENT: return dock_content;
+  case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4:
+    return *app_window_id(id) ? app_window_id(id) : dock_content;
   case WIN_APPS: return !dock_library_content && app_opened() ? dock_library : "";
   default: return "";
   }
 }
 bool shell_dock_restores(enum WinId id) {
-  if (id == WIN_BROWSER && browser_streaming()) return shell_dock_pinned(NETFLIX_APP_ID);
+  if (id == WIN_BROWSER && browser_streaming()) return shell_dock_pinned(browser_streaming_id());
   for (int i = 0; i < LENGTH(dock); ++i)
     if (id != WIN_APPS && id == dock[i].id) return true;
   if (id == WIN_VIDEO) return shell_dock_pinned(H3_VIDEO_APP_ID);
-  if (id == WIN_MEDIA) return shell_dock_pinned(MEDIA_APP_ID);
+  if (id == WIN_MEDIA) return shell_dock_pinned(media_dock_id());
   if (id == WIN_VNC_SHARE) return shell_dock_pinned(VNC_SHARE_APP_ID);
   if (id == WIN_YOURDESK) return shell_dock_pinned(YOURDESK_APP_ID);
   if (id == WIN_VNC_VIEWER) return shell_dock_pinned(VNC_VIEWER_APP_ID);
-  if (id == WIN_CONTENT) return shell_dock_pinned(dock_content);
+  if (window_is_content(id)) return shell_dock_pinned(*app_window_id(id) ? app_window_id(id) : dock_content);
   return id == WIN_APPS && !dock_library_content && app_opened() && shell_dock_pinned(dock_library);
 }
 void shell_dock_hover(int x,int y) {

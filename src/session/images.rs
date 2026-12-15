@@ -417,16 +417,7 @@ fn exact_output(path: &Path, width: u32, height: u32) -> Result<image::DynamicIm
     Ok(cropped)
 }
 
-fn image_slot(name: &str) -> Result<&'static str> {
-    match name {
-        "qwen-image-2.1-turbo" => Ok("image"),
-        "z-image-turbo" => Ok("z-image"),
-        "uncanny-chroma-v1.3-flash" => Ok("chroma"),
-        "ernie-image-turbo-unfiltered-q8" => Ok("ernie"),
-        "qwen-image-edit-2511-uncensored" => Ok("qwen-edit"),
-        _ => anyhow::bail!("圖片模型不在目錄內"),
-    }
-}
+use super::model_menu::image_slot;
 
 fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
     generate_with(
@@ -671,7 +662,7 @@ pub(super) fn answer(
     dir: &Path,
     stop: &std::sync::Arc<AtomicBool>,
     model: Option<&dyn crate::responses::Model>,
-) -> Option<String> {
+) -> Option<Result<String>> {
     let (edit, prompt) = command(text)?;
     let reply = || -> Result<String> {
         let mut job = parse(edit, prompt, history)?;
@@ -694,7 +685,7 @@ pub(super) fn answer(
             output.path.display()
         ))
     };
-    Some(reply().unwrap_or_else(|e| format!("無法完成圖片生成。{e}")))
+    Some(reply())
 }
 
 pub(super) fn preview(

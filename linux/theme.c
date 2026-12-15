@@ -724,6 +724,7 @@ void theme_app_icon(int x,int y,int size,const char *id,const char *title) {
     {"games.starlight",IC_GRID_VIEW,0x5148a2},
     {"games.go",IC_BOARD,0x347a63}, {"games.gomoku",IC_GOMOKU,0x355f91},
     {"games.minesweeper",IC_MINE,0x9b4f3c}, {"media.h3-video",IC_FILM,0x7756a6},
+    {"media.spotify",IC_VOLUME,0x137644}, {"media.netflix",IC_FILM,0x9e2632},
     {"media.player",IC_PLAY,0x2e686d}, {"office.mail",IC_MAIL,0x315fa0},
     {"office.calendar",IC_CALENDAR,0x368878}, {"utilities.weather",IC_WEATHER,0x497fa4},
     {"office.spreadsheet",IC_GRID_VIEW,0x2c7861},

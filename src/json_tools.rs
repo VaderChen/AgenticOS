@@ -8,13 +8,17 @@ mod profile;
 pub(crate) use apply::{apply, merge};
 mod patch;
 mod sort;
+mod fields;
 use anyhow::{Result, bail, ensure};
 pub(crate) use patch::patch;
 use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 27] = [
+pub(crate) const MODES: [&str; 33] = [
+    "camel-keys", "snake-keys", "camel-keys-jsonl", "snake-keys-jsonl",
+    "strip-nulls",
+    "strip-nulls-jsonl",
     "validate",
     "pretty",
     "sort",
@@ -50,14 +54,18 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
-agenticos --json-tools select|keys JSON指標 [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+agenticos --json-tools rank|rank-jsonl asc|desc|text-asc|text-desc 筆數 JSON指標 [--rows 陣列路徑] [檔案|-]
+排名保留完整紀錄，同分依輸入順序，筆數 1 至 4096，輸入與輸出各限 256 KiB。數字採十進位，不接受指數。
+agenticos --json-tools page JSON指標 頁碼 [檔案|-]\nagenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
 agenticos --json-tools concat 第一份陣列 第二份陣列（按順序串接，保留重複值）
 agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
 agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
 agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
+camel-keys 和 snake-keys 遞迴轉換英數鍵名，遇同名鍵即停止。加 -jsonl 可逐行處理。
+strip-nulls 和 strip-nulls-jsonl 遞迴移除物件中值為 null 的欄位，保留陣列索引。
 entries 將物件依原順序轉為鍵值對陣列，from-entries 將每組 [字串鍵名, 值] 還原為物件，保留重複鍵。
 to-columns 依首筆欄序把同欄物件陣列轉為欄陣列物件，from-columns 還原等長非空欄。最多 4096 欄。
 transpose 互換二維陣列的行與列，每列需等長且非空。
@@ -77,7 +85,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":21,"id":ID,"category":"development",
+            "format":1,"revision":23,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -246,7 +254,9 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
         reports::append(text, mode == "flatten", None, &mut out)?;
         return Ok(reports::finish(out));
     }
-    if mode == "from-jsonc" {
+    if let Some(op) = fields::operation(mode) {
+        fields::append(text, &mut out, op)?;
+    } else if mode == "from-jsonc" {
         append_document(&jsonc::strip(text)?, "pretty", &mut out, 0)?;
     } else if mode == "sort" {
         let mut compact = String::with_capacity(text.len());
@@ -259,11 +269,20 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
             ..Summary::default()
         });
         let merge = mode == "from-jsonl";
+        let fields_op = fields::operation(mode.trim_end_matches("-jsonl"));
         if merge || report {
             out.push('[');
         }
         for (i, line) in text.lines().enumerate() {
             if line.trim_matches([' ', '\t', '\r']).is_empty() {
+                continue;
+            }
+            if let Some(op) = fields_op {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                fields::append(line, &mut out, op)
+                    .map_err(|e| anyhow::anyhow!("JSONL 第 {} 行，{e}", i + 1))?;
                 continue;
             }
             if merge && out.len() > 1 {
@@ -433,6 +452,13 @@ pub(crate) fn find_key(text: &str, key: &str) -> Result<String> {
     reports::find(text, key)
 }
 
+pub(crate) fn page(text:&str,pointer:&str,page:&str)->Result<serde_json::Value> {
+    transform(text,"validate")?;
+    let raw=crate::transform::select_raw(text,pointer)?;
+    let value:&serde_json::value::RawValue=serde_json::from_str(raw)?;
+    crate::tool_result::json_page(&value,page.parse::<usize>()?)
+}
+
 pub(crate) fn select(text: &str, pointer: &str) -> Result<String> {
     // 整份文件也必須符合工具的深度和大小限制。
     transform(text, "validate")?;
@@ -511,6 +537,21 @@ pub(crate) fn concat(left: &str, right: &str) -> Result<String> {
     Ok(first)
 }
 
+pub(crate) const RANK_ORDERS: [&str; 4] = ["asc", "desc", "text-asc", "text-desc"];
+
+pub(crate) fn rank(
+    input: &str, from: &str, rows_pointer: &str, pointer: &str, order: &str, limit: &str,
+) -> Result<String> {
+    ensure!(RANK_ORDERS.contains(&order), "請指定數字或文字的升降冪");
+    ensure!(matches!(from, "array" | "jsonl"), "輸入格式須為 array 或 jsonl");
+    let limit = limit.parse::<usize>().ok().filter(|n| (1..=4096).contains(n))
+        .ok_or_else(|| anyhow::anyhow!("排名筆數須介於 1 到 4096"))?;
+    let steps = json!([{"op":"rank", "from":from, "rows_pointer":rows_pointer,
+        "pointer":pointer, "limit":limit, "ascending":order.ends_with("asc"),
+        "text":order.starts_with("text-")}]);
+    crate::transform::Pipeline::parse(&steps.to_string())?.apply(input)
+}
+
 pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag=="--help" || flag=="-h") {
         println!("{HELP}");
@@ -530,6 +571,26 @@ pub fn cli(args: &[String]) -> Result<()> {
             _ => patch(&text, &changes)?.0,
         };
         writeln!(std::io::stdout().lock(), "{output}")?;
+        return Ok(());
+    }
+    if mode=="page" {
+        let [pointer, number, files @ ..] = rest else {bail!("{HELP}")};
+        ensure!(files.len()<=1,"{HELP}");
+        let input=read(files.first().map(String::as_str),LIMIT)?;
+        writeln!(std::io::stdout().lock(),"{}",page(&input,pointer,number)?)?;
+        return Ok(());
+    }
+    if matches!(mode.as_str(), "rank" | "rank-jsonl") {
+        let [order, count, pointer, rest @ ..] = rest else { bail!("{HELP}") };
+        let (rows, files) = match rest {
+            [flag, path, files @ ..] if flag == "--rows" => (path.as_str(), files),
+            [flag] if flag == "--rows" => bail!("{HELP}"),
+            files => ("", files),
+        };
+        ensure!(files.len() <= 1, "{HELP}");
+        let input = read(files.first().map(String::as_str), 256 * 1024)?;
+        let from = if mode == "rank" { "array" } else { "jsonl" };
+        println!("{}", rank(&input, from, rows, pointer, order, count)?);
         return Ok(());
     }
     let (pointer, rest) = match (mode.as_str(), rest) {

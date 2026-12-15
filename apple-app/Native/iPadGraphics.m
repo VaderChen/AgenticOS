@@ -1111,6 +1111,25 @@ static bool disjoint(const void *a, size_t aLength, const void *b, size_t bLengt
     return first <= second ? second - first >= aLength : first - second >= bLength;
 }
 
+#include "Aquarium.h"
+
+static PyObject *aquarium_frame(PyObject *unused, PyObject *arguments) {
+    unsigned scene;
+    unsigned long long ms;
+    int initialize;
+    Py_buffer pixels, depth, rgb, fish;
+    if (!PyArg_ParseTuple(arguments, "IKpw*w*y*y*", &scene, &ms, &initialize,
+                          &pixels, &depth, &rgb, &fish)) return NULL;
+    bool ok = render_aquarium(scene, ms, initialize, pixels.buf, pixels.len, depth.buf, depth.len,
+                              rgb.buf, rgb.len, fish.buf, fish.len);
+    PyBuffer_Release(&fish);
+    PyBuffer_Release(&rgb);
+    PyBuffer_Release(&depth);
+    PyBuffer_Release(&pixels);
+    return PyBool_FromLong(ok);
+}
+static PyMethodDef aquarium_method = {"aquarium_frame", aquarium_frame, METH_VARARGS, NULL};
+
 // 有索引的列會被合成器直接用來定址。先檢查每列的快取範圍再借用客體記憶體。
 static bool valid_damage_rows(const struct LayerRow *rows, const struct FrameSpec *frame) {
     for (unsigned y = 0; y < frame->sh; ++y) {
@@ -1357,12 +1376,14 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         PyObject *allocator = PyCFunction_NewEx(&allocate_method, capsule, NULL);
         PyObject *stage = PyCFunction_NewEx(&stage_method, NULL, NULL);
         PyObject *indexRow = PyCFunction_NewEx(&layer_row_method, NULL, NULL);
-        PyObject *callbacks = callable && blitter && damage && mask && allocator && stage && indexRow
-            ? PyTuple_Pack(10, callable, blitter, damage, mask, allocator, stage,
+        PyObject *aquarium = PyCFunction_NewEx(&aquarium_method, NULL, NULL);
+        PyObject *callbacks = aquarium && callable && blitter && damage && mask && allocator && stage && indexRow
+            ? PyTuple_Pack(11, callable, blitter, damage, mask, allocator, stage,
                            graphics.glassPipeline ? Py_True : Py_False,
                            supports_wallpaper(graphics) ? Py_True : Py_False,
                            graphics.wallpaperMailbox && supports_wallpaper(graphics) ? Py_True : Py_False,
-                           indexRow) : NULL;
+                           indexRow, aquarium) : NULL;
+        Py_XDECREF(aquarium);
         Py_XDECREF(indexRow);
         Py_XDECREF(stage);
         Py_XDECREF(allocator);

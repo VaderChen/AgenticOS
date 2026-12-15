@@ -34,6 +34,21 @@ p{margin:8px 0}
 #message:empty{display:none}
 #jump{color:var(--accent)}
 @media(max-width:670px){article{grid-template-columns:1fr}main{padding:9px}section{padding:10px}strong{font-size:1.2rem}#summary{gap:4px;font-size:.89rem}}
+#monthly summary{cursor:pointer;font-weight:600;color:var(--accent)}
+#monthly table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+#monthly th,#monthly td{padding:6px 3px;border-bottom:1px solid var(--line)}
+#monthly th:first-child{text-align:left}
+#monthly thead{font-size:.88rem}
+#monthly tbody button{color:var(--accent);white-space:nowrap;padding:5px 7px}
+#monthly nav{margin-top:10px}
+#monthly [hidden]{display:none}
+#monthly summary:focus-visible{outline:2px solid var(--accent)}
+#schedule,#preset,#period{display:block;width:100%;margin:4px 0 12px}
+#cycle-options{display:grid;grid-template-columns:1.6fr 1fr;gap:8px}
+#pattern{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:6px 0 14px}
+#pattern button{padding:6px 0;font-variant-numeric:tabular-nums}
+#pattern button[aria-pressed=false]{text-decoration:line-through}
+#cycle-note{font-size:.9rem}
 </style></head>
 <body><main>
 <header><h1 data-t="0"></h1><select id="mode"><option value="range" data-t="1"></option><option value="offset" data-t="2"></option></select></header>
@@ -42,7 +57,20 @@ p{margin:8px 0}
 <label><span data-t="3"></span><input id="start" type="date" min="0001-01-01" max="9999-12-31"></label>
 <label id="range"><span data-t="4"></span><input id="end" type="date" min="0001-01-01" max="9999-12-31"></label>
 <label id="offset" hidden><span data-t="5"></span><input id="delta" type="number" step="1" min="-10000" max="10000" value="5"></label>
-<span data-t="6"></span><div id="week"></div>
+<label><span data-shift="0"></span><select id="schedule"><option value="week" data-shift="1"></option><option value="cycle" data-shift="2"></option></select></label>
+<div id="weekly"><span data-t="6"></span><div id="week"></div></div>
+<div id="rotation" hidden>
+<label><span data-shift="3"></span><input id="anchor" type="date" min="0001-01-01" max="9999-12-31"></label>
+<div id="cycle-options">
+<label><span data-shift="4"></span><select id="preset">
+<option value="1100" data-shift="5"></option><option value="111100" data-shift="6"></option>
+<option value="11110000" data-shift="7"></option><option value="10" data-shift="8"></option>
+<option value="" data-shift="9"></option></select></label>
+<label><span data-shift="10"></span><select id="period"></select></label>
+</div>
+<p id="cycle-note" data-shift="11"></p>
+<div id="pattern" role="group" aria-labelledby="cycle-note"></div>
+</div>
 <label><span data-t="7"></span><textarea rows="2" id="holidays" placeholder="YYYY-MM-DD"></textarea></label>
 <label><span data-t="8"></span><textarea rows="2" id="workdays" placeholder="YYYY-MM-DD"></textarea></label>
 <p data-t="9"></p>
@@ -60,5 +88,13 @@ p{margin:8px 0}
 <div><span data-t="11"></span><strong id="total"></strong></div>
 <div><span data-t="12"></span><strong id="rest"></strong></div>
 <div><span data-t="13"></span><strong id="days"></strong></div>
+</section>
+<section id="breakdown" hidden>
+<details id="monthly"><summary data-t="23"></summary>
+<p data-t="24"></p>
+<table><thead><tr><th scope="col" data-t="25"></th><th scope="col" data-t="11"></th><th scope="col" data-t="12"></th><th scope="col" data-t="13"></th></tr></thead>
+<tbody id="months"></tbody></table>
+<nav id="pages" hidden><button id="earlier" data-t="26"></button><span id="position" aria-live="polite"></span><button id="later" data-t="27"></button></nav>
+</details>
 </section>
 </main></body></html>

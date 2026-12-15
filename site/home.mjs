@@ -12,7 +12,7 @@ export const home = {
       ['自由選擇 AI','可以連接雲端服務，也能在配備足夠的電腦下載模型，直接在本機執行。']
     ],
     get:'下載 AgenticOS',devices:['Intel 或 AMD 電腦','ARM64 虛擬機器'],
-    extra:'OTA 0.26.1215 build 1202 · YourDesk 支援常駐共享，試算表可依歷史資料預測趨勢。 開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
+    extra:'OTA 0.26.1215 build 1740 · 桌面 Agent 可選模型、貼上附件及編輯圖片。 開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
   },
   en: {
     license:'MIT License',sourceTitle:'Public source code, yours to modify',sourceText:'Change desktop colors, add app features and build a version that works for you.',sourceLink:'View source',
@@ -27,7 +27,7 @@ export const home = {
       ['Choose your AI','Connect a cloud service or download a model and run it locally on a computer with enough memory.']
     ],
     get:'Download AgenticOS',devices:['Intel or AMD PC','ARM64 virtual machine'],
-    extra:'OTA 0.26.1215 build 1202 · Share a desktop with YourDesk and forecast values in Sheets. Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
+    extra:'OTA 0.26.1215 build 1740 · Choose models, paste attachments and edit images in desktop chat. Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
   },
   ja: {
     license:'MIT ライセンス',sourceTitle:'ソースコードを公開。自分で改造できます',sourceText:'デスクトップの配色からアプリの機能まで、使い方に合わせて変更できます。',sourceLink:'ソースコードを見る',
@@ -42,7 +42,7 @@ export const home = {
       ['AI を選べる','クラウドサービスに接続するほか、十分なメモリのあるパソコンならモデルをダウンロードして手元で実行できます。']
     ],
     get:'AgenticOS をダウンロード',devices:['Intel または AMD 搭載のパソコン','ARM64 仮想マシン'],
-    extra:'OTA 0.26.1215 build 1202 · YourDesk の常時共有と表計算の線形予測に対応しました。 開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
+    extra:'OTA 0.26.1215 build 1740 · デスクトップでモデルの選択や画像の編集ができます。 開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
   },
   ko: {
     license:'MIT 라이선스',sourceTitle:'공개된 소스 코드를 직접 수정하세요',sourceText:'데스크톱 색상부터 앱 기능까지 원하는 대로 바꿀 수 있습니다.',sourceLink:'소스 코드 보기',
@@ -57,6 +57,6 @@ export const home = {
       ['원하는 AI 선택','클라우드 서비스에 연결하거나 메모리가 충분한 컴퓨터에서 모델을 내려받아 직접 실행하세요.']
     ],
     get:'AgenticOS 다운로드',devices:['Intel 또는 AMD PC','ARM64 가상 머신'],
-    extra:'OTA 0.26.1215 build 1202 · YourDesk 상시 공유와 스프레드시트 선형 예측을 지원합니다. 개발용 앱은 iPadOS 17 이상과 macOS 14 이상을 실행하는 Apple Silicon 탑재 Mac을 지원합니다. Xcode로 빌드해야 합니다.',apple:'Mac 및 iPad',back:'맨 위로'
+    extra:'OTA 0.26.1215 build 1740 · 데스크톱에서 모델을 선택하고 이미지를 편집할 수 있습니다. 개발용 앱은 iPadOS 17 이상과 macOS 14 이상을 실행하는 Apple Silicon 탑재 Mac을 지원합니다. Xcode로 빌드해야 합니다.',apple:'Mac 및 iPad',back:'맨 위로'
   }
 };

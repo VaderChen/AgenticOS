@@ -81,7 +81,11 @@ int main(void){
   assert(!desktop_bar_height && screen_saver_wait(hal.millis()+50,500)==0);
   uint32_t *previous=malloc(sizeof out);
   memcpy(previous,out,sizeof out);
-  poll(NULL,0,90);paint(NULL);
+  poll(NULL,0,90);
+  uint64_t tick=hal.millis();
+  assert(screen_saver_refresh(tick) && occlusion_retained_update());
+  assert(!screen_saver_refresh(tick));
+  occlusion_finish(out);
   assert(memcmp(previous,out,sizeof out)!=0);
   free(previous);
   on_key(KEY_ENTER,true);on_key(KEY_ENTER,false);
@@ -90,6 +94,9 @@ int main(void){
   assert(strstr(reply,"\"playing\":\"marine\"") && strstr(reply,"\"screen_saver\":\"freshwater\""));
   assert(strstr(reply,"\"max_fps\":30"));
   paint("/tmp/preview.ppm");
+  assert(screen_saver_refresh(hal.millis()+50));
+  desktop_invalidate();
+  assert(!screen_saver_refresh(hal.millis()+100));
   linux_pointer(123,123,true,false);
   linux_pointer(123,123,false,false);
   assert(!screen_saver_active());

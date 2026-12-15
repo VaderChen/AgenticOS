@@ -45,7 +45,8 @@ int main(int argc,char **argv) {
   }
   close(pair[1]);
   peer=pair[0];
-  assert(receive(WEB_READY,"").x & WEB_SLIDE_SUPPORT);
+  unsigned support=receive(WEB_READY,"").x;
+  assert((support & WEB_SLIDE_SUPPORT) && (support & WEB_SLIDE_INK_SUPPORT) && (support & WEB_SLIDE_COLOR_SUPPORT));
   send_command(WEB_FEATURES,WEB_DIRECT_LOAD|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT,0,NULL);
   send_command(WEB_SCRIPT,0,0,"const report=s=>window.webkit.messageHandlers.documentEditor.postMessage(s);"
     "window.addEventListener('agenticos-editor-open',()=>report('ready'));"

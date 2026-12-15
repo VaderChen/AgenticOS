@@ -316,7 +316,8 @@ static void stop_playback(void) {
   player.name[0] = 0;
 }
 // 宿主只提供解碼與內容表面，標題列、檔案挑選和可見性由客體管理。
-static bool host_enabled, host_playing, host_streaming;
+static bool host_enabled, host_playing;
+static unsigned host_streaming;
 static bool host_clipping, host_queue, host_seek;
 static unsigned host_track;
 static struct HostTimeline {
@@ -383,6 +384,7 @@ struct MediaAudioInfo media_audio_info(void) {
   if (host_streaming) return host_audio;
   return media_audio_visible() ? player.audio : (struct MediaAudioInfo){0};
 }
+bool media_host_spotify(void) { return host_streaming == 2; }
 bool media_host_streaming(void) { return host_streaming; }
 bool media_view_can_open(void) { return host_enabled || media_view_available() || media_view_can_install(); }
 static void host_stop(void) {
@@ -427,8 +429,8 @@ void media_host_command(const char *command) {
     }
     return;
   }
-  if (!strcmp(command,"netflix") || !strcmp(command,"player")) {
-    bool stream = !strcmp(command,"netflix");
+  if (!strcmp(command,"spotify") || !strcmp(command,"netflix") || !strcmp(command,"player")) {
+    unsigned stream = !strcmp(command,"spotify") ? 2 : !strcmp(command,"netflix");
     if (stream != host_streaming) {
       host_stop();
       clear_queue();
@@ -439,7 +441,7 @@ void media_host_command(const char *command) {
     media_view_open();
     if (stream && !host_playing) {
       host_playing = true;
-      send_frame((char)HOST_MEDIA_FRAME,"netflix");
+      send_frame((char)HOST_MEDIA_FRAME,command);
     }
   }
 }

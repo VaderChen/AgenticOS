@@ -73,7 +73,27 @@ for (const id of ["paste","values","transpose"]) {
   aria($(id),"description","Shift · "+skipLabel);
   $(id).onclick=e=>clipboard("v",false,id==="values",id==="transpose",e.shiftKey);
 }
-const controls = ["manage-names","values","transpose",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
+const textTools = createElement("select");
+const textLabels = labels(
+  "文字整理|去除首尾空白|合併多餘空白|轉為大寫|轉為小寫|無法整理文字，請檢查選區及內容長度。",
+  "テキスト整形|前後の空白を削除|連続する空白をまとめる|大文字に変換|小文字に変換|選択範囲と文字数を確認してください。",
+  "텍스트 정리|앞뒤 공백 제거|연속 공백 줄이기|대문자로 변환|소문자로 변환|선택 범위와 텍스트 길이를 확인하세요.",
+  "Text cleanup|Trim outer whitespace|Collapse whitespace|Uppercase|Lowercase|Check the selection and text length."
+);
+textTools.id = "text-transform";
+aria(textTools,"label",textLabels[0]);
+["","trim","compact","upper","lower"].forEach((key,i)=>textTools.add(new Option(textLabels[i],key)));
+textTools.options[0].disabled = true;
+textTools.onchange = () => {
+  const mode = textTools.value;
+  textTools.selectedIndex = 0;
+  if (!mode || busy || !view || anchor?.axis) return;
+  const {sheet,row,column} = sheetLocation();
+  const area = selection || {sheet,row,column,bottom:row,right:column};
+  return operation("page",{text_transform:{...area,mode}});
+};
+$("sheet-rename").before(textTools);
+const controls = ["text-transform","manage-names","values","transpose",...fillIds,"office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
 let savedFormats = new Map();
@@ -385,6 +405,7 @@ function enable() {
   enableFill();
 }
 function enableFill() {
+  textTools.disabled = busy || !view || !!anchor?.axis;
   if (anchor?.axis) {
     for (const id of fillIds) $(id).disabled=true;
     return;
@@ -493,7 +514,7 @@ async function operation(action, extra = {}, replay = null) {
     if (handoff) host.postMessage("skip-selected").catch(() => {});
     return;
   }
-  if ((extra.paste || extra.fill) && !fitsRequest(extra,changes,sheetSteps)) { status(t[35]); return; }
+  if ((extra.paste || extra.fill || extra.text_transform) && !fitsRequest(extra,changes,sheetSteps)) { status(t[35]); return; }
   clearTimeout(timer);
   busy = true;
   enable();
@@ -504,7 +525,7 @@ async function operation(action, extra = {}, replay = null) {
     if (text === "C") { status(dirty() ? t[18] : ""); return; }
     const reply = JSON.parse(text);
     if (reply.error) {
-      status(locale==="zh" ? reply.error : extra.fill ? fillLabels[4] : extra.paste ? t[36] : reply.error);
+      status(locale==="zh" ? reply.error : extra.text_transform ? textLabels[5] : extra.fill ? fillLabels[4] : extra.paste ? t[36] : reply.error);
       sheetPicker.value = view?.sheet ?? "";
       return;
     }
@@ -543,18 +564,19 @@ async function operation(action, extra = {}, replay = null) {
         editHistory.clear();
         savedFormats.clear();
       }
-      if (extra.paste || extra.fill) {
+      if (extra.paste || extra.fill || extra.text_transform) {
         // 引擎完成整個矩形的檢查與重算後，才一次提交畫面、草稿及歷程。
-        const {sheet,row,column,bottom,right,changes:items} = reply.filled || reply.pasted;
+        const {sheet,row,column,bottom,right,changes:items} = reply.filled || reply.pasted || reply.transformed;
         delete reply.pasted;
         delete reply.filled;
+        delete reply.transformed;
         if (items.length) {
           const cells = items.map(item=>cellEdit(sheet,item.row,item.column,item.before,item.after));
           // 儲存後的整批復原也必須放得進同一條本機訊息。
           const undo = new Map(cells.map((cell,i)=>[i,{...cell,input:cell.before,format:cell.beforeFormat}]));
           if (!fitsRequest({},undo,[])) { pruneFormats(); status(t[35]); return; }
           // 填滿保留操作時的焦點及錨點，支援反向和跨頁選取。
-          const entry = extra.fill ? {...sheetLocation(),anchor,cells} : {sheet,row,column,bottom,right,cells};
+          const entry = (extra.fill || extra.text_transform) ? {...sheetLocation(),anchor,cells} : {sheet,row,column,bottom,right,cells};
           const pending = changedCells(entry,false);
           if (!pending) { pruneFormats(); return; }
           replay = {entry,record:true,changes:pending};

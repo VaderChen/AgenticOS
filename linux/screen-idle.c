@@ -342,7 +342,7 @@ void screen_idle_panel_draw(int w) {
 bool screen_idle_panel_tap(int x,int y,int w) {
   if(saver.panel){
     if(saver.menu){
-      for(unsigned i=1;i<=2;i++)if(control_contains(saver_item(i,w),x,y))saver.choice=i;
+      for(unsigned i=1;i<=LAST_SCENE;i++)if(control_contains(saver_item(i,w),x,y))saver.choice=i;
       saver.menu=false;
       desktop_invalidate();
       return true;
@@ -374,7 +374,7 @@ bool screen_idle_panel_key(unsigned key,bool reverse) {
     if(saver.menu){
       if(activate)saver.choice=saver.cursor;
       if(activate || key==KEY_ESCAPE || key==KEY_TAB)saver.menu=false;
-      else if(key==KEY_UP || key==KEY_DOWN)saver.cursor=3-saver.cursor;
+      else if(key==KEY_UP || key==KEY_DOWN)saver.cursor=1+(saver.cursor-1+(key==KEY_UP?LAST_SCENE-1:1))%LAST_SCENE;
       desktop_invalidate();
       return true;
     }

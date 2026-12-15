@@ -5,6 +5,7 @@ from itertools import groupby
 from shutil import copyfileobj
 import posixpath
 import re
+import unicodedata
 from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
@@ -1120,6 +1121,44 @@ def write_package(archive, result, modified):
         for name, data in modified.items():
             if name not in originals:
                 out.writestr(name, data, compress_type=ZIP_DEFLATED)
+
+
+def paragraph_key(text):
+    # 以數字長度及字面值比較，避免大型數字轉整數。等值保留原順序。
+    text = unicodedata.normalize("NFKC", text.strip()).casefold()
+    parts = re.split(r"([0-9]+)", text)
+    for index in range(1, len(parts), 2):
+        digits = parts[index].lstrip("0")
+        parts[index] = (len(digits), digits)
+    return parts
+
+
+def sort_paragraphs(archive, start, count, descending=False):
+    name = "word/document.xml"
+    part = xml_part(archive, name)
+    bodies = part.root.findall(tag(W, "body"))
+    if part.root.tag != tag(W, "document") or len(bodies) != 1:
+        boundary()
+    body = bodies[0]
+    end = start - 1 + count
+    if start < 1 or not 2 <= count <= 10000 or end > len(body):
+        raise ValueError("invalid_part")
+    # 表格佔一個正文編號，不能跨表格、節或修訂範圍搬動。
+    if any(node.tag not in (tag(W, "p"), tag(W, "tbl")) for node in body[:start-1]):
+        boundary()
+    selected = body[start-1:end]
+    spans, rows = [], []
+    for paragraph in selected:
+        if paragraph.tag != tag(W, "p") or paragraph.find(".//" + tag(W, "sectPr")) is not None:
+            boundary()
+        text = "".join(node.text or "" for node in text_nodes(paragraph, W))
+        left, right = part.extent(paragraph)
+        spans.append((left, right))
+        rows.append((paragraph_key(text), part.data[left:right]))
+    rows.sort(key=lambda row: row[0], reverse=descending)
+    for (left, right), (_, raw) in zip(spans, rows):
+        part.patches.append((left, right, raw))
+    return {name: part.bytes()}
 
 
 def append_paragraphs(archive, values):

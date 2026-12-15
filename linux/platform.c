@@ -125,6 +125,9 @@ struct PendingPanel { uint32_t width, height; };
 #define FBIO_AGENTICOS_PENDING _IOR('F', 0xe2, struct PendingPanel)
 #define FBIO_AGENTICOS_FINISH _IOW('F', 0xe3, uint32_t)
 #define FBIO_AGENTICOS_HOST_FULLSCREEN _IO('F', 0xe4)
+bool linux_host_aquarium(const uint64_t request[8]) {
+  return host_fullscreen && ioctl(fb, _IOW('F', 0xe7, uint64_t[8]), request) == 0;
+}
 bool linux_host_fullscreen_supported(void) { return host_fullscreen; }
 enum { PENDING_PANEL_OFFSET = 4096 };
 static void apply_pending_panel(uint64_t current);
@@ -565,6 +568,8 @@ static void idle(void) {
   }
   clock_timer_poll(clock_visible);
   uint64_t current=now();
+  enum WinId saved_content=app_view_owner();
+  app_view_bind(WIN_CONTENT);
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
          DIRECTORY_WATCH = 18, LOG_EXPORT = 20, OPENER = LOG_EXPORT + 1, VNC_SHARE = OPENER + DESKTOP_OPEN_FDS,
@@ -577,7 +582,7 @@ static void idle(void) {
          WALLPAPER = FILE_BACKGROUND + 1, AUDIO_DEVICES = WALLPAPER + 1,
          AUDIO_HOTPLUG = AUDIO_DEVICES + 1, PANEL_MODE = AUDIO_HOTPLUG + 1,
          DESKTOP_FOLDER = PANEL_MODE + 1, THEME = DESKTOP_FOLDER + DESKTOP_FOLDER_WAITERS,
-         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, BASE_WAITERS = SVN + 1 };
+         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, EXTRA_CONTENT = SVN + 1, BASE_WAITERS = EXTRA_CONTENT + 2*(CONTENT_LIMIT-1) };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -593,6 +598,13 @@ static void idle(void) {
       {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0},
       {git_view_fd(), POLLIN, 0}, {clock_visible ? files_watch_fd() : -1, POLLIN, 0},
       {print_view_fd(), POLLIN, 0}, {monitor_log_export_fd(), POLLIN, 0}};
+  for (unsigned i=1;i<CONTENT_LIMIT;++i) {
+    app_view_bind(content_window(i));
+    size_t index=EXTRA_CONTENT+2*(i-1);
+    waiters[index]=(struct pollfd){desktop_active ? webview_descriptor() : -1,webview_events(),0};
+    waiters[index+1]=(struct pollfd){app_document_fd(),app_document_events(),0};
+  }
+  app_view_bind(saved_content);
   waiters[SVN]=(struct pollfd){svn_fd(),POLLIN,0};
   desktop_open_waiters(waiters+OPENER);
   vnc_share_waiters(waiters+VNC_SHARE);
@@ -636,7 +648,11 @@ static void idle(void) {
                        linux_battery_estimate_pending() || power_profile_pending() || files_need_poll ||
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
   wait_ms = power_idle_wait(wait_ms);
-  wait_ms = webview_idle_wait(current, wait_ms);
+  for (unsigned i=0;i<CONTENT_LIMIT;++i) {
+    app_view_bind(content_window(i));
+    wait_ms=webview_idle_wait(current,wait_ms);
+  }
+  app_view_bind(saved_content);
   wait_ms = media_view_idle_wait(current, wait_ms);
   wait_ms = wallpaper_video_wait(current,wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
@@ -776,7 +792,7 @@ static bool native_repeat_allowed(unsigned key,enum WinId focus) {
     if (linux_physical_key_held(modifiers[i]) || screen_share_key_held(modifiers[i])) return false;
   }
   if (key >= KEY_HOME && key <= KEY_PAGEDOWN) return true;
-  if (focus != WIN_CONTENT && !linux_keyboard_text_focused()) return false;
+  if (!window_is_content(focus) && !linux_keyboard_text_focused()) return false;
   return (key >= KEY_1 && key <= KEY_BACKSPACE) || (key >= KEY_Q && key <= KEY_RIGHTBRACE) ||
          (key >= KEY_A && key <= KEY_GRAVE) || (key >= KEY_BACKSLASH && key <= KEY_SLASH) ||
          (key >= KEY_KP7 && key <= KEY_KPDOT) || key == KEY_KPASTERISK || key == KEY_KPSLASH ||
@@ -897,7 +913,7 @@ static void sticky_send(struct DesktopInput *input,unsigned code,unsigned mask,b
     if (!guarded && owner == WIN_BROWSER) browser_release_sticky_modifier(modifier);
     else if (remote) remote_viewer_key(remote,modifier,false,false,false);
   }
-  if (!guarded && owner == WIN_CONTENT && (emit & 3u)) app_view_clear_shift();
+  if (!guarded && window_is_content(owner) && (emit & 3u)) { app_view_bind(owner); app_view_clear_shift(); }
   sticky.emitting = 0;
   sticky_watch_context();
 }
@@ -2177,26 +2193,14 @@ static bool magnifier_damage(struct MagnifierView next,struct DamageRegions *upd
 static uint8_t *panel_at(unsigned x,unsigned y,unsigned size) {
   return panel+(size_t)(var.yoffset+y)*fix.line_length+(size_t)(var.xoffset+x)*size;
 }
-static uint32_t panel_sample(const uint8_t *address,unsigned size) {
-  uint32_t value = 0;
-  memcpy(&value,address,size);
-  return value;
-}
-static const uint32_t *capture_magnifier(struct Region source,unsigned size) {
-  size_t count = (size_t)source.w*source.h;
-  if (count > magnifier_capacity) {
-    uint32_t *larger = realloc(magnifier_samples,count*sizeof *larger);
+static uint8_t *magnifier_row(unsigned width) {
+  if (width > magnifier_capacity) {
+    uint32_t *larger = realloc(magnifier_samples,width*sizeof *larger);
     if (!larger) return NULL;
     magnifier_samples = larger;
-    magnifier_capacity = count;
+    magnifier_capacity = width;
   }
-  for (unsigned y = 0; y < source.h; ++y) {
-    const uint8_t *row = panel_at(source.x,source.y+y,size);
-    for (unsigned x = 0; x < source.w; ++x) {
-      magnifier_samples[(size_t)y*source.w+x] = panel_sample(row+x*size,size);
-    }
-  }
-  return magnifier_samples;
+  return (uint8_t *)magnifier_samples;
 }
 
 static const uint32_t *scale_magnifier(const struct FrameSpec *base,struct MagnifierView view,unsigned size) {
@@ -2231,18 +2235,8 @@ static bool blit_magnifier(const struct FrameSpec *base,struct MagnifierView vie
     struct FrameSpec target = {.format=base->format,.x=lens.x,.y=lens.y,.w=lens.w,.h=lens.h};
     blit_pixels(&target,pixels,size);
   } else {
-    const uint32_t *samples = capture_magnifier(source,size);
-    for (unsigned y = 0; y < lens.h; ++y) {
-      unsigned sample_y = y*source.h/lens.h;
-      const uint8_t *from = panel_at(source.x,source.y+sample_y,size);
-      uint8_t *dest = panel_at(lens.x,lens.y+y,size);
-      for (unsigned x = 0; x < lens.w; ++x) {
-        unsigned sample_x = x*source.w/lens.w;
-        uint32_t native = samples ? samples[(size_t)sample_y*source.w+sample_x] :
-                                    panel_sample(from+sample_x*size,size);
-        write_panel_pixel(dest+x*size,native,size);
-      }
-    }
+    graphics_zoom_panel(panel_at(lens.x,lens.y,size),panel_at(source.x,source.y,size),
+                        fix.line_length,size,source.w,source.h,lens.w,lens.h,magnifier_row(lens.w));
   }
   magnifier_outline(lens,size,0,graphics_adjust_rgb(0x162235,base->layer_rgba));
   magnifier_outline(lens,size,1,graphics_adjust_rgb(0xf5f9ff,base->layer_rgba));

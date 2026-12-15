@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory() as root:
         return dict(calendar_zone=source, participants=list(hours))
     def windows(data):
         return [(slot["time"],slot["end"]) for slot in data["slots"]]
+    filters=dict(to="2028-03-02",common_only=True,start="09:00",end="12:00",
+        exceptions=[dict(date=day),dict(date="2028-03-01",start="10:00",end="10:45"),
+                    dict(date="2028-03-01",start="10:30",end="11:00")])
+    result=query(**filters)
+    assert result["common_dates"]==["2028-03-01","2028-03-02"]
+    assert windows(result)==[("09:00","10:00"),("11:00","12:00")]
+    assert not query(common_only=True,exceptions=[dict(date=day)])["slots"]
+    for bad in [[dict(date="2028-03-01")],[dict(date=day,start="10:00")],
+                [dict(date=day,other=True)],[dict(date=day)]*32]:
+        ui(op,False,**{"from":day,"exceptions":bad})
     ny=remote("America/New_York")
     shared=meeting("UTC",ny,remote("Europe/London"))
     feb=query(meeting=shared)
@@ -180,6 +190,8 @@ with tempfile.TemporaryDirectory() as root:
     add("00:05","00:30",date="2028-03-01")
     assert query(start="00:00",end="01:00")["slots"][0]["time"]=="00:20"
     early=query(start="00:00",end="01:00",buffer_minutes=10,align_minutes=15)
+    assert query(**{"from":"2028-02-28","to":day,"exceptions":[{"date":"2028-02-28"}],
+                    "start":"00:00","end":"01:00","buffer_minutes":10,"align_minutes":15})["slots"]==early["slots"]
     assert early["slots"]==[dict(date=day,time="00:30",end="01:00",minutes=30,suggested_end="01:00")]
     assert query(**{"from":"2028-02-28","to":day,"weekdays":[2],"start":"00:00","end":"01:00",
                     "buffer_minutes":10,"align_minutes":15})["slots"]==early["slots"]

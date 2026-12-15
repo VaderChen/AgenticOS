@@ -10,7 +10,8 @@ enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_PASTE_KEEP_BOTH, FILE_DU
                   FILE_TRASH, FILE_SELECT_ALL, FILE_SELECT_INVERT, FILE_SELECT_NONE, FILE_RENAME, FILE_NEW_FILE, FILE_TAGS,
                   FILE_UNDO_RENAME, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
                   FILE_GIT_STATUS, FILE_SVN, FILE_PRINT, FILE_GROUP_SELECTION, FILE_SHOW_LINK_TARGET, FILE_RESTORE_TO,
-                  FILE_COPY_TO, FILE_MOVE_TO, FILE_PASTE_LINK, FILE_CREATE_MANIFEST, FILE_OPEN_ENTRY, FILE_PREVIEW_ENTRY, FILE_SELECT_EXTENSION, FILE_ACTIONS };
+                  FILE_COPY_TO, FILE_MOVE_TO, FILE_PASTE_LINK, FILE_CREATE_MANIFEST, FILE_OPEN_ENTRY, FILE_PREVIEW_ENTRY, FILE_SELECT_FILES, FILE_SELECT_FOLDERS,
+                  FILE_SELECT_CATEGORY, FILE_SELECT_SIZE, FILE_SELECT_STEM, FILE_SELECT_EXTENSION, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE,
                     FOLDER_PASTE_KEEP_BOTH, FOLDER_PASTE_LINK, FOLDER_COPY_TO, FOLDER_MOVE_TO, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
@@ -73,12 +74,14 @@ bool files_tab_context_anchor(int width, struct ControlRect *anchor);
 bool files_tab_context_can(enum FileTabAction action);
 void files_tab_context_run(enum FileTabAction action);
 bool files_set_sidebar_width(int width);
+size_t files_tab_by_id(char action,int position,const char *id,char *out,size_t capacity);
 size_t files_tabs_status(char *reply, size_t capacity, int version);
 enum FilePresentation { FILE_LIST_VIEW, FILE_LARGE_ICONS, FILE_SMALL_ICONS };
 bool files_set_presentation(enum FilePresentation mode);
 bool files_set_icon_view(bool icons);
 size_t files_layout_snapshot(unsigned char *data, size_t capacity);
 unsigned char files_layout_restore(const unsigned char *data, size_t size);
+size_t files_selected_page(unsigned offset, char *reply, size_t capacity);
 size_t files_selection_request(const char *action, char *reply, size_t capacity);
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command);
 bool files_key(unsigned key, bool down);

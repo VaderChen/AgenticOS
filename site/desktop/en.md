@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## Agent chat and image editing · 0.26.1215 build 1740
+
+Choose an installed model, adjust reasoning effort and paste attachments in desktop chat. Rename or delete conversations from the sidebar menu.
+
+Choose a size in image mode. When editing a picture, use the switches beside Send to preserve the face or pose. New images keep the model and size without inheriting the previous seed or face region.
+
 ## YourDesk remote control and spreadsheet forecasts · 0.26.1215 build 1202
 
 YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.

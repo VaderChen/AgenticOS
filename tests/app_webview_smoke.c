@@ -38,6 +38,8 @@ const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
 void wallpaper_video_yield_dma(bool webview) { (void)webview; }
+void app_document_bind(unsigned slot) { (void)slot; }
+void set_status(const char *id) { (void)id; }
 void app_document_poll(void) {}
 void app_document_reset(void) {}
 static bool document_busy;
@@ -65,13 +67,13 @@ bool screen_guard_active(void) { return locked_screen; }
 static bool shutting_down;
 bool power_waiting(void) { return shutting_down; }
 void app_document_request(unsigned id,const char *request) {
-  if (active_editor == APP_EDITOR_CALENDAR) {
+  if (av->active_editor == APP_EDITOR_CALENDAR) {
     assert(id==7 && !strcmp(request,"clip\nmeeting"));
     ++calendar_copies;
     webview_editor_reply(id,"OK");
     return;
   }
-  if (active_editor == APP_EDITOR_TABLE) {
+  if (av->active_editor == APP_EDITOR_TABLE) {
     assert(id == 7 && (!strcmp(request,"table-open") || !strcmp(request,"table-copy\ncsv\na,b")));
     table_requests++;
     webview_editor_reply(id,"C");
@@ -118,7 +120,7 @@ void app_document_office_open_path(unsigned id,const char *path) {
 }
 void app_document_open_path(unsigned id,const char *path,enum DocumentKind kind) {
   assert(id == 7);
-  assert((kind == DOCUMENT_TABLE) == (active_editor == APP_EDITOR_TABLE));
+  assert((kind == DOCUMENT_TABLE) == (av->active_editor == APP_EDITOR_TABLE));
   if (kind == DOCUMENT_IMAGE) {
     snprintf(opened_image,sizeof opened_image,"%s",path);
     webview_editor_reply(id,"D\tExample.png\npng");
@@ -181,18 +183,18 @@ struct ThemeDrawing theme_drawing_spec(enum ThemePreset preset) {
 }
 void rounded(int x,int y,int w,int h,int radius,unsigned color) {
   (void)radius; (void)color;
-  assert(close_dialog && x>=0 && y>=0 && w>0 && h>0);
+  assert(av->close_dialog && x>=0 && y>=0 && w>0 && h>0);
 }
 int text_width_pixels(const char *s,int pixels) { return strlen(s)*pixels/2; }
 unsigned next_unicode(const char **s) { return (unsigned char)*(*s)++; }
 int rich_advance(unsigned cp,int size) { (void)cp; return size/2; }
 void row_label_pixels(int x,int y,int w,int h,const char *s,uint32_t color,int pixels,bool center) {
   (void)s; (void)color;
-  assert(close_dialog && center && pixels>=12 && x>=0 && y>=0 && w>0 && h>0);
+  assert(av->close_dialog && center && pixels>=12 && x>=0 && y>=0 && w>0 && h>0);
   ++close_captions;
 }
 void rect(int x, int y, int w, int h, uint32_t color) {
-  if (close_dialog && color==PANEL_RIM) return;
+  if (av->close_dialog && color==PANEL_RIM) return;
   assert(x == 0 && y == 0 && w > 0 && h > 0 && color == BG);
 }
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
@@ -298,7 +300,7 @@ static void expect_quiet(int peer) {
 static int open_app(unsigned features) {
   int sockets[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
-  channel = sockets[0];
+  wc->channel = sockets[0];
   content.w = 8;
   content.h = 44;
   app_view_message('b', "<button>OK</button>");
@@ -392,8 +394,8 @@ static void check_editor(void) {
   timestamp += 3000;
   app_view_poll();
   expect_quiet(peer);
-  assert(!close_dialog);
-  assert(!app_view_can_close() && close_dialog && close_choice == CLOSE_CANCEL);
+  assert(!av->close_dialog);
+  assert(!app_view_can_close() && av->close_dialog && av->close_choice == CLOSE_CANCEL);
   app_view_draw(460,300);
   assert(close_captions == 5);
   app_view_draw(260,180);
@@ -402,10 +404,10 @@ static void check_editor(void) {
   app_view_hover(3,37,true);
   app_view_tap(0,0,460,300);
   expect_quiet(peer);
-  assert(app_view_key(KEY_ENTER,true,false) && !close_dialog);
-  assert(!app_view_can_close() && close_dialog);
-  assert(app_view_key(KEY_TAB,true,false) && close_choice == CLOSE_RETRY);
-  assert(app_view_key(KEY_ENTER,true,false) && !close_dialog);
+  assert(app_view_key(KEY_ENTER,true,false) && !av->close_dialog);
+  assert(!app_view_can_close() && av->close_dialog);
+  assert(app_view_key(KEY_TAB,true,false) && av->close_choice == CLOSE_RETRY);
+  assert(app_view_key(KEY_ENTER,true,false) && !av->close_dialog);
   expect(peer,WEB_EDITOR_CHECK_CLOSE);
   unsigned previous = closed;
   focused = WIN_MEDIA;
@@ -414,7 +416,7 @@ static void check_editor(void) {
   expect(peer,WEB_EDITOR_REPLY);
   focused = WIN_CONTENT;
   app_view_poll();
-  assert(closed == previous && !close_requested);
+  assert(closed == previous && !av->close_requested);
   expect_quiet(peer);
   assert(!app_view_can_close());
   expect(peer,WEB_EDITOR_CHECK_CLOSE);
@@ -440,15 +442,15 @@ static void check_stalled_editor(void) {
   assert(!app_view_can_close());
   expect(peer,WEB_EDITOR_CHECK_CLOSE);
   timestamp += 3000;
-  assert(!app_view_can_close() && close_dialog);
+  assert(!app_view_can_close() && av->close_dialog);
   struct ControlRect force = close_button(close_card(460,300),CLOSE_FORCE);
   document_busy = true;
   app_view_tap(force.x+1,force.y+1,460,300);
-  assert(closed == previous && !close_dialog);
+  assert(closed == previous && !av->close_dialog);
   document_busy = false;
-  assert(!app_view_can_close() && close_dialog);
+  assert(!app_view_can_close() && av->close_dialog);
   app_view_tap(force.x+1,force.y+1,460,300);
-  assert(closed == previous+1 && !close_dialog && webview_descriptor() < 0);
+  assert(closed == previous+1 && !av->close_dialog && webview_descriptor() < 0);
   close(peer);
 }
 
@@ -582,7 +584,7 @@ static void check_office_editor(void) {
   assert(app_view_open_office("/first.pptx") && slide_launches == 1);
   app_view_message('o',"Office Documents");
   app_view_message(APP_DOCUMENT_FRAME,"slides");
-  int peer = open_app(WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
+  int peer = open_app(WEB_SLIDE_COLOR_SUPPORT|WEB_SLIDE_INK_SUPPORT|WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
   expect(peer,WEB_EDITOR_OPEN);
   struct WebPacket packet = {WEB_EDITOR_REQUEST,7,0,8};
   deliver(peer,&packet,sizeof packet);
@@ -611,11 +613,21 @@ static void check_office_editor(void) {
   assert(!app_view_slide_action("next"));
   visible = true;
   expect_quiet(peer);
-  assert(allow_slide_pointer);
-  allow_slide_pointer=false;
+  assert(wc->allow_slide_ink && !strcmp(web_slide_action(22),"pointer"));
+  assert(wc->allow_slide_color);
+  wc->allow_slide_color=false;
+  assert(!app_view_slide_action("pen-blue"));
+  expect_quiet(peer);
+  wc->allow_slide_color=true;
+  wc->allow_slide_ink=false;
+  assert(!app_view_slide_action("pen") && !app_view_slide_action("undoink") && !app_view_slide_action("clearink"));
+  expect_quiet(peer);
+  wc->allow_slide_ink=true;
+  assert(wc->allow_slide_pointer);
+  wc->allow_slide_pointer=false;
   assert(!app_view_slide_action("white") && !app_view_slide_action("laser") && !app_view_slide_action("pointer"));
   expect_quiet(peer);
-  allow_slide_pointer=true;
+  wc->allow_slide_pointer=true;
   assert(!strcmp(web_slide_action(19),"end"));
   for (unsigned i=0;web_slide_action(i);i++) {
     assert(app_view_slide_action(web_slide_action(i)));
@@ -733,7 +745,7 @@ static void check_office_suite(void) {
   FilePickerChoice picked = office_choice;
   office_choice = NULL;
   picked("/suite.XLSX",office_choice_context);
-  assert(spreadsheet_launches == 2 && document_open.editor == APP_EDITOR_SPREADSHEET);
+  assert(spreadsheet_launches == 2 && av->document_open.editor == APP_EDITOR_SPREADSHEET);
   app_view_close();
   close(peer);
 
@@ -742,7 +754,7 @@ static void check_office_suite(void) {
   peer = open_app(WEB_EDITOR_SUPPORT);
   office_web_request(peer,"new-pptx");
   expect(peer,WEB_EDITOR_REPLY);
-  assert(slide_launches == 2 && document_open.editor == APP_EDITOR_SLIDES);
+  assert(slide_launches == 2 && av->document_open.editor == APP_EDITOR_SLIDES);
   close_content();
   close(peer);
   app_view_message('o',"Office Documents");
@@ -929,13 +941,13 @@ static void check_hidden(void) {
 static void check_prewarmed_preview(void) {
   int pair[2];
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
-  channel = pair[0];
+  wc->channel = pair[0];
   unsigned before = invalidations;
   const unsigned features = WEB_DIRECT_LOAD | WEB_RLE_SUPPORT;
   struct WebPacket hello = {WEB_READY, features, 0, 0};
   deliver(pair[1], &hello, sizeof hello);
   struct WebPacket response = expect(pair[1], WEB_FEATURES);
-  assert(response.x == features && response.y == 1 && !attached);
+  assert(response.x == features && response.y == 1 && !wc->attached);
   struct WebPacket frame = {WEB_FRAME | WEB_RLE_FLAG, 4, 4, 8};
   uint32_t run[] = {16, 7};
   deliver(pair[1], &frame, sizeof frame);
@@ -952,7 +964,7 @@ static void check_prewarmed_preview(void) {
   deliver(pair[1], &frame, sizeof frame);
   deliver(pair[1], run, sizeof run);
   expect(pair[1], WEB_ACK);
-  assert(invalidations == before + 1 && attached);
+  assert(invalidations == before + 1 && wc->attached);
   app_view_draw(4, 4);
   assert(shown[15] == 9);
   app_view_close();
@@ -967,14 +979,15 @@ static uint8_t *append_packet(uint8_t *out, struct WebPacket packet, const void 
 }
 
 static void check_stalled_guest(void) {
+  enum { MARKUP_BYTES = 32000, CODE_BYTES = 96000 };
   int pair[2], small = 4096;
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
   assert(!setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small));
-  channel = pair[0];
-  char markup[WEB_MAX_DOCUMENT + 1], code[WEB_MAX_SCRIPT + 1];
-  memset(markup, 'm', WEB_MAX_DOCUMENT);
-  memset(code, 's', WEB_MAX_SCRIPT);
-  markup[WEB_MAX_DOCUMENT] = code[WEB_MAX_SCRIPT] = 0;
+  wc->channel = pair[0];
+  char markup[MARKUP_BYTES + 1], code[CODE_BYTES + 1];
+  memset(markup, 'm', MARKUP_BYTES);
+  memset(code, 's', CODE_BYTES);
+  markup[MARKUP_BYTES] = code[CODE_BYTES] = 0;
   assert(webview_open(markup, code, "zh-TW", 4, 4));
   assert(webview_events() == POLLIN);
   const struct WebPacket hello = {WEB_READY, WEB_DIRECT_LOAD | WEB_RLE_SUPPORT, 0, 0};
@@ -994,11 +1007,11 @@ static void check_stalled_guest(void) {
   const uint32_t *pixels = webview_pixels(&w, &h);
   assert(pixels && w == 8 && h == 4 && pixels[31] == run[1]);
 
-  uint8_t expected[WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 256], actual[sizeof expected];
+  uint8_t expected[MARKUP_BYTES + CODE_BYTES + 256], actual[sizeof expected];
   uint8_t *end = append_packet(expected, (struct WebPacket){WEB_FEATURES, hello.x, 0, 0}, NULL);
   end = append_packet(end, (struct WebPacket){WEB_LANG, 0, 0, 5}, "zh-TW");
-  end = append_packet(end, (struct WebPacket){WEB_SCRIPT, 0, 0, WEB_MAX_SCRIPT}, code);
-  end = append_packet(end, (struct WebPacket){WEB_LOAD, 4, 4, WEB_MAX_DOCUMENT}, markup);
+  end = append_packet(end, (struct WebPacket){WEB_SCRIPT, 0, 0, CODE_BYTES}, code);
+  end = append_packet(end, (struct WebPacket){WEB_LOAD, 4, 4, MARKUP_BYTES}, markup);
   end = append_packet(end, (struct WebPacket){WEB_RESIZE, 8, 4, 0}, NULL);
   end = append_packet(end, (struct WebPacket){WEB_TAP, 7, 1, 0}, NULL);
   end = append_packet(end, (struct WebPacket){WEB_KEY_DOWN, 36, 0xff0d, 0}, NULL);
@@ -1021,17 +1034,17 @@ static void check_stalled_guest(void) {
   size_t attempts = (OUTPUT_LIMIT + (size_t)small) / sizeof(struct WebPacket) + 1;
   for (size_t i = 0; i < attempts && !webview_failed(); i++)
     webview_key(36, 0xff0d, i % 2 == 0);
-  assert(webview_failed() && webview_descriptor() < 0 && !output);
+  assert(webview_failed() && webview_descriptor() < 0 && !wc->output);
   webview_close();
   close(pair[1]);
 }
 
 static void wait_for_reap(void) {
-  for (unsigned i = 0; i < 300 && retiring_count; i++) {
+  for (unsigned i = 0; i < 300 && wc->retiring_count; i++) {
     usleep(10000);
     webview_poll_frame();
   }
-  assert(!retiring_count);
+  assert(!wc->retiring_count);
 }
 
 /* 連續關閉多個失去回應的客體，各自保留清理期，父程序不應等待。 */
@@ -1043,16 +1056,16 @@ static void check_overlapping_cleanup(void) {
       if (setsid() < 0) _exit(1);
       for (;;) pause();
     }
-    child = worker;
+    wc->child = worker;
     webview_close();
-    assert(retiring_count == i + 1 && retiring[i].pid == worker);
+    assert(wc->retiring_count == i + 1 && wc->retiring[i].pid == worker);
     assert(webview_idle_wait(timestamp,30000) == RETIRE_GRACE_MS - i);
     ++timestamp;
   }
-  assert(!launch() && failed && child < 0);
+  assert(!launch() && wc->failed && wc->child < 0);
   timestamp += RETIRE_GRACE_MS - RETIRE_LIMIT;
   webview_poll_frame();
-  assert(retiring[0].deadline == UINT64_MAX && retiring[1].deadline > timestamp);
+  assert(wc->retiring[0].deadline == UINT64_MAX && wc->retiring[1].deadline > timestamp);
   assert(webview_idle_wait(timestamp,30000) == 1);
   timestamp += RETIRE_LIMIT;
   wait_for_reap();
@@ -1084,14 +1097,14 @@ static void check_worker_cleanup(void) {
     struct pollfd notice = {events[0], POLLIN, 0};
     char event;
     assert(poll(&notice, 1, 3000) > 0 && read(events[0], &event, 1) == 1 && event == 'r');
-    channel = pair[0];
-    child = worker;
+    wc->channel = pair[0];
+    wc->child = worker;
     webview_close();
-    assert(child < 0 && channel < 0 && retiring_count == 1 && retiring[0].pid == worker);
+    assert(wc->child < 0 && wc->channel < 0 && wc->retiring_count == 1 && wc->retiring[0].pid == worker);
     if (unresponsive) {
       timestamp += 749;
       webview_poll_frame();
-      assert(retiring_count == 1 && retiring[0].pid == worker && !kill(worker, 0));
+      assert(wc->retiring_count == 1 && wc->retiring[0].pid == worker && !kill(worker, 0));
       timestamp++;
       webview_poll_frame();
     } else {
@@ -1152,7 +1165,7 @@ int main(void) {
   app_view_draw(4, 4);
   assert(errors == 1 && images == 2);
   app_view_tap(1, 1, 4, 4);
-  assert(app_view_key(KEY_LEFT_SHIFT,true,false) && !shift);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,false) && !av->shift);
   assert(app_view_key(KEY_ENTER,true,false) && !closed);
   assert(app_view_key(KEY_ESCAPE,true,false) && closed == 1);
   assert(!webview_pixels(&fw, &fh) && !webview_failed());
@@ -1195,7 +1208,7 @@ int main(void) {
   for (unsigned hd=0;hd<=1;hd++) {
     int pair[2];
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
-    channel=pair[0];
+    wc->channel=pair[0];
     content.w=1924; content.h=1240;
     app_view_message('b',"<p>HD</p>");
     struct WebPacket hello={WEB_READY,hd ? WEB_NATIVE_SIZE_SUPPORT : 0,0,0};

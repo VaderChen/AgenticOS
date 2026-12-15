@@ -71,13 +71,16 @@ pub(super) struct FailureSummary {
 }
 
 // 保留原本的證據順序。尚未收到、無法解析的回覆都不算失敗。
-pub(super) fn failures(plan: &Plan, index: usize) -> impl Iterator<Item = &Reading> {
+pub(super) fn readings(plan: &Plan, index: usize) -> impl Iterator<Item = &Reading> {
     let staged = staged_readings(step_inspection(plan, index));
     plan.steps[index].readings.iter().chain(staged.iter().flatten())
-        .filter(|reading| reading.outcome() == Some(false))
 }
 
-pub(super) fn failure_reference(plan: &Plan, index: usize, reading: &Reading) -> String {
+fn failures(plan: &Plan, index: usize) -> impl Iterator<Item = &Reading> {
+    readings(plan, index).filter(|reading| reading.outcome() == Some(false))
+}
+
+pub(super) fn reading_reference(plan: &Plan, index: usize, reading: &Reading) -> String {
     format!("{}:{}:{}", plan.id, index + 1, evidence_reference(reading))
 }
 
@@ -108,7 +111,7 @@ pub(super) fn checklist(plan: &Plan, now: i64) -> Vec<StepStatus> {
         let mut failed = failures(plan, index);
         let failures = failed.next().map(|first| FailureSummary {
             count: 1 + failed.count(),
-            reference: failure_reference(plan, index, first),
+            reference: reading_reference(plan, index, first),
         });
         StepStatus {
             batch: batch(step_inspection(plan, index), &reference),

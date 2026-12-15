@@ -11,7 +11,7 @@ use std::{
 
 const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps] [--watch [--until 條件] [--timeout 秒數]] [--json] [--data-dir 目錄]\n\
   指定識別碼可查看個別計畫，--steps 列出逐步狀態與證據參照，個別計畫的 JSON 預設含 steps。--watch 持續回報變更，直到指定計畫結束。\n\
-  查清單時可加 --query 關鍵字與 --state 狀態。關鍵字比對目標、識別碼及步驟標題。\n\
+  查清單時可加 --query 關鍵字與 --state 狀態。關鍵字比對目標、識別碼及步驟標題。用 tool:system_load 精確搜尋已回覆的工具。\n\
   支援 all、active、attention、resumable、limited、failures、finished、retrying、drafting、ready、running、paused、question、done、cancelled。\n\
   resumable 只列出能立即接續的暫停計畫。limited 表示須先處理回合上限。等待回答時請用 question。\n\
   failures 只列有失敗工具證據的計畫。搭配 --json 可取得首筆失敗參照，標題只比對有失敗紀錄的步驟。\n\
@@ -31,7 +31,7 @@ pub(crate) struct PlanFilter {
 pub(crate) struct PlanHit<'a> {
     pub(crate) plan: &'a Plan,
     step: Option<usize>,
-    failure: Option<&'a super::Reading>,
+    reading: Option<&'a super::Reading>,
 }
 
 #[derive(Serialize)]
@@ -40,18 +40,26 @@ struct MatchedStep<'a> {
     title: &'a str,
     reference: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reading_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     failure_reference: Option<String>,
 }
 
 impl<'a> PlanHit<'a> {
     pub(crate) fn unfiltered(plan: &'a Plan) -> Self {
-        Self { plan, step: None, failure: None }
+        Self { plan, step: None, reading: None }
     }
 
     fn matched_step(self) -> Option<MatchedStep<'a>> {
         let index = self.step?;
+        let reading_reference = self.reading.map(|r| super::evidence::reading_reference(self.plan, index, r));
         Some(MatchedStep {
-            failure_reference: self.failure.map(|read| super::evidence::failure_reference(self.plan, index, read)),
+            tool: self.reading.map(|r| r.command.as_str()),
+            failure_reference: self.reading.filter(|r| r.outcome() == Some(false))
+                .and_then(|_| reading_reference.clone()),
+            reading_reference,
             step: index + 1,
             title: &self.plan.steps[index].title,
             reference: format!("{}:{}", self.plan.id, index + 1),
@@ -59,13 +67,15 @@ impl<'a> PlanHit<'a> {
     }
 
     pub(crate) fn caption(self) -> String {
-        caption(&self.plan.goal, self.step.map(|i| (i + 1, self.plan.steps[i].title.as_str())))
+        caption(&self.plan.goal, self.step.map(|i| (i + 1, self.plan.steps[i].title.as_str())),
+            self.reading.map(|r| r.command.as_str()))
     }
 }
 
-fn caption(goal: &str, step: Option<(usize, &str)>) -> String {
+fn caption(goal: &str, step: Option<(usize, &str)>, tool: Option<&str>) -> String {
+    let prefix = tool.map(|name| format!("{} · ", one_line(name))).unwrap_or_default();
     match step {
-        Some((number, title)) => format!("#{number} · {} — {}", one_line(title), one_line(goal)),
+        Some((number, title)) => format!("#{number} · {prefix}{} — {}", one_line(title), one_line(goal)),
         None => one_line(goal),
     }
 }
@@ -157,17 +167,7 @@ impl PlanFilter {
 
     pub(crate) fn find<'a>(&self, plan: &'a Plan, now: i64) -> Option<PlanHit<'a>> {
         let status_matches = match self.state {
-            FilterState::Failures => {
-                let match_plan = self.matches_plan(plan);
-                return plan.steps.iter().enumerate().find_map(|(index, step)| {
-                    if !match_plan && !search_text(&step.title).contains(&self.query) {
-                        return None;
-                    }
-                    let failure = super::evidence::failures(plan, index).next()?;
-                    Some(PlanHit { plan, step: Some(index), failure: Some(failure) })
-                });
-            }
-            FilterState::All => true,
+            FilterState::Failures | FilterState::All => true,
             FilterState::Active => matches!(plan.state, State::Drafting | State::Running),
             FilterState::Attention => matches!(plan.state, State::Ready | State::Paused),
             FilterState::Resumable => plan.next_action() == NextAction::Resume,
@@ -179,12 +179,29 @@ impl PlanFilter {
         if !status_matches {
             return None;
         }
+        let tool = self.query.strip_prefix("tool:").map(str::trim);
+        let failures_only = matches!(self.state, FilterState::Failures);
+        if tool.is_some() || failures_only {
+            let match_plan = tool.is_some() || self.matches_plan(plan);
+            return plan.steps.iter().enumerate().find_map(|(index, step)| {
+                if !match_plan && !search_text(&step.title).contains(&self.query) {
+                    return None;
+                }
+                // 批次中已回覆但尚未合併的證據也要能查到。兩個條件必須落在同一筆。
+                let reading = super::evidence::readings(plan, index).find(|r| {
+                    tool.is_none_or(|name| !name.is_empty() && (r.command.eq_ignore_ascii_case(name)
+                        || r.command.strip_prefix("cli.").is_some_and(|key| key.eq_ignore_ascii_case(name))))
+                        && (!failures_only || r.outcome() == Some(false))
+                })?;
+                Some(PlanHit { plan, step: Some(index), reading: Some(reading) })
+            });
+        }
         if self.matches_plan(plan) {
             return Some(PlanHit::unfiltered(plan));
         }
         // 只搜尋標題。每份計畫取最早的命中，讓分頁游標仍對應唯一的計畫。
         let index = plan.steps.iter().position(|s| search_text(&s.title).contains(&self.query))?;
-        Some(PlanHit { plan, step: Some(index), failure: None })
+        Some(PlanHit { plan, step: Some(index), reading: None })
     }
 
     fn matches_plan(&self, plan: &Plan) -> bool {
@@ -375,7 +392,8 @@ impl<'a> Status<'a> {
             retry.as_deref().unwrap_or("-"),
             one_line(self.current_step.unwrap_or("-")),
             one_line(reason.unwrap_or("-")),
-            caption(self.goal, self.matched_step.as_ref().map(|s| (s.step, s.title)))
+            caption(self.goal, self.matched_step.as_ref().map(|s| (s.step, s.title)),
+                self.matched_step.as_ref().and_then(|s| s.tool))
         )?;
         for reference in &self.new_readings {
             writeln!(output, "reading\t{}", one_line(reference))?;
@@ -419,23 +437,9 @@ pub(crate) fn search_conversation(
     state: &str,
     after: &str,
 ) -> Result<serde_json::Value> {
-    const PAGE: usize = 12;
-    let filter = PlanFilter::new(query, state)?;
-    let before = if after.is_empty() {
-        plans.len()
-    } else {
-        plans
-            .iter()
-            .rposition(|plan| plan.id == after && plan.thread == thread)
-            .ok_or_else(|| crate::fault("stale_plan_cursor"))?
-    };
     let now = chrono::Utc::now().timestamp_millis();
-    let mut matches = plans[..before]
-        .iter()
-        .rev()
-        .filter(|plan| !thread.is_empty() && plan.thread == thread)
-        .filter_map(|plan| filter.find(plan, now));
-    let rows: Vec<_> = matches.by_ref().take(PAGE).map(|hit| {
+    let (hits, next_after) = conversation_page(plans, thread, query, state, after, now)?;
+    let rows: Vec<_> = hits.into_iter().map(|hit| {
         let plan = hit.plan;
         let end = plan.goal.floor_char_boundary(plan.goal.len().min(224));
         let mut row = serde_json::json!({
@@ -448,11 +452,31 @@ pub(crate) fn search_conversation(
         }
         row
     }).collect();
-    let next_after = matches
-        .next()
-        .and_then(|_| rows.last())
-        .map(|last| &last["id"]);
     Ok(serde_json::json!({"plans":rows, "next_after":next_after}))
+}
+
+// 聊天指令和模型工具共用對話範圍、篩選規則與游標。
+pub(super) fn conversation_page<'a>(
+    plans: &'a [Plan], thread: &str, query: &str, state: &str, after: &str, now: i64,
+) -> Result<(Vec<PlanHit<'a>>, Option<&'a str>)> {
+    const PAGE: usize = 12;
+    let filter = PlanFilter::new(query, state)?;
+    let before = if after.is_empty() {
+        plans.len()
+    } else {
+        plans
+            .iter()
+            .rposition(|plan| plan.id == after && plan.thread == thread)
+            .ok_or_else(|| crate::fault("stale_plan_cursor"))?
+    };
+    let mut matches = plans[..before]
+        .iter()
+        .rev()
+        .filter(|plan| !thread.is_empty() && plan.thread == thread)
+        .filter_map(|plan| filter.find(plan, now));
+    let hits: Vec<_> = matches.by_ref().take(PAGE).collect();
+    let next_after = matches.next().and_then(|_| hits.last()).map(|hit| hit.plan.id.as_str());
+    Ok((hits, next_after))
 }
 
 #[derive(Default)]

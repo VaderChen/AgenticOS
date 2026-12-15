@@ -157,6 +157,63 @@ static inline void graphics_pack_24(uint8_t *restrict dest,const uint32_t *restr
   graphics_pack_24_end(dest,source,count,swap_rb);
 }
 
+/* 只讀取實際像素，允許列首未對齊及最後一列沒有填充位元組。 */
+static inline void graphics_expand_panel_24(uint32_t *restrict dest, const uint8_t *restrict src,
+                                             unsigned count, bool swap_rb) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  while (count >= 16) {
+    uint8x16x3_t rgb = vld3q_u8(src);
+    uint8x16x4_t rgba = {{rgb.val[swap_rb ? 2:0],rgb.val[1],rgb.val[swap_rb ? 0:2],vdupq_n_u8(0)}};
+    vst4q_u8((uint8_t *)dest,rgba);
+    src += 48; dest += 16; count -= 16;
+  }
+#endif
+  for (unsigned x = 0; x < count; ++x, src += 3)
+    dest[x] = (uint32_t)src[swap_rb ? 0:2] << 16 | (uint32_t)src[1] << 8 | src[swap_rb ? 2:0];
+}
+
+static inline void graphics_expand_panel_565(uint32_t *restrict dest, const uint8_t *restrict src,
+                                              unsigned count, bool swap_rb) {
+  /* 5 位及 6 位色頻在完整定義域內與四捨五入的 v*255/max 相同。 */
+  for (unsigned x = 0; x < count; ++x) {
+    uint16_t pixel;
+    __builtin_memcpy(&pixel,src + 2*x,sizeof pixel);
+    unsigned high = ((pixel >> 11)*527u + 23u) >> 6;
+    unsigned mid = (((pixel >> 5) & 63u)*259u + 33u) >> 6;
+    unsigned low = ((pixel & 31u)*527u + 23u) >> 6;
+    dest[x] = ((swap_rb ? low : high) << 16) | (mid << 8) | (swap_rb ? high : low);
+  }
+}
+
+/* 放大窗在取樣區另一側。逐列以原生面板格式放大，同一來源列只需取樣一次。
+   累加餘數等價於 floor(x*sw/dw)，也適用於投影後無法整除的寬度。 */
+static inline void graphics_zoom_panel(uint8_t *restrict dest, const uint8_t *restrict src,
+                                        size_t stride, unsigned bytes, unsigned sw, unsigned sh,
+                                        unsigned dw, unsigned dh, uint8_t *scratch) {
+  for (unsigned y = 0; y < dh;) {
+    unsigned sy = y*sh/dh;
+    const uint8_t *from = src + (size_t)sy*stride;
+    uint8_t *row = scratch ? scratch : dest;
+    unsigned phase = 0;
+    for (unsigned x = 0; x < dw; ++x) {
+      switch (bytes) {
+        case 4: __builtin_memcpy(row,from,4); break;
+        case 3: __builtin_memcpy(row,from,3); break;
+        case 2: __builtin_memcpy(row,from,2); break;
+        case 1: *row = *from; break;
+      }
+      row += bytes;
+      phase += sw;
+      while (phase >= dw) { phase -= dw; from += bytes; }
+    }
+    do {
+      if (scratch) __builtin_memcpy(dest,scratch,(size_t)dw*bytes);
+      if (++y == dh) return;
+      dest += stride;
+    } while (scratch && y*sh/dh == sy);
+  }
+}
+
 static inline void graphics_store_panel_pixels(uint8_t *restrict dest,
                                                const uint32_t *restrict source,
                                                size_t count, unsigned bytes) {

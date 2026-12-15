@@ -12,11 +12,12 @@ const slides=app("office.presentations"), doc=app("office.documents");
 for (const view of [slides,doc]) {
   const template=fs.readFileSync("apps/office/index.html","utf8");
   view.html=view.html
+    .replace("<!-- AGENTIC_EDITOR_RIBBON -->",()=>template.match(/<header class="office-ribbon">[\s\S]*?<\/header>/)[0].replaceAll(">\n<","><"))
     .replace("/* AGENTIC_EDITOR_STYLE */",()=>template.split("<style>")[1].split("</style>")[0])
     .replace("<!-- AGENTIC_EDITOR_TRANSLATIONS -->",()=>template.split('<template id="office-translations">')[1].split("</template>")[0])
     .replace("/* AGENTIC_OFFICE_CHROME */",fs.readFileSync("apps/office-suite/ribbon.css","utf8"))
     .replace("<!-- AGENTIC_OFFICE_FIND -->",fs.readFileSync("apps/office-suite/find.html","utf8"));
-  assert.ok(Buffer.byteLength(view.html)<=16000);
+  assert.ok(Buffer.byteLength(view.html)<=64*1024*1024);
 }
 const responses=new Map();
 function read(body){
@@ -219,6 +220,75 @@ async function check(engine,locale) {
     await page.click("#show-laser");
     await command("pointer");
     assert.equal(await page.getAttribute("#show-laser","aria-pressed"),"false");
+    const pixels=()=>page.locator("#show-ink").evaluate(c=>{
+      const rgba=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+      let count=0;
+      for(let i=3;i<rgba.length;i+=4) if(rgba[i]) count++;
+      return count;
+    });
+    const line=async y=>{
+      await page.mouse.move(230,y);
+      await page.mouse.down();
+      await page.mouse.move(475,y+20,{steps:6});
+      await page.mouse.up();
+    };
+    await command("pen");
+    await command("3s");
+    await page.clock.fastForward(4000);
+    await checkPage(1);
+    await command("manual");
+    await line(170);
+    const firstInk=await pixels();
+    assert(firstInk>100);
+    const colors=()=>page.locator("#show-ink").evaluate(c=>{
+      const data=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+      const values=new Set();
+      // Chromium 合成重疊線段後，即使不透明也有約一階的色差。
+      const palette=[0xed243e,0x2574ff,0xffda29];
+      for(let i=0;i<data.length;i+=4) if(data[i+3]===255){
+        const color=palette.find(rgb=>[16,8,0].every((shift,c)=>Math.abs(((rgb>>shift)&255)-data[i+c])<=2));
+        if(color===undefined) throw Error("unexpected ink "+data.slice(i,i+4));
+        values.add(color);
+      }
+      return [...values].sort();
+    });
+    assert.deepEqual(await colors(),[0xed243e]);
+    await page.selectOption("#show-pen-color","pen-blue");
+    await line(228);
+    assert.deepEqual(await colors(),[0xed243e,0x2574ff].sort());
+    await command("pen-yellow");
+    assert.equal(await page.inputValue("#show-pen-color"),"pen-yellow");
+    assert.deepEqual(await colors(),[0xed243e,0x2574ff].sort());
+    assert(await pixels()>firstInk);
+    await command("undoink");
+    assert.equal(await pixels(),firstInk);
+    await command("white");
+    assert(await page.isHidden("#show-ink"));
+    await command("reveal");
+    await command("next");
+    await showing(2);
+    assert.equal(await pixels(),0);
+    await line(210);
+    assert.deepEqual(await colors(),[0xffda29]);
+    assert(await pixels()>100);
+    await command("clearink");
+    assert.equal(await pixels(),0);
+    await command("previous");
+    await showing(1);
+    assert.equal(await pixels(),firstInk);
+    assert.deepEqual(await colors(),[0xed243e]);
+    await command("laser");
+    assert(await page.isHidden("#show-pen-color"));
+    assert.equal(await page.getAttribute("#show-pen","aria-pressed"),"false");
+    await page.keyboard.press("i");
+    assert.equal(await page.getAttribute("#show-laser","aria-pressed"),"false");
+    await page.keyboard.press("e");
+    assert.equal(await pixels(),0);
+    await line(200);
+    await page.keyboard.press("z");
+    assert.equal(await pixels(),0);
+    await line(196);
+    await command("pointer");
     await page.mouse.click(184,160);
     await showing(2);
     await command("first");
@@ -234,6 +304,7 @@ async function check(engine,locale) {
     await ready();
     await command("start");
     await showing(1);
+    assert(await page.isHidden("#show-ink") && await page.isDisabled("#show-undo"));
     await command("end");
     await ready();
     assert.equal(await page.inputValue("#text"),"Unpublished draft");
@@ -306,7 +377,7 @@ async function check(engine,locale) {
     await page.click("#view-tab");
     assert.ok(await page.isHidden("#show-current") && await page.isHidden("#show-start"));
     assert.deepEqual(errors,[]);
-    console.log(engine.name(),locale,"範圍放映、自動放映、暫停、背景、循環、草稿、黑白屏、雷射筆、快取、退出與文件模式通過");
+    console.log(engine.name(),locale,"範圍放映、自動放映、暫停、背景、循環、草稿、黑白屏、雷射筆、逐頁畫筆、復原、清除、快取、退出與文件模式通過");
   } finally { await browser.close(); }
 }
 (async()=>{

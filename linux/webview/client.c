@@ -21,82 +21,90 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
-static int channel = -1;
-static pid_t child = -1;
-/* 每次啟動前預留回收位置，快速切換時也不必在桌面執行緒等待子程序。 */
+#include "../windows.h"
 enum { RETIRE_LIMIT = 8, RETIRE_GRACE_MS = 750 };
-static struct RetiringWorker { pid_t pid; uint64_t deadline; } retiring[RETIRE_LIMIT];
-static unsigned retiring_count;
-enum { OUTPUT_LIMIT = WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
-static uint8_t *output;
-static size_t output_start, output_end, output_capacity;
-static uint32_t *front, *back;
-static struct WebPixelSpan frame_damage;
-static size_t back_bytes;
-static uint64_t back_deadline;
-static uint32_t *last_runs;
-static unsigned last_run_words, last_run_capacity;
-static struct WebPacket header;
-static struct DmaFrame dma_frame;
-static int dma_fd = -1;
-static bool native_size, allow_dma, dma_requested, dma_refused, dma_active;
-static bool (*dma_import)(const struct DmaFrame *,int);
-static size_t offset;
-static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
-static bool game_request_ready;
-static char *editor_input, *editor_request;
-static unsigned editor_request_id;
-static bool allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer;
-static uint8_t partial_run[2 * sizeof(uint32_t)];
-static uint32_t decoded_pixels;
-static unsigned frame_width, frame_height, desired_width, desired_height;
-static bool failed;
-static bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
-static bool allow_control_key, allow_hover, allow_reduced_motion;
+enum { OUTPUT_LIMIT = 80 * 1024, PAGE_LIMIT = WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static bool reduced_motion;
-static bool allow_theme;
 static unsigned web_theme = THEME_CLASSIC;
-static int hover_x = -1, hover_y = -1;
-static bool frames_visible = true, frame_ack_pending;
-static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
 void webview_desktop_ready(void) {
   prewarm_enabled = access("/etc/agenticos/webview-prewarm", F_OK) == 0;
 }
-static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_SCRIPT + 1],
-    language[16];
-static uint64_t opened;
+static struct WebClient {
+  int channel;
+  pid_t child;
+  /* 每次啟動前預留回收位置，快速切換時也不必在桌面執行緒等待子程序。 */
+  struct RetiringWorker { pid_t pid; uint64_t deadline; } retiring[RETIRE_LIMIT];
+  unsigned retiring_count;
+  uint8_t *output;
+  size_t output_start, output_end, output_capacity;
+  uint32_t *front, *back;
+  struct WebPixelSpan frame_damage;
+  size_t back_bytes;
+  uint64_t back_deadline;
+  uint32_t *last_runs;
+  unsigned last_run_words, last_run_capacity;
+  struct WebPacket header;
+  struct DmaFrame dma_frame;
+  int dma_fd;
+  bool native_size, allow_dma, dma_requested, dma_refused, dma_active;
+  bool (*dma_import)(const struct DmaFrame *,int);
+  size_t offset;
+  char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
+  bool game_request_ready;
+  char *editor_input, *editor_request;
+  unsigned editor_request_id;
+  bool allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer, allow_slide_ink, allow_slide_color;
+  uint8_t partial_run[2 * sizeof(uint32_t)];
+  uint32_t decoded_pixels;
+  unsigned frame_width, frame_height, desired_width, desired_height;
+  bool failed;
+  bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
+  bool allow_control_key, allow_hover, allow_reduced_motion;
+  bool allow_theme;
+  int hover_x, hover_y;
+  bool frames_visible, frame_ack_pending;
+  uint64_t next_warm;
+  char *document, *javascript,
+      language[16];
+  uint64_t opened;
+
+} clients[CONTENT_LIMIT] = {
+  [0 ... CONTENT_LIMIT-1] = {.channel=-1,.child=-1,.dma_fd=-1,.hover_x=-1,.hover_y=-1,.frames_visible=true}
+};
+static struct WebClient *wc=clients;
+void webview_bind(unsigned slot) { wc=&clients[slot]; }
 
 static void release_back(void) {
-  free(back);
-  back = NULL;
-  back_bytes = 0;
+  free(wc->back);
+  wc->back = NULL;
+  wc->back_bytes = 0;
 }
 
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms) {
-  for (unsigned i = 0; i < retiring_count; ++i) {
-    uint64_t deadline = retiring[i].deadline;
+  for (unsigned i = 0; i < wc->retiring_count; ++i) {
+    uint64_t deadline = wc->retiring[i].deadline;
     uint64_t delay = deadline == UINT64_MAX ? 80 : deadline > now ? deadline - now : 0;
     if (delay < wait_ms) wait_ms = (unsigned)delay;
   }
   /* 完整表頭之後，暫存正在接收或解碼該畫格。 */
-  if (back_bytes <= WEB_RETAIN_BYTES || offset >= sizeof header)
+  if (wc->back_bytes <= WEB_RETAIN_BYTES || wc->offset >= sizeof wc->header)
     return wait_ms;
-  if (now >= back_deadline) {
+  if (now >= wc->back_deadline) {
     release_back();
     return wait_ms;
   }
-  uint64_t remaining = back_deadline - now;
+  uint64_t remaining = wc->back_deadline - now;
   return remaining < wait_ms ? (unsigned)remaining : wait_ms;
 }
 static void reap_retiring(void) {
-  if (!retiring_count) return;
+  if (!wc->retiring_count) return;
   uint64_t now = hal.millis();
-  for (unsigned i = 0; i < retiring_count;) {
-    struct RetiringWorker *worker = &retiring[i];
+  for (unsigned i = 0; i < wc->retiring_count;) {
+    struct RetiringWorker *worker = &wc->retiring[i];
     pid_t result = waitpid(worker->pid, NULL, WNOHANG);
     if (result > 0 || (result < 0 && errno == ECHILD)) {
-      *worker = retiring[--retiring_count];
+      *worker = wc->retiring[--wc->retiring_count];
       continue;
     }
     if (!result && now >= worker->deadline) {
@@ -108,75 +116,77 @@ static void reap_retiring(void) {
   }
 }
 static void disconnect(void) {
-  frame_damage = (struct WebPixelSpan){0};
-  if (dma_fd >= 0) close(dma_fd);
-  dma_fd = -1;
-  native_size = false;
-  allow_dma = dma_requested = dma_refused = dma_active = false;
-  if (channel >= 0) {
-    close(channel);
-    channel = -1;
+  wc->frame_damage = (struct WebPixelSpan){0};
+  if (wc->dma_fd >= 0) close(wc->dma_fd);
+  wc->dma_fd = -1;
+  wc->native_size = false;
+  wc->allow_dma = wc->dma_requested = wc->dma_refused = wc->dma_active = false;
+  if (wc->channel >= 0) {
+    close(wc->channel);
+    wc->channel = -1;
   }
-  if (child > 0) {
+  if (wc->child > 0) {
     // 通道關閉會通知引擎結束，讓啟動器先回收原生 WebView 的暫存目錄。
-    retiring[retiring_count++] = (struct RetiringWorker){child, hal.millis() + RETIRE_GRACE_MS};
-    child = -1;
+    wc->retiring[wc->retiring_count++] = (struct RetiringWorker){wc->child, hal.millis() + RETIRE_GRACE_MS};
+    wc->child = -1;
     reap_retiring();
   }
   release_back();
-  free(last_runs);
-  last_runs = NULL;
-  last_run_words = last_run_capacity = 0;
-  free(output);
-  output = NULL;
-  output_start = output_end = output_capacity = 0;
-  free(editor_input);
-  free(editor_request);
-  editor_input = editor_request = NULL;
-  offset = 0;
-  game_request_ready = false;
-  ready = false;
-  allow_delta = false;
-  allow_control_key = allow_hover = allow_reduced_motion = false;
-  allow_theme = false;
-  hover_x = hover_y = -1;
-  allow_editor = allow_editor_open = allow_slides = allow_jump = allow_range = allow_slide_pointer = false;
-  allow_raw_delta = allow_raw_spans = raw_base = false;
-  frame_ack_pending = false;
+  free(wc->last_runs);
+  wc->last_runs = NULL;
+  wc->last_run_words = wc->last_run_capacity = 0;
+  free(wc->output);
+  wc->output = NULL;
+  wc->output_start = wc->output_end = wc->output_capacity = 0;
+  free(wc->editor_input);
+  free(wc->editor_request);
+  wc->editor_input = wc->editor_request = NULL;
+  wc->offset = 0;
+  wc->game_request_ready = false;
+  wc->ready = false;
+  wc->allow_delta = false;
+  wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
+  wc->allow_theme = false;
+  wc->hover_x = wc->hover_y = -1;
+  wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = false;
+  wc->allow_raw_delta = wc->allow_raw_spans = wc->raw_base = false;
+  wc->frame_ack_pending = false;
 }
 void webview_close(void) {
+  free(wc->document); wc->document = NULL;
+  free(wc->javascript); wc->javascript = NULL;
   disconnect();
-  free(front);
-  front = NULL;
-  frame_width = frame_height = 0;
-  failed = attached = false;
-  next_warm = hal.millis() + 2000;
-  opened = 0;
+  free(wc->front);
+  wc->front = NULL;
+  wc->frame_width = wc->frame_height = 0;
+  wc->failed = wc->attached = false;
+  wc->next_warm = hal.millis() + 2000;
+  wc->opened = 0;
 }
 void webview_defer_prewarm(bool defer) {
   defer_prewarm=defer;
-  if(defer && !attached && channel>=0) webview_close();
+  if(defer && !wc->attached && wc->channel>=0) webview_close();
 }
-bool webview_failed(void) { return failed; }
-bool webview_ready(void) { return ready; }
-void webview_set_visible(bool visible) { frames_visible = visible; }
-int webview_descriptor(void) { return channel; }
+bool webview_failed(void) { return wc->failed; }
+bool webview_ready(void) { return wc->ready; }
+void webview_set_visible(bool visible) { wc->frames_visible = visible; }
+int webview_descriptor(void) { return wc->channel; }
 short webview_events(void) {
-  return POLLIN | (output_start < output_end ? POLLOUT : 0);
+  return POLLIN | (wc->output_start < wc->output_end ? POLLOUT : 0);
 }
 static void failure(void) {
   disconnect();
-  failed = true;
-  next_warm = hal.millis() + 60000;
+  wc->failed = true;
+  wc->next_warm = hal.millis() + 60000;
   desktop_invalidate();
 }
 /* 客體忙碌時保留尚未送出的資料，繼續處理桌面事件。 */
 static bool flush_output(void) {
-  if (output_start == output_end)
+  if (wc->output_start == wc->output_end)
     return true;
   ssize_t sent;
   do {
-    sent = send(channel, output + output_start, output_end - output_start,
+    sent = send(wc->channel, wc->output + wc->output_start, wc->output_end - wc->output_start,
                 MSG_DONTWAIT | MSG_NOSIGNAL);
   } while (sent < 0 && errno == EINTR);
   if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -185,31 +195,31 @@ static bool flush_output(void) {
     failure();
     return false;
   }
-  output_start += (size_t)sent;
-  if (output_start == output_end) {
-    output_start = output_end = 0;
-    if (output_capacity > OUTPUT_LIMIT) {
-      free(output);
-      output = NULL;
-      output_capacity = 0;
+  wc->output_start += (size_t)sent;
+  if (wc->output_start == wc->output_end) {
+    wc->output_start = wc->output_end = 0;
+    if (wc->output_capacity > OUTPUT_LIMIT) {
+      free(wc->output);
+      wc->output = NULL;
+      wc->output_capacity = 0;
     }
   }
   return true;
 }
 static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
-  if (channel < 0 || !ready)
+  if (wc->channel < 0 || !wc->ready)
     return false;
   size_t bytes = data ? strlen(data) : 0;
   if (bytes > web_command_limit(kind))
     return false;
   struct WebPacket packet = {kind, x, y, (unsigned)bytes};
   size_t total = sizeof packet + bytes, sent = 0;
-  if (output_start == output_end) {
+  if (wc->output_start == wc->output_end) {
     struct iovec parts[] = {{&packet, sizeof packet}, {(void *)data, bytes}};
     struct msghdr msg = {.msg_iov = parts, .msg_iovlen = bytes ? 2 : 1};
     ssize_t n;
     do {
-      n = sendmsg(channel, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+      n = sendmsg(wc->channel, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
     } while (n < 0 && errno == EINTR);
     if (n == (ssize_t)total)
       return true;
@@ -220,9 +230,11 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
       return false;
     }
   }
-  size_t remaining = total - sent, queued = output_end - output_start;
+  size_t remaining = total - sent, queued = wc->output_end - wc->output_start;
   size_t needed = remaining + queued;
-  size_t limit = output_capacity > OUTPUT_LIMIT ? output_capacity : OUTPUT_LIMIT;
+  size_t limit = wc->output_capacity > OUTPUT_LIMIT ? wc->output_capacity : OUTPUT_LIMIT;
+  if ((kind == WEB_SCRIPT || kind == WEB_LOAD) && needed > limit && needed <= PAGE_LIMIT)
+    limit = needed + 1024;
   if (kind == WEB_EDITOR_REPLY && needed > limit &&
       needed <= WEB_EDITOR_REPLY_LIMIT + OUTPUT_LIMIT) {
     limit = needed + OUTPUT_LIMIT;
@@ -234,54 +246,55 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
     failure();
     return false;
   }
-  if (remaining > output_capacity - output_end && output_start) {
-    memmove(output, output + output_start, queued);
-    output_start = 0;
-    output_end = queued;
+  if (remaining > wc->output_capacity - wc->output_end && wc->output_start) {
+    memmove(wc->output, wc->output + wc->output_start, queued);
+    wc->output_start = 0;
+    wc->output_end = queued;
   }
-  if (remaining > output_capacity - output_end) {
-    uint8_t *next = realloc(output,limit);
+  if (remaining > wc->output_capacity - wc->output_end) {
+    uint8_t *next = realloc(wc->output,limit);
     if (!next) {
       failure();
       return false;
     }
-    output = next;
-    output_capacity = limit;
+    wc->output = next;
+    wc->output_capacity = limit;
   }
   if (sent < sizeof packet) {
     size_t header_bytes = sizeof packet - sent;
-    memcpy(output + output_end, (const uint8_t *)&packet + sent, header_bytes);
-    output_end += header_bytes;
+    memcpy(wc->output + wc->output_end, (const uint8_t *)&packet + sent, header_bytes);
+    wc->output_end += header_bytes;
     sent = sizeof packet;
   }
   size_t skip = sent - sizeof packet;
   if (bytes > skip) {
-    memcpy(output + output_end, data + skip, bytes - skip);
-    output_end += bytes - skip;
+    memcpy(wc->output + wc->output_end, data + skip, bytes - skip);
+    wc->output_end += bytes - skip;
   }
   return true;
 }
 static char render_node_env[64];
 static gid_t nvidia_render_group;
 static void update_dma_mode(void) {
-  bool enable = dma_import && !dma_refused;
-  if (allow_dma && enable != dma_requested && command(WEB_DMA_MODE,enable,0,NULL))
-    dma_requested = enable;
+  bool enable = wc->dma_import && !wc->dma_refused;
+  if (wc->allow_dma && enable != wc->dma_requested && command(WEB_DMA_MODE,enable,0,NULL))
+    wc->dma_requested = enable;
 }
 void webview_set_dma_import(bool (*import)(const struct DmaFrame *,int)) {
-  if (dma_import == import) return;
-  dma_import = import;
-  dma_refused = false;
+  if (wc->dma_import == import) return;
+  wc->dma_import = import;
+  if (!import) wc->dma_active = false;
+  wc->dma_refused = false;
   update_dma_mode();
 }
 bool webview_dma_extent(unsigned *w,unsigned *h) {
-  if (!dma_active) return false;
-  *w = frame_width;
-  *h = frame_height;
+  if (!wc->dma_active) return false;
+  *w = wc->frame_width;
+  *h = wc->frame_height;
   return true;
 }
 void webview_fallback_dma(void) {
-  dma_refused = true;
+  wc->dma_refused = true;
   update_dma_mode();
 }
 void webview_set_render_node(const char *node) {
@@ -328,33 +341,33 @@ static void run(int socket) {
 }
 static bool launch(void) {
   reap_retiring();
-  if (retiring_count == RETIRE_LIMIT) {
-    failed = true;
+  if (wc->retiring_count == RETIRE_LIMIT) {
+    wc->failed = true;
     return false;
   }
   int s[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) {
-    failed = true;
+    wc->failed = true;
     return false;
   }
-  child = fork();
-  if (!child) {
+  wc->child = fork();
+  if (!wc->child) {
     close(s[0]);
     run(s[1]);
   }
   close(s[1]);
-  channel = s[0];
-  if (child < 0) {
+  wc->channel = s[0];
+  if (wc->child < 0) {
     failure();
     return false;
   }
-  opened = hal.millis();
-  failed = false;
+  wc->opened = hal.millis();
+  wc->failed = false;
   return true;
 }
 // 握手前保留視窗尺寸，舊引擎在首次載入前才套用較小的畫格上限。
 void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh) {
-  unsigned budget = !ready || native_size ? WEB_MAX_PIXELS : WEB_LEGACY_PIXELS;
+  unsigned budget = !wc->ready || wc->native_size ? WEB_MAX_PIXELS : WEB_LEGACY_PIXELS;
   if (web_size(w,h) && w*h <= budget) {
     *fw=w;
     *fh=h;
@@ -367,77 +380,84 @@ void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh) {
   *fh = (unsigned)fmax(1., h * scale);
 }
 static bool load_page(void) {
-  webview_extent(desired_width,desired_height,&desired_width,&desired_height);
-  return command(WEB_LANG, 0, 0, language) &&
-         command(WEB_SCRIPT, 0, 0, javascript) &&
-         command(WEB_LOAD, desired_width, desired_height, document);
+  webview_extent(wc->desired_width,wc->desired_height,&wc->desired_width,&wc->desired_height);
+  return command(WEB_LANG, 0, 0, wc->language) &&
+         command(WEB_SCRIPT, 0, 0, wc->javascript) &&
+         command(WEB_LOAD, wc->desired_width, wc->desired_height, wc->document);
 }
 void webview_set_reduced_motion(bool reduced) {
   if (reduced_motion == reduced) return;
   reduced_motion = reduced;
-  if (allow_reduced_motion) command(WEB_REDUCED_MOTION,reduced,0,NULL);
+  struct WebClient *saved=wc;
+  for (wc=clients; wc<clients+CONTENT_LIMIT; ++wc)
+    if (wc->allow_reduced_motion) command(WEB_REDUCED_MOTION,reduced,0,NULL);
+  wc=saved;
 }
 void webview_set_theme(unsigned preset) {
   if (preset >= THEME_PRESET_COUNT || preset == web_theme) return;
   web_theme = preset;
-  if (allow_theme) command(WEB_THEME,preset,0,NULL);
+  struct WebClient *saved=wc;
+  for (wc=clients; wc<clients+CONTENT_LIMIT; ++wc)
+    if (wc->allow_theme) command(WEB_THEME,preset,0,NULL);
+  wc=saved;
 }
 bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h) {
   if (!web_size(w, h) || strlen(html) > WEB_MAX_DOCUMENT || strlen(script) > WEB_MAX_SCRIPT)
     return false;
-  if (attached)
+  if (wc->attached)
     webview_close();
-  attached = true;
-  if (channel < 0 && !launch())
+  wc->attached = true;
+  if (wc->channel < 0 && !launch())
     return false;
-  desired_width = w;
-  desired_height = h;
-  snprintf(document, sizeof document, "%s", html);
-  snprintf(javascript, sizeof javascript, "%s", script);
-  snprintf(language, sizeof language, "%s", locale);
-  if (ready)
-    opened = hal.millis();
-  return !ready || load_page();
+  wc->desired_width = w;
+  wc->desired_height = h;
+  wc->document = strdup(html);
+  wc->javascript = strdup(script);
+  if (!wc->document || !wc->javascript) { webview_close(); return false; }
+  snprintf(wc->language, sizeof wc->language, "%s", locale);
+  if (wc->ready)
+    wc->opened = hal.millis();
+  return !wc->ready || load_page();
 }
 void webview_resize(unsigned w, unsigned h) {
-  if (web_size(w, h) && (w != desired_width || h != desired_height)) {
-    desired_width = w;
-    desired_height = h;
+  if (web_size(w, h) && (w != wc->desired_width || h != wc->desired_height)) {
+    wc->desired_width = w;
+    wc->desired_height = h;
     command(WEB_RESIZE, w, h, NULL);
   }
 }
 /* 調整視窗時，等前一次要求的尺寸完成畫格再送下一次。 */
 void webview_resize_after_frame(unsigned w, unsigned h) {
-  if (frame_width == desired_width && frame_height == desired_height)
+  if (wc->frame_width == wc->desired_width && wc->frame_height == wc->desired_height)
     webview_resize(w, h);
 }
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_hover(int x,int y) {
-  if (!allow_hover || !attached || !front || (x == hover_x && y == hover_y)) return;
+  if (!wc->allow_hover || !wc->attached || !wc->front || (x == wc->hover_x && y == wc->hover_y)) return;
   if (command(WEB_POINTER_HOVER,(unsigned)x,(unsigned)y,NULL)) {
-    hover_x = x;
-    hover_y = y;
+    wc->hover_x = x;
+    wc->hover_y = y;
   }
 }
 void webview_key(unsigned code, unsigned symbol, bool down) {
-  if ((code & WEB_KEY_CONTROL) && !allow_control_key) return;
-  if (!allow_editor) code &= ~WEB_KEY_SHIFT;
+  if ((code & WEB_KEY_CONTROL) && !wc->allow_control_key) return;
+  if (!wc->allow_editor) code &= ~WEB_KEY_SHIFT;
   command(down ? WEB_KEY_DOWN : WEB_KEY_UP, code, symbol, NULL);
 }
 const char *webview_game_request(void) {
-  if (!game_request_ready) return NULL;
-  game_request_ready = false;
-  return game_request;
+  if (!wc->game_request_ready) return NULL;
+  wc->game_request_ready = false;
+  return wc->game_request;
 }
 void webview_game_reply(const char *reply) {
-  if (attached) command(WEB_GAME_REPLY,0,0,reply);
+  if (wc->attached) command(WEB_GAME_REPLY,0,0,reply);
 }
-bool webview_editor_supported(void) { return allow_editor && attached && !failed; }
+bool webview_editor_supported(void) { return wc->allow_editor && wc->attached && !wc->failed; }
 char *webview_editor_request(unsigned *id) {
-  char *request = editor_request;
-  editor_request = NULL;
-  *id = editor_request_id;
+  char *request = wc->editor_request;
+  wc->editor_request = NULL;
+  *id = wc->editor_request_id;
   return request;
 }
 void webview_editor_reply(unsigned id,const char *reply) {
@@ -458,68 +478,71 @@ static unsigned slide_page(const char **text) {
   return page;
 }
 bool webview_slide_action(const char *action) {
-  if (!allow_slides || !webview_editor_supported()) return false;
-  if (allow_jump && !strncmp(action,"goto:",5)) {
+  if (!wc->allow_slides || !webview_editor_supported()) return false;
+  if (wc->allow_jump && !strncmp(action,"goto:",5)) {
     const char *p=action+5;
     unsigned page=slide_page(&p);
     return page && !*p && command(WEB_SLIDE_ACTION,UINT32_MAX,page,NULL);
   }
-  if (allow_range && !strncmp(action,"range:",6)) {
+  if (wc->allow_range && !strncmp(action,"range:",6)) {
     const char *p=action+6;
     unsigned first=slide_page(&p);
     if (!first || *p++!=':') return false;
     unsigned last=slide_page(&p);
     return last>=first && !*p && command(WEB_SLIDE_RANGE,first,last,NULL);
   }
-  if (!allow_slide_pointer && (!strcmp(action,"white") || !strcmp(action,"laser") ||
+  if (!wc->allow_slide_color && !strncmp(action,"pen-",4)) return false;
+  if (!wc->allow_slide_ink && (!strcmp(action,"pen") || !strcmp(action,"undoink") ||
+                               !strcmp(action,"clearink"))) return false;
+  if (!wc->allow_slide_pointer && (!strcmp(action,"white") || !strcmp(action,"laser") ||
                                !strcmp(action,"pointer"))) return false;
   for (unsigned i=0; web_slide_action(i); ++i)
     if (!strcmp(action,web_slide_action(i))) return command(WEB_SLIDE_ACTION,i,0,NULL);
   return false;
 }
 bool webview_editor_notify_open(void) {
-  return allow_editor_open && webview_editor_supported() && command(WEB_EDITOR_OPEN,0,0,NULL);
+  return wc->allow_editor_open && webview_editor_supported() && command(WEB_EDITOR_OPEN,0,0,NULL);
 }
 void webview_editor_pointer(unsigned kind,unsigned x,unsigned y) {
   if (webview_editor_supported()) command(kind,x,y,NULL);
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
-  *w = frame_width;
-  *h = frame_height;
-  return front;
+  *w = wc->frame_width;
+  *h = wc->frame_height;
+  return wc->front;
 }
-struct WebPixelSpan webview_frame_damage(void) { return frame_damage; }
+struct WebPixelSpan webview_frame_damage(void) { return wc->frame_damage; }
 /* 封包可在任意位元組斷開。已完整收到的色段直接寫入尚未顯示的畫格。 */
 static ssize_t receive_runs(size_t have) {
   uint32_t runs[4096];
   uint8_t *bytes = (uint8_t *)runs;
-  size_t partial = have % sizeof partial_run;
-  memcpy(bytes, partial_run, partial);
+  size_t partial = have % sizeof wc->partial_run;
+  memcpy(bytes, wc->partial_run, partial);
   size_t limit = sizeof runs - partial;
-  size_t need = header.bytes - have;
-  ssize_t got = recv(channel, bytes + partial, need < limit ? need : limit, MSG_DONTWAIT);
+  size_t need = wc->header.bytes - have;
+  ssize_t got = recv(wc->channel, bytes + partial, need < limit ? need : limit, MSG_DONTWAIT);
   if (got <= 0)
     return got;
   size_t total = partial + (size_t)got;
-  size_t trailing = total % sizeof partial_run;
+  size_t trailing = total % sizeof wc->partial_run;
   size_t complete = total - trailing;
-  if (!web_append_runs(back, header.x * header.y, &decoded_pixels, runs,
+  if (!web_append_runs(wc->back, wc->header.x * wc->header.y, &wc->decoded_pixels, runs,
                        (uint32_t)(complete / sizeof *runs)))
     return 0;
-  memcpy(partial_run, bytes + complete, trailing);
+  memcpy(wc->partial_run, bytes + complete, trailing);
   return got;
 }
 static bool same_frame(void) {
   /* 文字游標、按鈕和動畫通常連續更新同一區，先核對上次變色的位置。 */
   static unsigned last_difference;
-  if (!front || header.x != frame_width || header.y != frame_height)
+  if (!wc->front || wc->header.x != wc->frame_width || wc->header.y != wc->frame_height)
     return false;
-  unsigned count = frame_width * frame_height, first = 0;
-  if (last_difference < count && front[last_difference] != back[last_difference])
+  unsigned count = wc->frame_width * wc->frame_height, first = 0;
+  if (last_difference < count && wc->front[last_difference] != wc->back[last_difference])
     return false;
-  while (count - first >= 64 && same_pixels(front + first, back + first, 64))
+  while (count - first >= 64 && same_pixels(wc->front + first, wc->back + first, 64))
     first += 64;
-  while (first < count && front[first] == back[first])
+  while (first < count && wc->front[first] == wc->back[first])
     first++;
   if (first == count)
     return true;
@@ -528,7 +551,7 @@ static bool same_frame(void) {
 }
 /* 兩份編碼合計最多半張像素畫布。高密度色段仍以 16 KiB 分段展開。 */
 static bool compact_frame(void) {
-  return (header.type & WEB_RLE_FLAG) && header.bytes <= header.x * header.y;
+  return (wc->header.type & WEB_RLE_FLAG) && wc->header.bytes <= wc->header.x * wc->header.y;
 }
 static bool valid_runs(const uint32_t *runs, unsigned words, unsigned pixels) {
   for (unsigned i = 0; i < words; i += 2) {
@@ -545,52 +568,52 @@ static void paint_runs(const uint32_t *runs, unsigned words, unsigned start, boo
     if (!*changed) {
       uint32_t different = 0;
       for (unsigned j = 0; j < n; j++)
-        different |= front[start + j] ^ color;
+        different |= wc->front[start + j] ^ color;
       *changed = different != 0;
     }
     if (*changed)
       for (unsigned j = 0; j < n; j++)
-        front[start + j] = color;
+        wc->front[start + j] = color;
     start += n;
   }
 }
 /* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
 static bool apply_compact_frame(unsigned words, bool *changed) {
-  unsigned count = header.x * header.y;
+  unsigned count = wc->header.x * wc->header.y;
   unsigned begin = 0, end = words, left = 0, right = count;
-  bool same_size = front && header.x == frame_width && header.y == frame_height;
+  bool same_size = wc->front && wc->header.x == wc->frame_width && wc->header.y == wc->frame_height;
   *changed = !same_size;
-  if (same_size && last_runs) {
-    if (words == last_run_words && same_pixels(back, last_runs, words))
+  if (same_size && wc->last_runs) {
+    if (words == wc->last_run_words && same_pixels(wc->back, wc->last_runs, words))
       return true;
-    unsigned old_end = last_run_words;
-    while (begin < end && begin < old_end && back[begin] == last_runs[begin] &&
-           back[begin + 1] == last_runs[begin + 1]) {
-      left += back[begin];
+    unsigned old_end = wc->last_run_words;
+    while (begin < end && begin < old_end && wc->back[begin] == wc->last_runs[begin] &&
+           wc->back[begin + 1] == wc->last_runs[begin + 1]) {
+      left += wc->back[begin];
       begin += 2;
     }
-    while (end > begin && old_end > begin && back[end - 2] == last_runs[old_end - 2] &&
-           back[end - 1] == last_runs[old_end - 1]) {
-      right -= back[end - 2];
+    while (end > begin && old_end > begin && wc->back[end - 2] == wc->last_runs[old_end - 2] &&
+           wc->back[end - 1] == wc->last_runs[old_end - 1]) {
+      right -= wc->back[end - 2];
       end -= 2;
       old_end -= 2;
     }
   }
-  if (!valid_runs(back + begin, end - begin, right - left))
+  if (!valid_runs(wc->back + begin, end - begin, right - left))
     return false;
   if (!same_size) {
-    uint32_t *next = realloc(front, count * sizeof *front);
+    uint32_t *next = realloc(wc->front, count * sizeof *wc->front);
     if (!next)
       return false;
-    front = next;
+    wc->front = next;
   }
-  paint_runs(back + begin, end - begin, left, changed);
-  if (same_size && *changed) frame_damage = (struct WebPixelSpan){left,right-left};
-  uint32_t *old = last_runs;
-  back_bytes = last_run_capacity * sizeof *last_runs;
-  last_runs = back;
-  last_run_words = last_run_capacity = words;
-  back = old;
+  paint_runs(wc->back + begin, end - begin, left, changed);
+  if (same_size && *changed) wc->frame_damage = (struct WebPixelSpan){left,right-left};
+  uint32_t *old = wc->last_runs;
+  wc->back_bytes = wc->last_run_capacity * sizeof *wc->last_runs;
+  wc->last_runs = wc->back;
+  wc->last_run_words = wc->last_run_capacity = words;
+  wc->back = old;
   return true;
 }
 
@@ -602,110 +625,110 @@ static unsigned run_pixels(const uint32_t *runs, unsigned words) {
 }
 
 static bool apply_delta_frame(bool *changed) {
-  if (!last_runs || header.x != frame_width || header.y != frame_height)
+  if (!wc->last_runs || wc->header.x != wc->frame_width || wc->header.y != wc->frame_height)
     return false;
-  struct WebRunDelta part = {back[0], back[1]};
-  unsigned replacement = header.bytes / sizeof *back - WEB_RLE_DELTA_HEADER;
-  unsigned words = web_delta_words(part, last_run_words, replacement,
-                                   web_delta_limit(header.x, header.y) / sizeof *back);
+  struct WebRunDelta part = {wc->back[0], wc->back[1]};
+  unsigned replacement = wc->header.bytes / sizeof *wc->back - WEB_RLE_DELTA_HEADER;
+  unsigned words = web_delta_words(part, wc->last_run_words, replacement,
+                                   web_delta_limit(wc->header.x, wc->header.y) / sizeof *wc->back);
   if (!words)
     return false;
   /* 保留整張前一幀的封包連畫素都無需修改，照常回覆 ACK。 */
   *changed = false;
-  if (part.prefix + part.suffix == last_run_words && !replacement)
+  if (part.prefix + part.suffix == wc->last_run_words && !replacement)
     return true;
 
   /* 前一幀的色段已驗證。只累計最短的兩段，第三段可由總像素推算。 */
-  unsigned total = frame_width * frame_height;
-  unsigned old_end = last_run_words - part.suffix;
+  unsigned total = wc->frame_width * wc->frame_height;
+  unsigned old_end = wc->last_run_words - part.suffix;
   unsigned removed = old_end - part.prefix;
   unsigned left, length;
   if (part.prefix <= part.suffix) {
-    left = run_pixels(last_runs, part.prefix);
+    left = run_pixels(wc->last_runs, part.prefix);
     length = removed < part.suffix
-                 ? run_pixels(last_runs + part.prefix, removed)
-                 : total - left - run_pixels(last_runs + old_end, part.suffix);
+                 ? run_pixels(wc->last_runs + part.prefix, removed)
+                 : total - left - run_pixels(wc->last_runs + old_end, part.suffix);
   } else {
-    unsigned right = total - run_pixels(last_runs + old_end, part.suffix);
-    left = part.prefix < removed ? run_pixels(last_runs, part.prefix)
-                                 : right - run_pixels(last_runs + part.prefix, removed);
+    unsigned right = total - run_pixels(wc->last_runs + old_end, part.suffix);
+    left = part.prefix < removed ? run_pixels(wc->last_runs, part.prefix)
+                                 : right - run_pixels(wc->last_runs + part.prefix, removed);
     length = right - left;
   }
-  const uint32_t *runs = back + WEB_RLE_DELTA_HEADER;
+  const uint32_t *runs = wc->back + WEB_RLE_DELTA_HEADER;
   if (!valid_runs(runs, replacement, length))
     return false;
-  if (words > last_run_capacity) {
-    uint32_t *next = realloc(last_runs, words * sizeof *last_runs);
+  if (words > wc->last_run_capacity) {
+    uint32_t *next = realloc(wc->last_runs, words * sizeof *wc->last_runs);
     if (!next)
       return false;
-    last_runs = next;
-    last_run_capacity = words;
+    wc->last_runs = next;
+    wc->last_run_capacity = words;
   }
   if (part.suffix && part.prefix + replacement != old_end)
-    memmove(last_runs + part.prefix + replacement, last_runs + old_end,
-            part.suffix * sizeof *last_runs);
-  memcpy(last_runs + part.prefix, runs, replacement * sizeof *last_runs);
-  last_run_words = words;
+    memmove(wc->last_runs + part.prefix + replacement, wc->last_runs + old_end,
+            part.suffix * sizeof *wc->last_runs);
+  memcpy(wc->last_runs + part.prefix, runs, replacement * sizeof *wc->last_runs);
+  wc->last_run_words = words;
   paint_runs(runs, replacement, left, changed);
-  if (*changed) frame_damage = (struct WebPixelSpan){left,length};
+  if (*changed) wc->frame_damage = (struct WebPixelSpan){left,length};
   return true;
 }
 
 static bool apply_raw_delta(bool *changed) {
-  unsigned start = back[0];
-  unsigned total = frame_width * frame_height;
-  unsigned count = header.bytes / sizeof *back - 1;
+  unsigned start = wc->back[0];
+  unsigned total = wc->frame_width * wc->frame_height;
+  unsigned count = wc->header.bytes / sizeof *wc->back - 1;
   if (start > total || count > total - start)
     return false;
-  *changed = count && !same_pixels(front + start, back + 1, count);
+  *changed = count && !same_pixels(wc->front + start, wc->back + 1, count);
   if (*changed) {
-    memcpy(front + start, back + 1, (size_t)count * sizeof *front);
-    frame_damage = (struct WebPixelSpan){start,count};
+    memcpy(wc->front + start, wc->back + 1, (size_t)count * sizeof *wc->front);
+    wc->frame_damage = (struct WebPixelSpan){start,count};
   }
   return true;
 }
 
 bool webview_poll_frame(void) {
-  frame_damage = (struct WebPixelSpan){0};
+  wc->frame_damage = (struct WebPixelSpan){0};
   reap_retiring();
-  if (channel < 0) {
-    if (!prewarm_enabled || defer_prewarm || attached)
+  if (wc->channel < 0) {
+    if (wc!=clients || !prewarm_enabled || defer_prewarm || wc->attached)
       return false;
     uint64_t t = hal.millis();
-    if (t < next_warm)
+    if (t < wc->next_warm)
       return false;
-    next_warm = t + 60000;
+    wc->next_warm = t + 60000;
     if (access("/var/lib/agenticos-dev/webview-vm/start", X_OK) ||
         memory_pages(true) < (1024u * 1024u / 4u) || !launch())
       return false;
   }
-  if ((!ready || (attached && !front && !dma_active)) && hal.millis() - opened > 600000) {
+  if ((!wc->ready || (wc->attached && !wc->front && !wc->dma_active)) && hal.millis() - wc->opened > 600000) {
     failure();
     return false;
   }
   if (!flush_output())
     return false;
-  if (frames_visible && frame_ack_pending) {
+  if (wc->frames_visible && wc->frame_ack_pending) {
     if (!command(WEB_ACK, 0, 0, NULL))
       return false;
-    frame_ack_pending = false;
+    wc->frame_ack_pending = false;
   }
   for (unsigned i = 0; i < 24; i++) {
-    bool reading_header = offset < sizeof header;
-    size_t have = reading_header ? offset : offset - sizeof header;
+    bool reading_header = wc->offset < sizeof wc->header;
+    size_t have = reading_header ? wc->offset : wc->offset - sizeof wc->header;
     ssize_t n;
     if (reading_header)
-      n = dma_recv_fd(channel,(uint8_t *)&header+have,sizeof header-have,MSG_DONTWAIT,&dma_fd);
-    else if (header.type == WEB_FRAME_FD)
-      n = recv(channel,(uint8_t *)&dma_frame+have,sizeof dma_frame-have,MSG_DONTWAIT);
-    else if (header.type == WEB_GAME_REQUEST)
-      n = recv(channel, game_input + have, header.bytes - have, MSG_DONTWAIT);
-    else if (header.type == WEB_EDITOR_REQUEST)
-      n = recv(channel, editor_input + have, header.bytes - have, MSG_DONTWAIT);
-    else if ((header.type & WEB_RLE_FLAG) && !compact_frame())
+      n = dma_recv_fd(wc->channel,(uint8_t *)&wc->header+have,sizeof wc->header-have,MSG_DONTWAIT,&wc->dma_fd);
+    else if (wc->header.type == WEB_FRAME_FD)
+      n = recv(wc->channel,(uint8_t *)&wc->dma_frame+have,sizeof wc->dma_frame-have,MSG_DONTWAIT);
+    else if (wc->header.type == WEB_GAME_REQUEST)
+      n = recv(wc->channel, wc->game_input + have, wc->header.bytes - have, MSG_DONTWAIT);
+    else if (wc->header.type == WEB_EDITOR_REQUEST)
+      n = recv(wc->channel, wc->editor_input + have, wc->header.bytes - have, MSG_DONTWAIT);
+    else if ((wc->header.type & WEB_RLE_FLAG) && !compact_frame())
       n = receive_runs(have);
     else
-      n = recv(channel, (uint8_t *)back + have, header.bytes - have, MSG_DONTWAIT);
+      n = recv(wc->channel, (uint8_t *)wc->back + have, wc->header.bytes - have, MSG_DONTWAIT);
     if (n < 0 && errno == EINTR)
       continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -714,181 +737,183 @@ bool webview_poll_frame(void) {
       failure();
       return false;
     }
-    offset += (size_t)n;
-    if (reading_header && offset == sizeof header) {
-      if (header.type == WEB_FRAME_FD) {
-        if (ready && allow_dma && attached && dma_fd >= 0 && header.bytes == sizeof dma_frame &&
-            web_size(header.x,header.y)) continue;
+    wc->offset += (size_t)n;
+    if (reading_header && wc->offset == sizeof wc->header) {
+      if (wc->header.type == WEB_FRAME_FD) {
+        if (wc->ready && wc->allow_dma && wc->attached && wc->dma_fd >= 0 && wc->header.bytes == sizeof wc->dma_frame &&
+            web_size(wc->header.x,wc->header.y)) continue;
         failure();
         return false;
       }
-      if (dma_fd >= 0) {
+      if (wc->dma_fd >= 0) {
         failure();
         return false;
       }
-      if (header.type == WEB_READY && !header.bytes && !ready) {
-        offset = 0;
-        ready = true;
-        opened = hal.millis();
-        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
+      if (wc->header.type == WEB_READY && !wc->header.bytes && !wc->ready) {
+        wc->offset = 0;
+        wc->ready = true;
+        wc->opened = hal.millis();
+        unsigned features = wc->header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
                                         WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT);
-        allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
-        allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
-        allow_raw_spans = allow_raw_delta && (header.x & WEB_RAW_SPANS_SUPPORT);
-        if (allow_raw_spans)
+        wc->allow_delta = (features & WEB_RLE_SUPPORT) && (wc->header.x & WEB_RLE_DELTA_SUPPORT);
+        wc->allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
+        wc->allow_raw_spans = wc->allow_raw_delta && (wc->header.x & WEB_RAW_SPANS_SUPPORT);
+        if (wc->allow_raw_spans)
           features |= WEB_RAW_SPANS_SUPPORT;
-        allow_control_key = (header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
-        allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
-        allow_slides = allow_editor && (header.x & WEB_SLIDE_SUPPORT);
-        allow_slide_pointer = allow_slides && (header.x & WEB_SLIDE_POINTER_SUPPORT);
-        allow_range = allow_slides && (header.x & WEB_SLIDE_RANGE_SUPPORT);
-        allow_jump = allow_slides && (header.x & WEB_SLIDE_JUMP_SUPPORT);
-        allow_editor_open = allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
-        allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
-        allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
-        allow_theme = (header.x & WEB_THEME_SUPPORT) != 0;
-        native_size = (header.x & WEB_NATIVE_SIZE_SUPPORT) != 0;
-        allow_dma = (header.x & WEB_DMA_SUPPORT) != 0;
-        if (allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
+        wc->allow_control_key = (wc->header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
+        wc->allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
+        wc->allow_slides = wc->allow_editor && (wc->header.x & WEB_SLIDE_SUPPORT);
+        wc->allow_slide_ink = wc->allow_slides && (wc->header.x & WEB_SLIDE_INK_SUPPORT);
+        wc->allow_slide_color = wc->allow_slide_ink && (wc->header.x & WEB_SLIDE_COLOR_SUPPORT);
+        wc->allow_slide_pointer = wc->allow_slides && (wc->header.x & WEB_SLIDE_POINTER_SUPPORT);
+        wc->allow_range = wc->allow_slides && (wc->header.x & WEB_SLIDE_RANGE_SUPPORT);
+        wc->allow_jump = wc->allow_slides && (wc->header.x & WEB_SLIDE_JUMP_SUPPORT);
+        wc->allow_editor_open = wc->allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
+        wc->allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
+        wc->allow_reduced_motion = (wc->header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
+        wc->allow_theme = (wc->header.x & WEB_THEME_SUPPORT) != 0;
+        wc->native_size = (wc->header.x & WEB_NATIVE_SIZE_SUPPORT) != 0;
+        wc->allow_dma = (wc->header.x & WEB_DMA_SUPPORT) != 0;
+        if (wc->allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
           return false;
-        if (allow_theme && !command(WEB_THEME,web_theme,0,NULL)) return false;
-        if (allow_delta)
+        if (wc->allow_theme && !command(WEB_THEME,web_theme,0,NULL)) return false;
+        if (wc->allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
-                                 (features & WEB_DIRECT_LOAD) && !attached, NULL))
+                                 (features & WEB_DIRECT_LOAD) && !wc->attached, NULL))
           return false;
         update_dma_mode();
-        if (attached && !load_page())
+        if (wc->attached && !load_page())
           return false;
         continue;
       }
-      if (header.type == WEB_GAME_REQUEST && ready && attached && header.bytes > 0 && header.bytes <= WEB_GAME_LIMIT)
+      if (wc->header.type == WEB_GAME_REQUEST && wc->ready && wc->attached && wc->header.bytes > 0 && wc->header.bytes <= WEB_GAME_LIMIT)
         continue;
-      if (header.type == WEB_EDITOR_REQUEST && webview_editor_supported() &&
-          header.x && !header.y && header.bytes && header.bytes <= WEB_EDITOR_FILE_LIMIT+128 &&
-          !editor_input && !editor_request) {
-        editor_input = malloc((size_t)header.bytes+1);
-        if (editor_input) continue;
+      if (wc->header.type == WEB_EDITOR_REQUEST && webview_editor_supported() &&
+          wc->header.x && !wc->header.y && wc->header.bytes && wc->header.bytes <= WEB_EDITOR_FILE_LIMIT+128 &&
+          !wc->editor_input && !wc->editor_request) {
+        wc->editor_input = malloc((size_t)wc->header.bytes+1);
+        if (wc->editor_input) continue;
       }
-      bool raw_spans = (header.type & WEB_RAW_SPANS_FLAG) != 0;
-      bool raw_delta = raw_spans || (header.type & WEB_RAW_DELTA_FLAG);
-      if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta) ||
-          (raw_spans && !allow_raw_spans) ||
-          (raw_delta && (!allow_raw_delta || !raw_base ||
-                         header.x != frame_width || header.y != frame_height))) {
+      bool raw_spans = (wc->header.type & WEB_RAW_SPANS_FLAG) != 0;
+      bool raw_delta = raw_spans || (wc->header.type & WEB_RAW_DELTA_FLAG);
+      if (!web_valid_frame(&wc->header) || ((wc->header.type & WEB_RLE_DELTA_FLAG) && !wc->allow_delta) ||
+          (raw_spans && !wc->allow_raw_spans) ||
+          (raw_delta && (!wc->allow_raw_delta || !wc->raw_base ||
+                         wc->header.x != wc->frame_width || wc->header.y != wc->frame_height))) {
         failure();
         return false;
       }
       bool compact = compact_frame();
-      size_t size = compact || raw_delta ? header.bytes : header.x * header.y * sizeof *back;
-      if (!compact || header.x != frame_width || header.y != frame_height) {
-        free(last_runs);
-        last_runs = NULL;
-        last_run_words = last_run_capacity = 0;
+      size_t size = compact || raw_delta ? wc->header.bytes : wc->header.x * wc->header.y * sizeof *wc->back;
+      if (!compact || wc->header.x != wc->frame_width || wc->header.y != wc->frame_height) {
+        free(wc->last_runs);
+        wc->last_runs = NULL;
+        wc->last_run_words = wc->last_run_capacity = 0;
       }
-      if (size != back_bytes) {
-        uint32_t *next = realloc(back, size);
+      if (size != wc->back_bytes) {
+        uint32_t *next = realloc(wc->back, size);
         if (!next) {
           failure();
           return false;
         }
-        back = next;
-        back_bytes = size;
+        wc->back = next;
+        wc->back_bytes = size;
       }
-      decoded_pixels = 0;
-    } else if (!reading_header && offset == sizeof header + header.bytes) {
-      if (header.type == WEB_FRAME_FD) {
-        int fd = dma_fd;
-        dma_fd = -1;
-        offset = 0;
-        bool ok = dma_requested && dma_import && header.x == dma_frame.width && header.y == dma_frame.height &&
-                  dma_frame_valid(&dma_frame) && dma_import(&dma_frame,fd);
+      wc->decoded_pixels = 0;
+    } else if (!reading_header && wc->offset == sizeof wc->header + wc->header.bytes) {
+      if (wc->header.type == WEB_FRAME_FD) {
+        int fd = wc->dma_fd;
+        wc->dma_fd = -1;
+        wc->offset = 0;
+        bool ok = wc->dma_requested && wc->dma_import && wc->header.x == wc->dma_frame.width && wc->header.y == wc->dma_frame.height &&
+                  dma_frame_valid(&wc->dma_frame) && wc->dma_import(&wc->dma_frame,fd);
         close(fd);
         if (!ok) {
           webview_fallback_dma();
           return false;
         }
-        if (!dma_active) fprintf(stderr,"WebView 畫格已由 Vulkan 匯入\n");
-        dma_active = true;
-        frame_width = header.x;
-        frame_height = header.y;
-        raw_base = false;
-        free(front);
-        front = NULL;
+        if (!wc->dma_active) fprintf(stderr,"WebView 畫格已由 Vulkan 匯入\n");
+        wc->dma_active = true;
+        wc->frame_width = wc->header.x;
+        wc->frame_height = wc->header.y;
+        wc->raw_base = false;
+        free(wc->front);
+        wc->front = NULL;
         release_back();
-        free(last_runs);
-        last_runs = NULL;
-        last_run_words = last_run_capacity = 0;
-        if (!frames_visible) frame_ack_pending = true;
+        free(wc->last_runs);
+        wc->last_runs = NULL;
+        wc->last_run_words = wc->last_run_capacity = 0;
+        if (!wc->frames_visible) wc->frame_ack_pending = true;
         else if (!command(WEB_ACK,0,0,NULL)) return false;
         return true;
       }
-      if (header.type == WEB_EDITOR_REQUEST) {
-        if (memchr(editor_input,0,header.bytes)) { failure(); return false; }
-        editor_input[header.bytes] = 0;
-        editor_request = editor_input;
-        editor_input = NULL;
-        editor_request_id = header.x;
-        offset = 0;
+      if (wc->header.type == WEB_EDITOR_REQUEST) {
+        if (memchr(wc->editor_input,0,wc->header.bytes)) { failure(); return false; }
+        wc->editor_input[wc->header.bytes] = 0;
+        wc->editor_request = wc->editor_input;
+        wc->editor_input = NULL;
+        wc->editor_request_id = wc->header.x;
+        wc->offset = 0;
         return false;
       }
-      if (header.type == WEB_GAME_REQUEST) {
-        memcpy(game_request,game_input,header.bytes);
-        game_request[header.bytes] = 0;
-        game_request_ready = true;
-        offset = 0;
+      if (wc->header.type == WEB_GAME_REQUEST) {
+        memcpy(wc->game_request,wc->game_input,wc->header.bytes);
+        wc->game_request[wc->header.bytes] = 0;
+        wc->game_request_ready = true;
+        wc->offset = 0;
         return false;
       }
       bool changed;
-      if (header.type & WEB_RAW_SPANS_FLAG) {
+      if (wc->header.type & WEB_RAW_SPANS_FLAG) {
         struct WebPixelSpan extent;
-        enum WebSpansResult result = web_apply_raw_spans(front, frame_width * frame_height,
-                                                        back, header.bytes / sizeof *back, &extent);
+        enum WebSpansResult result = web_apply_raw_spans(wc->front, wc->frame_width * wc->frame_height,
+                                                        wc->back, wc->header.bytes / sizeof *wc->back, &extent);
         if (result == WEB_SPANS_INVALID) {
           failure();
           return false;
         }
         changed = result == WEB_SPANS_CHANGED;
-        if (changed) frame_damage = extent;
-      } else if (header.type & WEB_RAW_DELTA_FLAG) {
+        if (changed) wc->frame_damage = extent;
+      } else if (wc->header.type & WEB_RAW_DELTA_FLAG) {
         if (!apply_raw_delta(&changed)) {
           failure();
           return false;
         }
       } else if (compact_frame()) {
-        bool applied = header.type & WEB_RLE_DELTA_FLAG
+        bool applied = wc->header.type & WEB_RLE_DELTA_FLAG
                            ? apply_delta_frame(&changed)
-                           : apply_compact_frame(header.bytes / sizeof *back, &changed);
+                           : apply_compact_frame(wc->header.bytes / sizeof *wc->back, &changed);
         if (!applied) {
           failure();
           return false;
         }
       } else {
-        if ((header.type & WEB_RLE_FLAG) && decoded_pixels != header.x * header.y) {
+        if ((wc->header.type & WEB_RLE_FLAG) && wc->decoded_pixels != wc->header.x * wc->header.y) {
           failure();
           return false;
         }
         changed = !same_frame();
         if (changed) {
-          uint32_t *old = front;
-          front = back;
-          back = old;
-          back_bytes = (size_t)frame_width * frame_height * sizeof *back;
+          uint32_t *old = wc->front;
+          wc->front = wc->back;
+          wc->back = old;
+          wc->back_bytes = (size_t)wc->frame_width * wc->frame_height * sizeof *wc->back;
         }
       }
-      if (dma_active) changed = true;
-      dma_active = false;
+      if (wc->dma_active) changed = true;
+      wc->dma_active = false;
       if (changed) {
-        frame_width = header.x;
-        frame_height = header.y;
+        wc->frame_width = wc->header.x;
+        wc->frame_height = wc->header.y;
       }
-      raw_base = (header.type & WEB_RLE_FLAG) == 0;
-      offset = 0;
-      if (back_bytes > WEB_RETAIN_BYTES)
-        back_deadline = hal.millis() + WEB_SCRATCH_IDLE_MS;
+      wc->raw_base = (wc->header.type & WEB_RLE_FLAG) == 0;
+      wc->offset = 0;
+      if (wc->back_bytes > WEB_RETAIN_BYTES)
+        wc->back_deadline = hal.millis() + WEB_SCRATCH_IDLE_MS;
       /* 隱藏時留住已完成的畫布。引擎等 ACK 期間只保留最新待送畫格。 */
-      if (!frames_visible)
-        frame_ack_pending = true;
+      if (!wc->frames_visible)
+        wc->frame_ack_pending = true;
       else if (!command(WEB_ACK, 0, 0, NULL))
         return false;
       return changed;

@@ -84,6 +84,16 @@ int main(int argc,char **argv) {
   snprintf(expected,sizeof expected,"c\t%u\t",initial);
   assert(!strcmp(outgoing,expected));
 
+  tap_hint(T_tool_catalog_transformable);
+  snprintf(expected,sizeof expected,"c\t%u\tis:transformable ",catalog.nonce);
+  assert(!strcmp(outgoing,expected));
+  clipboard_copy("param:text");
+  shortcut(KEY_PASTE);
+  assert(!strcmp(tool_log_editor(),"is:transformable param:text"));
+  tap_hint(T_hint_clear_search);
+  initial = catalog.nonce;
+  assert(!*tool_log_editor() && !*catalog.query && catalog.pending);
+
   clipboard_copy("語言");
   shortcut(KEY_PASTE);
   assert(!strcmp(tool_log_editor(),"語言"));

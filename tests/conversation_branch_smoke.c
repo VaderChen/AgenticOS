@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <poll.h>
+#include <sys/stat.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
@@ -16,7 +17,17 @@ static char launcher_request[256];
 static char branch_control_request[256];
 static unsigned requests, submitted, traces, exports, mail_settings_requests, memory_requests, usage_serial, launcher_requests;
 
+static bool wire_test;
+static void wire_write(char kind,const char *text) {
+    size_t n=strlen(text);
+    assert(n<65535);
+    unsigned char h[]={0xa5,0x5a,(unsigned char)kind,n&255,n>>8};
+    assert(fwrite(h,1,sizeof h,stdout)==sizeof h && fwrite(text,1,n,stdout)==n);
+    assert(!fflush(stdout));
+}
 void send_frame(char kind,const char *text) {
+    if (wire_test && (kind=='Q' || kind==ANSWER_CONTROL || kind==REPLY_INSTRUCTION))
+        wire_write(kind,text);
     if (kind == DESKTOP_PLAN_CONTROL_FRAME) copy(branch_control_request,sizeof branch_control_request,text);
     if (kind == MEMORY_PANEL_FRAME) copy(memory_panel_request,sizeof memory_panel_request,text);
     if (kind == APP_LAUNCHER_FRAME) {
@@ -96,6 +107,13 @@ static void wait_image_picker(void) {
     assert(file_picker_fd()<0 && !file_picker_reap_pending());
     render(NULL);
 }
+static void next_size(struct ControlRect ratio) {
+    tap(ratio);
+    assert(linux_context_menu_active());
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(!linux_context_menu_active());
+}
 static void image_picker_smoke(void) {
     on_frame('C',"picture");
     on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tpicture\t9\t0");
@@ -116,40 +134,40 @@ static void image_picker_smoke(void) {
     assert(window_focus()==WIN_NONE && draft_focused && !submitted);
     assert(same(draft,"圖生圖： \"/tmp/我的 \"\"照片\"\".PnG\" 換成藍色"));
     render(NULL);
-    struct ControlRect ratio = chat_toolbar(area.w-24).box[CHAT_SIZE];
+    struct ControlRect ratio = chat_choice_box(area.w,area.h);
     assert(ratio.w && same(chat_image_ratio(),"1:1"));
-    tap(ratio);
+    next_size(ratio);
     assert(same(chat_image_ratio(),"4:3"));
     chat_cycle_strength();
-    tap(ratio);
+    next_size(ratio);
     assert(same(chat_image_ratio(),"3:2") && chat_image_strength(NULL)==80);
     assert(strstr(draft,"--size 624x416 --strength 80% 換成藍色"));
     for (int n=3;n<IMAGE_AUTO_INDEX;n++) {
-        tap(ratio);
+        next_size(ratio);
         assert(same(chat_image_ratio(),image_sizes[n].ratio));
     }
-    tap(ratio);
+    next_size(ratio);
     assert(same(chat_image_ratio(),tr(T_display_text_auto)));
     assert(strstr(draft,"--size auto --strength 80% 換成藍色"));
-    tap(ratio);
+    next_size(ratio);
     assert(same(chat_image_ratio(),"1:1"));
     copy(draft,sizeof draft,"/edit-image --seed=42 --size=auto --strength 45% sky");
-    chat_cycle_size();
+    chat_select_size(0);
     assert(same(draft,"/edit-image --seed=42 --size 512x512 --strength 45% sky"));
     copy(draft,sizeof draft,"圖生圖：@2 --seed @1 --size auto --strength 45% sky");
     assert(chat_image_strength(NULL)==45 && same(chat_image_ratio(),tr(T_display_text_auto)));
-    chat_cycle_size();
+    chat_select_size(0);
     chat_cycle_strength();
     assert(same(draft,"圖生圖：@2 --seed @1 --size 512x512 --strength 65% sky"));
     chat_image_chosen("/tmp/new.png",active);
     assert(same(draft,"圖生圖： \"/tmp/new.png\" --seed @1 --size 512x512 --strength 65% sky"));
     copy(draft,sizeof draft,"/image --seed=@2 --size=720x1280 sky");
-    chat_cycle_size();
+    chat_select_size(0);
     assert(same(draft,"/image --seed=@2 --size 512x512 sky"));
     copy(draft,sizeof draft,"/image --seed=42 --size=720x1280 sky");
-    chat_cycle_size();
+    chat_select_size(0);
     assert(same(draft,"/image --seed=42 --size 512x512 sky"));
-    tap(chat_toolbar(area.w-24).box[CHAT_PICK_IMAGE]);
+    tap(chat_attach_box(area.w,area.h));
     assert(window_focus()==WIN_FILE_PICKER);
     wait_image_picker();
     on_frame('C',"other");
@@ -186,6 +204,12 @@ static void historical_branch_smoke(const char *screenshot) {
     }
     desktop_set_language(1);
     render(NULL);
+    char copied[CLIPBOARD_CAPACITY];
+    tap(chat_branch.copy_region[0]);
+    assert(clipboard_paste(copied) && same(copied,"原始需求"));
+    tap(chat_branch.copy_region[1]);
+    assert(clipboard_paste(copied) && same(copied,"這則回覆可作為另一條路徑的起點。"));
+    assert(same(draft,"原對話尚未送出的草稿") && !requests);
     message_context(1);
     render(screenshot);
     press(KEY_DOWN);
@@ -707,6 +731,8 @@ static void conversation_read_smoke(const char *screenshot) {
     tap((struct ControlRect){46,THREAD_LIST_Y+THREAD_PITCH+2,81,32});
     assert(same(selection,"open-unread\tside\t9"));
     assert(open_thread_options(0));
+    assert(linux_context_menu_active() && !window_get(WIN_THREAD_OPTIONS)->open);
+    assert(thread_menu_caption(0)==T_thread_rename && thread_menu_caption(2)==T_chat_mark_read);
     render(screenshot);
     press(KEY_DOWN);
     press(KEY_DOWN);
@@ -744,11 +770,70 @@ static void conversation_read_smoke(const char *screenshot) {
     puts("未讀標記、前景收據、歷史跳轉、版本衝突與手動標記通過。");
 }
 
+// 與 Rust Session 透過 Unix socket 雙向通訊，依實際回報順序驅動桌面。
+static void receive_until(unsigned char kind,const char *value) {
+    for (;;) {
+        unsigned char header[5];
+        assert(fread(header,1,5,stdin)==5 && header[0]==0xa5 && header[1]==0x5a);
+        unsigned n=header[3]+256u*header[4];
+        static char buf[65536];
+        assert(n<65535 && fread(buf,1,n,stdin)==n);
+        buf[n]=0;
+        if (header[2]=='S') fprintf(stderr,"狀態 %s\n",buf);
+        on_frame((char)header[2],buf);
+        if (kind==header[2] && same(buf,value)) return;
+    }
+}
+static void chat_wire_roundtrip(void) {
+    wire_test=true;
+    wire_write('H',"");
+    receive_until(CONVERSATION_EDIT_FRAME,"ready");
+    wire_write('@',"advanced");
+    receive_until('@',"advanced");
+    assert(desktop_agent() && online && provider_ready);
+    copy(draft,sizeof draft,"一般對話");
+    submit();
+    receive_until('&',"");
+    assert(!busy && count==2 && !*draft);
+    assert(dialogue_models.count==2);
+    for (int i=0;i<dialogue_models.count;++i)
+        if (same(dialogue_models.items[i].name,"Qwen4-35B-A3B")) chat_choose_dialogue(i);
+    assert(same(dialogue_target,"Qwen4-35B-A3B"));
+    chat_effort_choose(chat_effort_count()-1);
+    int selected=effort_selection;
+    assert(selected>0);
+    wire_write('H',"");
+    receive_until(CONVERSATION_EDIT_FRAME,"ready");
+    assert(same(dialogue_target,"Qwen4-35B-A3B") && effort_selection==selected);
+    chat_choose_mode(1);
+    chat_select_size(3);
+    assert(picture_models.count==1);
+    chat_model_menu(320,80);
+    press(KEY_DOWN);
+    press(KEY_ENTER);
+    assert(strstr(draft,"--model z-image-turbo"));
+    append(draft,DRAFT,"--seed 12345 海邊的燈塔");
+    for (int turn=0;turn<2;++turn) {
+        fprintf(stderr,"送出 %s\n",draft);
+        submit();
+        receive_until('&',"");
+        fprintf(stderr,"完成後 %s\n",draft);
+        assert(!busy && count==4+turn*2 && chat_image_response(count-1));
+        assert(same(draft,"/generate --model z-image-turbo --size 768x432 "));
+        wire_write('H',"");
+        receive_until(CONVERSATION_EDIT_FRAME,"ready");
+        assert(same(chat_picture_model(),"z-image-turbo") && chat_size_index(NULL,NULL)==3);
+        assert(!*chat_visible_prompt() && !chat_image_source());
+        render(NULL);
+        if (!turn) append(draft,DRAFT,"雨後的森林");
+    }
+}
 int main(int argc,char **argv) {
-    assert(argc >= 2 && argc <= 4 && linux_font_load(argv[1]) >= 2);
+    assert(argc >= 2 && argc <= 5 && linux_font_load(argv[1]) >= 2);
     render(NULL);
     if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
     on_frame('H',"");
+    if (getenv("AOS_CHAT_WIRE_SMOKE")) { chat_wire_roundtrip(); return 0; }
     on_frame('B',"測試");
     on_frame('G',"zh-TW");
     const enum HomeMode modes[] = {HOME_DESKTOP,HOME_CONVERSATION,HOME_AGENT};
@@ -759,6 +844,380 @@ int main(int argc,char **argv) {
         assert(same(tr(desktop_mode_label(modes[i])),titles[i]));
         on_frame('@',tokens[i]);
         assert(desktop_mode() == modes[i]);
+    }
+    if (getenv("AOS_ARCHIVED_CONVERSATION_SMOKE") || getenv("AOS_CONTEXT_COMPACTION_SMOKE")) render(NULL);
+    if (getenv("AOS_CHAT_MENU_SMOKE")) {
+        on_frame(CONVERSATION_EDIT_FRAME,"ready");
+        on_frame('T',"");
+        on_frame('I',"source\t原始對話");
+        on_frame('I',"side\t另一則對話");
+        on_frame('C',"source");
+        render(NULL);
+        struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        struct ControlRect more=thread_options_box(agent_sidebar_width(area.w),THREAD_LIST_Y+THREAD_PITCH);
+        tap(more);
+        assert(linux_context_menu_active() && !window_get(WIN_THREAD_OPTIONS)->open);
+        assert(thread_menu_count()==2 && thread_menu_caption(0)==T_chat_quick_rename && thread_menu_icon(1)==IC_DELETE);
+        render(argc>=3 ? argv[2] : NULL);
+        press(KEY_ENTER);
+        assert(thread_options_editor() && same(thread_options_editor(),"另一則對話") && same(thread_options.id,"side"));
+        press(KEY_ESCAPE);
+        render(NULL);
+        tap(more);
+        assert(linux_context_menu_active());
+        press(KEY_DOWN);
+        press(KEY_ENTER);
+        assert(same(deleting_id,"side") && same(active,"source") && !delete_selected);
+        puts("對話列選單、重新命名、取消和刪除確認目標通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_MODELS_SMOKE")) {
+        on_frame('C',"source");
+        on_frame('m',"Qwen3-0.6B");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\tmedium");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-models\tQwen3-0.6B,low,medium\tQwen4-35B-A3B,low,high");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-images\tz-image-turbo\tz-image-turbo\tqwen-image-edit-2511-uncensored,edit\ternie-image-turbo-unfiltered-q8");
+        chat_effort_choose(2);
+        copy(draft,sizeof draft,"桌面測試");
+        render(NULL);
+        struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        int x=agent_sidebar_width(area.w)+26,end=area.w-24;
+        tap(chat_model_box(x,end,area.w,chat_toolbar(end)));
+        assert(linux_context_menu_active());
+        press(KEY_DOWN);
+        press(KEY_ENTER);
+        assert(same(dialogue_target,"Qwen4-35B-A3B") && effort_selection==0);
+        assert(chat_effort_count()==3 && chat_effort_caption(2)==T_chat_effort_high);
+        chat_effort_choose(2);
+        on_frame('H',"");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\tmedium");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-models\tQwen4-35B-A3B,low,high");
+        assert(same(dialogue_target,"Qwen4-35B-A3B") && chat_effort_caption(effort_selection)==T_chat_effort_high);
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-images\tz-image-turbo\tz-image-turbo\tqwen-image-edit-2511-uncensored,edit\ternie-image-turbo-unfiltered-q8");
+        copy(draft,sizeof draft,"/image --seed=1 天空");
+        tap(chat_model_box(x,end,area.w,chat_toolbar(end)));
+        press(KEY_DOWN);
+        press(KEY_DOWN);
+        press(KEY_ENTER);
+        assert(same(draft,"/image --seed=1 --model ernie-image-turbo-unfiltered-q8 天空"));
+        copy(draft,sizeof draft,"/edit-image \"/tmp/a b.jpg\" --strength 45% --seed=1 --model=z-image-turbo --preserve both 天空");
+        render(NULL);
+        tap(chat_model_box(x,end,area.w,chat_toolbar(end)));
+        press(KEY_DOWN);
+        render(argc>=3 ? argv[2] : NULL);
+        press(KEY_ENTER);
+        assert(same(draft,"/edit-image \"/tmp/a b.jpg\" --seed=1 --model qwen-image-edit-2511-uncensored --preserve both 天空"));
+        assert(!chat_toolbar(end).box[CHAT_STRENGTH].w && chat_keep_flags()==3);
+        tap(chat_model_box(x,end,area.w,chat_toolbar(end)));
+        press(KEY_UP);
+        press(KEY_UP);
+        press(KEY_ENTER);
+        assert(same(draft,"/edit-image \"/tmp/a b.jpg\" --seed=1 --preserve both 天空"));
+        assert(same(chat_picture_model(),"z-image-turbo"));
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-images\tz-image-turbo\tz-image-turbo\tqwen-image-edit-2511-uncensored,edit-auto");
+        assert(chat_instruction_edit() && !chat_toolbar(end).box[CHAT_STRENGTH].w);
+        copy(draft,sizeof draft,"/generate 把上一張改成深藍色");
+        chat_select_size(3);
+        assert(same(draft,"/generate --size 768x432 把上一張改成深藍色"));
+        assert(!chat_instruction_edit());
+        copy(draft,sizeof draft,"桌面測試");
+        action('Q',draft);
+        assert(same(selection,"desktop-select\tQwen4-35B-A3B\thigh\t桌面測試") && requests==1);
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-models\tQwen3-0.6B,low,medium");
+        assert(!*dialogue_target && effort_selection==0 && chat_effort_caption(2)==T_chat_effort_medium);
+        puts("桌面已安裝模型選單、思維強度、改圖參數和送出內容通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_COMPOSER_SMOKE")) {
+        on_frame('C',"source");
+        on_frame('m',"Qwen4-35B-A3B");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\thigh");
+        struct DockWorkspace a=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        render(argc>=3 ? argv[2] : NULL);
+        tap(chat_mode_box(a.w,a.h));
+        press(KEY_DOWN);press(KEY_ENTER);
+        chat_select_size(12);
+        assert(!*chat_visible_prompt());
+        press(KEY_BACKSPACE);
+        assert(same(draft,"/generate --size 832x1248 "));
+        linux_pointer(1,1,false,true);
+        render(argc>=4 ? argv[3] : NULL);
+        desktop_clipboard_paste("白色的杯子");
+        assert(same(chat_visible_prompt(),"白色的杯子"));
+        chat_image_chosen("/tmp/工作影像.png",active);
+        assert(same(chat_image_source(),"工作影像.png"));
+        assert(same(chat_visible_prompt(),"白色的杯子"));
+        render(argc>=5 ? argv[4] : NULL);
+        tap(chat_source_remove_box(chat_choice_box(a.w,a.h)));
+        assert(!chat_image_source() && same(draft,"/image --size 832x1248 白色的杯子"));
+        assert(!submitted);
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-images\tz-image-turbo\tz-image-turbo\tedit-only,edit");
+        copy(draft,sizeof draft,"/edit-image \"/tmp/test.png\" --model z-image-turbo --size 832x1248 --seed 55 --preserve both 換背景");
+        on_frame(ANSWER_CONTROL,"test-run");
+        on_frame(REPLY_INSTRUCTION,"ready\ttest-run\t1");
+        assert(!*draft && preserve_reply_draft);
+        on_frame('K',"");
+        assert(same(draft,"/generate --model z-image-turbo --size 832x1248 "));
+        copy(draft,sizeof draft,"/edit-image @1 --model edit-only --size auto 改色");
+        on_frame('K',"");
+        assert(same(draft,"/generate "));
+        copy(draft,sizeof draft,"/generate --size 832x1248 測試");
+        on_frame(REPLY_INSTRUCTION,"ready\ttest-run\t1");
+        copy(draft,sizeof draft,"新的指示");
+        on_frame('K',"");
+        assert(same(draft,"新的指示"));
+        puts("兩行輸入區、尺寸與模式、隱藏指令、原圖移除和描述保留通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_FILES_SMOKE")) {
+        char dir[]="/tmp/aos-attach.XXXXXX";
+        assert(mkdtemp(dir) && !setenv("AGENTICOS_CONVERSATION_DRAFT_DIR",dir,1));
+        on_frame('C',"first");
+        on_frame('m',"測試模型");
+        copy(draft,sizeof draft,"請幫我整理會議重點");
+        render(NULL);
+        struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        tap(chat_attach_box(area.w,area.h));
+        assert(window_focus()==WIN_FILE_PICKER);
+        wait_image_picker();
+        press(KEY_END);
+        press(KEY_ENTER);
+        wait_image_picker();
+        assert(same(chat_file,"/tmp/高.txt") && same(draft,"請幫我整理會議重點"));
+        assert(!submitted && !requests);
+        chat_choose_mode(1);
+        assert(status_id==T_chat_file_mode && !chat_image_prompt(draft));
+        tap(chat_file_remove_box(chat_compose_field(area.w,area.h)));
+        assert(!*chat_file && same(draft,"請幫我整理會議重點"));
+        clipboard_begin_files();
+        copy(clipboard_files.path,sizeof clipboard_files.path,"/tmp/工作記錄 12月.txt");
+        on_key(KEY_LEFT_CTRL,true);press(KEY_PASTE);on_key(KEY_LEFT_CTRL,false);
+        assert(same(chat_file,clipboard_files.path));
+        render(argc>=3 ? argv[2] : NULL);
+        on_frame('C',"second");
+        assert(!*chat_file && !*draft);
+        chat_file_chosen("/tmp/高.txt","first");
+        assert(!*chat_file);
+        on_frame('C',"first");
+        assert(same(chat_file,clipboard_files.path) && same(draft,"請幫我整理會議重點"));
+        assert(!chat_attach_file("/tmp",active) && !chat_attach_file("/tmp/missing",active));
+        assert(!chat_attach_file("/tmp/empty",active) && !chat_attach_file("/tmp/huge",active));
+        assert(same(chat_file,clipboard_files.path));
+        memset(draft,'a',sizeof draft-1);
+        draft[sizeof draft-1]=0;
+        action('Q',draft);
+        assert(!busy && !submitted && status_id==T_chat_file_limit);
+        copy(draft,sizeof draft,"摘要");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\thigh");
+        chat_effort_choose(2);
+        action('Q',draft);
+        assert(requests==1 && same(selection,"desktop-ask\thigh\t摘要\n\n[附件] /tmp/工作記錄 12月.txt"));
+        copy(answer_id,sizeof answer_id,"attach-run");
+        on_frame(REPLY_INSTRUCTION,"ready\tattach-run\t1");
+        assert(!*chat_file && !*draft);
+        on_frame('K',"");
+        assert(!*chat_file && !*draft && !access(clipboard_files.path,F_OK));
+        busy=false;
+        on_frame(ANSWER_CONTROL,"");
+        copy(clipboard_files.path,sizeof clipboard_files.path,"/tmp/我的 \"照片\".PnG");
+        assert(desktop_chat_paste_file() && same(chat_file,clipboard_files.path) && !chat_image_prompt(draft));
+        chat_choose_mode(1);
+        assert(!*chat_file && same(draft,"圖生圖： \"/tmp/我的 \"\"照片\"\".PnG\" "));
+        puts("對談選檔、移除、貼上、跨對話草稿隔離、附件送出及切換改圖通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_PASTE_SMOKE")) {
+        char dir[]="/tmp/aos-paste.XXXXXX";
+        assert(mkdtemp(dir) && !setenv("AGENTICOS_CONVERSATION_DRAFT_DIR",dir,1));
+        on_frame('C',"paste");
+        copy(draft,sizeof draft,"/image --size 768x432 --seed=12 山景");
+        render(NULL);
+        clipboard_begin_files();
+        copy(clipboard_files.path,sizeof clipboard_files.path,"/tmp/a \"b\".WeBP");
+        clipboard_files.cut=true;
+        on_key(KEY_LEFT_CTRL,true);
+        press(KEY_PASTE);
+        on_key(KEY_LEFT_CTRL,false);
+        assert(same(draft,"圖生圖： \"/tmp/a \"\"b\"\".WeBP\" --size 768x432 --seed=12 山景"));
+        assert(clipboard_files.cut && !submitted);
+        clipboard_begin_files();
+        copy(clipboard_files.path,sizeof clipboard_files.path,"/");
+        clipboard_files.group.names=calloc(2,sizeof(char *));
+        clipboard_files.group.names[0]=strdup("照片.JPEG");
+        clipboard_files.group.names[1]=strdup("其他.jpg");
+        clipboard_files.group.count=2;
+        assert(desktop_chat_paste_file() && status_id==T_chat_paste_image_error && strstr(draft,"WeBP"));
+        free(clipboard_files.group.names[1]);
+        clipboard_files.group.count=1;
+        assert(desktop_chat_paste_file() && same(draft,"圖生圖： \"/照片.JPEG\" --size 768x432 --seed=12 山景"));
+        clipboard_begin_files();
+        copy(clipboard_files.path,sizeof clipboard_files.path,"/tmp/a.txt");
+        assert(desktop_chat_paste_file() && strstr(draft,"照片.JPEG"));
+        const char png[]=
+          "iVBORw0KGgoAAAANSUhEUgAAAEgAAAA4CAIAAADRrSnRAAAAXElEQVR4nO3PAQkAIBDAwC9iLrPbxhgyOViA"
+          "3Zy1v2yeH4CBgSUDqwVWC6wWWC2wWmC1wGqB1QKrBVYLrBZYLbBaYLXAaoHVAqsFVgusFlgtsFpgtcBqgdUC"
+          "q3UBi+N97ePdIbQAAAAASUVORK5CYII=";
+        assert(clipboard_take_image(strdup(png),sizeof png-1));
+        char paths[2][512];
+        for (int i=0;i<2;++i) {
+            on_key(KEY_LEFT_CTRL,true);
+            press(KEY_PASTE);
+            on_key(KEY_LEFT_CTRL,false);
+            assert(sscanf(draft,"圖生圖： \"%511[^\"]",paths[i])==1);
+            assert(strstr(paths[i],dir)==paths[i] && strstr(draft,"--size 768x432 --seed=12 山景"));
+            struct stat st;
+            assert(!stat(paths[i],&st) && (st.st_mode&0777)==0600);
+            FILE *fp=fopen(paths[i],"rb");
+            unsigned char buf[512];
+            size_t len;
+            uint8_t *decoded=clipboard_read_png(&len);
+            assert(fp && decoded && fread(buf,1,sizeof buf,fp)==len && !memcmp(buf,decoded,len));
+            fclose(fp);
+            free(decoded);
+        }
+        assert(!same(paths[0],paths[1]) && !submitted);
+        assert(clipboard_copy("夕陽"));
+        on_key(KEY_LEFT_CTRL,true);
+        press(KEY_PASTE);
+        on_key(KEY_LEFT_CTRL,false);
+        assert(ends_with(draft,"山景夕陽"));
+        on_frame(CONVERSATION_EDIT_FRAME,"draft-deleted\tother");
+        assert(!access(paths[0],F_OK));
+        on_frame(CONVERSATION_EDIT_FRAME,"draft-deleted\tpaste");
+        assert(!*draft && access(paths[0],F_OK) && access(paths[1],F_OK));
+        assert(!rmdir(dir));
+        puts("圖片檔案與 PNG 貼上、選項保留、文字貼上及刪除對話清理通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_MODE_SMOKE")) {
+        on_frame('C',"source");
+        struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        for (int w=520;w<=1280;++w) {
+            struct ControlRect mode=chat_mode_box(w,area.h),plus=chat_attach_box(w,area.h);
+            if (mode.w) assert(plus.w && mode.x+mode.w<plus.x);
+            if (plus.w) {
+                struct ControlRect opt=chat_choice_box(w,area.h),send=chat_compose_box(w,area.h,false);
+                assert(plus.x+plus.w<send.x);
+                if (opt.w) assert(plus.x+plus.w<opt.x && opt.x+opt.w<send.x);
+            }
+        }
+        struct ControlRect mode=chat_mode_box(area.w,area.h);
+        render(NULL);
+        tap(mode);
+        assert(linux_context_menu_active());
+        press(KEY_DOWN);
+        render(argc>=3 ? argv[2] : NULL);
+        press(KEY_ENTER);
+        assert(chat_image_prompt(draft) && !submitted);
+        action('Q',draft);
+        assert(!busy && !submitted && status_id==T_chat_image_missing);
+        copy(draft,sizeof draft,"/edit-image \"/tmp/a b.png\" --strength 45% --size auto --seed=42 藍天");
+        tap(mode);
+        press(KEY_UP);
+        press(KEY_ENTER);
+        assert(same(draft,"藍天"));
+        copy(draft,sizeof draft,"夕陽");
+        tap(mode);
+        press(KEY_DOWN);
+        press(KEY_ENTER);
+        assert(same(draft,"/edit-image \"/tmp/a b.png\" --strength 45% --size auto --seed=42 夕陽"));
+        chat_choose_mode(0);
+        on_frame('C',"other");
+        copy(draft,sizeof draft,"山丘");
+        chat_choose_mode(1);
+        assert(same(draft,"/generate 山丘"));
+        tap(mode);
+        press(KEY_ESCAPE);
+        assert(same(draft,"/generate 山丘") && !submitted);
+        puts("對談、生圖、改圖模式、取消與跨對話隔離通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_CHOICE_SMOKE")) {
+        on_frame('C',"source");
+        copy(draft,sizeof draft,"/image sky");
+        render(NULL);
+        struct DockWorkspace area=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        struct ControlRect face=chat_keep_box(area.w,area.h,0),pose=chat_keep_box(area.w,area.h,1);
+        struct ControlRect plus=chat_attach_box(area.w,area.h),send=chat_compose_box(area.w,area.h,false);
+        struct ControlRect input=chat_text_box(area.w,area.h);
+        assert(input.y+input.h<face.y && face.y==send.y && pose.y==send.y);
+        assert(plus.x+plus.w<face.x && face.x+face.w<pose.x && pose.x+pose.w<send.x);
+        for (int w=400;w<area.w;w+=10) {
+            struct ControlRect add=chat_attach_box(w,area.h);
+            if (!add.w) continue;
+            struct ControlRect first=chat_keep_box(w,area.h,0),last=chat_keep_box(w,area.h,1);
+            struct ControlRect text=chat_text_box(w,area.h);
+            assert(first.x>=text.x && first.x+first.w<last.x && last.x+last.w<=text.x+text.w);
+            assert(text.y+text.h<first.y && text.h==input.h);
+            assert(last.y+last.h<=add.y || (first.x>add.x+add.w && last.x+last.w<chat_compose_box(w,area.h,false).x));
+        }
+        tap(face); tap(pose);
+        assert(pending_keep==3 && same(draft,"/image sky"));
+        chat_image_chosen("/tmp/照片.png",active);
+        assert(chat_keep_flags()==3 && same(chat_visible_prompt(),"sky"));
+        copy(draft,sizeof draft,"/image sky");
+        for (int i=1;i<=IMAGE_AUTO_INDEX;++i) {
+            next_size(chat_choice_box(area.w,area.h));
+            assert(chat_size_index(NULL,NULL)==i%IMAGE_AUTO_INDEX);
+        }
+        copy(draft,sizeof draft,"/edit-image \"/tmp/a b.png\" --model=test --seed=42 --size auto --strength 45% 天空");
+        render(NULL);
+        tap(face);
+        assert(chat_keep_flags()==1);
+        tap(pose);
+        assert(chat_keep_flags()==3);
+        render(argc>=4 ? argv[3] : NULL);
+        tap(chat_choice_box(area.w,area.h));
+        for (int i=0;i<4;++i) press(KEY_UP);
+        render(argc>=3 ? argv[2] : NULL);
+        press(KEY_ENTER);
+        assert(same(draft,"/edit-image \"/tmp/a b.png\" --model=test --seed=42 --size 1280x720 --strength 45% --preserve both 天空"));
+        copy(draft,sizeof draft,"/edit-image @1 --face-box=1,1,99,99 --preserve=both --seed @2 sky");
+        tap(face);
+        assert(same(draft,"/edit-image @1 --preserve pose --seed @2 sky"));
+        tap(pose);
+        assert(same(draft,"/edit-image @1 --seed @2 sky"));
+        tap(chat_choice_box(area.w,area.h));
+        on_frame('C',"next");
+        assert(!linux_context_menu_active());
+        puts("圖片尺寸分組、保留人臉及姿勢、切換對話通過。");
+        return 0;
+    }
+    if (getenv("AOS_CHAT_EFFORT_SMOKE")) {
+        on_frame('C',"source");
+        on_frame('m',"測試模型");
+        assert(same(linux_usage_model(),"測試模型"));
+        copy(draft,sizeof draft,"/edit-image @1 --model sample --preserve both --face-box 1,1,99,99 --size 576x432 --strength 45% sky");
+        assert(same(chat_image_ratio(),"4:3") && chat_image_strength(NULL)==45);
+        chat_select_size(2);
+        assert(same(draft,"/edit-image @1 --model sample --preserve both --face-box 1,1,99,99 --size 624x416 --strength 45% sky"));
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\thigh");
+        assert(chat_effort_count()==3 && chat_effort_caption(2)==T_chat_effort_high);
+        on_frame('u',"原始需求");
+        on_frame('a',"## 第一則\n");
+        on_frame(0x1e,"**分段回覆**");
+        copy(draft,sizeof draft,"保留草稿");
+        render(NULL);
+        char copied[CLIPBOARD_CAPACITY];
+        tap(chat_branch.copy_region[0]);
+        assert(clipboard_paste(copied) && same(copied,"原始需求"));
+        tap(chat_branch.copy_region[1]);
+        assert(clipboard_paste(copied) && same(copied,"## 第一則\n**分段回覆**"));
+        assert(same(draft,"保留草稿") && !requests);
+        struct DockWorkspace workspace=desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+        tap(chat_choice_box(workspace.w,workspace.h));
+        assert(linux_context_menu_active());
+        press(KEY_DOWN);
+        press(KEY_DOWN);
+        render(argc>=3 ? argv[2] : NULL);
+        press(KEY_ENTER);
+        assert(chat_effort_selected(2) && !linux_context_menu_active());
+        action('Q',draft);
+        assert(same(selection,"desktop-ask\thigh\t保留草稿") && requests==1);
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\ton");
+        assert(chat_effort_selected(0) && chat_effort_count()==2);
+        puts("桌面思維強度選單、模型切換、逐則複製與草稿保留通過。");
+        return 0;
     }
     if (getenv("AOS_CHAT_IMAGE_PICKER_SMOKE")) {
         image_picker_smoke();
@@ -866,8 +1325,23 @@ int main(int argc,char **argv) {
         on_frame(CONVERSATION_EDIT_FRAME,image_part);
         assert(chat_branch.images[1].parts == (unsigned)part+1);
     }
-    assert(chat_branch.images[1].pixels[25599] == 0xff0000);
+    assert(CHAT_IMAGE_SIDE==128 && chat_branch.images[1].pixels[128*128-1] == 0xff0000);
+    assert(same(chat_image_response(1),tr(T_chat_generated)));
+    copy(history[0].text,sizeof history[0].text,"/edit-image test");
+    assert(same(chat_image_response(1),tr(T_chat_edited)));
+    copy(history[0].text,sizeof history[0].text,"原先的需求");
     assert(same(chat_branch.images[1].path,"/tmp/test.png"));
+    assert(same(chat_prompt_text("/edit-image \"/tmp/a b.jpg\" --size 832x1248 --preserve both 換背景"),"換背景"));
+    assert(same(chat_prompt_text("普通文字 --size 1"),"普通文字 --size 1"));
+    assert(same(chat_prompt_text("/generate --seed"),"/generate --seed"));
+    scroll=100;
+    render(argc>=5 ? argv[4] : NULL);
+    assert(history[1].measured_plain);
+    chat_branch.revision=0;
+    render(NULL);
+    assert(!history[1].measured_plain);
+    chat_branch.revision=6;
+    scroll=0;
     render(NULL);
     assert(chat_branch.images[1].hit.w == CHAT_IMAGE_SIDE && chat_branch.images[1].hit.h > 0);
     assert(chat_branch.images[1].edit.w == CONTROL_QUICK_WIDTH);
@@ -878,16 +1352,14 @@ int main(int argc,char **argv) {
     render(NULL);
     struct ChatToolbar image_tools = chat_toolbar(area.w-24);
     struct ControlRect strength = image_tools.box[CHAT_STRENGTH];
-    assert(strength.w>0 && strength.x+strength.w<=image_tools.box[CHAT_PICK_IMAGE].x);
+    assert(strength.w>0 && strength.x+strength.w<=area.w-24);
     assert(image_tools.strength==65);
     for (int width=520; width<=1200; ++width) {
         struct ChatToolbar layout=chat_toolbar(width-24);
         struct ControlRect b=layout.box[CHAT_STRENGTH];
         if (!b.w) continue;
-        struct ControlRect size=layout.box[CHAT_SIZE];
-        assert(layout.left>=agent_sidebar_width(width)+24 && layout.left==(size.w ? size.x : b.x));
-        if (size.w) assert(size.x+size.w+CONTROL_QUICK_GAP==b.x);
-        assert(b.x+b.w+CONTROL_QUICK_GAP==layout.box[CHAT_PICK_IMAGE].x);
+        assert(layout.left>=agent_sidebar_width(width)+24);
+        assert(b.x+b.w<=width-24);
     }
     tap(strength);
     assert(same(draft,"圖生圖： \"/tmp/second file.png\" --strength 80% 未送出的草稿"));

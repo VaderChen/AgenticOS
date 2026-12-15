@@ -1,24 +1,31 @@
 //! 依多欄統計，保留第一次出現的順序及數字原文。
-use super::{LIMIT, lookup};
+use super::{LIMIT, coalesce::Selector};
 use anyhow::{Result, ensure};
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::fmt::Write;
 
-pub(super) struct Groups {
-    columns: Vec<(String, Vec<String>)>,
+pub(super) struct Groups<'a> {
+    // 只有要求明細時才借用各列，依群組首次出現的序號保存。
+    rows: Option<Vec<Vec<&'a str>>>,
+    columns: Vec<(String, Selector)>,
     counts: HashMap<String, (usize, usize)>,
     bytes: usize,
     key: String,
 }
 
-impl Groups {
-    pub(super) fn new(columns: Vec<(String, Vec<String>)>) -> Result<Self> {
+impl<'a> Groups<'a> {
+    pub(super) fn new(columns: Vec<(String, Selector)>, include_rows: bool) -> Result<Self> {
         ensure!(
             columns.iter().all(|(name, _)| name != "\"count\""),
             "分組欄名不可使用 count"
         );
+        ensure!(
+            !include_rows || columns.iter().all(|(name, _)| name != r#""rows""#),
+            "保留明細時分組欄名不可使用 rows"
+        );
         Ok(Self {
+            rows: include_rows.then(Vec::new),
             columns,
             counts: HashMap::new(),
             bytes: 2,
@@ -26,15 +33,26 @@ impl Groups {
         })
     }
 
-    pub(super) fn push(&mut self, row: &RawValue, index: usize) -> Result<()> {
+    pub(super) fn push(&mut self, row: &'a RawValue, index: usize) -> Result<()> {
         build_key(&self.columns, &mut self.key, row, index)?;
-        if let Some((_, count)) = self.counts.get_mut(&self.key) {
+        let order = if let Some((order, count)) = self.counts.get_mut(&self.key) {
             *count += 1;
+            *order
         } else {
             let order = self.counts.len();
             self.bytes += self.key.len() + r#","count":1}"#.len() + usize::from(order != 0);
             ensure!(self.bytes <= LIMIT, "分組結果超過 256 KiB");
             self.counts.insert(self.key.clone(), (order, 1));
+            order
+        };
+        if let Some(rows) = &mut self.rows {
+            if order == rows.len() {
+                self.bytes += r#","rows":[]"#.len();
+                rows.push(Vec::new());
+            }
+            self.bytes += row.get().len() + usize::from(!rows[order].is_empty());
+            ensure!(self.bytes <= LIMIT, "分組結果超過 256 KiB");
+            rows[order].push(row.get());
         }
         Ok(())
     }
@@ -46,7 +64,18 @@ impl Groups {
             if order != 0 {
                 output.push(',');
             }
-            write!(output, "{key},\"count\":{count}}}")?;
+            write!(output, "{key},\"count\":{count}")?;
+            if let Some(rows) = &self.rows {
+                output.push_str(r#","rows":["#);
+                for (i, raw) in rows[order].iter().enumerate() {
+                    if i != 0 {
+                        output.push(',');
+                    }
+                    output.push_str(raw);
+                }
+                output.push(']');
+            }
+            output.push('}');
             ensure!(output.len() < LIMIT, "分組結果超過 256 KiB");
         }
         Ok(())
@@ -54,7 +83,7 @@ impl Groups {
 }
 
 fn build_key(
-    columns: &[(String, Vec<String>)],
+    columns: &[(String, Selector)],
     key: &mut String,
     row: &RawValue,
     index: usize,
@@ -63,7 +92,7 @@ fn build_key(
     key.clear();
     for (i, (name, path)) in columns.iter().enumerate() {
         let raw =
-            lookup(row, path).map_err(|e| anyhow::anyhow!("第 {index} 列第 {} 欄，{e}", i + 1))?;
+            path.pick(row).map_err(|e| anyhow::anyhow!("第 {index} 列第 {} 欄，{e}", i + 1))?;
         ensure!(
             !raw.starts_with(['{', '[']),
             "第 {index} 列第 {} 欄須為純量",
@@ -93,7 +122,7 @@ pub(super) enum Keep {
 
 // 只借用原始列，保留未選欄位和數字精度。序號跨越 JSONL 中的各個陣列。
 pub(super) struct Dedup<'a> {
-    columns: Vec<(String, Vec<String>)>,
+    columns: Vec<(String, Selector)>,
     keep: Keep,
     rows: HashMap<String, (usize, &'a str)>,
     key: String,
@@ -102,7 +131,7 @@ pub(super) struct Dedup<'a> {
 }
 
 impl<'a> Dedup<'a> {
-    pub(super) fn new(columns: Vec<(String, Vec<String>)>, keep: Keep) -> Self {
+    pub(super) fn new(columns: Vec<(String, Selector)>, keep: Keep) -> Self {
         Self {
             columns,
             keep,

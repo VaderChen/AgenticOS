@@ -407,7 +407,7 @@ void audio_devices_draw(int w,int h) {
                    info.route==MEDIA_ROUTE_HRTF ? T_audio_source_hrtf :
                    info.route==MEDIA_ROUTE_SPATIAL_DEVICE ? T_audio_source_spatial_device :
                    media_host_streaming() ? T_audio_source_idle : T_audio_source_unconfirmed;
-    snprintf(label,sizeof label,"%s · %s%s · %s",tr(media_host_streaming()?T_netflix_app:T_media_title),
+    snprintf(label,sizeof label,"%s · %s%s · %s",tr(media_host_spotify()?T_spotify_app:media_host_streaming()?T_netflix_app:T_media_title),
              channels,rate,tr(route));
     rounded(12,h-68,w-24,26,6,TINT);
     control_fit_caption((struct ControlRect){16,h-68,w-32,26},label,ACCENT,13,true);

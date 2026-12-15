@@ -122,6 +122,7 @@ static enum PlacementResult widget_place(const char *args) {
 /* 只回傳版面及已翻譯的卡片名稱，不回傳剪貼簿、對話、便條或行程內容。 */
 size_t desktop_widgets_request(const char *action,char *out,size_t size) {
   if (screen_guard_active()) return 0;
+  if (!strncmp(action,"focus\t",6)) return focus_request(action+6,out,size);
   if (!strncmp(action,"place\t",6)) {
     enum PlacementResult result=widget_place(action+6);
     if (result==PLACE_DENIED) return 0;

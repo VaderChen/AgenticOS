@@ -20,7 +20,6 @@ static int catalog_extra(void) {
 #define LEGACY_TOP (173 + 3*catalog_extra())
 #define LEGACY_ROW (CATALOG_ROW + 6)
 #define CATEGORY_ROW (30 + catalog_extra())
-#define CATEGORY_WIDTH (128 + 6*catalog_extra())
 enum { CATALOG_ALL = 0, CATALOG_INSTALLED = 7 };
 static const struct { unsigned title; int id; } categories[] = {
     {T_app_category_installed,CATALOG_INSTALLED},
@@ -46,7 +45,7 @@ static bool running;
 static struct {
     int serial, category, top, start, total, visible, requested_top;
     uint64_t deadline;
-    bool modern, legacy, pending, accepting, timed_out;
+    bool modern, legacy, pending, accepting, timed_out, show_system_tools;
 } catalog = {.visible=6};
 #ifdef AGENTICOS_LINUX
 static struct {
@@ -227,10 +226,12 @@ static void request_catalog(void) {
     append(request,sizeof request,"\t");
     append_number(request,sizeof request,(unsigned)catalog.visible);
 #ifdef AGENTICOS_LINUX
-    if (*search.query) {
+    bool include_tools = categories[catalog.category].id == CATALOG_INSTALLED && catalog.show_system_tools;
+    if (*search.query || include_tools) {
         append(request,sizeof request,"\t");
         append(request,sizeof request,search.query);
     }
+    if (include_tools) append(request,sizeof request,"\tsystem");
 #endif
     catalog.requested_top = catalog.top;
     catalog.timed_out = false;
@@ -377,6 +378,15 @@ static void draw_package(int i,int index,int x,int end,int y) {
 }
 
 
+static int category_width(void) {
+    int width = 128 + 6*catalog_extra();
+#ifdef AGENTICOS_LINUX
+    int required = text_width(tr(T_app_show_system_tools))+CONTROL_SWITCH_WIDTH+30;
+    if (required > width) width = required;
+#endif
+    return width;
+}
+#define CATEGORY_WIDTH category_width()
 static int catalog_list_x(void) { return SIDE+26+CATEGORY_WIDTH+12; }
 static int catalog_last(void) { return catalog.total > catalog.visible ? catalog.total-catalog.visible : 0; }
 
@@ -489,6 +499,23 @@ void app_scroll_tick(uint64_t now) {
 }
 #endif
 
+#ifdef AGENTICOS_LINUX
+static struct ControlRect system_tools_box(int h) {
+    int height = 36+catalog_extra();
+    return (struct ControlRect){SIDE+26,h-20-height,CATEGORY_WIDTH,height};
+}
+#endif
+
+static int category_row_height(int h) {
+#ifdef AGENTICOS_LINUX
+    int available = (system_tools_box(h).y-8-CATALOG_TOP)/CATEGORY_COUNT;
+    if (available < CATEGORY_ROW) return available > 0 ? available : 1;
+#else
+    (void)h;
+#endif
+    return CATEGORY_ROW;
+}
+
 static void draw_catalog(int w,int h,int left,int right,const char *status) {
     int rows = (h-CATALOG_TOP-84)/CATALOG_ROW;
     int visible = rows < 1 ? 1 : rows > CATALOG_WINDOW ? CATALOG_WINDOW : rows;
@@ -496,15 +523,16 @@ static void draw_catalog(int w,int h,int left,int right,const char *status) {
         catalog.visible = visible;
         set_catalog_top(catalog.top);
     }
+    int row_height = category_row_height(h), width = CATEGORY_WIDTH;
     int list = catalog_list_x(), end = right-22;
     for (int i = 0; i < CATEGORY_COUNT; ++i) {
-        int y = CATALOG_TOP+i*CATEGORY_ROW;
+        int y = CATALOG_TOP+i*row_height;
 #ifdef AGENTICOS_LINUX
-        control_row(left,y,CATEGORY_WIDTH,CATEGORY_ROW-2,i == catalog.category);
-        row_label(left+10,y,CATEGORY_WIDTH-20,CATEGORY_ROW-2,tr(categories[i].title),INK,1,false);
+        control_row(left,y,width,row_height-2,i == catalog.category);
+        row_label(left+10,y,width-20,row_height-2,tr(categories[i].title),INK,1,false);
 #else
-        if (i == catalog.category) rect(left,y,CATEGORY_WIDTH,CATEGORY_ROW-2,TINT);
-        label(left+8,y+5,tr(categories[i].title),INK,1,left+CATEGORY_WIDTH-4);
+        if (i == catalog.category) rect(left,y,width,row_height-2,TINT);
+        label(left+8,y+5,tr(categories[i].title),INK,1,left+width-4);
 #endif
     }
     if (catalog_window_ready()) {
@@ -526,6 +554,8 @@ static void draw_catalog(int w,int h,int left,int right,const char *status) {
         }
     } else if (!catalog.pending) label(list+10,CATALOG_TOP+12,tr(T_monitor_unavailable),DIM,1,end);
 #ifdef AGENTICOS_LINUX
+    if (categories[catalog.category].id == CATALOG_INSTALLED)
+        control_switch_row(system_tools_box(h),tr(T_app_show_system_tools),catalog.show_system_tools,false);
     scroll_bar_draw(catalog_bar(w,h),&catalog_scroll);
     if (shell_dock_full()) status = tr(T_dock_full);
 #else
@@ -699,9 +729,16 @@ bool app_click(int mx, int my, int w, int h) {
                 desktop_commit_input();
                 app_search_finish();
             }
+            if (categories[catalog.category].id == CATALOG_INSTALLED && control_contains(system_tools_box(h),mx,my)) {
+                catalog.show_system_tools = !catalog.show_system_tools;
+                clear_catalog_rows();
+                request_catalog();
+                return true;
+            }
 #endif
-            if (mx < x+CATEGORY_WIDTH && my >= CATALOG_TOP && my < CATALOG_TOP+CATEGORY_COUNT*CATEGORY_ROW) {
-                select_category((my-CATALOG_TOP)/CATEGORY_ROW);
+            int row_height = category_row_height(h);
+            if (mx < x+CATEGORY_WIDTH && my >= CATALOG_TOP && my < CATALOG_TOP+CATEGORY_COUNT*row_height) {
+                select_category((my-CATALOG_TOP)/row_height);
                 return true;
             }
 #ifdef AGENTICOS_LINUX

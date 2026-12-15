@@ -27,6 +27,18 @@ int main(int argc,char **argv) {
   assert(!desktop_widgets_request("show\tbad-id",response,sizeof response));
   assert(!desktop_widgets_request("hide\tclock\textra",response,sizeof response));
   assert(!keyboard_request("toggle",response,sizeof response));
+  if (!strcmp(argv[1],"focus-expiry")) {
+    assert(!desktop_widgets_request("focus\tstart",response,8));
+    assert(desktop_widgets_request("focus\tstart",response,sizeof response));
+    desktop_design_tick(hal.millis()+1500001);
+    assert(desktop_widgets_request("focus\tstatus",response,sizeof response));
+    assert(!strcmp(response,"v1\tfinished\t0\t1500000\n"));
+    assert(!desktop_widgets_request("focus\tresume",response,sizeof response));
+    assert(desktop_widgets_request("focus\tstart",response,sizeof response));
+    assert(!strcmp(response,"v1\trunning\t1500000\t1500000\n"));
+    puts("番茄鐘到期與重新開始通過");
+    return 0;
+  }
   desktop_open_start();
   struct pollfd fds[DESKTOP_OPEN_FDS+1];
   desktop_open_waiters(fds);

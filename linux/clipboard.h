@@ -19,6 +19,8 @@ bool clipboard_take_image(char *encoded,size_t bytes);
 const char *clipboard_image(size_t *bytes);
 bool clipboard_guest_available(void);
 bool clipboard_host_has_image(void);
+uint8_t *clipboard_read_png(size_t *length);
+bool clipboard_single_file(char *path,size_t capacity);
 void *clipboard_read_host_image(size_t *bytes);
 bool clipboard_offer_bitmap(void *data,size_t bytes,uint64_t revision);
 bool clipboard_has_text(void);

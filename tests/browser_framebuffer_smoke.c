@@ -24,6 +24,12 @@ static void track_free(void *ptr) {
 static uint64_t test_millis(void) { return 1; }
 const Hardware hal = {.millis=test_millis};
 void webview_defer_prewarm(bool defer) { (void)defer; }
+static bool resizing, splitting;
+bool linux_host_fullscreen_supported(void) { return false; }
+void desktop_message_publish(uint32_t topic,uint64_t changed) { (void)topic; (void)changed; }
+void send_frame(char type,const char *text) { (void)type; (void)text; assert(0); }
+bool window_resizing(enum WinId id) { return id == WIN_BROWSER && resizing; }
+bool windows_splitting(void) { return splitting; }
 static bool visible = true;
 static bool screen_awake = true;
 static bool locked;
@@ -1096,6 +1102,14 @@ static void check_viewport(void) {
   assert(poll(&requests,1,30) == 0);
   pthread_mutex_lock(&lock);
   assert(width == W && height == H && first_content);
+  struct BrowserFrame original = visible_frame();
+  for (int i=0;i<160;++i) {
+    resizing = i<80;
+    splitting = !resizing;
+    set_viewport(500+i,350+i);
+    assert(!viewport.pending && visible_frame().data == original.data);
+  }
+  resizing = splitting = false;
   set_viewport(756,500);
   set_viewport(1188,650); /* 調整期間只保留最後一個尺寸。 */
   pthread_mutex_unlock(&lock);
@@ -1114,6 +1128,9 @@ static void check_viewport(void) {
   assert(!memcmp(request,incremental,sizeof incremental));
   pthread_mutex_lock(&lock);
   assert(width == 1188 && height == 650 && !viewport.pending);
+  struct BrowserFrame retained = visible_frame();
+  assert(!first_content && retained.data == original.data && retained.w==W && retained.h==H);
+  assert(retained.data != pixels && !memcmp(retained.data,expected,sizeof expected));
   struct BrowserPoint point;
   assert(pointer_position(800,330,1188,650,false,&point) && point.x == 800 && point.y == 330);
   set_viewport(2560,1440);
@@ -1135,6 +1152,10 @@ static void check_viewport(void) {
   take(10);
   check_frame();
   acknowledge();
+  pthread_mutex_lock(&lock);
+  assert(!previous_frame.data && visible_frame().data==pixels);
+  pthread_mutex_unlock(&lock);
+  puts("瀏覽器拖曳與分割調整、跨尺寸保留上一幀、畫面交接通過。");
   puts("Chrome 視窗尺寸協商、拒絕回退、連續調整和指標座標通過。");
 }
 

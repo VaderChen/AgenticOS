@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "conversation-draft.h"
 #include "../kernel/ui.h"
+#include <dirent.h>
+#include <sys/random.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -101,4 +103,59 @@ bool conversation_draft_save(const char *id, const char *text) {
     }
     close(dir);
     return saved;
+}
+
+// 各張貼圖都有獨立檔名，後續貼上不會覆寫先前送交模型的原圖。
+static int image_directory(const char *id,bool create,char name[NAME_BYTES+8]) {
+    memcpy(name,"images-",7);
+    if (!draft_name(id,name+7)) return -1;
+    int dir=draft_directory(create);
+    if (dir<0) return -1;
+    if (create && mkdirat(dir,name,0700) && errno!=EEXIST) { close(dir); return -1; }
+    int fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    close(dir);
+    if (fd<0) return -1;
+    struct stat st;
+    if (!fstat(fd,&st) && st.st_uid==geteuid() && !(st.st_mode&077)) return fd;
+    close(fd);
+    return -1;
+}
+bool conversation_image_save(const char *id,const void *data,size_t length,char *path,size_t capacity) {
+    const char *root=getenv(DRAFT_DIR_ENV);
+    uint64_t token;
+    if (!root || *root!='/' || !length || getrandom(&token,sizeof token,0)!=sizeof token) return false;
+    char folder[NAME_BYTES+8],name[24];
+    int dir=image_directory(id,true,folder);
+    if (dir<0) return false;
+    snprintf(name,sizeof name,"%016llx.png",(unsigned long long)token);
+    int n=snprintf(path,capacity,"%s/%s/%s",root,folder,name);
+    if (n<0 || (size_t)n>=capacity) { close(dir); return false; }
+    int fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    if (fd<0) { close(dir); return false; }
+    size_t offset=0;
+    while (offset<length) {
+        ssize_t written=write(fd,(const char *)data+offset,length-offset);
+        if (written<0 && errno==EINTR) continue;
+        if (written<=0) break;
+        offset+=(size_t)written;
+    }
+    bool ok=!close(fd) && offset==length;
+    if (!ok) unlinkat(dir,name,0);
+    close(dir);
+    return ok;
+}
+void conversation_images_remove(const char *id) {
+    char folder[NAME_BYTES+8];
+    int fd=image_directory(id,false,folder);
+    if (fd<0) return;
+    DIR *images=fdopendir(fd);
+    if (!images) { close(fd); return; }
+    for (struct dirent *entry;(entry=readdir(images));) {
+        const char *name=entry->d_name;
+        if (strspn(name,"0123456789abcdef")==16 && !strcmp(name+16,".png"))
+            unlinkat(fd,name,0);
+    }
+    closedir(images);
+    int root=draft_directory(false);
+    if (root>=0) { unlinkat(root,folder,AT_REMOVEDIR); close(root); }
 }
