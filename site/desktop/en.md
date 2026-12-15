@@ -12,6 +12,8 @@ YourDesk supports persistent sharing with a preset password. When connecting fro
 
 [YourDesk open-source project on GitHub](https://github.com/VaderChen/YourDesk)
 
+[Download YourDesk](https://github.com/VaderChen/YourDesk/releases/latest) for Windows (x64 or ARM64, unzip and run) or macOS (Apple silicon, install from the DMG) to connect with AgenticOS. Set a preset password and enable persistent sharing on the device you want to control. Enter its device ID and password on the other device.
+
 Forecast missing values with a linear trend in Sheets or present a range of slides. New apps cover timesheets, bill splitting and working days. Choose a freshwater or marine aquarium as a screen saver. Track Agent plans with `agenticos --plan-status --watch` and find tools by app through local MCP.
 
 ## Local models and web chat · 0.26.1214 build 1729

@@ -129,6 +129,8 @@ YourDesk 可設定預設密碼與常駐共享。從 Mac 連入時，⌘C 預設�
 
 [YourDesk 開源專案（GitHub）](https://github.com/VaderChen/YourDesk)
 
+從[下載頁](https://github.com/VaderChen/YourDesk/releases/latest)取得 Windows 版（x64 或 ARM64，解壓縮即可執行）或 macOS 版（Apple 晶片，使用 DMG 安裝），即可與 AgenticOS 互連。在被控端設定預設密碼並開啟常駐共享，再於另一台裝置輸入被控端的裝置 ID 和密碼。
+
 試算表可根據多筆數值填入線性趨勢，簡報可指定頁碼範圍放映。新增工時表、分帳、工作日計算和兩款水族箱螢幕保護。可用 `agenticos --plan-status --watch` 追蹤 Agent 計畫，或透過本機 MCP 按應用程式搜尋工具。
 
 ARM64 和 x64 請從「軟體更新」安裝後重新啟動。使用 YourDesk 請另行更新對應架構的連線引擎。標準 ISO 沿用 build 0612。

@@ -12,6 +12,8 @@ YourDesk에 기본 암호와 상시 공유를 설정할 수 있습니다. Mac에
 
 [YourDesk 오픈 소스 프로젝트(GitHub)](https://github.com/VaderChen/YourDesk)
 
+[다운로드 페이지](https://github.com/VaderChen/YourDesk/releases/latest)에서 Windows용(x64 또는 ARM64, 압축 해제 후 실행)이나 macOS용(Apple Silicon, DMG로 설치) YourDesk를 받아 AgenticOS와 서로 연결할 수 있습니다. 제어할 기기에서 기본 암호를 설정하고 상시 공유를 켠 다음 다른 기기에 해당 기기의 ID와 암호를 입력하세요.
+
 스프레드시트에서 선형 추세로 빈 셀을 채우고 슬라이드 범위를 지정해 발표할 수 있습니다. 근무 시간표, 더치페이, 근무일 계산과 두 가지 수족관 화면 보호기를 추가했습니다. `agenticos --plan-status --watch`로 Agent 계획을 추적하고 로컬 MCP로 앱별 도구를 검색할 수 있습니다.
 
 ## 로컬 모델과 웹 대화 · 0.26.1214 build 1729

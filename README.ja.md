@@ -61,6 +61,8 @@ YourDesk で既定のパスワードと常時共有を設定できます。Mac �
 
 [YourDesk のオープンソースプロジェクト（GitHub）](https://github.com/VaderChen/YourDesk)
 
+[ダウンロードページ](https://github.com/VaderChen/YourDesk/releases/latest)から Windows 版（x64 または ARM64、ZIP を展開して実行）または macOS 版（Apple シリコン、DMG からインストール）を入手すると、AgenticOS と相互接続できます。操作される側で既定のパスワードを設定し、常時共有を有効にしてから、もう一方の端末にそのデバイス ID とパスワードを入力します。
+
 表計算では線形トレンドを使って空白セルを補えます。スライドは指定範囲だけを上映できます。勤務時間表、割り勘、営業日計算、淡水と海水の水槽を追加しました。`agenticos --plan-status --watch` で Agent の計画を追跡でき、ローカル MCP でアプリ別にツールを検索できます。
 
 ARM64 と x64 はソフトウェアアップデートからインストールして再起動してください。YourDesk の接続エンジンは機種に合わせて別途更新してください。標準 ISO は build 0612 のままです。
