@@ -10,6 +10,8 @@
 
 YourDesk에 기본 암호와 상시 공유를 설정할 수 있습니다. Mac에서 연결하면 기본적으로 ⌘C가 Ctrl+C로 동작합니다. 두 기기가 지원하는 형식에 따라 HEVC, H.264, JPEG 순으로 사용합니다.
 
+[YourDesk 오픈 소스 프로젝트(GitHub)](https://github.com/VaderChen/YourDesk)
+
 스프레드시트에서 선형 추세로 빈 셀을 채우고 슬라이드 범위를 지정해 발표할 수 있습니다. 근무 시간표, 더치페이, 근무일 계산과 두 가지 수족관 화면 보호기를 추가했습니다. `agenticos --plan-status --watch`로 Agent 계획을 추적하고 로컬 MCP로 앱별 도구를 검색할 수 있습니다.
 
 ## 로컬 모델과 웹 대화 · 0.26.1214 build 1729

@@ -10,6 +10,8 @@ Choose a size in image mode. When editing a picture, use the switches beside Sen
 
 YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.
 
+[YourDesk open-source project on GitHub](https://github.com/VaderChen/YourDesk)
+
 Forecast missing values with a linear trend in Sheets or present a range of slides. New apps cover timesheets, bill splitting and working days. Choose a freshwater or marine aquarium as a screen saver. Track Agent plans with `agenticos --plan-status --watch` and find tools by app through local MCP.
 
 ## Local models and web chat · 0.26.1214 build 1729

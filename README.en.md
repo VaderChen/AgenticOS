@@ -59,6 +59,8 @@ Install the ARM64 or x64 update in Software Update and restart. The standard ISO
 
 YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.
 
+[YourDesk open-source project on GitHub](https://github.com/VaderChen/YourDesk)
+
 Forecast missing values with a linear trend in Sheets or present a range of slides. New apps cover timesheets, bill splitting and working days. Choose a freshwater or marine aquarium as a screen saver. Track Agent plans with `agenticos --plan-status --watch` and find tools by app through local MCP.
 
 Install the ARM64 or x64 update in Software Update and restart. Update the YourDesk engine separately for your architecture. The standard ISO remains at build 0612.

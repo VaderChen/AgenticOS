@@ -10,6 +10,8 @@
 
 YourDesk 可設定預設密碼與常駐共享。從 Mac 連入時，⌘C 預設對應 Ctrl+C。串流依雙方能力優先使用 HEVC，再依序使用 H.264、JPEG。
 
+[YourDesk 開源專案（GitHub）](https://github.com/VaderChen/YourDesk)
+
 試算表可根據多筆數值填入線性趨勢，簡報可指定頁碼範圍放映。新增工時表、分帳、工作日計算和兩款水族箱螢幕保護。可用 `agenticos --plan-status --watch` 追蹤 Agent 計畫，或透過本機 MCP 按應用程式搜尋工具。
 
 ## 本地模型與網頁對話 · 0.26.1214 build 1729
