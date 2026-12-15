@@ -10,6 +10,24 @@
       "apps/text-diff/README.md"
     ]
   },
+  "office.timesheet": {
+    "source_files": [
+      "apps/timesheet/README.md",
+      "apps/timesheet/index.html",
+      "apps/timesheet/app.js",
+      "src/local_tools.rs",
+      "src/timesheet.rs"
+    ]
+  },
+  "office.workdays": {
+    "source_files": [
+      "docs/workdays.md",
+      "apps/workdays/index.html",
+      "apps/workdays/app.js",
+      "src/local_tools.rs",
+      "src/workdays.rs"
+    ]
+  },
   "office.text-stats": {
     "source_files": [
       "apps/local-tools/README.md",
@@ -214,10 +232,10 @@
     ]
   },
   "media.aquarium-freshwater": {
-    "source_files": ["apps/aquarium-freshwater.aosapp", "linux/aquarium.inc", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": ["apps/aquarium-freshwater.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
   },
   "media.aquarium-marine": {
-    "source_files": ["apps/aquarium-marine.aosapp", "linux/aquarium.inc", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": ["apps/aquarium-marine.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
   },
   "media.player": {
     "source_files": [
