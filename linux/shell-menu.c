@@ -346,7 +346,7 @@ static bool sharing_indicator(int w,int *left) {
 static bool yourdesk_indicator(int w,int *left) {
   int share_left;
   *left=(sharing_indicator(w,&share_left) ? share_left : first_indicator(w))-indicator_pitch(w);
-  return *left>=SYSTEM_BUTTON && yourdesk_host_sharing();
+  return *left>=SYSTEM_BUTTON && yourdesk_host_enabled();
 }
 static int indicator_at(int x,int w) {
   int first = first_indicator(w), pitch = indicator_pitch(w);

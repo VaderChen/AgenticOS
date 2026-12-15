@@ -26,7 +26,7 @@ main.comparing article:last-child{grid-column:1/-1}
 .field input{font:inherit;min-width:0;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:.4em;padding:.36em .5em}
 #project{margin-inline-start:auto}
 form{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
-#pointer,#key,#rows-pointer{flex:1;min-width:6em;width:100%;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;padding:.45em .7em;font:1em/1.4 ui-monospace,monospace}
+#pointer,#key,#rows-pointer,#column{flex:1;min-width:6em;width:100%;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;padding:.45em .7em;font:1em/1.4 ui-monospace,monospace}
 main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
 article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
 section{padding:.65em .9em;border-bottom:1px solid var(--line)}
@@ -46,10 +46,11 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 #profile-view .mixed{color:var(--accent);font-weight:600}
 #profile-nav{display:flex;align-items:center;justify-content:center;gap:.8em;padding:.25em}
 </style></head>
-<body>
-<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="from-jsonc">JSONC → JSON</button><button id="duplicates"></button><button id="summary"></button><button id="profile"></button><button id="unique"></button><button id="reverse"></button><button id="flatten"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button><button id="compare" aria-expanded="false" aria-controls="target-panel"></button></header>
+<body data-comparelabels='{"zh":{"d":["比對","目標","產生差異","貼上兩份 JSON，按 Ctrl 或 ⌘ + Enter 比對","操作數","兩份 JSON 相同","物件有重複鍵","差異超過 4096 筆"],"a":["套用","預覽結果","預覽差異","貼上原文與 JSON Patch，按 Ctrl 或 ⌘ + Enter 預覽","操作或路徑錯誤","差異限 4 MiB","複製資料量過大","指定值與目前值不符"],"mergeLabels":["合併","合併內容","欄位值 null 會刪除該欄，陣列會整組替換"],"concatLabels":["串接陣列","第二份陣列","依序串接兩份陣列，保留重複項目"]},"ja":{"d":["比較","変更後","差分を生成","JSON を 2 件入力し Ctrl または ⌘ + Enter で比較","操作数","差分なし","キーが重複しています","差分は 4096 件までです"],"a":["適用","結果を表示","差分を確認","入力と JSON Patch を貼り付けて Ctrl または ⌘ + Enter","操作またはパスが無効です","パッチは 4 MiB までです","コピーするデータが多すぎます","指定値が現在の値と異なります"],"mergeLabels":["マージ","変更内容","null の項目は削除し、配列は全体を置き換えます"],"concatLabels":["配列の連結","2 番目の配列","重複を残して順に連結します"]},"ko":{"d":["비교","대상","차이 생성","JSON 두 개를 입력하고 Ctrl 또는 ⌘ + Enter로 비교","작업 수","차이 없음","중복 키가 있습니다","차이가 4096개를 초과했습니다"],"a":["적용","결과 보기","변경 미리보기","원문과 JSON Patch를 붙여 넣고 Ctrl 또는 ⌘ + Enter","작업 또는 경로 오류","패치 제한은 4 MiB입니다","복사할 데이터가 너무 많습니다","지정 값이 현재 값과 다릅니다"],"mergeLabels":["병합","변경 내용","null 필드는 삭제하고 배열은 전체를 교체합니다"],"concatLabels":["배열 연결","두 번째 배열","중복을 유지하고 순서대로 연결합니다"]},"en":{"d":["Compare","Target","Generate patch","Paste two documents and press Ctrl or ⌘ + Enter","Operations","No changes","Duplicate object key","More than 4096 changes"],"a":["Apply","Show result","Preview patch","Paste source and JSON Patch, then press Ctrl or ⌘ + Enter","Invalid operation or path","Patch exceeds 4 MiB","Too much data to copy","Test value does not match"],"mergeLabels":["Merge","Merge patch","Null fields are removed. Arrays are replaced in full."],"concatLabels":["Append arrays","Second array","Append in order, keeping duplicates."]}}'
+ data-pointerlabels='{"zh":["取值","路徑須留空或以 / 開頭，僅支援 ~0 和 ~1，最多 256 位元組、32 層","找不到指定值","指定欄位重複","陣列索引須從 0 起算且不可有前導零","已取出 JSON 值"],"en":["Extract","Use an empty path or start with /, escape with ~0 or ~1 only. Max 256 bytes and 32 levels.","Value not found","Duplicate key on path","Use a zero-based index without leading zeros","JSON value extracted"],"ja":["抽出","空欄または / で始め、~0 と ~1 のみ使用できます。最大 256 バイト、32 階層です。","値が見つかりません","指定したキーが重複しています","配列の添字は 0 始まりで先頭の 0 は不要です","JSON 値を抽出しました"],"ko":["추출","빈 경로 또는 /로 시작하고 ~0과 ~1만 사용하세요. 최대 256바이트, 32단계입니다.","값을 찾을 수 없습니다","경로에 중복 키가 있습니다","배열 인덱스는 0부터 시작하며 앞에 0을 붙이지 마세요","JSON 값 추출 완료"]}' data-labels='{"zh":["JSON 工具","驗證","縮排","壓縮","原文","結果","複製結果","貼上 JSON，按 Ctrl 或 ⌘ + Enter 縮排","JSON 格式正確","已複製","已選取，請按 Ctrl 或 ⌘ + C","輸入超過 1 MiB","輸出超過 4 MiB","巢狀超過 128 層","格式錯誤"],"en":["JSON Tools","Validate","Format","Minify","Source","Result","Copy result","Paste JSON, then press Ctrl or ⌘ + Enter to format","Valid JSON","Copied","Selected, press Ctrl or ⌘ + C","Input exceeds 1 MiB","Output exceeds 4 MiB","More than 128 levels","Invalid JSON"],"ja":["JSON ツール","検証","整形","圧縮","入力","結果","結果をコピー","JSON を貼り付け、Ctrl または ⌘ + Enter で整形","有効な JSON","コピーしました","選択済み。Ctrl または ⌘ + C でコピー","入力は 1 MiB まで","出力は 4 MiB まで","128 階層まで","無効な JSON"],"ko":["JSON 도구","검증","정렬","압축","원문","결과","결과 복사","JSON을 붙여넣고 Ctrl 또는 ⌘ + Enter로 정렬","올바른 JSON","복사됨","선택됨. Ctrl 또는 ⌘ + C로 복사","입력 한도 1 MiB 초과","출력 한도 4 MiB 초과","128단계 초과","잘못된 JSON"]}'>
+<header><h1 id="title"></h1><button id="validate"></button><button id="pretty"></button><button id="compact"></button><button id="sort"></button><button id="from-jsonc">JSONC → JSON</button><button id="duplicates"></button><button id="summary"></button><button id="profile"></button><button id="unique"></button><button id="frequency"></button><button id="entries"></button><button id="from-entries"></button><button id="to-columns"></button><button id="from-columns"></button><button id="transpose"></button><button id="reverse"></button><button id="flatten"></button><button id="jsonl" aria-controls="lines" aria-expanded="false">JSONL</button><button id="batch" aria-controls="projection" aria-expanded="false"></button><button id="compare" aria-expanded="false" aria-controls="target-panel"></button></header>
 <section id="lines" hidden>
-<button id="validate-jsonl"></button><button id="summary-jsonl"></button><button id="profile-jsonl"></button><button id="unique-jsonl"></button><button id="reverse-jsonl"></button><button id="duplicates-jsonl"></button><button id="flatten-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
+<button id="validate-jsonl"></button><button id="summary-jsonl"></button><button id="profile-jsonl"></button><button id="unique-jsonl"></button><button id="frequency-jsonl"></button><button id="reverse-jsonl"></button><button id="duplicates-jsonl"></button><button id="flatten-jsonl"></button><button id="from-jsonl"></button><button id="to-jsonl"></button>
 </section>
 <form id="extract"><select id="lookup"><option value="path">JSON Pointer</option><option value="key"></option></select>
 <input id="pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/items/0/id">
@@ -57,11 +58,14 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 <button id="select" type="submit"></button><button id="keys" type="button"></button></form>
 <form id="projection" hidden autocomplete="off">
 <select id="format"><option value="array"></option><option value="jsonl">JSONL</option></select>
+<select id="shape"><option></option><option></option><option></option><option></option><option></option></select>
 <button id="add" type="button"></button>
 <small id="field-count"></small>
 <label><input type="checkbox" id="group-count"><span id="group-label"></span></label>
 <section style="width:100%"><label id="rows-label" for="rows-pointer"></label>
 <input id="rows-pointer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/data/items"></section>
+<section id="single" hidden style="width:100%"><label for="column">JSON Pointer</label>
+<input id="column" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/user/name"></section>
 <div id="headings" aria-hidden="true"><span id="field-name"></span><span>JSON Pointer</span></div>
 <div id="fields"></div>
 <button id="steps" type="button"></button><button id="project" type="submit"></button>
@@ -69,7 +73,7 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 <main>
 <article><section><label for="source" id="input"></label><small id="count"></small></section>
 <textarea id="source" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" wrap="off" placeholder='{"items":[1,2,3]}'></textarea></article>
-<article id="target-panel" hidden><section><select id="direction"><option value="diff"></option><option value="apply"></option><option value="merge"></option></select><label for="target" id="target-label"></label><small id="target-count"></small></section>
+<article id="target-panel" hidden><section><select id="direction"><option value="diff"></option><option value="apply"></option><option value="merge"></option><option value="concat"></option></select><label for="target" id="target-label"></label><small id="target-count"></small></section>
 <textarea id="target" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off" placeholder='{"items":[1,3]}'></textarea></article>
 <article><section><label for="result" id="output"></label><button id="profile-toggle" hidden>JSON</button><button id="preview" hidden></button><button id="generate" hidden></button><small id="size"></small></section>
 <div id="profile-view" hidden tabindex="0"><table><thead></thead><tbody></tbody></table></div>

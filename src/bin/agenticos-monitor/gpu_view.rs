@@ -16,26 +16,27 @@ fn mhz(value: Option<u64>) -> String {
     })
 }
 
+fn amount(value: Option<u64>) -> String {
+    value.map_or_else(
+        || "—".into(),
+        |value| {
+            if value >= 1024 * 1024 * 1024 {
+                format!("{:.2} GiB", value as f64 / 1073741824.0)
+            } else {
+                format!("{:.1} MiB", value as f64 / 1048576.0)
+            }
+        },
+    )
+}
+
 fn bytes(used: Option<u64>, total: Option<u64>) -> String {
-    let format = |value: Option<u64>| {
-        value.map_or_else(
-            || "—".into(),
-            |value| {
-                if value >= 1024 * 1024 * 1024 {
-                    format!("{:.2} GiB", value as f64 / 1073741824.0)
-                } else {
-                    format!("{:.1} MiB", value as f64 / 1048576.0)
-                }
-            },
-        )
-    };
     if used.is_none() && total.is_none() {
         return String::new();
     }
-    format!("{} / {}", format(used), format(total))
+    format!("{} / {}", amount(used), amount(total))
 }
 
-fn display_values(device: &Device) -> [(&'static str, String); 15] {
+fn display_values(device: &Device) -> [(&'static str, String); 16] {
     let m = &device.metrics;
     [
         ("gpu_identifier", device.id.clone()),
@@ -58,6 +59,17 @@ fn display_values(device: &Device) -> [(&'static str, String); 15] {
         ("gpu_utilization", percent(m.utilization_percent)),
         ("gpu_memory_busy", percent(m.memory_busy_percent)),
         ("gpu_vram", bytes(m.vram_used_bytes, m.vram_total_bytes)),
+        (
+            "gpu_vram_free",
+            m.vram_free_bytes.map_or_else(String::new, |n| {
+                let prefix = if m.vram_free_source == Some("estimated") {
+                    "≈ "
+                } else {
+                    ""
+                };
+                format!("{prefix}{}", amount(Some(n)))
+            }),
+        ),
         ("gpu_gtt", bytes(m.gtt_used_bytes, m.gtt_total_bytes)),
         ("gpu_clock", mhz(m.clock_hz)),
         ("gpu_requested_clock", mhz(m.requested_clock_hz)),
@@ -93,7 +105,7 @@ fn send_device(out: &mut impl Write, device: Device) -> io::Result<()> {
     )?;
     for (key, value) in display_values(&device) {
         if (key == "gpu_identifier" && device.pci_address.as_deref() == Some(value.as_str()))
-            || (key == "gpu_temperature_source" && value.is_empty())
+            || (matches!(key, "gpu_temperature_source" | "gpu_vram_free") && value.is_empty())
         {
             continue;
         }
@@ -127,15 +139,35 @@ fn watch(out: &mut impl Write) -> Result<()> {
     }
 }
 
+fn print_device(device: &Device) {
+    println!("{}", device.name);
+    for (field, value) in display_values(device) {
+        if !value.is_empty() {
+            println!("  {field:<24} {}", super::clean(&value));
+        }
+    }
+}
+
 pub fn print(args: &[String]) -> Result<()> {
     if args == ["--ui-events"] {
         return watch(&mut io::BufWriter::new(io::stdout().lock()));
     }
     let json = args.last().is_some_and(|arg| arg == "--json");
     let positional = &args[..args.len() - usize::from(json)];
+    if let [flag, id] = positional
+        && flag == "--adapter"
+    {
+        let device = gpu_devices::read_adapter(id)?;
+        if json {
+            println!("{}", serde_json::to_string(&device)?);
+        } else {
+            print_device(&device);
+        }
+        return Ok(());
+    }
     ensure!(
         positional.len() <= 1,
-        "用法：agenticos-monitor gpu-status [CURSOR] [--json]"
+        "用法：agenticos-monitor gpu-status [CURSOR | --adapter ID] [--json]"
     );
     let cursor = positional
         .first()
@@ -149,12 +181,7 @@ pub fn print(args: &[String]) -> Result<()> {
             println!("目前沒有可列出的 GPU 裝置。");
         }
         for device in &report.adapters {
-            println!("{}", device.name);
-            for (field, value) in display_values(device) {
-                if !value.is_empty() {
-                    println!("  {field:<24} {}", super::clean(&value));
-                }
-            }
+            print_device(device);
         }
         if let Some(next) = report.next_cursor {
             println!("下一頁：agenticos-monitor gpu-status {next}");
@@ -163,5 +190,39 @@ pub fn print(args: &[String]) -> Result<()> {
             println!("已達 GPU 裝置讀取上限。");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn free_memory_event_distinguishes_estimates_zero_and_unknown() -> Result<()> {
+    let mut device = Device {
+        id: "card0".into(),
+        name: "GPU".into(),
+        driver: None,
+        pci_address: None,
+        vendor_id: None,
+        device_id: None,
+        nodes: vec![],
+        runtime_status: None,
+        source: "drm",
+        metrics: Default::default(),
+    };
+    let shown = |d: &Device| {
+        display_values(d)
+            .into_iter()
+            .find(|(key, _)| *key == "gpu_vram_free")
+            .unwrap()
+            .1
+    };
+    device.metrics.vram_free_bytes = Some(7 << 30);
+    device.metrics.vram_free_source = Some("estimated");
+    assert_eq!(shown(&device), "≈ 7.00 GiB");
+    device.metrics.vram_free_bytes = Some(0);
+    device.metrics.vram_free_source = Some("nvidia-smi");
+    assert_eq!(shown(&device), "0.0 MiB");
+    device.metrics.vram_free_bytes = None;
+    let mut output = Vec::new();
+    send_device(&mut output, device)?;
+    assert!(!String::from_utf8(output)?.contains("gpu_vram_free"));
     Ok(())
 }

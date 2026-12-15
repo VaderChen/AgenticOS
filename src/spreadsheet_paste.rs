@@ -113,6 +113,77 @@ enum Direction {
     Left,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DateStep {
+    Day,
+    Weekday,
+    Week,
+    Month,
+    Quarter,
+    Year,
+    MonthEnd,
+    LastWeekday,
+}
+
+struct DateSeries {
+    start: chrono::NaiveDate,
+    current: chrono::NaiveDate,
+    step: DateStep,
+    text: bool,
+}
+
+impl DateSeries {
+    fn new(book: &Workbook, sheet: u32, row: i32, column: i32, source: &str, step: DateStep) -> Result<Self> {
+        use ironcalc::base::formatter::{dates::from_excel_date, lexer::is_likely_date_number_format};
+        let literal = source.strip_prefix('\'');
+        let start = if let Some(value) = literal {
+            let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").context("請輸入 YYYY-MM-DD 日期")?;
+            ensure!(date.to_string() == value, "請輸入 YYYY-MM-DD 日期");
+            date
+        } else {
+            let number = source.parse::<i64>().context("日期填滿需要日期常數")?;
+            let style = book.model.get_cell_style_or_none(sheet, row, column).map_err(anyhow::Error::msg)?;
+            ensure!(style.is_some_and(|s| is_likely_date_number_format(&s.num_fmt)), "來源必須是日期");
+            from_excel_date(number).map_err(anyhow::Error::msg)?
+        };
+        ensure!((1..=9999).contains(&chrono::Datelike::year(&start)), "來源日期超出範圍");
+        Ok(Self { start, current: start, step, text: literal.is_some() })
+    }
+
+    fn advance(&mut self, index: i32) -> Result<String> {
+        use chrono::{Datelike, Days, Months};
+        // 每期都從來源日推算，短月或閏日調整不影響後續日期。
+        let period = index as u32;
+        let next = match self.step {
+            DateStep::Month => self.start.checked_add_months(Months::new(period)),
+            DateStep::Quarter => self.start.checked_add_months(Months::new(3 * period)),
+            DateStep::Year => self.start.checked_add_months(Months::new(12 * period)),
+            DateStep::MonthEnd | DateStep::LastWeekday => {
+                // 下一期之後的月初往前一天，必要時再退至週五。
+                let end = self.start.with_day(1)
+                    .and_then(|first| first.checked_add_months(Months::new(period + 1)))
+                    .and_then(|first| first.pred_opt())
+                    .context("填滿日期超出範圍")?;
+                let back = if matches!(self.step, DateStep::LastWeekday) {
+                    end.weekday().number_from_monday().saturating_sub(5)
+                } else {
+                    0
+                };
+                end.checked_sub_days(Days::new(u64::from(back)))
+            }
+            DateStep::Week => self.current.checked_add_days(Days::new(7)),
+            DateStep::Day => self.current.succ_opt(),
+            DateStep::Weekday => {
+                let weekday = self.current.weekday().number_from_monday();
+                self.current.checked_add_days(Days::new(if weekday < 5 { 1 } else { u64::from(8-weekday) }))
+            }
+        };
+        self.current = next.filter(|d| d.year() <= 9999).context("填滿日期超出範圍")?;
+        Ok(format!("{}{}", if self.text { "'" } else { "" }, self.current))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fill {
@@ -125,8 +196,17 @@ pub(super) struct Fill {
     #[serde(default)]
     series: bool,
     #[serde(default)]
+    growth: bool,
+    #[serde(default)]
+    interpolate: bool,
+    #[serde(default)]
+    trend: bool,
+    #[serde(default)]
     blanks_only: bool,
     cycle: Option<i32>,
+    #[serde(default)]
+    serial: bool,
+    date_step: Option<DateStep>,
 }
 
 struct Block {
@@ -189,6 +269,12 @@ struct Series {
 
 impl Series {
     fn new(first: &str, second: &str) -> Result<Self> {
+        let (first, second, scale) = Self::scaled_pair(first, second)?;
+        let delta = second.checked_sub(first).context("數列公差過大")?;
+        Ok(Self { first, delta, scale })
+    }
+
+    fn scaled_pair(first: &str, second: &str) -> Result<(i128, i128, usize)> {
         let scale = [first, second]
             .iter()
             .filter_map(|value| value.split_once('.').map(|(_, digits)| digits.len()))
@@ -200,13 +286,29 @@ impl Series {
                 .parse()
                 .context("數列來源超出十進位精度")
         };
-        let first = scaled(first)?;
-        let delta = scaled(second)?.checked_sub(first).context("數列公差過大")?;
-        Ok(Self {
-            first,
-            delta,
-            scale,
-        })
+        Ok((scaled(first)?, scaled(second)?, scale))
+    }
+
+    // 以兩端的十進位整數加權，讓反向填滿與正向得到同一個值。
+    // 在最後才將商轉為試算表數值，避免反覆累加誤差。
+    fn between(a: i128, b: i128, scale: usize, distance: i32, offset: i32) -> Result<String> {
+        let numerator = a.checked_mul(i128::from(distance - offset))
+            .and_then(|left| left.checked_add(b.checked_mul(i128::from(offset))?))
+            .context("線性內插超出數值範圍")?;
+        Self::ratio(numerator, i128::from(distance), scale)
+    }
+
+    fn ratio(numerator: i128, divisor: i128, scale: usize) -> Result<String> {
+        if numerator % divisor == 0 {
+            return Self::decimal(numerator / divisor, scale);
+        }
+        let whole = (numerator / divisor).unsigned_abs();
+        let remainder = (numerator % divisor).abs();
+        let fraction = remainder * 10_i128.pow(22) / divisor;
+        let sign = if numerator < 0 { "-" } else { "" };
+        let value = format!("{sign}{whole}.{fraction:022}e-{scale}").parse::<f64>()?;
+        ensure!(value.is_finite(), "線性內插超出數值範圍");
+        Ok(value.to_string())
     }
 
     fn at(&self, step: i32) -> Result<String> {
@@ -215,9 +317,13 @@ impl Series {
             .checked_mul(i128::from(step))
             .and_then(|offset| self.first.checked_add(offset))
             .context("數列超出範圍")?;
-        let mut text = format!("{:0width$}", value.unsigned_abs(), width = self.scale + 1);
-        if self.scale > 0 {
-            text.insert(text.len() - self.scale, '.');
+        Self::decimal(value, self.scale)
+    }
+
+    fn decimal(value: i128, scale: usize) -> Result<String> {
+        let mut text = format!("{:0width$}", value.unsigned_abs(), width = scale + 1);
+        if scale > 0 {
+            text.insert(text.len() - scale, '.');
             text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
         }
         if value < 0 {
@@ -231,6 +337,132 @@ impl Series {
     }
 }
 
+// 逐格以約分後的分數相乘。先消去分母再乘分子，避免浮點誤差累積。
+struct Growth {
+    value: i128,
+    scale: usize,
+    numerator: i128,
+    denominator: i128,
+}
+
+impl Growth {
+    fn gcd(a: i128, b: i128) -> Result<i128> {
+        let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        i128::try_from(a).context("數列超出範圍")
+    }
+
+    fn new(first: &str, second: &str) -> Result<Self> {
+        let (a, b, scale) = Series::scaled_pair(first, second)?;
+        ensure!(a != 0, "等比數列的第一格不能是零");
+        let divisor = Self::gcd(a, b)? * a.signum();
+        Ok(Self {
+            value: b,
+            scale,
+            numerator: b.checked_div(divisor).context("公比超出範圍")?,
+            denominator: a.checked_div(divisor).context("公比超出範圍")?,
+        })
+    }
+
+    fn advance(&mut self) -> Result<String> {
+        let common = Self::gcd(self.value, self.denominator)?;
+        let mut divisor = self.denominator / common;
+        self.value /= common;
+        for factor in [2, 5] {
+            while divisor % factor == 0 {
+                divisor /= factor;
+                self.value = self.value.checked_mul(10 / factor).context("等比數列超出範圍")?;
+                self.scale += 1;
+            }
+        }
+        ensure!(divisor == 1, "等比數列結果含無法精確儲存的循環小數");
+        self.value = self.value.checked_mul(self.numerator).context("等比數列超出範圍")?;
+        while self.scale > 0 && self.value % 10 == 0 {
+            self.value /= 10;
+            self.scale -= 1;
+        }
+        Series::decimal(self.value, self.scale)
+    }
+}
+
+// 以文字保存最後一段半形數字，不經浮點轉換，避免長編號失去精度。
+struct Serial {
+    prefix: String,
+    digits: Vec<u8>,
+    suffix: String,
+}
+
+impl Serial {
+    fn new(input: &str) -> Result<Self> {
+        ensure!(input.starts_with('\''), "編號遞增需要文字常數，純數字前請加單引號");
+        let bytes = input.as_bytes();
+        let end = bytes.iter().rposition(u8::is_ascii_digit)
+            .context("編號必須含有半形數字")? + 1;
+        let start = bytes[..end].iter().rposition(|ch| !ch.is_ascii_digit()).map_or(0, |i| i + 1);
+        Ok(Self {
+            prefix: input[..start].to_owned(),
+            digits: bytes[start..end].to_vec(),
+            suffix: input[end..].to_owned(),
+        })
+    }
+
+    fn advance(&mut self) -> Result<String> {
+        let mut carry = true;
+        for digit in self.digits.iter_mut().rev() {
+            if *digit < b'9' {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+            *digit = b'0';
+        }
+        if carry {
+            self.digits.insert(0, b'1');
+        }
+        let size = self.prefix.len() + self.digits.len() + self.suffix.len();
+        ensure!(size <= CELL_LIMIT, "遞增後編號超過儲存格長度限制");
+        let mut value = String::with_capacity(size);
+        value.push_str(&self.prefix);
+        value.push_str(std::str::from_utf8(&self.digits)?);
+        value.push_str(&self.suffix);
+        Ok(value)
+    }
+}
+
+// 以儲存格位置為自變數。保留空格的距離，整段只做一次最小平方法擬合。
+fn trend_gaps(segment: &[Option<String>]) -> Result<Vec<(i32, String)>> {
+    let mut result = Vec::new();
+    let points = segment.iter().enumerate().filter_map(|(i, v)| v.as_deref().map(|v| (i as i128, v)));
+    let n = points.clone().count() as i128;
+    if n < 2 || n == segment.len() as i128 {
+        return Ok(result);
+    }
+    let scale = points.clone().filter_map(|(_, v)| v.split_once('.').map(|(_, f)| f.len())).max().unwrap_or(0);
+    let zero = format!("0.{:0<scale$}", "");
+    let (mut sx, mut sy, mut xx, mut xy) = (0i128, 0i128, 0i128, 0i128);
+    const LIMIT: &str = "線性趨勢超出數值範圍";
+    for (x, value) in points {
+        let (y, _, _) = Series::scaled_pair(value, &zero)?;
+        sx += x;
+        xx += x * x;
+        sy = sy.checked_add(y).context(LIMIT)?;
+        xy = xy.checked_add(x.checked_mul(y).context(LIMIT)?).context(LIMIT)?;
+    }
+    // 選區至多 2048 格，位置平方和與分母皆可直接以 i128 表示。
+    let divisor = n * xx - sx * sx;
+    let intercept = sy.checked_mul(xx).and_then(|a| a.checked_sub(sx.checked_mul(xy)?)).context(LIMIT)?;
+    let slope = n.checked_mul(xy).and_then(|a| a.checked_sub(sx.checked_mul(sy)?)).context(LIMIT)?;
+    for (i, cell) in segment.iter().enumerate() {
+        if cell.is_none() {
+            let value = slope.checked_mul(i as i128).and_then(|v| v.checked_add(intercept)).context(LIMIT)?;
+            result.push((i as i32, Series::ratio(value, divisor, scale)?));
+        }
+    }
+    Ok(result)
+}
+
 impl Fill {
     fn prepare(self, workbook: &Workbook) -> Result<Block> {
         let Self {
@@ -241,10 +473,18 @@ impl Fill {
             right,
             direction,
             series,
+            growth,
+            interpolate,
+            trend,
             blanks_only,
             cycle,
+            serial,
+            date_step,
         } = self;
-        ensure!(!(series && blanks_only), "只填空白與等差數列不能同時使用");
+        ensure!(
+            [series, growth, interpolate, trend, blanks_only, cycle.is_some(), serial, date_step.is_some()].into_iter().filter(|v| *v).count() <= 1,
+            "等差數列、等比數列、線性內插、線性趨勢、只填空白、循環填滿、日期及編號遞增只能選用一種"
+        );
         ensure!(
             coordinate(row, column)
                 && coordinate(bottom, right)
@@ -268,11 +508,11 @@ impl Fill {
             (right - column, bottom - row)
         };
         ensure!(
-            !series || span >= 2,
-            "等差數列需選取兩個起始數值及至少一格目標"
+            !(series || growth) || span >= 2,
+            "數列需選取兩個起始數值及至少一格目標"
         );
+        ensure!(!(interpolate || trend) || span >= 2, "線性內插或趨勢至少需選取三格");
         if let Some(period) = cycle {
-            ensure!(!series && !blanks_only, "循環填滿不能與等差數列或只填空白併用");
             ensure!((2..=span).contains(&period), "循環至少兩格，並需保留一格以上的填滿目標");
         }
         let outside = i32::from(span == 0);
@@ -292,10 +532,59 @@ impl Fill {
             } else {
                 (source_row + offset, source_column)
             };
+            if trend {
+                let mut segment = Vec::new();
+                for step in 0..=span + 1 {
+                    if step <= span {
+                        let (value, formula) = transfer_input(workbook, sheet, r + dr * step, c + dc * step)?;
+                        if !formula && (value.is_empty() || value.parse::<f64>().is_ok_and(f64::is_finite)) {
+                            segment.push((!value.is_empty()).then_some(value));
+                            continue;
+                        }
+                    }
+                    let start = step - segment.len() as i32;
+                    for (i, input) in trend_gaps(&segment)? {
+                        bytes += input.len();
+                        ensure!(bytes <= REQUEST_LIMIT, "填滿內容超出大小限制");
+                        edits.push(Edit {
+                            sheet, row: r + dr * (start + i), column: c + dc * (start + i), input, rich_runs: None,
+                        });
+                    }
+                    segment.clear();
+                }
+                continue;
+            }
+            if interpolate {
+                let mut previous: Option<(i32, String)> = None;
+                for step in 0..=span {
+                    let (value, formula) = transfer_input(workbook, sheet, r + dr*step, c + dc*step)?;
+                    if value.is_empty() {
+                        continue;
+                    }
+                    if formula || !value.parse::<f64>().is_ok_and(f64::is_finite) {
+                        previous = None;
+                        continue;
+                    }
+                    if let Some((start, first)) = previous.take().filter(|(i, _)| step - i > 1) {
+                        let (a, b, scale) = Series::scaled_pair(&first, &value)?;
+                        for i in start+1..step {
+                            let input = Series::between(a, b, scale, step-start, i-start)?;
+                            bytes += input.len();
+                            ensure!(bytes <= REQUEST_LIMIT, "填滿內容超出大小限制");
+                            edits.push(Edit {
+                                sheet, row: r + dr*i, column: c + dc*i, input, rich_runs: None,
+                            });
+                        }
+                    }
+                    previous = Some((step, value));
+                }
+                continue;
+            }
             let (mut source, mut formula) = transfer_input(workbook, sheet, r, c)?;
             let mut origin = (r, c);
             ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
-            let sequence = if series {
+            let mut geometric = None;
+            let sequence = if series || growth {
                 let (second, second_formula) = transfer_input(workbook, sheet, r + dr, c + dc)?;
                 ensure!(
                     !formula
@@ -304,11 +593,18 @@ impl Fill {
                         && second.parse::<f64>().is_ok(),
                     "數列的前兩格必須是數值常數"
                 );
-                Some(Series::new(&source, &second)?)
+                if growth {
+                    geometric = Some(Growth::new(&source, &second)?);
+                    None
+                } else {
+                    Some(Series::new(&source, &second)?)
+                }
             } else {
                 None
             };
-            let first_target = cycle.unwrap_or(if series { 2 } else { 1 });
+            let mut dates = date_step.map(|step| DateSeries::new(workbook, sheet, r, c, &source, step)).transpose()?;
+            let mut numbering = serial.then(|| Serial::new(&source)).transpose()?;
+            let first_target = cycle.unwrap_or(if series || growth { 2 } else { 1 });
             for step in first_target..=span.max(1) {
                 let (row, column) = (r + dr * step, c + dc * step);
                 if let Some(period) = cycle {
@@ -330,7 +626,13 @@ impl Fill {
                     }
                     ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
                 }
-                let input = if let Some(sequence) = &sequence {
+                let input = if let Some(sequence) = &mut dates {
+                    sequence.advance(step)?
+                } else if let Some(numbering) = &mut numbering {
+                    numbering.advance()?
+                } else if let Some(ratio) = &mut geometric {
+                    ratio.advance()?
+                } else if let Some(sequence) = &sequence {
                     sequence.at(step)?
                 } else if formula {
                     model

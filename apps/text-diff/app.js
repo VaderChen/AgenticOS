@@ -13,14 +13,15 @@
   ["swap","clear","original","modified","around","compare","copy","prev","next","more"]
     .forEach((id,i)=>$(id).textContent=words[i+1]);
   for(let i=0;i<=20;i++) $("context").add(new Option(String(i),String(i),i===3,i===3));
+  $("caseLabel").textContent=["Ignore case","忽略大小寫","大文字と小文字を区別しない","대소문자 무시"][lang];
   const spaceLabels=[
-    ["Whitespace","Exact","Ignore trailing spaces","Ignore outer spaces","Ignore all spaces","No differences in this mode"],
-    ["空白比對","精確比對","忽略行尾空白","忽略首尾空白","忽略所有空白","此模式下沒有差異"],
-    ["空白の比較","完全一致","行末の空白を無視","行頭と行末の空白を無視","すべての空白を無視","このモードでは差分なし"],
-    ["공백 비교","정확히 비교","줄 끝 공백 무시","줄 양끝 공백 무시","모든 공백 무시","이 모드에서는 차이 없음"]
+    ["Whitespace","Exact","Ignore trailing spaces","Ignore outer spaces","Collapse spaces","Ignore all spaces","No differences in this mode"],
+    ["空白比對","精確比對","忽略行尾空白","忽略首尾空白","合併連續空白","忽略所有空白","此模式下沒有差異"],
+    ["空白の比較","完全一致","行末の空白を無視","行頭と行末の空白を無視","連続する空白をまとめる","すべての空白を無視","このモードでは差分なし"],
+    ["공백 비교","정확히 비교","줄 끝 공백 무시","줄 양끝 공백 무시","연속 공백 합치기","모든 공백 무시","이 모드에서는 차이 없음"]
   ][lang];
   $("whitespace").setAttribute("aria-label",spaceLabels[0]);
-  ["exact","trailing","edges","all"].forEach((mode,i)=>$("whitespace").add(new Option(spaceLabels[i+1],mode)));
+  ["exact","trailing","edges","collapse","all"].forEach((mode,i)=>$("whitespace").add(new Option(spaceLabels[i+1],mode)));
   const left=$("left"), right=$("right"), article=document.querySelector("article"), pre=document.querySelector("pre");
   function lines(s){
     if(s.length>262144 || new TextEncoder().encode(s).length>262144 || s.includes("\0")) throw Error(words[14]);
@@ -64,16 +65,23 @@
   const range=(pos,len)=>len===0?pos+",0":len===1?String(pos+1):(pos+1)+","+len;
   function compare(a,b,context){
     const mode=$("whitespace").value;
-    function key(line){
+    const ignoreCase=$("ignoreCase").checked;
+    function normalized(line){
+      if(mode==="exact")return line;
       const ending=line.endsWith("\n")?"\n":"";
       let start=0,end=line.length-ending.length;
       if(ending&&line[end-1]==="\r")end--;
       if(mode==="all")return line.slice(0,end).replace(/[ \t]/g,"")+ending;
       while(end>0&&(line[end-1]===" "||line[end-1]==="\t"))end--;
+      if(mode==="collapse")return line.slice(0,end).replace(/[ \t]+/g," ")+ending;
       if(mode==="edges")while(start<end&&(line[start]===" "||line[start]==="\t"))start++;
       return line.slice(start,end)+ending;
     }
-    const {ops,coarse}=mode==="exact"?edits(a,b):edits(a.map(key),b.map(key)), chunks=[];
+    function key(line){
+      const text=normalized(line);
+      return ignoreCase?text.toLowerCase():text;
+    }
+    const {ops,coarse}=mode==="exact"&&!ignoreCase?edits(a,b):edits(a.map(key),b.map(key)), chunks=[];
     let added=0,removed=0;
     for(let i=0;i<ops.length;i++){
       if(ops[i]===" ")continue;
@@ -87,8 +95,11 @@
     for(const chunk of chunks){
       x+=chunk.start-pos;y+=chunk.start-pos;
       const old=x,now=y,rows=[];
+      chunk.added=chunk.removed=0;
       for(let i=chunk.start;i<chunk.end;i++){
         const op=ops[i],s=op==="+"?b[y]:a[x];
+        if(op==="+")chunk.added++;
+        if(op==="-")chunk.removed++;
         rows.push([op==="+"?"":++x,op==="-"?"":++y,op+(s.endsWith("\n")?s.slice(0,-1):s)]);
         if(!s.endsWith("\n"))rows.push(["","","\\ No newline at end of file"]);
       }
@@ -102,7 +113,37 @@
     }
     return {chunks,added,removed,coarse,count:chunks.length};
   }
+  const output=$("output"),formats=[
+    ["Copy format","Patch","Added lines","Removed lines","Merged text","Copy"],
+    ["複製格式","差異檔","新增行","刪除行","合併結果","複製"],
+    ["コピー形式","差分","追加行","削除行","マージ結果","コピー"],
+    ["복사 형식","패치","추가된 줄","삭제된 줄","병합 결과","복사"]
+  ][lang];
+  output.setAttribute("aria-label",formats[0]);
+  ["patch","added","removed","merged"].forEach((key,i)=>output.add(new Option(formats[i+1],key)));
+  $("copy").textContent=formats[5];
+  output.onchange=()=>{if(result?.chunks.length)updateSelection();};
   function selectedPatch(chunks){
+    if(output.value!=="patch"){
+      const merged=output.value==="merged",source=merged?lines(left.value):null;
+      const prefix=output.value==="added"?"+":"-",parts=[];
+      let copied=0;
+      for(const c of chunks){
+        if(!c.include)continue;
+        if(merged){
+          parts.push(source.slice(copied,c.old).join(""));
+          copied=c.old+c.before;
+        }
+        for(let i=0;i<c.rows.length;i++){
+          const line=c.rows[i][2];
+          if(merged ? ![" ","+"].includes(line[0]) : line[0]!==prefix)continue;
+          parts.push(line.slice(1));
+          if(c.rows[i+1]?.[2][0]!=="\\")parts.push("\n");
+        }
+      }
+      if(merged)parts.push(source.slice(copied).join(""));
+      return parts.join("");
+    }
     const patch=["--- a/text\n+++ b/text\n"];
     let shift=0;
     for(const c of chunks){
@@ -126,7 +167,8 @@
     $("selected").textContent=selectionLabels[3]+" "+count+" / "+chunks.length;
     $("selection").hidden=chunks.length<2;
     $("toggle").textContent=selectionLabels[count===chunks.length?2:1];
-    $("copy").disabled=count===0;
+    $("copy").disabled=count===0 || (output.value!=="patch" && output.value!=="merged" &&
+      !chunks.some(c=>c.include && c[output.value]));
     $("patch").hidden=true;
     $("patch").value="";
     $("message").textContent=result.coarse?words[15]:"";
@@ -186,7 +228,7 @@
     try{result=compare(lines(left.value),lines(right.value),Number($("context").value));}
     catch(error){$("message").textContent=error.message;return;}
     if(result.chunks.length)show(0);
-    else $("status").textContent=left.value===right.value?words[11]:spaceLabels[5];
+    else $("status").textContent=left.value===right.value?words[11]:spaceLabels[6];
   }
   const labels=[
     ["Apply patch","Unified diff","Preview","Replace modified text","Cancel","Check the patch and original text.","Empty result"],
@@ -276,7 +318,7 @@
   };
   $("accept").onclick=()=>{(backward()?left:right).value=preview.value;dialog.close();run();};
   left.oninput=right.oninput=reset;
-  $("whitespace").onchange=$("context").onchange=$("compare").onclick=run;
+  $("ignoreCase").onchange=$("whitespace").onchange=$("context").onchange=$("compare").onclick=run;
   $("swap").onclick=()=>{[left.value,right.value]=[right.value,left.value];run();};
   $("clear").onclick=()=>{left.value=right.value=input.value="";invalidate();reset();left.focus();};
   $("prev").onclick=()=>show(index-1);

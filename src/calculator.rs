@@ -16,10 +16,10 @@ const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
   sin cos tan asin acos atan 使用弧度，加 d 使用角度，例如 sind(30)、acosd(0)。\n\
   ln 為自然對數，log 為常用對數，log2 為二進位對數，exp 為自然指數。\n\
   convert(算式,來源,目標) 例如 convert(1+2,GiB,MiB)，單位區分大小寫。\n\
-  mm cm m km in ft yd mi / mg g kg oz lb / mL L m3 galUS / C F K / ms s min h d\n\
+  mm cm m km in ft yd mi pt pc csspx / mg g kg oz lb / mL L m3 galUS tsp5 tbsp15 cup180 cup200 cup240 cup250 cupUS flozUS / C F K / ms s min h d\n\
   bit B KB MB GB TB KiB MiB GiB TiB / m2 km2 ha ft2 acre / mps kmh mph\n\
   bps kbps Mbps Gbps Tbps B/s KB/s MB/s GB/s KiB/s MiB/s GiB/s\n\
-  Hz kHz MHz GHz THz / mW W kW MW GW / J kJ MJ Wh kWh MWh / Pa hPa kPa MPa mbar bar atm\n\
+  Hz kHz MHz GHz THz / mW W kW MW GW / J kJ MJ Wh kWh MWh / Pa hPa kPa MPa mbar bar atm / deg rad turn grad arcmin arcsec\n\
   在 Linux 可用 --open 開啟原生計算機。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +361,9 @@ mod tests {
             ("convert(1+2, GiB, MiB)/2", "1536"),
             ("convert(1,GB,MB)", "1000"),
             ("convert(1,lb,oz)", "16"),
+            ("convert(2,cup180,mL)", "360"),
+            ("convert(1,cupUS,flozUS)", "8"),
+            ("convert(3,tsp5,tbsp15)", "1"),
             ("convert(1,galUS,mL)", "3785.411784"),
             ("convert(1,ha,m2)", "10000"),
             ("convert(36,kmh,mps)", "10"),

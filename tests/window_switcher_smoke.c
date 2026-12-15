@@ -25,6 +25,9 @@
 #include <pwd.h>
 #include <unistd.h>
 #ifdef AOS_TEST_YOURDESK_HOST
+#ifndef YOURDESK_SETTINGS_DIR
+#define YOURDESK_SETTINGS_DIR "/tmp"
+#endif
 #include "../linux/yourdesk-host.c"
 #include "../linux/screenshot.h"
 #endif
@@ -37,6 +40,8 @@ void occlusion_test_composition(bool);
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
 void occlusion_draw_scene(void);
+struct ControlRect occlusion_text_box(enum WinId);
+enum CursorShape occlusion_pointer_at(int,int);
 struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void draw(int height,const char *path) {
@@ -495,7 +500,7 @@ static void verify_remote_viewer(bool yourdesk) {
   assert(!window_get(WIN_VNC_SHARE)->open && !window_get(other)->open);
   for (const char *p=server;*p;++p) remote_viewer_character(viewer,*p);
   if (password) {
-    key(KEY_TAB);
+    key(yourdesk?KEY_ENTER:KEY_TAB);
     for (const char *p=password;*p;++p) remote_viewer_character(viewer,*p);
     assert(!remote_viewer_copy_text(viewer));
   }
@@ -552,13 +557,28 @@ static void verify_yourdesk_host(void) {
   on_frame(YOURDESK_FRAME,"");
   draw(HEIGHT,NULL);
   const struct Window *viewer=window_get(WIN_YOURDESK);
-  tap(viewer->x+2+(viewer->w-4)-102+20,viewer->y+36+28);
+  tap(viewer->x+2+28,viewer->y+36+68);
   assert(window_focus()==WIN_YOURDESK_HOST && !yourdesk_host_sharing());
   draw(HEIGHT,NULL);
   const struct Window *window=window_get(WIN_YOURDESK_HOST);
-  tap(window->x+2+window->w-4-194+88,window->y+36+window->h-40-48+18);
+  for (unsigned i=0;i<1000 && yourdesk_host_reaping();++i) { yourdesk_host_poll(0,true); usleep(5000); }
+  assert(!pairing.failed && !pairing.pid);
+  yourdesk_host_tap(44,96,window->w-4,window->h-40);
+  // 只在隔離帳號建立測試密碼，保留既有設定。
+  assert(!pairing.saved && !yourdesk_host_enabled());
+  const char fixture_password[]="YourDeskFixtureKeyOnly99";
+  assert(sizeof fixture_password==25);
+  memcpy(pairing.draft,fixture_password,sizeof fixture_password);
+  save_password();
+  for (unsigned i=0;i<1000 && yourdesk_host_reaping();++i) { yourdesk_host_poll(0,true); usleep(5000); }
+  assert(pairing.saved);
+  // 本測試驗證 IP 直連，介面預設使用裝置 ID。
+  if (host.by_id) yourdesk_host_tap(yd_side(window->w-4)+48,74,window->w-4,window->h-40);
+  tap(window->x+2+window->w-4-88,window->y+36+74);
+  assert(pairing.pending);
+  for (unsigned i=0;i<1000 && pairing.pending;++i) { yourdesk_host_poll(0,true); usleep(5000); }
   assert(yourdesk_host_sharing() && !vnc_share_sharing());
-  assert(strlen(host.secret)==SECRET_BYTES && !host.reveal);
+  assert(yourdesk_host_enabled() && pairing.saved);
   assert(remote_viewer_fd(remote_viewer(WIN_YOURDESK))<0);
   const int indicator=first_indicator(WIDTH)-indicator_pitch(WIDTH)/2;
   struct ControlRect hint;
@@ -575,7 +595,7 @@ static void verify_yourdesk_host(void) {
     _exit(127);
   }
   close(pipefd[0]);
-  assert(write(pipefd[1],host.secret,sizeof host.secret)==sizeof host.secret);
+  assert(write(pipefd[1],fixture_password,sizeof fixture_password)==sizeof fixture_password);
   close(pipefd[1]);
   int status=0;
   bool client_done=false;
@@ -601,7 +621,11 @@ static void verify_yourdesk_host(void) {
   assert(fixture_changed && !screen_share_key_held(KEY_A) && host.stream.buttons==0);
   assert(yourdesk_host_sharing() && !host.stream.connected);
   window_close(WIN_YOURDESK_HOST);
-  assert(!yourdesk_host_sharing() && !*host.secret);
+  assert(yourdesk_host_sharing());
+  yourdesk_host_open();
+  toggle();
+  assert(!yourdesk_host_sharing() && !yourdesk_host_enabled());
+  settings_start("--clear-password",false);
   for (unsigned i=0;i<160 && yourdesk_host_reaping();++i) {
     usleep(10000);
     yourdesk_host_poll(0,true);
@@ -1140,6 +1164,51 @@ static void verify_show_desktop(void) {
   window_close(WIN_TERMINAL);
 }
 
+static void verify_switcher_pages(void) {
+  const enum WinId ids[] = {WIN_TIME,WIN_VOLUME,WIN_DISPLAY,WIN_POWER,WIN_ABOUT,WIN_INPUT,
+                            WIN_VOICE,WIN_USAGE,WIN_CONSOLE,WIN_TOOL_LOG,WIN_LANGUAGE,WIN_SETTINGS};
+  int count = sizeof ids/sizeof *ids;
+  for (int i=0;i<count;++i) {
+    assert(switcher_icon(ids[i]) != IC_RESTORE);
+    window_open(ids[i]);
+  }
+  show_from_menu();
+  int rows = switcher_layout().list.rows;
+  assert(rows == 8 && switcher.count == count);
+  key(KEY_PAGEDOWN);
+  assert(switcher.selected == rows && switcher.first == count-rows);
+  key(KEY_PAGEDOWN);
+  assert(switcher.selected == count-1 && switcher.first == count-rows);
+  draw(HEIGHT,getenv("AOS_SWITCHER_PAGE_SCREENSHOT"));
+  key(KEY_PAGEUP);
+  assert(switcher.first == 0 && switcher.selected == count-1-rows);
+  key(KEY_PAGEUP);
+  assert(switcher.selected == 0);
+  key(KEY_END);
+  enum WinId wanted = switcher.ids[switcher.first+1];
+  key(KEY_2);
+  assert(!windows_switcher_active() && window_focus() == wanted);
+  on_key(KEY_LEFT_ALT,true);
+  key(KEY_TAB);
+  key(KEY_KP_8);
+  assert(switcher.selected == 7 && window_focus() == wanted);
+  key(KEY_KP_5);
+  assert(switcher.selected == 4);
+  key(KEY_KP_3);
+  assert(switcher.selected == 2);
+  wanted = switcher_selection();
+  on_key(KEY_LEFT_ALT,false);
+  assert(!windows_switcher_active() && window_focus() == wanted);
+  for (int i=2;i<count;++i) window_close(ids[i]);
+  show_from_menu();
+  key(KEY_3);
+  assert(windows_switcher_active() && switcher.count == 2);
+  key(KEY_1);
+  assert(!windows_switcher_active());
+  window_close(ids[0]);
+  window_close(ids[1]);
+}
+
 static void verify_keyboard(void) {
   linux_open_panel(WIN_FILES);
   uint64_t deadline = hal.millis()+4000;
@@ -1428,7 +1497,9 @@ static void open_pair_picker(bool vertical) {
   title_menu_shortcut();
   for (int row=0;row<WINDOW_ACTION_TILE;++row) key(KEY_DOWN);
   key(KEY_RIGHT);
-  key(KEY_UP); // 置中
+  // 從末端略過置中和各種三欄配置。鍵盤導覽會跳過尺寸不足的項目。
+  for (int tile=WINDOW_CENTER;tile<WINDOW_PLACEMENTS;++tile)
+    if (window_can_place(window_focus(),tile)) key(KEY_UP);
   key(KEY_UP); // 上下並排
   if (!vertical) key(KEY_UP);
   key(KEY_ENTER);
@@ -1484,6 +1555,10 @@ static void verify_window_pair(void) {
 
   open_pair_picker(false);
   assert(switcher.pair_axis == SPLIT_COLUMNS && switcher_selection() == WIN_TIME);
+  key(KEY_1);
+  assert(!windows_switcher_active());
+  assert(first->placement == WINDOW_LEFT && second->placement == WINDOW_RIGHT);
+  open_pair_picker(false);
   key(KEY_ENTER);
   assert(first->placement == WINDOW_LEFT && second->placement == WINDOW_RIGHT);
   assert(windows_desktop_create() && window_move_to_desktop(WIN_TIME,2) && windows_desktop_switch(1));
@@ -1535,8 +1610,191 @@ static void verify_center_window(void) {
   puts("視窗置中快捷鍵、工作區調整、標題列選單、重開及還原通過。");
 }
 
+static void verify_window_thirds(void) {
+  char reply[1024];
+  assert(quick_launch_shortcuts_request("search\tthird",reply,sizeof reply));
+  assert(strstr(reply,"Ctrl+Super+6") && strstr(reply,"Ctrl+Super+7") && strstr(reply,"Ctrl+Super+8"));
+  draw(CORNER_HEIGHT,NULL);
+  window_open(WIN_TERMINAL);
+  struct Window *p=&windows[WIN_TERMINAL];
+  assert(window_place(WIN_TERMINAL,WINDOW_FLOATING));
+  struct Window original=*p;
+  assert(!window_can_place(WIN_TERMINAL,WINDOW_LEFT_THIRD));
+  arrange_key(KEY_6);
+  assert(p->placement==WINDOW_FLOATING && p->x==original.x && p->w==original.w);
+  windows_size(1921,CORNER_BODY);
+  struct RectBounds area=tile_area();
+  int split=split_position(SPLIT_COLUMNS), previous=area.left-2*SPLIT_GAP;
+  for(int i=0;i<3;i++){
+    arrange_key(KEY_6+i);
+    assert((int)p->placement==WINDOW_LEFT_THIRD+i);
+    assert(p->x==previous+2*SPLIT_GAP && p->y==area.top);
+    assert(p->h==area.bottom-area.top && abs(3*p->w-(area.right-area.left-4*SPLIT_GAP))<=2);
+    previous=p->x+p->w;
+  }
+  assert(previous==area.right && split==split_position(SPLIT_COLUMNS));
+  for (int width=1920;width<=1922;width++) {
+    windows_size(width,CORNER_BODY);
+    area=tile_area();
+    int divider=split_position(SPLIT_COLUMNS);
+    arrange_key(KEY_6);
+    int left_end=p->x+p->w;
+    arrange_key(KEY_8);
+    int right_start=p->x;
+    arrange_key(KEY_9);
+    assert(p->placement==WINDOW_LEFT_TWO_THIRDS && p->x==area.left &&
+           p->x+p->w+2*SPLIT_GAP==right_start);
+    arrange_key(KEY_0);
+    assert(p->placement==WINDOW_RIGHT_TWO_THIRDS && p->x==left_end+2*SPLIT_GAP &&
+           p->x+p->w==area.right && p->y==area.top && p->y+p->h==area.bottom);
+    assert(divider==split_position(SPLIT_COLUMNS));
+  }
+  window_close(WIN_TERMINAL);
+  window_open(WIN_TERMINAL);
+  assert(p->placement==WINDOW_RIGHT_TWO_THIRDS);
+  arrange_key(KEY_8);
+  window_close(WIN_TERMINAL);
+  window_open(WIN_TERMINAL);
+  assert(p->placement==WINDOW_RIGHT_THIRD);
+  // 指標事件會重新讀取畫布寬度，使用與視窗一致的寬螢幕。
+  static uint32_t wide[1600*CORNER_HEIGHT],wide_pixels[1600*CORNER_HEIGHT];
+  occlusion_begin(wide,1600,CORNER_HEIGHT);
+  linux_surface_draw(1600,CORNER_BODY);
+  occlusion_finish(wide_pixels);
+  assert(p->placement==WINDOW_RIGHT_THIRD && p->x+p->w==tile_area().right);
+  arrange_key(KEY_DOWN);
+  assert(p->x==original.x && p->y==original.y && p->w==original.w && p->h==original.h);
+  pointer(p->x+35,p->y+16,false,true);
+  linux_pointer_context();
+  for(int row=0;row<=WINDOW_ACTION_TILE;row++)key(KEY_DOWN);
+  key(KEY_RIGHT);
+  // 選單會跳過無法容納視窗的直向格局。
+  for(int i=0;i<5;i++)key(KEY_UP);
+  for(int i=WINDOW_TOP_THIRD;i<=WINDOW_BOTTOM_TWO_THIRDS;i++)
+    if(window_can_place(WIN_TERMINAL,i)) key(KEY_UP);
+  key(KEY_ENTER);
+  assert(p->placement==WINDOW_RIGHT_TWO_THIRDS);
+  arrange_key(KEY_8);
+  assert(p->placement==WINDOW_RIGHT_THIRD);
+  windows_size(WIDTH,CORNER_BODY);
+  assert(p->placement==WINDOW_FLOATING && p->w>=p->min_w);
+  for (int height=1198;height<=1200;height++) {
+    windows_size(WIDTH,height);
+    area=tile_area();
+    int divider=split_position(SPLIT_ROWS);
+    int ends[3],starts[3];
+    for (int i=0;i<5;i++) {
+      on_key(KEY_LEFT_SHIFT,true);
+      arrange_key(KEY_6+i);
+      on_key(KEY_LEFT_SHIFT,false);
+      assert((int)p->placement==WINDOW_TOP_THIRD+i);
+      assert(p->x==area.left && p->x+p->w==area.right);
+      if (i<3) {
+        starts[i]=p->y;
+        ends[i]=p->y+p->h;
+        assert(starts[i]==(i ? ends[i-1]+2*SPLIT_GAP : area.top));
+        assert(abs(3*p->h-(area.bottom-area.top-4*SPLIT_GAP))<=2);
+      } else {
+        assert(p->y==starts[i-3] && p->y+p->h==ends[i-2]);
+      }
+    }
+    assert(ends[2]==area.bottom && divider==split_position(SPLIT_ROWS));
+  }
+  arrange_key(KEY_DOWN);
+  assert(p->placement==WINDOW_FLOATING);
+  puts("三列與三欄快捷鍵、選單、間距、還原、重開、解析度變更與最小尺寸通過。");
+}
+
+static void draw_group_desktop(void) {
+  static uint32_t panel[1920*1200], rendered[1920*1200];
+  occlusion_begin(panel,1920,1200);
+  linux_surface_draw(1920,1200-LINUX_STATUS_HEIGHT);
+  occlusion_finish(rendered);
+}
+static void verify_window_groups(void) {
+  draw_group_desktop();
+  dock_position = DOCK_RIGHT;
+  draw_group_desktop();
+  window_open(WIN_TERMINAL);
+  const struct Window *win=window_get(WIN_TERMINAL);
+  int x=win->x,y=win->y;
+  assert(windows_cursor_shape(x,y)==POINTER_NW_SE);
+  assert(windows_cursor_shape(x+win->w-1,y)==POINTER_NE_SW);
+  assert(windows_cursor_shape(x,y+50)==POINTER_HORIZONTAL);
+  assert(windows_cursor_shape(x+50,y)==POINTER_VERTICAL);
+  assert(windows_press(x+50,y+18,NULL));
+  assert(windows_cursor_shape(x,y)==POINTER_MOVE);
+  windows_move(x+50,y+18,false);
+  assert(windows_cursor_shape(x,y)==POINTER_NW_SE);
+  enum WinId ids[]={WIN_TIME,WIN_TEXT_EDITOR,WIN_FILES,WIN_DEVELOPMENT};
+  const char *names[]={"clock","text editor","files","developer"};
+  assert(windows_open_new_background(ids,4));
+  while (windows_desktop_count()<VIRTUAL_DESKTOP_LIMIT) assert(windows_desktop_create_background());
+  char reply[2048];
+  assert(windows_request("arrange\tthirds\tclock,text-editor,terminal",reply,sizeof reply));
+  assert(!strcmp(reply,"E\tunavailable\n"));
+  assert(windows_request("arrange\tgrid\tclock,files,files,development",reply,sizeof reply));
+  assert(!strcmp(reply,"E\tlayout\n"));
+  assert(windows[WIN_TIME].placement==WINDOW_FLOATING);
+  const enum WindowPlacement expected[][4]={
+    {WINDOW_LEFT_THIRD,WINDOW_CENTER_THIRD,WINDOW_RIGHT_THIRD},
+    {WINDOW_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_RIGHT},
+    {WINDOW_RIGHT,WINDOW_TOP_LEFT,WINDOW_BOTTOM_LEFT},
+    {WINDOW_TOP,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT},
+    {WINDOW_BOTTOM,WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT},
+    {WINDOW_TOP_THIRD,WINDOW_MIDDLE_THIRD,WINDOW_BOTTOM_THIRD},
+    {WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT}};
+  for (int pass=0;pass<2;pass++) for (int mode=0;mode<GROUP_LAYOUT_COUNT;mode++) {
+    quick_launch_open();
+    int count=mode==GROUP_GRID?4:3;
+    for (int i=0;i<count;i++) {
+      strcpy(quick_launch_editor(),names[i]);
+      draw_group_desktop();
+      key(KEY_F6);
+    }
+    draw_group_desktop();
+    occlusion_draw_scene();
+    unsigned hints[]={T_window_group_thirds,T_window_group_left_stack,T_window_group_right_stack,
+                      T_window_group_top_stack,T_window_group_bottom_stack,T_window_group_rows,T_window_group_grid};
+    struct ControlRect box=occlusion_hint_box(WIN_QUICK_LAUNCH,hints[mode]);
+    assert(box.w==40);
+    if (pass) tap(box.x+20,box.y+17);
+    else {
+      const unsigned keys[]={KEY_F7,KEY_F8,KEY_F8,KEY_F9,KEY_F9,KEY_F7,KEY_F7};
+      bool shift=mode==2 || mode==4 || mode==GROUP_ROWS;
+      if (shift) on_key(KEY_LEFT_SHIFT,true);
+      key(keys[mode]);
+      if (shift) on_key(KEY_LEFT_SHIFT,false);
+    }
+    assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
+    for (int i=0;i<count;i++) {
+      assert(window_desktop(ids[i])==2 && windows[ids[i]].placement==expected[mode][i]);
+      assert(!windows[ids[i]].minimized);
+    }
+  }
+  int height=windows[WIN_FILES].min_h;
+  windows[WIN_FILES].min_h=1200;
+  assert(windows_request("arrange\trows\tclock,text-editor,files",reply,sizeof reply));
+  assert(!strcmp(reply,"E\tsize\n"));
+  windows[WIN_FILES].min_h=height;
+  int width=windows[WIN_FILES].min_w;
+  windows[WIN_FILES].min_w=1920;
+  assert(windows_request("arrange\tthirds\tclock,text-editor,files",reply,sizeof reply));
+  assert(!strcmp(reply,"E\tsize\n"));
+  windows[WIN_FILES].min_w=width;
+  for (int i=0;i<4;i++) assert(windows[ids[i]].placement==expected[GROUP_GRID][i]);
+  assert(window_focus()==WIN_TERMINAL);
+  puts("八桌面背景三欄、四方向主窗、四格、焦點保留與整組拒絕通過。");
+}
+
 static void verify_window_pair_ipc(void) {
   draw(SPLIT_HEIGHT,NULL);
+  if (getenv("AOS_WINDOW_WIDE")) {
+    dock_position = DOCK_RIGHT;
+    windows_size(1920,1200-LINUX_STATUS_HEIGHT);
+    window_open(WIN_CALCULATOR);
+    window_open(WIN_TEXT_EDITOR);
+  }
   window_open(WIN_TERMINAL);
   window_open(WIN_TIME);
   desktop_open_start();
@@ -1940,6 +2198,7 @@ static void verify_shortcut_guide(void) {
   for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
     desktop_set_language(locale);
     assert(quick_launch_shortcuts_request("list",reply,sizeof reply) > 1000);
+    assert(strstr(reply,tr(T_shortcuts_switcher_page)) && strstr(reply,tr(T_shortcuts_switcher_row)));
     snprintf(expected,sizeof expected,"quick-launch-background\tsystem\t%s\t%s\tShift+Enter",
              tr(T_settings_system),tr(T_quick_launch_background));
     assert(strstr(reply,expected));
@@ -2326,6 +2585,98 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  if (getenv("AOS_SWITCHER_PAGE_SMOKE")) {
+    verify_switcher_pages();
+    puts("視窗切換器翻頁、數字選取與焦點切換通過");
+    return 0;
+  }
+  if (getenv("AOS_WIDGET_CURSOR_SMOKE")) {
+    on_frame('@',"desktop");
+    occlusion_begin(canvas,WIDTH,HEIGHT);
+    occlusion_draw_scene();
+    struct ControlRect r=widget_face(pointer_scene.widgets[THEME_WIDGET_AGENT]);
+    assert(r.w>100 && r.h>50);
+    int x=r.x,y=r.y,right=x+r.w-1,bottom=y+r.h-1;
+    assert(occlusion_pointer_at(x,y)==POINTER_NW_SE);
+    assert(occlusion_pointer_at(right,bottom)==POINTER_NW_SE);
+    assert(occlusion_pointer_at(right,y)==POINTER_NE_SW);
+    assert(occlusion_pointer_at(x,bottom)==POINTER_NE_SW);
+    assert(occlusion_pointer_at(x,y+30)==POINTER_HORIZONTAL);
+    assert(occlusion_pointer_at(x+40,bottom)==POINTER_VERTICAL);
+    struct ControlRect close=widget_remove_box(r);
+    assert(occlusion_pointer_at(close.x+8,close.y+12)==POINTER_HAND);
+    assert(occlusion_pointer_at(close.x-10,close.y+10)==POINTER_MOVE);
+    assert(occlusion_pointer_at(pointer_scene.prompt.x+5,pointer_scene.prompt.y+5)==POINTER_TEXT);
+    desktop_design_tap(right,bottom,WIDTH,BODY,true);
+    assert(occlusion_pointer_at(x,y+30)==POINTER_NW_SE);
+    desktop_design_cancel_press();
+    desktop_design_tap(close.x-10,close.y+10,WIDTH,BODY,true);
+    assert(occlusion_pointer_at(x,y+30)==POINTER_MOVE);
+    desktop_design_cancel_press();
+    assert(occlusion_pointer_at(x,y+30)==POINTER_HORIZONTAL);
+    on_frame('@',"advanced");
+    assert(desktop_design_cursor(x,y+30)==POINTER_ARROW);
+    puts("桌面元件四角、邊界、移動、移除、文字及取消操作通過。");
+    return 0;
+  }
+  if (getenv("AOS_INPUT_CURSOR_SMOKE")) {
+    occlusion_draw_scene();
+    struct ControlRect blank=occlusion_text_box(WIN_NONE);
+    assert(blank.w>0 && blank.h>0 && occlusion_pointer_at(blank.x+4,blank.y+4)==POINTER_TEXT);
+    char *draft=desktop_clipboard_editor();
+    assert(draft && !*draft);
+    strcpy(draft,"第一行\n第二行");
+    occlusion_draw_scene();
+    struct ControlRect multi=occlusion_text_box(WIN_NONE);
+    assert(multi.h>blank.h);
+    assert(occlusion_pointer_at(multi.x+4,multi.y+3)==POINTER_TEXT);
+    assert(occlusion_pointer_at(multi.x+4,multi.y+multi.h-3)==POINTER_TEXT);
+    assert(!strcmp(draft,"第一行\n第二行"));
+    *draft=0;
+    clipboard_history_enable(false);
+    window_open(WIN_CLIPBOARD_HISTORY);
+    occlusion_draw_scene();
+    assert(!occlusion_text_box(WIN_CLIPBOARD_HISTORY).w);
+    window_close(WIN_CLIPBOARD_HISTORY);
+    clipboard_history_enable(true);
+    enum WinId ids[]={WIN_QUICK_LAUNCH,WIN_CLIPBOARD_HISTORY,WIN_CHARACTERS,WIN_TOOL_LOG};
+    for (unsigned i=0;i<sizeof ids/sizeof ids[0];++i) {
+      window_open(ids[i]);
+      if (ids[i]==WIN_TOOL_LOG) tool_catalog_open();
+      occlusion_draw_scene();
+      struct ControlRect field=occlusion_text_box(ids[i]);
+      if (!field.w) fprintf(stderr,"缺少輸入區域 %s\n",window_title(ids[i]));
+      assert(field.w>0 && field.h>0);
+      int x=field.x+field.w/2, y=field.y+field.h/2;
+      assert(occlusion_pointer_at(x,y)==POINTER_TEXT);
+      assert(occlusion_pointer_at(x,field.y+field.h)!=POINTER_TEXT);
+      assert(window_focus()==ids[i]);
+      if (ids[i]==WIN_QUICK_LAUNCH) {
+        window_open(WIN_CALCULATOR);
+        windows[WIN_CALCULATOR].x=x-60;
+        windows[WIN_CALCULATOR].y=y-50;
+        occlusion_draw_scene();
+        assert(window_at(x,y)==WIN_CALCULATOR && occlusion_pointer_at(x,y)!=POINTER_TEXT);
+        window_close(WIN_CALCULATOR);
+        occlusion_draw_scene();
+        assert(occlusion_pointer_at(x,y)==POINTER_TEXT);
+      }
+      struct ControlRect close=occlusion_hint_box(ids[i],T_window_close);
+      assert(occlusion_pointer_at(close.x+close.w/2,close.y+close.h/2)==POINTER_HAND);
+      window_close(ids[i]);
+      occlusion_draw_scene();
+      assert(occlusion_pointer_at(x,y)!=POINTER_TEXT);
+    }
+    window_open(WIN_CALCULATOR);
+    occlusion_draw_scene();
+    const struct Window *win=window_get(WIN_CALCULATOR);
+    assert(occlusion_pointer_at(win->x+42,win->y+100)==POINTER_TEXT);
+    assert(occlusion_pointer_at(win->x,win->y+100)==POINTER_HORIZONTAL);
+    assert(windows_press(win->x+50,win->y+18,NULL));
+    assert(occlusion_pointer_at(win->x+42,win->y+100)==POINTER_MOVE);
+    puts("多行草稿、搜尋欄、視窗遮擋、計算機、關閉按鈕、視窗邊緣與拖曳指標通過。");
+    return 0;
+  }
   if (getenv("AOS_QUICK_GROUP_SMOKE")) {
     char reply[2048];
     assert(quick_launch_shortcuts_request("search\tquick-launch-group",reply,sizeof reply) &&
@@ -2426,6 +2777,22 @@ int main(int argc,char **argv) {
     assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
     assert(windows[WIN_TEXT_EDITOR].placement==WINDOW_TOP && windows[WIN_CALCULATOR].placement==WINDOW_BOTTOM);
     assert(window_desktop(WIN_TEXT_EDITOR)==4 && window_desktop(WIN_CALCULATOR)==4);
+    for (int action=0;action<4;action++) {
+      quick_launch_open();
+      strcpy(quick_launch_editor(),"calculator");
+      draw(SPLIT_HEIGHT,NULL);
+      key(KEY_F6);
+      occlusion_draw_scene();
+      const unsigned hints[]={T_quick_background_center,T_quick_background_restore_center,
+                              T_quick_background_maximize,T_quick_background_restore_max};
+      struct ControlRect button=occlusion_hint_box(WIN_QUICK_LAUNCH,hints[action]);
+      assert(button.w==40);
+      if (action<2) tap(button.x+20,button.y+17);
+      else key(KEY_F8);
+      const enum WindowPlacement modes[]={WINDOW_CENTER,WINDOW_FLOATING,WINDOW_MAXIMIZED,WINDOW_FLOATING};
+      assert(windows[WIN_CALCULATOR].placement==modes[action]);
+      assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
+    }
     keyboard_toggle();
     assert(keyboard_visible());
     occlusion_test_composition(true);
@@ -2436,6 +2803,20 @@ int main(int argc,char **argv) {
     assert(sscanf(reply,"a\tcolumns\tcalculator\ttext-editor\t%d",&actual)==1);
     assert(actual==split_position_on(SPLIT_COLUMNS,3) && actual!=original);
     assert(window_focus()==WIN_TERMINAL && keyboard_visible() && split_position(SPLIT_COLUMNS)==original);
+    struct Window *calc=&windows[WIN_CALCULATOR];
+    struct RectBounds saved=restore_bounds(calc);
+    assert(windows_request("tile\tcalculator\tcenter",reply,sizeof reply) && calc->placement==WINDOW_CENTER);
+    assert(windows_request("tile\tcalculator\tleft",reply,sizeof reply) && calc->placement==WINDOW_LEFT);
+    assert(calc->x+calc->w==actual-SPLIT_GAP && split_position(SPLIT_COLUMNS)==original);
+    assert(window_focus()==WIN_TERMINAL && keyboard_visible() && windows_desktop_current()==1);
+    desktops[3].fullscreen=WIN_TEXT_EDITOR;
+    assert(windows_request("tile\tcalculator\tmaximized",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+    assert(calc->placement==WINDOW_LEFT);
+    desktops[3].fullscreen=WIN_NONE;
+    calc->minimized=true;
+    assert(windows_request("tile\tcalculator\tfloating",reply,sizeof reply) && calc->minimized);
+    assert(calc->placement==WINDOW_FLOATING && calc->x==saved.left && calc->y==saved.top);
+    assert(calc->w==saved.right-saved.left && calc->h==saved.bottom-saved.top);
     occlusion_test_composition(false);
     keyboard_toggle();
     puts("快速搜尋的背景群組開啟、搬移、觸控並排與八桌面鍵盤重排通過。");
@@ -2546,6 +2927,14 @@ int main(int argc,char **argv) {
     verify_window_pair();
     return 0;
   }
+  if (getenv("AOS_WINDOW_GROUPS")) {
+    verify_window_groups();
+    return 0;
+  }
+  if (getenv("AOS_WINDOW_THIRDS")) {
+    verify_window_thirds();
+    return 0;
+  }
   if (getenv("AOS_WINDOW_CENTER")) {
     verify_center_window();
     return 0;
@@ -2635,6 +3024,7 @@ int main(int argc,char **argv) {
   verify_corner_tiles();
   verify_tile_dividers();
   verify_keyboard_adjustment();
+  verify_switcher_pages();
   verify_keyboard();
   verify_touch();
   verify_system_menu_scroll();

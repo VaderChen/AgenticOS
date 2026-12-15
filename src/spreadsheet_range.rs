@@ -139,6 +139,24 @@ impl Range {
     // 只遍歷有內容的列與欄，整欄選取不必建立矩形或將文字傳至介面。
     pub(super) fn summary(&self, book: &Workbook) -> Result<Value> {
         use ironcalc::base::types::{Cell, FormulaValue, SheetState, SpillValue};
+        fn numeric(cell: &Cell) -> Option<f64> {
+            match cell {
+                Cell::NumberCell { v, .. }
+                | Cell::CellFormula {
+                    v: FormulaValue::Number(v),
+                    ..
+                }
+                | Cell::ArrayFormula {
+                    v: FormulaValue::Number(v),
+                    ..
+                }
+                | Cell::SpillCell {
+                    v: SpillValue::Number(v),
+                    ..
+                } => Some(*v),
+                _ => None,
+            }
+        }
         self.validate()?;
         ensure!(!self.display && !self.include_values, "統計不接受複製格式");
         let sheet = book
@@ -197,22 +215,7 @@ impl Range {
                 if !empty_text {
                     blanks -= 1;
                 }
-                let number = match cell.as_ref() {
-                    Cell::NumberCell { v, .. }
-                    | Cell::CellFormula {
-                        v: FormulaValue::Number(v),
-                        ..
-                    }
-                    | Cell::ArrayFormula {
-                        v: FormulaValue::Number(v),
-                        ..
-                    }
-                    | Cell::SpillCell {
-                        v: SpillValue::Number(v),
-                        ..
-                    } => *v,
-                    _ => continue,
-                };
+                let Some(number) = numeric(cell.as_ref()) else { continue };
                 values.push(number);
                 let numbers = values.len();
                 // 平移至第一筆數值後用 Welford 遞推。以 hypot 累積離均差的範數，
@@ -248,9 +251,64 @@ impl Range {
         let sample = variance(norm, scale, numbers.saturating_sub(1));
         let mut formulas = self.summary_formulas(&sheet.name, numbers, [population, sample])?;
         let total = net.value().context("加總超出數值範圍")?;
+        let mut spread = json!({"range":null,"iqr":null,"lower_fence":null,"upper_fence":null});
+        let mut outliers = Value::Null;
         let mut signs = json!({});
         if numbers > 0 {
             let target = self.absolute_reference(&sheet.name)?;
+            // 沿用含端點四分位數，不再掃描選區。各差值分開檢查浮點溢位。
+            if let (Some(low), Some(high)) = (q1, q3) {
+                let width = high - low;
+                let first = format!("QUARTILE.INC({target},1)");
+                let third = format!("QUARTILE.INC({target},3)");
+                let iqr = format!("{third}-{first}");
+                for (key, value, formula) in [
+                    ("range", max - min, format!("=MAX({target})-MIN({target})")),
+                    ("iqr", width, format!("={iqr}")),
+                    ("lower_fence", low - 1.5 * width, format!("={first}-1.5*({iqr})")),
+                    ("upper_fence", high + 1.5 * width, format!("={third}+1.5*({iqr})")),
+                ] {
+                    if value.is_finite() {
+                        spread[key] = json!(value);
+                        formulas[key] = json!(formula);
+                    }
+                }
+            }
+            if let (Some(lower), Some(upper)) =
+                (spread["lower_fence"].as_f64(), spread["upper_fence"].as_f64())
+            {
+                // 百分位數會重排暫存值。僅在超界時回查稀疏表，避免為每一格保留座標。
+                let mut below = 0usize;
+                let mut above = 0usize;
+                let mut cells = Vec::new();
+                if min < lower || max > upper {
+                    for &row in rows[start..].iter().take_while(|&&r| r <= self.bottom) {
+                        for (column, cell) in sheet.sheet_data.cells_in_row_between(row, self.column, self.right) {
+                            let Some(value) = numeric(cell.as_ref()) else { continue };
+                            if value < lower {
+                                below += 1;
+                            } else if value > upper {
+                                above += 1;
+                            } else {
+                                continue;
+                            }
+                            if cells.len() < 32 {
+                                let label = ironcalc::base::expressions::utils::number_to_column(column)
+                                    .context("欄位無效")?;
+                                cells.push(json!({"address":format!("{label}{row}"),"value":value}));
+                            }
+                        }
+                    }
+                }
+                outliers = json!({"below":below,"above":above,"cells":cells,
+                    "truncated":below + above > cells.len()});
+                for (key, op, fence) in [("below", "<", "lower_fence"), ("above", ">", "upper_fence")] {
+                    let bound = formulas[fence].as_str().and_then(|f| f.strip_prefix('='))
+                        .context("缺少離群值界線公式")?;
+                    let formula = format!(r#"=COUNTIF({target},"{op}"&({bound}))"#);
+                    formulas[key] = json!(formula);
+                }
+            }
             for (key, op, part) in [("positive", ">", positive), ("negative", "<", negative)] {
                 signs[key] = json!({"count":part.count,"sum":part.value()});
                 formulas[format!("{key}_count")] = json!(format!(r#"=COUNTIF({target},"{op}0")"#));
@@ -260,7 +318,7 @@ impl Range {
             }
         }
         let result = json!({"revision":book.revision,"selection":self.selection(),"signs":signs,
-                "formulas":formulas,"blanks":blanks,
+                "formulas":formulas,"blanks":blanks,"spread":spread,"outliers":outliers,
                 "variance":{"population":population,"sample":sample},
                 "percentiles":{"p90":p90,"p95":p95,"p99":p99},
                 "quartiles":{"q1":q1,"median":median,"q3":q3},"deviation":{
@@ -287,6 +345,11 @@ impl Range {
             ("p90", "P90", "/percentiles/p90"), ("p95", "P95", "/percentiles/p95"),
             ("p99", "P99", "/percentiles/p99"), ("q1", "Q1", "/quartiles/q1"),
             ("median", "MEDIAN", "/quartiles/median"), ("q3", "Q3", "/quartiles/q3"),
+            ("range", "MAX−MIN", "/spread/range"), ("iqr", "IQR", "/spread/iqr"),
+            ("lower_fence", "Q1−1.5×IQR", "/spread/lower_fence"),
+            ("upper_fence", "Q3+1.5×IQR", "/spread/upper_fence"),
+            ("below", "COUNT < Q1−1.5×IQR", "/outliers/below"),
+            ("above", "COUNT > Q3+1.5×IQR", "/outliers/above"),
             ("blanks", "COUNTBLANK", "/blanks"),
             ("positive_count", "COUNT >0", "/signs/positive/count"),
             ("positive_sum", "SUM >0", "/signs/positive/sum"),
@@ -447,7 +510,7 @@ mod tests {
             "positive":{"count":2,"sum":12.0}, "negative":{"count":2,"sum":-4.0}
         }));
         Range::editor_metrics(&mut data);
-        assert_eq!(data["metrics"].as_array().unwrap().len(), 21);
+        assert_eq!(data["metrics"].as_array().unwrap().len(), 27);
         let edits: Vec<_> = ["positive_count", "positive_sum", "negative_count", "negative_sum"]
             .iter().enumerate().map(|(i,key)| {
                 json!({"sheet":0,"row":i+1,"column":2,"input":data["formulas"][*key]})

@@ -1,0 +1,3 @@
+dit unsloth/ERNIE-Image-Turbo-GGUF a38270280633a5d318a9f51c18ef95eefb07c423 ernie-image-turbo-Q8_0.gguf 8694907584 c90af9c9a2cf6f7d0404c3fb17e84391c59b240362284f702168f8d71cfeba5d
+llm Abiray/Ministral-3-3B-Instruct-2512-Heresy-Unfiltered-GGUF 7f5c210008eaaefe48fd3f114818e3011bd6fce9 ministral-Q8_0.gguf 3651672800 b3c5307eda35ec58d572a90c7c40b6a4a71a1a87b60a5ece5cfed27ed9585c7f
+vae Comfy-Org/ERNIE-Image 50509a88bc4fb9e89583a98605f4c81dc221eb8c vae/flux2-vae.safetensors 336213556 d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5

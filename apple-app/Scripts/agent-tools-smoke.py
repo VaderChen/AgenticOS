@@ -147,6 +147,9 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "memory_status": {},
                     "calculate": dict(expression="6*7"),
                     "calculate_integer": dict(expression="6*7", bits="32", base="10", signed="true"),
+                    "split_bill": dict(request=json.dumps(dict(decimals=0,people=[dict(name="A",paid="101"),dict(name="B",paid="0")]))),
+                    "permission_mode": dict(mode="0755"),
+                    "permission_umask": dict(mask="027"),
                     "color_contrast": dict(foreground="#000", background="#fff"),
                     "text_frequency": dict(text="甲 乙 甲", mode="words"),
                     "text_stats": dict(text="文字🌏"),
@@ -253,6 +256,9 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     nulls=0, numbers=0, objects=1, strings=0, values=3)
                 matches = results["convert_world_time"]["matches"]
                 assert [m["destinations"][0]["time"] for m in matches] == ["13:30", "14:30"]
+                assert results["split_bill"]["transfers"][0]["amount"] == "50"
+                assert results["permission_mode"]["symbolic"] == "rwxr-xr-x"
+                assert results["permission_umask"]["directory"]["octal"] == "0750"
                 assert results["color_contrast"]["ratio"] == 21
                 assert results["text_frequency"]["items"][0] == dict(text="甲",count=2,truncated=False)
                 assert results["timestamp_convert"]["iso_week"] == "1970-W01-4"

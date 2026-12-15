@@ -47,16 +47,20 @@ static const struct {
 } plan_filters[] = {
   {"all",T_planner_all}, {"running",T_plan_running}, {"done",T_plan_done}, {"paused",T_plan_paused},
   {"active",T_plan_filter_active},
-  {"attention",T_plan_filter_attention}, {"finished",T_plan_filter_finished}
+  {"attention",T_plan_filter_attention}, {"finished",T_plan_filter_finished},
+  {"failures",T_plan_filter_failures}, {"retrying",T_plan_retry_wait},
+  {"resumable",T_plan_filter_resumable}, {"limited",T_plan_filter_limited},
+  {"question",T_plan_question_waiting}
 };
+enum { FILTER_COUNT=sizeof plan_filters/sizeof *plan_filters, FILTER_ROWS=(FILTER_COUNT+1)/2 };
 static size_t state_counts[4];
 static bool counts_known;
 static bool list_tabs(void) { return plan_list.search_supported; }
 
 static struct {
   char query[PLAN_QUERY_BYTES+1], draft[DESKTOP_EDIT_BYTES];
-  unsigned state;
-  bool open, editing, too_long;
+  unsigned state, highlighted;
+  bool open, editing, too_long, menu;
 } plan_filter;
 static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num;
@@ -90,7 +94,7 @@ static struct {
   char id[37], path[PATH_MAX];
   uint64_t sent;
   unsigned nonce;
-  bool waiting, failed, preview;
+  bool waiting, failed, preview, handoff;
 } report;
 struct EvidenceRow {
   char state, command[97], reference[EVIDENCE_REFERENCE];
@@ -182,6 +186,7 @@ bool plan_input_hit(int x,int y,int w,int h) {
 
 bool plan_find(void) {
   if (view != LIST || !plan_list.search_supported) return false;
+  plan_filter.menu = false;
   plan_filter.open = plan_filter.editing = true;
   input_caret_reset();
   desktop_invalidate();
@@ -212,15 +217,42 @@ static void plan_search_submit(void) {
   else desktop_invalidate();
 }
 
-static void plan_cycle_state(void) {
+static void plan_choose_state(unsigned index) {
+  plan_filter.menu=false;
+  if (plan_filter.state!=index) {
+    plan_filter.state=index;
+    reset_plan_results();
+  } else desktop_invalidate();
+}
+
+static struct ControlRect state_menu(int w,int h) {
+  struct ControlRect button=plan_state_button(w);
+  int width=w-28<402 ? w-28 : 402;
+  int height=FILTER_ROWS*34+8;
+  if (height>h-12) height=h-12;
+  int x=button.x+button.w-width, y=button.y+button.h+3;
+  if (x<14) x=14;
+  if (y+height>h-6) y=h-height-6;
+  return (struct ControlRect){x,y,width,height};
+}
+static struct ControlRect state_item(struct ControlRect menu,int i) {
+  int width=(menu.w-8)/2, height=(menu.h-8)/FILTER_ROWS;
+  return (struct ControlRect){menu.x+4+(i/FILTER_ROWS)*width,menu.y+4+(i%FILTER_ROWS)*height,width,height};
+}
+
+static void plan_select_filter(bool cycle) {
   if (plan_filter.editing) {
     if (desktop_commit_input()) return;
     plan_search_submit();
     if (plan_filter.too_long) return;
   }
   plan_filter.open = true;
-  plan_filter.state = (plan_filter.state+1)%(sizeof plan_filters/sizeof *plan_filters);
-  reset_plan_results();
+  if (cycle) plan_choose_state((plan_filter.state+1)%FILTER_COUNT);
+  else {
+    plan_filter.menu=true;
+    plan_filter.highlighted=plan_filter.state;
+    desktop_invalidate();
+  }
 }
 
 static struct ScrollBar plan_list_bar(int w,int h) {
@@ -468,22 +500,28 @@ static struct ControlRect report_button(int w) {
   return (struct ControlRect){right-40,7,40,36};
 }
 
-static struct ControlRect plan_usage_button(int w) {
+static struct ControlRect handoff_button(int w) {
   int right = report_visible() ? report_button(w).x-7 : w-48;
   return (struct ControlRect){right-40,7,40,36};
 }
 
-static void start_report_for(const char *id,bool preview) {
+static struct ControlRect plan_usage_button(int w) {
+  int right = report_visible() ? handoff_button(w).x-7 : w-48;
+  return (struct ControlRect){right-40,7,40,36};
+}
+
+static void start_report_for(const char *id,bool preview,bool handoff) {
   if (!*id || report.waiting) return;
   if (!++report.nonce) ++report.nonce;
   snprintf(report.id,sizeof report.id,"%s",id);
   report.preview=preview;
+  report.handoff=handoff;
   report.path[0] = 0;
   report.sent = hal.millis();
   report.waiting = true;
   report.failed = false;
   char data[64];
-  snprintf(data,sizeof data,"%u\t%s",report.nonce,report.id);
+  snprintf(data,sizeof data,"%u\t%s%s",report.nonce,handoff ? "handoff\t" : "",report.id);
   request("export",data);
   desktop_invalidate();
 }
@@ -523,6 +561,7 @@ static unsigned status(const char *key) {
     return T_plan_ready;
   if (!strcmp(key, "running"))
     return T_plan_running;
+  if (!strcmp(key, "limited")) return T_plan_filter_limited;
   if (!strcmp(key, "paused"))
     return T_plan_paused;
   if (!strcmp(key, "question"))
@@ -1248,6 +1287,7 @@ static void question_tap(int x,int y,int w,int h) {
 
 void plan_evidence_scroll(int lines,int w,int h) {
   if (view == LIST && plan_list.supported) {
+    if (plan_filter.menu) return;
     struct ScrollBar bar = plan_list_bar(w,h);
     plan_list.top = scroll_step(plan_list.top,bar.last,lines);
     if (bar.last) scroll_bar_show(&plan_list.scroll,hal.millis());
@@ -1314,8 +1354,26 @@ bool plan_evidence_motion(int y,bool down,int w,int h) {
   return true;
 }
 static bool plan_list_key(unsigned key,bool down,int w,int h) {
+  if (plan_filter.menu) {
+    if (!down) return true;
+    unsigned i=plan_filter.highlighted;
+    switch (key) {
+      case KEY_ESCAPE: plan_filter.menu=false; break;
+      case KEY_HOME: i=0; break;
+      case KEY_END: i=FILTER_COUNT-1; break;
+      case KEY_UP: i=(i+FILTER_COUNT-1)%FILTER_COUNT; break;
+      case KEY_DOWN: i=(i+1)%FILTER_COUNT; break;
+      case KEY_LEFT: if (i>=FILTER_ROWS) i-=FILTER_ROWS; break;
+      case KEY_RIGHT: if (i+FILTER_ROWS<FILTER_COUNT) i+=FILTER_ROWS; break;
+      case KEY_SPACE: case KEY_ENTER: case KEY_KP_ENTER: plan_choose_state(i); return true;
+      default: return true;
+    }
+    plan_filter.highlighted=i;
+    desktop_invalidate();
+    return true;
+  }
   if (key == KEY_F6 && plan_list.search_supported) {
-    if (down) plan_cycle_state();
+    if (down) plan_select_filter(true);
     return true;
   }
   if (plan_filter.open && key == KEY_ESCAPE) {
@@ -1616,8 +1674,10 @@ static void draw_plan_filter(int w) {
                   plan_filter.editing ? plan_filter.draft : plan_filter.query,
                   tr(T_plan_search_placeholder),focus);
   control_face(state.x,state.y,state.w,state.h,plan_filter.state != 0);
-  row_label(state.x+4,state.y,state.w-8,state.h,tr(plan_filters[plan_filter.state].label),
-            plan_filter.state ? PAPER : INK,1,true);
+  unsigned color=plan_filter.state ? PAPER : INK;
+  control_fit_caption((struct ControlRect){state.x+4,state.y,state.w-26,state.h},
+                      tr(plan_filters[plan_filter.state].label),color,13,true);
+  linux_icon(plan_filter.menu ? IC_UP : IC_DOWN,state.x+state.w-20,state.y+11,14,color,0);
   control_hint(state,T_plan_filter_state);
   control_icon_action(plan_apply_button(w),IC_SEARCH,T_plan_find,plan_filter.editing);
 }
@@ -1663,6 +1723,17 @@ static void draw_plan_list(int w,int h,bool waiting) {
   if (plan_filter.too_long)
     label(16,h-PLAN_LIST_FOOT+11,tr(T_plan_query_limit),INK,1,w-28);
   scroll_bar_draw(plan_list_bar(w,h),&plan_list.scroll);
+  if (plan_filter.menu) {
+    struct ControlRect menu=state_menu(w,h);
+    control_card(menu.x,menu.y,menu.w,menu.h);
+    for (unsigned i=0;i<FILTER_COUNT;++i) {
+      struct ControlRect r=state_item(menu,i);
+      if (i==plan_filter.highlighted) control_row(r.x,r.y,r.w,r.h,true);
+      if (i==plan_filter.state) linux_icon(IC_CHECK,r.x+5,r.y+r.h/2-7,14,ACCENT,0);
+      r.x+=24; r.w-=29;
+      control_fit_caption(r,tr(plan_filters[i].label),INK,13,false);
+    }
+  }
 }
 
 static void plan_list_header(int w) {
@@ -1869,10 +1940,15 @@ void plan_view_draw(int w, int h) {
     control_icon_action(usage,IC_USAGE,T_plan_model_usage,false);
     if (report_visible()) {
       struct ControlRect export = report_button(w);
+      struct ControlRect brief = handoff_button(w);
       if (report.waiting) {
-        linux_activity(export.x+11,export.y+10,ACCENT);
-        control_hint(export,T_plan_report_saving);
-      } else control_icon_action(export,IC_INSTALL,T_plan_report_export,false);
+        struct ControlRect busy=report.handoff ? brief : export;
+        linux_activity(busy.x+11,busy.y+10,ACCENT);
+        control_hint(busy,T_plan_report_saving);
+      } else {
+        control_icon_action(brief,IC_LIST_VIEW,T_plan_report_handoff,false);
+        control_icon_action(export,IC_INSTALL,T_plan_report_export,false);
+      }
       if (report_saved()) {
         struct ControlRect folder = report_folder_button(w);
         control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
@@ -1992,6 +2068,16 @@ void plan_view_draw(int w, int h) {
 }
 bool plan_view_tap(int x, int y, int w, int h) {
   if (view == LIST) {
+    if (plan_filter.menu) {
+      struct ControlRect menu=state_menu(w,h);
+      for (unsigned i=0;i<FILTER_COUNT;++i) if (control_contains(state_item(menu,i),x,y)) {
+        plan_choose_state(i);
+        return false;
+      }
+      plan_filter.menu=false;
+      desktop_invalidate();
+      return false;
+    }
     if (control_contains(add_plan_button(w),x,y)) {
       if (plan_filter.editing) desktop_discard_input();
       plan_filter.editing = false;
@@ -2024,7 +2110,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
           return true;
         }
         if (control_contains(plan_state_button(w),x,y)) {
-          plan_cycle_state();
+          plan_select_filter(false);
           return true;
         }
         if (control_contains(plan_apply_button(w),x,y)) {
@@ -2048,7 +2134,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
           bool action=control_contains(plan_card_action(card),x,y);
           select_plan(row->id);
           if (action && !strcmp(row->state,"paused")) request("run",row->id);
-          if (action && !strcmp(row->state,"done")) start_report_for(row->id,true);
+          if (action && !strcmp(row->state,"done")) start_report_for(row->id,true,false);
         }
       }
       return false;
@@ -2141,8 +2227,12 @@ bool plan_view_tap(int x, int y, int w, int h) {
     view = MODEL_USAGE;
     return false;
   }
+  if (report_visible() && control_contains(handoff_button(w),x,y)) {
+    start_report_for(current.id,false,true);
+    return false;
+  }
   if (report_visible() && control_contains(report_button(w),x,y)) {
-    start_report_for(current.id,false);
+    start_report_for(current.id,false,false);
     return false;
   }
   if (budget_editable() && control_contains(budget_button(w),x,y)) {

@@ -36,6 +36,7 @@
 #include "../linux/app-view.h"
 #include "../linux/video-view.h"
 #include "../linux/media-view.h"
+#include "../linux/remote-viewer.h"
 #include "../linux/vnc-share.h"
 #include "../linux/vnc-viewer.h"
 #include "../linux/yourdesk.h"
@@ -139,8 +140,37 @@ static uint64_t touch_title_started;
 static bool draft_focused;
 enum { TOUCH_TITLE_HOLD_MS = 550 };
 static bool cursor_on_surface;
-static bool cursor_covers(unsigned x,unsigned y,unsigned left,unsigned top) {
-    return desktop_cursor_covers(x-left,y-top);
+static enum CursorShape pointer_shape, previous_shape;
+static int previous_x, previous_y;
+/* 桌面執行緒只快取形狀，色彩與狀態列透明度仍逐幀套用。 */
+struct PointerMask {
+    uint8_t pixels[CURSOR_HEIGHT][CURSOR_WIDTH];
+    int left,top,right,bottom;
+};
+static const struct PointerMask *pointer_mask(enum CursorShape shape) {
+    static struct PointerMask masks[POINTER_SHAPES];
+    struct PointerMask *mask=&masks[shape];
+    if (!mask->right) {
+        mask->left=CURSOR_WIDTH;
+        mask->top=CURSOR_HEIGHT;
+        for (int y=0;y<CURSOR_HEIGHT;y++) for (int x=0;x<CURSOR_WIDTH;x++) {
+            unsigned pixel=cursor_pixel(shape,x,y);
+            if (!pixel) continue;
+            mask->pixels[y][x]=pixel;
+            if (x<mask->left) mask->left=x;
+            if (y<mask->top) mask->top=y;
+            if (x>=mask->right) mask->right=x+1;
+            mask->bottom=y+1;
+        }
+    }
+    return mask;
+}
+static unsigned pointer_pixel(unsigned x,unsigned y,bool previous) {
+    enum CursorShape shape=previous ? previous_shape : pointer_shape;
+    x+=cursor_hot_x(shape)-(previous ? previous_x : pointer_x);
+    y+=cursor_hot_y(shape)-(previous ? previous_y : pointer_y);
+    if (x>=CURSOR_WIDTH || y>=CURSOR_HEIGHT) return 0;
+    return pointer_mask(shape)->pixels[y][x];
 }
 void linux_viewport(int ox, int oy, int x, int y, int w, int h) {
     canvas_viewport(ox, oy, x, y, w, h);
@@ -779,13 +809,13 @@ static void begin_edges(void){
 }
 bool linux_edge_visible(unsigned i){
     struct EdgePixel *e=&edges[i];
-    if(cursor_on_surface && cursor_covers(e->x,e->y,pointer_x,pointer_y))return false;
+    if(cursor_on_surface && pointer_pixel(e->x,e->y,false))return false;
     uint32_t *slot=edge_slot(e->x,e->y,false);
     return slot && *slot==i+1 &&
            display->pixels[(size_t)e->y*display->stride+e->x]==e->expected;
 }
 static inline const struct EdgePixel *visible_edge_at_slot(uint32_t id, unsigned x, unsigned y) {
-    if (!id || (cursor_on_surface && cursor_covers(x,y,pointer_x,pointer_y))) return NULL;
+    if (!id || (cursor_on_surface && pointer_pixel(x,y,false))) return NULL;
     const struct EdgePixel *edge = &edges[id - 1];
     return display->pixels[(size_t)y * display->stride + x] == edge->expected ? edge : NULL;
 }
@@ -1963,7 +1993,9 @@ static void input_line_draw(int x, int y, int right, const char *value,
     if (focused)
         input_caret(x + measured, y - 3, CARET_WIDTH, CARET_HEIGHT, ACCENT, preview ? NULL : value);
 }
+static void text_pointer_area(int x,int top,int right,int bottom);
 void input_draw_line(int x, int y, int right, const char *value, const char *placeholder, bool focused) {
+    text_pointer_area(x,y-3,right,y-3+CARET_HEIGHT);
     input_line_draw(x, y, right, value, placeholder, focused, false);
 }
 bool input_caret_preview(int x, int y, int right) {
@@ -2106,6 +2138,7 @@ void desktop_wrap_input(int x, int y, int right, const char *text, int top, int 
     int limit = right - x - CARET_WIDTH;
     if (limit < 1)
         return;
+    text_pointer_area(x,top,right,bottom);
     struct TextExtent size = wrapped_text(x, 0, limit, text, 1, 0, INK);
     if (y + size.height > bottom)
         y = bottom - size.height;
@@ -2420,6 +2453,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = calculator_wait(idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
     if (!desktop_observed || linux_surface_busy()) return idle_ms;
+    idle_ms=screen_saver_wait(now,idle_ms);
     unsigned paint_ms = activity_wait(now, idle_ms);
     paint_ms = input_caret_wait(now, paint_ms);
     if (dirty || moved || status_dirty || layer_refresh_pending || wallpaper_frame_pending ||
@@ -3703,7 +3737,7 @@ static void chat_avatar(int x,int y,int size,bool user) {
                glyph,user ? DIM : ON_DARK_ACCENT,0);
 }
 
-struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; };
+struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; bool text; };
 static struct ControlHint *control_hints, visible_hint;
 static size_t control_hint_count, control_hint_capacity;
 static int hint_surface_height;
@@ -3711,7 +3745,7 @@ static enum WinId hint_owner = WIN_NONE;
 static bool collecting_hints;
 
 void control_hint_owner(enum WinId owner) { hint_owner = owner; }
-void control_hint(struct ControlRect target,unsigned title) {
+static void register_control(struct ControlRect target,unsigned title,bool text) {
     if (!collecting_hints) return;
     int left = target.x+tx, top = target.y+ty;
     int right = left+target.w, bottom = top+target.h;
@@ -3730,9 +3764,16 @@ void control_hint(struct ControlRect target,unsigned title) {
         control_hints = next;
         control_hint_capacity = capacity;
     }
-    control_hints[control_hint_count++] = (struct ControlHint){hit,title,hint_owner};
+    control_hints[control_hint_count++] = (struct ControlHint){hit,title,hint_owner,text};
 }
-static struct ControlHint hovered_control(void) {
+void control_hint(struct ControlRect target,unsigned title) {
+    register_control(target,title,false);
+}
+// 與按鈕共用裁切、圖層順序和視窗歸屬。移動指標時不呼叫會改變焦點的輸入處理。
+static void text_pointer_area(int x,int top,int right,int bottom) {
+    if (right>x && bottom>top) register_control((struct ControlRect){x,top,right-x,bottom-top},0,true);
+}
+static struct ControlHint pointer_target(void) {
     int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
     if (pointer_visible && !held && y < hint_surface_height &&
         !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
@@ -3740,24 +3781,24 @@ static struct ControlHint hovered_control(void) {
         struct ControlRect cancel;
         if (screenshot_overlay_hit(x,y,width,&cancel)) {
             unsigned title = control_contains(cancel,x,y) ? T_cancel_action : 0;
-            return (struct ControlHint){cancel,title,WIN_NONE};
+            return (struct ControlHint){cancel,title,WIN_NONE,false};
         }
         if (screenshot_selecting()) return (struct ControlHint){0};
         if (linux_control_hints_blocked(x,y,width,hint_surface_height)) {
             struct ControlRect target = {0};
             unsigned title = linux_overlay_control_hint(x,y,width,hint_surface_height,&target);
-            return (struct ControlHint){target,title,WIN_NONE};
+            return (struct ControlHint){target,title,WIN_NONE,false};
         }
         if (y < 0) {
             struct ControlRect target = {0};
             unsigned title = shell_bar_hint(x,width,&target);
-            return (struct ControlHint){target,title,WIN_NONE};
+            return (struct ControlHint){target,title,WIN_NONE,false};
         }
         enum WinId owner = window_fullscreen_id();
         if (owner == WIN_NONE) {
             struct ControlRect target;
             enum WinId minimized = windows_minimized_at(x,y,&target);
-            if (minimized != WIN_NONE) return (struct ControlHint){target,T_window_restore,minimized};
+            if (minimized != WIN_NONE) return (struct ControlHint){target,T_window_restore,minimized,false};
             owner = window_at(x,y);
         }
         bool modal_child = file_picker_belongs_to(owner);
@@ -3767,6 +3808,22 @@ static struct ControlHint hovered_control(void) {
                 return control_hints[i-1];
     }
     return (struct ControlHint){0};
+}
+static struct ControlHint hovered_control(void) {
+    struct ControlHint hit = pointer_target();
+    // 純指標切換不顯示提示，也不讓底下的桌面重繪。
+    return hit.text ? (struct ControlHint){0} : hit;
+}
+static enum CursorShape desktop_pointer_shape(void) {
+    if (screenshot_selecting()) return POINTER_CROSS;
+    enum CursorShape shape=windows_drag_cursor();
+    int y=pointer_y-(int)desktop_bar_height;
+    if (shape==POINTER_ARROW && y>=0 && window_fullscreen_id()==WIN_NONE &&
+        !linux_control_hints_blocked(pointer_x,y,width,height))
+        shape=windows_cursor_shape(pointer_x,y);
+    if (shape!=POINTER_ARROW) return shape;
+    struct ControlHint hit=pointer_target();
+    return hit.text ? POINTER_TEXT : hit.title ? POINTER_HAND : POINTER_ARROW;
 }
 static void draw_control_hint(void) {
     visible_hint = hovered_control();
@@ -3912,7 +3969,9 @@ static void draw(void) {
     uint32_t *destination = desktop_pixels;
     chat_history_overflow = false;
 #ifdef AGENTICOS_LINUX
-    bool fullscreen = window_fullscreen_id() != WIN_NONE;
+    bool saving=screen_saver_active();
+    bool fullscreen = saving || window_fullscreen_id() != WIN_NONE;
+    screen_saver_begin_frame();
     uint32_t *normal_canvas = canvas;
     if (fullscreen) destination = display->pixels;
     desktop_bar_height = fullscreen ? 0 : LINUX_STATUS_HEIGHT;
@@ -3950,14 +4009,16 @@ static void draw(void) {
                       theme_effect(THEME_GLASS) && graphics_supports_video_effects();
     bool visible_wallpaper = (show_desktop && (live_glass || !windows_cover_half(width,height))) ||
                              (preview_wallpaper && wallpaper_has_video());
-    wallpaper_set_active(visible_wallpaper && wallpaper_motion_requested(),width,height);
+    bool aquarium=screen_saver_wallpaper();
+    wallpaper_set_active(!aquarium && visible_wallpaper && wallpaper_motion_requested(),width,height);
     if (fullscreen) {
         height += LINUX_STATUS_HEIGHT;
         if (canvas == desktop_pixels) canvas = display->pixels;
         linux_viewport(0,0,0,0,width,height);
-        linux_fullscreen_draw(width,height);
+        if(saving)screen_saver_draw(width,height,true,true);
+        else linux_fullscreen_draw(width,height);
         linux_viewport(0,0,0,0,0,0);
-        linux_draw_volume_feedback(width);
+        if(!saving)linux_draw_volume_feedback(width);
         goto finish_linux;
     }
     if (power_waiting()) {
@@ -3969,7 +4030,8 @@ static void draw(void) {
     if (screen_guard_active()) { screen_guard_draw(width, height); capture_status_backdrop(); goto finish_linux; }
     if (show_desktop) {
         linux_viewport(0,0,0,0,width,height);
-        wallpaper_draw(width,height);
+        if(aquarium)screen_saver_draw(width,height,false,visible_wallpaper && wallpaper_animation_enabled());
+        else wallpaper_draw(width,height);
         capture_status_backdrop();
         if (home_mode == HOME_DESKTOP) shell_draw_desktop(width,height);
         goto present;
@@ -4267,13 +4329,14 @@ present:
     }
 #ifdef AGENTICOS_LINUX
 finish_linux:
+    screen_saver_end_frame();
     collecting_hints = false;
     input_caret_finish();
-    if (!screen_guard_active() && !power_waiting()) {
+    if (!saving && !screen_guard_active() && !power_waiting()) {
         screenshot_draw_overlay(width);
         color_meter_overlay(width,height);
     }
-    draw_control_hint();
+    if(!saving)draw_control_hint();
     activity_finish(canvas, width);
 #endif
     if (canvas != destination) {
@@ -4293,16 +4356,28 @@ finish_linux:
 }
 #ifdef AGENTICOS_LINUX
 /* 提交期間疊上游標，提交後取回原像素。底圖可直接保留圖層索引及狀態列透明度。 */
+static struct Region pointer_region(void) {
+    const struct PointerMask *mask=pointer_mask(pointer_shape);
+    int x=pointer_x-cursor_hot_x(pointer_shape), y=pointer_y-cursor_hot_y(pointer_shape);
+    int left=clamp(x+mask->left,0,width), right=clamp(x+mask->right,0,width);
+    int top=clamp(y+mask->top,0,display->height), bottom=clamp(y+mask->bottom,0,display->height);
+    if (right<=left || bottom<=top) return (struct Region){0};
+    return (struct Region){left,top,right-left,bottom-top};
+}
 static void cursor_overlay(uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH], bool restore) {
     cursor_on_surface=!restore;
-    for (int y = 0; y < CURSOR_HEIGHT && pointer_y + y < height + LINUX_STATUS_HEIGHT; y++) {
-        uint32_t *row = display->pixels + (size_t)(pointer_y + y) * display->stride + pointer_x;
-        for (int x = 0; x <= y / 2 && pointer_x + x < width; x++) {
-            if (restore) row[x] = saved[y][x];
+    const struct PointerMask *mask=pointer_mask(pointer_shape);
+    int left=pointer_x-cursor_hot_x(pointer_shape),top=pointer_y-cursor_hot_y(pointer_shape);
+    for (int y = top+mask->top<0 ? -top : mask->top; y<mask->bottom && top+y<height+LINUX_STATUS_HEIGHT; y++) {
+        uint32_t *row=display->pixels+(size_t)(top+y)*display->stride;
+        for (int x = left+mask->left<0 ? -left : mask->left; x<mask->right && left+x<width; x++) {
+            unsigned pixel=mask->pixels[y][x];
+            if (!pixel) continue;
+            if (restore) row[left+x]=saved[y][x];
             else {
-                saved[y][x] = row[x];
-                row[x] = ((unsigned)(pointer_y + y) < desktop_bar_height ? 0xff000000u : 0u) |
-                         color(desktop_cursor_outline(x,y) ? PAPER : INK);
+                saved[y][x]=row[left+x];
+                row[left+x]=((unsigned)(top+y)<desktop_bar_height ? 0xff000000u : 0u) |
+                            color(pixel==1 ? PAPER : INK);
             }
         }
     }
@@ -4320,7 +4395,7 @@ static struct EdgeSnapshot save_edges(struct Region cursor,unsigned first,bool s
     if (!old.list) {old.count=count;return old;}
     for (unsigned i=old.first;i<edge_count;i++) {
         const struct EdgePixel *e=&edges[i];
-        if (linux_edge_visible(i) && !(cursor.w && cursor_covers(e->x,e->y,cursor.x,cursor.y))) {
+        if (linux_edge_visible(i) && !(cursor.w && pointer_pixel(e->x,e->y,true))) {
             struct SavedEdge *p=&old.list[old.count++];
             p->x=e->x; p->y=e->y;
             __builtin_memcpy(p->quad,e->quad,sizeof p->quad);
@@ -4378,20 +4453,21 @@ static void compare_edges(struct EdgeSnapshot old,const uint32_t *baseline) {
     free(old.list);
     linux_surface_edge_damage(&changed);
 }
-/* 游標移動時幾何本身未變，只檢查進入或離開三角形的輪廓。 */
+/* 游標移動時幾何本身未變，只檢查進入或離開游標圖形的輪廓。 */
 static void cursor_edge_changes(struct Region from,struct Region to,const uint32_t *baseline) {
     struct DamageRegions changed={0};
     const struct Region areas[]={from,to};
     for(unsigned i=0;i<2;i++) {
         struct Region a=areas[i], b=areas[1-i];
         for(unsigned dy=0;dy<a.h && a.y+dy<display->height;dy++) {
-            for(unsigned dx=0;dx<=dy/2 && a.x+dx<(unsigned)width;dx++) {
+            for(unsigned dx=0;dx<a.w && a.x+dx<(unsigned)width;dx++) {
                 unsigned x=a.x+dx,y=a.y+dy;
-                if(b.w && cursor_covers(x,y,b.x,b.y))continue;
+                unsigned pixel=pointer_pixel(x,y,i==0);
+                if(!pixel || (b.w && pointer_pixel(x,y,i!=0)))continue;
                 const struct EdgePixel *edge=linux_edge_at(x,y);
                 if(!edge)continue;
                 uint32_t next=i ? ((y<desktop_bar_height?0xff000000u:0)|
-                    color(desktop_cursor_outline(dx,dy)?PAPER:INK)) : edge->expected;
+                    color(pixel==1?PAPER:INK)) : edge->expected;
                 if(baseline[(size_t)y*width+x]==next)
                     graphics_add_region(&changed,(struct Region){x,y,1,1});
             }
@@ -5710,12 +5786,19 @@ bool desktop_edit_hit(int x, int y) {
     return hit;
 }
 void linux_pointer_context(void) {
+    if(screen_saver_active()){screen_idle_activity(hal.millis());return;}
     if (color_meter_selecting()) { color_meter_cancel(true); return; }
-    if (window_fullscreen_id() != WIN_NONE || power_waiting() || screen_guard_active() ||
+    if (power_waiting() || screen_guard_active() ||
         *deleting_id || mode_menu || held || screenshot_selecting() ||
         screenshot_overlay_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,width,NULL))
         return;
     screen_idle_activity(hal.millis());
+    if (window_fullscreen_id()!=WIN_NONE) {
+        struct RemoteViewer *viewer=remote_viewer(window_fullscreen_id());
+        if (viewer && !windows_switcher_active())
+            remote_viewer_context(viewer,pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
+        return;
+    }
     if (shell_menu_active()) { shell_menu_close(); return; }
     if (pointer_y < LINUX_STATUS_HEIGHT) {
         struct ControlRect hit;
@@ -5730,10 +5813,14 @@ void linux_pointer_context(void) {
     dirty = true;
 }
 void linux_pointer_wheel(int lines) {
+    if(lines && screen_saver_active()){screen_idle_activity(hal.millis());return;}
     if (lines) screen_idle_activity(hal.millis());
     if (screenshot_overlay_hit(pointer_x,pointer_y-(int)desktop_bar_height,width,NULL)) return;
     if (window_fullscreen_id() != WIN_NONE) {
+        struct RemoteViewer *viewer=remote_viewer(window_fullscreen_id());
         if (windows_switcher_active()) windows_switcher_scroll(pointer_x,pointer_y,-lines);
+        else if (viewer && !*deleting_id && !mode_menu && !screenshot_selecting() && !color_meter_selecting())
+            remote_viewer_wheel(viewer,pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT,-lines);
         return;
     }
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
@@ -5758,6 +5845,9 @@ static void pointer_event(int x, int y, bool pressed) {
         return;
     }
     if (window_fullscreen_id() != WIN_NONE) {
+        struct RemoteViewer *viewer=remote_viewer(window_fullscreen_id());
+        if (viewer && held && !windows_switcher_active() && !*deleting_id)
+            remote_viewer_drag(viewer,pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT,pressed);
         if (pressed && !held && !*deleting_id) linux_fullscreen_tap(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
         held = pressed;
         return;
@@ -5811,6 +5901,7 @@ void desktop_release_pointer(void){
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
     bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
+    if(screen_saver_active() && (down || hover)){screen_idle_activity(hal.millis());return;}
     bool released = held && !down;
     bool touch_start = !show_cursor && down && !held;
     bool title_menu = !show_cursor && released && touch_title_armed &&
@@ -5846,7 +5937,11 @@ void linux_pointer(int x, int y, bool down, bool show_cursor) {
         hint.target.x != visible_hint.target.x || hint.target.y != visible_hint.target.y) dirty = true;
     if (show_cursor && (hover || released) && !down && !power_waiting() && !screen_guard_active() && !*deleting_id &&
         !mode_menu && !capture_overlay && !screenshot_selecting() && !color_meter_selecting()) {
-        if (window_fullscreen_id() == WIN_MEDIA) {
+        struct RemoteViewer *viewer=remote_viewer(window_fullscreen_id());
+        if (viewer) {
+            if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
+            else remote_viewer_hover(viewer,pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
+        } else if (window_fullscreen_id() == WIN_MEDIA) {
             if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
             else media_view_fullscreen_reveal();
         } else linux_window_scroll_hover(pointer_x,pointer_y-LINUX_STATUS_HEIGHT);
@@ -6246,6 +6341,7 @@ static void type_input(char c, unsigned scan) {
 void on_key(unsigned scan, bool down) {
     bool raw_keypad = false;
 #ifdef AGENTICOS_LINUX
+    if(down && screen_saver_active()){screen_idle_activity(hal.millis());return;}
     enum WinId focus = window_focus();
     raw_keypad = !screen_guard_active() &&
                  focus == WIN_TERMINAL && !terminal_input_editor() && terminal_application_keypad();
@@ -6674,7 +6770,11 @@ void on_frame(char type, const char *text) {
     case CONVERSATION_EXPORT_FRAME: chat_export_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
     case APP_LAUNCHER_FRAME:
-        if (!strncmp(text,"chat-history\t",13)) {
+        if (!strncmp(text,"aquariums\t",10) && text[10]>='0' && text[10]<='3' && !text[11])
+            screen_saver_install(text[10]-'0');
+        else if (same(text,"aquarium-open\t1") || same(text,"aquarium-open\t2"))
+            screen_saver_panel(text[14]-'0');
+        else if (!strncmp(text,"chat-history\t",13)) {
             size_t shown, total;
             char extra;
             if (sscanf(text+13,"%zu\t%zu%c",&shown,&total,&extra) == 2)
@@ -7113,6 +7213,7 @@ static void present_screen(void) {
         startup_apps_poll();
         return;
     }
+    if(!screen_saver_wait(now,1))dirty=true;
     windows_locker_tick(now);
     color_meter_prepare(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
     terminal_flush_repaint();
@@ -7141,24 +7242,28 @@ static void present_screen(void) {
             dirty=true;
     }
 #ifdef AGENTICOS_LINUX
-    unsigned bar_parts = status_bar_updates();
+    unsigned bar_parts = screen_saver_active()?0:status_bar_updates();
     struct DamageRegions bar_areas = bar_parts ? shell_bar_regions(width,&bar_parts) : (struct DamageRegions){0};
     bool redraw_bar = bar_areas.count != 0;
     uint32_t *activity_surface = desktop_bar_height ? desktop_pixels : display->pixels;
     bool activity_changed = !dirty && activity_animate(activity_surface, display->stride, now);
     bool image_changed = layer_refresh_pending || wallpaper_frame_pending || retained_damage.count;
     bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
-    bool draw_pointer=pointer_visible && !capture && !color_meter_selecting() &&
+    bool draw_pointer=!screen_saver_active() && pointer_visible && !capture && !color_meter_selecting() &&
         (window_fullscreen_id() != WIN_MEDIA || windows_switcher_active() || screenshot_selecting() ||
          media_view_fullscreen_controls(now));
     static struct Region last_pointer;
-    const struct DesktopCursor cursor = {pointer_x,pointer_y,theme_resolve(PAPER),theme_resolve(INK)};
+    if (!draw_pointer || power_waiting() || screen_guard_active() || mode_menu || *deleting_id)
+        pointer_shape=POINTER_ARROW;
+    else if (moved || dirty || redraw_bar) {
+        pointer_shape=desktop_pointer_shape();
+    }
+    const struct DesktopCursor cursor = {pointer_x,pointer_y,theme_resolve(PAPER),theme_resolve(INK),pointer_shape};
     enum CursorOutput cursor_output = linux_surface_cursor(draw_pointer ? &cursor : NULL,last_pointer.w != 0);
     draw_pointer &= cursor_output == CURSOR_SOFTWARE;
-    struct Region pointer=draw_pointer ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
-                                         : (struct Region){0};
+    struct Region pointer=draw_pointer ? pointer_region() : (struct Region){0};
     bool cursor_damage = (moved && cursor_output == CURSOR_SOFTWARE) || pointer.w != last_pointer.w ||
-        (pointer.w && (pointer.x != last_pointer.x || pointer.y != last_pointer.y));
+        (pointer.w && (pointer_x!=previous_x || pointer_y!=previous_y || pointer_shape!=previous_shape));
     bool local_overlays = !dirty && (cursor_damage || caret_changed || image_changed || redraw_bar ||
                                    (orb_changed && activity_changed));
     bool activity_only = activity_changed && !local_overlays;
@@ -7210,6 +7315,9 @@ static void present_screen(void) {
         }
         if (draw_pointer) cursor_overlay(saved, true);
         last_pointer = pointer;
+        previous_shape=pointer_shape;
+        previous_x=pointer_x;
+        previous_y=pointer_y;
         moved = cursor_output == CURSOR_PREPARED || (capture && pointer_visible);
         layer_refresh_pending = false;
         wallpaper_frame_pending = false;

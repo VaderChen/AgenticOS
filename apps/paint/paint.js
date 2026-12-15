@@ -75,11 +75,155 @@ const actions = {
 };
 const a = actions[locale] || actions.en;
 $("transform").textContent = $("adjust-title").textContent = a[0];
-form.querySelectorAll("label span").forEach((node,i)=>node.textContent=a[i+1]);
+const colors = {
+  en:["Filter","Strength (%)","Grayscale","Sepia","Invert"],
+  zh:["濾鏡","強度 (%)","灰階","復古棕","負片"],
+  ja:["フィルター","強さ (%)","グレースケール","セピア","色反転"],
+  ko:["필터","강도 (%)","회색조","세피아","색상 반전"]
+};
+const colorLabels = colors[locale] || colors.en;
+form.querySelectorAll("label span").forEach((node,i)=>node.textContent=i<7?a[i+1]:colorLabels[i-7]);
+Array.from($("filter").options).forEach((node,i)=>node.textContent=i?colorLabels[i+1]:a[8]);
 Array.from($("flip").options).forEach((node,i)=>node.textContent=a[i+8]);
 $("dismiss").textContent=t[15]; $("apply").textContent=a[11];
 $("dismiss").onclick=()=>adjust.close();
+const toneLabels=({
+  zh:["明暗與色彩","對比","亮度","飽和度","重設明暗與色彩"],
+  ja:["明るさと色","コントラスト","明るさ","彩度","明るさと色をリセット"],
+  ko:["밝기와 색상","대비","밝기","채도","밝기와 색상 초기화"]
+})[locale]||["Light and color","Contrast","Brightness","Saturation","Reset light and color"];
+const toneKeys=["contrast","brightness","saturation"];
+const resetTone=$("reset-tone");
+resetTone.textContent=toneLabels[4];
+toneKeys.forEach((id,i)=>{
+  const label=document.createElement("label"),slider=document.createElement("input");
+  label.textContent=toneLabels[i+1];
+  Object.assign(slider,{id,type:"range",min:"-100",max:"100",value:"0"});
+  const value=document.createElement("output");
+  value.htmlFor.add(id);
+  label.append(slider,value);resetTone.before(label);
+});
+function clearTone(){for(const id of toneKeys)$(id).value=0;}
+resetTone.onclick=()=>{clearTone();geometry();};
+function readTone(){
+  const values={};
+  for(const id of toneKeys){
+    const slider=$(id),value=slider.valueAsNumber;
+    values[id]=value;
+    slider.nextElementSibling.value=(value>0?"+":"")+value+"%";
+  }
+  values.active=toneKeys.some(id=>values[id]!==0);
+  resetTone.disabled=!values.active;
+  $("tone").querySelector("summary").textContent=toneLabels[0]+(values.active?" •":"");
+  return values;
+}
+const toneChannel=n=>Math.floor((Math.max(0,Math.min(25500,n))+50)/100);
+function filterPixels(context,filter,strength,tone) {
+  if (!tone.active && !strength) return;
+  const table=tone.contrast||tone.brightness?Uint8Array.from({length:256},(_,v)=>
+    toneChannel((v-128)*(100+tone.contrast)+12800+255*tone.brightness)):null;
+  const image=context.getImageData(0,0,context.canvas.width,context.canvas.height), d=image.data;
+  const mix=(source,value)=>Math.floor((source*(100-strength)+Math.min(255,Math.round(value))*strength+50)/100);
+  for(let i=0;i<d.length;i+=4) {
+    if(table){
+      d[i]=table[d[i]];d[i+1]=table[d[i+1]];d[i+2]=table[d[i+2]];
+    }
+    if(tone.saturation){
+      const gray=Math.floor((299*d[i]+587*d[i+1]+114*d[i+2]+500)/1000);
+      for(let j=i;j<i+3;j++)d[j]=toneChannel(d[j]*100+(d[j]-gray)*tone.saturation);
+    }
+    if(!strength)continue;
+    const r=d[i], g=d[i+1], b=d[i+2];
+    if(filter==="grayscale") {
+      const gray=(299*r+587*g+114*b)/1000;
+      d[i]=mix(r,gray); d[i+1]=mix(g,gray); d[i+2]=mix(b,gray);
+    } else if(filter==="sepia") {
+      d[i]=mix(r,(393*r+769*g+189*b)/1000);
+      d[i+1]=mix(g,(349*r+686*g+168*b)/1000);
+      d[i+2]=mix(b,(272*r+534*g+131*b)/1000);
+    } else if(filter==="invert") {
+      d[i]=mix(r,255-r); d[i+1]=mix(g,255-g); d[i+2]=mix(b,255-b);
+    }
+  }
+  context.putImageData(image,0,0);
+}
+// 預覽與套用共用轉換順序，調整參數時僅運算縮圖。
+function renderTransform(target,g,ratio) {
+  const {x,y,w,h,dw,dh,width,height,turn,flip,filter,strength}=g;
+  target.width=Math.max(1,Math.round(width*ratio));
+  target.height=Math.max(1,Math.round(height*ratio));
+  const context=target.getContext("2d");
+  context.translate(target.width/2,target.height/2);
+  context.scale((flip===1?-1:1)*target.width/width,(flip===2?-1:1)*target.height/height);
+  context.rotate(turn*Math.PI/2);
+  context.drawImage(canvas,x,y,w,h,-dw/2,-dh/2,dw,dh);
+  context.resetTransform();
+  filterPixels(context,filter,strength,g.tone);
+}
+const cropLabels=({
+  zh:["裁切比例","對齊位置","自訂","左上","上方","右上","靠左","置中","靠右","左下","下方","右下","拖曳移動裁切範圍"],
+  ja:["切り抜き比率","配置","カスタム","左上","上","右上","左","中央","右","左下","下","右下","ドラッグで範囲を移動"],
+  ko:["자르기 비율","정렬","사용자 지정","왼쪽 위","위","오른쪽 위","왼쪽","가운데","오른쪽","왼쪽 아래","아래","오른쪽 아래","드래그하여 자르기 영역 이동"]
+})[locale]||["Crop ratio","Alignment","Custom","Top left","Top","Top right","Left","Center","Right","Bottom left","Bottom","Bottom right","Drag to move the crop"];
+const aspect=$("aspect"),anchor=$("anchor"),overview=$("overview");
+$("aspect-title").textContent=cropLabels[0];
+$("anchor-title").textContent=cropLabels[1];
+overview.title=cropLabels[12];
+overview.setAttribute("aria-label",overview.title);
+aspect.add(new Option(cropLabels[2],"custom"));
+for(const ratio of ["1:1","4:3","3:2","16:9","3:4","2:3","9:16"])aspect.add(new Option(ratio,ratio));
+for(let i=0;i<9;i++)anchor.add(new Option(cropLabels[i+3],String(i)));
+anchor.add(new Option(cropLabels[2],"custom"));
+anchor.lastChild.disabled=true;
+function preset(){
+  const fixed=aspect.value!=="custom";
+  $("crop-w").readOnly=$("crop-h").readOnly=fixed;
+  if(!fixed)return;
+  const [w,h]=aspect.value.split(":").map(Number);
+  const scale=Math.min(Math.floor(canvas.width/w),Math.floor(canvas.height/h));
+  $("crop-w").value=w*scale;
+  $("crop-h").value=h*scale;
+  if(anchor.value==="custom")anchor.value="4";
+  alignCrop();
+}
+function alignCrop(){
+  if(anchor.value==="custom")return;
+  const index=Number(anchor.value);
+  $("left").value=Math.floor((canvas.width-$("crop-w").valueAsNumber)*(index%3)/2);
+  $("top").value=Math.floor((canvas.height-$("crop-h").valueAsNumber)*Math.floor(index/3)/2);
+}
+function drawOverview({x,y,w,h}){
+  const c=overview.getContext("2d");
+  const sx=overview.width/canvas.width,sy=overview.height/canvas.height;
+  c.clearRect(0,0,overview.width,overview.height);
+  c.drawImage(canvas,0,0,overview.width,overview.height);
+  c.fillStyle="rgba(8,18,35,.58)";
+  c.beginPath();c.rect(0,0,overview.width,overview.height);c.rect(x*sx,y*sy,w*sx,h*sy);
+  c.fill("evenodd");
+  c.strokeStyle="#55deff";c.lineWidth=2;
+  c.strokeRect(x*sx,y*sy,w*sx,h*sy);
+}
+let dragCrop=null;
+overview.onpointerdown=e=>{
+  if(dragCrop||e.button!==0)return;
+  const rect=overview.getBoundingClientRect();
+  dragCrop={id:e.pointerId,x:e.clientX,y:e.clientY,left:$("left").valueAsNumber,top:$("top").valueAsNumber,
+    sx:canvas.width/rect.width,sy:canvas.height/rect.height};
+  overview.setPointerCapture(e.pointerId);
+};
+overview.onpointermove=e=>{
+  const d=dragCrop;
+  if(!d||d.id!==e.pointerId)return;
+  const clamp=(v,max)=>Math.max(0,Math.min(max,Math.round(v)));
+  $("left").value=clamp(d.left+(e.clientX-d.x)*d.sx,canvas.width-$("crop-w").valueAsNumber);
+  $("top").value=clamp(d.top+(e.clientY-d.y)*d.sy,canvas.height-$("crop-h").valueAsNumber);
+  anchor.value="custom";geometry();
+};
+overview.onlostpointercapture=()=>{dragCrop=null;};
 function geometry() {
+  const filter=$("filter").value;
+  $("strength").disabled=filter==="none";
+  const strength=filter==="none"?0:$("strength").valueAsNumber;
   const [x,y,w,h,scale]=["left","top","crop-w","crop-h","scale"].map(id=>$(id).valueAsNumber);
   const turn=$("rotation").selectedIndex, flip=$("flip").selectedIndex;
   const valid=form.checkValidity() && x+w<=canvas.width && y+h<=canvas.height;
@@ -87,15 +231,36 @@ function geometry() {
   const [width,height]=turn%2?[dh,dw]:[dw,dh];
   $("result-size").textContent=valid?width+" × "+height+" px":a[12];
   $("apply").disabled=!valid;
-  return valid && {x,y,w,h,dw,dh,width,height,turn,flip};
+  const sample=$("sample");
+  overview.hidden=sample.hidden=!valid;
+  if(!valid) return null;
+  const result={x,y,w,h,dw,dh,width,height,turn,flip,filter,strength,tone:readTone()};
+  drawOverview(result);
+  renderTransform(sample,result,Math.min(1,242/width,96/height));
+  return result;
 }
-form.oninput=geometry;
-form.onchange=geometry;
+form.oninput=form.onchange=e=>{
+  if(e.target===aspect)preset();
+  else if(e.target===anchor)alignCrop();
+  else if(["left","top","crop-w","crop-h"].includes(e.target.id))anchor.value="custom";
+  geometry();
+};
 $("transform").onclick=()=>{
   if (busy || gesture || dialog.open) return;
+  dragCrop=null;
+  const ratio=Math.min(242/canvas.width,144/canvas.height);
+  overview.width=Math.max(1,Math.round(canvas.width*ratio));
+  overview.height=Math.max(1,Math.round(canvas.height*ratio));
+  for(const opt of Array.from(aspect.options).slice(1)){
+    const [w,h]=opt.value.split(":").map(Number);
+    opt.disabled=w>canvas.width||h>canvas.height;
+  }
+  aspect.value="custom";anchor.value="4";preset();
   $("left").value=$("top").value=0;
   $("crop-w").value=canvas.width; $("crop-h").value=canvas.height;
   $("rotation").selectedIndex=$("flip").selectedIndex=0; $("scale").value=100;
+  $("filter").value="none"; $("strength").value=100;
+  clearTone();$("tone").open=false;
   geometry(); adjust.showModal();
 };
 form.onsubmit=event=>{
@@ -103,15 +268,11 @@ form.onsubmit=event=>{
   const g=geometry();
   if (!g || busy || gesture) return;
   adjust.close();
-  const {x,y,w,h,dw,dh,width,height,turn,flip}=g;
-  if (!turn && !flip && dw===canvas.width && dh===canvas.height) return;
+  const {w,h,width,height,turn,flip,strength}=g;
+  if (!turn && !flip && !strength && !g.tone.active && w===canvas.width && h===canvas.height &&
+      width===canvas.width && height===canvas.height) return;
   const before=snapshot();
-  // 以現有預覽畫布作為暫存，避免旋轉時另建第三份畫布。
-  overlay.width=width; overlay.height=height;
-  preview.translate(width/2,height/2);
-  preview.scale(flip===1?-1:1,flip===2?-1:1);
-  preview.rotate(turn*Math.PI/2);
-  preview.drawImage(canvas,x,y,w,h,-dw/2,-dh/2,dw,dh);
+  renderTransform(overlay,g,1);
   canvas.width=width; canvas.height=height;
   ctx.drawImage(overlay,0,0);
   preview.resetTransform(); preview.clearRect(0,0,width,height);

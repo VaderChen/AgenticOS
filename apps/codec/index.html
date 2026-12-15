@@ -26,6 +26,8 @@ textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transpa
 #status{overflow-wrap:anywhere;flex:1;min-width:10em}
 #status.invalid{color:var(--aos-danger,#b33c31)}
 @media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
+textarea[wrap=off]{white-space:pre;overflow:auto;font-size:13px;line-height:1.65;direction:ltr;font-variant-ligatures:none}
+@media(max-width:1480px){main.dump{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr 1fr;min-height:22em}}
 </style></head>
 <body>
 <header><h1 id="title"></h1><button id="clear"></button><button id="swap"></button><button id="convert" class="aos-primary"></button></header>

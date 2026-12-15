@@ -523,6 +523,15 @@ static unsigned fill_test_edges(const struct FrameSpec *f, struct GraphicsEdgePa
   return used;
 }
 
+static unsigned edge_probes;
+static unsigned probe_empty_edges(const struct FrameSpec *f, struct GraphicsEdgePatch *patches,
+                                  unsigned limit) {
+  assert(f->w && f->h && limit);
+  ++edge_probes;
+  memset(patches,0x5a,sizeof *patches);
+  return 0;
+}
+
 static void check_scanout_packet(void) {
   struct GraphicsReply reply = {.abi=GRAPHICS_ABI,.device="scanout"};
   reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
@@ -596,7 +605,91 @@ static void check_scanout_packet(void) {
   assert(send(sockets[1],&status,sizeof status,0) == sizeof status);
   assert(!graphics_scanout_patches(0,&frame,areas,count,source_pixels,NULL,NULL,fill_test_edges,true));
   assert(recv(sockets[1],&packet,sizeof packet,0) == sizeof packet && connection == sockets[0]);
+  // 兩條不相交的狀態列更新需要同一片背景。舊服務仍收到完整獨立來源。
   assert(graphics_transfer_totals().requests == patched.requests);
+  struct FrameSpec bar = {.sw=W,.sh=H,.dw=W,.dh=H,.bar_height=32};
+  struct DamageHistory history={0};
+  struct DamageRegions changes={0};
+  memset(source,0,sizeof source);
+  graphics_damage_regions(&history,&bar,source,NULL,&changes);
+  for (unsigned y=0;y<32;++y)
+    if (y<9 || y>=21)
+      for (unsigned x=0;x<W;++x) source[y*W+x]=0x80000000u | (y*W+x+1);
+  graphics_damage_regions(&history,&bar,source,NULL,&changes);
+  free(history.screen);
+  free(history.layer);
+  assert(changes.count==2);
+  const struct Region *bands=changes.areas;
+  size_t header=changes.count*sizeof *bands;
+  size_t original=0, reduced=0;
+  for (unsigned mode=0;mode<3;++mode) {
+    reply.device[GFX_SCANOUT_SHARED_BYTE] = mode ? (char)GFX_EXTENSION_SCANOUT_SHARED : 0;
+    assert(accept_worker(&reply) && supports_scanout_shared == (mode!=0));
+    previous=graphics_transfer_totals();
+    status=GFX_OK;
+    assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+    if (mode==2)
+      assert(graphics_scanout_patches(0,&bar,bands,2,source,NULL,NULL,fill_test_edges,true));
+    else assert(graphics_scanout_batch(0,&bar,bands,2,source,NULL,NULL,fill_test_edges));
+    assert(recv(sockets[1],&packet,sizeof packet,0)==sizeof packet);
+    assert(packet.flags==((mode ? GFX_SCANOUT_SHARED : 0u)|(mode==2 ? GFX_SCANOUT_REUSE : 0u)));
+    assert(!memcmp(shared,bands,header));
+    memcpy(counts,shared+header,sizeof counts);
+    assert(!counts[0] && !counts[1]);
+    assert(graphics_scanout_batch_layout(sent,bands,2,counts,SIZE_MAX,&layout));
+    if (mode) assert(graphics_scanout_share_sources(&layout,2) && layout.source_copies==1);
+    for (unsigned i=0;i<2;++i) {
+      struct BatchTile *tile=&layout.tiles[i];
+      assert(tile->source.w==W);
+      assert(!memcmp(shared+tile->input_offset,source+W*tile->source.y,4*W*tile->source.h));
+    }
+    current=graphics_transfer_totals();
+    assert(current.input_bytes-previous.input_bytes==layout.input_bytes);
+    if (mode) reduced=layout.input_bytes; else original=layout.input_bytes;
+  }
+  assert(reduced<original);
+  printf("狀態列雙區塊傳輸量 %zu → %zu bytes。\n",original,reduced);
+  // 即使服務支援共用，輪廓區塊仍要維持各自的尾端資料。
+  const struct Region twins[] = {{0,0,64,8},{0,9,64,7}};
+  // 縮放時輪廓探測可能寫入暫存資料後回傳零。以每一列的實際來源像素驗證位址。
+  for (unsigned scale=2;scale<=4;scale+=2) {
+    struct FrameSpec scaled=frame;
+    scaled.dw=scale*scaled.sw; scaled.dh=scale*scaled.sh;
+    scaled.bar_height=8;
+    struct Region stripes[]={{0,0,scaled.dw,2*scale},{0,4*scale,scaled.dw,3*scale}};
+    for (unsigned mode=0;mode<3;++mode) {
+      reply.device[GFX_SCANOUT_SHARED_BYTE]=mode ? (char)GFX_EXTENSION_SCANOUT_SHARED : 0;
+      assert(accept_worker(&reply));
+      edge_probes=0;
+      previous=graphics_transfer_totals();
+      assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+      if (mode==2)
+        assert(graphics_scanout_patches(0,&scaled,stripes,2,source_pixels,NULL,NULL,probe_empty_edges,true));
+      else assert(graphics_scanout_batch(0,&scaled,stripes,2,source_pixels,NULL,NULL,probe_empty_edges));
+      assert(recv(sockets[1],&packet,sizeof packet,0)==sizeof packet && edge_probes==2);
+      assert(packet.flags==((mode ? GFX_SCANOUT_SHARED : 0u)|(mode==2 ? GFX_SCANOUT_REUSE : 0u)));
+      assert(!memcmp(shared,stripes,sizeof stripes));
+      memcpy(counts,shared+sizeof stripes,sizeof counts);
+      assert(!counts[0] && !counts[1]);
+      assert(graphics_scanout_batch_layout(sent,stripes,2,counts,capacity,&layout));
+      if (mode) assert(graphics_scanout_share_sources(&layout,2) && layout.source_copies==1);
+      for (unsigned i=0;i<2;++i) {
+        const struct BatchTile *tile=&layout.tiles[i];
+        assert(tile->source.w==64);
+        assert(!memcmp(shared+tile->input_offset,source_pixels+64*tile->source.y,256*tile->source.h));
+      }
+      assert(graphics_transfer_totals().input_bytes-previous.input_bytes==layout.input_bytes);
+      if (mode) reduced=layout.input_bytes; else original=layout.input_bytes;
+    }
+    assert(reduced<original);
+    printf("%u 倍縮放空輪廓雙區塊傳輸量 %zu → %zu bytes。\n",scale,original,reduced);
+  }
+  assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+  assert(graphics_scanout_batch(0,&frame,twins,2,source_pixels,NULL,NULL,fill_test_edges));
+  assert(recv(sockets[1],&packet,sizeof packet,0)==sizeof packet && !packet.flags);
+  memcpy(counts,shared+sizeof twins,sizeof counts);
+  assert(graphics_scanout_batch_layout(sent,twins,2,counts,capacity,&layout));
+  assert(!graphics_scanout_share_sources(&layout,2));
   close(sockets[1]);
   graphics_stop();
   puts("掃描批次及保留像素的功能協商、來源與輪廓位址，以及逐區重試均通過。");

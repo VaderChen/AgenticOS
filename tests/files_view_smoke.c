@@ -543,6 +543,8 @@ static void verify_usage_long_paths(const char *home) {
     int fd = open(path,O_CREAT|O_WRONLY|O_EXCL,0644);
     assert(fd >= 0 && write(fd,"x",1) == 1 && !close(fd));
   }
+  char leaf[PATH_MAX];
+  assert(path_in(directory,"空資料夾",leaf,sizeof leaf) && !mkdir(leaf,0755));
   list(home,0);
   finish();
   render(NULL);
@@ -554,6 +556,57 @@ static void verify_usage_long_paths(const char *home) {
   assert(!files->notice && files->info->files_rank && !files->info->scan.output);
   assert(files->info->files_rank->count == USAGE_RANK_LIMIT &&
          strlen(files->info->files_rank->items[0].name) > 2100);
+  if (getenv("AOS_FILES_USAGE_EMPTY")) {
+    assert(files->info->scan.protocol >= USAGE_EMPTY_REPORT);
+    int w=window_get(WIN_FILES)->w-4, h=window_get(WIN_FILES)->h-36;
+    struct UsageTabLayout tabs = usage_tab_layout(files->info,w);
+    if (getenv("AOS_FILES_USAGE_SIZES")) {
+      assert(files->info->scan.protocol == USAGE_SIZE_REPORT);
+      struct ControlRect size_tab = tabs.choices[USAGE_SIZES];
+      files_tap(size_tab.x+8,size_tab.y+8,w,h);
+      struct UsageGroups *sizes = files->info->sizes;
+      assert(files->info->usage_tab == USAGE_SIZES && sizes && sizes->buckets.count == 1);
+      assert(sizes->buckets.rows[0].title == T_files_usage_size_under_1m);
+      assert(sizes->total == files->info->ages->total);
+      render(NULL);
+      struct ControlRect first = list_view_row(info_list(w,h),0);
+      files_tap(first.x+8,first.y+8,w,h);
+      assert(sizes->open && file_info_rank(files->info)->count == USAGE_AGE_RANK_LIMIT);
+      render(NULL);
+      files_key(KEY_ESCAPE,true);
+    }
+    struct ControlRect tab = tabs.choices[usage_tabs(files->info)-2];
+    files_tap(tab.x+8,tab.y+8,w,h);
+    assert(files->info->usage_tab == USAGE_EMPTY);
+    render(NULL);
+    struct UsageRank *empty = file_info_rank(files->info);
+    assert(empty && empty->total == 1 && empty->count == 1 && empty->items[0].kind == 'd');
+    assert(!strcmp(empty->items[0].label,"空資料夾"));
+    files_key(KEY_DOWN,true);
+    files_transfer(FILE_COPY);
+    char copied[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(copied) && !strcmp(copied,leaf));
+    clipboard_copy("測試");
+    struct ControlRect copy = rank_measure_action(list_view_row(info_list(w,h),0));
+    files_tap(copy.x+copy.w/2,copy.y+copy.h/2,w,h);
+    assert(clipboard_paste(copied) && !strcmp(copied,leaf));
+    files_key(KEY_ENTER,true);
+    finish();
+    assert(!strcmp(files->dir,leaf));
+    files_tab_key(KEY_W,true,false);
+    assert(file_info_rank(files->info) == empty);
+    assert(path_in(leaf,".keep",path,sizeof path));
+    int fd = open(path,O_CREAT|O_EXCL|O_WRONLY,0600);
+    assert(fd >= 0 && !close(fd));
+    files_key(KEY_F5,true);
+    finish();
+    assert(!files->notice && files->info->usage_tab == USAGE_EMPTY && !file_info_count(files->info));
+    puts("空資料夾頁籤、長路徑複製、開啟分頁、返回與重新掃描通過。");
+  } else if (getenv("AOS_FILES_USAGE_LEGACY_GROUPS")) {
+    assert(files->info->scan.protocol == USAGE_GROUP_REPORT && !files->info->empty_rank);
+    assert(usage_tabs(files->info)==5);
+    puts("舊版分組掃描工具相容性通過。");
+  }
   files_key(KEY_ESCAPE,true);
   files_key(KEY_ESCAPE,true);
 }
@@ -717,7 +770,7 @@ static void verify_properties(const char *home) {
         assert(!read_usage(invalid_header,"R\nd\t12\t61\ta\nF\t0\nC\nmodels\t12\t1\nmodels\t0\t1\n"));
         assert(&files->info->types->buckets == types && files->info->usage_tab == USAGE_TYPES);
         if (getenv("AOS_FILES_USAGE_GROUPS")) {
-          assert(files->info->scan.protocol == USAGE_GROUP_REPORT);
+          assert(files->info->scan.protocol >= USAGE_GROUP_REPORT);
           struct UsageGroups *group = files->info->types;
           assert(group->files[0]->count == 1 && !strcmp(group->files[0]->items[0].label,"內容.GGUF"));
           for (int i=0; i<types->count; ++i) {
@@ -786,6 +839,22 @@ static void verify_properties(const char *home) {
           files_key(KEY_ESCAPE,true);
           files_key(KEY_TAB,true);
           puts("修改時間分組、硬連結配置空間、滑鼠與鍵盤開啟大型檔案通過。");
+        }
+        if (files->info->sizes) {
+          assert(files->info->usage_tab == USAGE_SIZES);
+          struct UsageGroups *sizes = files->info->sizes;
+          assert(sizes->total == files->info->ages->total);
+          assert(sizes->buckets.rows[0].title == T_files_usage_size_zero);
+          assert(!read_usage(invalid_header,"R\nf\t12\t61\ta\nF\t0\nA\t0\nS\t1\nB\tzero\t1\t1\t0\n"));
+          render(NULL);
+          files_key(KEY_TAB,true);
+        }
+        if (files->info->empty_rank) {
+          assert(files->info->usage_tab == USAGE_EMPTY && !file_info_count(files->info));
+          render(NULL);
+          assert(!read_usage(invalid_header,"R\nd\t12\t61\ta\nE\t1\nf\t12\t61\ta\nF\t0\n"));
+          assert(!read_usage(invalid_header,"R\nd\t12\t61\ta\nE\t1\nd\t12\t2e2e2f61\t../a\nF\t0\n"));
+          files_key(KEY_TAB,true);
         }
         assert(files->info->usage_tab == USAGE_DUPLICATES && files->request == INFO_DUPLICATES);
         finish();
@@ -5046,8 +5115,53 @@ static void verify_batch_rename(const char *home) {
   finish();
   assert(files->picked.count == 3);
   menu_key(KEY_F2);
+  struct ControlRect ext_mode = rename_mode_rect(w,RENAME_EXTENSION);
+  files_tap(ext_mode.x+8,ext_mode.y+8,w,h);
+  assert(files_editor() && !*files_editor());
+  strcpy(files_editor(),"..");
+  files_accept();
+  assert(files->view == RENAME_FORM && files->notice == T_files_invalid && !files->child);
+  strcpy(files_editor(),".bak");
+  render(NULL);
+  files_accept();
+  finish();
+  assert(rename_can_apply() && files->rename_draft->changes == 2);
+  assert(!strcmp(files->rename_draft->rows[0].new,"a.folder") &&
+         !strcmp(files->rename_draft->rows[1].new,"b.bak") &&
+         !strcmp(files->rename_draft->rows[2].new,"c.bak"));
+  menu_key(KEY_ESCAPE);
+  assert(!strcmp(files_editor(),".bak"));
+  files_editor()[0]=0;
+  files_accept();
+  finish();
+  assert(rename_can_apply() && !strcmp(files->rename_draft->rows[1].new,"b"));
+  menu_key(KEY_ESCAPE);
   struct ControlRect number = rename_mode_rect(w,RENAME_NUMBER);
   files_tap(number.x+8,number.y+8,w,h);
+  assert(files_editor() && !*files_editor());
+  struct ControlRect separator = rename_field(w,RENAME_SEPARATOR);
+  assert(rename_field(w,0).x+rename_field(w,0).w < separator.x);
+  files_tap(separator.x+8,separator.y+8,w,h);
+  assert(!strcmp(files_editor(),"-"));
+  strcpy(files_editor(),"/");
+  files_accept();
+  assert(files->view == RENAME_FORM && files->notice == T_files_invalid && !files->child);
+  strcpy(files_editor(),"_");
+  files_accept();
+  finish();
+  assert(rename_can_apply() && !strcmp(files->rename_draft->rows[0].new,"a.folder_001") &&
+         !strcmp(files->rename_draft->rows[1].new,"b_002.jpg"));
+  menu_key(KEY_ESCAPE);
+  files_tap(26,113,w,h);
+  menu_key(KEY_TAB);
+  assert(!strcmp(files_editor(),"001"));
+  menu_key(KEY_TAB);
+  assert(!files_editor());
+  menu_key(KEY_TAB);
+  assert(!strcmp(files_editor(),"_"));
+  strcpy(files_editor(),"-");
+  menu_key(KEY_TAB);
+  assert(!*files_editor());
   snprintf(files_editor(),PATH_MAX,"旅行");
   menu_key(KEY_TAB);
   assert(!strcmp(files_editor(),"001"));
@@ -5603,6 +5717,101 @@ static void verify_file_prefix(const char *home) {
   char *visible[] = {"agenticos","--files","prefix-json",directory,".z-hidden","--show-hidden",NULL};
   assert(!launch_desktop_command(program,visible,true,reply,sizeof reply) && strstr(reply,".z-hidden.txt"));
   puts("檔名前綴定位的鍵盤輸入、Unicode、跨頁、取消、非 UTF-8 路徑與 CLI 通過。");
+}
+
+static void verify_extension_selection(const char *home) {
+  char directory[PATH_MAX], path[PATH_MAX], reply[256];
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"選取副檔名",directory,sizeof directory));
+  assert(!mkdir(directory,0755) && !chown(directory,owner.st_uid,owner.st_gid));
+  for (int i=0;i<PAGE+2;i++) {
+    char name[32];
+    snprintf(name,sizeof name,"data-%02d.%s",i,i%2 ? "CSV" : "csv");
+    group_fixture(directory,name,"a,b",&owner);
+  }
+  group_fixture(directory,".secret.csv","a,b",&owner);
+  group_fixture(directory,"a.txt","a",&owner);
+  group_fixture(directory,"b","a",&owner);
+  assert(path_in(directory,"folder.csv",path,sizeof path) && !mkdir(path,0755));
+  assert(path_in(directory,"link.csv",path,sizeof path) && !symlink("data-00.csv",path));
+  list(directory,0);
+  finish();
+  assert(files_set_presentation(FILE_LIST_VIEW));
+  render(NULL);
+  select_name("b");
+  assert(!files_can_transfer(FILE_SELECT_EXTENSION));
+  select_name("folder.csv");
+  assert(!files_can_transfer(FILE_SELECT_EXTENSION));
+  group_click("data-00.csv",0,true);
+  assert(files_can_transfer(FILE_SELECT_EXTENSION));
+  // 從主選單末端越過資訊、垃圾桶，展開更多操作。
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_UP);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_UP);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->notice && files->picked.count==PAGE+2);
+  assert(pick_index(&files->picked,"data-01.CSV")>=0 && pick_index(&files->picked,".secret.csv")<0);
+  assert(pick_index(&files->picked,"folder.csv")<0 && pick_index(&files->picked,"link.csv")<0);
+  files_transfer(FILE_SELECT_NONE);
+  select_name("data-01.CSV");
+  on_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_E);
+  on_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->picked.count==PAGE+2);
+  desktop_open_start();
+  const char *program="/opt/agenticos/agenticos";
+  char *cmd[]={"agenticos","--file-selection","clear","--json",NULL};
+  assert(!launch_desktop_command(program,cmd,true,reply,sizeof reply) && !files->picked.count);
+  select_name("data-00.csv");
+  cmd[2]="same-extension";
+  assert(launch_desktop_command(program,cmd,false,NULL,0));
+  assert(!launch_desktop_command(program,cmd,true,reply,sizeof reply));
+  assert(strstr(reply,"\"pending\":true"));
+  finish();
+  assert(files->picked.count==PAGE+2);
+  cmd[2]="info";
+  assert(!launch_desktop_command(program,cmd,true,reply,sizeof reply) && strstr(reply,"\"pending\":false"));
+  cmd[2]="invert";
+  assert(!launch_desktop_command(program,cmd,true,reply,sizeof reply));
+  finish();
+  assert(files->picked.count==4);
+  cmd[2]="all";
+  assert(!launch_desktop_command(program,cmd,true,reply,sizeof reply));
+  finish();
+  assert(files->picked.count==PAGE+6);
+  const struct Window *win=window_get(WIN_FILES);
+  int w=win->w-4, h=win->h-40-FILES_TAB_STRIP;
+  for (int mode=FILE_LARGE_ICONS;mode<=FILE_SMALL_ICONS;++mode) {
+    files_transfer(FILE_SELECT_NONE);
+    assert(files_set_presentation(mode));
+    render(NULL);
+    struct FileItems grid=file_items(w,h);
+    int slot=0;
+    while (slot<files->count && strcmp(files->entries[slot].name,"data-00.csv")) ++slot;
+    assert(slot<files->count && slot<file_items_visible(grid));
+    struct ControlRect r=file_item_rect(grid,slot);
+    files_tap(r.x+r.w/2,r.y+r.h/2,w,h);
+    assert(files->selection==slot && files_can_transfer(FILE_SELECT_EXTENSION));
+    if (mode==FILE_SMALL_ICONS && getenv("AOS_SELECTION_MCP")) {
+      struct pollfd fds[DESKTOP_OPEN_FDS];
+      printf("ready %d\n",PAGE+2);
+      fflush(stdout);
+      for (;;) {
+        desktop_open_waiters(fds);
+        assert(poll(fds,DESKTOP_OPEN_FDS,12000)>0);
+        desktop_open_poll(fds,milliseconds(),true);
+        finish();
+      }
+    }
+    files_transfer(FILE_SELECT_EXTENSION);
+    finish();
+    assert(files->picked.count==PAGE+2);
+  }
+  puts("副檔名選取、跨頁、選單、快捷鍵、圖示、CLI 及排除連結通過");
 }
 
 static void verify_selection_mode(const char *home) {
@@ -6631,16 +6840,93 @@ static void verify_filtered_search(const char *home) {
     desktop_set_language(lang);
     for (enum FileSearchMode mode = SEARCH_NAMES; mode < SEARCH_MODES; ++mode)
       assert(text_width(tr(search_modes[mode].title))+36 <= search_mode_button(window->min_w-4,mode).w);
-    for (int i=0;i<SEARCH_DATES;++i) {
-      struct ControlRect b=search_date_button(window->min_w-4,i);
-      assert(b.x>=262 && b.x+b.w<=window->min_w-22);
-      assert(text_width(search_date_label(b.w,i))+6<=b.w);
+    const int widths[]={window->min_w-4,808,SEARCH_DATES_WIDTH-1,SEARCH_DATES_WIDTH};
+    for (size_t j=0;j<sizeof widths/sizeof widths[0];++j) {
+      int width=widths[j];
+      for (int i=0;i<SEARCH_DATES;++i) {
+        files->date_preset_index=i;
+        struct ControlRect b=search_preset_button(width,i);
+        assert(b.x>=262 && b.x+b.w<=width-18);
+        const char *label=search_preset_label(b.w,i);
+        if (text_width(label)+6>b.w) fprintf(stderr,"%s: %d > %d\n",label,text_width(label)+6,b.w);
+        assert(text_width(label)+6<=b.w);
+      }
     }
+    files->date_preset_index=0;
+    files->preset_page=PRESET_SIZE;
+    for (int i=0;i<SEARCH_SIZES;++i) {
+      struct ControlRect b=search_preset_button(window->min_w-4,i);
+      assert(b.x>=262 && b.x+b.w<=window->min_w-22);
+      assert(text_width(search_preset_label(b.w,i))+6<=b.w);
+    }
+    files->preset_page=PRESET_TYPE;
+    for (int i=0;i<SEARCH_TYPES;++i) {
+      struct ControlRect b=search_preset_button(window->min_w-4,i);
+      assert(text_width(search_preset_label(b.w,i))+6<=b.w);
+    }
+    files->preset_page=PRESET_DATE;
     assert(text_width(tr(T_files_search_criteria_hint))<=hint_width);
     assert(text_width(tr(T_files_search_depth_hint))<=hint_width);
   }
   desktop_set_language(1);
-  struct ControlRect today=search_date_button(w,0), week=search_date_button(w,2);
+  int narrow=window->min_w-4;
+  assert(search_preset_count(narrow)==4 && search_preset_count(980)==8);
+  struct ControlRect toggle=search_date_switch(narrow), month=search_preset_button(narrow,7);
+  struct ControlRect access_date=search_access_switch(narrow), first_day=search_preset_button(narrow,0);
+  assert(access_date.x>18 && access_date.x+access_date.w<search_type_switch(narrow).x);
+  snprintf(files_editor(),PATH_MAX,"ext:pdf modified:today 季報");
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  assert(files->access_dates);
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"accessed:today ext:pdf modified:today 季報"));
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"accessed:today ext:pdf 季報"));
+  snprintf(files_editor(),PATH_MAX,"ext:pdf modified:today 季報");
+  files_tap(toggle.x+2,toggle.y+2,narrow,h);
+  assert(search_preset_start(narrow)==4 && !strcmp(files_editor(),"ext:pdf modified:today 季報"));
+  files_tap(month.x+2,month.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"ext:pdf modified:lastmonth 季報"));
+  files_tap(month.x+2,month.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"ext:pdf 季報"));
+  files_tap(toggle.x+2,toggle.y+2,narrow,h);
+  assert(search_preset_start(narrow)==8 && search_preset_count(narrow)==4);
+  assert(search_preset_start(980)==8 && search_preset_count(980)==4);
+  assert(search_preset_start(1200)==0 && search_preset_count(1200)==12);
+  struct ControlRect quarter=search_preset_button(narrow,9);
+  files_tap(quarter.x+2,quarter.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"modified:lastquarter ext:pdf 季報"));
+  struct ControlRect year=search_preset_button(980,10);
+  files_tap(year.x+2,year.y+2,980,h);
+  assert(!strcmp(files_editor(),"modified:thisyear ext:pdf 季報"));
+  files_tap(toggle.x+2,toggle.y+2,narrow,h);
+  assert(search_preset_start(narrow)==0);
+  struct ControlRect sizes=search_size_switch(narrow);
+  files_tap(sizes.x+2,sizes.y+2,narrow,h);
+  assert(files->preset_page==PRESET_SIZE);
+  struct ControlRect big=search_preset_button(narrow,2),zero_size=search_preset_button(narrow,0);
+  snprintf(files_editor(),PATH_MAX,"modified:today dir:\"test size:1\" size:>20 原文 size:5");
+  files_tap(big.x+2,big.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"modified:today dir:\"test size:1\" size:100MB.. 原文 size:5"));
+  files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"modified:today dir:\"test size:1\" size:0B 原文 size:5"));
+  files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"modified:today dir:\"test size:1\" 原文 size:5"));
+  files_tap(sizes.x+2,sizes.y+2,narrow,h);
+  assert(files->preset_page==PRESET_DATE);
+  struct ControlRect types=search_type_switch(narrow);
+  files_tap(types.x+2,types.y+2,narrow,h);
+  assert(files->preset_page==PRESET_TYPE);
+  snprintf(files_editor(),PATH_MAX,"size:0B ext:pdf modified:today 原文 type:images");
+  files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
+  files_tap(big.x+2,big.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"type:audio type:images size:0B ext:pdf modified:today 原文 type:images"));
+  files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"type:audio size:0B ext:pdf modified:today 原文 type:images"));
+  files_tap(big.x+2,big.y+2,narrow,h);
+  files_tap(types.x+2,types.y+2,narrow,h);
+  assert(files->preset_page==PRESET_DATE);
+  struct ControlRect today=search_preset_button(w,0), week=search_preset_button(w,2);
   snprintf(files_editor(),PATH_MAX,"-dir:\"Old modified:today\" -dir:build modified:yesterday");
   files_tap(week.x+2,week.y+2,w,h);
   assert(!strcmp(files_editor(),"-dir:\"Old modified:today\" -dir:build modified:last7d"));
@@ -6663,10 +6949,32 @@ static void verify_filtered_search(const char *home) {
   snprintf(files_editor(),PATH_MAX,"年度報告");
   files_tap(week.x+2,week.y+2,w,h);
   assert(files->search_filter_focused && !strcmp(files_editor(),"modified:last7d"));
+  struct ControlRect last_week=search_preset_button(980,5);
+  files_tap(last_week.x+2,last_week.y+2,980,h);
+  assert(!strcmp(files_editor(),"modified:lastweek") && !strcmp(files->input,"年度報告"));
+  sizes=search_size_switch(980);
+  files_tap(sizes.x+2,sizes.y+2,980,h);
+  struct ControlRect gigabyte=search_preset_button(980,3);
+  files_tap(gigabyte.x+2,gigabyte.y+2,980,h);
+  assert(!strcmp(files_editor(),"size:1GB.. modified:lastweek") && !strcmp(files->input,"年度報告"));
+  files_tap(gigabyte.x+2,gigabyte.y+2,980,h);
+  files_tap(sizes.x+2,sizes.y+2,980,h);
+  struct ControlRect recent=search_preset_button(980,2);
+  files_tap(recent.x+2,recent.y+2,980,h);
   assert(!strcmp(files->input,"年度報告"));
   files_tap(week.x+2,week.y+2,w,h);
   assert(!*files_editor());
   focus_search_field(SEARCH_CRITERIA,false);
+  snprintf(files_editor(),PATH_MAX,"ext:pdf 季報");
+  sizes=search_size_switch(w);
+  files_tap(sizes.x+2,sizes.y+2,w,h);
+  zero_size=search_preset_button(w,0);
+  files_tap(zero_size.x+2,zero_size.y+2,w,h);
+  assert(!strcmp(files_editor(),"size:0B ext:pdf 季報"));
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->notice && files->match_count==1 && !strcmp(files->matches[0].path,empty));
+  saved_search_keypress(KEY_F);
   snprintf(files_editor(),PATH_MAX,"kind:folder ext:pdf");
   menu_key(KEY_ENTER);
   finish();
@@ -6682,6 +6990,14 @@ static void verify_filtered_search(const char *home) {
   menu_key(KEY_ENTER);
   finish();
   assert(!files->notice && files->match_count == 1 && !strcmp(files->matches[0].path,nested));
+  saved_search_keypress(KEY_F);
+  const struct timespec cold[2]={{.tv_sec=978350400},{.tv_sec=1609502400}};
+  const struct timespec warm[2]={{.tv_sec=1577880000},{.tv_sec=1609502400}};
+  assert(!utimensat(AT_FDCWD,document,cold,0) && !utimensat(AT_FDCWD,nested,warm,0));
+  snprintf(files_editor(),PATH_MAX,"kind:file ext:pdf accessed:<2010-01-01 modified:>=2020-01-01");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->notice && files->match_count==1 && !strcmp(files->matches[0].path,document));
   saved_search_keypress(KEY_F);
   const char *criteria = "scope:volume depth:1 kind:file ext:pdf size:1B.. modified:2000-01-01.. 季報";
   snprintf(files_editor(),PATH_MAX,"%s",criteria);
@@ -7789,6 +8105,46 @@ static void verify_duplicates(const char *home) {
 
 int main(int argc, char **argv) {
   assert(argc == 2);
+  if (getenv("AOS_FILES_CURSOR_SMOKE")) {
+    static struct Files sample;
+    files=&sample;
+    sample.view=BROWSER;
+    sample.icon_view=FILE_LIST_VIEW;
+    strcpy(sample.dir,"/tmp");
+    workspace.listing_api=LISTING_SORTED;
+    int w=1140,h=700,x=content_left(w)-7,y=FILES_TAB_STRIP+BROWSER_HEADER_Y+5;
+    assert(files_cursor_at(x,180,w,h)==POINTER_HORIZONTAL);
+    assert(files_cursor_at(x,180,699,h)==POINTER_ARROW);
+    assert(files_cursor_at(x,FILES_TAB_STRIP-1,w,h)==POINTER_ARROW);
+    assert(files_drag_press(x,180,w,h) && windows_drag_cursor()==POINTER_HORIZONTAL);
+    assert(files_drag_cancel() && files_drag_cursor()==POINTER_ARROW);
+    struct FileColumns c=file_columns(w);
+    for (int i=1;i<SORT_COLUMNS;i++) {
+      assert(files_cursor_at(c.edge[i],y,w,h)==POINTER_HORIZONTAL);
+      assert(files_cursor_at(c.edge[i],y+100,w,h)==POINTER_ARROW);
+      assert(files_drag_press(c.edge[i],y,w,h) && column_drag.boundary==i);
+      assert(windows_drag_cursor()==POINTER_HORIZONTAL);
+      assert(files_drag_cancel());
+    }
+    tab_drag.from=0; tab_drag.moved=true;
+    assert(files_drag_cursor()==POINTER_NO_DROP);
+    tab_drag.to=1;
+    assert(files_drag_cursor()==POINTER_MOVE);
+    files_drag_cancel();
+    transfer_drag.tab=files;
+    transfer_drag.active=true;
+    assert(files_drag_cursor()==POINTER_NO_DROP);
+    strcpy(transfer_drag.destination,"/tmp/out");
+    assert(files_drag_cursor()==POINTER_MOVE);
+    files_drag_copy(true);
+    assert(files_drag_cursor()==POINTER_COPY);
+    transfer_drag.paging=true;
+    assert(files_drag_cursor()==POINTER_NO_DROP);
+    files_drag_cancel();
+    assert(files_drag_cursor()==POINTER_ARROW);
+    puts("檔案側欄、欄寬、分頁與複製移動指標通過。");
+    return 0;
+  }
   const char *home = argv[1];
   linux_font_load("/usr/share/fonts/agenticos");
   desktop_set_language(1);
@@ -7923,6 +8279,10 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FILES_PREFIX_SMOKE")) {
     verify_file_prefix(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_EXTENSION_SELECTION_SMOKE")) {
+    verify_extension_selection(home);
     return 0;
   }
   if (getenv("AOS_FILES_SELECTION_MODE_SMOKE")) {

@@ -1,92 +1,86 @@
 "use strict";
 (() => {
   const $=id=>document.getElementById(id), locale=navigator.language.split("-")[0];
-  const ui=JSON.parse($("labels").textContent), lang=Object.hasOwn(ui.main,locale)?locale:"en";
+  const {stringify,parse:parseJSON}=JSON,fieldNames=Object.keys,isArray=Array.isArray;
+  const element=tag=>document.createElement(tag);
+  const ui=parseJSON($("labels").textContent), lang=Object.hasOwn(ui.main,locale)?locale:"en";
   const t=ui.main[lang];
+  const localized=(zh,en,ja,ko)=>({zh,en,ja,ko})[lang].split("|");
+  function fail(message){throw Error(message);}
+  const caption=(id,value)=>$(id).textContent=value;
   const aria=(el,text)=>el.setAttribute("aria-label",text);
   const field=(row,key)=>row.querySelector("."+key);
   document.documentElement.lang=lang==="zh"?"zh-TW":lang;
   document.title=t[0];
-  ["title","clear","swap","convert","input","output","copy","preview"].forEach((id,i)=>$(id).textContent=t[i]);
+  ["title","clear","swap","convert","input","output","copy","preview"].forEach((id,i)=>caption(id,t[i]));
   const source=$("source"), result=$("result"), action=$("action"), from=$("from"), to=$("to");
   source.placeholder=t[11];
-  $("hint").textContent=t[12];
+  caption("hint",t[12]);
   aria(action,t[20]);
   aria($("grid"),t[7]);
   const options=(select,values,labels,start=0)=>values.forEach((value,i)=>select.add(new Option(labels[i+start],value)));
   options(action,["convert","transpose","unique"],t,8);
-  const fillLabels={
-    zh:["向下填滿","向上填滿","向右填滿","向左填滿","填滿新增文字超過 256 KiB。","（保留首列）"],
-    en:["Fill down","Fill up","Fill right","Fill left","Filled text exceeds 256 KiB."," (keep header)"],
-    ja:["下方向にコピー","上方向にコピー","右方向にコピー","左方向にコピー","追加テキストが 256 KiB を超えます。","（見出しを除く）"],
-    ko:["아래로 채우기","위로 채우기","오른쪽 채우기","왼쪽 채우기","추가 텍스트가 256 KiB를 초과합니다."," (머리글 제외)"]
-  }[lang];
+  const fillLabels=localized("向下填滿|向上填滿|向右填滿|向左填滿|填滿新增文字超過 256 KiB。|（保留首列）",
+    "Fill down|Fill up|Fill right|Fill left|Filled text exceeds 256 KiB.| (keep header)",
+    "下方向にコピー|上方向にコピー|右方向にコピー|左方向にコピー|追加テキストが 256 KiB を超えます。|（見出しを除く）",
+    "아래로 채우기|위로 채우기|오른쪽 채우기|왼쪽 채우기|추가 텍스트가 256 KiB를 초과합니다.| (머리글 제외)");
   const fills=["fill_down","fill_up","fill_right","fill_left"];
   fills.forEach((op,i)=>action.add(new Option(fillLabels[i]+fillLabels[5],op)));
-  const cleanupLabels={
-    zh:["修剪首尾空白","移除全空列","移除全空欄","一鍵整理空白","整理後沒有可保留的資料。"],
-    en:["Trim cells","Remove blank rows","Remove blank columns","Clean whitespace and blanks","No data remains after cleanup."],
-    ja:["前後の空白を削除","空白行を削除","空白列を削除","空白と空行・空列を整理","整理後にデータが残りません。"],
-    ko:["앞뒤 공백 제거","빈 행 제거","빈 열 제거","공백과 빈 행 및 열 정리","정리 후 남는 데이터가 없습니다."]
-  }[lang];
+  const cleanupLabels=localized("修剪首尾空白|移除全空列|移除全空欄|一鍵整理空白|整理後沒有可保留的資料。",
+    "Trim cells|Remove blank rows|Remove blank columns|Clean whitespace and blanks|No data remains after cleanup.",
+    "前後の空白を削除|空白行を削除|空白列を削除|空白と空行・空列を整理|整理後にデータが残りません。",
+    "앞뒤 공백 제거|빈 행 제거|빈 열 제거|공백과 빈 행 및 열 정리|정리 후 남는 데이터가 없습니다.");
   options(action,["trim","drop_blank_rows","drop_blank_columns","clean"],cleanupLabels);
-  const widthLabels={zh:["英數轉半形","英數轉全形"],en:["Halfwidth A-Z, a-z, 0-9","Fullwidth A-Z, a-z, 0-9"],ja:["英数字を半角に","英数字を全角に"],ko:["영숫자 반각","영숫자 전각"]}[lang];
+  const widthLabels=localized("英數轉半形|英數轉全形",
+    "Halfwidth A-Z, a-z, 0-9|Fullwidth A-Z, a-z, 0-9",
+    "英数字を半角に|英数字を全角に",
+    "영숫자 반각|영숫자 전각");
   options(action,["halfwidth","fullwidth"],widthLabels);
-  options(action,["uppercase","lowercase","compact"],{
-    zh:["轉大寫","轉小寫","合併多餘空白"],
-    en:["Uppercase","Lowercase","Collapse spaces"],
-    ja:["大文字に変換","小文字に変換","空白をまとめる"],
-    ko:["대문자","소문자","공백 정리"]
-  }[lang]);
-  const recordLabels=({
-    zh:["JSON 物件列","首列為欄名。缺欄與 null 留空，匯出值皆為字串。","物件陣列輸出上限為 4 MiB。"],
-    en:["JSON records","First row as keys. Missing and null become blank. Values export as strings.","JSON records output exceeds 4 MiB."],
-    ja:["JSON オブジェクト配列","先頭行は列名。欠損値と null は空欄、出力値は文字列です。","出力が 4 MiB を超えました。"],
-    ko:["JSON 객체 배열","첫 행은 열 이름입니다. 누락값과 null은 빈칸으로, 값은 문자열로 내보냅니다.","출력이 4 MiB를 초과했습니다."]
-  })[lang];
+  options(action,["uppercase","lowercase","compact"],localized("轉大寫|轉小寫|合併多餘空白",
+    "Uppercase|Lowercase|Collapse spaces",
+    "大文字に変換|小文字に変換|空白をまとめる",
+    "대문자|소문자|공백 정리"));
+  const recordLabels=localized("JSON 物件列|首列為欄名。缺欄與 null 留空，匯出值皆為字串。|物件陣列輸出上限為 4 MiB。",
+    "JSON records|Header keys. Missing/null → blank. String values.|JSON records output exceeds 4 MiB.",
+    "JSON オブジェクト配列|先頭行は列名。欠損・null は空欄。文字列で出力。|出力が 4 MiB を超えました。",
+    "JSON 객체 배열|첫 행은 열 이름. 누락값과 null은 빈칸, 출력은 문자열.|출력이 4 MiB를 초과했습니다.");
   for (const select of [from,to,$("lookupFormat")]) for(const f of ["csv","tsv","json","records"])select.add(new Option(f==="records"?recordLabels[0]:f.toUpperCase(),f));
   to.value="json";
-  const q=({
-    zh:["篩選與排序","首列為標題","篩選欄","全部","包含","等於","搜尋文字","排序欄","原順序","文字遞增","文字遞減","輸出欄","欄號從 1 開始，不可重複。輸出欄留空會保留全部欄位。","請檢查欄號，範圍為 1–","沒有符合的資料"],
-    en:["Filter & sort","Header row","Filter column","All","Contains","Equals","Search text","Sort column","Original order","Text A–Z","Text Z–A","Output columns","Use distinct column numbers starting at 1. Leave output columns empty to keep all.","Use distinct columns in range 1–","No matching rows"],
-    ja:["抽出と並べ替え","先頭行は見出し","抽出列","すべて","含む","等しい","検索文字","並べ替え列","元の順序","文字昇順","文字降順","出力列","列番号は 1 からです。重複は不可。空欄は全列を出力します。","重複のない列番号を指定してください。1–","一致する行がありません"],
-    ko:["필터 및 정렬","첫 행은 제목","필터 열","전체","포함","일치","검색어","정렬 열","기존 순서","문자 오름차순","문자 내림차순","출력 열","열 번호는 1부터 시작합니다. 중복 없이 입력하고 전체 열은 비워 두세요.","중복 없이 열 번호를 입력하세요. 1–","일치하는 행 없음"]
-  })[lang];
+  const q=localized("篩選與排序|首列為標題|篩選欄|全部|包含|等於|搜尋文字|排序欄|原順序|文字遞增|文字遞減|輸出欄|欄號從 1 開始，不可重複。輸出欄留空會保留全部欄位。|請檢查欄號，範圍為 1–|沒有符合的資料",
+    "Filter & sort|Header row|Filter column|All|Contains|Equals|Search text|Sort column|Original order|Text A–Z|Text Z–A|Output columns|Unique columns from 1. Blank output keeps all.|Use distinct columns in range 1–|No matching rows",
+    "抽出と並べ替え|先頭行は見出し|抽出列|すべて|含む|等しい|検索文字|並べ替え列|元の順序|文字昇順|文字降順|出力列|列番号は1から。重複不可。空欄は全列。|重複のない列番号を指定してください。1–|一致する行がありません",
+    "필터 및 정렬|첫 행은 제목|필터 열|전체|포함|일치|검색어|정렬 열|기존 순서|문자 오름차순|문자 내림차순|출력 열|열 번호는 1부터. 중복 불가. 빈칸은 전체.|중복 없이 열 번호를 입력하세요. 1–|일치하는 행 없음");
   action.add(new Option(q[0],"query"));
-  for(const [key,i] of [["heading",1],["filter",2],["sort",7],["columns",11]])$(key+"Label").textContent=q[i];
+  for(const [key,i] of [["heading",1],["filter",2],["sort",7],["columns",11]])caption(key+"Label",q[i]);
   const textTests={
     contains:(s,v)=>s.includes(v),equals:(s,v)=>s===v,
     not_contains:(s,v)=>!s.includes(v),not_equals:(s,v)=>s!==v,
     starts_with:(s,v)=>s.startsWith(v),ends_with:(s,v)=>s.endsWith(v)
   };
   const listOps=["one_of","none_of"];
-  const listLabels={
-    zh:["在清單中","不在清單中","請輸入逗號分隔的值或 JSON 字串陣列"],
-    en:["In list","Not in list","Enter comma-separated values or a JSON array of strings"],
-    ja:["リストに含む","リストに含まない","カンマ区切りの値または JSON 文字列配列を入力してください"],
-    ko:["목록에 있음","목록에 없음","쉼표로 구분한 값 또는 JSON 문자열 배열을 입력하세요"]
-  }[lang];
-  const validList=v=>Array.isArray(v)&&v.length>0&&v.every(item=>typeof item==="string");
+  const listLabels=localized("在清單中|不在清單中|請輸入逗號分隔的值或 JSON 字串陣列",
+    "In list|Not in list|Enter comma-separated values or a JSON array of strings",
+    "リストに含む|リストに含まない|カンマ区切りの値または JSON 文字列配列を入力してください",
+    "목록에 있음|목록에 없음|쉼표로 구분한 값 또는 JSON 문자열 배열을 입력하세요");
+  const validList=v=>isArray(v)&&v.length>0&&v.every(item=>typeof item==="string");
   function readList(text){
     const raw=text.trim();
     if(raw.startsWith("[")){
       try{
-        const items=JSON.parse(raw);
+        const items=parseJSON(raw);
         if(validList(items))return items;
       }catch{}
     }else{
       const items=raw.split(",").map(item=>item.trim());
       if(items.every(Boolean))return items;
     }
-    throw Error(listLabels[2]);
+    fail(listLabels[2]);
   }
-  const textOps=Object.keys(textTests);
-  const textLabels={
-    zh:["不包含","不等於","開頭為","結尾為"],
-    en:["Does not contain","Does not equal","Starts with","Ends with"],
-    ja:["を含まない","と等しくない","で始まる","で終わる"],
-    ko:["포함하지 않음","같지 않음","시작 문자","끝 문자"]
-  }[lang];
+  const textOps=fieldNames(textTests);
+  const textLabels=localized("不包含|不等於|開頭為|結尾為",
+    "Does not contain|Does not equal|Starts with|Ends with",
+    "を含まない|と等しくない|で始まる|で終わる",
+    "포함하지 않음|같지 않음|시작 문자|끝 문자");
   const matchLabels=[...q.slice(3,6),...textLabels,...listLabels.slice(0,2)];
   options($("match"),["all",...textOps,...listOps],matchLabels);
   options($("direction"),["none","asc","desc"],q,8);
@@ -101,7 +95,7 @@
     eq:order=>order===0,gt:order=>order>0,gte:order=>order>=0,
     lt:order=>order<0,lte:order=>order<=0,between:(order,upper)=>order>=0&&upper<=0
   };
-  options($("match"),Object.keys(testNumber),cmp);
+  options($("match"),fieldNames(testNumber),cmp);
   const blanks=ui.blanks[lang];
   options($("match"),["blank","filled"],blanks);
   $("upper").placeholder=cmp[8];
@@ -111,17 +105,15 @@
   aria($("match"),q[2]);
   aria($("direction"),q[7]);
   const grouping=ui.group[lang];
-  $("groupLabel").textContent=grouping[0];
-  const unfold={
-    zh:["欄轉列","勾選首列欄名，輸入要轉成 variable、value 的欄號。請清空分組、樞紐和統計欄。","欄名須唯一且非空，保留欄不可名為 variable 或 value。","欄轉列新增文字超過 256 KiB。"],
-    en:["Unpivot columns","Use a header and list columns to turn into variable and value. Clear groups, pivot and statistics.","Use unique nonblank headers. Retained columns cannot be named variable or value.","Unpivot adds more than 256 KiB."],
-    ja:["ピボット解除","見出しを有効にし、variable と value に変換する列番号を入力します。グループ、ピボット、集計は空にしてください。","見出しの空白と重複、保持する列名 variable と value は使用できません。","追加テキストが 256 KiB を超えます。"],
-    ko:["피벗 해제","머리글을 켜고 variable 및 value로 바꿀 열 번호를 입력하세요. 그룹, 피벗, 통계는 비워 두세요.","머리글은 비어 있거나 중복될 수 없고 남는 열 이름은 variable 또는 value일 수 없습니다.","추가 텍스트가 256 KiB를 초과합니다."]
-  }[lang];
-  $("unpivotLabel").textContent=unfold[0];
+  caption("groupLabel",grouping[0]);
+  const unfold=localized("欄轉列|勾選首列欄名，輸入要轉成 variable、value 的欄號。請清空分組、樞紐和統計欄。|欄名須唯一且非空，保留欄不可名為 variable 或 value。|欄轉列新增文字超過 256 KiB。",
+    "Unpivot columns|Use a header and list columns to turn into variable and value. Clear groups, pivot and statistics.|Use unique nonblank headers. Retained columns cannot be named variable or value.|Unpivot adds more than 256 KiB.",
+    "ピボット解除|見出しを有効にし、variable と value に変換する列番号を入力します。グループ、ピボット、集計は空にしてください。|見出しの空白と重複、保持する列名 variable と value は使用できません。|追加テキストが 256 KiB を超えます。",
+    "피벗 해제|머리글을 켜고 variable 및 value로 바꿀 열 번호를 입력하세요. 그룹, 피벗, 통계는 비워 두세요.|머리글은 비어 있거나 중복될 수 없고 남는 열 이름은 variable 또는 value일 수 없습니다.|추가 텍스트가 256 KiB를 초과합니다.");
+  caption("unpivotLabel",unfold[0]);
   $("unpivot").title=unfold[1];
   const pivotLabels=ui.pivot[lang];
-  $("pivotLabel").textContent=pivotLabels[0];
+  caption("pivotLabel",pivotLabels[0]);
   const sumLabels={
     zh:["加總欄","請檢查十進位數字，欄號 "],
     en:["Sum columns","Check decimal values in column "],
@@ -129,55 +121,40 @@
     ko:["합계 열","십진수를 확인하세요. 열 번호 "]
   };
   const totals=sumLabels[lang];
-  $("sumLabel").textContent=totals[0];
-  const metricLabels={
-    zh:["平均欄","最小值欄","最大值欄","分組欄留空可統計全表。略過空白，平均四捨五入至小數第六位。排序與選欄使用統計後的欄號。"],
-    en:["Average","Minimum","Maximum","Leave groups blank for all rows. Empty cells are skipped. Averages round to 6 decimal places. Use result column numbers to sort and select."],
-    ja:["平均","最小値","最大値","グループを空欄にすると全体を集計します。空欄を除外し、平均は小数第6位まで表示します。並べ替えと出力には集計後の列番号を使います。"],
-    ko:["평균","최솟값","최댓값","그룹을 비우면 전체를 집계합니다. 빈 셀은 제외하며 평균은 소수점 6자리로 반올림합니다. 정렬과 출력에는 집계 후 열 번호를 쓰세요."]
-  };
-  const metrics=["sum","avg","min","max","median","q1","q3","iqr","range","nonblank","distinct","blank","duplicates","mode","first_nonblank","last_nonblank"], labels=metricLabels[lang];
-  const counts={zh:["非空白筆數","不重複值數","空白筆數","重複筆數"],en:["Nonblank count","Distinct count","Blank count","Duplicate count"],ja:["空欄以外の件数","重複なしの件数","空欄の件数","重複件数"],ko:["빈칸 제외 개수","고유값 개수","빈칸 개수","중복 개수"]};
-  labels.splice(3,0,({zh:"中位數欄",en:"Median",ja:"中央値",ko:"중앙값"})[lang],({zh:"全距欄",en:"Range",ja:"範囲差",ko:"범위 차이"})[lang],...counts[lang],({zh:"眾數欄",en:"Mode",ja:"最頻値",ko:"최빈값"})[lang]);
-  labels.splice(4,0,...({
-    zh:["第一四分位數","第三四分位數","四分位距"],en:["First quartile","Third quartile","Interquartile range"],
-    ja:["第1四分位数","第3四分位数","四分位範囲"],ko:["제1사분위수","제3사분위수","사분위 범위"]
-  })[lang]);
-  labels.splice(-1,0,...({
-    zh:["首筆非空白值","末筆非空白值"],en:["First nonblank","Last nonblank"],
-    ja:["最初の空欄以外の値","最後の空欄以外の値"],ko:["첫 번째 빈칸 제외 값","마지막 빈칸 제외 값"]
-  })[lang]);
+  caption("sumLabel",totals[0]);
+  const metrics=["sum","avg","min","max","median","q1","q3","iqr","range","nonblank","distinct","blank","duplicates","mode","first_nonblank","last_nonblank"];
+  const labels=localized(
+    "平均欄|最小值欄|最大值欄|中位數欄|第一四分位數|第三四分位數|四分位距|全距欄|非空白筆數|不重複值數|空白筆數|重複筆數|眾數欄|首筆非空白值|末筆非空白值|分組欄留空可統計全表。略過空白，平均四捨五入至小數第六位。排序與選欄使用統計後的欄號。",
+    "Average|Minimum|Maximum|Median|First quartile|Third quartile|Interquartile range|Range|Nonblank count|Distinct count|Blank count|Duplicate count|Mode|First nonblank|Last nonblank|Leave groups blank for all rows. Empty cells are skipped. Averages round to 6 decimal places. Use result column numbers to sort and select.",
+    "平均|最小値|最大値|中央値|第1四分位数|第3四分位数|四分位範囲|範囲差|空欄以外の件数|重複なしの件数|空欄の件数|重複件数|最頻値|最初の空欄以外の値|最後の空欄以外の値|グループを空欄にすると全体を集計します。空欄を除外し、平均は小数第6位まで表示します。並べ替えと出力には集計後の列番号を使います。",
+    "평균|최솟값|최댓값|중앙값|제1사분위수|제3사분위수|사분위 범위|범위 차이|빈칸 제외 개수|고유값 개수|빈칸 개수|중복 개수|최빈값|첫 번째 빈칸 제외 값|마지막 빈칸 제외 값|그룹을 비우면 전체를 집계합니다. 빈 셀은 제외하며 평균은 소수점 6자리로 반올림합니다. 정렬과 출력에는 집계 후 열 번호를 쓰세요.");
   for(const id of metrics.slice(1)){
     const label=$("sum").parentElement.cloneNode(true);
     label.querySelector("span").id=id+"Label";
     label.querySelector("input").id=id;
     $("metrics").appendChild(label);
   }
-  metrics.slice(1).forEach((id,i)=>$(id+"Label").textContent=labels[i]);
+  metrics.slice(1).forEach((id,i)=>caption(id+"Label",labels[i]));
   const j=ui.join[lang];
   action.add(new Option(j[0],"join"));
   aria($("joinMode"),j[0]);
   options($("joinMode"),["left","inner","anti"],j,5);
-  const reconcile={
-    zh:["保留兩表全部列","保留對照表全部列","雙方未配對列","標示來源"],
-    en:["Full outer join","Right join","Unmatched on either side","Show source"],
-    ja:["両方の全行","参照表の全行","両方の未一致行","出典を表示"],
-    ko:["두 표의 모든 행","참조 표의 모든 행","양쪽 불일치 행","출처 표시"]
-  }[lang];
+  const reconcile=localized("保留兩表全部列|保留對照表全部列|雙方未配對列|標示來源",
+    "Full outer join|Right join|Unmatched on either side|Show source",
+    "両方の全行|参照表の全行|両方の未一致行|出典を表示",
+    "두 표의 모든 행|참조 표의 모든 행|양쪽 불일치 행|출처 표시");
   options($("joinMode"),["full","right","unmatched"],reconcile);
-  $("joinSourceLabel").textContent=reconcile[3];
-  ["lookupLabel","leftLabel","rightLabel"].forEach((id,i)=>$(id).textContent=j[2+i]);
+  caption("joinSourceLabel",reconcile[3]);
+  ["lookupLabel","leftLabel","rightLabel"].forEach((id,i)=>caption(id,j[2+i]));
   let reference="",lookupDirty=false;
   $("lookup").placeholder=t[11];
-  $("lookup").oninput=()=>{reference=$("lookup").value;lookupDirty=!!reference;$("lookupName").textContent="";reset();};
+  $("lookup").oninput=()=>{reference=$("lookup").value;lookupDirty=!!reference;caption("lookupName","");reset();};
   $("lookupFormat").onchange=$("joinPanel").onchange=$("joinPanel").oninput=reset;
   let savedHeading=null;
-  const ruleLabels=({
-    zh:["全部符合","任一符合","新增篩選條件","新增次要排序","移除此條件","篩選方式"],
-    en:["Match all","Match any","Add filter","Add sort level","Remove rule","Filter mode"],
-    ja:["すべて一致","いずれか一致","条件を追加","並べ替え条件を追加","条件を削除","絞り込み方法"],
-    ko:["모두 일치","하나 이상 일치","조건 추가","정렬 기준 추가","조건 삭제","필터 방식"]
-  })[lang];
+  const ruleLabels=localized("全部符合|任一符合|新增篩選條件|新增次要排序|移除此條件|篩選方式",
+    "Match all|Match any|Add filter|Add sort level|Remove rule|Filter mode",
+    "すべて一致|いずれか一致|条件を追加|並べ替え条件を追加|条件を削除|絞り込み方法",
+    "모두 일치|하나 이상 일치|조건 추가|정렬 기준 추가|조건 삭제|필터 방식");
   options($("filterMode"),["all","any"],ruleLabels);
   aria($("filterMode"),ruleLabels[5]);
   const rules=id=>Array.from($(id).children);
@@ -227,8 +204,8 @@
     const joining=action.value==="join";
     $("lookupPanel").hidden=$("joinPanel").hidden=!joining;
     document.querySelector("main").classList.toggle("joining",joining);
-    $("input").textContent=joining?j[1]:t[4];
-    if(joining)$("hint").textContent=j[8];
+    caption("input",joining?j[1]:t[4]);
+    if(joining)caption("hint",j[8]);
     $("filterMode").hidden=$("filters").childElementCount===1;
     $("addFilter").disabled=$("filters").childElementCount>=8;
     $("addSort").disabled=$("sorts").childElementCount>=8;
@@ -275,6 +252,13 @@
     return direction*(a.sign-b.sign||a.sign*magnitude);
   }
   // 整數與小數分開逐位累加，最後一次處理進位與借位。
+  const newStats=()=>({whole:[],fraction:[],count:0});
+  function setMetric(spec,op){
+      if(op==="duplicates")spec.distinct=true;
+      else if(op==="range")spec.min=spec.max=true;
+      else if(["median","q1","q3","iqr"].includes(op))spec.quantiles=true;
+      else spec[op==="sum"||op==="avg"?"total":op]=true;
+  }
   function accumulate(sum,value,{col,total,min,max,quantiles,distinct,mode,first_nonblank,last_nonblank}){
     if(isBlank(value))return;
     sum.count++;
@@ -286,7 +270,7 @@
     }else if(distinct)(sum.seen??=new Set()).add(value);
     if(!total&&!min&&!max&&!quantiles)return;
     const number=decimal(value);
-    if(!number)throw Error(totals[1]+(col+1));
+    if(!number)fail(totals[1]+(col+1));
     if(min&&(!sum.min||compareDecimal(number,sum.min,1)<0))sum.min=number;
     if(max&&(!sum.max||compareDecimal(number,sum.max,1)>0))sum.max=number;
     if(quantiles)(sum.samples??=[]).push(number);
@@ -314,7 +298,7 @@
       return best;
     }
     if(op==="range"){
-      const difference={whole:[],fraction:[]};
+      const difference=newStats();
       addDecimal(difference,stats.max);
       addDecimal(difference,stats.min,-1);
       return totalText(difference,null);
@@ -369,56 +353,49 @@
     while(end>split&&text[end-1]==="0")end--;
     return (negative&&(integer!=="0"||end>split)?"-":"")+integer+(end>split?"."+text.slice(split,end):"");
   }
-  const queryLabels=({
-    zh:["查詢設定","可貼上 table_query 的 query 物件。只含設定和篩選值，不含原始表格。","取消","套用","複製設定","設定無效，請檢查欄號、條件與格式。","設定上限為 32 KiB。"],
-    en:["Query settings","Paste a table_query query object. Includes filter values, not source rows.","Cancel","Apply","Copy settings","Check the columns, rules and JSON format.","Settings exceed 32 KiB."],
-    ja:["クエリ設定","table_query の query を貼り付けます。条件値を含み、元の表は含みません。","キャンセル","適用","設定をコピー","列番号、条件、JSON 形式を確認してください。","設定は 32 KiB までです。"],
-    ko:["쿼리 설정","table_query의 query 객체를 붙여넣으세요. 필터 값만 포함하며 원본 데이터는 제외됩니다.","취소","적용","설정 복사","열 번호, 조건과 JSON 형식을 확인하세요.","설정은 32 KiB까지 가능합니다."]
-  })[lang];
-  const duplicateLabels={
-    zh:["重複比對欄號","相同欄值的處理方式","保留首筆","保留末筆","只看不重複列","只看重複列（含首筆）"],
-    en:["Match columns","Duplicate handling","Keep first","Keep last","Only unique rows","All duplicate rows"],
-    ja:["重複判定の列番号","重複の処理","先頭を残す","末尾を残す","重複のない行のみ","重複行すべて"],
-    ko:["중복 비교 열 번호","중복 처리","첫 행 유지","마지막 행 유지","고유한 행만","중복된 모든 행"]
-  }[lang];
+  const queryLabels=localized("查詢設定|可貼上 table_query 的 query 物件。只含設定和篩選值，不含原始表格。|取消|套用|複製設定|設定無效，請檢查欄號、條件與格式。|設定上限為 32 KiB。",
+    "Query settings|Paste a table_query query object. Includes filter values, not source rows.|Cancel|Apply|Copy settings|Check the columns, rules and JSON format.|Settings exceed 32 KiB.",
+    "クエリ設定|table_query の query を貼り付けます。条件値を含み、元の表は含みません。|キャンセル|適用|設定をコピー|列番号、条件、JSON 形式を確認してください。|設定は 32 KiB までです。",
+    "쿼리 설정|table_query의 query 객체를 붙여넣으세요. 필터 값만 포함하며 원본 데이터는 제외됩니다.|취소|적용|설정 복사|열 번호, 조건과 JSON 형식을 확인하세요.|설정은 32 KiB까지 가능합니다.");
+  const duplicateLabels=localized("重複比對欄號|相同欄值的處理方式|保留首筆|保留末筆|只看不重複列|只看重複列（含首筆）",
+    "Match columns|Duplicate handling|Keep first|Keep last|Only unique rows|All duplicate rows",
+    "重複判定の列番号|重複の処理|先頭を残す|末尾を残す|重複のない行のみ|重複行すべて",
+    "중복 비교 열 번호|중복 처리|첫 행 유지|마지막 행 유지|고유한 행만|중복된 모든 행");
   const keepModes=["first","last","single","repeated"];
-  $("dedupLabel").textContent=duplicateLabels[0];
+  caption("dedupLabel",duplicateLabels[0]);
   aria($("keep"),duplicateLabels[1]);
   options($("keep"),keepModes,duplicateLabels,2);
   const updateKeep=()=>{$("keep").disabled=!$("dedupKeys").value.trim();};
   $("dedupKeys").oninput=updateKeep;
   const paging=["offset","limit"];
   const pageLabels=ui.paging[lang];
-  paging.forEach((id,i)=>{$(id+"Label").textContent=pageLabels[i];$(id).title=pageLabels[3];});
+  paging.forEach((id,i)=>{caption(id+"Label",pageLabels[i]);$(id).title=pageLabels[3];});
   $("limit").placeholder=pageLabels[2];
-  const running=["running_sum","delta","partition_by","moving_avg"];
-  const runningLabels={
-    zh:["累計加總欄","與前筆差額欄","分區欄（選填）","移動平均欄","最近列數","分區需搭配逐筆計算","逐筆計算欄名重複","請指定移動平均欄及列數 1–32768"],
-    en:["Running sum","Change from previous","Partition by (optional)","Moving average","Window rows","Choose a running calculation","Duplicate result header","Select moving average columns and 1–32768 rows"],
-    ja:["累計する列","前回差の列","区分列（任意）","移動平均の列","直近の行数","区分には計算列が必要です","列名が重複しています","移動平均の列と行数（1～32768）を指定してください"],
-    ko:["누적 합계 열","이전 값과의 차이","그룹 열 (선택)","이동 평균 열","최근 행 수","계산 열을 선택하세요","열 이름 중복","이동 평균 열과 행 수(1~32768)를 지정하세요"]
-  }[lang];
-  const runningBox=document.createElement("div");
+  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","rank","dense_rank","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
+  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄",
+    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range",
+    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差",
+    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위");
+  const runningBox=element("div");
   $("dedup").after(runningBox);
-  running.forEach((id,i)=>{
-    const label=document.createElement("label"), input=document.createElement("input");
+  [...running,"windowRows","shift"].forEach((id,i)=>{
+    const label=element("label"), input=element("input");
     input.id=id;input.autocomplete="off";input.placeholder=id==="partition_by"?"1":"3, 4";
-    label.append(runningLabels[i],input);
+    if(i>=running.length)Object.assign(input,{type:"number",min:1,max:32768,placeholder:id==="shift"?1:3});
+    label.append(runningLabels[[0,1,2,3,10,11,12,8,9,17,18,19,20,21,22,23,13,14,4,15][i]],input);
     runningBox.append(label);
   });
-  const windowLabel=document.createElement("label"), windowRows=document.createElement("input");
-  Object.assign(windowRows,{id:"windowRows",type:"number",min:"1",max:"32768",placeholder:"3"});
-  windowLabel.append(runningLabels[4],windowRows);
-  runningBox.append(windowLabel);
+  const windowRows=$("windowRows");
+  paging.push("shift");
   const lists=[...running,"group_by","pivot","unpivot",...metrics,"columns"];
   const listInput=id=>$(id==="group_by"?"group":id);
   function readForm(){
     const spec={header:$("heading").checked};
-    if(!windowRows.validity.valid)throw Error(runningLabels[7]);
+    if(!windowRows.validity.valid)fail(runningLabels[7]);
     if(windowRows.value!=="")spec.window=windowRows.valueAsNumber;
     for(const id of paging){
       const field=$(id);
-      if(!field.validity.valid)throw Error(pageLabels[3]);
+      if(!field.validity.valid)fail(pageLabels[3]);
       if(field.value!=="")spec[id]=field.valueAsNumber;
     }
     const index=text=>/^\d+$/.test(text)?Number(text):0;
@@ -448,15 +425,15 @@
     }
     return spec;
   }
-  const listOf=v=>v===undefined?[]:Array.isArray(v)?v:[v];
+  const listOf=v=>v===undefined?[]:isArray(v)?v:[v];
   function filterValues(f){
     if("blank" in f)return [f.blank?"blank":"filled","",""];
     if(f.number){
-      const [op]=Object.keys(f.number), v=f.number[op];
+      const [op]=fieldNames(f.number), v=f.number[op];
       return op==="between"?[op,...v]:[op,v,""];
     }
     const list=listOps.find(key=>Object.hasOwn(f,key));
-    if(list)return [list,JSON.stringify(f[list]),""];
+    if(list)return [list,stringify(f[list]),""];
     const op=textOps.find(key=>Object.hasOwn(f,key));
     return [op,f[op],""];
   }
@@ -492,42 +469,42 @@
   }
   // 先驗證完整設定，成功後再一次替換畫面上的條件。
   function parseSpec(raw){
-    if(encoder.encode(raw).length>32768)throw Error(queryLabels[6]);
-    const spec=JSON.parse(raw), stack=[];
+    if(encoder.encode(raw).length>32768)fail(queryLabels[6]);
+    const spec=parseJSON(raw), stack=[];
     let previous;
-    const check=ok=>{if(!ok)throw Error(queryLabels[5]);};
+    const check=ok=>{if(!ok)fail(queryLabels[5]);};
     for(const [token] of jsonTokens(raw)){
       if(token==="{")stack.push(new Set());
       else if(token==="}")stack.pop();
       else if(token===":"){
-        const key=JSON.parse(previous), names=stack.at(-1);
+        const key=parseJSON(previous), names=stack.at(-1);
         check(!names.has(key));names.add(key);
       }else if(token.startsWith('"'))previous=token;
       else if(!["[","]",",","true","false"].includes(token))check(/^\d+$/.test(token));
     }
     function object(v,keys){
-      check(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k)));
+      check(v&&typeof v==="object"&&!isArray(v)&&fieldNames(v).every(k=>keys.includes(k)));
     }
     const string=v=>typeof v==="string"&&!/[\r\n\uD800-\uDFFF]/u.test(v);
     object(spec,["header","filter","filter_mode","sort","dedup","window",...paging,...lists]);
     if("dedup" in spec){
       object(spec.dedup,["columns","keep"]);
-      check(Array.isArray(spec.dedup.columns)&&spec.dedup.columns.length>0);
+      check(isArray(spec.dedup.columns)&&spec.dedup.columns.length>0);
       check(!("keep" in spec.dedup)||keepModes.includes(spec.dedup.keep));
     }
     check(spec.header===undefined||typeof spec.header==="boolean");
     check(spec.filter_mode===undefined||["all","any"].includes(spec.filter_mode));
-    for(const id of lists)if(id in spec)check(Array.isArray(spec[id])&&spec[id].length>0);
+    for(const id of lists)if(id in spec)check(isArray(spec[id])&&spec[id].length>0);
     for(const id of ["filter","sort"])if(id in spec)check(listOf(spec[id]).length>=1&&listOf(spec[id]).length<=8);
     for(const f of listOf(spec.filter)){
       object(f,["column",...textOps,...listOps,"number","blank"]);
-      check("column" in f&&Object.keys(f).length===2);
+      check("column" in f&&fieldNames(f).length===2);
       if("blank" in f)check(typeof f.blank==="boolean");
       else if(listOps.some(key=>key in f))check(listOps.some(key=>validList(f[key])));
       else if("number" in f){
-        object(f.number,Object.keys(testNumber));
-        check(Object.keys(f.number).length===1);
-        if("between" in f.number)check(Array.isArray(f.number.between)&&f.number.between.length===2&&f.number.between.every(string));
+        object(f.number,fieldNames(testNumber));
+        check(fieldNames(f.number).length===1);
+        if("between" in f.number)check(isArray(f.number.between)&&f.number.between.length===2&&f.number.between.every(string));
         else check(string(Object.values(f.number)[0]));
       }else check(textOps.some(key=>string(f[key])));
     }
@@ -540,8 +517,8 @@
   }
   const queryError=message=>runningLabels.includes(message)||unfold.includes(message)||pivotLabels.includes(message)||message.startsWith(totals[1])||message.startsWith(q[13]);
   function query(data,width,spec=readForm()){
-    for(const id of paging)if(id in spec&&(!Number.isInteger(spec[id])||spec[id]<0||spec[id]>32768))throw Error(pageLabels[3]);
-    const invalid=()=>{throw Error(q[13]+width);};
+    for(const id of paging)if(id in spec&&(!Number.isInteger(spec[id])||spec[id]<0||spec[id]>32768))fail(pageLabels[3]);
+    const invalid=()=>{fail(q[13]+width);};
     function column(n){
       if(!Number.isInteger(n)||n<1||n>width)invalid();
       return n-1;
@@ -561,8 +538,8 @@
         tests.push(row=>values.has(row[col])===include);
       }else if(testNumber[match]){
         const lower=decimal(value), upper=match==="between"?decimal(high):null;
-        if(!lower||(match==="between"&&!upper))throw Error(cmp[9]);
-        if(upper&&compareDecimal(lower,upper,1)>0)throw Error(cmp[10]);
+        if(!lower||(match==="between"&&!upper))fail(cmp[9]);
+        if(upper&&compareDecimal(lower,upper,1)>0)fail(cmp[10]);
         tests.push(row=>{
           const n=decimal(row[col]);
           return n&&testNumber[match](compareDecimal(n,lower,1),upper&&compareDecimal(n,upper,1));
@@ -581,29 +558,26 @@
     for(const op of metrics)for(const col of indices(op)||[]){
       if(!specs.has(col))specs.set(col,{col,index:specs.size});
       const spec=specs.get(col);
-      if(op==="duplicates")spec.distinct=true;
-      else if(op==="range")spec.min=spec.max=true;
-      else if(["median","q1","q3","iqr"].includes(op))spec.quantiles=true;
-      else spec[op==="sum"||op==="avg"?"total":op]=true;
+      setMetric(spec,op);
       plan.push({op,col,index:spec.index});
     }
     const fields=indices("unpivot");
     if(fields){
       if(!(spec.header||from.value==="records"||to.value==="records")||spec.pivot||keys.length||plan.length||!fields.length)
-        throw Error(unfold[1]);
+        fail(unfold[1]);
       if(header){
         const chosen=new Set(fields);
         const keep=header.map((_,i)=>i).filter(i=>!chosen.has(i));
-        if((1+data.length*fields.length)*(keep.length+2)>32768)throw Error(t[14]);
+        if((1+data.length*fields.length)*(keep.length+2)>32768)fail(t[14]);
         if(header.some(name=>!name.trim())||new Set(header).size!==width||
-           keep.some(i=>["variable","value"].includes(header[i])))throw Error(unfold[2]);
+           keep.some(i=>["variable","value"].includes(header[i])))fail(unfold[2]);
         const labels=fields.reduce((n,i)=>n+encoder.encode(header[i]).length,0);
         let remaining=limit;
         const out=[];
         for(const row of data){
           const base=keep.map(i=>row[i]);
           remaining-=labels+(fields.length-1)*base.reduce((n,s)=>n+encoder.encode(s).length,0);
-          if(remaining<0)throw Error(unfold[3]);
+          if(remaining<0)fail(unfold[3]);
           for(const i of fields)out.push([...base,header[i],row[i]]);
         }
         data=out;
@@ -614,15 +588,15 @@
     const pivot=indices("pivot");
     if(pivot){
       if(!(spec.header||from.value==="records"||to.value==="records")||!keys.length||
-         pivot.length!==1||keys.includes(pivot[0])||plan.length>1)throw Error(pivotLabels[1]);
+         pivot.length!==1||keys.includes(pivot[0])||plan.length>1)fail(pivotLabels[1]);
       keys.push(pivot[0]);
     }
     if(keys.length||plan.length){
       const groups=new Map(), project=row=>keys.map(i=>row[i]);
       const fieldsToRead=Array.from(specs.values());
       function group(fields){
-        const key=JSON.stringify(fields);
-        if(!groups.has(key))groups.set(key,{fields,count:0,values:fieldsToRead.map(()=>({count:0,whole:[],fraction:[]}))});
+        const key=stringify(fields);
+        if(!groups.has(key))groups.set(key,{fields,count:0,values:fieldsToRead.map(newStats)});
         return groups.get(key);
       }
       if(!keys.length)group([]);
@@ -632,7 +606,7 @@
         fieldsToRead.forEach((spec,i)=>accumulate(item.values[i],row[spec.col],spec));
       }
       width=keys.length+1+plan.length;
-      if((groups.size+Number(!!header))*width>32768)throw Error(t[14]);
+      if((groups.size+Number(!!header))*width>32768)fail(t[14]);
       data=Array.from(groups.values(),({fields,count,values})=>[...fields,String(count),...plan.map(({op,index})=>metricText(values[index],op,count))]);
       if(header)header=[...project(header),"count",...plan.map(({op,col})=>op+"_"+(col+1))];
     }
@@ -643,15 +617,15 @@
           columns.set(row[n],names.length);
           names.push(row[n]);
         }
-        const key=JSON.stringify(row.slice(0,n));
+        const key=stringify(row.slice(0,n));
         if(!positions.has(key))positions.set(key,positions.size);
       }
-      if(names.some(name=>!name.trim())||new Set(names).size!==names.length)throw Error(pivotLabels[2]);
+      if(names.some(name=>!name.trim())||new Set(names).size!==names.length)fail(pivotLabels[2]);
       width=names.length;
-      if((positions.size+1)*width>32768)throw Error(t[14]);
+      if((positions.size+1)*width>32768)fail(t[14]);
       const matrix=[];
       for(const row of data){
-        const fields=row.slice(0,n), index=positions.get(JSON.stringify(fields));
+        const fields=row.slice(0,n), index=positions.get(stringify(fields));
         if(index===matrix.length)matrix.push(fields.concat(Array(width-n).fill("")));
         matrix[index][columns.get(row[n])]=row.at(-1);
       }
@@ -672,7 +646,7 @@
       const cols=indices("columns",spec.dedup), mode=spec.dedup.keep??"first";
       const groups=new Map();
       const spans=data.map((row,i)=>{
-        const key=JSON.stringify(cols.map(c=>row[c]));
+        const key=stringify(cols.map(c=>row[c]));
         if(!groups.has(key))groups.set(key,{first:i});
         const span=groups.get(key);
         span.last=i;
@@ -685,70 +659,130 @@
         return i===(mode==="last"?last:first);
       });
     }
-    const sums=indices("running_sum")||[], deltas=indices("delta")||[], parts=indices("partition_by")||[];
-    const moving=indices("moving_avg")||[], span=spec.window??3;
-    if("window" in spec&&(!moving.length||!Number.isInteger(spec.window)||span<1||span>32768))throw Error(runningLabels[7]);
-    if(!sums.length&&!deltas.length&&!moving.length&&parts.length)throw Error(runningLabels[5]);
-    if(sums.length||deltas.length||moving.length){
-      width+=sums.length+deltas.length+moving.length;
-      if((data.length+Number(!!header))*width>32768)throw Error(t[14]);
+    const series=running.map(id=>[id,indices(id)||[]]);
+    const [[,sums],[,deltas],[,parts]]=series, partitionOps=series.slice(7), distance=spec.shift??1;
+    if("shift" in spec&&(!distance||!spec.lag&&!spec.lead))fail(runningLabels[16]);
+    const calculations=series.filter(([id])=>id!=="partition_by");
+    const moving=series.slice(3,7).flatMap(([id,cols])=>cols.map(col=>[id,col])), span=spec.window??3;
+    if("window" in spec&&(!moving.length||!Number.isInteger(spec.window)||span<1||span>32768))fail(runningLabels[7]);
+    const extra=calculations.reduce((n,[,fields])=>n+fields.length,0);
+    if(!extra&&parts.length)fail(runningLabels[5]);
+    if(extra){
+      width+=extra;
+      if((data.length+Number(!!header))*width>32768)fail(t[14]);
       if(header){
         const names=new Set(header);
-        for(const [prefix,fields] of [["running_sum",sums],["delta",deltas],["moving_avg",moving]]){
+        for(const [prefix,fields] of calculations){
           for(const col of fields){
             const name=prefix+"_"+(col+1);
-            if(names.has(name))throw Error(runningLabels[6]);
+            if(names.has(name))fail(runningLabels[6]);
             header.push(name);
           }
         }
       }
-      const balances=new Map();
+      const balances=new Map(), grouped=partitionOps.some(([,cols])=>cols.length);
       let budget=4*limit;
       for(const row of data){
-        const key=JSON.stringify(parts.map(i=>row[i]));
-        if(!balances.has(key))balances.set(key,{totals:sums.map(()=>({whole:[],fraction:[],count:0})),previous:[],
-          moving:moving.map(()=>({whole:[],fraction:[],count:0,values:[],next:0}))});
+        const key=stringify(parts.map(i=>row[i]));
+        if(!balances.has(key))balances.set(key,{totals:sums.map(newStats),previous:[],
+          moving:moving.map(()=>({...newStats(),values:[],next:0}))});
         const state=balances.get(key);
+        if(grouped)(state.rows??=[]).push(row);
         sums.forEach((col,i)=>{
           const total=state.totals[i];
           accumulate(total,row[col],{col,total:true});
           budget-=total.whole.length+total.fraction.length;
-          if(budget<0)throw Error(t[14]);
+          if(budget<0)fail(t[14]);
           row.push(metricText(total,"sum"));
         });
         deltas.forEach((col,i)=>{
           if(isBlank(row[col]))return row.push("");
           const value=decimal(row[col]);
-          if(!value)throw Error(totals[1]+(col+1));
+          if(!value)fail(totals[1]+(col+1));
           const before=state.previous[i];
           state.previous[i]=value;
           if(!before)return row.push("");
-          const diff={whole:[],fraction:[]};
+          const diff=newStats();
           addDecimal(diff,value);
           addDecimal(diff,before,-1);
           row.push(totalText(diff,null));
         });
-        moving.forEach((col,i)=>{
-          const avg=state.moving[i], old=avg.values[avg.next];
+        moving.forEach(([op,col],i)=>{
+          const avg=state.moving[i], queue=avg.values;
+          const value=isBlank(row[col])?null:decimal(row[col])||fail(totals[1]+(col+1));
+          if(op==="moving_min"||op==="moving_max"){
+            // 單調佇列只保留仍有可能成為極值的項目，空白也推進視窗。
+            const pos=avg.count++;
+            if(queue[avg.next]?.pos<=pos-span)avg.next++;
+            if(avg.next*2>queue.length){queue.splice(0,avg.next);avg.next=0;}
+            if(value){
+              while(queue.length>avg.next&&compareDecimal(value,queue.at(-1).value,op==="moving_min"?1:-1)<=0)queue.pop();
+              queue.push({pos,value});
+            }
+            const text=queue[avg.next]?decimalText(queue[avg.next].value):"";
+            if((budget-=text.length)<0)fail(t[14]);
+            return row.push(text);
+          }
+          const old=queue[avg.next];
           if(old){
             addDecimal(avg,old,-1);
             avg.count--;
             while(avg.whole.length>1&&avg.whole.at(-1)===0)avg.whole.pop();
             while(avg.fraction.at(-1)===0)avg.fraction.pop();
           }
-          let value=null;
-          if(!isBlank(row[col])){
-            value=decimal(row[col]);
-            if(!value)throw Error(totals[1]+(col+1));
+          if(value){
             addDecimal(avg,value);
             avg.count++;
           }
           avg.values[avg.next]=value;
           avg.next=(avg.next+1)%span;
           if(avg.count)budget-=avg.whole.length+avg.fraction.length;
-          if(budget<0)throw Error(t[14]);
-          row.push(metricText(avg,"avg"));
+          if(budget<0)fail(t[14]);
+          row.push(metricText(avg,op==="moving_avg"?"avg":"sum"));
         });
+      }
+      let summaryBudget=4*limit;
+      for(const {rows} of balances.values()){
+        for(const [id,cols] of partitionOps)for(const col of cols){
+          if(id.startsWith("partition_")){
+            const stats=newStats(), op=id.slice(10), field={col};
+            setMetric(field,op);
+            for(const row of rows)accumulate(stats,row[col],field);
+            const value=metricText(stats,op);
+            if((summaryBudget-=value.length*rows.length)<0)fail(t[14]);
+            for(const row of rows)row.push(value);
+            continue;
+          }
+          if(id==="frequency"||id==="occurrence"){
+            const counts=new Map();
+            for(const row of rows){
+              const key=row[col], n=(counts.get(key)||0)+1;
+              counts.set(key,n);
+              if(id==="occurrence")row.push(String(n));
+            }
+            if(id==="frequency")for(const row of rows)row.push(String(counts.get(row[col])));
+            continue;
+          }
+          if(id==="lag"||id==="lead"){
+            rows.forEach((row,i)=>row.push(rows[i+(id==="lag"?-distance:distance)]?.[col]??""));
+            continue;
+          }
+          const scores=[];
+          for(const row of rows){
+            if(!isBlank(row[col])){
+              const value=decimal(row[col]);
+              if(!value)fail(totals[1]+(col+1));
+              scores.push({row,value});
+            }
+            row.push("");
+          }
+          const order=(a,b)=>compareDecimal(a.value,b.value,-1);
+          let n=0;
+          scores.sort(order).forEach((entry,i)=>{
+            if(!i||order(scores[i-1],entry))n=id==="rank"?i+1:n+1;
+            entry.row[entry.row.length-1]=String(n);
+          });
+        }
       }
     }
     const selected=indices("columns");
@@ -760,7 +794,7 @@
   const encoder=new TextEncoder(), limit=256*1024;
   let original="", output=null, rows=null;
   function status(text,invalid=false){
-    $("status").textContent=text;
+    caption("status",text);
     $("status").classList.toggle("invalid",invalid);
   }
   function reset(){
@@ -773,32 +807,32 @@
     $("preview").setAttribute("aria-pressed","false");
     $("export").disabled=$("copy").disabled=$("preview").disabled=true;
     $("swap").disabled=false;
-    $("size").textContent="";
-    $("count").textContent=encoder.encode(original).length+" B";
+    caption("size","");
+    caption("count",encoder.encode(original).length+" B");
     status("");
   }
   // JSON.parse 只驗證語法，按原文讀取欄位可保留大整數、數字欄名順序與重複鍵。
   const jsonTokens=text=>text.matchAll(/"(?:[^"\\]|\\.)*"|[\[\]{},:]|[^\s"\[\]{},:]+/g);
   function readRecords(text){
-    if(!Array.isArray(JSON.parse(text)))throw Error(t[13]);
+    if(!isArray(parseJSON(text)))fail(t[13]);
     const tokens=jsonTokens(text);
     const next=()=>tokens.next().value;
     next();
     const names=[],columns=new Map(),data=[names];
     for(let token=next();token[0]!=="]";token=next()){
       if(token[0]===",")continue;
-      if(token[0]!=="{")throw Error(t[13]);
+      if(token[0]!=="{")fail(t[13]);
       const row=[];
       for(let key=next();key[0]!=="}";key=next()){
         if(key[0]===",")continue;
-        const name=JSON.parse(key[0]);
+        const name=parseJSON(key[0]);
         if(!columns.has(name)){
           columns.set(name,names.length);
           names.push(name);
         }
-        if(names.length*(data.length+1)>32768)throw Error(t[14]);
+        if(names.length*(data.length+1)>32768)fail(t[14]);
         const col=columns.get(name);
-        if(row[col]!==undefined)throw Error(t[13]);
+        if(row[col]!==undefined)fail(t[13]);
         next(); // 冒號
         let value=next(),depth=0;
         const start=value.index;
@@ -809,22 +843,22 @@
           value=next();
         }
         const raw=text.slice(start,value.index+value[0].length);
-        row[col]=raw==="null"?"":raw.startsWith('"')?JSON.parse(raw):raw;
+        row[col]=raw==="null"?"":raw.startsWith('"')?parseJSON(raw):raw;
       }
       data.push(row);
     }
-    if(names.length*data.length>32768)throw Error(t[14]);
+    if(names.length*data.length>32768)fail(t[14]);
     for(const row of data)for(let i=0;i<names.length;i++)row[i]??="";
     return data;
   }
   function writeRecords([names,...data]){
-    if(new Set(names).size!==names.length||names.some(n=>!n.trim()))throw Error(t[13]);
-    const keys=names.map(n=>JSON.stringify(n)+":");
+    if(new Set(names).size!==names.length||names.some(n=>!n.trim()))fail(t[13]);
+    const keys=names.map(n=>stringify(n)+":");
     let bytes=2;
     const objects=data.map((row,i)=>{
-      const text="{"+row.map((v,j)=>keys[j]+JSON.stringify(v)).join(",")+"}";
+      const text="{"+row.map((v,j)=>keys[j]+stringify(v)).join(",")+"}";
       bytes+=encoder.encode(text).length+Number(i>0);
-      if(bytes>4*1024*1024)throw Error(recordLabels[2]);
+      if(bytes>4*1024*1024)fail(recordLabels[2]);
       return text;
     });
     return "["+objects.join(",")+"]";
@@ -832,19 +866,19 @@
   function parse(text,fmt){
     text=text.replace(/^\uFEFF/,"");
     if(fmt==="records")return readRecords(text);
-    if(fmt==="json")return JSON.parse(text);
+    if(fmt==="json")return parseJSON(text);
     const sep=fmt==="csv"?",":"\t", data=[];
     let i=0, cells=0;
     while(i<text.length){
       const row=[];
       for(;;){
-        if(++cells>32768)throw Error(t[14]);
+        if(++cells>32768)fail(t[14]);
         let value="";
         if(text[i]==='"'){
           i++;
           for(;;){
             const end=text.indexOf('"',i);
-            if(end<0)throw Error(t[13]);
+            if(end<0)fail(t[13]);
             value+=text.slice(i,end);
             i=end+1;
             if(text[i]!=='"')break;
@@ -853,7 +887,7 @@
         }else{
           const start=i;
           while(i<text.length && text[i]!==sep && text[i]!=="\r" && text[i]!=="\n"){
-            if(text[i]==='"')throw Error(t[13]);
+            if(text[i]==='"')fail(t[13]);
             i++;
           }
           value=text.slice(start,i);
@@ -862,7 +896,7 @@
         if(text[i]===sep){i++;continue;}
         if(text[i]==="\r"){i++;if(text[i]==="\n")i++;}
         else if(text[i]==="\n")i++;
-        else if(i!==text.length)throw Error(t[13]);
+        else if(i!==text.length)fail(t[13]);
         break;
       }
       data.push(row);
@@ -871,7 +905,7 @@
   }
   function serialize(data,fmt){
     if(fmt==="records")return writeRecords(data);
-    if(fmt==="json")return JSON.stringify(data);
+    if(fmt==="json")return stringify(data);
     const sep=fmt==="csv"?",":"\t";
     return data.map(row=>row.map(v=>
       ((!v&&row.length===1)||v.startsWith("\uFEFF")||v.includes(sep)||/["\r\n]/.test(v))
@@ -882,14 +916,14 @@
     status(rows.length+" "+t[15]+" × "+rows[0].length+" "+t[16]+(clipped?" · "+t[19]:"")+($("swap").disabled?" · "+(output==="[]"?q[14]:t[21]):""));
   }
   function checked(text,format){
-      if(encoder.encode(text).length>limit)throw Error(t[14]);
+      if(encoder.encode(text).length>limit)fail(t[14]);
       const data=parse(text,format);
-      if(!Array.isArray(data)||!data.length||!Array.isArray(data[0])||!data[0].length)throw Error(t[13]);
+      if(!isArray(data)||!data.length||!isArray(data[0])||!data[0].length)fail(t[13]);
       const width=data[0].length;
-      if(data.length*width>32768)throw Error(t[14]);
+      if(data.length*width>32768)fail(t[14]);
       for(const [i,row] of data.entries()){
-        if(!Array.isArray(row)||row.length!==width||row.some(v=>typeof v!=="string"||/[\uD800-\uDFFF]/u.test(v)))
-          throw Error(t[13]+" ("+(i+1)+")");
+        if(!isArray(row)||row.length!==width||row.some(v=>typeof v!=="string"||/[\uD800-\uDFFF]/u.test(v)))
+          fail(t[13]+" ("+(i+1)+")");
       }
       return data;
   }
@@ -899,38 +933,38 @@
     function columns(id,width){
       const raw=$(id).value.split(",").map(s=>s.trim());
       const indexes=raw.map(s=>Number(s)-1);
-      if(raw.some(s=>!/^[1-9][0-9]*$/.test(s))||indexes.some(i=>i>=width)||new Set(indexes).size!==indexes.length)throw Error(j[9]);
+      if(raw.some(s=>!/^[1-9][0-9]*$/.test(s))||indexes.some(i=>i>=width)||new Set(indexes).size!==indexes.length)fail(j[9]);
       return indexes;
     }
     const left=columns("leftKeys",main[0].length), right=columns("rightKeys",other[0].length);
-    if(left.length!==right.length)throw Error(j[9]);
+    if(left.length!==right.length)fail(j[9]);
     const exclude=new Set(right);
     const fields=mode==="anti"?[]:other[0].map((_,i)=>i).filter(i=>!exclude.has(i));
     const header=main[0].concat(fields.map(i=>other[0][i]));
     const source=$("joinSource").checked;
     if(source)header.push("_source");
-    for(const names of [header,other[0]])if(names.some(k=>!k.trim())||new Set(names).size!==names.length)throw Error(j[11]);
-    if(header.length>32768)throw Error(t[14]);
+    for(const names of [header,other[0]])if(names.some(k=>!k.trim())||new Set(names).size!==names.length)fail(j[11]);
+    if(header.length>32768)fail(t[14]);
     function key(row,cols){
       const values=cols.map(i=>row[i]);
-      return values.includes("")?null:JSON.stringify(values);
+      return values.includes("")?null:stringify(values);
     }
     const index=new Map();
     for(let i=1;i<other.length;i++){
       const k=key(other[i],right);
       if(k===null)continue;
-      if(index.has(k))throw Error(j[10]+" "+(i+1));
+      if(index.has(k))fail(j[10]+" "+(i+1));
       index.set(k,other[i]);
     }
     const out=[header];
     const used=["full","right","unmatched"].includes(mode)?new Set():null;
     let remaining=1024*1024;
     function charge(value){
-      if(value && (remaining-=encoder.encode(value).length)<0)throw Error(j[12]);
+      if(value && (remaining-=encoder.encode(value).length)<0)fail(j[12]);
       return value;
     }
     function append(row,match,side){
-      if((out.length+1)*header.length>32768)throw Error(t[14]);
+      if((out.length+1)*header.length>32768)fail(t[14]);
       if(!row){
         row=Array(main[0].length).fill("");
         left.forEach((column,i)=>row[column]=charge(match[right[i]]));
@@ -974,7 +1008,7 @@
               bytes=undefined;
             }else if(value!==undefined){
               remaining-=bytes??=encoder.encode(value).length;
-              if(remaining<0)throw Error(fillLabels[4]);
+              if(remaining<0)fail(fillLabels[4]);
               row[c]=value;
             }
           }
@@ -1003,17 +1037,17 @@
       if(clean||action.value==="drop_blank_rows"){
         const header=from.value==="records"||to.value==="records";
         data=data.filter((row,i)=>(header&&i===0)||row.some(v=>!isBlank(v)));
-        if(!data.length)throw Error(cleanupLabels[4]);
+        if(!data.length)fail(cleanupLabels[4]);
       }
       if(clean||action.value==="drop_blank_columns"){
         const keep=data[0].map((_,c)=>data.some(row=>!isBlank(row[c])));
-        if(!keep.some(Boolean))throw Error(cleanupLabels[4]);
+        if(!keep.some(Boolean))fail(cleanupLabels[4]);
         data=data.map(row=>row.filter((_,c)=>keep[c]));
       }
       if(action.value==="transpose")data=data[0].map((_,i)=>data.map(row=>row[i]));
       if(action.value==="unique"){
         const seen=new Set();
-        data=data.filter(row=>{const key=JSON.stringify(row);if(seen.has(key))return false;seen.add(key);return true;});
+        data=data.filter(row=>{const key=stringify(row);if(seen.has(key))return false;seen.add(key);return true;});
       }
       showOutput(data,serialize(data,to.value));
     }catch(e){status(e.message===cleanupLabels[4]||e.message===fillLabels[4]||e.message===pageLabels[3]||j.slice(9).some(m=>e.message.startsWith(m))||queryError(e.message)||e.message.startsWith(t[13])||e.message===recordLabels[2]||e.message===t[14]?e.message:t[13],true);}
@@ -1027,7 +1061,7 @@
       }
       rows=data;
       const bytes=encoder.encode(output).length;
-      $("size").textContent=bytes+" B";
+      caption("size",bytes+" B");
       $("swap").disabled=bytes>limit||(to.value==="records"&&data.length===1);
       refreshExport();
       $("copy").disabled=$("preview").disabled=false;
@@ -1038,7 +1072,7 @@
     if(!table.rows.length){
       const head=table.createTHead().insertRow(), body=table.createTBody();
       function header(row,label,scope){
-        const cell=document.createElement("th");cell.scope=scope;cell.textContent=label;row.append(cell);
+        const cell=element("th");cell.scope=scope;cell.textContent=label;row.append(cell);
       }
       header(head,"#","col");
       rows[0].slice(0,20).forEach((_,i)=>header(head,i+1,"col"));
@@ -1062,16 +1096,16 @@
   }
   function filename(name){
     $("filename").hidden=!name;
-    $("filename").textContent=$("filename").title=name;
+    caption("filename",$("filename").title=name);
   }
   const settings=$("settings"), draft=$("queryText"), notice=$("queryNotice");
-  ["editQuery","queryHint","cancelQuery","applyQuery","copyQuery"].forEach((id,i)=>$(id).textContent=queryLabels[i]);
-  $("queryTitle").textContent=queryLabels[0];
+  ["editQuery","queryHint","cancelQuery","applyQuery","copyQuery"].forEach((id,i)=>caption(id,queryLabels[i]));
+  caption("queryTitle",queryLabels[0]);
   $("editQuery").onclick=()=>{
     let spec;
     try{spec=readForm();}catch(e){status(e.message,true);return;}
-    draft.value=JSON.stringify(spec,null,2);
-    if(encoder.encode(draft.value).length>32768)draft.value=JSON.stringify(spec);
+    draft.value=stringify(spec,null,2);
+    if(encoder.encode(draft.value).length>32768)draft.value=stringify(spec);
     notice.textContent="";
     settings.showModal();
     draft.focus();draft.select();
@@ -1100,7 +1134,7 @@
   $("copyQuery").onclick=async()=>{
     const spec=validatedSpec()?.spec;
     if(!spec)return;
-    const text=JSON.stringify(spec);
+    const text=stringify(spec);
     try{
       await copyText(text);
       if(settings.open)notice.textContent=t[17];
@@ -1110,14 +1144,12 @@
     }
   };
   if(host){
-    const labels=({
-      zh:["開啟","捨棄目前輸入的資料？","取消","捨棄","無法讀取檔案。"],
-      en:["Open","Discard current input?","Cancel","Discard","Could not read file."],
-      ja:["開く","入力内容を破棄しますか？","キャンセル","破棄","ファイルを読み込めません。"],
-      ko:["열기","입력한 내용을 버릴까요?","취소","버리기","파일을 읽을 수 없습니다."]
-    })[lang];
+    const labels=localized("開啟|捨棄目前輸入的資料？|取消|捨棄|無法讀取檔案。",
+    "Open|Discard current input?|Cancel|Discard|Could not read file.",
+    "開く|入力内容を破棄しますか？|キャンセル|破棄|ファイルを読み込めません。",
+    "열기|입력한 내용을 버릴까요?|취소|버리기|파일을 읽을 수 없습니다.");
     const dialog=$("confirm");
-    ["open","question","cancel","discard"].forEach((id,i)=>$(id).textContent=labels[i]);
+    ["open","question","cancel","discard"].forEach((id,i)=>caption(id,labels[i]));
     function allowDiscard(edited=dirty||lookupDirty){
       if(!edited)return true;
       return new Promise(resolve=>{
@@ -1140,17 +1172,17 @@
         const reply=await host.postMessage(command);
         if(reply==="C")return;
         const end=reply.indexOf("\n");
-        if(!reply.startsWith("D\t")||end<3)throw Error(labels[4]);
+        if(!reply.startsWith("D\t")||end<3)fail(labels[4]);
         const name=reply.slice(2,end), text=reply.slice(end+1);
         let format=name.split(".").pop().toLowerCase();
-        if(!["csv","tsv","json"].includes(format))throw Error(t[13]);
+        if(!["csv","tsv","json"].includes(format))fail(t[13]);
         if(format==="json"&&/^\s*\[\s*\{/.test(text))format="records";
         const data=checked(text,format);
         const mainOnly=action.value==="join"&&command==="open";
         if(!await allowDiscard(refOnly?lookupDirty:mainOnly?dirty:dirty||lookupDirty))return;
         if(refOnly){
           reference=text;$("lookup").value=text;$("lookupFormat").value=format;
-          $("lookupName").textContent=name;lookupDirty=false;reset();return;
+          caption("lookupName",name);lookupDirty=false;reset();return;
         }
         if(mainOnly){
           filename(name);original=text;source.value=text;from.value=format;
@@ -1181,7 +1213,7 @@
       refreshExport();
     }
     $("loadQuery").hidden=false;
-    $("loadQuery").textContent=labels[0];
+    caption("loadQuery",labels[0]);
     $("loadQuery").onclick=async()=>{
       if(loading)return;
       queryBusy(true);
@@ -1189,7 +1221,7 @@
         const reply=await host.postMessage("query-open");
         if(!settings.open||reply==="C")return;
         const end=reply.indexOf("\n");
-        if(!reply.startsWith("D\t")||end<3||!reply.slice(2,end).toLowerCase().endsWith(".json"))throw Error();
+        if(!reply.startsWith("D\t")||end<3||!reply.slice(2,end).toLowerCase().endsWith(".json"))fail();
         const raw=reply.slice(end+1).replace(/^\uFEFF/,"");
         if(!validatedSpec(false,raw))return;
         draft.value=raw;
@@ -1197,7 +1229,7 @@
       }catch{notice.textContent=labels[4];}
       finally{queryBusy(false);}
     };
-    $("saveQuery").textContent=messages[0];
+    caption("saveQuery",messages[0]);
     $("saveQuery").hidden=false;
     $("saveQuery").onclick=async()=>{
       if(loading)return;
@@ -1206,14 +1238,14 @@
       queryBusy(true);
       const raw=draft.value;
       try{
-        const reply=await host.postMessage("table-copy\njson\n"+JSON.stringify(spec));
+        const reply=await host.postMessage("table-copy\njson\n"+stringify(spec));
         if(reply==="C"||raw!==draft.value)return;
         if(reply.startsWith("S\t"))notice.textContent=messages[1]+" · "+reply.slice(2);
         else notice.textContent=reply.startsWith("U\t")?messages[2]:messages[3];
       }catch{notice.textContent=messages[3];}
       finally{queryBusy(false);}
     };
-    $("export").textContent=messages[0];
+    caption("export",messages[0]);
     $("export").hidden=false;
     $("export").onclick=async()=>{
       if(loading||dialog.open||output===null)return;
@@ -1224,7 +1256,7 @@
         if(reply==="C"||output!==text||format!==to.value)return;
         if(reply.startsWith("S\t"))status(messages[1]+" · "+reply.slice(2));
         else if(reply.startsWith("U\t"))status(messages[2],true);
-        else throw Error();
+        else fail();
       }catch{
         if(output===text&&format===to.value)status(messages[3],true);
       }finally{loading=$("open").disabled=false;refreshExport();}
@@ -1232,7 +1264,7 @@
     $("open").hidden=false;
     $("open").onclick=()=>load("open");
     $("lookupOpen").hidden=false;
-    $("lookupOpen").textContent=labels[0];
+    caption("lookupOpen",labels[0]);
     $("lookupOpen").onclick=()=>load("open",true);
     window.addEventListener("agenticos-editor-open",()=>load("selected"));
     window.addEventListener("agenticos-editor-close",async()=>{
@@ -1247,7 +1279,7 @@
   $("convert").onclick=()=>convert();
   $("clear").onclick=()=>{
     dirty=false;filename("");
-    lookupDirty=false;reference=$("lookup").value=$("lookupName").textContent="";
+    lookupDirty=false;reference=$("lookup").value=caption("lookupName","");
     $("lookupFormat").value="csv";$("joinMode").value="left";$("joinSource").checked=false;
     $("leftKeys").value=$("rightKeys").value="1";
     for(const list of ["filters","sorts"])for(const row of rules(list).slice(1))row.remove();
@@ -1271,7 +1303,7 @@
   };
   async function copyText(text){
       if(host){
-        if(await host.postMessage("clip\n"+text)!=="OK")throw Error();
+        if(await host.postMessage("clip\n"+text)!=="OK")fail();
       }else await navigator.clipboard.writeText(text);
   }
   $("copy").onclick=async()=>{

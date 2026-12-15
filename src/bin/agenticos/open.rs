@@ -298,14 +298,15 @@ pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
 
 pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]";
+    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen | focus ID keep|1|2 [--json] | move-left ID | move-right ID | move-to ID 位置 [--json]]";
     const LIMIT: u64 = 1280;
     let (json, status_json) = match args {
         [] => (false, false),
         [flag] if flag == "--json" => (true, false),
         [flag] if flag == "--status-json" => (true, true),
-        [action, id, slot, rest @ ..] if action == "move-to" => {
-            use agenticos::terminal_tabs::{PlacementOutcome as Outcome, PlacementReceipt};
+        [action, id, slot, rest @ ..] if matches!(action.as_str(), "move-to" | "focus") => {
+            use agenticos::terminal_tabs::{FocusReceipt, PlacementOutcome as Outcome, PlacementReceipt};
+            let focus = action == "focus";
             let json = match rest {
                 [] => false,
                 [flag] if flag == "--json" => true,
@@ -314,19 +315,27 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
             ensure!(id.bytes().all(|c| c.is_ascii_digit()), "{USAGE}");
             let id = id.parse::<u32>().context("終端機分頁編號無效")?;
             ensure!(id > 0, "終端機分頁編號須大於零");
-            ensure!(matches!(slot.as_bytes(), [b'1'..=b'8']), "分頁位置須為 1 到 8");
-            let result = start_desktop_request(b'T', format!("{slot}{id}").as_bytes())
+            let code = match (focus, slot.as_str()) {
+                (true, "keep") => "f",
+                (true, "1") => "a",
+                (true, "2") => "b",
+                (true, _) => bail!("窗格須為 keep、1 或 2"),
+                (false, value) if matches!(value.as_bytes(), [b'1'..=b'8']) => value,
+                _ => bail!("分頁位置須為 1 到 8"),
+            };
+            let result = start_desktop_request(b'T', format!("{code}{id}").as_bytes())
                 .and_then(|mut socket| {
                     let mut status = [0];
                     socket.read_exact(&mut status).map_err(|_| RequestFailure::Unconfirmed(
-                        "請查詢分頁順序以確認移動結果".into(),
+                        "請查詢分頁與窗格狀態以確認操作結果".into(),
                     ))?;
                     match status[0] {
                         0 => Ok(()),
                         6 => Err(RequestFailure::Rejected(6, "找不到指定的終端機分頁".into())),
+                        7 if focus => Err(RequestFailure::Rejected(7, "指定的窗格不存在".into())),
                         7 => Err(RequestFailure::Rejected(7, "指定位置超過已開啟的分頁數".into())),
                         code => Err(RequestFailure::Rejected(code,
-                            "無法排列終端機分頁，請確認桌面已解鎖並支援指定位置".into())),
+                            "無法操作終端機分頁，請確認桌面已解鎖且支援此操作".into())),
                     }
                 });
             if !json {
@@ -336,12 +345,17 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
                 Ok(()) => Outcome::Acknowledged,
                 Err(RequestFailure::Before(..)) => Outcome::NotDispatched,
                 Err(RequestFailure::Rejected(6, _)) => Outcome::TabNotFound,
+                Err(RequestFailure::Rejected(7, _)) if focus => Outcome::PaneNotFound,
                 Err(RequestFailure::Rejected(7, _)) => Outcome::PositionOutOfRange,
                 Err(RequestFailure::Rejected(..)) => Outcome::Rejected,
                 Err(RequestFailure::Unconfirmed(_)) => Outcome::OutcomeUnknown,
             };
-            let receipt = PlacementReceipt { tab_id: id, position: slot.parse()?, outcome };
-            println!("{}", serde_json::to_string(&receipt)?);
+            let receipt = if focus {
+                serde_json::to_string(&FocusReceipt { tab_id: id, pane: slot.clone(), outcome })?
+            } else {
+                serde_json::to_string(&PlacementReceipt { tab_id: id, position: slot.parse()?, outcome })?
+            };
+            println!("{receipt}");
             return Ok(());
         }
         [action, id] if matches!(action.as_str(), "move-left" | "move-right") => {
@@ -921,7 +935,7 @@ pub(super) fn file_transfers(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-selection [status | on | off] [--json]";
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension] [--json]";
     let (action, json) = match args {
         [] => ("status", false),
         [option] if option=="--help" || option=="-h" => {
@@ -933,8 +947,12 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         [action, option] if option=="--json" => (action.as_str(), true),
         _ => bail!(USAGE),
     };
-    ensure!(matches!(action,"status" | "on" | "off"), USAGE);
-    let request = format!("s{action}");
+    let wire = match action {
+        "status" | "on" | "off" | "info" | "all" | "invert" | "clear" => action,
+        "same-extension" => "same",
+        _ => bail!(USAGE),
+    };
+    let request = format!("s{wire}");
     let mut socket = desktop_channel(b'B', request.as_bytes())
         .map_err(|(_, message)| anyhow::Error::msg(message))?;
     let mut ack = [0];
@@ -945,12 +963,23 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     socket.take(33).read_to_string(&mut body)?;
     ensure!(body.len()<=32, FORMAT);
     let mut fields = body.strip_suffix('\n').context(FORMAT)?.split('\t');
-    let (Some("v1"), Some(mode), Some(total), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next()) else { bail!(FORMAT) };
+    let (Some(version), Some(mode), Some(total)) =
+        (fields.next(), fields.next(), fields.next()) else { bail!(FORMAT) };
+    let details = !matches!(action,"status" | "on" | "off");
+    let pending = match (details, version, fields.next()) {
+        (false, "v1", None) | (true, "v2", Some("0")) => false,
+        (true, "v2", Some("1")) => true,
+        _ => bail!(FORMAT),
+    };
+    ensure!(fields.next().is_none(), FORMAT);
     let selection_mode = match mode { "1" => true, "0" => false, _ => bail!(FORMAT) };
     let selected_count: usize = total.parse().context(FORMAT)?;
     if json {
-        println!("{}", serde_json::json!({ "selection_mode": selection_mode, "selected_count": selected_count }));
+        let mut result = serde_json::json!({ "selection_mode": selection_mode, "selected_count": selected_count });
+        if details { result["pending"] = pending.into(); }
+        println!("{result}");
+    } else if pending {
+        println!("正在更新選取範圍，請用 --file-selection info 查詢目前狀態");
     } else {
         println!("勾選模式 {}  已選取 {selected_count} 項", if selection_mode { "開啟" } else { "關閉" });
     }
@@ -1025,7 +1054,7 @@ pub(super) fn calculator() -> anyhow::Result<()> {
     desktop_request(b'C', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 pub(super) fn mail(args: &[OsString]) -> anyhow::Result<()> {
-    const USAGE: &str = "用法  agenticos --mail [--compose]\n  --compose 從標準輸入讀取 JSON 草稿（to、subject、body），請自行確認及寄送。";
+    const USAGE: &str = "用法  agenticos --mail [--compose]\n  --compose 從標準輸入讀取 JSON 草稿（to、cc、subject、body）。收件者及副本以逗號分隔，合計最多 20 個不重複地址。密件副本請在郵件視窗填入，確認後才會寄送。";
     if matches!(args,[arg] if arg=="--compose") {
         use serde_json::json;
         let mut raw = String::new();
@@ -2196,7 +2225,7 @@ struct Shortcut<'a> {
 pub(super) fn shortcuts(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     const USAGE: &str = "用法  agenticos --shortcuts [list] [--json]\n      agenticos --shortcuts search 關鍵字 [--json]";
-    const LIMIT: usize = 8192;
+    const LIMIT: usize = 16384;
     let json = args.last().is_some_and(|option| option == "--json");
     let request = match &args[..args.len() - usize::from(json)] {
         [help] if !json && matches!(help.as_str(), "--help" | "-h") => {
@@ -2832,7 +2861,7 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、center、maximized、floating。center 以浮動尺寸置中，floating 還原原位置。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows arrange thirds|rows|left-stack|right-stack|top-stack|bottom-stack|grid 視窗ID清單 [--json]\n      ID 用逗號分隔。thirds 左中右、rows 上中下、各 stack 格局第一窗在指定方向，另兩窗由上到下或由左到右、grid 由上而下每列從左到右。\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、left-third、center-third、right-third、left-two-thirds、right-two-thirds、top-third、middle-third、bottom-third、top-two-thirds、bottom-two-thirds、center、maximized、floating。三欄貼齊使用 left-third、center-third、right-third。跨兩欄可用 left-two-thirds 或 right-two-thirds。center 以浮動尺寸置中，floating 還原原位置。tile 可依視窗 ID 排列其他桌面的視窗，保留目前桌面、焦點及最小化狀態。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -2851,6 +2880,10 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
             ensure!(valid(id), "視窗 ID 格式不符");
             format!("{op}\t{id}")
+        }
+        [op, layout, ids] if op == "arrange" => {
+            ensure!(agenticos::window_layout::placements(layout,ids).is_some(), "請依格局指定三或四個不同的視窗 ID");
+            format!("arrange\t{layout}\t{ids}")
         }
         [op, id, placement] if op == "tile" => {
             ensure!(valid(id), "視窗 ID 格式不符");
@@ -2877,6 +2910,31 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     let body = window_response(&request)?;
     let mut lines = body.lines();
     match lines.next() {
+        Some(line) if line.starts_with("layout\t") => {
+            let [_, layout, ids] = command else { bail!("未要求群組排列") };
+            let slots = agenticos::window_layout::placements(layout,ids).context(USAGE)?;
+            let desktop: u8 = line[7..].parse()?;
+            ensure!((1..=8).contains(&desktop), "桌面編號無效");
+            let mut windows = Vec::with_capacity(slots.len());
+            for (id, &placement) in ids.split(',').zip(slots) {
+                let fields: Vec<_> = lines.next().context("缺少排列結果")?.split('\t').collect();
+                ensure!(fields.len()==6 && fields[0]==id && fields[1]==placement, "視窗排列結果不符");
+                let g = WindowGeometry { id, placement, x:fields[2].parse()?, y:fields[3].parse()?,
+                    width:fields[4].parse()?, height:fields[5].parse()? };
+                ensure!(g.width>0 && g.height>0, "視窗尺寸無效");
+                windows.push(g);
+            }
+            ensure!(lines.next().is_none(), "視窗排列數量不符");
+            if json {
+                println!("{}", serde_json::json!({"desktop":desktop,"layout":layout,"ids":ids,"windows":windows}));
+            } else {
+                for g in windows {
+                    println!("{}\t{}\t{}\t{}\t{}\t{}",g.id,g.placement,g.x,g.y,g.width,g.height);
+                }
+            }
+            return Ok(());
+        }
+        Some("E\tlayout") => bail!("請依格局指定三或四個不同的視窗 ID"),
         Some(line) if line.starts_with("g\t") => {
             let fields: Vec<_> = line[2..].split('\t').collect();
             let [id, placement, x, y, width, height] = fields.as_slice() else {
@@ -2981,7 +3039,7 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string(&result)?);
         Ok(())
     };
-    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|restart|add-minute|duplicate|cancel ID [--json]";
+    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer rename ID 名稱 [--json]\n      agenticos --timer pause|resume|restart|add-minute|subtract-minute|duplicate|cancel ID [--json]";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -3002,6 +3060,11 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
                 "名稱須在 80 個位元組以內"
             );
             format!("start\t{seconds}\t{title}")
+        }
+        [verb, id, title] if verb == "rename" => {
+            let id: u64 = id.parse().context(USAGE)?;
+            ensure!(id > 0 && valid_title(title), "{USAGE}");
+            format!("rename\t{id}\t{title}")
         }
         [verb, id] if agenticos::timer_control::ACTIONS.contains(&verb.as_str()) => {
             let id: u64 = id.parse().context(USAGE)?;
@@ -3088,7 +3151,7 @@ pub(super) fn alarm(args: &[String]) -> anyhow::Result<()> {
     const USAGE: &str = "用法  agenticos --alarm [list|open] [--json]\n\
           agenticos --alarm add HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
           agenticos --alarm edit ID HH:MM once|daily|weekdays|weekends|mon,wed [名稱] [--json]\n\
-          agenticos --alarm enable|disable|remove|snooze|dismiss|skip|unskip ID [--json]";
+          agenticos --alarm enable|disable|remove|snooze|snooze-5|snooze-15|snooze-30|cancel-snooze|dismiss|skip|unskip ID [--json]";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         writeln!(io::stdout().lock(), "{USAGE}")?;
         return Ok(());
@@ -3864,6 +3927,45 @@ fn parse_idle_display(text: &str) -> anyhow::Result<IdleDisplay<'_>> {
     })
 }
 
+pub(super) fn screen_saver(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    const HELP: &str = "agenticos --screen-saver [--json | set off|freshwater|marine keep|1|5|10|15|30 | wallpaper off|freshwater|marine | preview off|freshwater|marine]";
+    let receipt = args.first().is_some_and(|arg| arg == "--receipt-json");
+    let args = &args[usize::from(receipt)..];
+    let request = match args {
+        [] => "status".into(),
+        [one] if one == "--json" => "status".into(),
+        [one] if one == "--help" => { println!("{HELP}"); return Ok(()); }
+        [op, scene] if matches!(op.as_str(),"wallpaper"|"preview") &&
+            matches!(scene.as_str(),"off"|"freshwater"|"marine") => format!("{op}\t{scene}"),
+        [op,scene,minutes] if op=="set" && matches!(scene.as_str(),"off"|"freshwater"|"marine") &&
+            matches!(minutes.as_str(),"keep"|"1"|"5"|"10"|"15"|"30") => format!("set\t{scene}\t{minutes}"),
+        _ => anyhow::bail!("{HELP}"),
+    };
+    let mut channel = match start_desktop_request(b'e', format!("saver\t{request}").as_bytes()) {
+        Ok(channel) => channel,
+        Err(RequestFailure::Before(..)) if receipt => {
+            println!("{}", serde_json::json!({"execution_state":"not_dispatched",
+                "dispatched":false,"error":"desktop_unavailable"}));
+            return Ok(());
+        }
+        Err(error) => return Err(anyhow::Error::msg(error.legacy().1)),
+    };
+    let mut code=[0u8];
+    channel.read_exact(&mut code)?;
+    if receipt && code[0] != 0 {
+        println!("{}", serde_json::json!({"execution_state":"rejected","error":"screen_saver_rejected",
+            "hint":"請確認桌面已解鎖、場景已安裝且可儲存設定。"}));
+        return Ok(());
+    }
+    ensure!(code[0]==0,"請確認已安裝場景且桌面可用");
+    let mut text=String::new();
+    channel.take(512).read_to_string(&mut text)?;
+    let result:serde_json::Value=serde_json::from_str(&text)?;
+    println!("{result}");
+    Ok(())
+}
+
 pub(super) fn screen_idle(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     const USAGE: &str = "用法  agenticos --screen-idle [--json | set off|1|5|10|15|30 [--lock]]";
@@ -4365,12 +4467,111 @@ pub(super) fn run_result(args: &[OsString]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn yourdesk(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{bail, ensure};
+    const HELP: &str = "用法  agenticos --yourdesk device-id|status|benchmark|fit|native|fullscreen|windowed|refresh|display 編號|sites [關鍵字]|save 位址 名稱|group 位址 群組|ungroup 位址|first 位址|remove 位址";
+    // 裝置 ID 與一般狀態分開，只有明確查詢才啟動離線識別程序。
+    let action = match args {
+        [arg] if matches!(arg.as_str(), "device-id" | "benchmark") => "status".to_owned(),
+        [arg] if arg == "--help" => { println!("{HELP}"); return Ok(()); }
+        [arg] if matches!(arg.as_str(), "status" | "fit" | "native" | "fullscreen" | "windowed" | "refresh") => arg.clone(),
+        [arg] if arg == "sites" => arg.clone(),
+        [arg, query] if arg == "sites" => {
+            ensure!(!query.contains(char::is_control), "{HELP}");
+            let query = query.trim();
+            ensure!(!query.is_empty() && query.len() < 64, "{HELP}");
+            format!("sites\t{query}")
+        }
+        [arg, address, label] if arg == "save" || arg == "group" => {
+            ensure!(!address.contains(char::is_control) && !label.contains(char::is_control), "{HELP}");
+            format!("{arg}\t{}\t{}", address.trim(), label.trim())
+        }
+        [arg, address] if matches!(arg.as_str(), "remove" | "first" | "ungroup") => {
+            ensure!(!address.contains(char::is_control), "{HELP}");
+            format!("{arg}\t{}", address.trim())
+        }
+        [arg, id] if arg == "display" => {
+            let Ok(n) = id.parse::<u16>() else { bail!("{HELP}"); };
+            ensure!(n > 0 && n.to_string() == *id, "{HELP}");
+            format!("display:{n}")
+        }
+        _ => bail!("{HELP}"),
+    };
+    let mut channel = desktop_channel(b'h', format!("yourdesk\t{action}").as_bytes())
+        .map_err(|(_, detail)| anyhow::Error::msg(detail))?;
+    let mut status = [0];
+    channel.read_exact(&mut status)?;
+    ensure!(status[0] == 0, "請確認桌面已解鎖、站台位址與名稱有效、設定檔可用，或檢查目前連線和螢幕編號");
+    let mut response = Vec::new();
+    channel.take(8193).read_to_end(&mut response)?;
+    ensure!(response.len() <= 8192, "YourDesk 回覆過長");
+    let state: serde_json::Value = serde_json::from_slice(&response)?;
+    ensure!(state["state"].is_string() || state["sites"].is_array(), "YourDesk 狀態格式不符");
+    if args == ["benchmark"] {
+        let output = Command::new("/usr/local/libexec/agenticos-yourdesk-video")
+            .arg("--benchmark-h264")
+            .output()
+            .map_err(|_| anyhow::anyhow!("請安裝或更新系統媒體套件"))?;
+        ensure!(output.status.success(), "H.264 編解碼測試未完成，請檢查媒體套件");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        ensure!(report["codec"] == "H.264" && report["frames"] == 30, "編解碼測試回覆格式不符");
+        println!("{report}");
+    } else if args == ["device-id"] {
+        let output = Command::new("/opt/agenticos/yourdesk/agenticos-yourdesk")
+            .arg("--device-id")
+            .output()
+            .map_err(|_| anyhow::anyhow!("請先安裝 YourDesk 引擎"))?;
+        ensure!(output.status.success(), "無法取得裝置 ID，請確認已更新 YourDesk 引擎並使用一般桌面帳號");
+        let id = std::str::from_utf8(&output.stdout)?.trim();
+        ensure!(
+            id.len() == 27 && id.starts_with("YD-") &&
+            id.bytes().enumerate().skip(3).all(|(i, b)| {
+                if i % 5 == 2 { b == b'-' } else { matches!(b, b'A'..=b'Z' | b'2'..=b'7') }
+            }),
+            "YourDesk 裝置 ID 格式無效"
+        );
+        println!("{}", serde_json::json!({"device_id": id}));
+    } else {
+        println!("{state}");
+    }
+    Ok(())
+}
+
+pub(super) fn slide_show(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::editor_location::SHOW_ACTIONS;
+    use anyhow::{bail, ensure};
+    let usage = format!("用法  agenticos --slide-show {}\n      agenticos --slide-show goto 頁碼\n      agenticos --slide-show range 起始頁 結束頁", SHOW_ACTIONS.join("|"));
+    if args == ["--help"] { println!("{usage}"); return Ok(()); }
+    let page = |text: &str| -> anyhow::Result<u32> {
+        let Ok(n) = text.parse::<u32>() else { bail!("{usage}"); };
+        ensure!((1..=999999).contains(&n) && n.to_string() == text, "{usage}");
+        Ok(n)
+    };
+    let action = match args {
+        [action] if SHOW_ACTIONS.contains(&action.as_str()) => action.clone(),
+        [verb, target] if verb == "goto" => format!("goto:{}", page(target)?),
+        [verb, first, last] if verb == "range" => {
+            ensure!(page(first)? <= page(last)?, "{usage}");
+            format!("range:{first}:{last}")
+        }
+        _ => bail!("{usage}"),
+    };
+    let request = format!("slides\t{action}");
+    let mut channel = desktop_channel(b'h', request.as_bytes()).map_err(|(_, detail)| anyhow::Error::msg(detail))?;
+    let mut status = [0];
+    channel.read_exact(&mut status)?;
+    ensure!(status[0] == 0, "請確認桌面已解鎖且前景為支援放映控制的簡報視窗");
+    println!("{}", serde_json::json!({"action":action,"dispatched":true,"execution_state":"dispatched"}));
+    Ok(())
+}
+
 pub(super) fn editor_lines(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{bail, ensure};
-    let usage = "用法  agenticos --editor-lines join|delete|move-up|move-down|copy-up|copy-down|undo|redo 編輯代碼";
+    use agenticos::editor_location::LINE_ACTIONS;
+    let usage = format!("用法  agenticos --editor-lines {} 編輯代碼", LINE_ACTIONS.join("|"));
     if args == ["--help"] { println!("{usage}"); return Ok(()); }
     let [action, token] = args else { bail!("{usage}"); };
-    ensure!(matches!(action.as_str(), "join" | "delete" | "move-up" | "move-down" | "copy-up" | "copy-down" | "undo" | "redo"), "{usage}");
+    ensure!(LINE_ACTIONS.contains(&action.as_str()), "{usage}");
     ensure!(editor_token(token), "請先查詢前景編輯器的 edit_token");
     let request = format!("!{token}\t{action}");
     let mut channel = desktop_channel(b't', request.as_bytes()).map_err(|(_, detail)| anyhow::Error::msg(detail))?;

@@ -25,6 +25,8 @@ pub struct Metrics {
     pub memory_busy_percent: Option<f64>,
     pub vram_used_bytes: Option<u64>,
     pub vram_total_bytes: Option<u64>,
+    pub vram_free_bytes: Option<u64>,
+    pub vram_free_source: Option<&'static str>,
     pub gtt_used_bytes: Option<u64>,
     pub gtt_total_bytes: Option<u64>,
     pub clock_hz: Option<u64>,
@@ -93,7 +95,7 @@ fn percent(value: &str) -> Option<f64> {
     (0.0..=100.0).contains(&value).then_some(value)
 }
 
-pub(super) fn pci_address(value: &str) -> Option<String> {
+pub(crate) fn pci_address(value: &str) -> Option<String> {
     let (domain, rest) = value.split_once(':')?;
     let (bus, rest) = rest.split_once(':')?;
     let (device, function) = rest.split_once('.')?;
@@ -215,13 +217,21 @@ fn sysfs_metrics(device: &Path, card: Option<&str>, driver: Option<&str>, kgsl: 
             .find_map(|field| read_number::<u64>(&card, field))
             .and_then(|freq| freq.checked_mul(1_000_000))
     };
+    let vram_used_bytes = read_number::<u64>(device, "mem_info_vram_used");
+    let vram_total_bytes = read_number::<u64>(device, "mem_info_vram_total");
+    // sysfs 的讀值來自不同時間點，計數不一致時不可當作耗盡。
+    let vram_free_bytes = vram_total_bytes
+        .zip(vram_used_bytes)
+        .and_then(|(total, used)| total.checked_sub(used));
     Metrics {
         utilization_percent: read_text(&device.join("gpu_busy_percent"))
             .and_then(|value| percent(&value)),
         memory_busy_percent: read_text(&device.join("mem_busy_percent"))
             .and_then(|value| percent(&value)),
-        vram_used_bytes: read_number(device, "mem_info_vram_used"),
-        vram_total_bytes: read_number(device, "mem_info_vram_total"),
+        vram_used_bytes,
+        vram_total_bytes,
+        vram_free_bytes,
+        vram_free_source: vram_free_bytes.map(|_| "estimated"),
         gtt_used_bytes: read_number(device, "mem_info_gtt_used"),
         gtt_total_bytes: read_number(device, "mem_info_gtt_total"),
         clock_hz: intel_clock().or_else(amd_clock),
@@ -234,11 +244,15 @@ fn nvidia_csv(text: &str) -> BTreeMap<String, (String, Metrics)> {
     text.lines()
         .take(DEVICE_LIMIT)
         .filter_map(|line| {
-            let fields: Vec<_> = line.splitn(7, ',').map(str::trim).collect();
-            let [address, gpu, memory, total, used, temperature, name] = fields.as_slice() else {
+            let fields: Vec<_> = line.splitn(8, ',').map(str::trim).collect();
+            let [address, gpu, memory, total, used, free, temperature, name] = fields.as_slice()
+            else {
                 return None;
             };
             let mib = |field: &str| field.parse::<u64>().ok()?.checked_mul(1024 * 1024);
+            // NVIDIA 的保留顯存不能算入剩餘空間，以驅動直接回報的值為準。
+            let vram_total_bytes = mib(total);
+            let vram_free_bytes = mib(free).filter(|n| vram_total_bytes.is_none_or(|t| *n <= t));
             let temperature = temperature
                 .parse::<i32>()
                 .ok()
@@ -251,7 +265,9 @@ fn nvidia_csv(text: &str) -> BTreeMap<String, (String, Metrics)> {
                     Metrics {
                         utilization_percent: percent(gpu),
                         memory_busy_percent: percent(memory),
-                        vram_total_bytes: mib(total),
+                        vram_total_bytes,
+                        vram_free_bytes,
+                        vram_free_source: vram_free_bytes.map(|_| "nvidia-smi"),
                         vram_used_bytes: mib(used),
                         temperature_millicelsius: temperature,
                         ..Metrics::default()
@@ -267,7 +283,7 @@ fn nvidia_read(address: &str) -> Option<(String, Metrics)> {
     crate::process::stop_with_parent(&mut command);
     command.env_clear().env("LC_ALL", "C").args([
         "--id", address,
-        "--query-gpu=pci.bus_id,utilization.gpu,utilization.memory,memory.total,memory.used,temperature.gpu,name",
+        "--query-gpu=pci.bus_id,utilization.gpu,utilization.memory,memory.total,memory.used,memory.free,temperature.gpu,name",
         "--format=csv,noheader,nounits",
     ]);
     let (status, output) = crate::process::bounded_output(
@@ -284,7 +300,7 @@ fn nvidia_read(address: &str) -> Option<(String, Metrics)> {
     nvidia_csv(std::str::from_utf8(&output).ok()?).remove(address)
 }
 
-fn collect(device: &Path, adapter: Adapter, nvidia: bool) -> Device {
+fn identity(device: &Path, adapter: &Adapter) -> (String, Option<String>, &'static str) {
     let pci_address = device
         .file_name()
         .and_then(|name| pci_address(name.to_str()?));
@@ -303,6 +319,12 @@ fn collect(device: &Path, adapter: Adapter, nvidia: bool) -> Device {
         .or(adapter.drm.first())
         .cloned()
         .unwrap_or_else(|| kind.into());
+    (id, pci_address, kind)
+}
+
+fn collect(device: &Path, adapter: Adapter, nvidia: bool) -> Device {
+    let (id, pci_address, kind) = identity(device, &adapter);
+    let card = adapter.drm.iter().find(|node| node.starts_with("card"));
     let driver = fs::read_link(device.join("driver"))
         .ok()
         .and_then(|path| path.file_name()?.to_str().map(str::to_owned))
@@ -380,6 +402,28 @@ fn read_at(sys: &Path, cursor: usize, nvidia: bool) -> Result<Report> {
     })
 }
 
+// 只用列舉得到的路徑讀取指定卡，不以清單順序或使用者提供的路徑定位。
+fn adapter_at(sys: &Path, id: &str, nvidia: bool) -> Result<Device> {
+    let id = id.trim();
+    ensure!(!id.is_empty() && id.len() <= 64, "請指定 GPU 裝置 ID");
+    let canonical = pci_address(id);
+    let wanted = canonical.as_deref().unwrap_or(id);
+    let mut found = discover(sys)
+        .context("無法讀取 Linux 顯示裝置")?
+        .into_iter()
+        .take(DEVICE_LIMIT)
+        .filter(|(path, adapter)| identity(path, adapter).0 == wanted);
+    let (path, adapter) = found
+        .next()
+        .context("找不到指定的 GPU，請重新查詢 GPU 裝置清單")?;
+    ensure!(found.next().is_none(), "GPU 裝置 ID 不唯一");
+    Ok(collect(&path, adapter, nvidia))
+}
+
+pub fn read_adapter(id: &str) -> Result<Device> {
+    adapter_at(Path::new("/sys"), id, true)
+}
+
 pub fn read(cursor: usize) -> Result<Report> {
     read_at(Path::new("/sys"), cursor, true)
 }
@@ -446,14 +490,49 @@ mod tests {
         assert_eq!(first.metrics.utilization_percent, Some(0.0));
         assert_eq!(first.metrics.vram_used_bytes, Some(0));
         assert_eq!(first.metrics.vram_total_bytes, Some(8_589_934_592));
+        assert_eq!(first.metrics.vram_free_bytes, Some(8_589_934_592));
+        assert_eq!(first.metrics.vram_free_source, Some("estimated"));
+        write(&active, "mem_info_vram_used", "8589934593")?;
+        let inconsistent = read_at(root, 0, false)?;
+        assert_eq!(inconsistent.adapters[0].metrics.vram_free_bytes, None);
+        assert_eq!(inconsistent.adapters[0].metrics.vram_free_source, None);
         assert_eq!(first.metrics.gtt_total_bytes, Some(2048));
         assert_eq!(first.metrics.memory_busy_percent, None);
         let second = &report.adapters[1];
         assert!(second.nodes.is_empty() && second.driver.is_none());
         assert_eq!(second.runtime_status.as_deref(), Some("suspended"));
         assert_eq!(second.metrics.vram_total_bytes, None);
+        assert_eq!(second.metrics.vram_free_bytes, None);
         assert_eq!(second.metrics.utilization_percent, None);
         assert!(read_at(root, 3, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn adapter_selection_is_independent_of_page_and_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let pci = root.path().join("bus/pci/devices");
+        let target = pci.join("0000:aa:00.0");
+        write(&target, "class", "0x030000")?;
+        write(&target, "mem_info_vram_total", "8192")?;
+        write(&target, "mem_info_vram_used", "1024")?;
+        let read = |id| adapter_at(root.path(), id, false);
+        assert_eq!(
+            read("00000000:AA:00.0")?.metrics.vram_free_bytes,
+            Some(7168)
+        );
+        for i in 0..PAGE_SIZE {
+            write(&pci.join(format!("0000:{i:02x}:00.0")), "class", "0x030000")?;
+        }
+        let card = read("0000:aa:00.0")?;
+        assert_eq!(card.id, "0000:aa:00.0");
+        assert_eq!(card.metrics.vram_free_bytes, Some(7168));
+        write(&target, "power/runtime_status", "suspended")?;
+        assert_eq!(read("0000:aa:00.0")?.metrics.vram_free_bytes, None);
+        fs::remove_file(target.join("class"))?;
+        for invalid in ["0000:aa:00.0", "", "0", "../devices", "card0"] {
+            assert!(read(invalid).is_err());
+        }
         Ok(())
     }
 
@@ -473,6 +552,8 @@ mod tests {
         assert_eq!(last.adapters.len(), 1);
         assert_eq!(last.next_cursor, None);
         assert_eq!(last.adapters[0].source, "kgsl");
+        let single = adapter_at(root.path(), &last.adapters[0].id, false)?;
+        assert_eq!(single.id, last.adapters[0].id);
         assert_eq!(last.adapters[0].name, "Adreno 506");
         assert_eq!(last.adapters[0].metrics.utilization_percent, Some(25.0));
         assert_eq!(
@@ -481,11 +562,19 @@ mod tests {
         );
         assert_eq!(last.adapters[0].metrics.clock_hz, None);
         let readings =
-            nvidia_csv("00000000:AA:00.0, 84, [N/A], 8192, 0, 42, GPU, revision A\ninvalid");
+            nvidia_csv("00000000:AA:00.0, 84, [N/A], 8192, 0, 7900, 42, GPU, revision A\ninvalid");
         let (name, reading) = &readings["0000:aa:00.0"];
         assert_eq!(name, "GPU, revision A");
         assert_eq!(reading.vram_total_bytes, Some(8 * 1024 * 1024 * 1024));
         assert_eq!(reading.vram_used_bytes, Some(0));
+        assert_eq!(reading.vram_free_bytes, Some(7900 * 1024 * 1024));
+        assert_eq!(reading.vram_free_source, Some("nvidia-smi"));
+        for (free, expected) in [("0", Some(0)), ("[N/A]", None), ("8193", None)] {
+            let data = nvidia_csv(&format!("0000:aa:00.0, 3, 4, 8192, 8, {free}, 40, NVIDIA"));
+            let metrics = &data["0000:aa:00.0"].1;
+            assert_eq!(metrics.vram_free_bytes, expected);
+            assert_eq!(metrics.vram_free_source.is_some(), expected.is_some());
+        }
         assert_eq!(reading.temperature_millicelsius, Some(42000));
         assert_eq!(reading.memory_busy_percent, None);
         Ok(())

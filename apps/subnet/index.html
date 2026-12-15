@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#203146);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,white)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc)}
+main{padding:16px;max-width:850px;margin:auto}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:1.3rem;margin:0 auto 0 0}
+section,input,button{border:1px solid var(--line);background:var(--paper);border-radius:8px;color:inherit;font:inherit}
+button,input{padding:7px 10px}
+button{cursor:pointer;overflow-wrap:anywhere}
+:focus-visible,button:hover{outline:2px solid var(--accent);outline-offset:1px}
+input,dd,.child{font:1rem/1.4 ui-monospace,monospace}
+input{display:block;width:100%;margin-top:4px}
+section{padding:14px;margin-top:12px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+output{display:block;font-weight:600;margin-top:10px}
+output:empty{display:none}
+[aria-invalid=true]{border-color:#cf514a}
+dl{margin:0}
+dl div{display:grid;grid-template-columns:30% 1fr;gap:10px;padding:7px 0}
+dl div+div{border-top:1px solid var(--line)}
+dd{margin:0;overflow-wrap:anywhere;user-select:all}
+dl div:first-child dd{font-weight:700;color:var(--accent)}
+nav:not(:empty){margin-top:12px}
+.child{flex:1 1 12rem}
+@media(max-width:560px){.pair,dl div{grid-template-columns:1fr}dl div{gap:2px}}
+</style></head>
+<body><main>
+<header><h1></h1><button id="v4">IPv4</button><button id="v6">IPv6</button></header>
+<section>
+<div class="pair">
+<label><span id="network"></span><input id="cidr" spellcheck="false" autocomplete="off" maxlength="50" value="192.168.1.25/24"></label>
+<label><span id="compare"></span><input id="check" spellcheck="false" autocomplete="off" maxlength="45"></label>
+</div>
+<output role="status"></output>
+</section>
+<section id="results"><dl></dl><nav></nav></section>
+</main></body></html>

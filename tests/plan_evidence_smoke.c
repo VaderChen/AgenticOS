@@ -178,7 +178,37 @@ static void verify_plan_search(void) {
   assert(plan_list.total == 3);
   struct ControlRect status = plan_state_button(w);
   tap(status.x+status.w/2,status.y+status.h/2);
-  assert(plan_filter.state == 1 && !strcmp(plan_filter.query,"磁碟 計畫"));
+  assert(plan_filter.menu && !plan_filter.state);
+  draw(NULL);
+  struct ControlRect menu=state_menu(w,h);
+  struct ControlRect item=state_item(menu,1);
+  tap(item.x+12,item.y+12);
+  assert(!plan_filter.menu && plan_filter.state == 1 && !strcmp(plan_filter.query,"磁碟 計畫"));
+  for (unsigned i=0;i<FILTER_COUNT;++i) {
+    struct ControlRect small=state_item(state_menu(400,270),i);
+    assert(small.x>=0 && small.y>=0 && small.x+small.w<=400 && small.y+small.h<=270);
+  }
+  tap(status.x+12,status.y+12);
+  assert(plan_filter.menu);
+  const char *extra[]={"failures","retrying"};
+  for (unsigned n=0;n<2;++n) {
+    unsigned i=0;
+    while (i<FILTER_COUNT && strcmp(plan_filters[i].wire,extra[n])) ++i;
+    assert(i<FILTER_COUNT);
+    struct ControlRect entry=state_item(menu,i);
+    tap(entry.x+8,entry.y+8);
+    assert(!plan_filter.menu && plan_filter.state==i);
+    draw(NULL);
+    tap(status.x+12,status.y+12);
+    assert(plan_filter.menu);
+  }
+  assert(plan_list_key(KEY_END,true,w,h) && plan_list_key(KEY_UP,true,w,h));
+  assert(plan_list_key(KEY_ENTER,true,w,h));
+  assert(!plan_filter.menu && !strcmp(plan_filters[plan_filter.state].wire,"limited"));
+
+  tap(status.x+12,status.y+12);
+  assert(plan_filter.menu && plan_list_key(KEY_ESCAPE,true,w,h));
+  assert(!plan_filter.menu && plan_filter.open && !strcmp(plan_filter.query,"磁碟 計畫"));
   draw(NULL);
   plan_range_reply(plan_list.nonce,0,0,false);
   assert(plan_list.loaded && !plan_list.total);
@@ -433,9 +463,16 @@ int main(int argc,char **argv) {
   on_frame('+',"e\t核對根目錄的磁碟容量");
   on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t4\t4");
   assert(!batch_done && !batch_total);
+  struct ControlRect brief = handoff_button(w);
+  assert(brief.x >= plan_usage_button(w).x+40 && brief.x+brief.w <= report_button(w).x);
+  tap(brief.x+12,brief.y+12);
+  assert(report.waiting && report.handoff && report_selected());
+  draw(NULL);
+  plan_evidence_tick(report.sent+EVIDENCE_WAIT_MS);
+  assert(!report.waiting);
   struct ControlRect button = report_button(w);
   tap(button.x+12,button.y+12);
-  assert(report.waiting && report_selected() && !report_saved());
+  assert(report.waiting && !report.handoff && report_selected() && !report_saved());
   char exported[256];
   snprintf(exported,sizeof exported,"%us\t/home/agenticos/report.md",report.nonce);
   on_frame(PLAN_REPORT_FRAME,exported);

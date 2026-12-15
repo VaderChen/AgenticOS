@@ -91,42 +91,36 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
     const uint slot = layout.slotBit * 0x11u;
     const bool restoreFirst = layout.mode != 0 && !(valid & layout.slotBit);
     const bool restoreLast = layout.mode != 0 && !(valid & (layout.slotBit << 4));
-    // 每半段首像素的混合取樣不同即可證明該半段有變動。相同時仍逐像素比對。
-    // 只有 lane 0 讀寫快取。遮罩最高位表示取樣有效，CPU 接手時會一起清除。
     device uchar2 *samples = (device uchar2 *)(synced + ((layout.groups * layout.height + 1u) & ~1u));
-    if (full && restoreFirst && restoreLast && (valid & 0x80u)) {
-        bool changedBoth = false;
-        if (lane == 0) {
-            const uchar2 now = snapshot_samples(uint2(source[src + base], source[src + base + 2 * lanes]));
-            changedBoth = all(now != samples[block]);
-            if (changedBoth) samples[block] = now;
-        }
-        if (simd_broadcast_first(uint(changedBoth))) {
-            for (uint step = 0; step < 4; ++step) {
-                const uint x = first + step * lanes;
-                target[dst + x] = source[src + x];
-            }
-            if (lane == 0) {
-                synced[block] = uchar(slot | changedBit | 0x80u);
-            }
-            return;
-        }
-    }
     bool front = false, back = false;
-    uint2 heads = 0;
+    uchar2 signature = 0;
     // 完整區段沒有列尾遮罩，先發出四批互不相依的讀取。
     if (full) {
         const uint a = first, b = a + lanes, c = b + lanes, d = c + lanes;
         const uint4 pixels = uint4(source[src + a], source[src + b], source[src + c], source[src + d]);
-        const uint4 prior = uint4(previous[dst + a], previous[dst + b], previous[dst + c], previous[dst + d]);
-        heads = pixels.xz;
-        const bool4 delta = pixels != prior;
-        if (restoreFirst || delta.x) target[dst + a] = pixels.x;
-        if (restoreFirst || delta.y) target[dst + b] = pixels.y;
-        if (restoreLast || delta.z) target[dst + c] = pixels.z;
-        if (restoreLast || delta.w) target[dst + d] = pixels.w;
-        front = any(delta.xy);
-        back = any(delta.zw);
+        // 同一條執行緒已取得各半段的起點和中點，混合兩處的取樣，不增加緩衝區。
+        // 中點權重為二，兩點同色時相當於乘三，保留原有八位元取樣的區別。
+        if (lane == 0) signature = snapshot_samples(pixels.xz) + 2 * snapshot_samples(pixels.yw);
+        // 每半段的混合取樣不同即可證明該半段有變動。相同時仍逐像素比對。
+        // 只有 lane 0 讀寫快取。遮罩最高位表示取樣有效，CPU 接手時會一起清除。
+        uint proven = 0;
+        if ((restoreFirst || restoreLast) && (valid & 0x80u)) {
+            if (lane == 0) {
+                const bool2 different = signature != samples[block];
+                proven = uint(restoreFirst && different.x) | (uint(restoreLast && different.y) << 1);
+            }
+            proven = simd_broadcast_first(proven);
+        }
+        // 需回填且取樣已證明改變的半段，省略該半段的舊畫面讀取。
+        bool2 left = true, right = true;
+        if (!(proven & 1u)) left = pixels.xy != uint2(previous[dst + a], previous[dst + b]);
+        if (!(proven & 2u)) right = pixels.zw != uint2(previous[dst + c], previous[dst + d]);
+        if (restoreFirst || left.x) target[dst + a] = pixels.x;
+        if (restoreFirst || left.y) target[dst + b] = pixels.y;
+        if (restoreLast || right.x) target[dst + c] = pixels.z;
+        if (restoreLast || right.y) target[dst + d] = pixels.w;
+        front = any(left);
+        back = any(right);
     } else {
         for (uint step = 0; step < 2; ++step) {
             const uint x = first + step * lanes;
@@ -150,7 +144,7 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
         const uint old = layout.mode == 0 ? uint(synced[block]) : valid;
         if (dirty || restoreFirst || restoreLast) {
             if (full && (dirty || !(old & 0x80u))) {
-                samples[block] = snapshot_samples(heads);
+                samples[block] = signature;
             }
             synced[block] = uchar((old & ~(dirty | changedBit)) | slot |
                                   (dirty ? changedBit : 0u) | (full ? 0x80u : 0u));

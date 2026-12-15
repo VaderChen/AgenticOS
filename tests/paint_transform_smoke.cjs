@@ -25,6 +25,28 @@ async function check(browser,locale){
   const original=await state();
   await page.click("#transform");
   assert(await page.evaluate(()=>document.querySelector("#adjust").scrollWidth<=document.querySelector("#adjust").clientWidth));
+  await page.selectOption("#aspect","1:1");
+  assert.equal(await page.inputValue("#left"),"160");
+  assert.equal(await page.inputValue("#crop-w"),"640");
+  assert(await page.locator("#crop-h").evaluate(n=>n.readOnly));
+  await page.selectOption("#anchor","5");
+  assert.equal(await page.inputValue("#left"),"320");
+  const box=await page.locator("#overview").boundingBox();
+  await page.mouse.move(box.x+box.width*.7,box.y+box.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.15,box.y+box.height/2,{steps:4});
+  await page.mouse.up();
+  assert.equal(await page.inputValue("#left"),"0");
+  assert.equal(await page.inputValue("#anchor"),"custom");
+  await page.selectOption("#aspect","16:9");
+  assert.equal(await page.inputValue("#top"),"50");
+  assert.equal(await page.innerText("#result-size"),"960 × 540 px");
+  await page.selectOption("#anchor","7");
+  assert.equal(await page.inputValue("#top"),"100");
+  await page.click("#dismiss");
+  assert.deepEqual(await state(),original);
+  await page.click("#transform");
+  assert.equal(await page.inputValue("#aspect"),"custom");
   await page.fill("#left","1");await page.fill("#top","1");
   assert(await page.isDisabled("#apply"));
   await page.fill("#crop-w","3");await page.fill("#crop-h","2");
@@ -41,12 +63,65 @@ async function check(browser,locale){
   await page.click("#undo");assert.deepEqual(await state(),expected);
   await page.click("#transform");await page.click("#dismiss");
   assert.deepEqual(await state(),expected);
+  await page.click("#transform");
+  assert(await page.locator('#aspect option[value="16:9"]').evaluate(n=>n.disabled));
+  await page.selectOption("#aspect","1:1");
+  await page.selectOption("#anchor","7");
+  await page.click("#apply");
+  assert.deepEqual(await state(),[2,2,60,150,90,180]);
+  await page.click("#undo");assert.deepEqual(await state(),expected);
+  const pixel=id=>page.evaluate(id=>Array.from(document.getElementById(id).getContext("2d").getImageData(0,0,1,1).data),id);
+  await page.click("#transform");
+  await page.click("#tone summary");
+  const tune=async(id,value)=>page.locator("#"+id).evaluate((el,value)=>{
+    el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));
+  },value);
+  await tune("saturation",-100);
+  assert.deepEqual(await pixel("sample"),[9,9,9,255]);
+  await page.click("#reset-tone");
+  assert.deepEqual(await pixel("sample"),[30,0,0,255]);
+  assert(await page.isDisabled("#reset-tone"));
+  await tune("contrast",-50);await tune("brightness",10);await tune("saturation",100);
+  assert.deepEqual(await pixel("sample"),[116,86,86,255]);
+  assert(await page.evaluate(()=>document.querySelector("#adjust").scrollWidth<=document.querySelector("#adjust").clientWidth));
+  await page.selectOption("#filter","invert");
+  assert.deepEqual(await pixel("sample"),[139,169,169,255]);
+  assert.deepEqual(await state(),expected);
+  await page.click("#apply");
+  assert.deepEqual(await pixel("canvas"),[139,169,169,255]);
+  await page.click("#undo");assert.deepEqual(await state(),expected);
+  await page.click("#transform");
+  await page.click("#tone summary");
+  await page.locator("#brightness").press("End");
+  assert.deepEqual(await pixel("sample"),[255,255,255,255]);
+  await page.click("#apply");
+  assert.deepEqual(await pixel("canvas"),[255,255,255,255]);
+  await page.click("#undo");assert.deepEqual(await state(),expected);
+  for(const [filter,strength,rgb] of [["grayscale",100,[9,9,9]],["sepia",100,[12,10,8]],["invert",50,[128,128,128]]]){
+    await page.click("#transform");
+    assert(await page.isDisabled("#strength"));
+    await page.selectOption("#filter",filter);
+    await page.fill("#strength","101");
+    assert(await page.isDisabled("#apply"));
+    await page.fill("#strength",String(strength));
+    assert.deepEqual(await pixel("sample"),[...rgb,255]);
+    assert.deepEqual(await state(),expected);
+    await page.click("#apply");
+    assert.deepEqual(await pixel("canvas"),[...rgb,255]);
+    await page.click("#undo");assert.deepEqual(await state(),expected);
+    await page.click("#redo");assert.deepEqual(await pixel("canvas"),[...rgb,255]);
+    await page.click("#undo");
+  }
+  await page.click("#transform");
+  await page.selectOption("#filter","invert");
+  await page.click("#dismiss");
+  assert.deepEqual(await state(),expected);
   assert.deepEqual(errors,[]);
   await page.close();
 }
 (async()=>{
   for(const type of [webkit,chromium]){
-    const browser=await type.launch();
+    const browser=await type.launch(type===webkit?{executablePath:process.env.PAINT_WEBKIT_BIN}:{});
     try{for(const locale of ["zh-TW","en","ja","ko"]){await check(browser,locale);console.log(type.name(),locale,"通過");}}
     finally{await browser.close();}
   }

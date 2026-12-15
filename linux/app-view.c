@@ -27,7 +27,7 @@ static char next_layout_id[49];
 static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
-static bool is_web, shift, next_game, game_enabled;
+static bool is_web, shift, next_game, game_enabled, next_board_files, board_files;
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
                  APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
@@ -232,7 +232,13 @@ void app_view_poll(void) {
       dismiss_close_dialog();
     }
     bool in_background = window_focus() != WIN_CONTENT;
-    if (!active_editor || (in_background && !cancelled && !(accepted && !pending_view)) ||
+    if (board_files) {
+      /* 棋譜只能經選檔器開啟或另存文字副本，不能直接覆寫來源。 */
+      if (!locked && !in_background && !pending_view && !app_document_busy() &&
+          (!strcmp(request,"open") || (!strncmp(request,"copy\ntxt\n",9) && strlen(request+9)<=24576)))
+        app_document_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (!active_editor || (in_background && !cancelled && !(accepted && !pending_view)) ||
         (accepted && (locked || app_document_busy()))) {
       if (document_open.notified && (selected || skipped))
         document_open = (struct DocumentOpen){0};
@@ -291,6 +297,10 @@ void app_view_poll(void) {
       }
     } else if (active_editor == APP_EDITOR_OFFICE_SUITE) office_suite_request(editor_id,request);
     else if (active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
+    else if (active_editor == APP_EDITOR_CALENDAR && !strncmp(request,"clip\n",5)) {
+      if (locked || pending_view) webview_editor_reply(editor_id,"E\tunavailable");
+      else app_document_request(editor_id,request);
+    }
     else if (active_editor == APP_EDITOR_CALENDAR || active_editor == APP_EDITOR_WEATHER)
       app_document_daily_request(editor_id,request,active_editor == APP_EDITOR_WEATHER);
     else if (active_editor == APP_EDITOR_MAIL) app_document_mail_request(editor_id,request);
@@ -348,7 +358,7 @@ static void close_content(void) {
   free(scene);
   scene = NULL;
   count = width = height = turn = 0;
-  is_web = shift = game_enabled = false;
+  is_web = shift = game_enabled = board_files = false;
   active_editor = APP_EDITOR_NONE;
   mail_settings = false;
   editor_drag = false;
@@ -380,7 +390,7 @@ void app_view_message(char kind, const char *text) {
     snprintf(next_title, sizeof next_title, "%s", text);
     next_layout_id[0] = 0;
     script[0] = 0;
-    next_game = false;
+    next_game = next_board_files = false;
     next_mail_settings = false;
     skip_view = false;
     next_editor = APP_EDITOR_NONE;
@@ -392,6 +402,7 @@ void app_view_message(char kind, const char *text) {
     return;
   }
   if (kind == APP_DOCUMENT_FRAME) {
+    if (!strcmp(text,"board-record")) { next_board_files = next_game; return; }
     if (!strncmp(text,"window\t",7)) {
       size_t length = strlen(text+7);
       if (length < sizeof next_layout_id) memcpy(next_layout_id,text+7,length+1);
@@ -471,6 +482,7 @@ void app_view_message(char kind, const char *text) {
     static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
     is_web = true;
     game_enabled = next_game;
+    board_files = next_game && next_board_files;
     active_editor = next_editor;
     mail_settings = next_mail_settings;
     unsigned fw, fh;
@@ -681,6 +693,12 @@ void app_view_scroll(int x,int y,int w,int h,int lines) {
   for (int i = 0, count = lines < 0 ? -lines : lines; i < count && i < 8; ++i)
     webview_editor_pointer(lines < 0 ? WEB_EDITOR_WHEEL_UP : WEB_EDITOR_WHEEL_DOWN,
                            (unsigned)x*fw/w,(unsigned)y*fh/h);
+}
+bool app_view_slide_action(const char *action) {
+  return active_editor == APP_EDITOR_SLIDES && is_web && window_focus() == WIN_CONTENT &&
+         window_content_visible(WIN_CONTENT) && !screen_guard_active() && !power_waiting() &&
+         !pending_view && !close_requested && !close_dialog && !document_open.editor &&
+         webview_slide_action(action);
 }
 bool app_view_key(unsigned code, bool down, bool control) {
   if (window_focus() != WIN_CONTENT)

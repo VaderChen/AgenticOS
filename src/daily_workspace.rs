@@ -229,7 +229,7 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
         return Ok(json!({"events":events}));
     }
     let (same, overlaps) = conflict_ids(&events);
-    Ok(json!({"events":events,"same_start_ids":same,"overlap_ids":overlaps}))
+    Ok(json!({"events":events,"revision":agenda::revision(&events)?,"same_start_ids":same,"overlap_ids":overlaps}))
 }
 
 fn weather(dir: &Path, request: &Value) -> Result<Value> {

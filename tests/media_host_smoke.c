@@ -100,6 +100,21 @@ static void check_native_audio(bool keep) {
   assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
          sent_packet.type==MEDIA_SPEED && sent_packet.first==MEDIA_SPEED_CYCLE);
   player.status |= MEDIA_CAN_SKIP;
+  open_time_field();
+  const char *invalid[]={"%","101%","5.5%","+5%","-0:00","-0:60","+0:04.001","++0:01"};
+  for (unsigned i=0;i<sizeof invalid/sizeof *invalid;i++) {
+    strcpy(media_view_editor(),invalid[i]);
+    assert(!media_view_submit() && media_view_time_field());
+  }
+  strcpy(media_view_editor(),"-0:01.25");
+  assert(media_view_submit());
+  assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
+         sent_packet.type==MEDIA_SKIP && sent_packet.first==1250 && sent_packet.second==1);
+  open_time_field();
+  strcpy(media_view_editor(),"73%");
+  assert(media_view_submit());
+  assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
+         sent_packet.type==MEDIA_SEEK && sent_packet.first==2920);
   const unsigned keys[]={KEY_LEFT,KEY_RIGHT,KEY_J,KEY_L};
   for (unsigned k=0;k<4;k++) {
     assert(media_view_key(keys[k],true,false));
@@ -122,6 +137,17 @@ static void check_native_audio(bool keep) {
   assert(media_view_key(KEY_0,true,false));
   assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
          sent_packet.type==MEDIA_SEEK && !sent_packet.first);
+  assert(media_view_key(KEY_G,true,true) && media_view_time_field());
+  strcpy(media_view_editor(),"0:60");
+  assert(!media_view_submit() && media_view_editor());
+  strcpy(media_view_editor(),"0:04.001");
+  assert(!media_view_submit() && media_view_editor());
+  strcpy(media_view_editor(),"0:03.25");
+  assert(media_view_submit() && !media_view_editor());
+  assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet &&
+         sent_packet.type==MEDIA_SEEK && sent_packet.first==3250);
+  media_view_tap(30,350,640,400);
+  assert(media_view_time_field() && media_view_key(KEY_ESCAPE,true,false) && !media_view_editor());
   player.status=MEDIA_READY|MEDIA_SEEKABLE;
   struct MediaTracks tracks={2,1,{{4,1,"eng"},{9,6,"jpn"}}};
   struct MediaPacket header={MEDIA_TRACKS,sizeof tracks,0,0};
@@ -267,6 +293,7 @@ int main(int argc,char **argv) {
   media_host_command("timeline 1 0 2 43000 216000 1 extra");
   media_playback_snapshot(host_state);
   assert(host_state[1]==6 && media_queue_control("h",1)==8);
+  assert(!can_seek_time());
   media_host_command("timeline 1 0 2 43000 216000 1");
   media_playback_snapshot(host_state);
   assert(host_state[1]==2 && host_state[3]==1 && host_state[4]==248 && host_state[5]==167 && host_state[10]==3);
@@ -294,6 +321,34 @@ int main(int argc,char **argv) {
   media_host_command("timeline 1 6 3 43000 216000 1");
   assert(media_playback_observe((char *)token,result) && result[0]==3);
   assert(media_widget_state().paused && media_widget_state().position==43000);
+  assert(media_view_key(KEY_G,true,true) && media_view_time_field());
+  media_view_draw(800,480);
+  assert(!media_view_key(KEY_5,true,false) && timeline.serial==6);
+  strcpy(media_view_editor(),"3:36.001");
+  media_view_draw(320,240);
+  assert(media_view_key(KEY_ENTER,true,false) && media_view_editor() && timeline.serial==6);
+  strcpy(media_view_editor(),"1:30.25");
+  assert(media_view_key(KEY_ENTER,true,false) && !media_view_editor());
+  assert(!strcmp(sent,"control 1 7 seek 90250"));
+  media_host_command("timeline 1 7 3 90250 216000 1");
+  media_view_tap(68,20,800,480);
+  assert(media_view_time_field());
+  strcpy(media_view_editor(),"0:02");
+  media_view_tap(756,20,800,480);
+  assert(!media_view_editor() && !strcmp(sent,"control 1 8 seek 2000"));
+  media_view_tap(68,20,800,480);
+  media_view_tap(20,20,800,480);
+  assert(!media_view_editor() && timeline.serial==8);
+  media_host_command("timeline 1 8 3 2000 216000 1");
+  open_time_field();
+  strcpy(media_view_editor(),"+2:00");
+  media_view_draw(800,480);
+  assert(timeline.serial==8 && media_view_submit() && !strcmp(sent,"control 1 9 forward 120000"));
+  media_host_command("timeline 1 9 3 122000 216000 1");
+  open_time_field();
+  strcpy(media_view_editor(),"75%");
+  assert(media_view_submit() && !strcmp(sent,"control 1 10 seek 162000"));
+  media_host_command("timeline 1 10 3 162000 216000 1");
   struct ControlRect tab=queue_toggle(800);
   media_view_tap(tab.x+4,tab.y+4,800,480);
   assert(queue.open);
@@ -325,7 +380,9 @@ int main(int argc,char **argv) {
   assert(!strcmp(sent,"hide"));
   media_view_tap(tab.x+4,tab.y+4,800,480);
   assert(!queue.open);
+  assert(media_view_key(KEY_G,true,true) && media_view_time_field());
   media_host_command("ended 1");
+  assert(!media_view_editor());
   assert(queue.current==1 && !strcmp(sent,"file 2 /music/movie.mkv"));
   media_host_command("ended 1");
   assert(!(player.status & MEDIA_ENDED));

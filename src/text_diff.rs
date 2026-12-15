@@ -12,9 +12,9 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
-const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--whitespace exact|trailing|edges|all] [--json] 舊檔 新檔
+const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|trailing|edges|collapse|all] [--output patch|added|removed|merged] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
-預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，以逗號分隔。--whitespace 預設 exact。trailing 忽略行尾空白，edges 忽略行首尾空白，all 忽略所有半形空格與 Tab。
+--output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，以逗號分隔。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
 忽略空白時也忽略 CRLF 與 LF 差異，保留原文的相同行。只比較，不修改檔案。";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,39 +105,72 @@ fn range(start: usize, size: usize) -> String {
         _ => format!("{},{size}", start + 1),
     }
 }
-pub(crate) const WHITESPACE: [&str; 4] = ["exact", "trailing", "edges", "all"];
+pub(crate) const WHITESPACE: [&str; 5] = ["exact", "trailing", "edges", "collapse", "all"];
 
 // 比對鍵和輸出行分開。保留末尾有無換行的差別，避免接續新增行時黏到前一行。
-fn keys<'a>(lines: &[&'a str], mode: &str) -> Vec<(bool, std::borrow::Cow<'a, str>)> {
+fn keys<'a>(lines: &[&'a str], mode: &str, ignore_case: bool) -> Vec<(bool, std::borrow::Cow<'a, str>)> {
     use std::borrow::Cow;
     lines.iter().map(|&line| {
         let body = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(line);
-        let text = match mode {
+        let mut text = match mode {
+            "exact" => Cow::Borrowed(line),
             "trailing" => Cow::Borrowed(body.trim_end_matches([' ', '\t'])),
             "edges" => Cow::Borrowed(body.trim_matches([' ', '\t'])),
+            "collapse" => {
+                let trimmed = body.trim_end_matches([' ', '\t']);
+                if trimmed.contains('\t') || trimmed.contains("  ") {
+                    let mut normalized = String::with_capacity(trimmed.len());
+                    for ch in trimmed.chars() {
+                        if !matches!(ch, ' ' | '\t') {
+                            normalized.push(ch);
+                        } else if !normalized.ends_with(' ') {
+                            normalized.push(' ');
+                        }
+                    }
+                    Cow::Owned(normalized)
+                } else {
+                    Cow::Borrowed(trimmed)
+                }
+            }
             _ if body.contains([' ', '\t']) => Cow::Owned(body.replace([' ', '\t'], "")),
             _ => Cow::Borrowed(body),
         };
+        if ignore_case {
+            if text.is_ascii() {
+                if text.bytes().any(|b| b.is_ascii_uppercase()) {
+                    text.to_mut().make_ascii_lowercase();
+                }
+            } else {
+                text = Cow::Owned(text.to_lowercase());
+            }
+        }
         (line.ends_with('\n'), text)
     }).collect()
 }
 
 #[cfg(test)]
 pub(crate) fn compare(left: &str, right: &str, context: usize) -> Result<Value> {
-    compare_selected(left, right, context, None, "exact")
+    compare_selected(left, right, context, None, "exact", "patch", false)
 }
 
 pub(crate) fn compare_selected(
-    left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str,
+    left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str, output: &str, ignore_case: bool,
 ) -> Result<Value> {
     use Edit::*;
     ensure!(context <= 20, "前後行數須介於 0 到 20");
+    let merged = output == "merged";
+    let side = match output {
+        "patch" | "merged" => None,
+        "added" => Some(Add),
+        "removed" => Some(Remove),
+        _ => anyhow::bail!("輸出格式須為 patch、added、removed 或 merged"),
+    };
     let (a, b) = (lines(left)?, lines(right)?);
-    ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、trailing、edges 或 all");
-    let (edits, coarse) = if whitespace == "exact" {
+    ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、trailing、edges、collapse 或 all");
+    let (edits, coarse) = if whitespace == "exact" && !ignore_case {
         changes(&a, &b)
     } else {
-        changes(&keys(&a, whitespace), &keys(&b, whitespace))
+        changes(&keys(&a, whitespace, ignore_case), &keys(&b, whitespace, ignore_case))
     };
     let mut hunks: Vec<std::ops::Range<usize>> = Vec::new();
     for (i, edit) in edits.iter().enumerate() {
@@ -163,9 +196,10 @@ pub(crate) fn compare_selected(
     }
     let (mut removed, mut added, mut count) = (0, 0, 0);
     let mut patch = String::new();
-    if !hunks.is_empty() {
+    if output == "patch" && !hunks.is_empty() {
         patch.push_str("--- a/text\n+++ b/text\n");
     }
+    let mut copied = 0;
     let (mut old, mut new, mut pos) = (0, 0, 0);
     for (h, include) in hunks.iter().zip(selected) {
         old += h.start - pos;
@@ -184,27 +218,39 @@ pub(crate) fn compare_selected(
         count += 1;
         added += chunk.len() - before;
         removed += chunk.len() - after;
-        writeln!(
-            patch,
-            "@@ -{} +{} @@",
-            range(old, before),
-            range(output_start, after)
-        )?;
+        if merged {
+            // 未選取的變更及區塊間的原文都從左側取回，不套用空白正規化。
+            patch.extend(a[copied..old].iter().copied());
+            copied = old + before;
+        } else if output == "patch" {
+            writeln!(patch, "@@ -{} +{} @@", range(old, before), range(output_start, after))?;
+        }
         for &edit in chunk {
             let (prefix, text) = match edit {
                 Keep => (' ', a[old]),
                 Remove => ('-', a[old]),
                 Add => ('+', b[new]),
             };
-            patch.push(prefix);
-            patch.push_str(text);
-            if !text.ends_with('\n') {
-                patch.push_str("\n\\ No newline at end of file\n");
+            if merged {
+                if edit != Remove { patch.push_str(text); }
+            } else if let Some(wanted) = side {
+                if edit == wanted {
+                    patch.push_str(text);
+                }
+            } else {
+                patch.push(prefix);
+                patch.push_str(text);
+                if !text.ends_with('\n') {
+                    patch.push_str("\n\\ No newline at end of file\n");
+                }
             }
             old += usize::from(edit != Add);
             new += usize::from(edit != Remove);
         }
         pos = h.end;
+    }
+    if merged {
+        patch.extend(a[copied..].iter().copied());
     }
     Ok(
         json!({"equal":hunks.is_empty(),"added":added,"removed":removed,"hunks":count,
@@ -249,6 +295,8 @@ pub fn cli(args: &[String]) -> Result<()> {
     let mut context = None;
     let mut selection = None;
     let mut whitespace = None;
+    let mut ignore_case = false;
+    let mut output = None;
     let mut json = false;
     let mut options = true;
     let mut it = args.iter().map(String::as_str);
@@ -260,6 +308,8 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
             "--" if options => options = false,
             "--json" if options => json = true,
+            "--output" if options && output.is_none() => output = Some(it.next().context(HELP)?),
+            "--ignore-case" if options && !ignore_case => ignore_case = true,
             "--whitespace" if options && whitespace.is_none() => whitespace = Some(it.next().context(HELP)?),
             "--hunks" if options && selection.is_none() => selection = Some(it.next().context(HELP)?),
             "--context" if options && context.is_none() => {
@@ -277,7 +327,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     ensure!(a != "-" || b != "-", "標準輸入只能使用一次");
     let context = context.unwrap_or(3);
     ensure!(context <= 20, "前後行數須介於 0 到 20");
-    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection, whitespace.unwrap_or("exact"))?;
+    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection, whitespace.unwrap_or("exact"), output.unwrap_or("patch"), ignore_case)?;
     if json {
         println!("{result}");
     } else {

@@ -1,6 +1,6 @@
 //! 比較同一個程序兩次讀取的核心儲存帳務，依實際取樣間隔排列活躍程序。
 use super::{activity, clean, process_ticks};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use rustix::fs::{Mode, OFlags, openat};
 use serde::Serialize;
 use std::{
@@ -104,8 +104,34 @@ struct Row {
     total_bytes_per_sec: f64,
 }
 
+#[derive(Serialize, Copy, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Metric {
+    Read,
+    Write,
+    Total,
+}
+
+impl Metric {
+    fn rate(self, read: f64, write: f64) -> f64 {
+        match self {
+            Self::Read => read,
+            Self::Write => write,
+            Self::Total => read + write,
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::Read => "讀取",
+            Self::Write => "寫入",
+            Self::Total => "合計",
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Report {
+    sort_by: Metric,
     first_scan: Coverage,
     second_scan: Coverage,
     compared_processes: usize,
@@ -113,7 +139,7 @@ struct Report {
     processes: Vec<Row>,
 }
 
-fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
+fn sample(root: &Path, sort_by: Metric, between_samples: impl FnOnce()) -> Result<Report> {
     let mut first = HashMap::new();
     let first_scan = scan(root, |pid, _, s| {
         first.insert(pid, s);
@@ -138,16 +164,17 @@ fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
             return;
         }
         compared_processes += 1;
-        if read_bytes == 0 && write_bytes == 0 {
+        if sort_by.rate(read_bytes as f64, write_bytes as f64) == 0. {
             return;
         }
         active_processes += 1;
         let read_bytes_per_sec = read_bytes as f64 / elapsed_seconds;
         let write_bytes_per_sec = write_bytes as f64 / elapsed_seconds;
         let total_bytes_per_sec = read_bytes_per_sec + write_bytes_per_sec;
+        let rate = sort_by.rate(read_bytes_per_sec, write_bytes_per_sec);
         let pos = processes.partition_point(|r| {
-            r.total_bytes_per_sec > total_bytes_per_sec
-                || (r.total_bytes_per_sec == total_bytes_per_sec && r.pid < pid)
+            let previous = sort_by.rate(r.read_bytes_per_sec, r.write_bytes_per_sec);
+            previous > rate || (previous == rate && r.pid < pid)
         });
         if pos < 10 {
             processes.insert(
@@ -168,6 +195,7 @@ fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
         }
     })?;
     Ok(Report {
+        sort_by,
         first_scan,
         second_scan,
         compared_processes,
@@ -176,19 +204,41 @@ fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
     })
 }
 
-fn sample_system() -> Result<Report> {
-    sample(Path::new("/proc"), || {
-        std::thread::sleep(Duration::from_secs(1))
-    })
+fn options(args: &[String]) -> Result<(Metric, &str)> {
+    let (metric, rest) = match args {
+        [flag, key, rest @ ..] if flag == "--sort" => (
+            match key.as_str() {
+                "read" => Metric::Read,
+                "write" => Metric::Write,
+                "total" => Metric::Total,
+                _ => bail!("請指定 read、write 或 total"),
+            },
+            rest,
+        ),
+        _ => (Metric::Total, args),
+    };
+    match rest {
+        [] => Ok((metric, "")),
+        [format] if format == "--json" || format == "--ui-events" => Ok((metric, format)),
+        _ => bail!("用法：agenticos-monitor top-io [--sort read|write|total] [--json]"),
+    }
 }
 
-pub(super) fn print(json: bool) -> Result<()> {
-    let report = sample_system()?;
-    if json {
+pub(super) fn print(args: &[String]) -> Result<()> {
+    let (metric, format) = options(args)?;
+    let report = sample(Path::new("/proc"), metric, || {
+        std::thread::sleep(Duration::from_secs(1))
+    })?;
+    if format == "--ui-events" {
+        write_ui(&report, io::BufWriter::new(io::stdout().lock()))?;
+        return Ok(());
+    }
+    if format == "--json" {
         println!("{}", serde_json::to_string(&report)?);
     } else {
         println!(
-            "比較 {} 個程序，{} 個有儲存讀寫。第二次掃描可見 {} 個，權限不足 {} 個，無法讀取或已結束 {} 個。",
+            "依{}速率排名，比較 {} 個程序，{} 個符合。第二次掃描可見 {} 個，權限不足 {} 個，無法讀取或已結束 {} 個。",
+            metric.title(),
             report.compared_processes,
             report.active_processes,
             report.second_scan.visible,
@@ -237,15 +287,55 @@ fn write_ui(report: &Report, mut out: impl Write) -> io::Result<()> {
     out.flush()
 }
 
-pub(super) fn print_ui() -> Result<()> {
-    write_ui(&sample_system()?, io::BufWriter::new(io::stdout().lock()))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn directional_rank_scans_beyond_total_top_ten() -> Result<()> {
+        assert_eq!(options(&[])?.0, Metric::Total);
+        assert!(options(&["--sort".into(), "bad".into()]).is_err());
+        for metric in [Metric::Read, Metric::Write, Metric::Total] {
+            let root = tempfile::tempdir()?;
+            for pid in 1..=24 {
+                let path = root.path().join(pid.to_string());
+                fs::create_dir(&path)?;
+                fs::write(
+                    path.join("stat"),
+                    format!("{pid} (test) R 1 2 3 4 5 6 7 8 9 10 0 0 0 0 0 0 0 0 42 8192 2\n"),
+                )?;
+                fs::write(path.join("io"), "read_bytes: 0\nwrite_bytes: 0\n")?;
+            }
+            let report = sample(root.path(), metric, || {
+                for pid in 1..=24 {
+                    let (r, w) = if pid <= 12 {
+                        (1u64 << pid, 0)
+                    } else {
+                        (0, 1u64 << (pid + 12))
+                    };
+                    fs::write(
+                        root.path().join(pid.to_string()).join("io"),
+                        format!("read_bytes: {r}\nwrite_bytes: {w}\n"),
+                    )
+                    .unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            })?;
+            assert_eq!(report.processes.len(), 10);
+            assert_eq!(
+                report.active_processes,
+                if metric == Metric::Total { 24 } else { 12 }
+            );
+            assert!(
+                report
+                    .processes
+                    .iter()
+                    .all(|row| (row.pid <= 12) == (metric == Metric::Read))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn ranks_only_changed_storage_counters_of_matching_processes() -> Result<()> {
@@ -264,7 +354,7 @@ mod tests {
         for pid in 1..=18 {
             put(pid, 8, "read_bytes: 100\nwrite_bytes: 0\n")?;
         }
-        let rows = sample(dir.path(), || {
+        let rows = sample(dir.path(), Metric::Total, || {
             for pid in 1..=12 {
                 let written = 1u64 << pid;
                 put(
@@ -310,7 +400,11 @@ mod tests {
         for row in &rows.processes {
             let item = format!(
                 "M\ttop_io_process\t{}\t{:.0}\tB/s\t-\t{}\t8\t{:.0}\t{:.0}",
-                row.name, row.read_bytes_per_sec, row.pid, row.write_bytes_per_sec, row.total_bytes_per_sec,
+                row.name,
+                row.read_bytes_per_sec,
+                row.pid,
+                row.write_bytes_per_sec,
+                row.total_bytes_per_sec,
             );
             assert_eq!(items.next(), Some(item.as_str()));
         }

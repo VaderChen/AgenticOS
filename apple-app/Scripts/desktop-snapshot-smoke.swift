@@ -19,7 +19,7 @@ let current = try pipeline("apple-app/Native/iPadDesktop.metal")
 let lanes = current.threadExecutionWidth
 let rows = min(4, current.maxTotalThreadsPerThreadgroup / lanes)
 
-enum Pattern { case point, window, full, collision, color, split, band, leading, stripes, trailing, moving }
+enum Pattern: CaseIterable { case point, window, drag, second, mixed, full, collision, cancellation, color, split, band, leading, stripes, trailing, moving }
 
 func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: Bool, pattern: Pattern = .point, rotate: Bool = true) -> Double {
     precondition(program.threadExecutionWidth == lanes)
@@ -56,6 +56,7 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
         switch pattern {
         case .moving: offset = (frame * 13) % (lanes * 8)
         case .stripes: offset = lanes
+        case .second: offset = lanes * 2
         case .trailing: offset = lanes * 4
         default: offset = 0
         }
@@ -77,8 +78,25 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                     }
                 }
             }
+        case .mixed:
+            // 一半取樣碰撞，另一半可由取樣證明改變。每幾張互換兩者。
+            for y in 0..<height {
+                for x in Swift.stride(from: 0, to: width, by: lanes * 2) {
+                    let collide = (x / (lanes * 2) + frame / 7 + y) % 2 == 0
+                    pixels[y * sourceStride + x] = collide ? (frame % 2 == 0 ? 3 : 256) : UInt32(frame)
+                }
+            }
+        case .cancellation:
+            // 起點與中點在 (2, 0) 和 (0, 1) 間交替，兩個像素都變動但混合值都是 2。
+            for y in 0..<height {
+                for x in Swift.stride(from: 0, to: width, by: lanes * 2) where x + lanes < width {
+                    let start = y * sourceStride + x
+                    pixels[start] = frame.isMultiple(of: 2) ? 2 : 0
+                    pixels[start + lanes] = frame.isMultiple(of: 2) ? 0 : 1
+                }
+            }
         case .collision:
-            // 兩個值的混合取樣都是 3，仍必須偵測到每次變動。
+            // 兩個值的單點取樣都是 3，仍必須偵測到每次變動。
             for y in 0..<height {
                 for x in 0..<width { pixels[y * sourceStride + x] = frame % 2 == 0 ? 3 : 256 }
             }
@@ -93,7 +111,19 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
             for y in windowY..<(height - windowY) {
                 memset(pixels + y * sourceStride + windowX, Int32(frame), (windowEnd - windowX) * 4)
             }
-        case .band, .leading, .stripes, .trailing, .moving:
+        case .drag:
+            // 固定內容的半寬視窗來回水平移動，還原原位置並重繪每條垂直色帶。
+            let w = max(1, width / 2), travel = width - w
+            let phase = frame * 17 % max(1, 2 * travel)
+            let left = min(phase, 2 * travel - phase)
+            for y in windowY..<(height - windowY) {
+                let row = pixels + y * sourceStride
+                memset(row, 0x55, width * 4)
+                for x in Swift.stride(from: 0, to: w, by: 48) {
+                    memset(row + left + x, Int32(x / 48 % 2 == 0 ? 2 : 247), min(48, w - x) * 4)
+                }
+            }
+        case .band, .leading, .stripes, .trailing, .second, .moving:
             for y in 0..<height {
                 for group in 0..<patternGroups {
                     let x = group * lanes * 8 + offset
@@ -163,8 +193,10 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                     let x = block % groups * spanPixels
                     precondition(!first && x + spanPixels <= width)
                     for half in 0..<2 {
-                        let sample = pixels[y * sourceStride + x + half * (spanPixels / 2)]
-                        precondition(bits[sampleOffset + 2 * block + half] == UInt8((sample &* 0x01030507) >> 24))
+                        let start = y * sourceStride + x + half * (spanPixels / 2)
+                        let head = UInt8((pixels[start] &* 0x01030507) >> 24)
+                        let middle = UInt8((pixels[start + lanes] &* 0x01030507) >> 24)
+                        precondition(bits[sampleOffset + 2 * block + half] == head &+ (middle &* 2))
                     }
                 }
                 let dirty = dirtyByBlock[block]
@@ -201,7 +233,7 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
         if first || changed { latest = slot }
         if frame >= 10 { times.append((command.gpuEndTime - command.gpuStartTime) * 1e6) }
     }
-    if verify && (pattern == .band || pattern == .leading || pattern == .stripes || pattern == .trailing || pattern == .moving) && width == lanes * 8 {
+    if verify && (pattern == .band || pattern == .leading || pattern == .stripes || pattern == .trailing || pattern == .second || pattern == .moving) && width == lanes * 8 {
         precondition(restoreBytes <= previousBytes)
         if pattern == .band { precondition(restoreBytes < previousBytes) }
         print(pattern, "窄條輪替回填量（依遮罩計算，位元組）", previousBytes, restoreBytes)
@@ -209,16 +241,18 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
     return times.sorted()[times.count / 2]
 }
 
-for (width,height) in [(1,1), (lanes*2-1,3), (lanes*2,5), (lanes*2+1,7), (lanes*4-1,3), (lanes*4,5), (lanes*4+1,7), (lanes*8-1,5), (lanes*8,8), (lanes*8+1,11), (1366,77)] {
-    for pattern in [Pattern.point, .window, .full, .collision, .color, .split, .band, .leading, .stripes, .trailing, .moving] {
+let sizes = [(1,1), (lanes*2-1,3), (lanes*2,5), (lanes*2+1,7), (lanes*4-1,3), (lanes*4,5), (lanes*4+1,7), (lanes*8-1,5), (lanes*8,8), (lanes*8+1,11), (1366,77)]
+for (width,height) in sizes {
+    for pattern in Pattern.allCases {
         _ = check(current, width: width, height: height, verify: true, pattern: pattern)
     }
 }
-print("\(device.name) 通過 10890 張輪替快照、變更旗標、列尾填充及同步遮罩檢查")
+print("\(device.name) 通過 \(sizes.count * Pattern.allCases.count * 90) 張輪替快照、變更旗標、列尾填充及同步遮罩檢查")
 if args.count >= 2 {
     let prior = try pipeline(args[1])
     for (pattern, rotate, title) in [(Pattern.point, true, "4K 輪替單點"), (.window, true, "4K 輪替視窗"),
-                                     (.band, true, "4K 輪替整批前緣"), (.leading, true, "4K 輪替前緣"), (.stripes, true, "4K 輪替窄條"), (.trailing, true, "4K 輪替後半"), (.moving, true, "4K 輪替移動"), (.color, true, "4K 紅綠通道"), (.full, true, "4K 輪替全畫面"), (.point, false, "4K 原位單點")] {
+                                     (.drag, true, "4K 視窗拖曳"), (.second, true, "4K 半段起點"),
+                                     (.band, true, "4K 輪替整批前緣"), (.leading, true, "4K 輪替前緣"), (.stripes, true, "4K 輪替窄條"), (.trailing, true, "4K 下一段起點"), (.moving, true, "4K 輪替移動"), (.color, true, "4K 紅綠通道"), (.full, true, "4K 輪替全畫面"), (.point, false, "4K 原位單點")] {
         for index in 0..<3 {
             let pair = index % 2 == 0 ? [prior,current] : [current,prior]
             let times = pair.map { check($0,width:3840,height:2160,verify:false,pattern:pattern,rotate:rotate) }

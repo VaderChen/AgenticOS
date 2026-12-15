@@ -20,6 +20,12 @@ zy_phrases_end:
 zy_text: .incbin "build/zhuyin-text.bin"
 .global zhuyin_license
 zhuyin_license: .incbin "assets/McBopomofo-MIT.txt"
+.global reef_fish
+reef_fish: .incbin "assets/reef-fish.rgb"
+.global reef_rgb, reef_rgb_end
+reef_rgb: .incbin "assets/reef.rgb.z"
+reef_rgb_end:
+.balign 8
 .global boot_art, boot_art_end
 boot_art: .incbin "build/boot-art.bin"
 boot_art_end:

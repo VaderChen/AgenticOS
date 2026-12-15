@@ -9,7 +9,15 @@ const kept=[first,'{"a":1,"a":2}','{"a":2,"a":1}',"1","1.0","-0","0","null","[]"
   "[1,2]","[2,1]",'"a"','"\\u0061"','"a\\nb"'];
 const rows=[...kept,'{ "a":"x y", "b":[{"a":1e999,"z":9007199254740993}] }',...kept];
 const reversed=[...kept,'{"a":"x y","b":[{"a":1e999,"z":9007199254740993}]}',...kept].reverse();
-const cases=[["unique","["+rows.join(",\n")+"]","["+kept.join(",")+"]"],
+// 最高頻的物件排在第二筆，驗證依次數排序及同次數的原始順序。
+const samples=[rows[1],rows[0],...rows.slice(2)];
+const freq="["+kept.map((value,i)=>`{"value":${value},"count":${i===0?3:2}}`).join(",")+"]";
+const cases=[["transpose",'[ [9007199254740993,1e999,"x,y"],[-0,{"a":1,"a":2},[1,2]] ]',
+             '[[9007199254740993,-0],[1e999,{"a":1,"a":2}],["x,y",[1,2]]]'],
+             ["transpose","[]","[]"],
+             ["frequency","["+samples.join(",")+"]",freq],
+             ["frequency-jsonl",samples.join("\r\n \t\r\n"),freq],
+             ["unique","["+rows.join(",\n")+"]","["+kept.join(",")+"]"],
              ["unique-jsonl",rows.join("\r\n \t\r\n"),kept.join("\n")],
              ["reverse","["+rows.join(",\n")+"]","["+reversed.join(",")+"]"],
              ["reverse-jsonl",rows.join("\r\n \t\r\n"),reversed.join("\n")]];
@@ -38,6 +46,11 @@ if(binary){
     const out=invoke(["--mcp","--allow","json_tools"],calls.map(r=>JSON.stringify({jsonrpc:"2.0",...r})+"\n").join(""));
     assert.equal(JSON.parse(out.trimEnd().split("\n").at(-1)).result.structuredContent.text,want);
   }
+  assert.equal(invoke(["--json-tools","frequency"],"[]"),"[]\n");
+  assert.equal(invoke(["--json-tools","frequency-jsonl"],"\n \r\n"),"[]\n");
+  assert.match(invoke(["--json-tools","frequency-jsonl"],"1\n\n{",true),/第 3 行/);
+  invoke(["--json-tools","frequency"],"{}",true);
+  for(const bad of ["[[]]","[1,2]","[[1],[2,3]]"])invoke(["--json-tools","transpose"],bad,true);
   assert.equal(invoke(["--json-tools","reverse-jsonl"],"\r\n \n"),"");
   assert.equal(invoke(["--json-tools","reverse"]," [ ] "),"[]\n");
   assert.match(invoke(["--json-tools","reverse-jsonl"],"1\n\n{\n[",true),/第 3 行/);
@@ -70,9 +83,12 @@ if(binary){
             await page.click("#"+mode);
             assert.equal(await page.inputValue("#result"),want);
             assert.equal(await page.inputValue("#source"),original);
-            assert.ok((await page.textContent("#status")).includes(mode.startsWith("reverse")?String(rows.length):rows.length+" → "+kept.length));
+            if(mode!=="transpose")assert.ok((await page.textContent("#status")).includes(mode.startsWith("reverse")?String(rows.length):rows.length+" → "+kept.length));
             assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
           }
+          await page.fill("#source","[[1],[2,3]]");
+          await page.click("#transpose");
+          assert.equal(await page.inputValue("#result"),"");
           await page.fill("#source","1\n\n{");
           await page.click("#reverse-jsonl");
           assert.match(await page.textContent("#status"),/JSONL 3/);
@@ -82,7 +98,7 @@ if(binary){
           assert.equal(await page.inputValue("#result"),"");
           assert.deepEqual(errors,[]);
           await page.close();
-          console.log(engine.name(),locale,"反轉順序、資料去重與行號檢查通過");
+          console.log(engine.name(),locale,"行列互換、反轉順序、資料去重與行號檢查通過");
         }
       }finally{await browser.close();}
     }

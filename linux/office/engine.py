@@ -237,14 +237,51 @@ def utf16_length(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def width_literal(char):
+    # 每個字元僅匹配一個原始碼點。保留原文、UTF-16 選取位置與取代樣式的索引。
+    code = ord(char)
+    if code in (32, 0x3000):
+        return "[ 　]"
+    if 0xff01 <= code <= 0xff5e:
+        code -= 0xfee0
+    if 33 <= code <= 126:
+        return "[" + re.escape(chr(code)) + chr(code + 0xfee0) + "]"
+    return re.escape(char)
+
+
 def search_pattern(search):
     query = search["query"]
     case_sensitive = search.get("case_sensitive", False)
     whole_word = search.get("whole_word", False)
-    expression = re.escape(query)
+    expression = "".join(map(width_literal, query)) if search.get("ignore_width") else re.escape(query)
     if whole_word:
         expression = r"(?<!\w)" + expression + r"(?!\w)"
     return re.compile(expression, 0 if case_sensitive else re.IGNORECASE)
+
+
+def document_statistics(parts, current, page_blocks):
+    # 漢字、假名逐字計，其他文字按連續字母與數字計，保留字中的撇號。
+    cjk = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af\u3041-\u3096\u30a1-\u30fa\u30fc"
+    unit = rf"[^\W_{cjk}]"
+    words = re.compile(rf"[{cjk}]|{unit}+(?:['’]{unit}+)*")
+    total = dict(words=0, characters=0, nonspace=0, paragraphs=0)
+    selected = None
+    for part in range(1, parts + 1):
+        counts = dict.fromkeys(total, 0)
+        blocks, _ = page_blocks(part, False)
+        for index, (_, element, _) in enumerate(blocks):
+            if index > 100_000:
+                raise ValueError("document_limit")
+            text = element.getString()
+            counts["characters"] += len(text)
+            counts["nonspace"] += sum(map(len, text.split()))
+            counts["words"] += sum(1 for _ in words.finditer(text))
+            counts["paragraphs"] += bool(text.strip())
+        for key in total:
+            total[key] += counts[key]
+        if part == current:
+            selected = counts
+    return {"part": current, "parts": parts, "statistics": total, "part_statistics": selected}
 
 
 def search_blocks(kind, request, parts, page_blocks):
@@ -255,8 +292,12 @@ def search_blocks(kind, request, parts, page_blocks):
     whole_word = search.get("whole_word", False)
     pattern = search_pattern(search)
     # 分頁沿用磁碟版本、來源種類、查詢和未儲存內容。每個位置均為非重疊符合項的起點。
-    scope = hashlib.sha256(json.dumps([kind, request["revision"], query, case_sensitive, whole_word, request["edits"], request.get("append", [])],
-                                     sort_keys=True, ensure_ascii=False).encode()).digest()
+    options = [kind, request["revision"], query, case_sensitive, whole_word, request["edits"], request.get("append", [])]
+    if request.get("slide_order"):
+        options.append(request["slide_order"])
+    if search.get("ignore_width"):
+        options.append("ignore_width")
+    scope = hashlib.sha256(json.dumps(options, sort_keys=True, ensure_ascii=False).encode()).digest()
 
     def cursor(part, index, pos):
         location = f"{part}.{index}.{pos}"
@@ -525,7 +566,7 @@ def stage_existing(source, result, kind, doc, edits, parts, saving, preserve):
             raise ValueError("invalid_edit")
         group[edit["id"]] = edit
     check_text(doc, kind, grouped, "before")
-    if all(edit["before"] == edit["text"] and edit.get("runLengths") is None and not edit.get("marks") and not edit.get("alignment")
+    if all(edit["before"] == edit["text"] and edit.get("runLengths") is None and not edit.get("marks") and not edit.get("alignment") and not any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight"))
            for edit in edits):
         if saving:
             shutil.copyfile(source, result)
@@ -571,7 +612,7 @@ def process_document(desktop, stage, kind, command, request):
     saving = command == "save"
     edits = request["edits"]
     # 文字格式直接套用至 OOXML。新檔沿用 LibreOffice 的空白範本，和既有檔共用相同的寫入流程。
-    use_package = source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") for edit in edits)
+    use_package = source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") or any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight")) for edit in edits)
     preserve = stage_module(stage, "preserve") if use_package else None
     options = properties(Hidden=True, Silent=True, ReadOnly=use_package,
                          MacroExecutionMode=ABORT_MACROS, UpdateDocMode=IGNORE_UPDATES)
@@ -582,6 +623,17 @@ def process_document(desktop, stage, kind, command, request):
             if kind == "pptx":
                 add_first_shape(blank)
             blank.storeToURL(source.as_uri(), properties(FilterName=filter_name))
+    order = request.get("slide_order")
+    if order:
+        if kind != "pptx" or not source.exists():
+            raise ValueError("invalid_part")
+        ordered = stage / "ordered.pptx"
+        with ZipFile(source) as archive:
+            preserve.check_package(archive)
+            modified = stage_module(stage, "slide_append").reorder_slides(archive, order, preserve)
+            preserve.write_package(archive, ordered, modified)
+        source = ordered
+        expected_parts = len(order)
     if additions:
         appended = stage / ("appended." + kind)
         with ZipFile(source) as archive:
@@ -639,6 +691,8 @@ def process_document(desktop, stage, kind, command, request):
             originals = slide_texts(archive, names, number, preserve, layouts)
             return (item for item in blocks if item[0] in originals or item[1].getString()), originals
 
+        if request.get("statistics"):
+            return document_statistics(parts, part, page_blocks)
         if request.get("search"):
             if "replace_all" in request["search"]:
                 return replacement_plan(request["search"], kind, parts, page_blocks, source, doc, preserve)
@@ -681,6 +735,7 @@ def process_document(desktop, stage, kind, command, request):
                         block["runLengths"] = layout[1]
                     direct = layout[2]
                     block["alignment"] = layout[3]
+                    block.update(layout[4])
             if not block["editable"]:
                 continue
             if not block["text"]:

@@ -14,3 +14,17 @@ pub struct Rect {
     w: i32,
     h: i32,
 }
+
+#[path = "../../src/media_time.rs"]
+mod media_time;
+
+/// # Safety
+/// data 必須指向至少 len 個可讀位元組。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn desktop_parse_timecode(data: *const u8, len: usize) -> i64 {
+    if data.is_null() || len > 16 {
+        return -1;
+    }
+    media_time::parse_timecode_bytes(unsafe { core::slice::from_raw_parts(data, len) })
+        .map_or(-1, i64::from)
+}

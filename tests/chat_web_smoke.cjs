@@ -55,12 +55,24 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.deepEqual(await p.locator("#effort option:enabled").evaluateAll(os=>os.map(o=>o.value)),["auto","none","low","high","xhigh"]);
     profile={model:"Inkling",efforts:["none","low","medium","high","xhigh"]};
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Inkling");
-    assert.equal(await p.textContent("#connected"),"Inkling");
+    assert.equal(await p.inputValue("#model"),"Inkling");
     await p.selectOption("#effort","medium");
     profile={model:"Qwen4",image_model:"qwen-image-2.1-turbo",efforts:["none","low","high","xhigh"]};
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Qwen4");
     assert.equal(await p.inputValue("#effort"),"auto");
-    assert.equal(await p.textContent("#connected"),"Qwen4");
+    assert.equal(await p.inputValue("#model"),"Qwen4");
+    assert.equal(await p.locator("#connected").count(),0);
+    profile.models=[{name:"Inkling",efforts:["medium"]},{name:"Qwen4",efforts:profile.efforts}];
+    profile.image_models=["qwen-image-2.1-turbo","z-image-turbo","qwen-image-edit-2511-uncensored"];
+    await p.click("#sync");await p.waitForSelector("#model:enabled");
+    await p.selectOption("#model","Inkling");await p.selectOption("#effort","medium");
+    await p.selectOption("#modes","generate");await p.selectOption("#model","z-image-turbo");
+    await p.selectOption("#modes","chat");assert.equal(await p.inputValue("#model"),"Inkling");
+    assert.equal(await p.inputValue("#effort"),"medium");
+    await p.selectOption("#model","Qwen4");
+    await p.selectOption("#modes","generate");assert.equal(await p.inputValue("#model"),"z-image-turbo");
+    await p.selectOption("#model","qwen-image-2.1-turbo");
+    await p.selectOption("#modes","chat");
     const language=p.locator("#chat header .language");
     assert.equal(await language.count(),1);
     assert.equal(await p.locator("#sidebar .language").count(),0);
@@ -79,8 +91,25 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     }
     for(const mode of ["chat","generate","edit"]){
      await p.selectOption("#modes",mode==="chat"?"chat":"generate");
-     assert.equal(await p.textContent("#connected"),mode==="chat"?"Qwen4":"qwen-image-2.1-turbo");
-     if(mode==="chat")await p.selectOption("#effort","high");
+     assert.equal(await p.inputValue("#model"),mode==="chat"?"Qwen4":"qwen-image-2.1-turbo");
+     assert(await p.isHidden("#file"));
+     assert(await p.isVisible("#attach"));
+     assert(await p.evaluate(()=>{
+       const a=document.querySelector("#attach").getBoundingClientRect(),m=document.querySelector("#modes").getBoundingClientRect();
+       return a.left>=m.right&&a.left-m.right<14&&Math.abs(a.top-m.top)<2;
+     }));
+     const paste=async(name,type,b64)=>p.evaluate(({name,type,b64})=>{
+      const transfer=new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(b64),c=>c.charCodeAt(0))],name,{type}));
+      const e=new Event("paste",{bubbles:true,cancelable:true});
+      Object.defineProperty(e,"clipboardData",{value:transfer});
+      return !document.querySelector("#prompt").dispatchEvent(e);
+     },{name,type,b64});
+     if(mode==="chat"){
+      await p.selectOption("#effort","high");
+      assert(await paste("報表.csv","text/csv","YSxiCjEsMg=="));
+      assert.equal(await p.innerText("#filename"),"報表.csv");
+     }
      if(mode==="generate"){
       assert.equal(await p.locator("#last").count(),0);
       assert.deepEqual(await p.locator("#resolution optgroup").evaluateAll(groups=>groups.map(g=>[g.label,g.children.length])),[["標準",7],["高解析",7]]);
@@ -99,12 +128,31 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       }));
      }
      if(mode==="edit"){
+      await p.selectOption("#model","qwen-image-edit-2511-uncensored");
       const photo={name:"tiny.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")};
-      await p.setInputFiles("#file",photo);
+      const [chooser]=await Promise.all([p.waitForEvent("filechooser"),p.click("#attach")]);
+      await chooser.setFiles(photo);
       await p.waitForSelector("#preview:visible");
-      await p.click("#clear");assert(await p.isVisible("#file"));assert(!await p.isVisible("#preview"));
-      await p.setInputFiles("#file",photo);await p.waitForSelector("#preview:visible");
+      await p.click("#clear");assert(await p.isHidden("#file"));assert(!await p.isVisible("#preview"));
+      assert(await paste(photo.name,photo.mimeType,photo.buffer.toString("base64")));await p.waitForSelector("#preview:visible");
       await p.selectOption("#resolution","720x1280");
+      assert(!await p.isChecked("#keepFace")&&!await p.isChecked("#keepPose"));
+      await p.check("#keepPose");assert(await p.isHidden("#markFace"));
+      await p.check("#keepFace");await p.uncheck("#keepPose");
+      await p.click("#markFace");await p.keyboard.press("ArrowRight");await p.click("#saveBox");
+      assert.equal(await p.innerText("#markFace"),"已框選臉部");
+      await p.selectOption("#resolution","512x512");
+      assert.equal(await p.innerText("#markFace"),"框選臉部");
+      await p.selectOption("#resolution","720x1280");
+      await p.check("#keepPose");
+      await p.click("#markFace");
+      const canvas=await p.locator("#faceCanvas").boundingBox();
+      await p.mouse.move(canvas.x+canvas.width*.2,canvas.y+canvas.height*.2);
+      await p.mouse.down();
+      await p.mouse.move(canvas.x+canvas.width*.7,canvas.y+canvas.height*.6);
+      await p.mouse.up();
+      await p.click("#saveBox");
+      assert.equal(await p.innerText("#markFace"),"已框選臉部");
      }
      await p.fill("#prompt","測試");
      assert(await p.locator("#prompt").evaluate(el=>{
@@ -164,12 +212,18 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.locator(".markdown a").count(),0);
     assert.equal(await p.innerText(".markdown pre code"),"echo ok");
     await p.selectOption("#modes","chat");
-    assert.equal(await p.textContent("#connected"),"Qwen4");
+    assert.equal(await p.inputValue("#model"),"Qwen4");
     await p.selectOption("#modes","generate");
+    assert.deepEqual(sent.map(q=>q.model),["Qwen4","qwen-image-2.1-turbo","qwen-image-edit-2511-uncensored"]);
+    assert.equal(sent[0].file,"報表.csv");
+    assert.equal(sent[0].data,"YSxiCjEsMg==");
     assert.equal(sent[0].effort,"high");
     assert.equal(sent[1].effort,undefined);
     assert.equal(await p.locator("select#modes option").count(),2);
     assert.equal(sent[1].size,"768x432");assert.equal(sent[2].size,"720x1280");
+    assert(!sent[0].keepFace&&!sent[1].keepPose);
+    assert(sent[2].keepFace&&sent[2].keepPose);
+    assert(sent[2].faceBox.every((n,i)=>Math.abs(n-[2000,2000,7000,6000][i])<100));
     assert(sent[2].data);assert(!await p.isVisible("#preview"));
     assert.equal(await p.inputValue("#modes"),"generate");
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#send").getBoundingClientRect().top-document.querySelector("#prompt").getBoundingClientRect().bottom>=12));
@@ -192,6 +246,8 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.deepEqual(edits[1],{op:"delete",thread:"abc",confirm:true});
     if(width<720)await p.click("#menu");
     assert.equal(await p.inputValue("#modes"),"generate");
+    assert(await p.isChecked("#keepFace")&&await p.isChecked("#keepPose"));
+    assert(await p.isHidden("#markFace"));
     assert.equal(await p.inputValue("#resolution"),"720x1280");
     assert.equal(await p.inputValue("#effort"),"high");
     if(remembered){

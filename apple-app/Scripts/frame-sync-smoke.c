@@ -109,7 +109,24 @@ static void check_sparse(void) {
     assert(!memcmp(dst, src, 2048));
 }
 
+// 同一向量通道內重複的差異不能抵消。逐一覆蓋未對齊位址和半區塊邊界。
+static void check_block(void) {
+    uint8_t a[AOS_SYNC_BLOCK + 16] = {0}, b[AOS_SYNC_BLOCK + 16] = {0};
+    for (size_t n = 0; n < 16; ++n) {
+        uint8_t *src = a + n, *dst = b + 15 - n;
+        assert(aos_block_equal(dst, src));
+        for (size_t i = 0; i < AOS_SYNC_BLOCK; ++i) {
+            src[i] = 0x80;
+            assert(!aos_block_equal(dst, src));
+            src[i ^ 256] = 0x80;
+            assert(!aos_block_equal(dst, src));
+            src[i] = src[i ^ 256] = 0;
+        }
+    }
+}
+
 int main(void) {
+    check_block();
     check_sparse();
     check_gaps();
     check_row();

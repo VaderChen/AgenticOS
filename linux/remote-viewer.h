@@ -1,5 +1,8 @@
 #pragma once
 #include "windows.h"
+#include <stddef.h>
+
+size_t yourdesk_view_request(const char *action,char *out,size_t capacity);
 
 struct RemoteViewer;
 struct RemoteViewer *remote_viewer(enum WinId id);
@@ -15,6 +18,7 @@ bool remote_viewer_focus_input(struct RemoteViewer *viewer, int x,int y,int w);
 bool remote_viewer_editing(struct RemoteViewer *viewer);
 const char *remote_viewer_copy_text(struct RemoteViewer *viewer);
 unsigned remote_viewer_caption(struct RemoteViewer *viewer);
+bool remote_viewer_paste_name(struct RemoteViewer *viewer,const char *text);
 void remote_viewer_character(struct RemoteViewer *viewer, char c);
 bool remote_viewer_accept(struct RemoteViewer *viewer);
 bool remote_viewer_key(struct RemoteViewer *viewer, unsigned key,bool down,bool shift,bool modified);

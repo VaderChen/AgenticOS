@@ -172,7 +172,13 @@ int main(void) {
   assert(primary() && image_index==0);
   provider_tap(60,104+PITCH+9,w,h);
   assert(image_index==1 && !strcmp(image_choices[image_index].id,"z-image"));
-  provider_key(KEY_UP,true);
+  provider_key(KEY_DOWN,true);
+  assert(image_index==2 && !strcmp(image_choices[image_index].id,"qwen-edit"));
+  provider_key(KEY_DOWN,true);
+  assert(image_index==3 && !strcmp(image_choices[image_index].id,"chroma"));
+  provider_key(KEY_DOWN,true);
+  assert(image_index==4 && !strcmp(image_choices[image_index].id,"ernie"));
+  provider_key(KEY_DOWN,true);
   assert(image_index==0);
   op=INSTALL_LOCAL;
   inventory("image-engine -1");

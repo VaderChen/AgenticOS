@@ -8,6 +8,7 @@ pub enum PlacementOutcome {
     Acknowledged,
     TabNotFound,
     PositionOutOfRange,
+    PaneNotFound,
     Rejected,
     NotDispatched,
     OutcomeUnknown,
@@ -28,9 +29,32 @@ impl PlacementReceipt {
             .ok()
             .filter(|r| r.tab_id.to_string() == id && r.position.to_string() == slot)
             .map_or(PlacementOutcome::OutcomeUnknown, |r| r.outcome);
-        let mut result = json!({"tab_id":id, "position":slot});
+        outcome.result(json!({"tab_id":id, "position":slot}))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FocusReceipt {
+    pub tab_id: u32,
+    pub pane: String,
+    pub outcome: PlacementOutcome,
+}
+
+impl FocusReceipt {
+    pub(crate) fn checked_result(input: &[u8], id: &str, pane: &str) -> Value {
+        let outcome = serde_json::from_slice::<Self>(input)
+            .ok()
+            .filter(|r| r.tab_id.to_string() == id && r.pane == pane)
+            .map_or(PlacementOutcome::OutcomeUnknown, |r| r.outcome);
+        outcome.result(json!({"tab_id":id, "pane":pane}))
+    }
+}
+
+impl PlacementOutcome {
+    fn result(self, mut result: Value) -> Value {
         use PlacementOutcome::*;
-        match outcome {
+        match self {
             Acknowledged => result["desktop_acknowledged"] = json!(true),
             NotDispatched => {
                 result["error"] = json!("terminal_tab_request_not_dispatched");
@@ -41,10 +65,10 @@ impl PlacementReceipt {
                 result["error"] = json!("terminal_tab_request_unconfirmed");
                 result["execution_state"] = json!("outcome_unknown");
             }
-            TabNotFound | PositionOutOfRange | Rejected => {
+            TabNotFound | PositionOutOfRange | PaneNotFound | Rejected => {
                 result["error"] = json!("terminal_tab_request_rejected");
                 result["dispatched"] = json!(true);
-                result["reason"] = json!(outcome);
+                result["reason"] = json!(self);
             }
         }
         result
@@ -82,4 +106,16 @@ fn terminal_place_tab_validates_receipt_identity_and_delivery() {
         assert_eq!(reply["execution_state"], "outcome_unknown");
         assert!(reply.get("desktop_acknowledged").is_none());
     }
+}
+
+#[test]
+fn terminal_focus_checks_tab_and_pane() {
+    let response = br#"{"tab_id":3,"pane":"2","outcome":"acknowledged"}"#;
+    assert_eq!(FocusReceipt::checked_result(response,"3","2")["desktop_acknowledged"], true);
+    for (id,pane) in [("3","keep"), ("3","1"), ("4","2")] {
+        assert_eq!(FocusReceipt::checked_result(response,id,pane)["execution_state"], "outcome_unknown");
+    }
+    assert_eq!(FocusReceipt::checked_result(
+        br#"{"tab_id":3,"position":2,"outcome":"acknowledged"}"#,"3","2"
+    )["execution_state"], "outcome_unknown");
 }

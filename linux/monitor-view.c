@@ -70,6 +70,9 @@ enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, CPU_CORES, GPU_DEVIC
                  KERNEL_LOGS, THERMALS, BOOT, SYSTEM_LOGS, LOCAL_ACCOUNTS, INTERRUPTS, SCHEDULED_TASKS, LOCAL_PAGES, STORAGE = LOCAL_PAGES, TOP_IO, CONNECTIONS,
                  NEIGHBORS, BLOCK_DEVICES, SWAP, BLOCK_LAYOUT };
 static enum LocalPage page, sampled_page;
+static int top_io_sort = 2;
+static char *const top_io_metrics[] = {"read","write","total"};
+static const unsigned top_io_headings[] = {T_top_io_read,T_top_io_write,T_top_io_total};
 struct BootRun {
   uint64_t first, vulkan;
   bool measured, accelerated;
@@ -568,7 +571,7 @@ static bool start_reader(bool add) {
   char *cpu_args[] = {"agenticos-monitor","cpu-activity","--ui-events",NULL};
   char *irq_args[] = {"agenticos-monitor","irq-load",irq_soft ? "soft" : "hard",io_detail,"all",
                       irq_sample ? "--sample" : "--ui-events",irq_sample ? "--ui-events" : NULL,NULL};
-  char *top_io_args[] = {"agenticos-monitor","top-io","--ui-events",NULL};
+  char *top_io_args[] = {"agenticos-monitor","top-io","--sort",top_io_metrics[top_io_sort],"--ui-events",NULL};
   char *schedule_args[] = {"agenticos-monitor","scheduled-tasks","--ui-events",
                            "--filter",schedule_search.applied,NULL};
   char *connection_args[] = {"agenticos-monitor",page == NEIGHBORS ? "neighbors" : "connections",
@@ -1690,12 +1693,14 @@ static const char *reading_label(const struct Row *row) {
     {"pressure_cpu_some",T_pressure_cpu_some}, {"pressure_memory_some",T_pressure_memory_some},
     {"pressure_memory_full",T_pressure_memory_full}, {"pressure_io_some",T_pressure_io_some},
     {"pressure_io_full",T_pressure_io_full}, {"pressure_load",T_pressure_load},
+    {"agent_battery",T_agent_battery},
     {"agent_ram",T_agent_ram},
     {"agent_host_ram",T_agent_host_ram},
     {"agent_group_ram",T_agent_group_ram},
     {"agent_cpu_quota",T_agent_cpu_quota},
     {"agent_affinity",T_agent_affinity},
     {"agent_tasks",T_agent_tasks},
+    {"agent_fds",T_agent_fds}, {"agent_as",T_agent_as},
     {"agent_threads",T_agent_threads},
     {"agent_cache",T_agent_cache},
     {"agent_dispatch",T_dispatch_slots},
@@ -1716,8 +1721,11 @@ static const char *dispatch_reason(const char *code) {
   if (!strcmp(code,"cgroup_memory")) return tr(T_dispatch_cgroup_memory);
   if (!strcmp(code,"cpu_affinity")) return tr(T_dispatch_cpu_affinity);
   if (!strcmp(code,"cgroup_cpu")) return tr(T_dispatch_cgroup_cpu);
+  if (!strcmp(code,"process_as")) return tr(T_dispatch_process_as);
+  if (!strcmp(code,"process_fds")) return tr(T_dispatch_process_fds);
   if (!strcmp(code,"cgroup_pids")) return tr(T_dispatch_cgroup_pids);
   if (!strcmp(code,"thermal")) return tr(T_dispatch_thermal);
+  if (!strcmp(code,"battery")) return tr(T_dispatch_battery);
   if (!strcmp(code,"low_power")) return tr(T_dispatch_low_power);
   if (!strcmp(code,"contention")) return tr(T_dispatch_contention);
   return tr(T_unknown);
@@ -2468,7 +2476,7 @@ static const char *io_label(const char *key) {
     {"gpu_pci",T_gpu_pci}, {"gpu_ids",T_gpu_ids}, {"gpu_nodes",T_gpu_nodes},
     {"gpu_source",T_gpu_source}, {"gpu_runtime",T_gpu_runtime},
     {"gpu_utilization",T_gpu_utilization}, {"gpu_memory_busy",T_gpu_memory_busy},
-    {"gpu_vram",T_gpu_vram}, {"gpu_gtt",T_gpu_gtt},
+    {"gpu_vram",T_gpu_vram}, {"gpu_vram_free",T_gpu_vram_free}, {"gpu_gtt",T_gpu_gtt},
     {"gpu_clock",T_gpu_clock}, {"gpu_requested_clock",T_gpu_requested_clock},
     {"gpu_temperature_source",T_gpu_temperature_source},
     {"irq_driver",T_irq_driver}, {"irq_events",T_irq_events}, {"irq_delta",T_irq_delta},
@@ -3400,6 +3408,19 @@ static void top_io_open(int index) {
   if (index >= 0 && index < top_io_count() && top_io_identity(&rows[index+1],&target))
     open_process_target(target);
 }
+static struct ControlRect top_io_heading(struct ListView list,int index) {
+  int column = (list.area.w-114)/3;
+  if (column > 134) column = 134;
+  return (struct ControlRect){list.area.x+list.area.w-25-(3-index)*column,113,column-6,26};
+}
+static void top_io_change_sort(int index) {
+  if (querying || index == top_io_sort) return;
+  top_io_sort = index;
+  // 改變排行時重新從全部程序取樣，避免舊榜單顯示在新的欄名下。
+  count = total = offset = health_query.cursor = 0;
+  error[0] = last_sample[0] = 0;
+  start(false);
+}
 static void draw_top_io(int x,int right,int h) {
   control_detail_title(x,right-38,tr(T_top_io_title),T_back);
   struct ControlRect refresh = {right-34,10,34,34};
@@ -3420,21 +3441,28 @@ static void draw_top_io(int x,int right,int h) {
   row_label(x+9,54,right-x-18,24,breadth,INK,1,false);
   row_label(x+9,78,right-x-18,24,missing,DIM,1,false);
   int length = top_io_count();
+  struct ListView list = top_io_list(right,h);
+  struct ControlRect first = top_io_heading(list,0);
+  int rates = first.x, column = first.w+6;
+  row_label(x+9,113,rates-x-12,26,tr(T_monitor_name),DIM,1,false);
+  for (int i = 0; i < 3; ++i) {
+    struct ControlRect r = top_io_heading(list,i);
+    bool active = i == top_io_sort;
+    control_face(r.x,r.y,r.w,r.h,active);
+    control_fit_caption(r,tr(top_io_headings[i]),active ? ON_ACCENT : INK,13,true);
+  }
   if (!length) {
-    unsigned empty = strcmp(coverage->value,"0") ? T_top_io_idle : T_monitor_no_reading;
-    label(x,122,tr(empty),DIM,1,right);
+    if (!strcmp(coverage->value,"0")) label(x,150,tr(T_monitor_no_reading),DIM,1,right);
+    else if (top_io_sort == 2) label(x,150,tr(T_top_io_idle),DIM,1,right);
+    else {
+      char idle[100];
+      snprintf(idle,sizeof idle,"%s  0 B/s",tr(top_io_headings[top_io_sort]));
+      label(x,150,idle,DIM,1,right);
+    }
   } else {
-    struct ListView list = top_io_list(right,h);
     struct ScrollBar bar = top_io_bar(right,h);
     if ((size_t)offset > bar.last) offset = (int)bar.last;
     if (health_query.cursor >= length) health_query.cursor = length-1;
-    int column = (list.area.w-114)/3;
-    if (column > 134) column = 134;
-    int rates = list.area.x+list.area.w-25-3*column;
-    const unsigned headings[] = {T_top_io_read,T_top_io_write,T_top_io_total};
-    row_label(x+9,113,rates-x-12,26,tr(T_monitor_name),DIM,1,false);
-    for (int i = 0; i < 3; ++i)
-      row_label(rates+i*column,113,column-6,26,tr(headings[i]),DIM,1,false);
     for (int i = 0; i < list.rows && i+offset < length; ++i) {
       int index = i+offset;
       const struct Row *entry = &rows[index+1];
@@ -3463,7 +3491,14 @@ static void tap_top_io(int x,int y,int right,int h) {
   if (control_contains(control_detail_back(CONTENT_X),x,y)) io_back();
   else if (control_contains((struct ControlRect){right-34,10,34,34},x,y)) start(false);
   else {
-    int row = list_view_hit(top_io_list(right,h),x,y);
+    struct ListView list = top_io_list(right,h);
+    for (int i = 0; i < 3; ++i) {
+      if (count && control_contains(top_io_heading(list,i),x,y)) {
+        top_io_change_sort(i);
+        return;
+      }
+    }
+    int row = list_view_hit(list,x,y);
     if (row >= 0) top_io_open(row+offset);
   }
 }
@@ -4403,6 +4438,10 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
       desktop_invalidate();
       return true;
     }
+  }
+  if (page == TOP_IO && (key == KEY_LEFT || key == KEY_RIGHT)) {
+    top_io_change_sort((top_io_sort+(key == KEY_LEFT ? 2 : 1))%3);
+    return true;
   }
   if (page == TOP_IO && (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_UP || key == KEY_DOWN ||
                          key == KEY_PAGEUP || key == KEY_PAGEDOWN || key == KEY_HOME || key == KEY_END)) {

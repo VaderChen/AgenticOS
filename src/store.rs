@@ -1445,6 +1445,8 @@ impl Store {
                             | crate::workbench_apps::OFFICE
                             | crate::workbench_apps::PRESENTATIONS
                             | crate::workbench_apps::OFFICE_SUITE
+                            | crate::apps::FRESHWATER_ID
+                            | crate::apps::MARINE_ID
                             | crate::apps::NETFLIX_ID
                             | crate::apps::YOURDESK_ID
                             | crate::apps::VNC_SHARE_ID

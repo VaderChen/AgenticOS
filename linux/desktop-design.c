@@ -571,9 +571,12 @@ void desktop_design_receive_message(uint32_t topic,uint64_t changed) {
     desktop_invalidate();
 }
 
+// 指標沿用最近一次繪製的版面，避免每一筆滑鼠移動都重新排版。
+static struct Scene pointer_scene;
 void desktop_design_draw(int width,int height) {
   sync_folder_selection();
   struct Scene s = desktop_scene(width,height);
+  pointer_scene=s;
   enum ThemePreset style = theme_drawing();
   struct ThemeDrawing spec = theme_drawing_spec(style);
   for (int i=0; i<s.count; ++i) {
@@ -642,6 +645,30 @@ static unsigned widget_edges(struct ControlRect r,int x,int y) {
   int grip=corner ? 12 : 4;
   return (left<grip ? EDGE_LEFT : right<grip ? EDGE_RIGHT : 0) |
          (top<grip ? EDGE_TOP : bottom<grip ? EDGE_BOTTOM : 0);
+}
+static enum CursorShape widget_resize_cursor(unsigned edges) {
+  return cursor_for_edges(edges&EDGE_LEFT,edges&EDGE_RIGHT,edges&EDGE_TOP,edges&EDGE_BOTTOM);
+}
+enum CursorShape desktop_design_drag_cursor(void) {
+  if (widget_press.source<0 || desktop_mode()!=HOME_DESKTOP) return POINTER_ARROW;
+  if (widget_press.remove) return POINTER_HAND;
+  if (widget_press.slider) return POINTER_HORIZONTAL;
+  return widget_resize_cursor(widget_press.edges);
+}
+enum CursorShape desktop_design_cursor(int x,int y) {
+  if (desktop_mode()!=HOME_DESKTOP) return POINTER_ARROW;
+  int id=widget_at(&pointer_scene,x,y);
+  if (id<0) return POINTER_ARROW;
+  struct ControlRect face=widget_face(pointer_scene.widgets[id]);
+  unsigned edges=widget_edges(face,x,y);
+  if (edges) return widget_resize_cursor(edges);
+  if (id==THEME_WIDGET_AGENT && control_contains(pointer_scene.prompt,x,y)) return POINTER_TEXT;
+  struct ControlRect close=widget_remove_box(face);
+  if (control_contains(close,x,y)) return POINTER_HAND;
+  if (widget_slider_active(id,face,x,y)) return POINTER_HORIZONTAL;
+  if (face.w>=100 && x>=close.x-16 && x<close.x && y>=close.y && y<close.y+close.h)
+    return POINTER_MOVE;
+  return POINTER_ARROW;
 }
 bool desktop_design_focus_prompt(int x,int y,int width,int height) {
   if (desktop_mode() != HOME_DESKTOP || window_focus() != WIN_NONE) return false;

@@ -115,6 +115,15 @@ int main(void) {
   assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'E'},true));
   assert(!screen_share_key_held(KEY_A) && !session.connected && session.channel==channel[0]);
   assert(request(channel[1],true)==full && received[0]=='F');
+  // 串流全幀沿用緩衝區，但閒置後釋放記憶體。
+  assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'A'},true));
+  assert(request_frame(channel[1],false,true)==full && session.spare);
+  uint8_t *old=session.spare;
+  unsigned allocations=full_captures;
+  assert(request_frame(channel[1],false,true)==full && session.spare==old);
+  assert(full_captures==allocations && received[PACKET_BYTES]!=0);
+  for (int i=0;i<15;i++) assert(request(channel[1],false)==PACKET_BYTES && received[0]=='N');
+  assert(!session.spare);
   rotation = 90;
   assert(request(channel[1],true)==full && received[0]=='F');
   screen_share_presented(&session,&before);

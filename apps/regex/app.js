@@ -11,14 +11,38 @@ document.documentElement.lang=lang==="zh"?"zh-TW":words[lang]?lang:"en";
 document.title=document.querySelector("h1").textContent=t[0];
 for(const [id,i] of Object.entries({sample:1,run:2,source:9,result:10,groups:11,copy:12}))$(id).textContent=t[i];
 document.querySelectorAll(".field").forEach((node,i)=>node.textContent=t[[3,7,8][i]]);
-document.querySelectorAll(".switches span:not(#extract)").forEach((node,i)=>node.textContent="ims"[i]+" · "+t[4+i]);
+document.querySelectorAll(".switches input+span").forEach((node,i)=>node.textContent="ims"[i]+" · "+t[4+i]);
 ["prev","next"].forEach((id,i)=>$(id).setAttribute("aria-label",t[13+i]));
-$("extract").textContent=({zh:"擷取群組為 JSON",ja:"グループを JSON で抽出",ko:"그룹을 JSON으로 추출"})[lang]||"Extract groups as JSON";
+const [operationLabel,extract,split]=({
+  zh:["操作","擷取群組為 JSON","切分為 JSON"],
+  ja:["操作","グループを JSON で抽出","JSON に分割"],
+  ko:["작업","그룹을 JSON으로 추출","JSON으로 분할"]
+})[lang]||["Operation","Extract groups as JSON","Split into JSON"];
+$("operationLabel").textContent=operationLabel;
+const operation=$("operation");
+const [keep,exclude,around,filtered,linesLabel,selected]=({
+  zh:["保留符合行","排除符合行","前後各幾行","篩選結果","原文行號","選取行數"],
+  ja:["一致する行を残す","一致する行を除外","前後の行数","絞り込み結果","元の行番号","選択行数"],
+  ko:["일치하는 줄 유지","일치하는 줄 제외","앞뒤 줄 수","필터 결과","원본 줄 번호","선택한 줄 수"]
+})[lang]||["Keep matching lines","Exclude matching lines","Lines before and after","Filtered text","Source lines","Selected lines"];
+$("context-label").textContent=around;
+const lineMode=()=>operation.value==="keep"||operation.value==="exclude";
+const [specific,ordinal,chosen]=({
+  zh:["指定筆次取代","全文比對筆次（從 1 起算）","已選"],
+  ja:["指定した一致を置換","全文での一致番号（1 から）","選択数"],
+  ko:["지정한 항목 바꾸기","전체 일치 번호 (1부터)","선택"],
+})[lang]||["Replace selected matches","Match numbers across all pages (from 1)","Selected"];
+$("only-label").textContent=ordinal;
+[t[10],extract,extract.replace("JSON","CSV"),split,keep,exclude,specific].forEach((label,i)=>operation.options[i].textContent=label);
 function mode(){
-  $("template").hidden=$("records").checked;
-  $("result").textContent=$("records").checked?"JSON":t[10];
+  const limited=operation.value==="only";
+  $("selection").hidden=$("only").disabled=!limited;
+  $("template").hidden=!limited&&operation.value!=="replace";
+  $("around").hidden=$("context").disabled=operation.value!=="keep";
+  $("groups").textContent=lineMode()?linesLabel:t[11];
+  $("result").textContent=lineMode()?filtered:limited?specific:operation.value==="replace"?t[10]:operation.value==="csv"?"CSV":"JSON";
 }
-$("records").onchange=mode;
+operation.onchange=mode;
 const host=window.webkit?.messageHandlers?.documentEditor;
 let version=0,busy=false;
 function status(text,bad=false){$("status").textContent=text;$("status").className=bad?"error":"";}
@@ -31,13 +55,15 @@ function show(input,data){
   list.replaceChildren();area.replaceChildren();
   let pos=0;
   const read=([a,b])=>chars.slice(a,b).join("");
-  data.matches.forEach(({spans,text},i)=>{
+  data.matches.forEach(({spans,text,line,selected:use},i)=>{
     const [start,end]=spans[0];
     area.append(read([pos,start]));
     const mark=document.createElement("mark");
+    if(use===false)mark.classList.add("skipped");
     mark.textContent=text||"│";area.append(mark);pos=end;
     const entry=document.createElement("details"),label=document.createElement("summary");
-    label.textContent="#"+(data.offset+i+1)+"  ·  "+t[23]+" ["+start+", "+end+")";
+    label.textContent="#"+(line??(data.offset+i+1))+"  ·  "+t[23]+" ["+start+", "+end+")";
+    if(use)label.textContent="✓ "+label.textContent;
     entry.append(label);
     const renderGroups=()=>{
       if(entry.childElementCount>1)return;
@@ -57,7 +83,7 @@ function show(input,data){
     list.append(entry);
   });
   area.append(read([pos,chars.length]));
-  const output=data.records?JSON.stringify(data.records):data.preview;
+  const output=data.records||data.parts?JSON.stringify(data.records??data.parts):data.preview;
   $("preview").textContent=output;
   $("copy").disabled=!output;
   $("results").hidden=false;
@@ -66,13 +92,16 @@ function show(input,data){
   $("prev").disabled=!data.offset;$("next").disabled=data.next_offset===null;
   $("prev").onclick=()=>run(Math.max(0,data.offset-40));
   $("next").onclick=()=>run(data.next_offset);
-  status(data.count?t[15]+" "+data.count+"  ·  "+(data.offset+1)+"–"+(data.offset+data.matches.length):t[16]);
+  status(data.count?(lineMode()?selected:t[15])+" "+data.count+"  ·  "+(data.offset+1)+"–"+(data.offset+data.matches.length)+(data.selected_count?"  ·  "+chosen+" "+data.selected_count:""):t[16]);
 }
 async function run(offset=0){
   if(busy || !$("form").reportValidity())return;
   busy=true;$("run").disabled=true;invalidate();const generation=version;
   status(t[17]);
-  const req={text:$("text").value,pattern:$("pattern").value,...($("records").checked?{records:true}:{replacement:$("replacement").value}),
+  const options=lineMode()?{lines:operation.value,context:operation.value==="keep"?Number($("context").value):0}:
+    operation.value==="only"?{only:$("only").value,replacement:$("replacement").value}:
+    operation.value==="replace"?{replacement:$("replacement").value}:{[operation.value]:true};
+  const req={text:$("text").value,pattern:$("pattern").value,...options,
     flags:["i","m","s"].filter(f=>$(f).checked).join(""),offset};
   try{
     const raw=await host.postMessage("regex\n"+JSON.stringify(req));

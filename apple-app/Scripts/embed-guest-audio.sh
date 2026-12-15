@@ -1,5 +1,5 @@
 #!/bin/sh
-# 建置相容層使用的原生音訊執行期。
+# 建置相容層使用的原生音訊及視訊執行期。
 set -eu
 case "$PLATFORM_NAME" in
     iphoneos) minimum="-miphoneos-version-min=$IPHONEOS_DEPLOYMENT_TARGET" ;;
@@ -22,10 +22,11 @@ mkdir -p "$binary_dir"
 set --
 for architecture in $ARCHS; do set -- "$@" -arch "$architecture"; done
 if [ "$PLATFORM_NAME" = macosx ]; then set -- "$@" -framework CoreAudio; fi
+if [ "${CONFIGURATION:-}" = Debug ]; then set -- "$@" "$SRCROOT/Scripts/guest-video-smoke.m"; fi
 xcrun --sdk "$PLATFORM_NAME" clang "$@" "$minimum" -O2 -fobjc-arc -dynamiclib \
     -install_name '@rpath/GuestAudio.framework/GuestAudio' \
-    -framework AudioToolbox -framework AVFoundation \
-    "$SRCROOT/Native/GuestAudio.m" -o "$binary_dir/GuestAudio"
+    -framework AudioToolbox -framework AVFoundation -framework VideoToolbox -framework CoreVideo -framework CoreMedia \
+    "$SRCROOT/Native/GuestAudio.m" "$SRCROOT/Native/GuestVideo.m" -o "$binary_dir/GuestAudio"
 cat > "$resources/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

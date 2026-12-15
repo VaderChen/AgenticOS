@@ -1,4 +1,7 @@
 #pragma once
+#include "display-cursor.h"
+enum CursorShape desktop_design_cursor(int x,int y);
+enum CursorShape desktop_design_drag_cursor(void);
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

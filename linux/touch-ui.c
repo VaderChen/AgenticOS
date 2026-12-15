@@ -150,6 +150,16 @@ static const struct { enum WindowPlacement placement; unsigned title; const char
   {WINDOW_BOTTOM,T_window_tile_bottom,"Ctrl+Super+Shift+↓",false},
   {WINDOW_LEFT,T_window_pair_columns,"",true},
   {WINDOW_TOP,T_window_pair_rows,"",true},
+  {WINDOW_LEFT_TWO_THIRDS,T_window_left_two_thirds,"Ctrl+Super+9",false},
+  {WINDOW_RIGHT_TWO_THIRDS,T_window_right_two_thirds,"Ctrl+Super+0",false},
+  {WINDOW_LEFT_THIRD,T_window_left_third,"Ctrl+Super+6",false},
+  {WINDOW_CENTER_THIRD,T_window_center_third,"Ctrl+Super+7",false},
+  {WINDOW_RIGHT_THIRD,T_window_right_third,"Ctrl+Super+8",false},
+  {WINDOW_TOP_THIRD,T_window_top_third,"Ctrl+Super+Shift+6",false},
+  {WINDOW_MIDDLE_THIRD,T_window_middle_third,"Ctrl+Super+Shift+7",false},
+  {WINDOW_BOTTOM_THIRD,T_window_bottom_third,"Ctrl+Super+Shift+8",false},
+  {WINDOW_TOP_TWO_THIRDS,T_window_top_two_thirds,"Ctrl+Super+Shift+9",false},
+  {WINDOW_BOTTOM_TWO_THIRDS,T_window_bottom_two_thirds,"Ctrl+Super+Shift+0",false},
   {WINDOW_CENTER,T_window_tile_center,"Ctrl+Super+5",false},
 };
 enum { TERMINAL_CONTEXT_CLEAR = 4, TERMINAL_CONTEXT_MARKS, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
@@ -211,6 +221,7 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_PASTE_LINK]=T_files_paste_link,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,[FILE_SYMLINK]=T_files_create_symlink,
+  [FILE_SELECT_EXTENSION]=T_files_select_extension,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_SELECT_INVERT]=T_files_select_invert,[FILE_SELECT_NONE]=T_files_select_none,
   [FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
   [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_UNDO_RENAME]=T_files_undo_rename,
@@ -267,6 +278,7 @@ static const struct { enum Icon icon; const char *key; } file_menu_style[FILE_AC
   [FILE_PASTE_KEEP_BOTH]={IC_PASTE,NULL}, [FILE_DUPLICATE]={IC_COPY,"Ctrl+D"}, [FILE_SYMLINK]={IC_LINK,NULL},
   [FILE_INFO]={IC_INFO,"Ctrl+I"}, [FILE_ZIP_PACK]={IC_ARCHIVE,NULL}, [FILE_ZIP_UNPACK]={IC_ARCHIVE,NULL},
   [FILE_TRASH]={IC_DELETE,"Delete"}, [FILE_SELECT_ALL]={IC_SELECT_FILES,"Ctrl+A"},
+  [FILE_SELECT_EXTENSION]={IC_SELECT_FILES,"Ctrl+Shift+E"},
   [FILE_SELECT_INVERT]={IC_SELECT_FILES,"Ctrl+Shift+I"}, [FILE_SELECT_NONE]={IC_SELECT_FILES,"Ctrl+Shift+A"},
   [FILE_RENAME]={IC_PATH_EDIT,"F2"}, [FILE_NEW_FILE]={IC_FILE_PLUS,NULL}, [FILE_TAGS]={IC_TAG,NULL},
   [FILE_UNDO_RENAME]={IC_RESTORE,NULL}, [FILE_FAVORITE]={IC_BOOKMARK,NULL}, [FILE_RESTORE]={IC_RESTORE,NULL},
@@ -280,6 +292,7 @@ static void prepare_file_menu(void) {
   int n=context.trash ? (int)(sizeof trash_actions/sizeof *trash_actions) : file_context_rows()+context.git_status;
   for (int i=0;i<n;i++) available[available_file_action(i)]=true;
   available[FILE_SVN]=available[FILE_GIT_STATUS];
+  available[FILE_SELECT_EXTENSION]=files_can_transfer(FILE_SELECT_EXTENSION);
   available[FILE_OPEN_ENTRY]=files_can_transfer(FILE_OPEN_ENTRY);
   available[FILE_PREVIEW_ENTRY]=files_can_transfer(FILE_PREVIEW_ENTRY);
   const enum FileAction primary[]={FILE_OPEN_ENTRY,FILE_PREVIEW_ENTRY,FILE_OPEN_WITH,FILE_RESTORE,FILE_RESTORE_TO,
@@ -812,6 +825,7 @@ static void character(char c) {
   if (window_focus()==WIN_VAULT) { vault_view_character(c); return; }
   if (window_focus()==WIN_INSTALL) { install_view_character(c); return; }
   if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
+  if (window_focus()==WIN_YOURDESK_HOST) { yourdesk_host_character(c); return; }
   struct RemoteViewer *remote=remote_viewer(window_focus());
   if (remote && remote_viewer_editing(remote)) { remote_viewer_character(remote,c); return; }
   if (window_focus() == WIN_BLUETOOTH) { bluetooth_character(c); return; }
@@ -917,6 +931,8 @@ static void keyboard_accept(void) {
     video_view_end_edit();
   } else if (focus == WIN_MEDIA && media_view_editor()) {
     if (!media_view_submit()) return;
+  } else if (focus==WIN_YOURDESK_HOST) {
+    yourdesk_host_key(KEY_ENTER,true,false);
   } else if (remote_viewer(focus) && remote_viewer_editing(remote_viewer(focus))) {
     if (!remote_viewer_accept(remote_viewer(focus))) return;
   } else if (focus == WIN_FILE_PICKER && file_picker_editor()) {
@@ -2406,7 +2422,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     return;
   }
   if (id == WIN_VNC_SHARE) { vnc_share_tap(x,y,w); return; }
-  if (id == WIN_YOURDESK_HOST) { yourdesk_host_tap(x,y,w,h); return; }
+  if (id == WIN_YOURDESK_HOST) { yourdesk_host_tap(x,y,w,h); if (!yourdesk_host_editing()) keyboard_hide(); return; }
   if (remote_viewer(id)) {
     remote_viewer_tap(remote_viewer(id),x,y,w,h);
     if (!remote_viewer_editing(remote_viewer(id))) keyboard_hide();
@@ -2663,6 +2679,7 @@ static bool editable(enum WinId id) {
   case WIN_TERMINAL: return true;
   case WIN_TEXT_EDITOR: return text_editor_editing();
   case WIN_VAULT: return vault_view_editing();
+  case WIN_YOURDESK_HOST: return yourdesk_host_editing();
   case WIN_VNC_VIEWER: case WIN_YOURDESK: return remote_viewer_editing(remote_viewer(id));
   default: return desktop_clipboard_editor() != NULL;
   }
@@ -2704,7 +2721,7 @@ static void paste_text(enum WinId id,char text[CLIPBOARD_CAPACITY]) {
   } else if (id == WIN_CALCULATOR) {
     calculator_paste(text);
   } else if (remote_viewer(id)) {
-    input_paste_line(text,character);
+    if (!remote_viewer_paste_name(remote_viewer(id),text)) input_paste_line(text,character);
   } else if (id == WIN_VAULT) {
     vault_view_paste(text);
   } else if (id == WIN_TERMINAL && terminal_input_editor()) {
@@ -2839,6 +2856,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   case WIN_FILES: return files_focus_input(x,y,w);
   case WIN_VIDEO: return video_view_focus_input(x,y,w);
   case WIN_MEDIA: return media_view_focus_input(x,y,w);
+  case WIN_YOURDESK_HOST: return yourdesk_host_focus_input(x,y,w);
   case WIN_VNC_VIEWER: case WIN_YOURDESK: return remote_viewer_focus_input(remote_viewer(id),x,y,w);
   case WIN_FILE_PICKER: return file_picker_focus_input(x,y,w);
   case WIN_TEXT_EDITOR: return text_editor_context_field(x,y,w,h);
@@ -3345,11 +3363,19 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       rounded(x,y,20,16,3,enabled ? ACCENT : DIM);
       rounded(x+1,y+1,18,14,2,ROW_SURFACE);
       if (tile == WINDOW_CENTER) rect(x+5,y+4,10,8,enabled ? ACCENT : DIM);
+      else if (tile == WINDOW_TOP_TWO_THIRDS || tile == WINDOW_BOTTOM_TWO_THIRDS)
+        rect(x+2,y+(tile == WINDOW_TOP_TWO_THIRDS ? 2 : 6),16,8,enabled ? ACCENT : DIM);
+      else if (tile >= WINDOW_TOP_THIRD && tile <= WINDOW_BOTTOM_THIRD)
+        rect(x+2,y+2+4*(tile-WINDOW_TOP_THIRD),16,3,enabled ? ACCENT : DIM);
+      else if (tile == WINDOW_LEFT_TWO_THIRDS || tile == WINDOW_RIGHT_TWO_THIRDS)
+        rect(x+(tile == WINDOW_LEFT_TWO_THIRDS ? 2 : 8),y+2,10,12,enabled ? ACCENT : DIM);
+      else if (tile >= WINDOW_LEFT_THIRD && tile <= WINDOW_RIGHT_THIRD)
+        rect(x+2+6*(tile-WINDOW_LEFT_THIRD),y+2,4,12,enabled ? ACCENT : DIM);
       else rect(x+(left_side || wide ? 2 : 11),y+(bottom ? 9 : 2),wide ? 16 : 7,side ? 12 : 5,
            enabled ? ACCENT : DIM);
       if (window_tiles[row].pair)
         rect(x+(wide ? 2 : 11),y+(wide ? 9 : 2),wide ? 16 : 7,side ? 12 : 5,DIM);
-      if (i && (tile == WINDOW_CENTER || window_tiles[row].title == T_window_tile_top_left || window_tiles[row].title == T_window_tile_top ||
+      if (i && (tile == WINDOW_TOP_THIRD || tile == WINDOW_LEFT_TWO_THIRDS || tile == WINDOW_LEFT_THIRD || tile == WINDOW_CENTER || window_tiles[row].title == T_window_tile_top_left || window_tiles[row].title == T_window_tile_top ||
                 window_tiles[row].title == T_window_pair_columns)) rect(r.x+7,r.y,r.w-14,1,LINE);
       left = 34;
     } else if ((context.title && panel == &context.root && context_title_submenu(row)) ||
@@ -4382,7 +4408,8 @@ static void floating_keyboard_draw(int w,int h) {
     else if (focus == WIN_REPLY_QUESTION) caption = tr(T_plan_question_custom);
     else if (focus == WIN_FOLLOWUPS) caption = tr(T_reply_followup_edit);
     else if (focus == WIN_VIDEO && video_view_editor()) caption = video_view_editor();
-    else if (focus == WIN_MEDIA && media_view_editor()) caption = tr(T_media_open_stream);
+    else if (focus == WIN_MEDIA && media_view_editor()) caption = tr(media_view_time_field() ? T_media_go_time : T_media_open_stream);
+    else if (focus==WIN_YOURDESK_HOST) caption=tr(T_yd_password);
     else if (remote_viewer(focus) && remote_viewer_editing(remote_viewer(focus))) caption = tr(remote_viewer_caption(remote_viewer(focus)));
     else if (focus == WIN_FILE_PICKER && file_picker_editor()) caption = file_picker_editor();
     else if (focus == WIN_NONE || focus == WIN_PLANS || focus == WIN_APPS || focus == WIN_CONSOLE) caption = desktop_editor();
@@ -4688,7 +4715,10 @@ bool linux_surface_key(unsigned key, bool down) {
     }
     return true;
   }
-  if (windows_switcher_key(key,down,alt,shift)) return true;
+  if (windows_switcher_key(key,down,alt,shift)) {
+    if (down && !windows_switcher_active()) panel_activation_key = key;
+    return true;
+  }
   if (!ctrl && !command && !alt && windows_locker_key(key,down,shift)) return true;
   if (key == KEY_F4 && alt && !ctrl && !command && !shift) {
     if (down) {
@@ -4800,6 +4830,13 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) shell_menu_close();
     return true;
   }
+  if (ctrl && command && !alt && shift && key>=KEY_6 && key<=KEY_0 && window_focus()!=WIN_NONE) {
+    if (down) {
+      window_place(window_focus(),WINDOW_TOP_THIRD+(key-KEY_6));
+      shell_menu_close();
+    }
+    return true;
+  }
   if (ctrl && command && !alt && shift && (key == KEY_UP || key == KEY_DOWN) && window_focus() != WIN_NONE) {
     if (down) {
       window_place(window_focus(),key == KEY_UP ? WINDOW_TOP : WINDOW_BOTTOM);
@@ -4861,10 +4898,13 @@ bool linux_surface_key(unsigned key, bool down) {
       clipboard_action(false);
     else if (shift && key == KEY_INSERT) clipboard_action(true);
     else if (terminal_find_editor()) {
-      if (key == KEY_ESCAPE) {
+      if (key == KEY_B && clipboard_modifiers && !alt && !shift) {
+        terminal_find_toggle_word();
+      } else if (key == KEY_ESCAPE) {
         terminal_find_close();
         keyboard_hide();
-      } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      } else if (key == KEY_ENTER || key == KEY_KP_ENTER ||
+                 (key == KEY_F3 && !alt && !clipboard_modifiers)) {
         if (!desktop_commit_input()) {
           terminal_find_move(shift ? 1 : -1);
           keyboard_hide();
@@ -4970,8 +5010,8 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !alt && shift &&
-      (key == KEY_A || key == KEY_I)) {
-    if (down) files_transfer(key == KEY_A ? FILE_SELECT_NONE : FILE_SELECT_INVERT);
+      (key == KEY_A || key == KEY_I || (key == KEY_E && files_can_transfer(FILE_SELECT_EXTENSION)))) {
+    if (down) files_transfer(key == KEY_A ? FILE_SELECT_NONE : key == KEY_E ? FILE_SELECT_EXTENSION : FILE_SELECT_INVERT);
     return true;
   }
   if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && key == KEY_D &&
@@ -5374,7 +5414,11 @@ bool linux_surface_key(unsigned key, bool down) {
     return handled;
   }
   if (target == WIN_VNC_SHARE) return vnc_share_key(key,down);
-  if (target == WIN_YOURDESK_HOST) return yourdesk_host_key(key,down);
+  if (target == WIN_YOURDESK_HOST) {
+    if (!ctrl && !command && !alt) yourdesk_host_key(key,down,shift);
+    if (down && !yourdesk_host_editing()) keyboard_hide();
+    return true;
+  }
   if (target == WIN_MEDIA) {
     if (!alt && !shift && (key == KEY_F11 || (clipboard_modifiers && key == KEY_F && !media_view_editor()))) {
       if (down) {

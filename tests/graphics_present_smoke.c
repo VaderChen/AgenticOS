@@ -911,7 +911,7 @@ static void check_cursor_scanout(void) {
   force_present = true;
   linux_surface_frame(false);
   assert(kms && !linux_surface_busy() && linux_recording_frame_ready());
-  struct DesktopCursor pointer = {15,19,0xfaf0e5,0x112233};
+  struct DesktopCursor pointer = {15,19,0xfaf0e5,0x112233,POINTER_ARROW};
   unsigned flips = scanout_flips;
   uint64_t requests = mock_transfer.requests;
   assert(linux_surface_cursor(&pointer,true) == CURSOR_PREPARED && !scanout.cursor);

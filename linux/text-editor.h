@@ -30,6 +30,7 @@ void text_editor_copy(bool cut);
 void text_editor_move_lines(bool downward,bool duplicate);
 bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut);
 void text_editor_tap(int x,int y,int w,int h,bool extend);
+bool text_editor_pointer_field(int x,int y,int w,int h);
 bool text_editor_context_field(int x,int y,int w,int h);
 void text_editor_draw(int w,int h);
 void text_editor_scroll(int lines,int h);

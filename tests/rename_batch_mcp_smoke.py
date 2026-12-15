@@ -65,6 +65,15 @@ with tempfile.TemporaryDirectory() as home:
     for pos, expected in [("before", ["009-圖.txt", "010-圖"]), ("after", ["圖-009.txt", "圖-010"])]:
         rows = preview("number", "圖", ["a.txt", "d.v1"], start="009", position=pos)["rows"]
         assert [r["new"] for r in rows] == expected
+    custom = dict(mode="number", start="099", position="before", separator="_", names=["a.txt", "d.v1"])
+    original = mcp(op, dict(path=str(folder), request=json.dumps(custom)))
+    assert [r["new"] for r in original["rows"]] == ["099_a.txt", "100_d.v1"]
+    ui = run("--files", "--ui", "rename-preview", folder, "number-with", "", "099", "before", "_", "a.txt", "d.v1")
+    assert ui.splitlines()[0].split("\t")[1] == original["token"]
+    assert preview("number", "", ["a.txt"], start="02", position="after", separator="")["rows"][0]["new"] == "a02.txt"
+    assert preview("number", "", ["a.txt"], start="02", position="after")["rows"][0]["new"] == "a-02.txt"
+    for bad_sep in ["/", "a\0", "界"*86, None]:
+        run("--files", "rename-preview-json", folder, data=json.dumps(dict(custom,separator=bad_sep)), ok=False)
     for bad in [dict(names=n) for n in [[], [".."], ["a/b"], ["a\0"], ["a", "a"], list(map(str, range(65)))]] + [
             dict(mode="number"), dict(mode="replace"), dict(unknown=True), dict(text="/")]:
         request = dict(mode="prefix", text="x", names=names)
@@ -90,6 +99,14 @@ with tempfile.TemporaryDirectory() as home:
     prior_args = dict(path, undo_id=prior["id"])
     assert mcp(undo, prior_args) == dict(restored=2, remaining=0, error=None)
     assert (folder / "a.txt").read_text() == "a.txt"
+    numbered = dict(path, request=json.dumps(custom))
+    token = mcp(op, numbered)["token"]
+    mcp(apply, dict(path, request=json.dumps(dict(custom,separator="")), token=token), ok=False)
+    result = mcp(apply, dict(numbered, token=token))
+    assert result["renamed"] == 2 and (folder / "099_a.txt").read_text() == "a.txt"
+    assert (folder / "100_d.v1").is_dir()
+    assert mcp(undo, dict(path,undo_id=result["undo_id"]))["restored"] == 2
+    assert (folder / "d.v1").is_dir() and (folder / "a.txt").read_text() == "a.txt"
     token = mcp(op, args)["token"]
     mcp(apply, dict(args, token=token, request=json.dumps(dict(mode="prefix", text="z", names=names))), ok=False)
     applied = mcp(apply, dict(args, token=token))
@@ -114,4 +131,24 @@ with tempfile.TemporaryDirectory() as home:
     assert mcp(status, path)["changed"] == 1
     mcp(undo, dict(path, undo_id=result["undo_id"]), ok=False)
     assert (folder / "q.txt").read_text() == "變更" and not (folder / "a.txt").exists()
+    for name in ("筆記", ".env", "照片.raw.jpg", "照片.raw.png"):
+        (folder / name).write_text(name)
+    (folder / "link.dat").symlink_to("筆記")
+    files = ["筆記", ".env", "照片.raw.jpg", "d.v1", "link.dat"]
+    change = dict(path, request=json.dumps(dict(mode="extension", text=".txt", names=files)))
+    plan = mcp(op, change)
+    assert plan == preview("extension", ".txt", files)
+    assert [r["new"] for r in plan["rows"]] == ["筆記.txt", ".env.txt", "照片.raw.txt", "d.v1", "link.dat"]
+    assert preview("extension", "", files)["rows"][2]["new"] == "照片.raw"
+    assert preview("extension", "", [".env"])["unchanged"] == 1
+    assert preview("extension", "txt", ["照片.raw.jpg", "照片.raw.png"])["blocked"] == 2
+    assert preview("extension", "png", ["照片.raw.jpg"])["token"] is None
+    for bad in [".", "..", "tar.gz", "x/y", " ", "x\n"]:
+        run("--files", "rename-preview-json", folder, data=json.dumps(dict(mode="extension",text=bad,names=files)), ok=False)
+    result = mcp(apply, dict(change, token=plan["token"]))
+    assert result["renamed"] == 3 and result["unchanged"] == 2
+    assert (folder / "照片.raw.txt").read_text() == "照片.raw.jpg"
+    assert mcp(undo, dict(path,undo_id=result["undo_id"]))["restored"] == 3
+    assert (folder / "link.dat").read_text() == "筆記" and (folder / ".env").read_text() == ".env"
+    print("新增、替換、移除副檔名及保留目錄、連結和檔案內容通過")
     print("批次更名預覽、套用、跨介面復原、衝突及過期紀錄檢查通過")

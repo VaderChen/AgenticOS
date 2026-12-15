@@ -75,6 +75,10 @@ def main():
         service = SimpleNamespace(images=gen, ensure_loaded=lambda: "chat", unload=lambda idle: "not loaded")
         assert configure(service) is None
         (root / "engine/sd-server").touch(mode=0o755)
+        for model, encoder in [("uncanny-chroma-v1.3-flash", "--t5xxl"),
+                               ("ernie-image-turbo-unfiltered-q8", "--llm")]:
+            assert module["schedule"](dict(model_name=model)) == []
+            assert module["encoder_flag"](dict(model_name=model)) == encoder
         cfg.update(model_name="z-image-turbo", quant="Q4_K")
         worker = configure(service)
         assert module["schedule"](cfg) == []

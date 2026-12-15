@@ -1,4 +1,8 @@
 "use strict";
+const setText = (node,text) => { node.textContent=text; };
+const listen = (node,...args) => node.addEventListener(...args);
+const aria = (node,key,value) => node.setAttribute("aria-"+key,value);
+const makeElement = tag => document.createElement(tag);
 const $ = id => document.getElementById(id);
 const translations = JSON.parse($("office-translations").content.textContent);
 const locale = navigator.language.split("-")[0];
@@ -15,18 +19,35 @@ const host = window.webkit?.messageHandlers?.documentEditor;
 const editor = $("text"), block = $("block"), modal = $("discard-modal");
 const changes = new Map();
 const appended = [];
+let slideOrder;
+const moveSlide=document.createElement("button");
+moveSlide.type="button";
+moveSlide.id="move-slide";
+moveSlide.textContent=({zh:"移至",ja:"移動",ko:"이동"})[locale] || "Move to";
+$("slide-go").append(moveSlide);
+moveSlide.onclick=()=>{
+  const part=$("slide-target").valueAsNumber;
+  if (!$("slide-go").reportValidity() || !view || part===view.part) return;
+  if (!view.revision || changes.size || appended.length || editor.value!==baseline) {
+    status(({zh:"請先儲存文字和新增的投影片，再移動頁面",ja:"移動前に編集と追加を保存してください",ko:"이동 전에 편집 내용과 새 슬라이드를 저장하세요"})[locale] || "Save edits and new slides before moving.");
+    return;
+  }
+  const order=slideOrder?.slice() || Array.from({length:view.parts},(_,i)=>i+1);
+  order.splice(part-1,0,...order.splice(view.part-1,1));
+  operation("page",{slide_order:order,part,page:part,offset:0,preview:true});
+};
 const utf8 = new TextEncoder();
 const editHistory = new OfficeEditHistory();
 let view = null, visiblePage = null, baseline = "", busy = false, available = {};
 let lastSelection = 0;
 let undoneDraft = null;
-$("strike").textContent = ({zh:"刪除線",ja:"取り消し線",ko:"취소선"})[locale] || "Strikethrough";
+setText($("strike"),({zh:"刪除線",ja:"取り消し線",ko:"취소선"})[locale] || "Strikethrough");
 const positions=["normal","superscript","subscript"];
 const effects = {bold:1,italic:2,underline:4,strike:8,superscript:16,subscript:32};
 const positionLabels=({zh:["上標","下標"],ja:["上付き文字","下付き文字"],ko:["위 첨자","아래 첨자"]})[locale] || ["Superscript","Subscript"];
 positionLabels.forEach((label,i)=>$(positions[i+1]).textContent=label);
 const styledText = $("styled-text");
-styledText.setAttribute("aria-label",t[46]);
+aria(styledText,"label",t[46]);
 let draft, typing, inputRange;
 const layoutVersions = new Map();
 
@@ -77,7 +98,7 @@ function formatRanges(map, base) {
   return spans;
 }
 function textChange(before, after, selection) {
-  const old = Array.from(before), next = Array.from(after);
+  const old = [...before], next = [...after];
   const common = Math.min(old.length,next.length);
   let prefix=0, suffix=0;
   // 相鄰相同字元可能有不同樣式，以實際輸入位置消除字串差分的歧義。
@@ -96,10 +117,10 @@ function moveFormat(map, change, insertion) {
   return next;
 }
 function sourceFormat(before, after, marks, savedRuns, runs, caret) {
-  if (!before.length) return new Float64Array(Array.from(after).length).fill(caret);
-  const map = formatMap(marks,Array.from(before).length);
+  if (!before.length) return new Float64Array([...after].length).fill(caret);
+  const map = formatMap(marks,[...before].length);
   if (!runs || !savedRuns || runs.length!==savedRuns.length) return moveFormat(map,textChange(before,after));
-  const old = Array.from(before), text = Array.from(after), next = new Float64Array(text.length);
+  const old = [...before], text = [...after], next = new Float64Array(text.length);
   let start=0, offset=0;
   for (let i=0;i<runs.length;i++) {
     const oldEnd = start+savedRuns[i], newEnd = offset+runs[i];
@@ -118,7 +139,7 @@ function syncDraft() {
   if (draft.text===editor.value) return;
   if (editor.value.length>8192) { styledText.hidden=true; return; }
   const edit = textChange(draft.text,editor.value,inputRange);
-  const old = formatMap(draft.marks,Array.from(draft.text).length);
+  const old = formatMap(draft.marks,[...draft.text].length);
   const insertion = typing && typing.at===edit.prefix ? typing.value : undefined;
   const marks = formatRanges(moveFormat(old,edit,insertion ?? (!old.length ? draft.caret : undefined)));
   const runs = editedRunLengths(edit,draft.runs);
@@ -131,11 +152,11 @@ function renderFormat() {
   styledText.hidden = !draft.marks.length;
   const fragment = document.createDocumentFragment();
   if (!styledText.hidden) {
-    const letters = Array.from(draft.text);
+    const letters = [...draft.text];
     let previous=0;
     for (const mark of draft.marks) {
       if (previous<mark.start) fragment.append(letters.slice(previous,mark.start).join(""));
-      const node = document.createElement("span");
+      const node = makeElement("span");
       if (mark.bold) node.style.fontWeight="bold";
       if (mark.italic) node.style.fontStyle="italic";
       node.style.textDecoration=[mark.underline && "underline",mark.strike && "line-through"].filter(Boolean).join(" ");
@@ -149,7 +170,7 @@ function renderFormat() {
       }
       if (mark.fontColor) node.style.color=mark.fontColor;
       if (mark.fontSize) node.style.fontSize=(mark.fontSize*(mark.baseline && mark.baseline!=="normal" ? 0.75 : 1))+"pt";
-      node.textContent=letters.slice(mark.start,mark.end).join("");
+      setText(node,letters.slice(mark.start,mark.end).join(""));
       fragment.append(node);
       previous=mark.end;
     }
@@ -164,9 +185,9 @@ const alignNames=({
   ko:["왼쪽 맞춤","가운데 맞춤","오른쪽 맞춤","양쪽 맞춤"]
 })[locale] || ["Align Left","Center","Align Right","Justify"];
 function formatAction(id,label,path) {
-  const button=document.createElement("button");
+  const button=makeElement("button");
   button.id=button.dataset.aosIcon=id;
-  button.textContent=label;
+  setText(button,label);
   const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="2" stroke-linejoin="round" d="'+path+'"/></svg>';
   button.style.setProperty("--aos-icon",'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
   button.onmousedown=event=>event.preventDefault();
@@ -178,13 +199,13 @@ const sizeLabels=({
   ja:["フォントサイズ（ポイント）","継承","混在","サイズをリセット"],
   ko:["글꼴 크기(pt)","상속","혼합","글꼴 크기 초기화"]
 })[locale] || ["Font size (pt)","Inherit","Mixed","Reset font size"];
-const fontSize=document.createElement("input"), sizes=document.createElement("datalist");
+const fontSize=makeElement("input"), sizes=makeElement("datalist");
 fontSize.id="font-size";
 fontSize.type="number";
 fontSize.min="1";
 fontSize.max="400";
 fontSize.title=sizeLabels[0];
-fontSize.setAttribute("aria-label",sizeLabels[0]);
+aria(fontSize,"label",sizeLabels[0]);
 fontSize.style.cssText="width:7.2em;max-width:100%;font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px";
 sizes.id="font-sizes";
 for (const pt of [8,9,10,10.5,11,12,14,16,18,20,22,24,26,28,32,36,40,44,48,54,60,66,72,80,96]) {
@@ -199,7 +220,7 @@ function showSize(selected,start,end) {
   let size=0;
   if (draft && selected?.editable) {
     if (start===end) {
-      const pos=Math.min(start,Array.from(draft.text).length-1);
+      const pos=Math.min(start,[...draft.text].length-1);
       const mark=draft.marks.find(m=>m.start<=pos && pos<m.end);
       size=sizeOf(typing?.value ?? (draft.text ? styleBits(mark) : draft.caret));
     } else {
@@ -242,7 +263,7 @@ fontSize.onkeydown=event=>{
   }
 };
 // 色盤的固定結構和樣式放在編輯器腳本，避免超過桌面 HTML 訊息上限。
-const colorStyle=document.createElement("style");
+const colorStyle=makeElement("style");
 colorStyle.textContent=`#font-color,#highlight{position:relative}
 #font-color::after,#highlight::after{content:"";position:absolute;bottom:3px;left:21%;width:58%;height:4px;background:var(--sample);border-radius:1px;outline:1px solid var(--line)}
 #color-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;margin:12px 0}
@@ -270,14 +291,14 @@ const colorButton=formatAction("font-color",colorLabels[0],"M5 17L11 3h2l6 14M7 
 const highlightLabel=({zh:"螢光筆",ja:"蛍光ペン",ko:"텍스트 강조 색"})[locale] || "Text Highlight Color";
 const marker=formatAction("highlight",highlightLabel,"M4 16l3-5 9-9 6 6-9 9-5 1zM7 11l6 6M4 16l-2 3h6");
 $("underline").after(marker,colorButton);
-marker.setAttribute("aria-haspopup","dialog");
+aria(marker,"haspopup","dialog");
 const colorDialog=$("color-dialog"), colorInput=$("color-value");
-colorButton.setAttribute("aria-haspopup","dialog");
-$("color-heading").textContent=colorLabels[0];
-$("color-label").textContent=colorLabels[1];
-$("color-inherit").textContent=colorLabels[2];
-$("color-apply").textContent=$("apply").textContent;
-$("color-cancel").textContent=$("cancel").textContent;
+aria(colorButton,"haspopup","dialog");
+setText($("color-heading"),colorLabels[0]);
+setText($("color-label"),colorLabels[1]);
+setText($("color-inherit"),colorLabels[2]);
+setText($("color-apply"),$("apply").textContent);
+setText($("color-cancel"),$("cancel").textContent);
 let colorTarget;
 function closeColor() {
   const target=colorTarget;
@@ -303,27 +324,27 @@ const fontColors=[
   "FF8080","FFD966","86EFAC","67E8F9","93C5FD","D8B4FE"
 ];
 function swatchFor(hex) {
-  const swatch=document.createElement("button"), rgb="#"+hex;
+  const swatch=makeElement("button"), rgb="#"+hex;
   swatch.type="button";
   swatch.title=rgb;
-  swatch.setAttribute("aria-label",rgb);
+  aria(swatch,"label",rgb);
   swatch.style.background=rgb;
   swatch.onclick=()=>paintColor(rgb);
   return swatch;
 }
 colorButton.onclick=marker.onclick=event=>{
   const button=event.currentTarget, marking=button===marker;
-  $("color-heading").textContent=marking ? highlightLabel : colorLabels[0];
+  setText($("color-heading"),marking ? highlightLabel : colorLabels[0]);
   $("color-grid").style.gridTemplateColumns="repeat("+(marking?4:6)+",minmax(0,1fr))";
   $("color-grid").replaceChildren(...(marking ? highlights : fontColors).map(swatchFor));
   colorInput.disabled=colorInput.hidden=$("color-label").hidden=$("color-apply").hidden=marking;
   colorTarget={marking,block:view.blocks[block.selectedIndex],text:editor.value,typing,
-    selection:[editor.selectionStart,editor.selectionEnd,editor.selectionDirection]};
+    selection:editorSelection()};
   const rgb=button.dataset.color;
   colorInput.value=rgb || "";
   colorInput.placeholder=rgb || "#RRGGBB";
-  $("color-status").textContent=rgb || (button.dataset.mixed==="true" ? colorLabels[3] : colorLabels[2]);
-  for (const swatch of $("color-grid").children) swatch.setAttribute("aria-pressed",swatch.title===rgb);
+  setText($("color-status"),rgb || (button.dataset.mixed==="true" ? colorLabels[3] : colorLabels[2]));
+  for (const swatch of $("color-grid").children) aria(swatch,"pressed",swatch.title===rgb);
   colorDialog.showModal();
   // 焦點跟隨目前的色票，避免首格和目前顏色同時出現焦點框。
   ($("color-grid").querySelector('[aria-pressed="true"]') || (marking ? $("color-grid").firstChild : colorInput)).focus();
@@ -365,16 +386,16 @@ const brushLabels=({
 })[locale] || ["Format Painter","Drag over text or select and press Enter. Esc cancels.","Repeat"];
 const painter=formatAction("format-painter",brushLabels[0],
   "M3 3h15v7H3zM18 6h3v7h-9v3M10 16h4v6h-4z");
-const brushHint=document.createElement("small");
+const brushHint=makeElement("small");
 brushHint.setAttribute("role","status");
 $("text-label").after(brushHint);
 let brush=null;
 function setBrush(next) {
   brush=next;
   painter.disabled=busy || (!brush && !view?.blocks[block.selectedIndex]?.editable);
-  painter.setAttribute("aria-pressed",!!brush);
+  aria(painter,"pressed",!!brush);
   brushHint.hidden=!brush;
-  brushHint.textContent=brush ? (brush.repeat ? brushLabels[2]+" · " : "")+brushLabels[1] : "";
+  setText(brushHint,brush ? (brush.repeat ? brushLabels[2]+" · " : "")+brushLabels[1] : "");
   editor.style.cursor=brush ? "crosshair" : "";
 }
 setBrush(null);
@@ -384,11 +405,11 @@ painter.onclick=event=>{
     setBrush(event.detail===2 ? {...brush,repeat:true} : null);
     return;
   }
-  const selection=[editor.selectionStart,editor.selectionEnd,editor.selectionDirection];
+  const selection=editorSelection();
   const [start,end]=range();
   if (!commit()) return;
   restoreSelection(selection);
-  const map=formatMap(draft.marks,Array.from(draft.text).length);
+  const map=formatMap(draft.marks,[...draft.text].length);
   const value=(start===end ? typing?.value : undefined) ?? map[Math.min(start,map.length-1)] ?? draft.caret;
   setBrush({value,repeat:event.shiftKey});
 };
@@ -396,8 +417,8 @@ function paintSelection() {
   if (!brush || busy || modal.open || editor.readOnly || editor.selectionStart===editor.selectionEnd) return;
   if (toggleFormat(painter.id) && !brush.repeat) setBrush(null);
 }
-editor.addEventListener("mouseup",event=>{ if (event.button===0) paintSelection(); });
-document.addEventListener("keydown",event=>{
+listen(editor,"mouseup",event=>{ if (event.button===0) paintSelection(); });
+listen(document,"keydown",event=>{
   if (!brush || event.isComposing || document.querySelector("dialog[open]")) return;
   if (event.key==="Escape") {
     event.preventDefault();
@@ -410,6 +431,41 @@ document.addEventListener("keydown",event=>{
 const clearEffects=formatAction("clear-effects",({
   zh:"清除文字效果",ja:"文字効果を解除",ko:"텍스트 효과 지우기"
 })[locale] || "Clear Text Effects","M2 17L8 3h2l4 9M5 11h8M9 17l8-8 5 5-7 7h-2zM13 13l5 5M14 21h8");
+const changeCase=formatAction("change-case",({
+  zh:"切換大小寫",ja:"大文字と小文字を切り替え",ko:"대소문자 전환"
+})[locale] || "Change Case","M1 19L7 4l6 15M3 14h8M22 10v9M22 14a4 4 0 1 0 0 1");
+aria(changeCase,"keyshortcuts","Shift+F3");
+listen(editor,"keydown",event=>{
+  if (event.key==="F3" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    event.preventDefault();
+    changeCase.click();
+  }
+});
+changeCase.onclick=()=>{
+  const [start,end]=range();
+  const selection=editorSelection(), a=selection[0];
+  if (start===end || !commit()) return;
+  restoreSelection(selection);
+  const chars=[...draft.text], source=chars.slice(start,end).join("");
+  const convert=source.toUpperCase()===source ? "toLowerCase" : "toUpperCase";
+  const result=source[convert]();
+  if (source===result) return;
+  const text=chars.slice(0,start).join("")+result+chars.slice(end).join("");
+  if (!validBlockText(text)) return status(t[28]);
+  // 依原字元分配展開後的樣式與文字區段，整段轉換保留希臘文詞尾規則。
+  const map=Array.from(formatMap(draft.marks,chars.length)), runs=draft.runs?.slice();
+  let run=0, limit=runs?.[0];
+  for (let i=start;i<end;i++) {
+    while (i>=limit) limit+=runs[++run];
+    const count=[...chars[i][convert]()].length;
+    if (count>1) {
+      map[i]=Array(count).fill(map[i]);
+      if (runs) runs[run]+=count-1;
+    }
+  }
+  if (!recordEdit(block.selectedIndex,text,runs,formatRanges(map.flat()),selection)) return status(t[26]);
+  restoreSelection([a,a+result.length,selection[2]]);
+};
 const resetName=({zh:"沿用樣式對齊",ja:"スタイルの配置に戻す",ko:"스타일 맞춤 복원"})[locale] || "Restore Style Alignment";
 const alignButtons=[...alignments,"inherit"].map((mode,i)=>{
   const x=[3,6,9,3][i], width=i===3?18:12;
@@ -417,9 +473,9 @@ const alignButtons=[...alignments,"inherit"].map((mode,i)=>{
     "M3 4h18M3 9h12M3 14h5M3 19h5M15 11l-4 4 4 4M11 15h7a3 3 0 0 1 0 6h-2" :
     "M3 5h18M"+x+" 10h"+width+"M3 15h18M"+x+" 20h"+width);
   const key="LERJ"[i];
-  if (key) button.setAttribute("aria-keyshortcuts","Control+"+key+" Meta+"+key);
+  if (key) aria(button,"keyshortcuts","Control+"+key+" Meta+"+key);
   button.onclick=()=>{
-    const selection=[editor.selectionStart,editor.selectionEnd,editor.selectionDirection];
+    const selection=editorSelection();
     if (busy || !commit()) return;
     const index=block.selectedIndex, item=view.blocks[index];
     if (item.alignment!==mode && !recordEdit(index,item.text,item.runLengths,item.marks||[],selection,mode)) status(t[26]);
@@ -427,8 +483,56 @@ const alignButtons=[...alignments,"inherit"].map((mode,i)=>{
   };
   return button;
 });
+const spacingKeys=["lineSpacing","spaceBefore","spaceAfter","indentLeft","indentRight"];
+const spacingLabels=({
+  zh:["行距","段前","段後","左縮排","右縮排","自訂"],ja:["行間","段落前","段落後","左インデント","右インデント","カスタム"],
+  ko:["줄 간격","단락 앞","단락 뒤","왼쪽 들여쓰기","오른쪽 들여쓰기","사용자 지정"]
+})[locale]||["Line spacing","Before","After","Left indent","Right indent","Custom"];
+const spacingOf=item=>Object.fromEntries(spacingKeys.map(key=>[key,item?.[key]??"inherit"]));
+const spacingControls=spacingKeys.map((key,index)=>{
+  const select=makeElement("select"),label=spacingLabels[index];
+  select.id=["line-spacing","space-before","space-after","indent-left","indent-right"][index];
+  select.title=label;
+  aria(select,"label",label);
+  select.style.cssText=fontSize.style.cssText;
+  select.style.width="auto";
+  const values=index ? [0,3,6,9,12,18,24,36,48,60,72] : [1,1.15,1.5,2];
+  for(const value of ["inherit",...values,"unsupported"]){
+    const text=value==="inherit"?sizeLabels[1]:value==="unsupported"?spacingLabels[spacingKeys.length]:value+(index?" pt":"×");
+    const option=new Option(label+" · "+text,value);
+    option.disabled=value==="unsupported";
+    select.add(option);
+  }
+  $("cut").before(select);
+  select.onchange=()=>{
+    const selection=editorSelection(),value=select.value;
+    if(busy || !commit()){formatButtons();return;}
+    const i=block.selectedIndex,item=view.blocks[i];
+    if(value!==item[key] && !recordEdit(i,item.text,item.runLengths,item.marks||[],selection,undefined,{...spacingOf(item),[key]:value})){
+      status(t[26]);formatButtons();
+    }
+    restoreSelection(selection);
+  };
+  return select;
+});
 function formatButtons() {
   const selected = view?.blocks[block.selectedIndex];
+  spacingControls.forEach((select,i)=>{
+    const value=selected?.[spacingKeys[i]]??"inherit";
+    select.value=value;
+    if(!select.value && i && /^([0-9]|[1-6][0-9]|7[0-2])$/.test(value)){
+      select.add(new Option(select.title+" · "+value+" pt",value));
+      select.value=value;
+    }
+    select.disabled=busy || !selected?.editable || select.value==="unsupported";
+  });
+  for(const side of ["Left","Right"]){
+    const points=Number(selected?.["indent"+side]);
+    for(const box of [editor,styledText])
+      box.style["padding"+side]=points ? "calc(min("+points+"pt, 35%) + "+(box===editor?"9px":".7em")+")":"";
+  }
+  const line=spacingControls[0].value;
+  editor.style.lineHeight=styledText.style.lineHeight=Number(line)?line:"";
   const align=selected?.alignment;
   const physical=align==="start" || align==="end" ?
     ((align==="start")===(getComputedStyle(editor).direction==="ltr")?"left":"right") : align;
@@ -436,11 +540,12 @@ function formatButtons() {
   alignButtons.forEach((button,i)=>{
     button.disabled=busy || !selected?.editable || align==="unsupported";
     if (i===alignments.length) button.disabled ||= !align || align==="inherit";
-    else button.setAttribute("aria-pressed",physical===alignments[i]);
+    else aria(button,"pressed",physical===alignments[i]);
   });
   const [start,end] = selected && editor.value.length<=8192 ? range() : [0,0];
   if (typing && (start!==end || typing.at!==start)) typing=null;
-  const textLength = draft && (start===end) ? Array.from(draft.text).length : 0;
+  const textLength = draft && (start===end) ? [...draft.text].length : 0;
+  changeCase.disabled=busy || !selected?.editable || start===end;
   painter.disabled=busy || (!brush && !selected?.editable);
   showSize(selected,start,end);
   showColor(selected,start,end,textLength,colorButton,"fontColor",colorHex);
@@ -464,19 +569,19 @@ function formatButtons() {
       }
     }
     if (state) clearEffects.disabled=false;
-    button.setAttribute("aria-pressed",state);
+    aria(button,"pressed",state);
   }
 }
 
 function status(text) { $("state").textContent = text; }
-function dirty() { return appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
+function dirty() { return !!slideOrder || appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
 // 成功寫入的段落或投影片成為歷程分界；後續文字仍可復原。
 function canUndo() {
   const entry = editHistory.peekUndo;
   return !!entry && (!entry.from || appended.at(-1) === entry);
 }
 function title() {
-  $("title").textContent = (view ? view.name || t[23] : t[0]) + (dirty() ? " •" : "");
+  setText($("title"),(view ? view.name || t[23] : t[0]) + (dirty() ? " •" : ""));
 }
 function historyButtons() {
   const draft = editor.value !== baseline;
@@ -494,16 +599,371 @@ function showInputState() {
   historyButtons();
   status(dirty() ? t[27] : "");
 }
-const previewAction = document.createElement("button");
+const countButton=makeElement("button");
+const countLabels=({zh:["字數統計","字詞","字元","不含空白","段落","本頁字詞"],
+  ja:["文字カウント","単語","文字","空白を除く","段落","スライドの単語"],
+  ko:["단어 수","단어","문자","공백 제외","단락","슬라이드 단어"]})[locale] ||
+  ["Word count","Words","Characters","Without spaces","Paragraphs","Slide words"];
+setText(countButton,countLabels[0]);
+countButton.onclick=()=>operation("page",{statistics:true});
+$("state").before(countButton);
+const previewAction = makeElement("button");
 previewAction.className = "primary";
-previewAction.textContent = t[17];
+setText(previewAction,t[17]);
 previewAction.style.cssText = "display:block;margin:2em auto";
 previewAction.onclick = () => $("preview").click();
 $("preview-panel").append(previewAction);
+// 放映使用獨立頁碼，不切換編輯中的投影片或重設復原紀錄。
+const showLabels = ({
+  zh:["從頭放映","從目前頁放映","黑屏","結束放映","放映時間"],
+  ja:["最初から再生","現在のスライドから","暗転","終了","経過時間"],
+  ko:["처음부터","현재 슬라이드부터","검은 화면","종료","경과 시간"]
+})[locale] || ["From beginning","From current slide","Black screen","End show","Elapsed time"];
+const showButtons=showLabels.slice(0,2).map((text,i)=>{
+  const button=makeElement("button");
+  button.id=i?"show-current":"show-start";
+  setText(button,text);
+  const shortcut=i?"Shift+F5":"F5";
+  button.title=text+" ("+shortcut+")";
+  aria(button,"keyshortcuts",shortcut);
+  button.onclick=()=>startShow(i ? view.part : 1);
+  $("view-tools").append(button);
+  return button;
+});
+const spanInput=makeElement("input"),playSpan=makeElement("button");
+spanInput.id="show-range";
+spanInput.placeholder="2-5";
+spanInput.style.width="6em";
+setText(playSpan,({zh:"範圍放映",ja:"範囲再生",ko:"구간 재생"})[locale]||"Play range");
+aria(spanInput,"label",playSpan.textContent);
+playSpan.onclick=()=>playRange(spanInput.value);
+function playRange(value){
+  const match=/^([1-9]\d*)\s*-\s*([1-9]\d*)$/.exec(value.trim());
+  if(match && +match[1]<=+match[2] && +match[2]<=view.parts) startShow(+match[1],+match[1],+match[2]);
+  else { status(playSpan.textContent+" 1-"+view.parts);spanInput.select(); }
+};
+spanInput.onkeydown=e=>{if(e.key==="Enter")playSpan.click()};
+$("view-tools").append(spanInput,playSpan);
+showButtons.push(spanInput,playSpan);
+listen(window,"agenticos-slide",({detail:a})=>{
+  if(typeof a==="string" && a.includes("-") && !playSpan.disabled && view?.format==="pptx") playRange(a);
+  if(a==="start" || a==="current") showButtons[Number(a==="current")].click();
+});
+async function startShow(first,low=1,high=view.parts) {
+  if (!host || busy || view?.format!=="pptx" || document.querySelector("dialog[open]") || !commit()) return;
+  const stage=makeElement("dialog");
+  stage.id="slide-show";
+  aria(stage,"label",showLabels[0]);
+  stage.style.cssText="width:100vw;height:100vh;max-width:none;max-height:none;padding:0;margin:0;border:0;border-radius:0;background:#000;color:#fff;overflow:hidden";
+  const screen=makeElement("img"), bar=makeElement("div");
+  stage.append(screen,bar);
+  screen.style.cssText="width:100%;height:100%;max-height:none;object-fit:contain;cursor:pointer";
+  screen.alt="";
+  bar.style.cssText="position:absolute;bottom:8px;left:50%;transform:translateX(-50%);max-width:98%;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;background:#192334ec;border-radius:12px;padding:6px 10px;font-variant-numeric:tabular-nums;white-space:nowrap";
+  const control=(label,symbol,action)=>{
+    const button=makeElement("button");
+    button.style.color="var(--ink)";
+    button.title=label;
+    aria(button,"label",label);
+    setText(button,symbol);
+    button.onclick=event=>{
+      action();
+      if (stage.open && event.detail) stage.focus();
+    };
+    bar.append(button);
+    return button;
+  };
+  let current=first, total=view.parts, loaded=0, blank=false, hide, clock;
+  const previous=control($("prev-slide").textContent,"‹",()=>go(current-1));
+  const counter=makeElement("output");
+  counter.style.color="inherit";
+  const jump=makeElement("input");
+  jump.type="number";
+  jump.min=low;
+  jump.required=jump.hidden=true;
+  jump.style.cssText="width:5em;color:var(--ink)";
+  aria(jump,"label",counter.title=$("slide-jump").textContent);
+  counter.style.cursor="pointer";
+  bar.append(counter,jump);
+  function editPage(value) {
+    counter.hidden=true;
+    jump.hidden=false;
+    jump.max=high;
+    jump.value=value;
+    reveal();
+    jump.focus();
+    schedule();
+  }
+  counter.onclick=()=>editPage("");
+  jump.onblur=()=>{
+    jump.hidden=true;
+    counter.hidden=false;
+    schedule();
+  };
+  const next=control($("next-slide").textContent,"›",()=>go(current+1));
+  const timer=makeElement("span");
+  timer.title=showLabels[4];
+  setText(timer,"00:00");
+  bar.append(timer);
+  const [manual,interval,unit,stop,resume,repeat]=({
+    zh:["手動","自動換頁間隔","秒","暫停換頁","繼續換頁","循環播放"],
+    ja:["手動","自動切り替え間隔","秒","一時停止","再開","繰り返し"],
+    ko:["수동","자동 전환 간격","초","일시 정지","계속","반복 재생"]
+  })[locale] || ["Manual","Advance every","s","Pause","Resume","Loop"];
+  const speed=makeElement("select");
+  speed.id="show-speed";
+  speed.style.color="var(--ink)";
+  aria(speed,"label",interval);
+  speed.title=interval;
+  for (const n of [0,3,5,10,15,30,60]) speed.add(new Option(n?n+" "+unit:manual,String(n)));
+  bar.append(speed);
+  let paused=false, looping=false, advance, due=0, remaining=0, ready=false;
+  const pause=control(stop,"Ⅱ",()=>{ paused=!paused; schedule(); reveal(); });
+  const loop=control(repeat+" (L)","↻",()=>{
+    looping=!looping;
+    aria(loop,"pressed",String(looping));
+    loop.classList.toggle("primary",looping);
+    loop.style.color=looping?"white":"var(--ink)";
+    schedule();
+    reveal();
+  });
+  pause.id="show-pause";
+  loop.id="show-loop";
+  aria(loop,"pressed","false");
+  speed.onchange=()=>{
+    paused=false;
+    schedule(true);
+    stage.focus();
+    reveal();
+  };
+  // 只計算投影片實際顯示的時間。手動翻頁或改變間隔才重設倒數。
+  function schedule(reset=false) {
+    if (advance!==undefined) {
+      clearTimeout(advance);
+      advance=undefined;
+      remaining=Math.max(0,due-performance.now());
+    }
+    const ms=Number(speed.value)*1000;
+    if (reset) remaining=ms;
+    const end=current===high && !looping;
+    pause.disabled=!ms || end || low===high;
+    setText(pause,paused?"▶":"Ⅱ");
+    pause.title=(paused?resume:stop)+" (P)";
+    aria(pause,"label",pause.title);
+    if (!stage.open || !ready || pause.disabled || paused || blank || !jump.hidden || document.hidden) return;
+    due=performance.now()+remaining;
+    advance=setTimeout(()=>{
+      advance=undefined;
+      if (stage.open && !document.hidden) go(current===high?low:current+1);
+    },remaining);
+  }
+  function action({detail:a}) {
+    if(!stage.open)return;
+    if(typeof a==="number"){
+      if(Number.isInteger(a)&&a>=low&&a<=high) go(a);
+    } else if(a==="end")stage.close();
+    else if(a==="next")next.click();
+    else if(a==="previous")previous.click();
+    else if(a==="first" || a==="last")go(a==="first"?low:high);
+    else if(a==="black" || a==="white" || a==="reveal") curtain(a==="reveal"?false:a);
+    else if(a==="laser" || a==="pointer") setLaser(a==="laser");
+    else if(a==="pause" || a==="resume") {
+      if(paused!==(a==="pause"))pause.click();
+    } else if(a==="loop" || a==="once") {
+      if(looping!==(a==="loop"))loop.click();
+    } else if(a==="manual" || /^\d+s$/.test(a)) {
+      speed.value=a==="manual"?"0":a.slice(0,-1);
+      speed.onchange();
+    }
+  }
+  listen(window,"agenticos-slide",action);
+  const visibility=()=>schedule();
+  listen(document,"visibilitychange",visibility);
+  screen.onerror=()=>{
+    if (stage.open) { status(t[26]);stage.close(); }
+  };
+  screen.onload=()=>{
+    if (stage.open && loaded===current) {
+      ready=true;
+      schedule(true);
+    }
+  };
+  const [whiteLabel,laserLabel]=({
+    zh:["白屏","雷射筆"],ja:["白い画面","レーザーポインター"],ko:["흰 화면","레이저 포인터"]
+  })[locale] || ["White screen","Laser pointer"];
+  const spot=makeElement("div");
+  spot.id="show-spot";
+  aria(spot,"hidden","true");
+  spot.hidden=true;
+  spot.style.cssText="pointer-events:none;position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:#ff2030;box-shadow:0 0 0 1px white,0 0 9px 3px #f007";
+  stage.insertBefore(spot,bar);
+  let pointing=false;
+  const laser=control(laserLabel+" (R)","●",()=>setLaser(!pointing));
+  laser.id="show-laser";
+  laser.style.color="#e32a3b";
+  const blackout=control(showLabels[2]+" (B)","◼",()=>toggle("black"));
+  const whiteout=control(whiteLabel+" (W)","◻",()=>toggle("white"));
+  whiteout.id="show-white";
+  control(showLabels[3]+" (Esc)","✕",()=>stage.close());
+  function setLaser(value) {
+    pointing=value;
+    laser.classList.toggle("primary",value);
+    aria(laser,"pressed",String(value));
+    if (!value) spot.hidden=true;
+    screen.style.cursor=value && !blank?"crosshair":"pointer";
+  }
+  function mark(event) {
+    if (!pointing || blank || !ready) return;
+    spot.style.transform="translate("+event.clientX+"px,"+event.clientY+"px)";
+    spot.hidden=false;
+  }
+  screen.onpointerdown=screen.onpointermove=mark;
+  screen.onpointerleave=screen.onpointercancel=()=>{ spot.hidden=true; };
+  function toggle(color) { curtain(blank===color?false:color); }
+  function curtain(value) {
+    blank=value;
+    spot.hidden=true;
+    stage.style.background=value==="white"?"#fff":"#000";
+    screen.style.opacity=value?"0":"1";
+    aria(blackout,"pressed",String(value==="black"));
+    aria(whiteout,"pressed",String(value==="white"));
+    setLaser(pointing);
+    schedule();
+    reveal();
+  }
+  for(const button of [blackout,whiteout,laser]) aria(button,"pressed","false");
+  function reveal() {
+    clearTimeout(hide);
+    bar.style.visibility="visible";
+    if (stage.open && loaded) hide=setTimeout(()=>{
+      if (!bar.contains(document.activeElement) && !bar.matches(":hover")) bar.style.visibility="hidden";
+    },2200);
+  }
+  // 同一時間只送一個預覽請求。連續翻頁時跳過過時的畫面，保留最近三頁。
+  const cache=new Map();
+  let fetching=false;
+  async function pump() {
+    if (fetching || !stage.open) return;
+    fetching=true;
+    try {
+      while (stage.open) {
+        const page=current;
+        if (!cache.has(page)) {
+          const result=parse(await host.postMessage("page\n"+payload({preview:true,page})));
+          if (!stage.open) return;
+          const preview=result?.preview;
+          if (!preview?.png || preview.page!==page) throw Error(t[26]);
+          total=preview.pages;
+          high=Math.min(high,total);
+          cache.set(page,"data:image/png;base64,"+preview.png);
+          if (cache.size>3) cache.delete(cache.keys().next().value);
+          if (current!==page) continue;
+        }
+        screen.src=cache.get(page);
+        screen.alt=t[29]+" "+page;
+        setText(counter,page+" / "+total);
+        if (!loaded) {
+          const start=performance.now();
+          clock=setInterval(()=>{
+            const seconds=Math.floor((performance.now()-start)/1000);
+            setText(timer,[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,"0")).join(":"));
+          },1000);
+        }
+        loaded=page;
+        reveal();
+        return;
+      }
+    } catch(error) {
+      if (stage.open) {
+        status(error.message || t[26]);
+        stage.close();
+      }
+    } finally {
+      fetching=false;
+      if (!stage.open) finish();
+    }
+  }
+  function go(page) {
+    ready=false;
+    if(!jump.hidden) stage.focus();
+    spot.hidden=true;
+    if (blank) curtain(false);
+    current=Math.min(high,Math.max(low,page));
+    schedule(true);
+    previous.disabled=current===low;
+    next.disabled=current===high;
+    setText(counter,current+" / "+total+" …");
+    clearTimeout(hide);
+    bar.style.visibility="visible";
+    pump();
+  }
+  function finish() {
+    clearTimeout(hide);
+    clearInterval(clock);
+    clearTimeout(advance);
+    window.removeEventListener("agenticos-slide",action);
+    document.removeEventListener("visibilitychange",visibility);
+    if (!fetching && stage.isConnected) {
+      stage.remove();
+      busy=false;
+      enable();
+    }
+  }
+  stage.onclose=finish;
+  screen.onclick=()=>{ if(blank) curtain(false); else if(!pointing) go(current+1); };
+  stage.onpointerdown=reveal;
+  stage.onpointermove=event=>{ if(!pointing || blank || event.target!==screen || event.clientY>innerHeight-75) reveal(); };
+  bar.onfocusout=reveal;
+  bar.onpointerleave=reveal;
+  stage.onkeydown=event=>{
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const key=event.key;
+    if(event.target===jump){
+      if(key==="Escape") stage.focus();
+      else if(key==="Enter"){
+        if(jump.reportValidity()) go(jump.valueAsNumber);
+      } else return;
+    }
+    else if (/^[0-9]$/.test(key) && event.target!==speed) editPage(key);
+    else if (key==="Escape") stage.close();
+    else if (key==="p" || key==="P") pause.click();
+    else if (key==="l" || key==="L") loop.click();
+    else if (event.target===speed && key!=="Tab") return;
+    else if (key===" " && event.target.tagName==="BUTTON") return;
+    else if (key==="b" || key==="B" || key===".") toggle("black");
+    else if (key==="w" || key==="W" || key===",") toggle("white");
+    else if (key==="r" || key==="R") setLaser(!pointing);
+    else if (key==="Home" || key==="End") go(key==="Home"?low:high);
+    else if (["ArrowRight","ArrowDown","PageDown"," "].includes(key)) go(current+1);
+    else if (["ArrowLeft","ArrowUp","PageUp","Backspace"].includes(key)) go(current-1);
+    else if (key==="Tab") reveal();
+    else return;
+    if (key!=="Tab") event.preventDefault();
+    event.stopPropagation();
+  };
+  busy=true;
+  enable();
+  document.body.append(stage);
+  stage.showModal();
+  stage.focus();
+  go(first);
+}
+listen(document,"keydown",event=>{
+  if (event.key==="F5" && !event.ctrlKey && !event.metaKey && !event.altKey && view?.format==="pptx") {
+    event.preventDefault();
+    showButtons[Number(event.shiftKey)].click();
+  }
+});
 function enable() {
+  moveSlide.disabled=busy || !view || view.parts<2;
+  for (const button of showButtons) {
+    button.hidden=(view?.format || editorFormat)!=="pptx";
+    button.disabled=busy || view?.format!=="pptx";
+  }
   $("page-number").parentElement.hidden = !visiblePage;
   previewAction.hidden = !view || !!visiblePage;
   previewAction.disabled = busy;
+  countButton.disabled = busy || !view;
   const selected = view?.blocks[Number(block.value)];
   const format = view?.format || editorFormat;
   for (const [id,kind] of [["append-paragraph","docx"],["append-slide","pptx"]]) {
@@ -549,7 +1009,7 @@ function refresh(next, selectedId = null) {
   const index = view.blocks.findIndex(item => item.id === selectedId);
   if (index >= 0) block.value = index;
   $("slide-navigation").hidden = view.format !== "pptx";
-  $("slide-number").textContent = `${view.part} / ${view.parts}`;
+  setText($("slide-number"),`${view.part} / ${view.parts}`);
   $("slide-target").value = view.part;
   $("slide-target").max = view.parts;
   showBlock();
@@ -561,7 +1021,7 @@ function showPreview(preview) {
   previewAction.hidden = !view || !!preview;
   const image = $("image");
   $("paper").hidden = !preview;
-  $("page-number").textContent = preview ? `${preview.page} / ${preview.pages}` : "";
+  setText($("page-number"),preview ? `${preview.page} / ${preview.pages}` : "");
   if (!preview) {
     $("prev-page").disabled = $("next-page").disabled = true;
     image.removeAttribute("src");
@@ -590,7 +1050,7 @@ function sameRuns(a, b) {
   return a === b || (a && b && a.length === b.length && a.every((n,i) => n === b[i]));
 }
 
-function setChange(part, item, text, runLengths, desiredMarks, batch=false, alignment) {
+function setChange(part, item, text, runLengths, desiredMarks, batch=false, alignment, spacing) {
   const key = part+":"+item.id;
   const addition = appended.find(entry => entry.part === part && entry.id === item.id);
   const existing = changes.get(key);
@@ -601,37 +1061,41 @@ function setChange(part, item, text, runLengths, desiredMarks, batch=false, alig
   const original = savedMarks.length || desiredMarks.length || savedCaret ?
     sourceFormat(addition ? "" : before,text,savedMarks,savedRuns,runLengths,savedCaret) : null;
   const marks = original ? formatRanges(formatMap(desiredMarks,original.length),original) : [];
+  const savedSpacing=existing?.savedSpacing ?? spacingOf(item);
+  spacing ??= existing?.spacing ?? savedSpacing;
   const savedAlignment=existing?.savedAlignment ?? item.alignment ?? "inherit";
   alignment ??= existing?.alignment ?? savedAlignment;
   const previous = addition?.text;
   if (addition) { addition.text=text; runLengths=undefined; }
-  if (text===before && sameRuns(savedRuns,runLengths) && !marks.length && alignment===savedAlignment) changes.delete(key);
-  else changes.set(key,{part,id:item.id,before,text,savedRuns,savedMarks,savedCaret,runLengths,marks,savedAlignment,alignment});
+  if (text===before && sameRuns(savedRuns,runLengths) && !marks.length && alignment===savedAlignment && spacingKeys.every(k=>spacing[k]===savedSpacing[k])) changes.delete(key);
+  else changes.set(key,{part,id:item.id,before,text,savedRuns,savedMarks,savedCaret,runLengths,marks,savedAlignment,alignment,savedSpacing,spacing});
   if (batch || requestFits()) return true;
   if (addition) addition.text=previous;
   if (existing) changes.set(key,existing); else changes.delete(key);
   return false;
 }
-function displayEdit(index, text, runLengths, marks, alignment) {
+function displayEdit(index, text, runLengths, marks, alignment, spacing) {
   const item = view.blocks[index];
   item.text = baseline = editor.value = text;
   item.runLengths = runLengths;
   item.marks = marks;
   item.alignment = alignment;
+  Object.assign(item,spacing);
   resetDraft(item);
   block.options[index].textContent = `${view.offset+index+1} · ${text.trim().slice(0,45) || "—"}`;
   undoneDraft = null;
   showPreview(null);
   showInputState();
 }
-function recordEdit(index,text,afterRuns,marks,selection,alignment=view.blocks[index].alignment ?? "inherit") {
+function recordEdit(index,text,afterRuns,marks,selection,alignment=view.blocks[index].alignment ?? "inherit",spacing=spacingOf(view.blocks[index])) {
   const item = view.blocks[index];
-  if (!setChange(view.part,item,text,afterRuns,marks,false,alignment)) return false;
+  if (!setChange(view.part,item,text,afterRuns,marks,false,alignment,spacing)) return false;
   editHistory.record({part:view.part,offset:view.offset,id:item.id,before:baseline,after:text,
+    beforeSpacing:spacingOf(item),afterSpacing:spacing,
     beforeAlignment:item.alignment ?? "inherit",afterAlignment:alignment,
     beforeRuns:item.runLengths,afterRuns,beforeMarks:item.marks||[],afterMarks:marks,
     layout:layoutVersions.get(view.part+":"+item.id),selection});
-  displayEdit(index,text,afterRuns,marks,alignment);
+  displayEdit(index,text,afterRuns,marks,alignment,spacing);
   return true;
 }
 function validBlockText(text) {
@@ -643,7 +1107,7 @@ function commit(index = block.selectedIndex, report = true) {
   const text = editor.value;
   if (!item?.editable || !validBlockText(text)) {
     if (report) {
-      editor.setCustomValidity(t[28]); editor.setAttribute("aria-invalid","true"); editor.reportValidity();
+      editor.setCustomValidity(t[28]); aria(editor,"invalid","true"); editor.reportValidity();
     }
     return false;
   }
@@ -656,6 +1120,9 @@ function commit(index = block.selectedIndex, report = true) {
   }
   return true;
 }
+function editorSelection() {
+  return [editor.selectionStart,editor.selectionEnd,editor.selectionDirection];
+}
 function restoreSelection(selection) {
   if (!selection) return;
   editor.focus();
@@ -665,11 +1132,11 @@ function restoreSelection(selection) {
 function toggleFormat(name,units) {
   const button=$(name);
   if (busy || modal.open || !view || button.disabled) return;
-  const selection=[editor.selectionStart, editor.selectionEnd, editor.selectionDirection];
+  const selection=editorSelection();
   const [start,end]=range();
   if (!commit()) return;
   restoreSelection(selection);
-  const map=formatMap(draft.marks,Array.from(draft.text).length);
+  const map=formatMap(draft.marks,[...draft.text].length);
   const bit=effects[name], on=button.getAttribute("aria-pressed")!=="true";
   const apply=value=>{
     if (button===painter) return brush.value;
@@ -703,9 +1170,9 @@ for (const name of [...Object.keys(effects),clearEffects.id]) {
   $(name).onmousedown = event => event.preventDefault();
   $(name).onclick = () => toggleFormat(name);
 }
-document.addEventListener("selectionchange",() => { if (document.activeElement===editor) formatButtons(); });
-editor.addEventListener("select",formatButtons);
-editor.addEventListener("beforeinput",event=>{
+listen(document,"selectionchange",() => { if (document.activeElement===editor) formatButtons(); });
+listen(editor,"select",formatButtons);
+listen(editor,"beforeinput",event=>{
   inputRange=range();
   if (inputRange[0]===inputRange[1] && event.inputType==="deleteContentBackward")
     inputRange[0]=Math.max(0,inputRange[0]-1);
@@ -757,14 +1224,15 @@ async function moveHistory(backwards) {
     const sameLayout = edit.layout===layoutVersions.get(edit.part+":"+edit.id);
     const lengths = sameLayout ? (reverse ? edit.beforeRuns : edit.afterRuns) : editedRunLengths(textChange(current,replacement),item?.runLengths);
     const marks = reverse ? edit.beforeMarks : edit.afterMarks;
+    const spacing=reverse ? edit.beforeSpacing : edit.afterSpacing;
     const alignment=reverse ? edit.beforeAlignment : edit.afterAlignment;
     if (edit !== entry || view.part !== edit.part || !item?.editable || item.text !== current ||
-        !setChange(edit.part,item,replacement,lengths,marks,false,alignment)) {
+        !setChange(edit.part,item,replacement,lengths,marks,false,alignment,spacing)) {
       status(t[26]);
       return false;
     }
     lastSelection = block.selectedIndex = index;
-    displayEdit(index,replacement,lengths,marks,alignment);
+    displayEdit(index,replacement,lengths,marks,alignment,spacing);
     restoreSelection(edit.selection);
     return true;
   }
@@ -773,8 +1241,8 @@ async function moveHistory(backwards) {
   historyButtons();
 }
 function payload(extra) {
-  return JSON.stringify({revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
-    edits:Array.from(changes.values(),({part,id,before,text,runLengths,marks,alignment,savedAlignment}) => ({part,id,before,text,runLengths,alignment:alignment!==savedAlignment?alignment:undefined,marks:marks.length ? marks : undefined})),
+  return JSON.stringify({slide_order:slideOrder,revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
+    edits:Array.from(changes.values(),({part,id,before,text,runLengths,marks,alignment,savedAlignment,spacing,savedSpacing}) => ({part,id,before,text,runLengths,...Object.fromEntries(spacingKeys.filter(k=>spacing[k]!==savedSpacing[k]).map(k=>[k,spacing[k]])),alignment:alignment!==savedAlignment?alignment:undefined,marks:marks.length ? marks : undefined})),
     ...(appended.length ? {append:appended.map(entry => entry.text)} : {}),...extra});
 }
 function requestFits(extra = {}) {
@@ -842,12 +1310,20 @@ async function operation(command, extra = {}, destinationId = null) {
     const raw = await host.postMessage(replacing ? command : command + "\n" + payload(extra));
     const next = parse(raw);
     if (!next) { status(dirty() ? t[27] : ""); return; }
+    if (next.statistics) {
+      const {words,characters,nonspace,paragraphs}=next.statistics;
+      const counts=[words,characters,nonspace,paragraphs];
+      if (view.format==="pptx") counts.push(next.part_statistics.words);
+      status(counts.map((n,i)=>countLabels[i+1]+" "+n.toLocaleString()).join(" · "));
+      return true;
+    }
     if (next.exported) { status("PDF ✓ " + next.name); return true; }
     if (next.saved) {
       const styled = [...changes.entries()].filter(([,change]) => change.marks.length);
       for (const [key] of styled) layoutVersions.set(key,next.revision);
       changes.clear();
       appended.length = 0;
+      slideOrder=undefined;
       view.name = next.name;
       view.revision = next.revision;
       if (styled.length) {
@@ -855,7 +1331,7 @@ async function operation(command, extra = {}, destinationId = null) {
         for (const item of view.blocks) {
           if (layoutVersions.get(view.part+":"+item.id)===next.revision) item.runLengths=undefined;
         }
-        const selection=[editor.selectionStart,editor.selectionEnd,editor.selectionDirection];
+        const selection=editorSelection();
         try {
           const page = parse(await host.postMessage("page\n"+payload({})));
           if (page) refresh(page,selectedId);
@@ -865,7 +1341,8 @@ async function operation(command, extra = {}, destinationId = null) {
       title();
       status(next.directory_synced ? t[25] : t[30]);
     } else {
-      if (replacing) {
+      if (replacing || extra.slide_order) {
+        slideOrder=extra.slide_order?.some((n,i)=>n!==i+1) ? extra.slide_order : undefined;
         setBrush(null);
         closeOfficeFind(true);
         changes.clear();
@@ -887,7 +1364,15 @@ async function operation(command, extra = {}, destinationId = null) {
 function officeCanFind() {
   return !!(view && host && !busy && !modal.open);
 }
+const widthOption = makeElement("input");
+widthOption.type = "checkbox";
+widthOption.id = "ignore-width";
+widthOption.onchange = clearFindResults;
+const widthLabel = makeElement("label");
+widthLabel.append(widthOption,({zh:"忽略英數符號全半形",ja:"英数字・記号の全半角を無視",ko:"영숫자 및 기호 전각·반각 무시"})[locale] || "Ignore ASCII width");
+$("office-find").querySelector("input[type=checkbox]").closest("div").append(" ",widthLabel);
 async function officeSearchPage(search) {
+  if (widthOption.checked) search.ignore_width = true;
   if (!officeCanFind() || !commit()) throw Error(t[26]);
   busy = true;
   enable();
@@ -903,7 +1388,7 @@ function batchEntry(plan,value) {
     const current=changes.get(key);
     const runs=current ? current.runLengths : row.runLengths;
     const old=formatMap(row.marks,Array.from(row.text).length);
-    const map=new Float64Array(Array.from(text).length);
+    const map=new Float64Array([...text].length);
     const lengths=runs?.slice();
     let source=0,target=0,run=0,boundary=runs?.[0];
     for (const [start,end] of row.spans) {
@@ -984,7 +1469,7 @@ async function checkRuntime() {
   try {
     available = parse(await host.postMessage("status")) || {};
     $("setup").hidden = !!(available.docx && available.pptx);
-    $("install").textContent = available.install || "";
+    setText($("install"),available.install || "");
   } catch { status(t[26]); }
   finally { busy = false; enable(); }
 }
@@ -1017,8 +1502,8 @@ block.onchange = () => {
   if (commit(lastSelection)) { lastSelection = block.selectedIndex; showBlock(); }
   else block.selectedIndex = lastSelection;
 };
-$("edit-form").addEventListener("submit",event => { event.preventDefault(); commit(); });
-editor.addEventListener("input",() => {
+listen($("edit-form"),"submit",event => { event.preventDefault(); commit(); });
+listen(editor,"input",() => {
   undoneDraft = null;
   showInputState();
 });
@@ -1037,7 +1522,7 @@ async function clipboard(key,plain=false) {
   if (draft.text!==before) { status(t[28]); return; }
   let message=plain ? "paste" : "rich-read";
   if (key!=="v") {
-    const [prefix,last]=range(), old=formatMap(draft.marks,Array.from(before).length);
+    const [prefix,last]=range(), old=formatMap(draft.marks,[...before].length);
     const text=before.slice(start,end), values=old.subarray(prefix,last);
     const styles=Array.from(values,v=>(v&63).toString(16).padStart(2,"0")).join("");
     const sizes=values.some(sizeOf) ? Array.from(values,v=>sizeOf(v).toString(16).padStart(4,"0")).join("") : undefined;
@@ -1063,8 +1548,8 @@ async function clipboard(key,plain=false) {
       let sizes,colors,markers;
       ({text,styles,sizes,colors,markers}=JSON.parse(answer.slice(2)));
       if (typeof text!=="string" || typeof styles!=="string" || /[^0-9a-f]/.test(styles)) throw Error();
-      const n=Array.from(text).length;
-      const codes=styles.length===n ? Array.from(styles) : styles.match(/../g);
+      const n=[...text].length;
+      const codes=styles.length===n ? [...styles] : styles.match(/../g);
       if (!n || (styles.length!==n && styles.length!==2*n)) throw Error();
       styles=Float64Array.from(codes,v=>parseInt(v,16));
       if (styles.some(v=>v>=48)) throw Error();
@@ -1098,10 +1583,10 @@ async function clipboard(key,plain=false) {
 }
 function insertSelection(text,styles) {
   const start=editor.selectionStart, end=editor.selectionEnd, before=editor.value;
-  const [prefix,last]=range(), old=formatMap(draft.marks,Array.from(before).length);
+  const [prefix,last]=range(), old=formatMap(draft.marks,[...before].length);
   const next=before.slice(0,start)+text+before.slice(end);
   if (!validBlockText(next)) { status(t[28]); return; }
-  const added=Array.from(text).length;
+  const added=[...text].length;
   const edit={prefix,last,added,length:old.length+added-(last-prefix)};
   const insertion=typing?.at===prefix ? typing.value : !old.length ? draft.caret : undefined;
   const map=moveFormat(old,edit,insertion);
@@ -1117,7 +1602,7 @@ function insertSelection(text,styles) {
   restoreSelection([start+text.length,start+text.length]);
 }
 for (const [id,key] of [["cut","x"],["copy","c"],["paste","v"]]) $(id).onclick = () => clipboard(key);
-document.addEventListener("keydown",event => {
+listen(document,"keydown",event => {
   if (event.ctrlKey === event.metaKey || event.altKey || event.isComposing || document.querySelector("dialog[open]")) return;
   const key = event.key.toLowerCase();
   const action = {s:event.shiftKey ? "save" : "update",o:"open",n:(view?.format || editorFormat) === "pptx" ? "slides" : "word",
@@ -1136,8 +1621,8 @@ document.addEventListener("keydown",event => {
   if (action) { event.preventDefault(); if (!$(action).disabled) $(action).click(); return; }
   if (event.target === editor && ["c","x","v"].includes(key)) { event.preventDefault(); clipboard(key,key==="v" && event.shiftKey); }
 });
-window.addEventListener("agenticos-editor-open",async () => { await runtimeReady; operation("selected"); });
-window.addEventListener("agenticos-editor-close",async () => {
+listen(window,"agenticos-editor-open",async () => { await runtimeReady; operation("selected"); });
+listen(window,"agenticos-editor-close",async () => {
   if (!host) return;
   const close = !busy && await confirmDiscard();
   host.postMessage(close ? "close" : "stay").catch(() => {});

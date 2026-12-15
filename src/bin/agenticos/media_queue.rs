@@ -19,6 +19,7 @@ agenticos --media-queue tracks [--json]
 agenticos --media-queue track 音軌編號
 agenticos --media-queue subtitles [--json]
 agenticos --media-queue subtitle 字幕編號 | subtitle off
+agenticos --media-queue seek-time M:SS[.fff] | H:MM:SS[.fff] [--json]
 agenticos --media-queue pause [--json] | resume [--json] | toggle | seek-ms 毫秒 [--json] | skip-ms 正負毫秒 | seek-percent 百分比 [--json]
 agenticos --media-queue show | next | previous | keep-current | clear
 agenticos --media-queue append 檔案
@@ -511,14 +512,17 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             }
             format!("@P{percent}").into_bytes()
         }
-        ["seek-ms", value, "--json"] => {
-            let ms: u32 = value.parse().context("請輸入非負整數毫秒")?;
-            let result = set_playback(format!("@Tj{ms}").as_bytes());
-            println!("{}", serde_json::to_string(&result)?);
-            return Ok(());
-        }
-        ["seek-ms", value] => {
-            let ms: u32 = value.parse().context("請輸入非負整數毫秒")?;
+        [kind @ ("seek-ms" | "seek-time"), value, rest @ ..] if matches!(rest, [] | ["--json"]) => {
+            let ms: u32 = if *kind == "seek-time" {
+                agenticos::media_speed::parse_timecode(value).context("請輸入分:秒或時:分:秒，可加至多三位小數")?
+            } else {
+                value.parse().context("請輸入非負整數毫秒")?
+            };
+            if !rest.is_empty() {
+                let result = set_playback(format!("@Tj{ms}").as_bytes());
+                println!("{}", serde_json::to_string(&result)?);
+                return Ok(());
+            }
             format!("@j{ms}").into_bytes()
         }
         ["show"] => b"@s".to_vec(),

@@ -20,6 +20,9 @@ async function check(browser,kind) {
       const blocks=["center","inherit","unsupported","right"].map((alignment,id)=>({
         id:String(id),text:"甲😀",runLengths:[1,1],editable:id!==3,alignment,marks
       }));
+      blocks.push({id:"4",text:"😀aßΟΣ尾",runLengths:[2,1,3],editable:true,marks:[
+        {start:2,end:3,bold:true},{start:3,end:6,fontColor:"#123456"}
+      ]});
       const doc={revision:"test",name:"sample."+format,format,part:1,parts:1,offset:0,blocks};
       window.webkit={messageHandlers:{documentEditor:{postMessage:async cmd=>{
         if (cmd==="rich-read") return "R\n"+JSON.stringify({text:"貼",styles:"00",sizes:"06bd"});
@@ -39,6 +42,33 @@ async function check(browser,kind) {
       assert.equal(await page.isDisabled("#clear-effects"),id==="3");
     }
     const select=async(a,b)=>page.$eval("#text",(e,[a,b])=>{e.focus();e.setSelectionRange(a,b);},[a,b]);
+    const change=page.locator("#change-case");
+    await page.selectOption("#block","3");
+    await select(0,1);
+    assert.ok(await change.isDisabled());
+    await page.selectOption("#block","4");
+    await select(2,2);
+    assert.ok(await change.isDisabled());
+    await select(2,6);
+    await change.click();
+    const current=()=>page.inputValue("#text");
+    assert.equal(await current(),"😀ASSΟΣ尾");
+    assert.equal(await page.$eval("#text",e=>e.value.slice(e.selectionStart,e.selectionEnd)),"ASSΟΣ");
+    await select(3,5);
+    await page.waitForSelector('#bold[aria-pressed="true"]',{state:"attached"});
+    await select(5,8);
+    await page.waitForSelector('#font-color[data-color="#123456"]',{state:"attached"});
+    await select(2,7);
+    await page.keyboard.press("Shift+F3");
+    assert.equal(await current(),"😀assος尾");
+    await page.keyboard.press("Control+z");
+    assert.equal(await current(),"😀ASSΟΣ尾");
+    await page.keyboard.press("Control+s");
+    const converted=await page.evaluate(()=>window.edits[0]);
+    assert.deepEqual(converted.runLengths,[2,2,3]);
+    await page.keyboard.press("Control+z");
+    assert.equal(await current(),"😀aßΟΣ尾");
+    await page.selectOption("#block","0");
     const active=()=>page.getAttribute("#format-painter","aria-pressed");
     const color=page.locator("#font-color");
     const rgb=()=>color.getAttribute("data-color");
@@ -213,12 +243,13 @@ async function check(browser,kind) {
     const [paste]=await page.evaluate(()=>window.edits);
     assert.equal(paste.marks.find(m=>m.start===0).fontSize,kind==="docx"?17.5:17.25);
     assert.deepEqual(errors,[]);
-    console.log(kind+" 螢光筆、顏色、字級輸入、格式刷拖曳、混合文字效果、游標輸入、唯讀及特殊對齊通過");
+    console.log(kind+" 大小寫、螢光筆、顏色、字級輸入、格式刷拖曳、混合文字效果、游標輸入、唯讀及特殊對齊通過");
   } finally {await page.close();}
 }
 (async()=>{
   for (const engine of ["chromium","webkit"]) {
-    const browser=await require("playwright")[engine].launch();
+    const browser=await require("playwright")[engine].launch(engine==="webkit" ?
+      {executablePath:process.env.OFFICE_WEBKIT_PATH} : {});
     try {for (const kind of ["docx","pptx"]) await check(browser,kind);}
     finally {await browser.close();}
   }

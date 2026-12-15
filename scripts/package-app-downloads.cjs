@@ -36,8 +36,12 @@ async function sourceArchive(directory, app, files, projectFiles, projectRoot) {
 
 function applicationAssets(applications) {
     if (!applications) return [];
+    const {catalog} = applications;
+    const base = catalog?.path && catalog.url?.endsWith(catalog.path)
+        ? catalog.url.slice(0, -catalog.path.length) : '';
+    const expand = file => !file.url && file.path && base ? {...file, url:base+file.path} : file;
     return [applications.index,applications.catalog,...applications.pages,
-        ...applications.apps.flatMap(app => [app.source,...(app.extra_sources??[]),...app.packages])];
+        ...applications.apps.flatMap(app => [expand(app.source),...(app.extra_sources??[]),...app.packages.map(expand)])];
 }
 
 function releaseAssets(release) {

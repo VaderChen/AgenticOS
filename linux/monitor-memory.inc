@@ -14,6 +14,8 @@ static const struct MemoryDetail memory_left[] = {
   {"memory_kernel_stack",T_monitor_ram_kernel_stack},
   {"memory_page_tables",T_monitor_ram_page_tables},
   {"memory_locked",T_monitor_ram_locked},
+  {"memory_anon_huge",T_monitor_ram_anon_huge},
+  {"memory_file_huge",T_monitor_ram_file_huge},
 };
 static const struct MemoryDetail memory_host_left[] = {
   {"memory_active",T_monitor_ram_active},
@@ -41,6 +43,8 @@ static const struct MemoryDetail memory_right[] = {
   {"memory_dirty",T_monitor_ram_dirty},
   {"memory_writeback",T_monitor_ram_writeback},
   {"memory_swap_cached",T_monitor_ram_swap_cached},
+  {"memory_shared_huge",T_monitor_ram_shared_huge},
+  {"memory_hugetlb",T_monitor_ram_hugetlb},
 };
 _Static_assert(sizeof memory_left == sizeof memory_right, "記憶體明細兩欄列數須相同");
 static int memory_summary_height(int h) { return h < 420 ? 79 : 98; }
@@ -57,8 +61,12 @@ static const struct Row *memory_reading(const char *key) {
   return NULL;
 }
 static unsigned memory_detail_count(void) {
-  return memory_reading("memory_wired") ? sizeof memory_host_left/sizeof *memory_host_left
-                                         : sizeof memory_left/sizeof *memory_left;
+  if (memory_reading("memory_wired")) return sizeof memory_host_left/sizeof *memory_host_left;
+  unsigned size = sizeof memory_left/sizeof *memory_left;
+  // 舊核心未提供大頁面資訊時，省略兩欄皆空的尾列。
+  while (size && !memory_reading(memory_left[size-1].key) && !memory_reading(memory_right[size-1].key)
+         && memory_left[size-1].label != T_monitor_ram_locked) --size;
+  return size;
 }
 static void memory_amount(const char *key,char *text,size_t length) {
   const struct Row *row = memory_reading(key);

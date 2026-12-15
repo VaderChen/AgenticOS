@@ -44,6 +44,7 @@ void media_view_tick(uint64_t now);
 bool media_view_keep_screen_awake(void);
 bool media_view_key(unsigned key,bool down,bool control);
 char *media_view_editor(void);
+bool media_view_time_field(void);
 bool media_view_focus_input(int x,int y,int w);
 bool media_view_submit(void);
 

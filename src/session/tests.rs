@@ -105,6 +105,7 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
             let mut plan = crate::plans::Plan::new(&goal, &desktop.current, "zh-TW", false)?;
             plan.state = if i == 0 { crate::plans::State::Done } else { crate::plans::State::Paused };
             if i == 131 {
+                plan.rounds = plan.round_limit();
                 plan.steps = vec!["準備".into(), "測量\tGPU\n負載".into(), "測量 GPU 負載趨勢".into()];
             }
             desktop.plans.push(plan);
@@ -132,6 +133,13 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
     assert!(rows.starts_with("r\t44\t0\t1\n"));
     assert_eq!(rows.lines().count(), 2);
     assert!(rows.ends_with("\t#2 · 測量 GPU 負載 — 網路\n"));
+    assert!(rows.contains("\tlimited\t"));
+    for (state, count) in [("limited", 1), ("resumable", 0), ("paused", 1)] {
+        session.handle(&Frame(b'{', format!("search-range\t45\t0\t{state}\tGPU 負載")))?;
+        let page = crate::wire::read_frame(&mut peer)?.1;
+        assert_eq!(page.lines().count(), count + 1);
+        assert!(page.starts_with(&format!("r\t45\t0\t{count}\n")));
+    }
     Ok(())
 }
 
@@ -1077,7 +1085,7 @@ fn web_game_uses_the_configured_model_without_creating_a_conversation() -> Resul
     let (frames, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(frame) = crate::wire::read_frame(&mut peer) {
-            if frame.0 == crate::wire::APP_GAME && frames.send(frame.1).is_err() {
+            if (frame.0 == crate::wire::APP_GAME || (frame.0 == crate::wire::APP_DOCUMENT && frame.1 == "board-record")) && frames.send(frame.1).is_err() {
                 break;
             }
         }
@@ -1091,6 +1099,7 @@ fn web_game_uses_the_configured_model_without_creating_a_conversation() -> Resul
     session.provider = Some(("Test".into(), Box::new(Player)));
     session.handle(&Frame(b'L', "games.go".into()))?;
     assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "+");
+    assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "board-record");
     let request = format!("29|1{}|1,360,-1", "0".repeat(360));
     session.handle(&Frame(crate::wire::APP_GAME, request.clone()))?;
     let wait = Instant::now() + Duration::from_secs(2);
@@ -1144,11 +1153,12 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     assert!(response.contains("studio.media-54\t0\t") && !response.contains("games."));
     session.handle(&Frame(b'F', "C\t2\t5\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t2\t5\t0\t0\t3\n"));
+    assert!(response.starts_with("C\t2\t5\t0\t0\t4\n"));
+    assert!(response.contains("games.starlight\t0\t"));
     assert!(response.contains("games.go\t0\t") && !response.contains("studio.media-"));
     session.handle(&Frame(b'I', "games.go".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t2\t5\t0\t0\t3\n") && response.contains("games.go\t1\t"));
+    assert!(response.starts_with("C\t2\t5\t0\t0\t4\n") && response.contains("games.go\t1\t"));
     session.handle(&Frame(b'F', "C\t3\t7\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with("C\t3\t7\t0\t0\t"));
@@ -2380,7 +2390,7 @@ fn desktop_tool_log_filters_recorded_json_by_field() -> Result<()> {
             ("pending", serde_json::json!(false), &*thread, true),
             ("other", serde_json::json!(false), "other", false),
         ] {
-            let stdout = serde_json::json!({"網路":{"連線":value}}).to_string();
+            let stdout = serde_json::json!({"網路":{"連線":value,"速率":if name=="boolean" {80} else {70}}}).to_string();
             desktop.observations.push(Observation {
                 thread: record_thread.into(), run: "test".into(), call: name.into(), name: name.into(),
                 arguments: "cli {}".into(), result: serde_json::json!({"stdout":stdout}).to_string(),
@@ -2416,6 +2426,10 @@ fn desktop_tool_log_filters_recorded_json_by_field() -> Result<()> {
         let page = exchange(&thread, 0, &make_query(pointer, filter, ""))?;
         assert!(page.starts_with(&format!("y\ti\tf\t{nonce}\t0\t1\nr\tcli\t{expected}\t")), "{page}");
         assert!(!page.contains(pointer));
+    }
+    for (path, condition, name) in [("/網路/速率", ">=80", "boolean"), (pointer, r#"~"als""#, "string")] {
+        let page = exchange(&thread, 0, &make_query(path, condition, ""))?;
+        assert!(page.starts_with(&format!("y\ti\tf\t{nonce}\t0\t1\nr\tcli\t{name}\t")), "{page}");
     }
     let page = exchange(&thread, 1, &make_query(pointer, "", ""))?;
     assert!(page.starts_with(&format!("y\ti\tf\t{nonce}\t1\t3\nr\tcli\tstring\t")));
@@ -5408,6 +5422,31 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     assert_eq!(summary["total"], 1, "{summary}");
     assert_eq!(summary["top_tools"][0]["namespace"], "system");
     assert!(!summary.to_string().contains("AgenticOS"));
+
+    // 透過已驗證的桌面 MCP 連線確認相同呼叫重試成功時，舊失敗不再占用待處理清單。
+    let thread = session.store.desktop.current.clone();
+    let attempt = session.store.begin_reply(thread.clone(), crate::store::Message {
+        role: "user".into(), content: "核對兩份資料".into(),
+    })?;
+    let receipt = |call:&str, id:u8, result:&str| crate::store::Observation {
+        thread:thread.clone(), run:attempt.run.clone(), call:call.into(), name:"probe".into(),
+        arguments:format!("cli {}",serde_json::json!({"id":id})), result:result.into(),
+        duration_ms:None, recorded_at_ms:None, guest_outcome:None, not_dispatched:false,
+    };
+    session.store.append_observations([
+        receipt("first",1,r#"{"error":"missing"}"#),
+        receipt("second",2,r#"{"error":"missing"}"#),
+        receipt("retry",1,"{}"),
+    ])?;
+    let unresolved_ref = format!("history:{}:second",attempt.run);
+    session.store.finish_reply(attempt,"核對結束".into())?;
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"list_tool_results",
+        "arguments":{"tool":"cli.probe","cursor":"unresolved:latest:0"}});
+    session.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))?;
+    let pending = receive(&mut peer)?;
+    assert_eq!(pending["entries"].as_array().unwrap().len(),1);
+    assert_eq!(pending["entries"][0]["result_ref"],unresolved_ref);
     session.handle(&Frame(CONTROL,"2\t0\tmcp\t{}".into()))?;
     assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "2\tx");
     Ok(())
@@ -5598,5 +5637,29 @@ fn web_conversation_edit_persists_and_selects_remaining_thread() -> Result<()> {
     drop(session);
     let saved = Store::open(dir.path())?;
     assert!(saved.desktop.threads.iter().all(|t| t.id != id));
+    Ok(())
+}
+
+#[test]
+fn aquarium_sync_tracks_install_and_launch() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.sync_dock()?;
+    let mut next = || wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_LAUNCHER);
+    assert_eq!(next()?.1, "aquariums\t3");
+    for (id, scene) in [(apps::FRESHWATER_ID, 1), (apps::MARINE_ID, 2)] {
+        session.render(id)?;
+        assert_eq!(next()?.1, format!("aquarium-open\t{scene}"));
+        for installed in [false, true] {
+            session.store.update(|d| d.install(id, installed))?;
+            session.sync_dock()?;
+            assert_eq!(next()?.1, format!("aquariums\t{}", if installed { 3 } else { 3 - scene }));
+        }
+    }
     Ok(())
 }

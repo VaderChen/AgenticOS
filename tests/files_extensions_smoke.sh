@@ -132,3 +132,25 @@ for term in '指定子資料夾搜尋' 'search inside named folders' '指定フ�
 done
 "$bin" --find-tools '指定子資料夾搜尋文字' --limit 1 --json |grep -q 'host_filtered_text_search'
 echo '子樹限制、搜尋深度、儲存條件、四語工具探索和 MCP 內容及檔名搜尋通過'
+# 先檢查屬性，最後才讀內容，避免讀取動作改寫存取時間。
+dates="$HOME/date-test"
+mkdir "$dates"
+printf 'needle\n' > "$dates/old.txt"
+printf 'needle\n' > "$dates/new.txt"
+touch -a -t 200101011200 "$dates/old.txt"
+touch -a -t 202001011200 "$dates/new.txt"
+touch -m -t 202101011200 "$dates/"*.txt
+query='kind:file accessed:<2010-01-01 modified:>=2020-01-01'
+test "$("$bin" --files search-filtered "$dates" "$query")" = "$dates/old.txt"
+"$bin" --mcp --allow host_filtered_search,host_filtered_text_search > "$HOME/dates-reply" <<EOF
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host_filtered_search","arguments":{"path":"$dates","query":"$query"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"host_filtered_text_search","arguments":{"path":"$dates","query":"needle","mode":"literal","filter":"$query"}}}
+EOF
+test "$(grep -c '/old.txt' "$HOME/dates-reply")" = 2
+if grep -Eq 'new.txt|"isError":true' "$HOME/dates-reply"; then exit 1; fi
+for term in '依存取日期找檔案' 'search files by access date' 'アクセス日時で検索' '접근 시간으로 검색'; do
+  "$bin" --find-tools "$term" --limit 1 --json | grep -q 'host_filtered_search'
+done
+echo '存取日期、修改日期、四語探索和 MCP 篩選通過'

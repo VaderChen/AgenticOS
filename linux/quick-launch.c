@@ -65,6 +65,12 @@ static const struct {
   {WIN_ABOUT, IC_INFO, "about version operating system 關於 版本"},
 };
 enum { TOOL_COUNT = sizeof tools/sizeof *tools };
+enum Icon quick_launch_window_icon(enum WinId id) {
+  for (int i=0;i<TOOL_COUNT;++i)
+    if (tools[i].window == id) return tools[i].icon;
+  return IC_RESTORE;
+}
+
 enum ShortcutGroup {
   SYSTEM_KEYS, WINDOW_KEYS, EDIT_KEYS, SETTINGS_KEYS, FILE_KEYS, TERMINAL_KEYS, DOCUMENT_KEYS, OFFICE_KEYS, CHAT_KEYS
 };
@@ -93,6 +99,13 @@ static const struct Shortcut {
   {SYSTEM_KEYS,"system-menu",T_hint_system_menu,"F10"},
   {SYSTEM_KEYS,"quick-launch",T_quick_launch_title,"Alt+Space, Super+Space"},
   {SYSTEM_KEYS,"quick-launch-group",T_quick_launch_group_toggle,"F6"},
+  {SYSTEM_KEYS,"quick-launch-rows",T_window_group_rows,"F6 × 3, Shift+F7"},
+  {SYSTEM_KEYS,"quick-launch-thirds",T_window_group_thirds,"F6 × 3, F7"},
+  {SYSTEM_KEYS,"quick-launch-right-stack",T_window_group_right_stack,"F6 × 3, Shift+F8"},
+  {SYSTEM_KEYS,"quick-launch-top-stack",T_window_group_top_stack,"F6 × 3, F9"},
+  {SYSTEM_KEYS,"quick-launch-bottom-stack",T_window_group_bottom_stack,"F6 × 3, Shift+F9"},
+  {SYSTEM_KEYS,"quick-launch-stack",T_window_group_left_stack,"F6 × 3, F8"},
+  {SYSTEM_KEYS,"quick-launch-grid",T_window_group_grid,"F6 × 4, F7"},
   {SYSTEM_KEYS,"quick-launch-background",T_quick_launch_background,"Shift+Enter"},
   {SYSTEM_KEYS,"app-search",T_app_search,"Ctrl+F"},
   {SYSTEM_KEYS,"notifications",T_notifications,"Super+Shift+N"},
@@ -107,15 +120,27 @@ static const struct Shortcut {
   {SYSTEM_KEYS,"stop-screen-recording",T_screen_record_stop,"Super+Shift+6"},
   {WINDOW_KEYS,"switch-window",T_window_switcher,"Alt+Tab, Alt+Shift+Tab"},
   {WINDOW_KEYS,"window-list",T_shortcuts_window_list,"Ctrl+Alt+Tab"},
+  {WINDOW_KEYS,"switcher-page",T_shortcuts_switcher_page,"PgUp / PgDn"},
+  {WINDOW_KEYS,"switcher-row",T_shortcuts_switcher_row,"1–8"},
   {WINDOW_KEYS,"show-desktop",T_show_desktop,"Ctrl+Super+D"},
   {WINDOW_KEYS,"virtual-desktops",T_virtual_desktops,"Super+Tab"},
   {WINDOW_KEYS,"switch-desktop",T_virtual_desktop_switch,"Ctrl+Super+PgUp/PgDn"},
   {WINDOW_KEYS,"move-to-desktop",T_virtual_desktop_move,"Ctrl+Super+Shift+PgUp/PgDn"},
   {WINDOW_KEYS,"close-window",T_window_close,"Alt+F4"},
   {WINDOW_KEYS,"window-menu",T_shortcuts_window_menu,"Shift+F10"},
+  {WINDOW_KEYS,"top-third",T_window_top_third,"Ctrl+Super+Shift+6"},
+  {WINDOW_KEYS,"middle-third",T_window_middle_third,"Ctrl+Super+Shift+7"},
+  {WINDOW_KEYS,"bottom-third",T_window_bottom_third,"Ctrl+Super+Shift+8"},
+  {WINDOW_KEYS,"top-two-thirds",T_window_top_two_thirds,"Ctrl+Super+Shift+9"},
+  {WINDOW_KEYS,"bottom-two-thirds",T_window_bottom_two_thirds,"Ctrl+Super+Shift+0"},
   {WINDOW_KEYS,"move-window",T_window_move,"Alt+F7"},
   {WINDOW_KEYS,"resize-window",T_window_resize,"Alt+F8"},
   {WINDOW_KEYS,"center-window",T_window_tile_center,"Ctrl+Super+5"},
+  {WINDOW_KEYS,"left-third",T_window_left_third,"Ctrl+Super+6"},
+  {WINDOW_KEYS,"center-third",T_window_center_third,"Ctrl+Super+7"},
+  {WINDOW_KEYS,"right-third",T_window_right_third,"Ctrl+Super+8"},
+  {WINDOW_KEYS,"left-two-thirds",T_window_left_two_thirds,"Ctrl+Super+9"},
+  {WINDOW_KEYS,"right-two-thirds",T_window_right_two_thirds,"Ctrl+Super+0"},
   {WINDOW_KEYS,"pin-window",T_window_pin,"Ctrl+Super+T"},
   {EDIT_KEYS,"copy",T_clipboard_copy,"Ctrl+C"},
   {EDIT_KEYS,"cut",T_clipboard_cut,"Ctrl+X"},
@@ -151,6 +176,10 @@ static const struct Shortcut {
   {DOCUMENT_KEYS,"document-save",T_shortcuts_save,"Ctrl+S"},
   {DOCUMENT_KEYS,"document-save-copy",T_picker_save_title,"Ctrl+Shift+S"},
   {DOCUMENT_KEYS,"document-print",T_print_send,"Ctrl+P"},
+  {DOCUMENT_KEYS,"document-insert-above",T_shortcuts_insert_above,"Ctrl+Shift+Enter"},
+  {DOCUMENT_KEYS,"document-insert-below",T_shortcuts_insert_below,"Ctrl+Enter"},
+  {DOCUMENT_KEYS,"document-indent",T_shortcuts_indent,"Ctrl+]"},
+  {DOCUMENT_KEYS,"document-outdent",T_shortcuts_outdent,"Ctrl+["},
   {DOCUMENT_KEYS,"document-join-lines",T_shortcuts_join_lines,"Ctrl+J"},
   {DOCUMENT_KEYS,"document-delete-lines",T_shortcuts_delete_lines,"Ctrl+Shift+K"},
   {DOCUMENT_KEYS,"document-undo",T_shortcuts_undo,"Ctrl+Z"},
@@ -691,10 +720,10 @@ static unsigned group_status(enum WinId id) {
   bool moving = window_get(id)->open;
   if (search.group_count && moving != search.move_group) return T_quick_launch_group_mixed;
   if (windows_desktop_count() >= VIRTUAL_DESKTOP_LIMIT) {
-    // 桌面已滿時仍可選取同一背景桌面的兩個視窗直接並排。
+    // 桌面已滿時仍可直接排列同一背景桌面的最多四個視窗。
     if (!moving || window_desktop(id) == windows_desktop_current() ||
         (search.group_count && window_desktop(id) != window_desktop(search.group[0])) ||
-        (search.group_count >= 2 && group_position(id) == search.group_count))
+        (search.group_count >= 4 && group_position(id) == search.group_count))
       return T_quick_launch_desktop_limit;
   }
   if (!windows_desktop_switch_available()) return T_quick_launch_background_busy;
@@ -939,14 +968,34 @@ static struct ControlRect group_clear_box(int w,int h) {
   box.x -= 44;
   return box;
 }
-static struct ControlRect group_pair_box(int w,int h,bool vertical) {
+static int group_layout_count(void) {
+  return search.group_count==3 ? GROUP_GRID : search.group_count==4 ? 1 : 2;
+}
+static struct ControlRect group_layout_box(int w,int h,int index) {
   struct ControlRect box = group_clear_box(w,h);
-  box.x -= vertical ? 44 : 88;
+  int count=group_layout_count(), step=(box.x-12)/count;
+  if (step>44) step=44;
+  box.x -= (count-index)*step;
+  box.w=step-4;
   return box;
 }
-static bool group_pair(bool vertical,bool commit) {
-  if (!search.move_group || search.group_count != 2 || !windows_desktop_switch_available()) return false;
-  if (!windows_background_pair(search.group[0],search.group[1],vertical,commit)) return false;
+// 一個視窗時兩鍵分別置中和最大化，重按同一鍵還原。兩個視窗時沿用並排。
+static enum WindowPlacement single_placement(bool second) {
+  enum WindowPlacement mode = second ? WINDOW_MAXIMIZED : WINDOW_CENTER;
+  return window_get(search.group[0])->placement == mode ? WINDOW_FLOATING : mode;
+}
+static bool group_layout(int index,bool commit) {
+  if (index<0 || index>=group_layout_count()) return false;
+  bool second=index==1;
+  if (!search.move_group || !windows_desktop_switch_available()) return false;
+  if (search.group_count == 1) {
+    if (!windows_background_place(search.group[0],single_placement(second),commit)) return false;
+  } else if (search.group_count == 2) {
+    if (!windows_background_pair(search.group[0],search.group[1],second,commit)) return false;
+  } else {
+    enum WindowGroupLayout mode = search.group_count == 4 ? GROUP_GRID : (enum WindowGroupLayout)index;
+    if (!windows_background_layout(search.group,search.group_count,mode,commit)) return false;
+  }
   if (commit) window_close(WIN_QUICK_LAUNCH);
   return true;
 }
@@ -958,23 +1007,66 @@ static void draw_group(int w,int h) {
     if (status == T_quick_launch_group_mixed) status = T_quick_launch_group_changed;
     if (status != T_quick_launch_group_toggle) break;
   }
-  bool columns = group_pair(false,false), rows = group_pair(true,false);
   int limit = clear.x;
-  if (columns || rows) {
-    struct ControlRect left = group_pair_box(w,h,false), right = group_pair_box(w,h,true);
-    limit = left.x;
-    control_draw_icon(left,IC_SPLIT_COLUMNS,false,columns);
-    control_draw_icon(right,IC_SPLIT_ROWS,false,rows);
-    control_hint(left,T_window_pair_columns);
-    control_hint(right,T_window_pair_rows);
+  static const unsigned hints[GROUP_LAYOUT_COUNT]={
+    [GROUP_ROWS]=T_window_group_rows, [GROUP_THIRDS]=T_window_group_thirds, [GROUP_LEFT_STACK]=T_window_group_left_stack,
+    [GROUP_RIGHT_STACK]=T_window_group_right_stack, [GROUP_TOP_STACK]=T_window_group_top_stack,
+    [GROUP_BOTTOM_STACK]=T_window_group_bottom_stack, [GROUP_GRID]=T_window_group_grid
+  };
+  bool actions[GROUP_LAYOUT_COUNT]={0},layout=false;
+  for (int i=0;i<group_layout_count();i++) {
+    actions[i]=group_layout(i,false);
+    layout |= actions[i];
+  }
+  for (int index=0;layout && index<group_layout_count();++index) {
+    struct ControlRect box = group_layout_box(w,h,index);
+    if (!index) limit = box.x;
+    bool second=index==1;
+    enum Icon icon = second ? IC_SPLIT_ROWS : IC_SPLIT_COLUMNS;
+    unsigned hint = second ? T_window_pair_rows : T_window_pair_columns;
+    if (search.group_count==1) {
+      bool restore = single_placement(second)==WINDOW_FLOATING;
+      icon = restore ? IC_RESTORE : second ? IC_MAXIMIZE : IC_PANE_FOCUS;
+      hint = restore ? (second ? T_quick_background_restore_max : T_quick_background_restore_center)
+                     : (second ? T_quick_background_maximize : T_quick_background_center);
+    }
+    if (search.group_count>=3) {
+      int mode=search.group_count==4 ? GROUP_GRID : index;
+      hint=hints[mode];
+      int x=box.x+(box.w-18)/2,y=box.y+(box.h-16)/2;
+      unsigned ink=actions[index] ? INK : DIM;
+      control_face(box.x,box.y,box.w,box.h,false);
+      if (mode==GROUP_THIRDS) {
+        for (int i=0;i<3;i++) rect(x+7*i,y,4,16,ink);
+      } else if (mode==GROUP_ROWS) {
+        for (int i=0;i<3;i++) rect(x,y+6*i,18,4,ink);
+      } else if (mode==GROUP_TOP_STACK || mode==GROUP_BOTTOM_STACK) {
+        int main_y=mode==GROUP_TOP_STACK ? 0 : 9;
+        rect(x,y+main_y,18,7,ink);
+        for (int i=0;i<2;i++) rect(x+10*i,y+9-main_y,8,7,ink);
+      } else {
+        for (int i=0;i<2;i++) {
+          if (mode!=GROUP_LEFT_STACK) rect(x,y+9*i,8,7,ink);
+          if (mode!=GROUP_RIGHT_STACK) rect(x+10,y+9*i,8,7,ink);
+        }
+        if (mode!=GROUP_GRID) rect(x+(mode==GROUP_RIGHT_STACK?10:0),y,8,16,ink);
+      }
+    } else control_draw_icon(box,icon,false,actions[index]);
+    control_hint(box,hint);
   }
   if (status == T_quick_launch_group_toggle && windows_desktop_count() >= VIRTUAL_DESKTOP_LIMIT)
     status = T_quick_launch_desktop_limit;
   bool enabled = status == T_quick_launch_group_toggle;
   char title[128];
   snprintf(title,sizeof title,"%s %zu",tr(search.move_group ? T_quick_launch_group_moving : T_quick_launch_group_opening),search.group_count);
-  const char *caption = enabled ? title : (columns || rows) ? "F7 / F8" : tr(status);
-  row_label(18,open.y,limit-24,34,caption,enabled || columns || rows ? ACCENT : DIM,1,false);
+  static const char *keys[]={"F7","F8","Shift+F8","F9","Shift+F9","Shift+F7"};
+  char shortcuts[64]={0};
+  for (int i=0;i<group_layout_count();i++) if (actions[i]) {
+    size_t len=strlen(shortcuts);
+    snprintf(shortcuts+len,sizeof shortcuts-len,"%s%s",len?" / ":"",keys[i]);
+  }
+  const char *caption = enabled ? title : layout ? shortcuts : tr(status);
+  if (limit>24) row_label(18,open.y,limit-24,34,caption,enabled || layout ? ACCENT : DIM,1,false);
   if (enabled) {
     int x = 30+text_width(title);
     for (size_t i=0;i<search.group_count && x+24<=limit;i++,x+=24)
@@ -1135,8 +1227,8 @@ void quick_launch_tap(int x,int y,int w,int h) {
     return;
   }
   if (search.group_count && h >= SEARCH_TOP+FOOT_H) {
-    for (int vertical=0;vertical<2;vertical++)
-      if (control_contains(group_pair_box(w,h,vertical),x,y) && group_pair(vertical,true)) return;
+    for (int i=0;i<group_layout_count();i++)
+      if (control_contains(group_layout_box(w,h,i),x,y) && group_layout(i,true)) return;
     if (control_contains(group_clear_box(w,h),x,y)) {
       search.group_count = 0;
       desktop_invalidate();
@@ -1193,8 +1285,9 @@ bool quick_launch_key(unsigned key,bool down,bool shift,int h) {
     if (!pending_filter_available()) return false;
     toggle_chat_filter(CHAT_PENDING);
     break;
-  case KEY_F7: case KEY_F8:
-    return group_pair(key == KEY_F8,true);
+  case KEY_F7: return group_layout(search.group_count==3 && shift ? GROUP_ROWS : 0,true);
+  case KEY_F8: return group_layout(search.group_count==3 && shift ? GROUP_RIGHT_STACK : 1,true);
+  case KEY_F9: return search.group_count==3 && group_layout(shift ? GROUP_BOTTOM_STACK : GROUP_TOP_STACK,true);
   case KEY_F6:
     if (search.scope == LAUNCH_ALL) { toggle_group(search.selected); break; }
     if (!archive_filter_available()) return false;

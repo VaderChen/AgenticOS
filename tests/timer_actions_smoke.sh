@@ -27,13 +27,28 @@ if grep -Fq '會議 提醒' /tmp/timer-result; then exit 1; fi
 grep -Fq '"id":2' /tmp/timer-result
 control 2 pause '"state":"paused"'
 /agenticos --timer list --json |grep -F '"state":"paused","title":"泡茶"'
+call desktop_control_timer desktop_rename_timer '{"id":"2","title":"不允許"}' '"isError":true'
+call desktop_rename_timer desktop_rename_timer '{"id":"2","title":"下午茶"}' state_verified
+grep -Fq '"state":"paused"' /tmp/timer-result
+grep -Fq '"title":"下午茶"' /tmp/timer-result
+call desktop_rename_timer desktop_rename_timer '{"id":"99","title":"不存在"}' desktop_timer_rejected
+/agenticos --timer rename 2 泡茶 --json | grep -Fq '"title":"泡茶"'
 control 2 add-minute '"duration_seconds":150'
 grep -Fq '"state":"paused"' /tmp/timer-result
 /agenticos --timer add-minute 2 --json | grep -Fq '"duration_seconds":210'
+control 2 subtract-minute '"duration_seconds":150'
+grep -Fq '"state":"paused"' /tmp/timer-result
+/agenticos --timer subtract-minute 2 --json | grep -Fq '"duration_seconds":90'
 control 2 pause desktop_timer_rejected
 control 2 restart desktop_timer_rejected
 control 2 resume '"state":"running"'
-control 2 add-minute '"duration_seconds":270'
+control 2 add-minute '"duration_seconds":150'
+control 2 subtract-minute '"duration_seconds":90'
+control 2 subtract-minute '"duration_seconds":30'
+control 2 subtract-minute desktop_timer_rejected
+control 2 pause '"duration_seconds":30'
+control 2 subtract-minute desktop_timer_rejected
+control 2 resume '"state":"running"'
 grep -Fq '"state":"running"' /tmp/timer-result
 control 2 cancel '"removed":true'
 control 2 cancel desktop_timer_rejected
@@ -41,6 +56,7 @@ start 1 到期 state_verified
 sleep 1.2
 call desktop_timers desktop_timers '{}' '"state":"finished"'
 control 3 add-minute desktop_timer_rejected
+control 3 subtract-minute desktop_timer_rejected
 control 3 restart '"state":"running"'
 control 3 cancel '"removed":true'
 start 86340 上限 state_verified
@@ -66,7 +82,11 @@ echo '計時器 MCP 權限、建立、暫停、繼續、取消、到期重啟與
 for term in '開始倒數' 'set a timer' 'タイマーを開始' '타이머 시작'; do
   /agenticos --find-tools "$term" --limit 1 --json | grep -q desktop_start_timer || { echo "$term"; exit 1; }
 done
-for term in '複製計時器' 'duplicate timer' 'タイマーを複製' '타이머 복제' '延長計時器' 'extend timer' 'タイマーを延長' '타이머 연장' '暫停計時器' 'cancel timer' 'タイマーを一時停止' '타이머 취소'; do
+for term in '縮短計時器' 'shorten timer' 'タイマーを短縮' '타이머 단축' '複製計時器' 'duplicate timer' 'タイマーを複製' '타이머 복제' '延長計時器' 'extend timer' 'タイマーを延長' '타이머 연장' '暫停計時器' 'cancel timer' 'タイマーを一時停止' '타이머 취소'; do
   /agenticos --find-tools "$term" --limit 1 --json | grep -q desktop_control_timer || { echo "$term"; exit 1; }
 done
 echo '四語計時器工具探索通過'
+
+for term in '計時器改名' 'rename timer' 'タイマーの名前を変更' '타이머 이름 변경'; do
+  /agenticos --find-tools "$term" --limit 1 --json | grep -q desktop_rename_timer || { echo "$term"; exit 1; }
+done

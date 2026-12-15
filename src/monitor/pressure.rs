@@ -266,6 +266,9 @@ impl Report {
         }
         rows.push(self.agent_dispatch.metric());
         rows.extend(self.agent_dispatch.resource_metrics());
+        if let Some(pct) = self.agent_dispatch.discharging_pct() {
+            rows.push(Metric::text("agent_battery", "放電中剩餘電量", &pct.to_string(), "%"));
+        }
         for (index, (key, label, pressure)) in readings.into_iter().enumerate() {
             let scopes = [
                 ("some", pressure.and_then(|p| p.some.as_ref())),
@@ -321,6 +324,12 @@ pub fn read_with_text() -> Result<(Report, String)> {
     }
     if snapshot.apple_memory.is_none() && let Some(low) = report.agent_dispatch.low_power() {
         writeln!(text, "host_low_power {low}")?;
+    }
+    if let Some(pct) = report.agent_dispatch.discharging_pct() {
+        writeln!(text, "discharging_pct {pct}")?;
+    }
+    if let Some((input, output)) = report.agent_dispatch.paging_rates() {
+        writeln!(text, "swap_in_kib_s {input}\nswap_out_kib_s {output}")?;
     }
     if let Some(event) = report.agent_dispatch.memory_event() {
         writeln!(text, "cgroup_memory_event {event}")?;
@@ -407,8 +416,8 @@ mod tests {
         assert_eq!(rows[3].key, "agent_dispatch");
         assert_eq!(rows[3].unit, "memory");
         assert_eq!(rows[3].value, format!("1 / {}", report.agent_dispatch.capacity));
-        assert_eq!(rows[14].value, "0.00 / 0.50 / —");
-        assert_eq!(rows[17].value, "0.45 / 0.29 / 0.03");
+        assert_eq!(rows[16].value, "0.00 / 0.50 / —");
+        assert_eq!(rows[19].value, "0.45 / 0.29 / 0.03");
         Ok(())
     }
 }

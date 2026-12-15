@@ -30,7 +30,19 @@ def check_refs(root):
     def branches(*page, **options):
         return refs("branches", *page, **options)
 
+    def mcp(name, **args):
+        params = dict(name=name, arguments=dict(path=str(root), **args))
+        wire = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
+                dict(method="notifications/initialized"),
+                dict(id=2, method="tools/call", params=params)]
+        output = subprocess.check_output([binary, "--mcp", "--allow", name], timeout=20,
+            input="".join(json.dumps(dict(jsonrpc="2.0", **item))+"\n" for item in wire), text=True)
+        result = json.loads(output.splitlines()[-1])["result"]
+        assert not result["isError"], result
+        return result["structuredContent"]
+
     git("init", "-q", "-b", "main")
+    assert refs("remotes")["commits"] == []
     assert refs("tags")["commits"] == []
     assert branches()["commits"] == []
     git("commit", "-qm", "共同起點", "--allow-empty")
@@ -38,6 +50,20 @@ def check_refs(root):
     git("update-ref", "--stdin", data="".join(
         f"create refs/heads/功能/{i:02d} {head}\n" for i in range(34)
     ) + f"create refs/remotes/origin/main {head}\n")
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git("update-ref", "--stdin", data="".join(
+        f"create refs/remotes/origin/功能/{i:02d} {head}\n" for i in range(34)
+    ))
+    remote = refs("remotes")
+    page = ("32", remote["anchor"])
+    rows = remote["commits"] + refs("remotes", *page)["commits"]
+    assert [r["branch"] for r in rows] == ["origin/main"] + [f"origin/功能/{i:02d}" for i in range(34)]
+    assert all(not r.get("current") and not r.get("upstream") for r in rows)
+    batch = mcp("host_git_history_filter", request=json.dumps(dict(filter="remotes")))
+    assert batch["commits"] == rows[:16] and batch["next_start"] == 16
+    git("update-ref", "-d", "refs/remotes/origin/功能/33")
+    refs("remotes", *page, rejected=True)
+    print("遠端追蹤分支、符號參照排除、分頁失效與 MCP 通過。")
     git("branch", "-q", "--set-upstream-to=功能/01", "main")
     first = branches()
     assert first["next_start"] == 32 and first["filter"] == "branches"
@@ -347,8 +373,15 @@ def check_desktop(root, desktop, fonts):
     git("commit", "-qm", "First commit")
     git("mv", "更名來源.txt", "更名完成.txt")
     git("commit", "-qm", "Rename file")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     git("tag", "v2", "HEAD~1")
     git("tag", "-a", "v10", "-m", "發布版本")
+    (project / "舊.txt").write_text("staged\n")
+    git("add", "舊.txt")
+    (project / "更名完成.txt").write_text("worktree\n")
+    (project / "草稿.txt").write_text("draft\n")
+    git("stash", "push", "-qu", "-m", "工作草稿")
     git("mv", "舊.txt", "新.txt")
     with (project / "新.txt").open("a") as stream:
         stream.writelines(f"line {i}\n" for i in range(125))

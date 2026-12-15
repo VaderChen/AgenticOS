@@ -246,8 +246,8 @@ fn save_report_from_stdin(kind: LocalReport, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn export(plan: &Plan, language: &str, stop: &AtomicBool) -> Result<String> {
-    let data = render(plan, language)?;
+pub(crate) fn export(plan: &Plan, language: &str, brief: bool, stop: &AtomicBool) -> Result<String> {
+    let data = if brief { super::handoff(plan, language)? } else { render(plan, language)? };
     export_report(LocalReport::Plan, &plan.id, data.as_bytes(), stop)
 }
 

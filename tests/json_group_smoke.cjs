@@ -48,6 +48,35 @@ async function check(engine){
         if(locale==="zh-TW")assert.equal(invoke(["--transform",steps],text),expected);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       }
+      for(const [index,order] of [[3,[0,1,3]],[4,[1,2,3]]]){
+        await page.selectOption("#shape",{index});
+        assert.ok(await page.isHidden("#group-count"));
+        await page.click("#project");
+        const result="["+order.map(i=>rows[i]).join(",")+"]";
+        assert.equal(await page.inputValue("#result"),result);
+        await page.click("#steps");
+        const steps=await page.inputValue("#result");
+        assert.equal(JSON.parse(steps)[0].op,"dedup");
+        assert.equal(invoke(["--transform",steps],await page.inputValue("#source")),result);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      for(const [index,expected] of [[1,'[9007199254740993,"007",9007199254740993,"007"]'],[2,"9007199254740993\n007\n9007199254740993\n007\n"]]){
+        await page.selectOption("#shape",{index});
+        await page.fill("#column","/id");
+        await page.click("#project");
+        assert.equal(await page.inputValue("#result"),expected);
+        await page.click("#steps");
+        const steps=await page.inputValue("#result");
+        assert.equal(JSON.parse(steps)[0].op,"pluck");
+        const input=await page.inputValue("#source");
+        assert.equal(invoke(["--transform",steps],input),expected.trimEnd());
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      await page.fill("#source",'{"items":[{"id":"x\\ny"}]}');
+      await page.click("#project");
+      assert.equal(await page.locator("#status.invalid").count(),1);
+      await page.selectOption("#shape",{index:0});
+      assert.ok(await page.isChecked("#group-count"));
       await field(0).fill("count");
       await page.click("#project");
       assert.equal(await page.locator("#status.invalid").count(),1);

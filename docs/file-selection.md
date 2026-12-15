@@ -1,0 +1,29 @@
+# 在檔案管理員跨頁選取
+
+在一般資料夾選取一個檔案，按 **Ctrl+Shift+E**，或在右鍵選單的「更多操作」中選「選取相同副檔名」。清單、大圖示及小圖示都能使用。
+
+例如選取 `報表.csv` 後，`資料.CSV` 和 `銷售.12.csv` 也會納入。比對最後一個句點後的副檔名，忽略英文字母大小寫。單獨的前導句點不算副檔名。資料夾及符號連結不會被納入。
+
+操作沿用目前排序與隱藏檔設定，範圍涵蓋這個資料夾的各頁，不進入子資料夾。成功後會取代原選取。超過 1,024 筆時保留原選取並在桌面提示。
+
+## CLI 與本機 MCP
+
+開啟已解鎖桌面的檔案管理員，在目標分頁選取檔案後執行以下指令。
+
+```sh
+agenticos --file-selection same-extension --json
+agenticos --file-selection info --json
+```
+
+本機工具 `desktop_file_selection` 接受一個字串參數 `action`。
+
+| action | 操作 |
+|---|---|
+| `info` | 查詢目前分頁的勾選模式、已選數量和選取進度 |
+| `same-extension` | 選取相同副檔名 |
+| `all` | 全選 |
+| `invert` | 反向選取 |
+| `clear` | 清除現有選取 |
+| `on`、`off` | 開啟或關閉勾選模式，保留已選項目 |
+
+`pending` 為真時，`selected_count` 仍是原本數量。請保留目前分頁並使用 `info` 查詢，等候 `pending` 轉為假。此時數量反映目前的選取，若操作失敗可能仍是舊值。請勿自動重送反向選取。CLI 原有的 `status`、`on`、`off` 沿用原回覆格式，只有 `selection_mode` 和 `selected_count`。

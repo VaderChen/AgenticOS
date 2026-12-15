@@ -26,6 +26,14 @@ for(const [q,name] of [["產生 UUID","uuid_generate"],["檢查 UUID","uuid_insp
 const vector="017F22E2-79B0-7CC3-98C4-DC0C0C07398F";
 const inspect=text=>run(["--uuid","inspect",text,"--json"]);
 const reference=inspect(vector);
+assert.equal(reference.guid_le,"guid-le:e2227f01b079c37c98c4dc0c0c07398f");
+assert.equal(reference.base64url,Buffer.from(reference.compact,"hex").toString("base64url"));
+for(const text of [reference.guid_le,reference.base64url]){
+  assert.deepEqual(inspect(text),reference);
+  assert.deepEqual(mcp("uuid_inspect",{text}).structuredContent,reference);
+}
+for(const text of [reference.guid_le.slice(1),reference.base64url+"==",reference.base64url.slice(0,-1)+"x"])
+  assert(mcp("uuid_inspect",{text}).isError);
 const v1="c232ab00-9414-11ec-b3c8-9f6bdeced846",v6="1ec9414c-232a-6b00-b3c8-9f6bdeced846";
 assert.equal(inspect(v1).converted_v6,v6);
 assert.equal(inspect(v6).converted_v1,v1);
@@ -90,14 +98,19 @@ assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
         assert.equal(await page.inputValue("#input"),parsed.urn);
         await page.fill("#input",vector);
         await page.press("#input","Enter");
-        assert.deepEqual(await ids.allTextContents(),["v7",reference.utc,String(reference.milliseconds),reference.standard,reference.compact,vector,reference.urn]);
+        assert.deepEqual(await ids.allTextContents(),["v7",reference.utc,String(reference.milliseconds),reference.standard,reference.compact,vector,reference.urn,reference.guid_le,reference.base64url]);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#rows").scrollWidth<=document.querySelector("#rows").clientWidth+1));
+        for(const text of [reference.base64url,reference.guid_le]){
+          await page.fill("#input",text);
+          await page.press("#input","Enter");
+          assert.equal(await ids.nth(3).textContent(),reference.standard);
+        }
         for(const data of timed){
           const target=data.converted_v1||data.converted_v6;
           await page.fill("#input",data.urn);
           await page.press("#input","Enter");
           assert.deepEqual(await ids.allTextContents(),[data.version,data.utc,String(data.milliseconds),
-            data.gregorian_100ns,target,data.standard,data.compact,data.upper,data.urn]);
+            data.gregorian_100ns,target,data.standard,data.compact,data.upper,data.urn,data.guid_le,data.base64url]);
           assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#rows").scrollWidth<=document.querySelector("#rows").clientWidth+1));
           await page.locator("#rows .row").nth(4).locator("button").last().click();
           assert.equal(await page.evaluate(()=>window.copied),"clip\n"+target);

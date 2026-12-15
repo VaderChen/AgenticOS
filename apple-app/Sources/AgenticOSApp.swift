@@ -76,6 +76,19 @@ struct AgenticOSApp: App {
     #endif
 
     init() {
+        #if DEBUG && os(iOS) && !targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["AGENTICOS_VIDEO_SMOKE"] == "1" {
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let path = Bundle.main.privateFrameworksURL?.appendingPathComponent("GuestAudio.framework/GuestAudio"),
+                      let handle = dlopen(path.path, RTLD_NOW | RTLD_LOCAL),
+                      let symbol = dlsym(handle, "aos_video_smoke") else { return }
+                let test = unsafeBitCast(symbol, to: (@convention(c) (Int32) -> Int32).self)
+                let frames = ["HEVC": test(1), "H264": test(0)]
+                let url = URL.cachesDirectory.appendingPathComponent("guest-video-smoke.json")
+                try? JSONEncoder().encode(frames).write(to: url, options: .atomic)
+            }
+        }
+        #endif
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())

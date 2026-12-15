@@ -50,10 +50,12 @@ wait_ring(){
 }
 touch /tmp/alarm-smoke-ring
 wait_ring
-control snooze 6 state_verified
+control snooze-5 6 state_verified
 touch /tmp/alarm-smoke-wake
 wait_ring
-control dismiss 6 state_verified
+control snooze-30 6 state_verified
+control cancel-snooze 6 state_verified
+control cancel-snooze 6 desktop_alarm_rejected
 control remove 6 state_verified
 control remove 6 desktop_alarm_rejected
 /agenticos --alarm list --json | grep -q 平日

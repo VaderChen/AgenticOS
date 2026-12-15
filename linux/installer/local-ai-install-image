@@ -16,10 +16,10 @@ case "${1:-}" in
             progress prepare
         fi
         family=${2:-}
-        case "$family" in image|z-image) publish=$family ;; *) exit 2 ;; esac
+        case "$family" in image|z-image|qwen-edit|chroma|ernie) publish=$family ;; *) exit 2 ;; esac
         shift 2 ;;
 esac
-[ "$#" -le 1 ] || { echo '用法  agenticos-install-image [--activate|--prepare image|z-image] [下載快取目錄]' >&2; exit 2; }
+[ "$#" -le 1 ] || { echo '用法  agenticos-install-image [--activate|--prepare image|z-image|qwen-edit|chroma|ernie] [下載快取目錄]' >&2; exit 2; }
 cache=${1:-}
 scripts=/usr/local/libexec
 base=/opt/agenticos/local-ai
@@ -63,7 +63,14 @@ select_image() {
         path=$(jq -er --arg key "$key" '.[$key]' "$slot/images.json")
         [ -s "$path" ] || exit 1
     done
-    /usr/local/sbin/agenticos-strata-community "$family" off 3>&- 9>&-
+    if [ "$family" = qwen-edit ]; then
+        [ -s "$(jq -er .vision "$slot/images.json")" ] || exit 1
+        # 指令編輯與文生圖各自使用獨立設定。
+        ln -s "$slot" "$root/.edit-$$"
+        mv -Tf "$root/.edit-$$" "$root/edit"
+    else
+        /usr/local/sbin/agenticos-strata-community "$family" off 3>&- 9>&-
+    fi
     progress ready 100
 }
 install -d -m 755 "$root"
@@ -77,6 +84,7 @@ if [ "$activate" = yes ] && [ -f "$root/$family/ready" ] &&
 fi
 signature=$({
     cat "$0" "$scripts/local-ai-image-run" "$scripts/local-ai-z-image.txt"
+    if [ "$family" != image ]; then cat "$scripts/local-ai-$family.txt"; fi
     if [ "$card" = cuda ]; then cat "$scripts/local-ai-image-cuda"; fi
     if [ "$card" = radeon ]; then cat "$scripts/local-ai-image-radeon-packages"; fi
     printf '%s\n' "$card" "$family"
@@ -101,14 +109,14 @@ fetch() {
     printf '%s  %s\n' "$expected" "$output" | sha256sum -c -
 }
 if [ ! -e "$root/image" ] && [ -f "$root/current/images.json" ] &&
-    jq -e '.model_name != "z-image-turbo"' "$root/current/images.json" >/dev/null; then
+    jq -e '(.model_name // "qwen-image-2.1-turbo") == "qwen-image-2.1-turbo"' "$root/current/images.json" >/dev/null; then
     ln -s "$(readlink -f "$root/current")" "$root/image"
 fi
 if [ "$family" = image ]; then
 fetch https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/resolve/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE \
     8dc973f024ff95966bea25866efa443fd16776dcb1001e681e3d467ea572b28d "$bundle/Qwen-Image-LICENSE"
 fi
-# 同一台機器的兩種模型共用已驗證的引擎，保留獨立設定與權重。
+# 同一台機器的不同模型共用已驗證的引擎，保留獨立設定與權重。
 shared=no
 if [ "$publish" != current ] && [ -f "$root/current/ready" ] &&
     [ "$(cat "$root/current/backend")" = "$card" ] &&
@@ -171,14 +179,20 @@ weight() {
     fi
     printf '%s\n' "$target"
 }
-if [ "$family" = z-image ]; then
+vision=
+if [ "$family" != image ]; then
     while read -r part repo rev file size sha; do
         path=$(weight "$repo/resolve/$rev/$file" "$sha")
         [ "$(stat -Lc %s "$path")" = "$size" ] || exit 1
-        case "$part" in dit) dit=$path ;; llm) llm=$path ;; vae) vae=$path ;; *) exit 2 ;; esac
-    done < "$scripts/local-ai-z-image.txt"
-    image_id=z-image-turbo
-    quant=Q4_K
+        case "$part" in dit) dit=$path ;; llm) llm=$path ;; vae) vae=$path ;; vision) vision=$path ;; *) exit 2 ;; esac
+    done < "$scripts/local-ai-$family.txt"
+    quant=Q4_K_M
+    case "$family" in
+        qwen-edit) test -s "$vision"; image_id=qwen-image-edit-2511-uncensored ;;
+        z-image) image_id=z-image-turbo; quant=Q4_K ;;
+        chroma) image_id=uncanny-chroma-v1.3-flash ;;
+        ernie) image_id=ernie-image-turbo-unfiltered-q8; quant=Q8_0 ;;
+    esac
 else
 image_id=qwen-image-2.1-turbo
 quant=Q4_K_M
@@ -186,11 +200,11 @@ dit=$(weight unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/bd53e520a64472adaff780da0
 llm=$(weight unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf e3d1a6e87c5cb31e054f2c3bc0dd82ffde052f613de5eef3665b7bd33c9b703e)
 vae=$(weight Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9)
 fi
-jq -n --arg image "$image_id" --arg quant "$quant" --arg exe "$bundle/run" --arg dit "$dit" --arg vae "$vae" --arg llm "$llm" --arg dev "$device" --arg api "$api" \
+jq -n --arg vision "$vision" --arg image "$image_id" --arg quant "$quant" --arg exe "$bundle/run" --arg dit "$dit" --arg vae "$vae" --arg llm "$llm" --arg dev "$device" --arg api "$api" \
     '{exe:$exe, backend:($api|ascii_downcase), diffusion_model:$dit, vae:$vae, llm:$llm,
       model_name:$image, quant:$quant, gpu_policy:"unload", reload:"lazy",
       args:(["--backend",($dev|ascii_downcase),"--diffusion-fa"] +
-            (if $api=="CUDA" then ["--mmap","--rng","cuda","--sampler-rng","cuda"] else [] end))}' > "$bundle/images.json"
+            (if $api=="CUDA" then ["--mmap","--rng","cuda","--sampler-rng","cuda"] elif $image=="uncanny-chroma-v1.3-flash" or $image=="ernie-image-turbo-unfiltered-q8" then ["--mmap"] else [] end))} + (if $vision=="" then {} else {vision:$vision} end)' > "$bundle/images.json"
 echo "$signature" > "$bundle/ready"
 ln -s "$bundle" "$work/new"
 mv -Tf "$work/new" "$root/$publish"

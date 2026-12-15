@@ -46,7 +46,7 @@ static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
 static bool game_request_ready;
 static char *editor_input, *editor_request;
 static unsigned editor_request_id;
-static bool allow_editor, allow_editor_open;
+static bool allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer;
 static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
@@ -140,7 +140,7 @@ static void disconnect(void) {
   allow_control_key = allow_hover = allow_reduced_motion = false;
   allow_theme = false;
   hover_x = hover_y = -1;
-  allow_editor = allow_editor_open = false;
+  allow_editor = allow_editor_open = allow_slides = allow_jump = allow_range = allow_slide_pointer = false;
   allow_raw_delta = allow_raw_spans = raw_base = false;
   frame_ack_pending = false;
 }
@@ -446,6 +446,37 @@ void webview_editor_reply(unsigned id,const char *reply) {
 void webview_editor_check_close(void) {
   if (webview_editor_supported()) command(WEB_EDITOR_CHECK_CLOSE,0,0,NULL);
 }
+static unsigned slide_page(const char **text) {
+  const char *p=*text;
+  unsigned page=0;
+  if (*p=='0') return 0;
+  while (*p>='0' && *p<='9') {
+    page=page*10+(*p++-'0');
+    if (page>WEB_SLIDE_PAGE_MAX) return 0;
+  }
+  *text=p;
+  return page;
+}
+bool webview_slide_action(const char *action) {
+  if (!allow_slides || !webview_editor_supported()) return false;
+  if (allow_jump && !strncmp(action,"goto:",5)) {
+    const char *p=action+5;
+    unsigned page=slide_page(&p);
+    return page && !*p && command(WEB_SLIDE_ACTION,UINT32_MAX,page,NULL);
+  }
+  if (allow_range && !strncmp(action,"range:",6)) {
+    const char *p=action+6;
+    unsigned first=slide_page(&p);
+    if (!first || *p++!=':') return false;
+    unsigned last=slide_page(&p);
+    return last>=first && !*p && command(WEB_SLIDE_RANGE,first,last,NULL);
+  }
+  if (!allow_slide_pointer && (!strcmp(action,"white") || !strcmp(action,"laser") ||
+                               !strcmp(action,"pointer"))) return false;
+  for (unsigned i=0; web_slide_action(i); ++i)
+    if (!strcmp(action,web_slide_action(i))) return command(WEB_SLIDE_ACTION,i,0,NULL);
+  return false;
+}
 bool webview_editor_notify_open(void) {
   return allow_editor_open && webview_editor_supported() && command(WEB_EDITOR_OPEN,0,0,NULL);
 }
@@ -708,6 +739,10 @@ bool webview_poll_frame(void) {
           features |= WEB_RAW_SPANS_SUPPORT;
         allow_control_key = (header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
         allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
+        allow_slides = allow_editor && (header.x & WEB_SLIDE_SUPPORT);
+        allow_slide_pointer = allow_slides && (header.x & WEB_SLIDE_POINTER_SUPPORT);
+        allow_range = allow_slides && (header.x & WEB_SLIDE_RANGE_SUPPORT);
+        allow_jump = allow_slides && (header.x & WEB_SLIDE_JUMP_SUPPORT);
         allow_editor_open = allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
         allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
         allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;

@@ -25,3 +25,4 @@ void wallpaper_panel_open(void);
 void wallpaper_panel_draw(int w,bool focused);
 bool wallpaper_panel_tap(int x,int y,int w);
 bool wallpaper_panel_key(unsigned key,bool reverse);
+bool wallpaper_animation_enabled(void);

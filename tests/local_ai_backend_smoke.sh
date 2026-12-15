@@ -151,6 +151,32 @@ grep -q -- '--batch-size 512 --ubatch-size 256' "$TEST_LOG"
 grep -q -- '--cache-type-k q8_0 --cache-type-v q8_0' "$TEST_LOG"
 grep -q -- '--cache-ram 128' "$TEST_LOG"
 expect_sequence 'CUDA'
+# 共享模型池的啟動參數不受服務啟動當下的低配額限制。
+pool="$fixture/opt/agenticos/chat-web/modelpool"
+mkdir -p "${pool%/*}" "$runtime/image/current/engine"
+echo cuda > "$runtime/image/current/backend"
+cat > "$pool" <<'EOF'
+#!/bin/sh
+echo "POOL ${AGENTICOS_POOL_REUSE_UBATCH:-none} $*" >> "$TEST_LOG"
+EOF
+chmod +x "$pool"
+ln -s "$pool" "$runtime/image/current/engine/sd-server"
+TEST_BUDGET='128 1' "$fixture/server"
+grep -q '^POOL 128 .*--ubatch-size 256 --cache-ram 1536' "$TEST_LOG"
+if grep -q -- '--threads' "$TEST_LOG"; then exit 1; fi
+expect_sequence 'POOL'
+LLAMA_ARG_UBATCH=192 LLAMA_ARG_CACHE_RAM=640 "$fixture/server"
+grep -q '^POOL none .*--ubatch-size 192 --cache-ram 640' "$TEST_LOG"
+expect_sequence 'POOL'
+LLAMA_ARG_CTX_SIZE=8192 "$fixture/server"
+grep -q '^POOL none .*--ubatch-size 256 --cache-ram 128' "$TEST_LOG"
+expect_sequence 'POOL'
+echo vulkan > "$runtime/image/current/backend"
+TEST_BUDGET='128 1' "$fixture/server"
+grep -q -- '--threads 1 --threads-batch 1 .*--cache-ram 128' "$TEST_LOG"
+expect_sequence 'CUDA'
+echo '模型池預算延後、手動參數、長視窗及獨立後端通過'
+if [ "${TEST_POOL_ONLY:-}" = 1 ]; then exit 0; fi
 printf '%s\n' 'MemAvailable: 29934224 kB' >> "$fixture/proc/meminfo"
 "$fixture/server"
 grep -q -- '--cache-ram 1536' "$TEST_LOG"

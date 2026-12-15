@@ -12,7 +12,7 @@ use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::io::{self, Read};
 
-pub(crate) const APPS: [&str; 8] = [
+pub(crate) const APPS: [&str; 13] = [
     crate::regex_lab::ID,
     "development.checksums",
     "development.uuid",
@@ -20,11 +20,16 @@ pub(crate) const APPS: [&str; 8] = [
     "office.text-stats",
     "development.timestamp",
     "utilities.units",
+    crate::bill_split::ID,
+    crate::timesheet::ID,
+    crate::workdays::ID,
+    crate::subnet::ID,
+    crate::permission_mode::ID,
     crate::color_contrast::ID,
 ];
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
     if id == crate::regex_lab::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
             "name":{"en":"Regex Lab","zh-TW":"正規表示式測試","ja":"正規表現テスト","ko":"정규식 테스트"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/regex/index.html"),
@@ -39,6 +44,46 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
             "script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/checksums/app.js"))}
         }).to_string());
     }
+    if id == crate::bill_split::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+            "name":{"en":"Bill Splitter","zh-TW":"分帳計算機","ja":"割り勘計算","ko":"더치페이 계산기"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/bill-split/index.html"),
+            "script":include_str!("../apps/bill-split/app.js")}
+        }).to_string());
+    }
+    if id == crate::workdays::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
+            "name":{"en":"Workday Calculator","zh-TW":"工作日計算機","ja":"営業日計算","ko":"영업일 계산기"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/workdays/index.html"),
+            "script":include_str!("../apps/workdays/app.js")}
+        }).to_string());
+    }
+    if id == crate::timesheet::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"productivity",
+            "name":{"en":"Timesheet","zh-TW":"工時計算機","ja":"勤務時間計算","ko":"근무 시간 계산기"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/timesheet/index.html"),
+            "script":include_str!("../apps/timesheet/app.js")}
+        }).to_string());
+    }
+    if id == crate::subnet::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+            "name":{"en":"Subnet Calculator","zh-TW":"子網計算器","ja":"サブネット計算機","ko":"서브넷 계산기"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/subnet/index.html"),
+            "script":include_str!("../apps/subnet/app.js")}
+        }).to_string());
+    }
+    if id == crate::permission_mode::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+            "name":{"en":"File Permissions","zh-TW":"檔案權限計算器","ja":"ファイル権限","ko":"파일 권한"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/permissions/index.html"),
+            "script":include_str!("../apps/permissions/app.js")}
+        }).to_string());
+    }
     if id == crate::color_contrast::ID {
         return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
             "name":{"en":"Color Contrast","zh-TW":"色彩對比","ja":"色のコントラスト","ko":"색상 대비"},
@@ -48,7 +93,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.uuid" {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
             "name":{"en":"UUID Tools","zh-TW":"UUID 工具","ja":"UUID ツール","ko":"UUID 도구"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/uuid/index.html"),
@@ -56,7 +101,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.text-diff" {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"development",
             "name":{"en":"Text Diff","zh-TW":"文字比對","ja":"テキスト比較","ko":"텍스트 비교"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/text-diff/index.html"),
@@ -92,7 +137,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
             &serde_json::to_string(crate::calculator::GROUPS)?,
         );
     }
-    crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":category,
+    crate::apps::parse(&json!({"format":1,"revision":if id == "utilities.units" { 6 } else { 5 },"id":id,"category":category,
         "name":{"en":names[0],"zh-TW":names[1],"ja":names[2],"ko":names[3]},
         "fields":[],"actions":[],"view":{"type":"web","html":html,"script":include_str!("../apps/local-tools/tools.js")}
     }).to_string())
@@ -102,7 +147,14 @@ pub(super) fn stats(input: &str) -> Value {
     let mut paragraphs = 0;
     let mut lines = 0;
     let mut inside = false;
-    for line in input.split_terminator('\n') {
+    let (mut lf, mut crlf, mut cr) = (0, 0, 0);
+    for (line, ending) in crate::codec::lines_with_endings(input) {
+        match ending {
+            "\n" => lf += 1,
+            "\r\n" => crlf += 1,
+            "\r" => cr += 1,
+            _ => {}
+        }
         lines += 1;
         let nonempty = !line.trim().is_empty();
         if nonempty && !inside {
@@ -110,7 +162,7 @@ pub(super) fn stats(input: &str) -> Value {
         }
         inside = nonempty;
     }
-    json!({"bytes":input.len(),"characters":input.chars().count(),"non_space":input.chars().filter(|c|!c.is_whitespace()).count(),"words":input.split_whitespace().count(),"lines":lines,"paragraphs":paragraphs})
+    json!({"bytes":input.len(),"characters":input.chars().count(),"non_space":input.chars().filter(|c|!c.is_whitespace()).count(),"words":input.split_whitespace().count(),"lines":lines,"paragraphs":paragraphs,"line_endings":{"lf":lf,"crlf":crlf,"cr":cr}})
 }
 
 pub(super) fn timestamp(input: &str, from: &str) -> Result<Value> {
@@ -189,6 +241,51 @@ fn mcp_schema(tool: &Tool) -> Value {
     })
 }
 
+// 僅在工具已獲授權且可用時提供修正資訊，不回傳輸入值或未知欄名。
+#[derive(Debug)]
+struct ArgumentFailure(Value);
+
+impl std::fmt::Display for ArgumentFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for ArgumentFailure {}
+
+fn checked_arguments(tool: &Tool, input: Value) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut args = std::collections::BTreeMap::new();
+    let mut non_string = Vec::new();
+    let mut unexpected = 0;
+    let object = input.is_object();
+    if let Value::Object(fields) = input {
+        for (key, value) in fields {
+            if !tool.params.contains_key(&key) {
+                unexpected += 1;
+            } else if let Value::String(text) = value {
+                args.insert(key, text);
+            } else {
+                non_string.push(key);
+            }
+        }
+    }
+    if object && unexpected == 0 && non_string.is_empty() && tool.accepts(&args) {
+        return Ok(args);
+    }
+    let mut issues = tool.argument_issues(&args);
+    issues.missing.retain(|key| !non_string.contains(key));
+    issues.unexpected_count = unexpected;
+    let mut details = json!(issues);
+    details["non_string"] = json!(non_string);
+    details["expected_object"] = json!(!object);
+    Err(ArgumentFailure(json!({
+        "error":"invalid_tool_arguments", "execution_state":"not_dispatched", "dispatched":false,
+        "tool":name(tool), "inputSchema":tool.schema()["parameters"].take(),
+        "argument_issues":details,
+        "hint":"請依 inputSchema 提供字串物件，補齊缺少的欄位、移除多餘欄位並修正型別或選項，再用新請求送出。"
+    })).into())
+}
+
 // 一般通道只接收客體讀值與純資料運算。背景桌面另用受限的工具清單。
 #[cfg(target_os = "linux")]
 pub(crate) const APPLE_TOOL_FRAME: u8 = 0x8a;
@@ -204,7 +301,9 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "data_checksums", "timestamp_convert", "convert_world_time", "json_pointer",
         "json_tools", "table_query", "uuid_inspect", "regex_test",
         "table_tools", "table_join", "json_keys", "json_merge", "json_patch",
-        "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace",
+        "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace", "text_lines", "json_concat",
+        "split_bill",
+        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "timesheet_total", "subnet_calc", "permission_mode", "permission_umask", "workday_calc",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -288,6 +387,15 @@ fn apple_guest_tools_are_scoped_and_share_mcp_schemas() -> Result<()> {
     let names: std::collections::HashSet<_> = entries.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), entries.len());
     assert!(names.contains("json_compare_records") && names.contains("table_join"));
+    assert!(names.contains("workday_calc"));
+    let work = json!({"request":r#"{"start":"2024-02-28","offset":2,"holidays":["2024-02-29"]}"#});
+    assert_eq!(invoke(&format!("workday_calc\t{work}"))?["end"], "2024-03-04");
+    assert!(names.contains("split_bill"));
+    let bill = json!({"request":r#"{"decimals":0,"people":[{"name":"甲","paid":"101"},{"name":"乙","paid":"0"}]}"#});
+    assert_eq!(invoke(&format!("split_bill\t{bill}"))?["transfers"][0]["amount"], "50");
+    assert!(names.contains("permission_mode") && names.contains("permission_umask"));
+    assert_eq!(invoke("permission_mode\t{\"mode\":\"rwsr-x--T\"}")?["octal"], "5750");
+    assert_eq!(invoke("permission_umask\t{\"mask\":\"027\"}")?["file"]["octal"], "0640");
     assert!(names.contains("text_diff_whitespace"));
     let args = json!({"left":" a\t\r\n","right":"a\n","context":"3","whitespace":"edges"});
     assert_eq!(invoke(&format!("text_diff_whitespace\t{args}"))?["equal"], true);
@@ -360,7 +468,7 @@ static FIND: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "find_tools",
-        "搜尋此連線可用的工具及參數。可用 app:套件ID、完整工具名稱、用途或 cli:、desktop:、system: 前綴。呼叫時使用 mcp_name。",
+        "搜尋此連線可用的工具及參數。可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、完整工具名稱、用途或 cli:、desktop:、system: 前綴。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數）。呼叫時使用 mcp_name。",
         &["query"],
     )
 });
@@ -368,7 +476,7 @@ static LIST: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "list_tools",
-        "依 app:套件ID、關鍵字或命名空間列出此連線可用的工具。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。",
+        "依 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、關鍵字或命名空間列出此連線可用的工具。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可用 param:參數、param:參數=選項 或 param:*=選項（任一參數）篩選。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。",
         &["query", "offset"],
     )
 });
@@ -605,7 +713,8 @@ impl Service {
                 .take(limit + 1)
                 .collect()
         } else if !self.policy.allow.is_empty() && super::retrieval::qualified(text).is_none()
-            && super::retrieval::app_query(text).is_none() {
+            && super::retrieval::app_query(text).is_none()
+            && !super::retrieval::filter_query(text) {
             // 只為連線允許的工具算關鍵字分數。可用性仍按排名查詢。
             let allowed = self.policy.allow.difference(&self.policy.deny).filter_map(|id| {
                 let (ns, key) = id.split_once('.').unwrap_or(("cli", id));
@@ -669,6 +778,10 @@ impl Service {
         }
     }
     fn dispatch_tool(&self, key: &str, args: Value, run: Execution<'_>) -> Result<Value> {
+        self.resolve_tool(key, args, Some(run))
+    }
+    // 預檢與正式呼叫共用工具篩選及參數驗證。沒有執行環境時，到此為止。
+    fn resolve_tool(&self, key: &str, args: Value, execution: Option<Execution<'_>>) -> Result<Value> {
         let (ns, tool) = key.split_once('.').unwrap_or(("cli", key));
         let kernel = if ns == "cli" || key == "desktop.local_time" {
             vec![]
@@ -680,8 +793,13 @@ impl Service {
             .get(ns, tool)
             .filter(|t| self.policy.permits(t) && catalog::available(t))
             .context("未知或無法使用的工具")?;
-        let args = serde_json::from_value(args).context("參數須為字串物件")?;
-        ensure!(definition.accepts(&args), "參數名稱、數量或選項不符");
+        let args = checked_arguments(definition, args)?;
+        let Some(run) = execution else {
+            return Ok(json!({
+                "tool":name(definition), "schema_valid":true,
+                "execution_state":"not_dispatched", "dispatched":false
+            }));
+        };
         run.report(0.0, "開始執行工具")?;
         let value = match ns {
             "cli" => {
@@ -878,7 +996,13 @@ fn respond(
                     }
                     json!({"content":content,"structuredContent":structured,"isError":failed})
                 }
-                Err(e) => json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}),
+                Err(e) => {
+                    let mut result = json!({"content":[{"type":"text","text":e.to_string()}],"isError":true});
+                    if let Ok(ArgumentFailure(details)) = e.downcast::<ArgumentFailure>() {
+                        result["structuredContent"] = details;
+                    }
+                    result
+                }
             }
         }
         _ => return Some(error(id, -32601, "不支援此方法")),
@@ -886,7 +1010,7 @@ fn respond(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
-    let help = "agenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --list [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool 工具名稱 [參數JSON|-]\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
+    let help = "agenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --list [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool [--check] 工具名稱 [參數JSON|-]\n--check 只檢查工具可用性、欄位、字串型別與列舉選項，不執行工具。\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
     if args == ["--help"] {
         println!("{help}");
         return Ok(());
@@ -904,6 +1028,8 @@ pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
         return Ok(());
     }
     let bridge = Service::new(bridge, Policy::default());
+    let check = args.first().is_some_and(|arg| arg == "--check");
+    let args = if check { &args[1..] } else { args };
     ensure!((1..=2).contains(&args.len()), "{help}");
     let mut raw = String::new();
     if let Some(value) = args.get(1).filter(|s| *s != "-") {
@@ -912,7 +1038,13 @@ pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
         io::stdin().take(LIMIT + 1).read_to_string(&mut raw)?;
     }
     ensure!(raw.len() as u64 <= LIMIT, "參數超過 256 KiB");
-    println!("{}", bridge.invoke(&args[0], serde_json::from_str(&raw)?)?);
+    let input = serde_json::from_str(&raw)?;
+    let result = if check {
+        bridge.resolve_tool(&args[0], input, None)?
+    } else {
+        bridge.invoke(&args[0], input)?
+    };
+    println!("{result}");
     Ok(())
 }
 

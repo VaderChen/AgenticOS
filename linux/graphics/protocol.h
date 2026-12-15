@@ -131,7 +131,7 @@ struct GraphicsReply {
   char device[256];
 };
 enum { GFX_SCANOUT_SLOTS = 2, GFX_SCANOUT_XRGB = 0x34325258u };
-enum { GFX_SCANOUT_DMA = 1u, GFX_SCANOUT_REUSE = 2u, GFX_SCANOUT_PATCH_BYTES = 1024*1024 };
+enum { GFX_SCANOUT_DMA = 1u, GFX_SCANOUT_REUSE = 2u, GFX_SCANOUT_SHARED = 4u, GFX_SCANOUT_PATCH_BYTES = 1024*1024 };
 struct GraphicsScanoutRequest {
   struct GraphicsRequest request;
   uint32_t slot, flags;
@@ -152,6 +152,7 @@ _Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsSca
                "Vulkan DRM scanout ABI");
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_SCANOUT_SHARED_BYTE = 212, GFX_EXTENSION_SCANOUT_SHARED = 0x86,
   GFX_THEME_SHARE_BYTE = 214, GFX_EXTENSION_THEME_SHARE = 0x74,
   GFX_SCANOUT_PATCH_BYTE = 216, GFX_EXTENSION_SCANOUT_PATCH = 0x95,
   GFX_SCANOUT_BATCH_BYTE = 218, GFX_EXTENSION_SCANOUT_BATCH = 0x9b,

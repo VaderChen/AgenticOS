@@ -13,11 +13,13 @@ use std::{
 };
 
 enum Rule<'a> {
+    Extension(&'a [u8]),
     Prefix(&'a [u8]),
     Suffix(&'a [u8]),
     Replace(&'a [u8], &'a [u8]),
     Number {
         base: &'a [u8],
+        separator: &'a [u8],
         start: u64,
         digits: usize,
         before: bool,
@@ -37,16 +39,34 @@ impl<'a> Rule<'a> {
             return Err(invalid());
         };
         let first = fragment(first)?;
-        if first.is_empty() {
+        if first.is_empty() && kind != "number" && kind != "number-with" && kind != "extension" {
             return Err(invalid());
         }
         match (kind.to_str(), rest) {
+            (Some("extension"), _) => {
+                let ext = first.strip_prefix(b".").unwrap_or(first);
+                if (!first.is_empty() && ext.is_empty())
+                    || ext.contains(&b'.')
+                    || std::str::from_utf8(ext).map_or(true, |s| {
+                        s.chars().any(|c| c.is_control() || c.is_whitespace())
+                    })
+                {
+                    return Err(invalid());
+                }
+                Ok((Self::Extension(ext), rest))
+            }
             (Some("prefix"), _) => Ok((Self::Prefix(first), rest)),
             (Some("suffix"), _) => Ok((Self::Suffix(first), rest)),
             (Some("replace"), [replacement, names @ ..]) => {
                 Ok((Self::Replace(first, fragment(replacement)?), names))
             }
-            (Some("number"), [start, position, names @ ..]) => {
+            (Some("number" | "number-with"), [start, position, rest @ ..]) => {
+                let (separator, names) = if kind == "number-with" {
+                    let (separator, names) = rest.split_first().ok_or_else(invalid)?;
+                    (fragment(separator)?, names)
+                } else {
+                    (b"-".as_slice(), rest)
+                };
                 let start = start
                     .to_str()
                     .filter(|n| n.len() <= 10 && n.bytes().all(|digit| digit.is_ascii_digit()))
@@ -59,6 +79,7 @@ impl<'a> Rule<'a> {
                 Ok((
                     Self::Number {
                         base: first,
+                        separator,
                         start: start.parse().map_err(|_| invalid())?,
                         digits: start.len(),
                         before,
@@ -70,12 +91,29 @@ impl<'a> Rule<'a> {
         }
     }
 
-    fn name(&self, old: &OsStr, folder: bool, index: usize) -> Option<OsString> {
+    fn name(&self, old: &OsStr, kind: FileType, index: usize) -> Option<OsString> {
         let path = Path::new(old);
-        let stem = if folder { old } else { path.file_stem()? }.as_bytes();
-        let tail = &old.as_bytes()[stem.len()..];
+        let stem = if kind == FileType::Directory {
+            old
+        } else {
+            path.file_stem()?
+        }
+        .as_bytes();
+        let mut tail = &old.as_bytes()[stem.len()..];
         let mut name = Vec::with_capacity(old.len());
         match *self {
+            Self::Extension(ext) => {
+                // 僅變更一般檔案的最後一段，保留目錄、連結和單一點檔名的主體。
+                if kind != FileType::RegularFile {
+                    return Some(old.to_owned());
+                }
+                tail = &[];
+                name.extend_from_slice(stem);
+                if !ext.is_empty() {
+                    name.push(b'.');
+                    name.extend_from_slice(ext);
+                }
+            }
             Self::Prefix(text) => {
                 name.extend_from_slice(text);
                 name.extend_from_slice(stem);
@@ -98,10 +136,13 @@ impl<'a> Rule<'a> {
             }
             Self::Number {
                 base,
+                separator,
                 start,
                 digits,
                 before,
             } => {
+                // 留空時沿用原始檔名字節，不經 UTF-8 轉換，副檔名仍由下方統一接回。
+                let base = if base.is_empty() { stem } else { base };
                 let number = start + index as u64;
                 let number = format!("{number:0digits$}");
                 let (left, right) = if before {
@@ -110,7 +151,7 @@ impl<'a> Rule<'a> {
                     (base, number.as_bytes())
                 };
                 name.extend_from_slice(left);
-                name.push(b'-');
+                name.extend_from_slice(separator);
                 name.extend_from_slice(right);
             }
         }
@@ -177,9 +218,16 @@ pub(super) enum Output {
 
 pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) -> io::Result<()> {
     use std::io::Read;
+    fn default_separator() -> String {
+        "-".into()
+    }
     #[derive(serde::Deserialize)]
     #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
     enum Request {
+        Extension {
+            text: String,
+            names: Vec<String>,
+        },
         Prefix {
             text: String,
             names: Vec<String>,
@@ -194,7 +242,10 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
             names: Vec<String>,
         },
         Number {
+            #[serde(default)]
             text: String,
+            #[serde(default = "default_separator")]
+            separator: String,
             start: String,
             position: String,
             names: Vec<String>,
@@ -207,6 +258,7 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
         return Err(ErrorKind::InvalidInput.into());
     }
     let (parts, names) = match serde_json::from_slice(&data)? {
+        Request::Extension { text, names } => (vec!["extension".into(), text], names),
         Request::Prefix { text, names } => (vec!["prefix".into(), text], names),
         Request::Suffix { text, names } => (vec!["suffix".into(), text], names),
         Request::Replace {
@@ -216,10 +268,14 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
         } => (vec!["replace".into(), text, replacement], names),
         Request::Number {
             text,
+            separator,
             start,
             position,
             names,
-        } => (vec!["number".into(), text, start, position], names),
+        } => (
+            vec!["number-with".into(), text, start, position, separator],
+            names,
+        ),
     };
     if !dir.is_absolute() || names.len() > 64 || names.iter().any(|name| name.contains('\0')) {
         return Err(ErrorKind::InvalidInput.into());
@@ -257,13 +313,9 @@ pub(super) fn run(
             Err(Errno::NOENT) => None,
             Err(error) => return Err(error.into()),
         };
-        let new = stat.as_ref().and_then(|stat| {
-            rule.name(
-                old,
-                FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
-                index,
-            )
-        });
+        let new = stat
+            .as_ref()
+            .and_then(|stat| rule.name(old, FileType::from_raw_mode(stat.st_mode), index));
         let state = match new.as_deref() {
             Some(new) if new == old => State::Same,
             Some(new) => {

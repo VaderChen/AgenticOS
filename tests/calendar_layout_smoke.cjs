@@ -22,7 +22,7 @@ async function check(browser,locale,engine){
         if(input.event.id==="0")events[0]={...events[0],title:"Review updated"};
         return JSON.stringify({error:"calendar_changed"});
       }
-      return JSON.stringify({events,overlap_ids:["1","2","3"],same_start_ids:["1","2"]});
+      return JSON.stringify({events,revision:"r1",overlap_ids:["1","2","3"],same_start_ids:["1","2"]});
     }}}};
   });
   await page.addScriptTag({content:read("apps/calendar/calendar.js")});
@@ -74,6 +74,19 @@ async function check(browser,locale,engine){
   assert.equal(await page.evaluate(()=>window.lastSave.event.end),"12:20");
   assert.equal(await page.evaluate(()=>window.lastSave.previous.end),"14:00");
   await page.click("#cancel");
+  await page.locator("#detail button").first().click();
+  await page.fill("#name","Next meeting");
+  await page.click("#duplicate");
+  assert.equal(await page.inputValue("#when"),"2028-03-07T11:30");
+  assert.equal(await page.inputValue("#end"),"14:00");
+  assert.ok(await page.isHidden("#remove") && await page.isHidden("#duplicate"));
+  assert.ok(await page.evaluate(()=>window.lastSave.previous));
+  await page.click("#save");
+  const copy=await page.evaluate(()=>window.lastSave);
+  assert.equal(copy.revision,"r1");
+  assert.equal(copy.previous,undefined);
+  assert.deepEqual(copy.event,{id:"",title:"Next meeting",time:"11:30",end:"14:00",category:1,date:"2028-03-07"});
+  await page.click("#cancel");
   await page.uncheck("#overlaps");
   await size(1280);
   await page.check("#same-start");
@@ -87,6 +100,14 @@ async function check(browser,locale,engine){
   assert.equal(await page.locator(".cell .event-chip").count(),1);
   await page.click(".cell .event-chip");
   assert.equal(await page.inputValue("#name"),"Review");
+  await page.click("#duplicate");
+  assert.equal(await page.inputValue("#when"),"2028-03-07");
+  assert.ok(await page.isChecked("#all-day"));
+  await page.click("#cancel");
+  assert.deepEqual(await page.evaluate(()=>window.lastSave),copy);
+  await page.click(".cell .event-chip");
+  assert.equal(await page.inputValue("#when"),"2028-02-29");
+  assert.ok(await page.isVisible("#remove"));
   await page.fill("#name","Review draft");
   await page.click("#save");
   assert.equal(await page.evaluate(()=>window.lastSave.previous.title),"Review");
@@ -101,7 +122,7 @@ async function check(browser,locale,engine){
 }
 (async()=>{
   for(const [engine,type] of Object.entries({webkit,chromium})){
-    const browser=await type.launch();
+    const browser=await type.launch({executablePath:process.env["CALENDAR_"+engine.toUpperCase()]});
     try{for(const locale of ["zh-TW","en","ja","ko"])await check(browser,locale,engine);}
     finally{await browser.close();}
   }

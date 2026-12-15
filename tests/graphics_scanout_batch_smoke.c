@@ -224,6 +224,46 @@ int main(void) {
       }
     }
   }
+  // 以各自裁切的結果作基準，核對共享來源和保留區塊，涵蓋旋轉、非整數縮放及 DMA。
+  unsigned shared_cases=0;
+  for (unsigned rotation=0;rotation<360;rotation+=90) {
+    bool quarter=rotation%180!=0;
+    for (unsigned scaled=0;scaled<4;++scaled) {
+      struct FrameSpec frame={.sw=quarter?HEIGHT:WIDTH,.sh=quarter?WIDTH:HEIGHT,
+        .dw=WIDTH,.dh=HEIGHT,.rotation=rotation,.format={264,136,8,0},.bar_height=32,
+        .layer_rgba=GFX_EXACT_SOURCE,.w=WIDTH,.h=HEIGHT};
+      if (scaled==1) { frame.sw=frame.sw*3/5; frame.sh=frame.sh*3/5; }
+      // 整數放大時若輪廓探測為空，也會共用來源。
+      if (scaled>=2) { frame.sw/=1u<<(scaled-1); frame.sh/=1u<<(scaled-1); }
+      struct Region bands[]={graphics_project(&frame,0,0,frame.sw,9),
+                             graphics_project(&frame,0,10,frame.sw,20),
+                             graphics_project(&frame,0,21,frame.sw,32)};
+      struct BatchLayout layout;
+      assert(graphics_scanout_batch_layout(&frame,bands,3,NULL,bytes,&layout));
+      size_t uncompressed=layout.input_bytes;
+      assert(graphics_scanout_share_sources(&layout,3) && layout.input_bytes<uncompressed);
+      for (unsigned dma=0;dma<2;++dma) {
+        frame.layer_pixels=dma?PALETTE:0;
+        fill_source(frame,source,0,dma);
+        for (unsigned slot=0;slot<2;++slot) draw_tile(gpu,slot,&frame,source,packed,dma);
+        fill_source(frame,source,1,dma);
+        for (unsigned i=0;i<3;++i) {
+          struct FrameSpec part=frame;
+          part.x=bands[i].x; part.y=bands[i].y; part.w=bands[i].w; part.h=bands[i].h;
+          draw_tile(gpu,0,&part,source,packed,dma);
+        }
+        memset(packed,0,layout.input_bytes);
+        for (unsigned i=0;i<3;++i) if (layout.source_copies & (1u<<i))
+          crop(&frame,layout.tiles[i].source,source,packed+layout.tiles[i].input_offset/4);
+        assert(gpu_scanout_patches(gpu,1,&frame,bands,3,&layout,(const uint8_t *)packed,dma,false)==GFX_OK);
+        read_image(gpu,0,&readback,tiles);
+        read_image(gpu,1,&readback,batched);
+        assert(!memcmp(tiles,batched,bytes));
+        ++shared_cases;
+      }
+    }
+  }
+  printf("共享來源與逐區輸出逐像素一致，共 %u 組。\n",shared_cases);
   struct FrameSpec exact = {.sw=WIDTH,.sh=HEIGHT,.dw=WIDTH,.dh=HEIGHT,
     .format={264,136,8,0},.layer_rgba=GFX_EXACT_SOURCE,.w=WIDTH,.h=HEIGHT};
   verify_retained_patches(gpu,&exact,&readback,source,packed,tiles,batched);

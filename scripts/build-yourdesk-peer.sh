@@ -13,7 +13,7 @@ mkdir -p "$out"
 out=$(CDPATH='' cd "$out" && pwd -P)
 work=$(mktemp -d "$TMPDIR/agenticos-yourdesk.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp apps/yourdesk/peer.go apps/yourdesk/host.go "$upstream/go.sum" "$work/"
+cp apps/yourdesk/peer.go apps/yourdesk/host.go apps/yourdesk/video_worker.go "$upstream/go.sum" "$work/"
 : "${GOCACHE:=$PWD/build/host/yourdesk-go-cache}"
 mkdir -p "$GOCACHE"
 export GOCACHE

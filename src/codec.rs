@@ -1,4 +1,6 @@
 //! 在位元組層轉換表示法。僅命令列可讀寫未編碼的二進位資料。
+mod hexdump;
+mod quoted_printable;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
     Engine,
@@ -8,7 +10,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.codec";
-pub(crate) const FORMATS: [&str; 16] = [
+pub(crate) const FORMATS: [&str; 22] = [
     "utf8",
     "base64",
     "base64url",
@@ -18,6 +20,7 @@ pub(crate) const FORMATS: [&str; 16] = [
     "url",
     "form",
     "json-string",
+    "xml-text",
     "codepoints",
     "unicode-escape",
     "binary",
@@ -25,18 +28,26 @@ pub(crate) const FORMATS: [&str; 16] = [
     "json-bytes",
     "hex-array",
     "hex-escape",
+    "utf8-lf",
+    "utf8-crlf",
+    "utf8-cr",
+    "hexdump",
+    "quoted-printable",
 ];
 const LIMIT: usize = 1 << 20;
 const HELP: &str = "agenticos --codec 來源格式 目標格式 [檔案|-]
-可用格式為 utf8、base64、base64url、base32、base32hex、hex、url、form、json-string、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape 和 raw。
+utf8-lf、utf8-crlf、utf8-cr 將混合換行統一成指定格式，保留末尾換行狀態。
+可用格式為 utf8、utf8-lf、utf8-crlf、utf8-cr、base64、base64url、base32、base32hex、hex、url、form、json-string、xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump、quoted-printable 和 raw。
+quoted-printable 適用於 MIME 郵件本文，保留原始位元組，長行以等號和 CRLF 折行。
+hexdump 採用 hexdump -Cv 格式，包含位移、ASCII 預覽與末行總長。
 binary 每組八位，octal 每組三位。json-bytes 使用 [0,255]，hex-array 使用 {0x00,0xFF}，hex-escape 使用連續的 \\x00\\xFF。
 codepoints 用空白分隔 Unicode 碼位（U+0041 U+1F9E9），unicode-escape 使用連續的 UTF-16 跳脫碼（\\u0041）。
-Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 URL 元件，form 代表單一表單欄位（+ 表示空格），json-string 包含外層雙引號，raw 代表原始位元組。
+Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 URL 元件，form 代表單一表單欄位（+ 表示空格），json-string 包含外層雙引號，xml-text 處理 XML 1.0 文字實體和數字參照，raw 代表原始位元組。
 預設讀取標準輸入，最多 1 MiB。輸出不另加換行。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
-        "format":1,"revision":5,"id":ID,"category":"development",
+        "format":1,"revision":9,"id":ID,"category":"development",
         "name":{"en":"Data Converter","zh-TW":"編解碼工具","ja":"データ変換","ko":"데이터 변환"},
         "fields":[],"actions":[],
         "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/codec.js"))}
@@ -109,6 +120,63 @@ fn decode_pair(bytes: &[u8]) -> Result<u8> {
     let digit = |v: u8| (v as char).to_digit(16).context("無效的十六進位數字");
     Ok((digit(bytes[0])? * 16 + digit(bytes[1])?) as u8)
 }
+// XML 1.0 字元資料。僅做單層轉換，不解析標籤或自訂實體。
+fn xml_char(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+}
+
+fn xml_text(bytes: &[u8], encode: bool) -> Result<Vec<u8>> {
+    let input = std::str::from_utf8(bytes).context("XML 文字需要有效的 UTF-8")?;
+    ensure!(input.chars().all(xml_char), "含有 XML 1.0 不允許的字元");
+    let mut out = String::with_capacity(input.len());
+    if encode {
+        for ch in input.chars() {
+            out.push_str(match ch {
+                '&' => "&amp;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                '"' => "&quot;",
+                '\'' => "&apos;",
+                '\t' => "&#9;",
+                '\n' => "&#10;",
+                '\r' => "&#13;",
+                _ => {
+                    out.push(ch);
+                    continue;
+                }
+            });
+        }
+    } else {
+        ensure!(!input.contains('<') && !input.contains("]]>"), "請輸入已跳脫的 XML 文字");
+        let mut parts = input.split('&');
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let (entity, tail) = part.split_once(';').context("XML 實體缺少分號")?;
+            let ch = match entity {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let (digits, radix) = if let Some(hex) = entity.strip_prefix("#x") {
+                        (hex, 16)
+                    } else {
+                        (entity.strip_prefix('#').context("不支援的 XML 實體")?, 10)
+                    };
+                    ensure!(!digits.starts_with('+'), "無效的 XML 字元參照");
+                    u32::from_str_radix(digits, radix).ok()
+                        .and_then(char::from_u32).filter(|&c| xml_char(c))
+                        .context("無效的 XML 字元參照")?
+                }
+            };
+            out.push(ch);
+            out.push_str(tail);
+        }
+    }
+    Ok(out.into_bytes())
+}
+
 fn decode_unicode(input: &[u8], format: &str) -> Result<Vec<u8>> {
     let text = std::str::from_utf8(input)?;
     let gap = [' ', '\t', '\r', '\n'];
@@ -272,10 +340,47 @@ fn encode_bytes(bytes: &[u8], format: &str) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
+// 回傳每行正文與實際終止符。檔尾已有換行時不另計一個空行。
+pub(crate) fn lines_with_endings(mut text: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let index = text.find(['\r', '\n']).unwrap_or(text.len());
+        let (line, tail) = text.split_at(index);
+        let width = if tail.starts_with("\r\n") { 2 } else { usize::from(!tail.is_empty()) };
+        let (ending, rest) = tail.split_at(width);
+        text = rest;
+        Some((line, ending))
+    })
+}
+
+fn normalize_lines(input: &[u8], format: &str) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(input).context("換行轉換需要有效的 UTF-8")?;
+    let separator = match format {
+        "utf8-lf" => "\n",
+        "utf8-crlf" => "\r\n",
+        "utf8-cr" => "\r",
+        _ => bail!("不支援的換行格式"),
+    };
+    let mut out = String::with_capacity(text.len());
+    for (line, ending) in lines_with_endings(text) {
+        out.push_str(line);
+        if !ending.is_empty() {
+            out.push_str(separator);
+        }
+    }
+    Ok(out.into_bytes())
+}
+
 pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     ensure!(input.len() <= LIMIT, "輸入超過 1 MiB");
     let bytes = match from {
         "raw" => input.to_vec(),
+        "hexdump" => hexdump::decode(input)?,
+        "quoted-printable" => quoted_printable::decode(input)?,
+        "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(input, from)?,
+        "xml-text" => xml_text(input, false)?,
         "binary" | "octal" | "json-bytes" | "hex-array" | "hex-escape" => {
             decode_bytes(input, from)?
         }
@@ -328,6 +433,10 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     };
     match to {
         "raw" => Ok(bytes),
+        "hexdump" => Ok(hexdump::encode(&bytes)),
+        "quoted-printable" => Ok(quoted_printable::encode(&bytes)),
+        "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(&bytes, to),
+        "xml-text" => xml_text(&bytes, true),
         "binary" | "octal" | "json-bytes" | "hex-array" | "hex-escape" => encode_bytes(&bytes, to),
         "codepoints" | "unicode-escape" => encode_unicode(&bytes, to),
         "utf8" => {
@@ -411,7 +520,7 @@ mod tests {
         store.update(|desktop| desktop.install(ID, false))?;
         store.update(|desktop| {
             let prior = &mut desktop.apps.get_mut(ID).unwrap().manifest;
-            prior.revision = 4;
+            prior.revision = 7;
             prior.view = None;
             Ok(())
         })?;
@@ -493,6 +602,8 @@ mod tests {
             "base32",
             "base32hex",
             "hex",
+            "hexdump",
+            "quoted-printable",
             "url",
             "form",
         ] {

@@ -1,4 +1,6 @@
 //! 保留原始活頁簿封裝，只更新編輯的儲存格、公式快取與重算設定。
+#[path = "spreadsheet_date_styles.rs"]
+mod date_styles;
 #[path = "spreadsheet_rich.rs"]
 pub(super) mod rich;
 #[path = "spreadsheet_sheet_refs.rs"]
@@ -417,6 +419,7 @@ impl SavedFormats<'_> {
 }
 
 fn render_cell(
+    date_style: Option<String>,
     original: Option<&Node>,
     prefix: &str,
     address: &str,
@@ -479,10 +482,14 @@ fn render_cell(
         body = rich::inline_body(runs)?;
     }
     if let Some(node) = original {
+        if let Some(style) = date_style {
+            return node.wrap(&[("t", cell_type), ("s", Some(&style))], &body);
+        }
         return node.wrap(&[("t", cell_type)], &body);
     }
     let datatype = cell_type.map(|t| format!(" t=\"{t}\"")).unwrap_or_default();
-    Ok(format!("<{tag} r=\"{address}\"{datatype}>{body}</{tag}>"))
+    let style = date_style.map(|s| format!(" s=\"{s}\"")).unwrap_or_default();
+    Ok(format!("<{tag}{style} r=\"{address}\"{datatype}>{body}</{tag}>"))
 }
 
 // 依序插入新項目，並直接從原 XML 複製沒有改動的區段。
@@ -642,6 +649,7 @@ fn worksheet(
     names_changed: bool,
     formula_edited: &mut bool,
     formats: &mut SavedFormats,
+    dates: &mut date_styles::DateStyles,
 ) -> Result<Option<(String, bool)>> {
     let root = parse(orig, MAIN)?;
     validate_cells(archive, path, &root, edits)?;
@@ -666,13 +674,10 @@ fn worksheet(
             .is_some_and(|cell| cell.child("f").is_some())
     });
     let prefix = data.prefix();
-    let inserted_cell = |coord: (i32, i32), prefix: &str| -> Result<String> {
+    let inserted_cell = |coord: (i32, i32), prefix: &str, dates: &mut date_styles::DateStyles| -> Result<String> {
         let result = results.get(&coord).copied().context("缺少新增儲存格資料")?;
-        ensure!(
-            result.attr("s")?.as_deref().unwrap_or("0") == "0",
-            "新增儲存格需要更新樣式"
-        );
         render_cell(
+            dates.cell(None, result, edits[&coord])?,
             None,
             prefix,
             &cell_name(coord.0, coord.1),
@@ -725,16 +730,11 @@ fn worksheet(
                     ensure!(f.attr("t")?.is_none(), "不支援此公式種類");
                 }
                 *formula_edited |= formula.is_some();
-                if let Some(c) = result {
-                    ensure!(
-                        c.attr("s")?.as_deref().unwrap_or("0")
-                            == cell.attr("s")?.as_deref().unwrap_or("0"),
-                        "此修改需要更新活頁簿樣式"
-                    );
-                }
+                let style = result.map(|c| dates.cell(Some(cell), c, edit)).transpose()?.flatten();
                 changes.insert(
                     coord.1,
                     render_cell(
+                        style,
                         Some(cell),
                         &cell.prefix(),
                         &loc,
@@ -764,6 +764,7 @@ fn worksheet(
                     Some(result)
                 };
                 let updated = render_cell(
+                    None,
                     Some(cell),
                     &cell.prefix(),
                     &loc,
@@ -782,7 +783,7 @@ fn worksheet(
             if !seen.insert(*coord) || edit.input.is_empty() {
                 continue;
             }
-            changes.insert(coord.1, inserted_cell(*coord, &row.prefix())?);
+            changes.insert(coord.1, inserted_cell(*coord, &row.prefix(), dates)?);
         }
         if !changes.is_empty() {
             rows.insert(
@@ -797,7 +798,7 @@ fn worksheet(
         if seen.contains(coord) || edit.input.is_empty() {
             continue;
         }
-        let xml = inserted_cell(*coord, &prefix)?;
+        let xml = inserted_cell(*coord, &prefix, dates)?;
         new_cells.entry(coord.0).or_default().insert(coord.1, xml);
     }
     for (row, cells) in new_cells {
@@ -987,6 +988,7 @@ pub(super) fn save(
     ensure!(paths.len() == generated.len(), "引擎未能讀取全部工作表");
     let shared = strings(&mut calc)?;
     let grouped = group_edits(edits, paths.len())?;
+    let mut dates = date_styles::DateStyles::new(&mut src, &book, edits)?;
     let mut formats = SavedFormats {
         originals,
         ..Default::default()
@@ -1008,11 +1010,13 @@ pub(super) fn save(
             names_changed,
             &mut formula_edited,
             &mut formats,
+            &mut dates,
         )? {
             changed.insert(path.clone(), body);
             replaced_shared_string |= replaced;
         }
     }
+    dates.save(&mut changed)?;
     // 新內容使用 inlineStr，舊共用字串仍可能被其他儲存格引用。保留索引並移除選用的統計數。
     if replaced_shared_string {
         let (_, path) = relationships(&mut src, "xl/workbook.xml")?

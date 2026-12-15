@@ -105,20 +105,52 @@ impl Devices {
     }
 }
 
-// nvidia-smi 的編號不一定與 CUDA 一致。多卡或查不到時不猜測裝置。
+// 已指定可見裝置時，CUDA0 是清單第一張卡。未指定時不猜測多卡順序。
+fn selected_cuda_mib(raw: &str, visible: Option<&str>) -> Option<u64> {
+    let selector = visible.map(|list| list.split(',').next().unwrap_or("").trim());
+    let mut selected = None;
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        let mut fields = line.split(',').map(str::trim);
+        let index = fields.next()?.parse::<u32>().ok()?;
+        let uuid = fields.next()?.strip_prefix("GPU-")?;
+        let free = fields.next()?;
+        if fields.next().is_some() {
+            return None;
+        }
+        let matches = match selector {
+            None => true,
+            Some(id) => match id.strip_prefix("GPU-") {
+                Some(prefix) => !prefix.is_empty() && uuid.starts_with(prefix),
+                None => id.parse::<u32>().ok()? == index,
+            },
+        };
+        if matches {
+            if selected.is_some() {
+                return None;
+            }
+            selected = Some(free.parse().ok()?);
+        }
+    }
+    selected
+}
+
 pub(super) fn free_cuda_mib() -> Option<u64> {
     let raw = probe(
         Command::new(process::executable("nvidia-smi")?)
             .env("LC_ALL", "C")
-            .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]),
+            .args(["--query-gpu=index,uuid,memory.free", "--format=csv,noheader,nounits"]),
         Duration::from_millis(800),
     )?;
-    raw.trim().parse().ok()
+    let visible = std::env::var_os("CUDA_VISIBLE_DEVICES");
+    selected_cuda_mib(&raw, match &visible {
+        Some(ids) => Some(ids.to_str()?),
+        None => None,
+    })
 }
 
 fn weights_mib(cfg: &Engine) -> Option<u64> {
     [&cfg.diffusion_model, &cfg.vae, &cfg.llm]
-        .into_iter()
+        .into_iter().chain(cfg.vision.iter())
         .try_fold(0u64, |total, path| {
             let size = path.metadata().ok()?.len();
             total.checked_add(size).filter(|_| size > 0)
@@ -127,7 +159,7 @@ fn weights_mib(cfg: &Engine) -> Option<u64> {
 }
 
 fn can_host(weights: u64, available: Option<u64>) -> bool {
-    available.is_some_and(|ram| ram >= weights.saturating_add(weights.max(2048)))
+    weights > 0 && weights <= crate::monitor::dispatch::image_offload_limit(available)
 }
 
 pub(super) struct Resources {
@@ -308,6 +340,21 @@ pub(super) fn execute(mut cmd: Command) -> Result<(bool, bool)> {
 mod tests {
     use super::*;
     #[test]
+    fn respects_visible_cuda_order_and_ambiguous_devices() {
+        let cards = "0, GPU-abc1, 1024\n1, GPU-abc2, 16384\n";
+        assert_eq!(selected_cuda_mib(cards, None), None);
+        assert_eq!(selected_cuda_mib(cards, Some("1,0")), Some(16384));
+        assert_eq!(selected_cuda_mib(cards, Some("GPU-abc1")), Some(1024));
+        assert_eq!(selected_cuda_mib(cards, Some("GPU-abc2,GPU-abc1")), Some(16384));
+        for invalid in ["GPU-abc", "GPU-", "2", "-1", "", "MIG-GPU-abc1/1/2"] {
+            assert_eq!(selected_cuda_mib(cards, Some(invalid)), None);
+        }
+        assert_eq!(selected_cuda_mib("0, GPU-123, 0", None), Some(0));
+        assert_eq!(selected_cuda_mib("0, GPU-123, N/A", None), None);
+        assert_eq!(cuda_plan(10000, selected_cuda_mib(cards, Some("1")).unwrap(), true), Placement::Configured);
+    }
+
+    #[test]
     fn placement_and_headroom() {
         assert!(!can_host(10000, None));
         assert!(!can_host(10000, Some(19999)));
@@ -335,6 +382,7 @@ mod tests {
                 .into(),
             model_name: None,
             sigmas: None,
+            vision: None,
         };
         let mut devices = Devices {
             requested: "vulkan0".into(),

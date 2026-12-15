@@ -74,7 +74,18 @@ pub fn reply_profile() -> Result<serde_json::Value> {
         Kind::Claude => vec![],
         _ => ["none","low","medium","high"].map(String::from).to_vec(),
     };
-    Ok(serde_json::json!({"model":p.model, "efforts":efforts}))
+    let mut models = Vec::new();
+    if p.provider == Kind::Local {
+        for model in local_ai::catalog() {
+            if model.installed(std::path::Path::new("/var/lib/agenticos-local-ai"))
+                && let Some(profile) = local_ai::profile(&model.alias)
+            {
+                models.push(serde_json::json!({"id":model.id, "name":model.alias,
+                    "efforts":profile.efforts.into_keys().collect::<Vec<_>>()}));
+            }
+        }
+    }
+    Ok(serde_json::json!({"model":p.model, "efforts":efforts, "models":models}))
 }
 
 pub fn path() -> PathBuf {

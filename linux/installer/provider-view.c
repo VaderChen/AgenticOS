@@ -43,7 +43,10 @@ static const char *const kinds[KIND_COUNT] = {"openai", "claude", "custom",
 // 圖片引擎與文字供應商可同時啟用，不加入憑證索引。
 enum { IMAGE_CHOICE = KIND_COUNT };
 static const struct { const char *id, *label; } image_choices[] = {
-    {"image", "Qwen-Image 2.1 Turbo"}, {"z-image", "Z-Image Turbo"}
+    {"image", "Qwen-Image 2.1 Turbo"}, {"z-image", "Z-Image Turbo"},
+    {"qwen-edit", "Qwen-Image-Edit 2511 · Uncensored"},
+    {"chroma", "UnCanny Chroma 1.3 Flash"},
+    {"ernie", "ERNIE-Image-Turbo · Unfiltered Q8"}
 };
 enum { IMAGE_COUNT = sizeof image_choices / sizeof image_choices[0] };
 static int image_index;
@@ -63,6 +66,15 @@ static char runtime_device[16];
 static unsigned runtime_state;
 static unsigned runtime_pid;
 static unsigned budget_cache, budget_threads;
+static const struct { const char *state; unsigned caption; } image_limits[] = {
+  {"available",0}, {"pressure",T_local_ai_image_pressure},
+  {"reserve",T_local_ai_image_reserve}, {"unknown",T_local_ai_image_unknown}
+};
+static int offload_state = -1;
+static enum Page budget_parent = LOCAL_AI;
+static uint64_t image_limit;
+static char pool_free[11], pool_models[196];
+static bool pool_busy;
 static char launch_values[3][11];
 static uint64_t runtime_start;
 static int local_count, local_index, local_offset;
@@ -181,6 +193,9 @@ static void start(enum Operation task) {
   if (task == RUNTIME_STATUS) runtime_pid = 0;
   if (task == INFERENCE_BUDGET) {
     budget_cache = budget_threads = 0;
+    offload_state = -1;
+    pool_free[0]=pool_models[0]=0;
+    pool_busy=false;
     memset(launch_values,0,sizeof launch_values);
   }
   if (task == WEB_STATUS) web_seen = 0;
@@ -212,7 +227,7 @@ static void start(enum Operation task) {
       _exit(127);
     }
     if (task == INFERENCE_BUDGET) {
-      execl("/opt/agenticos/agenticos","agenticos","--local-ai-status","--budget-ui",(char *)NULL);
+      execl("/opt/agenticos/agenticos","agenticos","--local-ai-status","--budget-ui","--image",(char *)NULL);
       _exit(127);
     }
     if (task == WEB_STATUS || task == WEB_CHANGE) {
@@ -407,6 +422,41 @@ static void result_line(void) {
     return;
   }
   if (op == INFERENCE_BUDGET) {
+    if (budget_cache && offload_state<0 && !strncmp(line,"I ",2) && strlen(line)==used) {
+      const char *name=line+2, *space=strchr(name,' ');
+      if (space && space[1] && strspn(space+1,"0123456789")==strlen(space+1)) {
+        errno=0;
+        uintmax_t amount=strtoumax(space+1,NULL,10);
+        for (size_t i=0;i<sizeof image_limits/sizeof *image_limits;i++) {
+          const char *key=image_limits[i].state;
+          if (errno!=ERANGE && amount<=UINT64_MAX && strlen(key)==(size_t)(space-name) &&
+              !strncmp(name,key,space-name) && (amount>0)==(image_limits[i].caption==0)) {
+            offload_state=(int)i;
+            image_limit=(uint64_t)amount;
+            return;
+          }
+        }
+      }
+      error=T_monitor_unavailable;
+      return;
+    }
+    if (budget_cache && !strncmp(line,"P ",2) && strlen(line)==used &&
+        !pool_busy && !pool_models[0]) {
+      if (!strcmp(line,"P busy")) { pool_busy=true; return; }
+      char *space=strchr(line+2,' ');
+      if (!space || space==line+2 || (size_t)(space-line-2)>=sizeof pool_free ||
+          !space[1] || strlen(space+1)>=sizeof pool_models ||
+          strspn(space+1,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._ +")!=strlen(space+1)) {
+        error=T_monitor_unavailable;
+        return;
+      }
+      *space=0;
+      if (strcmp(line+2,"-") && (strspn(line+2,"0123456789")!=strlen(line+2) ||
+          strtoumax(line+2,NULL,10)>UINT32_MAX)) { error=T_monitor_unavailable; return; }
+      strcpy(pool_free,line+2);
+      strcpy(pool_models,space+1);
+      return;
+    }
     // 啟動參數缺漏用短橫線，保留快取容量設定為零的情況。
     char *fields[5], *next=line;
     if (budget_cache || strlen(line)!=used) { error=T_monitor_unavailable; return; }
@@ -550,6 +600,9 @@ void provider_poll(void) {
   }
   if (task == INFERENCE_BUDGET && (error || !budget_cache)) {
     budget_cache = budget_threads = 0;
+    offload_state = -1;
+    pool_free[0]=pool_models[0]=0;
+    pool_busy=false;
     error = T_monitor_unavailable;
   }
   if (task == LIST && !error && (count || manual))
@@ -578,11 +631,15 @@ static bool api_url_available(void) {
 const char *provider_copy_text(void) {
   if (page == INFERENCE_INFO) {
     if (op != IDLE || error || !budget_cache) return NULL;
-    static char json[80];
+    static char json[224];
     char threads[24];
     snprintf(threads,sizeof threads,"%u",budget_threads);
-    snprintf(json,sizeof json,"{\"cache_ram_mib\":%u,\"threads\":%s}",
-             budget_cache,budget_threads ? threads : "null");
+    if (offload_state>=0)
+      snprintf(json,sizeof json,"{\"cache_ram_mib\":%u,\"threads\":%s,\"image_offload_state\":\"%s\",\"image_offload_limit_mib\":%" PRIu64 "}",
+               budget_cache,budget_threads ? threads : "null",image_limits[offload_state].state,image_limit);
+    else
+      snprintf(json,sizeof json,"{\"cache_ram_mib\":%u,\"threads\":%s}",
+               budget_cache,budget_threads ? threads : "null");
     return json;
   }
   if (page == LOCAL_API && api_control == API_COPY_URL && api_url_available())
@@ -782,7 +839,7 @@ static void navigate_back(void) {
     wipe(line, sizeof line);
     wipe(api_key, sizeof api_key);
     error = 0;
-    page = LOCAL_AI;
+    page = page == INFERENCE_INFO ? budget_parent : LOCAL_AI;
     desktop_invalidate();
     return;
   }
@@ -831,7 +888,11 @@ static struct ControlRect api_entry(int w) {
   int width = text_width(tr(T_local_ai_api_title)) + 44;
   return (struct ControlRect){w-width-20,13,width,36};
 }
+static bool budget_visible(void) {
+  return api_entry_visible() || (page==LOCAL_IMAGES && !live && op!=INSTALL_LOCAL && phase!=T_local_ai_ready);
+}
 static struct ControlRect budget_entry(int w) {
+  if (page==LOCAL_IMAGES) return (struct ControlRect){w-56,10,36,36};
   return (struct ControlRect){api_entry(w).x-44,13,36,36};
 }
 static struct ControlRect budget_refresh(int w) {
@@ -841,6 +902,7 @@ static struct ControlRect budget_copy(int w) {
   return (struct ControlRect){w-100,14,36,36};
 }
 static void budget_open(void) {
+  budget_parent = page;
   page = INFERENCE_INFO;
   start(INFERENCE_BUDGET);
 }
@@ -872,7 +934,31 @@ static void budget_draw(int w, int footer) {
     row_label(mid-col,y,col,36,values[i],INK,1,true);
     row_label(right-col,y,col,36,actual,INK,1,true);
   }
-  wrap(22,204,w-22,tr(T_local_ai_budget_hint),204,footer-12,DIM);
+  int y=196;
+  if (offload_state>=0) {
+    char amount[32];
+    snprintf(amount,sizeof amount,"%" PRIu64 " MiB",image_limit);
+    unsigned caption=image_limits[offload_state].caption;
+    int split=w/2+8;
+    control_row(20,y,w-40,36,false);
+    row_label(32,y,split-40,36,tr(T_local_ai_image_limit),DIM,1,false);
+    row_label(split,y,right-split,36,caption ? tr(caption) : amount,INK,1,true);
+    y+=39;
+  }
+  if ((pool_busy || pool_models[0]) && y+36<=footer) {
+    char amount[24];
+    snprintf(amount,sizeof amount,"%s MiB",pool_free);
+    control_row(20,y,w-40,36,false);
+    row_label(32,y,mid-40,36,tr(T_gpu_vram_free),DIM,1,false);
+    row_label(mid,y,right-mid,36,pool_busy ? tr(T_busy) : pool_free[0]=='-' ? "—" : amount,INK,1,true);
+    y+=39;
+    if (pool_models[0] && strcmp(pool_models,"-") && y+30<=footer) {
+      row_label(24,y,w-48,30,pool_models,INK,1,false);
+      y+=30;
+    }
+  }
+  int hint=y+5;
+  if (hint<footer-12) wrap(22,hint,w-22,tr(T_local_ai_budget_hint),hint,footer-12,DIM);
 }
 static bool runtime_visible(void) {
   return page == LOCAL_AI && phase != T_local_ai_ready && op != INSTALL_LOCAL &&
@@ -1036,10 +1122,12 @@ static unsigned generation_state(int index) {
     struct stat slot,current;
     snprintf(path,sizeof path,"/opt/agenticos/local-ai/image/%s/ready",key);
     ready = !stat(path,&slot);
-    if (!stat("/opt/agenticos/local-ai/image/current/ready",&current)) {
+    if (!stat(!strcmp(key,"qwen-edit") ? "/opt/agenticos/local-ai/image/edit/ready" : "/opt/agenticos/local-ai/image/current/ready",&current)) {
       active = ready && slot.st_dev==current.st_dev && slot.st_ino==current.st_ino;
       // 舊版安裝只有 current，尚未建立具名的 Qwen 連結。
-      if (!ready && row==1 && access("/opt/agenticos/local-ai/image/z-image/ready",F_OK))
+      if (!ready && row==1 && access("/opt/agenticos/local-ai/image/z-image/ready",F_OK) &&
+          access("/opt/agenticos/local-ai/image/chroma/ready",F_OK) &&
+          access("/opt/agenticos/local-ai/image/ernie/ready",F_OK))
         ready=active=true;
     }
   }
@@ -1167,7 +1255,8 @@ void provider_draw(int w, int h) {
   } else if (page == GENERATION) {
     generation_draw(w);
   } else if (page == LOCAL_IMAGES) {
-    label(22,20,kind_label(IMAGE_CHOICE),INK,1,w-22);
+    label(22,20,kind_label(IMAGE_CHOICE),INK,1,budget_visible() ? budget_entry(w).x-6 : w-22);
+    if (budget_visible()) control_icon_action(budget_entry(w),IC_INFO,T_local_ai_budget,false);
     if (op == INSTALL_LOCAL || phase == T_local_ai_ready) {
       label(22,47,image_choices[image_index].label,DIM,1,w-22);
       local_ai_progress_draw(22,85,w-44,phase==T_local_ai_ready ? T_image_install_ready : phase,percent);
@@ -1184,7 +1273,7 @@ void provider_draw(int w, int h) {
         label(x,y+9,state,DIM,1,w-54);
         if (i==image_index) linux_icon(IC_CHECK,w-49,y+8,18,ACCENT,0);
       }
-      if (phase) wrap(22,190,w-22,tr(phase),188,footer-2,INK);
+      if (phase) wrap(22,110+IMAGE_COUNT*PITCH,w-22,tr(phase),108+IMAGE_COUNT*PITCH,footer-2,INK);
     }
   } else if (page == LOCAL_AI) {
     if (generation_visible()) {
@@ -1346,7 +1435,7 @@ bool provider_tap(int x, int y, int w, int h) {
       for (int i=0;i<6;i++) if (control_contains(generation_button(w,i),x,y)) {
         gen_index=i; generation_activate(); break;
       }
-    } else if (api_entry_visible() && control_contains(budget_entry(w),x,y)) {
+    } else if (budget_visible() && control_contains(budget_entry(w),x,y)) {
       budget_open();
     } else if (page == INFERENCE_INFO && control_contains(budget_copy(w),x,y)) {
       const char *json = provider_copy_text();
@@ -1456,7 +1545,7 @@ bool provider_key(unsigned keycode, bool down) {
     } else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE) {
       api_activate_control();
     }
-  } else if (api_entry_visible() && keycode == KEY_F7) {
+  } else if (budget_visible() && keycode == KEY_F7) {
     budget_open();
   } else if (page == INFERENCE_INFO) {
     if (keycode == KEY_F5) start(INFERENCE_BUDGET);

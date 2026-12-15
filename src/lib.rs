@@ -12,6 +12,14 @@ pub mod table_tools;
 pub mod text_diff;
 pub mod regex_lab;
 pub mod checksums;
+pub mod bill_split;
+pub mod board_replay;
+pub mod mines_hint;
+pub mod starlight;
+pub mod permission_mode;
+pub mod subnet;
+pub mod timesheet;
+pub mod workdays;
 pub mod color_contrast;
 pub mod uuid_tools;
 pub mod codec;
@@ -28,6 +36,8 @@ pub mod characters;
 mod claude;
 #[cfg(target_os = "linux")]
 mod desktop_account;
+#[cfg(target_os = "linux")]
+pub mod window_layout;
 mod directory_watch;
 pub mod editor_location;
 #[cfg(any(target_os = "linux", test))]
@@ -128,5 +138,7 @@ fn valid_language(lang: &str) -> bool {
     LANGUAGES.contains(&lang)
 }
 pub mod monitor;
+#[cfg(target_os = "linux")]
+pub mod file_category;
 #[cfg(target_os = "linux")]
 pub mod mount_scope;

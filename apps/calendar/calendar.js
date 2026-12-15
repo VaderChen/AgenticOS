@@ -24,6 +24,7 @@ const monthName=fmt({month:"long"}), weekday=fmt({weekday:"narrow"});
 const monthFmt=fmt({year:"numeric",month:"long"}), dayFmt=fmt({weekday:"short",month:"short",day:"numeric"}), weekFmt=fmt({weekday:"short"});
 const today=()=>new Date(new Date().setHours(12,0,0,0));
 let selected=today(), mode=3, events=[], activeId="", busy=false, pendingDelete=false;
+let calendarRevision,visibleDays=new Map();
 let sameStartIds=new Set(), overlapIds=new Set();
 const rangeLabels={
  zh:["結束時間（選填）","請選擇晚於開始時間的同日時間","只看時段重疊"],
@@ -56,6 +57,8 @@ async function request(input) {
   const data=JSON.parse(await host.postMessage(JSON.stringify(input)));
   if(data.error==="calendar_changed")throw Error(conflict);
   if(!Array.isArray(data.events))throw Error(t[25]);
+  calendarRevision=data.revision;
+  $("agenda-open").hidden=!calendarRevision;
   overlapIds=new Set(data.overlap_ids || []);
   overlap.hidden=!Array.isArray(data.overlap_ids);
   sameStartIds=new Set(data.same_start_ids || []);
@@ -88,7 +91,7 @@ function editor(event,revision) {
   $("end").value=event?.end || "";
   setEventWhen(!lastTime,event?.date || key(selected),lastTime);
   $("category").value=String(event?.category || 0);
-  $("remove").hidden=!activeId;$("remove").textContent=t[22];
+  $("duplicate").hidden=$("remove").hidden=!activeId;$("remove").textContent=t[22];
   $("editor").showModal();$("name").focus();
 }
 async function change(op) {
@@ -147,6 +150,7 @@ function draw() {
       (!sameStartInput.checked || sameStart.hidden || sameStartIds.has(event.id)) && filters.has(event.category) && (!query || event.title.toLocaleLowerCase(lang).includes(query))){
     if(!byDate.has(event.date))byDate.set(event.date,[]);byDate.get(event.date).push(event);
   }
+  visibleDays=byDate;
   $("mini-title").textContent=monthFmt.format(start);
   $("period").textContent=mode===4?String(selected.getFullYear()):mode===1?dayFmt.format(selected):monthFmt.format(start);
   Array.from($("views").children).forEach((b,i)=>b.setAttribute("aria-pressed",String(mode===i+1)));
@@ -237,6 +241,19 @@ $("prev").ariaLabel=t[26];$("next").ariaLabel=t[27];$("prev").onclick=()=>naviga
 $("today").onclick=()=>pick(today());$("add").onclick=()=>editor();$("cancel").onclick=()=>$("editor").close();
 $("form").onsubmit=e=>{e.preventDefault();change("save");};
 $("editor").oncancel=e=>{if(busy)e.preventDefault();};
+$("duplicate").textContent={zh:"複製行程",en:"Duplicate",ja:"予定を複製",ko:"일정 복제"}[lang.split("-")[0]] || "Duplicate";
+$("duplicate").onclick=()=>{
+  if(busy || !activeId || !$("when").reportValidity())return;
+  // 沿用表單上的修改，只將儲存目標切換為新行程。
+  const [date,time]=$("when").value.split("T");
+  const next=new Date(date+"T12:00:00");
+  next.setDate(next.getDate()+7);
+  activeId="";pendingDelete=false;slotRevision=calendarRevision;
+  $("duplicate").hidden=$("remove").hidden=true;
+  $("edit-title").textContent=t[6];
+  setEventWhen(!time,key(next),time);
+  $("when").focus();
+};
 $("remove").onclick=()=>{if(pendingDelete)change("delete");else{pendingDelete=true;$("remove").textContent=t[28];}};
 window.addEventListener("agenticos-editor-close",()=>{if($("editor").open)$("status").textContent=t[29];host?.postMessage($("editor").open || busy?"stay":"close");});
 const searchLabel={zh:"搜尋行程",en:"Search events",ja:"予定を検索",ko:"일정 검색"}[lang.split("-")[0]] || "Search events";
@@ -268,18 +285,176 @@ for(const n of [1,5,10,15,20,30,60])$("align").add(new Option(n===1?scheduling[3
 $("free-submit").textContent=freeText[8];
 $("free-close").textContent=t[20];
 more.textContent=freeText[10];
-function clearSlots(){
-  slots.replaceChildren();more.hidden=true;more.onclick=null;note.textContent="";
+const commonText=({
+  zh:["只顯示各日共同空檔","預填行程日期"],
+  ja:["全日に共通の空き時間のみ","予定を入力する日付"],
+  ko:["모든 날짜의 공통 빈 시간만 표시","일정을 입력할 날짜"]
+})[lang.split("-")[0]]||["Only times free on all selected days","Date for the new event"];
+const commonPicker=$("common-picker"),commonDate=$("common-date");
+$("fixed-label").textContent=({
+  zh:"依所需時間分段",ja:"所要時間ごとに分割",ko:"소요 시간 단위로 나누기"
+})[lang.split("-")[0]]||"Split into equal time slots";
+$("common-label").textContent=commonText[0];
+$("common-date-label").textContent=commonText[1];
+const [proposalLocale,proposalHint,copyLabel,copiedLabel,manualLabel]=({
+  zh:["zh-TW","勾選最多 12 個時段，僅複製建議會議時間。","複製邀約文字","已複製，尚未寄送。","請手動複製下方文字。"],
+  ja:["ja","候補は最大12件です。提案する会議時間のみコピーします。","案内文をコピー","コピーしました。未送信です。","下の文章を手動でコピーしてください。"],
+  ko:["ko","최대 12개를 선택하세요. 제안한 회의 시간만 복사합니다.","초대 문구 복사","복사했습니다. 전송하지 않았습니다.","아래 문구를 직접 복사하세요."]
+})[lang.split("-")[0]]||["en","Select up to 12 options. Only the proposed meeting times are copied.","Copy invitation","Copied. Nothing sent.","Copy the text below manually."];
+const proposal=$("proposal"),copyProposal=$("proposal-copy"),preview=$("proposal-text"),feedback=$("proposal-status");
+$("proposal-label").textContent=proposalHint;
+preview.setAttribute("aria-label",copyLabel);
+const selectedTimes=()=>Array.from(slots.querySelectorAll("input:checked"),box=>({
+  date:commonPicker.hidden?box.dataset.date:commonDate.value,time:box.dataset.start,end:box.dataset.end
+}));
+function refreshProposal(){
+  const count=selectedTimes().length;
+  proposal.hidden=!slots.childElementCount;
+  copyProposal.textContent=copyLabel+" ("+count+")";
+  copyProposal.disabled=!count||busy;
+  preview.hidden=true;preview.value=feedback.textContent="";
+  for(const box of slots.querySelectorAll("input"))box.disabled=busy||(!box.checked&&count>=12);
 }
+commonDate.onchange=refreshProposal;
+function setSearching(value){
+  busy=$("free-fields").disabled=more.disabled=commonDate.disabled=value;
+  refreshProposal();
+}
+async function copyTimes(query,revision){
+  if(busy)return;
+  const times=selectedTimes();
+  if(!times.length)return;
+  setSearching(true);
+  let body="",status="";
+  try{
+    const result=JSON.parse(await host.postMessage(JSON.stringify({...query,offset:0,revision,proposal:{locale:proposalLocale,times}})));
+    if(result.error==="calendar_changed"){clearSlots();note.textContent=conflict;return;}
+    if(!result.draft?.body||result.revision!==revision)throw Error();
+    body=result.draft.body;
+    if(await host.postMessage("clip\n"+body)!=="OK")throw Error();
+    status=copiedLabel;
+  }catch{status=body?manualLabel:freeText[12];}
+  finally{setSearching(false);}
+  feedback.textContent=status;
+  if(body){preview.value=body;preview.hidden=false;if(status===manualLabel)preview.select();}
+}
+function clearSlots(){
+  copyProposal.onclick=null;
+  commonPicker.hidden=true;
+  commonDate.replaceChildren();
+  slots.replaceChildren();refreshProposal();more.hidden=true;more.onclick=null;note.textContent="";
+}
+const dayGroup=$("free-days"), workdays=$("free-weekdays");
+const dayLabels=({zh:["查詢星期","請至少選一天"],ja:["検索する曜日","曜日を選択してください"],ko:["검색할 요일","요일을 하나 이상 선택하세요"]})[lang.split("-")[0]]||["Days to search","Select at least one day"];
+dayGroup.setAttribute("aria-label",dayLabels[0]);
+const fullDay=fmt({weekday:"long"});
+// 和月曆一樣由星期日開始，送出時使用 ISO 星期編號。
+const dayKeys=Array.from({length:7},(_,i)=>{
+  const day=at(2023,0,1+i), name=fullDay.format(day);
+  const key=button(weekFmt.format(day),()=>{
+    key.setAttribute("aria-pressed",String(key.getAttribute("aria-pressed")!=="true"));
+    updateDays();
+  },"outline");
+  key.title=name;
+  key.setAttribute("aria-label",name);
+  key.setAttribute("aria-pressed","true");
+  dayGroup.append(key);
+  return key;
+});
+function chosenDays(){
+  return dayKeys.flatMap((key,i)=>key.getAttribute("aria-pressed")==="true"?[i||7]:[]);
+}
+function updateDays(){
+  clearSlots();
+  const days=chosenDays();
+  workdays.checked=days.length===5 && days.every(n=>n<=5);
+  $("free-submit").disabled=!days.length;
+  if(!days.length)note.textContent=dayLabels[1];
+}
+workdays.onchange=()=>{
+  dayKeys.forEach((key,i)=>key.setAttribute("aria-pressed",String(!workdays.checked || (i>=1 && i<=5))));
+  updateDays();
+};
 $("find-free").onclick=()=>{
   if(busy)return;
-  clearSlots();
+  updateDays();
   $("free-from").value=$("free-to").value=key(selected);
   finder.showModal();
 };
 $("free-close").onclick=()=>finder.close();
 finder.oncancel=e=>{if(busy)e.preventDefault();};
-$("free-form").oninput=clearSlots;
+const breakText=({
+  zh:["每日排除時段","移除時段","結束時間須晚於開始時間"],
+  ja:["毎日の除外時間","時間帯を削除","終了時刻は開始時刻より後にしてください"],
+  ko:["매일 제외할 시간","시간대 삭제","종료 시간은 시작 시간보다 늦어야 합니다"]
+})[lang.split("-")[0]]||["Daily break","Remove break","End time must be after start time"];
+const breaks=$("daily-breaks"),addBreak=$("add-break");
+addBreak.textContent="＋ "+breakText[0];
+addBreak.onclick=()=>{
+  clearSlots();
+  const row=element("div");
+  const time=(label,value)=>{
+    const field=element("label"),input=element("input");
+    input.type="time";input.required=true;input.value=value;
+    field.append(element("span",label),input);row.append(field);
+    return input;
+  };
+  const start=time(freeText[3],"12:00"),end=time(freeText[4],"13:00");
+  const validate=()=>end.setCustomValidity(start.value && end.value && start.value>=end.value?breakText[2]:"");
+  start.oninput=end.oninput=validate;
+  const remove=button("×",()=>{
+    row.remove();addBreak.disabled=false;clearSlots();addBreak.focus();
+  },"outline");
+  remove.title=breakText[1];remove.setAttribute("aria-label",breakText[1]);
+  row.append(remove);breaks.append(row);
+  addBreak.disabled=breaks.childElementCount>=8;
+  start.focus();
+};
+// 只取各地指定時段的交集，不讀取其他人的行事曆。
+const zoneText=({
+  zh:["新增跨時區工作時段","日曆時區","對方時區","含當地週末","移除工作時段"],
+  ja:["他の地域の勤務時間を追加","カレンダーの時間帯","相手の時間帯","現地の週末を含む","勤務時間を削除"],
+  ko:["다른 시간대의 근무 시간 추가","캘린더 시간대","상대 시간대","현지 주말 포함","근무 시간 삭제"]
+})[lang.split("-")[0]]||["Add working hours in another zone","Calendar time zone","Participant time zone","Include local weekends","Remove working hours"];
+const zoneRows=element("div"),zoneList=element("datalist");
+zoneList.id="zone-list";
+const calendarZone=fmt({}).resolvedOptions().timeZone||"UTC";
+const zoneLabel=element("small",zoneText[1]+" · "+calendarZone);
+zoneLabel.hidden=true;
+const participants=[];
+const addZone=button("＋ "+zoneText[0],()=>{
+  if(!zoneList.children.length){
+    const names=Intl.supportedValuesOf?.("timeZone")||["Asia/Taipei","Asia/Tokyo","Europe/London","America/New_York"];
+    for(const name of ["UTC",...names])zoneList.append(new Option(name,name));
+  }
+  clearSlots();
+  const row=element("div"), pair=element("div",undefined,"free-pair");
+  const field=(parent,title,type,value)=>{
+    const label=element("label"), input=element("input");
+    input.type=type;input.required=true;input.value=value;
+    label.append(element("span",title),input);parent.append(label);
+    return input;
+  };
+  const zone=field(row,zoneText[2],"text","");
+  zone.setAttribute("list",zoneList.id);zone.placeholder="Asia/Tokyo";zone.maxLength=128;
+  const start=field(pair,freeText[3],"time","09:00"),end=field(pair,freeText[4],"time","18:00");
+  start.oninput=end.oninput=()=>end.setCustomValidity(start.value>=end.value?breakText[2]:"");
+  const label=element("label",undefined,"all-day"),weekends=element("input");
+  weekends.type="checkbox";label.append(weekends,element("span",zoneText[3]));
+  const read=()=>({zone:zone.value.trim(),start:start.value,end:end.value,weekends:weekends.checked});
+  participants.push(read);
+  const remove=button(zoneText[4],()=>{
+    participants.splice(participants.indexOf(read),1);
+    row.remove();clearSlots();addZone.disabled=false;
+    zoneLabel.hidden=!participants.length;addZone.focus();
+  },"outline");
+  row.append(pair,label,remove);zoneRows.append(row);
+  zoneLabel.hidden=false;addZone.disabled=participants.length>=12;
+  zone.focus();
+},"outline");
+addZone.id="add-zone";zoneRows.id="zone-rows";
+addBreak.after(zoneList,zoneLabel,zoneRows,addZone);
+$("free-form").oninput=()=>{clearSlots();if(!chosenDays().length)note.textContent=dayLabels[1];};
 $("free-from").onchange=()=>{
   if($("free-to").value<$("free-from").value)$("free-to").value=$("free-from").value;
 };
@@ -289,29 +464,143 @@ $("free-form").onsubmit=e=>{
   clearSlots();
   findSlots({op:"calendar_availability",from:$("free-from").value,to:$("free-to").value,
     start:$("free-start").value,end:$("free-end").value,minutes:Number($("duration").value),
+    breaks:Array.from(breaks.children,row=>{
+      const [start,end]=row.querySelectorAll("input");
+      return {start:start.value,end:end.value};
+    }),
+    ...(participants.length?{meeting:{calendar_zone:calendarZone,participants:participants.map(read=>read())}}:{}),
+    ...($("fixed-slots").checked?{fixed_slots:true}:{}),
+    ...($("common-only").checked?{common_only:true}:{}),
     buffer_minutes:Number($("buffer").value),align_minutes:Number($("align").value),
-    weekdays_only:$("free-weekdays").checked,point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
+    ...(workdays.checked?{weekdays_only:true}:{weekdays:chosenDays()}),
+    point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
 };
 async function findSlots(query){
   if(busy)return;
-  busy=$("free-fields").disabled=more.disabled=true;
+  setSearching(true);
   try {
     const data=JSON.parse(await host.postMessage(JSON.stringify(query)));
     if(data.error==="calendar_changed"){clearSlots();note.textContent=conflict;return;}
     if(!Array.isArray(data.slots)||!data.revision)throw Error();
+    if(query.common_only && !query.offset && data.slots.length){
+      if(!Array.isArray(data.common_dates)||!data.common_dates.length)throw Error();
+      for(const date of data.common_dates)commonDate.add(new Option(date,date));
+      commonPicker.hidden=false;
+    }
     for(const slot of data.slots){
-      const item=button(slot.date+" · "+slot.time+"–"+slot.end,()=>{
+      const item=button((query.common_only?"":slot.date+" · ")+slot.time+"–"+slot.end,()=>{
         if(busy)return;
         finder.close();
-        editor({...slot,end:slot.suggested_end},data.revision);
+        editor({...slot,date:query.common_only?commonDate.value:slot.date,end:slot.suggested_end},data.revision);
       },"outline");
       item.append(element("small",slot.minutes+" "+freeText[11]));
-      slots.append(item);
+      const row=element("div"),box=element("input");
+      box.type="checkbox";
+      Object.assign(box.dataset,{date:slot.date,start:slot.time,end:slot.suggested_end});
+      const range=slot.time+"–"+slot.suggested_end;
+      box.setAttribute("aria-label",(query.common_only?"":slot.date+" ")+range);
+      box.onchange=refreshProposal;
+      if(slot.end!==slot.suggested_end)item.lastChild.textContent=range+" · "+query.minutes+" "+freeText[11];
+      row.append(box,item);slots.append(row);
     }
+    copyProposal.onclick=()=>copyTimes(query,data.revision);
     note.textContent=data.total?slots.childElementCount+" / "+data.total:freeText[9];
     more.hidden=data.next_offset==null;
     more.onclick=()=>findSlots({...query,offset:data.next_offset,revision:data.revision});
   }catch{note.textContent=freeText[12];}
-  finally{busy=$("free-fields").disabled=more.disabled=false;}
+  finally{setSearching(false);}
 }
+const agendaStyle=element("style",`#agenda-share{width:min(460px,94%);max-height:92vh;overflow:auto}
+#agenda-fields{border:none;padding:0;margin:0;min-width:0}
+#agenda-items{max-height:32vh;overflow:auto;margin:10px 0}
+#agenda-items label{display:flex;align-items:start;gap:9px;overflow-wrap:anywhere;padding:5px;margin:0}
+#agenda-items label:hover{background:var(--tint)}
+#agenda-items input{flex:none;width:18px;height:18px;min-height:0;accent-color:var(--accent);margin:1px}
+#agenda-info,#agenda-hint{font-size:.88em;color:var(--dim)}
+#agenda-subject{display:block;margin:6px 0}
+`);
+document.head.append(agendaStyle);
+document.body.insertAdjacentHTML("beforeend",`<dialog id="agenda-share" aria-labelledby="agenda-title">
+<fieldset id="agenda-fields"><h2 id="agenda-title"></h2>
+<select id="agenda-scope"></select><p id="agenda-hint"></p>
+<div id="agenda-items"></div><strong id="agenda-subject"></strong>
+<textarea id="agenda-body" readonly hidden rows="6"></textarea>
+<p id="agenda-info" role="status"></p>
+<div class="controls"><button id="agenda-close" class="outline"></button><button id="agenda-preview" class="outline"></button><button id="agenda-copy" class="primary" hidden></button></div>
+</fieldset></dialog>
+`);
+const agendaLabels=({
+  zh:["行程摘要","勾選最多 12 筆行程，僅顯示符合目前篩選的項目。","預覽","複製內文","當日","當月"],
+  ja:["予定一覧","現在の絞り込み結果から最大12件を選択します。","プレビュー","本文をコピー","選択日","選択月"],
+  ko:["일정 요약","현재 필터에 맞는 일정 중 최대 12개를 선택하세요.","미리 보기","본문 복사","선택한 날","선택한 달"]
+})[lang.split("-")[0]]||["Agenda email","Select up to 12 events from the filtered list.","Preview","Copy body","Selected day","Selected month"];
+const share=$("agenda-share"), choices=$("agenda-items"), scope=$("agenda-scope"),
+  inspect=$("agenda-preview"), copyBody=$("agenda-copy"), bodyField=$("agenda-body"), info=$("agenda-info");
+$("agenda-open").textContent=$("agenda-title").textContent=agendaLabels[0];
+$("agenda-hint").textContent=agendaLabels[1];
+$("agenda-close").textContent=t[20];
+$("agenda-close").onclick=()=>share.close();
+scope.setAttribute("aria-label",agendaLabels[0]);
+copyBody.textContent=bodyField.ariaLabel=agendaLabels[3];
+function updateSelection(){
+  const count=choices.querySelectorAll(":checked").length;
+  inspect.disabled=!count;
+  inspect.textContent=agendaLabels[2]+" ("+count+"/12)";
+  for(const box of choices.querySelectorAll("input"))box.disabled=!box.checked && count>=12;
+  copyBody.hidden=bodyField.hidden=true;
+  bodyField.value=info.textContent=$("agenda-subject").textContent="";
+}
+function listAgenda(){
+  choices.replaceChildren();
+  for(const [day,list] of visibleDays){
+    if(!day.startsWith(scope.value))continue;
+    choices.append(element("strong",day));
+    for(const e of list){
+      const label=element("label"),box=element("input");
+      box.type="checkbox";box.value=e.id;
+      label.append(box,element("span",(e.end?e.time+"–"+e.end:e.time||t[15])+" · "+e.title));
+      choices.append(label);
+    }
+  }
+  if(!choices.childElementCount)choices.append(element("p",t[14],"dim"));
+  choices.scrollTop=0;
+  updateSelection();
+}
+choices.onchange=updateSelection;
+scope.onchange=listAgenda;
+$("agenda-open").onclick=()=>{
+  if(busy)return;
+  const day=key(selected),month=day.slice(0,7);
+  scope.replaceChildren(new Option(agendaLabels[4]+" · "+day,day),new Option(agendaLabels[5]+" · "+month,month));
+  scope.selectedIndex=mode===5?1:0;
+  listAgenda();
+  share.showModal();
+};
+share.oncancel=e=>{if(busy)e.preventDefault();};
+async function prepareAgenda(copy){
+  if(busy)return;
+  const ids=Array.from(choices.querySelectorAll(":checked"),e=>e.value);
+  if(!ids.length || !calendarRevision)return;
+  busy=$("agenda-fields").disabled=true;
+  updateSelection();
+  try{
+    const result=JSON.parse(await host.postMessage(JSON.stringify({op:"calendar_query",revision:calendarRevision,summary:{locale:proposalLocale,ids}})));
+    if(result.error==="calendar_changed"){info.textContent=conflict;return;}
+    if(result.revision!==calendarRevision||!result.draft?.body)throw Error();
+    $("agenda-subject").textContent=result.draft.subject;
+    bodyField.value=result.draft.body;
+    copyBody.hidden=bodyField.hidden=false;
+    if(copy){
+      if(await host.postMessage("clip\n"+bodyField.value)!=="OK")throw Error();
+      info.textContent=copiedLabel;
+    }
+  }catch{info.textContent=bodyField.value?manualLabel:t[25];}
+  finally{busy=$("agenda-fields").disabled=false;}
+  if(!bodyField.hidden){
+    bodyField.scrollIntoView({block:"nearest"});
+    if(info.textContent===manualLabel)bodyField.select();
+  }
+}
+inspect.onclick=()=>prepareAgenda(false);
+copyBody.onclick=()=>prepareAgenda(true);
 draw();reload();

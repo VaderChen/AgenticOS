@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{fs, path::Path};
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct MemoryStatus {
     pub total_bytes: u64,
     pub used_bytes: u64,
@@ -25,6 +25,10 @@ pub struct MemoryStatus {
     pub inactive_anonymous_bytes: Option<u64>,
     pub inactive_file_bytes: Option<u64>,
     pub anonymous_bytes: Option<u64>,
+    pub anon_huge_bytes: Option<u64>,
+    pub file_huge_bytes: Option<u64>,
+    pub shared_huge_bytes: Option<u64>,
+    pub hugetlb_bytes: Option<u64>,
     pub buffer_bytes: Option<u64>,
     pub file_backed_bytes: Option<u64>,
     pub wired_bytes: Option<u64>,
@@ -55,66 +59,74 @@ pub struct Swap {
 fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
     let (total, used) = super::local::memory_fields(meminfo, true).context("無法取得記憶體容量")?;
     let to_bytes = |kib: u64| kib.checked_mul(1024);
-    let bytes = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            if key != name {
-                return None;
-            }
-            let mut fields = value.split_ascii_whitespace();
-            let number = fields.next()?.parse::<u64>().ok()?;
-            (fields.next()? == "kB").then(|| to_bytes(number)).flatten()
-        })
-    };
-    let shared = bytes("Shmem");
-    let pressure = psi.and_then(|raw| pressure::parse(raw, true));
-    Ok(MemoryStatus {
+    let mut status = MemoryStatus {
         total_bytes: to_bytes(total).context("記憶體容量超出範圍")?,
         used_bytes: to_bytes(used).context("記憶體用量超出範圍")?,
         available_bytes: to_bytes(total - used).context("可用記憶體超出範圍")?,
-        available_estimated: bytes("MemAvailable").is_none() || bytes("AgenticOSEstimated").is_some(),
-        free_bytes: bytes("MemFree"),
-        // Cached 包含 tmpfs 與共享記憶體。扣除 Shmem 後才顯示為檔案快取。
-        file_cache_bytes: bytes("Cached")
-            .zip(shared)
-            .map(|(cache, shared)| cache.saturating_sub(shared)),
-        shared_bytes: shared,
-        reclaimable_slab_bytes: bytes("SReclaimable"),
-        unreclaimable_slab_bytes: bytes("SUnreclaim"),
-        active_bytes: bytes("Active"),
-        active_anonymous_bytes: bytes("Active(anon)"),
-        active_file_bytes: bytes("Active(file)"),
-        inactive_bytes: bytes("Inactive"),
-        inactive_anonymous_bytes: bytes("Inactive(anon)"),
-        inactive_file_bytes: bytes("Inactive(file)"),
-        anonymous_bytes: bytes("AnonPages"),
-        buffer_bytes: bytes("Buffers"),
-        file_backed_bytes: bytes("AgenticOSFileBacked"),
-        wired_bytes: bytes("AgenticOSWired"),
-        purgeable_bytes: bytes("AgenticOSPurgeable"),
-        compressed_bytes: bytes("Zswap").or_else(|| bytes("AgenticOSCompressed")),
-        commit_limit_bytes: bytes("CommitLimit"),
-        committed_bytes: bytes("Committed_AS"),
-        kernel_stack_bytes: bytes("KernelStack"),
-        page_tables_bytes: bytes("PageTables"),
-        locked_bytes: bytes("Mlocked"),
-        dirty_bytes: bytes("Dirty"),
-        writeback_bytes: bytes("Writeback"),
-        swap_cached_bytes: bytes("SwapCached"),
-        swap_in_bytes: bytes("AgenticOSSwapIn"),
-        swap_out_bytes: bytes("AgenticOSSwapOut"),
-        swap: bytes("SwapTotal")
-            .zip(bytes("SwapFree"))
-            .and_then(|(total, free)| {
-                Some(Swap {
-                    total_bytes: total,
-                    used_bytes: total.checked_sub(free)?,
-                })
-            }),
-        pressure,
+        pressure: psi.and_then(|raw| pressure::parse(raw, true)),
         agent_dispatch: super::dispatch::apple_memory(meminfo)
             .then(|| super::dispatch::apple_budget(meminfo)),
-    })
+        ..Default::default()
+    };
+    // 明細只掃描一次，直接寫入對應欄位，保留每個鍵的第一筆有效讀數。
+    let (mut available, mut estimated, mut host_compressed) = (None, None, None);
+    let (mut cached, mut swap_total, mut swap_free) = (None, None, None);
+    for line in meminfo.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let slot = match key {
+            "MemAvailable" => &mut available,
+            "AgenticOSEstimated" => &mut estimated,
+            "AgenticOSCompressed" => &mut host_compressed,
+            "Cached" => &mut cached,
+            "Shmem" => &mut status.shared_bytes,
+            "Zswap" => &mut status.compressed_bytes,
+            "SwapTotal" => &mut swap_total,
+            "SwapFree" => &mut swap_free,
+            "MemFree" => &mut status.free_bytes,
+            "SReclaimable" => &mut status.reclaimable_slab_bytes,
+            "SUnreclaim" => &mut status.unreclaimable_slab_bytes,
+            "Active" => &mut status.active_bytes,
+            "Active(anon)" => &mut status.active_anonymous_bytes,
+            "Active(file)" => &mut status.active_file_bytes,
+            "Inactive" => &mut status.inactive_bytes,
+            "Inactive(anon)" => &mut status.inactive_anonymous_bytes,
+            "Inactive(file)" => &mut status.inactive_file_bytes,
+            "AnonPages" => &mut status.anonymous_bytes,
+            "AnonHugePages" => &mut status.anon_huge_bytes,
+            "FileHugePages" => &mut status.file_huge_bytes,
+            "ShmemHugePages" => &mut status.shared_huge_bytes,
+            "Hugetlb" => &mut status.hugetlb_bytes,
+            "Buffers" => &mut status.buffer_bytes,
+            "AgenticOSFileBacked" => &mut status.file_backed_bytes,
+            "AgenticOSWired" => &mut status.wired_bytes,
+            "AgenticOSPurgeable" => &mut status.purgeable_bytes,
+            "CommitLimit" => &mut status.commit_limit_bytes,
+            "Committed_AS" => &mut status.committed_bytes,
+            "KernelStack" => &mut status.kernel_stack_bytes,
+            "PageTables" => &mut status.page_tables_bytes,
+            "Mlocked" => &mut status.locked_bytes,
+            "Dirty" => &mut status.dirty_bytes,
+            "Writeback" => &mut status.writeback_bytes,
+            "SwapCached" => &mut status.swap_cached_bytes,
+            "AgenticOSSwapIn" => &mut status.swap_in_bytes,
+            "AgenticOSSwapOut" => &mut status.swap_out_bytes,
+            _ => continue,
+        };
+        let mut fields = value.split_ascii_whitespace();
+        let number = fields.next();
+        if slot.is_none() && fields.next() == Some("kB") {
+            *slot = number.and_then(|n| n.parse().ok()).and_then(to_bytes);
+        }
+    }
+    status.available_estimated = available.is_none() || estimated.is_some();
+    status.compressed_bytes = status.compressed_bytes.or(host_compressed);
+    // Cached 包含 tmpfs 與共享記憶體。扣除 Shmem 後才顯示為檔案快取。
+    status.file_cache_bytes = cached.zip(status.shared_bytes)
+        .map(|(cache, shared)| cache.saturating_sub(shared));
+    status.swap = swap_total.zip(swap_free).and_then(|(total, free)| {
+        Some(Swap { total_bytes: total, used_bytes: total.checked_sub(free)? })
+    });
+    Ok(status)
 }
 
 pub fn read() -> Result<MemoryStatus> {
@@ -213,6 +225,10 @@ impl MemoryStatus {
             ("memory_inactive_anon", "非活動匿名頁", self.inactive_anonymous_bytes),
             ("memory_inactive_file", "非活動檔案頁", self.inactive_file_bytes),
             ("memory_anonymous", "匿名頁面", self.anonymous_bytes),
+            ("memory_anon_huge", "匿名大頁面", self.anon_huge_bytes),
+            ("memory_file_huge", "檔案快取大頁面", self.file_huge_bytes),
+            ("memory_shared_huge", "共享大頁面", self.shared_huge_bytes),
+            ("memory_hugetlb", "HugeTLB 集區", self.hugetlb_bytes),
             ("memory_buffers", "緩衝區", self.buffer_bytes),
             ("memory_file_backed", "檔案支援記憶體", self.file_backed_bytes),
             ("memory_wired", "常駐記憶體", self.wired_bytes),
@@ -240,6 +256,44 @@ impl MemoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_pages_keep_zero_distinct_from_missing_and_ignore_page_counts() -> Result<()> {
+        let report = parse("MemTotal: 65536 kB\nMemAvailable: 32768 kB\n\
+            AnonHugePages: 2048 kB\nShmemHugePages: 0 kB\nFileHugePages: 4096 kB\n\
+            HugePages_Total: 3\nHugepagesize: 2048 kB\nHugetlb: 8192 kB\n", None)?;
+        let json = serde_json::to_value(&report)?;
+        let rows = report.metrics();
+        for (key, kib) in [("anon_huge", 2048), ("file_huge", 4096), ("shared_huge", 0), ("hugetlb", 8192)] {
+            assert_eq!(json[format!("{key}_bytes")], kib * 1024);
+            let row = rows.iter().find(|r| r.key == format!("memory_{key}")).unwrap();
+            assert_eq!(row.value, (kib * 1024).to_string());
+            assert_eq!(row.unit, "B");
+        }
+        assert_eq!(report.used_bytes, 32768 * 1024);
+        let missing = parse("MemTotal: 100 kB\nMemAvailable: 50 kB\nHugePages_Total: 1\n\
+            AnonHugePages: 18446744073709551615 kB\nFileHugePages: 4 MB\n", None)?;
+        assert!(missing.hugetlb_bytes.is_none() && missing.shared_huge_bytes.is_none());
+        assert!(missing.anon_huge_bytes.is_none() && missing.file_huge_bytes.is_none());
+        assert!(!missing.metrics().iter().any(|r| r.key.contains("huge")));
+        Ok(())
+    }
+
+    #[test]
+    fn detail_order_and_malformed_duplicates_keep_first_valid_value() -> Result<()> {
+        let status = parse(
+            "MemTotal: 100 kB\nMemAvailable: 30 kB\nAgenticOSCompressed: 4 kB\nZswap: 0 kB\n\
+             Cached: 3 kB\nShmem: 4 kB\nSwapFree: 5 kB\nSwapTotal: 4 kB\n\
+             Dirty: 5 MB\nDirty: 7 kB\nDirty: 8 kB\nUnknown: 1 kB\n",
+            None,
+        )?;
+        assert_eq!(status.compressed_bytes, Some(0));
+        assert_eq!(status.dirty_bytes, Some(7 * 1024));
+        assert_eq!(status.file_cache_bytes, Some(0));
+        assert!(status.swap.is_none());
+        assert!(!status.available_estimated);
+        Ok(())
+    }
 
     #[test]
     fn apple_memory_dispatch_matches_monitor_rows() -> Result<()> {

@@ -1,0 +1,13 @@
+﻿模型,站台,後端,種子,基準取樣器,基準秒數,調整後取樣器,調整後秒數
+UnCanny Chroma 1.3 Flash,NVIDIA,CUDA,248,heun,24.14,euler,13.84
+UnCanny Chroma 1.3 Flash,NVIDIA,CUDA,482,heun,23.41,euler,12.48
+UnCanny Chroma 1.3 Flash,NVIDIA,CUDA,927,heun,23.37,euler,12.48
+UnCanny Chroma 1.3 Flash,AMD2-2,Vulkan,248,heun,38.56,euler,22.26
+UnCanny Chroma 1.3 Flash,AMD2-2,Vulkan,482,heun,38.0,euler,21.22
+UnCanny Chroma 1.3 Flash,AMD2-2,Vulkan,927,heun,37.91,euler,21.29
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,NVIDIA,CUDA,248,euler,12.47,euler,11.86
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,NVIDIA,CUDA,482,euler,12.51,euler,11.84
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,NVIDIA,CUDA,927,euler,12.4,euler,11.89
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,AMD2-2,Vulkan,248,euler,13.82,euler,14.09
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,AMD2-2,Vulkan,482,euler,13.17,euler,13.21
+ERNIE-Image-Turbo Q8 + Ministral 3B Unfiltered Q8,AMD2-2,Vulkan,927,euler,13.11,euler,13.26

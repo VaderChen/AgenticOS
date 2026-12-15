@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.4 system-ui,sans-serif;color:var(--aos-text,#203146);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,white)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc)}
+main{padding:14px;max-width:800px;margin:auto}
+header,.row,label,.entry{display:flex;align-items:center;gap:8px}
+h1{font-size:1.3rem;margin:0 auto 0 0}
+section,input,button{border:1px solid var(--line);background:var(--paper);border-radius:8px;color:inherit;font:inherit}
+button,input{padding:6px 10px}
+button,label:has([type=checkbox]){cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
+input,code,output,.preset{font:1.1rem ui-monospace,monospace}
+input{accent-color:var(--accent);width:100%}
+input[aria-invalid=true]{border-color:#cd4944}
+section{padding:12px;margin-top:12px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.entry{margin-top:5px}
+.copy{padding:6px;display:flex}
+.row{flex-wrap:wrap;margin-top:12px}
+.preset{font-size:.95rem;flex:1}
+.preset[aria-pressed=true]{background:var(--accent);color:white}
+table{width:100%;border-collapse:collapse;margin-top:10px;text-align:center}
+th,td{border-bottom:1px solid var(--line);padding:0}
+th{font-weight:500;padding:6px 0}
+th:first-child{text-align:left}
+td label{justify-content:center;height:38px}
+td:last-child label{justify-content:start;width:90px;margin:auto}
+[type=checkbox]{width:18px;height:18px;margin:0}
+tbody tr:last-child>*{border:0}
+#mask{width:80px}
+small{opacity:.8}
+output{display:block;margin-top:4px;color:var(--accent)}
+section:last-child .pair{margin-top:12px}
+[role=status]:not(:empty){margin-top:8px}
+@media(max-width:510px){.pair{grid-template-columns:1fr;gap:8px}main{padding:8px}section{padding:8px}table{font-size:.85rem}.preset{padding:6px 3px}td:last-child label{width:72px;gap:4px}}
+</style></head>
+<body><main>
+<header><h1 data-t="0"></h1><button id="reset" data-t="1"></button></header>
+<section>
+<div class="pair">
+<div><label for="octal" data-t="2"></label><div class="entry"><input id="octal" inputmode="numeric"><button class="copy"></button></div></div>
+<div><label for="symbolic" data-t="3"></label><div class="entry"><input id="symbolic" autocapitalize="off" spellcheck="false"><button class="copy"></button></div></div>
+</div>
+<div role="status" id="status"></div>
+<div class="row" id="presets"></div>
+<table><thead><tr><th></th><th data-t="4"></th><th data-t="5"></th><th data-t="6"></th><th data-t="7"></th></tr></thead><tbody id="matrix"></tbody></table>
+</section>
+<section>
+<label>umask <input id="mask" inputmode="numeric"><small data-t="11"></small></label>
+<div class="pair" aria-live="polite">
+<div><span data-t="12"></span> · 0666<output id="file"></output></div>
+<div><span data-t="13"></span> · 0777<output id="directory"></output></div>
+</div>
+<div role="status" id="warning"></div>
+</section>
+</main></body></html>

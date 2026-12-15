@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{font:15px/1.45 system-ui,sans-serif;color-scheme:var(--aos-color-scheme,light);color:var(--aos-text,#203146);--line:var(--aos-border,#cad7e6);--paper:var(--aos-surface,#fff);--accent:var(--aos-accent,#1968cb)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f4f8fc)}
+main{max-width:920px;margin:auto;padding:16px}
+header,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+h1{margin:0;font-size:1.35rem}
+h2{font-size:1.05rem;margin:0}
+article{display:grid;grid-template-columns:1fr 1.18fr;gap:12px;margin:14px 0}
+section,input,select,button,textarea{border-radius:9px;border:1px solid var(--line);background:var(--paper);color:inherit;font:inherit;padding:7px}
+section{padding:14px;border-radius:14px}
+input,textarea{display:block;width:100%;margin:4px 0 12px}
+textarea{resize:vertical;font-size:.94rem}
+button,select{cursor:pointer}
+button:disabled{opacity:.45}
+button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#week,#grid,.names{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:6px 0;text-align:center}
+#week{margin-bottom:14px}
+#week button{padding:6px 0}
+button[aria-pressed=true],#grid button.edge{color:white;background:var(--accent)}
+#grid button{position:relative;padding:8px 0;border-color:transparent;font-variant-numeric:tabular-nums}
+#grid .inside{background:color-mix(in srgb,var(--accent) 11%,var(--paper))}
+#grid .off{text-decoration:line-through;text-decoration-thickness:1px;color:color-mix(in srgb,currentColor 65%,var(--paper))}
+#grid .changed:after{content:"";position:absolute;bottom:3px;left:calc(50% - 2px);width:5px;height:5px;border-radius:50%;background:currentColor}
+#summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center;margin-bottom:12px}
+strong{display:block;font-size:1.65rem;font-variant-numeric:tabular-nums}
+#total{color:var(--accent)}
+p,.names,footer{font-size:.93rem;line-height:1.55}
+p{margin:8px 0}
+#message{color:#c04333}
+#message:empty{display:none}
+#jump{color:var(--accent)}
+@media(max-width:670px){article{grid-template-columns:1fr}main{padding:9px}section{padding:10px}strong{font-size:1.2rem}#summary{gap:4px;font-size:.89rem}}
+</style></head>
+<body><main>
+<header><h1 data-t="0"></h1><select id="mode"><option value="range" data-t="1"></option><option value="offset" data-t="2"></option></select></header>
+<article>
+<section>
+<label><span data-t="3"></span><input id="start" type="date" min="0001-01-01" max="9999-12-31"></label>
+<label id="range"><span data-t="4"></span><input id="end" type="date" min="0001-01-01" max="9999-12-31"></label>
+<label id="offset" hidden><span data-t="5"></span><input id="delta" type="number" step="1" min="-10000" max="10000" value="5"></label>
+<span data-t="6"></span><div id="week"></div>
+<label><span data-t="7"></span><textarea rows="2" id="holidays" placeholder="YYYY-MM-DD"></textarea></label>
+<label><span data-t="8"></span><textarea rows="2" id="workdays" placeholder="YYYY-MM-DD"></textarea></label>
+<p data-t="9"></p>
+</section>
+<section>
+<nav><button id="prev">‹</button><h2></h2><button id="next">›</button></nav>
+<div class="names"></div><div id="grid"></div>
+<p data-t="10"></p>
+<footer><button id="back" data-t="3"></button><button id="jump" data-t="4"></button></footer>
+<p id="rule"></p>
+</section>
+</article>
+<p role="alert" id="message"></p>
+<section aria-live="polite" id="summary">
+<div><span data-t="11"></span><strong id="total"></strong></div>
+<div><span data-t="12"></span><strong id="rest"></strong></div>
+<div><span data-t="13"></span><strong id="days"></strong></div>
+</section>
+</main></body></html>

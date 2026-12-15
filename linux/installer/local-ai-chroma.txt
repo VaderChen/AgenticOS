@@ -1,0 +1,3 @@
+dit dawncreates/UnCanny-Photorealism-Chroma-GGUF f7bfdfb6964354a7a129654e9317139dafa9c66b UnCanny_v1.3-flash-Q4_K_M.gguf 5592486048 d1f51a13d39147e224ce6764930acc852e0f61b054d0de40bd16c141cea8f1cf
+llm city96/t5-v1_1-xxl-encoder-gguf 005a6ea51a7d0b84d677b3e633bb52a8c85a83d9 t5-v1_1-xxl-encoder-Q4_K_M.gguf 2896123072 6be2b0b7e2de7cf2919340c88cb802a103a997ce46c53131cec91958c1db1af4
+vae Comfy-Org/Z-Image-Turbo 6fc90a3b1b653e935a0d175e260736de25b84df5 split_files/vae/ae.safetensors 335304388 afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38

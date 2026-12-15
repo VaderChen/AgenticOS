@@ -68,9 +68,42 @@ def check_alignment(ns):
         raise AssertionError("不應覆寫不支援的段落對齊")
 
 
+def check_spacing(ns):
+    def apply(raw, mode):
+        part = preserve.XmlPart(raw, (tag(ns,"pPr"),tag(W,"spacing"),tag(A,"lnSpc"),*preserve.AFTER_SPACING))
+        preserve.patch_spacing(part, ns, part.root, {"text":"", "lineSpacing":mode})
+        return part.bytes()
+
+    if ns == W:
+        raw = f'<p xmlns="{W}" xmlns:x="{W}"><pPr><spacing x:before="80" x:after="180" x:afterAutospacing="0"/><ind x:left="20"/></pPr></p>'.encode()
+        special = raw.replace(b'x:before="80"', b'x:lineRule="exact" x:line="300"')
+    else:
+        raw = f'<p xmlns="{A}"><pPr><spcBef><spcPts val="500"/></spcBef><buNone/></pPr></p>'.encode()
+        special = raw.replace(b'<spcBef>', b'<lnSpc><spcPts val="1800"/></lnSpc><spcBef>')
+    for mode in ["1.15", "2", "inherit"]:
+        raw = apply(raw,mode)
+        node = ET.fromstring(raw)
+        assert preserve.paragraph_spacing(node,ns)==mode
+        props = node.find(tag(ns,"pPr"))
+        if ns == W:
+            assert all(props[0].get(tag(W,k))==v for k,v in
+                       [("before","80"),("after","180"),("afterAutospacing","0")])
+            assert props[1].get(tag(W,"left"))=="20"
+        else:
+            assert props[-2][0].get("val")=="500" and props[-1].tag==tag(A,"buNone")
+    assert preserve.paragraph_spacing(ET.fromstring(special),ns)=="unsupported"
+    try:
+        apply(special,"1")
+    except ValueError as error:
+        assert str(error)=="text_style_boundary"
+    else:
+        raise AssertionError("不應覆寫固定行高")
+
+
 def run(root, kind):
     ns = W if kind == "docx" else A
     check_alignment(ns)
+    check_spacing(ns)
     source = root / ("before." + kind)
     part, ident = fixture(source, kind)
     text = "旁甲🙂乙 旁"
@@ -84,6 +117,9 @@ def run(root, kind):
     empty = {"before": "", "text": " 新🙂字 ", "marks": [{"start": 1, "end": 3, "italic": True}]}
     rewrite_id = ident[:-1] + "3"
     rewrite = {"before": "原文", "text": "新🙂物件", "marks": [{"start": 1, "end": 3, "bold": True}]}
+    edit["lineSpacing"]="1.15"
+    empty["lineSpacing"]="1.5"
+    rewrite["lineSpacing"]="2"
     edit["alignment"]="justify"
     empty["alignment"]="right"
     rewrite["alignment"]="center"
@@ -98,6 +134,7 @@ def run(root, kind):
     root = ET.fromstring(data)
     first, second, third = root.findall(".//" + tag(ns, "p"))
     assert [preserve.paragraph_alignment(item,ns) for item in (first,second,third)] == ["justify","right","center"]
+    assert [preserve.paragraph_spacing(item,ns) for item in (first,second,third)] == ["1.15","1.5","2"]
     props = first.find(tag(ns,"pPr"))
     if ns==W:
         assert props.find(tag(W,"shd")).get(tag(W,"fill")) == "F0F0F0"
@@ -109,8 +146,8 @@ def run(root, kind):
         {"start": 2, "end": 3, "fontSize": 12.5, "fontColor": "#00AABC", "highlight": "#FFFF00", "bold": True, "italic": False, "underline": False},
         {"start": 3, "end": 4, "bold": False, "italic": False, "underline": False},
         {"start": 4, "end": 5, "bold": True, "italic": True, "underline": True}]
-    assert preserve.paragraph_data(second, ns)[::2] == (" 新🙂字 ", [{"start": 1, "end": 3, "italic": True}])
-    assert preserve.paragraph_data(third, ns)[::2] == ("新🙂物件", [{"start": 1, "end": 3, "bold": True}])
+    assert preserve.paragraph_data(second, ns)[:3:2] == (" 新🙂字 ", [{"start": 1, "end": 3, "italic": True}])
+    assert preserve.paragraph_data(third, ns)[:3:2] == ("新🙂物件", [{"start": 1, "end": 3, "bold": True}])
     selected = [r for r in first.iter(tag(ns, "r")) if r.get("{urn:vendor}source") == "原"]
     assert len(selected) == 4
     assert "".join(t.text or "" for r in selected for t in r.findall(tag(ns, "t"))) == "甲🙂乙 "

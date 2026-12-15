@@ -1,6 +1,8 @@
 //! Session 和本機工具共用的單張本地生圖流程。
 mod placement;
+mod preserve;
 mod pool;
+pub use pool::pool_control;
 mod intent;
 pub(super) mod cleanup;
 use crate::{
@@ -78,11 +80,19 @@ impl ImageSize {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Job {
+    #[serde(default)]
+    pub model: Option<String>,
     pub prompt: String,
     #[serde(default)]
     pub source: Option<PathBuf>,
     #[serde(default)]
     pub strength: Option<f32>,
+    #[serde(default)]
+    keep_face: bool,
+    #[serde(default)]
+    keep_pose: bool,
+    #[serde(default)]
+    face_box: Option<[u16; 4]>,
     #[serde(default)]
     pub seed: Option<u32>,
     #[serde(default)]
@@ -99,6 +109,7 @@ struct Engine {
     args: Vec<String>,
     model_name: Option<String>,
     sigmas: Option<String>,
+    vision: Option<PathBuf>,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Output {
@@ -253,17 +264,24 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
     };
     // 選檔器替換路徑時保留後面的選項，讓草稿和歷史訊息可以直接重送。
     let mut prompt = prompt;
+    let mut keep_face = false;
+    let mut keep_pose = false;
+    let mut face_box = None;
     let mut strength = None;
     let mut seed = None;
     let mut size = None;
+    let mut model = None;
     loop {
         let key = prompt
             .split(|c: char| c == '=' || c.is_whitespace())
             .next()
             .unwrap_or_default();
         let usage = match key {
+            "--model" => "請指定已安裝的圖片模型",
             "--size" => "請指定 --size 512x512、576x432、624x416、768x432、432x576、416x624、432x768、1024x1024、1152x864、1248x832、1280x720、864x1152、832x1248、720x1280，再加上圖片描述",
             "--seed" => "請輸入 --seed 0 到 2147483647，再加上圖片描述",
+            "--preserve" => "請指定 face、pose 或 both",
+            "--face-box" => "請以萬分比指定左、上、右、下四個座標",
             "--strength" => "請輸入 --strength 10% 到 95%，再加上修改描述",
             _ => break,
         };
@@ -273,7 +291,22 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
             .unwrap_or_else(|| rest.trim_start())
             .split_once(char::is_whitespace)
             .context(usage)?;
-        if key == "--size" {
+        if key == "--preserve" {
+            ensure!(edit && !keep_face && !keep_pose, "保留條件僅供改圖，請只指定一次");
+            ensure!(matches!(value, "face" | "pose" | "both"), usage);
+            keep_face = value != "pose";
+            keep_pose = value != "face";
+        } else if key == "--face-box" {
+            ensure!(edit && face_box.is_none(), "臉部範圍僅供改圖，請只指定一次");
+            let coords = value.splitn(5, ',').map(str::parse::<u16>).collect::<Result<Vec<_>, _>>().context(usage)?;
+            let area = coords.try_into().ok().context(usage)?;
+            ensure!(preserve::valid_box(area), usage);
+            face_box = Some(area);
+        } else if key == "--model" {
+            ensure!(model.is_none(), "請只指定一次模型");
+            image_slot(value)?;
+            model = Some(value.to_owned());
+        } else if key == "--size" {
             ensure!(size.is_none(), "請只指定一次圖片尺寸");
             size = Some(
                 serde_json::from_value(serde_json::Value::String(value.into())).context(usage)?,
@@ -297,7 +330,12 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
         ensure!(!prompt.is_empty(), usage);
     }
     ensure!(edit || !matches!(size, Some(ImageSize::Auto)), "自動比例只適用於圖生圖");
+    ensure!(face_box.is_none() || keep_face, "框選範圍需要開啟保留人臉");
     Ok(Job {
+        keep_face,
+        keep_pose,
+        face_box,
+        model,
         prompt: prompt.into(),
         source,
         strength,
@@ -379,6 +417,17 @@ fn exact_output(path: &Path, width: u32, height: u32) -> Result<image::DynamicIm
     Ok(cropped)
 }
 
+fn image_slot(name: &str) -> Result<&'static str> {
+    match name {
+        "qwen-image-2.1-turbo" => Ok("image"),
+        "z-image-turbo" => Ok("z-image"),
+        "uncanny-chroma-v1.3-flash" => Ok("chroma"),
+        "ernie-image-turbo-unfiltered-q8" => Ok("ernie"),
+        "qwen-image-edit-2511-uncensored" => Ok("qwen-edit"),
+        _ => anyhow::bail!("圖片模型不在目錄內"),
+    }
+}
+
 fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
     generate_with(
         job,
@@ -406,20 +455,32 @@ fn generate_with(
         "重繪強度只適用於圖生圖"
     );
     ensure!(job.source.is_some() || !matches!(job.size, ImageSize::Auto), "自動比例只適用於圖生圖");
-    let strength = job.strength.unwrap_or(0.65);
-    ensure!(
-        (0.1..=0.95).contains(&strength),
-        "重繪強度須介於 0.1 和 0.95"
-    );
     // 每個請求只抽一次，切換裝置或卸載部分權重時沿用同一個種子。
     let seed = job
         .seed
         .unwrap_or_else(|| (uuid::Uuid::new_v4().as_u128() as u32) & i32::MAX as u32);
     ensure!(seed <= i32::MAX as u32, "種子須介於 0 和 2147483647");
+    let slot = job.model.as_deref().map(image_slot).transpose()?;
+    let root = config.parent().and_then(Path::parent).context("圖片設定路徑錯誤")?;
+    let slot = slot.or_else(|| {
+        (job.source.is_some() && job.strength.is_none() && root.join("edit/ready").is_file()
+            && root.join("edit").canonicalize().is_ok_and(|target| root.join("qwen-edit").canonicalize().ok().as_ref() == Some(&target)))
+            .then_some("qwen-edit")
+    });
+    let selected = slot.map(|name| root.join(name).join("images.json"));
     let cfg: Engine = serde_json::from_slice(
-        &fs::read(config).context("尚未安裝本機生圖模型，請先安裝 Qwen-Image 或 Z-Image")?,
+        &fs::read(selected.as_deref().unwrap_or(config)).context("尚未安裝本機生圖模型，請先在本地圖片生成安裝模型")?,
     )?;
     let model = cfg.model_name.as_deref().unwrap_or("qwen-image-2.1-turbo");
+    ensure!(job.model.as_deref().is_none_or(|id| id == model), "選取的圖片模型已變更");
+    let chroma = model == "uncanny-chroma-v1.3-flash";
+    let editing = model == "qwen-image-edit-2511-uncensored";
+    if editing {
+        ensure!(job.source.is_some() && cfg.vision.is_some(), "Qwen-Image-Edit 需要原圖與視覺編碼器");
+        ensure!(job.strength.is_none(), "指令編輯不使用重繪強度");
+    }
+    let (description, strength) = job.edit_settings(editing)?;
+    ensure!((0.1..=0.95).contains(&strength), "重繪強度須介於 0.1 和 0.95");
     let folder = home.join("Pictures/AgenticOS");
     fs::DirBuilder::new()
         .recursive(true)
@@ -433,7 +494,7 @@ fn generate_with(
     lock.try_lock().context("另一張圖片正在生成，請稍後再試")?;
     let work = tempfile::tempdir_in(&folder)?;
     let prompt = work.path().join("prompt.txt");
-    fs::write(&prompt, &job.prompt)?;
+    fs::write(&prompt, &description)?;
     let family = fs::read_to_string("/var/lib/agenticos-local-ai/model-id")
         .unwrap_or_else(|_| "qwen4-35b-a3b".into());
     let (source, width, height) = if let Some(file) = job.source {
@@ -447,7 +508,7 @@ fn generate_with(
         (None, width, height)
     };
     let pooled = if config == Path::new(CONFIG) && cfg.backend.as_deref() == Some("cuda") {
-        pool::render(&cfg, &job.prompt, source.as_deref(), (width, height), strength, seed, work.path())?
+        pool::render(&cfg, slot, &description, source.as_deref(), (width, height), strength, seed, work.path())?
     } else {
         None
     };
@@ -484,13 +545,13 @@ fn generate_with(
             .arg(&cfg.diffusion_model)
             .arg("--vae")
             .arg(&cfg.vae)
-            .arg("--llm")
+            .arg(if chroma { "--t5xxl" } else { "--llm" })
             .arg(&cfg.llm)
             .arg("--prompt-file")
             .arg(&prompt)
             .args([
                 "--steps",
-                "8",
+                if editing { "4" } else { "8" },
                 "--cfg-scale",
                 "1.0",
                 "--sampling-method",
@@ -505,11 +566,21 @@ fn generate_with(
             .arg("-o")
             .arg(&result);
         mode.apply(&mut cmd, &cfg);
-        if model != "z-image-turbo" {
+        if (editing || chroma || model == "ernie-image-turbo-unfiltered-q8")
+            && backend == "vulkan0" && mode == Placement::Configured && !cfg.args.iter().any(|arg| arg == "--mmap")
+        {
+            cmd.arg("--mmap");
+        }
+        if editing {
+            cmd.arg("--llm_vision").arg(cfg.vision.as_ref().unwrap())
+                .args(["--flow-shift", "3"]);
+        } else if !matches!(model, "z-image-turbo" | "uncanny-chroma-v1.3-flash" | "ernie-image-turbo-unfiltered-q8") {
             cmd.arg("--sigmas")
                 .arg(cfg.sigmas.as_deref().unwrap_or(SIGMAS));
         }
-        if let Some(input) = &source {
+        if editing {
+            cmd.arg("--ref-image").arg(source.as_ref().unwrap());
+        } else if let Some(input) = &source {
             cmd.arg("--init-img")
                 .arg(input)
                 .arg("--strength")
@@ -532,7 +603,11 @@ fn generate_with(
             previous = Some(mode);
         }
     };
-    let image = exact_output(&result, width, height)?;
+    let mut image = exact_output(&result, width, height)?;
+    if let Some(area) = job.face_box {
+        image = preserve::restore(image, source.as_deref().context("缺少原圖")?, area)?;
+        image.save_with_format(&result, image::ImageFormat::Png)?;
+    }
     let thumbnail = image.thumbnail(SIDE, SIDE).to_rgb8();
     // 對話與 MCP 共用固定尺寸的 RGB 縮圖，保留完整構圖。
     let preview = if thumbnail.dimensions() == (SIDE, SIDE) {
@@ -864,6 +939,14 @@ mod tests {
 
     #[test]
     fn session_image_size_options() -> Result<()> {
+        for (model, slot) in [("uncanny-chroma-v1.3-flash", "chroma"), ("ernie-image-turbo-unfiltered-q8", "ernie")] {
+            let job = parse(false, &format!("--model {model} 山景"), &[])?;
+            assert_eq!(image_slot(job.model.as_deref().unwrap())?, slot);
+        }
+        let id = "qwen-image-edit-2511-uncensored";
+        let job = parse(true, &format!("/tmp/a.png --model {id} --size 512x512 山景"), &[])?;
+        assert_eq!(job.model.as_deref(), Some(id));
+        assert!(parse(false, "--model ../bad 山景", &[]).is_err());
         for (w,h) in STANDARD.into_iter().chain(HIGH) {
             let job=parse(false,&format!("--size {w}x{h} 山景"),&[])?;
             assert_eq!(job.size.dimensions(None)?,(w,h));
@@ -1016,6 +1099,10 @@ exit 1
             }))?,
         )?;
         let job = || Job {
+            keep_face: false,
+            keep_pose: false,
+            face_box: None,
+            model: None,
             prompt: "水彩".into(),
             source: Some(source.clone()),
             strength: Some(0.45),

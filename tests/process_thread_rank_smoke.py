@@ -1,0 +1,97 @@
+"""在隔離的 Linux PID 空間比對實際執行緒數、CLI 與兩種 MCP 路徑。"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+tool = "top_thread_processes"
+
+
+def mcp(binary, deferred, tool=tool):
+    args = [binary, "--mcp", "--allow", tool]
+    call = dict(name=tool, arguments={})
+    if deferred:
+        args.append("--defer-tools")
+        call = dict(name="agenticos.call", arguments=call)
+    calls = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
+             dict(method="notifications/initialized"),
+             dict(id=2, method="tools/call", params=call)]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in calls)
+    output = subprocess.check_output(args, input=wire, text=True, timeout=15)
+    reply = next(r for r in map(json.loads, output.splitlines()) if r.get("id") == 2)
+    assert not reply["result"]["isError"], reply
+    return json.loads(reply["result"]["structuredContent"]["stdout"])
+
+
+def discovery(binary):
+    for query in ["哪個程序的執行緒最多", "top processes by thread count", "スレッド数ランキング", "스레드 수 순위"]:
+        cmd = [binary, "--find-tools", query, "--json", "--limit", "1"]
+        result = json.loads(subprocess.check_output(cmd, timeout=10))
+        assert result["matches"][0]["tool"]["name"] == tool, (query, result)
+    print("四語執行緒排行探索通過")
+
+
+def check(binary):
+    command = ["agenticos-monitor", "processes", "--threads"]
+    expected = len(list(Path("/proc/self/task").iterdir()))
+    start = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])
+    assert expected >= 13
+    text = subprocess.check_output(command, text=True, timeout=10)
+    assert f"\n{os.getpid()}\t{expected}\t" in text, text
+    for rows in [json.loads(subprocess.check_output(command + ["--json"], timeout=10)),
+                 mcp(binary, False), mcp(binary, True)]:
+        assert 1 <= len(rows) <= 10
+        assert rows == sorted(rows, key=lambda r: (-r["threads"], r["pid"]))
+        own = next(r for r in rows if r["pid"] == os.getpid())
+        assert own["threads"] == expected and own["start_ticks"] == start, own
+    for bad in [["--cpu"], ["--threads"], ["--json", "--json"]]:
+        assert subprocess.run(command + bad, capture_output=True, timeout=10).returncode
+    print("執行緒排行與核心、CLI、直接 MCP、按需 MCP 核對通過")
+
+
+def check_virtual(binary):
+    name = "top_virtual_processes"
+    command = ["agenticos-monitor", "processes", "--virtual"]
+    for query in ["虛擬記憶體排行", "top processes by virtual memory", "仮想メモリランキング", "가상 메모리 순위"]:
+        found = subprocess.check_output([binary, "--find-tools", query, "--json", "--limit", "1"])
+        assert json.loads(found)["matches"][0]["tool"]["name"] == name, query
+    # 另外保留一塊位址空間，不觸碰頁面。待測程序在讀取期間保持靜止。
+    program = "import mmap,signal; region=mmap.mmap(-1, 128<<20); print('ready',flush=True); signal.pause()"
+    with subprocess.Popen([sys.executable, "-c", program], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        try:
+            assert child.stdout.readline().strip() == "ready"
+            fields = Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            start, size = int(fields[19]), int(fields[20]) // 1024
+            assert size >= 128 * 1024
+            text = subprocess.check_output(command, text=True, timeout=10)
+            assert f"\n{child.pid}\t{size}\t" in text, (size,text)
+            for rows in [json.loads(subprocess.check_output(command + ["--json"], timeout=10)),
+                         mcp(binary, False, name), mcp(binary, True, name)]:
+                assert 1 <= len(rows) <= 10
+                assert rows == sorted(rows, key=lambda r: (-r["virtual_kib"], r["pid"]))
+                own = next(r for r in rows if r["pid"] == child.pid)
+                assert own["virtual_kib"] == size and own["start_ticks"] == start, own
+        finally:
+            child.terminate()
+    for option in ["--threads", "--cpu", "--virtual"]:
+        assert subprocess.run(command + [option], capture_output=True, timeout=10).returncode
+    print("虛擬記憶體四語探索、核心快照、CLI、直接與按需 MCP 通過")
+
+
+if __name__ == "__main__":
+    check_virtual(sys.argv[1])
+    discovery(sys.argv[1])
+    stop = threading.Event()
+    workers = [threading.Thread(target=stop.wait) for _ in range(12)]
+    try:
+        for thread in workers:
+            thread.start()
+        check(sys.argv[1])
+    finally:
+        stop.set()
+        for thread in workers:
+            if thread.ident is not None:
+                thread.join()

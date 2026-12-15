@@ -1,5 +1,6 @@
 //! 本機 UUID 產生與格式轉換。v7 採用毫秒時間和隨機尾碼。
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -8,6 +9,7 @@ pub(crate) const VERSIONS: [&str; 2] = ["v4", "v7"];
 pub(crate) const FORMATS: [&str; 4] = ["standard", "compact", "upper", "urn"];
 const HELP: &str = "agenticos --uuid [v4|v7] [數量] [standard|compact|upper|urn] [--json]
 agenticos --uuid inspect 識別碼 [--json]
+可輸入 22 字元 Base64URL，或 guid-le: 加 32 個十六進位字元的 Windows GUID 記憶體表示。
 檢查 v1、v6 或 v7 時顯示 UTC 與 Unix 毫秒。v1 和 v6 另提供 100 奈秒計數及另一版本的識別碼。
 預設產生一個 v4，數量 1 至 100。v7 依時間排列，同批使用相同毫秒時間並依隨機尾碼排序。";
 
@@ -51,7 +53,16 @@ pub(crate) fn generate(version: &str, count: &str, format: &str) -> Result<Value
 pub(crate) fn inspect(text: &str) -> Result<Value> {
     let text = text.trim();
     ensure!(text.len() <= 45, "UUID 長度不符");
-    let id = Uuid::parse_str(&text.to_ascii_lowercase()).context("無效的 UUID 格式")?;
+    let lower = text.to_ascii_lowercase();
+    let id = if let Some(hex) = lower.strip_prefix("guid-le:") {
+        ensure!(hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "GUID 位元組格式錯誤");
+        Uuid::from_bytes_le(*Uuid::parse_str(hex)?.as_bytes())
+    } else if text.len() == 22 {
+        let bytes = URL_SAFE_NO_PAD.decode(text).context("無效的 Base64URL 識別碼")?;
+        Uuid::from_slice(&bytes)?
+    } else {
+        Uuid::parse_str(&lower).context("無效的 UUID 格式")?
+    };
     let b = id.as_bytes();
     let version = if id.is_nil() {
         "nil".to_owned()
@@ -63,7 +74,9 @@ pub(crate) fn inspect(text: &str) -> Result<Value> {
         ensure!((1..=8).contains(&v), "不支援的 UUID 版本");
         format!("v{v}")
     };
-    let mut value = json!({"version":version});
+    let mut value = json!({"version":version,
+        "guid_le":format!("guid-le:{}",Uuid::from_bytes(id.to_bytes_le()).simple()),
+        "base64url":URL_SAFE_NO_PAD.encode(id.as_bytes())});
     for format in FORMATS {
         value[format] = format_id(id, format).into();
     }
@@ -124,6 +137,8 @@ pub fn cli(args: &[String]) -> Result<()> {
             "compact",
             "upper",
             "urn",
+            "guid_le",
+            "base64url",
             "utc",
             "milliseconds",
             "gregorian_100ns",

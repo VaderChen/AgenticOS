@@ -52,9 +52,26 @@
     button.onclick=()=>copy(value);
     item.append(label,data,button);rows.append(item);rows.hidden=false;
   }
+  // Windows GUID 的前三個欄位採小端序，尾端八個位元組維持原順序。
+  function guid(hex){
+    const bytes=hex.match(/../g);
+    return [3,2,1,0,5,4,7,6,8,9,10,11,12,13,14,15].map(i=>bytes[i]).join("");
+  }
+  function base64url(hex){
+    return btoa(String.fromCharCode(...hex.match(/../g).map(b=>parseInt(b,16))))
+      .slice(0,22).replaceAll("+","-").replaceAll("/","_");
+  }
+  $("inputLabel").textContent=t[7]+" / GUID-LE / Base64URL";
   function inspect(){
     reset();
-    let text=input.value.trim().toLowerCase();
+    const raw=input.value.trim();
+    let text=raw.toLowerCase();
+    if(/^guid-le:[0-9a-f]{32}$/.test(text))text=guid(text.slice(8));
+    if(/^[a-zA-Z0-9_-]{22}$/.test(raw)){
+      const bytes=atob(raw.replaceAll("-","+").replaceAll("_","/")+"==");
+      text=Array.from(bytes,c=>c.charCodeAt(0).toString(16).padStart(2,"0")).join("");
+      if(base64url(text)!==raw)return status(t[19],true);
+    }
     if(text.startsWith("urn:uuid:"))text=text.slice(9);
     else if(text.startsWith("{")&&text.endsWith("}"))text=text.slice(1,-1);
     else if(/^[a-f0-9]{32}$/.test(text))text=format(text,"standard");
@@ -84,6 +101,8 @@
       row("UTC",new Date(ms).toISOString());row(t[21],String(ms));
     }
     formats.forEach((style,i)=>row(t[9+i],format(hex,style)));
+    row("GUID-LE","guid-le:"+guid(hex),true);
+    row("Base64URL",base64url(hex),true);
   }
   function show(){
     reset();

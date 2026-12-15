@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{font:15px/1.45 system-ui,sans-serif;color-scheme:var(--aos-color-scheme,light);color:var(--aos-text,#203146);--line:var(--aos-border,#cad7e6);--paper:var(--aos-surface,#fff);--accent:var(--aos-accent,#1968cb)}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--aos-canvas,#f4f8fc);margin:0}
+main{max-width:980px;margin:auto;padding:16px}
+header,footer,nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+h1{margin:0 auto 0 0;font-size:1.3rem}
+section,button,input,select{border-radius:8px;background:var(--paper);border:1px solid var(--line);font:inherit;color:inherit}
+button,input,select{padding:7px 8px}
+button{cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#copy{background:var(--accent);color:white;border-color:transparent}
+section{margin:14px 0;padding:12px}
+#summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+strong{display:block;font-size:1.55rem;font-variant-numeric:tabular-nums}
+#net{color:var(--accent)}
+.row{display:grid;grid-template-columns:1.45fr 1.1fr 1.1fr 1fr .85fr auto;align-items:end;gap:9px}
+.row+.row{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+input{width:100%;display:block;margin-top:4px;font-size:14px;min-height:38px}
+label,small,p{font-size:.9rem}
+output{font-weight:600;display:block;min-height:38px;line-height:38px}
+small{color:var(--accent);display:block}
+.remove{width:36px;height:38px}
+.invalid input{border-color:#cd6258}
+#status{overflow-wrap:anywhere;margin:8px 0}
+#status.error{color:var(--aos-danger,#bf4234)}
+textarea{width:100%;height:96px}
+@media(max-width:720px){.row{grid-template-columns:1.5fr 1fr 1fr}.remove{justify-self:end}strong{font-size:1.2rem}}
+@media(max-width:470px){main{padding:10px}.row{grid-template-columns:1.25fr 1fr}#summary{gap:4px}input{padding:6px 3px}#summary span{font-size:.8rem}}
+#groups{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:7px;text-align:right;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left;white-space:nowrap}
+td:last-child{color:var(--accent);font-weight:600}
+#groups p{margin:0 0 8px}
+@media(max-width:470px){#groups{padding:7px}td,th{font-size:.82rem;padding:5px 3px}th{overflow-wrap:anywhere}}
+#pasteBox textarea{height:106px;resize:vertical;margin:8px 0;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;font:14px/1.4 monospace;white-space:pre}
+#pasteBox [role=alert]{color:var(--aos-danger,#bf4234);margin-top:6px}
+#pasteBox nav{justify-content:flex-end}
+#pasteBox label{display:block}
+</style></head>
+<body><main>
+<header><h1></h1><select id="period"></select><button id="paste" aria-controls="pasteBox" aria-expanded="false"></button><button id="copy"></button></header>
+<section id="pasteBox" hidden><label for="data"></label><textarea id="data" spellcheck="false"></textarea>
+<nav><button id="cancel"></button><button id="replace"></button><button id="merge"></button></nav>
+<div role="alert"></div></section>
+<section id="summary" aria-live="polite"><div><span></span><strong id="gross"></strong></div><div><span></span><strong id="rest"></strong></div><div><span></span><strong id="net"></strong></div></section>
+<section id="groups" hidden><p id="note"></p><table><thead></thead><tbody></tbody></table></section>
+<section id="rows"></section>
+<nav><button id="add"></button><button id="next"></button></nav>
+<div id="status" role="status"></div><textarea hidden readonly></textarea><p></p>
+</main></body></html>

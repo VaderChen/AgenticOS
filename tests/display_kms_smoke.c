@@ -22,6 +22,7 @@ static uint64_t clock_ms = 1500;
 static int events[2];
 static unsigned flips, restored, removed;
 static bool complete_restore;
+static unsigned map_count;
 static unsigned read_starts,read_ends,retry_reads;
 static bool reading,fail_read;
 enum { READ_WIDTH=5, READ_HEIGHT=3, READ_PITCH=32, READ_OFFSET=8 };
@@ -34,6 +35,7 @@ static void *mock_map(void *address,size_t length,int protection,int flags,int f
     assert(cursor_store >= 0 && protection == (PROT_READ|PROT_WRITE) && flags == MAP_SHARED);
     fd = cursor_store;
   }
+  if (protection==PROT_READ) ++map_count;
   return mmap(address,length,protection,flags,fd,offset);
 }
 
@@ -167,10 +169,15 @@ static void verify_capture(void) {
     assert(display_kms_finish(display,NULL));
     retry_reads=1;
     assert(display_kms_read(display,270,check_pixels,&colors[slot]));
-    assert(!reading && !retry_reads && read_starts == slot+1 && read_ends == slot+1);
+    assert(!reading && !retry_reads && read_starts == slot*2+1 && read_ends == slot*2+1);
+    colors[slot]^=0x1234;
+    assert(pwrite(display->readable[slot].fd,&colors[slot],4,READ_OFFSET+2*READ_PITCH+3*4)==4);
+    assert(display_kms_read(display,270,check_pixels,&colors[slot]));
+    assert(map_count==slot+1 && read_starts==2*(slot+1) && read_ends==read_starts);
   }
   fail_read=true;
   assert(!display_kms_read(display,270,check_pixels,NULL));
+  assert(!display->readable[GFX_SCANOUT_SLOTS-1].mapping);
   int read_fd = display->readable[0].fd;
   display_kms_close(display);
   assert(fcntl(read_fd,F_GETFD) == -1 && errno == EBADF);
@@ -184,7 +191,7 @@ static void verify_cursor(void) {
   display->original.mode.vdisplay = 1080;
   cursor_store = memfd_create("cursor-fixture",MFD_CLOEXEC);
   assert(cursor_store >= 0);
-  struct DesktopCursor cursor = {300,240,0xe9ab73,0x151b25};
+  struct DesktopCursor cursor = {300,240,0xe9ab73,0x151b25,POINTER_ARROW};
   unsigned prior_flips = flips;
   assert(display_kms_cursor(display,&cursor,true) == CURSOR_PREPARED);
   assert(cursor_allocations == 1 && !cursor_enabled && !cursor_moves && !cursor_installs);
@@ -233,6 +240,20 @@ static void verify_cursor(void) {
   display->original.mode.vdisplay = 1080;
   cursor_wrong_pitch = false;
   assert(display_kms_cursor(display,&cursor,false) == CURSOR_HARDWARE);
+  for (int shape=POINTER_TEXT;shape<POINTER_SHAPES;shape++) {
+    cursor.shape=(enum CursorShape)shape;
+    unsigned allocations=cursor_allocations;
+    assert(display_kms_cursor(display,&cursor,false)==CURSOR_HARDWARE);
+    assert(cursor_allocations==allocations+1);
+    assert(pread(cursor_store,image,sizeof image,allocations*sizeof image)==sizeof image);
+    for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
+      unsigned pixel=cursor_pixel(cursor.shape,x,y);
+      assert(image[y*64+x]==(pixel ? 0xff000000u|(pixel==1 ? cursor.outline : cursor.fill) : 0));
+    }
+    ++cursor.x;
+    assert(display_kms_cursor(display,&cursor,false)==CURSOR_HARDWARE);
+    assert(cursor_allocations==allocations+1);
+  }
   assert(display_kms_queue(display,0));
   unsigned prior_restores = restored, prior_hides = cursor_hides;
   clock_ms += KMS_FLIP_TIMEOUT_MS;

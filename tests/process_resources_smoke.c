@@ -219,6 +219,28 @@ static void verify_state_filters(void) {
   }
   order=BY_PID;
   descending=false;
+  struct Process sample={.state='S',.cpu=-1,.rss=UINT64_MAX};
+  const char *invalid[]={"cpu>=0","rss>=0","threads>=-1","cpu>=2 cpu>=3","rss>=4294967296","time>=-1","virt>=3 virt>=2","time>=1 TIME>=2"};
+  for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
+    strcpy(filter.text,invalid[i]);
+    assert(!process_matches(&sample,process_filter()));
+  }
+  strcpy(filter.text,"uid:1000 CPU>=20 rss>=512 threads>=8 VIRT>=1024 time>=60 child");
+  for (int mode=0;mode<2;++mode) {
+    if (mode) toggle_tree_view();
+    for (int i=0;i<9;++i) {
+      process_view_begin();
+      char root[]="P\t1\t10\t0\tS\t1\t0\t25\t512\t1024\t1\tparent\t0";
+      char child[120];
+      snprintf(child,sizeof child,"P\t2\t11\t1\tS\t%d\t0\t%d\t%d\t%d\t%d\tchild\t1000",
+               i==4 ? 7 : 8,i==0 ? 199 : 200,i==2 ? 524287 : 524288,i==6 ? 1048575 : 1048576,i==8 ? 59 : 60);
+      assert(process_view_append(root) && process_view_append(child));
+      process_view_end();
+      assert(visible_processes()==(i%2 ? mode+1 : 0));
+    }
+  }
+  toggle_tree_view();
+  filter.text[0]=0;
   filter.state=PROCESS_RUNNING;
   for (int mode=0;mode<2;++mode) {
     if (mode) toggle_tree_view();
@@ -607,6 +629,27 @@ static unsigned memory_field(const char *name) {
     if (!strcmp(memory_fields[i].key,name)) return i;
   assert(!"unknown memory metric");
   return 0;
+}
+
+static void verify_resource_navigation(void) {
+  process_view_reset();
+  resources.page = RESOURCE_MAPS;
+  int rows = resource_rows(0,WIDTH,HEIGHT).rows;
+  assert(rows > 1);
+  size_t page = (size_t)rows;
+  resources.count = 2*page+1;
+  resources.selected = SIZE_MAX;
+  assert(process_view_key(KEY_PAGEDOWN,false,WIDTH,HEIGHT));
+  assert(resources.selected == page && resources.first == 1);
+  assert(process_view_key(KEY_END,false,WIDTH,HEIGHT));
+  assert(resources.selected == 2*page && resources.first == page+1);
+  assert(process_view_key(KEY_PAGEDOWN,false,WIDTH,HEIGHT) && resources.selected == 2*page);
+  assert(process_view_key(KEY_PAGEUP,false,WIDTH,HEIGHT) && resources.selected == page);
+  assert(process_view_key(KEY_HOME,false,WIDTH,HEIGHT) && !resources.selected && !resources.first);
+  assert(process_view_key(KEY_PAGEUP,false,WIDTH,HEIGHT) && !resources.selected);
+  resources.count = 0;
+  assert(!process_view_key(KEY_END,false,WIDTH,HEIGHT));
+  process_view_reset();
 }
 
 static void verify_process_history(void) {
@@ -1177,6 +1220,13 @@ static void verify_file_descriptor(const char *path,int left,int right) {
 
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
+  if (!strcmp(argv[1],"thresholds")) {
+    occlusion_begin(frame,WIDTH,HEIGHT);
+    verify_state_filters();
+    puts("程序資源複合篩選、門檻邊界和樹狀檢視通過");
+    return 0;
+  }
+  verify_resource_navigation();
   verify_process_history();
   verify_memory_wire();
   verify_activity_wire();

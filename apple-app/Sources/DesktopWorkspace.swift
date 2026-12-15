@@ -2029,6 +2029,16 @@ struct DesktopWorkspace: View {
         #endif
         .task {
             await state.reloadEnvironments()
+            #if DEBUG && os(iOS)
+            // 實機測試可指定已安裝的環境，沿用啟動器的完整性檢查與顯示設定。
+            let arguments = ProcessInfo.processInfo.arguments
+            if let flag = arguments.firstIndex(of: "--start-environment"),
+               arguments.indices.contains(flag + 1),
+               let id = UUID(uuidString: arguments[flag + 1]),
+               let environment = state.environments.first(where: { $0.id == id && $0.canStart }) {
+                await state.start(environment, displayMode: displayMode, tracksWindow: appResolution == .automatic)
+            }
+            #endif
         }
         .onChange(of: state.started) { _, started in
             if !started {

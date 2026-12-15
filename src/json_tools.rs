@@ -1,5 +1,7 @@
 //! 在本機驗證 JSON。排版僅替換字串外空白，避免數值轉型、重排或合併欄位。
 mod apply;
+mod columns;
+mod entries;
 mod jsonc;
 mod reports;
 mod profile;
@@ -12,7 +14,7 @@ use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 20] = [
+pub(crate) const MODES: [&str; 27] = [
     "validate",
     "pretty",
     "sort",
@@ -29,10 +31,17 @@ pub(crate) const MODES: [&str; 20] = [
     "profile",
     "profile-jsonl",
     "from-jsonc",
+    "entries",
+    "from-entries",
+    "transpose",
+    "to-columns",
+    "from-columns",
     "reverse",
     "reverse-jsonl",
     "unique",
     "unique-jsonl",
+    "frequency",
+    "frequency-jsonl",
 ];
 
 pub(crate) fn validation(mode: &str) -> bool {
@@ -41,14 +50,19 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|reverse|unique|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|reverse-jsonl|unique-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
+agenticos --json-tools concat 第一份陣列 第二份陣列（按順序串接，保留重複值）
 agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
 agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
 agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
+entries 將物件依原順序轉為鍵值對陣列，from-entries 將每組 [字串鍵名, 值] 還原為物件，保留重複鍵。
+to-columns 依首筆欄序把同欄物件陣列轉為欄陣列物件，from-columns 還原等長非空欄。最多 4096 欄。
+transpose 互換二維陣列的行與列，每列需等長且非空。
 reverse 反轉陣列元素順序，reverse-jsonl 反轉逐行紀錄，保留重複值和巢狀順序。
+frequency 統計陣列，frequency-jsonl 統計逐行資料，輸出 value、count 陣列。次數由高到低，同次數按首見順序。
 unique 對陣列去重，unique-jsonl 對逐行資料去重。忽略物件鍵序與字串外空白，保留首筆及數字、字串的原始寫法。
 from-jsonc 移除行註解、區塊註解與尾端逗號，再驗證及縮排。
 profile 分析物件陣列，profile-jsonl 分析逐行物件。按首見順序統計第一層欄位的缺漏、null 和各型別筆數。最多 4096 欄，同筆不接受重複欄名。
@@ -63,7 +77,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":18,"id":ID,"category":"development",
+            "format":1,"revision":21,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -74,7 +88,7 @@ pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
 }
 
 // 比對用排序副本，輸出保留第一次出現的鍵序與字面值。
-fn unique(text: &str, lines: bool) -> Result<String> {
+fn group_records(text: &str, lines: bool, frequency: bool) -> Result<String> {
     let mut records = String::new();
     let input = if lines {
         text
@@ -82,7 +96,8 @@ fn unique(text: &str, lines: bool) -> Result<String> {
         append_document(text, "to-jsonl", &mut records, 0)?;
         &records
     };
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::new();
+    let mut counts: Vec<(String, usize)> = Vec::new();
     let mut output = String::with_capacity(text.len());
     let mut compact = String::new();
     if !lines {
@@ -100,14 +115,35 @@ fn unique(text: &str, lines: bool) -> Result<String> {
         } else {
             line
         };
-        if seen.insert(sort::sorted(record, false)?) {
-            if seen.len() > 1 {
+        let next = seen.len();
+        let index = *seen.entry(sort::sorted(record, false)?).or_insert(next);
+        if index != next {
+            if frequency {
+                counts[index].1 += 1;
+            }
+        } else if frequency {
+            counts.push((record.to_owned(), 1));
+        } else {
+            if next > 0 {
                 output.push(if lines { '\n' } else { ',' });
             }
             output.push_str(record);
         }
     }
-    if !lines {
+    if frequency {
+        use std::fmt::Write as _;
+        counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        output.clear();
+        output.push('[');
+        for (i, (record, count)) in counts.into_iter().enumerate() {
+            if i > 0 {
+                output.push(',');
+            }
+            write!(output, r#"{{"value":{record},"count":{count}}}"#)?;
+            ensure!(output.len() < OUTPUT_LIMIT, "JSON 輸出超過 4 MiB");
+        }
+    }
+    if !lines || frequency {
         output.push(']');
     }
     Ok(output)
@@ -144,15 +180,62 @@ fn reverse_records(text: &str, lines: bool) -> Result<String> {
     Ok(output)
 }
 
+fn transpose(text: &str) -> Result<String> {
+    // 以現有分行器切出儲存格，保留原始數值、跳脫字元和重複鍵。
+    let mut records = String::new();
+    append_document(text, "to-jsonl", &mut records, 0)?;
+    let mut cells = String::with_capacity(records.len());
+    let mut height = 0;
+    let mut width = 0;
+    for row in records.lines() {
+        let start = cells.len();
+        append_document(row, "to-jsonl", &mut cells, 0)?;
+        let count = cells[start..].lines().count();
+        cells.push('\n');
+        if height == 0 {
+            width = count;
+        }
+        height += 1;
+        ensure!(count > 0 && count == width, "第 {height} 列須非空且與首列等長");
+    }
+    let values: Vec<_> = cells.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    out.push('[');
+    for col in 0..width {
+        if col > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for row in 0..height {
+            if row > 0 {
+                out.push(',');
+            }
+            out.push_str(values[row * width + col]);
+        }
+        out.push(']');
+    }
+    out.push(']');
+    Ok(out)
+}
+
 pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "entries" | "from-entries") {
+        return entries::convert(text, mode == "entries");
+    }
+    if matches!(mode, "to-columns" | "from-columns") {
+        return columns::convert(text, mode == "to-columns");
+    }
+    if mode == "transpose" {
+        return transpose(text);
+    }
     if matches!(mode, "reverse" | "reverse-jsonl") {
         return reverse_records(text, mode == "reverse-jsonl");
     }
-    if matches!(mode, "unique" | "unique-jsonl") {
-        return unique(text, mode == "unique-jsonl");
+    if matches!(mode, "unique" | "unique-jsonl" | "frequency" | "frequency-jsonl") {
+        return group_records(text, mode.ends_with("-jsonl"), mode.starts_with("frequency"));
     }
     if matches!(mode, "profile" | "profile-jsonl") {
         return profile::run(text, mode == "profile-jsonl");
@@ -406,6 +489,28 @@ pub(crate) fn keys(text: &str, pointer: &str) -> Result<String> {
     Ok(output)
 }
 
+// 由原文移除陣列邊界和字串外的空白，保留數字、跳脫字元及重複鍵。
+pub(crate) fn concat(left: &str, right: &str) -> Result<String> {
+    let compact = |text: &str| -> Result<String> {
+        ensure!(text.len() <= LIMIT, "每份陣列上限 1 MiB");
+        let mut array = String::with_capacity(text.len());
+        append_document(text, "compact", &mut array, 0)?;
+        ensure!(array.starts_with('['), "請輸入 JSON 陣列");
+        Ok(array)
+    };
+    let mut first = compact(left)?;
+    let second = compact(right)?;
+    if first == "[]" {
+        return Ok(second);
+    }
+    if second != "[]" {
+        first.pop();
+        first.push(',');
+        first.push_str(&second[1..]);
+    }
+    Ok(first)
+}
+
 pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag=="--help" || flag=="-h") {
         println!("{HELP}");
@@ -414,11 +519,12 @@ pub fn cli(args: &[String]) -> Result<()> {
     let [mode, rest @ ..] = args else {
         bail!("{HELP}")
     };
-    if let ("patch" | "apply" | "merge", [left, right]) = (mode.as_str(), rest) {
+    if let ("patch" | "apply" | "merge" | "concat", [left, right]) = (mode.as_str(), rest) {
         ensure!(left != "-" || right != "-", "只能有一份 JSON 來自標準輸入");
         let text = read(Some(left), LIMIT)?;
         let changes = read(Some(right), if mode == "apply" { OUTPUT_LIMIT } else { LIMIT })?;
         let output = match mode.as_str() {
+            "concat" => concat(&text, &changes)?,
             "merge" => merge(&text, &changes)?,
             "apply" => apply(&text, &changes)?.0,
             _ => patch(&text, &changes)?.0,

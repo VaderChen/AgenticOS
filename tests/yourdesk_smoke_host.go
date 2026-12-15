@@ -48,7 +48,25 @@ func main() {
 	)
 	err = signaling.ListenDirect(ctx, "127.0.0.1:47823", secret, func(ctx context.Context, client *signaling.Client) {
 		var got atomic.Uint32
+		var selected atomic.Uint32
+		var request atomic.Uint64
+		multi := os.Getenv("YOURDESK_TEST_DISPLAYS") == "2"
+		single := os.Getenv("YOURDESK_TEST_DISPLAYS") == "1"
 		peer, err := p2p.NewHost(ctx, client, func(event p2p.Control) {
+			if single && event.Type == "key" && event.Key == "a" && event.Down && event.Display != nil && *event.Display == 0 {
+				fmt.Println("單螢幕收到舊版按鍵")
+			}
+			if multi && event.Type == "display-select" && event.Display != nil && *event.Display == 1 {
+				selected.Store(1)
+				request.Store(event.DisplayRequest)
+				return
+			}
+			if multi && event.Type == "key" && event.Key == "b" && event.Down {
+				if event.Display == nil || *event.Display != 1 || selected.Load() != 1 {
+					panic("按鍵送往錯誤螢幕")
+				}
+				fmt.Println("第二螢幕收到指定按鍵")
+			}
 			switch {
 			case event.Type == "button" && event.Down && event.Button == 1:
 				got.Or(left)
@@ -67,6 +85,10 @@ func main() {
 			return
 		}
 		defer peer.Close()
+		_ = peer.RegisterCommand("video.keyframe", func(context.Context) (any, error) {
+			fmt.Println("收到完整畫面請求")
+			return map[string]bool{"requested": true}, nil
+		})
 		tick := time.NewTicker(80 * time.Millisecond)
 		defer tick.Stop()
 		var sequence uint64
@@ -82,6 +104,21 @@ func main() {
 					continue
 				}
 				screen := before
+				display := int(selected.Load())
+				if single {
+					_ = peer.SendControl(p2p.Control{Type: "displays", Display: &display, DisplayCount: 1})
+				}
+				if multi {
+					_ = peer.SendControl(p2p.Control{Type: "displays", Display: &display, DisplayCount: 2, DisplayRequest: request.Load()})
+					if display == 1 {
+						screen = after
+						// 模擬切換後才抵達的舊回報與舊影格。
+						previous := 0
+						_ = peer.SendControl(p2p.Control{Type: "displays", Display: &previous, DisplayCount: 2})
+						sequence++
+						_ = peer.SendFrame(p2p.Frame{Display: 0, Sequence: sequence, Width: 320, Height: 240, Keyframe: true, JPEG: before})
+					}
+				}
 				if got.Load() == left|right|up|down|key {
 					screen = after
 					if !verified {
@@ -90,7 +127,7 @@ func main() {
 					}
 				}
 				sequence++
-				_ = peer.SendFrame(p2p.Frame{Sequence: sequence, Width: 320, Height: 240, Keyframe: true, JPEG: screen})
+				_ = peer.SendFrame(p2p.Frame{Display: display, Sequence: sequence, Width: 320, Height: 240, Keyframe: true, JPEG: screen})
 			}
 		}
 	})

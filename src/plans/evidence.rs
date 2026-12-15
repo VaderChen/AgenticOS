@@ -20,10 +20,65 @@ pub(super) struct StepStatus {
     pub status: &'static str,
     pub reference: String,
     pub readings: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub batch: Vec<BatchEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failures: Option<FailureSummary>,
     has_checkpoint: bool,
     has_result: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint_reference: Option<String>,
+}
+
+// 保留呼叫順序，不把路徑、參數或工具回覆寫進狀態與交接摘要。
+#[derive(serde::Serialize)]
+pub(super) struct BatchEntry {
+    pub position: usize,
+    pub tool: String,
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+fn batch(inspection: Option<&Inspection>, base: &str) -> Vec<BatchEntry> {
+    let Some(Inspection::HostBatch { calls, readings }) = inspection else {
+        return Vec::new();
+    };
+    calls.iter().enumerate().map(|(i, call)| {
+        let read = readings.get(i).and_then(Option::as_ref).filter(|r| call.matches(r));
+        BatchEntry {
+            position: i + 1,
+            tool: evidence_label(call.name(), 96),
+            state: read.map_or("pending", |r| reading_state(r, false)),
+            reference: read.map(|r| format!("{base}:{}", evidence_reference(r))),
+        }
+    }).collect()
+}
+
+// 暫存結果合併後序號可能改變。以步驟與內容辨識，同一步的重送不重複通知。
+pub(super) fn reading_refs(plan: &Plan, from: usize) -> impl Iterator<Item = String> + '_ {
+    plan.steps.iter().enumerate().skip(from).flat_map(move |(i, step)| {
+        let staged = staged_readings(step_inspection(plan, i));
+        step.readings.iter().chain(staged.iter().flatten())
+            .map(move |read| format!("{}:{}:{}", plan.id, i + 1, evidence_reference(read)))
+    })
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct FailureSummary {
+    pub count: usize,
+    pub reference: String,
+}
+
+// 保留原本的證據順序。尚未收到、無法解析的回覆都不算失敗。
+pub(super) fn failures(plan: &Plan, index: usize) -> impl Iterator<Item = &Reading> {
+    let staged = staged_readings(step_inspection(plan, index));
+    plan.steps[index].readings.iter().chain(staged.iter().flatten())
+        .filter(|reading| reading.outcome() == Some(false))
+}
+
+pub(super) fn failure_reference(plan: &Plan, index: usize, reading: &Reading) -> String {
+    format!("{}:{}:{}", plan.id, index + 1, evidence_reference(reading))
 }
 
 pub(super) fn checklist(plan: &Plan, now: i64) -> Vec<StepStatus> {
@@ -50,7 +105,14 @@ pub(super) fn checklist(plan: &Plan, now: i64) -> Vec<StepStatus> {
             format!("{reference}:{token}")
         });
         let staged = staged_readings(step_inspection(plan, index));
+        let mut failed = failures(plan, index);
+        let failures = failed.next().map(|first| FailureSummary {
+            count: 1 + failed.count(),
+            reference: failure_reference(plan, index, first),
+        });
         StepStatus {
+            batch: batch(step_inspection(plan, index), &reference),
+            failures,
             step: index + 1,
             title: evidence_label(&step.title, 256),
             status,
@@ -153,10 +215,13 @@ impl<'a> Target<'a> {
                 Some(_) => 1,
                 None => 0,
             };
-            return Ok(
-                json!({"plan_id":plan.id,"step":number,"title":evidence_label(&step.title,256),
-                "pending_readings":pending,"items":items}),
-            );
+            let mut result = json!({"plan_id":plan.id,"step":number,"title":evidence_label(&step.title,256),
+                "pending_readings":pending,"items":items});
+            let batch = batch(inspection, &base);
+            if !batch.is_empty() {
+                result["batch"] = json!(batch);
+            }
+            return Ok(result);
         };
         let (mut item, text) = if reference == "result" {
             (
@@ -248,18 +313,22 @@ fn checkpoint_token(text: &str) -> String {
     format!("c{:x}", Sha256::digest(text.as_bytes()))
 }
 
+fn reading_state(reading: &Reading, cited: bool) -> &'static str {
+    match evidence_state(reading, cited) {
+        'v' => "verified",
+        'r' => "ok",
+        'f' => "failed",
+        _ => "unknown",
+    }
+}
+
 fn reading_item(step: &Step, reading: &Reading, number: Option<usize>, reference: String) -> Value {
     let cited = number.is_some_and(|number| {
         step.verification
             .as_ref()
             .is_some_and(|verify| verify.evidence.contains(&number))
     });
-    let state = match evidence_state(reading, cited) {
-        'v' => "verified",
-        'r' => "ok",
-        'f' => "failed",
-        _ => "unknown",
-    };
+    let state = reading_state(reading, cited);
     json!({"reference":reference,"kind":"reading","number":number,"state":state,
         "tool":evidence_label(&reading.command,96),"total_bytes":reading.output.len()})
 }
@@ -362,6 +431,14 @@ mod tests {
         assert!(list["items"][0]["number"].is_null());
         let reference = list["items"][0]["reference"].as_str().unwrap();
         assert!(contains_reference(&format!("請查看參照 `{reference}`。")));
+        let status = crate::plans::status::for_conversation(&desktop.plans, "origin", &id)?;
+        assert_eq!(status["steps"][0]["batch"], list["batch"]);
+        assert_eq!(list["batch"], json!([
+            {"position":1,"tool":"current_identity","state":"pending"},
+            {"position":2,"tool":"system_load","state":"ok","reference":reference}
+        ]));
+        assert!(!status.to_string().contains("溫度"));
+        assert!(crate::plans::status::for_conversation(&desktop.plans, "other", &id).is_err());
         let first = in_conversation(&desktop.plans, "origin", reference, 0, None)?;
         record_host_sample(&mut desktop, &id, 0, 0, early)?;
         let dir = tempfile::tempdir()?;
@@ -370,6 +447,9 @@ mod tests {
             serde_json::to_vec(&desktop)?,
         )?;
         let reopened = PlanSnapshot::read(dir.path())?;
+        let merged = crate::plans::status::for_conversation(&reopened.plans, "origin", &id)?;
+        assert!(merged["steps"][0].get("batch").is_none());
+        assert_eq!(merged["steps"][0]["readings"], 2);
         let again = in_conversation(&reopened.plans, "origin", reference, 0, None)?;
         assert_eq!(again["chunk"], first["chunk"]);
         assert_eq!(again["number"], 2);

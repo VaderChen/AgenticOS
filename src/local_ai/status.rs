@@ -231,11 +231,36 @@ impl Status {
     }
 }
 
+// 模型池為可選服務。舊版本或沒有 CUDA 的站台繼續只報告原來的啟動參數。
+fn pool_ui() -> Option<String> {
+    if !Path::new("/run/agenticos-local-ai/render.sock").exists() {
+        return None;
+    }
+    let (mut cmd, _) = crate::desktop_account::command().ok()?;
+    cmd.args(["--local-ai-pool", "status"]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (status, bytes) = crate::process::bounded_output(&mut cmd, &[], None, 8192, Some(deadline)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if data["busy"].as_bool()? {
+        return Some("P busy".to_owned());
+    }
+    let free = data["free_mib"].as_u64().and_then(|n| u32::try_from(n).ok());
+    let names: Vec<_> = ["text", "image"].into_iter()
+        .filter_map(|key| data[key].as_str())
+        .filter(|name| !name.is_empty() && name.len() <= 96 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)))
+        .collect();
+    let models = if names.is_empty() { "-".to_owned() } else { names.join(" + ") };
+    Some(format!("P {} {models}", display_value(free)))
+}
+
 pub(crate) fn cli(options: &[String]) -> Result<()> {
     const USAGE: &str = "用法  agenticos --local-ai-status [--json | --help]";
     match options {
         [flag] if flag == "--help" => println!("{USAGE}"),
-        [flag] if flag == "--budget-ui" => {
+        [flag, rest @ ..] if flag == "--budget-ui" && (rest.is_empty() || rest == ["--image"]) => {
             let budget = crate::monitor::inference_budget();
             let launch = current_launch().unwrap_or_default();
             println!(
@@ -246,9 +271,23 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
                 display_value(launch.threads),
                 display_value(launch.threads_batch)
             );
+            // 舊版桌面只接受五個欄位與選用的模型池資料。
+            if !rest.is_empty() {
+                println!("I {} {}", budget.image_offload_state, budget.image_offload_limit_mib);
+            }
+            if let Some(state) = pool_ui() {
+                println!("{state}");
+            }
         }
         [flag] if flag == "--json" => {
-            serde_json::to_writer(io::stdout().lock(), &read())?;
+            #[derive(Serialize)]
+            struct Report {
+                #[serde(flatten)]
+                status: Status,
+                inference: crate::monitor::dispatch::InferenceBudget,
+            }
+            let report = Report { status: read(), inference: crate::monitor::inference_budget() };
+            serde_json::to_writer(io::stdout().lock(), &report)?;
             println!();
         }
         [] => {
@@ -259,6 +298,14 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
                 State::Unknown => "無法確認本地 AI 後端",
             };
             println!("{state}");
+            let budget = crate::monitor::inference_budget();
+            let limit = match budget.image_offload_state {
+                "pressure" => "記憶體壓力過高".to_owned(),
+                "reserve" => "扣除運算預留後無餘額".to_owned(),
+                "available" => format!("{} MiB", budget.image_offload_limit_mib),
+                _ => "無法取得可用容量".to_owned(),
+            };
+            println!("主記憶體可承接的圖片權重上限\t{limit}");
             if let Some(model) = status.model {
                 println!("模型\t{model}");
                 println!("後端\t{}", status.device.as_deref().unwrap_or("CPU"));

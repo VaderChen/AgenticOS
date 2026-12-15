@@ -356,6 +356,9 @@ static void check_find(void) {
   assert(tty->find->case_sensitive && tty->find->count == 1);
   assert(linux_surface_tap(window->x+2+aa.x+12,window->y+36+aa.y+10,WIDTH,HEIGHT));
   assert(!tty->find->case_sensitive && tty->find->count == 2);
+  struct FindBar narrow=find_bar(window->min_w-4);
+  assert(narrow.field.w>=40 && narrow.count.x+narrow.count.w<=narrow.word.x &&
+         narrow.word.x+narrow.word.w<=narrow.mode.x);
   render(getenv("AOS_TERMINAL_FIND_SCREENSHOT"));
 
   /* Vim 等程式的替代畫面與原本的歷程各自比對。 */
@@ -367,9 +370,55 @@ static void check_find(void) {
   ++tty->revision;
   terminal_find_move(0);
   assert(!tty->primary && tty->find->count == 2);
+  feed_text(tty,"\r\nwarning pre_warn warn2 xwarn WARN-1 診warn warn斷\r\n");
+  ++tty->revision;
+  terminal_find_move(0);
+  assert(tty->find->count == 9);
+  control(KEY_B,false);
+  assert(tty->find->whole_word && tty->find->count == 3);
+  struct ControlRect word = find_bar(w).word;
+  assert(linux_surface_tap(window->x+2+word.x+10,window->y+36+word.y+10,WIDTH,HEIGHT));
+  assert(!tty->find->whole_word && tty->find->count == 9);
+  tty->cols=8;
+  feed_text(tty,"\r\n1234567 token\r\n12345678token\r\n   tokenX\r\n   token\r\nX\r\n");
+  ++tty->revision;
+  set_query(tty,"token");
+  assert(tty->find->count==4);
+  control(KEY_B,false);
+  assert(tty->find->whole_word && tty->find->count==2);
+  key(KEY_F3);
+  assert(tty->find->active.number==1);
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  key(KEY_F3);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  assert(tty->find->active.number==2);
+  int64_t token_start=tty->find->active.start;
+  set_query(tty,"斷錯誤");
+  assert(tty->find->count==0);
+  feed_text(tty,"\r\n      斷錯誤!\r\n");
+  ++tty->revision;
+  terminal_find_move(0);
+  assert(tty->find->count==1);
+  assert(tty->find->active.start/COLS < (tty->find->active.end-1)/COLS);
+  int64_t match_end=tty->find->active.end;
   key(KEY_ESCAPE);
   assert(!terminal_find_editor() && !poll(&event,1,0));
+  tty->screen.selection_start=match_end;
+  tty->screen.selection_end=tty->find->active.start;
+  strcpy(tty->find->query,"prior");
   control(KEY_F,true);
+  assert(!strcmp(terminal_find_editor(),"斷錯誤") && !terminal_has_selection());
+  key(KEY_ESCAPE);
+  tty->screen.selection_start=token_start;
+  tty->screen.selection_end=match_end;
+  control(KEY_F,true);
+  assert(!strcmp(terminal_find_editor(),"斷錯誤"));
+  key(KEY_ESCAPE);
+  tty->screen.selection_start=token_start;
+  tty->screen.selection_end=token_start+5;
+  control(KEY_F,true);
+  assert(!strcmp(terminal_find_editor(),"token") && tty->find->count==2);
+  assert(!poll(&event,1,0));
   desktop_set_language(2);
   desktop_select_input(1);
   on_key(KEY_A,true);
@@ -1108,6 +1157,33 @@ static void check_tab_order(void) {
     assert(tabs[2].panes[1] == right && tabs[1].panes[0] == third && tabs[0].panes[0] == first);
     assert(active_tab == 0 && terminal_current(false) == first);
   }
+  char single[16];
+  snprintf(single,sizeof single,"%u",tabs[0].serial);
+  check_terminal_cli_output("--terminal-tabs","focus",id,"keep","--json",true,0,"\"outcome\":\"acknowledged\"");
+  assert(active_tab==2 && terminal_current(false)==right);
+  check_terminal_cli_output("--terminal-tabs","focus",single,"2","--json",true,0,"\"outcome\":\"pane_not_found\"");
+  check_terminal_cli_output("--terminal-tabs","focus","4294967295","1","--json",true,0,"\"outcome\":\"tab_not_found\"");
+  check_terminal_cli_output("--terminal-tabs","focus",id,"1","--json",false,0,"\"outcome\":\"rejected\"");
+  check_terminal_cli_request("--terminal-tabs","focus",id,"3",true,1,NULL);
+  assert(active_tab==2 && terminal_current(false)==right);
+  assert(!terminal_pane_action(TERMINAL_PANE_ZOOM,0));
+  check_terminal_cli_request("--terminal-tabs","focus",id,"1",true,0,NULL);
+  assert(terminal_current(false)==left && terminal_pane_zoomed());
+  check_terminal_cli_request("--terminal-tabs","focus",id,"2",true,0,NULL);
+  assert(terminal_current(false)==right && right->child==pid && terminal_pane_zoomed());
+  assert(!terminal_pane_action(TERMINAL_PANE_RESTORE,0));
+  control(KEY_1,true);
+  assert(active_tab==0 && terminal_current(false)==first);
+  control(KEY_8,true);
+  assert(active_tab==0);
+  control(KEY_3,true);
+  assert(active_tab==2 && terminal_current(false)==right);
+  terminal_rename_open();
+  check_terminal_cli_output("--terminal-tabs","focus",single,"keep","--json",true,0,"\"outcome\":\"rejected\"");
+  assert(terminal_rename_editor() && active_tab==2);
+  terminal_rename_cancel();
+  control(KEY_1,true);
+  assert(active_tab==0 && terminal_current(false)==first);
   char receipt[128];
   snprintf(receipt,sizeof receipt,"{\"tab_id\":%s,\"position\":3,\"outcome\":\"acknowledged\"}",id);
   check_terminal_cli_output("--terminal-tabs","move-to",id,"3","--json",true,0,receipt);
@@ -1744,6 +1820,11 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_TERMINAL_PANE_ACTIONS")) {
     check_pane_actions();
+    return 0;
+  }
+  if (getenv("AOS_TERMINAL_FIND")) {
+    window_open(WIN_TERMINAL);
+    check_find();
     return 0;
   }
   check_transcript();

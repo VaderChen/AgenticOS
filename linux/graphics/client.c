@@ -40,7 +40,7 @@ static bool supports_color_filters, supports_voice_ribbon;
 static bool supports_warmth, supports_exact_source, supports_packed_output;
 static bool supports_theme_effects, supports_theme_glass;
 static bool supports_theme_wallpaper, supports_theme_share;
-static bool supports_dma, dma_active, supports_scanout, supports_scanout_batch, supports_scanout_patches;
+static bool supports_dma, dma_active, supports_scanout, supports_scanout_batch, supports_scanout_patches, supports_scanout_shared;
 static bool supports_video, supports_video_effects;
 static bool supports_wallpaper_upload, supports_wallpaper_share, supports_dma_panel;
 static bool prefer_immediate_reply;
@@ -250,7 +250,7 @@ static void close_service(void) {
   supports_packed_output = false;
   supports_dma = dma_active = false;
   supports_wallpaper_upload = supports_wallpaper_share = false;
-  supports_scanout = supports_scanout_batch = supports_scanout_patches = supports_dma_panel = false;
+  supports_scanout = supports_scanout_batch = supports_scanout_patches = supports_scanout_shared = supports_dma_panel = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -377,6 +377,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
                      (unsigned char)reply->device[GFX_SCANOUT_BYTE] == GFX_EXTENSION_SCANOUT;
   supports_scanout_batch = supports_scanout && !reply->device[GFX_SCANOUT_BATCH_BYTE-1] &&
                      (unsigned char)reply->device[GFX_SCANOUT_BATCH_BYTE] == GFX_EXTENSION_SCANOUT_BATCH;
+  supports_scanout_shared = supports_scanout_batch && !reply->device[GFX_SCANOUT_SHARED_BYTE-1] &&
+                     (unsigned char)reply->device[GFX_SCANOUT_SHARED_BYTE] == GFX_EXTENSION_SCANOUT_SHARED;
   supports_scanout_patches = supports_scanout_batch && !reply->device[GFX_SCANOUT_PATCH_BYTE-1] &&
                      (unsigned char)reply->device[GFX_SCANOUT_PATCH_BYTE] == GFX_EXTENSION_SCANOUT_PATCH;
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
@@ -828,36 +830,50 @@ static bool scanout_batch(unsigned slot,const struct FrameSpec *frame,const stru
   base.format = (struct PixelFormat){264,136,8,0};
   if (supports_exact_source) base.layer_rgba |= GFX_EXACT_SOURCE;
   struct BatchLayout layout;
-  if (!graphics_scanout_batch_layout(&base,areas,count,NULL,capacity,&layout) ||
+  if (!graphics_scanout_batch_layout(&base,areas,count,NULL,SIZE_MAX,&layout) ||
       (patches && layout.gpu_output_bytes > GFX_SCANOUT_PATCH_BYTES)) return false;
   uint32_t edge_counts[GFX_DAMAGE_MAX_REGIONS] = {0};
   size_t inserted = 0, touched = 0;
+  bool has_edges = false;
+  /* 先讓輪廓寫入各自的尾端，所有區塊都沒有輪廓時才合併來源。
+     回傳零的寫入器可能留下暫存資料，像素必須最後才複製。 */
+  if (scanout_edge_limit(&base,0,edges)) {
+    if (layout.input_bytes > capacity) return false;
+    for (unsigned i = 0; i < count; ++i) {
+      struct BatchTile *tile = &layout.tiles[i];
+      struct Region area = areas[i];
+      struct FrameSpec region = base;
+      region.x = area.x; region.y = area.y; region.w = area.w; region.h = area.h;
+      size_t input = (size_t)tile->source.w*tile->source.h*sizeof(uint32_t);
+      tile->input_offset += inserted;
+      unsigned limit = scanout_edge_limit(&region,input,edges);
+      size_t offset = tile->input_offset+input;
+      size_t end = offset+limit*sizeof(struct GraphicsEdgePatch);
+      /* 使用與逐區提交相同的輪廓容量，維持小區域和容量不足時的畫面。 */
+      if (end > capacity) goto retry;
+      if (end > touched) touched = end;
+      if (limit) edge_counts[i] = edges(&region,(struct GraphicsEdgePatch *)(shared+offset),limit);
+      if (edge_counts[i] > limit) goto retry;
+      has_edges |= edge_counts[i] != 0;
+      inserted += graphics_batch_align(input+edge_counts[i]*sizeof(struct GraphicsEdgePatch))-graphics_batch_align(input);
+    }
+  }
+  bool packed = supports_scanout_shared && !has_edges && graphics_scanout_share_sources(&layout,count);
+  size_t input_bytes = layout.input_bytes+inserted;
+  if (input_bytes > capacity) goto retry;
   struct FrameSpec source_frame = base;
   if (dma) source_frame.layer_pixels = 0;
   for (unsigned i = 0; i < count; ++i) {
+    if (!(layout.source_copies & (1u << i))) continue;
     const struct BatchTile *tile = &layout.tiles[i];
-    struct Region area = areas[i];
-    struct FrameSpec region = base;
-    region.x = area.x; region.y = area.y; region.w = area.w; region.h = area.h;
-    size_t input = (size_t)tile->source.w*tile->source.h*sizeof(uint32_t);
-    size_t offset = tile->input_offset+inserted;
-    unsigned limit = scanout_edge_limit(&region,input,edges);
-    size_t end = offset+input+limit*sizeof(struct GraphicsEdgePatch);
-    /* 使用與逐區提交相同的輪廓容量，維持小區域和容量不足時的畫面。 */
-    if (end > capacity) goto retry;
-    if (end > touched) touched = end;
-    copy_layer_tile(&source_frame,&tile->source,source,layer,rows,(uint32_t *)(shared+offset));
-    if (limit) edge_counts[i] = edges(&region,(struct GraphicsEdgePatch *)(shared+offset+input),limit);
-    if (edge_counts[i] > limit) goto retry;
-    inserted += graphics_batch_align(input+edge_counts[i]*sizeof(struct GraphicsEdgePatch))-graphics_batch_align(input);
+    copy_layer_tile(&source_frame,&tile->source,source,layer,rows,(uint32_t *)(shared+tile->input_offset));
   }
-  size_t input_bytes = layout.input_bytes+inserted;
-  if (input_bytes > capacity) goto retry;
   memcpy(shared,areas,count*sizeof *areas);
   memcpy(shared+count*sizeof *areas,edge_counts,count*sizeof *edge_counts);
   if (!dma) base.layer_pixels = 0;
   struct GraphicsScanoutRequest packet = {.request={.op=operation,.count=count,.frame=base},
-    .slot=slot,.flags=(dma ? GFX_SCANOUT_DMA : 0) | (reuse_previous ? GFX_SCANOUT_REUSE : 0)};
+    .slot=slot,.flags=(dma ? GFX_SCANOUT_DMA : 0) | (reuse_previous ? GFX_SCANOUT_REUSE : 0) |
+                          (packed ? GFX_SCANOUT_SHARED : 0)};
   uint32_t status;
   if (send(connection,&packet,sizeof packet,MSG_NOSIGNAL) != sizeof packet || !receive(&status,sizeof status,4000) ||
       (status != GFX_OK && status != GFX_RETRY_TILES && status != GFX_DMA_UNSUPPORTED)) {

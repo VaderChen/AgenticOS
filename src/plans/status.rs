@@ -6,13 +6,19 @@ use serde::Serialize;
 use std::{
     io::{self, Write},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
-const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps] [--watch] [--json] [--data-dir 目錄]\n\
+const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps] [--watch [--until 條件] [--timeout 秒數]] [--json] [--data-dir 目錄]\n\
   指定識別碼可查看個別計畫，--steps 列出逐步狀態與證據參照，個別計畫的 JSON 預設含 steps。--watch 持續回報變更，直到指定計畫結束。\n\
   查清單時可加 --query 關鍵字與 --state 狀態。關鍵字比對目標、識別碼及步驟標題。\n\
-  支援 all、active、attention、finished、retrying、drafting、ready、running、paused、question、done、cancelled。\n\
-  --watch --json 以每行一份快照的 JSONL 格式輸出。";
+  支援 all、active、attention、resumable、limited、failures、finished、retrying、drafting、ready、running、paused、question、done、cancelled。\n\
+  resumable 只列出能立即接續的暫停計畫。limited 表示須先處理回合上限。等待回答時請用 question。\n\
+  failures 只列有失敗工具證據的計畫。搭配 --json 可取得首筆失敗參照，標題只比對有失敗紀錄的步驟。\n\
+  --watch --json 以每行一份快照的 JSONL 格式輸出。\n\
+  指定計畫可用 --until reading 等到新增工具證據，--until attention 等到需要操作，或 --until step 等到完成步數增加或需要操作。計畫結束時皆會停止。\n\
+  篩選清單可用 --until match 等到有結果，或 --until empty 等到清單為空。第一次讀取即檢查條件。\n\
+  --timeout 指定追蹤秒數（1 至 86400）。逾時以非零狀態離開，不會取消計畫。";
 
 pub(crate) const PLAN_QUERY_BYTES: usize = 256;
 
@@ -25,6 +31,7 @@ pub(crate) struct PlanFilter {
 pub(crate) struct PlanHit<'a> {
     pub(crate) plan: &'a Plan,
     step: Option<usize>,
+    failure: Option<&'a super::Reading>,
 }
 
 #[derive(Serialize)]
@@ -32,16 +39,19 @@ struct MatchedStep<'a> {
     step: usize,
     title: &'a str,
     reference: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_reference: Option<String>,
 }
 
 impl<'a> PlanHit<'a> {
     pub(crate) fn unfiltered(plan: &'a Plan) -> Self {
-        Self { plan, step: None }
+        Self { plan, step: None, failure: None }
     }
 
     fn matched_step(self) -> Option<MatchedStep<'a>> {
         let index = self.step?;
         Some(MatchedStep {
+            failure_reference: self.failure.map(|read| super::evidence::failure_reference(self.plan, index, read)),
             step: index + 1,
             title: &self.plan.steps[index].title,
             reference: format!("{}:{}", self.plan.id, index + 1),
@@ -60,10 +70,50 @@ fn caption(goal: &str, step: Option<(usize, &str)>) -> String {
     }
 }
 
+// 與 Plan::command 和 answer_question 共用實際的回合判斷。
+// 已計入的模型回合及尚未收尾的工具批次，即使額度用完仍可繼續。
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NextAction {
+    Start,
+    Resume,
+    Answer,
+    RaiseLimit,
+    ReviewLimit,
+    Wait,
+    Finished,
+}
+
+impl Plan {
+    pub(super) fn next_action(&self) -> NextAction {
+        match self.state {
+            State::Running | State::Drafting => NextAction::Wait,
+            State::Done | State::Cancelled => NextAction::Finished,
+            State::Paused if self.active_question().is_some() => NextAction::Answer,
+            State::Ready | State::Paused if !self.can_resume_with_budget() => {
+                if self.next_round_limit_minimum() <= super::MAX_ROUND_LIMIT {
+                    NextAction::RaiseLimit
+                } else {
+                    NextAction::ReviewLimit
+                }
+            }
+            State::Ready => NextAction::Start,
+            State::Paused => NextAction::Resume,
+        }
+    }
+
+    pub(crate) fn needs_round_limit(&self) -> bool {
+        matches!(self.next_action(), NextAction::RaiseLimit | NextAction::ReviewLimit)
+    }
+}
+
 enum FilterState {
     All,
     Active,
     Attention,
+    Resumable,
+    Limited,
+    Failures,
     Finished,
     Retrying,
     Exact(&'static str),
@@ -79,6 +129,9 @@ impl PlanFilter {
             "" | "all" => FilterState::All,
             "active" => FilterState::Active,
             "attention" => FilterState::Attention,
+            "resumable" => FilterState::Resumable,
+            "failures" => FilterState::Failures,
+            "limited" => FilterState::Limited,
             "finished" => FilterState::Finished,
             "retrying" => FilterState::Retrying,
             value => FilterState::Exact(
@@ -104,9 +157,21 @@ impl PlanFilter {
 
     pub(crate) fn find<'a>(&self, plan: &'a Plan, now: i64) -> Option<PlanHit<'a>> {
         let status_matches = match self.state {
+            FilterState::Failures => {
+                let match_plan = self.matches_plan(plan);
+                return plan.steps.iter().enumerate().find_map(|(index, step)| {
+                    if !match_plan && !search_text(&step.title).contains(&self.query) {
+                        return None;
+                    }
+                    let failure = super::evidence::failures(plan, index).next()?;
+                    Some(PlanHit { plan, step: Some(index), failure: Some(failure) })
+                });
+            }
             FilterState::All => true,
             FilterState::Active => matches!(plan.state, State::Drafting | State::Running),
             FilterState::Attention => matches!(plan.state, State::Ready | State::Paused),
+            FilterState::Resumable => plan.next_action() == NextAction::Resume,
+            FilterState::Limited => plan.needs_round_limit(),
             FilterState::Finished => matches!(plan.state, State::Done | State::Cancelled),
             FilterState::Retrying => plan.retry_at(now).is_some(),
             FilterState::Exact(state) => state == plan.key(),
@@ -114,14 +179,17 @@ impl PlanFilter {
         if !status_matches {
             return None;
         }
-        if self.query.is_empty() || plan.id.contains(&self.query)
-            || search_text(&plan.goal).contains(&self.query)
-        {
+        if self.matches_plan(plan) {
             return Some(PlanHit::unfiltered(plan));
         }
         // 只搜尋標題。每份計畫取最早的命中，讓分頁游標仍對應唯一的計畫。
         let index = plan.steps.iter().position(|s| search_text(&s.title).contains(&self.query))?;
-        Some(PlanHit { plan, step: Some(index) })
+        Some(PlanHit { plan, step: Some(index), failure: None })
+    }
+
+    fn matches_plan(&self, plan: &Plan) -> bool {
+        self.query.is_empty() || plan.id.contains(&self.query)
+            || search_text(&plan.goal).contains(&self.query)
     }
 }
 
@@ -132,8 +200,19 @@ fn search_text(text: &str) -> String {
         .to_lowercase()
 }
 
+#[derive(Clone, Copy)]
+enum Until {
+    Attention,
+    Step,
+    Reading,
+    Match,
+    Empty,
+}
+
 #[derive(Default)]
 struct Options {
+    until: Option<Until>,
+    timeout: Option<Duration>,
     id: Option<String>,
     directory: Option<PathBuf>,
     watch: bool,
@@ -151,6 +230,22 @@ impl Options {
             match arg.as_str() {
                 "--steps" if !options.steps => options.steps = true,
                 "--watch" if !options.watch => options.watch = true,
+                "--until" if options.until.is_none() => {
+                    options.until = Some(match args.next().as_deref() {
+                        Some("attention") => Until::Attention,
+                        Some("step") => Until::Step,
+                        Some("reading") => Until::Reading,
+                        Some("match") => Until::Match,
+                        Some("empty") => Until::Empty,
+                        _ => bail!("--until 需要 attention、step、reading、match 或 empty"),
+                    });
+                }
+                "--timeout" if options.timeout.is_none() => {
+                    let seconds = args.next().and_then(|s| s.parse::<u64>().ok())
+                        .filter(|n| (1..=86400).contains(n))
+                        .context("--timeout 需要 1 至 86400 秒")?;
+                    options.timeout = Some(Duration::from_secs(seconds));
+                }
                 "--json" if !options.json => options.json = true,
                 "--data-dir" if options.directory.is_none() => {
                     options.directory = Some(args.next().context("--data-dir 缺少路徑")?.into());
@@ -176,6 +271,13 @@ impl Options {
                 state.as_deref().unwrap_or_default(),
             )?);
         }
+        ensure!(options.watch || (options.timeout.is_none() && options.until.is_none()),
+            "--until 和 --timeout 需搭配 --watch");
+        match options.until {
+            Some(Until::Step | Until::Reading | Until::Attention) => ensure!(options.id.is_some(), "請提供計畫識別碼"),
+            Some(Until::Match | Until::Empty) => ensure!(options.filter.is_some(), "請用 --query 或 --state 篩選清單"),
+            None => {}
+        }
         Ok(Some(options))
     }
 }
@@ -190,6 +292,9 @@ struct ToolProgress {
 struct Status<'a> {
     id: &'a str,
     state: &'static str,
+    next_action: NextAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum_round_limit: Option<u8>,
     goal: &'a str,
     steps_complete: usize,
     steps_total: usize,
@@ -202,6 +307,8 @@ struct Status<'a> {
     round_limit: u8,
     model_usage: Option<&'a crate::prompt_usage::ReplyUsage>,
     pending_tools: Option<ToolProgress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    new_readings: Vec<String>,
     retry_at_ms: Option<i64>,
     waiting_reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,9 +319,13 @@ struct Status<'a> {
 impl<'a> Status<'a> {
     fn from_plan(plan: &'a Plan, now: i64, details: bool) -> Self {
         let steps_complete = plan.completed();
+        let next_action = plan.next_action();
         Self {
             id: &plan.id,
             state: plan.key(),
+            next_action,
+            minimum_round_limit: (next_action == NextAction::RaiseLimit)
+                .then(|| plan.next_round_limit_minimum()),
             goal: &plan.goal,
             steps: details.then(|| super::evidence::checklist(plan, now)),
             steps_complete,
@@ -227,6 +338,7 @@ impl<'a> Status<'a> {
             rounds_used: plan.rounds,
             round_limit: plan.round_limit(),
             model_usage: plan.model_usage.as_ref(),
+            new_readings: Vec::new(),
             pending_tools: plan
                 .batch_progress()
                 .map(|(complete, total)| ToolProgress { complete, total }),
@@ -265,6 +377,9 @@ impl<'a> Status<'a> {
             one_line(reason.unwrap_or("-")),
             caption(self.goal, self.matched_step.as_ref().map(|s| (s.step, s.title)))
         )?;
+        for reference in &self.new_readings {
+            writeln!(output, "reading\t{}", one_line(reference))?;
+        }
         for item in self.steps.iter().flatten() {
             writeln!(output, "{}\t{}\t{}\t{}\t{}\t{}",
                 item.step, item.status, item.readings, one_line(&item.title),
@@ -278,18 +393,18 @@ fn one_line(input: &str) -> String {
     input.replace(char::is_control, " ")
 }
 
+pub(crate) fn conversation_plan<'a>(plans: &'a [Plan], thread: &str, id: &str) -> Result<&'a Plan> {
+    plans.iter().rev()
+        .find(|plan| !thread.is_empty() && plan.thread == thread && (id.is_empty() || plan.id == id))
+        .ok_or_else(|| crate::fault("plan_not_found"))
+}
+
 pub(crate) fn for_conversation(
     plans: &[Plan],
     thread: &str,
     id: &str,
 ) -> Result<serde_json::Value> {
-    let plan = plans
-        .iter()
-        .rev()
-        .find(|plan| {
-            !thread.is_empty() && plan.thread == thread && (id.is_empty() || plan.id == id)
-        })
-        .ok_or_else(|| crate::fault("plan_not_found"))?;
+    let plan = conversation_plan(plans, thread, id)?;
     Ok(serde_json::to_value(Status::from_plan(
         plan,
         chrono::Utc::now().timestamp_millis(),
@@ -326,7 +441,7 @@ pub(crate) fn search_conversation(
         let mut row = serde_json::json!({
             "id": plan.id, "goal": &plan.goal[..end], "goal_truncated": end < plan.goal.len(),
             "state": plan.key(), "steps_complete": plan.completed(), "steps_total": plan.steps.len(),
-            "retry_at_ms": plan.retry_at(now),
+            "retry_at_ms": plan.retry_at(now), "next_action": plan.next_action(),
         });
         if let Some(step) = hit.matched_step() {
             row["matched_step"] = serde_json::json!(step);
@@ -340,89 +455,122 @@ pub(crate) fn search_conversation(
     Ok(serde_json::json!({"plans":rows, "next_after":next_after}))
 }
 
+#[derive(Default)]
+struct Observation {
+    stop: bool,
+    retry_at_ms: Option<i64>,
+}
+
+impl Observation {
+    fn observe(&mut self, status: &Status<'_>) {
+        if let Some(at) = status.retry_at_ms {
+            self.retry_at_ms = Some(self.retry_at_ms.map_or(at, |old| old.min(at)));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Baseline {
+    steps: Option<usize>,
+    readings: Option<std::collections::BTreeSet<String>>,
+}
+
 fn render(
     snapshot: &PlanSnapshot,
-    id: Option<&str>,
-    filter: Option<&PlanFilter>,
-    json: bool,
-    steps: bool,
+    options: &Options,
+    initial: &mut Baseline,
+    now: i64,
     output: &mut Vec<u8>,
-) -> Result<bool> {
+) -> Result<Observation> {
     output.clear();
-    let now = chrono::Utc::now().timestamp_millis();
-    let finished = if let Some(id) = id {
-        let plan = snapshot
-            .plans
-            .iter()
-            .find(|plan| plan.id == id)
-            .context("找不到計畫")?;
-        let status = Status::from_plan(plan, now, json || steps);
-        if json {
+    let mut observed = Observation::default();
+    if let Some(id) = options.id.as_deref() {
+        let plan = snapshot.plans.iter().find(|plan| plan.id == id).context("找不到計畫")?;
+        let mut status = Status::from_plan(plan, now, options.json || options.steps);
+        observed.observe(&status);
+        let baseline = *initial.steps.get_or_insert(status.steps_complete);
+        if matches!(options.until, Some(Until::Reading)) {
+            let refs = super::evidence::reading_refs(plan, baseline);
+            if let Some(seen) = &mut initial.readings {
+                status.new_readings = refs.filter(|r| seen.insert(r.clone())).collect();
+            } else {
+                initial.readings = Some(refs.collect());
+            }
+        }
+        observed.stop = !status.new_readings.is_empty()
+            || status.next_action == NextAction::Finished
+            || (options.until.is_some() && status.next_action != NextAction::Wait)
+            || (matches!(options.until, Some(Until::Step)) && status.steps_complete > baseline);
+        if options.json {
             serde_json::to_writer(&mut *output, &status)?;
         } else {
             status.write_text(output)?;
         }
-        matches!(plan.state, State::Done | State::Cancelled)
     } else {
-        let statuses = snapshot
-            .plans
-            .iter()
-            .rev()
-            .filter_map(|plan| match filter {
+        let mut found = false;
+        let statuses = snapshot.plans.iter().rev()
+            .filter_map(|plan| match &options.filter {
                 Some(filter) => filter.find(plan, now),
                 None => Some(PlanHit::unfiltered(plan)),
             })
             .map(|hit| Status {
                 matched_step: hit.matched_step(),
                 ..Status::from_plan(hit.plan, now, false)
+            })
+            .inspect(|status| {
+                found = true;
+                observed.observe(status);
             });
-        if json {
+        if options.json {
             serde_json::to_writer(&mut *output, &statuses.collect::<Vec<_>>())?;
         } else {
             for status in statuses {
                 status.write_text(output)?;
             }
         }
-        false
-    };
-    if json {
+        observed.stop = match options.until {
+            Some(Until::Match) => found,
+            Some(Until::Empty) => !found,
+            _ => false,
+        };
+    }
+    if options.json {
         output.push(b'\n');
     }
-    Ok(finished)
+    Ok(observed)
 }
 
-fn run(options: Options, output: &mut impl Write) -> Result<()> {
-    let directory = match options.directory {
+fn run(mut options: Options, output: &mut impl Write) -> Result<()> {
+    let directory = match options.directory.take() {
         Some(path) => path,
         None => PlanSnapshot::default_directory()?,
     };
     // 先訂閱再讀第一份快照，讓初次輸出期間的變更也能喚醒追蹤。
-    let mut watch = options
-        .watch
-        .then(|| Changes::new(&directory))
-        .transpose()?;
+    let mut watch = options.watch.then(|| Changes::new(&directory)).transpose()?;
+    let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
+    let mut initial = Baseline::default();
     let mut previous = None;
     let mut current = Vec::new();
     loop {
-        let finished = render(
-            &PlanSnapshot::read(&directory)?,
-            options.id.as_deref(),
-            options.filter.as_ref(),
-            options.json,
-            options.steps,
-            &mut current,
-        )?;
+        let snapshot = PlanSnapshot::read(&directory)?;
+        let start = Instant::now();
+        let now = chrono::Utc::now().timestamp_millis();
+        let observed = render(&snapshot, &options, &mut initial, now, &mut current)?;
+        drop(snapshot);
         if previous.as_ref() != Some(&current) {
             output.write_all(&current)?;
             output.flush()?;
             current = previous.replace(current).unwrap_or_default();
         }
-        match &mut watch {
-            Some(watch) if !finished => {
-                watch.wait(|name| name == super::SNAPSHOT_NAME.as_bytes())?
-            }
-            _ => return Ok(()),
+        let Some(watch) = &mut watch else { return Ok(()) };
+        if observed.stop {
+            return Ok(());
         }
+        ensure!(deadline.is_none_or(|end| Instant::now() < end), "計畫追蹤逾時");
+        // 重試到期會改變清單與步驟狀態，即使桌面尚未寫入新快照。
+        let retry = observed.retry_at_ms.and_then(|at| start.checked_add(Duration::from_millis(at.abs_diff(now))));
+        let wake = deadline.into_iter().chain(retry).min();
+        watch.wait_until(|name| name == super::SNAPSHOT_NAME.as_bytes(), wake)?;
     }
 }
 

@@ -217,6 +217,21 @@ pub(crate) fn unresolved<'a>(
     remaining
 }
 
+// 先用同一提問的完整紀錄消解重試，再套用狀態、文字與分頁篩選。
+// 只保留指向原紀錄的索引，避免複製可能很大的工具輸出或參數。
+pub(crate) fn review_filter<'a>(
+    records: impl Iterator<Item = &'a Observation>,
+) -> impl Fn(&Observation) -> bool + 'a {
+    let keys: std::collections::HashSet<_> = unresolved(records)
+        .into_iter()
+        .map(|entry| {
+            let r = entry.record;
+            (r.run.as_str(), r.call.as_str(), r.name.as_str())
+        })
+        .collect();
+    move |r| keys.contains(&(r.run.as_str(), r.call.as_str(), r.name.as_str()))
+}
+
 pub(crate) fn review_prompt(pending: &[Unresolved<'_>], current_run: &str) -> String {
     let evidence: Vec<_> = pending.iter().take(8).map(|entry| {
         let record = entry.record;
@@ -238,7 +253,7 @@ pub(crate) fn review_prompt(pending: &[Unresolved<'_>], current_run: &str) -> St
         ""
     };
     let remaining = if pending.len() > 8 {
-        " If tools are available, find additional receipts for this question using list_tool_results with outcome_unknown:turn:0, failed:turn:0, or not_dispatched:turn:0."
+        " If tools are available, find additional receipts for this question using list_tool_results with unresolved:turn:0 and follow next_cursor."
     } else {
         ""
     };

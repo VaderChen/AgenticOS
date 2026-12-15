@@ -53,7 +53,7 @@ static double process_point(int index,bool memory) {
   const struct ProcessSample *sample=&process_history.samples[pos];
   return memory ? (double)sample->rss : (double)sample->cpu;
 }
-enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_STATE, BY_UID };
+enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_VIRTUAL, BY_THREADS, BY_STATE, BY_UID };
 static enum Sort order;
 static bool descending;
 static int first;
@@ -552,6 +552,8 @@ static int compare(const void *a, const void *b) {
   }
   if (order == BY_NAME) by = strcasecmp(l->name,r->name);
   if (order == BY_CPU) by = (l->cpu > r->cpu) - (l->cpu < r->cpu);
+  if (order == BY_THREADS) by = (l->threads > r->threads) - (l->threads < r->threads);
+  if (order == BY_VIRTUAL) by = (l->virt > r->virt) - (l->virt < r->virt);
   if (order == BY_RSS) by = (l->rss > r->rss) - (l->rss < r->rss);
   if (order == BY_PID || !by) {
     int pid = (l->pid > r->pid) - (l->pid < r->pid);
@@ -585,6 +587,87 @@ static void sort_snapshot(void) {
   }
   qsort(rows, (size_t)n, sizeof *rows, compare);
 }
+struct ProcessFilter {
+  const char *text, *suffix;
+  unsigned uid, number, cpu_percent, rss_mib, threads, virt_mib, cpu_seconds;
+  bool by_cpu, by_rss, by_threads, by_virt, by_time;
+  bool by_uid, numeric, parent, invalid;
+};
+static struct ProcessFilter process_filter(void) {
+  struct ProcessFilter query = {.text=filter.text};
+  const char *text = query.text;
+  if (!strncasecmp(text,"uid:",4)) {
+    query.by_uid=true;
+    text+=4;
+    if (!unsigned_field(&text,' ',&query.uid) && !unsigned_field(&text,'\0',&query.uid)) {
+      query.invalid=true;
+      return query;
+    }
+    while (*text==' ') ++text;
+    query.text=text;
+  }
+  query.suffix=text;
+  for (;;) {
+    unsigned *value;
+    bool *seen;
+    if (!strncasecmp(text,"cpu>=",5)) {
+      value=&query.cpu_percent;
+      seen=&query.by_cpu;
+      text+=5;
+    } else if (!strncasecmp(text,"rss>=",5)) {
+      value=&query.rss_mib;
+      seen=&query.by_rss;
+      text+=5;
+    } else if (!strncasecmp(text,"virt>=",6)) {
+      value=&query.virt_mib;
+      seen=&query.by_virt;
+      text+=6;
+    } else if (!strncasecmp(text,"time>=",6)) {
+      value=&query.cpu_seconds;
+      seen=&query.by_time;
+      text+=6;
+    } else if (!strncasecmp(text,"threads>=",9)) {
+      value=&query.threads;
+      seen=&query.by_threads;
+      text+=9;
+    } else break;
+    if (*seen || (!unsigned_field(&text,' ',value) && !unsigned_field(&text,'\0',value))) {
+      query.invalid=true;
+      return query;
+    }
+    *seen=true;
+    while (*text==' ') ++text;
+  }
+  query.text=text;
+  if (!strncasecmp(text,"name:",5)) {
+    query.text=text+5;
+    query.invalid=!*query.text;
+    return query;
+  }
+  query.parent=!strncasecmp(text,"ppid:",5);
+  bool explicit_id=query.parent || !strncasecmp(text,"pid:",4);
+  if (explicit_id) text+=query.parent ? 5 : 4;
+  query.numeric=unsigned_field(&text,'\0',&query.number);
+  query.invalid=!query.numeric && (explicit_id || (*text && !text[strspn(text,"0123456789")]));
+  return query;
+}
+
+static bool matches_search(const struct Process *p,struct ProcessFilter query) {
+  if (query.invalid || (query.by_uid && (!p->has_uid || p->uid!=query.uid))) return false;
+  if (query.by_cpu && (!p->state || p->cpu<0 || (unsigned)p->cpu/10<query.cpu_percent)) return false;
+  if (query.by_rss && (!p->state || p->rss==UINT64_MAX || p->rss/1024<query.rss_mib)) return false;
+  if (query.by_virt && (!p->state || p->virt/1024<query.virt_mib)) return false;
+  if (query.by_time && (!p->state || p->seconds<query.cpu_seconds)) return false;
+  if (query.by_threads && (!p->state || p->threads<query.threads)) return false;
+  if (!*query.text) return true;
+  if (query.parent) return p->state && p->parent==query.number;
+  return query.numeric ? p->pid==query.number : p->state && strcasestr(p->name,query.text);
+}
+static bool process_matches(const struct Process *p,struct ProcessFilter query) {
+  return (filter.state==PROCESS_ALL || process_state_group(p->state)==filter.state) && matches_search(p,query);
+}
+static bool process_filtered(void) { return *filter.text || filter.state!=PROCESS_ALL; }
+
 static bool refresh_in_same_order(void) {
   if (!committed || current.count != incoming.count ||
       (order == BY_PID && !tree.enabled && !*filter.text && filter.state==PROCESS_ALL)) return false;
@@ -595,21 +678,19 @@ static bool refresh_in_same_order(void) {
   }
   const struct Process *previous = NULL;
   bool membership_changed=false;
-  bool by_uid=!strncasecmp(filter.text,"uid:",4);
+  struct ProcessFilter query=process_filter();
+  bool dynamic=query.by_uid || query.by_cpu || query.by_rss || query.by_threads || filter.state!=PROCESS_ALL;
   for (int i = 0; i < current.count; ++i) {
     const struct Process *row = &current.rows[i];
     const struct Process *next = &incoming.rows[row->sample_index];
     if (next->pid != row->pid || next->start != row->start || next->parent != row->parent ||
         (next->state == 0) != (row->state == 0) || strcmp(next->name,row->name) ||
         (previous && compare(previous,next) > 0)) return false;
-    if (filter.state!=PROCESS_ALL && next->state!=row->state &&
-        (process_state_group(next->state)==filter.state)!=(process_state_group(row->state)==filter.state))
-      membership_changed=true;
-    if (by_uid && (next->has_uid!=row->has_uid || next->uid!=row->uid))
+    if (dynamic && !membership_changed && process_matches(next,query)!=process_matches(row,query))
       membership_changed=true;
     previous = next;
   }
-  /* PID 排列與親子關係未變時，只重建受狀態或使用者變更影響的篩選結果。 */
+  /* PID 排列與親子關係未變時，只有跨越篩選條件才重建索引。 */
   if (membership_changed) {
     reset_filter_index();
     tree.projection_dirty=true;
@@ -653,49 +734,6 @@ void process_view_end(void) {
   trim_snapshots();
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
-
-struct ProcessFilter {
-  const char *text, *suffix;
-  unsigned uid, number;
-  bool by_uid, numeric, parent, invalid;
-};
-static struct ProcessFilter process_filter(void) {
-  struct ProcessFilter query = {.text=filter.text};
-  const char *text = query.text;
-  if (!strncasecmp(text,"uid:",4)) {
-    query.by_uid=true;
-    text+=4;
-    if (!unsigned_field(&text,' ',&query.uid) && !unsigned_field(&text,'\0',&query.uid)) {
-      query.invalid=true;
-      return query;
-    }
-    while (*text==' ') ++text;
-    query.text=text;
-  }
-  query.suffix=text;
-  if (!strncasecmp(text,"name:",5)) {
-    query.text=text+5;
-    query.invalid=!*query.text;
-    return query;
-  }
-  query.parent=!strncasecmp(text,"ppid:",5);
-  bool explicit_id=query.parent || !strncasecmp(text,"pid:",4);
-  if (explicit_id) text+=query.parent ? 5 : 4;
-  query.numeric=unsigned_field(&text,'\0',&query.number);
-  query.invalid=!query.numeric && (explicit_id || (*text && !text[strspn(text,"0123456789")]));
-  return query;
-}
-
-static bool matches_search(const struct Process *p,struct ProcessFilter query) {
-  if (query.invalid || (query.by_uid && (!p->has_uid || p->uid!=query.uid))) return false;
-  if (!*query.text) return true;
-  if (query.parent) return p->state && p->parent==query.number;
-  return query.numeric ? p->pid==query.number : p->state && strcasestr(p->name,query.text);
-}
-static bool process_matches(const struct Process *p,struct ProcessFilter query) {
-  return (filter.state==PROCESS_ALL || process_state_group(p->state)==filter.state) && matches_search(p,query);
-}
-static bool process_filtered(void) { return *filter.text || filter.state!=PROCESS_ALL; }
 
 static int compare_tree_pid(const void *a,const void *b) {
   const struct ProcessTreePid *l = a, *r = b;
@@ -2338,11 +2376,23 @@ static bool resource_selection_key(unsigned key,int width,int h) {
     open_descriptor_resource(chosen);
     return true;
   }
-  if (key != KEY_UP && key != KEY_DOWN) return false;
-  if (resources.selected < resources.count)
-    chosen = scroll_step(chosen,resources.count-1,key == KEY_UP ? -1 : 1);
-  resources.selected = chosen;
   int visible = resource_rows(0,width,h).rows;
+  int step = visible > 0 ? visible : 1;
+  size_t last = resources.count-1;
+  if (chosen > last) chosen = last;
+  switch (key) {
+  case KEY_HOME: chosen = 0; break;
+  case KEY_END: chosen = last; break;
+  case KEY_PAGEUP: case KEY_PAGEDOWN:
+    chosen = scroll_step(chosen,last,key == KEY_PAGEUP ? -step : step);
+    break;
+  case KEY_UP: case KEY_DOWN:
+    if (resources.selected < resources.count)
+      chosen = scroll_step(chosen,last,key == KEY_UP ? -1 : 1);
+    break;
+  default: return false;
+  }
+  resources.selected = chosen;
   if (chosen < resources.first) resources.first = chosen;
   else if (visible > 0 && chosen-resources.first >= (size_t)visible)
     resources.first = chosen-(size_t)visible+1;
@@ -2450,15 +2500,17 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
   }
   return true;
 }
-struct Columns { int name, cpu, rss, state, user; bool wide; };
+struct Columns { int name, cpu, rss, virt, threads, state, user; bool wide; };
 static struct Columns columns(int x, int right) {
   int width=right-x;
   bool wide=width>=552;
   int user=wide ? right-86 : right;
   int state=width>=426 ? user-110 : right;
-  int rss=state-(width>=426 ? 98 : width>=300 ? 87 : 83);
+  int threads=width>=656 ? state-88 : state;
+  int virt=width>=784 ? threads-124 : threads;
+  int rss=virt-(width>=426 ? 98 : width>=300 ? 87 : 83);
   int cpu=rss-(width>=426 ? 82 : width>=300 ? 68 : 65);
-  return (struct Columns){x+(width>=300 ? 68 : 62),cpu,rss,state,user,wide};
+  return (struct Columns){x+(width>=300 ? 68 : 62),cpu,rss,virt,threads,state,user,wide};
 }
 static void detail_cell(int x, int y, int right, const char *key, const char *value) {
   int pixels=linux_font_pixels(15);
@@ -3228,7 +3280,7 @@ static void heading(int x, int right, const char *name, enum Sort by) {
   bool sorted=order==by;
   int end=right-(sorted ? 17 : 5), pixels=14;
   while (pixels>10 && text_width_pixels(name,pixels)>end-x) --pixels;
-  if (by==BY_CPU || by==BY_RSS) x=end-text_width_pixels(name,pixels);
+  if (by==BY_CPU || by==BY_RSS || by==BY_VIRTUAL || by==BY_THREADS) x=end-text_width_pixels(name,pixels);
   control_ellipsis((struct ControlRect){x,HEAD_Y,end-x,32},name,sorted ? ACCENT : DIM,pixels);
   if (sorted) linux_icon(descending ? IC_DOWN : IC_UP,right-16,HEAD_Y+10,12,ACCENT,0);
 }
@@ -3272,9 +3324,9 @@ static void draw_search(struct ControlRect field) {
   linux_icon(IC_SEARCH,field.x+9,field.y+9,16,DIM,0);
   int right=control_search_end(field,*filter.text,T_hint_clear_search);
   const char *hint=tr(T_proc_search);
+  if (!*filter.text) control_hint(field,T_proc_threshold_hint);
   if (text_width(hint)>field.w-41) {
     hint=tr(T_files_search);
-    if (!*filter.text) control_hint(field,T_proc_search);
   }
   input_draw_line(field.x+33,field.y+9,right,filter.text,hint,focused);
 }
@@ -3331,12 +3383,14 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     heading(x + 8, c.name - 3, "PID", BY_PID);
     heading(c.name,c.cpu-3,tr(T_monitor_name),BY_NAME);
     heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
-    heading(c.rss, c.state - 3, tr(T_monitor_memory), BY_RSS);
+    heading(c.rss, c.virt - 3, tr(T_monitor_memory), BY_RSS);
+    if (c.virt<c.threads) heading(c.virt,c.threads-3,tr(T_proc_virtual),BY_VIRTUAL);
+    if (c.threads<c.state) heading(c.threads,c.state-3,tr(T_proc_threads),BY_THREADS);
     if (c.state<c.user) heading(c.state,c.user-3,tr(T_proc_state),BY_STATE);
     if (c.wide) heading(c.user,row_right,tr(T_proc_owner),BY_UID);
-    const int divides[]={c.name,c.cpu,c.rss,c.state,c.user};
+    const int divides[]={c.name,c.cpu,c.rss,c.threads,c.state,c.user};
     for (unsigned i=0;i<sizeof divides/sizeof *divides;++i)
-      if (divides[i]<row_right) rect(divides[i]-5,HEAD_Y+7,1,18,LINE);
+      if (divides[i]<row_right && (!i || divides[i]!=divides[i-1])) rect(divides[i]-5,HEAD_Y+7,1,18,LINE);
     clamp_first(matches, h);
     for (int j = 0; j < list.rows && first + j < matches; ++j) {
       int index = first+j;
@@ -3380,7 +3434,15 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       cpu_text(value, sizeof value, p->cpu);
       process_number(c.cpu,c.rss,y,p->state ? value : "—");
       memory_text(value, sizeof value, p->rss);
-      process_number(c.rss,c.state,y,p->state ? value : "—");
+      process_number(c.rss,c.virt,y,p->state ? value : "—");
+      if (c.virt<c.threads) {
+        memory_text(value, sizeof value, p->virt);
+        process_number(c.virt,c.threads,y,p->state ? value : "—");
+      }
+      if (c.threads<c.state) {
+        snprintf(value,sizeof value,"%u",p->threads);
+        process_number(c.threads,c.state,y,p->state ? value : "—");
+      }
       if (c.state<c.user) {
         unsigned state_ink=process_state_ink(process_state_group(p->state));
         rounded(c.state,y+13,7,7,3,state_ink);
@@ -3585,11 +3647,13 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     if (x < c.name) next = BY_PID;
     else if (x < c.cpu) next = BY_NAME;
     else if (x < c.rss) next = BY_CPU;
-    else if (x < c.state) next = BY_RSS;
+    else if (x < c.virt) next = BY_RSS;
+    else if (x < c.threads) next = BY_VIRTUAL;
+    else if (x < c.state) next = BY_THREADS;
     else if (x < c.user) next = BY_STATE;
     else if (c.wide) next = BY_UID;
     else return;
-    descending = order == next ? !descending : (next==BY_CPU || next==BY_RSS);
+    descending = order == next ? !descending : (next==BY_CPU || next==BY_RSS || next==BY_VIRTUAL || next==BY_THREADS);
     order = next;
     sort_snapshot();
     first = 0;

@@ -208,7 +208,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert initial["position_ms"]==1000 and initial["seekable"], initial
                     assert mcp("media_seek", position_ms="-1")["isError"]
                     assert mcp("media_seek", position_ms="216001")["isError"]
-                    reached=mcp("media_seek", position_ms="43000")
+                    invoke("seek-time", "0:60", "--json", ok=False)
+                    assert mcp("media_seek", position_ms="0:60")["isError"]
+                    reached=mcp("media_seek", position_ms="0:43.000")
                     assert reached.get("structuredContent")==dict(desktop_acknowledged=True,
                         observed=True,position_ms=43000,state="paused"), reached
                     assert mcp("desktop_media_status")["structuredContent"]["position_ms"]==43000

@@ -47,6 +47,14 @@ Linux manages hardware and processes. The native C desktop handles windows, touc
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
+**0.26.1215 build 1202 · OTA · YourDesk remote control and spreadsheet forecasts**
+
+YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.
+
+Forecast missing values with a linear trend in Sheets or present a range of slides. New apps cover timesheets, bill splitting and working days. Choose a freshwater or marine aquarium as a screen saver. Track Agent plans with `agenticos --plan-status --watch` and find tools by app through local MCP.
+
+Install the ARM64 or x64 update in Software Update and restart. Update the YourDesk engine separately for your architecture. The standard ISO remains at build 0612.
+
 **0.26.1214 build 1729 · OTA · Local models and web chat**
 
 AI provider now separates local chat and image models. Choose one of seven aspect ratios at standard or high resolution. On x64 devices with the web chat service installed, the Local section has separate HTTP and HTTPS switches with startup and runtime status. Prefer HTTPS because HTTP is unencrypted.

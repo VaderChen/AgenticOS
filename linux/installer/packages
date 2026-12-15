@@ -83,6 +83,9 @@ while read -r component version package_arch; do
         put linux/installer/local-ai-inkling-rocm usr/local/sbin/agenticos-inkling-rocm 755
         put linux/installer/local-ai-inkling-iq3 usr/local/sbin/agenticos-inkling-iq3 755
         put linux/installer/local-ai-z-image.txt usr/local/libexec/local-ai-z-image.txt 644
+        put linux/installer/local-ai-chroma.txt usr/local/libexec/local-ai-chroma.txt 644
+        put linux/installer/local-ai-ernie.txt usr/local/libexec/local-ai-ernie.txt 644
+        put linux/installer/local-ai-qwen-edit.txt usr/local/libexec/local-ai-qwen-edit.txt 644
         put linux/installer/local-ai-strata-community usr/local/sbin/agenticos-strata-community 755
         put linux/installer/local-ai-strata-check.py usr/local/libexec/local-ai-strata-check.py 644
         put linux/installer/local-ai-strata-models.txt usr/local/libexec/local-ai-strata-models.txt 644
@@ -143,6 +146,7 @@ while read -r component version package_arch; do
       deps="$media_apk_dependencies"
       put "$a/agenticos-media" usr/local/libexec/agenticos-media 755
       put "$a/agenticos-media-hrtf.so" usr/local/libexec/agenticos-media-hrtf.so 644
+      put "$a/agenticos-yourdesk-video" usr/local/libexec/agenticos-yourdesk-video 755
       put "$a/agenticos-wallpaper-vaapi" usr/local/libexec/agenticos-wallpaper-vaapi 755
       if [ "$arch" = x86_64 ]; then
         put linux/media/wallpaper-nvidia usr/local/libexec/agenticos-wallpaper-nvidia 755

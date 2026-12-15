@@ -15,26 +15,28 @@ type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
 pub(crate) const CATALOG_WINDOW: usize = 40;
 pub const MANIFEST_LIMIT: usize = 63 * 1024;
-pub(crate) const WEB_SCRIPT_LIMIT: usize = 44 * 1024;
+pub(crate) const WEB_SCRIPT_LIMIT: usize = 56 * 1024;
 
-pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
-    let mut manifests: Vec<_> = crate::games::bundled()?
-        .into_iter()
-        .map(|manifest| (manifest, None))
-        .collect();
+pub(crate) fn builtin_manifests() -> Result<Vec<Manifest>> {
+    let mut manifests = crate::games::bundled()?;
     for id in crate::agent::local_tools::APPS {
-        manifests.push((crate::agent::local_tools::manifest(id)?, None));
+        manifests.push(crate::agent::local_tools::manifest(id)?);
     }
-    manifests.push((crate::table_tools::manifest()?, None));
-    manifests.push((crate::codec::manifest()?, None));
-    manifests.push((crate::json_tools::manifest()?, None));
-    manifests.push((crate::document_editor::manifest()?, None));
+    manifests.push(crate::table_tools::manifest()?);
+    manifests.push(crate::codec::manifest()?);
+    manifests.push(crate::json_tools::manifest()?);
+    manifests.push(crate::document_editor::manifest()?);
     for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR,
                crate::workbench_apps::WEATHER, crate::workbench_apps::SPATIAL_AUDIO,
                crate::workbench_apps::SPREADSHEET, crate::workbench_apps::OFFICE,
                crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::OFFICE_SUITE] {
-        manifests.push((crate::workbench_apps::manifest(id)?, None));
+        manifests.push(crate::workbench_apps::manifest(id)?);
     }
+    Ok(manifests)
+}
+
+pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
+    let mut manifests: Vec<_> = builtin_manifests()?.into_iter().map(|m| (m, None)).collect();
     for entry in fs::read_dir(root.join("apps"))? {
         let path = Path::new("apps").join(entry?.file_name());
         if path.extension().is_some_and(|ext| ext == "aosapp") {
@@ -78,7 +80,7 @@ impl Manifest {
             "studio.notebook" => Category::Productivity,
             "system.calculator" => Category::Utilities,
             "system.solid" | "studio.counter" | "samples.system-ai" | "samples.hello-web" => Category::Development,
-            "games.gomoku" | "games.go" | "games.minesweeper" => Category::Games,
+            "games.gomoku" | "games.go" | "games.minesweeper" | "games.starlight" => Category::Games,
             _ => Category::Other,
         })
     }
@@ -173,6 +175,8 @@ pub enum AppView {
 #[derive(PartialEq, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SystemPanel {
+    Freshwater,
+    Marine,
     Video,
     Player,
     Netflix,
@@ -183,6 +187,8 @@ pub enum SystemPanel {
     VncViewer,
 }
 
+pub(crate) const FRESHWATER_ID: &str = "media.aquarium-freshwater";
+pub(crate) const MARINE_ID: &str = "media.aquarium-marine";
 pub(crate) const H3_VIDEO_ID: &str = "media.h3-video";
 pub(crate) const MEDIA_PLAYER_ID: &str = "media.player";
 pub(crate) const NETFLIX_ID: &str = "media.netflix";
@@ -193,6 +199,8 @@ pub(crate) const VNC_VIEWER_ID: &str = "utilities.vnc-viewer";
 impl SystemPanel {
     pub(crate) fn app_id(&self) -> &'static str {
         match self {
+            Self::Freshwater => FRESHWATER_ID,
+            Self::Marine => MARINE_ID,
             Self::Video => H3_VIDEO_ID,
             Self::Player => MEDIA_PLAYER_ID,
             Self::Netflix => NETFLIX_ID,

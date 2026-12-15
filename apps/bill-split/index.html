@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.4 system-ui,sans-serif;color:var(--aos-text,#203146);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,white)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc)}
+main{padding:14px;max-width:800px;margin:auto}
+header,.actions,.transfer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:1.35rem;flex:1}h2{font-size:1.02rem}
+button,input,select,section{background:var(--paper);border:1px solid var(--line);border-radius:8px;color:inherit;font:inherit}
+button,input,select{padding:7px 9px;min-height:36px}
+button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+section{margin:14px 0;padding:14px;border-radius:13px}
+.actions{justify-content:space-between;margin-top:12px}
+#copy{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+#total{font-size:1.6rem;font-weight:650;color:var(--accent)}
+#hint,#status,.head{font-size:.88rem;color:var(--aos-secondary,#516679)}
+#hint{margin-top:10px}.row{display:grid;grid-template-columns:1.3fr 1fr .62fr 34px;gap:8px;margin-top:8px;align-items:center}
+.row button{padding:2px;font-size:18px}.row input:not(:first-child),.num{text-align:right}
+.num,input,#total{font-variant-numeric:tabular-nums}
+.head span:nth-child(n+2){text-align:right}
+.line{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;padding:7px 0}
+.line,.transfer{border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.transfer{padding:10px 0}.transfer strong{margin-left:auto;color:var(--accent)}
+#plan{margin-top:8px}.line:last-child,.transfer:last-child{border:0}
+#status{color:var(--aos-danger,#b33c31)}[hidden]{display:none}
+@media(max-width:430px){main{padding:10px}section{padding:10px}.row{gap:4px;grid-template-columns:1fr 1fr 48px 30px}input{padding-inline:4px}.head{font-size:.78rem}.line{font-size:.9rem}}
+#mode{max-width:100%;margin-bottom:6px}
+.personal{display:flex;grid-column:1/-1;gap:8px;align-items:center;justify-content:flex-end;font-size:.9rem}
+.personal input{width:9em;max-width:52%;font:inherit;text-align:right}
+.itemized #people .row+.row{padding-top:10px;border-top:1px solid var(--line)}
+#shared{font-weight:600;overflow-wrap:anywhere}
+.actions>div{overflow-wrap:anywhere}
+@media(min-width:620px){
+  .personal{grid-column:4;grid-row:1;display:block}
+  .personal span{display:none}.personal input{width:100%;max-width:100%;font-size:1rem}
+  .itemized .row{grid-template-columns:1.3fr 1fr .62fr 1fr 34px}
+  .itemized #people .row+.row{padding:0;border:0}
+}
+@media(max-width:619px){#individual{display:none}}
+.personal[hidden]{display:none}
+#payments fieldset,#groups fieldset{margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px}
+.groupFields{display:grid;grid-template-columns:1.4fr 1fr 34px;gap:6px}
+.members,.members label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.members{margin-top:8px}
+.members label{cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:6px;overflow-wrap:anywhere;flex-wrap:nowrap}
+.members label:has(:checked){color:var(--accent);border-color:currentColor}
+.members input{min-height:0;width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+#addPayment,#addGroup{margin-top:10px;color:var(--accent)}
+.parts{grid-column:1/-1;font-size:.86rem;color:var(--aos-secondary,#516679)}
+#payments fieldset{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#payments select,#payments input{width:100%;display:block}
+#payments button{justify-self:end;align-self:end}
+@media(min-width:620px){#payments fieldset{grid-template-columns:1fr 1fr 1fr auto}}
+</style></head>
+<body><main><header><h1></h1><select id="precision"></select><button id="reset"></button></header>
+<section id="entry"><select id="mode"></select><div class="row head" id="labels"></div><div id="people"></div>
+<div class="actions"><button id="add"></button><div><span id="sum"></span> <strong id="total"></strong></div></div><div id="groups"></div><button id="addGroup"></button><button id="addPayment"></button><div id="payments"></div><p id="shared" hidden></p><p id="hint"></p></section>
+<p role="status" id="status"></p>
+<section id="result"><h2 id="detail"></h2><div id="breakdown"></div>
+<div class="actions"><h2 id="settle"></h2><select id="strategy"></select><button id="copy"></button></div><p id="saving" hidden></p><div id="plan"></div></section>
+</main></body></html>

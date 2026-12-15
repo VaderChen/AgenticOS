@@ -30,7 +30,7 @@ enum {
   TAB_Y = 9, TAB_HEIGHT = 31, MAX_LAPS = 64, LAP_Y = 263, LAP_HEIGHT = 34,
   STOPWATCH_REFRESH_MS = 50
 };
-enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_RESTART, TIMER_DUPLICATE, TIMER_ADD_MINUTE, TIMER_REMOVE };
+enum TimerAction { TIMER_START, TIMER_RENAME, TIMER_PAUSE, TIMER_RESUME, TIMER_RESTART, TIMER_DUPLICATE, TIMER_ADD_MINUTE, TIMER_SUBTRACT_MINUTE, TIMER_REMOVE };
 enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO, TIMER_TITLE_INVALID };
 enum StopwatchState { STOPWATCH_IDLE, STOPWATCH_RUNNING, STOPWATCH_PAUSED };
 enum StopwatchAction { STOPWATCH_STATUS, STOPWATCH_START, STOPWATCH_PAUSE,
@@ -51,7 +51,8 @@ static char boot_id[37];
 static size_t top, selected;
 static int focus = START_BUTTON;
 static unsigned duration = 300;
-static char draft_title[DESKTOP_EDIT_BYTES];
+static char draft_title[DESKTOP_EDIT_BYTES], rename_title[DESKTOP_EDIT_BYTES];
+static uint64_t rename_id;
 static enum TimerError error;
 static uint64_t last_draw;
 static struct ScrollBarInput scroll;
@@ -240,8 +241,9 @@ static bool save(void) {
   close(dir);
   return renamed;
 }
-static bool can_extend(const struct Timer *t, uint64_t now) {
-  return t->duration<=MAX_SECONDS-60 && remaining(t,now)>0;
+static bool can_adjust_minute(const struct Timer *t, uint64_t now, enum TimerAction action) {
+  if (action == TIMER_SUBTRACT_MINUTE) return t->duration > 60 && remaining(t,now) > 60000;
+  return action == TIMER_ADD_MINUTE && t->duration <= MAX_SECONDS-60 && remaining(t,now) > 0;
 }
 static enum TimerError change(enum TimerAction action, uint64_t value, const char *title) {
   uint64_t now = linux_retention_ms();
@@ -267,15 +269,21 @@ static enum TimerError change(enum TimerAction action, uint64_t value, const cha
     while (index < state.count && state.timers[index].id != value) ++index;
     if (index == state.count) return TIMER_STATE;
     struct Timer *t = &state.timers[index];
-    if (action == TIMER_REMOVE) {
+    if (action == TIMER_RENAME) {
+      if (!valid_title(title)) return TIMER_INVALID;
+      snprintf(t->title,sizeof t->title,"%s",title);
+    } else if (action == TIMER_REMOVE) {
       --state.count;
       memmove(t,t+1,(state.count-index)*sizeof *t);
-    } else if (action == TIMER_ADD_MINUTE && can_extend(t,now)) {
-      t->duration+=60;
-      if (t->paused) t->paused+=60000;
+    } else if (can_adjust_minute(t,now,action)) {
+      bool add = action == TIMER_ADD_MINUTE;
+      uint64_t left = remaining(t,now);
+      left = add ? left+60000 : left-60000;
+      t->duration = add ? t->duration+60 : t->duration-60;
+      if (t->paused) t->paused = left;
       else {
-        t->ends+=60000;
-        t->wall_end=wall_ms()+remaining(t,now);
+        t->ends = now+left;
+        t->wall_end = wall_ms()+left;
       }
     } else if (action == TIMER_RESTART && !remaining(t,now)) {
       t->ends=now+t->duration*1000;
@@ -366,9 +374,11 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
     uint64_t value;
     if (!number(strsep(&values,"\t"),&value)) return 0;
     if (!strcmp(verb,"start")) result = change(TIMER_START,value,values);
+    else if (!strcmp(verb,"rename")) result = change(TIMER_RENAME,value,values);
     else if (values) return 0;
     else if (!strcmp(verb,"pause")) result = change(TIMER_PAUSE,value,"");
     else if (!strcmp(verb,"resume")) result = change(TIMER_RESUME,value,"");
+    else if (!strcmp(verb,"subtract-minute")) result = change(TIMER_SUBTRACT_MINUTE,value,"");
     else if (!strcmp(verb,"add-minute")) result = change(TIMER_ADD_MINUTE,value,"");
     else if (!strcmp(verb,"duplicate")) result = change(TIMER_DUPLICATE,value,"");
     else if (!strcmp(verb,"restart")) result = change(TIMER_RESTART,value,"");
@@ -475,15 +485,18 @@ static struct ScrollBar bar(int w, struct ListView rows) {
 static struct ControlRect row_action(struct ControlRect row, bool remove) {
   return (struct ControlRect){row.x+row.w-(remove ? 38 : 77),row.y+6,34,36};
 }
-static struct ControlRect extend_button(struct ControlRect row) {
+static struct ControlRect minute_button(struct ControlRect row,enum TimerAction action) {
   struct ControlRect box=row_action(row,false);
-  box.x-=39;
+  box.x-=action==TIMER_ADD_MINUTE ? 39 : 78;
   return box;
 }
 static struct ControlRect duplicate_button(struct ControlRect row) {
-  struct ControlRect box=extend_button(row);
+  struct ControlRect box=minute_button(row,TIMER_SUBTRACT_MINUTE);
   box.x-=39;
   return box;
+}
+static struct ControlRect timer_name_box(struct ControlRect row) {
+  return (struct ControlRect){row.x+98,row.y+3,duplicate_button(row).x-row.x-104,26};
 }
 static void format_time(char time[16], unsigned seconds) {
   snprintf(time,16,"%02u:%02u:%02u",seconds/3600,seconds/60%60,seconds%60);
@@ -534,7 +547,23 @@ static void timer_focus(int next) {
     desktop_commit_input();
     desktop_discard_input();
   }
+  if (next!=TITLE_FIELD) rename_id=0;
   focus=next;
+}
+static void begin_rename(void) {
+  if (selected>=state.count) return;
+  timer_focus(TITLE_FIELD);
+  rename_id=state.timers[selected].id;
+  strcpy(rename_title,state.timers[selected].title);
+  error=TIMER_OK;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void save_rename(void) {
+  if (desktop_commit_input()) return;
+  error=valid_title(rename_title) ? change(TIMER_RENAME,rename_id,rename_title) : TIMER_TITLE_INVALID;
+  if (!error) timer_focus(TIMER_LIST);
+  desktop_invalidate();
 }
 static void switch_tab(enum ClockPage next) {
   if (page == next) return;
@@ -556,12 +585,13 @@ void clock_timer_select_world(void) {
   switch_tab(WORLD_PAGE);
 }
 char *clock_timer_editor(void) {
-  if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) return draft_title;
+  if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) return rename_id ? rename_title : draft_title;
   if (page == WORLD_PAGE) return clock_world_editor();
   return page == ALARM_PAGE ? clock_alarm_editor() : NULL;
 }
 void clock_timer_close(void) {
   if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) desktop_discard_input();
+  rename_id=0;
   if (focus == TITLE_FIELD) focus=START_BUTTON;
   draft_title[0]=0;
   if (error == TIMER_TITLE_INVALID) error=TIMER_OK;
@@ -776,7 +806,7 @@ void clock_timer_draw(int w, int h) {
     bool editing=focus==TITLE_FIELD && window_focus()==WIN_TIME;
     control_field(box.x,box.y,box.w,box.h,editing);
     control_hint(box,T_timer_title_hint);
-    input_draw_line(box.x+8,box.y+7,box.x+box.w-8,draft_title,tr(T_timer_title_hint),editing);
+    input_draw_line(box.x+8,box.y+7,box.x+box.w-8,rename_id ? rename_title : draft_title,tr(rename_id ? T_files_rename : T_timer_title_hint),editing);
   }
   if (page!=ZONE_PAGE && header_end>16 && localtime_r(&now,&local)) {
     char text[96];
@@ -834,7 +864,7 @@ void clock_timer_draw(int w, int h) {
     }
   }
   struct ControlRect start = control(START_BUTTON,w,h);
-  clock_round_action(start,IC_PLAY,T_timer_start,focus==START_BUTTON);
+  clock_round_action(start,rename_id ? IC_CHECK : IC_PLAY,rename_id ? T_monitor_save : T_timer_start,focus==START_BUTTON);
   clock_caption(timer_side(w,h,false),tr(T_stopwatch_reset),true,focus==RESET_DURATION);
   clock_caption(timer_side(w,h,true),tr(T_clock_presets),true,focus==PRESET_TOGGLE);
   clock_card(12,layout_timer.panel_y,w-24,h-layout_timer.panel_y-6);
@@ -863,22 +893,24 @@ void clock_timer_draw(int w, int h) {
     const struct Timer *timer = &state.timers[index];
     uint64_t left = remaining(timer,sample);
     struct ControlRect row = list_view_row(rows,i);
-    list_view_row_draw(row,focus == TIMER_LIST && selected == index,true);
+    list_view_row_draw(row,(focus == TIMER_LIST && selected == index) || rename_id==timer->id,true);
     char digits[16];
     format_time(digits,(unsigned)((left+999)/1000));
     row_label_pixels(row.x+9,row.y+3,85,26,digits,left ? INK : ACCENT,17,false);
     const char *detail = *timer->title ? timer->title :
         tr(timer->paused ? T_plan_paused : left ? T_timer_running : T_timer_finished);
-    bool extend=can_extend(timer,sample);
     struct ControlRect first=duplicate_button(row);
     linux_icon(IC_COPY,first.x+7,first.y+8,20,ACCENT,0);
     control_hint(first,T_timer_duplicate);
-    control_ellipsis((struct ControlRect){row.x+98,row.y+3,first.x-row.x-104,26},detail,INK,14);
+    control_ellipsis(timer_name_box(row),detail,INK,14);
+    control_hint(timer_name_box(row),T_files_rename);
     int track = first.x-row.x-16;
-    if (extend) {
-      struct ControlRect plus=extend_button(row);
-      clock_caption(plus,"+1",true,false);
-      control_hint(plus,T_timer_extend);
+    for (int add=0; add<=1; ++add) {
+      enum TimerAction action=add ? TIMER_ADD_MINUTE : TIMER_SUBTRACT_MINUTE;
+      if (!can_adjust_minute(timer,sample,action)) continue;
+      struct ControlRect button=minute_button(row,action);
+      clock_caption(button,add ? "+1" : "−1",true,false);
+      control_hint(button,add ? T_timer_extend : T_timer_shorten);
     }
     rounded(row.x+9,row.y+34,track,4,2,LINE);
     int elapsed = (int)((uint64_t)track*(timer->duration*1000-left)/(timer->duration*1000));
@@ -932,9 +964,9 @@ static void duplicate_selected_timer(int h) {
   }
   desktop_invalidate();
 }
-static void extend_selected_timer(void) {
+static void adjust_selected_timer(enum TimerAction action) {
   if (selected>=state.count) return;
-  error=change(TIMER_ADD_MINUTE,state.timers[selected].id,"");
+  error=change(action,state.timers[selected].id,"");
   desktop_invalidate();
 }
 static void use_timer(size_t index, bool remove) {
@@ -978,6 +1010,7 @@ void clock_timer_tap(int x, int y, int w, int h) {
     else if (presets_visible()) box=preset_box(i-FIRST_PRESET,w,h);
     else break;
     if (control_contains(box,x,y)) {
+      if (i==START_BUTTON && rename_id) { save_rename(); return; }
       timer_focus(i);
       if (i==TITLE_FIELD) {
         if (error==TIMER_TITLE_INVALID) error=TIMER_OK;
@@ -999,8 +1032,14 @@ void clock_timer_tap(int x, int y, int w, int h) {
   if (control_contains(row_action(row,true),x,y)) use_timer(selected,true);
   else if (control_contains(row_action(row,false),x,y)) use_timer(selected,false);
   else if (control_contains(duplicate_button(row),x,y)) duplicate_selected_timer(h);
-  else if (control_contains(extend_button(row),x,y) && can_extend(&state.timers[selected],linux_retention_ms()))
-    extend_selected_timer();
+  else if (control_contains(timer_name_box(row),x,y)) begin_rename();
+  else {
+    enum TimerAction action = control_contains(minute_button(row,TIMER_ADD_MINUTE),x,y)
+        ? TIMER_ADD_MINUTE : TIMER_SUBTRACT_MINUTE;
+    if (control_contains(minute_button(row,action),x,y) &&
+        can_adjust_minute(&state.timers[selected],linux_retention_ms(),action))
+      adjust_selected_timer(action);
+  }
   desktop_invalidate();
 }
 static bool stopwatch_key(unsigned key, bool down, int h) {
@@ -1046,7 +1085,11 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
     if (down) {
       if (key==KEY_ESCAPE) {
         desktop_discard_input();
-        focus=START_BUTTON;
+        focus=rename_id ? TIMER_LIST : START_BUTTON;
+        rename_id=0;
+        error=TIMER_OK;
+      } else if (rename_id) {
+        save_rename();
       } else if (!desktop_commit_input()) {
         timer_focus(START_BUTTON);
         use_control(START_BUTTON,h);
@@ -1062,6 +1105,10 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
   if (page >= ALARM_PAGE || page == ZONE_PAGE) return false;
   if (page == STOPWATCH_PAGE) return stopwatch_key(key,down,h);
   switch (key) {
+  case KEY_F2:
+    if (focus!=TIMER_LIST) return false;
+    if (down && timer_selected_visible(h)) begin_rename();
+    return true;
   case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
     if (down) {
       int count=state.count ? TIMER_FOCUS_COUNT : TIMER_LIST;
@@ -1093,9 +1140,10 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
     if (focus!=TIMER_LIST) return false;
     if (down && timer_selected_visible(h)) duplicate_selected_timer(h);
     break;
-  case KEY_EQUAL: case KEY_KP_PLUS:
+  case KEY_EQUAL: case KEY_KP_PLUS: case KEY_MINUS: case KEY_KP_MINUS:
     if (focus!=TIMER_LIST) return false;
-    if (down && timer_selected_visible(h)) extend_selected_timer();
+    if (down && timer_selected_visible(h))
+      adjust_selected_timer(key==KEY_EQUAL || key==KEY_KP_PLUS ? TIMER_ADD_MINUTE : TIMER_SUBTRACT_MINUTE);
     break;
   case KEY_DELETE:
     if (down && focus == TIMER_LIST && timer_selected_visible(h)) use_timer(selected,true);

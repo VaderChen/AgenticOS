@@ -17,7 +17,9 @@ pub enum HistoryFilter {
     FirstParent,
     Merges,
     Branches,
+    Remotes,
     Tags,
+    Stashes,
 }
 
 impl std::str::FromStr for HistoryFilter {
@@ -27,9 +29,11 @@ impl std::str::FromStr for HistoryFilter {
             "all" => Self::All,
             "first-parent" => Self::FirstParent,
             "tags" => Self::Tags,
+            "stashes" => Self::Stashes,
             "branches" => Self::Branches,
+            "remotes" => Self::Remotes,
             "merges" => Self::Merges,
-            _ => anyhow::bail!("Git 提交篩選須為 all、first-parent、merges、branches 或 tags"),
+            _ => anyhow::bail!("Git 提交篩選須為 all、first-parent、merges、branches、remotes、tags 或 stashes"),
         })
     }
 }
@@ -52,6 +56,17 @@ struct Commit {
     tag_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     annotation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stash: Option<Stash>,
+}
+
+#[derive(Clone, Serialize)]
+struct Stash {
+    selector: String,
+    base: String,
+    index: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    untracked: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +120,7 @@ fn parse(output: &[u8], limit: usize) -> Result<Vec<Commit>> {
             tag: None,
             tag_id: None,
             annotation: None,
+            stash: None,
         });
     }
     Ok(commits)
@@ -143,20 +159,97 @@ fn pin_refs(report: &mut History, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn branches(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<History> {
-    // 多個分支可能指向同一提交。續頁須比對整份清單，包含目前分支與追蹤設定。
-    let (code, data) = repo.run(
-        repo.command()?.args([
-            "--no-replace-objects", "for-each-ref", "--sort=refname",
-            "--format=%(objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(refname:strip=2)%00%(HEAD)%00%(upstream:short)%00%(subject)%00",
-            "refs/heads/",
+// Stash 的序號會隨新增及刪除移動。以整份 reflog 的摘要固定續頁，
+// 檢視差異時只用已取得的提交 ID，不再解析可能改變的 stash@{n}。
+fn stashes(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<History> {
+    let (status, _) = repo.run(
+        repo.command()?.args(["show-ref", "--verify", "--quiet", "refs/stash"]),
+        256,
+    )?;
+    if status.code() == Some(1) {
+        pin_refs(&mut report, &[])?;
+        return Ok(report);
+    }
+    ensure!(status.success(), "無法確認 Git 擱置紀錄");
+    let (status, data) = repo.run(
+        log(repo)?.args([
+            "--walk-reflogs",
+            "--format=tformat:%H%x00%cI%x00%an%x00%gs%x00%P",
+            "refs/stash",
+            "--",
         ]),
         8 * 1024 * 1024,
     )?;
-    ensure!(code.success(), "無法讀取 Git 本機分支");
+    ensure!(status.success(), "無法讀取 Git 擱置紀錄");
+    pin_refs(&mut report, &data)?;
+    if data.is_empty() {
+        return Ok(report);
+    }
+    let mut fields = data.strip_suffix(b"\0").context("擱置紀錄不完整")?.split(|&b| b == 0);
+    let mut number = 0;
+    while let Some(id) = fields.next() {
+        let date = fields.next().context("缺少擱置日期")?;
+        let author = fields.next().context("缺少擱置作者")?;
+        let subject = fields.next().context("缺少擱置說明")?;
+        let parents = fields.next().context("缺少擱置來源")?;
+        let pos = number;
+        number += 1;
+        if pos < report.start {
+            continue;
+        }
+        if report.commits.len() == limit {
+            report.more = true;
+            report.next_start = (pos <= MAX_OFFSET).then_some(pos);
+            break;
+        }
+        let id = std::str::from_utf8(id)?;
+        let parents: Vec<_> = std::str::from_utf8(parents)?.splitn(4, ' ').collect();
+        ensure!(
+            valid_id(id) && matches!(parents.len(), 2 | 3) && parents.iter().all(|p| valid_id(p)),
+            "Git 擱置來源無效"
+        );
+        report.commits.push(Commit {
+            id: id.to_owned(),
+            committed_at: field(date),
+            author: field(author),
+            subject: field(subject),
+            stash: Some(Stash {
+                selector: format!("stash@{{{pos}}}"),
+                base: parents[0].to_owned(),
+                index: parents[1].to_owned(),
+                untracked: parents.get(2).map(|s| (*s).to_owned()),
+            }),
+            branch: None,
+            current: None,
+            upstream: None,
+            tag: None,
+            tag_id: None,
+            annotation: None,
+        });
+    }
+    Ok(report)
+}
+
+fn branches(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<History> {
+    // 多個分支可能指向同一提交。續頁須比對整份清單，包含目前分支與追蹤設定。
+    let remote = report.filter == Some(HistoryFilter::Remotes);
+    let (namespace, format) = if remote {
+        // 僅讀本機追蹤參照。先排除 origin/HEAD 等符號連結及非提交物件，再套用分頁。
+        ("refs/remotes/", "--format=%(symref)%00%(objecttype)%00%(objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(refname:strip=2)%00 %00%00%(subject)%00")
+    } else {
+        ("refs/heads/", "--format=%(objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(refname:strip=2)%00%(HEAD)%00%(upstream:short)%00%(subject)%00")
+    };
+    let (code, data) = repo.run(
+        repo.command()?.args([
+            "--no-replace-objects", "for-each-ref", "--sort=refname", format, namespace,
+        ]),
+        8 * 1024 * 1024,
+    )?;
+    ensure!(code.success(), "無法讀取 Git 分支");
     pin_refs(&mut report, &data)?;
     for line in data
         .split_inclusive(|&b| b == b'\n')
+        .filter_map(|line| if remote { line.strip_prefix(b"\0commit\0") } else { Some(line) })
         .skip(report.start)
         .take(limit + 1)
     {
@@ -180,13 +273,14 @@ fn branches(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<
             committed_at: field(date),
             author: field(author),
             branch: Some(String::from_utf8_lossy(name).into_owned()),
-            current: Some(*head == b"*"),
+            current: (!remote).then_some(*head == b"*"),
             upstream: (!upstream.is_empty())
                 .then(|| String::from_utf8_lossy(upstream).into_owned()),
             subject: field(subject),
             tag: None,
             tag_id: None,
             annotation: None,
+            stash: None,
         });
     }
     Ok(report)
@@ -315,10 +409,13 @@ fn read(
         more: false,
         commits: Vec::new(),
     };
+    if filter == HistoryFilter::Stashes {
+        return stashes(repo, report, limit);
+    }
     if filter == HistoryFilter::Tags {
         return tags(repo, report, limit);
     }
-    if filter == HistoryFilter::Branches {
+    if matches!(filter, HistoryFilter::Branches | HistoryFilter::Remotes) {
         return branches(repo, report, limit);
     }
     if report.anchor.is_none() {
@@ -382,7 +479,7 @@ fn read(
             HistoryFilter::Merges => {
                 command.arg("--merges");
             }
-            HistoryFilter::All | HistoryFilter::Branches | HistoryFilter::Tags => {}
+            HistoryFilter::All | HistoryFilter::Branches | HistoryFilter::Remotes | HistoryFilter::Tags | HistoryFilter::Stashes => {}
         }
         command
             .arg(format)
@@ -524,6 +621,9 @@ pub fn write_history_view(
         view_label(report.file.as_ref().map_or(path, |f| &f.path))
     )?;
     for mut row in report.commits {
+        if let Some(stash) = row.stash {
+            row.subject = format!("{}\t{}\t{}   {}", stash.index, stash.untracked.unwrap_or_default(), stash.selector, row.subject);
+        }
         if let Some(name) = row.tag {
             let label = row
                 .annotation

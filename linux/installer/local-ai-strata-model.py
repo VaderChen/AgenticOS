@@ -182,7 +182,9 @@ def configure(model, alias, device):
     images = Path("/opt/agenticos/local-ai/image/current/images.json")
     if images.is_file():
         config["images"] = json.loads(images.read_text())
-        image = selected("z-image" if config["images"].get("model_name") == "z-image-turbo" else "image")
+        family = config["images"].get("model_name") or "qwen-image-2.1-turbo"
+        slot = {"z-image-turbo": "z-image", "qwen-image-2.1-turbo": "image"}.get(family)
+        image = selected(slot) if slot else None
         if image:
             config["images"]["llm"] = str(image / "model.gguf")
     Path("server.json").write_text(json.dumps(config), encoding="utf-8")

@@ -1,16 +1,16 @@
 //! 計畫、逐步成果與中斷檢查點都保存在單一桌面資料庫。
 use crate::{
-    agent, apps,
+    agent, apps, tool_result::CheckOperator,
     prompt_usage::ReplyUsage,
     responses::{ContextExceeded, Model, background_retry_delay},
     store::Desktop,
 };
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Number, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 pub(crate) mod comparison;
 pub mod evidence;
@@ -384,10 +384,14 @@ impl Checkpoint {
         })
     }
 
-    fn repeats(&self, previous: &Self) -> bool {
-        self.progress
-            .split_whitespace()
-            .eq(previous.progress.split_whitespace())
+    // 不把「下一步」當作成果。以 NUL 分隔詞，避免不同斷詞串接後相同。
+    fn progress_digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for word in self.progress.split_whitespace() {
+            hash.update(word.as_bytes());
+            hash.update([0]);
+        }
+        format!("{:x}", hash.finalize())
     }
 
     pub(crate) fn display(&self, language: &str) -> String {
@@ -421,17 +425,6 @@ pub struct Verification {
     evidence: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checks: Vec<VerificationCheck>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CheckOperator {
-    Eq,
-    Ne,
-    Gt,
-    Lt,
-    Gte,
-    Lte,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -493,28 +486,6 @@ impl CheckObservation {
     }
 }
 
-fn integer(value: &Number) -> Option<i128> {
-    value
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| value.as_u64().map(i128::from))
-}
-
-fn compare_numbers(left: &Number, right: &Number) -> Option<Ordering> {
-    if let (Some(left), Some(right)) = (integer(left), integer(right)) {
-        return Some(left.cmp(&right));
-    }
-    // 整數轉成浮點數時，只有可精確表示的範圍可以安全地和小數比較。
-    let decimal = |number: &Number| {
-        if integer(number).is_some_and(|value| value.abs() > (1_i128 << 53)) {
-            None
-        } else {
-            number.as_f64()
-        }
-    };
-    decimal(left)?.partial_cmp(&decimal(right)?)
-}
-
 fn comparable_scalar(value: &Value) -> bool {
     value.is_boolean() || value.is_number() || value.as_str().is_some_and(|text| text.len() <= 256)
 }
@@ -537,32 +508,7 @@ impl VerificationCheck {
     }
 
     fn accepts(&self, actual: &Value) -> bool {
-        match (actual.as_number(), self.value.as_number()) {
-            (Some(actual), Some(expected)) => {
-                let Some(order) = compare_numbers(actual, expected) else {
-                    return false;
-                };
-                match self.operator {
-                    CheckOperator::Eq => order.is_eq(),
-                    CheckOperator::Ne => !order.is_eq(),
-                    CheckOperator::Gt => order.is_gt(),
-                    CheckOperator::Lt => order.is_lt(),
-                    CheckOperator::Gte => !order.is_lt(),
-                    CheckOperator::Lte => !order.is_gt(),
-                }
-            }
-            // 不同型別或未知值不能當成「不等於」的成功證據。
-            _ if (actual.is_boolean() && self.value.is_boolean())
-                || (actual.is_string() && self.value.is_string()) =>
-            {
-                match self.operator {
-                    CheckOperator::Eq => *actual == self.value,
-                    CheckOperator::Ne => *actual != self.value,
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
+        self.operator.accepts(actual, &self.value)
     }
 
     fn latest<'a>(&self, readings: &'a [Reading], after: usize) -> Option<(usize, &'a Reading)> {
@@ -645,6 +591,15 @@ fn verification_catalog() -> Vec<(&'static agent::Tool, &'static [&'static str])
                     "/https/enabled",
                     "/https/running",
                 ],
+                "gpu_adapter_status" => &[
+                    "/vram_free_bytes",
+                    "/vram_free_source",
+                    "/vram_total_bytes",
+                    "/vram_used_bytes",
+                    "/utilization_percent",
+                    "/temperature_millicelsius",
+                    "/runtime_status",
+                ],
                 "memory_status" => &[
                     "/available_bytes",
                     "/available_estimated",
@@ -652,6 +607,10 @@ fn verification_catalog() -> Vec<(&'static agent::Tool, &'static [&'static str])
                     "/total_bytes",
                     "/active_bytes",
                     "/inactive_bytes",
+                    "/anon_huge_bytes",
+                    "/file_huge_bytes",
+                    "/shared_huge_bytes",
+                    "/hugetlb_bytes",
                     "/swap/used_bytes",
                 ],
                 "cpu_activity" => &["/overall/busy_percent", "/cpus/0/online", "/cpus/0/usage/busy_percent"],
@@ -906,6 +865,9 @@ pub struct Plan {
     compact_context: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evidence_cursor: Option<EvidenceCursor>,
+    // 只記錄目前步驟、同一批證據下被取代的進度，重啟後仍能辨識交替空轉。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous_progress: Vec<String>,
 }
 impl Plan {
     pub fn new(goal: &str, thread: &str, language: &str, autorun: bool) -> Result<Self> {
@@ -934,6 +896,7 @@ impl Plan {
             questions: Vec::new(),
             compact_context: false,
             evidence_cursor: None,
+            previous_progress: Vec::new(),
         })
     }
 
@@ -1002,6 +965,7 @@ impl Plan {
             _ => bail!("invalid_plan_answer"),
         };
         self.questions.last_mut().unwrap().answer = Some(answer);
+        self.previous_progress.clear();
         self.wait_reason = None;
         if self.can_resume_with_budget() {
             self.command("run")
@@ -1047,6 +1011,7 @@ impl Plan {
         self.generation += 1;
         if self.state == State::Cancelled {
             self.keep_batch_readings()?;
+            self.previous_progress.clear();
             self.model_round_pending = false;
             self.provider_retry = None;
             self.host_diagnostic_issue = None;
@@ -1075,6 +1040,7 @@ impl Plan {
         if self.feedback != trimmed {
             // 新指示由模型判讀。保留已取得的資料，取消尚未派送的舊查詢。
             self.keep_batch_readings()?;
+            self.previous_progress.clear();
             self.feedback = trimmed.into();
             self.host_diagnostic_issue = None;
         }
@@ -1138,6 +1104,25 @@ impl Plan {
             self.state = State::Paused;
             self.note = "provider_retry_ended".into();
         }
+    }
+
+    fn advance_checkpoint(&mut self, index: usize, checkpoint: Checkpoint) {
+        const HISTORY_LIMIT: usize = 8;
+        if let Some(old) = &self.steps[index].checkpoint {
+            let previous = old.progress_digest();
+            let proposed = checkpoint.progress_digest();
+            if previous == proposed || self.previous_progress.contains(&proposed) {
+                self.no_progress();
+                return;
+            }
+            self.previous_progress.push(previous);
+            let excess = self.previous_progress.len().saturating_sub(HISTORY_LIMIT);
+            self.previous_progress.drain(..excess);
+        }
+        self.steps[index].checkpoint = Some(checkpoint);
+        self.note.clear();
+        self.wait_reason = None;
+        self.idle = 0;
     }
 
     fn no_progress(&mut self) {
@@ -1215,7 +1200,11 @@ impl Plan {
                 step.readings.push(read);
             }
         }
-        Ok(step.readings.len() != previous)
+        let added = step.readings.len() != previous;
+        if added {
+            self.previous_progress.clear();
+        }
+        Ok(added)
     }
 
     fn finish_readings(&mut self, added: bool) {
@@ -1551,7 +1540,7 @@ pub(crate) fn work_with_memory(model: &mut dyn Model, p: &Plan, facts: Value, me
             "Use a short title string for writing or reasoning steps. For a step whose success depends on a measurable system outcome, use {title:<short title>,verification:<observable acceptance criterion that a read tool can check>}. ",
             "When the goal gives an exact value or limit, use optional checks (up to four per step) with {tool:{name:<listed verification tool>,arguments:<exact required string arguments>},pointer:<JSON Pointer in stdout>,operator:<'eq'|'ne'|'gt'|'lt'|'gte'|'lte'>,value:<expected JSON scalar>}. ",
             "Use gt/lt for strictly above/below and gte/lte for inclusive numeric bounds. Use eq/ne for same-type numbers, strings or booleans. Never use ne to check for missing data. Reuse identical tool arguments for multiple checks on one sample. ",
-            "Use only available verification_tools, matching the user's criterion and units. For example, a minimum of 1 GiB uses filesystem_capacity_for_path, pointer /bytes/available, operator gte, value 1073741824. Use the written criterion when no available tool can express the check. ",
+            "Use only available verification_tools, matching the user's criterion and units. For example, a minimum of 1 GiB uses filesystem_capacity_for_path, pointer /bytes/available, operator gte, value 1073741824. For gpu_adapter_status use the specified adapter ID, never a page index or guessed ID. Use the written criterion when no available tool can express the check. ",
             "Keep app creation and any follow-up verification in separate steps. Budget at least two rounds per structured step and three per step with only a written verification criterion. Do not execute steps."
         )
     } else {
@@ -1578,6 +1567,9 @@ pub(crate) fn work_with_memory(model: &mut dyn Model, p: &Plan, facts: Value, me
         } else {
             host_limit
         });
+    }
+    if !drafting && p.idle > 0 && p.note.is_empty() {
+        context["progress_hint"] = json!("No new progress was recorded. Keep the latest checkpoint. Use a different approach, obtain new evidence, or report a specific blocker. Do not cycle through earlier progress or merely change the next action.");
     }
     if let Some(issue) = &p.host_diagnostic_issue {
         context["host_diagnostic_issue"] = json!({
@@ -1905,6 +1897,7 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
     match result {
         Ok(Product::Outline(steps)) => {
             p.steps = steps;
+            p.previous_progress.clear();
             p.state = if p.autorun {
                 State::Running
             } else {
@@ -1922,6 +1915,7 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
                 verification.after = Some(step.readings.len());
             }
             p.inspection = step.uncollected_checks();
+            p.previous_progress.clear();
             p.idle = 0;
             p.note.clear();
             p.wait_reason = None;
@@ -1931,6 +1925,7 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
             let n = p.completed();
             let step = &mut p.steps[n];
             step.result = Some(text);
+            p.previous_progress.clear();
             step.checkpoint = None;
             if let Some(verification) = &mut step.verification {
                 verification.evidence = evidence;
@@ -2001,21 +1996,11 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
                 p.state == State::Running && i < p.steps.len(),
                 "invalid_checkpoint"
             );
-            let step = &mut p.steps[i];
             if let Some(reason) = wait {
-                step.checkpoint = Some(checkpoint);
+                p.steps[i].checkpoint = Some(checkpoint);
                 p.pause_for_input(reason);
-            } else if step
-                .checkpoint
-                .as_ref()
-                .is_some_and(|old| checkpoint.repeats(old))
-            {
-                p.no_progress();
             } else {
-                step.checkpoint = Some(checkpoint);
-                p.note.clear();
-                p.wait_reason = None;
-                p.idle = 0;
+                p.advance_checkpoint(i, checkpoint);
             }
         }
         Err(error) if error.is::<ContextExceeded>() => {
@@ -2087,6 +2072,100 @@ mod tests {
                 items: Vec::new(),
             })
         }
+    }
+
+    fn cycle_round(desktop: &mut Desktop, outcome: Product) -> Result<()> {
+        let plan = &mut desktop.plans[0];
+        assert!(plan.begin());
+        let id = plan.id.clone();
+        let generation = plan.generation;
+        apply(desktop, &id, generation, Ok(outcome))
+    }
+
+    fn cycle_checkpoint(desktop: &mut Desktop, progress: &str) -> Result<()> {
+        let next = format!("下一步 {}", desktop.plans[0].rounds);
+        cycle_round(desktop, Product::Checkpoint {
+            checkpoint: Checkpoint::new(progress, &next)?,
+            wait: None,
+        })
+    }
+
+    fn cycle_plan() -> Result<Desktop> {
+        let mut desktop = Desktop::default();
+        desktop.plans.push(Plan::new("整理結果", "1", "zh-TW", true)?);
+        cycle_round(&mut desktop, Product::Outline(vec!["檢查".into(), "整理".into()]))?;
+        Ok(desktop)
+    }
+
+    #[test]
+    fn checkpoint_cycle_survives_restart_and_preserves_latest_work() -> Result<()> {
+        let mut desktop = cycle_plan()?;
+        for progress in ["完成 甲", "完成 乙", "完成 丙", "完成\n 甲"] {
+            cycle_checkpoint(&mut desktop, progress)?;
+        }
+        let plan = &desktop.plans[0];
+        assert_eq!((plan.state, plan.idle), (State::Running, 1));
+        let mut probe = PlanContextProbe { budget: None, content: String::new() };
+        work(&mut probe, plan, json!({}))?;
+        let prompt: Value = serde_json::from_str(&probe.content)?;
+        assert!(prompt["progress_hint"].is_string());
+        assert!(prompt.get("previous_progress").is_none());
+        assert!(!probe.content.contains(&plan.previous_progress[0]));
+        desktop.plans[0] = serde_json::from_str(&serde_json::to_string(plan)?)?;
+        cycle_checkpoint(&mut desktop, "完成   乙")?;
+        let plan = &desktop.plans[0];
+        assert_eq!((plan.state, plan.note.as_str()), (State::Paused, "no_progress"));
+        assert_eq!(plan.steps[0].checkpoint.as_ref().unwrap().progress, "完成 丙");
+        assert_eq!(plan.completed(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_cycle_allows_recovery_and_fresh_evidence() -> Result<()> {
+        let mut desktop = cycle_plan()?;
+        for progress in ["甲", "乙", "甲", "丙"] {
+            cycle_checkpoint(&mut desktop, progress)?;
+        }
+        assert_eq!(desktop.plans[0].idle, 0);
+        let mut probe = PlanContextProbe { budget: None, content: String::new() };
+        work(&mut probe, &desktop.plans[0], json!({}))?;
+        assert!(!probe.content.contains("progress_hint"));
+        let sample = Reading {
+            command: "metrics".into(), path: String::new(),
+            arguments: Default::default(), output: "42".into(),
+        };
+        cycle_round(&mut desktop, Product::Observed(sample.clone()))?;
+        cycle_checkpoint(&mut desktop, "甲")?;
+        assert_eq!(desktop.plans[0].idle, 0);
+        cycle_round(&mut desktop, Product::Observed(sample))?;
+        cycle_checkpoint(&mut desktop, "丙")?;
+        assert_eq!(desktop.plans[0].state, State::Paused);
+        desktop.plans[0].set_feedback("改以最新資料為準")?;
+        desktop.plans[0].command("run")?;
+        cycle_checkpoint(&mut desktop, "丙")?;
+        assert_eq!(desktop.plans[0].idle, 0);
+        cycle_round(&mut desktop, Product::Step {
+            text: "完成檢查".into(), app: None, evidence: vec![],
+        })?;
+        assert!(desktop.plans[0].previous_progress.is_empty());
+        cycle_checkpoint(&mut desktop, "甲")?;
+        assert_eq!(desktop.plans[0].completed(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_cycle_bounds_history_and_reads_legacy_snapshots() -> Result<()> {
+        let mut desktop = cycle_plan()?;
+        for index in 0..12 {
+            cycle_checkpoint(&mut desktop, &format!("進度 {index}"))?;
+        }
+        assert_eq!(desktop.plans[0].previous_progress.len(), 8);
+        let mut old = serde_json::to_value(&desktop.plans[0])?;
+        old.as_object_mut().unwrap().remove("previous_progress");
+        desktop.plans[0] = serde_json::from_value(old)?;
+        cycle_checkpoint(&mut desktop, "進度 11")?;
+        assert_eq!(desktop.plans[0].idle, 1);
+        Ok(())
     }
 
     #[test]
@@ -2559,6 +2638,43 @@ mod tests {
             assert_eq!(check.accepts(&json!("busy")), op == "ne");
             assert_eq!(check.accepts(&json!("idle")), op == "eq");
             assert!(!check.accepts(&json!(true)));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_checks_require_the_named_adapter_and_known_headroom() -> Result<()> {
+        let offered: Vec<_> = verification_catalog().into_iter().map(|(t, _)| t).collect();
+        let id = "0000:02:00.0";
+        let tool = json!({"name":"gpu_adapter_status","arguments":{"adapter":id}});
+        let draft: DraftStep = serde_json::from_value(json!({
+            "title":"檢查指定卡", "verification":"驅動回報至少 4 GiB 剩餘顯存",
+            "checks":[
+                {"tool":tool,"pointer":"/vram_free_bytes","operator":"gte","value":4294967296_u64},
+                {"tool":tool,"pointer":"/vram_free_source","operator":"eq","value":"nvidia-smi"}
+            ]
+        }))?;
+        let mut step = draft.into_step(&offered)?;
+        step.verification.as_mut().unwrap().after = Some(0);
+        let sample = |adapter: &str, free: Value, source: &str| Reading {
+            command: "cli.gpu_adapter_status".into(),
+            path: String::new(),
+            arguments: BTreeMap::from([("adapter".into(), adapter.into())]),
+            output: json!({"exit_code":0,"stdout":json!({
+                "id":adapter,"vram_free_bytes":free,"vram_free_source":source
+            }).to_string()}).to_string(),
+        };
+        step.readings.push(sample("0000:01:00.0", json!(8589934592_u64), "nvidia-smi"));
+        assert!(matches!(step.uncollected_checks(), Some(Inspection::Host(_))));
+        assert!(step.verification_evidence(&[1], false).is_err());
+        step.readings.push(sample(id, json!(4294967296_u64), "nvidia-smi"));
+        assert!(step.uncollected_checks().is_none());
+        step.verification_evidence(&[2], false)?;
+        for (free, source) in [(Value::Null, "nvidia-smi"), (json!(4294967295_u64), "nvidia-smi"),
+                               (json!(4294967296_u64), "estimated")] {
+            step.readings.push(sample(id, free, source));
+            assert!(step.verification_evidence(&[2, step.readings.len()], false).is_err());
         }
         Ok(())
     }

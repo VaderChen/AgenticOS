@@ -7,5 +7,12 @@
 !linux/media/protocol.h
 !linux/media/video-decode.c
 !linux/media/video-frame.h
+!linux/media/yourdesk-video.c
+!linux/media/yourdesk-encode.h
+!linux/media/yourdesk-benchmark.h
+!linux/media/yourdesk-vpp.h
 !linux/webview/
 !linux/webview/dma-frame.h
+
+!linux/graphics/
+!linux/graphics/pixels.h

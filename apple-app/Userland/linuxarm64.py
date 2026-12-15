@@ -10,6 +10,7 @@ import json
 import linux_seccomp
 from weakref import WeakValueDictionary, proxy
 from record_locks import RecordLocks
+from guest_identity import prepare_guest
 from file_views import FileViews
 from event_poll import EventPoll, EventWait
 from pid_namespace import NEWPID, PidNamespace
@@ -47,6 +48,7 @@ from sound import CONTROL, PcmStream, SoundCard, SoundControl
 from signals import SIGILL, UNCATCHABLE, SignalState
 from terminal import FIONBIO, PTS, PtyEnd, TerminalContext, TerminalTable
 from guest_shell import install_shell
+from guest_video import VideoDevice
 from host_metrics import cpu_stat, memory_info
 from external_volumes import ExternalVolumes, MOUNT_TABLES
 
@@ -1206,6 +1208,15 @@ class LinuxProcess:
             if self.trace:
                 print(f"open {path}", file=self.diagnostics)
             return self.new_fd(File(path, -1, device=self.devices[path], cloexec=cloexec))
+        if path in VideoDevice.paths:
+            if flags & 0x10000:
+                return -errno.ENOTDIR
+            decoder = VideoDevice(self.audio.library, path)
+            try:
+                return self.new_fd(File(path, -1, device=decoder, cloexec=cloexec))
+            except OSError:
+                decoder.close()
+                raise
         if self.audio.stat(path):
             if flags & 0x10000:
                 return -errno.ENOTDIR
@@ -1341,7 +1352,7 @@ class LinuxProcess:
                 for process in self.processes.values():
                     if process is not self:
                         process.poll_generation += 1
-        if isinstance(file.device, (VenusSocket, PcmStream)) or file.path == "graphics-client":
+        if isinstance(file.device, (VenusSocket, PcmStream, VideoDevice)) or file.path == "graphics-client":
             if not any(other.device is file.device and other.path == file.path
                        for process in self.processes.values() for table in process.descriptor_tables()
                        for other in table.values()):
@@ -1478,6 +1489,10 @@ class LinuxProcess:
     def ioctl(self, fd, operation, argument, *_):
         file = self.descriptor(fd)
         operation &= 0xffffffff
+        if isinstance(file.device, VideoDevice):
+            if operation != VideoDevice.operation:
+                return -errno.ENOTTY
+            return file.device.process(self, argument, borrow_guest_buffers, UC_PROT_READ, UC_PROT_WRITE)
         if isinstance(file.device, SeqPacket):
             if operation == 0x541b:  # FIONREAD
                 size = len(file.device.records[0][0]) if file.device.records else 0
@@ -3629,7 +3644,7 @@ class LinuxProcess:
                 while len(self.app_library_output) >= 5:
                     magic, kind, length = struct.unpack_from("<2sBH", self.app_library_output)
                     # 與 src/wire.rs 一致，只有網頁腳本可以超過一般訊框限制。
-                    limit = 44 * 1024 if kind == ord("h") else 16384
+                    limit = 56 * 1024 if kind == ord("h") else 16384
                     if magic != b"\xa5\x5a" or length > limit:
                         raise OSError("invalid application library frame")
                     end = 5 + length
@@ -4063,6 +4078,7 @@ def run_embedded(root, profile, control, wire, log, present, graphics, width, he
                                    present=present, graphics=graphics, width=width, height=height,
                                    surface=surface, create_surface=create_surface)
             process.open_webview = open_webview
+            prepare_guest(process.root, diagnostics)
             install_shell(process, Path(__file__).with_name("GuestShell"))
             print(f"display_framebuffer width={width} height={height}", file=diagnostics)
             entry = "/opt/agenticos/agenticos-desktop"
@@ -4114,6 +4130,7 @@ def main():
     source = process.host_path(args.arguments[0])
     try:
         if args.arguments[0] == "/opt/agenticos/agenticos-desktop":
+            prepare_guest(process.root, sys.stderr)
             install_shell(process, Path(__file__).with_name("GuestShell"))
         process.load(source, args.arguments)
         return process.run()

@@ -7,6 +7,9 @@ const locale = navigator.language.split("-")[0];
 installPdf();
 const translations = JSON.parse($("office-translations").content.textContent);
 const t = translations[locale] || translations.en;
+// 補充的四語標籤依序為繁中、日、韓、英。只拆解當前語言。
+const languageIndex = ({zh:0,ja:1,ko:2})[locale] ?? 3;
+const labels = (...sets) => sets[languageIndex].split("|");
 document.documentElement.lang = locale === "zh" ? "zh-TW" : locale in translations ? locale : "en";
 const ids = ["new","open","save","sheet-label","input-label","apply","up","down","left","right","confirm-title","cancel","discard"];
 ids.forEach((id, i) => { $(id).textContent = t[i]; });
@@ -26,21 +29,24 @@ const host = bridge && {postMessage(message,current){
 const input = $("input"), dialog = $("confirm"), grid = $("grid"), sheetPicker = $("sheet");
 const sheetTabs = $("sheet-tabs"), nameDialog = $("sheet-name-dialog"), sheetName = $("sheet-name");
 let tabChange = null;
-const fillLabels = ({
-  zh:["向下填滿","向右填滿","向上填滿","向左填滿","無法填滿，請檢查範圍與來源。"],
-  ja:["下方向へコピー","右方向へコピー","上方向へコピー","左方向へコピー","コピー元と範囲を確認してください。"],
-  ko:["아래쪽 채우기","오른쪽 채우기","위쪽 채우기","왼쪽 채우기","원본과 범위를 확인하세요."]
-})[locale] || ["Fill down","Fill right","Fill up","Fill left","Cannot fill. Check the source and range."];
+const fillLabels = labels(
+  "向下填滿|向右填滿|向上填滿|向左填滿|無法填滿，請檢查範圍與來源。",
+  "下方向へコピー|右方向へコピー|上方向へコピー|左方向へコピー|コピー元と範囲を確認してください。",
+  "아래쪽 채우기|오른쪽 채우기|위쪽 채우기|왼쪽 채우기|원본과 범위를 확인하세요.",
+  "Fill down|Fill right|Fill up|Fill left|Cannot fill. Check the source and range."
+);
 const fillMode = createElement("select");
-const modes = ({
-  zh:["一般填滿","等差數列","只填空白","循環長度"],
-  ja:["通常のコピー","等差数列","空白のみ","周期"],
-  ko:["일반 채우기","등차수열","빈 셀만","반복 주기"]
-})[locale] || ["Normal fill","Linear series","Fill blanks only","Cycle length"];
+const modes = labels(
+  "一般填滿|等差數列|等比數列|只填空白|線性內插|線性趨勢|編號遞增|每天|週一至週五|每週|每月|每季|每年|月底|月底平日|循環長度",
+  "通常のコピー|等差数列|等比数列|空白のみ|線形補間|線形トレンド|連番|毎日|平日|毎週|毎月|四半期|毎年|月末|月末の平日|周期",
+  "일반 채우기|등차수열|등비수열|빈 셀만|선형 보간|선형 추세|일련번호|매일|평일|매주|매월|분기별|매년|월말|마지막 평일|반복 주기",
+  "Normal fill|Linear series|Growth series|Fill blanks only|Linear interpolation|Linear trend|Serial IDs|Daily|Weekdays|Weekly|Monthly|Quarterly|Yearly|Month end|Last weekday|Cycle length"
+);
 fillMode.id = "fill-mode";
 aria(fillMode,"label",modes.join(" / "));
-// 前三項沿用既有模式，其後依序列出 2 至 31 格的循環長度。
-for (let i=0;i<33;i++) fillMode.add(new Option(i<3 ? modes[i] : modes[3]+" "+(i-1)));
+const fillKeys = ["","series","growth","blanks_only","interpolate","trend","serial","day","weekday","week","month","quarter","year","month_end","last_weekday"];
+fillKeys.forEach((key,i)=>fillMode.add(new Option(modes[i],key)));
+for (let i=2;i<=31;i++) fillMode.add(new Option(modes[fillKeys.length]+" "+i,i));
 $("sheet-rename").before(fillMode);
 const fillIds = ["fill-down","fill-right","fill-up","fill-left"];
 for (const [i,id] of fillIds.entries()) {
@@ -49,17 +55,18 @@ for (const [i,id] of fillIds.entries()) {
   if (i < 2) aria(button,"keyshortcuts",i ? "Control+R Meta+R" : "Control+D Meta+D");
   $("sheet-rename").before(button);
   button.textContent = fillLabels[i];
-  aria(button,"description","Shift · "+modes[1]+" · Alt/⌥ · "+modes[2]);
-  button.onclick = event => fill(id.slice(5),event.shiftKey ? 1 : event.altKey ? 2 : fillMode.selectedIndex);
+  aria(button,"description","Shift · "+modes[1]+" · Alt/⌥ · "+modes[fillKeys.indexOf("blanks_only")]);
+  button.onclick = event => fill(id.slice(5),event.shiftKey ? "series" : event.altKey ? "blanks_only" : fillMode.value);
 }
 const extraPaste=createElement("button");
 extraPaste.id=extraPaste.dataset.aosIcon="transpose";
 $("values").after(extraPaste);
-const [valuesLabel,transposeLabel,skipLabel]=({
-  zh:["只貼上值","轉置貼上","略過空白"],
-  ja:["値のみ貼り付け","行列を入れ替えて貼り付け","空白セルを無視"],
-  ko:["값만 붙여넣기","행과 열을 바꿔 붙여넣기","빈 셀 건너뛰기"]
-})[locale] || ["Paste values","Paste transposed","Skip blanks"];
+const [valuesLabel,transposeLabel,skipLabel]=labels(
+  "只貼上值|轉置貼上|略過空白",
+  "値のみ貼り付け|行列を入れ替えて貼り付け|空白セルを無視",
+  "값만 붙여넣기|행과 열을 바꿔 붙여넣기|빈 셀 건너뛰기",
+  "Paste values|Paste transposed|Skip blanks"
+);
 $("values").textContent=valuesLabel;
 extraPaste.textContent=transposeLabel;
 for (const id of ["paste","values","transpose"]) {
@@ -109,20 +116,25 @@ function columnName(n) {
 function position(r, c) { return columnName(view.column + c) + (view.row + r); }
 let anchor = null, selection = null, dragging = null;
 const address = $("address"), names = $("names");
-const namesTitle = ({zh:"命名範圍",ja:"名前付き範囲",ko:"이름이 지정된 범위"})[locale] || "Named ranges";
+const [namesTitle,nameHint,transposeHint]=labels(
+  "命名範圍|輸入名稱以命名選取範圍|轉置貼上請用複製，勿剪下。",
+  "名前付き範囲|選択範囲の名前を入力|転置にはコピーを使用してください。",
+  "이름이 지정된 범위|선택 영역의 이름 입력|행과 열을 바꾸려면 복사하세요.",
+  "Named ranges|Name the selection|Copy instead of cutting to transpose."
+);
 aria(names,"label",namesTitle);
 names.onchange=()=>{
   const name=names.value;
   names.selectedIndex=0;
   if (name) jump(name);
 };
-const [goLabel,invalidAddress] = ({
-  zh:["移至儲存格或範圍","請檢查工作表名稱與儲存格位址。"],
-  ja:["セルまたは範囲に移動","シート名とセル参照を確認してください。"],
-  ko:["셀 또는 범위로 이동","시트 이름과 셀 주소를 확인하세요."]
-})[locale] || ["Go to cell or range","Check the sheet name and cell reference."];
+const [goLabel,invalidAddress] = labels(
+  "移至儲存格或範圍|請檢查工作表名稱與儲存格位址。",
+  "セルまたは範囲に移動|シート名とセル参照を確認してください。",
+  "셀 또는 범위로 이동|시트 이름과 셀 주소를 확인하세요.",
+  "Go to cell or range|Check the sheet name and cell reference."
+);
 aria(address,"label",goLabel);
-const nameHint=({zh:"輸入新名稱以命名選取範圍",ja:"新しい名前を入力して選択範囲に名前を付けます",ko:"새 이름을 입력해 선택 영역에 이름 지정"})[locale] || "Type a new name to name the selection";
 address.title=goLabel+" (Ctrl+G / F5) · A1:B5 · "+nameHint;
 aria(address,"description",nameHint);
 address.onfocus=()=>{ clearTimeout(timer); address.select(); };
@@ -165,11 +177,12 @@ totals.id="range-summary";
 totals.style.cssText="display:flex;flex-wrap:wrap;justify-content:flex-end;max-height:22vh;overflow:auto;gap:3px 6px;font-variant-numeric:tabular-nums;font-size:13px;overflow-wrap:anywhere";
 $("file-state").before(totals);
 const fieldStyle="font:inherit;min-width:0;width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:inherit";
-const summaryLabels=({
-  zh:["平均","計數","加總","數值筆數","最小值","最大值","無法取得統計"],
-  ja:["平均","データの個数","合計","数値の個数","最小値","最大値","集計できません"],
-  ko:["평균","개수","합계","숫자 개수","최솟값","최댓값","통계를 가져올 수 없습니다"]
-})[locale] || ["Average","Count","Sum","Numbers","Min","Max","Statistics unavailable"];
+const summaryLabels=labels(
+  "平均|計數|加總|數值筆數|最小值|最大值|無法取得統計",
+  "平均|データの個数|合計|数値の個数|最小値|最大値|集計できません",
+  "평균|개수|합계|숫자 개수|최솟값|최댓값|통계를 가져올 수 없습니다",
+  "Average|Count|Sum|Numbers|Min|Max|Statistics unavailable"
+);
 const numberFormat=new Intl.NumberFormat(document.documentElement.lang,{maximumSignificantDigits:15});
 let summaryTimer;
 function updateSummary(){
@@ -385,7 +398,8 @@ function fill(direction,mode) {
   if (!view || busy || $("fill-"+direction).disabled) return;
   const {sheet,row,column} = sheetLocation();
   const area = selection || {sheet,row,column,bottom:row,right:column};
-  return operation("page",{fill:{...area,direction,series:mode===1||undefined,blanks_only:mode===2||undefined,cycle:mode>2?mode-1:undefined}});
+  const options = !mode ? {} : +mode ? {cycle:+mode} : fillKeys.indexOf(mode)>=fillKeys.indexOf("day") ? {date_step:mode} : {[mode]:true};
+  return operation("page",{fill:{...area,direction,...options}});
 }
 function fitsRequest(page,pending,steps) {
   return steps.length <= 64 && steps.reduce((n,step) => n+step.priorChanges.size,pending.size) <= 2048 &&
@@ -694,11 +708,12 @@ const manager = createElement("dialog");
 manager.id="name-manager";
 aria(manager,"labelledby","manager-title");
 document.body.append(manager);
-const nm=({
-  zh:["名稱管理員","新增名稱","名稱","範圍","活頁簿","參照到","新增","修改參照","刪除","刪除後，引用此名稱的公式可能失效。","確認刪除","請檢查名稱、作用域與參照。","使用選取範圍"],
-  ja:["名前の管理","新しい名前","名前","範囲","ブック","参照範囲","追加","参照を変更","削除","この名前を参照する数式が無効になる可能性があります。","削除を確認","名前、範囲、参照を確認してください。","選択範囲を使用"],
-  ko:["이름 관리자","새 이름","이름","범위","통합 문서","참조 대상","추가","참조 변경","삭제","이 이름을 참조하는 수식이 잘못될 수 있습니다.","삭제 확인","이름, 범위 및 참조를 확인하세요.","선택 영역 사용"]
-})[locale] || ["Name Manager","New name","Name","Scope","Workbook","Refers to","Add","Update reference","Delete","Deleting this name may break formulas that use it.","Confirm deletion","Check the name, scope and reference.","Use selection"];
+const nm=labels(
+  "名稱管理員|新增名稱|名稱|範圍|活頁簿|參照到|新增|修改參照|刪除|刪除後，引用此名稱的公式可能失效。|確認刪除|請檢查名稱、作用域與參照。|使用選取範圍",
+  "名前の管理|新しい名前|名前|範囲|ブック|参照範囲|追加|参照を変更|削除|この名前を参照する数式が無効になる可能性があります。|削除を確認|名前、範囲、参照を確認してください。|選択範囲を使用",
+  "이름 관리자|새 이름|이름|범위|통합 문서|참조 대상|추가|참조 변경|삭제|이 이름을 참조하는 수식이 잘못될 수 있습니다.|삭제 확인|이름, 범위 및 참조를 확인하세요.|선택 영역 사용",
+  "Name Manager|New name|Name|Scope|Workbook|Refers to|Add|Update reference|Delete|Deleting this name may break formulas that use it.|Confirm deletion|Check the name, scope and reference.|Use selection"
+);
 $("manage-names").textContent=nm[0];
 $("manage-names").onclick=()=>manageNames();
 function rangeReference(area) {
@@ -707,10 +722,12 @@ function rangeReference(area) {
     (bottom===row && right===column ? "" : ":"+columnName(right)+bottom);
 }
 // 插入名稱只編輯公式草稿。確認儲存格時才套用變更與重算。
-const [insertTitle,filterTitle,insertLabel]=({
-  zh:["插入名稱","搜尋名稱","插入"],ja:["名前の貼り付け","名前を検索","挿入"],
-  ko:["이름 붙여넣기","이름 검색","삽입"]
-})[locale] || ["Paste Name","Search names","Insert"];
+const [insertTitle,filterTitle,insertLabel]=labels(
+  "插入名稱|搜尋名稱|插入",
+  "名前の貼り付け|名前を検索|挿入",
+  "이름 붙여넣기|이름 검색|삽입",
+  "Paste Name|Search names|Insert"
+);
 const insertButton=createElement("button");
 insertButton.id="insert-name";
 insertButton.textContent=insertTitle;
@@ -728,7 +745,12 @@ function namePages(modal,filter,list,show){
   const sheet=view, stack=[];
   const nav=createElement("div");
   nav.className="actions";
-  const [back,forward]=({zh:["上一頁","下一頁"],ja:["前のページ","次のページ"],ko:["이전 페이지","다음 페이지"]})[locale] || ["Previous","Next"];
+  const [back,forward]=labels(
+  "上一頁|下一頁",
+  "前のページ|次のページ",
+  "이전 페이지|다음 페이지",
+  "Previous|Next"
+);
   const button=(text,id)=>{
     const el=createElement("button");
     el.id=filter.id+"-"+id;
@@ -1164,7 +1186,7 @@ async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
     if (key==="v" && !editing && response.startsWith("G\n")) {
       const grid=JSON.parse(response.slice(2));
       if (transpose && grid.cut) {
-        status(({zh:"轉置貼上請使用複製，不能使用剪下。",ja:"転置にはコピーを使用してください。",ko:"행과 열을 바꾸려면 복사하세요."})[locale] || "Copy instead of cutting to transpose.");
+        status(transposeHint);
         return;
       }
       const table=valuesOnly ? grid.values : grid;

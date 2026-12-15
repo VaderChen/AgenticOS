@@ -2,6 +2,53 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 列與欄互轉
+
+「列轉欄」把 `[{"甲":1,"乙":null},{"乙":3,"甲":2}]` 轉成 `{"甲":[1,2],"乙":[null,3]}`。「欄轉列」依欄名順序重建每筆物件。第一列決定欄序和欄名的跳脫寫法。數值原文、巢狀內容和明確填入的 `null` 都會保留。
+
+每列須有相同欄位，欄名不可重複，最多 4096 欄。各欄須為非空且等長的陣列。空資料以 `[]` 和 `{}` 互轉。缺欄、空物件列或空欄陣列會顯示錯誤，以免遺失筆數或欄名。輸入上限為 1 MiB，輸出上限為 4 MiB。
+
+```sh
+agenticos --json-tools to-columns < rows.json
+agenticos --json-tools from-columns < columns.json
+agenticos --transform '[{"op":"json","mode":"to-columns"}]' < rows.json
+```
+
+本機 MCP 可呼叫 `json_tools`，在 `text` 傳入 JSON 字串，`mode` 選用 `to-columns` 或 `from-columns`。
+
+## 物件與鍵值對互轉
+
+按「物件 → 鍵值對」把最外層物件轉成陣列，每一項依序放入鍵名和值。按「鍵值對 → 物件」可反向轉換。這適合核對同名欄位或將物件交給陣列工具處理。例如 `{"a":1,"a":2}` 會得到 `[["a",1],["a",2]]`。
+
+兩個方向都保留鍵名順序、重複鍵、字串跳脫寫法和數值原文，只移除字串外的排版空白。反向轉換的每一項必須正好有兩個元素，第一個必須是字串。若接收端會合併同名鍵，請保留鍵值對陣列。物件轉成鍵值對會增加一層巢狀，輸出最多 128 層。
+
+```sh
+printf '%s' '{"a":1,"a":2}' | agenticos --json-tools entries
+printf '%s' '[["a",1],["a",2]]' | agenticos --json-tools from-entries
+printf '%s' '{"a":1,"b":2}' | agenticos --transform '[{"op":"json","mode":"entries"},{"op":"json","mode":"reverse"},{"op":"json","mode":"from-entries"}]'
+agenticos --local-tool json_tools '{"mode":"from-entries","text":"[[\"a\",1],[\"a\",2]]"}'
+```
+
+第三個範例會將欄位順序反轉，得到 `{"b":2,"a":1}`。本機 MCP 工具 `json_tools` 使用相同的 `mode` 與 `text` 參數。
+
+## 串接陣列
+
+在「比對 / 合併」選擇「串接陣列」。貼上兩份 JSON 陣列，按「預覽結果」即可依序接起來。只移除最外層的分界與字串外空白，重複項目、巢狀陣列及大整數均保留。例如 `[1,2]` 接 `[2,[3]]` 會得到 `[1,2,2,[3]]`。原本的「合併」仍依 JSON Merge Patch 規則替換陣列。
+
+```sh
+agenticos --json-tools concat first.json second.json
+agenticos --local-tool json_concat '{"text":"[1,2]","right":"[2,[3]]"}'
+echo '{"a":[1,2],"b":[2,3]}' | agenticos --transform '[{"op":"json_concat","pointer":"/a","right":{"pointer":"/b"}},{"op":"json","mode":"unique"}]'
+```
+
+桌面與 `--json-tools` 每份輸入上限為 1 MiB。本機 MCP 工具 `json_concat` 的 `text` 和 `right` 各接受最多 32 KiB 的 JSON 字串。資料流程的每步輸入及結果上限為 256 KiB。
+
+Agent 要合併兩頁已取得的工具結果，可用 `transform_tool_result` 將第一頁的呼叫 ID 傳給 `call_id`，並把以下陣列序列化為 `steps` 字串。將 `page2` 換成同一對話的第二頁呼叫 ID 或已保存的 `result_ref`。兩頁各取 `/rows`，再擷取每列的 `id`。一般 CLI 與 MCP 資料流程不接受呼叫 ID。
+
+```json
+[{"op":"json_concat","pointer":"/rows","right":{"call_id":"page2","pointer":"/rows"}},{"op":"pluck","pointer":"/id"}]
+```
+
 ## 反轉紀錄順序
 
 貼上 JSON 陣列後按「反轉順序」，或展開「JSONL」按「JSONL · 反轉順序」。若日誌原本依時間由舊到新排列，就能先看最新紀錄。這項操作只反轉最外層的順序，保留重複紀錄、物件鍵序、巢狀陣列和數值原文。輸出會移除字串外的排版空白，JSONL 會略過空白行。遇到無效資料時會指出原始行號，整批不輸出。
@@ -13,6 +60,18 @@ agenticos --transform '[{"op":"json","mode":"reverse-jsonl"},{"op":"json","mode"
 ```
 
 第一行輸出 `[4,4,[2,3],1]`。第三行先反轉再去重，重複紀錄保留原檔最後一次出現的那筆。MCP 使用 `json_tools`，將原文放入 `text`，`mode` 選 `reverse` 或 `reverse-jsonl`。
+
+## 統計出現次數
+
+貼上 JSON 陣列後按「出現次數」。若每行一筆，展開「JSONL」再按「JSONL · 出現次數」。兩種輸入都會產生 JSON 陣列，依次數由高到低排列，次數相同時依首次出現順序排列。比對規則與資料去重相同，保留第一筆的鍵序和原始數值寫法。空陣列或全空白的 JSONL 會得到 `[]`。
+
+```sh
+printf '%s\n' '["等待","成功","成功"]' | agenticos --json-tools frequency
+agenticos --json-tools frequency-jsonl events.jsonl
+agenticos --transform '[{"op":"json","mode":"frequency-jsonl"}]' < events.jsonl
+```
+
+第一行輸出 `[{"value":"成功","count":2},{"value":"等待","count":1}]`。MCP 使用 `json_tools`，將原文放入 `text`，`mode` 選 `frequency` 或 `frequency-jsonl`。
 
 ## 移除重複資料
 
@@ -292,6 +351,36 @@ Agent 可用 `cli:json_keys`，參數與 `cli:json_pointer` 相同。傳入 `tex
 索引從 0 開始，不接受前導零。路徑最多 256 個 UTF-8 位元組、32 層。遇到缺少欄位、索引超出範圍或指定鍵重複時會提示錯誤。值為 `null` 時會正常輸出 `null`。
 
 ## 批次取欄
+
+### 取出一欄
+
+在「批次取欄」選擇輸出方式。選「單欄陣列」可保留原始 JSON 型別與數字寫法，選「逐行清單」可將結果直接複製到「文字統計」。切回「欄位物件」會保留原有的欄名與分組設定。
+
+例如輸入 `{"items":[{"file":"圖10"},{"file":"圖2"},{"file":"圖10"}]}`，將陣列路徑設為 `/items`，JSON Pointer 設為 `/file`，再按「取值」。若輸入本身就是陣列，陣列路徑留白。若每筆已是要取出的值，JSON Pointer 也可留白。
+
+「產生步驟」會輸出 `pluck` 設定，可交給 CLI、MCP 的 `data_pipeline` 或 Agent 的 `transform_tool_result`。下例先取檔名，再去重與自然排序，得到「圖2」和「圖10」兩行。
+
+```sh
+printf '%s' '{"items":[{"file":"圖10"},{"file":"圖2"},{"file":"圖10"}]}' |
+  agenticos --transform '[{"op":"pluck","rows_pointer":"/items","pointer":"/file","lines":true},{"op":"text_lines","mode":"unique"},{"op":"text_lines","mode":"asc"}]'
+```
+
+`lines` 預設關閉。開啟後每筆以 LF 結尾，空字串保留一行，空陣列沒有輸出。數字、布林值和 `null` 使用原始文字，字串解除 JSON 跳脫。物件、陣列和含 CR 或 LF 的字串無法直接轉為單行，請改用「單欄陣列」。兩種模式都會在指定欄位不存在或鍵名有歧義時停止。
+
+### 依欄位去重並保留整筆紀錄
+
+在「批次取欄」選擇「去重留首筆」或「去重留末筆」，設定一到十六個欄位。例如將欄名填為 `device`，路徑填 `/device`，便能從多次取樣中保留每台設備的首筆或末筆資料。欄名用來識別條件，須互不重複。輸出會保留整筆原始紀錄，包含沒有指定的欄位。
+
+```sh
+printf '%s' '[{"device":"A","load":10},{"device":"B","load":20},{"device":"A","load":30}]' |
+  agenticos --transform '[{"op":"dedup","fields":[{"name":"device","pointer":"/device"}],"keep":"last"}]'
+```
+
+結果是 `[{"device":"B","load":20},{"device":"A","load":30}]`。位置依保留紀錄在輸入中的順序決定，不會自動依時間戳排序。省略 `keep` 時預設保留首筆。
+
+「產生步驟」可交給 MCP 的 `data_pipeline` 或 Agent 的 `transform_tool_result`。使用 `from: "jsonl"` 及 `rows_pointer` 時，各行的陣列一起去重。每個鍵必須是純量，數字保留原始寫法，字串先解碼再比對。缺少欄位或鍵不明確會中止整次操作。所有不同鍵的編碼合計上限為 256 KiB。
+
+### 分組計數
 
 勾選「分組計數」可依一到十六個欄位統計筆數。以訂單資料為例，將輸出欄名設為 `city`、路徑填 `/address/city`，再加一欄 `status`、路徑填 `/status`。按「分組計數」後，每個城市與狀態的組合只出現一次，`count` 表示該組筆數。按「產生步驟」可把同一份設定交給 CLI 或 Agent。
 

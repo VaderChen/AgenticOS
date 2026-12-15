@@ -9,7 +9,7 @@ import time
 binary, desktop, fonts = sys.argv[1:]
 names = ["desktop_workspaces", "desktop_move_window", "desktop_create_workspace",
          "desktop_switch_workspace", "desktop_close_workspace", "desktop_open_background", "desktop_open_group", "desktop_move_group",
-         "desktop_pair_windows", "desktop_window_geometry", "desktop_pair_ratio"]
+         "desktop_pair_windows", "desktop_window_geometry", "desktop_pair_ratio", "desktop_place_window"]
 ui = subprocess.Popen([desktop, fonts], env=dict(os.environ, AOS_VIRTUAL_DESKTOP_IPC="1"))
 try:
     for attempt in range(150):
@@ -52,6 +52,10 @@ try:
     call(36, 5, id="text-editor", target="2")
     call(37, 0)
     call(60, 9, id="terminal")
+    call(78, 9, id="calculator")
+    for n, placement in enumerate(["center","maximized","floating"],79):
+        call(n, 11, id="calculator", placement=placement)
+    call(82, 0)
     call(61, 8, axis="columns", first="calculator", second="text-editor")
     call(62, 9, id="calculator")
     call(63, 9, id="text-editor")
@@ -60,6 +64,9 @@ try:
         call(n, 10, axis=axis, first="calculator", second="text-editor", percent=percent)
         call(n+1, 9, id="calculator")
         call(n+2, 9, id="text-editor")
+    call(83, 11, id="calculator", placement="left")
+    call(84, 9, id="calculator")
+    call(85, 11, id="calculator", placement="top")
     call(76, 10, axis="columns", first="calculator", second="text-editor", percent="101")
     call(77, 9, id="calculator")
     call(65, 9, id="terminal")
@@ -125,6 +132,10 @@ try:
     assert results[35] == results[36] == results[37]
     assert results[37]["current"] == 1 and results[37]["desktops"][0] == results[2]["desktops"][0]
     assert {w["id"] for w in results[37]["desktops"][1]["windows"]} == {"calculator", "clock", "text-editor", "development"}
+    assert results[78] == results[81] and results[82] == results[37]
+    assert results[79]["placement"] == "center" and results[80]["placement"] == "maximized"
+    assert results[83] == results[84] == results[68]
+    assert results[85] == results[74]
     assert results[67]["position"] > results[61]["position"]
     assert results[68]["width"] > results[62]["width"]
     assert results[68]["x"] + results[68]["width"] < results[67]["position"] < results[69]["x"]
@@ -159,6 +170,18 @@ try:
     assert members(56) == [original - moved - {"monitor"}, {"monitor"}, moved]
     assert members(57) == [original, set(), set()]
     assert members(59) == [original]
+    def windows(*args):
+        return json.loads(subprocess.check_output([binary, "--windows", *args, "--json"], timeout=3))
+
+    before = windows("desktop", "move", "calculator", "new")
+    assert before["current"] == 1
+    for mode in ("center", "maximized", "floating"):
+        placed = windows("tile", "calculator", mode)
+        assert placed["placement"] == mode
+        assert placed == windows("geometry", "calculator")
+    assert windows("desktop", "list") == before
+    windows("desktop", "close", "2")
+    print("CLI 與 MCP 已核對背景置中、最大化、還原、位置讀回及獨立分隔線。")
     Path("/tmp/desktops-done").touch()
     assert ui.wait(timeout=3) == 0
     print("MCP 已驗證跨桌面整組搬移、背景群組開啟、衝突時整組不執行、重複要求、背景建立、移窗、切換、關閉、編號重排及八個桌面上限。")

@@ -57,7 +57,10 @@ pub fn alarm_schedule(time: &str, repeat: &str) -> anyhow::Result<(u16, u8)> {
     Ok((minute, weekdays))
 }
 
-pub const ACTIONS: [&str; 7] = ["skip", "unskip", "enable", "disable", "remove", "snooze", "dismiss"];
+pub const ACTIONS: [&str; 11] = [
+    "skip", "unskip", "enable", "disable", "remove", "snooze", "dismiss",
+    "snooze-5", "snooze-15", "snooze-30", "cancel-snooze",
+];
 
 pub(crate) struct Request<'a> {
     pub action: &'a str,
@@ -137,8 +140,9 @@ impl Request<'_> {
         let Some(alarm) = target else {
             return unknown();
         };
+        let snoozing = matches!(self.action, "snooze" | "snooze-5" | "snooze-15" | "snooze-30");
         if alarm.ringing
-            || (alarm.snoozed_until_unix_seconds.is_some() != (self.action == "snooze"))
+            || (alarm.snoozed_until_unix_seconds.is_some() != snoozing)
         {
             return unknown();
         }
@@ -160,7 +164,8 @@ impl Request<'_> {
             "unskip" => alarm.enabled && !alarm.weekdays.is_empty() && alarm.skipped_unix_seconds.is_none(),
             "enable" => alarm.enabled,
             "disable" => !alarm.enabled,
-            "dismiss" | "snooze" => true,
+            "dismiss" | "cancel-snooze" => true,
+            _ if snoozing => true,
             _ => false,
         };
         if !verified {

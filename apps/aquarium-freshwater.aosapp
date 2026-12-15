@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "media.aquarium-freshwater",
+  "category": "media",
+  "name": {
+    "en": "Freshwater Aquarium",
+    "zh-TW": "淡水水族箱",
+    "ja": "淡水水槽",
+    "ko": "민물 수족관"
+  },
+  "fields": [],
+  "actions": [],
+  "view": {
+    "type": "system",
+    "panel": "freshwater"
+  }
+}

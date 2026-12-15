@@ -102,7 +102,18 @@ inference_budget() {
 run_accelerated() {
     backend=$1 device=$2
     shift 2
-    inference_budget
+    pool_reuse_ubatch=
+    pool=/opt/agenticos/chat-web/modelpool
+    if [ "$bind" = 127.0.0.1 ] && [ "$backend" = cuda ] && [ "$device" = CUDA0 ] && [ -x "$pool" ] &&
+       [ -x /opt/agenticos/local-ai/image/current/engine/sd-server ] &&
+       [ "$(cat /opt/agenticos/local-ai/image/current/backend 2>/dev/null)" = cuda ]; then
+        # 模型池會在每次冷啟動重新取樣。這裡只傳設定檔上限，避免把當下的降載固定到服務重啟。
+        auto_threads=0
+        cache_limit=1536
+    else
+        pool=
+        inference_budget
+    fi
     # HIP 問答配置已有獨立量測的執行緒設定。
     if [ "$backend" != hip ] && [ "$auto_threads" -gt 0 ]; then
         set -- "$@" --threads "$auto_threads" --threads-batch "$auto_threads"
@@ -127,7 +138,11 @@ run_accelerated() {
                 # 較小的微批次能保留更接近文件末端的檢查點，減少追問時的重算。
                 if [ "${LLAMA_ARG_CACHE_RAM:-$cache_ram}" -ge 1536 ] 2>/dev/null &&
                    [ -z "${LLAMA_ARG_BATCH:-}" ] && [ -n "$reuse_ub" ]; then
-                    profile_ubatch=$reuse_ub
+                    if [ -z "$pool" ]; then
+                        profile_ubatch=$reuse_ub
+                    elif [ -z "${tuned_ubatch:-}${LLAMA_ARG_UBATCH:-}" ]; then
+                        pool_reuse_ubatch=$reuse_ub
+                    fi
                 fi
             fi
             if [ -n "$long_mtp" ] && [ "$requested" -gt "$context" ] 2>/dev/null; then
@@ -183,10 +198,9 @@ PROFILES
         register_backend "$$" "$backend" "$device"
         exec "$@"
     fi
-    pool=/opt/agenticos/chat-web/modelpool
-    if [ "$backend" = cuda ] && [ "$device" = CUDA0 ] && [ -x "$pool" ] &&
-       [ -x /opt/agenticos/local-ai/image/current/engine/sd-server ] &&
-       [ "$(cat /opt/agenticos/local-ai/image/current/backend 2>/dev/null)" = cuda ]; then
+    if [ -n "$pool" ]; then
+        AGENTICOS_POOL_REUSE_UBATCH=$pool_reuse_ubatch
+        export AGENTICOS_POOL_REUSE_UBATCH
         exec "$pool" "$model_id" "$device" "$@"
     fi
     "$@" &

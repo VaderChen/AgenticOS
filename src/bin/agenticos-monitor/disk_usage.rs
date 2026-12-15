@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "用法  agenticos-monitor disk-usage 絕對路徑 [1–16] [--files] [--types] [--ages] [--json] [--progress]";
+const USAGE: &str = "用法  agenticos-monitor disk-usage 絕對路徑 [1–16] [--files] [--empty-dirs] [--types] [--ages] [--sizes] [--json] [--progress]";
 const MAX_RANKED: usize = 16;
 const UI_AGE_RANKED: usize = 8;
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -79,6 +79,7 @@ struct Frame {
     inode: u64,
     entries: Dir,
     path_len: usize,
+    empty_bytes: Option<u64>,
 }
 
 struct Scan {
@@ -158,6 +159,7 @@ impl Scan {
                 inode: info.inode,
                 entries,
                 path_len: 0,
+                empty_bytes: Some(info.bytes),
             }),
             Err(_) => {
                 self.read_errors += 1;
@@ -189,12 +191,22 @@ struct Report {
     duplicate_links: u64,
     mount_ids: bool,
     largest: Vec<Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_directories: Option<EmptyDirectories>,
     #[serde(flatten)]
     files: Option<FileRanking>,
     #[serde(skip_serializing_if = "Option::is_none")]
     categories: Option<Vec<CategoryRow>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ages: Option<AgeSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sizes: Option<SizeSummary>,
+}
+
+#[derive(Serialize)]
+struct EmptyDirectories {
+    count: u64,
+    largest: Vec<Row>,
 }
 
 #[derive(Serialize)]
@@ -203,54 +215,7 @@ struct FileRanking {
     largest_files: Vec<Row>,
 }
 
-#[derive(Clone, Copy)]
-#[repr(usize)]
-enum Category {
-    Images, Audio, Video, Documents, Archives, Packages, DiskImages, Models, Code, HardLinks, Other, Metadata,
-}
-
-impl Category {
-    const ALL: [(Self, &'static str); 12] = [
-        (Self::Images, "images"), (Self::Audio, "audio"), (Self::Video, "video"),
-        (Self::Documents, "documents"), (Self::Archives, "archives"), (Self::Packages, "packages"),
-        (Self::DiskImages, "disk-images"), (Self::Models, "models"), (Self::Code, "code"),
-        (Self::HardLinks, "hard-links"), (Self::Other, "other"), (Self::Metadata, "metadata"),
-    ];
-
-    fn for_name(name: &[u8]) -> Self {
-        let Some(dot) = name.iter().rposition(|byte| *byte == b'.').filter(|dot| *dot > 0) else {
-            return Self::Other;
-        };
-        let ext = &name[dot + 1..];
-        let mut lower = [0; 16];
-        let Some(lower) = lower.get_mut(..ext.len()) else {
-            return Self::Other;
-        };
-        lower.copy_from_slice(ext);
-        lower.make_ascii_lowercase();
-        match &*lower {
-            b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"svg" | b"bmp" | b"tif" | b"tiff"
-            | b"heic" | b"heif" | b"avif" | b"ico" | b"dng" => Self::Images,
-            b"mp3" | b"wav" | b"flac" | b"aac" | b"m4a" | b"ogg" | b"opus" | b"aiff" | b"alac" => Self::Audio,
-            b"mp4" | b"m4v" | b"mkv" | b"webm" | b"mov" | b"avi" | b"mpg" | b"mpeg" | b"wmv"
-            | b"flv" | b"m2ts" | b"ogv" => Self::Video,
-            b"txt" | b"md" | b"pdf" | b"rtf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt"
-            | b"pptx" | b"odt" | b"ods" | b"odp" | b"pages" | b"numbers" | b"key" | b"epub"
-            | b"csv" | b"log" => Self::Documents,
-            b"zip" | b"tar" | b"gz" | b"bz2" | b"xz" | b"zst" | b"7z" | b"rar" | b"tgz"
-            | b"tbz2" | b"txz" => Self::Archives,
-            b"apk" | b"aosapp" | b"deb" | b"rpm" | b"appimage" | b"flatpak" | b"msi" | b"pkg" => Self::Packages,
-            b"iso" | b"img" | b"dmg" | b"qcow" | b"qcow2" | b"vdi" | b"vmdk" | b"vhd" | b"vhdx"
-            | b"ext4" | b"squashfs" | b"raw" => Self::DiskImages,
-            b"gguf" | b"safetensors" | b"onnx" | b"tflite" | b"mlmodel" => Self::Models,
-            b"c" | b"h" | b"cc" | b"cpp" | b"hpp" | b"rs" | b"zig" | b"go" | b"sh" | b"ps1"
-            | b"js" | b"jsx" | b"ts" | b"tsx" | b"py" | b"rb" | b"php" | b"swift" | b"java"
-            | b"kt" | b"cs" | b"html" | b"css" | b"sql" | b"json" | b"yaml" | b"yml" | b"toml"
-            | b"xml" => Self::Code,
-            _ => Self::Other,
-        }
-    }
-}
+use agenticos::file_category::Category;
 
 #[derive(Default)]
 struct CategoryTotal { allocated_bytes: u64, items: u64, files_count: u64, largest: Vec<Ranked> }
@@ -315,29 +280,74 @@ fn age_bucket(now: i64, modified: Option<i64>) -> usize {
 }
 
 #[derive(Default)]
-struct AgeBucket {
+struct FileBucket {
     bytes: u64,
     items: u64,
     files_count: u64,
     largest: Vec<Ranked>,
 }
 
+const SIZE_KEYS: [&str; 6] = ["zero", "under_1m", "1m_10m", "10m_100m", "100m_1g", "at_least_1g"];
+
+fn size_bucket(bytes: u64) -> usize {
+    const MIB: u64 = 1 << 20;
+    [1, MIB, 10 * MIB, 100 * MIB, 1024 * MIB].partition_point(|&bound| bytes >= bound)
+}
+
+impl FileBucket {
+    fn record(&mut self, bytes: u64, path: Option<&[u8]>, limit: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.items += 1;
+        if let Some(path) = path {
+            self.files_count += 1;
+            rank_item(&mut self.largest, limit, path, bytes, FileType::RegularFile);
+        }
+    }
+
+    fn ranking(self, include: bool) -> Option<FileRanking> {
+        include.then(|| FileRanking {
+            files_count: self.files_count, largest_files: ranking_rows(self.largest),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct SizeSummary {
+    allocated_bytes: u64,
+    buckets: Vec<SizeRow>,
+}
+
+#[derive(Serialize)]
+struct SizeRow {
+    range: &'static str,
+    allocated_bytes: u64,
+    items: u64,
+    #[serde(flatten)]
+    files: Option<FileRanking>,
+}
+
+impl SizeSummary {
+    fn collect(groups: [FileBucket; SIZE_KEYS.len()], include: bool) -> Self {
+        let allocated_bytes = groups.iter().fold(0_u64, |n, g| n.saturating_add(g.bytes));
+        let buckets = SIZE_KEYS.into_iter().zip(groups).filter(|(_, g)| g.items != 0)
+            .map(|(range, g)| SizeRow {
+                range, allocated_bytes: g.bytes, items: g.items, files: g.ranking(include),
+            }).collect();
+        Self { allocated_bytes, buckets }
+    }
+}
+
 struct FileAges {
     now: i64,
     rank_limit: usize,
     include_files: bool,
-    buckets: [AgeBucket; AGE_KEYS.len()],
+    buckets: [FileBucket; AGE_KEYS.len()],
 }
 
 impl FileAges {
     fn add(&mut self, info: Usage, path: Option<&[u8]>) {
         let bucket = &mut self.buckets[age_bucket(self.now, info.modified)];
-        bucket.bytes = bucket.bytes.saturating_add(info.bytes);
-        bucket.items += 1;
-        if let Some(path) = path {
-            bucket.files_count += 1;
-            rank_item(&mut bucket.largest, self.rank_limit, path, info.bytes, FileType::RegularFile);
-        }
+        bucket.record(info.bytes, path, self.rank_limit);
     }
 
     fn summary(self) -> AgeSummary {
@@ -345,9 +355,7 @@ impl FileAges {
         let buckets = AGE_KEYS.into_iter().zip(self.buckets).filter_map(|(period, bucket)| {
             (bucket.items != 0).then(|| AgeRow {
                 period, allocated_bytes: bucket.bytes, items: bucket.items,
-                files: self.include_files.then(|| FileRanking {
-                    files_count: bucket.files_count, largest_files: ranking_rows(bucket.largest),
-                }),
+                files: bucket.ranking(self.include_files),
             })
         }).collect();
         AgeSummary { reference_unix_seconds: self.now, allocated_bytes, buckets }
@@ -431,16 +439,18 @@ impl ScanProgress<'_> {
 }
 
 struct ScanOptions {
+    empty_dirs: bool,
     limit: usize,
     expected: Option<(fs::Dev, u64)>,
     file_paths: Option<usize>,
     types: bool,
     type_limit: Option<usize>,
     age_limit: Option<usize>,
+    size_limit: Option<usize>,
 }
 
 fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback<'_>>) -> Result<Report> {
-    let ScanOptions { limit, expected, file_paths, types, type_limit, age_limit } = options;
+    let ScanOptions { empty_dirs, limit, expected, file_paths, types, type_limit, age_limit, size_limit } = options;
     let path: PathBuf = path.components().collect();
     let root = fs::open(&path, DIRECTORY, Mode::empty()).context("無法開啟指定目錄")?;
     let info =
@@ -472,10 +482,13 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
     let mut files = Vec::new();
     let mut files_count = 0;
     let mut relative = Vec::new();
+    let mut empty_count = 0;
+    let mut empty_rows = Vec::new();
     let mut ages = age_limit.map(|rank_limit| FileAges {
         now: chrono::Utc::now().timestamp(), rank_limit, include_files: file_paths.is_some(),
         buckets: Default::default(),
     });
+    let mut sizes: [FileBucket; SIZE_KEYS.len()] = Default::default();
     let mut rank_file = |name: &[u8], basename: &[u8], info: Usage, categories: &mut Option<Categories>| {
         let rank_path = file_paths.filter(|&max| name.len() <= max).map(|_| name);
         if let Some(path) = rank_path {
@@ -484,6 +497,9 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         }
         if let Some(types) = categories {
             types.record(basename, info, rank_path, type_limit);
+        }
+        if let Some(limit) = size_limit {
+            sizes[size_bucket(info.bytes)].record(info.bytes, rank_path, limit);
         }
         if let Some(ages) = &mut ages {
             ages.add(info, rank_path);
@@ -507,7 +523,7 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         progress.add(bytes)?;
         if regular { rank_file(name.to_bytes(), name.to_bytes(), child, &mut scan.categories); }
         if let Some(mut frame) = frame {
-            if file_paths.is_some() {
+            if empty_dirs || file_paths.is_some() {
                 relative.clear();
                 relative.extend_from_slice(name.to_bytes());
                 frame.path_len = relative.len();
@@ -517,6 +533,14 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         while let Some(frame) = stack.last_mut() {
             let parent_len = frame.path_len;
             let Some(entry) = frame.entries.read() else {
+                // 完整讀到結尾才列入。讀取失敗的目錄會從下方的錯誤分支退出。
+                if empty_dirs && let Some(allocated) = frame.empty_bytes
+                    && file_paths.is_none_or(|max| parent_len <= max) {
+                    empty_count += 1;
+                    if parent_len < libc::PATH_MAX as usize {
+                        rank_item(&mut empty_rows, limit, &relative[..parent_len], allocated, FileType::Directory);
+                    }
+                }
                 stack.pop();
                 continue;
             };
@@ -529,13 +553,15 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
             if matches!(item.to_bytes(), b"." | b"..") {
                 continue;
             }
+            // 即使項目隱藏、無法取得資訊或跨掛載點，父目錄也已確認非空。
+            frame.empty_bytes = None;
             let Some(info) = scan.entry(&frame.entries, item) else {
                 continue;
             };
             let parent = &stack.last().expect("目錄堆疊仍有目前的目錄").entries;
             let (more, frame, regular) = scan.descend(&stack, parent, item, info);
             progress.add(more)?;
-            if file_paths.is_some() && (frame.is_some() || regular) {
+            if (empty_dirs && frame.is_some()) || (file_paths.is_some() && (frame.is_some() || regular)) {
                 relative.truncate(parent_len);
                 relative.push(b'/');
                 relative.extend_from_slice(item.to_bytes());
@@ -561,9 +587,13 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         duplicate_links: scan.duplicate_links,
         mount_ids: info.mount.is_some(),
         largest: ranking_rows(largest),
+        empty_directories: empty_dirs.then(|| EmptyDirectories {
+            count: empty_count, largest: ranking_rows(empty_rows),
+        }),
         files: file_paths.map(|_| FileRanking { files_count, largest_files: ranking_rows(files) }),
         categories: scan.categories.map(|totals| totals.rows(type_limit.is_some())),
         ages: ages.map(FileAges::summary),
+        sizes: size_limit.map(|_| SizeSummary::collect(sizes, file_paths.is_some())),
     })
 }
 
@@ -580,6 +610,10 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
     // 保留摘要首行，舊桌面可繼續只讀取總計。
     writeln!(out, "R")?;
     write_ui_rows(&report.largest, out)?;
+    if let Some(empty) = &report.empty_directories {
+        writeln!(out, "E\t{}", empty.count)?;
+        write_ui_rows(&empty.largest, out)?;
+    }
     if let Some(files) = &report.files {
         writeln!(out, "F\t{}", files.files_count)?;
         write_ui_rows(&files.largest_files, out)?;
@@ -604,6 +638,14 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
         for row in &ages.buckets {
             let Some(files) = &row.files else { continue; };
             writeln!(out, "B\t{}\t{}\t{}\t{}", row.period, row.allocated_bytes, row.items, files.files_count)?;
+            write_ui_rows(&files.largest_files, out)?;
+        }
+    }
+    if let Some(sizes) = &report.sizes {
+        writeln!(out, "S\t{}", sizes.allocated_bytes)?;
+        for row in &sizes.buckets {
+            let Some(files) = &row.files else { continue; };
+            writeln!(out, "B\t{}\t{}\t{}\t{}", row.range, row.allocated_bytes, row.items, files.files_count)?;
             write_ui_rows(&files.largest_files, out)?;
         }
     }
@@ -636,7 +678,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let mut option = args.next();
     if option.as_deref().is_some_and(|arg| arg == "--ui-summary" || arg == "--ui-progress" ||
-        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups") {
+        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups" || arg == "--ui-empty" || arg == "--ui-sizes") {
         let identity = args.next().context(USAGE)?;
         let (device, inode) = identity
             .to_str()
@@ -649,6 +691,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             out.flush()
         };
         let mode = option.as_deref().and_then(std::ffi::OsStr::to_str);
+        let sizes = mode == Some("--ui-sizes");
+        let empty_dirs = sizes || mode == Some("--ui-empty");
+        let mode = if empty_dirs { Some("--ui-groups") } else { mode };
         let callback = (mode != Some("--ui-summary"))
             .then_some(&mut report_progress as ProgressCallback<'_>);
         let prefix: PathBuf = path.components().collect();
@@ -656,9 +701,10 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         let file_paths = matches!(mode, Some("--ui-rankings" | "--ui-categories" | "--ui-ages" | "--ui-groups")).then(||
             (libc::PATH_MAX as usize - 1).saturating_sub(prefix_len));
         let options = ScanOptions {
-            limit: MAX_RANKED, expected: Some((device.parse()?, inode.parse()?)), file_paths,
+            empty_dirs, limit: MAX_RANKED, expected: Some((device.parse()?, inode.parse()?)), file_paths,
             types: matches!(mode, Some("--ui-categories" | "--ui-ages" | "--ui-groups")),
             type_limit: (mode == Some("--ui-groups")).then_some(UI_AGE_RANKED),
+            size_limit: sizes.then_some(UI_AGE_RANKED),
             age_limit: matches!(mode, Some("--ui-ages" | "--ui-groups")).then_some(UI_AGE_RANKED),
         };
         match children(&path, options, callback) {
@@ -687,13 +733,17 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
         _ => 10,
     };
+    let mut empty_dirs = false;
+    let mut sizes = false;
     let (mut json, mut show_progress, mut files, mut types, mut ages) = (false, false, false, false, false);
     for flag in option.into_iter().chain(args) {
         match flag.to_str() {
             Some("--json") if !json => json = true,
             Some("--progress") if !show_progress => show_progress = true,
+            Some("--empty-dirs") if !empty_dirs => empty_dirs = true,
             Some("--files") if !files => files = true,
             Some("--types") if !types => types = true,
+            Some("--sizes") if !sizes => sizes = true,
             Some("--ages") if !ages => ages = true,
             _ => anyhow::bail!(USAGE),
         }
@@ -705,7 +755,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     };
     let callback = show_progress.then_some(&mut report_progress as ProgressCallback<'_>);
     let options = ScanOptions {
-        limit, expected: None, file_paths: files.then_some(usize::MAX), types, type_limit: (files && types).then_some(limit), age_limit: ages.then_some(limit),
+        empty_dirs, limit, expected: None, file_paths: files.then_some(usize::MAX), types, type_limit: (files && types).then_some(limit), age_limit: ages.then_some(limit), size_limit: sizes.then_some(limit),
     };
     let report = children(&path, options, callback)?;
     if json {
@@ -740,7 +790,22 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                 }
             }
         }
-        if files || (!types && !ages) {
+        if let Some(sizes) = report.sizes {
+            println!("ALLOCATED\tITEMS\tSIZE_RANGE");
+            for row in sizes.buckets {
+                println!("{}\t{}\t{}", size(row.allocated_bytes), row.items, row.range);
+                if let Some(files) = row.files {
+                    for file in files.largest_files {
+                        print_row(file, "  ");
+                    }
+                }
+            }
+        }
+        if let Some(empty) = report.empty_directories {
+            println!("空資料夾 {} 個，列出 {} 個", empty.count, empty.largest.len());
+            for row in empty.largest { print_row(row, ""); }
+        }
+        if files || (!types && !ages && !sizes && !empty_dirs) {
             println!("ALLOCATED\tTYPE\tNAME");
             for row in report.files.map_or(report.largest, |files| files.largest_files) {
                 print_row(row, "");

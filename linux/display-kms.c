@@ -77,8 +77,9 @@ struct ReadableScanout {
   size_t length;
   uint32_t pitch,offset;
   int fd;
+  uint8_t *mapping;
 };
-struct KmsCursorBuffer { uint32_t handle,width,height,outline,fill; };
+struct KmsCursorBuffer { uint32_t handle,width,height,outline,fill; enum CursorShape shape; };
 struct DisplayKms {
   int fd;
   struct Crtc original;
@@ -122,13 +123,15 @@ static struct KmsCursorBuffer create_cursor_buffer(int fd,const struct DesktopCu
     if (pixels != MAP_FAILED) {
       memset(pixels,0,(size_t)(width*height*4));
       for (unsigned y = 0; y < CURSOR_HEIGHT; ++y) {
-        for (unsigned x = 0; desktop_cursor_covers(x,y); ++x) {
-          uint32_t rgb = desktop_cursor_outline(x,y) ? image->outline : image->fill;
+        for (unsigned x = 0; x<CURSOR_WIDTH; ++x) {
+          unsigned pixel=cursor_pixel(image->shape,x,y);
+          if (!pixel) continue;
+          uint32_t rgb = pixel==1 ? image->outline : image->fill;
           pixels[y*width+x] = 0xff000000u | (rgb & 0xffffffu);
         }
       }
       munmap(pixels,(size_t)buffer.size);
-      return (struct KmsCursorBuffer){buffer.handle,(uint32_t)width,(uint32_t)height,image->outline,image->fill};
+      return (struct KmsCursorBuffer){buffer.handle,(uint32_t)width,(uint32_t)height,image->outline,image->fill,image->shape};
     }
   }
   destroy_cursor_buffer(fd,buffer.handle);
@@ -162,7 +165,7 @@ enum CursorOutput display_kms_cursor(struct DisplayKms *kms,const struct Desktop
     return hide_cursor(kms) ? CURSOR_SOFTWARE : CURSOR_FAILED;
 
   struct KmsCursorBuffer prior = kms->cursor.image;
-  bool replacement = !prior.handle || prior.outline != image->outline || prior.fill != image->fill;
+  bool replacement = !prior.handle || prior.outline != image->outline || prior.fill != image->fill || prior.shape != image->shape;
   struct KmsCursorBuffer next = replacement ? create_cursor_buffer(kms->fd,image) : prior;
   if (!next.handle) goto fallback;
   if (defer && !kms->cursor.visible) {
@@ -171,8 +174,9 @@ enum CursorOutput display_kms_cursor(struct DisplayKms *kms,const struct Desktop
     kms->cursor.image = next;
     return CURSOR_PREPARED;
   }
-  if (!kms->cursor.visible || image->x != kms->cursor.x || image->y != kms->cursor.y) {
-    struct CursorRequest move = {.flags=DRM_CURSOR_MOVE,.x=(int32_t)image->x,.y=(int32_t)image->y};
+  if (!kms->cursor.visible || prior.shape != image->shape || image->x != kms->cursor.x || image->y != kms->cursor.y) {
+    struct CursorRequest move = {.flags=DRM_CURSOR_MOVE,.x=(int32_t)image->x-cursor_hot_x(image->shape),
+                                 .y=(int32_t)image->y-cursor_hot_y(image->shape)};
     if (!cursor_request(kms,move)) goto fallback;
   }
   if (replacement || !kms->cursor.visible) {
@@ -248,7 +252,7 @@ static struct ReadableScanout retain_readable(int dma,const struct GraphicsScano
   if (size <= 0 || length > (uint64_t)size || length > SIZE_MAX) return (struct ReadableScanout){0};
   int fd = fcntl(dma,F_DUPFD_CLOEXEC,0);
   if (fd < 0) return (struct ReadableScanout){0};
-  return (struct ReadableScanout){(size_t)length,image->pitch,image->offset,fd};
+  return (struct ReadableScanout){(size_t)length,image->pitch,image->offset,fd,NULL};
 }
 
 bool display_kms_buffer(struct DisplayKms *kms,unsigned slot,int dma,const struct GraphicsScanout *image) {
@@ -369,19 +373,21 @@ bool display_kms_read(struct DisplayKms *kms,unsigned rotation,
   for (unsigned i=0; i<GFX_SCANOUT_SLOTS; ++i) {
     struct ReadableScanout *buffer = &kms->readable[i];
     if (!buffer->length || kms->framebuffers[i] != kms->active) continue;
-    uint8_t *pixels = mmap(NULL,buffer->length,PROT_READ,MAP_SHARED,buffer->fd,0);
-    bool read = false;
-    if (pixels != MAP_FAILED) {
-      /* Vulkan 已等候寫入完成並交還圖像。此處僅同步 CPU 的唯讀存取。 */
-      if (sync_read(buffer->fd,DMA_BUF_SYNC_START)) {
-        struct BootPanel panel = {pixels+buffer->offset,buffer->pitch,
-          kms->original.mode.hdisplay,kms->original.mode.vdisplay,4,rotation,{16,8},{8,8},{0,8},{0,0},NULL};
-        read_panel(&panel,context);
-        read = sync_read(buffer->fd,DMA_BUF_SYNC_END);
-      }
-      munmap(pixels,buffer->length);
+    /* 映射跟著這個掃描輸出緩衝區存活，每次取樣仍須同步 CPU 與 GPU。 */
+    if (!buffer->mapping) {
+      void *pixels=mmap(NULL,buffer->length,PROT_READ,MAP_SHARED,buffer->fd,0);
+      if (pixels==MAP_FAILED) return false;
+      buffer->mapping=pixels;
     }
-    return read;
+    if (sync_read(buffer->fd,DMA_BUF_SYNC_START)) {
+      struct BootPanel panel = {buffer->mapping+buffer->offset,buffer->pitch,
+        kms->original.mode.hdisplay,kms->original.mode.vdisplay,4,rotation,{16,8},{8,8},{0,8},{0,0},NULL};
+      read_panel(&panel,context);
+      if (sync_read(buffer->fd,DMA_BUF_SYNC_END)) return true;
+    }
+    munmap(buffer->mapping,buffer->length);
+    buffer->mapping=NULL;
+    return false;
   }
   return false;
 }
@@ -401,6 +407,7 @@ void display_kms_close(struct DisplayKms *kms) {
   if (!cursor_hidden) (void)hide_cursor(kms);
   destroy_cursor_buffer(kms->fd,kms->cursor.image.handle);
   for (unsigned i=0; i<GFX_SCANOUT_SLOTS; ++i) {
+    if (kms->readable[i].mapping) munmap(kms->readable[i].mapping,kms->readable[i].length);
     if (kms->readable[i].length) close(kms->readable[i].fd);
     if (kms->framebuffers[i]) (void)ioctl(kms->fd,DRM_REMOVE_FB,&kms->framebuffers[i]);
   }

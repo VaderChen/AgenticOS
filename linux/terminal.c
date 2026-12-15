@@ -63,7 +63,7 @@ struct TerminalFind {
   struct FindHit active;
   uint64_t revision;
   unsigned count;
-  bool open, case_sensitive, scanned_case;
+  bool open, case_sensitive, scanned_case, whole_word, scanned_word;
 };
 struct TerminalStyle { uint32_t fg, bg; unsigned flags; };
 struct TerminalScreen {
@@ -245,7 +245,7 @@ static void select_pane(int index, unsigned slot) {
     old->screen.selecting = false;
     old->history_scroll.dragging = false;
   }
-  if (old && old != next && ((old->find && old->find->open) ||
+  if (old && old != next && window_focus()==WIN_TERMINAL && ((old->find && old->find->open) ||
       (next->find && next->find->open))) desktop_discard_input();
   tabs[active_tab].dragging = false;
   active_tab = index;
@@ -1870,15 +1870,50 @@ static size_t encode_cell(uint32_t cp, char out[5]) {
   return 4;
 }
 
-static uint32_t fold_find(uint32_t cp, bool sensitive) {
-  if (sensitive) return cp;
-  if (cp < 128) return cp >= 'A' && cp <= 'Z' ? cp + ('a'-'A') : cp;
+static locale_t find_locale(void) {
   static bool initialized;
   static locale_t unicode;
   if (!initialized) {
     unicode = newlocale(LC_CTYPE_MASK,"C.UTF-8",NULL);
     initialized = true;
   }
+  return unicode;
+}
+
+static bool find_word_char(uint32_t cp) {
+  if (cp < 128)
+    return cp == '_' || (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+  locale_t unicode = find_locale();
+  return unicode && iswalnum_l((wint_t)cp,unicode);
+}
+
+// 只在命中後讀取相鄰字元。自動折行延續同一行，寬字的尾格不算分隔符。
+static bool find_word_neighbor(const struct Terminal *tty, int64_t position, int step, int end) {
+  const struct TerminalScreen *screen = &tty->screen;
+  int row = (int)(position/COLS), col = (int)(position%COLS)+step;
+  if (col < 0) {
+    if (row == screen->first) return false;
+    int wrap = screen->wrapped[(row-1)%ROWS];
+    if (!wrap || wrap > tty->cols) return false;
+    --row;
+    col = wrap-1;
+  } else {
+    int wrap = screen->wrapped[row%ROWS];
+    if (wrap && wrap <= tty->cols && col == wrap) {
+      if (++row >= end) return false;
+      col = 0;
+    } else if (col >= tty->cols) return false;
+  }
+  const uint32_t *cells = screen->cells[row%ROWS];
+  if (step < 0 && col && cells[col] == WIDE_TRAIL) --col;
+  if (screen->styles && (screen->styles[row%ROWS][col].flags & INVISIBLE)) return false;
+  return cells[col] != WIDE_TRAIL && find_word_char(cells[col]);
+}
+
+static uint32_t fold_find(uint32_t cp, bool sensitive) {
+  if (sensitive) return cp;
+  if (cp < 128) return cp >= 'A' && cp <= 'Z' ? cp + ('a'-'A') : cp;
+  locale_t unicode = find_locale();
   return unicode ? (uint32_t)towlower_l((wint_t)cp,unicode) : cp;
 }
 
@@ -1933,7 +1968,10 @@ static void scan_find(struct Terminal *tty, struct FindOrder *order) {
       if (pattern[matched] != cp) continue;
       if (++matched == count) {
         int64_t until = cell+1+(col+1 < stop && cells[col+1] == WIDE_TRAIL);
-        record_hit(find,order,positions[(seen-count)%count],until);
+        int64_t start = positions[(seen-count)%count];
+        if (!find->scanned_word || (!find_word_neighbor(tty,start,-1,end) &&
+                                   !find_word_neighbor(tty,until-1,1,end)))
+          record_hit(find,order,start,until);
         matched = prefix[matched-1];
       }
     }
@@ -1956,10 +1994,12 @@ static void reveal_hit(struct Terminal *tty, bool show_position) {
 static void refresh_find(struct Terminal *tty, int direction) {
   struct TerminalFind *find = tty->find;
   if (!find || !find->open) return;
-  bool new_query = find->scanned_case != find->case_sensitive || strcmp(find->query,find->scanned);
+  bool new_query = find->scanned_case != find->case_sensitive ||
+                   find->scanned_word != find->whole_word || strcmp(find->query,find->scanned);
   if (!direction && !new_query && find->revision == tty->revision) return;
   memcpy(find->scanned,find->query,sizeof find->scanned);
   find->scanned_case = find->case_sensitive;
+  find->scanned_word = find->whole_word;
   find->revision = tty->revision;
   unsigned old_match = find->active.number;
   find->count = 0;
@@ -1973,6 +2013,8 @@ static void refresh_find(struct Terminal *tty, int direction) {
   if (direction || new_query || !old_match || !order.current.number) reveal_hit(tty,direction || new_query);
 }
 
+static void find_from_selection(struct Terminal *tty);
+
 void terminal_find_open(void) {
   struct Terminal *tty = terminal_current(false);
   if (!tty) return;
@@ -1980,6 +2022,7 @@ void terminal_find_open(void) {
   if (!tty->find) return;
   if (!tty->find->open) {
     tty->find->open = true;
+    find_from_selection(tty);
     clear_selection(tty);
     desktop_discard_input();
   }
@@ -2048,6 +2091,13 @@ void terminal_find_close(void) {
   desktop_discard_input();
 }
 
+void terminal_find_toggle_word(void) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->find || !tty->find->open) return;
+  tty->find->whole_word = !tty->find->whole_word;
+  terminal_find_move(0);
+}
+
 void terminal_find_move(int direction) {
   struct Terminal *tty = terminal_current(false);
   if (!tty) return;
@@ -2097,6 +2147,17 @@ static size_t copy_cells(const struct Terminal *tty, int64_t start, int64_t end,
 done:
   text[used] = 0;
   return used;
+}
+
+// 以匯出模式遮蔽不可見字元。多留一個 UTF-8 字元，避免過長選取被截成另一個查詢。
+static void find_from_selection(struct Terminal *tty) {
+  int64_t start, end;
+  selection_bounds(tty,&start,&end);
+  if (start == end || !tty->screen.cells) return;
+  char text[DESKTOP_EDIT_BYTES+4];
+  size_t size = copy_cells(tty,start,end,text,sizeof text,true,true);
+  if (size < sizeof tty->find->query && !strchr(text,'\n') && strspn(text," ") < size)
+    memcpy(tty->find->query,text,size+1);
 }
 
 bool terminal_copy_selection(char *text, size_t capacity) {
@@ -2289,11 +2350,30 @@ void terminal_export(bool selection) {
   file_picker_save(WIN_TERMINAL,".",name,selection ? T_terminal_export_selection : T_terminal_export,
                    export_picked,NULL);
 }
-static unsigned char tab_destination(unsigned id,int step,unsigned position,int *source,int *destination) {
+static unsigned char locate_tab(unsigned id,int *source) {
   if (!window_get(WIN_TERMINAL)->open || rename_tab.open) return 4;
   int index = 0;
   while (index < tab_count && tabs[index].serial != id) ++index;
   if (index == tab_count) return 6;
+  *source = index;
+  return 0;
+}
+
+// 只改變終端機內的選取項目，不將背景視窗帶到前景。0 保留原窗格。
+unsigned char terminal_focus_tab(unsigned id,unsigned pane) {
+  int index;
+  unsigned char status=locate_tab(id,&index);
+  if (status) return status;
+  unsigned slot=pane ? pane-1 : tabs[index].focus;
+  if (slot>=TERMINAL_PANES || !tabs[index].panes[slot]) return 7;
+  if (index!=active_tab || slot!=tabs[index].focus) select_pane(index,slot);
+  return 0;
+}
+
+static unsigned char tab_destination(unsigned id,int step,unsigned position,int *source,int *destination) {
+  int index;
+  unsigned char status=locate_tab(id,&index);
+  if (status) return status;
   int other = step ? index+step : (int)position-1;
   if (other < 0 || other >= tab_count) return 7;
   *source = index;
@@ -2332,6 +2412,11 @@ unsigned char terminal_move_tab(unsigned id,bool right) {
   return reorder_tab(id,right ? 1 : -1,0);
 }
 bool terminal_move_tab_key(unsigned key) {
+  if (key>=KEY_1 && key<=KEY_8) {
+    int index=(int)(key-KEY_1);
+    if (index<tab_count) terminal_focus_tab(tabs[index].serial,0);
+    return true;
+  }
   if (key != KEY_PAGEUP && key != KEY_PAGEDOWN) return false;
   if (tab_count) terminal_move_tab(tabs[active_tab].serial,key == KEY_PAGEDOWN);
   return true;
@@ -2719,7 +2804,7 @@ static void draw_find_matches(const struct Terminal *tty,int row,int base,int pi
   }
 }
 
-struct FindBar { struct ControlRect field, count, mode, older, newer, close; };
+struct FindBar { struct ControlRect field, count, word, mode, older, newer, close; };
 enum { TERMINAL_TOOL_Y = TERMINAL_TAB_STRIP+5 };
 enum { TOOL_FIND = TERMINAL_TOOLS_END, TOOL_DUPLICATE, TOOL_FOLDER, TOOL_EXPORT };
 static struct ControlRect terminal_tool_box(int w,int slot) {
@@ -2734,9 +2819,9 @@ enum TerminalTool terminal_tool_at(int x,int y,int w) {
   return TERMINAL_TOOLS_END;
 }
 static struct FindBar find_bar(int w) {
-  int y = TERMINAL_TOOL_Y+2, buttons = w-134, stats = buttons-84;
+  int y = TERMINAL_TOOL_Y+2, buttons = w-134, stats = buttons-128;
   return (struct FindBar){
-    {8,y,stats-12,31}, {stats,y,80,31},
+    {8,y,stats-12,31}, {stats,y,80,31}, {buttons-44,y,42,31},
     {buttons,y,30,31}, {buttons+32,y,30,31}, {buttons+64,y,30,31}, {buttons+96,y,30,31}
   };
 }
@@ -2789,6 +2874,7 @@ bool terminal_find_tap(int x, int y, int w) {
   }
   struct FindBar bar = find_bar(w);
   if (control_contains(bar.close,x,y)) terminal_find_close();
+  else if (control_contains(bar.word,x,y)) terminal_find_toggle_word();
   else if (control_contains(bar.mode,x,y)) {
     tty->find->case_sensitive = !tty->find->case_sensitive;
     terminal_find_move(0);
@@ -2849,6 +2935,9 @@ static void draw_find_bar(const struct TerminalFind *find, int w) {
     caption = count;
   }
   row_label(bar.count.x,bar.count.y,bar.count.w,bar.count.h,caption,INK,1,true);
+  control_face(bar.word.x,bar.word.y,bar.word.w,bar.word.h,find->whole_word);
+  row_label(bar.word.x,bar.word.y,bar.word.w,bar.word.h,"|ab|",find->whole_word ? ON_ACCENT : INK,1,true);
+  control_hint(bar.word,T_hint_search_word);
   control_face(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,find->case_sensitive);
   row_label(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,"Aa",find->case_sensitive ? ON_ACCENT : INK,1,true);
   control_draw_icon(bar.older,IC_UP,false,find->count > 0);

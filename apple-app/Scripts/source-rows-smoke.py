@@ -69,7 +69,7 @@ def native_stage(directory):
     return stage
 
 
-def execute(loop, program, bulk, scene, accelerated, stage):
+def execute(loop, program, bulk, scene, accelerated, stage, width):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     entry = loop["entry"]
     tail = loop["code"][-1]
@@ -83,7 +83,7 @@ def execute(loop, program, bulk, scene, accelerated, stage):
     low, size = 0x38000000, 0x18000
     source, target = low + 0x143, low + 0x8007
     sp, fp, tile, frame = (low + off for off in (0x13000, 0x13120, 0x13900, 0x14800))
-    width, height, pitch = 153, 17, 227
+    height, pitch = 17, width + 74
     if scene == "來源重疊":
         target = source + 10
     elif scene == "屬性別名":
@@ -144,20 +144,22 @@ def check(binary, profile, stage=stage_rows):
     segments = tuple(matchers["segments"](binary))
     scenes = ("一般", "已知圖層", "相同", "單列變動", "分散變動", "搜尋圖層", "來源重疊", "屬性別名", "短行距",
               "小高度", "小寬度", "程式變更", "逐筆觀測")
+    wide = ("一般", "相同", "單列變動", "分散變動")
     for loop in loops:
-        for scene in scenes:
+        # 612 位元組只走短尾路徑，1564 位元組同時覆蓋完整區塊與短尾。
+        for width, scene in [(153, name) for name in scenes] + [(391, name) for name in wide]:
             args = (loop, segments, profile["bulkMemory"], scene)
-            reference, _ = execute(*args, False, stage)
-            result, stats = execute(*args, True, stage)
+            reference, _ = execute(*args, False, stage, width)
+            result, stats = execute(*args, True, stage, width)
             assert result == reference, (hex(loop["entry"]), scene)
             assert stats["calls"] == int(scene in ("一般", "已知圖層", "相同", "單列變動", "分散變動")), scene
             if scene in ("相同", "單列變動", "分散變動"):
-                expected = 153 * 4 if stage is stage_rows else 64
+                expected = width * 4 if stage is stage_rows else 64
                 if scene == "分散變動" and stage is not stage_rows:
-                    expected = 2 * 64 + 153 * 4 % 64
+                    expected = 2 * 64 + width * 4 % 64
                 assert stats["written"] == (0 if scene == "相同" else expected)
-                assert stats["reused"] + stats["written"] == 16 * 153 * 4
-    return len(loops) * len(scenes)
+                assert stats["reused"] + stats["written"] == 16 * width * 4
+    return len(loops) * (len(scenes) + len(wide))
 
 
 if __name__ == "__main__":

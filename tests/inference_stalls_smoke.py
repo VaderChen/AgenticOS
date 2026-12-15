@@ -25,15 +25,19 @@ def verify(budget):
                 or load["host_memory_pressure"] == "critical")
     blocked = critical or full("memory") >= 2
     assert advice["host_offload_blocked"] is blocked, budget
+    available = load["effective_available_mib"] or 0
+    limit = 0 if blocked else max(0, min(available // 2, available - 2048))
+    assert advice["image_offload_limit_mib"] == limit, budget
     if blocked:
         assert advice["cache_ram_mib"] == 128
-    capped = (blocked or full("io") >= 10 or partial("io") >= 30
+    cpu_full = load["cgroup_full_wait_pct"].get("cpu", 0)
+    capped = (cpu_full >= 10 or blocked or full("io") >= 10 or partial("io") >= 30
               or load["host_memory_pressure"] == "warning"
               or load.get("cgroup_memory_event") == "reclaim")
     if capped:
         cores = min(v for v in (budget["cores"], load["cgroup_cpu_slots"],
                                 load["affinity_cpu_slots"]) if v is not None)
-        assert 1 <= advice["threads"] <= max(1, cores // (4 if critical else 2)), budget
+        assert 1 <= advice["threads"] <= max(1, cores // (4 if critical or cpu_full >= 25 else 2)), budget
     print(budget["reason"], advice)
 
 

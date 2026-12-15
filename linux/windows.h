@@ -1,4 +1,7 @@
 #pragma once
+#include "display-cursor.h"
+enum CursorShape windows_drag_cursor(void);
+enum CursorShape windows_cursor_shape(int x,int y);
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +33,10 @@ enum WinId {
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
                        WINDOW_TOP_LEFT, WINDOW_TOP_RIGHT, WINDOW_BOTTOM_LEFT, WINDOW_BOTTOM_RIGHT,
                        WINDOW_TOP, WINDOW_BOTTOM, WINDOW_CENTER,
+                       WINDOW_LEFT_THIRD, WINDOW_CENTER_THIRD, WINDOW_RIGHT_THIRD,
+                       WINDOW_LEFT_TWO_THIRDS, WINDOW_RIGHT_TWO_THIRDS,
+                       WINDOW_TOP_THIRD, WINDOW_MIDDLE_THIRD, WINDOW_BOTTOM_THIRD,
+                       WINDOW_TOP_TWO_THIRDS, WINDOW_BOTTOM_TWO_THIRDS,
                        WINDOW_PLACEMENTS };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
@@ -76,6 +83,9 @@ enum WinId windows_minimized_at(int x,int y,struct ControlRect *target);
 size_t windows_request(const char *request,char *reply,size_t capacity);
 bool window_can_place(enum WinId id,enum WindowPlacement placement);
 bool window_place(enum WinId id,enum WindowPlacement placement);
+bool windows_background_place(enum WinId id,enum WindowPlacement placement,bool commit);
+enum WindowGroupLayout { GROUP_THIRDS, GROUP_LEFT_STACK, GROUP_RIGHT_STACK, GROUP_TOP_STACK, GROUP_BOTTOM_STACK, GROUP_ROWS, GROUP_GRID, GROUP_LAYOUT_COUNT };
+bool windows_background_layout(const enum WinId *ids,size_t count,enum WindowGroupLayout mode,bool commit);
 bool windows_background_pair(enum WinId first,enum WinId second,bool vertical,bool commit);
 bool windows_pair_available(enum WinId first,bool vertical);
 bool windows_pair_pick(enum WinId first,bool vertical);

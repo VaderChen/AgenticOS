@@ -44,17 +44,23 @@ function makeGrid(container, columns, rows, name, activate) {
         container.append(row);
     }
     container.onkeydown = (event) => {
-        if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
+        if (event.defaultPrevented || event.altKey || event.shiftKey
             || event.composedPath()[0] !== buttons[current]) return;
-        const step = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[event.key];
+        const edge = event.key === "Home" || event.key === "End";
+        const whole = event.ctrlKey || event.metaKey;
+        if (!edge && whole) return;
+        const x = current % columns, y = Math.floor(current / columns);
+        const step = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1],
+            Home: [-x,whole ? -y : 0], End: [columns-1-x,whole ? rows-1-y : 0] }[event.key];
         if (!step) return;
-        const x = current % columns + step[0];
-        const y = Math.floor(current / columns) + step[1];
-        if (x < 0 || x >= columns || y < 0 || y >= rows) return;
-        const next = buttons[y * columns + x];
-        const from = buttons[current].getBoundingClientRect();
-        const to = next.getBoundingClientRect();
-        if (step[0] * (to.x - from.x) + step[1] * (to.y - from.y) <= 0) return;
+        const nx=x+step[0], ny=y+step[1];
+        if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) return;
+        const next = buttons[ny * columns + nx];
+        if (!edge) {
+            const from = buttons[current].getBoundingClientRect();
+            const to = next.getBoundingClientRect();
+            if (step[0] * (to.x - from.x) + step[1] * (to.y - from.y) <= 0) return;
+        }
         event.preventDefault();
         next.focus({ preventScroll: true });
         next.scrollIntoView({ block: "nearest", inline: "nearest" });

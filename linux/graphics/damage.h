@@ -57,12 +57,16 @@ bool graphics_batch_shared_layout(const struct FrameSpec *, const struct Region 
                                   size_t limit, struct BatchLayout *);
 bool graphics_scanout_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
                                    const uint32_t *edge_counts, size_t input_limit, struct BatchLayout *);
+/* 直接掃描只在共享頁存放輸入。輸出使用獨立的 GPU 緩衝區。 */
+bool graphics_scanout_share_sources(struct BatchLayout *, unsigned count);
 /* 對已驗證且無輪廓資料的批次共用來源。沒有可用的合併時保留原配置。 */
 bool graphics_batch_share_sources(struct BatchLayout *, unsigned count, size_t limit);
 struct Region graphics_bounds(struct Region a, struct Region b);
-/* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
 /* 更新區域合起來是否覆蓋全部舊區塊。 */
 bool graphics_regions_cover(const struct DamageRegions *updates, const struct DamageRegions *patches);
+/* 僅供未能整批提交的互斥面板區域使用。 */
+bool graphics_merge_dense_tiles(struct DamageRegions *, unsigned batched);
+/* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
 void graphics_add_region(struct DamageRegions *, struct Region);
 struct Region graphics_project(const struct FrameSpec *, unsigned x, unsigned y, unsigned right, unsigned bottom);
 /* 與面板矩形相交的邏輯像素，包含邊緣的部分像素。 */

@@ -14,7 +14,7 @@ case "$name" in
         exit 0 ;;
     inkling) model=inkling-2-mini; original=$data/$model/Inkling-2-Mini-IQ4_NL.gguf ;;
     qwen4) model=qwen4-35b-a3b; original=$data/$model/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf ;;
-    image|z-image)
+    image|z-image|chroma|ernie)
         model=$(cat "$data/model-id" 2>/dev/null || :)
         case "$model" in
             inkling-2-mini|qwen4-35b-a3b) ;;
@@ -27,17 +27,24 @@ case "$name" in
         fi
         slot=$b/image/$name
         if [ "$name" = image ] && [ ! -e "$slot" ] && [ -f "$b/image/current/images.json" ] &&
-            jq -e '.model_name != "z-image-turbo"' "$b/image/current/images.json" >/dev/null; then
+            jq -e '(.model_name // "qwen-image-2.1-turbo") == "qwen-image-2.1-turbo"' "$b/image/current/images.json" >/dev/null; then
             ln -s "$(readlink -f "$b/image/current")" "$slot"
         fi
         original=$(jq -er .llm "$slot/images.json") ;;
     *) exit 2 ;;
 esac
 [ "$(id -u)" = 0 ] || exit 1
-read -r label repo revision file size digest <<EOF
+# 具名套件自帶對應的文字編碼器，沒有另一套替代權重。
+case "$name" in
+    chroma|ernie)
+        [ "${2:-}" = off ] || exit 2
+        digest=stock ;;
+    *)
+        read -r label repo revision file size digest <<EOF
 $(awk -v n="$name" '$1==n' "$lib/local-ai-strata-models.txt")
 EOF
-[ "$label" = "$name" ] && [ "${file##*.}" = gguf ] || exit 1
+        [ "$label" = "$name" ] && [ "${file##*.}" = gguf ] || exit 1 ;;
+esac
 base=$b/strata-models/$model
 dir=$b/community/$name
 target=$dir/$digest

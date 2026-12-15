@@ -2,6 +2,51 @@
 
 在「開發工具」開啟「文字比對」。將原文放在左側、新版放在右側，按「比對」或 Ctrl + Enter。Mac 也能用 ⌘ + Enter。可選前後各 0 到 20 行，使用「上一處」和「下一處」檢視不同區塊。
 
+## 取得合併後的全文
+
+把「複製格式」設成「合併結果」，勾選要採用的區塊後按「複製」。未選取的區塊保留原文，已選取的區塊採用新版的增刪。原文與新版輸入欄不會被覆寫。若只想採用部分相鄰變更，可把前後行數調成 0 再選取。
+
+例如只套用第一和第三處變更，將完整結果寫到另一個檔案。
+
+```sh
+agenticos --text-diff --context 0 --hunks 1,3 --output merged old.txt new.txt > merged.txt
+```
+
+Agent 可在 MCP 的 `data_pipeline` 或 `transform_tool_result` 中使用以下步驟，輸入是含有 `old` 和 `new` 兩個文字欄位的 JSON。
+
+```json
+[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"},"context":0,"hunks":"1,3","output":"merged"}]
+```
+
+## 只複製新增行或刪除行
+
+在「比對」旁選擇「新增行」或「刪除行」，按「複製」即可取得已勾選區塊的純文字。內容依檔案順序排列，保留縮排、空白行與檔尾換行狀態。選取範圍內沒有對應的行時，複製按鈕會停用。要重新套用變更，請選預設的「差異檔」。
+
+```sh
+agenticos --text-diff --output added old.txt new.txt
+agenticos --text-diff --context 0 --hunks 1,3 --output removed old.txt new.txt
+```
+
+MCP 的 `data_pipeline` 和 Agent 的 `transform_tool_result` 可在 `text_diff` 步驟指定 `output`。例如以下步驟從同一份 JSON 比對兩個欄位，再去除重複的新增行。
+
+```json
+[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"},"output":"added"},{"op":"text_lines","mode":"unique"}]
+```
+
+## 忽略大小寫
+
+比對日誌或標題時，可勾選「忽略大小寫」，並搭配任一空白模式。預設仍區分大小寫。比對時把每行轉成 Unicode 小寫，未變更的行保留原文寫法，變更行採用新版全文。例如原文為 `Status`、新版為 `STATUS` 時，合併結果保留 `Status`。這項設定不會把 `ß` 和 `ss` 視為相同。程式識別字若區分大小寫，建議保留預設設定。
+
+```sh
+agenticos --text-diff --ignore-case --whitespace trailing old.txt new.txt
+```
+
+在 MCP 的 `data_pipeline`、Agent 的 `transform_tool_result` 或 CLI 的 `--transform` 使用下列步驟，可從同一份 JSON 取得兩側文字並輸出合併結果。
+
+```json
+[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"},"ignore_case":true,"whitespace":"trailing","output":"merged"}]
+```
+
 ## 忽略排版空白
 
 比對前可在前後行數旁選擇空白處理方式。切換模式會重新比對，區塊編號與選取狀態也會重新計算。
@@ -11,9 +56,10 @@
 | 精確比對 | `exact` | 預設，保留所有差異 |
 | 忽略行尾空白 | `trailing` | 保留縮排，略過行尾的半形空格與 Tab |
 | 忽略首尾空白 | `edges` | 略過縮排與行尾空白，保留行內空白 |
+| 合併連續空白 | `collapse` | 將連續的半形空格與 Tab 當成一個空格，忽略行尾空白。行首或詞間從有空白變成無空白時仍會標示差異 |
 | 忽略所有空白 | `all` | 略過整行內的半形空格與 Tab，包括詞與詞之間的空格 |
 
-三種忽略模式都把 CRLF 和 LF 視為相同，仍會辨別新增的空白行、全形空格與檔尾有無換行。Python 等依賴縮排的程式碼建議採用精確比對或只忽略行尾空白。
+四種非精確模式都把 CRLF 和 LF 視為相同，仍會辨別新增的空白行、全形空格與檔尾有無換行。Python 等依賴縮排的程式碼建議採用精確比對或只忽略行尾空白。
 
 差異檔會保留原文中比對相同的行，實際變更的行則完整採用新版。反向還原時，請用套用差異檔後的結果。變更量過大而整段替換時，替換區內的空白也會一起更新。
 
@@ -32,7 +78,7 @@ agenticos --text-diff --whitespace edges --context 0 --hunks 1,3 old.txt new.txt
 
 ## 只複製部分變更
 
-比對出多個區塊時，預設全選。切換到不想匯出的區塊，取消勾選「包含此區塊」，再按「複製差異檔」。若只需要少數變更，可以先按「全部取消」，再逐一勾選。未選取任何區塊時無法複製。變更輸入或前後行數後，重新比對會重設選取狀態。
+比對出多個區塊時，預設全選。切換到不想匯出的區塊，取消勾選「包含此區塊」，再按「複製」。若只需要少數變更，可以先按「全部取消」，再逐一勾選。未選取任何區塊時無法複製。變更輸入或前後行數後，重新比對會重設選取狀態。
 
 區塊依原文順序從 1 編號。前後行數越多，鄰近的變更越容易合併成同一區塊。若要分開選取，請調低前後行數。匯出時會重新計算所選區塊的行號，套用後只會包含選取的變更。反向還原時，請使用套用這份差異後的文字。
 

@@ -4,14 +4,18 @@ RUN apk add --no-cache gcc musl-dev && mkdir /mpv && cd /mpv && \
     tar -xzf mpv-dev-*.apk usr/include/mpv && \
     tar -xzf mpv-libs-*.apk usr/lib
 WORKDIR /src
-COPY linux/media/engine.c linux/media/protocol.h linux/media/audio-route.h linux/media/video-decode.c linux/media/video-frame.h ./media/
+COPY linux/media/engine.c linux/media/protocol.h linux/media/audio-route.h linux/media/video-decode.c linux/media/video-frame.h linux/media/yourdesk-video.c linux/media/yourdesk-encode.h linux/media/yourdesk-benchmark.h linux/media/yourdesk-vpp.h ./media/
 COPY linux/audio-spatial.h ./
+COPY linux/graphics/pixels.h ./graphics/
 COPY linux/webview/dma-frame.h ./webview/
 RUN apk add --no-cache ffmpeg-dev libva-dev && \
     cc -std=c11 -O2 -Wall -Wextra -Werror -I/mpv/usr/include media/engine.c \
         -o /agenticos-media -L/mpv/usr/lib -Wl,--allow-shlib-undefined -l:libmpv.so.2 -lm && \
     cc -std=c11 -Os -s -Wall -Wextra -Werror media/video-decode.c -o /agenticos-wallpaper-vaapi \
-        -lavformat -lavcodec -lavutil -lva
+        -lavformat -lavcodec -lavutil -lva && \
+    cc -std=c11 -O2 -s -Wall -Wextra -Werror media/yourdesk-video.c -o /agenticos-yourdesk-video \
+        -lavcodec -lavutil -lswscale -lva
 FROM scratch
+COPY --from=build /agenticos-yourdesk-video /
 COPY --from=build /agenticos-media /
 COPY --from=build /agenticos-wallpaper-vaapi /

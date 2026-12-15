@@ -56,7 +56,9 @@
       "apps/codec/base32.js",
       "src/local_tools.rs",
       "src/checksums.rs",
-      "src/codec.rs"
+      "src/codec.rs",
+      "src/codec/hexdump.rs",
+      "src/codec/quoted_printable.rs"
     ]
   },
   "development.codec": {
@@ -65,7 +67,9 @@
       "apps/codec/index.html",
       "apps/codec/codec.js",
       "apps/codec/base32.js",
-      "src/codec.rs"
+      "src/codec.rs",
+      "src/codec/hexdump.rs",
+      "src/codec/quoted_printable.rs"
     ]
   },
   "development.json": {
@@ -75,6 +79,9 @@
       "apps/json-tools/tools.js",
       "src/json_tools.rs",
       "src/json_tools/apply.rs",
+      "src/json_tools/columns.rs",
+      "src/json_tools/entries.rs",
+      "src/json_tools/jsonc.rs",
       "src/json_tools/patch.rs",
       "src/json_tools/profile.rs",
       "src/json_tools/reports.rs",
@@ -88,6 +95,7 @@
       "apps/games/chess-rules.js",
       "apps/games/chess-text.json",
       "apps/games/chess.js",
+      "src/board_replay.rs",
       "src/games.rs"
     ]
   },
@@ -98,6 +106,17 @@
       "apps/games/chess-rules.js",
       "apps/games/chess-text.json",
       "apps/games/chess.js",
+      "src/board_replay.rs",
+      "src/games.rs"
+    ]
+  },
+  "games.starlight": {
+    "source_files": [
+      "apps/games/game.html",
+      "apps/games/grid.js",
+      "apps/games/starlight.css",
+      "apps/games/starlight.js",
+      "src/starlight.rs",
       "src/games.rs"
     ]
   },
@@ -128,6 +147,15 @@
       "linux/screen-share.h",
       "linux/remote-viewer.c",
       "linux/remote-viewer.h",
+      "linux/yourdesk-preferences.h",
+      "linux/yourdesk-library.h",
+      "linux/yourdesk-ui.h",
+      "linux/yourdesk-sites.h",
+      "linux/media/yourdesk-video.c",
+      "linux/media/yourdesk-encode.h",
+      "linux/media/yourdesk-benchmark.h",
+      "linux/media/yourdesk-vpp.h",
+      "apps/yourdesk/video_worker.go",
       "apps/yourdesk/peer.go",
       "apps/yourdesk/host.go",
       "apps/yourdesk/install.sh",
@@ -184,6 +212,12 @@
       "src/voice.rs",
       "scripts/package-linux-browser.sh"
     ]
+  },
+  "media.aquarium-freshwater": {
+    "source_files": ["apps/aquarium-freshwater.aosapp", "linux/aquarium.inc", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+  },
+  "media.aquarium-marine": {
+    "source_files": ["apps/aquarium-marine.aosapp", "linux/aquarium.inc", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
   },
   "media.player": {
     "source_files": [
@@ -383,6 +417,33 @@
       "apps/regex/app.js",
       "src/local_tools.rs",
       "src/regex_lab.rs"
+    ]
+  },
+  "utilities.bill-split": {
+    "source_files": [
+      "apps/bill-split/README.md",
+      "apps/bill-split/index.html",
+      "apps/bill-split/app.js",
+      "src/local_tools.rs",
+      "src/bill_split.rs"
+    ]
+  },
+  "utilities.subnet": {
+    "source_files": [
+      "apps/subnet/README.md",
+      "apps/subnet/index.html",
+      "apps/subnet/app.js",
+      "src/local_tools.rs",
+      "src/subnet.rs"
+    ]
+  },
+  "development.permissions": {
+    "source_files": [
+      "apps/permissions/README.md",
+      "apps/permissions/index.html",
+      "apps/permissions/app.js",
+      "src/local_tools.rs",
+      "src/permission_mode.rs"
     ]
   },
   "development.color-contrast": {

@@ -22,13 +22,17 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   desktop_pixels = canvas = panel + LINUX_STATUS_HEIGHT * w;
   canvas_viewport(0,0,0,0,width,height);
   linux_image_occlusion(0,0,0,0);
-  if (!tile_index) {
-    tile_columns = (w + EDGE_TILE - 1) / EDGE_TILE;
-    tile_slots = tile_columns * ((h + EDGE_TILE - 1) / EDGE_TILE);
+  // 比照 bind_linux_display，在換尺寸之前清空舊索引，並按新畫布重建。
+  begin_edges();
+  unsigned cols = (w + EDGE_TILE - 1) / EDGE_TILE;
+  unsigned slots = cols * ((h + EDGE_TILE - 1) / EDGE_TILE);
+  if (!tile_index || tile_columns != cols || tile_slots != slots) {
+    free(tile_index);
+    tile_columns = cols;
+    tile_slots = slots;
     tile_index = calloc(tile_slots, sizeof *tile_index);
     assert(tile_index);
   }
-  begin_edges();
   activity_begin(0,false,60000);
   layer = NULL;
   layer_count = layer_rgba = 0;
@@ -37,6 +41,20 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   retained_damage.count = 0;
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
+}
+
+struct ControlRect occlusion_text_box(enum WinId owner) {
+  for (size_t i=0;i<control_hint_count;++i)
+    if (control_hints[i].owner==owner && control_hints[i].text) return control_hints[i].target;
+  return (struct ControlRect){0};
+}
+enum CursorShape occlusion_pointer_at(int x,int y) {
+  pointer_visible=true;
+  pointer_x=x;
+  pointer_y=y+desktop_bar_height;
+  enum CursorShape shape=desktop_pointer_shape();
+  if (shape==POINTER_TEXT) assert(!hovered_control().title);
+  return shape;
 }
 
 void occlusion_present(void) { present_screen(); }

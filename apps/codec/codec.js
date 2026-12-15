@@ -21,6 +21,24 @@
     ja:["コードポイント","Unicode エスケープ","空白で区切ります。例 U+4E2D U+1F9E9","UTF-16 の例 \\uD83E\\uDDE9"],
     ko:["유니코드 코드 포인트","유니코드 이스케이프","공백으로 구분합니다. 예 U+4E2D U+1F9E9","UTF-16 예 \\uD83E\\uDDE9"]
   })[lang] || ["Unicode code points","Unicode escapes","Separate values with spaces, e.g. U+4E2D U+1F9E9.","Use consecutive UTF-16 escapes, e.g. \\uD83E\\uDDE9."];
+  const xmlLabel=({zh:"XML 文字",ja:"XML テキスト",ko:"XML 텍스트"})[lang] || "XML text";
+  const xmlEntities={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;","\t":"&#9;","\n":"&#10;","\r":"&#13;"};
+  const xmlNames=new Map(Object.entries(xmlEntities).map(([ch,ref])=>[ref,ch]));
+  function xmlText(text,encode){
+    const invalid=/[\0-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u;
+    if(invalid.test(text)) throw Error(t[12]);
+    if(encode) return text.replace(/[&<>"'\t\r\n]/g,c=>xmlEntities[c]);
+    if(text.includes("<") || text.includes("]]>")) throw Error(t[12]);
+    // 一次掃描，避免將 &amp;lt; 再解開一層。
+    return text.replace(/&(?:(?:amp|lt|gt|apos|quot|#x[0-9A-Fa-f]+|#[0-9]+);)?/g,ref=>{
+      if(ref==="&") throw Error(t[12]);
+      if(xmlNames.has(ref)) return xmlNames.get(ref);
+      const hex=ref[2]==="x";
+      const ch=String.fromCodePoint(parseInt(ref.slice(hex?3:2,-1),hex?16:10));
+      if(invalid.test(ch)) throw Error(t[12]);
+      return ch;
+    });
+  }
   const byteLabels=({
     zh:["二進位","八進位","JSON 位元組陣列","十六進位陣列","十六進位跳脫"],
     ja:["2進数","8進数","JSON バイト配列","16進数配列","16進エスケープ"],
@@ -34,11 +52,117 @@
     ["hex-escape",["\\x41\\xFF","","","",n=>"\\x"+hex[n]]]
   ]);
   for (const select of [from,to]) {
-    for (const [value,label] of Object.entries({utf8:"UTF-8",base64:"Base64",base64url:"Base64URL",base32:"Base32",base32hex:"Base32hex",hex:t[7],url:t[8],form,"json-string":jsonString,codepoints:points,"unicode-escape":escaped}))
+    for (const [value,label] of Object.entries({utf8:"UTF-8",base64:"Base64",base64url:"Base64URL",base32:"Base32",base32hex:"Base32hex",hex:t[7],url:t[8],form,"json-string":jsonString,"xml-text":xmlLabel,codepoints:points,"unicode-escape":escaped}))
       select.add(new Option(label,value));
   }
   for (const [i,key] of [...byteFormats.keys()].entries())
     for (const select of [from,to]) select.add(new Option(byteLabels[i],key));
+  const endings=new Map([["utf8-lf","\n"],["utf8-crlf","\r\n"],["utf8-cr","\r"]]);
+  for(const format of endings.keys())
+    for(const select of [from,to]) select.add(new Option("UTF-8 · "+format.slice(5).toUpperCase(),format));
+  const [dumpLabel,dumpHint]=({
+    zh:["十六進位傾印","使用 hexdump -Cv，每列 16 個位元組。請保留位移、ASCII 預覽及末行總長。"],
+    ja:["バイナリダンプ","hexdump -Cv 形式でオフセット、ASCII 欄、末尾のバイト数を残してください。"],
+    ko:["16진수 덤프","hexdump -Cv 형식의 오프셋, ASCII 미리보기와 마지막 바이트 수를 유지하세요."]
+  })[lang] || ["Hex dump","Use hexdump -Cv with offsets, ASCII preview and final byte count."];
+  for(const select of [from,to]) select.add(new Option(dumpLabel,"hexdump"));
+  const qp="quoted-printable";
+  const qpLabel=({zh:"郵件本文",ja:"メール本文",ko:"메일 본문"})[lang] || "Email body";
+  for(const select of [from,to]) select.add(new Option("Quoted-Printable · "+qpLabel,qp));
+  function encodeMail(bytes){
+    const lines=[];
+    let line="";
+    for(const b of bytes){
+      const token=b>=33&&b<=126&&b!==61?String.fromCharCode(b):"="+hex[b];
+      if(line.length+token.length>75){lines.push(line);line="";}
+      line+=token;
+    }
+    lines.push(line);
+    return lines.join("=\r\n");
+  }
+  function decodeMail(bytes){
+    // 逐行解碼至同一緩衝區。僅移除傳輸時可能附加的未跳脫空白。
+    let size=0;
+    for(let pos=0;pos<bytes.length;){
+      const lf=bytes.indexOf(10,pos);
+      const next=lf<0?bytes.length:lf+1;
+      const crlf=lf>pos&&bytes[lf-1]===13;
+      let end=lf<0?next:lf-Number(crlf);
+      while(end>pos&&(bytes[end-1]===32||bytes[end-1]===9)) end--;
+      const soft=lf>=0&&end>pos&&bytes[end-1]===61;
+      if(soft) end--;
+      while(pos<end){
+        const b=bytes[pos++];
+        if(b===61){
+          if(pos+2>end) throw Error(t[12]);
+          const pair=String.fromCharCode(bytes[pos],bytes[pos+1]);
+          if(!/^[0-9a-f]{2}$/i.test(pair)) throw Error(t[12]);
+          bytes[size++]=parseInt(pair,16);
+          pos+=2;
+        }else{
+          if(b!==9&&(b<32||b>126)) throw Error(t[12]);
+          bytes[size++]=b;
+        }
+      }
+      if(!soft&&lf>=0){
+        if(crlf) bytes[size++]=13;
+        bytes[size++]=10;
+      }
+      pos=next;
+    }
+    return bytes.subarray(0,size);
+  }
+  const dumpOffset=n=>n.toString(16).padStart(8,"0");
+  const dumpHex=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
+  function dumpRow(bytes,offset){
+    let line=dumpOffset(offset)+"  ",ascii="";
+    for(let i=0;i<bytes.length;i++){
+      const b=bytes[i];
+      if(i===8) line+=" ";
+      line+=dumpHex[b]+" ";
+      ascii+=b>=32 && b<=126 ? String.fromCharCode(b) : ".";
+    }
+    return line.padEnd(60," ")+"|"+ascii+"|";
+  }
+  function dump(bytes){
+    if(!bytes.length) return "";
+    const lines=[];
+    for(let i=0;i<bytes.length;i+=16) lines.push(dumpRow(bytes.subarray(i,i+16),i));
+    lines.push(dumpOffset(bytes.length),"");
+    return lines.join("\n");
+  }
+  function readDump(text){
+    if(!text) return new Uint8Array();
+    const lines=text.split(/\r?\n/);
+    if(lines.at(-1)==="") lines.pop();
+    const end=lines.pop();
+    if(lines.length>Math.ceil(text.length/64)) throw Error(t[12]);
+    const out=new Uint8Array(lines.length*16);
+    let size=0;
+    for(const line of lines){
+      if(size%16 || line.length<63 || line.length>78) throw Error(t[12]);
+      const start=size;
+      for(let j=0;j<line.length-62;j++){
+        const pos=10+3*j+(j>=8?1:0);
+        out[size++]=parseInt(line.slice(pos,pos+2),16);
+      }
+      if(dumpRow(out.subarray(start,size),start)!==line) throw Error(t[12]);
+    }
+    if(end!==dumpOffset(size)) throw Error(t[12]);
+    return out.subarray(0,size);
+  }
+  const normalize=(text,format)=>text.replace(/\r\n|[\r\n]/g,endings.get(format));
+  function counts(text) {
+    let lf=0,crlf=0,cr=0;
+    for(let i=0;i<text.length;i++){
+      if(text[i]==="\n") lf++;
+      else if(text[i]==="\r"){
+        if(text[i+1]==="\n"){crlf++;i++;}
+        else cr++;
+      }
+    }
+    return "LF "+lf+" · CRLF "+crlf+" · CR "+cr;
+  }
   to.value="base64";
   source.placeholder=t[9];
   function hint(){
@@ -48,9 +172,16 @@
       ko:["폼에서 +는 공백입니다.","JSON 문자열은 큰따옴표로 감쌉니다."]
     })[lang] || ["Form fields use + for spaces.","JSON strings include double quotes."];
     const formats=[from.value,to.value];
+    const showDump=formats.includes("hexdump");
+    document.querySelector("main").classList.toggle("dump",showDump);
+    source.wrap=from.value==="hexdump"?"off":"soft";
+    result.wrap=to.value==="hexdump"?"off":"soft";
     const notes=extra.filter((_,i)=>formats.includes(i?"json-string":"form"));
+    if(showDump) notes.push(dumpHint);
+    if(formats.includes(qp)) notes.push(qpLabel+" · UTF-8 → Quoted-Printable   A=B → A=3DB");
     if(formats.some(f=>f==="base32" || f==="base32hex"))
       notes.push(({zh:"Base32 和 Base32hex 請保留結尾的 =。",ja:"Base32 と Base32hex の末尾の = は残してください。",ko:"Base32 및 Base32hex 끝의 =를 유지하세요."})[lang] || "Keep trailing = padding for Base32 and Base32hex.");
+    if(formats.includes("xml-text")) notes.push(xmlLabel+"  &amp; &lt; &gt; &quot; &apos; &#65; &#x1F9E9;");
     if(formats.includes("codepoints")) notes.push(pointHint);
     if(formats.includes("unicode-escape")) notes.push(escapeHint);
     for(const select of [from,to]) {
@@ -62,6 +193,8 @@
   const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   const hex=Array.from({length:256},(_,i)=>i.toString(16).toUpperCase().padStart(2,"0"));
   function encode(bytes,format) {
+    if(format===qp) return encodeMail(bytes);
+    if(format==="hexdump") return dump(bytes);
     const info=byteFormats.get(format);
     if(info){
       const [,open,sep,close,render]=info;
@@ -71,9 +204,11 @@
         chunks.push(Array.from(bytes.subarray(i,i+8192),b=>digits[b]).join(sep));
       return open+chunks.join(sep)+close;
     }
-    if (format==="utf8" || format==="json-string" || format==="codepoints" || format==="unicode-escape") {
+    if(format==="xml-text") return xmlText(decoder.decode(bytes),true);
+    if (endings.has(format) || format==="utf8" || format==="json-string" || format==="codepoints" || format==="unicode-escape") {
       try {
         const value=decoder.decode(bytes);
+        if(endings.has(format)) return normalize(value,format);
         if(format==="codepoints" || format==="unicode-escape"){
           const points=format==="codepoints";
           let result="";
@@ -106,7 +241,10 @@
     return text;
   }
   function decode(text,format,bytes) {
+    if(format===qp) return decodeMail(bytes);
+    if(format==="hexdump") return readDump(text);
     if(format==="utf8") return bytes;
+    if(endings.has(format)) return encoder.encode(normalize(text,format));
     if(byteFormats.has(format)){
       // 在原有 UTF-8 緩衝區寫入較短的解碼結果，避免為每個元素分配陣列。
       let pos=0,end=text.length,size=0;
@@ -165,6 +303,7 @@
       if(/[\uD800-\uDFFF]/u.test(value)) throw Error(t[12]);
       return encoder.encode(value);
     }
+    if(format==="xml-text") return encoder.encode(xmlText(text,false));
     if(format==="json-string"){
       const value=JSON.parse(text);
       // TextEncoder 會靜默替換孤立代理碼，必須在編碼前拒絕。
@@ -230,7 +369,8 @@
       $("size").textContent=size+" B";
       $("swap").disabled=size>limit;
       $("copy").disabled=!output;
-      status(size>limit ? (expanded[lang] || expanded.en) : t[11]);
+      const report=to.value==="utf8" || endings.has(to.value) ? " · "+counts(output) : "";
+      status(size>limit ? (expanded[lang] || expanded.en) : t[11]+report);
     } catch(e) { status(e.message===t[13]?t[13]:t[12],true); }
   }
   source.oninput=()=>{original=source.value;reset();};

@@ -274,7 +274,7 @@ impl Entry {
 }
 
 fn directory_entries(path: &Path, view: Listing) -> io::Result<Vec<Entry>> {
-    directory_entries_matching(path, view, usize::MAX, |_| true)
+    directory_entries_matching(path, view, usize::MAX, |_| true, |_| true)
 }
 
 fn directory_entries_matching(
@@ -282,6 +282,7 @@ fn directory_entries_matching(
     view: Listing,
     limit: usize,
     include: impl Fn(&OsStr) -> bool,
+    include_kind: impl Fn(char) -> bool,
 ) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for result in fs::read_dir(path)? {
@@ -304,6 +305,7 @@ fn directory_entries_matching(
         } else {
             'o'
         };
+        if !include_kind(kind) { continue; }
         let metadata = if kind == 'f' || view.sort.is_some() {
             match item.metadata() {
                 Ok(meta) => Some(meta),
@@ -511,6 +513,26 @@ fn select_entries(
     )
 }
 
+// 先用檔名篩選，再排除資料夾及連結，避免無關項目佔用勾選額度。
+fn select_same_extension(
+    directory: &Path,
+    anchor: &OsStr,
+    out: &mut impl Write,
+    view: Listing,
+) -> io::Result<()> {
+    let extension = Path::new(anchor).extension()
+        .filter(|ext| !ext.is_empty()).ok_or(ErrorKind::InvalidInput)?;
+    let entries = directory_entries_matching(
+        directory, view, SELECTION_LIMIT + 1,
+        |name| Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)),
+        |kind| kind == 'f',
+    )?;
+    if entries.len() <= SELECTION_LIMIT && !entries.iter().any(|e| e.name == anchor) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    write_selection(entries.iter().map(|e| e.name.as_os_str()), None, out)
+}
+
 fn select_inverse(
     directory: &Path,
     selected: &[OsString],
@@ -523,7 +545,7 @@ fn select_inverse(
     let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
     let entries = directory_entries_matching(directory, view, SELECTION_LIMIT + 1, |name| {
         !excluded.contains(name)
-    })?;
+    }, |_| true)?;
     write_selection(entries.iter().map(|entry| entry.name.as_os_str()), None, out)
 }
 
@@ -1380,7 +1402,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
                 Some("list") => Sort::parse(value),
                 Some("prefix-json") if !ui => Sort::parse(value),
-                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse") if ui => Sort::parse(value),
+                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension") if ui => Sort::parse(value),
                 _ => None,
             };
             (Some(parsed.ok_or_else(invalid)?), rest)
@@ -1405,6 +1427,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     | "recent"
                     | "select-entries"
                     | "select-inverse"
+                    | "select-extension"
             )
         )
     {
@@ -1523,6 +1546,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         }
         [cmd, dir, anchor, target] if ui && cmd == "select-entries" => {
             select_entries(Path::new(dir), Some((anchor, target)), out, view)
+        }
+        [cmd, dir, anchor] if ui && cmd == "select-extension" => {
+            select_same_extension(Path::new(dir), anchor, out, view)
         }
         [cmd, dir, selected @ ..] if ui && cmd == "select-inverse" => {
             select_inverse(Path::new(dir), selected, out, view)
@@ -2279,8 +2305,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 檔案移動與同名項目\n  agenticos --files move 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄\n  agenticos --files copy --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 選取摘要\n  agenticos --files selection-info [--] 路徑…\n  agenticos --files selection-info-json [--] 路徑…\n  列出項目類型，以及所選檔案的大小與配置空間。")?;
-        writeln!(out, "\nAgenticOS 批次更名預覽\n  agenticos --files rename-preview-json 目錄\n  agenticos --files rename-apply-json 目錄 預覽代碼\n  agenticos --files rename-undo-json 目錄 復原識別碼\n  預覽和套用從標準輸入讀取 JSON，指定 mode、text、names，最多 64 項。")?;
-        writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  依參數順序編號。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
+        writeln!(out, "\nAgenticOS 批次更名預覽\n  agenticos --files rename-preview-json 目錄\n  agenticos --files rename-apply-json 目錄 預覽代碼\n  agenticos --files rename-undo-json 目錄 復原識別碼\n  預覽和套用從標準輸入讀取 JSON，指定 mode、text、names，最多 64 項。\n  extension 模式的 text 填 txt 或 .txt，留空移除最後一段副檔名。只變更一般檔案的名稱，不轉換格式。")?;
+        writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  agenticos --files rename-preview 目錄 number-with 共同名稱 起始編號 before|after 分隔符號 檔名…\n  依參數順序編號。共同名稱填 '' 保留各自原名，number 預設以 - 分隔，number-with 可指定分隔符號或填 '' 直接相連。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
         writeln!(out, "  套用時會先移開同批會讓出名稱的項目。外部占用、重複目標及循環換名會在預覽中顯示衝突。")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
@@ -2288,7 +2314,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 延伸屬性\n  agenticos --files xattrs-json 路徑 [起始索引]\n  顯示屬性名稱與大小。下一頁使用 next_start。")?;
         writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
-        writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-transform 來源 新檔案 JSON（crop、rotate、flip、fit）\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
+        writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-transform 來源 新檔案 JSON（crop 或 aspect [寬,高] 搭配可選 anchor [水平%,垂直%]、rotate、flip、fit、contrast 對比、brightness 亮度、saturation 飽和度（各為 -100 至 100 整數）、filter 可用 grayscale、sepia、invert，strength 為 0 至 100）\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
@@ -2299,7 +2325,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office、table。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
-        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
+        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  type:images 依副檔名分類，可重複指定任一類別。支援 images、documents、audio、video、archives、packages、disk-images、models、code、other。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  size:0B 找空檔案。可用 >、>=、<、<=、= 比較大小，例如 'size:>100MB'。MB 為十進位，MiB 為二進位。\n  accessed: 依存取日期篩選，與 modified: 共用日期語法。存取紀錄受磁碟掛載設定影響。\n  日期可用 =、<、<=、>、>=，例如 'kind:file size:>100MB accessed:<last30d' 找最近 30 個日曆日之前存取的大檔案。\n  modified:thisweek 本週、modified:lastweek 上週、modified:thismonth 本月、modified:lastmonth 上月。每週從週一開始。\n  modified:thisquarter 本季、modified:lastquarter 上季、modified:thisyear 今年、modified:lastyear 去年。日曆季從 1、4、7、10 月開始，當期只到今天。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
         writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 條件]")?;
         writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex、content-regex-case、content-word 或 content-word-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;

@@ -37,6 +37,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "json_compare_records",
             "json_merge",
             "json_find_key",
+            "json_concat",
         ],
         crate::table_tools::ID => &[
             "table_query",
@@ -44,18 +45,37 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "table_tools",
             "host_table_preview",
         ],
-        "development.text-diff" => &["text_diff", "text_diff_select", "text_diff_whitespace", "text_patch", "text_patch_reverse", "host_text_diff"],
+        "development.text-diff" => &[
+            "text_diff",
+            "text_diff_select",
+            "text_diff_whitespace",
+            "text_patch",
+            "text_patch_reverse",
+            "host_text_diff",
+        ],
         "development.timestamp" => &["timestamp_convert"],
+        crate::apps::FRESHWATER_ID | crate::apps::MARINE_ID => {
+            &["screen_saver", "desktop_control_screen_saver"]
+        }
+        crate::bill_split::ID => &["split_bill"],
+        crate::workdays::ID => &["workday_calc"],
+        crate::timesheet::ID => &["timesheet_total"],
+        crate::subnet::ID => &["subnet_calc"],
+        crate::permission_mode::ID => &["permission_mode", "permission_umask"],
         crate::color_contrast::ID => &["color_contrast"],
         "development.uuid" => &["uuid_generate", "uuid_inspect"],
-        "office.text-stats" => &["text_stats", "text_frequency"],
+        "office.text-stats" => &["text_stats", "text_frequency", "text_lines"],
         workbench::OFFICE | workbench::PRESENTATIONS | workbench::OFFICE_SUITE => OFFICE,
         workbench::SPREADSHEET => SHEET,
         "studio.notebook" | "studio.counter" => &[],
         "system.calculator" => &["calculate", "calculate_integer"],
         "utilities.units" => &["calculate"],
         workbench::SPATIAL_AUDIO => &["spatial_elevation"],
-        workbench::MAIL => &["mail_draft_link", "mail_draft_parse", "desktop_mail_compose"],
+        workbench::MAIL => &[
+            "mail_draft_link",
+            "mail_draft_parse",
+            "desktop_mail_compose",
+        ],
         workbench::CALENDAR => &[
             "calendar_query",
             "calendar_availability",
@@ -85,24 +105,27 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "media_set_visual",
             "media_set_fullscreen",
         ],
+        "games.go" | "games.gomoku" => &["board_replay", "board_variation"],
+        "games.minesweeper" => &["mines_hint"],
+        "games.starlight" => &["starlight_hint", "starlight_play"],
         // 沒有專用工具的套件仍有套件描述與開啟入口。
-        "games.go"
-        | "games.gomoku"
-        | "games.minesweeper"
-        | "media.h3-video"
+        "media.h3-video"
         | "media.netflix"
         | "system.solid"
         | "utilities.vnc-share"
-        | "utilities.vnc-viewer"
-        | "utilities.yourdesk" => &[],
+        | "utilities.vnc-viewer" => &[],
+        crate::apps::YOURDESK_ID => &["desktop_yourdesk_device_id", "desktop_yourdesk_status", "desktop_yourdesk_benchmark", "desktop_yourdesk_view", "desktop_yourdesk_display",
+            "desktop_yourdesk_sites", "desktop_yourdesk_site_search", "desktop_yourdesk_site_save", "desktop_yourdesk_site_group", "desktop_yourdesk_site_ungroup", "desktop_yourdesk_site_first", "desktop_yourdesk_site_remove"],
         _ => return None,
     })
 }
 
 fn names(id: &str) -> impl Iterator<Item = &'static str> {
     bindings(id).into_iter().flat_map(move |tools| {
-        let extra = if id == workbench::OFFICE_SUITE {
+        let extra: &[&str] = if id == workbench::OFFICE_SUITE {
             SHEET
+        } else if id == workbench::PRESENTATIONS {
+            &["desktop_slide_range", "desktop_slide_show", "desktop_slide_jump"]
         } else {
             &[]
         };
@@ -116,20 +139,115 @@ fn names(id: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 
-pub(super) fn lookup<'a>(
-    catalog: &ToolCatalog<'a>,
-    id: &str,
-    limit: usize,
-    mut available: impl FnMut(&Tool) -> bool,
-) -> Vec<&'a Tool> {
-    names(id)
-        .filter_map(|key| {
-            let (ns, name) = key.split_once('.').unwrap_or(("cli", key));
-            catalog.get(ns, name)
-        })
-        .filter(|tool| available(tool))
-        .take(limit)
-        .collect()
+// 只在以介面名稱或前綴搜尋時建立索引。保留名稱和套件 ID，釋放視圖及腳本。
+type Labels = std::collections::BTreeMap<String, Option<String>>;
+fn label_index() -> anyhow::Result<Labels> {
+    let mut labels = Labels::new();
+    let files = [
+        include_str!("../../apps/aquarium-freshwater.aosapp"),
+        include_str!("../../apps/aquarium-marine.aosapp"),
+        include_str!("../../apps/calculator.aosapp"),
+        include_str!("../../apps/counter.aosapp"),
+        include_str!("../../apps/h3-video.aosapp"),
+        include_str!("../../apps/media-player.aosapp"),
+        include_str!("../../apps/netflix.aosapp"),
+        include_str!("../../apps/notebook.aosapp"),
+        include_str!("../../apps/solid.aosapp"),
+        include_str!("../../apps/vnc-share.aosapp"),
+        include_str!("../../apps/vnc-viewer.aosapp"),
+        include_str!("../../apps/yourdesk.aosapp"),
+    ];
+    for manifest in crate::apps::builtin_manifests()?
+        .into_iter()
+        .map(Ok)
+        .chain(files.into_iter().map(crate::apps::parse))
+    {
+        let app = manifest?;
+        for label in app.name.values().chain(std::iter::once(&app.id)) {
+            // 不同套件同名時必須指定 ID，避免選錯工具。
+            labels
+                .entry(label.trim().to_ascii_lowercase())
+                .and_modify(|id| {
+                    if id.as_ref() != Some(&app.id) {
+                        *id = None;
+                    }
+                })
+                .or_insert_with(|| Some(app.id.clone()));
+        }
+    }
+    Ok(labels)
+}
+
+fn labels() -> Option<&'static Labels> {
+    static LABELS: std::sync::OnceLock<Option<Labels>> = std::sync::OnceLock::new();
+    LABELS.get_or_init(|| label_index().ok()).as_ref()
+}
+
+fn resolve(name: &str) -> Option<&str> {
+    if bindings(name).is_some() {
+        return Some(name);
+    }
+    if name.is_empty() || name.len() > 160 {
+        return None;
+    }
+    labels()?.get(&name.to_ascii_lowercase())?.as_deref()
+}
+
+/// 先辨識套件 ID。顯示名稱可含空格，從最長的完整名稱開始比對。
+pub(super) fn split(input: &str) -> Option<(&str, &str)> {
+    let end = input.find(char::is_whitespace).unwrap_or(input.len());
+    // 僅第一個詞接受結尾星號，避免把後面的 param:*=值 視為套件條件。
+    if let Some(prefix) = input[..end].strip_suffix('*') {
+        if prefix.is_empty() || prefix.len() > 160 || prefix.contains('*') {
+            return None;
+        }
+        return Some((&input[..end], input[end..].trim_start()));
+    }
+    if bindings(&input[..end]).is_some() {
+        return Some((&input[..end], input[end..].trim_start()));
+    }
+    let mut limit = input.len().min(160);
+    while !input.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let prefix = &input[..limit];
+    if limit == input.len() && let Some(id) = resolve(prefix) {
+        return Some((id, ""));
+    }
+    if input[limit..].starts_with(char::is_whitespace) && let Some(id) = resolve(prefix) {
+        return Some((id, input[limit..].trim_start()));
+    }
+    for (end, _) in prefix.rmatch_indices(char::is_whitespace) {
+        if let Some(id) = resolve(&input[..end]) {
+            return Some((id, input[end..].trim_start()));
+        }
+    }
+    None
+}
+
+pub(super) fn tools<'a, 'q>(
+    catalog: &'q ToolCatalog<'a>,
+    id: &'q str,
+) -> impl Iterator<Item = &'a Tool> + 'q {
+    // 依套件 ID 排序讓跨頁查詢順序固定。多個語系與共用工具都只列一次。
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(prefix) = id.strip_suffix('*') && let Some(index) = labels() {
+        let prefix = prefix.to_ascii_lowercase();
+        for (label, app) in index.range(prefix.clone()..) {
+            if !label.starts_with(&prefix) {
+                break;
+            }
+            if let Some(app) = app {
+                ids.insert(app.as_str());
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let group = ids.into_iter().flat_map(names).filter(move |key| seen.insert(*key));
+    names(id).chain(group).filter_map(move |key| {
+        let (ns, name) = key.split_once('.').unwrap_or(("cli", key));
+        catalog.get(ns, name)
+    })
 }
 
 #[cfg(test)]
@@ -157,11 +275,44 @@ mod tests {
     }
 
     #[test]
+    fn scope_with_keywords_params_and_full_names() {
+        let catalog = super::super::tool_catalog(&[], true, false);
+        let find = |q| super::super::search_catalog(&catalog, q, 6, |_| true)
+            .into_iter().map(|t| t.name()).collect::<Vec<_>>();
+        assert_eq!(find("app:games.* cli.board_replay"), ["board_replay"]);
+        assert_eq!(find("app:games.* desktop.describe_app"), ["describe_app"]);
+        assert_eq!(find("app:JSON* param:mode=sort"), ["json_tools"]);
+        assert_eq!(find("app:development.json param:mode=sort"), ["json_tools"]);
+        assert_eq!(find("param:text app:development.json args:mode=sort,text"), ["json_tools"]);
+        assert_eq!(find("app:development.json JSON Pointer")[0], "json_pointer");
+        assert_eq!(find("cli:app:development.json cli.json_keys"), ["json_keys"]);
+        assert_eq!(find("app:Agentic Office Slides desktop.describe_app"), ["describe_app"]);
+        assert_eq!(find("app:Agentic Office 簡報 desktop.describe_app"), ["describe_app"]);
+        for q in [
+            "app:development.json cli.table_query",
+            "system:app:development.json cli.json_keys",
+            "app:development.json app:development.table",
+            "args:text app:development.json args:text",
+            "app:development.json param:mode=missing",
+            "app:unknown.package cli.json_keys",
+            "app:* cli.json_keys",
+            "app:dev** cli.json_keys",
+            "app:games.* cli.json_keys",
+            "app:missing.* desktop.describe_app",
+        ] {
+            assert!(find(q).is_empty(), "{q}");
+        }
+    }
+
+    #[test]
     fn bundled_ids_and_declared_actions_match_index() -> anyhow::Result<()> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let catalog = super::super::tool_catalog(&[], true, false);
         for (manifest, _) in crate::apps::bundled_apps(root)? {
             let id = &manifest.id;
+            for label in manifest.name.values() {
+                assert_eq!(resolve(label), Some(id.as_str()), "{label}");
+            }
             let tools = names(id).collect::<Vec<_>>();
             assert!(tools.contains(&"desktop.open_app"), "{id}");
             assert_eq!(

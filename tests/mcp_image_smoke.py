@@ -21,6 +21,23 @@ def fixture(rgb=b"\x33\x77\xaa", width=512, height=512):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def preview_row(rows, y):
+    """還原 PNG 的逐列濾波，取得 160 像素寬的 RGB 列。"""
+    prev = bytearray(480)
+    for j in range(y + 1):
+        kind = rows[j * 481]
+        row = bytearray(rows[j * 481 + 1:(j + 1) * 481])
+        for i in range(len(row)):
+            a = row[i - 3] if i >= 3 else 0
+            b = prev[i]
+            c = prev[i - 3] if i >= 3 else 0
+            estimate = a + b - c
+            paeth = min((a, b, c), key=lambda v: abs(estimate - v))
+            row[i] = (row[i] + (0, a, b, (a + b) // 2, paeth)[kind]) & 255
+        prev = row
+    return prev
+
+
 def check(run, deferred):
     calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
              dict(method="notifications/initialized")]
@@ -35,6 +52,9 @@ def check(run, deferred):
         ("local_image_generate", {"request": '{"prompt":"越界","size":"4096x4096"}'}),
         ("local_image_generate", {"request": '{"prompt":"自動","size":"auto","source":"/wide.png","seed":0}'}),
         ("local_image_generate", {"request": '{"prompt":"未選原圖","size":"auto"}'}),
+        ("local_image_generate", {"request": '{"prompt":"保留","source":"/red.png","seed":0,"keep_face":true,"keep_pose":true,"face_box":[2500,2500,7500,7500]}'}),
+        ("local_image_generate", {"request": '{"prompt":"無原圖","keep_pose":true}'}),
+        ("local_image_generate", {"request": '{"prompt":"越界","source":"/red.png","keep_face":true,"face_box":[0,0,10001,10000]}'}),
     ], 2):
         params = dict(name=name, arguments=args)
         if deferred:
@@ -46,7 +66,7 @@ def check(run, deferred):
         cmd.append("--defer-tools")
     out = subprocess.check_output(cmd, input=data, text=True, timeout=60)
     replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
-    for i in (2, 5, 7, 8, 10):
+    for i in (2, 5, 7, 8, 10, 12):
         result = replies[i]
         assert not result["isError"], result["content"][0]
         text, image = result["content"]
@@ -71,6 +91,16 @@ def check(run, deferred):
             pos += 12 + size
         rows = zlib.decompress(compressed)
         assert len(rows) == 160 * 481 and rows[1:4] == (bytes([32, 36, 44]) if i in (7, 8, 10) else b"\x33\x77\xaa")
+        if i == 12:
+            # 原圖為紅色，模擬引擎輸出全藍。檢查中心、框外過渡及遠處。
+            row = preview_row(rows, 80)
+
+            def pixel(x):
+                return row[x*3:x*3+3]
+
+            assert pixel(80) == b"\xff\x00\x00" and pixel(10) == b"\x33\x77\xaa"
+            assert 51 < pixel(37)[0] < 255 and 0 < pixel(37)[2] < 170
+    assert replies[13]["isError"] and replies[14]["isError"]
     assert replies[3]["isError"] and not replies[4]["isError"]
     assert replies[6]["isError"] and replies[9]["isError"] and replies[11]["isError"]
     for i in (3, 4, 6):
@@ -81,6 +111,7 @@ def check(run, deferred):
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     root = Path(directory)
     (root / "fixture.png").write_bytes(fixture())
+    (root / "red.png").write_bytes(fixture(b"\xff\x00\x00"))
     (root / "wide.png").write_bytes(fixture(width=768, height=432))
     (root / "passwd").write_text("agenticos:x:1000:1000:Test:/tmp:/bin/sh\n")
     (root / "images.json").write_text(json.dumps(dict(
@@ -90,14 +121,28 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
 set -eu
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --diffusion-model) model=$2 ;;
+        --llm|--t5xxl) encoder=$1 ;;
+        --sigmas) custom=1 ;;
         -o) output=$2 ;;
         -s) seed=$2 ;;
         -W) width=$2 ;;
         -H) height=$2 ;;
+        --prompt-file) prompt=$2 ;;
+        --strength) strength=$2 ;;
         --init-img) input=$2; test -s "$2"; test "$seed" = 0 ;;
     esac
     shift
 done
+if grep -q '^保留' "$prompt"; then
+    grep -q 'facial features' "$prompt"
+    grep -q 'original pose' "$prompt"
+    test "$strength" = 0.32
+fi
+case "$model" in
+    chroma) test "$encoder" = --t5xxl && test -z "${custom:-}" || exit 1 ;;
+    ernie) test "$encoder" = --llm && test -z "${custom:-}" || exit 1 ;;
+esac
 case "$width:$height" in
     768:432) /bin/cp /wide.png "$output" ;;
     432:768) /bin/cp "$input" "$output" ;;
@@ -109,9 +154,30 @@ esac
     command = ["docker", "run", "--rm", "-i", "--network", "none", "--pull", "never",
                "--platform", sys.argv[2], "-v", f"{Path(sys.argv[1]).resolve(strict=True)}:/agenticos:ro",
                "-v", f"{root}/passwd:/etc/passwd:ro", "-v", f"{engine}:/engine:ro",
+               "-v", f"{root}/red.png:/red.png:ro",
                "-v", f"{root}/fixture.png:/fixture.png:ro", "-v", f"{root}/wide.png:/wide.png:ro",
                "-v", f"{root}/images.json:/opt/agenticos/local-ai/image/current/images.json:ro",
                "alpine:3.24.4", "/agenticos"]
+    # 使用兩個獨立的安裝目錄，檢查模型識別、文字編碼器與取樣排程。
+    profiles = {"chroma": "uncanny-chroma-v1.3-flash", "ernie": "ernie-image-turbo-unfiltered-q8"}
+    calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
+             dict(method="notifications/initialized")]
+    named = command[:-2]
+    for i, (slot, model) in enumerate(profiles.items(), 2):
+        profile = root / (slot + ".json")
+        profile.write_text(json.dumps(dict(exe="/engine", diffusion_model=slot, llm="encoder",
+                                           vae="vae", model_name=model, args=[])))
+        named.extend(["-v", f"{profile}:/opt/agenticos/local-ai/image/{slot}/images.json:ro"])
+        params = dict(name="local_image_generate", arguments={"request": json.dumps(dict(prompt="茶壺", model=model))})
+        calls.append(dict(id=i, method="tools/call", params=params))
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", **c)) + "\n" for c in calls)
+    out = subprocess.check_output(named + command[-2:] + ["--mcp", "--allow", "local_image_generate"],
+                                  input=wire, text=True, timeout=60)
+    results = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
+    for i, model in enumerate(profiles.values(), 2):
+        assert not results[i]["isError"], results[i]["content"][0]
+        assert results[i]["structuredContent"]["model"] == model
+    print("兩個文生圖模型的 MCP 參數與編碼器通過")
     for mode in (False, True):
         check(command, mode)
     print(sys.argv[2], "一般與按需 MCP 圖片、錯誤隔離及文字工具通過")
@@ -131,6 +197,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) output=$2 ;;
         -s) seed=$2 ;;
+        --prompt-file) prompt=$2 ;;
+        --strength) strength=$2 ;;
         --init-img) input=$2 ;;
     esac
     shift
@@ -166,6 +234,8 @@ while [ "$#" -gt 0 ]; do
         --backend) device=$2 ;;
         --offload-to-cpu) stream=yes ;;
         --prompt-file) scenario=$(/bin/cat "$2") ;;
+        --prompt-file) prompt=$2 ;;
+        --strength) strength=$2 ;;
         --init-img) test -s "$2"; edit=yes ;;
     esac
     shift
@@ -197,7 +267,8 @@ esac
         ("cuda0", 512, "512m", {"direct": "cuda0", "retry": None}),
         ("cuda0", "512\n10240", None, {"direct": "cuda0"}),
     ]:
-        smi.write_text(f"#!/bin/sh\nprintf '%s\\n' '{free}'\n")
+        rows = "\n".join(f"{idx}, GPU-{idx:08x}, {mib}" for idx, mib in enumerate(str(free).splitlines()))
+        smi.write_text(f"#!/bin/sh\nprintf '%s\\n' '{rows}'\n")
         smi.chmod(0o755)
         options = ["--backend", device, "--diffusion-fa"]
         if device == "cuda0":

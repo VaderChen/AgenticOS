@@ -26,7 +26,7 @@ static const struct {
   {5,"5",T_screen_idle_5}, {10,"10",T_screen_idle_10},
   {15,"15",T_screen_idle_15}, {30,"30",T_screen_idle_30}
 };
-enum { DELAY_COUNT = sizeof delays/sizeof *delays, LOCK_CHOICE = DELAY_COUNT, AWAKE_CHOICE, BACK_CHOICE, CHOICES };
+enum { DELAY_COUNT = sizeof delays/sizeof *delays, LOCK_CHOICE = DELAY_COUNT, AWAKE_CHOICE, SAVER_CHOICE, BACK_CHOICE, CHOICES };
 enum IdleError { IDLE_OK, IDLE_ACCOUNT, IDLE_LOCK_FAILED, IDLE_SCREEN_FAILED };
 enum AwakeMode { AWAKE_OFF, AWAKE_SESSION, AWAKE_TIMED };
 enum { AWAKE_MAX_SECONDS = 24*60*60 };
@@ -38,6 +38,8 @@ static struct {
   enum AwakeMode awake;
   bool armed, lock, inhibited, automatic_off, save_failed, awake_panel;
 } idle;
+
+#include "screen-saver.inc"
 
 static uint64_t awake_remaining(void) {
   if (idle.awake != AWAKE_TIMED) return 0;
@@ -79,12 +81,15 @@ static bool parse_setting(const char *text,unsigned *delay,bool *lock) {
   return false;
 }
 void screen_idle_activity(uint64_t now) {
+  if(saver.playing)saver_play(0);
   idle.last_activity = now;
   idle.armed = true;
 }
 void screen_idle_start(uint64_t now) {
   desktop_open_awake_clear();
   memset(&idle,0,sizeof idle);
+  saver.playing=0;
+  saver_load();
   screen_idle_activity(now);
   int fd = open(IDLE_CONFIG,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
   if (fd < 0) return;
@@ -158,13 +163,17 @@ void screen_idle_poll(uint64_t now,bool inhibit) {
     idle.awake_minutes = minutes;
     if (idle.awake_panel && window_content_visible(WIN_DISPLAY)) desktop_invalidate();
   }
-  inhibit = idle.delay && (inhibit || idle.awake != AWAKE_OFF || idle.holds);
+  inhibit = (idle.delay || installed_scene(saver.scene) || saver.playing) && (inhibit || idle.awake != AWAKE_OFF || idle.holds);
   if (inhibit || idle.inhibited) screen_idle_activity(now);
   if (idle.inhibited != inhibit) {
     idle.inhibited = inhibit;
     if (window_content_visible(WIN_DISPLAY)) desktop_invalidate();
   }
-  if (!idle.delay || !idle.armed || inhibit || remaining(now)) return;
+  if (!idle.delay || !idle.armed || inhibit || remaining(now)) {
+    saver_poll(now);
+    return;
+  }
+  if(saver.playing)saver_play(0);
   idle.armed = false;
   if (idle.lock && !screen_guard_active()) {
     enum ScreenLockResult result = screen_lock_session();
@@ -185,7 +194,12 @@ unsigned screen_idle_wait(uint64_t now,unsigned idle_ms) {
                        (left-1)%60000+1 : left;
     if (refresh < idle_ms) idle_ms = (unsigned)refresh;
   }
-  if (!idle.delay || !idle.armed || idle.inhibited || power_waiting()) return idle_ms;
+  if (!idle.armed || idle.inhibited || power_waiting()) return idle_ms;
+  if (!saver.playing && installed_scene(saver.scene) && !screen_guard_active()) {
+    uint64_t wait=saver_remaining(now);
+    if(wait<idle_ms)idle_ms=(unsigned)wait;
+  }
+  if (!idle.delay) return idle_ms;
   uint64_t left = remaining(now);
   return left < idle_ms ? (unsigned)left : idle_ms;
 }
@@ -220,7 +234,8 @@ size_t screen_awake_request(const char *request,char *out,size_t cap) {
 static struct ControlRect box(unsigned choice,int w) {
   if (choice == BACK_CHOICE) return (struct ControlRect){14,8,40,36};
   if (choice == LOCK_CHOICE) return (struct ControlRect){22,207,w-44,36};
-  if (choice == AWAKE_CHOICE) return (struct ControlRect){14,247,w-28,39};
+  if (choice == AWAKE_CHOICE) return (struct ControlRect){14,247,(w-36)/2,39};
+  if (choice == SAVER_CHOICE) return (struct ControlRect){22+(w-36)/2,247,(w-36)/2,39};
   int step = (w-44+8)/3;
   return (struct ControlRect){22+(int)(choice%3)*step,111+(int)(choice/3)*43,step-8,35};
 }
@@ -228,8 +243,10 @@ static void choose(unsigned choice) {
   if (choice < DELAY_COUNT) change_setting(choice,idle.lock);
   else if (choice == LOCK_CHOICE) change_setting(idle.delay,!idle.lock);
   else if (choice == AWAKE_CHOICE) screen_awake_panel_open();
+  else if (choice == SAVER_CHOICE) screen_saver_panel(0);
 }
 void screen_idle_panel_open(void) {
+  saver.panel=false;
   idle.awake_panel = false;
   idle.focus = idle.delay;
   idle.save_failed = false;
@@ -289,6 +306,7 @@ static void awake_panel_choose(unsigned choice) {
 }
 
 void screen_idle_panel_draw(int w) {
+  if(saver.panel){saver_panel_draw(w);return;}
   if (idle.awake_panel) { awake_panel_draw(w); return; }
   struct ControlRect back = box(BACK_CHOICE,w);
   if (idle.focus == BACK_CHOICE) rounded(back.x-2,back.y-2,back.w+4,back.h+4,CONTROL_RADIUS,ACCENT);
@@ -307,15 +325,31 @@ void screen_idle_panel_draw(int w) {
   if (idle.focus == AWAKE_CHOICE) control_focus_outline(awake);
   control_face(awake.x,awake.y,awake.w,awake.h,false);
   linux_icon(IC_DISPLAY,awake.x+10,awake.y+10,18,ACCENT,0);
-  row_label(awake.x+39,awake.y,awake.w-70,awake.h,tr(T_keep_awake),INK,1,false);
+  row_label_pixels(awake.x+32,awake.y,awake.w-54,awake.h,tr(T_keep_awake),INK,13,false);
   linux_icon(IC_FORWARD,awake.x+awake.w-26,awake.y+10,18,DIM,0);
   control_hint(awake,T_keep_awake);
+  struct ControlRect aqua=box(SAVER_CHOICE,w);
+  if(idle.focus==SAVER_CHOICE)control_focus_outline(aqua);
+  control_face(aqua.x,aqua.y,aqua.w,aqua.h,false);
+  row_label_pixels(aqua.x+4,aqua.y,aqua.w-26,aqua.h,tr(T_aquarium_title),INK,13,true);
+  linux_icon(IC_FORWARD,aqua.x+aqua.w-23,aqua.y+10,18,DIM,0);
+  control_hint(aqua,T_aquarium_title);
   static const unsigned errors[] = {0,T_lock_need_account,T_screen_idle_lock_failed,T_screen_idle_blank_failed};
   unsigned status = idle.save_failed ? T_screen_idle_save_failed : idle.error ? errors[idle.error] :
                     idle.inhibited ? T_screen_idle_wait : 0;
   if (status) row_label_pixels(22,292,w-44,24,tr(status),DIM,13,false);
 }
 bool screen_idle_panel_tap(int x,int y,int w) {
+  if(saver.panel){
+    if(saver.menu){
+      for(unsigned i=1;i<=2;i++)if(control_contains(saver_item(i,w),x,y))saver.choice=i;
+      saver.menu=false;
+      desktop_invalidate();
+      return true;
+    }
+    for(unsigned i=0;i<AQ_COUNT;i++)if(control_contains(saver_box(i,w),x,y)){saver_choose(i);break;}
+    return true;
+  }
   if (idle.awake_panel) {
     for (unsigned choice = 0; choice < AWAKE_CHOICES; ++choice) {
       if (!control_contains(awake_box(choice,w),x,y)) continue;
@@ -336,6 +370,22 @@ bool screen_idle_panel_tap(int x,int y,int w) {
 }
 bool screen_idle_panel_key(unsigned key,bool reverse) {
   bool activate = key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE;
+  if(saver.panel){
+    if(saver.menu){
+      if(activate)saver.choice=saver.cursor;
+      if(activate || key==KEY_ESCAPE || key==KEY_TAB)saver.menu=false;
+      else if(key==KEY_UP || key==KEY_DOWN)saver.cursor=3-saver.cursor;
+      desktop_invalidate();
+      return true;
+    }
+    if(key==KEY_ESCAPE || activate)saver_choose(key==KEY_ESCAPE?AQ_BACK:saver.focus);
+    else if(key==KEY_LEFT || key==KEY_UP || key==KEY_RIGHT || key==KEY_DOWN || key==KEY_TAB){
+      bool back=key==KEY_LEFT || key==KEY_UP || (key==KEY_TAB && reverse);
+      saver.focus=(saver.focus+(back?AQ_COUNT-1:1))%AQ_COUNT;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (idle.awake_panel && (activate || key == KEY_ESCAPE)) {
     awake_panel_choose(key == KEY_ESCAPE ? AWAKE_BACK : idle.focus);
     return true;

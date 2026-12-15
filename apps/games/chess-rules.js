@@ -99,3 +99,61 @@ function choices(board, history, game, side, size, passes) {
     }
     return ranked.sort((a,b) => b.score - a.score || a.at - b.at);
 }
+
+function notation(at,n) {
+    return at === -1 ? "pass" : String.fromCharCode(65 + at % n) + (n - Math.floor(at / n));
+}
+
+// 回放沿用落子與計分規則。每個快照只保存盤面、落子與提子數，不保留 AI 狀態。
+function replayBoard(record,game,allowed) {
+    const [name,width,...moves] = record.split(/[ \t\r\n\f]+/).filter(Boolean);
+    if (name !== game || !allowed.includes(width) || moves.length > 4096 ||
+        new TextEncoder().encode(record).length > 24576) throw 0;
+    const n = Number(width);
+    let cells = new Uint8Array(n*n), winner = null, score = null;
+    const history = new Set([cells.join("")]), captures = [0,0];
+    const frames = [{cells,at:-1,captures:[0,0]}];
+    // 試下時沿用已驗證的盤面與劫爭歷史，每次只計算新增的一手。
+    function append(token) {
+        const index = frames.length-1;
+        if (index >= 4096) throw 0;
+        const side = 1 + index % 2;
+        if (winner) throw index+1;
+        let at = -1;
+        if (game === "go" && /^pass$/i.test(token)) {
+            if (index && frames[index].at === -1) {
+                score = goScore(cells,n);
+                winner = score[0] > score[1] ? 1 : 2;
+            }
+        } else {
+            if (!/^[a-s][1-9][0-9]?$/i.test(token)) throw index+1;
+            const x = token.toUpperCase().charCodeAt(0)-65, y = n-Number(token.slice(1));
+            at = y*n+x;
+            if (x >= n || y < 0 || cells[at]) throw index+1;
+            if (game === "go") {
+                const move = goMove(cells,history,at,side,n);
+                if (!move) throw index+1;
+                captures[side-1] += move.captured;
+                history.add(move.key);
+                cells = move.next;
+            } else {
+                cells = cells.slice();
+                cells[at] = side;
+                if (alignment(cells,at,side,n).best >= 5) winner = side;
+                else if (index+1 === cells.length) winner = 3;
+            }
+        }
+        frames.push({cells,at,captures:captures.slice(),winner,score});
+    }
+    function pop() {
+        if (frames.length <= 1) return;
+        const removed = frames.pop(), current = frames.at(-1);
+        if (game === "go" && removed.at >= 0) history.delete(removed.cells.join(""));
+        cells = current.cells;
+        [captures[0],captures[1]] = current.captures;
+        winner = current.winner;
+        score = current.score;
+    }
+    moves.forEach(append);
+    return {n,frames,append,pop};
+}

@@ -20,13 +20,118 @@ struct Request {
     #[serde(default)]
     flags: String,
     replacement: Option<String>,
+    #[serde(default, deserialize_with = "only_string")]
+    only: Option<String>,
     #[serde(default)]
     records: bool,
+    #[serde(default)]
+    csv: bool,
+    #[serde(default)]
+    split: bool,
+    lines: Option<LineMode>,
+    #[serde(default)]
+    context: usize,
     #[serde(default)]
     offset: usize,
 }
 
-fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Value> {
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LineMode {
+    Keep,
+    Exclude,
+}
+
+const MAX_CONTEXT: usize = 20;
+
+// 比對時去除行尾，輸出從原文切片，保留混合換行以及檔尾狀態。
+// 僅記錄最近幾行的起點。若前後文重疊，就從上次複製的尾端繼續。
+fn filter_lines(
+    req: &Request,
+    mode: LineMode,
+    re: &regex::Regex,
+    indices: &[u32],
+    check: impl Fn() -> Result<()>,
+) -> Result<Value> {
+    let mut starts = [0; MAX_CONTEXT + 1];
+    let mut preview = String::new();
+    let mut matches = Vec::new();
+    let (mut cursor, mut copied, mut through) = (0, 0, 0);
+    let (mut line, mut count) = (0, 0);
+    while cursor < req.text.len() {
+        check()?;
+        let start = cursor;
+        let rest = &req.text[start..];
+        let end = start + rest.find(['\r', '\n']).unwrap_or(rest.len());
+        cursor = end
+            + match req.text.as_bytes().get(end..) {
+                Some([b'\r', b'\n', ..]) => 2,
+                Some([_, ..]) => 1,
+                _ => 0,
+            };
+        starts[line % starts.len()] = start;
+        let text = &req.text[start..end];
+        if re.is_match(text) == matches!(mode, LineMode::Keep) {
+            let before = line.saturating_sub(req.context);
+            let from = starts[before % starts.len()].max(copied);
+            preview.push_str(&req.text[from..cursor]);
+            copied = cursor;
+            through = line + req.context + 1;
+            if !indices.is_empty() && count >= req.offset && matches.len() < PAGE {
+                matches.push(
+                    json!({"line":line+1,"text":text,"spans":[[indices[start],indices[end]]]}),
+                );
+            }
+            count += 1;
+        } else if line < through {
+            preview.push_str(&req.text[start..cursor]);
+            copied = cursor;
+        }
+        line += 1;
+    }
+    ensure!(req.offset <= count, "起始筆數超出選取行數");
+    let next = req.offset + matches.len();
+    Ok(
+        json!({"count":count,"offset":req.offset,"next_offset":(next<count).then_some(next),
+        "groups":[null],"matches":matches,"preview":preview}),
+    )
+}
+
+// 省略可全部取代，但明確傳入 null 或空字串時不可誤作全選。
+pub(crate) fn only_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+const MAX_MATCHES: usize = 2048;
+
+fn selection(raw: &str) -> Result<Vec<bool>> {
+    ensure!(raw.len() <= 4096, "取代筆次上限 4096 位元組");
+    let number = |s: &str| -> Result<usize> {
+        let s = s.trim();
+        ensure!(s.bytes().all(|b| b.is_ascii_digit()), "請輸入筆次，例如 2,4-6");
+        let n: usize = s.parse().context("請輸入筆次，例如 2,4-6")?;
+        ensure!((1..=MAX_MATCHES).contains(&n), "取代筆次須介於 1 至 2048");
+        Ok(n)
+    };
+    let mut selected = Vec::new();
+    for part in raw.split(',') {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (first, last) = (number(a)?, number(b)?);
+        ensure!(first <= last, "取代筆次範圍不可倒置");
+        if last > selected.len() {
+            selected.resize(last, false);
+        }
+        selected[first - 1..last].fill(true);
+    }
+    Ok(selected)
+}
+
+fn evaluate(
+    req: Request,
+    stop: Option<&AtomicBool>,
+    until: Option<Instant>,
+    details: bool,
+) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(deadline, |end| end.min(deadline));
     let check = || -> Result<()> {
@@ -51,9 +156,21 @@ fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> 
         "取代範本上限 512 位元組"
     );
     ensure!(
-        !req.records || req.replacement.is_none(),
-        "擷取和取代不能同時使用"
+        u8::from(req.records)
+            + u8::from(req.csv)
+            + u8::from(req.split)
+            + u8::from(req.lines.is_some())
+            + u8::from(req.replacement.is_some())
+            <= 1,
+        "篩行、擷取、切分與取代只能選一種"
     );
+    ensure!(
+        req.context <= MAX_CONTEXT
+            && (req.context == 0 || matches!(req.lines, Some(LineMode::Keep))),
+        "僅保留符合行可指定前後文，最多 20 行"
+    );
+    ensure!(req.only.is_none() || req.replacement.is_some(), "指定筆次需要取代範本");
+    let selected = req.only.as_deref().map(selection).transpose()?;
     let re = RegexBuilder::new(&req.pattern)
         .case_insensitive(req.flags.contains('i'))
         .multi_line(req.flags.contains('m'))
@@ -63,14 +180,20 @@ fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> 
         .build()?;
     ensure!(re.captures_len() <= 33, "捕獲群組上限 32 個");
     // 每個位置只轉換一次，包含巢狀群組和零寬度比對。
-    let mut indices = vec![0u32; req.text.len() + 1];
-    for (i, (byte, c)) in req.text.char_indices().enumerate() {
-        indices[byte + c.len_utf8()] = i as u32 + 1;
+    let mut indices = Vec::new();
+    if details {
+        indices.resize(req.text.len() + 1, 0u32);
+        for (i, (byte, c)) in req.text.char_indices().enumerate() {
+            indices[byte + c.len_utf8()] = i as u32 + 1;
+        }
+    }
+    if let Some(mode) = req.lines {
+        return filter_lines(&req, mode, &re, &indices, check);
     }
     // 具名捕獲直接成為欄名，未命名的使用 $序號。沒有群組時保留整筆。
     let columns = re
         .capture_names()
-        .take(if req.records { re.captures_len() } else { 0 })
+        .take(if req.records || req.csv { re.captures_len() } else { 0 })
         .enumerate()
         .skip(usize::from(re.captures_len() > 1))
         .map(|(i, name)| {
@@ -86,17 +209,36 @@ fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> 
     let mut matches = Vec::new();
     let mut count = 0;
     let mut tail = 0;
+    let mut parts = Vec::new();
     let mut preview = String::new();
+    if req.csv {
+        crate::table_tools::write_delimited_row(&mut preview, ',', columns.iter().map(|(_, key)| key.as_str()));
+    }
     for cap in re.captures_iter(&req.text) {
         check()?;
-        ensure!(count < 2048, "比對超過 2048 筆，請縮小範圍");
+        ensure!(count < MAX_MATCHES, "比對超過 2048 筆，請縮小範圍");
         let m = cap.get(0).unwrap();
-        if count >= req.offset && matches.len() < PAGE {
+        if req.split {
+            parts.push(Value::from(&req.text[tail..m.start()]));
+            tail = m.end();
+        }
+        let chosen = selected.as_ref().is_none_or(|set| set.get(count) == Some(&true));
+        if details && count >= req.offset && matches.len() < PAGE {
             let spans = cap
                 .iter()
                 .map(|g| g.map(|g| [indices[g.start()], indices[g.end()]]))
                 .collect::<Vec<_>>();
-            matches.push(json!({"text":m.as_str(),"spans":spans}));
+            let mut item = json!({"text":m.as_str(),"spans":spans});
+            if selected.is_some() {
+                item["selected"] = json!(chosen);
+            }
+            matches.push(item);
+        }
+        if req.csv {
+            preview.push('\n');
+            let fields = columns.iter().map(|(i, _)| cap.get(*i).map_or("", |m| m.as_str()));
+            crate::table_tools::write_delimited_row(&mut preview, ',', fields);
+            ensure!(preview.len() <= 65536, "CSV 擷取結果超過 64 KiB");
         }
         if req.records {
             bytes += 2 + usize::from(count != 0);
@@ -112,7 +254,7 @@ fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> 
             }
             records.push(Value::Object(row));
         }
-        if let Some(template) = &req.replacement {
+        if let Some(template) = req.replacement.as_ref().filter(|_| chosen) {
             preview.push_str(&req.text[tail..m.start()]);
             cap.expand(template, &mut preview);
             ensure!(preview.len() <= 65536, "取代結果超過 64 KiB");
@@ -129,34 +271,79 @@ fn evaluate(req: Request, stop: Option<&AtomicBool>, until: Option<Instant>) -> 
     let end = req.offset + matches.len();
     let mut result = json!({"count":count,"offset":req.offset,"next_offset":(end<count).then_some(end),
         "groups":re.capture_names().collect::<Vec<_>>(),"matches":matches,
-        "preview":req.replacement.map(|_|preview)});
+        "preview":(req.csv || req.replacement.is_some()).then_some(preview)});
+    if let Some(set) = selected {
+        ensure!(set.len() <= count, "指定的取代筆次超出比對範圍");
+        result["selected_count"] = json!(set.iter().filter(|&&v| v).count());
+    }
     if req.records {
         result["records"] = Value::Array(records);
+    }
+    if req.split {
+        parts.push(Value::from(&req.text[tail..]));
+        ensure!(
+            serde_json::to_vec(&parts)?.len() <= 65536,
+            "切分結果超過 64 KiB"
+        );
+        result["parts"] = Value::Array(parts);
     }
     Ok(result)
 }
 
-pub(crate) fn extract(
+pub(crate) enum Transform {
+    Records,
+    Csv,
+    Split,
+    Replace(String, Option<String>),
+    Lines(LineMode, usize),
+}
+
+pub(crate) fn transform(
     text: &str,
     pattern: String,
     flags: String,
+    mode: Transform,
     stop: Option<&AtomicBool>,
 ) -> Result<String> {
-    let request = Request {
+    let mut request = Request {
         text: text.to_owned(),
         pattern,
         flags,
-        records: true,
         ..Default::default()
     };
-    Ok(serde_json::to_string(
-        &evaluate(request, stop, None)?["records"],
-    )?)
+    let key = match mode {
+        Transform::Records => {
+            request.records = true;
+            "records"
+        }
+        Transform::Csv => {
+            request.csv = true;
+            "preview"
+        }
+        Transform::Split => {
+            request.split = true;
+            "parts"
+        }
+        Transform::Lines(mode, context) => {
+            request.lines = Some(mode);
+            request.context = context;
+            "preview"
+        }
+        Transform::Replace(template, only) => {
+            request.only = only;
+            request.replacement = Some(template);
+            "preview"
+        }
+    };
+    match evaluate(request, stop, None, false)?[key].take() {
+        Value::String(text) => Ok(text),
+        array => Ok(serde_json::to_string(&array)?),
+    }
 }
 
 pub(crate) fn tool(raw: &str, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Value> {
     ensure!(raw.len() <= 256 * 1024, "參數過長");
-    evaluate(serde_json::from_str(raw)?, stop, until)
+    evaluate(serde_json::from_str(raw)?, stop, until, true)
 }
 
 fn input() -> Result<String> {
@@ -169,7 +356,7 @@ fn input() -> Result<String> {
 pub fn cli(args: &[String]) -> Result<()> {
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 | --records] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--records 將所有比對的捕獲群組輸出為 records 物件陣列。取代可用 $1、${{name}}、$$。"
+            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。取代可用 $1、${{name}}、$$。"
         );
         return Ok(());
     }
@@ -180,20 +367,38 @@ pub fn cli(args: &[String]) -> Result<()> {
         };
         let mut options = options.iter();
         while let Some(key) = options.next() {
+            if key == "--split" {
+                req.split = true;
+                continue;
+            }
+            if key == "--csv" {
+                req.csv = true;
+                continue;
+            }
             if key == "--records" {
                 req.records = true;
                 continue;
             }
             let value = options.next().context("缺少選項值")?;
             match key.as_str() {
+                "--lines" => {
+                    ensure!(req.lines.is_none(), "不可重複指定 --lines");
+                    req.lines = Some(match value.as_str() {
+                        "keep" => LineMode::Keep,
+                        "exclude" => LineMode::Exclude,
+                        _ => bail!("--lines 請選 keep 或 exclude"),
+                    });
+                }
+                "--context" => req.context = value.parse().context("前後文行數無效")?,
                 "--flags" => req.flags = value.clone(),
+                "--only" if req.only.is_none() => req.only = Some(value.clone()),
                 "--replace" => req.replacement = Some(value.clone()),
                 "--offset" => req.offset = value.parse().context("起始筆數無效")?,
                 _ => bail!("未知選項"),
             }
         }
         req.text = input()?;
-        evaluate(req, None, None)?
+        evaluate(req, None, None, true)?
     } else {
         tool(&input()?, None, None)?
     };

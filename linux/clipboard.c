@@ -382,6 +382,28 @@ bool clipboard_history_restore(size_t index) {
   recalled = local != NULL;
   return recalled;
 }
+/* 先核對整批長度和版本，避免複製半筆文字或使用已重排的索引。 */
+bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision) {
+  if (!indices || !count || count>history_count || revision!=history_revision) return false;
+  size_t bytes=count-1;
+  for (size_t i=0;i<count;++i) {
+    const char *text=clipboard_history_text(indices[i]);
+    if (!text || (bytes+=strlen(text))>=CLIPBOARD_CAPACITY) return false;
+  }
+  if (count==1) return clipboard_history_restore(indices[0]);
+  char *joined=malloc(bytes+1);
+  if (!joined) return false;
+  char *end=joined;
+  for (size_t i=0;i<count;++i) {
+    if (i) *end++='\n';
+    end=stpcpy(end,history[indices[i]]);
+  }
+  bool ok=clipboard_copy(joined);
+  explicit_bzero(joined,bytes+1);
+  free(joined);
+  if (ok) recalled=true;
+  return ok;
+}
 static bool paste_host(char text[CLIPBOARD_CAPACITY]) {
   char wide[CLIPBOARD_CAPACITY * 2];
   Param args[] = {number(FORMAT_TEXT), buffer(wide, sizeof wide, true), number(0)};

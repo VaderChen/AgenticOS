@@ -26,7 +26,14 @@ def pressure(defer):
     ]
     raw = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in requests)
     reply = json.loads(call(*args, data=raw).splitlines()[-1])
-    return reply["result"]["structuredContent"]["inference_launch"]
+    data = reply["result"]["structuredContent"]
+    check_image(data["agent_dispatch"]["inference"])
+    return data["inference_launch"]
+
+
+def check_image(budget):
+    assert budget["image_offload_limit_mib"] == 0, budget
+    assert budget["image_offload_state"] == ("pressure" if budget["host_offload_blocked"] else "reserve"), budget
 
 
 if __name__ == "__main__":
@@ -38,6 +45,9 @@ if __name__ == "__main__":
         stream.write(f"v1\t{os.getpid()}\t{ticks}\tcpu\tnone\tqwen4-35b-a3b\n")
     try:
         result = call("--local-ai-status","--json")
+        check_image(json.loads(result)["inference"])
+        assert "主記憶體可承接的圖片權重上限" in call("--local-ai-status")
+        assert call("--local-ai-status","--budget-ui","--image").splitlines()[1] in ("I pressure 0", "I reserve 0")
         assert "private-model" not in result and json.loads(result)["launch"] == wanted, result
         assert call("--local-ai-status","--budget-ui").split()[2:] == ["0","3","2"]
         for mode in (False,True):

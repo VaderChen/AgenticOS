@@ -32,6 +32,13 @@ enum {
   WEB_THEME,
   WEB_FRAME_FD,
   WEB_DMA_MODE,
+  WEB_SLIDE_ACTION,
+  WEB_SLIDE_RANGE,
+  WEB_SLIDE_POINTER_SUPPORT = 65536,
+  WEB_SLIDE_RANGE_SUPPORT = 32768,
+  WEB_SLIDE_SUPPORT = 8192,
+  WEB_SLIDE_JUMP_SUPPORT = 16384,
+  WEB_SLIDE_PAGE_MAX = 999999,
   WEB_EDITOR_FILE_LIMIT = 512 * 1024,
   WEB_EDITOR_REPLY_LIMIT = 4 * 1030 * 1024,
   WEB_GAME_LIMIT = 512,
@@ -62,10 +69,15 @@ enum {
   WEB_RAW_MAX_SPANS = 128,
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 16000,
-  WEB_MAX_SCRIPT = 44 * 1024,
+  WEB_MAX_SCRIPT = 56 * 1024,
   WEB_LEGACY_PIXELS = 1024 * 768,
   WEB_MAX_PIXELS = 1920 * 1200
 };
+/* 只傳固定動作的編號，服務端不執行外部提供的程式碼。 */
+static inline const char *web_slide_action(unsigned index) {
+  static const char *const actions[] = {"start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer"};
+  return index < sizeof actions/sizeof *actions ? actions[index] : NULL;
+}
 static inline unsigned web_command_limit(uint32_t kind) {
   if (kind == WEB_SCRIPT) return WEB_MAX_SCRIPT;
   if (kind == WEB_EDITOR_REPLY) return WEB_EDITOR_REPLY_LIMIT;

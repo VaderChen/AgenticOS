@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="380" viewBox="0 0 840 380" font-family="PingFang TC, sans-serif" fill="#18334c"><rect width="840" height="380" rx="18" fill="#f3f7fb"/>
+<text x="32" y="43" font-size="25" font-weight="700" fill="#18334c">Qwen-Image-Edit 2511   /   單張改圖耗時</text>
+<text x="32" y="73" font-size="16" font-weight="500" fill="#49637c">512 × 512  ·  每組 3 次的中位數  ·  秒數越低越快</text>
+<text x="32" y="133" font-size="20" font-weight="700" fill="#18334c">NVIDIA</text>
+<text x="32" y="161" font-size="15" font-weight="500" fill="#49637c">CUDA</text>
+<text x="153" y="133" font-size="16" font-weight="500" fill="#18334c">8 步</text>
+<rect x="204" y="115" width="374.28000000000003" height="23" fill="#7187a6" rx="5"/>
+<text x="590.28" y="133" font-size="16" font-weight="500" fill="#18334c">31.19</text>
+<text x="153" y="169" font-size="16" font-weight="500" fill="#18334c">4 步</text>
+<rect x="204" y="151" width="200.52" height="23" fill="#00796d" rx="5"/>
+<text x="416.52" y="169" font-size="16" font-weight="500" fill="#18334c">16.71</text>
+<text x="687" y="151" font-size="24" font-weight="700" fill="#00796d">−46.4%</text>
+<text x="32" y="243" font-size="20" font-weight="700" fill="#18334c">AMD2-2</text>
+<text x="32" y="271" font-size="15" font-weight="500" fill="#49637c">Vulkan</text>
+<text x="153" y="243" font-size="16" font-weight="500" fill="#18334c">8 步</text>
+<rect x="204" y="225" width="390.48" height="23" fill="#7187a6" rx="5"/>
+<text x="606.48" y="243" font-size="16" font-weight="500" fill="#18334c">32.54</text>
+<text x="153" y="279" font-size="16" font-weight="500" fill="#18334c">4 步</text>
+<rect x="204" y="261" width="227.04000000000002" height="23" fill="#00796d" rx="5"/>
+<text x="443.04" y="279" font-size="16" font-weight="500" fill="#18334c">18.92</text>
+<text x="687" y="261" font-size="24" font-weight="700" fill="#00796d">−41.9%</text>
+<path d="M32 309H808" stroke="#d3dfec"/>
+<text x="32" y="347" font-size="16" font-weight="500" fill="#49637c">每次重新啟動引擎，計時至 PNG 寫入。減少取樣步數可能影響細節。</text>
+</svg>

@@ -32,6 +32,7 @@ static void reset(struct ScreenShare *share) {
   release_input(share);
   int channel=share->channel;
   free(share->pixels);
+  free(share->spare);
   memset(share,0,sizeof *share);
   share->channel=channel;
   desktop_invalidate();
@@ -87,6 +88,15 @@ static bool apply_input(struct ScreenShare *share,const unsigned char *packet) {
 }
 
 static bool process_packet(struct ScreenShare *share,const unsigned char *packet,bool reset_peer) {
+  if (reset_peer && packet[0]=='U' && !share->connected && share->pairing_bytes<sizeof share->pairing_id) {
+    memcpy(share->pairing_id+share->pairing_bytes,packet+1,7);
+    share->pairing_bytes+=7;
+    if (share->pairing_bytes==sizeof share->pairing_id) {
+      if (share->pairing_id[27] || strncmp(share->pairing_id,"YD-",3)) return false;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (packet[0]=='A') {
     share->connected=true;
     desktop_invalidate();
@@ -95,6 +105,11 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
   if ((share->connected || !reset_peer) && packet[0]=='F' && !share->replying && !share->requested) {
     share->requested=true;
     share->patches=packet[1]==1;
+    // 由下一次擷取請求附帶上一幀的實際編碼器。舊版與 VNC 不使用此欄位。
+    if (reset_peer && share->encoder!=packet[3] && packet[3]<=9) {
+      share->encoder=packet[3];
+      desktop_invalidate();
+    }
     share->force=reset_peer && packet[2]==1;
     if (!share->width) desktop_invalidate();
     return true;
@@ -123,7 +138,7 @@ static void receive_events(struct ScreenShare *share,bool reset_peer) {
 }
 
 struct SharedCapture {
-  const struct ScreenShare *share;
+  struct ScreenShare *share;
   struct CaptureImage image;
   size_t bytes;
   unsigned patches;
@@ -174,6 +189,19 @@ static void capture_shared(const struct BootPanel *panel,void *context) {
   const struct Region size = screenshot_orient_region(full,panel->width,panel->height,panel->rotation);
   if (share->width==size.w && share->height==size.h && !share->force && share->patches &&
       share->damage.count && capture_patches(panel,capture)) return;
+  /* 連續全幀串流只保留上一張已傳完的配置，重新填滿後才能送出。 */
+  if (capture->share->spare) {
+    uint8_t *reuse=capture->share->spare;
+    capture->share->spare=NULL;
+    size_t bytes=(size_t)size.w*size.h*3;
+    if (size.w==share->width && size.h==share->height &&
+        screenshot_copy_pixels(panel,full,reuse,bytes)) {
+      capture->image=(struct CaptureImage){reuse,size.w,size.h};
+      capture->bytes=bytes;
+      return;
+    }
+    free(reuse);
+  }
   capture->image = screenshot_pixels(panel,full);
   capture->bytes = (size_t)capture->image.width*capture->image.height*3;
 }
@@ -185,7 +213,13 @@ static void prepare_frame(struct ScreenShare *share) {
   if (!width || !height || width>UINT16_MAX || height>UINT16_MAX) { screen_share_close(share); return; }
   struct SharedCapture capture = {.share=share};
   bool update = share->width!=width || share->height!=height || share->force || share->damage.count;
+  if (share->spare && (share->patches || width!=share->width || height!=share->height ||
+                       (!update && ++share->idle_requests>=15))) {
+    free(share->spare);
+    share->spare=NULL;
+  }
   if (update) {
+    share->idle_requests=0;
     if (!linux_read_shared_panel(capture_shared,&capture)) { free(capture.image.rgb); return; }
     if (!capture.image.rgb) { screen_share_close(share); return; }
     share->width = capture.image.width;
@@ -224,7 +258,9 @@ static void transmit_frame(struct ScreenShare *share) {
     if (n<0) { screen_share_close(share); return; }
     share->pixels_sent+=(size_t)n;
     if (share->pixels_sent<share->pixel_bytes) return;
-    free(share->pixels);
+    if (!share->patches && share->output[0]=='F' && share->pixel_bytes<=16u*1024*1024)
+      share->spare=share->pixels;
+    else free(share->pixels);
     share->pixels=NULL;
     share->pixel_bytes=0;
   }

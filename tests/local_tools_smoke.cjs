@@ -13,11 +13,15 @@ const catalog=JSON.parse(run(["--local-tool","--list"]));
 const names=catalog.tools.map(t=>t.name);
 assert.equal(new Set(names).size,names.length);
 for(const key of ["desktop.local_time","text_stats","timestamp_convert","calculate","json_tools","table_query","current_identity"])assert.ok(names.includes(key),key);
-for(const [q,n] of [["頻寬換算","calculate"],["壓力換算","calculate"],["ISO 週日期","timestamp_convert"],["時間戳轉換","timestamp_convert"],["字數統計","text_stats"],["詞頻","text_frequency"],["word frequency","text_frequency"],["新增記事","invoke_app_action"],["讀取應用程式欄位","read_app_field"],["應用程式動作","describe_app"]])
+for(const [q,n] of [["角度換算","calculate"],["排版換算","calculate"],["食譜換算","calculate"],["頻寬換算","calculate"],["壓力換算","calculate"],["ISO 週日期","timestamp_convert"],["時間戳轉換","timestamp_convert"],["字數統計","text_stats"],["詞頻","text_frequency"],["word frequency","text_frequency"],["新增記事","invoke_app_action"],["讀取應用程式欄位","read_app_field"],["應用程式動作","describe_app"]])
   assert.equal(JSON.parse(run(["--find-tools",q,"--limit","1","--json"])).matches[0].tool.name,n);
 const text="中文 a 🎵\n第二行\n \nend\n";
 const stats=invoke("text_stats",{text});
-assert.deepEqual(stats,{words:5,characters:[...text].length,non_space:10,paragraphs:2,lines:4,bytes:Buffer.byteLength(text)});
+const mixed=invoke("text_stats",{text:"甲\r\n\r乙\n丙\r"});
+assert.deepEqual(mixed.line_endings,{lf:1,crlf:1,cr:2});
+assert.equal(mixed.lines,4);
+assert.equal(mixed.paragraphs,2);
+assert.deepEqual(stats,{line_endings:{lf:4,crlf:0,cr:0},words:5,characters:[...text].length,non_space:10,paragraphs:2,lines:4,bytes:Buffer.byteLength(text)});
 const rpc=(id,method,params={})=>JSON.stringify({jsonrpc:"2.0",id,method,params});
 const call=(id,name,args)=>rpc(id,"tools/call",{name,arguments:args});
 const messages=run(["--mcp"],[
@@ -27,12 +31,12 @@ const messages=run(["--mcp"],[
   call(6,"unknown",{}),"{","a".repeat(262146),rpc("ok","ping"),call(7,"calculate",{expression:"convert(1,GiB,MiB)"}),
   call(8,"timestamp_convert",{text:"2020-W53-5",from:"iso_week"}),
   call(9,"timestamp_convert",{text:"2023-366",from:"ordinal"}),
-  call(10,"calculate",{expression:"convert(1000,Mbps,MB/s)"})
+  call(11,"calculate",{expression:"convert(pi/2,rad,deg)"}),call(10,"calculate",{expression:"convert(1000,Mbps,MB/s)"})
 ].join("\n")+"\n").split("\n").map(line=>JSON.parse(line));
-assert.equal(messages.length,14);
+assert.equal(messages.length,15);
 // 並行工具與協定錯誤可交錯回覆，依識別碼核對每筆請求。
 const replies=new Map(messages.filter(r=>r.id!==null).map(r=>[r.id,r]));
-assert.equal(replies.size,12);
+assert.equal(replies.size,13);
 assert.deepEqual(messages.filter(r=>r.id===null).map(r=>r.error.code).sort(),[-32600,-32700].sort());
 assert.equal(replies.get(0).error.code,-32002);
 assert.equal(replies.get(1).result.protocolVersion,"2025-11-25");
@@ -46,6 +50,10 @@ assert.equal(replies.get(7).result.structuredContent.value,1024);
 assert.equal(replies.get(8).result.structuredContent.ordinal,"2021-001");
 assert.equal(replies.get(9).result.isError,true);
 assert.equal(replies.get(10).result.structuredContent.value,125);
+assert.equal(replies.get(11).result.structuredContent.value,90);
+assert.equal(run(["--calculate","convert(12,pt,csspx)"]),"16");
+assert.equal(run(["--calculate","convert(0.5,turn,deg)"]),"180");
+assert.notEqual(spawnSync(binary,["--calculate","convert(1,deg,pt)"]).status,0);
 assert.equal(run(["--calculate","convert(1,kWh,MJ)"]),"3.6");
 console.log("本機 CLI、MCP 與工具探索通過",names.length);
 const desktopApps=["desktop.open_app","desktop.describe_app","desktop.read_app_field","desktop.invoke_app_action"];
@@ -160,9 +168,10 @@ for(const key of desktopApps) assert.equal(names.includes(key),names.includes("d
       }
       await open("utilities.units");
       const selectors=page.locator("select");
-      for(const [i,from,to,n] of [[0,"km","m",3],[4,"GiB","MiB",1],[8,"Mbps","MB/s",1000],
+      for(const [i,from,to,n] of [[2,"cup180","mL",2],[2,"tsp5","tbsp15",3],[2,"cupUS","flozUS",1],[0,"km","m",3],[4,"GiB","MiB",1],[8,"Mbps","MB/s",1000],
           [8,"MiB/s","Mbps",8],[9,"GHz","MHz",2.4],[10,"W","kW",1250],
-          [11,"kWh","MJ",1],[12,"atm","hPa",1],[7,"F","C",68]]){
+          [11,"kWh","MJ",1],[12,"atm","hPa",1],[0,"pt","csspx",12],[0,"pc","pt",1],
+          [13,"grad","deg",100],[13,"turn","arcmin",0.5],[13,"deg","arcsec",-2],[7,"F","C",68]]){
         await selectors.nth(0).selectOption({index:i});
         await selectors.nth(1).selectOption(from);
         await selectors.nth(2).selectOption(to);

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "media.aquarium-marine",
+  "category": "media",
+  "name": {
+    "en": "Marine Aquarium",
+    "zh-TW": "海水水族箱",
+    "ja": "海水水槽",
+    "ko": "해수 수족관"
+  },
+  "fields": [],
+  "actions": [],
+  "view": {
+    "type": "system",
+    "panel": "marine"
+  }
+}

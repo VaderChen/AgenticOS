@@ -7,6 +7,8 @@ const URI_LIMIT: usize = 4095;
 #[serde(default, deny_unknown_fields)]
 pub struct Draft {
     pub to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cc: String,
     pub subject: String,
     pub body: String,
 }
@@ -19,10 +21,37 @@ pub(crate) fn recipients(to: &str) -> Option<Vec<&str>> {
     (list.len() <= 20 && list.iter().all(|address| email(address))).then_some(list)
 }
 
-fn normalized(mut draft: Draft) -> Option<Draft> {
-    if !draft.to.is_empty() {
-        draft.to = recipients(&draft.to)?.join(",");
+pub(crate) struct Recipients<'a> {
+    pub to: Vec<&'a str>,
+    pub cc: Vec<&'a str>,
+    pub bcc: Vec<&'a str>,
+}
+
+impl<'a> Recipients<'a> {
+    pub fn parse(to: &'a str, cc: &'a str, bcc: &'a str) -> Option<Self> {
+        fn field(raw: &str) -> Option<Vec<&str>> {
+            if raw.is_empty() { Some(Vec::new()) } else { recipients(raw) }
+        }
+        let result = Self { to: field(to)?, cc: field(cc)?, bcc: field(bcc)? };
+        let mut seen = std::collections::HashSet::new();
+        for address in result.envelope() {
+            if !seen.insert(address.to_ascii_lowercase()) || seen.len() > 20 {
+                return None;
+            }
+        }
+        Some(result)
     }
+
+    pub fn envelope(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.to.iter().chain(&self.cc).chain(&self.bcc).copied()
+    }
+}
+
+fn normalized(mut draft: Draft) -> Option<Draft> {
+    let recipients = Recipients::parse(&draft.to, &draft.cc, "")?;
+    let (to, cc) = (recipients.to.join(","), recipients.cc.join(","));
+    draft.to = to;
+    draft.cc = cc;
     if draft.subject.encode_utf16().count() > 240
         || draft.subject.chars().any(char::is_control)
         || draft
@@ -56,11 +85,12 @@ pub fn link(request: &str) -> anyhow::Result<String> {
     use anyhow::{Context, ensure};
     ensure!(request.len() <= 32768, "草稿要求過長");
     let input: Draft = serde_json::from_str(request)
-        .map_err(|_| anyhow::anyhow!("請提供 to、subject、body 字串，不接受其他欄位"))?;
+        .map_err(|_| anyhow::anyhow!("請提供 to、cc、subject、body 字串，不接受其他欄位"))?;
     let draft = normalized(input).context("收件者、主旨或正文格式錯誤")?;
     let mut uri = format!("mailto:{}", encode(&draft.to, true));
     let mut separator = '?';
     for (name, value) in [
+        ("cc", draft.cc),
         ("subject", draft.subject),
         ("body", draft.body.replace('\n', "\r\n")),
     ] {
@@ -68,7 +98,7 @@ pub fn link(request: &str) -> anyhow::Result<String> {
             uri.push(separator);
             uri.push_str(name);
             uri.push('=');
-            uri.push_str(&encode(&value, false));
+            uri.push_str(&encode(&value, name == "cc"));
             separator = '&';
         }
     }
@@ -95,16 +125,17 @@ pub fn parse(uri: &str) -> Option<Draft> {
     } else {
         Some(decode(address)?)
     };
-    let (mut subject, mut body) = (None, None);
+    let (mut cc, mut subject, mut body) = (None, None, None);
     for field in query.split('&').filter(|field| !field.is_empty()) {
         let (key, value) = field.split_once('=')?;
         let value = decode(value)?;
         let target = match decode(key)?.to_ascii_lowercase().as_str() {
             "to" => &mut to,
+            "cc" => &mut cc,
             "subject" => &mut subject,
             "body" => &mut body,
-            // 不將副本或密件副本轉成一般收件者。
-            "cc" | "bcc" if !value.is_empty() => return None,
+            // 密件副本只接受撰寫畫面輸入，避免出現在可分享的連結。
+            "bcc" if !value.is_empty() => return None,
             _ => continue,
         };
         if target.replace(value).is_some() {
@@ -114,6 +145,7 @@ pub fn parse(uri: &str) -> Option<Draft> {
     let to = to.unwrap_or_default();
     normalized(Draft {
         to,
+        cc: cc.unwrap_or_default(),
         subject: subject.unwrap_or_default(),
         body: body.unwrap_or_default(),
     })
@@ -247,6 +279,18 @@ mod tests {
     }
 
     #[test]
+    fn copied_recipients_roundtrip_and_share_the_limit() {
+        let raw = r#"{"to":"a@example.test","cc":"b+tag@example.test, c@example.test"}"#;
+        let uri = link(raw).unwrap();
+        assert_eq!(uri, "mailto:a@example.test?cc=b%2Btag@example.test,c@example.test");
+        assert_eq!(parse(&uri).unwrap().cc, "b+tag@example.test,c@example.test");
+        let many = (0..19).map(|n| format!("{n}@example.test")).collect::<Vec<_>>().join(",");
+        assert!(Recipients::parse(&many, "b@example.test", "").is_some());
+        assert!(Recipients::parse(&many, "b@example.test", "c@example.test").is_none());
+        assert!(Recipients::parse("", "a@example.test", "A@example.test").is_none());
+    }
+
+    #[test]
     fn rejects_ambiguous_or_invalid_drafts() {
         for uri in [
             "https://example.test",
@@ -255,7 +299,9 @@ mod tests {
             "mailto:one@example.test,%0Atwo@example.test",
             "mailto:one@example.test?to=two@example.test",
             "mailto:?subject=a&SUBJECT=b",
-            "mailto:?cc=other@example.test",
+            "mailto:?cc=other@example.test&CC=a@example.test",
+            "mailto:one@example.test?cc=ONE@example.test",
+            "mailto:?cc=a@example.test%0D%0ABcc%3Ab@example.test",
             "mailto:?bcc=other@example.test",
             "mailto:?subject=a%0D%0ABcc%3Aevil@example.test",
             "mailto:?body=%00",

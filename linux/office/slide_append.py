@@ -150,3 +150,36 @@ def append_slides(archive, values, preserve):
     append_children(rels, rels.root, "".join(rel_rows).encode("ascii"))
     files.update({PRESENTATION: pres.bytes(), rel_name: rels.bytes(), TYPES: types.bytes()})
     return files
+
+
+def reorder_slides(archive, order, preserve):
+    """只重排播放清單，保留頁面、備忘稿、媒體以及自訂播放的關聯。"""
+    names = preserve.slide_names(archive)
+    if not order or sorted(order) != list(range(1, len(names) + 1)):
+        raise ValueError("invalid_part")
+    tag = f"{{{P}}}sldId"
+    section_tag = f"{{{P14}}}sldId"
+    part = preserve.xml_part(archive, PRESENTATION, {tag, section_tag})
+    slides = part.root.findall(f"{{{P}}}sldIdLst/{tag}")
+    ids = [node.attrib["id"] for node in slides]
+    if len(set(ids)) != len(ids):
+        preserve.boundary()
+    for name in names:
+        archive.getinfo(name)
+
+    def permute(nodes):
+        spans = [part.extent(node) for node in nodes]
+        for (start, end), number in zip(spans, order):
+            left, right = spans[number - 1]
+            if left != start:
+                part.patches.append((start, end, part.data[left:right]))
+
+    permute(slides)
+    # 分節維持原有頁數；跨節移動的頁面歸入目的節。
+    sections = part.root.findall(f"{{{P}}}extLst/{{{P}}}ext/{{{P14}}}sectionLst/{{{P14}}}section")
+    if sections:
+        members = [node for section in sections for node in section.findall(f"{{{P14}}}sldIdLst/{section_tag}")]
+        if [node.get("id") for node in members] != ids:
+            preserve.boundary()
+        permute(members)
+    return {PRESENTATION: part.bytes()}

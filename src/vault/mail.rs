@@ -183,6 +183,10 @@ enum Request {
     Send {
         id: String,
         to: String,
+        #[serde(default)]
+        cc: String,
+        #[serde(default)]
+        bcc: String,
         subject: String,
         body: String,
         reply_id: Option<String>,
@@ -576,8 +580,13 @@ fn encoded_subject(subject: &str) -> String {
     words.join("\r\n ")
 }
 
-fn recipients(to: &str) -> Result<Vec<&str>> {
-    crate::mailto::recipients(to).context("invalid")
+use crate::mailto::Recipients;
+
+fn envelope(out: &mut impl Write, recipients: &Recipients<'_>) -> io::Result<()> {
+    for recipient in recipients.envelope() {
+        config(out, "mail-rcpt", recipient)?;
+    }
+    Ok(())
 }
 
 fn write_base64(out: &mut impl Write, bytes: &[u8]) -> Result<()> {
@@ -635,7 +644,7 @@ fn write_attachment(out: &mut impl Write, path: &Path, remaining: &mut usize) ->
 fn message(
     out: &mut impl Write,
     account: &Account,
-    to: &[&str],
+    recipients: &Recipients<'_>,
     subject: &str,
     body: &str,
     reply_id: Option<&str>,
@@ -652,17 +661,26 @@ fn message(
     let date = chrono::Utc::now().to_rfc2822();
     let id = uuid::Uuid::new_v4().simple();
     let domain = account.email.rsplit_once('@').context("invalid")?.1;
-    let addresses = to
-        .iter()
-        .map(|address| format!("<{address}>"))
-        .collect::<Vec<_>>()
-        .join(",\r\n ");
     write!(
         out,
-        "Date: {date}\r\nMessage-ID: <{id}@{domain}>\r\nFrom: <{}>\r\nTo: {addresses}\r\nSubject: {}\r\nMIME-Version: 1.0\r\n",
-        account.email,
-        encoded_subject(subject)
+        "Date: {date}\r\nMessage-ID: <{id}@{domain}>\r\nFrom: <{}>\r\n",
+        account.email
     )?;
+    // 密件副本只寫入 SMTP 信封，不加入 MIME 標頭。
+    for (name, addresses) in [("To", &recipients.to), ("Cc", &recipients.cc)] {
+        for (i, address) in addresses.iter().enumerate() {
+            if i == 0 {
+                write!(out, "{name}: ")?;
+            } else {
+                write!(out, ",\r\n ")?;
+            }
+            write!(out, "<{address}>")?;
+        }
+        if !addresses.is_empty() {
+            out.write_all(b"\r\n")?;
+        }
+    }
+    write!(out, "Subject: {}\r\nMIME-Version: 1.0\r\n", encoded_subject(subject))?;
     if let Some(parent) = reply_id {
         write!(out, "In-Reply-To: <{parent}>\r\nReferences: <{parent}>\r\n")?;
     }
@@ -699,20 +717,20 @@ fn config(writer: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
 
 fn send(
     account: &Account,
-    to: &str,
+    recipients: &Recipients<'_>,
     subject: &str,
     body: &str,
     reply_id: Option<&str>,
     attachments: &[OsString],
 ) -> Result<Value> {
-    let to = recipients(to)?;
+    ensure!(!recipients.to.is_empty(), "invalid");
     let mut file = NamedTempFile::new()?;
     {
         let mut output = io::BufWriter::new(file.as_file_mut());
         message(
             &mut output,
             account,
-            &to,
+            recipients,
             subject,
             body,
             reply_id,
@@ -774,9 +792,7 @@ fn send(
         let user = Zeroizing::new(format!("{}:{}", account.email, account.secret));
         config(&mut pipe, "user", &user)?;
         config(&mut pipe, "mail-from", &account.email)?;
-        for recipient in &to {
-            config(&mut pipe, "mail-rcpt", recipient)?;
-        }
+        envelope(&mut pipe, recipients)?;
         config(
             &mut pipe,
             "upload-file",
@@ -958,6 +974,8 @@ fn dispatch(
         Request::Send {
             id,
             to,
+            cc,
+            bcc,
             subject,
             body,
             reply_id,
@@ -968,7 +986,7 @@ fn dispatch(
             };
             return send(
                 resolve(&id)?,
-                &to,
+                &Recipients::parse(&to, &cc, &bcc).context("invalid")?,
                 &subject,
                 &body,
                 reply_id.as_deref(),
@@ -1149,7 +1167,15 @@ mod tests {
             secret: "fixture".into(),
         }
         .validate()?;
-        let to = recipients("first@example.test, second@example.test")?;
+        let to = Recipients::parse("first@example.test, second@example.test",
+            "copy@example.test", "hidden@example.test").context("invalid")?;
+        let mut config_bytes = Vec::new();
+        envelope(&mut config_bytes, &to)?;
+        let config = String::from_utf8(config_bytes)?;
+        assert_eq!(config.lines().count(), 4);
+        for address in to.envelope() {
+            assert!(config.contains(&format!("mail-rcpt = \"{address}\"")));
+        }
         let mut bytes = Vec::new();
         message(
             &mut bytes,
@@ -1162,6 +1188,9 @@ mod tests {
         )?;
         let parser = MessageParser::default();
         let parsed = parser.parse(&bytes).context("MIME 解析失敗")?;
+        assert!(String::from_utf8_lossy(&bytes).contains("\r\nCc: <copy@example.test>\r\n"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("hidden@example.test"));
+        assert!(parsed.bcc().is_none());
         assert_eq!(
             parsed
                 .to()

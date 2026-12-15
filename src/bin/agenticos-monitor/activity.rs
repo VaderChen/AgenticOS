@@ -97,6 +97,17 @@ struct Sample {
     ticks: u64,
     at: Instant,
 }
+impl Sample {
+    // 使用相同的十分之一百分點精度，並排除 PID 重用及計數器倒退。
+    fn cpu_tenths(&self, current: &Activity<'_>, hz: u64, at: Instant) -> Option<i64> {
+        if self.pid != current.pid || self.start != current.start_ticks {
+            return None;
+        }
+        let delta = current.ticks.checked_sub(self.ticks)?;
+        let elapsed = at.checked_duration_since(self.at)?.as_secs_f64();
+        (elapsed > 0.).then(|| (1000. * delta as f64 / (hz as f64 * elapsed)).round() as i64)
+    }
+}
 type Samples = Vec<Sample>;
 
 #[cfg(target_os = "linux")]
@@ -274,13 +285,7 @@ fn sample(
         }
         let usage = prior
             .next_if(|s| s.pid == pid)
-            .filter(|s| s.start == p.start_ticks)
-            .and_then(|s| {
-                let delta = p.ticks.checked_sub(s.ticks)?;
-                let elapsed = at.duration_since(s.at).as_secs_f64();
-                (elapsed > 0.)
-                    .then(|| (1000. * delta as f64 / (hz as f64 * elapsed)).round() as i64)
-            })
+            .and_then(|s| s.cpu_tenths(&p, hz, at))
             .unwrap_or(-1);
         next.push(Sample {
             pid,

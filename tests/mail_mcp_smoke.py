@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 binary = sys.argv[1]
-draft = dict(to="one+tag@example.test,two@example.test", subject="會議 #1 & 2", body="中文\n請確認 50% + ?")
+draft = dict(cc="team+copy@example.test", to="one+tag@example.test,two@example.test", subject="會議 #1 & 2", body="中文\n請確認 50% + ?")
 args = dict(request=json.dumps(draft, ensure_ascii=False))
 
 
@@ -35,7 +35,7 @@ link = call("mail_draft_link", args)
 assert "%0D%0A" in link["uri"] and "%2B" in link["uri"]
 assert call("mail_draft_parse", link) == draft
 call("desktop_mail_compose", args, allow="mail_draft_link,mail_draft_parse")
-for bad in [dict(subject="\nBcc: other@example.test"), dict(op="send"), dict(to="x@example.test,,y@example.test")]:
+for bad in [dict(bcc="secret@example.test"), dict(to="x@example.test",cc="X@example.test"), dict(subject="\nBcc: other@example.test"), dict(op="send"), dict(to="x@example.test,,y@example.test")]:
     result = subprocess.run([binary, "--local-tool", "mail_draft_link", json.dumps(dict(request=json.dumps(bad)))],
                             capture_output=True, timeout=15)
     assert result.returncode

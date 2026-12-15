@@ -51,7 +51,7 @@ def mcp(deferred, params):
     if deferred:
         schema = next(t for t in replies[2]["tools"] if t["name"]=="agenticos.call")["inputSchema"]
         ops = schema["properties"]["steps"]["items"]["properties"]["op"]["enum"]
-        assert {"group_count","regex_records","json_find_key"} <= set(ops)
+        assert {"group_count","dedup","regex_records","json_find_key"} <= set(ops)
     assert not replies[3]["isError"], replies[3]
     return json.loads(replies[3]["structuredContent"]["text"])
 
@@ -66,3 +66,20 @@ call = dict(name="regex_test",arguments=dict(request=json.dumps(dict(text=raw,pa
             steps=[dict(steps[1],rows_pointer="/records"),rank])
 assert mcp(True,dict(name="agenticos.call",arguments=call)) == target
 print("多欄分組、巢狀 JSONL、大數值、型別、邊界及兩種 MCP 調用通過")
+
+dedup = dict(op="dedup", fields=fields)
+assert run(data,dedup) == [json.loads(rows[i]) for i in [0,1,3]]
+events = [{"id":1,"status":"old"},{"id":"1"},{"id":2},{"id":1,"status":"new"}]
+last = dict(op="dedup",fields=[dict(name="count",pointer="/id")],keep="last")
+assert run(json.dumps(events),last) == events[1:]
+nested = "\n".join(json.dumps({"rows":chunk}) for chunk in [events[:2], events[2:]])
+assert run(nested,dict(last,rows_pointer="/rows",**{"from":"jsonl"})) == events[1:]
+assert run('[1,1.0,1e0,1,null,null,"null"]',dict(scalar,op="dedup")) == [1,1,1,None,"null"]
+assert run("[]",dedup) == []
+run(data,dict(dedup,keep="latest"),ok=False)
+for invalid in ['[{}]', '[{"id":{}}]', '[{"id":0,"id":1}]']:
+    run(invalid,last,ok=False)
+assert mcp(False,dict(name="data_pipeline",arguments=dict(text=json.dumps(events),steps=json.dumps([last])))) == events[1:]
+call["steps"] = [dict(call["steps"][0],op="dedup",keep="last")]
+assert mcp(True,dict(name="agenticos.call",arguments=call)) == [{"key":"A"},{"key":"B"}]
+print("多欄去重、保留原列、JSONL 順序及兩種 MCP 調用通過")

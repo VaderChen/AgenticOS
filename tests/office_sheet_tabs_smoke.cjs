@@ -135,16 +135,134 @@ async function test(browser, directory, locale) {
     await page.addScriptTag({content:await load("apps/spreadsheet/sheet.bundle.js")});
     await page.addScriptTag({content:await load("linux/webview/controls.js")});
     await ready();
+    if (process.env.OFFICE_TEST_TREND) {
+      await page.click("#home-tab");
+      const label={"zh-TW":"線性趨勢",en:"Linear trend",ja:"線形トレンド",ko:"선형 추세"}[locale];
+      for (const [i,value] of ["1","5","3"].entries()) await edit(i,0,value);
+      await cell(0,0).click();
+      await cell(4,0).click({modifiers:["Shift"]});
+      await page.locator("#fill-mode").selectOption({label});
+      await page.click("#fill-down"); await ready();
+      assert.equal(last().fill.trend,true);
+      assert.equal(await cell(3,0).textContent(),"5");
+      assert.equal(await cell(4,0).textContent(),"6");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(3,0).textContent(),"");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(4,0).textContent(),"6");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 線性趨勢、復原及重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_INTERPOLATE) {
+      await page.click("#home-tab");
+      const label={"zh-TW":"線性內插",en:"Linear interpolation",ja:"線形補間",ko:"선형 보간"}[locale];
+      await edit(0,0,"2");
+      await edit(3,0,"-4");
+      await cell(0,0).click();
+      await cell(3,0).click({modifiers:["Shift"]});
+      await page.locator("#fill-mode").selectOption({label});
+      await page.click("#fill-down"); await ready();
+      assert.equal(await cell(1,0).textContent(),"0");
+      assert.equal(await cell(2,0).textContent(),"-2");
+      assert.equal(await cell(3,0).textContent(),"-4");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(1,0).textContent(),"");
+      assert.equal(await cell(2,0).textContent(),"");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(2,0).textContent(),"-2");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 線性內插、復原及重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_GROWTH) {
+      await page.click("#home-tab");
+      const mode=page.locator("#fill-mode");
+      const label={"zh-TW":"等比數列",en:"Growth series",ja:"等比数列",ko:"등비수열"}[locale];
+      await edit(0,0,"2");
+      await edit(1,0,"-6");
+      await edit(2,0,"原值");
+      await cell(0,0).click();
+      await cell(3,0).click({modifiers:["Shift"]});
+      await mode.selectOption({label});
+      await page.click("#fill-down"); await ready();
+      assert.equal(await cell(2,0).textContent(),"18");
+      assert.equal(await cell(3,0).textContent(),"-54");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(2,0).textContent(),"原值");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(3,0).textContent(),"-54");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 等比填滿、復原及重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_DATES) {
+      await page.click("#home-tab");
+      const mode=page.locator("#fill-mode");
+      const label={"zh-TW":"每月",en:"Monthly",ja:"毎月",ko:"매월"}[locale];
+      await edit(0,0,"2024-01-31");
+      await edit(1,0,"原值");
+      await cell(0,0).click();
+      await cell(3,0).click({modifiers:["Shift"]});
+      await mode.selectOption({label});
+      await page.click("#fill-down"); await ready();
+      assert.equal(await cell(1,0).textContent(),"2024-02-29");
+      assert.equal(await cell(2,0).textContent(),"2024-03-31");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(1,0).textContent(),"原值");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(3,0).textContent(),"2024-04-30");
+      for(const [unit,expected] of [["quarter","2024-10-31"],["year","2027-01-31"],
+                                    ["month_end","2024-04-30"],["last_weekday","2024-04-30"]]){
+        await cell(0,0).click();
+        await cell(3,0).click({modifiers:["Shift"]});
+        await mode.selectOption(unit);
+        await page.click("#fill-down"); await ready();
+        assert.equal(last().fill.date_step,unit);
+        assert.equal(await cell(3,0).textContent(),expected);
+        if(unit==="last_weekday"){
+          assert.equal(await cell(2,0).textContent(),"2024-03-29");
+          await page.keyboard.press("Control+z"); await ready();
+          assert.equal(await cell(2,0).textContent(),"2024-03-31");
+          await page.keyboard.press("Control+y"); await ready();
+          assert.equal(await cell(2,0).textContent(),"2024-03-29");
+        }
+      }
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 每月填滿、復原與重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_SERIAL) {
+      await page.click("#home-tab");
+      const mode = page.locator("#fill-mode");
+      const label = {"zh-TW":"編號遞增",en:"Serial IDs",ja:"連番",ko:"일련번호"}[locale];
+      await edit(0,0,"訂單-009號");
+      await edit(1,0,"原值");
+      await cell(0,0).click();
+      await cell(3,0).click({modifiers:["Shift"]});
+      await mode.selectOption({label});
+      await page.click("#fill-down"); await ready();
+      for (let row=0;row<4;row++)
+        assert.equal(await cell(row,0).textContent(),"訂單-"+String(9+row).padStart(3,"0")+"號");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(1,0).textContent(),"原值");
+      assert.equal(await cell(3,0).textContent(),"");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(3,0).textContent(),"訂單-012號");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 編號遞增、復原與重做通過");
+      return;
+    }
     if (process.env.OFFICE_TEST_CYCLE) {
       await page.click("#home-tab");
       const mode = page.locator("#fill-mode");
-      assert.equal(await mode.locator("option").count(),33);
+      assert.equal(await mode.locator("option").count(),39);
       await edit(0,0,"10");
       await edit(1,0,"20");
       await edit(2,0,"=A1+A2");
       await cell(0,0).click();
       await cell(6,0).click({modifiers:["Shift"]});
-      await mode.selectOption({index:4});
+      await mode.selectOption("3");
       await page.click("#fill-down"); await ready();
       for (const [row,value] of ["10","20","30","10","20","30","10"].entries())
         assert.equal(await cell(row,0).textContent(),value);
@@ -182,11 +300,11 @@ async function test(browser, directory, locale) {
       assert.equal(await cell(1,0).textContent(),"12");
       assert.equal(await cell(3,0).textContent(),"0");
       const mode = page.locator("#fill-mode");
-      assert.equal(await mode.locator("option").count(),33);
+      assert.equal(await mode.locator("option").count(),39);
       assert.equal(await mode.evaluate(el=>el.selectedIndex),0);
       await edit(0,1,"2");
       await edit(1,1,"5");
-      for (const [index,expected] of [[2,"5"],[1,"11"],[0,"2"]]) {
+      for (const [index,expected] of [[3,"5"],[1,"11"],[0,"2"]]) {
         await cell(0,1).click();
         await cell(3,1).click({modifiers:["Shift"]});
         await mode.selectOption({index});
@@ -209,6 +327,12 @@ async function test(browser, directory, locale) {
       assert.deepEqual((await bar.locator("button").allTextContents()).slice(-4),
         ["COUNT >0 1","SUM >0 55","COUNT <0 1","SUM <0 -20"]);
       assert.ok(await bar.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      const spread=bar.locator("button").filter({hasText:/^(MAX−MIN|IQR|Q1−|Q3\+)/});
+      assert.deepEqual(await spread.allTextContents(),["MAX−MIN 75","IQR 37.5","Q1−1.5×IQR -66.25","Q3+1.5×IQR 83.75"]);
+      await spread.nth(1).click(); await ready();
+      assert.equal(clipboard,"37.5");
+      await spread.last().click({modifiers:["Shift"]}); await ready();
+      assert.ok(clipboard.startsWith("=QUARTILE.INC(") && clipboard.includes("+1.5*("));
       const negative=bar.locator("button").last();
       await negative.click(); await ready();
       assert.equal(clipboard,"-20");
@@ -484,13 +608,16 @@ async function test(browser, directory, locale) {
     const labelsForSummary={"zh-TW":["平均","計數","加總","數值筆數","最小值","最大值"],en:["Average","Count","Sum","Numbers","Min","Max"],ja:["平均","データの個数","合計","数値の個数","最小値","最大値"],ko:["평균","개수","합계","숫자 개수","최솟값","최댓값"]}[locale];
     async function checkSummary(values) {
       const n=values[3];
-      await page.waitForFunction(count=>document.querySelector("#range-summary").children.length===count,n===1?19:21);
+      await page.waitForFunction(count=>document.querySelector("#range-summary").children.length===count,n===1?23:25);
       const bar=page.locator("#range-summary");
       const buttons=await bar.locator("button").allTextContents();
       assert.deepEqual(buttons.splice(-4),["COUNT >0 "+n,"SUM >0 "+values[2],"COUNT <0 0","SUM <0 0"]);
       assert.match(buttons.pop(),/^COUNTBLANK [0-9,]+$/);
       assert.deepEqual(buttons.slice(0,6),values.map((v,i)=>labelsForSummary[i]+" "+v));
       const quartiles=[null,[23,23,23],[28.75,34.5,40.25],[21,30,36],[12,21,30]][n];
+      const [low,,upper]=quartiles, width=upper-low;
+      assert.deepEqual(buttons.splice(-4),["MAX−MIN "+(values[5]-values[4]),"IQR "+width,
+        "Q1−1.5×IQR "+(low-1.5*width),"Q3+1.5×IQR "+(upper+1.5*width)]);
       assert.deepEqual(buttons.slice(-3),quartiles.map((v,i)=>["Q1","MEDIAN","Q3"][i]+" "+v));
       const high=[null,[23,23,23],[43.7,44.85,45.77],[39.6,40.8,41.76],[30,30,30]][n];
       assert.deepEqual(buttons.slice(-6,-3),high.map((v,i)=>["P90","P95","P99"][i]+" "+v));

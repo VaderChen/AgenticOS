@@ -132,6 +132,15 @@ impl LocalModel {
             .unwrap_or_else(|| self.profile())
     }
 
+    pub(crate) fn installed(&self, root: &std::path::Path) -> bool {
+        let dir = if self.id == DEFAULT_ID { root.to_owned() } else { root.join(&self.id) };
+        !self.files.is_empty() && self.files.iter().all(|f| {
+            let path = dir.join(f.path.rsplit('/').next().unwrap_or_default());
+            path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0 &&
+                (m.len() == f.bytes || path.is_symlink()))
+        })
+    }
+
     pub fn list_entry(&self, mut out: impl Write) -> io::Result<()> {
         let bytes: u64 = self.files.iter().map(|file| file.bytes).sum();
         writeln!(

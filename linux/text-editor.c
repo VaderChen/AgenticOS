@@ -661,6 +661,25 @@ static void delete_lines(void) {
 
 static bool line_padding(char c) { return c == ' ' || c == '\t'; }
 
+// 在整個選取範圍外插行，複製相鄰行的前導空白，不切開原文。
+static void insert_line(bool above) {
+  size_t at = above ? line_start(selection_begin()) : selected_line_end();
+  size_t start = above ? at : line_start(at), indent = 0;
+  while (start+indent < edit.length && line_padding(edit.text[start+indent])) ++indent;
+  if (indent+1 > LIMIT-edit.length) {
+    edit.status = T_text_limit;
+    desktop_invalidate();
+    return;
+  }
+  char *buf = malloc(indent+1);
+  if (!buf) { edit.status = T_out_of_memory; desktop_invalidate(); return; }
+  memcpy(buf+(above ? 0 : 1),edit.text+start,indent);
+  buf[above ? indent : 0] = '\n';
+  size_t cursor = at+indent+(above ? 0 : 1);
+  replace_selected(buf,indent+1,at,at,cursor,cursor);
+  free(buf);
+}
+
 // 只重寫首尾接縫之間的文字。多行一次進入復原紀錄。
 static void join_lines(void) {
   size_t begin = line_start(selection_begin()), first = line_end(begin);
@@ -1099,6 +1118,10 @@ size_t text_editor_line_request(const char *request,char *out,size_t capacity) {
   size_t cursor = edit.cursor, anchor = edit.anchor;
   if (!strcmp(action,"join")) join_lines();
   else if (!strcmp(action,"delete")) delete_lines();
+  else if (!strcmp(action,"insert-above")) insert_line(true);
+  else if (!strcmp(action,"insert-below")) insert_line(false);
+  else if (!strcmp(action,"indent")) indent_lines(false);
+  else if (!strcmp(action,"outdent")) indent_lines(true);
   else if (!strcmp(action,"move-up")) text_editor_move_lines(false,false);
   else if (!strcmp(action,"move-down")) text_editor_move_lines(true,false);
   else if (!strcmp(action,"copy-up")) text_editor_move_lines(false,true);
@@ -1132,6 +1155,8 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       else if (key == KEY_G && search.open) find_move(shift ? -1 : 1);
       else if (!shift && (key == KEY_G || key == KEY_L)) location_open();
       else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && search.replacing) find_apply(shift);
+      else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && !find_field() && !desktop_commit_input())
+        insert_line(shift);
       else if (key == KEY_S) {
         desktop_commit_input();
         if (shift) save_copy(false);
@@ -1304,6 +1329,9 @@ static enum EditorField field_at(int x,int y,int w) {
   if (search.replacing && control_contains(field_box(REPLACE_TEXT,w),x,y)) return REPLACE_TEXT;
   if (search.locating && control_contains(field_box(LOCATION_TEXT,w),x,y)) return LOCATION_TEXT;
   return DOCUMENT;
+}
+bool text_editor_pointer_field(int x,int y,int w,int h) {
+  return text_editor_editing() && (field_at(x,y,w)!=DOCUMENT || text_editor_text_hit(x,y,w,h));
 }
 bool text_editor_context_field(int x,int y,int w,int h) {
   if (!text_editor_editing()) return false;

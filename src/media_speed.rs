@@ -1,4 +1,9 @@
 //! 播放器的定位、倍速和播放狀態指令只送一次。桌面接受要求後，另外讀取引擎回報的實際值。
+#[path = "media_time.rs"]
+mod time;
+pub fn parse_timecode(text: &str) -> Option<u32> {
+    time::parse_timecode_bytes(text.as_bytes())
+}
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

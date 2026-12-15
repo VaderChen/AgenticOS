@@ -1143,6 +1143,14 @@ static void poll_inputs(void) {
             continue;
           }
         }
+        if(screen_saver_active() && ((e.type==EV_KEY && e.value==1) ||
+           (e.type==EV_REL && e.value) || (e.type==EV_ABS &&
+           ((e.code==ABS_MT_TRACKING_ID && e.value>=0) ||
+            (device->show_cursor && (e.code==ABS_X || e.code==ABS_Y)))))){
+          screen_idle_activity(now());
+          device->discard_wake_report=true;
+          continue;
+        }
         if(!screen_awake){
           /* 自動熄屏可由滑鼠移動或觸控喚醒。喚醒事件不送進原先的視窗。 */
           bool auto_wake = screen_idle_was_automatic() &&
@@ -2570,6 +2578,8 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     linux_edges(&edges);
     batched = graphics_frame_batch(&job,updates.areas,updates.count,screen.pixels,layer,rows,batch,
                                    edges >= MIN_GPU_EDGE_PATCHES ? collect_gpu_edges : NULL,batch_edges);
+    /* 保留成功批次的輸出位置，放大鏡開啟時也不能擴大覆寫面積。 */
+    if (!lens.lens.w) graphics_merge_dense_tiles(&updates,batched);
     if (profile_frames) gpu_ms += now() - before_gpu;
   }
   for (unsigned i = 0; i < updates.count; i++) {

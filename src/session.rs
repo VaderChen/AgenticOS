@@ -229,6 +229,7 @@ pub struct Session {
     app_generation: u64,
     game_reply: Option<(u64, u32, std::sync::mpsc::Receiver<Option<i16>>)>,
     dock_snapshot: String,
+    aquariums: Option<u8>,
     page: usize,
     catalog_request: Option<CatalogRequest>,
     record_until: Option<Instant>,
@@ -286,6 +287,7 @@ impl Session {
             app_generation: 0,
             game_reply: None,
             dock_snapshot: String::new(),
+            aquariums: None,
             page: 0,
             catalog_request: None,
             record_until: None,
@@ -794,6 +796,7 @@ impl Session {
         )?;
         self.wire.send(b'@', self.store.desktop.home_mode().wire())?;
         self.dock_snapshot.clear();
+        self.aquariums = None;
         self.sync_dock()?;
         self.open_thread()?;
         self.notifications_view()?;
@@ -807,7 +810,17 @@ impl Session {
     fn sync_dock(&mut self) -> Result<()> {
         use std::fmt::Write as _;
         let d = &self.store.desktop;
-        let mut snapshot = String::from("list\n");
+        if self.native_provider {
+            let installed = |id: &str| d.apps.get(id).is_some_and(|p| p.installed &&
+                p.native.is_none() && p.rendered_view.is_none() &&
+                matches!(&p.manifest.view, Some(apps::AppView::System { panel }) if panel.app_id()==id));
+            let mask = u8::from(installed(apps::FRESHWATER_ID)) | (u8::from(installed(apps::MARINE_ID)) << 1);
+            if self.aquariums != Some(mask) {
+                self.wire.send(crate::wire::APP_LAUNCHER, &format!("aquariums\t{mask}"))?;
+                self.aquariums = Some(mask);
+            }
+        }
+        let mut snapshot = String::from("list\\n");
         for (id, package) in d
             .dock_apps
             .iter()
@@ -948,6 +961,10 @@ impl Session {
             );
             if self.native_provider {
                 let frame = match panel {
+                    apps::SystemPanel::Freshwater | apps::SystemPanel::Marine => {
+                        let scene = if id == apps::FRESHWATER_ID { 1 } else { 2 };
+                        return self.wire.send(crate::wire::APP_LAUNCHER, &format!("aquarium-open\t{scene}"));
+                    }
                     apps::SystemPanel::Video => crate::wire::APP_VIDEO,
                     apps::SystemPanel::Player => crate::wire::APP_MEDIA,
                     apps::SystemPanel::Netflix => crate::wire::APP_STREAMING,
@@ -967,8 +984,11 @@ impl Session {
             self.wire
                 .send(crate::wire::APP_DOCUMENT, &format!("window\t{id}"))?;
         }
-        if crate::games::Game::trusted(p).is_some() {
+        if let Some(game) = crate::games::Game::trusted(p) {
             self.wire.send(crate::wire::APP_GAME, "+")?;
+            if matches!(game, crate::games::Game::Go | crate::games::Game::Gomoku) {
+                self.wire.send(crate::wire::APP_DOCUMENT, "board-record")?;
+            }
         }
         if crate::agent::local_tools::APPS.contains(&id)
             && p.installed && p.native.is_none() && p.rendered_view.is_none()
@@ -983,7 +1003,8 @@ impl Session {
         if crate::document_editor::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "+")?;
         }
-        if crate::workbench_apps::trusted(p) {
+        let trusted_workbench = crate::workbench_apps::trusted(p);
+        if trusted_workbench {
             self.wire.send(crate::wire::APP_DOCUMENT,
                 match id { crate::workbench_apps::PAINT => "paint", crate::workbench_apps::CALENDAR => "calendar",
                     crate::workbench_apps::WEATHER => "weather",
@@ -997,8 +1018,16 @@ impl Session {
             view.validate()?;
             match view {
                 apps::AppView::Web { html, script } => {
+                    let assembled;
+                    let page = if trusted_workbench && matches!(id, crate::workbench_apps::OFFICE | crate::workbench_apps::PRESENTATIONS) {
+                        assembled = crate::workbench_apps::office_page(html);
+                        ensure!(assembled.len() <= 16_000, "invalid_webview");
+                        &assembled
+                    } else {
+                        html
+                    };
                     self.wire.send(b'h', script)?;
-                    self.wire.send(b'b', html)?;
+                    self.wire.send(b'b', page)?;
                 }
                 apps::AppView::Vulkan { vertices } => {
                     use std::fmt::Write;
@@ -1219,7 +1248,8 @@ impl Session {
             }
             let ellipsis = if end < goal.len() { "…" } else { "" };
             writeln!(payload, "{}\t{}\t{}\t{}\t{}\t{}\t{}{ellipsis}",
-                plan.id, plan.key(), plan.completed(), plan.steps.len(), retry.as_deref().unwrap_or(""),
+                plan.id, if plan.needs_round_limit() { "limited" } else { plan.key() },
+                plan.completed(), plan.steps.len(), retry.as_deref().unwrap_or(""),
                 copied.as_deref().unwrap_or(""), &goal[..end])?;
         }
         self.wire.send(b'[', &payload)
@@ -1757,6 +1787,7 @@ impl Session {
         }
         #[cfg(target_os = "linux")]
         {
+            let (id, brief) = id.strip_prefix("handoff\t").map_or((id, false), |id| (id, true));
             if self.plan_report.is_some() || id != self.plan_selected {
                 return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));
             }
@@ -1768,7 +1799,7 @@ impl Session {
             let stop = self.api.stop.clone();
             if std::thread::Builder::new()
                 .name("plan-report".into())
-                .spawn(move || callback(crate::plans::report::export(&plan, &language, &stop)))
+                .spawn(move || callback(crate::plans::report::export(&plan, &language, brief, &stop)))
                 .is_err()
             {
                 return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));

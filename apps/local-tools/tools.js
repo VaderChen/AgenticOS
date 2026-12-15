@@ -47,9 +47,69 @@
       "概要|文字の出現頻度|単語の出現頻度|行の出現頻度|総数|種類|上位 10 件",
       "요약|문자 빈도|단어 빈도|줄 빈도|전체|고유 항목|상위 10개"
     ][lang].split("|");
-    const mode=select(type,modes.slice(0,4)), summary=document.createElement("span");
+    const actions=[
+      "Natural sort ↑|Natural sort ↓|Remove duplicates|Repeated lines only|Reverse lines|Trim lines|Remove blank lines|Result|Use result",
+      "自然排序 ↑|自然排序 ↓|移除重複行|只列重複行|反轉行序|移除行首尾空白|移除空白行|結果|套用結果",
+      "自然順に並べ替え ↑|自然順に並べ替え ↓|重複行を削除|重複行のみ|行を逆順に|各行の前後の空白を削除|空行を削除|結果|結果を適用",
+      "자연 정렬 ↑|자연 정렬 ↓|중복 줄 제거|중복 줄만 보기|줄 순서 뒤집기|각 줄 양끝 공백 제거|빈 줄 제거|결과|결과 적용"
+    ][lang].split("|");
+    const preview=document.createElement("textarea"), apply=document.createElement("button");
+    preview.readOnly=true;
+    preview.style.marginTop="1em";
+    preview.setAttribute("aria-label",actions[7]);
+    input.after(preview);
+    apply.textContent=actions[8];
+    apply.onclick=()=>{
+      input.select();
+      input.setRangeText(output,0,input.value.length,"end");
+      update();
+      input.focus();
+    };
+    function natural(a,b){
+      let i=0,j=0;
+      while(i<a.length && j<b.length){
+        const x=a.codePointAt(i), y=b.codePointAt(j);
+        if(x>=48 && x<=57 && y>=48 && y<=57){
+          const start=i, other=j;
+          while(i<a.length && a.charCodeAt(i)>=48 && a.charCodeAt(i)<=57)i++;
+          while(j<b.length && b.charCodeAt(j)>=48 && b.charCodeAt(j)<=57)j++;
+          const l=a.slice(start,i).replace(/^0+/,""), r=b.slice(other,j).replace(/^0+/,"");
+          if(l!==r)return l.length-r.length || (l<r?-1:1);
+        }else{
+          if(x!==y)return x-y;
+          i+=x>65535?2:1;
+          j+=y>65535?2:1;
+        }
+      }
+      return (a.length-i)-(b.length-j);
+    }
+    function arrange(text,op){
+      const end=text.endsWith("\n");
+      let rows=text?text.split("\n"):[];
+      if(end)rows.pop();
+      const count=rows.length;
+      if(op<2)rows.sort((a,b)=>op?natural(b,a):natural(a,b));
+      else if(op===2 || op===3){
+        const seen=new Map();
+        for(const row of rows)seen.set(row,seen.has(row));
+        rows=Array.from(seen.keys()).filter(row=>op===2 || seen.get(row));
+      }else if(op===4)rows.reverse();
+      else if(op===5)rows=rows.map(row=>{
+        let left=0,right=row.length;
+        while(left<right && /\p{White_Space}/u.test(row[left]))left++;
+        while(right>left && /\p{White_Space}/u.test(row[right-1]))right--;
+        return row.slice(left,right);
+      });
+      else rows=rows.filter(row=>/\P{White_Space}/u.test(row));
+      summary.textContent=labels[3]+" "+count+" → "+rows.length;
+      output=preview.value=rows.join("\n")+(rows.length && (end || rows.at(-1)==="")?"\n":"");
+      apply.disabled=output===text || !rows.length;
+      button.disabled=!output;
+      $("#hint").textContent=actions[7]+" · "+actions[op];
+    }
+    const mode=select(type,modes.slice(0,4).concat(actions.slice(0,7))), summary=document.createElement("span");
     summary.id="summary";
-    bar.append(summary);
+    bar.append(summary,apply);
     function frequency(text,index){
       const counts=new Map();
       let total=0;
@@ -107,6 +167,13 @@
         "빈 줄과 줄 양쪽 공백 제외"
       ][lang]:baseHint;
       summary.textContent="";
+      preview.hidden=apply.hidden=index<4;
+      $("dl").hidden=index>=4;
+      if(index>=4){
+        $("dl").replaceChildren();
+        return arrange(text,index-4);
+      }
+      preview.value="";
       if(index)return frequency(text,index);
       let chars=0,visible=0,words=0,lines=0,paragraphs=0,inside=false,blank=true,previous=false;
       for(const c of text){
@@ -178,15 +245,27 @@
   }else{
     const sets=JSON.parse(groups);
     sets.splice(7,0,[["C"],["F"],["K"]]);
-    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature|Data rate|Frequency|Power|Energy|Pressure","長度|質量|體積|時間|資料大小|面積|速度|溫度|傳輸速率|頻率|功率|能量|壓力","長さ|質量|体積|時間|データ量|面積|速度|温度|転送速度|周波数|電力|エネルギー|圧力","길이|질량|부피|시간|데이터|면적|속도|온도|전송 속도|주파수|전력|에너지|압력"][lang].split("|");
+    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature|Data rate|Frequency|Power|Energy|Pressure|Angle","長度|質量|體積|時間|資料大小|面積|速度|溫度|傳輸速率|頻率|功率|能量|壓力|角度","長さ|質量|体積|時間|データ量|面積|速度|温度|転送速度|周波数|電力|エネルギー|圧力|角度","길이|질량|부피|시간|데이터|면적|속도|온도|전송 속도|주파수|전력|에너지|압력|각도"][lang].split("|");
     const kind=select(type,kinds), from=select(source,[]), flip=document.createElement("button");
     flip.textContent="⇄";flip.title=swap;flip.setAttribute("aria-label",swap);
     bar.append(flip);
     const to=select(target,[]);
+    const measures={
+      tsp5:["Teaspoon","茶匙","小さじ","작은술"],
+      tbsp15:["Tablespoon","大匙","大さじ","큰술"],
+      cup180:["Rice cup","量米杯","米用カップ","쌀 계량컵"],
+      cupUS:["US cup","美制杯","米国カップ","미국 컵"],
+      flozUS:["US fl oz","美制液量盎司","米液量オンス","미국 액량 온스"]
+    };
+    function volumeName(unit){
+      const name=measures[unit]?.[lang] || ["Cup","量杯","カップ","계량컵"][lang];
+      const ml=unit.match(/^(?:cup|tsp|tbsp)([0-9]+)$/);
+      return ml ? name+" · "+ml[1]+" mL" : measures[unit]?.[lang] || unit;
+    }
     function units(){
       for(const el of [from,to]){
         el.replaceChildren();
-        for(const [unit] of sets[kind.selectedIndex])el.add(new Option(unit,unit));
+        for(const [unit] of sets[kind.selectedIndex])el.add(new Option(volumeName(unit),unit));
       }
       to.selectedIndex=1;
     }
@@ -205,7 +284,7 @@
         }
       }
       if(!Number.isFinite(result))throw Error();
-      show([to.value],[Number(result.toPrecision(15))]);
+      show([volumeName(to.value)],[Number(result.toPrecision(15))]);
     };
   }
   function update(){

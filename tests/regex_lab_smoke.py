@@ -21,14 +21,17 @@ assert expected["matches"][0]["spans"] == [[1, 5], [1, 2], [3, 5]]
 assert expected["preview"] == "😀甲: 23\n乙: 5"
 assert run("--regex-ui", data=args["request"]) == expected
 assert run("--local-tool", "regex_test", json.dumps(args)) == expected
-for query in ("app:development.regex", "正規表示式", "regex", "regex tester", "regex lab",
+for query in ("regex extract csv", "正規表示式擷取 CSV", "指定筆次取代", "app:development.regex", "正規表示式", "regex", "regex tester", "regex lab", "regex split", "排除符合行", "regex filter lines",
               "regular expression", "正規表現テスト", "정규식 테스트"):
     hits = run("--find-tools", query, "--json")["matches"]
     assert hits and hits[0]["tool"]["name"] == "regex_test", (query, hits[:1])
 for deferred in (False, True):
     params = dict(name="regex_test", arguments=args)
     if deferred:
-        params["steps"] = [dict(op="select", pointer="/preview")]
+        params["steps"] = [dict(op="select", pointer="/preview"),
+                           dict(op="regex_lines", pattern="^😀", lines="keep", context=1),
+                           dict(op="regex_replace", pattern=": ", replacement="="),
+                           dict(op="regex_split", pattern=r"\n")]
         params = dict(name="agenticos.call", arguments=params)
     messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
                 dict(method="notifications/initialized"), dict(id=2, method="tools/call", params=params)]
@@ -38,7 +41,7 @@ for deferred in (False, True):
     result = json.loads(out.splitlines()[-1])["result"]
     assert not result["isError"], result
     content = result["structuredContent"]
-    assert (content["text"] == expected["preview"]) if deferred else (content == expected)
+    assert (json.loads(content["text"]) == ["😀甲=23","乙=5"]) if deferred else (content == expected)
 first = run("--regex", "(x)?a", "--replace", "$$1", data="a"*42)
 assert first["count"] == 42 and first["next_offset"] == 40 and first["preview"] == "$1"*42
 assert first["matches"][0]["spans"][1] is None
@@ -76,6 +79,23 @@ messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11
                 request=json.dumps(dict(text=sample, pattern=pattern, records=True))))),
             dict(id=3, method="tools/call",params=dict(name="data_pipeline",arguments=dict(
                 text=sample, steps=json.dumps(steps))))]
+source = ",甲 = 1;;乙=2,"
+parts = ["","甲:1","","乙:2",""]
+pipeline = [dict(op="regex_replace",pattern=r"\s*=\s*",replacement=":"),
+            dict(op="regex_split",pattern="([,;])")]
+assert run("--transform",json.dumps(pipeline),data=source) == parts
+assert run("--regex","^|$","--split",data="😀")["parts"] == ["","😀",""]
+assert run("--regex","z","--split",data=sample)["parts"] == [sample]
+assert run("--regex","x","--split","--offset","40",data="x"*43)["parts"] == [""]*44
+run("--regex","x","--split","--records",ok=False)
+run("--regex","x","--split","--replace","",ok=False)
+run("--regex","x","--split",data="\0"*12000,ok=False)
+run("--transform",'[{"op":"regex_replace","pattern":"x"}]',data="x",ok=False)
+messages.extend([
+    dict(id=4, method="tools/call",params=dict(name="regex_test",arguments=dict(
+        request=json.dumps(dict(text=source,pattern="[,;]",split=True))))),
+    dict(id=5, method="tools/call",params=dict(name="data_pipeline",arguments=dict(
+        text=source,steps=json.dumps(pipeline))))])
 out = subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"],text=True,
     input="".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in messages),timeout=12)
 answers = {m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
@@ -85,3 +105,118 @@ import csv
 rows = list(csv.DictReader(answers[3]["structuredContent"]["text"].splitlines()))
 assert rows == records, rows
 print("跨頁擷取、空值、前導零、JSON 上限與 MCP 轉 CSV 通過")
+assert answers[4]["structuredContent"]["parts"] == ["","甲 = 1","","乙=2",""]
+assert json.loads(answers[5]["structuredContent"]["text"]) == parts
+print("正規表示式切分、取代、跨頁空欄與 MCP 串接通過")
+
+# 行模式的座標是原文的 Unicode 純量位置，前後文只出現在完整預覽。
+log = "😀\r\nERROR a\rnear\nerror b\n\nother\nend"
+query = dict(pattern="^error", text=log, flags="i", lines="keep", context=1)
+filtered = run("--regex", "^error", "--flags", "i", "--lines", "keep", "--context", "1", data=log)
+assert filtered == run("--regex-ui",data=json.dumps(query))
+assert filtered == run("--local-tool","regex_test",json.dumps(dict(request=json.dumps(query))))
+assert filtered["count"] == 2 and filtered["preview"] == log.split("other")[0]
+assert [m["line"] for m in filtered["matches"]] == [2,4]
+assert filtered["matches"][0]["spans"] == [[3,10]]
+assert run("--regex","error","--flags","i","--lines","exclude",data=log)["preview"] == "😀\r\nnear\n\nother\nend"
+assert run("--regex","^$","--lines","keep",data="\r\n\nX\r")["preview"] == "\r\n\n"
+assert run("--regex","^$","--lines","keep",data="")["count"] == 0
+assert run("--regex","x.*y","--flags","s","--lines","keep",data="x\ny")["count"] == 0
+assert run("--regex","z","--lines","exclude",data="x\ny")["preview"] == "x\ny"
+for options in (["--lines","exclude","--context","1"],["--lines","keep","--context","21"],
+                ["--lines","other"],["--lines","keep","--split"],["--context","1"],
+                ["--lines","keep","--offset","1"],["--lines","keep","--lines","exclude"]):
+    run("--regex","x",*options,ok=False)
+source = "".join("row%d%s\n"%(i,"!" if i%9==0 else "") for i in range(400))
+for n in [0,1,4,5,20]:
+    rows = source.splitlines(keepends=True)
+    want = "".join(s for i,s in enumerate(rows) if any("!" in v for v in rows[max(0,i-n):i+n+1]))
+    out = run("--regex","!","--lines","keep","--context",str(n),"--offset","40",data=source)
+    assert out["preview"] == want and out["count"] == 45 and out["matches"][0]["line"] == 361
+empty_lines = run("--regex","^$","--lines","keep",data="\n"*32768)
+assert empty_lines["count"] == 32768 and len(empty_lines["matches"]) == 40
+steps = [dict(op="regex_lines",pattern="^error",flags="i",lines="keep"),
+         dict(op="regex_records",pattern=r"error (?P<code>\w+)",flags="i")]
+assert run("--transform",json.dumps(steps),data=log) == [{"code":"a"},{"code":"b"}]
+print("逐行篩選、前後文合併、混合換行、32 KiB 空行、擷取串接通過")
+calls = [
+    dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+    dict(method="notifications/initialized"),
+    dict(id=2,method="tools/call",params=dict(name="regex_test",arguments=dict(request=json.dumps(query)))),
+    dict(id=3,method="tools/call",params=dict(name="data_pipeline",arguments=dict(text=log,steps=json.dumps(steps)))),
+]
+wire = "".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in calls)
+out = subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"],text=True,input=wire,timeout=12)
+answers = {m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
+assert answers[2]["structuredContent"] == filtered
+assert json.loads(answers[3]["structuredContent"]["text"]) == [{"code":"a"},{"code":"b"}]
+print("MCP 直接篩行及資料管線擷取通過")
+
+partial = dict(request, only="2")
+selected = run("--regex", request["pattern"], "--replace", request["replacement"], "--only", "2", data=request["text"])
+assert selected["preview"] == "😀甲=23\n乙: 5"
+assert selected["selected_count"] == 1 and [m["selected"] for m in selected["matches"]] == [False, True]
+assert run("--local-tool","regex_test",json.dumps(dict(request=json.dumps(partial)))) == selected
+page = run("--regex","X","--replace","y","--only","42, 2, 40-42,2","--offset","40", data="X"*43)
+assert page["preview"] == "Xy" + "X"*37 + "yyyX"
+assert page["selected_count"] == 4 and [m["selected"] for m in page["matches"]] == [True,True,False]
+assert run("--regex","^|$","--replace","!","--only","2",data="😀")["preview"] == "😀!"
+for bad in ["", "0", "3", "1,", "2-1", "-1", "1-2049", "a", "1-2-3", None, 2]:
+    run("--regex", data=json.dumps(dict(request,only=bad)),ok=False)
+run("--regex","x","--only","1","--split",data="x",ok=False)
+for deferred in (False,True):
+    params = dict(name="regex_test", arguments=dict(request=json.dumps(partial)))
+    if deferred:
+        params=dict(name="agenticos.call",arguments=dict(params,steps=[
+            dict(op="select",pointer="/preview"),
+            dict(op="regex_replace",pattern="[0-9]+",replacement="*",only="1")]))
+    wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
+        dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+        dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
+    out=subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
+    result=json.loads(out.splitlines()[-1])["result"]
+    assert not result["isError"],result
+    content=result["structuredContent"]
+    assert content["text"]=="😀甲=*\n乙: 5" if deferred else content==selected
+print("指定筆次取代、跨頁、無效範圍與 MCP 串接通過")
+
+# 直接輸出 CSV 應按捕獲順序，不按欄名排序。跨頁也必須包含完整結果。
+pattern = r'(?P<z>[^=;]+)=(?P<a>[0-9]+)(!)?;'
+sample = '甲,"乙=007!;多\n行=8;' + 'X=0;' * 40
+expected = 'z,a,$3\n"甲,""乙",007,!\n"多\n行",8,' + '\nX,0,' * 40
+result = run("--regex", pattern, "--csv", "--offset", "40", data=sample)
+assert result["count"] == 42 and len(result["matches"]) == 2 and result["preview"] == expected
+assert run("--regex","x","--csv",data="")["preview"] == "$0"
+assert run("--regex","(x)?a","--csv",data="a")["preview"] == '$1\n""'
+for other in ["--split","--records"]:
+    run("--regex","x","--csv",other,data="x",ok=False)
+run("--regex","((.+))","--csv",data='"'*17000,ok=False)
+steps = [dict(op="regex_csv",pattern=pattern), dict(op="table",action="convert",**{"from":"csv"},to="json")]
+table = run("--transform", json.dumps(steps), data=sample)
+assert table[:3] == [["z","a","$3"],['甲,"乙',"007","!"],["多\n行","8",""]] and len(table)==43
+for deferred in (False,True):
+    req = dict(pattern=pattern,text=sample,csv=True)
+    params = dict(name="regex_test",arguments=dict(request=json.dumps(req)))
+    if deferred:
+        params=dict(name="agenticos.call",arguments=dict(params,steps=[
+            dict(op="select",pointer="/preview"),steps[1]]))
+    wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
+        dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+        dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
+    out=subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
+    reply=json.loads(out.splitlines()[-1])["result"]
+    assert not reply["isError"],reply
+    content=reply["structuredContent"]
+    assert json.loads(content["text"])==table if deferred else content["preview"]==expected
+print("CSV 群組順序、跨頁、引號、換行、缺值和 MCP 表格串接通過")
+# 讓 Agent 直接將前一步的文字轉成 CSV。
+params = dict(name="agenticos.call",arguments=dict(name="regex_test",
+    arguments=dict(request=json.dumps(dict(text=sample,pattern=";",replacement=";"))),
+    steps=[dict(op="select",pointer="/preview"),steps[0]]))
+wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
+    dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+    dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
+out=subprocess.check_output([binary,"--mcp","--allow","regex_test","--defer-tools"],text=True,input=wire,timeout=12)
+reply=json.loads(out.splitlines()[-1])["result"]
+assert not reply["isError"] and reply["structuredContent"]["text"] == expected, reply
+print("Agent 直接以 regex_csv 轉換前一步結果通過")

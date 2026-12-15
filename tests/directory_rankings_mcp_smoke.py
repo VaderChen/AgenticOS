@@ -39,7 +39,12 @@ with tempfile.TemporaryDirectory() as tmp:
     os.utime(root / "note.md", (1, 1))
     os.link(sub / "1.JPG", root / "alias")
     (root / "shortcut").symlink_to(sub / "2.JPG")
-    for mode, flag in (("type", "--types"), ("age", "--ages")):
+    for mode, flag in (("type", "--types"), ("age", "--ages"), ("size", "--sizes")):
+        if mode == "size":
+            (root / "one").write_bytes(b"x" * (1 << 20))
+            (root / "ten").write_bytes(b"x" * (10 << 20))
+            with (root / "sparse").open("wb") as handle:
+                handle.truncate(2 << 30)
         command = [monitor, "disk-usage", tmp, "2", flag, "--json"]
         summary = json.loads(subprocess.check_output(command))
         report = json.loads(subprocess.check_output(command + ["--files"]))
@@ -53,16 +58,28 @@ with tempfile.TemporaryDirectory() as tmp:
             assert groups["images"]["files_count"] == 3
             assert [f["name"] for f in groups["images"]["largest_files"]] == [
                 "nested.png/4.JPG", "nested.png/3.JPG"]
+        elif mode == "size":
+            groups = {r["range"]: r for r in report["sizes"]["buckets"]}
+            assert list(groups) == ["zero", "under_1m", "1m_10m", "10m_100m"]
+            assert groups["zero"]["largest_files"][0]["name"] == "sparse"
+            assert groups["under_1m"]["items"] == 5
+            assert len(groups["under_1m"]["largest_files"]) == 2
+            assert groups["1m_10m"]["allocated_bytes"] == 1 << 20
+            assert groups["10m_100m"]["allocated_bytes"] == 10 << 20
+            assert all("largest_files" not in r for r in summary["sizes"]["buckets"])
+            assert report["sizes"]["allocated_bytes"] == sum(r["allocated_bytes"] for r in groups.values())
         else:
             groups = {r["period"]: r for r in report["ages"]["buckets"]}
             assert groups["older"]["largest_files"][0]["name"] == "note.md"
         for deferred in (False, True):
             result = request(root, mode, deferred)
-            if mode == "age":
+            if mode == "size":
+                assert result["sizes"] == report["sizes"]
+            elif mode == "age":
                 assert result["ages"]["buckets"] == report["ages"]["buckets"]
             else:
                 assert result["categories"] == report["categories"]
-    for term in ("各類型大型檔案", "largest files by age"):
+    for term in ("各類型大型檔案", "largest files by age", "檔案大小分布", "files by size range"):
         data = subprocess.check_output([binary, "--find-tools", term, "--limit", "1", "--json"])
         assert json.loads(data)["matches"][0]["tool"]["name"] == name
     print("分組排行、硬連結、工具搜尋及一般與按需 MCP 通過")

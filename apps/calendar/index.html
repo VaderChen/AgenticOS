@@ -89,14 +89,28 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 #availability{width:min(430px,96%);max-height:93vh;overflow:auto;padding:16px}
 #free-fields{border:0;padding:0;margin:0;min-width:0}
 .free-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:0 10px}
+#daily-breaks>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;align-items:end;gap:6px;margin:8px 0}
+#daily-breaks label{margin:0}
+#daily-breaks input{width:100%;padding-inline:4px}
+#add-break{margin-block:4px}
+@media(max-width:400px){#daily-breaks>div{grid-template-columns:minmax(0,1fr) auto}#daily-breaks label{grid-column:1}#daily-breaks button{grid-column:2;grid-row:1/3;align-self:center}}
 #slots{display:grid;gap:6px;margin-top:8px}
-#slots button{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}
+#slots>div{display:grid;grid-template-columns:28px minmax(0,1fr);align-items:center;gap:4px}
+#slots input{width:18px;height:18px;margin:4px;accent-color:var(--accent)}
+#proposal{margin:10px 0;display:grid;gap:6px}
+#proposal[hidden]{display:none}
+#proposal small{color:var(--dim)}
+#agenda-body,#proposal-text{width:100%;resize:vertical;background:var(--surface);color:inherit;font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px}
+#slots button{min-width:0;display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}
+#free-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:8px 0}
+#free-days button{min-width:0;padding:3px 0;font-size:.85em}
+#free-days [aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
 #free-note{font-size:.88em;overflow-wrap:anywhere}
 </style>
 <div class="app"><header><h1 id="title"></h1><div class="controls"><nav class="nav"><button id="prev">‹</button><strong id="period"></strong><button id="next">›</button><button class="outline" id="today"></button></nav><div class="segment" id="views"></div><input type="search" id="search" maxlength="120"><button class="primary" id="add"></button></div></header>
 <div class="layout"><aside><section class="mini-area"><h2 id="mini-title"></h2><div class="mini" id="mini"></div></section><section class="filters" id="filters"><h3 id="filter-title"></h3></section><section class="summary"><h3 id="summary-title"></h3><ul id="summary" class="agenda"></ul></section></aside>
 <main class="work"><div id="weekdays" class="weekdays"></div><div id="grid" class="grid"></div><section id="detail" class="content" hidden></section></main></div>
-<footer><span id="status" role="status"></span><button id="find-free" type="button" class="outline"></button><button id="refresh" type="button" class="outline"></button></footer></div>
+<footer><span id="status" role="status"></span><button id="agenda-open" type="button" class="outline" hidden></button><button id="find-free" type="button" class="outline"></button><button id="refresh" type="button" class="outline"></button></footer></div>
 <dialog id="availability" aria-labelledby="free-title"><form id="free-form">
 <h2 id="free-title"></h2>
 <fieldset id="free-fields">
@@ -108,9 +122,15 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 <label><span></span><input id="point" type="number" min="1" max="1440" value="30" required></label>
 <label><span id="buffer-label"></span><input type="number" id="buffer" min="0" max="1440" value="0" required></label>
 <label><span id="align-label"></span><select id="align"></select></label></div>
+<div id="daily-breaks"></div>
+<button type="button" class="outline" id="add-break"></button>
 <label class="all-day"><input type="checkbox" id="free-weekdays"><span id="weekdays-label"></span></label>
+<div id="free-days" role="group"></div>
+<label class="all-day"><input type="checkbox" id="fixed-slots"><span id="fixed-label"></span></label>
+<label class="all-day"><input type="checkbox" id="common-only"><span id="common-label"></span></label>
 <label class="all-day"><input type="checkbox" id="ignore-day"><span></span></label>
 <div class="controls"><button type="button" id="free-close" class="outline"></button><button class="primary" id="free-submit"></button></div>
 </fieldset></form>
-<p id="free-note" role="status"></p><div id="slots"></div><button hidden class="outline" id="more-free"></button></dialog>
-<dialog id="editor"><form id="form"><h2 id="edit-title"></h2><label><span id="name-label"></span><input id="name" maxlength="120" required></label><label class="all-day"><input id="all-day" type="checkbox"><span id="all-day-label"></span></label><label><span id="date-label"></span><input id="when" type="date" required></label><label id="end-field" hidden><span id="end-label"></span><input id="end" type="time"></label><label><span id="category-label"></span><select id="category"></select></label><div class="controls"><button type="button" id="remove" class="danger"></button><button type="button" id="cancel" class="outline"></button><button class="primary" id="save"></button></div></form></dialog></html>
+<p id="free-note" role="status"></p><label id="common-picker" hidden><span id="common-date-label"></span><select id="common-date"></select></label><div id="slots"></div><button hidden class="outline" id="more-free"></button>
+<div id="proposal" hidden><small id="proposal-label"></small><button type="button" class="outline" id="proposal-copy"></button><textarea id="proposal-text" readonly rows="5" hidden></textarea><small role="status" id="proposal-status"></small></div></dialog>
+<dialog id="editor"><form id="form"><h2 id="edit-title"></h2><label><span id="name-label"></span><input id="name" maxlength="120" required></label><label class="all-day"><input id="all-day" type="checkbox"><span id="all-day-label"></span></label><label><span id="date-label"></span><input id="when" type="date" required></label><label id="end-field" hidden><span id="end-label"></span><input id="end" type="time"></label><label><span id="category-label"></span><select id="category"></select></label><div class="controls"><button type="button" id="remove" class="danger"></button><button type="button" id="duplicate" class="outline" hidden></button><button type="button" id="cancel" class="outline"></button><button class="primary" id="save"></button></div></form></dialog></html>

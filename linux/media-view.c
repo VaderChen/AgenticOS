@@ -3,6 +3,7 @@
 #include "collection.h"
 #include "host-display.h"
 #include "controls.h"
+#include "desktop_policy.h"
 #include "file-picker.h"
 #include "font.h"
 #include "input-text.h"
@@ -43,7 +44,7 @@ union VisualSignal {
 static struct {
   pid_t worker;
   int fd;
-  bool stopping, editing, stream_field, header_read, visible, colors, have_signal, detail_signal, loaded_preferences;
+  bool stopping, editing, stream_field, time_field, header_read, visible, colors, have_signal, detail_signal, loaded_preferences;
   unsigned status, position, duration, volume, visual, color_phase, message;
   uint64_t receipt;
   bool reported;
@@ -305,7 +306,7 @@ static void command(unsigned type,unsigned value) {
 }
 static void end_input(void) {
   bool focused = player.editing && window_focus() == WIN_MEDIA;
-  player.editing = player.stream_field = false;
+  player.editing = player.stream_field = player.time_field = false;
   if (focused) desktop_discard_input();
   explicit_bzero(player.url,sizeof player.url);
 }
@@ -322,6 +323,13 @@ static struct HostTimeline {
   unsigned serial,state,position,duration,kind;
 } timeline;
 
+static bool host_controllable(void) {
+  return host_playing && !host_streaming && timeline.state>=2 && timeline.state<=4 &&
+         timeline.serial!=UINT32_MAX && !(player.status & MEDIA_ENDED);
+}
+static bool host_can_seek(void) {
+  return host_controllable() && host_seek && timeline.duration;
+}
 /* 宿主與桌面共用快照狀態碼。只接受目前曲目和最近一次指令的完整回報。 */
 static void host_timeline(const char *text) {
   unsigned fields[6]={0};
@@ -342,12 +350,15 @@ static void host_timeline(const char *text) {
   // 播放失敗後保留最後一次確認的位置供重新開啟時參考。新曲目會重設時間軸。
   if (state==7) {
     timeline.state=7;
+    if (player.time_field) end_input();
     player.receipt=0;
     desktop_invalidate();
     return;
   }
+  bool could_seek=host_can_seek();
   timeline=(struct HostTimeline){fields[1],state,fields[3],fields[4],kind};
   player.reported=true;
+  if (could_seek!=host_can_seek()) desktop_invalidate();
 }
 static bool start_item(size_t item);
 static bool finish_item(void) {
@@ -375,6 +386,7 @@ struct MediaAudioInfo media_audio_info(void) {
 bool media_host_streaming(void) { return host_streaming; }
 bool media_view_can_open(void) { return host_enabled || media_view_available() || media_view_can_install(); }
 static void host_stop(void) {
+  if (player.time_field) end_input();
   if (host_playing) send_frame((char)HOST_MEDIA_FRAME,"close");
   host_audio = (struct MediaAudioInfo){0};
   host_playing = host_streaming = false;
@@ -385,7 +397,7 @@ void media_host_command(const char *command) {
   if (!linux_host_fullscreen_supported()) return;
   if (!strcmp(command,"ready")) host_enabled = true;
   if (!host_enabled) return;
-  if (!strcmp(command,"seek-v1")) { host_seek=true; return; }
+  if (!strcmp(command,"seek-v1")) { host_seek=true; desktop_invalidate(); return; }
   if (!strcmp(command,"queue-v1")) { host_queue = true; return; }
   if (!strncmp(command,"timeline ",9) && host_queue && host_playing && !host_streaming) {
     if (!(player.status & MEDIA_ENDED)) host_timeline(command+9);
@@ -395,6 +407,7 @@ void media_host_command(const char *command) {
     char expected[32];
     snprintf(expected,sizeof expected,"ended %u",host_track);
     if (!strcmp(command,expected) && timeline.state!=7 && !(player.status & MEDIA_ENDED)) {
+      if (player.time_field) end_input();
       player.status |= MEDIA_ENDED;
       player.receipt=0;
       finish_item();
@@ -518,6 +531,7 @@ static bool launch(const char *source,bool stream) {
     return false;
   }
   if (host_enabled && !stream) {
+    if (player.time_field) end_input();
     host_streaming = false;
     host_playing = true;
     snprintf(player.name,sizeof player.name,"%s",strrchr(source,'/')+1);
@@ -650,9 +664,55 @@ static void pick_files(bool append) {
   file_picker_open_many(WIN_MEDIA,player.directory[0] ? player.directory : ".","*",host_enabled && !host_queue ? 1 : room,
                         accept_items,append ? &queue : NULL);
 }
+static unsigned char transport(unsigned type,unsigned value);
+bool media_view_time_field(void) { return player.time_field; }
+static bool can_seek_time(void) {
+  if (host_enabled) return host_can_seek();
+  return player.fd >= 0 && (player.status & MEDIA_READY) &&
+         (player.status & MEDIA_SEEKABLE) && player.duration;
+}
+static unsigned char seek_percent(unsigned percent);
+static unsigned char skip_ms(unsigned ms,bool back);
+static const char jump_hint[]="M:SS / H:MM:SS.fff / +2:00 / -0:30 / 75%";
+
+/* 繪製提示和送出共用同一套檢查。相對位移留給引擎依實際播放時鐘處理。 */
+static bool time_jump(bool submit) {
+  if (!can_seek_time()) return false;
+  const char *text=player.url;
+  size_t n=strlen(text);
+  if (!n) return false;
+  if (text[n-1]=='%') {
+    if (n<2 || n>4) return false;
+    unsigned percent=0;
+    for (size_t i=0;i<n-1;i++) {
+      if (text[i]<'0' || text[i]>'9') return false;
+      percent=percent*10+(text[i]-'0');
+    }
+    return percent<=100 && (!submit || !seek_percent(percent));
+  }
+  bool relative=*text=='+' || *text=='-';
+  int64_t ms=desktop_parse_timecode(text+relative,n-relative);
+  unsigned duration=host_playing ? timeline.duration : player.duration;
+  if (ms<0 || ms>duration || (relative && !ms)) return false;
+  if (!submit) return true;
+  return relative ? !skip_ms((unsigned)ms,*text=='-') : !transport(MEDIA_SEEK,(unsigned)ms);
+}
+static void open_time_field(void) {
+  if (!can_seek_time() || player.stream_field) return;
+  queue.open = false;
+  player.time_field = player.stream_field = player.editing = true;
+  input_caret_reset();
+  desktop_invalidate();
+}
 char *media_view_editor(void) { return player.editing ? player.url : NULL; }
 bool media_view_submit(void) {
   if (!player.editing || desktop_commit_input()) return false;
+  if (player.time_field) {
+    if (!time_jump(true)) return false;
+    end_input();
+    desktop_invalidate();
+    return true;
+  }
   if (!launch(player.url,true)) return false;
   end_input();
   clear_queue();
@@ -991,7 +1051,7 @@ void media_playback_snapshot(unsigned char out[12]) {
       if (player.status & MEDIA_ENDED) out[1]=ENDED;
       else if (timeline.state) {
         out[1]=timeline.state;
-        out[2]=host_seek && timeline.state!=7 && timeline.duration;
+        out[2]=host_can_seek();
         out[3]=timeline.kind;
         for (unsigned i=0;i<4;++i) {
           out[4+i]=(unsigned char)(timeline.position>>(8*i));
@@ -1046,8 +1106,7 @@ static void next_subtitle(void) {
   if (player.subtitles.count) select_track((player.subtitles.selected+1)%(player.subtitles.count+1),true);
 }
 static unsigned char host_control(const char *action,unsigned ms,bool timed) {
-  if (!host_playing || host_streaming || timeline.state<2 || timeline.state>4 ||
-      timeline.serial==UINT32_MAX || (player.status & MEDIA_ENDED)) return 8;
+  if (!host_controllable()) return 8;
   if (timed && (!host_seek || !timeline.duration)) return 9;
   char message[64];
   snprintf(message,sizeof message,timed ? "control %u %u %s %u" : "control %u %u %s",
@@ -1616,11 +1675,27 @@ static void draw_installation(int w,int h) {
 static struct ControlRect host_step(int w,bool next) {
   return (struct ControlRect){w-(next ? 100 : 148),10,40,36};
 }
+/* 宿主影片覆蓋標頭下方區域，定位欄和操作鈕都留在標頭內。 */
+static void draw_host_time(int w) {
+  struct ControlRect cancel=source_button(false), submit=queue_toggle(w);
+  int left=cancel.x+cancel.w+8, right=submit.x-8;
+  bool invalid=*player.url && !time_jump(false);
+  control_icon_action(cancel,IC_CLOSE,T_cancel_action,false);
+  control_row(left,cancel.y,right-left,cancel.h,true);
+  input_draw_line(left+8,cancel.y+8,right-8,player.url,jump_hint,true);
+  if (invalid) rounded(left+4,cancel.y+cancel.h-3,right-left-8,2,1,DANGER_INK);
+  control_icon_action(submit,IC_CHECK,invalid ? T_media_bad_time : T_media_go_time,!invalid);
+}
 void media_view_draw(int w,int h) {
   if (host_enabled) {
     if (!host_streaming) {
+      if (player.time_field) { draw_host_time(w); return; }
       struct ControlRect file = source_button(false);
-      control_icon_action(file,IC_FOLDER,T_media_open_file,false);
+      if (host_can_seek()) {
+        file=source_button(true);
+        control_icon_action(file,IC_TIME,T_media_go_time,false);
+      }
+      control_icon_action(source_button(false),IC_FOLDER,T_media_open_file,false);
       struct ControlRect tab = queue_toggle(w);
       control_icon_action(tab,IC_PLAN,T_media_queue,queue.open);
       if (has_previous()) control_icon_action(host_step(w,false),IC_BACK,T_media_previous,false);
@@ -1639,22 +1714,26 @@ void media_view_draw(int w,int h) {
   if (view_h < 36) return;
   struct ControlRect file = source_button(false), stream = source_button(true);
   control_icon_action(file,IC_FOLDER,T_media_open_file,false);
-  control_icon_action(stream,IC_LINK,T_media_open_stream,player.stream_field);
+  control_icon_action(stream,player.time_field ? IC_CLOSE : IC_LINK,player.time_field ? T_media_go_time : T_media_open_stream,player.stream_field);
   struct ControlRect tab = queue_toggle(w);
   control_icon_action(tab,IC_PLAN,T_media_queue,queue.open);
   int end_x=tab.x;
   struct ControlRect sound=track_button(w,false),sub=track_button(w,true);
   if (sound.w) { draw_track(sound); end_x=sound.x; }
   if (sub.w) { draw_subtitle(sub); end_x=sub.x; }
-  if (*player.name && stream.x+stream.w+18 < end_x)
+  if (player.time_field) {
+    bool invalid=*player.url && !time_jump(false);
+    label(stream.x+stream.w+10,19,tr(invalid ? T_media_bad_time : T_media_go_time),
+          invalid ? DANGER_INK : DIM,1,end_x-8);
+  } else if (*player.name && stream.x+stream.w+18 < end_x)
     label(stream.x+stream.w+10,19,player.name,DIM,1,end_x-8);
   if (audio && !queue.open) draw_visual_toolbar(visual_toolbar(w));
   if (player.stream_field) {
     struct ControlRect field = url_rect(w);
     control_row(field.x,field.y,field.w,field.h,player.editing);
     /* 輸入中的串流網址不會放進視窗標題或最近播放清單。 */
-    input_draw_line(field.x+8,field.y+8,field.x+field.w-8,player.url,"https://",player.editing);
-    control_icon_action(play_url_button(w),IC_PLAY,T_media_play,true);
+    input_draw_line(field.x+8,field.y+8,field.x+field.w-8,player.url,player.time_field ? jump_hint : "https://",player.editing);
+    control_icon_action(play_url_button(w),player.time_field ? IC_CHECK : IC_PLAY,player.time_field ? T_media_go_time : T_media_play,true);
   }
   if (queue.open) draw_queue(w,h);
   else if (show_visual()) draw_visual(12,top,w-24,view_h);
@@ -1682,7 +1761,8 @@ void media_view_draw(int w,int h) {
   time_label(position,sizeof position,player.position);
   time_label(duration,sizeof duration,player.duration);
   snprintf(time,sizeof time,"%s / %s",position,player.duration ? duration : "–");
-  label(14,h-60,time,DIM,1,w-12);
+  label(14,h-60,time,can_seek_time() ? ACCENT : DIM,1,w-12);
+  if (can_seek_time() && w >= 390) label(202,h-60,tr(T_media_go_time),DIM,1,w-12);
   bool paused = (player.status & (MEDIA_PAUSED|MEDIA_ENDED)) || !(player.status & MEDIA_READY);
   control_icon_action(playback_button(PLAYBACK_TOGGLE,h),paused ? IC_PLAY : IC_PAUSE,
                       paused ? T_media_play : T_plan_pause,false);
@@ -1698,6 +1778,12 @@ void media_view_draw(int w,int h) {
 void media_view_tap(int x,int y,int w,int h) {
   if (host_enabled) {
     if (host_streaming) return;
+    if (player.time_field) {
+      if (hit(x,y,source_button(false))) { end_input(); desktop_invalidate(); }
+      else if (hit(x,y,queue_toggle(w))) media_view_submit();
+      return;
+    }
+    if (host_can_seek() && hit(x,y,source_button(true))) { open_time_field(); return; }
     if (hit(x,y,source_button(false))) { pick_files(false); return; }
     if (hit(x,y,host_step(w,false))) { previous_item(); return; }
     if (hit(x,y,host_step(w,true))) { next_item(); return; }
@@ -1747,6 +1833,8 @@ void media_view_tap(int x,int y,int w,int h) {
     return;
   } else if (player.stream_field && hit(x,y,play_url_button(w))) {
     media_view_submit();
+  } else if (y >= h-60 && y < h-40 && x >= 14 && x < w-12 && can_seek_time()) {
+    open_time_field();
   } else if (y >= h-80 && y < h-61 && x >= 14 && x < w-14 && (player.status & MEDIA_SEEKABLE)) {
     command(MEDIA_SEEK,(unsigned)((uint64_t)(x-14)*player.duration/(w-28)));
   } else if (hit(x,y,playback_button(PLAYBACK_TOGGLE,h))) {
@@ -1764,7 +1852,7 @@ void media_view_tap(int x,int y,int w,int h) {
   desktop_invalidate();
 }
 bool media_view_key(unsigned key,bool down,bool control) {
-  if (host_enabled && (host_streaming || !(control || queue.open))) {
+  if (host_enabled && !player.time_field && (host_streaming || !(control || queue.open))) {
     if (down && key == KEY_ESCAPE) window_close(WIN_MEDIA);
     else if (down && key == KEY_ENTER && !host_streaming) pick_files(false);
     else if (down && !host_streaming && host_seek) {
@@ -1792,6 +1880,10 @@ bool media_view_key(unsigned key,bool down,bool control) {
     if (key == KEY_ENTER || key == KEY_KP_ENTER) { if (down) media_view_submit(); return true; }
     if (key == KEY_ESCAPE) { if (down) { end_input(); desktop_invalidate(); } return true; }
     return false;
+  }
+  if (control && key == KEY_G && can_seek_time() && !player.stream_field) {
+    if (down && (!fullscreen || media_view_toggle_fullscreen())) open_time_field();
+    return true;
   }
   if (control && key == KEY_O) {
     if (down) pick_files(false);

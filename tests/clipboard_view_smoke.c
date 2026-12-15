@@ -14,6 +14,69 @@ static void sample(void) {
   assert(clipboard_history_set_pinned(2,true));
   assert(clipboard_history_set_pinned(2,true));
 }
+static void check_join(void) {
+  const int w=480,h=370;
+  char buffer[CLIPBOARD_CAPACITY];
+  sample();
+  clipboard_view_draw(w,h);
+  struct ControlRect pick=row_action(list_view_row(rows(w,h),2),2);
+  clipboard_view_tap(pick.x+10,pick.y+10,w,h);
+  assert(view.picked==1 && view.picks[0]==2);
+  clipboard_view_key(KEY_UP,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(view.picked==2 && view.bytes==strlen("筆記 C\n筆記 B"));
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(view.picked==1 && view.bytes==strlen("筆記 C"));
+  strcpy(view.query,"A");
+  clipboard_view_draw(w,h);
+  assert(view.count==1 && view.picked==1);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(pick_number(0)==2);
+  for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+    desktop_set_language(lang);
+    clipboard_view_draw(320,h);
+    clipboard_view_draw(w,h);
+  }
+  struct ControlRect copy=pick_button(w,true);
+  clipboard_view_tap(copy.x+5,copy.y+5,w,h);
+  assert(clipboard_paste(buffer) && !strcmp(buffer,"筆記 C\n筆記 A"));
+  clipboard_view_close();
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_ESCAPE,true,false,h);
+  assert(!view.picked);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(clipboard_copy("新內容"));
+  assert(!clipboard_history_join(view.picks,view.picked,view.revision));
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  assert(!view.picked && clipboard_paste(buffer) && !strcmp(buffer,"新內容"));
+  clipboard_history_clear();
+  memset(buffer,'a',sizeof buffer-1);
+  buffer[sizeof buffer-1]=0;
+  assert(clipboard_copy(buffer) && clipboard_copy("字"));
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_DOWN,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(view.bytes==CLIPBOARD_CAPACITY+3);
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  clipboard_view_draw(320,h);
+  assert(view.copy_failed && view.picked==2 && clipboard_paste(buffer) && !strcmp(buffer,"字"));
+  struct ControlRect cancel=pick_button(w,false);
+  clipboard_view_tap(cancel.x+5,cancel.y+5,w,h);
+  assert(!view.picked);
+  memset(buffer,'b',sizeof buffer-5);
+  buffer[sizeof buffer-5]=0;
+  assert(clipboard_copy(buffer));
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_DOWN,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(view.bytes==CLIPBOARD_CAPACITY-1);
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  assert(clipboard_paste(buffer) && strlen(buffer)==CLIPBOARD_CAPACITY-1);
+  assert(!strcmp(buffer+sizeof buffer-5,"\n字"));
+  clipboard_view_close();
+  clipboard_history_enable(false);
+  puts("依序合併、跨搜尋勾選、重排保護、取消與 16 KiB 邊界通過");
+}
 static void check_filter(void) {
   const int w=480,h=370;
   clipboard_view_filter(true);
@@ -60,6 +123,7 @@ int main(int argc,char **argv) {
   occlusion_begin(frame,1024,768);
   if (argc==1) {
     check_filter();
+    check_join();
     puts("剪貼簿篩選、關鍵字、取消釘選和空清單通過");
     return 0;
   }

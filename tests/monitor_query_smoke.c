@@ -76,6 +76,7 @@ const char *tr(unsigned id) {
   if (id == T_thermal_fan) return "Fan";
   if (id == T_thermal_flag_on) return "Yes";
   if (id == T_gpu_suspended) return "Suspended";
+  if (id == T_gpu_vram_free) return "Free VRAM";
   if (id == T_hardware_unreported) return "Unreported";
   if (id == T_cpu_offline) return "Offline";
   if (id == T_monitor_unavailable) return "Unavailable";
@@ -95,6 +96,9 @@ const char *tr(unsigned id) {
   if (id == T_dispatch_cgroup_memory) return "Group RAM limit";
   if (id == T_dispatch_cpu_affinity) return "CPU affinity";
   if (id == T_dispatch_cgroup_cpu) return "Group CPU quota";
+  if (id == T_dispatch_process_as) return "Process address space limit";
+  if (id == T_agent_as) return "Sampler address space left";
+  if (id == T_dispatch_process_fds) return "Process descriptor limit";
   if (id == T_dispatch_cgroup_pids) return "Group task limit";
   if (id == T_dispatch_contention) return "Busy";
   if (id == T_dispatch_capacity) return "Normal";
@@ -288,17 +292,30 @@ static void verify_process_columns(void) {
   order=BY_PID;
   descending=false;
   deliver("BEGIN");
-  deliver("P\t30\t10\t1\tS\t1\t0\t0\t0\t0\t0\talpha");
+  deliver("P\t30\t10\t1\tS\t7\t0\t0\t0\t901\t0\talpha");
   deliver("P\t10\t11\t1\tR\t1\t0\t0\t0\t0\t0\tBeta");
-  deliver("P\t20\t12\t1\tS\t1\t0\t0\t0\t0\t0\tALPHA");
+  deliver("P\t20\t12\t1\tS\t7\t0\t0\t0\t0\t0\tALPHA");
   deliver("U\t5");
   deliver("END");
   for (int width=268;width<=1040;++width) {
     struct Columns c=columns(186,186+width);
     assert(c.name-186>=62 && c.cpu-c.name>=58 && c.rss-c.cpu>=65);
-    assert(c.state-c.rss>=83 && c.user>=c.state && c.user<=186+width);
+    assert(c.state-c.threads==(width>=656 ? 88 : 0));
+    assert(c.threads-c.virt==(width>=784 ? 124 : 0));
+    assert(c.virt-c.rss>=83 && c.user>=c.state && c.user<=186+width);
   }
+  struct Columns large=columns(186,1016);
+  process_view_tap(large.virt+8,HEAD_Y+10,186,1040,620);
+  assert(order==BY_VIRTUAL && descending && current.rows[0].pid==30 && current.rows[3].pid==5);
+  process_view_tap(large.virt+8,HEAD_Y+10,186,1040,620);
+  assert(!descending && current.rows[0].pid==10 && current.rows[2].pid==30 && current.rows[3].pid==5);
   struct Columns c=columns(186,856);
+  process_view_tap(c.threads+8,HEAD_Y+10,186,880,620);
+  assert(order==BY_THREADS && descending && current.rows[0].pid==20 &&
+         current.rows[1].pid==30 && current.rows[2].pid==10 && current.rows[3].pid==5);
+  process_view_tap(c.threads+8,HEAD_Y+10,186,880,620);
+  assert(!descending && current.rows[0].pid==10 && current.rows[1].pid==20 &&
+         current.rows[2].pid==30 && current.rows[3].pid==5);
   process_view_tap(c.name,HEAD_Y+10,186,880,620);
   assert(order==BY_NAME && !descending && current.rows[0].pid==20 &&
          current.rows[1].pid==30 && current.rows[2].pid==10 && current.rows[3].pid==5);
@@ -399,6 +416,15 @@ static void verify_process_refresh(void) {
 }
 
 static void verify_top_io_stream(void) {
+  assert(!strcmp(top_io_metrics[top_io_sort],"total"));
+  for(int right = 535; right <= 1250; right += 55) {
+    struct ListView list = top_io_list(right,480);
+    for (int i=0;i<3;i++) {
+      struct ControlRect r = top_io_heading(list,i);
+      assert(r.w > 0 && r.y+r.h <= list.area.y && r.x+r.w < right);
+      if(i) assert(top_io_heading(list,i-1).x+r.w < r.x);
+    }
+  }
   monitor_close();
   page = TOP_IO;
   deliver("BEGIN\ttop-io");
@@ -419,6 +445,18 @@ static void verify_top_io_stream(void) {
   deliver("END");
   assert(top_io_count() == 1 && !strcmp(rows[1].label,"Writer") && *error);
 
+  struct ControlRect read_button = top_io_heading(top_io_list(665,450),0);
+  monitor_tap(read_button.x+5,read_button.y+5,680,450);
+  assert(!strcmp(top_io_metrics[top_io_sort],"read") && !count);
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_RIGHT,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"write"));
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_RIGHT,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"total"));
+  monitor_close();
   page = PROCESSES;
   process_target = target;
   deliver("BEGIN");
@@ -1360,6 +1398,8 @@ static void verify_gpu_devices(void) {
   deliver("M\titem\tAMD\t0%\t0000:01:00.0\tactive");
   deliver("M\tgpu_utilization\t\t0%\t");
   deliver("M\tgpu_vram\t\t1.00 GiB / 8.00 GiB\t");
+  deliver("M\tgpu_vram_free\t\t≈ 7.00 GiB\t");
+  assert(!strcmp(io_label("gpu_vram_free"),"Free VRAM"));
   assert(querying && io_layout(600).count == 1);
   deliver("M\titem\tNVIDIA\t\t0000:02:00.0\tsuspended");
   deliver("M\tgpu_runtime\t\tsuspended\t");
@@ -1549,12 +1589,26 @@ static void verify_memory_metrics(void) {
   deliver("R\t5\tmemory_writeback\t\t0\tB");
   deliver("R\t6\tmemory_swap_cached\t\t1024\tB");
   deliver("R\t7\tmemory_inactive_file\t\t2097152\tB");
+  deliver("R\t8\tmemory_anon_huge\t\t4194304\tB");
+  deliver("R\t9\tmemory_shared_huge\t\t0\tB");
+  deliver("R\t10\tmemory_hugetlb\t\t8388608\tB");
   deliver("END");
   memory_amount("memory_dirty",size,sizeof size);
   assert(!strcmp(size,"1.00 MiB"));
   assert(memory_reading("memory_writeback") && memory_reading("memory_swap_cached"));
   memory_amount(memory_right[2].key,size,sizeof size);
   assert(!strcmp(size,"2.00 MiB"));
+  assert(memory_detail_count() == 14);
+  monitor_scroll(500,420,820,490,100);
+  assert(offset == 14-list.rows);
+  memory_amount(memory_left[12].key,size,sizeof size);
+  assert(!strcmp(size,"4.00 MiB"));
+  memory_amount(memory_right[12].key,size,sizeof size);
+  assert(strcmp(size,"—") && size[0]=='0');
+  memory_amount(memory_left[13].key,size,sizeof size);
+  assert(!strcmp(size,"—"));
+  memory_amount(memory_right[13].key,size,sizeof size);
+  assert(!strcmp(size,"8.00 MiB"));
   strcpy(rows[0].key,"memory_wired");
   assert(memory_detail_count() == 5);
   assert(!strcmp(memory_host_left[0].key,"memory_active"));
@@ -1664,6 +1718,8 @@ static void verify_pressure_metrics(void) {
   assert(!strcmp(dispatch_reason("cgroup_memory"),"Group RAM limit"));
   assert(!strcmp(dispatch_reason("cpu_affinity"),"CPU affinity"));
   assert(!strcmp(dispatch_reason("cgroup_cpu"),"Group CPU quota"));
+  assert(!strcmp(dispatch_reason("process_as"),"Process address space limit"));
+  assert(!strcmp(dispatch_reason("process_fds"),"Process descriptor limit"));
   assert(!strcmp(dispatch_reason("cgroup_pids"),"Group task limit"));
   assert(!strcmp(dispatch_reason("memory"),"RAM pressure"));
   assert(charts[0][HISTORY-1] > 3 && charts[1][HISTORY-1] < 0 && charts[2][HISTORY-1] == 0);
@@ -1688,7 +1744,8 @@ static void verify_live_pressure(void) {
     poll(&event,1,20);
     monitor_poll();
   }
-  assert(samples && view_count() == 17 && !*error);
+  if (!samples || view_count()!=19 || *error) fprintf(stderr,"壓力快照 %d 筆，顯示 %d 列，錯誤 %s\n", samples, view_count(), error);
+  assert(samples && view_count() == 19 && !*error);
   assert(!strcmp(view_rows()[0].key,"agent_dispatch"));
   assert(strcmp(dispatch_reason(view_rows()[0].unit),"Unknown"));
   assert(!strcmp(reading_label(&view_rows()[1]),"Dispatch RAM"));
@@ -1700,6 +1757,9 @@ static void verify_live_pressure(void) {
   assert(!strcmp(view_rows()[7].key,"agent_threads"));
   assert(!strcmp(view_rows()[7].value,"auto") || atoi(view_rows()[7].value)>0);
   assert(!strcmp(view_rows()[8].key,"agent_cache") && !strcmp(view_rows()[8].unit,"MiB"));
+  assert(!strcmp(view_rows()[9].key,"agent_fds"));
+  assert(!strcmp(view_rows()[10].key,"agent_as"));
+  assert(!strcmp(reading_label(&view_rows()[10]),"Sampler address space left"));
   if (getenv("AOS_PRESSURE_LOW_POWER")) {
     int used=0,capacity=0;
     assert(sscanf(view_rows()[0].value,"%d / %d",&used,&capacity)==2);
@@ -1717,10 +1777,10 @@ static void verify_live_pressure(void) {
   }
   const char *cap = getenv("AGENTICOS_MAX_PARALLEL_SAMPLES");
   if (cap && !strcmp(cap,"1")) assert(!strcmp(view_rows()[0].value,"1 / 1"));
-  assert(!strcmp(view_rows()[14].key,"pressure_load") && strcmp(view_rows()[14].value,"— / — / —"));
+  assert(!strcmp(view_rows()[16].key,"pressure_load") && strcmp(view_rows()[16].value,"— / — / —"));
   monitor_visible = false;
   monitor_poll();
-  assert(page_paused && monitor_fd() < 0 && view_count() == 17);
+  assert(page_paused && monitor_fd() < 0 && view_count() == 19);
   monitor_visible = true;
   monitor_poll();
   assert(!page_paused && monitor_fd() >= 0);

@@ -600,10 +600,12 @@ static void verify_agent_lines(void) {
 }
 
 static void verify_line_actions(void) {
-  char reply[8192];
+  char reply[SHORTCUT_REPLY_LIMIT];
   for (unsigned lang=0;lang<4;++lang) {
     desktop_set_language(lang);
     assert(quick_launch_shortcuts_request("list",reply,sizeof reply)>3);
+    assert(strstr(reply,"document-insert-above\ttext-editor\t") && strstr(reply,"document-insert-below\ttext-editor\t"));
+    assert(strstr(reply,"document-indent\ttext-editor\t") && strstr(reply,"document-outdent\ttext-editor\t"));
     assert(strstr(reply,"document-join-lines\ttext-editor\t") && strstr(reply,"document-delete-lines\ttext-editor\t"));
   }
   desktop_set_language(1);
@@ -613,6 +615,21 @@ static void verify_line_actions(void) {
   clipboard_copy("剪貼簿保留");
   const char original[] = "  甲 \t\n\t乙二\n   \n丙\n尾";
   text_editor_insert(original);
+  edit.anchor=row_start(2);
+  move_to(2,true);
+  ctrl(KEY_ENTER);
+  assert(!strcmp(edit.text,"  甲 \t\n\t乙二\n\t\n   \n丙\n尾"));
+  assert(edit.cursor==row_start(2)+1 && edit.anchor==edit.cursor);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original) && edit.anchor==row_start(2) && edit.cursor==2);
+  ctrl_shift(KEY_ENTER);
+  assert(!strcmp(edit.text,"  \n  甲 \t\n\t乙二\n   \n丙\n尾") && edit.cursor==2);
+  ctrl(KEY_Z);
+  move_to(edit.length,false);
+  ctrl(KEY_ENTER);
+  assert(edit.cursor==edit.length && edit.text[edit.length-1]=='\n');
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original));
   move_to(2,false);
   ctrl(KEY_J);
   assert(!strcmp(edit.text,"  甲 乙二\n   \n丙\n尾") && edit.cursor==strlen("  甲"));
@@ -644,6 +661,8 @@ static void verify_line_actions(void) {
   assert(!strcmp(edit.text,"甲乙\n戊己\n"));
   ctrl_shift(KEY_Z);
   ctrl(KEY_F);
+  ctrl(KEY_ENTER);
+  ctrl_shift(KEY_ENTER);
   ctrl(KEY_J);
   ctrl_shift(KEY_K);
   assert(!strcmp(edit.text,"甲乙\n戊己"));

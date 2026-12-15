@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{borrow::Cow, io, ops::Range, str::FromStr};
 
+mod condition;
+pub(crate) use condition::CheckOperator;
+use condition::Condition;
 mod compare;
 pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records};
 
@@ -44,6 +47,48 @@ impl Counts {
             self.duration_sum_ms += u64::from(ms);
             self.max_duration_ms = self.max_duration_ms.max(Some(ms));
         }
+    }
+}
+
+// 依紀錄由新到舊掃描，只保留數值。非數值欄位不轉型，亦不回傳原文。
+#[derive(Default, Serialize)]
+pub(crate) struct FieldStats {
+    count: usize,
+    non_numeric: usize,
+    min: Option<serde_json::Number>,
+    max: Option<serde_json::Number>,
+    newest: Option<serde_json::Number>,
+    oldest: Option<serde_json::Number>,
+    mean: Option<f64>,
+}
+
+impl FieldStats {
+    pub(crate) fn add(&mut self, value: Value) -> Result<()> {
+        let Value::Number(number) = value else {
+            self.non_numeric += 1;
+            return Ok(());
+        };
+        let x = number.as_f64().context("欄位數值超出統計範圍")?;
+        // 避免將無法精確轉換的大整數當成相鄰的另一個值。
+        if let Some(i) = number.as_i64().map(i128::from).or_else(|| number.as_u64().map(i128::from)) {
+            ensure!(x as i128 == i, "欄位整數精度超出統計範圍，請逐筆讀取");
+        }
+        self.count += 1;
+        if self.min.as_ref().is_none_or(|v| number.as_f64() < v.as_f64()) {
+            self.min = Some(number.clone());
+        }
+        if self.max.as_ref().is_none_or(|v| number.as_f64() > v.as_f64()) {
+            self.max = Some(number.clone());
+        }
+        self.newest.get_or_insert_with(|| number.clone());
+        self.oldest = Some(number);
+        let n = self.count as f64;
+        self.mean = Some(match self.mean {
+            None => x,
+            Some(m) if x.is_sign_positive() == m.is_sign_positive() => m + (x - m) / n,
+            Some(m) => m * ((n - 1.0) / n) + x / n,
+        });
+        Ok(())
     }
 }
 
@@ -287,7 +332,7 @@ pub(crate) fn field(
 pub(crate) struct HistoryField<'a> {
     source: FieldSource,
     pointer: &'a str,
-    equals: Option<Value>,
+    condition: Option<Condition>,
 }
 
 #[derive(Serialize)]
@@ -302,11 +347,8 @@ pub(crate) struct HistoryFieldMatch {
 impl<'a> HistoryField<'a> {
     pub(crate) fn new(source: FieldSource, pointer: &'a str, equals: Option<&str>) -> Result<Self> {
         validate_pointer(pointer)?;
-        let equals = equals.map(|text| {
-            ensure!(text.len() <= FIELD_VALUE_BYTES, "比對值最多 {FIELD_VALUE_BYTES} 位元組");
-            serde_json::from_str(text).context("比對值須為有效的 JSON")
-        }).transpose()?;
-        Ok(Self { source, pointer, equals })
+        let condition = equals.map(Condition::parse).transpose()?;
+        Ok(Self { source, pointer, condition })
     }
 
     pub(crate) fn select(&self, record: &Observation) -> Option<Value> {
@@ -315,7 +357,7 @@ impl<'a> HistoryField<'a> {
         }
         let mut document = field_document(&record.result, self.source).ok()?;
         let node = document.pointer_mut(self.pointer)?;
-        self.equals.as_ref().is_none_or(|expected| expected == node).then(|| node.take())
+        self.condition.as_ref().is_none_or(|condition| condition.matches(node)).then(|| node.take())
     }
 
     pub(crate) fn matching_field(value: Value) -> HistoryFieldMatch {

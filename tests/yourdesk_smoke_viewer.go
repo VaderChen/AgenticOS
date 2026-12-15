@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"yourdesk/internal/p2p"
+	"yourdesk/internal/rawkey"
 	"yourdesk/internal/security"
 	"yourdesk/internal/signaling"
 )
@@ -55,11 +56,19 @@ func main() {
 		panic(err)
 	}
 	defer sock.Close()
+	keyboard := make(chan struct{}, 1)
 	frames := make(chan p2p.Frame, 8)
 	peer, err := p2p.NewViewer(ctx, sock, func(frame p2p.Frame) {
 		select {
 		case frames <- frame:
 		default:
+		}
+	}, func(c p2p.Control) {
+		if c.Type == "keyboard-capabilities" && c.Platform == "linux" {
+			select {
+			case keyboard <- struct{}{}:
+			default:
+			}
 		}
 	})
 	if err != nil {
@@ -77,9 +86,14 @@ func main() {
 		case frame := <-frames:
 			received++
 			if !pressed && frame.Keyframe && checkColor(frame, [3]int{40, 90, 130}) {
+				select {
+				case <-keyboard:
+				case <-ctx.Done():
+					panic("未收到鍵盤能力")
+				}
 				for _, event := range []p2p.Control{
 					{Type: "button", Button: 1, X: 0.10, Y: 0.10, Down: true},
-					{Type: "key", Key: "a", Down: true},
+					{Type: "raw-key", RawKey: &rawkey.Event{Platform: "darwin", Code: 0, Down: true}},
 				} {
 					if err := peer.SendControl(event); err != nil {
 						panic(err)

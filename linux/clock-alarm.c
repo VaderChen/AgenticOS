@@ -30,8 +30,13 @@
 
 enum {
   MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 102, ROW_HEIGHT = 64,
-  SNOOZE_SECONDS = 9*60, RING_MS = 60000, CUE_INTERVAL_MS = 8000,
+  RING_MS = 60000, CUE_INTERVAL_MS = 8000,
 };
+static const struct { const char *verb; unsigned minutes,hint; } snoozes[] = {
+  {"snooze-5",5,T_alarm_snooze_5}, {"snooze",9,T_alarm_snooze},
+  {"snooze-15",15,T_alarm_snooze_15}, {"snooze-30",30,T_alarm_snooze_30},
+};
+enum { SNOOZE_COUNT = sizeof snoozes / sizeof snoozes[0] };
 enum AlarmError { ALARM_OK, ALARM_INVALID, ALARM_FULL, ALARM_STALE, ALARM_IO };
 struct Alarm {
   uint64_t id;
@@ -283,11 +288,18 @@ static enum AlarmError change(uint64_t id,const char *verb) {
   } else if (!strcmp(verb,"disable")) {
     alarm->next = alarm->snooze = alarm->skipped = 0;
     alarm->ringing = false;
-  } else if (!strcmp(verb,"snooze") || !strcmp(verb,"dismiss")) {
+  } else if (!strcmp(verb,"cancel-snooze")) {
+    if (!alarm->snooze || alarm->snooze<=time(NULL)) return ALARM_STALE;
+    alarm->snooze=0;
+  } else {
+    unsigned minutes=0;
+    for (int i=0;i<SNOOZE_COUNT;++i)
+      if (!strcmp(verb,snoozes[i].verb)) minutes=snoozes[i].minutes;
+    if (!minutes && strcmp(verb,"dismiss")) return ALARM_INVALID;
     if (!alarm->ringing) return ALARM_STALE;
     alarm->ringing = false;
-    alarm->snooze = !strcmp(verb,"snooze") ? time(NULL)+SNOOZE_SECONDS : 0;
-  } else return ALARM_INVALID;
+    alarm->snooze = minutes ? time(NULL)+minutes*60 : 0;
+  }
   if (!save()) { alarms = previous; return ALARM_IO; }
   desktop_invalidate();
   return ALARM_OK;
@@ -420,7 +432,7 @@ size_t clock_alarm_request(const char *request,char *out,size_t capacity) {
   return used;
 }
 
-enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM, FIRST_ALARM_PRESET };
+enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM=SNOOZE_ALARM+SNOOZE_COUNT, FIRST_ALARM_PRESET };
 enum {
   EDIT_TIME, FIRST_REPEAT, FIRST_DAY=FIRST_REPEAT+4,
   EDIT_TITLE = FIRST_DAY+7, SAVE_ALARM, CANCEL_ALARM, REMOVE_ALARM,
@@ -547,9 +559,12 @@ static struct ScrollBar bar(int w,int h) {
 static struct ControlRect list_action(int i,int w) {
   struct ControlRect add=clock_add_box(w,T_alarm_add);
   const struct Alarm *selected=lookup(view.selected);
-  if (selected && selected->ringing && add.x<270)
+  if (selected && selected->ringing && add.x<370)
     add=(struct ControlRect){w-50,54,36,36};
-  return i==ADD_ALARM ? add : control_quick_button(add.x-48*(i-1),54);
+  if (i==ADD_ALARM) return add;
+  int step=(add.x-10)/(SNOOZE_COUNT+1);
+  if (step>54) step=54;
+  return (struct ControlRect){add.x-step*(DISMISS_ALARM-i+1),54,step-6,36};
 }
 static struct ControlRect toggle_box(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-47,row.y+4,36,row.h-8};
@@ -570,7 +585,10 @@ static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
                       alarm->ringing ? ACCENT : enabled ? INK : DIM,26,false);
   int left=row.x+94, width=row.w-150;
   bool skipped = alarm->skipped > now;
-  if (can_skip(alarm,now)) {
+  if (alarm->snooze) {
+    width -= 44;
+    draw_action(skip_box(row),IC_CLOSE,T_alarm_cancel_snooze,false,false);
+  } else if (can_skip(alarm,now)) {
     width -= 44;
     draw_action(skip_box(row),skipped ? IC_BACK : IC_FORWARD,
                 skipped ? T_alarm_unskip : T_alarm_skip,false,skipped);
@@ -597,7 +615,7 @@ static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
   if (!alarm->ringing && next && localtime_r(&next,&local)) {
     size_t n=strlen(detail);
     strftime(detail+n,sizeof detail-n,"  ·  %m/%d %H:%M",&local);
-    if (skipped) strftime(detail,sizeof detail,"%m/%d %H:%M",&local);
+    if (skipped || (alarm->snooze && text_width_pixels(detail,13)>width)) strftime(detail,sizeof detail,"%m/%d %H:%M",&local);
     else if (text_width_pixels(detail,13)>width) detail[n]=0;
   }
   control_fit_caption((struct ControlRect){left,row.y+32,width,21},detail,
@@ -639,7 +657,7 @@ static void empty_alarms(int w,int h) {
 
 int clock_alarm_header_end(int w) {
   if (view.editing) return view.error ? 0 : w-16;
-  return list_action(selection_is_ringing() ? DISMISS_ALARM : ADD_ALARM,w).x-8;
+  return list_action(selection_is_ringing() ? SNOOZE_ALARM : ADD_ALARM,w).x-8;
 }
 
 void clock_alarm_draw(int w,int h) {
@@ -652,7 +670,16 @@ void clock_alarm_draw(int w,int h) {
     if (add.w==36) draw_action(add,IC_ADD,T_alarm_add,view.focus==ADD_ALARM,true);
     else clock_add_action(add,T_alarm_add,view.focus==ADD_ALARM);
     if (selection_is_ringing()) {
-      draw_action(list_action(SNOOZE_ALARM,w),IC_TIME,T_alarm_snooze,view.focus == SNOOZE_ALARM,false);
+      for (int n=0;n<SNOOZE_COUNT;++n) {
+        int index=SNOOZE_ALARM+n;
+        struct ControlRect box=list_action(index,w);
+        char label[24];
+        snprintf(label,sizeof label,"%u%s",snoozes[n].minutes,tr(T_alarm_minute_unit));
+        if (view.focus==index) control_focus_outline(box);
+        control_face(box.x,box.y,box.w,box.h,false);
+        control_fit_caption(box,label,INK,linux_font_pixels(15),true);
+        control_hint(box,snoozes[n].hint);
+      }
       draw_action(list_action(DISMISS_ALARM,w),IC_CHECK,T_alarm_dismiss,view.focus == DISMISS_ALARM,false);
     }
     struct ListView rows = list(w,h);
@@ -701,8 +728,8 @@ static void list_use(int i) {
   } else if (i == SELECT_ALARM) {
     const struct Alarm *alarm = lookup(view.selected);
     if (alarm && !alarm->ringing) begin_edit(alarm);
-  } else if (selection_is_ringing()) {
-    view.error = change(view.selected,i == SNOOZE_ALARM ? "snooze" : "dismiss");
+  } else if (selection_is_ringing() && i>=SNOOZE_ALARM && i<=DISMISS_ALARM) {
+    view.error = change(view.selected,i==DISMISS_ALARM ? "dismiss" : snoozes[i-SNOOZE_ALARM].verb);
     if (!view.error) view.focus = SELECT_ALARM;
   }
 }
@@ -741,9 +768,15 @@ void clock_alarm_tap(int x,int y,int w,int h) {
       return;
     }
   }
+  if (selection_is_ringing()) {
+    for (int i=SNOOZE_ALARM;i<=DISMISS_ALARM;++i) {
+      if (!control_contains(list_action(i,w),x,y)) continue;
+      list_use(i);
+      desktop_invalidate();
+      return;
+    }
+  }
   if (control_contains(list_action(ADD_ALARM,w),x,y)) list_use(ADD_ALARM);
-  else if (selection_is_ringing() && control_contains(list_action(SNOOZE_ALARM,w),x,y)) list_use(SNOOZE_ALARM);
-  else if (selection_is_ringing() && control_contains(list_action(DISMISS_ALARM,w),x,y)) list_use(DISMISS_ALARM);
   else if (!scroll_bar_press(bar(w,h),&view.scroll,x,y,hal.millis(),&view.top)) {
     struct ListView rows = list(w,h);
     int i = list_view_hit(rows,x,y);
@@ -752,6 +785,8 @@ void clock_alarm_tap(int x,int y,int w,int h) {
     view.selected = alarm->id;
     view.focus = SELECT_ALARM;
     if (control_contains(toggle_box(list_view_row(rows,i)),x,y)) toggle(alarm);
+    else if (alarm->snooze && control_contains(skip_box(list_view_row(rows,i)),x,y))
+      view.error = change(alarm->id,"cancel-snooze");
     else if (can_skip(alarm,time(NULL)) && control_contains(skip_box(list_view_row(rows,i)),x,y))
       view.error = change(alarm->id,alarm->skipped > time(NULL) ? "unskip" : "skip");
     else list_use(SELECT_ALARM);
@@ -780,9 +815,9 @@ bool clock_alarm_key(unsigned key,bool down,bool reverse,int h) {
     return true;
   }
   if (view.editing) return edit_key(key,down,reverse);
-  if (key == KEY_S && view.focus == SELECT_ALARM) {
+  if ((key == KEY_S || key == KEY_Z) && view.focus == SELECT_ALARM) {
     if (down) {
-      view.error = change(view.selected,reverse ? "unskip" : "skip");
+      view.error = change(view.selected,key==KEY_Z ? "cancel-snooze" : reverse ? "unskip" : "skip");
       desktop_invalidate();
     }
     return true;

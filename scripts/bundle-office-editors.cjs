@@ -33,7 +33,7 @@ for (const editor of ["apps/office/office.js", "apps/spreadsheet/sheet.js", "app
   if (built.status !== 0) throw Error("無法封裝 " + editor);
   const hash = createHash("sha256").update(source).digest("hex");
   const result = "// source-sha256 " + hash + "\n" + built.stdout;
-  if (Buffer.byteLength(result) > 44 * 1024) throw Error("編輯器超出 WebView 腳本容量：" + editor);
+  if (Buffer.byteLength(result) > 56 * 1024) throw Error("編輯器超出 WebView 腳本容量：" + editor);
   const target = path.join(root, editor.replace(/\.js$/, ".bundle.js"));
   if (checkOnly) {
     if (fs.readFileSync(target, "utf8") !== result) throw Error("編輯器封裝需要更新：" + editor);

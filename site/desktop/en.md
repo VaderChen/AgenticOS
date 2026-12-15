@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## YourDesk remote control and spreadsheet forecasts · 0.26.1215 build 1202
+
+YourDesk supports persistent sharing with a preset password. When connecting from a Mac, ⌘C maps to Ctrl+C by default. Streaming prefers HEVC, then H.264 and JPEG, depending on both devices.
+
+Forecast missing values with a linear trend in Sheets or present a range of slides. New apps cover timesheets, bill splitting and working days. Choose a freshwater or marine aquarium as a screen saver. Track Agent plans with `agenticos --plan-status --watch` and find tools by app through local MCP.
+
 ## Local models and web chat · 0.26.1214 build 1729
 
 AI provider now separates local chat and image models. Choose one of seven aspect ratios at standard or high resolution. On x64 devices with the web chat service installed, the Local section has separate HTTP and HTTPS switches with startup and runtime status. Prefer HTTPS because HTTP is unencrypted.

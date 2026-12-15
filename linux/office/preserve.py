@@ -378,6 +378,25 @@ def insert_child(part, node, child, at_start):
         part.patches.append((pos, pos, child))
 
 
+def patch_drawing_attribute(part, paragraph, props, key, code):
+    attr = b' ' + key.encode() + b'="' + code.encode() + b'"' if code else b""
+    if props is None:
+        insert_child(part, paragraph, b'<a:pPr xmlns:a="' + A.encode() + b'"' + attr + b'/>', True)
+        return
+    start, opening = part.opening(props)
+    # 只替換指定的無前綴屬性，保留原始命名空間和其他屬性。
+    if key in props.attrib:
+        attrs = re.finditer(rb"""\s+([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')""", opening)
+        found = next((m for m in attrs if m[1] == key.encode()), None)
+        if not found:
+            boundary()
+        part.patches.append((start + found.start(), start + found.end(), attr))
+    else:
+        pos = start + len(opening) - (2 if opening.endswith(b"/>") else 1)
+        part.patches.append((pos, pos, attr))
+    return
+
+
 def patch_alignment(part, ns, paragraph, edit):
     layout = paragraph_data(paragraph, ns)
     value = edit["alignment"]
@@ -392,21 +411,7 @@ def patch_alignment(part, ns, paragraph, edit):
     if code is None and value != "inherit":
         boundary()
     if ns == A:
-        attr = b' algn="' + code.encode() + b'"' if code else b""
-        if props is None:
-            insert_child(part, paragraph, b'<a:pPr xmlns:a="' + A.encode() + b'"' + attr + b'/>', True)
-            return
-        start, opening = part.opening(props)
-        # 僅替換未加前綴的 algn 屬性，不改動同一標籤的縮排、編號等屬性。
-        if "algn" in props.attrib:
-            attrs = re.finditer(rb"""\s+([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')""", opening)
-            found = next((m for m in attrs if m[1] == b"algn"), None)
-            if not found:
-                boundary()
-            part.patches.append((start + found.start(), start + found.end(), attr))
-        else:
-            pos = start + len(opening) - (2 if opening.endswith(b"/>") else 1)
-            part.patches.append((pos, pos, attr))
+        patch_drawing_attribute(part, paragraph, props, "algn", code)
         return
     jc = b'<w:jc xmlns:w="' + W.encode() + b'" w:val="' + code.encode() + b'"/>' if code else b""
     if props is None:
@@ -427,6 +432,211 @@ def patch_alignment(part, ns, paragraph, edit):
 
 
 AFTER_JC_TAGS = {tag(W, name) for name in AFTER_JC}
+
+
+# Word 的自動行距以 1/240 行表示，簡報以千分之一百分比表示。
+LINE_SPACING = {
+    W: {"1": "240", "1.15": "276", "1.5": "360", "2": "480"},
+    A: {"1": "100000", "1.15": "115000", "1.5": "150000", "2": "200000"},
+}
+AFTER_SPACING = AFTER_JC_TAGS | {tag(W, name) for name in (
+    "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc")}
+
+
+SPACING_FIELDS = {
+    "lineSpacing": ("line", "lnSpc"),
+    "spaceBefore": ("before", "spcBef"),
+    "spaceAfter": ("after", "spcAft"),
+}
+
+
+INDENT_FIELDS = {"indentLeft": ("left", "marL"), "indentRight": ("right", "marR")}
+AFTER_INDENT = AFTER_SPACING - {tag(W, "ind")}
+
+
+def paragraph_indent(paragraph, ns, field):
+    props = paragraph.findall(tag(ns, "pPr"))
+    if not props:
+        return "inherit"
+    if len(props) != 1:
+        return "unsupported"
+    side, margin = INDENT_FIELDS[field]
+    if ns == A:
+        value = props[0].get(margin)
+    else:
+        nodes = props[0].findall(tag(W, "ind"))
+        if not nodes:
+            return "inherit"
+        logical = "start" if side == "left" else "end"
+        if (len(nodes) != 1 or len(nodes[0]) or
+                any(not key.startswith("{"+W+"}") for key in nodes[0].attrib) or
+                any(tag(W, key) in nodes[0].attrib for key in (logical, logical+"Chars", side+"Chars"))):
+            return "unsupported"
+        value = nodes[0].get(tag(W, side))
+    return "inherit" if value is None else gap_points(value, 20 if ns == W else 12700)
+
+
+def patch_indent(part, ns, paragraph, edit, fields):
+    layout = paragraph_data(paragraph, ns)
+    if not layout or layout[0] != edit["text"]:
+        boundary()
+    props = paragraph.find(tag(ns, "pPr"))
+    old = props.find(tag(W, "ind")) if ns == W and props is not None else None
+    attrs = {} if old is None else {k.split("}", 1)[1]: v for k, v in old.attrib.items() if k.startswith("{"+W+"}")}
+    changed = False
+    for field in fields:
+        if field not in edit:
+            continue
+        value = edit[field]
+        if layout[4][field] == "unsupported":
+            boundary()
+        if value == layout[4][field]:
+            continue
+        changed = True
+        side, margin = INDENT_FIELDS[field]
+        if value == "inherit":
+            code = None
+        elif re.fullmatch(r"0|[1-9][0-9]?", value) and int(value) <= 72:
+            code = str(int(value) * (20 if ns == W else 12700))
+        else:
+            boundary()
+        if ns == A:
+            # 簡報的兩個屬性分次套用，避免重複建立 pPr。
+            patch_drawing_attribute(part, paragraph, props, margin, code)
+            return
+        if code is None:
+            attrs.pop(side, None)
+        else:
+            attrs[side] = code
+    if not changed:
+        return
+    raw = "".join(f" w:{key}={quoteattr(val)}" for key, val in attrs.items())
+    child = f'<w:ind xmlns:w="{W}"{raw}/>'.encode() if attrs else b""
+    if old is not None:
+        part.patches.append((*part.extent(old), child))
+    elif props is None:
+        insert_child(part, paragraph, f'<w:pPr xmlns:w="{W}">'.encode()+child+b"</w:pPr>", True)
+    else:
+        for later in props:
+            if later.tag in AFTER_INDENT:
+                pos = part.spans[later][0]
+                part.patches.append((pos, pos, child))
+                return
+        insert_child(part, props, child, False)
+
+
+def paragraph_spacing(paragraph, ns, field="lineSpacing"):
+    props = paragraph.findall(tag(ns, "pPr"))
+    attr, element = SPACING_FIELDS[field]
+    if not props:
+        return "inherit"
+    if len(props) != 1:
+        return "unsupported"
+    nodes = props[0].findall(tag(ns, "spacing" if ns == W else element))
+    if not nodes:
+        return "inherit"
+    if len(nodes) != 1:
+        return "unsupported"
+    node = nodes[0]
+    if ns == W:
+        if len(node) or any(not k.startswith("{"+W+"}") for k in node.attrib):
+            return "unsupported"
+        if field != "lineSpacing":
+            if (tag(W, attr+"Lines") in node.attrib or
+                    node.get(tag(W, attr+"Autospacing"), "0") not in ("0", "false", "off")):
+                return "unsupported"
+            value = node.get(tag(W, attr))
+            return gap_points(value, 20) if value is not None else "inherit"
+        if node.get(tag(W, "lineRule"), "auto") != "auto":
+            return "unsupported"
+        value = node.get(tag(W, "line"))
+        if value is None:
+            return "inherit"
+    else:
+        if (node.attrib or len(node) != 1 or node[0].tag != tag(A, "spcPct" if field == "lineSpacing" else "spcPts")
+                or len(node[0]) or set(node[0].attrib) != {"val"}):
+            return "unsupported"
+        value = node[0].get("val")
+        if field != "lineSpacing":
+            return gap_points(value, 100)
+    return next((key for key, code in LINE_SPACING[ns].items() if code == value), "unsupported")
+
+
+def gap_points(value, scale):
+    if not re.fullmatch(r"[0-9]{1,8}", value or ""):
+        return "unsupported"
+    points, fraction = divmod(int(value), scale)
+    return str(points) if not fraction and points <= 72 else "unsupported"
+
+
+def patch_spacing(part, ns, paragraph, edit, fields=("lineSpacing",)):
+    layout = paragraph_data(paragraph, ns)
+    if not layout or layout[0] != edit["text"]:
+        boundary()
+    props = paragraph.find(tag(ns, "pPr"))
+    kind = "spacing" if ns == W else SPACING_FIELDS[fields[0]][1]
+    old = props.find(tag(ns, kind)) if props is not None else None
+    attrs = {} if ns != W or old is None else {k.split("}", 1)[-1]: v for k, v in old.attrib.items()}
+    changed = False
+    for field in fields:
+        if field not in edit:
+            continue
+        value = edit[field]
+        if layout[4][field] == "unsupported":
+            boundary()
+        if value == layout[4][field]:
+            continue
+        changed = True
+        attr = SPACING_FIELDS[field][0]
+        code = None
+        if value != "inherit":
+            if field == "lineSpacing":
+                code = LINE_SPACING[ns].get(value)
+                if not code:
+                    boundary()
+            elif re.fullmatch(r"0|[1-9][0-9]?", value) and int(value) <= 72:
+                code = str(int(value) * (20 if ns == W else 100))
+            else:
+                boundary()
+        if ns == W:
+            attrs.pop(attr, None)
+            if field == "lineSpacing":
+                attrs.pop("lineRule", None)
+                if code:
+                    attrs["lineRule"] = "auto"
+            if code is not None:
+                attrs[attr] = code
+        else:
+            unit = "spcPct" if field == "lineSpacing" else "spcPts"
+            child = (f'<a:{kind} xmlns:a="{A}"><a:{unit} val="{code}"/></a:{kind}>'.encode()
+                     if code is not None else b"")
+    if not changed:
+        return
+    if ns == W:
+        raw = "".join(f" w:{k}={quoteattr(v)}" for k, v in attrs.items())
+        child = f'<w:spacing xmlns:w="{W}"{raw}/>'.encode() if attrs else b""
+    if old is not None:
+        part.patches.append((*part.extent(old), child))
+    elif props is None:
+        prefix = "w" if ns == W else "a"
+        opening = f'<{prefix}:pPr xmlns:{prefix}="{ns}">'.encode()
+        insert_child(part, paragraph, opening + child + f'</{prefix}:pPr>'.encode(), True)
+    elif ns == A:
+        # DrawingML 段落屬性必須依行距、段前、段後、項目符號的順序排列。
+        for _, earlier in reversed(list(SPACING_FIELDS.values())[:list(SPACING_FIELDS).index(fields[0])]):
+            previous = props.find(tag(A, earlier))
+            if previous is not None:
+                pos = part.extent(previous)[1]
+                part.patches.append((pos, pos, child))
+                return
+        insert_child(part, props, child, True)
+    else:
+        for later in props:
+            if later.tag in AFTER_SPACING:
+                pos = part.spans[later][0]
+                part.patches.append((pos, pos, child))
+                return
+        insert_child(part, props, child, False)
 
 
 def paragraph_data(paragraph, ns):
@@ -460,7 +670,9 @@ def paragraph_data(paragraph, ns):
         offset = end
     if len(styles) > 1 and len(texts) > 8192:
         return None
-    return "".join(texts), list(map(len, texts)) if len(styles) > 1 else None, marks, paragraph_alignment(paragraph, ns)
+    spacing = {key: paragraph_spacing(paragraph, ns, key) for key in SPACING_FIELDS}
+    spacing.update({key: paragraph_indent(paragraph, ns, key) for key in INDENT_FIELDS})
+    return "".join(texts), list(map(len, texts)) if len(styles) > 1 else None, marks, paragraph_alignment(paragraph, ns), spacing
 
 
 def word_texts(archive, wanted):
@@ -943,6 +1155,10 @@ def save(source, result, kind, grouped, native_count=None):
             track = (tag(ns, "r"),) if any(edit.get("marks") for edit in edits.values()) else ()
             if any(edit.get("alignment") for edit in edits.values()):
                 track += (tag(ns, "pPr"), tag(W, "jc"), *AFTER_JC_TAGS)
+            spacing = [key for key in SPACING_FIELDS if any(key in edit for edit in edits.values())]
+            indents = [key for key in INDENT_FIELDS if any(key in edit for edit in edits.values())]
+            if spacing or indents:
+                track += (tag(ns, "pPr"), tag(W, "spacing"), *(tag(A, item) for _, item in SPACING_FIELDS.values()), *AFTER_SPACING)
             part = xml_part(archive, name, track)
 
             def paragraphs(xml):
@@ -975,6 +1191,19 @@ def save(source, result, kind, grouped, native_count=None):
                     patch_alignment(part, ns, items[target], edit)
                 if edit.get("marks"):
                     patch_marks(part, ns, items[target], edit["text"], edit["marks"])
+            # Word 共用一個 spacing 節點。簡報的三個子節點可能共用插入點，
+            # 每一類操作完成後重新定位，避免覆寫同一個空白 pPr。
+            groups = [spacing] if ns == W and spacing else [[field] for field in spacing]
+            groups += [indents] if ns == W and indents else [[field] for field in indents]
+            for fields in groups:
+                patch = patch_indent if fields[0] in INDENT_FIELDS else patch_spacing
+                if part.patches:
+                    part = XmlPart(part.bytes(), track)
+                    items = paragraphs(part)
+                    had_text_changes = True
+                for ident, edit in edits.items():
+                    if any(field in edit for field in fields):
+                        patch(part, ns, items[aliases.get(ident, ident)], edit, fields)
             if had_text_changes or part.patches:
                 modified[name] = part.bytes()
         write_package(archive, result, modified)

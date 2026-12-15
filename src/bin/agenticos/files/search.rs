@@ -3,10 +3,10 @@ use super::{
     PREVIEW, Sort, SortKey, association, hex, label, show_name,
     tags::{self, Tag},
 };
-use agenticos::mount_scope::MountScope;
+use agenticos::{file_category::Category, mount_scope::MountScope};
 #[cfg(test)]
 use agenticos::mount_scope::mount_id;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, fstatfs, openat,
@@ -126,6 +126,24 @@ impl<T: Copy + Ord> Bounds<T> {
     }
 }
 
+// 將比較式轉成含端點的位元組範圍，精度與範圍語法相同。
+fn size_bounds(value: &str) -> io::Result<Bounds<u64>> {
+    for operator in [">=", "<=", ">", "<", "="] {
+        if let Some(raw) = value.strip_prefix(operator) {
+            let bytes = parse_size(raw)?;
+            let (low, high) = match operator {
+                ">=" => (Some(bytes), None),
+                "<=" => (None, Some(bytes)),
+                ">" => (Some(bytes.checked_add(1).ok_or(ErrorKind::InvalidInput)?), None),
+                "<" => (None, Some(bytes.checked_sub(1).ok_or(ErrorKind::InvalidInput)?)),
+                _ => (Some(bytes), Some(bytes)),
+            };
+            return Ok(Bounds { low, high });
+        }
+    }
+    Bounds::parse(value, parse_size)
+}
+
 fn parse_size(token: &str) -> io::Result<u64> {
     let boundary = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
     let (number, unit) = token.split_at(boundary);
@@ -167,7 +185,57 @@ fn parse_day(token: &str) -> io::Result<NaiveDate> {
 }
 
 // 同一個搜尋只取一次當地日期，以日曆日為單位，跨越夏令時間仍包含完整日期。
-fn modified_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+fn calendar_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+    // 比較一段期間時，早於取起日之前，晚於取迄日之後。
+    for op in [">=", "<=", ">", "<", "="] {
+        if let Some(raw) = value.strip_prefix(op) {
+            if raw.contains("..") {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let period = calendar_period(raw, today)?;
+            let start = period.low.ok_or(ErrorKind::InvalidInput)?;
+            let end = period.high.ok_or(ErrorKind::InvalidInput)?;
+            let (low, high) = match op {
+                ">=" => (Some(start), None),
+                "<=" => (None, Some(end)),
+                ">" => (Some(end.succ_opt().ok_or(ErrorKind::InvalidInput)?), None),
+                "<" => (None, Some(start.pred_opt().ok_or(ErrorKind::InvalidInput)?)),
+                _ => return Ok(period),
+            };
+            return Ok(Bounds { low, high });
+        }
+    }
+    calendar_period(value, today)
+}
+
+fn calendar_period(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+    // 以週期的第一天為基準，避免月底扣月截短及跨年誤差。
+    let period = match value {
+        "thisweek" | "lastweek" => {
+            let monday = Days::new(u64::from(today.weekday().num_days_from_monday()));
+            let first = today.checked_sub_days(monday).ok_or(ErrorKind::InvalidInput)?;
+            Some((first, first.checked_sub_days(Days::new(7))))
+        }
+        "thismonth" | "lastmonth" | "thisquarter" | "lastquarter" | "thisyear" | "lastyear" => {
+            let months = if value.ends_with("year") { 12 } else if value.ends_with("quarter") { 3 } else { 1 };
+            let start_month = today.month0() / months * months + 1;
+            let first = NaiveDate::from_ymd_opt(today.year(), start_month, 1)
+                .ok_or(ErrorKind::InvalidInput)?;
+            Some((first, first.checked_sub_months(Months::new(months))))
+        }
+        _ => None,
+    };
+    if let Some((first, previous)) = period {
+        let (low, high) = if value.starts_with("last") {
+            (previous, first.pred_opt())
+        } else {
+            (Some(first), Some(today))
+        };
+        return Ok(Bounds {
+            low: Some(low.ok_or(ErrorKind::InvalidInput)?),
+            high: Some(high.ok_or(ErrorKind::InvalidInput)?),
+        });
+    }
     if let Some(days) = value.strip_prefix("last").and_then(|v| v.strip_suffix('d')) {
         let n = days.parse::<u32>().map_err(|_| ErrorKind::InvalidInput)?;
         if !(1..=36500).contains(&n) || !days.bytes().all(|b| b.is_ascii_digit()) {
@@ -249,6 +317,7 @@ fn compile_globs(patterns: Vec<String>) -> io::Result<Option<regex::Regex>> {
 
 pub(super) struct Criteria {
     kind: Option<char>,
+    categories: Vec<Category>,
     extensions: Extensions,
     included_dirs: Vec<String>,
     excluded_dirs: Vec<String>,
@@ -259,6 +328,7 @@ pub(super) struct Criteria {
     same_mount: bool,
     size: Option<Bounds<u64>>,
     modified: Option<Bounds<NaiveDate>>,
+    accessed: Option<Bounds<NaiveDate>>,
     sort: Option<Sort>,
 }
 
@@ -278,6 +348,7 @@ impl Criteria {
         let normalized = normalized_query(query, true)?;
         let mut name = normalized.as_str();
         let mut kind = None;
+        let mut categories = Vec::new();
         let mut extensions = Extensions::default();
         let mut included_dirs = Vec::new();
         let mut excluded_dirs = Vec::new();
@@ -287,6 +358,8 @@ impl Criteria {
         let mut same_mount = false;
         let mut size = None;
         let mut modified = None;
+        let mut accessed = None;
+        let today = std::cell::LazyCell::new(|| Local::now().date_naive());
         let mut sort = None;
         loop {
             let quoted = ["dir:\"", "-dir:\"", "glob:\"", "-glob:\""].into_iter().find(|p| name.starts_with(p));
@@ -307,6 +380,12 @@ impl Criteria {
                         "link" | "symlink" => 'l',
                         _ => return Err(ErrorKind::InvalidInput.into()),
                     });
+                }
+                Some(("type", value)) => {
+                    let category = Category::from_filter(value).ok_or(ErrorKind::InvalidInput)?;
+                    if !categories.contains(&category) {
+                        categories.push(category);
+                    }
                 }
                 Some((key @ ("ext" | "-ext"), value)) if !value.chars().any(char::is_control) => {
                     extensions.add(value, key == "-ext")?;
@@ -335,30 +414,34 @@ impl Criteria {
                 {
                     depth = Some(value.parse().map_err(|_| ErrorKind::InvalidInput)?);
                 }
-                Some(("size", value)) if size.is_none() => size = Some(Bounds::parse(value, parse_size)?),
+                Some(("size", value)) if size.is_none() => size = Some(size_bounds(value)?),
                 Some(("modified", value)) if modified.is_none() => {
-                    modified = Some(modified_days(value, Local::now().date_naive())?);
+                    modified = Some(calendar_days(value, *today)?);
+                }
+                Some(("accessed", value)) if accessed.is_none() => {
+                    accessed = Some(calendar_days(value, *today)?);
                 }
                 Some(("sort", value)) if sort.is_none() => {
                     sort = Some(Sort::parse_search(OsStr::new(value)).ok_or(ErrorKind::InvalidInput)?);
                 }
-                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "modified" | "sort", _)) => {
+                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "modified" | "accessed" | "sort", _)) => {
                     return Err(ErrorKind::InvalidInput.into());
                 }
                 _ => break,
             }
             name = name[boundary..].trim_start();
         }
-        if (kind.is_none() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
+        if (kind.is_none() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
             && include.is_empty() && exclude.is_empty() && depth.is_none() && !same_mount
-            && size.is_none() && modified.is_none() && sort.is_none())
+            && size.is_none() && modified.is_none() && accessed.is_none() && sort.is_none())
             || (kind == Some('d') && !extensions.is_empty())
-            || (size.is_some() && kind.is_some_and(|kind| kind != 'f'))
+            || ((size.is_some() || !categories.is_empty()) && kind.is_some_and(|kind| kind != 'f'))
         {
             return Err(ErrorKind::InvalidInput.into());
         }
         Ok(Self {
             kind,
+            categories,
             extensions,
             included_dirs,
             excluded_dirs,
@@ -369,6 +452,7 @@ impl Criteria {
             same_mount,
             size,
             modified,
+            accessed,
             sort,
         })
     }
@@ -376,6 +460,8 @@ impl Criteria {
     fn matches(&self, name: &OsStr, kind: char) -> bool {
         self.kind.is_none_or(|expected| kind == expected)
             && (self.size.is_none() || kind == 'f')
+            && (self.categories.is_empty()
+                || (kind == 'f' && self.categories.contains(&Category::for_name(name.as_bytes()))))
             && self.extensions.matches(name, kind)
             && (self.name.is_empty() || matches(name, &self.name))
             && self.include_glob.as_ref().is_none_or(|re| re.is_match(&name.to_string_lossy()))
@@ -395,16 +481,18 @@ impl Criteria {
     }
 
     fn needs_stat(&self) -> bool {
-        self.size.is_some() || self.modified.is_some()
+        self.size.is_some() || self.modified.is_some() || self.accessed.is_some()
     }
 
     fn matches_stat(&self, stat: &Stat) -> bool {
         self.size.as_ref().is_none_or(|bounds| {
             u64::try_from(stat.st_size).is_ok_and(|bytes| bounds.contains(bytes))
-        }) && self.modified.as_ref().is_none_or(|bounds| {
-            DateTime::from_timestamp(stat.st_mtime, 0)
-                .is_some_and(|time| bounds.contains(time.with_timezone(&Local).date_naive()))
-        })
+        }) && [(self.modified.as_ref(), stat.st_mtime), (self.accessed.as_ref(), stat.st_atime)]
+            .into_iter()
+            .all(|(filter, seconds)| filter.is_none_or(|bounds| {
+                DateTime::from_timestamp(seconds, 0)
+                    .is_some_and(|time| bounds.contains(time.with_timezone(&Local).date_naive()))
+            }))
     }
 }
 
@@ -1382,21 +1470,56 @@ mod tests {
     }
 
     #[test]
+    fn calendar_periods_stop_at_today_or_the_previous_boundary() -> io::Result<()> {
+        for (day, token, from, to) in [
+            ("2024-02-29", "thisquarter", "2024-01-01", "2024-02-29"),
+            ("2024-04-01", "lastquarter", "2024-01-01", "2024-03-31"),
+            ("2024-07-31", "thisquarter", "2024-07-01", "2024-07-31"),
+            ("2024-12-31", "thisquarter", "2024-10-01", "2024-12-31"),
+            ("2025-01-01", "lastquarter", "2024-10-01", "2024-12-31"),
+            ("2024-02-29", "thisyear", "2024-01-01", "2024-02-29"),
+            ("2025-01-01", "lastyear", "2024-01-01", "2024-12-31"),
+            ("2024-03-31", "lastmonth", "2024-02-01", "2024-02-29"),
+            ("2025-03-31", "lastmonth", "2025-02-01", "2025-02-28"),
+            ("2025-01-01", "lastmonth", "2024-12-01", "2024-12-31"),
+            ("2025-01-01", "thisweek", "2024-12-30", "2025-01-01"),
+            ("2025-01-01", "thismonth", "2025-01-01", "2025-01-01"),
+            ("2025-01-06", "thisweek", "2025-01-06", "2025-01-06"),
+            ("2025-01-06", "lastweek", "2024-12-30", "2025-01-05"),
+            ("2025-01-12", "thisweek", "2025-01-06", "2025-01-12"),
+        ] {
+            let bounds = calendar_days(token, parse_day(day)?)?;
+            assert_eq!((bounds.low, bounds.high), (Some(parse_day(from)?), Some(parse_day(to)?)));
+        }
+        for bad in ["lastquarter..today", "lastyear..", "thisyears", "lastmonth..today", "thisweeks", "lastweekd", "lastweek.."] {
+            assert!(calendar_days(bad, parse_day("2025-01-01")?).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn relative_dates_are_calendar_days_including_today() -> io::Result<()> {
         let today = parse_day("2024-03-01")?;
         let yesterday = parse_day("2024-02-29")?;
-        let week = modified_days("last7d", today)?;
+        assert!(calendar_days("<today", today)?.contains(yesterday));
+        assert!(!calendar_days("<today", today)?.contains(today));
+        assert!(calendar_days(">yesterday", today)?.contains(today));
+        assert!(!calendar_days(">last7d", today)?.contains(today));
+        assert!(calendar_days("<=last7d", today)?.contains(today));
+        assert!(!calendar_days("<last7d", today)?.contains(yesterday));
+        assert!(calendar_days(">=last7d", today)?.contains(yesterday));
+        let week = calendar_days("last7d", today)?;
         assert!(week.contains(parse_day("2024-02-24")?) && week.contains(today));
         assert!(!week.contains(parse_day("2024-02-23")?) && !week.contains(parse_day("2024-03-02")?));
-        assert!(modified_days("yesterday", today)?.contains(yesterday));
-        assert!(!modified_days("today", today)?.contains(yesterday));
-        assert!(modified_days("yesterday..today", today)?.contains(yesterday));
-        assert!(modified_days("..yesterday", today)?.contains(parse_day("2023-01-01")?));
-        assert!(!modified_days("last1d", today)?.contains(yesterday));
-        assert!(modified_days("last1d", yesterday)?.contains(yesterday));
-        assert!(modified_days("last30d", parse_day("2025-01-01")?)?.contains(parse_day("2024-12-03")?));
+        assert!(calendar_days("yesterday", today)?.contains(yesterday));
+        assert!(!calendar_days("today", today)?.contains(yesterday));
+        assert!(calendar_days("yesterday..today", today)?.contains(yesterday));
+        assert!(calendar_days("..yesterday", today)?.contains(parse_day("2023-01-01")?));
+        assert!(!calendar_days("last1d", today)?.contains(yesterday));
+        assert!(calendar_days("last1d", yesterday)?.contains(yesterday));
+        assert!(calendar_days("last30d", parse_day("2025-01-01")?)?.contains(parse_day("2024-12-03")?));
         for bad in ["last0d","last+2d","last36501d","lastd","last7d..today","today..yesterday"] {
-            assert!(modified_days(bad,today).is_err(),"{bad}");
+            assert!(calendar_days(bad,today).is_err(),"{bad}");
         }
         for parse in [Criteria::parse, Criteria::for_content] {
             assert!(parse(OsStr::new("ext:txt MODIFIED:Last7D"))?.modified.unwrap().contains(Local::now().date_naive()));
@@ -1478,13 +1601,22 @@ mod tests {
             file.set_len(size)?;
             let time = Local.with_ymd_and_hms(year, month, day, hour, 0, 0)
                 .earliest().expect("選定日期的本地時間應存在");
-            file.set_times(FileTimes::new().set_modified(time.into()))?;
+            let access = time.checked_add_days(Days::new(1)).unwrap();
+            file.set_times(FileTimes::new().set_modified(time.into()).set_accessed(access.into()))?;
         }
         fs::create_dir(root.path().join("folder.pdf"))?;
         std::os::unix::fs::symlink("first.pdf", root.path().join("alias.pdf"))?;
         let mut out = Vec::new();
         for (query, expected) in [
             ("scope:volume ext:pdf size:1.5KiB..2KiB modified:2026-12-01..2026-12-08", vec!["first.pdf", "last.pdf"]),
+            ("kind:file ext:pdf accessed:<2026-12-02", vec!["previous.pdf"]),
+            ("kind:file ext:pdf modified:<=2026-12-01 accessed:>2026-12-01", vec!["first.pdf"]),
+            ("kind:file ext:pdf accessed:=2026-12-09", vec!["last.pdf"]),
+            ("ext:pdf size:<1.5KiB", vec!["empty.pdf"]),
+            ("ext:pdf size:<=0", vec!["empty.pdf"]),
+            ("ext:pdf size:>2KiB", vec!["oversized.pdf"]),
+            ("ext:pdf size:>=2KiB", vec!["last.pdf", "oversized.pdf"]),
+            ("ext:pdf size:=2KiB", vec!["last.pdf"]),
             ("ext:pdf size:..0", vec!["empty.pdf"]),
             ("ext:pdf size:1.5KiB modified:2026-12-01", vec!["first.pdf"]),
             ("ext:pdf size:2KiB.. modified:..2026-12-08", vec!["last.pdf", "oversized.pdf"]),
@@ -1501,6 +1633,8 @@ mod tests {
         }
         assert_eq!(parse_size("0.0000000000009094947017729282379150390625tib")?, 1);
         for invalid in [
+            "accessed:today accessed:today", "accessed:", "modified:>today..", "accessed:==today",
+            "size:<0", "size:>18446744073709551615", "size:>=", "size:=>2", "size:>=1..3", "size:==1",
             "size:", "size:..", "size:0.5B", "size:15XB", "size:18446744073709551616B",
             "size:2MiB..1MiB", "size:2B size:4B", "kind:folder size:1B..", "kind:link size:1B",
             "modified:2026-02-29", "modified:2026-2-01", "modified:..", "modified:2026-12-31..2026-12-01",

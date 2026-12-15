@@ -117,6 +117,8 @@ def image_command(cfg):
         if "--cache-mode" not in args and (ROCM_RUN.parent.parent / "rocm-fast").is_file():
             args.extend(["--cache-mode", "easycache", "--cache-option", "threshold=0.35,start=0.2,end=0.85"])
         return str(ROCM_RUN), args, "rocm"
+    if cfg.get("model_name") in ("uncanny-chroma-v1.3-flash", "ernie-image-turbo-unfiltered-q8") and cfg["backend"] == "vulkan" and "--mmap" not in args:
+        args.append("--mmap")
     return cfg["exe"], args, cfg["backend"]
 
 
@@ -167,7 +169,7 @@ class ImageWorker:
         self.directory = tempfile.TemporaryDirectory(dir=os.environ["HOME"])
         self.path = self.directory.name + "/sd.sock"
         args = [exe, "--private-server", "--listen-ip", self.path,
-                "--diffusion-model", cfg["diffusion_model"], "--llm", cfg["llm"], "--vae", cfg["vae"],
+                "--diffusion-model", cfg["diffusion_model"], encoder_flag(cfg), cfg["llm"], "--vae", cfg["vae"],
                 "--steps", str(images_api.TURBO_STEPS), "--cfg-scale", "1.0", "--sampling-method", "euler",
                 *schedule(cfg), *options]
         env = images_api.image_env(cfg)
@@ -309,9 +311,13 @@ class ImageWorker:
         return pictures, stats
 
 
+def encoder_flag(cfg):
+    return "--t5xxl" if cfg.get("model_name") == "uncanny-chroma-v1.3-flash" else "--llm"
+
+
 def schedule(cfg):
-    # Z-Image 使用引擎內建的取樣排程，不能套用 Qwen-Image 的時間點。
-    if cfg.get("model_name") == "z-image-turbo":
+    # 使用引擎內建排程的模型不套用 Qwen-Image 的時間點。
+    if cfg.get("model_name") in ("z-image-turbo", "uncanny-chroma-v1.3-flash", "ernie-image-turbo-unfiltered-q8"):
         return []
     return ["--sigmas", cfg.get("sigmas") or images_api.TURBO_SIGMAS]
 
@@ -321,11 +327,13 @@ def configure_images(service):
     if gen is None:
         return None
     cfg = gen.cfg
-    if cfg.get("model_name") == "z-image-turbo":
+    if not schedule(cfg):
         original = images_api.sd_cli_args
         if not getattr(original, "_agenticos", False):
             def cli_args(cfg, *args, **kwargs):
                 command = original(cfg, *args, **kwargs)
+                if "--llm" in command:
+                    command[command.index("--llm")] = encoder_flag(cfg)
                 if not schedule(cfg) and "--sigmas" in command:
                     index = command.index("--sigmas")
                     del command[index:index + 2]
@@ -336,7 +344,7 @@ def configure_images(service):
     if (cfg.get("gpu_policy") != "unload" or cfg.get("reload") != "lazy"
             or cfg.get("native") or gen.noise_problem() or gen.vae_problem()
             or cfg.get("noise") == "strata" or cfg.get("vae_decoder") == "strata"
-            or not cfg.get("args") or cfg.get("quant") not in ("Q4_K_M", "Q4_K")
+            or not cfg.get("args") or cfg.get("quant") not in ("Q4_K_M", "Q4_K", "Q8_0")
             or not os.access(exe.parent / "engine/sd-server", os.X_OK)):
         return None
     worker = ImageWorker(gen)

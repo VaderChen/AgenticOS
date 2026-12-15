@@ -100,9 +100,26 @@ static inline bool graphics_panel_has_ssse3(void) {
   return state == AVAILABLE;
 }
 
+#endif
+
+/* 面板寫入保留低三個位元組，共享及擷取影像則依 RGB 順序送出。 */
+static inline void graphics_pack_24_end(uint8_t *dest,const uint32_t *source,size_t count,bool swap_rb) {
+  if (!swap_rb) {
+    graphics_pack_panel_24_tail(dest,source,count);
+    return;
+  }
+  for (size_t i=0;i<count;i++) {
+    dest[3*i]=(uint8_t)(source[i]>>16);
+    dest[3*i+1]=(uint8_t)(source[i]>>8);
+    dest[3*i+2]=(uint8_t)source[i];
+  }
+}
+
+#if defined(__x86_64__)
 static __attribute__((target("ssse3"))) void graphics_pack_panel_24_ssse3(
-    uint8_t *restrict dest, const uint32_t *restrict source, size_t count) {
-  const __m128i rgb = _mm_setr_epi8(0,1,2,4,5,6,8,9,10,12,13,14,-1,-1,-1,-1);
+    uint8_t *restrict dest, const uint32_t *restrict source, size_t count,bool swap_rb) {
+  const __m128i rgb = swap_rb ? _mm_setr_epi8(2,1,0,6,5,4,10,9,8,14,13,12,-1,-1,-1,-1)
+                                : _mm_setr_epi8(0,1,2,4,5,6,8,9,10,12,13,14,-1,-1,-1,-1);
   while (count >= 16) {
     __m128i a = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+0)), rgb);
     __m128i b = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(source+4)), rgb);
@@ -116,9 +133,29 @@ static __attribute__((target("ssse3"))) void graphics_pack_panel_24_ssse3(
     dest += 48;
     count -= 16;
   }
-  graphics_pack_panel_24_tail(dest,source,count);
+  graphics_pack_24_end(dest,source,count,swap_rb);
 }
 #endif
+
+static inline void graphics_pack_24(uint8_t *restrict dest,const uint32_t *restrict source,
+                                    size_t count,bool swap_rb) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  while (count >= 16) {
+    uint8x16x4_t input = vld4q_u8((const uint8_t *)source);
+    uint8x16x3_t colors = {{input.val[swap_rb ? 2:0],input.val[1],input.val[swap_rb ? 0:2]}};
+    vst3q_u8(dest,colors);
+    source += 16;
+    dest += 48;
+    count -= 16;
+  }
+#elif defined(__x86_64__)
+  if (count >= 16 && graphics_panel_has_ssse3()) {
+    graphics_pack_panel_24_ssse3(dest,source,count,swap_rb);
+    return;
+  }
+#endif
+  graphics_pack_24_end(dest,source,count,swap_rb);
+}
 
 static inline void graphics_store_panel_pixels(uint8_t *restrict dest,
                                                const uint32_t *restrict source,
@@ -129,22 +166,7 @@ static inline void graphics_store_panel_pixels(uint8_t *restrict dest,
     for (size_t i = 0; i < count; ++i)
       __builtin_memcpy(dest + i * 2, source + i, 2);
   } else {
-#if defined(__aarch64__) && defined(__ARM_NEON)
-    while (count >= 16) {
-      uint8x16x4_t input = vld4q_u8((const uint8_t *)source);
-      uint8x16x3_t colors = {{input.val[0],input.val[1],input.val[2]}};
-      vst3q_u8(dest,colors);
-      source += 16;
-      dest += 48;
-      count -= 16;
-    }
-#elif defined(__x86_64__)
-    if (count >= 16 && graphics_panel_has_ssse3()) {
-      graphics_pack_panel_24_ssse3(dest,source,count);
-      return;
-    }
-#endif
-    graphics_pack_panel_24_tail(dest,source,count);
+    graphics_pack_24(dest,source,count,false);
   }
 }
 

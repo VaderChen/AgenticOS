@@ -216,7 +216,7 @@ fn desktop_tools() -> Vec<Tool> {
     );
     let mut field_search = make(
         "find_tool_results_by_field",
-        "Find the current conversation's tool records whose JSON field exists or equals a typed value. Source is result or stdout, using the same JSON Pointer as read_tool_result_field. Set equals_json to an empty string to match any present value, or a JSON value such as false, null, 42, or \"ready\" to require equality. JSON null is a value, distinct from a missing field. Supply a tool name or exact tool ID, or an empty string for all tools. Reuse list_tool_results cursor syntax (start with turn:0 or 0) and keep the filters unchanged when using next_cursor. Credential vault and non-JSON results cannot match.",
+        "Find the current conversation's tool records whose JSON field matches a condition. Source is result or stdout, using the same JSON Pointer as read_tool_result_field. Set equals_json to an empty string to match any present value, or a JSON value such as false, null, 42, or \"ready\" to require equality. In equals_json use >=80, >0, <=5 or <0 for numbers, !=false for same-type scalar inequality, or ~\"timeout\" for a case-sensitive substring in a JSON string. Missing values never match. JSON null is a value. Supply a tool name or exact tool ID, or an empty string for all tools. Reuse list_tool_results cursor syntax (start with turn:0 or 0) and keep the filters unchanged when using next_cursor. Use stats instead of 0 (e.g. turn:stats) for numeric count, non_numeric count, min, max, mean, newest and oldest over all matches. Credential vault and non-JSON results cannot match.",
         &["source", "pointer", "equals_json", "tool", "cursor"],
     );
     field_search.params.insert("source".into(), field.params["source"].clone());
@@ -236,12 +236,12 @@ fn desktop_tools() -> Vec<Tool> {
         lang,
         make(
             "find_tools",
-            "Search installed tools by task, keyword, CLI name, or app:PACKAGE_ID (e.g. app:development.table). Use a full tool ID for an exact lookup, or cli:, system:, or desktop: before keywords to filter. Matching tools and argument schemas become available on the next round. Use list_tools to browse more matches.",
+            "Search installed tools by task, keyword, CLI name, or app:PACKAGE_ID, app:FULL_DISPLAY_NAME or app:PREFIX* (e.g. app:development.*) followed by optional parameter filters and a task or tool ID (e.g. app:development.json param:mode=sort). Use a full tool ID for an exact lookup, or cli:, system:, or desktop: before keywords to filter. After the namespace, prefix with param:KEY or param:KEY=CHOICE to require a parameter or declared option (e.g. cli:param:mode=regex). Use param:*=CHOICE to match any parameter declaring that choice. Filter short names with name:json_* (one wildcard allowed). Use args:text,mode=sort for an exact set of argument names in any order, or args:() for no arguments. Matching tools and argument schemas become available on the next round. Use list_tools to browse more matches.",
             &["query"],
         ),
         make(
             "list_tools",
-            "Browse installed tool IDs with app:PACKAGE_ID, a query or namespace prefix, or an empty query to list all tools. Use offset 0 to start, then use next_offset with the same query. Look up a listed ID with find_tools to load its arguments.",
+            "Browse installed tool IDs with app:PACKAGE_ID, app:FULL_DISPLAY_NAME, app:PREFIX* (e.g. app:games.*), a query or namespace prefix, or an empty query to list all tools. After an app name, optionally add filters then keywords. Filter with param:KEY, param:KEY=CHOICE or param:*=CHOICE. Filter short names with name:json_* (one wildcard allowed). Match all argument names exactly with args:text,mode or args:() for none. Use offset 0 to start, then use next_offset with the same query. Look up a listed ID with find_tools to load its arguments.",
             &["query", "offset"],
         ),
         make(
@@ -276,12 +276,12 @@ fn desktop_tools() -> Vec<Tool> {
         keyed,
         make(
             "transform_tool_result",
-            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_records 用 pattern 擷取捕獲群組為物件陣列，可選 flags（ims）。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array 或 hex-escape。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
+            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。項目省略 call_id 時取本步輸入，指定時讀同對話的其他成功結果。例如 [{"op":"collect","items":[{"pointer":"/value"},{"call_id":"second","pointer":"/stdout","json_pointer":"/value"}]}]。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_csv 依 pattern 群組順序輸出含欄名的 CSV，regex_records 用 pattern 擷取捕獲群組為物件陣列，regex_split 切分為字串陣列，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者都需 pattern，可選 flags（ims）。pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。text_lines 用 mode 指定 asc、desc、unique、duplicates、reverse、trim 或 nonblank。dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 可用 output 選 patch、added 或 removed。text_diff、json_concat（依序串接兩份陣列，可接 dedup 去重）或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、xml-text（XML 1.0 文字實體與數字參照）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array、hex-escape、hexdump 或 quoted-printable。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
             &["call_id", "steps"],
         ),
         make(
             "list_tool_results",
-            "List tool results in this conversation, newest first. 統計時把游標最後的 0 改為 summary，例如 failed:latest:summary。回傳全部符合紀錄的狀態次數、已計時筆數、累計和最長耗時，以及次數最多的 12 種工具。 Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Use turn:0 for this question across the current and any resumed attempts, current:0 for only this answer, interrupted:0 for the preceding unanswered requests, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or 0 for all saved results. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state. Use next_cursor unchanged to continue below the last result, or restart from the first page to see newer results. Use result_ref with read_tool_result. requested_target identifies a file or app specified when the tool was called. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
+            "List tool results in this conversation, newest first. Prefix a scoped cursor with unresolved: to show only operations still needing review after retries, e.g. unresolved:turn:0, unresolved:latest:summary, unresolved:failed:question:3:0. Verify unknown outcomes before repeating actions. 統計時把游標最後的 0 改為 summary，例如 failed:latest:summary。回傳全部符合紀錄的狀態次數、已計時筆數、累計和最長耗時，以及次數最多的 12 種工具。 Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Use turn:0 for this question across the current and any resumed attempts, current:0 for only this answer, interrupted:0 for the preceding unanswered requests, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or 0 for all saved results. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state. Use next_cursor unchanged to continue below the last result, or restart from the first page to see newer results. Use result_ref with read_tool_result. requested_target identifies a file or app specified when the tool was called. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
             &["tool", "cursor"],
         ),
         make(
@@ -316,13 +316,18 @@ fn desktop_tools() -> Vec<Tool> {
             &["goal"],
         ),
         make(
+            "plan_handoff",
+            "唯讀取得本對話的計畫交接摘要，含步驟清單、批次工具狀態與證據參照、下一步、目前檢查點與待回答問題。plan_id 留空表示最新計畫。摘要是已存資料，不代表已接續執行。可用 plan_evidence 查閱原始證據。",
+            &["plan_id"],
+        ),
+        make(
             "plan_status",
-            "Read the saved progress, state, wait reason, and active question of a plan in this conversation. Each steps item has status, reference for plan_evidence, and checkpoint_reference when saved. Pass its plan ID or an empty string for the newest plan.",
+            "Read the saved progress, state, wait reason, and active question of a plan in this conversation. next_action 表示可開始 start、可接續 resume、待回答 answer、須提高上限 raise_limit（minimum_round_limit 是最低可用值）、已達最高上限 review_limit、等待 wait 或已結束 finished。執行中的批次依序列於 steps[].batch，含 position、tool、state 與已回覆項目的 reference。pending 表示尚無結果，勿重複派送。有失敗工具讀值時，步驟的 failures.count 是筆數，failures.reference 可直接交給 plan_evidence。Each steps item has status, reference for plan_evidence, and checkpoint_reference when saved. Pass its plan ID or an empty string for the newest plan.",
             &["plan_id"],
         ),
         make(
             "search_plans",
-            "Find saved plans in this conversation by goal, plan ID or step title. When only a step matches, matched_step identifies the first matching step and its plan_evidence reference. Pass an empty query for all matches and state all, active, attention, finished, retrying, drafting, ready, running, paused, question, done, or cancelled. Active includes planning and running; attention includes plans awaiting start, paused plans, and unanswered questions. Start with an empty after string, then follow next_after with the same filters. Use plan_status for details.",
+            "Find saved plans in this conversation by goal, plan ID or step title. When only a step matches, matched_step identifies the first matching step and its plan_evidence reference. Pass an empty query for all matches and state all, active, attention, resumable, limited, failures, finished, retrying, drafting, ready, running, paused, question, done, or cancelled. Active includes planning and running; attention includes plans awaiting start, paused plans, and unanswered questions. resumable 只列可立即接續的暫停計畫，limited 只列需處理回合上限的計畫。failures 列出曾有失敗工具證據的計畫，包含已完成計畫。只比對有失敗紀錄的步驟標題或計畫本身。將 matched_step.failure_reference 交給 plan_evidence 查閱第一筆失敗。每列含 next_action。Start with an empty after string, then follow next_after with the same filters. Use plan_status for details.",
             &["query", "state", "after"],
         ),
         make(
@@ -1487,19 +1492,7 @@ impl<'a> Agent<'a> {
         if !found.is_empty() {
             return json!({"matches": found.iter().map(|t| t.lookup_schema()).collect::<Vec<_>>()});
         }
-        let (scope, text) = retrieval::scope(query);
-        let scope = scope.or_else(|| retrieval::qualified(text).map(|(ns, _)| ns));
-        let mut names = Vec::new();
-        let mut count = 0;
-        let mut available = cli::Availability::default();
-        for tool in self.tools.iter(scope) {
-            if available.includes(tool) {
-                count += 1;
-                if names.len() < MAX_TOOL_NAME_HINTS {
-                    names.push(format!("{}.{}", tool.namespace, tool.name()));
-                }
-            }
-        }
+        let (scope, names, count) = retrieval::hints(&self.tools, query, MAX_TOOL_NAME_HINTS);
         json!({
             "matches": [], "available_names": names, "available_count": count,
             "namespace": scope, "more_names": count > names.len(),
@@ -1635,7 +1628,7 @@ impl<'a> Agent<'a> {
             };
             let mut hint = format!(" Recent execution receipts for {label}: {}.", Value::Array(entries));
             if pending_shown < pending.len() {
-                hint.push_str(&format!(" Additional unresolved operations are recorded. Use list_tool_results with outcome_unknown:{scope}:0, failed:{scope}:0, or not_dispatched:{scope}:0."));
+                hint.push_str(&format!(" Additional unresolved operations are recorded. Use list_tool_results with unresolved:{scope}:0 and follow next_cursor."));
             }
             hint
         })
@@ -1870,18 +1863,24 @@ impl<'a> Agent<'a> {
     }
 
     fn filtered_tool_history(&self, tool: &str, cursor: &str, filter: Option<HistorySearch<'_>>) -> Result<Value> {
-        let (state, range) = cursor
+        let review = cursor.strip_prefix("unresolved:");
+        let range = review.unwrap_or(cursor);
+        let (state, range) = range
             .split_once(':')
             .and_then(|(prefix, rest)| {
                 tool_outcome::ToolOutcome::from_status(prefix).map(|state| (state, rest))
             })
-            .map_or((None, cursor), |(state, rest)| (Some(state), rest));
+            .map_or((None, range), |(state, rest)| (Some(state), rest));
         let (scope, position) = range.rsplit_once(':').unwrap_or(("", range));
+        ensure!(review.is_none() || !scope.is_empty(), "待處理紀錄請指定 turn、current、latest、interrupted 或 question 範圍");
         let anchor = position.strip_prefix('@');
-        let summary = position == "summary";
+        let stats = position == "stats";
+        ensure!(!stats || matches!(&filter, Some(HistorySearch::Field(_))), "數值統計須指定 JSON 欄位");
+        let summary = position == "summary" || stats;
         let skip = if summary || anchor.is_some() { 0 } else { position.parse::<usize>()? };
         let include_current = matches!(scope, "current" | "turn");
         if self.temporary.is_some() && !include_current {
+            if stats { return Ok(json!(tool_result::FieldStats::default())); }
             if summary { return Ok(tool_result::HistorySummary::default().finish()); }
             return Ok(json!({"entries": [], "next_cursor": null}));
         }
@@ -1908,7 +1907,7 @@ impl<'a> Agent<'a> {
                 if include_current { self.pending_observations.as_slice() } else { &[] },
             )
         };
-        let matches_entry = |entry: &Observation| {
+        let matches_scope = |entry: &Observation| {
             let in_scope = if entry.run == self.run {
                 include_current
             } else {
@@ -1923,6 +1922,13 @@ impl<'a> Agent<'a> {
                     }
                     None => tool.is_empty() || entry.name.eq_ignore_ascii_case(tool),
                 }
+        };
+        let remaining = review.map(|_| tool_outcome::review_filter(
+            saved.iter().chain(pending).filter(|entry| matches_scope(entry))
+        ));
+        let matches_entry = |entry: &Observation| {
+            matches_scope(entry)
+                && remaining.as_ref().is_none_or(|keep| keep(entry))
                 && state.is_none_or(|state| tool_outcome::ToolOutcome::of(entry) == state)
         };
         let mut records = saved.iter().chain(pending).rev();
@@ -1945,6 +1951,15 @@ impl<'a> Agent<'a> {
                 None => Some((entry, None, None)),
             })
             .skip(skip);
+        if stats {
+            let mut report = tool_result::FieldStats::default();
+            for (_, _, value) in records {
+                if let Some(value) = value {
+                    report.add(value)?;
+                }
+            }
+            return Ok(json!(report));
+        }
         if summary {
             let mut report = tool_result::HistorySummary::default();
             for (entry, _, _) in records {
@@ -2761,12 +2776,14 @@ impl<'a> Agent<'a> {
             "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" =>
                 Some(("desktop_workspace", "請用 desktop_workspaces 核對桌面狀態，確認前不要重送。")),
             "desktop_move_window" | "desktop_move_group" => Some(("desktop_move", "請用 desktop_workspaces 核對視窗所在桌面，確認前不要重送。")),
-            "desktop_place_window" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" =>
+            "desktop_place_window" | "desktop_arrange_group" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" =>
                 Some(("desktop_window", "請用 desktop_window_geometry 核對位置，確認前不要重送。")),
             "desktop_mail_compose" => Some(("desktop_mail", "請先核對郵件視窗，不要自動重送。此操作不會寄信。")),
             "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" => Some(("desktop_alarm", "請用 desktop_alarms 核對編號、排程及響鈴狀態，未確認前勿重送。")),
+            "terminal_focus_tab" => Some(("terminal_tab", "請用 terminal_tabs 核對 active 與 active_pane，未確認前勿重送。")),
+            "desktop_control_screen_saver" => Some(("screen_saver", "請用 screen_saver 核對螢幕保護、播放場景與桌布，未確認前勿重送。")),
             "desktop_control_stopwatch" => Some(("desktop_stopwatch", "請用 desktop_stopwatch 核對狀態及分圈，未確認前勿重送。")),
-            "desktop_start_timer" | "desktop_control_timer" => Some(("desktop_timer", "請用 desktop_timers 核對編號、名稱及狀態，未確認前勿重送。")),
+            "desktop_start_timer" | "desktop_rename_timer" | "desktop_control_timer" => Some(("desktop_timer", "請用 desktop_timers 核對編號、名稱及狀態，未確認前勿重送。")),
             "desktop_set_widget" | "desktop_place_widget" => Some(("desktop_widget", "請用 desktop_widgets 核對該 Widget 的 enabled、pending 和 slot，未確認前勿重送。")),
             "desktop_set_onscreen_keyboard" => Some(("desktop_keyboard", "請用 desktop_onscreen_keyboard 核對 shown，未確認前勿重送。")),
             _ => None,
@@ -3137,11 +3154,11 @@ impl<'a> Agent<'a> {
             let desktop_change = tool.and_then(DesktopChange::for_tool);
             let desktop_request = matches!(tool, Some(("cli",
                 "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" |
-                "desktop_control_stopwatch" | "desktop_start_timer" | "desktop_control_timer" |
+                "desktop_control_screen_saver" | "desktop_control_stopwatch" | "desktop_start_timer" | "desktop_rename_timer" | "desktop_control_timer" |
                 "desktop_set_widget" | "desktop_place_widget" | "desktop_set_onscreen_keyboard" |
                 "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" |
-                "desktop_move_window" | "desktop_place_window" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" |
-                "desktop_mail_compose" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" |
+                "desktop_move_window" | "desktop_place_window" | "desktop_arrange_group" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" |
+                "desktop_mail_compose" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" | "terminal_focus_tab" |
                 "media_set_modes" | "media_set_visual" | "media_set_speed" | "media_seek" | "media_seek_percent" | "media_set_playback" | "media_set_fullscreen"
             )));
             if desktop_change.is_none() && (desktop_request || !matches!(tool, Some(("cli", _)))) {
@@ -3277,6 +3294,16 @@ impl<'a> Agent<'a> {
                 }
                 Some(("desktop", "read_conversation")) => {
                     Some(self.conversation_page(&args["query"], &args["cursor"]))
+                }
+                Some(("desktop", "plan_handoff")) => {
+                    let desktop = &self.store.desktop;
+                    Some(if self.temporary.is_some() {
+                        Err(fault("plan_not_found"))
+                    } else {
+                        crate::plans::status::conversation_plan(&desktop.plans, &self.thread, args["plan_id"].trim())
+                            .and_then(|plan| crate::plans::report::handoff(plan, &desktop.language)
+                                .map(|text| json!({"plan_id":plan.id,"markdown":text})))
+                    })
                 }
                 Some(("desktop", "plan_status")) => {
                     let id = args["plan_id"].trim();
@@ -3627,7 +3654,7 @@ impl<'a> Agent<'a> {
                     resume.push_str(&format!(" The original request starts at cursor at:{position}:0. Later user messages revise it in order. Prioritize the latest correction and keep compatible requirements. If the task is unclear, read the original before proceeding."));
                 }
                 if prior_evidence {
-                    resume.push_str(" Inspect this question's recorded outcomes across attempts with list_tool_results (cursor turn:0). Search for text with find_tool_results or JSON values with find_tool_results_by_field using the same scope. Use read_tool_result for the original output. Reuse completed work, check which unstarted steps are still needed, and verify unknown changes before reissuing them.");
+                    resume.push_str(" Inspect outstanding operations across attempts with list_tool_results (cursor unresolved:turn:0), or all recorded outcomes with turn:0. Search for text with find_tool_results or JSON values with find_tool_results_by_field using the same scope. Use read_tool_result for the original output. Reuse completed work, check which unstarted steps are still needed, and verify unknown changes before reissuing them.");
                 }
             } else if has_interruption && !self.resume_saved {
                 let interrupted = directive.get_or_insert_with(String::new);
@@ -3729,7 +3756,7 @@ impl<'a> Agent<'a> {
             let original = recall.as_ref().map(|context| {
                 std::mem::replace(&mut history[context.index]["content"], context.content.clone())
             });
-            let outcome = if let Some(round) = measurement.take() {
+            let outcome = if !final_only && let Some(round) = host_measurements::next_batch(&mut measurement) {
                 Ok(round)
             } else { model.round(
                 &history,
@@ -4037,6 +4064,7 @@ mod tests {
                               ("desktop_edit_alarm","desktop_alarms"),
                               ("desktop_control_alarm","desktop_alarms"),
                               ("desktop_start_timer","desktop_timers"),
+                              ("desktop_control_screen_saver","screen_saver"),
                               ("desktop_control_stopwatch","desktop_stopwatch"),
                               ("desktop_control_timer","desktop_timers"),
                               ("desktop_set_widget","desktop_widgets"),
@@ -4072,6 +4100,9 @@ mod tests {
             }
             if name=="desktop_start_timer" {
                 call.arguments=BTreeMap::from([("seconds".into(),"300".into()),("title".into(),"會議".into())]);
+            }
+            if name=="desktop_control_screen_saver" {
+                call.arguments=BTreeMap::from([("action".into(),"preview".into()),("scene".into(),"marine".into()),("minutes".into(),"keep".into())]);
             }
             if name=="desktop_control_stopwatch" {
                 call.arguments=BTreeMap::from([("action".into(),"lap".into())]);
@@ -4536,6 +4567,40 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_history_keeps_scope_and_page_across_retries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let first = store.begin_reply(thread.clone(), Message {
+            role: "user".into(), content: "查詢執行狀態".into(),
+        })?;
+        let record = |run:&str, i:usize, result: Value| Observation {
+            thread:thread.clone(), run:run.into(), call:format!("call-{i}"), name:"probe".into(),
+            arguments:format!("cli {}", json!({"id":i})), result:result.to_string(),
+            guest_outcome:None, duration_ms:None, recorded_at_ms:None, not_dispatched:false,
+        };
+        store.append_observations((0..14).map(|i|record(&first.run,i,json!({"error":"failed"}))))?;
+        store.recover_reply()?;
+        let resumed=store.begin_reply_resume(&thread,&first.run)?.unwrap();
+        store.append_observations([record(&resumed.run,0,json!({"ok":true}))])?;
+        store.finish_reply(resumed,"完成".into())?;
+        let (host,_peer)=UnixStream::pair()?;
+        let mut wire=Wire::new(host)?;
+        let agent=Agent::new(&mut store,&mut wire,&Value::Null,&[]);
+        assert!(agent.tool_history("", "unresolved:0").is_err());
+        assert_eq!(agent.tool_history("", "failed:latest:summary")?["total"],14);
+        assert_eq!(agent.tool_history("", "unresolved:latest:summary")?["total"],13);
+        let first_page=agent.tool_history("cli.probe","unresolved:failed:question:1:0")?;
+        let cursor=first_page["next_cursor"].as_str().context("缺少分頁")?;
+        assert!(cursor.starts_with("unresolved:failed:question:1:@"));
+        let last=agent.tool_history("cli.probe",cursor)?;
+        assert_eq!(last["entries"].as_array().unwrap().len(),1);
+        assert!(last["entries"][0]["result_ref"].as_str().unwrap().ends_with(":call-1"));
+        assert!(last["next_cursor"].is_null());
+        Ok(())
+    }
+
+    #[test]
     fn latest_tool_history_keeps_its_scope_in_the_next_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -4712,12 +4777,15 @@ mod tests {
             .with_run(&resumed.run).resume_saved_question();
         let mut pages = crate::hardware::Pages::default();
         assert_eq!(agent.unresolved_tools(&[]).len(), 1);
+        assert_eq!(agent.tool_history("", "unresolved:turn:summary")?["total"],1);
         let other = agent.execute(&checksum("checksum-other", &other), &mut pages)?;
+        assert_eq!(agent.tool_history("", "unresolved:turn:summary")?["total"],1);
         assert_eq!(agent.unresolved_tools(std::slice::from_ref(&other)).len(), 1);
         let matching = agent.execute(&checksum("checksum-match", &target), &mut pages)?;
         let output: Value = serde_json::from_str(matching["output"].as_str().context("缺少校驗結果")?)?;
         assert_eq!(output["exit_code"], 0);
         assert!(agent.unresolved_tools(&[other, matching]).is_empty());
+        assert_eq!(agent.tool_history("", "unresolved:turn:summary")?["total"],0);
         assert_eq!(agent.tool_history("", "outcome_unknown:turn:0")?["entries"][0]["result_ref"],
                    format!("history:{}:checksum-original", run.run));
         Ok(())
@@ -6468,10 +6536,19 @@ mod tests {
             for query in ["計畫進度", "計畫步驟清單", "plan checklist"] {
                 assert!(agent.reveal(query, 5).iter().any(|tool| tool.id() == ("desktop", "plan_status")), "{query}");
             }
+            assert!(agent.reveal("計畫交接摘要", 5).iter().any(|tool| tool.id() == ("desktop", "plan_handoff")));
+            let mut handoff = call("brief", "");
+            handoff.name = "plan_handoff".into();
+            let brief = result(agent.execute(&handoff, &mut hardware)?)?;
+            assert!(brief["markdown"].as_str().unwrap().contains("整理目前讀值"));
+            handoff.arguments.insert("plan_id".into(), foreign.clone());
+            handoff.call_id = "brief-foreign".into();
+            assert_eq!(result(agent.execute(&handoff, &mut hardware)?)?["error"], "plan_not_found");
             let status = result(agent.execute(&call("current", ""), &mut hardware)?)?;
             assert_eq!(status["goal"], "整理目前讀值");
             assert_eq!(status["state"], "paused");
             assert_eq!(status["waiting_reason"], "等待使用者確認");
+            assert_eq!(status["next_action"], "resume");
             let denied = result(agent.execute(&call("foreign", &foreign), &mut hardware)?)?;
             assert_eq!(denied["error"], "plan_not_found");
         }
@@ -6495,12 +6572,18 @@ mod tests {
                 )?;
                 plan.state = crate::plans::State::Paused;
                 plan.steps = vec!["整理清單".into(), "測量延遲".into(), "測量延遲趨勢".into()];
+                if number == 4 {
+                    plan.steps[1].readings.push(serde_json::from_value(json!({
+                        "command":"cli.system_load","path":"","output":r#"{"exit_code":1,"stderr":"失敗原文"}"#
+                    }))?);
+                }
                 desktop.plans.push(plan);
             }
             let mut other = crate::plans::Plan::new("Disk 其他對話", "another-thread", "zh-TW", false)?;
             other.state = crate::plans::State::Paused;
             other.steps = vec!["測量延遲".into()];
             foreign.clone_from(&other.id);
+            other.steps[0].readings = desktop.plans[4].steps[1].readings.clone();
             desktop.plans.push(other);
             Ok(())
         })?;
@@ -6523,11 +6606,25 @@ mod tests {
         };
         {
             let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
+            let mut failures = call("errors", "");
+            failures.arguments.insert("state".into(), "failures".into());
+            let result_page = result(agent.execute(&failures, &mut hardware)?)?;
+            assert_eq!(result_page["plans"].as_array().unwrap().len(), 1);
+            let hit = &result_page["plans"][0];
+            assert_eq!(hit["goal"], "Disk 檢查 04");
+            assert_eq!(hit["matched_step"]["step"], 2);
+            assert!(hit["matched_step"]["failure_reference"].as_str().unwrap().contains(":2:r"));
+            assert!(!result_page.to_string().contains("失敗原文"));
             assert!(agent.reveal("搜尋計畫", 5).iter().any(|tool| tool.id() == ("desktop", "search_plans")));
             let first = result(agent.execute(&call("first", ""), &mut hardware)?)?;
             let rows = first["plans"].as_array().unwrap();
             assert_eq!(rows.len(), 12);
             assert_eq!(rows[0]["goal"], "Disk 檢查 14");
+            assert_eq!(rows[0]["next_action"], "resume");
+            let mut resumable = call("resume-list", "");
+            resumable.arguments.insert("state".into(), "resumable".into());
+            let available = result(agent.execute(&resumable, &mut hardware)?)?;
+            assert_eq!(available["plans"], first["plans"]);
             assert_eq!(rows[11]["goal"], "Disk 檢查 03");
             assert_eq!(rows[11]["id"], first["next_after"]);
             let next = result(agent.execute(
@@ -7629,7 +7726,7 @@ mod tests {
         let record = |thread: &str, name: &str, index: usize, online: Value| Observation {
             thread: thread.into(), run: "earlier".into(), call: format!("reading-{index}"),
             name: name.into(), arguments: "cli {}".into(),
-            result: json!({"stdout":json!({"online":online}).to_string()}).to_string(),
+            result: json!({"stdout":json!({"online":online,"usage":index}).to_string()}).to_string(),
             duration_ms: None, recorded_at_ms: None, guest_outcome: None, not_dispatched: false,
         };
         store.append_observations((0..13).map(|i| record(&thread, "network_counters", i, json!(false))))?;
@@ -7670,8 +7767,72 @@ mod tests {
         assert_eq!(report["entries"].as_array().unwrap().len(), 1);
         assert_eq!(report["entries"][0]["result_ref"], "history:earlier:reading-0");
         assert!(report["next_cursor"].is_null());
+        call.call_id = "field-threshold".into();
+        call.arguments.insert("cursor".into(), "returned:0".into());
+        call.arguments.insert("pointer".into(), "/usage".into());
+        call.arguments.insert("equals_json".into(), ">=12".into());
+        let output = agent.execute(&call, &mut hardware)?;
+        let report: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+        let readings: Vec<_> = report["entries"].as_array().unwrap().iter()
+            .map(|row| row["field_match"]["value"].as_u64().unwrap()).collect();
+        assert_eq!(readings, [23, 20, 12]);
+        call.call_id = "field-stats".into();
+        call.arguments.insert("cursor".into(), "returned:stats".into());
+        let output = agent.execute(&call, &mut hardware)?;
+        let report: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+        assert_eq!(report["count"], 3);
+        assert_eq!(report["newest"], 23);
+        assert_eq!(report["oldest"], 12);
+        assert!((report["mean"].as_f64().unwrap() - 55.0 / 3.0).abs() < 1e-12);
+        assert!(agent.tool_history("", "stats").is_err());
         agent.flush_observations()?;
         assert_eq!(agent.store.desktop.observations.len(), count + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn parameter_search_reveals_only_matching_tools_to_agent_and_desktop() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let kernel = kernel_tools("sample_a\tpath\t檔案\nsample_b\tcontent\t文字\n")?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &kernel);
+        assert_eq!(retrieval::tool_catalog_frame("c\t1\tsystem:param:path", &kernel, false)
+            .as_deref(), Some("c\t1\t1\t0\nsystem.sample_a\n"));
+        assert_eq!(retrieval::tool_catalog_frame("c\t1\tsystem:args:path", &kernel, false)
+            .as_deref(), Some("c\t1\t1\t0\nsystem.sample_a\n"));
+        assert!(agent.reveal("args:text cli.json_tools", 1).is_empty());
+        let missing = agent.discover("app:development.json param:mode=sort cli.no_such_tool");
+        assert_eq!(missing["available_names"], json!(["cli.json_tools"]));
+        assert_eq!(missing["available_count"], 1);
+        assert_eq!(agent.discover("app:bad.package")["available_count"], 0);
+        let group = agent.discover("cli:app:games.* cli.no_such_tool");
+        let choices = group["available_names"].as_array().unwrap();
+        assert_eq!(choices.iter().filter(|t| *t == "cli.board_replay").count(), 1);
+        assert!(choices.iter().all(|t| t != "cli.json_tools"));
+        assert_eq!(retrieval::tool_catalog_frame("c\t1\tapp:games.* cli.board_replay", &kernel, false)
+            .as_deref(), Some("c\t1\t1\t0\ncli.board_replay\n"));
+        assert_eq!(retrieval::tool_catalog_frame("c\t1\tapp:development.json param:mode=sort", &kernel, false)
+            .as_deref(), Some("c\t1\t1\t0\ncli.json_tools\n"));
+        assert_eq!(agent.reveal("args:text,mode=sort app:development.json", 1)[0].name(), "json_tools");
+        assert!(agent.reveal("param:mode=missing cli.json_tools", 1).is_empty());
+        assert_eq!(retrieval::tool_catalog_frame("c\t1\tcli:param:*=sort app:development.json", &kernel, false)
+            .as_deref(), Some("c\t1\t1\t0\ncli.json_tools\n"));
+        let found = agent.reveal("cli:param:*=sort app:development.json", 6);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name(), "json_tools");
+        assert!(agent.revealed(found[0]));
+        let result = agent.execute(&Call {
+            namespace: "cli".into(), name: "json_tools".into(), call_id: "sort".into(),
+            arguments: BTreeMap::from([
+                ("mode".into(), "sort".into()),
+                ("text".into(), r#"{"b":2,"a":1}"#.into()),
+            ]),
+        }, &mut crate::hardware::Pages::default())?;
+        let report: Value = serde_json::from_str(result["output"].as_str().context("找不到工具輸出")?)?;
+        let sorted = report["text"].as_str().context("找不到排序結果")?;
+        assert_eq!(sorted.split_whitespace().collect::<String>(), r#"{"a":1,"b":2}"#);
         Ok(())
     }
 
@@ -7698,7 +7859,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
         let thread = store.desktop.current.clone();
-        let payload = format!(r#"{{ "data": "{}", "payload": "6ZaL6aCtCuS4reaWhw==", "rows":[{{"id":1}},{{"id":9007199254740993,"other":"discard"}}] }}"#, "x".repeat(48000));
+        let payload = format!(r#"{{ "data": "{}", "payload": "6ZaL6aCtCuS4reaWhw==", "events":[{{"id":1,"v":"old"}},{{"id":2}},{{"id":1,"v":"new"}}], "rows":[{{"id":1}},{{"id":9007199254740993,"other":"discard"}}] }}"#, "x".repeat(48000));
         store.append_observations(["valid", "other", "private", "failed"].map(|call| Observation {
             thread: if call == "other" { "unrelated".into() } else { thread.clone() },
             run: "snapshots".into(),
@@ -7755,6 +7916,17 @@ mod tests {
             }, &mut hardware)?;
             Ok(serde_json::from_str(reply["output"].as_str().unwrap())?)
         };
+        let latest = transform("keep-last", "history:snapshots:valid", json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"dedup","rows_pointer":"/events","fields":[{"name":"id","pointer":"/id"}],"keep":"last"}
+        ]))?;
+        assert_eq!(latest["text"], r#"[{"id":2},{"id":1,"v":"new"}]"#);
+        let ids = transform("list-ids", "history:snapshots:valid", json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"pluck","rows_pointer":"/rows","pointer":"/id","lines":true},
+            {"op":"text_lines","mode":"desc"}
+        ]))?;
+        assert_eq!(ids["text"], "9007199254740993\n1\n");
         let diff = transform("delta", "convert-valid", json!([{
             "op":"text_diff","pointer":"/text","right":{"call_id":"reverse","pointer":"/text"}
         }]))?;
@@ -7792,6 +7964,34 @@ mod tests {
                 assert!(result.get("error").is_some() && result.get("text").is_none());
             }
         }
+        let collected = transform("gather", "convert-valid", json!([{
+            "op":"collect","items":[
+                {"name":"解碼","pointer":"/text"},
+                {"name":"編碼","call_id":"reverse","pointer":"/text"},
+                {"name":"編號","call_id":"history:snapshots:valid","pointer":"/stdout","json_pointer":"/rows/1/id"}
+            ]
+        }]))?;
+        assert_eq!(serde_json::from_str::<Value>(collected["text"].as_str().unwrap())?,
+            json!({"解碼":"中文","編碼":"5Lit5paH","編號":9007199254740993u64}));
+        for call in ["other", "private", "failed", "missing"] {
+            let result = transform(&format!("gather-{call}"), "convert-valid", json!([{
+                "op":"collect","items":[{"pointer":"/text"},
+                    {"call_id":format!("history:snapshots:{call}"),"pointer":"/stdout"}]
+            }]))?;
+            assert!(result.get("error").is_some() && result.get("text").is_none());
+        }
+        let chosen = transform("choose-array", "history:snapshots:valid", json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"coalesce","pointers":["/missing","/rows"]},
+            {"op":"coalesce","from":"array","pointers":["/missing","/id"]}
+        ]))?;
+        assert_eq!(serde_json::from_str::<Value>(chosen["text"].as_str().unwrap())?[1], 9007199254740993u64);
+        let combined = transform("combined-pages", "history:snapshots:valid", json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"json_concat","pointer":"/events","right":{"call_id":"keep-last","pointer":"/text"}},
+            {"op":"pluck","pointer":"/id"}
+        ]))?;
+        assert_eq!(combined["text"], "[1,2,1,2,1]");
         let ranked = transform("rank-id", "history:snapshots:valid", json!([
             {"op":"select","pointer":"/stdout"},
             {"op":"rank","rows_pointer":"/rows","pointer":"/id","limit":1},

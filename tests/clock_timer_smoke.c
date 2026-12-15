@@ -41,10 +41,60 @@ static void key_time(unsigned key) {
 
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/fonts") >= 2);
+  if (!strcmp(argv[1],"adjust-boundary")) {
+    FILE *fixture=fopen("/tmp/timers.state","wx");
+    assert(fixture);
+    assert(fputs("v1\tprevious\t2\n1\t120\t0\t0\t60000\t整分鐘\n"
+                 "2\t120\t0\t0\t60001\t多一毫秒\n",fixture)>=0);
+    assert(!fclose(fixture));
+    clock_timer_init();
+    char out[CLOCK_TIMER_REPLY];
+    assert(clock_timer_request("subtract-minute\t1",out,sizeof out) && !strcmp(out,"E\tstate\n"));
+    assert(clock_timer_request("subtract-minute\t2",out,sizeof out));
+    expect("1\t120\t60000\tpaused\t整分鐘\n");
+    expect("2\t60\t1\tpaused\t多一毫秒\n");
+    assert(clock_timer_request("duplicate\t2",out,sizeof out));
+    expect("3\t60\t");
+    puts("整分鐘拒絕、剩餘一毫秒及複製調整後時長通過。");
+    return 0;
+  }
   clock_timer_init();
   desktop_set_language(1);
   render();
   if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
+  if (!strcmp(argv[1],"rename")) {
+    char out[CLOCK_TIMER_REPLY];
+    assert(clock_timer_request("start\t90\t泡茶",out,sizeof out));
+    assert(clock_timer_request("pause\t1",out,sizeof out));
+    char expected[200];
+    strcpy(expected,out);
+    strcpy(strstr(expected,"泡茶"),"開會提醒\n");
+    linux_status_tap(WIDTH-32,WIDTH);
+    tap_time_icon(T_countdown_timer);
+    tap_time_icon(T_files_rename);
+    assert(clock_timer_editor() && !strcmp(clock_timer_editor(),"泡茶"));
+    strcpy(clock_timer_editor(),"取消");
+    key_time(KEY_ESCAPE);
+    assert(!clock_timer_editor());
+    key_time(KEY_F2);
+    assert(clock_timer_editor() && !strcmp(clock_timer_editor(),"泡茶"));
+    strcpy(clock_timer_editor(),"開會提醒");
+    key_time(KEY_ENTER);
+    assert(!clock_timer_editor());
+    assert(clock_timer_request("list",out,sizeof out) && !strcmp(out,expected));
+    tap_time_icon(T_files_rename);
+    strcpy(clock_timer_editor(),"午餐");
+    tap_time_icon(T_monitor_save);
+    expect("paused\t午餐\n");
+    tap_time_icon(T_files_rename);
+    assert(clock_timer_request("cancel\t1",out,sizeof out));
+    assert(clock_timer_request("start\t60\t新倒數",out,sizeof out));
+    key_time(KEY_ENTER);
+    assert(clock_timer_editor());
+    expect("running\t新倒數\n");
+    puts("倒數改名、取消、保留暫停進度與編輯期間移除通過");
+    return 0;
+  }
   if (!strcmp(argv[1],"duplicate")) {
     char out[CLOCK_TIMER_REPLY];
     assert(clock_timer_request("start\t90\t泡茶",out,sizeof out));
@@ -59,7 +109,9 @@ int main(int argc, char **argv) {
       render();
       struct ControlRect copy=occlusion_hint_box(WIN_TIME,T_timer_duplicate);
       struct ControlRect plus=occlusion_hint_box(WIN_TIME,T_timer_extend);
-      assert(copy.w>=30 && copy.x+copy.w<=plus.x);
+      struct ControlRect minus=occlusion_hint_box(WIN_TIME,T_timer_shorten);
+      assert(copy.w>=30 && copy.x+copy.w<=minus.x);
+      assert(minus.w>=30 && minus.x+minus.w<=plus.x);
     }
     tap_time_icon(T_timer_duplicate);
     expect("\n2\t90\t");
@@ -163,6 +215,19 @@ int main(int argc, char **argv) {
     key_time(KEY_KP_PLUS);
     assert(clock_timer_request("list",timer_reply,sizeof timer_reply));
     assert(sscanf(timer_reply,"v1\n1\t4081\t%" SCNu64,&extended)==1 && extended==left+120000);
+    render();
+    struct ControlRect minus=occlusion_hint_box(WIN_TIME,T_timer_shorten);
+    assert(minus.w>=30 && minus.x+minus.w<=extend_box.x);
+    tap_time_icon(T_timer_shorten);
+    key_time(KEY_KP_MINUS);
+    assert(clock_timer_request("list",timer_reply,sizeof timer_reply));
+    assert(sscanf(timer_reply,"v1\n1\t3961\t%" SCNu64,&extended)==1 && extended==left);
+    key_time(KEY_EQUAL);
+    key_time(KEY_MINUS);
+    expect("\t3961\t");
+    key_time(KEY_KP_PLUS);
+    key_time(KEY_KP_PLUS);
+    expect("\t4081\t");
     expect("\tpaused\t會議 提醒\n");
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);

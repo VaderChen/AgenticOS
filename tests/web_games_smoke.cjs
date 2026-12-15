@@ -44,6 +44,20 @@ for (const size of [9,13,19]) {
 `);
 
 check("mines-rules.js", `
+// 未翻開的格子一律禁止讀取，避免提示偷看答案。
+const exposed = [1,0,0,0], markers = [0,0,0,0];
+const visible = new Proxy([1], {get(target,key) {
+    assert.equal(key,"0");
+    return target[key];
+}});
+const infer = () => findMineClue(visible,markers,exposed,2,2);
+assert.equal(infer(),null);
+markers[1]=1;
+assert.equal(infer().action,"open");
+assert.equal(infer().covered.join(","),"2,3");
+markers[2]=1;
+assert.equal(infer().action,"conflict");
+assert.equal(mineClue(0,[3],[0,0,0,0],exposed,2,2).action,"flag");
 const first = 40;
 const field = layMines(9,9,10,first,() => .42);
 assert.equal(field.filter((value) => value === 9).length,10);

@@ -4,7 +4,7 @@
 
 ## 擷取為 JSON
 
-勾選「擷取群組為 JSON」，貼上以下兩行文字。
+在「操作」選擇「擷取群組為 JSON」，貼上以下兩行文字。
 
 ```text
 files=007
@@ -17,7 +17,7 @@ pages=12
 [{"name":"files","value":"007"},{"name":"pages","value":"12"}]
 ```
 
-每筆比對產生一個物件。未命名的群組依編號使用 `$1`、`$2` 等欄名。模式沒有捕獲群組時，`$0` 代表整筆比對。未參與的選用群組為 `null`，有參與但長度為零的群組為空字串。找不到符合項目時回傳空陣列。取消勾選後，原先的取代範本會恢復。
+每筆比對產生一個物件。未命名的群組依編號使用 `$1`、`$2` 等欄名。模式沒有捕獲群組時，`$0` 代表整筆比對。未參與的選用群組為 `null`，有參與但長度為零的群組為空字串。找不到符合項目時回傳空陣列。切回「全部取代預覽」後，原先的取代範本會恢復。
 
 ## 終端機與 Agent
 
@@ -25,16 +25,75 @@ pages=12
 printf '%s\n' files=007 pages=12 | agenticos --regex '(?P<name>[a-z]+)=(?P<value>[0-9]+)' --records
 ```
 
-MCP 的 `regex_test` 接受下列參數。回傳的 `records` 包含全部物件，`offset` 只影響 `matches` 的分頁。擷取與取代不能同時使用。
+MCP 的 `regex_test` 接受下列參數。回傳的 `records` 包含全部物件，`offset` 只影響 `matches` 的分頁。擷取、切分與取代只能選一種。
 
 ```json
 {"request":"{\"pattern\":\"(?P<name>[a-z]+)=(?P<value>[0-9]+)\",\"text\":\"files=007 pages=12\",\"records\":true}"}
 ```
 
-要直接轉成 CSV，可在終端機使用以下流程。MCP 的 `data_pipeline` 也接受相同流程，將輸入文字放在 `text`，把步驟陣列序列化成字串放在 `steps`。
+## 擷取為 CSV
 
-```sh
-printf '%s\n' files=007 pages=12 | agenticos --transform '[{"op":"regex_records","pattern":"(?P<name>[a-z]+)=(?P<value>[0-9]+)"},{"op":"table","from":"records","to":"csv","action":"convert"}]'
+選擇「擷取群組為 CSV」，執行後按「複製」即可取得所有頁的 CSV。首列依模式中的群組順序列出欄名。未參與的群組和空字串都輸出空欄，沒有符合項目時只輸出欄名。上例的結果如下。
+
+```csv
+name,value
+files,007
+pages,12
 ```
 
-文字最多 32 KiB，模式最多 1,024 位元組，捕獲群組最多 32 個。每頁顯示 40 筆，最多比對 2,048 筆。擷取的 JSON 陣列上限為 64 KiB，超過時會提示錯誤，不會截斷資料。
+命令列將 `--records` 換成 `--csv`，或在 MCP 的 `regex_test` 要求中以 `"csv":true` 取代 `"records":true`，即可從 `preview` 取得完整 CSV。欄位保留原文，含逗號、雙引號或換行會自動加上 CSV 引號。匯入試算表時可將欄位指定為文字，保留前導零並避免將內容解讀為公式。
+
+若只需要 CSV 文字，終端機可使用以下流程。MCP 的 `data_pipeline` 也接受相同流程，將輸入文字放在 `text`，把步驟陣列序列化成字串放在 `steps`。
+
+```sh
+printf '%s\n' files=007 pages=12 | agenticos --transform '[{"op":"regex_csv","pattern":"(?P<name>[a-z]+)=(?P<value>[0-9]+)"}]'
+```
+
+文字最多 32 KiB，模式最多 1,024 位元組，捕獲群組最多 32 個。每頁顯示 40 筆，最多比對 2,048 筆。CSV 與擷取或切分的 JSON 陣列上限為 64 KiB，超過時會提示錯誤，不會截斷資料。
+
+## 切分為 JSON
+
+選擇「切分為 JSON」，用 `[,;]` 切分 `,甲;;乙,` 可得到 `["","甲","","乙",""]`。分隔符號與其中的捕獲群組不會加入結果。沒有符合時，陣列只含原文。MCP 的 `regex_test` 在要求中設定 `split: true`，即可從 `parts` 取得完整結果。
+
+```sh
+printf '%s' ',甲;;乙,' | agenticos --regex '[,;]' --split
+printf '%s' '甲=1;乙=2' | agenticos --transform '[{"op":"regex_replace","pattern":"=","replacement":":"},{"op":"regex_split","pattern":"[,;]"}]'
+```
+
+第二行會先取代再切分，輸出 `["甲:1","乙:2"]`。兩步都能指定 `flags`，也適用於 MCP 的 `data_pipeline`。將 `replacement` 設為空字串可刪除匹配的文字。
+
+## 篩選日誌與原文行號
+
+在「操作」選「保留符合行」，輸入模式 `^ERROR`，把「前後各幾行」設成 1。執行後可看到錯誤行與相鄰的前後文。相鄰範圍重疊的行只列一次。右側列出選取行在原文的行號，從 1 起算，不計額外的前後文。每頁列出 40 行，「複製」會取得完整篩選結果。
+
+選「排除符合行」可去掉符合模式的行，例如以 `^DEBUG` 移除偵錯訊息。這個模式不附帶前後文。兩種模式都逐行比對，不含換行符號，`s` 旗標也不會讓比對跨行。同一行符合多次仍只算一行。空白行可用 `^\s*$` 選取。
+
+### 終端機與本機 Agent
+
+```sh
+printf '%s\n' 'INFO 啟動' 'ERROR 42' 'INFO 重試' 'DEBUG 完成' |
+  agenticos --regex '^ERROR' --lines keep --context 1
+printf '%s\n' 'INFO 啟動' 'ERROR 42' 'DEBUG 完成' |
+  agenticos --transform '[{"op":"regex_lines","pattern":"^ERROR","lines":"keep"},{"op":"regex_records","pattern":"ERROR (?P<code>[0-9]+)"}]'
+```
+
+第二個範例會得到 `[{"code":"42"}]`。可在 MCP 的 `data_pipeline` 或 Agent 的 `transform_tool_result` 使用同一組步驟。只需純文字時，使用單一步驟 `regex_lines` 即可。
+
+MCP 工具 `regex_test` 的 `request` 是 JSON 字串，範例如下。
+
+```json
+{"pattern":"^ERROR","flags":"i","lines":"keep","context":1,"text":"啟動\nError 42\n重試"}
+```
+
+`lines` 可用 `keep` 或 `exclude`，與取代、擷取及切分互斥。`context` 預設 0，保留模式最多可指定前後各 20 行。`count` 是選取行數，`matches` 中的 `line` 是原文行號，`spans[0]` 是整行的 Unicode 純量範圍，不含換行。完整文字放在 `preview`。CLI 和 MCP 會保留原本的 LF、CRLF、CR 及檔尾換行狀態。桌面文字框會將換行統一為 LF。篩行仍受 32 KiB 輸入限制，不受一般模式的 2,048 筆比對上限影響。
+
+## 指定筆次取代
+
+選「指定筆次取代」，以逗號分隔筆次，連續範圍用半形連字號。筆次從 1 開始，依全文比對順序計算。輸入 `2,4-6` 後執行，右側會在第 2、4、5、6 筆加上勾號。未選取的比對以虛線標示。複製會取得全部頁面的完整預覽。取代範本留空可只刪除指定的比對。
+
+```sh
+printf '%s' 'A1 A2 A3 A4' | agenticos --regex 'A([0-9])' --replace 'B$1' --only '2,4'
+printf '%s' 'A1 A2 A3 A4' | agenticos --transform '[{"op":"regex_replace","pattern":"A([0-9])","replacement":"B$1","only":"2,4"}]'
+```
+
+兩者的取代結果都是 `A1 B2 A3 B4`。在 MCP 的 `regex_test` 要求及 `data_pipeline` 的 `regex_replace` 步驟中使用相同的 `only` 字串。範圍重疊只算一次，空白、倒置或超出符合筆數的範圍會報錯。省略 `only` 則全部取代。指定筆次時，`count` 仍為全文比對數，`selected_count` 為選取數，`matches` 的 `selected` 標示各筆是否選取。

@@ -1,8 +1,11 @@
 //! 僅允許無副作用的資料轉換。額外的工具結果須由呼叫端在執行前解析，不解譯為命令。
+mod coalesce;
+mod collect;
 mod filter;
 mod group;
 mod rank;
 mod slice;
+pub(crate) mod text_lines;
 use crate::{store::Observation, tool_outcome::ToolOutcome, tool_result::validate_pointer};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{
@@ -21,6 +24,8 @@ const LIMIT: usize = 256 * 1024;
 const HELP: &str = r#"agenticos --transform '步驟 JSON 陣列' [檔案|-]
 依序執行 1 到 8 步本機文字轉換。預設讀取標準輸入，輸入和各步結果最多 256 KiB。
 slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。
+pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。
+dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。
 group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，支援 from 與 rows_pointer。
 rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。
 filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。
@@ -28,25 +33,33 @@ project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可選 array（�
 rows_pointer 可指定陣列的 JSON Pointer，例如 /data/items。JSONL 逐行展開陣列並依序合併。
 例  agenticos --transform '[{"op":"project","fields":[{"name":"名稱","pointer":"/user/name"}]}]' rows.json
 lines 以 start、end 指定含首尾的行號（從 1 開始），contains 搜尋單行字面文字，before、after 各最多 100 行，ignore_case 忽略大小寫，numbered 加上行號。
-text_diff 以 right 指定新版，context 預設 3，whitespace 可選 exact、trailing、edges 或 all，可用 hunks 字串指定區塊（例如 1,3），輸出統一格式差異。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
+text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、trailing、edges、collapse 或 all，可用 hunks 字串指定區塊（例如 1,3），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
 table_join 以 from、to、lookup_format、join 物件和 lookup 對照表合併。
-regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列，可選 flags（ims）。
+regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者皆需 pattern，可選 flags（ims）。
 json_find_key 以 key 指定完整鍵名，遞迴列出所有相符的路徑與原值。
+coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。
+collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。
+例 [{"op":"collect","items":[{"pointer":"/stdout","json_pointer":"/rows/0"},{"pointer":"/backup"}]}]
+json_concat 依序串接兩份陣列，保留重複項目。例 [{"op":"json_concat","pointer":"/first","right":{"pointer":"/second"}}]
 json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作清單，json_merge 合併部分設定，後兩者以 patch 指定變更。
 以上雙輸入步驟可用 pointer 選主資料，right、patch、lookup 可傳字串或 {"pointer":"/欄位"}，兩側均從本步輸入取值。
 例  agenticos --transform '[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"}}]' pair.json
+text_lines 逐行整理，mode 可用 asc、desc（自然排序）、unique、duplicates（保序去重、只取重複）、reverse、trim、nonblank。
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
 table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 codepoints、unicode-escape、binary、octal、json-bytes、hex-array 和 hex-escape）、json（mode 為 compact、pretty、from-jsonc、sort、reverse、reverse-jsonl、unique、unique-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、transpose、to-columns、from-columns、entries、from-entries、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
+    Coalesce(coalesce::Choice),
+    Collect { items: Vec<collect::Item> },
     Select {
         pointer: String,
     },
     Lines(Lines),
+    TextLines { mode: String },
     Slice(slice::Slice),
     Rank {
         #[serde(default)]
@@ -69,6 +82,24 @@ enum Step {
         test: filter::Test,
         value: String,
     },
+    Pluck {
+        #[serde(default)]
+        from: RowSource,
+        #[serde(default)]
+        rows_pointer: String,
+        pointer: String,
+        #[serde(default)]
+        lines: bool,
+    },
+    Dedup {
+        #[serde(default)]
+        from: RowSource,
+        #[serde(default)]
+        rows_pointer: String,
+        fields: Vec<Field>,
+        #[serde(default)]
+        keep: group::Keep,
+    },
     GroupCount {
         #[serde(default)]
         from: RowSource,
@@ -84,8 +115,11 @@ enum Step {
         fields: Vec<Field>,
     },
     TextDiff {
+        output: Option<String>,
         hunks: Option<String>,
         whitespace: Option<String>,
+        #[serde(default)]
+        ignore_case: bool,
         pointer: Option<String>,
         right: Operand,
         context: Option<usize>,
@@ -95,6 +129,10 @@ enum Step {
         reverse: bool,
         pointer: Option<String>,
         patch: Operand,
+    },
+    JsonConcat {
+        pointer: Option<String>,
+        right: Operand,
     },
     JsonPatch {
         pointer: Option<String>,
@@ -130,8 +168,34 @@ enum Step {
         from: String,
         to: String,
     },
+    RegexCsv {
+        pattern: String,
+        #[serde(default)]
+        flags: String,
+    },
     RegexRecords {
         pattern: String,
+        #[serde(default)]
+        flags: String,
+    },
+    RegexLines {
+        pattern: String,
+        lines: crate::regex_lab::LineMode,
+        #[serde(default)]
+        flags: String,
+        #[serde(default)]
+        context: usize,
+    },
+    RegexSplit {
+        pattern: String,
+        #[serde(default)]
+        flags: String,
+    },
+    RegexReplace {
+        #[serde(default, deserialize_with = "crate::regex_lab::only_string")]
+        only: Option<String>,
+        pattern: String,
+        replacement: String,
         #[serde(default)]
         flags: String,
     },
@@ -238,7 +302,7 @@ impl Lines {
 // 只保留命中的原始 JSON 片段，避免重排物件、合併重複鍵或改變大數值。
 struct Lookup<'a>(&'a str);
 impl<'de> Visitor<'de> for Lookup<'_> {
-    type Value = &'de RawValue;
+    type Value = Option<&'de RawValue>;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("JSON 物件或陣列")
     }
@@ -251,7 +315,7 @@ impl<'de> Visitor<'de> for Lookup<'_> {
                 return Err(M::Error::custom("指定的 JSON 欄位重複，無法唯一判定"));
             }
         }
-        found.ok_or_else(|| M::Error::custom("找不到指定的 JSON 欄位"))
+        Ok(found)
     }
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
         use serde::de::Error;
@@ -269,7 +333,7 @@ impl<'de> Visitor<'de> for Lookup<'_> {
             }
             pos += 1;
         }
-        found.ok_or_else(|| S::Error::custom("陣列索引超出範圍"))
+        Ok(found)
     }
 }
 pub(crate) fn select_raw<'a>(input: &'a str, pointer: &str) -> Result<&'a str> {
@@ -288,14 +352,25 @@ fn pointer_path(pointer: &str) -> Result<Vec<String>> {
 }
 
 fn lookup<'a>(row: &'a RawValue, path: &[String]) -> Result<&'a str> {
+    lookup_optional(row, path, false)?.context("找不到指定的 JSON 欄位")
+}
+
+// 僅備選路徑允許缺值，格式錯誤與重複鍵仍向上傳遞。
+fn lookup_optional<'a>(row: &'a RawValue, path: &[String], optional: bool) -> Result<Option<&'a str>> {
     let mut current = row.get();
     for key in path {
+        if optional && current == "null" {
+            return Ok(None);
+        }
         ensure!(current.starts_with(['{', '[']), "JSON 路徑經過非容器值");
-        current = serde_json::Deserializer::from_str(current)
-            .deserialize_any(Lookup(key))?
-            .get();
+        let Some(value) = serde_json::Deserializer::from_str(current).deserialize_any(Lookup(key))? else {
+            if optional { return Ok(None); }
+            if current.starts_with('[') { bail!("陣列索引超出範圍"); }
+            bail!("找不到指定的 JSON 欄位");
+        };
+        current = value.get();
     }
-    Ok(current)
+    Ok(Some(current))
 }
 
 fn scalar<'a>(row: &'a RawValue, path: &[String]) -> Result<Cow<'a, str>> {
@@ -331,9 +406,12 @@ struct Field {
 
 // 欄名只編碼一次，逐筆借用原文，避免展開整份結果或改寫數字。
 enum RowAction<'a> {
+    Coalesce(coalesce::Choice),
     Rank(rank::Rank<'a>),
     Project(Vec<(String, Vec<String>)>),
+    Dedup(group::Dedup<'a>),
     Group(group::Groups),
+    Pluck { path: Vec<String>, lines: bool },
     Filter(filter::Predicate),
 }
 
@@ -346,6 +424,14 @@ impl<'a> Rows<'a> {
     fn append(&mut self, row: &'a RawValue, index: usize) -> Result<()> {
         let separator = self.out.len() > 1;
         let fields = match &mut self.action {
+            RowAction::Coalesce(choice) => {
+                let raw = choice.pick(row).map_err(|e| anyhow::anyhow!("第 {index} 列，{e}"))?;
+                ensure!(self.out.len() + usize::from(separator) + raw.len() < LIMIT, "取值結果超過 256 KiB");
+                if separator { self.out.push(','); }
+                self.out.push_str(raw);
+                return Ok(());
+            }
+            RowAction::Dedup(rows) => return rows.push(row, index),
             RowAction::Group(groups) => return groups.push(row, index),
             RowAction::Rank(rank) => {
                 return rank.push(row).map_err(|e| anyhow::anyhow!("第 {index} 列，{e}"));
@@ -356,6 +442,27 @@ impl<'a> Rows<'a> {
                         "篩選結果超過 256 KiB");
                     if separator { self.out.push(','); }
                     self.out.push_str(row.get());
+                }
+                return Ok(());
+            }
+            RowAction::Pluck { path, lines } => {
+                let raw = lookup(row, path).map_err(|e| anyhow::anyhow!("第 {index} 列，{e}"))?;
+                if *lines {
+                    ensure!(!raw.starts_with(['{', '[']), "第 {index} 列須為純量");
+                    let value: Cow<'_, str> = if raw.starts_with('"') {
+                        Cow::Owned(serde_json::from_str(raw)?)
+                    } else {
+                        Cow::Borrowed(raw)
+                    };
+                    ensure!(!value.contains(['\r', '\n']), "第 {index} 列含換行");
+                    ensure!(self.out.len() + value.len() < LIMIT, "清單超過 256 KiB");
+                    self.out.push_str(&value);
+                    self.out.push('\n');
+                } else {
+                    ensure!(self.out.len() + usize::from(separator) + raw.len() < LIMIT,
+                        "取值結果超過 256 KiB");
+                    if separator { self.out.push(','); }
+                    self.out.push_str(raw);
                 }
                 return Ok(());
             }
@@ -404,7 +511,11 @@ impl<'a> Rows<'a> {
 
     fn scan(input: &'a str, from: RowSource, rows_pointer: &str, action: RowAction<'a>) -> Result<String> {
         let path = pointer_path(rows_pointer)?;
-        let mut plan = Self { action, out: String::from("[") };
+        let out = match &action {
+            RowAction::Pluck { lines: true, .. } => String::new(),
+            _ => String::from("["),
+        };
+        let mut plan = Self { action, out };
         match from {
             RowSource::Array => {
                 let array = if path.is_empty() {
@@ -432,7 +543,9 @@ impl<'a> Rows<'a> {
             }
         }
         match plan.action {
+            RowAction::Pluck { lines: true, .. } => return Ok(plan.out),
             RowAction::Rank(rank) => rank.write(&mut plan.out),
+            RowAction::Dedup(rows) => rows.write(&mut plan.out)?,
             RowAction::Group(groups) => groups.write(&mut plan.out)?,
             _ => {}
         }
@@ -514,8 +627,13 @@ impl Pipeline {
         ensure!((1..=8).contains(&steps.len()), "請提供 1 到 8 個轉換步驟");
         // 只解析步驟明列的參照。欄位內容永遠視為資料，不再解譯為步驟或參照。
         for (index, step) in steps.iter_mut().enumerate() {
+            if let Step::Collect { items } = step {
+                collect::prepare(items, &resolve)
+                    .map_err(|e| anyhow::anyhow!("第 {} 步彙整失敗，{e}", index + 1))?;
+                continue;
+            }
             let operand = match step {
-                Step::TextDiff { right, .. } | Step::JsonPatch { right, .. } => right,
+                Step::JsonConcat { right, .. } | Step::TextDiff { right, .. } | Step::JsonPatch { right, .. } => right,
                 Step::TextPatch { patch, .. }
                 | Step::JsonApply { patch, .. }
                 | Step::JsonMerge { patch, .. } => patch,
@@ -552,12 +670,17 @@ impl Pipeline {
         for (index, step) in self.0.into_iter().enumerate() {
             ensure!(!stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)), "轉換已取消");
             let result = (|| match step {
-                Step::TextDiff { pointer, right, context, hunks, whitespace } => result_text(crate::text_diff::compare_selected(
-                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(), whitespace.as_deref().unwrap_or("exact"),
+                Step::Coalesce(choice) => choice.apply(&text),
+                Step::Collect { items } => collect::apply(items, &text),
+                Step::TextDiff { pointer, right, context, hunks, whitespace, output, ignore_case } => result_text(crate::text_diff::compare_selected(
+                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(), whitespace.as_deref().unwrap_or("exact"), output.as_deref().unwrap_or("patch"), ignore_case,
                 )?),
                 Step::TextPatch { pointer, patch, reverse } => result_text(crate::text_diff::apply(
                     &primary(&text, pointer)?, &patch.read(&text)?, reverse,
                 )?),
+                Step::JsonConcat { pointer, right } => crate::json_tools::concat(
+                    &primary(&text, pointer)?, &right.read(&text)?,
+                ),
                 Step::JsonPatch { pointer, right } => crate::json_tools::patch(
                     &primary(&text, pointer)?, &right.read(&text)?,
                 ).map(|(output, _)| output),
@@ -573,6 +696,14 @@ impl Pipeline {
                     ).map(|out| out.text)
                 }
                 Step::Select { pointer } => select(&text, &pointer),
+                Step::Pluck { from, rows_pointer, pointer, lines } => {
+                    let path = pointer_path(&pointer)?;
+                    Rows::scan(&text, from, &rows_pointer, RowAction::Pluck { path, lines })
+                }
+                Step::Dedup { from, rows_pointer, fields, keep } => {
+                    let rows = group::Dedup::new(Rows::columns(fields)?, keep);
+                    Rows::scan(&text, from, &rows_pointer, RowAction::Dedup(rows))
+                }
                 Step::GroupCount { from, rows_pointer, fields } => {
                     let groups = group::Groups::new(Rows::columns(fields)?)?;
                     Rows::scan(&text, from, &rows_pointer, RowAction::Group(groups))
@@ -588,6 +719,7 @@ impl Pipeline {
                     Rows::scan(&text, from, &rows_pointer, RowAction::Filter(predicate))
                 }
                 Step::Slice(options) => options.extract(&text),
+                Step::TextLines { mode } => text_lines::run(&text, &mode),
                 Step::Lines(options) => options.extract(&text),
                 Step::TableQuery { from, to, query } => {
                     crate::table_tools::query(&text, &from, &to, &query).map(|out| out.text)
@@ -596,7 +728,11 @@ impl Pipeline {
                     crate::table_tools::convert(&text, &from, &to, &action).map(|out| out.text)
                 }
                 Step::Codec { from, to } => crate::codec::text(&text, &from, &to),
-                Step::RegexRecords { pattern, flags } => crate::regex_lab::extract(&text,pattern,flags,stop),
+                Step::RegexCsv { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Csv, stop),
+                Step::RegexRecords { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Records, stop),
+                Step::RegexLines { pattern, lines, flags, context } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Lines(lines, context), stop),
+                Step::RegexSplit { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Split, stop),
+                Step::RegexReplace { pattern, flags, replacement, only } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Replace(replacement, only), stop),
                 Step::JsonFindKey { key } => crate::json_tools::find_key(&text, &key),
                 Step::Json { mode } => crate::json_tools::transform(&text, &mode).map(|out| {
                     if crate::json_tools::validation(&mode) {

@@ -185,17 +185,119 @@ struct Report {
 #[serde(deny_unknown_fields)]
 struct Transform {
     crop: Option<[u32; 4]>,
+    aspect: Option<[u32; 2]>,
+    anchor: Option<[u8; 2]>,
     #[serde(default)]
     rotate: u16,
     flip: Option<Flip>,
     fit: Option<(u32, u32)>,
+    filter: Option<ColorFilter>,
+    strength: Option<u8>,
+    #[serde(default)]
+    brightness: i16,
+    #[serde(default)]
+    contrast: i16,
+    #[serde(default)]
+    saturation: i16,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ColorFilter {
+    Grayscale,
+    Sepia,
+    Invert,
+}
+
+// 和小畫家採用相同的千分比係數。先限制色彩範圍，再混合原色，保留透明通道。
+fn filter_rgb(rgb: &mut [u8], filter: ColorFilter, strength: u32) {
+    let [r, g, b] = [rgb[0], rgb[1], rgb[2]].map(u32::from);
+    let target = match filter {
+        ColorFilter::Grayscale => [(299*r + 587*g + 114*b + 500)/1000; 3],
+        ColorFilter::Sepia => [
+            (393*r + 769*g + 189*b + 500)/1000,
+            (349*r + 686*g + 168*b + 500)/1000,
+            (272*r + 534*g + 131*b + 500)/1000,
+        ],
+        ColorFilter::Invert => [255-r, 255-g, 255-b],
+    };
+    for (channel, value) in rgb.iter_mut().zip(target) {
+        *channel = ((u32::from(*channel)*(100-strength) + value.min(255)*strength + 50)/100) as u8;
+    }
+}
+
+// 使用百分點及整數四捨五入，與畫布共用相同的 8 位元轉換規則。
+fn tone_channel(hundredths: i32) -> u8 {
+    ((hundredths.clamp(0, 25500) + 50) / 100) as u8
+}
+
+fn apply_colors(image: DynamicImage, options: &Transform) -> DynamicImage {
+    let strength = u32::from(options.strength.unwrap_or(100));
+    let filter = options.filter.filter(|_| strength != 0);
+    let adjust = options.brightness != 0 || options.contrast != 0;
+    if filter.is_none() && !adjust && options.saturation == 0 {
+        return image;
+    }
+    let table: [u8; 256] = std::array::from_fn(|i| {
+        tone_channel((i as i32 - 128) * (100 + i32::from(options.contrast))
+            + 12800 + 255 * i32::from(options.brightness))
+    });
+    let apply = |pixels: &mut [u8], channels| {
+        for pixel in pixels.chunks_exact_mut(channels) {
+            let rgb = &mut pixel[..3];
+            if adjust {
+                for channel in rgb.iter_mut() {
+                    *channel = table[usize::from(*channel)];
+                }
+            }
+            if options.saturation != 0 {
+                let [r, g, b] = [rgb[0], rgb[1], rgb[2]].map(i32::from);
+                let gray = (299*r + 587*g + 114*b + 500) / 1000;
+                for channel in rgb.iter_mut() {
+                    let value = i32::from(*channel);
+                    *channel = tone_channel(value * 100 + (value - gray) * i32::from(options.saturation));
+                }
+            }
+            if let Some(filter) = filter {
+                filter_rgb(rgb, filter, strength);
+            }
+        }
+    };
+    if image.color().has_alpha() {
+        let mut pixels = image.into_rgba8();
+        apply(pixels.as_mut(), 4);
+        DynamicImage::ImageRgba8(pixels)
+    } else {
+        let mut pixels = image.into_rgb8();
+        apply(pixels.as_mut(), 3);
+        DynamicImage::ImageRgb8(pixels)
+    }
+}
+
+#[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Flip {
     Horizontal,
     Vertical,
+}
+
+// 先約分再取整數倍，保持精確比例。對齊百分比作用於裁切後剩餘的空間。
+fn aspect_crop(width: u32, height: u32, [w, h]: [u32; 2], anchor: [u8; 2]) -> io::Result<[u32; 4]> {
+    if w == 0 || h == 0 || anchor.iter().any(|&v| v > 100) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let (mut a, mut b) = (w, h);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (rw, rh) = (w / a, h / a);
+    let scale = (width / rw).min(height / rh);
+    if scale == 0 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let (cw, ch) = (rw * scale, rh * scale);
+    let offset = |space: u32, percent: u8| (u64::from(space) * u64::from(percent) / 100) as u32;
+    Ok([offset(width - cw, anchor[0]), offset(height - ch, anchor[1]), cw, ch])
 }
 
 pub(super) fn transform(
@@ -210,6 +312,10 @@ pub(super) fn transform(
     let options: Transform =
         serde_json::from_slice(raw.as_encoded_bytes()).map_err(|_| ErrorKind::InvalidInput)?;
     if !matches!(options.rotate, 0 | 90 | 180 | 270) || matches!(options.fit, Some((0, _) | (_, 0)))
+        || (options.crop.is_some() && options.aspect.is_some())
+        || (options.anchor.is_some() && options.aspect.is_none())
+        || [options.brightness, options.contrast, options.saturation].iter().any(|v| !(-100..=100).contains(v))
+        || options.strength.is_some_and(|n| n > 100 || options.filter.is_none())
     {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -245,8 +351,12 @@ fn convert(
     let mut image = image_preview::decode(bytes, source_format)?;
     progress.completed = 1;
     progress.observe(Event::Checkpoint)?;
-    // 以套用 EXIF 後的顯示座標裁切，接著旋轉、鏡射，最後等比例縮小。
-    if let Some([x, y, w, h]) = options.crop {
+    // 以套用 EXIF 後的顯示座標裁切，接著旋轉、鏡射，等比例縮小，再處理色彩。
+    let crop = match options.aspect {
+        Some(ratio) => Some(aspect_crop(image.width(), image.height(), ratio, options.anchor.unwrap_or([50, 50]))?),
+        None => options.crop,
+    };
+    if let Some([x, y, w, h]) = crop {
         if w == 0
             || h == 0
             || w > image.width()
@@ -273,6 +383,7 @@ fn convert(
     if let Some(fit) = options.fit {
         image = resize(image, fit);
     }
+    image = apply_colors(image, &options);
     let report = Report {
         format: format_name(format),
         width: image.width(),

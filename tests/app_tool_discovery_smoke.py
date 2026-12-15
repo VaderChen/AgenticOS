@@ -31,6 +31,44 @@ assert local("cli:app:development.table")["mcp_names"][:3] == ["table_query", "t
 assert local("app:development.checksums")["mcp_names"][0] == "data_checksums"
 assert local("app:utilities.units")["mcp_names"][0] == "calculate"
 
+for app in ["development.json", "JSON Tools", "JSON 工具", "JSON ツール", "JSON 도구"]:
+    query_sort = f"app:{app} param:mode=sort"
+    page = search(query_sort)
+    assert [m["tool"]["name"] for m in page["matches"]] == ["json_tools"], (app, page)
+    assert page["next_offset"] is None
+    assert local(f"cli:param:text app:{app} args:mode=sort,text")["mcp_names"] == ["json_tools"]
+assert search("app:development.json JSON Pointer")["matches"][0]["tool"]["name"] == "json_pointer"
+assert local("app:development.json cli.json_keys")["mcp_names"] == ["json_keys"]
+for invalid in ["app:development.json cli.table_query","app:development.json param:mode=unknown",
+                "app:development.json app:development.table","args:text app:development.json args:text",
+                "app:development.unknown cli.json_tools","system:app:development.json cli.json_keys"]:
+    assert not search(invalid)["matches"], invalid
+tasks = [("十六進位傾印","data_codec"), ("聚餐均分","split_bill")]
+if sys.platform.startswith("linux"):
+    tasks.extend([("向上填滿","spreadsheet_update"), ("檔名篩選","host_filtered_search")])
+else:
+    tasks.append(("向上填滿","table_tools"))
+    assert not search("cli.host_filtered_search")["matches"]
+for task, expected in tasks:
+    assert search(task)["matches"][0]["tool"]["name"] == expected, task
+
+# 圍棋和五子棋共用兩個工具。分頁後不應重複，也不能漏掉其他遊戲。
+games = "cli:app:games.*"
+names = []
+offset = 0
+while offset is not None:
+    page = search(games, offset)
+    names.extend(m["tool"]["name"] for m in page["matches"])
+    offset = page["next_offset"]
+    assert offset is None or offset == len(names) <= 10
+assert names == ["board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play"], names
+for prefix in ["DEVELOPMENT.JS*", "json*", "星光*"]:
+    expected = "starlight_play" if prefix == "星光*" else "json_tools"
+    assert local(f"app:{prefix} cli.{expected}")["mcp_names"] == [expected]
+assert local("param:mode=from-entries app:development.*")["mcp_names"] == ["json_tools"]
+for invalid in ["app:*", "app:dev**", "app:ga*es", "app:games.* app:JSON*", "app:games.* cli.json_tools"]:
+    assert not search(invalid)["matches"], invalid
+
 messages = [
     dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
     dict(method="notifications/initialized"),
@@ -41,6 +79,15 @@ for i, (q, offset) in enumerate([(query, 0), (query, 1), ("app:development.uuid"
                          "arguments": {"query": q, "offset": offset}}))
 messages.append(dict(id=6, method="tools/call", params={"name": "agenticos.call",
                      "arguments": {"name": "json_tools", "arguments": {"mode":"compact","text":"[ 1 ]"}}}))
+for i, (q, offset) in enumerate([
+    ("app:JSON 工具 param:text", 0), ("app:JSON 工具 param:text", 1),
+    ("app:development.json cli.json_pointer", 0), ("app:development.json cli.table_query", 0),
+    ("app:JSON Tools param:mode=sort sort JSON keys", 0),
+    ("app:development.*", 0), ("app:development.*", 1), ("app:development.*", 2),
+    ("app:json* cli.json_pointer", 0), ("app:games.*", 0),
+], 7):
+    messages.append(dict(id=i, method="tools/call", params={"name": "agenticos.search",
+                         "arguments": {"query": q, "offset": offset}}))
 lines = "".join(json.dumps(dict(jsonrpc="2.0", **r))+"\n" for r in messages)
 out = subprocess.check_output([binary, "--mcp", "--defer-tools", "--page-size", "1",
                                "--allow", "json_keys,json_pointer,json_tools,table_query",
@@ -54,4 +101,10 @@ for i, name in enumerate(["json_tools", "json_keys"]):
     assert page["next_offset"] == (1 if i == 0 else None)
 assert not results[2]["tools"] and not results[3]["tools"]
 assert results[4]["text"] == "[1]"
-print("套件 ID 搜尋、命名空間、權限、分頁與 MCP 實際調用通過")
+assert results[5:7] == results[0:2]
+assert not results[7]["tools"] and not results[8]["tools"]
+assert [tool["name"] for tool in results[9]["tools"]] == ["json_tools"]
+assert [p["tools"][0]["name"] for p in results[10:13]] == ["json_tools","json_keys","table_query"]
+assert [p["next_offset"] for p in results[10:13]] == [1,2,None]
+assert not results[13]["tools"] and not results[14]["tools"]
+print("套件前綴、多語名稱、共用工具去重、參數交叉查詢、權限、分頁與 MCP 呼叫通過")

@@ -11,6 +11,34 @@ use std::{
 
 const PAGE: usize = 32;
 
+#[derive(Default)]
+struct Thresholds {
+    cpu: Option<u32>,
+    rss: Option<u32>,
+    virt: Option<u32>,
+    threads: Option<u32>,
+    time: Option<u32>,
+}
+
+impl Thresholds {
+    fn matches(&self, info: Option<&super::Activity<'_>>, cpu: Option<i64>) -> bool {
+        self.cpu
+            .is_none_or(|n| cpu.is_some_and(|v| v >= i64::from(n) * 10))
+            && self.rss.is_none_or(|n| {
+                info.is_some_and(|p| p.mem_kib != u64::MAX && p.mem_kib / 1024 >= u64::from(n))
+            })
+            && self
+                .virt
+                .is_none_or(|n| info.is_some_and(|p| p.virtual_kib / 1024 >= u64::from(n)))
+            && self
+                .threads
+                .is_none_or(|n| info.is_some_and(|p| p.threads >= n))
+            && self
+                .time
+                .is_none_or(|n| info.is_some_and(|p| p.cpu_seconds >= u64::from(n)))
+    }
+}
+
 enum Search<'a> {
     All,
     Pid(u32),
@@ -26,7 +54,11 @@ fn number(raw: &str) -> Result<u32> {
     raw.parse().context("程序識別碼無效")
 }
 
-fn parse_query<'a>(mut raw: &'a str, uid: &mut Option<u32>) -> Result<Search<'a>> {
+fn parse_query<'a>(
+    mut raw: &'a str,
+    uid: &mut Option<u32>,
+    limits: &mut Thresholds,
+) -> Result<Search<'a>> {
     ensure!(
         raw.len() <= 2048 && !raw.chars().any(char::is_control),
         "搜尋條件過長或包含控制字元"
@@ -36,6 +68,20 @@ fn parse_query<'a>(mut raw: &'a str, uid: &mut Option<u32>) -> Result<Search<'a>
         let (id, rest) = raw[4..].split_once(' ').unwrap_or((&raw[4..], ""));
         *uid = Some(number(id)?);
         raw = rest.trim_start_matches(' ');
+    }
+    while let Some((key, value)) = raw.split_once(">=") {
+        let target = match key.to_ascii_lowercase().as_str() {
+            "cpu" => &mut limits.cpu,
+            "rss" => &mut limits.rss,
+            "virt" => &mut limits.virt,
+            "threads" => &mut limits.threads,
+            "time" => &mut limits.time,
+            _ => break,
+        };
+        ensure!(target.is_none(), "程序資源條件重複");
+        let (value, tail) = value.split_once(' ').unwrap_or((value, ""));
+        *target = Some(number(value).context("資源門檻須為非負整數")?);
+        raw = tail.trim_start_matches(' ');
     }
     if raw.is_empty() {
         return Ok(Search::All);
@@ -95,6 +141,18 @@ struct Row {
     name: Option<String>,
     ppid: Option<u32>,
     start_ticks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<Resources>,
+}
+
+#[derive(Serialize)]
+struct Resources {
+    rss_kib: Option<u64>,
+    virtual_kib: u64,
+    threads: u32,
+    cpu_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_percent: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -128,8 +186,33 @@ fn search<'a>(
         "程序狀態應為 {}",
         PROCESS_STATES.join(", ")
     );
-    let matcher = parse_query(query, &mut uid_filter)?;
+    let mut limits = Thresholds::default();
+    let matcher = parse_query(query, &mut uid_filter, &mut limits)?;
+    let scoped = [
+        limits.cpu,
+        limits.rss,
+        limits.virt,
+        limits.threads,
+        limits.time,
+    ]
+    .iter()
+    .any(Option::is_some);
     let (hz, page) = units()?;
+    let mut baseline = std::collections::HashMap::new();
+    if limits.cpu.is_some() {
+        super::super::visit_cpu_times(root, |pid, _, start, ticks| {
+            baseline.insert(
+                pid,
+                super::Sample {
+                    pid,
+                    start,
+                    ticks,
+                    at: std::time::Instant::now(),
+                },
+            );
+        })?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let directory = File::open(root)?;
     let mut pids = Vec::new();
     collect_pids(&directory, &mut pids)?;
@@ -167,6 +250,14 @@ fn search<'a>(
         if (uid_filter.is_some() && uid != uid_filter) || !matcher.matches(pid, info.as_ref()) {
             continue;
         }
+        let cpu = info.as_ref().and_then(|p| {
+            baseline
+                .get(&pid)?
+                .cpu_tenths(p, hz, std::time::Instant::now())
+        });
+        if !limits.matches(info.as_ref(), cpu) {
+            continue;
+        }
         let key = info.as_ref().map_or("unknown", |p| group(p.state));
         result.unreadable += usize::from(info.is_none());
         result.total += 1;
@@ -186,6 +277,13 @@ fn search<'a>(
             state: info.as_ref().map(|p| p.state.to_owned()),
             ppid: info.as_ref().map(|p| p.ppid),
             start_ticks: info.as_ref().map(|p| p.start_ticks),
+            resources: info.as_ref().filter(|_| scoped).map(|p| Resources {
+                rss_kib: (p.mem_kib != u64::MAX).then_some(p.mem_kib),
+                virtual_kib: p.virtual_kib,
+                threads: p.threads,
+                cpu_seconds: p.cpu_seconds,
+                cpu_percent: cpu.map(|v| v as f64 / 10.0),
+            }),
             name: info.map(|p| p.name.into_owned()),
         });
     }
@@ -236,7 +334,13 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
         for key in &PROCESS_STATES[1..] {
             write!(out, "{key}={} ", report.counts[key])?;
         }
-        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\tCOMMAND")?;
+        let resources = report.entries.iter().any(|r| r.resources.is_some());
+        let extra = if resources {
+            "CPU%\tCPU_S\tRSS_KIB\tVIRT_KIB\tTHREADS\t"
+        } else {
+            ""
+        };
+        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\t{extra}COMMAND")?;
         for row in report.entries {
             let owner = row
                 .effective_uid
@@ -244,11 +348,19 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
             if let (Some(parent), Some(state), Some(start), Some(name)) =
                 (row.ppid, row.state, row.start_ticks, row.name)
             {
-                writeln!(
-                    out,
-                    "{}\t{parent}\t{state}\t{start}\t{owner}\t{name}",
-                    row.pid
-                )?;
+                write!(out, "{}\t{parent}\t{state}\t{start}\t{owner}\t", row.pid)?;
+                if let Some(r) = row.resources {
+                    let cpu = r
+                        .cpu_percent
+                        .map_or_else(|| "—".into(), |v| format!("{v:.1}"));
+                    let rss = r.rss_kib.map_or_else(|| "—".into(), |v| v.to_string());
+                    write!(
+                        out,
+                        "{cpu}\t{}\t{rss}\t{}\t{}\t",
+                        r.cpu_seconds, r.virtual_kib, r.threads
+                    )?;
+                }
+                writeln!(out, "{name}")?;
             } else {
                 writeln!(out, "{}\t—\t—\t—\t{owner}\t—", row.pid)?;
             }

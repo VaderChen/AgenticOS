@@ -231,8 +231,8 @@ tool_log_result_query_limit	Search text is limited to 256 bytes.	搜尋文字最
 tool_log_filter_name	Find by tool name	搜尋工具名稱	ツール名で検索	도구 이름 검색
 tool_log_filter_output	Find in tool outputs	搜尋工具輸出	ツールの出力を検索	도구 출력 검색
 tool_log_filter_json	Filter by JSON field (F3)	依 JSON 欄位篩選（F3）	JSON フィールドで絞り込む（F3）	JSON 필드로 필터링 (F3)
-tool_log_filter_json_value	JSON value · leave blank for any value	JSON 值，留空可比對任何值	JSON 値（空欄なら任意の値）	JSON 값 (비워 두면 모든 값과 일치)
-tool_log_filter_json_invalid	Enter a valid JSON path and JSON value. A blank value matches any existing field.	請輸入有效的 JSON 路徑與 JSON 值。值留空時，比對有該欄位的結果。	有効な JSON パスと JSON 値を入力してください。値を空欄にすると、フィールドの有無を調べます。	올바른 JSON 경로와 값을 입력하세요. 값을 비워 두면 필드가 있는 결과를 찾습니다.
+tool_log_filter_json_value	JSON, >=80, ~"text" or blank	JSON、>=80、~"文字" 或留空	JSON、>=80、~"文字" または空欄	JSON, >=80, ~"문자" 또는 빈칸
+tool_log_filter_json_invalid	Check the JSON path and condition. Leave blank to match any value.	請檢查 JSON 路徑和條件。條件留空可比對任何值。	JSON パスと条件を確認してください。空欄なら任意の値に一致します。	JSON 경로와 조건을 확인하세요. 비워 두면 모든 값과 일치합니다.
 tool_log_latest_question	Latest question	最近提問	直近の質問	최근 질문
 tool_log_message_action	Tool activity	工具紀錄	ツール履歴	도구 기록
 tool_log_message_scope	Message %zu	訊息 %zu	メッセージ %zu	메시지 %zu
@@ -433,6 +433,9 @@ clipboard_pin_help	Select an item in All and press F6 to pin it.	在「全部」
 clipboard_history_search	Search copied text	搜尋已複製的文字	コピーしたテキストを検索	복사한 텍스트 검색
 clipboard_history_empty	Copied text will appear here.	複製的文字會顯示在這裡。	コピーしたテキストがここに表示されます。	복사한 텍스트가 여기에 표시됩니다.
 clipboard_history_no_match	No matching text.	找不到符合的文字。	一致するテキストがありません。	일치하는 텍스트가 없습니다.
+clipboard_join_pick	Add or remove from selection (F8)	加入或移出選取（F8）	選択に追加・解除（F8）	선택 추가 또는 해제 (F8)
+clipboard_join_copy	Copy in selection order (Enter)	依選取順序複製（Enter）	選択順にコピー（Enter）	선택 순서대로 복사 (Enter)
+clipboard_join_failed	Could not copy selection	無法複製所選內容	選択内容をコピーできません	선택 항목을 복사할 수 없습니다
 clipboard_history_reuse	Select an item to copy it again.	選取項目可重新複製。	項目を選択してもう一度コピーします。	항목을 선택하여 다시 복사합니다.
 next_step	Next	下一步	次へ	다음 단계
 space	Space	空白	スペース	공백
@@ -681,6 +684,8 @@ plan_filter_state	Change status filter	切換狀態篩選	状態フィルター�
 plan_filter_all	All statuses	所有狀態	すべての状態	모든 상태
 plan_filter_active	In progress	進行中	進行中	진행 중
 plan_filter_attention	Needs attention	需要處理	要対応	확인 필요
+plan_filter_resumable	Can resume	可接續	再開可能	재개 가능
+plan_filter_limited	At round limit	已達上限	上限到達	한도 도달
 plan_filter_finished	Finished	已結束	終了	종료
 plan_no_matches	No plans match these filters.	沒有符合條件的計畫。	条件に一致する計画がありません。	조건에 맞는 계획이 없습니다.
 plan_query_limit	Search text may use up to 256 UTF-8 bytes.	搜尋文字最多 256 個 UTF-8 位元組。	検索語は UTF-8 で 256 バイト以内です。	검색어는 UTF-8 기준 256바이트까지 입력할 수 있습니다.
@@ -709,6 +714,7 @@ plan_round_range	Allowed range %d–%d	可設定 %d 至 %d 回合	設定範囲 %
 plan_round_invalid	Enter a whole number in the allowed range.	請輸入範圍內的整數。	設定範囲内の整数を入力してください。	범위 안의 정수를 입력하세요.
 plan_round_save_failed	Could not save the round limit.	無法儲存回合上限。	ラウンド上限を保存できませんでした。	라운드 한도를 저장할 수 없습니다.
 plan_batch_progress	Diagnostic results	診斷結果	診断結果	진단 결과
+plan_report_handoff	Export handoff summary	匯出交接摘要	引き継ぎの概要を出力	인계 요약 내보내기
 plan_report_export	Export report	匯出報告	レポートを出力	보고서 내보내기
 plan_report_saving	Saving report	正在儲存報告	レポートを保存中	보고서 저장 중
 plan_report_folder	Open folder	開啟資料夾	フォルダを開く	폴더 열기
@@ -743,7 +749,7 @@ reply_question_waiting	Waiting for your answer…	等待你的回答…	回答�
 reply_question_saving	Saving your answer…	正在儲存回答…	回答を保存しています…	답변을 저장하는 중…
 reply_question_elapsed	Waiting for your answer · %s	等待你的回答 · %s	回答を待っています · %s	답변 대기 중 · %s
 reply_question_skip	Skip	略過	スキップ	건너뛰기
-plan_stalled	No new evidence in two rounds	連續兩個回合未取得新證據	2 ラウンド続けて新しい根拠がありません	두 라운드 동안 새 근거가 없습니다
+plan_stalled	No new progress in two rounds	連續兩個回合沒有新進展	2 ラウンド連続で進展がありません	두 라운드 연속 진전이 없습니다
 plan_evidence	Tool evidence	工具證據	ツールの記録	도구 증거
 plan_verifying	Verifying	驗證中	確認中	검증 중
 plan_evidence_used	Cited for verification	已引用工具證據	確認に使用	검증에 인용됨
@@ -1213,11 +1219,18 @@ git_status	Git Status	Git 狀態	Git の状態	Git 상태
 git_all_commits	All	全部	すべて	전체
 git_first_parent	First parent	第一父系	第一親	첫 부모
 git_merges	Merges	僅合併	マージのみ	병합만
+git_stashes	Stash	擱置	スタッシュ	스태시
+git_stash_range	Stashes %llu–%llu	第 %llu–%llu 筆擱置	スタッシュ %llu–%llu 件目	스태시 %llu–%llu
+git_stash_previous	Previous stashes	上一頁擱置	前のスタッシュ	이전 스태시
+git_stash_next	Next stashes	下一頁擱置	次のスタッシュ	다음 스태시
+git_no_stashes	No stashes	沒有擱置紀錄	スタッシュなし	스태시 없음
 git_tags	Tags	版本標籤	タグ	태그
 git_tag_range	Tags %llu–%llu	第 %llu–%llu 個標籤	タグ %llu–%llu 件目	태그 %llu–%llu
 git_tag_previous	Previous tags	上一頁標籤	前のタグ一覧	이전 태그 목록
 git_tag_next	Next tags	下一頁標籤	次のタグ一覧	다음 태그 목록
 git_no_tags	No tags pointing to commits	沒有指向提交的標籤	コミットを指すタグなし	커밋을 가리키는 태그 없음
+git_remotes	Remote	遠端	リモート	원격
+git_no_remotes	No remote-tracking branches saved locally	本機沒有遠端追蹤分支	ローカルにリモート追跡ブランチがありません	로컬에 원격 추적 브랜치가 없습니다
 git_branches	Branches	本機分支	ブランチ	브랜치
 git_branch_range	Branches %llu–%llu	第 %llu–%llu 個分支	ブランチ %llu–%llu 件目	브랜치 %llu–%llu
 git_branch_previous	Previous branches	上一頁分支	前のブランチ一覧	이전 브랜치 목록
@@ -1542,6 +1555,8 @@ files_info_largest	Largest items	用量排行	容量の大きい項目	사용량
 files_info_direct_items	Direct items	直屬項目	直下の項目	바로 아래 항목
 files_info_largest_files	Large files	大型檔案	大きいファイル	대용량 파일
 files_usage_types	File types	檔案類型	ファイルの種類	파일 유형
+files_usage_empty	Empty folders	空資料夾	空のフォルダ	빈 폴더
+files_usage_no_empty	No empty folders found	未找到空資料夾	空のフォルダは見つかりません	빈 폴더가 없습니다
 files_usage_ages	Modified	修改時間	更新日時	수정 날짜
 files_usage_ages_total	File space	檔案佔用	ファイル使用量	파일 사용량
 files_usage_age_week	Past 7 days	最近 7 天	過去 7 日	최근 7일
@@ -1652,7 +1667,13 @@ files_batch_preview	Preview Names	預覽名稱	名前をプレビュー	이름 �
 files_rename_prefix	Add Prefix	加入前綴	先頭に追加	앞에 추가
 files_rename_suffix	Add Suffix	加入後綴	末尾に追加	뒤에 추가
 files_rename_replace	Replace Text	取代文字	文字列を置換	텍스트 바꾸기
+files_rename_extension	Extension	副檔名	拡張子	확장자
+files_rename_ext_hint	New extension (e.g. txt). Leave blank to remove.	新副檔名（例如 txt），留空即可移除	新しい拡張子（例 txt）。空欄で削除	새 확장자(예 txt). 비우면 제거됩니다
+files_rename_ext_notice	Files only. Renaming does not convert the file format.	只修改一般檔案名稱，不會轉換檔案格式。	通常ファイルの名前のみ変更し、形式は変換しません。	일반 파일의 이름만 변경하며 형식은 변환하지 않습니다.
 files_rename_number	Number Items	連續編號	連番	연속 번호
+files_rename_base	Common name	共同名稱	共通の名前	공통 이름
+files_rename_original	Keep original names	留空保留原名	空欄で元の名前を保持	비우면 원래 이름 유지
+files_rename_separator	Separator	分隔符號	区切り文字	구분 기호
 files_rename_start_number	Starting number	起始編號	開始番号	시작 번호
 files_rename_number_position	Number position	編號位置	番号の位置	번호 위치
 files_rename_number_before	Before name	名稱前方	名前の前	이름 앞
@@ -1733,6 +1754,24 @@ files_search_criteria_mode	Criteria	條件	条件	조건
 files_short_yesterday	Yest.	昨天	昨日	어제
 files_short_week	7d	7 天	7日	7일
 files_short_month	30d	30 天	30日	30일
+files_this_week	This week	本週	今週	이번 주
+files_last_week	Last week	上週	先週	지난주
+files_this_month	This month	本月	今月	이번 달
+files_last_month	Last month	上月	先月	지난달
+files_this_week_short	Week	本週	今週	이번주
+files_last_week_short	Wk −1	上週	先週	지난주
+files_this_month_short	Month	本月	今月	이달
+files_last_month_short	Mo −1	上月	先月	전달
+files_type_filters	Show file categories	顯示檔案類別	ファイルの種類で絞り込む	파일 분류 표시
+files_short_images	Pic	圖	画像	사진
+files_short_documents	Doc	文	書類	문서
+files_short_audio	Aud	音	音声	음성
+files_short_video	Vid	影	動画	영상
+files_size_filters	Show file size filters	顯示檔案大小篩選	ファイルサイズで絞り込む	파일 크기 필터 표시
+files_date_filters	Show date filters	顯示日期篩選	日付で絞り込む	날짜 필터 표시
+files_empty_filter	Empty files	空檔案	空のファイル	빈 파일
+files_calendar_ranges	Show calendar weeks and months	顯示日曆週與月份	週と月を表示	주 및 월 표시
+files_recent_ranges	Show recent dates	顯示近期日期	最近の日付を表示	최근 날짜 표시
 files_last_seven_days	Last 7d	近 7 天	過去7日	최근 7일
 files_last_thirty_days	Last 30d	近 30 天	過去30日	최근 30일
 files_search_criteria_example	glob:report-????.pdf	glob:季報-????.pdf	glob:報告-????.pdf	glob:보고서-????.pdf
@@ -1804,6 +1843,7 @@ files_change_unsupported	The file system does not support this operation.	檔案
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
 files_select_all	Select all	全選	すべて選択	모두 선택
+files_select_extension	Select same extension	選取相同副檔名	同じ拡張子を選択	같은 확장자 선택
 files_select_invert	Invert selection	反向選取	選択範囲を反転	선택 영역 반전
 files_select_none	Clear selection	取消選取	選択を解除	선택 해제
 files_selected_count	%u items selected	已選取 %u 項	%u 件を選択中	%u개 항목 선택됨
@@ -2172,6 +2212,7 @@ proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
 proc_idle	Idle	閒置	アイドル	유휴
 proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
 proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
+proc_threshold_hint	Name, PID, uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	名稱、PID、uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	名前、PID、uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	이름, PID, uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)
 proc_search	Name, PID, uid:1000	名稱、PID、uid:1000	名前、PID、uid:1000	이름, PID, uid:1000
 proc_search_empty	No matching processes.	沒有符合的程序。	一致するプロセスがありません。	일치하는 프로세스가 없습니다.
 proc_tree	Process tree	程序樹	プロセスツリー	프로세스 트리
@@ -2351,6 +2392,7 @@ gpu_resuming	Resuming	正在喚醒	復帰中	다시 활성화 중
 gpu_utilization	GPU usage	GPU 使用率	GPU 使用率	GPU 사용률
 gpu_memory_busy	Memory activity	記憶體忙碌率	メモリー稼働率	메모리 활동률
 gpu_vram	VRAM used / total	VRAM 已用／總量	VRAM 使用量／合計	VRAM 사용량 / 전체
+gpu_vram_free	Free VRAM	剩餘顯存	空き VRAM	남은 VRAM
 gpu_gtt	GTT used / total	GTT 已用／總量	GTT 使用量／合計	GTT 사용량 / 전체
 gpu_clock	Reported clock	回報時脈	報告クロック	보고된 클록
 gpu_requested_clock	Requested clock	要求時脈	要求クロック	요청 클록
@@ -2908,6 +2950,8 @@ shortcuts_capture_screen	Capture the entire screen	擷取整個螢幕	画面全�
 shortcuts_capture_window	Capture the active window	擷取作用中視窗	アクティブなウィンドウを撮影	활성 창 캡처
 shortcuts_capture_area	Capture a selected area	擷取選定區域	選択範囲を撮影	선택 영역 캡처
 shortcuts_screenshot_options	Open screenshot options	開啟截圖選項	スクリーンショット設定を開く	스크린샷 옵션 열기
+shortcuts_switcher_page	Page through the window switcher	在視窗切換器翻頁	ウィンドウ切り替えでページ移動	창 전환기에서 페이지 이동
+shortcuts_switcher_row	Select a visible window by number	依編號選取切換器中的視窗	表示中のウィンドウを番号で選択	번호로 표시된 창 선택
 shortcuts_window_list	Open the window switcher	開啟視窗切換器	ウィンドウ切り替えを開く	창 전환기 열기
 shortcuts_window_menu	Open the window title menu	開啟視窗標題列選單	ウィンドウのタイトルメニューを開く	창 제목 메뉴 열기
 shortcuts_file_location	Open a folder by path	輸入路徑開啟資料夾	パスを入力してフォルダを開く	경로로 폴더 열기
@@ -2941,6 +2985,10 @@ shortcuts_paste_values	Paste values	只貼上值	値のみ貼り付け	값만 �
 shortcuts_add_sheet	Add worksheet	新增工作表	ワークシートを追加	워크시트 추가
 shortcuts_rename_sheet	Rename focused sheet tab	重新命名焦點所在的工作表分頁	フォーカス中のシートタブの名前を変更	포커스된 시트 탭 이름 바꾸기
 shortcuts_new_slide	Add slide at end of presentation	在簡報末端新增投影片	プレゼンテーションの末尾にスライドを追加	프레젠테이션 끝에 슬라이드 추가
+shortcuts_insert_above	Insert line above	在上方插入行	上に行を挿入	위에 줄 삽입
+shortcuts_insert_below	Insert line below	在下方插入行	下に行を挿入	아래에 줄 삽입
+shortcuts_indent	Increase indent	增加縮排	インデントを増やす	들여쓰기
+shortcuts_outdent	Decrease indent	減少縮排	インデントを減らす	내어쓰기
 shortcuts_join_lines	Join lines	合併行	行を連結	줄 합치기
 shortcuts_delete_lines	Delete lines	刪除整行	行を削除	줄 삭제
 shortcuts_redo	Redo last edit	重做上次編輯	前の編集をやり直す	마지막 편집 다시 실행
@@ -2958,7 +3006,9 @@ chat_outputs_empty	No confirmed output files.	沒有已確認的產出檔案。	
 tool_log_export_failed	Could not save. Click to retry.	儲存失敗，點此重試。	保存できませんでした。クリックして再試行。	저장하지 못했습니다. 클릭하여 다시 시도하세요.
 yourdesk_title	YourDesk	YourDesk	YourDesk	YourDesk
 yourdesk_install_backend	Install the YourDesk app backend to connect.	請先安裝 YourDesk 應用程式後端。	接続するには YourDesk アプリのバックエンドをインストールしてください。	연결하려면 YourDesk 앱 백엔드를 설치하세요.
-yourdesk_address	Host IP address	遠端主機 IP 位址	接続先ホストの IP アドレス	원격 호스트 IP 주소
+yourdesk_watch	View only	僅觀看	表示のみ	보기 전용
+yourdesk_refresh	Request a full frame	重新取得完整畫面	全画面を再取得	전체 화면 다시 받기
+yourdesk_address	Host IP or device ID	主機 IP 或裝置 ID	ホスト IP または端末 ID	호스트 IP 또는 장치 ID
 yourdesk_connect_failed	Could not open the YourDesk session	無法開啟 YourDesk 連線	YourDesk セッションを開始できませんでした	YourDesk 세션을 열 수 없습니다
 yourdesk_auth_failed	Check the YourDesk connection password	請確認 YourDesk 連線密碼	YourDesk の接続パスワードを確認してください	YourDesk 연결 비밀번호를 확인하세요
 yourdesk_connect_lost	YourDesk connection closed	YourDesk 連線已中斷	YourDesk 接続が切断されました	YourDesk 연결이 종료되었습니다
@@ -3373,3 +3423,136 @@ web_switch_error	Check web chat permissions. F5 to refresh.	請檢查網頁對�
 web_switch_partial	Startup and running states differ. F5 to refresh.	開機設定與執行狀態不同，按 F5 更新。	起動設定と実行状態が異なります。F5 で更新。	시작 설정과 실행 상태가 다릅니다. F5로 새로 고치세요.
 web_start_only	Enabled at startup · Stopped	開機啟用 · 目前已停止	自動起動オン · 停止中	자동 시작 켜짐 · 중지됨
 web_running_only	Running · No autostart	執行中 · 不隨開機啟動	実行中 · 自動起動オフ	실행 중 · 자동 시작 꺼짐
+local_ai_image_limit	Image weights in RAM	主記憶體圖片權重上限	RAM の画像重み上限	RAM 이미지 가중치 한도
+local_ai_image_pressure	Memory pressure	記憶體壓力過高	メモリ負荷が高い	메모리 압박
+local_ai_image_reserve	No headroom	預留後無餘額	予約後の空きなし	예약 후 여유 없음
+local_ai_image_unknown	Unknown capacity	容量未知	容量不明	용량 알 수 없음
+quick_background_center	Center background window (F7)	背景視窗置中（F7）	背面のウィンドウを中央に配置（F7）	백그라운드 창 가운데 정렬 (F7)
+quick_background_maximize	Maximize background window (F8)	背景視窗最大化（F8）	背面のウィンドウを最大化（F8）	백그라운드 창 최대화 (F8)
+quick_background_restore_center	Restore background window (F7)	還原背景視窗（F7）	背面のウィンドウを元に戻す（F7）	백그라운드 창 복원 (F7)
+quick_background_restore_max	Restore background window (F8)	還原背景視窗（F8）	背面のウィンドウを元に戻す（F8）	백그라운드 창 복원 (F8)
+aquarium_title	Screen saver	螢幕保護	スクリーンセーバー	화면 보호기
+aquarium_fresh	Freshwater	淡水水族箱	淡水水槽	민물 수족관
+aquarium_marine	Marine	海水水族箱	海水水槽	해수 수족관
+aquarium_preview	Preview	預覽	プレビュー	미리 보기
+aquarium_saver	Use as screen saver	用作螢幕保護	スクリーンセーバーにする	화면 보호기로 사용
+aquarium_wallpaper	Use as live wallpaper	用作動畫桌布	動く壁紙にする	움직이는 배경으로 사용
+aquarium_start	Start after inactivity	閒置多久後啟動	開始までの待機時間	대기 시간
+aquarium_install	Install in Apps › Media	請到應用程式的「媒體」安裝	アプリのメディアからインストール	앱의 미디어에서 설치하세요
+aquarium_late	Display sleeps first. Choose a shorter delay.	會先熄屏，請縮短啟動時間	画面オフより早く設定してください	화면 꺼짐보다 짧게 설정하세요
+aquarium_type	Screen saver type	螢幕保護類型	スクリーンセーバーの種類	화면 보호기 종류
+agent_fds	Sampler FDs left	取樣程序剩餘描述符	計測プロセスの残り FD	측정 프로세스 잔여 FD
+dispatch_process_fds	Process descriptor limit	程序描述符名額不足	プロセスの FD 上限	프로세스 FD 한도
+window_left_third	Left Third	左側三分之一	左 3 分の 1	왼쪽 3분의 1
+window_center_third	Middle Third	中間三分之一	中央 3 分の 1	가운데 3분의 1
+window_right_third	Right Third	右側三分之一	右 3 分の 1	오른쪽 3분의 1
+window_group_thirds	Three columns	三欄並排	3 列に並べる	세 열로 배치
+window_group_left_stack	One left, two right	左主窗、右側上下排列	左に 1 つ、右に上下 2 つ	왼쪽 하나, 오른쪽 위아래 둘
+window_group_grid	Four-window grid	四格排列	4 分割	창 4개 격자 배치
+agent_as	Sampler address space left	取樣程序可用位址空間	計測プロセスの残りアドレス空間	측정 프로세스 잔여 주소 공간
+dispatch_process_as	Process address space limit	程序位址空間不足	プロセスのアドレス空間上限	프로세스 주소 공간 한도
+window_group_right_stack	One right, two left	右主窗、左側上下排列	右に 1 つ、左に上下 2 つ	오른쪽 하나, 왼쪽 위아래 둘
+window_group_top_stack	One above, two below	上方主窗、下方左右排列	上に 1 つ、下に左右 2 つ	위에 하나, 아래 좌우 둘
+window_group_bottom_stack	One below, two above	下方主窗、上方左右排列	下に 1 つ、上に左右 2 つ	아래 하나, 위에 좌우 둘
+agent_battery	Battery remaining	放電中剩餘電量	放電中の残量	방전 중 잔량
+dispatch_battery	Low battery	電池電量不足	バッテリー残量低下	배터리 부족
+media_go_time	Jump to time · Ctrl+G	跳至時間 · Ctrl+G	時間を指定 · Ctrl+G	시간 이동 · Ctrl+G
+media_bad_time	Check time format and duration	請檢查時間格式和片長	形式と再生時間を確認してください	시간 형식과 길이를 확인하세요
+files_this_quarter	This quarter	本季	今四半期	이번 분기
+files_last_quarter	Last quarter	上季	前四半期	지난 분기
+files_this_year	This year	今年	今年	올해
+files_last_year	Last year	去年	昨年	작년
+files_this_quarter_short	Qtr	本季	今期	현분기
+files_last_quarter_short	Q −1	上季	前期	전분기
+files_this_year_short	Year	今年	今年	올해
+files_last_year_short	Yr −1	去年	昨年	작년
+files_long_ranges	Show quarters and years	顯示季度與年份	四半期と年を表示	분기 및 연도 표시
+timer_shorten	Shorten timer by one minute (−)	倒數減一分鐘（−）	タイマーを1分短縮（−）	타이머 1분 단축 (−)
+monitor_ram_anon_huge	Anonymous huge pages	匿名大頁面	匿名巨大ページ	익명 대용량 페이지
+monitor_ram_file_huge	File cache huge pages	檔案快取大頁面	ファイルキャッシュ巨大ページ	파일 캐시 대용량 페이지
+monitor_ram_shared_huge	Shared huge pages	共享大頁面	共有巨大ページ	공유 대용량 페이지
+monitor_ram_hugetlb	HugeTLB pool	HugeTLB 集區	HugeTLB プール	HugeTLB 풀
+files_usage_sizes	Disk size	佔用大小	ディスク使用量	디스크 크기
+files_usage_size_zero	0 B	0 B	0 B	0 B
+files_usage_size_under_1m	0 B < … < 1 MiB	0 B < … < 1 MiB	0 B < … < 1 MiB	0 B < … < 1 MiB
+files_usage_size_1m_10m	1 MiB ≤ … < 10 MiB	1 MiB ≤ … < 10 MiB	1 MiB ≤ … < 10 MiB	1 MiB ≤ … < 10 MiB
+files_usage_size_10m_100m	10 MiB ≤ … < 100 MiB	10 MiB ≤ … < 100 MiB	10 MiB ≤ … < 100 MiB	10 MiB ≤ … < 100 MiB
+files_usage_size_100m_1g	100 MiB ≤ … < 1 GiB	100 MiB ≤ … < 1 GiB	100 MiB ≤ … < 1 GiB	100 MiB ≤ … < 1 GiB
+files_usage_size_at_least_1g	≥ 1 GiB	≥ 1 GiB	≥ 1 GiB	≥ 1 GiB
+plan_filter_failures	Tool failures	曾有工具失敗	ツール失敗あり	도구 실패 기록
+window_left_two_thirds	Left Two Thirds	左側三分之二	左 3 分の 2	왼쪽 3분의 2
+window_right_two_thirds	Right Two Thirds	右側三分之二	右 3 分の 2	오른쪽 3분의 2
+yd_site_name	Site name	站台名稱	接続先名	사이트 이름
+yd_group	Edit site group	編輯站台群組	接続先グループを編集	사이트 그룹 편집
+yd_group_save	Save group	儲存群組	グループを保存	그룹 저장
+yd_group_empty	Group name (blank to ungroup)	群組名稱，留空可移出群組	グループ名（空欄で解除）	그룹 이름 (비우면 그룹 해제)
+yd_site_first	Move site to top	移到最上方	接続先を先頭に移動	사이트를 맨 위로 이동
+yd_site_save	Save or rename site	儲存站台或改名	接続先を保存・改名	사이트 저장 또는 이름 변경
+yd_site_saved	Site saved	站台已儲存	接続先を保存しました	사이트 저장됨
+yd_site_list	Saved sites	常用站台	保存した接続先	저장된 사이트
+yd_site_confirm	Remove site?	移除站台？	削除しますか？	사이트 삭제?
+yd_site_io	Site file unavailable	無法讀寫站台檔	接続先ファイルを使用できません	사이트 파일 사용 불가
+yd_site_invalid	Check address and site name	請檢查位址與站台名稱	アドレスと接続先名を確認	주소와 사이트 이름 확인
+yd_site_full	24 sites saved	站台已達 24 個上限	登録上限は24件です	사이트 24개 제한
+yd_site_search	Name, group or IP	站台、群組或 IP	接続先、グループ、IP	사이트, 그룹 또는 IP
+yd_site_empty	No matching sites	找不到符合的站台	該当する接続先がありません	일치하는 사이트가 없습니다
+alarm_minute_unit	min	分	分	분
+alarm_snooze_5	Snooze for 5 minutes	5 分鐘後再次提醒	5分後に再通知	5분 후 다시 알림
+alarm_snooze_15	Snooze for 15 minutes	15 分鐘後再次提醒	15分後に再通知	15분 후 다시 알림
+alarm_snooze_30	Snooze for 30 minutes	30 分鐘後再次提醒	30分後に再通知	30분 후 다시 알림
+alarm_cancel_snooze	Cancel snooze	取消稍後提醒	スヌーズを解除	다시 알림 취소
+window_group_rows	Three rows	三列上下排列	3 行に並べる	세 행으로 배치
+window_top_third	Top Third	上方三分之一	上 3 分の 1	위쪽 3분의 1
+window_middle_third	Middle Row	中間列三分之一	中央行 3 分の 1	중간 행 3분의 1
+window_bottom_third	Bottom Third	下方三分之一	下 3 分の 1	아래쪽 3분의 1
+window_top_two_thirds	Top Two Thirds	上方三分之二	上 3 分の 2	위쪽 3분의 2
+window_bottom_two_thirds	Bottom Two Thirds	下方三分之二	下 3 分の 2	아래쪽 3분의 2
+yd_device_id	Device ID	裝置 ID	端末 ID	장치 ID
+yd_use_id	Pair by device ID	使用裝置 ID 配對	端末 ID でペアリング	장치 ID로 페어링
+yd_id_help	Sharing sends your ID to the pairing server (default desktop.mars-cloud.com). Anyone with your ID and password can control this screen.	開啟共享會將 ID 送至配對伺服器（預設 desktop.mars-cloud.com）。取得 ID 和密碼的人可操作此螢幕。	共有すると ID をペアリングサーバー（既定 desktop.mars-cloud.com）に送信します。ID とパスワードを持つ人は画面を操作できます。	공유 시 ID를 페어링 서버(기본 desktop.mars-cloud.com)로 보냅니다. ID와 암호가 있으면 화면을 제어할 수 있습니다.
+yd_my_id	Local ID	本機 ID	自分の ID	내 ID
+yd_password	Default password	預設密碼	既定のパスワード	기본 비밀번호
+yd_password_hint	6–63 ASCII characters	6–63 個半形英數或符號	半角英数記号 6～63 文字	영문·숫자·기호 6~63자
+yd_password_saved	Default password set	已設定預設密碼	既定のパスワード設定済み	기본 비밀번호 설정됨
+yd_password_required	Set a password first	請先設定預設密碼	先にパスワードを設定してください	먼저 기본 암호를 설정하세요
+yd_password_clear	Clear default password	清除預設密碼	既定のパスワードを削除	기본 비밀번호 삭제
+yd_password_save	Save default password	儲存預設密碼	既定のパスワードを保存	기본 비밀번호 저장
+yd_settings_error	Cannot read or save settings. Check the YourDesk engine.	無法讀寫設定，請檢查 YourDesk 引擎	設定を読み書きできません。エンジンを確認してください	설정 읽기 또는 저장 실패. 엔진을 확인하세요
+yd_sharing_off	Sharing off	共享已關閉	共有オフ	공유 꺼짐
+yd_sharing_on	Sharing on	共享中	共有中	공유 중
+yd_resident	Always share	常駐共享	常時共有	상시 공유
+yd_retry	Reconnecting…	正在重新連線…	再接続中…	다시 연결 중…
+yd_resident_help	Sharing stays on after this window closes or a viewer disconnects. It resumes when the desktop unlocks.	關閉視窗或對方斷線後仍會共享。鎖定時暫停，解鎖後自動恢復。	ウィンドウを閉じたり接続が切れたりしても共有を続けます。ロック解除後に再開します。	창을 닫거나 연결이 끊겨도 공유를 유지합니다. 잠금 해제 후 다시 시작합니다.
+yd_space	Remote workspace	遠端工作空間	リモート作業環境	원격 작업 공간
+yd_settings_title	YourDesk settings	YourDesk 設定	YourDesk 設定	YourDesk 설정
+yd_settings	Settings	設定	設定	설정
+yd_all	All sites	所有站台	全サイト	모든 사이트
+yd_none	Ungrouped	未分組	未分類	그룹 없음
+yd_groups	Groups	群組	グループ	그룹
+yd_target	Paste remote ID or IP	貼上遠端 ID 或 IP	接続先 ID または IP	원격 ID 또는 IP
+yd_quick	Quick connect	快速連線	クイック接続	빠른 연결
+yd_add	＋ New site	＋ 新增站台	＋ サイト追加	＋ 사이트 추가
+yd_add_group	Add site with group	新增群組與站台	グループとサイトを追加	그룹과 사이트 추가
+yd_edit	Edit site	編輯站台	サイトを編集	사이트 편집
+yd_save	Save	儲存	保存	저장
+yd_general	General	一般設定	一般設定	일반 설정
+yd_advanced	Advanced	進階設定	詳細設定	고급 설정
+yd_security	Network security	網路安全	ネットワーク保護	네트워크 보안
+yd_stream	Streaming	串流方式	ストリーミング	스트리밍
+yd_image	Display	畫面增強	画面補正	화면 향상
+yd_mcp	MCP settings	MCP 設定	MCP 設定	MCP 설정
+yd_codec	Codec analysis	編解碼分析	コーデック情報	코덱 분석
+yd_about	About	關於	概要	정보
+yd_original	Original size (1:1)	原始尺寸（1:1）	原寸表示（1:1）	원본 크기 (1:1)
+yd_language	Language	多國語言	言語	언어
+yd_follow	Language and appearance follow AgenticOS.	語言與外觀跟隨 AgenticOS。	言語と外観は AgenticOS に従います。	언어와 모양은 AgenticOS 설정을 따릅니다.
+yd_accel	Desktop rendering	桌面繪圖	デスクトップ描画	데스크톱 렌더링
+yd_about_hint	YourDesk is updated with the AgenticOS desktop.	YourDesk 隨 AgenticOS 桌面更新。	YourDesk は AgenticOS と共に更新されます。	YourDesk는 AgenticOS와 함께 업데이트됩니다.
+yd_channel	Control channel	控制通道	制御チャネル	제어 채널
+yd_transport	Connection	連線方式	接続方法	연결 방식
+yd_encoder	Host video	被控端影像	ホスト映像	호스트 영상
+yd_decoder	Viewer decoding	控制端解碼	ビューアー復号	뷰어 디코딩
+yd_mcp_help	Manage sites and query sharing status via local tools.	本機工具可管理站台及查詢共享狀態。	ローカルツールでサイトを管理し、共有状態を確認できます。	로컬 도구로 사이트를 관리하고 공유 상태를 확인합니다.
+yd_connecting	Connecting	正在建立連線	接続中	연결 중
+yd_secure	Establishing a secure connection…	正在建立安全連線…	安全な接続を確立中…	보안 연결 설정 중…
+yd_cancel	Cancel connection	取消連線	接続をキャンセル	연결 취소

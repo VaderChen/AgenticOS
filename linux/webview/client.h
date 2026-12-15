@@ -40,5 +40,6 @@ bool webview_editor_supported(void);
 char *webview_editor_request(unsigned *id);
 void webview_editor_reply(unsigned id,const char *reply);
 void webview_editor_check_close(void);
+bool webview_slide_action(const char *action);
 bool webview_editor_notify_open(void);
 void webview_editor_pointer(unsigned kind,unsigned x,unsigned y);

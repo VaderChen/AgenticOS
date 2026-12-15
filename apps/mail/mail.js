@@ -6,7 +6,7 @@ const t = words[locale] || words.en;
 const $ = id => document.getElementById(id);
 const host = window.webkit?.messageHandlers?.documentEditor;
 const ids = {inbox:0,compose:1,refresh:2,accounts:3,lock:4,"unlock-title":5,"phrase-label":6,"unlock-hint":7,unlock:8,
-  "to-label":9,"subject-label":10,"body-label":11,send:12,add:13,"provider-label":14,"email-label":15,
+  "to-label":9,"cc-label":65,"bcc-label":66,"subject-label":10,"body-label":11,send:12,add:13,"provider-label":14,"email-label":15,
   "imap-port-label":16,"smtp-port-label":17,"secret-label":18,"account-hint":19,"save-account":20,
   "compose-title":1,"accounts-title":45,reply:28,more:29,cancel:33,"confirm-action":34,
   search:48,attach:53,forget:54};
@@ -31,7 +31,9 @@ const button = (text,action) => {
 };
 const errors = {locked:39,short_phrase:40,authentication:41,delivery_unknown:42,disabled:43,
   search_charset:56,message_limit:57,attachment_input:58,attachment_limit:59,attachment_save:60,changed:61,flag_read_only:62};
-const hasDraft = () => $("to").value || $("subject").value || $("body").value || attachments.length;
+const recipientFields = ["to","cc","bcc"];
+const draftFields = [...recipientFields,"subject","body"];
+const hasDraft = () => draftFields.some(id => $(id).value) || attachments.length;
 
 function view(name) {
   for (const [index,id] of ["unlock-pane","grid","compose-pane","accounts-pane"].entries())
@@ -46,7 +48,7 @@ function controls() {
   $("account-choice").hidden = !unlocked || !selected;
   $("unlock").disabled = $("send").disabled = $("save-account").disabled = busy;
   for (const id of ["more","folder","search","seen","attach","forget"]) $(id).disabled = busy;
-  ["to","subject","body"].forEach(id => { $(id).readOnly = busy; });
+  draftFields.forEach(id => { $(id).readOnly = busy; });
 }
 async function request(message) {
   if (!host) { status(t[46]); return null; }
@@ -290,7 +292,18 @@ $("compose-form").onsubmit = async event => {
   if (busy) return;
   const fields = Object.fromEntries(new FormData($("compose-form")));
   if (!fields.body.trim() && !attachments.length) { status(t[38]); $("body").focus(); return; }
-  if (!(await ask(t[36]+fields.to+"?"))) return;
+  const seen = new Set(), lines = [];
+  for (const id of recipientFields) {
+    if (!fields[id]) continue;
+    const addresses = fields[id].split(",").map(value => value.trim());
+    for (const address of addresses) {
+      const key = address.toLowerCase();
+      if (seen.has(key) || seen.size >= 20) { status(t[67]); $(id).focus(); return; }
+      seen.add(key);
+    }
+    lines.push($(id+"-label").textContent+" · "+addresses.join(", "));
+  }
+  if (!(await ask(t[36].trim()+"?\n\n"+lines.join("\n")))) return;
   const result = await request("mail-send\n"+JSON.stringify({op:"send",id:current,reply_id:replyId,...fields}));
   if (!result) return;
   resetDraft(); view("inbox");
@@ -343,7 +356,7 @@ window.addEventListener("agenticos-editor-open",async () => {
     const draft = JSON.parse(raw);
     if (hasDraft() && !(await ask(t[37]))) return;
     if (!(await clearDraft())) return;
-    for (const id of ["to","subject","body"]) $(id).value = draft[id];
+    for (const id of ["to","cc","subject","body"]) $(id).value = draft[id] || "";
     linkPending = true; wantsSettings = false;
     if (!openLinkDraft() && unlocked) { view("accounts"); if (!data.length) showAdd(); }
   } catch { status(t[38]); }

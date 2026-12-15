@@ -39,6 +39,7 @@ size_t clipboard_history_pinned_count(void);
 const char *clipboard_history_text(size_t index);
 bool clipboard_history_set_pinned(size_t index,bool pinned);
 bool clipboard_history_restore(size_t index);
+bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision);
 void clipboard_history_remove(size_t index);
 void clipboard_history_clear(void);
 void clipboard_history_clear_unpinned(void);

@@ -302,9 +302,13 @@ struct DesktopInstallation: Sendable {
         return manifest
     }
 
-    private static func mergeDesktopFiles(from source: URL, into destination: URL) throws {
+    private static func mergeDesktopFiles(from source: URL, into destination: URL, relative: String = "") throws {
         let manager = FileManager.default
         for entry in try manager.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
+            let path = relative + entry.lastPathComponent
+            // 每套環境的識別碼與信任設定由客體管理，更新包不得覆蓋。
+            if path == "etc/machine-id" || path == "etc/ssl/certs/ca-certificates.crt" ||
+                path == "etc/ssl/certs/.agenticos-ca.sha256" { continue }
             let target = destination.appending(path: entry.lastPathComponent)
             let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             var info = stat()
@@ -315,7 +319,7 @@ struct DesktopInstallation: Sendable {
                 } else {
                     try manager.createDirectory(at: target, withIntermediateDirectories: false)
                 }
-                try mergeDesktopFiles(from: entry, into: target)
+                try mergeDesktopFiles(from: entry, into: target, relative: path + "/")
             } else {
                 // 解包與合併都在同一檔案系統的暫存目錄內，可直接移入檔案並取代舊項目。
                 guard !exists || info.st_mode & S_IFMT != S_IFDIR else { throw InstallationError.invalidDirectory }

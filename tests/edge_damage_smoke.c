@@ -22,6 +22,11 @@ static int test_ioctl(int fd,unsigned long request,...) {
     if(request==FBIOPAN_DISPLAY)atomic_fetch_add(&pans,1);
     return 0;
 }
+/* 靜態背景、無待處理的 KMS 翻頁，連結 linux/theme.c 取得實際色彩。 */
+bool wallpaper_video_owns_dma(void){return false;}
+void wallpaper_video_fallback(void){}
+bool graphics_supports_video_effects(void){return false;}
+int display_kms_pending_fd(const struct DisplayKms *kms){(void)kms;return -1;}
 void webview_desktop_ready(void){}
 bool power_waiting(void){return false;}
 bool screen_guard_active(void){return false;}

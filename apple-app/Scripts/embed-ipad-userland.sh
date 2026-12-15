@@ -21,6 +21,7 @@ else
 fi
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
+/usr/bin/python3 "$SRCROOT/Scripts/package-guest-ca.py" "$app/LinuxUserland/guest-ca.pem"
 cp "$SRCROOT/../linux/voice/spatial-alsa.conf" "$app/LinuxUserland/"
 # 只在本機明確準備了瀏覽器套件時加入。
 if [ -f "$SRCROOT/.build/BrowserRuntime.tar.gz" ]; then

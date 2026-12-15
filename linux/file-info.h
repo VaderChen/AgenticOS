@@ -39,10 +39,11 @@ struct UsageRank {
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
 };
-enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT };
-enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_DUPLICATES };
+enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT, USAGE_EMPTY_REPORT, USAGE_SIZE_REPORT };
+enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_SIZES, USAGE_EMPTY, USAGE_DUPLICATES };
 enum DuplicateSummary { DUP_GROUPS, DUP_BYTES, DUP_ERRORS, DUP_MOUNTS, DUP_LIMITED, DUP_SHOWN, DUP_FIELDS };
-static const struct { const char *key; unsigned title; } usage_types[] = {
+struct UsageLabel { const char *key; unsigned title; };
+static const struct UsageLabel usage_types[] = {
   {"images",T_files_usage_images}, {"audio",T_files_usage_audio}, {"video",T_files_usage_video},
   {"documents",T_files_usage_documents}, {"archives",T_files_usage_archives},
   {"packages",T_files_usage_packages}, {"disk-images",T_files_usage_disk_images},
@@ -55,10 +56,19 @@ struct UsageTypes {
   int count, top;
   struct { uint64_t bytes, items; unsigned title; } rows[USAGE_TYPE_LIMIT];
 };
-static const struct { const char *key; unsigned title; } usage_ages[] = {
+static const struct UsageLabel usage_ages[] = {
   {"week",T_files_usage_age_week}, {"month",T_files_usage_age_month}, {"year",T_files_usage_age_year},
   {"older",T_files_usage_age_older}, {"future",T_files_usage_age_future}, {"unknown",T_files_usage_age_unknown},
 };
+static const struct UsageLabel usage_sizes[] = {
+  {"zero",T_files_usage_size_zero},
+  {"under_1m",T_files_usage_size_under_1m},
+  {"1m_10m",T_files_usage_size_1m_10m},
+  {"10m_100m",T_files_usage_size_10m_100m},
+  {"100m_1g",T_files_usage_size_100m_1g},
+  {"at_least_1g",T_files_usage_size_at_least_1g},
+};
+enum { USAGE_SIZE_LIMIT = sizeof usage_sizes / sizeof usage_sizes[0] };
 enum { USAGE_AGE_LIMIT = sizeof usage_ages / sizeof usage_ages[0], USAGE_AGE_RANK_LIMIT = 8 };
 struct UsageGroups {
   struct UsageTypes buckets;
@@ -126,10 +136,10 @@ struct FileInfo {
   char *acl;
   int acl_rows;
   const char *permission_stamp;
-  struct UsageRank *rank, *files_rank;
+  struct UsageRank *rank, *files_rank, *empty_rank;
   struct UsageRank *duplicates;
   struct UsageGroups *types;
-  struct UsageGroups *ages;
+  struct UsageGroups *ages, *sizes;
   enum UsageTab usage_tab;
   struct FileUsers *users;
   uint64_t users_mount;
@@ -309,9 +319,11 @@ static inline void file_info_free(struct FileInfo *info) {
   file_comparison_clear(&info->comparison);
   usage_rank_free(info->rank);
   usage_rank_free(info->files_rank);
+  usage_rank_free(info->empty_rank);
   usage_rank_free(info->duplicates);
   usage_groups_free(info->types);
   usage_groups_free(info->ages);
+  usage_groups_free(info->sizes);
   free(info->users);
   free(info->scan.output);
   free(info);
@@ -402,10 +414,12 @@ static inline bool file_info_has_field(const struct FileInfo *info, enum InfoFie
 
 static inline struct UsageGroups *file_info_groups(const struct FileInfo *info) {
   if (info->usage_tab == USAGE_TYPES) return info->types;
+  if (info->usage_tab == USAGE_SIZES) return info->sizes;
   return info->usage_tab == USAGE_AGES ? info->ages : NULL;
 }
 
 static inline struct UsageRank *file_info_rank(const struct FileInfo *info) {
+  if (info->usage_tab == USAGE_EMPTY) return info->empty_rank;
   if (info->usage_tab == USAGE_DUPLICATES) return info->duplicates;
   struct UsageGroups *groups = file_info_groups(info);
   if (groups) return groups->open ? groups->files[groups->selected] : NULL;

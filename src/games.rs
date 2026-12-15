@@ -10,6 +10,7 @@ pub(crate) enum Game {
     Gomoku,
     Go,
     Mines,
+    Starlight,
     Sample,
 }
 
@@ -18,10 +19,11 @@ const GRID: &str = include_str!("../apps/games/grid.js");
 const SAMPLE: &str = include_str!("../linux/sdk/samples/system-ai/system-ai.aosapp");
 
 impl Game {
-    const fn board_sizes(self) -> &'static [usize] {
+    pub(crate) const fn board_sizes(self) -> &'static [usize] {
         match self {
             Self::Gomoku => &[11, 13, 15],
             Self::Go => &[9, 13, 19],
+            Self::Starlight => crate::starlight::SIZES,
             Self::Mines => &[9, 12, 16],
             Self::Sample => &[15],
         }
@@ -35,6 +37,11 @@ impl Game {
                 ["Gomoku", "五子棋", "五目並べ", "오목"],
             ),
             Self::Go => ("games.go", "go", ["Go", "圍棋", "囲碁", "바둑"]),
+            Self::Starlight => (
+                "games.starlight",
+                "starlight",
+                ["Starlight Circuit", "星光迴路", "星の回路", "별빛 회로"],
+            ),
             Self::Mines => (
                 "games.minesweeper",
                 "mines",
@@ -58,7 +65,11 @@ impl Game {
             return apps::parse(SAMPLE);
         }
         let (id, game, names) = self.data();
-        let (rules, controller, labels) = if self == Self::Mines {
+        let circuits;
+        let (rules, controller, labels) = if self == Self::Starlight {
+            circuits = crate::starlight::circuits().to_string();
+            ("", include_str!("../apps/games/starlight.js"), circuits.as_str())
+        } else if self == Self::Mines {
             (
                 include_str!("../apps/games/mines-rules.js"),
                 include_str!("../apps/games/mines.js"),
@@ -87,7 +98,11 @@ impl Game {
             )?;
         }
         let view = AppView::Web {
-            html: GAME_PAGE
+            html: if self == Self::Starlight {
+                GAME_PAGE.replace("</style>", concat!(include_str!("../apps/games/starlight.css"), "</style>"))
+            } else {
+                GAME_PAGE.to_owned()
+            }
                 .replace("__GAME__", game)
                 .replace("__LABELS__", labels)
                 .replace("__BOARD_SIZES__", &options)
@@ -104,7 +119,7 @@ impl Game {
         view.validate()?;
         Ok(Manifest {
             format: 1,
-            revision: if self == Self::Mines { 4 } else { 3 },
+            revision: if self == Self::Mines { 8 } else { 7 },
             id: id.into(),
             name: crate::LANGUAGES
                 .into_iter()
@@ -132,7 +147,7 @@ impl Game {
 }
 
 pub(crate) fn bundled() -> anyhow::Result<Vec<Manifest>> {
-    [Game::Gomoku, Game::Go, Game::Mines]
+    [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight]
         .into_iter()
         .map(Game::manifest)
         .collect()
@@ -148,7 +163,7 @@ pub(crate) struct MoveRequest {
 
 impl MoveRequest {
     pub(crate) fn parse(game: Game, input: &str) -> Option<Self> {
-        if input.len() > 512 || game == Game::Mines {
+        if input.len() > 512 || matches!(game, Game::Mines | Game::Starlight) {
             return None;
         }
         let (id, message) = input.split_once('|')?;
@@ -232,7 +247,7 @@ mod tests {
     use super::*;
     #[test]
     fn bundled_manifests_fit_the_webview_and_only_trusted_games_offer_ai() {
-        for game in [Game::Gomoku, Game::Go, Game::Mines] {
+        for game in [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight] {
             let manifest = game.manifest().unwrap();
             apps::parse(&serde_json::to_string(&manifest).unwrap()).unwrap();
             let Some(AppView::Web { html, .. }) = &manifest.view else {
@@ -250,7 +265,7 @@ mod tests {
             };
             assert_eq!(
                 Game::trusted(&package).is_some(),
-                package.manifest.id != "games.minesweeper"
+                matches!(game, Game::Gomoku | Game::Go)
             );
         }
         assert_eq!(Game::Sample.manifest().unwrap().id, "samples.system-ai");

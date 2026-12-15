@@ -18,17 +18,18 @@ use std::{
 };
 
 const USAGE: &str = "用法
-  agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態]
-    [--contains 片段] [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
+  agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態] [--unresolved]
+    [--contains 片段] [--pointer JSON位置 [--equals JSON值 | --where 條件] [--source result|stdout]]
     [--offset 筆數 | --watch] [--limit 1–250] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 [--thread 識別碼] [--page 頁碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --transform 步驟 [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-json [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-file [--thread 識別碼] [--data-dir 目錄]
+  agenticos --tool-log --field-stats --pointer JSON位置 [--source result|stdout] [--where 條件] [清單篩選條件]
   agenticos --tool-log --summary-json [清單篩選條件，無須分頁]
   agenticos --tool-log --audit-json [--thread 識別碼] [--latest-question | --question 訊息索引]
     [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
-    [--pointer JSON位置 [--equals JSON值] [--source result|stdout]]
+    [--pointer JSON位置 [--equals JSON值 | --where 條件] [--source result|stdout]]
   agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組|end|before:位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --pointer JSON位置 [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--key 每筆識別欄位路徑] [--source result|stdout]
@@ -41,9 +42,11 @@ const USAGE: &str = "用法
   指定 --offset end 從最後一筆往前搜尋。續查請將 next_offset 原樣傳給 --offset。
   --pointer 查工具結果中的 JSON 值。預設查原始結果，--source stdout 查標準輸出中的 JSON。
   清單使用 --pointer 時會篩選含該欄位的結果。--equals 比對 JSON 原有型別及值。
+  --where '>=80' 依數字篩選，支援 >、>=、<、<=。'!=false' 比對同型別純量不相等，'~\"timeout\"' 搜尋字串片段。
   --export-file 將已確認的 AgenticFS 寫入內容原樣輸出至標準輸出。
   --export-folder 將指定回答的成果一起儲存至個人報告目錄。
   --audit-json 依紀錄順序匯出篩選範圍的執行狀態與查閱參照。
+  --unresolved 配合 --latest-question 或 --question，僅列出重試後仍待確認、失敗或中斷未派送的操作。
   狀態可用 running、returned、failed、not_dispatched、outcome_unknown、state_verified。";
 const LIST_HEADER: &str = "參照\t工具\t狀態\t耗時（ms）\t紀錄時間（UTC）\t來源";
 
@@ -66,6 +69,7 @@ impl LogStatus {
 struct Options {
     thread: Option<String>,
     latest: bool,
+    unresolved: bool,
     question: Option<usize>,
     name: Option<String>,
     state: Option<LogStatus>,
@@ -87,6 +91,7 @@ struct Options {
     export_file: bool,
     audit: bool,
     summary: bool,
+    field_stats: bool,
     outputs: Option<usize>,
     export_folder: bool,
     directory: Option<PathBuf>,
@@ -142,7 +147,7 @@ impl Options {
                     tool_result::validate_pointer(&pointer)?;
                     options.pointer = Some(pointer);
                 }
-                "--equals" if options.equals.is_none() => options.equals = Some(value()?),
+                "--equals" | "--where" if options.equals.is_none() => options.equals = Some(value()?),
                 "--source" if options.source.is_none() => options.source = Some(value()?.parse()?),
                 "--page" if options.page.is_none() => {
                     let page = value()?.parse::<usize>().context("頁碼須為整數")?;
@@ -152,6 +157,11 @@ impl Options {
                 "--watch" if !options.watch => options.watch = true,
                 "--export-json" if !options.export => options.export = true,
                 "--export-file" if !options.export_file => options.export_file = true,
+                "--field-stats" if !options.summary => {
+                    options.summary = true;
+                    options.field_stats = true;
+                }
+                "--unresolved" if !options.unresolved => options.unresolved = true,
                 "--summary-json" if !options.summary => options.summary = true,
                 "--audit-json" if !options.audit => options.audit = true,
                 "--outputs" if options.outputs.is_none() => {
@@ -167,6 +177,11 @@ impl Options {
                 _ => bail!("{USAGE}"),
             }
         }
+        ensure!(!options.unresolved || ((options.latest || options.question.is_some())
+            && !options.watch && !options.audit && options.result.is_none() && options.outputs.is_none()
+            && options.state != Some(LogStatus::Running)),
+            "--unresolved 僅適用於指定提問的清單或摘要，不含執行中紀錄");
+        ensure!(!options.field_stats || options.pointer.is_some(), "數值統計須指定 --pointer");
         ensure!(
             !options.summary || (!options.audit && !options.watch && options.offset.is_none()
                 && options.limit.is_none() && options.result.is_none() && options.outputs.is_none()
@@ -179,7 +194,7 @@ impl Options {
         );
         ensure!(
             options.equals.is_none() || (options.pointer.is_some() && options.result.is_none()),
-            "--equals 須搭配工具清單的 --pointer"
+            "--equals 或 --where 須搭配工具清單的 --pointer"
         );
         ensure!(
             options.source.is_none() || options.pointer.is_some() || options.compare.is_some(),
@@ -355,6 +370,11 @@ fn write_list(
     let query = options.name.as_deref().unwrap_or("");
     let output_query = options.output_query()?;
     let field_query = options.field_query()?;
+    let remaining = options.unresolved.then(|| crate::tool_outcome::review_filter(
+        snapshot.observations.iter().chain(&snapshot.checkpoint).filter(|record| {
+            listed(record, thread) && runs.as_ref().is_some_and(|runs| runs.contains(&record.run.as_str()))
+        })
+    ));
     let observations = snapshot
         .running
         .iter()
@@ -372,8 +392,10 @@ fn write_list(
     let mut total = 0usize;
     let mut entries = Vec::with_capacity(if options.summary { 0 } else { limit });
     let mut summary = tool_result::HistorySummary::default();
+    let mut stats = tool_result::FieldStats::default();
     for (index, running, record) in observations {
-        if !listed(record, thread)
+        if remaining.as_ref().is_some_and(|keep| running || !keep(record))
+            || !listed(record, thread)
             || runs
                 .as_ref()
                 .is_some_and(|runs| !runs.contains(&record.run.as_str()))
@@ -397,7 +419,9 @@ fn write_list(
                 Some(query) => match query.select(record) { Some(value) => Some(value), None => continue },
                 None => None,
             };
-            if options.summary {
+            if options.field_stats {
+                stats.add(field.context("數值統計須指定欄位")?)?;
+            } else if options.summary {
                 summary.add(record, outcome.status());
             } else if in_page {
                 let id = index.map_or_else(
@@ -412,7 +436,11 @@ fn write_list(
         total += 1;
     }
     if options.summary {
-        serde_json::to_writer(&mut *out, &summary.finish())?;
+        if options.field_stats {
+            serde_json::to_writer(&mut *out, &stats)?;
+        } else {
+            serde_json::to_writer(&mut *out, &summary.finish())?;
+        }
         writeln!(out)?;
         return Ok(());
     }
@@ -929,6 +957,39 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_history_resolves_before_filtering() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let first = store.begin_reply(thread.clone(), Message {
+            role:"user".into(), content:"核對工作進度".into(),
+        })?;
+        let call = |id:&str, target:&str, value:Value| {
+            let mut r = record(&thread, &first.run, "probe", value.to_string());
+            r.call = id.into();
+            r.arguments = format!("cli {}", json!({"target":target}));
+            r
+        };
+        let fail = json!({"error":"missing"});
+        store.append_observations([
+            call("a","A",fail.clone()), call("b","B",fail.clone()),
+            call("c","C",json!({"execution_state":"outcome_unknown"})),
+            call("d","A",json!({"ok":true})), call("e","C",json!({"ok":true})),
+        ])?;
+        store.finish_reply(first, "已檢查".into())?;
+        let snap = ToolLogSnapshot::read(dir.path())?;
+        let parse = |args:&[&str]| Options::parse(args.iter().map(|s|s.to_string()));
+        let filtered = parse(&["--latest-question","--unresolved","--state","failed","--contains","missing"])?.unwrap();
+        assert_eq!(list(&snap, &thread, filtered)?["total"], 1);
+        let stats = list(&snap, &thread, parse(&["--question","1","--unresolved","--summary-json"])?.unwrap())?;
+        assert_eq!(stats["total"], 2);
+        assert_eq!(stats["status_counts"]["outcome_unknown"], 1);
+        assert!(parse(&["--unresolved"]).is_err());
+        assert!(parse(&["--unresolved","--latest-question","--watch"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn summary_groups_namespaces_and_counts_tools_beyond_the_first_page() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -1203,6 +1264,11 @@ mod tests {
             not_run,
         ])?;
         let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let fragment = list(&snapshot, &thread, query(&["--where", r#"~"als""#])?)?;
+        assert_eq!(fragment["total"], 1);
+        assert_eq!(fragment["entries"][0]["name"], "power_status");
+        assert!(query(&["--where", ">null"]).is_err());
+        assert!(query(&["--where", ">2", "--equals", "3"]).is_err());
         let found = list(&snapshot, &thread, query(&["--equals", "false"])?)?;
         assert_eq!(found["total"], 1);
         assert_eq!(found["entries"][0]["name"], "hardware_sensors");

@@ -10,7 +10,7 @@ function node(tag,text,cls){
 }
 function status(text,error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function clearImages(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
-let accountKey="",attachmentURL="";
+let accountKey="",attachmentURL="",attachment=null;
 function setting(key,fallback){
  if(!accountKey)return fallback;
  try{return localStorage.getItem(accountKey+key)??fallback}catch{return fallback}
@@ -22,10 +22,78 @@ function restoreSelect(select,key,fallback){
  const value=setting(key,fallback);
  select.value=[...select.options].some(o=>!o.disabled&&o.value===value)?value:fallback;
 }
+const canEdit=f=>["image/png","image/jpeg","image/webp"].includes(f.type);
+let faceBox=null, draftBox=null, origin=null;
+const editModel="qwen-image-edit-2511-uncensored";
+function editControls(){
+ const photo=attachment&&canEdit(attachment);
+ const face=$("keepFace").checked;
+ $("preserve").hidden=mode!=="generate"||(!photo&&$("model").value!==editModel);
+ $("markFace").hidden=!face||!photo;
+ $("markFace").textContent=t(faceBox?"已框選臉部":"框選臉部");
+ $("keepNote").hidden=!face&&!$("keepPose").checked;
+ $("keepNote").textContent=t(face&&faceBox?"框內保留原圖，框外由模型編輯。":"模型會盡量維持原貌，仍可能有差異。");
+}
+for(const key of ["keepFace","keepPose"])$(key).onchange=()=>{
+ rememberSetting(key,$(key).checked?"1":"0");
+ editControls();
+};
+const canvas=$("faceCanvas");
+function drawRegion(){
+ const ctx=canvas.getContext("2d"),img=$("preview"),w=canvas.width,h=canvas.height;
+ const scale=Math.max(w/img.naturalWidth,h/img.naturalHeight);
+ const sw=Math.min(img.naturalWidth,Math.max(1,Math.round(w/scale)));
+ const sh=Math.min(img.naturalHeight,Math.max(1,Math.round(h/scale)));
+ ctx.clearRect(0,0,w,h);
+ ctx.drawImage(img,Math.floor((img.naturalWidth-sw)/2),Math.floor((img.naturalHeight-sh)/2),sw,sh,0,0,w,h);
+ if(draftBox){
+  const [x,y,r,b]=draftBox.map((v,i)=>v*(i%2?h:w)/10000);
+  ctx.fillStyle="#102d5077";ctx.beginPath();ctx.rect(0,0,w,h);ctx.rect(x,y,r-x,b-y);ctx.fill("evenodd");
+  ctx.strokeStyle="white";ctx.lineWidth=Math.max(w,h)/180;ctx.strokeRect(x,y,r-x,b-y);
+  ctx.strokeStyle="#1866cf";ctx.lineWidth/=2;ctx.strokeRect(x,y,r-x,b-y);
+ }
+ $("saveBox").disabled=!draftBox||draftBox[2]-draftBox[0]<100||draftBox[3]-draftBox[1]<100;
+}
+$("markFace").onclick=()=>{
+ const img=$("preview");
+ if(!img.naturalWidth)return report(Error(t("讀取原圖失敗")));
+ [canvas.width,canvas.height]=$("resolution").value.split("x").map(Number);
+ draftBox=faceBox;origin=null;drawRegion();$("region").showModal();canvas.focus();
+};
+function point(e){
+ const rect=canvas.getBoundingClientRect();
+ return [(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height].map(v=>Math.round(Math.min(1,Math.max(0,v))*10000));
+}
+canvas.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0)return;
+ canvas.setPointerCapture(e.pointerId);origin=point(e);
+};
+canvas.onpointermove=e=>{
+ if(!origin||!e.isPrimary)return;
+ const [x,y]=point(e),[a,b]=origin;
+ draftBox=[Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y)];
+ drawRegion();
+};
+canvas.onpointerup=e=>{if(e.isPrimary){canvas.onpointermove(e);origin=null}};
+canvas.onpointercancel=()=>{origin=null;draftBox=faceBox;drawRegion()};
+canvas.onkeydown=e=>{
+ const step=e.shiftKey?500:100;
+ const moves={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,-step],ArrowDown:[0,step]};
+ if(!Object.hasOwn(moves,e.key))return;
+ e.preventDefault();
+ const [dx,dy]=moves[e.key], [x,y,r,b]=draftBox||[3000,2000,7000,6000];
+ const next=[x+(e.altKey?0:dx),y+(e.altKey?0:dy),r+dx,b+dy];
+ if(next.every(v=>v>=0&&v<=10000)&&next[2]-next[0]>=100&&next[3]-next[1]>=100){draftBox=next;drawRegion()}
+};
+$("saveBox").onclick=()=>{faceBox=draftBox;$("region").close();editControls()};
+$("resetBox").onclick=()=>{faceBox=null;$("region").close();editControls()};
+$("cancelBox").onclick=()=>$("region").close();
+$("region").onclose=()=>{origin=draftBox=null;canvas.width=canvas.height=0};
 function clearAttachment(){
+ faceBox=null;if($("region").open)$("region").close();
  if(attachmentURL)URL.revokeObjectURL(attachmentURL);
  attachmentURL="";$("preview").removeAttribute("src");$("attachment").hidden=true;
- $("file").value="";$("file").hidden=false;
+ attachment=null;$("file").value="";$("filename").textContent="";editControls();
 }
 function reset(){
  accountKey="";clearAttachment();
@@ -83,42 +151,69 @@ async function list(cursor=0){
  }
  if(result.next_cursor){const b=node("button",t("更多對話"));b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
 }
-let profileKey="",imageModel="";
+let profileKey="",profile=null;
 function updateModel(){
- const name=mode==="generate"?imageModel:$("effort").title;
- $("connected").title=name;
- $("connected").textContent=name||(mode==="generate"&&profileKey!=="null"?t("尚未設定生圖模型"):"—");
-}
-function applyProfile(profile){
- const key=JSON.stringify(profile);
- if(key===profileKey)return;
+ const image=mode==="generate", picker=$("model");
+ const active=(image?profile?.image_model:profile?.model)||"";
+ const names=image?[...(profile?.image_models||[])]:(profile?.models||[]).map(m=>m.name);
+ if(active&&!names.includes(active))names.unshift(active);
+ picker.replaceChildren(...names.map(n=>new Option(n,n)));
+ if(!names.length)picker.add(new Option(image?t("尚未設定生圖模型"):"—",""));
+ picker.disabled=names.length<2;
+ restoreSelect(picker,"model."+mode,active||names[0]||"");
+ picker.title=picker.value;editControls();
+ const name=image?profile?.model:picker.value;
+ const efforts=profile?.models?.find(m=>m.name===name)?.efforts||profile?.efforts;
  const select=$("effort");
- profileKey=key;select.value="auto";
  for(const option of select.options){
-  option.hidden=option.disabled=option.value!=="auto"&&!profile?.efforts?.includes(option.value);
+  option.hidden=option.disabled=option.value!=="auto"&&!efforts?.includes(option.value);
  }
- select.title=profile?.model||"";
+ select.title=name||"";
  restoreSelect(select,"effort."+select.title,"auto");
- imageModel=profile?.image_model||"";updateModel();
+}
+$("model").onchange=()=>{rememberSetting("model."+mode,$("model").value);updateModel()};
+function applyProfile(data){
+ const key=JSON.stringify(data);
+ if(profileKey===key)return;
+ profileKey=key;profile=data;updateModel();
 }
 applyProfile(null);
 function selectMode(m){
+ $("file").accept=m==="chat"?"":"image/png,image/jpeg,image/webp";
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
  $("modes").value=m;updateModel();
  $("prompt").placeholder={chat:t("輸入訊息…"),generate:t("描述要生成的畫面或希望修改的地方…")}[m];
 }
 $("modes").onchange=()=>{selectMode($("modes").value);rememberSetting("mode",mode)};
-$("resolution").onchange=()=>rememberSetting("size",$("resolution").value);
+$("resolution").onchange=()=>{faceBox=null;editControls();rememberSetting("size",$("resolution").value)};
 $("effort").onchange=()=>rememberSetting("effort."+$("effort").title,$("effort").value);
-$("clear").onclick=()=>{clearAttachment();$("file").focus()};
-$("file").onchange=()=>{
- const file=$("file").files[0];if(!file)return clearAttachment();
- if(file.size>8*1024*1024){clearAttachment();return report(Error(t("圖片上限為 8 MiB。")))}
- if(attachmentURL)URL.revokeObjectURL(attachmentURL);
- const url=attachmentURL=URL.createObjectURL(file);
- $("preview").onerror=()=>{if(attachmentURL===url){clearAttachment();report(Error(t("讀取原圖失敗")))}};
- $("preview").src=url;$("file").hidden=true;$("attachment").hidden=false;
-};
+$("attach").onclick=()=>$("file").click();
+$("clear").onclick=()=>{clearAttachment();$("attach").focus()};
+
+function attach(files){
+ if(!files.length)return;
+ if(files.length!==1)return report(Error(t("一次只能加入一個附件。")));
+ const file=files[0];
+ if(!file.size||file.size>8*1024*1024)return report(Error(t("附件不可為空，大小上限為 8 MiB。")));
+ if(mode==="generate"&&!canEdit(file))return report(Error(t("請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。")));
+ clearAttachment();attachment=file;editControls();
+ $("attachment").hidden=false;
+ $("filename").hidden=canEdit(file);$("preview").hidden=!canEdit(file);
+ $("filename").textContent=file.name;
+ if(canEdit(file)){
+  const url=attachmentURL=URL.createObjectURL(file);
+  $("preview").onerror=()=>{if(attachmentURL===url){clearAttachment();report(Error(t("讀取原圖失敗")))}};
+  $("preview").src=url;
+ }
+ $("prompt").focus();
+}
+$("file").onchange=()=>{attach($("file").files);$("file").value=""};
+$("composer").addEventListener("paste",e=>{
+ const data=e.clipboardData;
+ if(!data)return;
+ const files=data.files.length?data.files:Array.from(data.items||[]).filter(i=>i.kind==="file").map(i=>i.getAsFile()).filter(Boolean);
+ if(files.length){e.preventDefault();attach(files)}
+});
 $("menu").onclick=()=>$("sidebar").classList.toggle("open");
 $("chat").addEventListener("click",e=>{if(e.target!==$("menu"))$("sidebar").classList.remove("open")});
 $("new").onclick=()=>choose("");
@@ -127,6 +222,7 @@ function choose(id,title=t("新對話")){
  epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
  clearAttachment();$("composer").reset();
+ for(const key of ["keepFace","keepPose"])$(key).checked=setting(key,"0")==="1";
  const migrated=new Map([["640x384","768x432"],["384x640","432x768"],["1280x768","1280x720"],["768x1280","720x1280"]]).get(setting("size",""));
  if(migrated)rememberSetting("size",migrated);
  restoreSelect($("resolution"),"size","512x512");
@@ -190,7 +286,7 @@ function message(m,seq,prior){
  el.append(node("b",m.role==="user"?t("你"):"Agent"));
  const match=m.role==="assistant"&&m.content.match(/\x60[^\n\x60]*\/(agenticos-[a-f0-9-]{36}\.png)\x60\s*$/);
  let text=m.content;
- if(m.role==="user")text=text.replace(/^\/(?:(?:image|generate)\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)(?:--size\s+\d+x\d+\s+)?/,"");
+ if(m.role==="user")text=text.replace(/^\/(?:(?:image|generate)\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)(?:--model\s+[\w.-]+\s+)?(?:--size\s+\d+x\d+\s+)?(?:--preserve\s+(?:face|pose|both)\s+)?(?:--face-box\s+[\d,]+\s+)?/,"");
  if(match)text=prior?.content.startsWith("/edit-image ")?t("圖片已經修改好了，點選縮圖就能查看原圖。"):t("圖片已經生成好了，點選縮圖就能查看原圖。");
  if(m.role==="assistant")el.append(markdown(text));else el.append(document.createTextNode(text));
  if(match){
@@ -246,20 +342,31 @@ function readImage(file){
 }
 $("composer").onsubmit=async e=>{
  e.preventDefault();if(busy||!$("prompt").value.trim())return;
- const seq=epoch,body={thread,mode,text:$("prompt").value};
+ const seq=epoch,body={thread,mode,text:$("prompt").value,model:$("model").value};
  busy=true;clearTimeout(timer);$("send").disabled=true;status(t("正在送出…"));
  try{
-  const file=$("file").files[0];
-  if(mode==="chat")body.effort=$("effort").value;
+  const file=attachment;
+  if(mode==="chat"){
+   body.effort=$("effort").value;
+   if(file){body.file=file.name;body.data=await readImage(file)}
+  }
   else{
    body.size=$("resolution").value;
-   if(file){body.mode="edit";body.data=await readImage(file)}
+   if(body.model===editModel||file){
+    body.mode="edit";
+    if($("keepFace").checked){
+     body.keepFace=true;
+     if(file&&faceBox)body.faceBox=faceBox;
+    }
+    if($("keepPose").checked)body.keepPose=true;
+   }
+   if(file){if(!canEdit(file))throw Error(t("請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。"));body.data=await readImage(file)}
   }
   if(seq!==epoch)return;
   progress({},body.text);
   const result=await api("send",body);
   if(seq!==epoch)return;
-  epoch++;thread=result.thread_id;if(body.mode==="edit"&&$("file").files[0]===file)clearAttachment();
+  epoch++;thread=result.thread_id;if(file&&attachment===file)clearAttachment();
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
   list().catch(report);status(t("Agent 已接收"));timer=setTimeout(refresh,300);

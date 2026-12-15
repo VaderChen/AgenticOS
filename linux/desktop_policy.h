@@ -1,6 +1,9 @@
 #pragma once
 #include "controls.h"
 #include <stdint.h>
+#include <stddef.h>
+
+int64_t desktop_parse_timecode(const char *data, size_t len);
 
 struct DesktopWindowGeometry {
   struct ControlRect frame;

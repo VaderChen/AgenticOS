@@ -33,6 +33,7 @@ const launcher = "/usr/local/libexec/agenticos-local-ai-server"
 
 type engine struct {
 	key    string
+	name   string
 	cmd    *exec.Cmd
 	done   chan struct{}
 	socket string
@@ -118,15 +119,12 @@ func (p *pool) enter(w http.ResponseWriter, r *http.Request) bool {
 func freeMiB() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits").Output()
+	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,memory.free", "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return -1
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		return -1
-	}
-	return n
+	visible, specified := os.LookupEnv("CUDA_VISIBLE_DEVICES")
+	return selectedMiB(string(b), visible, specified)
 }
 
 // 相同模型直接重用。只有已知顯存不足時才釋放另一個閒置引擎。
@@ -155,6 +153,10 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "需要本機推論授權", 401)
 		return
 	}
+	if r.URL.Path == "/pool" || strings.HasPrefix(r.URL.Path, "/pool/") {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method == "GET" && (r.URL.Path == "/v1/models" || r.URL.Path == "/models") {
 		w.Header().Set("Content-Type", "application/json")
 		item := map[string]any{"id": p.alias, "name": p.alias, "object": "model", "owned_by": "local"}
@@ -168,7 +170,7 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 	e := &p.text
 	warm, free := prepare(e, &p.image, p.model, e.peak+512)
 	if !warm {
-		if err := e.start(r.Context(), p.model, p.args); err != nil {
+		if err := e.start(r.Context(), p.model, currentBudget(r.Context()).textArgs(p.args)); err != nil {
 			http.Error(w, "文字模型啟動失敗", 503)
 			return
 		}
@@ -191,6 +193,7 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "模型尚未就緒", 503)
 			return
 		}
+		e.name = p.model
 		exec.Command(launcher, "--register-runtime", strconv.Itoa(e.cmd.Process.Pid), "cuda", p.device, p.model).Run()
 	}
 	proxy := httputil.ReverseProxy{Transport: e.transport(), Rewrite: func(q *httputil.ProxyRequest) { q.Out.URL.Scheme = "http"; q.Out.URL.Host = "localhost" }, FlushInterval: -1}
@@ -205,12 +208,13 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 }
 
 type profile struct {
-	Exe, LLM, VAE, Sigmas string
-	Model                 string `json:"model_name"`
-	Diffusion             string `json:"diffusion_model"`
-	Args                  []string
+	Exe, LLM, VAE, Sigmas, Vision string
+	Model                         string `json:"model_name"`
+	Diffusion                     string `json:"diffusion_model"`
+	Args                          []string
 }
 type job struct {
+	Slot                string
 	Prompt              string
 	Width, Height, Seed int
 	Source              string
@@ -228,43 +232,83 @@ func (p *pool) render(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-p.gate }()
-	data, err := os.ReadFile(config)
+	path := config
+	switch j.Slot {
+	case "":
+	case "image", "z-image", "qwen-edit", "chroma", "ernie":
+		path = filepath.Join(filepath.Dir(filepath.Dir(config)), j.Slot, "images.json")
+	default:
+		http.Error(w, "圖片模型不存在", 400)
+		return
+	}
+	data, err := os.ReadFile(path)
 	var cfg profile
 	if err != nil || json.Unmarshal(data, &cfg) != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != j.Key || len(cfg.Args) < 2 || cfg.Args[0] != "--backend" || !strings.EqualFold(cfg.Args[1], p.device) {
 		http.Error(w, "生圖設定已變動", 409)
 		return
 	}
-	need := 2048
-	for _, path := range []string{cfg.Diffusion, cfg.LLM, cfg.VAE} {
+	var weightBytes uint64
+	edit := cfg.Model == "qwen-image-edit-2511-uncensored"
+	steps := 8
+	weights := []string{cfg.Diffusion, cfg.LLM, cfg.VAE}
+	if edit {
+		if j.Source == "" || cfg.Vision == "" {
+			http.Error(w, "需要原圖與視覺編碼器", 400)
+			return
+		}
+		steps = 4
+		weights = append(weights, cfg.Vision)
+	}
+	for _, path := range weights {
 		info, err := os.Stat(path)
 		if err != nil {
 			http.Error(w, "找不到權重", 503)
 			return
 		}
-		need += int((info.Size() + 1048575) / 1048576)
+		if !info.Mode().IsRegular() || info.Size() <= 0 || uint64(info.Size()) > ^uint64(0)-weightBytes {
+			http.Error(w, "模型權重大小無效", 503)
+			return
+		}
+		weightBytes += uint64(info.Size())
 	}
 	e := &p.image
-	warm, free := prepare(e, &p.text, j.Key, need)
+	// 先加總主模型、編碼器及 VAE，再統一進位，與逐次啟動的引擎一致。
+	weightMiB := int((weightBytes-1)/(1<<20) + 1)
+	warm, free := prepare(e, &p.text, j.Key, weightMiB+imageWorkspaceMiB)
 	if !warm {
-		args := []string{cfg.Exe, "--private-server", "--listen-ip", e.socket, "--diffusion-model", cfg.Diffusion, "--llm", cfg.LLM, "--vae", cfg.VAE, "--steps", "8", "--cfg-scale", "1.0", "--sampling-method", "euler"}
-		if cfg.Model != "z-image-turbo" {
+		encoder := "--llm"
+		if cfg.Model == "uncanny-chroma-v1.3-flash" {
+			encoder = "--t5xxl"
+		}
+		args := []string{cfg.Exe, "--private-server", "--listen-ip", e.socket, "--diffusion-model", cfg.Diffusion, encoder, cfg.LLM, "--vae", cfg.VAE, "--steps", strconv.Itoa(steps), "--cfg-scale", "1.0", "--sampling-method", "euler"}
+		if edit {
+			args = append(args, "--llm_vision", cfg.Vision, "--flow-shift", "3")
+		} else if cfg.Model != "z-image-turbo" && cfg.Model != "uncanny-chroma-v1.3-flash" && cfg.Model != "ernie-image-turbo-unfiltered-q8" {
 			if cfg.Sigmas == "" {
 				cfg.Sigmas = "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0"
 			}
 			args = append(args, "--sigmas", cfg.Sigmas)
 		}
 		args = append(args, cfg.Args...)
-		if free < need {
-			args = append(args, "--offload-to-cpu")
+		args, ok := currentBudget(r.Context()).imageArgs(args, free, weightMiB)
+		if !ok {
+			http.Error(w, "顯存不足，暫時無法使用主記憶體承接權重", http.StatusInsufficientStorage)
+			return
 		}
 		if err := e.start(r.Context(), j.Key, args); err != nil {
 			http.Error(w, "圖片模型啟動失敗", 503)
 			return
 		}
+		e.name = cfg.Model
+		if e.name == "" {
+			e.name = "qwen-image-2.1-turbo"
+		}
 	}
-	payload := map[string]any{"prompt": j.Prompt, "width": j.Width, "height": j.Height, "seed": j.Seed, "steps": 8, "batch_size": 1, "cfg_scale": 1, "sampler_name": "Euler"}
+	payload := map[string]any{"prompt": j.Prompt, "width": j.Width, "height": j.Height, "seed": j.Seed, "steps": steps, "batch_size": 1, "cfg_scale": 1, "sampler_name": "Euler"}
 	endpoint := "txt2img"
-	if j.Source != "" {
+	if edit {
+		payload["extra_images"] = []string{j.Source}
+	} else if j.Source != "" {
 		endpoint = "img2img"
 		payload["init_images"] = []string{j.Source}
 		payload["denoising_strength"] = j.Strength
@@ -347,7 +391,7 @@ func main() {
 	if err = os.Chmod(path, 0666); err != nil {
 		log.Fatal(err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(p.render), ReadTimeout: 20 * time.Second, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+	server := &http.Server{Handler: http.HandlerFunc(p.local), ReadTimeout: 20 * time.Second, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		allowed := false
 		if raw, err := c.(*net.UnixConn).SyscallConn(); err == nil {
 			raw.Control(func(fd uintptr) {

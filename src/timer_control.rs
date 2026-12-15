@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const ACTIONS: [&str; 6] = ["duplicate", "pause", "resume", "restart", "add-minute", "cancel"];
+pub const ACTIONS: [&str; 7] = ["duplicate", "pause", "resume", "restart", "add-minute", "subtract-minute", "cancel"];
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +43,8 @@ pub(crate) fn valid(action: &str, value: &str, title: &str) -> bool {
         && n.to_string() == value
         && if action == "start" {
             n <= 86400 && valid_title(title)
+        } else if action == "rename" {
+            valid_title(title)
         } else {
             ACTIONS.contains(&action) && title.is_empty()
         }
@@ -99,12 +101,14 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
         return unknown();
     };
     let verified = match action {
+        "rename" => timer.title == title,
         "start" => {
             timer.title == title
                 && u64::from(timer.duration_seconds) == n
                 && timer.state != "paused"
         }
         "add-minute" => timer.duration_seconds > 60 && timer.remaining_ms > 0,
+        "subtract-minute" => timer.duration_seconds <= 86400 - 60 && timer.remaining_ms > 0,
         "pause" => timer.state == "paused",
         "resume" | "restart" => timer.state != "paused",
         _ => false,

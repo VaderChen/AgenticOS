@@ -77,6 +77,23 @@ with tempfile.TemporaryDirectory() as temp:
     run("image", False)
     run("../invalid", False)
     assert previous == current.resolve() and not (root / "data/model-id").exists()
+    (cache / "vision").write_bytes(b"vision")
+    digest = hashlib.sha256(b"vision").hexdigest()
+    (tools / "local-ai-qwen-edit.txt").write_text("\n".join(rows+[f"vision repo rev vision 6 {digest}"])+"\n")
+    run("qwen-edit")
+    edit = json.loads((base / "image/edit/images.json").read_text())
+    assert edit["model_name"] == "qwen-image-edit-2511-uncensored"
+    assert Path(edit["vision"]).read_bytes() == b"vision"
+    assert current.resolve() == previous
+    for slot, model, quant in [("chroma", "uncanny-chroma-v1.3-flash", "Q4_K_M"),
+                               ("ernie", "ernie-image-turbo-unfiltered-q8", "Q8_0")]:
+        (tools / f"local-ai-{slot}.txt").write_bytes((tools / "local-ai-z-image.txt").read_bytes())
+        run(slot)
+        info = json.loads((current / "images.json").read_text())
+        assert info["model_name"] == model and info["quant"] == quant
+        assert current.resolve() == (base / "image" / slot).resolve()
+        assert "model -1" not in run(slot)
+        assert not (base / "image/image").exists()
     # 模擬另一個已安裝的具名套件，確認切換不依賴本地對話模型。
     import shutil
     other = previous.parent / "bundle.second"

@@ -2,6 +2,15 @@
 use anyhow::{Result, ensure};
 use std::{fmt, str::FromStr};
 
+/// 簡報放映的 CLI 與 MCP 共用動作。
+pub const SHOW_ACTIONS: [&str; 23] = ["start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer"];
+
+/// 前景編輯器的行操作。命令列驗證和 MCP 選項共用這份清單。
+pub const LINE_ACTIONS: [&str; 12] = [
+    "join", "delete", "move-up", "move-down", "copy-up", "copy-down",
+    "insert-above", "insert-below", "indent", "outdent", "undo", "redo",
+];
+
 #[derive(Clone, Copy)]
 pub struct EditorLocation {
     pub line: usize,

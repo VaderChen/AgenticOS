@@ -106,3 +106,58 @@ with tempfile.TemporaryDirectory() as root:
     assert "end" not in cleared["event"]
     assert local(overlaps=True, **{"from":slot["date"]})["total"] == 0
     print("同日區間、舊版編輯、跨分類單點、相鄰端點、清除結束時間通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    day = "2028-02-29"
+    def add(title, date=day, time="", end=""):
+        return ui("save", event=dict(id="", title=title, date=date, time=time, end=end, category=2))["events"][-1]["id"]
+
+    later = add("Demo", "2028-03-01", "14:00")
+    morning = add("研討 & #1", day, "09:00", "10:45")
+    holiday = add("全天活動")
+    add("未勾選")
+    rev = local()["revision"]
+    selected = dict(ids=[later, morning, holiday], locale="zh-TW")
+    args = dict(revision=rev, summary=selected)
+    result = mcp("calendar_query", **args)
+    assert result == json.loads(run("--calendar", data=json.dumps(dict(op="calendar_query", **args))))
+    assert result["revision"] == rev == ui("list")["revision"]
+    assert result["draft"] == json.loads(run("--local-tool", "mail_draft_parse", json.dumps(dict(uri=result["uri"]))))
+    assert result["draft"]["body"].splitlines() == [
+        "時間以我的當地時間為準。", "", day, "全天 · 全天活動", "09:00–10:45 · 研討 & #1", "", "2028-03-01", "14:00 · Demo"]
+    local(summary=selected, ok=False)
+    local(**args, offset=1, ok=False)
+    local(**args, category=1, ok=False)
+    for ids in ([], [later, later], ["missing"], [str(i) for i in range(13)]):
+        local(revision=rev, summary=dict(selected, ids=ids), ok=False)
+    long_ids = [add(str(i).zfill(2)+"長"*118) for i in range(12)]
+    assert local(**args)["error"] == "calendar_changed"
+    long_result = local(revision=local()["revision"], summary=dict(selected, ids=long_ids))
+    assert long_result["uri"] is None and long_result["draft"]["body"].count("長") == 118*12
+    print("跨頁行程摘要、草稿往返、過期及越界防護、長標題通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    for time, end in [("09:15", "10:45"), ("", ""), ("14:00", "")]:
+        event = dict(title="跨月例會", date="2028-02-29", time=time, end=end, category=2, id="")
+        source = ui("save", event=event)
+        original = source["events"][-1]
+        copy = dict(id=original["id"], date="2028-03-07")
+        args = dict(revision=source["revision"], copy_from=copy)
+        for invalid in [dict(args, event=event), dict(args, id=original["id"]),
+                        dict(args, copy_from=dict(copy, date="2028-02-30")),
+                        dict(args, copy_from=dict(copy, id="missing"))]:
+            local("calendar_create", ok=False, **invalid)
+        for op in ["calendar_update", "calendar_delete"]:
+            local(op, ok=False, id=original["id"], **args)
+        assert ui("list") == source
+        result = mcp("calendar_create", **args)
+        new_id = result["event"]["id"]
+        assert new_id and new_id != original["id"]
+        assert result["event"] == dict(original, id=new_id, date=copy["date"])
+        assert ui("list")["events"] == source["events"] + [result["event"]]
+        stale = json.loads(run("--calendar", data=json.dumps(dict(op="calendar_create", **args))))
+        assert stale["error"] == "calendar_changed"
+        assert ui("list")["revision"] == result["revision"]
+    print("跨月複製、全天與定時行程、無效來源及版本衝突通過")

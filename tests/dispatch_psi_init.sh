@@ -20,7 +20,12 @@ echo "max 100000" >/cg/test/cpu.max
 cat /cg/test/cpu.pressure
 monitor pressure --json
 kill -9 "$pid"
-sleep 16
+# 配額已解除，等候十秒平均從高壓、部分恢復到完全恢復。
+sleep 7
+monitor pressure --json
+sleep 8
+monitor pressure --json
+sleep 12
 monitor pressure --json
 echo DONE
 poweroff -f

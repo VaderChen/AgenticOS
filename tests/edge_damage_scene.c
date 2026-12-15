@@ -55,7 +55,8 @@ void edge_scene_init(Display *view) {
 }
 void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool reverse) {
     const uint32_t ink=theme_resolve(INK),paper=theme_resolve(PAPER);
-    struct Region pointer=cursor?(struct Region){8,30,CURSOR_WIDTH,CURSOR_HEIGHT}:(struct Region){0};
+    pointer_x=8;pointer_y=30;pointer_visible=cursor;
+    struct Region pointer=cursor?pointer_region():(struct Region){0};
     const uint32_t *baseline=linux_surface_edge_baseline();
     struct EdgeSnapshot snapshot={0};
     if (draw_scene) {
@@ -89,7 +90,6 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
         }
         if (!reversed) linux_coverage(20,9,0x374859,0xffff);
     } else if(baseline)cursor_edge_changes(last_cursor,pointer,baseline);
-    pointer_x=8;pointer_y=30;pointer_visible=cursor;
     if(cursor)cursor_overlay(saved,false);
     verify_edge_scan();
     if(draw_scene && baseline){fail_snapshot=fail;compare_edges(snapshot,baseline);fail_snapshot=0;}
@@ -99,5 +99,6 @@ void edge_scene_frame(int shape,bool draw_scene,bool cursor,int fail,bool revers
         linux_surface_changed(&source,false);
     }
     if(cursor)cursor_overlay(saved,true);
+    previous_x=pointer_x; previous_y=pointer_y; previous_shape=pointer_shape;
     last_cursor=pointer;
 }

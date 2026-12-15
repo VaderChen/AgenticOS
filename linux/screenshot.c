@@ -2,6 +2,7 @@
 #include "screenshot.h"
 #include "color-meter.h"
 #include "panel-pixels.h"
+#include "graphics/pixels.h"
 #include "app-document.h"
 #include "app-view.h"
 #include "clipboard.h"
@@ -78,6 +79,10 @@ static void copy_region_rgb(const struct BootPanel *p,struct Region r,uint8_t *o
                     p->red.bits==8 && p->green.bits==8 && p->blue.bits==8;
   for (unsigned y = 0; y < r.h; ++y) {
     const uint8_t *in = p->pixels+(size_t)(r.y+y)*p->stride+(size_t)r.x*p->bytes;
+    if (xrgb && !p->rotation && (uintptr_t)in % _Alignof(uint32_t)==0) {
+      graphics_pack_24(out+(size_t)y*width*3,(const uint32_t *)in,r.w,true);
+      continue;
+    }
     for (unsigned x = 0; x < r.w; ++x, in += p->bytes) {
       unsigned dx = x, dy = y;
       switch (p->rotation) {

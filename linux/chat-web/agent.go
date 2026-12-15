@@ -32,10 +32,12 @@ var id = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,22}$")
 var pngName = regexp.MustCompile("^agenticos-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.png$")
 
 type request struct {
-	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run, Size string
-	Confirm, Remember, Secure, NeedProfile                                               bool
-	Before, Cursor                                                                       int
-	Data                                                                                 []byte
+	KeepFace, KeepPose                                                                          bool
+	FaceBox                                                                                     []int
+	Op, Token, User, Password, Thread, Mode, Text, File, IP, Effort, Question, Run, Size, Model string
+	Confirm, Remember, Secure, NeedProfile                                                      bool
+	Before, Cursor                                                                              int
+	Data                                                                                        []byte
 }
 type response struct {
 	Status int
@@ -86,24 +88,49 @@ func cli(desktop bool, input string, args ...string) response {
 	return response{Status: 200, Body: b}
 }
 
-// 圖片讀寫均在桌面帳號下進行，外部無法提供本機路徑。
+const attachments = desktopHome + "/Downloads/AgenticOS/"
+
+func attachmentName(name string) string {
+	// 只保留檔名中的一般字元，避免把路徑、換行或指令傳給桌面。
+	var out strings.Builder
+	for _, r := range name {
+		if out.Len() >= 96 {
+			break
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-", r) {
+			out.WriteRune(r)
+		} else {
+			out.WriteByte('_')
+		}
+	}
+	return strings.Trim(out.String(), ".")
+}
+
+// 圖片和附件均由桌面帳號讀寫，網頁不能指定目錄。
 func imageIO(name string) error {
 	if os.Getuid() != 1000 {
 		return errors.New("uid")
 	}
-	if name == "upload" {
+	if name == "upload" || strings.HasPrefix(name, "attach:") {
 		b, e := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
-		if e != nil || len(b) > limit {
+		if e != nil || len(b) == 0 || len(b) > limit {
 			return errors.New("size")
 		}
 		ext := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}[http.DetectContentType(b)]
-		if ext == "" {
+		dir := pictures
+		if filename, ok := strings.CutPrefix(name, "attach:"); ok {
+			if filename == "" || filename != attachmentName(filename) {
+				return errors.New("name")
+			}
+			dir = attachments
+			ext = "-" + filename
+		} else if ext == "" {
 			return errors.New("format")
 		}
-		if e = os.MkdirAll(pictures, 0700); e != nil {
+		if e = os.MkdirAll(dir, 0700); e != nil {
 			return e
 		}
-		path := pictures + "web-" + nonce() + ext
+		path := dir + "web-" + nonce() + ext
 		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if e != nil {
 			return e
@@ -143,10 +170,17 @@ func runImage(name string, data []byte) ([]byte, error) {
 	return c.Output()
 }
 
+type chatChoice struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Efforts []string `json:"efforts"`
+}
 type replyProfile struct {
-	ImageModel string   `json:"image_model"`
-	Model      string   `json:"model"`
-	Efforts    []string `json:"efforts"`
+	Models     []chatChoice `json:"models"`
+	Images     []string     `json:"image_models"`
+	ImageModel string       `json:"image_model"`
+	Model      string       `json:"model"`
+	Efforts    []string     `json:"efforts"`
 }
 
 // 與桌面生圖程序讀同一份啟用設定，舊設定可能沒有 model_name。
@@ -169,13 +203,56 @@ func imageModel(path string) string {
 	return config.Name
 }
 
+const imageRoot = "/opt/agenticos/local-ai/image/"
+const editName = "qwen-image-edit-2511-uncensored"
+
+func installedImages(root string) []string {
+	var names []string
+	for _, slot := range []string{"image", "z-image", "qwen-edit", "chroma", "ernie", "current"} {
+		dir := root + slot + "/"
+		if _, err := os.Stat(dir + "ready"); err != nil {
+			continue
+		}
+		name := imageModel(dir + "images.json")
+		if !slices.Contains([]string{"qwen-image-2.1-turbo", "z-image-turbo", editName, "uncanny-chroma-v1.3-flash", "ernie-image-turbo-unfiltered-q8"}, name) || slices.Contains(names, name) {
+			continue
+		}
+		var cfg struct {
+			Diffusion             string `json:"diffusion_model"`
+			LLM, VAE, Vision, Exe string
+		}
+		b, err := os.ReadFile(dir + "images.json")
+		if err != nil || json.Unmarshal(b, &cfg) != nil {
+			continue
+		}
+		files := []string{cfg.Diffusion, cfg.LLM, cfg.VAE, cfg.Exe}
+		if name == editName {
+			files = append(files, cfg.Vision)
+		}
+		ready := true
+		for _, f := range files {
+			if st, e := os.Stat(f); e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				ready = false
+				break
+			}
+		}
+		if ready {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func currentProfile() replyProfile {
 	var p replyProfile
 	r := cli(false, "", "--reply-profile")
 	if r.Status != 200 || json.Unmarshal(r.Body, &p) != nil {
 		p = replyProfile{}
 	}
-	p.ImageModel = imageModel("/opt/agenticos/local-ai/image/current/images.json")
+	p.Images = installedImages(imageRoot)
+	if active := imageModel(imageRoot + "current/images.json"); slices.Contains(p.Images, active) {
+		p.ImageModel = active
+	}
 	return p
 }
 
@@ -197,6 +274,39 @@ func attachProgress(live map[string]any, data []byte) {
 	if len(event.Summary) <= 8192 {
 		live["summary"] = event.Summary
 	}
+}
+
+func preserveOptions(q request) (string, bool) {
+	if !q.KeepFace && !q.KeepPose && q.FaceBox == nil {
+		return "", true
+	}
+	if q.Mode != "edit" {
+		return "", false
+	}
+	kind := "face"
+	if q.KeepFace && q.KeepPose {
+		kind = "both"
+	} else if q.KeepPose {
+		kind = "pose"
+	}
+	opts := "--preserve " + kind + " "
+	if box := q.FaceBox; box != nil {
+		if !q.KeepFace || len(q.Data) == 0 || len(box) != 4 || q.Size == "" {
+			return "", false
+		}
+		coords := make([]string, 4)
+		for i, n := range box {
+			if n < 0 || n > 10000 {
+				return "", false
+			}
+			coords[i] = strconv.Itoa(n)
+		}
+		if box[2]-box[0] < 100 || box[3]-box[1] < 100 {
+			return "", false
+		}
+		opts += "--face-box " + strings.Join(coords, ",") + " "
+	}
+	return opts, true
 }
 
 func sizeOption(size string) (string, bool) {
@@ -316,13 +426,31 @@ func agent(q request) response {
 			return fail(400, "訊息超過 2048 位元組。")
 		}
 		args := []string{"--reply-send", dest, "--stdin"}
+		var change string
+		var profile replyProfile
+		unavailable := fail(409, "所選模型無法使用，請重新整理。")
+		if q.Mode == "chat" && (q.Model != "" || q.Effort != "" && q.Effort != "auto") {
+			profile = currentProfile()
+			if q.Model != "" && q.Model != profile.Model {
+				for _, m := range profile.Models {
+					if m.Name == q.Model {
+						change = m.ID
+						profile.Efforts = m.Efforts
+						break
+					}
+				}
+				if change == "" {
+					return unavailable
+				}
+			}
+		}
 		if q.Effort != "" && q.Effort != "auto" {
 			if q.Mode != "chat" {
 				return invalid
 			}
 			switch q.Effort {
 			case "none", "on", "low", "medium", "high", "xhigh":
-				if !slices.Contains(currentProfile().Efforts, q.Effort) {
+				if !slices.Contains(profile.Efforts, q.Effort) {
 					return fail(409, "目前模型不支援此強度，請重新選擇。")
 				}
 				args = append(args, "--effort", q.Effort)
@@ -334,12 +462,50 @@ func agent(q request) response {
 		if !valid || (q.Mode == "chat" && size != "") {
 			return invalid
 		}
+		if q.Mode != "chat" && q.Model != "" {
+			if !slices.Contains(installedImages(imageRoot), q.Model) {
+				return unavailable
+			}
+			if q.Model == editName && q.Mode != "edit" {
+				return invalid
+			}
+			size = "--model " + q.Model + " " + size
+		}
+		keep, ok := preserveOptions(q)
+		if !ok {
+			return invalid
+		}
+		size += keep
 		switch q.Mode {
 		case "chat":
+			if len(q.Data) > 0 || q.File != "" {
+				filename := attachmentName(q.File)
+				if len(q.Data) == 0 || len(q.Data) > limit || filename == "" {
+					return invalid
+				}
+				// 先檢查完整訊息長度，避免拒收後遺留附件。
+				const prefix = "\n\n[附件] "
+				if len(text)+len(prefix)+len(attachments)+len("web-")+64+1+len(filename) > 2048 {
+					return fail(400, "含指令的訊息超過 2048 位元組。")
+				}
+				path, e := runImage("attach:"+filename, q.Data)
+				if e != nil {
+					return fail(400, "無法儲存附件。")
+				}
+				text += prefix + string(path)
+			}
 		case "generate":
+			if len(q.Data) > 0 || q.File != "" {
+				return invalid
+			}
 			text = "/generate " + size + text
 		case "edit":
 			if len(q.Data) > 0 {
+				// 在寫入原圖之前預留完整路徑和編輯選項的空間。
+				const overhead = len(`/edit-image "" `) + len(pictures) + len("web-") + 64 + len(".webp")
+				if len(text)+len(size)+overhead > 2048 {
+					return fail(400, "含指令的訊息超過 2048 位元組。")
+				}
 				if len(text) > 1800 || len(q.Data) > limit {
 					return invalid
 				}
@@ -359,6 +525,18 @@ func agent(q request) response {
 		}
 		if len(text) > 2048 {
 			return fail(400, "含指令的訊息超過 2048 位元組。")
+		}
+		if change != "" {
+			live := cli(true, "", "--reply-live")
+			var state struct{ State string }
+			if live.Status != 200 || json.Unmarshal(live.Body, &state) != nil || state.State != "idle" {
+				return fail(409, "桌面正在處理其他工作，請稍後再試。")
+			}
+			// 僅由站台目錄取得識別碼。切換時沿用桌面服務的鎖定、健康檢查與失敗還原。
+			cmd := exec.Command("/usr/local/libexec/agenticos-local-ai", "installed", "--existing", change)
+			if cmd.Run() != nil || currentProfile().Model != q.Model {
+				return unavailable
+			}
 		}
 		return cli(true, text, args...)
 	}

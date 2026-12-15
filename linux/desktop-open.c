@@ -27,6 +27,7 @@
 #include "notification-view.h"
 #include "print-view.h"
 #include "reply-question.h"
+#include "remote-viewer.h"
 #include "screenshot.h"
 #include "screen-idle.h"
 #include "startup-apps.h"
@@ -361,6 +362,7 @@ static void request_terminal_pane(void) {
   case 's': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_SWAP,0)); return; } break;
   case '1': case '2': case '3': case '4':
   case '5': case '6': case '7': case '8':
+  case 'f': case 'a': case 'b':
   case '<':
   case '>':
   case 'm': {
@@ -371,7 +373,9 @@ static void request_terminal_pane(void) {
       id = id*10+(unsigned)(request[i]-'0');
     }
     if (id <= UINT32_MAX && request[1] != 'm' && id) {
-      if (request[1] >= '1' && request[1] <= '8')
+      if (request[1]=='f' || request[1]=='a' || request[1]=='b')
+        reply(terminal_focus_tab((unsigned)id,request[1]=='f' ? 0 : request[1]=='a' ? 1 : 2));
+      else if (request[1] >= '1' && request[1] <= '8')
         reply(terminal_place_tab((unsigned)id,(unsigned)(request[1]-'0')));
       else reply(terminal_move_tab((unsigned)id,request[1] == '>'));
       return;
@@ -737,6 +741,17 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received > 10 && received <= 160 &&
+                 !memcmp(request,"hyourdesk\t",10) && !memchr(request+10,0,received-10)) {
+        char payload[8193]={0};
+        request[received]=0;
+        size_t length=yourdesk_view_request(request+10,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 8 && received <= 27 &&
+                 !memcmp(request,"hslides\t",8) && !memchr(request+8,0,received-8)) {
+        request[received] = 0;
+        reply(app_view_slide_action(request+8) ? 0 : 4);
       } else if (count == 0 && can_dispatch && ((received == 2 && !memcmp(request,"t?",2)) ||
                                                (received == 3 && (!memcmp(request,"t?2",3) || !memcmp(request,"t?3",3) || !memcmp(request,"t?4",3))))) {
         char payload[1+TEXT_EDITOR_POSITION_REPLY] = {0};
@@ -916,8 +931,14 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {
-        char payload[80] = {0};
+        char payload[256] = {0};
         request[received] = 0;
+        if(received>7 && !memcmp(request+1,"saver\t",6) && !memchr(request+1,0,received-1)){
+          size_t n=screen_saver_request(request+7,payload+1,sizeof payload-1);
+          if(n)send_reply(payload,n+1);
+          else reply(4);
+          return;
+        }
         bool valid = received == 1 || (!memchr(request+1,0,received-1) && screen_idle_set_request(request+1));
         size_t length = valid ? screen_idle_line(payload+1,sizeof payload-1) : 0;
         if (length) send_reply(payload,length+1);

@@ -118,9 +118,16 @@ static void verify_ui(void) {
   has_schedule(1,601,4,utc(12,15,10,1),wall+9*60,false,"早會");
   wall += 9*60;
   clock_timer_poll(false);
-  tap_hint(T_alarm_dismiss);
+  tap_hint(T_alarm_snooze_5);
+  has_schedule(1,601,4,utc(12,15,10,1),wall+5*60,false,"早會");
+  wall += 5*60;
+  clock_timer_poll(false);
+  tap_hint(T_alarm_snooze_30);
+  has_schedule(1,601,4,utc(12,15,10,1),wall+30*60,false,"早會");
+  tap_hint(T_alarm_cancel_snooze);
+  expect(request_alarm("cancel-snooze\t1"),"E\tstate");
   has_schedule(1,601,4,utc(12,15,10,1),0,false,"早會");
-  wall -= 10*60;
+  wall -= 15*60;
   clock_timer_poll(false);
   assert(!clock_alarm_ringing());
 }
@@ -132,7 +139,14 @@ static void verify_scheduling(void) {
   wall += 10*60;
   clock_timer_poll(false);
   has_schedule(2,722,0,0,0,true,"單次");
-  request_alarm("dismiss\t2");
+  request_alarm("snooze-15\t2");
+  has_schedule(2,722,0,0,wall+15*60,false,"單次");
+  on_key(KEY_HOME,true);
+  on_key(KEY_HOME,false);
+  on_key(KEY_END,true);
+  on_key(KEY_END,false);
+  on_key(KEY_Z,true);
+  on_key(KEY_Z,false);
   has_schedule(2,722,0,0,0,false,"單次");
   request_alarm("remove\t2");
   /* POSIX 時區規則可在沒有 tzdata 套件的測試環境驗證換日與重複小時。 */
@@ -201,7 +215,7 @@ int main(int argc,char **argv) {
       clock_timer_poll(false);
     }
     if (wall == utc(12,8,12,1) && !access("/tmp/alarm-smoke-wake",F_OK)) {
-      wall = utc(12,8,12,10);
+      wall = utc(12,8,12,6);
       clock_timer_poll(false);
     }
     struct pollfd fds[DESKTOP_OPEN_FDS];

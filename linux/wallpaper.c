@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "wallpaper.h"
+#include "screen-idle.h"
 #include "collection.h"
 #include "controls.h"
 #include "display-size.h"
@@ -28,7 +29,7 @@
 
 enum { DEFAULT_COLOR = 0x26384b, PREVIEW_WIDTH = 320, PREVIEW_HEIGHT = 180 };
 enum Mode { DEFAULT, COLOR, FILL, FIT, VIDEO_FILL, VIDEO_FIT };
-enum Action { BACK, CHOOSE, CHOOSE_VIDEO, FILL_IMAGE, FIT_IMAGE, RESET, MOTION, DECODE_BOOST, FIRST_SWATCH };
+enum Action { BACK, CHOOSE, CHOOSE_VIDEO, FILL_IMAGE, FIT_IMAGE, RESET, MOTION, DECODE_BOOST, AQUARIUM, FIRST_SWATCH };
 enum VideoPath { VIDEO_CPU, VIDEO_VAAPI, VIDEO_NVDEC, VIDEO_VAAPI_LINEAR, VIDEO_APPLE };
 static const uint32_t swatches[] = {0x26384b,0x174453,0x25483a,0x5b3f66,0x75484a};
 #define ACTION_COUNT (FIRST_SWATCH + sizeof swatches/sizeof swatches[0])
@@ -47,7 +48,7 @@ static struct {
   int fd,w,h;
   size_t used,bytes;
   unsigned revision;
-  bool header_done,invalid,motion,decode_power_known,decode_boost;
+  bool replace_aquarium,header_done,invalid,motion,decode_power_known,decode_boost;
   char header[64];
 } job = {.fd=-1};
 static struct {
@@ -74,6 +75,7 @@ static struct {
 } video = {.fd=-1,.gpu_fd=-1};
 
 static bool video_mode(enum Mode mode) { return mode == VIDEO_FILL || mode == VIDEO_FIT; }
+bool wallpaper_animation_enabled(void){return !view.motion_loaded || view.motion;}
 bool wallpaper_has_video(void) { return video_mode(current.mode); }
 bool wallpaper_motion_requested(void) {
   return view.motion_loaded && view.motion && (current.mode == DEFAULT || wallpaper_has_video());
@@ -433,6 +435,7 @@ static void begin(const char *action,const char *value,const char *extra) {
   snprintf(size,sizeof size,"%dx%d",view.w,view.h);
   char *args[] = {"agenticos-wallpaper-render-v2","--wallpaper-render",size,
                  (char *)action,(char *)value,(char *)extra,NULL};
+  job.replace_aquarium=action && (!strcmp(action,"video") || !strcmp(action,"image") || !strcmp(action,"color") || !strcmp(action,"default"));
   job.w = view.w;
   job.h = view.h;
   view.attempted = job.revision = view.revision;
@@ -598,6 +601,7 @@ void wallpaper_poll(void) {
       }
       video.failed = false;
       dispose(&current);
+      if(job.replace_aquarium)screen_saver_clear_wallpaper();
       current = job.picture;
       job.picture.pixels = NULL;
       view.motion = job.motion;
@@ -645,7 +649,7 @@ void wallpaper_draw(int width,int height) {
 }
 
 static bool enabled(unsigned action) {
-  if (action == BACK) return true;
+  if (action == BACK || action == AQUARIUM) return true;
   if (job.child) return false;
   if (action == MOTION) return view.motion_loaded;
   if (action == DECODE_BOOST) return view.nvdec && view.decode_power_known;
@@ -654,6 +658,7 @@ static bool enabled(unsigned action) {
 
 static struct ControlRect button_rect(unsigned action,int w) {
   if (action == BACK) return control_detail_back(14);
+  if (action == AQUARIUM) return (struct ControlRect){229,190,36,34};
   if (action == MOTION || action == DECODE_BOOST) {
     int width = view.nvdec && view.decode_power_known ? (w-36)/2 : w-28;
     int x = action == DECODE_BOOST ? 22+width : 14;
@@ -672,6 +677,7 @@ static bool activate(unsigned action) {
   view.focus = action;
   switch (action) {
     case BACK: return false;
+    case AQUARIUM: screen_saver_panel(0); break;
     case CHOOSE: file_picker_open(WIN_DISPLAY,NULL,"png,jpg,jpeg,webp,bmp,gif",choose,NULL); break;
     case CHOOSE_VIDEO:
       if (can_play_video())
@@ -718,7 +724,10 @@ void wallpaper_panel_draw(int w,bool focused) {
   const uint32_t *pixels = animated ? video.front : current.pixels;
   int source_w = gpu ? (int)video.gpu_w : animated ? video.w : current.pixels ? current.w : view.w;
   int source_h = gpu ? (int)video.gpu_h : animated ? video.h : current.pixels ? current.h : view.h;
-  if (source_w > 0 && source_h > 0) {
+  if (screen_saver_wallpaper()) {
+    int width=w-30<228?w-30:228;
+    screen_saver_thumbnail((w-width)/2,53+(128-width*9/16)/2,width,width*9/16);
+  } else if (source_w > 0 && source_h > 0) {
     int image_w = w-30, image_h = image_w*source_h/source_w;
     if (image_h > 128) { image_h = 128; image_w = image_h*source_w/source_h; }
     int x = (w-image_w)/2, y = 53+(128-image_h)/2;
@@ -738,12 +747,15 @@ void wallpaper_panel_draw(int w,bool focused) {
     T_wallpaper_fill,T_wallpaper_fit,T_wallpaper_reset};
   for (unsigned i = CHOOSE; i < MOTION; ++i) {
     struct ControlRect r = button_rect(i,w);
-    bool selected = (i == CHOOSE_VIDEO && wallpaper_has_video()) ||
+    bool selected = !screen_saver_wallpaper() && ((i == CHOOSE_VIDEO && wallpaper_has_video()) ||
       (i == FILL_IMAGE && (current.mode == FILL || current.mode == VIDEO_FILL)) ||
-      (i == FIT_IMAGE && (current.mode == FIT || current.mode == VIDEO_FIT));
+      (i == FIT_IMAGE && (current.mode == FIT || current.mode == VIDEO_FIT)));
     control_draw_icon(r,icons[i],selected,enabled(i));
     control_hint(r,titles[i]);
   }
+  struct ControlRect aquarium=button_rect(AQUARIUM,w);
+  control_draw_icon(aquarium,IC_NIGHT_LIGHT,screen_saver_wallpaper(),true);
+  control_hint(aquarium,T_aquarium_title);
   control_switch_row(button_rect(MOTION,w),tr(T_wallpaper_motion),view.motion,
                      focused && view.focus == MOTION);
   if (view.nvdec && view.decode_power_known)
@@ -753,7 +765,7 @@ void wallpaper_panel_draw(int w,bool focused) {
   for (unsigned i = FIRST_SWATCH; i < ACTION_COUNT; ++i) {
     struct ControlRect r = button_rect(i,w);
     rounded(r.x,r.y,r.w,r.h,CONTROL_RADIUS,swatches[i-FIRST_SWATCH]);
-    if (current.mode == COLOR && current.color == swatches[i-FIRST_SWATCH])
+    if (!screen_saver_wallpaper() && current.mode == COLOR && current.color == swatches[i-FIRST_SWATCH])
       linux_icon(IC_CHECK,r.x+7,r.y+7,18,0xffffff,0);
     control_hint(r,T_wallpaper_solid);
   }

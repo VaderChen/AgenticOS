@@ -8,6 +8,9 @@ use std::{
     path::PathBuf,
 };
 
+mod handoff;
+pub(crate) use handoff::handoff;
+
 const LABELS: [[&str; 20]; 4] = [
     [
         "Plan report",
@@ -397,10 +400,11 @@ fn render_comparison(comparison: &Comparison, language: &str) -> Result<String> 
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str =
-        "用法：agenticos --plan-report --list|計畫識別碼|--compare 計畫識別碼 [資料目錄]";
+        "用法：agenticos --plan-report --list|計畫識別碼|--handoff 計畫識別碼|--compare 計畫識別碼 [資料目錄]";
     let action = args.next().context(USAGE)?;
     let compare = action == "--compare";
-    let id = if compare {
+    let brief = action == "--handoff";
+    let id = if compare || brief {
         args.next().context(USAGE)?
     } else {
         action
@@ -413,7 +417,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     ensure!(args.next().is_none(), "{USAGE}");
     let desktop = PlanSnapshot::read(&directory)?;
     let mut out = io::stdout().lock();
-    if !compare && id == "--list" {
+    if !compare && !brief && id == "--list" {
         for p in desktop.plans.iter().rev() {
             writeln!(
                 out,
@@ -429,7 +433,9 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             .iter()
             .find(|p| p.id == id)
             .context("找不到計畫")?;
-        let report = if compare {
+        let report = if brief {
+            handoff(plan, &desktop.language)?
+        } else if compare {
             render_comparison(&Comparison::new(&desktop.plans, plan)?, &desktop.language)?
         } else {
             render(plan, &desktop.language)?

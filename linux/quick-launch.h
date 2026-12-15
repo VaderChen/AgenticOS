@@ -2,9 +2,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "icons.h"
+#include "windows.h"
+
+enum Icon quick_launch_window_icon(enum WinId id);
 
 enum { APP_LAUNCHER_FRAME = 0x20 };
-enum { SHORTCUT_REQUEST_LIMIT = 2055, SHORTCUT_REPLY_LIMIT = 8192 };
+enum { SHORTCUT_REQUEST_LIMIT = 2055, SHORTCUT_REPLY_LIMIT = 16384 };
 void quick_launch_open(void);
 void quick_launch_open_conversations(bool pending);
 void quick_launch_open_settings(void);

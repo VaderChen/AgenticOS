@@ -1,0 +1,37 @@
+//! 桌面群組排列的 CLI、MCP 參數與回覆契約。視窗狀態與可用尺寸由桌面核對。
+pub const LAYOUTS: [&str; 7] = [
+    "thirds",
+    "rows",
+    "left-stack",
+    "right-stack",
+    "top-stack",
+    "bottom-stack",
+    "grid",
+];
+
+pub fn placements(layout: &str, ids: &str) -> Option<&'static [&'static str]> {
+    let slots: &[&str] = match layout {
+        "rows" => &["top-third", "middle-third", "bottom-third"],
+        "thirds" => &["left-third", "center-third", "right-third"],
+        "left-stack" => &["left", "top-right", "bottom-right"],
+        "right-stack" => &["right", "top-left", "bottom-left"],
+        "top-stack" => &["top", "bottom-left", "bottom-right"],
+        "bottom-stack" => &["bottom", "top-left", "top-right"],
+        "grid" => &["top-left", "top-right", "bottom-left", "bottom-right"],
+        _ => return None,
+    };
+    let mut seen = Vec::with_capacity(slots.len());
+    for id in ids.split(',') {
+        if seen.len() == slots.len()
+            || id.is_empty()
+            || id.len() > 32
+            || id == "focused"
+            || !id.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+            || seen.contains(&id)
+        {
+            return None;
+        }
+        seen.push(id);
+    }
+    (seen.len() == slots.len()).then_some(slots)
+}

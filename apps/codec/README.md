@@ -13,6 +13,62 @@
 - `json-string` 讀寫含雙引號的單一 JSON 字串。可處理引號、反斜線、換行及 Unicode 跳脫字元。解碼時拒絕物件、陣列與不完整的代理對。
 - `raw` 僅適用於命令列，可直接處理二進位檔。
 
+## 解讀郵件本文
+
+郵件原始碼中若有 `Content-Transfer-Encoding: quoted-printable`，可在輸入格式選擇「Quoted-Printable · 郵件本文」，貼上該段本文。若字元集為 UTF-8，輸出選「UTF-8」。請略過郵件標頭和 MIME 分隔線。主旨的編碼方式不同，這個選項會保留底線。
+
+```sh
+printf '%s' '=E4=BD=A0=E5=A5=BD=21' | agenticos --codec quoted-printable utf8
+```
+
+結果為「你好!」。本機工具 `data_codec` 和轉換管線的 `codec` 步驟也接受 `quoted-printable`。
+
+編碼時將空格、定位字元、換行、等號和非 ASCII 位元組寫為 `=HH`，以等號和 CRLF 折行，每行最多 76 字元。解碼時會接回等號結尾的折行，接受 CRLF 與 LF，移除行尾未跳脫的空格和定位字元。若需保留原始換行位元組，請使用 CLI 直接讀檔。詳見 [RFC 2045 第 6.7 節](https://www.rfc-editor.org/rfc/rfc2045#section-6.7)。
+
+## 十六進位傾印
+
+在輸出選擇「十六進位傾印」可對照每列的位移、16 個位元組和 ASCII 預覽。無法顯示的位元組以句點表示。窄視窗會上下排列輸入與輸出，長列可左右捲動。按「交換」可將傾印還原。
+
+可貼入從零開始的完整 `hexdump -Cv` 輸出。請保留小寫十六進位、空格、預覽和末行總長。缺列、使用 `*` 省略重複列或預覽不符時會拒絕轉換。這是格式檢查，無法驗證檔案來源或偵測所有內容變動。
+
+```sh
+agenticos --codec raw hexdump sample.bin
+hexdump -Cv sample.bin | agenticos --codec hexdump base64
+```
+
+MCP 呼叫 `data_codec` 時，可傳入 `{"text":"41007CFF","from":"hex","to":"hexdump"}`。在 Agent 的轉換流程中也可使用相同的格式名稱。傾印通常比原始資料大，反向轉換仍受輸入大小限制。
+
+## 換行格式
+
+選擇「UTF-8 · LF」、「UTF-8 · CRLF」或「UTF-8 · CR」可統一混合換行，保留空行、BOM 和檔尾有無換行的狀態。選在輸入端會先統一換行再編碼，選在輸出端則先解碼再統一換行。純 UTF-8 輸出可在狀態列查閱三種換行的數量。
+
+文字框與剪貼簿可能自動改變換行。要檢查原始檔，可使用十六進位輸入或直接透過命令列讀檔。以下將檔案轉成 Windows 換行，另存新檔。
+
+```sh
+agenticos --codec utf8 utf8-crlf notes.txt > notes-windows.txt
+```
+
+MCP 工具 `data_codec` 的 `from`、`to` 和資料轉換流程的 `codec` 步驟均接受 `utf8-lf`、`utf8-crlf`、`utf8-cr`。`text_stats` 會在 `line_endings` 回傳 `lf`、`crlf` 和 `cr` 的個別數量。
+
+## XML 文字
+
+將「UTF-8」轉成「XML 文字」可產生適合放入 XML 1.0 文字節點或引號內屬性值的內容。輸入 `A&B <例>` 會得到 `A&amp;B &lt;例&gt;`。工具也會跳脫單引號、雙引號，並用數字參照保留 Tab、換行與歸位字元。
+
+反向轉換時可輸入 `&amp;`、`&lt;`、`&gt;`、`&quot;`、`&apos;`，也支援十進位與十六進位字元參照。例如 `&#20013;&#x1F9E9;` 會得到 `中🧩`。每次只解碼一層，`&amp;lt;` 會還原成 `&lt;`。
+
+請只輸入文字內容。解碼時若有未跳脫的 `<`、`]]>`、缺少分號的參照、XML 1.0 禁用字元或其他具名實體，例如 HTML 的 `&nbsp;`，工具會回報格式錯誤。要表示不換行空格，可改用 `&#160;`。
+
+```sh
+printf '%s' 'A&B <例>' | agenticos --codec utf8 xml-text
+printf '%s' '&#20013;&#x1F9E9;' | agenticos --transform '[{"op":"codec","from":"xml-text","to":"utf8"}]'
+```
+
+本機 Agent 和 MCP 可呼叫 `data_codec`，將 `from` 或 `to` 設為 `xml-text`。
+
+```json
+{"name":"data_codec","arguments":{"from":"xml-text","to":"utf8","text":"A&amp;B"}}
+```
+
 ## 程式碼中的位元組
 
 選擇「JSON 位元組陣列」或「十六進位陣列」，貼上含括號的資料即可轉換。以下五列都表示相同的三個位元組。

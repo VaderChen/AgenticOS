@@ -185,7 +185,7 @@ mod tests {
                 None,
                 Platform {
                     thermal: Some(r),
-                    saving: None,
+                    ..Default::default()
                 },
             );
             decide(8, 4, raw.load)

@@ -37,10 +37,12 @@ struct Request {
     offset: u32,
     page: u32,
     preview: bool,
+    statistics: bool,
     search: Option<Search>,
     focus: Option<Focus>,
     edits: Vec<Edit>,
     append: Vec<String>,
+    slide_order: Vec<u32>,
     select_last: bool,
 }
 
@@ -53,10 +55,12 @@ impl Default for Request {
             offset: 0,
             page: 1,
             preview: false,
+            statistics: false,
             search: None,
             focus: None,
             edits: Vec::new(),
             append: Vec::new(),
+            slide_order: Vec::new(),
             select_last: false,
         }
     }
@@ -70,6 +74,8 @@ struct Search {
     case_sensitive: bool,
     #[serde(default)]
     whole_word: bool,
+    #[serde(default)]
+    ignore_width: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     replace_all: Option<String>,
     limit: Option<u32>,
@@ -104,6 +110,20 @@ enum Alignment {
     Justify,
 }
 
+#[derive(Serialize, Deserialize)]
+enum LineSpacing {
+    #[serde(rename = "1")]
+    Single,
+    #[serde(rename = "1.15")]
+    Standard,
+    #[serde(rename = "1.5")]
+    OneAndHalf,
+    #[serde(rename = "2")]
+    Double,
+    #[serde(rename = "inherit")]
+    Inherit,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditInput {
@@ -118,6 +138,16 @@ struct EditInput {
     marks: Vec<CharacterMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alignment: Option<Alignment>,
+    #[serde(rename = "lineSpacing", skip_serializing_if = "Option::is_none")]
+    line_spacing: Option<LineSpacing>,
+    #[serde(rename = "spaceBefore", skip_serializing_if = "Option::is_none")]
+    space_before: Option<String>,
+    #[serde(rename = "spaceAfter", skip_serializing_if = "Option::is_none")]
+    space_after: Option<String>,
+    #[serde(rename = "indentLeft", skip_serializing_if = "Option::is_none")]
+    indent_left: Option<String>,
+    #[serde(rename = "indentRight", skip_serializing_if = "Option::is_none")]
+    indent_right: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +165,16 @@ struct Edit {
     marks: Vec<CharacterMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     alignment: Option<Alignment>,
+    #[serde(rename = "lineSpacing", skip_serializing_if = "Option::is_none")]
+    line_spacing: Option<LineSpacing>,
+    #[serde(rename = "spaceBefore", skip_serializing_if = "Option::is_none")]
+    space_before: Option<String>,
+    #[serde(rename = "spaceAfter", skip_serializing_if = "Option::is_none")]
+    space_after: Option<String>,
+    #[serde(rename = "indentLeft", skip_serializing_if = "Option::is_none")]
+    indent_left: Option<String>,
+    #[serde(rename = "indentRight", skip_serializing_if = "Option::is_none")]
+    indent_right: Option<String>,
 }
 
 impl TryFrom<EditInput> for Edit {
@@ -150,7 +190,17 @@ impl TryFrom<EditInput> for Edit {
             run_lengths,
             marks,
             alignment,
+            line_spacing,
+            space_before,
+            space_after,
+            indent_left,
+            indent_right,
         } = input;
+        for gap in [space_before.as_deref(), space_after.as_deref(), indent_left.as_deref(), indent_right.as_deref()].into_iter().flatten() {
+            if gap != "inherit" && !gap.parse::<u8>().is_ok_and(|n| n <= 72 && n.to_string() == gap) {
+                return Err("左右縮排及段前與段後間距需為 0 到 72 的整數點數字串或 inherit");
+            }
+        }
         let (text, replacement_span) = match (text, replace) {
             (Some(text), None) => (text, None),
             (None, Some(change)) if run_lengths.is_none() => {
@@ -192,6 +242,11 @@ impl TryFrom<EditInput> for Edit {
             run_lengths,
             marks,
             alignment,
+            line_spacing,
+            space_before,
+            space_after,
+            indent_left,
+            indent_right,
             replacement_span,
         })
     }
@@ -555,6 +610,20 @@ fn execute(
             || (request.search.is_none() && request.focus.is_none() && !request.select_last),
         "搜尋與定位僅可用於讀取文件"
     );
+    ensure!(
+        !request.statistics || (destination.is_none() && request.search.is_none()
+            && request.focus.is_none() && !request.preview && !request.select_last),
+        "字數統計僅供讀取，請與搜尋、定位或預覽分開要求"
+    );
+    if !request.slide_order.is_empty() {
+        let mut numbers = request.slide_order.clone();
+        numbers.sort_unstable();
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && numbers.iter().enumerate().all(|(i, &n)| n as usize == i + 1),
+            "請提供既有 PPTX 版本及從 1 開始、不重複的完整投影片順序"
+        );
+    }
     let pdf = matches!(destination, Some(OfficeWrite::Pdf(_)));
     ensure!(pdf || request.pdf_pages.is_none(), "pdf_pages 僅適用於匯出 PDF");
     let (pages, expected_pages) = pdf_selection(request.pdf_pages.as_deref())?;
@@ -568,6 +637,7 @@ fn execute(
         let output = write.prepare(source, write_revision.as_deref())?;
         if request.edits.is_empty()
             && request.append.is_empty()
+            && request.slide_order.is_empty()
             && let Some(value) = output.unchanged()?
         {
             return Ok(value);
@@ -695,7 +765,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 )
             }),
         _ => {
-            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n段落修改可指定 alignment（left、center、right、justify、inherit）。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            let usage = "匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n左縮排 indentLeft、右縮排 indentRight、段前 spaceBefore、段後 spaceAfter 可填 0 到 72 的整數點數字串或 inherit。段落行距 lineSpacing 可填字串 1、1.15、1.5、2 或 inherit。段落修改可指定 alignment（left、center、right、justify、inherit）。\n字數統計可在 read 傳入 statistics=true。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
             if matches!(args,[help] if help == "--help" || help == "-h") {
                 println!("{usage}");
                 return Ok(());

@@ -16,14 +16,14 @@ pub(crate) const OFFICE_SUITE: &str = "office.suite";
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
     let (revision, category, names, html, script) = match id {
         PAINT => (
-            6,
+            7,
             "media",
             json!({"en":"Paint","zh-TW":"小畫家","ja":"ペイント","ko":"그림판"}),
             include_str!("../apps/paint/index.html"),
             include_str!("../apps/paint/paint.js"),
         ),
         CALENDAR => (
-            4, "productivity",
+            5, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -35,7 +35,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/weather/weather.js"),
         ),
         MAIL => (
-            5,
+            6,
             "productivity",
             json!({"en":"Mail","zh-TW":"郵件","ja":"メール","ko":"메일"}),
             include_str!("../apps/mail/index.html"),
@@ -49,14 +49,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            39,
+            41,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            25,
+            34,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
@@ -75,13 +75,15 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
         ),
         _ => anyhow::bail!("未知的內建應用程式"),
     };
-    let mut html = if matches!(id, OFFICE | SPREADSHEET | PRESENTATIONS) {
-        html.replace("/* AGENTIC_OFFICE_CHROME */", include_str!("../apps/office-suite/ribbon.css"))
-            .replace("<!-- AGENTIC_OFFICE_FIND -->", include_str!("../apps/office-suite/find.html"))
+    let mut html = if id == SPREADSHEET {
+        office_page(html)
     } else {
         html.to_owned()
     };
     if matches!(id, OFFICE | PRESENTATIONS) {
+        // 文件與簡報共用的樣式及翻譯只在開啟受信任的編輯器時還原。
+        html = html.replacen(editor_style(), EDITOR_STYLE_MARKER, 1)
+            .replacen(editor_translations(), EDITOR_TRANSLATIONS_MARKER, 1);
         let kind = if id == PRESENTATIONS { "pptx" } else { "docx" };
         html = html.replace("<body>", &format!("<body data-office-format=\"{kind}\">"));
     }
@@ -97,6 +99,32 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
         })
         .to_string(),
     )
+}
+
+const EDITOR_STYLE_MARKER: &str = "/* AGENTIC_EDITOR_STYLE */";
+
+const EDITOR_TRANSLATIONS_MARKER: &str = "<!-- AGENTIC_EDITOR_TRANSLATIONS -->";
+
+fn editor_translations() -> &'static str {
+    include_str!("../apps/office/index.html")
+        .split_once(r#"<template id="office-translations">"#)
+        .and_then(|(_, rest)| rest.split_once("</template>"))
+        .map(|(translations, _)| translations)
+        .expect("文件編輯器缺少翻譯")
+}
+
+fn editor_style() -> &'static str {
+    include_str!("../apps/office/index.html")
+        .split_once("<style>").and_then(|(_, rest)| rest.split_once("</style>"))
+        .map(|(style, _)| style).expect("文件編輯器缺少內嵌樣式")
+}
+
+// 文件與簡報的共用介面在開啟時才組裝，避免每份安裝套件都重複攜帶。
+pub(crate) fn office_page(html: &str) -> String {
+    html.replace(EDITOR_STYLE_MARKER, editor_style())
+        .replace(EDITOR_TRANSLATIONS_MARKER, editor_translations())
+        .replace("/* AGENTIC_OFFICE_CHROME */", include_str!("../apps/office-suite/ribbon.css"))
+        .replace("<!-- AGENTIC_OFFICE_FIND -->", include_str!("../apps/office-suite/find.html"))
 }
 
 pub(crate) fn trusted(package: &Package) -> bool {
@@ -117,7 +145,7 @@ mod tests {
         let mut store = crate::store::Store::open(root.path())?;
         let source = std::path::Path::new(".");
         store.seed(source)?;
-        for (id, revision) in [(OFFICE, 22), (PRESENTATIONS, 22), (SPREADSHEET, 37)] {
+        for (id, revision) in [(OFFICE, 32), (PRESENTATIONS, 32), (SPREADSHEET, 40)] {
             let package = store.desktop.apps.get_mut(id).unwrap();
             package.manifest.revision = revision;
             let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {
@@ -140,8 +168,25 @@ mod tests {
     fn office_pages_load_script_once() {
         for id in [super::OFFICE_SUITE, super::OFFICE, super::PRESENTATIONS, super::SPREADSHEET] {
             let manifest = super::manifest(id).unwrap();
+            let raw = serde_json::to_string_pretty(&manifest).unwrap() + "\n";
+            assert!(crate::apps::parse(&raw).unwrap() == manifest);
             let Some(crate::apps::AppView::Web { html, .. }) = manifest.view else { panic!() };
-            assert_eq!(html.matches("/app.js").count(), 1);
+            let page = super::office_page(&html);
+            assert!(page.len() <= 16_000);
+            if matches!(id, super::OFFICE | super::PRESENTATIONS) {
+                let format = if id == super::OFFICE { "docx" } else { "pptx" };
+                let expected = include_str!("../apps/office/index.html")
+                    .replace("<body>", &format!(r#"<body data-office-format="{format}">"#))
+                    .replace(">\n<", "><")
+                    .replacen("</head>", r#"<script defer src="/app.js"></script></head>"#, 1)
+                    .replace("/* AGENTIC_OFFICE_CHROME */", include_str!("../apps/office-suite/ribbon.css"))
+                    .replace("<!-- AGENTIC_OFFICE_FIND -->", include_str!("../apps/office-suite/find.html"));
+                assert_eq!(page, expected);
+            }
+            assert_eq!(page.matches("/app.js").count(), 1);
+            if id != super::OFFICE_SUITE {
+                assert_eq!(page.matches("id=\"office-find\"").count(), 1);
+            }
         }
     }
 

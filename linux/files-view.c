@@ -46,7 +46,7 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { USAGE_OUTPUT_BYTES = USAGE_RANK_LIMIT*(5*(PATH_MAX+NAME)+96)+256+USAGE_TYPE_OUTPUT_BYTES };
-enum { USAGE_GROUP_OUTPUT_BYTES = USAGE_OUTPUT_BYTES+(USAGE_AGE_LIMIT+USAGE_TYPE_LIMIT)*(96+USAGE_AGE_RANK_LIMIT*(5*PATH_MAX+80)) };
+enum { USAGE_GROUP_OUTPUT_BYTES = USAGE_OUTPUT_BYTES+32+USAGE_RANK_LIMIT*(5*PATH_MAX+80)+(USAGE_AGE_LIMIT+USAGE_TYPE_LIMIT+USAGE_SIZE_LIMIT)*(96+USAGE_AGE_RANK_LIMIT*(5*PATH_MAX+80)) };
 enum {
   BROWSER_TOOLBAR_Y = 8, BROWSER_TOOLBAR_PITCH = CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,
   BROWSER_PATH_Y = BROWSER_TOOLBAR_Y, BROWSER_PATH_HEIGHT = 34,
@@ -240,12 +240,12 @@ struct ZipView {
   int top, count, visible;
   bool quick_preview, legacy;
 };
-enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_NUMBER, RENAME_MODES };
-enum { RENAME_NUMBER_FOCUS_POSITION = 2 };
+enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_NUMBER, RENAME_EXTENSION, RENAME_MODES };
+enum { RENAME_START = 1, RENAME_SEPARATOR = 2, RENAME_NUMBER_FOCUS_POSITION = 3 };
 struct RenameRow { char *old, *new; char state; };
 struct RenameDraft {
-  char input[2][PATH_MAX], token[65];
-  char number_start[PATH_MAX];
+  char input[2][PATH_MAX], extension[PATH_MAX], token[65];
+  char number_start[PATH_MAX], separator[PATH_MAX];
   struct RenameRow *rows;
   int count, expected, changes, blocked, top, visible, focus;
   enum RenameMode mode;
@@ -327,6 +327,9 @@ struct Files {
   char trash_query[DESKTOP_EDIT_BYTES];
   char *search_filter, *search_filter_input;
   bool search_filter_focused;
+  int date_preset_index;
+  bool access_dates;
+  enum { PRESET_DATE, PRESET_SIZE, PRESET_TYPE } preset_page;
   char saved_search_name[SAVED_SEARCH_NAME];
   char preview_label[NAME * 3];
   char output[OUTPUT_BYTES];
@@ -2585,13 +2588,13 @@ static bool usable_rank_path(const char *path) {
   }
 }
 
-static bool read_usage_rank(struct UsageRank *rank,uint64_t total,bool nested,int limit) {
+static bool read_usage_rank(struct UsageRank *rank,uint64_t total,char nested,int limit) {
   char *cursor = rank->data;
   while (cursor && *cursor && rank->count < limit) {
     char *line = strsep(&cursor,"\n");
     char *kind = strsep(&line,"\t"), *size = strsep(&line,"\t"), *name = strsep(&line,"\t");
     uint64_t bytes;
-    if (strlen(kind) != 1 || !strchr(nested ? "f" : "dflo",*kind) || !size || !name || !line || !*line ||
+    if (strlen(kind) != 1 || (nested ? *kind!=nested : !strchr("dflo",*kind)) || !size || !name || !line || !*line ||
         !file_wire_numbers(size,&bytes,1) || bytes > total ||
         !file_wire_decode_path(name,name,nested ? PATH_MAX : NAME) ||
         !usable_rank_path(name) || (!nested && strchr(name,'/')))
@@ -2606,7 +2609,7 @@ static bool read_usage_rank(struct UsageRank *rank,uint64_t total,bool nested,in
          (rank->total < (uint64_t)limit ? rank->total : (uint64_t)limit);
 }
 
-static struct UsageRank *load_usage_rank(const char *data,size_t length,uint64_t count,uint64_t total,bool nested,int limit) {
+static struct UsageRank *load_usage_rank(const char *data,size_t length,uint64_t count,uint64_t total,char nested,int limit) {
   struct UsageRank *rank = calloc(1,sizeof *rank);
   if (!rank) return NULL;
   rank->data = strndup(data,length);
@@ -2646,7 +2649,10 @@ static bool read_usage_types(struct UsageTypes *types,const char *body,const cha
   return types->count && sum == total;
 }
 
-static bool read_usage_groups(struct UsageGroups *groups,const char *body,uint64_t total,bool by_type) {
+static bool read_usage_groups(struct UsageGroups *groups,const char *body,uint64_t total,enum UsageTab tab) {
+  bool by_type = tab == USAGE_TYPES;
+  const struct UsageLabel *labels = by_type ? usage_types : tab == USAGE_AGES ? usage_ages : usage_sizes;
+  int count = by_type ? USAGE_TYPE_LIMIT : tab == USAGE_AGES ? USAGE_AGE_LIMIT : USAGE_SIZE_LIMIT;
   const char *end = strchr(body,'\n');
   char header[96];
   if (!end || (size_t)(end-body) >= sizeof header) return false;
@@ -2660,15 +2666,14 @@ static bool read_usage_groups(struct UsageGroups *groups,const char *body,uint64
   body = end+1;
   int previous = -1;
   uint64_t remaining = groups->total;
-  while (*body && !(by_type && !strncmp(body,"A\t",2))) {
+  while (*body && !(by_type && !strncmp(body,"A\t",2)) && !(tab == USAGE_AGES && !strncmp(body,"S\t",2))) {
     end = strchr(body,'\n');
     if (strncmp(body,"B\t",2) || !end || (size_t)(end-body) >= sizeof header) return false;
     memcpy(header,body+2,(size_t)(end-body-2));
     header[end-body-2] = 0;
     char *fields = header, *key = strsep(&fields,"\t");
     int bucket = by_type ? 0 : previous+1;
-    int count = by_type ? USAGE_TYPE_LIMIT : USAGE_AGE_LIMIT;
-    while (bucket < count && strcmp(by_type ? usage_types[bucket].key : usage_ages[bucket].key,key)) ++bucket;
+    while (bucket < count && strcmp(labels[bucket].key,key)) ++bucket;
     uint64_t values[3];
     if (bucket == count || (seen & (1u<<bucket)) || !file_wire_numbers(fields,values,3) ||
         values[0] > remaining || !values[1] || values[2] > values[1] ||
@@ -2683,11 +2688,11 @@ static bool read_usage_groups(struct UsageGroups *groups,const char *body,uint64
       next = line+1;
     }
     int index = groups->buckets.count;
-    groups->files[index] = load_usage_rank(end+1,(size_t)(next-end-1),values[2],values[0],true,USAGE_AGE_RANK_LIMIT);
+    groups->files[index] = load_usage_rank(end+1,(size_t)(next-end-1),values[2],values[0],'f',USAGE_AGE_RANK_LIMIT);
     if (!groups->files[index]) return false;
     groups->buckets.rows[index].bytes = values[0];
     groups->buckets.rows[index].items = values[1];
-    groups->buckets.rows[index].title = by_type ? usage_types[bucket].title : usage_ages[bucket].title;
+    groups->buckets.rows[index].title = labels[bucket].title;
     ++groups->buckets.count;
     remaining -= values[0];
     previous = bucket;
@@ -2696,13 +2701,22 @@ static bool read_usage_groups(struct UsageGroups *groups,const char *body,uint64
   return !remaining && (!by_type || groups->buckets.count);
 }
 
+static struct UsageRank *load_nested_rank(const char *section,const char *end_rows,uint64_t total,char kind) {
+  const char *count = section+3;
+  char *end;
+  errno = 0;
+  uint64_t items = strtoull(count,&end,10);
+  if (*count < '0' || *count > '9' || end >= end_rows || *end != '\n' || errno == ERANGE) return NULL;
+  return load_usage_rank(end+1,(size_t)(end_rows-end-1),items,total,kind,USAGE_RANK_LIMIT);
+}
+
 static bool read_usage(char *header, const char *body) {
   uint64_t usage[USAGE_FIELDS];
   if (strncmp(header,"U\t",2) || !file_wire_numbers(header+2,usage,USAGE_FIELDS)) return false;
   struct UsageRank *rank = NULL;
-  struct UsageRank *large = NULL;
+  struct UsageRank *large = NULL, *empty = NULL;
   struct UsageGroups *types = NULL;
-  struct UsageGroups *ages = NULL;
+  struct UsageGroups *ages = NULL, *sizes = NULL;
   if (body && *body) {
     if (strncmp(body,"R\n",2)) return false;
     const char *section = strstr(body+1,"\nF\t");
@@ -2711,22 +2725,26 @@ static bool read_usage(char *header, const char *body) {
     if (group_section && categories) return false;
     if (group_section) categories = group_section;
     const char *age_section = strstr(body+1,"\nA\t");
+    const char *size_section = strstr(body+1,"\nS\t");
+    if (size_section && (!age_section || size_section <= age_section)) return false;
     const char *end_types = age_section ? age_section+1 : body+strlen(body);
     const char *end_rows = categories ? categories+1 : end_types;
     if (categories && categories >= end_types) return false;
     const char *direct = body+2;
+    const char *empty_section = strstr(body+1,"\nE\t");
+    if (empty_section && (!section || empty_section >= section)) return false;
     if (section) {
       if (section >= end_rows) return false;
-      const char *count = section+3;
-      char *end;
-      errno = 0;
-      uint64_t file_count = strtoull(count,&end,10);
-      if (*count < '0' || *count > '9' || end >= end_rows || *end != '\n' || errno == ERANGE) return false;
-      large = load_usage_rank(end+1,(size_t)(end_rows-end-1),file_count,usage[USAGE_BYTES],true,USAGE_RANK_LIMIT);
-      if (!large) return false;
+      large = load_nested_rank(section,end_rows,usage[USAGE_BYTES],'f');
+      if (!large) goto invalid;
+      if (empty_section) {
+        empty = load_nested_rank(empty_section,section+1,usage[USAGE_BYTES],'d');
+        if (!empty) goto invalid;
+      }
     }
-    size_t length = (size_t)((section ? section+1 : end_rows)-direct);
-    rank = load_usage_rank(direct,length,usage[USAGE_ITEMS],usage[USAGE_BYTES],false,USAGE_RANK_LIMIT);
+    const char *first = empty_section ? empty_section : section;
+    size_t length = (size_t)((first ? first+1 : end_rows)-direct);
+    rank = load_usage_rank(direct,length,usage[USAGE_ITEMS],usage[USAGE_BYTES],0,USAGE_RANK_LIMIT);
     if (!rank) goto invalid;
     if (categories) {
       types = calloc(1,sizeof *types);
@@ -2734,25 +2752,34 @@ static bool read_usage(char *header, const char *body) {
       types->total = usage[USAGE_BYTES];
       types->selected = -1;
       if (group_section) {
-        if (!read_usage_groups(types,group_section+3,types->total,true)) goto invalid;
+        if (!read_usage_groups(types,group_section+3,types->total,USAGE_TYPES)) goto invalid;
       } else if (!read_usage_types(&types->buckets,categories+3,end_types,types->total)) goto invalid;
     }
     if (age_section) {
       ages = calloc(1,sizeof *ages);
-      if (!large || !ages || !read_usage_groups(ages,age_section+3,usage[USAGE_BYTES],false)) goto invalid;
+      if (!large || !ages || !read_usage_groups(ages,age_section+3,usage[USAGE_BYTES],USAGE_AGES)) goto invalid;
+    }
+    if (size_section) {
+      sizes = calloc(1,sizeof *sizes);
+      if (!sizes || !read_usage_groups(sizes,size_section+3,ages->total,USAGE_SIZES) ||
+          sizes->total != ages->total) goto invalid;
     }
   }
   struct FileInfo *info = files->info;
   usage_rank_free(info->rank);
   usage_rank_free(info->files_rank);
+  usage_rank_free(info->empty_rank);
   usage_groups_free(info->types);
   usage_groups_free(info->ages);
+  usage_groups_free(info->sizes);
   info->rank = rank;
   info->files_rank = large;
+  info->empty_rank = empty;
   info->types = types;
   info->ages = ages;
+  info->sizes = sizes;
   if ((info->usage_tab == USAGE_TYPES && !types) || (info->usage_tab == USAGE_FILES && !large) ||
-      (info->usage_tab == USAGE_AGES && !ages))
+      (info->usage_tab == USAGE_SIZES && !sizes) || (info->usage_tab == USAGE_AGES && !ages) || (info->usage_tab == USAGE_EMPTY && !empty))
     info->usage_tab = USAGE_DIRECT;
   info->show_rank = rank != NULL;
   memcpy(info->usage,usage,sizeof usage);
@@ -2762,8 +2789,10 @@ static bool read_usage(char *header, const char *body) {
 invalid:
   usage_rank_free(rank);
   usage_rank_free(large);
+  usage_rank_free(empty);
   usage_groups_free(types);
   usage_groups_free(ages);
+  usage_groups_free(sizes);
   return false;
 }
 
@@ -4912,7 +4941,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
   struct FileInfo *info = files->info;
   char identity[48];
   snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
-  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories","--ui-ages","--ui-groups"};
+  static const char *const flags[] = {"--ui-summary","--ui-progress","--ui-rankings","--ui-categories","--ui-ages","--ui-groups","--ui-empty","--ui-sizes"};
   char *args[] = {"agenticos-monitor","disk-usage",info->path,(char *)flags[protocol],identity,NULL};
   if (run_request(INFO_USAGE,MONITOR_CLI_PATH,args)) {
     free(info->scan.output);
@@ -4921,7 +4950,7 @@ static void start_folder_measurement(enum UsageProtocol protocol) {
     info->scan.streaming = protocol != USAGE_SUMMARY;
   }
 }
-static void measure_folder(void) { start_folder_measurement(USAGE_GROUP_REPORT); }
+static void measure_folder(void) { start_folder_measurement(USAGE_SIZE_REPORT); }
 
 static void scan_duplicates(void) {
   if (files->child > 0 || !can_measure_folder()) return;
@@ -5419,6 +5448,7 @@ static void search_form(const char *path, const char *folder) {
     remember_position();
   }
   files->search_edit_results = editing;
+  if (!editing) { files->access_dates=false; files->date_preset_index = 0; files->preset_page = PRESET_DATE; }
   files->search_mode = editing ? files->result_mode : SEARCH_NAMES;
   files->search_options = editing && files->result_mode == SEARCH_TEXT ? files->result_options : 0;
   files->search_filter_focused = false;
@@ -5888,28 +5918,43 @@ static void start_rename_batch(bool apply) {
   struct RenameDraft *draft = files->rename_draft;
   if (apply && (!draft->ready || draft->blocked || !draft->changes)) return;
   if (files->child > 0) return;
-  if (!apply && (!*draft->input[0] || strlen(draft->input[0]) >= NAME || strchr(draft->input[0],'/') ||
+  char *text = draft->mode == RENAME_EXTENSION ? draft->extension : draft->input[0];
+  if (!apply && draft->mode == RENAME_EXTENSION && *text) {
+    const char *ext = text + (*text == '.');
+    if (!*ext || strpbrk(ext,". \t\r\n")) {
+      notify(T_files_invalid);
+      return;
+    }
+  }
+  if (!apply && ((!*text && draft->mode != RENAME_NUMBER && draft->mode != RENAME_EXTENSION) ||
+      strlen(text) >= NAME || strchr(text,'/') ||
       (draft->mode == RENAME_REPLACE && (strlen(draft->input[1]) >= NAME || strchr(draft->input[1],'/'))))) {
     notify(T_files_invalid);
     return;
   }
   if (!apply && draft->mode == RENAME_NUMBER) {
+    if (strlen(draft->separator) >= NAME || strchr(draft->separator,'/')) {
+      notify(T_files_invalid);
+      return;
+    }
     size_t digits = strspn(draft->number_start,"0123456789");
     if (!digits || digits > 10 || draft->number_start[digits]) {
       notify(T_files_rename_number_invalid);
       return;
     }
   }
-  static const char *rules[] = {"prefix","suffix","replace","number"};
-  char *args[SELECTION_LIMIT+11] = {"agenticos","--files","--ui",apply ? "rename-apply" : "rename-preview",files->dir};
+  static const char *rules[] = {"prefix","suffix","replace","number","extension"};
+  bool custom = draft->mode == RENAME_NUMBER && strcmp(draft->separator,"-");
+  char *args[SELECTION_LIMIT+12] = {"agenticos","--files","--ui",apply ? "rename-apply" : "rename-preview",files->dir};
   int count = 5;
   if (apply) args[count++] = draft->token;
-  args[count++] = (char *)rules[draft->mode];
-  args[count++] = draft->input[0];
+  args[count++] = custom ? "number-with" : (char *)rules[draft->mode];
+  args[count++] = text;
   if (draft->mode == RENAME_REPLACE) args[count++] = draft->input[1];
   if (draft->mode == RENAME_NUMBER) {
     args[count++] = draft->number_start;
     args[count++] = draft->number_before ? "before" : "after";
+    if (custom) args[count++] = draft->separator;
   }
   memcpy(args+count,files->picked.names,(size_t)files->picked.count*sizeof *args);
   args[count+files->picked.count] = NULL;
@@ -5935,6 +5980,7 @@ static void start_rename_batch(bool apply) {
 static void begin_batch_rename(void) {
   files->rename_draft = calloc(1,sizeof *files->rename_draft);
   if (!files->rename_draft) { notify(T_files_io); return; }
+  strcpy(files->rename_draft->separator,"-");
   snprintf(files->rename_draft->number_start,sizeof files->rename_draft->number_start,"001");
   remember_position();
   files->view = RENAME_FORM;
@@ -5961,8 +6007,11 @@ static void back_from_rename(void) {
 }
 
 static char *rename_editor(struct RenameDraft *draft,int field) {
-  if (field == 0) return draft->input[0];
-  if (field == 1) return draft->mode == RENAME_NUMBER ? draft->number_start : draft->input[1];
+  if (field == 0) return draft->mode == RENAME_EXTENSION ? draft->extension : draft->input[0];
+  if (draft->mode == RENAME_NUMBER) {
+    if (field == RENAME_SEPARATOR) return draft->separator;
+    if (field == RENAME_START) return draft->number_start;
+  } else if (field == 1) return draft->input[1];
   return NULL;
 }
 
@@ -5983,21 +6032,25 @@ char *files_editor(void) {
                                  files->view == LOCATION_FORM || files->view == PREFIX_FORM) ? files->input : NULL;
 }
 
-static bool rename_second_field(void) {
+static int rename_field_count(void) {
   enum RenameMode mode = files->rename_draft->mode;
-  return mode == RENAME_REPLACE || mode == RENAME_NUMBER;
+  return mode == RENAME_NUMBER ? 3 : mode == RENAME_REPLACE ? 2 : 1;
 }
 
 static struct ControlRect rename_field(int w,int field) {
-  int width = files->rename_draft->mode == RENAME_NUMBER && field == 1 ? (w-44)/3 : w-36;
-  return (struct ControlRect){18,105+field*60,width,36};
+  if (files->rename_draft->mode == RENAME_NUMBER) {
+    int third = (w-44)/3;
+    if (field == RENAME_START) return (struct ControlRect){w-18-third,105,third,36};
+    if (field == RENAME_SEPARATOR) return (struct ControlRect){w-18-third,165,third,36};
+    return (struct ControlRect){18,105,w-48-third,36};
+  }
+  return (struct ControlRect){18,105+field*60,w-36,36};
 }
 
 static struct ControlRect rename_number_position(int w,bool before) {
-  struct ControlRect field = rename_field(w,1);
-  int left = field.x+field.w+12;
-  int half = (w-18-left-6)/2;
-  return (struct ControlRect){left+(before ? 0 : half+6),field.y,half,field.h};
+  struct ControlRect field = rename_field(w,RENAME_SEPARATOR);
+  int half = (field.x-18-12-6)/2;
+  return (struct ControlRect){18+(before ? 0 : half+6),field.y,half,field.h};
 }
 
 static void focus_rename_field(int field) {
@@ -6035,7 +6088,7 @@ bool files_focus_input(int x,int y,int w) {
     return true;
   }
   if (files && files->child <= 0 && files->view == RENAME_FORM) {
-    int fields = rename_second_field() ? 2 : 1;
+    int fields = rename_field_count();
     for (int field = 0; field < fields; ++field)
       if (control_contains(rename_field(w,field),x,y-FILES_TAB_STRIP)) {
         focus_rename_field(field);
@@ -6085,9 +6138,16 @@ bool files_editor_tab(bool down,bool reverse) {
     }
     return true;
   }
-  if (!files || files->child > 0 || files->view != RENAME_FORM || !rename_second_field()) return false;
-  int controls = files->rename_draft->mode == RENAME_NUMBER ? 3 : 2;
-  if (down) focus_rename_field((files->rename_draft->focus+(reverse ? controls-1 : 1))%controls);
+  if (!files || files->child > 0 || files->view != RENAME_FORM || rename_field_count() == 1) return false;
+  // 依畫面由左至右移動，保留名稱、起始編號、位置的原有順序。
+  static const int order[] = {0, RENAME_START, RENAME_NUMBER_FOCUS_POSITION, RENAME_SEPARATOR};
+  int controls = files->rename_draft->mode == RENAME_NUMBER ? 4 : 2;
+  if (down) {
+    for (int i=0; i<controls; ++i) if (files->rename_draft->focus == order[i]) {
+      focus_rename_field(order[(i+(reverse ? controls-1 : 1))%controls]);
+      break;
+    }
+  }
   return true;
 }
 
@@ -6214,26 +6274,95 @@ static struct ControlRect search_mode_button(int w,enum FileSearchMode mode) {
   return (struct ControlRect){18+8*mode+start,160,end-start,36};
 }
 
-static const struct { const char *filter; unsigned title, compact; } search_dates[] = {
-  {"modified:today",T_widget_today,T_widget_today},{"modified:yesterday",T_clock_yesterday,T_files_short_yesterday},
-  {"modified:last7d",T_files_last_seven_days,T_files_short_week},{"modified:last30d",T_files_last_thirty_days,T_files_short_month}
+struct SearchPreset { const char *filter; unsigned title, compact; };
+#define DATE_PRESET(period,title,compact) {"modified:" period,"accessed:" period,title,compact}
+static const struct { const char *modified, *accessed; unsigned title, compact; } search_dates[] = {
+  DATE_PRESET("today",T_widget_today,T_widget_today),DATE_PRESET("yesterday",T_clock_yesterday,T_files_short_yesterday),
+  DATE_PRESET("last7d",T_files_last_seven_days,T_files_short_week),DATE_PRESET("last30d",T_files_last_thirty_days,T_files_short_month),
+  DATE_PRESET("thisweek",T_files_this_week,T_files_this_week_short),DATE_PRESET("lastweek",T_files_last_week,T_files_last_week_short),
+  DATE_PRESET("thismonth",T_files_this_month,T_files_this_month_short),DATE_PRESET("lastmonth",T_files_last_month,T_files_last_month_short),
+  DATE_PRESET("thisquarter",T_files_this_quarter,T_files_this_quarter_short),DATE_PRESET("lastquarter",T_files_last_quarter,T_files_last_quarter_short),
+  DATE_PRESET("thisyear",T_files_this_year,T_files_this_year_short),DATE_PRESET("lastyear",T_files_last_year,T_files_last_year_short)
 };
-enum { SEARCH_DATES = sizeof search_dates / sizeof *search_dates };
+#undef DATE_PRESET
+enum { SEARCH_DATES = sizeof search_dates / sizeof *search_dates, SEARCH_DATES_WIDTH = 280+66*SEARCH_DATES };
 
-static struct ControlRect search_date_button(int w,int i) {
-  int width = (w-262-18-6*(SEARCH_DATES-1))/SEARCH_DATES;
-  if (width>116) width=116;
-  return (struct ControlRect){262+i*(width+6),114,width,36};
+// 容量用既有範圍語法，讓已存搜尋也能在舊版執行。
+static const struct { const char *filter, *label, *compact; } search_sizes[] = {
+  {"size:0B","0 B","0 B"},{"size:1MB..","1 MB+","1M+"},
+  {"size:100MB..","100 MB+","100M+"},{"size:1GB..","1 GB+","1G+"}
+};
+enum { SEARCH_SIZES = sizeof search_sizes / sizeof *search_sizes };
+static struct ControlRect search_size_switch(int w) {
+  return (struct ControlRect){w-(w>=SEARCH_DATES_WIDTH ? 58 : 106),15,40,36};
+}
+static const struct SearchPreset search_types[] = {
+  {"type:images",T_files_usage_images,T_files_short_images},
+  {"type:documents",T_files_usage_documents,T_files_short_documents},
+  {"type:audio",T_files_usage_audio,T_files_short_audio},
+  {"type:video",T_files_usage_video,T_files_short_video}
+};
+enum { SEARCH_TYPES = sizeof search_types / sizeof *search_types };
+static struct ControlRect search_type_switch(int w) {
+  struct ControlRect box=search_size_switch(w);
+  box.x-=48;
+  return box;
+}
+static struct ControlRect search_access_switch(int w) {
+  struct ControlRect box=search_type_switch(w);
+  box.w=132;
+  box.x-=box.w+8;
+  return box;
+}
+static const char *search_preset(int i) {
+  if (files->preset_page==PRESET_TYPE) return search_types[i].filter;
+  if (files->preset_page==PRESET_SIZE) return search_sizes[i].filter;
+  return files->access_dates ? search_dates[i].accessed : search_dates[i].modified;
 }
 
-static const char *search_date_label(int width,int i) {
-  const char *title=tr(search_dates[i].title);
-  return text_width(title)+8<=width ? title : tr(search_dates[i].compact);
+// 窄視窗維持四個可觸控的日期按鈕，繪製與點擊共用同一頁。
+static int search_date_capacity(int w) {
+  return w >= SEARCH_DATES_WIDTH ? SEARCH_DATES : w >= 280+66*8 ? 8 : 4;
+}
+static int search_preset_start(int w) {
+  if (files->preset_page!=PRESET_DATE) return 0;
+  int capacity=search_date_capacity(w);
+  return files->date_preset_index / capacity * capacity;
+}
+static int search_preset_count(int w) {
+  if (files->preset_page==PRESET_TYPE) return SEARCH_TYPES;
+  if (files->preset_page==PRESET_SIZE) return SEARCH_SIZES;
+  int capacity=search_date_capacity(w), remaining=SEARCH_DATES-search_preset_start(w);
+  return remaining < capacity ? remaining : capacity;
+}
+static int next_date_start(int w) {
+  return (search_preset_start(w)+search_preset_count(w))%SEARCH_DATES;
+}
+static struct ControlRect search_date_switch(int w) {
+  return (struct ControlRect){w-58,15,40,36};
+}
+static struct ControlRect search_preset_button(int w,int i) {
+  int count=search_preset_count(w);
+  int width = (w-262-18-6*(count-1))/count;
+  if (width>116) width=116;
+  return (struct ControlRect){262+(i%count)*(width+6),114,width,36};
+}
+
+static const char *search_preset_label(int width,int i) {
+  if (files->preset_page==PRESET_SIZE) {
+    const char *label=i ? search_sizes[i].label : tr(T_files_empty_filter);
+    return text_width(label)+8<=width ? label : search_sizes[i].compact;
+  }
+  bool type=files->preset_page==PRESET_TYPE;
+  const char *title=tr(type ? search_types[i].title : search_dates[i].title);
+  return text_width(title)+8<=width ? title : tr(type ? search_types[i].compact : search_dates[i].compact);
 }
 
 // 只檢查起始的條件串，名稱片段中的 modified: 是要搜尋的文字。
-static const char *search_date_token(const char *query,size_t *length) {
-  static const char *const keys[] = {"kind:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","sort:"};
+static const char *search_preset_token(const char *query,size_t *length,int index) {
+  bool category=files->preset_page==PRESET_TYPE;
+  const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? "size:" : files->access_dates ? "accessed:" : "modified:";
+  static const char *const keys[] = {"kind:","type:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","modified:","accessed:","sort:"};
   const char *space=" \t\r\n";
   *length=0;
   if (!query) return NULL;
@@ -6247,7 +6376,7 @@ static const char *search_date_token(const char *query,size_t *length) {
       if (!end || (end[1] && !strchr(space,end[1]))) return NULL;
       n=(size_t)(end-p)+1;
     }
-    if (!strncasecmp(p,"modified:",9)) { *length=n; return p; }
+    if ((!category || n==strlen(key)) && !strncasecmp(p,key,strlen(key))) { *length=n; return p; }
     bool filter=false;
     for (unsigned i=0;i<sizeof keys/sizeof *keys;++i)
       if (!strncasecmp(p,keys[i],strlen(keys[i]))) { filter=true; break; }
@@ -6258,22 +6387,45 @@ static const char *search_date_token(const char *query,size_t *length) {
   return NULL;
 }
 
-static bool search_date_active(const char *token,size_t length,int i) {
-  return token && length==strlen(search_dates[i].filter) && !strncasecmp(token,search_dates[i].filter,length);
+static bool search_preset_active(const char *token,size_t length,int i) {
+  return token && length==strlen(search_preset(i)) && !strncasecmp(token,search_preset(i),length);
 }
 
-static bool search_date_tap(int x,int y,int w) {
+static bool search_preset_tap(int x,int y,int w) {
   if (files->view!=SEARCH_FORM || files->search_mode==SEARCH_NAMES) return false;
-  for (int i=0;i<SEARCH_DATES;++i) {
-    if (!control_contains(search_date_button(w,i),x,y)) continue;
+  if (files->preset_page==PRESET_DATE && control_contains(search_access_switch(w),x,y)) {
+    files->access_dates=!files->access_dates;
+    desktop_invalidate();
+    return true;
+  }
+  if (control_contains(search_type_switch(w),x,y)) {
+    files->preset_page=files->preset_page==PRESET_TYPE ? PRESET_DATE : PRESET_TYPE;
+    desktop_invalidate();
+    return true;
+  }
+  if (control_contains(search_size_switch(w),x,y)) {
+    files->preset_page=files->preset_page==PRESET_SIZE ? PRESET_DATE : PRESET_SIZE;
+    desktop_invalidate();
+    return true;
+  }
+  if (files->preset_page==PRESET_DATE && search_preset_count(w)<SEARCH_DATES && control_contains(search_date_switch(w),x,y)) {
+    files->date_preset_index=next_date_start(w);
+    desktop_invalidate();
+    return true;
+  }
+  int first=search_preset_start(w);
+  int count=search_preset_count(w);
+  for (int i=first;i<first+count;++i) {
+    if (!control_contains(search_preset_button(w,i),x,y)) continue;
     bool content=files->search_mode==SEARCH_TEXT;
     desktop_commit_input();
     focus_search_field(files->search_mode,content);
     char *query=content ? files->search_filter_input : files->input;
     if (!query) return true;
     size_t length;
-    const char *token=search_date_token(query,&length);
-    const char *replacement=search_date_active(token,length,i) ? "" : search_dates[i].filter;
+    const char *token=search_preset_token(query,&length,i);
+    if (files->preset_page==PRESET_DATE) files->date_preset_index=i;
+    const char *replacement=search_preset_active(token,length,i) ? "" : search_preset(i);
     size_t start=token ? (size_t)(token-query) : 0;
     const char *rest=query+start+length;
     rest+=strspn(rest," \t\r\n");
@@ -6902,20 +7054,22 @@ static void ask_mount(const struct Volume *volume) {
   notify(0);
 }
 static int usage_tabs(const struct FileInfo *info) {
-  return 2 + (info->files_rank != NULL) + (info->types != NULL) + (info->ages != NULL);
+  return 2 + (info->empty_rank != NULL) + (info->files_rank != NULL) + (info->types != NULL) + (info->ages != NULL) + (info->sizes != NULL);
 }
 
 static enum UsageTab usage_tab_at(const struct FileInfo *info,int index) {
   if (index-- == 0) return USAGE_DIRECT;
   if (info->files_rank && index-- == 0) return USAGE_FILES;
   if (info->types && index-- == 0) return USAGE_TYPES;
-  if (info->ages && index == 0) return USAGE_AGES;
+  if (info->ages && index-- == 0) return USAGE_AGES;
+  if (info->sizes && index-- == 0) return USAGE_SIZES;
+  if (info->empty_rank && index == 0) return USAGE_EMPTY;
   return USAGE_DUPLICATES;
 }
 
 static const unsigned usage_tab_titles[] = {
   T_files_info_direct_items,T_files_info_largest_files,T_files_usage_types,
-  T_files_usage_ages,T_files_duplicates_title,
+  T_files_usage_ages,T_files_usage_sizes,T_files_usage_empty,T_files_duplicates_title,
 };
 enum { USAGE_TAB_EDGE = 12, USAGE_TAB_GAP = 6, USAGE_TAB_HEIGHT = 26, USAGE_TAB_PITCH = 32 };
 struct UsageTabLayout {
@@ -7264,11 +7418,24 @@ static void set_selection_mode(bool enabled) {
 
 size_t files_selection_request(const char *action,char *reply,size_t capacity) {
   if (!window_get(WIN_FILES)->open || !supports_selection_mode() || files->confirmation) return 0;
-  if (strcmp(action,"status")) {
-    if (files->child > 0 || (strcmp(action,"on") && strcmp(action,"off"))) return 0;
+  bool legacy = !strcmp(action,"status") || !strcmp(action,"on") || !strcmp(action,"off");
+  if (!legacy && strcmp(action,"info")) {
+    enum FileAction op;
+    if (!strcmp(action,"same")) op = FILE_SELECT_EXTENSION;
+    else if (!strcmp(action,"all")) op = FILE_SELECT_ALL;
+    else if (!strcmp(action,"invert")) op = FILE_SELECT_INVERT;
+    else if (!strcmp(action,"clear")) op = FILE_SELECT_NONE;
+    else return 0;
+    if (!files_can_transfer(op)) return 0;
+    files_transfer(op);
+    if (op != FILE_SELECT_NONE && files->child <= 0) return 0;
+  } else if (legacy && strcmp(action,"status")) {
+    if (files->child > 0) return 0;
     set_selection_mode(!strcmp(action,"on"));
   }
-  int length = snprintf(reply,capacity,"v1\t%d\t%d\n",files->selection_mode,files->picked.count);
+  int length = legacy ? snprintf(reply,capacity,"v1\t%d\t%d\n",files->selection_mode,files->picked.count) :
+      snprintf(reply,capacity,"v2\t%d\t%d\t%d\n",files->selection_mode,files->picked.count,
+               files->child > 0 && files->request == SELECT_NAMES);
   return length > 0 && (size_t)length < capacity ? (size_t)length : 0;
 }
 
@@ -7927,12 +8094,12 @@ static const char *selected_link(bool *relative) {
   return NULL;
 }
 
-static const struct UsageRankItem *selected_duplicate(void) {
+static const struct UsageRankItem *selected_rank_item(void) {
   const struct FileInfo *info = files->info;
-  if (files->view != PROPERTIES || !info || !info->show_rank || info->usage_tab != USAGE_DUPLICATES || files->child > 0)
+  if (files->view != PROPERTIES || !info || !info->show_rank || files->child > 0)
     return NULL;
-  const struct UsageRank *rank = info->duplicates;
-  return rank->selected >= 0 && rank->selected < rank->count ? &rank->items[rank->selected] : NULL;
+  const struct UsageRank *rank = file_info_rank(info);
+  return rank && rank->selected >= 0 && rank->selected < rank->count ? &rank->items[rank->selected] : NULL;
 }
 
 static const char *table_selected_cell(void) {
@@ -7983,8 +8150,8 @@ bool files_can_transfer(enum FileAction action) {
   }
   if (files->view == PROPERTIES && files->info->users_open)
     return action == FILE_COPY && selected_file_user()!=NULL;
-  if (files->view == PROPERTIES && files->info->show_rank && files->info->usage_tab == USAGE_DUPLICATES)
-    return action == FILE_COPY && selected_duplicate() != NULL;
+  if (files->view == PROPERTIES && files->info->show_rank)
+    return action == FILE_COPY && selected_rank_item() != NULL;
   if (action == FILE_RESTORE) return can_restore();
   if (action == FILE_RESTORE_TO) return can_restore_to();
   if (files->view == PROPERTIES && files->info->checksum_open) return action == FILE_COPY && checksum_ready();
@@ -7992,6 +8159,13 @@ bool files_can_transfer(enum FileAction action) {
     return one_selected() && files->selection < files->match_count &&
            (files->child <= 0 || files->request == SEARCH_FILES);
   if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
+  if (action == FILE_SELECT_EXTENSION) {
+    if (files->view != BROWSER || files->child > 0 || !one_selected() || files->selection >= files->count)
+      return false;
+    const struct Entry *entry = &files->entries[files->selection];
+    const char *dot = strrchr(entry->name,'.');
+    return entry->kind == 'f' && dot && dot != entry->name && dot[1];
+  }
   if (action == FILE_SELECT_NONE)
     return files->child <= 0 && (files->view == BROWSER || files->view == TRASH) && files->picked.count;
   if (action == FILE_SELECT_ALL || action == FILE_SELECT_INVERT)
@@ -8154,7 +8328,7 @@ void files_transfer(enum FileAction action) {
     return;
   }
   if (action == FILE_COPY) {
-    const struct UsageRankItem *copy = selected_duplicate();
+    const struct UsageRankItem *copy = selected_rank_item();
     if (copy) {
       char path[PATH_MAX];
       if (path_in(files->info->path,copy->name,path,sizeof path)) clipboard_copy(path);
@@ -8162,6 +8336,12 @@ void files_transfer(enum FileAction action) {
     }
   }
   if (action == FILE_NEW_FILE) { begin_form(NEW_FILE); return; }
+  if (action == FILE_SELECT_EXTENSION) {
+    if (start_ordered(SELECT_NAMES,"select-extension",files->dir,
+                      files->entries[files->selection].name,NULL,listing_options(files->order)))
+      prepare_selection_request();
+    return;
+  }
   if (action == FILE_SELECT_ALL) { select_names(NULL,NULL); return; }
   if (action == FILE_SELECT_INVERT) { invert_selection(); return; }
   if (action == FILE_SELECT_NONE) {
@@ -8930,7 +9110,9 @@ static void activate_usage_item(const struct UsageRankItem *item,bool measure) {
   char path[PATH_MAX];
   if (!path_in(files->info->path,item->name,path,sizeof path)) return;
   if (measure) {
-    if (item->kind == 'd') {
+    if (files->info->usage_tab == USAGE_EMPTY) {
+      clipboard_copy(path);
+    } else if (item->kind == 'd') {
       if (files_open_target(path,true)) files->auto_measure = true;
     } else if (files->info->usage_tab != USAGE_DIRECT) files_reveal(path);
   } else if (item->kind == 'd') new_tab(path);
@@ -9388,7 +9570,7 @@ void files_tap(int x, int y, int w, int h) {
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_filter_field(w),x,y)) {
       focus_search_field(SEARCH_TEXT,true);
-    } else if (search_date_tap(x,y,w) || search_mode_tap(x,y,w)) return;
+    } else if (search_preset_tap(x,y,w) || search_mode_tap(x,y,w)) return;
     else if (hit(x,y,18,114,112,36)) files_key(KEY_ESCAPE, true);
     else if (hit(x,y,138,114,112,36)) files_accept();
     else if (hit(x,y,18,64,w-36,38)) {
@@ -9803,8 +9985,9 @@ bool files_key(unsigned key, bool down) {
       toggle_xattrs();
     } else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && can_checksum()) {
       start_checksum();
-    } else if (files->info->show_rank && key == KEY_F5 && files->info->usage_tab == USAGE_DUPLICATES) {
-      scan_duplicates();
+    } else if (files->info->show_rank && key == KEY_F5) {
+      if (files->info->usage_tab == USAGE_DUPLICATES) scan_duplicates();
+      else measure_folder();
     } else if (files->info->show_rank && key == KEY_TAB) {
       int tabs = usage_tabs(files->info);
       for (int index = 0; index < tabs; ++index) {
@@ -9816,7 +9999,7 @@ bool files_key(unsigned key, bool down) {
                (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_RIGHT)) {
       const struct UsageRank *rank = file_info_rank(files->info);
       if (rank && rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
-        activate_usage_item(&rank->items[rank->selected],key == KEY_RIGHT);
+        activate_usage_item(&rank->items[rank->selected],key == KEY_RIGHT && files->info->usage_tab != USAGE_EMPTY);
       else if (!rank && file_info_groups(files->info))
         open_usage_group(file_info_groups(files->info)->selected);
     } else if (files->info->show_rank &&
@@ -10977,7 +11160,7 @@ static void draw_usage_rank(struct ListView list,int w) {
              (unsigned long long)stats[DUP_SHOWN],(unsigned long long)stats[DUP_GROUPS],size);
   } else {
     format_compact_size(size,sizeof size,total);
-    unsigned caption = groups ? (groups->open ? groups->buckets.rows[groups->selected].title : info->usage_tab == USAGE_AGES ? T_files_usage_ages_total : T_files_info_total) : T_files_info_total;
+    unsigned caption = groups ? (groups->open ? groups->buckets.rows[groups->selected].title : info->usage_tab != USAGE_TYPES ? T_files_usage_ages_total : T_files_info_total) : T_files_info_total;
     snprintf(summary,sizeof summary,"%s  %s",tr(caption),size);
   }
   if (!duplicates || info->duplicates_ready) label(12,55,summary,INK,1,w-(duplicates ? 12 : 148));
@@ -11000,7 +11183,7 @@ static void draw_usage_rank(struct ListView list,int w) {
     snprintf(count,sizeof count,"%d / %" PRIu64,rank->count,rank->total);
     label(w-142,55,count,DIM,1,w-37);
   } else if (!rank->count && (!duplicates || files->child <= 0)) {
-    unsigned text = !duplicates ? T_files_empty : info->duplicates_ready ? T_files_duplicates_empty : T_files_duplicates_scan;
+    unsigned text = info->usage_tab == USAGE_EMPTY ? T_files_usage_no_empty : !duplicates ? T_files_empty : info->duplicates_ready ? T_files_duplicates_empty : T_files_duplicates_scan;
     label(16,list.area.y+8,tr(text),DIM,1,w-38);
   }
   for (int row = 0; row < list.rows && rank->top+row < rank->count; ++row) {
@@ -11027,7 +11210,8 @@ static void draw_usage_rank(struct ListView list,int w) {
       draw_usage_bar(bar_x,r.y+19,bar_w,item->bytes,total);
       row_label(number_x,r.y,116,r.h,size,INK,1,false);
     }
-    if (folder) control_icon_action(measure,IC_USAGE,T_files_info_analyze_child,false);
+    if (info->usage_tab == USAGE_EMPTY) control_icon_action(measure,IC_COPY,T_files_copy_path,false);
+    else if (folder) control_icon_action(measure,IC_USAGE,T_files_info_analyze_child,false);
     else if (info->usage_tab != USAGE_DIRECT) control_icon_action(measure,IC_FOLDER,T_files_info_show_location,false);
     control_icon_action(action,folder ? IC_FORWARD : IC_COPY,
                         folder ? T_files_open_tab : T_files_copy_path,false);
@@ -11637,23 +11821,26 @@ static void draw_batch_rename(int w,int h) {
   char summary[160];
   row_label(18,9,w-66,28,tr(form ? T_files_batch_rename : T_files_batch_preview),INK,1,false);
   if (form) {
-    static const unsigned captions[] = {T_files_rename_prefix,T_files_rename_suffix,T_files_rename_replace,T_files_rename_number};
+    static const unsigned captions[] = {T_files_rename_prefix,T_files_rename_suffix,T_files_rename_replace,T_files_rename_number,T_files_rename_extension};
     for (int mode = 0; mode < RENAME_MODES; ++mode) {
       struct ControlRect button = rename_mode_rect(w,mode);
       bool selected = mode == (int)draft->mode;
       control_face(button.x,button.y,button.w,button.h,selected);
-      row_label(button.x+6,button.y,button.w-12,button.h,tr(captions[mode]),selected ? PAPER : INK,1,true);
+      control_fit_caption((struct ControlRect){button.x+3,button.y,button.w-6,button.h},tr(captions[mode]),selected ? ON_ACCENT : INK,linux_font_pixels(15),true);
     }
-    int fields = rename_second_field() ? 2 : 1;
+    int fields = rename_field_count();
     for (int i = 0; i < fields; ++i) {
       struct ControlRect field = rename_field(w,i);
-      unsigned hint = draft->mode == RENAME_REPLACE ? (i ? T_files_rename_with : T_files_rename_find) :
-                      draft->mode == RENAME_NUMBER ? (i ? T_files_rename_start_number : T_files_rename_new) :
+      unsigned hint = draft->mode == RENAME_EXTENSION ? T_files_rename_ext_hint :
+                      draft->mode == RENAME_REPLACE ? (i ? T_files_rename_with : T_files_rename_find) :
+                      draft->mode == RENAME_NUMBER ? (i == RENAME_START ? T_files_rename_start_number :
+                          i == RENAME_SEPARATOR ? T_files_rename_separator : T_files_rename_base) :
                       T_files_rename_text;
       bool focus = window_focus() == WIN_FILES && draft->focus == i;
       row_label(field.x,field.y-24,field.w,22,tr(hint),DIM,1,false);
       control_field(field.x,field.y,field.w,field.h,focus);
-      input_draw_line(field.x+8,field.y+10,field.x+field.w-8,rename_editor(draft,i),"",focus);
+      const char *placeholder = draft->mode == RENAME_NUMBER && i == 0 ? tr(T_files_rename_original) : "";
+      input_draw_line(field.x+8,field.y+10,field.x+field.w-8,rename_editor(draft,i),placeholder,focus);
     }
     if (draft->mode == RENAME_NUMBER) {
       struct ControlRect first = rename_number_position(w,true), last = rename_number_position(w,false);
@@ -11665,6 +11852,8 @@ static void draw_batch_rename(int w,int h) {
       row_label(first.x+5,first.y,first.w-10,first.h,tr(T_files_rename_number_before),INK,1,true);
       row_label(last.x+5,last.y,last.w-10,last.h,tr(T_files_rename_number_after),INK,1,true);
     }
+    if (draft->mode == RENAME_EXTENSION)
+      control_fit_caption((struct ControlRect){18,147,w-36,26},tr(T_files_rename_ext_notice),DIM,linux_font_pixels(14),false);
     snprintf(summary,sizeof summary,tr(T_files_selected_count),(unsigned)files->picked.count);
   } else {
     struct ListView list = rename_table(w,h);
@@ -11899,7 +12088,20 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     unsigned placeholder = trash_search ? T_files_trash_search_hint : save_search ? T_files_saved_search_name : prefix ? T_files_name_prefix : location ? T_files_folder_path :
                            search ? search_modes[files->search_mode].placeholder : T_files_name;
     const char *title = search ? (files->search_path ? files->search_folder : files->path_label) : tr(caption);
-    row_label(18,16,w-36,34,title,INK,1,false);
+    bool presets=search && !busy && files->search_mode!=SEARCH_NAMES;
+    bool switch_dates=presets && files->preset_page==PRESET_DATE && search_preset_count(w)<SEARCH_DATES;
+    bool dates=presets && files->preset_page==PRESET_DATE;
+    struct ControlRect field=search_access_switch(w);
+    row_label(18,16,dates ? field.x-26 : presets ? search_type_switch(w).x-26 : w-36,34,title,INK,1,false);
+    if (dates) control_action(field.x,field.y,field.w,IC_TIME,
+        tr(files->access_dates ? T_files_info_accessed : T_files_info_modified),files->access_dates);
+    if (presets) control_icon_action(search_type_switch(w),files->preset_page==PRESET_TYPE ? IC_CALENDAR : IC_FILE,
+        files->preset_page==PRESET_TYPE ? T_files_date_filters : T_files_type_filters,files->preset_page==PRESET_TYPE);
+    if (presets) control_icon_action(search_size_switch(w),files->preset_page==PRESET_SIZE ? IC_CALENDAR : IC_DISK,
+        files->preset_page==PRESET_SIZE ? T_files_date_filters : T_files_size_filters,files->preset_page==PRESET_SIZE);
+    if (switch_dates) control_icon_action(search_date_switch(w),IC_CALENDAR,
+        next_date_start(w)==0 ? T_files_recent_ranges : next_date_start(w)==4 ? T_files_calendar_ranges : T_files_long_ranges,
+        search_preset_start(w)!=0);
     bool input_focused = window_focus()==WIN_FILES && !busy && (!search || !files->search_filter_focused);
     control_field(18,64,w-36,38,input_focused);
     input_draw_line(26,75,w-28,files->input,tr(placeholder),input_focused);
@@ -11914,15 +12116,19 @@ static void files_draw_body(int w, int h, bool folder_menu) {
           control_action(box.x,box.y,box.w,search_modes[mode].icon,tr(search_modes[mode].title),files->search_mode == mode);
         }
         if (files->search_mode!=SEARCH_NAMES) {
-          size_t length;
-          const char *token=search_date_token(files->search_mode==SEARCH_TEXT ?
-                                             files->search_filter_input : files->input,&length);
-          for (int i=0;i<SEARCH_DATES;++i) {
-            struct ControlRect box=search_date_button(w,i);
-            bool active=search_date_active(token,length,i);
+          const char *query=files->search_mode==SEARCH_TEXT ? files->search_filter_input : files->input;
+          int first=search_preset_start(w);
+          int count=search_preset_count(w);
+          for (int i=first;i<first+count;++i) {
+            struct ControlRect box=search_preset_button(w,i);
+            size_t length;
+            const char *token=search_preset_token(query,&length,i);
+            bool active=search_preset_active(token,length,i);
             control_face(box.x,box.y,box.w,box.h,active);
-            row_label(box.x,box.y,box.w,box.h,search_date_label(box.w,i),active ? PAPER : INK,1,true);
-            control_hint(box,search_dates[i].title);
+            row_label(box.x,box.y,box.w,box.h,search_preset_label(box.w,i),active ? PAPER : INK,1,true);
+            if (files->preset_page==PRESET_DATE) control_hint(box,search_dates[i].title);
+            else if (files->preset_page==PRESET_TYPE) control_hint(box,search_types[i].title);
+            else if (!i) control_hint(box,T_files_empty_filter);
           }
         }
         control_icon_action(saved_searches_button(),IC_BOOKMARK,T_files_saved_searches,false);
@@ -12298,29 +12504,48 @@ static int drag_row(int x, int y, int w, int h) {
   return row >= 0 && index < files->count ? index : -1;
 }
 
+// 側欄與表格共用命中判斷，負值代表側欄，正值為欄界索引。
+static int files_resize_handle(int x,int y,int w,int h,struct FileColumns *columns) {
+  if (!files || files->confirmation || x<0 || x>=w || y<FILES_TAB_STRIP || y>=h) return 0;
+  if (tree_pane(w) && abs(x-content_left(w)+7)<=4) return -1;
+  y-=FILES_TAB_STRIP;
+  if (y<BROWSER_HEADER_Y || y>=DIRECTORY_TOP || !adjustable_columns(w)) return 0;
+  *columns=file_columns(w);
+  for (int i=1;i<SORT_COLUMNS;++i)
+    if (control_contains(column_handle(columns,i),x,y)) return i;
+  return 0;
+}
+enum CursorShape files_cursor_at(int x,int y,int w,int h) {
+  struct FileColumns columns;
+  return files_resize_handle(x,y,w,h,&columns) ? POINTER_HORIZONTAL : POINTER_ARROW;
+}
+enum CursorShape files_drag_cursor(void) {
+  if (sidebar_drag.width || column_drag.tab) return POINTER_HORIZONTAL;
+  if (tab_drag.moved) return tab_drag.to<0 ? POINTER_NO_DROP : POINTER_MOVE;
+  if (!transfer_drag.active) return POINTER_ARROW;
+  if (transfer_drag.paging || transfer_drag.needs_frame || !*transfer_drag.destination)
+    return POINTER_NO_DROP;
+  return transfer_drag.copy ? POINTER_COPY : POINTER_MOVE;
+}
 bool files_drag_press(int x, int y, int w, int h) {
   if (!files || files->confirmation) return false;
-  if (tree_pane(w) && y>=FILES_TAB_STRIP && y<h && abs(x-content_left(w)+7)<=4) {
+  struct FileColumns columns;
+  int boundary=files_resize_handle(x,y,w,h,&columns);
+  if (boundary<0) {
     sidebar_drag.width=w;
     sidebar_drag.x=x;
     sidebar_drag.start=sidebar_drag.preview=sidebar_fit(w,preferred_sidebar_width());
     desktop_invalidate();
     return true;
   }
-  if (y >= FILES_TAB_STRIP+BROWSER_HEADER_Y && y < FILES_TAB_STRIP+DIRECTORY_TOP &&
-      adjustable_columns(w)) {
-    struct FileColumns columns = file_columns(w);
-    for (int boundary = 1; boundary < SORT_COLUMNS; ++boundary) {
-      struct ControlRect handle = column_handle(&columns,boundary);
-      if (!control_contains(handle,x,y-FILES_TAB_STRIP)) continue;
-      column_drag.tab = files;
-      column_drag.boundary = boundary;
-      column_drag.x = x;
-      column_drag.width = w;
-      column_drag.start = column_drag.preview = columns.edge[boundary];
-      column_drag.moved = false;
-      return true;
-    }
+  if (boundary>0) {
+    column_drag.tab = files;
+    column_drag.boundary = boundary;
+    column_drag.x = x;
+    column_drag.width = w;
+    column_drag.start = column_drag.preview = columns.edge[boundary];
+    column_drag.moved = false;
+    return true;
   }
   column_click.tab = NULL;
   if (y >= 0 && y < FILES_TAB_STRIP && tab_count > 1 && !files_layout_pending()) {

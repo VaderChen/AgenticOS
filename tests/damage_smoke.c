@@ -650,9 +650,39 @@ static void check_two_region_merge(void) {
     }
 }
 
+/* 逐區提交的成本要和補畫的面積一起考慮。 */
+static void check_dense_tiles(void) {
+    struct DamageRegions updates={.count=2,.areas={{0,20,416,700},{650,20,790,700}}};
+    assert(graphics_merge_dense_tiles(&updates,0));
+    assert(updates.count==1 && updates.areas[0].x==0 && updates.areas[0].y==20 &&
+           updates.areas[0].w==1440 && updates.areas[0].h==700);
+    assert(!graphics_merge_dense_tiles(&updates,0));
+    struct DamageRegions sparse={.count=2,.areas={{20,30,20,600},{1220,30,20,600}}};
+    struct DamageRegions large={.count=2,.areas={{0,0,1440,2000},{1920,0,1440,2000}}};
+    assert(!graphics_merge_dense_tiles(&sparse,0) && sparse.count==2);
+    assert(!graphics_merge_dense_tiles(&large,0) && large.count==2);
+    struct DamageRegions grid={.count=4,.areas={{0,0,360,220},{400,0,360,220},
+                                              {0,260,360,220},{400,260,360,220}}};
+    assert(graphics_merge_dense_tiles(&grid,0) && grid.areas[0].w==760 && grid.areas[0].h==480);
+    struct DamageRegions pairs={.count=4,.areas={{20,80,300,300},{750,530,300,300},
+                                                {355,80,300,300},{1085,530,300,300}}};
+    assert(graphics_merge_dense_tiles(&pairs,0) && pairs.count==2);
+    assert(pairs.areas[0].w==635 && pairs.areas[1].x==750 && pairs.areas[1].w==635);
+    struct DamageRegions fixed={.count=4,.areas={{420,50,10,20},{1200,800,40,40},
+                                                {0,0,400,500},{450,0,400,500}}};
+    assert(!graphics_merge_dense_tiles(&fixed,2));
+    fixed.areas[0].y=600;
+    assert(graphics_merge_dense_tiles(&fixed,2) && fixed.count==3);
+    assert(fixed.areas[0].y==600 && fixed.areas[1].x==1200 && fixed.areas[2].w==850);
+    struct DamageRegions choice={.count=3,.areas={{0,0,100,100},{165,0,100,100},{315,0,100,100}}};
+    assert(graphics_merge_dense_tiles(&choice,0) && choice.count==2);
+    assert(choice.areas[0].w==100 && choice.areas[1].w==250);
+
+}
+
 /* 大視窗和側欄同時更新時，保留偏向任一側的靜止區域。 */
 static void check_asymmetric_bands(void) {
-    enum { W=1024, H=32, GAP=320 };
+    enum { W=1024, H=80 };
     uint32_t *pixels=calloc(W*H,sizeof *pixels), *layer=calloc(W*H,sizeof *layer);
     assert(pixels && layer);
     for (unsigned mode=0; mode<3; ++mode) {
@@ -661,7 +691,10 @@ static void check_asymmetric_bands(void) {
         for (unsigned i=0; i<W*H; ++i)
             pixels[i]=mode ? 0xfe000000u + (mode==1 ? i : W*H-1-i) : 0;
         graphics_damage(&history,&f,pixels,layer);
-        for (unsigned left=64; left<W-GAP; left+=W-GAP-128) {
+        /* 寬間隔及只覆蓋八分點的窄間隔。 */
+        const unsigned gaps[][2]={{64,320},{640,320},{48,160},{304,160},{560,160},{816,160}};
+        for (unsigned g=0; g<sizeof gaps/sizeof *gaps; ++g) {
+            unsigned left=gaps[g][0], GAP=gaps[g][1];
             for (unsigned i=0; i<W*H; ++i)
                 if (i%W < left || i%W >= left+GAP)
                     (mode ? layer : pixels)[mode==2 ? W*H-1-i : i]^=0xffffff;
@@ -684,26 +717,38 @@ static void check_asymmetric_bands(void) {
 
 /* 同列跨越數個移動邊界，涵蓋整幀、已知來源與連續圖層索引。 */
 static void check_moving_strips(void) {
-    enum { W=960, H=100, ROWS=80, STEP=288, WIDTH=12 };
+    enum { W=1440, H=100, ROWS=80, WIDTH=12 };
+    /* 兩側平均分布，以及三段集中在同一側的鏡像排列。 */
+    static const unsigned offsets[][4]={
+        {0,288,576,864}, {0,288,576,864}, {0,260,520,1300}, {0,780,1040,1300},
+        {0,240,540,1300}, {0,760,1060,1300}
+    };
     uint32_t *pixels=calloc(W*H,sizeof *pixels), *layer=calloc(W*H,sizeof *layer);
     assert(pixels && layer);
-    for (unsigned mode=0; mode<3; ++mode)
+    /* 0 整幀、1 指定來源、2 連續圖層、3 反向索引、4 原生像素混合圖層。 */
+    for (unsigned mode=0; mode<5; ++mode)
         for (unsigned rotation=0; rotation<360; rotation+=90)
             for (unsigned scale=1; scale<=2; ++scale) {
                 struct FrameSpec f={.sw=W,.sh=H,.dw=(rotation%180?H:W)*scale,
-                    .dh=(rotation%180?W:H)*scale,.rotation=rotation,.layer_pixels=mode==2?W*H:0};
+                    .dh=(rotation%180?W:H)*scale,.rotation=rotation,.layer_pixels=mode>=2?W*H:0};
                 struct DamageHistory history={0};
                 struct DamageRegions source={.count=2,.areas={{0,0,W,H/2},{0,H/2,W,H/2}}};
                 for (unsigned i=0; i<W*H; ++i) {
-                    pixels[i]=mode==2 ? 0xfe000000u+i : 0;
+                    pixels[i]=mode==3 ? 0xfe000000u+(W*H-1-i) :
+                        mode==2 || (mode==4 && i%W<W/2) ? 0xfe000000u+i : 0;
                     layer[i]=0;
                 }
                 graphics_damage(&history,&f,pixels,layer);
-                for (unsigned n=3; n<=4; ++n) {
+                for (unsigned scene=0; scene<sizeof offsets/sizeof offsets[0]; ++scene) {
+                    unsigned n=scene==0 ? 3 : 4;
+                    const unsigned *at=offsets[scene];
                     for (unsigned y=10; y<10+ROWS; ++y)
                         for (unsigned i=0; i<n; ++i)
-                            for (unsigned x=0; x<WIDTH; ++x)
-                                (mode==2 ? layer : pixels)[y*W+12+n+i*STEP+x]^=0xffffff;
+                            for (unsigned x=0; x<WIDTH; ++x) {
+                                unsigned j=y*W+12+n+at[i]+x;
+                                if (pixels[j]>>24==254) layer[pixels[j]&0xffffff]^=0xffffff;
+                                else pixels[j]^=0xffffff;
+                            }
                     struct DamageRegions parts;
                     struct Region whole=graphics_damage_from(&history,&f,pixels,layer,&parts,
                                                               mode==1?&source:NULL,0);
@@ -714,12 +759,12 @@ static void check_moving_strips(void) {
                         area+=parts.areas[i].w*parts.areas[i].h;
                     assert(area<=n*(WIDTH+2)*(ROWS+2)*scale*scale);
                     for (unsigned i=0; i<n; ++i) {
-                        struct Region strip=graphics_project(&f,12+n+i*STEP,10,12+n+i*STEP+WIDTH,10+ROWS);
+                        struct Region strip=graphics_project(&f,12+n+at[i],10,12+n+at[i]+WIDTH,10+ROWS);
                         struct DamageRegions required={.count=1,.areas={strip}};
                         assert(graphics_regions_cover(&parts,&required));
                     }
                     assert(!memcmp(history.screen,pixels,W*H*sizeof *pixels));
-                    if (mode==2) assert(!memcmp(history.layer,layer,W*H*sizeof *layer));
+                    if (mode>=2) assert(!memcmp(history.layer,layer,W*H*sizeof *layer));
                     assert(!graphics_damage_regions(&history,&f,pixels,layer,&parts).w && !parts.count);
                 }
                 free(history.screen);
@@ -829,6 +874,7 @@ int main(void){
     check_layer_resize();
     check_full_refresh();
     check_two_region_merge();
+    check_dense_tiles();
     check_asymmetric_bands();
     check_moving_strips();
     check_corner_bands();

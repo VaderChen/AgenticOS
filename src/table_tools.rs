@@ -31,6 +31,12 @@ blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文�
 樞紐分析需 header 為 true、group_by 指定列鍵、pivot 如 [2] 將第二欄值展開成欄名。預設計數，可選一個統計欄。
 filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。數值條件可選 eq、gt、gte、lt、lte 或含上下限的 between，數字須用字串，例如 {\"column\":2,\"number\":{\"between\":[\"-1.5\",\"20\"]}}。非數值格不符合條件。
 filter 和 sort 皆可使用 1 至 8 個物件的陣列。filter_mode 為 all（預設）或 any。排序依陣列先後決定優先順序，排序欄不可重複。
+lag、lead 如 [3] 取同區前、後 shift 列的原文，附加 lag_3、lead_3，越界留空。shift 預設 1，可選 1 至 32768，空白也計入列數。排序去重後、分頁前計算。
+partition_sum、partition_avg、partition_min、partition_max、partition_range 如 [3] 在各筆明細附加分區合計、平均、最小值、最大值與全距（最大值減最小值）。partition_by 可省略，忽略空白，全部空白留空，分頁前計算。
+frequency、occurrence 如 [2] 分別附加同值總次數和本列為第幾次出現。依原文比較，包含空值，支援 partition_by，排序去重後分頁前計算。
+rank、dense_rank 如 [3] 由大至小計算一般與密集名次，支援 partition_by。並列如 1、1、3 或 1、1、2，略過空白並保持列序，先排名再分頁。
+moving_min、moving_max 如 [3] 按分區計算最近 window 列最小值、最大值，附加 moving_min_3、moving_max_3。空白占列，全空留空。
+moving_sum 如 [3] 按最近 window 列精確加總，附加 moving_sum_3。可與 moving_avg 共用視窗及分區，平均欄在前。全空白時留空。
 moving_avg 如 [3] 搭配 window 指定最近幾列（含本列，預設 3，範圍 1 至 32768），附加 moving_avg_3。支援 partition_by。空白占一列但不算入平均，無值時留空，四捨五入到小數第六位。
 delta 如 [3] 附加 delta_3，為同區本筆減前筆有效數值。首筆及空白留空，空白不重設前值。可與 running_sum 同用。
 running_sum 如 [3,4] 在排序去重後、分頁前逐列累計，附加 running_sum_3、running_sum_4。可搭配 partition_by 如 [1] 按欄值獨立累計，保留明細。
@@ -40,7 +46,7 @@ sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後�
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
- "format":1,"revision":3,"id":ID,"category":"development",
+ "format":1,"revision":4,"id":ID,"category":"development",
  "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
  "fields":[],"actions":[],
  "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
@@ -131,6 +137,21 @@ pub(crate) struct Query {
     running_sum: Option<Vec<usize>>,
     delta: Option<Vec<usize>>,
     moving_avg: Option<Vec<usize>>,
+    moving_sum: Option<Vec<usize>>,
+    moving_min: Option<Vec<usize>>,
+    moving_max: Option<Vec<usize>>,
+    rank: Option<Vec<usize>>,
+    dense_rank: Option<Vec<usize>>,
+    frequency: Option<Vec<usize>>,
+    occurrence: Option<Vec<usize>>,
+    partition_sum: Option<Vec<usize>>,
+    partition_avg: Option<Vec<usize>>,
+    partition_min: Option<Vec<usize>>,
+    partition_max: Option<Vec<usize>>,
+    partition_range: Option<Vec<usize>>,
+    lag: Option<Vec<usize>>,
+    lead: Option<Vec<usize>>,
+    shift: Option<usize>,
     window: Option<usize>,
     partition_by: Option<Vec<usize>>,
     #[serde(default)]
@@ -637,7 +658,13 @@ impl<'a> Stats<'a> {
             "max" => self.max.as_ref(),
             _ => unreachable!(),
         };
-        let (sign, w, f) = match number.unwrap() {
+        number.unwrap().text()
+    }
+}
+
+impl Decimal {
+    fn text(&self) -> String {
+        let (sign, w, f) = match self {
             Decimal::Negative(std::cmp::Reverse((_, w, f))) => ("-", w, f),
             Decimal::Positive((_, w, f)) => ("", w, f),
         };
@@ -731,14 +758,14 @@ fn grouped(rows: &Rows, start: usize, keys: &[usize], metrics: &[(&str, usize)])
 
 // 每個分區只存最近幾列，空白會讓舊資料移出，但不納入分母。
 #[derive(Default)]
-struct MovingAverage {
+struct MovingWindow {
     values: VecDeque<Option<Decimal>>,
     total: Sum,
     count: u32,
 }
 
-impl MovingAverage {
-    fn push(&mut self, value: Option<Decimal>, window: usize, budget: &mut usize) -> Result<String> {
+impl MovingWindow {
+    fn push(&mut self, value: Option<Decimal>, window: usize, average: bool, budget: &mut usize) -> Result<String> {
         if self.values.len() == window && let Some(Some(old)) = self.values.pop_front() {
             self.total.accumulate(&old, -1);
             self.count -= 1;
@@ -758,19 +785,50 @@ impl MovingAverage {
             return Ok(String::new());
         }
         *budget = budget.checked_sub(self.total.whole.len() + self.total.fraction.len())
-            .context("移動平均數字總位數超過上限")?;
-        Ok(self.total.text(Some((self.count, 6))))
+            .context("移動統計數字總位數超過上限")?;
+        Ok(self.total.text(average.then_some((self.count, 6))))
+    }
+}
+
+// 每個候選最多入列和出列各一次。相等時保留較晚到期的數值。
+#[derive(Default)]
+struct MovingExtreme {
+    position: usize,
+    candidates: VecDeque<(usize, Decimal)>,
+}
+
+impl MovingExtreme {
+    fn push(&mut self, value: Option<Decimal>, window: usize, maximum: bool, budget: &mut usize) -> Result<String> {
+        let pos = self.position;
+        self.position += 1;
+        if self.candidates.front().is_some_and(|(at, _)| at + window <= pos) {
+            self.candidates.pop_front();
+        }
+        if let Some(value) = value {
+            while self.candidates.back().is_some_and(|(_, old)| {
+                if maximum { old <= &value } else { old >= &value }
+            }) {
+                self.candidates.pop_back();
+            }
+            self.candidates.push_back((pos, value));
+        }
+        let text = self.candidates.front().map_or_else(String::new, |(_, n)| n.text());
+        *budget = budget.checked_sub(text.len()).context("移動統計數字總位數超過上限")?;
+        Ok(text)
     }
 }
 
 // 依資料出現順序逐筆累計，交錯的鍵共用同一份餘額，不改變輸出順序。
-fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], window: usize) -> Result<()> {
-    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], totals: &[usize], minima: &[usize], maxima: &[usize], window: usize) -> Result<()> {
+    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
     if start == 1 {
         let names: HashSet<_> = rows[0].iter().map(String::as_str).collect();
         let extra: Vec<_> = fields.iter().map(|col| format!("running_sum_{}", col + 1))
             .chain(deltas.iter().map(|col| format!("delta_{}", col + 1)))
-            .chain(averages.iter().map(|col| format!("moving_avg_{}", col + 1))).collect();
+            .chain(averages.iter().map(|col| format!("moving_avg_{}", col + 1)))
+            .chain(totals.iter().map(|col| format!("moving_sum_{}", col + 1)))
+            .chain(minima.iter().map(|col| format!("moving_min_{}", col + 1)))
+            .chain(maxima.iter().map(|col| format!("moving_max_{}", col + 1))).collect();
         ensure!(!extra.iter().any(|name| names.contains(name.as_str())), "逐筆計算欄名與原欄名重複");
         rows[0].extend(extra);
     }
@@ -779,10 +837,11 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
     let mut budget = 4 * MAX_BYTES;
     for row in &mut rows[start..] {
         let key: Vec<_> = keys.iter().map(|&i| row[i].clone()).collect();
-        let (sums, previous, moving) = groups.entry(key).or_insert_with(|| (
+        let (sums, previous, moving, extremes) = groups.entry(key).or_insert_with(|| (
             Vec::from_iter(fields.iter().map(|_| Sum::default())),
             vec![None; deltas.len()],
-            Vec::from_iter(averages.iter().map(|_| MovingAverage::default())),
+            Vec::from_iter(averages.iter().chain(totals).map(|_| MovingWindow::default())),
+            Vec::from_iter(minima.iter().chain(maxima).map(|_| MovingExtreme::default())),
         ));
         for (&col, sum) in fields.iter().zip(sums) {
             if !is_blank(&row[col]) {
@@ -803,13 +862,135 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
             }
             row.push(change.text(None));
         }
-        for (&col, state) in averages.iter().zip(moving) {
-            let value = if is_blank(&row[col]) {
-                None
+        let read = |raw: &str, col: usize| -> Result<Option<Decimal>> {
+            if is_blank(raw) {
+                Ok(None)
             } else {
-                Some(decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?)
-            };
-            row.push(state.push(value, window, &mut budget)?);
+                Ok(Some(decimal(raw).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?))
+            }
+        };
+        for (i, (&col, state)) in averages.iter().chain(totals).zip(moving).enumerate() {
+            row.push(state.push(read(&row[col], col)?, window, i < averages.len(), &mut budget)?);
+        }
+        for (i, (&col, state)) in minima.iter().chain(maxima).zip(extremes).enumerate() {
+            row.push(state.push(read(&row[col], col)?, window, i >= minima.len(), &mut budget)?);
+        }
+    }
+    Ok(())
+}
+
+// 先把分區編成索引。各欄只排序數值和列號，避免重排或複製整列。
+fn append_partition_columns(rows: &mut Rows, start: usize, keys: &[usize],
+    ranks: &[usize], dense: &[usize], counts: [&[usize]; 2], per_group: [&[usize]; 7], shift: usize) -> Result<()> {
+    let data = &mut rows[start..];
+    let partitions: Vec<usize> = {
+        let mut ids = HashMap::new();
+        data.iter().map(|row| {
+            let key: Vec<_> = keys.iter().map(|&i| row[i].as_str()).collect();
+            let next = ids.len();
+            *ids.entry(key).or_insert(next)
+        }).collect()
+    };
+    for (&col, compact) in ranks.iter().map(|c| (c, false)).chain(dense.iter().map(|c| (c, true))) {
+        let name = format!("{}_{}", if compact { "dense_rank" } else { "rank" }, col + 1);
+        if start == 1 {
+            ensure!(!rows[0].contains(&name), "逐筆計算欄名與原欄名重複");
+            rows[0].push(name);
+        }
+        let data = &mut rows[start..];
+        let mut sorted = Vec::new();
+        for (idx, row) in data.iter_mut().enumerate() {
+            if !is_blank(&row[col]) {
+                let value = decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?;
+                sorted.push((partitions[idx], std::cmp::Reverse(value), idx));
+            }
+            row.push(String::new());
+        }
+        sorted.sort_unstable();
+        let (mut first, mut rank) = (0, 0);
+        for (pos, (group, value, idx)) in sorted.iter().enumerate() {
+            if pos == 0 || *group != sorted[pos - 1].0 {
+                first = pos;
+                rank = 1;
+            } else if *value != sorted[pos - 1].1 {
+                rank = if compact { rank + 1 } else { pos - first + 1 };
+            }
+            *data[*idx].last_mut().unwrap() = rank.to_string();
+        }
+    }
+    // 每個來源欄獨立計數，分區和原文組成鍵。以索引保留次序，不複製儲存格。
+    for (prefix, fields) in ["frequency", "occurrence"].into_iter().zip(counts) {
+        for &col in fields {
+            if start == 1 {
+                let name = format!("{prefix}_{}", col + 1);
+                ensure!(!rows[0].contains(&name), "逐筆計算欄名與原欄名重複");
+                rows[0].push(name);
+            }
+            let data = &mut rows[start..];
+            let mut totals = HashMap::new();
+            let mut values = Vec::with_capacity(data.len());
+            for (row, &group) in data.iter().zip(&partitions) {
+                let count = totals.entry((group, row[col].as_str())).or_insert(0usize);
+                *count += 1;
+                values.push(*count);
+            }
+            if prefix == "frequency" {
+                for ((row, &group), value) in data.iter().zip(&partitions).zip(&mut values) {
+                    *value = totals[&(group, row[col].as_str())];
+                }
+            }
+            for (row, value) in data.iter_mut().zip(values) {
+                row.push(value.to_string());
+            }
+        }
+    }
+    // 只保存列號，原始欄位不會被後續附加的欄位覆寫。
+    if per_group.iter().any(|cols| !cols.is_empty()) {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (i, group) in partitions.into_iter().enumerate() {
+            if group == groups.len() {
+                groups.push(Vec::new());
+            }
+            groups[group].push(start + i);
+        }
+        let mut budget = 4 * MAX_BYTES;
+        for (prefix, cols) in ["partition_sum", "partition_avg", "partition_min", "partition_max", "partition_range", "lag", "lead"].into_iter().zip(per_group) {
+            for &col in cols {
+                if start == 1 {
+                    let name = format!("{prefix}_{}", col + 1);
+                    ensure!(!rows[0].contains(&name), "逐筆計算欄名與原欄名重複");
+                    rows[0].push(name);
+                }
+                let spec = ColumnStats {
+                    column: col,
+                    total: matches!(prefix, "partition_sum" | "partition_avg"),
+                    min: matches!(prefix, "partition_min" | "partition_range"),
+                    max: matches!(prefix, "partition_max" | "partition_range"),
+                    ..Default::default()
+                };
+                for group in &groups {
+                    if let Some(op) = prefix.strip_prefix("partition_") {
+                        let mut stats = Stats::default();
+                        for &source in group {
+                            stats.add(&rows[source][col], &spec)?;
+                        }
+                        let value = stats.result(op, group.len());
+                        // 先核對展開後的位數，避免少數超長數字被複製到整欄。
+                        budget = budget.checked_sub(value.len() * group.len())
+                            .context("分區統計數字總位數超過上限")?;
+                        for &dest in group {
+                            rows[dest].push(value.clone());
+                        }
+                        continue;
+                    }
+                    for (i, &dest) in group.iter().enumerate() {
+                        let from = if prefix == "lag" { i.checked_sub(shift) } else { Some(i + shift) };
+                        let value = from.and_then(|j| group.get(j))
+                            .map(|&j| rows[j][col].clone()).unwrap_or_default();
+                        rows[dest].push(value);
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -919,9 +1100,19 @@ impl Query {
             dedup.apply(rows, start, width)?;
         }
         let window = self.window.unwrap_or(3);
-        ensure!(self.window.is_none() || self.moving_avg.is_some(), "視窗列數需搭配移動平均欄");
+        let has_window = self.moving_avg.is_some() || self.moving_sum.is_some()
+            || self.moving_min.is_some() || self.moving_max.is_some();
+        ensure!(self.window.is_none() || has_window, "視窗列數需搭配移動統計欄");
         ensure!((1..=MAX_CELLS).contains(&window), "視窗列數須為 1 至 {MAX_CELLS}");
-        let width = if self.running_sum.is_some() || self.delta.is_some() || self.moving_avg.is_some() {
+        let counts = self.frequency.is_some() || self.occurrence.is_some();
+        let summaries = self.partition_sum.is_some() || self.partition_avg.is_some()
+            || self.partition_min.is_some() || self.partition_max.is_some() || self.partition_range.is_some();
+        let neighbors = self.lag.is_some() || self.lead.is_some();
+        let shift = self.shift.unwrap_or(1);
+        ensure!(self.shift.is_none() || neighbors, "跨列距離需搭配前列或後列");
+        ensure!((1..=MAX_CELLS).contains(&shift), "跨列距離須為 1 至 {MAX_CELLS}");
+        let width = if counts || summaries || neighbors || self.running_sum.is_some() || self.delta.is_some() || has_window
+            || self.rank.is_some() || self.dense_rank.is_some() {
             let resolve = |list: &Option<Vec<usize>>| -> Result<Vec<usize>> {
                 Ok(list.as_deref().map(|cols| indices(cols, width)).transpose()?.unwrap_or_default())
             };
@@ -929,10 +1120,30 @@ impl Query {
             let deltas = resolve(&self.delta)?;
             let keys = resolve(&self.partition_by)?;
             let averages = resolve(&self.moving_avg)?;
-            running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, window)?;
-            width + fields.len() + deltas.len() + averages.len()
+            let totals = resolve(&self.moving_sum)?;
+            let minima = resolve(&self.moving_min)?;
+            let maxima = resolve(&self.moving_max)?;
+            let ranks = resolve(&self.rank)?;
+            let dense = resolve(&self.dense_rank)?;
+            let frequency = resolve(&self.frequency)?;
+            let occurrence = resolve(&self.occurrence)?;
+            let grouped = [
+                resolve(&self.partition_sum)?, resolve(&self.partition_avg)?,
+                resolve(&self.partition_min)?, resolve(&self.partition_max)?, resolve(&self.partition_range)?,
+                resolve(&self.lag)?, resolve(&self.lead)?,
+            ];
+            let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len();
+            let result_width = width + running + ranks.len() + dense.len() + frequency.len() + occurrence.len() + grouped.iter().map(Vec::len).sum::<usize>();
+            ensure!(rows.len() * result_width <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+            if running != 0 {
+                running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, window)?;
+            }
+            if counts || summaries || neighbors || !ranks.is_empty() || !dense.is_empty() {
+                append_partition_columns(rows, start, &keys, &ranks, &dense, [&frequency, &occurrence], grouped.each_ref().map(Vec::as_slice), shift)?;
+            }
+            result_width
         } else {
-            ensure!(self.partition_by.is_none(), "分區欄位需搭配累計加總、前筆差額或移動平均");
+            ensure!(self.partition_by.is_none(), "分區欄位需搭配累計加總、前筆差額、移動統計、排名、出現次數、分區統計或跨列取值");
             width
         };
         // 排序後才分頁，先截尾再移除前段，減少搬移及選欄工作量。
@@ -1254,6 +1465,29 @@ fn process(
     encode(rows, columns, to)
 }
 
+pub(crate) fn write_delimited_row<'a>(
+    out: &mut String,
+    sep: char,
+    row: impl ExactSizeIterator<Item = &'a str>,
+) {
+    let single = row.len() == 1;
+    for (j, v) in row.enumerate() {
+        if j > 0 {
+            out.push(sep);
+        }
+        if (v.is_empty() && single)
+            || v.starts_with('\u{feff}')
+            || v.contains([sep, '"', '\r', '\n'])
+        {
+            out.push('"');
+            out.push_str(&v.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(v);
+        }
+    }
+}
+
 fn encode(rows: Rows, columns: usize, to: &str) -> Result<Output> {
     ensure!(FORMATS.contains(&to), "{HELP}");
     let text = if to == "records" {
@@ -1267,21 +1501,7 @@ fn encode(rows: Rows, columns: usize, to: &str) -> Result<Output> {
             if i > 0 {
                 out.push('\n');
             }
-            for (j, v) in row.iter().enumerate() {
-                if j > 0 {
-                    out.push(sep);
-                }
-                if (v.is_empty() && row.len() == 1)
-                    || v.starts_with('\u{feff}')
-                    || v.contains([sep, '"', '\r', '\n'])
-                {
-                    out.push('"');
-                    out.push_str(&v.replace('"', "\"\""));
-                    out.push('"');
-                } else {
-                    out.push_str(v);
-                }
-            }
+            write_delimited_row(&mut out, sep, row.iter().map(String::as_str));
         }
         out
     };

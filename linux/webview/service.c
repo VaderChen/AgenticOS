@@ -637,7 +637,7 @@ static gboolean announce(unsigned features) {
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
   const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
-                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT};
+                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_SLIDE_SUPPORT | WEB_SLIDE_JUMP_SUPPORT | WEB_SLIDE_RANGE_SUPPORT | WEB_SLIDE_POINTER_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
 }
@@ -983,6 +983,22 @@ static gboolean handle_input(struct WebPacket p, char *received) {
   case WEB_EDITOR_CHECK_CLOSE:
     if (allow_editor && html && !g_strcmp0(webkit_web_view_get_uri(web),PAGE)) {
       const char *signal = "window.dispatchEvent(new Event('agenticos-editor-close'))";
+      webkit_web_view_evaluate_javascript(web,signal,-1,NULL,NULL,NULL,NULL,NULL);
+    }
+    break;
+  case WEB_SLIDE_RANGE:
+  case WEB_SLIDE_ACTION:
+    if (allow_editor && page_loaded && !p.bytes &&
+        !g_strcmp0(webkit_web_view_get_uri(web),PAGE)) {
+      char signal[128];
+      if (p.type==WEB_SLIDE_RANGE) {
+        if (!p.x || p.x>p.y || p.y>WEB_SLIDE_PAGE_MAX) break;
+        snprintf(signal,sizeof signal,"window.dispatchEvent(new CustomEvent('agenticos-slide',{detail:'%u-%u'}))",p.x,p.y);
+      } else if (p.x==UINT32_MAX && p.y && p.y<=WEB_SLIDE_PAGE_MAX)
+        snprintf(signal,sizeof signal,"window.dispatchEvent(new CustomEvent('agenticos-slide',{detail:%u}))",p.y);
+      else if (!p.y && web_slide_action(p.x))
+        snprintf(signal,sizeof signal,"window.dispatchEvent(new CustomEvent('agenticos-slide',{detail:'%s'}))",web_slide_action(p.x));
+      else break;
       webkit_web_view_evaluate_javascript(web,signal,-1,NULL,NULL,NULL,NULL,NULL);
     }
     break;

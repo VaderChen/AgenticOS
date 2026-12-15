@@ -176,7 +176,7 @@ fn launch() -> Result<()> {
             }).transpose()?.unwrap_or(0);
             let anchor = args.next();
             let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
-            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|branches|tags|all] [起始索引 版本識別碼]");
+            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|branches|remotes|tags|stashes|all] [起始索引 版本識別碼]");
             if mode == "--git-history-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
@@ -277,6 +277,14 @@ fn launch() -> Result<()> {
             "--regex" => return agenticos::regex_lab::cli(&args.collect::<Vec<_>>()),
             "--regex-ui" => return agenticos::regex_lab::ui(),
             "--checksums" => return agenticos::checksums::cli(&args.collect::<Vec<_>>()),
+            "--split-bill" => return agenticos::bill_split::cli(&args.collect::<Vec<_>>()),
+            "--board-replay" => return agenticos::board_replay::cli(&args.collect::<Vec<_>>()),
+            "--mines-hint" => return agenticos::mines_hint::cli(&args.collect::<Vec<_>>()),
+            "--starlight-hint" => return agenticos::starlight::cli(&args.collect::<Vec<_>>()),
+            "--workdays" => return agenticos::workdays::cli(&args.collect::<Vec<_>>()),
+            "--timesheet" => return agenticos::timesheet::cli(&args.collect::<Vec<_>>()),
+            "--subnet" => return agenticos::subnet::cli(&args.collect::<Vec<_>>()),
+            "--permissions" => return agenticos::permission_mode::cli(&args.collect::<Vec<_>>()),
             "--color-contrast" => return agenticos::color_contrast::cli(&args.collect::<Vec<_>>()),
             "--uuid" => return agenticos::uuid_tools::cli(&args.collect::<Vec<_>>()),
             "--text-patch" => return agenticos::text_diff::patch_cli(&args.collect::<Vec<_>>()),
@@ -320,6 +328,8 @@ fn launch() -> Result<()> {
             "--notification-schedule" => {
                 return open::notification_schedule(&args.collect::<Vec<_>>());
             }
+            #[cfg(target_os = "linux")]
+            "--screen-saver" => return open::screen_saver(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--screen-idle" => return open::screen_idle(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -388,6 +398,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--terminal-panes" => return open::terminal_panes(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--yourdesk" => return open::yourdesk(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--media-queue" => return open::media_queue::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--widgets" | "--on-screen-keyboard" => return desktop_controls::run(arg=="--widgets",&args.collect::<Vec<_>>()),
@@ -403,6 +415,8 @@ fn launch() -> Result<()> {
             "--file-selection" => return open::file_selection(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--file-transfers" => return open::file_transfers(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--slide-show" => return open::slide_show(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--editor-lines" => return open::editor_lines(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -434,6 +448,13 @@ fn launch() -> Result<()> {
             "--firewall" => return agenticos::firewall::cli(args),
             #[cfg(target_os = "linux")]
             "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
+            #[cfg(target_os = "linux")]
+            "--local-ai-pool" => {
+                let action = args.next().unwrap_or_else(|| "status".to_owned());
+                if args.next().is_some() { bail!("用法 agenticos --local-ai-pool [status|text|image|all]"); }
+                println!("{}", agenticos::session::images::pool_control(&action)?);
+                return Ok(());
+            }
             #[cfg(target_os = "linux")]
             "--local-ai-budget" => {
                 let budget = agenticos::monitor::inference_budget();
@@ -600,6 +621,8 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-api --help   管理本地 AI 對外 API");
                 #[cfg(target_os = "linux")]
+                println!("  --local-ai-pool         桌面帳號查詢 CUDA 模型池，指定 text、image 或 all 卸載閒置模型");
+                #[cfg(target_os = "linux")]
                 println!("  --local-ai-budget       查看目前推論啟動建議值");
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-status       查看本地模型與推論後端");
@@ -610,6 +633,14 @@ fn launch() -> Result<()> {
                 println!("  --local-tool --help  列出或呼叫本機工具");
                 println!("  --regex --help       比對文字、檢查捕獲群組及預覽取代");
                 println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
+                println!("  --split-bill         多人代墊、按份分帳及結清建議");
+                println!("  --board-replay       重播圍棋或五子棋棋譜，核對盤面與勝負");
+                println!("  --mines-hint         從公開盤面推導踩地雷提示");
+                println!("  --starlight-hint         計算星光迴路最短解，或用 --moves 試走");
+                println!("  --workdays           計算工作日與推算到期日");
+                println!("  --timesheet          合計跨日班次工時與休息分鐘");
+                println!("  --subnet             離線計算 IPv4 或 IPv6 網段及檢查位址");
+                println!("  --permissions        換算檔案權限或預覽 umask");
                 println!("  --color-contrast     計算前景色與背景色的文字對比");
                 println!("  --uuid --help        產生 UUID v4、v7 或檢查識別碼與時間");
                 println!("  --text-diff --help   逐行比對兩份文字，輸出統一格式差異");
@@ -634,7 +665,7 @@ fn launch() -> Result<()> {
                     println!("  --file-merge 本機檔 共同基底 傳入檔  輸出三方合併結果，衝突時回傳 1");
                     println!("  --git-status 路徑 [--filter 分類] [起始索引 清單識別碼]  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-blame 絕對目錄 相對檔名 起始行 行數 [提交編號]  追查已提交行的作者及來源，每次至多 32 行");
-                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|branches|tags|all]  以 JSON 讀取 Git 提交紀錄");
+                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|branches|remotes|tags|stashes|all]  以 JSON 讀取 Git 提交紀錄");
                     println!("  --git-diff 目錄 來源 檔案 [--context 前後行數] [--page 起始索引 anchor [--origin 頁內索引]]  預覽 Git 差異或追查行來源");
                     println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
@@ -653,6 +684,7 @@ fn launch() -> Result<()> {
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
                     println!("  --notification-schedule --help  查閱、新增或移除勿擾排程");
+                    println!("  --screen-saver       水族箱螢幕保護與動畫桌布");
                     println!("  --screen-idle        查閱或調整閒置熄屏時間與鎖定");
                     println!("  --keep-awake --help  暫停閒置熄屏或跟隨命令執行期間");
                     println!("  --startup-apps      查看或設定開機時開啟的內建應用程式");
@@ -684,7 +716,7 @@ fn launch() -> Result<()> {
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、排列、複製、關閉或重開檔案分頁");
-                    println!("  --file-selection [status | on | off] [--json] 查閱或切換目前分頁的勾選模式");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }

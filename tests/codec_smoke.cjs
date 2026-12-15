@@ -11,21 +11,36 @@ function invoke(args,input) {
 const apps=JSON.parse(invoke(["--bundled-apps-json"]));
 const pkg=JSON.parse(apps.find(app=>app.id==="development.codec").package);
 assert.equal(pkg.category,"development");
-const formats=["utf8","base64","base64url","base32","base32hex","hex","url","form","json-string","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape"];
+const dumpOnly=process.env.CODEC_TEST_DUMP==="1";
+const xmlOnly=process.env.CODEC_TEST_XML==="1";
+const formats=["utf8","base64","base64url","base32","base32hex","hex","url","form","json-string","xml-text","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape","utf8-lf","utf8-crlf","utf8-cr","hexdump","quoted-printable"];
 const lookup=JSON.parse(invoke(["--find-tools","解碼 Base64","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"data_codec");
 for(const field of ["from","to"])assert.deepEqual(lookup.tool.parameters.properties[field].enum,formats);
 const raw=Buffer.from(Array.from({length:256},(_,i)=>i));
-for(const format of formats.filter(f=>!["utf8","json-string","codepoints","unicode-escape"].includes(f))) {
+if(!xmlOnly && !dumpOnly) for(const format of formats.filter(f=>!f.startsWith("utf8-")&&!["utf8","json-string","xml-text","codepoints","unicode-escape"].includes(f))) {
   const encoded=invoke(["--codec","raw",format],raw);
   assert.deepEqual(invoke(["--codec",format,"raw"],encoded),raw);
 }
-assert.equal(pkg.revision,5);
-for(const [format,expected] of [["base32","MZXW6YTBOI======"],["base32hex","CPNMUOJ1E8======"]]){
+assert.equal(pkg.revision,9);
+const eol={"utf8-lf":"\n","utf8-crlf":"\r\n","utf8-cr":"\r"};
+const mixed="\uFEFF甲\r\n\r🧩\nB\r";
+for(const [format,sep] of Object.entries(eol)){
+  for(const sample of [mixed,"","x","\n\r\n","\r\r\nZ"]){
+    const normalized=sample.replace(/\r\n|[\r\n]/g,sep);
+    assert.equal(invoke(["--codec","raw",format],sample).toString(),normalized);
+    assert.equal(invoke(["--codec",format,"raw"],sample).toString(),normalized);
+    const result=JSON.parse(invoke(["--local-tool","data_codec"],JSON.stringify({from:"utf8",to:format,text:sample})));
+    assert.equal(result.text,normalized);
+  }
+  assert.notEqual(spawnSync(binary,["--codec","raw",format],{input:Buffer.from([255])}).status,0);
+}
+if(!xmlOnly && !dumpOnly) for(const [format,expected] of [["base32","MZXW6YTBOI======"],["base32hex","CPNMUOJ1E8======"]]){
   assert.equal(invoke(["--codec","utf8",format],"foobar").toString(),expected);
   assert.equal(invoke(["--codec",format,"utf8"],expected.toLowerCase()).toString(),"foobar");
 }
 const invalid=[
+  ...["&nbsp;","<tag/>","&amp","&#0;","&#xD800;","&#x110000;","&#xFFFE;","&#x+41;","&#-1;","&#; ","]]>"].map(input=>["xml-text",input]),
   ["codepoints","U+D800"],["codepoints","U+110000"],["codepoints","U+123"],["codepoints","U+0041U+0042"],
   ["unicode-escape","\\uD800"],["unicode-escape","\\uDC00"],["unicode-escape","\\uD800\\u0041"],
   ["unicode-escape","\\u123"],["unicode-escape","\\u00GG"],
@@ -53,6 +68,55 @@ async function check(engine) {
       await page.goto("https://codec.test/");
       assert.equal(await page.title(),pkg.name[locale]);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      const qp="quoted-printable";
+      await page.selectOption("#from","hex");
+      await page.selectOption("#to",qp);
+      await page.fill("#source",raw.toString("hex"));
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),invoke(["--codec","raw",qp],raw).toString().replaceAll("\r\n","\n"));
+      await page.click("#swap");
+      assert.equal(await page.inputValue("#result"),raw.toString("hex").toUpperCase());
+      await page.selectOption("#to","utf8");
+      await page.fill("#source","=E4=BD=\n=A0=20 \t\nA_B");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),"你 \nA_B");
+      await page.fill("#source","=A!");
+      await page.click("#convert");
+      assert.equal(await page.locator("#status.invalid").count(),1);
+      assert.deepEqual(errors,[]);
+      if(process.env.CODEC_TEST_MAIL==="1"){
+        await page.close();
+        continue;
+      }
+      await page.selectOption("#from","utf8");
+      await page.selectOption("#to","base64");
+      if(!xmlOnly){
+        const bytes=Buffer.concat([raw,Buffer.from("|A 🧩")]);
+        const dump=invoke(["--codec","raw","hexdump"],bytes).toString();
+        await page.selectOption("#from","hex");
+        await page.selectOption("#to","hexdump");
+        await page.fill("#source",bytes.toString("hex"));
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),dump);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+          document.querySelector("#result").wrap==="off"));
+        await page.click("#swap");
+        assert.equal(await page.inputValue("#result"),bytes.toString("hex").toUpperCase());
+        for(const bad of [dump.replace("00000010","00000020"),dump.replace("|.","|a"),dump.slice(0,-9),dump.replace("00 01","00 zz")]){
+          await page.fill("#source",bad);
+          await page.click("#convert");
+          assert.equal(await page.inputValue("#result"),"");
+          assert.ok(await page.isDisabled("#copy"));
+        }
+        await page.selectOption("#from","utf8");
+        await page.selectOption("#to","base64");
+        assert.ok(await page.evaluate(()=>document.querySelector("#source").wrap==="soft"));
+        if(dumpOnly && locale!=="zh-TW"){
+          assert.deepEqual(errors,[]);
+          await page.close();
+          continue;
+        }
+      }
       await page.fill("#source",text);
       await page.press("#source","Control+Enter");
       assert.equal(await page.inputValue("#result"),expected.base64);
@@ -76,13 +140,42 @@ async function check(engine) {
       await page.click("#swap");
       assert.equal(await page.inputValue("#result"),"U+4E2D U+1F9E9 U+0065 U+0301");
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.selectOption("#from","xml-text");
+      await page.selectOption("#to","utf8");
+      await page.fill("#source","&amp;lt; &lt;b&gt;&#x1F9E9;&#20013;&lt;/b&gt;");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),"&lt; <b>🧩中</b>");
+      await page.click("#swap");
+      assert.equal(await page.inputValue("#result"),"&amp;lt; &lt;b&gt;🧩中&lt;/b&gt;");
+      await page.selectOption("#from","hex");
+      await page.fill("#source",Buffer.from(mixed).toString("hex"));
+      await page.selectOption("#to","utf8");
+      await page.click("#convert");
+      assert.match(await page.textContent("#status"),/LF 1 · CRLF 1 · CR 2/);
+      for(const [fmt,sep] of Object.entries(eol)){
+        await page.selectOption("#from","hex");
+        await page.fill("#source",Buffer.from(mixed).toString("hex"));
+        await page.selectOption("#to",fmt);
+        await page.click("#convert");
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.click("#swap");
+        assert.equal(await page.inputValue("#result"),Buffer.from(mixed.replace(/\r\n|[\r\n]/g,sep)).toString("hex").toUpperCase());
+      }
+      if(process.env.CODEC_TEST_EOL==="1"){
+        assert.deepEqual(errors,[]);
+        await page.close();
+        continue;
+      }
       if(locale==="zh-TW"){
         for(const from of formats)for(const to of formats){
+          if(dumpOnly && from!=="hexdump" && to!=="hexdump") continue;
+          if(xmlOnly && from!=="xml-text" && to!=="xml-text") continue;
           await page.selectOption("#from",from);
           await page.selectOption("#to",to);
           await page.fill("#source",expected[from]);
           await page.click("#convert");
-          assert.equal(await page.inputValue("#result"),expected[to],from+" → "+to);
+          const wanted=eol[from]?invoke(["--codec",from,to],text).toString():expected[to];
+          assert.equal(await page.inputValue("#result"),wanted.replace(/\r\n?/g,"\n"),from+" → "+to);
         }
         await page.selectOption("#to","utf8");
         await page.selectOption("#from","hex");
@@ -92,6 +185,8 @@ async function check(engine) {
         assert.equal(await page.inputValue("#result"),"EFBBBF410D0A");
         await page.selectOption("#to","utf8");
         for(const [format,input] of invalid){
+          if(dumpOnly) continue;
+          if(xmlOnly && format!=="xml-text") continue;
           await page.selectOption("#from",format);
           await page.fill("#source",input);
           await page.click("#convert");
@@ -116,7 +211,10 @@ async function check(engine) {
       assert.deepEqual(errors,[]);
       await page.close();
     }
-    console.log(engine.name(),"四語版面、256 組轉換、交換、快捷鍵與格式錯誤通過");
+    if(process.env.CODEC_TEST_MAIL==="1")return console.log(engine.name(),"四語郵件本文編解碼、長行、交換、錯誤輸入通過");
+    const pairs=xmlOnly||dumpOnly?2*formats.length-1:formats.length**2;
+    const scope=dumpOnly?"十六進位傾印":xmlOnly?"XML":"編解碼";
+    console.log(engine.name(),process.env.CODEC_TEST_EOL==="1"?"四語換行、位元組及交換通過":`四語${scope}、${pairs} 組轉換、交換和錯誤輸入通過`);
   } finally { await browser.close(); }
 }
 (async()=>{ for(const engine of [chromium,webkit])await check(engine); })().catch(error=>{console.error(error);process.exitCode=1;});

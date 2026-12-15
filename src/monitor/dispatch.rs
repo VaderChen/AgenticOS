@@ -1,6 +1,11 @@
 //! 每批獨立讀取共用的調度預算。壓力資料缺漏時仍按可用 CPU 和設定上限工作。
 use serde::Serialize;
+mod paging;
 
+#[cfg(target_os = "linux")]
+mod descriptors;
+#[cfg(target_os = "linux")]
+mod battery;
 #[cfg(target_os = "linux")]
 mod throttle;
 #[cfg(target_os = "linux")]
@@ -17,6 +22,9 @@ struct GroupWait {
 
 #[derive(Default, Serialize)]
 struct FullWait {
+    // 全機 CPU full 沒有定義，僅群組有提供讀值時序列化。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<f64>,
     memory: Option<f64>,
     io: Option<f64>,
 }
@@ -24,8 +32,8 @@ struct FullWait {
 // 同一次 PSI 取樣拆成兩個範圍，full 已包含在 some 中，不能相加。
 fn stalls(readings: [Option<&super::pressure::Pressure>; 3]) -> ([Option<f64>; 3], FullWait) {
     let some = readings.map(|p| p?.some.as_ref()?.avg10);
-    let [_, memory, io] = readings.map(|p| p?.full.as_ref()?.avg10);
-    (some, FullWait { memory, io })
+    let [cpu, memory, io] = readings.map(|p| p?.full.as_ref()?.avg10);
+    (some, FullWait { cpu, memory, io })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -49,6 +57,7 @@ struct GroupSample {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Load {
+    paging: Option<paging::Rate>,
     cpu_wait_pct: Option<f64>,
     memory_wait_pct: Option<f64>,
     io_wait_pct: Option<f64>,
@@ -64,9 +73,13 @@ pub(crate) struct Load {
     host_thermal_state: Option<&'static str>,
     host_low_power: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    discharging_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cgroup_memory_event: Option<MemoryEvent>,
     cgroup_headroom_pct: Option<f64>,
     cgroup_pids_left: Option<usize>,
+    process_fds_left: Option<u64>,
+    process_as_left_mib: Option<u64>,
     cgroup_cpu_slots: Option<usize>,
     cgroup_throttled_periods_pct: Option<f64>,
     affinity_cpu_slots: Option<usize>,
@@ -79,6 +92,8 @@ pub(crate) struct Load {
 pub struct InferenceBudget {
     pub cache_ram_mib: usize,
     pub host_offload_blocked: bool,
+    pub image_offload_limit_mib: u64,
+    pub image_offload_state: &'static str,
     pub threads: Option<usize>,
 }
 
@@ -101,7 +116,8 @@ const LOW_MIB: u64 = SMALL_CACHE_MIB as u64;
 
 impl Load {
     fn critical_host_memory(&self) -> bool {
-        self.host_available_mib.is_some_and(|m| m < CRITICAL_MIB)
+        self.paging.is_some_and(|r| r.level == paging::Level::Heavy)
+            || self.host_available_mib.is_some_and(|m| m < CRITICAL_MIB)
             || self.available_pct.is_some_and(|free| free <= 5.)
             || self.memory_wait_pct.is_some_and(|wait| wait >= 10.)
             || self.cgroup_wait_pct.memory.is_some_and(|wait| wait >= 10.)
@@ -113,6 +129,45 @@ impl Load {
             || self.cgroup_memory_event == Some(MemoryEvent::Oom)
             || self.cgroup_headroom_pct.is_some_and(|free| free <= 5.)
     }
+}
+
+// 保留至少 2 GiB 或一份等量的運算空間。無法確認容量時僅允許直接載入 GPU。
+pub(crate) fn image_offload_limit(available: Option<u64>) -> u64 {
+    let ram = available.unwrap_or(0);
+    (ram / 2).min(ram.saturating_sub(2048))
+}
+
+// 預留四席給控制與監測，每個工具估算三組管線。
+fn descriptor_slots(left: u64) -> usize {
+    (left.saturating_sub(4) / 6).clamp(1, usize::MAX as u64) as usize
+}
+
+// 虛擬位址空間只限制本程序新增的工作者，不能拿來推算實體 RAM 或獨立模型的額度。
+// 為控制流程保留 8 MiB，每個並行工具另估 8 MiB 的堆疊與資料緩衝。
+fn address_slots(left_mib: u64) -> usize {
+    (left_mib.saturating_sub(8) / 8).clamp(1, usize::MAX as u64) as usize
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn address_headroom(status: &str, limit: u64) -> Option<u64> {
+    let mut fields = status.lines().find_map(|s| s.strip_prefix("VmSize:"))?.split_whitespace();
+    let kib = fields.next()?.parse::<u64>().ok()?;
+    if fields.next()? != "kB" || fields.next().is_some() {
+        return None;
+    }
+    Some(limit.saturating_sub(kib.checked_mul(1024)?) >> 20)
+}
+
+#[cfg(target_os = "linux")]
+fn process_headroom(status: &str) -> Option<u64> {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: limit 在系統呼叫期間為有效且可寫的緩衝區。
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) } != 0
+        || limit.rlim_cur == libc::RLIM_INFINITY
+    {
+        return None;
+    }
+    address_headroom(status, limit.rlim_cur)
 }
 
 fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
@@ -131,13 +186,20 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
     let cpu = peak(load.cpu_wait_pct, load.cgroup_wait_pct.cpu);
     // 節流週期占比不是停等時間，不和 PSI 相加。採用較嚴格的縮減幅度。
     let throttled = load.cgroup_throttled_periods_pct.unwrap_or_default();
+    // 整組都無法取得 CPU 時，即使部分停等未達全機門檻也要降載。
+    let group_full = load.cgroup_full_wait_pct.cpu.unwrap_or_default();
+    let low_battery = load.discharging_pct.is_some_and(|pct| pct <= 15);
+    let critical_battery = load.discharging_pct.is_some_and(|pct| pct <= 5);
+    let cpu_severe = throttled >= 75. || group_full >= 25.;
+    let cpu_busy = throttled >= 40. || group_full >= 10.;
     let ram = peak(load.memory_wait_pct, load.cgroup_wait_pct.memory);
     let io = peak(load.io_wait_pct, load.cgroup_wait_pct.io);
     let full_ram = peak(load.full_wait_pct.memory, load.cgroup_full_wait_pct.memory);
     let full_io = peak(load.full_wait_pct.io, load.cgroup_full_wait_pct.io);
     let free = load.available_pct.unwrap_or(100.);
     let group = load.cgroup_headroom_pct.unwrap_or(100.);
-    let low_host = load.host_available_mib.is_some_and(|m| m < LOW_MIB);
+    let low_host = load.host_available_mib.is_some_and(|m| m < LOW_MIB)
+        || load.paging.is_some_and(|r| r.level != paging::Level::Normal);
     let low_group = load.cgroup_available_mib.is_some_and(|m| m < LOW_MIB);
     let critical_memory = load.critical_host_memory() || load.critical_group_memory();
     let memory_stall = full_ram >= 2.;
@@ -155,9 +217,11 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
             (1, "io")
         } else if cpu >= 60. {
             (1, "cpu")
-        } else if throttled >= 75. {
+        } else if cpu_severe {
             (1, "cgroup_cpu")
-        } else if throttled >= 40. {
+        } else if critical_battery {
+            (1, "battery")
+        } else if cpu_busy {
             (slots.div_ceil(2), "cgroup_cpu")
         } else if low_host || load.host_memory_pressure == Some("warning") {
             (slots.div_ceil(2), "memory")
@@ -165,6 +229,8 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
             (slots.div_ceil(2), "cgroup_memory")
         } else if load.host_thermal_state == Some("serious") {
             (slots.div_ceil(2), "thermal")
+        } else if low_battery {
+            (slots.div_ceil(2), "battery")
         } else if load.host_low_power == Some(true) {
             (slots.div_ceil(2), "low_power")
         } else if free <= 12. || ram >= 2. || io >= 10. || cpu >= 25. {
@@ -184,14 +250,22 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
         }
         _ => (workers, reason),
     };
+    let (workers, reason) = match load.process_fds_left.map(descriptor_slots) {
+        Some(slots) if slots < workers => (slots, "process_fds"),
+        _ => (workers, reason),
+    };
+    let (workers, reason) = match load.process_as_left_mib.map(address_slots) {
+        Some(slots) if slots < workers => (slots, "process_as"),
+        _ => (workers, reason),
+    };
     // 推論執行緒不受唯讀取樣上限影響。平時沿用引擎的拓撲選擇。
     let cpu_budget = limit.unwrap_or(cores).min(cores);
     // 新引擎啟動時也可能與桌面競爭分頁和磁碟。各限制取最嚴格的一級，避免連乘。
-    let threads = if critical_memory || cpu >= 60. || throttled >= 75.
+    let threads = if critical_battery || critical_memory || cpu >= 60. || cpu_severe
         || load.host_thermal_state == Some("critical")
     {
         Some((cpu_budget / 4).max(1))
-    } else if low_host || low_group || memory_stall || io_stall || cpu >= 25. || throttled >= 40.
+    } else if low_battery || low_host || low_group || memory_stall || io_stall || cpu >= 25. || cpu_busy
         || load.host_memory_pressure == Some("warning")
         || load.cgroup_memory_event == Some(MemoryEvent::Reclaim)
         || load.host_thermal_state == Some("serious")
@@ -217,9 +291,18 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
         && load.cgroup_memory_event.is_none()
         && ram < 2. && !memory_stall
         && !matches!(load.host_memory_pressure, Some("critical" | "warning"));
+    let blocked = critical_memory || memory_stall;
+    let limit = if blocked { 0 } else { image_offload_limit(load.effective_available_mib) };
     Budget {
         inference: InferenceBudget {
-            host_offload_blocked: critical_memory || memory_stall,
+            host_offload_blocked: blocked,
+            image_offload_limit_mib: limit,
+            image_offload_state: match (blocked, load.effective_available_mib, limit) {
+                (true, _, _) => "pressure",
+                (_, None, _) => "unknown",
+                (_, _, 0) => "reserve",
+                _ => "available",
+            },
             cache_ram_mib: if large_cache { 1536 } else { SMALL_CACHE_MIB },
             threads,
         },
@@ -293,6 +376,8 @@ impl Budget {
         // 接近程序上限時直接在呼叫端執行，避免為唯一的工作額外建立執行緒。
         if self.inference.host_offload_blocked
             || self.load.cgroup_pids_left.is_some_and(|n| n <= 2)
+            || self.load.process_as_left_mib.map(address_slots) == Some(1)
+            || self.load.process_fds_left.map(descriptor_slots) == Some(1)
             || self.load.cgroup_cpu_slots == Some(1)
             || self.load.affinity_cpu_slots == Some(1)
         {
@@ -404,7 +489,7 @@ fn unified_sample(root: &std::path::Path, raw: &[u8]) -> Option<GroupSample> {
     let path = location.path();
     let readings = ["cpu.pressure", "memory.pressure", "io.pressure"].map(|file| {
         let text = super::pressure::small_file(&path.join(file))?;
-        super::pressure::parse(&text, file != "cpu.pressure")
+        super::pressure::parse(&text, true)
     });
     let ([cpu, memory, io], full) = stalls(readings.each_ref().map(Option::as_ref));
     // walk_ancestors 會關閉目前層的目錄描述符，所有本層取樣須先完成。
@@ -450,11 +535,10 @@ fn restricted_cpus(status: &str, online: &str) -> Option<usize> {
 }
 
 #[cfg(target_os = "linux")]
-fn affinity_slots(root: &std::path::Path) -> Option<usize> {
+fn affinity_slots(status: &str) -> Option<usize> {
     // 子程序繼承呼叫執行緒的親和性，可能與主執行緒不同。
-    let status = std::fs::read_to_string(root.join("thread-self/status")).ok()?;
     let online = std::fs::read_to_string("/sys/devices/system/cpu/online").ok()?;
-    restricted_cpus(&status, &online)
+    restricted_cpus(status, &online)
 }
 
 // 與「電源模式」相同，優先檢查各韌體驅動，沒有時才讀取 ACPI 合併值。
@@ -503,14 +587,20 @@ pub(super) fn from_readings(
     #[cfg(not(target_os = "linux"))]
     let group = GroupSample::default();
     #[cfg(target_os = "linux")]
-    let affinity = affinity_slots(root);
+    let status = std::fs::read_to_string(root.join("thread-self/status")).ok();
+    #[cfg(target_os = "linux")]
+    let affinity = status.as_deref().and_then(affinity_slots);
     #[cfg(not(target_os = "linux"))]
     let affinity = None;
     #[cfg(target_os = "linux")]
     let platform = if root == std::path::Path::new("/proc") && !memory.as_deref().is_some_and(apple_memory) {
         Platform {
+            paging: paging::current(memory.as_deref()),
+            discharging_pct: battery::current(),
             saving: platform_low_power(std::path::Path::new("/sys")),
             thermal: thermal::current(),
+            process_fds_left: descriptors::remaining(),
+            process_as_left_mib: status.as_deref().and_then(process_headroom),
         }
     } else {
         Platform::default()
@@ -563,7 +653,7 @@ pub(super) fn apple_budget(memory: &str) -> Budget {
 
 impl Budget {
     // 桌面與文字 CLI 使用同一份取樣，未知上限不會顯示成零。
-    pub fn resource_metrics(&self) -> [super::Metric; 8] {
+    pub fn resource_metrics(&self) -> [super::Metric; 10] {
         let number = |key, label, n: Option<u64>, unit| match n {
             Some(value) => super::Metric::text(key, label, &value.to_string(), unit),
             None => super::Metric::text(key, label, "—", ""),
@@ -579,7 +669,13 @@ impl Budget {
             number("agent_tasks", "群組剩餘名額", load.cgroup_pids_left.map(|v| v as u64), ""),
             super::Metric::text("agent_threads", "建議推論執行緒", &threads, ""),
             number("agent_cache", "建議前綴快取", Some(self.inference.cache_ram_mib as u64), "MiB"),
+            number("agent_fds", "取樣程序剩餘描述符", load.process_fds_left, ""),
+            number("agent_as", "取樣程序可用位址空間", load.process_as_left_mib, "MiB"),
         ]
+    }
+
+    pub(super) fn paging_rates(&self) -> Option<(u64, u64)> {
+        self.load.paging.map(|r| (r.in_kib_s, r.out_kib_s))
     }
 
     pub(super) fn memory_event(&self) -> Option<&'static str> {
@@ -591,6 +687,10 @@ impl Budget {
 
     pub(super) fn thermal_state(&self) -> Option<&'static str> {
         self.load.host_thermal_state
+    }
+
+    pub(super) fn discharging_pct(&self) -> Option<u8> {
+        self.load.discharging_pct
     }
 
     pub(super) fn low_power(&self) -> Option<bool> {
@@ -620,7 +720,11 @@ fn sample(wait: [Option<f64>; 3], memory: Option<&str>, group: GroupSample) -> B
 
 #[derive(Default)]
 struct Platform {
+    paging: Option<paging::Rate>,
+    process_fds_left: Option<u64>,
+    process_as_left_mib: Option<u64>,
     saving: Option<bool>,
+    discharging_pct: Option<u8>,
     #[cfg(any(target_os = "linux", test))]
     thermal: Option<thermal::Reading>,
 }
@@ -658,6 +762,7 @@ fn sample_with_affinity(
             io_wait_pct,
             available_pct,
             host_available_mib: host_mib,
+            paging: if memory.is_some_and(apple_memory) { paging::current(memory) } else { platform.paging },
             cgroup_available_mib,
             effective_available_mib,
             host_active_cpus: memory.and_then(host_active_cpus),
@@ -666,9 +771,12 @@ fn sample_with_affinity(
             #[cfg(any(target_os = "linux", test))]
             linux_thermal_trip: platform.thermal,
             host_low_power: host_low_power.or(platform.saving),
+            discharging_pct: platform.discharging_pct,
             cgroup_memory_event: group.memory_event,
             cgroup_headroom_pct: group.headroom,
             cgroup_pids_left: group.pids_left,
+            process_fds_left: platform.process_fds_left,
+            process_as_left_mib: platform.process_as_left_mib,
             cgroup_cpu_slots: group.cpu_slots,
             cgroup_throttled_periods_pct: group.throttled_pct,
             affinity_cpu_slots,
@@ -795,6 +903,45 @@ mod tests {
         assert_eq!(budget(Some(50.), 65., None).workers, 1);
         let tight = budget(Some(50.), 0., Some(3));
         assert_eq!((tight.workers, tight.inference.threads), (2, Some(1)));
+    }
+
+    #[test]
+    fn address_space_limits_sample_workers_and_recovers() {
+        let status = "Name: test\nVmSize:\t 32768 kB\nVmRSS: 4096 kB";
+        assert_eq!(address_headroom(status, 1), Some(0));
+        for bad in ["", "VmSize: 1024 B", "VmSize: -1 kB", "VmSize: 18446744073709551615 kB"] {
+            assert_eq!(address_headroom(bad, 1 << 30), None);
+        }
+        for (remaining, workers) in [(40, 4), (39, 3), (24, 2), (23, 1), (0, 1), (64, 4)] {
+            let b = decide(16, 4, Load {
+                process_as_left_mib: address_headroom(status, ((32 + remaining) << 20) + 512),
+                effective_available_mib: Some(32768),
+                ..Default::default()
+            });
+            assert_eq!(b.workers, workers);
+            assert_eq!(b.reason, if workers == 4 { "capacity" } else { "process_as" });
+            assert_eq!(b.sample_slots(), (workers, if workers == 1 { 1 } else { 4 }));
+            assert_eq!(b.resource_metrics()[9].value, remaining.to_string());
+            assert_eq!(b.inference.cache_ram_mib, 1536);
+            assert_eq!(b.inference.threads, None);
+            assert!(!b.inference.host_offload_blocked);
+        }
+    }
+
+    #[test]
+    fn descriptor_budget_limits_only_tools() {
+        let budget = |left, tasks| decide(8, 4, Load {
+            process_fds_left: left, cgroup_pids_left: tasks, ..Default::default()
+        });
+        for (n, workers) in [(0, 1), (15, 1), (16, 2), (21, 2), (22, 3), (27, 3), (28, 4)] {
+            let b = budget(Some(n), None);
+            assert_eq!(b.sample_slots(), (workers, if workers == 1 { 1 } else { 4 }));
+            assert_eq!(b.reason, if workers < 4 { "process_fds" } else { "capacity" });
+            assert_eq!(b.inference.threads, None);
+            assert_eq!(b.resource_metrics()[8].value, n.to_string());
+        }
+        assert_eq!(budget(Some(22), Some(3)).reason, "cgroup_pids");
+        assert_eq!(budget(None, None).sample_slots(), (4, 4));
     }
 
     #[test]
@@ -1058,12 +1205,42 @@ mod tests {
     }
 
     #[test]
+    fn group_cpu_full_is_independent_of_host_and_recovers() {
+        for (pct, workers, threads) in [
+            (Some(9.99), 4, None),
+            (Some(10.), 2, Some(6)),
+            (Some(24.99), 2, Some(6)),
+            (Some(25.), 1, Some(3)),
+            (Some(0.), 4, None),
+            (None, 4, None),
+        ] {
+            let budget = decide(12, 4, Load {
+                cgroup_full_wait_pct: FullWait { cpu: pct, ..Default::default() },
+                cgroup_wait_pct: GroupWait { cpu: pct, ..Default::default() },
+                effective_available_mib: Some(32768),
+                ..Default::default()
+            });
+            assert_eq!((budget.workers, budget.inference.threads), (workers, threads));
+            assert_eq!(budget.reason, if workers == 4 { "capacity" } else { "cgroup_cpu" });
+            assert!(!budget.inference.host_offload_blocked);
+            assert_eq!(budget.inference.cache_ram_mib, 1536);
+        }
+        let budget = decide(16, 4, Load {
+            cgroup_full_wait_pct: FullWait { cpu: Some(12.), ..Default::default() },
+            cgroup_throttled_periods_pct: Some(50.),
+            cgroup_cpu_slots: Some(6),
+            ..Default::default()
+        });
+        assert_eq!((budget.workers, budget.inference.threads), (2, Some(3)));
+    }
+
+    #[test]
     fn full_stalls_reduce_dispatch_without_double_counting() {
         let budget = |mem, io, local_mem, local_io| decide(8, 4, Load {
             memory_wait_pct: Some(3.),
             io_wait_pct: Some(11.),
-            full_wait_pct: FullWait { memory: Some(mem), io: Some(io) },
-            cgroup_full_wait_pct: FullWait { memory: Some(local_mem), io: Some(local_io) },
+            full_wait_pct: FullWait { cpu: None, memory: Some(mem), io: Some(io) },
+            cgroup_full_wait_pct: FullWait { cpu: None, memory: Some(local_mem), io: Some(local_io) },
             ..Default::default()
         });
         for b in [budget(2., 0., 0., 0.), budget(0., 0., 2., 0.)] {
@@ -1078,15 +1255,31 @@ mod tests {
     }
 
     #[test]
+    fn inference_image_offload_capacity() {
+        for (ram, limit) in [
+            (None, 0), (Some(2048), 0), (Some(3072), 1024),
+            (Some(4096), 2048), (Some(16383), 8191), (Some(16384), 8192),
+        ] {
+            let load = Load { effective_available_mib: ram, ..Default::default() };
+            let advice = decide(16, 4, load).inference;
+            assert_eq!(advice.image_offload_limit_mib, limit);
+            let expected = if ram.is_none() { "unknown" } else if limit == 0 { "reserve" } else { "available" };
+            assert_eq!(advice.image_offload_state, expected);
+        }
+    }
+
+    #[test]
     fn inference_stalls_protect_host_offload_and_recover() {
         let check = |load| decide(16, 4, load).inference;
-        let full = |memory, io| FullWait { memory: Some(memory), io: Some(io) };
+        let full = |memory, io| FullWait { cpu: None, memory: Some(memory), io: Some(io) };
         for state in [
             Load { full_wait_pct: full(2., 0.), ..Default::default() },
             Load { cgroup_full_wait_pct: full(2., 0.), ..Default::default() },
         ] {
             let advice = check(Load { effective_available_mib: Some(32768), ..state });
             assert!(advice.host_offload_blocked);
+            assert_eq!(advice.image_offload_limit_mib, 0);
+            assert_eq!(advice.image_offload_state, "pressure");
             assert_eq!((advice.threads, advice.cache_ram_mib), (Some(8), 128));
         }
         for state in [
@@ -1351,7 +1544,12 @@ mod tests {
         assert_eq!(sample.wait.memory, None);
         assert_eq!(sample.wait.io, None);
         assert_eq!(from_readings([None; 3], root).reason, "cpu");
-        write(leaf.join("cpu.pressure"), "some avg10=0")?;
+        write(leaf.join("cpu.pressure"), "some avg10=26\nfull avg10=25")?;
+        let limited = from_readings([None; 3], root);
+        assert_eq!(limited.load.cgroup_full_wait_pct.cpu, Some(25.));
+        assert_eq!((limited.workers, limited.reason), (1, "cgroup_cpu"));
+        write(leaf.join("cpu.pressure"), "some avg10=0\nfull avg10=NaN")?;
+        assert_eq!(visible_group(root).unwrap().full.cpu, None);
         write(leaf.join("io.pressure"), "some avg10=31")?;
         assert_eq!(from_readings([None; 3], root).reason, "io");
         write(leaf.join("io.pressure"), "some avg10=12.0\nfull avg10=10.0")?;
